@@ -44,8 +44,9 @@
                   and the exported calendar against what exists - a conflict stops f with nothing changed
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
                   rewrites
-    o  package    [Shadow] the -PackageSet packages ACTIVE (absent: the STR-31 set - S04_SWING_BREAKOUT@1.5.0 and the seven
-                  setup packages @1.0.0, lead 97 2026-10-11; -PackageStrategy@-PackageVersion: a set of one) and
+    o  package    [Shadow] the -PackageSet packages ACTIVE (absent: the STR-31 set - S04_SWING_BREAKOUT@1.5.1 and the seven
+                  setup packages, S10 at 1.0.1, the rest @1.0.0 - lead 97 2026-10-11, decision c 2026-10-12;
+                  -PackageStrategy@-PackageVersion: a set of one) and
                   -RetireStrategies (ACC_HIDDEN_GEM, owner 2026-10-06) RETIRED, in one registry revision, before the
                   runner starts (scripts\ops\deploy\package-set.ps1, which the DB-copy rehearsal runs too): deploy.toml's
                   packages array rewritten to the set (the retired lines out) and its [capabilities] tables to what the
@@ -206,13 +207,14 @@ param(
     [string]$StackBootBackup = 'C:\stock\bin\stack-boot.cmd.bak-20261004',
     # Step o: the strategy packages the Shadow phase deploys ACTIVE before the runner starts, '<strategy>@<version>'
     # each (source <Repo>\strategies\packages\<strategy>\<version>\strategy.toml). The STR-31 set (owner decision
-    # 2026-10-11: the setup catalogue before Shadow; lead 97 2026-10-11; plan/impl/STR-31-setups.md 2): S04 1.5.0, whose
-    # discovery is the setup pairs, and the seven setup packages. S04 goes from the deployed 1.0.0 straight to 1.5.0 -
-    # contract v1.5 0's "1.4.0 NO_NEW when 1.5.0 is activated" does not apply, 1.4.0 was never deployed. A comma list is
-    # split (powershell -File passes -PackageSet a,b as one string).
-    [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.5.0', 'S04_SWING_RETEST@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.0.0',
+    # 2026-10-11: the setup catalogue before Shadow; lead 97 2026-10-11; plan/impl/STR-31-setups.md 2): S04 1.5.1, whose
+    # discovery is the setup pairs, and the seven setup packages. Decision c (owner 2026-10-12, contract v1.14): S04
+    # 1.5.1 and S10 1.0.1 are 1.5.0 and 1.0.0 without A4 and E2 (the capital table ranks only these versions). S04 goes
+    # from the deployed 1.0.0 straight to 1.5.1 - contract v1.5 0's "1.4.0 NO_NEW when 1.5.0 is activated" does not
+    # apply, 1.4.0 was never deployed. A comma list is split (powershell -File passes -PackageSet a,b as one string).
+    [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.5.1', 'S04_SWING_RETEST@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.0.0',
                               'S06_SWING_TREND_FOLLOW@1.0.0', 'S07_EVENT_GAP_FILL@1.0.0', 'S08_EVENT_CONTINUATION@1.0.0',
-                              'S09_VALUE_PULLBACK_BUY@1.0.0', 'S10_WYCKOFF_SPRING@1.0.0'),
+                              'S09_VALUE_PULLBACK_BUY@1.0.0', 'S10_WYCKOFF_SPRING@1.0.1'),
     # Step o, the path before 2026-10-11: either one given = a set of that one package (owner decision 2026-10-06:
     # S04 1.4.0, the no-holding-time structural ladder - PLAN STR-28); not with -PackageSet.
     [string]$PackageStrategy = 'S04_SWING_BREAKOUT',

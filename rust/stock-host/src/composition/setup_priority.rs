@@ -11,6 +11,11 @@
 //! mean, 0 with none measured), `source`, `status`, `max_concurrent` and the
 //! variant keys the measurement was made under (`cap_variant`, `pm`).
 //!
+//! Since contract v1.14 (decision c, 정민님 2026-10-12) the producer writes
+//! `rank` by the S1 selection grade first — SELECTS, UNDECIDED, ADVERSE, A6
+//! last — and by value within a grade, so `value_ppm` no longer gives the
+//! order by itself. The planner reads `rank` either way.
+//!
 //! # The table is data
 //!
 //! `stockctl deploy init` reads the file (`paths.setup_priority`, by default

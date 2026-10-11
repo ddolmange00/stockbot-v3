@@ -3234,10 +3234,14 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
     assert_eq!(loaded.setup_priority(), Some(read));
     let unpinned = deploy.load(&deploy.document()).expect("no table");
     assert!(unpinned.setup_priority().is_none());
-    assert_eq!(read.rows().len(), 33, "the 33 runner pairs");
+    assert_eq!(
+        read.rows().len(),
+        31,
+        "the 31 runner pairs (decision c: A4 and E2 out)"
+    );
     let a2 = read
         .row(
-            "S04_SWING_BREAKOUT@1.5.0",
+            "S04_SWING_BREAKOUT@1.5.1",
             "A2_BOX_BREAKOUT",
             Timing::LineCross,
         )
@@ -3246,7 +3250,7 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
     let file_a2 = rows
         .iter()
         .find(|row| {
-            row["package"] == "S04_SWING_BREAKOUT@1.5.0"
+            row["package"] == "S04_SWING_BREAKOUT@1.5.1"
                 && row["setup"] == "A2_BOX_BREAKOUT"
                 && row["timing"] == "T2_LINE_CROSS"
         })

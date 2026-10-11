@@ -77,11 +77,12 @@ TIMING_TRIGGER = {
     "T4_LIMIT_AT_LINE": "LIMIT_AT_LINE",
     "T6_AT_CLOSE": "T6_ONE_SHOT",
 }
-# STR-31 §2: 쌍 → 패키지와 그 추격 상한(bp, T4 제외)
+# STR-31 §2: 쌍 → 배포 패키지와 그 추격 상한(bp, T4 제외). 결정 c(정민님 2026-10-12, 계약 v1.14 - c): S04 1.5.1 · S10 1.0.1
+# = 1.5.0 · 1.0.0 에서 A4(T2) · E2(T3)를 뺀 판 — 두 쌍은 어느 배포 패키지도 발굴하지 않으므로 후보를 만들지 않는다.
 PACKAGES = {
-    "S04_SWING_BREAKOUT@1.5.0": (300, [
+    "S04_SWING_BREAKOUT@1.5.1": (300, [
         ("A1_52W_HIGH", "T2"), ("A2_BOX_BREAKOUT", "T2"), ("A3_CUP_HANDLE", "T2"), ("A3_VCP", "T2"),
-        ("A3_DOUBLE_BOTTOM", "T2"), ("A3_FLAT_BASE", "T2"), ("A4_TIGHT_AFTER_MOVE", "T2"),
+        ("A3_DOUBLE_BOTTOM", "T2"), ("A3_FLAT_BASE", "T2"),
         ("A5_HIGH_TIGHT_FLAG", "T2"), ("A6_DONCHIAN_20", "T2"), ("A7_DONCHIAN_55", "T2"),
         ("A9_CONVERGING_LINES", "T2"), ("A5_HIGH_TIGHT_FLAG", "T3"), ("A8_STAGE2_WEEKLY", "T3")]),
     "S04_SWING_RETEST@1.0.0": (None, [("B1_PIVOT_RETEST", "T4"), ("B2_FLIP_RETEST", "T4")]),
@@ -93,13 +94,18 @@ PACKAGES = {
     "S09_VALUE_PULLBACK_BUY@1.0.0": (100, [
         ("E3_CRR_RECLAIM", "T3"), ("E3_CRR_RECLAIM", "T6"), ("E4_RSI2_OVERSOLD", "T6"),
         ("D3_DOWNTREND_SUPPORT_LADDER", "T4")]),
-    "S10_WYCKOFF_SPRING@1.0.0": (150, [("E1_SPRING", "T3"), ("E2_FAILED_BREAKDOWN", "T3")]),
+    "S10_WYCKOFF_SPRING@1.0.1": (150, [("E1_SPRING", "T3")]),
     "S07_EVENT_GAP_FILL@1.0.0": (150, [("F3_GAPDOWN_RECLAIM", "T6")]),
     "S08_EVENT_CONTINUATION@1.0.0": (300, [("F1_EPISODIC_PIVOT", "T1"), ("F2_POST_GAP_PULLBACK", "T4")]),
 }
+# 대체된 판(결정 c) — 측정이 이 키로 표 행을 쓰면 배포된 새 판이 그 행을 읽지 못한다(priority_row_missing, 2026-10-12
+# E1' 표가 깨뜨린 것과 같은 모양). 어느 키든 여기 있으면 멈춘다.
+SUPERSEDED = {"S04_SWING_BREAKOUT@1.5.0": "S04_SWING_BREAKOUT@1.5.1", "S10_WYCKOFF_SPRING@1.0.0": "S10_WYCKOFF_SPRING@1.0.1"}
+if SUPERSEDED.keys() & PACKAGES.keys():
+    raise SystemExit(f"PACKAGES 가 대체된 판을 쓴다: {sorted(SUPERSEDED.keys() & PACKAGES.keys())} — 배포 판 {SUPERSEDED}")
 PAIR_PACKAGE = {pair: (pkg, chase) for pkg, (chase, pairs) in PACKAGES.items() for pair in pairs}
-# STR-31 §5: 하네스 v1(단일 트랜치)로 자기 기대값이 안 나오는 쌍 — S04 1.5.0 T2 전부(스타터) · C4 · D2 · D3(사다리)
-LADDER_DEPENDENT = {pair for pair in PACKAGES["S04_SWING_BREAKOUT@1.5.0"][1] if pair[1] == "T2"} | {
+# STR-31 §5: 하네스 v1(단일 트랜치)로 자기 기대값이 안 나오는 쌍 — S04 1.5.1 T2 전부(스타터) · C4 · D2 · D3(사다리)
+LADDER_DEPENDENT = {pair for pair in PACKAGES["S04_SWING_BREAKOUT@1.5.1"][1] if pair[1] == "T2"} | {
     ("C4_SUPPORT_ZONE", "T4"), ("D2_CONFLUENCE_ZONE", "T4"), ("D3_DOWNTREND_SUPPORT_LADDER", "T4")}
 
 
@@ -467,6 +473,8 @@ def build(market: str) -> None:
                 continue
             key = (str(setup), timing[:2])
             package, chase = PAIR_PACKAGE[key]
+            if package in SUPERSEDED:
+                raise SystemExit(f"{key}: 대체된 판 {package} 로 후보를 쓰지 않는다 — {SUPERSEDED[package]}")
             trigger = TIMING_TRIGGER[timing]
             pair = f"{setup}:{timing[:2]}"
             kept = cooldown(g[["decided", "instrument", "entry", "invalidation", "fired"]].assign(

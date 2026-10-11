@@ -31,9 +31,9 @@ param(
     [string]$RuntimeSid = 'S-1-5-21-1367474777-677569335-3138092759-1001',
     [string]$Account = 'KR-SHADOW-1',
     # deploy-20261006.ps1's -PackageSet default; -PackageStrategy / -PackageVersion = a set of one, not both.
-    [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.5.0', 'S04_SWING_RETEST@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.0.0',
+    [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.5.1', 'S04_SWING_RETEST@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.0.0',
                               'S06_SWING_TREND_FOLLOW@1.0.0', 'S07_EVENT_GAP_FILL@1.0.0', 'S08_EVENT_CONTINUATION@1.0.0',
-                              'S09_VALUE_PULLBACK_BUY@1.0.0', 'S10_WYCKOFF_SPRING@1.0.0'),
+                              'S09_VALUE_PULLBACK_BUY@1.0.0', 'S10_WYCKOFF_SPRING@1.0.1'),
     [string]$PackageStrategy = 'S04_SWING_BREAKOUT',
     [string]$PackageVersion = '1.4.0',
     [string[]]$Retire = @('ACC_HIDDEN_GEM'),

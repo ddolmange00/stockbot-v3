@@ -31,13 +31,13 @@ use stock_strategy::registry::policy::{
     SETUPS_CAPABILITY,
 };
 
-/// The contract's table (§2, v1.2): package, version, rule, trigger TF, wait
-/// label.
+/// The contract's table (§2, v1.14 — decision c): package, version, rule,
+/// trigger TF, wait label — the deployed set (A4 and E2 out).
 const PACKAGES: [(&str, &str, DiscoveryRule, Timeframe, &str); 8] = [
     (
         "S04_SWING_BREAKOUT",
-        "1.5.0",
-        DiscoveryRule::D1SetupsBreakoutV1,
+        "1.5.1",
+        DiscoveryRule::D1SetupsBreakoutV2,
         Timeframe::M15,
         "BREAKOUT_WAIT",
     ),
@@ -71,8 +71,8 @@ const PACKAGES: [(&str, &str, DiscoveryRule, Timeframe, &str); 8] = [
     ),
     (
         "S10_WYCKOFF_SPRING",
-        "1.0.0",
-        DiscoveryRule::D1SetupsSpringV1,
+        "1.0.1",
+        DiscoveryRule::D1SetupsSpringV2,
         Timeframe::M15,
         "REVERSAL_CONFIRM_WAIT",
     ),
@@ -92,8 +92,28 @@ const PACKAGES: [(&str, &str, DiscoveryRule, Timeframe, &str); 8] = [
     ),
 ];
 
-/// `S04_SWING_BREAKOUT@1.5.0`'s guards (§4); the other seven read the kernel
-/// alone.
+/// The versions decision c superseded (contract v1.14): still shipped and
+/// compiled — replays and what they opened keep them; a deployment hands them
+/// over (`stockctl packages handover`).
+const SUPERSEDED: [(&str, &str, DiscoveryRule, Timeframe, &str); 2] = [
+    (
+        "S04_SWING_BREAKOUT",
+        "1.5.0",
+        DiscoveryRule::D1SetupsBreakoutV1,
+        Timeframe::M15,
+        "BREAKOUT_WAIT",
+    ),
+    (
+        "S10_WYCKOFF_SPRING",
+        "1.0.0",
+        DiscoveryRule::D1SetupsSpringV1,
+        Timeframe::M15,
+        "REVERSAL_CONFIRM_WAIT",
+    ),
+];
+
+/// `S04_SWING_BREAKOUT@1.5.1`'s (and 1.5.0's) guards (§4); the other seven read
+/// the kernel alone.
 const S04_CAN_ARM: &str =
     "setup_arm AND (NOT setup_needs_rvol OR rvol_band == 'CONFIRMED' OR rvol_band == 'SOFT_ZONE')";
 const S04_CAN_TRIGGER: &str = "setup_fire AND (NOT setup_needs_rvol OR (tick_rvol >= 2.0 AND session_turnover >= turnover_floor))";
@@ -137,7 +157,7 @@ fn the_eight_setup_packages_compile() {
     let pm_1_4_0 = position_policy_params(&compiled_in(&S04_1_4_0, &context).frozen.ir)
         .expect("1.4.0's position policy")
         .canonical_text();
-    for (id, version, rule, trigger, wait_label) in PACKAGES {
+    for (id, version, rule, trigger, wait_label) in PACKAGES.into_iter().chain(SUPERSEDED) {
         let name = format!("{id}@{version}");
         let package = compiled_in(&package_source(id, version), &context);
         let ir = &package.frozen.ir;
@@ -192,7 +212,10 @@ fn the_eight_setup_packages_compile() {
             ir.scenario.entry_opportunities.len(),
             "{name}: an opportunity twice"
         );
-        let (can_arm, can_trigger) = if rule == DiscoveryRule::D1SetupsBreakoutV1 {
+        let (can_arm, can_trigger) = if matches!(
+            rule,
+            DiscoveryRule::D1SetupsBreakoutV1 | DiscoveryRule::D1SetupsBreakoutV2
+        ) {
             (S04_CAN_ARM, S04_CAN_TRIGGER)
         } else {
             ("setup_arm", "setup_fire")
@@ -243,7 +266,10 @@ fn the_eight_setup_packages_compile() {
         // Declared, required or optional: a required one that is not fresh
         // holds every candidate at the scan's readiness step, T3 included —
         // the package's choice, not this golden's.
-        if rule == DiscoveryRule::D1SetupsBreakoutV1 {
+        if matches!(
+            rule,
+            DiscoveryRule::D1SetupsBreakoutV1 | DiscoveryRule::D1SetupsBreakoutV2
+        ) {
             let declared: BTreeSet<&str> = ir
                 .data_contract
                 .required
@@ -281,12 +307,18 @@ fn the_eight_setup_packages_compile() {
 /// The setup kernel's proximity bound (from rule `scan-setups.2026-10-11.4`,
 /// `stock_data::screen::setups::chase_cap_bp`) is each pair's package's chase
 /// cap — its discovery rule's entry archetype (§2) — over the 33 pairs the
-/// eight rules partition, so a candidate is READY exactly up to the cap its
-/// order is placed under.
+/// deployed and the superseded packages discover, so a candidate is READY
+/// exactly up to the cap its order is placed under; the deployed set
+/// discovers 31 of them (decision c: A4 and E2 out).
 #[test]
 fn every_setup_pairs_proximity_cap_is_its_package_s() {
-    let mut pairs = 0;
-    for (id, _, rule, _, _) in PACKAGES {
+    let mut active = 0;
+    for (_, _, rule, _, _) in PACKAGES {
+        active += rule.pairs().len();
+    }
+    assert_eq!(active, stock_data::screen::setups::SETUP_TIMINGS.len() - 2);
+    let mut seen = std::collections::BTreeSet::new();
+    for (id, _, rule, _, _) in PACKAGES.into_iter().chain(SUPERSEDED) {
         let cap = rule.entry_archetype().map(EntryArchetype::cap_bp);
         assert!(cap.is_some(), "{id}: a setup rule names its archetype");
         for &(setup, timing) in rule.pairs() {
@@ -296,10 +328,10 @@ fn every_setup_pairs_proximity_cap_is_its_package_s() {
                 "{id}: {setup} {}",
                 timing.code()
             );
-            pairs += 1;
+            seen.insert((setup, timing));
         }
     }
-    assert_eq!(pairs, stock_data::screen::setups::SETUP_TIMINGS.len());
+    assert_eq!(seen.len(), stock_data::screen::setups::SETUP_TIMINGS.len());
 }
 
 /// Rule `.5`'s zone `X` (`stock_data::screen::setups`, decision D-2 as amended
@@ -409,11 +441,11 @@ fn every_package_pm_is_the_priority_table_s() {
 }
 
 /// S04 1.4.0 is untouched by the setup registrations: compiled against the
-/// builtin registries and against the same registries less the eight setup
-/// rules, the setup factory and `STRUCTURE.SETUPS` — the registries as they
-/// were before them — it is the same package, fingerprint and package hash
-/// included; it still pins the breakout rule and V2, under the breakout
-/// scope. (The compiler's later stages — expansion, units, freeze,
+/// builtin registries and against the same registries less the ten setup
+/// rules (eight V1, decision c's two V2), the setup factory and
+/// `STRUCTURE.SETUPS` — the registries as they were before them — it is the
+/// same package, fingerprint and package hash included; it still pins the
+/// breakout rule and V2, under the breakout scope. (The compiler's later stages — expansion, units, freeze,
 /// fingerprint, lowering — are not touched by STR-31.)
 #[test]
 fn s04_1_4_0_is_unchanged() {
@@ -423,7 +455,11 @@ fn s04_1_4_0_is_unchanged() {
     policies
         .specs
         .retain(|(id, _), _| !id.starts_with("D1_SETUPS_") && id != SETUP_SCENARIO_FACTORY);
-    assert_eq!(before - policies.specs.len(), 9, "8 rules and the factory");
+    assert_eq!(
+        before - policies.specs.len(),
+        11,
+        "8 V1 rules, 2 V2 rules and the factory"
+    );
     let mut capabilities = capability::builtin();
     assert!(
         capabilities

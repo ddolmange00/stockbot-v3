@@ -86,6 +86,17 @@
 //! | `D1_SETUPS_GAP_FILL_V1` | F3 on T6 | recovery |
 //! | `D1_SETUPS_EVENT_V1` | F1 on T1; F2 on T4 | breakout |
 //!
+//! Decision c (정민님 2026-10-12; S1 selection audit
+//! `docs/research/2026-10-12-selection-audit/RESULTS.md`): two V2 rules are
+//! their V1 without a pair the audit graded `ADVERSE` and the sensitivities
+//! kept there — `D1_SETUPS_BREAKOUT_V2` without A4 on T2, `D1_SETUPS_SPRING_V2`
+//! without E2 on T3. The V1 rules stay (a package frozen against V1 keeps it:
+//! replays, what it opened); the deployed set — V2 for
+//! `S04_SWING_BREAKOUT@1.5.1` and `S10_WYCKOFF_SPRING@1.0.1`, V1 for the other
+//! six — partitions 31 of the 33 pairs. D1 on T4, graded `ADVERSE`
+//! too, stays: its VAL runs against DEV, and the Shadow forward decides. The
+//! scan still states all 33 (facts, the desk).
+//!
 //! Every setup rule reads D1 (horizon `DAYS`, axis `STRUCTURAL`), requires
 //! `OHLCV.D1` and [`SETUPS_CAPABILITY`], has no `breakout_detector` codes and
 //! no constant scope ([`DiscoveryRule::structural_scope`] is `None`), and its
@@ -477,6 +488,21 @@ const BREAKOUT_PAIRS: [(&str, Timing); 13] = [
     ("A5_HIGH_TIGHT_FLAG", Timing::CloseConfirm),
     ("A8_STAGE2_WEEKLY", Timing::CloseConfirm),
 ];
+/// `D1_SETUPS_BREAKOUT_V2` (`S04_SWING_BREAKOUT@1.5.1`): V1 without A4 on T2.
+const BREAKOUT_PAIRS_V2: [(&str, Timing); 12] = [
+    ("A1_52W_HIGH", Timing::LineCross),
+    ("A2_BOX_BREAKOUT", Timing::LineCross),
+    ("A3_CUP_HANDLE", Timing::LineCross),
+    ("A3_VCP", Timing::LineCross),
+    ("A3_DOUBLE_BOTTOM", Timing::LineCross),
+    ("A3_FLAT_BASE", Timing::LineCross),
+    ("A5_HIGH_TIGHT_FLAG", Timing::LineCross),
+    ("A6_DONCHIAN_20", Timing::LineCross),
+    ("A7_DONCHIAN_55", Timing::LineCross),
+    ("A9_CONVERGING_LINES", Timing::LineCross),
+    ("A5_HIGH_TIGHT_FLAG", Timing::CloseConfirm),
+    ("A8_STAGE2_WEEKLY", Timing::CloseConfirm),
+];
 /// `D1_SETUPS_RETEST_V1` (`S04_SWING_RETEST@1.0.0`).
 const RETEST_PAIRS: [(&str, Timing); 2] = [
     ("B1_PIVOT_RETEST", Timing::LimitAtLine),
@@ -511,6 +537,8 @@ const SPRING_PAIRS: [(&str, Timing); 2] = [
     ("E1_SPRING", Timing::CloseConfirm),
     ("E2_FAILED_BREAKDOWN", Timing::CloseConfirm),
 ];
+/// `D1_SETUPS_SPRING_V2` (`S10_WYCKOFF_SPRING@1.0.1`): V1 without E2 on T3.
+const SPRING_PAIRS_V2: [(&str, Timing); 1] = [("E1_SPRING", Timing::CloseConfirm)];
 /// `D1_SETUPS_GAP_FILL_V1` (`S07_EVENT_GAP_FILL@1.0.0`).
 const GAP_FILL_PAIRS: [(&str, Timing); 1] = [("F3_GAPDOWN_RECLAIM", Timing::AtClose)];
 /// `D1_SETUPS_EVENT_V1` (`S08_EVENT_CONTINUATION@1.0.0`).
@@ -552,12 +580,17 @@ pub enum DiscoveryRule {
     /// `D1_SETUPS_EVENT_V1@1.0.0`: the episodic pivot and the post-gap
     /// pullback.
     D1SetupsEventV1,
+    /// `D1_SETUPS_BREAKOUT_V2@1.0.0`: V1 without A4 on T2 (decision c).
+    D1SetupsBreakoutV2,
+    /// `D1_SETUPS_SPRING_V2@1.0.0`: V1 without E2 on T3 (decision c).
+    D1SetupsSpringV2,
 }
 
 impl DiscoveryRule {
-    /// Every rule this build implements: the breakout rule, then the eight
-    /// setup rules in `plan/impl/STR-31-setups.md` §2 order.
-    pub const ALL: [DiscoveryRule; 9] = [
+    /// Every rule this build implements: the breakout rule, the eight V1
+    /// setup rules in `plan/impl/STR-31-setups.md` §2 order, then decision c's
+    /// two V2 rules.
+    pub const ALL: [DiscoveryRule; 11] = [
         DiscoveryRule::D1BreakoutDetectorsV1,
         DiscoveryRule::D1SetupsBreakoutV1,
         DiscoveryRule::D1SetupsRetestV1,
@@ -567,6 +600,8 @@ impl DiscoveryRule {
         DiscoveryRule::D1SetupsSpringV1,
         DiscoveryRule::D1SetupsGapFillV1,
         DiscoveryRule::D1SetupsEventV1,
+        DiscoveryRule::D1SetupsBreakoutV2,
+        DiscoveryRule::D1SetupsSpringV2,
     ];
 
     /// The policy id a package pins in `discovery.policy_ref`.
@@ -581,6 +616,8 @@ impl DiscoveryRule {
             Self::D1SetupsSpringV1 => "D1_SETUPS_SPRING_V1",
             Self::D1SetupsGapFillV1 => "D1_SETUPS_GAP_FILL_V1",
             Self::D1SetupsEventV1 => "D1_SETUPS_EVENT_V1",
+            Self::D1SetupsBreakoutV2 => "D1_SETUPS_BREAKOUT_V2",
+            Self::D1SetupsSpringV2 => "D1_SETUPS_SPRING_V2",
         }
     }
 
@@ -616,7 +653,9 @@ impl DiscoveryRule {
             | Self::D1SetupsValueV1
             | Self::D1SetupsSpringV1
             | Self::D1SetupsGapFillV1
-            | Self::D1SetupsEventV1 => DiscoveryKind::Setups,
+            | Self::D1SetupsEventV1
+            | Self::D1SetupsBreakoutV2
+            | Self::D1SetupsSpringV2 => DiscoveryKind::Setups,
         }
     }
 
@@ -635,6 +674,8 @@ impl DiscoveryRule {
             Self::D1SetupsSpringV1 => &SPRING_PAIRS,
             Self::D1SetupsGapFillV1 => &GAP_FILL_PAIRS,
             Self::D1SetupsEventV1 => &EVENT_PAIRS,
+            Self::D1SetupsBreakoutV2 => &BREAKOUT_PAIRS_V2,
+            Self::D1SetupsSpringV2 => &SPRING_PAIRS_V2,
         }
     }
 
@@ -739,8 +780,12 @@ impl DiscoveryRule {
     pub const fn entry_archetype(self) -> Option<EntryArchetype> {
         match self {
             Self::D1BreakoutDetectorsV1 => None,
-            Self::D1SetupsBreakoutV1 | Self::D1SetupsEventV1 => Some(EntryArchetype::Breakout),
-            Self::D1SetupsSpringV1 | Self::D1SetupsGapFillV1 => Some(EntryArchetype::Recovery),
+            Self::D1SetupsBreakoutV1 | Self::D1SetupsBreakoutV2 | Self::D1SetupsEventV1 => {
+                Some(EntryArchetype::Breakout)
+            }
+            Self::D1SetupsSpringV1 | Self::D1SetupsSpringV2 | Self::D1SetupsGapFillV1 => {
+                Some(EntryArchetype::Recovery)
+            }
             Self::D1SetupsRetestV1
             | Self::D1SetupsPullbackV1
             | Self::D1SetupsTrendV1
@@ -1161,6 +1206,12 @@ fn builtin_specs() -> Vec<PolicySpec> {
         discovery(DiscoveryRule::D1SetupsSpringV1, Tier::A),
         discovery(DiscoveryRule::D1SetupsGapFillV1, Tier::A),
         discovery(DiscoveryRule::D1SetupsEventV1, Tier::A),
+        // Decision c (정민님 2026-10-12, S1 selection audit): V1 without the pairs
+        // graded ADVERSE and kept out (A4 on T2, E2 on T3); same kernel, tier A.
+        //   evidence: docs/research/2026-10-12-selection-audit/RESULTS.md §1, §3 c
+        //   contract: plan/impl/STR-31-setups.md v1.14
+        discovery(DiscoveryRule::D1SetupsBreakoutV2, Tier::A),
+        discovery(DiscoveryRule::D1SetupsSpringV2, Tier::A),
         // SWING scenario factory: a swing setup's six coordinate axes come from
         // the playbook's own structure.
         //   canon:  STRATEGY.md:187 (coordinate axes) - STRATEGY.md:189 (stop ownership)

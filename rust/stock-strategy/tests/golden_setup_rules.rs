@@ -144,6 +144,36 @@ fn setup_rules() -> Vec<DiscoveryRule> {
         .collect()
 }
 
+/// The contract's eight V1 rules (§2), in its order.
+fn v1_rules() -> Vec<DiscoveryRule> {
+    setup_rules()
+        .into_iter()
+        .filter(|rule| rule.id().ends_with("_V1"))
+        .collect()
+}
+
+/// A rule's family: its id without the generation suffix (`D1_SETUPS_BREAKOUT`).
+fn family(rule: DiscoveryRule) -> &'static str {
+    rule.id()
+        .rsplit_once('_')
+        .map_or(rule.id(), |(head, _)| head)
+}
+
+/// Decision c (정민님 2026-10-12): each V2 rule and the one pair its V1 has and
+/// it has not. D1 on T4 stays (the Shadow forward decides): no pullback V2.
+const V2_DROPS: [(DiscoveryRule, DiscoveryRule, (&str, Timing)); 2] = [
+    (
+        DiscoveryRule::D1SetupsBreakoutV2,
+        DiscoveryRule::D1SetupsBreakoutV1,
+        ("A4_TIGHT_AFTER_MOVE", T2),
+    ),
+    (
+        DiscoveryRule::D1SetupsSpringV2,
+        DiscoveryRule::D1SetupsSpringV1,
+        ("E2_FAILED_BREAKDOWN", T3),
+    ),
+];
+
 /// `source` with the one line that starts with `prefix` replaced by `line` —
 /// dropped when `line` is empty.
 fn replace_line(source: &str, prefix: &str, line: &str) -> String {
@@ -177,7 +207,10 @@ fn setup_package(rule: DiscoveryRule, trigger: Timeframe) -> String {
         .map(|(_, timing)| timing.code())
         .collect();
     let quoted: Vec<String> = codes.iter().map(|code| format!("\"{code}\"")).collect();
-    let (can_arm, can_trigger) = if rule == DiscoveryRule::D1SetupsBreakoutV1 {
+    let (can_arm, can_trigger) = if matches!(
+        rule,
+        DiscoveryRule::D1SetupsBreakoutV1 | DiscoveryRule::D1SetupsBreakoutV2
+    ) {
         (S04_CAN_ARM, S04_CAN_TRIGGER)
     } else {
         ("setup_arm", "setup_fire")
@@ -260,11 +293,11 @@ fn incompatible(source: &str) -> (String, String, String, String) {
 
 // ------------------------------------------------------------ the partition
 
-/// The eight rules are the contract's table, and together they own the 33
+/// The eight V1 rules are the contract's table, and together they own the 33
 /// runner pairs once each: every `stock-data` pair, and D3 on T4.
 #[test]
 fn eight_rules_partition_the_33_pairs() {
-    let rules = setup_rules();
+    let rules = v1_rules();
     assert_eq!(rules.len(), 8);
     for (rule, (id, pairs)) in rules.iter().zip(TABLE) {
         assert_eq!(rule.id(), id);
@@ -293,6 +326,57 @@ fn eight_rules_partition_the_33_pairs() {
     assert!(DiscoveryRule::D1BreakoutDetectorsV1.pairs().is_empty());
 }
 
+/// Decision c (contract v1.14): each V2 rule is its V1 without one pair, in
+/// V1's order, and the deployed set — the two V2 rules and the six other V1
+/// rules — owns 31 pairs once each: the 33 but A4 on T2 and E2 on T3.
+#[test]
+fn the_v2_rules_drop_the_adverse_pairs_and_the_deployed_set_owns_31() {
+    for (v2, v1, dropped) in V2_DROPS {
+        let kept: Vec<(&str, Timing)> = v1
+            .pairs()
+            .iter()
+            .copied()
+            .filter(|pair| *pair != dropped)
+            .collect();
+        assert_eq!(
+            kept.len() + 1,
+            v1.pairs().len(),
+            "{} has {dropped:?}",
+            v1.id()
+        );
+        assert_eq!(v2.pairs(), kept.as_slice(), "{}", v2.id());
+        assert_eq!(family(v2), family(v1));
+        assert_eq!(v2.entry_archetype(), v1.entry_archetype(), "{}", v2.id());
+        assert_eq!(
+            v2.required_trigger_tf(),
+            v1.required_trigger_tf(),
+            "{}",
+            v2.id()
+        );
+    }
+    let replaced: BTreeSet<&str> = V2_DROPS.iter().map(|(_, v1, _)| v1.id()).collect();
+    let active: Vec<DiscoveryRule> = setup_rules()
+        .into_iter()
+        .filter(|rule| !rule.id().ends_with("_V1") || !replaced.contains(rule.id()))
+        .collect();
+    assert_eq!(active.len(), 8);
+    let mut owner: BTreeMap<(&str, Timing), &str> = BTreeMap::new();
+    for rule in &active {
+        for &pair in rule.pairs() {
+            assert!(owner.insert(pair, rule.id()).is_none(), "{pair:?} twice");
+        }
+    }
+    assert_eq!(owner.len(), 31);
+    let dropped: BTreeSet<(&str, Timing)> = V2_DROPS.iter().map(|(_, _, pair)| *pair).collect();
+    for pair in SETUP_TIMINGS {
+        assert_eq!(
+            owner.contains_key(&pair),
+            !dropped.contains(&pair),
+            "{pair:?}"
+        );
+    }
+}
+
 /// `stock-data`'s side of the 33 (§0, §7): rule `.3` lists D3 on T4, and C5
 /// leaves observe-only. Red until STR-31 WP-A lands.
 #[test]
@@ -311,7 +395,9 @@ fn d3_and_c5_are_rule_3s() {
 // --------------------------------------------------------------- the scopes
 
 /// Every pair's scope is `D1_SETUP_<SETUP>_<Tn>` — its fact id upper-cased
-/// behind the prefix — and maps back to that pair under its own rule only.
+/// behind the prefix — and maps back to that pair under its own rule only, or
+/// under the other generation of its rule's family (V1 / V2, decision c) when
+/// that one lists the pair too.
 #[test]
 fn scopes_round_trip() {
     assert_eq!(SETUP_SCOPE_PREFIX, "D1_SETUP_");
@@ -330,11 +416,30 @@ fn scopes_round_trip() {
             assert_eq!(rule.pair_of_scope(&scope), Some((setup, timing)));
             assert!(rule.owns_scope(&scope), "{scope}");
             for other in DiscoveryRule::ALL {
-                if other != rule {
-                    assert!(!other.owns_scope(&scope), "{} owns {scope}", other.id());
-                    assert_eq!(other.scope_of((setup, timing)), None);
-                    assert_eq!(other.pair_of_scope(&scope), None);
+                if other == rule {
+                    continue;
                 }
+                let shares = other.kind() == DiscoveryKind::Setups
+                    && family(other) == family(rule)
+                    && other.pairs().contains(&(setup, timing));
+                assert_eq!(
+                    other.owns_scope(&scope),
+                    shares,
+                    "{} and {scope}",
+                    other.id()
+                );
+                assert_eq!(
+                    other.scope_of((setup, timing)).is_some(),
+                    shares,
+                    "{}",
+                    other.id()
+                );
+                assert_eq!(
+                    other.pair_of_scope(&scope).is_some(),
+                    shares,
+                    "{}",
+                    other.id()
+                );
             }
         }
     }
@@ -543,6 +648,8 @@ fn entry_archetypes_follow_the_contract_table() {
         (DiscoveryRule::D1SetupsSpringV1, Recovery, 150),
         (DiscoveryRule::D1SetupsGapFillV1, Recovery, 150),
         (DiscoveryRule::D1SetupsEventV1, Breakout, 300),
+        (DiscoveryRule::D1SetupsBreakoutV2, Breakout, 300),
+        (DiscoveryRule::D1SetupsSpringV2, Recovery, 150),
     ] {
         assert_eq!(rule.entry_archetype(), Some(archetype), "{}", rule.id());
         assert_eq!(archetype.cap_bp(), cap_bp);

@@ -130,8 +130,8 @@ function Get-BoundCapabilities([string[]]$Declared, [string[]]$Derivable, [bool]
 # (lead 97 2026-10-11: a comment of the operator file that is not the fact is not left).
 #   STRUCTURE.SETUPS (STR-31, plan/impl/STR-31-setups.md 1, "Clocks: as BREAKOUT"): host-derived from the daily lake
 #   once per completed D1 bar (composition/derive.rs), carried on the daily provider like STRUCTURE.BREAKOUT.
-#   HIDDEN_GEM.GRADE (STRATEGY.md 3-2, composition/derive_acc.rs): ACC's grade, which S04 1.5.0 reads as its starter's
-#   source axis (optional, CONFIRMATORY: strategies/packages/S04_SWING_BREAKOUT/1.5.0/strategy.toml).
+#   HIDDEN_GEM.GRADE (STRATEGY.md 3-2, composition/derive_acc.rs): ACC's grade, which S04 1.5.1 reads as its starter's
+#   source axis (optional, CONFIRMATORY: strategies/packages/S04_SWING_BREAKOUT/1.5.1/strategy.toml).
 function Get-CapabilityTemplates {
     $daily = @('freshness_clock = "EVENT"', 'class = "NEW_ENTRY"', 'budget_priority = "REQUIRED_LIVE_TRUTH"',
                'timestamp_semantics = "exchange_event_time"', 'revision_policy = "append_revision"')
@@ -144,7 +144,7 @@ function Get-CapabilityTemplates {
     $templates['HIDDEN_GEM.GRADE'] = [pscustomobject]@{
         About = 'HIDDEN_GEM.GRADE (STRATEGY.md 3-2): the host grades HIDDEN_GEM from paths.acc_inputs (composition/derive_acc.rs), carried on the daily provider like the other host-derived daily facts.'
         Keys  = @('provider = "LAKE_D1"') + $daily
-        Notes = @{ 'S04_SWING_BREAKOUT@1.5.0' = 'the starter''s source axis only, its candidates come from the setup discovery - STRATEGY.md 3-5: confirms, never originates' }
+        Notes = @{ 'S04_SWING_BREAKOUT@1.5.1' = 'the starter''s source axis only, its candidates come from the setup discovery - STRATEGY.md 3-5: confirms, never originates' }
     }
     return $templates
 }

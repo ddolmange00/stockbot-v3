@@ -1,18 +1,20 @@
 {
   "schema": "stockbot_setup_priority.v1",
-  "contract": "plan/impl/STR-31-setups.md v1.2 §5",
+  "contract": "plan/impl/STR-31-setups.md v1.14 §5 (decision c, 정민님 2026-10-12)",
   "as_of": "2026-10-12",
   "prereg": {
     "commit": "64d35374",
     "document": "docs/research/2026-10-11-discovery-sets-l2/PREREGISTRATION.md"
   },
   "notes": [
-    "PREREGISTERED rows are the contract §5 prior order, not evidence: measurement = null, value_ppm = 0 (the grand mean μ of a (cap_variant, pm) group with no MEASURED row is 0).",
-    "rank = the global prereg order 1..33 until a measurement exists — unique across the table, so also unique within each package; the producer rewrites it as value descending, ties by prereg_rank.",
+    "PREREGISTERED rows are the contract §5 prior order, not evidence: measurement = null; value_ppm = their (cap_variant, pm) group's μ — 0 for a group with no MEASURED row.",
     "value_ppm = the ranking value in ppm of 1R: shrunk_mean_net_r for a MEASURED row, else the group's μ.",
     "timing = stock_data::screen::setups::Timing::code(); package = ID@VERSION; cap_variant = C<n> with n the package's position_policy.stop_width_cap_pct; pm = the package's fingerprint PM axis (fingerprint.rs pm_policy_version) — pm_axes lists the canonical text each digest covers.",
-    "status LADDER_UNMEASURABLE_V1 = every S04 1.5.0 T2 pair (starters), C4, D2, D3 until harness v2.",
-    "RESEARCH_L2 rows: E1 harness runs ['M0C0', 'M0C8', 'M0C8|S08_EVENT_CONTINUATION@1.0.0'] (package management, M0); 17 MEASURED (DEV n ≥ 100); a (cap_variant, pm) group with no MEASURED row keeps μ = 0."
+    "status LADDER_UNMEASURABLE_V1 = every S04 1.5.1 T2 pair (starters), C4, D2, D3 until harness v2.",
+    "RESEARCH_L2 rows: E1 harness runs ['M0C0', 'M0C8', 'M0C8|S08_EVENT_CONTINUATION@1.0.0'] (package management, M0); 17 MEASURED (DEV n ≥ 100); a (cap_variant, pm) group with no MEASURED row keeps μ = 0.",
+    "S1 order (decision c, 정민님 2026-10-12): rank = S1-A grade first — SELECTS by the S1 edge (C3, then B2 provisional), UNDECIDED by value descending (ties prereg_rank), ADVERSE after, A6 last (its ADVERSE weakens on fired rows: demoted, not removed). value_ppm stays the E1' shrunk net R and no longer orders the table (docs/research/2026-10-12-selection-audit/RESULTS.md).",
+    "DECISION_C exclude (정민님 2026-10-12): pairs ['A4_TIGHT_AFTER_MOVE:T2', 'E2_FAILED_BREAKDOWN:T3'] leave discovery (their rules' V2); the rows of the packages that lost a pair moved to ['S04_SWING_BREAKOUT@1.5.1', 'S10_WYCKOFF_SPRING@1.0.1'] with their measurements as they were — the new versions differ only in the discovery rule (same cap_variant, pm and position body), so each measurement block still names the old version's candidate file.",
+    "D1_BOX_BOTTOM:T4 stays in discovery, ranked ADVERSE before A6 (정민님 2026-10-12: confirm with the Shadow forward — its VAL is against DEV in both S1 (+0.040) and E1' (+0.030 R))."
   ],
   "pm_axes": [
     {
@@ -26,15 +28,125 @@
   ],
   "rows": [
     {
+      "setup": "C3_SMA50_FIRST_TOUCH",
+      "timing": "T4_LIMIT_AT_LINE",
+      "package": "S03S_SWING_PULLBACK_BUY@1.0.0",
+      "cap_variant": "C8",
+      "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
+      "source": "RESEARCH_L2",
+      "status": "MEASURED",
+      "prereg_rank": 19,
+      "rank": 1,
+      "value_ppm": -82818,
+      "max_concurrent": 2,
+      "ladder_dependent": false,
+      "measurement": {
+        "harness": {
+          "generator": "l2_daily.v1",
+          "fill_rule": "d1_trigger_fill.v1",
+          "pm_rule": "swing_ladder_d1.v1",
+          "slip_policy": "l2_slip.v2"
+        },
+        "precision": "BAR_ONLY",
+        "candidate_file_sha256": "350b2a850afcbd44e14fe761266f05808e4e2d86a1278e8e4cec56fc4bf47902",
+        "prereg_commit": "64d35374",
+        "price_policy": "price-policy.2026-10-11.9",
+        "dev_window": [
+          "2011-01-03",
+          "2024-09-30"
+        ],
+        "val_window": [
+          "2024-10-01",
+          "2026-10-08"
+        ],
+        "dev": {
+          "n_trades": 1252,
+          "n_clusters": 158.0,
+          "mean_net_r": -0.0798252396166134,
+          "cluster_se": 0.08697425712412532,
+          "dsr": 0.0
+        },
+        "shrinkage": {
+          "grand_mean": -0.08479059725561598,
+          "tau2": 0.004984284718549991,
+          "weight": 0.3971919456362576,
+          "shrunk_mean_net_r": -0.0828183971942007
+        },
+        "val": {
+          "n_trades": 194,
+          "mean_net_r": -0.2075396907216495,
+          "direction_agrees": true
+        },
+        "management_package": "S04_SWING_BREAKOUT@1.4.0",
+        "management_package_hash": "c57e1cdd784bcc8fb6925050342693e082515d563374ad95e2f96088b1ad9b80",
+        "engine_build": "bca12af1a7dc70f50a960e896b3fd5e3073d2062e644eb470fa4d19e744a7eff"
+      }
+    },
+    {
+      "setup": "B2_FLIP_RETEST",
+      "timing": "T4_LIMIT_AT_LINE",
+      "package": "S04_SWING_RETEST@1.0.0",
+      "cap_variant": "C8",
+      "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
+      "source": "RESEARCH_L2",
+      "status": "MEASURED",
+      "prereg_rank": 15,
+      "rank": 2,
+      "value_ppm": -80366,
+      "max_concurrent": 2,
+      "ladder_dependent": false,
+      "measurement": {
+        "harness": {
+          "generator": "l2_daily.v1",
+          "fill_rule": "d1_trigger_fill.v1",
+          "pm_rule": "swing_ladder_d1.v1",
+          "slip_policy": "l2_slip.v2"
+        },
+        "precision": "BAR_ONLY",
+        "candidate_file_sha256": "350b2a850afcbd44e14fe761266f05808e4e2d86a1278e8e4cec56fc4bf47902",
+        "prereg_commit": "64d35374",
+        "price_policy": "price-policy.2026-10-11.9",
+        "dev_window": [
+          "2011-01-03",
+          "2024-09-30"
+        ],
+        "val_window": [
+          "2024-10-01",
+          "2026-10-08"
+        ],
+        "dev": {
+          "n_trades": 15244,
+          "n_clusters": 165.0,
+          "mean_net_r": -0.078788710312254,
+          "cluster_se": 0.04215755129243411,
+          "dsr": 0.0
+        },
+        "shrinkage": {
+          "grand_mean": -0.08479059725561598,
+          "tau2": 0.004984284718549991,
+          "weight": 0.7371518738136594,
+          "shrunk_mean_net_r": -0.08036629504889896
+        },
+        "val": {
+          "n_trades": 1960,
+          "mean_net_r": 0.2082208163265306,
+          "direction_agrees": false
+        },
+        "management_package": "S04_SWING_BREAKOUT@1.4.0",
+        "management_package_hash": "c57e1cdd784bcc8fb6925050342693e082515d563374ad95e2f96088b1ad9b80",
+        "engine_build": "bca12af1a7dc70f50a960e896b3fd5e3073d2062e644eb470fa4d19e744a7eff"
+      }
+    },
+    {
       "setup": "A8_STAGE2_WEEKLY",
       "timing": "T3_CLOSE_CONFIRM",
-      "package": "S04_SWING_BREAKOUT@1.5.0",
+      "package": "S04_SWING_BREAKOUT@1.5.1",
       "cap_variant": "C8",
       "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
       "source": "RESEARCH_L2",
       "status": "MEASURED",
       "prereg_rank": 12,
-      "rank": 1,
+      "rank": 3,
       "value_ppm": -16158,
       "max_concurrent": 2,
       "ladder_dependent": false,
@@ -89,7 +201,7 @@
       "source": "RESEARCH_L2",
       "status": "MEASURED",
       "prereg_rank": 14,
-      "rank": 2,
+      "rank": 4,
       "value_ppm": -26890,
       "max_concurrent": 2,
       "ladder_dependent": false,
@@ -144,7 +256,7 @@
       "source": "RESEARCH_L2",
       "status": "MEASURED",
       "prereg_rank": 18,
-      "rank": 3,
+      "rank": 5,
       "value_ppm": -28040,
       "max_concurrent": 2,
       "ladder_dependent": false,
@@ -199,7 +311,7 @@
       "source": "RESEARCH_L2",
       "status": "MEASURED",
       "prereg_rank": 17,
-      "rank": 4,
+      "rank": 6,
       "value_ppm": -32947,
       "max_concurrent": 2,
       "ladder_dependent": false,
@@ -254,7 +366,7 @@
       "source": "RESEARCH_L2",
       "status": "MEASURED",
       "prereg_rank": 30,
-      "rank": 5,
+      "rank": 7,
       "value_ppm": -44709,
       "max_concurrent": 2,
       "ladder_dependent": false,
@@ -309,7 +421,7 @@
       "source": "RESEARCH_L2",
       "status": "MEASURED",
       "prereg_rank": 21,
-      "rank": 6,
+      "rank": 8,
       "value_ppm": -53901,
       "max_concurrent": 2,
       "ladder_dependent": false,
@@ -364,7 +476,7 @@
       "source": "RESEARCH_L2",
       "status": "MEASURED",
       "prereg_rank": 16,
-      "rank": 7,
+      "rank": 9,
       "value_ppm": -72551,
       "max_concurrent": 2,
       "ladder_dependent": false,
@@ -411,119 +523,9 @@
       }
     },
     {
-      "setup": "B2_FLIP_RETEST",
-      "timing": "T4_LIMIT_AT_LINE",
-      "package": "S04_SWING_RETEST@1.0.0",
-      "cap_variant": "C8",
-      "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
-      "source": "RESEARCH_L2",
-      "status": "MEASURED",
-      "prereg_rank": 15,
-      "rank": 8,
-      "value_ppm": -80366,
-      "max_concurrent": 2,
-      "ladder_dependent": false,
-      "measurement": {
-        "harness": {
-          "generator": "l2_daily.v1",
-          "fill_rule": "d1_trigger_fill.v1",
-          "pm_rule": "swing_ladder_d1.v1",
-          "slip_policy": "l2_slip.v2"
-        },
-        "precision": "BAR_ONLY",
-        "candidate_file_sha256": "350b2a850afcbd44e14fe761266f05808e4e2d86a1278e8e4cec56fc4bf47902",
-        "prereg_commit": "64d35374",
-        "price_policy": "price-policy.2026-10-11.9",
-        "dev_window": [
-          "2011-01-03",
-          "2024-09-30"
-        ],
-        "val_window": [
-          "2024-10-01",
-          "2026-10-08"
-        ],
-        "dev": {
-          "n_trades": 15244,
-          "n_clusters": 165.0,
-          "mean_net_r": -0.078788710312254,
-          "cluster_se": 0.04215755129243411,
-          "dsr": 0.0
-        },
-        "shrinkage": {
-          "grand_mean": -0.08479059725561598,
-          "tau2": 0.004984284718549991,
-          "weight": 0.7371518738136594,
-          "shrunk_mean_net_r": -0.08036629504889896
-        },
-        "val": {
-          "n_trades": 1960,
-          "mean_net_r": 0.2082208163265306,
-          "direction_agrees": false
-        },
-        "management_package": "S04_SWING_BREAKOUT@1.4.0",
-        "management_package_hash": "c57e1cdd784bcc8fb6925050342693e082515d563374ad95e2f96088b1ad9b80",
-        "engine_build": "bca12af1a7dc70f50a960e896b3fd5e3073d2062e644eb470fa4d19e744a7eff"
-      }
-    },
-    {
-      "setup": "C3_SMA50_FIRST_TOUCH",
-      "timing": "T4_LIMIT_AT_LINE",
-      "package": "S03S_SWING_PULLBACK_BUY@1.0.0",
-      "cap_variant": "C8",
-      "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
-      "source": "RESEARCH_L2",
-      "status": "MEASURED",
-      "prereg_rank": 19,
-      "rank": 9,
-      "value_ppm": -82818,
-      "max_concurrent": 2,
-      "ladder_dependent": false,
-      "measurement": {
-        "harness": {
-          "generator": "l2_daily.v1",
-          "fill_rule": "d1_trigger_fill.v1",
-          "pm_rule": "swing_ladder_d1.v1",
-          "slip_policy": "l2_slip.v2"
-        },
-        "precision": "BAR_ONLY",
-        "candidate_file_sha256": "350b2a850afcbd44e14fe761266f05808e4e2d86a1278e8e4cec56fc4bf47902",
-        "prereg_commit": "64d35374",
-        "price_policy": "price-policy.2026-10-11.9",
-        "dev_window": [
-          "2011-01-03",
-          "2024-09-30"
-        ],
-        "val_window": [
-          "2024-10-01",
-          "2026-10-08"
-        ],
-        "dev": {
-          "n_trades": 1252,
-          "n_clusters": 158.0,
-          "mean_net_r": -0.0798252396166134,
-          "cluster_se": 0.08697425712412532,
-          "dsr": 0.0
-        },
-        "shrinkage": {
-          "grand_mean": -0.08479059725561598,
-          "tau2": 0.004984284718549991,
-          "weight": 0.3971919456362576,
-          "shrunk_mean_net_r": -0.0828183971942007
-        },
-        "val": {
-          "n_trades": 194,
-          "mean_net_r": -0.2075396907216495,
-          "direction_agrees": true
-        },
-        "management_package": "S04_SWING_BREAKOUT@1.4.0",
-        "management_package_hash": "c57e1cdd784bcc8fb6925050342693e082515d563374ad95e2f96088b1ad9b80",
-        "engine_build": "bca12af1a7dc70f50a960e896b3fd5e3073d2062e644eb470fa4d19e744a7eff"
-      }
-    },
-    {
       "setup": "A1_52W_HIGH",
       "timing": "T2_LINE_CROSS",
-      "package": "S04_SWING_BREAKOUT@1.5.0",
+      "package": "S04_SWING_BREAKOUT@1.5.1",
       "cap_variant": "C8",
       "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
       "source": "PREREGISTERED",
@@ -538,7 +540,7 @@
     {
       "setup": "A2_BOX_BREAKOUT",
       "timing": "T2_LINE_CROSS",
-      "package": "S04_SWING_BREAKOUT@1.5.0",
+      "package": "S04_SWING_BREAKOUT@1.5.1",
       "cap_variant": "C8",
       "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
       "source": "PREREGISTERED",
@@ -553,7 +555,7 @@
     {
       "setup": "A3_CUP_HANDLE",
       "timing": "T2_LINE_CROSS",
-      "package": "S04_SWING_BREAKOUT@1.5.0",
+      "package": "S04_SWING_BREAKOUT@1.5.1",
       "cap_variant": "C8",
       "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
       "source": "PREREGISTERED",
@@ -568,7 +570,7 @@
     {
       "setup": "A3_VCP",
       "timing": "T2_LINE_CROSS",
-      "package": "S04_SWING_BREAKOUT@1.5.0",
+      "package": "S04_SWING_BREAKOUT@1.5.1",
       "cap_variant": "C8",
       "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
       "source": "PREREGISTERED",
@@ -583,7 +585,7 @@
     {
       "setup": "A3_DOUBLE_BOTTOM",
       "timing": "T2_LINE_CROSS",
-      "package": "S04_SWING_BREAKOUT@1.5.0",
+      "package": "S04_SWING_BREAKOUT@1.5.1",
       "cap_variant": "C8",
       "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
       "source": "PREREGISTERED",
@@ -598,7 +600,7 @@
     {
       "setup": "A3_FLAT_BASE",
       "timing": "T2_LINE_CROSS",
-      "package": "S04_SWING_BREAKOUT@1.5.0",
+      "package": "S04_SWING_BREAKOUT@1.5.1",
       "cap_variant": "C8",
       "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
       "source": "PREREGISTERED",
@@ -611,14 +613,14 @@
       "measurement": null
     },
     {
-      "setup": "A4_TIGHT_AFTER_MOVE",
+      "setup": "A5_HIGH_TIGHT_FLAG",
       "timing": "T2_LINE_CROSS",
-      "package": "S04_SWING_BREAKOUT@1.5.0",
+      "package": "S04_SWING_BREAKOUT@1.5.1",
       "cap_variant": "C8",
       "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
       "source": "PREREGISTERED",
       "status": "LADDER_UNMEASURABLE_V1",
-      "prereg_rank": 7,
+      "prereg_rank": 8,
       "rank": 16,
       "value_ppm": -84791,
       "max_concurrent": 2,
@@ -627,29 +629,14 @@
     },
     {
       "setup": "A5_HIGH_TIGHT_FLAG",
-      "timing": "T2_LINE_CROSS",
-      "package": "S04_SWING_BREAKOUT@1.5.0",
-      "cap_variant": "C8",
-      "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
-      "source": "PREREGISTERED",
-      "status": "LADDER_UNMEASURABLE_V1",
-      "prereg_rank": 8,
-      "rank": 17,
-      "value_ppm": -84791,
-      "max_concurrent": 2,
-      "ladder_dependent": true,
-      "measurement": null
-    },
-    {
-      "setup": "A5_HIGH_TIGHT_FLAG",
       "timing": "T3_CLOSE_CONFIRM",
-      "package": "S04_SWING_BREAKOUT@1.5.0",
+      "package": "S04_SWING_BREAKOUT@1.5.1",
       "cap_variant": "C8",
       "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
       "source": "RESEARCH_L2",
       "status": "MEASUREMENT_INSUFFICIENT",
       "prereg_rank": 9,
-      "rank": 18,
+      "rank": 17,
       "value_ppm": -84791,
       "max_concurrent": 2,
       "ladder_dependent": false,
@@ -696,30 +683,15 @@
       }
     },
     {
-      "setup": "A6_DONCHIAN_20",
-      "timing": "T2_LINE_CROSS",
-      "package": "S04_SWING_BREAKOUT@1.5.0",
-      "cap_variant": "C8",
-      "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
-      "source": "PREREGISTERED",
-      "status": "LADDER_UNMEASURABLE_V1",
-      "prereg_rank": 10,
-      "rank": 19,
-      "value_ppm": -84791,
-      "max_concurrent": 2,
-      "ladder_dependent": true,
-      "measurement": null
-    },
-    {
       "setup": "A7_DONCHIAN_55",
       "timing": "T2_LINE_CROSS",
-      "package": "S04_SWING_BREAKOUT@1.5.0",
+      "package": "S04_SWING_BREAKOUT@1.5.1",
       "cap_variant": "C8",
       "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
       "source": "PREREGISTERED",
       "status": "LADDER_UNMEASURABLE_V1",
       "prereg_rank": 11,
-      "rank": 20,
+      "rank": 18,
       "value_ppm": -84791,
       "max_concurrent": 2,
       "ladder_dependent": true,
@@ -728,13 +700,13 @@
     {
       "setup": "A9_CONVERGING_LINES",
       "timing": "T2_LINE_CROSS",
-      "package": "S04_SWING_BREAKOUT@1.5.0",
+      "package": "S04_SWING_BREAKOUT@1.5.1",
       "cap_variant": "C8",
       "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
       "source": "PREREGISTERED",
       "status": "LADDER_UNMEASURABLE_V1",
       "prereg_rank": 13,
-      "rank": 21,
+      "rank": 19,
       "value_ppm": -84791,
       "max_concurrent": 2,
       "ladder_dependent": true,
@@ -749,7 +721,7 @@
       "source": "PREREGISTERED",
       "status": "LADDER_UNMEASURABLE_V1",
       "prereg_rank": 20,
-      "rank": 22,
+      "rank": 20,
       "value_ppm": -84791,
       "max_concurrent": 2,
       "ladder_dependent": true,
@@ -764,7 +736,7 @@
       "source": "PREREGISTERED",
       "status": "LADDER_UNMEASURABLE_V1",
       "prereg_rank": 24,
-      "rank": 23,
+      "rank": 21,
       "value_ppm": -84791,
       "max_concurrent": 2,
       "ladder_dependent": true,
@@ -779,7 +751,7 @@
       "source": "PREREGISTERED",
       "status": "LADDER_UNMEASURABLE_V1",
       "prereg_rank": 25,
-      "rank": 24,
+      "rank": 22,
       "value_ppm": -84791,
       "max_concurrent": 2,
       "ladder_dependent": true,
@@ -794,7 +766,7 @@
       "source": "RESEARCH_L2",
       "status": "MEASUREMENT_INSUFFICIENT",
       "prereg_rank": 33,
-      "rank": 25,
+      "rank": 23,
       "value_ppm": -84791,
       "max_concurrent": 2,
       "ladder_dependent": false,
@@ -849,7 +821,7 @@
       "source": "RESEARCH_L2",
       "status": "MEASURED",
       "prereg_rank": 22,
-      "rank": 26,
+      "rank": 24,
       "value_ppm": -105942,
       "max_concurrent": 2,
       "ladder_dependent": false,
@@ -904,7 +876,7 @@
       "source": "RESEARCH_L2",
       "status": "MEASURED",
       "prereg_rank": 29,
-      "rank": 27,
+      "rank": 25,
       "value_ppm": -114127,
       "max_concurrent": 2,
       "ladder_dependent": false,
@@ -959,7 +931,7 @@
       "source": "RESEARCH_L2",
       "status": "MEASURED",
       "prereg_rank": 32,
-      "rank": 28,
+      "rank": 26,
       "value_ppm": -133150,
       "max_concurrent": 2,
       "ladder_dependent": false,
@@ -1006,16 +978,16 @@
       }
     },
     {
-      "setup": "E2_FAILED_BREAKDOWN",
+      "setup": "E3_CRR_RECLAIM",
       "timing": "T3_CLOSE_CONFIRM",
-      "package": "S10_WYCKOFF_SPRING@1.0.0",
+      "package": "S09_VALUE_PULLBACK_BUY@1.0.0",
       "cap_variant": "C8",
       "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
       "source": "RESEARCH_L2",
       "status": "MEASURED",
-      "prereg_rank": 27,
-      "rank": 29,
-      "value_ppm": -140907,
+      "prereg_rank": 28,
+      "rank": 27,
+      "value_ppm": -151336,
       "max_concurrent": 2,
       "ladder_dependent": false,
       "measurement": {
@@ -1038,25 +1010,135 @@
           "2026-10-08"
         ],
         "dev": {
-          "n_trades": 20139,
-          "n_clusters": 164.0,
-          "mean_net_r": -0.1586056755548935,
-          "cluster_se": 0.03964889486087934,
+          "n_trades": 110,
+          "n_clusters": 68.0,
+          "mean_net_r": -0.25992,
+          "cluster_se": 0.09018332313374199,
           "dsr": 0.0
         },
         "shrinkage": {
           "grand_mean": -0.08479059725561598,
           "tau2": 0.004984284718549991,
-          "weight": 0.7602260164456174,
-          "shrunk_mean_net_r": -0.14090674018469707
+          "weight": 0.3799774688940149,
+          "shrunk_mean_net_r": -0.15133582443934757
         },
         "val": {
-          "n_trades": 2988,
-          "mean_net_r": -0.011721753681392232,
+          "n_trades": 17,
+          "mean_net_r": 0.21028235294117648,
+          "direction_agrees": false
+        },
+        "management_package": "S04_SWING_BREAKOUT@1.4.0",
+        "management_package_hash": "c57e1cdd784bcc8fb6925050342693e082515d563374ad95e2f96088b1ad9b80",
+        "engine_build": "bca12af1a7dc70f50a960e896b3fd5e3073d2062e644eb470fa4d19e744a7eff"
+      }
+    },
+    {
+      "setup": "E1_SPRING",
+      "timing": "T3_CLOSE_CONFIRM",
+      "package": "S10_WYCKOFF_SPRING@1.0.1",
+      "cap_variant": "C8",
+      "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
+      "source": "RESEARCH_L2",
+      "status": "MEASURED",
+      "prereg_rank": 26,
+      "rank": 28,
+      "value_ppm": -154218,
+      "max_concurrent": 2,
+      "ladder_dependent": false,
+      "measurement": {
+        "harness": {
+          "generator": "l2_daily.v1",
+          "fill_rule": "d1_trigger_fill.v1",
+          "pm_rule": "swing_ladder_d1.v1",
+          "slip_policy": "l2_slip.v2"
+        },
+        "precision": "BAR_ONLY",
+        "candidate_file_sha256": "350b2a850afcbd44e14fe761266f05808e4e2d86a1278e8e4cec56fc4bf47902",
+        "prereg_commit": "64d35374",
+        "price_policy": "price-policy.2026-10-11.9",
+        "dev_window": [
+          "2011-01-03",
+          "2024-09-30"
+        ],
+        "val_window": [
+          "2024-10-01",
+          "2026-10-08"
+        ],
+        "dev": {
+          "n_trades": 35912,
+          "n_clusters": 165.0,
+          "mean_net_r": -0.17310891345511248,
+          "cluster_se": 0.03682711876974589,
+          "dsr": 0.0
+        },
+        "shrinkage": {
+          "grand_mean": -0.08479059725561598,
+          "tau2": 0.004984284718549991,
+          "weight": 0.7861001339955596,
+          "shrunk_mean_net_r": -0.1542176374543024
+        },
+        "val": {
+          "n_trades": 5175,
+          "mean_net_r": -0.07982038647342994,
           "direction_agrees": true
         },
         "management_package": "S04_SWING_BREAKOUT@1.4.0",
         "management_package_hash": "c57e1cdd784bcc8fb6925050342693e082515d563374ad95e2f96088b1ad9b80",
+        "engine_build": "bca12af1a7dc70f50a960e896b3fd5e3073d2062e644eb470fa4d19e744a7eff"
+      }
+    },
+    {
+      "setup": "F1_EPISODIC_PIVOT",
+      "timing": "T1_OPEN_RANGE",
+      "package": "S08_EVENT_CONTINUATION@1.0.0",
+      "cap_variant": "C8",
+      "pm": "4.0.0+SWING_PM_V4@1.0.0#a4619b84231232eb99637b4454c1ca5dd923702d194e6492c3685c7a60891524",
+      "source": "RESEARCH_L2",
+      "status": "MEASURED",
+      "prereg_rank": 31,
+      "rank": 29,
+      "value_ppm": -281918,
+      "max_concurrent": 2,
+      "ladder_dependent": false,
+      "measurement": {
+        "harness": {
+          "generator": "l2_daily.v1",
+          "fill_rule": "d1_trigger_fill.v1",
+          "pm_rule": "swing_ladder_d1.v1",
+          "slip_policy": "l2_slip.v2"
+        },
+        "precision": "BAR_ONLY",
+        "candidate_file_sha256": "5445936dd30de6974f1b7c6e46f08c81daa0747821ce9a96983674894287b7aa",
+        "prereg_commit": "64d35374",
+        "price_policy": "price-policy.2026-10-11.9",
+        "dev_window": [
+          "2011-01-03",
+          "2024-09-30"
+        ],
+        "val_window": [
+          "2024-10-01",
+          "2026-10-08"
+        ],
+        "dev": {
+          "n_trades": 116,
+          "n_clusters": 70.0,
+          "mean_net_r": -0.4091870689655172,
+          "cluster_se": 0.23277166094080423,
+          "dsr": null
+        },
+        "shrinkage": {
+          "grand_mean": -0.20753352595192376,
+          "tau2": 0.03166759950856799,
+          "weight": 0.36887022594268976,
+          "shrunk_mean_net_r": -0.2819175139254919
+        },
+        "val": {
+          "n_trades": 14,
+          "mean_net_r": 0.42745714285714287,
+          "direction_agrees": false
+        },
+        "management_package": "S08_EVENT_CONTINUATION@1.0.0",
+        "management_package_hash": "e66f7e2e379bcb03c304c6f5dd093593b8562ca3b7d36a328f0f4d35244fb639",
         "engine_build": "bca12af1a7dc70f50a960e896b3fd5e3073d2062e644eb470fa4d19e744a7eff"
       }
     },
@@ -1116,169 +1198,19 @@
       }
     },
     {
-      "setup": "E3_CRR_RECLAIM",
-      "timing": "T3_CLOSE_CONFIRM",
-      "package": "S09_VALUE_PULLBACK_BUY@1.0.0",
+      "setup": "A6_DONCHIAN_20",
+      "timing": "T2_LINE_CROSS",
+      "package": "S04_SWING_BREAKOUT@1.5.1",
       "cap_variant": "C8",
       "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
-      "source": "RESEARCH_L2",
-      "status": "MEASURED",
-      "prereg_rank": 28,
+      "source": "PREREGISTERED",
+      "status": "LADDER_UNMEASURABLE_V1",
+      "prereg_rank": 10,
       "rank": 31,
-      "value_ppm": -151336,
+      "value_ppm": -84791,
       "max_concurrent": 2,
-      "ladder_dependent": false,
-      "measurement": {
-        "harness": {
-          "generator": "l2_daily.v1",
-          "fill_rule": "d1_trigger_fill.v1",
-          "pm_rule": "swing_ladder_d1.v1",
-          "slip_policy": "l2_slip.v2"
-        },
-        "precision": "BAR_ONLY",
-        "candidate_file_sha256": "350b2a850afcbd44e14fe761266f05808e4e2d86a1278e8e4cec56fc4bf47902",
-        "prereg_commit": "64d35374",
-        "price_policy": "price-policy.2026-10-11.9",
-        "dev_window": [
-          "2011-01-03",
-          "2024-09-30"
-        ],
-        "val_window": [
-          "2024-10-01",
-          "2026-10-08"
-        ],
-        "dev": {
-          "n_trades": 110,
-          "n_clusters": 68.0,
-          "mean_net_r": -0.25992,
-          "cluster_se": 0.09018332313374199,
-          "dsr": 0.0
-        },
-        "shrinkage": {
-          "grand_mean": -0.08479059725561598,
-          "tau2": 0.004984284718549991,
-          "weight": 0.3799774688940149,
-          "shrunk_mean_net_r": -0.15133582443934757
-        },
-        "val": {
-          "n_trades": 17,
-          "mean_net_r": 0.21028235294117648,
-          "direction_agrees": false
-        },
-        "management_package": "S04_SWING_BREAKOUT@1.4.0",
-        "management_package_hash": "c57e1cdd784bcc8fb6925050342693e082515d563374ad95e2f96088b1ad9b80",
-        "engine_build": "bca12af1a7dc70f50a960e896b3fd5e3073d2062e644eb470fa4d19e744a7eff"
-      }
-    },
-    {
-      "setup": "E1_SPRING",
-      "timing": "T3_CLOSE_CONFIRM",
-      "package": "S10_WYCKOFF_SPRING@1.0.0",
-      "cap_variant": "C8",
-      "pm": "4.0.0+SWING_PM_V4@1.0.0#1f1c5c0d99ba4ecd05bd1c25b603ce709bf758321d6867760d24676142173f10",
-      "source": "RESEARCH_L2",
-      "status": "MEASURED",
-      "prereg_rank": 26,
-      "rank": 32,
-      "value_ppm": -154218,
-      "max_concurrent": 2,
-      "ladder_dependent": false,
-      "measurement": {
-        "harness": {
-          "generator": "l2_daily.v1",
-          "fill_rule": "d1_trigger_fill.v1",
-          "pm_rule": "swing_ladder_d1.v1",
-          "slip_policy": "l2_slip.v2"
-        },
-        "precision": "BAR_ONLY",
-        "candidate_file_sha256": "350b2a850afcbd44e14fe761266f05808e4e2d86a1278e8e4cec56fc4bf47902",
-        "prereg_commit": "64d35374",
-        "price_policy": "price-policy.2026-10-11.9",
-        "dev_window": [
-          "2011-01-03",
-          "2024-09-30"
-        ],
-        "val_window": [
-          "2024-10-01",
-          "2026-10-08"
-        ],
-        "dev": {
-          "n_trades": 35912,
-          "n_clusters": 165.0,
-          "mean_net_r": -0.17310891345511248,
-          "cluster_se": 0.03682711876974589,
-          "dsr": 0.0
-        },
-        "shrinkage": {
-          "grand_mean": -0.08479059725561598,
-          "tau2": 0.004984284718549991,
-          "weight": 0.7861001339955596,
-          "shrunk_mean_net_r": -0.1542176374543024
-        },
-        "val": {
-          "n_trades": 5175,
-          "mean_net_r": -0.07982038647342994,
-          "direction_agrees": true
-        },
-        "management_package": "S04_SWING_BREAKOUT@1.4.0",
-        "management_package_hash": "c57e1cdd784bcc8fb6925050342693e082515d563374ad95e2f96088b1ad9b80",
-        "engine_build": "bca12af1a7dc70f50a960e896b3fd5e3073d2062e644eb470fa4d19e744a7eff"
-      }
-    },
-    {
-      "setup": "F1_EPISODIC_PIVOT",
-      "timing": "T1_OPEN_RANGE",
-      "package": "S08_EVENT_CONTINUATION@1.0.0",
-      "cap_variant": "C8",
-      "pm": "4.0.0+SWING_PM_V4@1.0.0#a4619b84231232eb99637b4454c1ca5dd923702d194e6492c3685c7a60891524",
-      "source": "RESEARCH_L2",
-      "status": "MEASURED",
-      "prereg_rank": 31,
-      "rank": 33,
-      "value_ppm": -281918,
-      "max_concurrent": 2,
-      "ladder_dependent": false,
-      "measurement": {
-        "harness": {
-          "generator": "l2_daily.v1",
-          "fill_rule": "d1_trigger_fill.v1",
-          "pm_rule": "swing_ladder_d1.v1",
-          "slip_policy": "l2_slip.v2"
-        },
-        "precision": "BAR_ONLY",
-        "candidate_file_sha256": "5445936dd30de6974f1b7c6e46f08c81daa0747821ce9a96983674894287b7aa",
-        "prereg_commit": "64d35374",
-        "price_policy": "price-policy.2026-10-11.9",
-        "dev_window": [
-          "2011-01-03",
-          "2024-09-30"
-        ],
-        "val_window": [
-          "2024-10-01",
-          "2026-10-08"
-        ],
-        "dev": {
-          "n_trades": 116,
-          "n_clusters": 70.0,
-          "mean_net_r": -0.4091870689655172,
-          "cluster_se": 0.23277166094080423,
-          "dsr": null
-        },
-        "shrinkage": {
-          "grand_mean": -0.20753352595192376,
-          "tau2": 0.03166759950856799,
-          "weight": 0.36887022594268976,
-          "shrunk_mean_net_r": -0.2819175139254919
-        },
-        "val": {
-          "n_trades": 14,
-          "mean_net_r": 0.42745714285714287,
-          "direction_agrees": false
-        },
-        "management_package": "S08_EVENT_CONTINUATION@1.0.0",
-        "management_package_hash": "e66f7e2e379bcb03c304c6f5dd093593b8562ca3b7d36a328f0f4d35244fb639",
-        "engine_build": "bca12af1a7dc70f50a960e896b3fd5e3073d2062e644eb470fa4d19e744a7eff"
-      }
+      "ladder_dependent": true,
+      "measurement": null
     }
   ]
 }

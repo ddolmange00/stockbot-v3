@@ -6,7 +6,7 @@
 //! first. They carry only what stage 3 reads plus the sections `RawPackage`
 //! requires to deserialize.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::CandidateId;
@@ -560,13 +560,15 @@ fn the_builtin_library_declares_one_kind_and_tier_per_id() {
             ("ACC_PM_V1", "POSITION", "1.0.0", "B"),
             ("ACC_SCENARIO_FACTORY_V1", "SCENARIO", "1.0.0", "B"),
             ("D1_BREAKOUT_DETECTORS_V1", "DISCOVERY", "1.0.0", "A"),
-            // STR-31: the eight setup discovery rules.
+            // STR-31: the eight setup discovery rules, and decision c's two V2.
             ("D1_SETUPS_BREAKOUT_V1", "DISCOVERY", "1.0.0", "A"),
+            ("D1_SETUPS_BREAKOUT_V2", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_EVENT_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_GAP_FILL_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_PULLBACK_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_RETEST_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_SPRING_V1", "DISCOVERY", "1.0.0", "A"),
+            ("D1_SETUPS_SPRING_V2", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_TREND_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_VALUE_V1", "DISCOVERY", "1.0.0", "A"),
             ("EQUAL_12_TRANCHE_V1", "ACCUMULATION_PLAN", "1.0.0", "B"),
@@ -812,15 +814,16 @@ fn the_discovery_site_is_resolved_before_every_other_site() {
 }
 
 /// The rule a discovery pin selects, and the facts S-4b fixed for it (lead
-/// decisions C14, C15) and STR-31 for the eight setup rules
-/// (`plan/impl/STR-31-setups.md` §2, §2-1; their pairs and scopes are
-/// `golden_setup_rules.rs`'). Selection is by the exact pin; the registry holds
-/// a discovery policy for each rule this build implements, requiring the bars
-/// its detectors read and, for a setup rule, the setup facts.
+/// decisions C14, C15) and STR-31 for the eight setup rules and decision c's
+/// two V2 rules (`plan/impl/STR-31-setups.md` §2, §2-1, v1.14; their pairs
+/// and scopes are `golden_setup_rules.rs`'). Selection is by the exact pin;
+/// the registry holds a discovery policy for each rule this build implements,
+/// requiring the bars its detectors read and, for a setup rule, the setup
+/// facts.
 #[test]
 fn every_discovery_rule_is_registered_at_its_exact_pin() {
     let rule = DiscoveryRule::D1BreakoutDetectorsV1;
-    assert_eq!(DiscoveryRule::ALL.len(), 9);
+    assert_eq!(DiscoveryRule::ALL.len(), 11);
     assert_eq!(DiscoveryRule::ALL[0], rule);
     assert_eq!(rule.id(), "D1_BREAKOUT_DETECTORS_V1");
     assert_eq!(rule.version(), policy::BUILTIN_VERSION);
@@ -853,6 +856,8 @@ fn every_discovery_rule_is_registered_at_its_exact_pin() {
             "D1_SETUPS_SPRING_V1",
             "D1_SETUPS_GAP_FILL_V1",
             "D1_SETUPS_EVENT_V1",
+            "D1_SETUPS_BREAKOUT_V2",
+            "D1_SETUPS_SPRING_V2",
         ]
     );
     for rule in &DiscoveryRule::ALL[1..] {
@@ -913,11 +918,18 @@ fn every_discovery_rule_is_registered_at_its_exact_pin() {
 
 /// The rule's scopes and horizon are what a discovery signal is built from, so
 /// they have to be a valid signal and a valid candidate identity part — the
-/// breakout rule's one scope and every setup pair's scope. No two rules share
-/// a scope.
+/// breakout rule's one scope and every setup pair's scope. No two rule
+/// families share a scope; decision c's V2 rules share their V1's (contract
+/// v1.14).
 #[test]
 fn a_rule_scope_and_horizon_form_a_candidate_identity() {
-    let mut every_scope: Vec<String> = Vec::new();
+    // A rule's family: its id without the generation suffix.
+    let family = |rule: DiscoveryRule| {
+        rule.id()
+            .rsplit_once('_')
+            .map_or(rule.id(), |(head, _)| head)
+    };
+    let mut every_scope: Vec<(String, &str)> = Vec::new();
     for rule in DiscoveryRule::ALL {
         let scopes: Vec<String> = match rule.structural_scope() {
             Some(scope) => vec![scope.to_owned()],
@@ -949,11 +961,14 @@ fn a_rule_scope_and_horizon_form_a_candidate_identity() {
                 1,
             )
             .expect("the rule's scope is a valid candidate id part");
-            every_scope.push(scope);
+            every_scope.push((scope, family(rule)));
         }
     }
-    // The breakout scope and the 33 pair scopes, each once.
-    let distinct: BTreeSet<&str> = every_scope.iter().map(String::as_str).collect();
-    assert_eq!(distinct.len(), every_scope.len());
-    assert_eq!(every_scope.len(), 1 + 33);
+    // The breakout scope and the 33 pair scopes, each in one family.
+    let mut family_of: BTreeMap<&str, &str> = BTreeMap::new();
+    for (scope, family) in &every_scope {
+        let held = family_of.entry(scope.as_str()).or_insert(*family);
+        assert_eq!(*held, *family, "{scope} in two families");
+    }
+    assert_eq!(family_of.len(), 1 + 33);
 }

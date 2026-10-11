@@ -316,10 +316,11 @@ impl Pick {
         Pick::of(S08, instrument, setup, timing)
     }
 
-    /// S04 1.5.0's `setup` on `timing` on `instrument`.
+    /// S04 1.5.1's `setup` on `timing` on `instrument` (decision c: 1.5.0 but
+    /// A4 on T2).
     const fn s04(instrument: &'static str, setup: &'static str, timing: Timing) -> Pick {
         Pick {
-            version: "1.5.0",
+            version: "1.5.1",
             ..Pick::of(S04, instrument, setup, timing)
         }
     }
@@ -450,10 +451,10 @@ impl Fixture {
         self
     }
 
-    /// S04 1.5.0 alone (it requires `STRUCTURE.ZONES`, which a test tapes).
+    /// S04 1.5.1 alone (it requires `STRUCTURE.ZONES`, which a test tapes).
     fn s04(picks: &[Pick]) -> Fixture {
         Fixture::of(
-            ("S04_SWING_BREAKOUT/1.5.0", "S04_SWING_BREAKOUT@1.5.0"),
+            ("S04_SWING_BREAKOUT/1.5.1", "S04_SWING_BREAKOUT@1.5.1"),
             picks,
         )
     }
@@ -2602,7 +2603,7 @@ fn paced(lake: &Path) {
     );
 }
 
-/// STR-31 §4 (T2 row, S04 1.5.0's A2) and `STRATEGY.md` §4-1 EXIT_BY_AVG: the
+/// STR-31 §4 (T2 row, S04 1.5.1's A2) and `STRATEGY.md` §4-1 EXIT_BY_AVG: the
 /// box breakout arms and fires on a completed `M15` close over `E × 1.001`
 /// only with the session's pace confirmed — the 09:15 bar closes under the
 /// box and fires nothing; a print of 200,000 shares at 09:29 puts the RVOL
