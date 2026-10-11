@@ -146,6 +146,8 @@ SPWR·STRR·TRON·RMSG·YDES·QNME·CYCN·INHD 는 배포 유니버스 밖이다
 
 **권고:** 레인이 분리될 때까지 ARIS·B 를 배포 유니버스에서 빼거나, 이음매에 사건 행을 둔다(97/대표님 결정). 두 종목의 실제 판정은 탐침 결과에서 확인한다.
 
+**결정(리드 97, 같은 날):** 5a 의 `IDENTITY_CHANGE` 판정으로 9 레인을 새 회사 첫 세션 앞에서 자른다([reader_cut.md](2026-10-11-us-lane-identity/reader_cut.md)). 결과: ARIS = warmup 미달 fail-closed, B = Barrick 357봉. 구현 af, B·C0 다음.
+
 ## 6. runner_inputs 생산 상태
 
 | 입력(소비자) | 생산자·최신 산출 | 판정 |
@@ -212,7 +214,16 @@ scripts\ops\data_jobs\symbol_features.py --phase kr_status_hot --hot-demand C:\s
 
 hot_demand 가 10-04 것이라 "stale hot demand — following the last set" 으로 돈다. 대상 수가 아니라 호출·정규화·행 형식이 정상인지 보는 시험이다.
 
-## 8. 확인한 범위와 못 한 것
+## 8. 공백 목록 (기록만 — 리드 2026-10-11)
+
+| 공백 | 영향 | 상태 |
+|---|---|---|
+| `SECTOR_RS.MAP` route 없음 — derive_grade 가 S04 등급 안에서만 업종 RS 지도를 만들고 capability 상태로 게시하지 않는다(`stock-strategy/src/registry/capability.rs:334` "not routed", 호스트 파생 목록 밖) | 매매 영향 0: 선택 capability 는 막지 않고, `DEGRADE_GRADE` 적용 코드가 없다. 결정 표지·완결성 리포트에 "선택 결손" 으로만 보인다 | 기록만, 지금 구현 안 함 |
+| KR 펀드 3종목(088980 맥쿼리인프라·094800 맵스리얼티·415640 KB발해인프라) acc_inputs 스냅샷 미포함 → 공시 게이트(A11) 불명 | kr_status 를 넓혀도(후속 ②) 이 셋은 A11 에서 계속 신규 진입 불가(fail-closed) | 별도 항목 — acc_inputs KR 대상 확장 필요 |
+
+설계·결정: [후속 설계안](2026-10-11-readiness-followups-design.md).
+
+## 9. 확인한 범위와 못 한 것
 
 **확인했다:**
 
