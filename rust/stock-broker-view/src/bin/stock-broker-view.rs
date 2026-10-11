@@ -18,6 +18,13 @@
 //! stock-broker-view migrate --repo-root <repo> [--db <new store>]
 //!     the legacy JSON files → a new store, read back and compared (report on
 //!     stdout; exit 0 only when every table is equal).
+//!
+//! stock-broker-view recompute-capital --repo-root <repo> [--db <store>] [--apply]
+//!     the stored capital_snapshot.v1 samples restated as v2 from their kept
+//!     snapshots (`recompute`): a dry run by default (read-only, nothing
+//!     written), `--apply` writes. Report on stdout (days, statuses, fields —
+//!     no amount); exit 0 when every v1 sample with a kept snapshot was (or
+//!     would be) restated, 1 when one was kept for its figures, 2 on failure.
 //! ```
 //!
 //! No value of the env file, the salt, a token or the raw account number is
@@ -38,7 +45,7 @@ use stock_broker_view::service::{
     self, CycleReport, Paths, SERVICE_CODE, Service, drain_refresh_requests, now_us,
 };
 use stock_broker_view::store::{DB_REL, Store};
-use stock_broker_view::{env, migrate};
+use stock_broker_view::{env, migrate, recompute};
 
 struct Options {
     state_dir: Option<PathBuf>,
@@ -50,6 +57,8 @@ struct Options {
     once: bool,
     contract_check: bool,
     migrate: bool,
+    recompute_capital: bool,
+    apply: bool,
     db: Option<PathBuf>,
 }
 
@@ -64,12 +73,17 @@ fn parse(argv: &[String]) -> Result<Options, String> {
         once: false,
         contract_check: false,
         migrate: false,
+        recompute_capital: false,
+        apply: false,
         db: None,
     };
     let mut args = argv.iter().skip(1).peekable();
     if let Some(first) = args.peek() {
         if first.as_str() == "migrate" {
             options.migrate = true;
+            args.next();
+        } else if first.as_str() == "recompute-capital" {
+            options.recompute_capital = true;
             args.next();
         } else if !first.starts_with('-') {
             options.state_dir = Some(PathBuf::from(first.as_str()));
@@ -103,8 +117,12 @@ fn parse(argv: &[String]) -> Result<Options, String> {
             "--db" => options.db = Some(PathBuf::from(value()?)),
             "--once" => options.once = true,
             "--contract-check" => options.contract_check = true,
+            "--apply" => options.apply = true,
             other => return Err(format!("unknown argument {other}")),
         }
+    }
+    if options.apply && !options.recompute_capital {
+        return Err("--apply belongs to recompute-capital".into());
     }
     Ok(options)
 }
@@ -432,6 +450,36 @@ fn run_migrate(options: &Options) -> ExitCode {
     }
 }
 
+fn run_recompute_capital(options: &Options) -> ExitCode {
+    let db = options
+        .db
+        .clone()
+        .unwrap_or_else(|| options.repo_root.join(DB_REL));
+    let at_utc = stock_broker_view::py::isoformat_utc(now_us()).unwrap_or_default();
+    let ran = if options.apply {
+        recompute::apply(&db, &at_utc, now_us())
+    } else {
+        recompute::dry_run(&db, &at_utc)
+    };
+    match ran {
+        Ok(report) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).unwrap_or_default()
+            );
+            if report.complete() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            }
+        }
+        Err(error) => {
+            eprintln!("broker-view recompute-capital: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().collect();
     let options = match parse(&argv) {
@@ -443,6 +491,9 @@ fn main() -> ExitCode {
     };
     if options.migrate {
         return run_migrate(&options);
+    }
+    if options.recompute_capital {
+        return run_recompute_capital(&options);
     }
     if options.contract_check {
         return contract_check(&options);

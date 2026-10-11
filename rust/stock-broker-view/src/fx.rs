@@ -1,7 +1,9 @@
 //! USD/KRW for the capital snapshot — one Yahoo v8 chart read of `KRW=X`,
-//! only when the account holds USD cash (`toss_snapshot_consumer._usdkrw_or_none`
-//! over `night_market.fetch_yahoo_quotes`). A failure is `None`: the capital
-//! snapshot then says why it has no NAV (`FX_UNUSABLE`), never a made-up rate.
+//! only when the account holds USD cash or a USD holding
+//! (`ledger::needs_usdkrw`; the Python `toss_snapshot_consumer._usdkrw_or_none`
+//! over `night_market.fetch_yahoo_quotes` asked on USD cash alone). A failure
+//! is `None`: the capital snapshot then says why it has no NAV
+//! (`FX_UNUSABLE`), never a made-up rate.
 
 use serde_json::Value;
 

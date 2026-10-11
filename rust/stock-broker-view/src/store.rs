@@ -10,7 +10,7 @@
 //! | `orders` | `data/state/toss_orders/*.json` | `toss_order.v1`, one per order id |
 //! | `entry_reviews` | `data/state/toss_entry_reviews/*.json` | `toss_entry_review.v1`, one per position id |
 //! | `pnl_samples` | `data/learning/toss_pnl_samples/<day>.json` | `toss_pnl_sample.v1`, one per KST day |
-//! | `capital_samples` | `data/learning/capital_samples/<day>.json` | `capital_snapshot.v1`, one per KST day |
+//! | `capital_samples` | `data/learning/capital_samples/<day>.json` | `capital_snapshot.v2` (v1 before 2026-10-11, restated by `recompute-capital` where its snapshot is kept), one per KST day |
 //! | `capital_flows` | `data/learning/capital_flows[-<day>].jsonl` | `capital_flow.v1`, append-only, in the legacy read order |
 //!
 //! Each row keeps its document as compact JSON (`doc`) — the same object the
@@ -362,7 +362,7 @@ impl Store {
         put_keyed(&self.conn, "pnl_samples", "kst_date", day, doc, now_us)
     }
 
-    /// Replaces a KST day's `capital_snapshot.v1`.
+    /// Replaces a KST day's capital snapshot.
     ///
     /// # Errors
     ///
@@ -572,6 +572,41 @@ pub(crate) fn put_keyed(
     Ok(())
 }
 
+/// `capital_samples` as `(kst_date, document)`, by day.
+///
+/// # Errors
+///
+/// SQLite, or a stored document that is not JSON.
+pub fn capital_rows(conn: &Connection) -> Result<Vec<(String, Value)>> {
+    let mut statement =
+        conn.prepare_cached("SELECT kst_date, doc FROM capital_samples ORDER BY kst_date")?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.map(|row| -> Result<(String, Value)> {
+        let (day, text) = row?;
+        Ok((day, parse_doc(&text)?))
+    })
+    .collect()
+}
+
+/// The `snapshot_history` document of `snapshot_id` (the snapshot as first
+/// stored: its content is its id, its `observed_at` the first sighting).
+///
+/// # Errors
+///
+/// SQLite, or a stored document that is not JSON.
+pub fn history_doc(conn: &Connection, snapshot_id: &str) -> Result<Option<Value>> {
+    let text: Option<String> = conn
+        .query_row(
+            "SELECT doc FROM snapshot_history WHERE snapshot_id = ?1",
+            params![snapshot_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    text.as_deref().map(parse_doc).transpose()
+}
+
 pub(crate) fn insert_flow(
     conn: &Connection,
     flow_key: &str,
@@ -679,6 +714,20 @@ impl Reader {
             rows,
             written_us: written,
         })
+    }
+
+    /// Runs `read` inside one read transaction (one consistent state even
+    /// while the writer commits) — `recompute-capital`'s dry run.
+    ///
+    /// # Errors
+    ///
+    /// SQLite, or whatever `read` returns.
+    pub fn within<T>(&mut self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("BEGIN DEFERRED")?;
+        let out = read(&self.conn);
+        // A read transaction: ending it releases the snapshot either way.
+        let _ = self.conn.execute_batch("COMMIT");
+        out
     }
 
     /// Everything the account page reads, in one read transaction (one
