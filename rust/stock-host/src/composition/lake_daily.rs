@@ -866,8 +866,16 @@ pub fn daily_fact_labelled(
         available_at_ns: row.pit_available_at_ns,
         ingested_at_ns,
         revision: row.revision,
-        quality: Quality::from_code(&row.quality)
-            .map_err(|error| SourceError::Row(format!("{}: {error}", at())))?,
+        // A row `DEGRADED` only for its absent traded value is healthy for the prices and
+        // volume it states (`stock_data::volume_basis::daily_price_quality`, F2); its
+        // traded value stays absent.
+        quality: stock_data::volume_basis::daily_price_quality(
+            &row.source_id,
+            row.revision,
+            Quality::from_code(&row.quality)
+                .map_err(|error| SourceError::Row(format!("{}: {error}", at())))?,
+            row.turnover,
+        ),
         values,
         codes: BTreeMap::new(),
         flags: BTreeMap::new(),

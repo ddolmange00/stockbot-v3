@@ -316,6 +316,49 @@ pub fn effective_bar_quality(
     }
 }
 
+// ── daily rows without a traded value ───────────────────────────────────────
+
+/// The daily sources whose `DEGRADED` label states only that the row carries no traded
+/// value (F2, lead 2026-10-11) — `(source_id, reason code, the revision it holds for)`:
+///
+/// * `yfinance_adjusted_history`: the migrated US history (`scripts/ops/migrate_us_ledgers.py`
+///   — "`turnover` = None, `quality` = `DEGRADED` (no traded value)"), every row revision 0
+///   and written by nothing else;
+/// * `tiingo_eod`: the US history backfill's first statement
+///   (`scripts/ops/backfill_us_history.py` — "거래대금 없음 = `DEGRADED`"). A later revision
+///   may be a `restate_tiingo_float32 --round-row` restatement, whose `DEGRADED` says its
+///   prices are rounded — another reason, kept.
+///
+/// A source or reason not listed keeps its label (a migrated chart series' gaps, a rounded
+/// restatement).
+pub const TURNOVER_ABSENT_DAILY: [(&str, &str, Option<u32>); 2] = [
+    ("yfinance_adjusted_history", "TURNOVER_ABSENT", None),
+    ("tiingo_eod", "TURNOVER_ABSENT", Some(0)),
+];
+
+/// The quality of a daily row's prices and volume — what a fact computed from them alone
+/// reads (ATR, the mean volume, the breakout detectors, the key levels and zones): a row
+/// whose `DEGRADED` is [`TURNOVER_ABSENT_DAILY`]'s, its traded value indeed absent, is
+/// `HEALTHY` for them. Its traded value stays absent — never invented — so a fact that
+/// needs one still has none (unknown, as before). Every other row keeps its label.
+pub fn daily_price_quality(
+    source_id: &str,
+    revision: u32,
+    label: Quality,
+    turnover: Option<i64>,
+) -> Quality {
+    let turnover_absent_only = label == Quality::Degraded
+        && turnover.is_none()
+        && TURNOVER_ABSENT_DAILY.iter().any(|(source, _, only)| {
+            *source == source_id && only.is_none_or(|held| held == revision)
+        });
+    if turnover_absent_only {
+        Quality::Healthy
+    } else {
+        label
+    }
+}
+
 // ── sessions ─────────────────────────────────────────────────────────────────
 
 /// The trading session a minute row belongs to (module doc).
@@ -554,6 +597,43 @@ pub fn day_volumes(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_daily_row_degraded_only_for_its_absent_traded_value_is_healthy_for_its_prices() {
+        use super::daily_price_quality as q;
+        // The migrated yfinance history, any revision; the Tiingo backfill's first statement.
+        assert_eq!(
+            q("yfinance_adjusted_history", 0, Quality::Degraded, None),
+            Quality::Healthy
+        );
+        assert_eq!(
+            q("tiingo_eod", 0, Quality::Degraded, None),
+            Quality::Healthy
+        );
+        // A Tiingo restatement may be a rounded one: kept.
+        assert_eq!(
+            q("tiingo_eod", 1, Quality::Degraded, None),
+            Quality::Degraded
+        );
+        // A traded value present: the label says something else — kept.
+        assert_eq!(
+            q("yfinance_adjusted_history", 0, Quality::Degraded, Some(1)),
+            Quality::Degraded
+        );
+        // Another source, another label: kept.
+        assert_eq!(
+            q("legacy_kis_adjusted", 0, Quality::Degraded, None),
+            Quality::Degraded
+        );
+        assert_eq!(
+            q("yfinance_adjusted_history", 0, Quality::Stale, None),
+            Quality::Stale
+        );
+        assert_eq!(
+            q("kis_overseas_dailyprice", 0, Quality::Healthy, Some(5)),
+            Quality::Healthy
+        );
+    }
+
     use super::*;
 
     fn hms(h: u32, m: u32, s: u32) -> u32 {

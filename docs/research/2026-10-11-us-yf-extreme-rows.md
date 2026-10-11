@@ -49,6 +49,23 @@
 - 분리 표기 vs 판독 제외: **판독 제외는 권고하지 않는다.** 극단 가격은 오류가 아니라 누적 병합의 정상적인 소급 조정이다. 이미 거래량 0 규칙이 93 % 를 지웠고, 남은 1,346 행은 러너 창 밖이다.
 - 다만 거래량 0 이 '무거래'로 해석돼 그 세션 가격까지 지워지는 것은 정직하지 않다(실제는 '거래량 미상'). 그래서 C(원가 재수집)가 근본 해법이다.
 
+## 4-1. A 적용 결과 (2026-10-11, 리드 승인 — 결함 수정)
+
+- 규칙: `stock_data::volume_basis::TURNOVER_ABSENT_DAILY` = (`yfinance_adjusted_history`, `TURNOVER_ABSENT`, 모든 revision) · (`tiingo_eod`, `TURNOVER_ABSENT`, revision 0 만 — 이후 revision 은 `restate_tiingo_float32 --round-row` 반올림 정정일 수 있다). `daily_price_quality`: 그 원천의 `DEGRADED` 이고 거래대금이 실제로 없는 행 = 가격·거래량에 대해 `HEALTHY`. 거래대금은 그대로 없음이다(거래대금 기반 사실은 계속 모름). 적용 지점은 `lake_daily::daily_fact_labelled` 한 곳이다.
+- 실측(`stock-host/tests/lake_daily_measure.rs` `measure_daily_lane_quality`: 배포 `shadow_config.json` + 러너 자체 `LakeDailyBackfill`, US `daily_history` 2024-09-02 ~ 2026-10-09, 실 lake 판독):
+
+| | 변경 전 | 변경 후 |
+|---|---:|---:|
+| 대상(러너 창 안에 yf 행 · 배포 US 유니버스) | 132 | 132 |
+| 레인 품질 HEALTHY | 9 | **130** |
+| 레인 품질 DEGRADED | 123 | 2 |
+| 레인 안 DEGRADED 봉 합계 | 26,593 | 545 |
+| 봉 값 다이제스트(가격·스케일·거래량·거래대금) 동일 | — | 132 / 132 |
+| ATR(14) 동일 | — | 132 / 132 |
+
+- 남은 DEGRADED 2(BNY 71 봉 · SOBO 474 봉, 저장소 501 봉 깊이 안)는 `kis_us_daily_history`(stock-migrate 이관 차트 시계열)이다. 그 `DEGRADED` 는 `gap_count != 0`/미상이라 다른 사유로 그대로 둔다.
+- 값은 하나도 바뀌지 않았다(다이제스트 동일). 바뀌는 것은 ATR·평균 거래량·돌파·존 사실의 품질(→ HEALTHY)뿐이다. 그래서 discovery(`healthy_fact`)와 전략 평가(HEALTHY = Known)가 이 종목들을 판단에 넣는다.
+
 ## 5. 미확인
 
 - §3 '발견 신호 꺼짐'은 코드 경로 추적 결과다. 가동 중 러너에서 해당 132 종목의 BREAKOUT/ZONES 품질이 실제로 DEGRADED 인지는 확인하지 않았다(러너 상태 판독 또는 다음 가동 로그로 확인).
