@@ -366,6 +366,7 @@
         "applied_cursor": 0,
         "avg_price": "41500",
         "blank_reason": null,
+        "capital_actions": [],
         "cost_basis": "498000",
         "entry_decision_id": "dec-W01",
         "exit_orders": 0,
