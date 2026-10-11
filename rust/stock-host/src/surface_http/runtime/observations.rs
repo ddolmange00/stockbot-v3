@@ -48,7 +48,10 @@ fn days_of(days: Option<&str>) -> Result<usize, Refused> {
         None => Ok(DEFAULT_DAYS),
         Some(text) => match text.parse::<usize>() {
             Ok(n) if (1..=MAX_DAYS).contains(&n) => Ok(n),
-            _ => Err(Refused::Invalid(format!("days must be 1..={MAX_DAYS}"))),
+            _ => Err(Refused::Invalid(
+                "INVALID_DAYS",
+                format!("days 는 1–{MAX_DAYS}"),
+            )),
         },
     }
 }
@@ -485,6 +488,7 @@ mod tests {
                 ),
             ],
             true,
+            false,
         );
         recorder.record_rows(at, rows, &keep);
         drop(recorder);
