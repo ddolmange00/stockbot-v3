@@ -223,6 +223,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 ```
 하는 일: 감시기·desk_sections 끔 → 데스크 정지 → 감사 stop(15초마다 재시도, 5분) → DB 복원(`backup\pre-deploy-20261011c`, 운영 파일은 `post-deploy-<시각>` 으로 보존) → 보관본 파일 복원 → 작업 상태 복원 → m·n 되돌림 → 데스크 → 감시기. Shadow 동안 쌓인 기록은 보존 폴더에만 남는다. LIVE-12 기업행동이 lot 에 적용된 뒤에는 바이너리만 되돌리는 롤백이 불가(머리말 "NO BINARY-ONLY ROLLBACK") — 이 (B) 경로만 쓴다.
 
+**셋업 사다리 로트가 한 번이라도 열린 뒤에는 이전 릴리스로 되돌리지 않는다**(WP-D a004e688, 근거 2a 보고). `LadderMemory` 에 `setup` 필드가 생겼다(`manage.rs:2327-2336`). 이 구조체는 `deny_unknown_fields` 이고, `setup` 필드는 셋업 사다리 로트에만 기록된다. 그래서 옛 바이너리는 `setup:true` 사이드카를 복원하지 못한다. 이전 릴리스로 되돌리기는 **셋업 사다리 로트가 처음 열리기 전까지만 안전**하다. 그 뒤에는 롤백 대신 kill + 보호 청산을 먼저 하고 되돌린다.
+
 ### 5.4 첫 1시간 확인 항목
 
 | 시점 | 확인 | 명령·위치 | 기대 |
