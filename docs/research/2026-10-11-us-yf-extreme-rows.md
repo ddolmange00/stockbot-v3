@@ -100,6 +100,90 @@
 - **도중에 잡은 결함:** 영수일이 없는 `assign_basis` 가 봉별 규칙을 그대로 타면, 각 봉을 제 날짜까지만 조정된 것으로 보아 이력이 이미 담은 사건을 다시 곱한다. 기존 골든 `basis_follows_the_migration_lineage` 가 잡았고, `assign_basis` 는 원천의 마지막 봉 기준을 그대로 유지한다.
 - **후속:** US edge 통계는 .7 뷰로 계산된 것이라 다시 돌려야 한다(리드).
 
+## 4-4. C0 실행 — 설치일(2026-10-12) 단계 (af, 2026-10-11 밤)
+
+C0 커밋 1e454250 뒤 실행 계획이다. 형식은 33 의 설치일 순서(`2026-10-11-shadow-readiness.md` §3.2~3.6)를 따른다. 키가 필요한 명령은 97 의 1회성 작업으로 돈다. 세션은 `env\*.env` 를 열지 않는다.
+
+- **입력:** `2026-10-11-us-yf-extreme-rows/c0_symbols.txt`(61, §1 측정의 종목). 이번 달 원장 DONE 16(ALLR·BDRX·CETX·DCOY·DUO·EJH·ELAB·ENVB·FRGT·GDHG·KXIN·ONCO·PAVS·SMX·VTAK·XHG)은 다시 부르지 않는다.
+- **한도(Tiingo 무료):** 원장 45 + 원가 60 = 105 호출, 쉼 75초에 약 2.2시간. 일 1,000 중 105. 월 고유 500 중 이번 달 259(10-04 218 · 10-10 43) + 신규 45 = 304(원가 단계는 같은 종목이라 늘지 않음). Tiingo 를 쓰는 다른 예약 작업은 없다(10-11 밤 `\STOCK\` 목록).
+
+### 확인된 제약 2가지 (코드 대조)
+
+1. **ABTC 는 원가 단계에서 뺀다(배포 유니버스).**
+   - `--replace-migrated` 는 깨진 행만이 아니라 lake 첫 원가 봉 앞의 이관 세션을 모두 원가로 바꾼다.
+   - 61 중 이관 행이 러너 창(2024-09-02~) 안에 있는 종목은 15개다: ABTC·AVX·CHAI·DCOY·EMPD·FXHO·GMEX·HIND·KUST·PPCB·QCLS·SUNE·SVRN·YHC·ZNB. 그중 배포 유니버스는 ABTC 하나다.
+   - 그래서 ABTC 를 넣으면 러너 창 안 봉의 기준(수정주가 → 원가 + 원장)과 품질이 바뀐다. 매매 입력이 바뀌는 일이라 이번 실행에서 뺀다.
+   - 러너 데이터 준비도 문서(`2026-10-11-runner-data-readiness.md`)의 'ABTC 는 2019 행뿐이라 영향 없음'은 깨진 행만 본 판단이었다. 거기도 고쳤다.
+2. **C0 로 쓴 tiingo 행은 가격·거래량 사실에서 DEGRADED 로 읽힌다.**
+   - `stock_data::volume_basis::TURNOVER_ABSENT_DAILY` 는 `tiingo_eod` 의 '거래대금만 없음' 표지를 revision 0 에만 인정한다. 그 뒤 revision 은 `restate_tiingo_float32 --round-row` 반올림 정정일 수 있기 때문이다.
+   - C0 행은 이관 행(revision 0) 위의 revision 1 이다. 그래서 대체한 yfinance 행(모든 revision 이 HEALTHY)보다 품질이 낮게 읽힌다.
+   - 이 판정은 읽을 때 계산된다. 규칙만 고치면 lake 를 다시 쓰지 않아도 된다(설계 후속: 반올림 정정과 C0 정정을 행에서 구별할 근거 필요).
+   - 러너 밖 14개(위 15개 − ABTC)는 데스크 셋업 화면·연구에서 창 안 봉이 DEGRADED 가 된다.
+
+### C0-1 원장 보강(키, 45 호출, 약 56분)
+
+- **순서:** 설치(1) 뒤. 새 휠이 필요하지는 않지만 IDENTITY_CHANGE(3)와 lake 쓰기를 겹치지 않는다.
+- **명령(1회성 작업, 기존 `STOCK OneOff ksd refetch` 와 같은 런처):**
+
+  ```
+  C:\stock\bin\stock-launch.exe C:\stock\bin\data-job.cmd corporate_actions --phase backfill --source tiingo_actions --from 2010-01-04 --symbols-file docs\research\2026-10-11-us-yf-extreme-rows\c0_symbols.txt
+  ```
+
+  - `data-job.cmd` 는 저장소로 `cd` 하므로 상대 경로가 맞다.
+  - 래퍼는 `env\trade.env` 에서 `TIINGO_API_KEY` 하나만 읽고, 원장 `data\state\ca_backfill\tiingo_actions.json` 을 쓴다.
+- **dry-run 을 두지 않는 이유:** 이 작업의 dry-run 도 실제로 호출하고 원장에 센다(job 머리말). 같은 경로가 10-04(218)·10-10(43)에 돌았다.
+- **합격:**
+  - exit 0, 출력 `남은 단위 0`.
+  - 원장에서 c0_symbols 61 단위가 모두 `DONE`.
+  - 404 는 그 단위 `FAILED`(exit 2) → 한 번 더 실행. 그래도 실패면 그 종목은 Tiingo 원장이 없다고 기록한다.
+
+### C0-2 원장 커밋(키 불필요)
+
+- **왜 직접 돌리나:** 매일 작업 `STOCK Data corporate_actions commit US` 는 화~토 07:40 이라 월요일에는 돌지 않는다.
+- **명령:**
+
+  ```
+  C:\stock\bin\data-job.cmd corporate_actions --phase commit --market US --dry-run
+  C:\stock\bin\data-job.cmd corporate_actions --phase commit --market US
+  ```
+
+- **합격:**
+  - 두 번 모두 exit 0.
+  - dry-run 의 추가 행에 c0 종목의 `tiingo_actions` 행이 있다.
+- **원장 라벨:** 원장이 바뀌므로 `[runner] corporate_action_revision` 이 바뀐다.
+  - Shadow 시험 기록에 넣으려면 9(Shadow 시작) 전에 끝낸다. step o 가 deploy init 직전에 다시 계산한다(7932c75d).
+  - 라벨은 bars 를 세지 않으므로 C0-3·4 는 9 와 무관하다.
+
+### C0-3 원가 표본 3종목(키, 3 호출) → C0-4 나머지 57
+
+- **순서:**
+  - C0-2 뒤에 한다. 원장이 분할을 먼저 설명해야 원가 봉이 들어왔을 때 뷰에 설명 안 된 이음매가 생기지 않는다.
+  - 설치(1) 뒤에 한다. C0 병합 예외가 새 휠에 있다. 옛 휠이면 `커밋 거부`(exit 3)로 아무것도 쓰지 않는다(실패 닫힘).
+- **dry-run 대신 표본 커밋인 이유:** `backfill_us_history.py --dry-run` 은 호출은 하지만 병합·커밋(`commit_partition`)을 거치지 않는다. 그래서 C0 경로를 시험하지 못한다(메모리 'dry run must run the commit's validator').
+- **명령(1회성 작업):**
+
+  ```
+  cmd /c cd /d C:\Users\ddolm\orca\stockbot-v3 && set "PYTHONPATH=C:\Users\ddolm\orca\stockbot-v3\python;C:\Users\ddolm\orca\stockbot-v3" && set "PYTHONUTF8=1" && C:\stock\venv-dev\Scripts\python.exe scripts\ops\backfill_us_history.py --lake-root data\lake\canonical --state-dir data\state --env-file env\trade.env --from 2010-01-04 --parity-period 2026-09 --replace-migrated --symbols ACON,NUWE,XTIA > data\state\logs\c0_raw_sample.log 2>&1
+  ```
+
+  - 표본 = 짧은 종목 ACON + 역분할이 많은 NUWE·XTIA.
+  - 인터프리터는 저장소 밖 venv-dev 다. 설치 step f 가 새 stockcore 휠을 venv-desk·venv-dev 에 넣는다.
+  - 옛 1회성 작업 `STOCK OneOff hist us tiingo retry` 는 저장소 `.venv` 를 부르므로 쓰지 않는다.
+- **표본 합격:**
+  - exit 0.
+  - 종목마다 `씀 <첫날>~<끝날> N행(lake 첫 원가 봉 앞)` 이거나, `nothing-before`, 또는 파리티 거부(KIS 2026-09~ 원가 대조 공유 10세션 이상·0.5 % 안 99 % 이상 — 못 미치면 쓰지 않는다).
+  - 파티션마다 `committed=True exit=0`, `커밋 거부` 없음.
+- **C0-4:** 같은 명령에서 `--symbols` 를 60종목(ABTC 제외)으로 하고 로그를 `c0_raw.log` 로 한다. 진행 기록(`progress-2010-01-04-replace-migrated.json`)이 표본 3을 건너뛴다.
+
+  ```
+  ACON,AKAN,ALLR,APVO,AVX,BDRX,CELZ,CETX,CHAI,CNSP,DCOY,DUO,EDBL,EJH,ELAB,EMPD,ENVB,FRGT,FXHO,GDHG,GMEX,GNPX,GRI,GWAV,HIND,HOLO,HSDT,HUBC,JAGX,JZXN,KUST,KXIN,LGHL,MLGO,NUWE,ONCO,PALI,PAVS,PPCB,PSHG,QCLS,QNRX,REVB,RNAZ,SINT,SMX,SUNE,SVRN,TGL,TNXP,TOPS,TRNR,VTAK,WNW,WOK,XHG,XTIA,XXII,YHC,ZNB
+  ```
+
+  - exit 0 = 모두 결론. 4 = 남은 종목 → 다시 실행. 2 = provider 실패 → 나중에 다시. 1 = `ingest_daily.US` 잠금(미장 일봉 적재와 겹침) → 다시.
+- **뒤:**
+  - edge stats US 재실행(33 표 5)은 C0-4 뒤에 하면 한 번으로 끝난다(61 종목의 과거가 바뀐다).
+  - af 는 §1 측정을 다시 세어(읽기 전용) 남은 극단·DEGRADED 행을 보고한다.
+
 ## 5. 미확인
 
 - §3 '발견 신호 꺼짐'은 코드 경로 추적 결과다. 가동 중 러너에서 해당 132 종목의 BREAKOUT/ZONES 품질이 실제로 DEGRADED 인지는 확인하지 않았다(러너 상태 판독 또는 다음 가동 로그로 확인).
