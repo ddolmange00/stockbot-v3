@@ -28,6 +28,7 @@ use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_host::composition::BootInputs;
 use stock_host::composition::plan::BasisSector;
+use stock_host::composition::setup_priority::SetupPriorityTable;
 use stock_host::cutover::Deployment;
 use stock_host::deploy::{self, DeployError, Generated};
 use stock_host::shadow_config::ShadowConfig;
@@ -103,6 +104,11 @@ struct World {
     regime_basis: Option<PathBuf>,
     /// ACC_HIDDEN_GEM deployed beside S04 (and its capabilities stated).
     with_acc: bool,
+    /// `paths.setup_priority`, when the operator names one.
+    setup_priority: Option<PathBuf>,
+    /// S03S_SWING_PULLBACK_BUY deployed beside S04 (and `STRUCTURE.SETUPS`
+    /// stated).
+    with_setups: bool,
 }
 
 /// Daily rows of `ids` on every open day of `calendar` in `from..=to`, the
@@ -272,6 +278,8 @@ impl World {
             analysis_lake: None,
             regime_basis: None,
             with_acc: true,
+            setup_priority: None,
+            with_setups: false,
             root,
         }
     }
@@ -340,6 +348,7 @@ impl World {
             capability("CALENDAR.TRADING_DAYS", "LAKE_D1", 35_100_000_000_000),
             capability("THESIS.INVALIDATION", "LAKE_D1", 35_100_000_000_000),
             capability("ACCUMULATION.TRANCHE_DUE", "LAKE_D1", 35_100_000_000_000),
+            capability("STRUCTURE.SETUPS", "LAKE_D1", 35_100_000_000_000),
         ]
         .into_iter()
         .filter(|block| {
@@ -347,6 +356,10 @@ impl World {
                 || !acc_only
                     .iter()
                     .any(|id| block.starts_with(&format!("[capabilities.\"{id}\"]")))
+        })
+        // The setup packages' capability: stated only when one is deployed.
+        .filter(|block| {
+            self.with_setups || !block.starts_with("[capabilities.\"STRUCTURE.SETUPS\"]")
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -367,7 +380,7 @@ release_bundle = {bundle}
 calendar = {calendar}
 benchmarks = {benchmarks}
 acc_inputs = {acc_inputs}
-{analysis_lake}{regime_basis}collector_env_file = {env}
+{analysis_lake}{regime_basis}{setup_priority}collector_env_file = {env}
 packages = [{packages}]
 
 [calendar]
@@ -452,15 +465,23 @@ account_seq = 1
                 .regime_basis
                 .as_ref()
                 .map_or_else(String::new, |p| format!("regime_basis = {}\n", path_of(p))),
+            setup_priority = self
+                .setup_priority
+                .as_ref()
+                .map_or_else(String::new, |p| format!(
+                    "setup_priority = {}\n",
+                    path_of(p)
+                )),
             env = path_of(&self.root.0.join("stream.env")),
-            packages = if self.with_acc {
-                format!(
-                    "{}, {}",
-                    path_of(&package("S04_SWING_BREAKOUT")),
-                    path_of(&package("ACC_HIDDEN_GEM"))
-                )
-            } else {
-                path_of(&package("S04_SWING_BREAKOUT"))
+            packages = {
+                let mut listed = vec![path_of(&package("S04_SWING_BREAKOUT"))];
+                if self.with_acc {
+                    listed.push(path_of(&package("ACC_HIDDEN_GEM")));
+                }
+                if self.with_setups {
+                    listed.push(path_of(&package("S03S_SWING_PULLBACK_BUY")));
+                }
+                listed.join(", ")
             },
             start = calendar_start,
             end = self.end,
@@ -2260,5 +2281,72 @@ fn the_scale_warning_names_only_tradables_off_the_account_scale_as_read() {
             && !warned[0].contains("KOSPI2"),
         "{}",
         warned[0]
+    );
+}
+
+/// STR-31 §5 (WP-D, PM 97 2026-10-11): the setup packages' capital priority
+/// table is data the deployment pins — only when a deployed package requires
+/// `STRUCTURE.SETUPS`, and then required. Without a setup package the shadow
+/// config carries no key; with S03S beside S04, the table `paths.setup_priority`
+/// names is written into `runner.derivations.setup_priority` with its sha256
+/// and the config loads it; a setup package with no table where the operator
+/// points refuses, saying why.
+#[test]
+fn the_setup_priority_table_is_pinned_only_with_a_setup_package() {
+    let mut world = World::new();
+    let generated = world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let shadow = read_json(&world.out().join(deploy::SHADOW_CONFIG_FILE));
+    assert!(
+        shadow["runner"]["derivations"]
+            .get("setup_priority")
+            .is_none(),
+        "{}",
+        shadow["runner"]["derivations"]
+    );
+    assert!(generated.setup_priority.is_none());
+
+    // S03S deployed, the repository's table named: pinned.
+    world.with_setups = true;
+    let table = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../strategies/capital/setup_priority.v1.json");
+    let bytes = std::fs::read(&table).expect("the repository's table");
+    let document: Value = serde_json::from_slice(&bytes).expect("json");
+    world.setup_priority = Some(table.clone());
+    let generated = world
+        .init(&world.us_universe, world.start)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let path = world.out().join(deploy::SHADOW_CONFIG_FILE);
+    let shadow = read_json(&path);
+    let pinned = &shadow["runner"]["derivations"]["setup_priority"];
+    assert_eq!(pinned["sha256"], json!(digest(&bytes)));
+    assert_eq!(pinned["path"], json!(table));
+    assert_eq!(pinned["table"], document);
+    let config =
+        ShadowConfig::load(&path, &generated.shadow_config_sha256).expect("the config loads");
+    assert_eq!(
+        config.setup_priority().map(SetupPriorityTable::sha256),
+        Some(digest(&bytes).as_str())
+    );
+    assert_eq!(
+        generated.setup_priority,
+        Some((
+            table.clone(),
+            document["as_of"].as_str().expect("as_of").to_owned(),
+            digest(&bytes)
+        ))
+    );
+
+    // S03S deployed, no table where the operator points: refused.
+    world.setup_priority = Some(world.root.0.join("setup_priority.missing.json"));
+    let error = world
+        .init(&world.us_universe, world.start)
+        .expect_err("a setup package needs its table");
+    assert!(
+        error
+            .to_string()
+            .contains("there is no capital priority table"),
+        "{error}"
     );
 }
