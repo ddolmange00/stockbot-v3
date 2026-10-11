@@ -51,7 +51,7 @@
 //!
 //! `significant` is a screening flag at FDR [`FDR_LEVEL`], never a proven edge.
 //!
-//! # Gated tag families (lead decisions 2026-10-06 · 2026-10-07 · owner 2026-10-08 · STR-31 2026-10-11, rule `tag-edge.2026-10-11.1`)
+//! # Gated tag families (lead decisions 2026-10-06 · 2026-10-07 · owner 2026-10-08 · STR-31 2026-10-11 · 2026-10-12, rule `tag-edge.2026-10-12.1`)
 //!
 //! Four kinds of tag are measured apart from the rest (`stock_strategy::candidate_tags`): the §19
 //! setup tags (families `scan_setup` · `scan_setup_shaped`, 67 of the registry's 133, gate
@@ -73,6 +73,12 @@
 //!   own rule is undecided, is in neither arm: STRATIFIED control = judged for the tag ∧ tag
 //!   absent; VERDICT baseline = the hit rate of the candidates judged for the tag (per tag, not
 //!   per gate). The base tags keep the legacy arms (every other candidate is control).
+//! * **This build's tag rule for the setup families** ([`judged_tags`], lead 2026-10-12): a setup
+//!   tag means what its setup rule says, and the candidate-tags rule moves with the setup rule
+//!   (`scan-setups` `.3` → `.4` moved it to `candidate-tags.2026-10-11.2`). A row written under
+//!   another candidate-tags rule than this build's ([`CANDIDATE_TAGS_RULE`]) loses its setup-family
+//!   tags, the gate included, so it is in neither arm of a setup tag; its other families' tags are
+//!   judged as before (their meaning did not move with the rule).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -98,9 +104,10 @@ use stock_lake::d1_session::{SessionReport, read_d1_partition};
 use stock_lake::layout;
 use stock_lake::reader::Verify;
 use stock_strategy::candidate_tags::{
-    CANDIDATE_TAGS_SCHEMA, CandidateTagsDoc, FUNDAMENTALS_FAMILY, FUNDAMENTALS_JUDGED,
-    SCAN_SETUP_FAMILY, SCAN_SETUP_SCANNED, SCAN_SETUP_SHAPED_FAMILY, SELECT_QUALITY_FAMILY,
-    SELECT_QUALITY_JUDGED, SUPPLY_FLOW_FAMILY, SUPPLY_FLOW_JUDGED, TagStatus, family_of, registry,
+    CANDIDATE_TAGS_RULE, CANDIDATE_TAGS_SCHEMA, CandidateTagsDoc, FUNDAMENTALS_FAMILY,
+    FUNDAMENTALS_JUDGED, SCAN_SETUP_FAMILY, SCAN_SETUP_SCANNED, SCAN_SETUP_SHAPED_FAMILY,
+    SELECT_QUALITY_FAMILY, SELECT_QUALITY_JUDGED, SUPPLY_FLOW_FAMILY, SUPPLY_FLOW_JUDGED,
+    TagStatus, family_of, registry,
 };
 
 use crate::bars::{BARS_DATASET, month_partitions};
@@ -111,7 +118,7 @@ use crate::table::{Cell, Table, column, opt_bool, opt_f64, opt_i32, opt_str};
 use crate::time::{date_label, market_tz, month_label, session_date};
 
 /// Identity of the measurement rules above.
-pub const TAG_EDGE_RULE: &str = "tag-edge.2026-10-11.1";
+pub const TAG_EDGE_RULE: &str = "tag-edge.2026-10-12.1";
 /// Net upside (%) a forward session must reach to be a hit (`missed_upside_pct`).
 pub const HIT_THRESHOLD_PCT: f64 = 5.0;
 /// Target FDR of both layers (`fdr_level`).
@@ -162,6 +169,18 @@ pub fn decided_gate(tag: &str) -> Option<&'static str> {
         FDR_FAMILY_FUNDAMENTALS => Some(FUNDAMENTALS_JUDGED),
         _ => None,
     }
+}
+
+/// The tags a candidate row is judged with (module doc, "Gated tag families"): its present tags,
+/// without the setup families' (the gate included) when the row was written under another
+/// candidate-tags rule than this build's.
+pub fn judged_tags(doc: &CandidateTagsDoc) -> Vec<String> {
+    let current = doc.rule == CANDIDATE_TAGS_RULE;
+    doc.tags
+        .iter()
+        .map(|t| t.tag.clone())
+        .filter(|tag| current || fdr_family(tag) != FDR_FAMILY_SCAN_SETUP)
+        .collect()
 }
 
 /// BHY q-values of `pvals` (index-aligned, `None` = not testable) adjusted within each family of
@@ -1183,7 +1202,7 @@ impl MarketRun {
             "n_tags": edges.map(|e| e.n_tags),
             "n_tags_in_fdr_family": edges.map(|e| e.n_tags_in_fdr_family),
             "fdr_families": edges.map(|e| &e.fdr_families),
-            "setup_rule": "scan-setup·select_quality 태그 = 각자 FDR 가족 · 그 태그가 판정된 후보(관문 SCAN_SETUP_SCANNED / SELECT_QUALITY_JUDGED 있음 ∧ 그 태그 미판정 아님)만 두 집단에",
+            "setup_rule": "scan-setup·select_quality 태그 = 각자 FDR 가족 · 그 태그가 판정된 후보(관문 SCAN_SETUP_SCANNED / SELECT_QUALITY_JUDGED 있음 ∧ 그 태그 미판정 아님)만 두 집단에 · 셋업 가족은 이 빌드의 태그 규칙 판으로 쓰인 행만(다른 판의 행은 셋업 태그를 떼고 판정)",
             "n_significant": edges.map(|e| e.n_significant),
             "blank_reason": self.blank_reason,
             "caveats": CAVEATS,
@@ -1296,7 +1315,7 @@ pub fn run_market(
     let tags: Vec<Vec<String>> = run
         .observations
         .iter()
-        .map(|o| o.doc.tags.iter().map(|t| t.tag.clone()).collect())
+        .map(|o| judged_tags(&o.doc))
         .collect();
     let undecided: Vec<Vec<String>> = run
         .observations

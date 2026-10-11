@@ -5,13 +5,60 @@
 
 use stock_analysis::tag_edge::{
     FDR_FAMILY_BASE, FDR_FAMILY_FUNDAMENTALS, FDR_FAMILY_SCAN_SETUP, FDR_FAMILY_SELECT_QUALITY,
-    FDR_FAMILY_SUPPLY_FLOW, Pair, decided_gate, edge_report, fdr_family, verdict_report,
+    FDR_FAMILY_SUPPLY_FLOW, Pair, decided_gate, edge_report, fdr_family, judged_tags,
+    verdict_report,
 };
 use stock_strategy::candidate_tags::{
-    FUNDAMENTALS_JUDGED, FUNDAMENTALS_TAGS, SCAN_SETUP_SCANNED, SELECT_QUALITY_HIGH_VALUE,
-    SELECT_QUALITY_JUDGED, SELECT_QUALITY_TAGS, SELECT_QUALITY_TREND_CASH, SUPPLY_FLOW_JUDGED,
-    SUPPLY_FLOW_TAGS, registry, setup_tag_names,
+    CANDIDATE_TAGS_RULE, CandidateTagsDoc, FUNDAMENTALS_JUDGED, FUNDAMENTALS_TAGS,
+    SCAN_SETUP_SCANNED, SELECT_QUALITY_HIGH_VALUE, SELECT_QUALITY_JUDGED, SELECT_QUALITY_TAGS,
+    SELECT_QUALITY_TREND_CASH, SUPPLY_FLOW_JUDGED, SUPPLY_FLOW_TAGS, ScreenTags, registry,
+    setup_tag_names,
 };
+
+/// A row of this build's candidate-tags rule and the same row written under the `.3` setup rule's
+/// (`candidate-tags.2026-10-11.1`): the old row keeps its base tag and loses its setup tags, the
+/// gate included — so it is in neither arm of a setup tag and still in the base tag's.
+#[test]
+fn a_row_of_another_tags_rule_is_in_neither_arm_of_a_setup_tag() {
+    let (base, setup) = tags();
+    let shaped = setup_tag_names()
+        .iter()
+        .find_map(|n| n.shaped)
+        .expect("a shaped setup tag");
+    let screen = ScreenTags {
+        present: vec![
+            base.to_owned(),
+            setup.to_owned(),
+            shaped.to_owned(),
+            SCAN_SETUP_SCANNED.to_owned(),
+        ],
+        undecided: Vec::new(),
+    };
+    let doc = CandidateTagsDoc::tagged("c1", "000001", "KR", "S", 1, 2, 3, &screen);
+    assert_eq!(doc.rule, CANDIDATE_TAGS_RULE);
+    let mut current = judged_tags(&doc);
+    current.sort_unstable();
+    let mut want = screen.present.clone();
+    want.sort_unstable();
+    assert_eq!(current, want);
+
+    let old = CandidateTagsDoc {
+        rule: "candidate-tags.2026-10-11.1".to_owned(),
+        ..doc
+    };
+    let kept = judged_tags(&old);
+    assert_eq!(kept, vec![base.to_owned()]);
+    let pair = Pair {
+        instrument_id: "000001",
+        forward_day: 20_261_012,
+        tags: &kept,
+        undecided: &[],
+        hit: Some(true),
+    };
+    assert!(pair.judged_for(base));
+    assert!(!pair.judged_for(setup));
+    assert!(!pair.judged_for(shaped));
+}
 
 /// A base tag (family `momentum`) and a fired setup tag.
 fn tags() -> (&'static str, &'static str) {
