@@ -37,6 +37,8 @@ ARCHETYPE = {"A": "BREAKOUT", "B": "RETEST", "C": "PULLBACK", "D": "SUPPORT", "E
 REGIMES = ("bull", "sideways", "bear")
 WINDOW_DAYS = 420  # regime_basis.rs: compute_trend_state over the basis's 420 calendar days
 PROMISING_R = 0.05
+# 보고서 머리(e2_meta.json)에 남기는 공개 사항 — 사전등록 §6 기록과 같은 문장.
+DISCLOSURES = ["사전 열람(공개, 2026-10-11 약 20:30 KST, c2): e2_report 메모리 점검을 E1(옛 l2_slip.v1 정책 · 규칙 .2 후보) 기준 실행 4개로 돌리다 (a) DEV 칸 6줄이 출력에 찍혔다 — 돌파 bull −0.037 · sideways −0.146 · bear −0.092R, 리테스트 bull −0.120 · sideways −0.224 · bear −0.194R. 의도한 열람이 아니며 사전등록(v1 5852d82b, v1.1)은 그 전에 고정됐고 그 뒤 바꾼 것은 없다. 공식 E2 는 E1′ 위의 실행으로만 판정한다."]
 E1_RUNS = ["run_M0C8", "run_M0C0", "run_M1C8", "run_M1C0"]
 E2_RUNS = {"run_E2d_M0C8": "d", "run_E2e_X0": "X0", "run_E2e_K10": "K10", "run_E2e_X0K10": "X0K10"}
 D_GROUPS = {  # (d): 기준(E1 M0C8) variant · 변형(E2d) variant · 쌍 고르기
@@ -216,6 +218,7 @@ def main() -> None:
     table.to_csv(out / "e2_configs.csv", index=False)
     e2_count = len(monthly) - e1_count
     meta = {"preregistration": "docs/research/2026-10-11-e2-regime-entry-management/PREREGISTRATION.md",
+            "disclosures": DISCLOSURES,
             "e1_configs_in_dsr": e1_count, "e2_configs_in_dsr": e2_count,
             "promising": table.loc[table["promising"], ["part", "config"]].to_dict("records"),
             "runs": sorted(d.name for d in present)}
