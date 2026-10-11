@@ -17,6 +17,7 @@
       },
       "consensus": {
         "as_of": null,
+        "authority": "CONTEXT_ONLY",
         "blank_reason": "consensus provider not configured",
         "evidence_section": "consensus",
         "health": "UNSUPPORTED",
@@ -589,6 +590,7 @@
       ],
       "metric_evaluations": {
         "as_of": "2026-09-22T23:17:48.285539Z",
+        "authority": "CONTEXT_ONLY",
         "metrics": [
           {
             "as_of": "2026-09-22T22:00:42.926563Z",

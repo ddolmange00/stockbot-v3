@@ -11,6 +11,12 @@
       }
     ],
     "basis": {
+      "account": {
+        "blank_reason": null,
+        "code": "REFERENCE_ACCOUNT",
+        "runner_candidates": 0,
+        "text": "러너 후보 아님 — 참조 계좌 계획"
+      },
       "bars": "LAKE_COMPLETED_D1",
       "coordinates": "REQUEST_EVALUATION",
       "d1_count": 288,

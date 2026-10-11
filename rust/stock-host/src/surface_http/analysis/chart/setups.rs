@@ -417,7 +417,11 @@ pub(crate) fn last_bar_overlay(
 ) -> Value {
     let (bars, days) = match inputs(Tf::D1, kernel, days) {
         Ok(inputs) => inputs,
-        Err(blank) => return blank,
+        // The mini judges its last bar only, blank or not.
+        Err(mut blank) => {
+            blank["lookback"] = json!(1);
+            return blank;
+        }
     };
     let last = bars.len() - 1;
     let w = window(last);

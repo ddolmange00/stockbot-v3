@@ -1245,8 +1245,15 @@ fn research_blocks_state_they_carry_no_decision_authority() {
     assert!(flow["body"]["governance"].get("authority").is_none());
     let (consensus, _) = overview::read(root, &fx.names, &inst, Section::Consensus).unwrap();
     assert_eq!(consensus["body"]["consensus"]["authority"], "CONTEXT_ONLY");
-    assert_eq!(consensus["body"]["us_research"]["authority"], "CONTEXT_ONLY");
-    assert!(consensus["body"]["upcoming_earnings"].get("authority").is_none());
+    assert_eq!(
+        consensus["body"]["us_research"]["authority"],
+        "CONTEXT_ONLY"
+    );
+    assert!(
+        consensus["body"]["upcoming_earnings"]
+            .get("authority")
+            .is_none()
+    );
 }
 
 #[test]
@@ -3384,7 +3391,8 @@ fn chart_view_joins_a_migrated_seam_and_names_a_factorless_cut() {
 /// A lane no ledger row reaches is served exactly as before the chart became a consumer of the
 /// view: the golden `chart_unaffected_split_lane` was written by the chart of f8f42b8c (before
 /// the change) for the stored split series without a ledger — its rows and every overlay,
-/// `edge_stats` included (the receipt `input_basis` aside: it only gained a field). A ledger
+/// `edge_stats` included (the receipt `input_basis` aside: it only gained a field; the `setups`
+/// overlay of WP-E, 2026-10-11, was added to it — the only change, additive). A ledger
 /// whose rows reach another instrument changes nothing.
 #[test]
 fn chart_of_a_lane_no_ledger_row_reaches_is_unchanged() {
@@ -3549,7 +3557,8 @@ fn split_minute_chart(tag: &str, ledger: Option<bool>) -> (Value, Value) {
 /// A lane no ledger row reaches keeps its stored minutes: the golden
 /// `minute_chart_unaffected_split_lane` was written by the chart of d8ef35ee (before the minutes
 /// read the daily view) for the stored split minutes without a ledger — the `M1` and derived
-/// `M5` rows and every overlay (the receipt `input_basis` aside). A ledger whose rows reach
+/// `M5` rows and every overlay (the receipt `input_basis` aside; the `setups` overlay of WP-E,
+/// 2026-10-11 — blank on minutes — was added to it, the only change). A ledger whose rows reach
 /// another instrument changes nothing.
 #[test]
 fn minute_chart_of_a_lane_no_ledger_row_reaches_is_unchanged() {
@@ -4145,7 +4154,8 @@ fn first_page_shape(answer: &Value) -> Value {
 /// the golden `chart_daily_first_page` was written by the chart of 65f543d6 (before the change)
 /// for the long split lane — `D1` (100 of 480 sessions, the split inside), `W1` (30), `MN1`
 /// (10) — and the lane with a factorless action inside the page (`D1`, the cut and the overlays
-/// after it): rows, overlays, basis, cuts, actions, counts, byte for byte.
+/// after it): rows, overlays, basis, cuts, actions, counts, byte for byte (the `setups`
+/// overlay of WP-E, 2026-10-11, was added to it — the only change, additive).
 #[test]
 fn daily_first_page_is_unchanged_by_paging() {
     let (_repo, reads) = long_lane("daily-first-page", false);

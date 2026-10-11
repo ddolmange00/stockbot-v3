@@ -2,6 +2,12 @@
   "data": {
     "against": [],
     "basis": {
+      "account": {
+        "blank_reason": null,
+        "code": "REFERENCE_ACCOUNT",
+        "runner_candidates": 1,
+        "text": "러너 후보 있음 — 이 계획의 수량은 참조 계좌의 것, 러너 실계좌 수량은 '러너 게이트 지금'"
+      },
       "bars": "LAKE_COMPLETED_D1",
       "coordinates": "RUNNER_CANDIDATE",
       "d1_count": 288,

@@ -12,6 +12,7 @@
     "body": {
       "consensus": {
         "as_of": "2026-09-22T16:54:42.142231Z",
+        "authority": "CONTEXT_ONLY",
         "blank_reason": null,
         "evidence_section": "consensus",
         "health": "LIVE",
@@ -106,6 +107,7 @@
       },
       "us_research": {
         "as_of": "2026-09-22T16:54:42.142231Z",
+        "authority": "CONTEXT_ONLY",
         "blank_reason": null,
         "evidence_section": "us_research",
         "health": "LIVE",
