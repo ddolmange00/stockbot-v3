@@ -108,7 +108,7 @@ def scan(market: str) -> None:
         cmd = [str(SCAN_EXE), "scan-setups", "--market", market, "--data-root", str(lake_root),
                "--out", str(target), "--offsets", ",".join(str(o) for o in range(lo, hi)), "--horizon", "0",
                "--months", "240", "--min-turnover", str(int(MIN_TURNOVER[market])),
-               "--floors", str(int(MIN_TURNOVER[market])), "--threads", "4"]
+               "--floors", str(int(MIN_TURNOVER[market])), "--threads", "2"]
         t = time.time()
         log(f"scan {market} chunk {k} offsets {lo}..{hi - 1}")
         done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
