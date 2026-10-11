@@ -10,6 +10,8 @@
   import type { FetchError } from '../../data/protocol';
   import type { RuntimeAttributionEnvelope, RuntimeReviewEnvelope } from '../../data/runtime';
   import { tradesOf, type AttrGroup, type EntryPath, type ReviewPeriod, type ReviewScope, type Verdict } from '../../data/attribution';
+  import { pairOfKey } from '../../data/setups';
+  import { setupName } from '../analysis/setups';
   import { rText, ratioText } from '../../data/valuation';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -103,6 +105,11 @@
   function pathText(p: EntryPath): string {
     if (p.kind === 'DETECTOR') return say('detector', p.code, p.code);
     if (p.kind === 'DISCOVERY_AXIS') return say('discoveryAxis', p.code, p.code);
+    if (p.kind === 'SETUP') {
+      // STR-31 셋업 후보 — 경로 = 그 셋업 쌍(서버 코드), 이름은 용어집 말.
+      const pair = pairOfKey(p.code);
+      return pair ? setupName(pair) : p.code;
+    }
     return '경로 미상';
   }
 

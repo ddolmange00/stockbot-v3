@@ -6,7 +6,8 @@
    * 원천 세 개를 한 번씩 요청한다(고른 종목 하나만 — 목록 행마다 받지 않는다 · §11):
    * - `ui.candidate_detail.v1` — 스캔 파일의 그 행 근거(발화 신호·검색식 탈락·점수 축·등급 근거·플레이북별 레벨·시나리오 정합).
    * - `ui.scenario_request.v1` — 러너 S04 규칙을 lake 완료 일봉으로 지금 계산한 시나리오(분석용 — 봇 후보·주문 없음).
-   * - `ui.symbol_quick.v1` — 60일 일봉 · 최근 이벤트 3.
+   * - `ui.symbol_quick.v1` — 60일 일봉 · 최근 이벤트 3 · 마지막 봉에서 성립한 셋업(`mini_chart.overlays.setups`, STR-31 §6 — 이 탭에는
+   *   셋업 이름 칩만, 목록은 셋업 탭 한 곳; 칩 → 그 셋업을 강조한 종목분석 차트).
    * 화면은 값을 만들지 않는다: 강조 레벨은 서버 `levels.emphasis`(진입 대기 라벨이 기다리는 레벨), 성립·불성립은 서버 `verdict`,
    * 레벨 정렬·겹 그림은 표현만. 모르는 코드는 사전(glossary)에 없으면 원문 + "번역 없음".
    */
@@ -24,6 +25,9 @@
   import Mark from '../../widgets/state/Mark.svelte';
   import Term from '../../widgets/Term.svelte';
   import CandleChart, { type Level } from '../analysis/CandleChart.svelte';
+  import { setupFocus } from '../analysis/setupFocus.svelte';
+  import { setupName } from '../analysis/setups';
+  import { setupKey, type SetupItem } from '../../data/setups';
   import OutlookLine from '../analysis/OutlookLine.svelte';
   import { InstrumentQuery } from '../analysis/query.svelte';
   import { krwText } from '../analysis/view';
@@ -53,6 +57,12 @@
   const creq = $derived({ kind: 'candidate' as const, market, symbol });
   const sreq = $derived({ kind: 'scenario' as const, market, symbol });
   const qreq = $derived({ kind: 'quick' as const, market, symbol });
+  /** 셋업 칩을 그냥 눌렀을 때(새 탭·새 창이 아니면) — 종목분석 차트가 그 셋업을 강조하도록 넘긴다. 이동은 앱 안 링크가 한다. */
+  function focusSetup(event: MouseEvent, it: SetupItem) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !symbol) return;
+    setupFocus.set(market, symbol, it);
+  }
+
   $effect(() => cq.set(symbol ? creq : null));
   $effect(() => sq.set(symbol ? sreq : null));
   $effect(() => qq.set(symbol ? qreq : null));
@@ -350,6 +360,14 @@
       {#if quick.mini.bars && quick.mini.bars.length}
         <CandleChart bars={quick.mini.bars} levels={chartLevels} height={200} initialSpan={60} label="{symbol} 최근 일봉 {quick.mini.bars.length}개" />
         <p class="dim small tnum">일봉 {quick.mini.bars.length}개 · 마지막 거래일 {quick.mini.last_trade_date ?? '—'}</p>
+        {#if quick.mini.setups?.items?.length}
+          <p class="chips" aria-label="마지막 봉에서 성립한 셋업">
+            <span class="dim small">셋업</span>
+            {#each quick.mini.setups.items as it (setupKey(it.setup, it.timing))}
+              <a class="chip" href={router.href(analysisPath(market, symbol, 'chart'))} onclick={(e) => focusSetup(e, it)}>{setupName(it)}</a>
+            {/each}
+          </p>
+        {/if}
       {:else}
         <p class="dim small">{quick.mini.bars_blank_reason ?? '일봉 없음'}</p>
       {/if}

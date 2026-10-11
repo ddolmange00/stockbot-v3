@@ -337,6 +337,12 @@ export function parseSetupScreen(raw: unknown): SetupScreenEnvelope {
   });
 }
 
+/** `setupKey` 의 역 — 서버 쌍 코드 `A2_BOX_BREAKOUT_T2` → 셋업 코드와 짧은 타이밍. 그 모양이 아니면 null. */
+export function pairOfKey(key: string): { setup: string; timing: string } | null {
+  const m = /^(.+)_(T[1-6])$/.exec(key);
+  return m ? { setup: m[1], timing: m[2] } : null;
+}
+
 /** 셋업 코드의 짧은 타이밍(`T2`) — 긴 표기(`T2_LINE_CROSS`)도 받는다. */
 export function timingShort(timing: string): string {
   const m = /^T[1-6]/.exec(timing);

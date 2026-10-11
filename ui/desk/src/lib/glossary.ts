@@ -2533,11 +2533,13 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   pathKind: {
     DETECTOR: '검출기',
     DISCOVERY_AXIS: '발견 축',
+    SETUP: '셋업',
     UNKNOWN: '경로 미상',
   },
   pathBasis: {
     RECOMPUTED_D1: '발견일 일봉으로 검출 함수 재계산',
     CANDIDATE_RECORD: '후보 기록',
+    STRUCTURAL_SCOPE: '후보의 구조 범위(셋업 쌍)',
     NONE: '근거 없음',
   },
   pathStatus: {

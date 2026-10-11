@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { SETUP_OVERLAY_KR, SETUP_SCREEN } from '../fixtures/setups';
 import { ContractError } from './guard';
-import { parseSetupOverlay, parseSetupScreen, setupKey, timingShort } from './setups';
+import { pairOfKey, parseSetupOverlay, parseSetupScreen, setupKey, timingShort } from './setups';
 
 const envelope = (data: unknown) => ({
   schema: 'ui.setup_screen.v1',
@@ -47,10 +47,14 @@ describe('overlays.setups', () => {
     expect(() => parseSetupOverlay(role, 'ov')).toThrow(ContractError);
   });
 
-  it('타이밍 짧은·긴 표기 모두 같은 키', () => {
+  it('타이밍 짧은·긴 표기 모두 같은 키, 쌍 코드는 다시 셋업·타이밍으로', () => {
     expect(timingShort('T2_LINE_CROSS')).toBe('T2');
     expect(setupKey('A7_DONCHIAN_55', 'T2_LINE_CROSS')).toBe('A7_DONCHIAN_55_T2');
     expect(setupKey('A2_BOX_BREAKOUT', 'T2')).toBe('A2_BOX_BREAKOUT_T2');
+    // 복기의 진입 경로 SETUP 코드(서버 = 쌍 코드)
+    expect(pairOfKey('A2_BOX_BREAKOUT_T2')).toEqual({ setup: 'A2_BOX_BREAKOUT', timing: 'T2' });
+    expect(pairOfKey('D3_DOWNTREND_SUPPORT_LADDER_T4')).toEqual({ setup: 'D3_DOWNTREND_SUPPORT_LADDER', timing: 'T4' });
+    expect(pairOfKey('MOMENTUM_52W')).toBeNull();
   });
 });
 
