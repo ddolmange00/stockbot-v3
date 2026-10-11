@@ -88,6 +88,7 @@
 | 1 | 설치(설치 단계 a b c d e f g j k l, 러너 기동 없음) | 97 의 1회성 래퍼, 게이트 통과 시 05:10~08:00 | 바이너리·deploy 파일·휠·DB 백업 |
 | 2 | 모의 선언 `[[paper]]` + `kis-paper-order` execd | 97, **설치 시작 전(05:10 전)** — 늦으면 다음 설치 | `C:\stock\etc\deploy.toml` |
 | 3 | IDENTITY_CHANGE 9행 dry-run → `--apply` | 97, 1 뒤 | lake `break_verdicts` |
+| 3b | C0 → [`2026-10-11-us-yf-extreme-rows.md`](2026-10-11-us-yf-extreme-rows.md) §4-4 (af 8047c770) · ABTC 는 이번 C0 에서 뺀다(97 결정) | 97 의 1회성 작업(키), 3 뒤·5 앞 | `data\state\ca_backfill` 원장 · lake US 기업행동·D1 |
 | 4 | NAV v2 재계산 dry-run → `--apply` | 97, 1 뒤 | `data\state\toss_account.sqlite` |
 | 5 | edge stats US 재실행 | 97, 3 뒤 | lake `analysis\edge_*` |
 | 6 | DB 사본 리허설(새 릴리스) | 33, 1·3 뒤 | 없음(`C:\t\33-shadow`) |
@@ -216,6 +217,7 @@
   - dry-run exit 0. JSON 에서:
     - `dry_run: true` · `rows_read 9` · `resolved 9` · `unresolved []` · `by_verdict {"IDENTITY_CHANGE": 9}` · `unchanged 0`.
     - `added` 9행: `period=2016` AA, `period=2025` B·GOLD·WOLF, `period=2026` AKTS·ARIS·OBX·RNA·SHOT.
+    - job 은 CSV 의 `expected_instrument_id` 를 검사하지 않는다(`commit_break_verdicts.py` 에 그 이름이 없다). 그래서 `added` 의 `verdict_id`(`US:<id>:<날>:r0`)에 든 id 를 손으로 대조한다: AA `US-000000001` · AKTS `US-000000234` · ARIS `US-000000422` · B `US-000000592` · GOLD `US-000002415` · OBX `US-000004046` · RNA `US-000004755` · SHOT `US-000005001` · WOLF `US-000005982` (CSV 의 `expected_instrument_id` 9개와 같다, 10-11 밤 대조).
   - stderr 에 `행 규칙 거부` 가 없다. dry-run 도 커밋과 같은 Rust 검증(`stockcore.lake_validate_rows`)을 거친다.
   - `--apply` exit 0.
   - 다시 dry-run 하면 `unchanged 9` · `added {}`(멱등).
@@ -229,6 +231,18 @@
 - **실패 시.**
   - dry-run 이 exit 2(입력)·3(lake)이거나 `unresolved` 가 있으면 적용하지 않고 af·5a 에 보고한다.
   - 적용한 행을 지우는 경로는 없다. 같은 레인·세션에 바로잡은 판정을 다시 커밋하면 다음 revision 이 그 행을 `supersedes` 한다(job 머리말 "커밋된 행은 고치지 않는다").
+
+#### 3b. C0 (af 8047c770)
+
+- **절차·명령·합격.** [`2026-10-11-us-yf-extreme-rows.md`](2026-10-11-us-yf-extreme-rows.md) §4-4 를 따른다. C0-1 원장 보강(키) → C0-2 원장 커밋 → C0-3 원가 표본 3종목(키) → C0-4 나머지다.
+- **순서(97).** 3 뒤, 5 앞에 한다.
+  - IDENTITY_CHANGE(3)와 lake 쓰기가 겹치지 않는다.
+  - 5 의 edge stats 가 C0 로 바뀐 US 과거를 한 번에 읽는다(§4-4 '뒤').
+  - C0-2 는 원장 라벨(`[runner] corporate_action_revision`)을 바꾸므로 9 전에 끝낸다.
+- **ABTC 는 이번 C0 에서 뺀다(97 결정).**
+  - §4-4 는 ABTC 를 원가 단계(C0-4, 60종목)에서 뺐다. 이관 행이 러너 창 안에 있어 매매 입력이 바뀌기 때문이다.
+  - 원장 단계(C0-1)의 입력 `c0_symbols.txt`(61)에는 ABTC 가 첫 줄에 있다. 원장 단계에서도 뺄지는 97 이 실행 전에 정한다.
+- **키가 필요한 단계**(C0-1·C0-3·C0-4)는 97 의 1회성 작업으로 돈다. 세션은 `env\*.env` 를 열지 않는다.
 
 #### 4. NAV v2 재계산 (2a 1ccbfb90, 런북 §7)
 
@@ -295,7 +309,7 @@
 
 | 순서 | `-Phase …` | 합격(무엇을 보면 통과) |
 |---|---|---|
-| 6-1 | `prep -TaskStoreShim -Backup C:\stock\backup\pre-deploy-20261012a` | DB 3개 sha = 백업 manifest(runtime 10 · execution 5) · 바이너리 = 설치본 사본 · 리허설 운영자 파일에 운영 패키지 줄(S04 1.0.0 + ACC)과 `[[paper]]`(2 를 했다면) |
+| 6-1 | `prep -TaskStoreShim -Backup C:\stock\backup\pre-deploy-20261012a` | DB 3개 sha = 백업 manifest(runtime 10 · execution 5) · 바이너리 = 설치본 사본 · 리허설 운영자 파일에 운영 패키지 줄(S04 1.0.0 + ACC) · `[[paper]]` 표는 없다 — prep 이 지운다(1e8a47d5: 리허설 execd 가 정민님 키 파일과 운영 토큰 캐시 `C:/stock/state/kis-paper` 를 쓰지 않게) |
 | 7-1 | `init -Edit set -Commit <설치 릴리스 SHA>` | 로그의 편집 보고 = 패키지 8줄 · 표 `+STRUCTURE.SETUPS` `−OHLCV.M30 −OHLCV.H1 −STRUCTURE.BREAKOUT −BENCHMARK.MA50_MA200 −CALENDAR.TRADING_DAYS −THESIS.INVALIDATION −ACCUMULATION.TRANCHE_DUE` · `HIDDEN_GEM.GRADE` 주석 갱신. deploy init exit 0 · `rehearsal: Runner::boot passed with` 줄에 8개 전부·ACC 없음(`rehearsal names the set`) · 출력에 `refus` 없음. 소요·최고 작업집합·최저 여유 메모리 기록 — 셋업 8개(전 유니버스 STRUCTURE.SETUPS)로 처음 재는 값. 편차 1: 원장 라벨 재계산(`Set-ShadowLedgerLabel`)은 배포 스크립트에만 있어 리허설 사본은 설치 때 라벨을 쓴다. deploy init 은 라벨이 비어 있지 않은지만 보므로 합격 판정에는 영향이 없다 |
 | 6-2 | `backup` | step d 와 같은 `state_db.py backup` 성공(runtime 10 · execution 5 — 첫 부팅 전이어야 함) |
 | 6-3 | `firstboot` | 비승격·봉인 그대로 → `legacy_scan_incomplete` 거부(§4.4 를 새 릴리스로 재확인 — 기대값이 거부) |
@@ -575,13 +589,205 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 | h 직후 | 스택 상태 | `C:\stock\bin\stockctl.exe health C:/stock/state --config C:/stock/deploy/stockctl.toml` | stockctl SERVING · runtime/execd `host_safety_verified=true`·`execution_connected=true`·fault 없음 · collector IDLE/STREAMING · broker_view SYNCED |
 | h 직후 | 부팅 기록 | `C:\stock\logs\stack.log` | `HOST_OPEN_STAGE`(runtime·execd) · `SHADOW_RUNNER_BOOTED` · `SHADOW_BOOT_REFUSED`/`HOST_COMPOSITION_REFUSED`/`old Python daemon` 없음 |
 | h 직후 | 세대·패키지 | 요약(l) 줄 · `stockctl packages list C:/stock/state` · deploy 로그 o 절 | runtime 21 · execution 8 · `S04_SWING_BREAKOUT@1.5.0=ACTIVE` · `S04_SWING_RETEST@1.0.0` · `S03S_SWING_PULLBACK_BUY@1.0.0` · `S06_SWING_TREND_FOLLOW@1.0.0` · `S07_EVENT_GAP_FILL@1.0.0` · `S08_EVENT_CONTINUATION@1.0.0` · `S09_VALUE_PULLBACK_BUY@1.0.0` · `S10_WYCKOFF_SPRING@1.0.0` 모두 `=ACTIVE` · `ACC_HIDDEN_GEM@1.0.0=RETIRED` · o 로그에 `supersede: 145 open candidate(s) of S04_SWING_BREAKOUT@1.0.0 …`(첫 부팅 뒤 수와 같아야 함)·`activate: revision N -> N+1` · deploy.toml `corporate_action_revision` = 3 뒤 값 |
+| h 직후 | 모의 venue | 설치일 2단계의 합격 기준 · `stack.log` `PAPER_VENUE_STATUS`·`PAPER_ACCOUNT_STATUS` · `C:\stock\state\paper_account_status.json` | 리허설로 보지 않는다(prep 이 `[[paper]]` 를 지운다, 1e8a47d5) · `deploy-init.txt` WARNING 2줄 · `shadow_config.json` 에 `"paper"` · 키 파일이 없으면 `DISABLED`·`PAPER_ENV_MISSING` 이고 Shadow 는 READY(설계) |
 | h 직후 | 프로세스 | 작업 관리자/CIM | `stock-stream.exe` 1개·`stock-broker-view.exe` 1개(단독 감독은 `collector-standalone.log` 에 양보 줄) · 저장소 `.venv` python 0 |
 | 첫 10분 | 틱·지연 | `stack.log` `SHADOW_RUNNER_TICK`·`SHADOW_SLOW_STEP` | 거부(`refused`) 없음 · 1초 넘는 단계가 매 틱 반복되지 않음(과거 09-27~10-04: SLOW_STEP 41,301줄) |
 | 첫 10분 | SLA | `C:\stock\state\health\sla.json` | 측정 축 목록(여섯 계수 축) · RSS/private vs 512 MiB · host step p95/p99 vs 10/25 ms |
 | 첫 30분 | 데이터 판정 | 틱 기록의 거절 사유·데스크 시스템 › 데이터 상태 | 장 밖이면 신규 진입 없음이 정상. 개장 뒤 `DATA_NOT_READY` 사유가 필수 8종의 어느 것인지(SESSION.ACTIVITY 는 첫 체결 전 `live_tape_only`, af) |
 | 첫 30분 | 입력 작업 | `Get-ScheduledTaskInfo` 3작업 | 켜짐·첫 실행 결과 0 · KR `kr_status` 는 매 거래일 07:40 작업이 단일 의존(af) |
 | 첫 1시간 | 데스크(5a) | 데스크 | ① 상단 배지(러너 가동·모드) ② 자동 KR/US 레인 대기·관찰 수와 첫 미진입 사유 ③ 추적 종목 계획 블록 `RUNNER_CANDIDATE`·`PIN_NOT_ACTIVE`/`PACKAGE_UNAVAILABLE` 없음 ④ 시나리오 요청 화면 ⑤ 첫 결정의 결정 서랍(`CAPITAL_DECISION` 축·`budget_1r`) ⑥ 시스템 › 데이터 상태 러너 원천 READY ⑦ 후보·보유 실시간 호가(WS 계층) ⑧ 보유 일정(runtime 원천) |
+| 첫 1시간 | 게이트 미리보기 비용(5a·97) | `C:\stock\state\health\sla.json` `stages` 의 `tick.preview` | p95 ≤ 250 ms · p99 ≤ 1 s — 넘으면 끈다(아래 11) |
 | 첫 1시간 | 호스트 | `Get-Counter '\Memory\Pool Nonpaged Bytes'`·물리 여유 | 누수 추세 기록 시작(§3.8), 여유 3 GB 이상 |
+
+#### 행별 읽기 명령과 합격 기준
+
+모두 읽기 전용이다. 숫자는 시점마다 적어 결정 보고에 남긴다.
+
+- `stockctl packages list` 는 `runtime.sqlite` 를 `SQLITE_OPEN_READ_ONLY` 로 연다(`packages.rs` `inspect`).
+- sqlite 는 `C:\stock\venv-dev\Scripts\python.exe`(SQLite 3.49)를 `mode=ro` 로 쓴다. 이 PC 에는 `sqlite3.exe` 가 없다.
+- python 블록은 작은따옴표 here-string 을 표준 입력으로 넘긴다. 그래서 `$` 가 풀리지 않고, 따옴표가 Windows PowerShell 5.1 의 명령행 인자 처리에 걸리지 않는다. `'@` 는 줄 맨 앞에 둔다.
+
+**0. 공통 — h 뒤의 스택 로그.**
+
+- 스택 로그 줄에는 시각이 없다(자식의 stderr 그대로, `supervisor/log_capture.rs`). 그래서 길이(offset)로 자른다.
+- step h 는 시작 직전 길이를 deploy 로그에 적는다: `stack log: … (offset N)`(`deploy-20261006.ps1:1885`). 그 뒤만 읽는다.
+
+```powershell
+$m = Select-String -Path C:\stock\logs\deploy-20261012a.log -Pattern 'stack log: (?<p>\S+) \(offset (?<o>\d+)\)' | Select-Object -Last 1
+$path = $m.Matches[0].Groups['p'].Value; $offset = [int64]$m.Matches[0].Groups['o'].Value
+$fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+try { [void]$fs.Seek($offset, 'Begin'); $since = [IO.StreamReader]::new($fs).ReadToEnd() } finally { $fs.Dispose() }
+$lines = $since -split "`r?`n"
+```
+
+- h 뒤에 로그가 회전됐으면(자정·크기) 같은 폴더의 `stack.<YYYYMMDD-HHMMSS>.log` 를 같은 offset 으로 먼저 읽는다.
+
+**1. 스택 상태(h 직후).**
+
+```powershell
+C:\stock\bin\stockctl.exe health C:/stock/state --config C:/stock/deploy/stockctl.toml; "exit $LASTEXITCODE"
+foreach ($s in 'stock-runtime', 'stock-execd', 'stock-stream', 'stock-broker-view') {
+  $d = (Get-Content "C:\stock\state\health\$s.json" -Raw | ConvertFrom-Json).snapshot
+  '{0}: {1} connected={2} safety={3} collector={4} broker={5}' -f $s, $d.lifecycle_state, $d.execution_connected, $d.host_safety_verified, $d.collector_state, $d.broker_state
+}
+```
+
+- 합격:
+  - exit 0 이고 마지막 줄이 `ok = true` 다. 하나라도 서빙이 아니면 exit 1 이다(`stockctl.rs` `report_health`).
+  - runtime·execd 는 `connected=True`·`safety=True` 다.
+  - collector 는 `IDLE`/`STREAMING`, broker_view 는 `SYNCED` 다(서빙 판정 = `supervisor/health.rs` `child_serving`).
+
+**2. 부팅 기록(h 직후).**
+
+```powershell
+$lines | Select-String 'HOST_OPEN_STAGE|SHADOW_RUNNER_BOOTED|SHADOW_BOOT_REFUSED|HOST_COMPOSITION_REFUSED|old Python daemon' | Select-Object -ExpandProperty Line
+```
+
+- 합격:
+  - `HOST_OPEN_STAGE` 줄의 `"service"` 에 runtime 과 execd 가 둘 다 있다.
+  - `SHADOW_RUNNER_BOOTED` 가 1줄이다. 그 줄의 `release_identity`·`config_sha256` 을 적는다.
+  - 나머지 세 패턴은 0줄이다.
+
+**3. 세대·패키지(h 직후).** 기대값은 표 그대로다(33).
+
+```powershell
+C:\stock\bin\stockctl.exe packages list C:/stock/state; "exit $LASTEXITCODE"
+@'
+import sqlite3
+for name in ("runtime.sqlite", "execution.sqlite"):
+    db = sqlite3.connect(f"file:C:/stock/state/{name}?mode=ro", uri=True)
+    print(name, db.execute("PRAGMA user_version").fetchone()[0])
+'@ | & C:\stock\venv-dev\Scripts\python.exe -I -
+Select-String -Path C:\stock\logs\deploy-20261012a.log -Pattern 'supersede: |activate: revision|corporate_action_revision'
+Select-String -Path C:\stock\etc\deploy.toml -Pattern '^corporate_action_revision'
+```
+
+- 합격:
+  - `packages list` 가 exit 0 이고, 출력에 표의 9개 멤버와 각 상태가 나온다.
+  - `packages list` 는 세대가 이 빌드의 것(21)이 아니면 읽기를 거부한다(`SchemaGeneration`). 그래서 exit 0 이면 그것만으로 runtime 21 이다.
+  - python 출력이 `runtime.sqlite 21` · `execution.sqlite 8` 이다.
+
+**4. 모의 venue(h 직후).** 리허설로 보지 않는다. prep 이 리허설 사본에서 `[[paper]]` 를 지운다(1e8a47d5). 실설치 뒤 설치일 2단계의 합격 기준으로 본다.
+
+```powershell
+Select-String -Path C:\stock\tmp\deploy-20261012a\deploy-init.txt -Pattern '\[\[paper\]\]'
+(Select-String -Path C:\stock\deploy\shadow_config.json -Pattern '"paper"' -SimpleMatch).Count
+$lines | Select-String '"event":"PAPER_VENUE_STATUS"|"event":"PAPER_ACCOUNT_STATUS"' | Select-Object -Last 2 -ExpandProperty Line
+Get-Content C:\stock\state\paper_account_status.json -Raw
+```
+
+- 합격:
+  - WARNING 2줄이 2단계 표와 같은 문장이다.
+  - `"paper"` 가 1곳 이상 있다.
+  - 키 파일이 없으면 `PAPER_VENUE_STATUS` 의 `state` 가 `DISABLED`, `reason_code` 가 `PAPER_ENV_MISSING` 이고 Shadow 는 READY 다. 이것은 설계이며 실패가 아니다.
+  - 키가 있으면 `ENABLED` 이고, `degraded` 에 대회 목록 `NOT_READY` 가 없어야 한다(대회 목록 경로, 런북 §3).
+  - `KIS_PAPER_SUBMIT=1` 은 별도 승인이다.
+
+**5. 프로세스(h 직후).**
+
+```powershell
+Get-CimInstance Win32_Process |
+  Where-Object { ($_.Name -in @('stock-stream.exe', 'stock-broker-view.exe')) -or ($_.Name -eq 'python.exe' -and $_.ExecutablePath -like 'C:\Users\ddolm\orca\stockbot-v3\.venv\*') } |
+  Group-Object Name | Select-Object Name, Count
+```
+
+- 합격: `stock-stream.exe 1` · `stock-broker-view.exe 1` · `python.exe` 행 없음. 양보 줄 확인은 표 그대로(`collector-standalone.log`).
+
+**6. 틱·지연(첫 10분).**
+
+```powershell
+$ticks = $lines | Where-Object { $_ -like '*"event":"SHADOW_RUNNER_TICK"*' } | ForEach-Object { $_ | ConvertFrom-Json }
+'logged {0}, refused {1}' -f @($ticks).Count, @($ticks | Where-Object { $_.refused }).Count
+$lines | Where-Object { $_ -like '*"event":"SHADOW_SLOW_STEP"*' } | ForEach-Object { ($_ | ConvertFrom-Json).stage } |
+  Group-Object | Sort-Object Count -Descending | Select-Object Name, Count
+```
+
+- `SHADOW_RUNNER_TICK` 은 조작자가 볼 일이 있는 틱에만 찍힌다(`shadow_config.rs` `runner_log`). 해당하는 일은 거절·생산자 거절·에스컬레이션·후보 닫힘·봉인·시험 등록·바닥값이다.
+- 틱의 단계 시간은 이 줄에 없다. 단계 시간은 7·11 의 `sla.json` 에 있다.
+- 합격: refused 0 이다. `SHADOW_SLOW_STEP` 의 stage 별 줄 수를 적는다. 기준은 표 그대로다.
+
+**7. SLA(첫 10분).**
+
+```powershell
+$sla = Get-Content C:\stock\state\health\sla.json -Raw | ConvertFrom-Json
+'{0} samples={1}' -f $sla.schema, $sla.samples
+$sla.verdicts | Select-Object axis, metric, status, observed, budget, gap | Format-Table -AutoSize
+```
+
+- 합격:
+  - 스키마가 `sla_report.v4` 다. 지금 설치본은 `v3` 이고 `stages` 가 없다(10-11 밤에 읽어 봄). `v4` 이면 새 릴리스의 표본기다.
+  - `samples` ≥ 1 이다.
+  - FAIL 행이 있으면 metric·observed·budget 을 그대로 적어 보고한다.
+  - NOT_MEASURED 행에는 `gap` 이름이 있다.
+  - 나머지는 표 그대로다.
+
+**8. 데이터 판정(첫 30분).** 최근 30분 무거래 기록의 사유:
+
+```powershell
+@'
+import sqlite3, time
+db = sqlite3.connect("file:C:/stock/state/runtime.sqlite?mode=ro", uri=True)
+since = time.time_ns() - 30 * 60 * 10**9
+for row in db.execute(
+    "SELECT json_extract(record_json, '$.reasons[0]'), substr(json_extract(record_json, '$.missing_condition'), 1, 90), count(*) "
+    "FROM no_trade_record WHERE decided_at_ns > ? GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20", (since,)):
+    print(*row, sep=" | ")
+'@ | & C:\stock\venv-dev\Scripts\python.exe -I -
+```
+
+- 읽는 법:
+  - `blocked required capabilities: <id>=<QUALITY>` 는 그 패키지의 필수 데이터가 막힌 것이다. 어느 capability 인지 적는다.
+  - `undecidable inputs: …` 는 가드 입력이 빠진 것이다.
+  - `market event …ns old, new risk stops at …` 는 **그 종목만** 15분 무체결로 보류된 것이다. §8 의 종목별 규칙이고, 다른 종목은 막지 않는다(`plan.rs` `event_age`). 소형주에서 흔하다.
+  - `TRUTH_LAPSED` 는 브로커 진실이 10분 지나 만료된 것이다.
+- 합격: 표 그대로다(장 밖이면 신규 진입 없음이 정상).
+
+**9. 입력 작업(첫 30분).**
+
+```powershell
+'STOCK Data symbol_features kr_status_hot', 'STOCK Data runner_inputs disclosures_kr', 'STOCK Data runner_inputs disclosures_us' | ForEach-Object {
+  $t = Get-ScheduledTask -TaskPath '\STOCK\' -TaskName $_; $i = $t | Get-ScheduledTaskInfo
+  '{0}: {1} last={2} result={3} next={4}' -f $_, $t.State, $i.LastRunTime, $i.LastTaskResult, $i.NextRunTime
+}
+```
+
+- 합격:
+  - 셋 다 `Ready` 또는 `Running` 이다. m 전에는 `Disabled` 다(10-11 밤에 읽어 봄).
+  - 돈 뒤에는 `result=0` 이다.
+  - 아직 안 돌았으면 `result=267011`(아직 실행 안 됨)이고 `next` 가 있다.
+
+**10. 데스크(첫 1시간, 5a).** 데스크 `http://127.0.0.1:9120` 에서 표의 ①~⑧ 을 본다. 게이트 미리보기의 원천은 `GET http://127.0.0.1:9120/api/v1/runtime/gates?market=KR`(`ui.runtime_gates.v1` 의 `preview.items`·`counts`)이다.
+
+**11. 게이트 미리보기 비용(첫 1시간, 5a·97).**
+
+- 측정 대상은 러너 OPS-15 단계 `tick.preview` 다. 미리보기가 돈 틱에만 있다(15초마다, 한 번에 최대 128).
+- 이 값은 `sla.json` 의 `stages` 에만 있다(`SHADOW_RUNNER_TICK` 줄에는 단계 시간이 없다).
+- 창 전체를 합친 p95·p99 이고, 최대값은 게시되지 않는다.
+
+```powershell
+$sla = Get-Content C:\stock\state\health\sla.json -Raw | ConvertFrom-Json
+$sla.stages | Where-Object { $_.stage -in @('tick.preview', 'tick.commit', 'loop.runner_tick') } |
+  Select-Object stage, observations, @{ n = 'p95_ms'; e = { $_.p95_ns / 1e6 } }, @{ n = 'p99_ms'; e = { $_.p99_ns / 1e6 } } | Format-Table -AutoSize
+$sla.verdicts | Where-Object { $_.axis -eq 'REACTION' } | Select-Object metric, status, observed, budget
+```
+
+- 판정: `tick.preview` 의 p95 > 250 ms 이거나 p99 > 1 s 이면 끈다. 5a 의 기준 '최대 > 1 s' 대신, 게시되는 꼬리값인 p99 로 본다.
+- 같이 적을 값:
+  - 같은 창의 `tick.commit` p95 · REACTION p95 · `loop.runner_tick` p99.
+  - 미리보기는 커밋 뒤에 돌므로 REACTION 에는 들지 않고 다음 틱만 늦춘다.
+  - 그 지연은 따로 게시되지 않는다. `loop.runner_tick` 과 `SHADOW_SLOW_STEP` 의 `runner_tick` 줄(6)로 본다.
+- 끄는 법: 스위치는 본선 0cfaeecd(5a b54b253c 반영)다. 설치 릴리스에 들어 있는지 먼저 본다:
+
+```powershell
+git -C C:\Users\ddolm\orca\stockbot-v3 merge-base --is-ancestor 0cfaeecd <deploy-state.json 의 commit>; $LASTEXITCODE
+```
+
+- 0 이면 다음 순서로 끈다. 재기동은 정민님이 관리자 PowerShell 로 한다.
+  1. `C:\stock\etc\deploy.toml` 의 `[runner]` 표에 `gate_preview_every_s = 0` 을 넣는다. 키가 없으면 15초, `0` 이면 끔이고, 0..=3600 밖은 거부된다.
+  2. §5.3 (A) 로 멈춘다.
+  3. `C:\stock\bin\stockctl.exe deploy init C:/stock/etc/deploy.toml` 을 돌린다(설치 step f 와 같은 명령). `release_bundle` 은 운영자 파일 `[paths]` 에서 오므로(`deploy.rs`) 번들은 그대로이고, h 의 번들 확인을 통과한다.
+  4. 러너를 다시 띄운다(§5.3 (A) 의 '다음 시작은 h 부터').
+- 1 이면 키를 넣지 않는다. `[runner]` 는 모르는 키를 거부하므로(`deploy.rs` `RunnerDecl` `deny_unknown_fields`) deploy init 이 멈춘다. 그 릴리스의 미리보기는 15초 고정이고, 끄려면 새 릴리스가 필요하다.
 
 ## 6. 실행한 검증 · 미확인 범위 · 재료 정리
 
