@@ -3242,9 +3242,30 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
             Timing::LineCross,
         )
         .expect("A2 on T2");
+    let rows = table["rows"].as_array().expect("rows");
+    let file_a2 = rows
+        .iter()
+        .find(|row| {
+            row["package"] == "S04_SWING_BREAKOUT@1.5.0"
+                && row["setup"] == "A2_BOX_BREAKOUT"
+                && row["timing"] == "T2_LINE_CROSS"
+        })
+        .expect("A2 on T2 in the file");
+    let file_number = |key: &str| file_a2[key].as_i64().expect("a number");
     assert_eq!(
-        (a2.rank, a2.max_concurrent, a2.cap_ppm, a2.value_ppm),
-        (2, 2, 80_000, 0)
+        (
+            i64::from(a2.rank),
+            i64::from(a2.max_concurrent),
+            a2.cap_ppm,
+            a2.value_ppm
+        ),
+        (
+            file_number("rank"),
+            file_number("max_concurrent"),
+            80_000,
+            file_number("value_ppm")
+        ),
+        "the file's row, C8 = 8 %"
     );
     assert!(
         read.row(
@@ -3256,6 +3277,17 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
         "a row ranks its pair in its own package only"
     );
 
+    // The duplicate cases edit the later of two rows of one package on one
+    // timing — found by key, the file being in rank order.
+    let (first, second) = (0..rows.len())
+        .flat_map(|j| (0..j).map(move |i| (i, j)))
+        .find(|&(i, j)| {
+            rows[i]["package"] == rows[j]["package"] && rows[i]["timing"] == rows[j]["timing"]
+        })
+        .expect("two rows of one package on one timing");
+    let rank_pointer = format!("/runner/derivations/setup_priority/table/rows/{second}/rank");
+    let setup_pointer = format!("/runner/derivations/setup_priority/table/rows/{second}/setup");
+    let rank_twice = format!("rank {} is taken twice", rows[first]["rank"]);
     let cases: Vec<(&str, Value, &str)> = vec![
         (
             "/runner/derivations/setup_priority/table/schema",
@@ -3273,19 +3305,14 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
             "is not a Timing code",
         ),
         (
-            "/runner/derivations/setup_priority/table/rows/1/rank",
-            json!(1),
-            "rank 1 is taken twice",
+            rank_pointer.as_str(),
+            rows[first]["rank"].clone(),
+            rank_twice.as_str(),
         ),
         (
-            "/runner/derivations/setup_priority/table/rows/1/setup",
-            json!("A1_52W_HIGH"),
+            setup_pointer.as_str(),
+            rows[first]["setup"].clone(),
             "is ranked twice",
-        ),
-        (
-            "/runner/derivations/setup_priority/table/rows/0/measurement",
-            json!({"dev": {"n_trades": 0}}),
-            "PREREGISTERED row states a measurement",
         ),
         (
             "/runner/derivations/setup_priority/table/rows/0/cap_variant",
@@ -3327,6 +3354,26 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
             ),
             Ok(_) => panic!("{pointer} = {shown} was accepted"),
         }
+    }
+    // A PREREGISTERED row that states a measurement: rows[0] made
+    // PREREGISTERED, whatever the table measured there.
+    let preregistered = with(
+        &pinned,
+        "/runner/derivations/setup_priority/table/rows/0/source",
+        json!("PREREGISTERED"),
+    );
+    match deploy.load(&with(
+        &preregistered,
+        "/runner/derivations/setup_priority/table/rows/0/measurement",
+        json!({"dev": {"n_trades": 0}}),
+    )) {
+        Err(error) => assert!(
+            error
+                .to_string()
+                .contains("PREREGISTERED row states a measurement"),
+            "{error}"
+        ),
+        Ok(_) => panic!("a PREREGISTERED row with a measurement was accepted"),
     }
     let unstated = without(
         &pinned,

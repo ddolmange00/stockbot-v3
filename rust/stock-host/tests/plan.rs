@@ -43,7 +43,7 @@ use stock_host::composition::plan::{
     UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan, rank_of, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
-use stock_host::composition::setup_priority::{PriorityRow, SetupPriorityTable};
+use stock_host::composition::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable};
 use stock_host::composition::vi::{ViState, ViUnknown};
 use stock_host::execution::{
     CapitalView, CrashPoint, KillView, ObservationScope, ReconcileObservation, RunLink, RunOpening,
@@ -3276,8 +3276,9 @@ fn an_accumulate_first_tranche_is_sized_within_the_caps_and_never_ordered() {
 
 // ── setup packages: entries and the capital priority (STR-31 WP-D) ─────────
 
-/// The repository's capital priority table (WP-F, `plan/impl/STR-31-setups.md`
-/// §5): every row `PREREGISTERED`, rank = the contract's prior order.
+/// The repository's capital priority table (`plan/impl/STR-31-setups.md` §5,
+/// the L2 job's). The tests read a pair's rank, value, source and status from
+/// its row, so a re-measured table changes no test.
 fn priority_table() -> SetupPriorityTable {
     SetupPriorityTable::parse(include_bytes!(
         "../../../strategies/capital/setup_priority.v1.json"
@@ -3370,14 +3371,37 @@ fn the_capital_rank_orders_one_ticks_requests() {
         c3_numbers["capital_value_ppm"],
         (i128::from(c3_row.value_ppm), 0)
     );
-    assert_eq!(c3_numbers["capital_source_preregistered"], (1, 0));
-    assert_eq!(c3_numbers["measurement_insufficient"], (1, 0));
+    assert_eq!(c3_numbers[c3_row.source.link_label()], (1, 0));
+    assert_eq!(
+        c3_numbers.contains_key("measurement_insufficient"),
+        c3_row.status != PriorityStatus::Measured
+    );
     assert_eq!(
         c3_numbers["setup_cap"],
         (i128::from(c3_row.max_concurrent), 0)
     );
     assert_eq!(c3_numbers["setup_open"], (0, 0));
     assert!(!c3_numbers.contains_key("priority_row_missing"));
+
+    // Both kinds of row, whatever the repository's table measured: C3's row
+    // made PREREGISTERED (unmeasured) states that source and
+    // `measurement_insufficient`.
+    let bytes = include_bytes!("../../../strategies/capital/setup_priority.v1.json");
+    let mut document: serde_json::Value = serde_json::from_slice(bytes).expect("json");
+    for row in document["rows"].as_array_mut().expect("rows") {
+        if row["setup"] == "C3_SMA50_FIRST_TOUCH" {
+            row["source"] = serde_json::Value::from("PREREGISTERED");
+            row["status"] = serde_json::Value::from("MEASUREMENT_INSUFFICIENT");
+            row["measurement"] = serde_json::Value::Null;
+        }
+    }
+    case.setup_table =
+        Some(SetupPriorityTable::from_value(&document, &"0".repeat(64)).expect("the table"));
+    let batch = case.ok();
+    let c3_numbers = numbers(capital_of(&batch, &c3, at));
+    assert_eq!(c3_numbers["capital_source_preregistered"], (1, 0));
+    assert_eq!(c3_numbers["measurement_insufficient"], (1, 0));
+    assert!(!c3_numbers.contains_key("capital_source_research_l2"));
 }
 
 /// STR-31 §4: a T4 pair's order rests at its line `E` and never above it; a
@@ -3488,8 +3512,13 @@ fn a_pair_without_a_row_ranks_after_the_listed_pairs() {
 fn a_second_pair_on_one_instrument_is_refused_by_name() {
     let at = at_default();
     let mut case = setup_case(at);
-    // D1 triggered first; the capital order still judges C3 (rank 19) before
-    // D1 (rank 23), so C3 takes the instrument.
+    // D1 triggered first; the capital order still judges C3 before D1 (the
+    // table ranks C3 first), so C3 takes the instrument.
+    assert!(
+        s03s_row("C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine).rank
+            < s03s_row("D1_BOX_BOTTOM", Timing::LimitAtLine).rank,
+        "the table ranks C3 first"
+    );
     let d1 = case.add_id(
         setup_candidate("KRX:005930", "D1_BOX_BOTTOM", "T4"),
         BASE_GEOMETRY,

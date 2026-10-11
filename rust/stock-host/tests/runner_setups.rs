@@ -1098,6 +1098,17 @@ fn priority_table() -> SetupPriorityTable {
     .expect("the repository's table")
 }
 
+/// The rank and the concurrency cap the repository's table gives S03S's
+/// `setup` on T4 — what the planner orders and caps by, read from the table
+/// so a re-measured table changes no test.
+fn s03s_t4(setup: &str) -> (i64, i64) {
+    let table = priority_table();
+    let row = table
+        .row("S03S_SWING_PULLBACK_BUY@1.0.0", setup, Timing::LimitAtLine)
+        .unwrap_or_else(|| panic!("the table ranks {setup} on T4"));
+    (i64::from(row.rank), i64::from(row.max_concurrent))
+}
+
 /// The repository's table with `edit` applied to its document, identified by
 /// the edited bytes' sha256.
 fn edited_table(edit: impl FnOnce(&mut Value)) -> SetupPriorityTable {
@@ -1941,12 +1952,18 @@ fn link_seq(rig: &Rig, kind: &str, id: &str) -> i64 {
 
 /// STR-31 §5 (IN-0035): two setup pairs trigger in one tick, D1's entry key
 /// the earlier (the tape's `ENTRY_PM_INTENT` links say so), and the planner
-/// arbitrates them in the capital order all the same: C3 (rank 19) before D1
-/// (rank 23). Both are granted, and the tape states the order — C3's capital
-/// decision takes the earlier delivery sequence — each link stating its
-/// pair's rank.
+/// arbitrates them in the capital order all the same: C3 before D1, the
+/// repository's table ranking C3 first. Both are granted, and the tape states
+/// the order — C3's capital decision takes the earlier delivery sequence —
+/// each link stating its pair's rank and cap as the table gives them.
 #[test]
 fn capital_rank_orders_same_tick_requests() {
+    let (c3_rank, c3_cap) = s03s_t4("C3_SMA50_FIRST_TOUCH");
+    let (d1_rank, _) = s03s_t4("D1_BOX_BOTTOM");
+    assert!(
+        c3_rank < d1_rank,
+        "the table ranks C3 first: {c3_rank} {d1_rank}"
+    );
     let d1 = Pick::s03s(OTHER, "D1_BOX_BOTTOM", Timing::LimitAtLine);
     let c3 = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine);
     let lake = lake_with(&[]);
@@ -1965,9 +1982,9 @@ fn capital_rank_orders_same_tick_requests() {
     let (c3_seq, c3_numbers) = capital_link(&rig, &c3.candidate(), at);
     let (d1_seq, d1_numbers) = capital_link(&rig, &d1.candidate(), at);
     assert!(c3_seq < d1_seq, "C3 is arbitrated first: {c3_seq} {d1_seq}");
-    assert_eq!(c3_numbers["capital_rank"], 19);
-    assert_eq!(d1_numbers["capital_rank"], 23);
-    assert_eq!(c3_numbers["setup_cap"], 2);
+    assert_eq!(c3_numbers["capital_rank"], c3_rank);
+    assert_eq!(d1_numbers["capital_rank"], d1_rank);
+    assert_eq!(c3_numbers["setup_cap"], c3_cap);
     assert_eq!(c3_numbers["setup_open"], 0);
 }
 
@@ -2288,9 +2305,9 @@ fn run_ranked(lake: &Path, table: SetupPriorityTable) -> Decided {
 
 /// STR-31 §5: the capital priority table a run orders by is the
 /// deployment's pin — the runner reads no repository file — so replaying a
-/// run under the same pin decides the same, byte for byte. C3 (rank 19) and
-/// D1 (rank 23) trigger in one tick: the run under the repository's table
-/// and its replay — a fresh state directory over the same lake and tape, the
+/// run under the same pin decides the same, byte for byte. C3 and D1 (the
+/// table ranks C3 first) trigger in one tick: the run under the repository's
+/// table and its replay — a fresh state directory over the same lake and tape, the
 /// table rebuilt from what the deployment pins (`runner.derivations.
 /// setup_priority`'s `table` and `sha256`, as `ShadowConfig::load` rebuilds
 /// it) — commit the same bytes at every tick, admit the same intents and
@@ -2299,6 +2316,12 @@ fn run_ranked(lake: &Path, table: SetupPriorityTable) -> Decided {
 /// ranks swapped D1 is arbitrated first.
 #[test]
 fn replay_identical_with_pinned_priority_table() {
+    let (c3_rank, _) = s03s_t4("C3_SMA50_FIRST_TOUCH");
+    let (d1_rank, _) = s03s_t4("D1_BOX_BOTTOM");
+    assert!(
+        c3_rank < d1_rank,
+        "the table ranks C3 first: {c3_rank} {d1_rank}"
+    );
     let lake = lake_with(&[]);
     let pinned = priority_table();
     let run = run_ranked(&lake.0, pinned.clone());
@@ -2328,9 +2351,9 @@ fn replay_identical_with_pinned_priority_table() {
                 continue;
             }
             if row["setup"] == "C3_SMA50_FIRST_TOUCH" {
-                row["rank"] = json!(23);
+                row["rank"] = json!(d1_rank);
             } else if row["setup"] == "D1_BOX_BOTTOM" {
-                row["rank"] = json!(19);
+                row["rank"] = json!(c3_rank);
             }
         }
     });
