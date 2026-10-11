@@ -34,9 +34,14 @@ pub enum BreakVerdictKind {
     ReverseSplit,
     /// A spin-off the check found.
     Spinoff,
-    /// Another corporate event (a special cash distribution, a listing of a
-    /// different security under the ticker).
+    /// Another corporate event (a special cash distribution).
     OtherAction,
+    /// The ticker's lane changed security at this session: the bars before it
+    /// are another security's — a reused ticker, or the old shares a
+    /// reorganization cancelled (5a lane identity survey, lead 2026-10-11). Not
+    /// an answer to a break: it cuts whatever the ratio (`super::view`,
+    /// "Remaining breaks").
+    IdentityChange,
 }
 
 impl BreakVerdictKind {
@@ -49,6 +54,7 @@ impl BreakVerdictKind {
             BreakVerdictKind::ReverseSplit => "REVERSE_SPLIT",
             BreakVerdictKind::Spinoff => "SPINOFF",
             BreakVerdictKind::OtherAction => "OTHER_ACTION",
+            BreakVerdictKind::IdentityChange => "IDENTITY_CHANGE",
         }
     }
 
@@ -61,6 +67,7 @@ impl BreakVerdictKind {
             "REVERSE_SPLIT" => BreakVerdictKind::ReverseSplit,
             "SPINOFF" => BreakVerdictKind::Spinoff,
             "OTHER_ACTION" => BreakVerdictKind::OtherAction,
+            "IDENTITY_CHANGE" => BreakVerdictKind::IdentityChange,
             other => {
                 return Err(KernelError::InvalidParameter {
                     name: "verdict",
@@ -89,6 +96,9 @@ pub struct BreakVerdict {
     pub verdict_id: String,
     /// Permanent id.
     pub instrument_id: String,
+    /// The ticker as checked — the lane an `IDENTITY_CHANGE` names
+    /// (`stock_analysis::price_basis` passes one only to that lane).
+    pub ticker: String,
     /// Session of the bar after the break (`Date32`, market-local).
     pub session_date: i32,
     /// The verdict.
@@ -107,6 +117,7 @@ impl BreakVerdict {
         Ok(BreakVerdict {
             verdict_id: row.verdict_id.to_string(),
             instrument_id: row.instrument_id.to_string(),
+            ticker: row.ticker.to_string(),
             session_date: row.session_date,
             kind: BreakVerdictKind::from_code(row.verdict)?,
             available_at_ns: row.available_at_ns,

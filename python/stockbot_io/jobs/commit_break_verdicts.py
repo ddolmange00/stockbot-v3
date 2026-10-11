@@ -7,7 +7,8 @@
 
 입력 = 팩트체크 CSV 한 행 = 한 세션의 판정(``docs/research/2026-10-10-us-break-factcheck/verdicts.csv`` 모양): ``instrument_id``
 (또는 ``ticker`` — lake 일봉 레인의 티커), ``session_date``, ``verdict`` (REAL_MOVE · DATA_ERROR · SPLIT · REVERSE_SPLIT ·
-SPINOFF · OTHER_ACTION), ``evidence_url``, ``evidence_kind``, ``evidence_summary``, ``confidence`` (HIGH · MEDIUM · LOW),
+SPINOFF · OTHER_ACTION · IDENTITY_CHANGE — 레인의 그 세션 앞 봉이 다른 증권이라는 판정, 5a 레인 정체 조사·리드 2026-10-11,
+`docs/research/2026-10-11-us-lane-identity/identity_verdicts.csv`), ``evidence_url``, ``evidence_kind``, ``evidence_summary``, ``confidence`` (HIGH · MEDIUM · LOW),
 ``checked_at_utc`` (``2026-10-10T08:35Z``), 선택 ``notes`` · ``checker``(없으면 ``batch`` 열로 ``fact-check batch <A>``).
 
 * 티커 → 영구 id 는 `normalize.fact_check.resolve_checked`(세션 날짜, 안 되면 확인 시각, 둘 다 안 되면 그 이름의 D1 lane 마지막
@@ -52,7 +53,15 @@ DATASET = "break_verdicts"
 WRITER = "stockbot_io.break_verdicts"
 JOB_VERSION = "1.0.0"
 EXIT_OK, EXIT_USAGE, EXIT_INPUT, EXIT_LAKE = 0, 1, 2, 3
-VERDICTS = ("REAL_MOVE", "DATA_ERROR", "SPLIT", "REVERSE_SPLIT", "SPINOFF", "OTHER_ACTION")
+VERDICTS = (
+    "REAL_MOVE",
+    "DATA_ERROR",
+    "SPLIT",
+    "REVERSE_SPLIT",
+    "SPINOFF",
+    "OTHER_ACTION",
+    "IDENTITY_CHANGE",
+)
 CONFIDENCE = ("HIGH", "MEDIUM", "LOW")
 #: 행 dict 의 열 — `stock_domain::arrow_schema::break_verdicts_schema` 와 같은 순서·같은 집합.
 COLUMNS = (

@@ -232,3 +232,26 @@ def test_parity_reads_from_the_parity_month_to_now_and_a_short_overlap_is_retrie
     seen.clear()
     assert go() == backfill.EXIT_OK
     assert seen == ["FEW"]  # 부족은 끝난 것이 아니다 — 다음 실행이 다시 대조한다
+
+
+def test_replace_migrated_writes_over_the_migrated_history_up_to_the_first_raw_bar(
+    tmp_path: Path,
+) -> None:
+    """F2 C: ``--replace-migrated`` — the boundary is the lake's first raw bar (2025-01, KIS), so the
+    sessions only the migrated history holds (AAPL 2022-08-01) get the raw print too; the parity month's
+    raw rows are untouched, and its progress is its own (a fill-before run's conclusion does not skip it)."""
+    lake = tmp_path / "lake" / "canonical"
+    seed(lake)
+    seen: list[str] = []
+    assert run(tmp_path, seen, "--symbols", "AAPL") == backfill.EXIT_OK
+    seen.clear()
+    assert run(tmp_path, seen, "--symbols", "AAPL", "--replace-migrated") == backfill.EXIT_OK
+    assert seen == ["AAPL"], "a separate progress: the fill-before run's status does not skip it"
+    aug = stockcore.lake_read_bars(str(lake), "US", "D1", "2022-08-01")
+    sources = sorted(r["source_id"] for r in aug["rows"] if r["instrument_id"] == "AAPL")
+    assert sources == ["kis_us_daily_history", "tiingo_eod"], "the migrated row stays beside the print"
+    jan = stockcore.lake_read_bars(str(lake), "US", "D1", "2025-01-02")
+    assert {r["source_id"] for r in jan["rows"]} == {"kis_overseas_dailyprice"}
+    seen.clear()
+    assert run(tmp_path, seen, "--symbols", "AAPL", "--replace-migrated") == backfill.EXIT_OK
+    assert seen == [], "done once"

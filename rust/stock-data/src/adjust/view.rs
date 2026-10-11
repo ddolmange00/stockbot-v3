@@ -108,6 +108,15 @@
 //!     distribution is a price move on this capital-adjusted basis and is never
 //!     re-based here).
 //!
+//! `IDENTITY_CHANGE` is not an answer to a break (5a lane identity survey,
+//! lead 2026-10-11): a knowable one cuts the series before its session
+//! whatever the close ratio there ([`CutReason::VerifiedIdentityChange`]) —
+//! the lane's bars before it are another security's (a reused ticker, the
+//! old shares a reorganization cancelled), and a corrected bar does not heal
+//! that. ARIS 2026-02-19 (×0.84, no break) and B 2025-05-09 (×0.41) are cut
+//! alike. Applied before the break test, so the session's own break is not
+//! judged again; US only, as every verdict.
+//!
 //! Flags never cut: [`AdjustedSeries::segments`] reads only the cuts.
 
 use std::collections::BTreeMap;
@@ -157,7 +166,11 @@ use crate::error::KernelError;
 /// lane ([`assign_basis_received`], F2 B): a lane holding two receipt batches
 /// (the yfinance recent stretch received 2026-08-24, the older history 09-05) no
 /// longer takes an action between them as already in the earlier batch's prices.
-pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-11.8";
+///
+/// `2026-10-11.9`: a knowable `IDENTITY_CHANGE` verdict cuts the lane before its
+/// session whatever the close ratio ([`CutReason::VerifiedIdentityChange`]; module
+/// doc, "Remaining breaks").
+pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-11.9";
 
 /// Migrated sources whose provider adjusted for cash dividends as well as for
 /// capital actions (total return): the yfinance `auto_adjust` history the legacy US
@@ -357,6 +370,13 @@ pub enum CutReason {
         /// The verdict's row id.
         verdict_id: String,
     },
+    /// A knowable fact-checked `IDENTITY_CHANGE` names this session as the
+    /// first of the security the lane now carries: the bars before it are
+    /// another security's (module doc, "Remaining breaks"). Whatever the ratio.
+    VerifiedIdentityChange {
+        /// The verdict's row id.
+        verdict_id: String,
+    },
     /// The action has a factor, but the chain of factors from the view's last
     /// bar back past its ex-date leaves the fixed-point range
     /// (`KernelError::FactorOutOfRange` — a decade of reverse splits): the bars
@@ -453,7 +473,8 @@ pub struct AdjustedSeries {
     /// Non-cutting markers at US remaining breaks, ascending (module doc,
     /// "Remaining breaks").
     pub flags: Vec<SeriesFlag>,
-    /// Every knowable verdict applied at a remaining break, ascending.
+    /// Every knowable verdict applied — at a remaining break, or an
+    /// `IDENTITY_CHANGE` at its session — ascending by index.
     pub verdicts: Vec<AppliedVerdict>,
     /// Indices into `actions` with no effective date to place them by whose
     /// anchor (record date) lies in the bars' range or up to the match window
@@ -770,6 +791,31 @@ pub fn adjust_series(
     } else {
         verdicts_as_of(verdicts, instrument_id, as_of)
     };
+    // IDENTITY_CHANGE (module doc, "Remaining breaks"): the lane's bars before the
+    // session are another security's — a cut at the first bar on or after it,
+    // whatever the ratio, before the break test (which then skips that index).
+    for (session, verdict) in &known {
+        if verdict.kind != BreakVerdictKind::IdentityChange {
+            continue;
+        }
+        let Some(i) = bars.iter().position(|bar| bar.date >= *session) else {
+            continue; // the lane ends before the new security's first session
+        };
+        if i == 0 {
+            continue; // nothing of another security before it on this lane
+        }
+        cuts.insert(
+            i,
+            CutReason::VerifiedIdentityChange {
+                verdict_id: verdict.verdict_id.clone(),
+            },
+        );
+        series.verdicts.push(AppliedVerdict {
+            index: i,
+            verdict_id: verdict.verdict_id.clone(),
+            kind: verdict.kind,
+        });
+    }
     for i in 1..series.bars.len() {
         if cuts.contains_key(&i) {
             // Already cut: the test cannot add anything (the first reason stays).
@@ -863,6 +909,7 @@ pub fn adjust_series(
             }),
         }
     }
+    series.verdicts.sort_by_key(|verdict| verdict.index);
     series.cuts = cuts
         .into_iter()
         .filter(|(index, _)| *index > 0)

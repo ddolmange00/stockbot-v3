@@ -4145,6 +4145,10 @@ fn break_marks(
                 "VERIFIED_DATA_ERROR",
                 "검증됨: 데이터 오류 — 봉 정정 전까지 이 자리에서 단절",
             ),
+            BreakVerdictKind::IdentityChange => (
+                "VERIFIED_IDENTITY_CHANGE",
+                "검증됨: 회사 교체 — 이 세션 앞 봉은 다른 증권(이어 그리지 않음)",
+            ),
             // An action kind is the flag's mark (above).
             _ => continue,
         };
@@ -4203,6 +4207,11 @@ fn cut_value(cut: &SeriesCut, days: &[i32]) -> Value {
         CutReason::VerifiedDataError { .. } => (
             "VERIFIED_DATA_ERROR",
             "팩트체크로 확인된 데이터 오류 봉 — 정정 전까지 앞뒤를 잇지 않음".to_string(),
+            None,
+        ),
+        CutReason::VerifiedIdentityChange { .. } => (
+            "VERIFIED_IDENTITY_CHANGE",
+            "팩트체크로 확인된 회사 교체 — 이 세션 앞의 봉은 다른 증권이라 잇지 않음".to_string(),
             None,
         ),
         CutReason::FactorOutOfRange { kind, ex_date } => (
@@ -4834,6 +4843,7 @@ mod break_mark_tests {
         let verdict = BreakVerdict {
             verdict_id: "US:US-000000123:2026-06-03:r0".to_string(),
             instrument_id: "US-000000123".to_string(),
+            ticker: "ABVX".to_string(),
             session_date: 20_607,
             kind: BreakVerdictKind::RealMove,
             available_at_ns: checked,

@@ -164,7 +164,9 @@ def merge_with_committed(
     **최신 revision** 과 비교한다 — 커밋된 행이 없으면 새 봉 · 값(가격·거래량·거래대금·품질, scale 이 아니라
     값으로)이 같으면 재관측(커밋된 행과 첫 `pit_available_at_ns` 유지, 원천 무관) · 같은 원천의 다른 값은
     정정(`revision = 최신 + 1`, 수신 시각이 최신 revision 보다 늦어야 한다) · 다른 원천의 다른 값은
-    [`BarConflictError`](이긴 쪽을 고르지 않는다). 같은 봉이 이번 수집에 두 번 · 커밋된 세대에 같은 키가
+    [`BarConflictError`](이긴 쪽을 고르지 않는다) — 단 커밋된 최신 revision 이 이관 수정주가
+    (`MIGRATED_SOURCES`: yfinance · `kis_us_daily_history`)이고 이번 행이 원가 원천이면 그 봉의 정정이다
+    (대표님 2026-10-11 C0 — 원래 행은 그대로, 받기 전 시점은 이관 값). 같은 봉이 이번 수집에 두 번 · 커밋된 세대에 같은 키가
     두 번이면 오류다. 반환 행은 호출자 dict 의 사본이다.
     """
     out = call_kernel(stockcore.bars_merge, committed, fetched)

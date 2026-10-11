@@ -2,7 +2,7 @@
 //! (`docs/research/2026-10-11-full-path-sim/README.md` §4, PM decision
 //! 2026-10-11): a preregistered candidate file walked through a daily entry
 //! trigger and the package's `SWING_PM_V4` lattice on the market's adjusted
-//! `D1` view, net of the venue's fee schedule and MARKET slippage. Read-only:
+//! `D1` view, net of the venue's fee schedule and slippage. Read-only:
 //! the lake and the package are read, everything written lies under `--out`.
 //!
 //! # What is the runner's here
@@ -15,7 +15,7 @@
 //! | the stop after an add | the reducer's raise `max(stop, tick_ceil(ceil((cost′ − 1R) / qty′)))`, the management R re-anchored at it |
 //! | `X` confirmation → EXIT_BY_AVG | the package's `invalidation_confirm_bars` · `invalidation_confirm_buffer_bps` |
 //! | `H = X − cushion × ATR` | `SWING_SCENARIO_FACTORY_V2`'s rounding: the delta up onto the price grid, `H` down onto the tick grid |
-//! | fills, fees, slippage | `counterfactual` (`d1_bar_fill.v1`): MARKET pays the cost model's slippage on the tick grid against the order, a LIMIT fills only when the session traded through it, every fill pays `FeeSchedule::fill_fee` rounded up |
+//! | fills, fees | `counterfactual` (`d1_bar_fill.v1`): a LIMIT fills only when the session traded through it, every fill pays `FeeSchedule::fill_fee` rounded up; slippage is the harness's [`SlipPolicy`] (below) |
 //!
 //! # What is approximated or off (`BAR_ONLY`)
 //!
@@ -28,6 +28,8 @@
 //! | stage 1 (H1 break-even), ① 선제손절, ③.42 역신호, X-1/X-3 entry gates, VI, spread, ADV, cash | off — no intraday history (KR M1 from 2026-08-20) |
 //! | starter + ladder legs (`SWING_INVALIDATION_LADDER_V1`) | off — one tranche of 1R |
 //! | ⑤ block disclosure exit, A11/A16 | off |
+//! | slippage: the counterfactual's `slipped` — the cost model's rate, then the next tick against the order, on every MARKET fill | [`SlipPolicy`] `l2_slip.v2` (default): the rate exactly, to the price's unit, on a marketable fill inside the session (an intraday stop, a buy-stop, a line cross); none on the open or the close call or a resting limit. `--slip-policy v1` = the counterfactual's |
+//! | a resting limit at a print equal to it | not filled (through only); `--t4-touch` fills a T4 limit at a touch (sensitivity) |
 //!
 //! # Ambiguity (`STRATEGY.md` §11)
 //!
@@ -276,6 +278,63 @@ pub struct Variant {
     pub adds: bool,
 }
 
+/// How a fill pays slippage (E1 preregistration v2.3, audit ce3cb708 item 1).
+///
+/// `l2_slip.v1` is the runner counterfactual's `slipped` on every fill: the
+/// MARKET rate, then the next tick against the order — about three times the
+/// declared 5 bp on KR lanes, and charged on the open and close single-price
+/// calls too. `l2_slip.v2` charges the declared rate exactly (to the price's
+/// own unit, nearest) on a marketable fill inside the session (an intraday
+/// stop, a buy-stop or line cross) and nothing on an auction fill (the open or
+/// the close call: a next-open entry, a gap stop, an `X` close exit, a mark)
+/// or a resting limit. The runner's own `slipped` is untouched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum SlipPolicy {
+    #[serde(rename = "l2_slip.v1")]
+    V1,
+    #[serde(rename = "l2_slip.v2")]
+    V2,
+}
+
+impl SlipPolicy {
+    /// The manifest's id.
+    pub const fn id(self) -> &'static str {
+        match self {
+            SlipPolicy::V1 => "l2_slip.v1",
+            SlipPolicy::V2 => "l2_slip.v2",
+        }
+    }
+}
+
+/// A fill in the open or the close single-price call, or a resting limit's.
+fn auction_fill(plan: &ManagePlan, price: Price, side: Side) -> Option<Price> {
+    match plan.slip {
+        SlipPolicy::V1 => slipped(plan.market, price, plan.slippage, side),
+        SlipPolicy::V2 => Some(price),
+    }
+}
+
+/// A marketable fill inside the session.
+fn session_fill(plan: &ManagePlan, price: Price, side: Side) -> Option<Price> {
+    match plan.slip {
+        SlipPolicy::V1 => slipped(plan.market, price, plan.slippage, side),
+        SlipPolicy::V2 => exact_slip(price, plan.slippage, side),
+    }
+}
+
+/// `price × (1 ± rate)` to the price's own unit, nearest — no tick rounding.
+fn exact_slip(price: Price, rate: Fixed, side: Side) -> Option<Price> {
+    let unit = 10_i128.checked_pow(u32::from(rate.scale()))?;
+    let factor = match side {
+        Side::Buy => unit.checked_add(i128::from(rate.raw()))?,
+        Side::Sell => unit.checked_sub(i128::from(rate.raw()))?,
+    };
+    let product = i128::from(price.raw()).checked_mul(factor)?;
+    let raw = product.checked_add(unit / 2)?.div_euclid(unit);
+    let moved = Price::new(i64::try_from(raw).ok()?, price.scale()).ok()?;
+    (moved.raw() > 0).then_some(moved)
+}
+
 /// The lattice and the package values one run manages by.
 #[derive(Clone, Debug)]
 pub struct ManagePlan {
@@ -291,6 +350,23 @@ pub struct ManagePlan {
     pub confirm_bars: u32,
     /// How far under `X`, in bp of it.
     pub confirm_buffer_bps: u32,
+    /// The lot's `X` close-confirm exit (`EXIT_BY_AVG`) on; off only in a
+    /// research variant (`--no-x-exit`, E2 §3 (e)) — the pre-entry `X`
+    /// invalidation stays either way.
+    pub x_exit: bool,
+    /// How fills pay slippage (`l2_slip.v2` unless asked otherwise).
+    pub slip: SlipPolicy,
+    /// A T4 limit fills when the low touches the line (sensitivity, audit
+    /// item 3); off = only when the low trades through it (the preregistered
+    /// rule).
+    pub t4_touch: bool,
+    /// A catalog pair's random control (`R0_<setup>:<timing>`, `X` = the last
+    /// `n` sessions' low) whose fill lies in `(H, X]` takes the last `N`
+    /// sessions' low as `X` instead — known at the decision (audit item 5,
+    /// preregistration v2.3); `None` = refused as before. A fill at or under
+    /// `H` stays `OPEN_AT_OR_BELOW_STOP`; the anchor study's controls and
+    /// every non-control row are untouched.
+    pub control_x_fallback: Option<u32>,
     /// The variant.
     pub variant: Variant,
     /// The venue's fee schedule.
@@ -628,7 +704,7 @@ pub fn manage_lot(plan: &ManagePlan, input: &LotInput<'_>) -> Option<LotResult> 
         if !entry_session {
             // An exit the lattice decided at the previous close sells at this open.
             if let Some(cause) = pending_exit.take() {
-                let price = slipped(market, open, plan.slippage, Side::Sell)?;
+                let price = auction_fill(plan, open, Side::Sell)?;
                 sell_all(&mut books, date, price, &cause)?;
                 return Some(result(
                     books,
@@ -644,7 +720,7 @@ pub fn manage_lot(plan: &ManagePlan, input: &LotInput<'_>) -> Option<LotResult> 
             }
             // A stop the open is already through sells there.
             if open.raw() <= stop.raw() {
-                let price = slipped(market, open, plan.slippage, Side::Sell)?;
+                let price = auction_fill(plan, open, Side::Sell)?;
                 sell_all(&mut books, date, price, "PROTECTIVE_STOP_GAP")?;
                 return Some(result(
                     books,
@@ -719,7 +795,7 @@ pub fn manage_lot(plan: &ManagePlan, input: &LotInput<'_>) -> Option<LotResult> 
         // The protective stop inside the session.
         let read_stop = !(entry_session && (input.fill_at_close || input.skip_entry_stop));
         if read_stop && bar_low.raw() <= stop.raw() {
-            let price = slipped(market, stop, plan.slippage, Side::Sell)?;
+            let price = session_fill(plan, stop, Side::Sell)?;
             sell_all(&mut books, date, price, "PROTECTIVE_STOP")?;
             return Some(result(
                 books,
@@ -742,8 +818,8 @@ pub fn manage_lot(plan: &ManagePlan, input: &LotInput<'_>) -> Option<LotResult> 
         } else {
             below = 0;
         }
-        if below >= plan.confirm_bars.max(1) {
-            let price = slipped(market, close, plan.slippage, Side::Sell)?;
+        if plan.x_exit && below >= plan.confirm_bars.max(1) {
+            let price = auction_fill(plan, close, Side::Sell)?;
             let cause = if close.raw() < avg.raw() {
                 "EXIT_BY_AVG_STOP_LOSS"
             } else {
@@ -881,7 +957,7 @@ pub fn manage_lot(plan: &ManagePlan, input: &LotInput<'_>) -> Option<LotResult> 
 
 /// A censored lot's mark: every share sold at `close` as a MARKET order.
 fn mark_at(plan: &ManagePlan, close: Price, held: i64, scale: u8) -> Option<(i128, i128)> {
-    let price = slipped(plan.market, close, plan.slippage, Side::Sell)?;
+    let price = auction_fill(plan, close, Side::Sell)?;
     let proceeds = i128::from(price.raw()).checked_mul(i128::from(held))?;
     let fees = fee_raw(&plan.fees, Side::Sell, price, held, scale)?;
     Some((proceeds, fees))
@@ -951,7 +1027,10 @@ fn find_fill(
 ) -> Result<Fill, NoFill> {
     let market = plan.market;
     let (trigger, window) = (candidate.trigger, candidate.window);
-    let buy = |price: Price| slipped(market, price, plan.slippage, Side::Buy);
+    // An auction fill (the open or the close call) and a marketable fill
+    // inside the session (`SlipPolicy`).
+    let buy = |price: Price| auction_fill(plan, price, Side::Buy);
+    let cross = |price: Price| session_fill(plan, price, Side::Buy);
     // A close confirmation already complete at `T` fills at its close.
     if trigger == Trigger::CloseConfirm
         && candidate.fired
@@ -1047,7 +1126,7 @@ fn find_fill(
                 } else if high.raw() >= level.raw() {
                     Some(Fill {
                         index,
-                        price: buy(level).ok_or(NoFill::Arithmetic)?,
+                        price: cross(level).ok_or(NoFill::Arithmetic)?,
                         at_close: false,
                         intraday: true,
                         anchor: level,
@@ -1079,7 +1158,7 @@ fn find_fill(
                     day_limit(index, open, low, cap)?
                 } else if high.raw() >= line.raw() {
                     // Fired inside the session: marketable at the line.
-                    let price = buy(line).ok_or(NoFill::Arithmetic)?;
+                    let price = cross(line).ok_or(NoFill::Arithmetic)?;
                     Some(Fill {
                         index,
                         price: if price.raw() <= cap.raw() { price } else { cap },
@@ -1091,7 +1170,9 @@ fn find_fill(
                     None
                 }
             }
-            (Trigger::LimitAtLine, Some(line)) => (low.raw() < line.raw()).then(|| Fill {
+            (Trigger::LimitAtLine, Some(line)) => (low.raw() < line.raw()
+                || (plan.t4_touch && low.raw() == line.raw()))
+            .then(|| Fill {
                 index,
                 price: if open.raw() < line.raw() { open } else { line },
                 at_close: false,
@@ -1361,6 +1442,38 @@ pub fn simulate(plan: &ManagePlan, lane: &Lane, candidate: &Candidate) -> Trade 
     };
     trade.anchor = Some(fill.anchor);
     trade.fill_date = Some(dates[fill.index]);
+    // Audit item 5: a catalog control opening in `(H, X]` re-anchors on a
+    // longer low known at the decision, or stays refused below.
+    let catalog_control = candidate.source.starts_with("R0_") && candidate.source.contains(':');
+    let (x, h) = match (plan.control_x_fallback, candidate.x_rule) {
+        (Some(n), XRule::LastNLow(_))
+            if catalog_control && h.raw() < fill.price.raw() && fill.price.raw() <= x.raw() =>
+        {
+            let n = usize::try_from(n).unwrap_or(usize::MAX);
+            let longer = (n > 0 && t + 1 >= n)
+                .then(|| {
+                    bars[t + 1 - n..=t]
+                        .iter()
+                        .map(Bar::low)
+                        .min_by_key(|p| p.raw())
+                })
+                .flatten();
+            match longer
+                .filter(|low| low.raw() < fill.price.raw())
+                .and_then(|low| {
+                    hard_stop(plan.market, low, atr_t, plan.hard_stop_cushion_ppm)
+                        .map(|stop| (low, stop))
+                }) {
+                Some((low, stop)) => {
+                    trade.x = Some(low);
+                    trade.hard_stop = Some(stop);
+                    (low, stop)
+                }
+                None => (x, h),
+            }
+        }
+        _ => (x, h),
+    };
     if fill.price.raw() <= h.raw() {
         return stop_with(trade, Status::NotEntered, "OPEN_AT_OR_BELOW_STOP");
     }
@@ -1470,6 +1583,17 @@ pub struct L2Request {
     pub fallback_breakeven: bool,
     /// Structural adds; `None` = the runner's (KR on, US off).
     pub adds: Option<bool>,
+    /// The lot's `X` close-confirm exit off (E2 §3 (e)).
+    pub no_x_exit: bool,
+    /// The hard stop's cushion, ppm of ATR, instead of the package's (E2 §3
+    /// (e)); `None` = the package's.
+    pub cushion_ppm: Option<u32>,
+    /// How fills pay slippage.
+    pub slip_policy: SlipPolicy,
+    /// T4 fills on a touch of the line (sensitivity).
+    pub t4_touch: bool,
+    /// The random controls' longer-low fallback (sessions).
+    pub control_x_fallback: Option<u32>,
     /// Lanes to leave out (one id per line, or a CSV's first column).
     pub exclude_lanes: Option<PathBuf>,
     /// Worker threads.
@@ -1572,6 +1696,10 @@ pub fn manage_plan(
         hard_stop_cushion_ppm: v3.hard_stop_cushion_atr_ppm(),
         confirm_bars: v3.invalidation_confirm_bars(),
         confirm_buffer_bps: v3.invalidation_confirm_buffer_bps(),
+        x_exit: true,
+        slip: SlipPolicy::V2,
+        t4_touch: false,
+        control_x_fallback: None,
         variant: Variant {
             stop_width_cap_ppm: variant.stop_width_cap_ppm.or(Some(v3.stop_width_cap_ppm())),
             ..variant
@@ -1790,6 +1918,16 @@ pub fn run(request: &L2Request) -> Result<Manifest, L2Error> {
     if request.no_cap {
         plan.variant.stop_width_cap_ppm = None;
     }
+    if request.no_x_exit {
+        plan.x_exit = false;
+    }
+    if let Some(ppm) = request.cushion_ppm {
+        plan.hard_stop_cushion_ppm = ppm;
+    }
+    plan.slip = request.slip_policy;
+    plan.t4_touch = request.t4_touch;
+    plan.control_x_fallback = request.control_x_fallback;
+    let t4_fill = if plan.t4_touch { "touch" } else { "through" };
     let (candidates, candidate_bytes) = read_candidates(&request.candidates)?;
     let excluded = match &request.exclude_lanes {
         Some(path) => read_exclusions(path)?,
@@ -1901,6 +2039,10 @@ pub fn run(request: &L2Request) -> Result<Manifest, L2Error> {
             "hard_stop_cushion_ppm": plan.hard_stop_cushion_ppm,
             "confirm_bars": plan.confirm_bars,
             "confirm_buffer_bps": plan.confirm_buffer_bps,
+            "x_exit": plan.x_exit,
+            "slip_policy": plan.slip.id(),
+            "t4_fill": t4_fill,
+            "control_x_fallback": plan.control_x_fallback,
             "stop_width_cap_ppm": plan.variant.stop_width_cap_ppm,
             "fallback_breakeven": plan.variant.fallback_breakeven,
             "adds": plan.variant.adds,
@@ -2156,9 +2298,102 @@ mod tests {
             fallback_breakeven: true,
             adds,
         };
-        manage_plan(MarketId::Kr, &S04_1_4_0.replace("\r\n", "\n"), variant)
+        let mut plan = manage_plan(MarketId::Kr, &S04_1_4_0.replace("\r\n", "\n"), variant)
             .unwrap()
-            .0
+            .0;
+        // The hand-computed tests below and the counterfactual parity are
+        // `l2_slip.v1` (the runner's `slipped`).
+        plan.slip = SlipPolicy::V1;
+        plan
+    }
+
+    /// `l2_slip.v2`: the next-open entry and the `X` close exit are auction
+    /// fills at their prices (10 000, 9 340), where v1 paid 10 010 and 9 330.
+    #[test]
+    fn v2_auction_fills_pay_no_slippage() {
+        let mut plan = plan(true);
+        plan.slip = SlipPolicy::V2;
+        let lane = lane(&[
+            (10_000, 10_150, 9_950, 10_100),
+            (10_100, 10_150, 9_310, 9_340),
+        ]);
+        let trade = simulate(
+            &plan,
+            &lane,
+            &candidate(Trigger::NextOpen, XRule::Given(9_400.0)),
+        );
+        assert_eq!(trade.fill, Some(px(10_000)), "{trade:?}");
+        assert_eq!(trade.reason, "EXIT_BY_AVG_STOP_LOSS");
+        assert_eq!(trade.lot.as_ref().unwrap().exits[0].price, "9340");
+    }
+
+    /// `l2_slip.v2`: an intraday stop at `H` 9 300 pays exactly 5 bp —
+    /// 9 300 × 0.9995 = 9 295.35 → 9 295 (v1: down to the 10 tick, 9 290).
+    #[test]
+    fn v2_an_intraday_stop_pays_exactly_five_bp() {
+        let mut plan = plan(true);
+        plan.slip = SlipPolicy::V2;
+        let lane = lane(&[
+            (10_000, 10_150, 9_950, 10_100),
+            (10_100, 10_150, 9_250, 9_400),
+        ]);
+        let trade = simulate(
+            &plan,
+            &lane,
+            &candidate(Trigger::NextOpen, XRule::Given(9_400.0)),
+        );
+        assert_eq!(trade.reason, "PROTECTIVE_STOP", "{trade:?}");
+        assert_eq!(trade.lot.as_ref().unwrap().exits[0].price, "9295");
+    }
+
+    /// A T4 limit at 9 950 whose session low is exactly 9 950: through-only
+    /// leaves it unfilled, the touch sensitivity fills it at the line.
+    #[test]
+    fn t4_touch_fills_where_the_low_meets_the_line() {
+        let mut plan = plan(true);
+        let lane = lane(&[(10_000, 10_100, 9_950, 10_050)]);
+        let mut c = candidate(Trigger::LimitAtLine, XRule::Given(9_800.0));
+        c.entry_line = Some(9_950.0);
+        assert_eq!(simulate(&plan, &lane, &c).fill, None);
+        plan.t4_touch = true;
+        assert_eq!(simulate(&plan, &lane, &c).fill, Some(px(9_950)));
+    }
+
+    /// A catalog control decided at 22 (`X` = the 2-session low 9 950; ATR
+    /// ≈ 205.4 → `H` = 9 950 − 103 = 9 847 → 9 840) opens at 9 900 at 23,
+    /// filled at 9 910 (v1): refused, unless the fallback re-anchors on the
+    /// 20-session low 9 700 (20's). An anchor-study control (no `:`) stays
+    /// refused; an open under `H` stays `OPEN_AT_OR_BELOW_STOP`.
+    #[test]
+    fn the_control_fallback_reanchors_a_catalog_control_opening_between_h_and_x() {
+        let gapped = |open: i64| {
+            lane(&[
+                (10_000, 10_100, 9_700, 10_000),
+                (10_000, 10_100, 9_950, 10_000),
+                (10_000, 10_100, 9_950, 10_000),
+                (open, open + 50, open - 50, open + 20),
+            ])
+        };
+        let control = |source: &str| Candidate {
+            source: source.to_owned(),
+            decided: session(22).0,
+            ..candidate(Trigger::NextOpen, XRule::LastNLow(2))
+        };
+        let mut plan = plan(true);
+        let refused = simulate(&plan, &gapped(9_900), &control("R0_TEST:T2"));
+        assert_eq!(
+            (refused.reason.as_str(), refused.hard_stop),
+            ("X_NOT_BELOW_FILL", Some(px(9_840))),
+            "{refused:?}"
+        );
+        plan.control_x_fallback = Some(20);
+        let traded = simulate(&plan, &gapped(9_900), &control("R0_TEST:T2"));
+        assert_eq!(traded.x, Some(px(9_700)), "{traded:?}");
+        assert_ne!(traded.status, Status::Refused);
+        let anchor_study = simulate(&plan, &gapped(9_900), &control("R0_TEST"));
+        assert_eq!(anchor_study.reason, "X_NOT_BELOW_FILL", "{anchor_study:?}");
+        let through_h = simulate(&plan, &gapped(9_800), &control("R0_TEST:T2"));
+        assert_eq!(through_h.reason, "OPEN_AT_OR_BELOW_STOP", "{through_h:?}");
     }
 
     /// Weekday `n` from Monday 2026-01-05, its session label (09:00 KST =
@@ -2319,6 +2554,26 @@ mod tests {
         let lot = trade.lot.as_ref().unwrap();
         assert_eq!(lot.exits[0].price, "9330");
         assert_eq!(lot_r(lot, 710_000), (Some(-9_882), Some(-9_578)));
+    }
+
+    /// The same bars as above with the `X` close-confirm exit off (E2 §3 (e)):
+    /// the close under `X` sells nothing, the low stays above `H`, and the
+    /// lot is still open where the data ends.
+    #[test]
+    fn with_the_x_exit_off_a_close_under_x_sells_nothing() {
+        let mut plan = plan(true);
+        plan.x_exit = false;
+        let lane = lane(&[
+            (10_000, 10_150, 9_950, 10_100),
+            (10_100, 10_150, 9_310, 9_340),
+        ]);
+        let trade = simulate(
+            &plan,
+            &lane,
+            &candidate(Trigger::NextOpen, XRule::Given(9_400.0)),
+        );
+        assert_eq!(trade.status, Status::Censored, "{trade:?}");
+        assert!(!trade.reason.starts_with("EXIT_BY_AVG"), "{trade:?}");
     }
 
     /// A buy-stop at 19's high 10 100 fills inside 20 (open 10 000) at

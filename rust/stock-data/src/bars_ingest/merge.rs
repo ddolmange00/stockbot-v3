@@ -12,7 +12,14 @@
 //!    byte and a `revision = latest + 1` row is appended with this receipt time
 //!    (`IMP-50-DATA.md` §8·§9) — refused when that receipt is not later than the latest
 //!    revision's;
-//! 4. another source with another value → a conflict; no winner is picked (§15).
+//! 4. another source with another value → a conflict; no winner is picked (§15) — but for one
+//!    case (owner decision 2026-10-11, C0): a **raw** source's value of a bar whose latest
+//!    committed revision is a [`MIGRATED_SOURCES`] row (provider-adjusted history) is that bar's
+//!    correction (rule 3's revision + 1, the same later-receipt check). The exchange's print is the
+//!    canonical one (`stock_lake::d1_session` rule 3 already reads it so when the two carry
+//!    different labels); the migrated row stays byte for byte, and an instant before the print's
+//!    receipt reads it. The reverse — a migrated value over a raw print — and two raw sources
+//!    stay conflicts.
 //!
 //! A bar twice in one collection, or a key twice in the committed generation, is an error. This is
 //! the only place that stops a silent overwrite: a cumulative commit is new bytes, so the lake's
@@ -23,6 +30,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use super::IngestError;
 use super::decimal::Dec;
 use super::pyrepr::str_repr;
+
+/// Sources of migrated provider-adjusted history (`scripts/ops/migrate_us_ledgers.py`'s yfinance,
+/// the `stock-migrate` US chart series): a raw source's value of a bar whose latest committed
+/// revision is one of theirs corrects it (module doc, rule 4 — C0).
+pub const MIGRATED_SOURCES: [&str; 2] = ["yfinance_adjusted_history", "kis_us_daily_history"];
 
 /// One `bars.v1` row (the 14 columns).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,7 +269,10 @@ pub fn merge_with_committed(
             })
             .collect::<Vec<_>>()
             .join(", ");
-        if row.source_id != known.source_id {
+        // C0: a raw print over a migrated provider row is that bar's correction.
+        let supersedes_migrated = MIGRATED_SOURCES.contains(&known.source_id.as_str())
+            && !MIGRATED_SOURCES.contains(&row.source_id.as_str());
+        if row.source_id != known.source_id && !supersedes_migrated {
             return Err(IngestError::Conflict(format!(
                 "rows[{index}] {} 는 {} 가 커밋한 봉이고 {} 는 다른 값을 준다 ({detail}) — 두 원천 중 이긴 쪽을 고르지 않는다",
                 key_repr(bar.0, bar.1),
@@ -275,10 +290,17 @@ pub fn merge_with_committed(
             )));
         }
         let next_revision = known.revision + 1;
-        revised.push(format!(
-            "{} {}: r{} → r{next_revision}, {detail}",
-            bar.0, bar.1, known.revision
-        ));
+        revised.push(if supersedes_migrated {
+            format!(
+                "{} {}: r{} → r{next_revision} ({} over migrated {}), {detail}",
+                bar.0, bar.1, known.revision, row.source_id, known.source_id
+            )
+        } else {
+            format!(
+                "{} {}: r{} → r{next_revision}, {detail}",
+                bar.0, bar.1, known.revision
+            )
+        });
         added += 1;
         // The correction becomes the bar's latest revision; a bar appears once per collection,
         // so nothing later in this loop compares against it.

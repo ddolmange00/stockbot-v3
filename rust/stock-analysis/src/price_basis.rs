@@ -48,8 +48,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use sha2::{Digest, Sha256};
 use stock_data::adjust::{
-    AdjustedSeries, AsOf, BarBasis, BreakVerdict, PRICE_POLICY_RULE, PriceBasis, PricePolicy,
-    RawAction, ReplayMode, ResolveConfig, SeriesBar, adjust_series, assign_basis,
+    AdjustedSeries, AsOf, BarBasis, BreakVerdict, BreakVerdictKind, PRICE_POLICY_RULE, PriceBasis,
+    PricePolicy, RawAction, ReplayMode, ResolveConfig, SeriesBar, adjust_series, assign_basis,
     assign_basis_received,
 };
 use stock_data::bar::Bar;
@@ -322,16 +322,26 @@ impl Ledger {
             .map(|(id, _, _)| id.as_str())
     }
 
-    /// The canonical id `ticker` printed as at `last_ns` and that id's break
-    /// verdicts — `None` when the id has none.
+    /// The canonical id `ticker` printed as at `last_ns` and the break verdicts
+    /// that reach its lane — `None` when the id has none. An `IDENTITY_CHANGE`
+    /// reaches only the lane it was checked on (its `ticker`): the same security's
+    /// verdict under an earlier ticker names another lane's boundary (Barrick's
+    /// GOLD-era lane never cuts the B lane; 5a reader_cut.md §3).
     pub fn verdicts_for_ticker(
         &self,
         ticker: &str,
         last_ns: i64,
-    ) -> Option<(&str, &[BreakVerdict])> {
+    ) -> Option<(&str, Vec<BreakVerdict>)> {
         let id = self.id_at(ticker, last_ns)?;
         let verdicts = self.verdicts.get(id)?;
-        Some((id, verdicts.as_slice()))
+        let reach = verdicts
+            .iter()
+            .filter(|verdict| {
+                verdict.kind != BreakVerdictKind::IdentityChange || verdict.ticker == ticker
+            })
+            .cloned()
+            .collect();
+        Some((id, reach))
     }
 
     /// Whether a row or a verdict reaches `ticker`'s lane ending at `last_ns` —
@@ -589,9 +599,9 @@ pub fn view(
     let found = last_ns.and_then(|last| ledger.for_ticker(ticker, last));
     let checked = last_ns.and_then(|last| ledger.verdicts_for_ticker(ticker, last));
     let (instrument, rows): (&str, &[RawAction]) = found.unwrap_or((ticker, &[]));
-    let (instrument, verdicts): (&str, &[BreakVerdict]) = match checked {
+    let (instrument, verdicts): (&str, Vec<BreakVerdict>) = match checked {
         Some((id, verdicts)) => (id, verdicts),
-        None => (instrument, &[]),
+        None => (instrument, Vec::new()),
     };
     let series: Vec<SeriesBar> = bars
         .iter()
@@ -612,7 +622,7 @@ pub fn view(
         market,
         &series,
         rows,
-        verdicts,
+        &verdicts,
         as_of,
         sessions,
         &POLICY,

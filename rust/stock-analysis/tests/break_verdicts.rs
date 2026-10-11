@@ -90,6 +90,7 @@ fn verdict(id: &str, day: i32, kind: BreakVerdictKind, at: i64) -> BreakVerdict 
     BreakVerdict {
         verdict_id: format!("US:{id}:{day}:r0"),
         instrument_id: id.to_string(),
+        ticker: String::new(), // not an IDENTITY_CHANGE: the lane filter does not read it
         session_date: day,
         kind,
         available_at_ns: at,
@@ -384,4 +385,45 @@ fn a_lake_verdict_reaches_a_lane_no_action_row_reaches() {
             verdict_id: second.clone()
         }
     );
+}
+
+/// An `IDENTITY_CHANGE` reaches only the lane it was checked on (5a reader_cut.md §3): two
+/// lanes of one id — the GOLD-era lane and today's B lane — and the GOLD-era boundary never
+/// cuts the B lane. A `REAL_MOVE` still follows the id to its lane, as before.
+#[test]
+fn an_identity_change_reaches_only_the_lane_it_names() {
+    let id = "US-000000592";
+    let make = |verdict_id: &str, ticker: &str, kind: BreakVerdictKind| BreakVerdict {
+        verdict_id: verdict_id.to_string(),
+        instrument_id: id.to_string(),
+        ticker: ticker.to_string(),
+        session_date: 20_000,
+        kind,
+        available_at_ns: 0,
+        ingested_at_ns: 0,
+        revision: 0,
+    };
+    let ledger = price_basis::Ledger::from_parts(
+        Vec::new(),
+        vec![
+            ("GOLD".to_string(), id.to_string(), 0, Some(100)),
+            ("B".to_string(), id.to_string(), 100, None),
+        ],
+    )
+    .with_verdicts(vec![
+        make("gold-boundary", "GOLD", BreakVerdictKind::IdentityChange),
+        make("b-boundary", "B", BreakVerdictKind::IdentityChange),
+        make("gold-move", "GOLD", BreakVerdictKind::RealMove),
+    ]);
+    let (found, verdicts) = ledger
+        .verdicts_for_ticker("B", 200)
+        .expect("the B lane reaches the id");
+    assert_eq!(found, id);
+    let ids: Vec<&str> = verdicts.iter().map(|v| v.verdict_id.as_str()).collect();
+    assert_eq!(ids, vec!["b-boundary", "gold-move"]);
+    let (_, gold) = ledger
+        .verdicts_for_ticker("GOLD", 50)
+        .expect("the GOLD lane reaches the id");
+    let ids: Vec<&str> = gold.iter().map(|v| v.verdict_id.as_str()).collect();
+    assert_eq!(ids, vec!["gold-boundary", "gold-move"]);
 }

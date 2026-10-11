@@ -175,6 +175,36 @@ def test_verdicts_dry_run_writes_nothing_and_apply_commits_point_in_time(tmp_pat
     assert revised[0]["verdict"] == "DATA_ERROR"
 
 
+IDENTITY_HEADER = (
+    "ticker,session_date,verdict,evidence_url,evidence_kind,evidence_summary,confidence,checked_at_utc,"
+    "notes,batch,expected_instrument_id\n"
+)
+
+
+@needs_wheel
+def test_an_identity_change_in_the_lane_survey_shape_is_planned_and_passes_the_rule(
+    tmp_path, capsys
+) -> None:
+    """`IDENTITY_CHANGE` (5a lane identity survey, lead 2026-10-11) in `identity_verdicts.csv`'s shape:
+    the job ignores the cross-check column ``expected_instrument_id``, and the dry run's Rust validation
+    (the wheel's ``BREAK_VERDICT_KINDS``) accepts the kind."""
+    root = lake(tmp_path)
+    path = tmp_path / "identity_verdicts.csv"
+    path.write_text(
+        IDENTITY_HEADER
+        + "ABVX,2026-06-02,IDENTITY_CHANGE,https://www.sec.gov/abvx,SEC_filing,"
+        + "A new security took the lane at this session.,HIGH,2026-10-11T08:00Z,,5a,US-000000101\n",
+        encoding="utf-8",
+    )
+    argv = ["--market", "US", "--csv", str(path), "--lake-root", str(root), "--no-gc"]
+    assert verdict_job.main(argv, now_ns=lambda: RUN) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["unresolved"] == [] and plan["by_verdict"] == {"IDENTITY_CHANGE": 1}
+    [added] = plan["added"].values()
+    assert added == ["US:US-000000101:2026-06-02:r0 ABVX IDENTITY_CHANGE (CHECK)"]
+    assert not (root / "break_verdicts").exists(), "dry-run wrote nothing"
+
+
 def test_a_csv_without_its_columns_or_with_a_wrong_code_is_refused(tmp_path, capsys) -> None:
     root = lake(tmp_path)
     bad = tmp_path / "bad.csv"
