@@ -155,7 +155,7 @@ priority_order = [
 
 [execution_requirements]
 version = "1.0.0"
-order_types = ["DAY_LIMIT_CHASE_CAP"]        # T6 = 준비 뒤 첫 정규 세션 한 번만 DAY LIMIT ⌊E × 1.015⌋(계약 §4). 미확인: 주문 유형 어휘 enum 부재(열린 절, 런타임 해석 없음)
+order_types = ["MARKET_AFTER_CONFIRM"]       # MARKET_AFTER_CONFIRM = T6, 준비 뒤 첫 정규 세션 한 번만 DAY LIMIT ⌊E × 1.015⌋(계약 §4). 어휘 = 컴파일러 SUPPORTED_EXECUTION_SEMANTICS(invariants.rs:76)
 chase_cap_pct = 1.5                          # 계약 §2 표 Chase = STRATEGY.md §4 추격 금지 "RECLAIM 1.5%" — 집행 상한은 발견 규칙의 entry_archetype 이 정한다(이 값은 같은 수의 문서 표기)
 cancel_on_kill = "CANCEL_ALL_RESTING_BUYS"   # ARCHITECTURE.md §5-8 "kill 발동 시 resting BUY 전량 취소"
 # 미확인: partial_fill — 부분 체결 처리 어휘 enum 부재(§5-2 갭 규칙만 문장으로 존재)

@@ -155,7 +155,7 @@ priority_order = [
 
 [execution_requirements]
 version = "1.0.0"
-order_types = ["DAY_LIMIT_AT_ENTRY"]         # T4 = E 지정가 DAY, 위로 가지 않음 · 미체결이면 다음 세션 다시(계약 §4). 미확인: 주문 유형 어휘 enum 부재(열린 절, 런타임 해석 없음)
+order_types = ["RESTING_LIMIT"]              # RESTING_LIMIT = T4, E 에 거는 DAY 지정가 — 위로 가지 않고 미체결이면 다음 세션 다시(계약 §4). 어휘 = 컴파일러 SUPPORTED_EXECUTION_SEMANTICS(invariants.rs:76)
 # chase_cap_pct 없음: T4 만 — E 지정가는 E 위로 가지 않는다(계약 §2 표 Chase "—")
 cancel_on_kill = "CANCEL_ALL_RESTING_BUYS"   # ARCHITECTURE.md §5-8 "kill 발동 시 resting BUY 전량 취소"
 # 미확인: partial_fill — 부분 체결 처리 어휘 enum 부재(§5-2 갭 규칙만 문장으로 존재)
