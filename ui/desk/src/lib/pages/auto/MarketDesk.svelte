@@ -26,6 +26,8 @@
   import RunnerObservations from './RunnerObservations.svelte';
   import Section from './Section.svelte';
   import ThesisView from './ThesisView.svelte';
+  import { gateCell } from './gates';
+  import { GatesNow } from './gatesNow.svelte';
   import { rText } from '../../data/valuation';
   import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, distanceCell, gapOf, ladder, markCell, moneyText, sourceLine, stations, untilText, type Tone } from './view';
 
@@ -38,6 +40,14 @@
 
   const topic = $derived(market === 'KR' ? desk.runtimeAutoKr : desk.runtimeAutoUs);
   const safety = $derived(desk.safety.env?.data ?? null);
+
+  // Z4 대기 목록의 "막힌 이유 지금" — 러너 게이트 미리보기(정합 5, `ui.runtime_gates.v1`), 1분 박자로 다시 읽는다.
+  const gates = new GatesNow();
+  const gatesBeat = $derived(`${market}|${Math.floor(now.ms / 60_000)}`);
+  $effect(() => {
+    void gatesBeat;
+    gates.load(market);
+  });
 
   const TIMELINE_FILTERS = ['ALL', 'CANDIDATE', 'NO_TRADE', 'FILL'] as const;
   const TIMELINE_LABEL: Record<(typeof TIMELINE_FILTERS)[number], string> = { ALL: '전부', CANDIDATE: '후보 상태', NO_TRADE: '미진입', FILL: '체결' };
@@ -220,8 +230,8 @@
                 <p class="blank">시나리오가 붙은 대기 후보 없음</p>
               {:else}
                 <div class="tbl-wrap">
-                  <table class="tbl">
-                    <thead><tr><th>종목</th><th>진입 상태</th><th class="num">현재가</th><th class="num">진입가</th><th class="num">진입까지</th><th class="num">손절</th><th class="num">목표</th><th>만료까지</th></tr></thead>
+                  <table class="tbl wait">
+                    <thead><tr><th>종목</th><th>진입 상태</th><th use:tip={'러너 계획기 게이트 0–5 가 지금 트리거되면 무엇이라 하는지 — Shadow 계좌 기준, 혼자, 중재·주문 전(러너 게이트 미리보기)'}>막힌 이유 지금</th><th class="num">현재가</th><th class="num">진입가</th><th class="num">진입까지</th><th class="num">손절</th><th class="num">목표</th><th>만료까지</th></tr></thead>
                     <tbody>
                       {#each d.waiting as r (r.candidate_id)}
                         {@render waitingRow(r)}
@@ -447,12 +457,14 @@
   {@const open = (e: Event) => openCandidate(r, e)}
   {@const cur = markCell(r.current, now.ms)}
   {@const toEntry = distanceCell(r.distance?.entry ?? null, r.distance)}
+  {@const gate = gateCell(gates.data, gates.error, r.candidate_id, (at) => kstStamp(at, now.minute))}
   <tr class="row">
     <td>
       <button type="button" class="link nm" onclick={open}>{candidateName(r)}</button>{#if r.symbol}<span class="code mono">{r.symbol}</span>{/if}
       <span class="sub"><span use:tip={`${r.strategy_id}@${r.strategy_version}`}><Term domain="strategy" code={r.strategy_id} /></span>{#if r.family} · <Term domain="family" code={r.family.family} />{/if}</span>
     </td>
     <td><Term domain="entryState" code={r.entry_state} /></td>
+    <td class="gate" class:muted={gate.tone === 'muted'} use:tip={gate.tip}>{gate.text}</td>
     <td class="num tnum" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
     <td class="num tnum">{r.scenario ? decimalText(r.scenario.entry) : '—'}</td>
     <td class="num tnum" use:tip={toEntry.tip}>{toEntry.text}</td>
@@ -777,10 +789,25 @@
     overflow-wrap: normal;
   }
 
+  /* 막힌 이유 지금 — 말줄임 없이 접어 쓴다(원문은 툴팁). */
+  .tbl .gate {
+    min-width: 11em;
+    word-break: keep-all;
+  }
+
+  .tbl .gate.muted {
+    color: var(--ink3);
+  }
+
   /* 좁은 폭(폰 390px)에서 칸이 글자 단위로 쪼개지지 않게 — 표만 자기 상자 안에서 가로로 민다(페이지는 밀리지 않음). */
   @media (max-width: 720px) {
     .tbl {
       min-width: 640px;
+    }
+
+    /* 대기 목록은 "막힌 이유 지금" 칸만큼 넓다. */
+    .tbl.wait {
+      min-width: 760px;
     }
   }
 

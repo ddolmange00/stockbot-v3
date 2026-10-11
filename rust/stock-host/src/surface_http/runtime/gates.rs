@@ -15,7 +15,8 @@
 //!     when its verdict changes (a passing one's numbers again every `refresh_s`), so an
 //!     item's `at` is when its verdict was last written, not when it was last judged;
 //!   * `items[]` — one per (account, candidate), in (account, candidate) order: `candidate_id`,
-//!     `account`, `instrument`, `name`, `at`, `verdict` (`REFUSED` · `PASS` ·
+//!     `account`, `instrument`, `symbol` (the deployment's venue symbol, as the runtime models
+//!     state it — what the instrument page matches), `name`, `at`, `verdict` (`REFUSED` · `PASS` ·
 //!     `NOT_PREVIEWED`), `codes` (the verdict's codes: `GATE_<n>`, the §15 reason, the
 //!     condition's own code — or `PASS`, or `NOT_PREVIEWED` and its code), and `detail` =
 //!     the runner's words and numbers as written (`GatePreview::detail`: `gate`, `reason`,
@@ -32,6 +33,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 
 use super::observations::{self, Read};
+use super::read::InstrumentMap;
 use super::{Answer, at_ns, check_market, named};
 use crate::composition::gate_preview::PREVIEW_EVERY_NS;
 use crate::runner_observations::{Observation, PREVIEW_REFRESH_NS, preview_now};
@@ -70,11 +72,12 @@ pub fn gates(config: &super::RuntimeConfig, names: &NameIndex, market: Option<&s
         data["recorder"] = recorder;
         return Ok((data, files));
     };
+    let instruments = InstrumentMap::load_cached(&config.shadow_configs);
     let items: Vec<Value> = now
         .rows
         .iter()
         .filter(|row| row.market.as_deref() == Some(market))
-        .map(|row| item(row, names))
+        .map(|row| item(row, names, &instruments))
         .collect();
     let mut by_verdict: BTreeMap<String, usize> = BTreeMap::new();
     let mut by_gate: BTreeMap<String, usize> = BTreeMap::new();
@@ -114,7 +117,7 @@ fn blank(market: &str, why: &str) -> Value {
 }
 
 /// One previewed candidate as the runner wrote it.
-fn item(row: &Observation, names: &NameIndex) -> Value {
+fn item(row: &Observation, names: &NameIndex, instruments: &InstrumentMap) -> Value {
     let mut detail = row
         .detail
         .as_deref()
@@ -134,15 +137,16 @@ fn item(row: &Observation, names: &NameIndex) -> Value {
             .map_or(Value::Null, Value::String),
     );
     let verdict = detail.get("outcome").cloned().unwrap_or(Value::Null);
-    let name = row
+    let symbol = row
         .instrument
         .as_deref()
-        .map(|instrument| named(names, row.market.as_deref(), Some(instrument)).0)
-        .unwrap_or(Value::Null);
+        .and_then(|instrument| instruments.symbol(instrument));
+    let name = named(names, row.market.as_deref(), symbol).0;
     json!({
         "candidate_id": row.subject,
         "account": row.account,
         "instrument": row.instrument,
+        "symbol": symbol,
         "name": name,
         "at": at_ns(row.at_ns),
         "verdict": verdict,
@@ -219,10 +223,15 @@ mod tests {
             .rows
             .iter()
             .filter(|row| row.market.as_deref() == Some("KR"))
-            .map(|row| item(row, &names))
+            .map(|row| item(row, &names, &InstrumentMap::default()))
             .collect();
         assert_eq!(items.len(), 1, "the US row is the US answer's");
         let kr = &items[0];
+        assert_eq!(
+            kr["symbol"],
+            Value::Null,
+            "no deployment read: no venue symbol"
+        );
         assert_eq!(kr["verdict"], "REFUSED");
         assert_eq!(
             kr["codes"],

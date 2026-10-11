@@ -66,6 +66,7 @@ import {
 import { parseAttributionData, type AttributionData, type ReviewPeriod, type ReviewScope } from './attribution';
 import { parseHoldingEvents, type HoldingEventsEnvelope } from './holdingEvents';
 import { parseObservations, type ObservationsEnvelope } from './observations';
+import { parseRuntimeGates, type GatesEnvelope } from './runtimeGates';
 import { parseEntryArms, type EntryArmsBlock } from './entryArms';
 
 export const RUNTIME_SCHEMA = {
@@ -85,6 +86,8 @@ export const RUNTIME_SCHEMA = {
   holdingEvents: 'ui.runtime_holding_events.v1',
   /** 러너가 틱마다 보지만 커밋에 남기지 않는 값(정합 4 — 요청 때 읽음, `observations.ts`). */
   observations: 'ui.runtime_observations.v1',
+  /** 러너 게이트 미리보기 지금(정합 5 — 요청 때 읽음, `runtimeGates.ts`). */
+  gates: 'ui.runtime_gates.v1',
 } as const;
 
 export const MARKETS = ['KR', 'US'] as const;
@@ -1680,7 +1683,8 @@ export type RuntimeRequest =
   | { kind: 'review'; market: RuntimeMarket }
   | { kind: 'attribution'; market: ReviewScope; period: ReviewPeriod }
   | { kind: 'holdingEvents'; market: RuntimeMarket }
-  | { kind: 'observations'; market: RuntimeMarket };
+  | { kind: 'observations'; market: RuntimeMarket }
+  | { kind: 'gates'; market: RuntimeMarket };
 
 export function runtimePath(req: RuntimeRequest): string {
   switch (req.kind) {
@@ -1708,6 +1712,8 @@ export function runtimePath(req: RuntimeRequest): string {
       return `/api/v1/runtime/holding-events?${new URLSearchParams({ market: req.market })}`;
     case 'observations':
       return `/api/v1/runtime/observations?${new URLSearchParams({ market: req.market })}`;
+    case 'gates':
+      return `/api/v1/runtime/gates?${new URLSearchParams({ market: req.market })}`;
   }
 }
 
@@ -1720,7 +1726,8 @@ export type RuntimeDetailEnvelope =
   | RuntimeReviewEnvelope
   | RuntimeAttributionEnvelope
   | HoldingEventsEnvelope
-  | ObservationsEnvelope;
+  | ObservationsEnvelope
+  | GatesEnvelope;
 
 export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): RuntimeDetailEnvelope {
   switch (kind) {
@@ -1742,6 +1749,8 @@ export function parseRuntimeDetail(kind: RuntimeRequest['kind'], raw: unknown): 
       return parseHoldingEvents(raw);
     case 'observations':
       return parseObservations(raw);
+    case 'gates':
+      return parseRuntimeGates(raw);
   }
 }
 

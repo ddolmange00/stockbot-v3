@@ -28,6 +28,7 @@
   import SelectionQuality from './SelectionQuality.svelte';
   import OutlookPanel from './OutlookPanel.svelte';
   import PlanBlock from './PlanBlock.svelte';
+  import RunnerGateLine from './RunnerGateLine.svelte';
   import { PlanTracker } from './plan.svelte';
   import { mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
   import ScenarioCard from './ScenarioCard.svelte';
@@ -138,6 +139,7 @@
     <div class="full">
     <Section id="summary" title="종목 요약">
       <PlanBlock plan={planData} error={plan.error} pending={plan.pending} since={plan.since} onretry={() => plan.retry()} />
+      <RunnerGateLine {market} {symbol} />
       {#if body}
         {#if typeof inputCandidateId === 'string'}
           <p class="line">후보 입력 {inputCandidateId} · 후보 기준 시각 {typeof inputCandidateCutoff === 'string' ? kstStamp(inputCandidateCutoff, now.minute) : '시각 미확인'} · 이후 분석과 당시 선정 판단을 구분</p>

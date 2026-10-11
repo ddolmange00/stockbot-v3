@@ -65,6 +65,10 @@ export type Domain =
   | 'lakeListing'
   | 'lakeListingDetail'
   | 'runnerObsCode'
+  | 'gateVerdict'
+  | 'gateNumber'
+  | 'gateNotPreviewed'
+  | 'gateCondition'
   | 'killState'
   | 'family'
   | 'horizon'
@@ -985,6 +989,67 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     TRIGGER: '트리거',
     ZONE_BOUNDARY: '존 경계',
     NONE: '없음',
+  },
+  /** 러너 게이트 미리보기의 판정 갈래(`ui.runtime_gates.v1` · 정합 5) — 지금 트리거되면 계획기가 무엇이라 하는지(혼자 · 중재 전). */
+  gateVerdict: {
+    REFUSED: '막힘',
+    PASS: '통과(중재 전)',
+    NOT_PREVIEWED: '미리보기 안 됨',
+  },
+  /** 계획기 게이트 번호(`plan.rs` Gate::code) — 막은 자리. */
+  gateNumber: {
+    '2': '계좌 게이트',
+    '3': '종목 게이트',
+    '4': '크기 게이트',
+    '4T': '목표 비중 크기',
+    '5': '유동성 게이트',
+    '6': '주문 출구 여유',
+  },
+  /** 미리보기를 하지 못한 까닭(`gate_preview.rs` NOT_PREVIEWED_CODES). */
+  gateNotPreviewed: {
+    NO_WAITING_DECISION: '이 러너 프로세스의 대기 판단 아직 없음(재기동 뒤 다음 판단까지)',
+    QUEUED: '다음 미리보기 차례(한 번에 판정하는 수 상한)',
+    PACKAGE_NOT_ACTIVE: '패키지가 활성 집합에 없음 · 다른 판본',
+    PACKAGE_NOT_STEPPING: '스캔이 이 패키지를 돌리지 않음(활성 아님 · 준비 안 됨)',
+    SCAN_DATA_NOT_READY: '스캔 보류 — 필수 데이터 준비 안 됨',
+    NO_MARKET_FACT: '대기 판단이 시장 사실을 읽지 않음',
+    NO_VIEW: '종목 뷰 없음',
+    FACTS_UNREADABLE: '종목 사실 판독 불가',
+    ACCOUNT_UNREADABLE: '계좌 뷰 판독 불가',
+    DRAFT_REFUSED: '진입 초안 거부',
+    PLAN_REFUSED: '계획기 묶음 거부(게이트 0)',
+  },
+  /** 계획기 조건의 앞 코드(`plan.rs` 의 `CODE: …` — 코드 없는 문장은 원문만). */
+  gateCondition: {
+    TRUTH_MISSING: '브로커 진실 없음(대조 기록 없음)',
+    TRUTH_LAPSED: '브로커 진실 유효 시간 지남',
+    TRUTH_DIVERGED: '브로커 진실 불일치',
+    TRUTH_RECOVERING: '브로커 진실 복구 중',
+    TRUTH_UNREADABLE: '브로커 진실 판독 불가',
+    INSTRUMENT_HELD: '이미 보유한 종목',
+    INSTRUMENT_WORKING: '이 종목 매수 주문 진행 중',
+    INSTRUMENT_TAKEN: '같은 묶음에서 먼저 배정된 종목',
+    STOP_TOO_WIDE: '손절 폭 상한 초과',
+    DISCLOSURE_BLOCK: '공시 차단(A11)',
+    DISCLOSURE_UNKNOWN: '공시 판정 불가(A11)',
+    DESIGNATION_BLOCK: '지정 종목 차단(A16)',
+    DESIGNATION_UNKNOWN: '지정 여부 판정 불가(A16)',
+    SETUP_CAP_REACHED: '셋업 동시 보유 상한',
+    NO_INVALIDATION_LINE: '무효선 없음',
+    ALREADY_CROSSED_ANCHOR: '기준선을 이미 넘음',
+    INSIDE_INVALIDATION: '무효선 안쪽',
+    OUTBOX_BACKPRESSURE: '주문 출구 여유 없음',
+    VI_ACTIVE: 'VI 발동 중',
+    VI_RESUME_HOLD: 'VI 해제 직후 대기',
+    VI_UNKNOWN: 'VI 상태 모름',
+    SAFETY_DENY: '안전 거부',
+    CAPITAL_DENY: '자본 거부',
+    MARKET_MISMATCH: '시장 불일치',
+    SCALE_MISMATCH: '가격 단위 불일치',
+    UNSUPPORTED_RISK_BUDGET: '지원하지 않는 위험 예산',
+    UNSUPPORTED_CAPITAL_POLICY: '지원하지 않는 자본 정책',
+    UNSUPPORTED_ACCUMULATION_PLAN: '지원하지 않는 축적 계획',
+    ACCUMULATE_UNMANAGED: '축적 관리 밖',
   },
   rebaseStatus: {
     PROVISIONAL: '잠정(브로커 보유 수량 대기)',

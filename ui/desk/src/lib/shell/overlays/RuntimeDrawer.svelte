@@ -31,6 +31,7 @@
   import Drawer from '../Drawer.svelte';
   import DecisionEvidence from './DecisionEvidence.svelte';
   import ThesisView from '../../pages/auto/ThesisView.svelte';
+  import GateNow from '../../pages/auto/GateNow.svelte';
   import { overlays, type OverlayContent, type OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
 
@@ -176,6 +177,7 @@
     {:else}
       <p class="dim">시나리오 없음 — 아직 {say('candidateState', c.state, c.state)} 단계</p>
     {/if}
+    {#if market}<GateNow {market} candidateId={c.candidate_id} />{/if}
     <h3>상태 기록</h3>
     <dl class="kv">
       <div><dt>발견</dt><dd class="tnum">{stamp(c.created_at)}</dd></div>

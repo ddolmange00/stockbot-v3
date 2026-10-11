@@ -44,6 +44,7 @@ import runtimeHoldingEventsKr from '../../../../../rust/stock-host/tests/fixture
 import runtimeHoldingEventsKrStopped from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_kr_stopped.json';
 import runtimeHoldingEventsUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_us.json';
 import { RUNTIME_OBSERVATIONS } from './runtimeObservations';
+import { RUNTIME_GATES } from './runtimeGates';
 import { SETUP_SCREEN } from './setups';
 import type { DetailRequest } from '../data/candidateDetail';
 import safetyRunnerRust from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/safety_runner_rust.json';
@@ -324,6 +325,11 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR'
         ? wrap('ui.runtime_observations.v1', 'f1a0c3e5b7d91e01', RUNTIME_OBSERVATIONS.kr as unknown as Golden)
         : wrap('ui.runtime_observations.v1', 'f1a0c3e5b7d91e02', RUNTIME_OBSERVATIONS.us as unknown as Golden);
+    // 정합 5 러너 게이트 미리보기 — 손으로 쓴 견본(`runtimeGates.ts`): 국장 = 거절 1 · 통과 1 · 미리보기 안 됨 1, 미장 = 기준 기록 없음(null).
+    case 'gates':
+      return req.market === 'KR'
+        ? wrap('ui.runtime_gates.v1', 'f1a0c3e5b7d91e03', RUNTIME_GATES.kr as unknown as Golden)
+        : wrap('ui.runtime_gates.v1', 'f1a0c3e5b7d91e04', RUNTIME_GATES.us as unknown as Golden);
   }
 }
 
