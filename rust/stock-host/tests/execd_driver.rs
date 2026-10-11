@@ -4423,7 +4423,7 @@ fn an_account_no_venue_declares_is_refused_and_never_reaches_a_shadow_book() {
 /// its date, a refusal of an order held unknown, a send the I/O withdrew.
 mod paper_audit {
     use super::*;
-    use stock_broker_kis::net::service::{SendAnswer, Stamped};
+    use stock_broker_kis::net::service::{LateAnswer, SendAnswer, Stamped};
     use stock_broker_kis::order::OrderOutcome;
     use stock_host::execution::driver::{ISOLATED_WORKING, MAX_PAPER_SENDS_PER_TICK};
     use stock_host::execution::kis_venue::{
@@ -4635,6 +4635,326 @@ mod paper_audit {
         );
         // The entry's send and the exit's: the refused BUY sent nothing.
         assert_eq!(io.state().sent.len(), 2);
+    }
+
+    // ── LIVE-5 / LIVE-12 rows the 2026-10-11 audit found untested ──────────
+
+    /// `execution_broker_submits` of `intent`: (outcome, msg_cd, msg).
+    fn attempt(rig: &Rig, intent: &str) -> (String, Option<String>, Option<String>) {
+        rig.db(K::Execd)
+            .query_row(
+                "SELECT outcome, msg_cd, msg FROM execution_broker_submits WHERE intent_id=?1",
+                [intent],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    fn accepted_late(request: u64, odno: &str) -> LateAnswer {
+        LateAnswer {
+            request,
+            answer: Ok(OrderOutcome::Accepted {
+                odno: odno.to_string(),
+                org_no: Some("00950".to_string()),
+                ord_time: None,
+                msg_cd: "40600000".to_string(),
+            }),
+        }
+    }
+
+    /// Rows 1–2 through the driver: a send whose answer outlived its wait is
+    /// `UNKNOWN_RECOVERY` with its capital held and nothing sent again; the
+    /// send's own late answer names the order and it works on, still one send.
+    #[test]
+    fn an_unanswered_send_waits_unknown_and_its_late_answer_names_it() {
+        let (mut rig, io, mut driver) = paper_world();
+        io.push_answer(SendAnswer::Unanswered { request: 7 });
+        submit(&mut rig, "p-late-ok");
+        rig.tick(&mut driver, sec(3));
+        assert_eq!(rig.order_state("p-late-ok"), "UNKNOWN_RECOVERY");
+        assert_eq!(attempt(&rig, "p-late-ok").0, "UNKNOWN");
+        assert!(paper_reserved(&rig) > 0, "held while unknown");
+        rig.tick(&mut driver, sec(4));
+        assert_eq!(io.state().sent.len(), 1, "nothing sent again");
+
+        io.state().late.push(accepted_late(7, "0000032370"));
+        rig.tick(&mut driver, sec(5));
+        rig.tick(&mut driver, sec(6));
+        assert_eq!(rig.order_state("p-late-ok"), "ACK");
+        assert_eq!(attempt(&rig, "p-late-ok").0, "ACCEPTED");
+        assert_eq!(io.state().sent.len(), 1, "one send, never another");
+    }
+
+    /// IN-0024 at the venue: an ambiguous send the broker's receipt named is
+    /// compared with its own late answer when that comes — another order
+    /// number goes to an operator (a second order may be at the broker) and
+    /// changes nothing by itself; nothing is sent again.
+    #[test]
+    fn a_late_answer_that_contradicts_the_named_order_goes_to_an_operator() {
+        let (mut rig, io, mut driver) = paper_world();
+        io.push_answer(SendAnswer::Unanswered { request: 7 });
+        submit(&mut rig, "p-late-x");
+        rig.tick(&mut driver, sec(3));
+        assert_eq!(rig.order_state("p-late-x"), "UNKNOWN_RECOVERY");
+        io.push_notice(
+            paper::receipt_notice("0000032372", u64::try_from(SHARES).unwrap(), false),
+            sec(4),
+        );
+        rig.tick(&mut driver, sec(5));
+        rig.tick(&mut driver, sec(6));
+        assert_eq!(
+            rig.order_state("p-late-x"),
+            "ACK",
+            "named by the broker's receipt"
+        );
+
+        io.state().late.push(accepted_late(7, "0000032999"));
+        rig.tick(&mut driver, sec(7));
+        let status = driver.paper_status(rig.now()).remove(0);
+        assert!(
+            status.manual_intervention.contains(&"p-late-x".to_string()),
+            "{status:?}"
+        );
+        assert_eq!(rig.order_state("p-late-x"), "ACK", "nothing changed by it");
+        assert_eq!(io.state().sent.len(), 1, "nothing sent again");
+    }
+
+    /// Row 6: a cancel of a partly filled order asks the broker for the
+    /// remainder only, is sent once, and the broker's confirmation of that
+    /// remainder ends it `CANCELLED` with the fills kept.
+    #[test]
+    fn a_cancel_after_a_partial_fill_asks_for_the_remainder_and_keeps_the_fills() {
+        let (mut rig, io, mut driver) = acked("paper-pc", "0000032390", Some("00950"));
+        io.push_notice(
+            paper::fill_notice("0000032390", 4, "69900", "090005"),
+            sec(4),
+        );
+        rig.tick(&mut driver, sec(5));
+        assert_eq!(rig.order_state("paper-pc"), "PARTIAL");
+        rig.commit(
+            Vec::new(),
+            vec![CancelRequest {
+                intent_id: "paper-pc".into(),
+                reason: "exit".into(),
+            }],
+        );
+        io.state()
+            .rvse_answers
+            .push_back(accepted("0000099100", None));
+        rig.tick(&mut driver, sec(6));
+        let sent = io.state().rvse_sent.clone();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].contains("\"ORD_QTY\":\"6\""), "the remainder: {sent:?}");
+        io.push_notice(
+            paper::cancel_confirmed("0000099100", "0000032390", 6),
+            sec(7),
+        );
+        rig.tick(&mut driver, sec(8));
+        rig.tick(&mut driver, sec(9));
+        assert_eq!(rig.order_state("paper-pc"), "CANCELLED");
+        assert_eq!(filled(&rig, "paper-pc"), 4, "the fills kept");
+        assert_eq!(io.state().rvse_sent.len(), 1, "sent once");
+    }
+
+    /// Row 6: a cancel the broker refuses leaves the order working (`ACK`),
+    /// and the refused cancel is not sent again by itself.
+    #[test]
+    fn a_refused_cancel_leaves_the_order_working_and_is_not_sent_again() {
+        let (mut rig, io, mut driver) = acked("paper-cr", "0000032391", Some("00950"));
+        rig.commit(
+            Vec::new(),
+            vec![CancelRequest {
+                intent_id: "paper-cr".into(),
+                reason: "exit".into(),
+            }],
+        );
+        io.state().rvse_answers.push_back(SendAnswer::Answered {
+            request: 1,
+            answer: Ok(OrderOutcome::Rejected {
+                http_status: 200,
+                msg_cd: "40660000".to_string(),
+                msg: "정정취소 불가".to_string(),
+            }),
+        });
+        rig.tick(&mut driver, sec(5));
+        rig.tick(&mut driver, sec(6));
+        rig.tick(&mut driver, sec(7));
+        assert_eq!(rig.order_state("paper-cr"), "ACK");
+        assert_eq!(io.state().rvse_sent.len(), 1, "sent once");
+    }
+
+    /// Row 8: a send the broker refused for its rate (`EGW00201`) is
+    /// `REJECTED`, its capital released, and never sent again — across later
+    /// steps and an execd restart.
+    #[test]
+    fn a_rate_limited_send_is_rejected_and_never_sent_again() {
+        let (mut rig, io, mut driver) = paper_world();
+        io.push_answer(SendAnswer::Answered {
+            request: 1,
+            answer: Ok(OrderOutcome::RateLimited { http_status: 200 }),
+        });
+        submit(&mut rig, "p-rate");
+        rig.tick(&mut driver, sec(3));
+        assert_eq!(rig.order_state("p-rate"), "REJECTED");
+        let (outcome, _, msg) = attempt(&rig, "p-rate");
+        assert_eq!(outcome, "REJECTED");
+        assert!(msg.as_deref().is_some_and(|m| m.contains("RATE_LIMIT")), "{msg:?}");
+        for second in 4..7 {
+            rig.tick(&mut driver, sec(second));
+        }
+        drop(driver);
+        rig.restart_execd();
+        rig.pump();
+        let mut driver = paper_driver(&rig, &io);
+        rig.tick(&mut driver, sec(10));
+        assert_eq!(io.state().sent.len(), 1, "one send");
+        assert_eq!(paper_reserved(&rig), 0, "released");
+    }
+
+    /// Row 8: a send withdrawn before it left goes again only inside its
+    /// resend window; past it the attempt is `REJECTED` (nothing left the
+    /// process, nothing is unknown) and its capital released.
+    #[test]
+    fn a_send_that_never_left_is_given_up_after_its_resend_window() {
+        let (mut rig, io, mut driver) = paper_world();
+        // No answer scripted: every hand-over is withdrawn before it starts.
+        submit(&mut rig, "p-window");
+        rig.tick(&mut driver, sec(3));
+        // The account stays answered, so only the window decides.
+        io.healthy(sec(3) + 30 * SECOND, 50_000_000, 0);
+        rig.tick(&mut driver, sec(3) + 31 * SECOND);
+        rig.tick(&mut driver, sec(3) + 32 * SECOND);
+        assert_eq!(rig.order_state("p-window"), "REJECTED");
+        assert_eq!(attempt(&rig, "p-window").0, "REJECTED");
+        assert_eq!(paper_reserved(&rig), 0, "released");
+    }
+
+    /// Row 9: a refused access token stops new broker actions — the BUY it
+    /// answered is `REJECTED` and a protective SELL is held at check 6
+    /// (`ORDER_CAPABILITY_DOWN`, nothing sent) — until the broker answers the
+    /// account again; then the protective SELL goes out.
+    #[test]
+    fn a_refused_token_holds_sends_until_the_broker_answers_again() {
+        let (mut rig, io, mut driver) = acked("p-auth-lot", "0000032420", Some("00950"));
+        io.push_notice(
+            paper::fill_notice(
+                "0000032420",
+                u64::try_from(SHARES).unwrap(),
+                "69900",
+                "090010",
+            ),
+            sec(5),
+        );
+        rig.tick(&mut driver, sec(6));
+        assert_eq!(rig.order_state("p-auth-lot"), "FILLED");
+        io.healthy(sec(7), 50_000_000, u64::try_from(SHARES).unwrap());
+        rig.tick(&mut driver, sec(8));
+
+        io.push_answer(SendAnswer::Answered {
+            request: 2,
+            answer: Ok(OrderOutcome::AuthFailed {
+                http_status: 500,
+                msg_cd: Some("EGW00123".to_string()),
+            }),
+        });
+        submit(&mut rig, "p-auth-buy");
+        rig.tick(&mut driver, sec(9));
+        assert_eq!(rig.order_state("p-auth-buy"), "REJECTED");
+        let status = driver.paper_status(rig.now()).remove(0);
+        assert!(!status.order_capability, "{status:?}");
+        let sent = io.state().sent.len();
+
+        let protect = |rig: &mut Rig, intent: &str| {
+            let lot = "lot-p-auth-lot";
+            let revision = revision_of(rig, PAPER);
+            let position = rig.lot_revision_on(PAPER, lot);
+            let now = rig.step();
+            rig.runtime()
+                .submit_execution_plan(
+                    exit_on(&paper_kr(), intent, lot, SHARES, None, revision, position),
+                    ExecutionMode::Paper,
+                    now,
+                    CrashPoint::None,
+                )
+                .unwrap();
+            rig.pump();
+        };
+        protect(&mut rig, "p-auth-exit-1");
+        rig.tick(&mut driver, sec(10));
+        assert_eq!(rig.order_state("p-auth-exit-1"), "REJECTED");
+        assert!(
+            events_of(&rig, "p-auth-exit-1")
+                .iter()
+                .any(|event| event.contains("ORDER_CAPABILITY_DOWN")),
+            "{:?}",
+            events_of(&rig, "p-auth-exit-1")
+        );
+        assert_eq!(io.state().sent.len(), sent, "nothing sent under the refused token");
+
+        // The broker answers the account again: sends resume.
+        io.healthy(sec(11), 50_000_000, u64::try_from(SHARES).unwrap());
+        rig.tick(&mut driver, sec(12));
+        io.push_answer(accepted("0000032421", Some("00950")));
+        protect(&mut rig, "p-auth-exit-2");
+        rig.tick(&mut driver, sec(13));
+        assert_eq!(rig.order_state("p-auth-exit-2"), "ACK");
+        assert_eq!(io.state().sent.len(), sent + 1);
+    }
+
+    /// Row 10: shares the broker holds that execd's book does not are never
+    /// adopted: the pair diverges, a new BUY is refused at the runtime's
+    /// admission and nothing is sent.
+    #[test]
+    fn broker_only_shares_diverge_and_hold_new_risk() {
+        let (mut rig, io, mut driver) = paper_world();
+        io.healthy(sec(3), 50_000_000, 10);
+        rig.tick(&mut driver, sec(4));
+        rig.tick(&mut driver, sec(5));
+        assert_ne!(
+            truth_of(&rig, K::Runtime, PAPER).as_deref(),
+            Some("MATCHED"),
+            "the broker's shares are not execd's"
+        );
+        let revision = revision_of(&rig, PAPER);
+        let now = rig.step();
+        let admitted = rig.runtime().submit_execution_plan(
+            entry_on(&paper_kr(), "p-orphan-buy", LIMIT, revision),
+            ExecutionMode::Paper,
+            now,
+            CrashPoint::None,
+        );
+        assert!(admitted.is_err(), "{admitted:?}");
+        assert!(io.state().sent.is_empty());
+    }
+
+    /// Row 17: with the cash fresh but the notice channel down, the venue's
+    /// account truth is degraded and says why, and a new BUY is refused at
+    /// check 2 with nothing sent.
+    #[test]
+    fn a_notice_channel_down_alone_holds_new_risk() {
+        let (mut rig, io, mut driver) = paper_world();
+        io.state().status.connected = false;
+        rig.tick(&mut driver, sec(3));
+        let status = driver.paper_status(rig.now()).remove(0);
+        assert_eq!(status.notices_connected, Some(false), "{status:?}");
+        assert!(
+            status
+                .degraded
+                .iter()
+                .any(|reason| reason.contains("execution notices not connected")),
+            "{status:?}"
+        );
+        submit(&mut rig, "p-deaf");
+        rig.tick(&mut driver, sec(4));
+        assert_eq!(rig.order_state("p-deaf"), "REJECTED");
+        assert!(
+            events_of(&rig, "p-deaf")
+                .iter()
+                .any(|event| event.contains("ACCOUNT_TRUTH_NOT_HEALTHY")),
+            "{:?}",
+            events_of(&rig, "p-deaf")
+        );
+        assert!(io.state().sent.is_empty());
     }
 
     /// F-1: a fill held over shares reconciliation counted without a name

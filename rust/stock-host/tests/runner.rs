@@ -5162,6 +5162,63 @@ fn a_paper_ledger_opens_on_the_first_usable_cash_holding_nothing() {
     );
 }
 
+/// LIVE-5 row 16 (audit 2026-10-11): the opening record comes first — when
+/// it cannot be written (a directory stands at its path) no ledger opens and
+/// the account stays out with why; once the path is free, the next usable
+/// cash opens it.
+#[test]
+fn a_paper_ledger_never_opens_without_its_opening_record() {
+    let lake = lake();
+    let state = Temp::new();
+    let mut rig = Rig::new(&lake.0);
+    let boot = day(8, 55, 0);
+    let mut paper = RunnerPaper::new(
+        rig.runtime(),
+        declared_paper(),
+        &state.0,
+        "config-sha",
+        time(boot),
+    )
+    .expect("the paper account is read");
+    rig.boot(boot);
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let blocked = state.0.join(PAPER_ACCOUNT_OPENINGS_FILE);
+    std::fs::create_dir(&blocked).expect("a directory at the record's path");
+    let at = day(9, 15, 0);
+    rig.send_cash(paper_cash(Quality::Healthy, at, Some(Some(0))));
+    let lines = rig.paper_step(&mut paper, at + MS);
+    assert_eq!(
+        states(&lines),
+        [(
+            PAPER_ACCOUNT_EXCLUDED.to_owned(),
+            Some(PAPER_ACCOUNT_NOT_OPENED.to_owned())
+        )],
+        "{lines:?}"
+    );
+    assert!(
+        lines[0].contains("the opening record was not written"),
+        "{lines:?}"
+    );
+    assert!(
+        rig.runtime()
+            .capital_view(&paper_key(), time(at + 2 * MS))
+            .is_err(),
+        "no ledger without its record"
+    );
+
+    std::fs::remove_dir(&blocked).expect("the path freed");
+    let later = day(9, 16, 0);
+    rig.send_cash(paper_cash(Quality::Healthy, later, Some(Some(0))));
+    let lines = rig.paper_step(&mut paper, later + MS);
+    assert_eq!(
+        states(&lines),
+        [(PAPER_ACCOUNT_OPEN.to_owned(), None)],
+        "{lines:?}"
+    );
+}
+
 // ── capital actions on the held lot (LIVE-12, plan/LIVE.md) ─────────────────
 
 /// Commits one `kis_ksd` split row of the master id `id`: `ratio` new shares for old,

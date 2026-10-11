@@ -1660,6 +1660,36 @@ impl KisPaperVenue {
         let mut poll = PaperPoll::default();
         for late in self.io.take_late_answers() {
             if let Some(intent) = self.unanswered.remove(&late.request) {
+                // An answer that arrives after the broker's own evidence named
+                // the order (a receipt, a daily-order row) is compared with
+                // it: another order number would be a second order at the
+                // broker, a refusal would contradict the order named — an
+                // operator decides, nothing is changed here (`plan/LIVE.md`
+                // IN-0024: one send, one order).
+                let contradiction = self.by_intent.get(&intent).and_then(|(_, named)| {
+                    match &late.answer {
+                        Ok(OrderOutcome::Accepted { odno, .. }) if odno_key(odno) != *named => {
+                            Some(format!(
+                                "the send's late answer names order {odno}, the broker's \
+                                 evidence named {named}: a second order may be at the broker"
+                            ))
+                        }
+                        Ok(
+                            OrderOutcome::Rejected { .. }
+                            | OrderOutcome::RateLimited { .. }
+                            | OrderOutcome::AuthFailed { .. }
+                            | OrderOutcome::AccountExpired { .. },
+                        ) => Some(format!(
+                            "the send's late answer refuses the order the broker's evidence \
+                             named ({named})"
+                        )),
+                        _ => None,
+                    }
+                });
+                if let Some(reason) = contradiction {
+                    poll.anomalies.push(format!("{intent}: {reason}"));
+                    self.escalate(&intent, &reason);
+                }
                 self.late.insert(intent, late.answer);
             }
         }

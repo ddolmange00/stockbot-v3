@@ -2232,6 +2232,8 @@ struct ScriptOpener {
     io: paper::FakeIo,
     fingerprints: BTreeMap<String, String>,
     refusals: BTreeMap<String, PaperOpenRefused>,
+    /// Refusals of `open` itself (identified, then not opened).
+    open_refusals: BTreeMap<String, PaperOpenRefused>,
     identified: Vec<String>,
     opened: Vec<String>,
     released: Vec<String>,
@@ -2258,6 +2260,9 @@ impl PaperBrokerOpener for ScriptOpener {
         declared: &PaperVenueDecl,
     ) -> std::result::Result<PaperIo, PaperOpenRefused> {
         self.opened.push(declared.account_id.clone());
+        if let Some(refused) = self.open_refusals.get(&declared.account_id) {
+            return Err(refused.clone());
+        }
         Ok(PaperIo {
             io: Box::new(self.io.clone()),
             submit_enabled: false,
@@ -2854,6 +2859,48 @@ fn a_paper_account_execd_holds_is_not_opened_with_its_sends_off() {
         Some(PAPER_SUBMIT_OFF_WITH_HOLDINGS),
         "{refused:?}"
     );
+}
+
+/// LIVE-5 row 15 (audit 2026-10-11): a paper venue whose broker service does
+/// not start is `DISABLED` with `PAPER_SERVICE_START_FAILED`, holds no
+/// credential, and Shadow opens and steps.
+#[test]
+fn a_paper_service_that_does_not_start_is_disabled_and_shadow_steps() {
+    use stock_host::shadow_config::PAPER_SERVICE_START_FAILED;
+
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.with_paper()).expect("loads");
+    let state = Temp::new();
+    let opened = time(day(8, 0, 0));
+    let mut execd = HostService::open(
+        &state.0,
+        ServiceKind::Execd,
+        "shadow-config",
+        opened,
+        lease(),
+        DAY,
+    )
+    .expect("execd opens");
+    let mut opener = ScriptOpener::default();
+    opener.open_refusals.insert(
+        PAPER_ACCOUNT.to_string(),
+        PaperOpenRefused::new(PAPER_SERVICE_START_FAILED, "the access token was not issued"),
+    );
+    let mut venue =
+        ShadowExecd::open(config, &execd, opened, &mut opener).expect("Shadow opens");
+    assert!(!venue.paper_opened(), "no credential held");
+    let status = venue.paper_status(opened);
+    let [paper] = status.as_slice() else {
+        panic!("one paper venue: {status:?}")
+    };
+    assert_eq!(
+        (paper.state, paper.reason_code),
+        ("DISABLED", Some(PAPER_SERVICE_START_FAILED)),
+        "{paper:?}"
+    );
+    venue
+        .tick(&mut execd, time(day(8, 0, 1)))
+        .expect("Shadow steps");
 }
 
 /// A paper venue opened with its sends off (`KIS_PAPER_SUBMIT=0`, nothing in
