@@ -226,7 +226,7 @@
   - stderr 에 `행 규칙 거부` 가 없다. dry-run 도 커밋과 같은 Rust 검증(`stockcore.lake_validate_rows`)을 거친다.
   - `--apply` exit 0.
   - 다시 dry-run 하면 `unchanged 9` · `added {}`(멱등).
-  - 원장 라벨이 바뀐다. 아래 확인 명령은 **1(설치) 뒤에만** 돈다. `C:\stock\src` 에 `corporate_action_revision.py` 가 생기는 것은 설치 step a 가 새 릴리스를 checkout 한 뒤다(지금 checkout eb23c801 에는 없다).
+  - 원장 라벨이 바뀐다. 아래 확인 명령은 **1(설치) 뒤에만** 돈다. `C:\stock\src` 에 `corporate_action_revision.py` 가 생기는 것은 설치 step a 가 새 릴리스를 checkout 한 뒤다(10-12 2차 설치 뒤 checkout = 521799c5, 스크립트 있음 — 08:3x 확인, 2a·33).
 
     ```powershell
     C:\stock\venv-desk\Scripts\python.exe -I C:\stock\src\scripts\ops\deploy\corporate_action_revision.py --lake-root C:/Users/ddolm/orca/stockbot-v3/data/lake/canonical --repo C:\stock\src
@@ -508,7 +508,7 @@
 7. **§4.2.** cutover 생성 시각 대조(9c0c533c)는 2차 설치본 521799c5 에 들어 있다(`git merge-base --is-ancestor 9c0c533c 521799c5` exit 0, 10-12 08:0x). manifest 보관 이름 변경은 필요 없다. 1차 설치본 90193ac6 에도 있었다(본선 HEAD 에서 갈라짐) — 그 전 설치본 eb23c801·fd444624 에는 없었다.
 8. **저장소 인터프리터 0.** 모든 세션이 `C:\stock\venv-dev\Scripts\python.exe` 를 쓰고 실행 중인 저장소 python 이 없어야 한다. 사전 점검(acc04a7c)이 o·h 직전에 다시 본다.
 9. **메모리.**
-   - cargo/rustc 없음.
+   - cargo/rustc 없음 — 다른 프로젝트의 것도 센다(메모리는 기계 전체다. 10-12 08:29 crypto 의 `cargo test` 4프로세스로 여유 1.06 GB, 2a).
    - 물리 여유 ≥ (6~7 리허설의 deploy init 최대 작업집합 실측 + 1 GB)(97 결정, 10-12).
      - step o 의 deploy init·첫 부팅에는 메모리 정지 장치가 없다. `Wait-FreeMemory`(1.5 GB)는 step a 에만 있다(`deploy-20261006.ps1:1210`).
      - 실측 전 하한: 10-12 02:39 리허설의 deploy init 이 작업집합 1,721 MB 에서도 오르던 중이었으므로 2.7 GB 를 넘는다. 재부팅 뒤 리허설 값으로 이 줄을 확정한다.
