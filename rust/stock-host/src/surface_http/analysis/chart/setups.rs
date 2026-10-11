@@ -78,7 +78,7 @@ pub const SETUPS_RULE_TEXT: &str = "셋업(stock_data::screen::setups — 레이
     표시 전용 — 매매 신호·점수·주문 입력 아님";
 
 /// A `(setup, timing)` pair — the `SETUP_TIMINGS` element.
-type Pair = (&'static str, Timing);
+pub(crate) type Pair = (&'static str, Timing);
 
 /// A chart state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,8 +473,9 @@ pub(crate) fn mini_overlay(reads: &InstrumentReads, inst: &Instrument, mini_bars
 /// Candidates read per instrument and deployment for the join (newest first).
 const JOIN_CANDIDATES: usize = 50;
 
-/// The pair a candidate's structural scope names, when a setup rule owns it.
-fn pair_of(candidate: &Candidate) -> Option<Pair> {
+/// The pair a candidate's structural scope names, when a setup rule owns it (the chart join and
+/// the setups screen's).
+pub(crate) fn pair_of(candidate: &Candidate) -> Option<Pair> {
     let scope = candidate.record.id.structural_scope();
     DiscoveryRule::ALL
         .iter()

@@ -32,6 +32,7 @@
 //! | `GET /api/v1/instrument/plan?market=&symbol=` | `ui.symbol_plan.v1` (plan/STR.md STR-24 — the conditional plan: what the runner's S04 rule waits for, where, on what evidence, stop and ladder, in template sentences; read only; [`super::symbol_plan`]) |
 //! | `GET /api/v1/watchlist` | `ui.watchlist.v1` |
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
+//! | `GET /api/v1/setups?market=KR\|US[&setup=&timing=&archetype=&bucket=]` | `ui.setup_screen.v1` — the latest knowable `scan_setup` run as one row per fired pair, server facets, the runner's candidate on the pair, read on request ([`super::setup_screen`], STR-31 §6) |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US[&account=]` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request; the market's Shadow account, or with `account=` that account (blank `422`, unknown `404`) |
 //! | `GET /api/v1/runtime/review?market=KR\|US[&account=]` | `ui.runtime_review.v1` (plan/UI.md §18), read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/paper?market=KR\|US&account=` | `ui.runtime_paper.v1` — a paper (모의투자) account's venue status, broker cash, unknown orders, reconcile divergence and contest conditions, read on request (blank `422`, unknown `404`; [`super::runtime::paper`]) |
@@ -158,6 +159,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/discover", get(discover_model))
         .route("/api/v1/watchlist", get(watchlist_model))
         .route("/api/v1/screener", get(screener_model))
+        .route("/api/v1/setups", get(setup_screen_model))
         .route("/api/v1/runtime/portfolio", get(runtime_portfolio))
         .route("/api/v1/runtime/review", get(runtime_review))
         .route("/api/v1/runtime/paper", get(runtime_paper))
@@ -608,6 +610,23 @@ async fn watchlist_model(State(state): State<AppState>, headers: HeaderMap) -> R
 
 async fn screener_model(State(state): State<AppState>, headers: HeaderMap) -> Response {
     respond(&state.store.model(Model::Screener), &headers)
+}
+
+/// `ui.setup_screen.v1` — the setups screen ([`super::setup_screen`]), read on request.
+async fn setup_screen_model(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    super::analysis::read_model(
+        state,
+        query,
+        headers,
+        super::analysis::COMPOSITE_KIND,
+        super::setup_screen::SETUP_SCREEN,
+        super::setup_screen::read,
+    )
+    .await
 }
 
 /// `ui.account.v1` (plan/UI.md §20) — the Toss account, read only.
