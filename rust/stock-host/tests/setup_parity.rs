@@ -633,8 +633,9 @@ fn runner_verdict(fact: Option<&NormalizedFact>) -> Lake {
 /// `f64` (`(x × 10⁴).round()`), the runner states it at up to 6 decimals, so
 /// the two can differ by one 10⁻⁶ rounding at a half — never by more.
 fn assert_published(run: &ScanRun, runner: &BTreeMap<String, NormalizedFact>) {
-    let (rows, _) = setup_facts::facts_rows(run, 0.0, &|code, _| Some(code.to_string()), 0, 0)
-        .expect("the published rows");
+    let (rows, _) =
+        setup_facts::facts_rows(run, 0.0, &|code: &str, _: i64| Some(code.to_string()), 0, 0)
+            .expect("the published rows");
     let mut compared = 0;
     for row in rows.iter().filter(|row| row.value_kind == "PRICE") {
         let Some(rest) = row.feature_id.strip_prefix("scan_setup__") else {
