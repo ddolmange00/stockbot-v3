@@ -88,10 +88,10 @@
 | 1 | 설치(설치 단계 a b c d e f g j k l, 러너 기동 없음) | 97 의 1회성 래퍼, 게이트 통과 시 05:10~08:00 | 바이너리·deploy 파일·휠·DB 백업 |
 | 2 | 모의 선언 `[[paper]]` + `kis-paper-order` execd | 97, **설치 시작 전(05:10 전)** — 늦으면 다음 설치 | `C:\stock\etc\deploy.toml` |
 | 3 | IDENTITY_CHANGE 9행 dry-run → `--apply` | 97, 1 뒤 | lake `break_verdicts` |
-| 3b | C0 → [`2026-10-11-us-yf-extreme-rows.md`](2026-10-11-us-yf-extreme-rows.md) §4-4 (af 8047c770) · ABTC 는 이번 C0 에서 뺀다(97 결정) | 97 의 1회성 작업(키), 3 뒤·5 앞 | `data\state\ca_backfill` 원장 · lake US 기업행동·D1 |
+| 3b | C0 → [`2026-10-11-us-yf-extreme-rows.md`](2026-10-11-us-yf-extreme-rows.md) §4-4 (af 8047c770) · ABTC 는 이번 C0 에서 뺀다(97 결정) | 97 의 1회성 작업(키). C0-1·2 = 설치 전 가능(C0-1 은 10-11 22:44 시작), C0-3·4 = 1·3 뒤, 5 앞 | `data\state\ca_backfill` 원장 · lake US 기업행동·D1 |
 | 4 | NAV v2 재계산 dry-run → `--apply` | 97, 1 뒤 | `data\state\toss_account.sqlite` |
-| 5 | edge stats US 재실행 | 97, 3 뒤 | lake `analysis\edge_*` |
-| 6 | DB 사본 리허설(새 릴리스) | 33, 1·3 뒤 | 없음(`C:\t\33-shadow`) |
+| 5 | edge stats US 재실행 | 97, 3·3b(C0-4) 뒤 | lake `analysis\edge_*` |
+| 6 | DB 사본 리허설(새 릴리스) | 33, 1·3·3b(C0-2) 뒤 | 없음(`C:\t\33-shadow`) |
 | 7 | step o 리허설(6 안의 단계) | 33 | 없음 |
 | 8 | 데스크 메모리·지연 실측 | 33, 6·7 뒤 | 없음 |
 | 9 | Shadow 시작 | 정민님 관리자 PowerShell 한 줄(§5.2) | step o(레지스트리)·러너 기동 |
@@ -221,7 +221,7 @@
   - stderr 에 `행 규칙 거부` 가 없다. dry-run 도 커밋과 같은 Rust 검증(`stockcore.lake_validate_rows`)을 거친다.
   - `--apply` exit 0.
   - 다시 dry-run 하면 `unchanged 9` · `added {}`(멱등).
-  - 원장 라벨이 바뀐다:
+  - 원장 라벨이 바뀐다. 아래 확인 명령은 **1(설치) 뒤에만** 돈다. `C:\stock\src` 에 `corporate_action_revision.py` 가 생기는 것은 설치 step a 가 새 릴리스를 checkout 한 뒤다(지금 checkout eb23c801 에는 없다).
 
     ```powershell
     C:\stock\venv-desk\Scripts\python.exe -I C:\stock\src\scripts\ops\deploy\corporate_action_revision.py --lake-root C:/Users/ddolm/orca/stockbot-v3/data/lake/canonical --repo C:\stock\src
@@ -235,7 +235,8 @@
 #### 3b. C0 (af 8047c770)
 
 - **절차·명령·합격.** [`2026-10-11-us-yf-extreme-rows.md`](2026-10-11-us-yf-extreme-rows.md) §4-4 를 따른다. C0-1 원장 보강(키) → C0-2 원장 커밋 → C0-3 원가 표본 3종목(키) → C0-4 나머지다.
-- **순서(97).** 3 뒤, 5 앞에 한다.
+- **순서(97).** C0-1·2 = 설치 전 가능(지금 휠로 돈다 — af 6beda34d, C0-1 은 10-11 22:44 시작). C0-3·4 = 1·3 뒤, 5 앞.
+  - C0-3·4 는 새 휠의 병합 예외가 필요하다(§4-4).
   - IDENTITY_CHANGE(3)와 lake 쓰기가 겹치지 않는다.
   - 5 의 edge stats 가 C0 로 바뀐 US 과거를 한 번에 읽는다(§4-4 '뒤').
   - C0-2 는 원장 라벨(`[runner] corporate_action_revision`)을 바꾸므로 9 전에 끝낸다.
@@ -278,7 +279,7 @@
 - **왜.**
   - 지금 US `edge_stats` 세대 7(10-11 02:56 커밋)의 manifest 에는 `price-basis:price-policy.2026-10-10.6:…` 가 기록돼 있다(10-11 밤 확인).
   - 새 릴리스의 규칙은 `price-policy.2026-10-11.9` 다(`rust/stock-data/src/adjust/view.rs:173`). .8 = 수령 배치 규칙(B), .9 = IDENTITY_CHANGE 절단.
-  - 3 뒤에 돌려야 9 레인 절단이 반영된다.
+  - 3·3b(C0-4) 뒤에 돌려야 9 레인 절단과 C0 로 바뀐 60 종목의 과거가 한 번에 반영된다.
 - **명령(97).** 예약 작업을 한 번 실행한다. 작업 정의는 바꾸지 않는다.
   - 작업 = `C:\stock\bin\stock-analysis.exe edge --market US --data-root data --threads 2`, 작업 폴더 저장소, Limited, 제한 30분, 정해진 실행 = 화~토 08:40.
   - 같은 명령을 저장소 루트에서 직접 실행해도 된다.
@@ -299,7 +300,8 @@
 #### 6~7. DB 사본 리허설 + step o 리허설 (새 릴리스)
 
 - **언제·누가.**
-  - 1·3 뒤에 한다. IDENTITY_CHANGE 가 들어간 lake 로 deploy init 리허설·러너 부팅을 재야 Shadow 와 입력이 같다.
+  - 1·3·3b(C0-2) 뒤에 한다. IDENTITY_CHANGE 와 C0 원장이 들어간 lake 로 deploy init 리허설·러너 부팅을 재야 Shadow 와 원장이 같다.
+  - C0-2 가 05:00 전에 끝나지 않으면 설치 뒤 C0-2 → 리허설 순서가 된다.
   - 9 전에 33 이 한다.
   - 설치·Shadow 실행과 겹치면 안 된다. 배포 스크립트 step c·o·h 는 이미지 **이름**으로 프로세스를 센다.
   - 키 0. 운영 DB·운영 `bin` 은 쓰지 않는다(§3.1).
