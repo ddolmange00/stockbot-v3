@@ -1,10 +1,10 @@
 //! Golden: the runner's `STRUCTURE.SETUPS` (`composition::derive`, STR-31 WP-C)
 //! is the lake's setups scan of the same bars (`stock_analysis::scan_setups`,
-//! contract §1 "Parity with the lake", v1.3.1 continuity gate).
+//! contract §1 "Parity with the lake", v1.3.1 and v1.11 continuity gate).
 //!
 //! One fixture per market — KR (price scale 0) and US (scale 4): a hundred
 //! seeded random walks of 300 sessions (regimes of trend and volatility)
-//! beside six crafted lanes:
+//! beside seven crafted lanes:
 //!
 //! | lane | bars | lake | runner |
 //! |---|---|---|---|
@@ -13,9 +13,14 @@
 //! | `HALT` a walk halted 17 sessions after its 150th bar | 300 | `price_break_or_gap_in_window` | `setups_judged` false |
 //! | `CLIFF` a walk whose last five sessions double | 300 | KR: a cut (outside the price limit) · US: a flag, judged | KR: unjudged · US: judged |
 //! | `SHORT` a walk | 259 | `short_history` | no fact |
+//! | `CUT_IN` a walk doubling 285 sessions before its end, a ledger 3:1 split that day | 330 | the view cut inside the 310 window: `price_break_or_gap_in_window` | unjudged (not a 285-bar history) |
+//! | `CUT_OUT` the same 325 sessions before its end | 340 | judged on its last 310 | judged on its last 310 |
 //!
-//! Both sides read the bars as stored — no ledger row reaches any lane
-//! (`MarketBasis::none`, `PriceBasisBook::default`). For every lane the lake
+//! One ledger reaches `CUT_IN` and `CUT_OUT` on both sides — the lake's
+//! `MarketBasis` and the runner's `PriceBasisBook` built from the same rows,
+//! every bar a raw print — and its 3:1 factor leaves the 2:1 move standing at
+//! the action: a cut of the view in either market. Every other lane is read
+//! as stored, no row reaching it. For every lane the lake
 //! judges at its latest session, the runner's fact is judged and names exactly
 //! the scan rows' candidate-shaped pairs (`SetupFired::candidate_shaped`) with
 //! `fixed_from_stat` of the row's lines — the same `f64`, the same transform —
@@ -31,19 +36,23 @@ use chrono::{Datelike, NaiveDate, Weekday};
 use serde_json::json;
 use stock_analysis::bars::{BarsLoad, RawBar};
 use stock_analysis::edge::MarketBasis;
+use stock_analysis::price_basis::{self, BasisLineage, Ledger};
 use stock_analysis::scan_setups::{self, ScanParams, ScanRun};
 use stock_analysis::setup_facts::{self, PRICE_SCALE};
+use stock_data::adjust::{Knowable, Ratio, RawAction};
 use stock_data::bar::to_f64;
 use stock_data::calendar::MarketCalendar;
 use stock_data::resample::session_interval;
 use stock_data::screen::setups::{Bucket, fact_id};
 use stock_domain::arrow_schema::Timeframe;
+use stock_domain::canonical::CorporateActionKind;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_domain::time::Clock;
 use stock_host::composition::derive::{self as derived, Derivation, fixed_from_stat, setup_key};
+use stock_host::composition::derive_basis::PriceBasisBook;
 use stock_host::composition::{
     Admitted, BarStore, BootDocument, BootInputs, CalendarInput, KrCalendarInput,
     RuntimeComposition, TruthView, session_revision,
@@ -337,6 +346,45 @@ struct Fixture {
     market: MarketId,
     scale: u8,
     lanes: BTreeMap<String, Lane>,
+    /// The ledger: each reached lane's id and its one row.
+    actions: Vec<(String, RawAction)>,
+    /// The market's sessions (`Date32`) from the fixture's first through 40
+    /// days past [`LAST`] — the runner book's reach (`sessions_of`).
+    sessions: Vec<i32>,
+}
+
+/// `rows` with every price from bar `at` on doubled.
+fn doubled_from(mut rows: Vec<Row>, at: usize) -> Vec<Row> {
+    for row in &mut rows[at..] {
+        for price in &mut row[..4] {
+            *price *= 2;
+        }
+    }
+    rows
+}
+
+/// A 3:1 split of the instrument `id` ex on the session starting
+/// `ex_start_ns`, knowable from `known_ns`: on a lane whose prices double
+/// that day the factor leaves the move standing — a cut of the view at the
+/// action in either market (`adjust::view`, "Remaining breaks").
+fn split_row(market: MarketId, id: &str, ex_start_ns: i64, known_ns: i64) -> RawAction {
+    RawAction {
+        action_row_id: format!("fixture:{id}:r0"),
+        action_id: format!("fixture:{id}"),
+        instrument_id: id.to_string(),
+        kind: CorporateActionKind::Split,
+        ex_date: Some(price_basis::bar_date(market, ex_start_ns)),
+        record_date: None,
+        ratio: Some(Ratio::new(3, 1).expect("ratio")),
+        cash: None,
+        knowable: Knowable::At(known_ns),
+        ingested_at_ns: known_ns,
+        source_id: "kis_ksd".into(),
+        source_revision: "kis_ksd:fixture".into(),
+        revision: 0,
+        supersedes: None,
+        quality: Quality::Healthy,
+    }
 }
 
 impl Fixture {
@@ -393,11 +441,57 @@ impl Fixture {
         for (name, days, rows) in crafted {
             lanes.insert(format!("{prefix}{name}"), (days, rows));
         }
+        // The ledger's two lanes: the view cut 285 and 325 bars before the end.
+        let known = all[all.len() - 1].1 - 100 * DAY;
+        let mut actions = Vec::new();
+        for (name, n, after, k) in [("CUT_IN", 330, 285, 105), ("CUT_OUT", 340, 325, 106)] {
+            let days = last(n);
+            let at = n - after;
+            let id = format!("{prefix}{name}");
+            let row_id = format!("{}-000000{k:03}", market.code());
+            actions.push((id.clone(), split_row(market, &row_id, days[at].0, known)));
+            let rows = doubled_from(walk(seed + k, n, start, scale), at);
+            lanes.insert(id, (days, rows));
+        }
+        let mut sessions = Vec::new();
+        let mut day = price_basis::bar_date(market, all[0].0);
+        let through = stock_analysis::time::date32(date(LAST) + chrono::Duration::days(40));
+        while day <= through {
+            let open = stock_analysis::time::date_of(day)
+                .is_some_and(|date| calendar.is_open_day(date) == Some(true));
+            if open {
+                sessions.push(day);
+            }
+            day += 1;
+        }
         Fixture {
             market,
             scale,
             lanes,
+            actions,
+            sessions,
         }
+    }
+
+    /// An hour after the fixture's latest session: the runner's decision
+    /// instant and the lake run's as-of.
+    fn evening(&self) -> i64 {
+        self.lanes
+            .values()
+            .filter_map(|(days, _)| days.last().map(|(_, end)| end + HOUR))
+            .max()
+            .expect("a lane")
+    }
+
+    /// The ledger of the reached lanes, each ticker mapped to its row's id.
+    fn ledger(&self) -> Ledger {
+        Ledger::from_parts(
+            self.actions.iter().map(|(_, row)| row.clone()).collect(),
+            self.actions
+                .iter()
+                .map(|(ticker, row)| (ticker.clone(), row.instrument_id.clone(), 0, None))
+                .collect(),
+        )
     }
 
     fn id(&self, name: &str) -> String {
@@ -446,14 +540,30 @@ impl Fixture {
             allow: None,
             exclude: HashSet::new(),
         };
-        scan_setups::run(
-            self.market.code(),
-            &load,
-            &MarketBasis::none(self.market),
-            &params,
-            2,
-        )
-        .expect("the lake's run")
+        // The run's basis as of the runner's decision instant: the same rows,
+        // every bar a raw print.
+        let basis = MarketBasis {
+            market: self.market,
+            ledger: self.ledger(),
+            lineage: BasisLineage::of([]),
+            sessions: self.sessions.clone(),
+            as_of: price_basis::as_of(self.market, self.evening()),
+        };
+        // The ledger lanes' views build: an error would leave a lane out of
+        // the run (`view_error`), judged neither way.
+        for id in self.actions.iter().map(|(id, _)| id) {
+            let tz = stock_analysis::time::market_tz(self.market.code()).expect("a market");
+            if let Err(why) = stock_analysis::edge::instrument_view(
+                id,
+                tz,
+                &load.series[id],
+                &load.sources,
+                &basis,
+            ) {
+                panic!("{id}: the lake's view of a ledger lane: {why}");
+            }
+        }
+        scan_setups::run(self.market.code(), &load, &basis, &params, 2).expect("the lake's run")
     }
 
     /// The runner's setups facts of these lanes, an hour after their latest
@@ -468,7 +578,7 @@ impl Fixture {
             MarketId::Kr => ("kr-d1", KRX),
             MarketId::Us => ("us-d1", NYSE),
         };
-        let mut evening = 0;
+        let evening = self.evening();
         for (id, (days, rows)) in &self.lanes {
             for ((_, end), [open, high, low, close, volume]) in days.iter().zip(rows) {
                 let price = |raw: i64| Fixed::new(raw, self.scale).expect("a price");
@@ -500,9 +610,29 @@ impl Fixture {
                     Ok(Admitted::Appended),
                     "{id} {end}"
                 );
-                evening = evening.max(*end + HOUR);
             }
         }
+        // The same ledger rows on the runner's side, every bar of a reached
+        // lane a raw print.
+        let sources: HashMap<String, BTreeMap<i32, String>> = self
+            .actions
+            .iter()
+            .map(|(id, _)| {
+                let (days, _) = &self.lanes[id];
+                let by_date = days
+                    .iter()
+                    .map(|(start, _)| {
+                        (
+                            price_basis::bar_date(self.market, *start),
+                            "setup-parity-fixture".to_string(),
+                        )
+                    })
+                    .collect();
+                (id.clone(), by_date)
+            })
+            .collect();
+        let book =
+            PriceBasisBook::from_parts(self.market, self.ledger(), BasisLineage::of([]), sources);
         let mut derivation = Derivation::new(truth, &bars, 0).expect("a derivation");
         let mut out = BTreeMap::new();
         for id in self.lanes.keys() {
@@ -520,7 +650,7 @@ impl Fixture {
                 capabilities: BTreeMap::new(),
                 facts: BTreeMap::new(),
             };
-            let facts = derivation.on_view(&view, &bars).expect("derived");
+            let facts = derivation.on_view_on(&view, &bars, &book).expect("derived");
             assert!(facts.len() <= 1, "{id}: {facts:?}");
             if let Some(fact) = facts.into_iter().next() {
                 out.insert(id.clone(), fact);
@@ -704,6 +834,12 @@ fn parity(market: MarketId) {
     );
     assert_eq!(lake[&fixture.id("HALT")], Lake::Unjudged);
     assert_eq!(lake[&fixture.id("SHORT")], Lake::Short);
+    // A view cut inside the window, 285 bars after it: not a 285-bar history.
+    assert_eq!(lake[&fixture.id("CUT_IN")], Lake::Unjudged);
+    assert!(
+        judged("CUT_OUT"),
+        "a view cut before the window is not read"
+    );
     match market {
         // Outside the KR price limit: a cut, as the lake's view of a lane no
         // ledger row reaches makes it.

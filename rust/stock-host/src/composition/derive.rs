@@ -21,7 +21,7 @@
 //! | `FEATURE.atr_14` | value `atr_14` | each completed `D1` bar: `wilder_atr(D1, 14)` over the store's `D1` lane on its price basis ("The price basis") |
 //! | `FEATURE.avg_volume_20` | value `avg_volume(D1, 20)` on the same lane | each completed `D1` bar |
 //! | `STRUCTURE.BREAKOUT` | values `breakout_level`, `base_low` (only when the detection has one), `detected_at_ns`; code `breakout_detector`; flag `breakout_detected` | each completed `D1` bar, once the lane holds [`BREAKOUT_WARMUP`] bars |
-//! | `STRUCTURE.SETUPS` | flag `setups_judged`, value `setups_as_of`; judged: per candidate-shaped pair `<id>` (`setups::fact_id`) values `<id>__entry`, `<id>__invalidation`, `<id>__detected_at_ns`, flags `<id>__fired`, `<id>__bucket_ready`, `<id>__proximity_ok`; not judged: code `setups_unjudged` | each completed `D1` bar, once the lane holds [`SETUPS_WARMUP`] bars |
+//! | `STRUCTURE.SETUPS` | flag `setups_judged`, value `setups_as_of`; judged: per candidate-shaped pair `<id>` (`setups::fact_id`) values `<id>__entry`, `<id>__invalidation`, `<id>__detected_at_ns`, flags `<id>__fired`, `<id>__bucket_ready`, `<id>__proximity_ok`; not judged: code `setups_unjudged` | each completed `D1` bar, once the store holds [`SETUPS_WARMUP`] of the instrument's daily bars |
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
 //! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `rvol_baseline_basis`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
 //! | `BENCHMARK.MA50_MA200` | see `derive_acc.rs` (the ACCUMULATE market-direction gate over the market benchmark's `D1` bars) | each new benchmark bar, for every instrument of its market; a benchmark's own views derive none of the rows above |
@@ -64,11 +64,13 @@
 //!   evaluate ([`BREAKOUT_WARMUP`] daily bars): a detector that cannot evaluate
 //!   yet cannot fire, which is the rule's own answer.
 //! * **Setups** (STR-31, `plan/impl/STR-31-setups.md` §1). At each completed
-//!   day `D`, once the lane holds [`SETUPS_WARMUP`] bars,
-//!   `stock_data::screen::setups::scan` judges the lane's last
-//!   [`SETUPS_WINDOW`] bars ending at `D` (each bar's local date as `Date32`,
-//!   the lake's scan's reading, `stock_analysis::scan_setups`) on the same lane
-//!   as the breakout — the price basis, the bars after the last cut. The fact
+//!   day `D`, once the store holds [`SETUPS_WARMUP`] of the instrument's `N`
+//!   daily bars, `stock_data::screen::setups::scan` judges the last
+//!   `min(N, `[`SETUPS_WINDOW`]`)` of them ending at `D` (each bar's local date
+//!   as `Date32`, the lake's scan's reading, `stock_analysis::scan_setups`) on
+//!   the same lane as the breakout — the price basis, the bars after the last
+//!   cut; a view cut inside that window is a break in it (below), not a shorter
+//!   history (STR-31 §1 v1.11). The fact
 //!   names every pair that is candidate-shaped there
 //!   (`stock_strategy::candidate_tags::SetupFired::candidate_shaped`: `READY`,
 //!   within the timing's reach, not observe-only) with its entry and
@@ -82,13 +84,14 @@
 //!   window's, as the mean volume's are its 20 bars'. The lake judges a window
 //!   only when it is one segment — no price break, no calendar gap over 20
 //!   days (`scan_setups`, `price_break_or_gap_in_window`) — and so does this
-//!   (STR-31 §1 v1.3.1): any other window publishes `setups_judged` false with
-//!   `setups_unjudged` = `PRICE_BREAK_OR_GAP_IN_WINDOW` and no pair, which
-//!   decides nothing (discovery waits). On a lane a ledger row reaches that is
-//!   the gaps (the lane is already after the view's last cut); on a lane read
-//!   as stored also every KR close outside the price limit — the cuts the
-//!   lake's view of such a lane makes — and no US close (a flag there, never a
-//!   cut).
+//!   (STR-31 §1 v1.3.1, v1.11): any other window publishes `setups_judged`
+//!   false with `setups_unjudged` = `PRICE_BREAK_OR_GAP_IN_WINDOW` and no
+//!   pair, which decides nothing (discovery waits). On a lane a ledger row
+//!   reaches that is the view's last cut falling inside the window — the
+//!   unjudged fact then reads the lane after that cut, as the other daily
+//!   facts do — and else the window's gaps; on a lane read as stored also
+//!   every KR close outside the price limit — the cuts the lake's view of such
+//!   a lane makes — and no US close (a flag there, never a cut).
 //! * **Zones.** `key_levels::build_key_levels` over the lane ending at `D`,
 //!   the completed weeks before `D`'s own week (the legacy drops the latest
 //!   week), the day's close, `ATR(14)` and the day's detections; the
@@ -1512,20 +1515,28 @@ impl Derivation {
                 publish(state, BREAKOUT, with_bar_inputs(fact, read_set), out)?;
             }
         }
-        if self.route(market, SETUPS).is_some() && lane.len() >= SETUPS_WARMUP {
-            // The scan reads its own window (module doc, "Setups"): its clocks,
-            // quality and input lineage are that window's, as the mean volume's
-            // are its 20 bars'.
-            let start = lane.len() - lane.len().min(SETUPS_WINDOW);
-            let from = daily.from + start;
+        if self.route(market, SETUPS).is_some() && end >= SETUPS_WARMUP {
+            // The lake's window (module doc, "Setups"): the last min(N, 310) of
+            // the N stored bars, whatever the view cut.
+            let first = end - end.min(SETUPS_WINDOW);
+            let (from, window) = if daily.from <= first {
+                // After the view's last cut: the window's own clocks, quality
+                // and input lineage, as the mean volume's are its 20 bars'.
+                (first, Some(&lane[first - daily.from..]))
+            } else {
+                // The last cut falls inside it: a break in the window, read off
+                // the lane after the cut, as the other daily facts are.
+                (daily.from, None)
+            };
             let inputs = bars
                 .input_window(instrument, Timeframe::D1, from..end)
                 .expect("a warm setups window has its input window");
-            let window = &lane[start..];
-            let datum = if setups_continuous(window, market, reached) {
-                setups_datum(window, calendar)?
-            } else {
-                setups_unjudged(window, market)?
+            let datum = match window {
+                Some(window) if setups_continuous(window, market, reached) => {
+                    setups_datum(window, calendar)?
+                }
+                Some(window) => setups_unjudged(window, market)?,
+                None => setups_unjudged(lane, market)?,
             };
             if let Some(fact) = self.fact(
                 SETUPS,
@@ -2220,9 +2231,11 @@ fn setups_day(window: &[Bar], market: MarketId) -> Result<chrono::NaiveDate> {
 /// Whether the lake would judge `window` (STR-31 §1 v1.3.1): one segment of
 /// `stock_analysis::scan_setups` — no calendar gap over `DEFAULT_GAP_DAYS`
 /// between two bars, and no cut of the view the lake reads the lane on
-/// (`AdjustedSeries::segments`). A lane a ledger row reaches (`reached`) is
-/// already the bars after its view's last cut, so only the gaps remain to
-/// test — the break test on adjusted bars would cut at their ex-dates. A lane
+/// (`AdjustedSeries::segments`). On a lane a ledger row reaches (`reached`)
+/// the caller has placed `window` after the view's last cut (a cut inside the
+/// lake's window is unjudged before this is asked, v1.11), so only the gaps
+/// remain to test — the break test on adjusted bars would cut at their
+/// ex-dates. A lane
 /// no row reaches is read as stored, where the lake's view of it (no row, no
 /// bar basis) cuts every KR close outside the price limit in force
 /// (`UnexplainedBreak`, the `series_segments` rule) and no US close: a US
