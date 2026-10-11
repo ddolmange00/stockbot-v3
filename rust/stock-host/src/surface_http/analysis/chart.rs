@@ -1822,7 +1822,7 @@ fn overlays(
                 "blank_reason": format!("봉을 커널 입력으로 옮길 수 없음 — {why}"),
             }),
         },
-        "setups": setups::setups_overlay(tf, kernel_bars(series, scale), edge.map(|e| e.days.as_slice()), from, scale, &|i| label_at(labels, from, i)),
+        "setups": setups::setups_overlay(tf, kernel_bars(series, scale), edge.map(|e| e.days.as_slice()), edge.and_then(|e| stock_analysis::scan_setups::setup_money_floor(e.market)), from, scale, &|i| label_at(labels, from, i)),
         "edge_stats": edge_stats,
         "range_52w": if tf == Tf::D1 { range_52w(series, from, labels, scale) } else {
             json!({"blank_reason": match tf {

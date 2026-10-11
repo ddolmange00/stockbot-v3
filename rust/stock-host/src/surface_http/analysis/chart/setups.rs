@@ -62,7 +62,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::ToSql;
 use serde_json::{Value, json};
-use stock_analysis::scan_setups::{LOOKBACK, SCAN_WINDOW, as_traded_close, over_floor, turnover20};
+use stock_analysis::scan_setups::{
+    LOOKBACK, SCAN_WINDOW, as_traded_close, over_floor, setup_money_floor, turnover20,
+};
 use stock_analysis::setup_facts::{FACTS_MIN_PRICE, facts_floor};
 use stock_data::bar::Bar;
 use stock_data::edge::segments::{DEFAULT_GAP_DAYS, Segment};
@@ -307,12 +309,14 @@ fn order(pair: &Pair) -> usize {
 }
 
 /// The `setups` overlay of a chart's completed bars (`kernel` = the bars as kernel input, one
-/// scale `scale`; `days` = each bar's session date; the served bars are `from..`, `label(i)`
-/// names bar `i`). Daily charts only.
+/// scale `scale`; `days` = each bar's session date; `money_floor` = the market's C6 traded-value
+/// floor, the lake's and the runner's own — `stock_analysis::scan_setups::setup_money_floor`,
+/// rule `.4`; the served bars are `from..`, `label(i)` names bar `i`). Daily charts only.
 pub(crate) fn setups_overlay(
     tf: Tf,
     kernel: Result<Vec<Bar>, String>,
     days: Option<&[i32]>,
+    money_floor: Option<f64>,
     from: usize,
     scale: u8,
     label: &dyn Fn(usize) -> Value,
@@ -327,7 +331,7 @@ pub(crate) fn setups_overlay(
     let held: Vec<BTreeSet<Pair>> = (first..=last)
         .map(|t| {
             let w = window(t);
-            setups::scan(&bars[w.clone()], &days[w])
+            setups::scan(&bars[w.clone()], &days[w], money_floor)
                 .iter()
                 .map(|h| (h.setup, h.timing))
                 .collect()
@@ -353,7 +357,7 @@ pub(crate) fn setups_overlay(
     for (t, pairs) in by_bar {
         let w = window(t);
         let offset = *w.start();
-        let geometry = setups::scan_with_geometry(&bars[w.clone()], &days[w]);
+        let geometry = setups::scan_with_geometry(&bars[w.clone()], &days[w], money_floor);
         for pair in pairs {
             let Some(g) = geometry
                 .iter()
@@ -406,6 +410,7 @@ pub(crate) fn setups_overlay(
 pub(crate) fn last_bar_overlay(
     kernel: Result<Vec<Bar>, String>,
     days: Option<&[i32]>,
+    money_floor: Option<f64>,
     from: usize,
     scale: u8,
     label: &dyn Fn(usize) -> Value,
@@ -417,7 +422,7 @@ pub(crate) fn last_bar_overlay(
     let last = bars.len() - 1;
     let w = window(last);
     let offset = *w.start();
-    let mut hits = setups::scan_with_geometry(&bars[w.clone()], &days[w]);
+    let mut hits = setups::scan_with_geometry(&bars[w.clone()], &days[w], money_floor);
     hits.sort_by_key(|g| order(&(g.hit.setup, g.hit.timing)));
     let items: Vec<Value> = hits
         .into_iter()
@@ -491,6 +496,7 @@ pub(crate) fn mini_overlay(
     let mut block = last_bar_overlay(
         super::kernel_bars(&rows, scale),
         days.as_deref(),
+        setup_money_floor(market),
         from,
         scale,
         &|i| super::label_at(&labels, from, i),
@@ -973,13 +979,14 @@ mod tests {
             Tf::D1,
             Ok(bars.clone()),
             Some(days.as_slice()),
+            None,
             0,
             2,
             &label,
         );
         let items = v["items"].as_array().unwrap();
         let w = window(bars.len() - 1);
-        let lake = setups::scan(&bars[w.clone()], &days[w]);
+        let lake = setups::scan(&bars[w.clone()], &days[w], None);
         assert!(
             !lake.is_empty(),
             "the series is built to hold a channel setup"
@@ -999,7 +1006,7 @@ mod tests {
             assert_eq!(it["runner"], Value::Null);
         }
         // The mini states the same verdict.
-        let mini = last_bar_overlay(Ok(bars), Some(days.as_slice()), 270, 2, &label);
+        let mini = last_bar_overlay(Ok(bars), Some(days.as_slice()), None, 270, 2, &label);
         assert_eq!(mini["items"].as_array().unwrap().len(), lake.len());
     }
 
@@ -1007,7 +1014,15 @@ mod tests {
     fn anchors_before_the_served_bars_start_at_the_first_served_bar() {
         let (bars, days) = series(330, 0.3);
         let from = 325;
-        let v = setups_overlay(Tf::D1, Ok(bars), Some(days.as_slice()), from, 2, &label);
+        let v = setups_overlay(
+            Tf::D1,
+            Ok(bars),
+            Some(days.as_slice()),
+            None,
+            from,
+            2,
+            &label,
+        );
         let items = v["items"].as_array().unwrap();
         let at = |v: &Value| -> usize { v.as_str().unwrap()[1..].parse().unwrap() };
         for it in items {
@@ -1110,18 +1125,20 @@ mod tests {
             Tf::W1,
             Ok(bars.clone()),
             Some(days.as_slice()),
+            None,
             0,
             2,
             &label,
         );
         assert_eq!(w["items"], Value::Null);
         assert!(w["blank_reason"].is_string());
-        let no_days = setups_overlay(Tf::D1, Ok(bars.clone()), None, 0, 2, &label);
+        let no_days = setups_overlay(Tf::D1, Ok(bars.clone()), None, None, 0, 2, &label);
         assert_eq!(no_days["items"], Value::Null);
         let short = setups_overlay(
             Tf::D1,
             Ok(bars[..200].to_vec()),
             Some(&days[..200]),
+            None,
             0,
             2,
             &label,
@@ -1132,6 +1149,7 @@ mod tests {
             Tf::D1,
             Err("scale".into()),
             Some(days.as_slice()),
+            None,
             0,
             2,
             &label,
