@@ -12,7 +12,7 @@
 #   - 진입 = 계약 §4 커널(rule setup-entry.2026-10-11.1) — 타이밍별 발화·주문은 아래 [execution_requirements].
 #   - 관리·청산·자본 = S04_SWING_BREAKOUT@1.4.0 과 같은 정책·값(계약 §2 공통). Family 게이트 없음.
 #   1.4.0 → 1.5.0 (계약 §2): 발견 규칙과 범위(D1_BREAKOUT → 셋업 쌍) · 팩토리(X = resolve_base_low 대신
-#   셋업 자신의 X) · F02 Family 게이트 없음 · 새 guard(계약 §4 — T2 만 RVOL·거래대금 확인) · 추격 상한은 규칙에서 ·
+#   셋업 자신의 X) · F02 Family 게이트 없음 · 새 guard(계약 §4 — T2 만 RVOL·거래대금 확인, SESSION.ACTIVITY 는 optional 이라 T3 를 막지 않음) · 추격 상한은 규칙에서 ·
 #   스타터는 T2 쌍만. 관리(SWING_PM_V4)·청산·자본·확인 이탈 값은 1.4.0 그대로.
 #   1.0.0~1.4.0 은 그대로 남는다(1.4.0 파일·지문·범위 D1_BREAKOUT 불변). 활성화 전환은 배포 결정이다
 #   (리드 결정 계약 v1.5 §0: 1.5.0 활성화 때 1.4.0 = NO_NEW — 열린 1.4.0 lot 은 1.4.0 관리 그대로).
@@ -70,10 +70,10 @@ max_staleness_ms = 5400000           # 규칙 (S): H1 재게시 = 60분 x 1.5
 authority = "REQUIRED"
 trigger = "EVENT"                    # STRATEGY.md §3-5 "하위 TF 는 봉 마감마다 재계산"
 
-[[data_contract.required]]
-capability = "SESSION.ACTIVITY"      # STRATEGY.md §5-1 X-1 "발화 틱 RVOL >= 2.0"·"장중 누적 거래대금 >= 하한" — T2 쌍의 guard(계약 §4) · 생산자 = composition/derive.rs
+[[data_contract.optional]]
+capability = "SESSION.ACTIVITY"      # STRATEGY.md §5-1 X-1 "발화 틱 RVOL >= 2.0"·"장중 누적 거래대금 >= 하한" — T2 쌍의 guard 만 읽는다(계약 §4) · 생산자 = composition/derive.rs
 max_staleness_ms = 1350000           # 규칙 (S): M15 재측정 = 15분 x 1.5
-authority = "REQUIRED"
+authority = "REQUIRED"               # optional = 결손이 패키지(T3 후보)를 막지 않음(scan.rs 6단계) · T2 는 guard Kleene 으로 RVOL 확인 없이는 발화 안 함
 trigger = "EVENT"
 
 [[data_contract.optional]]
