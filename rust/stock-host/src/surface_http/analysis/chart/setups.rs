@@ -42,13 +42,27 @@
 //! back-adjusted chart, makes them differ; the desk says so. The block's `runner_source` states
 //! whether the runtime was read (`READY`) or why not (`NOT_CONFIGURED` / `NOT_READY`), so a null
 //! `runner` is "no candidate" only when the read happened.
+//!
+//! **Eligibility** (lead 97 2026-10-11, desk ↔ runner parity). The chart draws what the lake's
+//! rule states on any lane; each item says whether the runner can act on that verdict, as codes
+//! in priority order (all that apply; the desk shows the first): `OUTSIDE_RUNNER_UNIVERSE` — no
+//! deployment names a runner instrument for the symbol (`InstrumentMap`); `PRICE_BREAK_OR_GAP_IN_WINDOW`
+//! — the window ending at the item's verdict (`judged_at`) is not one segment of the chart's view
+//! (`AdjustedSeries::segments`, the lake's rule `scan_setups` `price_break_or_gap_in_window`,
+//! which the runner follows, STR-31 §1 v1.3.1); `BELOW_LIQUIDITY_FLOOR` — the lane's last session
+//! is under the setup facts' floor (`scan_setups::over_floor` with `setup_facts::facts_floor`):
+//! the lake scan does not publish the lane, which is why the setups screen does not list it;
+//! `ELIGIBLE` — every gate known and none excludes. A gate that cannot be told (no view, no
+//! deployment) is no code: `eligibility_blank_reason` says why, and no `ELIGIBLE` is stated.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::ToSql;
 use serde_json::{Value, json};
-use stock_analysis::scan_setups::{LOOKBACK, SCAN_WINDOW};
+use stock_analysis::scan_setups::{LOOKBACK, SCAN_WINDOW, as_traded_close, over_floor, turnover20};
+use stock_analysis::setup_facts::{FACTS_MIN_PRICE, facts_floor};
 use stock_data::bar::Bar;
+use stock_data::edge::segments::{DEFAULT_GAP_DAYS, Segment};
 use stock_data::screen::pyf::{Ohlcv, ohlcv_of};
 use stock_data::screen::setups::{
     self, Bucket, GeometryHit, Outcome, SETUP_RULE, SETUP_TIMINGS, SetupHit, Timing, Track,
@@ -58,12 +72,12 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price, RoundMode};
 use stock_strategy::registry::policy::DiscoveryRule;
 
-use super::{Row, Tf, market_id, stat};
+use super::{ChartBasis, DayBar, Row, Tf, market_id, stat};
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::analysis::{Instrument, InstrumentReads};
 use crate::surface_http::envelope::SourceFile;
-use crate::surface_http::runtime::read::{Candidate, candidate_rows, fixed};
+use crate::surface_http::runtime::read::{Candidate, InstrumentMap, candidate_rows, fixed};
 use crate::surface_http::runtime::{RuntimeConfig, open_all};
 
 /// The `setups` overlay rule version (bump on any change of a window, a state rule or a field).
@@ -231,6 +245,7 @@ fn item(j: &Judged, last: usize, from: usize, scale: u8, label: &dyn Fn(usize) -
         "scope": scope_of(hit.setup, hit.timing),
         "state": j.state.code(),
         "state_at": label(j.state_at),
+        "judged_at": label(j.reference),
         "bucket": hit.bucket.code(),
         "fired": hit.fired,
         // `candidate_tags::SetupFired::candidate_shaped`: READY ∧ within reach ∧ not observe-only.
@@ -431,7 +446,12 @@ pub(crate) fn last_bar_overlay(
 /// [`last_bar_overlay`] with the last `mini_bars` bars served. The drawer draws setups only, so
 /// the rest of the overlay set is not computed; `runner` stays null (the drawer's runner block
 /// states the instrument's candidates).
-pub(crate) fn mini_overlay(reads: &InstrumentReads, inst: &Instrument, mini_bars: usize) -> Value {
+pub(crate) fn mini_overlay(
+    reads: &InstrumentReads,
+    config: &RuntimeConfig,
+    inst: &Instrument,
+    mini_bars: usize,
+) -> Value {
     let lake = super::lake_root(reads.root());
     let market = super::market_key(inst.market);
     let Ok(listing) = super::scan(&lake, market) else {
@@ -465,13 +485,184 @@ pub(crate) fn mini_overlay(reads: &InstrumentReads, inst: &Instrument, mini_bars
         .collect();
     let from = rows.len().saturating_sub(mini_bars);
     let labels: Vec<String> = on_basis[from..].iter().map(|bar| bar.day.clone()).collect();
-    last_bar_overlay(
+    let mut block = last_bar_overlay(
         super::kernel_bars(&rows, scale),
         days.as_deref(),
         from,
         scale,
         &|i| super::label_at(&labels, from, i),
-    )
+    );
+    mark_lake(&mut block, &basis, &all, market_id(market));
+    finish_eligibility(&mut block, &universe(config, inst));
+    block
+}
+
+// ── runner eligibility (module doc, "Eligibility") ──────────────────────────────
+
+/// No deployment names a runner instrument for the symbol.
+pub const OUTSIDE_RUNNER_UNIVERSE: &str = "OUTSIDE_RUNNER_UNIVERSE";
+/// The window ending at the verdict is not one segment of the view (the lake's rule).
+pub const PRICE_BREAK_OR_GAP_IN_WINDOW: &str = "PRICE_BREAK_OR_GAP_IN_WINDOW";
+/// The lane's last session is under the setup facts' floor: the lake scan does not publish it.
+pub const BELOW_LIQUIDITY_FLOOR: &str = "BELOW_LIQUIDITY_FLOOR";
+/// Every gate known and none excludes.
+pub const ELIGIBLE: &str = "ELIGIBLE";
+
+/// The lake's two gates on the chart's view of the whole lane (`basis`, aligned with `lane`):
+/// its segments and whether the last session clears the facts' floor — or why the view cannot
+/// tell.
+fn lake_gates(
+    basis: &ChartBasis,
+    lane: &[DayBar],
+    market: MarketId,
+) -> Result<(Vec<Segment>, bool), String> {
+    let view = basis
+        .view
+        .as_deref()
+        .ok_or_else(|| "가격 기준 뷰를 만들지 못함 — 연속성·하한 판정 불가".to_string())?;
+    if view.bars.len() != lane.len() || lane.is_empty() {
+        return Err("가격 기준 뷰와 일봉 목록이 맞지 않음 — 판정 불가".to_string());
+    }
+    let last = lane.len() - 1;
+    let tail: Vec<Row> = lane[(last + 1).saturating_sub(20)..]
+        .iter()
+        .map(|bar| bar.row)
+        .collect();
+    let scale = tail[0].scale;
+    if tail.iter().any(|row| row.scale != scale) {
+        return Err("봉마다 가격 자릿수가 달라 하한을 판정하지 않음".to_string());
+    }
+    let bars = super::kernel_bars(&tail, scale)
+        .map_err(|why| format!("봉을 커널 입력으로 옮길 수 없음 — {why}"))?;
+    let ohlcv = ohlcv_of(&bars);
+    let k = ohlcv.len() - 1;
+    let close = as_traded_close(ohlcv[k].close, view.bars[last].multiplier);
+    let over = over_floor(
+        close,
+        turnover20(&ohlcv, k).unwrap_or(f64::NAN),
+        FACTS_MIN_PRICE,
+        facts_floor(market),
+    );
+    Ok((view.segments(DEFAULT_GAP_DAYS), over))
+}
+
+/// Whether the window the lake judges bar `t` on (`t + 1 − SCAN_WINDOW ..= t`) lies inside one
+/// segment of the view — `scan_setups`' own test (`price_break_or_gap_in_window`, horizon 0).
+fn in_one_segment(segments: &[Segment], t: usize) -> bool {
+    let from = (t + 1).saturating_sub(SCAN_WINDOW);
+    segments.iter().any(|s| s.start <= from && s.end > t)
+}
+
+/// The lake's gates of every item of a `setups` block, at its verdict (`judged_at`): the codes
+/// they state, or why they cannot be told. The universe and `ELIGIBLE` come after
+/// ([`finish_eligibility`]).
+fn mark_lake(block: &mut Value, basis: &ChartBasis, lane: &[DayBar], market: MarketId) {
+    let Some(items) = block.get_mut("items").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let gates = lake_gates(basis, lane, market);
+    for item in items.iter_mut() {
+        let at = item["judged_at"]
+            .as_str()
+            .and_then(|day| lane.binary_search_by(|bar| bar.day.as_str().cmp(day)).ok());
+        let (codes, reason): (Vec<&str>, Option<String>) = match (&gates, at) {
+            (Ok((segments, over)), Some(t)) => {
+                let mut codes = Vec::new();
+                if !in_one_segment(segments, t) {
+                    codes.push(PRICE_BREAK_OR_GAP_IN_WINDOW);
+                }
+                if !over {
+                    codes.push(BELOW_LIQUIDITY_FLOOR);
+                }
+                (codes, None)
+            }
+            (Err(why), _) => (Vec::new(), Some(why.clone())),
+            (Ok(_), None) => (
+                Vec::new(),
+                Some("판정 봉이 일봉 목록에 없음 — 판정 불가".to_string()),
+            ),
+        };
+        item["eligibility"] = json!(codes);
+        item["eligibility_blank_reason"] = json!(reason);
+    }
+}
+
+/// Whether a deployment names a runner instrument for the symbol, or why that is unknown.
+fn universe(config: &RuntimeConfig, inst: &Instrument) -> Result<bool, String> {
+    if !config.configured() {
+        return Err("러너 상태 폴더가 지정되지 않음 — 러너 유니버스 판정 불가".to_string());
+    }
+    universe_in(&InstrumentMap::load_cached(&config.shadow_configs), inst)
+}
+
+fn universe_in(instruments: &InstrumentMap, inst: &Instrument) -> Result<bool, String> {
+    universe_of(instruments, inst.market, &inst.symbol)
+}
+
+/// Whether the deployments' instrument map names a runner instrument for `market` `symbol`, or
+/// why that is unknown (the chart's items and the setups screen's rows).
+pub(crate) fn universe_of(
+    instruments: &InstrumentMap,
+    market: &str,
+    symbol: &str,
+) -> Result<bool, String> {
+    if !instruments.configured() {
+        return Err("배포 설정(--shadow-config) 없음 — 러너 유니버스 판정 불가".to_string());
+    }
+    Ok(!instruments.ids_of(market, symbol).is_empty())
+}
+
+/// The final codes of every item (module doc, "Eligibility"): the universe gate first, the
+/// lake's after, `ELIGIBLE` only when every gate is known and none excludes; the reasons of the
+/// gates that could not be told joined.
+fn finish_eligibility(block: &mut Value, universe: &Result<bool, String>) {
+    let Some(items) = block.get_mut("items").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for item in items.iter_mut() {
+        let lake_known =
+            item["eligibility"].is_array() && item["eligibility_blank_reason"].is_null();
+        let mut codes: Vec<String> = item["eligibility"]
+            .as_array()
+            .map(|codes| {
+                codes
+                    .iter()
+                    .filter_map(|c| c.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut reasons: Vec<String> = item["eligibility_blank_reason"]
+            .as_str()
+            .map(|r| vec![r.to_owned()])
+            .unwrap_or_default();
+        match universe {
+            Ok(false) => codes.insert(0, OUTSIDE_RUNNER_UNIVERSE.to_owned()),
+            Ok(true) => {}
+            Err(why) => reasons.push(why.clone()),
+        }
+        if codes.is_empty() && lake_known && universe.is_ok() {
+            codes.push(ELIGIBLE.to_owned());
+        }
+        item["eligibility"] = json!(codes);
+        item["eligibility_blank_reason"] = if reasons.is_empty() {
+            Value::Null
+        } else {
+            json!(reasons.join(" · "))
+        };
+    }
+}
+
+/// The chart route's lake gates (contract v1.9, the one line after `completed_overlays_on`): the
+/// view the served bars are, built once (`basis`), and the lane up to the page's last bar.
+pub(super) fn mark_eligibility(
+    overlays: &mut Value,
+    basis: &ChartBasis,
+    lane: &[DayBar],
+    market: &str,
+) {
+    if let Some(block) = overlays.get_mut("setups") {
+        mark_lake(block, basis, lane, market_id(market));
+    }
 }
 
 // ── the runner join (contract v1.8: the chart route, after `read_tf_page`) ─────
@@ -549,24 +740,33 @@ fn runner_block(item: &Value, candidate: &Candidate, timing: Timing, market: Mar
 }
 
 /// The instrument's candidates in every deployment's runtime DB (newest first), or why the
-/// runtime was not read: `(candidates, status, reason)`.
+/// runtime was not read: `(candidates, status, reason, universe)` — `universe` = whether a
+/// deployment names a runner instrument for the symbol (the shadow configs, whatever the DBs).
 fn runner_candidates(
     config: &RuntimeConfig,
     inst: &Instrument,
-) -> (Vec<Candidate>, &'static str, Option<String>) {
+) -> (
+    Vec<Candidate>,
+    &'static str,
+    Option<String>,
+    Result<bool, String>,
+) {
     if !config.configured() {
         return (
             Vec::new(),
             "NOT_CONFIGURED",
             Some("러너 상태 폴더가 지정되지 않음 — 러너 후보를 잇지 않음".into()),
+            Err("러너 상태 폴더가 지정되지 않음 — 러너 유니버스 판정 불가".to_string()),
         );
     }
     let opened = open_all(config);
+    let in_universe = universe_in(&opened.instruments, inst);
     if !opened.instruments.configured() {
         return (
             Vec::new(),
             "NOT_READY",
             Some("배포 설정(--shadow-config)이 없어 종목을 러너 종목으로 잇지 못함".into()),
+            in_universe,
         );
     }
     let unread: Vec<String> = opened
@@ -576,7 +776,12 @@ fn runner_candidates(
         .filter_map(|f| f.blank_reason.clone())
         .collect();
     if !unread.is_empty() {
-        return (Vec::new(), "NOT_READY", Some(unread.join("; ")));
+        return (
+            Vec::new(),
+            "NOT_READY",
+            Some(unread.join("; ")),
+            in_universe,
+        );
     }
     let ids = opened.instruments.ids_of(inst.market, &inst.symbol);
     let sql = format!(
@@ -597,6 +802,7 @@ fn runner_candidates(
                         Vec::new(),
                         "NOT_READY",
                         Some(format!("러너 DB 읽기 실패 — {e}")),
+                        in_universe,
                     );
                 }
             }
@@ -614,7 +820,7 @@ fn runner_candidates(
             inst.market, inst.symbol
         )
     });
-    (found, "READY", outside)
+    (found, "READY", outside, in_universe)
 }
 
 /// The chart route's join (contract v1.8): each `overlays.setups` item gains the runner's newest
@@ -633,7 +839,7 @@ pub(crate) fn join_runner(
     if !has_items {
         return (data, files);
     }
-    let (candidates, status, reason) = runner_candidates(config, inst);
+    let (candidates, status, reason, in_universe) = runner_candidates(config, inst);
     let market = market_id(inst.market);
     let open: Vec<(&Candidate, Pair)> = candidates
         .iter()
@@ -658,6 +864,7 @@ pub(crate) fn join_runner(
             }
         }
         block["runner_source"] = json!({"status": status, "blank_reason": reason});
+        finish_eligibility(block, &in_universe);
     }
     (data, files)
 }
@@ -800,6 +1007,57 @@ mod tests {
         }
         // The channel setups' 20- and 55-bar ranges begin long before the five served bars.
         assert!(items.iter().any(|it| it["start_clipped"] == true), "{v}");
+    }
+
+    #[test]
+    fn a_window_is_judged_only_inside_one_segment_of_the_view() {
+        use stock_data::edge::events::CensorReason;
+        let seg = |start, end| Segment {
+            start,
+            end,
+            tail: CensorReason::SeriesEnd,
+        };
+        // One segment over the lane: the window ending at bar 400 is inside it.
+        assert!(in_one_segment(&[seg(0, 500)], 400));
+        // A cut at 200: the window [91 ..= 400] crosses it — the lake does not judge it.
+        assert!(!in_one_segment(&[seg(0, 200), seg(200, 500)], 400));
+        // A cut at 100: the window [191 ..= 500] lies inside the second segment.
+        assert!(in_one_segment(&[seg(0, 100), seg(100, 600)], 500));
+    }
+
+    #[test]
+    fn eligibility_is_the_gates_in_priority_order_and_eligible_only_when_every_gate_is_known() {
+        let block = |codes: Value, reason: Value| json!({"items": [{"eligibility": codes, "eligibility_blank_reason": reason}]});
+        let codes = |b: &Value| b["items"][0]["eligibility"].clone();
+        let mut b = block(json!([]), Value::Null);
+        finish_eligibility(&mut b, &Ok(true));
+        assert_eq!(codes(&b), json!([ELIGIBLE]));
+        // The universe first, the lake's after; all that apply.
+        let mut b = block(
+            json!([PRICE_BREAK_OR_GAP_IN_WINDOW, BELOW_LIQUIDITY_FLOOR]),
+            Value::Null,
+        );
+        finish_eligibility(&mut b, &Ok(false));
+        assert_eq!(
+            codes(&b),
+            json!([
+                OUTSIDE_RUNNER_UNIVERSE,
+                PRICE_BREAK_OR_GAP_IN_WINDOW,
+                BELOW_LIQUIDITY_FLOOR
+            ])
+        );
+        // A gate that cannot be told is no code and no ELIGIBLE, with its reason.
+        let mut b = block(json!([]), json!("가격 기준 뷰 없음"));
+        finish_eligibility(&mut b, &Ok(true));
+        assert_eq!(codes(&b), json!([]));
+        assert_eq!(
+            b["items"][0]["eligibility_blank_reason"],
+            "가격 기준 뷰 없음"
+        );
+        let mut b = block(json!([]), Value::Null);
+        finish_eligibility(&mut b, &Err("배포 설정 없음".into()));
+        assert_eq!(codes(&b), json!([]));
+        assert_eq!(b["items"][0]["eligibility_blank_reason"], "배포 설정 없음");
     }
 
     #[test]

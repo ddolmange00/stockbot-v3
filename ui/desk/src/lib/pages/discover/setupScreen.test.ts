@@ -53,7 +53,10 @@ describe('행', () => {
       rank: '2',
       runner: '진입 감시',
     });
-    expect(rows[2]).toMatchObject({ setup: '하락추세 지지선 분할 매수', rank: '—', runner: null });
+    expect(rows[2]).toMatchObject({ setup: '하락추세 지지선 분할 매수', rank: '—', runner: null, excluded: '러너 유니버스 밖' });
+    // 적격이면 표지를 보이지 않는다(화면이 적격을 꾸미지 않음).
+    expect(rows[0].excluded).toBeNull();
+    expect(rows[2].excludedTip).toContain('배포 설정에 없는 종목');
   });
 
   it('행 → 종목분석 차트 탭(쿼리 없이 — 강조는 setupFocus 가 넘긴다)', () => {

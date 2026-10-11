@@ -3886,6 +3886,7 @@ fn read_daily(
                 basis_from.min(end),
                 single_set_from(lane, from, rolled),
             );
+            setups::mark_eligibility(&mut value, &price_basis, lane, market);
             if tf == Tf::D1 && !newest_page && value.get("edge_stats").is_some() {
                 value["edge_stats"] = json!({
                     "rule_version": stock_data::edge::stats::EDGE_STATS_RULE,

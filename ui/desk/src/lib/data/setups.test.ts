@@ -29,6 +29,13 @@ describe('overlays.setups', () => {
     expect(a2.runner?.chart_matches_runner).toBe(true);
     expect(ov.items![1].runner).toBeNull();
     expect(ov.items![2].bucket).toBeNull();
+    // 러너 적격 표지(서버 우선순위 순)와 판정 봉
+    expect(ov.items!.map((i) => i.eligibility)).toEqual([['ELIGIBLE'], ['ELIGIBLE'], ['PRICE_BREAK_OR_GAP_IN_WINDOW']]);
+    expect(ov.items![0].judged_at).toBe('2026-09-02');
+    // 옛 서버(키 없음)는 null — 적격으로 보지 않는다.
+    const old = structuredClone(SETUP_OVERLAY_KR) as { items: Record<string, unknown>[] };
+    delete old.items[0].eligibility;
+    expect(parseSetupOverlay(old, 'ov')!.items![0].eligibility).toBeNull();
   });
 
   it('옛 서버(키 없음) = null · 계산 못 함 = items null + 사유', () => {

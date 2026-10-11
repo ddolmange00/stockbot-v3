@@ -6,6 +6,7 @@
 import type { SetupFacet, SetupScreenData, SetupScreenRow } from '../../data/setups';
 import { setupKey } from '../../data/setups';
 import { say, type Domain } from '../../glossary';
+import { eligibilityText, excludedBy } from '../analysis/setups';
 import type { OverlayContent } from '../../shell/overlay.svelte';
 
 /** 거름 칸 — 서버 facets 의 칸 이름과 용어집. */
@@ -62,6 +63,9 @@ export interface SetupRowView {
   dist: string;
   rank: string;
   runner: string | null;
+  /** 러너 적격 표지의 첫째(적격이 아니면) — 짧은 말, 문장은 `excludedTip`. */
+  excluded: string | null;
+  excludedTip: string | null;
 }
 
 const price = (v: string | null) => {
@@ -71,6 +75,7 @@ const price = (v: string | null) => {
 };
 
 export function rowView(r: SetupScreenRow): SetupRowView {
+  const ex = excludedBy(r.eligibility);
   return {
     key: `${r.instrument_id}:${setupKey(r.setup, r.timing)}`,
     name: r.name ?? r.symbol ?? r.instrument_id,
@@ -85,6 +90,8 @@ export function rowView(r: SetupScreenRow): SetupRowView {
     dist: r.entry_dist_atr === null ? '—' : `${new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 }).format(r.entry_dist_atr)} ATR`,
     rank: r.capital_rank === null ? '—' : String(r.capital_rank),
     runner: r.runner ? (r.runner.entry_state ? say('entryState', r.runner.entry_state, r.runner.entry_state) : '러너 후보') : null,
+    excluded: ex ? say('setupEligibilityShort', ex, ex) : null,
+    excludedTip: eligibilityText(r.eligibility, r.eligibility_blank_reason),
   };
 }
 

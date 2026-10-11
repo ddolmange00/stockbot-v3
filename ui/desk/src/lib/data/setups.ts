@@ -25,6 +25,11 @@ import {
 export const SETUP_STATES = ['READY', 'TRIGGERED', 'INVALIDATED', 'EXPIRED'] as const;
 export type SetupState = (typeof SETUP_STATES)[number];
 export const SETUP_BUCKETS = ['READY', 'WATCH'] as const;
+/**
+ * 러너 적격 표지(서버 우선순위 순 — 화면은 첫째를 크게): 러너 유니버스 밖 > 판정 창 단절 > 레이크 하한 미달 > 적격.
+ * 판정을 못 한 관문은 표지가 없고 `eligibility_blank_reason` 이 사유 — 화면이 적격으로 채우지 않는다.
+ */
+export const SETUP_ELIGIBILITY = ['OUTSIDE_RUNNER_UNIVERSE', 'PRICE_BREAK_OR_GAP_IN_WINDOW', 'BELOW_LIQUIDITY_FLOOR', 'ELIGIBLE'] as const;
 export type SetupBucket = (typeof SETUP_BUCKETS)[number];
 export const SETUP_ARCHETYPES = ['BREAKOUT', 'RETEST', 'PULLBACK', 'SUPPORT', 'REVERSAL', 'EVENT'] as const;
 export const LINE_ROLES = ['UPPER', 'LOWER', 'ENTRY', 'INVALIDATION', 'HARD_STOP', 'MA'] as const;
@@ -98,6 +103,11 @@ export interface SetupItem {
   formed_at: string | null;
   bars_since_formed: number | null;
   start_clipped: boolean;
+  /** 그린 판정의 봉(서버 — 가장 최근에 성립한 봉). */
+  judged_at: string | null;
+  /** 러너 적격 표지(우선순위 순) — 옛 서버면 null. */
+  eligibility: string[] | null;
+  eligibility_blank_reason: string | null;
   entry: number | null;
   invalidation: number | null;
   hard_stop: number | null;
@@ -139,6 +149,10 @@ function runner(value: unknown, path: string): SetupRunner | null {
   };
 }
 
+/** 코드 목록(문자열) — 없으면 null(옛 서버). 모르는 코드도 읽는다(화면은 용어집에 없으면 원문). */
+const codes = (value: unknown, path: string): string[] | null =>
+  value === null || value === undefined ? null : list(value, path, (v, p) => str(v, p));
+
 const many = <T>(o: Obj, key: string, path: string, each: (v: unknown, p: string) => T): T[] => {
   const v = opt(o, key);
   return v === null || v === undefined ? [] : list(v, `${path}.${key}`, each);
@@ -164,6 +178,9 @@ export function parseSetupItem(value: unknown, path: string): SetupItem {
     formed_at: s('formed_at'),
     bars_since_formed: n('bars_since_formed'),
     start_clipped: boolOrNull(opt(x, 'start_clipped'), `${path}.start_clipped`) ?? false,
+    judged_at: s('judged_at'),
+    eligibility: codes(opt(x, 'eligibility'), `${path}.eligibility`),
+    eligibility_blank_reason: s('eligibility_blank_reason'),
     entry: n('entry'),
     invalidation: n('invalidation'),
     hard_stop: n('hard_stop'),
@@ -236,6 +253,9 @@ export interface SetupScreenRow {
   /** 배포에 고정된 우선순위 표의 순위 — 표에 없으면 null(사유 = gaps). */
   capital_rank: number | null;
   runner: { candidate_id: string; entry_state: string | null } | null;
+  /** 러너 적격 표지 — 레이크가 실은 행이라 남는 관문은 러너 유니버스(서버). 옛 서버면 null. */
+  eligibility: string[] | null;
+  eligibility_blank_reason: string | null;
 }
 
 /** 거름 칸 하나의 선택지 — 값과 행 수(서버). */
@@ -315,6 +335,8 @@ export function parseSetupScreen(raw: unknown): SetupScreenEnvelope {
           atr: s('atr'),
           entry_dist_atr: numOrNull(opt(r, 'entry_dist_atr'), `${p}.entry_dist_atr`),
           capital_rank: numOrNull(opt(r, 'capital_rank'), `${p}.capital_rank`),
+          eligibility: codes(opt(r, 'eligibility'), `${p}.eligibility`),
+          eligibility_blank_reason: s('eligibility_blank_reason'),
           runner:
             run === null || run === undefined
               ? null

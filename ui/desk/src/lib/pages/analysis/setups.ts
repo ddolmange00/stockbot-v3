@@ -118,9 +118,22 @@ export function runnerNote(item: SetupItem): string | null {
   return `러너 보유 후보 · ${state}${mismatch}`;
 }
 
-/** 범례 한 줄 — 이름·상태·E/X/H·형성 시점·러너 연결(값은 서버). */
+/** 러너 적격 표지의 첫째(서버 우선순위) — 적격이거나 표지가 없으면 null(화면이 적격으로 채우지 않는다). */
+export function excludedBy(eligibility: readonly string[] | null | undefined): string | null {
+  const first = eligibility?.[0] ?? null;
+  return first && first !== 'ELIGIBLE' ? first : null;
+}
+
+/** 표지 전부를 문장으로(툴팁) — 판정 못 한 관문의 사유 포함. 아무것도 없으면 null. */
+export function eligibilityText(eligibility: readonly string[] | null | undefined, blank: string | null | undefined): string | null {
+  const parts = [...(eligibility ?? []).map((c) => say('setupEligibility', c, c)), ...(blank ? [`판정 불가 — ${blank}`] : [])];
+  return parts.length ? parts.join('\n') : null;
+}
+
+/** 범례 한 줄 — 이름·(러너 적격 표지의 첫째)·상태·E/X/H·형성 시점·러너 연결(값은 서버). */
 export function setupLegend(item: SetupItem): string {
-  const parts = [setupName(item), say('setupState', item.state, item.state)];
+  const excluded = excludedBy(item.eligibility);
+  const parts = [setupName(item), ...(excluded ? [say('setupEligibility', excluded, excluded)] : []), say('setupState', item.state, item.state)];
   const lv = [
     item.entry !== null ? `E ${numberText(item.entry)}` : null,
     item.invalidation !== null ? `X ${numberText(item.invalidation)}` : null,

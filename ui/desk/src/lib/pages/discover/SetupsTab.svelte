@@ -132,8 +132,10 @@
                 <td>
                   {#if v.runner}
                     <button type="button" class="link" onclick={(e) => openRunner(e, r)}>{v.runner}</button>
+                  {:else if v.excluded}
+                    <span class="dim" use:tip={v.excludedTip}>{v.excluded}</span>
                   {:else}
-                    <span class="dim">—</span>
+                    <span class="dim" use:tip={v.excludedTip}>—</span>
                   {/if}
                 </td>
               </tr>

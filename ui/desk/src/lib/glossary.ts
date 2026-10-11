@@ -60,6 +60,8 @@ export type Domain =
   | 'setupRunner'
   | 'setupPivot'
   | 'capitalSchema'
+  | 'setupEligibility'
+  | 'setupEligibilityShort'
   | 'runnerObsCode'
   | 'killState'
   | 'family'
@@ -887,6 +889,20 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ZONE: '존',
     RANGE: '범위',
     GAP: '갭',
+  },
+  /** 러너 적격 표지(서버 우선순위 순, 첫째를 크게) — 차트 범례·툴팁의 문장. */
+  setupEligibility: {
+    OUTSIDE_RUNNER_UNIVERSE: '러너 유니버스 밖 — 배포 설정에 없는 종목이라 러너가 보지 않음',
+    PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창에 가격 단절 또는 20일 넘는 공백 — 레이크 규칙상 판정하지 않는 창',
+    BELOW_LIQUIDITY_FLOOR: '레이크 스캔 하한 미달(20일 평균 거래대금) — 레이크가 이 종목을 싣지 않아 셋업 검색 표에 없음',
+    ELIGIBLE: '러너 판정 대상',
+  },
+  /** 같은 표지의 짧은 말 — 표 칸·칩에(문장은 툴팁). */
+  setupEligibilityShort: {
+    OUTSIDE_RUNNER_UNIVERSE: '러너 유니버스 밖',
+    PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창 단절',
+    BELOW_LIQUIDITY_FLOOR: '레이크 하한 미달',
+    ELIGIBLE: '러너 판정 대상',
   },
   /** 셋업 피벗 이름표(scan-setups `.3` PivotLabel — 차트 봉 아래 작은 원의 글). */
   setupPivot: {

@@ -8,7 +8,7 @@ import { SETUP_PIVOT_LABELS, parseSetupOverlay } from '../../data/setups';
 import { SETUP_OVERLAY_KR } from '../../fixtures/setups';
 import { term } from '../../glossary';
 import { INDICATORS, legendRows } from './chartLegend';
-import { dimmed, faded, focusIn, focused, itemKey, runnerNote, setupDraws, setupLegend, setupName } from './setups';
+import { dimmed, eligibilityText, excludedBy, faded, focusIn, focused, itemKey, runnerNote, setupDraws, setupLegend, setupName } from './setups';
 
 const bar = (date: string): Bar => ({ date, open: '270000', high: '271000', low: '269000', close: '270000', volume: 0, turnover: null, quality: 'HEALTHY' });
 const bars = ['2026-08-27', '2026-08-28', '2026-08-31', '2026-09-01', '2026-09-02'].map(bar);
@@ -56,6 +56,17 @@ describe('범례 · 이름', () => {
     expect(setupLegend(c4)).toContain('형성 2026-08-27(시작은 창 밖)');
     expect(setupName(a7)).toBe('55일 채널 돌파(장중 진입선 돌파)');
     expect(itemKey(a7)).toBe('A7_DONCHIAN_55_T2');
+  });
+
+  it('러너 적격 표지 — 첫째(서버 우선순위)를 이름 바로 뒤에, 적격·표지 없음은 말하지 않는다', () => {
+    const [a2, , a7] = ov().items!;
+    expect(setupLegend(a7)).toContain('55일 채널 돌파(장중 진입선 돌파) · 판정 창에 가격 단절 또는 20일 넘는 공백');
+    expect(setupLegend(a2)).not.toContain('러너 판정 대상');
+    expect(excludedBy(['OUTSIDE_RUNNER_UNIVERSE', 'BELOW_LIQUIDITY_FLOOR'])).toBe('OUTSIDE_RUNNER_UNIVERSE');
+    expect(excludedBy(['ELIGIBLE'])).toBeNull();
+    expect(excludedBy(null)).toBeNull();
+    expect(eligibilityText([], '가격 기준 뷰 없음')).toBe('판정 불가 — 가격 기준 뷰 없음');
+    expect(eligibilityText(null, null)).toBeNull();
   });
 
   it('러너 시나리오와 다르면 그렇다고 말한다', () => {
