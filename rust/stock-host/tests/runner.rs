@@ -4807,9 +4807,11 @@ fn each_accounts_lot_takes_its_own_protective_exit() {
     assert_eq!(modes, ["PAPER 1", "SHADOW 0"]);
 }
 
-/// The paper account's kill row, as `stockctl kill --account KR-PAPER-1`
-/// leaves one (LIVE-13). A kill row no receipt wrote reads as an unreadable
-/// kill, which every gate treats as engaged.
+/// A lone kill row for the paper account — no control row, no receipt, so not
+/// what `stockctl kill --account KR-PAPER-1` writes (the audited path and the
+/// rows it leaves are `tests/stockctl.rs`). The runner's gates read it as an
+/// unreadable kill and treat it as engaged, which is all its per-account kill
+/// handling needs here (LIVE-13).
 fn kill_paper(rig: &Rig) {
     rig.db("runtime.sqlite")
         .execute(

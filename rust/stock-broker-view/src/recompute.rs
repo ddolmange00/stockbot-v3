@@ -140,10 +140,12 @@ pub fn dry_run(db: &Path, at_utc: &str) -> Result<Report, StoreError> {
 ///
 /// # Errors
 ///
-/// No store at `db` (one is never created here), SQLite, or a stored
+/// No store at `db` (one is never created here), a file of another schema
+/// (checked on a read-only handle before the writer opens — the writer's DDL
+/// would otherwise create this store's tables in it), SQLite, or a stored
 /// document that is not JSON; nothing is written then.
 pub fn apply(db: &Path, at_utc: &str, now_us: i64) -> Result<Report, StoreError> {
-    if !db.is_file() {
+    if Reader::open(db)?.is_none() {
         return Err(StoreError::Io(format!("{}: no store", db.display())));
     }
     let mut store = Store::open(db)?;

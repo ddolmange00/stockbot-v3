@@ -401,5 +401,28 @@ fn the_dry_run_writes_nothing_and_the_apply_restates_each_sample_once() {
     assert!(recompute::dry_run(&missing, AT).is_err());
     assert!(recompute::apply(&missing, AT, 44).is_err());
     assert!(!missing.exists(), "no store is created");
+
+    // A file of another schema is refused before the writer could create
+    // this store's tables in it (safety-auditor 2026-10-11).
+    let foreign = temp.0.join("foreign.sqlite");
+    {
+        let conn = Connection::open(&foreign).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+             INSERT INTO meta (key, value) VALUES ('schema', 'something_else.v1');",
+        )
+        .unwrap();
+    }
+    assert!(recompute::dry_run(&foreign, AT).is_err());
+    assert!(recompute::apply(&foreign, AT, 45).is_err());
+    let tables: i64 = Connection::open(&foreign)
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'capital_samples'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0, "nothing of this store was created in it");
     drop(store);
 }
