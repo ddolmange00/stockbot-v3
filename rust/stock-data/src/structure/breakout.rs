@@ -647,6 +647,12 @@ pub struct RectangleFacts {
     pub top_touches: usize,
     /// Swing lows in the bottom rail.
     pub bottom_touches: usize,
+    /// The top rail's highest member swing high — the box's top as its members printed it
+    /// (`scan-setups` rule `.4`, A2's entry line; the verdict reads the mean).
+    pub top_high: Price,
+    /// The bottom rail's lowest member swing low — the box's floor as its members printed it
+    /// (`scan-setups` rule `.4`, A2's and D1's invalidation line; the verdict reads the mean).
+    pub bottom_low: Price,
     /// Largest `|price − top| / top` over the top rail (statistic).
     pub top_dispersion: f64,
     /// Largest `|price − bottom| / bottom` over the bottom rail (statistic).
@@ -771,6 +777,17 @@ pub fn rectangle_facts(
     ) else {
         return Ok(None);
     };
+    // The rails' extreme members (reported only; a rail always holds one).
+    let (Some(top_high), Some(bottom_low)) = (
+        top.members.iter().map(|s| s.price).max_by_key(|p| p.raw()),
+        bottom
+            .members
+            .iter()
+            .map(|s| s.price)
+            .min_by_key(|p| p.raw()),
+    ) else {
+        return Ok(None);
+    };
 
     let (top_sum, top_count) = (i128::from(top.mean.sum), i128::from(top.mean.count));
     let (bottom_sum, bottom_count) = (i128::from(bottom.mean.sum), i128::from(bottom.mean.count));
@@ -860,6 +877,8 @@ pub fn rectangle_facts(
         box_length_bars,
         top_touches: top.members.len(),
         bottom_touches: bottom.members.len(),
+        top_high,
+        bottom_low,
         top_dispersion: top.dispersion,
         bottom_dispersion: bottom.dispersion,
         alternation_ok,

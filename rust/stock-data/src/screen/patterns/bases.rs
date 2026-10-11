@@ -54,6 +54,9 @@ pub struct Vcp {
     pub state: VcpState,
     pub pivot_price: f64,
     pub base_low: f64,
+    /// The low of the last contraction — the last swing high → swing low pair the dry-up is read
+    /// on (`scan-setups` rule `.4`, A3 VCP's invalidation line); `None` without such a pair.
+    pub last_contraction_low: Option<f64>,
     pub reasons: Vec<&'static str>,
 }
 
@@ -102,9 +105,11 @@ pub fn detect_vcp(bars: &[Ohlcv]) -> Option<Vcp> {
         median(&base_vols)
     };
     let mut last_pair: Option<(usize, usize)> = None;
+    let mut last_contraction_low: Option<f64> = None;
     for j in 0..swings.len().saturating_sub(1) {
         if swings[j].kind == Kind::High && swings[j + 1].kind == Kind::Low {
             last_pair = Some((swings[j].idx, swings[j + 1].idx));
+            last_contraction_low = Some(swings[j + 1].price);
         }
     }
     let final_vols: Vec<f64> = match last_pair {
@@ -163,6 +168,7 @@ pub fn detect_vcp(bars: &[Ohlcv]) -> Option<Vcp> {
         state,
         pivot_price,
         base_low,
+        last_contraction_low,
         reasons,
     })
 }
@@ -195,6 +201,12 @@ pub struct CupHandle {
     pub pivot_price: f64,
     pub handle_low: f64,
     pub cup_low: f64,
+    /// Left rim to right rim, in bars (`scan-setups` rule `.4` reads it against O'Neil's 7 weeks).
+    pub cup_bars: usize,
+    /// `(rim mean − cup low) / rim mean` (rule `.4`: O'Neil's 33 % ceiling).
+    pub cup_depth: f64,
+    /// Bars after the right rim (rule `.4`: O'Neil's one week).
+    pub handle_bars: usize,
     pub reasons: Vec<&'static str>,
 }
 
@@ -324,6 +336,9 @@ pub fn detect_cup_handle(bars: &[Ohlcv]) -> Option<CupHandle> {
         pivot_price,
         handle_low,
         cup_low,
+        cup_bars,
+        cup_depth,
+        handle_bars,
         reasons,
     })
 }

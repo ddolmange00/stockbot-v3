@@ -151,7 +151,7 @@ VCP·쌍바닥·사각형은 이미 t−1 까지만 본다(`bases.rs:77`, `rever
 | S03S_SWING_PULLBACK_BUY@1.0.0 | C2 ×2·C3·C4·D1·D2 (T4), C5 (T5) | 100 bp |
 | S06_SWING_TREND_FOLLOW@1.0.0 | C6 (T4), C1 (T5) | 100 bp |
 | S09_VALUE_PULLBACK_BUY@1.0.0 | E3 (T3·T6), E4 (T6), D3 (T4) | 100 bp |
-| S04_SWING_RETEST@1.0.0 | B1·B2 (T4) | — |
+| S04_SWING_RETEST@1.0.0 | B1·B2 (T4) | — (계약 표). 코드의 발견 규칙 진입 원형은 Pullback(100 bp)이고, 커널 표도 같은 값을 둔다. T4 라 근접 판정에는 쓰이지 않는다 |
 
 `.4` 근접 판정(상한 = 위 표):
 - **T1·T2·T5**: `(E − c) ≤ 0.5 ATR ∧ c ≤ E × (1 + 상한)`. 식은 그대로이고 상수만 바뀐다.
@@ -377,6 +377,7 @@ VCP·쌍바닥·사각형은 이미 t−1 까지만 본다(`bases.rs:77`, `rever
   - **상승 쐐기 제외** [B 약세형 `[원문 미재열람]`]: 아래 선이 오르고, 위 선도 형성 구간에서 피벗 허용치(0.5 ATR)보다 크게 오르면 내보내지 않는다. 위 선이 허용치 안에서만 움직이면 평평한 선(상승 삼각형)으로 본다 [U-설계 — 맞춤 오차로 기운 평평한 위 선을 쐐기로 오판하지 않게].
   - 수렴·잔차 0.5 ATR·관통 1회 이하는 그대로다.
   - **E [읽기]** = 위 선의 **t+1 값**(주문이 걸리는 다음 세션의 선 위치) [U-설계]. X = 아래 선의 판정 봉 값(그대로).
+  - 측정 한계(c2): 하네스와 러너는 E 를 발견 때 고정한다. 그래서 기울어진 위 선의 2~5세션째 실제 위치와는 어긋난다.
 
 ### B. 돌파 후 리테스트 (S04_SWING_RETEST)
 
@@ -464,6 +465,7 @@ VCP·쌍바닥·사각형은 이미 t−1 까지만 본다(`bases.rs:77`, `rever
 - **`.4`**:
   - p = t−20..t−1 의 최고가 봉(p + 2 ≤ t) [U-설계]. 확정 스윙 고점은 반전이 4 %·2 ATR 이상이어야 생긴다. 얕은 두 다리 눌림도 보려고 최고가 봉을 쓴다.
   - **H2 신호봉 판정**: (p, t−1] 에서 '고가 > 전봉 고가' 인 봉이 이어진 묶음(상승 시도)이 **정확히 하나**(H1)이고 고가(t) ≤ 고가(t−1)이면, t 를 H2 신호봉으로 본다. 둘째 하락 다리가 진행 중이며, 다음 봉이 고가(t)를 넘으면 그것이 H2 다.
+    - **묶음** = '고가 > 직전 봉 고가'인 봉이 이어진 최대 구간이다. 고가가 직전 봉과 **같은** 봉은 상승이 아니어서 묶음을 끊는다. 한 봉짜리도 묶음 하나다(c2 검토 요청 — 골든 `c5_counts_attempts_up_like_brooks` 가 H2·H3·같은 고가·연속 상승 경계를 고정).
   - 묶음이 둘 이상이면(H2 가 이미 났거나 H3) 내보내지 않는다.
   - E = 고가(t), **X [설계]** = 저가(t). 추세 = `trend_template` PASS [설계 §2-F1 — 97 결정, `.3` 은 `uptrend`]. T5 는 그대로다.
 
@@ -512,8 +514,9 @@ VCP·쌍바닥·사각형은 이미 t−1 까지만 본다(`bases.rs:77`, `rever
   - X = 최근 5봉 최저(`setups.rs:1490`).
 - **증상(감사)**: 레인지 조건이 없어 E2 와 겹친다. 거래량 1.5배는 원전 규칙이 아니다.
 - **`.4`** — 셋업 전용 판정(0-4 ⓒ):
-  - **레인지 하단** = 스프링 봉 직전 기준 Active ∧ touches ≥ 2 인 지지존 [U-설계: "거래 범위" = 두 번 이상 시험된 지지. 계약 D3 의 '시험된 지지' 정의를 그대로 씀].
-  - **스프링** = 최근 5봉 안의 봉 i 에서 저가(i) < 그 존 하단이고, i..i+2 안에 종가 ≥ 존 하단으로 회복.
+  - **레인지 하단** = 스프링 창(최근 5봉) 바로 앞 봉(t−5) 기준 Active ∧ touches ≥ 2 인 지지존 [U-설계: "거래 범위" = 두 번 이상 시험된 지지. 계약 D3 의 '시험된 지지' 정의를 그대로 씀].
+    - 기준 시점을 스프링 창 앞으로 둔 것은 스프링 봉·회복 봉 자신의 터치가 '두 번 시험'을 채우지 않게 하려는 것이다(c2 검토). 스프링이 시험하는 범위는 스프링보다 오래된 것이어야 한다.
+  - **스프링** = 최근 5봉 안의 봉 i 에서, 봉 i−1 종가 ≥ 그 존 하단(그때까지 범위 안)이고 저가(i) < 그 존 하단이며, i..i+2 안에 종가 ≥ 존 하단으로 회복. 해당하는 i 가 여럿이면 가장 최근 것.
   - **거래량 조건 없음**. WY 원전에서 거래량은 게이트가 아니다(표시로만 남김).
   - **E [설계]** = 존 하단(회복선). **X [설계]** = 스프링 저점(i 부터 회복 봉까지의 최저).
 
@@ -607,10 +610,14 @@ D-2 승인과 C4 의 추세 조건 변경(97 결정)으로 **바이트 동일한
   - 호출부: 레이크 `scan_setups`, 러너 `derive.rs` `setups_datum`, 데스크, 골든.
   - 사실 키는 그대로다(WP-C 계약 불변).
   - 호출부 가운데 레이크(`stock-analysis/src/scan_setups.rs`)와 데스크 파일은 WP-A 밖이다. 누가 고칠지는 리드가 배정한다.
+  - **구현(2026-10-11)**: 시그니처는 `scan(bars, days, money_floor)`·`scan_with_geometry(bars, days, money_floor)` 이다.
+    - 레이크는 `scan_setups::setup_money_floor(market)` 로, 러너는 `derive.rs` `setups_money_floor(market)` 로 하한을 정한다(KR = `KRW_MONEY_FLOOR`, US = 없음). 새 명령줄 인자는 없다.
+    - 연구 parquet 에 `surge_low` 열을 더했다(nullable, C6 행 = 급등일 저가, 나머지 null — c2 요청: 앵커 연구 A3 가 `.4` 의 C6 X 를 급등일 저가로 잘못 읽지 않게).
+    - 본선 데스크에는 커널 직접 호출이 없다. 5a 의 WP-E 브랜치(wk/5a-parity, 본선 전)에는 세 곳이 있다: `surface_http/analysis/chart/setups.rs` 의 `setups_overlay`·`last_bar_overlay`·`mini_overlay`. 5a 가 `.4` 를 병합할 때 같은 하한 인자(KR = `KRW_MONEY_FLOOR`, US = 없음)를 넣는다(5a 확인).
 - **판 올림**
   - `SETUP_RULE` → `scan-setups.<날짜>.4`.
   - 레이크 `scan_setup` `FEATURE_VERSION` 1.1.0 → 1.2.0(필드 id 불변, `setup_facts.rs:34-37`).
-  - `CANDIDATE_TAGS_RULE`(`candidate_tags.rs:133`) 판 올림 여부는 c2 와 협의한다.
+  - `CANDIDATE_TAGS_RULE`(`candidate_tags.rs:133`) → `candidate-tags.2026-10-11.2`. 태그 id 는 그대로이고 뜻이 바뀌므로 올린다(c2 권고, 그 파일의 판 규칙 "a change of what a tag means moves it").
 - **골든**
   - 셋업마다 손으로 만든 픽스처. 성립/불성립 경계와 손으로 계산한 E·X 를 담는다.
   - 판정 봉 제외 회귀: 돌파일에도 컵·A5·플랫이 남고 `fired` 가 선다.
@@ -619,6 +626,11 @@ D-2 승인과 C4 의 추세 조건 변경(97 결정)으로 **바이트 동일한
   - 2-4 상한 표 = 패키지 선언(D-6).
   - §4 의 `.3` 오라클.
   - 공유 검출기의 기존 골든(구 엔진·파이썬 패리티)과 WP-C 의 `setup_parity`(러너 = 레이크, 같은 커널)는 판정이 그대로이므로 그대로 통과해야 한다.
+  - **구현된 골든**(`rust/stock-data/tests/golden_scan_setups.rs`):
+    - `.3` 대비: `rule_four_keeps_rule_three_s_pairs`, `zone_setups_keep_rule_three_s_gates_and_entries`(동결 `.3` 오라클).
+    - 정의 일치: `d3_matches_…`, `d2_matches_…`, `e3_matches_…`(새 정의) · 말뭉치 전체 `definitions_hold_on_the_corpus`(상한·A3·베이스 하단·레일 극값·존 X·템플릿·접근 감지·C5·E2·E3·E4·F3).
+    - 경계 픽스처: `a3_bases_emit_only_when_formed`, `a_breakout_day_keeps_its_base`, `c5_counts_attempts_up_like_brooks`, `a6_skips_the_breakout_after_a_winning_one`, `e2_needs_the_broken_low_four_bars_old`, `f3_needs_an_open_under_the_prior_low`, `c6_needs_a_stated_money_floor`.
+    - D-6: `stock-strategy` `golden_setup_packages::every_setup_pairs_proximity_cap_is_its_package_s`.
 - **D-1 (B)일 때 함께 바뀌는 것**
   - 쌍 4개(C2 ×2·C3·F2)가 T4 → T5 로 바뀐다.
   - 이에 따라 사실 id(`c2_ema10_pullback_t4` → `…_t5`), `SETUP_TIMINGS`, WP-B 규칙 쌍·`golden_setup_rules`, WP-F 패키지 `entry_opportunities`(S08 의 T4 가 T5 로), 우선순위 표 행, 데스크 id 가 함께 바뀐다.
@@ -669,6 +681,7 @@ D-2 승인과 C4 의 추세 조건 변경(97 결정)으로 **바이트 동일한
   - k 는 정책값이라 이 문서가 정하지 않는다.
   - 원전이 좁은 손절인 셋업에 걸린다: C1·C5·E1·E2·F3, D-1 (B)의 C2·C3.
 - **결정(97)**: 지금은 넣지 않는다. D-2 로 좁은 손절 대부분이 사라진다. E1′ 에서 비용 문제가 남는 것이 보이면 그때 측정 근거와 함께 팩토리 하한을 둔다(후속).
+  - 후속 주의(c2): E1′ 결과를 보고 k 를 고르면, 그 k 는 같은 표본(DEV, VAL 도 오염)으로 검증할 수 없다. E1′ 을 보기 전에 k 후보(예: 왕복 비용의 3배·5배)를 적어 두거나, E1′ 에서 나온 k 는 전방(Shadow·모의) 검증 대상으로만 둔다.
 
 ### D-5. C6 US 거래대금 하한
 - **선택지**

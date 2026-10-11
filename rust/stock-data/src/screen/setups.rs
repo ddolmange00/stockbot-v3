@@ -23,12 +23,24 @@
 //!
 //! Rule `.3` over `.2` (2026-10-11): `D3_DOWNTREND_SUPPORT_LADDER` is added
 //! (STR-31 §0), `C5_H2_PULLBACK` is no longer observe-only, the geometry is
-//! new, and the two setups `.2` could never fire now fire (no row in either
-//! market's measurement): D2 counts its zone's source families with the support
-//! key levels attached (the zones every other zone setup reads carry none), and
-//! E3 (both timings) hands the CRR engine the trend reading its contract names.
-//! The other 29 pairs of `.2` judge byte-identically (golden
-//! `old_pairs_identical_to_rule_2`), so `.2` candidate files stay valid.
+//! new, and D2 and E3 (both timings), which `.2` could never fire, fire.
+//!
+//! Rule `.4` over `.3` (2026-10-11, `docs/research/2026-10-11-setup-logic-audit/
+//! rule-4-definitions.md` — the originators' definitions fixed before any
+//! measurement, the lead's decisions in its §6): the A3 setups emit only when
+//! formed; a base, handle, flag or range ends on the bar before the judged one;
+//! the entry and invalidation lines follow the definitions (the VCP's last
+//! contraction, the box's extreme rail members, the next valid support under a
+//! zone, the base low as the nearest support zone of the base, …); the
+//! originators' conditions are added (Weinstein's completed weeks and volume,
+//! Bulkowski's touches and the rising wedge, the Holy Grail's ADX before the
+//! pullback, Brooks' H2 count, Wyckoff's range spring, Turtle Soup's four bars,
+//! the CRR trend before the reclaim, Williams' Oops, the turtles' S1 skip, the
+//! trend template for C2 / C4 / C5); the moving-average pullbacks are met before
+//! the touch; the proximity bound is the package's chase cap
+//! ([`chase_cap_bp`]); C6 needs the market's money floor. No pair judges as
+//! `.3` did byte for byte; the zone pairs keep their gates and entries (golden:
+//! the frozen `.3` judge).
 //!
 //! Parameters are the originators' or public implementations' defaults (the
 //! design's §2 table); none is tuned here. Prices are the bars' tick values as
@@ -40,6 +52,7 @@ use crate::regime::adx;
 use crate::screen::patterns::{bases, daily, reversals};
 use crate::screen::pyf::{self, Kind, Ohlcv, SwingParams};
 use crate::screen::trend_state::{TrendState, trend_state};
+use crate::screen::trend_template::{TrendTemplateGrade, trend_template};
 use crate::structure::breakout::{
     Detection, Momentum52wParams, RECTANGLE_BASE_WINDOW, RectangleState, momentum_52w,
     momentum_52w_facts, rectangle, rectangle_facts,
@@ -47,13 +60,15 @@ use crate::structure::breakout::{
 use crate::structure::key_levels::{KeyLevelInputs, build_key_levels};
 use crate::structure::level_map::KeyLevels;
 use crate::structure::swings::SwingKind;
-use crate::structure::zones::{Zone, ZoneState, build_zones};
+use crate::structure::zones::{Zone, ZoneSet, ZoneState, build_zones};
 
 /// The rule version of this module (bump on any change of a definition).
-pub const SETUP_RULE: &str = "scan-setups.2026-10-11.3";
+pub const SETUP_RULE: &str = "scan-setups.2026-10-11.4";
 /// Distance (in ATR) under which a line is reachable next session.
 pub const READY_ATR: f64 = 0.5;
-/// Chase cap above a breakout entry line (O'Neil buy range).
+/// The research tracking rule's chase cap over a breakout entry line (O'Neil's buy range, the
+/// design's §6-1 fills in [`track`]). A candidate's proximity reads its package's cap instead
+/// ([`chase_cap_bp`]).
 pub const CHASE_CAP: f64 = 0.05;
 /// Confirmation buffer of a close under `X`.
 pub const X_BUFFER: f64 = 0.005;
@@ -91,7 +106,7 @@ impl Archetype {
 pub enum Timing {
     /// Opening range: buy-stop at the event day's high from the next session.
     OpenRange,
-    /// Intraday buy-stop at `E`, chase cap `E × (1 + CHASE_CAP)`.
+    /// Intraday buy-stop at `E`, chase cap `E × (1 + cap)` — the package's ([`chase_cap_bp`]).
     LineCross,
     /// Close confirmation: fill at the first close at or above `E`.
     CloseConfirm,
@@ -223,15 +238,78 @@ pub fn fact_id(setup: &str, timing: Timing) -> String {
     )
 }
 
+/// Each setup's chase cap in basis points of `E`: its package's (`plan/impl/STR-31-setups.md` §2 —
+/// the discovery rule's entry archetype: Breakout 300, Recovery 150, Pullback 100; golden
+/// `golden_setup_packages`). A setup's pairs all sit in one package.
+const SETUP_CHASE_BP: [(&str, u32); 31] = [
+    ("A1_52W_HIGH", 300),
+    ("A2_BOX_BREAKOUT", 300),
+    ("A3_CUP_HANDLE", 300),
+    ("A3_VCP", 300),
+    ("A3_DOUBLE_BOTTOM", 300),
+    ("A3_FLAT_BASE", 300),
+    ("A4_TIGHT_AFTER_MOVE", 300),
+    ("A5_HIGH_TIGHT_FLAG", 300),
+    ("A6_DONCHIAN_20", 300),
+    ("A7_DONCHIAN_55", 300),
+    ("A8_STAGE2_WEEKLY", 300),
+    ("A9_CONVERGING_LINES", 300),
+    ("B1_PIVOT_RETEST", 100),
+    ("B2_FLIP_RETEST", 100),
+    ("C1_HOLY_GRAIL", 100),
+    ("C2_EMA10_PULLBACK", 100),
+    ("C2_EMA21_PULLBACK", 100),
+    ("C3_SMA50_FIRST_TOUCH", 100),
+    ("C4_SUPPORT_ZONE", 100),
+    ("C5_H2_PULLBACK", 100),
+    ("C6_SURGE_PULLBACK", 100),
+    ("D1_BOX_BOTTOM", 100),
+    ("D2_CONFLUENCE_ZONE", 100),
+    ("D3_DOWNTREND_SUPPORT_LADDER", 100),
+    ("E1_SPRING", 150),
+    ("E2_FAILED_BREAKDOWN", 150),
+    ("E3_CRR_RECLAIM", 100),
+    ("E4_RSI2_OVERSOLD", 100),
+    ("F1_EPISODIC_PIVOT", 300),
+    ("F2_POST_GAP_PULLBACK", 300),
+    ("F3_GAPDOWN_RECLAIM", 150),
+];
+
+/// The chase cap of `setup` in basis points of its entry line ([`SETUP_TIMINGS`]' setups; `None`
+/// for any other code): rule `.4`'s proximity bound of T1, T2, T3 and T5 and the "already left"
+/// bound of T1 and T2 — the cap the package's order is placed under.
+pub fn chase_cap_bp(setup: &str) -> Option<u32> {
+    SETUP_CHASE_BP
+        .iter()
+        .find(|(code, _)| *code == setup)
+        .map(|&(_, bp)| bp)
+}
+
+/// [`chase_cap_bp`] as a fraction of `E`.
+fn chase_cap(setup: &str) -> Option<f64> {
+    chase_cap_bp(setup).map(|bp| f64::from(bp) / 10_000.0)
+}
+
 /// The timing's entry-line proximity on the judged close (`READY_ATR`; owner decision ①), without
-/// the `fired` short-cut of [`Bucket::Ready`].
-pub fn within_reach(timing: Timing, entry: f64, invalidation: f64, close: f64, atr: f64) -> bool {
+/// the `fired` short-cut of [`Bucket::Ready`]. Rule `.4`: a breakout, signal-bar, opening-range or
+/// close-confirm line is in reach only up to the setup's chase cap ([`chase_cap_bp`]; none, never).
+pub fn within_reach(
+    setup: &str,
+    timing: Timing,
+    entry: f64,
+    invalidation: f64,
+    close: f64,
+    atr: f64,
+) -> bool {
+    let capped = || chase_cap(setup).is_some_and(|cap| close <= entry * (1.0 + cap));
     match timing {
         Timing::LineCross | Timing::SignalBar | Timing::OpenRange => {
-            (entry - close) <= READY_ATR * atr && close <= entry * (1.0 + CHASE_CAP)
+            (entry - close) <= READY_ATR * atr && capped()
         }
         Timing::LimitAtLine => close >= entry - 0.25 * atr && (close - entry) <= READY_ATR * atr,
-        Timing::CloseConfirm => (entry - close) <= READY_ATR * atr && close >= invalidation,
+        Timing::CloseConfirm => {
+            (entry - close) <= READY_ATR * atr && close >= invalidation && capped()
+        }
         Timing::AtClose => true,
     }
 }
@@ -245,6 +323,7 @@ impl SetupHit {
     /// The entry line is within the timing's reach (decision ①).
     pub fn proximity_ok(&self) -> bool {
         within_reach(
+            self.setup,
             self.timing,
             self.entry,
             self.invalidation,
@@ -376,9 +455,9 @@ pub enum PivotLabel {
     ChannelHigh,
     /// A6, A7: the low `X` sits on.
     ChannelLow,
-    /// A confirmed swing high: A9, a zone member, C5.
+    /// A confirmed swing high (A9, a zone member) or C5's pullback high.
     SwingHigh,
-    /// A confirmed swing low: A9, a zone member, C2, C3.
+    /// A confirmed swing low: A9, a zone member, C2, C3, E4.
     SwingLow,
     /// B1: the breakout close.
     Breakout,
@@ -394,7 +473,7 @@ pub enum PivotLabel {
     ReclaimRef,
     /// F1, F2: the gap day's low.
     GapDay,
-    /// The low of a short window `X` sits on: C5, E3, E4, F3.
+    /// The low of a short window `X` sits on: E3, F3.
     RecentLow,
 }
 
@@ -560,8 +639,11 @@ impl S<'_> {
     }
     /// Wilder ATR(14) at `end`.
     fn atr(&self, end: usize) -> Option<f64> {
-        const P: usize = 14;
-        if end < P {
+        self.atr_n(end, 14)
+    }
+    /// Wilder ATR(`p`) at `end`, seeded with the first `p` true ranges' mean.
+    fn atr_n(&self, end: usize, p: usize) -> Option<f64> {
+        if p == 0 || end < p {
             return None;
         }
         let tr = |i: usize| {
@@ -570,9 +652,9 @@ impl S<'_> {
                 .max((self.h(i) - pc).abs())
                 .max((self.l(i) - pc).abs())
         };
-        let mut a = (1..=P).map(tr).sum::<f64>() / P as f64;
-        for i in P + 1..=end {
-            a = (a * (P as f64 - 1.0) + tr(i)) / P as f64;
+        let mut a = (1..=p).map(tr).sum::<f64>() / p as f64;
+        for i in p + 1..=end {
+            a = (a * (p as f64 - 1.0) + tr(i)) / p as f64;
         }
         (a.is_finite() && a > 0.0).then_some(a)
     }
@@ -620,20 +702,6 @@ impl S<'_> {
     fn last_low_at(&self, from: usize, to: usize, level: f64) -> Option<usize> {
         (from..=to).rev().find(|&i| self.l(i) == level)
     }
-}
-
-/// Trend template core (Minervini, RS omitted — it needs the cross-section).
-fn trend_ok(s: &S, t: usize) -> bool {
-    let (Some(m50), Some(m150), Some(m200)) = (s.sma_c(t, 50), s.sma_c(t, 150), s.sma_c(t, 200))
-    else {
-        return false;
-    };
-    let Some(m200_prev) = (t >= 21).then(|| s.sma_c(t - 21, 200)).flatten() else {
-        return false;
-    };
-    let c = s.c(t);
-    let hi = s.max_h(t.saturating_sub(251), t);
-    c > m150 && c > m200 && m150 > m200 && m200 > m200_prev && c > m50 && c >= 0.75 * hi
 }
 
 /// Lighter uptrend for pullback setups: SMA50 over SMA200 and the close over SMA200.
@@ -695,10 +763,13 @@ impl Ctx {
         if self.c < invalidation * (1.0 - X_BUFFER) {
             return None;
         }
-        let ready = fired || within_reach(timing, entry, invalidation, self.c, self.atr);
-        // A breakout line already left behind beyond the chase cap is no longer this setup's entry.
+        let reach = within_reach(setup, timing, entry, invalidation, self.c, self.atr);
+        // A confirming close (T3) is READY only inside the chase cap its next-session order is
+        // placed under (rule `.4`); other fired signals stand.
+        let ready = reach || (fired && timing != Timing::CloseConfirm);
+        // A breakout line already left behind beyond the setup's chase cap is no longer its entry.
         if matches!(timing, Timing::LineCross | Timing::OpenRange)
-            && self.c > entry * (1.0 + CHASE_CAP)
+            && chase_cap(setup).is_some_and(|cap| self.c > entry * (1.0 + cap))
         {
             return None;
         }
@@ -752,9 +823,17 @@ const MA_SPAN: usize = 5;
 /// The window `reversals::detect_double_bottom` reads its swings from (`tail(bars, 130)`).
 const DOUBLE_BOTTOM_WINDOW: usize = 130;
 
-/// How far back `daily::detect_wyckoff_spring`'s support can sit: a 20-bar lookback before a
-/// spring bar at most 7 bars back (spring window 5 + reclaim 2).
-const SPRING_SUPPORT_REACH: usize = 26;
+/// A3 double bottom: O'Neil's deepest W, from its left high to its lower bottom (design §2).
+const DOUBLE_BOTTOM_MAX_DEPTH: f64 = 0.30;
+/// A3 cup: O'Neil's shortest cup, 7 weeks (design §2).
+const CUP_MIN_BARS: usize = 35;
+/// A3 cup: O'Neil's deepest cup (design §2; the detector's own ceiling is 50 %).
+const CUP_MAX_DEPTH: f64 = 0.33;
+/// A3 cup: O'Neil's shortest handle, one week (the detector's own floor is 3 bars).
+const HANDLE_MIN_BARS: usize = 5;
+/// A8: the completed weeks its 30-week average needs four weeks back (the breakout week `w`, the
+/// average at `w − 4` over 30 weeks).
+const A8_MIN_WEEKS: usize = 34;
 
 /// One hit's [`SetupGeometry`] under construction.
 struct Geo {
@@ -855,10 +934,13 @@ impl Geo {
 }
 
 /// Every setup holding on the last bar of `bars` (one scale, oldest first);
-/// `days` = each bar's session date (`Date32`), for the weekly setup.
-pub fn scan(bars: &[Bar], days: &[i32]) -> Vec<SetupHit> {
+/// `days` = each bar's session date (`Date32`), for the weekly setup; `money_floor` = the market's
+/// stated money floor in its currency (`close × volume` of C6's surge day — KR:
+/// [`daily::KRW_MONEY_FLOOR`]); `None` = none stated, and C6 is not judged (rule `.4`, decision
+/// D-5: no guessed conversion).
+pub fn scan(bars: &[Bar], days: &[i32], money_floor: Option<f64>) -> Vec<SetupHit> {
     let mut sink = Hits(Vec::new());
-    judge(bars, days, &mut sink);
+    judge(bars, days, money_floor, &mut sink);
     sink.0
 }
 
@@ -867,7 +949,7 @@ pub fn scan(bars: &[Bar], days: &[i32]) -> Vec<SetupHit> {
 /// Known limits (v1, accepted 2026-10-11):
 ///
 /// * A2 and D1 boxes span the rectangle detector's whole window (`RECTANGLE_BASE_WINDOW`
-///   bars): `RectangleFacts` reports the rails' means, not their member swings.
+///   bars): `RectangleFacts` reports the rails' extreme members, not their bars.
 /// * MA lines are chords of the curve: the average `MA_SPAN` (5) bars before the judged bar and
 ///   at it, both values exact.
 /// * A level a detector reports without its bar is anchored on the last bar of the detector's
@@ -880,41 +962,45 @@ pub fn scan(bars: &[Bar], days: &[i32]) -> Vec<SetupHit> {
 ///
 /// | setup | E line from / X, H lines from | box | other lines, pivots |
 /// |---|---|---|---|
-/// | A1 | the 52-week-high bar / the 30-bar base's low | BASE: the 30 bars | `HIGH_52W`, `BASE_LOW` |
-/// | A2, D1 | the rectangle's window (`RECTANGLE_BASE_WINDOW` bars) | BOX: the rails over that window | — |
+/// | A1 | the 52-week-high bar / the base low (its zone's founding pivot, or its bar) | BASE: the 30 bars before the judged one | `HIGH_52W`, `BASE_LOW` |
+/// | A2, D1 | the rectangle's window (`RECTANGLE_BASE_WINDOW` bars) | BOX: the rails' extreme members over that window | — |
 /// | A3 cup | pivot / handle low | — | `PIVOT`, `HANDLE_LOW`, `CUP_LOW` |
-/// | A3 VCP | pivot / base low | BASE: the structure window | `PIVOT`, `BASE_LOW` |
+/// | A3 VCP | pivot / the last contraction's low | BASE: the structure window | `PIVOT`, `BASE_LOW` |
 /// | A3 double bottom | neckline / support | — | `NECKLINE`, `SUPPORT` |
-/// | A3 flat, A4 | pivot / base low | BASE | `PIVOT`, `BASE_LOW`, `PRIOR_LOW` |
+/// | A3 flat, A4 | pivot / the base low | BASE | `PIVOT`, `BASE_LOW`, `PRIOR_LOW` |
 /// | A5 (T2, T3) | flag high / flag low | FLAG | `FLAG_HIGH`, `FLAG_LOW`, `POLE_LOW` |
 /// | A6, A7 | channel high / channel low | RANGE: the channel | `CHANNEL_HIGH`, `CHANNEL_LOW` |
-/// | A8 | base high / the judged bar | BASE: the 25-week base | MA: the 30-week average 4 weeks apart; `BASE_HIGH` |
-/// | A9 | the judged bar | — | UPPER, LOWER through the fitted swings; `SWING_HIGH`, `SWING_LOW` |
+/// | A8 | base high / the breakout week's last bar | BASE: the 25-week base | MA: the 30-week average 4 weeks apart; `BASE_HIGH` |
+/// | A9 | the judged bar | — | UPPER, LOWER through the fitted swings, to the judged bar (E is the upper line one bar on); `SWING_HIGH`, `SWING_LOW` |
 /// | B1 | channel high / base low | — | `PIVOT`, `BREAKOUT`, `BASE_LOW` |
-/// | B2, C4, D2, D3 | the zone's founding pivot | ZONE | the zone's member swings |
+/// | B2, C4, D2, D3 | the zone's founding pivot / the next support's founding pivot (the zone's own without one) | ZONE | the zone's member swings |
 /// | C1 | the judged bar | — | MA: EMA20; `SIGNAL` |
 /// | C2, C3 | the judged bar / the swing low | — | MA: the EMA / SMA50; `SWING_LOW` |
-/// | C5 | the judged bar / the pullback low | — | `SWING_HIGH`, `RECENT_LOW`, `SIGNAL` |
-/// | C6 | the judged bar / the surge day | — | MA: SMA5; `SURGE_DAY` |
-/// | E1 | support / spring low | — | `SUPPORT`, `SPRING_LOW` |
+/// | C5 | the judged bar | — | `SWING_HIGH` (the pullback's high), `SIGNAL` |
+/// | C6 | the nearest support zone's founding pivot / X's bar | ZONE: that support | `SURGE_DAY` |
+/// | E1 | the tested support's founding pivot / the spring bar | — | `SUPPORT`, `SPRING_LOW` |
 /// | E2 | support / breakdown low | — | `SUPPORT`, `BREAKDOWN` |
 /// | E3 (T3, T6) | the judged bar / the 10-bar low | — | `RECLAIM_REF`, `RECENT_LOW` |
-/// | E4 | the judged bar / the 5-bar low | — | MA: SMA200; `RECENT_LOW` |
+/// | E4 | the judged bar / the swing low | — | MA: SMA200; `SWING_LOW` |
 /// | F1, F2 | the judged bar / the gap day | GAP | F2 MA: the EMA; `GAP_DAY` |
 /// | F3 | the judged bar / the 2-bar low | GAP | `RECENT_LOW` |
 ///
-/// A detector that reports a level but not its bar (A1's 52-week high, A3, E1, E3) is anchored on
-/// the last bar of the window it read whose high (low) equals that level exactly — a bar that
-/// printed it; a level that is no bar's price (a rectangle rail mean, a moving average) starts at
-/// its window or at the judged bar.
-pub fn scan_with_geometry(bars: &[Bar], days: &[i32]) -> Vec<GeometryHit> {
+/// A detector that reports a level but not its bar (A1's 52-week high, A3, E3) is anchored on the
+/// last bar of the window it read whose high (low) equals that level exactly — a bar that printed
+/// it; a level that is no bar's price (a rectangle rail mean, a moving average) starts at its
+/// window or at the judged bar.
+pub fn scan_with_geometry(
+    bars: &[Bar],
+    days: &[i32],
+    money_floor: Option<f64>,
+) -> Vec<GeometryHit> {
     let mut sink = WithGeometry(Vec::new());
-    judge(bars, days, &mut sink);
+    judge(bars, days, money_floor, &mut sink);
     sink.0
 }
 
 /// The judge behind [`scan`] and [`scan_with_geometry`]: every setup holding on the last bar.
-fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
+fn judge<K: Sink>(bars: &[Bar], days: &[i32], money_floor: Option<f64>, sink: &mut K) {
     if bars.len() < 60 || days.len() != bars.len() {
         return;
     }
@@ -923,14 +1009,26 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
     let t = s.n() - 1;
     let Some(atr) = s.atr(t) else { return };
     let ctx = Ctx { t, c: s.c(t), atr };
+    // The zones the zone setups, the base lows (A1, A3 flat, A4) and C6 read (STR-24), nearest
+    // support first.
+    let zone_set = build_zones(bars, None, None).ok();
+    let supports: Vec<&Zone> = zone_set.as_ref().map(ZoneSet::supports).unwrap_or_default();
+    // The trend template (design §2-F1: `trend_template.rs`'s seven criteria), C2, C4 and C5's
+    // trend filter.
+    let template = trend_template(bars)
+        .ok()
+        .flatten()
+        .is_some_and(|tt| tt.grade == TrendTemplateGrade::Pass);
     use Archetype as A;
     use Timing as T;
 
     // ── A. breakout ──
     if let Ok(Some(f)) = momentum_52w_facts(bars, None) {
         let e = to_f64(f.high_52w);
-        let x = s.min_l(t.saturating_sub(29), t);
         if f.is_breakout || (f.near_high && f.tight_base) {
+            // The 30-bar base before the judged bar; X = its base low.
+            let base = t - 30;
+            let (x, x_at) = base_low(&supports, &s, e, base, t - 1);
             sink.emit(
                 ctx.hit(
                     "A1_52W_HIGH",
@@ -942,14 +1040,22 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                     f.is_breakout,
                 ),
                 |h| {
-                    let base = t.saturating_sub(29);
                     let window = Momentum52wParams::default().high_window;
                     let high_at = s.last_high_at(t.saturating_sub(window - 1), t - 1, e);
-                    let low_at = s.last_low_at(base, t, x);
-                    Geo::new(h, t, high_at.unwrap_or(base), low_at.unwrap_or(base))
-                        .rect(BoxRole::Base, base, t, x, s.max_h(base, t))
+                    Geo::new(h, t, high_at.unwrap_or(base), x_at)
+                        .rect(
+                            BoxRole::Base,
+                            base,
+                            t - 1,
+                            s.min_l(base, t - 1),
+                            s.max_h(base, t - 1),
+                        )
                         .pivot(high_at, e, PivotLabel::High52w)
-                        .pivot(low_at, x, PivotLabel::BaseLow)
+                        .pivot(
+                            s.last_low_at(x_at.min(base), t - 1, x),
+                            x,
+                            PivotLabel::BaseLow,
+                        )
                         .done()
                 },
             );
@@ -960,48 +1066,71 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
         let mean = |m: crate::structure::breakout::ExactMean| {
             m.sum_raw() as f64 / f64::from(m.count()) / 10f64.powi(i32::from(m.scale()))
         };
-        let (top, bottom) = (mean(r.box_top), mean(r.box_bottom));
-        let boxed =
-            r.top_touches >= 2 && r.bottom_touches >= 2 && (0.04..=0.35).contains(&r.box_width);
+        let bottom = mean(r.box_bottom);
+        // The box's edges are its rails' extreme members (the rails' means are their levels).
+        let (top_high, bottom_low) = (to_f64(r.top_high), to_f64(r.bottom_low));
+        // The box holds on every state: no reason but the breakout's own (trend, touches, width,
+        // alternation).
+        let boxed = r.reasons.iter().all(|&why| why == "no_breakout");
         // The rails' member swings are not reported: the box spans the window they were read from.
         let window = t.saturating_sub(RECTANGLE_BASE_WINDOW - 1);
         let boxed_geometry = |h: &SetupHit| {
             Geo::new(h, t, window, window)
-                .rect(BoxRole::Box, window, t, bottom, top)
+                .rect(BoxRole::Box, window, t, bottom_low, top_high)
                 .done()
         };
-        if boxed && (r.is_rectangle_breakout || r.state == RectangleState::NearTop) {
+        if boxed
+            && matches!(
+                r.state,
+                RectangleState::BrokeOut | RectangleState::AboveBox | RectangleState::NearTop
+            )
+        {
             sink.emit(
                 ctx.hit(
                     "A2_BOX_BREAKOUT",
                     A::Breakout,
                     "S04",
                     T::LineCross,
-                    top,
-                    bottom,
-                    r.is_rectangle_breakout,
+                    top_high,
+                    bottom_low,
+                    ctx.c > top_high,
                 ),
                 boxed_geometry,
             );
         }
-        // D1 box-bottom retest: inside the box, the close within READY_ATR over the floor.
-        if boxed && r.state == RectangleState::InBox && ctx.c - bottom <= READY_ATR * atr {
+        // D1 box-bottom retest (Wyckoff's secondary test): the rails hold (the trend is the
+        // breakout's condition, not the floor's), the close inside the box within READY_ATR over
+        // the bottom rail, the last bars contracting; E = the bottom rail, X = its lowest member.
+        let rails = r
+            .reasons
+            .iter()
+            .all(|&why| why == "no_breakout" || why == "close_below_trend");
+        if rails
+            && r.state == RectangleState::InBox
+            && ctx.c - bottom <= READY_ATR * atr
+            && contracting(&s, t)
+        {
             sink.emit(
                 ctx.hit(
                     "D1_BOX_BOTTOM",
                     A::Support,
                     "S03s",
                     T::LimitAtLine,
-                    bottom + 0.25 * atr,
-                    bottom - 0.25 * atr,
+                    bottom,
+                    bottom_low,
                     false,
                 ),
                 boxed_geometry,
             );
         }
     }
-    if let Some(v) = bases::detect_cup_handle(&ohlcv)
-        && (v.is_cup_handle || v.near_pivot)
+    // A3 cup with handle: the detector on the bars before the judged one (the structure ends
+    // there), formed, with O'Neil's cup length, depth and handle length.
+    if let Some(v) = bases::detect_cup_handle(&ohlcv[..t])
+        && v.is_cup_handle
+        && v.cup_bars >= CUP_MIN_BARS
+        && v.cup_depth <= CUP_MAX_DEPTH
+        && v.handle_bars >= HANDLE_MIN_BARS
     {
         sink.emit(
             ctx.hit(
@@ -1011,13 +1140,13 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                 T::LineCross,
                 v.pivot_price,
                 v.handle_low,
-                v.is_cup_handle && ctx.c > v.pivot_price,
+                ctx.c > v.pivot_price,
             ),
             |h| {
-                let window = t.saturating_sub(bases::cup_params::BASE_WINDOW - 1);
-                let pivot_at = s.last_high_at(window, t, v.pivot_price);
-                let handle_at = s.last_low_at(window, t, v.handle_low);
-                let cup_at = s.last_low_at(window, t, v.cup_low);
+                let window = (t - 1).saturating_sub(bases::cup_params::BASE_WINDOW - 1);
+                let pivot_at = s.last_high_at(window, t - 1, v.pivot_price);
+                let handle_at = s.last_low_at(window, t - 1, v.handle_low);
+                let cup_at = s.last_low_at(window, t - 1, v.cup_low);
                 Geo::new(
                     h,
                     t,
@@ -1031,8 +1160,11 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
             },
         );
     }
+    // A3 VCP: formed (contractions tightening, volume dried up, stage 2); X = the last
+    // contraction's low (Minervini).
     if let Some(v) = bases::detect_vcp(&ohlcv)
-        && (v.is_vcp || v.near_pivot)
+        && v.is_vcp
+        && let Some(x) = v.last_contraction_low
     {
         sink.emit(
             ctx.hit(
@@ -1041,14 +1173,14 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                 "S04",
                 T::LineCross,
                 v.pivot_price,
-                v.base_low,
+                x,
                 ctx.c > v.pivot_price,
             ),
             |h| {
                 // The structure is the base window without the judged bar.
                 let window = t.saturating_sub(bases::vcp_params::BASE_WINDOW - 1);
                 let pivot_at = s.last_high_at(window, t - 1, v.pivot_price);
-                let low_at = s.last_low_at(window, t - 1, v.base_low);
+                let low_at = s.last_low_at(window, t - 1, x);
                 Geo::new(h, t, pivot_at.unwrap_or(window), low_at.unwrap_or(window))
                     .rect(
                         BoxRole::Base,
@@ -1058,14 +1190,19 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                         s.max_h(window, t - 1),
                     )
                     .pivot(pivot_at, v.pivot_price, PivotLabel::Pivot)
-                    .pivot(low_at, v.base_low, PivotLabel::BaseLow)
+                    .pivot(low_at, x, PivotLabel::BaseLow)
                     .done()
             },
         );
     }
-    if let Some(v) = reversals::detect_double_bottom(&ohlcv)
-        && (v.detected || v.near)
+    // A3 double bottom: formed (no reason fires), the W at most 30 % deep from its left high.
+    if let Some(d) = reversals::detect_double_bottom_full(&ohlcv)
+        && d.reversal.reasons.is_empty()
+        && d.left_high.is_some_and(|left| {
+            left > 0.0 && (left - d.reversal.support) / left <= DOUBLE_BOTTOM_MAX_DEPTH
+        })
     {
+        let v = &d.reversal;
         sink.emit(
             ctx.hit(
                 "A3_DOUBLE_BOTTOM",
@@ -1093,45 +1230,50 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
             },
         );
     }
-    // A3 flat base: last 25 bars (5 weeks) within 15 %, after a ≥ 30 % rise into it.
-    if t >= 25 + 60 {
-        let (bh, bl) = (s.max_h(t - 24, t), s.min_l(t - 24, t));
-        let prior_low = s.min_l(t - 24 - 60, t - 25);
+    // A3 flat base: the 25 bars (5 weeks) before the judged one within 15 %, after a ≥ 30 % rise
+    // into them; X = the base low.
+    if t >= 85 {
+        let (from, to) = (t - 25, t - 1);
+        let (bh, bl) = (s.max_h(from, to), s.min_l(from, to));
+        let prior_low = s.min_l(t - 85, t - 26);
         if bh > 0.0 && (bh - bl) / bh <= 0.15 && bh >= 1.30 * prior_low {
-            let e = s.max_h(t - 24, t - 1).max(bl);
+            let (x, x_at) = base_low(&supports, &s, bh, from, to);
             sink.emit(
                 ctx.hit(
                     "A3_FLAT_BASE",
                     A::Breakout,
                     "S04",
                     T::LineCross,
-                    e,
-                    bl,
-                    ctx.c > e,
+                    bh,
+                    x,
+                    ctx.c > bh,
                 ),
                 |h| {
-                    let pivot_at = s.last_high_at(t - 24, t - 1, e);
-                    let low_at = s.last_low_at(t - 24, t, bl);
-                    let prior_at = s.last_low_at(t - 24 - 60, t - 25, prior_low);
-                    Geo::new(h, t, pivot_at.unwrap_or(t - 24), low_at.unwrap_or(t - 24))
-                        .rect(BoxRole::Base, t - 24, t, bl, bh)
-                        .pivot(pivot_at, e, PivotLabel::Pivot)
-                        .pivot(low_at, bl, PivotLabel::BaseLow)
+                    let pivot_at = s.last_high_at(from, to, bh);
+                    let prior_at = s.last_low_at(t - 85, t - 26, prior_low);
+                    Geo::new(h, t, pivot_at.unwrap_or(from), x_at)
+                        .rect(BoxRole::Base, from, to, bl, bh)
+                        .pivot(pivot_at, bh, PivotLabel::Pivot)
+                        .pivot(s.last_low_at(x_at.min(from), to, x), x, PivotLabel::BaseLow)
                         .pivot(prior_at, prior_low, PivotLabel::PriorLow)
                         .done()
                 },
             );
         }
     }
-    // A4 tight consolidation after a ≥ 30 % move (Qullamaggie): 10-bar range ≤ 15 %, higher lows, over EMA20.
+    // A4 tight consolidation after a ≥ 30 % move (Qullamaggie): the 10 bars before the judged one,
+    // higher lows and a tightening range (the last 5 bars' range under the first 5's), over EMA20;
+    // X = the consolidation's base low.
     if t >= 75 {
-        let (ch, cl) = (s.max_h(t - 9, t), s.min_l(t - 9, t));
-        let moved = s.c(t - 10) >= 1.30 * s.min_l(t - 73, t - 10);
-        let tight = ch > 0.0 && (ch - cl) / ch <= 0.15;
-        let higher_lows = s.min_l(t - 4, t) > s.min_l(t - 9, t - 5);
+        let (from, to) = (t - 10, t - 1);
+        let range = |a: usize, b: usize| s.max_h(a, b) - s.min_l(a, b);
+        let moved = s.c(t - 11) >= 1.30 * s.min_l(t - 74, t - 11);
+        let tightening = range(t - 5, t - 1) < range(t - 10, t - 6);
+        let higher_lows = s.min_l(t - 5, t - 1) > s.min_l(t - 10, t - 6);
         let over = s.ema_c(t, 20).is_some_and(|e| ctx.c > e);
-        if moved && tight && higher_lows && over {
-            let e = s.max_h(t - 9, t - 1);
+        if moved && tightening && higher_lows && over {
+            let e = s.max_h(from, to);
+            let (x, x_at) = base_low(&supports, &s, e, from, to);
             sink.emit(
                 ctx.hit(
                     "A4_TIGHT_AFTER_MOVE",
@@ -1139,42 +1281,43 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                     "S04",
                     T::LineCross,
                     e,
-                    cl,
+                    x,
                     ctx.c > e,
                 ),
                 |h| {
-                    let pivot_at = s.last_high_at(t - 9, t - 1, e);
-                    let low_at = s.last_low_at(t - 9, t, cl);
-                    let move_low = s.min_l(t - 73, t - 10);
-                    let move_at = s.last_low_at(t - 73, t - 10, move_low);
-                    Geo::new(h, t, pivot_at.unwrap_or(t - 9), low_at.unwrap_or(t - 9))
-                        .rect(BoxRole::Base, t - 9, t, cl, ch)
+                    let pivot_at = s.last_high_at(from, to, e);
+                    let move_low = s.min_l(t - 74, t - 11);
+                    let move_at = s.last_low_at(t - 74, t - 11, move_low);
+                    Geo::new(h, t, pivot_at.unwrap_or(from), x_at)
+                        .rect(BoxRole::Base, from, to, s.min_l(from, to), e)
                         .pivot(pivot_at, e, PivotLabel::Pivot)
-                        .pivot(low_at, cl, PivotLabel::BaseLow)
+                        .pivot(s.last_low_at(x_at.min(from), to, x), x, PivotLabel::BaseLow)
                         .pivot(move_at, move_low, PivotLabel::PriorLow)
                         .done()
                 },
             );
         }
     }
-    // A5 high tight flag: highest high of 42 bars ≥ 1.9 × the lowest low before it; flag ≥ 3 bars, ≤ 25 % deep.
-    if t >= 42 {
-        let from = t - 41;
+    // A5 high tight flag: the pole's top = the highest high of the 42 bars before the judged one,
+    // ≥ 1.9 × the lowest low before it; the flag = the bars after it up to the judged one's eve
+    // (≥ 3), ≤ 25 % deep.
+    if t >= 43 {
+        let from = t - 42;
         let (mut hi_i, mut hi) = (from, f64::NEG_INFINITY);
-        for i in from..=t {
+        for i in from..t {
             if s.h(i) > hi {
                 (hi_i, hi) = (i, s.h(i));
             }
         }
-        if hi_i + 3 <= t && hi_i > from {
+        if hi_i + 4 <= t && hi_i > from {
             let pole_low = s.min_l(from, hi_i - 1);
-            let flag_low = s.min_l(hi_i + 1, t);
+            let flag_low = s.min_l(hi_i + 1, t - 1);
             if hi >= 1.9 * pole_low && flag_low >= 0.75 * hi {
                 let flag_geometry = |h: &SetupHit| {
-                    let low_at = s.last_low_at(hi_i + 1, t, flag_low);
+                    let low_at = s.last_low_at(hi_i + 1, t - 1, flag_low);
                     let pole_at = s.last_low_at(from, hi_i - 1, pole_low);
                     Geo::new(h, t, hi_i, low_at.unwrap_or(hi_i))
-                        .rect(BoxRole::Flag, hi_i, t, flag_low, hi)
+                        .rect(BoxRole::Flag, hi_i, t - 1, flag_low, hi)
                         .pivot(Some(hi_i), hi, PivotLabel::FlagHigh)
                         .pivot(low_at, flag_low, PivotLabel::FlagLow)
                         .pivot(pole_at, pole_low, PivotLabel::PoleLow)
@@ -1208,7 +1351,7 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
             }
         }
     }
-    // A6 / A7 Donchian 20 / 55.
+    // A6 / A7 Donchian 20 / 55 (the turtles' S1 / S2): X = the exit channel's low.
     for (code, w, xw) in [
         ("A6_DONCHIAN_20", 20usize, 10usize),
         ("A7_DONCHIAN_55", 55, 20),
@@ -1221,7 +1364,9 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
             let was_inside = s.c(t - 1) <= s.max_h(t - 1 - w, t - 2);
             // Watched only while the line is within 1 ATR (every lane has a channel high above it).
             let near = ctx.c <= e && e - ctx.c <= atr;
-            if near || (ctx.c > e && was_inside) {
+            // S1 skips the breakout after a winning one (S2 never skips).
+            let skipped = w == 20 && last_s1_breakout_won(&s, t);
+            if !skipped && (near || (ctx.c > e && was_inside)) {
                 sink.emit(
                     ctx.hit(code, A::Breakout, "S04", T::LineCross, e, x, ctx.c > e),
                     |h| {
@@ -1237,88 +1382,89 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
             }
         }
     }
-    // A8 Weinstein stage 2 on weekly bars (ISO week = Monday-based Date32 bucket).
+    // A8 Weinstein stage 2 on the completed weekly bars.
     weekly_stage2(&s, days, &ctx, sink);
     // A9 converging two-line pattern (relaxed geometry).
     converging_lines(&s, &ctx, sink);
 
     // ── B. breakout retest ──
-    // B1: a 55-bar breakout close in the last 10 bars, the close back within ±3 % of that level on lighter volume.
+    // B1: the first fresh 55-bar breakout close of the last 10 bars (its bar before not one), the
+    // close back within ±3 % of the level it broke on lighter volume.
     if t >= 70 {
-        for k in (t - 10..t).rev() {
+        let fresh =
+            |k: usize| s.c(k) > s.max_h(k - 55, k - 1) && s.c(k - 1) <= s.max_h(k - 56, k - 2);
+        if let Some(k) = (t - 10..t).find(|&k| fresh(k)) {
             let level = s.max_h(k - 55, k - 1);
-            if s.c(k) > level {
-                let near = (ctx.c - level).abs() <= 0.03 * level;
-                let lighter = s.sma(t, 3, |b| b.volume).is_some_and(|v| v < s.v(k));
-                if near && lighter && k < t {
-                    let x = s.min_l(k - 20, k - 1);
-                    sink.emit(
-                        ctx.hit(
-                            "B1_PIVOT_RETEST",
-                            A::Retest,
-                            "S04",
-                            T::LimitAtLine,
-                            level,
-                            x,
-                            false,
-                        ),
-                        |h| {
-                            let pivot_at = s.last_high_at(k - 55, k - 1, level);
-                            let low_at = s.last_low_at(k - 20, k - 1, x);
-                            Geo::new(h, t, pivot_at.unwrap_or(k - 55), low_at.unwrap_or(k - 20))
-                                .pivot(pivot_at, level, PivotLabel::Pivot)
-                                .pivot(Some(k), s.c(k), PivotLabel::Breakout)
-                                .pivot(low_at, x, PivotLabel::BaseLow)
-                                .done()
-                        },
-                    );
-                }
-                break;
-            }
-        }
-    }
-    let zone_set = build_zones(bars, None, None).ok();
-    if let Some(zs) = &zone_set {
-        for z in zs.supports() {
-            let (lo, hi) = (to_f64(z.lo), to_f64(z.hi));
-            if !(ctx.c >= lo && ctx.c - hi <= READY_ATR * atr) {
-                continue;
-            }
-            let geometry = |h: &SetupHit| zone_geometry(h, z, t);
-            if z.state == ZoneState::Flipped {
-                // B2: resistance turned support.
+            let near = (ctx.c - level).abs() <= 0.03 * level;
+            let lighter = s.sma(t, 3, |b| b.volume).is_some_and(|v| v < s.v(k));
+            if near && lighter {
+                let x = s.min_l(k - 20, k - 1);
                 sink.emit(
                     ctx.hit(
-                        "B2_FLIP_RETEST",
+                        "B1_PIVOT_RETEST",
                         A::Retest,
                         "S04",
                         T::LimitAtLine,
+                        level,
+                        x,
+                        false,
+                    ),
+                    |h| {
+                        let pivot_at = s.last_high_at(k - 55, k - 1, level);
+                        let low_at = s.last_low_at(k - 20, k - 1, x);
+                        Geo::new(h, t, pivot_at.unwrap_or(k - 55), low_at.unwrap_or(k - 20))
+                            .pivot(pivot_at, level, PivotLabel::Pivot)
+                            .pivot(Some(k), s.c(k), PivotLabel::Breakout)
+                            .pivot(low_at, x, PivotLabel::BaseLow)
+                            .done()
+                    },
+                );
+            }
+        }
+    }
+    // The zone setups: the nearest support zone the close sits in or within READY_ATR above; X =
+    // the next valid support zone's bottom under it (STR-24, decision D-2), its own without one.
+    for &z in &supports {
+        let (lo, hi) = (to_f64(z.lo), to_f64(z.hi));
+        if !(ctx.c >= lo && ctx.c - hi <= READY_ATR * atr) {
+            continue;
+        }
+        let below = next_support_below(&supports, z);
+        let x = below.map_or(lo, |b| to_f64(b.lo));
+        let geometry = |h: &SetupHit| zone_geometry(h, z, below, t);
+        if z.state == ZoneState::Flipped {
+            // B2: resistance turned support.
+            sink.emit(
+                ctx.hit(
+                    "B2_FLIP_RETEST",
+                    A::Retest,
+                    "S04",
+                    T::LimitAtLine,
+                    hi,
+                    x,
+                    false,
+                ),
+                geometry,
+            );
+        } else {
+            // D2: confluence (≥ 2 source families) — the whipsaw band scaled into, in the pullback
+            // uptrend; the zone's families with the support key levels attached (`d2_confluent`).
+            if uptrend(&s, t) && d2_confluent(bars, days, z) {
+                sink.emit(
+                    ctx.hit(
+                        "D2_CONFLUENCE_ZONE",
+                        A::Support,
+                        "S03s",
+                        T::LimitAtLine,
                         hi,
-                        lo,
+                        x,
                         false,
                     ),
                     geometry,
                 );
-            } else if uptrend(&s, t) {
-                // D2: confluence (≥ 2 source families) — the whipsaw band scaled into. Rule `.3`
-                // counts the zone's families with the support key levels attached
-                // (`d2_confluent`); the zones here carry none, so in `.2` this never held and C4
-                // took every such zone. C4 still does (unchanged), so D2 fires beside it.
-                if d2_confluent(bars, days, z) {
-                    sink.emit(
-                        ctx.hit(
-                            "D2_CONFLUENCE_ZONE",
-                            A::Support,
-                            "S03s",
-                            T::LimitAtLine,
-                            hi,
-                            lo,
-                            false,
-                        ),
-                        geometry,
-                    );
-                }
-                // C4: nearest support zone, three tranches from its top.
+            }
+            // C4: nearest support zone in the trend template, three tranches from its top.
+            if template {
                 sink.emit(
                     ctx.hit(
                         "C4_SUPPORT_ZONE",
@@ -1326,25 +1472,28 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                         "S03s",
                         T::LimitAtLine,
                         hi,
-                        lo,
+                        x,
                         false,
                     ),
                     geometry,
                 );
             }
-            break; // nearest qualifying support only
         }
+        break; // nearest qualifying support only
     }
 
     // ── C. pullback in an uptrend ──
     let up = uptrend(&s, t);
-    // C1 Holy Grail: ADX(14) > 30 and rising, the low touches EMA20 → buy-stop over the bar's high.
+    // C1 Holy Grail: ADX(14) > 30 and rising where the pullback started (the highest high of the
+    // 10 bars before the judged one), the low touches EMA20 → buy-stop over the bar's high.
     if up && t > 30 {
-        let a_now = adx(bars, 14).ok().flatten();
-        let a_prev = adx(&bars[..t], 14).ok().flatten();
-        if let (Some(a), Some(p), Some(e20)) = (a_now, a_prev, s.ema_c(t, 20))
+        let p = s
+            .last_high_at(t - 10, t - 1, s.max_h(t - 10, t - 1))
+            .unwrap_or(t - 1);
+        let adx_at = |end: usize| adx(&bars[..=end], 14).ok().flatten();
+        if let (Some(a), Some(before), Some(e20)) = (adx_at(p), adx_at(p - 1), s.ema_c(t, 20))
             && a > 30.0
-            && a > p
+            && a > before
             && s.l(t) <= e20
             && ctx.c >= e20 - 0.25 * atr
         {
@@ -1367,11 +1516,13 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
             );
         }
     }
-    // C2 EMA10/21 surfing pullback.
-    if trend_ok(&s, t) {
+    // C2 EMA10/21 surfing pullback in the trend template, met before the touch (decision D-1 (A)):
+    // the low still over the EMA, the close within 1 ATR of it — the limit at the EMA takes the
+    // first touch.
+    if template {
         for (code_w, w) in [(10usize, 10usize), (21, 21)] {
             let Some(e) = s.ema_c(t, w) else { continue };
-            if s.l(t) <= e + 0.25 * atr && ctx.c >= e - 0.25 * atr {
+            if s.l(t) > e && ctx.c - e <= atr {
                 if let Some((x_at, x)) = swing_low_under(&s, t, e, 60) {
                     let code = if code_w == 10 {
                         "C2_EMA10_PULLBACK"
@@ -1392,7 +1543,9 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
             }
         }
     }
-    // C3 first SMA50 touch after a 55-bar breakout within 60 bars.
+    // C3 first SMA50 touch after a 55-bar breakout within 60 bars, met before the touch (decision
+    // D-1 (A)): the last 20 lows over the average, the judged low still over it and the close
+    // within 1 ATR of it.
     if up
         && t >= 120
         && let Some(m50) = s.sma_c(t, 50)
@@ -1401,8 +1554,8 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
         let first = (t - 20..t).all(|i| s.sma_c(i, 50).is_some_and(|m| s.l(i) > m));
         if broke
             && first
-            && s.l(t) <= m50 + 0.25 * atr
-            && ctx.c >= m50 - 0.25 * atr
+            && s.l(t) > m50
+            && ctx.c - m50 <= atr
             && let Some((x_at, x)) = swing_low_under(&s, t, m50, 120)
         {
             sink.emit(
@@ -1424,46 +1577,51 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
             );
         }
     }
-    // C5 daily H2: a pullback from a swing high ≥ 3 bars ago with one failed H1 already; today a lower-high bar.
-    if up && t > 20 {
-        let sw = pyf::detect_swings(&s.b[t - 20..t], &SwingParams::default());
-        if let Some(p) = sw
-            .iter()
-            .rev()
-            .find(|w| w.kind == Kind::High)
-            .map(|w| w.idx + t - 20)
-            && p + 3 <= t
-        {
-            let h1 = (p + 1..t).filter(|&i| s.h(i) > s.h(i - 1)).count();
-            if h1 >= 1 && s.h(t) < s.h(t - 1) {
-                let x = s.min_l(p, t);
-                sink.emit(
-                    ctx.hit(
-                        "C5_H2_PULLBACK",
-                        A::Pullback,
-                        "S03s",
-                        T::SignalBar,
-                        s.h(t),
-                        x,
-                        true,
-                    ),
-                    |h| {
-                        let low_at = s.last_low_at(p, t, x);
-                        Geo::new(h, t, t, low_at.unwrap_or(p))
-                            .pivot(Some(p), s.h(p), PivotLabel::SwingHigh)
-                            .pivot(low_at, x, PivotLabel::RecentLow)
-                            .pivot(Some(t), s.h(t), PivotLabel::Signal)
-                            .done()
-                    },
-                );
-            }
+    // C5 daily H2 (Brooks) in the trend template: a pullback from the highest high of the 20 bars
+    // before the judged one with exactly one attempt up behind it (H1: a run of bars each over the
+    // bar before), the judged bar a lower-high bar of the second leg — the H2 signal bar.
+    if template && t > 20 {
+        let p = s
+            .last_high_at(t - 20, t - 1, s.max_h(t - 20, t - 1))
+            .unwrap_or(t - 1);
+        let up_bar = |i: usize| s.h(i) > s.h(i - 1);
+        let attempts = (p + 1..t)
+            .filter(|&i| up_bar(i) && (i == p + 1 || !up_bar(i - 1)))
+            .count();
+        if p + 2 <= t && attempts == 1 && !up_bar(t) {
+            sink.emit(
+                ctx.hit(
+                    "C5_H2_PULLBACK",
+                    A::Pullback,
+                    "S03s",
+                    T::SignalBar,
+                    s.h(t),
+                    s.l(t),
+                    true,
+                ),
+                |h| {
+                    Geo::new(h, t, t, t)
+                        .pivot(Some(p), s.h(p), PivotLabel::SwingHigh)
+                        .pivot(Some(t), s.h(t), PivotLabel::Signal)
+                        .done()
+                },
+            );
         }
     }
-    // C6 pullback after a money surge (S06).
-    if let Some(daily::Outcome::Decided(m)) = daily::detect_momentum_pullback(&ohlcv, Some(0.0))
+    // C6 pullback after a money surge (S06): the surge day over the market's money floor (no floor
+    // stated, no C6 — decision D-5); E = the nearest support zone's top, X = the deeper of its
+    // bottom and the last confirmed swing low under E.
+    if let Some(floor) = money_floor
+        && let Some(daily::Outcome::Decided(m)) =
+            daily::detect_momentum_pullback(&ohlcv, Some(floor))
         && m.is_pullback
-        && let Some(e) = m.sma_fast
+        && let Some(&z) = supports.first()
     {
+        let (e, lo) = (to_f64(z.hi), to_f64(z.lo));
+        let (x, x_at) = match swing_low_under(&s, t, e, 60) {
+            Some((at, low)) if low < lo => (low, at),
+            _ => (lo, z.created_idx),
+        };
         sink.emit(
             ctx.hit(
                 "C6_SURGE_PULLBACK",
@@ -1471,12 +1629,12 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                 "S06",
                 T::LimitAtLine,
                 e,
-                m.surge_low,
+                x,
                 false,
             ),
             |h| {
-                Geo::new(h, t, t, m.surge_idx.unwrap_or(t))
-                    .ma(|i| pyf::sma(&pyf::closes(&s.b[..=i]), 5), e)
+                Geo::new(h, t, z.created_idx, x_at)
+                    .rect(BoxRole::Zone, z.created_idx, t, lo, e)
                     .pivot(m.surge_idx, m.surge_low, PivotLabel::SurgeDay)
                     .done()
             },
@@ -1484,37 +1642,42 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
     }
 
     // ── E. reversal ──
-    if let Some(sp) = daily::detect_wyckoff_spring(&ohlcv)
-        && sp.detected
-    {
-        let x = s.min_l(t.saturating_sub(4), t);
+    // E1 Wyckoff spring: a low under a tested support's bottom, the close back over it within 2
+    // bars ([`spring`]); E = the bottom, X = the spring's low.
+    if let Some((support, spring_at, spring_low, zone_at)) = spring(bars, &s, t) {
         sink.emit(
             ctx.hit(
                 "E1_SPRING",
                 A::Reversal,
                 "S10",
                 T::CloseConfirm,
-                sp.support,
-                x,
-                ctx.c >= sp.support,
+                support,
+                spring_low,
+                ctx.c >= support,
             ),
             |h| {
-                let recent = t.saturating_sub(4);
-                let support_at =
-                    s.last_low_at(t.saturating_sub(SPRING_SUPPORT_REACH), t - 1, sp.support);
-                let low_at = s.last_low_at(recent, t, x);
-                Geo::new(h, t, support_at.unwrap_or(recent), low_at.unwrap_or(recent))
-                    .pivot(support_at, sp.support, PivotLabel::Support)
-                    .pivot(low_at, x, PivotLabel::SpringLow)
+                Geo::new(h, t, zone_at, spring_at)
+                    .pivot(
+                        s.last_low_at(zone_at, zone_at, support),
+                        support,
+                        PivotLabel::Support,
+                    )
+                    .pivot(
+                        s.last_low_at(spring_at, t, spring_low),
+                        spring_low,
+                        PivotLabel::SpringLow,
+                    )
                     .done()
             },
         );
     }
-    // E2 failed breakdown: a low under the prior 20-bar low within the last 2 bars, today's close back over it.
+    // E2 failed breakdown (Turtle Soup): a low under the prior 20-bar low — printed at least 4 bars
+    // before — within the last 2 bars, today's close back over it.
     if t > 25 {
         for k in [t - 1, t] {
             let support = s.min_l(k - 20, k - 1);
-            if s.l(k) < support && ctx.c > support {
+            let printed = s.last_low_at(k - 20, k - 1, support).unwrap_or(k - 1);
+            if s.l(k) < support && ctx.c > support && k - printed >= 4 {
                 let x = s.min_l(k, t);
                 sink.emit(
                     ctx.hit(
@@ -1527,10 +1690,9 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                         true,
                     ),
                     |h| {
-                        let support_at = s.last_low_at(k - 20, k - 1, support);
                         let low_at = s.last_low_at(k, t, x);
-                        Geo::new(h, t, support_at.unwrap_or(k - 20), low_at.unwrap_or(k))
-                            .pivot(support_at, support, PivotLabel::Support)
+                        Geo::new(h, t, printed, low_at.unwrap_or(k))
+                            .pivot(Some(printed), support, PivotLabel::Support)
                             .pivot(low_at, x, PivotLabel::Breakdown)
                             .done()
                     },
@@ -1540,9 +1702,9 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
         }
     }
     // E3: the CRR engine with the trend reading its contract names (`daily::detect_crr`:
-    // `trend_down` = the instrument's `trend_state` is DOWNTREND, as `run_engines`' callers pass
-    // it). Rule `.2` passed none, so the engine never judged and E3 never fired.
-    let trend_down = trend_state(bars)
+    // `trend_down` = the instrument's `trend_state` is DOWNTREND), read on the bar before the
+    // reclaim — the reclaim's own close must not undo the downtrend it reclaims in.
+    let trend_down = trend_state(&bars[..t])
         .ok()
         .flatten()
         .map(|state| state == TrendState::Downtrend);
@@ -1585,33 +1747,30 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
             crr_geometry,
         );
     }
-    // E4 RSI(2) < 10 over SMA200 (Connors): fill at the close; X = the 5-bar low.
+    // E4 RSI(2) < 10 over SMA200 (Connors): fill at the close; X = the last confirmed swing low
+    // under the close (the design's; without one, no scenario).
     if let (Some(r2), Some(m200)) = (s.rsi(t, 2), s.sma_c(t, 200))
         && r2 < 10.0
         && ctx.c > m200
+        && let Some((x_at, x)) = swing_low_under(&s, t, ctx.c, 60)
     {
-        let x = s.min_l(t.saturating_sub(4), t);
-        if x < ctx.c {
-            sink.emit(
-                ctx.hit(
-                    "E4_RSI2_OVERSOLD",
-                    A::Reversal,
-                    "S09",
-                    T::AtClose,
-                    ctx.c,
-                    x,
-                    true,
-                ),
-                |h| {
-                    let recent = t.saturating_sub(4);
-                    let low_at = s.last_low_at(recent, t, x);
-                    Geo::new(h, t, t, low_at.unwrap_or(recent))
-                        .ma(|i| s.sma_c(i, 200), m200)
-                        .pivot(low_at, x, PivotLabel::RecentLow)
-                        .done()
-                },
-            );
-        }
+        sink.emit(
+            ctx.hit(
+                "E4_RSI2_OVERSOLD",
+                A::Reversal,
+                "S09",
+                T::AtClose,
+                ctx.c,
+                x,
+                true,
+            ),
+            |h| {
+                Geo::new(h, t, t, x_at)
+                    .ma(|i| s.sma_c(i, 200), m200)
+                    .pivot(Some(x_at), x, PivotLabel::SwingLow)
+                    .done()
+            },
+        );
     }
 
     // ── F. event / gap ──
@@ -1641,13 +1800,16 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
             },
         );
     }
+    // F2 the first EMA10/20 pullback after an episodic pivot within 20 bars, met before the touch
+    // (decision D-1 (A)): the line itself untouched since the gap day, the judged low still over it
+    // and the close within 1 ATR of it.
     if t > 21
         && let Some(k) = (t - 20..t).rev().find(|&k| ep(k))
     {
-        let untouched = (k + 1..t).all(|i| s.ema_c(i, 20).is_some_and(|e| s.l(i) > e));
         for w in [10usize, 20] {
             let Some(e) = s.ema_c(t, w) else { continue };
-            if untouched && s.l(t) <= e + 0.25 * atr && ctx.c >= e - 0.25 * atr {
+            let untouched = (k + 1..=t).all(|i| s.ema_c(i, w).is_some_and(|ei| s.l(i) > ei));
+            if untouched && ctx.c - e <= atr {
                 sink.emit(
                     ctx.hit(
                         "F2_POST_GAP_PULLBACK",
@@ -1670,8 +1832,13 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
             }
         }
     }
-    if daily::detect_gapdown_reclaim(&ohlcv) == Some(true) {
-        let x = s.min_l(t.saturating_sub(1), t);
+    // F3 gap-down reclaim (Larry Williams' "Oops"): the engine's day, opened under the prior low and
+    // closed back at or over it.
+    if daily::detect_gapdown_reclaim(&ohlcv) == Some(true)
+        && s.o(t) < s.l(t - 1)
+        && ctx.c >= s.l(t - 1)
+    {
+        let x = s.min_l(t - 1, t);
         sink.emit(
             ctx.hit(
                 "F3_GAPDOWN_RECLAIM",
@@ -1683,7 +1850,7 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                 true,
             ),
             |h| {
-                let recent = t.saturating_sub(1);
+                let recent = t - 1;
                 let low_at = s.last_low_at(recent, t, x);
                 Geo::new(h, t, t, low_at.unwrap_or(recent))
                     .rect(BoxRole::Gap, recent, t, s.o(t), s.c(recent))
@@ -1693,21 +1860,21 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
         );
     }
 
-    // ── D3. downtrend support ladder (rule `.3`, STR-31 §0) ──
+    // ── D3. downtrend support ladder (STR-31 §0) ──
     // In a downtrend (the mirror of the pullback uptrend), the nearest ACTIVE support zone touched
     // at least twice whose box the close sits in or within READY_ATR above (C4's proximity rule):
-    // E = its top, X = its bottom. The ladder under E is the strategy's, not this judge's.
+    // E = its top, X = the next valid support zone's bottom under it, its own without one
+    // (decision D-2). The ladder under E is the strategy's, not this judge's.
     if downtrend(&s, t)
-        && let Some(z) = zone_set.as_ref().and_then(|zs| {
-            zs.supports().into_iter().find(|z| {
-                let (lo, hi) = (to_f64(z.lo), to_f64(z.hi));
-                z.state == ZoneState::Active
-                    && z.touches >= 2
-                    && ctx.c >= lo
-                    && ctx.c - hi <= READY_ATR * atr
-            })
+        && let Some(&z) = supports.iter().find(|z| {
+            let (lo, hi) = (to_f64(z.lo), to_f64(z.hi));
+            z.state == ZoneState::Active
+                && z.touches >= 2
+                && ctx.c >= lo
+                && ctx.c - hi <= READY_ATR * atr
         })
     {
+        let below = next_support_below(&supports, z);
         sink.emit(
             ctx.hit(
                 "D3_DOWNTREND_SUPPORT_LADDER",
@@ -1715,53 +1882,165 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                 "S09",
                 T::LimitAtLine,
                 to_f64(z.hi),
-                to_f64(z.lo),
+                below.map_or(to_f64(z.lo), |b| to_f64(b.lo)),
                 false,
             ),
-            |h| zone_geometry(h, z, t),
+            |h| zone_geometry(h, z, below, t),
         );
     }
 }
 
-/// A8: weekly bars from `days` (Monday-based week buckets; the current week so far included).
-fn weekly_stage2<K: Sink>(s: &S, days: &[i32], ctx: &Ctx, sink: &mut K) {
-    // Date32 day 0 = 1970-01-01, a Thursday: Monday-based week = (d + 3).div_euclid(7).
-    // (week, high, low, close, first daily bar, last daily bar)
-    let mut weeks: Vec<(i32, f64, f64, f64, usize, usize)> = Vec::new();
-    for (i, d) in days.iter().enumerate() {
-        let w = (d + 3).div_euclid(7);
-        match weeks.last_mut() {
-            Some(last) if last.0 == w => {
-                last.1 = last.1.max(s.h(i));
-                last.2 = last.2.min(s.l(i));
-                last.3 = s.c(i);
-                last.5 = i;
-            }
-            _ => weeks.push((w, s.h(i), s.l(i), s.c(i), i, i)),
+/// The base low of A1, A3 flat and A4 (the design's "base low", read through STRATEGY §4-1's S04
+/// row: "the broken-out base zone's bottom — the nearest support zone's bottom"): the bottom of the
+/// nearest support zone under `e` with a member pivot in `[from, to]`, else the lowest low of
+/// `[from, to]`; with the bar its X lines start on (the zone's founding pivot, or that low's bar).
+fn base_low(supports: &[&Zone], s: &S, e: f64, from: usize, to: usize) -> (f64, usize) {
+    match supports
+        .iter()
+        .find(|z| to_f64(z.hi) < e && z.pivots.iter().any(|p| (from..=to).contains(&p.idx)))
+    {
+        Some(z) => (to_f64(z.lo), z.created_idx),
+        None => {
+            let x = s.min_l(from, to);
+            (x, s.last_low_at(from, to, x).unwrap_or(from))
         }
     }
+}
+
+/// The next valid support under `zone` (STR-24; the zone setups' X, decision D-2): the nearest
+/// support zone wholly under its bottom — `ZoneSet::supports_below(zone.lo)`'s first — out of
+/// `supports`, nearest first.
+fn next_support_below<'z>(supports: &[&'z Zone], zone: &Zone) -> Option<&'z Zone> {
+    supports
+        .iter()
+        .copied()
+        .find(|z| z.hi.raw() < zone.lo.raw())
+}
+
+/// D1's contraction (the design's "falling range and volume", Wyckoff's secondary test): the last
+/// 3 bars' mean range and mean volume both under the 20 bars' before them.
+fn contracting(s: &S, t: usize) -> bool {
+    if t < 22 {
+        return false;
+    }
+    let mean = |from: usize, to: usize, f: &dyn Fn(usize) -> f64| {
+        (from..=to).map(f).sum::<f64>() / (to + 1 - from) as f64
+    };
+    let range = |i: usize| s.h(i) - s.l(i);
+    let volume = |i: usize| s.v(i);
+    mean(t - 2, t, &range) < mean(t - 22, t - 3, &range)
+        && mean(t - 2, t, &volume) < mean(t - 22, t - 3, &volume)
+}
+
+/// The turtles' S1 filter (A6): whether the latest fresh 20-day breakout before `t` — a close over
+/// the 20 bars before it, its bar before not one — was a winner by the original rules, replayed on
+/// the bars before `t` only: entry at its channel high, stop 2N under it (N = the Wilder ATR(20) of
+/// the bars before it), exit on a new 10-day low, whichever level the price meets first. A trade
+/// still open, or one the bars cannot replay, is no winner.
+fn last_s1_breakout_won(s: &S, t: usize) -> bool {
+    const W: usize = 20;
+    const EXIT: usize = 10;
+    let fresh =
+        |k: usize| s.c(k) > s.max_h(k - W, k - 1) && s.c(k - 1) <= s.max_h(k - 1 - W, k - 2);
+    let Some(k) = (W + 2..t).rev().find(|&k| fresh(k)) else {
+        return false;
+    };
+    let entry = s.max_h(k - W, k - 1);
+    let Some(n) = s.atr_n(k - 1, W) else {
+        return false;
+    };
+    let stop = entry - 2.0 * n;
+    for j in k + 1..t {
+        let exit = s.min_l(j - EXIT, j - 1);
+        // Falling through both, the higher level is met first.
+        if exit >= stop {
+            if s.l(j) < exit {
+                return exit > entry;
+            }
+        } else if s.l(j) <= stop {
+            return false;
+        }
+    }
+    false
+}
+
+/// E1's spring (Wyckoff): the latest bar `i` of the last 5 whose low pierces the bottom of the
+/// nearest tested support — `ACTIVE` and touched at least twice as of the bar before those 5 (the
+/// range a spring tests is older than the spring) — after a close at or over that bottom on the bar
+/// before `i`, and a close back at or over it by `i + 2`: `(the bottom, i, the spring's low, the
+/// zone's founding pivot)`. Volume gates nothing (a light spring is the strongest).
+fn spring(bars: &[Bar], s: &S, t: usize) -> Option<(f64, usize, f64, usize)> {
+    let before = t.checked_sub(5)?;
+    let zones = build_zones(&bars[..=before], None, None).ok()?;
+    let floors: Vec<&Zone> = zones
+        .supports()
+        .into_iter()
+        .filter(|z| z.state == ZoneState::Active && z.touches >= 2)
+        .collect();
+    for i in (before + 1..=t).rev() {
+        let Some(z) = floors
+            .iter()
+            .find(|z| s.c(i - 1) >= to_f64(z.lo) && s.l(i) < to_f64(z.lo))
+        else {
+            continue;
+        };
+        let lo = to_f64(z.lo);
+        let Some(r) = (i..=(i + 2).min(t)).find(|&r| s.c(r) >= lo) else {
+            continue;
+        };
+        return Some((lo, i, s.min_l(i, r), z.created_idx));
+    }
+    None
+}
+
+/// A8 (Weinstein): the stage-2 breakout on the completed Monday-based weeks of `days`
+/// ([`completed_week_spans`]: not the judged bar's week, not a first week the window starts inside
+/// — a close on a weekday is not a weekly close).
+fn weekly_stage2<K: Sink>(s: &S, days: &[i32], ctx: &Ctx, sink: &mut K) {
+    // (high, low, close, volume, first daily bar, last daily bar)
+    let weeks: Vec<(f64, f64, f64, f64, usize, usize)> = completed_week_spans(days)
+        .into_iter()
+        .map(|(first, last)| {
+            (
+                s.max_h(first, last),
+                s.min_l(first, last),
+                s.c(last),
+                (first..=last).map(|i| s.v(i)).sum(),
+                first,
+                last,
+            )
+        })
+        .collect();
     let n = weeks.len();
-    if n < 30 + 26 + 4 {
+    if n < A8_MIN_WEEKS {
         return;
     }
-    let ma = |end: usize| weeks[end + 1 - 30..=end].iter().map(|w| w.3).sum::<f64>() / 30.0;
-    let (m, m_prev) = (ma(n - 1), ma(n - 5));
-    let close = weeks[n - 1].3;
+    // The last completed week.
+    let w = n - 1;
+    let ma = |end: usize| weeks[end + 1 - 30..=end].iter().map(|wk| wk.2).sum::<f64>() / 30.0;
+    let (m, m_prev) = (ma(w), ma(w - 4));
+    let close = weeks[w].2;
     if !(close > m && m > m_prev) {
         return;
     }
-    // The base = the 25 weeks before the last two, so last week's close can be judged against it.
-    let base_hi = weeks[n - 27..n - 2]
+    // The base = the 25 weeks before the last two, so the week before `w` can be judged against it.
+    let base_hi = weeks[w - 26..=w - 2]
         .iter()
-        .map(|w| w.1)
+        .map(|wk| wk.0)
         .fold(f64::NEG_INFINITY, f64::max);
     // A breakout counts in the week it crosses; a stock already past the base is not this setup.
     let crossed = close > base_hi;
-    if crossed && weeks[n - 2].3 > base_hi {
+    if crossed && weeks[w - 1].2 > base_hi {
         return;
     }
-    // Approaching: within 3 daily ATR under the base high.
-    if !crossed && base_hi - close > 3.0 * ctx.atr {
+    if crossed {
+        // The breakout week on at least twice the 4 weeks' mean volume before it.
+        let mean4 = weeks[w - 4..w].iter().map(|wk| wk.3).sum::<f64>() / 4.0;
+        if weeks[w].3 < 2.0 * mean4 {
+            return;
+        }
+    } else if base_hi - close > 3.0 * ctx.atr {
+        // Approaching: within 3 daily ATR under the base high.
         return;
     }
     sink.emit(
@@ -1776,9 +2055,9 @@ fn weekly_stage2<K: Sink>(s: &S, days: &[i32], ctx: &Ctx, sink: &mut K) {
         ),
         |h| {
             let t = ctx.t;
-            let (base_from, base_to) = (weeks[n - 27].4, weeks[n - 3].5);
+            let (base_from, base_to) = (weeks[w - 26].4, weeks[w - 2].5);
             let base_at = s.last_high_at(base_from, base_to, base_hi);
-            Geo::new(h, t, base_at.unwrap_or(base_from), t)
+            Geo::new(h, t, base_at.unwrap_or(base_from), weeks[w].5)
                 .rect(
                     BoxRole::Base,
                     base_from,
@@ -1786,16 +2065,18 @@ fn weekly_stage2<K: Sink>(s: &S, days: &[i32], ctx: &Ctx, sink: &mut K) {
                     s.min_l(base_from, base_to),
                     base_hi,
                 )
-                .line(LineRole::Ma, (weeks[n - 5].5, m_prev), (t, m))
+                .line(LineRole::Ma, (weeks[w - 4].5, m_prev), (weeks[w].5, m))
                 .pivot(base_at, base_hi, PivotLabel::BaseHigh)
                 .done()
         },
     );
 }
 
-/// A9: two lines through the last 2–3 confirmed swing highs and lows (ordinary least squares),
-/// converging (end width ≤ 0.8 × start width), each pivot within 0.5 ATR of its line, at most one
-/// close outside the band (by more than 0.25 ATR) between the first pivot and the judged bar.
+/// A9: two lines through the last 2–3 confirmed swing highs and lows (ordinary least squares), five
+/// pivots at least — three on one line, two on the other (Bulkowski) — converging (end width ≤ 0.8 ×
+/// start width), each pivot within 0.5 ATR of its line, at most one close outside the band (by more
+/// than 0.25 ATR) between the first pivot and the judged bar; not a rising wedge. E = the upper
+/// line one bar on (where the next session's order meets it), X = the lower line at the judged bar.
 fn converging_lines<K: Sink>(s: &S, ctx: &Ctx, sink: &mut K) {
     let t = ctx.t;
     let from = t.saturating_sub(120);
@@ -1809,7 +2090,7 @@ fn converging_lines<K: Sink>(s: &S, ctx: &Ctx, sink: &mut K) {
         v[v.len().saturating_sub(3)..].to_vec()
     };
     let (hs, ls) = (pick(Kind::High), pick(Kind::Low));
-    if hs.len() < 2 || ls.len() < 2 {
+    if hs.len() < 2 || ls.len() < 2 || hs.len() + ls.len() < 5 {
         return;
     }
     let fit = |p: &[(f64, f64)]| -> (f64, f64) {
@@ -1846,15 +2127,22 @@ fn converging_lines<K: Sink>(s: &S, ctx: &Ctx, sink: &mut K) {
     if outside > 1 {
         return;
     }
+    // A rising wedge — the lower line rising and the upper one too, by more than the pivots'
+    // tolerance over the pattern (an upper line flat within it is an ascending triangle's) — breaks
+    // down more often than up (Bulkowski): not this setup.
+    if ls_ > 0.0 && us * (now - start) > tol {
+        return;
+    }
+    let e = up(now + 1.0);
     sink.emit(
         ctx.hit(
             "A9_CONVERGING_LINES",
             Archetype::Breakout,
             "S04",
             Timing::LineCross,
-            up(now),
+            e,
             lo(now),
-            ctx.c > up(now),
+            ctx.c > e,
         ),
         |h| {
             // `start` and every pivot abscissa are bar indices held as f64 (exact).
@@ -1874,9 +2162,11 @@ fn converging_lines<K: Sink>(s: &S, ctx: &Ctx, sink: &mut K) {
 }
 
 /// B2, C4, D2, D3: the zone's box from its founding pivot to the judged bar `t`, its member
-/// swings, and the lines from the founding pivot.
-fn zone_geometry(h: &SetupHit, z: &Zone, t: usize) -> SetupGeometry {
-    let mut g = Geo::new(h, t, z.created_idx, z.created_idx).rect(
+/// swings, the entry line from the founding pivot and the X / H lines from the founding pivot of
+/// the next support under it (`below`), the zone's own without one.
+fn zone_geometry(h: &SetupHit, z: &Zone, below: Option<&Zone>, t: usize) -> SetupGeometry {
+    let x_at = below.map_or(z.created_idx, |b| b.created_idx);
+    let mut g = Geo::new(h, t, z.created_idx, x_at).rect(
         BoxRole::Zone,
         z.created_idx,
         t,
@@ -1943,12 +2233,11 @@ fn d2_key_levels(bars: &[Bar], days: &[i32]) -> Option<KeyLevels> {
     Some(levels)
 }
 
-/// The complete weeks of `bars` as weekly bars, rolled up on the Monday-based weeks of `days` as
-/// A8 rolls them: the week of the last bar is left out (not complete; the legacy drops the latest
-/// week unconditionally) and so is a first week the window starts inside (a part of a week is not
-/// a week). Without a calendar this can differ from the runner's calendar weeks around holidays
-/// and early closes. `None` when a week does not make a bar.
-fn completed_weeks(bars: &[Bar], days: &[i32]) -> Option<Vec<Bar>> {
+/// The complete Monday-based weeks of `days` as `(first bar, last bar)`: the week of the last bar
+/// is left out (not complete; the legacy drops the latest week unconditionally) and so is a first
+/// week the window starts inside (a part of a week is not a week). Without a calendar this can
+/// differ from the runner's calendar weeks around holidays and early closes.
+fn completed_week_spans(days: &[i32]) -> Vec<(usize, usize)> {
     // (week, its first bar, its last bar)
     let mut spans: Vec<(i32, usize, usize)> = Vec::new();
     for (i, d) in days.iter().enumerate() {
@@ -1967,8 +2256,17 @@ fn completed_weeks(bars: &[Bar], days: &[i32]) -> Option<Vec<Bar>> {
         spans.remove(0);
     }
     spans
+        .into_iter()
+        .map(|(_, first, last)| (first, last))
+        .collect()
+}
+
+/// The complete weeks of `bars` ([`completed_week_spans`] of `days`) as weekly bars, rolled up as
+/// A8 rolls them. `None` when a week does not make a bar.
+fn completed_weeks(bars: &[Bar], days: &[i32]) -> Option<Vec<Bar>> {
+    completed_week_spans(days)
         .iter()
-        .map(|&(_, first, last)| {
+        .map(|&(first, last)| {
             let week = &bars[first..=last];
             let high = week.iter().map(Bar::high).max_by_key(|p| p.raw())?;
             let low = week.iter().map(Bar::low).min_by_key(|p| p.raw())?;
@@ -2238,6 +2536,59 @@ mod tests {
             "d3_downtrend_support_ladder_t4"
         );
         assert!(!OBSERVE_ONLY.contains(&"C5_H2_PULLBACK"));
+    }
+
+    /// Every setup the judge names has a chase cap and nothing else does (rule `.4`); the caps are
+    /// the three entry archetypes' (the package comparison is `golden_setup_packages`).
+    #[test]
+    fn every_setup_has_one_chase_cap() {
+        let setups: std::collections::BTreeSet<&str> =
+            SETUP_TIMINGS.iter().map(|(s, _)| *s).collect();
+        let capped: std::collections::BTreeSet<&str> =
+            SETUP_CHASE_BP.iter().map(|(s, _)| *s).collect();
+        assert_eq!(capped, setups);
+        assert_eq!(capped.len(), SETUP_CHASE_BP.len(), "a setup listed twice");
+        assert!(
+            SETUP_CHASE_BP
+                .iter()
+                .all(|(_, bp)| [100, 150, 300].contains(bp))
+        );
+        assert_eq!(chase_cap_bp("E1_SPRING"), Some(150));
+        assert_eq!(chase_cap_bp("TEST"), None);
+        // No cap, no reach for a capped timing; T4 and T6 never read one.
+        assert!(!within_reach(
+            "TEST",
+            Timing::LineCross,
+            100.0,
+            90.0,
+            100.0,
+            4.0
+        ));
+        assert!(within_reach(
+            "TEST",
+            Timing::LimitAtLine,
+            100.0,
+            90.0,
+            100.0,
+            4.0
+        ));
+        // T3 is capped (`.3` was not): E1's 1.5 %.
+        assert!(within_reach(
+            "E1_SPRING",
+            Timing::CloseConfirm,
+            100.0,
+            90.0,
+            101.4,
+            4.0
+        ));
+        assert!(!within_reach(
+            "E1_SPRING",
+            Timing::CloseConfirm,
+            100.0,
+            90.0,
+            101.6,
+            4.0
+        ));
     }
 
     /// The geometry vocabularies' wire codes are distinct (the desk keys its legend on them).

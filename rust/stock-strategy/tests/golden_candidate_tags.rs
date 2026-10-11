@@ -175,7 +175,7 @@ fn the_vocabulary_and_its_families_are_pinned() {
     assert_eq!(family_of("LEVEL_CONFLUENCE_4"), LEVEL_CONFLUENCE_FAMILY);
     assert_eq!(family_of("ENGINE_VOTE_NOBODY_EMITS"), "unregistered");
     assert_eq!(CANDIDATE_TAGS_SCHEMA, "candidate_tags.v1");
-    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-11.1");
+    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-11.2");
 }
 
 /// Every setup tag of rule `scan-setups.2026-10-04.2` keeps its name and family under rule

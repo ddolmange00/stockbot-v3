@@ -905,7 +905,7 @@ fn setup_hit(
 ) -> stock_data::screen::setups::SetupHit {
     use stock_data::screen::setups::{self, Archetype, Bucket, SetupHit};
     let (entry, invalidation, atr) = (100.0, 90.0, 4.0);
-    let ready = fired || setups::within_reach(timing, entry, invalidation, close, atr);
+    let ready = fired || setups::within_reach(setup, timing, entry, invalidation, close, atr);
     SetupHit {
         setup,
         archetype: Archetype::Breakout,
@@ -960,6 +960,7 @@ fn publish_setups(
                 turnover20: 9e10,
                 track: stock_data::screen::setups::track(&hit, &[]),
                 hit,
+                surge_low: None,
                 net: None,
                 fwd: None,
             })

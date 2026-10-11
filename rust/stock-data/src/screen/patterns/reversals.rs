@@ -38,8 +38,22 @@ fn prior_kind(swings: &[Swing], idx: usize, kind: Kind) -> Option<f64> {
         .map(|s| s.price)
 }
 
+/// [`detect_double_bottom`]'s verdict with the W's left high — the swing high before its first
+/// bottom, the start of the base (`scan-setups` rule `.4` reads the W's depth from it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DoubleBottom {
+    pub reversal: Reversal,
+    /// `None` without a swing high before the first bottom (then `no_prior_downtrend` holds).
+    pub left_high: Option<f64>,
+}
+
 /// `detect_double_bottom`.
 pub fn detect_double_bottom(bars: &[Ohlcv]) -> Option<Reversal> {
+    detect_double_bottom_full(bars).map(|d| d.reversal)
+}
+
+/// [`detect_double_bottom`] with the W's left high ([`DoubleBottom`]); the verdict is the same.
+pub fn detect_double_bottom_full(bars: &[Ohlcv]) -> Option<DoubleBottom> {
     if bars.len() < 60 || !finite_valid(bars) {
         return None;
     }
@@ -62,7 +76,8 @@ pub fn detect_double_bottom(bars: &[Ohlcv]) -> Option<Reversal> {
         0.0
     };
     let support = l1.min(l2);
-    let prior_drop = match prior_kind(&swings, i, Kind::High) {
+    let left_high = prior_kind(&swings, i, Kind::High);
+    let prior_drop = match left_high {
         Some(ph) if ph > 0.0 => (ph - l1) / ph,
         _ => -1.0,
     };
@@ -92,12 +107,15 @@ pub fn detect_double_bottom(bars: &[Ohlcv]) -> Option<Reversal> {
     let structure_ok = reasons.is_empty();
     let confirmed = structure_ok && close > neckline * (1.0 + 0.0);
     let near = !confirmed && (close >= neckline * (1.0 + 0.0) || distance <= 0.08);
-    Some(Reversal {
-        detected: confirmed,
-        near,
-        resistance: neckline,
-        support,
-        reasons,
+    Some(DoubleBottom {
+        reversal: Reversal {
+            detected: confirmed,
+            near,
+            resistance: neckline,
+            support,
+            reasons,
+        },
+        left_high,
     })
 }
 

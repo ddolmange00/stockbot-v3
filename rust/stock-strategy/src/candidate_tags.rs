@@ -42,8 +42,9 @@
 //! `scan-setups.2026-10-11.3` (STR-31, `plan/impl/STR-31-setups.md` §0, §7) lists
 //! `D3_DOWNTREND_SUPPORT_LADDER` on T4 and takes `C5_H2_PULLBACK` out of observe-only: one fired
 //! tag and two shaped tags more (64 → 67 in the two setup families), hence rule
-//! `candidate-tags.2026-10-11.1`. The tags stay weight 0 here; the setup packages trade on the
-//! `STRUCTURE.SETUPS` fact, not on this record.
+//! `candidate-tags.2026-10-11.1`. Rule `scan-setups.2026-10-11.4` keeps the 67 tags and changes
+//! what they mean (the setups' definitions), hence `candidate-tags.2026-10-11.2`. The tags stay
+//! weight 0 here; the setup packages trade on the `STRUCTURE.SETUPS` fact, not on this record.
 //!
 //! # Selection quality (weight 0)
 //!
@@ -129,8 +130,10 @@ pub const CANDIDATE_TAGS_SCHEMA: &str = "candidate_tags.v1";
 /// selection-quality tags (module doc, "Selection quality"); `2026-10-07.2`: the supply-flow
 /// tags; `2026-10-08.1`: the fundamentals tags (module doc, "Fundamentals"); `2026-10-11.1`:
 /// the setup vocabulary of rule `scan-setups.2026-10-11.3` — `D3_DOWNTREND_SUPPORT_LADDER`
-/// listed, `C5_H2_PULLBACK` shaped (module doc, "Scan setups").
-pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-11.1";
+/// listed, `C5_H2_PULLBACK` shaped (module doc, "Scan setups"); `2026-10-11.2`: rule
+/// `scan-setups.2026-10-11.4` — the same tags, new meanings (the setups' gates, lines and
+/// proximity bounds; `docs/research/2026-10-11-setup-logic-audit/rule-4-definitions.md`).
+pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-11.2";
 /// The prefix of the support-confluence corroboration tags.
 pub const LEVEL_CONFLUENCE_PREFIX: &str = "LEVEL_CONFLUENCE_";
 /// Family of a `LEVEL_CONFLUENCE_<n>` tag.
