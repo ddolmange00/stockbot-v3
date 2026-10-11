@@ -831,6 +831,10 @@ pub struct ExecdDriver {
     /// Each paper account's lot revisions, and the execution event sequence
     /// they were read at.
     lot_cache: BTreeMap<String, (i64, BTreeMap<stock_execution::LotId, u64>)>,
+    /// The kill source the venues' preflights read
+    /// ([`ExecdDriver::set_kill_source`]); its unreadable reason is stated
+    /// among each tick's faults.
+    kills: Arc<dyn KillSource>,
 }
 
 impl ExecdDriver {
@@ -862,6 +866,7 @@ impl ExecdDriver {
             seated: false,
             isolated: BTreeMap::new(),
             lot_cache: BTreeMap::new(),
+            kills: Arc::new(super::NoKillSource),
         })
     }
 
@@ -950,6 +955,7 @@ impl ExecdDriver {
         for venue in &mut self.venues.venues {
             venue.adapter.set_kill_source(Arc::clone(kills));
         }
+        self.kills = Arc::clone(kills);
     }
 
     /// The driver with a paper venue (module doc): one broker account, in a
@@ -1366,6 +1372,13 @@ impl ExecdDriver {
         // Confirmations this tick or an earlier one queued as renewals go out
         // once the oldest has waited its interval (`RENEWAL_FLUSH_NS`).
         host.flush_truth_renewals(now)?;
+        // A kill switch that does not read held this tick's new risk: said
+        // apart from a kill (`kill_source.rs`).
+        if let Some(why) = self.kills.unreadable() {
+            report
+                .faults
+                .push(format!("{}: {why}", super::KILL_SOURCE_UNREADABLE));
+        }
         Ok(report)
     }
 

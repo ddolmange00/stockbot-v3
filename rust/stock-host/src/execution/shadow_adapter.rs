@@ -1475,13 +1475,18 @@ impl ShadowExecutionAdapter {
     /// Shadow venue's preflight and a paper venue priced on this tape
     /// (`kis_venue::PaperPreflight`) read the market through this one
     /// function, so the two are never told different stories about one
-    /// instant — and each order is judged under its own account's kill.
+    /// instant — and each order is judged under its own account's kill. An
+    /// account whose switch does not read holds a new-risk order
+    /// (`risk_increasing`, `Err`) and judges a protective one as under a kill
+    /// (`kill_source.rs`, "A switch that does not read is not a kill").
     pub(crate) fn market_inputs(
         &self,
         instrument: &InstrumentId,
         account_id: &str,
+        risk_increasing: bool,
         now_ns: i64,
     ) -> std::result::Result<MarketInputs, String> {
+        let kill = self.kills.kill(account_id).for_order(risk_increasing)?;
         let snapshot = self
             .snapshot_at(instrument, now_ns)
             .map_err(|error| error.to_string())?;
@@ -1503,12 +1508,7 @@ impl ShadowExecutionAdapter {
         Ok(MarketInputs {
             session_open,
             instrument_status,
-            market: MarketState::new(
-                snapshot.quality(),
-                snapshot.at_ns(),
-                self.kills.kill(account_id),
-                self.venue.stale,
-            ),
+            market: MarketState::new(snapshot.quality(), snapshot.at_ns(), kill, self.venue.stale),
             quote,
             at_ns: snapshot.at_ns(),
         })
@@ -2388,7 +2388,12 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
             .account(order.account_id())
             .map_err(|error| error.to_string())?;
         let plan = OrderPlan::of(handoff).map_err(|error| error.to_string())?;
-        let inputs = self.market_inputs(order.instrument_id(), order.account_id(), now_ns)?;
+        let inputs = self.market_inputs(
+            order.instrument_id(),
+            order.account_id(),
+            order.side() == Side::Buy,
+            now_ns,
+        )?;
 
         let broker = BrokerSnapshot::new(
             observed.truth(),

@@ -2806,8 +2806,10 @@ impl ShadowExecd {
     /// both processes are started with): `ARCHITECTURE.md` §5-2 keeps one kill
     /// row per account, written by the runtime alone, and an order the runtime
     /// admitted before a kill is still refused new risk here once the kill is
-    /// on. Every venue reads it under the order's own account, the rollover's
-    /// new ones included.
+    /// on. A switch that does not read holds a new-risk order unsent instead
+    /// (`execution/kill_source.rs`, the tick's `KILL_SOURCE_UNREADABLE`
+    /// fault). Every venue reads it under the order's own account, the
+    /// rollover's new ones included.
     #[must_use]
     pub fn reading_kills(mut self, kills: Arc<dyn KillSource>) -> ShadowExecd {
         self.driver.set_kill_source(&kills);

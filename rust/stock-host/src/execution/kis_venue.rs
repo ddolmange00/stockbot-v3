@@ -2982,6 +2982,7 @@ impl ExecutionAdapter for PaperPreflight<'_> {
         let inputs = self.tape.market_inputs(
             handoff.order.instrument_id(),
             handoff.order.account_id(),
+            handoff.order.side() == Side::Buy,
             now_ns,
         )?;
         let broker = BrokerSnapshot::new(

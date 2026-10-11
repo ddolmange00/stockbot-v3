@@ -3934,11 +3934,11 @@ fn entry_on(account: &AccountKey, intent_id: &str, limit: i64, revision: u64) ->
 struct Killed(BTreeSet<&'static str>);
 
 impl stock_host::execution::KillSource for Killed {
-    fn kill(&self, account_id: &str) -> stock_position::KillState {
+    fn kill(&self, account_id: &str) -> stock_host::execution::KillRead {
         if self.0.contains(account_id) {
-            stock_position::KillState::Engaged
+            stock_host::execution::KillRead::Engaged
         } else {
-            stock_position::KillState::Clear
+            stock_host::execution::KillRead::Clear
         }
     }
 }
@@ -3946,6 +3946,21 @@ impl stock_host::execution::KillSource for Killed {
 /// The source of [`Killed`] over `accounts`.
 fn killed(accounts: &[&'static str]) -> Arc<dyn stock_host::execution::KillSource> {
     Arc::new(Killed(accounts.iter().copied().collect()))
+}
+
+/// A kill source that does not read, for every account — what
+/// `RuntimeKillReader` answers when the runtime database is locked past its
+/// busy wait or does not open.
+struct Unreadable;
+
+impl stock_host::execution::KillSource for Unreadable {
+    fn kill(&self, _account_id: &str) -> stock_host::execution::KillRead {
+        stock_host::execution::KillRead::Unreadable("golden lock".to_owned())
+    }
+
+    fn unreadable(&self) -> Option<String> {
+        Some("golden lock".to_owned())
+    }
 }
 
 /// The `execution_events` of `intent` in execd's book, as stored.
@@ -4283,11 +4298,13 @@ fn each_accounts_kill_refuses_only_its_own_new_risk_at_execd() {
 
 /// (g4) Execd's kill source in production reads the runtime's own rows
 /// through, with the reader runtime admission uses: no rows is clear; a kill
-/// row no receipt wrote is unreadable, so engaged — and holds only its own
-/// account; a runtime database that does not open is engaged (§5-9).
+/// row no receipt wrote does not read — fail-closed for new risk, yet said as
+/// unreadable, not as a kill (safety-auditor 2026-10-11), and only for its own
+/// account; a runtime database that does not open is unreadable too, and the
+/// reason stays until a read answers again.
 #[test]
 fn the_runtime_kill_reader_reads_the_runtimes_rows_and_fails_closed() {
-    use stock_host::execution::{KillSource, RuntimeKillReader};
+    use stock_host::execution::{KillRead, KillSource, RuntimeKillReader};
     use stock_position::KillState;
 
     let mut rig = Rig::new();
@@ -4296,8 +4313,9 @@ fn the_runtime_kill_reader_reads_the_runtimes_rows_and_fails_closed() {
         .initialize_execution_account(&paper_kr(), money(OPENING), now)
         .unwrap();
     let reader = RuntimeKillReader::new(rig.dir.0.join("runtime.sqlite"));
-    assert_eq!(reader.kill(ACCOUNT), KillState::Clear, "no rows: clear");
-    assert_eq!(reader.kill(PAPER), KillState::Clear);
+    assert_eq!(reader.kill(ACCOUNT), KillRead::Clear, "no rows: clear");
+    assert_eq!(reader.kill(PAPER), KillRead::Clear);
+    assert_eq!(reader.unreadable(), None);
     rig.db(K::Runtime)
         .execute(
             "INSERT INTO kill_switch (account_id, engaged, reason, engaged_at_unix_s, actor) \
@@ -4305,17 +4323,30 @@ fn the_runtime_kill_reader_reads_the_runtimes_rows_and_fails_closed() {
             [PAPER],
         )
         .unwrap();
-    assert_eq!(reader.kill(PAPER), KillState::Engaged);
+    let read = reader.kill(PAPER);
+    assert!(matches!(read, KillRead::Unreadable(_)), "{read:?}");
+    assert!(
+        read.for_order(true)
+            .is_err_and(|held| held.starts_with("KILL_SOURCE_UNREADABLE")),
+        "a new-risk order is held"
+    );
+    assert_eq!(
+        read.for_order(false),
+        Ok(KillState::Engaged),
+        "a protective order passes as under a kill"
+    );
+    assert!(reader.unreadable().is_some(), "said while it does not read");
     assert_eq!(
         reader.kill(ACCOUNT),
-        KillState::Clear,
+        KillRead::Clear,
         "one account's row holds no other"
     );
+    assert_eq!(reader.unreadable(), None, "a read that answered clears it");
     let absent = RuntimeKillReader::new(rig.dir.0.join("no-such-runtime.sqlite"));
-    assert_eq!(
-        absent.kill(ACCOUNT),
-        KillState::Engaged,
-        "unreadable = engaged"
+    let read = absent.kill(ACCOUNT);
+    assert!(
+        matches!(&read, KillRead::Unreadable(why) if why.contains("does not open")),
+        "{read:?}"
     );
     assert!(
         !rig.dir.0.join("no-such-runtime.sqlite").exists(),
@@ -4642,6 +4673,107 @@ mod paper_audit {
         );
         // The entry's send and the exit's: the refused BUY sent nothing.
         assert_eq!(io.state().sent.len(), 2);
+    }
+
+    /// safety-auditor 2026-10-11: a kill switch that does not read (the
+    /// runtime database locked past the busy wait, or not opening) is not a
+    /// kill. A new paper BUY is held unsent — the host refuses its drive and
+    /// it stays queued, never `REJECTED` — while the held lot's protective
+    /// SELL goes out as under a kill; the tick states why apart from a kill
+    /// (`KILL_SOURCE_UNREADABLE`), and once the switch reads clear the held
+    /// BUY goes.
+    #[test]
+    fn a_kill_switch_that_does_not_read_holds_the_buy_and_still_sends_the_exit() {
+        let (mut rig, io, mut driver) = acked("paper-held-u", "0000032420", Some("00950"));
+        io.push_notice(
+            paper::fill_notice(
+                "0000032420",
+                u64::try_from(SHARES).unwrap(),
+                "69900",
+                "090010",
+            ),
+            sec(5),
+        );
+        rig.tick(&mut driver, sec(6));
+        assert_eq!(rig.order_state("paper-held-u"), "FILLED");
+        io.healthy(sec(7), 50_000_000, u64::try_from(SHARES).unwrap());
+        rig.tick(&mut driver, sec(8));
+        driver
+            .set_kill_source(&(Arc::new(Unreadable) as Arc<dyn stock_host::execution::KillSource>));
+
+        submit(&mut rig, "paper-new-u");
+        let lot = "lot-paper-held-u";
+        let revision = revision_of(&rig, PAPER);
+        let position = rig.lot_revision_on(PAPER, lot);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                exit_on(
+                    &paper_kr(),
+                    "paper-exit-u",
+                    lot,
+                    SHARES,
+                    None,
+                    revision,
+                    position,
+                ),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .unwrap();
+        rig.pump();
+        let held = rig.tick(&mut driver, sec(9));
+        rig.tick(&mut driver, sec(10));
+
+        assert_eq!(
+            rig.order_state("paper-new-u"),
+            "INTENT",
+            "held, not refused: {held:?}"
+        );
+        assert!(
+            held.refused
+                .iter()
+                .any(|refusal| refusal.intent_id == "paper-new-u"),
+            "{held:?}"
+        );
+        assert!(
+            held.faults
+                .iter()
+                .any(|fault| fault == "KILL_SOURCE_UNREADABLE: golden lock"),
+            "{:?}",
+            held.faults
+        );
+        assert!(
+            !events_of(&rig, "paper-new-u")
+                .iter()
+                .any(|event| event.contains("KILL_ENGAGED")),
+            "an unreadable switch is not a kill"
+        );
+        assert_eq!(rig.order_state("paper-exit-u"), "ACK");
+        assert!(
+            events_of(&rig, "paper-exit-u")
+                .iter()
+                .any(|event| event.contains("KILL_RISK_REDUCING_ONLY")),
+            "the exit ran as under a kill: {:?}",
+            events_of(&rig, "paper-exit-u")
+        );
+        // The entry's send and the exit's: the held BUY sent nothing.
+        assert_eq!(io.state().sent.len(), 2);
+
+        driver.set_kill_source(&killed(&[]));
+        io.push_answer(accepted("0000032421", Some("00950")));
+        let after = rig.tick(&mut driver, sec(11));
+        assert!(
+            !after
+                .faults
+                .iter()
+                .any(|fault| fault.starts_with("KILL_SOURCE_UNREADABLE")),
+            "{:?}",
+            after.faults
+        );
+        assert_eq!(rig.order_state("paper-new-u"), "ACK", "{after:?}");
+        assert_eq!(io.state().sent.len(), 3);
     }
 
     // ── LIVE-5 / LIVE-12 rows the 2026-10-11 audit found untested ──────────
