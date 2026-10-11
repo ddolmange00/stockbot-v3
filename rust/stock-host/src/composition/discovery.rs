@@ -99,9 +99,11 @@
 //!    the daily bars' price scale) and the latest completed `entry.trigger_tf`
 //!    close as the last price — [`SetupInputs`], [`setup_scenario`]. No judged
 //!    day, or a missing input, waits; a judged day without the pair closes it
-//!    (`DETECTION_ENDED`), a later detection of the pair supersedes it and an
-//!    earlier one waits, as for the breakout; every factory refusal closes it
-//!    as `STRUCTURE_LOST` with the refusal's code (`SETUP_NOT_LIVE`,
+//!    as `STRUCTURE_LOST` with the factory's `SETUP_NOT_LIVE` (the factory's
+//!    inputs cannot say the pair is absent, so the planner raises the
+//!    refusal); a later detection of the pair supersedes it and an earlier one
+//!    waits, as for the breakout; every factory refusal closes it as
+//!    `STRUCTURE_LOST` with the refusal's code (`SETUP_NOT_LIVE`,
 //!    `NO_INVALIDATION_STRUCTURE`, `STOP_TOO_WIDE`, `DEGENERATE_STOP`, …).
 //! 3. **Family.** None: Family v0 knows the two breakout detectors only, and a
 //!    setup package carries no eligible Family.
@@ -115,7 +117,8 @@
 //! |---|---|---|
 //! | the factory, the entry's tick rounding or a key-level kernel refuses | `STRUCTURE_LOST` | the refusal's code (`STALE_BREAKOUT`, `ENTRY_UNREACHABLE`, …, `KERNEL_REFUSED`; a setup's `SETUP_NOT_LIVE`, `NO_INVALIDATION_STRUCTURE`, `STOP_TOO_WIDE`, …) |
 //! | the calendar cannot place the latest `D1` bar in a trading week (it does not know a day of that week) | `STRUCTURE_LOST` | `CALENDAR_UNKNOWN` — the factory's code for a day the calendar does not know |
-//! | the breakout fact is `HEALTHY` and no detection is live; the setups fact is `HEALTHY`, judged and does not name the candidate's pair | `STRUCTURE_LOST` | `DETECTION_ENDED` |
+//! | the breakout fact is `HEALTHY` and no detection is live | `STRUCTURE_LOST` | `DETECTION_ENDED` |
+//! | the setups fact is `HEALTHY`, judged and does not name the candidate's pair | `STRUCTURE_LOST` | `SETUP_NOT_LIVE` — the setup factory's code, which the planner raises for a pair its inputs cannot carry |
 //! | the live detection (of the pair, for a setup) is a later one than the candidate was discovered from (an earlier one is not its own: it waits) | `SUPERSEDED` | `DETECTION_SUPERSEDED` |
 //! | the facts would expire at or before the decision instant | `HORIZON_EXPIRED` | `HORIZON_EXPIRED` |
 //!
@@ -160,8 +163,8 @@ use stock_domain::time::Pit4;
 use stock_strategy::ir::{NormalizedStrategyIr, RawIdentity};
 use stock_strategy::lifecycle::{
     BASE_MAX_ATR, BreakoutDetection, CandidateRecord, CandidateRegistry, DiscoverySignal,
-    FIRST_EPOCH, ScenarioFactory, ScenarioFacts, SetupInputs, SupportZone, SwingInputs,
-    classify_family_v0, setup_scenario, swing_scenario, trigger_level,
+    FIRST_EPOCH, FactoryRefusal, ScenarioFactory, ScenarioFacts, SetupInputs, SupportZone,
+    SwingInputs, classify_family_v0, setup_scenario, swing_scenario, trigger_level,
 };
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
@@ -977,9 +980,14 @@ fn compose_setup(
     let Some(pair) = package.rule.pair_of_scope(record.id().structural_scope()) else {
         return Step::Wait;
     };
-    // The judged day no longer names the pair: it stopped holding.
+    // The judged day no longer names the pair: it is not live. The factory's
+    // own refusal for it — its inputs cannot say "absent", so the planner
+    // raises it (`FactoryRefusal::SetupNotLive`).
     let Some(live) = judged.get(&pair) else {
-        return structure_lost(DETECTION_ENDED);
+        let refusal = FactoryRefusal::SetupNotLive {
+            reason: "the judged day does not name the candidate's pair",
+        };
+        return structure_lost(refusal.code());
     };
     // The candidate's detection is the one its creation names; a later one
     // replaced it, an earlier one is not its own.

@@ -572,7 +572,9 @@ fn an_observing_setup_candidate_gets_the_setup_factorys_facts() {
     assert!(again.scenario_facts.is_empty() && again.closes.is_empty());
 }
 
-/// A judged day that no longer names the candidate's pair ends it; a later
+/// A judged day that no longer names the candidate's pair ends it as a lost
+/// structure with the setup factory's `SETUP_NOT_LIVE` (the factory's inputs
+/// cannot say the pair is absent, so the planner raises it); a later
 /// detection of the pair supersedes it, and that detection is signalled once
 /// it closed.
 #[test]
@@ -590,7 +592,7 @@ fn a_judged_day_without_the_pair_ends_it_and_a_later_detection_supersedes_it() {
         [PlannedClose {
             candidate: id,
             why: CandidateTerminalReason::StructureLost,
-            code: "DETECTION_ENDED".to_string(),
+            code: "SETUP_NOT_LIVE".to_string(),
         }]
     );
 
