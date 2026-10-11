@@ -24,7 +24,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import re
 import subprocess
 import sys
 import time
@@ -33,6 +32,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 REPO = Path(__file__).resolve().parents[2]
@@ -159,68 +159,117 @@ def scan(market: str) -> None:
 
 
 # ---------------------------------------------------------------- build
+#
+# 메모리 ≤ 2 GB(PM 97 10-11): 스캔 청크마다 Arrow 로 필요한 행만 남기고(모집단 · 카탈로그 READY∧근접 · C6), 전조 특성은
+# 종목 묶음마다, 후보는 집합마다 Parquet 에 바로 쓴다. 결과는 한 번에 모두 읽던 판과 같다(행 순서까지): 같은 키 중복이 없음을
+# 청크마다 확인하고(있으면 멈춤), 특성은 전 종목 세션 축 위에서 열 묶음으로 계산한다(열마다 독립).
 
-def load_scan(market: str, keyed: pd.MultiIndex | None = None) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
-    rows, members, files = [], [], []
+SCAN_COLUMNS = ["as_of", "instrument", "setup", "timing", "fired", "entry", "invalidation", "close", "atr", "bucket"]
+SETUP_KEY = ["as_of", "instrument", "setup", "timing"]
+FEATURE_BATCH = 400
+
+
+def first_day(market: str) -> int:
+    """FIRST_DECISION 을 Date32(1970-01-01 부터 일 수)로."""
+    return (pd.Timestamp(str(FIRST_DECISION[market])) - EPOCH).days
+
+
+def load_scan(market: str) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[str]]:
+    """청크마다: 모집단 lane(보통주·실거래 종가·거래대금·첫 결정일) → 그 lane 의 스캔 행 중 카탈로그 쌍의 READY ∧ 근접 행과
+    C6 행(앵커 연구, 버킷 무관). 반환 = (카탈로그 후보 모양 행, C6 행, 모집단, 입력 파일)."""
+    shaped, c6s, pops, files = [], [], [], []
+    catalog_keys = pa.array(sorted(f"{s}:{t}" for s, t in PAIR_PACKAGE))
     for path in sorted((OUT / "scan").glob(f"scan_{market}_*.parquet")):
         if path.name.endswith(".members.parquet"):
             continue
         mpath = path.with_suffix(".members.parquet")
-        r = pq.read_table(path, columns=["as_of", "instrument", "setup", "timing", "fired", "entry",
-                                          "invalidation", "close", "atr", "bucket"]).to_pandas()
-        r["setup"] = r["setup"].astype("category")
-        r["timing"] = r["timing"].astype("category")
-        rows.append(r)
-        members.append(pq.read_table(mpath, columns=["as_of", "instrument", "turnover20", "close_raw",
-                                                     "baseline"]).to_pandas())
         files += [str(path.relative_to(REPO)), str(mpath.relative_to(REPO))]
-    if not members:
+        m = pq.read_table(mpath, columns=["as_of", "instrument", "turnover20", "close_raw", "baseline"])
+        keep = pc.and_(pc.and_(pc.match_substring_regex(m["instrument"], r"^[0-9A-Z]{5}0$"),
+                               pc.greater_equal(m["close_raw"], MIN_PRICE[market])),
+                       pc.and_(pc.greater_equal(m["turnover20"], MIN_TURNOVER[market]),
+                               pc.greater_equal(m["as_of"], first_day(market))))
+        p = m.filter(keep).select(["as_of", "instrument", "baseline"]).to_pandas()
+        p = p.drop_duplicates(["as_of", "instrument"])
+        t = pq.read_table(path, columns=SCAN_COLUMNS)
+        counts = t.group_by(SETUP_KEY).aggregate([([], "count_all")])
+        if counts.num_rows != t.num_rows:
+            raise SystemExit(f"{path.name}: 같은 (as_of, instrument, setup, timing) 행이 둘 이상 — 청크 필터가 순서 의존이 된다")
+        del counts
+        key = pc.binary_join_element_wise(t["setup"], pc.utf8_slice_codeunits(t["timing"], 0, 2), ":")
+        cat = pc.and_(pc.is_in(key, value_set=catalog_keys), pc.equal(t["bucket"], "READY"))
+        c6 = pc.equal(t["setup"], "C6_SURGE_PULLBACK")
+        r = t.filter(pc.or_(cat, c6)).to_pandas()
+        del t, key, cat, c6
+        r = r.merge(p[["as_of", "instrument"]], on=["as_of", "instrument"], how="inner", sort=False)
+        r["decided"] = ymd_of_d32(r["as_of"])
+        c6s.append(r.loc[r["setup"] == "C6_SURGE_PULLBACK", ["decided", "instrument", "invalidation"]])
+        r = r[r["bucket"] == "READY"]
+        ok = np.zeros(len(r), dtype=bool)
+        for timing, idx in r.groupby("timing", sort=False).indices.items():
+            g = r.iloc[idx]
+            ok[idx] = within_reach(str(timing), g["entry"].to_numpy(), g["invalidation"].to_numpy(),
+                                   g["close"].to_numpy(), g["atr"].to_numpy())
+        r = r[ok]
+        r = r[[s in PAIR_PACKAGE_SHORT for s in zip(r["setup"], r["timing"].str[:2], strict=True)]]
+        shaped.append(r[["decided", "instrument", "setup", "timing", "entry", "invalidation", "fired", "as_of"]])
+        p["decided"] = ymd_of_d32(p["as_of"])
+        pops.append(p[["decided", "instrument", "baseline"]])
+        log(f"  {path.name}: 모집단 {len(p):,} · 카탈로그 후보 모양 {len(r):,}")
+    if not pops:
         raise SystemExit("scan 결과 없음 — 먼저 scan")
-    m = pd.concat(members, ignore_index=True).drop_duplicates(["as_of", "instrument"])
-    r = pd.concat(rows, ignore_index=True).drop_duplicates(["as_of", "instrument", "setup", "timing"])
-    return r, m, files
+    pop = pd.concat(pops, ignore_index=True)
+    pop["instrument"] = pop["instrument"].astype("category")
+    shaped_rows = pd.concat(shaped, ignore_index=True)
+    c6_rows = pd.concat(c6s, ignore_index=True)
+    return shaped_rows, c6_rows, pop, files
 
 
-def population(m: pd.DataFrame, market: str) -> pd.DataFrame:
-    common = m["instrument"].map(lambda i: bool(re.fullmatch(r"[0-9A-Z]{5}0", i)))
-    keep = common & (m["close_raw"] >= MIN_PRICE[market]) & (m["turnover20"] >= MIN_TURNOVER[market])
-    p = m[keep].copy()
-    p["decided"] = ymd_of_d32(p["as_of"])
-    return p[p["decided"] >= FIRST_DECISION[market]]
+PAIR_PACKAGE_SHORT = set(PAIR_PACKAGE)
 
 
 def precursor_hits(market: str, pop: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    """오늘 뷰에서 dd_h20/60·ma20r/60r (mover_features 정의 그대로) → 규칙 적중(모집단 안)."""
-    ids = sorted(pop["instrument"].unique())
+    """오늘 뷰에서 dd_h20/60·ma20r/60r (mover_features 정의 그대로) → 규칙 적중(모집단 안). 패널은 전 종목 세션 축 그대로,
+    특성은 열 묶음마다(열마다 독립이라 한 번에 계산한 값과 같다)."""
+    ids = sorted(pop["instrument"].astype(str).unique())
     p = afs.read_panel(market, ids, str(pd.Timestamp.today().date()))
-    c, h, seg = p["close"], p["high"], p["seg"]
+    close, high, segs = p["close"], p["high"], p["seg"]
+    del p
+    keyed = pd.MultiIndex.from_arrays([pop["decided"].to_numpy(), pop["instrument"].astype(str).to_numpy()])
+    found: dict[str, list[pd.DataFrame]] = {name: [] for name in PRECURSORS}
+    for at in range(0, len(ids), FEATURE_BATCH):
+        cols = ids[at: at + FEATURE_BATCH]
+        c, h, seg = close[cols], high[cols], segs[cols]
 
-    def ok(n: int) -> pd.DataFrame:
-        return seg.eq(seg.shift(n))
+        def ok(n: int, seg: pd.DataFrame = seg) -> pd.DataFrame:
+            return seg.eq(seg.shift(n))
 
-    def mean(x: pd.DataFrame, n: int) -> pd.DataFrame:
-        return x.rolling(n, min_periods=int(n * 0.9)).mean().where(ok(n - 1))
+        def mean(x: pd.DataFrame, n: int) -> pd.DataFrame:
+            return x.rolling(n, min_periods=int(n * 0.9)).mean().where(ok(n - 1))
 
-    feat = {
-        "dd_h20": (c / h.rolling(20, min_periods=18).max() - 1).where(ok(19)),
-        "dd_h60": (c / h.rolling(60, min_periods=54).max() - 1).where(ok(59)),
-        "ma20r": c / mean(c, 20) - 1,
-        "ma60r": c / mean(c, 60) - 1,
-    }
-    keyed = pd.MultiIndex.from_frame(pop[["decided", "instrument"]])
+        feat = {
+            "dd_h20": (c / h.rolling(20, min_periods=18).max() - 1).where(ok(19)),
+            "dd_h60": (c / h.rolling(60, min_periods=54).max() - 1).where(ok(59)),
+            "ma20r": c / mean(c, 20) - 1,
+            "ma60r": c / mean(c, 60) - 1,
+        }
+        for name, conds in PRECURSORS.items():
+            hit = None
+            for col, op, thr in conds:
+                x = feat[col]
+                cond = (x <= thr) if op == "<=" else (x >= thr)
+                hit = cond if hit is None else (hit & cond)
+            stacked = hit.stack()
+            df = stacked[stacked].reset_index()
+            df.columns = ["session", "instrument", "hit"]
+            df["decided"] = df["session"].dt.strftime("%Y%m%d").astype("int32")
+            df = df[pd.MultiIndex.from_frame(df[["decided", "instrument"]]).isin(keyed)]
+            found[name].append(df[["decided", "instrument"]])
+        del feat
     out = {}
-    for name, conds in PRECURSORS.items():
-        hit = None
-        for col, op, thr in conds:
-            x = feat[col]
-            cond = (x <= thr) if op == "<=" else (x >= thr)
-            hit = cond if hit is None else (hit & cond)
-        stacked = hit.stack()
-        df = stacked[stacked].reset_index()
-        df.columns = ["session", "instrument", "hit"]
-        df["decided"] = df["session"].dt.strftime("%Y%m%d").astype("int32")
-        df = df[pd.MultiIndex.from_frame(df[["decided", "instrument"]]).isin(keyed)]
-        out[name] = df[["decided", "instrument"]].reset_index(drop=True)
+    for name, parts in found.items():
+        df = pd.concat(parts, ignore_index=True).sort_values(["decided", "instrument"], kind="stable")
+        out[name] = df.reset_index(drop=True)
         log(f"  {name}: {len(out[name]):,} 종목-세션 적중(모집단 안)")
     return out
 
@@ -245,116 +294,146 @@ def cooldown(df: pd.DataFrame, index_of: dict[int, int]) -> pd.DataFrame:
     return df[keep].drop(columns="t").sort_values(["decided", "instrument"]).reset_index(drop=True)
 
 
-def anchor_rows(df: pd.DataFrame, anchors: tuple, source: str) -> list[dict]:
-    out = []
-    surge = df["surge_low"].to_numpy() if "surge_low" in df else np.full(len(df), np.nan)
-    for inst, d, s in zip(df["instrument"], df["decided"], surge, strict=True):
-        for tcode, trigger, window in TRIGGERS:
-            for acode, rule, n in anchors:
-                if acode == "A3":
-                    if not np.isfinite(s):
-                        continue
-                    x = {"x_rule": "GIVEN", "x_given": float(s), "x_sessions": None}
-                else:
-                    x = {"x_rule": rule, "x_given": None, "x_sessions": n}
-                variant = f"{tcode}{acode}"
-                out.append({"candidate_id": f"{source}|{variant}|{inst}|{int(d)}", "instrument": inst,
-                            "decided": int(d), "source": source, "variant": variant, "trigger": trigger,
-                            "window": window, "entry_line": None, "x_from": None, "x_to": None,
-                            "chase_bp": None, "fired": None, **x})
-    return out
+def frame(rows: dict[str, object], n: int) -> pa.Table:
+    """SCHEMA 의 열 순서·타입으로(빠진 열은 null)."""
+    arrays = []
+    for field in SCHEMA:
+        value = rows.get(field.name)
+        if value is None:
+            arrays.append(pa.nulls(n, type=field.type))
+        else:
+            arrays.append(pa.array(value, type=field.type))
+    return pa.Table.from_arrays(arrays, schema=SCHEMA)
 
 
-def control_rows(kept: pd.DataFrame, pool: dict[int, np.ndarray], name: str, anchors: tuple,
-                 triggers: tuple) -> tuple[list[dict], int]:
+def expand(inst: np.ndarray, decided: np.ndarray, surge: np.ndarray | None, combos: list[tuple],
+           source: str) -> pa.Table:
+    """(종목, 결정일) × (트리거, 앵커) — 한 종목-결정일 안에서 트리거 → 앵커 순(옛 dict 루프와 같은 행 순서).
+    앵커 A3 는 급등일 저가가 있는 행만."""
+    k = len(combos)
+    inst_r = np.repeat(inst.astype(object), k)
+    dec_r = np.repeat(decided.astype(np.int64), k)
+    pick = np.tile(np.arange(k), len(inst))
+    tcode = np.array([c[0] for c in combos], dtype=object)[pick]
+    trigger = np.array([c[1] for c in combos], dtype=object)[pick]
+    window = np.array([c[2] for c in combos], dtype=np.int64)[pick]
+    acode = np.array([c[3] for c in combos], dtype=object)[pick]
+    rule = np.array([c[4] for c in combos], dtype=object)[pick]
+    nsess = np.array([np.nan if c[5] is None else c[5] for c in combos], dtype=float)[pick]
+    surge_r = np.repeat(surge, k) if surge is not None else np.full(len(inst_r), np.nan)
+    keep = (acode != "A3") | np.isfinite(surge_r)
+    inst_r, dec_r, tcode, trigger, window, acode, rule, nsess, surge_r = (
+        a[keep] for a in (inst_r, dec_r, tcode, trigger, window, acode, rule, nsess, surge_r))
+    a3 = acode == "A3"
+    variant = tcode + acode
+    ids = [f"{source}|{v}|{i}|{d}" for v, i, d in zip(variant, inst_r, dec_r, strict=True)]
+    n = len(ids)
+    return frame({
+        "candidate_id": ids, "instrument": inst_r.tolist(), "decided": dec_r.tolist(), "source": [source] * n,
+        "variant": variant.tolist(), "trigger": trigger.tolist(), "window": window.tolist(),
+        "x_rule": np.where(a3, "GIVEN", rule).tolist(),
+        "x_given": [float(s) if g else None for s, g in zip(surge_r, a3, strict=True)],
+        "x_sessions": [None if (g or not np.isfinite(s)) else int(s) for s, g in zip(nsess, a3, strict=True)],
+    }, n)
+
+
+def combos_of(triggers: tuple, anchors: tuple) -> list[tuple]:
+    return [(tc, trig, win, ac, rule, n) for tc, trig, win in triggers for ac, rule, n in anchors]
+
+
+def anchor_table(df: pd.DataFrame, anchors: tuple, source: str) -> pa.Table:
+    surge = df["surge_low"].to_numpy(dtype=float) if "surge_low" in df else None
+    return expand(df["instrument"].astype(str).to_numpy(), df["decided"].to_numpy(), surge,
+                  combos_of(TRIGGERS, anchors), source)
+
+
+def control_table(kept: pd.DataFrame, pool: dict[int, np.ndarray], name: str, anchors: tuple,
+                  triggers: tuple) -> tuple[pa.Table, int]:
     rng = np.random.Generator(np.random.PCG64([SEED, sum(map(ord, name))]))
-    draws = []
+    draws: list[tuple[int, str]] = []
     for d, k in kept.groupby("decided").size().sort_index().items():
         cand = pool.get(int(d))
         if cand is None or len(cand) == 0:
             continue
         pick = rng.choice(cand, size=min(int(k), len(cand)), replace=False)
         draws += [(int(d), str(i)) for i in sorted(pick)]
-    source = f"R0_{name}"
-    out = []
-    for d, inst in draws:
-        for tcode, trigger, window in triggers:
-            for acode, rule, n in anchors:
-                variant = f"{tcode}{acode}"
-                out.append({"candidate_id": f"{source}|{variant}|{inst}|{d}", "instrument": inst, "decided": d,
-                            "source": source, "variant": variant, "trigger": trigger, "window": window,
-                            "entry_line": None, "x_rule": rule, "x_from": None, "x_to": None, "x_given": None,
-                            "x_sessions": n, "chase_bp": None, "fired": None})
-    return out, len(draws)
+    inst = np.array([i for _, i in draws], dtype=object)
+    decided = np.array([d for d, _ in draws], dtype=np.int64)
+    return expand(inst, decided, None, combos_of(triggers, anchors), f"R0_{name}"), len(draws)
 
 
 def build(market: str) -> None:
-    r, m, files = load_scan(market)
-    pop = population(m, market)
+    shaped, c6, pop, files = load_scan(market)
     sessions = sorted(pop["decided"].unique())
     index_of = {int(d): i for i, d in enumerate(sessions)}
     log(f"모집단 {len(pop):,} 종목-세션 · 결정일 {sessions[0]}~{sessions[-1]} ({len(sessions):,})")
-    keyed = pd.MultiIndex.from_frame(pop[["decided", "instrument"]])
-    r["decided"] = ymd_of_d32(r["as_of"])
-    r = r[pd.MultiIndex.from_frame(r[["decided", "instrument"]]).isin(keyed)]
-    pool = {int(d): g["instrument"].to_numpy() for d, g in pop.groupby("decided")}
-    rows: list[dict] = []
+    pool = {int(d): g["instrument"].astype(str).to_numpy() for d, g in pop.groupby("decided", observed=True)}
     summary: dict = {"catalog": {}, "anchor_study": {}, "controls": {}}
-
-    # 카탈로그: (셋업, 타이밍) 쌍마다 러너가 후보로 만드는 행(candidate-shaped)만, 그 행의 E·X 그대로
-    for (setup, timing), g in r.groupby(["setup", "timing"], observed=True):
-        timing = str(timing)
-        if timing not in TIMING_TRIGGER:
-            continue
-        key = (str(setup), timing[:2])
-        if key not in PAIR_PACKAGE:
-            log(f"  {setup}:{timing[:2]}: STR-31 §2 표에 없음 — 건너뜀")
-            continue
-        package, chase = PAIR_PACKAGE[key]
-        trigger = TIMING_TRIGGER[timing]
-        pair = f"{setup}:{timing[:2]}"
-        shaped = (g["bucket"].astype(str) == "READY").to_numpy() & within_reach(
-            timing, g["entry"].to_numpy(), g["invalidation"].to_numpy(), g["close"].to_numpy(), g["atr"].to_numpy())
-        g = g[shaped]
-        kept = cooldown(g[["decided", "instrument", "entry", "invalidation", "fired"]], index_of)
-        for inst, d, e, x, fired in zip(kept["instrument"], kept["decided"], kept["entry"], kept["invalidation"],
-                                        kept["fired"], strict=True):
-            rows.append({"candidate_id": f"{pair}|OWN|{inst}|{int(d)}", "instrument": inst, "decided": int(d),
-                         "source": pair, "variant": "OWN", "trigger": trigger,
-                         "window": 1 if trigger == "T6_ONE_SHOT" else WINDOW,
-                         "entry_line": float(e), "x_rule": "GIVEN", "x_from": None, "x_to": None,
-                         "x_given": float(x), "x_sessions": None, "chase_bp": chase, "fired": bool(fired)})
-        ctl, n_ctl = control_rows(kept, pool, pair, (ANCHORS[1],), (TRIGGERS[0],))
-        rows += ctl
-        summary["catalog"][pair] = {"shaped": int(len(g)), "kept": int(len(kept)), "trigger": trigger,
-                                    "package": package, "chase_bp": chase,
-                                    "ladder_dependent": key in LADDER_DEPENDENT}
-        summary["controls"][f"R0_{pair}"] = n_ctl
-        log(f"  {pair}: {len(g):,} → {len(kept):,} (대조 {n_ctl:,})")
-
-    # 앵커 연구: BASE · C6 · P1 · P2
-    study: dict[str, pd.DataFrame] = {"BASE": pop.loc[pop["baseline"], ["decided", "instrument"]]}
-    c6 = r[r["setup"] == "C6_SURGE_PULLBACK"][["decided", "instrument", "invalidation"]]
-    study["C6"] = c6.rename(columns={"invalidation": "surge_low"}).drop_duplicates(["decided", "instrument"])
-    study.update(precursor_hits(market, pop))
-    for name, df in study.items():
-        kept = cooldown(df, index_of)
-        anchors = ANCHORS + ((("A3", "GIVEN", None),) if name == "C6" else ())
-        rows += anchor_rows(kept, anchors, name)
-        ctl, n_ctl = control_rows(kept, pool, name, ANCHORS, TRIGGERS)
-        rows += ctl
-        summary["anchor_study"][name] = {"raw": int(len(df)), "kept": int(len(kept)),
-                                         "variants": len(TRIGGERS) * len(anchors)}
-        summary["controls"][f"R0_{name}"] = n_ctl
-        log(f"  {name}: {len(df):,} → {len(kept):,} (대조 {n_ctl:,})")
-
-    table = pa.Table.from_pylist(rows, schema=SCHEMA)
     target = OUT / f"candidates_{market}.parquet"
-    pq.write_table(table, target, compression="zstd")
+    tmp = target.with_suffix(".parquet.partial")
+    written = 0
+    with pq.ParquetWriter(tmp, SCHEMA, compression="zstd") as writer:
+
+        def put(table: pa.Table) -> None:
+            nonlocal written
+            if table.num_rows:
+                writer.write_table(table)
+                written += table.num_rows
+
+        # 카탈로그: (셋업, 타이밍) 쌍마다 러너가 후보로 만드는 행(candidate-shaped)만, 그 행의 E·X 그대로
+        shaped["setup"] = shaped["setup"].astype("category")
+        shaped["timing"] = shaped["timing"].astype("category")
+        for (setup, timing), g in shaped.groupby(["setup", "timing"], observed=True):
+            timing = str(timing)
+            if timing not in TIMING_TRIGGER:
+                continue
+            key = (str(setup), timing[:2])
+            package, chase = PAIR_PACKAGE[key]
+            trigger = TIMING_TRIGGER[timing]
+            pair = f"{setup}:{timing[:2]}"
+            kept = cooldown(g[["decided", "instrument", "entry", "invalidation", "fired"]].assign(
+                instrument=g["instrument"].astype(str)), index_of)
+            n = len(kept)
+            ids = [f"{pair}|OWN|{i}|{int(d)}" for i, d in zip(kept["instrument"], kept["decided"], strict=True)]
+            put(frame({
+                "candidate_id": ids, "instrument": kept["instrument"].tolist(),
+                "decided": kept["decided"].astype("int64").tolist(), "source": [pair] * n, "variant": ["OWN"] * n,
+                "trigger": [trigger] * n, "window": [1 if trigger == "T6_ONE_SHOT" else WINDOW] * n,
+                "entry_line": kept["entry"].astype(float).tolist(), "x_rule": ["GIVEN"] * n,
+                "x_given": kept["invalidation"].astype(float).tolist(), "chase_bp": [chase] * n,
+                "fired": kept["fired"].astype(bool).tolist(),
+            }, n))
+            ctl, n_ctl = control_table(kept, pool, pair, (ANCHORS[1],), (TRIGGERS[0],))
+            put(ctl)
+            summary["catalog"][pair] = {"shaped": len(g), "kept": int(n), "trigger": trigger,
+                                        "package": package, "chase_bp": chase,
+                                        "ladder_dependent": key in LADDER_DEPENDENT}
+            summary["controls"][f"R0_{pair}"] = n_ctl
+            log(f"  {pair}: {len(g):,} → {n:,} (대조 {n_ctl:,})")
+        del shaped
+
+        # 앵커 연구: BASE · C6 · P1 · P2
+        study: dict[str, pd.DataFrame] = {
+            "BASE": pop.loc[pop["baseline"], ["decided", "instrument"]].assign(
+                instrument=lambda x: x["instrument"].astype(str)),
+            "C6": c6.rename(columns={"invalidation": "surge_low"}).drop_duplicates(["decided", "instrument"]),
+        }
+        study.update(precursor_hits(market, pop))
+        for name, df in study.items():
+            kept = cooldown(df, index_of)
+            anchors = ANCHORS + ((("A3", "GIVEN", None),) if name == "C6" else ())
+            put(anchor_table(kept, anchors, name))
+            ctl, n_ctl = control_table(kept, pool, name, ANCHORS, TRIGGERS)
+            put(ctl)
+            summary["anchor_study"][name] = {"raw": len(df), "kept": len(kept),
+                                             "variants": len(TRIGGERS) * len(anchors)}
+            summary["controls"][f"R0_{name}"] = n_ctl
+            log(f"  {name}: {len(df):,} → {len(kept):,} (대조 {n_ctl:,})")
+    tmp.replace(target)
     head = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True, text=True,
                           check=False).stdout.strip()
     summary.update({
-        "schema": "l2_candidates.v1", "market": market, "rows": table.num_rows, "seed": SEED,
+        "schema": "l2_candidates.v1", "market": market, "rows": written, "seed": SEED,
         "cooldown": COOLDOWN, "catalog_window": WINDOW, "contract": "plan/impl/STR-31-setups.md (8110d896)",
         "population": {"min_turnover20": MIN_TURNOVER[market], "min_close_raw": MIN_PRICE[market],
                        "common": "[0-9A-Z]{5}0", "first_decision": FIRST_DECISION[market],
@@ -365,7 +444,7 @@ def build(market: str) -> None:
     })
     (OUT / f"candidates_{market}.summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1),
                                                          encoding="utf-8")
-    log(f"후보 {table.num_rows:,}행 → {target} sha256 {summary['output_sha256'][:16]}")
+    log(f"후보 {written:,}행 → {target} sha256 {summary['output_sha256'][:16]}")
 
 
 def main() -> None:
