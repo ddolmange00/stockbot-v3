@@ -215,6 +215,13 @@ pub struct Candidate {
     pub entry_line: Option<f64>,
     /// How `X` is found.
     pub x_rule: XRule,
+    /// `LINE_CROSS`'s chase cap in bp of the line; `None` = the runner's
+    /// breakout cap ([`LINE_CROSS_CHASE_BP`]). The scan-setups catalog's own
+    /// is 500 (`setups::CHASE_CAP`).
+    pub chase_bp: Option<u32>,
+    /// The setup's signal completed on `T` (`SetupHit::fired`): a
+    /// `CLOSE_CONFIRM` candidate fills at `T`'s close (`setups::track`).
+    pub fired: bool,
 }
 
 /// How a row ended.
@@ -904,8 +911,8 @@ enum NoFill {
 }
 
 /// The buy-stop limit `tick_floor(line × (1 + chase))` (`plan.rs` sizing).
-fn chase_limit(market: MarketId, line: Price) -> Option<Price> {
-    let raw = (i128::from(line.raw()) * (BP + i128::from(LINE_CROSS_CHASE_BP))).div_euclid(BP);
+fn chase_limit(market: MarketId, line: Price, chase_bp: u32) -> Option<Price> {
+    let raw = (i128::from(line.raw()) * (BP + i128::from(chase_bp))).div_euclid(BP);
     round_to_market_tick(
         market,
         Price::new(i64::try_from(raw).ok()?, line.scale()).ok()?,
@@ -921,13 +928,28 @@ fn find_fill(
     plan: &ManagePlan,
     bars: &[Bar],
     t: usize,
-    trigger: Trigger,
-    window: u32,
+    candidate: &Candidate,
     line: Option<Price>,
     x: Price,
 ) -> Result<Fill, NoFill> {
     let market = plan.market;
+    let (trigger, window) = (candidate.trigger, candidate.window);
     let buy = |price: Price| slipped(market, price, plan.slippage, Side::Buy);
+    // A close confirmation already complete at `T` fills at its close.
+    if trigger == Trigger::CloseConfirm
+        && candidate.fired
+        && let Some(line) = line
+        && bars[t].close().raw() >= line.raw()
+    {
+        let price = buy(bars[t].close()).ok_or(NoFill::Arithmetic)?;
+        return Ok(Fill {
+            index: t,
+            price,
+            at_close: true,
+            intraday: false,
+            anchor: line,
+        });
+    }
     if trigger == Trigger::AtClose {
         let price = buy(bars[t].close()).ok_or(NoFill::Arithmetic)?;
         return Ok(Fill {
@@ -939,7 +961,16 @@ fn find_fill(
         });
     }
     let cap = match (trigger, line) {
-        (Trigger::LineCross, Some(line)) => Some(chase_limit(market, line).ok_or(NoFill::Arithmetic)?),
+        (Trigger::LineCross, Some(line)) => Some(
+            chase_limit(
+                market,
+                line,
+                candidate
+                    .chase_bp
+                    .unwrap_or(u32::try_from(LINE_CROSS_CHASE_BP).unwrap_or(300)),
+            )
+            .ok_or(NoFill::Arithmetic)?,
+        ),
         _ => None,
     };
     let window = usize::try_from(window.max(1)).unwrap_or(usize::MAX);
@@ -1236,7 +1267,7 @@ pub fn simulate(plan: &ManagePlan, lane: &Lane, candidate: &Candidate) -> Trade 
     if below_x(bars[t].close(), x, plan.confirm_buffer_bps) {
         return stop_with(trade, Status::Refused, "INVALIDATED_AT_DECISION");
     }
-    let fill = match find_fill(plan, bars, t, candidate.trigger, candidate.window, line, x) {
+    let fill = match find_fill(plan, bars, t, candidate, line, x) {
         Ok(fill) => fill,
         Err(NoFill::Expired) => return stop_with(trade, Status::NotEntered, "EXPIRED"),
         Err(NoFill::Invalidated) => {
@@ -1512,6 +1543,13 @@ pub fn read_candidates(path: &Path) -> Result<(Vec<Candidate>, Vec<u8>), L2Error
         let x_sessions = batch
             .column_by_name("x_sessions")
             .and_then(|array| array.as_any().downcast_ref::<Int32Array>());
+        // Optional: the setup's chase cap and its "fired at T".
+        let chase_bp = batch
+            .column_by_name("chase_bp")
+            .and_then(|array| array.as_any().downcast_ref::<Int32Array>());
+        let fired = batch
+            .column_by_name("fired")
+            .and_then(|array| array.as_any().downcast_ref::<BooleanArray>());
         for i in 0..batch.num_rows() {
             let candidate_id = id.value(i).to_owned();
             if !seen.insert(candidate_id.clone()) {
@@ -1548,6 +1586,12 @@ pub fn read_candidates(path: &Path) -> Result<(Vec<Candidate>, Vec<u8>), L2Error
                 }
                 _ => return Err(bad("unknown x_rule")),
             };
+            let chase_bp = chase_bp
+                .filter(|column| !column.is_null(i))
+                .map(|column| u32::try_from(column.value(i)))
+                .transpose()
+                .map_err(|_| bad("chase_bp is negative"))?;
+            let fired = fired.is_some_and(|column| !column.is_null(i) && column.value(i));
             out.push(Candidate {
                 candidate_id,
                 instrument: instrument.value(i).to_owned(),
@@ -1558,6 +1602,8 @@ pub fn read_candidates(path: &Path) -> Result<(Vec<Candidate>, Vec<u8>), L2Error
                 window,
                 entry_line,
                 x_rule,
+                chase_bp,
+                fired,
             });
         }
     }
@@ -1979,6 +2025,8 @@ mod tests {
             window: 3,
             entry_line: None,
             x_rule: x,
+            chase_bp: None,
+            fired: false,
         }
     }
 
