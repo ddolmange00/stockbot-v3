@@ -229,20 +229,35 @@ fn the_eight_setup_packages_compile() {
             .map(|requirement| requirement.capability.as_str())
             .collect();
         let trigger_bars = format!("OHLCV.{}", trigger.code());
-        let mut wanted = vec![
+        for capability in [
             SETUPS_CAPABILITY,
             "OHLCV.D1",
             "OHLCV.W1",
             trigger_bars.as_str(),
-        ];
-        if rule == DiscoveryRule::D1SetupsBreakoutV1 {
-            wanted.extend(["SESSION.ACTIVITY", "STRUCTURE.ZONES"]);
-        }
-        for capability in wanted {
+        ] {
             assert!(
                 required.contains(capability),
                 "{name} requires {capability}"
             );
+        }
+        // S04 1.5.0 reads the session activity (its T2 guards) and the zones.
+        // Declared, required or optional: a required one that is not fresh
+        // holds every candidate at the scan's readiness step, T3 included —
+        // the package's choice, not this golden's.
+        if rule == DiscoveryRule::D1SetupsBreakoutV1 {
+            let declared: BTreeSet<&str> = ir
+                .data_contract
+                .required
+                .iter()
+                .chain(&ir.data_contract.optional)
+                .map(|requirement| requirement.capability.as_str())
+                .collect();
+            for capability in ["SESSION.ACTIVITY", "STRUCTURE.ZONES"] {
+                assert!(
+                    declared.contains(capability),
+                    "{name} declares {capability}"
+                );
+            }
         }
         let pm = position_policy_params(ir)
             .expect("the position policy")
