@@ -411,6 +411,8 @@ export interface PositionRow {
   kill: string;
   protection_due_at: string | null;
   exit_orders: number;
+  /** LIVE-12 — 리듀서가 이 로트에 반영한 기업행동(재기준) — 상태 `PROVISIONAL`(브로커 보유 수량 대기)·`CONFIRMED`. 옛 서버 = 빈 목록. */
+  capital_actions: CapitalAction[];
   applied_cursor: number;
   row_version: number;
   updated_at: string | null;
@@ -524,6 +526,38 @@ export function parseTodayRealized(value: unknown, path: string): TodayRealized 
   };
 }
 
+/** 로트의 기업행동 재기준 한 건(LIVE-12, 러너 리듀서 상태 그대로). */
+export interface CapitalAction {
+  action_id: string;
+  revision: number;
+  ex_date: string;
+  qty_factor: string;
+  price_factor: string;
+  qty_before: string | null;
+  expected_qty: string | null;
+  fraction_rem: number | null;
+  removed_cost: string | null;
+  status: string;
+  corrections: number;
+}
+
+function parseCapitalAction(v: unknown, p: string): CapitalAction {
+  const o = obj(v, p);
+  return {
+    action_id: str(has(o, 'action_id', p), `${p}.action_id`),
+    revision: num(has(o, 'revision', p), `${p}.revision`),
+    ex_date: str(has(o, 'ex_date', p), `${p}.ex_date`),
+    qty_factor: str(has(o, 'qty_factor', p), `${p}.qty_factor`),
+    price_factor: str(has(o, 'price_factor', p), `${p}.price_factor`),
+    qty_before: decimalOrNull(opt(o, 'qty_before'), `${p}.qty_before`),
+    expected_qty: decimalOrNull(opt(o, 'expected_qty'), `${p}.expected_qty`),
+    fraction_rem: intOrNull(opt(o, 'fraction_rem'), `${p}.fraction_rem`),
+    removed_cost: decimalOrNull(opt(o, 'removed_cost'), `${p}.removed_cost`),
+    status: str(has(o, 'status', p), `${p}.status`),
+    corrections: num(has(o, 'corrections', p), `${p}.corrections`),
+  };
+}
+
 export interface ThesisMemory {
   stage: string | null;
   starter: boolean | null;
@@ -541,6 +575,15 @@ export interface ThesisMemory {
   x_not_ready: string | null;
   x_exit: string | null;
   ladder_wait_sessions: number | null;
+  /** §4-1 재무장 — 사다리 leg 마다 보낸 거래일·취소로 끝난 시각(러너 관리 기록 그대로). 옛 서버 = 빈 목록. */
+  ladder_legs: { intent_id: string; sent_on: string | null; ended_at: string | null }[];
+  /** leg 를 두는 시한(시나리오 Horizon, 진입 때 고정). */
+  ladder_horizon: string | null;
+  /** 재무장이 끝난 사유 코드(`KILL` · `SCENARIO_CLOSED`) — 없으면 null. */
+  rearm_off: string | null;
+  /** LIVE-12 — 기업행동 반영 거절(경보), 반영 안 된 기업행동 의심 시작 시각. 옛 서버 = null. */
+  ca_refused: boolean | null;
+  ca_suspect_since: string | null;
   working_exits: unknown;
   contradicted: boolean | null;
 }
@@ -623,6 +666,18 @@ export function parseThesis(value: unknown, path: string): Thesis | null {
               x_not_ready: strOrNull(opt(x, 'x_not_ready'), `${mp}.x_not_ready`),
               x_exit: strOrNull(opt(x, 'x_exit'), `${mp}.x_exit`),
               ladder_wait_sessions: intOrNull(opt(x, 'ladder_wait_sessions'), `${mp}.ladder_wait_sessions`),
+              ladder_legs: list(opt(x, 'ladder_legs') ?? [], `${mp}.ladder_legs`, (l, lp) => {
+                const lo = obj(l, lp);
+                return {
+                  intent_id: str(has(lo, 'intent_id', lp), `${lp}.intent_id`),
+                  sent_on: strOrNull(opt(lo, 'sent_on'), `${lp}.sent_on`),
+                  ended_at: timeOrNull(opt(lo, 'ended_at'), `${lp}.ended_at`),
+                };
+              }),
+              ladder_horizon: timeOrNull(opt(x, 'ladder_horizon'), `${mp}.ladder_horizon`),
+              rearm_off: strOrNull(opt(x, 'rearm_off'), `${mp}.rearm_off`),
+              ca_refused: boolish(opt(x, 'ca_refused'), `${mp}.ca_refused`),
+              ca_suspect_since: timeOrNull(opt(x, 'ca_suspect_since'), `${mp}.ca_suspect_since`),
               working_exits: opt(x, 'working_exits'),
               contradicted: boolish(opt(x, 'contradicted'), `${mp}.contradicted`),
             };
@@ -673,6 +728,7 @@ export function parsePositionRow(value: unknown, path: string): PositionRow {
     kill: str(has(o, 'kill', path), `${path}.kill`),
     protection_due_at: timeOrNull(has(o, 'protection_due_at', path), `${path}.protection_due_at`),
     exit_orders: num(has(o, 'exit_orders', path), `${path}.exit_orders`),
+    capital_actions: list(opt(o, 'capital_actions') ?? [], `${path}.capital_actions`, parseCapitalAction),
     applied_cursor: num(has(o, 'applied_cursor', path), `${path}.applied_cursor`),
     row_version: num(has(o, 'row_version', path), `${path}.row_version`),
     updated_at: timeOrNull(has(o, 'updated_at', path), `${path}.updated_at`),

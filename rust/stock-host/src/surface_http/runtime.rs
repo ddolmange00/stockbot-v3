@@ -854,6 +854,35 @@ pub fn candidate_row(
     })
 }
 
+/// The capital actions the reducer applied to a lot (LIVE-12, the position
+/// state's `rebases`), as it states them: the ledger action and revision, the
+/// first session on the new basis, the share and price factors, the quantity
+/// before and the quantity the broker must show — `PROVISIONAL` until its
+/// holdings show it — the fraction paid as cash in lieu, and how many later
+/// revisions corrected it.
+fn capital_actions(state: &stock_position::state::PositionState) -> Vec<Value> {
+    let factor = |f: stock_position::state::QtyFactor| format!("{}/{}", f.num(), f.den());
+    state
+        .rebases()
+        .iter()
+        .map(|rebase| {
+            json!({
+                "action_id": rebase.action_id,
+                "revision": rebase.revision,
+                "ex_date": stock_analysis::time::date_label(rebase.ex_date),
+                "qty_factor": factor(rebase.qty_factor),
+                "price_factor": factor(rebase.price_factor),
+                "qty_before": fixed(rebase.qty_before),
+                "expected_qty": fixed(rebase.expected_qty),
+                "fraction_rem": rebase.fraction_rem,
+                "removed_cost": fixed(rebase.removed_cost),
+                "status": rebase.status.code(),
+                "corrections": rebase.corrections.len(),
+            })
+        })
+        .collect()
+}
+
 /// One position as Z5/P-03 carry it.
 pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex) -> Value {
     let state = &position.state;
@@ -886,6 +915,7 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
         "kill": state.kill().code(),
         "protection_due_at": at_value(state.protection_due_ns()),
         "exit_orders": state.exit_orders().len(),
+        "capital_actions": capital_actions(state),
         "applied_cursor": position.applied_cursor,
         "row_version": position.row_version,
         "updated_at": at_ns(position.updated_at_ns),

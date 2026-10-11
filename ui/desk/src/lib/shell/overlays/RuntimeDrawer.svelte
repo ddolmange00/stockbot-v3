@@ -240,6 +240,19 @@
     </dl>
     <h3>논지 — 러너 관리 기록</h3>
     <ThesisView thesis={p.thesis} />
+    {#if p.capital_actions.length}
+      <!-- LIVE-12 — 리듀서가 이 로트에 반영한 분할·병합 재기준(러너 상태 그대로). 잠정 = 브로커 보유 수량이 아직 기대 수량이 아님. -->
+      <h3>기업행동 재기준 {p.capital_actions.length}</h3>
+      <ul class="rows">
+        {#each p.capital_actions as a (a.action_id)}
+          <li>
+            <Term domain="rebaseStatus" code={a.status} /> · 권리락 {a.ex_date} · 수량 ×{a.qty_factor}{a.price_factor !== a.qty_factor ? ` · 가격 ÷${a.price_factor}` : ''}
+            · {a.qty_before !== null ? decimalText(a.qty_before) : '—'} → {a.expected_qty !== null ? decimalText(a.expected_qty) : '—'}주{a.fraction_rem ? ` · 단주 대금 원가 ${a.removed_cost !== null ? decimalText(a.removed_cost) : '—'}` : ''}{a.corrections ? ` · 정정 ${a.corrections}회` : ''}
+            <span class="mono dim" use:tip={`원장 개정 ${a.revision}`}>{a.action_id}</span>
+          </li>
+        {/each}
+      </ul>
+    {/if}
     <h3>결정 근거 {position.decision_evidence.link_count}</h3>
     <DecisionEvidence evidence={position.decision_evidence} {stamp} />
     <h3>관리 메모(러너 원문)</h3>

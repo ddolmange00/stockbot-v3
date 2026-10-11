@@ -48,6 +48,7 @@ export type Domain =
   | 'supervisorPhase'
   | 'positionPhase'
   | 'sleeve'
+  | 'rebaseStatus'
   | 'killState'
   | 'family'
   | 'horizon'
@@ -759,6 +760,11 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   sleeve: {
     SWING: '스윙',
     ACCUMULATE: '적립',
+  },
+  /** LIVE-12 기업행동 재기준 상태(stock_position RebaseStatus). */
+  rebaseStatus: {
+    PROVISIONAL: '잠정(브로커 보유 수량 대기)',
+    CONFIRMED: '확정',
   },
   killState: {
     CLEAR: '해제',
