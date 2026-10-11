@@ -17,7 +17,8 @@
 //! runner's books, and asserts on those.
 //!
 //! The fixture (KRW, scale 0, the 10-won grid of 5,000–20,000), the same for
-//! both instruments (`KRX:005930`, `KRX:000660`):
+//! both instruments (`KRX:005930`, `KRX:000660`) over three sessions,
+//! 2026-09-22 to 09-24:
 //!
 //! | figure | value |
 //! |---|---|
@@ -25,7 +26,8 @@
 //! | C4 ladder | 9,900 · ⌊(9,900 + 9,500)/2⌋ = 9,700 · ⌊9,500 + 400/4⌋ = 9,600, equal shares |
 //! | T4 band | a completed `M15` close in (9,500 × 0.995, 9,900 × 1.01] = (9,452.5, 9,999] |
 //! | history | `M15` closes 10,000 up to 08:45 — outside the band, so the scenario tick fires nothing |
-//! | 09:00–09:15 | the `M15` bar closing 9,950, in the band |
+//! | 09:00–09:15 | the `M15` bar closing 9,950, in the band — each session |
+//! | daily closes | 10,000 up to 09-21, then 9,950 (09-22, 09-23), each bar received at 16:05 |
 
 #[path = "support/world.rs"]
 mod world;
@@ -100,6 +102,7 @@ const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
 const S03S: &str = "S03S_SWING_PULLBACK_BUY";
+const S09: &str = "S09_VALUE_PULLBACK_BUY";
 const VERSION: &str = "1.0.0";
 const INSTRUMENT: &str = "KRX:005930";
 const OTHER: &str = "KRX:000660";
@@ -110,9 +113,11 @@ const ACCOUNT: &str = "KR-RUNNER-1";
 const OPENING: i64 = 10_000_000;
 const RELEASE: &str = "release-runner-setups";
 
-/// The day's and the next day's S1 partitions, and the month's daily one.
+/// The S1 partitions of the day, the next session and the one after, and
+/// the month's daily one.
 const PARTITION: &str = "market=KR/tf=S1/date=2026-09-22/bucket=00";
 const NEXT_PARTITION: &str = "market=KR/tf=S1/date=2026-09-23/bucket=00";
+const THIRD_PARTITION: &str = "market=KR/tf=S1/date=2026-09-24/bucket=00";
 const DAILY: &str = "market=KR/tf=D1/period=2026-09";
 
 /// Every scenario's lines (module doc).
@@ -185,6 +190,14 @@ fn next_day(h: u32, m: u32, s: u32) -> i64 {
     kst(date("2026-09-23"), h, m, s)
 }
 
+/// 2026-09-24 (the session after the next) at `h:m:s` KST.
+fn third_day(h: u32, m: u32, s: u32) -> i64 {
+    kst(date("2026-09-24"), h, m, s)
+}
+
+/// A session's instants: [`day`], [`next_day`] or [`third_day`].
+type Session = fn(u32, u32, u32) -> i64;
+
 /// One frame for every instant: unix ns, and a monotonic clock that started
 /// on 2026-09-20.
 fn time(unix_ns: i64) -> Time {
@@ -228,10 +241,16 @@ struct Pick {
 }
 
 impl Pick {
-    /// S03S's `setup` on `timing` on `instrument`, the module doc's lines.
-    const fn s03s(instrument: &'static str, setup: &'static str, timing: Timing) -> Pick {
+    /// `strategy`'s `setup` on `timing` on `instrument`, the module doc's
+    /// lines.
+    const fn of(
+        strategy: &'static str,
+        instrument: &'static str,
+        setup: &'static str,
+        timing: Timing,
+    ) -> Pick {
         Pick {
-            strategy: S03S,
+            strategy,
             version: VERSION,
             instrument,
             setup,
@@ -240,6 +259,16 @@ impl Pick {
             floor: FLOOR,
             stop: STOP,
         }
+    }
+
+    /// S03S's `setup` on `timing` on `instrument`.
+    const fn s03s(instrument: &'static str, setup: &'static str, timing: Timing) -> Pick {
+        Pick::of(S03S, instrument, setup, timing)
+    }
+
+    /// S09's `setup` on `timing` on `instrument`.
+    const fn s09(instrument: &'static str, setup: &'static str, timing: Timing) -> Pick {
+        Pick::of(S09, instrument, setup, timing)
     }
 
     /// The pair's scope (`DiscoveryRule::scope_of`).
@@ -280,17 +309,37 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// S03S alone, injecting `picks`, the repository's table.
-    fn s03s(picks: &[Pick]) -> Fixture {
+    /// `package` (its directory, `ID@VERSION`) alone, injecting `picks`, the
+    /// repository's table.
+    fn of(package: (&'static str, &'static str), picks: &[Pick]) -> Fixture {
         Fixture {
-            packages: vec![(
-                "S03S_SWING_PULLBACK_BUY/1.0.0",
-                "S03S_SWING_PULLBACK_BUY@1.0.0",
-            )],
+            packages: vec![package],
             picks: picks.to_vec(),
             table: priority_table(),
             extra_tape: Vec::new(),
         }
+    }
+
+    /// S03S alone.
+    fn s03s(picks: &[Pick]) -> Fixture {
+        Fixture::of(
+            (
+                "S03S_SWING_PULLBACK_BUY/1.0.0",
+                "S03S_SWING_PULLBACK_BUY@1.0.0",
+            ),
+            picks,
+        )
+    }
+
+    /// S09 alone.
+    fn s09(picks: &[Pick]) -> Fixture {
+        Fixture::of(
+            (
+                "S09_VALUE_PULLBACK_BUY/1.0.0",
+                "S09_VALUE_PULLBACK_BUY@1.0.0",
+            ),
+            picks,
+        )
     }
 
     /// With `facts` on the tape too.
@@ -440,15 +489,15 @@ fn today(extra: &[BarRow]) -> Vec<BarRow> {
     prints
 }
 
-/// The next session's prints of both instruments: one at the open and one
-/// with its trigger.
-fn tomorrow() -> Vec<BarRow> {
+/// A later session's prints of both instruments — one at the open and one
+/// with its trigger — `on` giving that session's instants.
+fn later_session(on: Session) -> Vec<BarRow> {
     let mut prints: Vec<BarRow> = INSTRUMENTS
         .iter()
         .flat_map(|instrument| {
             [
-                print_on(instrument, next_day(9, 0, 59), 10_000),
-                print_on(instrument, next_day(9, 15, 0), IN_BAND),
+                print_on(instrument, on(9, 0, 59), 10_000),
+                print_on(instrument, on(9, 15, 0), IN_BAND),
             ]
         })
         .collect();
@@ -479,9 +528,9 @@ fn daily_row(instrument: &str, session: NaiveDate, close: i64) -> BarRow {
     }
 }
 
-/// September's sessions before the fixture day, and the fixture day's own
-/// bar (received after its close), of both instruments: the daily feed's
-/// month.
+/// September's sessions before the fixture day, and the fixture day's and
+/// the next session's own bars (each received after its close), of both
+/// instruments: the daily feed's month.
 fn september() -> Vec<BarRow> {
     let mut rows = Vec::new();
     for instrument in INSTRUMENTS {
@@ -491,18 +540,20 @@ fn september() -> Vec<BarRow> {
                 .map(|session| daily_row(instrument, *session, 10_000)),
         );
         rows.push(daily_row(instrument, date("2026-09-22"), IN_BAND));
+        rows.push(daily_row(instrument, date("2026-09-23"), IN_BAND));
     }
     rows
 }
 
-/// A lake holding the day's prints (with `extra`), the next session's and
-/// the month's daily bars.
+/// A lake holding the day's prints (with `extra`), the next two sessions'
+/// and the month's daily bars.
 fn lake_with(extra: &[BarRow]) -> Temp {
     let lake = Temp::new();
     let mut writer = LakeWriter::new(lake.0.clone(), "runner-setups");
     for (partition, rows) in [
         (PARTITION, today(extra)),
-        (NEXT_PARTITION, tomorrow()),
+        (NEXT_PARTITION, later_session(next_day)),
+        (THIRD_PARTITION, later_session(third_day)),
         (DAILY, september()),
     ] {
         writer
@@ -680,10 +731,11 @@ fn setups(instrument: &str, picks: &[Pick], occurred: i64, ingested: i64) -> Nor
 /// What no lake partition carries, for both instruments: from the open, two
 /// setups facts (the first fact of a route is not served) and `WARMUP + 1`
 /// `M15` history bars up to 08:45, every close 10,000; the `M15` bar of
-/// 09:00–09:15 closing in the T4 band; for the next session the setups fact
-/// republished after the close, a pre-open bar (the route serves again only
-/// after two clean facts, its freshness having lapsed overnight) and its own
-/// 09:00–09:15 bar in the band; then `extra` — every fact in delivery order.
+/// 09:00–09:15 closing in the T4 band; for each of the next two sessions
+/// the setups fact republished after the close before it, a pre-open bar
+/// (the route serves again only after two clean facts, its freshness having
+/// lapsed overnight) and its own 09:00–09:15 bar in the band; then `extra`
+/// — every fact in delivery order.
 fn tape_facts(fixture: &Fixture) -> Vec<NormalizedFact> {
     let mut facts = Vec::new();
     let mut at = day(9, 0, 0);
@@ -714,25 +766,28 @@ fn tape_facts(fixture: &Fixture) -> Vec<NormalizedFact> {
             day(9, 15, 0),
             [10_000, 10_010, 9_880, IN_BAND],
         ));
-        facts.push(setups(
-            instrument,
-            &fixture.picks,
-            day(15, 30, 0),
-            day(15, 45, 0),
-        ));
-        let end = next_day(8, 45, 0);
-        facts.push(fact(
-            instrument,
-            "kr-m15",
-            "KIS_WS",
-            (end, end, next_day(9, 0, 0) + MICRO),
-            bar(10_000, 10_050, 9_950, 10_000, 1_000),
-        ));
-        facts.push(m15(
-            instrument,
-            next_day(9, 15, 0),
-            [10_000, 10_010, 9_880, IN_BAND],
-        ));
+        let sessions: [(Session, Session); 2] = [(day, next_day), (next_day, third_day)];
+        for (before, on) in sessions {
+            facts.push(setups(
+                instrument,
+                &fixture.picks,
+                before(15, 30, 0),
+                before(15, 45, 0),
+            ));
+            let end = on(8, 45, 0);
+            facts.push(fact(
+                instrument,
+                "kr-m15",
+                "KIS_WS",
+                (end, end, on(9, 0, 0) + MICRO),
+                bar(10_000, 10_050, 9_950, 10_000, 1_000),
+            ));
+            facts.push(m15(
+                instrument,
+                on(9, 15, 0),
+                [10_000, 10_010, 9_880, IN_BAND],
+            ));
+        }
     }
     facts.extend(fixture.extra_tape.iter().cloned());
     facts.sort_by_key(|fact| fact.ingested_at_ns);
@@ -929,14 +984,19 @@ fn acc_inputs(dir: &Path) -> PathBuf {
     dir.to_path_buf()
 }
 
-/// The two sessions' configuration: both days' prints, the daily feed, the
+/// The three sessions' configuration: their prints, the daily feed, the
 /// tape, the fixture's injected lines and pinned table, the book.
 fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>, fixture: &Fixture) -> RunnerConfig {
     let (analysis, features) = kr_status::kr_universe(
         lake,
         &INSTRUMENTS,
         date("2026-09-01"),
-        &[date("2026-09-21"), date("2026-09-22"), date("2026-09-23")],
+        &[
+            date("2026-09-21"),
+            date("2026-09-22"),
+            date("2026-09-23"),
+            date("2026-09-24"),
+        ],
     );
     let s1 = |partition: &str| LakeFeed {
         partition: partition.into(),
@@ -952,7 +1012,7 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>, fixture: &Fixture) -> Runn
         }],
         quote_max_age_ns: QUOTE_MAX_AGE,
         lake_root: Some(lake.to_path_buf()),
-        feeds: vec![s1(PARTITION), s1(NEXT_PARTITION)],
+        feeds: vec![s1(PARTITION), s1(NEXT_PARTITION), s1(THIRD_PARTITION)],
         tails: Vec::new(),
         daily_feeds: vec![DailyFeed {
             market: MarketId::Kr,
@@ -1379,11 +1439,22 @@ fn admitted(report: &TickReport) -> Option<String> {
     }
 }
 
-/// What the file says about the candidates, for a failure message.
+/// What the file says about the candidates, the lots' holds and broker
+/// truth, for a failure message.
 fn explain(rig: &Rig) -> String {
     let records = rig.strings("SELECT record_json FROM candidate_record");
     let rows = rig.strings("SELECT record_json FROM no_trade_record ORDER BY decided_at_ns");
-    format!("candidates: {records:#?}\nno-trade rows: {rows:#?}")
+    let holds = rig.strings(
+        "SELECT decided_at_ns || ' ' || cause || ' ' || reason || ' ' || detail_json \
+         FROM manage_hold_record ORDER BY decided_at_ns, ordinal",
+    );
+    let truth = rig.strings(
+        "SELECT instrument_id || ' ' || state || ' ' || observed_at_ns || ' ' || valid_until_ns \
+         || ' ' || evidence_json FROM execution_truth",
+    );
+    format!(
+        "candidates: {records:#?}\nno-trade rows: {rows:#?}\nholds: {holds:#?}\ntruth: {truth:#?}"
+    )
 }
 
 /// Each capability common truth holds for `instrument` at `at`, with the
@@ -1435,8 +1506,9 @@ fn capital_numbers(rig: &Rig, at: i64) -> BTreeMap<String, i64> {
     capital_link(rig, &candidate(), at).1
 }
 
-/// The no-trade conditions the runtime stored for `id`, in decision order.
-fn conditions(rig: &Rig, id: &CandidateId) -> Vec<(Vec<String>, String)> {
+/// The no-trade rows the runtime stored for `id`, in decision order: each
+/// one's reasons, its missing condition and its decision instant.
+fn conditions(rig: &Rig, id: &CandidateId) -> Vec<(Vec<String>, String, i64)> {
     rig.strings("SELECT record_json FROM no_trade_record ORDER BY decided_at_ns")
         .iter()
         .map(|row| serde_json::from_str::<Value>(row).expect("a row"))
@@ -1453,6 +1525,9 @@ fn conditions(rig: &Rig, id: &CandidateId) -> Vec<(Vec<String>, String)> {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned(),
+                row["decided_at"]["decision_at_ns"]
+                    .as_i64()
+                    .expect("a decision instant"),
             )
         })
         .collect()
@@ -1750,4 +1825,329 @@ fn setup_cap_reached_denies() {
     let (_, numbers) = capital_link(&rig, &granted.candidate(), at);
     assert_eq!(numbers["setup_cap"], 1);
     assert_eq!(numbers["setup_open"], 0);
+}
+
+// ── T3 and T6: the session after ready ──────────────────────────────────────
+
+/// STR-31 §4 (T3 and T6 rows, S09): both wait for a regular session that
+/// opened after the scenario was ready. The day the scenarios attach (09:02)
+/// fires neither, though its 09:15 bar sits in every band and the last daily
+/// close (10,000 on 09-21) is over `E`. The next session, once its trigger
+/// lane is served (09:15), both order, chasing to the pullback cap
+/// `⌊E × 1.01⌋` on the grid = 9,990: T3 on the latest completed daily close
+/// (9,950 on 09-22, at or over `E` and over `X × (1 − b)`), its capital link
+/// stamped `t3_next_session`, and T6 as the first session after ready. Their
+/// `DAY` orders end unfilled at the close and both wait again; the session
+/// after, T3 orders again on 09-23's close (9,950) and T6 does not — its one
+/// session has passed: a decided `ENTRY_NOT_TRIGGERED` on the view T3 fired
+/// on, not an undecidable input.
+#[test]
+fn t3_t6_orders_next_session_t6_once() {
+    let t3 = Pick::s09(INSTRUMENT, "E3_CRR_RECLAIM", Timing::CloseConfirm);
+    let t6 = Pick::s09(OTHER, "E4_RSI2_OVERSOLD", Timing::AtClose);
+    let lake = lake_with(&[]);
+    let mut rig = Rig::new(&lake.0, Fixture::s09(&[t3, t6]));
+    morning(&mut rig);
+    let ready_day = rig.tick(day(9, 15, 1));
+    assert!(
+        admitted_all(&ready_day).is_empty(),
+        "the session ready fell in fires neither: {ready_day:?}\n{}",
+        explain(&rig)
+    );
+    rig.tick(day(15, 30, 1));
+    dart_snapshot(&lake.0.join("acc_inputs"), "2026-09-22");
+
+    // The next session: both order.
+    rig.tick(next_day(9, 0, 1));
+    // Nothing changed at the broker since the last answer: a renewal.
+    rig.renew_flat(next_day(9, 14, 59));
+    let at = next_day(9, 15, 1);
+    let next = rig.tick(at);
+    let mut entries = admitted_all(&next);
+    entries.sort();
+    let mut expected = vec![
+        format!("buy:{}@{at}", t3.candidate()),
+        format!("buy:{}@{at}", t6.candidate()),
+    ];
+    expected.sort();
+    assert_eq!(entries, expected, "{next:?}\n{}", explain(&rig));
+    rig.pump(at + 100 * MS);
+    let (_, t3_numbers) = capital_link(&rig, &t3.candidate(), at);
+    let (_, t6_numbers) = capital_link(&rig, &t6.candidate(), at);
+    assert_eq!(t3_numbers["limit"], 9_990, "the pullback cap, floored");
+    assert_eq!(t6_numbers["limit"], 9_990);
+    assert_eq!(t3_numbers["t3_next_session"], 1);
+    assert!(!t6_numbers.contains_key("t3_next_session"));
+
+    // Both rest and end unfilled at the close: both wait again.
+    let mut venues: Vec<Resting> = entries
+        .iter()
+        .map(|_| Resting::until(next_day(15, 30, 0)))
+        .collect();
+    for (entry, venue) in entries.iter().zip(venues.iter_mut()) {
+        rig.drive(entry, venue, at + 200 * MS);
+        assert_eq!(rig.order_state(entry), OrderState::Ack);
+    }
+    rig.tick(at + NS);
+    for pick in [t3, t6] {
+        assert_eq!(
+            rig.entry_of(&pick.candidate()),
+            Some(EntryState::OrderPending)
+        );
+    }
+    for (entry, venue) in entries.iter().zip(venues.iter_mut()) {
+        rig.drive(entry, venue, next_day(15, 30, 0));
+        assert_eq!(rig.order_state(entry), OrderState::Cancelled);
+    }
+    rig.tick(next_day(15, 30, 1));
+    for pick in [t3, t6] {
+        assert_eq!(
+            rig.entry_of(&pick.candidate()),
+            Some(EntryState::Watch),
+            "{}",
+            explain(&rig)
+        );
+    }
+    dart_snapshot(&lake.0.join("acc_inputs"), "2026-09-23");
+
+    // The session after: T3 again, T6 not.
+    rig.tick(third_day(9, 0, 1));
+    rig.renew_flat(third_day(9, 14, 59));
+    let third = third_day(9, 15, 1);
+    let again = rig.tick(third);
+    assert_eq!(
+        admitted_all(&again),
+        [format!("buy:{}@{third}", t3.candidate())],
+        "{again:?}\n{}",
+        explain(&rig)
+    );
+    rig.pump(third + 100 * MS);
+    assert_eq!(
+        capital_link(&rig, &t3.candidate(), third).1["t3_next_session"],
+        1
+    );
+    assert_eq!(rig.entry_of(&t6.candidate()), Some(EntryState::Watch));
+    let rows = conditions(&rig, &t6.candidate());
+    let last = rows.last().expect("T6's rows");
+    assert_eq!(last.0, ["ENTRY_NOT_TRIGGERED"], "{rows:?}");
+    assert_eq!(last.2, third, "decided on the view T3 fired on: {rows:?}");
+}
+
+// ── D3: the ladder fixed at discovery ───────────────────────────────────────
+
+/// STR-31 §4 "Ladders" (D3 on T4, S09): the trigger plans the whole ladder
+/// from the frozen `E`, `X`, `H` — the first tranche at `E`, legs at 9,700
+/// and 9,600, equal shares. On the way down each leg rests when a print comes
+/// inside its 1 % band (9,790 under 9,797; 9,690 under 9,696) and fills; a
+/// print under the last leg (9,550 — over `X × (1 − b)` = 9,452.5 and `H`)
+/// buys nothing more: the lot holds the three planned tranches, its legs
+/// filled and nothing planned below them, its stop still `H`.
+#[test]
+fn d3_ladder_fixed_at_discovery_never_adds_below() {
+    let d3 = Pick::s09(
+        INSTRUMENT,
+        "D3_DOWNTREND_SUPPORT_LADDER",
+        Timing::LimitAtLine,
+    );
+    let lake = lake_with(&[
+        print(day(9, 17, 0), 9_790),
+        print(day(9, 19, 0), 9_690),
+        print(day(9, 21, 0), 9_550),
+    ]);
+    let mut rig = Rig::new(&lake.0, Fixture::s09(&[d3]));
+    morning(&mut rig);
+    let at = day(9, 15, 1);
+    let trigger = rig.tick(at);
+    let entry = admitted(&trigger)
+        .unwrap_or_else(|| panic!("the entry was not admitted: {trigger:?}\n{}", explain(&rig)));
+    assert_eq!(entry, format!("buy:{}@{at}", d3.candidate()));
+    rig.pump(at + 100 * MS);
+    let (_, numbers) = capital_link(&rig, &d3.candidate(), at);
+    assert_eq!(numbers["limit"], ENTRY, "T4 rests at E");
+    assert_eq!(numbers["x_line"], FLOOR);
+    assert_eq!(numbers["planned_rungs_ladder"], 2);
+    let shares = numbers["qty"];
+    assert_eq!(numbers["planned_qty"], 3 * shares, "equal tranches");
+    rig.drive(
+        &entry,
+        &mut ScriptAdapter::filling_at("F-IN", ENTRY, 10),
+        at + 200 * MS,
+    );
+    rig.tick(at + NS);
+    assert_eq!(
+        rig.entry_of(&d3.candidate()),
+        Some(EntryState::Active),
+        "{}",
+        explain(&rig)
+    );
+
+    // Each leg rests on its band and fills.
+    for (leg, printed, fill, held) in [
+        (LEG2, day(9, 17, 0), "F-L2", shares),
+        (LEG3, day(9, 19, 0), "F-L3", 2 * shares),
+    ] {
+        rig.reconcile_on(INSTRUMENT, held, printed - 30 * NS);
+        let band = rig.tick(printed + NS);
+        let order = admitted(&band)
+            .unwrap_or_else(|| panic!("no leg at {leg}: {band:?}\n{}", explain(&rig)));
+        rig.pump(printed + NS + 100 * MS);
+        let record = rig.order(&order);
+        assert_eq!(
+            record.intent().limit_price(),
+            Some(price(leg)),
+            "{record:?}"
+        );
+        assert_eq!(record.intent().qty(), qty(shares), "{record:?}");
+        // The venue states the lot's position as the books know it.
+        let mut venue = ScriptAdapter::filling_at(fill, leg, 10);
+        venue.position_revision = record.intent().expected_position_revision();
+        rig.drive(&order, &mut venue, printed + NS + 200 * MS);
+        assert_eq!(
+            rig.order_state(&order),
+            OrderState::Filled,
+            "{:?}",
+            rig.order(&order)
+        );
+        rig.tick(printed + 2 * NS);
+    }
+
+    // Under the last leg: nothing more.
+    rig.reconcile_on(INSTRUMENT, 3 * shares, day(9, 20, 30));
+    let under = rig.tick(day(9, 21, 1));
+    assert!(
+        admitted_all(&under).is_empty(),
+        "nothing is added below the plan: {under:?}"
+    );
+    let lot = rig
+        .runner()
+        .manage()
+        .lots()
+        .find(|lot| lot.memory().candidate_id() == &d3.candidate())
+        .expect("the lot");
+    assert_eq!(lot.state().qty(), qty(3 * shares));
+    assert_eq!(lot.state().stop(), Some(price(STOP)));
+    let rungs: Vec<(String, i64, i64, RungStatus)> = lot
+        .state()
+        .ladder()
+        .rungs()
+        .iter()
+        .map(|rung| {
+            (
+                rung.id().as_str().to_owned(),
+                rung.trigger_price().raw(),
+                rung.planned_qty().raw(),
+                rung.status(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rungs,
+        [
+            ("leg2".to_owned(), LEG2, shares, RungStatus::Filled),
+            ("leg3".to_owned(), LEG3, shares, RungStatus::Filled),
+        ]
+    );
+}
+
+// ── replays ─────────────────────────────────────────────────────────────────
+
+/// What one run of [`capital_rank_orders_same_tick_requests`]'s morning
+/// decided: each tick's commit digest and admitted intents, the candidates,
+/// no-trade rows and tape links the runtime file holds, and the engine
+/// delivery sequences of C3's and D1's capital decisions.
+type Decided = (
+    Vec<(Option<String>, Vec<String>)>,
+    Vec<Vec<String>>,
+    (i64, i64),
+);
+
+/// The morning of C3 (`INSTRUMENT`) and D1 (`OTHER`) triggering in one tick
+/// under `table`, over `lake`, on a fresh state directory.
+fn run_ranked(lake: &Path, table: SetupPriorityTable) -> Decided {
+    let d1 = Pick::s03s(OTHER, "D1_BOX_BOTTOM", Timing::LimitAtLine);
+    let c3 = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine);
+    let mut fixture = Fixture::s03s(&[d1, c3]);
+    fixture.table = table;
+    let mut rig = Rig::new(lake, fixture);
+    rig.boot(day(8, 55, 0));
+    let mut commits = Vec::new();
+    let mut note = |report: TickReport| {
+        commits.push((report.commit_digest.clone(), admitted_all(&report)));
+    };
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        note(rig.tick(at));
+    }
+    rig.reconcile_flat(day(9, 15, 0) + NS / 2);
+    let at = day(9, 15, 1);
+    note(rig.tick(at));
+    rig.pump(at + 100 * MS);
+    let tables = [
+        "SELECT record_json FROM candidate_record ORDER BY rowid",
+        "SELECT record_json FROM no_trade_record ORDER BY rowid",
+        "SELECT item_json FROM decision_tape_link ORDER BY rowid",
+    ]
+    .iter()
+    .map(|sql| rig.strings(sql))
+    .collect();
+    let seqs = (
+        capital_link(&rig, &c3.candidate(), at).0,
+        capital_link(&rig, &d1.candidate(), at).0,
+    );
+    (commits, tables, seqs)
+}
+
+/// STR-31 §5: the capital priority table a run orders by is the
+/// deployment's pin — the runner reads no repository file — so replaying a
+/// run under the same pin decides the same, byte for byte. C3 (rank 19) and
+/// D1 (rank 23) trigger in one tick: the run under the repository's table
+/// and its replay — a fresh state directory over the same lake and tape, the
+/// table rebuilt from what the deployment pins (`runner.derivations.
+/// setup_priority`'s `table` and `sha256`, as `ShadowConfig::load` rebuilds
+/// it) — commit the same bytes at every tick, admit the same intents and
+/// leave the same candidates, no-trade rows and tape links, C3 arbitrated
+/// first. Only another pin orders them otherwise: under a table with the two
+/// ranks swapped D1 is arbitrated first.
+#[test]
+fn replay_identical_with_pinned_priority_table() {
+    let lake = lake_with(&[]);
+    let pinned = priority_table();
+    let run = run_ranked(&lake.0, pinned.clone());
+    let document: Value = serde_json::from_slice(include_bytes!(
+        "../../../strategies/capital/setup_priority.v1.json"
+    ))
+    .expect("json");
+    let deployed =
+        SetupPriorityTable::from_value(&document, pinned.sha256()).expect("the pinned table");
+    let replay = run_ranked(&lake.0, deployed);
+    assert_eq!(replay.0, run.0, "every tick commits the same bytes");
+    assert_eq!(replay.1, run.1, "the same decisions in the file");
+    assert_eq!(replay.2, run.2);
+    let entries: Vec<&Vec<String>> = run
+        .0
+        .iter()
+        .map(|(_, admitted)| admitted)
+        .filter(|admitted| !admitted.is_empty())
+        .collect();
+    assert_eq!(entries.len(), 1, "one tick orders: {entries:?}");
+    assert_eq!(entries[0].len(), 2, "both pairs: {entries:?}");
+    assert!(run.2.0 < run.2.1, "C3 first under the pin: {:?}", run.2);
+
+    let swapped = edited_table(|document| {
+        for row in document["rows"].as_array_mut().expect("rows") {
+            if row["package"] != "S03S_SWING_PULLBACK_BUY@1.0.0" {
+                continue;
+            }
+            if row["setup"] == "C3_SMA50_FIRST_TOUCH" {
+                row["rank"] = json!(23);
+            } else if row["setup"] == "D1_BOX_BOTTOM" {
+                row["rank"] = json!(19);
+            }
+        }
+    });
+    let other = run_ranked(&lake.0, swapped);
+    assert!(
+        other.2.1 < other.2.0,
+        "D1 first under the other pin: {:?}",
+        other.2
+    );
 }
