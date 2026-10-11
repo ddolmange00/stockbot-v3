@@ -47,21 +47,24 @@ function Resolve-PackageTargets([string[]]$Names, [string[]]$Retire, [string]$Re
     return $targets
 }
 
-# What a strategy.toml declares: one entry per [[data_contract.required]] / [[data_contract.optional]] table, its
-# capability and max_staleness_ms (strategies/schema/strategy_package.v1.json).
+# What a strategy.toml declares: one entry per [[data_contract.required]] / [[data_contract.optional]] table - its
+# capability, whether it is optional, its authority and its max_staleness_ms (strategies/schema/strategy_package.v1.json).
 function Get-PackageDeclarations([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { Fail "missing $Path" }
     $text = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
-    $heads = [regex]::Matches($text, '(?m)^[ \t]*\[\[data_contract\.(?:required|optional)\]\][ \t]*(?:#[^\r\n]*)?\r?$')
+    $heads = [regex]::Matches($text, '(?m)^[ \t]*\[\[data_contract\.(?<kind>required|optional)\]\][ \t]*(?:#[^\r\n]*)?\r?$')
     foreach ($h in $heads) {
         $rest = $text.Substring($h.Index + $h.Length)
         $next = [regex]::Match($rest, '(?m)^[ \t]*\[')
         $block = if ($next.Success) { $rest.Substring(0, $next.Index) } else { $rest }
         $c = [regex]::Match($block, '(?m)^[ \t]*capability[ \t]*=[ \t]*"(?<c>[^"]+)"')
         $s = [regex]::Match($block, '(?m)^[ \t]*max_staleness_ms[ \t]*=[ \t]*(?<n>[0-9_]+)')
+        $a = [regex]::Match($block, '(?m)^[ \t]*authority[ \t]*=[ \t]*"(?<a>[^"]+)"')
         if (-not $c.Success) { Fail "${Path}: a data_contract entry names no capability" }
         [pscustomobject]@{
             Capability     = $c.Groups['c'].Value
+            Optional       = ($h.Groups['kind'].Value -ceq 'optional')
+            Authority      = $(if ($a.Success) { $a.Groups['a'].Value } else { $null })
             MaxStalenessMs = $(if ($s.Success) { [int64]($s.Groups['n'].Value.Replace('_', '')) } else { $null })
         }
     }
@@ -118,37 +121,70 @@ function Get-BoundCapabilities([string[]]$Declared, [string[]]$Derivable, [bool]
     return ,$bound
 }
 
-# A capability table the set binds and deploy.toml does not state is written from here (deploy init refuses an
-# unstated bound capability and defaults none of these: they are the operator's statements, reviewed by lead 97
-# 2026-10-11). Its freshness_ns is not here: it is the max_staleness_ms of the packages that declare the capability,
-# which must agree (a package that changes it later must not leave the table behind silently).
+# The capability tables step o states itself (deploy init refuses an unstated bound capability and defaults none of
+# these: they are the operator's statements, reviewed by lead 97 2026-10-11). For each: what the fact is (About), the
+# table's keys but freshness_ns (Keys, provider first - written when the set binds the capability and deploy.toml has no
+# table), and what a binding package uses it for (Notes, by strategy@version). Whenever the set binds one of them, its
+# comment block is generated from the binding packages' own declarations and its freshness_ns is their
+# max_staleness_ms, which must agree - a package that changes either later must not leave the table behind silently
+# (lead 97 2026-10-11: a comment of the operator file that is not the fact is not left).
 #   STRUCTURE.SETUPS (STR-31, plan/impl/STR-31-setups.md 1, "Clocks: as BREAKOUT"): host-derived from the daily lake
 #   once per completed D1 bar (composition/derive.rs), carried on the daily provider like STRUCTURE.BREAKOUT.
+#   HIDDEN_GEM.GRADE (STRATEGY.md 3-2, composition/derive_acc.rs): ACC's grade, which S04 1.5.0 reads as its starter's
+#   source axis (optional, CONFIRMATORY: strategies/packages/S04_SWING_BREAKOUT/1.5.0/strategy.toml).
 function Get-CapabilityTemplates {
+    $daily = @('freshness_clock = "EVENT"', 'class = "NEW_ENTRY"', 'budget_priority = "REQUIRED_LIVE_TRUTH"',
+               'timestamp_semantics = "exchange_event_time"', 'revision_policy = "append_revision"')
     $templates = [ordered]@{}
     $templates['STRUCTURE.SETUPS'] = [pscustomobject]@{
-        Comment = @('# STR-31 (plan/impl/STR-31-setups.md 1): the setup catalogue, host-derived from the daily lake once per completed',
-                    '# D1 bar (composition/derive.rs), carried on the daily provider like the other host-derived daily facts;',
-                    '# freshness = the setup packages'' max_staleness_ms. Written by deploy-20261006.ps1 step o (package-set.ps1).')
-        Keys    = @('provider = "LAKE_D1"',
-                    'freshness_clock = "EVENT"',
-                    'class = "NEW_ENTRY"',
-                    'budget_priority = "REQUIRED_LIVE_TRUTH"',
-                    'timestamp_semantics = "exchange_event_time"',
-                    'revision_policy = "append_revision"')
+        About = 'STRUCTURE.SETUPS (STR-31, plan/impl/STR-31-setups.md 1): the setup catalogue, host-derived from the daily lake once per completed D1 bar (composition/derive.rs), carried on the daily provider like the other host-derived daily facts.'
+        Keys  = @('provider = "LAKE_D1"') + $daily
+        Notes = @{}
+    }
+    $templates['HIDDEN_GEM.GRADE'] = [pscustomobject]@{
+        About = 'HIDDEN_GEM.GRADE (STRATEGY.md 3-2): the host grades HIDDEN_GEM from paths.acc_inputs (composition/derive_acc.rs), carried on the daily provider like the other host-derived daily facts.'
+        Keys  = @('provider = "LAKE_D1"') + $daily
+        Notes = @{ 'S04_SWING_BREAKOUT@1.5.0' = 'the starter''s source axis only, its candidates come from the setup discovery - STRATEGY.md 3-5: confirms, never originates' }
     }
     return $templates
 }
 
-# 35100000000000 -> '35_100_000_000_000' (the operator file's digit grouping).
-function Format-TomlInteger([int64]$Value) {
+# 35100000000000 -> '35_100_000_000_000' (the operator file's digit grouping; -Separator ',' for prose).
+function Format-TomlInteger([int64]$Value, [string]$Separator = '_') {
     $digits = $Value.ToString([System.Globalization.CultureInfo]::InvariantCulture)
     $out = New-Object System.Text.StringBuilder
     for ($i = 0; $i -lt $digits.Length; $i++) {
-        if ($i -gt 0 -and $digits[$i - 1] -ne '-' -and (($digits.Length - $i) % 3) -eq 0) { [void]$out.Append('_') }
+        if ($i -gt 0 -and $digits[$i - 1] -ne '-' -and (($digits.Length - $i) % 3) -eq 0) { [void]$out.Append($Separator) }
         [void]$out.Append($digits[$i])
     }
     return $out.ToString()
+}
+
+# A managed capability table's comment block: what the fact is, who binds it and how (each binding package's own
+# declaration: required or optional, authority, and the template's note for it), and where its freshness_ns comes
+# from - '# ' lines wrapped under 118 columns, deterministic for the same declarations (so re-running changes nothing).
+function Get-CapabilityComment([string]$Id, $Template, $Binders, [int64]$MaxStalenessMs) {
+    $groups = [ordered]@{}
+    foreach ($b in @($Binders)) {
+        $note = if ($Template.Notes.ContainsKey($b.Package)) { ': ' + $Template.Notes[$b.Package] } else { '' }
+        $key = '{0}, {1}{2}' -f $(if ($b.Optional) { 'optional' } else { 'required' }), $(if ($b.Authority) { $b.Authority } else { 'no authority stated' }), $note
+        if (-not $groups.Contains($key)) { $groups[$key] = New-Object System.Collections.Generic.List[string] }
+        $groups[$key].Add($b.Package)
+    }
+    $clauses = @(foreach ($key in $groups.Keys) {
+        $names = @($groups[$key])
+        if ($names.Count -eq 1) { '{0} ({1})' -f $names[0], $key } else { '{0} (each {1})' -f ($names -join ', '), $key }
+    })
+    $text = '{0} Bound by {1}; freshness_ns = {2} max_staleness_ms ({3} ms). Comment written by deploy-20261006.ps1 step o (package-set.ps1).' -f
+            $Template.About, ($clauses -join '; '), $(if (@($Binders).Count -eq 1) { 'its' } else { 'their' }), (Format-TomlInteger $MaxStalenessMs ',')
+    $lines = New-Object System.Collections.Generic.List[string]
+    $line = '#'
+    foreach ($word in ($text -split ' ' | Where-Object { $_ })) {
+        if ($line.Length + 1 + $word.Length -gt 118 -and $line -ne '#') { $lines.Add($line); $line = '#' }
+        $line = $line + ' ' + $word
+    }
+    if ($line -ne '#') { $lines.Add($line) }
+    return ,$lines
 }
 
 function Get-PackageSetLineBody([string]$Line) { return $Line.TrimEnd([char[]]"`r`n") }
@@ -271,7 +307,8 @@ function Edit-PackageSetOperatorText {
     $declared = New-Object System.Collections.Generic.List[object]
     foreach ($member in $members) {
         foreach ($d in @(Get-PackageDeclarations $member.Path)) {
-            $declared.Add([pscustomobject]@{ Package = $member.Id; Capability = $d.Capability; MaxStalenessMs = $d.MaxStalenessMs })
+            $declared.Add([pscustomobject]@{ Package = $member.Id; Capability = $d.Capability; Optional = $d.Optional
+                                             Authority = $d.Authority; MaxStalenessMs = $d.MaxStalenessMs })
         }
     }
     $declaredIds = @($declared | ForEach-Object { $_.Capability })
@@ -289,6 +326,23 @@ function Edit-PackageSetOperatorText {
                   $(if ($added.Count) { $added -join ', ' } else { 'none' }), $(if ($removed.Count) { $removed -join ', ' } else { 'none' }))
         }
     } else {
+        # the managed tables the set binds (Get-CapabilityTemplates): freshness from the binding packages, which must
+        # agree, and the comment block from their declarations
+        $managed = [ordered]@{}
+        foreach ($id in @($bound | Where-Object { $Templates.Contains($_) })) {
+            $binders = @($declared | Where-Object { $_.Capability -ceq $id })
+            $ms = @($binders | Where-Object { $null -ne $_.MaxStalenessMs })
+            $values = @($ms | ForEach-Object { $_.MaxStalenessMs } | Sort-Object -Unique)
+            if ($values.Count -eq 0) { Fail "the set binds $id and no package states its max_staleness_ms: its freshness_ns cannot be derived" }
+            if ($values.Count -gt 1) {
+                Fail ("the packages disagree on {0}'s max_staleness_ms ({1}): one freshness_ns cannot be stated for them" -f $id,
+                      (($ms | ForEach-Object { '{0} {1}' -f $_.Package, $_.MaxStalenessMs }) -join ', '))
+            }
+            $managed[$id] = [pscustomobject]@{
+                Binders = $binders; MaxStalenessMs = [int64]$values[0]; Freshness = (Format-TomlInteger ([int64]$values[0] * 1000000))
+                Comment = (Get-CapabilityComment $id $Templates[$id] $binders ([int64]$values[0]))
+            }
+        }
         foreach ($table in @($tables | Where-Object { $_.Capability -and $removed -ccontains $_.Capability } | Sort-Object First -Descending)) {
             $lines.RemoveRange($table.First, $table.Last - $table.First + 1)
             $at = $table.First
@@ -296,28 +350,45 @@ function Edit-PackageSetOperatorText {
                 (Get-PackageSetLineBody $lines[$at]) -match '^[ \t]*$') { $lines.RemoveAt($at) }
         }
         if ($removed.Count -gt 0) { $report.Add("capability tables removed (bound by none of the packages): $($removed -join ' ')") }
+        # a managed table deploy.toml keeps: its freshness_ns and its comment block restated when they differ (from the
+        # bottom up, so the lines above keep their indices)
+        foreach ($table in @(Get-PackageSetTables $lines | Where-Object { $_.Capability -and $managed.Contains($_.Capability) } | Sort-Object Header -Descending)) {
+            $m = $managed[$table.Capability]
+            $what = New-Object System.Collections.Generic.List[string]
+            $found = $false
+            for ($i = $table.Header + 1; $i -le $table.Last; $i++) {
+                $text1 = Get-PackageSetLineBody $lines[$i]
+                $f = [regex]::Match($text1, '^(?<pre>[ \t]*freshness_ns[ \t]*=[ \t]*)(?<v>[0-9_]+)(?<post>.*)$')
+                if (-not $f.Success) { continue }
+                $found = $true
+                if ($f.Groups['v'].Value.Replace('_', '') -cne $m.Freshness.Replace('_', '')) {
+                    $lines[$i] = $f.Groups['pre'].Value + $m.Freshness + $f.Groups['post'].Value + $lines[$i].Substring($text1.Length)
+                    $what.Add("freshness_ns $($f.Groups['v'].Value) -> $($m.Freshness)")
+                }
+            }
+            if (-not $found) { Fail "deploy.toml: the $($table.Capability) table states no freshness_ns" }
+            $current = @(for ($i = $table.First; $i -lt $table.Header; $i++) { Get-PackageSetLineBody $lines[$i] })
+            if (($current -join "`n") -cne (@($m.Comment) -join "`n")) {
+                if ($table.Header -gt $table.First) { $lines.RemoveRange($table.First, $table.Header - $table.First) }
+                $lines.InsertRange($table.First, [string[]]@(@($m.Comment) | ForEach-Object { $_ + $nl }))
+                $what.Add('comment from its binding packages')
+            }
+            if ($what.Count -gt 0) { $report.Add("capability table restated: $($table.Capability) ($($what -join '; '))") }
+        }
         if ($added.Count -gt 0) {
             $inserted = New-Object System.Collections.Generic.List[string]
             foreach ($id in $added) {
-                if (-not $Templates.Contains($id)) { Fail "the set binds $id and deploy.toml states no table for it - no template here: state it by hand (provider, freshness, class, budget, timestamps, revisions)" }
-                $ms = @($declared | Where-Object { $_.Capability -ceq $id -and $null -ne $_.MaxStalenessMs })
-                $values = @($ms | ForEach-Object { $_.MaxStalenessMs } | Sort-Object -Unique)
-                if ($values.Count -eq 0) { Fail "the set binds $id and no package states its max_staleness_ms: its freshness_ns cannot be derived" }
-                if ($values.Count -gt 1) {
-                    Fail ("the packages disagree on {0}'s max_staleness_ms ({1}): one freshness_ns cannot be stated for them" -f $id,
-                          (($ms | ForEach-Object { '{0} {1}' -f $_.Package, $_.MaxStalenessMs }) -join ', '))
-                }
-                $freshness = Format-TomlInteger ([int64]$values[0] * 1000000)
-                $template = $Templates[$id]
+                if (-not $managed.Contains($id)) { Fail "the set binds $id and deploy.toml states no table for it - no template here: state it by hand (provider, freshness, class, budget, timestamps, revisions)" }
+                $m = $managed[$id]
+                $keys = @($Templates[$id].Keys)
                 $inserted.Add($nl)
-                foreach ($c in @($template.Comment)) { $inserted.Add($c + $nl) }
+                foreach ($c in @($m.Comment)) { $inserted.Add($c + $nl) }
                 $inserted.Add(('[capabilities."{0}"]' -f $id) + $nl)
-                $keys = @($template.Keys)
                 $inserted.Add($keys[0] + $nl)
-                $inserted.Add("freshness_ns = $freshness" + $nl)
+                $inserted.Add("freshness_ns = $($m.Freshness)" + $nl)
                 foreach ($k in @($keys | Select-Object -Skip 1)) { $inserted.Add($k + $nl) }
-                $report.Add(("capability table added: {0} ({1}; freshness_ns {2} = max_staleness_ms {3} of {4})" -f $id, $keys[0], $freshness,
-                             $values[0], (($ms | ForEach-Object { $_.Package }) -join ', ')))
+                $report.Add(("capability table added: {0} ({1}; freshness_ns {2} = max_staleness_ms {3} of {4})" -f $id, $keys[0], $m.Freshness,
+                             $m.MaxStalenessMs, (($m.Binders | ForEach-Object { $_.Package }) -join ', ')))
             }
             $after = @(Get-PackageSetTables $lines | Where-Object { $_.Capability })
             if ($after.Count -eq 0) { Fail 'deploy.toml: no capabilities table to write the new ones after' }
