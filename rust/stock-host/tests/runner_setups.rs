@@ -158,8 +158,9 @@ const PRINT_VOLUME: i64 = 100;
 /// carries the `FEATURE.atr_14` the host derives for the discovery planner
 /// ([`Fixture::planned`]), nothing otherwise; `kr-m1` the `M1` bars a T1
 /// test tapes ([`m1`]), aged on the engine clock as `M15`; `kr-zones` the
-/// level map's `STRUCTURE.ZONES` a test tapes ([`zones`]).
-const ROUTES: [(&str, &str, &str, i64, Freshness); 9] = [
+/// level map's `STRUCTURE.ZONES` a test tapes ([`zones`]); `kr-h1`, `kr-m30`
+/// and `kr-breakout` what S04 1.4.0 requires besides ([`breakout_tape`]).
+const ROUTES: [(&str, &str, &str, i64, Freshness); 12] = [
     ("kr-s1", "OHLCV.S1", "KIS_WS", 5 * MINUTE, Freshness::Event),
     (
         "kr-m15",
@@ -185,6 +186,15 @@ const ROUTES: [(&str, &str, &str, i64, Freshness); 9] = [
         "STRUCTURE.ZONES",
         "LEVEL_MAP",
         3 * HOUR,
+        Freshness::Event,
+    ),
+    ("kr-h1", "OHLCV.H1", "KIS_WS", 2 * HOUR, Freshness::Event),
+    ("kr-m30", "OHLCV.M30", "KIS_WS", HOUR, Freshness::Event),
+    (
+        "kr-breakout",
+        "STRUCTURE.BREAKOUT",
+        "LEVEL_MAP",
+        5 * DAY,
         Freshness::Event,
     ),
 ];
@@ -262,6 +272,9 @@ struct Pick {
     entry: i64,
     floor: i64,
     stop: i64,
+    /// S04 1.4.0's breakout (scope `D1_BREAKOUT`, a Family to be eligible),
+    /// not a setup pair: no `STRUCTURE.SETUPS` line names it.
+    breakout: bool,
 }
 
 impl Pick {
@@ -282,6 +295,7 @@ impl Pick {
             entry: ENTRY,
             floor: FLOOR,
             stop: STOP,
+            breakout: false,
         }
     }
 
@@ -326,6 +340,9 @@ impl Pick {
 
     /// The pair's scope (`DiscoveryRule::scope_of`).
     fn scope(&self) -> String {
+        if self.breakout {
+            return BREAKOUT_SCOPE.to_owned();
+        }
         format!("D1_SETUP_{}_{}", self.setup, self.timing.short())
     }
 
@@ -341,6 +358,24 @@ impl Pick {
         .expect("candidate id")
     }
 }
+
+/// S04 1.4.0's structural scope (its file, fingerprint and scope untouched by
+/// STR-31, contract §0).
+const BREAKOUT_SCOPE: &str = "D1_BREAKOUT";
+
+/// S04 1.4.0's breakout on `INSTRUMENT`, on the box of
+/// [`t2_box_breakout_fills_and_exits_by_avg`].
+const S04_BREAKOUT: Pick = Pick {
+    strategy: S04,
+    version: "1.4.0",
+    instrument: INSTRUMENT,
+    setup: BREAKOUT_SCOPE,
+    timing: Timing::LineCross,
+    entry: BOX_TOP,
+    floor: BOX_FLOOR,
+    stop: BOX_STOP,
+    breakout: true,
+};
 
 /// The C4 pair on `INSTRUMENT` (a ladder pair).
 const C4: Pick = Pick::s03s(INSTRUMENT, "C4_SUPPORT_ZONE", Timing::LimitAtLine);
@@ -396,6 +431,21 @@ impl Fixture {
             ),
             picks,
         )
+    }
+
+    /// S04 1.4.0 alone (it requires `OHLCV.H1`, `OHLCV.M30`,
+    /// `STRUCTURE.ZONES` and `STRUCTURE.BREAKOUT`, which a test tapes).
+    fn s04_breakout(picks: &[Pick]) -> Fixture {
+        Fixture::of(
+            ("S04_SWING_BREAKOUT/1.4.0", "S04_SWING_BREAKOUT@1.4.0"),
+            picks,
+        )
+    }
+
+    /// With `package` deployed too.
+    fn with(mut self, package: (&'static str, &'static str)) -> Fixture {
+        self.packages.push(package);
+        self
     }
 
     /// S04 1.5.0 alone (it requires `STRUCTURE.ZONES`, which a test tapes).
@@ -815,7 +865,10 @@ fn setups(instrument: &str, picks: &[Pick], occurred: i64, ingested: i64) -> Nor
     setups
         .values
         .insert(SETUPS_AS_OF.to_string(), fixed(20_260_921));
-    for pick in picks.iter().filter(|pick| pick.instrument == instrument) {
+    for pick in picks
+        .iter()
+        .filter(|pick| pick.instrument == instrument && !pick.breakout)
+    {
         let id = fact_id(pick.setup, pick.timing);
         let key = |field: &str| setup_key(&id, field);
         setups.values.insert(key(SETUP_ENTRY), fixed(pick.entry));
@@ -983,7 +1036,8 @@ fn pit(at: i64) -> Value {
 }
 
 /// The S-4b producers' part, as injected lines: every pick's discovery
-/// signal at 09:01 and its scenario at 09:02, in pick order — `E`, `X`, `H`
+/// signal (and a breakout's Family) at 09:01 and its scenario at 09:02, in
+/// pick order — `E`, `X`, `H`
 /// of the pick, no target (the setup packages declare none), five sessions to
 /// live.
 fn decisions(picks: &[Pick]) -> String {
@@ -992,6 +1046,12 @@ fn decisions(picks: &[Pick]) -> String {
         lines.push(json!({"due_ns": day(9, 1, 0), "signal": {
             "strategy_id": pick.strategy, "instrument_id": pick.instrument,
             "structural_scope": pick.scope(), "horizon": "DAYS", "at": pit(day(9, 1, 0))}}));
+    }
+    // A breakout's Family (its package's `eligible_families`).
+    for pick in picks.iter().filter(|pick| pick.breakout) {
+        lines.push(json!({"due_ns": day(9, 1, 0), "family": {
+            "instrument": pick.instrument, "family": "F02_BREAKOUT_CONTINUATION",
+            "at": pit(day(9, 1, 0))}}));
     }
     for (index, pick) in picks.iter().enumerate() {
         lines.push(json!({"due_ns": day(9, 2, 0), "scenario": {
@@ -2614,5 +2674,214 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
         order.intent().qty(),
         qty(shares),
         "the whole lot: {order:?}"
+    );
+}
+
+// ── S04 1.4.0 beside the setup packages ─────────────────────────────────────
+
+/// What S04 1.4.0 requires besides the module doc's tape, for `INSTRUMENT`
+/// at the open (each route served from its second fact): bursts of 201 `H1`
+/// and `M30` bars a microsecond apart, the breakout fact twice and the
+/// zones; then the 09:30 `M15` bars — `INSTRUMENT` closing 10,150 over the
+/// box, `OTHER` closing 9,850.
+fn breakout_tape() -> Vec<NormalizedFact> {
+    let mut facts = Vec::new();
+    let mut at = day(9, 0, 0) + 200 * MICRO;
+    for _ in 0..=WARMUP {
+        for route in ["kr-h1", "kr-m30"] {
+            at += MICRO;
+            facts.push(fact(
+                INSTRUMENT,
+                route,
+                "KIS_WS",
+                (at, at, at),
+                bar(10_000, 10_050, 9_950, 10_000, 1_000),
+            ));
+        }
+    }
+    for _ in 0..2 {
+        at += MICRO;
+        let mut breakout = fact(
+            INSTRUMENT,
+            "kr-breakout",
+            "LEVEL_MAP",
+            (at, at, at),
+            values(&[("breakout_level", BOX_TOP), ("base_low", BOX_FLOOR)]),
+        );
+        breakout
+            .codes
+            .insert("breakout_detector".to_owned(), "RECTANGLE".to_owned());
+        breakout.flags.insert("breakout_detected".to_owned(), true);
+        facts.push(breakout);
+    }
+    facts.extend(zones(INSTRUMENT));
+    facts.push(m15(
+        INSTRUMENT,
+        day(9, 30, 0),
+        [10_000, 10_200, 9_990, 10_150],
+    ));
+    facts.push(m15(OTHER, day(9, 30, 0), [9_900, 9_920, 9_840, 9_850]));
+    facts
+}
+
+/// What a run decided for one candidate: the intents admitted for it at
+/// each tick after the morning, its candidate record, its no-trade rows and
+/// its tape links — each `(kind, parent link, item)`, the item without its
+/// `ordering` (the engine sequence, which every other decision of the run
+/// advances).
+#[derive(Debug, PartialEq)]
+struct CandidateTrace {
+    admitted: Vec<Vec<String>>,
+    record: Option<Value>,
+    rows: Vec<String>,
+    links: Vec<(String, Option<String>, Value)>,
+}
+
+/// [`CandidateTrace`] of `id` in `rig`, `admitted` each tick's admissions.
+fn trace_of(rig: &Rig, id: &CandidateId, admitted: Vec<Vec<String>>) -> CandidateTrace {
+    let mine = id.as_str();
+    let record = rig
+        .strings("SELECT record_json FROM candidate_record")
+        .iter()
+        .map(|record| serde_json::from_str::<Value>(record).expect("a record"))
+        .find(|record| record["id"] == mine);
+    let rows = rig
+        .strings("SELECT record_json FROM no_trade_record ORDER BY decided_at_ns")
+        .into_iter()
+        .filter(|row| serde_json::from_str::<Value>(row).expect("a row")["candidate_id"] == mine)
+        .collect();
+    let db = rig.db("runtime.sqlite");
+    let mut stmt = db
+        .prepare("SELECT kind, parent_link_id, item_json FROM decision_tape_link ORDER BY rowid")
+        .unwrap();
+    let links = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .unwrap()
+        .map(|row| row.expect("a link"))
+        .filter_map(|(kind, parent, item)| {
+            let mut item: Value = serde_json::from_str(&item).expect("an item");
+            if !item["id"].as_str().is_some_and(|text| text.contains(mine)) {
+                return None;
+            }
+            item.as_object_mut().expect("an item").remove("ordering");
+            Some((kind, parent, item))
+        })
+        .collect();
+    CandidateTrace {
+        admitted: admitted
+            .into_iter()
+            .map(|tick| {
+                tick.into_iter()
+                    .filter(|intent| intent.contains(mine))
+                    .collect()
+            })
+            .collect(),
+        record,
+        rows,
+        links,
+    }
+}
+
+/// S04 1.4.0's breakout over `lake` under `fixture`: the morning, the 09:15
+/// bar under the box, broker truth renewed, the 09:30 breakout on the
+/// session's pace. The rig, and what was decided for the S04 candidate.
+fn breakout_run(lake: &Path, fixture: Fixture) -> (Rig, CandidateTrace) {
+    let mut rig = Rig::new(lake, fixture);
+    morning(&mut rig);
+    let mut admitted = vec![admitted_all(&rig.tick(day(9, 15, 1)))];
+    rig.renew_flat(day(9, 29, 59));
+    let at = day(9, 30, 1);
+    admitted.push(admitted_all(&rig.tick(at)));
+    rig.pump(at + 100 * MS);
+    let decided = trace_of(&rig, &S04_BREAKOUT.candidate(), admitted);
+    (rig, decided)
+}
+
+/// STR-31 §0 and §5: S04 1.4.0 — its file, fingerprint and `D1_BREAKOUT`
+/// scope untouched — decides the same beside a setup package. The same
+/// breakout (the box, the 09:30 bar over it on the session's pace) runs with
+/// S04 1.4.0 alone and with S03S deployed beside it, whose C4 on the other
+/// instrument (`E` 9,800: the 09:15 close of 9,950 is over its band, the
+/// 09:30 close of 9,850 in it) triggers in the same tick. S04's admitted
+/// intents, candidate record, no-trade rows and tape links — its capital
+/// decision's numbers among them — are the same, and its order the same
+/// limit and size; in the shared tick the planner arbitrates the setup pair
+/// first (setup pairs, then every other draft).
+#[test]
+fn s04_1_4_0_decisions_unchanged() {
+    // The other instrument prints too before 09:30: new risk stops on a
+    // market event 15 minutes old (`STRATEGY.md` §8).
+    let lake = lake_with(&[
+        heavy(day(9, 29, 0), 10_150, 200_000),
+        print_on(OTHER, day(9, 29, 30), 9_850),
+    ]);
+    paced(&lake.0);
+    let c4 = Pick::s03s(OTHER, "C4_SUPPORT_ZONE", Timing::LimitAtLine).lines(9_800, FLOOR, STOP);
+    let alone = Fixture::s04_breakout(&[S04_BREAKOUT]).taping(breakout_tape());
+    let beside = Fixture::s04_breakout(&[S04_BREAKOUT, c4])
+        .with((
+            "S03S_SWING_PULLBACK_BUY/1.0.0",
+            "S03S_SWING_PULLBACK_BUY@1.0.0",
+        ))
+        .taping(breakout_tape());
+    let (alone_rig, alone_decided) = breakout_run(&lake.0, alone);
+    let (beside_rig, beside_decided) = breakout_run(&lake.0, beside);
+
+    let at = day(9, 30, 1);
+    let entry = format!("buy:{}@{at}", S04_BREAKOUT.candidate());
+    assert_eq!(
+        alone_decided.admitted,
+        [Vec::new(), vec![entry.clone()]],
+        "S04 orders on the breakout alone\n{}",
+        explain(&alone_rig)
+    );
+    assert!(
+        alone_decided
+            .links
+            .iter()
+            .any(|(kind, _, _)| kind == "CAPITAL_DECISION"),
+        "a capital decision: {:?}",
+        alone_decided.links
+    );
+    assert_eq!(
+        beside_decided, alone_decided,
+        "S04 decides the same beside S03S"
+    );
+    let (_, numbers) = capital_link(&alone_rig, &S04_BREAKOUT.candidate(), at);
+    assert_eq!(numbers["limit"], 10_400, "the breakout cap, floored");
+    let (alone_order, beside_order) = (alone_rig.order(&entry), beside_rig.order(&entry));
+    assert_eq!(
+        beside_order.intent().limit_price(),
+        alone_order.intent().limit_price()
+    );
+    assert_eq!(beside_order.intent().qty(), alone_order.intent().qty());
+
+    // The shared tick: the setup pair first.
+    let shared = format!("buy:{}@{at}", c4.candidate());
+    let c4_capital = format!("capital:{}@{at}", c4.candidate());
+    assert!(
+        beside_rig
+            .strings("SELECT item_json FROM decision_tape_link WHERE kind = 'CAPITAL_DECISION'")
+            .iter()
+            .any(|item| item.contains(&c4_capital)),
+        "C4 decides in the shared tick\n{}",
+        explain(&beside_rig)
+    );
+    let (c4_seq, _) = capital_link(&beside_rig, &c4.candidate(), at);
+    let (s04_seq, _) = capital_link(&beside_rig, &S04_BREAKOUT.candidate(), at);
+    assert!(
+        c4_seq < s04_seq,
+        "the setup pair is arbitrated first: {c4_seq} {s04_seq}"
+    );
+    assert_eq!(
+        beside_rig.order(&shared).intent().limit_price(),
+        Some(price(9_800)),
+        "C4 rests at its E"
     );
 }
