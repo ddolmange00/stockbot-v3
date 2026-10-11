@@ -84,6 +84,8 @@
   let shown = $state(0);
   let leaving = $state(false);
   let markBottom = $state(0);
+  /** 셸 서체가 적용됐는지 — 그 전에는 건너뛰기 안내를 감춘다(시스템 서체로 그렸다 바뀌며 가로로 밀리지 않게, 2026-10-11 perf-gate). */
+  let fontsReady = $state(false);
 
   const reduced = $derived(variant === 'reduced' || variant === 'reduced-short');
   const bootVisible = $derived(variant === 'full' || variant === 'reduced');
@@ -366,6 +368,9 @@
     window.addEventListener('keydown', skip, { capture: true });
     window.addEventListener('pointerdown', skip, { capture: true });
     window.addEventListener('resize', onResize);
+    void document.fonts.ready.then(() => {
+      if (alive) fontsReady = true;
+    });
 
     loadMarkFont().then(() => {
       if (!alive) return;
@@ -432,7 +437,7 @@
           </ol>
         {/if}
       </div>
-      <p class="hint">아무 키나 누르면 건너뜁니다</p>
+      <p class="hint" class:ready={fontsReady}>아무 키나 누르면 건너뜁니다</p>
     </div>
   </div>
 </section>
@@ -563,6 +568,11 @@
     text-align: center;
     font-size: var(--fs-12);
     color: var(--ink3);
+    visibility: hidden;
+  }
+
+  .hint.ready {
+    visibility: visible;
   }
 
   @media (max-width: 760px) {
