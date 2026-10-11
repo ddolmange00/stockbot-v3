@@ -187,11 +187,7 @@ pub fn arm_fire(
             )?)),
             None => None,
         },
-        Timing::SignalBar => same(t5_fire(
-            scenario.entry,
-            scenario.ready_at_ns,
-            held.trigger,
-        )?),
+        Timing::SignalBar => same(t5_fire(scenario.entry, scenario.ready_at_ns, held.trigger)?),
         Timing::AtClose => same(Some(t6_fire(held.session))),
     })
 }
@@ -238,9 +234,7 @@ pub fn t1_fire(
         return Ok(None);
     };
     let open = session.open_ns;
-    let range_end = open
-        .checked_add(T1_RANGE_NS)
-        .ok_or(KernelError::Overflow)?;
+    let range_end = open.checked_add(T1_RANGE_NS).ok_or(KernelError::Overflow)?;
     let window_end = open
         .checked_add(T1_WINDOW_END_NS)
         .ok_or(KernelError::Overflow)?;
@@ -315,7 +309,11 @@ pub fn t4_fire(
 }
 
 /// T5 `setup_fire` (module doc) over the trigger lane `trigger`.
-pub fn t5_fire(entry: Price, ready_at_ns: i64, trigger: &[Bar]) -> Result<Option<bool>, KernelError> {
+pub fn t5_fire(
+    entry: Price,
+    ready_at_ns: i64,
+    trigger: &[Bar],
+) -> Result<Option<bool>, KernelError> {
     positive("entry", entry)?;
     check_series(trigger)?;
     let mut reached = false;
@@ -334,7 +332,8 @@ pub fn t6_fire(session: Option<SessionPosition>) -> bool {
 /// The lane still holds every bar since `since_ns`: its oldest bar began at or
 /// before it.
 fn covers(bars: &[Bar], since_ns: i64) -> bool {
-    bars.first().is_some_and(|oldest| oldest.ts_ns() <= since_ns)
+    bars.first()
+        .is_some_and(|oldest| oldest.ts_ns() <= since_ns)
 }
 
 /// `buffer_bp` as `i64`, refusing 100 % or more (`X × (1 − b)` would not be a

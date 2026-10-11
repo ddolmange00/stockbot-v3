@@ -23,12 +23,12 @@
 //!
 //! Rule `.3` over `.2` (2026-10-11): `D3_DOWNTREND_SUPPORT_LADDER` is added
 //! (STR-31 §0), `C5_H2_PULLBACK` is no longer observe-only, the geometry is
-//! new, and the two pairs `.2` could never fire now fire (no row in either
+//! new, and the two setups `.2` could never fire now fire (no row in either
 //! market's measurement): D2 counts its zone's source families with the support
 //! key levels attached (the zones every other zone setup reads carry none), and
-//! E3 hands the CRR engine the trend reading its contract names. The other 30
-//! pairs of `.2` judge byte-identically (golden `old_pairs_identical_to_rule_2`),
-//! so `.2` candidate files stay valid.
+//! E3 (both timings) hands the CRR engine the trend reading its contract names.
+//! The other 29 pairs of `.2` judge byte-identically (golden
+//! `old_pairs_identical_to_rule_2`), so `.2` candidate files stay valid.
 //!
 //! Parameters are the originators' or public implementations' defaults (the
 //! design's §2 table); none is tuned here. Prices are the bars' tick values as
@@ -1018,11 +1018,16 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                 let pivot_at = s.last_high_at(window, t, v.pivot_price);
                 let handle_at = s.last_low_at(window, t, v.handle_low);
                 let cup_at = s.last_low_at(window, t, v.cup_low);
-                Geo::new(h, t, pivot_at.unwrap_or(window), handle_at.unwrap_or(window))
-                    .pivot(pivot_at, v.pivot_price, PivotLabel::Pivot)
-                    .pivot(handle_at, v.handle_low, PivotLabel::HandleLow)
-                    .pivot(cup_at, v.cup_low, PivotLabel::CupLow)
-                    .done()
+                Geo::new(
+                    h,
+                    t,
+                    pivot_at.unwrap_or(window),
+                    handle_at.unwrap_or(window),
+                )
+                .pivot(pivot_at, v.pivot_price, PivotLabel::Pivot)
+                .pivot(handle_at, v.handle_low, PivotLabel::HandleLow)
+                .pivot(cup_at, v.cup_low, PivotLabel::CupLow)
+                .done()
             },
         );
     }
@@ -1076,10 +1081,15 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], sink: &mut K) {
                 let window = t.saturating_sub(DOUBLE_BOTTOM_WINDOW - 1);
                 let neck_at = s.last_high_at(window, t - 1, v.resistance);
                 let support_at = s.last_low_at(window, t - 1, v.support);
-                Geo::new(h, t, neck_at.unwrap_or(window), support_at.unwrap_or(window))
-                    .pivot(neck_at, v.resistance, PivotLabel::Neckline)
-                    .pivot(support_at, v.support, PivotLabel::Support)
-                    .done()
+                Geo::new(
+                    h,
+                    t,
+                    neck_at.unwrap_or(window),
+                    support_at.unwrap_or(window),
+                )
+                .pivot(neck_at, v.resistance, PivotLabel::Neckline)
+                .pivot(support_at, v.support, PivotLabel::Support)
+                .done()
             },
         );
     }

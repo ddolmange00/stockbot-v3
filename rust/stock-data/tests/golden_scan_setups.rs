@@ -432,9 +432,9 @@ static CORPUS: LazyLock<Vec<(Vec<Bar>, Vec<i32>)>> = LazyLock::new(|| {
 
 /// Every judgeable prefix of the corpus (60 bars and up).
 fn prefixes() -> impl Iterator<Item = (&'static [Bar], &'static [i32])> {
-    CORPUS.iter().flat_map(|(bars, days)| {
-        (59..bars.len()).map(move |end| (&bars[..=end], &days[..=end]))
-    })
+    CORPUS
+        .iter()
+        .flat_map(|(bars, days)| (59..bars.len()).map(move |end| (&bars[..=end], &days[..=end])))
 }
 
 /// A hit as both rules state it: codes, the five levels as bit patterns, `fired`, the bucket.
@@ -527,9 +527,16 @@ fn old_pairs_identical_to_rule_2() {
     eprintln!("{judged} prefixes; pairs of `.2` hit: {seen:?}");
     // The oracle itself never states a changed setup.
     assert!(seen.keys().all(|(s, _)| !CHANGED_IN_RULE_3.contains(s)));
-    // Not vacuous: the corpus reaches most of the 30 unchanged pairs.
-    assert!(
-        seen.len() >= 15,
+    // Not vacuous: the corpus reaches every unchanged pair (29: the 32 of `.2` but D2 and E3's
+    // two).
+    let unchanged = SETUP_TIMINGS
+        .iter()
+        .filter(|(s, _)| !CHANGED_IN_RULE_3.contains(s))
+        .count();
+    assert_eq!(unchanged, 29);
+    assert_eq!(
+        seen.len(),
+        unchanged,
         "the corpus reaches only {} pairs: {seen:?}",
         seen.len()
     );
@@ -543,7 +550,10 @@ fn d3_requires_downtrend() {
     let t = down.len() - 1;
     let closes: Vec<f64> = down.iter().map(|b| to_f64(b.close())).collect();
     let sma = |w: usize| closes[t + 1 - w..=t].iter().sum::<f64>() / w as f64;
-    assert!(sma(50) < sma(200) && closes[t] < sma(200), "the fixture falls");
+    assert!(
+        sma(50) < sma(200) && closes[t] < sma(200),
+        "the fixture falls"
+    );
 
     let hits = scan(&down, &down_days);
     let d3: Vec<&SetupHit> = hits.iter().filter(|h| h.setup == D3).collect();
@@ -583,7 +593,11 @@ fn d3_requires_downtrend() {
         (zone_box.from_at, zone_box.to_at, zone_box.lo, zone_box.hi),
         (264, t, h.invalidation, h.entry)
     );
-    let members: Vec<(usize, f64)> = zone.pivots.iter().map(|p| (p.idx, to_f64(p.price))).collect();
+    let members: Vec<(usize, f64)> = zone
+        .pivots
+        .iter()
+        .map(|p| (p.idx, to_f64(p.price)))
+        .collect();
     let marked: Vec<(usize, f64)> = g.pivots.iter().map(|p| (p.at, p.price)).collect();
     assert_eq!(marked, members);
     assert!(g.pivots.iter().all(|p| p.label == PivotLabel::SwingLow));
@@ -717,8 +731,8 @@ fn d2_key_levels(bars: &[Bar], days: &[i32]) -> Option<KeyLevels> {
 }
 
 /// D2 by its definition (rule `.3`), stated apart from the judge: in the pullback uptrend (SMA50
-/// > SMA200, close > SMA200), the nearest support zone whose box the close sits in or within
-/// 0.5 ATR above — not a flipped one — whose sources span at least two families once
+/// over SMA200, the close over SMA200), the nearest support zone whose box the close sits in or
+/// within 0.5 ATR above — not a flipped one — whose sources span at least two families once
 /// [`d2_key_levels`] are attached; `(E, X)` = its `(hi, lo)`, under the judge's common gates.
 fn d2_by_definition(bars: &[Bar], days: &[i32]) -> Option<(f64, f64)> {
     let o = pyf::ohlcv_of(bars);
@@ -809,8 +823,7 @@ fn d2_fires_where_a_second_support_family_meets_the_zone() {
     let levels = d2_key_levels(&bars, &days).expect("key levels");
     let with = build_zones(&bars, Some(&levels), None).expect("zones");
     assert_eq!(
-        with.zones[ordinal].families,
-        1,
+        with.zones[ordinal].families, 1,
         "{:?}",
         with.zones[ordinal].sources
     );
@@ -911,10 +924,7 @@ fn e3_fires_on_a_capitulation_reclaim_in_a_downtrend() {
             (h.timing, h.entry, h.invalidation, h.fired, h.bucket),
             (timing, 89.0, x, true, Bucket::Ready)
         );
-        assert_eq!(
-            (h.archetype, h.playbook),
-            (Archetype::Reversal, "S09")
-        );
+        assert_eq!((h.archetype, h.playbook), (Archetype::Reversal, "S09"));
     }
 
     // The near miss: the reclaim on light volume.
@@ -970,12 +980,18 @@ fn check_geometry(g: &GeometryHit, bars: &[Bar]) {
     let mut starts = Vec::new();
     for l in &geo.lines {
         assert!(l.from.at <= l.to.at && l.to.at <= t, "{what}: {l:?}");
-        assert!(l.from.level.is_finite() && l.to.level.is_finite(), "{what}: {l:?}");
+        assert!(
+            l.from.level.is_finite() && l.to.level.is_finite(),
+            "{what}: {l:?}"
+        );
         starts.push(l.from.at);
     }
     for b in &geo.boxes {
         assert!(b.from_at <= b.to_at && b.to_at <= t, "{what}: {b:?}");
-        assert!(b.lo.is_finite() && b.hi.is_finite() && b.lo <= b.hi, "{what}: {b:?}");
+        assert!(
+            b.lo.is_finite() && b.hi.is_finite() && b.lo <= b.hi,
+            "{what}: {b:?}"
+        );
         starts.push(b.from_at);
     }
     for p in &geo.pivots {
@@ -1009,7 +1025,11 @@ fn check_geometry(g: &GeometryHit, bars: &[Bar]) {
                 .filter(|b| b.role == BoxRole::Zone)
                 .collect();
             assert_eq!(zone.len(), 1, "{what}");
-            assert_eq!((zone[0].lo, zone[0].hi), (h.invalidation, h.entry), "{what}");
+            assert_eq!(
+                (zone[0].lo, zone[0].hi),
+                (h.invalidation, h.entry),
+                "{what}"
+            );
         }
         _ => {}
     }
@@ -1031,8 +1051,15 @@ fn geometry_anchors_lie_on_input_bars() {
         }
     }
     eprintln!("geometry checked: {checked:?}");
-    assert!(checked.contains_key(D3), "{checked:?}");
-    assert!(checked.len() >= 15, "{checked:?}");
+    // Every setup's geometry is checked somewhere in the corpus.
+    let codes: std::collections::BTreeSet<&str> = SETUP_TIMINGS.iter().map(|(s, _)| *s).collect();
+    assert_eq!(
+        checked
+            .keys()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        codes
+    );
 }
 
 /// Prefix determinism: a verdict — hits and geometry — on bar `k` is a function of `bars[..=k]`
@@ -1044,7 +1071,11 @@ fn appending_bars_never_changes_a_past_verdict() {
         for k in (59..bars.len()).step_by(7) {
             let (head, head_days) = (bars[..=k].to_vec(), days[..=k].to_vec());
             let alone = scan_with_geometry(&head, &head_days);
-            assert_eq!(alone, scan_with_geometry(&bars[..=k], &days[..=k]), "k = {k}");
+            assert_eq!(
+                alone,
+                scan_with_geometry(&bars[..=k], &days[..=k]),
+                "k = {k}"
+            );
             for g in &alone {
                 assert_eq!(g.geometry.as_of, k);
                 assert!(g.geometry.lines.iter().all(|l| l.to.at <= k));

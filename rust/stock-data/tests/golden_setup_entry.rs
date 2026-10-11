@@ -85,7 +85,11 @@ fn rule_and_constants() {
 #[test]
 fn only_t2_needs_rvol() {
     for timing in TIMINGS {
-        assert_eq!(needs_rvol(timing), timing == Timing::LineCross, "{timing:?}");
+        assert_eq!(
+            needs_rvol(timing),
+            timing == Timing::LineCross,
+            "{timing:?}"
+        );
     }
 }
 
@@ -99,7 +103,11 @@ fn t2_arms_on_the_clean_break_and_fires_on_the_line() {
         (9_999, false, false),
     ] {
         let lane = [bar(OPEN + MIN, close, close, close)];
-        let got = arm_fire(Timing::LineCross, &scenario(), &held(&lane, &[], session(1)));
+        let got = arm_fire(
+            Timing::LineCross,
+            &scenario(),
+            &held(&lane, &[], session(1)),
+        );
         assert_eq!(got, Ok(Some(ArmFire { arm, fire })), "close {close}");
     }
     let nothing = arm_fire(Timing::LineCross, &scenario(), &held(&[], &[], session(1)));
@@ -122,12 +130,36 @@ fn t4_fires_inside_the_band_over_x() {
         assert_eq!(got, Ok(fire), "close {close}, buffer {buffer_bp}");
     }
     let lane = [bar(OPEN + MIN, 10_101, 10_101, 10_101)];
-    let got = arm_fire(Timing::LimitAtLine, &scenario(), &held(&lane, &[], session(1)));
-    assert_eq!(got, Ok(Some(ArmFire { arm: false, fire: false })));
+    let got = arm_fire(
+        Timing::LimitAtLine,
+        &scenario(),
+        &held(&lane, &[], session(1)),
+    );
+    assert_eq!(
+        got,
+        Ok(Some(ArmFire {
+            arm: false,
+            fire: false
+        }))
+    );
     let lane = [bar(OPEN + MIN, 10_100, 10_100, 10_100)];
-    let got = arm_fire(Timing::LimitAtLine, &scenario(), &held(&lane, &[], session(1)));
-    assert_eq!(got, Ok(Some(ArmFire { arm: true, fire: true })));
-    let nothing = arm_fire(Timing::LimitAtLine, &scenario(), &held(&[], &[], session(1)));
+    let got = arm_fire(
+        Timing::LimitAtLine,
+        &scenario(),
+        &held(&lane, &[], session(1)),
+    );
+    assert_eq!(
+        got,
+        Ok(Some(ArmFire {
+            arm: true,
+            fire: true
+        }))
+    );
+    let nothing = arm_fire(
+        Timing::LimitAtLine,
+        &scenario(),
+        &held(&[], &[], session(1)),
+    );
     assert_eq!(nothing, Ok(None));
 }
 
@@ -139,8 +171,16 @@ fn t3_fires_on_a_daily_close_at_e_in_a_session_after_ready() {
     };
     assert_eq!(fire(10_000, session(1)), Ok(Some(true)));
     assert_eq!(fire(9_999, session(1)), Ok(Some(false)));
-    assert_eq!(fire(10_000, session(2)), Ok(Some(true)), "checked every session");
-    assert_eq!(fire(10_000, session(0)), Ok(Some(false)), "opened before ready");
+    assert_eq!(
+        fire(10_000, session(2)),
+        Ok(Some(true)),
+        "checked every session"
+    );
+    assert_eq!(
+        fire(10_000, session(0)),
+        Ok(Some(false)),
+        "opened before ready"
+    );
     assert_eq!(fire(10_000, None), Ok(Some(false)), "in no regular session");
     assert_eq!(
         t3_fire(won(10_000), won(9_000), 50, session(1), &[]),
@@ -148,8 +188,18 @@ fn t3_fires_on_a_daily_close_at_e_in_a_session_after_ready() {
         "no daily bar: unknown"
     );
     let d1 = daily(10_000);
-    let got = arm_fire(Timing::CloseConfirm, &scenario(), &held(&[], &d1, session(1)));
-    assert_eq!(got, Ok(Some(ArmFire { arm: true, fire: true })));
+    let got = arm_fire(
+        Timing::CloseConfirm,
+        &scenario(),
+        &held(&[], &d1, session(1)),
+    );
+    assert_eq!(
+        got,
+        Ok(Some(ArmFire {
+            arm: true,
+            fire: true
+        }))
+    );
 }
 
 #[test]
@@ -169,7 +219,13 @@ fn t5_fires_once_a_high_since_ready_reaches_e() {
     assert_eq!(t5_fire(e, READY, &[]), Ok(None));
     let lane = [before, short, reach];
     let got = arm_fire(Timing::SignalBar, &scenario(), &held(&lane, &[], None));
-    assert_eq!(got, Ok(Some(ArmFire { arm: true, fire: true })));
+    assert_eq!(
+        got,
+        Ok(Some(ArmFire {
+            arm: true,
+            fire: true
+        }))
+    );
 }
 
 #[test]
@@ -214,10 +270,22 @@ fn t1_fires_on_the_opening_range_break_inside_its_window() {
     };
     let fire = |lane: &[Bar]| t1_fire(e, session(1), lane);
     assert_eq!(fire(&with(&[])), Ok(Some(false)), "the window is not open");
-    assert_eq!(fire(&with(&[(5, 10_049)])), Ok(Some(false)), "over E, under ORH");
+    assert_eq!(
+        fire(&with(&[(5, 10_049)])),
+        Ok(Some(false)),
+        "over E, under ORH"
+    );
     assert_eq!(fire(&with(&[(5, 10_050)])), Ok(Some(true)), "at ORH");
-    assert_eq!(fire(&with(&[(29, 10_050)])), Ok(Some(true)), "last window minute");
-    assert_eq!(fire(&with(&[(30, 10_050)])), Ok(Some(false)), "the window closed");
+    assert_eq!(
+        fire(&with(&[(29, 10_050)])),
+        Ok(Some(true)),
+        "last window minute"
+    );
+    assert_eq!(
+        fire(&with(&[(30, 10_050)])),
+        Ok(Some(false)),
+        "the window closed"
+    );
     assert_eq!(
         fire(&with(&[(6, 10_060), (7, 10_000)])),
         Ok(Some(true)),
@@ -245,8 +313,18 @@ fn t1_fires_on_the_opening_range_break_inside_its_window() {
     assert_eq!(t1_fire(e, session(0), &lane), Ok(Some(false)));
     assert_eq!(t1_fire(e, None, &lane), Ok(Some(false)));
     assert_eq!(t1_fire(e, session(2), &lane), Ok(Some(true)));
-    let got = arm_fire(Timing::OpenRange, &scenario(), &held(&lane, &[], session(1)));
-    assert_eq!(got, Ok(Some(ArmFire { arm: true, fire: true })));
+    let got = arm_fire(
+        Timing::OpenRange,
+        &scenario(),
+        &held(&lane, &[], session(1)),
+    );
+    assert_eq!(
+        got,
+        Ok(Some(ArmFire {
+            arm: true,
+            fire: true
+        }))
+    );
 }
 
 #[test]
@@ -288,8 +366,8 @@ fn arm_is_fire_for_every_timing_but_t2() {
                 if timing == Timing::LineCross {
                     continue;
                 }
-                if let Some(v) = arm_fire(timing, &scenario(), &held(lane, &d1, at))
-                    .expect("well formed")
+                if let Some(v) =
+                    arm_fire(timing, &scenario(), &held(lane, &d1, at)).expect("well formed")
                 {
                     assert_eq!(v.arm, v.fire, "{timing:?} {at:?}");
                 }
@@ -301,7 +379,10 @@ fn arm_is_fire_for_every_timing_but_t2() {
 #[test]
 fn mixed_scales_compare_exactly() {
     // E 10 000.00 and X 9 000.00 at scale 2 against whole-won closes.
-    let (e2, x2) = (Fixed::new(1_000_000, 2).unwrap(), Fixed::new(900_000, 2).unwrap());
+    let (e2, x2) = (
+        Fixed::new(1_000_000, 2).unwrap(),
+        Fixed::new(900_000, 2).unwrap(),
+    );
     assert_eq!(t4_fire(won(10_100), e2, x2, 50), Ok(true));
     assert_eq!(t4_fire(won(10_101), e2, x2, 50), Ok(false));
     let s = Scenario {
@@ -312,7 +393,13 @@ fn mixed_scales_compare_exactly() {
     };
     let lane = [bar(OPEN + MIN, 10_010, 10_010, 10_010)];
     let got = arm_fire(Timing::LineCross, &s, &held(&lane, &[], session(1)));
-    assert_eq!(got, Ok(Some(ArmFire { arm: true, fire: true })));
+    assert_eq!(
+        got,
+        Ok(Some(ArmFire {
+            arm: true,
+            fire: true
+        }))
+    );
 }
 
 #[test]
