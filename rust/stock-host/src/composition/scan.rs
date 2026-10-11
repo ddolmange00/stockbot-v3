@@ -111,6 +111,7 @@
 //! |---|---|---|
 //! | bar field (`OHLCV.<trigger_tf>`) | the identifier's field of the latest completed bar in the [`BarStore`] (`open` `high` `low` `close` at the price scale, `volume` at scale 0, `turnover` at the price scale) — only when that bar is the view's own fact for the capability (same interval end and revision) and the lane holds the requirement's `warmup_bars` | the capability's judged quality, worsened by the bar's own quality |
 //! | candidate-scoped (`OHLCV.<trigger_tf>`) | `BOOL`, the same latest completed bar against the candidate's own frozen trigger `T` (`scenario.coordinates().entry()`), by `stock_data::structure::breakout_geometry`: `level_respect` = `close >= T × 1.001`, `resistance_break` = `close >= T`, `trigger_level_break_intraday` = `touched && close < T × 0.995`, touched = a completed bar that began at or after the candidate's `ready_at_ns` has `high >= T` | as a bar field |
+//! | setup pair (`OHLCV.<trigger_tf>`: `setup_arm` `setup_fire` `setup_needs_rvol` `setup_x_broken`) | `BOOL`, the pair's entry kernel (`stock_data::structure::setup_entry`, `plan/impl/STR-31-setups.md` §4) over the candidate's `E`/`X`/`H`, its `ready_at_ns`, the trigger lane's completed bars, the `D1` lane's and the calendar's session — "since ready" on the `M15` lane (with a `M1` trigger's bars after it) — see `setup_slot` | as a bar field; `setup_needs_rvol`, a constant of the pair, `HEALTHY` |
 //! | any other | the view's fact datum keyed by the identifier (`values` → `NUMBER`, `codes` → `CODE`, `flags` → `BOOL`); for a capability exactly one identifier binds to (every `FEATURE.*`), the fact's datum when the fact carries exactly one | the capability's judged quality |
 //!
 //! * A slot without a value is `MISSING`, never `HEALTHY`: a missing fact or
@@ -324,7 +325,8 @@
 //! trading-day expiry) and the Family classifier behind `on_family` are
 //! `super::discovery`'s.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::Days;
 use serde::{Deserialize, Serialize};
@@ -332,7 +334,8 @@ use stock_data::bar::Bar;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::intraday::session_elapsed_ns;
 use stock_data::resample::session_interval;
-use stock_data::structure::breakout_geometry;
+use stock_data::screen::setups::Timing;
+use stock_data::structure::{breakout_geometry, setup_entry};
 use stock_domain::abi::SemanticAbiV1;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
@@ -369,6 +372,7 @@ use stock_strategy::registry::capability::{
     CapabilityGate, CapabilityId, CapabilityRegistry, FEATURE_FAMILY, RuntimeCapability,
 };
 use stock_strategy::registry::inputs::{self, BINDINGS, InputSource};
+use stock_strategy::registry::policy::DiscoveryRule;
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
 use stock_stream::facts::NormalizedFact;
 
@@ -392,6 +396,13 @@ const SESSION_START_KEY: &str = "session_start_ns";
 const LEVEL_RESPECT: &str = "level_respect";
 const RESISTANCE_BREAK: &str = "resistance_break";
 const TRIGGER_LEVEL_BREAK: &str = "trigger_level_break_intraday";
+/// A setup pair's candidate-scoped inputs ([`setup_slot`],
+/// `plan/impl/STR-31-setups.md` §4).
+const SETUP_ARM: &str = "setup_arm";
+const SETUP_FIRE: &str = "setup_fire";
+const SETUP_NEEDS_RVOL: &str = "setup_needs_rvol";
+const SETUP_X_BROKEN: &str = "setup_x_broken";
+const SETUP_INPUTS: [&str; 4] = [SETUP_ARM, SETUP_FIRE, SETUP_NEEDS_RVOL, SETUP_X_BROKEN];
 
 /// Rule id leading every read-set digest.
 const READ_SET_RULE: &str = "scan_read_set.v1";
@@ -704,6 +715,11 @@ pub struct ScanRuntime {
     candidates: CandidateRegistry,
     issued_seq: u64,
     families: BTreeMap<String, FamilyFact>,
+    /// Each waiting candidate's latest decision that waited, as the gate
+    /// preview drafts it ([`PreviewSource`]). Memory only — not in the
+    /// snapshot, not in any output: a restart starts it empty. Looked up by
+    /// candidate only, never walked in order (`CandidateId` has no order).
+    previews: HashMap<CandidateId, PreviewSource>,
 }
 
 impl ScanRuntime {
@@ -734,6 +750,7 @@ impl ScanRuntime {
             candidates: CandidateRegistry::new(),
             issued_seq: 0,
             families: BTreeMap::new(),
+            previews: HashMap::new(),
         })
     }
 
@@ -776,6 +793,21 @@ impl ScanRuntime {
     /// The candidate registry.
     pub fn candidates(&self) -> &CandidateRegistry {
         &self.candidates
+    }
+
+    /// What the gate preview drafts `candidate` from: its latest decision
+    /// that waited, while the candidate still waits (`SCENARIO_READY`,
+    /// `WATCH` or `ARMED`); `None` before its first such decision of this
+    /// process and once it triggered, closed or was ordered.
+    #[expect(
+        dead_code,
+        reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
+    )]
+    pub(crate) fn preview_source(&self, candidate: &CandidateId) -> Option<&PreviewSource> {
+        let record = self.candidates.get(candidate)?;
+        let waiting = record.state() == CandidateState::ScenarioReady
+            && matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed));
+        waiting.then(|| self.previews.get(candidate)).flatten()
     }
 
     /// Members that do not decide, with the reason: a broken identity or a
@@ -1192,6 +1224,10 @@ impl ScanRuntime {
             self.issued_seq = cursor;
         }
         *seq = cursor;
+        // A candidate that stopped waiting by any road drops its preview.
+        let candidates = &self.candidates;
+        self.previews
+            .retain(|id, _| candidates.get(id).is_some_and(CandidateRecord::is_open));
         Ok(outputs)
     }
 
@@ -1293,6 +1329,7 @@ impl ScanRuntime {
                     .advance(id, CandidateState::Observing, now)?;
             }
             CandidatePlan::Expire { row, evidence } => {
+                self.previews.remove(id);
                 self.candidates
                     .note_why_not(id, NoTradeReason::Expired.code())?;
                 self.candidates
@@ -1310,7 +1347,16 @@ impl ScanRuntime {
                 armed,
                 weakened,
                 finish,
+                preview,
             } => {
+                match preview {
+                    Some(preview) => {
+                        self.previews.insert(id.clone(), *preview);
+                    }
+                    None => {
+                        self.previews.remove(id);
+                    }
+                }
                 for step in &steps {
                     self.candidates.apply_entry_step(id, step, now)?;
                 }
@@ -1390,8 +1436,10 @@ fn same_facts(stored: &ScenarioEnvelope, facts: &ScenarioFacts) -> bool {
 /// Why planning a decision stopped: the package cannot decide on this view,
 /// or the call as a whole is refused.
 #[derive(Debug)]
-enum PlanFailure {
+pub(crate) enum PlanFailure {
+    /// `CODE: why` — the package's decisions on this view are discarded.
     Package(String),
+    /// The scan cannot go on (the sequence cursor ran out, …).
     Fatal(ScanError),
 }
 
@@ -1424,6 +1472,8 @@ enum CandidatePlan {
         /// §4-1 `SCENARIO_WEAKENED`'s tape link (module doc, "Weakening").
         weakened: Option<Box<TapeLink>>,
         finish: Finish,
+        /// The gate preview's source, when the decision waited.
+        preview: Option<Box<PreviewSource>>,
     },
 }
 
@@ -1698,6 +1748,7 @@ fn plan_decision(
         armed: None,
         weakened: None,
         finish,
+        preview: Some(Box::new(PreviewSource::of(package, read, context))),
     };
 
     // Required capability readiness: the package's whole contract, judged
@@ -1796,12 +1847,15 @@ fn plan_decision(
         Some(second) => vec![first, second],
         None => vec![first],
     };
+    let preview = matches!(finish, Finish::Wait { .. })
+        .then(|| Box::new(PreviewSource::of(package, read, context)));
     Ok(CandidatePlan::Decide {
         mark: read.mark.clone(),
         steps,
         armed,
         weakened,
         finish,
+        preview,
     })
 }
 
@@ -2325,6 +2379,7 @@ fn assemble(
         let timeframe = bar_timeframe(capability);
         let slot = match (inputs::source(identifier), timeframe) {
             (Some(InputSource::Scenario), Some(timeframe)) => scenario_slot(
+                package,
                 identifier,
                 capability,
                 timeframe,
@@ -2430,8 +2485,11 @@ fn bar_slot(
 }
 
 /// A candidate-scoped input (module doc, "Guard inputs"): the latest
-/// completed trigger-timeframe bar against the candidate's frozen trigger.
+/// completed trigger-timeframe bar against the candidate's frozen trigger, or
+/// a setup pair's entry kernel ([`setup_slot`]).
+#[allow(clippy::too_many_arguments)]
 fn scenario_slot(
+    package: &Package,
     identifier: &str,
     capability: &CapabilityId,
     timeframe: Timeframe,
@@ -2445,6 +2503,20 @@ fn scenario_slot(
             "a candidate-scoped input without the candidate's scenario",
         )));
     };
+    if SETUP_INPUTS.contains(&identifier) {
+        return setup_slot(
+            package,
+            identifier,
+            capability,
+            timeframe,
+            requirement,
+            record,
+            scenario,
+            ready_at_ns,
+            context,
+            quality,
+        );
+    }
     let Some(latest) = own_bar(
         capability,
         timeframe,
@@ -2484,6 +2556,226 @@ fn scenario_slot(
 /// A breakout-geometry kernel refused the candidate's prices.
 fn geometry(error: stock_data::error::KernelError) -> PlanFailure {
     refused("GEOMETRY_REFUSED", error)
+}
+
+/// A setup pair's entry kernel (`plan/impl/STR-31-setups.md` §4,
+/// `stock_data::structure::setup_entry`) for one candidate-scoped input:
+///
+/// | input | value |
+/// |---|---|
+/// | `setup_needs_rvol` | `true` for a T2 pair — a constant of the pair, supplied `HEALTHY` whatever the bars (without it `NOT setup_needs_rvol` stays undecided and holds every non-T2 guard) |
+/// | `setup_arm`, `setup_fire` | the timing's arm and fire verdicts (`setup_entry::arm_fire`) |
+/// | `setup_x_broken` | a completed `D1` close under `X × (1 − b)` or a trigger low at or under `H`, since `ready_at` (`setup_entry::x_broken`) |
+///
+/// The pair is the candidate's structural scope in its package's discovery
+/// rule (`DiscoveryRule::pair_of_scope`); `E`, `X`, `H` the scenario's
+/// `entry`, `structure_floor` and `stop`; `b` the package's
+/// `invalidation_confirm_buffer_bps`. The bars: the trigger lane's completed
+/// bars (the view's own latest bar, as every candidate-scoped input reads), the
+/// `D1` lane's, and — for what is judged "since `ready_at`" (`setup_x_broken`,
+/// T5) — the `M15` lane of completed bars, with a `M1` trigger's bars after
+/// its last completed `M15` bar appended (contract v1.5: an `M1` lane holds the
+/// current session only). An answer the held bars cannot give is `MISSING`.
+#[allow(clippy::too_many_arguments)]
+fn setup_slot(
+    package: &Package,
+    identifier: &str,
+    capability: &CapabilityId,
+    timeframe: Timeframe,
+    requirement: &NormalizedCapabilityRequirement,
+    record: &CandidateRecord,
+    scenario: &ScenarioEnvelope,
+    ready_at_ns: i64,
+    context: &Context<'_>,
+    quality: Quality,
+) -> Result<InputSlot, PlanFailure> {
+    let rule = package
+        .ir
+        .discovery
+        .policy_ref
+        .as_ref()
+        .and_then(DiscoveryRule::of)
+        .ok_or_else(|| {
+            refused(
+                "SETUP_PAIR_UNKNOWN",
+                format!("{identifier} on a package whose discovery rule this build does not know"),
+            )
+        })?;
+    let scope = record.id().structural_scope();
+    let (_, timing) = rule.pair_of_scope(scope).ok_or_else(|| {
+        refused(
+            "SETUP_PAIR_UNKNOWN",
+            format!(
+                "{identifier} on {scope}, which is no pair of {}",
+                rule.pin()
+            ),
+        )
+    })?;
+    if identifier == SETUP_NEEDS_RVOL {
+        return Ok(InputSlot {
+            value: Some(Value::Bool(setup_entry::needs_rvol(timing))),
+            quality: Quality::Healthy,
+        });
+    }
+    let Some(latest) = own_bar(
+        capability,
+        timeframe,
+        requirement,
+        context.view,
+        context.bars,
+    )?
+    else {
+        return Ok(missing());
+    };
+    let coordinates = scenario.coordinates();
+    let (Some(invalidation), Some(hard_stop)) = (coordinates.structure_floor(), coordinates.stop())
+    else {
+        return Err(refused(
+            "SETUP_SCENARIO_INCOMPLETE",
+            format!("{identifier} on a scenario without its invalidation line or hard stop"),
+        ));
+    };
+    let buffer_bp = stock_strategy::position_policy_params(&package.ir)
+        .ok()
+        .and_then(|params| {
+            params
+                .invalidation_model()
+                .map(|v3| v3.invalidation_confirm_buffer_bps())
+        })
+        .ok_or_else(|| {
+            refused(
+                "SETUP_SCENARIO_INCOMPLETE",
+                format!("{identifier} on a package without the invalidation model"),
+            )
+        })?;
+    let kernel_scenario = setup_entry::Scenario {
+        entry: coordinates.entry(),
+        invalidation,
+        hard_stop,
+        ready_at_ns,
+        buffer_bp,
+    };
+    let trigger_lane = completed_lane(context, timeframe)?;
+    let d1 = completed_lane(context, Timeframe::D1)?;
+    let session = session_position(context, ready_at_ns);
+    let since_ready = since_ready_lane(context, timeframe, trigger_lane)?;
+    let kernel = |error| refused("SETUP_ENTRY_REFUSED", error);
+    let value = if identifier == SETUP_X_BROKEN {
+        let held = setup_entry::Held {
+            trigger: &since_ready[..],
+            d1,
+            session,
+        };
+        setup_entry::x_broken(&kernel_scenario, &held).map_err(kernel)?
+    } else {
+        let held = setup_entry::Held {
+            trigger: if timing == Timing::SignalBar {
+                &since_ready[..]
+            } else {
+                trigger_lane
+            },
+            d1,
+            session,
+        };
+        setup_entry::arm_fire(timing, &kernel_scenario, &held)
+            .map_err(kernel)?
+            .map(|verdict| {
+                if identifier == SETUP_ARM {
+                    verdict.arm
+                } else {
+                    verdict.fire
+                }
+            })
+    };
+    let Some(value) = value else {
+        return Ok(missing());
+    };
+    Ok(InputSlot {
+        value: Some(Value::Bool(value)),
+        quality: worse_of(quality, latest.provenance.quality),
+    })
+}
+
+/// Every completed bar the store holds of `timeframe` for the view's
+/// instrument, oldest first; empty when the lane has no input yet, is warming
+/// up or reaches a refused session (an unknown the kernel answers `None` on).
+fn completed_lane<'b>(
+    context: &Context<'b>,
+    timeframe: Timeframe,
+) -> Result<&'b [Bar], PlanFailure> {
+    let instrument = &context.view.instrument;
+    let held = context.bars.completed_len(instrument, timeframe);
+    if held == 0 {
+        return Ok(&[]);
+    }
+    match context.bars.bars(instrument, timeframe, held) {
+        Ok(series) => Ok(series),
+        Err(
+            BarsUnavailable::NoInput { .. }
+            | BarsUnavailable::Warmup { .. }
+            | BarsUnavailable::Refused { .. },
+        ) => Ok(&[]),
+        Err(unfit) => Err(refused("BAR_STORE_UNFIT", unfit)),
+    }
+}
+
+/// The bars a setup judges "since `ready_at`" on: the trigger lane itself,
+/// except for an `M1` trigger — the `M15` lane of completed bars, then the
+/// `M1` bars that began at or after the end of the last of them (contract
+/// v1.5).
+fn since_ready_lane<'b>(
+    context: &Context<'b>,
+    timeframe: Timeframe,
+    trigger_lane: &'b [Bar],
+) -> Result<Cow<'b, [Bar]>, PlanFailure> {
+    if timeframe != Timeframe::M1 {
+        return Ok(Cow::Borrowed(trigger_lane));
+    }
+    let m15 = completed_lane(context, Timeframe::M15)?;
+    let width = interval_ns(Timeframe::M15).ok_or(PlanFailure::Fatal(ScanError::Internal(
+        "the M15 interval has no fixed width",
+    )))?;
+    let after = m15.last().map(|bar| bar.ts_ns().saturating_add(width));
+    let mut merged = m15.to_vec();
+    merged.extend(
+        trigger_lane
+            .iter()
+            .filter(|bar| after.is_none_or(|end| bar.ts_ns() >= end))
+            .copied(),
+    );
+    Ok(Cow::Owned(merged))
+}
+
+/// The regular session the decision instant falls in, and its place among
+/// the sessions that opened at or after `ready_at_ns` (`setup_entry::
+/// SessionPosition`) — the calendar's answer; `None` outside a regular
+/// session or without one.
+fn session_position(
+    context: &Context<'_>,
+    ready_at_ns: i64,
+) -> Option<setup_entry::SessionPosition> {
+    let calendar = context.calendar?;
+    let now = context.at.decision_at_ns();
+    let tz = market_tz(context.view.market);
+    let today = local_datetime(now, tz).date_naive();
+    let session = session_interval(Timeframe::D1, calendar, today).ok()??;
+    if !(session.start_ns <= now && now < session.end_ns) {
+        return None;
+    }
+    let mut day = local_datetime(ready_at_ns, tz).date_naive();
+    let mut after_ready = 0_u32;
+    while day <= today {
+        if let Ok(Some(opened)) = session_interval(Timeframe::D1, calendar, day)
+            && opened.start_ns >= ready_at_ns
+        {
+            after_ready = after_ready.saturating_add(1);
+        }
+        day = day.succ_opt()?;
+    }
+    Some(setup_entry::SessionPosition {
+        open_ns: session.start_ns,
+        after_ready,
+    })
 }
 
 /// Whether a completed bar of the lane that began at or after `ready_at_ns`
@@ -2732,34 +3024,157 @@ fn entry_intent(
     context: &Context<'_>,
     cursor: &mut u64,
 ) -> Result<EntryIntentDraft, PlanFailure> {
-    let market_fact_ids = decision_facts(read)?;
-    let strategy_id = package.ir.identity.strategy_id.as_str();
-    let decided_at_ns = context.at.decision_at_ns();
+    let source = DraftSource {
+        strategy_id: package.ir.identity.strategy_id.as_str(),
+        version: package.ir.identity.version.as_str(),
+        package_hash: package.package_hash.as_str(),
+        position_policy_version: package.ir.position_policy.version.as_str(),
+        abi: &package.abi,
+        fact_ids: &read.fact_ids,
+        read_digest: read.digest.as_str(),
+        decided_at_ns: context.at.decision_at_ns(),
+        delivery_seq: context.view.delivery_seq,
+    };
+    let (draft, last) = draft_for(record, scenario, &source, *cursor)?;
+    *cursor = last;
+    Ok(draft)
+}
+
+/// What an entry decision's draft is built from — flat values, so a reader
+/// that previews a decision (the gate preview, `plan::judge_one`) drafts
+/// exactly what the trigger drafts: the package's identity and ABI, the read
+/// set the decision read, its instant and the view's delivery sequence.
+pub(crate) struct DraftSource<'a> {
+    /// `ir.identity.strategy_id`.
+    pub(crate) strategy_id: &'a str,
+    /// `ir.identity.version`.
+    pub(crate) version: &'a str,
+    /// The package hash the pin names.
+    pub(crate) package_hash: &'a str,
+    /// `ir.position_policy.version`.
+    pub(crate) position_policy_version: &'a str,
+    /// The package ABI: the decision fingerprint's first input.
+    pub(crate) abi: &'a SemanticAbiV1,
+    /// The read set's fact ids, in its order — the root link's provenance.
+    pub(crate) fact_ids: &'a [EventId],
+    /// The read set's digest.
+    pub(crate) read_digest: &'a str,
+    /// The decision instant.
+    pub(crate) decided_at_ns: i64,
+    /// The view's delivery sequence: each item's `source_seq`.
+    pub(crate) delivery_seq: u64,
+}
+
+/// What the gate preview drafts a waiting candidate from ([`draft_for`]): the
+/// package identity and the read set of the candidate's latest decision that
+/// waited — owned, so it outlives the tick's views. The hook takes the ABI
+/// from the active set ([`PreviewSource::draft_source`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PreviewSource {
+    /// `ir.identity.strategy_id`.
+    pub(crate) strategy_id: String,
+    /// `ir.identity.version`.
+    pub(crate) version: String,
+    /// The package hash.
+    pub(crate) package_hash: String,
+    /// `ir.position_policy.version`.
+    pub(crate) position_policy_version: String,
+    /// The read set's fact ids, in its order.
+    pub(crate) fact_ids: Vec<EventId>,
+    /// The read set's digest.
+    pub(crate) read_digest: String,
+    /// The waiting decision's instant.
+    pub(crate) decided_at_ns: i64,
+    /// The view's delivery sequence.
+    pub(crate) delivery_seq: u64,
+}
+
+impl PreviewSource {
+    fn of(package: &Package, read: &ReadSet, context: &Context<'_>) -> PreviewSource {
+        PreviewSource {
+            strategy_id: package.ir.identity.strategy_id.clone(),
+            version: package.ir.identity.version.clone(),
+            package_hash: package.package_hash.clone(),
+            position_policy_version: package.ir.position_policy.version.clone(),
+            fact_ids: read.fact_ids.clone(),
+            read_digest: read.digest.clone(),
+            decided_at_ns: context.at.decision_at_ns(),
+            delivery_seq: context.view.delivery_seq,
+        }
+    }
+
+    /// The [`DraftSource`] of this source over `abi`, the package's.
+    #[expect(
+        dead_code,
+        reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
+    )]
+    pub(crate) fn draft_source<'a>(&'a self, abi: &'a SemanticAbiV1) -> DraftSource<'a> {
+        DraftSource {
+            strategy_id: &self.strategy_id,
+            version: &self.version,
+            package_hash: &self.package_hash,
+            position_policy_version: &self.position_policy_version,
+            abi,
+            fact_ids: &self.fact_ids,
+            read_digest: &self.read_digest,
+            decided_at_ns: self.decided_at_ns,
+            delivery_seq: self.delivery_seq,
+        }
+    }
+}
+
+/// The entry draft of `record`'s trigger on `scenario` (module doc, "Tape
+/// links"), its three items keyed from `seq + 1`: the draft and the last
+/// sequence value its items took. Pure — no registry, no journal, no cursor
+/// of the scan's: the trigger ([`entry_intent`]) writes the returned value
+/// back, a preview drops it.
+///
+/// # Errors
+///
+/// [`PlanFailure::Package`] — `NO_MARKET_FACT` (the decision read no market
+/// fact), `POSITION_PIN_REFUSED`, `DECISION_STEP_REFUSED`;
+/// [`PlanFailure::Fatal`] when the sequence runs out.
+pub(crate) fn draft_for(
+    record: &CandidateRecord,
+    scenario: &ScenarioEnvelope,
+    source: &DraftSource<'_>,
+    seq: u64,
+) -> Result<(EntryIntentDraft, u64), PlanFailure> {
+    if source.fact_ids.is_empty() {
+        return Err(refused(
+            "NO_MARKET_FACT",
+            "the decision read no market fact",
+        ));
+    }
     let pin = PositionPin::new(
-        strategy_id.to_string(),
-        package.package_hash.clone(),
-        package.ir.identity.version.clone(),
+        source.strategy_id.to_string(),
+        source.package_hash.to_string(),
+        source.version.to_string(),
         scenario.scenario_id().to_string(),
         scenario.revision(),
-        package.ir.position_policy.version.clone(),
-        entry_decision_id(record.id().as_str(), decided_at_ns),
-        strategy_id.to_string(),
+        source.position_policy_version.to_string(),
+        entry_decision_id(record.id().as_str(), source.decided_at_ns),
+        source.strategy_id.to_string(),
     )
     .map_err(|error| refused("POSITION_PIN_REFUSED", error))?;
+    let mut cursor = seq;
     let (decision, links) = entry_prefix(
-        market_fact_ids,
-        entry_links(record.id().as_str(), scenario, decided_at_ns),
-        &fingerprint(package, read),
-        context.view.delivery_seq,
-        cursor,
+        source.fact_ids.to_vec(),
+        entry_links(record.id().as_str(), scenario, source.decided_at_ns),
+        &stock_domain::fingerprint::compute(source.abi, source.read_digest),
+        source.delivery_seq,
+        &mut cursor,
     )?;
-    Ok(EntryIntentDraft {
-        candidate_id: record.id().clone(),
-        scenario: scenario.clone(),
-        pin,
-        decision,
-        links,
-    })
+    Ok((
+        EntryIntentDraft {
+            candidate_id: record.id().clone(),
+            scenario: scenario.clone(),
+            pin,
+            decision,
+            links,
+        },
+        cursor,
+    ))
 }
 
 /// The arm's tape link, a root `CANDIDATE_TRANSITION` of its own (module doc,

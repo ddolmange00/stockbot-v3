@@ -107,6 +107,7 @@
 //!   venue does not repeat that refusal.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -124,10 +125,11 @@ use stock_execution::{
     RealisticFillModel, Remainder, SessionPhase, ShadowTradeResult, StaleThresholds, StressProfile,
     StressedFillModel, TimeInForce, net_intents, reduce_order,
 };
-use stock_position::{FillId, KillState, OrderId, Side};
+use stock_position::{FillId, OrderId, Side};
 use stock_provider::kis::symbols::to_kis_us;
 
 use super::driver::BookedOrder;
+use super::kill_source::{KillSource, NoKillSource};
 use super::{
     ExecutionAdapter, IntentHandoff, ObservationScope, ObservedFill, ObservedOrder, PreflightInput,
     ReconcileObservation,
@@ -808,7 +810,10 @@ struct SimulatedOrder {
 /// A counterfactual venue that answers the [`ExecutionAdapter`] questions.
 pub struct ShadowExecutionAdapter {
     venue: ShadowVenue,
-    kill: KillState,
+    /// Each account's kill switch, as check 1 reads it for that account's
+    /// order — the Shadow account's and a paper account priced on this tape
+    /// alike ([`ShadowExecutionAdapter::set_kill_source`]).
+    kills: Arc<dyn KillSource>,
     /// The cash each account opened with.
     accounts: BTreeMap<String, Money>,
     symbols: BTreeMap<String, VenueSymbol>,
@@ -834,7 +839,7 @@ impl ShadowExecutionAdapter {
     pub fn new(venue: ShadowVenue) -> ShadowExecutionAdapter {
         ShadowExecutionAdapter {
             venue,
-            kill: KillState::Clear,
+            kills: Arc::new(NoKillSource),
             accounts: BTreeMap::new(),
             symbols: BTreeMap::new(),
             exchanges: BTreeMap::new(),
@@ -849,10 +854,13 @@ impl ShadowExecutionAdapter {
         }
     }
 
-    /// Latches the kill switch this venue answers under. The latch itself is
-    /// the host's, not the adapter's; this is how it is handed over.
-    pub const fn set_kill(&mut self, kill: KillState) {
-        self.kill = kill;
+    /// Where check 1 reads each account's kill switch. The switch is the
+    /// runtime's, not the adapter's (`execution::RuntimeKillReader` reads its
+    /// rows through); without a source every account reads clear
+    /// ([`NoKillSource`]). Per account, never per venue: one account's kill does
+    /// not hold another account's order on the same tape.
+    pub fn set_kill_source(&mut self, kills: Arc<dyn KillSource>) {
+        self.kills = kills;
     }
 
     /// Opens `account_id` in the venue's book with `initial_cash`, at the
@@ -1459,19 +1467,26 @@ impl ShadowExecutionAdapter {
     }
 
     /// The latest observation at or before `now_ns`, or a refusal.
-    /// The market half of a preflight at `now_ns`, from the tape's last point
-    /// at or before it: the session and instrument status the point's phase
-    /// states, the market state (the lane's quality, the kill latch, the
-    /// venue's stale tiers) and the quote dated at its book's own observation,
-    /// so check 13 judges its age. The Shadow venue's preflight and a paper
-    /// venue priced on this tape (`kis_venue::PaperPreflight`) read the market
-    /// through this one function, so the two are never told different stories
-    /// about one instant.
+    /// The market half of a preflight of `account_id`'s order at `now_ns`,
+    /// from the tape's last point at or before it: the session and instrument
+    /// status the point's phase states, the market state (the lane's quality,
+    /// the account's own kill switch, the venue's stale tiers) and the quote
+    /// dated at its book's own observation, so check 13 judges its age. The
+    /// Shadow venue's preflight and a paper venue priced on this tape
+    /// (`kis_venue::PaperPreflight`) read the market through this one
+    /// function, so the two are never told different stories about one
+    /// instant — and each order is judged under its own account's kill. An
+    /// account whose switch does not read holds a new-risk order
+    /// (`risk_increasing`, `Err`) and judges a protective one as under a kill
+    /// (`kill_source.rs`, "A switch that does not read is not a kill").
     pub(crate) fn market_inputs(
         &self,
         instrument: &InstrumentId,
+        account_id: &str,
+        risk_increasing: bool,
         now_ns: i64,
     ) -> std::result::Result<MarketInputs, String> {
+        let kill = self.kills.kill(account_id).for_order(risk_increasing)?;
         let snapshot = self
             .snapshot_at(instrument, now_ns)
             .map_err(|error| error.to_string())?;
@@ -1493,12 +1508,7 @@ impl ShadowExecutionAdapter {
         Ok(MarketInputs {
             session_open,
             instrument_status,
-            market: MarketState::new(
-                snapshot.quality(),
-                snapshot.at_ns(),
-                self.kill,
-                self.venue.stale,
-            ),
+            market: MarketState::new(snapshot.quality(), snapshot.at_ns(), kill, self.venue.stale),
             quote,
             at_ns: snapshot.at_ns(),
         })
@@ -2378,7 +2388,12 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
             .account(order.account_id())
             .map_err(|error| error.to_string())?;
         let plan = OrderPlan::of(handoff).map_err(|error| error.to_string())?;
-        let inputs = self.market_inputs(order.instrument_id(), now_ns)?;
+        let inputs = self.market_inputs(
+            order.instrument_id(),
+            order.account_id(),
+            order.side() == Side::Buy,
+            now_ns,
+        )?;
 
         let broker = BrokerSnapshot::new(
             observed.truth(),

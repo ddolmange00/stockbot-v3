@@ -13,6 +13,7 @@
 //! | [`ledger`] | `toss_account_ledger.py` (the consumer's follow-up) |
 //! | [`store`] | the files → one SQLite store (WAL) |
 //! | [`migrate`] | the files' history → the store, counted and hashed |
+//! | [`recompute`] | — (`capital_snapshot.v1` samples restated as v2 from their kept snapshots) |
 //! | [`client`], [`fx`], [`env`], [`service`] (feature `net`) | `read_only_client.py`, the USD/KRW read, `load_process_config`, the poller loop |
 //!
 //! Authority: **read only.** The client can build four `GET`s and the OAuth
@@ -28,6 +29,7 @@ pub mod ledger;
 pub mod migrate;
 pub mod py;
 pub mod pydec;
+pub mod recompute;
 pub mod snapshot;
 pub mod store;
 

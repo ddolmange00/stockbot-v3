@@ -18,6 +18,7 @@ use chrono::{FixedOffset, NaiveDate, TimeZone};
 use stock_data::calendar::{SessionState, local_minute, market_tz, session_state_at};
 use stock_data::cost::{KrCostModel, UsCostModel};
 use stock_data::regime::TrendState;
+use stock_data::screen::setups::Timing;
 use stock_domain::candidate::{CandidateId, CandidateState};
 use stock_domain::capital::CapitalPolicy;
 use stock_domain::discovery::DiscoveryAxis;
@@ -34,20 +35,22 @@ use stock_domain::scenario::{
 use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{AccountKey, FeeSchedule, PreflightQuote, TimeInForce};
 use stock_host::composition::disclosure::DisclosureGate;
+use stock_host::composition::manage::LadderOrigin;
 use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
     InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial, PlanAccount, PlanBatch, PlanError, PlanInput,
-    PlanMarket, PlanPolicy, SizingContext, SkippedDraft, Statistic, UNCLASSIFIED_SECTOR,
-    entry_intent_id, entry_lot_id, plan,
+    PlanMarket, PlanPolicy, SetupCapital, SizingContext, SkippedDraft, Statistic,
+    UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan, rank_of, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
+use stock_host::composition::setup_priority::{PriorityRow, SetupPriorityTable};
 use stock_host::composition::vi::{ViState, ViUnknown};
 use stock_host::execution::{
     CapitalView, CrashPoint, KillView, ObservationScope, ReconcileObservation, RunLink, RunOpening,
     TickCommit,
 };
 use stock_position::arbitration::{AccountId, AccountSnapshot, PositionExposure, SectorId};
-use stock_position::{Purpose, Side};
+use stock_position::{Purpose, RungKind, Side};
 use stock_runtime::event::EventId;
 use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord};
 use stock_runtime::replay::ReplayMode;
@@ -62,6 +65,9 @@ use stock_strategy::{VerifiedPackage, compile_and_lower, load_spkg};
 
 const S04: &str = "S04_SWING_BREAKOUT";
 const ACC: &str = "ACC_HIDDEN_GEM";
+/// A setup package (STR-31 WP-F): the pullback pairs C2 x2, C3, C4, D1, D2 on T4 and
+/// C5 on T5, `D1_SETUPS_PULLBACK_V1`.
+const S03S: &str = "S03S_SWING_PULLBACK_BUY";
 const VERSION: &str = "1.0.0";
 
 /// Compiles, lowers and re-verifies a declared-only fixture the way
@@ -89,11 +95,19 @@ static ACC_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
     ))
 });
 
+/// S03S as the repository ships it (`strategies/packages`, WP-F).
+static S03S_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(include_str!(
+        "../../../strategies/packages/S03S_SWING_PULLBACK_BUY/1.0.0/strategy.toml"
+    ))
+});
+
 /// The fixture `strategy` names.
 fn package(strategy: &str) -> &'static VerifiedPackage {
     match strategy {
         S04 => LazyLock::force(&S04_PACKAGE),
         ACC => LazyLock::force(&ACC_PACKAGE),
+        S03S => LazyLock::force(&S03S_PACKAGE),
         other => panic!("no fixture for {other}"),
     }
 }
@@ -196,6 +210,18 @@ fn trigger(
     at: i64,
     seq: u64,
 ) -> (EntryIntentDraft, CandidateRecordWire) {
+    trigger_floored(candidate, geometry, None, at, seq)
+}
+
+/// [`trigger`] whose scenario states its structural level `X` at `floor`
+/// (the setup factory's: a setup ladder is planned between `E` and `X`).
+fn trigger_floored(
+    candidate: &CandidateId,
+    geometry: Geometry,
+    floor: Option<i64>,
+    at: i64,
+    seq: u64,
+) -> (EntryIntentDraft, CandidateRecordWire) {
     let strategy = candidate.strategy_id();
     let version = candidate.strategy_version();
     let scenario_id = format!(
@@ -211,6 +237,10 @@ fn trigger(
         at + 5 * DAY,
     )
     .expect("coordinates");
+    let coordinates = match floor {
+        Some(floor) => coordinates.with_structure_floor(price(floor)).expect("X"),
+        None => coordinates,
+    };
     let scenario = ScenarioEnvelope::new(
         scenario_id.clone(),
         1,
@@ -425,6 +455,10 @@ struct Case {
     frame_budget: usize,
     drafts: Vec<EntryIntentDraft>,
     records: Vec<CandidateRecordWire>,
+    /// The setup packages' capital order: the pinned table and the open lots
+    /// by pair scope (none by default).
+    setup_table: Option<SetupPriorityTable>,
+    setup_open: BTreeMap<String, u32>,
 }
 
 impl Case {
@@ -445,6 +479,8 @@ impl Case {
             frame_budget: EMPTY_OUTBOX,
             drafts: Vec::new(),
             records: Vec::new(),
+            setup_table: None,
+            setup_open: BTreeMap::new(),
         }
     }
 
@@ -456,7 +492,17 @@ impl Case {
     /// Adds a trigger of `id`, its facts and its reconciled truth; the
     /// draft's links take the next three sequence values.
     fn add_id(&mut self, id: CandidateId, geometry: Geometry) -> CandidateId {
-        let (draft, record) = trigger(&id, geometry, self.at, self.seq);
+        self.add_at_floor(id, geometry, None)
+    }
+
+    /// [`Case::add_id`] whose scenario states its `X` at `floor`.
+    fn add_at_floor(
+        &mut self,
+        id: CandidateId,
+        geometry: Geometry,
+        floor: Option<i64>,
+    ) -> CandidateId {
+        let (draft, record) = trigger_floored(&id, geometry, floor, self.at, self.seq);
         self.seq += 3;
         self.drafts.push(draft);
         self.records.push(record);
@@ -503,6 +549,10 @@ impl Case {
             mode: self.mode,
             at: pit(self.at),
             frame_budget: self.frame_budget,
+            setup: SetupCapital {
+                table: self.setup_table.as_ref(),
+                open: &self.setup_open,
+            },
         }
     }
 
@@ -3222,4 +3272,456 @@ fn an_accumulate_first_tranche_is_sized_within_the_caps_and_never_ordered() {
         text.starts_with("UNSUPPORTED_ACCUMULATION_PLAN: EQUAL_4_TRANCHE_V9"),
         "{text}"
     );
+}
+
+// ── setup packages: entries and the capital priority (STR-31 WP-D) ─────────
+
+/// The repository's capital priority table (WP-F, `plan/impl/STR-31-setups.md`
+/// §5): every row `PREREGISTERED`, rank = the contract's prior order.
+fn priority_table() -> SetupPriorityTable {
+    SetupPriorityTable::parse(include_bytes!(
+        "../../../strategies/capital/setup_priority.v1.json"
+    ))
+    .expect("the repository's table")
+}
+
+/// An S03S candidate of `setup` on timing `short` (`T4`, `T5`).
+fn setup_candidate(instrument: &str, setup: &str, short: &str) -> CandidateId {
+    CandidateId::new(
+        instrument,
+        S03S,
+        VERSION,
+        &format!("D1_SETUP_{setup}_{short}"),
+        Horizon::Days,
+        1,
+    )
+    .expect("candidate id")
+}
+
+/// S03S active beside S04, the repository's table pinned.
+fn setup_case(at: i64) -> Case {
+    let mut case = Case::new(at);
+    case.active
+        .members
+        .insert(S03S.to_string(), member(S03S, None));
+    case.setup_table = Some(priority_table());
+    case
+}
+
+/// The row of `setup` on `timing` in S03S 1.0.0.
+fn s03s_row(setup: &str, timing: Timing) -> PriorityRow {
+    priority_table()
+        .row("S03S_SWING_PULLBACK_BUY@1.0.0", setup, timing)
+        .cloned()
+        .expect("the table ranks the pair")
+}
+
+/// The capital link of `id` in `batch`.
+fn capital_of<'a>(batch: &'a PlanBatch, id: &CandidateId, at: i64) -> &'a TapeLink {
+    let wanted = format!("capital:{id}@{at}");
+    capital_links(batch)
+        .into_iter()
+        .find(|link| link.item.id() == wanted)
+        .unwrap_or_else(|| panic!("no capital link {wanted}"))
+}
+
+/// STR-31 §5 (lead-signed, IN-0035): one tick's setup requests are judged and
+/// arbitrated in the capital order — the pair with the lower `rank` first,
+/// whatever its entry key — under keys minted in that order, and each capital
+/// link states the pair's row.
+#[test]
+fn the_capital_rank_orders_one_ticks_requests() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    // D1 triggered first (the earlier entry key), C3 second.
+    let d1 = case.add_id(
+        setup_candidate("KRX:000660", "D1_BOX_BOTTOM", "T4"),
+        BASE_GEOMETRY,
+    );
+    let c3 = case.add_id(
+        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+        BASE_GEOMETRY,
+    );
+    let (c3_row, d1_row) = (
+        s03s_row("C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine),
+        s03s_row("D1_BOX_BOTTOM", Timing::LimitAtLine),
+    );
+    assert!(c3_row.rank < d1_row.rank, "the table ranks C3 first");
+    let (batch, seq) = case.run().expect("plans");
+
+    let order: Vec<String> = capital_links(&batch)
+        .iter()
+        .map(|link| link.item.id().to_string())
+        .collect();
+    assert_eq!(
+        order,
+        [format!("capital:{c3}@{at}"), format!("capital:{d1}@{at}")],
+        "the capital order, not the entry keys'"
+    );
+    assert_eq!(
+        intents(&batch),
+        [entry_intent_id(&c3, at), entry_intent_id(&d1, at)]
+    );
+    // Two arbitration keys minted beside the four links.
+    assert_eq!(seq, case.seq + 2 + 4);
+    let c3_numbers = numbers(capital_of(&batch, &c3, at));
+    assert_eq!(c3_numbers["capital_rank"], (i128::from(c3_row.rank), 0));
+    assert_eq!(
+        c3_numbers["capital_value_ppm"],
+        (i128::from(c3_row.value_ppm), 0)
+    );
+    assert_eq!(c3_numbers["capital_source_preregistered"], (1, 0));
+    assert_eq!(c3_numbers["measurement_insufficient"], (1, 0));
+    assert_eq!(
+        c3_numbers["setup_cap"],
+        (i128::from(c3_row.max_concurrent), 0)
+    );
+    assert_eq!(c3_numbers["setup_open"], (0, 0));
+    assert!(!c3_numbers.contains_key("priority_row_missing"));
+}
+
+/// STR-31 §4: a T4 pair's order rests at its line `E` and never above it; a
+/// T5 pair's chases up to its rule's archetype cap (pullback: 100 bp) — not
+/// the Family's.
+#[test]
+fn a_t4_order_rests_at_its_line_and_a_t5_order_chases_its_rules_cap() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    let t4 = case.add_id(
+        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+        BASE_GEOMETRY,
+    );
+    let t5 = case.add_id(
+        setup_candidate("KRX:000660", "C5_H2_PULLBACK", "T5"),
+        BASE_GEOMETRY,
+    );
+    let batch = case.ok();
+    let limit_of = |id: &CandidateId| {
+        batch
+            .plans
+            .iter()
+            .find(|plan| plan.intents[0].intent_id().as_str() == entry_intent_id(id, at))
+            .expect("planned")
+            .intents[0]
+            .limit()
+    };
+    assert_eq!(limit_of(&t4), Some(price(10_000)), "T4 rests at E");
+    // tick_floor(10 000 × 1.01) = 10 100 (tick 10 in 5 000–20 000), not the
+    // fixture Family's breakout 300 bp.
+    assert_eq!(limit_of(&t5), Some(price(10_100)), "T5 chases 100 bp");
+}
+
+/// STR-31 §5: a grant that would hold a pair past its concurrency cap is
+/// refused `CAPITAL_DENY` `SETUP_CAP_REACHED` — the account's open lots of the
+/// pair's scope count — and the next request is planned.
+#[test]
+fn a_pair_at_its_cap_is_refused_and_the_next_one_is_planned() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    let c3 = case.add_id(
+        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+        BASE_GEOMETRY,
+    );
+    let d1 = case.add_id(
+        setup_candidate("KRX:000660", "D1_BOX_BOTTOM", "T4"),
+        BASE_GEOMETRY,
+    );
+    let cap = s03s_row("C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine).max_concurrent;
+    case.setup_open
+        .insert(c3.structural_scope().to_string(), cap);
+    let batch = case.ok();
+
+    assert_eq!(intents(&batch), [entry_intent_id(&d1, at)]);
+    let row = row_of(&batch, &c3);
+    assert_eq!(row.reasons(), [NoTradeReason::CapitalDeny]);
+    let condition = row.missing_condition().expect("a condition");
+    assert!(
+        condition.starts_with("SETUP_CAP_REACHED: D1_SETUP_C3_SMA50_FIRST_TOUCH_T4 holds"),
+        "{condition}"
+    );
+    assert!(
+        batch
+            .directives
+            .contains(&release(&c3, NoTradeReason::CapitalDeny))
+    );
+    assert_eq!(numbers(capital_of(&batch, &d1, at))["setup_open"], (0, 0));
+}
+
+/// STR-31 §5: a pair the table holds no row for ranks after every listed pair
+/// (in catalog order) and its capital link says `priority_row_missing`.
+#[test]
+fn a_pair_without_a_row_ranks_after_the_listed_pairs() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    let c3 = case.add_id(
+        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+        BASE_GEOMETRY,
+    );
+    let d1 = case.add_id(
+        setup_candidate("KRX:000660", "D1_BOX_BOTTOM", "T4"),
+        BASE_GEOMETRY,
+    );
+    // The table without C3's row.
+    let bytes = include_bytes!("../../../strategies/capital/setup_priority.v1.json");
+    let mut document: serde_json::Value = serde_json::from_slice(bytes).expect("json");
+    document["rows"]
+        .as_array_mut()
+        .expect("rows")
+        .retain(|row| row["setup"] != "C3_SMA50_FIRST_TOUCH");
+    case.setup_table =
+        Some(SetupPriorityTable::from_value(&document, &"0".repeat(64)).expect("the table"));
+    let batch = case.ok();
+
+    assert_eq!(
+        intents(&batch),
+        [entry_intent_id(&d1, at), entry_intent_id(&c3, at)]
+    );
+    let c3_numbers = numbers(capital_of(&batch, &c3, at));
+    assert_eq!(c3_numbers["priority_row_missing"], (1, 0));
+    assert!(!c3_numbers.contains_key("capital_rank"));
+}
+
+/// STR-31 §2-1: one position per instrument holds for setup packages — a
+/// second pair's signal on an instrument sized earlier in the batch is refused
+/// by name, never dropped.
+#[test]
+fn a_second_pair_on_one_instrument_is_refused_by_name() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    // D1 triggered first; the capital order still judges C3 (rank 19) before
+    // D1 (rank 23), so C3 takes the instrument.
+    let d1 = case.add_id(
+        setup_candidate("KRX:005930", "D1_BOX_BOTTOM", "T4"),
+        BASE_GEOMETRY,
+    );
+    let c3 = case.add_id(
+        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+        BASE_GEOMETRY,
+    );
+    let batch = case.ok();
+
+    assert_eq!(intents(&batch), [entry_intent_id(&c3, at)]);
+    let row = row_of(&batch, &d1);
+    assert_eq!(row.reasons(), [NoTradeReason::SafetyDeny]);
+    assert_eq!(
+        row.missing_condition(),
+        Some(
+            format!("INSTRUMENT_TAKEN: KRX:005930 is sized earlier in this batch by {c3}").as_str()
+        )
+    );
+    assert!(
+        batch
+            .directives
+            .contains(&release(&d1, NoTradeReason::SafetyDeny))
+    );
+}
+
+/// STR-31 §4 "Ladders" (lead-signed: equal shares, STRATEGY.md:303): a C4
+/// trigger is one plan of equal tranches at `E`, `⌊(E + X)/2⌋` and
+/// `⌊X + (E − X)/4⌋` on the tick grid — the request its first tranche, a DAY
+/// limit at `E`; the legs ride on its lot, the whole plan's 1R with them.
+///
+/// ```text
+/// E = 10 000, X = 9 500, H = 9 300           width 700 / 10 000 = 7 % ≤ 8 %
+/// legs     = 9 750, ⌊9 625⌋ on the 10 grid = 9 620, each above X
+/// Σ(p − H) = 700 + 450 + 320 = 1 470       Σp = 29 370
+/// 1R       = 10 000 000 × 50 bp = 50 000   (no target: × 1.0)
+/// budget   = min(50 000, 2 000 000 × 1 470 / 29 370 = 100 102) = 50 000
+/// q        = ⌊50 000 / 1 470⌋ = 34 a tranche, 102 in all
+/// risk     = 34 × 1 470 = 49 980 ≤ 1R     notional = 34 × 29 370 = 998 580
+/// entry    = 34 at 10 000: loss 34 × 700 = 23 800, fee ⌈51⌉ + 33 = 84
+/// claim    = 34 × 9 750 + 34 × 9 620 = 658 580
+/// ```
+#[test]
+fn a_support_zone_ladder_plans_equal_tranches_from_its_line() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    let c4 = case.add_at_floor(
+        setup_candidate("KRX:005930", "C4_SUPPORT_ZONE", "T4"),
+        Geometry {
+            entry: 10_000,
+            stop: Some(9_300),
+            target: None,
+        },
+        Some(9_500),
+    );
+    let batch = case.ok();
+
+    let intent = entry_intent_id(&c4, at);
+    assert_eq!(intents(&batch), std::slice::from_ref(&intent));
+    assert_eq!(batch.directives, [ordered(&c4, at)]);
+    let order = &batch.plans[0].intents[0];
+    assert_eq!(order.limit(), Some(price(10_000)), "the first tranche at E");
+    assert_eq!(order.qty(), Qty::new(34, 0).expect("qty"));
+    let ladder = &batch.setup_ladders[&intent];
+    assert_eq!(ladder.origin, LadderOrigin::Setup);
+    assert_eq!(ladder.budget_1r, money(50_000), "the whole plan's 1R");
+    let legs: Vec<(&str, RungKind, Price, Qty)> = ladder
+        .rungs
+        .iter()
+        .map(|rung| (rung.id.as_str(), rung.kind, rung.price, rung.qty))
+        .collect();
+    let q = Qty::new(34, 0).expect("qty");
+    assert_eq!(
+        legs,
+        [
+            ("leg2", RungKind::Ladder, price(9_750), q),
+            ("leg3", RungKind::Ladder, price(9_620), q),
+        ]
+    );
+    let numbers = numbers(capital_of(&batch, &c4, at));
+    for (label, raw) in [
+        ("qty", 34),
+        ("limit", 10_000),
+        ("requested", 340_084),
+        ("budget_1r", 50_000),
+        ("x_line", 9_500),
+        ("planned_qty", 102),
+        ("planned_notional", 998_580),
+        ("planned_risk", 49_980),
+        ("conditional_claim", 658_580),
+        ("planned_rungs_ladder", 2),
+    ] {
+        assert_eq!(numbers[label], (raw, 0), "{label}");
+    }
+    assert_eq!(numbers["final_mult"], (1_000_000, 6));
+}
+
+/// STR-31 §4: a ladder is planned between its scenario's `E` and `X`; a
+/// scenario without `X` is refused `NO_INVALIDATION_LINE` — never sized as
+/// one tranche — and a single-entry pair needs none.
+#[test]
+fn a_ladder_without_its_x_is_refused_by_name() {
+    let at = at_default();
+    let geometry = Geometry {
+        entry: 10_000,
+        stop: Some(9_300),
+        target: None,
+    };
+    let mut case = setup_case(at);
+    let c4 = case.add_id(
+        setup_candidate("KRX:005930", "C4_SUPPORT_ZONE", "T4"),
+        geometry,
+    );
+    let row = assert_refused(&case, &c4, NoTradeReason::SafetyDeny);
+    let condition = row.missing_condition().expect("a condition");
+    assert!(
+        condition.starts_with("NO_INVALIDATION_LINE:"),
+        "{condition}"
+    );
+
+    let mut case = setup_case(at);
+    let c3 = case.add_id(
+        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+        geometry,
+    );
+    let batch = case.ok();
+    assert_eq!(intents(&batch), [entry_intent_id(&c3, at)]);
+    assert!(batch.setup_ladders.is_empty(), "one tranche, no legs");
+}
+
+/// 5a's seam: the setup screen's capital rank is read through the planner's
+/// own row — the rank the capital link states, `None` where the planner
+/// stamps `priority_row_missing` (no table, or a row measured under another
+/// PM axis), refused for a pair the package never ranks.
+#[test]
+fn the_setup_screens_rank_is_the_planners() {
+    let table = priority_table();
+    let s03s = &package(S03S).compiled;
+    let c3_rank = s03s_row("C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine).rank;
+    assert_eq!(
+        rank_of(
+            Some(&table),
+            s03s,
+            "C3_SMA50_FIRST_TOUCH",
+            Timing::LimitAtLine
+        ),
+        Ok(Some(c3_rank))
+    );
+    assert_eq!(
+        rank_of(Some(&table), s03s, "C5_H2_PULLBACK", Timing::SignalBar),
+        Ok(Some(s03s_row("C5_H2_PULLBACK", Timing::SignalBar).rank))
+    );
+    assert_eq!(
+        rank_of(None, s03s, "D1_BOX_BOTTOM", Timing::LimitAtLine),
+        Ok(None)
+    );
+    assert!(
+        rank_of(Some(&table), s03s, "C5_H2_PULLBACK", Timing::LimitAtLine).is_err(),
+        "C5 enters on T5 in S03S"
+    );
+    assert!(
+        rank_of(
+            Some(&table),
+            &package(S04).compiled,
+            "A1_52W_HIGH",
+            Timing::LineCross
+        )
+        .is_err(),
+        "S04 1.0.0 is no setup package"
+    );
+
+    // A row measured under another PM axis is no row, for both.
+    let bytes = include_bytes!("../../../strategies/capital/setup_priority.v1.json");
+    let mut document: serde_json::Value = serde_json::from_slice(bytes).expect("json");
+    for row in document["rows"].as_array_mut().expect("rows") {
+        if row["setup"] == "C3_SMA50_FIRST_TOUCH" {
+            row["pm"] = serde_json::Value::from("4.0.0+SWING_PM_V4@1.0.0#another");
+        }
+    }
+    let other = SetupPriorityTable::from_value(&document, &"0".repeat(64)).expect("the table");
+    assert_eq!(
+        rank_of(
+            Some(&other),
+            s03s,
+            "C3_SMA50_FIRST_TOUCH",
+            Timing::LimitAtLine
+        ),
+        Ok(None)
+    );
+
+    // The capital link of the same pair states the same rank.
+    let at = at_default();
+    let mut case = setup_case(at);
+    let c3 = case.add_id(
+        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+        BASE_GEOMETRY,
+    );
+    let batch = case.ok();
+    assert_eq!(
+        numbers(capital_of(&batch, &c3, at))["capital_rank"],
+        (i128::from(c3_rank), 0)
+    );
+    case.setup_table = Some(other);
+    let batch = case.ok();
+    assert_eq!(
+        numbers(capital_of(&batch, &c3, at))["priority_row_missing"],
+        (1, 0)
+    );
+}
+
+/// STR-31 §4 table ("starters allowed" on T2 only): of a setup package only
+/// a T2 pair takes a starter; every candidate of a package that is not one
+/// does.
+#[test]
+fn only_a_t2_setup_pair_takes_a_starter() {
+    let s03s = &package(S03S).compiled.frozen.ir;
+    for (setup, short) in [("C3_SMA50_FIRST_TOUCH", "T4"), ("C5_H2_PULLBACK", "T5")] {
+        assert!(
+            !takes_starter(s03s, &setup_candidate("KRX:005930", setup, short)),
+            "{setup} {short}"
+        );
+    }
+    let s04 = &package(S04).compiled.frozen.ir;
+    assert!(takes_starter(s04, &candidate("KRX:005930", "BASE")));
+
+    let breakout = verified(include_str!(
+        "../../../strategies/packages/S04_SWING_BREAKOUT/1.5.0/strategy.toml"
+    ));
+    let pair = |scope: &str| {
+        CandidateId::new("KRX:005930", S04, "1.5.0", scope, Horizon::Days, 1).expect("candidate id")
+    };
+    let ir = &breakout.compiled.frozen.ir;
+    assert!(takes_starter(ir, &pair("D1_SETUP_A1_52W_HIGH_T2")));
+    assert!(!takes_starter(ir, &pair("D1_SETUP_A5_HIGH_TIGHT_FLAG_T3")));
 }

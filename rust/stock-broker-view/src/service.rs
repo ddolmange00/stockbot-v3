@@ -692,14 +692,8 @@ impl<T: Transport, F: Transport> Service<T, F> {
     /// or a withdrawal, permanently (the legacy consumer raised and skipped the
     /// whole follow-up there). The cash sample itself is still recorded.
     async fn record_capital(&mut self, stored: &StoredSnapshot, orders_read: bool) -> Value {
-        let usd_nonzero = stored
-            .doc
-            .get("cash")
-            .and_then(|cash| cash.get("usd"))
-            .and_then(Value::as_str)
-            .and_then(crate::pydec::PyDec::parse)
-            .is_some_and(|usd| !usd.is_zero());
-        let fx: Option<UsdKrw> = if usd_nonzero {
+        // USD cash or a USD holding (capital_snapshot.v2 counts it at the rate).
+        let fx: Option<UsdKrw> = if ledger::needs_usdkrw(stored) {
             crate::fx::read_usdkrw(&self.fx).await
         } else {
             None

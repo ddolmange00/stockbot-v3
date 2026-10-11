@@ -525,8 +525,35 @@ def step_rust(ctx: Context) -> list[CommandOutcome]:
     planned = (
         (["cargo", "build", "--workspace", "--all-targets"], TIMEOUT_CARGO_BUILD),
         (["cargo", "test", "--workspace", "--all-targets"], TIMEOUT_CARGO_TEST),
+        # The KIS paper venue's order sender exists only under these features
+        # (stock-broker-kis `order`, stock-host `kis-paper-order`): the
+        # workspace run never compiles its "one POST whatever comes back"
+        # tests, and the deploy builds the feature without testing it
+        # (plan/LIVE.md LIVE-13; docs/research/2026-10-11-paper-keyday-runbook.md §6).
+        (["cargo", "test", "-p", "stock-broker-kis", "--features", "order"], TIMEOUT_CARGO_TEST),
+        (
+            [
+                "cargo", "test", "-p", "stock-host", "--features", "kis-paper-order",
+                "--test", "paper_execution", "--test", "execd_driver", "--test", "shadow_config",
+            ],
+            TIMEOUT_CARGO_TEST,
+        ),
         (
             ["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
+            TIMEOUT_CARGO_CLIPPY,
+        ),
+        (
+            [
+                "cargo", "clippy", "-p", "stock-broker-kis", "--features", "order",
+                "--all-targets", "--", "-D", "warnings",
+            ],
+            TIMEOUT_CARGO_CLIPPY,
+        ),
+        (
+            [
+                "cargo", "clippy", "-p", "stock-host", "--features", "kis-paper-order",
+                "--lib", "--bins", "--", "-D", "warnings",
+            ],
             TIMEOUT_CARGO_CLIPPY,
         ),
         (["cargo", "fmt", "--all", "--check"], TIMEOUT_CARGO_FMT),

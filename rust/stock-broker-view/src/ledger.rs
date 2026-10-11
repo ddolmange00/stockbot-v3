@@ -6,9 +6,10 @@
 //!    and queues an analysis job; an `INCREASED` one counts a scale-in;
 //! 2. `write_daily_pnl_sample` — today's `toss_pnl_sample.v1` (each market's
 //!    own NAV in its own currency);
-//! 3. STR-1 capital — today's `capital_snapshot.v1` (USD/KRW read only when USD
-//!    cash is not zero) and, against the previous day's, at most one
-//!    `capital_flow.v1` deposit/withdrawal (append-only revisions);
+//! 3. STR-1 capital — today's `capital_snapshot.v2` (USD/KRW read only when USD
+//!    cash or a USD holding is not zero; v2 counts the holdings from the
+//!    positions, [`capital_snapshot`]) and, against the previous day's, at
+//!    most one `capital_flow.v1` deposit/withdrawal (append-only revisions);
 //! 4. `freeze_pending_buy_scores` — the first available SWING research score is
 //!    frozen into each review, the current one refreshed.
 //!
@@ -32,8 +33,12 @@ use crate::py::{
 use crate::pydec::PyDec;
 use crate::snapshot::{PositionEvent, StoredSnapshot};
 
-/// `capital_snapshot.v1`.
-pub const CAPITAL_SNAPSHOT_SCHEMA: &str = "capital_snapshot.v1";
+/// `capital_snapshot.v2`: the holdings from the positions, USD ones at the
+/// rate ([`capital_snapshot`]).
+pub const CAPITAL_SNAPSHOT_SCHEMA: &str = "capital_snapshot.v2";
+/// The schema of the samples written before 2026-10-11, whose holdings were
+/// Toss's KRW overview ([`restate_capital_sample`] restates them).
+pub const CAPITAL_SNAPSHOT_SCHEMA_V1: &str = "capital_snapshot.v1";
 /// `capital_flow.v1`.
 pub const CAPITAL_FLOW_SCHEMA: &str = "capital_flow.v1";
 /// `toss_pnl_sample.v1`.
@@ -446,14 +451,69 @@ fn round_one(age_us: i64) -> Value {
     serde_json::Number::from_f64(rounded).map_or(Value::Null, Value::Number)
 }
 
-/// `build_capital_snapshot(snapshot, observed_at, usdkrw, usdkrw_as_of)`.
+/// The snapshot's holdings by currency, from its positions:
+/// `(Σ KRW market value, Σ USD market value)`. `None` when a position's value
+/// does not read or its currency is neither — never a zero standing in for it.
+fn holdings_by_currency(doc: &Value) -> Option<(PyDec, PyDec)> {
+    let positions = doc.get("positions").and_then(Value::as_array)?;
+    let mut krw = PyDec::zero();
+    let mut usd = PyDec::zero();
+    for position in positions {
+        let amount = position
+            .pointer("/market_value/amount")
+            .and_then(parse_strict)?;
+        match position.get("currency").and_then(Value::as_str)? {
+            "KRW" => krw = krw.add(&amount),
+            "USD" => usd = usd.add(&amount),
+            _ => return None,
+        }
+    }
+    Some((krw, usd))
+}
+
+/// Whether a capital snapshot of `snapshot` needs a USD/KRW rate: USD cash
+/// or a USD holding that is not zero (a USD holding counts at the rate since
+/// `capital_snapshot.v2`).
+pub fn needs_usdkrw(snapshot: &StoredSnapshot) -> bool {
+    let usd_cash = snapshot_cash(&snapshot.doc, "usd").is_some_and(|usd| !usd.is_zero());
+    let usd_held = positions_hold_usd(&snapshot.doc);
+    usd_cash || usd_held
+}
+
+fn positions_hold_usd(doc: &Value) -> bool {
+    doc.get("positions")
+        .and_then(Value::as_array)
+        .is_some_and(|positions| {
+            positions.iter().any(|position| {
+                position.get("currency").and_then(Value::as_str) == Some("USD")
+                    && position
+                        .pointer("/market_value/amount")
+                        .and_then(parse_strict)
+                        .is_none_or(|amount| !amount.is_zero())
+            })
+        })
+}
+
+/// The capital snapshot (`capital_snapshot.v2`): today's NAV in KRW — KRW
+/// cash, USD cash at the rate, and the holdings **from the positions**, KRW
+/// ones as they are and USD ones at the rate.
+///
+/// The port of `build_capital_snapshot` (v1) took the holdings from Toss's
+/// KRW overview (`totals.market_krw`), which on the live account is the KRW
+/// holdings alone: every one of the 212 stored snapshots of 2026-08..10
+/// (USD holdings only) carried 0 there, so the KRW curve left the US holdings
+/// out (2a 2026-10-11, `docs/research/2026-10-11-paper-keyday-runbook.md`
+/// §7). The overview stays beside, for the record
+/// (`components.toss_overview_market_krw`); no figure here depends on what it
+/// means. A USD holding needs a usable rate as USD cash does (`FX_UNUSABLE`).
 pub fn capital_snapshot(snapshot: &StoredSnapshot, fx: Option<&UsdKrw>) -> Option<Value> {
     let doc = &snapshot.doc;
-    let holdings = doc
+    let overview = doc
         .get("totals")
         .filter(|t| !t.is_null())
         .and_then(|t| t.get("market_krw"))
         .and_then(parse_strict);
+    let holdings = holdings_by_currency(doc);
     let has_cash = doc.get("cash").is_some_and(|c| !c.is_null());
     let cash_krw = if has_cash {
         snapshot_cash(doc, "krw")
@@ -475,31 +535,57 @@ pub fn capital_snapshot(snapshot: &StoredSnapshot, fx: Option<&UsdKrw>) -> Optio
     let rate_positive = rate.is_some_and(PyDec::is_positive);
     let (fx_usable, fx_status) = fx_verdict(rate_positive, fx_age_us, now_us);
     let mut cash_usd_krw: Option<PyDec> = None;
+    let mut held_usd_krw: Option<PyDec> = None;
     let mut nav: Option<PyDec> = None;
     let (status, blank_reason) = match (&holdings, &cash_krw, &cash_usd) {
-        (None, _, _) | (_, None, _) => (
+        (_, None, _) => (
             "INCOMPLETE",
             Some("토스 스냅샷에 예수금 또는 보유 평가액이 없어 NAV 를 만들지 않습니다."),
+        ),
+        (None, _, _) => (
+            "INCOMPLETE",
+            Some("통화가 KRW·USD 가 아닌 보유가 있어 NAV 를 만들지 않습니다."),
         ),
         (_, _, None) => (
             "USD_CASH_UNKNOWN",
             Some("USD 예수금 판독 실패 — 0 으로 강등하지 않고 NAV 를 만들지 않습니다."),
         ),
-        (Some(_), Some(_), Some(usd)) if !usd.is_zero() && !fx_usable => (
-            "FX_UNUSABLE",
-            Some("USD/KRW 환율이 없거나 6시간을 넘겨 USD 예수금을 원화로 환산하지 않습니다."),
-        ),
-        (Some(holdings), Some(krw), Some(usd)) => {
-            let converted = if usd.is_zero() {
-                PyDec::zero()
-            } else {
-                // `convert_usd_to_krw`: usable here means a positive rate.
-                usd.mul(rate.expect("fx_usable implies a rate"))
+        (Some((_, held_usd)), Some(_), Some(usd))
+            if (!usd.is_zero() || !held_usd.is_zero()) && !fx_usable =>
+        {
+            (
+                "FX_UNUSABLE",
+                Some(
+                    "USD/KRW 환율이 없거나 6시간을 넘겨 USD 예수금·미장 보유를 원화로 환산하지 \
+                     않습니다.",
+                ),
+            )
+        }
+        (Some((held_krw, held_usd)), Some(krw), Some(usd)) => {
+            // `convert_usd_to_krw`: usable here means a positive rate.
+            let at_rate = |amount: &PyDec| {
+                if amount.is_zero() {
+                    PyDec::zero()
+                } else {
+                    amount.mul(rate.expect("fx_usable implies a rate"))
+                }
             };
-            nav = Some(krw.add(&converted).add(holdings));
-            cash_usd_krw = Some(converted);
+            let cash_converted = at_rate(usd);
+            let held_converted = at_rate(held_usd);
+            nav = Some(krw.add(&cash_converted).add(held_krw).add(&held_converted));
+            cash_usd_krw = Some(cash_converted);
+            held_usd_krw = Some(held_converted);
             ("OK", None)
         }
+    };
+    let held_krw = holdings.as_ref().map(|(krw, _)| krw.clone());
+    let held_usd = holdings.as_ref().map(|(_, usd)| usd.clone());
+    // Every holding in KRW: known when the USD ones were converted, or when
+    // there is none.
+    let held_total = match (&held_krw, &held_usd, &held_usd_krw) {
+        (Some(krw), _, Some(converted)) => Some(krw.add(converted)),
+        (Some(krw), Some(usd), None) if usd.is_zero() => Some(krw.clone()),
+        _ => None,
     };
     let text = |d: &Option<PyDec>| d.as_ref().map(ToString::to_string);
     Some(json!({
@@ -514,7 +600,11 @@ pub fn capital_snapshot(snapshot: &StoredSnapshot, fx: Option<&UsdKrw>) -> Optio
             "cash_krw": text(&cash_krw),
             "cash_usd": text(&cash_usd),
             "cash_usd_krw": text(&cash_usd_krw),
-            "holdings_krw": text(&holdings),
+            "holdings_krw": text(&held_total),
+            "holdings_kr_krw": text(&held_krw),
+            "holdings_usd": text(&held_usd),
+            "holdings_usd_krw": text(&held_usd_krw),
+            "toss_overview_market_krw": text(&overview),
         },
         "fx": {
             "pair": "USD/KRW",
@@ -525,6 +615,147 @@ pub fn capital_snapshot(snapshot: &StoredSnapshot, fx: Option<&UsdKrw>) -> Optio
         },
         "position_count": doc.get("positions").and_then(Value::as_array).map_or(0, Vec::len),
     }))
+}
+
+/// What [`restate_capital_sample`] makes of one stored capital sample.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Restatement {
+    /// The `capital_snapshot.v2` document that replaces it.
+    Restated(Value),
+    /// Not a `capital_snapshot.v1` sample: left alone.
+    Current,
+    /// Its snapshot is not in `snapshot_history` (the samples from before the
+    /// Rust service kept one, 2026-09-28): left as written.
+    NoSnapshot,
+    /// Its stored snapshot does not pass the snapshot contract: left as
+    /// written.
+    SnapshotUnreadable,
+    /// Its own figures do not come back from its snapshot and its recorded
+    /// rate: left as written. The fields that differ.
+    InputsDisagree(Vec<&'static str>),
+}
+
+/// The rate a stored sample recorded, as [`capital_snapshot`] took it:
+/// `Ok(None)` when it recorded none, `Err` when its text does not read.
+fn recorded_usdkrw(sample: &Value) -> Result<Option<UsdKrw>, ()> {
+    match sample.pointer("/fx/rate") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(UsdKrw {
+            rate: PyDec::parse(text).ok_or(())?,
+            as_of: sample
+                .pointer("/fx/as_of")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })),
+        Some(_) => Err(()),
+    }
+}
+
+/// The sample figures a restatement must give back unchanged — `(field, in
+/// the v1 sample, in the v2 document)`. Only the holdings change; v1's
+/// `holdings_krw` was Toss's KRW overview, which v2 keeps beside.
+const RESTATE_UNCHANGED: [(&str, &str, &str); 12] = [
+    ("kst_date", "/kst_date", "/kst_date"),
+    ("observed_at", "/observed_at", "/observed_at"),
+    ("snapshot_id", "/snapshot_id", "/snapshot_id"),
+    ("position_count", "/position_count", "/position_count"),
+    (
+        "components.cash_krw",
+        "/components/cash_krw",
+        "/components/cash_krw",
+    ),
+    (
+        "components.cash_usd",
+        "/components/cash_usd",
+        "/components/cash_usd",
+    ),
+    (
+        "components.holdings_krw",
+        "/components/holdings_krw",
+        "/components/toss_overview_market_krw",
+    ),
+    ("fx.pair", "/fx/pair", "/fx/pair"),
+    ("fx.rate", "/fx/rate", "/fx/rate"),
+    ("fx.as_of", "/fx/as_of", "/fx/as_of"),
+    ("fx.age_sec", "/fx/age_sec", "/fx/age_sec"),
+    ("fx.status", "/fx/status", "/fx/status"),
+];
+
+/// Restates a stored `capital_snapshot.v1` sample as `capital_snapshot.v2`
+/// (2a 2026-10-11, approved by PM 97: the derived values only, the snapshots
+/// as they are): [`capital_snapshot`] of the sample's own snapshot at the
+/// sample's own `observed_at`, with the rate the sample recorded.
+/// `history_doc` is the `snapshot_history` row of its `snapshot_id` — a
+/// digest of the positions, cash and overview, so the very content it was
+/// made from.
+///
+/// Only the holdings change. Every other figure the sample states
+/// (`RESTATE_UNCHANGED`, and the converted USD cash wherever both
+/// converted it) must come back as it is, else the sample is kept
+/// ([`Restatement::InputsDisagree`]): a restatement does not re-judge the
+/// rate (the weekend-close rule of 2026-10-05 on an older sample, say). The
+/// status may change with the holdings — a USD holding needs a rate even
+/// with no USD cash. The v1 figures go along (`restated.previous`).
+pub fn restate_capital_sample(
+    sample: &Value,
+    history_doc: Option<&Value>,
+    at_utc: &str,
+) -> Restatement {
+    if sample.get("schema_version").and_then(Value::as_str) != Some(CAPITAL_SNAPSHOT_SCHEMA_V1) {
+        return Restatement::Current;
+    }
+    let Some(history_doc) = history_doc else {
+        return Restatement::NoSnapshot;
+    };
+    let Ok(mut stored) = crate::snapshot::check_stored(history_doc) else {
+        return Restatement::SnapshotUnreadable;
+    };
+    let Some(observed_at) = sample.get("observed_at").and_then(Value::as_str) else {
+        return Restatement::InputsDisagree(vec!["observed_at"]);
+    };
+    stored.observed_at = observed_at.to_string();
+    let Ok(fx) = recorded_usdkrw(sample) else {
+        return Restatement::InputsDisagree(vec!["fx.rate"]);
+    };
+    let Some(mut restated) = capital_snapshot(&stored, fx.as_ref()) else {
+        return Restatement::InputsDisagree(vec!["observed_at"]);
+    };
+    let mut differ: Vec<&'static str> = RESTATE_UNCHANGED
+        .iter()
+        .filter(|(_, v1, v2)| sample.pointer(v1) != restated.pointer(v2))
+        .map(|(field, _, _)| *field)
+        .collect();
+    let converted = |doc: &Value| {
+        doc.pointer("/components/cash_usd_krw")
+            .filter(|value| !value.is_null())
+            .cloned()
+    };
+    if let (Some(before), Some(after)) = (converted(sample), converted(&restated))
+        && before != after
+    {
+        differ.push("components.cash_usd_krw");
+    }
+    if !differ.is_empty() {
+        return Restatement::InputsDisagree(differ);
+    }
+    if let Value::Object(map) = &mut restated {
+        map.insert(
+            "restated".into(),
+            json!({
+                "from_schema": CAPITAL_SNAPSHOT_SCHEMA_V1,
+                "source": "snapshot_history",
+                "by": "stock-broker-view recompute-capital",
+                "at_utc": at_utc,
+                "previous": {
+                    "status": sample.get("status"),
+                    "blank_reason": sample.get("blank_reason"),
+                    "nav_krw": sample.get("nav_krw"),
+                    "holdings_krw": sample.pointer("/components/holdings_krw"),
+                },
+            }),
+        );
+    }
+    Restatement::Restated(restated)
 }
 
 fn settlement_date(row: &Value) -> Option<String> {

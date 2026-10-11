@@ -84,7 +84,15 @@
 //!    `composition/regime_basis.rs`) is checked and written into the shadow
 //!    config with its sha256; its KR basis must be the KR benchmark, and a
 //!    deployed market's basis the lake holds fewer than 264 `D1` rows of, or
-//!    whose vol target is not measured, is warned.
+//!    whose vol target is not measured, is warned. The setup packages'
+//!    capital priority table (`paths.setup_priority`, else the repository's
+//!    `strategies/capital/setup_priority.v1.json`;
+//!    `composition/setup_priority.rs`, `plan/impl/STR-31-setups.md` §5) is
+//!    checked and written into the shadow config with its sha256 whenever a
+//!    package requires `STRUCTURE.SETUPS` — such a deployment refuses without
+//!    it; a deployed setup package the table ranks no pair of, and a row of a
+//!    deployed package measured under another stop-width cap or PM axis (read
+//!    as no row, `priority_row_missing`), are warned.
 //! 5. **Written, then loaded.** `boot.json` → `BootInputs::load` and the
 //!    collector's `schedule::calendars_from_boot`, `shadow_config.json` →
 //!    `ShadowConfig::load`, `host_deployment.json` → `Deployment::load`,
@@ -158,6 +166,7 @@ use crate::composition::lake_daily::{DailyLabel, OffOpenLabels, daily_fact_label
 use crate::composition::plan::BasisEvidence;
 use crate::composition::regime_basis::RegimeBasisTable;
 use crate::composition::runner::Runner;
+use crate::composition::setup_priority::SetupPriorityTable;
 use crate::composition::{
     BootDocument, BootInputs, CalendarInput, KrCalendarInput, at_market_scale, derive, derive_acc,
     derive_grade, session_revision,
@@ -334,6 +343,15 @@ pub struct PathsDecl {
     /// refuses.
     #[serde(default)]
     pub regime_basis: Option<PathBuf>,
+    /// The setup packages' capital priority table
+    /// (`stockbot_setup_priority.v1`, `composition/setup_priority.rs`,
+    /// `plan/impl/STR-31-setups.md` §5): each runner pair's rank, ranking
+    /// value and concurrency cap in its package. Absent = the repository's
+    /// (`<repo>/strategies/capital/setup_priority.v1.json`). Read only when a
+    /// package requires `STRUCTURE.SETUPS` — then required — and written into
+    /// the shadow config with its sha256 (`runner.derivations.setup_priority`).
+    #[serde(default)]
+    pub setup_priority: Option<PathBuf>,
     /// The collector's `--env-file`; passed through, never read.
     pub collector_env_file: PathBuf,
     /// The strategy sources to register and activate.
@@ -434,9 +452,9 @@ pub struct IdentitiesDecl {
     /// The Windows principal that runs `stockctl stop|drain|reconcile`.
     ///
     /// The accounts the human pipe serves are not declared here: they are
-    /// every `markets.<code>.account_id` (one `--human-account` each), so a
-    /// market's kill, pause, release and resume are addressed to its own
-    /// account and no market is left unreachable.
+    /// every `markets.<code>.account_id` and every `[[paper]]` `account_id`
+    /// (one `--human-account` each), so each account's kill, pause, release and
+    /// resume are addressed to it and no account is left unreachable.
     pub operator_sid: String,
     /// `--session`; absent = the services' default.
     #[serde(default)]
@@ -593,6 +611,12 @@ struct Package {
     version: String,
     /// `(capability, required)`.
     requirements: Vec<(String, bool)>,
+    /// The §4-1 stop-width cap (`stop_width_cap_pct`), ppm of the anchor;
+    /// `None` for a package without the invalidation model.
+    cap_ppm: Option<u32>,
+    /// The fingerprint's PM axis (`pm_policy_version`): what a capital
+    /// priority row must have been measured under.
+    pm_axis: String,
 }
 
 fn compile_packages(sources: &[PathBuf], now_ns: i64) -> Result<Vec<Package>> {
@@ -619,11 +643,20 @@ fn compile_packages(sources: &[PathBuf], now_ns: i64) -> Result<Vec<Package>> {
             .chain(contract.optional.iter().map(|r| (r, false)))
             .map(|(r, required)| (r.capability.0.clone(), required))
             .collect();
+        let cap_ppm = stock_strategy::position_policy_params(ir)
+            .ok()
+            .and_then(|params| {
+                params
+                    .invalidation_model()
+                    .map(|v3| v3.stop_width_cap_ppm())
+            });
         compiled.push(Package {
             source: source.clone(),
             strategy_id: ir.identity.strategy_id.clone(),
             version: ir.identity.version.clone(),
             requirements,
+            cap_ppm,
+            pm_axis: package.abi.pm_policy_version.clone(),
         });
     }
     Ok(compiled)
@@ -1606,6 +1639,7 @@ fn boot_document(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shadow_config(
     operator: &OperatorFile,
     plan: &Plan,
@@ -1614,6 +1648,7 @@ fn shadow_config(
     boot_sha256: &str,
     tape_from_ns: i64,
     regime_basis: Option<&RegimeBasisPin>,
+    setup_priority: Option<&SetupPriorityPin>,
 ) -> Result<Value> {
     let provider = |capability: &str| -> Result<&str> {
         operator
@@ -1748,6 +1783,13 @@ fn shadow_config(
             "path": pin.path, "sha256": pin.sha256, "table": pin.document
         });
     }
+    // Likewise the setup packages' capital priority table (`shadow_config.rs`,
+    // "Setup priority"), which only a deployment of a setup package carries.
+    if let Some(pin) = setup_priority {
+        document["runner"]["derivations"]["setup_priority"] = json!({
+            "path": pin.path, "sha256": pin.sha256, "table": pin.document
+        });
+    }
     // Likewise the paper venues: a Shadow-only deployment's document is
     // unchanged (`shadow_config.rs`, "Paper venues").
     if !operator.paper.is_empty() {
@@ -1871,10 +1913,17 @@ fn stockctl_files(
         "--human-sid".to_owned(),
         ids.operator_sid.clone(),
     ]);
-    // Every account the deployment opens, in market order: the human pipe
-    // serves each, and nothing else.
+    // Every account the deployment opens, in market order, then every
+    // `[[paper]]` account in declaration order: the human pipe serves each, and
+    // nothing else. A paper account's kill, pause, release and resume are its
+    // own (`plan/LIVE.md` LIVE-13 — `stockctl kill|pause|release|resume
+    // --account <paper account>`); without it on the pipe no control row of
+    // that account could be written and its kill would not exist.
     for market in markets {
         runtime_args.extend(["--human-account".to_owned(), market.decl.account_id.clone()]);
+    }
+    for paper in &operator.paper {
+        runtime_args.extend(["--human-account".to_owned(), paper.account_id.clone()]);
     }
     let mut execd_args = common;
     let mut collector = None;
@@ -2273,6 +2322,9 @@ pub struct Generated {
     /// The regime basis table pinned (`runner.derivations.regime_basis`):
     /// `(file, version, sha256)`; `None` = none.
     pub regime_basis: Option<(PathBuf, String, String)>,
+    /// The capital priority table pinned (`runner.derivations.setup_priority`):
+    /// `(file, as_of, sha256)`; `None` = none (no setup package deployed).
+    pub setup_priority: Option<(PathBuf, String, String)>,
 }
 
 /// Reads the operator file at `path`, writes the deployment's files into its
@@ -2302,6 +2354,7 @@ fn absolute(paths: &PathsDecl) -> Result<()> {
     all.extend(paths.analysis_lake.iter().map(|p| ("analysis_lake", p)));
     all.extend(paths.features_lake.iter().map(|p| ("features_lake", p)));
     all.extend(paths.regime_basis.iter().map(|p| ("regime_basis", p)));
+    all.extend(paths.setup_priority.iter().map(|p| ("setup_priority", p)));
     all.extend(paths.packages.iter().map(|p| ("packages", p)));
     for (name, path) in all {
         if !path.is_absolute() {
@@ -2731,6 +2784,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
     }
     markets.sort_by_key(|market| market.market.code());
     let regime_basis = regime_basis(&operator, &markets, &mut warnings)?;
+    let setup_priority = setup_priority(&operator, &packages, &mut warnings)?;
 
     // 5: render every document before writing any.
     let out = &operator.paths.output_dir;
@@ -2752,6 +2806,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
         &boot_sha256,
         tape_from_ns,
         regime_basis.as_ref(),
+        setup_priority.as_ref(),
     )?;
     let shadow_bytes = serde_json::to_vec_pretty(&shadow).map_err(|e| refuse(e.to_string()))?;
     let shadow_sha256 = digest(&shadow_bytes);
@@ -2877,7 +2932,111 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
         rehearsal,
         commands,
         regime_basis: regime_basis.map(|pin| (pin.path, pin.version, pin.sha256)),
+        setup_priority: setup_priority.map(|pin| (pin.path, pin.as_of, pin.sha256)),
     })
+}
+
+/// The setup packages' capital priority table a deployment pins
+/// (`composition/setup_priority.rs`): the file read, its sha256 and `as_of`,
+/// and its content.
+struct SetupPriorityPin {
+    path: PathBuf,
+    sha256: String,
+    as_of: String,
+    document: Value,
+}
+
+/// The capital priority table of the deployment (`paths.setup_priority`,
+/// else the repository's), read only when a package requires
+/// `STRUCTURE.SETUPS` — and then required: without it the planner would order
+/// one tick's setup requests by nothing 정민님 decided (2026-10-11: by
+/// measured expectancy, a preregistered order until measured). A deployed
+/// setup package the table ranks no pair of, and a row of a deployed package
+/// measured under another stop-width cap or PM axis than the package's (read
+/// as no row — `priority_row_missing`), are warned.
+fn setup_priority(
+    operator: &OperatorFile,
+    packages: &[Package],
+    warnings: &mut Vec<String>,
+) -> Result<Option<SetupPriorityPin>> {
+    let setups: Vec<&Package> = packages
+        .iter()
+        .filter(|package| {
+            package
+                .requirements
+                .iter()
+                .any(|(capability, _)| capability == derive::SETUPS)
+        })
+        .collect();
+    if setups.is_empty() {
+        return Ok(None);
+    }
+    let path = operator.paths.setup_priority.clone().unwrap_or_else(|| {
+        operator
+            .paths
+            .repo
+            .join(crate::composition::setup_priority::SETUP_PRIORITY_FILE)
+    });
+    if !path.is_file() {
+        return Err(refuse(format!(
+            "{} require {} but there is no capital priority table ({} does not exist, \
+             paths.setup_priority names no other) — the planner orders setup requests by its \
+             ranks (plan/impl/STR-31-setups.md §5)",
+            listed(
+                setups
+                    .iter()
+                    .map(|package| format!("{}@{}", package.strategy_id, package.version))
+            ),
+            derive::SETUPS,
+            path.display()
+        )));
+    }
+    let bytes = read(&path, "setup priority table")?;
+    let table = SetupPriorityTable::parse(&bytes)
+        .map_err(|error| refuse(format!("{}: {error}", path.display())))?;
+    let document: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| refuse(format!("{}: {error}", path.display())))?;
+    for package in setups {
+        let id = format!("{}@{}", package.strategy_id, package.version);
+        let rows: Vec<_> = table
+            .rows()
+            .iter()
+            .filter(|row| row.package == id)
+            .collect();
+        if rows.is_empty() {
+            warnings.push(format!(
+                "{id}: the capital priority table ({}) ranks none of its pairs — each ranks after \
+                 the listed pairs, in catalog order (priority_row_missing)",
+                path.display()
+            ));
+            continue;
+        }
+        let off: Vec<String> = rows
+            .iter()
+            .filter(|row| {
+                !package
+                    .cap_ppm
+                    .is_some_and(|cap| row.matches(cap, &package.pm_axis))
+            })
+            .map(|row| format!("{} {}", row.setup, row.timing.code()))
+            .collect();
+        if !off.is_empty() {
+            warnings.push(format!(
+                "{id}: {} row(s) of the capital priority table ({}) were measured under another \
+                 stop-width cap or PM axis than the package's — each is read as no row \
+                 (priority_row_missing): {}",
+                off.len(),
+                path.display(),
+                listed(&off)
+            ));
+        }
+    }
+    Ok(Some(SetupPriorityPin {
+        sha256: table.sha256().to_owned(),
+        as_of: table.as_of().to_owned(),
+        path,
+        document,
+    }))
 }
 
 /// The regime basis table a deployment pins (`composition/regime_basis.rs`):
@@ -3050,6 +3209,13 @@ impl Generated {
             let _ = writeln!(
                 out,
                 "regime basis         {} version {version} sha256={sha256}",
+                path.display()
+            );
+        }
+        if let Some((path, as_of, sha256)) = &self.setup_priority {
+            let _ = writeln!(
+                out,
+                "setup priority       {} as of {as_of} sha256={sha256}",
                 path.display()
             );
         }

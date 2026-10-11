@@ -849,6 +849,7 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
             analysis_lake: Some(analysis),
             features_lake: Some(features),
             regime_basis: None,
+            setup_priority: None,
             regular_cache: None,
         },
         release_identity: RELEASE.into(),
@@ -4807,6 +4808,130 @@ fn each_accounts_lot_takes_its_own_protective_exit() {
     assert_eq!(modes, ["PAPER 1", "SHADOW 0"]);
 }
 
+/// A lone kill row for the paper account — no control row, no receipt, so not
+/// what `stockctl kill --account KR-PAPER-1` writes (the audited path and the
+/// rows it leaves are `tests/stockctl.rs`). The runner's gates read it as an
+/// unreadable kill and treat it as engaged, which is all its per-account kill
+/// handling needs here (LIVE-13).
+fn kill_paper(rig: &Rig) {
+    rig.db("runtime.sqlite")
+        .execute(
+            "INSERT INTO kill_switch (account_id, engaged, reason, engaged_at_unix_s, actor) \
+             VALUES (?1, 1, 'golden', 0, 'golden')",
+            [PAPER],
+        )
+        .expect("kill row");
+}
+
+/// `ARCHITECTURE.md` §5-8 on the paper account (LIVE-13 kill path): its kill
+/// asks the venue to cancel the paper entry working there
+/// (`KILL_RESTING_BUY`), and the Shadow account's working entry is not asked —
+/// the kill is the account's own.
+#[test]
+fn a_paper_kill_cancels_its_resting_buy_and_leaves_the_shadow_order_working() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_trigger(&mut rig, Some(Quality::Healthy));
+    rig.pump(trigger_at() + 100 * MS);
+    let mut broker = PaperBroker(stock_host::execution::BrokerSubmitOutcome::Accepted {
+        broker_order_id: stock_position::OrderId::new("0000032351").unwrap(),
+        msg_cd: "40600000".to_owned(),
+        broker_org_no: Some("00950".to_owned()),
+    });
+    drive_paper(
+        &mut rig,
+        &paper_entry(),
+        &mut broker,
+        trigger_at() + 200 * MS,
+    );
+    rig.drive(
+        &shadow_entry(),
+        &mut ScriptAdapter::new(vec![Ok(vec![stock_execution::OrderEvent::Ack])]),
+        trigger_at() + 300 * MS,
+    );
+    let state = |rig: &Rig, intent: &str| {
+        rig.execd_strings(&format!(
+            "SELECT state FROM orders WHERE intent_id = '{intent}'"
+        ))
+    };
+    assert_eq!(state(&rig, &paper_entry()), ["ACK"]);
+    assert_eq!(state(&rig, &shadow_entry()), ["ACK"]);
+
+    kill_paper(&rig);
+    let killed = rig.tick(day(9, 15, 3));
+    assert_eq!(killed.cancels, 1, "the paper entry alone: {killed:?}");
+    drive_paper(
+        &mut rig,
+        &paper_entry(),
+        &mut broker,
+        day(9, 15, 3) + 100 * MS,
+    );
+    assert_eq!(state(&rig, &paper_entry()), ["PENDING_CANCEL"]);
+    assert_eq!(state(&rig, &shadow_entry()), ["ACK"]);
+}
+
+/// The paper account's kill holds its new risk only (`STRATEGY.md` §8): its
+/// filled lot's protective exit still goes out, in `PAPER`, beside the Shadow
+/// lot's.
+#[test]
+fn a_paper_kill_keeps_the_paper_lots_protective_exit() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    paper_trigger(&mut rig, Some(Quality::Healthy));
+    rig.pump(trigger_at() + 100 * MS);
+    let mut broker = PaperBroker(stock_host::execution::BrokerSubmitOutcome::Accepted {
+        broker_order_id: stock_position::OrderId::new("0000032361").unwrap(),
+        msg_cd: "40600000".to_owned(),
+        broker_org_no: Some("00950".to_owned()),
+    });
+    drive_paper(
+        &mut rig,
+        &paper_entry(),
+        &mut broker,
+        trigger_at() + 200 * MS,
+    );
+    let filled_at = trigger_at() + 300 * MS;
+    rig.execd()
+        .intake_execution(
+            "kis-paper-notice-1",
+            &paper_entry(),
+            stock_execution::OrderEvent::Fill {
+                fill_id: FillId::new("kis-paper:F-IN").unwrap(),
+                qty: qty(SHARES),
+                price: price(10_560),
+                fee: Money::new(10, 0).unwrap(),
+            },
+            time(filled_at),
+            CrashPoint::None,
+        )
+        .expect("the paper fill");
+    rig.pump(filled_at);
+    rig.drive(
+        &shadow_entry(),
+        &mut ScriptAdapter::filling_at("F-IN", 10_560, 10),
+        filled_at + 100 * MS,
+    );
+    rig.tick(day(9, 15, 2));
+    assert_eq!(rig.entry(), Some(EntryState::Active));
+
+    kill_paper(&rig);
+    let breach = rig.tick(day(9, 20, 1));
+    let admitted = &breach.receipt.as_ref().expect("committed").admitted;
+    let lot = stock_host::composition::plan::entry_lot_id(&candidate(), trigger_at());
+    assert!(
+        admitted
+            .iter()
+            .any(|id| id.starts_with(&format!("pm:{lot}#{PAPER}:"))),
+        "the paper lot's exit goes out under its kill: {admitted:?}"
+    );
+    assert!(
+        admitted
+            .iter()
+            .any(|id| id.starts_with(&format!("pm:{lot}:")) && !id.contains('#')),
+        "{admitted:?}"
+    );
+}
+
 // ── a paper ledger opened by the broker's cash (`plan/LIVE.md` LIVE-13 U5c) ──
 
 use stock_host::execution::{BrokerBalanceFacts, BrokerCashObservation};
@@ -5042,6 +5167,63 @@ fn a_paper_ledger_opens_on_the_first_usable_cash_holding_nothing() {
     assert_eq!(
         (status.state, status.reason_code, status.opening.as_ref()),
         (PAPER_ACCOUNT_OPEN, None, Some(record))
+    );
+}
+
+/// LIVE-5 row 16 (audit 2026-10-11): the opening record comes first — when
+/// it cannot be written (a directory stands at its path) no ledger opens and
+/// the account stays out with why; once the path is free, the next usable
+/// cash opens it.
+#[test]
+fn a_paper_ledger_never_opens_without_its_opening_record() {
+    let lake = lake();
+    let state = Temp::new();
+    let mut rig = Rig::new(&lake.0);
+    let boot = day(8, 55, 0);
+    let mut paper = RunnerPaper::new(
+        rig.runtime(),
+        declared_paper(),
+        &state.0,
+        "config-sha",
+        time(boot),
+    )
+    .expect("the paper account is read");
+    rig.boot(boot);
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let blocked = state.0.join(PAPER_ACCOUNT_OPENINGS_FILE);
+    std::fs::create_dir(&blocked).expect("a directory at the record's path");
+    let at = day(9, 15, 0);
+    rig.send_cash(paper_cash(Quality::Healthy, at, Some(Some(0))));
+    let lines = rig.paper_step(&mut paper, at + MS);
+    assert_eq!(
+        states(&lines),
+        [(
+            PAPER_ACCOUNT_EXCLUDED.to_owned(),
+            Some(PAPER_ACCOUNT_NOT_OPENED.to_owned())
+        )],
+        "{lines:?}"
+    );
+    assert!(
+        lines[0].contains("the opening record was not written"),
+        "{lines:?}"
+    );
+    assert!(
+        rig.runtime()
+            .capital_view(&paper_key(), time(at + 2 * MS))
+            .is_err(),
+        "no ledger without its record"
+    );
+
+    std::fs::remove_dir(&blocked).expect("the path freed");
+    let later = day(9, 16, 0);
+    rig.send_cash(paper_cash(Quality::Healthy, later, Some(Some(0))));
+    let lines = rig.paper_step(&mut paper, later + MS);
+    assert_eq!(
+        states(&lines),
+        [(PAPER_ACCOUNT_OPEN.to_owned(), None)],
+        "{lines:?}"
     );
 }
 

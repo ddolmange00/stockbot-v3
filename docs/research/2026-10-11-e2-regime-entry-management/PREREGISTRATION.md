@@ -4,6 +4,10 @@
 DEV 로 고르고 VAL 은 한 번, N 을 미리 적고 E1 의 166 과 합산해 DSR). **E2 결과를 하나도 보기 전에** 쓴다. 실행은 PM 이 띄운 읽기 전용 감사
 두 개(셋업 정의·하네스 측정)를 본 뒤 — 측정 결함이 나오면 그 수정이 먼저다(정민님 10-11: E1 음수는 "로직 점검 전 1차값").
 
+v1.1(10-11, 결과 전): 측정 정책은 E1 v2.3 §10 을 따른다 — 기준 실행 = E1′(`l2_slip.v2`, 규칙 .4 후보, `data/research/l2-e1p/`), E2 실행도
+v2. 그래서 (d) 의 "종가 + 슬리피지 5bp" 는 v2 에서 종가 단일가 0 이고 기준(N1 시가 단일가)도 0 — 짝 비교는 같은 조건이다. 아래 §0 의 숫자는
+E1(v1 정책) 1차값이다.
+
 근거: E1(`docs/research/2026-10-11-discovery-sets-l2/PREREGISTRATION.md` v2.2, 결과 `data/research/l2-e1/report/`, 하네스 `stock-research
 l2-daily` = `rust/stock-host/src/research_l2.rs`, 설계 `docs/research/2026-10-11-full-path-sim/README.md`).
 

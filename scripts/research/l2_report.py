@@ -8,7 +8,13 @@
 
 * 실행 이름 = manifest 의 관리(fallback_breakeven)·상한(stop_width_cap_ppm) → M0/M1 · C8/C0.
 * 구성 = (실행, source, variant). 대조 = 같은 실행의 `R0_<source>`(앵커 연구는 같은 variant, 카탈로그는 N1A2).
-* R = 하네스의 r_net_bp / 10⁴. 주표본 = CLOSED + 표시가 있는 CENSORED. `DATA_ENDED` 는 스트레스(전액 손실) 값을 따로 낸다.
+* R = 하네스의 r_net_bp / 10⁴. 주표본 = CLOSED + 표시가 있는 CENSORED. `DATA_ENDED`·`SERIES_CUT`(사전등록 v2.3) 은
+  스트레스(남은 보유분 전액 손실) 값을 따로 낸다.
+* 측정 정책(사전등록 v2.3, 감사 ce3cb708): 슬리피지 = manifest `slip_policy`(없으면 옛 `l2_slip.v1`, 실행 이름 뒤 S1).
+  민감도 실행 — T4 터치 체결(`t4_fill` = touch, 뒤 T4T)·대조군 대체 X(`control_x_fallback` = N, 뒤 XF<N>) — 은 표에만 쓰고
+  사전등록 구성 수·DSR·통과 판정·자본 순서 표에는 넣지 않는다. 그 값은 기준 실행의 구성 행 옆 열(`*_t4t`·`*_xf`)로도 붙고,
+  기준 대조로 통과했지만 XF 대조로는 ② 를 못 넘는 구성은 `edge_fragile`.
+* `R_taxdated`(사전등록 v2.3, 보고만): KR 매도 세금을 양도일(체결 + 2세션)의 그때 세율로 바꾼 R. 주 R 은 §5 그대로 KR-CASH-2026-01.
 * 모호 진입은 기본(손절 먼저)과 `r_net_bp_alt` 의 범위를 같이 낸다.
 * 기대값(STR-31 §5): 실행마다(= (cap_variant, pm) 한 그룹) 카탈로그 쌍의 DEV 거래 ≥ 100 이고 사다리 의존이 아닌 행만 MEASURED.
   τ² = DerSimonian–Laird, μ = 랜덤효과 정밀도 가중 평균, 수축 = μ + τ²/(τ² + SE²)(m − μ). 나머지 행 = μ(MEASURED 행이 없으면 0).
@@ -53,25 +59,50 @@ def labels(manifest: dict) -> tuple[str, str, str]:
     return mgmt, cap, "@".join(Path(manifest["request"]["package"]).parts[-3:-1])
 
 
+SLIP_POLICY = "l2_slip.v2"  # 사전등록 v2.3: 단일가(시가·종가)·지정가 체결 0, 장중 시장성 체결 = 선언 5bp 그대로
+
+
+def policy(manifest: dict) -> tuple[str, str, int | None]:
+    """(슬리피지 정책, T4 체결 through/touch, 대조군 대체 X 세션 수) — 키가 없는 옛 실행 = v1·through·없음."""
+    m = manifest["manage"]
+    return m.get("slip_policy", "l2_slip.v1"), m.get("t4_fill", "through"), m.get("control_x_fallback")
+
+
 def run_label(manifest: dict) -> str:
-    """M0C8 처럼 — E2 (e) 변형이면 X0(X 종가 이탈 끔)·K<쿠션 ATR × 10>(패키지 0.5 가 아닐 때)을, 사전등록 패키지가 아닌 패키지로
-    관리한 실행(재표지 실행)은 뒤에 그 패키지를 붙인다."""
+    """M0C8 처럼 — E2 (e) 변형이면 X0(X 종가 이탈 끔)·K<쿠션 ATR × 10>(패키지 0.5 가 아닐 때)을, 측정 정책이 사전등록 v2.3 과
+    다르면 S1(옛 슬리피지)·T4T(T4 터치 체결)·XF<N>(대조군 대체 X)을, 사전등록 패키지가 아닌 패키지로 관리한 실행(재표지
+    실행)은 뒤에 그 패키지를 붙인다."""
     mgmt, cap, package = labels(manifest)
     m = manifest["manage"]
+    slip, t4, fallback = policy(manifest)
     variant = ("X0" if m.get("x_exit") is False else "") + (
         f"K{int(m['hard_stop_cushion_ppm']) // 100_000}" if m.get("hard_stop_cushion_ppm", 500_000) != 500_000 else "")
-    return mgmt + cap + variant + ("" if package == PREREGISTERED_PACKAGE else f"|{package}")
+    measure = ("" if slip == SLIP_POLICY else "S1" if slip == "l2_slip.v1" else f"S[{slip}]") + (
+        "T4T" if t4 == "touch" else "") + ("" if fallback is None else f"XF{int(fallback)}")
+    return mgmt + cap + variant + measure + ("" if package == PREREGISTERED_PACKAGE else f"|{package}")
 
 
 PROVENANCE: dict[str, dict] = {}
 
 
+def base_label(manifest: dict) -> str:
+    """민감도 실행의 기준 실행 이름 — T4 관통·대조 거절로 되돌린 같은 실행."""
+    return run_label({**manifest, "manage": {**manifest["manage"], "t4_fill": "through", "control_x_fallback": None}})
+
+
 def load(dirs: list[Path]) -> pd.DataFrame:
     frames = []
+    seen: dict[str, Path] = {}
     for d in dirs:
         manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+        label = run_label(manifest)
+        if label in seen:
+            raise SystemExit(f"{d} and {seen[label]} are the same run {label} — pass one")
+        seen[label] = d
+        if policy(manifest)[1] == "touch" and policy(manifest)[2] is not None:
+            raise SystemExit(f"{d}: one sensitivity per run (T4 touch and control fallback together)")
         t = pd.read_parquet(d / "trades.parquet")
-        t["run"] = run_label(manifest)
+        t["run"] = label
         PROVENANCE[t["run"].iloc[0]] = {
             "generator": manifest["generator"], "fill_rule": manifest["fill_rule"], "pm_rule": manifest["pm_rule"],
             "precision_tier": manifest["precision_tier"], "price_policy": manifest["price_policy"],
@@ -83,6 +114,12 @@ def load(dirs: list[Path]) -> pd.DataFrame:
             "management_package": labels(manifest)[2], "mgmt": labels(manifest)[0], "cap": labels(manifest)[1],
             # 재표지 실행: 다른 패키지(예 S08 의 pm 축)로 같은 쌍을 다시 관리 — 표에만 쓰고 사전등록 구성 수에 넣지 않는다.
             "relabel": labels(manifest)[2] != PREREGISTERED_PACKAGE,
+            # 측정 정책(사전등록 v2.3). 민감도 실행(T4 터치·대조군 대체 X)은 표에만 — 구성 수·DSR·통과·자본 순서 표 밖.
+            "slip_policy": policy(manifest)[0], "t4_fill": policy(manifest)[1],
+            "control_x_fallback": policy(manifest)[2],
+            "sensitivity": policy(manifest)[1] == "touch" or policy(manifest)[2] is not None,
+            "base_run": base_label(manifest),
+            "market": manifest["request"].get("market"), "fee_schedule": manifest["manage"].get("fee_schedule"),
         }
         frames.append(t)
     t = pd.concat(frames, ignore_index=True)
@@ -96,9 +133,76 @@ def load(dirs: list[Path]) -> pd.DataFrame:
     return t
 
 
+# 사전등록 v2.3(감사 ② ⑤): KR 매도 세금 = 증권거래세 + 코스피의 농어촌특별세 0.15 % — 두 시장 합계가 모든 구간에서 같아 시장 구분이
+# 필요 없다. 양도(결제 = 체결 + 2세션)일 기준. 출처(docs/research/2026-10-11-discovery-sets-l2/PREREGISTRATION.md §10):
+# 2019-06-03 양도분(5/30 체결) 코스피 0.15→0.10 %·코스닥 0.30→0.25 % · 2021-01-01 0.08 %·0.23 % · 2023/2024/2025-01-01
+# 0.05/0.03/0 %·0.20/0.18/0.15 %(2022-12-30 시행령) · 2026-01-01 0.05 %·0.20 %.
+KR_SELL_TAX_BEFORE = 0.0030  # 2019-06-02 양도분까지
+KR_SELL_TAX = (("2019-06-03", 0.0025), ("2021-01-01", 0.0023), ("2023-01-01", 0.0020), ("2024-01-01", 0.0018),
+               ("2025-01-01", 0.0015), ("2026-01-01", 0.0020))
+KR_FLAT = ("KR-CASH-2026-01", 0.0020)  # 하네스 주 비용(§5)과 그 세율
+SETTLEMENT_SESSIONS = 2
+
+
+def kr_tax_dated_r(t: pd.DataFrame) -> pd.Series:
+    """매도마다(청산 체결, CENSORED 의 표시가 매도) 세금을 양도일 세율로 바꾼 R — KR·KR-CASH-2026-01 실행만, 나머지 = NaN.
+
+    표시가 매도 금액 = r_gross_bp × 1R + 매수 금액 − 청산 금액(1bp 반올림 오차 ≤ 1R 의 0.0001 × 세율 차). 세션 달력 = 실은 행의
+    결정일·청산일·체결 기록 날짜의 합집합(행 수가 많아 KR 세션을 다 덮는다), 달력 끝을 넘는 양도일은 영업일 +2."""
+    out = pd.Series(np.nan, index=t.index)
+    kr = t["run"].map(lambda run: PROVENANCE[run].get("market") == "KR"
+                      and PROVENANCE[run].get("fee_schedule") == KR_FLAT[0])
+    rows = t[kr & t["events"].notna() & t["R"].notna()]
+    if rows.empty:
+        return out
+    parsed = [json.loads(e) for e in rows["events"]]
+    days: set[str] = set(rows["decided"].dt.strftime("%Y-%m-%d")) | set(rows["exit_date"].dropna())
+    for ev in parsed:
+        days.update(x["date"] for x in ev["exits"])
+        days.update(a["date"] for a in ev["adds"])
+    calendar = np.array(sorted(days), dtype="datetime64[D]")
+    starts = np.array([d for d, _ in KR_SELL_TAX], dtype="datetime64[D]")
+    rates = np.array([KR_SELL_TAX_BEFORE] + [r for _, r in KR_SELL_TAX])
+
+    def rate(dates: np.ndarray) -> np.ndarray:
+        i = np.searchsorted(calendar, dates) + SETTLEMENT_SESSIONS
+        inside = i < len(calendar)
+        settle = np.where(inside, calendar[np.minimum(i, len(calendar) - 1)],
+                          np.busday_offset(dates, SETTLEMENT_SESSIONS, roll="forward"))
+        return rates[np.searchsorted(starts, settle, side="right")]
+
+    sell_row, sell_date, sell_amount = [], [], []
+    for k, (ev, fill, qty, budget, gross, status, last) in enumerate(zip(
+            parsed, rows["fill"].astype(float), rows["qty"].astype(float), rows["budget_1r"].astype(float),
+            rows["r_gross_bp"].astype(float), rows["status"], rows["exit_date"], strict=True)):
+        cost = fill * qty + sum(float(a["price"]) * a["qty"] for a in ev["adds"])
+        sold = 0.0
+        for x in ev["exits"]:
+            amount = float(x["price"]) * x["qty"]
+            sold += amount
+            sell_row.append(k)
+            sell_date.append(x["date"])
+            sell_amount.append(amount)
+        if status == "CENSORED" and isinstance(last, str):
+            mark = gross / 1e4 * budget + cost - sold
+            if mark > 0:
+                sell_row.append(k)
+                sell_date.append(last)
+                sell_amount.append(mark)
+    delta = np.zeros(len(rows))
+    if sell_row:
+        diff = (KR_FLAT[1] - rate(np.array(sell_date, dtype="datetime64[D]"))) * np.array(sell_amount)
+        np.add.at(delta, np.array(sell_row), diff)
+    out.loc[rows.index] = rows["R"].to_numpy() + delta / rows["budget_1r"].astype(float).to_numpy()
+    return out
+
+
+STRESS_REASONS = ("DATA_ENDED", "SERIES_CUT")  # SERIES_CUT = 사전등록 v2.3(감사 ② ④)
+
+
 def stress_r(row: pd.Series) -> float:
-    """`DATA_ENDED`: 남은 보유분을 0 에 판 값(전액 손실) — 체결 기록에서 다시 센다."""
-    if row["reason"] != "DATA_ENDED" or not isinstance(row["events"], str):
+    """`DATA_ENDED`·`SERIES_CUT`: 남은 보유분을 0 에 판 값(전액 손실) — 체결 기록에서 다시 센다."""
+    if row["reason"] not in STRESS_REASONS or not isinstance(row["events"], str):
         return row["R"]
     ev = json.loads(row["events"])
     budget = float(row["budget_1r"])
@@ -141,6 +245,10 @@ def summarize(x: pd.DataFrame) -> dict:
         "mean_R_alt": float(x["R_alt"].mean()), "mean_R_stress": float(x["R_stress"].mean()),
         "t_stress": cluster_t(x["R_stress"].to_numpy(), x["month"].to_numpy())[1],
         "data_ended_share": float((x["reason"] == "DATA_ENDED").mean()),
+        "series_cut_share": float((x["reason"] == "SERIES_CUT").mean()),
+        "mean_R_taxdated": float(x["R_taxdated"].mean()) if "R_taxdated" in x else math.nan,
+        "t_taxdated": cluster_t(x["R_taxdated"].to_numpy(), x["month"].to_numpy())[1]
+        if "R_taxdated" in x and x["R_taxdated"].notna().all() else math.nan,
         "ambiguous": int(x["ambiguous_entry"].sum()),
         "hold_med": float(x["sessions"].median()), "hold_p90": float(x["sessions"].quantile(0.9)),
         "adds_mean": float(x["adds"].mean()),
@@ -278,13 +386,15 @@ def priority(exp: pd.DataFrame, current: dict, val_end: str) -> dict:
     # off, which the manifest's pm_axis (the compiled package's) does not show.
     eligible = sorted(run for run in exp["run"].unique()
                       if PROVENANCE[run]["mgmt"] == "M0" and PROVENANCE[run].get("pm_axis")
-                      and PROVENANCE[run]["manage"].get("adds") is True)  # KR 의 V4 구조 불타기 그대로
+                      and PROVENANCE[run]["manage"].get("adds") is True  # KR 의 V4 구조 불타기 그대로
+                      and not PROVENANCE[run]["sensitivity"])  # 사전등록 체결 규칙(T4 관통·대조 거절)만
     exp = exp[exp["run"].isin(eligible)]
     group_mu: dict[tuple[str, str], float] = {}
     for run, rows in exp.groupby("run"):
         group = (rows["cap_variant"].iloc[0], PROVENANCE[run]["pm_axis"])
         if group in group_mu:
-            raise SystemExit(f"two eligible runs measure the same (cap_variant, pm) {group}")
+            raise SystemExit(f"two eligible runs measure the same (cap_variant, pm) {group}: {sorted(exp['run'].unique())} "
+                             f"— e.g. an old l2_slip.v1 run (label S1) beside its v2 rerun; pass one")
         group_mu[group] = float(rows["mu"].iloc[0])
     measured_rows = 0
     for row in table["rows"]:
@@ -302,7 +412,8 @@ def priority(exp: pd.DataFrame, current: dict, val_end: str) -> dict:
                 value = float(e["shrunk_R"])
                 measured_rows += 1
             row["measurement"] = {
-                "harness": {"generator": prov["generator"], "fill_rule": prov["fill_rule"], "pm_rule": prov["pm_rule"]},
+                "harness": {"generator": prov["generator"], "fill_rule": prov["fill_rule"], "pm_rule": prov["pm_rule"],
+                            "slip_policy": prov["slip_policy"]},
                 "precision": prov["precision_tier"],
                 "candidate_file_sha256": prov["candidates_sha256"],
                 "prereg_commit": table["prereg"]["commit"],
@@ -339,6 +450,7 @@ def main() -> None:
     dirs: list[Path] = args.runs
     t = load(dirs)
     t["R_stress"] = t.apply(stress_r, axis=1)
+    t["R_taxdated"] = kr_tax_dated_r(t)
     out_dir = dirs[0].parent / "report"
     out_dir.mkdir(parents=True, exist_ok=True)
     funnel = (t.groupby(["run", "source", "variant", "period", "status", "reason"]).size()
@@ -361,10 +473,11 @@ def main() -> None:
             row = {"run": run, "source": source, "variant": variant, "period": period, **summarize(x)}
             row.update(paired(x, ctl[ctl["period"] == period], rng))
             rows.append(row)
-            if period == "DEV" and not PROVENANCE[run]["relabel"]:
+            if period == "DEV" and not (PROVENANCE[run]["relabel"] or PROVENANCE[run]["sensitivity"]):
                 monthly[key] = x.groupby("month")["R"].sum()
     table = pd.DataFrame(rows)
-    table["preregistered"] = [not PROVENANCE[run]["relabel"] for run in table["run"]]
+    table["preregistered"] = [not (PROVENANCE[run]["relabel"] or PROVENANCE[run]["sensitivity"])
+                              for run in table["run"]]
     deflated = dsr(monthly)
     table["dsr"] = [deflated.get(f"{r.run}|{r.source}|{r.variant}", math.nan) if r.period == "DEV" else math.nan
                     for r in table.itertuples()]
@@ -373,6 +486,20 @@ def main() -> None:
         & (table["edge_R"] >= PASS_EDGE_R) & (table["edge_t"] >= PASS_T) & (table["years_pos"] >= PASS_YEARS) \
         & (table["top10_share"] < PASS_TOP10) & (table["n"] >= PASS_MIN_N) \
         & (table["mean_R_stress"] > 0) & (table["t_stress"] >= PASS_T)
+    # 사전등록 v2.3: 민감도 실행의 값을 기준 실행의 같은 (source, variant, period) 행 옆에 — 판정은 기준 실행으로.
+    for run, prov in PROVENANCE.items():
+        if not prov["sensitivity"] or not (table["run"] == prov["base_run"]).any():
+            continue
+        tag = "xf" if prov["control_x_fallback"] is not None else "t4t"
+        mine = table[table["run"] == run].set_index(["source", "variant", "period"])
+        base = table["run"] == prov["base_run"]
+        keys = pd.MultiIndex.from_frame(table.loc[base, ["source", "variant", "period"]])
+        for col in ("mean_R", "edge_R", "edge_t"):
+            table.loc[base, f"{col}_{tag}"] = mine[col].reindex(keys).to_numpy()
+    if "edge_R_xf" in table:
+        # XF 실행이 없는 기준 행(M1 등)은 판정하지 않는다(NaN 비교가 거짓이라 그대로 두면 통과 행이 전부 fragile 이 된다).
+        table["edge_fragile"] = table["pass_dev"] & table["edge_R_xf"].notna() & ~(
+            (table["edge_R_xf"] >= PASS_EDGE_R) & (table["edge_t_xf"] >= PASS_T))
     table.to_csv(out_dir / "configs.csv", index=False)
     current = json.loads(args.priority.read_text(encoding="utf-8")) if args.priority else None
     ladder = ({(r["setup"], r["timing"]) for r in current["rows"] if r["ladder_dependent"]} if current else set())
@@ -390,8 +517,17 @@ def main() -> None:
     if relabel:
         lines += [f"재표지 실행 {relabel}: 같은 쌍을 다른 패키지(자기 pm 축)로 다시 관리한 실행 — 자본 순서 표의 그 패키지 행에만 쓰고 "
                   "사전등록 구성 수·DSR·통과 판정에는 넣지 않는다(BAR_ONLY 는 ① 선제손절을 시뮬레이션하지 않아 거래는 같다).", ""]
+    sensitivity = sorted(run for run, prov in PROVENANCE.items() if prov["sensitivity"])
+    if sensitivity:
+        lines += [f"민감도 실행 {sensitivity}(사전등록 v2.3 §10): T4T = T4 지정가를 저가 터치에도 체결(주는 관통만), XF<N> = 카탈로그 "
+                  "대조(R0_<셋업>:<타이밍>)의 체결가가 (H, X] 이면 결정일까지 N 세션 최저가로 X 를 다시 잡아 포함(주는 거절) — 표에만 쓰고 "
+                  "구성 수·DSR·통과·자본 순서 표에는 넣지 않는다. XF 의 셋업 행은 기준 실행과 같고(대조 행만 다름) 차이는 edge_R 에 나며, "
+                  "기준으로 통과했지만 XF 대조로 ② 를 못 넘는 구성은 edge_fragile.", ""]
+    slips = sorted({prov["slip_policy"] for prov in PROVENANCE.values()})
+    lines += [f"슬리피지 정책 {slips} (사전등록 v2.3 = {SLIP_POLICY}; S1 = 옛 l2_slip.v1).", ""]
     cols = ["run", "source", "variant", "period", "n", "mean_R", "t_month", "median_R", "win", "payoff",
             "top10_share", "years_pos", "edge_R", "edge_t", "dsr", "pass_dev"]
+    cols += [c for c in ("mean_R_taxdated", "edge_R_xf", "edge_fragile", "mean_R_t4t", "edge_R_t4t") if c in table]
     show = table.sort_values(["period", "mean_R"], ascending=[True, False])[cols]
     lines.append(show.to_markdown(index=False, floatfmt=".3f"))
     (out_dir / "configs.md").write_text("\n".join(lines), encoding="utf-8")

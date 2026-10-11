@@ -52,7 +52,7 @@
 //! | 2 | account: kill `ENGAGED`/`UNREADABLE`, new risk paused, clock health, draining | `SAFETY_DENY` |
 //! | 3 | package: a capital policy other than `RISK_BASED` or `TARGET_WEIGHT` (`UNSUPPORTED_CAPITAL_POLICY`), a risk budget with no rate (`UNSUPPORTED_RISK_BUDGET`), an accumulation plan other than [`ACCUMULATION_PLANS`] (`UNSUPPORTED_ACCUMULATION_PLAN`) | `SAFETY_DENY` |
 //! | 3 | facts: none for the instrument (`MISSING`), another market's (`MARKET_MISMATCH`, `UNSUPPORTED`), scenario prices or ADV off the account's money scale (`SCALE_MISMATCH`, `UNSUPPORTED`), a negative ADV (`CONFLICTED`) | `DATA_NOT_READY` |
-//! | 3 | instrument: session not `REGULAR` or unknown; broker truth not `MATCHED` and valid; held, with a working BUY, or sized earlier in the batch (arbitration may still refuse that one); no price stop (`RISK_BASED` only — ACCUMULATE has none, §7-2) | `SAFETY_DENY` |
+//! | 3 | instrument: session not `REGULAR` or unknown; broker truth not `MATCHED` and valid; held (`INSTRUMENT_HELD`), with a working BUY (`INSTRUMENT_WORKING`), or sized earlier in the batch (`INSTRUMENT_TAKEN` — arbitration may still refuse that one); no price stop (`RISK_BASED` only — ACCUMULATE has none, §7-2) | `SAFETY_DENY` |
 //! | 3 | A11 공시 하드블록 (`disclosure.rs`, every package — `STRATEGY.md` §5-1 applies the HARD_GATE to ACCUMULATE too): a block-grade DART filing in the 90 days before the decision date (`DISCLOSURE_BLOCK`) | `SAFETY_DENY` |
 //! | 3 | A11's input cannot show the window clear — no admissible snapshot, the instrument unlisted, the feed short (`DISCLOSURE_UNKNOWN`; a market without the rule, US, passes) | `DATA_NOT_READY` |
 //! | 3 | `STRATEGY.md` §2 종목 상태 · §5-1 A16 (`runner_inputs.rs`, every package): a KRX HARD designation — 관리 · 투자위험 · 투자경고 · 거래정지 · 정리매매 — in the instrument's `kr_status` observation of the decision's date (`DESIGNATION_BLOCK`) | `SAFETY_DENY` |
@@ -65,6 +65,7 @@
 //! | 4 | the 1R budget sizes below one share | `CAPITAL_DENY` (policy) |
 //! | 5 | spread above 50 bp of the mid; ADV 1 % leaves below one share | `LIQUIDITY_DENY` |
 //! | 5 | the notional cap leaves below one share | `CAPITAL_DENY` (policy) |
+//! | 5 | after arbitration: the grant would hold a setup pair past its concurrency cap (`SETUP_CAP_REACHED`, "Capital priority") | `CAPITAL_DENY` |
 //! | 4T | `TARGET_WEIGHT`: no decided `HIDDEN_GEM.GRADE` | `DATA_NOT_READY` |
 //! | 4T | `TARGET_WEIGHT`: the limit cannot be placed; grade `C`; the tranche sizes below one share (`CAPITAL_DENY`), ADV 1 % leaves below one share (`LIQUIDITY_DENY`), the 10 % name cap or the 40 % sum of names above 5 % leaves none (`CAPITAL_DENY`) — see "ACCUMULATE sizing" | as named |
 //! | 4T | `TARGET_WEIGHT` sized: `ACCUMULATE_UNMANAGED` — no ACCUMULATE lot management exists yet, so the sized tranche is stated and not ordered | `SAFETY_DENY` |
@@ -76,6 +77,67 @@
 //! one share; a size the ADV clip leaves below one share is refused
 //! `LIQUIDITY_DENY` here instead — the more precise §15 reason, since the cash
 //! was there and the market's depth was not.
+//!
+//! **One path for a preview.** `judge_one` judges one draft through gates
+//! 0–5 with the functions [`plan`] runs — the batch checks, `prepare`,
+//! `judge` — for a reader that previews a decision without planning it (the
+//! gate preview, `plan/impl/STR-31-setups.md` 5a): the sized request or the
+//! refusal, nothing written, no sequence value taken. The record's standing
+//! (`–`, 1), arbitration (6) and the order (7) are outside it.
+//!
+//! # Setup entries
+//!
+//! A setup package's draft (its discovery rule creates candidates from
+//! `STRUCTURE.SETUPS` pairs, `plan/impl/STR-31-setups.md` §2–§4) names its
+//! pair by its structural scope (`DiscoveryRule::pair_of_scope`). Its order is
+//! a `DAY` limit as every entry's, priced from the scenario's `E`: a T4 pair's
+//! rests at `E` and never above it (an unfilled one ends, the candidate goes
+//! back to `WATCH` and fires again a later session — `manage.rs`
+//! `ENTRY_ORDER_ENDED_UNFILLED`); every other timing's chases up to its rule's
+//! archetype cap (`DiscoveryRule::entry_archetype`: breakout 300 bp, recovery
+//! 150 bp, pullback 100 bp) in place of the Family's, which Family v0 does
+//! not classify. A T3 order — the session after its confirming close — is
+//! stamped `t3_next_session`. One position per instrument holds for every
+//! pair and package (STR-31 §2-1): a second pair's signal on an instrument
+//! held, working or sized earlier in the batch is refused by name
+//! (`INSTRUMENT_HELD`, `INSTRUMENT_WORKING`, `INSTRUMENT_TAKEN`).
+//!
+//! The ladder pairs (C4 · D2 · D3 on T4,
+//! `stock_strategy::swing_ladder::SETUP_LADDER_PAIRS`, §4 "Ladders") are
+//! sized as one plan of equal tranches at `E`, `⌊(E + X)/2⌋` and
+//! `⌊X + (E − X)/4⌋` on the tick grid, each strictly above the scenario's `X`
+//! (`plan_setup_ladder`; no `X` = `NO_INVALIDATION_LINE`): `Σ qᵢ (pᵢ − H) ≤ 1R`
+//! within the notional cap and ADV 1 %, a pure function of the frozen
+//! `(E, X, H)` — fixed at discovery, so a trigger the next session plans the
+//! same legs and nothing is added below them. The request is the first
+//! tranche, a `DAY` limit at `E`, which moves the candidate as any entry; the
+//! legs ride on the lot ([`PlanBatch::setup_ladders`]) and follow the band and
+//! re-arm rules (`manage.rs`, "Invalidation model"). The capital link states
+//! `x_line`, `planned_qty`, `planned_notional`, `planned_risk`,
+//! `conditional_claim` and `planned_rungs_ladder`. Only a T2 pair takes a
+//! starter (§4 table, [`takes_starter`]).
+//!
+//! # Capital priority
+//!
+//! 정민님 2026-10-11: capital goes by measured per-setup expectancy, a
+//! preregistered order until measured, with a concurrency cap per setup
+//! (`plan/impl/STR-31-setups.md` §5; [`SetupCapital`], the deployment's pinned
+//! `stockbot_setup_priority.v1` table and the account's lots by pair scope).
+//! Within one tick — across ticks the earlier trigger still wins — drafts are
+//! judged and arbitrated in the capital order: setup pairs with a row measured
+//! under their package's own stop-width cap and PM axis, by `rank`; setup
+//! pairs without one, in catalog order (`SETUP_TIMINGS`); then every other
+//! draft — each class in entry-key order, so a batch without a setup draft is
+//! the batch it always was. `arbitrate` orders by key alone, so a batch with a
+//! setup draft is arbitrated under keys minted from the cursor in that order;
+//! any other keeps its entry keys. A grant that would hold a pair past its cap
+//! (its row's `max_concurrent`, [`DEFAULT_SETUP_CAP`] without a row) —
+//! counting the account's open lots of the pair's scope, working entries
+//! included, and the batch's earlier grants — is refused `CAPITAL_DENY`
+//! `SETUP_CAP_REACHED` and the rest arbitrated again. The capital link states
+//! `capital_rank`, `capital_value_ppm`, `capital_source_<source>`,
+//! `measurement_insufficient` (or `priority_row_missing`), `setup_cap` and
+//! `setup_open`. Starters ([`plan_starters`]) follow the same order and caps.
 //!
 //! # Sizing
 //!
@@ -316,7 +378,9 @@ use stock_data::quant::risk_sizer::{
     Archetype, RegimeState, SizeMultInputs, SizeMultParams, final_size_multiplier,
 };
 use stock_data::regime::TrendState;
+use stock_data::screen::setups::{SETUP_TIMINGS, Timing};
 use stock_data::tick::round_to_market_tick;
+use stock_domain::abi::SemanticAbiV1;
 use stock_domain::candidate::CandidateId;
 use stock_domain::capital::{CapitalPolicy, CapitalRequest, CapitalRequestBody};
 use stock_domain::entry::EntryState;
@@ -347,20 +411,23 @@ use stock_runtime::tape::{DecisionStep, NumericObservation, StepItem, StepKind, 
 use stock_runtime::trial::PackagePin;
 use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
-use stock_strategy::ir::NormalizedStrategyIr;
+use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
 use stock_strategy::lifecycle::CandidateRegistry;
 use stock_strategy::policy_params::position_policy_params;
-use stock_strategy::registry::policy::X_MODEL_TRANCHE;
+use stock_strategy::registry::policy::{
+    DiscoveryKind, DiscoveryRule, EntryArchetype, X_MODEL_TRANCHE,
+};
 use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{
-    ApproachSide, InvalidationLadderInput, LadderGeometry, StarterFacts, StarterGrade,
-    StarterLadderInput, decide_starter, main_leg_qty, plan_invalidation_ladder,
-    plan_starter_ladder,
+    ApproachSide, InvalidationLadderInput, LadderGeometry, LadderRefusal, SETUP_LADDER_PAIRS,
+    SetupLadderInput, StarterFacts, StarterGrade, StarterLadderInput, decide_starter, main_leg_qty,
+    plan_invalidation_ladder, plan_setup_ladder, plan_starter_ladder,
 };
 
 use super::disclosure::DisclosureGate;
-use super::manage::{PlannedRung, StarterPlan};
+use super::manage::{LadderOrigin, PlannedRung, StarterPlan};
 use super::scan::{EntryIntentDraft, read_set_refs};
+use super::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable, planner_row};
 use super::vi::{ViHold, ViState, ViUnknown, vi_hold};
 use crate::execution::{AllocationCommit, BrokerTruthStamp, CapitalView, ExecutionPlan, KillView};
 
@@ -1029,7 +1096,41 @@ pub struct PlanInput<'a> {
     /// frames the tick sends before this batch (module doc, "What the runner
     /// owes"). At most this many plans are granted.
     pub frame_budget: usize,
+    /// The setup packages' capital order for this account (module doc,
+    /// "Capital priority").
+    pub setup: SetupCapital<'a>,
 }
+
+/// The setup packages' capital order for one account (module doc, "Capital
+/// priority"; `plan/impl/STR-31-setups.md` §5): the deployment's pinned
+/// table and the account's lots by pair scope.
+#[derive(Clone, Copy, Debug)]
+pub struct SetupCapital<'a> {
+    /// The pinned table (`runner.derivations.setup_priority`); `None` gives no
+    /// pair a row.
+    pub table: Option<&'a SetupPriorityTable>,
+    /// The account's lots that are not closed, by their candidate's
+    /// structural scope — a working entry order is a lot already
+    /// (`manage.rs`), so this counts the pair's open lots and working entries.
+    pub open: &'a BTreeMap<String, u32>,
+}
+
+/// No lot of any scope.
+static NO_OPEN_LOTS: BTreeMap<String, u32> = BTreeMap::new();
+
+impl SetupCapital<'_> {
+    /// No table and no lot: a deployment without a setup package.
+    pub fn none() -> SetupCapital<'static> {
+        SetupCapital {
+            table: None,
+            open: &NO_OPEN_LOTS,
+        }
+    }
+}
+
+/// A pair's concurrency cap when the table holds no row for it (§5: "Default
+/// `max_concurrent` = 2 per pair per account").
+pub const DEFAULT_SETUP_CAP: u32 = 2;
 
 // ── outputs ──────────────────────────────────────────────────────────────────
 
@@ -1080,6 +1181,10 @@ pub struct PlanBatch {
     pub links: Vec<TapeLink>,
     /// Drafts left alone, in draft order.
     pub skipped: Vec<SkippedDraft>,
+    /// The legs below a setup ladder's entry (module doc, "Setup entries"),
+    /// by the plan's intent id: the runner opens the plan's lot with them
+    /// (`EntryOpening::starter`, [`LadderOrigin::Setup`]).
+    pub setup_ladders: BTreeMap<String, StarterPlan>,
 }
 
 /// Why a [`plan`] call refused as a whole: the runner's contract is broken
@@ -1208,6 +1313,206 @@ struct Prepared<'a> {
     /// What sizing reads, or why the draft's package or facts cannot be
     /// sized (gate 3's first two rows).
     usable: Result<Usable<'a>, Refusal>,
+    /// The draft's setup pair, when its package is a setup package (module
+    /// doc, "Setup entries", "Capital priority").
+    setup: Option<SetupDraft>,
+}
+
+/// A setup package's draft: its pair, how its order is priced and its place
+/// in the capital order.
+#[derive(Clone, Debug)]
+struct SetupDraft {
+    /// `D1_SETUP_<SETUP>_<Tn>`: the pair's structural scope.
+    scope: String,
+    /// The pair's timing.
+    timing: Timing,
+    /// The pair's place in `SETUP_TIMINGS` — the catalog order a pair with no
+    /// row ranks in.
+    catalog: usize,
+    /// The rule's entry archetype (its chase cap); `None` = no chase.
+    archetype: Option<EntryArchetype>,
+    /// The pair enters by the setup ladder (`SETUP_LADDER_PAIRS`: C4 · D2 ·
+    /// D3 on T4, [`size_setup_ladder`]).
+    ladder: bool,
+    /// The row of the pair in this package, measured under the package's own
+    /// stop-width cap and PM axis; `None` = `priority_row_missing`.
+    row: Option<PriorityRow>,
+}
+
+impl SetupDraft {
+    /// How the limit is set from `E` (module doc, "Setup entries"): a T4 order
+    /// rests at the line, never above it; every other timing chases up to its
+    /// rule's archetype cap.
+    fn limit_rule(&self) -> LimitRule {
+        match (self.timing, self.archetype) {
+            (Timing::LimitAtLine, _) | (_, None) => LimitRule::AtLine,
+            (_, Some(archetype)) => LimitRule::Setup(archetype),
+        }
+    }
+
+    /// The pair's concurrency cap: its row's, else [`DEFAULT_SETUP_CAP`].
+    fn cap(&self) -> u32 {
+        self.row
+            .as_ref()
+            .map_or(DEFAULT_SETUP_CAP, |row| row.max_concurrent)
+    }
+}
+
+/// How a draft's limit is set from its scenario entry `E`.
+#[derive(Clone, Copy, Debug)]
+enum LimitRule {
+    /// The Family's chase archetype (every package that is not a setup one).
+    Family(ChaseArchetype),
+    /// A setup rule's archetype cap (`DiscoveryRule::entry_archetype`).
+    Setup(EntryArchetype),
+    /// `E` itself (T4, or a rule without an archetype): no chase.
+    AtLine,
+}
+
+impl LimitRule {
+    fn cap_bp(self) -> u32 {
+        match self {
+            LimitRule::Family(archetype) => archetype.cap_bp(),
+            LimitRule::Setup(archetype) => archetype.cap_bp(),
+            LimitRule::AtLine => 0,
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            LimitRule::Family(archetype) => archetype.code(),
+            LimitRule::Setup(archetype) => archetype.code(),
+            LimitRule::AtLine => "AT_LINE",
+        }
+    }
+}
+
+/// The draft's setup pair and priority row, when `ir` is a setup package's
+/// (its discovery rule creates candidates from `STRUCTURE.SETUPS` pairs).
+///
+/// # Errors
+///
+/// [`PlanError::Draft`] for a setup package's candidate whose scope is no pair
+/// of its rule, or a pair outside the catalog — the scan never drafts one.
+fn setup_draft(
+    candidate: &CandidateId,
+    ir: &NormalizedStrategyIr,
+    abi: &SemanticAbiV1,
+    input: &PlanInput<'_>,
+) -> Result<Option<SetupDraft>, PlanError> {
+    let Some(rule) = ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of) else {
+        return Ok(None);
+    };
+    if rule.kind() != DiscoveryKind::Setups {
+        return Ok(None);
+    }
+    let malformed = |reason: String| PlanError::Draft {
+        candidate: candidate.as_str().to_string(),
+        reason,
+    };
+    let scope = candidate.structural_scope();
+    let (setup, timing) = rule
+        .pair_of_scope(scope)
+        .ok_or_else(|| malformed(format!("scope {scope} is no pair of {}", rule.pin())))?;
+    let catalog = SETUP_TIMINGS
+        .iter()
+        .position(|&(code, catalog_timing)| code == setup && catalog_timing == timing)
+        .ok_or_else(|| malformed(format!("{setup} {} is no catalog pair", timing.code())))?;
+    let package = format!("{}@{}", ir.identity.strategy_id, ir.identity.version);
+    let row = planner_row(
+        input.setup.table,
+        &package,
+        setup,
+        timing,
+        x_model_of(ir).map(|x_model| x_model.cap_ppm),
+        &abi.pm_policy_version,
+    )
+    .cloned();
+    Ok(Some(SetupDraft {
+        scope: scope.to_string(),
+        timing,
+        catalog,
+        archetype: rule.entry_archetype(),
+        ladder: SETUP_LADDER_PAIRS.contains(&(setup, timing)),
+        row,
+    }))
+}
+
+/// The capital rank the planner gives `setup` on `timing` in the deployed
+/// package `compiled`, under the deployment's pinned `table`
+/// (`runner.derivations.setup_priority`): the setup screen's `capital_rank`
+/// (5a), read through the row [`plan`] orders and caps a draft by
+/// ([`planner_row`]), so the screen and the planner cannot disagree.
+/// `Ok(Some(rank))` = the rank the planner reads; `Ok(None)` =
+/// `priority_row_missing` — the pair ranks after every listed pair, in
+/// catalog order (module doc, "Capital priority").
+///
+/// # Errors
+///
+/// `compiled` is no setup package (its discovery rule creates no candidates
+/// from `STRUCTURE.SETUPS`), or `(setup, timing)` is no pair of its rule —
+/// the planner never ranks either.
+pub fn rank_of(
+    table: Option<&SetupPriorityTable>,
+    compiled: &CompiledPackage,
+    setup: &str,
+    timing: Timing,
+) -> Result<Option<u32>, String> {
+    let ir = &compiled.frozen.ir;
+    let package = format!("{}@{}", ir.identity.strategy_id, ir.identity.version);
+    let rule = ir
+        .discovery
+        .policy_ref
+        .as_ref()
+        .and_then(DiscoveryRule::of)
+        .filter(|rule| rule.kind() == DiscoveryKind::Setups)
+        .ok_or_else(|| format!("{package} is no setup package"))?;
+    if !rule
+        .pairs()
+        .iter()
+        .any(|&(own, own_timing)| own == setup && own_timing == timing)
+    {
+        return Err(format!(
+            "{setup} {} is no pair of {} ({package})",
+            timing.code(),
+            rule.pin()
+        ));
+    }
+    Ok(planner_row(
+        table,
+        &package,
+        setup,
+        timing,
+        x_model_of(ir).map(|x_model| x_model.cap_ppm),
+        &compiled.abi.pm_policy_version,
+    )
+    .map(|row| row.rank))
+}
+
+/// Whether a starter (`STRATEGY.md` §5-2) may be planned for `candidate` of
+/// the package `ir`: always for a package that is not a setup package; for a
+/// setup package only on a T2 pair (`plan/impl/STR-31-setups.md` §4 table,
+/// "starters allowed") — a T4 order rests at its line and the ladders take no
+/// starter third, and T1 · T3 · T5 · T6 order by their own kernels.
+pub fn takes_starter(ir: &NormalizedStrategyIr, candidate: &CandidateId) -> bool {
+    match ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of) {
+        Some(rule) if rule.kind() == DiscoveryKind::Setups => rule
+            .pair_of_scope(candidate.structural_scope())
+            .is_some_and(|(_, timing)| timing == Timing::LineCross),
+        _ => true,
+    }
+}
+
+/// A draft's place in the batch's capital order (module doc, "Capital
+/// priority"): the setup pairs the table ranks, by rank; then the setup pairs
+/// it does not, in catalog order; then every other draft. Ties — and every
+/// draft of a batch without a setup draft — fall to the entry key.
+fn capital_order(entry: &Prepared<'_>) -> (u8, u64) {
+    match &entry.setup {
+        Some(SetupDraft { row: Some(row), .. }) => (0, u64::from(row.rank)),
+        Some(setup) => (1, setup.catalog as u64),
+        None => (2, 0),
+    }
 }
 
 /// A draft whose package is sized by this planner and whose facts are the
@@ -1248,25 +1553,75 @@ enum Sizing {
 
 impl Prepared<'_> {
     /// A refusal on what the planner read for the instrument.
-    fn refusal(&self, reason: NoTradeReason, condition: String) -> Refusal {
-        Refusal::new(reason, self.quality, condition)
+    fn refusal(&self, gate: Gate, reason: NoTradeReason, condition: String) -> Refusal {
+        Refusal::new(gate, reason, self.quality, condition)
     }
 }
 
 /// What a refusal before arbitration writes: a `POLICY_COUNTERFACTUAL` row.
 #[derive(Clone)]
-struct Refusal {
-    reason: NoTradeReason,
-    quality: Quality,
-    condition: String,
+pub(crate) struct Refusal {
+    /// The gate that refused (`Gate::code`): what a reader of a refusal
+    /// tells apart without parsing `condition` — the row does not carry it.
+    #[expect(
+        dead_code,
+        reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
+    )]
+    pub(crate) gate: Gate,
+    /// The §15 reason.
+    pub(crate) reason: NoTradeReason,
+    /// The worst quality the refused judgement read.
+    pub(crate) quality: Quality,
+    /// `CODE: why` — the row's `missing_condition`.
+    pub(crate) condition: String,
 }
 
 impl Refusal {
-    fn new(reason: NoTradeReason, quality: Quality, condition: String) -> Refusal {
+    fn new(gate: Gate, reason: NoTradeReason, quality: Quality, condition: String) -> Refusal {
         Refusal {
+            gate,
             reason,
             quality,
             condition,
+        }
+    }
+}
+
+/// The gate a refusal before arbitration came from (module doc, "Gates"): the
+/// row and the journal do not carry it — a reader of the refusal does (the
+/// gate preview, `plan/impl/STR-31-setups.md` 5a), so the same §15 reason at
+/// two gates is told apart without parsing the condition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gate {
+    /// 2: the account takes no new risk.
+    Account,
+    /// 3: the package, the instrument's facts or the instrument itself.
+    Instrument,
+    /// 4: the price, the stop, reward/risk or the 1R budget.
+    Size,
+    /// 5: the spread, the ADV participation, the notional cap or a setup
+    /// pair's concurrency cap.
+    Liquidity,
+    /// 4T: `TARGET_WEIGHT` sizing.
+    TargetWeight,
+    /// 6: the outbox's frame budget, before arbitration.
+    Outbox,
+}
+
+impl Gate {
+    /// The gate table's number (`2` `3` `4` `5` `4T` `6`).
+    #[expect(
+        dead_code,
+        reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
+    )]
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Gate::Account => "2",
+            Gate::Instrument => "3",
+            Gate::Size => "4",
+            Gate::Liquidity => "5",
+            Gate::TargetWeight => "4T",
+            Gate::Outbox => "6",
         }
     }
 }
@@ -1276,30 +1631,55 @@ impl Refusal {
 type Judged = Result<Result<Sized, Refusal>, PlanError>;
 
 /// A sized request.
-struct Sized {
-    qty: i64,
-    limit: Price,
+pub(crate) struct Sized {
+    /// Shares.
+    pub(crate) qty: i64,
+    /// The order's limit.
+    pub(crate) limit: Price,
     /// The instrument's concentration bucket.
-    sector: SectorId,
-    budget_1r: i64,
-    final_mult_ppm: i64,
+    pub(crate) sector: SectorId,
+    /// The 1R budget, account money raw.
+    pub(crate) budget_1r: i64,
+    /// The §5-3 final multiplier, ppm.
+    pub(crate) final_mult_ppm: i64,
     /// The §5-3 axes besides reward/risk the instant knew, in ppm
     /// ([`context_axes`]): the `CAPITAL_DECISION` numbers.
-    axes: Vec<(&'static str, i128)>,
-    fee_budget: Money,
-    requested: Money,
-    exposure: Money,
-    loss: Money,
+    pub(crate) axes: Vec<(&'static str, i128)>,
+    /// The fee reserve.
+    pub(crate) fee_budget: Money,
+    /// The capital requested (limit × qty + fees).
+    pub(crate) requested: Money,
+    /// The position's exposure at the limit.
+    pub(crate) exposure: Money,
+    /// The loss at the stop.
+    pub(crate) loss: Money,
     /// The ADV cap in shares; `None` = no ADV, not clipped.
-    adv_cap_qty: Option<i64>,
+    pub(crate) adv_cap_qty: Option<i64>,
     /// A replay without a quote passed the spread gate unobserved.
-    spread_unobserved: bool,
+    pub(crate) spread_unobserved: bool,
     /// A replay with no VI recorded passed the X-3 gate unobserved.
-    vi_unobserved: bool,
+    pub(crate) vi_unobserved: bool,
     /// A replay with no designation recorded passed the A16 gate unobserved.
-    designation_unobserved: bool,
+    pub(crate) designation_unobserved: bool,
     /// What the §5-3 axes and the §9 dial read (`ContextAxes::evidence`).
-    evidence: Vec<(Cow<'static, str>, i128, u8)>,
+    pub(crate) evidence: Vec<(Cow<'static, str>, i128, u8)>,
+    /// A setup ladder's plan beyond its first tranche ([`size_setup_ladder`]);
+    /// `None` for every other request.
+    pub(crate) ladder: Option<Box<LadderSized>>,
+}
+
+/// What a setup ladder adds to its [`Sized`] request (module doc, "Setup
+/// entries").
+pub(crate) struct LadderSized {
+    /// The lot's plan: the whole plan's 1R and the legs below the entry
+    /// (`leg2`, `leg3`), [`LadderOrigin::Setup`].
+    pub(crate) plan: StarterPlan,
+    /// The plan's tranches, the entry's included: the request's
+    /// `planned_tranches`.
+    pub(crate) tranches: u8,
+    /// The `CAPITAL_DECISION` link's numbers of the plan, `(label, raw,
+    /// scale)`.
+    pub(crate) numbers: Vec<(&'static str, i128, u8)>,
 }
 
 /// What the gates made of one draft.
@@ -1332,36 +1712,12 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
         candidates,
         account,
         policy,
-        mode,
         at,
         frame_budget,
         ..
     } = *input;
-    if !hands_off(mode) {
-        return Err(PlanError::UnsupportedMode(mode));
-    }
-    if account.snapshot.account_id().as_str() != account.account.account_id() {
-        return Err(PlanError::Account(format!(
-            "snapshot of {} for account {}",
-            account.snapshot.account_id(),
-            account.account.account_id()
-        )));
-    }
-    if policy.fees.market() != account.account.market() {
-        return Err(PlanError::Account(format!(
-            "{} fees for a {} account",
-            policy.fees.market().code(),
-            account.account.market().code()
-        )));
-    }
-    if policy.quote_max_age_ns <= 0 {
-        return Err(PlanError::Policy(format!(
-            "the quote tolerance must be positive, got {}ns",
-            policy.quote_max_age_ns
-        )));
-    }
+    let base = batch_checks(input)?;
     let now = at.decision_at_ns();
-    let base = account.snapshot.capital_base().map_err(internal)?.raw();
 
     let mut prepared = Vec::with_capacity(drafts.len());
     let mut seen = BTreeSet::new();
@@ -1374,13 +1730,17 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
         }
         prepared.push(prepare(draft, input, *seq)?);
     }
-    prepared.sort_by(|left, right| left.entry_key.cmp(&right.entry_key));
-    if let Some(pair) = prepared
-        .windows(2)
-        .find(|pair| pair[0].entry_key == pair[1].entry_key)
-    {
+    // The capital order (module doc, "Capital priority"); a batch without a
+    // setup draft is in entry-key order, as it always was.
+    prepared.sort_by(|left, right| {
+        capital_order(left)
+            .cmp(&capital_order(right))
+            .then_with(|| left.entry_key.cmp(&right.entry_key))
+    });
+    let mut keys = BTreeSet::new();
+    if let Some(twin) = prepared.iter().find(|entry| !keys.insert(&entry.entry_key)) {
         return Err(PlanError::Draft {
-            candidate: pair[1].draft.candidate_id.as_str().to_string(),
+            candidate: twin.draft.candidate_id.as_str().to_string(),
             reason: "shares its entry key with another draft".to_string(),
         });
     }
@@ -1404,25 +1764,63 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
         outcomes.push(outcome);
     }
 
-    // Gate 6: one arbitration over every sized request, in entry-key order,
-    // held to the outbox's frame budget.
+    // Gate 6: one arbitration over every sized request, in the capital
+    // order, held to the setup pairs' concurrency caps and to the outbox's
+    // frame budget. `arbitrate` orders by key alone, so a batch with a setup
+    // draft is arbitrated under keys minted in the capital order; any other
+    // keeps its entry keys.
+    let mut cursor = *seq;
+    let minting = prepared.iter().any(|entry| entry.setup.is_some());
     let mut sized_at = Vec::new();
     let mut requests = Vec::new();
     for (index, (entry, outcome)) in prepared.iter().zip(&outcomes).enumerate() {
         if let Outcome::Request(sized) = outcome {
             sized_at.push(index);
-            requests.push(request(entry, sized, PLANNED_TRANCHES)?);
+            let key = if minting {
+                minted_key(entry, &mut cursor)?
+            } else {
+                entry.entry_key.clone()
+            };
+            // A setup ladder declares its tranches; every other request one.
+            let tranches = sized
+                .ladder
+                .as_ref()
+                .map_or(PLANNED_TRANCHES, |ladder| ladder.tranches);
+            requests.push(request(entry, sized, tranches, key)?);
         }
     }
     let mut allocation = None;
-    if !requests.is_empty() {
-        let full = arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?;
+    let mut full = if requests.is_empty() {
+        None
+    } else {
+        Some(arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?)
+    };
+    // A grant past its pair's concurrency cap is refused and the rest
+    // arbitrated again: the requests before it are decided as they were.
+    while let Some((position, held)) = full.as_ref().and_then(|full| {
+        let setups: Vec<Option<&SetupDraft>> = sized_at
+            .iter()
+            .map(|&index| prepared[index].setup.as_ref())
+            .collect();
+        over_cap(full, &setups, input.setup.open)
+    }) {
+        let index = sized_at.remove(position);
+        requests.remove(position);
+        outcomes[index] = Outcome::Refused(cap_refusal(&prepared[index], held));
+        full = if requests.is_empty() {
+            None
+        } else {
+            Some(arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?)
+        };
+    }
+    if let Some(full) = full {
         let keep = within_budget(&full, frame_budget);
         if keep == requests.len() {
             allocation = Some(full);
         } else {
             for &index in &sized_at[keep..] {
                 outcomes[index] = Outcome::Refused(prepared[index].refusal(
+                    Gate::Outbox,
                     NoTradeReason::SafetyDeny,
                     format!(
                         "OUTBOX_BACKPRESSURE: the execution outbox takes {frame_budget} more \
@@ -1440,7 +1838,6 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
     }
 
     let mut batch = PlanBatch::default();
-    let mut cursor = *seq;
     let account_ref = format!(
         "account:{}@{}",
         account.account.account_id(),
@@ -1452,6 +1849,9 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
         refs
     };
     let mut arbitrated = 0;
+    // Each setup pair's lots as its next request finds them: the account's
+    // open ones and the batch's earlier grants (`setup_open`).
+    let mut held: BTreeMap<&str, u32> = BTreeMap::new();
     for (entry, outcome) in prepared.iter().zip(outcomes) {
         let candidate = &entry.draft.candidate_id;
         match outcome {
@@ -1475,12 +1875,32 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
                     .get(index)
                     .filter(|grant| grant.request_id().as_str() == entry.intent_id)
                     .ok_or_else(|| internal("the allocation does not follow the request order"))?;
-                let capital = capital_link(entry, &sized, grant.granted(), &mut cursor)?;
+                let open = entry.setup.as_ref().map(|setup| {
+                    held.entry(setup.scope.as_str())
+                        .or_insert_with(|| input.setup.open.get(&setup.scope).copied().unwrap_or(0))
+                });
+                let mut numbers = setup_numbers(entry, open.as_deref().copied().unwrap_or(0))?;
+                if let Some(ladder) = &sized.ladder {
+                    for &(label, raw, scale) in &ladder.numbers {
+                        numbers.push(number(label, raw, scale)?);
+                    }
+                }
+                if grant.is_granted()
+                    && let Some(open) = open
+                {
+                    *open += 1;
+                }
+                let capital = capital_link(entry, &sized, grant.granted(), numbers, &mut cursor)?;
                 let capital_id = capital.link_id.clone();
                 batch.links.push(capital);
                 let Some(denial) = grant.denial() else {
                     let (plan, order) =
                         entry_plan(entry, &sized, account, &capital_id, &mut cursor)?;
+                    if let Some(ladder) = &sized.ladder {
+                        batch
+                            .setup_ladders
+                            .insert(entry.intent_id.clone(), ladder.plan.clone());
+                    }
                     batch.plans.push(plan);
                     batch.links.push(order);
                     batch.directives.push(CandidateDirective::MarkOrdered {
@@ -1514,6 +1934,94 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
     });
     *seq = cursor;
     Ok(batch)
+}
+
+/// The arbitration key of `entry` in a batch arbitrated in the capital order
+/// (module doc, "Capital priority"): the next sequence value, then the entry
+/// link's class, source and id.
+fn minted_key(entry: &Prepared<'_>, cursor: &mut u64) -> Result<OrderingKey, PlanError> {
+    *cursor = cursor.checked_add(1).ok_or(PlanError::SeqExhausted)?;
+    Ok(OrderingKey {
+        engine_delivery_seq: *cursor,
+        priority_class: entry.entry_key.priority_class,
+        source_seq: entry.entry_key.source_seq,
+        stable_id: entry.entry_key.stable_id.clone(),
+    })
+}
+
+/// The first grant of `allocation` past its setup pair's concurrency cap, and
+/// the lots the pair held then: the account's open lots of the pair's scope
+/// (`open`) and the batch's earlier grants of it reach the pair's cap.
+/// `setups[position]` is the setup pair of request `position`, if it has one.
+fn over_cap(
+    allocation: &Allocation,
+    setups: &[Option<&SetupDraft>],
+    open: &BTreeMap<String, u32>,
+) -> Option<(usize, u32)> {
+    let mut held: BTreeMap<&str, u32> = BTreeMap::new();
+    for (position, grant) in allocation.grants().iter().enumerate() {
+        let Some(Some(setup)) = setups.get(position) else {
+            continue;
+        };
+        if !grant.is_granted() {
+            continue;
+        }
+        let count = held
+            .entry(setup.scope.as_str())
+            .or_insert_with(|| open.get(&setup.scope).copied().unwrap_or(0));
+        if *count >= setup.cap() {
+            return Some((position, *count));
+        }
+        *count += 1;
+    }
+    None
+}
+
+/// `SETUP_CAP_REACHED` (a `CAPITAL_DENY` condition, `plan/impl/STR-31-setups.md`
+/// §4 "New codes"): the pair already holds its cap.
+fn cap_refusal(entry: &Prepared<'_>, held: u32) -> Refusal {
+    let (scope, cap) = entry
+        .setup
+        .as_ref()
+        .map_or(("", 0), |setup| (setup.scope.as_str(), setup.cap()));
+    entry.refusal(
+        Gate::Liquidity,
+        NoTradeReason::CapitalDeny,
+        format!(
+            "SETUP_CAP_REACHED: {scope} holds {held} of its {cap} (open lots and working entries, \
+             and this batch's earlier grants)"
+        ),
+    )
+}
+
+/// The decision link's numbers of a setup draft (`plan/impl/STR-31-setups.md`
+/// §4 "New codes"): its row's `capital_rank`, `capital_value_ppm`,
+/// `capital_source_<source>` and `measurement_insufficient` — or
+/// `priority_row_missing` — then `setup_cap`, `setup_open` (`open`, the lots
+/// the pair held as this request found it) and `t3_next_session` for a T3
+/// order. None for another draft.
+fn setup_numbers(entry: &Prepared<'_>, open: u32) -> Result<Vec<NumericObservation>, PlanError> {
+    let Some(setup) = &entry.setup else {
+        return Ok(Vec::new());
+    };
+    let mut numbers = Vec::new();
+    match &setup.row {
+        Some(row) => {
+            numbers.push(number("capital_rank", i128::from(row.rank), 0)?);
+            numbers.push(number("capital_value_ppm", i128::from(row.value_ppm), 0)?);
+            numbers.push(number(row.source.link_label(), 1, 0)?);
+            if row.status != PriorityStatus::Measured {
+                numbers.push(number("measurement_insufficient", 1, 0)?);
+            }
+        }
+        None => numbers.push(number("priority_row_missing", 1, 0)?),
+    }
+    numbers.push(number("setup_cap", i128::from(setup.cap()), 0)?);
+    numbers.push(number("setup_open", i128::from(open), 0)?);
+    if setup.timing == Timing::CloseConfirm {
+        numbers.push(number("t3_next_session", 1, 0)?);
+    }
+    Ok(numbers)
 }
 
 /// How many leading requests of `allocation` fit the frame budget: all of them
@@ -1625,6 +2133,7 @@ fn prepare<'a>(
         quality,
     );
     let suffix = account_suffix(input.account.account.account_id(), input.mode);
+    let setup = setup_draft(candidate, &compiled.frozen.ir, &compiled.abi, input)?;
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,
@@ -1643,6 +2152,7 @@ fn prepare<'a>(
         evidence: read_set_refs(draft.decision.market_fact_ids()),
         quality,
         usable,
+        setup,
     })
 }
 
@@ -1667,6 +2177,7 @@ fn usability<'a>(
                 .map(|(_, bp)| *bp)
                 .ok_or_else(|| {
                     Refusal::new(
+                        Gate::Instrument,
                         NoTradeReason::SafetyDeny,
                         quality,
                         format!(
@@ -1682,6 +2193,7 @@ fn usability<'a>(
         } => {
             if !ACCUMULATION_PLANS.contains(&accumulation_plan_ref.as_str()) {
                 return Err(Refusal::new(
+                    Gate::Instrument,
                     NoTradeReason::SafetyDeny,
                     quality,
                     format!(
@@ -1696,6 +2208,7 @@ fn usability<'a>(
         }
         other => {
             return Err(Refusal::new(
+                Gate::Instrument,
                 NoTradeReason::SafetyDeny,
                 quality,
                 format!(
@@ -1710,6 +2223,7 @@ fn usability<'a>(
     let instrument = candidate.instrument_id();
     let not_ready = |quality: Quality, condition: String| {
         Err(Refusal::new(
+            Gate::Instrument,
             NoTradeReason::DataNotReady,
             quality,
             condition,
@@ -1914,6 +2428,68 @@ fn quote_state(
     }
 }
 
+/// Gate 0's checks of the batch as a whole — the mode may hand off, the
+/// snapshot and the fee schedule are the account's, a positive quote
+/// tolerance — and the capital base the sizing reads (account money raw).
+fn batch_checks(input: &PlanInput<'_>) -> Result<i64, PlanError> {
+    let PlanInput {
+        account,
+        policy,
+        mode,
+        ..
+    } = *input;
+    if !hands_off(mode) {
+        return Err(PlanError::UnsupportedMode(mode));
+    }
+    if account.snapshot.account_id().as_str() != account.account.account_id() {
+        return Err(PlanError::Account(format!(
+            "snapshot of {} for account {}",
+            account.snapshot.account_id(),
+            account.account.account_id()
+        )));
+    }
+    if policy.fees.market() != account.account.market() {
+        return Err(PlanError::Account(format!(
+            "{} fees for a {} account",
+            policy.fees.market().code(),
+            account.account.market().code()
+        )));
+    }
+    if policy.quote_max_age_ns <= 0 {
+        return Err(PlanError::Policy(format!(
+            "the quote tolerance must be positive, got {}ns",
+            policy.quote_max_age_ns
+        )));
+    }
+    Ok(account.snapshot.capital_base().map_err(internal)?.raw())
+}
+
+/// Gates 0–5 of one draft as [`plan`] judges it — the same batch checks,
+/// `prepare` and `judge` (module doc, "One path for a preview"): the sized
+/// request, or the refusal its row would state. `claimed` holds the
+/// instruments sized earlier in the reader's own batch (empty for one draft
+/// alone); `seq` is the cursor the draft's links were keyed below. The
+/// record's standing, arbitration and the order are not judged; nothing is
+/// written and no sequence value is taken.
+///
+/// # Errors
+///
+/// What would refuse [`plan`]'s whole batch: gate 0.
+#[expect(
+    dead_code,
+    reason = "the seam of the gate preview (STR-31, 5a), which calls it once WP-D is in"
+)]
+pub(crate) fn judge_one(
+    draft: &EntryIntentDraft,
+    input: &PlanInput<'_>,
+    claimed: &BTreeMap<String, CandidateId>,
+    seq: u64,
+) -> Result<Result<Sized, Refusal>, PlanError> {
+    let base = batch_checks(input)?;
+    let entry = prepare(draft, input, seq)?;
+    judge(&entry, input, base, claimed)
+}
+
 /// Gates 2–5 for one draft: the sized request, or the refusal.
 fn judge(
     entry: &Prepared<'_>,
@@ -1922,7 +2498,11 @@ fn judge(
     claimed: &BTreeMap<String, CandidateId>,
 ) -> Judged {
     if let Some(condition) = input.account.block() {
-        return Ok(Err(entry.refusal(NoTradeReason::SafetyDeny, condition)));
+        return Ok(Err(entry.refusal(
+            Gate::Account,
+            NoTradeReason::SafetyDeny,
+            condition,
+        )));
     }
     let usable = match &entry.usable {
         Ok(usable) => usable,
@@ -1985,7 +2565,9 @@ fn instrument_gate(
     input: &PlanInput<'_>,
     claimed: &BTreeMap<String, CandidateId>,
 ) -> Result<Option<Price>, Refusal> {
-    let safety = |condition: String| Err(entry.refusal(NoTradeReason::SafetyDeny, condition));
+    let safety = |condition: String| {
+        Err(entry.refusal(Gate::Instrument, NoTradeReason::SafetyDeny, condition))
+    };
     let now = input.at.decision_at_ns();
     let account = input.account;
     let facts = usable.facts;
@@ -2013,14 +2595,18 @@ fn instrument_gate(
         .iter()
         .any(|position| position.instrument() == &entry.instrument)
     {
-        return safety(format!("{instrument} is already held"));
+        return safety(format!("INSTRUMENT_HELD: {instrument} is already held"));
     }
+    // One position per instrument, whatever pair or package asks (STR-31
+    // §2-1): a second signal is refused by name, never dropped.
     if account.occupied_instruments.contains(instrument) {
-        return safety(format!("{instrument} has a working BUY"));
+        return safety(format!(
+            "INSTRUMENT_WORKING: {instrument} has a working BUY"
+        ));
     }
     if let Some(earlier) = claimed.get(instrument) {
         return safety(format!(
-            "{instrument} is sized earlier in this batch by {earlier}"
+            "INSTRUMENT_TAKEN: {instrument} is sized earlier in this batch by {earlier}"
         ));
     }
     let scenario = &entry.draft.scenario;
@@ -2042,6 +2628,7 @@ fn instrument_gate(
         }
         DisclosureGate::Unknown { reason } => {
             return Err(Refusal::new(
+                Gate::Instrument,
                 NoTradeReason::DataNotReady,
                 Quality::Missing,
                 format!("DISCLOSURE_UNKNOWN: {reason} (A11 HARD_GATE)"),
@@ -2065,6 +2652,7 @@ fn instrument_gate(
         } if input.mode == ExecutionMode::Replay => {}
         DesignationGate::Unknown { reason, .. } => {
             return Err(Refusal::new(
+                Gate::Instrument,
                 NoTradeReason::DataNotReady,
                 Quality::Missing,
                 format!("DESIGNATION_UNKNOWN: {reason} (§5-1 A16 HARD_GATE)"),
@@ -2077,6 +2665,7 @@ fn instrument_gate(
     ] {
         if let Some(condition) = condition {
             return Err(Refusal::new(
+                Gate::Instrument,
                 NoTradeReason::DataNotReady,
                 quality,
                 condition,
@@ -2091,6 +2680,7 @@ fn instrument_gate(
             if input.mode == ExecutionMode::Replay => {}
         Some(hold @ ViHold::Unknown(_)) => {
             return Err(Refusal::new(
+                Gate::Instrument,
                 NoTradeReason::DataNotReady,
                 Quality::Missing,
                 hold.condition(now),
@@ -2118,7 +2708,8 @@ fn vi_unobserved(vi: ViState) -> bool {
 }
 
 /// Gates 4 and 5: the limit, the stop's width, reward/risk and the size the
-/// 1R budget, ADV and the notional cap leave (module doc, "Sizing").
+/// 1R budget, ADV and the notional cap leave (module doc, "Sizing"); a setup
+/// ladder pair's are [`size_setup_ladder`]'s.
 fn size(
     entry: &Prepared<'_>,
     usable: &Usable<'_>,
@@ -2127,14 +2718,26 @@ fn size(
     stop: Price,
     risk_bp: u32,
 ) -> Judged {
-    let refuse =
-        |reason: NoTradeReason, condition: String| Ok(Err(entry.refusal(reason, condition)));
+    if entry.setup.as_ref().is_some_and(|setup| setup.ladder) {
+        return size_setup_ladder(entry, usable, input, base, stop, risk_bp);
+    }
+    let refuse = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Size, reason, condition)))
+    };
+    let refuse_liquidity = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Liquidity, reason, condition)))
+    };
     let facts = usable.facts;
     let coordinates = entry.draft.scenario.coordinates();
-    let archetype = chase_archetype(facts.family);
+    // A setup pair's limit is its rule's (module doc, "Setup entries"); every
+    // other draft's, its Family's chase archetype.
+    let rule = entry.setup.as_ref().map_or_else(
+        || LimitRule::Family(chase_archetype(facts.family)),
+        SetupDraft::limit_rule,
+    );
     let limit = match chase_limit(
         coordinates.entry(),
-        archetype,
+        rule.cap_bp(),
         input.account.account.market(),
     ) {
         Ok(limit) => limit,
@@ -2143,7 +2746,7 @@ fn size(
                 NoTradeReason::SafetyDeny,
                 format!(
                     "the {} chase limit of entry {} cannot be placed: {reason}",
-                    archetype.code(),
+                    rule.code(),
                     coordinates.entry().raw()
                 ),
             );
@@ -2155,7 +2758,7 @@ fn size(
             format!(
                 "limit {} ({} cap on entry {}) is not above stop {}",
                 limit.raw(),
-                archetype.code(),
+                rule.code(),
                 coordinates.entry().raw(),
                 stop.raw()
             ),
@@ -2215,7 +2818,7 @@ fn size(
     }
 
     if let Some(condition) = spread_refusal(facts.quote) {
-        return refuse(NoTradeReason::LiquidityDeny, condition);
+        return refuse_liquidity(NoTradeReason::LiquidityDeny, condition);
     }
     let adv_cap_qty = match facts.adv_turnover {
         None => None,
@@ -2224,7 +2827,7 @@ fn size(
             let cap_qty = cap / limit_raw;
             qty = qty.min(cap_qty);
             if qty < 1 {
-                return refuse(
+                return refuse_liquidity(
                     NoTradeReason::LiquidityDeny,
                     format!(
                         "{ADV_PARTICIPATION_BP} bp of ADV {} is {cap}, below one share at {}",
@@ -2240,7 +2843,7 @@ fn size(
     let cap = base * i128::from(policy.limits.per_instrument_ppm()) / PPM;
     qty = qty.min(cap / limit_raw);
     if qty < 1 {
-        return refuse(
+        return refuse_liquidity(
             NoTradeReason::CapitalDeny,
             format!(
                 "the notional cap {} ppm of {base} is {cap}, below one share at {}",
@@ -2276,6 +2879,205 @@ fn size(
         spread_unobserved: facts.quote.is_none(),
         vi_unobserved: vi_unobserved(facts.vi),
         designation_unobserved: designation_unobserved(&facts.designation),
+        ladder: None,
+    }))
+}
+
+/// [`size`] for a setup ladder pair — C4 · D2 · D3, each on T4
+/// (`plan/impl/STR-31-setups.md` §4 "Ladders"; module doc, "Setup entries"):
+/// [`plan_setup_ladder`] over the scenario's frozen `E`, `X` and `H` —
+/// tranches at `E`, `⌊(E + X)/2⌋` and `⌊X + (E − X)/4⌋` on the tick grid, each
+/// strictly above `X`, equal shares, `Σ qᵢ (pᵢ − H) ≤ 1R` within the notional
+/// cap and ADV 1 %. The request is the first tranche, a `DAY` limit at `E`;
+/// the legs ride on the lot ([`LadderSized`]). The width is `E − H` under the
+/// package's §4-1 cap; reward/risk has no floor — with a target it scales the
+/// budget by the planned average (`(target − avg) / (avg − H)` under 3 →
+/// ×0.5) as the §4-1 starter's does, without one it is 1.0. The lot's 1R is
+/// that budget, against which the reducer sizes each leg as it arms.
+fn size_setup_ladder(
+    entry: &Prepared<'_>,
+    usable: &Usable<'_>,
+    input: &PlanInput<'_>,
+    base: i64,
+    stop: Price,
+    risk_bp: u32,
+) -> Judged {
+    let refuse = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Size, reason, condition)))
+    };
+    let refuse_liquidity = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Liquidity, reason, condition)))
+    };
+    let facts = usable.facts;
+    let market = input.account.account.market();
+    let coordinates = entry.draft.scenario.coordinates();
+    let line = coordinates.entry();
+    let Some(x) = coordinates.structure_floor() else {
+        return refuse(
+            NoTradeReason::SafetyDeny,
+            "NO_INVALIDATION_LINE: a setup ladder is planned between its scenario's E and X \
+             (plan/impl/STR-31-setups.md §4)"
+                .to_owned(),
+        );
+    };
+    if let Some(x_model) = usable.x_model
+        && let Some(condition) = x_width_refusal(line, stop, x_model)
+    {
+        return refuse(NoTradeReason::SafetyDeny, condition);
+    }
+    let line_raw = i128::from(line.raw());
+    let base = i128::from(base);
+    let cap = base * i128::from(input.policy.limits.per_instrument_ppm()) / PPM;
+    if cap / line_raw < 1 {
+        return refuse_liquidity(
+            NoTradeReason::CapitalDeny,
+            format!(
+                "the notional cap {cap} is below one share at {}",
+                line.raw()
+            ),
+        );
+    }
+    let adv_cap = facts
+        .adv_turnover
+        .map(|adv| i128::from(adv.raw()) * i128::from(ADV_PARTICIPATION_BP) / BP);
+    if let Some(order_cap) = adv_cap
+        && order_cap / line_raw < 1
+    {
+        return refuse_liquidity(
+            NoTradeReason::LiquidityDeny,
+            format!(
+                "{ADV_PARTICIPATION_BP} bp of ADV is {order_cap}, below one share at {}",
+                line.raw()
+            ),
+        );
+    }
+    let context = context_axes(facts)?;
+    let budget_for = |rr_ppm: i128| -> (i128, i128) {
+        let mult = (context.product_ppm * rr_ppm / PPM).clamp(MULT_MIN_PPM, MULT_MAX_PPM);
+        (
+            base * i128::from(risk_bp) * mult * context.dial_ppm / (BP * PPM * PPM),
+            mult,
+        )
+    };
+    let ladder_at = |budget: i128| {
+        plan_setup_ladder(&SetupLadderInput {
+            market,
+            entry: line,
+            invalidation: x,
+            hard_stop: stop,
+            budget_1r: budget,
+            notional_cap: cap,
+            order_cap: adv_cap,
+        })
+    };
+    let refused_ladder = |refusal: LadderRefusal, budget: i128| {
+        let reason = match refusal {
+            LadderRefusal::NoShares => NoTradeReason::CapitalDeny,
+            _ => NoTradeReason::SafetyDeny,
+        };
+        Ok(Err(entry.refusal(
+            Gate::Size,
+            reason,
+            format!(
+                "{}: no setup ladder for 1R {budget} from E {} over X {} and H {}",
+                refusal.code(),
+                line.raw(),
+                x.raw(),
+                stop.raw()
+            ),
+        )))
+    };
+    let (full_budget, _) = budget_for(PPM);
+    let first = match ladder_at(full_budget) {
+        Ok(ladder) => ladder,
+        Err(refusal) => return refused_ladder(refusal, full_budget),
+    };
+    // Reward/risk on the planned average: a multiplier only (§4-1).
+    let rr_ppm = match coordinates.target() {
+        None => PPM,
+        Some(target) => {
+            let average = first.planned_notional / i128::from(first.planned_qty);
+            let reward = i128::from(target.raw()) - average;
+            let risk = average - i128::from(stop.raw());
+            if reward < 3 * risk { RR_HALF_PPM } else { PPM }
+        }
+    };
+    let (budget, final_mult) = budget_for(rr_ppm);
+    let ladder = if rr_ppm == PPM {
+        first
+    } else {
+        match ladder_at(budget) {
+            Ok(ladder) => ladder,
+            Err(refusal) => return refused_ladder(refusal, budget),
+        }
+    };
+    if let Some(condition) = spread_refusal(facts.quote) {
+        return refuse_liquidity(NoTradeReason::LiquidityDeny, condition);
+    }
+    let Some((head, legs)) = ladder.tranches.split_first() else {
+        return Err(internal("a setup ladder without a tranche"));
+    };
+    let qty = i128::from(head.qty);
+    let scale = input.account.snapshot.scale();
+    let money = |raw: i128| -> Result<Money, PlanError> {
+        Money::new(i64::try_from(raw).map_err(internal)?, scale).map_err(internal)
+    };
+    let mut rungs = Vec::with_capacity(legs.len());
+    let mut conditional_claim: i128 = 0;
+    for (position, leg) in legs.iter().enumerate() {
+        conditional_claim += i128::from(leg.qty) * i128::from(leg.price.raw());
+        rungs.push(PlannedRung {
+            id: format!("leg{}", position + 2),
+            kind: RungKind::Ladder,
+            price: leg.price,
+            qty: Qty::new(leg.qty, 0).map_err(internal)?,
+        });
+    }
+    let notional = qty * line_raw;
+    let fee_budget = money(fee_budget(notional, qty, &input.policy.fees))?;
+    let sector = match &facts.sector {
+        Some(sector) => sector.clone(),
+        None => SectorId::new(UNCLASSIFIED_SECTOR).map_err(internal)?,
+    };
+    let numbers = vec![
+        ("x_line", i128::from(x.raw()), x.scale()),
+        ("planned_qty", i128::from(ladder.planned_qty), 0),
+        ("planned_notional", ladder.planned_notional, scale),
+        ("planned_risk", ladder.planned_risk, scale),
+        ("conditional_claim", conditional_claim, scale),
+        (
+            "planned_rungs_ladder",
+            i128::try_from(legs.len()).map_err(internal)?,
+            0,
+        ),
+    ];
+    Ok(Ok(Sized {
+        qty: i64::try_from(qty).map_err(internal)?,
+        limit: head.price,
+        sector,
+        budget_1r: i64::try_from(budget).map_err(internal)?,
+        final_mult_ppm: i64::try_from(final_mult).map_err(internal)?,
+        axes: context.numbers,
+        evidence: context.evidence,
+        requested: money(notional + i128::from(fee_budget.raw()))?,
+        exposure: money(notional)?,
+        loss: money(qty * (line_raw - i128::from(stop.raw())))?,
+        fee_budget,
+        adv_cap_qty: adv_cap
+            .map(|order_cap| i64::try_from(order_cap / line_raw).map_err(internal))
+            .transpose()?,
+        spread_unobserved: facts.quote.is_none(),
+        vi_unobserved: vi_unobserved(facts.vi),
+        designation_unobserved: designation_unobserved(&facts.designation),
+        ladder: Some(Box::new(LadderSized {
+            plan: StarterPlan {
+                budget_1r: money(budget)?,
+                rungs,
+                origin: LadderOrigin::Setup,
+            },
+            tranches: u8::try_from(ladder.tranches.len()).map_err(internal)?,
+            numbers,
+        })),
     }))
 }
 
@@ -2298,12 +3100,14 @@ fn size_tranche_one(
     base: i64,
     target_weight_bps: u32,
 ) -> Judged {
-    let refuse =
-        |reason: NoTradeReason, condition: String| Ok(Err(entry.refusal(reason, condition)));
+    let refuse = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::TargetWeight, reason, condition)))
+    };
     let facts = usable.facts;
     let instrument = entry.instrument.as_str();
     let Some(grade) = facts.hidden_gem_grade else {
         return Ok(Err(Refusal::new(
+            Gate::TargetWeight,
             NoTradeReason::DataNotReady,
             Quality::Missing,
             format!("HIDDEN_GEM.GRADE of {instrument} is not decided at the instant"),
@@ -2402,9 +3206,10 @@ fn size_tranche_one(
     }
 }
 
-/// `tick_floor(entry × (10_000 + cap) / 10_000)` on the market's grid.
-fn chase_limit(entry: Price, archetype: ChaseArchetype, market: MarketId) -> Result<Price, String> {
-    let raw = i128::from(entry.raw()) * (BP + i128::from(archetype.cap_bp())) / BP;
+/// `tick_floor(entry × (10_000 + cap) / 10_000)` on the market's grid — `E`
+/// itself (on the grid, the factory's rounding) for a cap of 0.
+fn chase_limit(entry: Price, cap_bp: u32, market: MarketId) -> Result<Price, String> {
+    let raw = i128::from(entry.raw()) * (BP + i128::from(cap_bp)) / BP;
     let raw = i64::try_from(raw).map_err(|_| "the chase limit leaves i64".to_string())?;
     let capped = Price::new(raw, entry.scale()).map_err(|error| error.to_string())?;
     round_to_market_tick(market, capped, RoundMode::Down).map_err(|error| error.to_string())
@@ -2425,11 +3230,13 @@ fn fee_budget(notional: i128, qty: i128, fees: &FeeSchedule) -> i128 {
     (product + unit - 1).div_euclid(unit) + (qty - 1)
 }
 
-/// The arbitration request of one sized draft, declaring `planned_tranches`.
+/// The arbitration request of one sized draft, declaring `planned_tranches`,
+/// ordered by `key` (its entry key, or one minted in the capital order).
 fn request(
     entry: &Prepared<'_>,
     sized: &Sized,
     planned_tranches: u8,
+    key: OrderingKey,
 ) -> Result<ArbitrationRequest, PlanError> {
     let scenario = &entry.draft.scenario;
     let body =
@@ -2445,7 +3252,7 @@ fn request(
     .map_err(internal)?;
     ArbitrationRequest::new(
         RequestId::new(entry.intent_id.clone()).map_err(internal)?,
-        entry.entry_key.clone(),
+        key,
         entry.instrument.clone(),
         sized.sector.clone(),
         capital,
@@ -2647,6 +3454,9 @@ pub struct StarterInput<'a> {
     pub frame_budget: usize,
     /// Candidates that have had their starter (`ManageRuntime::started_candidates`).
     pub started: &'a BTreeSet<String>,
+    /// The setup packages' capital order for this account (module doc,
+    /// "Capital priority"): starters follow it as [`plan`]'s drafts do.
+    pub setup: SetupCapital<'a>,
 }
 
 /// A granted starter: its plan and the lot `ManageRuntime::open_entry` opens
@@ -2745,6 +3555,7 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
         mode,
         at,
         frame_budget,
+        setup: input.setup,
     };
 
     let mut batch = StarterBatch::default();
@@ -2760,7 +3571,12 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
         }
         prepared.push((starter, prepare_starter(starter, &plan_input, *seq)?));
     }
-    prepared.sort_by(|left, right| left.1.entry_key.cmp(&right.1.entry_key));
+    // The capital order, as `plan`'s (module doc, "Capital priority").
+    prepared.sort_by(|left, right| {
+        capital_order(&left.1)
+            .cmp(&capital_order(&right.1))
+            .then_with(|| left.1.entry_key.cmp(&right.1.entry_key))
+    });
 
     let skip =
         |batch: &mut StarterBatch, entry: &Prepared<'_>, code: &'static str, detail: String| {
@@ -2784,14 +3600,22 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             price: i128::from(starter.price.raw()),
             anchor: i128::from(entry.draft.scenario.coordinates().entry().raw()),
             approach: ApproachSide::Below,
-            band_bp: chase_archetype(
-                entry
-                    .usable
-                    .as_ref()
-                    .ok()
-                    .and_then(|usable| usable.facts.family),
-            )
-            .cap_bp(),
+            band_bp: entry
+                .setup
+                .as_ref()
+                .map_or_else(
+                    || {
+                        LimitRule::Family(chase_archetype(
+                            entry
+                                .usable
+                                .as_ref()
+                                .ok()
+                                .and_then(|usable| usable.facts.family),
+                        ))
+                    },
+                    SetupDraft::limit_rule,
+                )
+                .cap_bp(),
         });
         if !decision.eligible {
             skip(
@@ -2851,18 +3675,47 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
         }
     }
 
+    // Arbitrated in the capital order under minted keys when a setup starter
+    // is in the batch, and held to the pairs' concurrency caps, as `plan`'s.
+    let mut cursor = *seq;
+    let minting = prepared.iter().any(|(_, entry)| entry.setup.is_some());
     let mut requests = Vec::with_capacity(sized.len());
     for (index, result) in &sized {
-        requests.push(request(
-            &prepared[*index].1,
-            &result.sized,
-            result.planned_tranches,
-        )?);
+        let entry = &prepared[*index].1;
+        let key = if minting {
+            minted_key(entry, &mut cursor)?
+        } else {
+            entry.entry_key.clone()
+        };
+        requests.push(request(entry, &result.sized, result.planned_tranches, key)?);
     }
     if requests.is_empty() {
         return Ok(batch);
     }
-    let full = arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?;
+    let mut full = arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?;
+    loop {
+        let setups: Vec<Option<&SetupDraft>> = sized
+            .iter()
+            .map(|(index, _)| prepared[*index].1.setup.as_ref())
+            .collect();
+        let Some((position, held)) = over_cap(&full, &setups, input.setup.open) else {
+            break;
+        };
+        let (index, _) = sized.remove(position);
+        requests.remove(position);
+        let entry = &prepared[index].1;
+        skip(
+            &mut batch,
+            entry,
+            "STARTER_REFUSED",
+            describe(&cap_refusal(entry, held)),
+        );
+        if requests.is_empty() {
+            // Nothing arbitrated is recorded: the minted keys were never used.
+            return Ok(batch);
+        }
+        full = arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?;
+    }
     let keep = within_budget(&full, frame_budget);
     let allocation = if keep == requests.len() {
         full
@@ -2886,7 +3739,8 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
         arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?
     };
 
-    let mut cursor = *seq;
+    // Each setup pair's lots as its next starter finds them (`setup_open`).
+    let mut held: BTreeMap<&str, u32> = BTreeMap::new();
     for (position, (index, result)) in sized.into_iter().enumerate() {
         let (starter, entry) = &prepared[index];
         let grant = allocation
@@ -2903,7 +3757,16 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             );
             continue;
         }
-        let mut capital = capital_link(entry, &result.sized, grant.granted(), &mut cursor)?;
+        let open = entry.setup.as_ref().map(|setup| {
+            held.entry(setup.scope.as_str())
+                .or_insert_with(|| input.setup.open.get(&setup.scope).copied().unwrap_or(0))
+        });
+        let numbers = setup_numbers(entry, open.as_deref().copied().unwrap_or(0))?;
+        if let Some(open) = open {
+            *open += 1;
+        }
+        let mut capital =
+            capital_link(entry, &result.sized, grant.granted(), numbers, &mut cursor)?;
         let claim = number(
             "conditional_claim",
             result.conditional_claim,
@@ -3060,6 +3923,14 @@ fn prepare_starter<'a>(
             reason: "does not plan a starter".to_owned(),
         });
     }
+    if !takes_starter(&compiled.frozen.ir, candidate) {
+        return Err(PlanError::Package {
+            candidate: candidate.as_str().to_owned(),
+            reason: "is a setup pair that takes no starter (only a T2 pair does, \
+                     plan/impl/STR-31-setups.md §4)"
+                .to_owned(),
+        });
+    }
     if starter.price.scale() != input.account.snapshot.scale() {
         return Err(malformed(
             "the starter's price is off the account's money scale".to_owned(),
@@ -3081,6 +3952,7 @@ fn prepare_starter<'a>(
         quality,
     );
     let suffix = account_suffix(input.account.account.account_id(), input.mode);
+    let setup = setup_draft(candidate, &compiled.frozen.ir, &compiled.abi, input)?;
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,
@@ -3099,6 +3971,7 @@ fn prepare_starter<'a>(
         evidence: read_set_refs(draft.decision.market_fact_ids()),
         quality,
         usable,
+        setup,
     })
 }
 
@@ -3159,8 +4032,12 @@ fn size_starter(
     if let Some(x_model) = usable.x_model {
         return size_starter_x(entry, starter, usable, input, base, stop, risk_bp, x_model);
     }
-    let refuse =
-        |reason: NoTradeReason, condition: String| Ok(Err(entry.refusal(reason, condition)));
+    let refuse = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Size, reason, condition)))
+    };
+    let refuse_liquidity = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Liquidity, reason, condition)))
+    };
     let facts = usable.facts;
     let market = input.account.account.market();
     let coordinates = entry.draft.scenario.coordinates();
@@ -3243,7 +4120,7 @@ fn size_starter(
         );
     }
     if let Some(condition) = spread_refusal(facts.quote) {
-        return refuse(NoTradeReason::LiquidityDeny, condition);
+        return refuse_liquidity(NoTradeReason::LiquidityDeny, condition);
     }
     let adv_cap = facts
         .adv_turnover
@@ -3253,7 +4130,7 @@ fn size_starter(
         Some(cap) => {
             planned = planned.min(cap / limit_raw);
             if planned < 1 {
-                return refuse(
+                return refuse_liquidity(
                     NoTradeReason::LiquidityDeny,
                     format!(
                         "{ADV_PARTICIPATION_BP} bp of ADV is {cap}, below one share at {}",
@@ -3267,7 +4144,7 @@ fn size_starter(
     let cap = base * i128::from(input.policy.limits.per_instrument_ppm()) / PPM;
     planned = planned.min(cap / limit_raw);
     if planned < 1 {
-        return refuse(
+        return refuse_liquidity(
             NoTradeReason::CapitalDeny,
             format!(
                 "the notional cap {cap} is below one share at {}",
@@ -3321,8 +4198,12 @@ fn size_starter(
         .iter()
         .map(|leg| i128::from(leg.qty) * i128::from(leg.price.raw()))
         .sum();
-    let archetype = chase_archetype(facts.family);
-    if let Ok(main_limit) = chase_limit(trigger, archetype, market) {
+    // The main rung chases as the draft would (module doc, "Setup entries").
+    let rule = entry.setup.as_ref().map_or_else(
+        || LimitRule::Family(chase_archetype(facts.family)),
+        SetupDraft::limit_rule,
+    );
+    if let Ok(main_limit) = chase_limit(trigger, rule.cap_bp(), market) {
         let main_raw = i128::from(main_limit.raw());
         let width_ok = (main_raw - stop_raw) * BP <= i128::from(MAX_STOP_WIDTH_BP) * main_raw;
         let room = cap - qty * limit_raw - legs_notional;
@@ -3373,10 +4254,12 @@ fn size_starter(
             spread_unobserved: facts.quote.is_none(),
             vi_unobserved: vi_unobserved(facts.vi),
             designation_unobserved: designation_unobserved(&facts.designation),
+            ladder: None,
         },
         starter: StarterPlan {
             budget_1r: money(budget)?,
             rungs,
+            origin: LadderOrigin::Starter,
         },
         conditional_claim,
         planned_tranches,
@@ -3421,8 +4304,12 @@ fn size_starter_x(
     risk_bp: u32,
     x_model: XModel,
 ) -> Result<Result<StarterSized, Refusal>, PlanError> {
-    let refuse =
-        |reason: NoTradeReason, condition: String| Ok(Err(entry.refusal(reason, condition)));
+    let refuse = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Size, reason, condition)))
+    };
+    let refuse_liquidity = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Liquidity, reason, condition)))
+    };
     let facts = usable.facts;
     let market = input.account.account.market();
     let coordinates = entry.draft.scenario.coordinates();
@@ -3485,7 +4372,7 @@ fn size_starter_x(
     };
     let cap = base * i128::from(input.policy.limits.per_instrument_ppm()) / PPM;
     if cap / limit_raw < 1 {
-        return refuse(
+        return refuse_liquidity(
             NoTradeReason::CapitalDeny,
             format!(
                 "the notional cap {cap} is below one share at {}",
@@ -3499,7 +4386,7 @@ fn size_starter_x(
     if let Some(order_cap) = adv_cap
         && order_cap / limit_raw < 1
     {
-        return refuse(
+        return refuse_liquidity(
             NoTradeReason::LiquidityDeny,
             format!(
                 "{ADV_PARTICIPATION_BP} bp of ADV is {order_cap}, below one share at {}",
@@ -3507,8 +4394,11 @@ fn size_starter_x(
             ),
         );
     }
-    let archetype = chase_archetype(facts.family);
-    let main_limit = chase_limit(trigger, archetype, market)
+    let rule = entry.setup.as_ref().map_or_else(
+        || LimitRule::Family(chase_archetype(facts.family)),
+        SetupDraft::limit_rule,
+    );
+    let main_limit = chase_limit(trigger, rule.cap_bp(), market)
         .ok()
         .filter(|main| main.scale() == limit.scale() && main.raw() > limit.raw());
     let ladder_at = |budget: i128| {
@@ -3532,6 +4422,7 @@ fn size_starter_x(
             _ => NoTradeReason::SafetyDeny,
         };
         Ok(Err(entry.refusal(
+            Gate::Size,
             reason,
             format!(
                 "{}: no §4-1 plan for 1R {budget} at the starter {} over H {}",
@@ -3567,7 +4458,7 @@ fn size_starter_x(
         }
     };
     if let Some(condition) = spread_refusal(facts.quote) {
-        return refuse(NoTradeReason::LiquidityDeny, condition);
+        return refuse_liquidity(NoTradeReason::LiquidityDeny, condition);
     }
     let qty = i128::from(ladder.starter_qty);
     let scale = input.account.snapshot.scale();
@@ -3620,10 +4511,12 @@ fn size_starter_x(
             spread_unobserved: facts.quote.is_none(),
             vi_unobserved: vi_unobserved(facts.vi),
             designation_unobserved: designation_unobserved(&facts.designation),
+            ladder: None,
         },
         starter: StarterPlan {
             budget_1r: money(budget)?,
             rungs,
+            origin: LadderOrigin::Starter,
         },
         conditional_claim,
         planned_tranches,
@@ -3684,11 +4577,13 @@ impl Contest<'_> {
     }
 }
 
-/// The `CAPITAL_DECISION` link of one arbitrated request.
+/// The `CAPITAL_DECISION` link of one arbitrated request; a setup draft's
+/// capital-order numbers (`setup_numbers`) close it.
 fn capital_link(
     entry: &Prepared<'_>,
     sized: &Sized,
     granted: Money,
+    setup: Vec<NumericObservation>,
     cursor: &mut u64,
 ) -> Result<TapeLink, PlanError> {
     let money_scale = sized.requested.scale();
@@ -3719,6 +4614,7 @@ fn capital_link(
     for (label, raw, scale) in &sized.evidence {
         numbers.push(number(label, *raw, *scale)?);
     }
+    numbers.extend(setup);
     link(
         entry,
         StepKind::CapitalDecision,

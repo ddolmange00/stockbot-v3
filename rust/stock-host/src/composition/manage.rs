@@ -76,7 +76,11 @@
 //!   planned price, `LIMIT` `DAY`, sized by the reducer against what the 1R
 //!   has left and held to the account's free cash ([`AccountGates::cash_available`]);
 //!   a leg that expires unfilled is reaped by its cancel. Only once the
-//!   starter has filled; never at or below the stop.
+//!   starter has filled; never at or below the stop. A leg the stop in force
+//!   rose to (at or over its price) is folded `LADDER_UNDER_STOP` before any
+//!   order and never re-armed: it can buy no positive risk. Any add of a leg
+//!   the lot's books still refuse is held `ADD_REFUSED`, as a ⑥.5 add is —
+//!   never a `LOT_CONTRADICTION` freeze, which would hold the protection too.
 //! * **Main entry** — the candidate's trigger: sized against the 1R left
 //!   after everything committed (every live leg at its worst case), under the
 //!   trigger's own decision prefix; the legs below are withdrawn. Its fill
@@ -90,6 +94,16 @@
 //! * **Scenario's end** — every planned rung is discarded; an invalidated
 //!   scenario also exits the lot under the discretionary gates, retried on
 //!   each later price while a gate holds it.
+//!
+//! A setup ladder's lot (C4 · D2 · D3 on T4, `plan/impl/STR-31-setups.md` §4,
+//! [`LadderOrigin::Setup`]) carries its plan the same way — the whole plan's
+//! 1R and its `LADDER` legs, equal shares below the entry — but no `MAIN`:
+//! its entry is the candidate's own (the first tranche, at `E`), whose first
+//! fill moves the candidate to `ACTIVE` and whose unfilled end back to
+//! `WATCH` ([`ENTRY_UNFILLED`]), as a single leg's. Its legs follow the rules
+//! above (an X-model's also its Horizon and re-arm, "Invalidation model").
+//! It is no starter lot ([`ManageMemory::is_starter`]): no trigger is its main
+//! entry and it is never its candidate's starter.
 //!
 //! Every call takes the runtime's single `engine_delivery_seq` cursor
 //! (`WAVE2_CONTRACT` §1): each reducer event and each tape link takes the next
@@ -799,8 +813,9 @@ pub enum HoldReason {
     /// could go into a VI single-price call unseen — held, not guessed clear.
     #[serde(rename = "VI_UNKNOWN")]
     ViUnknown,
-    /// ⑥.5: the lot's books refused an add the gates passed; the refusal is
-    /// the evidence, the books are unchanged and the lot is not frozen.
+    /// ⑥.5 or a planned leg: the lot's books refused an add the gates passed;
+    /// the refusal is the evidence, the books are unchanged and the lot is
+    /// not frozen.
     #[serde(rename = "ADD_REFUSED")]
     AddRefused,
     /// New risk (a ladder leg, the main entry, a ⑥.5 add) of a lot whose §4-1
@@ -920,6 +935,11 @@ pub enum Cause {
     /// Planned rungs written off before any order (`STRATEGY.md` §5-2: the
     /// price traded through the level, the plan resolved, the scenario ended).
     LadderDiscard,
+    /// A planned ladder leg at or under the stop in force, written off before
+    /// any order: the stop rose to it (RAISE_ONLY) after it was planned, so it
+    /// can buy no positive risk — sent, the reducer would refuse the add and
+    /// the lot would freeze, its protective exit with it (PM 97, 2026-10-11).
+    LadderUnderStop,
     /// A starter lot's main entry at the scenario trigger (`STRATEGY.md` §5-2
     /// leg 1).
     MainEntry,
@@ -963,6 +983,7 @@ impl Cause {
             Cause::Kill => "KILL",
             Cause::LadderLeg => "LADDER_LEG",
             Cause::LadderDiscard => "LADDER_DISCARD",
+            Cause::LadderUnderStop => "LADDER_UNDER_STOP",
             Cause::MainEntry => "MAIN_ENTRY",
             Cause::ThesisInvalidated => "THESIS_INVALIDATED",
             Cause::ExitByAvgStopLoss => "EXIT_BY_AVG_STOP_LOSS",
@@ -988,6 +1009,7 @@ impl Cause {
             "KILL" => Cause::Kill,
             "LADDER_LEG" => Cause::LadderLeg,
             "LADDER_DISCARD" => Cause::LadderDiscard,
+            "LADDER_UNDER_STOP" => Cause::LadderUnderStop,
             "MAIN_ENTRY" => Cause::MainEntry,
             "THESIS_INVALIDATED" => Cause::ThesisInvalidated,
             "EXIT_BY_AVG_STOP_LOSS" => Cause::ExitByAvgStopLoss,
@@ -1212,14 +1234,15 @@ pub struct EntryOpening<'a> {
     /// life. `None` switches the chandelier and structure trail legs off; the
     /// fixed-R trail still protects.
     pub atr: Option<Fixed>,
-    /// A starter's plan (`STRATEGY.md` §5-2, `SWING_STARTER_LADDER_V1`): the
-    /// lot's frozen 1R and its planned main entry and ladder legs. `None` =
-    /// a single-leg entry whose 1R is `qty × (limit − stop)`.
+    /// A starter's plan (`STRATEGY.md` §5-2, `SWING_STARTER_LADDER_V1`) or a
+    /// setup ladder's (`plan/impl/STR-31-setups.md` §4, [`LadderOrigin`]):
+    /// the lot's frozen 1R and its planned main entry and ladder legs. `None`
+    /// = a single-leg entry whose 1R is `qty × (limit − stop)`.
     pub starter: Option<&'a StarterPlan>,
 }
 
-/// A starter lot's plan (`STRATEGY.md` §5-2): the frozen 1R of the whole plan
-/// — not the starter's third of it — and the rungs, every one `PLANNED`.
+/// A lot's plan beyond its entry: the frozen 1R of the whole plan — not the
+/// entry's share of it — and the rungs, every one `PLANNED`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StarterPlan {
     /// The plan's 1R, at the limit's scale.
@@ -1227,6 +1250,24 @@ pub struct StarterPlan {
     /// The rungs, in plan order: the main entry first, then the ladder legs
     /// strictly descending.
     pub rungs: Vec<PlannedRung>,
+    /// Whose plan it is.
+    pub origin: LadderOrigin,
+}
+
+/// Whose plan a [`StarterPlan`] is — what the lot's entry is to its
+/// candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LadderOrigin {
+    /// A starter (`STRATEGY.md` §5-2): the entry is the starter, bought while
+    /// the candidate still waits for its trigger, whose order is the plan's
+    /// main entry — the main entry's fill and end move the candidate.
+    Starter,
+    /// A setup ladder (C4 · D2 · D3 on T4, `plan/impl/STR-31-setups.md` §4):
+    /// the entry is the candidate's own at `E` — the first of equal tranches
+    /// fixed at discovery — and moves the candidate as a single leg's does
+    /// (its fill `ACTIVE`, its unfilled end back to `WATCH`); the legs below
+    /// follow the band and re-arm rules. No main entry.
+    Setup,
 }
 
 /// One planned rung of a [`StarterPlan`].
@@ -2173,7 +2214,8 @@ pub struct ManageMemory {
     /// not taken (LIVE-12 3b): the start of a US gap's wait for a fresh holding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ca_suspect_since: Option<i64>,
-    /// A starter lot's ladder bookkeeping (`STRATEGY.md` §5-2); absent for a
+    /// A starter lot's ladder bookkeeping (`STRATEGY.md` §5-2), or a setup
+    /// ladder's ([`LadderOrigin::Setup`]); absent for a
     /// single-leg lot. Absent from the document when absent, so every
     /// single-leg sidecar reads and writes exactly as before the ladder: a
     /// document from before it is a single-leg lot, which is what it was.
@@ -2280,10 +2322,18 @@ pub struct FocusMark {
     pub since_ns: i64,
 }
 
-/// What a starter lot remembers about its plan beside the reducer's rungs.
+/// What a lot with planned rungs — a starter lot, or a setup ladder's —
+/// remembers about its plan beside the reducer's rungs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LadderMemory {
+    /// The plan is a setup ladder's (`plan/impl/STR-31-setups.md` §4,
+    /// [`LadderOrigin::Setup`]): the lot's entry is its candidate's entry,
+    /// which moves the candidate as a single leg's does, and no main entry
+    /// waits. Absent from the document for a starter lot, which is what every
+    /// document from before it holds.
+    #[serde(default, skip_serializing_if = "is_false")]
+    setup: bool,
     /// The main entry's intent, once it was sent: its first fill moves the
     /// candidate to `ACTIVE`, its unfilled end back to `WATCH`.
     main_intent: Option<String>,
@@ -2314,6 +2364,12 @@ struct LadderMemory {
     rearm_off: Option<RearmOff>,
 }
 
+/// A false flag is left out of the sidecar document.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// A zero counter is left out of the sidecar document.
 #[allow(clippy::trivially_copy_pass_by_ref)]
 const fn is_zero(value: &u32) -> bool {
@@ -2322,9 +2378,11 @@ const fn is_zero(value: &u32) -> bool {
 
 impl ManageMemory {
     /// Whether the lot is a starter lot (`STRATEGY.md` §5-2): its entry is the
-    /// starter, its plan the main entry and the ladder legs.
+    /// starter, its plan the main entry and the ladder legs. A setup ladder's
+    /// lot plans legs too but is not one: its entry is the candidate's own
+    /// ([`LadderOrigin::Setup`]).
     pub const fn is_starter(&self) -> bool {
-        self.ladder.is_some()
+        matches!(&self.ladder, Some(ladder) if !ladder.setup)
     }
 
     /// Whether `intent_id` is one of the lot's buy orders — the entry or a
@@ -2530,7 +2588,7 @@ impl ManagedLot {
 
     /// An open starter lot of `candidate` whose main entry is still planned.
     fn awaits_main_of(&self, candidate: &CandidateId) -> bool {
-        self.memory.ladder.is_some()
+        self.memory.is_starter()
             && &self.memory.candidate_id == candidate
             && !self.state.phase().is_terminal()
             && self
@@ -2542,10 +2600,9 @@ impl ManagedLot {
     }
 
     /// A starter lot that counts as its candidate's starter: still open, or
-    /// its starter bought.
+    /// its starter bought. A setup ladder's lot never does.
     fn started(&self) -> bool {
-        self.memory.ladder.is_some()
-            && (!self.state.phase().is_terminal() || self.memory.entry.filled)
+        self.memory.is_starter() && (!self.state.phase().is_terminal() || self.memory.entry.filled)
     }
 
     /// Whether this lot's fills and ends move its candidate: a Shadow
@@ -3352,6 +3409,24 @@ impl ManageRuntime {
             .filter(|lot| lot.account.account_id() == account_id && lot.started())
             .map(|lot| lot.memory.candidate_id.as_str().to_owned())
             .collect()
+    }
+
+    /// The account's lots that are not closed, counted by their candidate's
+    /// structural scope — a lot opens when its entry plan is committed, so a
+    /// working entry order is one already (module doc). The setup pairs'
+    /// concurrency count (`plan.rs`, "Capital priority",
+    /// `plan/impl/STR-31-setups.md` §5).
+    pub fn open_lots_by_scope(&self, account_id: &str) -> BTreeMap<String, u32> {
+        let mut open: BTreeMap<String, u32> = BTreeMap::new();
+        for lot in self.book.lots.values().filter(|lot| {
+            lot.account.account_id() == account_id && !lot.state.phase().is_terminal()
+        }) {
+            let count = open
+                .entry(lot.memory.candidate_id.structural_scope().to_owned())
+                .or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        open
     }
 
     /// The scan triggered `draft`'s candidate and the candidate has an open
@@ -5180,7 +5255,9 @@ fn open_lot(
     let qty = intent.qty();
     // A single leg's 1R is its whole order at the limit down to the stop; a
     // starter's is the plan's, of which the starter takes a third
-    // (`STRATEGY.md` §5-2) — the rest belongs to its main entry or its legs.
+    // (`STRATEGY.md` §5-2) — the rest belongs to its main entry or its legs;
+    // a setup ladder's is the plan's too, its entry the first of its equal
+    // tranches (`plan/impl/STR-31-setups.md` §4).
     let (budget, ladder) = match opening.starter {
         None => (
             Money::new(
@@ -5294,7 +5371,8 @@ fn open_lot(
         closed: false,
         ca_refused: false,
         ca_suspect_since: None,
-        ladder: opening.starter.map(|_| LadderMemory {
+        ladder: opening.starter.map(|starter| LadderMemory {
+            setup: starter.origin == LadderOrigin::Setup,
             // §4-1: an X-model lot keeps its legs to the scenario's Horizon.
             horizon_ns: package.invalidation.map(|_| coordinates.expiry_at_ns()),
             ..LadderMemory::default()
@@ -6221,7 +6299,11 @@ fn settle(
         .state
         .entry()
         .is_some_and(|entry| entry.order().cumulative_filled().raw() > 0);
-    let starter = lot.memory.ladder.is_some();
+    // A setup ladder's lot is not a starter's: its entry is the candidate's
+    // own, which moves the candidate as a single leg's does
+    // (`plan/impl/STR-31-setups.md` §4: an unfilled T4 entry goes back to
+    // WATCH and fires again the next session).
+    let starter = lot.memory.is_starter();
     let moves = moves_candidate(lot);
     if bought && !lot.memory.entry.filled {
         lot.memory.entry.filled = true;
@@ -8142,15 +8224,17 @@ fn emit_add(
             order_id,
         },
     };
-    let pyramid = matches!(event, PositionEvent::PyramidRequested { .. });
     let context = protection_context(Quality::Healthy, lot.market())?;
     let transition = match reduce_position(&lot.state, &event, &context, &HoldPolicy) {
         Ok(transition) => transition,
         Err(PositionError::NoAddQuantity(_)) => return Ok(Added::NoBudget),
-        // An add the gates passed and the lot's books refuse is held, the
-        // refusal its evidence: the books are unchanged (the reducer is pure),
-        // and freezing the lot on it would hold its protection too.
-        Err(error) if pyramid => {
+        // An add the gates passed and the lot's books refuse — a ⑥.5 add or a
+        // planned leg — is held, the refusal its evidence: the books are
+        // unchanged (the reducer is pure), and freezing the lot on it would
+        // hold its protection too (PM 97, 2026-10-11: a leg the stop had risen
+        // to froze its lot; that leg is now folded before it is sent,
+        // `LADDER_UNDER_STOP`, and any other refusal is held here).
+        Err(error) => {
             return Ok(Added::Held(
                 HoldReason::AddRefused,
                 Some(error.to_string()),
@@ -8160,7 +8244,6 @@ fn emit_add(
                 },
             ));
         }
-        Err(error) => return Err(error.into()),
     };
     let Some((qty, limit, rung)) = transition.intents.iter().find_map(|intent| match intent {
         PositionIntent::OrderIntent {
@@ -8358,10 +8441,22 @@ fn discard_rungs(
     decision: &Decision<'_>,
     indexes: &[usize],
 ) -> Result<(), ManageError> {
+    discard_rungs_noted(work, lot, decision, indexes, &[])
+}
+
+/// [`discard_rungs`] whose PM link also states `notes` — the prices the
+/// write-off was judged against (the stop in force, for `LADDER_UNDER_STOP`).
+fn discard_rungs_noted(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+    indexes: &[usize],
+    notes: &[(&str, Price)],
+) -> Result<(), ManageError> {
     if indexes.is_empty() {
         return Ok(());
     }
-    let mut numeric = Vec::with_capacity(indexes.len());
+    let mut numeric = Vec::with_capacity(indexes.len() + notes.len());
     for &index in indexes {
         let rung = lot
             .state
@@ -8392,6 +8487,9 @@ fn discard_rungs(
             Quality::Healthy,
             &HoldPolicy,
         )?;
+    }
+    for &(label, price) in notes {
+        numeric.push(observation(label, price)?);
     }
     let (link, _) = pm_link(work, lot, decision, numeric)?;
     work.link(&lot.account, link);
@@ -8502,6 +8600,40 @@ fn ladder_step(
         }
         rearm_legs(work, lot, judge, account, facts, source_seq, calendar)?;
     }
+    let leg = Decision {
+        cause: Cause::LadderLeg,
+        actor: ActionActor::Auto,
+        facts: facts.to_vec(),
+        class: PriorityClass::Position,
+        source_seq,
+        at_ns: judge.now_ns,
+        account,
+        context: judge.context(),
+    };
+    // A leg at or under the stop in force can buy no positive risk: the stop
+    // rose to it (RAISE_ONLY) after it was planned. It is folded
+    // `LADDER_UNDER_STOP`, never sent — the reducer refuses such an add, and
+    // the refusal would freeze the lot, its protective exit included.
+    let under_stop: Vec<usize> = lot
+        .state
+        .ladder()
+        .rungs()
+        .iter()
+        .enumerate()
+        .filter(|(_, rung)| {
+            rung.kind() == RungKind::Ladder
+                && rung.status() == RungStatus::Planned
+                && rung.trigger_price().raw() <= stop.raw()
+        })
+        .map(|(index, _)| index)
+        .collect();
+    discard_rungs_noted(
+        work,
+        lot,
+        &recaused(&leg, Cause::LadderUnderStop),
+        &under_stop,
+        &[("stop", stop)],
+    )?;
     let mut discard = Vec::new();
     let mut arm = None;
     for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
@@ -8518,16 +8650,6 @@ fn ladder_step(
         }
         break;
     }
-    let leg = Decision {
-        cause: Cause::LadderLeg,
-        actor: ActionActor::Auto,
-        facts: facts.to_vec(),
-        class: PriorityClass::Position,
-        source_seq,
-        at_ns: judge.now_ns,
-        account,
-        context: judge.context(),
-    };
     discard_rungs(work, lot, &recaused(&leg, Cause::LadderDiscard), &discard)?;
     let Some(index) = arm else {
         return Ok(());
@@ -8598,11 +8720,15 @@ fn rearm_legs(
     if ladder.rearm_off.is_some() {
         return Ok(());
     }
+    let stop = lot.state.stop();
     let mut rearm = Vec::new();
     for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
+        // A leg the stop in force rose to stays reaped: re-armed, it would
+        // only be folded `LADDER_UNDER_STOP` ([`ladder_step`]).
         if rung.kind() != RungKind::Ladder
             || rung.status() != RungStatus::Reaped
             || rung.filled_qty() != 0
+            || stop.is_some_and(|stop| rung.trigger_price().raw() <= stop.raw())
         {
             continue;
         }
@@ -10740,6 +10866,7 @@ mod tests {
             Cause::Kill,
             Cause::LadderLeg,
             Cause::LadderDiscard,
+            Cause::LadderUnderStop,
             Cause::MainEntry,
             Cause::ThesisInvalidated,
             Cause::ExitByAvgStopLoss,

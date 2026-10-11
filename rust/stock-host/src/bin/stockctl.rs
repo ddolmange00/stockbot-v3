@@ -8,6 +8,10 @@
 //! stockctl drain <state-dir> --namespace N --runtime-sid S --account KR-SHADOW-1
 //! stockctl stop <state-dir> --namespace N --runtime-sid S --account KR-SHADOW-1
 //! stockctl reconcile <state-dir> --namespace N --runtime-sid S --account US-SHADOW-1
+//! stockctl kill <state-dir> --namespace N --runtime-sid S --account KR-PAPER-1
+//! stockctl pause <state-dir> --namespace N --runtime-sid S --account KR-PAPER-1
+//! stockctl release <state-dir> --namespace N --runtime-sid S --account KR-PAPER-1 --expected-revision R --confirm
+//! stockctl resume <state-dir> --namespace N --runtime-sid S --account KR-PAPER-1 --expected-revision R --confirm
 //! stockctl verify-platform-100 -- <verify_platform_100 arguments>
 //! stockctl packages register <state-dir> <strategy.toml>...
 //! stockctl packages activate <state-dir> <strategy_id@version[=ACTIVE|NO_NEW|RETIRED]>... --expected-revision N
@@ -24,19 +28,32 @@
 //! boot in a scratch directory and prints the digests and the ordered cutover
 //! commands. It starts nothing and reads no env file.
 //!
-//! `start` is the only long-running verb. `health` is a reader. `drain`, `stop`
-//! and `reconcile` are the same audited operator path and nothing else:
-//! a `HumanCommand` signed by the Windows principal running `stockctl`, made
-//! durable by `stock-human`, dispatched over the authenticated human pipe and
-//! ended by an APPLIED/REJECTED receipt (IN-0019, IN-0037, IN-0093). There is no
-//! request file, and no verb here speaks IPC itself.
+//! `start` is the only long-running verb. `health` is a reader. `drain`, `stop`,
+//! `reconcile`, `kill`, `pause`, `release` and `resume` are the same audited
+//! operator path and nothing else: a `HumanCommand` signed by the Windows
+//! principal running `stockctl`, made durable by `stock-human`, dispatched over
+//! the authenticated human pipe and ended by an APPLIED/REJECTED receipt
+//! (IN-0019, IN-0037, IN-0093). There is no request file, and no verb here
+//! speaks IPC itself.
 //!
 //! `--account` is always stated, never defaulted, and must be one of the
 //! accounts the runtime's human pipe serves (its `--human-account` values —
-//! every market's account in a generated deployment); anything else is refused
-//! by the runtime before a command is taken in. `reconcile` acts on the account
-//! it names. `drain` and `stop` act on the whole platform: the account is only
-//! the address the ledger records them under, so any served account stops it.
+//! every market's account and every `[[paper]]` account in a generated
+//! deployment); anything else is refused by the runtime before a command is
+//! taken in. `reconcile`, `kill`, `pause`, `release` and `resume` act on the
+//! account they name (`plan/LIVE.md` LIVE-13: the desk addresses one account
+//! per market, so a paper account's brakes are these verbs). `drain` and `stop`
+//! act on the whole platform: the account is only the address the ledger
+//! records them under, so any served account stops it.
+//!
+//! `kill` engages the account's kill switch (new risk refused, resting buys
+//! cancelled, protective exits keep going — `STRATEGY.md` §8) and `pause` holds
+//! its new risk. `release` (the kill off) and `resume` (new risk back on) raise
+//! risk: they carry the `IMP-60` §4 release evidence of the revision the
+//! operator read (`--expected-revision`, refused by the ledger when it moved)
+//! and need `--confirm`. **Running either is 정민님's call** (`AGENTS.md` §2:
+//! 킬 해제는 명시 승인) — the verb exists so an approved release needs no
+//! hand-built command, and it says so on stderr before anything is sent.
 //!
 //! `packages` is the strategy registry in `runtime.sqlite`
 //! (`stock_host::packages`): `register` compiles and records packages,
@@ -83,6 +100,12 @@ const USAGE: &str = "usage:
   stockctl drain <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--config <f>] [--timeout-ms <n>]
   stockctl stop <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--config <f>] [--timeout-ms <n>]
   stockctl reconcile <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--config <f>]
+  stockctl kill <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--config <f>]
+  stockctl pause <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--config <f>]
+  stockctl release <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> --expected-revision <n> --confirm [--config <f>]
+      kill release: running it is 정민님's call (AGENTS.md §2, 킬 해제 = 명시 승인)
+  stockctl resume <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> --expected-revision <n> --confirm [--config <f>]
+      new risk back on: raises risk - run it only with 정민님's approval
   stockctl verify-platform-100 -- <verify_platform_100 arguments>
   stockctl packages register <state-dir> <strategy.toml>...
   stockctl packages activate <state-dir> <strategy_id@version[=ACTIVE|NO_NEW|RETIRED]>... --expected-revision <n>
@@ -103,6 +126,15 @@ enum Audited {
     Stop,
     /// Reconcile against broker truth; the platform keeps serving.
     Reconcile,
+    /// Engage the account's kill switch: new risk refused, resting buys
+    /// cancelled, protective exits continue.
+    Kill,
+    /// Hold the account's new risk.
+    Pause,
+    /// The kill switch off — a risk increase, 정민님's call (`AGENTS.md` §2).
+    Release,
+    /// New risk back on — a risk increase, run only with 정민님's approval.
+    Resume,
 }
 
 impl Audited {
@@ -112,9 +144,58 @@ impl Audited {
             Audited::Drain => "drain",
             Audited::Stop => "stop",
             Audited::Reconcile => "reconcile",
+            Audited::Kill => "kill",
+            Audited::Pause => "pause",
+            Audited::Release => "release",
+            Audited::Resume => "resume",
         }
     }
+
+    /// The verb as typed, when it is one of these.
+    fn from_verb(verb: &str) -> Option<Audited> {
+        [
+            Audited::Drain,
+            Audited::Stop,
+            Audited::Reconcile,
+            Audited::Kill,
+            Audited::Pause,
+            Audited::Release,
+            Audited::Resume,
+        ]
+        .into_iter()
+        .find(|audited| audited.verb() == verb)
+    }
+
+    /// Whether the platform leaves service by this command (a live supervisor
+    /// is required and its published phase is waited on).
+    const fn lifecycle(self) -> bool {
+        matches!(self, Audited::Drain | Audited::Stop)
+    }
+
+    /// Whether this is one of the two manual releases (`KILL_RELEASE`,
+    /// `RESUME_NEW_RISK`): risk-increasing, sent only with the `IMP-60` §4
+    /// evidence of the revision the operator read.
+    const fn releases(self) -> bool {
+        matches!(self, Audited::Release | Audited::Resume)
+    }
+
+    /// The options the verb understands.
+    fn known_options(self) -> Vec<&'static str> {
+        let mut known = vec!["--namespace", "--runtime-sid", "--account", "--config"];
+        if self.lifecycle() {
+            known.push("--timeout-ms");
+        }
+        if self.releases() {
+            known.extend(["--expected-revision", "--confirm"]);
+        }
+        known
+    }
 }
+
+/// Said on stderr before a release is sent (`AGENTS.md` §2): the verb is the
+/// tool, not the approval.
+const RELEASE_NOTICE: &str = "stockctl: a kill release / new-risk resume raises risk — running it is \
+     정민님's call (AGENTS.md §2: 킬 해제는 명시 승인). Sent only because --confirm was given.";
 
 fn refused(message: impl Into<String>) -> SupervisorError {
     SupervisorError::Refused(message.into())
@@ -272,18 +353,15 @@ fn run() -> Result<ExitCode> {
             let config = load_config(args.value("--config")?)?;
             legacy_attest(&args.state_dir, &config)
         }
-        "drain" | "stop" | "reconcile" => {
-            let audited = match verb.as_str() {
-                "drain" => Audited::Drain,
-                "stop" => Audited::Stop,
-                _ => Audited::Reconcile,
+        verb if Audited::from_verb(verb).is_some() => {
+            let audited = Audited::from_verb(verb).ok_or_else(|| refused(USAGE))?;
+            let flags: &[&str] = if audited.releases() {
+                &["--confirm"]
+            } else {
+                &[]
             };
-            let args = Args::parse(input, &[])?;
-            let mut known = vec!["--namespace", "--runtime-sid", "--account", "--config"];
-            if audited != Audited::Reconcile {
-                known.push("--timeout-ms");
-            }
-            args.reject_unknown(&known)?;
+            let args = Args::parse(input, flags)?;
+            args.reject_unknown(&audited.known_options())?;
             let config = load_config(args.value("--config")?)?;
             command(audited, &args, &config)
         }
@@ -421,22 +499,82 @@ fn command(audited: Audited, args: &Args, config: &Config) -> Result<ExitCode> {
             .map_err(|error| refused(format!("--timeout-ms `{value}`: {error}")))?,
         None => config.stop_timeout_ms,
     };
+    // A release is sent against the control revision the operator read, and
+    // only when they confirmed it; a brake passes a moved revision (IN-0037)
+    // and states none.
+    let expected_revision = if audited.releases() {
+        let value = args.required("--expected-revision")?;
+        let revision = value
+            .parse::<u64>()
+            .map_err(|error| refused(format!("--expected-revision `{value}`: {error}")))?;
+        if !args.flag("--confirm") {
+            return Err(refused(format!(
+                "`{}` raises risk: it needs --confirm (and 정민님's approval, AGENTS.md §2)\n{USAGE}",
+                audited.verb()
+            )));
+        }
+        eprintln!("{RELEASE_NOTICE}");
+        // The release's state refresh is a read made here: the revision the
+        // runtime's rows state now, which must be the one the operator stated —
+        // else nothing is sent (safety-auditor 2026-10-11).
+        let runtime_db = state_dir.join(stock_host::packages::RUNTIME_DATABASE);
+        let current =
+            stock_host::human::read_control_revision(&runtime_db, account).map_err(|error| {
+                refused(format!(
+                    "`{}` not sent: the control revision of {account} does not read ({error})",
+                    audited.verb()
+                ))
+            })?;
+        if current != revision {
+            return Err(refused(format!(
+                "`{}` not sent: {account}'s control revision is {current}, not the stated \
+                 --expected-revision {revision} — read it again",
+                audited.verb()
+            )));
+        }
+        revision
+    } else {
+        0
+    };
     // A lifecycle verb names a live supervisor, so "nothing owns this
     // directory" is answered here rather than as a pipe failure further in.
-    let owner = match audited {
-        Audited::Reconcile => None,
-        Audited::Drain | Audited::Stop => Some(live_supervisor(state_dir)?),
+    let owner = if audited.lifecycle() {
+        Some(live_supervisor(state_dir)?)
+    } else {
+        None
     };
-    let output = dispatch_human(audited, state_dir, namespace, runtime_sid, account, config)?;
+    let output = dispatch_human(
+        audited,
+        state_dir,
+        namespace,
+        runtime_sid,
+        account,
+        expected_revision,
+        config,
+    )?;
     // The record is stock-human's, printed unchanged: reinterpreting an audit
     // record in a CLI would make two disagreeing accounts of the same command.
     print!("{}", String::from_utf8_lossy(&output.stdout));
+    let state = record_state(&output.stdout);
     let Some(owner) = owner else {
-        return Ok(if output.status.success() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        });
+        // An account verb is done only when its record says APPLIED: stock-human
+        // completes a command the ledger REJECTED (a moved revision, a refused
+        // brake) as a finished exchange, and a script that took that exit for
+        // an applied kill would be worse off than with a failure.
+        if output.status.success() && state.as_deref() != Some("APPLIED") {
+            eprintln!(
+                "the {} command ended {}, not APPLIED",
+                audited.verb(),
+                state.as_deref().unwrap_or("without a record")
+            );
+        }
+        return Ok(
+            if output.status.success() && state.as_deref() == Some("APPLIED") {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            },
+        );
     };
     if !output.status.success() {
         return Err(refused(format!(
@@ -447,15 +585,7 @@ fn command(audited: Audited, args: &Args, config: &Config) -> Result<ExitCode> {
     // Only an APPLIED command may be waited on. A REJECTED or missing record is
     // a command the platform refused, and a CLI that then waited for a shutdown
     // would be waiting for something nobody authorised.
-    let state = serde_json::from_slice::<Value>(output.stdout.trim_ascii())
-        .ok()
-        .and_then(|record| {
-            record
-                .get("state")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .ok_or_else(|| refused("stock-human printed no command record"))?;
+    let state = state.ok_or_else(|| refused("stock-human printed no command record"))?;
     if state != "APPLIED" {
         return Err(refused(format!(
             "the {} command ended {state}, not APPLIED",
@@ -463,6 +593,17 @@ fn command(audited: Audited, args: &Args, config: &Config) -> Result<ExitCode> {
         )));
     }
     await_effect(audited, state_dir, &owner, timeout_ms)
+}
+
+/// The `state` of the command record stock-human printed (its first line),
+/// when there is one.
+fn record_state(stdout: &[u8]) -> Option<String> {
+    let line = stdout.split(|byte| *byte == b'\n').next()?;
+    serde_json::from_slice::<Value>(line.trim_ascii())
+        .ok()?
+        .get("state")
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// Where each execution service stands in its §10 shutdown, from its
@@ -517,17 +658,16 @@ fn await_effect(
             .and_then(Value::as_str)
             .map(str::to_string);
         // STOP is only complete when the supervisor has released the directory;
-        // DRAIN is complete as soon as the services have left SERVING. A
-        // reconcile never arrives here: it leaves the platform serving, so
-        // `command` returns as soon as its record is printed.
-        let reached = match audited {
-            Audited::Stop => gone,
-            Audited::Drain | Audited::Reconcile => {
-                gone || matches!(
-                    phase.as_str(),
-                    "DRAINING" | "STOPPING" | "STOPPED" | "FAILED"
-                )
-            }
+        // DRAIN is complete as soon as the services have left SERVING. The
+        // account verbs never arrive here: they leave the platform serving, so
+        // `command` returns as soon as their record is printed.
+        let reached = if audited == Audited::Stop {
+            gone
+        } else {
+            gone || matches!(
+                phase.as_str(),
+                "DRAINING" | "STOPPING" | "STOPPED" | "FAILED"
+            )
         };
         if reached {
             println!("phase = {phase}");
@@ -553,7 +693,9 @@ fn await_effect(
 }
 
 /// Builds the `HumanCommand`, hands it to `stock-human` and returns what that
-/// console said. Nothing about authority is decided here.
+/// console said. Nothing about authority is decided here: a release carries
+/// the evidence of the revision the operator stated (`expected_revision`,
+/// `stock_host::human::release_evidence`) and the ledger judges it.
 #[cfg(windows)]
 fn dispatch_human(
     audited: Audited,
@@ -561,13 +703,14 @@ fn dispatch_human(
     namespace: &str,
     runtime_sid: &str,
     account: &str,
+    expected_revision: u64,
     config: &Config,
 ) -> Result<std::process::Output> {
     use std::io::Write;
     use std::process::Stdio;
     use stock_surface::{
         ActorId, CommandId, EntityId, EntityKind, EntityRef, HumanCommand, HumanCommandKind,
-        HumanPayload, RiskApproval, RiskReducing,
+        HumanPayload, RiskApproval, RiskIncreasing, RiskReducing,
     };
     let now = supervisor::now_ns()?;
     // The actor is the Windows principal running stockctl, read from the OS.
@@ -575,18 +718,29 @@ fn dispatch_human(
     let actor = stock_ipc::windows::process_user_sid(None)
         .map_err(|error| refused(format!("actor SID: {error}")))?;
     let field = |error: stock_surface::SurfaceError| refused(error.to_string());
-    let kind = HumanCommandKind::RiskReducing(match audited {
-        Audited::Drain => RiskReducing::Drain,
-        Audited::Stop => RiskReducing::Stop,
-        Audited::Reconcile => RiskReducing::RequestReconcile,
-    });
+    let kind = match audited {
+        Audited::Drain => HumanCommandKind::RiskReducing(RiskReducing::Drain),
+        Audited::Stop => HumanCommandKind::RiskReducing(RiskReducing::Stop),
+        Audited::Reconcile => HumanCommandKind::RiskReducing(RiskReducing::RequestReconcile),
+        Audited::Kill => HumanCommandKind::RiskReducing(RiskReducing::KillActivate),
+        Audited::Pause => HumanCommandKind::RiskReducing(RiskReducing::PauseNewRisk),
+        Audited::Release => HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease),
+        Audited::Resume => HumanCommandKind::RiskIncreasing(RiskIncreasing::ResumeNewRisk),
+    };
+    let id = CommandId::new(format!("stockctl-{}-{now}", audited.verb())).map_err(field)?;
+    let actor = ActorId::new(actor.as_str()).map_err(field)?;
+    let approval = if audited.releases() {
+        stock_host::human::release_evidence(&id, &actor, expected_revision, now).map_err(field)?
+    } else {
+        RiskApproval::none()
+    };
     let command = HumanCommand::new(
-        CommandId::new(format!("stockctl-{}-{now}", audited.verb())).map_err(field)?,
-        ActorId::new(actor.as_str()).map_err(field)?,
+        id,
+        actor,
         kind,
         EntityRef::new(EntityKind::System, EntityId::new(account).map_err(field)?)
             .map_err(field)?,
-        0,
+        expected_revision,
         now,
         // One minute of authority. A command that outlived its window is
         // refused by the runtime's own TTL check, so a console left open, or a
@@ -598,7 +752,7 @@ fn dispatch_human(
     let submission = json!({
         "account": account,
         "command": command,
-        "approval": RiskApproval::none(),
+        "approval": approval,
     });
     let human = match &config.human_exe {
         Some(path) => path.clone(),
@@ -631,6 +785,7 @@ fn dispatch_human(
     _namespace: &str,
     _runtime_sid: &str,
     _account: &str,
+    _expected_revision: u64,
     _config: &Config,
 ) -> Result<std::process::Output> {
     Err(refused(

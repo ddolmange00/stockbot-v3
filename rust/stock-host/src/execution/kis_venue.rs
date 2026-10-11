@@ -1660,6 +1660,37 @@ impl KisPaperVenue {
         let mut poll = PaperPoll::default();
         for late in self.io.take_late_answers() {
             if let Some(intent) = self.unanswered.remove(&late.request) {
+                // An answer that arrives after the broker's own evidence named
+                // the order (a receipt, a daily-order row) is compared with
+                // it: another order number would be a second order at the
+                // broker, a refusal would contradict the order named — an
+                // operator decides, nothing is changed here (`plan/LIVE.md`
+                // IN-0024: one send, one order).
+                let contradiction = self
+                    .by_intent
+                    .get(&intent)
+                    .and_then(|(_, named)| match &late.answer {
+                        Ok(OrderOutcome::Accepted { odno, .. }) if odno_key(odno) != *named => {
+                            Some(format!(
+                                "the send's late answer names order {odno}, the broker's \
+                                 evidence named {named}: a second order may be at the broker"
+                            ))
+                        }
+                        Ok(
+                            OrderOutcome::Rejected { .. }
+                            | OrderOutcome::RateLimited { .. }
+                            | OrderOutcome::AuthFailed { .. }
+                            | OrderOutcome::AccountExpired { .. },
+                        ) => Some(format!(
+                            "the send's late answer refuses the order the broker's evidence \
+                             named ({named})"
+                        )),
+                        _ => None,
+                    });
+                if let Some(reason) = contradiction {
+                    poll.anomalies.push(format!("{intent}: {reason}"));
+                    self.escalate(&intent, &reason);
+                }
                 self.late.insert(intent, late.answer);
             }
         }
@@ -2442,6 +2473,21 @@ impl KisPaperVenue {
                     .to_string(),
             );
         }
+        // Sends off is the first boot's alone: a broker balance holding
+        // anything while they are off is held by nothing that could protect it
+        // (an account whose own book held anything was not opened like this —
+        // `ShadowExecd::open`). Said for an operator; the stop for a holding
+        // account is its kill, which keeps protective exits going.
+        if !self.config.authority.submit_enabled()
+            && let Some(held) = cash.held_instruments().filter(|held| *held > 0)
+        {
+            degraded.push(format!(
+                "{}: the broker balance holds {held} instrument(s) while order submission is \
+                 off (KIS_PAPER_SUBMIT=0) — nothing can protect them; stop a holding account \
+                 with its kill (stockctl kill), not SUBMIT=0",
+                crate::shadow_config::PAPER_SUBMIT_OFF_WITH_HOLDINGS
+            ));
+        }
         degraded.extend(self.faults.values().cloned());
         PaperVenueStatus {
             account_id: self.config.account_id.clone(),
@@ -2931,9 +2977,14 @@ impl ExecutionAdapter for PaperPreflight<'_> {
         if handoff.account().market() != MarketId::Kr || self.tape.market() != MarketId::Kr {
             return Err("a KIS paper order is a KRX order priced on the KR tape".to_string());
         }
-        let inputs = self
-            .tape
-            .market_inputs(handoff.order.instrument_id(), now_ns)?;
+        // The paper account's own kill switch (check 1), not the Shadow
+        // account's that shares this tape.
+        let inputs = self.tape.market_inputs(
+            handoff.order.instrument_id(),
+            handoff.order.account_id(),
+            handoff.order.side() == Side::Buy,
+            now_ns,
+        )?;
         let broker = BrokerSnapshot::new(
             self.account.truth(),
             inputs.session_open,

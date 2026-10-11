@@ -203,6 +203,19 @@
 //! `NOT_READY` (there is no default target), and every US `regime_mult` too.
 //! `stockctl deploy init` writes it whenever the table file exists.
 //!
+//! # Setup priority
+//!
+//! `runner.derivations.setup_priority` — `{ "path", "sha256", "table" }`, a
+//! key a document may omit — is the capital priority of the setup packages
+//! (`composition/setup_priority.rs`, `plan/impl/STR-31-setups.md` §5, 정민님
+//! 2026-10-11): `table` the `stockbot_setup_priority.v1` file's content as
+//! `deploy init` read it, `path` and `sha256` that file's (provenance — the
+//! runner reads the table here, never the file, and this document's digest
+//! pins it). Checked at load as the file is. Without it no pair has a row:
+//! the setup pairs rank in catalog order, each `priority_row_missing`.
+//! `stockctl deploy init` writes it whenever a setup package is deployed, and
+//! refuses such a deployment without the table.
+//!
 //! # Validated at load
 //!
 //! Before any database or transport opens: the file's digest; the boot
@@ -324,7 +337,10 @@
 //! identity nor the paper identity exemption), [`PAPER_ENV_MISSING`], [`PAPER_ENV_FORBIDDEN_KEY`],
 //! [`PAPER_ENV_INVALID`] (the env file), [`PAPER_DUPLICATE_ACCOUNT`] (one
 //! broker account under two labels: both), [`PAPER_SERVICE_START_FAILED`],
-//! [`PAPER_VENUE_REFUSED`]. The first two refuse before the env file is read;
+//! [`PAPER_VENUE_REFUSED`], [`PAPER_SUBMIT_OFF_WITH_HOLDINGS`] (sends off while
+//! execd's book holds orders or shares of the account — `SUBMIT=0` is the
+//! first boot's alone; a holding account stops by its kill). The first two
+//! refuse before the env file is read;
 //! a disabled venue keeps no credential. An execd that did open a paper venue
 //! holds broker credentials and is judged so from then on
 //! (`Deployment::with_paper_venues`): it opens one only where the deployment
@@ -382,6 +398,7 @@ use crate::composition::runner::{
     PinnedBoot, QuoteSource, Runner, RunnerAccount, RunnerConfig, RunnerPaperAccount, TailFeed,
     TickBudget, TickReport, TrialProvenance, contest_tradable,
 };
+use crate::composition::setup_priority::SetupPriorityTable;
 use crate::composition::{BarStore, BootInputs, IngestClock, RuntimeComposition, SourceProvenance};
 use crate::execution::driver::{
     BookedOrder, DriverError, DriverReport, ExecdDriver, RECONCILE_INTERVAL_NS,
@@ -393,8 +410,8 @@ use crate::execution::kis_venue::{
 };
 use crate::execution::market_feed::{LakeDailyHints, ShadowMarketFeed};
 use crate::execution::{
-    BookReconcile, BrokerBalanceFacts, BrokerCashObservation, KrOrderRouting, OrderRouting,
-    ShadowExecutionAdapter, ShadowVenue, UsExchange, UsOrderRouting,
+    BookReconcile, BrokerBalanceFacts, BrokerCashObservation, KillSource, KrOrderRouting,
+    NoKillSource, OrderRouting, ShadowExecutionAdapter, ShadowVenue, UsExchange, UsOrderRouting,
 };
 use crate::service::{HostError, HostService, Result, Time};
 
@@ -643,6 +660,10 @@ struct DerivationsDecl {
     /// document may omit — it then names none.
     #[serde(default)]
     regime_basis: Option<RegimeBasisDecl>,
+    /// The setup packages' capital priority table (module doc, "Setup
+    /// priority"); a key a document may omit — it then names none.
+    #[serde(default)]
+    setup_priority: Option<PinnedTableDecl>,
 }
 
 /// `runner.derivations.regime_basis`: the table file `deploy init` read,
@@ -650,6 +671,17 @@ struct DerivationsDecl {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RegimeBasisDecl {
+    #[serde(rename = "path")]
+    _path: PathBuf,
+    sha256: String,
+    table: serde_json::Value,
+}
+
+/// `runner.derivations.setup_priority`: as [`RegimeBasisDecl`] — the file
+/// `deploy init` read, by path and sha256 (provenance), and its content.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PinnedTableDecl {
     #[serde(rename = "path")]
     _path: PathBuf,
     sha256: String,
@@ -925,6 +957,14 @@ pub const PAPER_SERVICE_START_FAILED: &str = "PAPER_SERVICE_START_FAILED";
 /// The venue refused its configuration (`KisPaperVenue::new`, a symbol, the
 /// calendar).
 pub const PAPER_VENUE_REFUSED: &str = "PAPER_VENUE_REFUSED";
+/// `KIS_PAPER_SUBMIT=0` with something held (lead decision 2026-10-11:
+/// `SUBMIT` is the first boot's alone, the stop for a holding account is its
+/// kill). Sends off stop protective exits too (check 5), so an account whose
+/// own execd book holds anything is not opened with them off — the venue is
+/// `DISABLED` with this code, Shadow opens; an opened venue whose broker
+/// balance holds anything while sends are off states it among its degraded
+/// reasons for an operator.
+pub const PAPER_SUBMIT_OFF_WITH_HOLDINGS: &str = "PAPER_SUBMIT_OFF_WITH_HOLDINGS";
 
 /// Why a declared paper venue was not opened: a `PAPER_*` code and a detail
 /// naming paths and keys at most — never a value, never the account number.
@@ -1838,6 +1878,16 @@ impl ShadowConfig {
                 })?,
             ),
         };
+        let setup_priority = match runner.derivations.setup_priority {
+            None => None,
+            Some(decl) => Some(
+                SetupPriorityTable::from_value(&decl.table, &decl.sha256).map_err(|error| {
+                    composition(format!(
+                        "shadow config: derivations.setup_priority: {error}"
+                    ))
+                })?,
+            ),
+        };
         let derivations = Derivations {
             weekly_from_daily: runner.derivations.weekly_from_daily,
             facts,
@@ -1852,6 +1902,7 @@ impl ShadowConfig {
             analysis_lake: runner.derivations.analysis_lake,
             features_lake: runner.derivations.features_lake,
             regime_basis,
+            setup_priority,
             // The runtime names its state directory (`local.rs`).
             regular_cache: None,
         };
@@ -2064,6 +2115,15 @@ impl ShadowConfig {
             MarketId::Kr => &self.kr_provisional,
             MarketId::Us => &NONE,
         }
+    }
+
+    /// The setup packages' capital priority table the deployment pinned
+    /// (`runner.derivations.setup_priority`, checked at load): what the
+    /// planner orders and caps the setup pairs by, and what a surface reads a
+    /// pair's rank through (`composition::plan::rank_of`). `None` = none
+    /// pinned (no setup package was deployed).
+    pub fn setup_priority(&self) -> Option<&SetupPriorityTable> {
+        self.derivations.setup_priority.as_ref()
     }
 
     /// The instrument `market`'s `BENCHMARK.MA50_MA200` is read from, when the
@@ -2575,6 +2635,52 @@ fn working_since(config: &ShadowConfig, book: &[BookedOrder], market: MarketId) 
         .min()
 }
 
+/// One order of execd's book as [`book_holds`] reads it.
+#[derive(Clone, Copy, Debug)]
+struct BookLine<'a> {
+    account_id: &'a str,
+    instrument: &'a str,
+    buy: bool,
+    terminal: bool,
+    /// Shares filled, raw.
+    filled: i128,
+}
+
+impl<'a> BookLine<'a> {
+    fn of(order: &'a BookedOrder) -> BookLine<'a> {
+        let intent = &order.handoff.order;
+        BookLine {
+            account_id: intent.account_id(),
+            instrument: intent.instrument_id().as_str(),
+            buy: intent.side() == stock_position::Side::Buy,
+            terminal: order.record.state().is_terminal(),
+            filled: i128::from(order.record.cumulative_filled().raw()),
+        }
+    }
+}
+
+/// Whether execd's own book holds anything of `account_id`: an order that is
+/// not terminal, or an instrument it bought more shares of than it sold over
+/// its fills ([`PAPER_SUBMIT_OFF_WITH_HOLDINGS`]).
+fn book_holds<'a>(book: impl IntoIterator<Item = BookLine<'a>>, account_id: &str) -> bool {
+    let mut net: BTreeMap<&str, i128> = BTreeMap::new();
+    for line in book
+        .into_iter()
+        .filter(|line| line.account_id == account_id)
+    {
+        if !line.terminal {
+            return true;
+        }
+        let held = net.entry(line.instrument).or_default();
+        if line.buy {
+            *held += line.filled;
+        } else {
+            *held -= line.filled;
+        }
+    }
+    net.values().any(|held| *held > 0)
+}
+
 /// What [`ShadowExecd::roll`] did, for one market.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "SCREAMING_SNAKE_CASE")]
@@ -2637,6 +2743,10 @@ pub struct ShadowExecd {
     /// The declared paper venues not opened, with why (module doc, "Paper
     /// venues"), in declaration order.
     disabled: Vec<PaperVenueStatus>,
+    /// Where every venue's check 1 reads each account's kill switch
+    /// ([`ShadowExecd::reading_kills`]); none until execd's composition names
+    /// the runtime's database.
+    kills: Arc<dyn KillSource>,
 }
 
 impl ShadowExecd {
@@ -2719,6 +2829,19 @@ impl ShadowExecd {
                 continue;
             }
             let venue = opener.open(declared).and_then(|opened| {
+                // Sends off is the first boot's alone: with anything held,
+                // nothing could protect it ([`PAPER_SUBMIT_OFF_WITH_HOLDINGS`]).
+                // The broker I/O just opened is dropped, and stops, with it.
+                if !opened.submit_enabled
+                    && book_holds(book.iter().map(BookLine::of), &declared.account_id)
+                {
+                    return Err(PaperOpenRefused::new(
+                        PAPER_SUBMIT_OFF_WITH_HOLDINGS,
+                        "execd's book holds orders or shares of this account while \
+                         KIS_PAPER_SUBMIT=0: sends off would stop its protective exits too — \
+                         stop a holding account with its kill (stockctl kill), not SUBMIT=0",
+                    ));
+                }
                 config
                     .paper_venue(declared, opened)
                     .map_err(|error| PaperOpenRefused::new(PAPER_VENUE_REFUSED, error.to_string()))
@@ -2746,7 +2869,25 @@ impl ShadowExecd {
             driver,
             demand: None,
             disabled,
+            kills: Arc::new(NoKillSource),
         })
+    }
+
+    /// The composition re-checking each account's kill switch before a send
+    /// (check 1) against `kills` — in execd, the runtime's own rows read
+    /// through ([`crate::execution::RuntimeKillReader`] over `runtime.sqlite` of the directory
+    /// both processes are started with): `ARCHITECTURE.md` §5-2 keeps one kill
+    /// row per account, written by the runtime alone, and an order the runtime
+    /// admitted before a kill is still refused new risk here once the kill is
+    /// on. A switch that does not read holds a new-risk order unsent instead
+    /// (`execution/kill_source.rs`, the tick's `KILL_SOURCE_UNREADABLE`
+    /// fault). Every venue reads it under the order's own account, the
+    /// rollover's new ones included.
+    #[must_use]
+    pub fn reading_kills(mut self, kills: Arc<dyn KillSource>) -> ShadowExecd {
+        self.driver.set_kill_source(&kills);
+        self.kills = kills;
+        self
     }
 
     /// Whether a paper venue was opened — its credentials read and kept for
@@ -2880,6 +3021,9 @@ impl ShadowExecd {
                 })
                 .collect();
             driver.set_demand(demand);
+            // The new session's venues read each account's kill from the same
+            // source as the ones they replace (`ShadowExecd::reading_kills`).
+            driver.set_kill_source(&self.kills);
             let from = std::mem::replace(&mut self.markets[index].session, session);
             self.markets[index].held_at_mono = None;
             self.driver = driver;
@@ -3242,6 +3386,8 @@ impl ExecdWindow {
             &mut self.degraded_samples,
             report.demand_fault.iter().cloned(),
         );
+        // The driver's own faults (an unreadable kill switch).
+        sample(&mut self.degraded_samples, report.faults.iter().cloned());
         sample(&mut self.isolated_samples, report.isolated.iter().cloned());
         sample(
             &mut self.refusal_samples,
@@ -4309,4 +4455,75 @@ fn write_account_status(
     }
     let _ = std::fs::remove_file(&staging);
     Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BookLine, book_holds};
+
+    const PAPER: &str = "KR-PAPER-1";
+
+    fn line(
+        account_id: &'static str,
+        buy: bool,
+        terminal: bool,
+        filled: i128,
+    ) -> BookLine<'static> {
+        BookLine {
+            account_id,
+            instrument: "KR:005930",
+            buy,
+            terminal,
+            filled,
+        }
+    }
+
+    /// `PAPER_SUBMIT_OFF_WITH_HOLDINGS`'s rule (safety-auditor 2026-10-11):
+    /// a working order, or shares bought and not sold, is holding; an empty
+    /// book, a refused order, a position sold back to zero and another
+    /// account's shares are not.
+    #[test]
+    fn the_book_holds_working_orders_and_net_shares_of_its_own_account() {
+        assert!(!book_holds(Vec::new(), PAPER), "an empty book");
+        assert!(
+            book_holds([line(PAPER, true, false, 0)], PAPER),
+            "a working order"
+        );
+        assert!(
+            book_holds([line(PAPER, false, false, 0)], PAPER),
+            "a working sell is working too"
+        );
+        assert!(
+            !book_holds([line(PAPER, true, true, 0)], PAPER),
+            "a refused or expired buy"
+        );
+        assert!(
+            book_holds([line(PAPER, true, true, 10)], PAPER),
+            "filled shares held"
+        );
+        assert!(
+            !book_holds(
+                [line(PAPER, true, true, 10), line(PAPER, false, true, 10)],
+                PAPER
+            ),
+            "sold back to zero"
+        );
+        assert!(
+            book_holds(
+                [line(PAPER, true, true, 10), line(PAPER, false, true, 4)],
+                PAPER
+            ),
+            "some still held"
+        );
+        assert!(
+            !book_holds([line("KR-SHADOW-1", true, true, 10)], PAPER),
+            "another account's shares"
+        );
+        let mut other = line(PAPER, true, true, 10);
+        other.instrument = "KR:000660";
+        assert!(
+            book_holds([other, line(PAPER, false, true, 10)], PAPER),
+            "a sale of one instrument does not offset another"
+        );
+    }
 }

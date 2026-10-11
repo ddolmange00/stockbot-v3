@@ -648,9 +648,12 @@ args = [
   `SUCCEEDED`. Then the consumer's follow-up: a `NEW` position opens its entry
   review and queues an `analyze_symbol_job.v1` in `data/state/analysis_jobs/`
   (the queue `data_jobs/company_analysis.py` drains), `INCREASED` counts a
-  scale-in; today's `toss_pnl_sample.v1`; today's `capital_snapshot.v1`
-  (USD/KRW from Yahoo only when USD cash ≠ 0) and at most one
-  `capital_flow.v1`; the buy-score freeze (the current analysis and its stored
+  scale-in; today's `toss_pnl_sample.v1`; today's `capital_snapshot.v2`
+  (holdings from the positions, USD ones at the rate; USD/KRW from Yahoo only
+  when USD cash or a USD holding ≠ 0 — the v1 samples kept from before
+  2026-09-28 left the US holdings out, `stock-broker-view recompute-capital`
+  restates the later ones) and at most one `capital_flow.v1`; the buy-score
+  freeze (the current analysis and its stored
   `company_analysis_scores.v1` from the analysis lake, `data/lake/analysis`
   `analysis_deep` · `analysis_scores` — a score document that lags its analysis
   freezes nothing that cycle; a lake that cannot be read fails the step). The

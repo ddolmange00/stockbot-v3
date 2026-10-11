@@ -91,8 +91,15 @@ fn snapshots_receipts_and_samples_are_pythons() {
     }
 }
 
+/// `capital_snapshot.v2` departs from the Python v1 on purpose: the holdings
+/// come from the positions (USD ones at the rate), not from Toss's KRW
+/// overview, which on the live account is the KRW holdings alone (2a
+/// 2026-10-11; the v2 figures of these cases are `tests/capital_v2.rs`).
+/// Everything else stays Python's — the day, the identity, the cash, the rate
+/// and its verdict — and v1's `holdings_krw` stays as
+/// `toss_overview_market_krw`.
 #[test]
-fn capital_snapshots_are_pythons() {
+fn capital_snapshots_keep_pythons_cash_and_rate() {
     let f = fixture();
     for case in f["capital"].as_array().unwrap() {
         let stored = check_stored(&case["snapshot"]).unwrap();
@@ -101,7 +108,29 @@ fn capital_snapshots_are_pythons() {
             as_of: case["as_of"].as_str().map(str::to_string),
         });
         let got = capital_snapshot(&stored, fx.as_ref()).unwrap();
-        assert_eq!(got, case["expected"], "{}", case["name"]);
+        let python = &case["expected"];
+        let name = case["name"].as_str().unwrap();
+        assert_eq!(python["schema_version"], "capital_snapshot.v1", "{name}");
+        assert_eq!(got["schema_version"], "capital_snapshot.v2", "{name}");
+        for key in [
+            "kst_date",
+            "observed_at",
+            "snapshot_id",
+            "fx",
+            "position_count",
+        ] {
+            assert_eq!(got[key], python[key], "{name} {key}");
+        }
+        for key in ["cash_krw", "cash_usd"] {
+            assert_eq!(
+                got["components"][key], python["components"][key],
+                "{name} {key}"
+            );
+        }
+        assert_eq!(
+            got["components"]["toss_overview_market_krw"], python["components"]["holdings_krw"],
+            "{name}: v1's holdings were the overview"
+        );
     }
 }
 

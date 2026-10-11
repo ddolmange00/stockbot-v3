@@ -25,6 +25,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use stock_data::calendar::UsRuleCalendar;
 use stock_data::cost::{KrCostModel, UsCostModel};
+use stock_data::screen::setups::Timing;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::error::DomainError;
 use stock_domain::exec_mode::ExecutionMode;
@@ -1168,6 +1169,62 @@ fn every_value_out_of_contract_is_refused() {
 
 // ── one venue per session ───────────────────────────────────────────────────
 
+/// A kill source that does not read (`RuntimeKillReader` on a locked or
+/// missing runtime database).
+struct Unreadable;
+
+impl stock_host::execution::KillSource for Unreadable {
+    fn kill(&self, _account_id: &str) -> stock_host::execution::KillRead {
+        stock_host::execution::KillRead::Unreadable("golden lock".to_owned())
+    }
+
+    fn unreadable(&self) -> Option<String> {
+        Some("golden lock".to_owned())
+    }
+}
+
+/// safety-auditor 2026-10-11: the rollover's new venue reads the kill source
+/// the one it replaces read — a source that does not read is said on the
+/// first tick after the roll as on the tick before it.
+#[test]
+fn the_rollover_keeps_the_kill_source() {
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.document()).expect("loads");
+    let state = Temp::new();
+    let opened = time(day(8, 0, 0));
+    let mut execd = HostService::open(
+        &state.0,
+        ServiceKind::Execd,
+        "shadow-config",
+        opened,
+        lease(),
+        DAY,
+    )
+    .expect("execd opens");
+    let mut venue = ShadowExecd::new(config, &execd, opened)
+        .expect("the venue")
+        .reading_kills(std::sync::Arc::new(Unreadable));
+    let unread = |report: &stock_host::execution::driver::DriverReport| {
+        report
+            .faults
+            .iter()
+            .any(|fault| fault.starts_with("KILL_SOURCE_UNREADABLE"))
+    };
+    let report = venue.tick(&mut execd, opened).expect("a step");
+    assert!(unread(&report), "{:?}", report.faults);
+    let next = time(kst(date("2026-09-23"), 0, 0, 0));
+    assert!(matches!(
+        venue.roll(&execd, next).expect("roll"),
+        Some(Rollover::Rolled { .. })
+    ));
+    let report = venue.tick(&mut execd, next).expect("a step after the roll");
+    assert!(
+        unread(&report),
+        "the new venue reads the same source: {:?}",
+        report.faults
+    );
+}
+
 /// execd's venue answers one trading session: through the last instant of its
 /// date nothing changes, at the first instant of the next date the next
 /// session's venue takes over with the same book and watched pairs, and a
@@ -2232,6 +2289,8 @@ struct ScriptOpener {
     io: paper::FakeIo,
     fingerprints: BTreeMap<String, String>,
     refusals: BTreeMap<String, PaperOpenRefused>,
+    /// Refusals of `open` itself (identified, then not opened).
+    open_refusals: BTreeMap<String, PaperOpenRefused>,
     identified: Vec<String>,
     opened: Vec<String>,
     released: Vec<String>,
@@ -2258,6 +2317,9 @@ impl PaperBrokerOpener for ScriptOpener {
         declared: &PaperVenueDecl,
     ) -> std::result::Result<PaperIo, PaperOpenRefused> {
         self.opened.push(declared.account_id.clone());
+        if let Some(refused) = self.open_refusals.get(&declared.account_id) {
+            return Err(refused.clone());
+        }
         Ok(PaperIo {
             io: Box::new(self.io.clone()),
             submit_enabled: false,
@@ -2794,6 +2856,153 @@ fn a_declared_paper_account_without_a_ledger_leaves_the_shadow_boot_alone() {
     );
 }
 
+/// `KIS_PAPER_SUBMIT=0` is the first boot's alone (lead decision 2026-10-11,
+/// LIVE-13): sends off stop protective exits too, so a paper account whose
+/// order execd's own book holds is not opened with them off — `DISABLED`
+/// `PAPER_SUBMIT_OFF_WITH_HOLDINGS`, the broker I/O opened and dropped, and
+/// Shadow opens. A holding account stops by its kill.
+#[test]
+fn a_paper_account_execd_holds_is_not_opened_with_its_sends_off() {
+    use stock_host::shadow_config::PAPER_SUBMIT_OFF_WITH_HOLDINGS;
+
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.with_paper()).expect("loads");
+    let mut world = world::World::with_lease(lease());
+    let paper = AccountKey::new(PAPER_ACCOUNT, MarketId::Kr).expect("key");
+    world.initialize(&paper);
+    world.reconcile(PAPER_ACCOUNT, 0, Vec::new());
+    let revision = world.account_revision(PAPER_ACCOUNT);
+    world
+        .submit_as(
+            world::plan(
+                S04,
+                "paper-held-open",
+                "lot-paper-held-open",
+                &paper,
+                stock_position::Side::Buy,
+                10,
+                stock_position::Purpose::Add,
+                revision,
+                0,
+                1,
+            ),
+            ExecutionMode::Paper,
+        )
+        .expect("the runtime admits the paper entry");
+    world.pump();
+    assert!(
+        world
+            .execd()
+            .execution_book()
+            .expect("book")
+            .iter()
+            .any(|order| order.handoff.order.account_id() == PAPER_ACCOUNT),
+        "execd holds the paper order"
+    );
+
+    let at = world.now();
+    let mut opener = ScriptOpener::default();
+    opener.io.healthy(at.unix_ns, 50_000_000, 0);
+    let venue = ShadowExecd::open(config, world.execd(), at, &mut opener).expect("Shadow opens");
+    assert_eq!(opener.opened, [PAPER_ACCOUNT], "opened, then refused");
+    assert!(!venue.paper_opened(), "no paper venue holds credentials");
+    let status = venue.paper_status(at);
+    let [refused] = status.as_slice() else {
+        panic!("one paper venue: {status:?}")
+    };
+    assert_eq!(refused.state, "DISABLED", "{refused:?}");
+    assert_eq!(
+        refused.reason_code,
+        Some(PAPER_SUBMIT_OFF_WITH_HOLDINGS),
+        "{refused:?}"
+    );
+}
+
+/// LIVE-5 row 15 (audit 2026-10-11): a paper venue whose broker service does
+/// not start is `DISABLED` with `PAPER_SERVICE_START_FAILED`, holds no
+/// credential, and Shadow opens and steps.
+#[test]
+fn a_paper_service_that_does_not_start_is_disabled_and_shadow_steps() {
+    use stock_host::shadow_config::PAPER_SERVICE_START_FAILED;
+
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.with_paper()).expect("loads");
+    let state = Temp::new();
+    let opened = time(day(8, 0, 0));
+    let mut execd = HostService::open(
+        &state.0,
+        ServiceKind::Execd,
+        "shadow-config",
+        opened,
+        lease(),
+        DAY,
+    )
+    .expect("execd opens");
+    let mut opener = ScriptOpener::default();
+    opener.open_refusals.insert(
+        PAPER_ACCOUNT.to_string(),
+        PaperOpenRefused::new(
+            PAPER_SERVICE_START_FAILED,
+            "the access token was not issued",
+        ),
+    );
+    let mut venue = ShadowExecd::open(config, &execd, opened, &mut opener).expect("Shadow opens");
+    assert!(!venue.paper_opened(), "no credential held");
+    let status = venue.paper_status(opened);
+    let [paper] = status.as_slice() else {
+        panic!("one paper venue: {status:?}")
+    };
+    assert_eq!(
+        (paper.state, paper.reason_code),
+        ("DISABLED", Some(PAPER_SERVICE_START_FAILED)),
+        "{paper:?}"
+    );
+    venue
+        .tick(&mut execd, time(day(8, 0, 1)))
+        .expect("Shadow steps");
+}
+
+/// A paper venue opened with its sends off (`KIS_PAPER_SUBMIT=0`, nothing in
+/// execd's book) whose broker balance holds anything says so among its
+/// degraded reasons, for an operator — `PAPER_SUBMIT_OFF_WITH_HOLDINGS`; the
+/// same venue over a balance holding nothing (the first boot) does not.
+#[test]
+fn a_paper_venue_with_its_sends_off_says_when_the_broker_holds_anything() {
+    use stock_host::shadow_config::PAPER_SUBMIT_OFF_WITH_HOLDINGS;
+
+    let deploy = Deploy::new();
+    let config = deploy.load(&deploy.with_paper()).expect("loads");
+    for (held, said) in [(10_u64, true), (0, false)] {
+        let state = Temp::new();
+        let opened = time(day(8, 0, 0));
+        let execd = HostService::open(
+            &state.0,
+            ServiceKind::Execd,
+            "shadow-config",
+            opened,
+            lease(),
+            DAY,
+        )
+        .expect("execd opens");
+        let mut opener = ScriptOpener::default();
+        opener.io.healthy(opened.unix_ns, 50_000_000, held);
+        let venue = ShadowExecd::open(config.clone(), &execd, opened, &mut opener).expect("opens");
+        let status = venue.paper_status(opened);
+        let [paper] = status.as_slice() else {
+            panic!("one paper venue: {status:?}")
+        };
+        assert_eq!(paper.state, "ENABLED", "{paper:?}");
+        assert_eq!(
+            paper
+                .degraded
+                .iter()
+                .any(|reason| reason.starts_with(PAPER_SUBMIT_OFF_WITH_HOLDINGS)),
+            said,
+            "held {held}: {paper:?}"
+        );
+    }
+}
+
 /// LIVE-13 "declared, off until the key": the operator file carries the paper
 /// account and no env file exists yet. Execd's own opener (no scripted one)
 /// leaves the venue `DISABLED` with the code that says why — the env file
@@ -2915,4 +3124,156 @@ fn a_paper_account_declared_before_its_key_is_off_and_shadow_is_ready() {
     let line: Value = serde_json::from_str(line).expect("a JSON line");
     assert_eq!(line["state"], PAPER_ACCOUNT_EXCLUDED);
     assert_eq!(line["reason_code"], PAPER_ACCOUNT_NOT_OPENED);
+}
+
+// ── the setup packages' capital priority ───────────────────────────────────
+
+/// The repository's capital priority table (WP-F, `plan/impl/STR-31-setups.md`
+/// §5).
+fn priority_table_file() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../strategies/capital/setup_priority.v1.json")
+}
+
+/// STR-31 §5: the capital priority table `deploy init` pins
+/// (`runner.derivations.setup_priority`) is checked at load as the file is
+/// and handed to the runner whole — the runner never reads the file. A
+/// document without it loads with none; a table the checker refuses refuses
+/// the config.
+#[test]
+fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
+    let deploy = Deploy::new();
+    let now = time(day(8, 50, 0));
+    let none = deploy
+        .load(&deploy.document())
+        .expect("a config without the table loads")
+        .runner_config(RELEASE, now)
+        .expect("the runner's config");
+    assert!(none.derivations.setup_priority.is_none());
+
+    let file = priority_table_file();
+    let bytes = std::fs::read(&file).expect("the repository's table");
+    let table: Value = serde_json::from_slice(&bytes).expect("a JSON table");
+    let pinned = with(
+        &deploy.document(),
+        "/runner/derivations/setup_priority",
+        json!({"path": file, "sha256": digest(&bytes), "table": table}),
+    );
+    let runner = deploy
+        .load(&pinned)
+        .expect("a pinned table loads")
+        .runner_config(RELEASE, now)
+        .expect("the runner's config");
+    let read = runner
+        .derivations
+        .setup_priority
+        .as_ref()
+        .expect("the pinned table");
+    assert_eq!(read.sha256(), digest(&bytes), "the file's identity");
+    // A surface reads the same table (the setup screen's rank, 5a).
+    let loaded = deploy.load(&pinned).expect("a pinned table loads");
+    assert_eq!(loaded.setup_priority(), Some(read));
+    let unpinned = deploy.load(&deploy.document()).expect("no table");
+    assert!(unpinned.setup_priority().is_none());
+    assert_eq!(read.rows().len(), 33, "the 33 runner pairs");
+    let a2 = read
+        .row(
+            "S04_SWING_BREAKOUT@1.5.0",
+            "A2_BOX_BREAKOUT",
+            Timing::LineCross,
+        )
+        .expect("A2 on T2");
+    assert_eq!(
+        (a2.rank, a2.max_concurrent, a2.cap_ppm, a2.value_ppm),
+        (2, 2, 80_000, 0)
+    );
+    assert!(
+        read.row(
+            "S04_SWING_BREAKOUT@1.4.0",
+            "A2_BOX_BREAKOUT",
+            Timing::LineCross
+        )
+        .is_none(),
+        "a row ranks its pair in its own package only"
+    );
+
+    let cases: Vec<(&str, Value, &str)> = vec![
+        (
+            "/runner/derivations/setup_priority/table/schema",
+            json!("stockbot_setup_priority.v0"),
+            "is not stockbot_setup_priority.v1",
+        ),
+        (
+            "/runner/derivations/setup_priority/sha256",
+            json!("ABC"),
+            "is not 64 lowercase hex digits",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/timing",
+            json!("T2"),
+            "is not a Timing code",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/1/rank",
+            json!(1),
+            "rank 1 is taken twice",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/1/setup",
+            json!("A1_52W_HIGH"),
+            "is ranked twice",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/measurement",
+            json!({"dev": {"n_trades": 0}}),
+            "PREREGISTERED row states a measurement",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/cap_variant",
+            json!("8%"),
+            "is not C<whole percent",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/package",
+            json!("S04_SWING_BREAKOUT"),
+            "is not ID@VERSION",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/max_concurrent",
+            json!(0),
+            "max_concurrent below 1",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/source",
+            json!("GUESS"),
+            "is not a priority source",
+        ),
+        (
+            "/runner/derivations/setup_priority/table/rows/0/extra",
+            json!(1),
+            "unknown field `extra`",
+        ),
+        (
+            "/runner/derivations/setup_priority/extra",
+            json!(1),
+            "unknown field `extra`",
+        ),
+    ];
+    for (pointer, value, reason) in cases {
+        let shown = value.to_string();
+        match deploy.load(&with(&pinned, pointer, value)) {
+            Err(error) => assert!(
+                error.to_string().contains(reason),
+                "{pointer} = {shown}: {error}"
+            ),
+            Ok(_) => panic!("{pointer} = {shown} was accepted"),
+        }
+    }
+    let unstated = without(
+        &pinned,
+        "/runner/derivations/setup_priority/table/rows/0/measurement",
+    );
+    let refused = deploy
+        .load(&unstated)
+        .expect_err("an omitted measurement is not a statement");
+    assert!(refused.to_string().contains("measurement"), "{refused}");
 }

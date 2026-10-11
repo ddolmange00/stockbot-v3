@@ -163,6 +163,7 @@
 //! priced it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -177,8 +178,8 @@ use super::kis_venue::{
 };
 use super::market_feed::{FeedAdvance, FeedError, ShadowMarketFeed};
 use super::{
-    ArmResults, BookReconcile, CrashPoint, ExecutionAdapter, IntentHandoff, PreflightInput,
-    ShadowExecutionAdapter,
+    ArmResults, BookReconcile, CrashPoint, ExecutionAdapter, IntentHandoff, KillSource,
+    PreflightInput, ShadowExecutionAdapter,
 };
 use crate::service::{HostError, HostService, Time};
 use stock_domain::execution::OrderState;
@@ -472,6 +473,13 @@ pub struct DriverReport {
     /// Accounts isolated because no venue books them, `account: why` (module
     /// doc, "Accounts no venue books"). The tick went on without them.
     pub isolated: Vec<String>,
+    /// The driver's own faults this tick: a kill switch that does not read
+    /// (`KILL_SOURCE_UNREADABLE: why`, `kill_source.rs`) — its new-risk
+    /// orders held, every other order driven as under a kill. The tick went
+    /// on. Left out of the serialized report when empty, so a fault-free
+    /// report reads byte for byte as before the field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub faults: Vec<String>,
 }
 
 /// What one paper venue did in one tick.
@@ -830,6 +838,10 @@ pub struct ExecdDriver {
     /// Each paper account's lot revisions, and the execution event sequence
     /// they were read at.
     lot_cache: BTreeMap<String, (i64, BTreeMap<stock_execution::LotId, u64>)>,
+    /// The kill source the venues' preflights read
+    /// ([`ExecdDriver::set_kill_source`]); its unreadable reason is stated
+    /// among each tick's faults.
+    kills: Arc<dyn KillSource>,
 }
 
 impl ExecdDriver {
@@ -861,6 +873,7 @@ impl ExecdDriver {
             seated: false,
             isolated: BTreeMap::new(),
             lot_cache: BTreeMap::new(),
+            kills: Arc::new(super::NoKillSource),
         })
     }
 
@@ -938,6 +951,18 @@ impl ExecdDriver {
         }
         add_venue(&mut self.venues, venue, feed, accounts)?;
         Ok(self)
+    }
+
+    /// Hands every Shadow venue the source its check 1 reads each account's
+    /// kill switch from (`execution::RuntimeKillReader` in execd: the runtime's
+    /// own rows, read through). A paper venue's preflight is priced on its
+    /// market's Shadow venue and reads the same source under the paper
+    /// account's own label — one account's kill never holds another's order.
+    pub fn set_kill_source(&mut self, kills: &Arc<dyn KillSource>) {
+        for venue in &mut self.venues.venues {
+            venue.adapter.set_kill_source(Arc::clone(kills));
+        }
+        self.kills = Arc::clone(kills);
     }
 
     /// The driver with a paper venue (module doc): one broker account, in a
@@ -1354,6 +1379,13 @@ impl ExecdDriver {
         // Confirmations this tick or an earlier one queued as renewals go out
         // once the oldest has waited its interval (`RENEWAL_FLUSH_NS`).
         host.flush_truth_renewals(now)?;
+        // A kill switch that does not read held this tick's new risk: said
+        // apart from a kill (`kill_source.rs`).
+        if let Some(why) = self.kills.unreadable() {
+            report
+                .faults
+                .push(format!("{}: {why}", super::KILL_SOURCE_UNREADABLE));
+        }
         Ok(report)
     }
 

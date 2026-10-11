@@ -63,8 +63,8 @@ use stock_host::composition::manage::{
 };
 use stock_host::composition::plan::{
     DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket,
-    PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_UNSTATED, SizingContext, StarterBatch,
-    StarterDraft, StarterInput, plan, plan_starters, starter_draft, starter_lot_id,
+    PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_UNSTATED, SetupCapital, SizingContext,
+    StarterBatch, StarterDraft, StarterInput, plan, plan_starters, starter_draft, starter_lot_id,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::execution::{ExecutionPlan, KillView};
@@ -392,6 +392,7 @@ impl Starter {
                 at: pit(self.at),
                 frame_budget: 64,
                 started: &BTreeSet::new(),
+                setup: SetupCapital::none(),
             },
             &mut seq,
         )
@@ -596,6 +597,7 @@ fn trigger_plan(stop: i64, target: Option<i64>) -> PlanBatch {
             mode: ExecutionMode::Shadow,
             at: pit(at),
             frame_budget: 64,
+            setup: SetupCapital::none(),
         },
         &mut seq,
     )

@@ -401,9 +401,10 @@ use super::manage::{
 use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
     InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket, PlanPolicy,
-    SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SizingContext, SkippedDraft,
-    StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, account_suffix, chase_archetype,
-    entry_intent_id, plan, plan_starters, plans_starter, starter_draft,
+    SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SetupCapital, SizingContext,
+    SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, account_suffix,
+    chase_archetype, entry_intent_id, plan, plan_starters, plans_starter, starter_draft,
+    takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{KrX1Reading, RegularReadReport, RegularSessionBook, RvolBaseline};
@@ -412,6 +413,7 @@ use super::runner_inputs::{DesignationReading, LakeInputs};
 use super::scan::{
     EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot, fact_event_id,
 };
+use super::setup_priority::SetupPriorityTable;
 use super::universe_gate::{GateInputs, UniverseExclusion, UniverseGate, completed_session};
 use super::us_universe_gate;
 use super::valuation::{
@@ -726,6 +728,12 @@ pub struct Derivations {
     /// probe. `None` reads none — every `vol_mult` and every US `regime_mult`
     /// stays 1.0 `NOT_READY` (the KR `regime_mult` reads the benchmark).
     pub regime_basis: Option<RegimeBasisTable>,
+    /// The setup packages' capital priority table (`setup_priority.rs`,
+    /// `plan/impl/STR-31-setups.md` §5, 정민님 2026-10-11): each pair's rank,
+    /// ranking value and concurrency cap in its package, which the planner
+    /// orders one tick's requests by. `None` gives no pair a row: the setup
+    /// pairs rank in catalog order, each `priority_row_missing`.
+    pub setup_priority: Option<SetupPriorityTable>,
     /// The directory the past sessions' regular totals are cached in
     /// (`regular_sessions.rs`, "The cache" — the runtime's state directory);
     /// `None` = no cache: every boot reads its window from the lake.
@@ -1956,6 +1964,10 @@ pub struct Runner {
     /// US instrument's §5-3 `regime_mult` and `vol_mult` read, refreshed at
     /// every daily probe.
     regime_basis: RegimeBasisBook,
+    /// The setup packages' pinned capital priority table
+    /// (`setup_priority.rs`, `Derivations::setup_priority`): the planner's
+    /// capital order (`plan.rs`, "Capital priority").
+    setup_priority: Option<SetupPriorityTable>,
     /// The §2 universe gate's floors (`universe_gate.rs`), a cache.
     universe_gate: UniverseGate,
     /// The intraday lanes' lake seeds (`lake_intraday.rs`): one per daily
@@ -2684,6 +2696,7 @@ impl Runner {
         for (timeframe, depth) in lane_depths(&active)
             .into_iter()
             .chain(ladder_lane_depths(&active))
+            .chain(setup_trigger_depths(&active))
         {
             if bars.capacity(timeframe).is_none_or(|held| held < depth) {
                 bars = bars.with_capacity(timeframe, depth).map_err(composition)?;
@@ -2696,6 +2709,21 @@ impl Runner {
         {
             bars = bars
                 .with_capacity(Timeframe::D1, depth)
+                .map_err(composition)?;
+        }
+        // `STRUCTURE.SETUPS` reads the lake scan's whole window
+        // (`derive::SETUPS_WINDOW` `D1` bars, `plan/impl/STR-31-setups.md` §1
+        // v1.3): a capacity, not a warmup — the packages' `OHLCV.D1` warmup
+        // stays 260, so a lane is judged from 260 bars while the store keeps
+        // the window. Without it a deployment of setup packages alone (no S04
+        // grade depth above it) is refused by `Derivation::new`.
+        if config.derivations.facts.contains(&super::derive::SETUPS)
+            && bars
+                .capacity(Timeframe::D1)
+                .is_none_or(|held| held < super::derive::SETUPS_WINDOW)
+        {
+            bars = bars
+                .with_capacity(Timeframe::D1, super::derive::SETUPS_WINDOW)
                 .map_err(composition)?;
         }
         let critical = critical_capabilities(&boot, &active, &accounts);
@@ -3179,6 +3207,7 @@ impl Runner {
             grades,
             lake_inputs,
             regime_basis,
+            setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
             intraday_seeds,
             intraday_seeded: BTreeMap::new(),
@@ -6497,6 +6526,9 @@ impl Runner {
                 Some(triggered) if !shadow => triggered,
                 _ => self.scan.candidates(),
             };
+            // The setup pairs' open lots of this account — this tick's earlier
+            // grants included (`open_entry` books them at once).
+            let open = self.manage.open_lots_by_scope(&account);
             let planned = PlanAccount::from_view(&view, &facts).and_then(|planned| {
                 let mut seq = self.seq;
                 plan(
@@ -6510,6 +6542,10 @@ impl Runner {
                         mode: read.mode,
                         at,
                         frame_budget: room,
+                        setup: SetupCapital {
+                            table: self.setup_priority.as_ref(),
+                            open: &open,
+                        },
                     },
                     &mut seq,
                 )
@@ -6625,7 +6661,8 @@ impl Runner {
                         plan: &plan,
                         draft,
                         atr,
-                        starter: None,
+                        // A setup ladder's legs ride on its lot (`plan.rs` "Setup entries").
+                        starter: batch.setup_ladders.get(&intent_id),
                     },
                     self.composition.boot.calendar(market),
                     &mut seq,
@@ -6737,7 +6774,8 @@ impl Runner {
                     plan: &plan,
                     draft,
                     atr,
-                    starter: None,
+                    // A setup ladder's legs ride on its lot (`plan.rs` "Setup entries").
+                    starter: batch.setup_ladders.get(&intent_id),
                 },
                 self.composition.boot.calendar(market),
                 &mut seq,
@@ -7056,7 +7094,10 @@ impl Runner {
                         .members
                         .get(record.id().strategy_id())
                         .is_some_and(|member| {
-                            plans_starter(&member.verified.compiled.frozen.ir.capital_policy)
+                            let ir = &member.verified.compiled.frozen.ir;
+                            // A setup package's pair takes a starter on T2
+                            // only (`plan.rs` "Setup entries").
+                            plans_starter(&ir.capital_policy) && takes_starter(ir, record.id())
                         })
             })
             .filter_map(|record| Some((record.id().clone(), record.scenario()?.clone())))
@@ -7200,6 +7241,7 @@ impl Runner {
             Some(triggered) if !shadow => triggered,
             _ => self.scan.candidates(),
         };
+        let open = self.manage.open_lots_by_scope(&account);
         let planned = PlanAccount::from_view(view, &facts).and_then(|planned| {
             let mut seq = self.seq;
             plan_starters(
@@ -7214,6 +7256,10 @@ impl Runner {
                     at,
                     frame_budget: *room,
                     started: &started,
+                    setup: SetupCapital {
+                        table: self.setup_priority.as_ref(),
+                        open: &open,
+                    },
                 },
                 &mut seq,
             )
@@ -9185,6 +9231,61 @@ fn ladder_lane_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
             }
         })
         .collect()
+}
+
+/// The sessions a setup scenario waits for its entry: its queue TTL ends on
+/// the 5th trading day after it is ready (`queue_ttl_5_trading_days`), plus
+/// the session `ready_at` falls in. `setup_x_broken`'s "a trigger-TF low ≤ H
+/// since `ready_at`" and T5's "a trigger-TF high ≥ E since `ready_at`"
+/// (`plan/impl/STR-31-setups.md` §4) read every completed trigger bar from
+/// `ready_at` on — a lane shorter than the wait reads `None`, `MISSING`, and
+/// the guard holds the entry.
+const SETUP_WAIT_SESSIONS: u64 = 6;
+
+/// The longest regular session of the markets traded (KRX 09:00–15:30, the
+/// US 09:30–16:00): 390 minutes.
+const REGULAR_SESSION_NS: u64 = 390 * 60 * 1_000_000_000;
+
+/// The lanes the active setup packages (they require `STRUCTURE.SETUPS`)
+/// judge "since `ready_at`" on, deep enough for their wait (contract v1.5):
+/// the `M15` lane of completed bars, [`SETUP_WAIT_SESSIONS`] regular sessions
+/// (156 bars) — every setup package's, S08's included (it declares
+/// `OHLCV.M15` beside its `M1` trigger); and a trigger lane of another
+/// timeframe the same depth, except `M1`, which holds the current session
+/// only (390 bars: T1's opening window and today's part of the wait — six
+/// sessions of `M1` over the universe would be ≈ 2 GB). Capacities, not
+/// warmups: readiness is unchanged (lead 97 2026-10-11, on WP-A's finding).
+fn setup_trigger_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
+    let regular = |timeframe: Timeframe, sessions: u64| -> Option<(Timeframe, usize)> {
+        let width = u64::try_from(super::interval_ns(timeframe)?).ok()?;
+        let per_session = REGULAR_SESSION_NS.div_ceil(width);
+        let depth = usize::try_from(per_session.checked_mul(sessions)?).ok()?;
+        Some((timeframe, depth))
+    };
+    let mut depths = Vec::new();
+    for member in active.members.values() {
+        let ir = &member.verified.compiled.frozen.ir;
+        let contract = &ir.data_contract;
+        let setups = contract
+            .required
+            .iter()
+            .chain(&contract.optional)
+            .any(|requirement| requirement.capability.0 == super::derive::SETUPS);
+        if !setups {
+            continue;
+        }
+        depths.extend(regular(Timeframe::M15, SETUP_WAIT_SESSIONS));
+        let trigger = ir.entry.trigger_tf;
+        let sessions = if trigger == Timeframe::M1 {
+            1
+        } else {
+            SETUP_WAIT_SESSIONS
+        };
+        if trigger != Timeframe::M15 {
+            depths.extend(regular(trigger, sessions));
+        }
+    }
+    depths
 }
 
 /// The `D1` depth the S04 grade reads (`derive_grade::daily_depth`), the

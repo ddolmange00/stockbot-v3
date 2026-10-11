@@ -1,18 +1,19 @@
 """E2 (d) 진입 시점 후보 파일 — E1 후보에서 진입 트리거만 신호 세션 종가로 바꾼다(사전등록 E2 §3 (d), 결과 전에 고정).
 
-    C:/stock/venv-dev/Scripts/python.exe -I -X utf8 scripts/research/e2_candidates.py
+    C:/stock/venv-dev/Scripts/python.exe -I -X utf8 scripts/research/e2_candidates.py [<root>]   # 기본 data/research/l2-e1
 
 * R0 카탈로그 대조(variant N1A2: 다음 세션 시가) → `AT_CLOSE`(결정 세션 T 종가), variant `CLA2`.
 * T3 쌍(A5 T3 · A8 T3 · E1 · E2 · E3 T3): `T3_NEXT_SESSION`(확인 다음 세션 DAY LIMIT) → `CLOSE_CONFIRM`(확인 종가), variant `CLOSE`.
 * T6 쌍(E4 · F3 · E3 T6): `T6_ONE_SHOT`(준비 다음 세션 한 번) → `AT_CLOSE`(신호 봉 종가), variant `CLOSE`.
 나머지 칸(E·X·대기·쿨다운)은 그대로 — 같은 신호, 진입만 다르다. 기준 = E1 M0C8 실행의 같은 (종목, 결정일, 쌍) 행.
-산출 = data/research/l2-e1/candidates_KR.e2d.parquet (+ .summary.json).
+산출 = <root>/candidates_KR.e2d.parquet (+ .summary.json); E1′ 기준이면 root = data/research/l2-e1p(E1 사전등록 v2.3 §10-6).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import pyarrow as pa
@@ -38,6 +39,10 @@ def swapped(t: pa.Table, trigger: str, variant: str) -> pa.Table:
 
 
 def main() -> None:
+    global OUT, SOURCE, TARGET
+    if len(sys.argv) > 1:
+        OUT = Path(sys.argv[1])
+        SOURCE, TARGET = OUT / "candidates_KR.parquet", OUT / "candidates_KR.e2d.parquet"
     t = pq.read_table(SOURCE)
     catalog_r0 = pc.and_(pc.starts_with(t["source"], "R0_"),
                          pc.and_(pc.match_substring(t["source"], ":"), pc.equal(t["variant"], "N1A2")))
