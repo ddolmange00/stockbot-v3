@@ -55,12 +55,14 @@ def _supports_break_verdicts() -> bool:
         stockcore.canonical_partition("break_verdicts", "2026-06-02", market="US")
     except (ValueError, RuntimeError):
         return False
-    return True
+    # The dry run validates through the commit's rule (2026-10-11): a wheel without
+    # `lake_validate_rows` predates it.
+    return hasattr(stockcore, "lake_validate_rows")
 
 
 needs_wheel = pytest.mark.skipif(
     not _supports_break_verdicts(),
-    reason="설치된 stockcore 휠이 break_verdicts 를 모른다 — 배포 게이트의 새 휠에서 돈다",
+    reason="설치된 stockcore 휠이 break_verdicts·lake_validate_rows 를 모른다 — 배포 게이트의 새 휠에서 돈다",
 )
 
 
@@ -349,3 +351,38 @@ def test_a_ticker_neither_instant_knows_resolves_at_its_lane_last_bar(monkeypatc
     resolved, refused = fact_check.resolve_checked("lake", "US", [("FLZH", "2026-03-23", checked)])
     assert resolved == {}
     assert ("FLZH", "2026-03-23") in refused
+
+
+@needs_wheel
+def test_a_lane_resolved_verdict_passes_the_commit_rule() -> None:
+    """The dry run judges rows by the commit's own rule (2026-10-11: a LANE row the installed wheel
+    refused was reported green): a LANE-resolved row passes `lake_validate_rows`, an unknown
+    resolution instant is refused there, before any commit."""
+    row = {
+        "verdict_id": "US:US-000014190:2026-03-23:r0",
+        "market": "US",
+        "instrument_id": "US-000014190",
+        "ticker": "FLZH",
+        "id_resolved_at": "LANE",
+        "session_date": "2026-03-23",
+        "verdict": "REAL_MOVE",
+        "evidence_url": "https://example.com/flzh",
+        "evidence_kind": "news",
+        "evidence_summary": "checked",
+        "confidence": "HIGH",
+        "checker": "fixture",
+        "notes": None,
+        "source_id": "fact_check",
+        "source_revision": "fixture@sha256:0",
+        "checked_at_ns": ns(datetime(2026, 10, 10, 8, 35, tzinfo=UTC)),
+        "available_at_ns": ns(datetime(2026, 10, 10, 8, 35, tzinfo=UTC)),
+        "ingested_at_ns": ns(datetime(2026, 10, 10, 9, 0, tzinfo=UTC)),
+        "revision": 0,
+        "supersedes": None,
+    }
+    partition = stockcore.canonical_partition("break_verdicts", "2026-03-23", market="US")
+    assert stockcore.lake_validate_rows("break_verdicts", partition, [row]) == 1
+    with pytest.raises(ValueError):
+        stockcore.lake_validate_rows(
+            "break_verdicts", partition, [{**row, "id_resolved_at": "TODAY"}]
+        )

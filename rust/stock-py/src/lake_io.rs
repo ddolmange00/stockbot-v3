@@ -1893,6 +1893,20 @@ fn commit_rows(
     Ok(summary)
 }
 
+/// canonical source 행을 **쓰지 않고** 커밋과 같은 규칙으로 검증한다 — 접기(collapse) 뒤의 행에
+/// `stock_lake::schema::validate_rows`(dataset 별 행 규칙·파티션 대조). job 의 dry-run 이 실제 커밋이
+/// 거부할 행을 통과로 보고하지 않게(2026-10-11: `id_resolved_at = LANE` 이 dry-run 은 녹색, 커밋은 거부).
+/// 반환 = 접힌 뒤 행 수. 거부는 `ValueError`.
+#[pyfunction]
+fn lake_validate_rows(dataset: &str, partition: &str, rows: &Bound<'_, PyAny>) -> PyResult<usize> {
+    let (schema_version, _) = canonical_binding(dataset)?;
+    let contract = lake_schema::expected_schema(dataset, schema_version).map_err(lake_err)?;
+    let batch = rows_to_batch(&contract, rows)?;
+    let (batches, _) = stock_lake::commit::collapse_rows(dataset, &[batch]).map_err(lake_err)?;
+    validate_rows_arg(dataset, partition, &batches)?;
+    Ok(batches.iter().map(RecordBatch::num_rows).sum())
+}
+
 /// 커밋된 generation 의 canonical source 행을 읽는다 (S8 E-5c).
 ///
 /// 반환 = `{"generation", "rows", "quarantined", "source_revisions"}` — `lake_read_bars` 와
@@ -2207,6 +2221,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_commit_bars, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_bars, m)?)?;
     m.add_function(wrap_pyfunction!(lake_commit_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_validate_rows, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_rows, m)?)?;
     m.add_function(wrap_pyfunction!(investor_flows_window, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_partition, m)?)?;

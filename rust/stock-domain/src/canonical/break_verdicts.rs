@@ -11,11 +11,14 @@
 //! the checked ticker resolved to — a verdict follows the instrument through a
 //! later rename. `id_resolved_at` says at which instant
 //! ([`BREAK_VERDICT_RESOLUTIONS`]): `SESSION` (the master names the ticker on
-//! the session judged) or `CHECK` (the master's history does not reach the
+//! the session judged), `CHECK` (the master's history does not reach the
 //! session — the US master begins 2026-10-02 — and the ticker resolved at the
 //! check instant, the existing event-then-receipt rule of the US action
-//! sources). A writer never guesses: a ticker neither resolves, or two instants
-//! resolve to different ids, is no row. `ticker` keeps the spelling that was
+//! sources) or `LANE` (neither instant resolves it, and the ticker resolved at
+//! the last bar of the D1 lane named by it — the instant the price view maps
+//! that lane to an id at; a provider's history stored under a later ticker,
+//! e.g. FLZH's UGRO-era bars, 2026-10-11). A writer never guesses: a ticker no
+//! instant resolves, or two instants resolve to different ids, is no row. `ticker` keeps the spelling that was
 //! checked (evidence, not a key). One logical verdict = (market, instrument,
 //! session); a re-check is the next revision with `supersedes`, never an edit.
 //!
@@ -68,7 +71,7 @@ pub const BREAK_VERDICT_KINDS: [&str; 6] = [
 /// How sure the checker is of the evidence.
 pub const BREAK_VERDICT_CONFIDENCE: [&str; 3] = ["HIGH", "MEDIUM", "LOW"];
 /// The instant the ticker was resolved to the permanent id at (module doc).
-pub const BREAK_VERDICT_RESOLUTIONS: [&str; 2] = ["SESSION", "CHECK"];
+pub const BREAK_VERDICT_RESOLUTIONS: [&str; 3] = ["SESSION", "CHECK", "LANE"];
 
 /// One verdict (`break_verdicts.v1`, [`BREAK_VERDICTS_DATASET`]).
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -364,6 +364,14 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         ]
         for partition, rows in sorted(added.items())
     }
+    # The dry run judges every snapshot by the rule the commit applies (`stockcore.lake_validate_rows`,
+    # the same Rust validation), so a row the lake would refuse is not reported green (2026-10-11).
+    try:
+        for partition in sorted(added):
+            stockcore.lake_validate_rows(DATASET, partition, snapshots[partition])
+    except ValueError as exc:
+        print(f"[commit_break_verdicts] 행 규칙 거부: {exc}", file=sys.stderr)
+        return EXIT_INPUT
     if not args.apply:
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
         return EXIT_OK

@@ -128,6 +128,33 @@ fn verdicts_round_trip_under_their_market_and_session_year() {
     assert_eq!(commit(root.path(), PARTITION, &both, 1).expect("commit"), 2);
 }
 
+/// A ticker neither the judged session nor the check instant resolves is resolved at
+/// its D1 lane's last bar (`LANE`, lead 2026-10-11): such a row is the dataset's and
+/// round-trips like any other.
+#[test]
+fn a_lane_resolved_verdict_round_trips() {
+    let root = TempRoot::new("break-verdicts-lane");
+    let first = id(0);
+    let lane = BreakVerdictRow {
+        id_resolved_at: "LANE",
+        ..verdict(&first, 0, None)
+    };
+    let batch = break_verdicts_batch(&[lane]).expect("a LANE verdict");
+    assert_eq!(
+        commit(root.path(), PARTITION, &batch, 0).expect("commit"),
+        1
+    );
+    let outcome =
+        read_partition(root.path(), "break_verdicts", PARTITION, Verify::Sha256).expect("read");
+    let mut resolved = Vec::new();
+    visit_break_verdict_rows(&outcome.batches[0], |row| {
+        resolved.push(row.id_resolved_at.to_owned());
+        Ok(())
+    })
+    .expect("the reader's rows validate");
+    assert_eq!(resolved, ["LANE"]);
+}
+
 #[test]
 fn a_row_that_is_not_this_datasets_is_refused() {
     let first = id(0);
