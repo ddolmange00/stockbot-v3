@@ -858,10 +858,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   /** 셋업 상태(차트 겹침 — 형성 뒤 5세션까지). 버킷은 setupBucket, 러너 연결은 setupRunner. */
   setupState: {
-    READY: '준비 — 진입선 가까이',
-    TRIGGERED: '체결 — 진입선이 채워짐',
-    INVALIDATED: '무효 — 대기 중 무효선 이탈',
-    EXPIRED: '만료 — 5세션 안에 아무 일 없음',
+    READY: '성립 중 — 마지막 봉까지 셋업 유지',
+    TRIGGERED: '체결 — 마지막 판정 뒤 5봉 안에 진입선 채워짐',
+    INVALIDATED: '무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음',
+    EXPIRED: '만료 — 체결·무효 없이 셋업이 끝남',
   },
   /** 셋업 버킷(서버 — 다음 세션 준비 / 무효선까지 관찰) — 요약·거름의 짧은 말. */
   setupBucket: {

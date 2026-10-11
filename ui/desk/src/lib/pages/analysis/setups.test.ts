@@ -50,9 +50,9 @@ describe('범례 · 이름', () => {
     const [a2, c4, a7] = ov().items!;
     expect(setupName(a2)).toBe('박스 돌파(장중 진입선 돌파)');
     expect(setupLegend(a2)).toBe(
-      '박스 돌파(장중 진입선 돌파) · 준비 — 진입선 가까이 · E 277,000 X 268,000 H 263,500 · 진입선까지 0.17 ATR · 형성 2026-08-28 · 러너 보유 후보 · 진입 감시',
+      '박스 돌파(장중 진입선 돌파) · 성립 중 — 마지막 봉까지 셋업 유지 · E 277,000 X 268,000 H 263,500 · 진입선까지 0.17 ATR · 형성 2026-08-28 · 러너 보유 후보 · 진입 감시',
     );
-    expect(setupLegend(c4)).toContain('지지존 분할 매수(진입선 지정가 대기) · 무효 — 대기 중 무효선 이탈');
+    expect(setupLegend(c4)).toContain('지지존 분할 매수(진입선 지정가 대기) · 무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음');
     expect(setupLegend(c4)).toContain('형성 2026-08-27(시작은 창 밖)');
     expect(setupName(a7)).toBe('55일 채널 돌파(장중 진입선 돌파)');
     expect(itemKey(a7)).toBe('A7_DONCHIAN_55_T2');
