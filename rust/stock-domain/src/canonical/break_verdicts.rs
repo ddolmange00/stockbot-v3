@@ -1,5 +1,6 @@
 //! `break_verdicts.v1` — a fact-checked verdict on one session's close-ratio
-//! break of one instrument (owner decision 2026-10-10,
+//! break of one instrument, or on the session its ticker's lane changed
+//! security (`IDENTITY_CHANGE`, "What a verdict is") (owner decision 2026-10-10,
 //! `docs/research/2026-10-05-owner-decisions.md`: a US close-ratio break the
 //! corporate-action ledger does not explain is never cut by rule; it is flagged
 //! pending, checked per symbol against filings, exchange notices and news, and
@@ -26,12 +27,22 @@
 //!
 //! [`BREAK_VERDICT_KINDS`]: `REAL_MOVE` (a dated market event moved the price —
 //! the series stays continuous), `DATA_ERROR` (a stored bar is wrong — the
-//! price view cuts there until the bar is corrected), and the corporate-action
+//! price view cuts there until the bar is corrected), the corporate-action
 //! kinds the check found (`SPLIT`, `REVERSE_SPLIT`, `SPINOFF`, `OTHER_ACTION`)
 //! — those belong in `corporate_actions.v1` with their own evidence; the
-//! verdict only records that the break was checked. What each kind does to a
-//! series is the price view's rule (`stock_data::adjust::view`), not this
-//! dataset's.
+//! verdict only records that the break was checked — and `IDENTITY_CHANGE`.
+//!
+//! `IDENTITY_CHANGE` (5a lane identity survey, lead 2026-10-11) says the bars
+//! of the ticker's lane before this session are not this security's price
+//! series: another company's prints under a reused ticker, or the old shares a
+//! reorganization cancelled. The row's `ticker` is the lane, `session_date` is
+//! the new security's first session in it, and `instrument_id` is the security
+//! that took the lane over there (the lane's id now). Unlike the other kinds it
+//! does not answer a close-ratio break: a lane can change company across an
+//! ordinary-looking ratio (ARIS 2026-02-19, ×0.84).
+//!
+//! What each kind does to a series is the price view's rule
+//! (`stock_data::adjust::view`), not this dataset's.
 //!
 //! # Clocks
 //!
@@ -60,13 +71,14 @@ use crate::market::MarketId;
 /// Dataset name of `break_verdicts.v1`.
 pub const BREAK_VERDICTS_DATASET: &str = "break_verdicts";
 /// The verdicts a row may state (module doc, "What a verdict is").
-pub const BREAK_VERDICT_KINDS: [&str; 6] = [
+pub const BREAK_VERDICT_KINDS: [&str; 7] = [
     "REAL_MOVE",
     "DATA_ERROR",
     "SPLIT",
     "REVERSE_SPLIT",
     "SPINOFF",
     "OTHER_ACTION",
+    "IDENTITY_CHANGE",
 ];
 /// How sure the checker is of the evidence.
 pub const BREAK_VERDICT_CONFIDENCE: [&str; 3] = ["HIGH", "MEDIUM", "LOW"];

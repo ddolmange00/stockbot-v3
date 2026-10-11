@@ -447,6 +447,7 @@ fn cut_code(reason: &CutReason) -> String {
         }
         CutReason::UnexplainedBreak => "UNEXPLAINED_BREAK".to_string(),
         CutReason::VerifiedDataError { .. } => "VERIFIED_DATA_ERROR".to_string(),
+        CutReason::VerifiedIdentityChange { .. } => "VERIFIED_IDENTITY_CHANGE".to_string(),
         CutReason::FactorOutOfRange { kind, .. } => {
             format!("FACTOR_OUT_OF_RANGE:{}", kind.code())
         }

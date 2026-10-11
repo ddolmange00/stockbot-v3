@@ -52,6 +52,7 @@ fn book(kind: Option<BreakVerdictKind>, bars: &[Bar], checked: i64) -> PriceBasi
         .map(|kind| BreakVerdict {
             verdict_id: format!("US:{id}:r0"),
             instrument_id: id.to_string(),
+            ticker: "ABVX".to_string(),
             session_date: i32::try_from(bars[5].ts_ns() / DAY_NS).expect("date"),
             kind,
             available_at_ns: checked,

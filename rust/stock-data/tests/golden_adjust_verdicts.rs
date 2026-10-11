@@ -64,6 +64,7 @@ fn verdict(kind: BreakVerdictKind, instrument: &str, available_at_ns: i64) -> Br
     BreakVerdict {
         verdict_id: format!("US:{instrument}:2026-06-02:r0"),
         instrument_id: instrument.to_string(),
+        ticker: String::new(), // the kernel never reads it
         session_date: d("2026-06-02"),
         kind,
         available_at_ns,
@@ -397,4 +398,68 @@ fn a_data_error_verdict_does_not_cut_a_seam_the_view_joins() {
             }
         )]
     );
+}
+
+/// `IDENTITY_CHANGE` (5a lane identity survey, lead 2026-10-11): the lane's bars before the
+/// session are another security's. A break there (the ABVX lane, ×0.559 — B 2025-05-09 is
+/// ×0.41) is cut by the verdict; no break (×0.84 — ARIS 2026-02-19) is cut all the same, and a
+/// corrected bar does not heal it (unlike `DATA_ERROR`). With no bar on the session, the cut is
+/// at the first bar after it.
+#[test]
+fn an_identity_change_cuts_before_its_session_whatever_the_ratio() {
+    let change = [verdict(BreakVerdictKind::IdentityChange, US_ID, CHECKED)];
+    let when = at(CHECKED, ReplayMode::IdealPit);
+    let reason = CutReason::VerifiedIdentityChange {
+        verdict_id: "US:US-000000123:2026-06-02:r0".to_string(),
+    };
+
+    let broke = view(US_ID, MarketId::Us, &abvx(), &change, &when);
+    assert_eq!(broke.cuts.len(), 1, "{:?}", broke.cuts);
+    assert_eq!((broke.cuts[0].index, &broke.cuts[0].reason), (3, &reason));
+    assert!(broke.flags.is_empty(), "no pending flag: {:?}", broke.flags);
+    assert_eq!(broke.verdicts.len(), 1);
+    assert_eq!(broke.verdicts[0].index, 3);
+    assert_eq!(broke.verdicts[0].kind, BreakVerdictKind::IdentityChange);
+
+    let quiet = lane(&[
+        ("2026-05-28", 12_800),
+        ("2026-05-29", 12_900),
+        ("2026-06-01", 12_969),
+        ("2026-06-02", 10_900),
+        ("2026-06-03", 11_000),
+    ]);
+    let cut = view(US_ID, MarketId::Us, &quiet, &change, &when);
+    assert_eq!(cut.cuts.len(), 1, "{:?}", cut.cuts);
+    assert_eq!((cut.cuts[0].index, &cut.cuts[0].reason), (3, &reason));
+    assert!(cut.flags.is_empty());
+    assert_eq!(cut.verdicts.len(), 1);
+    assert_eq!(cut.segments(20).len(), 2);
+
+    let gap = lane(&[
+        ("2026-05-28", 12_800),
+        ("2026-05-29", 12_900),
+        ("2026-06-04", 10_900),
+        ("2026-06-05", 11_000),
+    ]);
+    let later = view(US_ID, MarketId::Us, &gap, &change, &when);
+    let at_index: Vec<usize> = later.cuts.iter().map(|c| c.index).collect();
+    assert_eq!(at_index, vec![2]);
+}
+
+/// Point in time: a replay of an instant before the check reads the lane as it was — the
+/// break pending, nothing cut.
+#[test]
+fn an_identity_change_cuts_only_from_its_check() {
+    let change = [verdict(BreakVerdictKind::IdentityChange, US_ID, CHECKED)];
+    let before = view(
+        US_ID,
+        MarketId::Us,
+        &abvx(),
+        &change,
+        &at(CHECKED - DAY_NS, ReplayMode::IdealPit),
+    );
+    assert!(before.cuts.is_empty(), "{:?}", before.cuts);
+    assert_eq!(before.flags.len(), 1);
+    assert_eq!(before.flags[0].reason, FlagReason::PendingVerification);
+    assert!(before.verdicts.is_empty());
 }
