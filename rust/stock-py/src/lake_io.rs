@@ -1205,7 +1205,7 @@ fn symbol_resolve(
     }
     let root_path = Path::new(root);
     let master = py
-        .detach(|| stock_symbol::arrow_io::load_committed(root_path, market))
+        .detach(|| stock_symbol::arrow_io::load_committed_cached(root_path, market))
         .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
     if master.events().is_empty() {
         return Err(PyRuntimeError::new_err(format!(
@@ -1264,7 +1264,7 @@ fn symbol_issuer_instruments(
     let scheme = stock_symbol::IssuerScheme::from_code(scheme).map_err(arg_err)?;
     let root_path = Path::new(root);
     let master = py
-        .detach(|| stock_symbol::arrow_io::load_committed(root_path, market))
+        .detach(|| stock_symbol::arrow_io::load_committed_cached(root_path, market))
         .map_err(|err| PyRuntimeError::new_err(err.to_string()))?;
     let out = PyList::empty(py);
     for code in &codes {

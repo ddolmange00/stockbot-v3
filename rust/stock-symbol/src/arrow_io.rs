@@ -36,8 +36,9 @@
 //! committed; one that does not is a rewrite of history, which is exactly what
 //! the check is for.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use arrow::array::{
     Array, ArrayRef, Int64Array, RecordBatch, StringArray, StringBuilder, UInt32Array,
@@ -489,6 +490,69 @@ pub fn load_master(
         events.extend(read.events);
     }
     crate::master::SymbolMaster::replay(events)
+}
+
+/// What a held master was read at: each committed period and its current generation.
+type MasterKey = Vec<(String, Option<u64>)>;
+
+/// A master read by [`load_committed_cached`], the key it was read at and how
+/// many times that slot has been read.
+struct HeldMaster {
+    key: MasterKey,
+    master: Arc<crate::master::SymbolMaster>,
+    loads: u64,
+}
+
+type HeldMasters = HashMap<(PathBuf, MarketId), HeldMaster>;
+
+fn held_masters() -> MutexGuard<'static, HeldMasters> {
+    static HELD: LazyLock<Mutex<HeldMasters>> = LazyLock::new(Mutex::default);
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// [`load_committed`], read once per set of committed generations and shared
+/// by the process: a later call while every period's current generation is
+/// the one read is the same master; a commit to any period (or a new one)
+/// reads it again. A caller that resolves per row — one filer's thousand SEC
+/// filings, each at its own acceptance instant — reads the ledger once, not
+/// once a row (2026-10-11: a US read and replay is 1.3–1.7 s).
+pub fn load_committed_cached(
+    root: &Path,
+    market: MarketId,
+) -> Result<Arc<crate::master::SymbolMaster>, SymbolError> {
+    let periods = committed_periods(root, market)?;
+    let key: MasterKey = periods
+        .iter()
+        .map(|period| Ok((period.clone(), current_generation(root, market, period)?)))
+        .collect::<Result<_, SymbolError>>()?;
+    let slot = (root.to_path_buf(), market);
+    if let Some(held) = held_masters().get(&slot)
+        && held.key == key
+    {
+        return Ok(Arc::clone(&held.master));
+    }
+    // Read outside the lock; a commit landing meanwhile leaves the held key
+    // older than what was read, so the next call reads again — never the reverse.
+    let master = Arc::new(load_master(root, market, &periods)?);
+    let mut held = held_masters();
+    let loads = held.get(&slot).map_or(0, |h| h.loads) + 1;
+    held.insert(
+        slot,
+        HeldMaster {
+            key,
+            master: Arc::clone(&master),
+            loads,
+        },
+    );
+    Ok(master)
+}
+
+/// How many times [`load_committed_cached`] has read the master of `market`
+/// under `root` (diagnostics and tests).
+pub fn cached_loads(root: &Path, market: MarketId) -> u64 {
+    held_masters()
+        .get(&(root.to_path_buf(), market))
+        .map_or(0, |h| h.loads)
 }
 
 /// Loads every committed period of `market` into one master.

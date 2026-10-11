@@ -265,6 +265,71 @@ fn a_committed_generation_rebuilds_the_same_master() {
 /// formed, `event_id` is still unique and the CAS still holds. The commit reads
 /// the committed generation back and refuses unless it is a byte-identical
 /// prefix.
+/// The shared read (`load_committed_cached`): while every period's generation
+/// is the one read, a call is served the same master without reading the lake;
+/// a commit is read again, and the master it gives is the one `load_committed`
+/// builds.
+#[test]
+fn a_cached_master_is_read_once_per_committed_generation() {
+    let root = TempRoot::new("arrow-cache");
+    let events = fixture_events();
+    let revisions = vec![stock_symbol::id_scheme_marker("canonical")];
+    let commit = |events: &[ListingEvent], prev: u64| {
+        arrow_io::commit(&CommitLedger {
+            root: root.path(),
+            market: MarketId::Kr,
+            period: "2026",
+            events,
+            writer_id: "golden-arrow",
+            source_revisions: &revisions,
+            expected_prev: prev,
+        })
+    };
+    commit(&events, 0).expect("first generation commits");
+    assert_eq!(arrow_io::cached_loads(root.path(), MarketId::Kr), 0);
+
+    let first = arrow_io::load_committed_cached(root.path(), MarketId::Kr).expect("reads");
+    let again = arrow_io::load_committed_cached(root.path(), MarketId::Kr).expect("reads");
+    assert!(
+        std::sync::Arc::ptr_eq(&first, &again),
+        "the same master, not read again"
+    );
+    assert_eq!(arrow_io::cached_loads(root.path(), MarketId::Kr), 1);
+    assert_eq!(
+        first.events(),
+        arrow_io::load_committed(root.path(), MarketId::Kr)
+            .expect("reads")
+            .events()
+    );
+
+    let mut grown = events.clone();
+    grown.push(
+        Draft::listed(
+            "krx-035720",
+            &id(MarketId::Kr, 3),
+            Venue::Krx,
+            "035720",
+            day(60),
+        )
+        .ingested(day(60))
+        .build(),
+    );
+    commit(&grown, 1).expect("appending commits");
+    let after = arrow_io::load_committed_cached(root.path(), MarketId::Kr).expect("reads");
+    assert!(
+        !std::sync::Arc::ptr_eq(&first, &after),
+        "a new generation is read again"
+    );
+    assert_eq!(arrow_io::cached_loads(root.path(), MarketId::Kr), 2);
+    assert_eq!(after.events().len(), first.events().len() + 1);
+    assert_eq!(
+        after.events(),
+        arrow_io::load_committed(root.path(), MarketId::Kr)
+            .expect("reads")
+            .events()
+    );
+}
+
 #[test]
 fn a_commit_that_rewrites_or_drops_a_committed_event_is_refused() {
     let root = TempRoot::new("append-only");

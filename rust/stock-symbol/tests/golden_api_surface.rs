@@ -81,6 +81,8 @@ fn the_public_function_surface_is_pinned() {
                 "read",
                 "committed_periods",
                 "load_master",
+                "load_committed_cached",
+                "cached_loads",
                 "load_committed",
             ],
         ),
