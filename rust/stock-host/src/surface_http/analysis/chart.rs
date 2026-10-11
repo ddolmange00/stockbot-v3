@@ -437,6 +437,85 @@ impl Row {
     }
 }
 
+/// One bar as a [`Month`] keeps it: 48 bytes instead of a [`Row`]'s 72 (the
+/// month index holds every daily bar of both markets — 20.1 M rows,
+/// 2026-10-11). Lossless: a row whose values do not fit ([`Packed::of`]) is
+/// kept whole in [`Month::wide`] and this one only marks it. Read back as a
+/// [`Row`] ([`Month::row`]).
+#[derive(Clone, Copy, Debug)]
+struct Packed {
+    close: i64,
+    volume: i64,
+    turnover_raw: i64,
+    /// Bar start, whole Unix seconds.
+    ts_s: u32,
+    /// `open − close`, `high − close`, `low − close` in ticks.
+    d_open: i32,
+    d_high: i32,
+    d_low: i32,
+    /// Index into [`Month::available`].
+    available: u16,
+    revision: u8,
+    scale: u8,
+    /// Index into [`Month::qualities`].
+    quality: u8,
+    /// As [`Row::source`].
+    source: u8,
+    /// [`WIDE`] when the row is in [`Month::wide`].
+    flags: u8,
+}
+
+/// [`Packed::flags`]: the row did not fit and is kept whole.
+const WIDE: u8 = 1;
+
+const _: () = assert!(std::mem::size_of::<Packed>() == 48);
+
+impl Packed {
+    /// The marker of a row kept whole.
+    const WIDE: Packed = Packed {
+        close: 0,
+        volume: 0,
+        turnover_raw: 0,
+        ts_s: 0,
+        d_open: 0,
+        d_high: 0,
+        d_low: 0,
+        available: 0,
+        revision: 0,
+        scale: 0,
+        quality: 0,
+        source: 0,
+        flags: WIDE,
+    };
+
+    /// `row` narrowed, `available` its index in the month's table — `None`
+    /// when a value does not fit (a bar start off a whole second, a price
+    /// spread past `i32` ticks, a revision or quality index past a byte, an
+    /// availability the table could not index).
+    fn of(row: &Row, available: Option<u16>) -> Option<Packed> {
+        const NS: i64 = 1_000_000_000;
+        let ts_s = (row.ts_ns.rem_euclid(NS) == 0)
+            .then(|| u32::try_from(row.ts_ns.div_euclid(NS)).ok())
+            .flatten()?;
+        let delta = |v: i64| v.checked_sub(row.close).and_then(|d| i32::try_from(d).ok());
+        Some(Packed {
+            close: row.close,
+            volume: row.volume,
+            turnover_raw: row.turnover_raw,
+            ts_s,
+            d_open: delta(row.open)?,
+            d_high: delta(row.high)?,
+            d_low: delta(row.low)?,
+            available: available?,
+            revision: u8::try_from(row.revision).ok()?,
+            scale: row.scale,
+            quality: u8::try_from(row.quality).ok()?,
+            source: row.source,
+            flags: 0,
+        })
+    }
+}
+
 /// One month partition at one generation, verified and decoded: every
 /// instrument's rows in one contiguous slice (time order, one row per bar
 /// label — the highest revision), found through `index`.
@@ -455,8 +534,57 @@ struct Month {
     sessions: Box<[i32]>,
     /// `instrument → (start, len)` in `rows`.
     index: HashMap<Box<str>, (u32, u32)>,
-    rows: Box<[Row]>,
+    rows: Box<[Packed]>,
+    /// The `available_ns` values [`Packed::available`] indexes, ascending.
+    available: Box<[i64]>,
+    /// `(index in rows, row)` of the rows kept whole ([`WIDE`]), by index.
+    wide: Box<[(u32, Row)]>,
 }
+
+/// The rows of one instrument in a [`Month`], read back as [`Row`]s.
+#[derive(Clone, Debug)]
+struct Rows<'a> {
+    month: &'a Month,
+    start: usize,
+    end: usize,
+}
+
+impl<'a> Rows<'a> {
+    fn is_empty(&self) -> bool {
+        self.start == self.end
+    }
+
+    fn iter(&self) -> Rows<'a> {
+        self.clone()
+    }
+}
+
+impl Iterator for Rows<'_> {
+    type Item = Row;
+
+    fn next(&mut self) -> Option<Row> {
+        (self.start < self.end).then(|| {
+            self.start += 1;
+            self.month.row(self.start - 1)
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.end - self.start;
+        (left, Some(left))
+    }
+}
+
+impl DoubleEndedIterator for Rows<'_> {
+    fn next_back(&mut self) -> Option<Row> {
+        (self.start < self.end).then(|| {
+            self.end -= 1;
+            self.month.row(self.end)
+        })
+    }
+}
+
+impl ExactSizeIterator for Rows<'_> {}
 
 impl Month {
     fn row_count(&self) -> usize {
@@ -464,11 +592,50 @@ impl Month {
     }
 
     /// The rows of `symbol` (empty when the partition has none).
-    fn of(&self, symbol: &str) -> &[Row] {
-        self.index.get(symbol).map_or(&[], |&(start, len)| {
-            let start = start as usize;
-            &self.rows[start..start + len as usize]
-        })
+    fn of(&self, symbol: &str) -> Rows<'_> {
+        let (start, len) = self
+            .index
+            .get(symbol)
+            .map_or((0, 0), |&(start, len)| (start as usize, len as usize));
+        Rows {
+            month: self,
+            start,
+            end: start + len,
+        }
+    }
+
+    /// Row `i` of `rows`, as decoded.
+    fn row(&self, i: usize) -> Row {
+        let p = self.rows[i];
+        if p.flags & WIDE != 0 {
+            let at = u32::try_from(i).unwrap_or(u32::MAX);
+            let found = self
+                .wide
+                .binary_search_by_key(&at, |(index, _)| *index)
+                .expect("a row marked wide is kept whole");
+            return self.wide[found].1;
+        }
+        Row {
+            ts_ns: i64::from(p.ts_s) * 1_000_000_000,
+            open: p.close + i64::from(p.d_open),
+            high: p.close + i64::from(p.d_high),
+            low: p.close + i64::from(p.d_low),
+            close: p.close,
+            volume: p.volume,
+            turnover_raw: p.turnover_raw,
+            available_ns: self.available[usize::from(p.available)],
+            revision: u32::from(p.revision),
+            scale: p.scale,
+            quality: u16::from(p.quality),
+            source: p.source,
+        }
+    }
+
+    /// Bytes the rows take (packed rows, the rows kept whole, the availability table).
+    fn row_bytes(&self) -> usize {
+        self.rows.len() * std::mem::size_of::<Packed>()
+            + self.wide.len() * std::mem::size_of::<(u32, Row)>()
+            + self.available.len() * std::mem::size_of::<i64>()
     }
 }
 
@@ -589,6 +756,7 @@ fn decode_partition(
         }
     }
     drop(keyed);
+    let (rows, available, wide) = pack(&rows);
     let id_schemes = committed
         .source_revisions
         .iter()
@@ -604,8 +772,47 @@ fn decode_partition(
         sources,
         sessions: sessions.into_boxed_slice(),
         index,
-        rows: rows.into_boxed_slice(),
+        rows,
+        available,
+        wide,
     }))
+}
+
+/// A month's rows as it keeps them: packed, the availability table, the rows kept whole.
+type PackedRows = (Box<[Packed]>, Box<[i64]>, Box<[(u32, Row)]>);
+
+/// `rows` packed ([`Packed`]); a row that does not fit is kept whole.
+fn pack(rows: &[Row]) -> PackedRows {
+    let mut available: Vec<i64> = rows.iter().map(|r| r.available_ns).collect();
+    available.sort_unstable();
+    available.dedup();
+    // The values a u16 indexes; a row available at a later value is kept whole.
+    available.truncate(usize::from(u16::MAX) + 1);
+    let mut packed = Vec::with_capacity(rows.len());
+    let mut wide = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let at = available
+            .binary_search(&row.available_ns)
+            .ok()
+            .and_then(|at| u16::try_from(at).ok());
+        let fits = Packed::of(row, at);
+        match (fits, u32::try_from(i)) {
+            (Some(p), _) => packed.push(p),
+            (None, Ok(i)) => {
+                packed.push(Packed::WIDE);
+                wide.push((i, *row));
+            }
+            // Past u32 rows: never reached — a partition that large is refused
+            // before it is decoded (INTRADAY_MAX_PARTITION_ROWS; a D1 month
+            // holds about 150 k).
+            (None, Err(_)) => unreachable!("a month of more than u32::MAX rows"),
+        }
+    }
+    (
+        packed.into_boxed_slice(),
+        available.into_boxed_slice(),
+        wide.into_boxed_slice(),
+    )
 }
 
 /// The market code of a `market=<M>/…` partition (`KR` when it names none).
@@ -655,9 +862,15 @@ impl D1Index {
             .sum()
     }
 
-    /// Bytes the held rows take (row size × rows; map and key overhead aside).
+    /// Bytes the held rows take (packed rows, the rows kept whole, the
+    /// availability tables; map and key overhead aside).
     pub fn row_bytes(&self) -> usize {
-        self.rows() * std::mem::size_of::<Row>()
+        self.months
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|m| m.row_bytes())
+            .sum()
     }
 
     /// Months held.
@@ -935,9 +1148,10 @@ impl Month {
             }
             if let (Ok(start), Ok(len)) = (u32::try_from(rows.len()), u32::try_from(of.len())) {
                 index.insert(symbol.clone(), (start, len));
-                rows.extend_from_slice(of);
+                rows.extend(of);
             }
         }
+        let (rows, available, wide) = pack(&rows);
         Month {
             generation: self.generation,
             schema: self.schema.clone(),
@@ -947,7 +1161,9 @@ impl Month {
             sources: self.sources.clone(),
             sessions: self.sessions.clone(),
             index,
-            rows: rows.into_boxed_slice(),
+            rows,
+            available,
+            wide,
         }
     }
 }
@@ -2569,10 +2785,10 @@ fn read_intraday(
                                 by_ts.insert(
                                     row.ts_ns,
                                     Minute {
-                                        row: *row,
+                                        row,
                                         trade_date: local.format("%Y-%m-%d").to_string(),
                                         quality: lake_minute_quality(
-                                            market_id, source_id, label, row,
+                                            market_id, source_id, label, &row,
                                         ),
                                         // TODO(early-close): the chart reader holds no
                                         // dated calendar, so a lake minute is sessioned on
@@ -3012,11 +3228,11 @@ fn read_extended(
                         by_ts.insert(
                             row.ts_ns,
                             Minute {
-                                row: *row,
+                                row,
                                 trade_date: local_datetime(row.ts_ns, tz)
                                     .format("%Y-%m-%d")
                                     .to_string(),
-                                quality: lake_minute_quality(market_id, source_id, label, row),
+                                quality: lake_minute_quality(market_id, source_id, label, &row),
                                 session: Some(session.code()),
                                 source: Source::Lake,
                                 basis: RowBasis::of(market_id, source_id),
@@ -3239,7 +3455,7 @@ fn assemble_daily(
             match by_ts.get(&row.ts_ns) {
                 Some((kept, _)) if kept.revision >= row.revision => {}
                 _ => {
-                    by_ts.insert(row.ts_ns, (*row, month));
+                    by_ts.insert(row.ts_ns, (row, month));
                 }
             }
         }
@@ -4233,6 +4449,54 @@ mod completion_tests {
             quality: 0,
             source: NO_SOURCE,
         }
+    }
+
+    /// A month's rows read back from the packed form are the rows decoded,
+    /// value for value — the rows that fit and the ones kept whole (a bar
+    /// start off a whole second, a spread past i32 ticks as the US
+    /// yfinance-adjusted reverse-split histories have, a revision or quality
+    /// index past a byte, an availability past the u16 table).
+    #[test]
+    fn packed_rows_read_back_as_the_rows_decoded() {
+        let mut rows: Vec<Row> = (0..70_000).map(row).collect();
+        rows[1].ts_ns += 1;
+        rows[2].high = rows[2].close + i64::from(i32::MAX) + 1;
+        rows[3].low = rows[3].close - i64::from(i32::MAX) - 2;
+        rows[4].close = 4_252_499_968_000_000;
+        rows[4].open = 7_912_687_534_080_000;
+        rows[5].revision = 256;
+        rows[6].quality = 256;
+        rows[7].turnover_raw = 8_778_082_507_000;
+        rows[8].ts_ns = -60_000_000_000;
+        let (packed, available, wide) = pack(&rows);
+        let month = Month {
+            generation: 1,
+            schema: String::new(),
+            id_schemes: Vec::new(),
+            quarantined: Vec::new(),
+            qualities: Vec::new(),
+            sources: Vec::new(),
+            sessions: Box::new([]),
+            index: HashMap::from([(Box::from("X"), (0, u32::try_from(rows.len()).unwrap()))]),
+            rows: packed,
+            available,
+            wide,
+        };
+        // 70,000 distinct availabilities: the last 4,464 past the u16 table, plus rows 1–6 and 8.
+        assert_eq!(month.wide.len(), 4_464 + 7);
+        let back: Vec<Row> = month.of("X").collect();
+        assert_eq!(back.len(), rows.len());
+        for (i, (a, b)) in rows.iter().zip(&back).enumerate() {
+            assert_eq!(format!("{a:?}"), format!("{b:?}"), "row {i}");
+        }
+        let reversed: Vec<Row> = month.of("X").rev().collect();
+        assert_eq!(
+            format!("{:?}", reversed[0]),
+            format!("{:?}", rows[rows.len() - 1])
+        );
+        assert_eq!(month.of("X").len(), rows.len());
+        assert!(month.of("Y").is_empty());
+        assert!(month.row_bytes() < rows.len() * std::mem::size_of::<Row>());
     }
 
     #[test]
