@@ -7,8 +7,9 @@
     C:/stock/venv-dev/Scripts/python.exe scripts/research/l2_candidates.py build --market KR   # 후보 파일 + 요약
 
 * 모집단 = scan-setups members(판정한 lane) 중 보통주(6자 코드 끝 0)·실거래 종가 ≥ 1,000원·20세션 평균 거래대금 ≥ 10억원.
-* 카탈로그 = scan-setups 의 (셋업, 타이밍) 쌍마다 그 행의 E·X·타이밍 그대로(변형 없음): T1·T2·T5 → LINE_CROSS(추격 500bp,
-  `setups::CHASE_CAP`) · T3 → CLOSE_CONFIRM(T 에 이미 확인이면 T 종가) · T4 → LIMIT_AT_LINE · T6 → AT_CLOSE, 대기 5세션(러너 TTL).
+* 카탈로그 = scan-setups 의 (셋업, 타이밍) 쌍 중 러너가 후보로 만드는 행(STR-31 §1 candidate-shaped: READY ∧ 근접 ∧
+  관측 전용 아님 — C5 포함)만, 그 행의 E·X 그대로(변형 없음). 진입은 STR-31 §4 커널의 일봉 근사: T1·T2·T5 → LINE_CROSS
+  (DAY LIMIT ⌊E(1+chase)⌋, chase = §2 패키지 값) · T3 → T3_NEXT_SESSION · T4 → LIMIT_AT_LINE · T6 → T6_ONE_SHOT, 대기 5세션.
 * 앵커 연구 = BASE(러너 두 검출기 T 발화) · C6(급등일 저가 포함) · P1/P2(전조 all1/all2, 오늘 뷰에서 mover_features 정의로
   재계산) × 트리거 3 × 앵커 2~3.
 * 같은 집합·같은 종목은 마지막으로 남긴 후보로부터 20세션 안 재신호를 버린다(mover_management_sim 과 같은 규칙).
@@ -45,8 +46,9 @@ SCAN_EXE = Path(r"C:\stock\bin\stock-analysis.exe")
 PREREG = "docs/research/2026-10-11-discovery-sets-l2/PREREGISTRATION.md"
 SEED = 20261011
 COOLDOWN = 20
-WINDOW = 5  # 미체결 시나리오 TTL 5거래일(STRATEGY §4) — 카탈로그 대기
-CATALOG_CHASE_BP = 500  # setups::CHASE_CAP
+WINDOW = 5  # 미체결 시나리오 TTL 5거래일(STRATEGY §4, STR-31 §2 expiry) — 카탈로그 대기
+READY_ATR = 0.5  # setups::READY_ATR — STR-31 §1 candidate-shaped 근접
+CATALOG_CHASE = 0.05  # setups::CHASE_CAP — within_reach 의 돌파형 상한(근접 판정용, 주문 상한 아님)
 MIN_TURNOVER = {"KR": 1.0e9}
 MIN_PRICE = {"KR": 1000.0}
 FIRST_DECISION = {"KR": 20110103}
@@ -59,14 +61,50 @@ PRECURSORS = {
 }
 TRIGGERS = (("N1", "NEXT_OPEN", 1), ("PH", "PRIOR_HIGH_STOP", 3), ("RV", "REVERSAL_CLOSE", 3))
 ANCHORS = (("A1", "LAST_N_LOW", 1), ("A2", "LAST_N_LOW", 2))
+# STR-31 §4 일봉 근사: T1·T2·T5 = DAY LIMIT ⌊E(1+chase)⌋ · T3 = 확인 종가 다음 세션 · T4 = E 지정가 · T6 = 첫 세션 한 번
 TIMING_TRIGGER = {
-    "T1_OPEN_RANGE": ("LINE_CROSS", CATALOG_CHASE_BP),
-    "T2_LINE_CROSS": ("LINE_CROSS", CATALOG_CHASE_BP),
-    "T5_SIGNAL_BAR": ("LINE_CROSS", CATALOG_CHASE_BP),
-    "T3_CLOSE_CONFIRM": ("CLOSE_CONFIRM", None),
-    "T4_LIMIT_AT_LINE": ("LIMIT_AT_LINE", None),
-    "T6_AT_CLOSE": ("AT_CLOSE", None),
+    "T1_OPEN_RANGE": "LINE_CROSS",
+    "T2_LINE_CROSS": "LINE_CROSS",
+    "T5_SIGNAL_BAR": "LINE_CROSS",
+    "T3_CLOSE_CONFIRM": "T3_NEXT_SESSION",
+    "T4_LIMIT_AT_LINE": "LIMIT_AT_LINE",
+    "T6_AT_CLOSE": "T6_ONE_SHOT",
 }
+# STR-31 §2: 쌍 → 패키지와 그 추격 상한(bp, T4 제외)
+PACKAGES = {
+    "S04_SWING_BREAKOUT@1.5.0": (300, [
+        ("A1_52W_HIGH", "T2"), ("A2_BOX_BREAKOUT", "T2"), ("A3_CUP_HANDLE", "T2"), ("A3_VCP", "T2"),
+        ("A3_DOUBLE_BOTTOM", "T2"), ("A3_FLAT_BASE", "T2"), ("A4_TIGHT_AFTER_MOVE", "T2"),
+        ("A5_HIGH_TIGHT_FLAG", "T2"), ("A6_DONCHIAN_20", "T2"), ("A7_DONCHIAN_55", "T2"),
+        ("A9_CONVERGING_LINES", "T2"), ("A5_HIGH_TIGHT_FLAG", "T3"), ("A8_STAGE2_WEEKLY", "T3")]),
+    "S04_SWING_RETEST@1.0.0": (None, [("B1_PIVOT_RETEST", "T4"), ("B2_FLIP_RETEST", "T4")]),
+    "S03S_SWING_PULLBACK_BUY@1.0.0": (100, [
+        ("C2_EMA10_PULLBACK", "T4"), ("C2_EMA21_PULLBACK", "T4"), ("C3_SMA50_FIRST_TOUCH", "T4"),
+        ("C4_SUPPORT_ZONE", "T4"), ("D1_BOX_BOTTOM", "T4"), ("D2_CONFLUENCE_ZONE", "T4"),
+        ("C5_H2_PULLBACK", "T5")]),
+    "S06_SWING_TREND_FOLLOW@1.0.0": (100, [("C6_SURGE_PULLBACK", "T4"), ("C1_HOLY_GRAIL", "T5")]),
+    "S09_VALUE_PULLBACK_BUY@1.0.0": (100, [
+        ("E3_CRR_RECLAIM", "T3"), ("E3_CRR_RECLAIM", "T6"), ("E4_RSI2_OVERSOLD", "T6"),
+        ("D3_DOWNTREND_SUPPORT_LADDER", "T4")]),
+    "S10_WYCKOFF_SPRING@1.0.0": (150, [("E1_SPRING", "T3"), ("E2_FAILED_BREAKDOWN", "T3")]),
+    "S07_EVENT_GAP_FILL@1.0.0": (150, [("F3_GAPDOWN_RECLAIM", "T6")]),
+    "S08_EVENT_CONTINUATION@1.0.0": (300, [("F1_EPISODIC_PIVOT", "T1"), ("F2_POST_GAP_PULLBACK", "T4")]),
+}
+PAIR_PACKAGE = {pair: (pkg, chase) for pkg, (chase, pairs) in PACKAGES.items() for pair in pairs}
+# STR-31 §5: 하네스 v1(단일 트랜치)로 자기 기대값이 안 나오는 쌍 — S04 1.5.0 T2 전부(스타터) · C4 · D2 · D3(사다리)
+LADDER_DEPENDENT = {pair for pair in PACKAGES["S04_SWING_BREAKOUT@1.5.0"][1] if pair[1] == "T2"} | {
+    ("C4_SUPPORT_ZONE", "T4"), ("D2_CONFLUENCE_ZONE", "T4"), ("D3_DOWNTREND_SUPPORT_LADDER", "T4")}
+
+
+def within_reach(timing: str, entry: np.ndarray, x: np.ndarray, close: np.ndarray, atr: np.ndarray) -> np.ndarray:
+    """`setups::within_reach` 그대로 — STR-31 §1 candidate-shaped = READY ∧ 이것 ∧ 관측 전용 아님(C5 포함)."""
+    if timing in ("T1_OPEN_RANGE", "T2_LINE_CROSS", "T5_SIGNAL_BAR"):
+        return ((entry - close) <= READY_ATR * atr) & (close <= entry * (1.0 + CATALOG_CHASE))
+    if timing == "T4_LIMIT_AT_LINE":
+        return (close >= entry - 0.25 * atr) & ((close - entry) <= READY_ATR * atr)
+    if timing == "T3_CLOSE_CONFIRM":
+        return ((entry - close) <= READY_ATR * atr) & (close >= x)
+    return np.ones(len(entry), dtype=bool)
 EPOCH = pd.Timestamp("1970-01-01")
 SCHEMA = pa.schema([
     ("candidate_id", pa.string()), ("instrument", pa.string()), ("decided", pa.int32()), ("source", pa.string()),
@@ -129,7 +167,7 @@ def load_scan(market: str, keyed: pd.MultiIndex | None = None) -> tuple[pd.DataF
             continue
         mpath = path.with_suffix(".members.parquet")
         r = pq.read_table(path, columns=["as_of", "instrument", "setup", "timing", "fired", "entry",
-                                          "invalidation"]).to_pandas()
+                                          "invalidation", "close", "atr", "bucket"]).to_pandas()
         r["setup"] = r["setup"].astype("category")
         r["timing"] = r["timing"].astype("category")
         rows.append(r)
@@ -263,23 +301,34 @@ def build(market: str) -> None:
     rows: list[dict] = []
     summary: dict = {"catalog": {}, "anchor_study": {}, "controls": {}}
 
-    # 카탈로그: (셋업, 타이밍) 쌍마다 그 행 그대로
+    # 카탈로그: (셋업, 타이밍) 쌍마다 러너가 후보로 만드는 행(candidate-shaped)만, 그 행의 E·X 그대로
     for (setup, timing), g in r.groupby(["setup", "timing"], observed=True):
+        timing = str(timing)
         if timing not in TIMING_TRIGGER:
             continue
-        trigger, chase = TIMING_TRIGGER[str(timing)]
-        pair = f"{setup}:{str(timing)[:2]}"
+        key = (str(setup), timing[:2])
+        if key not in PAIR_PACKAGE:
+            log(f"  {setup}:{timing[:2]}: STR-31 §2 표에 없음 — 건너뜀")
+            continue
+        package, chase = PAIR_PACKAGE[key]
+        trigger = TIMING_TRIGGER[timing]
+        pair = f"{setup}:{timing[:2]}"
+        shaped = (g["bucket"].astype(str) == "READY").to_numpy() & within_reach(
+            timing, g["entry"].to_numpy(), g["invalidation"].to_numpy(), g["close"].to_numpy(), g["atr"].to_numpy())
+        g = g[shaped]
         kept = cooldown(g[["decided", "instrument", "entry", "invalidation", "fired"]], index_of)
         for inst, d, e, x, fired in zip(kept["instrument"], kept["decided"], kept["entry"], kept["invalidation"],
                                         kept["fired"], strict=True):
             rows.append({"candidate_id": f"{pair}|OWN|{inst}|{int(d)}", "instrument": inst, "decided": int(d),
-                         "source": pair, "variant": "OWN", "trigger": trigger, "window": WINDOW,
+                         "source": pair, "variant": "OWN", "trigger": trigger,
+                         "window": 1 if trigger == "T6_ONE_SHOT" else WINDOW,
                          "entry_line": float(e), "x_rule": "GIVEN", "x_from": None, "x_to": None,
                          "x_given": float(x), "x_sessions": None, "chase_bp": chase, "fired": bool(fired)})
         ctl, n_ctl = control_rows(kept, pool, pair, (ANCHORS[1],), (TRIGGERS[0],))
         rows += ctl
-        summary["catalog"][pair] = {"raw": int(len(g)), "kept": int(len(kept)), "trigger": trigger,
-                                    "chase_bp": chase}
+        summary["catalog"][pair] = {"shaped": int(len(g)), "kept": int(len(kept)), "trigger": trigger,
+                                    "package": package, "chase_bp": chase,
+                                    "ladder_dependent": key in LADDER_DEPENDENT}
         summary["controls"][f"R0_{pair}"] = n_ctl
         log(f"  {pair}: {len(g):,} → {len(kept):,} (대조 {n_ctl:,})")
 
@@ -306,7 +355,7 @@ def build(market: str) -> None:
                           check=False).stdout.strip()
     summary.update({
         "schema": "l2_candidates.v1", "market": market, "rows": table.num_rows, "seed": SEED,
-        "cooldown": COOLDOWN, "catalog_window": WINDOW, "catalog_chase_bp": CATALOG_CHASE_BP,
+        "cooldown": COOLDOWN, "catalog_window": WINDOW, "contract": "plan/impl/STR-31-setups.md (8110d896)",
         "population": {"min_turnover20": MIN_TURNOVER[market], "min_close_raw": MIN_PRICE[market],
                        "common": "[0-9A-Z]{5}0", "first_decision": FIRST_DECISION[market],
                        "member_sessions": len(sessions), "first": int(sessions[0]), "last": int(sessions[-1])},
