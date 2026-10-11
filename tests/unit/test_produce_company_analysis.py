@@ -599,8 +599,18 @@ def test_concurrent_sections_overlap_loaders_and_store_the_same_bytes(tmp_path) 
             if not concurrent:
                 barrier.wait = barrier_wait
 
+    from stockbot.analysis.produce_company_analysis import SECTION_TIMINGS
+
     sequential = produce(tmp_path / "sequential", False)
-    concurrent = produce(tmp_path / "concurrent", True)
+    timings: dict[str, float] = {}
+    token = SECTION_TIMINGS.set(timings)
+    try:
+        concurrent = produce(tmp_path / "concurrent", True)
+    finally:
+        SECTION_TIMINGS.reset(token)
+    # A caller that asks gets every concurrent loader's wall time, failures included.
+    assert set(timings) == {"identity", "price_bars", "fundamentals", "news"}
+    assert all(seconds >= 0 for seconds in timings.values())
 
     assert concurrent.evidence.section("fundamentals").health is EvidenceHealth.EMPTY
     assert concurrent.evidence.section("news").health is EvidenceHealth.BROKEN

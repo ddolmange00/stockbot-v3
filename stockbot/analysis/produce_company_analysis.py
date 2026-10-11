@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Generic, TypeVar
@@ -231,6 +233,13 @@ def _load_payload_section(
     return payload, load.evidence
 
 
+#: Wall seconds of each section loader of the analysis being produced (the concurrent path — the
+#: one the KR and US producers run), for a caller that logs where a request's time went
+#: (``scripts/ops/data_jobs/analysis_requests.py``). ``None`` (the default) records nothing; the
+#: analysis is the same either way.
+SECTION_TIMINGS: ContextVar[dict[str, float] | None] = ContextVar("section_timings", default=None)
+
+
 def _prefetch_concurrently(
     request: CompanyAnalysisRequest,
     loaders: dict[str, Callable[[CompanyAnalysisRequest], object] | None],
@@ -250,10 +259,28 @@ def _prefetch_concurrently(
         return loaders
     # One worker per loader: a loader waiting on another's value holds its worker, so a smaller
     # pool could park every worker on a value whose loader has no worker left to run on.
+    # Read here, in the caller's context: the pool's threads do not inherit it.
+    sink = SECTION_TIMINGS.get()
+
+    def timed(name: str, loader: Callable[[CompanyAnalysisRequest], object]):
+        if sink is None:
+            return loader
+
+        def run(req: CompanyAnalysisRequest) -> object:
+            started = time.perf_counter()
+            try:
+                return loader(req)
+            finally:
+                sink[name] = time.perf_counter() - started
+
+        return run
+
     with ThreadPoolExecutor(
         max_workers=len(active), thread_name_prefix="analysis-section"
     ) as executor:
-        futures = {name: executor.submit(loader, request) for name, loader in active.items()}
+        futures = {
+            name: executor.submit(timed(name, loader), request) for name, loader in active.items()
+        }
 
     def replay(future: Future[object]) -> Callable[[CompanyAnalysisRequest], object]:
         def load(_request: CompanyAnalysisRequest) -> object:

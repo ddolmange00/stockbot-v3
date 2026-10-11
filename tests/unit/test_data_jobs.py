@@ -1209,11 +1209,13 @@ def test_analysis_requests_answer_one_request_and_score_that_instrument(in_proce
         built.append(market)
 
         def analyze(market: str, symbol: str, now: datetime) -> str:   # the producer stores it
+            from stockbot.analysis.produce_company_analysis import SECTION_TIMINGS
             from tests.unit._analysis_lake import store_raw_analysis
 
             doc = json.loads((_FIXTURE_ANALYSES / "US_NVDA.json").read_text(encoding="utf-8"))
             doc["identity"]["symbol"] = symbol
             store_raw_analysis(observe, market, symbol, doc)
+            SECTION_TIMINGS.get()["price_bars"] = 2.5  # as the producer's concurrent loaders record
             return "analysis-us-nvda-1"
 
         return analyze
@@ -1233,6 +1235,8 @@ def test_analysis_requests_answer_one_request_and_score_that_instrument(in_proce
     assert _worker(module, state)[1] is None                       # nothing in progress now
     log = next((state / "logs" / "analysis_requests").glob("*.log")).read_text(encoding="utf-8")
     assert "US:NVDA done" in log and "US:NVDA scores written" in log
+    # Where the request's time went: the analysis with its sections, then the scores.
+    assert "US:NVDA time analyze " in log and "(sections at once: price_bars 2.5s)" in log and " · scores " in log
 
 
 def test_analysis_requests_record_the_failure_reason_once(in_process):

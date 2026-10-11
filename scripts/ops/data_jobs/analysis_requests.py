@@ -248,13 +248,36 @@ def write_deep_sections(
     what the request produces and where it is stored — today ``analyze`` (the batch producer) writes
     the instrument page's analysis, then the instrument's scores are recomputed. A score failure
     leaves the analysis standing (the 30-minute batch scores it again)."""
-    analysis_id = analyze(market, symbol, now)
+    timings: dict[str, float] = {}
+    try:
+        from stockbot.analysis.produce_company_analysis import SECTION_TIMINGS
+
+        token = SECTION_TIMINGS.set(timings)
+    except ImportError:  # an analyzer without the producer module (tests' fakes)
+        SECTION_TIMINGS = token = None
+    started = time.monotonic()
+    try:
+        analysis_id = analyze(market, symbol, now)
+    finally:
+        if SECTION_TIMINGS is not None:
+            SECTION_TIMINGS.reset(token)
+    analyzed = time.monotonic() - started
+    started = time.monotonic()
     try:
         outcome = score_instrument(data_root, market, symbol, now, log)
     except Exception as exc:
         outcome = f"failed ({type(exc).__name__})"
+    scored = time.monotonic() - started
     log(f"[{JOB}] {market}:{symbol} scores {outcome}")
+    log(f"[{JOB}] {market}:{symbol} time {stage_times(analyzed, timings, scored)}")
     return analysis_id
+
+
+def stage_times(analyzed: float, sections: dict[str, float], scored: float) -> str:
+    """Where one request's time went, for the log: the analysis (its section loaders run at once —
+    each one's own wall time, slowest first; their sum exceeds the total) and the scores."""
+    parts = " · ".join(f"{name} {seconds:.1f}s" for name, seconds in sorted(sections.items(), key=lambda item: -item[1]))
+    return f"analyze {analyzed:.1f}s" + (f" (sections at once: {parts})" if parts else "") + f" · scores {scored:.1f}s"
 
 
 def live_analyzer_for(settings: Any, missing: str | None, log: JobLog):
