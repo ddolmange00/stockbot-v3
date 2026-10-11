@@ -310,10 +310,22 @@ switch ($Phase) {
             $v = $edits[$k]
             $text = [regex]::Replace($text, $k, [System.Text.RegularExpressions.MatchEvaluator] { param($m) $v })
         }
-        # No Toss reader in the rehearsal: the [broker_view] table goes (it is the file's last table).
+        # No Toss reader in the rehearsal: the [broker_view] table goes (up to the next table or the end).
         $bv = [regex]::Match($text, '(?ms)^\[broker_view\]\s*$.*?(?=^\[|\z)')
         if (-not $bv.Success) { Fail 'no [broker_view] table' }
         $text = $text.Remove($bv.Index, $bv.Length)
+        # No KIS paper venue either: every [[paper]] table goes. Its env_file is the owner's paper key and its
+        # token_cache_dir is under the live state directory, so a rehearsal execd of the kis-paper-order build would
+        # take a real token into the live cache. The declaration itself is checked by the install's deploy init.
+        $papers = 0
+        while ($true) {
+            $pp = [regex]::Match($text, '(?ms)^\[\[paper\]\]\s*$.*?(?=^\[|\z)')
+            if (-not $pp.Success) { break }
+            $text = $text.Remove($pp.Index, $pp.Length)
+            $papers++
+        }
+        if ($text -match '(?m)^[ \t]*\[\[paper\]\]') { Fail 'a [[paper]] table this cannot remove is left in the rehearsal operator file' }
+        if ($papers -gt 0) { Log "operator file: $papers [[paper]] table(s) removed (no KIS paper venue in the rehearsal)" }
         [System.IO.File]::WriteAllText($Op, $text, (New-Object System.Text.UTF8Encoding($false)))
         Log "operator file: $Op ($(Sha $Op)); live packages lines kept:"
         foreach ($l in ($text -split "`n" | Where-Object { $_ -match 'strategies/packages/' })) { Log "  $($l.Trim())" }
