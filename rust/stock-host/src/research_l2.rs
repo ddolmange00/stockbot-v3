@@ -511,7 +511,9 @@ fn add_facts(
         return None;
     }
     let from = last_add_pivot.map_or(entry_index, |used| used + 1);
-    let high = (from..=pivot).map(|i| bars[i].high()).max_by_key(|p| p.raw())?;
+    let high = (from..=pivot)
+        .map(|i| bars[i].high())
+        .max_by_key(|p| p.raw())?;
     let close = bars[index].close();
     Some((
         LadderAddFacts {
@@ -991,26 +993,27 @@ fn find_fill(
     // STR-31 §4: a `DAY LIMIT` at `cap` placed at the open — marketable when
     // the open is at or under it (the open plus slippage, never above the
     // cap), else resting at the cap and filled only through it.
-    let day_limit = |index: usize, open: Price, low: Price, cap: Price| -> Result<Option<Fill>, NoFill> {
-        if open.raw() <= cap.raw() {
-            let price = buy(open).ok_or(NoFill::Arithmetic)?;
-            let price = if price.raw() <= cap.raw() { price } else { cap };
-            return Ok(Some(Fill {
+    let day_limit =
+        |index: usize, open: Price, low: Price, cap: Price| -> Result<Option<Fill>, NoFill> {
+            if open.raw() <= cap.raw() {
+                let price = buy(open).ok_or(NoFill::Arithmetic)?;
+                let price = if price.raw() <= cap.raw() { price } else { cap };
+                return Ok(Some(Fill {
+                    index,
+                    price,
+                    at_close: false,
+                    intraday: false,
+                    anchor: line.unwrap_or(price),
+                }));
+            }
+            Ok((low.raw() < cap.raw()).then_some(Fill {
                 index,
-                price,
+                price: cap,
                 at_close: false,
                 intraday: false,
-                anchor: line.unwrap_or(price),
-            }));
-        }
-        Ok((low.raw() < cap.raw()).then_some(Fill {
-            index,
-            price: cap,
-            at_close: false,
-            intraday: false,
-            anchor: line.unwrap_or(cap),
-        }))
-    };
+                anchor: line.unwrap_or(cap),
+            }))
+        };
     let window = if trigger == Trigger::T6OneShot {
         1
     } else {
@@ -1301,7 +1304,10 @@ pub fn simulate(plan: &ManagePlan, lane: &Lane, candidate: &Candidate) -> Trade 
             if t + 1 < n {
                 return stop_with(trade, Status::Refused, "X_RANGE_ACROSS_CUT");
             }
-            bars[t + 1 - n..=t].iter().map(Bar::low).min_by_key(|p| p.raw())
+            bars[t + 1 - n..=t]
+                .iter()
+                .map(Bar::low)
+                .min_by_key(|p| p.raw())
         }
         XRule::Given(value) => price_of(value, scale)
             .and_then(|raw| round_to_market_tick(plan.market, raw, RoundMode::Down).ok()),
@@ -1344,7 +1350,11 @@ pub fn simulate(plan: &ManagePlan, lane: &Lane, candidate: &Candidate) -> Trade 
             return stop_with(trade, Status::NotEntered, "INVALIDATED_BEFORE_FILL");
         }
         Err(NoFill::Unfinished) => {
-            let reason = if cut_after { "WINDOW_ACROSS_CUT" } else { "WINDOW_PAST_DATA" };
+            let reason = if cut_after {
+                "WINDOW_ACROSS_CUT"
+            } else {
+                "WINDOW_PAST_DATA"
+            };
             return stop_with(trade, Status::Censored, reason);
         }
         Err(NoFill::Arithmetic) => return stop_with(trade, Status::Refused, "ARITHMETIC"),
@@ -1576,7 +1586,11 @@ fn column<'b, A: 'static>(batch: &'b RecordBatch, name: &str) -> Result<&'b A, L
     batch
         .column_by_name(name)
         .and_then(|array| array.as_any().downcast_ref::<A>())
-        .ok_or_else(|| refused(format!("{CANDIDATES_SCHEMA}: column {name} missing or mistyped")))
+        .ok_or_else(|| {
+            refused(format!(
+                "{CANDIDATES_SCHEMA}: column {name} missing or mistyped"
+            ))
+        })
 }
 
 /// `YYYYMMDD` as a date.
@@ -1930,7 +1944,11 @@ fn write_trades(trades: &[Trade], path: &Path) -> Result<(), L2Error> {
         Arc::new(BooleanArray::from(trades.iter().map(f).collect::<Vec<_>>()))
     };
     let r = |t: &Trade, alt: bool| -> (Option<i64>, Option<i64>) {
-        let lot = if alt { t.lot_alt.as_ref() } else { t.lot.as_ref() };
+        let lot = if alt {
+            t.lot_alt.as_ref()
+        } else {
+            t.lot.as_ref()
+        };
         match (lot, t.budget) {
             (Some(lot), Some(budget)) => lot_r(lot, budget),
             _ => (None, None),
@@ -1945,48 +1963,130 @@ fn write_trades(trades: &[Trade], path: &Path) -> Result<(), L2Error> {
         )
     };
     let columns: Vec<(&str, DataType, ArrayRef)> = vec![
-        ("candidate_id", DataType::Utf8, s(&|t| Some(t.candidate.candidate_id.clone()))),
-        ("instrument", DataType::Utf8, s(&|t| Some(t.candidate.instrument.clone()))),
-        ("decided", DataType::Utf8, s(&|t| Some(t.candidate.decided.to_string()))),
-        ("source", DataType::Utf8, s(&|t| Some(t.candidate.source.clone()))),
-        ("variant", DataType::Utf8, s(&|t| Some(t.candidate.variant.clone()))),
-        ("trigger", DataType::Utf8, s(&|t| Some(t.candidate.trigger.code().to_owned()))),
-        ("status", DataType::Utf8, s(&|t| Some(t.status.code().to_owned()))),
+        (
+            "candidate_id",
+            DataType::Utf8,
+            s(&|t| Some(t.candidate.candidate_id.clone())),
+        ),
+        (
+            "instrument",
+            DataType::Utf8,
+            s(&|t| Some(t.candidate.instrument.clone())),
+        ),
+        (
+            "decided",
+            DataType::Utf8,
+            s(&|t| Some(t.candidate.decided.to_string())),
+        ),
+        (
+            "source",
+            DataType::Utf8,
+            s(&|t| Some(t.candidate.source.clone())),
+        ),
+        (
+            "variant",
+            DataType::Utf8,
+            s(&|t| Some(t.candidate.variant.clone())),
+        ),
+        (
+            "trigger",
+            DataType::Utf8,
+            s(&|t| Some(t.candidate.trigger.code().to_owned())),
+        ),
+        (
+            "status",
+            DataType::Utf8,
+            s(&|t| Some(t.status.code().to_owned())),
+        ),
         ("reason", DataType::Utf8, s(&|t| Some(t.reason.clone()))),
         ("x", DataType::Utf8, s(&|t| t.x.map(text))),
         ("hard_stop", DataType::Utf8, s(&|t| t.hard_stop.map(text))),
         ("atr", DataType::Utf8, s(&|t| t.atr.map(text))),
         ("anchor", DataType::Utf8, s(&|t| t.anchor.map(text))),
-        ("fill_date", DataType::Utf8, s(&|t| t.fill_date.map(|d| d.to_string()))),
+        (
+            "fill_date",
+            DataType::Utf8,
+            s(&|t| t.fill_date.map(|d| d.to_string())),
+        ),
         ("fill", DataType::Utf8, s(&|t| t.fill.map(text))),
         ("qty", DataType::Int64, n(&|t| t.qty)),
-        ("budget_1r", DataType::Utf8, s(&|t| Some(decimal(t.budget?, t.fill?.scale())))),
+        (
+            "budget_1r",
+            DataType::Utf8,
+            s(&|t| Some(decimal(t.budget?, t.fill?.scale()))),
+        ),
         ("r_net_bp", DataType::Int64, n(&|t| r(t, false).0)),
         ("r_gross_bp", DataType::Int64, n(&|t| r(t, false).1)),
         ("mfe_r_bp", DataType::Int64, n(&|t| excursion(t, true))),
         ("mae_r_bp", DataType::Int64, n(&|t| excursion(t, false))),
-        ("sessions", DataType::Int64, n(&|t| {
-            t.lot.as_ref().and_then(|lot| i64::try_from(lot.sessions).ok())
-        })),
-        ("exit_date", DataType::Utf8, s(&|t| t.lot.as_ref().map(|lot| lot.last_date.to_string()))),
-        ("final_stop", DataType::Utf8, s(&|t| t.lot.as_ref().map(|lot| text(lot.final_stop)))),
-        ("adds", DataType::Int64, n(&|t| {
-            t.lot.as_ref().and_then(|lot| i64::try_from(lot.adds.len()).ok())
-        })),
-        ("max_gap_days", DataType::Int64, n(&|t| t.lot.as_ref().map(|lot| lot.max_gap_days))),
-        ("ambiguous_entry", DataType::Boolean, b(&|t| Some(t.ambiguous_entry))),
-        ("status_alt", DataType::Utf8, s(&|t| {
-            t.lot_alt.as_ref().map(|lot| lot.status.code().to_owned())
-        })),
-        ("reason_alt", DataType::Utf8, s(&|t| t.lot_alt.as_ref().map(|lot| lot.reason.clone()))),
+        (
+            "sessions",
+            DataType::Int64,
+            n(&|t| {
+                t.lot
+                    .as_ref()
+                    .and_then(|lot| i64::try_from(lot.sessions).ok())
+            }),
+        ),
+        (
+            "exit_date",
+            DataType::Utf8,
+            s(&|t| t.lot.as_ref().map(|lot| lot.last_date.to_string())),
+        ),
+        (
+            "final_stop",
+            DataType::Utf8,
+            s(&|t| t.lot.as_ref().map(|lot| text(lot.final_stop))),
+        ),
+        (
+            "adds",
+            DataType::Int64,
+            n(&|t| {
+                t.lot
+                    .as_ref()
+                    .and_then(|lot| i64::try_from(lot.adds.len()).ok())
+            }),
+        ),
+        (
+            "max_gap_days",
+            DataType::Int64,
+            n(&|t| t.lot.as_ref().map(|lot| lot.max_gap_days)),
+        ),
+        (
+            "ambiguous_entry",
+            DataType::Boolean,
+            b(&|t| Some(t.ambiguous_entry)),
+        ),
+        (
+            "status_alt",
+            DataType::Utf8,
+            s(&|t| t.lot_alt.as_ref().map(|lot| lot.status.code().to_owned())),
+        ),
+        (
+            "reason_alt",
+            DataType::Utf8,
+            s(&|t| t.lot_alt.as_ref().map(|lot| lot.reason.clone())),
+        ),
         ("r_net_bp_alt", DataType::Int64, n(&|t| r(t, true).0)),
-        ("lookahead_risk", DataType::Boolean, b(&|t| Some(t.lookahead_risk))),
-        ("factor_revision", DataType::Utf8, s(&|t| Some(t.factor_revision.clone()))),
-        ("events", DataType::Utf8, s(&|t| {
-            t.lot.as_ref().map(|lot| {
-                serde_json::json!({"exits": lot.exits, "adds": lot.adds}).to_string()
-            })
-        })),
+        (
+            "lookahead_risk",
+            DataType::Boolean,
+            b(&|t| Some(t.lookahead_risk)),
+        ),
+        (
+            "factor_revision",
+            DataType::Utf8,
+            s(&|t| Some(t.factor_revision.clone())),
+        ),
+        (
+            "events",
+            DataType::Utf8,
+            s(&|t| {
+                t.lot.as_ref().map(|lot| {
+                    serde_json::json!({"exits": lot.exits, "adds": lot.adds}).to_string()
+                })
+            }),
+        ),
     ];
     let schema = Arc::new(Schema::new(
         columns
@@ -2007,8 +2107,12 @@ fn write_trades(trades: &[Trade], path: &Path) -> Result<(), L2Error> {
         .build();
     let mut writer = ArrowWriter::try_new(file, schema, Some(props))
         .map_err(|e| refused(format!("trades: {e}")))?;
-    writer.write(&batch).map_err(|e| refused(format!("trades: {e}")))?;
-    writer.close().map_err(|e| refused(format!("trades: {e}")))?;
+    writer
+        .write(&batch)
+        .map_err(|e| refused(format!("trades: {e}")))?;
+    writer
+        .close()
+        .map_err(|e| refused(format!("trades: {e}")))?;
     Ok(())
 }
 
@@ -2125,10 +2229,16 @@ mod tests {
     fn the_hard_stop_rounds_like_the_v2_factory() {
         // 0.5 × ATR 200 = 100; 9 400 − 100 = 9 300 on the 10-won band.
         let atr = AtrValue::new(200.0, 0).unwrap();
-        assert_eq!(hard_stop(MarketId::Kr, px(9_400), atr, 500_000), Some(px(9_300)));
+        assert_eq!(
+            hard_stop(MarketId::Kr, px(9_400), atr, 500_000),
+            Some(px(9_300))
+        );
         // 0.5 × 201 = 100.5 → 101 up; 9 400 − 101 = 9 299 → 9 290 down.
         let atr = AtrValue::new(201.0, 0).unwrap();
-        assert_eq!(hard_stop(MarketId::Kr, px(9_400), atr, 500_000), Some(px(9_290)));
+        assert_eq!(
+            hard_stop(MarketId::Kr, px(9_400), atr, 500_000),
+            Some(px(9_290))
+        );
     }
 
     #[test]
@@ -2154,7 +2264,11 @@ mod tests {
     fn a_kr_lot_raises_adds_and_gaps_out_by_hand() {
         let plan = plan(true);
         let lane = lane(&PATH);
-        let trade = simulate(&plan, &lane, &candidate(Trigger::NextOpen, XRule::Given(9_400.0)));
+        let trade = simulate(
+            &plan,
+            &lane,
+            &candidate(Trigger::NextOpen, XRule::Given(9_400.0)),
+        );
         assert_eq!(trade.status, Status::Closed, "{trade:?}");
         assert_eq!(trade.reason, "PROTECTIVE_STOP_GAP");
         assert_eq!(trade.hard_stop, Some(px(9_300)));
@@ -2164,13 +2278,23 @@ mod tests {
         let lot = trade.lot.as_ref().unwrap();
         assert_eq!(lot.adds.len(), 1);
         assert_eq!(
-            (lot.adds[0].price.as_str(), lot.adds[0].qty, lot.adds[0].stop_after.as_str()),
+            (
+                lot.adds[0].price.as_str(),
+                lot.adds[0].qty,
+                lot.adds[0].stop_after.as_str()
+            ),
             ("10450", 500, "10040")
         );
         assert_eq!(lot.final_stop, px(10_180));
         assert_eq!(lot.exits.len(), 1);
-        assert_eq!((lot.exits[0].price.as_str(), lot.exits[0].qty), ("9890", 1_500));
-        assert_eq!((lot.cost, lot.proceeds, lot.fees), (15_235_000, 14_835_000, 34_182));
+        assert_eq!(
+            (lot.exits[0].price.as_str(), lot.exits[0].qty),
+            ("9890", 1_500)
+        );
+        assert_eq!(
+            (lot.cost, lot.proceeds, lot.fees),
+            (15_235_000, 14_835_000, 34_182)
+        );
         assert_eq!(lot_r(lot, 710_000), (Some(-6_116), Some(-5_634)));
         assert!(!trade.ambiguous_entry);
     }
@@ -2181,8 +2305,15 @@ mod tests {
     #[test]
     fn a_confirmed_x_break_exits_by_the_average_at_the_close() {
         let plan = plan(true);
-        let lane = lane(&[(10_000, 10_150, 9_950, 10_100), (10_100, 10_150, 9_310, 9_340)]);
-        let trade = simulate(&plan, &lane, &candidate(Trigger::NextOpen, XRule::Given(9_400.0)));
+        let lane = lane(&[
+            (10_000, 10_150, 9_950, 10_100),
+            (10_100, 10_150, 9_310, 9_340),
+        ]);
+        let trade = simulate(
+            &plan,
+            &lane,
+            &candidate(Trigger::NextOpen, XRule::Given(9_400.0)),
+        );
         assert_eq!(trade.status, Status::Closed, "{trade:?}");
         assert_eq!(trade.reason, "EXIT_BY_AVG_STOP_LOSS");
         let lot = trade.lot.as_ref().unwrap();
@@ -2197,19 +2328,31 @@ mod tests {
     #[test]
     fn an_intraday_fill_beside_a_stop_touch_is_ambiguous() {
         let plan = plan(true);
-        let lane = lane(&[(10_000, 10_150, 9_290, 10_100), (10_100, 10_250, 10_050, 10_200)]);
+        let lane = lane(&[
+            (10_000, 10_150, 9_290, 10_100),
+            (10_100, 10_250, 10_050, 10_200),
+        ]);
         let trade = simulate(
             &plan,
             &lane,
             &candidate(Trigger::PriorHighStop, XRule::Given(9_400.0)),
         );
         assert!(trade.ambiguous_entry);
-        assert_eq!((trade.fill, trade.qty, trade.budget), (Some(px(10_110)), Some(987), Some(800_000)));
-        assert_eq!((trade.status, trade.reason.as_str()), (Status::Closed, "PROTECTIVE_STOP"));
+        assert_eq!(
+            (trade.fill, trade.qty, trade.budget),
+            (Some(px(10_110)), Some(987), Some(800_000))
+        );
+        assert_eq!(
+            (trade.status, trade.reason.as_str()),
+            (Status::Closed, "PROTECTIVE_STOP")
+        );
         let lot = trade.lot.as_ref().unwrap();
         assert_eq!(lot.exits[0].price, "9290");
         let alt = trade.lot_alt.as_ref().unwrap();
-        assert_eq!((alt.status, alt.reason.as_str()), (Status::Censored, "OPEN_AT_DATA_END"));
+        assert_eq!(
+            (alt.status, alt.reason.as_str()),
+            (Status::Censored, "OPEN_AT_DATA_END")
+        );
     }
 
     fn setup_candidate(trigger: Trigger, line: f64, window: u32) -> Candidate {
@@ -2230,11 +2373,25 @@ mod tests {
     fn t3_buys_the_session_after_a_confirming_close() {
         let plan = plan(true);
         let lane = lane(&PATH);
-        let trade = simulate(&plan, &lane, &setup_candidate(Trigger::T3NextSession, 10_000.0, 5));
-        assert_eq!((trade.fill_date, trade.fill), (Some(session(20).0), Some(px(10_010))));
+        let trade = simulate(
+            &plan,
+            &lane,
+            &setup_candidate(Trigger::T3NextSession, 10_000.0, 5),
+        );
+        assert_eq!(
+            (trade.fill_date, trade.fill),
+            (Some(session(20).0), Some(px(10_010)))
+        );
         assert_eq!(trade.anchor, Some(px(10_000)));
-        let later = simulate(&plan, &lane, &setup_candidate(Trigger::T3NextSession, 10_050.0, 5));
-        assert_eq!((later.fill_date, later.fill), (Some(session(21).0), Some(px(10_150))));
+        let later = simulate(
+            &plan,
+            &lane,
+            &setup_candidate(Trigger::T3NextSession, 10_050.0, 5),
+        );
+        assert_eq!(
+            (later.fill_date, later.fill),
+            (Some(session(21).0), Some(px(10_150)))
+        );
     }
 
     /// STR-31 T6 and the DAY LIMIT resting at the cap: E 10 000, cap 10 100; 20
@@ -2243,12 +2400,32 @@ mod tests {
     #[test]
     fn t6_is_one_day_limit_resting_at_the_cap() {
         let plan = plan(true);
-        let through = lane(&[(10_200, 10_300, 10_050, 10_250), (10_250, 10_300, 10_000, 10_100)]);
-        let trade = simulate(&plan, &through, &setup_candidate(Trigger::T6OneShot, 10_000.0, 1));
-        assert_eq!((trade.fill_date, trade.fill), (Some(session(20).0), Some(px(10_100))));
-        let away = lane(&[(10_200, 10_300, 10_150, 10_250), (10_250, 10_300, 10_000, 10_100)]);
-        let missed = simulate(&plan, &away, &setup_candidate(Trigger::T6OneShot, 10_000.0, 5));
-        assert_eq!((missed.status, missed.reason.as_str()), (Status::NotEntered, "EXPIRED"));
+        let through = lane(&[
+            (10_200, 10_300, 10_050, 10_250),
+            (10_250, 10_300, 10_000, 10_100),
+        ]);
+        let trade = simulate(
+            &plan,
+            &through,
+            &setup_candidate(Trigger::T6OneShot, 10_000.0, 1),
+        );
+        assert_eq!(
+            (trade.fill_date, trade.fill),
+            (Some(session(20).0), Some(px(10_100)))
+        );
+        let away = lane(&[
+            (10_200, 10_300, 10_150, 10_250),
+            (10_250, 10_300, 10_000, 10_100),
+        ]);
+        let missed = simulate(
+            &plan,
+            &away,
+            &setup_candidate(Trigger::T6OneShot, 10_000.0, 5),
+        );
+        assert_eq!(
+            (missed.status, missed.reason.as_str()),
+            (Status::NotEntered, "EXPIRED")
+        );
     }
 
     #[test]
@@ -2256,10 +2433,24 @@ mod tests {
         // 18 and 19 are flat (low 9 900): X = 9 900, H = 9 900 − 100 = 9 800.
         let plan = plan(true);
         let lane = lane(&PATH);
-        let trade = simulate(&plan, &lane, &candidate(Trigger::NextOpen, XRule::LastNLow(2)));
-        assert_eq!((trade.x, trade.hard_stop), (Some(px(9_900)), Some(px(9_800))));
-        let short = simulate(&plan, &lane, &candidate(Trigger::NextOpen, XRule::LastNLow(21)));
-        assert_eq!((short.status, short.reason.as_str()), (Status::Refused, "X_RANGE_ACROSS_CUT"));
+        let trade = simulate(
+            &plan,
+            &lane,
+            &candidate(Trigger::NextOpen, XRule::LastNLow(2)),
+        );
+        assert_eq!(
+            (trade.x, trade.hard_stop),
+            (Some(px(9_900)), Some(px(9_800)))
+        );
+        let short = simulate(
+            &plan,
+            &lane,
+            &candidate(Trigger::NextOpen, XRule::LastNLow(21)),
+        );
+        assert_eq!(
+            (short.status, short.reason.as_str()),
+            (Status::Refused, "X_RANGE_ACROSS_CUT")
+        );
     }
 
     #[test]
@@ -2270,7 +2461,10 @@ mod tests {
         let lane = lane(&PATH);
         let wide = candidate(Trigger::NextOpen, XRule::Given(9_000.0));
         let trade = simulate(&capped, &lane, &wide);
-        assert_eq!((trade.status, trade.reason.as_str()), (Status::Refused, "STOP_TOO_WIDE"));
+        assert_eq!(
+            (trade.status, trade.reason.as_str()),
+            (Status::Refused, "STOP_TOO_WIDE")
+        );
         let mut uncapped = plan(true);
         uncapped.variant.stop_width_cap_ppm = None;
         let trade = simulate(&uncapped, &lane, &wide);
@@ -2284,7 +2478,11 @@ mod tests {
     fn with_its_additions_off_the_lot_is_the_counterfactual_arms_lot() {
         let plan = plan(false);
         let lane = lane(&PATH);
-        let trade = simulate(&plan, &lane, &candidate(Trigger::NextOpen, XRule::Given(9_400.0)));
+        let trade = simulate(
+            &plan,
+            &lane,
+            &candidate(Trigger::NextOpen, XRule::Given(9_400.0)),
+        );
         let lot = trade.lot.as_ref().unwrap();
         assert!(lot.adds.is_empty());
         let path: Vec<ForwardBar> = lane.bars[20..]
@@ -2318,11 +2516,17 @@ mod tests {
             panic!("{outcome:?}");
         };
         assert_eq!(arm.reason, lot.reason);
-        assert_eq!((arm.cost, arm.proceeds, arm.fees), (lot.cost, lot.proceeds, lot.fees));
+        assert_eq!(
+            (arm.cost, arm.proceeds, arm.fees),
+            (lot.cost, lot.proceeds, lot.fees)
+        );
         assert_eq!(arm.final_stop, lot.final_stop);
         assert_eq!(arm.exits.len(), lot.exits.len());
         for (a, b) in arm.exits.iter().zip(&lot.exits) {
-            assert_eq!((text(a.price), a.qty, a.cause.as_str()), (b.price.clone(), b.qty, b.cause.as_str()));
+            assert_eq!(
+                (text(a.price), a.qty, a.cause.as_str()),
+                (b.price.clone(), b.qty, b.cause.as_str())
+            );
         }
         assert_eq!(arm.sessions, lot.sessions);
     }
