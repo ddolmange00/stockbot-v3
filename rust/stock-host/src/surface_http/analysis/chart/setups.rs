@@ -50,7 +50,8 @@
 //! symbol (`InstrumentMap`); `PRICE_BREAK_OR_GAP_IN_WINDOW` — the window ending at the item's
 //! verdict (`judged_at`) is not one segment of the chart's view (`AdjustedSeries::segments`, the
 //! lake's rule `scan_setups` `price_break_or_gap_in_window`, which the runner follows, STR-31 §1
-//! v1.11); `ELIGIBLE` — every gate known and none excludes. A gate that cannot be told (no view,
+//! v1.11 — judged by the scan's own function, `scan_setups::window_is_continuous`, at horizon
+//! 0); `ELIGIBLE` — every gate known and none excludes. A gate that cannot be told (no view,
 //! no deployment) is no code: `eligibility_blank_reason` says why, and no `ELIGIBLE` is stated.
 //! The lake's liquidity floor is not a runner gate — the runner judges any universe lane with the
 //! history — so the block states it apart: `lake_listing` = `LISTED`, or `BELOW_LIQUIDITY_FLOOR`
@@ -64,6 +65,7 @@ use rusqlite::ToSql;
 use serde_json::{Value, json};
 use stock_analysis::scan_setups::{
     LOOKBACK, SCAN_WINDOW, as_traded_close, over_floor, setup_money_floor, turnover20,
+    window_is_continuous,
 };
 use stock_analysis::setup_facts::{FACTS_MIN_PRICE, facts_floor};
 use stock_data::bar::Bar;
@@ -562,13 +564,6 @@ fn lake_gates(
     Ok((view.segments(DEFAULT_GAP_DAYS), over))
 }
 
-/// Whether the window the lake judges bar `t` on (`t + 1 − SCAN_WINDOW ..= t`) lies inside one
-/// segment of the view — `scan_setups`' own test (`price_break_or_gap_in_window`, horizon 0).
-fn in_one_segment(segments: &[Segment], t: usize) -> bool {
-    let from = (t + 1).saturating_sub(SCAN_WINDOW);
-    segments.iter().any(|s| s.start <= from && s.end > t)
-}
-
 /// The lake's continuity gate of every item of a `setups` block, at its verdict (`judged_at`),
 /// and the block's `lake_listing` (the floor) — or why the view cannot tell. The universe and
 /// `ELIGIBLE` come after ([`finish_eligibility`]).
@@ -597,7 +592,8 @@ fn mark_lake(block: &mut Value, basis: &ChartBasis, lane: &[DayBar], market: Mar
         let (codes, reason): (Vec<&str>, Option<String>) = match (&gates, at) {
             (Ok((segments, _)), Some(t)) => {
                 let mut codes = Vec::new();
-                if !in_one_segment(segments, t) {
+                // The scan's own gate, at horizon 0 (`window_is_continuous`).
+                if !window_is_continuous(segments, t, 0, lane.len()) {
                     codes.push(PRICE_BREAK_OR_GAP_IN_WINDOW);
                 }
                 (codes, None)
@@ -1042,22 +1038,6 @@ mod tests {
         }
         // The channel setups' 20- and 55-bar ranges begin long before the five served bars.
         assert!(items.iter().any(|it| it["start_clipped"] == true), "{v}");
-    }
-
-    #[test]
-    fn a_window_is_judged_only_inside_one_segment_of_the_view() {
-        use stock_data::edge::events::CensorReason;
-        let seg = |start, end| Segment {
-            start,
-            end,
-            tail: CensorReason::SeriesEnd,
-        };
-        // One segment over the lane: the window ending at bar 400 is inside it.
-        assert!(in_one_segment(&[seg(0, 500)], 400));
-        // A cut at 200: the window [91 ..= 400] crosses it — the lake does not judge it.
-        assert!(!in_one_segment(&[seg(0, 200), seg(200, 500)], 400));
-        // A cut at 100: the window [191 ..= 500] lies inside the second segment.
-        assert!(in_one_segment(&[seg(0, 100), seg(100, 600)], 500));
     }
 
     #[test]

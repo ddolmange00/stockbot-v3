@@ -4986,3 +4986,219 @@ fn real_lake_daily_pages_reach_the_oldest_month() {
         }
     }
 }
+
+// ── the lake scan and the chart cut a lane alike (the shared continuity gate) ──
+
+/// The `D1` answer of `inst` (`market`) below `root` once its month index is warm.
+fn whole_daily_answer(root: &Path, lake: &Path, market: &str, inst: &Instrument) -> Value {
+    let reads = analysis::InstrumentReads::new(root);
+    for _ in 0..200 {
+        reads.index().warm(lake, market);
+        let (data, _) = chart::read_tf(&reads, inst, chart::Tf::D1, 1_000, false).unwrap();
+        if data["completeness"] == "COMPLETE" {
+            return data;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("month index did not warm");
+}
+
+/// What the chart's view of `answer`'s lane is cut by: every session it holds (date and label
+/// instant in seconds — `rows[][0]`, `row_ts`) and the view's own cuts (`cuts[].trade_date`),
+/// the two inputs of the segments the setups block's continuity gate reads
+/// (`AdjustedSeries::segments` in `chart/setups.rs` `lake_gates`: a cut, or more than
+/// `DEFAULT_GAP_DAYS` between two labels). Not `overlays.edge_stats.self`: on a lane no ledger
+/// row reaches, that is the stored bars' own view (`edge::instrument_edge`), not this one.
+fn chart_lane_cuts(answer: &Value) -> Value {
+    let rows = answer["rows"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no rows: {answer:#}"));
+    let stamps = answer["row_ts"].as_array().unwrap();
+    assert_eq!(rows.len(), stamps.len());
+    let sessions: Vec<Value> = rows
+        .iter()
+        .zip(stamps)
+        .map(|(row, ts)| json!([row[0], ts]))
+        .collect();
+    let view_cuts: Vec<Value> = answer["cuts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no view cuts: {answer:#}"))
+        .iter()
+        .map(|cut| cut["trade_date"].clone())
+        .collect();
+    json!({"sessions": sessions, "view_cuts": view_cuts})
+}
+
+/// The same of `id`'s lane as the lake's setups scan reads it at `now_ns`
+/// (`stock_analysis::scan_setups::run`: `bars::load_d1`, `edge::MarketBasis::load`,
+/// `edge::instrument_view`), and the segments its continuity gate reads
+/// (`AdjustedSeries::segments` at `DEFAULT_GAP_DAYS`): how many, where each after the first
+/// starts and why.
+fn lake_lane_cuts(lake: &Path, market: &str, id: &str, now_ns: i64) -> (Value, Value) {
+    use stock_analysis::edge::{MarketBasis, instrument_view};
+    use stock_analysis::time::{date_label, market_tz};
+    use stock_data::edge::segments::DEFAULT_GAP_DAYS;
+    use stock_domain::market::MarketId;
+    let market_id = if market == "KR" {
+        MarketId::Kr
+    } else {
+        MarketId::Us
+    };
+    let bars = stock_analysis::bars::load_d1(lake, market, usize::MAX).unwrap();
+    let basis = MarketBasis::load(lake, market_id, &bars, now_ns).unwrap();
+    let tz = market_tz(market).unwrap();
+    let (view, days) = instrument_view(id, tz, &bars.series[id], &bars.sources, &basis).unwrap();
+    let sessions: Vec<Value> = view
+        .bars
+        .iter()
+        .zip(&days)
+        .map(|(bar, day)| json!([date_label(*day), bar.bar.ts_ns().div_euclid(NS)]))
+        .collect();
+    let view_cuts: Vec<String> = view
+        .cuts
+        .iter()
+        .map(|cut| date_label(days[cut.index]))
+        .collect();
+    let segments = view.segments(DEFAULT_GAP_DAYS);
+    let starts: Vec<Value> = segments
+        .windows(2)
+        .map(|pair| json!({"at": date_label(days[pair[1].start]), "reason": pair[0].tail.code()}))
+        .collect();
+    (
+        json!({"sessions": sessions, "view_cuts": view_cuts}),
+        json!({"segments": segments.len(), "cuts": starts}),
+    )
+}
+
+/// The split series of [`split_edge`] below `lake`, the split's row in the ledger — or, with
+/// `elsewhere`, rows that reach another instrument only; `ledger = None`: no ledger — and with
+/// `factorless = Some(i)` an action its resolution leaves without a factor, ex on session `i`.
+fn alike_split(lake: &Path, ledger: Option<bool>, factorless: Option<usize>) {
+    let rows = split_series("005930");
+    let ex_day = rows[SPLIT_AT].0.clone();
+    let missing = factorless.map(|i| rows[i].0.clone());
+    install_series(lake, rows);
+    if let Some(elsewhere) = ledger {
+        commit_split_ledger_with(lake, "005930", &ex_day, elsewhere, missing.as_deref());
+    }
+}
+
+/// The imported-history lake of [`imported_edge`] below `lake`, the split's row in the ledger.
+fn alike_imported(lake: &Path, fetched_on_ex_day: bool) {
+    let rows = split_series("005930");
+    let ex_day = rows[SPLIT_AT].0.clone();
+    install_imported(lake, rows, &ex_day, fetched_on_ex_day);
+    commit_split_ledger(lake, "005930", &ex_day, false);
+}
+
+/// 200 US weekday sessions of NVDA from 2025-03-03, no ledger: the close ×2 from the 120th on
+/// (nothing explains it) and no session from 2025-05-26 to 2025-06-27 (a 38-day hole).
+fn alike_us(lake: &Path) {
+    let hole = NaiveDate::from_ymd_opt(2025, 5, 26).unwrap()
+        ..NaiveDate::from_ymd_opt(2025, 6, 30).unwrap();
+    let mut months: std::collections::BTreeMap<String, Vec<BarRow>> = Default::default();
+    let mut day = NaiveDate::from_ymd_opt(2025, 3, 3).unwrap();
+    let mut i = 0i64;
+    while i < 200 {
+        let weekday = day.format("%u").to_string().parse::<u32>().unwrap() <= 5;
+        if weekday && !hole.contains(&day) {
+            let label = day.format("%Y-%m-%d").to_string();
+            let close = (10_000 + i * 10) * if i >= 120 { 2 } else { 1 };
+            months
+                .entry(label[..7].to_string())
+                .or_default()
+                .push(us_row("NVDA", &label, close, 5_000, 0));
+            i += 1;
+        }
+        day = day.succ_opt().unwrap();
+    }
+    for (month, rows) in months {
+        commit(lake, &format!("market=US/tf=D1/period={month}"), rows);
+    }
+}
+
+/// The lake's setups scan and the chart's setups block judge a window's continuity with one
+/// function (`scan_setups::window_is_continuous`) on their own views' segments
+/// (`AdjustedSeries::segments`, one function of the view's cuts and its bars' label instants);
+/// this pins what both build those from. Each fixture lane is read by the lake scan's loader
+/// and by the chart at one instant: the same sessions (date and label instant) and the same
+/// view cuts — KR with the split's row in the ledger, with rows that reach another instrument
+/// only, with no ledger, with an action its resolution leaves without a factor, with a
+/// provider's adjusted history received on the ex-date and received each session; US with no
+/// ledger, a ×2 close nothing explains and a 38-day hole. One instant: the chart reads its own
+/// clock, the lake the one just before the chart's request, and every fixture row was public
+/// months before either, so both read one ledger. No fixture here gives a US lane ledger rows.
+/// (5a ↔ 33 2026-10-11, in place of a ≥100-lane run on the real lake.)
+#[test]
+fn the_lake_scan_and_the_chart_cut_a_lane_alike() {
+    // Market, tag, and what writes the lane below the lake.
+    type Lane = (&'static str, &'static str, fn(&Path));
+    let cases: [Lane; 7] = [
+        ("KR", "alike-split", |lake| {
+            alike_split(lake, Some(false), None)
+        }),
+        ("KR", "alike-elsewhere", |lake| {
+            alike_split(lake, Some(true), None)
+        }),
+        ("KR", "alike-no-ledger", |lake| {
+            alike_split(lake, None, None)
+        }),
+        ("KR", "alike-factorless", |lake| {
+            alike_split(lake, Some(false), Some(SPLIT_AT + 30));
+        }),
+        ("KR", "alike-imported-on-ex-day", |lake| {
+            alike_imported(lake, true)
+        }),
+        ("KR", "alike-imported-each-day", |lake| {
+            alike_imported(lake, false)
+        }),
+        ("US", "alike-us", alike_us),
+    ];
+    for (market, tag, setup) in cases {
+        let repo = legacy_repo::LegacyRepo::empty(tag);
+        let lake = chart::lake_root(repo.root());
+        std::fs::create_dir_all(&lake).unwrap();
+        setup(&lake);
+        let (symbol, inst) = if market == "KR" {
+            ("005930", kr_samsung())
+        } else {
+            ("NVDA", us_nvda())
+        };
+        let now_ns = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        )
+        .unwrap();
+        let (lake_side, cut) = lake_lane_cuts(&lake, market, symbol, now_ns);
+        let chart_side = chart_lane_cuts(&whole_daily_answer(repo.root(), &lake, market, &inst));
+        let sessions = |side: &Value| side["sessions"].as_array().map(Vec::len);
+        assert_eq!(
+            sessions(&chart_side),
+            sessions(&lake_side),
+            "{tag}: the chart served the whole lane"
+        );
+        assert_eq!(
+            chart_side, lake_side,
+            "{tag}: the chart (left), the lake scan (right)"
+        );
+        println!("{tag}: {cut}, view cuts {}", lake_side["view_cuts"]);
+        // Each case is the one it says (the chart's side of these is pinned above too).
+        let segments = cut["segments"].as_u64().unwrap();
+        let view_cuts = lake_side["view_cuts"].as_array().unwrap().len();
+        match tag {
+            "alike-split" => assert_eq!((segments, view_cuts), (1, 0), "{tag}: {cut}"),
+            "alike-imported-on-ex-day" => assert_eq!(segments, 1, "{tag}: {cut}"),
+            "alike-elsewhere" | "alike-no-ledger" | "alike-imported-each-day" => {
+                assert_eq!(segments, 2, "{tag}: {cut}");
+                assert_eq!(cut["cuts"][0]["reason"], "PRICE_BREAK", "{tag}");
+            }
+            "alike-factorless" => assert!(view_cuts >= 1, "{tag}: {cut}"),
+            _ => {
+                assert_eq!(view_cuts, 0, "{tag}: {cut}");
+                assert_eq!(cut["cuts"][0]["reason"], "CALENDAR_GAP", "{tag}");
+            }
+        }
+    }
+}

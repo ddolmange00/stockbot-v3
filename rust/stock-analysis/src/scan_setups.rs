@@ -31,7 +31,7 @@ use parquet::file::properties::WriterProperties;
 use stock_data::adjust::Ratio;
 use stock_data::bar::to_f64;
 use stock_data::cost::{KrCostModel, UsCostModel};
-use stock_data::edge::segments::DEFAULT_GAP_DAYS;
+use stock_data::edge::segments::{DEFAULT_GAP_DAYS, Segment};
 use stock_data::screen::patterns::daily;
 use stock_data::screen::pyf::{Ohlcv, ohlcv_of};
 use stock_data::screen::setups::{self, SETUP_RULE, SetupHit, Track};
@@ -48,6 +48,17 @@ pub const LOOKBACK: usize = 260;
 /// the 252-bar setups. The break check covers exactly this window, so no setup reads across a cut;
 /// a lane with less history gets the setups its bars allow (A8 needs its weeks).
 pub const SCAN_WINDOW: usize = 310;
+
+/// Whether the window a verdict on bar `t` reads — the [`SCAN_WINDOW`] bars through `t` — and the
+/// `horizon` bars followed after it (no further than the lane's last bar, `len` bars; `t < len`)
+/// lie inside one segment of the view (`AdjustedSeries::segments`): the continuity gate of the
+/// scan (`price_break_or_gap_in_window`, the run's horizon) and of the desk chart's setups block
+/// (`PRICE_BREAK_OR_GAP_IN_WINDOW`, horizon 0) — one function, so the two cannot drift apart.
+pub fn window_is_continuous(segments: &[Segment], t: usize, horizon: usize, len: usize) -> bool {
+    let from = (t + 1).saturating_sub(SCAN_WINDOW);
+    let end = (t + horizon).min(len - 1);
+    segments.iter().any(|s| s.start <= from && s.end > end)
+}
 
 /// The 20-session turnover at bar `t` of a view's bars — the mean close × volume of
 /// `t − 19 ..= t`, in the market's currency — the liquidity the floor reads; `None` with fewer
@@ -413,8 +424,7 @@ fn one(
         let from = (t + 1).saturating_sub(SCAN_WINDOW);
         let end = (t + params.horizon).min(kernel.len() - 1);
         // One continuous segment over what the scan reads and the horizon.
-        let continuous = segments.iter().any(|s| s.start <= from && s.end > end);
-        if !continuous {
+        if !window_is_continuous(&segments, t, params.horizon, kernel.len()) {
             unjudgeable("price_break_or_gap_in_window");
             continue;
         }
@@ -909,6 +919,40 @@ pub fn summary(run: &ScanRun) -> Vec<String> {
 mod tests {
     use super::*;
     use stock_data::screen::setups::{Archetype, Bucket, Outcome, Timing};
+
+    /// The continuity gate of the scan and of the desk chart (`window_is_continuous`): the window
+    /// ending at bar `t` and the horizon after it inside one segment of the view.
+    #[test]
+    fn a_window_is_judged_only_inside_one_segment_of_the_view() {
+        use stock_data::edge::events::CensorReason;
+        let seg = |start, end| Segment {
+            start,
+            end,
+            tail: CensorReason::SeriesEnd,
+        };
+        // One segment over the lane: the window ending at bar 400 is inside it.
+        assert!(window_is_continuous(&[seg(0, 500)], 400, 0, 500));
+        // A cut at 200: the window [91 ..= 400] crosses it — the lake does not judge it.
+        assert!(!window_is_continuous(
+            &[seg(0, 200), seg(200, 500)],
+            400,
+            0,
+            500
+        ));
+        // A cut at 100: the window [191 ..= 500] lies inside the second segment.
+        assert!(window_is_continuous(
+            &[seg(0, 100), seg(100, 600)],
+            500,
+            0,
+            600
+        ));
+        // The horizon: 20 sessions after bar 400 stay before the cut at 500, 120 cross it.
+        let cut = [seg(0, 500), seg(500, 600)];
+        assert!(window_is_continuous(&cut, 400, 20, 600));
+        assert!(!window_is_continuous(&cut, 400, 120, 600));
+        // It stops at the lane's last bar: 20 sessions after bar 490 of a 500-bar lane.
+        assert!(window_is_continuous(&[seg(0, 500)], 490, 20, 500));
+    }
 
     #[test]
     fn a_date_a_handful_of_lanes_hold_is_not_a_session() {
