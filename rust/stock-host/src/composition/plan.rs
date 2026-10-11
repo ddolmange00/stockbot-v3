@@ -1255,14 +1255,21 @@ enum Sizing {
 
 impl Prepared<'_> {
     /// A refusal on what the planner read for the instrument.
-    fn refusal(&self, reason: NoTradeReason, condition: String) -> Refusal {
-        Refusal::new(reason, self.quality, condition)
+    fn refusal(&self, gate: Gate, reason: NoTradeReason, condition: String) -> Refusal {
+        Refusal::new(gate, reason, self.quality, condition)
     }
 }
 
 /// What a refusal before arbitration writes: a `POLICY_COUNTERFACTUAL` row.
 #[derive(Clone)]
 pub(crate) struct Refusal {
+    /// The gate that refused (`Gate::code`): what a reader of a refusal
+    /// tells apart without parsing `condition` — the row does not carry it.
+    #[expect(
+        dead_code,
+        reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
+    )]
+    pub(crate) gate: Gate,
     /// The §15 reason.
     pub(crate) reason: NoTradeReason,
     /// The worst quality the refused judgement read.
@@ -1272,11 +1279,50 @@ pub(crate) struct Refusal {
 }
 
 impl Refusal {
-    fn new(reason: NoTradeReason, quality: Quality, condition: String) -> Refusal {
+    fn new(gate: Gate, reason: NoTradeReason, quality: Quality, condition: String) -> Refusal {
         Refusal {
+            gate,
             reason,
             quality,
             condition,
+        }
+    }
+}
+
+/// The gate a refusal before arbitration came from (module doc, "Gates"): the
+/// row and the journal do not carry it — a reader of the refusal does (the
+/// gate preview, `plan/impl/STR-31-setups.md` 5a), so the same §15 reason at
+/// two gates is told apart without parsing the condition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Gate {
+    /// 2: the account takes no new risk.
+    Account,
+    /// 3: the package, the instrument's facts or the instrument itself.
+    Instrument,
+    /// 4: the price, the stop, reward/risk or the 1R budget.
+    Size,
+    /// 5: the spread, the ADV participation or the notional cap.
+    Liquidity,
+    /// 4T: `TARGET_WEIGHT` sizing.
+    TargetWeight,
+    /// 6: the outbox's frame budget, before arbitration.
+    Outbox,
+}
+
+impl Gate {
+    /// The gate table's number (`2` `3` `4` `5` `4T` `6`).
+    #[expect(
+        dead_code,
+        reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
+    )]
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Gate::Account => "2",
+            Gate::Instrument => "3",
+            Gate::Size => "4",
+            Gate::Liquidity => "5",
+            Gate::TargetWeight => "4T",
+            Gate::Outbox => "6",
         }
     }
 }
@@ -1417,6 +1463,7 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
         } else {
             for &index in &sized_at[keep..] {
                 outcomes[index] = Outcome::Refused(prepared[index].refusal(
+                    Gate::Outbox,
                     NoTradeReason::SafetyDeny,
                     format!(
                         "OUTBOX_BACKPRESSURE: the execution outbox takes {frame_budget} more \
@@ -1661,6 +1708,7 @@ fn usability<'a>(
                 .map(|(_, bp)| *bp)
                 .ok_or_else(|| {
                     Refusal::new(
+                        Gate::Instrument,
                         NoTradeReason::SafetyDeny,
                         quality,
                         format!(
@@ -1676,6 +1724,7 @@ fn usability<'a>(
         } => {
             if !ACCUMULATION_PLANS.contains(&accumulation_plan_ref.as_str()) {
                 return Err(Refusal::new(
+                    Gate::Instrument,
                     NoTradeReason::SafetyDeny,
                     quality,
                     format!(
@@ -1690,6 +1739,7 @@ fn usability<'a>(
         }
         other => {
             return Err(Refusal::new(
+                Gate::Instrument,
                 NoTradeReason::SafetyDeny,
                 quality,
                 format!(
@@ -1704,6 +1754,7 @@ fn usability<'a>(
     let instrument = candidate.instrument_id();
     let not_ready = |quality: Quality, condition: String| {
         Err(Refusal::new(
+            Gate::Instrument,
             NoTradeReason::DataNotReady,
             quality,
             condition,
@@ -1978,7 +2029,11 @@ fn judge(
     claimed: &BTreeMap<String, CandidateId>,
 ) -> Judged {
     if let Some(condition) = input.account.block() {
-        return Ok(Err(entry.refusal(NoTradeReason::SafetyDeny, condition)));
+        return Ok(Err(entry.refusal(
+            Gate::Account,
+            NoTradeReason::SafetyDeny,
+            condition,
+        )));
     }
     let usable = match &entry.usable {
         Ok(usable) => usable,
@@ -2041,7 +2096,9 @@ fn instrument_gate(
     input: &PlanInput<'_>,
     claimed: &BTreeMap<String, CandidateId>,
 ) -> Result<Option<Price>, Refusal> {
-    let safety = |condition: String| Err(entry.refusal(NoTradeReason::SafetyDeny, condition));
+    let safety = |condition: String| {
+        Err(entry.refusal(Gate::Instrument, NoTradeReason::SafetyDeny, condition))
+    };
     let now = input.at.decision_at_ns();
     let account = input.account;
     let facts = usable.facts;
@@ -2098,6 +2155,7 @@ fn instrument_gate(
         }
         DisclosureGate::Unknown { reason } => {
             return Err(Refusal::new(
+                Gate::Instrument,
                 NoTradeReason::DataNotReady,
                 Quality::Missing,
                 format!("DISCLOSURE_UNKNOWN: {reason} (A11 HARD_GATE)"),
@@ -2121,6 +2179,7 @@ fn instrument_gate(
         } if input.mode == ExecutionMode::Replay => {}
         DesignationGate::Unknown { reason, .. } => {
             return Err(Refusal::new(
+                Gate::Instrument,
                 NoTradeReason::DataNotReady,
                 Quality::Missing,
                 format!("DESIGNATION_UNKNOWN: {reason} (§5-1 A16 HARD_GATE)"),
@@ -2133,6 +2192,7 @@ fn instrument_gate(
     ] {
         if let Some(condition) = condition {
             return Err(Refusal::new(
+                Gate::Instrument,
                 NoTradeReason::DataNotReady,
                 quality,
                 condition,
@@ -2147,6 +2207,7 @@ fn instrument_gate(
             if input.mode == ExecutionMode::Replay => {}
         Some(hold @ ViHold::Unknown(_)) => {
             return Err(Refusal::new(
+                Gate::Instrument,
                 NoTradeReason::DataNotReady,
                 Quality::Missing,
                 hold.condition(now),
@@ -2183,8 +2244,12 @@ fn size(
     stop: Price,
     risk_bp: u32,
 ) -> Judged {
-    let refuse =
-        |reason: NoTradeReason, condition: String| Ok(Err(entry.refusal(reason, condition)));
+    let refuse = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Size, reason, condition)))
+    };
+    let refuse_liquidity = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Liquidity, reason, condition)))
+    };
     let facts = usable.facts;
     let coordinates = entry.draft.scenario.coordinates();
     let archetype = chase_archetype(facts.family);
@@ -2271,7 +2336,7 @@ fn size(
     }
 
     if let Some(condition) = spread_refusal(facts.quote) {
-        return refuse(NoTradeReason::LiquidityDeny, condition);
+        return refuse_liquidity(NoTradeReason::LiquidityDeny, condition);
     }
     let adv_cap_qty = match facts.adv_turnover {
         None => None,
@@ -2280,7 +2345,7 @@ fn size(
             let cap_qty = cap / limit_raw;
             qty = qty.min(cap_qty);
             if qty < 1 {
-                return refuse(
+                return refuse_liquidity(
                     NoTradeReason::LiquidityDeny,
                     format!(
                         "{ADV_PARTICIPATION_BP} bp of ADV {} is {cap}, below one share at {}",
@@ -2296,7 +2361,7 @@ fn size(
     let cap = base * i128::from(policy.limits.per_instrument_ppm()) / PPM;
     qty = qty.min(cap / limit_raw);
     if qty < 1 {
-        return refuse(
+        return refuse_liquidity(
             NoTradeReason::CapitalDeny,
             format!(
                 "the notional cap {} ppm of {base} is {cap}, below one share at {}",
@@ -2354,12 +2419,14 @@ fn size_tranche_one(
     base: i64,
     target_weight_bps: u32,
 ) -> Judged {
-    let refuse =
-        |reason: NoTradeReason, condition: String| Ok(Err(entry.refusal(reason, condition)));
+    let refuse = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::TargetWeight, reason, condition)))
+    };
     let facts = usable.facts;
     let instrument = entry.instrument.as_str();
     let Some(grade) = facts.hidden_gem_grade else {
         return Ok(Err(Refusal::new(
+            Gate::TargetWeight,
             NoTradeReason::DataNotReady,
             Quality::Missing,
             format!("HIDDEN_GEM.GRADE of {instrument} is not decided at the instant"),
@@ -3215,8 +3282,12 @@ fn size_starter(
     if let Some(x_model) = usable.x_model {
         return size_starter_x(entry, starter, usable, input, base, stop, risk_bp, x_model);
     }
-    let refuse =
-        |reason: NoTradeReason, condition: String| Ok(Err(entry.refusal(reason, condition)));
+    let refuse = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Size, reason, condition)))
+    };
+    let refuse_liquidity = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Liquidity, reason, condition)))
+    };
     let facts = usable.facts;
     let market = input.account.account.market();
     let coordinates = entry.draft.scenario.coordinates();
@@ -3299,7 +3370,7 @@ fn size_starter(
         );
     }
     if let Some(condition) = spread_refusal(facts.quote) {
-        return refuse(NoTradeReason::LiquidityDeny, condition);
+        return refuse_liquidity(NoTradeReason::LiquidityDeny, condition);
     }
     let adv_cap = facts
         .adv_turnover
@@ -3309,7 +3380,7 @@ fn size_starter(
         Some(cap) => {
             planned = planned.min(cap / limit_raw);
             if planned < 1 {
-                return refuse(
+                return refuse_liquidity(
                     NoTradeReason::LiquidityDeny,
                     format!(
                         "{ADV_PARTICIPATION_BP} bp of ADV is {cap}, below one share at {}",
@@ -3323,7 +3394,7 @@ fn size_starter(
     let cap = base * i128::from(input.policy.limits.per_instrument_ppm()) / PPM;
     planned = planned.min(cap / limit_raw);
     if planned < 1 {
-        return refuse(
+        return refuse_liquidity(
             NoTradeReason::CapitalDeny,
             format!(
                 "the notional cap {cap} is below one share at {}",
@@ -3477,8 +3548,12 @@ fn size_starter_x(
     risk_bp: u32,
     x_model: XModel,
 ) -> Result<Result<StarterSized, Refusal>, PlanError> {
-    let refuse =
-        |reason: NoTradeReason, condition: String| Ok(Err(entry.refusal(reason, condition)));
+    let refuse = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Size, reason, condition)))
+    };
+    let refuse_liquidity = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Liquidity, reason, condition)))
+    };
     let facts = usable.facts;
     let market = input.account.account.market();
     let coordinates = entry.draft.scenario.coordinates();
@@ -3541,7 +3616,7 @@ fn size_starter_x(
     };
     let cap = base * i128::from(input.policy.limits.per_instrument_ppm()) / PPM;
     if cap / limit_raw < 1 {
-        return refuse(
+        return refuse_liquidity(
             NoTradeReason::CapitalDeny,
             format!(
                 "the notional cap {cap} is below one share at {}",
@@ -3555,7 +3630,7 @@ fn size_starter_x(
     if let Some(order_cap) = adv_cap
         && order_cap / limit_raw < 1
     {
-        return refuse(
+        return refuse_liquidity(
             NoTradeReason::LiquidityDeny,
             format!(
                 "{ADV_PARTICIPATION_BP} bp of ADV is {order_cap}, below one share at {}",
@@ -3588,6 +3663,7 @@ fn size_starter_x(
             _ => NoTradeReason::SafetyDeny,
         };
         Ok(Err(entry.refusal(
+            Gate::Size,
             reason,
             format!(
                 "{}: no §4-1 plan for 1R {budget} at the starter {} over H {}",
@@ -3623,7 +3699,7 @@ fn size_starter_x(
         }
     };
     if let Some(condition) = spread_refusal(facts.quote) {
-        return refuse(NoTradeReason::LiquidityDeny, condition);
+        return refuse_liquidity(NoTradeReason::LiquidityDeny, condition);
     }
     let qty = i128::from(ladder.starter_qty);
     let scale = input.account.snapshot.scale();
