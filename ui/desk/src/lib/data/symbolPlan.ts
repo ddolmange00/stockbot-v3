@@ -153,7 +153,15 @@ export interface SymbolPlanData {
   rule: string | null;
   status: PlanStatus;
   status_reason: { code: string | null; reason: string | null } | null;
-  basis: { last_trade_date: string | null; last_close: string | null; coordinates: string | null; fresh: boolean | null; evaluated_at: string | null } | null;
+  basis: {
+    last_trade_date: string | null;
+    last_close: string | null;
+    coordinates: string | null;
+    fresh: boolean | null;
+    evaluated_at: string | null;
+    /** 정합 6 — 수량이 누구 계좌의 것인지(늘 참조 계좌) + 러너 후보 여부 한 줄(서버 문장). 옛 서버면 null. */
+    account: { code: string | null; runner_candidates: number | null; text: string | null; blank_reason: string | null } | null;
+  } | null;
   package: { strategy_id: string | null; version: string | null; tranche_policy: string | null; plans_starter: boolean | null; ladder_version: string | null; plan_model: string | null; pinned_version: string | null; active_version: string | null } | null;
   summary: PlanLine[];
   now: {
@@ -337,7 +345,18 @@ export function parseSymbolPlanData(value: unknown, path: string): SymbolPlanDat
     status: oneOf(has(o, 'status', path), `${path}.status`, PLAN_STATUSES),
     status_reason: reason ? { code: s(reason, 'code', path), reason: s(reason, 'reason', path) } : null,
     basis: basis
-      ? { last_trade_date: s(basis, 'last_trade_date', path), last_close: d(basis, 'last_close', path), coordinates: s(basis, 'coordinates', path), fresh: b(basis, 'fresh'), evaluated_at: s(basis, 'evaluated_at', path) }
+      ? {
+          last_trade_date: s(basis, 'last_trade_date', path),
+          last_close: d(basis, 'last_close', path),
+          coordinates: s(basis, 'coordinates', path),
+          fresh: b(basis, 'fresh'),
+          evaluated_at: s(basis, 'evaluated_at', path),
+          account: (() => {
+            const a = maybe(opt(basis, 'account'));
+            const ap = `${path}.basis.account`;
+            return a ? { code: s(a, 'code', ap), runner_candidates: n(a, 'runner_candidates', ap), text: s(a, 'text', ap), blank_reason: s(a, 'blank_reason', ap) } : null;
+          })(),
+        }
       : null,
     package: pkg
       ? {

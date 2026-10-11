@@ -226,6 +226,7 @@ fn untracked() -> RunnerView {
         grade: None,
         weakened: None,
         floor: None,
+        open: Some(Vec::new()),
     }
 }
 
@@ -386,6 +387,14 @@ fn kr_live_breakout_one_tranche_with_the_ladder_if_active() {
     let data = run(&case);
     assert_eq!(data["status"], "PLAN", "{data:#}");
     assert_eq!(data["basis"]["coordinates"], "REQUEST_EVALUATION");
+    // Parity 6: the quantities are the reference account's, and the runner holds no candidate here.
+    assert_eq!(data["basis"]["account"]["code"], "REFERENCE_ACCOUNT");
+    assert_eq!(data["basis"]["account"]["runner_candidates"], 0);
+    assert_eq!(
+        data["basis"]["account"]["text"],
+        "러너 후보 아님 — 참조 계좌 계획"
+    );
+    assert_eq!(data["basis"]["account"]["blank_reason"], Value::Null);
     // The stop is the scenario route's, untouched.
     let cal = calendar(MarketId::Kr);
     let s04 = scenario::evaluate(&Evaluation {
