@@ -77,6 +77,13 @@
 //! `LIQUIDITY_DENY` here instead — the more precise §15 reason, since the cash
 //! was there and the market's depth was not.
 //!
+//! **One path for a preview.** `judge_one` judges one draft through gates
+//! 0–5 with the functions [`plan`] runs — the batch checks, `prepare`,
+//! `judge` — for a reader that previews a decision without planning it (the
+//! gate preview, `plan/impl/STR-31-setups.md` 5a): the sized request or the
+//! refusal, nothing written, no sequence value taken. The record's standing
+//! (`–`, 1), arbitration (6) and the order (7) are outside it.
+//!
 //! # Sizing
 //!
 //! Every figure is an integer at the account's money scale, which the gates
@@ -1255,10 +1262,13 @@ impl Prepared<'_> {
 
 /// What a refusal before arbitration writes: a `POLICY_COUNTERFACTUAL` row.
 #[derive(Clone)]
-struct Refusal {
-    reason: NoTradeReason,
-    quality: Quality,
-    condition: String,
+pub(crate) struct Refusal {
+    /// The §15 reason.
+    pub(crate) reason: NoTradeReason,
+    /// The worst quality the refused judgement read.
+    pub(crate) quality: Quality,
+    /// `CODE: why` — the row's `missing_condition`.
+    pub(crate) condition: String,
 }
 
 impl Refusal {
@@ -1276,30 +1286,38 @@ impl Refusal {
 type Judged = Result<Result<Sized, Refusal>, PlanError>;
 
 /// A sized request.
-struct Sized {
-    qty: i64,
-    limit: Price,
+pub(crate) struct Sized {
+    /// Shares.
+    pub(crate) qty: i64,
+    /// The order's limit.
+    pub(crate) limit: Price,
     /// The instrument's concentration bucket.
-    sector: SectorId,
-    budget_1r: i64,
-    final_mult_ppm: i64,
+    pub(crate) sector: SectorId,
+    /// The 1R budget, account money raw.
+    pub(crate) budget_1r: i64,
+    /// The §5-3 final multiplier, ppm.
+    pub(crate) final_mult_ppm: i64,
     /// The §5-3 axes besides reward/risk the instant knew, in ppm
     /// ([`context_axes`]): the `CAPITAL_DECISION` numbers.
-    axes: Vec<(&'static str, i128)>,
-    fee_budget: Money,
-    requested: Money,
-    exposure: Money,
-    loss: Money,
+    pub(crate) axes: Vec<(&'static str, i128)>,
+    /// The fee reserve.
+    pub(crate) fee_budget: Money,
+    /// The capital requested (limit × qty + fees).
+    pub(crate) requested: Money,
+    /// The position's exposure at the limit.
+    pub(crate) exposure: Money,
+    /// The loss at the stop.
+    pub(crate) loss: Money,
     /// The ADV cap in shares; `None` = no ADV, not clipped.
-    adv_cap_qty: Option<i64>,
+    pub(crate) adv_cap_qty: Option<i64>,
     /// A replay without a quote passed the spread gate unobserved.
-    spread_unobserved: bool,
+    pub(crate) spread_unobserved: bool,
     /// A replay with no VI recorded passed the X-3 gate unobserved.
-    vi_unobserved: bool,
+    pub(crate) vi_unobserved: bool,
     /// A replay with no designation recorded passed the A16 gate unobserved.
-    designation_unobserved: bool,
+    pub(crate) designation_unobserved: bool,
     /// What the §5-3 axes and the §9 dial read (`ContextAxes::evidence`).
-    evidence: Vec<(Cow<'static, str>, i128, u8)>,
+    pub(crate) evidence: Vec<(Cow<'static, str>, i128, u8)>,
 }
 
 /// What the gates made of one draft.
@@ -1332,36 +1350,12 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
         candidates,
         account,
         policy,
-        mode,
         at,
         frame_budget,
         ..
     } = *input;
-    if !hands_off(mode) {
-        return Err(PlanError::UnsupportedMode(mode));
-    }
-    if account.snapshot.account_id().as_str() != account.account.account_id() {
-        return Err(PlanError::Account(format!(
-            "snapshot of {} for account {}",
-            account.snapshot.account_id(),
-            account.account.account_id()
-        )));
-    }
-    if policy.fees.market() != account.account.market() {
-        return Err(PlanError::Account(format!(
-            "{} fees for a {} account",
-            policy.fees.market().code(),
-            account.account.market().code()
-        )));
-    }
-    if policy.quote_max_age_ns <= 0 {
-        return Err(PlanError::Policy(format!(
-            "the quote tolerance must be positive, got {}ns",
-            policy.quote_max_age_ns
-        )));
-    }
+    let base = batch_checks(input)?;
     let now = at.decision_at_ns();
-    let base = account.snapshot.capital_base().map_err(internal)?.raw();
 
     let mut prepared = Vec::with_capacity(drafts.len());
     let mut seen = BTreeSet::new();
@@ -1912,6 +1906,68 @@ fn quote_state(
     } else {
         (Quality::Healthy, None)
     }
+}
+
+/// Gate 0's checks of the batch as a whole — the mode may hand off, the
+/// snapshot and the fee schedule are the account's, a positive quote
+/// tolerance — and the capital base the sizing reads (account money raw).
+fn batch_checks(input: &PlanInput<'_>) -> Result<i64, PlanError> {
+    let PlanInput {
+        account,
+        policy,
+        mode,
+        ..
+    } = *input;
+    if !hands_off(mode) {
+        return Err(PlanError::UnsupportedMode(mode));
+    }
+    if account.snapshot.account_id().as_str() != account.account.account_id() {
+        return Err(PlanError::Account(format!(
+            "snapshot of {} for account {}",
+            account.snapshot.account_id(),
+            account.account.account_id()
+        )));
+    }
+    if policy.fees.market() != account.account.market() {
+        return Err(PlanError::Account(format!(
+            "{} fees for a {} account",
+            policy.fees.market().code(),
+            account.account.market().code()
+        )));
+    }
+    if policy.quote_max_age_ns <= 0 {
+        return Err(PlanError::Policy(format!(
+            "the quote tolerance must be positive, got {}ns",
+            policy.quote_max_age_ns
+        )));
+    }
+    Ok(account.snapshot.capital_base().map_err(internal)?.raw())
+}
+
+/// Gates 0–5 of one draft as [`plan`] judges it — the same batch checks,
+/// `prepare` and `judge` (module doc, "One path for a preview"): the sized
+/// request, or the refusal its row would state. `claimed` holds the
+/// instruments sized earlier in the reader's own batch (empty for one draft
+/// alone); `seq` is the cursor the draft's links were keyed below. The
+/// record's standing, arbitration and the order are not judged; nothing is
+/// written and no sequence value is taken.
+///
+/// # Errors
+///
+/// What would refuse [`plan`]'s whole batch: gate 0.
+#[expect(
+    dead_code,
+    reason = "the seam of the gate preview (STR-31, 5a), which calls it once WP-D is in"
+)]
+pub(crate) fn judge_one(
+    draft: &EntryIntentDraft,
+    input: &PlanInput<'_>,
+    claimed: &BTreeMap<String, CandidateId>,
+    seq: u64,
+) -> Result<Result<Sized, Refusal>, PlanError> {
+    let base = batch_checks(input)?;
+    let entry = prepare(draft, input, seq)?;
+    judge(&entry, input, base, claimed)
 }
 
 /// Gates 2–5 for one draft: the sized request, or the refusal.

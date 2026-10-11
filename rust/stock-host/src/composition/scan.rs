@@ -1390,8 +1390,10 @@ fn same_facts(stored: &ScenarioEnvelope, facts: &ScenarioFacts) -> bool {
 /// Why planning a decision stopped: the package cannot decide on this view,
 /// or the call as a whole is refused.
 #[derive(Debug)]
-enum PlanFailure {
+pub(crate) enum PlanFailure {
+    /// `CODE: why` — the package's decisions on this view are discarded.
     Package(String),
+    /// The scan cannot go on (the sequence cursor ran out, …).
     Fatal(ScanError),
 }
 
@@ -2732,34 +2734,99 @@ fn entry_intent(
     context: &Context<'_>,
     cursor: &mut u64,
 ) -> Result<EntryIntentDraft, PlanFailure> {
-    let market_fact_ids = decision_facts(read)?;
-    let strategy_id = package.ir.identity.strategy_id.as_str();
-    let decided_at_ns = context.at.decision_at_ns();
+    let source = DraftSource {
+        strategy_id: package.ir.identity.strategy_id.as_str(),
+        version: package.ir.identity.version.as_str(),
+        package_hash: package.package_hash.as_str(),
+        position_policy_version: package.ir.position_policy.version.as_str(),
+        abi: &package.abi,
+        fact_ids: &read.fact_ids,
+        read_digest: read.digest.as_str(),
+        decided_at_ns: context.at.decision_at_ns(),
+        delivery_seq: context.view.delivery_seq,
+    };
+    let (draft, last) = draft_for(record, scenario, &source, *cursor)?;
+    *cursor = last;
+    Ok(draft)
+}
+
+/// What an entry decision's draft is built from — flat values, so a reader
+/// that previews a decision (the gate preview, `plan::judge_one`) drafts
+/// exactly what the trigger drafts: the package's identity and ABI, the read
+/// set the decision read, its instant and the view's delivery sequence.
+pub(crate) struct DraftSource<'a> {
+    /// `ir.identity.strategy_id`.
+    pub(crate) strategy_id: &'a str,
+    /// `ir.identity.version`.
+    pub(crate) version: &'a str,
+    /// The package hash the pin names.
+    pub(crate) package_hash: &'a str,
+    /// `ir.position_policy.version`.
+    pub(crate) position_policy_version: &'a str,
+    /// The package ABI: the decision fingerprint's first input.
+    pub(crate) abi: &'a SemanticAbiV1,
+    /// The read set's fact ids, in its order — the root link's provenance.
+    pub(crate) fact_ids: &'a [EventId],
+    /// The read set's digest.
+    pub(crate) read_digest: &'a str,
+    /// The decision instant.
+    pub(crate) decided_at_ns: i64,
+    /// The view's delivery sequence: each item's `source_seq`.
+    pub(crate) delivery_seq: u64,
+}
+
+/// The entry draft of `record`'s trigger on `scenario` (module doc, "Tape
+/// links"), its three items keyed from `seq + 1`: the draft and the last
+/// sequence value its items took. Pure — no registry, no journal, no cursor
+/// of the scan's: the trigger ([`entry_intent`]) writes the returned value
+/// back, a preview drops it.
+///
+/// # Errors
+///
+/// [`PlanFailure::Package`] — `NO_MARKET_FACT` (the decision read no market
+/// fact), `POSITION_PIN_REFUSED`, `DECISION_STEP_REFUSED`;
+/// [`PlanFailure::Fatal`] when the sequence runs out.
+pub(crate) fn draft_for(
+    record: &CandidateRecord,
+    scenario: &ScenarioEnvelope,
+    source: &DraftSource<'_>,
+    seq: u64,
+) -> Result<(EntryIntentDraft, u64), PlanFailure> {
+    if source.fact_ids.is_empty() {
+        return Err(refused(
+            "NO_MARKET_FACT",
+            "the decision read no market fact",
+        ));
+    }
     let pin = PositionPin::new(
-        strategy_id.to_string(),
-        package.package_hash.clone(),
-        package.ir.identity.version.clone(),
+        source.strategy_id.to_string(),
+        source.package_hash.to_string(),
+        source.version.to_string(),
         scenario.scenario_id().to_string(),
         scenario.revision(),
-        package.ir.position_policy.version.clone(),
-        entry_decision_id(record.id().as_str(), decided_at_ns),
-        strategy_id.to_string(),
+        source.position_policy_version.to_string(),
+        entry_decision_id(record.id().as_str(), source.decided_at_ns),
+        source.strategy_id.to_string(),
     )
     .map_err(|error| refused("POSITION_PIN_REFUSED", error))?;
+    let mut cursor = seq;
     let (decision, links) = entry_prefix(
-        market_fact_ids,
-        entry_links(record.id().as_str(), scenario, decided_at_ns),
-        &fingerprint(package, read),
-        context.view.delivery_seq,
-        cursor,
+        source.fact_ids.to_vec(),
+        entry_links(record.id().as_str(), scenario, source.decided_at_ns),
+        &stock_domain::fingerprint::compute(source.abi, source.read_digest),
+        source.delivery_seq,
+        &mut cursor,
     )?;
-    Ok(EntryIntentDraft {
-        candidate_id: record.id().clone(),
-        scenario: scenario.clone(),
-        pin,
-        decision,
-        links,
-    })
+    Ok((
+        EntryIntentDraft {
+            candidate_id: record.id().clone(),
+            scenario: scenario.clone(),
+            pin,
+            decision,
+            links,
+        },
+        cursor,
+    ))
 }
 
 /// The arm's tape link, a root `CANDIDATE_TRANSITION` of its own (module doc,
