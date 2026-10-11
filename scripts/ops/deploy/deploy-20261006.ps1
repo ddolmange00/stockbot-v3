@@ -1941,7 +1941,8 @@ function Step-H-Start {
     Assert-NoLegacyInterpreters 'step h'
     $stackLog = Get-StackLogPath
     $offset = if (Test-Path -LiteralPath $stackLog) { (Get-Item -LiteralPath $stackLog).Length } else { 0 }
-    Log "stack log: $stackLog (offset $offset)"
+    $errOffset = if (Test-Path -LiteralPath $StackErrLog) { (Get-Item -LiteralPath $StackErrLog).Length } else { 0 }
+    Log "stack log: $stackLog (offset $offset); launcher log $StackErrLog (offset $errOffset)"
     $t0ns = [int64]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) * 1000000
     $started = Get-Date
     Invoke-Change "schtasks /run /tn `"$TaskRunner`"" {
@@ -1982,9 +1983,17 @@ function Step-H-Start {
     }
     if (-not ($h -and $h.ok -eq $true)) { Log "WARNING: core SERVING but stockctl health ok=false (collector / account reader):`n$(Get-HealthRows)" }
     $segment = Read-StackLogSince $stackLog $offset $started
-    $where = $segment.Read -join '; '
+    $text = $segment.Text
+    $read = @($segment.Read)
+    if ($stackLog -ne $StackErrLog) {
+        # The launcher's stack.err.log too: runner-start.cmd's markers and stockctl's final error land there, and a
+        # line the [log] pipe could not take goes to the original stderr instead (log_capture.rs "What is never lost").
+        if (Test-Path -LiteralPath $StackErrLog) { $text += Read-LogFrom $StackErrLog $errOffset }
+        $read += ('{0} from byte {1}' -f $StackErrLog, $errOffset)
+    }
+    $where = $read -join '; '
     Log "stack log read: $where"
-    $stages = @($segment.Text -split "`n" | Where-Object { $_ -match '"event":"(HOST_OPEN_STAGE|SHADOW_BOOT_STAGE|SHADOW_RUNNER_BOOTED|SHADOW_BOOT_REFUSED|HOST_COMPOSITION_REFUSED|HOST_INTEGRITY_CHECK)"' })
+    $stages = @($text -split "`n" | Where-Object { $_ -match '"event":"(HOST_OPEN_STAGE|SHADOW_BOOT_STAGE|SHADOW_RUNNER_BOOTED|SHADOW_BOOT_REFUSED|HOST_COMPOSITION_REFUSED|HOST_INTEGRITY_CHECK)"' })
     foreach ($l in $stages) { Log "  $($l.Trim())" }
     foreach ($svc in @('STOCK_RUNTIME', 'STOCK_EXECD')) {
         Assert (@($stages | Where-Object { $_ -match "`"service`":`"$svc`"" -and $_ -match '"stage":"host_migrate"' }).Count -ge 1) "no HOST_OPEN_STAGE host_migrate line for $svc in $where (the runner is serving - see the log, then -Step i,j,k,m,n,l)"
