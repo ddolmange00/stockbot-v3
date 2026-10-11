@@ -204,6 +204,8 @@ rule-4-definitions.md C6, 규칙으로 줄어든다). A3 앵커는 그대로 **�
 `.4` 의 C6 X 는 지지존 하단·직전 스윙 저점 중 깊은 쪽이라, `.4` 스캔 출력의 `surge_low` 열(검출기의 급등일 저가)을 읽는다. 열이 없으면
 후보 빌더가 멈춘다(새 X 로 A3 를 바꿔 쓰지 않는다).
 
+**10-9. E1′ 출처 (실행 전 기록, 2026-10-11 23:0x)** — 스캔·하네스 바이너리 = 본선 `7079705b`(규칙 `.4` 병합 `791f7a48` 포함, stock-analysis sha256 `436339054c0e…`, 뷰 판본 `.9`), 설치 릴리스 = `782b9d3b`. 그 사이 스캔 경로의 변경은 5a 의 세 파일뿐이다 — `scan_setups.rs` 는 회전율·실거래 종가·하한 판정을 이름 붙은 함수(`turnover20`·`as_traded_close`·`over_floor`)로 옮긴 같은 산술, `setup_facts.rs` 는 `facts_floor`·`FACTS_MIN_PRICE` 추가(연구 스캔은 쓰지 않음), `screen/setups.rs` 는 `SETUP_CATALOG` 상수·시험 추가 (판정 변경 없음). `golden_scan_setups` 는 두 커밋 모두 통과(PM 97). 따라서 E1′ 의 후보는 설치 릴리스의 스캔과 같다고 보며, 우선순위 표 보고서 머리에 이 두 sha 를 함께 적는다.
+
 **10-7. 하네스 인수** — v2·T4 터치·대조 대체 X 는 새 단위 테스트(`research_l2.rs` `v2_*`, `t4_touch_*`, `the_control_fallback_*`)로
 빌드 슬롯에서 확인한다. 통과 전에는 E1′ 을 돌리지 않는다.
 
