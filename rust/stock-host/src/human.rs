@@ -504,6 +504,9 @@ pub struct HumanSubmission {
 /// The ledger binds all of them to the command (same actor, same revision,
 /// none after the dispatch instant, the refresh and the confirmation not
 /// before the command was issued) and refuses a release whose revision moved.
+/// The refresh is a read the caller made: `stockctl` reads the revision
+/// ([`read_control_revision`]) and refuses to send when it is not the one the
+/// operator stated.
 ///
 /// # Errors
 ///
@@ -523,6 +526,32 @@ pub fn release_evidence(
             actor.clone(),
             at_ns,
         )?))
+}
+
+/// The control revision of `account` as the runtime's own rows state it in
+/// `runtime_db` — the state refresh a release names ([`release_evidence`]) —
+/// read only, through the reader every new-risk gate uses
+/// (`service::durable::control`): `Ok(0)` when nobody ever put a control on
+/// the account. Nothing is created or written.
+///
+/// # Errors
+///
+/// The database does not open, or its control rows do not read (missing,
+/// contradicting each other or their receipt) — a release must not be sent
+/// against a state nobody could read.
+pub fn read_control_revision(runtime_db: &Path, account: &str) -> std::result::Result<u64, String> {
+    if !runtime_db.is_file() {
+        return Err(format!("{} does not exist", runtime_db.display()));
+    }
+    let conn = Connection::open_with_flags(runtime_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|error| format!("{}: {error}", runtime_db.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(2))
+        .map_err(|error| error.to_string())?;
+    conn.pragma_update(None, "query_only", true)
+        .map_err(|error| error.to_string())?;
+    crate::service::durable::control::account_control(&conn, account)
+        .map(|control| control.map_or(0, |control| control.revision))
+        .map_err(|error| format!("the control rows of {account} do not read: {error}"))
 }
 
 // ── recovery: every pending command is settled on its own ─────────────────────

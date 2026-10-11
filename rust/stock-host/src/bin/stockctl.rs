@@ -513,6 +513,25 @@ fn command(audited: Audited, args: &Args, config: &Config) -> Result<ExitCode> {
                 audited.verb()
             )));
         }
+        eprintln!("{RELEASE_NOTICE}");
+        // The release's state refresh is a read made here: the revision the
+        // runtime's rows state now, which must be the one the operator stated —
+        // else nothing is sent (safety-auditor 2026-10-11).
+        let runtime_db = state_dir.join(stock_host::packages::RUNTIME_DATABASE);
+        let current =
+            stock_host::human::read_control_revision(&runtime_db, account).map_err(|error| {
+                refused(format!(
+                    "`{}` not sent: the control revision of {account} does not read ({error})",
+                    audited.verb()
+                ))
+            })?;
+        if current != revision {
+            return Err(refused(format!(
+                "`{}` not sent: {account}'s control revision is {current}, not the stated \
+                 --expected-revision {revision} — read it again",
+                audited.verb()
+            )));
+        }
         revision
     } else {
         0
@@ -524,9 +543,6 @@ fn command(audited: Audited, args: &Args, config: &Config) -> Result<ExitCode> {
     } else {
         None
     };
-    if audited.releases() {
-        eprintln!("{RELEASE_NOTICE}");
-    }
     let output = dispatch_human(
         audited,
         state_dir,

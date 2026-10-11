@@ -669,6 +669,12 @@ fn the_account_brakes_refuse_an_incomplete_invocation_before_anything_is_taken_i
             vec!["--expected-revision", "x", "--confirm"],
             "--expected-revision `x`",
         ),
+        // A complete release whose revision cannot be read is not sent.
+        (
+            "release",
+            vec!["--expected-revision", "3", "--confirm"],
+            "the control revision of KR-PAPER-1 does not read",
+        ),
         ("kill", vec!["--expected-revision", "3"], "unknown option"),
         ("pause", vec!["--confirm", "yes"], "unknown option"),
         ("kill", vec!["--timeout-ms", "5"], "unknown option"),
@@ -689,6 +695,10 @@ fn the_account_brakes_refuse_an_incomplete_invocation_before_anything_is_taken_i
             assert!(stderr.contains("정민님"), "{verb}: {stderr}");
         }
         assert!(!root.path().join("human.sqlite").exists(), "{verb}");
+        assert!(
+            !root.path().join("runtime.sqlite").exists(),
+            "{verb}: nothing created"
+        );
     }
     let output = Command::new(STOCKCTL)
         .arg("sniff")
@@ -753,6 +763,12 @@ fn the_account_brakes_engage_and_release_one_account_through_the_audited_path() 
             .ok()
     };
 
+    // What execd's preflight reads, from the rows the runtime's apply_human
+    // writes (the production reader over this very database).
+    let kills = stock_host::execution::RuntimeKillReader::new(setup.path().join("runtime.sqlite"));
+    let kill_of = |account: &str| stock_host::execution::KillSource::kill(&kills, account);
+    assert_eq!(kill_of("KR"), stock_host::execution::KillRead::Clear);
+
     let (kill, record) = brake("kill", "KR", &[]);
     assert!(kill.status.success(), "{kill:?}");
     assert_eq!(record["state"], "APPLIED", "{record:#}");
@@ -763,22 +779,46 @@ fn the_account_brakes_engage_and_release_one_account_through_the_audited_path() 
         "the kill carries the pause"
     );
     assert_eq!(control("US"), None, "another account's kill is not engaged");
+    assert_eq!(
+        kill_of("KR"),
+        stock_host::execution::KillRead::Engaged,
+        "execd reads the kill the runtime wrote"
+    );
+    assert_eq!(kill_of("US"), stock_host::execution::KillRead::Clear);
 
-    // A release against a revision that moved is refused by the ledger (no
-    // stale pass for a risk increase); the kill stays on.
-    let (stale, record) = brake("release", "KR", &["--expected-revision", "0", "--confirm"]);
-    assert_eq!(record["state"], "REJECTED", "{record:#} {stale:?}");
-    // stock-human finished the exchange, but a REJECTED brake is no success.
+    // A release naming a revision that is not the one the rows state now is
+    // refused before anything is sent (stockctl reads the revision — the
+    // release's state refresh); the kill stays on.
+    let stale = setup.run(
+        "release",
+        &[
+            "--namespace",
+            setup.namespace.as_str(),
+            "--runtime-sid",
+            setup.sid.as_str(),
+            "--account",
+            "KR",
+            "--expected-revision",
+            "0",
+            "--confirm",
+        ],
+    );
     assert!(!stale.status.success(), "{stale:?}");
     assert!(
-        String::from_utf8_lossy(&stale.stderr).contains("ended REJECTED, not APPLIED"),
+        stale.stdout.trim_ascii().is_empty(),
+        "no command record: {stale:?}"
+    );
+    let said = String::from_utf8_lossy(&stale.stderr);
+    assert!(
+        said.contains("not sent") && said.contains("control revision is 1, not the stated"),
         "{stale:?}"
     );
     assert!(
-        String::from_utf8_lossy(&stale.stderr).contains("정민님"),
+        said.contains("정민님"),
         "the release says whose call it is: {stale:?}"
     );
     assert_eq!(control("KR"), Some((1, true, 1)));
+    assert_eq!(kill_of("KR"), stock_host::execution::KillRead::Engaged);
 
     // Against the revision the operator read: the kill goes off, the pause it
     // carried stays until a resume names the next revision.
@@ -787,6 +827,11 @@ fn the_account_brakes_engage_and_release_one_account_through_the_audited_path() 
     assert_eq!(record["state"], "APPLIED", "{record:#}");
     assert_eq!(record["command"]["kind"], "KILL_RELEASE", "{record:#}");
     assert_eq!(control("KR"), Some((0, true, 2)));
+    assert_eq!(
+        kill_of("KR"),
+        stock_host::execution::KillRead::Clear,
+        "execd reads the release (the pause is the runtime's admission, not execd's re-check)"
+    );
     let (resume, record) = brake("resume", "KR", &["--expected-revision", "2", "--confirm"]);
     assert!(resume.status.success(), "{resume:?}");
     assert_eq!(record["state"], "APPLIED", "{record:#}");
