@@ -3169,6 +3169,11 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
         .as_ref()
         .expect("the pinned table");
     assert_eq!(read.sha256(), digest(&bytes), "the file's identity");
+    // A surface reads the same table (the setup screen's rank, 5a).
+    let loaded = deploy.load(&pinned).expect("a pinned table loads");
+    assert_eq!(loaded.setup_priority(), Some(read));
+    let unpinned = deploy.load(&deploy.document()).expect("no table");
+    assert!(unpinned.setup_priority().is_none());
     assert_eq!(read.rows().len(), 33, "the 33 runner pairs");
     let a2 = read
         .row(

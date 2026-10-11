@@ -2117,6 +2117,15 @@ impl ShadowConfig {
         }
     }
 
+    /// The setup packages' capital priority table the deployment pinned
+    /// (`runner.derivations.setup_priority`, checked at load): what the
+    /// planner orders and caps the setup pairs by, and what a surface reads a
+    /// pair's rank through (`composition::plan::rank_of`). `None` = none
+    /// pinned (no setup package was deployed).
+    pub fn setup_priority(&self) -> Option<&SetupPriorityTable> {
+        self.derivations.setup_priority.as_ref()
+    }
+
     /// The instrument `market`'s `BENCHMARK.MA50_MA200` is read from, when the
     /// deployment names one (`runner.derivations.benchmarks`).
     pub fn benchmark(&self, market: MarketId) -> Option<&str> {
