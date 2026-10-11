@@ -3548,7 +3548,7 @@ fn a_support_zone_ladder_plans_equal_tranches_from_its_line() {
     let batch = case.ok();
 
     let intent = entry_intent_id(&c4, at);
-    assert_eq!(intents(&batch), [intent.clone()]);
+    assert_eq!(intents(&batch), std::slice::from_ref(&intent));
     assert_eq!(batch.directives, [ordered(&c4, at)]);
     let order = &batch.plans[0].intents[0];
     assert_eq!(order.limit(), Some(price(10_000)), "the first tranche at E");
