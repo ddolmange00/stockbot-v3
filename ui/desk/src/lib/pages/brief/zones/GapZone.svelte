@@ -39,7 +39,7 @@
         {#if blankBody}
           <p class="none">예보 없음</p>
           <p class="why">{g.state.blank_reason ?? '사유 미제공'}</p>
-          <p class="st" use:tip={[g.state.status, g.authority].filter(Boolean).join(' · ') || null}>
+          <p class="st" use:tip={g.state.status ?? null}>
             {say('status', g.state.status, '상태 미상')} <ObserveMark code={g.authority} />
           </p>
         {:else}

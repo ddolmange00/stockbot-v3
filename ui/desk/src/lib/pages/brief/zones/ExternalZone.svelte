@@ -18,6 +18,7 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import Mark from '../../../widgets/state/Mark.svelte';
   import ObserveMark from '../../../widgets/state/ObserveMark.svelte';
+  import { observeOnly } from '../../../widgets/state/observe';
   import { direction, kstStamp, level, pct } from '../../../format';
   import Zone from '../Zone.svelte';
 
@@ -123,8 +124,10 @@
   }
 </script>
 
-<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle}>
-  {#snippet lead()}<ObserveMark code={topic.env?.data.external.authority ?? null} label={ZONES[ID].title} />{/snippet}
+{#snippet observeLead()}<ObserveMark code={topic.env?.data.external.authority ?? null} label={ZONES[ID].title} />{/snippet}
+
+<!-- 관측 표지는 서버가 판단 권한 0 을 밝혔을 때만 — 아니면 머리 정보 칸 자체를 두지 않는다(빈 칸 없음). -->
+<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} lead={observeOnly(topic.env?.data.external.authority) ? observeLead : undefined}>
   <div class="body">
     {#snippet rowLine(key: Part['key'], r: Row)}
       {@const name = sv(r, 'display_name') ?? sv(r, 'name') ?? sv(r, 'symbol') ?? '—'}
