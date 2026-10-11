@@ -12,7 +12,8 @@
 //!   was written in the window (unknown, never "none"); and the newest row per item of the
 //!   event kinds within `session` (exclusions, skipped drafts), the newest file day's paper
 //!   notes and producer refusals, the KR floors;
-//! * `recent` — the newest [`RECENT`] rows of the market, newest first;
+//! * `recent` — the newest [`RECENT`] rows of the market, newest first (the gate preview's
+//!   rows are `ui.runtime_gates.v1`'s, [`super::gates`]);
 //! * `recorder` — the newest `RECORDER` row: write failures since the writer started;
 //! * `read` — files read, partial last messages ignored and counted (`truncated`),
 //!   unreadable files named.
@@ -28,7 +29,7 @@ use serde_json::{Value, json};
 
 use super::{Answer, Refused, at_ns, check_market, named};
 use crate::legacy_import::SourceStatus;
-use crate::runner_observations::{self, DIR, FileRead, Observation, SET_KINDS};
+use crate::runner_observations::{self, DIR, FileRead, Observation, PREVIEW_KIND, SET_KINDS};
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
 
@@ -62,15 +63,49 @@ pub fn observations(
     let market = check_market(market)?;
     let days = days_of(days)?;
     if !config.configured() {
-        let file = SourceFile {
-            name: "runner_observations",
-            path: DIR.to_string(),
-            mtime: None,
-            status: SourceStatus::Missing,
-            blank_reason: Some("stock-surface serve 에 --runtime-state 없음".to_string()),
-        };
-        return Ok((blank(market, "러너 상태 디렉터리가 설정되지 않음"), vec![file]));
+        return Ok((
+            blank(market, "러너 상태 디렉터리가 설정되지 않음"),
+            vec![unconfigured()],
+        ));
     }
+    let Read {
+        rows,
+        files,
+        count,
+        truncated,
+        unreadable,
+    } = read(config, days);
+    let data = answer(market, &rows, names, count, truncated, unreadable);
+    Ok((data, files))
+}
+
+/// The source file of a surface run without `--runtime-state`.
+pub(super) fn unconfigured() -> SourceFile {
+    SourceFile {
+        name: "runner_observations",
+        path: DIR.to_string(),
+        mtime: None,
+        status: SourceStatus::Missing,
+        blank_reason: Some("stock-surface serve 에 --runtime-state 없음".to_string()),
+    }
+}
+
+/// What [`read`] read.
+pub(super) struct Read {
+    /// Every row of the files read, by instant (a file's own order kept within one).
+    pub(super) rows: Vec<Observation>,
+    /// One source file per state directory.
+    pub(super) files: Vec<SourceFile>,
+    /// Files read.
+    pub(super) count: usize,
+    /// Partial last messages ignored.
+    pub(super) truncated: usize,
+    /// Files that could not be read, and why.
+    pub(super) unreadable: Vec<Value>,
+}
+
+/// The rows of the newest `days` file days under every `--runtime-state` directory.
+pub(super) fn read(config: &super::RuntimeConfig, days: usize) -> Read {
     let mut files = Vec::new();
     let mut rows: Vec<Observation> = Vec::new();
     let mut read_count = 0_usize;
@@ -108,14 +143,34 @@ pub fn observations(
             } else {
                 SourceStatus::Ok
             },
-            blank_reason: listed
-                .is_empty()
-                .then(|| "러너 관측 기록 파일 없음 — 기록기가 아직 쓰지 않았거나 이 러너가 아님".to_string()),
+            blank_reason: listed.is_empty().then(|| {
+                "러너 관측 기록 파일 없음 — 기록기가 아직 쓰지 않았거나 이 러너가 아님".to_string()
+            }),
         });
     }
     rows.sort_by_key(|row| row.at_ns);
-    let data = answer(market, &rows, names, read_count, truncated, unreadable);
-    Ok((data, files))
+    Read {
+        rows,
+        files,
+        count: read_count,
+        truncated,
+        unreadable,
+    }
+}
+
+/// The newest `RECORDER` row: the writer's failures since it started, or `null`.
+pub(super) fn recorder(rows: &[Observation]) -> Value {
+    rows.iter()
+        .rev()
+        .find(|r| r.kind == "RECORDER")
+        .map_or(Value::Null, |row| {
+            let counts = row
+                .detail
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .unwrap_or(Value::Null);
+            json!({"at": at_ns(row.at_ns), "counts": counts})
+        })
 }
 
 fn file_name(path: &Path) -> String {
@@ -168,8 +223,16 @@ fn row_json(row: &Observation, names: &NameIndex) -> Value {
 
 /// The newest written set of `kind` (all markets: one emission is the whole set), then this
 /// market's part — `None` when no set of `kind` was written in the rows read.
-fn current_set<'a>(rows: &'a [Observation], kind: &str, market: &str) -> Option<Vec<&'a Observation>> {
-    let newest = rows.iter().filter(|r| r.kind == kind).map(|r| r.at_ns).max()?;
+fn current_set<'a>(
+    rows: &'a [Observation],
+    kind: &str,
+    market: &str,
+) -> Option<Vec<&'a Observation>> {
+    let newest = rows
+        .iter()
+        .filter(|r| r.kind == kind)
+        .map(|r| r.at_ns)
+        .max()?;
     let emission: Vec<&Observation> = rows
         .iter()
         .filter(|r| r.kind == kind && r.at_ns == newest)
@@ -177,7 +240,12 @@ fn current_set<'a>(rows: &'a [Observation], kind: &str, market: &str) -> Option<
     if emission.iter().any(|r| r.code.as_deref() == Some("NONE")) {
         return Some(Vec::new());
     }
-    Some(emission.into_iter().filter(|r| of_market(r, market)).collect())
+    Some(
+        emission
+            .into_iter()
+            .filter(|r| of_market(r, market))
+            .collect(),
+    )
 }
 
 /// The newest row per item (`key`) of `kind` within `session`.
@@ -190,7 +258,9 @@ fn newest_per<'a>(
 ) -> Vec<&'a Observation> {
     let mut by_key: BTreeMap<(Option<String>, Option<String>), &Observation> = BTreeMap::new();
     for row in rows.iter().filter(|r| {
-        r.kind == kind && r.market.as_deref() == Some(market) && session.is_none_or(|s| r.session == Some(s))
+        r.kind == kind
+            && r.market.as_deref() == Some(market)
+            && session.is_none_or(|s| r.session == Some(s))
     }) {
         by_key.insert(key(row), row);
     }
@@ -255,18 +325,11 @@ fn answer(
         .filter(|r| session.is_none_or(|s| r.session == Some(s)))
         .collect();
     focus.reverse();
-    let recorder = rows.iter().rev().find(|r| r.kind == "RECORDER").map(|row| {
-        let counts = row
-            .detail
-            .as_deref()
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .unwrap_or(Value::Null);
-        json!({"at": at_ns(row.at_ns), "counts": counts})
-    });
+    let recorder = recorder(rows);
     let recent: Vec<&Observation> = rows
         .iter()
         .rev()
-        .filter(|r| of_market(r, market) && r.kind != "RECORDER")
+        .filter(|r| of_market(r, market) && r.kind != "RECORDER" && r.kind != PREVIEW_KIND)
         .take(RECENT)
         .collect();
     json!({
@@ -295,7 +358,13 @@ mod tests {
 
     use super::*;
 
-    fn obs(at_ns: i64, kind: &str, market: Option<&str>, instrument: Option<&str>, code: &str) -> Observation {
+    fn obs(
+        at_ns: i64,
+        kind: &str,
+        market: Option<&str>,
+        instrument: Option<&str>,
+        code: &str,
+    ) -> Observation {
         Observation {
             at_ns,
             tick_seq: Some(1),
@@ -313,29 +382,71 @@ mod tests {
     #[test]
     fn the_newest_set_is_now_and_a_none_row_empties_it() {
         let rows = vec![
-            obs(1, "ADD_BLOCK", Some("KR"), Some("005930"), "DISCLOSURE_BLOCK"),
+            obs(
+                1,
+                "ADD_BLOCK",
+                Some("KR"),
+                Some("005930"),
+                "DISCLOSURE_BLOCK",
+            ),
             obs(1, "ADD_BLOCK", Some("US"), Some("NVDA"), "DESIGNATION"),
-            obs(2, "ADD_BLOCK", Some("KR"), Some("000660"), "CORPORATE_ACTION_UNRESOLVED"),
+            obs(
+                2,
+                "ADD_BLOCK",
+                Some("KR"),
+                Some("000660"),
+                "CORPORATE_ACTION_UNRESOLVED",
+            ),
         ];
         let now = current_set(&rows, "ADD_BLOCK", "KR").unwrap();
         assert_eq!(now.len(), 1);
         assert_eq!(now[0].instrument.as_deref(), Some("000660"));
-        assert!(current_set(&rows, "ADD_BLOCK", "US").unwrap().is_empty(), "the newest set holds no US block");
+        assert!(
+            current_set(&rows, "ADD_BLOCK", "US").unwrap().is_empty(),
+            "the newest set holds no US block"
+        );
         let mut cleared = rows.clone();
-        cleared.push(Observation { market: None, instrument: None, ..obs(3, "ADD_BLOCK", None, None, "NONE") });
+        cleared.push(Observation {
+            market: None,
+            instrument: None,
+            ..obs(3, "ADD_BLOCK", None, None, "NONE")
+        });
         assert!(current_set(&cleared, "ADD_BLOCK", "KR").unwrap().is_empty());
-        assert!(current_set(&rows, "ESCALATION", "KR").is_none(), "never written = unknown");
+        assert!(
+            current_set(&rows, "ESCALATION", "KR").is_none(),
+            "never written = unknown"
+        );
     }
 
     #[test]
     fn exclusions_keep_the_newest_reason_per_item_of_the_session() {
         let rows = vec![
-            obs(1, "UNIVERSE_EXCLUDED", Some("KR"), Some("005930"), "BELOW_FLOOR"),
-            obs(2, "UNIVERSE_EXCLUDED", Some("KR"), Some("005930"), "NOT_LISTED_LONG_ENOUGH"),
-            obs(3, "UNIVERSE_EXCLUDED", Some("US"), Some("NVDA"), "BELOW_FLOOR"),
+            obs(
+                1,
+                "UNIVERSE_EXCLUDED",
+                Some("KR"),
+                Some("005930"),
+                "BELOW_FLOOR",
+            ),
+            obs(
+                2,
+                "UNIVERSE_EXCLUDED",
+                Some("KR"),
+                Some("005930"),
+                "NOT_LISTED_LONG_ENOUGH",
+            ),
+            obs(
+                3,
+                "UNIVERSE_EXCLUDED",
+                Some("US"),
+                Some("NVDA"),
+                "BELOW_FLOOR",
+            ),
         ];
         let session = NaiveDate::from_ymd_opt(2026, 10, 12);
-        let kr = newest_per(&rows, "UNIVERSE_EXCLUDED", "KR", session, |r| (r.instrument.clone(), r.subject.clone()));
+        let kr = newest_per(&rows, "UNIVERSE_EXCLUDED", "KR", session, |r| {
+            (r.instrument.clone(), r.subject.clone())
+        });
         assert_eq!(kr.len(), 1);
         assert_eq!(kr[0].code.as_deref(), Some("NOT_LISTED_LONG_ENOUGH"));
     }
@@ -358,22 +469,44 @@ mod tests {
         let rows = recorder.select(
             at,
             vec![
-                obs(at, "UNIVERSE_EXCLUDED", Some("KR"), Some("005930"), "BELOW_FLOOR"),
-                obs(at, "ADD_BLOCK", Some("KR"), Some("000660"), "DISCLOSURE_BLOCK"),
+                obs(
+                    at,
+                    "UNIVERSE_EXCLUDED",
+                    Some("KR"),
+                    Some("005930"),
+                    "BELOW_FLOOR",
+                ),
+                obs(
+                    at,
+                    "ADD_BLOCK",
+                    Some("KR"),
+                    Some("000660"),
+                    "DISCLOSURE_BLOCK",
+                ),
             ],
             true,
         );
         recorder.record_rows(at, rows, &keep);
         drop(recorder);
-        let config = super::super::RuntimeConfig { state_dirs: vec![state.clone()], shadow_configs: Vec::new() };
+        let config = super::super::RuntimeConfig {
+            state_dirs: vec![state.clone()],
+            shadow_configs: Vec::new(),
+        };
         let (data, files) = observations(&config, &NameIndex::default(), Some("KR"), None).unwrap();
         std::fs::remove_dir_all(&state).unwrap();
         assert_eq!(files[0].status, SourceStatus::Ok);
         assert_eq!(data["session"], "2026-10-12");
         assert_eq!(data["now"]["add_blocks"][0]["instrument"], "000660");
         assert_eq!(data["now"]["add_blocks"][0]["codes"][0], "DISCLOSURE_BLOCK");
-        assert_eq!(data["now"]["escalations"], json!([]), "the first managing tick wrote an empty set");
-        assert_eq!(data["now"]["universe_excluded"][0]["codes"][0], "BELOW_FLOOR");
+        assert_eq!(
+            data["now"]["escalations"],
+            json!([]),
+            "the first managing tick wrote an empty set"
+        );
+        assert_eq!(
+            data["now"]["universe_excluded"][0]["codes"][0],
+            "BELOW_FLOOR"
+        );
         assert_eq!(data["read"]["truncated"], 0);
         assert!(data["recorder"].is_null(), "no failure, no RECORDER row");
         let us = observations(&config, &NameIndex::default(), Some("US"), None);

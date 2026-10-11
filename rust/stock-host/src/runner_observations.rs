@@ -41,9 +41,24 @@
 //!   emptied set as one `NONE` row — so the newest written set is the set now,
 //!   never a cleared block shown as live. The first managing tick after a start
 //!   always writes its sets.
+//! * **The gate preview** (`GATE_PREVIEW`, desk <-> runner parity 5;
+//!   `composition::gate_preview`) — a tick that previewed
+//!   (`TickReport::gate_preview`) holds the whole preview, one row per
+//!   (account, candidate). Whole, it is a *baseline*: a [`PREVIEW_BASELINE`]
+//!   row (its `detail` the row count), then every row at the same instant —
+//!   written at the first preview after a start or a failed write, and at the
+//!   first of each file day, so a file day stands alone. Between baselines a
+//!   preview writes only what changed: a candidate whose verdict is new or
+//!   another (its `code` — the gate, the reason, the condition's code, never
+//!   the condition's words or the numbers, which carry the instant), a
+//!   passing one whose numbers are [`PREVIEW_REFRESH_NS`] old, and a
+//!   [`PREVIEW_GONE`] row for one that waits no more. The preview now is the
+//!   newest baseline with what was written after it, in order
+//!   ([`preview_now`]). A whole set rewritten on every change would repeat
+//!   every waiting candidate whenever one quote-sensitive verdict flips.
 //! * The runtime database's generation is untouched.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
@@ -61,6 +76,7 @@ use chrono::{Days, NaiveDate};
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_domain::market::MarketId;
 
+use crate::composition::gate_preview::GatePreview;
 use crate::composition::runner::{Runner, TickReport};
 
 /// The schema name every file declares (Arrow schema metadata `schema`).
@@ -79,8 +95,21 @@ pub const SET_KINDS: [&str; 2] = ["ADD_BLOCK", "ESCALATION"];
 /// `stage_mark`, [`TickReport::stage_ns`]): the set kinds are computed then.
 const MANAGED_STAGE: &str = "tick.manage";
 
+/// The gate preview's kind (module doc, "The gate preview").
+pub const PREVIEW_KIND: &str = "GATE_PREVIEW";
+/// The code of the row that heads a baseline: the whole preview follows at
+/// its instant.
+pub const PREVIEW_BASELINE: &str = "BASELINE";
+/// The code of the row of a candidate that left the preview (it waits no
+/// more: triggered, ordered, closed).
+pub const PREVIEW_GONE: &str = "GONE";
+/// A passing candidate's numbers are written again at least this often.
+pub const PREVIEW_REFRESH_NS: i64 = 10 * 60 * 1_000_000_000;
+/// The verdict code of a passing candidate (`GatePreview::code`).
+const PREVIEW_PASS: &str = "PASS";
+
 /// The kinds a row may state (module doc).
-pub const KINDS: [&str; 15] = [
+pub const KINDS: [&str; 16] = [
     "UNIVERSE_EXCLUDED",
     "ADD_BLOCK",
     "ESCALATION",
@@ -96,6 +125,7 @@ pub const KINDS: [&str; 15] = [
     "SESSION_INPUTS",
     "PRODUCER_REFUSAL",
     "RECORDER",
+    PREVIEW_KIND,
 ];
 
 /// The Arrow schema of `runner_observations.v1`.
@@ -228,7 +258,11 @@ pub fn rows_of(report: &TickReport, places: &dyn Places) -> Vec<Observation> {
         obs.subject = Some(item.strategy.clone());
         obs.code = Some(item.code.to_string());
         obs.detail = Some(item.detail.clone());
-        out.push(placed(obs, places.market_of(&item.instrument), Some(item.session)));
+        out.push(placed(
+            obs,
+            places.market_of(&item.instrument),
+            Some(item.session),
+        ));
     }
     for (account, blocks) in &report.add_blocks {
         for (instrument, why) in blocks {
@@ -328,7 +362,38 @@ pub fn rows_of(report: &TickReport, places: &dyn Places) -> Vec<Observation> {
         obs.detail = Some(refusal.clone());
         out.push(obs);
     }
+    for preview in report.gate_preview.iter().flatten() {
+        out.push(preview_row(
+            preview,
+            at_ns,
+            report.tick_seq,
+            places.session_of(preview.market, at_ns),
+        ));
+    }
     out
+}
+
+/// A gate preview's row (module doc, "The gate preview"): the candidate as
+/// `subject`, its verdict as `code`, the verdict's words and numbers as
+/// `detail` (`GatePreview::detail`).
+pub fn preview_row(
+    preview: &GatePreview,
+    at_ns: i64,
+    tick_seq: Option<u64>,
+    session: NaiveDate,
+) -> Observation {
+    Observation {
+        at_ns,
+        tick_seq,
+        market: Some(preview.market.code().to_string()),
+        session: Some(session),
+        kind: PREVIEW_KIND.to_string(),
+        account: Some(preview.account_id.clone()),
+        instrument: Some(preview.instrument.clone()),
+        subject: Some(preview.candidate_id.as_str().to_string()),
+        code: Some(preview.code()),
+        detail: Some(preview.detail().to_string()),
+    }
 }
 
 /// A row's content without its instant (what makes two ticks' rows the same item).
@@ -440,6 +505,25 @@ pub struct ObservationRecorder {
     seen: HashSet<Observation>,
     /// The file day `seen` belongs to.
     seen_day: Option<NaiveDate>,
+    /// The gate preview as written since its last baseline, by (account,
+    /// candidate); `None` = no baseline since the start or the last failed
+    /// write (module doc, "The gate preview").
+    preview_written: Option<BTreeMap<(String, String), Written>>,
+    /// The file day of the last baseline.
+    preview_day: Option<NaiveDate>,
+}
+
+/// What the recorder last wrote of one previewed candidate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Written {
+    /// Its verdict code.
+    code: Option<String>,
+    /// When it was written.
+    at_ns: i64,
+    /// Where its `GONE` row belongs.
+    market: Option<String>,
+    session: Option<NaiveDate>,
+    instrument: Option<String>,
 }
 
 impl ObservationRecorder {
@@ -457,13 +541,23 @@ impl ObservationRecorder {
             last_sets: HashMap::new(),
             seen: HashSet::new(),
             seen_day: None,
+            preview_written: None,
+            preview_day: None,
         }
     }
 
     /// The rows of a tick worth writing (module doc, "Volume"): event rows not
-    /// yet written in the file day, and the set kinds' sets when a managing tick
-    /// changed them (`managed` = the tick ran management).
-    pub fn select(&mut self, at_ns: i64, rows: Vec<Observation>, managed: bool) -> Vec<Observation> {
+    /// yet written in the file day, the set kinds' sets when a managing tick
+    /// changed them (`managed` = the tick ran management), and what changed of
+    /// the gate preview when the tick previewed (`previewed`; module doc, "The
+    /// gate preview").
+    pub fn select(
+        &mut self,
+        at_ns: i64,
+        rows: Vec<Observation>,
+        managed: bool,
+        previewed: bool,
+    ) -> Vec<Observation> {
         let day = kst_date(at_ns);
         if self.seen_day != Some(day) {
             self.seen.clear();
@@ -472,8 +566,11 @@ impl ObservationRecorder {
         let mut out = Vec::new();
         let mut sets: HashMap<&'static str, Vec<Observation>> =
             SET_KINDS.iter().map(|kind| (*kind, Vec::new())).collect();
+        let mut previews = Vec::new();
         for row in rows {
-            if let Some(kind) = SET_KINDS.iter().find(|kind| **kind == row.kind) {
+            if row.kind == PREVIEW_KIND {
+                previews.push(row);
+            } else if let Some(kind) = SET_KINDS.iter().find(|kind| **kind == row.kind) {
                 if let Some(set) = sets.get_mut(kind) {
                     set.push(row);
                 }
@@ -487,8 +584,13 @@ impl ObservationRecorder {
                 let mut set = sets.remove(kind).unwrap_or_default();
                 let mut now: Vec<Observation> = set.iter().map(content).collect();
                 now.sort_by(|a, b| {
-                    (&a.account, &a.instrument, &a.subject, &a.code, &a.detail)
-                        .cmp(&(&b.account, &b.instrument, &b.subject, &b.code, &b.detail))
+                    (&a.account, &a.instrument, &a.subject, &a.code, &a.detail).cmp(&(
+                        &b.account,
+                        &b.instrument,
+                        &b.subject,
+                        &b.code,
+                        &b.detail,
+                    ))
                 });
                 if self.last_sets.get(kind) != Some(&now) {
                     if set.is_empty() {
@@ -510,6 +612,89 @@ impl ObservationRecorder {
                 }
             }
         }
+        if previewed {
+            out.extend(self.select_preview(at_ns, previews));
+        }
+        out
+    }
+
+    /// What of this tick's gate preview to write (module doc, "The gate
+    /// preview"): the whole of it as a baseline, or what changed since.
+    fn select_preview(&mut self, at_ns: i64, rows: Vec<Observation>) -> Vec<Observation> {
+        let day = kst_date(at_ns);
+        let key = |row: &Observation| {
+            (
+                row.account.clone().unwrap_or_default(),
+                row.subject.clone().unwrap_or_default(),
+            )
+        };
+        let written_of = |row: &Observation| Written {
+            code: row.code.clone(),
+            at_ns,
+            market: row.market.clone(),
+            session: row.session,
+            instrument: row.instrument.clone(),
+        };
+        let baseline = self.preview_day != Some(day) || self.preview_written.is_none();
+        if baseline {
+            self.preview_written =
+                Some(rows.iter().map(|row| (key(row), written_of(row))).collect());
+            self.preview_day = Some(day);
+            let mut out = Vec::with_capacity(rows.len() + 1);
+            out.push(Observation {
+                at_ns,
+                tick_seq: None,
+                market: None,
+                session: None,
+                kind: PREVIEW_KIND.to_string(),
+                account: None,
+                instrument: None,
+                subject: None,
+                code: Some(PREVIEW_BASELINE.to_string()),
+                detail: Some(serde_json::json!({"rows": rows.len()}).to_string()),
+            });
+            out.extend(rows);
+            return out;
+        }
+        let written = self.preview_written.get_or_insert_with(BTreeMap::new);
+        let mut out = Vec::new();
+        let mut present = BTreeSet::new();
+        for row in rows {
+            let key = key(&row);
+            let due = written.get(&key).is_none_or(|held| {
+                held.code != row.code
+                    || (row.code.as_deref() == Some(PREVIEW_PASS)
+                        && (at_ns < held.at_ns || at_ns - held.at_ns >= PREVIEW_REFRESH_NS))
+            });
+            if due {
+                written.insert(key.clone(), written_of(&row));
+                out.push(row);
+            }
+            present.insert(key);
+        }
+        let gone: Vec<(String, String)> = written
+            .keys()
+            .filter(|key| !present.contains(*key))
+            .cloned()
+            .collect();
+        for key in gone {
+            let Some(held) = written.remove(&key) else {
+                continue;
+            };
+            let (account, subject) = key;
+            out.push(Observation {
+                at_ns,
+                tick_seq: None,
+                market: held.market,
+                session: held.session,
+                kind: PREVIEW_KIND.to_string(),
+                account: Some(account),
+                instrument: held.instrument,
+                subject: Some(subject),
+                code: Some(PREVIEW_GONE.to_string()),
+                detail: None,
+            });
+        }
         out
     }
 
@@ -521,13 +706,29 @@ impl ObservationRecorder {
     /// Records `report`'s rows (never fails, never touches the tick); a log
     /// line when a failure streak starts or ends.
     pub fn record(&mut self, report: &TickReport, runner: &Runner) -> Option<String> {
-        let managed = report.stage_ns.iter().any(|(stage, _)| *stage == MANAGED_STAGE);
-        let rows = self.select(report.now.unix_ns, rows_of(report, runner), managed);
+        let managed = report
+            .stage_ns
+            .iter()
+            .any(|(stage, _)| *stage == MANAGED_STAGE);
+        let previewed = report.gate_preview.is_some();
+        let rows = self.select(
+            report.now.unix_ns,
+            rows_of(report, runner),
+            managed,
+            previewed,
+        );
         self.record_rows(report.now.unix_ns, rows, &|market| {
-            runner.bars().calendar(market).map(|calendar: &dyn MarketCalendar| {
-                let today = local_date(market, report.now.unix_ns);
-                trading_day_back(&|date| calendar.is_open_day(date), today, RETAIN_TRADING_DAYS)
-            })
+            runner
+                .bars()
+                .calendar(market)
+                .map(|calendar: &dyn MarketCalendar| {
+                    let today = local_date(market, report.now.unix_ns);
+                    trading_day_back(
+                        &|date| calendar.is_open_day(date),
+                        today,
+                        RETAIN_TRADING_DAYS,
+                    )
+                })
         })
     }
 
@@ -557,9 +758,11 @@ impl ObservationRecorder {
             }
             Err(error) => {
                 self.open = None;
-                // What was selected is lost: the next ticks write their sets and events again.
+                // What was selected is lost: the next ticks write their sets and events again,
+                // and the next preview a baseline.
                 self.last_sets.clear();
                 self.seen.clear();
+                self.preview_written = None;
                 self.health.failures += 1;
                 self.health.lost_rows += count;
                 self.health.last_error = Some(error);
@@ -775,6 +978,49 @@ pub fn read_file(path: &Path) -> FileRead {
     out
 }
 
+/// The gate preview now (module doc, "The gate preview").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewNow<'a> {
+    /// The newest baseline's instant.
+    pub baseline_at_ns: i64,
+    /// The instant of the newest preview row written after it (the baseline's
+    /// when none was).
+    pub written_at_ns: i64,
+    /// One row per (account, candidate), in (account, candidate) order: each
+    /// candidate's newest verdict as written.
+    pub rows: Vec<&'a Observation>,
+}
+
+/// The gate preview now from `rows` in written order: the newest baseline in
+/// them, with every preview row written after it — a `GONE` row removing its
+/// candidate. `None` when no baseline is among them: unknown, never "nothing
+/// waits".
+pub fn preview_now(rows: &[Observation]) -> Option<PreviewNow<'_>> {
+    let start = rows.iter().rposition(|row| {
+        row.kind == PREVIEW_KIND && row.code.as_deref() == Some(PREVIEW_BASELINE)
+    })?;
+    let baseline_at_ns = rows[start].at_ns;
+    let mut written_at_ns = baseline_at_ns;
+    let mut now: BTreeMap<(Option<&str>, Option<&str>), &Observation> = BTreeMap::new();
+    for row in rows[start + 1..]
+        .iter()
+        .filter(|row| row.kind == PREVIEW_KIND)
+    {
+        written_at_ns = written_at_ns.max(row.at_ns);
+        let key = (row.account.as_deref(), row.subject.as_deref());
+        if row.code.as_deref() == Some(PREVIEW_GONE) {
+            now.remove(&key);
+        } else {
+            now.insert(key, row);
+        }
+    }
+    Some(PreviewNow {
+        baseline_at_ns,
+        written_at_ns,
+        rows: now.into_values().collect(),
+    })
+}
+
 /// The rows of one batch of [`schema`].
 fn rows_from(batch: &RecordBatch) -> Result<Vec<Observation>, String> {
     fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T, String> {
@@ -793,13 +1039,16 @@ fn rows_from(batch: &RecordBatch) -> Result<Vec<Observation>, String> {
     let subject = column::<StringArray>(batch, "subject")?;
     let code = column::<StringArray>(batch, "code")?;
     let detail = column::<StringArray>(batch, "detail")?;
-    let text = |array: &StringArray, i: usize| (!array.is_null(i)).then(|| array.value(i).to_string());
+    let text =
+        |array: &StringArray, i: usize| (!array.is_null(i)).then(|| array.value(i).to_string());
     Ok((0..batch.num_rows())
         .map(|i| Observation {
             at_ns: at_ns.value(i),
             tick_seq: (!tick_seq.is_null(i)).then(|| tick_seq.value(i)),
             market: text(market, i),
-            session: (!session.is_null(i)).then(|| session.value(i)).and_then(from_date32),
+            session: (!session.is_null(i))
+                .then(|| session.value(i))
+                .and_then(from_date32),
             kind: kind.value(i).to_string(),
             account: text(account, i),
             instrument: text(instrument, i),
@@ -868,7 +1117,10 @@ mod tests {
     fn a_written_day_reads_back_row_for_row() {
         let tmp = dir();
         let mut recorder = ObservationRecorder::new(tmp.path());
-        let rows = vec![row(MON, "UNIVERSE_EXCLUDED", "005930"), row(MON, "ADD_BLOCK", "000660")];
+        let rows = vec![
+            row(MON, "UNIVERSE_EXCLUDED", "005930"),
+            row(MON, "ADD_BLOCK", "000660"),
+        ];
         assert_eq!(recorder.record_rows(MON, rows.clone(), &keep_all), None);
         recorder.record_rows(MON + 1, vec![row(MON + 1, "FOCUS", "005930")], &keep_all);
         drop(recorder);
@@ -886,8 +1138,16 @@ mod tests {
     fn a_partial_last_message_is_ignored_and_counted() {
         let tmp = dir();
         let mut recorder = ObservationRecorder::new(tmp.path());
-        recorder.record_rows(MON, vec![row(MON, "UNIVERSE_EXCLUDED", "005930")], &keep_all);
-        recorder.record_rows(MON + 1, vec![row(MON + 1, "ADD_BLOCK", "000660")], &keep_all);
+        recorder.record_rows(
+            MON,
+            vec![row(MON, "UNIVERSE_EXCLUDED", "005930")],
+            &keep_all,
+        );
+        recorder.record_rows(
+            MON + 1,
+            vec![row(MON + 1, "ADD_BLOCK", "000660")],
+            &keep_all,
+        );
         let path = recorder.open.as_ref().unwrap().path.clone();
         let two = fs::metadata(&path).unwrap().len();
         recorder.record_rows(MON + 2, vec![row(MON + 2, "FOCUS", "005930")], &keep_all);
@@ -909,7 +1169,10 @@ mod tests {
         let path = tmp.path().join(format!("2026-10-12_9_1.{EXT}"));
         fs::write(&path, b"").unwrap();
         let read = read_file(&path);
-        assert_eq!((read.rows.len(), read.truncated, read.unreadable), (0, 1, None));
+        assert_eq!(
+            (read.rows.len(), read.truncated, read.unreadable),
+            (0, 1, None)
+        );
     }
 
     #[test]
@@ -917,12 +1180,20 @@ mod tests {
         let tmp = dir();
         let mut first = ObservationRecorder::new(tmp.path());
         first.record_rows(MON, vec![row(MON, "FOCUS", "005930")], &keep_all);
-        first.record_rows(MON + DAY, vec![row(MON + DAY, "FOCUS", "005930")], &keep_all);
+        first.record_rows(
+            MON + DAY,
+            vec![row(MON + DAY, "FOCUS", "005930")],
+            &keep_all,
+        );
         drop(first);
         let mut second = ObservationRecorder::new(tmp.path());
         second.opened = 0; // the same pid in one test process: the name must still be new
         second.pid += 1;
-        second.record_rows(MON + DAY + 1, vec![row(MON + DAY + 1, "FOCUS", "005930")], &keep_all);
+        second.record_rows(
+            MON + DAY + 1,
+            vec![row(MON + DAY + 1, "FOCUS", "005930")],
+            &keep_all,
+        );
         drop(second);
         let files = list_files(&tmp.path().join(DIR));
         assert_eq!(files.len(), 3);
@@ -938,9 +1209,17 @@ mod tests {
         let mut recorder = ObservationRecorder::new(tmp.path());
         let line = recorder.record_rows(MON, vec![row(MON, "FOCUS", "005930")], &keep_all);
         assert!(line.is_some_and(|l| l.contains("WRITE_FAILED")));
-        assert_eq!(recorder.record_rows(MON + 1, vec![row(MON + 1, "FOCUS", "1")], &keep_all), None, "one line per streak");
+        assert_eq!(
+            recorder.record_rows(MON + 1, vec![row(MON + 1, "FOCUS", "1")], &keep_all),
+            None,
+            "one line per streak"
+        );
         assert_eq!(recorder.health().failures, 2);
-        assert_eq!(recorder.health().lost_rows, 3, "the second batch carried a RECORDER row too");
+        assert_eq!(
+            recorder.health().lost_rows,
+            3,
+            "the second batch carried a RECORDER row too"
+        );
         fs::remove_file(tmp.path().join(DIR)).unwrap();
         let line = recorder.record_rows(MON + 2, vec![row(MON + 2, "FOCUS", "005930")], &keep_all);
         assert!(line.is_some_and(|l| l.contains("RECOVERED")));
@@ -948,7 +1227,13 @@ mod tests {
         let files = list_files(&tmp.path().join(DIR));
         let rows = read_file(&files[0].1).rows;
         let recorder_row = rows.iter().find(|r| r.kind == "RECORDER").unwrap();
-        assert!(recorder_row.detail.as_deref().unwrap().contains("\"failures\":2"));
+        assert!(
+            recorder_row
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("\"failures\":2")
+        );
     }
 
     #[test]
@@ -962,10 +1247,14 @@ mod tests {
         let mut recorder = ObservationRecorder::new(tmp.path());
         let kr = NaiveDate::from_ymd_opt(2026, 8, 31).unwrap();
         let us = NaiveDate::from_ymd_opt(2026, 8, 28).unwrap();
-        let oldest = move |market: MarketId| Some(Some(if market == MarketId::Kr { kr } else { us }));
+        let oldest =
+            move |market: MarketId| Some(Some(if market == MarketId::Kr { kr } else { us }));
         recorder.record_rows(MON, vec![row(MON, "FOCUS", "005930")], &oldest);
         recorder.record_rows(MON + DAY, vec![row(MON + DAY, "FOCUS", "005930")], &oldest);
-        let dates: Vec<String> = list_files(&base).iter().map(|(d, _)| d.to_string()).collect();
+        let dates: Vec<String> = list_files(&base)
+            .iter()
+            .map(|(d, _)| d.to_string())
+            .collect();
         // cut = min(08-31, 08-28) - 1 day = 08-27: 08-20 goes, 08-27 stays.
         assert!(!dates.contains(&"2026-08-20".to_string()), "{dates:?}");
         assert!(dates.contains(&"2026-08-27".to_string()), "{dates:?}");
@@ -987,11 +1276,22 @@ mod tests {
 
     #[test]
     fn trading_days_count_back_over_closed_days() {
-        let weekdays = |d: NaiveDate| Some(!matches!(d.format("%a").to_string().as_str(), "Sat" | "Sun"));
+        let weekdays = |d: NaiveDate| {
+            Some(!matches!(
+                d.format("%a").to_string().as_str(),
+                "Sat" | "Sun"
+            ))
+        };
         let mon = NaiveDate::from_ymd_opt(2026, 10, 12).unwrap();
         assert_eq!(trading_day_back(&weekdays, mon, 1), Some(mon));
-        assert_eq!(trading_day_back(&weekdays, mon, 2), NaiveDate::from_ymd_opt(2026, 10, 9));
-        assert_eq!(trading_day_back(&weekdays, mon, 6), NaiveDate::from_ymd_opt(2026, 10, 5));
+        assert_eq!(
+            trading_day_back(&weekdays, mon, 2),
+            NaiveDate::from_ymd_opt(2026, 10, 9)
+        );
+        assert_eq!(
+            trading_day_back(&weekdays, mon, 6),
+            NaiveDate::from_ymd_opt(2026, 10, 5)
+        );
         assert_eq!(trading_day_back(&|_| None, mon, 1), None);
     }
 
@@ -1006,7 +1306,9 @@ mod tests {
     }
 
     fn codes(rows: &[Observation]) -> Vec<(&str, Option<&str>)> {
-        rows.iter().map(|r| (r.kind.as_str(), r.code.as_deref())).collect()
+        rows.iter()
+            .map(|r| (r.kind.as_str(), r.code.as_deref()))
+            .collect()
     }
 
     #[test]
@@ -1016,31 +1318,191 @@ mod tests {
         let excluded = row(MON, "UNIVERSE_EXCLUDED", "005930");
         let block = set_row(MON, "ADD_BLOCK", "000660", "DISCLOSURE_BLOCK");
         // The first managing tick writes its sets whole, the empty one as NONE.
-        let first = recorder.select(MON, vec![excluded, block], true);
+        let first = recorder.select(MON, vec![excluded, block], true, false);
         assert_eq!(
             codes(&first),
-            [("UNIVERSE_EXCLUDED", Some("BELOW_FLOOR")), ("ADD_BLOCK", Some("DISCLOSURE_BLOCK")), ("ESCALATION", Some("NONE"))]
+            [
+                ("UNIVERSE_EXCLUDED", Some("BELOW_FLOOR")),
+                ("ADD_BLOCK", Some("DISCLOSURE_BLOCK")),
+                ("ESCALATION", Some("NONE"))
+            ]
         );
         // The same items on a later tick: nothing new.
         let again = recorder.select(
             MON + 5,
-            vec![row(MON + 5, "UNIVERSE_EXCLUDED", "005930"), set_row(MON + 5, "ADD_BLOCK", "000660", "DISCLOSURE_BLOCK")],
+            vec![
+                row(MON + 5, "UNIVERSE_EXCLUDED", "005930"),
+                set_row(MON + 5, "ADD_BLOCK", "000660", "DISCLOSURE_BLOCK"),
+            ],
             true,
+            false,
         );
         assert!(again.is_empty(), "{again:?}");
         // A tick that did not manage says nothing about the sets.
-        assert!(recorder.select(MON + 6, Vec::new(), false).is_empty());
+        assert!(
+            recorder
+                .select(MON + 6, Vec::new(), false, false)
+                .is_empty()
+        );
         // The block clears: one NONE row; a new file day writes the event again.
-        let cleared = recorder.select(MON + 7, Vec::new(), true);
+        let cleared = recorder.select(MON + 7, Vec::new(), true, false);
         assert_eq!(codes(&cleared), [("ADD_BLOCK", Some("NONE"))]);
-        let next_day = recorder.select(MON + DAY, vec![row(MON + DAY, "UNIVERSE_EXCLUDED", "005930")], false);
+        let next_day = recorder.select(
+            MON + DAY,
+            vec![row(MON + DAY, "UNIVERSE_EXCLUDED", "005930")],
+            false,
+            false,
+        );
         assert_eq!(next_day.len(), 1);
+    }
+
+    fn preview(at_ns: i64, candidate: &str, code: &str, words: &str) -> Observation {
+        Observation {
+            account: Some("SHADOW-KR".to_string()),
+            subject: Some(candidate.to_string()),
+            code: Some(code.to_string()),
+            detail: Some(format!("{{\"condition\":\"{words}\"}}")),
+            ..row(at_ns, PREVIEW_KIND, "005930")
+        }
+    }
+
+    fn written(rows: &[Observation]) -> Vec<(Option<&str>, Option<&str>)> {
+        rows.iter()
+            .map(|r| (r.subject.as_deref(), r.code.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn the_gate_preview_is_written_as_baselines_and_changes() {
+        let mut recorder = ObservationRecorder::new(Path::new("unused"));
+        let refused = "GATE_3;SAFETY_DENY;TRUTH_MISSING";
+        // The first preview: a baseline — its head, then the whole preview.
+        let first = recorder.select(
+            MON,
+            vec![
+                preview(MON, "A", refused, "now=1"),
+                preview(MON, "B", "PASS", ""),
+            ],
+            false,
+            true,
+        );
+        assert_eq!(
+            written(&first),
+            [
+                (None, Some(PREVIEW_BASELINE)),
+                (Some("A"), Some(refused)),
+                (Some("B"), Some("PASS"))
+            ]
+        );
+        assert_eq!(first[0].detail.as_deref(), Some("{\"rows\":2}"));
+        // The same verdicts in other words (the instant moved): nothing.
+        let same = recorder.select(
+            MON + 15,
+            vec![
+                preview(MON + 15, "A", refused, "now=2"),
+                preview(MON + 15, "B", "PASS", ""),
+            ],
+            false,
+            true,
+        );
+        assert!(same.is_empty(), "{same:?}");
+        // A tick that did not preview says nothing about the preview — never a GONE.
+        assert!(
+            recorder
+                .select(MON + 16, Vec::new(), true, false)
+                .iter()
+                .all(|r| r.kind != PREVIEW_KIND)
+        );
+        // A verdict changes, a candidate leaves, another arrives.
+        let changed = recorder.select(
+            MON + 30,
+            vec![
+                preview(MON + 30, "A", "PASS", ""),
+                preview(MON + 30, "C", "NOT_PREVIEWED;NO_WAITING_DECISION", ""),
+            ],
+            false,
+            true,
+        );
+        assert_eq!(
+            written(&changed),
+            [
+                (Some("A"), Some("PASS")),
+                (Some("C"), Some("NOT_PREVIEWED;NO_WAITING_DECISION")),
+                (Some("B"), Some(PREVIEW_GONE))
+            ]
+        );
+        // A passing candidate's numbers are written again once they are ten minutes old.
+        let later = MON + 30 + PREVIEW_REFRESH_NS;
+        let refreshed = recorder.select(
+            later,
+            vec![
+                preview(later, "A", "PASS", ""),
+                preview(later, "C", "NOT_PREVIEWED;NO_WAITING_DECISION", ""),
+            ],
+            false,
+            true,
+        );
+        assert_eq!(written(&refreshed), [(Some("A"), Some("PASS"))]);
+        // The next file day starts with a baseline.
+        let next = recorder.select(
+            MON + DAY,
+            vec![preview(MON + DAY, "A", "PASS", "")],
+            false,
+            true,
+        );
+        assert_eq!(
+            written(&next),
+            [(None, Some(PREVIEW_BASELINE)), (Some("A"), Some("PASS"))]
+        );
+
+        // The reader: the newest baseline and what came after it.
+        let mut rows = first.clone();
+        rows.extend(changed.clone());
+        rows.extend(refreshed.clone());
+        let now = preview_now(&rows).expect("a baseline");
+        assert_eq!(now.baseline_at_ns, MON);
+        assert_eq!(now.written_at_ns, later);
+        assert_eq!(
+            written(&now.rows.iter().map(|r| (*r).clone()).collect::<Vec<_>>()),
+            [
+                (Some("A"), Some("PASS")),
+                (Some("C"), Some("NOT_PREVIEWED;NO_WAITING_DECISION"))
+            ]
+        );
+        assert_eq!(now.rows[0].at_ns, later, "the newest row of a candidate");
+        rows.extend(next);
+        assert_eq!(preview_now(&rows).expect("the next day's").rows.len(), 1);
+        assert!(preview_now(&changed).is_none(), "no baseline read: unknown");
+    }
+
+    #[test]
+    fn a_failed_write_makes_the_next_preview_a_baseline() {
+        let tmp = dir();
+        fs::write(tmp.path().join(DIR), b"not a directory").unwrap();
+        let mut recorder = ObservationRecorder::new(tmp.path());
+        let rows = recorder.select(MON, vec![preview(MON, "A", "PASS", "")], false, true);
+        assert_eq!(rows.len(), 2, "a baseline");
+        assert!(
+            recorder.record_rows(MON, rows, &keep_all).is_some(),
+            "the write failed"
+        );
+        let again = recorder.select(
+            MON + 15,
+            vec![preview(MON + 15, "A", "PASS", "")],
+            false,
+            true,
+        );
+        assert_eq!(
+            written(&again),
+            [(None, Some(PREVIEW_BASELINE)), (Some("A"), Some("PASS"))]
+        );
     }
 
     #[test]
     fn reason_codes_are_the_runners_own_prefixes() {
         assert_eq!(
-            reason_codes("DISCLOSURE_BLOCK: x in dart (A11); CORPORATE_ACTION_UNRESOLVED: y").as_deref(),
+            reason_codes("DISCLOSURE_BLOCK: x in dart (A11); CORPORATE_ACTION_UNRESOLVED: y")
+                .as_deref(),
             Some("DISCLOSURE_BLOCK;CORPORATE_ACTION_UNRESOLVED")
         );
         assert_eq!(reason_codes("no broker cash"), None);

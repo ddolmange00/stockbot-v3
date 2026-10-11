@@ -2249,6 +2249,13 @@ impl ShadowConfig {
             .collect()
     }
 
+    /// A second reader of the runner's stated book, for the gate preview
+    /// (`composition::gate_preview`): its caches are its own, never the
+    /// decisions'.
+    pub fn preview_quotes(&self) -> Result<Box<dyn QuoteSource>> {
+        self.quotes.source()
+    }
+
     /// The runtime's [`RunnerConfig`] at `now`, under the deployment's
     /// `release_identity`: the pinned boot, the accounts and their fee
     /// schedules, the quote tolerance, the lake feeds, tails, daily feeds,
