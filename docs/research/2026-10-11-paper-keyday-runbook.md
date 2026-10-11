@@ -75,6 +75,22 @@
 - **선언 제거**: `[[paper]]` 를 지우고 재설치 → 선언 전 상태. 열린 장부가 있었다면 그 계좌 기록은 `runtime.sqlite` 에 남는다.
 - 어느 쪽도 Shadow READY 에 영향이 없다(U5b, `shadow_config` `a_paper_account_declared_before_its_key_is_off_and_shadow_is_ready`).
 - **대회 리셋(1회, 10-12~10-16)** 은 브로커 계좌를 1억 현금으로 되돌리지만 봇 장부는 그대로다 → 쓰지 않는 것이 기본(§9 ①).
+- **`SUBMIT=0` 은 첫 부팅에만, 멈춤은 kill 로**(리드 결정 ⓑ). 보유(execd 장부의 비종결 주문 또는 순보유 주식)가 있는데 `SUBMIT=0` 으로
+  열면 모의 계좌 전체가 `DISABLED` `PAPER_SUBMIT_OFF_WITH_HOLDINGS`(Shadow 는 정상) — 보호 청산을 보낼 수 없는 venue 를 열지 않기 위해서다.
+  **크래시로 남은 미전송 BUY** 도 비종결 주문이라 같은 상태가 되고, `SUBMIT=0` 인 동안은 재시작해도 계속 `DISABLED` 다.
+  - 확인(읽기 전용): `stockctl health` 의 모의 계좌 행(`reason_code`), `execution.sqlite` `orders` 의 그 계좌 비종결 주문,
+    `execution_broker_submits` 의 시도 행 유무(행 없음 = 보내기 전 크래시, 행 있음·응답 없음 = 브로커에 갔을 수 있음).
+  - 빠져나가는 길(리드·정민님 승인 사항): **`SUBMIT=1` 로 한 번 기동**해 execd 가 남은 주문을 처리하게 한다 — 시도 행이 없는 주문은
+    지금 시점의 preflight 로 다시 판단돼 전송되거나 거절되고, 시도 행이 있는 주문은 UNKNOWN → 브로커 대조로 해소된다. 보유가 남아 있으면
+    그 뒤로 보호 청산이 정상 동작한다. 그 주문을 보내고 싶지 않다면: 지금은 '보내지 않은 의도를 감사 경로로 포기'하는 명령이 없다 —
+    후속 과제(시도 행이 없는 INTENT/PREFLIGHT 를 감사 명령으로 종결) 제안, 그 전까지는 위 한 가지뿐이다.
+  - 장부 대조로 자동 해소하지 않는 이유: 보내기 전 크래시(시도 행 없음)와 보낸 뒤 응답 전 크래시(시도 행 있음)는 가를 수 있지만, 후자를
+    `SUBMIT=0` 에서 닫으면 브로커에 남은 주문을 장부가 잃는다 — fail-closed 를 유지한다.
+- **pause 와 kill 의 차이(현재 동작)**: execd 는 전송 직전 **kill 만** 다시 읽는다(`execution/kill_source.rs`). pause 는 러너의 신규 위험
+  계획(admission)에서만 막고, 이미 admission 을 지나 execd 에 넘어간 주문은 멈추지 않는다. 지금 나가려는 BUY 까지 멈춰야 하면 kill 을 쓴다.
+  execd 도 pause 를 다시 보게 할지는 리드 결정(작은 변경 — 판독기가 pause 를 함께 읽으면 된다).
+- **kill 판독기가 런타임 DB 를 못 읽을 때**(잠금 250 ms 초과·파일 없음·행 모순): 진짜 kill 이 아니라 `KILL_SOURCE_UNREADABLE` 로 따로
+  표시되고(execd 틱 보고 `faults`), 신규 BUY 는 거절되지 않고 **보류**(큐에 남아 다음 틱 재시도), 보호 청산은 kill 아래처럼 나간다.
 
 ## 3. `[[paper]]` 선언 블록 — 이 PC 의 실제 경로
 
