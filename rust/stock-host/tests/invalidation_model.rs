@@ -1246,6 +1246,49 @@ fn an_unfilled_day_leg_is_re_armed_the_next_session_with_x_unchanged() {
     assert_ne!(plan.intents[0].intent_id().as_str(), first);
 }
 
+/// PM 97 (2026-10-11): a leg the stop in force rose over stays reaped — the
+/// next session never re-arms it (`LADDER_REARM`), and a print inside its old
+/// band, over the stop, sends nothing: re-armed, it could only be folded
+/// `LADDER_UNDER_STOP`. The rise is §7-1's break-even arm on the day's last
+/// bar (MFE 320 ≥ 0.75R of 400) — over leg 2's 9,950.
+#[test]
+fn a_leg_the_stop_rose_over_is_never_re_armed() {
+    let mut lot = Lot::starter_filled();
+    let first = one_plan(&lot.mark(9_990, kst(10, 6, 0))).1.intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    lot.ack(&first, kst(10, 6, 1));
+    lot.expire(&first, kst(15, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
+    let mut bars = store();
+    bar(
+        &mut lot,
+        &mut bars,
+        kst(15, 30, 0),
+        [10_000, 10_320, 9_990, 10_300],
+    );
+    let stop = lot.state().stop().expect("a stop").raw();
+    assert!(
+        (9_950..10_040).contains(&stop),
+        "break-even over leg 2, under the next print: {stop}"
+    );
+
+    let next = lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped, "never re-armed");
+    assert!(
+        !next
+            .links
+            .iter()
+            .any(|link| link.item.id().contains(":LADDER_REARM:")),
+        "{:?}",
+        next.links
+    );
+    let band = lot.mark(10_040, kst_on(23, 9, 31, 0));
+    assert!(plans(&band).is_empty(), "{:?}", band.outputs);
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
+}
+
 /// A leg the kill switch withdrew is not re-armed: only the venue's own end
 /// of a `DAY` order is.
 #[test]
