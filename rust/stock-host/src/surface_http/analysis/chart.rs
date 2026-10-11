@@ -534,11 +534,23 @@ struct Month {
     sessions: Box<[i32]>,
     /// `instrument → (start, len)` in `rows`.
     index: HashMap<Box<str>, (u32, u32)>,
-    rows: Box<[Packed]>,
-    /// The `available_ns` values [`Packed::available`] indexes, ascending.
-    available: Box<[i64]>,
-    /// `(index in rows, row)` of the rows kept whole ([`WIDE`]), by index.
-    wide: Box<[(u32, Row)]>,
+    rows: Stored,
+}
+
+/// A month's rows: a daily month packed (held for long — every daily bar of
+/// both markets), an intraday partition plain (decoded on a cold request and
+/// thinned, where packing a million rows costs more than it saves — measured
+/// 2026-10-11: cold first page KR M5 3.7 → 4.9 s, US M5 9.0 → 11.3 s packed).
+#[derive(Debug)]
+enum Stored {
+    Plain(Box<[Row]>),
+    Packed {
+        rows: Box<[Packed]>,
+        /// The `available_ns` values [`Packed::available`] indexes, ascending.
+        available: Box<[i64]>,
+        /// `(index in rows, row)` of the rows kept whole ([`WIDE`]), by index.
+        wide: Box<[(u32, Row)]>,
+    },
 }
 
 /// The rows of one instrument in a [`Month`], read back as [`Row`]s.
@@ -588,7 +600,10 @@ impl ExactSizeIterator for Rows<'_> {}
 
 impl Month {
     fn row_count(&self) -> usize {
-        self.rows.len()
+        match &self.rows {
+            Stored::Plain(rows) => rows.len(),
+            Stored::Packed { rows, .. } => rows.len(),
+        }
     }
 
     /// The rows of `symbol` (empty when the partition has none).
@@ -606,14 +621,21 @@ impl Month {
 
     /// Row `i` of `rows`, as decoded.
     fn row(&self, i: usize) -> Row {
-        let p = self.rows[i];
+        let (rows, available, wide) = match &self.rows {
+            Stored::Plain(rows) => return rows[i],
+            Stored::Packed {
+                rows,
+                available,
+                wide,
+            } => (rows, available, wide),
+        };
+        let p = rows[i];
         if p.flags & WIDE != 0 {
             let at = u32::try_from(i).unwrap_or(u32::MAX);
-            let found = self
-                .wide
+            let found = wide
                 .binary_search_by_key(&at, |(index, _)| *index)
                 .expect("a row marked wide is kept whole");
-            return self.wide[found].1;
+            return wide[found].1;
         }
         Row {
             ts_ns: i64::from(p.ts_s) * 1_000_000_000,
@@ -623,7 +645,7 @@ impl Month {
             close: p.close,
             volume: p.volume,
             turnover_raw: p.turnover_raw,
-            available_ns: self.available[usize::from(p.available)],
+            available_ns: available[usize::from(p.available)],
             revision: u32::from(p.revision),
             scale: p.scale,
             quality: u16::from(p.quality),
@@ -631,11 +653,20 @@ impl Month {
         }
     }
 
-    /// Bytes the rows take (packed rows, the rows kept whole, the availability table).
+    /// Bytes the rows take (packed: rows, the rows kept whole, the availability table).
     fn row_bytes(&self) -> usize {
-        self.rows.len() * std::mem::size_of::<Packed>()
-            + self.wide.len() * std::mem::size_of::<(u32, Row)>()
-            + self.available.len() * std::mem::size_of::<i64>()
+        match &self.rows {
+            Stored::Plain(rows) => std::mem::size_of_val(&**rows),
+            Stored::Packed {
+                rows,
+                available,
+                wide,
+            } => {
+                std::mem::size_of_val(&**rows)
+                    + std::mem::size_of_val(&**wide)
+                    + std::mem::size_of_val(&**available)
+            }
+        }
     }
 }
 
@@ -756,7 +787,11 @@ fn decode_partition(
         }
     }
     drop(keyed);
-    let (rows, available, wide) = pack(&rows);
+    let rows = if daily {
+        pack(&rows)
+    } else {
+        Stored::Plain(rows.into_boxed_slice())
+    };
     let id_schemes = committed
         .source_revisions
         .iter()
@@ -773,16 +808,11 @@ fn decode_partition(
         sessions: sessions.into_boxed_slice(),
         index,
         rows,
-        available,
-        wide,
     }))
 }
 
-/// A month's rows as it keeps them: packed, the availability table, the rows kept whole.
-type PackedRows = (Box<[Packed]>, Box<[i64]>, Box<[(u32, Row)]>);
-
 /// `rows` packed ([`Packed`]); a row that does not fit is kept whole.
-fn pack(rows: &[Row]) -> PackedRows {
+fn pack(rows: &[Row]) -> Stored {
     let mut available: Vec<i64> = rows.iter().map(|r| r.available_ns).collect();
     available.sort_unstable();
     available.dedup();
@@ -808,11 +838,11 @@ fn pack(rows: &[Row]) -> PackedRows {
             (None, Err(_)) => unreachable!("a month of more than u32::MAX rows"),
         }
     }
-    (
-        packed.into_boxed_slice(),
-        available.into_boxed_slice(),
-        wide.into_boxed_slice(),
-    )
+    Stored::Packed {
+        rows: packed.into_boxed_slice(),
+        available: available.into_boxed_slice(),
+        wide: wide.into_boxed_slice(),
+    }
 }
 
 /// The market code of a `market=<M>/…` partition (`KR` when it names none).
@@ -858,7 +888,7 @@ impl D1Index {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .map(|m| m.rows.len())
+            .map(|m| m.row_count())
             .sum()
     }
 
@@ -1151,7 +1181,6 @@ impl Month {
                 rows.extend(of);
             }
         }
-        let (rows, available, wide) = pack(&rows);
         Month {
             generation: self.generation,
             schema: self.schema.clone(),
@@ -1161,9 +1190,7 @@ impl Month {
             sources: self.sources.clone(),
             sessions: self.sessions.clone(),
             index,
-            rows,
-            available,
-            wide,
+            rows: Stored::Plain(rows.into_boxed_slice()),
         }
     }
 }
@@ -4468,7 +4495,6 @@ mod completion_tests {
         rows[6].quality = 256;
         rows[7].turnover_raw = 8_778_082_507_000;
         rows[8].ts_ns = -60_000_000_000;
-        let (packed, available, wide) = pack(&rows);
         let month = Month {
             generation: 1,
             schema: String::new(),
@@ -4478,12 +4504,13 @@ mod completion_tests {
             sources: Vec::new(),
             sessions: Box::new([]),
             index: HashMap::from([(Box::from("X"), (0, u32::try_from(rows.len()).unwrap()))]),
-            rows: packed,
-            available,
-            wide,
+            rows: pack(&rows),
         };
         // 70,000 distinct availabilities: the last 4,464 past the u16 table, plus rows 1–6 and 8.
-        assert_eq!(month.wide.len(), 4_464 + 7);
+        let Stored::Packed { wide, .. } = &month.rows else {
+            panic!("packed")
+        };
+        assert_eq!(wide.len(), 4_464 + 7);
         let back: Vec<Row> = month.of("X").collect();
         assert_eq!(back.len(), rows.len());
         for (i, (a, b)) in rows.iter().zip(&back).enumerate() {
