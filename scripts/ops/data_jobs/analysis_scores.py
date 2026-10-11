@@ -152,6 +152,87 @@ def market_peers(items: list[tuple[str, bytes]]) -> list[Any]:
     return peers
 
 
+class PeerCache:
+    """같은 시장 저장 정본과 그 판정용 요약을 프로세스 안에 둔다 — 요청형 분석 감시 루프(``analysis_requests.py``)가
+    요청마다 시장 전체를 다시 읽고 요약하지 않게(2026-10-11 실측: US 649건 읽기 2.0 s + 요약 3.1 s, KR 798건 1.3 s).
+
+    키 = 분석 lake ``analysis_deep`` 의 그 시장 파티션(버킷)마다 커밋 세대. 하나라도 바뀌면(이 프로세스가 방금 쓴
+    종목이든 30분 배치가 쓴 것이든) 앞서 읽은 시각보다 :data:`SINCE_MARGIN_NS` 앞부터 쓰인 정본만 다시 읽어 바꾼다
+    (``written_since`` — 경계를 넉넉히 잡아 한 번 더 읽는 쪽으로 틀린다). 돌려주는 정본·순서·요약은 전체를 새로 읽은
+    것(:func:`stored_analyses` + :func:`market_peers`)과 같다. 정본이 lake 에서 빠지는 경로는 없다 — 세대가 줄면
+    (lake 를 다시 만든 경우) 전체를 다시 읽는다.
+    """
+
+    #: 증분 다시 읽기를 앞서 읽은 시각보다 이만큼 앞부터(쓰기 시각 도장과 커밋 사이 지연을 덮는다).
+    SINCE_MARGIN_NS = 600 * 1_000_000_000
+
+    def __init__(self) -> None:
+        self._held: dict[tuple[str, str], dict[str, Any]] = {}
+        #: 전체 읽기 · 증분 읽기 횟수(진단·시험).
+        self.full_reads = 0
+        self.partial_reads = 0
+
+    @staticmethod
+    def _generations(lake: Path, market: str) -> tuple[tuple[str, int | None], ...]:
+        import stockcore
+
+        root = lake / "analysis_deep" / f"market={market}"
+        names = sorted(p.name for p in root.iterdir() if p.is_dir() and p.name.startswith("bucket=")) if root.is_dir() else []
+        return tuple(
+            (name, stockcore.lake_current_generation(str(lake), "analysis_deep", f"market={market}/{name}"))
+            for name in names
+        )
+
+    def snapshot(self, data_root: Path, market: str) -> tuple[list[tuple[str, bytes]], list[Any]]:
+        """``(stored_analyses, market_peers)`` 와 같은 값 — 바뀐 정본만 다시 읽어서."""
+        import time
+
+        from stockbot.analysis.metric_evaluations import summarize
+        from stockbot.shared import analysis_lake
+        from stockbot.shared.paths import analysis_lake_dir
+
+        lake = analysis_lake_dir(data_root / "observe")
+        slot = (str(lake), market)
+        key = self._generations(lake, market)
+        started = time.time_ns()
+        held = self._held.get(slot)
+
+        def summary_of(raw: bytes) -> Any | None:
+            try:
+                doc = json.loads(raw.decode("utf-8"))
+            except ValueError:
+                return None
+            return summarize(doc) if isinstance(doc, dict) else None
+
+        now_at = dict(key)
+        # A partition gone or a generation that went back: the lake was rebuilt — read it all.
+        rebuilt = held is not None and any(
+            name not in now_at or (now_at[name] or 0) < (generation or 0) for name, generation in held["key"]
+        )
+        if held is None or rebuilt:
+            entries = {
+                name.removeprefix(f"{market}_").removesuffix(".json"): (name, raw, summary_of(raw))
+                for name, raw in stored_analyses(data_root, market)
+            }
+            held = {"key": key, "read_ns": started, "entries": entries}
+            self._held[slot] = held
+            self.full_reads += 1
+        elif held["key"] != key:
+            since = datetime.fromtimestamp((held["read_ns"] - self.SINCE_MARGIN_NS) / 1e9, tz=UTC)
+            for symbol, text in analysis_lake.deep_texts(lake, market, written_since=since):
+                raw = text.encode("utf-8")
+                held["entries"][symbol] = (f"{market}_{symbol}.json", raw, summary_of(raw))
+            held["key"] = key
+            held["read_ns"] = started
+            self.partial_reads += 1
+        ordered = [held["entries"][symbol] for symbol in sorted(held["entries"])]
+        return [(name, raw) for name, raw, _ in ordered], [s for _, _, s in ordered if s is not None]
+
+
+#: The process's peer cache (the request watch loop scores one instrument per request).
+PEERS = PeerCache()
+
+
 class ScoreStore:
     """그 시장의 저장된 점수 문서(분석 lake ``analysis_scores``)와 이번 실행이 쓸 문서 — 쓰기는
     :meth:`flush` 한 번(버킷마다 커밋 1회)."""
@@ -275,10 +356,10 @@ def score_symbols(
     data_root: Path, market: str, symbols: list[str], *, now: datetime, log: Any
 ) -> dict[str, str]:
     """``symbols`` 의 정본만 다시 계산한다(요청형 분석 직후 — ``analysis_requests.py``). 동료 비교군은
-    배치와 같이 같은 시장 저장 정본 전부다(판정이 배치와 갈리지 않게). 종목마다 결과(``score_one``)."""
-    items = stored_analyses(data_root, market)
+    배치와 같이 같은 시장 저장 정본 전부다(판정이 배치와 갈리지 않게) — 프로세스의 :data:`PEERS` 에서, 바뀐
+    정본만 다시 읽어. 종목마다 결과(``score_one``)."""
+    items, peers = PEERS.snapshot(data_root, market)
     store = ScoreStore(data_root, market)
-    peers = market_peers(items)
     by_name = dict(items)
     revision = formula_revision()
     outcome: dict[str, str] = {}

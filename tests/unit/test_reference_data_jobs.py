@@ -90,6 +90,54 @@ def test_financial_policy_refresh_keeps_score_formula_and_old_receipt(tmp_path, 
     assert analysis_scores.score_symbols(tmp_path, "KR", ["005930"], now=moment, log=lambda _: None) == {"005930": "written"}
 
 
+def test_the_request_peer_cache_scores_as_a_full_read_and_rereads_only_what_was_written(tmp_path):
+    """요청형 분석 감시 루프의 동료 캐시(``PeerCache``): 정본·순서·요약이 전체를 새로 읽은 것과 같고, 그래서 판정
+    (``metric_evaluations``)도 같다. 세대가 그대로면 다시 읽지 않고, 다른 쓰기(이 프로세스든 배치든)가 오면 바뀐
+    정본만 다시 읽어 같은 값이 된다."""
+    from tests.unit._analysis_lake import store_raw_analysis
+
+    base = json.loads((_FIXTURE_ANALYSES / "KR_005930.json").read_bytes())
+    observe = tmp_path / "observe"
+
+    def store(symbol: str, scale: float) -> None:
+        doc = json.loads(json.dumps(base))
+        doc["identity"] = {**doc["identity"], "symbol": symbol}
+        doc.pop("analysis_id", None)
+        for section in ("valuation", "derived_metrics"):
+            block = doc.get(section)
+            for key, value in list(block.items() if isinstance(block, dict) else []):
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    block[key] = value * scale
+        store_raw_analysis(observe, "KR", symbol, doc)
+
+    for i, symbol in enumerate(["000660", "005930", "035420", "051910"]):
+        store(symbol, 1.0 + i / 10)
+
+    def full() -> tuple[list, list]:
+        items = analysis_scores.stored_analyses(tmp_path, "KR")
+        return items, analysis_scores.market_peers(items)
+
+    def same_as_full(cache) -> None:
+        items, peers = cache.snapshot(tmp_path, "KR")
+        want_items, want_peers = full()
+        assert items == want_items
+        assert len(peers) == len(want_peers)
+        for name, raw in items:
+            assert analysis_scores.evaluate_metrics(raw, peers) == analysis_scores.evaluate_metrics(raw, want_peers), name
+
+    cache = analysis_scores.PeerCache()
+    same_as_full(cache)
+    same_as_full(cache)
+    assert (cache.full_reads, cache.partial_reads) == (1, 0), "an unchanged lake is not read again"
+
+    store("035420", 3.0)  # a changed analysis
+    store("068270", 0.5)  # a new instrument
+    same_as_full(cache)
+    assert (cache.full_reads, cache.partial_reads) == (1, 1), "only what was written is read again"
+    items, _ = cache.snapshot(tmp_path, "KR")
+    assert [name for name, _ in items] == ["KR_000660.json", "KR_005930.json", "KR_035420.json", "KR_051910.json", "KR_068270.json"]
+
+
 def _day(date: str, foreign: int, inst: int) -> dict:
     return {
         "stck_bsop_date": date.replace("-", ""), "stck_clpr": "70000", "acml_vol": "1", "acml_tr_pbmn": "1",
