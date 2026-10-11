@@ -55,6 +55,39 @@ def test_venv_guard_blocks_repo_interpreters() -> None:
         assert guard.violation(cmd), cmd
 
 
+def _load_kill_release_guard():
+    path = ROOT / ".claude" / "hooks" / "guard_kill_release.py"
+    spec = importlib.util.spec_from_file_location("guard_kill_release", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_kill_release_guard_blocks_release_and_resume() -> None:
+    # AGENTS §2: releasing a kill is 정민님's call; an agent session must not run it non-interactively.
+    guard = _load_kill_release_guard()
+    for cmd in (
+        r"C:\stock\bin\stockctl.exe release --account KR-PAPER-1 --expected-revision 7 --confirm",
+        "stockctl resume --account KR-SHADOW-1 --expected-revision 3 --confirm",
+        r"& 'C:\stock\bin\stockctl.exe' release --account KR-PAPER-1",
+        "cd C:/stock && ./bin/stockctl.exe --namespace stockbot-shadow release --account KR-SHADOW-1",
+    ):
+        assert guard.violation(cmd), cmd
+
+
+def test_kill_release_guard_passes_kill_pause_and_mentions() -> None:
+    guard = _load_kill_release_guard()
+    for cmd in (
+        r"C:\stock\bin\stockctl.exe kill --account KR-PAPER-1 --reason test",
+        "stockctl pause --account KR-SHADOW-1",
+        "stockctl status",
+        'grep -rn "stockctl release" docs/research',
+        "git log --oneline -- rust/stock-host/src/bin/stockctl.rs",
+    ):
+        assert not guard.violation(cmd), cmd
+
+
 def test_venv_guard_passes_venv_dev_and_mentions() -> None:
     guard = _load_venv_guard()
     for cmd in (
