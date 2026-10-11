@@ -13,7 +13,7 @@
 //! | `snapshot_latest` | the sync (`external_broker_snapshot.v1`) | holdings · cash · Toss's KRW overview |
 //! | `orders` | the order-history read (`toss_order.v1`) | fills · realized P&L (FIFO) |
 //! | `entry_reviews` | the follow-up (`toss_entry_review.v1`) | the frozen entry review of each holding |
-//! | `capital_samples` | the follow-up (`capital_snapshot.v1`) | the KRW-converted NAV curve (display only) |
+//! | `capital_samples` | the follow-up (`capital_snapshot.v2`; days before 2026-09-28 stay `capital_snapshot.v1`) | the KRW-converted NAV curve (display only), each point with its sample's schema |
 //! | `pnl_samples` | the follow-up (`toss_pnl_sample.v1`) | each market's own NAV curve (its currency) |
 //! | `capital_flows` | the follow-up (`capital_flow.v1`) | deposit / withdrawal events |
 //!
@@ -29,6 +29,13 @@
 //!   one KRW figure across both (`combined`) is Toss's own overview and the
 //!   consumer's capital snapshot, each labelled display-only, with the rate
 //!   the producer recorded; this module converts nothing.
+//! * **A capital sample states its own schema**: `capital_snapshot.v1` (the
+//!   days before 2026-09-28) valued the holdings from Toss's KRW overview,
+//!   which holds the KR holdings alone; `capital_snapshot.v2` adds the US
+//!   holdings at the recorded rate (`stock-broker-view`, 2a 2026-10-11). Each
+//!   curve point and the latest sample carry the sample's `schema_version`,
+//!   and `restated_from` when `recompute-capital` restated a v1 day, so the
+//!   desk marks the v1 days (lead 97 2026-10-11) — nothing here re-values one.
 //! * **Freshness is the producer's rule**: the snapshot is `STALE` past 300 s
 //!   (`surface_export.EXTERNAL_BROKER_STALE_AFTER_SECONDS`); its rows stay
 //!   visible for diagnosis, as the legacy lane keeps them.
@@ -1593,6 +1600,8 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
         json!({
             "kst_date": sample.get("kst_date"),
             "observed_at": observed,
+            "schema_version": sample.get("schema_version"),
+            "restated_from": sample.pointer("/restated/from_schema"),
             "status": sample.get("status"),
             "nav_krw": sample.get("nav_krw"),
             "components": sample.get("components").cloned().unwrap_or(Value::Null),
@@ -1744,6 +1753,18 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
                 map.insert(
                     "fx_status".into(),
                     sample.pointer("/fx/status").cloned().unwrap_or(Value::Null),
+                );
+                // Which valuation the day used: v1 days leave the US holdings out.
+                map.insert(
+                    "schema_version".into(),
+                    sample.get("schema_version").cloned().unwrap_or(Value::Null),
+                );
+                map.insert(
+                    "restated_from".into(),
+                    sample
+                        .pointer("/restated/from_schema")
+                        .cloned()
+                        .unwrap_or(Value::Null),
                 );
             }
             point

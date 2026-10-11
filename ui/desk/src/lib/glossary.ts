@@ -59,6 +59,7 @@ export type Domain =
   | 'setupBucket'
   | 'setupRunner'
   | 'setupPivot'
+  | 'capitalSchema'
   | 'runnerObsCode'
   | 'killState'
   | 'family'
@@ -1282,6 +1283,11 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     MARKET_CLOSED_CLOSE: '휴장 중 종가',
     STALE: '낡음',
     MISSING: '없음',
+  },
+  /** 자본 표본 판본(`capital_snapshot.*`) — 원화 환산 NAV 가 어떤 보유평가로 계산됐나. */
+  capitalSchema: {
+    'capital_snapshot.v1': '미장 보유 미포함(v1)',
+    'capital_snapshot.v2': '미장 보유 환산 포함(v2)',
   },
   flowKind: {
     CAPITAL_DEPOSIT: '입금',

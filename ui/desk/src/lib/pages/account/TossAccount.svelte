@@ -23,6 +23,7 @@
   import Section from '../auto/Section.svelte';
   import type { Tone } from '../auto/view';
   import {
+    CAPITAL_V1,
     PERIOD_WORD,
     VIEW_WORD,
     amountText,
@@ -30,6 +31,7 @@
     fillsOf,
     fracPct,
     holdingsOf,
+    isCapitalV1,
     plainText,
     signedAmount,
     type AccountView,
@@ -93,6 +95,7 @@
               <dt>원화 환산 NAV{#if c?.kst_date} <span class="dim tnum">{c.kst_date.slice(5).replace('-', '.')}</span>{/if}</dt>
               <dd class="tnum">
                 {#if c && c.nav_krw !== null}{amountText(c.nav_krw, 'KRW')}{:else}<span class="dim">—</span> <Mark tone="muted" text={c ? say('capital', c.status, '없음') : '없음'} label="원화 환산 NAV" reason={c ? (c.blank_reason ?? '사유 미제공') : (d.combined.capital_blank_reason ?? '자본 스냅샷 없음')} />{/if}
+                {#if c && isCapitalV1(c.schema_version)} <Mark tone="muted" text={say('capitalSchema', CAPITAL_V1)} label="원화 환산 NAV 판본" reason="capital_snapshot.v1 — 토스 원화 개요의 보유평가(국장 보유만)로 계산해 미장 보유가 빠져 있다" />{/if}
               </dd>
             </div>
             <div>
