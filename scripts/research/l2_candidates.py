@@ -16,7 +16,7 @@
 * 무작위 대조 R0 = 같은 결정일에 집합 후보 수만큼 모집단에서 무작위(seed 20261011): 앵커 연구 집합은 같은 트리거·앵커(A1·A2),
   카탈로그 쌍은 N1·A2(다음 시가·2세션 저가 — 셋업 구조가 없는 종목의 공통 앵커).
 
-산출물 = data/research/l2-e1/ (git 밖).
+산출물 = data/research/l2-e1/ (git 밖) — `--out` 으로 다른 폴더(E1′ = data/research/l2-e1p, 사전등록 v2.3 §10-6).
 """
 
 from __future__ import annotations
@@ -496,13 +496,15 @@ def build(market: str) -> None:
 
 
 def main() -> None:
+    global NOTE, OUT
     ap = argparse.ArgumentParser()
     ap.add_argument("command", choices=("scan", "build"))
     ap.add_argument("--market", default="KR", choices=("KR",))
     ap.add_argument("--note", default="", help="후보 요약에 남길 스캔 판본 등 사실(build)")
+    ap.add_argument("--out", type=Path, default=OUT, help="산출 폴더(기본 data/research/l2-e1)")
     a = ap.parse_args()
-    global NOTE
     NOTE = a.note
+    OUT = a.out
     OUT.mkdir(parents=True, exist_ok=True)
     {"scan": scan, "build": build}[a.command](a.market)
 

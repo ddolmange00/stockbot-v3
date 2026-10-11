@@ -497,8 +497,9 @@ def main() -> None:
         for col in ("mean_R", "edge_R", "edge_t"):
             table.loc[base, f"{col}_{tag}"] = mine[col].reindex(keys).to_numpy()
     if "edge_R_xf" in table:
-        table["edge_fragile"] = table["pass_dev"] & ~((table["edge_R_xf"] >= PASS_EDGE_R)
-                                                      & (table["edge_t_xf"] >= PASS_T))
+        # XF 실행이 없는 기준 행(M1 등)은 판정하지 않는다(NaN 비교가 거짓이라 그대로 두면 통과 행이 전부 fragile 이 된다).
+        table["edge_fragile"] = table["pass_dev"] & table["edge_R_xf"].notna() & ~(
+            (table["edge_R_xf"] >= PASS_EDGE_R) & (table["edge_t_xf"] >= PASS_T))
     table.to_csv(out_dir / "configs.csv", index=False)
     current = json.loads(args.priority.read_text(encoding="utf-8")) if args.priority else None
     ladder = ({(r["setup"], r["timing"]) for r in current["rows"] if r["ladder_dependent"]} if current else set())
