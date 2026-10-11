@@ -56,6 +56,7 @@ FIRST_DECISION = {"KR": 20110103}
 CHUNK = 500
 SESSIONS_BACK = 4_000
 NOTE = ""  # --note (build 요약의 scan_note)
+ENGINE_COMMIT = ""  # --engine-commit: 설치본이 아닌 빌드로 스캔할 때 그 소스 커밋(본선 sha)
 # 전조 규칙(사전등록 §3, mover_management_sim.entry_sets() 의 all1·all2 그대로)
 PRECURSORS = {
     "P1": (("dd_h60", "<=", -0.3387), ("ma60r", ">=", 0.1306)),
@@ -135,7 +136,8 @@ def ymd_of_d32(d32: pd.Series) -> pd.Series:
 # ---------------------------------------------------------------- scan
 
 def scan_engine() -> dict:
-    """스캔에 쓴 설치본의 신원 — sha256 과 바이너리에 박힌 규칙 문자열(가격 뷰 판본·셋업 규칙)."""
+    """스캔에 쓴 바이너리의 신원 — 경로·sha256·바이너리에 박힌 규칙 문자열(가격 뷰 판본·셋업 규칙)과, 빌드로 스캔했으면 그 소스
+    커밋(--engine-commit)."""
     blob = SCAN_EXE.read_bytes()
 
     def rules(pattern: bytes) -> list[str]:
@@ -143,7 +145,8 @@ def scan_engine() -> dict:
 
     return {"path": str(SCAN_EXE), "sha256": hashlib.sha256(blob).hexdigest(),
             "price_policy": rules(rb"price-policy\.\d{4}-\d{2}-\d{2}\.\d+"),
-            "setup_rule": rules(rb"scan-setups\.\d{4}-\d{2}-\d{2}\.\d+")}
+            "setup_rule": rules(rb"scan-setups\.\d{4}-\d{2}-\d{2}\.\d+"),
+            **({"source_commit": ENGINE_COMMIT} if ENGINE_COMMIT else {})}
 
 
 def scan(market: str) -> None:
@@ -496,15 +499,19 @@ def build(market: str) -> None:
 
 
 def main() -> None:
-    global NOTE, OUT
+    global NOTE, OUT, SCAN_EXE, ENGINE_COMMIT
     ap = argparse.ArgumentParser()
     ap.add_argument("command", choices=("scan", "build"))
     ap.add_argument("--market", default="KR", choices=("KR",))
     ap.add_argument("--note", default="", help="후보 요약에 남길 스캔 판본 등 사실(build)")
     ap.add_argument("--out", type=Path, default=OUT, help="산출 폴더(기본 data/research/l2-e1)")
+    ap.add_argument("--scan-exe", type=Path, default=SCAN_EXE, help="scan-setups 바이너리(기본 설치본)")
+    ap.add_argument("--engine-commit", default="", help="--scan-exe 를 빌드한 소스 커밋(scan_engine.json 에 기록)")
     a = ap.parse_args()
     NOTE = a.note
     OUT = a.out
+    SCAN_EXE = a.scan_exe
+    ENGINE_COMMIT = a.engine_commit
     OUT.mkdir(parents=True, exist_ok=True)
     {"scan": scan, "build": build}[a.command](a.market)
 
