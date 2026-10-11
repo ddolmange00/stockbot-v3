@@ -72,6 +72,9 @@ fn rules() -> Value {
     })
 }
 
+/// Period rows decoded at a time when a snapshot is loaded (checked, then dropped).
+const PERIOD_CHECK_ROWS: usize = 4_096;
+
 /// One market's stage-1 analysis at one date, decoded.
 #[derive(Debug)]
 pub struct Snapshot {
@@ -85,7 +88,14 @@ pub struct Snapshot {
     evaluations: Vec<RecordBatch>,
     by_symbol: HashMap<String, (usize, usize)>,
     evals_by_symbol: HashMap<String, Vec<(usize, usize)>>,
-    periods_by_symbol: HashMap<String, Vec<PeriodRow>>,
+    /// The market's committed `fundamental_periods`, kept columnar: a US period row's
+    /// original receipts run to kilobytes of JSON, so the rows are decoded ([`period_rows`])
+    /// only for the instrument a document is built for (2026-10-11: decoded up front, the
+    /// US rows held the receipt text and its parsed tree — 3.2 GB of a 6.2 GB desk server).
+    periods: Vec<RecordBatch>,
+    /// `instrument → (batch, row)` of `periods`, in batch and row order (the instruments
+    /// of `universe` only).
+    periods_by_symbol: HashMap<String, Vec<(usize, usize)>>,
 }
 
 /// An instrument's place in its 52-week range (`analysis_universe.v1` columns as written).
@@ -186,25 +196,37 @@ impl Snapshot {
                     .push((b, r));
             }
         }
-        let mut periods_by_symbol: HashMap<String, Vec<PeriodRow>> = HashMap::new();
+        let mut periods_by_symbol: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
         let committed = read_committed(
             root,
             crate::compute::PERIODS_DATASET,
             &periods_partition(market),
         )?;
         let pgen = committed.as_ref().map(|(g, _)| *g);
-        if let Some((_, batches)) = committed {
-            for batch in &batches {
-                for row in period_rows(batch)? {
-                    if by_symbol.contains_key(&row.instrument_id) {
-                        periods_by_symbol
-                            .entry(row.instrument_id.clone())
-                            .or_default()
-                            .push(row);
+        let periods = match committed {
+            Some((_, batches)) => {
+                for (b, batch) in batches.iter().enumerate() {
+                    // Every row is decoded and checked once here, a slice at a time (a
+                    // receipt whose bytes, hash or contract fail refuses the snapshot, as
+                    // when the rows were held decoded); the decoded rows are not kept.
+                    let mut at = 0;
+                    while at < batch.num_rows() {
+                        let len = PERIOD_CHECK_ROWS.min(batch.num_rows() - at);
+                        for (k, row) in period_rows(&batch.slice(at, len))?.iter().enumerate() {
+                            if by_symbol.contains_key(&row.instrument_id) {
+                                periods_by_symbol
+                                    .entry(row.instrument_id.clone())
+                                    .or_default()
+                                    .push((b, at + k));
+                            }
+                        }
+                        at += len;
                     }
                 }
+                batches
             }
-        }
+            None => Vec::new(),
+        };
         Ok(Some(Snapshot {
             market: market.to_string(),
             date,
@@ -213,8 +235,23 @@ impl Snapshot {
             evaluations,
             by_symbol,
             evals_by_symbol,
+            periods,
             periods_by_symbol,
         }))
+    }
+
+    /// `symbol`'s period rows (the `instrument_id` of the universe row), decoded from the
+    /// kept batches — the rows, and their order, [`period_rows`] gives over the whole
+    /// dataset.
+    pub fn periods_of(&self, instrument_id: &str) -> Result<Vec<PeriodRow>> {
+        let Some(at) = self.periods_by_symbol.get(instrument_id) else {
+            return Ok(Vec::new());
+        };
+        let mut rows = Vec::with_capacity(at.len());
+        for &(b, r) in at {
+            rows.extend(period_rows(&self.periods[b].slice(r, 1))?);
+        }
+        Ok(rows)
     }
 
     /// Instruments in the snapshot.
@@ -535,8 +572,7 @@ fn document(
     let as_of_date = d("as_of_date");
 
     // periods, selected as the computation selected them
-    let empty = Vec::new();
-    let rows = snap.periods_by_symbol.get(&id).unwrap_or(&empty);
+    let rows = snap.periods_of(&id)?;
     let refs: Vec<&PeriodRow> = rows.iter().collect();
     let as_of_day = column::<Date32Array>(batch, "as_of_date")
         .ok()

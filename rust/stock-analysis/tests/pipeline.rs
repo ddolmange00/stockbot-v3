@@ -545,6 +545,31 @@ fn selected_provider_receipts_survive_native_staging_parquet_and_stage1_document
         let snapshot = Snapshot::load(&lake, market)
             .expect("snapshot")
             .expect("rows");
+        // The snapshot decodes a symbol's period rows when asked: the rows, in the order,
+        // that decoding the whole committed dataset up front gave.
+        let committed = read_periods(&lake, market).expect("periods");
+        let mut grouped: BTreeMap<&str, Vec<&PeriodRow>> = BTreeMap::new();
+        for row in &committed {
+            grouped
+                .entry(row.instrument_id.as_str())
+                .or_default()
+                .push(row);
+        }
+        for (symbol, eager) in &grouped {
+            let lazy = snapshot.periods_of(symbol).expect("decode on request");
+            if snapshot.document(symbol).expect("document").is_none() {
+                // Not in the universe: the snapshot keeps no rows of it, as before.
+                assert!(lazy.is_empty(), "{market} {symbol}");
+                continue;
+            }
+            assert_eq!(lazy.iter().collect::<Vec<_>>(), *eager, "{market} {symbol}");
+        }
+        assert!(
+            snapshot
+                .periods_of("NOT-IN-UNIVERSE")
+                .expect("none")
+                .is_empty()
+        );
         for original in receipt_fixture()["cases"]
             .as_array()
             .expect("cases")
