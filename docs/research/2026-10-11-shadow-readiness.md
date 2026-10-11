@@ -180,7 +180,7 @@
 ### 5.1 시작 전 조건(모두 확인 뒤 실행)
 
 1. **설치 완료**: fd444624 설치(스탬프 `20261011c`) 끝, `C:\stock\tmp\deploy-20261011c\deploy-state.json` 에 `commit`·`bundle`·`backup_manifest` 가 있음. Shadow 단계는 반드시 **같은 `-Stamp 20261011c`** 로 돈다(o·h 가 이 파일의 릴리스·번들을 읽고, 롤백이 이 스탬프의 백업을 쓴다).
-2. **스크립트 수정 반영**: acc04a7c(step h 로그 위치 · 인터프리터 사전 점검 · `-RollbackNoStart`)가 본선 `scripts\ops\deploy\deploy-20261006.ps1` 에 있어야 한다 — 없으면 step h 가 SERVING 뒤 멈춘다(§4.3).
+2. **스크립트 수정 반영**: step h 로그 위치 · 인터프리터 사전 점검 · `-RollbackNoStart` 가 본선 `scripts\ops\deploy\deploy-20261006.ps1` 에 있어야 한다 — 없으면 step h 가 SERVING 뒤 멈춘다(§4.3). **반영됨**: e540cb2f(acc04a7c)·b604384b(2a7eb23f), 2026-10-11.
 3. **§2 판정표의 BLOCKER 처리**: 항목 7 준비도 탐침(KR·US) 결과 READY · 항목 8 은 97 판단 · OWNER 항목은 정민님 결정.
 4. **§4.2**: cutover 생성 시각 대조가 설치에 없으면 `data\state\active_runtime.json` → `active_runtime.json.retired-20261011` 이름 변경(97, 보호 경로 승인).
 5. **저장소 인터프리터 0**: 모든 세션이 `C:\stock\venv-dev\Scripts\python.exe` 로 바꿨거나 실행 중인 저장소 python 이 없음(acc04a7c 의 사전 점검이 o·h 직전에 다시 본다).
@@ -196,7 +196,7 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\deploy\deploy-20261006.ps1 -Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart -Stamp 20261011w -WhatIf
 ```
 
-본 실행(**관리자 PowerShell** 에서 — 비승격이면 step o 첫 부팅이 거부됨, §4.4 시험으로 확인):
+본 실행 — 아래 한 줄을 **관리자 PowerShell** 에 그대로 붙여 넣는다(비승격이면 step o 첫 부팅이 거부됨, §4.4 시험으로 확인; 스탬프만 그 설치의 것으로):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\deploy\deploy-20261006.ps1 -Step b,c,g,o,h,i,j,k,m,n,l -StopDesk -ShadowStart -Stamp 20261011c
@@ -216,7 +216,7 @@ C:\stock\bin\stockctl.exe stop C:/stock/state --namespace stockbot-shadow --runt
 ```
 (`human IPC timeout` 이면 15초 뒤 같은 명령 재시도 — 스크립트 `Stop-Stack` 과 같은 방식.) 그 뒤: runner_inputs 3작업 끄기(`STOCK Data symbol_features kr_status_hot`, `STOCK Data runner_inputs disclosures_kr`, `… disclosures_us`) · 로그온 러너 줄 다시 보류(`C:\stock\tmp\deploy-20261011c\stack-boot.cmd.held` → `C:\stock\bin\stack-boot.cmd`) · 감시기 켜기(러너 STOPPED 는 건드리지 않음). 단독 수집기·토스 읽기는 stockctl 이 사라지면 스스로 넘겨받는다(최대 15분, 즉시 원하면 `-Run`).
 
-**(B) 전체 롤백(세대 10/5 DB + 직전 릴리스 5ac7ef4f)** — 릴리스 결함일 때. **`-RollbackArchive` 를 반드시 이번 설치의 보관본으로**(기본값 archive-20261005 는 09-29 릴리스), **`-RollbackNoStart` 를 반드시**(5ac7ef4f 는 Shadow 를 서빙한 적이 없다 — 붙이지 않으면 h 이후 롤백이 그 러너를 자동 기동한다). `-RollbackNoStart` 는 acc04a7c 가 본선 스크립트에 들어간 뒤에만 있다 — 그 전 스크립트로 실행하면 알 수 없는 매개변수로 **아무것도 하지 않고** 멈춘다:
+**(B) 전체 롤백(세대 10/5 DB + 직전 릴리스 5ac7ef4f)** — 릴리스 결함일 때. **`-RollbackArchive` 를 반드시 이번 설치의 보관본으로**(기본값 archive-20261005 는 09-29 릴리스), **`-RollbackNoStart` 를 반드시**(5ac7ef4f 는 Shadow 를 서빙한 적이 없다 — 붙이지 않으면 h 이후 롤백이 그 러너를 자동 기동한다). `-RollbackNoStart` 는 본선 스크립트에 e540cb2f 부터 있다 — 그 전 스크립트로 실행하면 알 수 없는 매개변수로 **아무것도 하지 않고** 멈춘다:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\deploy\deploy-20261006.ps1 -Rollback -Stamp 20261011c -RollbackArchive C:\stock\bin\archive-20261011c -RollbackNoStart
