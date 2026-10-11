@@ -722,7 +722,9 @@ fn on_t2_the_s04_1_5_0_guards_are_1_4_0_s() {
         new_slots.extend(facts.clone());
         let mut old_slots = vec![("level_respect", flag(arm)), ("resistance_break", flag(fire))];
         old_slots.extend(facts);
-        let decide = |entry: &NormalizedEntry, programs: &EntryPrograms, slots| {
+        let decide = |entry: &NormalizedEntry,
+                      programs: &EntryPrograms,
+                      slots: Vec<(&str, InputSlot)>| {
             let decision =
                 evaluate_entry(entry, programs, &EvalInput::new(slots).expect("input"))
                     .expect("evaluates");
