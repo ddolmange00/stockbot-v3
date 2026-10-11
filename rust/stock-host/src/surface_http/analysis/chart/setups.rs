@@ -1162,4 +1162,48 @@ mod tests {
         assert_eq!(bad["rule_version"], SETUP_RULE);
         assert_eq!(bad["overlay_rule"], SETUPS_OVERLAY_RULE);
     }
+
+    /// Timing (the 5a slot's measurement ②, lead 97 2026-10-11; not a gate): the daily chart's
+    /// setups overlay on a 330-bar lane — 60 judged bars, each the lake's 310-bar window — and the
+    /// mini's last-bar verdict, median of 7. Debug build: an upper bound of the release server's.
+    #[test]
+    #[ignore = "timing: --ignored --nocapture"]
+    fn timing_setups_overlay_and_mini() {
+        let (bars, days) = series(330, 0.3);
+        let median = |f: &dyn Fn()| {
+            let mut us: Vec<u128> = (0..7)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    f();
+                    t.elapsed().as_micros()
+                })
+                .collect();
+            us.sort_unstable();
+            us[us.len() / 2]
+        };
+        let overlay = median(&|| {
+            std::hint::black_box(setups_overlay(
+                Tf::D1,
+                Ok(bars.clone()),
+                Some(days.as_slice()),
+                None,
+                0,
+                2,
+                &label,
+            ));
+        });
+        let mini = median(&|| {
+            std::hint::black_box(last_bar_overlay(
+                Ok(bars.clone()),
+                Some(days.as_slice()),
+                None,
+                270,
+                2,
+                &label,
+            ));
+        });
+        println!(
+            "TIMING setups_overlay (330 bars, 60 judged) median {overlay} us; last_bar_overlay median {mini} us"
+        );
+    }
 }

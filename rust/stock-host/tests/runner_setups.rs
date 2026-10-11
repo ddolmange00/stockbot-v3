@@ -3079,3 +3079,72 @@ fn the_gate_preview_never_changes_a_decision() {
     );
     assert_eq!(ended.source_decided_at_ns, None);
 }
+
+/// Timing (the 5a slot's measurement ②, lead 97 2026-10-11; not a gate): what one gate preview
+/// run with one waiting candidate adds to its tick — the lockstep test's 09:02 tick of the T4
+/// morning on two runners, the preview off and on, each on its own fresh lake (no digest is
+/// compared here), six rounds with the order swapped every other round; then 09:02:01, where no
+/// preview is due on either, as the noise floor. The difference is the one candidate's
+/// preview — readiness, facts, the draft, gates 0–5 — on the test book: no lake quote read
+/// (`quotes.rs` `timing_lake_quotes_decode` measures those). The rig's engine clock is
+/// scripted, so the tick's own `tick.preview` stage reads nothing real: wall time is taken
+/// around the ticks. Debug build: an upper bound of the release runner's.
+#[test]
+#[ignore = "timing: --ignored --nocapture"]
+fn timing_one_candidates_gate_preview() {
+    let timed = |rig: &mut Rig, at: i64| {
+        let t = std::time::Instant::now();
+        let report = rig.tick(at);
+        (t.elapsed(), report)
+    };
+    let mut deltas: Vec<i128> = Vec::new();
+    let mut floors: Vec<i128> = Vec::new();
+    for round in 0..6 {
+        let (lake_off, lake_on) = (lake_with(&[]), lake_with(&[]));
+        let mut off = Rig::new(&lake_off.0, Fixture::s03s(&[C4]));
+        let mut on = Rig::new(&lake_on.0, Fixture::s03s(&[C4]));
+        off.boot(day(8, 55, 0));
+        on.boot(day(8, 55, 0));
+        on.runner()
+            .set_gate_preview(preview(Some(PREVIEW_EVERY_NS)));
+        for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0)] {
+            off.tick(at);
+            on.tick(at);
+        }
+        let mut pair = |at: i64| {
+            if round % 2 == 0 {
+                let (without, _) = timed(&mut off, at);
+                let (with, report) = timed(&mut on, at);
+                (without, with, report)
+            } else {
+                let (with, report) = timed(&mut on, at);
+                let (without, _) = timed(&mut off, at);
+                (without, with, report)
+            }
+        };
+        let (without, with, report) = pair(day(9, 2, 0));
+        let previewed = report.gate_preview.as_ref().map_or(0, Vec::len);
+        let (floor_without, floor_with, floor_report) = pair(day(9, 2, 1));
+        println!(
+            "TIMING round {round} ({} first): 09:02 tick without the preview {without:?}, with \
+             {with:?} ({previewed} previewed); 09:02:01 (none due) {floor_without:?} / {floor_with:?}",
+            if round % 2 == 0 { "off" } else { "on" }
+        );
+        assert!(previewed > 0, "09:02 previewed: {:?}", report.gate_preview);
+        assert!(
+            floor_report.gate_preview.is_none(),
+            "09:02:01 is a second after a preview"
+        );
+        deltas.push(with.as_micros() as i128 - without.as_micros() as i128);
+        floors.push(floor_with.as_micros() as i128 - floor_without.as_micros() as i128);
+    }
+    deltas.sort_unstable();
+    floors.sort_unstable();
+    println!(
+        "TIMING one candidate's preview, median of {}: {} us (each {deltas:?}); the noise floor's \
+         median {} us (each {floors:?})",
+        deltas.len(),
+        deltas[deltas.len() / 2],
+        floors[floors.len() / 2]
+    );
+}

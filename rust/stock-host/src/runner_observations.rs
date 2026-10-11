@@ -1504,4 +1504,43 @@ mod tests {
         );
         assert_eq!(reason_codes("no broker cash"), None);
     }
+
+    /// Timing (the 5a slot's measurement ②, lead 97 2026-10-11; not a gate): one tick's selection
+    /// and write — a gate preview baseline of 300 candidates beside 50 event rows, then a tick
+    /// where 10 verdicts change. Debug build.
+    #[test]
+    #[ignore = "timing: --ignored --nocapture"]
+    fn timing_select_and_write() {
+        let tmp = dir();
+        let mut recorder = ObservationRecorder::new(tmp.path());
+        let rows = |at: i64, flipped: usize| -> Vec<Observation> {
+            let mut out: Vec<Observation> = (0..300)
+                .map(|k| {
+                    let code = if k < flipped {
+                        "PASS"
+                    } else {
+                        "GATE_3;SAFETY_DENY;TRUTH_MISSING"
+                    };
+                    preview(at, &format!("C{k:03}"), code, "now=1")
+                })
+                .collect();
+            out.extend((0..50).map(|k| row(at, "UNIVERSE_EXCLUDED", &format!("{k:06}"))));
+            out
+        };
+        let later = MON + 15_000_000_000;
+        let (first_rows, next_rows) = (rows(MON, 0), rows(later, 10));
+        let t = std::time::Instant::now();
+        let first = recorder.select(MON, first_rows, false, true);
+        let written_first = first.len();
+        recorder.record_rows(MON, first, &keep_all);
+        let baseline = t.elapsed().as_micros();
+        let t = std::time::Instant::now();
+        let next = recorder.select(later, next_rows, false, true);
+        let written_next = next.len();
+        recorder.record_rows(later, next, &keep_all);
+        let change = t.elapsed().as_micros();
+        println!(
+            "TIMING baseline tick {written_first} rows {baseline} us; change tick {written_next} rows {change} us"
+        );
+    }
 }

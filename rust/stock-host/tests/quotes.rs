@@ -617,3 +617,117 @@ fn recorded_books_reach_the_runner_through_the_lake() {
     let text: Vec<String> = artifact.iter().map(serde_json::Value::to_string).collect();
     fs::write(dir.join("lake_quotes.jsonl"), text.join("\n") + "\n").expect("artifact written");
 }
+
+/// Timing (the 5a slot's measurement ②, lead 97 2026-10-11; not a gate): what the gate
+/// preview's own book reader costs on a real KR `quotes` lake, **read-only**.
+/// `STOCK_TIMING_LAKE` = the canonical lake root, `STOCK_TIMING_DATE` = a session the
+/// collector finished — its final generations are the day's largest, so the numbers are an
+/// upper bound of any instant that day; unset, the test only says so. Each bucket's committed
+/// generation is decoded the way `LakeQuotes` decodes one when it moved or when an instrument
+/// is new to it (`read_committed_quotes`: SHA-256 verified, every row checked) — one bucket,
+/// and every bucket in turn, as a run whose candidates span them all after the collector
+/// committed — then `LakeQuotes` is asked (book and VI, as the preview asks) for up to 128 of
+/// the day's instruments after its last row: cold, where each instrument new to its bucket
+/// re-reads it, and again a second later, nothing moved. Debug build.
+#[test]
+#[ignore = "timing: --ignored --nocapture"]
+fn timing_lake_quotes_decode() {
+    use std::time::{Duration, Instant};
+    let (Ok(root), Ok(date)) = (
+        std::env::var("STOCK_TIMING_LAKE"),
+        std::env::var("STOCK_TIMING_DATE"),
+    ) else {
+        println!("TIMING skipped: STOCK_TIMING_LAKE and STOCK_TIMING_DATE are not set");
+        return;
+    };
+    let root = PathBuf::from(root);
+    let day = root.join(format!("quotes/market=KR/tf=S1/date={date}"));
+    let mut buckets: Vec<String> = fs::read_dir(&day)
+        .unwrap_or_else(|error| panic!("{}: {error}", day.display()))
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with("bucket="))
+        .collect();
+    buckets.sort();
+    let mut decodes: Vec<Duration> = Vec::new();
+    let mut instruments: Vec<String> = Vec::new();
+    let mut last_known = i64::MIN;
+    for bucket in &buckets {
+        let partition = format!("market=KR/tf=S1/date={date}/{bucket}");
+        let t = Instant::now();
+        let committed = read_committed_quotes(&root, &partition)
+            .unwrap_or_else(|error| panic!("{partition}: {error}"));
+        let took = t.elapsed();
+        let Some(committed) = committed else {
+            println!("TIMING {partition}: nothing committed");
+            continue;
+        };
+        let mut mine: Vec<&str> = committed
+            .rows
+            .iter()
+            .map(|row| row.instrument_id.as_str())
+            .collect();
+        mine.sort_unstable();
+        mine.dedup();
+        println!(
+            "TIMING {bucket} generation {} rows {} instruments {} quarantined {} decode {took:?}",
+            committed.generation,
+            committed.rows.len(),
+            mine.len(),
+            committed.quarantined.len()
+        );
+        if let Some(first) = mine.first() {
+            let expected =
+                quotes_partition(MarketId::Kr, &date, first, INTRADAY_DEFAULT_BUCKETS).unwrap();
+            assert_eq!(
+                partition, expected,
+                "the bucket rule names {first}'s partition"
+            );
+        }
+        instruments.extend(mine.iter().map(|id| (*id).to_string()));
+        last_known = committed
+            .rows
+            .iter()
+            .map(|row| row.pit_available_at_ns)
+            .fold(last_known, i64::max);
+        decodes.push(took);
+    }
+    assert!(
+        !decodes.is_empty(),
+        "no committed bucket below {}",
+        day.display()
+    );
+    let all: Duration = decodes.iter().sum();
+    let mut sorted = decodes.clone();
+    sorted.sort_unstable();
+    println!(
+        "TIMING {} buckets decoded in turn {all:?}; one bucket median {:?}, largest {:?}",
+        sorted.len(),
+        sorted[sorted.len() / 2],
+        sorted[sorted.len() - 1]
+    );
+    instruments.sort();
+    instruments.dedup();
+    let seen = instruments.len();
+    instruments.truncate(128);
+    let at_ns = last_known + SECOND;
+    let mut quotes = LakeQuotes::new(root.as_path());
+    let mut ask = |at_ns: i64| {
+        let t = Instant::now();
+        let mut two_sided = 0;
+        for instrument in &instruments {
+            let quote = quotes
+                .quote(MarketId::Kr, instrument, at_ns)
+                .unwrap_or_else(|error| panic!("{instrument}: {error}"));
+            two_sided += usize::from(quote.is_some());
+            std::hint::black_box(quotes.vi(MarketId::Kr, instrument, at_ns));
+        }
+        (t.elapsed(), two_sided)
+    };
+    let (cold, two_sided) = ask(at_ns);
+    let (again, _) = ask(at_ns + SECOND);
+    println!(
+        "TIMING LakeQuotes {} of the day's {seen} instruments after its last row: cold {cold:?} \
+         ({two_sided} two-sided), again a second later {again:?}",
+        instruments.len()
+    );
+}
