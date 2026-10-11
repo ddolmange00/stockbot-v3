@@ -48,6 +48,27 @@ export type Domain =
   | 'supervisorPhase'
   | 'positionPhase'
   | 'sleeve'
+  | 'rebaseStatus'
+  | 'runnerObs'
+  | 'setup'
+  | 'setupTiming'
+  | 'setupArchetype'
+  | 'setupPlaybook'
+  | 'setupState'
+  | 'setupRole'
+  | 'setupBucket'
+  | 'setupRunner'
+  | 'setupPivot'
+  | 'capitalSchema'
+  | 'setupEligibility'
+  | 'setupEligibilityShort'
+  | 'lakeListing'
+  | 'lakeListingDetail'
+  | 'runnerObsCode'
+  | 'gateVerdict'
+  | 'gateNumber'
+  | 'gateNotPreviewed'
+  | 'gateCondition'
   | 'killState'
   | 'family'
   | 'horizon'
@@ -326,10 +347,16 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   authority: {
     SHADOW_DECISION: '섀도 판단(실주문 없음)',
-    OBSERVE_ONLY: '관찰 전용',
+    // 아래 판단 권한 0 코드는 '관측'으로 부른다 — '관찰'은 러너 레인 상태(WATCHING)라 섞지 않는다(widgets/state/observe.ts).
+    OBSERVE_ONLY: '관측 전용',
     CONTEXT_ONLY: '참고 전용',
+    EXPLANATION_ONLY: '설명 전용',
+    DISPLAY_ONLY: '표시 전용',
+    RESEARCH_ONLY_NOT_EXECUTION: '연구 전용 — 주문 입력 아님',
     RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION: '연구용 사전 점수 — 주문 입력 아님',
-    WATCH_ONLY: '관찰 전용',
+    WATCH_ONLY: '관측 전용',
+    OBSERVATION_WEIGHT_0: '관측 태그 — 가중 0',
+    OBSERVATION_ONLY_NOT_SELECTION_OR_ENTRY: '관측 전용 — 선정·진입에 쓰지 않음',
     NO_CROSS_HORIZON_OVERALL_SCORE: '지평끼리 합산하지 않음',
   },
   lane: {
@@ -760,6 +787,274 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SWING: '스윙',
     ACCUMULATE: '적립',
   },
+  /** LIVE-12 기업행동 재기준 상태(stock_position RebaseStatus). */
+  /** 셋업 이름(STR-31 — `stock_data::screen::setups` 코드, 이름 = 셋업 연구 docs/research/2026-10-04-scan-setups §2·§3). */
+  setup: {
+    A1_52W_HIGH: '52주 신고가 근접 돌파',
+    A2_BOX_BREAKOUT: '박스 돌파',
+    A3_CUP_HANDLE: '컵앤핸들 돌파',
+    A3_VCP: 'VCP 돌파',
+    A3_DOUBLE_BOTTOM: '쌍바닥 돌파',
+    A3_FLAT_BASE: '플랫 베이스 돌파',
+    A4_TIGHT_AFTER_MOVE: '상승 뒤 타이트 조정 돌파',
+    A5_HIGH_TIGHT_FLAG: '하이 타이트 플래그',
+    A6_DONCHIAN_20: '20일 채널 돌파',
+    A7_DONCHIAN_55: '55일 채널 돌파',
+    A8_STAGE2_WEEKLY: '주봉 2단계 돌파',
+    A9_CONVERGING_LINES: '수렴형 추세선 돌파',
+    B1_PIVOT_RETEST: '피벗 리테스트',
+    B2_FLIP_RETEST: '저항→지지 전환 리테스트',
+    C1_HOLY_GRAIL: 'ADX 추세 20일선 눌림',
+    C2_EMA10_PULLBACK: '10일 지수선 눌림',
+    C2_EMA21_PULLBACK: '21일 지수선 눌림',
+    C3_SMA50_FIRST_TOUCH: '50일선 첫 터치',
+    C4_SUPPORT_ZONE: '지지존 분할 매수',
+    C5_H2_PULLBACK: '일봉 H2 눌림',
+    C6_SURGE_PULLBACK: '급등 뒤 눌림',
+    D1_BOX_BOTTOM: '박스 하단 리테스트',
+    D2_CONFLUENCE_ZONE: '존 중첩 분할 매수',
+    D3_DOWNTREND_SUPPORT_LADDER: '하락추세 지지선 분할 매수',
+    E1_SPRING: '와이코프 스프링',
+    E2_FAILED_BREAKDOWN: '실패한 하향 이탈 회복',
+    E3_CRR_RECLAIM: '투매 소진 리클레임',
+    E4_RSI2_OVERSOLD: '상승추세 속 RSI(2) 과매도',
+    F1_EPISODIC_PIVOT: '에피소딕 피벗',
+    F2_POST_GAP_PULLBACK: '갭 뒤 첫 이평 되돌림',
+    F3_GAPDOWN_RECLAIM: '갭다운 리클레임',
+  },
+  /** 셋업 진입 타이밍(STR-31 §4 — 짧은·긴 표기 모두). 러너가 어떻게 들어가는지를 한 문장으로. */
+  setupTiming: {
+    T1: '개장 범위 돌파(개장 5–30분 안)',
+    T1_OPEN_RANGE: '개장 범위 돌파(개장 5–30분 안)',
+    T2: '장중 진입선 돌파',
+    T2_LINE_CROSS: '장중 진입선 돌파',
+    T3: '종가 확인 뒤 다음 세션 진입',
+    T3_CLOSE_CONFIRM: '종가 확인 뒤 다음 세션 진입',
+    T4: '진입선 지정가 대기',
+    T4_LIMIT_AT_LINE: '진입선 지정가 대기',
+    T5: '신호봉 고가 돌파',
+    T5_SIGNAL_BAR: '신호봉 고가 돌파',
+    T6: '종가 진입(준비 뒤 첫 세션 한 번)',
+    T6_AT_CLOSE: '종가 진입(준비 뒤 첫 세션 한 번)',
+  },
+  setupArchetype: {
+    BREAKOUT: '돌파',
+    RETEST: '리테스트',
+    PULLBACK: '눌림',
+    SUPPORT: '지지',
+    REVERSAL: '반전',
+    EVENT: '이벤트',
+  },
+  /** 셋업이 먹이는 플레이북(STRATEGY §3-2b)·패키지. */
+  setupPlaybook: {
+    S03S: '스윙 눌림 매수(S03S)',
+    S03s: '스윙 눌림 매수(S03S)',
+    S04: '스윙 돌파(S04)',
+    S06: '스윙 추세 추종(S06)',
+    S07: '이벤트 갭 메우기(S07)',
+    S08: '이벤트 연속(S08)',
+    S09: '가치 눌림 매수(S09)',
+    S10: '와이코프 스프링(S10)',
+    S04_SWING_BREAKOUT: '스윙 돌파(S04)',
+    S04_SWING_RETEST: '스윙 리테스트(S04)',
+    S03S_SWING_PULLBACK_BUY: '스윙 눌림 매수(S03S)',
+    S06_SWING_TREND_FOLLOW: '스윙 추세 추종(S06)',
+    S09_VALUE_PULLBACK_BUY: '가치 눌림 매수(S09)',
+    S10_WYCKOFF_SPRING: '와이코프 스프링(S10)',
+    S07_EVENT_GAP_FILL: '이벤트 갭 메우기(S07)',
+    S08_EVENT_CONTINUATION: '이벤트 연속(S08)',
+  },
+  /** 셋업 상태(차트 겹침 — 형성 뒤 5세션까지). 버킷은 setupBucket, 러너 연결은 setupRunner. */
+  setupState: {
+    READY: '성립 중 — 마지막 봉까지 셋업 유지',
+    TRIGGERED: '체결 — 마지막 판정 뒤 5봉 안에 진입선 채워짐',
+    INVALIDATED: '무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음',
+    EXPIRED: '만료 — 체결·무효 없이 셋업이 끝남',
+  },
+  /** 셋업 버킷(서버 — 다음 세션 준비 / 무효선까지 관찰) — 요약·거름의 짧은 말. */
+  setupBucket: {
+    READY: '준비',
+    WATCH: '관찰',
+  },
+  /** 셋업 검색의 러너 연결(facets `runner`). */
+  setupRunner: {
+    HELD: '러너 후보 있음',
+    NONE: '러너 후보 없음',
+  },
+  /** 셋업 선·상자의 역할. */
+  setupRole: {
+    UPPER: '위 선',
+    LOWER: '아래 선',
+    ENTRY: '진입선(E)',
+    INVALIDATION: '무효선(X)',
+    HARD_STOP: '하드 손절(H)',
+    MA: '이동평균',
+    BASE: '베이스',
+    BOX: '박스',
+    FLAG: '플래그',
+    ZONE: '존',
+    RANGE: '범위',
+    GAP: '갭',
+  },
+  /** 러너 적격 표지(서버 우선순위 순, 첫째를 크게) — 차트 범례·툴팁의 문장. */
+  setupEligibility: {
+    OUTSIDE_RUNNER_UNIVERSE: '러너 유니버스 밖 — 배포 설정에 없는 종목이라 러너가 보지 않음',
+    PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창에 가격 단절 또는 20일 넘는 공백 — 레이크·러너 규칙상 판정하지 않는 창',
+    ELIGIBLE: '러너 판정 대상',
+  },
+  /** 같은 표지의 짧은 말 — 표 칸·칩에(문장은 툴팁). */
+  setupEligibilityShort: {
+    OUTSIDE_RUNNER_UNIVERSE: '러너 유니버스 밖',
+    PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창 단절',
+    ELIGIBLE: '러너 판정 대상',
+  },
+  /** 레이크 셋업 스캔 게시(블록 `lake_listing` — 러너 관문 아님): 범례 꼬리 한 줄. */
+  lakeListing: {
+    LISTED: '레이크 셋업 스캔에 실림',
+    BELOW_LIQUIDITY_FLOOR: '레이크 하한 미달 — 셋업 검색 표에 없음',
+  },
+  /** 같은 게시 표지의 뜻(툴팁). */
+  lakeListingDetail: {
+    LISTED: '마지막 세션이 셋업 사실의 유동성 하한을 넘어 레이크가 이 종목을 실음',
+    BELOW_LIQUIDITY_FLOOR:
+      '마지막 세션의 20일 평균 거래대금이 셋업 사실의 하한(KR 50억 원 · US 1,000만 달러) 아래라 레이크 셋업 스캔이 이 종목을 싣지 않음 — 러너 판정과는 별개(러너는 하한을 쓰지 않음)',
+  },
+  /** 셋업 피벗 이름표(scan-setups `.3` PivotLabel — 차트 봉 아래 작은 원의 글). */
+  setupPivot: {
+    HIGH_52W: '52주 고점',
+    PIVOT: '피벗(매수점)',
+    BASE_LOW: '베이스 저점',
+    BASE_HIGH: '주봉 베이스 고점',
+    HANDLE_LOW: '손잡이 저점',
+    CUP_LOW: '컵 바닥',
+    NECKLINE: '넥라인',
+    SUPPORT: '지지 저점',
+    PRIOR_LOW: '상승 전 저점',
+    POLE_LOW: '깃대 저점',
+    FLAG_HIGH: '깃발 고점',
+    FLAG_LOW: '깃발 저점',
+    CHANNEL_HIGH: '채널 고점',
+    CHANNEL_LOW: '채널 저점',
+    SWING_HIGH: '스윙 고점',
+    SWING_LOW: '스윙 저점',
+    BREAKOUT: '돌파 종가',
+    SIGNAL: '신호봉 고가',
+    SURGE_DAY: '급등일 저가',
+    SPRING_LOW: '스프링 저점',
+    BREAKDOWN: '하향 이탈 저점',
+    RECLAIM_REF: '되찾은 스윙 저점',
+    GAP_DAY: '갭 날 저가',
+    RECENT_LOW: '최근 저점',
+  },
+  /** 러너 관측(`ui.runtime_observations.v1` kind — 정합 4). */
+  runnerObs: {
+    UNIVERSE_EXCLUDED: '유니버스 제외',
+    ADD_BLOCK: '추가 매수 차단',
+    ESCALATION: '사람 확인 필요',
+    FOCUS: '주목 구간',
+    SKIPPED_DRAFT: '건너뛴 계획 초안',
+    PAPER_NOTE: '모의 계좌 메모',
+    PAPER_NOT_READY: '모의 계좌 준비 전',
+    UNOWNED_INTENT: '주인 없는 주문 사건',
+    CANDIDATE_CLOSED: '후보 종결',
+    WEAKENED: '시나리오 약화',
+    KR_LIQUIDITY_FLOOR: '국장 유동성 하한',
+    KR_X1_FLOOR: '국장 X-1 하한',
+    SESSION_INPUTS: '세션 입력',
+    PRODUCER_REFUSAL: '생산자 거부',
+    RECORDER: '기록기',
+  },
+  /** 러너 관측 행의 사유 코드(러너가 쓰는 원 코드 — 모르는 코드는 원문 그대로). */
+  runnerObsCode: {
+    DISCLOSURE_BLOCK: '공시 차단(A11)',
+    DISCLOSURE_UNKNOWN: '공시 판정 불가(A11)',
+    DESIGNATION_BLOCK: '지정 종목 차단',
+    DESIGNATION_UNKNOWN: '지정 여부 판정 불가',
+    CORPORATE_ACTION_UNRESOLVED: '기업행동 미해결(LIVE-12)',
+    CORPORATE_ACTION_REFUSED: '기업행동 거부',
+    CORPORATE_ACTION_PENDING: '기업행동 대기',
+    CORPORATE_ACTION_SUSPECTED: '기업행동 의심',
+    PAPER_UNIVERSE_NOT_READY: '모의 유니버스 준비 전',
+    PAPER_NOT_TRADABLE: '모의 거래 불가 종목',
+    BELOW_LIQUIDITY: '유동성 하한 미달',
+    BELOW_MARKET_CAP: '시총 하한 미달',
+    DESIGNATED: '지정 종목',
+    NOT_READY: '판정 준비 전',
+    FOCUS_ENTER: '구간 진입',
+    FOCUS_EXIT: '구간 이탈',
+    HARD_STOP: '하드 손절선',
+    INVALIDATION: '무효선',
+    LADDER: '사다리 다리',
+    TAKE_PROFIT: '익절 단',
+    TRIGGER: '트리거',
+    ZONE_BOUNDARY: '존 경계',
+    NONE: '없음',
+  },
+  /** 러너 게이트 미리보기의 판정 갈래(`ui.runtime_gates.v1` · 정합 5) — 지금 트리거되면 계획기가 무엇이라 하는지(혼자 · 중재 전). */
+  gateVerdict: {
+    REFUSED: '막힘',
+    PASS: '통과(중재 전)',
+    NOT_PREVIEWED: '미리보기 안 됨',
+  },
+  /** 계획기 게이트 번호(`plan.rs` Gate::code) — 막은 자리. */
+  gateNumber: {
+    '2': '계좌 게이트',
+    '3': '종목 게이트',
+    '4': '크기 게이트',
+    '4T': '목표 비중 크기',
+    '5': '유동성 게이트',
+    '6': '주문 출구 여유',
+  },
+  /** 미리보기를 하지 못한 까닭(`gate_preview.rs` NOT_PREVIEWED_CODES). */
+  gateNotPreviewed: {
+    NO_WAITING_DECISION: '이 러너 프로세스의 대기 판단 아직 없음(재기동 뒤 다음 판단까지)',
+    QUEUED: '다음 미리보기 차례(한 번에 판정하는 수 상한)',
+    PACKAGE_NOT_ACTIVE: '패키지가 활성 집합에 없음 · 다른 판본',
+    PACKAGE_NOT_STEPPING: '스캔이 이 패키지를 돌리지 않음(활성 아님 · 준비 안 됨)',
+    SCAN_DATA_NOT_READY: '스캔 보류 — 필수 데이터 준비 안 됨',
+    NO_MARKET_FACT: '대기 판단이 시장 사실을 읽지 않음',
+    NO_VIEW: '종목 뷰 없음',
+    FACTS_UNREADABLE: '종목 사실 판독 불가',
+    ACCOUNT_UNREADABLE: '계좌 뷰 판독 불가',
+    DRAFT_REFUSED: '진입 초안 거부',
+    PLAN_REFUSED: '계획기 묶음 거부(게이트 0)',
+  },
+  /** 계획기 조건의 앞 코드(`plan.rs` 의 `CODE: …` — 코드 없는 문장은 원문만). */
+  gateCondition: {
+    TRUTH_MISSING: '브로커 진실 없음(대조 기록 없음)',
+    TRUTH_LAPSED: '브로커 진실 유효 시간 지남',
+    TRUTH_DIVERGED: '브로커 진실 불일치',
+    TRUTH_RECOVERING: '브로커 진실 복구 중',
+    TRUTH_UNREADABLE: '브로커 진실 판독 불가',
+    INSTRUMENT_HELD: '이미 보유한 종목',
+    INSTRUMENT_WORKING: '이 종목 매수 주문 진행 중',
+    INSTRUMENT_TAKEN: '같은 묶음에서 먼저 배정된 종목',
+    STOP_TOO_WIDE: '손절 폭 상한 초과',
+    DISCLOSURE_BLOCK: '공시 차단(A11)',
+    DISCLOSURE_UNKNOWN: '공시 판정 불가(A11)',
+    DESIGNATION_BLOCK: '지정 종목 차단(A16)',
+    DESIGNATION_UNKNOWN: '지정 여부 판정 불가(A16)',
+    SETUP_CAP_REACHED: '셋업 동시 보유 상한',
+    NO_INVALIDATION_LINE: '무효선 없음',
+    ALREADY_CROSSED_ANCHOR: '기준선을 이미 넘음',
+    INSIDE_INVALIDATION: '무효선 안쪽',
+    OUTBOX_BACKPRESSURE: '주문 출구 여유 없음',
+    VI_ACTIVE: 'VI 발동 중',
+    VI_RESUME_HOLD: 'VI 해제 직후 대기',
+    VI_UNKNOWN: 'VI 상태 모름',
+    SAFETY_DENY: '안전 거부',
+    CAPITAL_DENY: '자본 거부',
+    MARKET_MISMATCH: '시장 불일치',
+    SCALE_MISMATCH: '가격 단위 불일치',
+    UNSUPPORTED_RISK_BUDGET: '지원하지 않는 위험 예산',
+    UNSUPPORTED_CAPITAL_POLICY: '지원하지 않는 자본 정책',
+    UNSUPPORTED_ACCUMULATION_PLAN: '지원하지 않는 축적 계획',
+    ACCUMULATE_UNMANAGED: '축적 관리 밖',
+  },
+  rebaseStatus: {
+    PROVISIONAL: '잠정(브로커 보유 수량 대기)',
+    CONFIRMED: '확정',
+  },
   killState: {
     CLEAR: '해제',
     ENGAGED: '작동',
@@ -1080,6 +1375,11 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     MARKET_CLOSED_CLOSE: '휴장 중 종가',
     STALE: '낡음',
     MISSING: '없음',
+  },
+  /** 자본 표본 판본(`capital_snapshot.*`) — 원화 환산 NAV 가 어떤 보유평가로 계산됐나. */
+  capitalSchema: {
+    'capital_snapshot.v1': '미장 보유 미포함(v1)',
+    'capital_snapshot.v2': '미장 보유 환산 포함(v2)',
   },
   flowKind: {
     CAPITAL_DEPOSIT: '입금',
@@ -2325,11 +2625,13 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   pathKind: {
     DETECTOR: '검출기',
     DISCOVERY_AXIS: '발견 축',
+    SETUP: '셋업',
     UNKNOWN: '경로 미상',
   },
   pathBasis: {
     RECOMPUTED_D1: '발견일 일봉으로 검출 함수 재계산',
     CANDIDATE_RECORD: '후보 기록',
+    STRUCTURAL_SCOPE: '후보의 구조 범위(셋업 쌍)',
     NONE: '근거 없음',
   },
   pathStatus: {

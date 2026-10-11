@@ -415,6 +415,24 @@ pub fn thesis_json(
         "x_not_ready": memory.x_not_ready().map(|d| d.format("%Y-%m-%d").to_string()),
         "x_exit": memory.x_exit().map(|c| c.code()),
         "ladder_wait_sessions": memory.ladder_wait_sessions(),
+        // §4-1 재무장: the legs' sent days and cancelled ends, the Horizon they live
+        // before, and why re-arming is over (the sidecar's own codes).
+        "ladder_legs": memory
+            .ladder_legs()
+            .into_iter()
+            .map(|(intent, sent, ended)| {
+                json!({
+                    "intent_id": intent,
+                    "sent_on": sent.format("%Y-%m-%d").to_string(),
+                    "ended_at": at_value(ended),
+                })
+            })
+            .collect::<Vec<_>>(),
+        "ladder_horizon": at_value(memory.ladder_horizon_ns()),
+        "rearm_off": memory.rearm_off(),
+        // LIVE-12: a refused capital action, and the suspicion of one not taken.
+        "ca_refused": memory.ca_refused(),
+        "ca_suspect_since": at_value(memory.ca_suspect_since_ns()),
         "working_exits": memory.working_exits(),
         "contradicted": memory.contradicted(),
     });

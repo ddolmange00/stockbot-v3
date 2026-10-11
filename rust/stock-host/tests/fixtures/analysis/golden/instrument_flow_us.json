@@ -12,6 +12,7 @@
     "body": {
       "credit_balance": {
         "as_of": null,
+        "authority": "CONTEXT_ONLY",
         "blank_reason": "종목별 신용잔고의 검증된 미국 등가 원장이 없어 UNSUPPORTED.",
         "evidence_section": "credit_balance",
         "health": "UNSUPPORTED",
@@ -247,6 +248,7 @@
       },
       "institutional_ownership": {
         "as_of": null,
+        "authority": "CONTEXT_ONLY",
         "blank_reason": "PIT-valid structured Schedule 13D/G에서 단일 CUSIP을 확정하지 못해 13F를 종목에 연결할 수 없음.",
         "evidence_section": "institutional_ownership",
         "health": "UNSUPPORTED",
@@ -258,6 +260,7 @@
       "investor_estimate": null,
       "investor_flow": {
         "as_of": null,
+        "authority": "CONTEXT_ONLY",
         "blank_reason": "일별 투자자 분해는 미국 등가가 없다 — 13F를 일별 순매수로 변환하지 않는다.",
         "evidence_section": "investor_flow",
         "health": "UNSUPPORTED",
@@ -266,6 +269,7 @@
       },
       "short_flow": {
         "as_of": "2026-09-22T16:54:42.142231Z",
+        "authority": "CONTEXT_ONLY",
         "blank_reason": null,
         "evidence_section": "short_flow",
         "health": "LIVE",
@@ -296,6 +300,7 @@
       },
       "short_interest": {
         "as_of": "2026-09-22T16:54:42.142231Z",
+        "authority": "CONTEXT_ONLY",
         "blank_reason": null,
         "evidence_section": "short",
         "health": "LIVE",
@@ -317,6 +322,7 @@
       },
       "supply_snapshot": {
         "as_of": null,
+        "authority": "CONTEXT_ONLY",
         "blank_reason": "미국은 KR 같은 일별 투자자 순매수 원장이 없다 — SEC 13F 분기 보유는 별도 institutional_ownership 축에 표시하며 일별 순매수로 변환하지 않는다.",
         "evidence_section": "ownership",
         "health": "UNSUPPORTED",

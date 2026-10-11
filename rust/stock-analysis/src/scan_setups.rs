@@ -28,6 +28,7 @@ use arrow::record_batch::RecordBatch;
 use parquet::arrow::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
+use stock_data::adjust::Ratio;
 use stock_data::bar::to_f64;
 use stock_data::cost::{KrCostModel, UsCostModel};
 use stock_data::edge::segments::DEFAULT_GAP_DAYS;
@@ -47,6 +48,37 @@ pub const LOOKBACK: usize = 260;
 /// the 252-bar setups. The break check covers exactly this window, so no setup reads across a cut;
 /// a lane with less history gets the setups its bars allow (A8 needs its weeks).
 pub const SCAN_WINDOW: usize = 310;
+
+/// The 20-session turnover at bar `t` of a view's bars — the mean close × volume of
+/// `t − 19 ..= t`, in the market's currency — the liquidity the floor reads; `None` with fewer
+/// than 20 bars. The scan's own reading, shared with the desk's setups overlay (STR-31 §6
+/// eligibility), so both state one floor.
+pub fn turnover20(ohlcv: &[Ohlcv], t: usize) -> Option<f64> {
+    (t + 1 >= 20 && t < ohlcv.len()).then(|| {
+        ohlcv[t + 1 - 20..=t]
+            .iter()
+            .map(|b| b.close * b.volume)
+            .sum::<f64>()
+            / 20.0
+    })
+}
+
+/// The as-traded close of a view bar: the adjusted close over its exact multiplier (`f64` is
+/// enough for a floor test); `NaN` without a usable multiplier, which fails the price floor.
+pub fn as_traded_close(close: f64, multiplier: Ratio) -> f64 {
+    if multiplier.num() > 0 {
+        close * multiplier.den() as f64 / multiplier.num() as f64
+    } else {
+        f64::NAN
+    }
+}
+
+/// Whether a judged session clears the liquidity floor — the as-traded close at or over
+/// `min_price` and the 20-session turnover at or over `floor`; a `NaN` is under either. Under
+/// it the scan skips the lane (`below_liquidity_floor`): the facts never name it.
+pub fn over_floor(close_raw: f64, turnover20: f64, min_price: f64, floor: f64) -> bool {
+    !(close_raw.is_nan() || close_raw < min_price || turnover20.is_nan() || turnover20 < floor)
+}
 
 /// Lanes a date needs a bar on to be a market session (`tag_edge::MIN_SESSION_INSTRUMENTS`, the
 /// legacy archive's 100-close probe): one stray lane's bar on a date the market's D1 has not been
@@ -362,13 +394,7 @@ fn one(
         };
         // The 20-session turnover whenever the bars allow it: an unjudgeable lane over the floor is
         // stated (`Unjudged`), one under it is simply out of range.
-        let turnover = (t + 1 >= 20).then(|| {
-            ohlcv[t + 1 - 20..=t]
-                .iter()
-                .map(|b| b.close * b.volume)
-                .sum::<f64>()
-                / 20.0
-        });
+        let turnover = turnover20(&ohlcv, t);
         let mut unjudgeable = |why: &'static str| {
             skips.add(why);
             if let Some(tv) = turnover.filter(|&tv| tv >= lowest_floor) {
@@ -393,19 +419,8 @@ fn one(
             continue;
         }
         let turnover = turnover.unwrap_or(f64::NAN);
-        let multiplier = view.bars[t].multiplier;
-        // The adjusted close over the exact multiplier: the as-traded close (f64 is enough for a
-        // floor test); no usable multiplier fails the price floor.
-        let close_raw = if multiplier.num() > 0 {
-            ohlcv[t].close * multiplier.den() as f64 / multiplier.num() as f64
-        } else {
-            f64::NAN
-        };
-        if close_raw.is_nan()
-            || close_raw < params.min_price
-            || turnover.is_nan()
-            || turnover < lowest_floor
-        {
+        let close_raw = as_traded_close(ohlcv[t].close, view.bars[t].multiplier);
+        if !over_floor(close_raw, turnover, params.min_price, lowest_floor) {
             skips.add("below_liquidity_floor");
             continue;
         }

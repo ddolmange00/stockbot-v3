@@ -17,6 +17,7 @@
       },
       "consensus": {
         "as_of": "2026-09-22T16:54:42.142231Z",
+        "authority": "CONTEXT_ONLY",
         "blank_reason": null,
         "evidence_section": "consensus",
         "health": "LIVE",
@@ -730,6 +731,7 @@
       ],
       "metric_evaluations": {
         "as_of": "2026-09-22T16:54:42.142231Z",
+        "authority": "CONTEXT_ONLY",
         "metrics": [
           {
             "as_of": "2026-09-22T16:54:42.142231Z",

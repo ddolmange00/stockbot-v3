@@ -55,6 +55,8 @@ export type ObservedTags =
   | { kind: 'blank'; blankReason: string }
   | {
       kind: 'facts';
+      /** 판단 권한 — 계약상 늘 `OBSERVATION_WEIGHT_0`(검증된 값). 화면의 관측 표지가 읽는다. */
+      authority: 'OBSERVATION_WEIGHT_0';
       asOfSession: string;
       admissionDelayMinutes: number;
       weightNote: string;
@@ -89,11 +91,12 @@ export function parseObservedTags(value: unknown, path: string): ObservedTags | 
   const o = obj(value, path);
   const blankReason = strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`);
   if (blankReason !== null) return { kind: 'blank', blankReason };
-  oneOf(has(o, 'authority', path), `${path}.authority`, ['OBSERVATION_WEIGHT_0'] as const);
+  const authority = oneOf(has(o, 'authority', path), `${path}.authority`, ['OBSERVATION_WEIGHT_0'] as const);
   const h = obj(has(o, 'tag_edge', path), `${path}.tag_edge`);
   const hp = `${path}.tag_edge`;
   return {
     kind: 'facts',
+    authority,
     asOfSession: str(has(o, 'as_of_session', path), `${path}.as_of_session`),
     admissionDelayMinutes: num(has(o, 'admission_delay_minutes', path), `${path}.admission_delay_minutes`),
     weightNote: str(has(o, 'weight_note', path), `${path}.weight_note`),

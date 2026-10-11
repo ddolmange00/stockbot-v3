@@ -32,12 +32,15 @@
 //! | `GET /api/v1/instrument/plan?market=&symbol=` | `ui.symbol_plan.v1` (plan/STR.md STR-24 — the conditional plan: what the runner's S04 rule waits for, where, on what evidence, stop and ladder, in template sentences; read only; [`super::symbol_plan`]) |
 //! | `GET /api/v1/watchlist` | `ui.watchlist.v1` |
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
+//! | `GET /api/v1/setups?market=KR\|US[&setup=&timing=&archetype=&bucket=]` | `ui.setup_screen.v1` — the latest knowable `scan_setup` run as one row per fired pair, server facets, the runner's candidate on the pair, read on request ([`super::setup_screen`], STR-31 §6) |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US[&account=]` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request; the market's Shadow account, or with `account=` that account (blank `422`, unknown `404`) |
 //! | `GET /api/v1/runtime/review?market=KR\|US[&account=]` | `ui.runtime_review.v1` (plan/UI.md §18), read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/paper?market=KR\|US&account=` | `ui.runtime_paper.v1` — a paper (모의투자) account's venue status, broker cash, unknown orders, reconcile divergence and contest conditions, read on request (blank `422`, unknown `404`; [`super::runtime::paper`]) |
 //! | `GET /api/v1/runtime/venue-compare?market=KR\|US&account=` | `ui.runtime_venue_compare.v1` — the market's Shadow account beside the named paper account, read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/paper-accounts` | `ui.runtime_paper_accounts.v1` — every paper account the runner's `paper_account_status.json` states or the deployment declares (`OPEN`/`EXCLUDED` and why, the opening record, whether the runtime now beating wrote the file), or "모의 계좌 미선언", read on request |
 //! | `GET /api/v1/runtime/holding-events?market=KR\|US` | `ui.runtime_holding_events.v1` — the runner's holdings joined with the collected event caches (STR-9), read on request ([`super::runtime::holding_events`]) |
+//! | `GET /api/v1/runtime/gates?market=KR\|US` | `ui.runtime_gates.v1` — the runner's gate preview now: per waiting candidate, the refusing gate and the planner's condition, the sized request before arbitration, or why not previewed (desk <-> runner parity 5), read on request ([`super::runtime::gates`]) |
+//! | `GET /api/v1/runtime/observations?market=KR\|US[&days=N]` | `ui.runtime_observations.v1` — the runner's tick-only observations (`runner_observations.v1`: universe exclusions, add blocks, escalations, focus, skipped drafts, paper notes, floors), read on request ([`super::runtime::observations`]) |
 //! | `GET /api/v1/runtime/review/attribution?market=KR\|US\|ALL&period=TODAY\|WEEK\|MONTH\|ALL` | `ui.runtime_review_attribution.v1` (plan/UI.md §18.1), read on request |
 //! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/runtime/instrument?market=&symbol=` | plan/UI.md §19 종목분석, read on request ([`super::analysis`]) |
 //! | `GET /api/v1/atlas/map?market=KR\|US` | `ui.market_map.v1` (plan/UI.md §21) |
@@ -157,6 +160,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/discover", get(discover_model))
         .route("/api/v1/watchlist", get(watchlist_model))
         .route("/api/v1/screener", get(screener_model))
+        .route("/api/v1/setups", get(setup_screen_model))
         .route("/api/v1/runtime/portfolio", get(runtime_portfolio))
         .route("/api/v1/runtime/review", get(runtime_review))
         .route("/api/v1/runtime/paper", get(runtime_paper))
@@ -169,6 +173,8 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/runtime/holding-events",
             get(runtime_holding_events),
         )
+        .route("/api/v1/runtime/observations", get(runtime_observations))
+        .route("/api/v1/runtime/gates", get(runtime_gates))
         .route(
             "/api/v1/runtime/review/attribution",
             get(runtime_review_attribution),
@@ -606,6 +612,23 @@ async fn watchlist_model(State(state): State<AppState>, headers: HeaderMap) -> R
 
 async fn screener_model(State(state): State<AppState>, headers: HeaderMap) -> Response {
     respond(&state.store.model(Model::Screener), &headers)
+}
+
+/// `ui.setup_screen.v1` — the setups screen ([`super::setup_screen`]), read on request.
+async fn setup_screen_model(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    super::analysis::read_model(
+        state,
+        query,
+        headers,
+        super::analysis::COMPOSITE_KIND,
+        super::setup_screen::SETUP_SCREEN,
+        super::setup_screen::read,
+    )
+    .await
 }
 
 /// `ui.account.v1` (plan/UI.md §20) — the Toss account, read only.
@@ -1088,6 +1111,52 @@ async fn runtime_portfolio(
                 last(pairs, "market"),
                 last(pairs, "account"),
                 now,
+            )
+        },
+    )
+    .await
+}
+
+/// `ui.runtime_observations.v1` — the runner's tick-only observations
+/// (`runner_observations.v1`, [`runtime::observations`]).
+async fn runtime_observations(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read_with(
+        state,
+        query,
+        headers,
+        runtime::observations::RUNTIME_OBSERVATIONS,
+        |store, pairs, _now| {
+            runtime::observations::observations(
+                store.runtime_config(),
+                &store.names(),
+                last(pairs, "market"),
+                last(pairs, "days"),
+            )
+        },
+    )
+    .await
+}
+
+/// `ui.runtime_gates.v1` — the runner's gate preview now ([`runtime::gates`]).
+async fn runtime_gates(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read_with(
+        state,
+        query,
+        headers,
+        runtime::gates::RUNTIME_GATES,
+        |store, pairs, _now| {
+            runtime::gates::gates(
+                store.runtime_config(),
+                &store.names(),
+                last(pairs, "market"),
             )
         },
     )

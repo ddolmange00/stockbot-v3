@@ -10,6 +10,7 @@
  *
  * 값은 서버 그대로(가격은 러너 모델처럼 10진 문자열, 스캔 수치는 JSON 숫자). 모르는 값은 null(0·빈 목록으로 바꾸지 않는다).
  */
+import { parseSetupScreen, type SetupScreenEnvelope } from './setups';
 import {
   boolOrNull,
   fail,
@@ -38,11 +39,21 @@ export const DETAIL_SCHEMA = {
 
 export type DetailRequest =
   | { kind: 'candidate'; market: DiscoverMarket; symbol: string }
-  | { kind: 'scenario'; market: DiscoverMarket; symbol: string };
+  | { kind: 'scenario'; market: DiscoverMarket; symbol: string }
+  /** STR-31 §6 셋업 검색(`ui.setup_screen.v1`) — 거름 넷은 서버가 건다(null = 안 걸음). */
+  | { kind: 'setups'; market: DiscoverMarket; setup: string | null; timing: string | null; archetype: string | null; bucket: string | null };
 
 /** 요청 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */
 export function detailPath(req: DetailRequest): string {
   if (req.kind === 'candidate') return `/api/v1/discover/candidate?${new URLSearchParams({ market: req.market, symbol: req.symbol })}`;
+  if (req.kind === 'setups') {
+    const q = new URLSearchParams({ market: req.market });
+    for (const key of ['setup', 'timing', 'archetype', 'bucket'] as const) {
+      const v = req[key];
+      if (v) q.set(key, v);
+    }
+    return `/api/v1/setups?${q}`;
+  }
   return `/api/v1/scenario?${new URLSearchParams({ market: req.market, instrument: req.symbol })}`;
 }
 
@@ -653,8 +664,9 @@ export function parseScenarioRequestEnvelope(raw: unknown): ScenarioRequestEnvel
   return parseEnvelope(raw, DETAIL_SCHEMA.scenario, parseScenarioRequest);
 }
 
-export type DetailEnvelope = CandidateDetailEnvelope | ScenarioRequestEnvelope;
+export type DetailEnvelope = CandidateDetailEnvelope | ScenarioRequestEnvelope | SetupScreenEnvelope;
 
 export function parseDetail(kind: DetailRequest['kind'], raw: unknown): DetailEnvelope {
+  if (kind === 'setups') return parseSetupScreen(raw);
   return kind === 'candidate' ? parseCandidateDetailEnvelope(raw) : parseScenarioRequestEnvelope(raw);
 }

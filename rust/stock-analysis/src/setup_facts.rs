@@ -38,6 +38,21 @@ pub const PRICE_SCALE: u8 = 4;
 /// of `1.0.0` are unchanged, so the runner's reader keeps reading major `1.`.
 pub const FEATURE_VERSION: &str = "1.2.0";
 
+/// The facts' liquidity floor: the 20-session turnover in the market's currency (owner decision
+/// ③, 2026-10-06 — KR ₩5bn, US $10m), the `setup-facts` job's default (`--min-turnover`
+/// overrides it). The desk's setups overlay reads the same value (STR-31 §6 eligibility).
+pub fn facts_floor(market: MarketId) -> f64 {
+    if market == MarketId::Kr {
+        5_000_000_000.0
+    } else {
+        10_000_000.0
+    }
+}
+
+/// The facts' price floor: none — the scheduled job runs without `--min-price`
+/// (`scripts/ops/data_jobs/setup_facts.py`), so the as-traded close only has to exist.
+pub const FACTS_MIN_PRICE: f64 = 0.0;
+
 /// What one publication did.
 #[derive(Debug, Default)]
 pub struct FactsReport {

@@ -4,6 +4,7 @@
  * 백분율 글자(+4.86%)로 적기, 보기(국장·미장·합산)에 맞는 행 고르기. 원값은 툴팁으로 그대로 보인다.
  */
 import { decimalDirection, decimalText } from '../auto/view';
+import { say } from '../../glossary';
 import type { LinePoint } from '../../components/lineChart';
 import type { AccountData, AccountMarket, CurvePoint, Fill, Holding, MarketCurvePoint, PeriodKey } from '../../data/stage6';
 
@@ -126,11 +127,60 @@ export interface CurveDay {
   change: string | null;
   basis: string | null;
   blank_reason: string | null;
+  /** 원화 환산 곡선만 — 그 날 자본 표본의 판본(서버 `schema_version`), 재계산이면 원래 판본. */
+  schema?: string | null;
+  restated_from?: string | null;
 }
 
 /** 원화 환산 곡선의 점 → 공통 모양. */
 export function convertedDays(points: readonly CurvePoint[]): CurveDay[] {
-  return points.map((p) => ({ date: p.date, value: p.nav_krw, change: p.change, basis: 'CAPITAL_SAMPLE', blank_reason: p.blank_reason }));
+  return points.map((p) => ({
+    date: p.date,
+    value: p.nav_krw,
+    change: p.change,
+    basis: 'CAPITAL_SAMPLE',
+    blank_reason: p.blank_reason,
+    schema: p.schema_version,
+    restated_from: p.restated_from,
+  }));
+}
+
+// ─────────────────────────────── 자본 표본 판본(원화 환산 곡선) ───────────────────────────────
+
+/**
+ * 2026-09-28 전 자본 표본의 판본 — 토스 원화 개요의 보유평가(국장 보유만)로 계산해 미장 보유가 빠져 있다(2a capital_snapshot.v2 ·
+ * 리드 97 2026-10-11 "행은 두고 화면이 표시"). 서버 `schema_version` 으로만 가른다 — 날짜·값으로 짐작하지 않는다.
+ */
+export const CAPITAL_V1 = 'capital_snapshot.v1';
+
+export const isCapitalV1 = (schema: string | null | undefined): boolean => schema === CAPITAL_V1;
+
+/** 판본 표지(툴팁 말) — v1 날, v1 에서 다시 계산한 날, v1 바로 뒤 날의 전일 대비. 해당 없으면 null. */
+function schemaNote(d: CurveDay, prevSchema: string | null | undefined): string | null {
+  if (isCapitalV1(d.schema)) return say('capitalSchema', CAPITAL_V1);
+  const parts: string[] = [];
+  if (d.restated_from) parts.push(`${isCapitalV1(d.restated_from) ? 'v1' : d.restated_from} 표본을 다시 계산한 값 — ${say('capitalSchema', d.schema, d.schema ?? '판본 모름')}`);
+  if (isCapitalV1(prevSchema) && d.change !== null) parts.push(`전일 대비에 판본 변경이 섞임(직전 값은 ${say('capitalSchema', CAPITAL_V1)})`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+/**
+ * 원화 환산 곡선을 판본으로 나눈 두 선 — v1 날이 없으면 null(한 선 그대로). 점은 그대로 두고 판본으로 거르기만 한다
+ * (v1 날은 2026-09-28 전 한 묶음이라 두 선이 겹치지 않는다).
+ */
+export function splitCapitalV1(days: readonly CurveDay[], points: readonly LinePoint[]): { v1: LinePoint[]; rest: LinePoint[] } | null {
+  if (!days.some((d) => isCapitalV1(d.schema))) return null;
+  return {
+    v1: points.filter((_, i) => isCapitalV1(days[i]?.schema)),
+    rest: points.filter((_, i) => !isCapitalV1(days[i]?.schema)),
+  };
+}
+
+/** v1 날 묶음(값 없는 날 포함) — 날 수 · 처음 · 끝 · v1 에서 다시 계산된 날 수. v1 날이 없으면 null. */
+export function capitalV1Summary(days: readonly CurveDay[]): { count: number; first: string; last: string; restated: number } | null {
+  const v1 = days.filter((d) => isCapitalV1(d.schema));
+  if (!v1.length) return null;
+  return { count: v1.length, first: v1[0].date, last: v1[v1.length - 1].date, restated: days.filter((d) => isCapitalV1(d.restated_from)).length };
 }
 
 /** 시장별 곡선의 점 → 공통 모양. */
@@ -143,12 +193,21 @@ export function marketDays(points: readonly MarketCurvePoint[]): CurveDay[] {
  * `note` = 그 날 값의 출처(사전 말) 또는 값이 없는 사유.
  */
 export function chartPoints(days: readonly CurveDay[], basisWord: (code: string) => string): LinePoint[] {
-  return days.map((d) => ({
-    x: d.date,
-    y: d.value !== null && Number.isFinite(Number(d.value)) ? Number(d.value) : null,
-    delta: d.change !== null && Number.isFinite(Number(d.change)) ? Number(d.change) : null,
-    note: d.value === null ? (d.blank_reason ?? '값 없음 — 사유 미제공') : d.basis ? basisWord(d.basis) : null,
-  }));
+  let prevSchema: string | null | undefined;
+  return days.map((d) => {
+    let note: string | null;
+    if (d.value === null) note = d.blank_reason ?? '값 없음 — 사유 미제공';
+    else {
+      note = [d.basis ? basisWord(d.basis) : null, schemaNote(d, prevSchema)].filter(Boolean).join(' · ') || null;
+      prevSchema = d.schema;
+    }
+    return {
+      x: d.date,
+      y: d.value !== null && Number.isFinite(Number(d.value)) ? Number(d.value) : null,
+      delta: d.change !== null && Number.isFinite(Number(d.change)) ? Number(d.change) : null,
+      note,
+    };
+  });
 }
 
 /** 값 없는 날 — 사유별 날 수(사유 원문 · 처음 나온 순서). 칸 아래 작은 표지 하나의 툴팁에 싣는다. */

@@ -43,6 +43,10 @@ import runtimeAttributionAll from '../../../../../rust/stock-host/tests/fixtures
 import runtimeHoldingEventsKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_kr.json';
 import runtimeHoldingEventsKrStopped from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_kr_stopped.json';
 import runtimeHoldingEventsUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_us.json';
+import { RUNTIME_OBSERVATIONS } from './runtimeObservations';
+import { RUNTIME_GATES } from './runtimeGates';
+import { SETUP_SCREEN } from './setups';
+import type { DetailRequest } from '../data/candidateDetail';
 import safetyRunnerRust from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/safety_runner_rust.json';
 import discoverKr from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_kr.json';
 import discoverUs from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_us.json';
@@ -273,6 +277,16 @@ function runtimeEnvelope(id: keyof typeof GOLDEN_RUNTIME) {
 /** Rust 러너 기준 `ui.safety.v1.runner`(§16) 골든 — 셸 safety 골든에 끼워 쓰는 예제용. */
 export const GOLDEN_RUNNER_RUST = safetyRunnerRust;
 
+/** STR-31 §6 셋업 검색 견본(손으로 쓴 것 — `setups.ts`). 거름은 서버처럼 행에 건다, facets 건수는 그 시장 실행 전체 그대로. */
+export function fixtureSetups(_variant: FixtureVariant, req: DetailRequest): unknown {
+  if (req.kind !== 'setups') return null;
+  const base = structuredClone(req.market === 'KR' ? SETUP_SCREEN.kr : SETUP_SCREEN.us) as { rows: Record<string, unknown>[] };
+  base.rows = base.rows.filter((r) =>
+    (['setup', 'timing', 'archetype', 'bucket'] as const).every((k) => req[k] === null || r[k] === req[k]),
+  );
+  return goldenEnvelope('ui.setup_screen.v1', req.market === 'KR' ? 'f1a0c3e5b7d91f01' : 'f1a0c3e5b7d91f02', RUNTIME_GOLDEN_NOW, { data: base, files: [] } as unknown as Golden);
+}
+
 /** 요청 때 읽는 러너 모델 골든은 한 건씩(국장 종결 레인 · 국장 대기 후보 · 국장 포지션 · 미장 미진입) — 같은 요청만. */
 export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): unknown {
   const wrap = (schema: string, id: string, golden: Golden) => goldenEnvelope(schema, id, RUNTIME_GOLDEN_NOW, golden);
@@ -306,6 +320,16 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR'
         ? wrap('ui.runtime_holding_events.v1', 'f1a0c3e5b7d91d01', runtimeHoldingEventsKr as Golden)
         : wrap('ui.runtime_holding_events.v1', 'f1a0c3e5b7d91d02', runtimeHoldingEventsUs as Golden);
+    // 정합 4 러너 관측 — 손으로 쓴 견본(`runtimeObservations.ts`): 국장 = 차단 1 · 제외 2 · 기록기 실패 1회, 미장 = 집합 모름(null).
+    case 'observations':
+      return req.market === 'KR'
+        ? wrap('ui.runtime_observations.v1', 'f1a0c3e5b7d91e01', RUNTIME_OBSERVATIONS.kr as unknown as Golden)
+        : wrap('ui.runtime_observations.v1', 'f1a0c3e5b7d91e02', RUNTIME_OBSERVATIONS.us as unknown as Golden);
+    // 정합 5 러너 게이트 미리보기 — 손으로 쓴 견본(`runtimeGates.ts`): 국장 = 거절 1 · 통과 1 · 미리보기 안 됨 1, 미장 = 기준 기록 없음(null).
+    case 'gates':
+      return req.market === 'KR'
+        ? wrap('ui.runtime_gates.v1', 'f1a0c3e5b7d91e03', RUNTIME_GATES.kr as unknown as Golden)
+        : wrap('ui.runtime_gates.v1', 'f1a0c3e5b7d91e04', RUNTIME_GATES.us as unknown as Golden);
   }
 }
 

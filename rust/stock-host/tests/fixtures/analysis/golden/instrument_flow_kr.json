@@ -12,6 +12,7 @@
     "body": {
       "credit_balance": {
         "as_of": null,
+        "authority": "CONTEXT_ONLY",
         "blank_reason": "credit_balance provider not configured",
         "evidence_section": "credit_balance",
         "health": "UNSUPPORTED",
@@ -219,6 +220,7 @@
       },
       "institutional_ownership": {
         "as_of": null,
+        "authority": "CONTEXT_ONLY",
         "blank_reason": "분석 정본에 값 없음 — 이 축의 근거 구획도 없음",
         "evidence_section": "institutional_ownership",
         "health": null,
@@ -367,6 +369,7 @@
       },
       "investor_flow": {
         "as_of": null,
+        "authority": "CONTEXT_ONLY",
         "blank_reason": "investor_flow provider not configured",
         "evidence_section": "investor_flow",
         "health": "UNSUPPORTED",
@@ -375,6 +378,7 @@
       },
       "short_flow": {
         "as_of": null,
+        "authority": "CONTEXT_ONLY",
         "blank_reason": "short_flow provider not configured",
         "evidence_section": "short_flow",
         "health": "UNSUPPORTED",
@@ -383,6 +387,7 @@
       },
       "short_interest": {
         "as_of": "2026-09-22T23:17:48.285539Z",
+        "authority": "CONTEXT_ONLY",
         "blank_reason": null,
         "evidence_section": "short",
         "health": "STALE",
@@ -404,6 +409,7 @@
       },
       "supply_snapshot": {
         "as_of": null,
+        "authority": "CONTEXT_ONLY",
         "blank_reason": "ownership provider not configured",
         "evidence_section": "ownership",
         "health": "UNSUPPORTED",

@@ -173,3 +173,13 @@ describe('ui.symbol_plan.v1 — §4-1 무효화 모델(S04 1.3.0) 골든', () =>
     expect(() => parse(bad as Golden)).toThrow(ContractError);
   });
 });
+
+describe('정합 6 — 계획의 계좌(basis.account)', () => {
+  it('서버 문장 그대로 옮기고, 옛 서버(필드 없음)는 null — 화면이 문장을 만들지 않는다', () => {
+    const wire = structuredClone(kr) as unknown as { data: { basis: Record<string, unknown> } };
+    wire.data.basis.account = { code: 'REFERENCE_ACCOUNT', runner_candidates: 0, text: '러너 후보 아님 — 참조 계좌 계획', blank_reason: null };
+    expect(parse(wire as unknown as Golden).basis?.account).toEqual({ code: 'REFERENCE_ACCOUNT', runner_candidates: 0, text: '러너 후보 아님 — 참조 계좌 계획', blank_reason: null });
+    delete wire.data.basis.account;
+    expect(parse(wire as unknown as Golden).basis?.account).toBeNull();
+  });
+});

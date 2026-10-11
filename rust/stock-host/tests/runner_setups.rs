@@ -75,6 +75,7 @@ use stock_host::composition::derive::{
     SETUPS_AS_OF, SETUPS_JUDGED, TICK_RVOL, TURNOVER_FLOOR, setup_key,
 };
 use stock_host::composition::discovery::DiscoveryPlanner;
+use stock_host::composition::gate_preview::{GatePreview, PREVIEW_EVERY_NS, PreviewOutcome};
 use stock_host::composition::runner::{
     DailyBackfill, DailyFeed, DecisionInputs, Derivations, JsonlDecisionInputs, LakeFeed,
     NamedSource, PinnedBoot, QuoteSource, Runner, RunnerAccount, RunnerConfig, TickBudget,
@@ -96,6 +97,7 @@ use stock_position::{FillId, RungStatus, Side};
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
 use stock_runtime::lifecycle::ServiceKind;
+use stock_runtime::no_trade::NoTradeReason;
 use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
@@ -2884,4 +2886,196 @@ fn s04_1_4_0_decisions_unchanged() {
         Some(price(9_800)),
         "C4 rests at its E"
     );
+}
+
+// ── the gate preview never decides (desk <-> runner parity 5) ──────────────
+
+/// The gate preview every `every` (`None` = off), reading the test book
+/// through its own reader.
+fn preview(every: Option<i64>) -> Option<(i64, Box<dyn QuoteSource>)> {
+    every.map(|every| (every, Box::new(Book) as Box<dyn QuoteSource>))
+}
+
+/// Two runners on one lake — the gate preview off and on — driven in
+/// lockstep. One lake: two lakes commit other bytes from the first tick (a
+/// generation's own stamps; 2a measured it), and the evening's DART list is
+/// written once, between the same two ticks of both.
+struct Twins {
+    off: Rig,
+    on: Rig,
+    /// The preview of each tick of `on`, in tick order.
+    previews: Vec<Option<Vec<GatePreview>>>,
+    /// Ticks whose commit admitted an intent.
+    admissions: usize,
+}
+
+impl Twins {
+    /// One tick of both: the same commit, byte for byte, and the same
+    /// admissions; only `on` previews. Returns `on`'s report.
+    fn tick(&mut self, at: i64) -> TickReport {
+        let off = self.off.tick(at);
+        let on = self.on.tick(at);
+        assert_eq!(on.commit_digest, off.commit_digest, "the commit at {at}");
+        let admitted = |report: &TickReport| {
+            report
+                .receipt
+                .as_ref()
+                .map(|receipt| receipt.admitted.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(admitted(&on), admitted(&off), "the admissions at {at}");
+        assert!(off.gate_preview.is_none(), "off, no tick previews");
+        if !admitted(&off).is_empty() {
+            self.admissions += 1;
+        }
+        self.previews.push(on.gate_preview.clone());
+        on
+    }
+
+    /// The same act on both.
+    fn both(&mut self, act: impl Fn(&mut Rig)) {
+        act(&mut self.off);
+        act(&mut self.on);
+    }
+}
+
+/// Desk <-> runner parity 5 (`composition::gate_preview`): the preview is
+/// never a decision. [`t4_support_zone_rests_at_entry_and_rearms`]'s two
+/// sessions — the trigger at 09:15, the DAY order resting and ending at the
+/// close, the next session's re-arm — and a new runtime process after them,
+/// with the preview every 15 s and without it: every tick commits the same
+/// bytes and admits the same intents, the restarted runner replays to the
+/// same commit, and the file holds the same decisions. And the run with it
+/// did judge: at 09:02 the waiting candidate (the scenario's tick waited) is
+/// refused at gate 3 in the planner's own words, broker truth not reconciled
+/// yet; within 15 s of a preview nothing is due; an ordered candidate is not
+/// previewed; after its order ended unfilled it waits with no decision of
+/// this process to draft from until its next one.
+#[test]
+fn the_gate_preview_never_changes_a_decision() {
+    let lake = lake_with(&[]);
+    let mut twins = Twins {
+        off: Rig::new(&lake.0, Fixture::s03s(&[C4])),
+        on: Rig::new(&lake.0, Fixture::s03s(&[C4])),
+        previews: Vec::new(),
+        admissions: 0,
+    };
+    twins.both(|rig| rig.boot(day(8, 55, 0)));
+    twins
+        .on
+        .runner()
+        .set_gate_preview(preview(Some(PREVIEW_EVERY_NS)));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        twins.tick(at);
+    }
+    twins.both(|rig| rig.reconcile_flat(day(9, 15, 0) + NS / 2));
+    let trigger = twins.tick(day(9, 15, 1));
+    let entry = admitted(&trigger).unwrap_or_else(|| {
+        panic!(
+            "the entry was not admitted: {trigger:?}\n{}",
+            explain(&twins.on)
+        )
+    });
+    twins.both(|rig| rig.pump(day(9, 15, 1) + 100 * MS));
+    let mut venues = [
+        Resting::until(day(15, 30, 0)),
+        Resting::until(day(15, 30, 0)),
+    ];
+    let [off_venue, on_venue] = &mut venues;
+    twins
+        .off
+        .drive(&entry, &mut *off_venue, day(9, 15, 1) + 200 * MS);
+    twins
+        .on
+        .drive(&entry, &mut *on_venue, day(9, 15, 1) + 200 * MS);
+    twins.tick(day(9, 15, 2));
+    twins.off.drive(&entry, &mut *off_venue, day(15, 30, 0));
+    twins.on.drive(&entry, &mut *on_venue, day(15, 30, 0));
+    twins.tick(day(15, 30, 1));
+    dart_snapshot(&lake.0.join("acc_inputs"), "2026-09-22");
+    twins.tick(next_day(9, 0, 1));
+    twins.both(|rig| rig.reconcile_flat(next_day(9, 15, 0) + NS / 2));
+    twins.tick(next_day(9, 15, 1));
+    // A new runtime process on each directory: the journal replayed.
+    twins.both(|rig| {
+        drop(rig.runner.take());
+        drop(rig.runtime.take());
+        rig.open_runtime(time(next_day(9, 16, 0)));
+        rig.boot(next_day(9, 16, 0) + MS);
+    });
+    twins
+        .on
+        .runner()
+        .set_gate_preview(preview(Some(PREVIEW_EVERY_NS)));
+    twins.tick(next_day(9, 16, 1));
+
+    assert_eq!(twins.admissions, 2, "the entry and its re-arm");
+    for sql in [
+        "SELECT record_json FROM candidate_record ORDER BY rowid",
+        "SELECT record_json FROM no_trade_record ORDER BY rowid",
+        "SELECT item_json FROM decision_tape_link ORDER BY rowid",
+    ] {
+        assert_eq!(twins.on.strings(sql), twins.off.strings(sql), "{sql}");
+    }
+
+    // Ticks: 09:00:01 09:00:02 09:01 09:02 09:15:01 09:15:02 15:30:01, the
+    // next session's 09:00:01 and 09:15:01, the restarted 09:16:01.
+    let previews = &twins.previews;
+    assert_eq!(previews.len(), 10);
+    assert!(
+        previews[1].is_none(),
+        "09:00:02 is a second after a preview"
+    );
+    assert!(
+        previews[5].is_none(),
+        "09:15:02 is a second after a preview"
+    );
+    let at = |index: usize| -> &Vec<GatePreview> {
+        previews[index]
+            .as_ref()
+            .unwrap_or_else(|| panic!("tick {index} previewed nothing: {previews:?}"))
+    };
+    let mine = |index: usize| -> Option<&GatePreview> {
+        at(index)
+            .iter()
+            .find(|preview| preview.candidate_id == candidate())
+    };
+    let waiting = mine(3).unwrap_or_else(|| panic!("09:02: {:?}", at(3)));
+    assert_eq!(waiting.account_id, ACCOUNT);
+    assert_eq!(waiting.market, MarketId::Kr);
+    assert_eq!(waiting.at_ns, day(9, 2, 0));
+    assert_eq!(
+        waiting.source_decided_at_ns,
+        Some(day(9, 2, 0)),
+        "the scenario tick waited"
+    );
+    assert!(
+        matches!(
+            &waiting.outcome,
+            PreviewOutcome::Refused { gate: "3", reason: NoTradeReason::SafetyDeny, condition, .. }
+                if condition.contains("broker truth")
+        ),
+        "{waiting:?}"
+    );
+    assert_eq!(
+        waiting.code().split(';').take(2).collect::<Vec<_>>(),
+        ["GATE_3", "SAFETY_DENY"]
+    );
+    assert!(
+        mine(4).is_none(),
+        "ordered at 09:15:01, no longer waiting: {:?}",
+        at(4)
+    );
+    let ended = mine(6).unwrap_or_else(|| panic!("15:30:01: {:?}", at(6)));
+    assert!(
+        matches!(
+            &ended.outcome,
+            PreviewOutcome::NotPreviewed {
+                code: "NO_WAITING_DECISION",
+                ..
+            }
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(ended.source_decided_at_ns, None);
 }

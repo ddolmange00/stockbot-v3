@@ -1,0 +1,127 @@
+/**
+ * 셋업 겹침(STR-31 §6) — 서버 점을 봉 번호로 옮기기만 하는가(보이는 봉 밖은 그리지 않음), E/X/H 이름표, 흐리게 그릴 상태,
+ * 범례 글(코드 = 용어집 말, 러너 연결), 지표 창·범례 줄.
+ */
+import { describe, expect, it } from 'vitest';
+import type { Bar, ChartOverlays } from '../../data/instrument';
+import { SETUP_PIVOT_LABELS, parseSetupOverlay } from '../../data/setups';
+import { SETUP_OVERLAY_KR } from '../../fixtures/setups';
+import { term } from '../../glossary';
+import { INDICATORS, legendRows } from './chartLegend';
+import { dimmed, eligibilityText, excludedBy, faded, focusIn, focused, itemKey, runnerNote, setupDraws, setupLegend, setupName } from './setups';
+
+const bar = (date: string): Bar => ({ date, open: '270000', high: '271000', low: '269000', close: '270000', volume: 0, turnover: null, quality: 'HEALTHY' });
+const bars = ['2026-08-27', '2026-08-28', '2026-08-31', '2026-09-01', '2026-09-02'].map(bar);
+const ov = () => parseSetupOverlay(structuredClone(SETUP_OVERLAY_KR), 'ov')!;
+
+describe('setupDraws', () => {
+  it('보이는 봉에 양 끝이 있는 선·상자·피벗만 봉 번호로 — 창 밖 셋업은 그리지 않는다', () => {
+    const d = setupDraws(ov(), bars);
+    expect(d.lines.map((l) => [l.item.setup, l.role, l.from.index, l.to.index])).toEqual([
+      ['A2_BOX_BREAKOUT', 'ENTRY', 1, 4],
+      ['A2_BOX_BREAKOUT', 'INVALIDATION', 1, 4],
+      ['A2_BOX_BREAKOUT', 'HARD_STOP', 1, 4],
+      ['C4_SUPPORT_ZONE', 'ENTRY', 0, 3],
+    ]);
+    expect(d.boxes.map((b) => [b.item.setup, b.role, b.from, b.to, b.lo, b.hi])).toEqual([
+      ['A2_BOX_BREAKOUT', 'BOX', 0, 3, 268500, 276000],
+      ['C4_SUPPORT_ZONE', 'ZONE', 0, 3, 269000, 271000],
+    ]);
+    // 피벗 이름표는 서버 코드 → 용어집 말
+    expect(d.pivots).toEqual([expect.objectContaining({ index: 0, price: 269000, label: '스윙 저점' })]);
+    expect(d.pivots[0].item.setup).toBe('C4_SUPPORT_ZONE');
+  });
+
+  it('E/X/H 선만 이름표, 무효·만료는 흐리게', () => {
+    const d = setupDraws(ov(), bars);
+    expect(d.lines.slice(0, 3).map((l) => l.label)).toEqual(['E 277,000', 'X 268,000', 'H 263,500']);
+    const items = ov().items!;
+    expect(items.map(faded)).toEqual([false, true, true]);
+  });
+
+  it('겹침이 없거나 봉이 없으면 아무것도 그리지 않는다', () => {
+    expect(setupDraws(null, bars)).toEqual({ boxes: [], lines: [], pivots: [] });
+    expect(setupDraws(ov(), [])).toEqual({ boxes: [], lines: [], pivots: [] });
+  });
+});
+
+describe('범례 · 이름', () => {
+  it('코드는 용어집 말로(말줄임 없음) — 셋업(타이밍) · 상태 · E/X/H · 거리 · 형성 · 러너', () => {
+    const [a2, c4, a7] = ov().items!;
+    expect(setupName(a2)).toBe('박스 돌파(장중 진입선 돌파)');
+    expect(setupLegend(a2)).toBe(
+      '박스 돌파(장중 진입선 돌파) · 성립 중 — 마지막 봉까지 셋업 유지 · E 277,000 X 268,000 H 263,500 · 진입선까지 0.17 ATR · 형성 2026-08-28 · 러너 보유 후보 · 진입 감시',
+    );
+    expect(setupLegend(c4)).toContain('지지존 분할 매수(진입선 지정가 대기) · 무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음');
+    expect(setupLegend(c4)).toContain('형성 2026-08-27(시작은 창 밖)');
+    expect(setupName(a7)).toBe('55일 채널 돌파(장중 진입선 돌파)');
+    expect(itemKey(a7)).toBe('A7_DONCHIAN_55_T2');
+  });
+
+  it('러너 적격 표지 — 첫째(서버 우선순위)를 이름 바로 뒤에, 적격·표지 없음은 말하지 않는다', () => {
+    const [a2, , a7] = ov().items!;
+    expect(setupLegend(a7)).toContain('55일 채널 돌파(장중 진입선 돌파) · 판정 창에 가격 단절 또는 20일 넘는 공백');
+    expect(setupLegend(a2)).not.toContain('러너 판정 대상');
+    expect(excludedBy(['OUTSIDE_RUNNER_UNIVERSE', 'PRICE_BREAK_OR_GAP_IN_WINDOW'])).toBe('OUTSIDE_RUNNER_UNIVERSE');
+    expect(excludedBy(['ELIGIBLE'])).toBeNull();
+    expect(excludedBy(null)).toBeNull();
+    expect(eligibilityText([], '가격 기준 뷰 없음')).toBe('판정 불가 — 가격 기준 뷰 없음');
+    expect(eligibilityText(null, null)).toBeNull();
+  });
+
+  it('러너 시나리오와 다르면 그렇다고 말한다', () => {
+    const a2 = ov().items![0];
+    expect(runnerNote({ ...a2, runner: { ...a2.runner!, chart_matches_runner: false } })).toContain('차트 값이 러너 시나리오와 다름');
+    expect(runnerNote({ ...a2, runner: null })).toBeNull();
+  });
+});
+
+describe('용어집 — 서버 코드마다 화면 말', () => {
+  it('피벗 이름표 24종(scan-setups .3 PivotLabel) 모두 옮긴다, 모르는 코드는 그대로', () => {
+    expect(SETUP_PIVOT_LABELS.filter((c) => !term('setupPivot', c)?.known)).toEqual([]);
+    const d = setupDraws({ ...ov(), items: [{ ...ov().items![1], pivots: [{ at: '2026-08-27', price: 269000, label: 'NEW_LABEL' }] }] }, bars);
+    expect(d.pivots[0].label).toBe('NEW_LABEL');
+  });
+});
+
+describe('셋업 검색에서 고른 셋업 강조', () => {
+  it('고른 셋업만 또렷하게 — 나머지는 흐리게, 지나간 셋업은 고르지 않아도 흐리게', () => {
+    const [a2, c4, a7] = ov().items!;
+    expect([a2, c4, a7].map((i) => dimmed(i, null))).toEqual([false, true, true]);
+    expect(dimmed(a2, 'A2_BOX_BREAKOUT_T2')).toBe(false);
+    expect(dimmed(a2, 'A7_DONCHIAN_55_T2')).toBe(true);
+    // 긴 타이밍 표기(T2_LINE_CROSS)도 같은 키
+    expect(focused(a7, 'A7_DONCHIAN_55_T2')).toBe(true);
+    expect(focused(a7, null)).toBe(false);
+  });
+
+  it('고른 셋업이 이 겹침에 없으면 강조하지 않는다', () => {
+    expect(focusIn(ov(), 'A2_BOX_BREAKOUT_T2')).toBe(true);
+    expect(focusIn(ov(), 'C2_EMA21_PULLBACK_T4')).toBe(false);
+    expect(focusIn(ov(), null)).toBe(false);
+    expect(focusIn(null, 'A2_BOX_BREAKOUT_T2')).toBe(false);
+  });
+
+  it('범례 — 고른 셋업 줄만 굵게', () => {
+    const overlays = { setups: ov() } as unknown as ChartOverlays;
+    const strong = (focus: string | null) => legendRows(overlays, { setups: true }, null, '일', focus).find((r) => r.key === 'setups')!.values.map((v) => v.strong ?? false);
+    expect(strong('A2_BOX_BREAKOUT_T2')).toEqual([true, false, false]);
+    expect(strong(null)).toEqual([false, false, false]);
+  });
+});
+
+describe('지표 창 · 범례 줄', () => {
+  it('셋업은 구조 묶음 첫 줄, 차트 패턴은 "매매 규칙 아님"', () => {
+    const structure = INDICATORS.filter((d) => d.group === '구조').map((d) => d.key);
+    expect(structure[0]).toBe('setups');
+    expect(INDICATORS.find((d) => d.key === 'patterns')?.desc).toContain('매매 규칙 아님');
+  });
+
+  it('셋업이 켜져 있으면 범례에 셋업마다 한 줄', () => {
+    const overlays = { setups: ov() } as unknown as ChartOverlays;
+    const rows = legendRows(overlays, { setups: true }, null);
+    const row = rows.find((r) => r.key === 'setups');
+    expect(row?.values).toHaveLength(3);
+    expect(row?.values[0].text).toContain('박스 돌파');
+  });
+});

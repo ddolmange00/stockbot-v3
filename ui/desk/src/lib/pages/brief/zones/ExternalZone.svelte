@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * J 외부·야간 컨텍스트 — ui.briefing.v1 `external`(연구 전용 · 판단 가중 0). 네 구획마다 상태 한 줄과 규모(행 수),
+   * J 외부·야간 컨텍스트 — ui.briefing.v1 `external`(서버 `authority` = 연구 전용 → 이름 옆 관측 표지). 네 구획마다 상태 한 줄과 규모(행 수),
    * 면책 원문은 제목 옆 작은 표지의 툴팁. 행은 구획마다 목적형 한 줄(2026-09-27 대표님 "원시값 덤프 제거"):
    * 토큰화 주식·GDR = 이름 · 원화 환산 가격 · 등락 · 원주 종가 대비 · 거래소 간 차, 토큰화 시장 = 이름 · 가격 · 24시간 등락,
    * 외부 포지션 합의 = 이름 · 순 포지션 · 롱/숏 지갑 · 최근 순매매, 외부 컨텍스트 신호 = 이름 · 점수 · 판정 변화 · 품질.
@@ -17,6 +17,8 @@
   import { sourcesLine, stateLine, type ZoneLine } from '../view';
   import { tip } from '../../../shell/tooltip.svelte';
   import Mark from '../../../widgets/state/Mark.svelte';
+  import ObserveMark from '../../../widgets/state/ObserveMark.svelte';
+  import { observeOnly } from '../../../widgets/state/observe';
   import { direction, kstStamp, level, pct } from '../../../format';
   import Zone from '../Zone.svelte';
 
@@ -122,9 +124,11 @@
   }
 </script>
 
-<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle}>
+{#snippet observeLead()}<ObserveMark code={topic.env?.data.external.authority ?? null} label={ZONES[ID].title} />{/snippet}
+
+<!-- 관측 표지는 서버가 판단 권한 0 을 밝혔을 때만 — 아니면 머리 정보 칸 자체를 두지 않는다(빈 칸 없음). -->
+<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} lead={observeOnly(topic.env?.data.external.authority) ? observeLead : undefined}>
   <div class="body">
-    <p class="research">연구 전용 · 판단 가중 0</p>
     {#snippet rowLine(key: Part['key'], r: Row)}
       {@const name = sv(r, 'display_name') ?? sv(r, 'name') ?? sv(r, 'symbol') ?? '—'}
       {#if key === 'night'}
@@ -213,12 +217,6 @@
     display: grid;
     gap: 10px;
     min-width: 0;
-  }
-
-  .research {
-    justify-self: start;
-    font-size: var(--fs-12);
-    color: var(--ink3);
   }
 
   /* 골격(이름·값 5줄)과 값(구획 4줄 + AI 줄)이 같은 최소 높이 — 두 모양 중 큰 쪽(구획 줄 = 26px + 경계 1px). */

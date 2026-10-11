@@ -12,6 +12,7 @@
     "body": {
       "consensus": {
         "as_of": null,
+        "authority": "CONTEXT_ONLY",
         "blank_reason": "consensus provider not configured",
         "evidence_section": "consensus",
         "health": "UNSUPPORTED",
@@ -41,6 +42,7 @@
       },
       "us_research": {
         "as_of": null,
+        "authority": "CONTEXT_ONLY",
         "blank_reason": "분석 정본에 값 없음 — 이 축의 근거 구획도 없음",
         "evidence_section": "us_research",
         "health": null,

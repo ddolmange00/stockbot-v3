@@ -2521,6 +2521,50 @@ impl ManageMemory {
     pub fn ladder_horizon_ns(&self) -> Option<i64> {
         self.ladder.as_ref().and_then(|ladder| ladder.horizon_ns)
     }
+
+    /// §4-1 재무장 bookkeeping, read-only (the desk's `thesis`,
+    /// `surface_http::runtime::truth`): each ladder leg's intent, the trading
+    /// day its order was sent and — once that order ended cancelled — when, by
+    /// intent id. Empty for a single-leg lot.
+    pub fn ladder_legs(&self) -> Vec<(&str, NaiveDate, Option<i64>)> {
+        self.ladder.as_ref().map_or_else(Vec::new, |ladder| {
+            ladder
+                .leg_sent_on
+                .iter()
+                .map(|(intent, sent)| {
+                    (
+                        intent.as_str(),
+                        *sent,
+                        ladder.leg_ended_at.get(intent).copied(),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    /// Why re-arming is over for a §4-1 lot (`KILL` · `SCENARIO_CLOSED`, the
+    /// sidecar's own codes), if it is.
+    pub fn rearm_off(&self) -> Option<&'static str> {
+        self.ladder
+            .as_ref()
+            .and_then(|ladder| ladder.rearm_off)
+            .map(|off| match off {
+                RearmOff::Kill => "KILL",
+                RearmOff::ScenarioClosed => "SCENARIO_CLOSED",
+            })
+    }
+
+    /// LIVE-12: a capital action of the lot was refused and escalated
+    /// (cleared when one applies).
+    pub const fn ca_refused(&self) -> bool {
+        self.ca_refused
+    }
+
+    /// LIVE-12 3b: when this session's prices were first suspected of a
+    /// capital action the lot has not taken.
+    pub const fn ca_suspect_since_ns(&self) -> Option<i64> {
+        self.ca_suspect_since
+    }
 }
 
 // ── lots ─────────────────────────────────────────────────────────────────────
@@ -2597,11 +2641,13 @@ impl ManagedLot {
         serde_json::to_value(&self.memory).map_err(|error| ManageError::Snapshot(error.to_string()))
     }
 
-    fn instrument(&self) -> &str {
+    /// The lot's instrument (read by `runner_observations` to place a lot's escalation).
+    pub fn instrument(&self) -> &str {
         self.state.instrument_id().as_str()
     }
 
-    fn market(&self) -> MarketId {
+    /// The lot's market.
+    pub fn market(&self) -> MarketId {
         self.account.market()
     }
 

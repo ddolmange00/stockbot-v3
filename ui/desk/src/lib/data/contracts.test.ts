@@ -353,9 +353,9 @@ describe('주소 규칙(§3)', () => {
     return r.route;
   };
 
-  it('nav.ts 의 서브탭은 7 페이지 · 32 개(자동매매 모의투자 탭 포함, 2026-10-04)이고 모두 주소로 열린다', () => {
+  it('nav.ts 의 서브탭은 7 페이지 · 33 개(자동매매 모의투자 탭 2026-10-04 · 시장 후보 셋업 탭 2026-10-11 포함)이고 모두 주소로 열린다', () => {
     expect(PAGES.length).toBe(7);
-    expect(PAGES.reduce((n, p) => n + p.tabs.length, 0)).toBe(32);
+    expect(PAGES.reduce((n, p) => n + p.tabs.length, 0)).toBe(33);
     for (const p of PAGES) {
       for (const t of p.tabs) {
         const r =

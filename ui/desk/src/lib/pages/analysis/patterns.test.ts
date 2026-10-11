@@ -76,10 +76,13 @@ describe('차트 패턴 — 서버 값을 그 자리에', () => {
     expect(patternLegend(ps!.items![1])).toBe('상승 채널 · 유지 · 형성 2026-09-28');
   });
 
-  it('토글: 옛 저장값에는 패턴 켜짐·지수 이동평균 꺼짐', () => {
+  it('토글: 셋업 토글이 없던 옛 저장값 = 셋업 켬·패턴 끔(STR-31 §6 기본 전환) · 지수 이동평균 꺼짐', () => {
     const old = { ma: true, bollinger: false, profile: false, swings: false, zones: true, range: false };
     const show = migrateShow(old);
-    expect(show.patterns).toBe(true);
+    expect(show.setups).toBe(true);
+    expect(show.patterns).toBe(false);
     expect(show.ema).toBe(false);
+    // 셋업 토글이 생긴 뒤 저장한 값은 그대로(패턴을 다시 켠 선택을 되돌리지 않는다).
+    expect(migrateShow({ ...old, setups: false, patterns: true }).patterns).toBe(true);
   });
 });

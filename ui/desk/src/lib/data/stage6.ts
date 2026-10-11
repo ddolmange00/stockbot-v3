@@ -333,6 +333,10 @@ export interface BrokerTotals {
 export interface CapitalLatest {
   kst_date: string | null;
   observed_at: string | null;
+  /** 그 표본의 판본(`capital_snapshot.v1` = 미장 보유 미포함 · v2) — 옛 서버면 null(판본 모름, v1 로 보지 않는다). */
+  schema_version: string | null;
+  /** `recompute-capital` 이 다시 계산한 표본이면 원래 판본(보통 `capital_snapshot.v1`), 아니면 null. */
+  restated_from: string | null;
   status: string | null;
   nav_krw: string | null;
   components: JsonObject | null;
@@ -351,6 +355,9 @@ export interface Combined {
 export interface CurvePoint {
   date: string;
   nav_krw: string | null;
+  /** 그 날 표본의 판본 — `CapitalLatest.schema_version` 과 같은 뜻. */
+  schema_version: string | null;
+  restated_from: string | null;
   status: string | null;
   fx_status: string | null;
   /** 직전 값 있는 날 대비(서버 Dec 계산) — 첫 날·값 없는 날은 null. 옛 서버면 null. */
@@ -584,6 +591,8 @@ function parseAccountData(value: unknown, path: string): AccountData {
         return {
           kst_date: dateOrNull(has(c, 'kst_date', pp), `${pp}.kst_date`),
           observed_at: timeOrNull(has(c, 'observed_at', pp), `${pp}.observed_at`),
+          schema_version: strOrNull(opt(c, 'schema_version'), `${pp}.schema_version`),
+          restated_from: strOrNull(opt(c, 'restated_from'), `${pp}.restated_from`),
           status: strOrNull(has(c, 'status', pp), `${pp}.status`),
           nav_krw: tossDecimalOrNull(has(c, 'nav_krw', pp), `${pp}.nav_krw`),
           components: jsonObjectOrNull(has(c, 'components', pp), `${pp}.components`),
@@ -605,6 +614,8 @@ function parseAccountData(value: unknown, path: string): AccountData {
         return {
           date: str(has(c, 'date', p), `${p}.date`),
           nav_krw: tossDecimalOrNull(has(c, 'nav_krw', p), `${p}.nav_krw`),
+          schema_version: strOrNull(opt(c, 'schema_version'), `${p}.schema_version`),
+          restated_from: strOrNull(opt(c, 'restated_from'), `${p}.restated_from`),
           status: strOrNull(has(c, 'status', p), `${p}.status`),
           fx_status: strOrNull(has(c, 'fx_status', p), `${p}.fx_status`),
           change: tossDecimalOrNull(opt(c, 'change'), `${p}.change`),

@@ -84,6 +84,8 @@ export interface SummaryParagraph {
 export interface OutlookSummary {
   status: SummaryStatus;
   facts_digest: string;
+  /** 판단 권한(서버 `EXPLANATION_ONLY` — 해설 전용, 러너가 읽지 않음) — 옛 서버면 null. */
+  authority: string | null;
   paragraphs: SummaryParagraph[];
   caveats: string | null;
   model: string | null;
@@ -177,6 +179,7 @@ function summary(value: unknown, path: string): OutlookSummary {
   return {
     status: oneOf(has(o, 'status', path), `${path}.status`, SUMMARY_STATUSES),
     facts_digest: str(has(o, 'facts_digest', path), `${path}.facts_digest`),
+    authority: s(o, 'authority', path),
     paragraphs: list(opt(o, 'paragraphs') ?? [], `${path}.paragraphs`, (p, pp) => {
       const po = obj(p, pp);
       return {

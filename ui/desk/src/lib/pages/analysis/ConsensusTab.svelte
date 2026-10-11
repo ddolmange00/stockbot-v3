@@ -61,7 +61,7 @@
 <div class="stack">
   <CompanyMacroReview value={body.macro_review} />
   {#if c}
-    <Section id="cons" title="의견 · 목표가">
+    <Section id="cons" title="의견 · 목표가" observe={body.consensus.authority}>
       {#if recs.length}
         <h3>추천 분포 <span class="dim">— 월별 애널리스트 수</span></h3>
         <ul class="recs">
@@ -97,7 +97,9 @@
               {#if r.x.avg !== null}<span class="mid" style:left="{r.x.avg}%">평균 {numberText(r.avg)}</span>{/if}
               <span class="end" style:left="{r.x.hi}%">최고 {numberText(r.hi)}</span>
             </div>
-            {#if r.now !== null}<p class="dim">● 현재가 {numberText(r.now)} · 평균까지 {r.avg !== null ? `${(((r.avg - r.now) / r.now) * 100).toFixed(1)}%` : '—'}</p>{/if}
+            <!-- 현재가와 평균 목표가의 차이(%)는 싣지 않는다 — 화면이 만든 값이 되고(2026-10-11 데스크↔러너 대조 감사 C), 서버의 컨센서스는
+                 분석 시점 가격을 따로 갖지 않아 머리의 실시간 가격과 기준이 갈린다. 막대의 현재가 핀이 그 자리를 보인다. -->
+            {#if r.now !== null}<p class="dim">● 현재가 {numberText(r.now)}</p>{/if}
           </div>
         {/if}
         <dl class="read">
@@ -141,7 +143,7 @@
   {/if}
 
   {#if research.length}
-    <Section id="research" title="미국 리서치 구성">
+    <Section id="research" title="미국 리서치 구성" observe={body.us_research.authority}>
       <ul class="ops">
         {#each research as r, i (String(r.key ?? i))}
           <li>

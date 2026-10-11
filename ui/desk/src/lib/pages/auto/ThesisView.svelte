@@ -25,6 +25,11 @@
     TRIGGER: '트리거(본 진입)',
     ZONE_BOUNDARY: '존 경계',
   };
+  /** 재무장이 끝난 사유(§4-1, 러너 관리 기록 코드). */
+  const REARM_OFF: Record<string, string> = {
+    KILL: 'kill 이 걸렸던 로트 — 해제 뒤에도 다시 걸지 않음',
+    SCENARIO_CLOSED: '시나리오가 닫혀 다시 걸지 않음',
+  };
   const price = (v: string | null) => (v === null ? '—' : decimalText(v));
 </script>
 
@@ -35,7 +40,7 @@
 {:else if compact}
   {@const m = thesis.memory}
   <span class="cmp" use:tip={m.contradicted ? '러너 관리 기록에 모순 표시' : null}>
-    {STAGE[m.stage ?? ''] ?? m.stage ?? '—'}{#if m.starter} · 선발{/if} · {m.sessions_seen ?? '—'}세션{#if m.x_exit} · <b>{say('exitClass', m.x_exit, m.x_exit)}</b>{/if}{#if m.contradicted} · <b>모순</b>{/if}
+    {STAGE[m.stage ?? ''] ?? m.stage ?? '—'}{#if m.starter} · 선발{/if} · {m.sessions_seen ?? '—'}세션{#if m.x_exit} · <b>{say('exitClass', m.x_exit, m.x_exit)}</b>{/if}{#if m.contradicted} · <b>모순</b>{/if}{#if m.ca_refused} · <b>기업행동 반영 거절</b>{:else if m.ca_suspect_since} · <b>기업행동 의심</b>{/if}
   </span>
 {:else}
   {@const m = thesis.memory}
@@ -57,6 +62,19 @@
     {#if m.x_not_ready}<div><dt>무효화 판정 대기</dt><dd class="tnum">{m.x_not_ready}</dd></div>{/if}
     {#if m.x_exit}<div><dt>정해진 청산 사유</dt><dd>{say('exitClass', m.x_exit, m.x_exit)}</dd></div>{/if}
     {#if m.ladder_wait_sessions !== null}<div><dt>사다리 대기</dt><dd class="tnum">{m.ladder_wait_sessions}세션</dd></div>{/if}
+    {#if m.ladder_legs.length}
+      <!-- §4-1 재무장 — 보낸 날과 취소로 끝난 시각(장 마감 뒤 끝난 DAY 다리만 다음 거래일에 다시 건다 — 러너 규칙, 화면은 기록만). -->
+      <div>
+        <dt>사다리 다리</dt>
+        <dd class="tnum">
+          {#each m.ladder_legs as l, i (l.intent_id)}{i ? ' · ' : ''}<span use:tip={l.intent_id}>보냄 {l.sent_on ?? '—'}{#if l.ended_at} → 끝 {kstStamp(l.ended_at, now.minute)}{/if}</span>{/each}
+        </dd>
+      </div>
+    {/if}
+    {#if m.ladder_horizon}<div><dt>다리 시한(Horizon)</dt><dd class="tnum">{kstStamp(m.ladder_horizon, now.minute)}</dd></div>{/if}
+    {#if m.rearm_off}<div><dt>재무장</dt><dd>{REARM_OFF[m.rearm_off] ?? m.rearm_off}</dd></div>{/if}
+    {#if m.ca_refused}<div><dt>기업행동</dt><dd><b>반영 거절 — 경보</b>(다음 반영 때 풀림)</dd></div>{/if}
+    {#if m.ca_suspect_since}<div><dt>기업행동 의심</dt><dd class="tnum">{kstStamp(m.ca_suspect_since, now.minute)}부터 — 로트가 받지 않은 분할·병합 모양의 가격</dd></div>{/if}
     {#if m.contradicted}<div><dt>모순</dt><dd><b>러너 관리 기록에 모순 표시</b></dd></div>{/if}
     {#if s}
       <div>

@@ -48,6 +48,10 @@
       {/if}
     {/if}
   </p>
+  {#if plan?.basis?.account?.text}
+    <!-- 정합 6: 이 계획의 수량은 늘 참조 계좌의 것 — 러너 후보면 실계좌 수량은 아래 "러너 게이트 지금"(서버 문장 그대로). -->
+    <p class="account" use:tip={plan.basis.account.blank_reason}>{plan.basis.account.text}</p>
+  {/if}
 
   {#if plan}
     <ul class="lines">
@@ -264,6 +268,12 @@
     align-items: baseline;
     gap: 4px 10px;
     min-width: 0;
+  }
+
+  .account {
+    margin: 2px 0 0;
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .eyebrow {

@@ -544,6 +544,63 @@ fn golden_account_now_a() {
     assert_eq!(d["combined"]["basis"], "DISPLAY_ONLY");
 }
 
+/// Every KRW-converted point and the latest sample carry the sample's own schema: a
+/// `capital_snapshot.v1` day (the US holdings left out) stays v1, a day `recompute-capital`
+/// restated says it came from v1 — the desk marks the v1 days by this field alone.
+#[test]
+fn capital_points_carry_their_schema() {
+    let repo = toss_repo();
+    let mut store = stock_broker_view::store::Store::open(&repo.path().join(STORE_REL)).unwrap();
+    store
+        .put_capital_sample(
+            "2026-09-25",
+            &json!({
+                "schema_version": "capital_snapshot.v2", "kst_date": "2026-09-25",
+                "observed_at": "2026-09-25T05:58:30+00:00", "snapshot_id": "external_snapshot_b",
+                "status": "FX_UNUSABLE",
+                "blank_reason": "USD/KRW 환율이 없거나 6시간을 넘겨 USD 예수금을 원화로 환산하지 않습니다.",
+                "nav_krw": null,
+                "components": {"cash_krw": "1500000", "cash_usd": "250.75", "cash_usd_krw": null, "holdings_krw": null},
+                "fx": {"pair": "USD/KRW", "rate": "1390.10", "as_of": "2026-09-24T20:00:00+00:00", "age_sec": 35910.0, "status": "STALE"},
+                "position_count": 4,
+                "restated": {
+                    "from_schema": "capital_snapshot.v1", "source": "snapshot_history",
+                    "by": "stock-broker-view recompute-capital", "at_utc": "2026-10-11T08:00:00Z",
+                    "previous": {"status": "FX_UNUSABLE", "nav_krw": null, "holdings_krw": "1882000"},
+                },
+            }),
+            micros(NOW_A),
+        )
+        .unwrap();
+    drop(store);
+    let output = account_at(&repo, NOW_A);
+    let points = output.data["curve"]["points"].as_array().unwrap();
+    let schema: Vec<(&str, &Value, &Value)> = points
+        .iter()
+        .map(|p| {
+            (
+                p["date"].as_str().unwrap(),
+                &p["schema_version"],
+                &p["restated_from"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        schema,
+        vec![
+            ("2026-09-24", &json!("capital_snapshot.v1"), &Value::Null),
+            (
+                "2026-09-25",
+                &json!("capital_snapshot.v2"),
+                &json!("capital_snapshot.v1")
+            ),
+        ]
+    );
+    let latest = &output.data["combined"]["capital"];
+    assert_eq!(latest["schema_version"], "capital_snapshot.v2");
+    assert_eq!(latest["restated_from"], "capital_snapshot.v1");
+}
+
 /// Each market's own curve, in its currency: a recorded market NAV, a day with no holding
 /// in the market (its cash alone), a day whose holdings value was never written (a gap,
 /// not a zero) and the live snapshot's own day; statistics over the valued days only.

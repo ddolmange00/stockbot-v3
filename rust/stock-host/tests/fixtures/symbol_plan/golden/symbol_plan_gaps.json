@@ -7,6 +7,12 @@
       }
     ],
     "basis": {
+      "account": {
+        "blank_reason": "러너 상태 DB 를 읽지 못함 — 러너 후보·등급 없이 계산",
+        "code": "REFERENCE_ACCOUNT",
+        "runner_candidates": null,
+        "text": "참조 계좌 계획 — 러너 후보인지 읽지 못함"
+      },
       "bars": "LAKE_COMPLETED_D1",
       "coordinates": "REQUEST_EVALUATION",
       "d1_count": 288,

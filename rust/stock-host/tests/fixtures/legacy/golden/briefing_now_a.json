@@ -1,6 +1,7 @@
 {
   "data": {
     "external": {
+      "authority": "CONTEXT_ONLY",
       "context_signals": {
         "authority": "SHADOW_DECISION",
         "by_judgment": {

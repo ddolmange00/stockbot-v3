@@ -238,6 +238,52 @@ pub fn fact_id(setup: &str, timing: Timing) -> String {
     )
 }
 
+/// The archetype and playbook of every setup (design §2, `STRATEGY.md` §3-2b) — what each of its
+/// hits states, so a reader of the published facts names them without judging bars (the desk's
+/// setups screen, `plan/impl/STR-31-setups.md` §6). `tests::every_hit_states_its_catalog_row`
+/// holds every hit site of the judge to it.
+pub const SETUP_CATALOG: [(&str, Archetype, &str); 31] = [
+    ("A1_52W_HIGH", Archetype::Breakout, "S04"),
+    ("A2_BOX_BREAKOUT", Archetype::Breakout, "S04"),
+    ("A3_CUP_HANDLE", Archetype::Breakout, "S04"),
+    ("A3_VCP", Archetype::Breakout, "S04"),
+    ("A3_DOUBLE_BOTTOM", Archetype::Breakout, "S04"),
+    ("A3_FLAT_BASE", Archetype::Breakout, "S04"),
+    ("A4_TIGHT_AFTER_MOVE", Archetype::Breakout, "S04"),
+    ("A5_HIGH_TIGHT_FLAG", Archetype::Breakout, "S04"),
+    ("A6_DONCHIAN_20", Archetype::Breakout, "S04"),
+    ("A7_DONCHIAN_55", Archetype::Breakout, "S04"),
+    ("A8_STAGE2_WEEKLY", Archetype::Breakout, "S04"),
+    ("A9_CONVERGING_LINES", Archetype::Breakout, "S04"),
+    ("B1_PIVOT_RETEST", Archetype::Retest, "S04"),
+    ("B2_FLIP_RETEST", Archetype::Retest, "S04"),
+    ("C1_HOLY_GRAIL", Archetype::Pullback, "S06"),
+    ("C2_EMA10_PULLBACK", Archetype::Pullback, "S03s"),
+    ("C2_EMA21_PULLBACK", Archetype::Pullback, "S03s"),
+    ("C3_SMA50_FIRST_TOUCH", Archetype::Pullback, "S03s"),
+    ("C4_SUPPORT_ZONE", Archetype::Pullback, "S03s"),
+    ("C5_H2_PULLBACK", Archetype::Pullback, "S03s"),
+    ("C6_SURGE_PULLBACK", Archetype::Pullback, "S06"),
+    ("D1_BOX_BOTTOM", Archetype::Support, "S03s"),
+    ("D2_CONFLUENCE_ZONE", Archetype::Support, "S03s"),
+    ("D3_DOWNTREND_SUPPORT_LADDER", Archetype::Support, "S09"),
+    ("E1_SPRING", Archetype::Reversal, "S10"),
+    ("E2_FAILED_BREAKDOWN", Archetype::Reversal, "S10"),
+    ("E3_CRR_RECLAIM", Archetype::Reversal, "S09"),
+    ("E4_RSI2_OVERSOLD", Archetype::Reversal, "S09"),
+    ("F1_EPISODIC_PIVOT", Archetype::Event, "S08"),
+    ("F2_POST_GAP_PULLBACK", Archetype::Event, "S08"),
+    ("F3_GAPDOWN_RECLAIM", Archetype::Event, "S07"),
+];
+
+/// The [`SETUP_CATALOG`] row of `setup`: its archetype and playbook.
+pub fn catalog(setup: &str) -> Option<(Archetype, &'static str)> {
+    SETUP_CATALOG
+        .iter()
+        .find(|(code, _, _)| *code == setup)
+        .map(|&(_, archetype, playbook)| (archetype, playbook))
+}
+
 /// Each setup's chase cap in basis points of `E`: its package's (`plan/impl/STR-31-setups.md` §2 —
 /// the discovery rule's entry archetype: Breakout 300, Recovery 150, Pullback 100; golden
 /// `golden_setup_packages`). A setup's pairs all sit in one package.
@@ -2536,6 +2582,66 @@ mod tests {
             "d3_downtrend_support_ladder_t4"
         );
         assert!(!OBSERVE_ONLY.contains(&"C5_H2_PULLBACK"));
+    }
+
+    /// [`SETUP_CATALOG`] against this file's hit sites: one row per listed setup, and every hit
+    /// states its setup's row — a literal code its own, a variable code (the A6 / A7 channels, the
+    /// C2 averages) the row of every code of its timing no literal site names.
+    #[test]
+    fn every_hit_states_its_catalog_row() {
+        let listed: std::collections::BTreeSet<&str> =
+            SETUP_TIMINGS.iter().map(|(s, _)| *s).collect();
+        let cataloged: std::collections::BTreeSet<&str> =
+            SETUP_CATALOG.iter().map(|(s, _, _)| *s).collect();
+        assert_eq!(cataloged, listed);
+        assert_eq!(
+            cataloged.len(),
+            SETUP_CATALOG.len(),
+            "a setup is cataloged twice"
+        );
+        let archetype_named = |name: &str| match name {
+            "Breakout" => Archetype::Breakout,
+            "Retest" => Archetype::Retest,
+            "Pullback" => Archetype::Pullback,
+            "Support" => Archetype::Support,
+            "Reversal" => Archetype::Reversal,
+            "Event" => Archetype::Event,
+            other => panic!("no archetype {other}"),
+        };
+        let source = include_str!("setups.rs");
+        let from = source.find("pub fn scan(").expect("scan");
+        let to = source.find("// ── forward tracking").expect("tracking");
+        let judge = &source[from..to];
+        let mut literal = std::collections::BTreeSet::new();
+        let mut variable: Vec<(Timing, Archetype, String)> = Vec::new();
+        for site in judge.split("ctx.hit(").skip(1) {
+            let args: Vec<&str> = site.splitn(5, ',').take(4).map(str::trim).collect();
+            let archetype = archetype_named(args[1].rsplit("::").next().expect("archetype"));
+            let playbook = args[2].trim_matches('"').to_string();
+            let timing = timing_named(args[3].rsplit("::").next().expect("timing"));
+            if let Some(code) = args[0].strip_prefix('"').and_then(|a| a.strip_suffix('"')) {
+                assert_eq!(
+                    catalog(code),
+                    Some((archetype, playbook.as_str())),
+                    "{code}"
+                );
+                literal.insert(code);
+            } else {
+                variable.push((timing, archetype, playbook));
+            }
+        }
+        for (code, timing) in SETUP_TIMINGS {
+            if literal.contains(code) {
+                continue;
+            }
+            let (archetype, playbook) = catalog(code).expect("cataloged");
+            let sites: Vec<&(Timing, Archetype, String)> =
+                variable.iter().filter(|(t, _, _)| *t == timing).collect();
+            assert!(!sites.is_empty(), "{code}: no hit site of its timing");
+            for (_, a, p) in sites {
+                assert_eq!((archetype, playbook), (*a, p.as_str()), "{code}");
+            }
+        }
     }
 
     /// Every setup the judge names has a chase cap and nothing else does (rule `.4`); the caps are

@@ -18,6 +18,7 @@ import { parseMark, parseWeek52, type MarkBlock, type Week52 } from './valuation
 import { parseEdgeStats, type EdgeStats } from './edge';
 import { parseMarketStructure, type MarketStructure } from './structure';
 import { parseChartPatterns, type ChartPatterns } from './patterns';
+import { parseSetupOverlay, type SetupOverlay } from './setups';
 import { parseZoneList, type ZoneList } from './zones';
 import {
   blankReasonRequired,
@@ -128,6 +129,8 @@ export interface Block {
   as_of: string | null;
   note: string | null;
   blank_reason: string | null;
+  /** 판단 권한(서버, 예: `CONTEXT_ONLY` = 러너가 읽지 않는 참고 구획) — 표면이 밝힌 구획만, 옛 서버·밝히지 않은 구획은 null. */
+  authority: string | null;
 }
 
 function parseBlock(value: unknown, path: string): Block {
@@ -139,6 +142,7 @@ function parseBlock(value: unknown, path: string): Block {
     as_of: timeOrNull(has(o, 'as_of', path), `${path}.as_of`),
     note: strOrNull(has(o, 'note', path), `${path}.note`),
     blank_reason: blankReasonRequired(o, path),
+    authority: strOrNull(opt(o, 'authority'), `${path}.authority`),
   };
 }
 
@@ -156,6 +160,7 @@ function parseEventBlock(value: unknown, path: string, sink: RowDefect[]): Event
     as_of: timeOrNull(has(o, 'as_of', path), `${path}.as_of`),
     note: strOrNull(has(o, 'note', path), `${path}.note`),
     blank_reason: blankReasonRequired(o, path),
+    authority: strOrNull(opt(o, 'authority'), `${path}.authority`),
     total: num(has(o, 'total', path), `${path}.total`),
     items: lenientList(has(o, 'items', path), `${path}.items`, (v, p) => parseEventRow(v, p, sink), sink, looseId('id')),
   };
@@ -451,6 +456,8 @@ export interface MetricEvaluation {
 
 /** 생산자 `analysis_scores` 의 `metric_evaluations.v1`(규칙 판본 `rule_version`). */
 export interface MetricEvaluations {
+  /** 판단 권한(서버 `CONTEXT_ONLY` — 러너가 읽지 않는 연구 판정) — 옛 서버면 null. */
+  authority: string | null;
   rule_version: string | null;
   as_of: string | null;
   universe_count: number | null;
@@ -486,6 +493,7 @@ export function parseMetricEvaluations(value: unknown, path: string): MetricEval
   if (value === null) return null;
   const o = obj(value, path);
   return {
+    authority: strOrNull(opt(o, 'authority'), `${path}.authority`),
     rule_version: strOrNull(opt(o, 'rule_version'), `${path}.rule_version`),
     as_of: timeOrNull(opt(o, 'as_of'), `${path}.as_of`),
     universe_count: numOrNull(opt(o, 'universe_count'), `${path}.universe_count`),
@@ -669,7 +677,7 @@ function parseSectionBody(section: InstrumentSection, value: unknown, path: stri
     case 'financials': {
       const comparison: Block = 'comparison' in o ? block('comparison') : {
         value: null, evidence_section: 'fundamentals', health: null, as_of: null, note: null,
-        blank_reason: '현재 서버 판본이 최근 분기·TTM 계산 근거를 제공하지 않습니다',
+        blank_reason: '현재 서버 판본이 최근 분기·TTM 계산 근거를 제공하지 않습니다', authority: null,
       };
       parseFinancialComparison(comparison.value, `${path}.comparison.value`);
       return {
@@ -859,6 +867,8 @@ export interface ChartOverlays {
   structure: MarketStructure | null;
   /** 차트 패턴(일봉 스캔 검출기의 두 선, 관측 전용) — 옛 서버면 null. */
   patterns: ChartPatterns | null;
+  /** 셋업(STR-31 §6 — 러너가 매매하는 셋업의 기하·상태, 일봉만) — 옛 서버면 null. */
+  setups: SetupOverlay | null;
   /** 조건부 빈도(MEA-16, 관측 전용, 일봉) — 옛 서버면 null. */
   edge_stats: EdgeStats | null;
   blank_reason: string | null;
@@ -965,6 +975,7 @@ function parseOverlays(value: unknown, path: string, bars: number): ChartOverlay
     zones: parseZoneList(opt(o, 'zones'), `${path}.zones`),
     structure: parseMarketStructure(opt(o, 'structure'), `${path}.structure`),
     patterns: parseChartPatterns(opt(o, 'patterns'), `${path}.patterns`),
+    setups: parseSetupOverlay(opt(o, 'setups'), `${path}.setups`),
     edge_stats: parseEdgeStats(opt(o, 'edge_stats'), `${path}.edge_stats`),
     blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
   };
@@ -1455,7 +1466,15 @@ export interface QuickData {
   name_blank_reason: string | null;
   header: { sector: string | null; industry: string | null; corp_class: string | null; snapshot: Block; valuation: Block } | null;
   analysis_blank_reason: string | null;
-  mini: { bars: Bar[] | null; bars_blank_reason: string | null; last_trade_date: string | null; completeness: Completeness; completeness_blank_reason: string | null };
+  mini: {
+    bars: Bar[] | null;
+    bars_blank_reason: string | null;
+    last_trade_date: string | null;
+    completeness: Completeness;
+    completeness_blank_reason: string | null;
+    /** 미니 차트의 셋업(STR-31 §6 `mini.overlays.setups` — 같은 item, 마지막 봉 기준 준비) — 옛 서버면 null. */
+    setups: SetupOverlay | null;
+  };
   bot: {
     runtime_source: InstrumentSource;
     tracked: boolean | null;
@@ -1567,6 +1586,10 @@ export function parseQuick(raw: unknown): QuickEnvelope {
         last_trade_date: dateOrNull(has(m, 'last_trade_date', path), `${path}.mini_chart.last_trade_date`),
         completeness: oneOf(has(m, 'completeness', path), `${path}.mini_chart.completeness`, COMPLETENESS),
         completeness_blank_reason: strOrNull(has(m, 'completeness_blank_reason', path), `${path}.mini_chart.completeness_blank_reason`),
+        setups: (() => {
+          const mo = opt(m, 'overlays');
+          return mo === null || mo === undefined ? null : parseSetupOverlay(opt(obj(mo, `${path}.mini_chart.overlays`), 'setups'), `${path}.mini_chart.overlays.setups`);
+        })(),
       },
       bot: {
         runtime_source: parseInstrumentSource(has(b, 'runtime_source', bp), `${bp}.runtime_source`),

@@ -40,6 +40,8 @@
         "kst_date": "2026-09-25",
         "nav_krw": null,
         "observed_at": "2026-09-25T05:58:30.000000Z",
+        "restated_from": null,
+        "schema_version": "capital_snapshot.v1",
         "status": "FX_UNUSABLE"
       },
       "capital_blank_reason": null
@@ -183,6 +185,8 @@
           "date": "2026-09-24",
           "fx_status": "OK",
           "nav_krw": "3700000.50",
+          "restated_from": null,
+          "schema_version": "capital_snapshot.v1",
           "status": "OK"
         },
         {
@@ -192,6 +196,8 @@
           "date": "2026-09-25",
           "fx_status": "STALE",
           "nav_krw": null,
+          "restated_from": null,
+          "schema_version": "capital_snapshot.v1",
           "status": "FX_UNUSABLE"
         }
       ],

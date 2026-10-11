@@ -716,6 +716,12 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // The display valuation only: the decision side keeps attributing
             // an instrument by the views it arrived on.
             runner.place_instruments(config.instrument_markets());
+            // The gate preview the observation recorder below keeps for the desk
+            // (`composition::gate_preview`, parity 5): never a decision.
+            runner.set_gate_preview(Some((
+                crate::composition::gate_preview::PREVIEW_EVERY_NS,
+                config.preview_quotes()?,
+            )));
             let mut booted = serde_json::json!({
                 "event": "SHADOW_RUNNER_BOOTED", "config_sha256": config.sha256(),
                 "release_identity": release, "tick_seq": runner.tick_seq(),
@@ -770,6 +776,9 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             format!("stock-runtime:{}", std::process::id()),
         )
     });
+    // The runner's tick-only observations, kept for the desk (`runner_observations`, parity 4).
+    let mut observations = matches!(evidence, Evidence::Runner { .. })
+        .then(|| crate::runner_observations::ObservationRecorder::new(&options.directory));
     let mut paper_log = PaperVenueLog::new();
     let mut paper_file = None;
     let mut shadow_execd = match shadow {
@@ -1223,6 +1232,12 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         Ok(Some(line)) => eprintln!("{line}"),
                         Ok(None) => {}
                         Err(_) => eprintln!("shadow runner tick log line refused"),
+                    }
+                    if let Some(line) = observations
+                        .as_mut()
+                        .and_then(|o| o.record(&report, runner))
+                    {
+                        eprintln!("{line}");
                     }
                     for (name, provenance) in &report.daily_opened {
                         daily_feed_line(name, provenance);

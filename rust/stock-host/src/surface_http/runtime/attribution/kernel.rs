@@ -510,10 +510,10 @@ pub fn classify(
 /// package without a detector rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryPath {
-    /// `DETECTOR` · `DISCOVERY_AXIS` · `UNKNOWN`.
+    /// `DETECTOR` · `DISCOVERY_AXIS` · `SETUP` · `UNKNOWN`.
     pub kind: &'static str,
-    /// The detector code (`MOMENTUM_52W`, `RECTANGLE`), the axis code, or
-    /// `UNKNOWN`.
+    /// The detector code (`MOMENTUM_52W`, `RECTANGLE`), the axis code, the
+    /// setup pair (`A2_BOX_BREAKOUT_T2`, STR-31), or `UNKNOWN`.
     pub code: String,
     /// Where the code came from.
     pub basis: &'static str,

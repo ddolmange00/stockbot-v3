@@ -17,6 +17,8 @@
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import Term from '../../widgets/Term.svelte';
+  import ObserveMark from '../../widgets/state/ObserveMark.svelte';
+  import { commonObserve } from '../../widgets/state/observe';
   import Section from '../auto/Section.svelte';
   import ChartPanel from './ChartPanel.svelte';
   import DisclosureList from './DisclosureList.svelte';
@@ -26,6 +28,7 @@
   import SelectionQuality from './SelectionQuality.svelte';
   import OutlookPanel from './OutlookPanel.svelte';
   import PlanBlock from './PlanBlock.svelte';
+  import RunnerGateLine from './RunnerGateLine.svelte';
   import { PlanTracker } from './plan.svelte';
   import { mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
   import ScenarioCard from './ScenarioCard.svelte';
@@ -136,6 +139,7 @@
     <div class="full">
     <Section id="summary" title="종목 요약">
       <PlanBlock plan={planData} error={plan.error} pending={plan.pending} since={plan.since} onretry={() => plan.retry()} />
+      <RunnerGateLine {market} {symbol} />
       {#if body}
         {#if typeof inputCandidateId === 'string'}
           <p class="line">후보 입력 {inputCandidateId} · 후보 기준 시각 {typeof inputCandidateCutoff === 'string' ? kstStamp(inputCandidateCutoff, now.minute) : '시각 미확인'} · 이후 분석과 당시 선정 판단을 구분</p>
@@ -186,7 +190,7 @@
 {:else}
   <div class="ov">
     <div class="main">
-    <Section id="metrics" title="지표 판정">
+    <Section id="metrics" title="지표 판정" observe={body?.metric_evaluations?.authority ?? null}>
       {#if !body && headPending}
         <SkKeyValues labels={SUMMARY_ROWS} label="1단 분석" since={headSince} />
       {:else}
@@ -213,7 +217,7 @@
         <summary>근거 펼쳐 보기 — 지평 점수 상세 · 슬리브 신호 · 사업 개요</summary>
         {#if body.horizon_scores}
           {@const hs = body.horizon_scores}
-          <h3 class="sub">지평 점수 <span class="dim">— 연구용 사전 점수(주문 입력 아님) · 지평끼리 합산하지 않음{#if hs.analysis_basis} · {say('outlookBasis', hs.analysis_basis)}{/if}{#if hs.pit_cutoff} · 분석 기준 {kstStamp(hs.pit_cutoff, now.minute)}{/if}</span></h3>
+          <h3 class="sub">지평 점수 <ObserveMark code={hs.authority} /> <span class="dim">— 지평끼리 합산하지 않음{#if hs.analysis_basis} · {say('outlookBasis', hs.analysis_basis)}{/if}{#if hs.pit_cutoff} · 분석 기준 {kstStamp(hs.pit_cutoff, now.minute)}{/if}</span></h3>
           {#if hs.filing_risk_status === 'UNKNOWN'}<p class="line">공시 위험 판단 미확인 — 중요도만으로 위험을 확정하지 않음</p>{/if}
           {#if hs.daily_basis}
             {#if hs.analysis_reprocessing}
@@ -241,7 +245,7 @@
           </dl>
         {/if}
         {#if body.sleeves}
-          <h3 class="sub">슬리브 신호 · 반대 근거 <span class="dim">— 관찰 전용</span></h3>
+          <h3 class="sub">슬리브 신호 · 반대 근거 <ObserveMark code={commonObserve(body.sleeves.map((s) => s.authority))} /></h3>
           {#each body.sleeves as s, i (s.sleeve ?? i)}
             <div class="sleeve">
               <p><b><Term domain="researchSleeve" code={s.sleeve} /></b> · <Term domain="sleeveStatus" code={s.status} /></p>
@@ -268,7 +272,7 @@
     {/if}
 
     {#if market === 'KR'}
-      <Section id="flowdays" title="투자자 수급">
+      <Section id="flowdays" title="투자자 수급" observe={flow?.investor_flow.authority ?? null}>
         <FlowDays daily={flow?.investor_daily ?? null} blank={flow?.investor_blank_reason ?? null} href={flowHref} />
       </Section>
     {/if}

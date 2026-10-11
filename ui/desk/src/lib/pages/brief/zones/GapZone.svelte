@@ -6,6 +6,7 @@
   import { desk } from '../../../data/client.svelte';
   import { now } from '../../../now.svelte';
   import SkKeyValues from '../../../widgets/skeleton/SkKeyValues.svelte';
+  import ObserveMark from '../../../widgets/state/ObserveMark.svelte';
   import { say } from '../../../glossary';
   import { tip } from '../../../shell/tooltip.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
@@ -38,8 +39,8 @@
         {#if blankBody}
           <p class="none">예보 없음</p>
           <p class="why">{g.state.blank_reason ?? '사유 미제공'}</p>
-          <p class="st" use:tip={[g.state.status, g.authority].filter(Boolean).join(' · ') || null}>
-            {say('status', g.state.status, '상태 미상')}{g.authority ? ` · ${say('authority', g.authority)} — 매매 판단에 쓰지 않음` : ''}
+          <p class="st" use:tip={g.state.status ?? null}>
+            {say('status', g.state.status, '상태 미상')} <ObserveMark code={g.authority} />
           </p>
         {:else}
           <dl class="kv">
@@ -49,7 +50,7 @@
           </dl>
           <p class="st">
             모델 <span class="mono">{g.model_version ?? '—'}</span> · 학습 {g.n_train ?? '—'}세션 · MAE {num(g.walk_forward_mae)} · 방향 적중
-            {num(g.direction_hit_rate)}{g.authority ? ` · ${say('authority', g.authority)}` : ''}
+            {num(g.direction_hit_rate)} <ObserveMark code={g.authority} />
           </p>
         {/if}
       {/snippet}

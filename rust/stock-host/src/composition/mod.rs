@@ -15,6 +15,7 @@ pub mod disclosure;
 pub mod discovery;
 mod dispatch;
 pub mod forecast_inputs;
+pub mod gate_preview;
 pub mod hot_set;
 mod identity;
 mod input;

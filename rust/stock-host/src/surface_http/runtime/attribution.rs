@@ -19,6 +19,7 @@
 //! | funnel | `candidate_record` (`CandidateRecordWire`): scenario attached, entry state reached `TRIGGERED`, a lot pinned to it, the terminal reason |
 //! | refusals | `no_trade_record` + `no_trade_outcome` (`no_trade_forward_d1.v1`, gross of fees) |
 //! | completed daily bars · calendar | the deployment's daily history (`ShadowConfig::daily_history_reader` → the runner's `LakeDailyBackfill` into a bar store) |
+//! | a setup candidate's entry path | its structural scope `D1_SETUP_<SETUP>_<Tn>` read through `DiscoveryRule::pair_of_scope` (STR-31, `chart::setups::pair_of`): path `SETUP`, code = the pair (`A2_BOX_BREAKOUT_T2`) |
 //! | the S04 detector of a candidate | **not recorded by the runner** — recomputed with the runner's own `derive::lane_breakout` on the completed bars through the detection day; kept only when the recomputed detection's instant is the candidate's discovery instant, otherwise `UNKNOWN` with the reason (`gaps.detector_record`) |
 
 pub mod kernel;
@@ -527,7 +528,16 @@ fn read_market(
                 Some(EntryState::Triggered | EntryState::OrderPending | EntryState::Active)
             );
             let detects = record.id.structural_scope() == D1_BREAKOUT_SCOPE;
-            let path = if detects {
+            // A setup candidate's path is its pair (STR-31: the scope names it).
+            let setup = crate::surface_http::analysis::chart::setups::pair_of(&c);
+            let path = if let Some((setup, timing)) = setup {
+                EntryPath {
+                    kind: "SETUP",
+                    code: format!("{setup}_{}", timing.short()),
+                    basis: "STRUCTURAL_SCOPE",
+                    blank_reason: None,
+                }
+            } else if detects {
                 EntryPath::unknown("검출기 재계산 전")
             } else {
                 EntryPath {

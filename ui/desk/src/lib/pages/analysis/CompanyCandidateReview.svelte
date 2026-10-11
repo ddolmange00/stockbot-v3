@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { CompanyCandidateReview } from '../../data/companyCandidateReview';
+  import { CANDIDATE_REVIEW_AUTHORITY, type CompanyCandidateReview } from '../../data/companyCandidateReview';
+  import ObserveMark from '../../widgets/state/ObserveMark.svelte';
   import { say } from '../../glossary';
   import { kstShort } from './view';
   let { value }: { value: CompanyCandidateReview | null | undefined } = $props();
@@ -33,12 +34,12 @@
 </script>
 
 <article>
-  <h3>원 후보의 관찰 조건</h3>
+  <h3>원 후보의 관찰 조건 <ObserveMark code={value ? CANDIDATE_REVIEW_AUTHORITY : null} /></h3>
   {#if !value}
     <p>이 연구에는 원 스캔 조건이 보존되지 않았습니다. 전체 유니버스의 후보 없음 판정이 아닙니다.</p>
   {:else}
     <p>{value.name} · {value.symbol} · {value.market}</p>
-    <p class="basis">원 분석 기준 {kstShort(value.cutoff)} · 관찰 전용 · 매매 가중 0</p>
+    <p class="basis">원 분석 기준 {kstShort(value.cutoff)}</p>
     <p>기업별 매크로 적합성과 현재 전략 진입 자격은 아직 평가하지 않았습니다.</p>
     {#if value.reason}<p>{reason(value.reason)}</p>{/if}
     <p class="basis">원 분석 가격 {value.price ?? '미확인'} · {value.priceAsOf ? kstShort(value.priceAsOf) : '가격시각 미확인'}</p>

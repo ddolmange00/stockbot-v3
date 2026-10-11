@@ -29,6 +29,24 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
     expect(parsed.data.content.body.comparison.blank_reason).toContain('서버 판본');
     expect(parsed.data.content.body.periods.value).toEqual(wire.data.body.periods && (wire.data.body.periods as { value: unknown }).value);
   });
+  it('연구 구획의 판단 권한(`authority`)은 서버가 실을 때만 옮기고, 옛 서버는 null — 화면이 만들지 않는다(정합 2)', () => {
+    const wire = golden({ kind: 'overview', market: 'KR', symbol: '005930', section: 'flow' }) as { data: { body: Record<string, Record<string, unknown>> } };
+    wire.data.body.short_interest.authority = 'CONTEXT_ONLY';
+    delete wire.data.body.credit_balance.authority;
+    const flow = parseOverview(wire);
+    if (flow.data.content?.section !== 'flow') throw new Error('flow');
+    expect(flow.data.content.body.short_interest.authority).toBe('CONTEXT_ONLY');
+    expect(flow.data.content.body.credit_balance.authority).toBeNull();
+    const ov = golden({ kind: 'overview', market: 'KR', symbol: '005930', section: 'overview' }) as { data: { body: Record<string, Record<string, unknown>> } };
+    ov.data.body.metric_evaluations.authority = 'CONTEXT_ONLY';
+    const parsed = parseOverview(ov);
+    if (parsed.data.content?.section !== 'overview') throw new Error('overview');
+    expect(parsed.data.content.body.metric_evaluations?.authority).toBe('CONTEXT_ONLY');
+    delete ov.data.body.metric_evaluations.authority;
+    const old = parseOverview(ov);
+    if (old.data.content?.section !== 'overview') throw new Error('overview');
+    expect(old.data.content.body.metric_evaluations?.authority).toBeNull();
+  });
   it('분석 정본 7탭 · 차트 · 러너 사실 · P-01 이 두 시장 모두 가드를 통과한다', () => {
     for (const [market, symbol] of MARKETS) {
       for (const section of SECTIONS) {

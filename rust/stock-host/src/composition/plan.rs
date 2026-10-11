@@ -1563,10 +1563,6 @@ impl Prepared<'_> {
 pub(crate) struct Refusal {
     /// The gate that refused (`Gate::code`): what a reader of a refusal
     /// tells apart without parsing `condition` — the row does not carry it.
-    #[expect(
-        dead_code,
-        reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
-    )]
     pub(crate) gate: Gate,
     /// The §15 reason.
     pub(crate) reason: NoTradeReason,
@@ -1610,10 +1606,6 @@ pub(crate) enum Gate {
 
 impl Gate {
     /// The gate table's number (`2` `3` `4` `5` `4T` `6`).
-    #[expect(
-        dead_code,
-        reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
-    )]
     pub(crate) const fn code(self) -> &'static str {
         match self {
             Gate::Account => "2",
@@ -2475,10 +2467,6 @@ fn batch_checks(input: &PlanInput<'_>) -> Result<i64, PlanError> {
 /// # Errors
 ///
 /// What would refuse [`plan`]'s whole batch: gate 0.
-#[expect(
-    dead_code,
-    reason = "the seam of the gate preview (STR-31, 5a), which calls it once WP-D is in"
-)]
 pub(crate) fn judge_one(
     draft: &EntryIntentDraft,
     input: &PlanInput<'_>,

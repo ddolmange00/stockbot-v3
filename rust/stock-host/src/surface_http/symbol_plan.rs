@@ -31,6 +31,16 @@
 //! The last price is the latest completed daily close (the lake has no
 //! intraday bars), as in the scenario route; `gaps[]` says so.
 //!
+//! **Whose account** (desk <-> runner parity 6, lead 97 2026-10-11).
+//! `basis.account` states it: the plan's quantities are always the reference
+//! account's ("The §4-1 plan" below — no account is read here). The runner's
+//! own account, axes and ADV cap size only its candidates, in its gate preview
+//! (`ui.runtime_gates.v1`), which the desk shows under this plan; the line
+//! says whether the runner holds one on the instrument (any package —
+//! `runner_candidates`, the open candidates `ui.runtime_instrument.v1` reads),
+//! "러너 후보 아님 — 참조 계좌 계획" when it holds none, and why it cannot
+//! tell when the runner's source was not read.
+//!
 //! **Price basis.** The bars are the lake's completed `D1` rows read as the
 //! runner's daily facts read them (`composition/derive.rs`, "The price
 //! basis"), through the same functions (`scenario::lanes_on_basis`: the
@@ -240,6 +250,9 @@ pub struct RunnerView {
     /// (`ui.runtime_instrument.v1` `session_floor`, a published
     /// `runner_session_floor` row); `None` when it published none.
     pub floor: Option<Value>,
+    /// Every open candidate the runner holds on the instrument, any package
+    /// (`ui.runtime_instrument.v1` `open`), by id; `None` = not read.
+    pub open: Option<Vec<String>>,
 }
 
 impl RunnerView {
@@ -281,6 +294,14 @@ impl RunnerView {
             weakened: None,
             floor: (data["session_floor"]["status"].as_str() == Some("READY"))
                 .then(|| data["session_floor"].clone()),
+            open: (source["status"].as_str() == Some("READY")).then(|| {
+                data["open"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|row| row["candidate_id"].as_str().map(str::to_string))
+                    .collect()
+            }),
         }
     }
 
@@ -1762,6 +1783,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         "fresh": fresh,
         "coordinates": coords.as_ref().map(|c| c.source),
         "evaluated_at": scenario::at(input.now_ns),
+        "account": account_value(input.runner),
     });
     let mut out = json!({
         "rule": PLAN_RULE,
@@ -1794,6 +1816,30 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     let summary = summary_lines(market, &out, close, &as_of_date, &s04);
     out["summary"] = Value::Array(summary);
     out
+}
+
+/// Whose account the plan's quantities are (module doc, "Whose account"):
+/// always the reference account; whether the runner holds a candidate on the
+/// instrument, whose real-account sizing is its gate preview's.
+fn account_value(runner: &RunnerView) -> Value {
+    let open = runner.open.as_ref();
+    json!({
+        "code": "REFERENCE_ACCOUNT",
+        "runner_candidates": open.map(Vec::len),
+        "text": match open {
+            Some(ids) if !ids.is_empty() => {
+                "러너 후보 있음 — 이 계획의 수량은 참조 계좌의 것, 러너 실계좌 수량은 '러너 게이트 지금'"
+            }
+            Some(_) => "러너 후보 아님 — 참조 계좌 계획",
+            None => "참조 계좌 계획 — 러너 후보인지 읽지 못함",
+        },
+        "blank_reason": open.is_none().then(|| {
+            runner
+                .blank_reason
+                .clone()
+                .unwrap_or_else(|| format!("러너 원천 {}", runner.status))
+        }),
+    })
 }
 
 /// The package facts the plan names.

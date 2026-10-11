@@ -26,6 +26,7 @@ function overlays(ts: number[]): ChartOverlays {
     zones: null,
     structure: null,
     patterns: null,
+    setups: null,
     edge_stats: null,
     blank_reason: null,
   };

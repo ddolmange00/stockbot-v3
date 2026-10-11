@@ -6,6 +6,7 @@
 import type { ChartOverlays } from '../../data/instrument';
 import type { OverlayShow } from './CandleChart.svelte';
 import { patternLegend } from './patterns';
+import { focused, setupLegend } from './setups';
 import { numberText, priceText } from './view';
 
 export type OverlayKey = keyof OverlayShow;
@@ -14,6 +15,8 @@ export interface LegendValue {
   text: string;
   /** 선 색(CSS 값) — 이동평균 창별 색처럼 값마다 다른 것만. */
   color?: string;
+  /** 셋업 검색에서 고른 셋업의 줄(굵게). */
+  strong?: boolean;
 }
 
 export interface LegendRow {
@@ -34,10 +37,12 @@ export interface IndicatorDef {
   desc: string;
 }
 
-/** 지표 창 한 줄 — 정의 + 지금 켜짐 + 그릴 값이 없는 사유(서버, 있으면 끌 수 없다). */
+/** 지표 창 한 줄 — 정의 + 지금 켜짐 + 그릴 값이 없는 사유(서버, 있으면 끌 수 없다) + 서버가 밝힌 역할(`role`, 관측 표지). */
 export interface IndicatorItem extends IndicatorDef {
   on: boolean;
   off: string | null;
+  /** 서버 겹침의 `role`(예: `OBSERVE_ONLY` = 러너가 읽지 않음) — 밝히지 않은 겹침은 null. */
+  observe: string | null;
 }
 
 export const INDICATORS: readonly IndicatorDef[] = [
@@ -48,8 +53,9 @@ export const INDICATORS: readonly IndicatorDef[] = [
   { key: 'zones', label: '지지·저항 존', group: '레벨', desc: '스윙·거래 군집으로 만든 띠 — 진할수록 근거가 많고, 점선은 이탈·역할 전환' },
   { key: 'profile', label: '매물대', group: '레벨', desc: '가격대별 거래량 — 가장 진한 칸이 거래 집중 가격' },
   { key: 'swings', label: '스윙 선', group: '레벨', desc: '가장 가까운 확정 스윙 고점·저점' },
-  { key: 'patterns', label: '차트 패턴', group: '구조', desc: '삼각형·쐐기·채널 7종(일봉 스캔 검출기, 관측 전용)' },
-  { key: 'structure', label: '구조 표식', group: '구조', desc: 'BOS·CHoCH·스윕·추세선 돌파·동일 고저(관측 전용)' },
+  { key: 'setups', label: '셋업', group: '구조', desc: '러너가 매매하는 셋업 — 최근 60봉을 레이크와 같은 규칙으로 판정해 진입선(E)·무효선(X)·하드 손절(H)과 판정 기하, 마지막 판정 뒤 5봉으로 상태(일봉)' },
+  { key: 'patterns', label: '차트 패턴', group: '구조', desc: '삼각형·쐐기·채널 7종(일봉 스캔 검출기) — 매매 규칙 아님' },
+  { key: 'structure', label: '구조 표식', group: '구조', desc: 'BOS·CHoCH·스윕·추세선 돌파·동일 고저' },
   { key: 'orderBlocks', label: '오더블록', group: '구조', desc: '큰 이탈 직전 반대 봉의 가격대(살아 있는 것만)' },
   { key: 'fvg', label: 'FVG', group: '구조', desc: '세 봉 사이 가격 공백(살아 있는 것만, 일봉은 주봉 포함)' },
   { key: 'rsi', label: 'RSI', group: '아래 칸', desc: '와일더 RSI 14 — 가격 아래 칸, 70·30 기준선' },
@@ -65,18 +71,18 @@ const at = (xs: readonly (number | null)[] | undefined, i: number | null): numbe
 const num = (v: number | null): string => (v === null ? '—' : numberText(v));
 
 /** 켜진 겹쳐 보기의 범례 줄 — 순서는 지표 창 순서, 값이 없는 겹침은 줄을 만들지 않는다(사유는 지표 창에). */
-export function legendRows(ov: ChartOverlays | null, show: OverlayShow, index: number | null, unit = '봉'): LegendRow[] {
+export function legendRows(ov: ChartOverlays | null, show: OverlayShow, index: number | null, unit = '봉', setupFocus: string | null = null): LegendRow[] {
   if (!ov) return [];
   const rows: LegendRow[] = [];
   for (const def of INDICATORS) {
     if (!show[def.key] || PANE_KEYS.includes(def.key)) continue;
-    const row = rowFor(def, ov, index, unit);
+    const row = rowFor(def, ov, index, unit, setupFocus);
     if (row) rows.push(row);
   }
   return rows;
 }
 
-function rowFor(def: IndicatorDef, ov: ChartOverlays, i: number | null, unit: string): LegendRow | null {
+function rowFor(def: IndicatorDef, ov: ChartOverlays, i: number | null, unit: string, setupFocus: string | null): LegendRow | null {
   const base = { key: def.key, name: def.label };
   switch (def.key) {
     case 'ma':
@@ -124,6 +130,10 @@ function rowFor(def: IndicatorDef, ov: ChartOverlays, i: number | null, unit: st
     case 'patterns': {
       const items = ov.patterns?.items;
       return items?.length ? { ...base, args: '', values: items.map((p) => ({ text: patternLegend(p) })) } : null;
+    }
+    case 'setups': {
+      const items = ov.setups?.items;
+      return items?.length ? { ...base, args: '', values: items.map((s) => (focused(s, setupFocus) ? { text: setupLegend(s), strong: true } : { text: setupLegend(s) })) } : null;
     }
     case 'structure': {
       const s = ov.structure;

@@ -13,7 +13,7 @@ export type ReviewScope = (typeof REVIEW_SCOPES)[number];
 export const REVIEW_PERIODS = ['TODAY', 'WEEK', 'MONTH', 'ALL'] as const;
 export type ReviewPeriod = (typeof REVIEW_PERIODS)[number];
 
-const PATH_KINDS = ['DETECTOR', 'DISCOVERY_AXIS', 'UNKNOWN'] as const;
+const PATH_KINDS = ['DETECTOR', 'DISCOVERY_AXIS', 'SETUP', 'UNKNOWN'] as const;
 const VERDICT_STATUSES = ['FIRED', 'NOT_FIRED', 'INSUFFICIENT_SAMPLE'] as const;
 const SEVERITIES = ['WARN', 'INFO'] as const;
 const STAGES = ['SCENARIO', 'TRIGGER', 'FILL'] as const;

@@ -32,12 +32,15 @@ const predicate = (value: unknown, path: string): Predicate => {
   return { id: str(o.predicate_id, `${path}.predicate_id`), evaluator: str(o.evaluator, `${path}.evaluator`) };
 };
 
+/** 생산자 계약의 판단 권한(검증 값 — 다르면 파싱 실패). 화면의 관측 표지가 읽는다. */
+export const CANDIDATE_REVIEW_AUTHORITY = 'OBSERVATION_ONLY_NOT_SELECTION_OR_ENTRY';
+
 export function parseCompanyCandidateReview(value: unknown, analysisId: string | null, cutoff: string | null,
   path = 'candidate_review'): CompanyCandidateReview | null {
   if (value === undefined) return null; // Legacy absence, not an evaluated empty universe.
   const o = obj(value, path);
   if (o.schema !== 'company_candidate_review.v1' || o.rule_version !== 'company-candidate.v1.exact_source_conditions'
-      || o.authority !== 'OBSERVATION_ONLY_NOT_SELECTION_OR_ENTRY' || o.trade_weight !== 0 || 'source_inputs' in o
+      || o.authority !== CANDIDATE_REVIEW_AUTHORITY || o.trade_weight !== 0 || 'source_inputs' in o
       || o.strategy_eligibility !== 'NOT_EVALUATED_RUNTIME_CAPABILITIES_AND_ACTIVATION_REQUIRED'
       || o.macro_suitability !== 'NOT_EVALUATED_COMPANY_EXPOSURES_REQUIRED') fail(path, '원 후보 관찰 전용 공개 계약', value);
   const subject = obj(o.subject, `${path}.subject`), reference = obj(o.analysis_reference, `${path}.analysis_reference`);

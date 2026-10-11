@@ -157,8 +157,8 @@ fn link(kind: StepKind, item: &str, seq: u64, parent: Option<&str>) -> RunLink {
     }
 }
 
-/// One tick that opens the session's run and commits the held position.
-fn commit_position(world: &mut World) {
+/// One tick that opens the session's run and commits `state` and `sidecar` as the held position.
+fn commit_position_with(world: &mut World, state: PositionState, sidecar: Value) {
     let mut seq = world.runtime().runner_state().unwrap().issued_seq;
     seq += 1;
     let root = link(StepKind::CandidateTransition, "cand-held", seq, None);
@@ -181,8 +181,8 @@ fn commit_position(world: &mut World) {
             position_id: format!("{ACCOUNT_KR}:lot-1"),
             account_id: ACCOUNT_KR.into(),
             lot_id: LotId::new("lot-1").unwrap(),
-            state: held_state(),
-            sidecar: sidecar(),
+            state,
+            sidecar,
             applied_cursor: 0,
             expected_row_version: None,
         }],
@@ -195,6 +195,11 @@ fn commit_position(world: &mut World) {
 }
 
 fn fixture() -> World {
+    fixture_with(held_state(), sidecar())
+}
+
+/// [`fixture`], committing `state` and `sidecar` as the runner's position.
+fn fixture_with(state: PositionState, sidecar: Value) -> World {
     let mut world = World::new();
     let now = world.tick();
     world
@@ -260,7 +265,7 @@ fn fixture() -> World {
         20,
     );
     assert_eq!(world.local_qty(), 4);
-    commit_position(&mut world);
+    commit_position_with(&mut world, state, sidecar);
     world
 }
 
@@ -430,4 +435,96 @@ fn without_execds_fills_today_is_unknown_never_zero() {
     assert!(today["blank_reason"].is_string(), "{today}");
     // The risk budget needs no execution file.
     assert_eq!(kr["risk_budget"]["used"], "500");
+}
+
+/// Desk <-> runner parity (2026-10-11, item 3): a held lot's management view
+/// carries what the runner keeps beside the reducer — the §4-1 re-arm ledger
+/// (each leg's sent day, the cancelled end of one, the Horizon, why re-arming
+/// is over) and the LIVE-12 capital-action flags — and the position row the
+/// reducer's applied rebase (a 2-for-1 split, provisional until the broker
+/// shows 8 shares). All as the runner's own serialized types state them; a lot
+/// none of it reached states none.
+#[test]
+fn a_lot_states_its_re_arm_ledger_capital_action_flags_and_rebase() {
+    use stock_domain::quality::Quality;
+    use stock_domain::time::{Deadline, DeadlineClass, MissPolicy};
+    use stock_position::{
+        HoldPolicy, PolicyContext, PositionEvent, PromotionGate, reduce_position,
+    };
+
+    let ctx = PolicyContext::new(
+        Quality::Healthy,
+        Deadline::new(
+            500,
+            DeadlineClass::PmProtection,
+            MissPolicy::FallbackProtection,
+        )
+        .unwrap(),
+        PromotionGate::blocked(),
+    )
+    .unwrap();
+    let split = PositionEvent::CorporateAction {
+        ordering: ordering(5),
+        action_id: "massive_ca:split:005930:e0".to_string(),
+        revision: 0,
+        ex_date: 19_677, // 2023-11-16
+        qty_num: 2,
+        qty_den: 1,
+    };
+    let rebased = reduce_position(&held_state(), &split, &ctx, &HoldPolicy)
+        .unwrap()
+        .next;
+    let mut memory = sidecar();
+    memory["ladder"] = json!({
+        "main_intent": "i-main",
+        "main_filled": false,
+        "main_settled": false,
+        "exit_wanted": false,
+        "horizon_ns": BASE_NS + 10 * 86_400_000_000_000,
+        "leg_sent_on": {"i-leg2": "2023-11-15", "i-leg3": "2023-11-15"},
+        "leg_ended_at": {"i-leg2": BASE_NS + 3_600_000_000_000},
+        "rearm_off": "KILL",
+    });
+    memory["ca_refused"] = json!(true);
+    memory["ca_suspect_since"] = json!(BASE_NS + 1_800_000_000_000);
+
+    let world = fixture_with(rebased, memory);
+    let data = auto(&config(&world), "KR", NOW_US);
+    let position = &data["positions"][0];
+    let m = &position["thesis"]["memory"];
+    assert_eq!(
+        position["thesis"]["blank_reason"],
+        Value::Null,
+        "{position}"
+    );
+    let legs = m["ladder_legs"].as_array().unwrap();
+    assert_eq!(legs.len(), 2, "{m}");
+    assert_eq!(legs[0]["intent_id"], "i-leg2");
+    assert_eq!(legs[0]["sent_on"], "2023-11-15");
+    assert!(legs[0]["ended_at"].is_string(), "{m}");
+    assert_eq!(legs[1]["intent_id"], "i-leg3");
+    assert_eq!(legs[1]["ended_at"], Value::Null);
+    assert!(m["ladder_horizon"].is_string());
+    assert_eq!(m["rearm_off"], "KILL");
+    assert_eq!(m["ca_refused"], true);
+    assert!(m["ca_suspect_since"].is_string());
+    let actions = position["capital_actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{position}");
+    assert_eq!(actions[0]["action_id"], "massive_ca:split:005930:e0");
+    assert_eq!(actions[0]["ex_date"], "2023-11-16");
+    assert_eq!(actions[0]["qty_factor"], "2/1");
+    assert_eq!(actions[0]["status"], "PROVISIONAL");
+    assert_eq!(actions[0]["corrections"], 0);
+
+    // The plain fixture's lot: no ladder, no flag, no rebase.
+    let world = fixture();
+    let data = auto(&config(&world), "KR", NOW_US);
+    let position = &data["positions"][0];
+    let m = &position["thesis"]["memory"];
+    assert_eq!(m["ladder_legs"], json!([]));
+    assert_eq!(m["ladder_horizon"], Value::Null);
+    assert_eq!(m["rearm_off"], Value::Null);
+    assert_eq!(m["ca_refused"], false);
+    assert_eq!(m["ca_suspect_since"], Value::Null);
+    assert_eq!(position["capital_actions"], json!([]));
 }

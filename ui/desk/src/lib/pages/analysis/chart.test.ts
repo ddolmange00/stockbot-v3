@@ -107,6 +107,19 @@ describe('큰 하루 변동 표지(서버 break_marks → 봉 자리·설명 줄
     expect(breakLines(pending)).toEqual(['검증 대기 · 종가 비 0.559', '검증 대기 — 팩트체크 전']);
     expect(breakLines(real)).toEqual(['검증됨 · 종가 비 1.9', '검증됨: 실제 시장 움직임', 'trial result', 'news · 신뢰도 HIGH · 확인 2026-10-10', 'https://example.com/a']);
   });
+  it('회사 교체(af IDENTITY_CHANGE) — 표지는 짧은 이름 + 서버 글자, 단절 표식은 서버 글자 그대로', () => {
+    const identity: BreakMark = {
+      trade_date: '2025-05-09', row_ts: null, status: 'VERIFIED_IDENTITY_CHANGE',
+      text: '검증됨: 회사 교체 — 이 세션 앞 봉은 다른 증권(이어 그리지 않음)', close_ratio: 0.41, verdict: null,
+    };
+    expect(breakLines(identity)).toEqual(['회사 교체 · 종가 비 0.41', '검증됨: 회사 교체 — 이 세션 앞 봉은 다른 증권(이어 그리지 않음)']);
+    const daily = ['2025-05-08', '2025-05-09'].map(bar);
+    const cut = {
+      trade_date: '2025-05-09', row_ts: null, reason: 'VERIFIED_IDENTITY_CHANGE',
+      text: '팩트체크로 확인된 회사 교체 — 이 세션 앞의 봉은 다른 증권이라 잇지 않음', action_kind: null, ex_date: null,
+    };
+    expect(cutMarks([cut], daily)).toEqual([{ index: 1, date: '2025-05-09', text: '팩트체크로 확인된 회사 교체 — 이 세션 앞의 봉은 다른 증권이라 잇지 않음' }]);
+  });
 });
 
 describe('가격 기준 단절 표식(서버 cuts → 봉 자리만)', () => {

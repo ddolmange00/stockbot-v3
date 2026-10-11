@@ -45,6 +45,7 @@
   import { requestLine } from './request';
   import { AnalysisRequestTracker } from './requestTracker.svelte';
   import ScenariosTab from './ScenariosTab.svelte';
+  import { setupFocus } from './setupFocus.svelte';
   import { field, priceText, signedPct } from './view';
 
   let { tab, market, symbol }: { tab: string; market: string | null; symbol: string | null } = $props();
@@ -84,13 +85,16 @@
   let tf = $state<ChartTf>('D1');
   let tfFor = '';
   $effect(() => {
-    // 다른 종목이면 일봉으로.
+    // 다른 종목이면 일봉으로. 셋업 검색에서 넘어온 강조도 그 종목을 보는 동안만.
     const key = `${market}/${symbol}`;
     if (key !== tfFor) {
       tfFor = key;
       tf = 'D1';
+      setupFocus.retain(market, symbol);
     }
   });
+  // 종목분석을 떠나면 셋업 강조를 잊는다(다음에 같은 종목을 열 때 남아 있지 않게).
+  $effect(() => () => setupFocus.clear());
   const intradayReq = $derived(
     mkt && symbol && tf !== 'D1' ? { kind: 'chart' as const, market: mkt, symbol, tf, ext: chartPrefs.ext } : null,
   );

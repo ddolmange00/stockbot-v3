@@ -27,6 +27,8 @@ export type SelectionQuality =
   | { kind: 'blank'; blankReason: string }
   | {
       kind: 'facts';
+      /** 판단 권한 — 계약상 늘 `OBSERVATION_WEIGHT_0`(검증된 값). 화면의 관측 표지가 읽는다. */
+      authority: 'OBSERVATION_WEIGHT_0';
       featureVersion: string;
       /** 판정한 D1 세션(YYYY-MM-DD). */
       session: string | null;
@@ -55,11 +57,12 @@ export function parseSelectionQuality(value: unknown, path: string): SelectionQu
   const o = obj(value, path);
   const blankReason = strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`);
   if (blankReason !== null) return { kind: 'blank', blankReason };
-  oneOf(has(o, 'authority', path), `${path}.authority`, ['OBSERVATION_WEIGHT_0'] as const);
+  const authority = oneOf(has(o, 'authority', path), `${path}.authority`, ['OBSERVATION_WEIGHT_0'] as const);
   const f = obj(has(o, 'factors', path), `${path}.factors`);
   const ineligible = has(o, 'ineligible', path);
   return {
     kind: 'facts',
+    authority,
     featureVersion: str(has(o, 'feature_version', path), `${path}.feature_version`),
     session: dateOrNull(has(o, 'session', path), `${path}.session`),
     cutoffAt: timeOrNull(has(o, 'cutoff_at', path), `${path}.cutoff_at`),
