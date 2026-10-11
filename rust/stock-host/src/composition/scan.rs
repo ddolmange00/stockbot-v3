@@ -796,18 +796,14 @@ impl ScanRuntime {
     }
 
     /// What the gate preview drafts `candidate` from: its latest decision
-    /// that waited, while the candidate still waits (`SCENARIO_READY`,
-    /// `WATCH` or `ARMED`); `None` before its first such decision of this
-    /// process and once it triggered, closed or was ordered.
-    #[expect(
-        dead_code,
-        reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
-    )]
+    /// that waited, while the candidate still waits ([`waits_for_entry`]);
+    /// `None` before its first such decision of this process and once it
+    /// triggered, closed or was ordered.
     pub(crate) fn preview_source(&self, candidate: &CandidateId) -> Option<&PreviewSource> {
         let record = self.candidates.get(candidate)?;
-        let waiting = record.state() == CandidateState::ScenarioReady
-            && matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed));
-        waiting.then(|| self.previews.get(candidate)).flatten()
+        waits_for_entry(record)
+            .then(|| self.previews.get(candidate))
+            .flatten()
     }
 
     /// Members that do not decide, with the reason: a broken identity or a
@@ -3104,10 +3100,6 @@ impl PreviewSource {
     }
 
     /// The [`DraftSource`] of this source over `abi`, the package's.
-    #[expect(
-        dead_code,
-        reason = "read by the gate preview (STR-31, 5a), which lands after WP-D"
-    )]
     pub(crate) fn draft_source<'a>(&'a self, abi: &'a SemanticAbiV1) -> DraftSource<'a> {
         DraftSource {
             strategy_id: &self.strategy_id,
@@ -3121,6 +3113,14 @@ impl PreviewSource {
             delivery_seq: self.delivery_seq,
         }
     }
+}
+
+/// Whether `record` waits for its entry — `SCENARIO_READY`, `WATCH` or
+/// `ARMED`: the candidates the gate preview judges
+/// ([`ScanRuntime::preview_source`], `gate_preview.rs`).
+pub(crate) fn waits_for_entry(record: &CandidateRecord) -> bool {
+    record.state() == CandidateState::ScenarioReady
+        && matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed))
 }
 
 /// The entry draft of `record`'s trigger on `scenario` (module doc, "Tape

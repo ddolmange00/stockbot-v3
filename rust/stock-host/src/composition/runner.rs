@@ -388,6 +388,7 @@ use super::forecast_inputs::{
     ForecastContext, RegimeReading, WindowRefusal, benchmark_basis, benchmark_regime,
     indicator_adv, indicator_rsi, sector_strength,
 };
+use super::gate_preview::{GatePreview, PreviewOutcome};
 use super::lake_daily::{LakeDailySource, RefusedRow};
 use super::lake_intraday::{self, IntradayHistory};
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
@@ -403,7 +404,7 @@ use super::plan::{
     InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket, PlanPolicy,
     SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SetupCapital, SizingContext,
     SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, account_suffix,
-    chase_archetype, entry_intent_id, plan, plan_starters, plans_starter, starter_draft,
+    chase_archetype, entry_intent_id, judge_one, plan, plan_starters, plans_starter, starter_draft,
     takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
@@ -411,7 +412,8 @@ use super::regular_sessions::{KrX1Reading, RegularReadReport, RegularSessionBook
 use super::runner_facts::{HeldFloor, hold_floor};
 use super::runner_inputs::{DesignationReading, LakeInputs};
 use super::scan::{
-    EntryIntentDraft, FamilyFact, ScanOutput, ScanRuntime, ScanSnapshot, fact_event_id,
+    DraftSource, EntryIntentDraft, FamilyFact, PlanFailure, PreviewSource, ScanOutput, ScanRuntime,
+    ScanSnapshot, draft_for, fact_event_id, waits_for_entry,
 };
 use super::setup_priority::SetupPriorityTable;
 use super::universe_gate::{GateInputs, UniverseExclusion, UniverseGate, completed_session};
@@ -1281,6 +1283,7 @@ pub struct TickReport {
     /// `tick.inputs` (①②③), `tick.accounts` (④ reads), `tick.execution`
     /// (④ events), `tick.manage` (⑤), `tick.decision_inputs` and `tick.scan`
     /// (⑥, deciding ticks), `tick.plan` (⑥½ ⑦), `tick.commit` (⑧),
+    /// `tick.preview` (⑧½, ticks that preview the gates — `gate_preview.rs`),
     /// `tick.seal` (⑨). REACTION spans the first six. `local.rs` hands them
     /// to `Sampler::note_stage`.
     pub stage_ns: Vec<(&'static str, u64)>,
@@ -1317,6 +1320,12 @@ pub struct TickReport {
     /// What the regular-session book read at the probes since the last
     /// report, per market.
     pub regular_sessions: Vec<(MarketId, RegularReadReport)>,
+    /// The gate preview of this tick (`gate_preview.rs`): what the planner
+    /// would make of each candidate waiting for its entry if it triggered
+    /// now, for the Shadow account of its market — after the commit, never in
+    /// it. `None` = the tick did not preview (off, not due, not deciding, or
+    /// its commit refused); else the whole set at the tick's instant.
+    pub gate_preview: Option<Vec<GatePreview>>,
 }
 
 /// One instrument-session's inputs as set ([`TickReport::session_inputs`]).
@@ -1392,6 +1401,7 @@ impl TickReport {
             x1_floors: Vec::new(),
             session_inputs: Vec::new(),
             regular_sessions: Vec::new(),
+            gate_preview: None,
         }
     }
 
@@ -1804,6 +1814,37 @@ impl AccountRead {
     }
 }
 
+/// A Shadow account the gate preview judges its market's waiting candidates
+/// for (`gate_preview.rs`), taken before the commit takes the tick's plans.
+struct PreviewAccount {
+    account: String,
+    market: MarketId,
+    /// The account's view less the reservations of this tick's exits and
+    /// entries — what the next tick's planner starts from — or why it could
+    /// not be formed.
+    view: std::result::Result<CapitalView, String>,
+    policy: PlanPolicy,
+    mode: ExecutionMode,
+}
+
+/// The Shadow accounts of `reads` as this tick's plans leave them, for the
+/// gate preview (`gate_preview.rs`, "The account as this tick left it").
+fn preview_accounts(reads: &[AccountRead], gathered: &Gathered) -> Vec<PreviewAccount> {
+    reads
+        .iter()
+        .filter(|read| read.is_shadow())
+        .map(|read| PreviewAccount {
+            account: read.key.account_id().to_owned(),
+            market: read.key.market(),
+            view: spent(&read.view, &gathered.exits)
+                .and_then(|view| spent(&view, &gathered.entries))
+                .map_err(|error| error.to_string()),
+            policy: read.policy.clone(),
+            mode: read.mode,
+        })
+        .collect()
+}
+
 /// What one tick commits, gathered as the producers answer.
 #[derive(Default)]
 struct Gathered {
@@ -1980,6 +2021,11 @@ pub struct Runner {
     /// A seed queued facts in common truth that the next tick must drain
     /// even when it applies no input ([`Runner::seed_intraday_due`]).
     intraday_drain_due: bool,
+    /// The gate preview's interval on the engine clock
+    /// ([`Runner::set_gate_preview`]); `None` = off.
+    gate_preview_every: Option<i64>,
+    /// The instant the gate preview last ran.
+    gate_preview_at: Option<i64>,
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -3212,6 +3258,8 @@ impl Runner {
             intraday_seeds,
             intraday_seeded: BTreeMap::new(),
             intraday_drain_due: false,
+            gate_preview_every: None,
+            gate_preview_at: None,
         };
         trace("restore");
         runner.warm_daily(earlier, &daily_generations, window)?;
@@ -3561,6 +3609,15 @@ impl Runner {
     /// The scan, as it stands.
     pub fn scan(&self) -> &ScanRuntime {
         &self.scan
+    }
+
+    /// Turns the gate preview (`gate_preview.rs`) on, at most once per
+    /// `every_ns` of the engine clock, or off (`None`, the default; a
+    /// non-positive interval is off too). It never changes a decision: the
+    /// local runner turns it on with its observation recorder.
+    pub fn set_gate_preview(&mut self, every_ns: Option<i64>) {
+        self.gate_preview_every = every_ns.filter(|every| *every > 0);
+        self.gate_preview_at = None;
     }
 
     /// Management, as it stands.
@@ -4723,6 +4780,10 @@ impl Runner {
         }
 
         stage_mark(clock, &mut stage_from, &mut report, "tick.plan")?;
+        // The gate preview's accounts, before the commit takes the tick's
+        // plans (`gate_preview.rs`).
+        let preview = (decides && self.gate_preview_due(now.unix_ns))
+            .then(|| preview_accounts(&reads, &gathered));
 
         // ⑧ one commit.
         let step = if drained || decisions.as_ref().is_some_and(|d| !d.is_empty()) {
@@ -4841,6 +4902,15 @@ impl Runner {
         report.session_inputs = std::mem::take(&mut self.inputs_set);
         report.regular_sessions = std::mem::take(&mut self.regular_read);
         stage_mark(clock, &mut stage_from, &mut report, "tick.commit")?;
+        // ⑧½ the gate preview (`gate_preview.rs`): after the commit, which
+        // cannot see it; a refused commit restored the scan — none then.
+        if let Some(accounts) = preview
+            && report.refused.is_none()
+        {
+            report.gate_preview = Some(self.preview_gates(&views, &accounts, at));
+            self.gate_preview_at = Some(now.unix_ns);
+            stage_mark(clock, &mut stage_from, &mut report, "tick.preview")?;
+        }
         // ⑨ sessions over: seal and register trials.
         self.seal_runs(host, now, &mut report)?;
         stage_mark(clock, &mut stage_from, &mut report, "tick.seal")?;
@@ -6713,6 +6783,212 @@ impl Runner {
             )?;
         }
         Ok(())
+    }
+
+    /// Whether the gate preview is due at `now_ns`
+    /// ([`Runner::set_gate_preview`]): on, and never run yet, run at least its
+    /// interval ago, or run at a later instant (a clock that went back).
+    fn gate_preview_due(&self, now_ns: i64) -> bool {
+        self.gate_preview_every.is_some_and(|every| {
+            self.gate_preview_at
+                .is_none_or(|last| now_ns < last || now_ns - last >= every)
+        })
+    }
+
+    /// The gate preview (`gate_preview.rs`): every candidate waiting for its
+    /// entry, judged for the Shadow account of its market by the planner's
+    /// own gates 0–5 — nothing written, no sequence value taken, no candidate
+    /// moved. `views` = the tick's (an instrument's last one is its facts'
+    /// view); `accounts` as [`preview_accounts`] took them.
+    fn preview_gates(
+        &mut self,
+        views: &[TruthView],
+        accounts: &[PreviewAccount],
+        at: Pit4,
+    ) -> Vec<GatePreview> {
+        let last = last_views(views);
+        // Read before any facts are built: `instrument_facts` borrows the
+        // runner mutably.
+        let waiting: Vec<(CandidateId, Option<PreviewSource>)> = self
+            .scan
+            .candidates()
+            .iter()
+            .filter(|record| waits_for_entry(record))
+            .map(|record| {
+                (
+                    record.id().clone(),
+                    self.scan.preview_source(record.id()).cloned(),
+                )
+            })
+            .collect();
+        let mut out = Vec::new();
+        for account in accounts {
+            let open = self.manage.open_lots_by_scope(&account.account);
+            // The real planner names a held instrument's sector from the
+            // drafts' facts only: one account for every candidate on an
+            // instrument the account does not hold (`preview_one`).
+            let base = account.view.clone().and_then(|view| {
+                PlanAccount::from_view(&view, &PlanMarket::default())
+                    .map_err(|error| format!("{}: {error}", error.code()))
+            });
+            for (candidate, source) in &waiting {
+                if self.markets.get(candidate.instrument_id()) != Some(&account.market) {
+                    continue;
+                }
+                let outcome =
+                    self.preview_one(account, &base, &open, &last, candidate, source.as_ref(), at);
+                out.push(GatePreview {
+                    candidate_id: candidate.clone(),
+                    account_id: account.account.clone(),
+                    instrument: candidate.instrument_id().to_owned(),
+                    market: account.market,
+                    at_ns: at.decision_at_ns(),
+                    source_decided_at_ns: source.as_ref().map(|source| source.decided_at_ns),
+                    outcome,
+                });
+            }
+        }
+        out
+    }
+
+    /// One waiting candidate's verdict for `account` ([`Runner::preview_gates`]):
+    /// the draft its trigger would make now — its latest waiting decision
+    /// decided at the tick's instant, keyed from a copy of the cursor — through
+    /// [`judge_one`] as the tick's only trigger.
+    #[allow(clippy::too_many_arguments)]
+    fn preview_one(
+        &mut self,
+        account: &PreviewAccount,
+        base: &std::result::Result<PlanAccount, String>,
+        open: &BTreeMap<String, u32>,
+        last: &BTreeMap<&str, &TruthView>,
+        candidate: &CandidateId,
+        source: Option<&PreviewSource>,
+        at: Pit4,
+    ) -> PreviewOutcome {
+        let not = |code: &'static str, why: String| PreviewOutcome::NotPreviewed { code, why };
+        let now_ns = at.decision_at_ns();
+        let instrument = candidate.instrument_id();
+        let Some(source) = source else {
+            return not(
+                "NO_WAITING_DECISION",
+                "no decision of this process waited for the candidate yet (a restart \
+                 keeps none until its next one)"
+                    .to_string(),
+            );
+        };
+        let view = match &account.view {
+            Ok(view) => view,
+            Err(why) => return not("ACCOUNT_UNREADABLE", why.clone()),
+        };
+        let Some(scale) = self
+            .scan
+            .candidates()
+            .get(candidate)
+            .and_then(|record| record.scenario())
+            .map(|scenario| scenario.coordinates().entry().scale())
+        else {
+            return not(
+                "DRAFT_REFUSED",
+                "the candidate holds no scenario to draft on".to_string(),
+            );
+        };
+        // The tick's view of the instrument, else common truth's at the
+        // tick's instant — as the boot's views read it.
+        let owned;
+        let truth = match last.get(instrument) {
+            Some(view) => *view,
+            None => match self.composition.view(account.market, instrument, 0, now_ns) {
+                Ok(view) => {
+                    owned = view;
+                    &owned
+                }
+                Err(error) => return not("NO_VIEW", error.to_string()),
+            },
+        };
+        let family = self
+            .families
+            .get(instrument)
+            .filter(|fact| fact.at.decision_at_ns() <= now_ns)
+            .map(|fact| fact.family);
+        let facts = match self.instrument_facts(truth, instrument, scale, family, now_ns) {
+            Ok(facts) => facts,
+            Err(error) => return not("FACTS_UNREADABLE", error.to_string()),
+        };
+        let Some(member) = self.active.members.get(candidate.strategy_id()) else {
+            return not(
+                "PACKAGE_NOT_ACTIVE",
+                format!("{} is not in the active set", candidate.strategy_id()),
+            );
+        };
+        let Some((record, scenario)) = self
+            .scan
+            .candidates()
+            .get(candidate)
+            .and_then(|record| record.scenario().map(|scenario| (record, scenario)))
+        else {
+            return not(
+                "DRAFT_REFUSED",
+                "the candidate holds no scenario to draft on".to_string(),
+            );
+        };
+        let drafted = draft_for(
+            record,
+            scenario,
+            &DraftSource {
+                decided_at_ns: now_ns,
+                ..source.draft_source(&member.verified.compiled.abi)
+            },
+            self.seq,
+        );
+        let (draft, keyed_to) = match drafted {
+            Ok(drafted) => drafted,
+            Err(PlanFailure::Package(why)) => return not("DRAFT_REFUSED", why),
+            Err(PlanFailure::Fatal(error)) => {
+                return not("DRAFT_REFUSED", format!("{}: {error}", error.code()));
+            }
+        };
+        let market = PlanMarket {
+            instruments: BTreeMap::from([(instrument.to_owned(), facts)]),
+        };
+        let held;
+        let planned = if view.deployed_by_instrument.contains_key(instrument) {
+            match PlanAccount::from_view(view, &market) {
+                Ok(planned) => {
+                    held = planned;
+                    &held
+                }
+                Err(error) => {
+                    return not("ACCOUNT_UNREADABLE", format!("{}: {error}", error.code()));
+                }
+            }
+        } else {
+            match base {
+                Ok(planned) => planned,
+                Err(why) => return not("ACCOUNT_UNREADABLE", why.clone()),
+            }
+        };
+        let input = PlanInput {
+            drafts: &[],
+            candidates: self.scan.candidates(),
+            active: &self.active,
+            account: planned,
+            market: &market,
+            policy: &account.policy,
+            mode: account.mode,
+            at,
+            // Gate 6 — the outbox's room — is outside `judge_one`.
+            frame_budget: 0,
+            setup: SetupCapital {
+                table: self.setup_priority.as_ref(),
+                open,
+            },
+        };
+        match judge_one(&draft, &input, &BTreeMap::new(), keyed_to) {
+            Ok(Ok(sized)) => PreviewOutcome::passes(&sized),
+            Ok(Err(refusal)) => PreviewOutcome::refused(&refusal),
+            Err(error) => not("PLAN_REFUSED", format!("{}: {error}", error.code())),
+        }
     }
 
     /// A paper account's planner batch into the tick: each granted plan opens
