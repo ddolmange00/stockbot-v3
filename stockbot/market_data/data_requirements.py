@@ -170,10 +170,10 @@ _BRIEF = "stockbot.analysis.session_brief_inputs:read_market_features"
 
 _KR: tuple[DataAxis, ...] = (
     DataAxis(
-        "scan.kr_d1_board", STAGE_SCAN, _INGEST_DAILY, "STOCK Ingest D1 KR evening",
+        "scan.kr_d1_board", STAGE_SCAN, _INGEST_DAILY, "STOCK Ingest D1 KR morning",
         (_RUNNER, "stockbot_io.derive.kr_highs_lows:derive_rows"),
         FRESH_SESSION, SOURCE_KRX, "KR", Evidence(EV_BARS_COVERAGE, ("krx_openapi", "ALL")),
-        lag_sessions=1, note="KRX 보드 전체 일봉(18:30 저녁 적재, 08:15 아침 재시도) — 리포트(16:50)는 전 세션까지",
+        lag_sessions=1, note="KRX 보드 전체 일봉(아침 연쇄 08:15 적재·09:20 재실행 — 2026-10-06 부터 저녁 적재 없음) — 리포트(16:50)는 전 세션까지",
     ),
     DataAxis(
         "scan.kr_m1", STAGE_SCAN, "scripts/ops/backfill_minute_bars.py", "STOCK Ingest M1 KR",

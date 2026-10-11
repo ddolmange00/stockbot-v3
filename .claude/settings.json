@@ -8,6 +8,21 @@
             "type": "command",
             "command": "\"${STOCKBOT_HOOK_PY:-python3}\" \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard_bash_secrets.py\"",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"${STOCKBOT_HOOK_PY:-python3}\" \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard_repo_venv.py\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${STOCKBOT_HOOK_PY:-python3}\" \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard_repo_venv.py\"",
+            "timeout": 10
           }
         ]
       },

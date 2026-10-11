@@ -1,0 +1,36 @@
+{
+ "zero_volume_bars": 219013,
+ "repeat_bars": 176609,
+ "runs": 79571,
+ "runs_by_length": {
+  "1": 49102,
+  "2": 14457,
+  ">=3": 16012
+ },
+ "bars_in_long_runs": 98593,
+ "long_runs_by_kind": {
+  "INTERIOR": 15969,
+  "TAIL_GAP": 32,
+  "TAIL_END": 11
+ },
+ "long_runs_by_source": {
+  "kis_overseas_dailyprice": 685,
+  "yfinance_adjusted_history": 15187,
+  "tiingo_eod": 139,
+  "kis_us_daily_history": 1
+ },
+ "long_runs_runner_universe": 2104,
+ "long_runs_runner_universe_since_2024-09-02": {
+  "INTERIOR": 39,
+  "TAIL_GAP": 4
+ },
+ "kis_runs_by_kind": {
+  "INTERIOR": 644,
+  "TAIL_GAP": 32,
+  "TAIL_END": 10
+ },
+ "kis_runs_runner_universe_by_kind": {
+  "TAIL_GAP": 4,
+  "INTERIOR": 3
+ }
+}

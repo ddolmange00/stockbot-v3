@@ -148,10 +148,14 @@ Tiingo ledger rows never carry an amount: `providers/us/tiingo_actions.py` keeps
   - The 1:15 rollback was effective at the open on 2017-04-27 (TSX notice via canadianwarrants.com, new CUSIP 38501D 80 8; secondary source).
   - The monthly dividends of US$0.011–0.012 fit GCM's monthly dividend, which stopped after the 2022-09 Aris Gold merger. Amounts were not checked one by one.
   - The quarterly 0.14 rows of 2025 (03-13, 06-05, 09-04) are Aris Water's and agree with Massive.
-  - Cause: Aris Water (US-000000422) closed into WES on 2025-10-15; its last session is 2025-10-14, and the volume-0 KIS fillers after it are dropped by rule 6. Aris Mining moved its US ticker from ARMN to ARIS at the NYSE on 2026-02-19. Tiingo was asked by today's symbol on 2026-10-04 and returned Aris Mining's history. Our resolver bound every row at receipt to 422 (`resolved_at = RECEIPT`, DEGRADED).
+  - Cause: Aris Water closed into WES on 2025-10-15; its last session is 2025-10-14, and the volume-0 KIS fillers after it are dropped by rule 6. Aris Mining moved its US ticker from ARMN to ARIS at the NYSE on 2026-02-19. Tiingo was asked by today's symbol on 2026-10-04 and returned Aris Mining's history. Our resolver bound every row at receipt to 422 (`resolved_at = RECEIPT`, DEGRADED).
+  - **Correction (af, same day):** the symbol master shows that **US-000000422 is Aris Mining** (ARMN until 2026-02-18, then ARIS), and Aris Water is US-000015194. An earlier version of this note had them the wrong way round.
+    - The 2013/2017 consolidations and the 2020–2022 monthly dividends are therefore on the **right** id.
+    - The misbound rows are Aris Water's 2025 dividends: Tiingo 0.14 ×3, plus Massive's 2024-12-05 0.105 and 2025-03-13/06-05/09-04 0.14. They were bound at receipt to 422 but belong to US-000015194.
+    - Lead decision: the lane is cut at 2026-02-19 by 5a's `IDENTITY_CHANGE` verdict (`docs/research/2026-10-11-us-lane-identity/reader_cut.md`).
   - The **bar lane** is mixed the same way:
     - yfinance 2016-09-06..2024-08-28, closes 0.92–6.06: Aris Mining. Aris Water listed only in 2021-10 and traded at 10–25.
     - KIS 2024-08-29..2025-10-14: Aris Water.
     - KIS from 2026-02-19: Aris Mining.
-  - Belongs to the multi-company raw-ticker lane survey (5a). The two splits and the 2020–2022 dividends are not Aris Water's: they should be corrected or voided once that survey decides the lane split. Nothing is written here.
+  - Belongs to the multi-company raw-ticker lane survey (5a). ~~The two splits and the 2020–2022 dividends are not Aris Water's: they should be corrected or voided once that survey decides the lane split.~~ (Corrected above: they are Aris Mining's, on its own id. What needs rebinding is Aris Water's 2025 dividends, from 422 to US-000015194.) Nothing is written here.
 - **"Tiingo 2024-08-19 dividend without an amount".** Tiingo has two dividend rows dated 2024-08-19. The DOYU one is the misdated row corrected above. The other is **CVX 2024-08-19 US$1.63** (payload), CVX's real regular dividend, which lacks an amount only because no Tiingo row carries one. Nothing to fix there.

@@ -1033,7 +1033,7 @@ fn the_scan_setup_facts_are_read_whole_for_the_session_or_unknown() {
             ),
             // Fired far under its line: READY by `fired`, not near it.
             ("000660", setup_hit("A3_VCP", Timing::LineCross, 95.0, true)),
-            // Observe-only, READY and near.
+            // READY and near: shaped since rule `.3` took C5 out of observe-only (STR-31 §0).
             (
                 "000660",
                 setup_hit("C5_H2_PULLBACK", Timing::SignalBar, 99.0, true),
@@ -1093,31 +1093,36 @@ fn the_scan_setup_facts_are_read_whole_for_the_session_or_unknown() {
     let tags = setup_tags(&quiet);
     assert_eq!(tags.present, vec!["SCAN_SETUP_SCANNED".to_string()]);
     assert!(tags.undecided.is_empty());
-    // Fired but far from the line, and observe-only: recorded, not shaped.
+    // Fired but far from the line: recorded, not shaped. C5, READY and near its line, is shaped:
+    // rule `.3` (`scan-setups.2026-10-11.3`) took it out of observe-only (STR-31 §0).
     let SetupReading::Scanned { fired, .. } =
         read(&inputs, MarketId::Kr, "000660", at, "2026-10-05")
     else {
         panic!("000660 was judged");
     };
     assert_eq!(fired.len(), 2, "{fired:?}");
-    assert!(fired.iter().all(|f| !f.candidate_shaped()), "{fired:?}");
     let vcp = fired.iter().find(|f| f.setup == "A3_VCP").expect("A3_VCP");
     assert!(vcp.ready && !vcp.proximity_ok && !vcp.observe_only);
+    assert!(!vcp.candidate_shaped(), "{vcp:?}");
     let c5 = fired
         .iter()
         .find(|f| f.setup == "C5_H2_PULLBACK")
         .expect("C5");
-    assert!(c5.ready && c5.proximity_ok && c5.observe_only);
+    assert!(c5.ready && c5.proximity_ok && !c5.observe_only);
+    assert!(c5.candidate_shaped(), "{c5:?}");
     let tags = setup_tags(&SetupReading::Scanned { as_of, fired });
     assert!(tags.present.contains(&"SETUP_A3_VCP_T2".to_string()));
     assert!(
         tags.present
             .contains(&"SETUP_C5_H2_PULLBACK_T5".to_string())
     );
-    assert!(
-        !tags.present.iter().any(|t| t.ends_with("_SHAPED")),
-        "{tags:?}"
-    );
+    let shaped: Vec<&str> = tags
+        .present
+        .iter()
+        .map(String::as_str)
+        .filter(|t| t.ends_with("_SHAPED"))
+        .collect();
+    assert_eq!(shaped, ["SETUP_C5_H2_PULLBACK_T5_SHAPED"], "{tags:?}");
 
     let unknown = |reading: SetupReading, says: &str| match reading {
         SetupReading::Unknown(why) => assert!(why.contains(says), "{why}"),

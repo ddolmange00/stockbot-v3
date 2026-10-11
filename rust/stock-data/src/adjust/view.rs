@@ -151,7 +151,13 @@ use crate::error::KernelError;
 /// `2026-10-11.7`: a total-return migrated bar (yfinance `auto_adjust`) has its
 /// cash-dividend factors undone too (module doc, "Total-return history"); every
 /// other bar is unchanged.
-pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-11.7";
+///
+/// `2026-10-11.8`: a migrated bar is adjusted through the day **its own** row was
+/// received (its receipt batch), no longer the latest receipt of its source in the
+/// lane ([`assign_basis_received`], F2 B): a lane holding two receipt batches
+/// (the yfinance recent stretch received 2026-08-24, the older history 09-05) no
+/// longer takes an action between them as already in the earlier batch's prices.
+pub const PRICE_POLICY_RULE: &str = "price-policy.2026-10-11.8";
 
 /// Migrated sources whose provider adjusted for cash dividends as well as for
 /// capital actions (total return): the yfinance `auto_adjust` history the legacy US
@@ -250,35 +256,20 @@ pub struct SeriesBar {
 /// sources are migrated provider history (`Some(true)`), which are raw prints
 /// (`Some(false)`), and which it cannot tell (`None` → [`BarBasis::Unknown`]).
 /// A migrated source is adjusted through its own last bar date in this series
-/// (use [`assign_basis_received`] when the receipt of the rows is known).
+/// (use [`assign_basis_received`] when the receipt of the rows is known): with
+/// no receipt day, a provider's history is taken as fetched whole after its
+/// last bar — never as each bar adjusted only through its own date, which would
+/// apply again an action the history already carries.
 pub fn assign_basis(
     dates: &[i32],
     sources: &[&str],
     migrated: &dyn Fn(&str) -> Option<bool>,
 ) -> Vec<BarBasis> {
-    assign_basis_received(dates, sources, dates, migrated)
-}
-
-/// [`assign_basis`] with `received` = the market date each bar's row was
-/// received on. A provider's adjusted history carries every action effective
-/// by the day it was fetched, which can be later than its last bar: a halted
-/// stock's history fetched on its re-listing day already holds the split
-/// (2026-10-03 KR lake: 214680 fetched 2026-09-10 11:30 KST, last bar 09-09,
-/// 1:5 consolidation effective 09-10 — the flat halted closes are 5× the raw
-/// ones). So a migrated source is adjusted through the later of its last bar
-/// date and its latest receipt day.
-pub fn assign_basis_received(
-    dates: &[i32],
-    sources: &[&str],
-    received: &[i32],
-    migrated: &dyn Fn(&str) -> Option<bool>,
-) -> Vec<BarBasis> {
     let mut through: BTreeMap<&str, i32> = BTreeMap::new();
-    for ((date, source), day) in dates.iter().zip(sources).zip(received) {
+    for (date, source) in dates.iter().zip(sources) {
         if migrated(source) == Some(true) {
-            let horizon = (*date).max(*day);
-            let slot = through.entry(source).or_insert(horizon);
-            *slot = (*slot).max(horizon);
+            let slot = through.entry(source).or_insert(*date);
+            *slot = (*slot).max(*date);
         }
     }
     sources
@@ -290,6 +281,42 @@ pub fn assign_basis_received(
             Some(true) => BarBasis::AdjustedThrough(through[source]),
             Some(false) => BarBasis::Raw,
             None => BarBasis::Unknown,
+        })
+        .collect()
+}
+
+/// [`assign_basis`] with `received` = the market date each bar's row was
+/// received on. A provider's adjusted history carries every action effective
+/// by the day it was fetched, which can be later than its last bar: a halted
+/// stock's history fetched on its re-listing day already holds the split
+/// (2026-10-03 KR lake: 214680 fetched 2026-09-10 11:30 KST, last bar 09-09,
+/// 1:5 consolidation effective 09-10 — the flat halted closes are 5× the raw
+/// ones). So a migrated bar is adjusted through the later of its date and the
+/// day **its own** row was received — its receipt batch (one file, one receipt
+/// day; `price-policy.2026-10-11.8`). A lane can hold several batches of one
+/// source (the yfinance recent stretch received 2026-08-24 beside the older
+/// history received 09-05): an action between two receipts is in the later
+/// batch's prices, never in the earlier one's.
+pub fn assign_basis_received(
+    dates: &[i32],
+    sources: &[&str],
+    received: &[i32],
+    migrated: &dyn Fn(&str) -> Option<bool>,
+) -> Vec<BarBasis> {
+    dates
+        .iter()
+        .zip(sources)
+        .zip(received)
+        .map(|((date, source), day)| {
+            let through = (*date).max(*day);
+            match migrated(source) {
+                Some(true) if TOTAL_RETURN_SOURCES.contains(source) => {
+                    BarBasis::AdjustedTotalReturnThrough(through)
+                }
+                Some(true) => BarBasis::AdjustedThrough(through),
+                Some(false) => BarBasis::Raw,
+                None => BarBasis::Unknown,
+            }
         })
         .collect()
 }

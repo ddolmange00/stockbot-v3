@@ -107,6 +107,7 @@
 | ID | 플레이북 | 아키타입 | stop_source | 관리 (2026-10-06 전 행 = §7 구조 손절선 사다리, 아래 값은 폐지된 구 TP/트레일) | 판정 |
 |---|---|---|---|---|---|
 | S04 | SWING_BREAKOUT | BREAKOUT(16 디텍터) | resistance → base_low | 1.0R·25% / 3.0R·33% / 2.0R(chandelier 3.0) | **유지** — 우측꼬리 보존이 수익원, 조기익절 EV 함정 |
+| S04R | SWING_RETEST | RETEST(돌파 후 리테스트 — B1 피벗·B2 저항→지지 전환, T4) | 셋업 X(B1 돌파 전 20봉 저점 · B2 전환 존 하단) | §7 구조 손절선 사다리 | **추가**(정민님 2026-10-11, STR-31 — 패키지 `S04_SWING_RETEST@1.0.0`) |
 | S03s | SWING_PULLBACK_BUY | PULLBACK(close>MA200 하드) | support_zone_lo | 1.0R·60% / 1.5R / 1.0R | **유지** — 고승률·저RR, 6봉 후 손실 전환 prior |
 | S06 | SWING_TREND_FOLLOW | PULLBACK(대금 급증) | support | 1.0R·25% / 2.5R·40% / 1.5R | **유지** — 러너 보존(Wilcox) |
 | S09 | VALUE_PULLBACK_BUY | PULLBACK(CRR: 투매소진∧볼륨 리클레임∧질 필터) | support_zone_lo | 1.0R·60% / 1.5R / 1.0R + time-stop 4봉 | **유지** — 하락장 조건부 저점매수 |
@@ -114,6 +115,35 @@
 | S07 | EVENT_GAP_FILL | PULLBACK(갭다운 리클레임 지속) | support(`premarket_low` 미생산) | 1.0R·50% / 2.0R / 1.0R | 유지, 표본 0 → 과설계 금지 |
 | S08 | EVENT_CONTINUATION | BREAKOUT(형상∧뉴스급증∧신선∧레벨∧비공시차단, 랭커 부여) | resistance | 무주입(유형별 cohort 후) | 유지 |
 | S01 / S02 / S03d / S05 | INTRADAY_ORB / VWAP_RECLAIM / PULLBACK_RETEST / MOMENTUM_CHASE | 장중 | orb_low / vwap / support_zone_lo / prior_high | eod_flatten | **폐기**(단타) — 실측 6주 발화 편중: SWING_BREAKOUT 75%+, INTRADAY_ORB 48회는 진입 어휘에서 지운다(구 DAY 표본은 사라지지 않고 성과 판독에서 UNKNOWN 코호트로 남는다 — `shadow_perf_reader` DAY 행은 "구 표본" 라벨). [코드 **삭제 완료** 2026-09-15 STR-3: 카탈로그·StrategySpec 4행 · 검색식 2종(DAY_SCALP_VOLATILITY·CLOSE_BET_WHIPLASH) · 후보 유형 3종(INTRADAY_ORB/VWAP/MOMENTUM) · 템플릿 6가족 · `eod_flatten`·DAY 슬리브 지평·승격 어휘 전부. 분봉 태그는 진입권한 없는 관측 태그로 잔존] |
+
+**셋업 패키지 (STR-31, 정민님 2026-10-11 — 계약 `plan/impl/STR-31-setups.md` v1.2)**: 셋업 카탈로그 22종 + D3 의 33쌍(셋업 × 진입 타이밍,
+`docs/research/2026-10-04-scan-setups/README.md` §2·§3)이 위 플레이북마다 패키지 하나로 발굴된다. 발견 = 러너 사실 `STRUCTURE.SETUPS` 의
+후보 모양 쌍(READY ∧ 진입선 0.5 ATR 안 ∧ 관측 전용 아님 — C5 포함) · 시나리오 = 셋업 자신의 E·X(§4-1 아래 문단) · 진입 = 타이밍별 커널(§5,
+계약 §4) · 관리·청산·자본 = S04 1.4.0 과 같은 정책·값(§7 구조 손절선 사다리 · §4-1 사다리 대역 · 1R = 계획 평단 − H). 새 셋업 패키지는 Shadow 와
+모의(대회 계좌)에서 **바로 매매**한다(정민님 10-11 — 아래 '표본 ≥ 30 격리 승급'의 예외, live 는 이 결정 밖). 자본은 같은 틱 안에서 측정 기대값
+순(수축 추정, 측정 전 = 아래 사전 순서) + 쌍별 동시 보유 상한 2 — `strategies/capital/setup_priority.v1.json`(배포 때 핀).
+
+| 플레이북 | 패키지 | 셋업 쌍(타이밍) | 대기 라벨 | 트리거 TF | 추격 상한 |
+|---|---|---|---|---|---|
+| S04 | `S04_SWING_BREAKOUT@1.5.0` | A1 · A2 · A3(컵핸들·VCP·쌍바닥·플랫) · A4 · A5 · A6 · A7 · A9 (T2), A5 · A8 (T3) | BREAKOUT_WAIT | M15 | 3.0% |
+| S04R | `S04_SWING_RETEST@1.0.0` | B1 · B2 (T4) | RETEST_WAIT | M15 | — (E 지정가) |
+| S03s | `S03S_SWING_PULLBACK_BUY@1.0.0` | C2(EMA10·EMA21) · C3 · C4 · D1 · D2 (T4), C5 (T5) | SUPPORT_WAIT | M15 | 1.0% |
+| S06 | `S06_SWING_TREND_FOLLOW@1.0.0` | C6 (T4), C1 (T5) | SUPPORT_WAIT | M15 | 1.0% |
+| S09 | `S09_VALUE_PULLBACK_BUY@1.0.0` | E3 (T3·T6), E4 (T6), D3 (T4) | REVERSAL_CONFIRM_WAIT | M15 | 1.0% |
+| S10 | `S10_WYCKOFF_SPRING@1.0.0` | E1 · E2 (T3) | REVERSAL_CONFIRM_WAIT | M15 | 1.5% |
+| S07 | `S07_EVENT_GAP_FILL@1.0.0` | F3 (T6) | REVERSAL_CONFIRM_WAIT | M15 | 1.5% |
+| S08 | `S08_EVENT_CONTINUATION@1.0.0` | F1 (T1), F2 (T4) | BREAKOUT_WAIT | M1 | 3.0% |
+
+- S04 1.4.0(`D1_BREAKOUT` 검출기 2종)은 파일·지문 그대로 남고, 1.5.0 활성화 때 NO_NEW 다(리드 결정 10-11, 계약 v1.5 — 열린 1.4.0 lot 은
+  1.4.0 관리 그대로). 트리거 TF 는 T1 이 있는 S08 만 M1, 나머지는 M15 — ① 선제손절이 1.4.0 그대로(M15 종가 3개, S08 = M1 × 45 = 같은
+  45분). S08 의 준비 이후 판정은 M15 롤업 + 당일 M1(M1 lane 은 당일만).
+- 사전 순서(측정 전 prior, 증거 아님): 돌파 A1…A9 → 리테스트 B1·B2 → 눌림 C1…C6 → 지지 D1·D2·D3 → 반전 E1·E2·E3(T3·T6)·E4 → 이벤트 F1·F2·F3.
+  측정 = 사전등록 E1(`docs/research/2026-10-11-discovery-sets-l2/PREREGISTRATION.md`, 일봉 L2 하네스) — 사다리 의존 쌍(S04 1.5.0 T2 의 스타터 ·
+  C4 · D2 · D3)은 하네스 v2(사다리 leg) 전까지 순위에 쓰지 않는다.
+- **D3 하락추세 지지선 분할 매수**(S09): SMA50 < SMA200 ∧ 종가 < SMA200 · 상태 Active ∧ touches ≥ 2 인 가장 가까운 지지존, 종가 ∈ [존 하단, 존 상단 +
+  0.5 ATR] · E = 존 상단, X = 존 하단 · 균등 3분할 E · ⌊(E + X)/2⌋ · ⌊X + (E − X)/4⌋(C4·D2 도 같은 사다리), Σqᵢ(pᵢ − H) ≤ 1R. **충동적 물타기 금지(§0·
+  §5-2)와 다른 점**: 세 가격·수량·총위험(1R)이 첫 체결 전 발견 때 고정되고, 내려가며 더하는 주문이 없으며, X 확인 이탈이면 미체결 leg 를 거두고
+  EXIT_BY_AVG 로 나온다. §7-1b 불타기는 손절선 ≥ 평단일 때만이라 손실 쪽 추가가 아니다.
 
 전략 추가 3스텝(카탈로그 1행·StrategySpec 1행·firewall 핀 same-commit) [코드]. 새 엔진은 격리 운영으로 표본 ≥ 30 후 승급(Mark Douglas 메커닉 원칙, aibrain).
 
@@ -256,6 +286,11 @@ Discovery 3축 = `STRUCTURAL / QUALITY / ANOMALY`. Anomaly Radar(가격·거래�
 | S10 WYCKOFF_SPRING | 스프링 저점(거짓 이탈 최저점) | 리클레임 레벨~레인지 하단 위 | 레인지 하단 재이탈 자체는 정상(스프링 재시험), 스프링 저점 종가 이탈 = 무효 |
 | S07 EVENT_GAP_FILL | 갭다운 당일 저점 | 갭 리클레임 레벨 위 | |
 | S08 EVENT_CONTINUATION | 이벤트 직전 베이스 하단(없으면 이벤트 봉 저점) | 돌파 레벨 리테스트 | |
+| S04R SWING_RETEST(STR-31) | 셋업 X — B1 = 돌파 전 20봉 저점, B2 = 전환 존 하단 | 리테스트 레벨(E = B1 돌파한 55봉 고가 · B2 전환 존 상단) ~ X 위 | E 지정가는 E 위로 가지 않는다(T4, 미체결이면 다음 세션 다시) |
+| S09 D3 하락추세 지지선 분할(STR-31) | 지지존 하단 | 존 상단(E) ~ 존 하단 위 — 균등 3분할 E · ⌊(E + X)/2⌋ · ⌊X + (E − X)/4⌋ | 전제 = 하락추세(SMA50 < SMA200 ∧ 종가 < SMA200) ∧ Active·touches ≥ 2 존. 사다리는 발견 때 고정 |
+
+**셋업 패키지(STR-31)의 X** — 위 플레이북 행의 X 대신 **셋업 자신의 X**(`docs/research/2026-10-04-scan-setups/README.md` §2 표의 X 열, 구현과 다른 곳은 그 문서 §6-2 마지막 항목)를 쓴다 — 셋업이 곧 구조다. 팩토리 `SETUP_SCENARIO_FACTORY_V1` 이 X 를 틱 아래로, E 를 틱 위로(T4 는 아래로)
+반올림하고 H = X − ⌈0.5 ATR⌉ 를 놓으며, (E − H) > `stop_width_cap_pct`(8 %) 면 시나리오 단계에서 `STOP_TOO_WIDE` 로 닫는다(진입 뒤가 아니라 만들 때). 진입 전 X 확인 이탈 또는 H 터치는 후보 무효화(`setup_x_broken` → THESIS_INVALIDATED). X 하나를 손절·사다리·조기청산·보유 중 무효화가 함께 보는 원칙은 같다.
 
 **종목 성격("뭐하는 종목")** 은 X 를 바꾸지 않고 **확인 강도와 쿠션**을 스케일한다: 시총 tier·실현 변동성 → 쿠션·확인 버퍼 bp, 업종·테마 약세 → 약화 이벤트(관찰). 업종 신호를 무효화 HARD 로 올리는 것은 §11 측정 뒤.
 
@@ -289,7 +324,7 @@ Discovery 3축 = `STRUCTURAL / QUALITY / ANOMALY`. Anomaly Radar(가격·거래�
 - **B계열 품질 게이트 29종은 곱수로 전환 대상**. deny 원장 실측(2026-09-03~10, 104행): `rr_too_low` 61건(67.8%)·`not_sizable` 29건 [코드]. 전환 1순위 = `RR_TOO_LOW`(sleeve 최소 SWING 3.0 → **RR 을 사이징 곱수로**: RR 1.5~3.0 구간 0.5×, ≥3.0 1.0×, <1.5 절대 floor 차단 유지 **→ 2026-10-04 개정: floor 차단 폐지, RR 은 계획 평단·H 기준 곱수로만(§4-1)**), 2순위 = RVOL·거래대금 삼중 게이트 곱수 통합. 유지율 r 은 `gate_funnel.v1` 로 계측 후 결정 [코드].
 - 확인 게이트(X-1·X-3): 돌파계열 발화 틱 RVOL ≥ 2.0 · 장중 누적 거래대금 ≥ 재교정 하한 · VI 발동/재개 60초 보류 [코드]. 유지. [코드 2026-10-05 기준 정렬(리드 결정): 분자·분모가 같은 원천·정규장·경매 제외 — RVOL 분모 = 정규장 거래량 최근 20세션 평균(선형 페이스·임계 유지), X-1 하한 = KR 시총적격 코호트의 정규장 거래대금에 같은 재교정 규칙(월 앵커), US 1,000만 USD × 종목 정규장 거래소 체결 거래량 비중 20세션 중앙값, 표본 부족 = NOT_READY(판정 불가) — `stock_strategy::x1_floor`·`composition/regular_sessions.rs`]
   - US 행(2026-09-26, 공통 엔진 `SESSION.ACTIVITY` — **2026-10-05 대체**: 하한 = 1,000만 USD × 종목의 정규장 거래소 체결 거래량 비중, `regular_volume_share_of_threshold` [코드 `stock_strategy::x1_floor`]): 장중 누적 거래대금 하한 = **1,000만 USD 고정**(`turnover_floor_basis = fixed_mode`, 재교정 없음) — §2 US 유동성 하한(legacy US 스캐너 `US_SCAN_MIN_ADV_USD` 기본값 1,000만 USD — 스캐너는 STR-25 S4 에서 삭제, 같은 값은 Rust `rust/stock-host/src/composition/derive.rs` 가 소유)을 KR 과 같은 방식(유니버스 일 유동성 하한을 장중 누적에 보수 적용, KR Rust = 세션마다 §2 재교정 하한 — 그 달 첫 세션에서 끝나는 20세션 표본, 세션 개장 시점에 알던 봉·시총으로 1값, 표본 부족 시 고정 50억 `fixed_fallback` [코드 `liquidity_floor.rs`, 2026-10-04])으로 재사용. legacy US 경로에는 장중 거래대금 게이트가 없었다(`us_intraday.py` 임계에 없음). RVOL ≥ 2.0 은 같은 규칙, VI 보류는 KRX 제도라 US 해당 없음 [코드 `derive.rs`].
-- 활성화 조건은 PASS / FAIL / **NA(데이터 부재 = 절대 PASS 아님)** 3값. RVOL 은 tri-band(정규화 RVOL 롤링 백분위 65/45, cold-start 1.5/1.2, 절대하한 1.2/1.0): CONFIRMED → PASS, SOFT_ZONE → 상관 조건(예 SWING_BREAKOUT→level_respect) PASS 시만, WEAK → FAIL [코드]. 미상(unknown) 시총 tier 는 어떤 tier 보다 엄격한 행(spread 25bps·VWAP 확장 22%) [코드].
+- 활성화 조건은 PASS / FAIL / **NA(데이터 부재 = 절대 PASS 아님)** 3값. RVOL 은 tri-band(정규화 RVOL 롤링 백분위 65/45, cold-start 1.5/1.2, 절대하한 1.2/1.0): CONFIRMED → PASS, SOFT_ZONE → 상관 조건(예 SWING_BREAKOUT→level_respect) PASS 시만, WEAK → FAIL [코드]. 매수 직전 호가 스프레드 상한 = 중간가의 **50bp, 모든 종목 단일** [코드 `rust/stock-host/src/composition/plan.rs` `MAX_SPREAD_BP`] — 레거시 시총 tier 표(mega 25·large 30·mid 40·small/micro 50·미상 25bp, 미상 tier 의 VWAP 확장 22%)는 Rust 러너에 없고, tier 표는 Shadow 거절 표본이 쌓인 뒤 다시 본다(대표님 2026-10-08 "나머지도 쭉 권장대로" — `docs/research/2026-10-05-owner-decisions.md` #15 권고 ①·③, `plan/impl/strategy-conformance.md` 5.18). (2026-10-11 정정: 이전 문구 "미상 tier 는 … spread 25bps·VWAP 확장 22% [코드]" 는 레거시 코드 기준이었다.)
 - **추격 강등 4축**(하나라도 참이면 IMMEDIATE → QUEUE 리테스트만): 상방 VI 최근 관측 · 점심 억제(돌파계열 11:30~13:00 KST) · 발화 틱 RR < 2.0(**2026-10-04 이 축 폐지 → §4-1**) · 상한가 5% 이내 [코드]. 돌파 기하 = 트리거 ~ 트리거×1.03 안이면 IMMEDIATE, 그 위 0.5% 까지 wait_trip, 넘으면 QUEUE(limit=트리거). 눌림 기하 = 지지존 상단 앵커, band 1.0% 안 resting LIMIT, chase 3% 안 QUEUE, 그 위 WATCH [코드].
 
 ### 5-2. 스타터 + 사다리 (대표님 "좋은 종목인데 자리 안 옴" 의 답)

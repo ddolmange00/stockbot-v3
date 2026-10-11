@@ -8,7 +8,7 @@
 
 * 국장 = `scripts/run_core_screen.py`(SC-2) — 밸류 마스터(`state/kis_value_master.json`) × 업종 분류
   (`state/kis_sector_master.json`) × lake 일봉(`lake/canonical` `bars/market=KR/tf=D1`, 작업
-  `STOCK Ingest D1 KR evening` 이 적재) → 분석 lake `lake/analysis` `core_screen` + `core_screen_rows`
+  `STOCK Ingest D1 KR morning` 이 적재) → 분석 lake `lake/analysis` `core_screen` + `core_screen_rows`
   (`market=KR` — 2026-10-04 까지 `observe/core_screen/KR_<날짜>.json`) + forward 측정
   (`learning/core_screen_forward.json`). 밸류·업종 마스터는 `symbol_dictionary` 작업이 같은 함수로 갱신한다.
   일봉이 밸류 기준일보다 뒤처지면 스크립트 자신이 거부한다(F2 신선도 게이트 — 섞지 않는다). 2026-10-04 까지
