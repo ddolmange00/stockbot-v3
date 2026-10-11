@@ -50,6 +50,12 @@ export type Domain =
   | 'sleeve'
   | 'rebaseStatus'
   | 'runnerObs'
+  | 'setup'
+  | 'setupTiming'
+  | 'setupArchetype'
+  | 'setupPlaybook'
+  | 'setupState'
+  | 'setupRole'
   | 'runnerObsCode'
   | 'killState'
   | 'family'
@@ -770,6 +776,107 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ACCUMULATE: '적립',
   },
   /** LIVE-12 기업행동 재기준 상태(stock_position RebaseStatus). */
+  /** 셋업 이름(STR-31 — `stock_data::screen::setups` 코드, 이름 = 셋업 연구 docs/research/2026-10-04-scan-setups §2·§3). */
+  setup: {
+    A1_52W_HIGH: '52주 신고가 근접 돌파',
+    A2_BOX_BREAKOUT: '박스 돌파',
+    A3_CUP_HANDLE: '컵앤핸들 돌파',
+    A3_VCP: 'VCP 돌파',
+    A3_DOUBLE_BOTTOM: '쌍바닥 돌파',
+    A3_FLAT_BASE: '플랫 베이스 돌파',
+    A4_TIGHT_AFTER_MOVE: '상승 뒤 타이트 조정 돌파',
+    A5_HIGH_TIGHT_FLAG: '하이 타이트 플래그',
+    A6_DONCHIAN_20: '20일 채널 돌파',
+    A7_DONCHIAN_55: '55일 채널 돌파',
+    A8_STAGE2_WEEKLY: '주봉 2단계 돌파',
+    A9_CONVERGING_LINES: '수렴형 추세선 돌파',
+    B1_PIVOT_RETEST: '피벗 리테스트',
+    B2_FLIP_RETEST: '저항→지지 전환 리테스트',
+    C1_HOLY_GRAIL: 'ADX 추세 20일선 눌림',
+    C2_EMA10_PULLBACK: '10일 지수선 눌림',
+    C2_EMA21_PULLBACK: '21일 지수선 눌림',
+    C3_SMA50_FIRST_TOUCH: '50일선 첫 터치',
+    C4_SUPPORT_ZONE: '지지존 분할 매수',
+    C5_H2_PULLBACK: '일봉 H2 눌림',
+    C6_SURGE_PULLBACK: '급등 뒤 눌림',
+    D1_BOX_BOTTOM: '박스 하단 리테스트',
+    D2_CONFLUENCE_ZONE: '존 중첩 분할 매수',
+    D3_DOWNTREND_SUPPORT_LADDER: '하락추세 지지선 분할 매수',
+    E1_SPRING: '와이코프 스프링',
+    E2_FAILED_BREAKDOWN: '실패한 하향 이탈 회복',
+    E3_CRR_RECLAIM: '투매 소진 리클레임',
+    E4_RSI2_OVERSOLD: '상승추세 속 RSI(2) 과매도',
+    F1_EPISODIC_PIVOT: '에피소딕 피벗',
+    F2_POST_GAP_PULLBACK: '갭 뒤 첫 이평 되돌림',
+    F3_GAPDOWN_RECLAIM: '갭다운 리클레임',
+  },
+  /** 셋업 진입 타이밍(STR-31 §4 — 짧은·긴 표기 모두). 러너가 어떻게 들어가는지를 한 문장으로. */
+  setupTiming: {
+    T1: '개장 범위 돌파(개장 5–30분 안)',
+    T1_OPEN_RANGE: '개장 범위 돌파(개장 5–30분 안)',
+    T2: '장중 진입선 돌파',
+    T2_LINE_CROSS: '장중 진입선 돌파',
+    T3: '종가 확인 뒤 다음 세션 진입',
+    T3_CLOSE_CONFIRM: '종가 확인 뒤 다음 세션 진입',
+    T4: '진입선 지정가 대기',
+    T4_LIMIT_AT_LINE: '진입선 지정가 대기',
+    T5: '신호봉 고가 돌파',
+    T5_SIGNAL_BAR: '신호봉 고가 돌파',
+    T6: '종가 진입(준비 뒤 첫 세션 한 번)',
+    T6_AT_CLOSE: '종가 진입(준비 뒤 첫 세션 한 번)',
+  },
+  setupArchetype: {
+    BREAKOUT: '돌파',
+    RETEST: '리테스트',
+    PULLBACK: '눌림',
+    SUPPORT: '지지',
+    REVERSAL: '반전',
+    EVENT: '이벤트',
+  },
+  /** 셋업이 먹이는 플레이북(STRATEGY §3-2b)·패키지. */
+  setupPlaybook: {
+    S03S: '스윙 눌림 매수(S03S)',
+    S03s: '스윙 눌림 매수(S03S)',
+    S04: '스윙 돌파(S04)',
+    S06: '스윙 추세 추종(S06)',
+    S07: '이벤트 갭 메우기(S07)',
+    S08: '이벤트 연속(S08)',
+    S09: '가치 눌림 매수(S09)',
+    S10: '와이코프 스프링(S10)',
+    S04_SWING_BREAKOUT: '스윙 돌파(S04)',
+    S04_SWING_RETEST: '스윙 리테스트(S04)',
+    S03S_SWING_PULLBACK_BUY: '스윙 눌림 매수(S03S)',
+    S06_SWING_TREND_FOLLOW: '스윙 추세 추종(S06)',
+    S09_VALUE_PULLBACK_BUY: '가치 눌림 매수(S09)',
+    S10_WYCKOFF_SPRING: '와이코프 스프링(S10)',
+    S07_EVENT_GAP_FILL: '이벤트 갭 메우기(S07)',
+    S08_EVENT_CONTINUATION: '이벤트 연속(S08)',
+  },
+  /** 셋업 상태(차트 겹침 — 형성 뒤 5세션까지) · 버킷 · 러너 연결. */
+  setupState: {
+    READY: '준비 — 진입선 가까이',
+    TRIGGERED: '체결 — 진입선이 채워짐',
+    INVALIDATED: '무효 — 대기 중 무효선 이탈',
+    EXPIRED: '만료 — 5세션 안에 아무 일 없음',
+    WATCH: '관찰 — 무효선까지 지켜봄',
+    HELD: '러너 후보 있음',
+    NONE: '러너 후보 없음',
+  },
+  /** 셋업 선·상자의 역할. */
+  setupRole: {
+    UPPER: '위 선',
+    LOWER: '아래 선',
+    ENTRY: '진입선(E)',
+    INVALIDATION: '무효선(X)',
+    HARD_STOP: '하드 손절(H)',
+    MA: '이동평균',
+    BASE: '베이스',
+    BOX: '박스',
+    FLAG: '플래그',
+    ZONE: '존',
+    RANGE: '범위',
+    GAP: '갭',
+  },
   /** 러너 관측(`ui.runtime_observations.v1` kind — 정합 4). */
   runnerObs: {
     UNIVERSE_EXCLUDED: '유니버스 제외',

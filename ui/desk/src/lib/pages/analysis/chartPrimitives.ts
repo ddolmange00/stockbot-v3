@@ -3,6 +3,7 @@
  * - SessionBands: 장외 세션(프리·애프터·주간거래) 봉 구간의 배경 음영 + 구간 머리 글자.
  * - VolumeProfile: 서버 매물대(가격대별 거래량 비율)를 가격 축 옆에 가로 막대로.
  * - PatternLines: 서버 차트 패턴의 두 선 — 시작→형성 실선 + 사이 음영, 형성→끝 점선 연장, 끝에 이름표.
+ * - SegmentLines: 두 점 선분(셋업의 진입·무효·하드 손절·위아래 선) — 서버 두 점 그대로, `extend` 면 같은 기울기로 오른쪽 끝까지, 끝에 이름표.
  */
 import type {
   IChartApi,
@@ -348,6 +349,79 @@ export class PatternLines extends Primitive {
       for (const n of stackLabels(names, 12, mediaSize.height)) {
         ctx.fillStyle = n.ink;
         ctx.fillText(n.text, Math.min(n.x, mediaSize.width - 4), n.y);
+      }
+      ctx.restore();
+    });
+  }
+}
+
+/** 그릴 선분 — 두 점(봉 번호·값), 오른쪽 끝까지 이을지, 색·점선·굵기·이름표. */
+export interface SegmentPaint {
+  from: { index: number; level: number };
+  to: { index: number; level: number };
+  extend: boolean;
+  color: string;
+  dashed: boolean;
+  width: number;
+  label: string | null;
+  ink: string;
+}
+
+/** 두 점 선분 — 서버 점을 그 자리에 잇고, 연장은 같은 기울기(수평선이면 수평)로 칸 오른쪽 끝까지. */
+export class SegmentLines extends Primitive {
+  private items: SegmentPaint[] = [];
+  private font = '10px monospace';
+  private labels = true;
+
+  constructor() {
+    super('top');
+  }
+
+  set(items: SegmentPaint[], font: string, labels: boolean): void {
+    this.items = items;
+    this.font = font;
+    this.labels = labels;
+    this.update();
+  }
+
+  protected paint(target: Target): void {
+    const chart = this.chart;
+    const series = this.series;
+    if (!chart || !series || this.items.length === 0) return;
+    const ts = chart.timeScale();
+    target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
+      ctx.save();
+      ctx.font = this.font;
+      const names: { y: number; x: number; text: string; ink: string }[] = [];
+      for (const l of this.items) {
+        const x1 = ts.logicalToCoordinate(l.from.index as never);
+        const x2 = ts.logicalToCoordinate(l.to.index as never);
+        const y1 = series.priceToCoordinate(l.from.level);
+        const y2 = series.priceToCoordinate(l.to.level);
+        if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
+        let ex: number = x2;
+        let ey: number = y2;
+        if (l.extend && mediaSize.width > x2) {
+          const slope = x2 === x1 ? 0 : (y2 - y1) / (x2 - x1);
+          ex = mediaSize.width;
+          ey = y2 + slope * (ex - x2);
+        }
+        if (Math.max(x1, ex) < 0 || Math.min(x1, ex) > mediaSize.width) continue;
+        ctx.strokeStyle = l.color;
+        ctx.lineWidth = l.width;
+        ctx.setLineDash(l.dashed ? [4, 3] : []);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+        if (this.labels && l.label) names.push({ y: ey - 7, x: Math.min(ex, mediaSize.width), text: l.label, ink: l.ink });
+      }
+      ctx.setLineDash([]);
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'right';
+      for (const n of stackLabels(names, 12, mediaSize.height)) {
+        ctx.fillStyle = n.ink;
+        ctx.fillText(n.text, n.x - 4, n.y);
       }
       ctx.restore();
     });

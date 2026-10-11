@@ -10,6 +10,7 @@ const KEY = 'analysis.overlays';
  * 2026-10-03: 지지·저항은 존 상자가 기본, 옛 단일 선(스윙)은 토글로 남긴다.
  * 시장구조(구조 표식·오더블록·FVG, DAT-25 관측 전용)는 기본 꺼짐.
  * 2026-10-04: 지수 이동평균(기본 꺼짐 — 단순 이동평균이 기본)과 차트 패턴(관측 전용, 기본 켜짐)을 더했다.
+ * 2026-10-11 STR-31 §6: 셋업(러너가 매매하는 셋업의 기하)을 더해 기본 켬, 차트 패턴은 기본 끔(매매 규칙 아님).
  */
 const DEFAULT: Required<OverlayShow> = {
   ma: true,
@@ -22,13 +23,14 @@ const DEFAULT: Required<OverlayShow> = {
   orderBlocks: false,
   fvg: false,
   ema: false,
-  patterns: true,
+  patterns: false,
+  setups: true,
   rsi: true,
   macd: true,
 };
 
 /** 나중에 생긴 토글 — 옛 저장값에는 없다. */
-const LATER = ['zones', 'structure', 'orderBlocks', 'fvg', 'ema', 'patterns', 'rsi', 'macd'] as const;
+const LATER = ['zones', 'structure', 'orderBlocks', 'fvg', 'ema', 'patterns', 'rsi', 'macd', 'setups'] as const;
 type Later = (typeof LATER)[number];
 type Saved = Omit<Required<OverlayShow>, Later> & Partial<Pick<Required<OverlayShow>, Later>>;
 
@@ -44,11 +46,13 @@ function isShow(value: unknown): value is Saved {
 
 /**
  * 저장값 → 선택. 존 토글이 없던 옛 저장값은 존을 켜고 옛 단일 선을 끈다(선이 상자로 바뀐 날의 이행 — 다시 켤 수 있다).
- * 시장구조 토글이 없던 저장값은 기본(꺼짐).
+ * 시장구조 토글이 없던 저장값은 기본(꺼짐). 셋업 토글이 없던 저장값(STR-31 전)은 셋업을 켜고 차트 패턴을 끈다(기본이 바뀐
+ * 날의 이행 — 다시 켤 수 있다).
  */
 export function migrateShow(saved: Saved | null): Required<OverlayShow> {
   if (!saved) return { ...DEFAULT };
-  const merged = { ...DEFAULT, ...saved } as Required<OverlayShow>;
+  let merged = { ...DEFAULT, ...saved } as Required<OverlayShow>;
+  if (typeof saved.setups !== 'boolean') merged = { ...merged, setups: true, patterns: false };
   if (typeof saved.zones === 'boolean') return merged;
   return { ...merged, swings: false, zones: true };
 }
