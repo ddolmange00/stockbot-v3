@@ -5,7 +5,7 @@
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\symbol_features.py
         --phase kr_est|kr_flow|kr_short|us_rank [--env-file env\\trade.env] [--lake-root data\\lake\\features]
         [--symbol-master data\\lake\\canonical] [--universe data\\state\\kis_sector_master.json]
-        [--state-dir data\\state] [--max-calls N] [--dry-run]
+        [--state-dir data\\state] [--max-calls N] [--symbols 088260,950130] [--dry-run]
 
 | phase | collector call | proposed slot (registration = operator) |
 |---|---|---|
@@ -79,6 +79,7 @@ def collector_argv(
     max_calls: int | None = None,
     hot_demand: str | None = None,
     history_sessions: int | None = None,
+    symbols: str | None = None,
 ) -> list[str]:
     sets, _market, per_symbol, default_calls, _wait = PHASES[phase]
     argv: list[str] = []
@@ -89,8 +90,14 @@ def collector_argv(
     if phase == "kr_status_hot":
         if not hot_demand:
             raise ValueError("kr_status_hot needs --hot-demand (the runner's hot_demand.v1.json)")
+        if symbols:
+            raise ValueError("kr_status_hot reads its targets from --hot-demand, not --symbols")
         # Inside the session on purpose: ≤ 60 inquire-price calls on the shared quote key, once per run.
         argv += ["--hot-demand", hot_demand, "--allow-market-hours"]
+    elif per_symbol and symbols:
+        # A named sample instead of the universe file — e.g. a dry-run that checks a security kind the
+        # universe does not list yet (lead 2026-10-11: kr_status on REIT · fund · KDR · foreign shares).
+        argv += ["--symbols", symbols]
     elif per_symbol:
         argv += ["--universe", universe]
     if history_sessions is not None:
@@ -112,6 +119,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--hot-demand", default=None, help="kr_status_hot: the runner's hot_demand.v1.json")
     parser.add_argument(
         "--history-sessions", type=int, default=None, help="history sets: sessions back (backfill)"
+    )
+    parser.add_argument(
+        "--symbols", default=None,
+        help="per-symbol phases: comma-separated codes instead of --universe (a sample run)",
     )
     parser.add_argument("--dry-run", action="store_true", help="collector dry-run (no commit)")
     return parser
@@ -146,6 +157,7 @@ def main(argv: list[str] | None = None, *, collector=None) -> int:
                 max_calls=args.max_calls,
                 hot_demand=args.hot_demand,
                 history_sessions=args.history_sessions,
+                symbols=args.symbols,
             ),
             environ=environ,
         )

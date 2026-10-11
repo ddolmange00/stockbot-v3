@@ -571,6 +571,25 @@ def test_symbol_features_backfill_passes_the_history_window():
     assert argv[argv.index("--history-sessions") + 1] == "25" and argv[-1] == "--commit"
 
 
+def test_symbol_features_symbols_replace_the_universe_for_a_sample_run(in_process):
+    module = _load("symbol_features")
+    env = _env_file(in_process / "trade.env", {"KIS_QUOTE_APP_KEY": "q", "KIS_QUOTE_APP_SECRET": "qs"})
+    calls: list = []
+    assert module.main(
+        ["--phase", "kr_status", "--symbols", "088260,950130", "--dry-run", "--cwd", str(in_process),
+         "--env-file", str(env), "--state-dir", str(in_process / "state")],
+        collector=_collector(calls),
+    ) == 0  # fmt: skip
+    [(argv, _environ)] = calls
+    assert argv[argv.index("--symbols") + 1] == "088260,950130"
+    assert "--universe" not in argv and argv[-1] == "--dry-run"
+    with pytest.raises(ValueError, match="hot-demand"):
+        module.collector_argv(
+            "kr_status_hot", lake_root="L", symbol_master="M", universe="U", state_dir="S",
+            dry_run=True, hot_demand="H", symbols="088260",
+        )  # fmt: skip
+
+
 @pytest.mark.parametrize(
     ("phase", "env_values", "expected_names", "expected_flags"),
     [
