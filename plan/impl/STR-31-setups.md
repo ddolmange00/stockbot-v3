@@ -44,6 +44,16 @@ All paths are under `C:\Users\ddolm\orca\stockbot-v3\`; **U** marks anything unv
 - **Shared by all 8:** scenario factory `SETUP_SCENARIO_FACTORY_V1`; PM `SWING_PM_V4` with S04 1.4.0's values; exit `STRUCTURE_LADDER_V1`; tranche `SWING_INVALIDATION_LADDER_V1`; loss definition `INVALIDATION_HARD_STOP_V1`; coordinates entry `setup_entry_line`, stop `invalidation_hard_stop`, target `NONE`, expiry `queue_ttl_5_trading_days`; no `eligible_families` (Family v0 knows only the two old detectors); `entry_opportunities` = the `Timing::code()` values of the package's pairs; required data `STRUCTURE.SETUPS`, `OHLCV.D1`/`W1`, the trigger TF (S04 1.5.0 also `SESSION.ACTIVITY`, `STRUCTURE.ZONES`).
 - **S04 1.4.0 → 1.5.0:** discovery rule and scopes; factory (X = the setup's own X instead of `resolve_base_low`); no F02 Family gate; new guards (§4); chase cap from the rule; starters only for T2 pairs.
 
+### 2-1. B↔C interface (v1.1, lead-signed 2026-10-11 on 33's proposal)
+
+- Pair type = `(&'static str, stock_data::screen::setups::Timing)` — the `SETUP_TIMINGS` element itself, no new type.
+- `DiscoveryRule::kind(self) -> DiscoveryKind { Breakout, Setups }`; `discovery.rs` branches on `kind` (not on an empty `detectors()`); `detectors()` returns an empty slice for setup rules.
+- `pairs(self) -> &'static [(&'static str, Timing)]` (Breakout = empty) · `scope_of(self, pair) -> Option<String>` (own pair → `"D1_SETUP_<SETUP>_<Tn>"`, else None) · `pair_of_scope(self, &str) -> Option<(&'static str, Timing)>` (own pairs only) · `owns_scope(self, &str) -> bool` (Breakout = equals `D1_BREAKOUT_SCOPE`; Setups = `pair_of_scope` is Some). `structural_scope()` becomes `Option<&'static str>` (Setups = None) so every caller handles the setup case.
+- `horizon()` = Days for all; `entry_archetype(self) -> Option<EntryArchetype>`.
+- Factory: `ScenarioFactory::of(ir)` returns a new variant `SetupV1` for `SETUP_SCENARIO_FACTORY_V1`; `setup_scenario(ir, candidate: &CandidateRecord, inputs: &SetupInputs, calendar) -> Result<SwingScenario, FactoryRefusal>` (reuse `SwingScenario` unless a field cannot be carried — then say so before adding a type); `SetupInputs { market, last_price: Price /* latest trigger-TF close */, entry: Price, invalidation: Price /* fact values, before rounding */, detected_at_ns: i64, timing: Timing, atr_14: AtrValue }`; `FactoryRefusal` gains `SetupNotLive`, `NoInvalidationStructure`, `StopTooWide` (codes `SETUP_NOT_LIVE`, `NO_INVALIDATION_STRUCTURE`, `STOP_TOO_WIDE`; `DEGENERATE_STOP` as in V2). Discovery closes every refusal as `STRUCTURE_LOST` + that code (as for swing today).
+- Family: setup packages carry no `eligible_families`; `family()` looks only at Breakout packages (WP-C side, no WP-B change).
+- Same instrument, several pairs in one tick (e.g. A5 T2 and T3 with the same E/X): the runner's signal list handles it; one position per instrument stays the planner's rule (`plan.rs:55`) — WP-D confirms it holds for setup packages and that a second pair's signal is refused with an explicit code, not silently dropped.
+
 ## 3. `SETUP_SCENARIO_FACTORY_V1`
 
 Inputs: the candidate's live pair (E, X, detected_at), `FEATURE.atr_14`, the latest trigger-TF close, the calendar, the IR. Steps in order:
