@@ -14,7 +14,10 @@
 //! is a provider route's fact, whose presence and freshness the scan reads
 //! (`scan.rs` step 6) while the entry kernels read `E`, `X` and `H` from the
 //! scenario. Every test leaves what it checked in the two state files and the
-//! runner's books, and asserts on those.
+//! runner's books, and asserts on those. The setup factory's own test
+//! ([`stop_too_wide_closes_at_scenario`]) runs the production discovery
+//! planner instead, over the same injected `STRUCTURE.SETUPS` lines and the
+//! `FEATURE.atr_14` the host derives.
 //!
 //! The fixture (KRW, scale 0, the 10-won grid of 5,000–20,000), the same for
 //! both instruments (`KRX:005930`, `KRX:000660`) over three sessions,
@@ -35,6 +38,9 @@ mod world;
 #[path = "support/kr_status.rs"]
 mod kr_status;
 
+#[path = "support/regular_history.rs"]
+mod regular_history;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -48,7 +54,7 @@ use stock_data::cost::KrCostModel;
 use stock_data::resample::session_interval;
 use stock_data::screen::setups::{Timing, fact_id};
 use stock_domain::arrow_schema::Timeframe;
-use stock_domain::candidate::CandidateId;
+use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
 use stock_domain::entry::EntryState;
 use stock_domain::error::DomainError;
 use stock_domain::exec_mode::ExecutionMode;
@@ -64,12 +70,15 @@ use stock_execution::{
     AccountKey, FeeSchedule, OrderEvent, OrderIntent, OrderRecord, PreflightQuote,
 };
 use stock_host::composition::derive::{
-    SESSION_ACTIVITY, SETUP_BUCKET_READY, SETUP_DETECTED_AT_NS, SETUP_ENTRY, SETUP_FIRED,
-    SETUP_INVALIDATION, SETUP_PROXIMITY_OK, SETUPS, SETUPS_AS_OF, SETUPS_JUDGED, setup_key,
+    ATR_14, RVOL_BAND, SESSION_ACTIVITY, SESSION_TURNOVER, SETUP_BUCKET_READY,
+    SETUP_DETECTED_AT_NS, SETUP_ENTRY, SETUP_FIRED, SETUP_INVALIDATION, SETUP_PROXIMITY_OK, SETUPS,
+    SETUPS_AS_OF, SETUPS_JUDGED, TICK_RVOL, TURNOVER_FLOOR, setup_key,
 };
+use stock_host::composition::discovery::DiscoveryPlanner;
 use stock_host::composition::runner::{
-    DailyBackfill, DailyFeed, Derivations, JsonlDecisionInputs, LakeFeed, NamedSource, PinnedBoot,
-    QuoteSource, Runner, RunnerAccount, RunnerConfig, TickBudget, TickReport, TrialProvenance,
+    DailyBackfill, DailyFeed, DecisionInputs, Derivations, JsonlDecisionInputs, LakeFeed,
+    NamedSource, PinnedBoot, QuoteSource, Runner, RunnerAccount, RunnerConfig, TickBudget,
+    TickReport, TrialProvenance,
 };
 use stock_host::composition::setup_priority::SetupPriorityTable;
 use stock_host::composition::vi::ViState;
@@ -83,7 +92,7 @@ use stock_host::execution::{
 };
 use stock_host::packages::{self, Member};
 use stock_host::service::{Clock, HostError, HostService, Result as HostResult, Time};
-use stock_position::{FillId, RungStatus};
+use stock_position::{FillId, RungStatus, Side};
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
 use stock_runtime::lifecycle::ServiceKind;
@@ -103,6 +112,8 @@ const DAY: i64 = 24 * HOUR;
 
 const S03S: &str = "S03S_SWING_PULLBACK_BUY";
 const S09: &str = "S09_VALUE_PULLBACK_BUY";
+const S08: &str = "S08_EVENT_CONTINUATION";
+const S04: &str = "S04_SWING_BREAKOUT";
 const VERSION: &str = "1.0.0";
 const INSTRUMENT: &str = "KRX:005930";
 const OTHER: &str = "KRX:000660";
@@ -143,8 +154,12 @@ const PRINT_VOLUME: i64 = 100;
 /// Route, capability, provider, freshness and freshness clock of every
 /// binding. `M15` is aged on the engine clock (the history the tape delivers
 /// at the open counts as observed then); `kr-setups` is a provider's
-/// `STRUCTURE.SETUPS` (module doc) — the host derives none here.
-const ROUTES: [(&str, &str, &str, i64, Freshness); 6] = [
+/// `STRUCTURE.SETUPS` (module doc) — the host derives none here; `kr-atr`
+/// carries the `FEATURE.atr_14` the host derives for the discovery planner
+/// ([`Fixture::planned`]), nothing otherwise; `kr-m1` the `M1` bars a T1
+/// test tapes ([`m1`]), aged on the engine clock as `M15`; `kr-zones` the
+/// level map's `STRUCTURE.ZONES` a test tapes ([`zones`]).
+const ROUTES: [(&str, &str, &str, i64, Freshness); 9] = [
     ("kr-s1", "OHLCV.S1", "KIS_WS", 5 * MINUTE, Freshness::Event),
     (
         "kr-m15",
@@ -161,6 +176,15 @@ const ROUTES: [(&str, &str, &str, i64, Freshness); 6] = [
         SESSION_ACTIVITY,
         "KIS_WS",
         HOUR,
+        Freshness::Event,
+    ),
+    ("kr-atr", ATR_14, "KIS_WS", 5 * DAY, Freshness::Event),
+    ("kr-m1", "OHLCV.M1", "KIS_WS", 2 * MINUTE, Freshness::Engine),
+    (
+        "kr-zones",
+        "STRUCTURE.ZONES",
+        "LEVEL_MAP",
+        3 * HOUR,
         Freshness::Event,
     ),
 ];
@@ -271,6 +295,35 @@ impl Pick {
         Pick::of(S09, instrument, setup, timing)
     }
 
+    /// S08's `setup` on `timing` on `instrument`.
+    const fn s08(instrument: &'static str, setup: &'static str, timing: Timing) -> Pick {
+        Pick::of(S08, instrument, setup, timing)
+    }
+
+    /// S04 1.5.0's `setup` on `timing` on `instrument`.
+    const fn s04(instrument: &'static str, setup: &'static str, timing: Timing) -> Pick {
+        Pick {
+            version: "1.5.0",
+            ..Pick::of(S04, instrument, setup, timing)
+        }
+    }
+
+    /// The same pick on its own lines `E`, `X`, `H`.
+    const fn lines(self, entry: i64, floor: i64, stop: i64) -> Pick {
+        Pick {
+            entry,
+            floor,
+            stop,
+            ..self
+        }
+    }
+
+    /// The same pick with `X` at `floor` (`H` stays: the discovery planner
+    /// derives its own from `X`).
+    const fn floored(self, floor: i64) -> Pick {
+        Pick { floor, ..self }
+    }
+
     /// The pair's scope (`DiscoveryRule::scope_of`).
     fn scope(&self) -> String {
         format!("D1_SETUP_{}_{}", self.setup, self.timing.short())
@@ -297,15 +350,17 @@ fn candidate() -> CandidateId {
 }
 
 /// What a test runs: the packages deployed (`strategies/packages/<dir>`,
-/// `ID@VERSION`), the candidates injected, the priority table pinned, and
-/// what the tape carries beyond the module doc's (the lake's extra prints are
-/// [`lake_with`]'s).
+/// `ID@VERSION`), the candidates injected, the priority table pinned, what
+/// the tape carries beyond the module doc's (the lake's extra prints are
+/// [`lake_with`]'s), and who discovers: the injected lines, or the
+/// discovery planner ([`Fixture::planned`]).
 #[derive(Clone)]
 struct Fixture {
     packages: Vec<(&'static str, &'static str)>,
     picks: Vec<Pick>,
     table: SetupPriorityTable,
     extra_tape: Vec<NormalizedFact>,
+    planner: bool,
 }
 
 impl Fixture {
@@ -317,6 +372,7 @@ impl Fixture {
             picks: picks.to_vec(),
             table: priority_table(),
             extra_tape: Vec::new(),
+            planner: false,
         }
     }
 
@@ -340,6 +396,33 @@ impl Fixture {
             ),
             picks,
         )
+    }
+
+    /// S04 1.5.0 alone (it requires `STRUCTURE.ZONES`, which a test tapes).
+    fn s04(picks: &[Pick]) -> Fixture {
+        Fixture::of(
+            ("S04_SWING_BREAKOUT/1.5.0", "S04_SWING_BREAKOUT@1.5.0"),
+            picks,
+        )
+    }
+
+    /// S08 alone (its trigger lane `M1`, which a test tapes).
+    fn s08(picks: &[Pick]) -> Fixture {
+        Fixture::of(
+            (
+                "S08_EVENT_CONTINUATION/1.0.0",
+                "S08_EVENT_CONTINUATION@1.0.0",
+            ),
+            picks,
+        )
+    }
+
+    /// Discovered by the production planner (`DiscoveryPlanner`): candidates
+    /// from the picks' `STRUCTURE.SETUPS` lines, scenarios from the setup
+    /// factory over the `FEATURE.atr_14` the host derives — no injected line.
+    fn planned(mut self) -> Fixture {
+        self.planner = true;
+        self
     }
 
     /// With `facts` on the tape too.
@@ -381,7 +464,7 @@ fn document() -> BootDocument {
         .collect();
     let mut budgets = serde_json::Map::new();
     let mut rows = serde_json::Map::new();
-    for provider in ["KIS_WS", "SETUP_MAP"] {
+    for provider in ["KIS_WS", "SETUP_MAP", "LEVEL_MAP"] {
         budgets.insert(provider.to_string(), budget.clone());
         rows.insert(provider.to_string(), row.clone());
     }
@@ -444,8 +527,9 @@ fn pinned_boot() -> PinnedBoot {
 
 // ── the lake ────────────────────────────────────────────────────────────────
 
-/// One `S1` print of `instrument` at `ts`, knowable and received a second
-/// later.
+/// One `S1` print of `instrument` at `ts` — 100 shares at `close`, its
+/// traded value stated (the session turnover sums it) — knowable and
+/// received a second later.
 fn print_on(instrument: &str, ts: i64, close: i64) -> BarRow {
     BarRow {
         instrument_id: instrument.to_string(),
@@ -457,7 +541,7 @@ fn print_on(instrument: &str, ts: i64, close: i64) -> BarRow {
         close,
         price_scale: 0,
         volume: PRINT_VOLUME,
-        turnover: None,
+        turnover: Some(close * PRINT_VOLUME),
         pit_available_at_ns: ts + NS,
         quality: "HEALTHY".to_string(),
         source_id: SOURCE_ID.to_string(),
@@ -469,6 +553,15 @@ fn print_on(instrument: &str, ts: i64, close: i64) -> BarRow {
 /// [`print_on`] `INSTRUMENT`.
 fn print(ts: i64, close: i64) -> BarRow {
     print_on(INSTRUMENT, ts, close)
+}
+
+/// [`print`] of `volume` shares.
+fn heavy(ts: i64, close: i64, volume: i64) -> BarRow {
+    BarRow {
+        volume,
+        turnover: Some(close * volume),
+        ..print(ts, close)
+    }
 }
 
 /// The day's prints of both instruments — one before each decision and one
@@ -646,6 +739,17 @@ fn m15(instrument: &str, end: i64, ohlc: [i64; 4]) -> NormalizedFact {
         "KIS_WS",
         (end, end, end + NS),
         bar(ohlc[0], ohlc[1], ohlc[2], ohlc[3], 5_000),
+    )
+}
+
+/// The `M1` bar of `instrument` ending at `end`, delivered a second later.
+fn m1(instrument: &str, end: i64, ohlc: [i64; 4]) -> NormalizedFact {
+    fact(
+        instrument,
+        "kr-m1",
+        "KIS_WS",
+        (end, end, end + NS),
+        bar(ohlc[0], ohlc[1], ohlc[2], ohlc[3], 500),
     )
 }
 
@@ -984,8 +1088,17 @@ fn acc_inputs(dir: &Path) -> PathBuf {
     dir.to_path_buf()
 }
 
+/// Who discovers for `fixture`: its injected lines, or the planner.
+fn inputs(fixture: &Fixture) -> Box<dyn DecisionInputs> {
+    if fixture.planner {
+        Box::new(DiscoveryPlanner)
+    } else {
+        Box::new(JsonlDecisionInputs::parse(&decisions(&fixture.picks)).expect("decision lines"))
+    }
+}
+
 /// The three sessions' configuration: their prints, the daily feed, the
-/// tape, the fixture's injected lines and pinned table, the book.
+/// tape, the fixture's discovery and pinned table, the book.
 fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>, fixture: &Fixture) -> RunnerConfig {
     let (analysis, features) = kr_status::kr_universe(
         lake,
@@ -1029,7 +1142,11 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>, fixture: &Fixture) -> Runn
         bar_lanes: None,
         derivations: Derivations {
             weekly_from_daily: true,
-            facts: vec![SESSION_ACTIVITY],
+            facts: if fixture.planner {
+                vec![SESSION_ACTIVITY, ATR_14]
+            } else {
+                vec![SESSION_ACTIVITY]
+            },
             tape_from_ns: day(9, 0, 0),
             benchmarks: Vec::new(),
             acc_inputs: Some(acc_inputs(&lake.join("acc_inputs"))),
@@ -1042,9 +1159,7 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>, fixture: &Fixture) -> Runn
         release_identity: RELEASE.into(),
         mode: ExecutionMode::Shadow,
         trial: trial(),
-        inputs: Box::new(
-            JsonlDecisionInputs::parse(&decisions(&fixture.picks)).expect("decision lines"),
-        ),
+        inputs: inputs(fixture),
         quotes: Box::new(Book),
         daily: Some(Box::new(History {
             until: Rc::clone(until),
@@ -1469,6 +1584,19 @@ fn held(rig: &mut Rig, instrument: &str, at: i64) -> Vec<(String, i64)> {
         .iter()
         .map(|(id, fact)| (id.0.clone(), fact.occurred_at_ns))
         .collect()
+}
+
+/// The session activity common truth holds for `instrument` at `at`.
+fn activity(rig: &mut Rig, instrument: &str, at: i64) -> NormalizedFact {
+    let view = rig
+        .runner()
+        .truth()
+        .view(MarketId::Kr, instrument, 0, at)
+        .expect("a view");
+    view.facts
+        .get(&CapabilityId(SESSION_ACTIVITY.into()))
+        .cloned()
+        .expect("the session activity is derived")
 }
 
 /// The `CAPITAL_DECISION` link the runtime stored for `id` decided at `at`:
@@ -2149,5 +2277,342 @@ fn replay_identical_with_pinned_priority_table() {
         other.2.1 < other.2.0,
         "D1 first under the other pin: {:?}",
         other.2
+    );
+}
+
+// ── the setup factory ───────────────────────────────────────────────────────
+
+/// STR-31 §3 step 5 (`SETUP_SCENARIO_FACTORY_V1`), through the production
+/// discovery planner — candidates from the `STRUCTURE.SETUPS` lines,
+/// scenarios from the setup factory over the `FEATURE.atr_14` the host
+/// derives: a pair whose `X` is so deep that `E − H` exceeds the package's
+/// 8 % stop width (`X` 9,000 under `E` 9,900, `H` = `X` − ⌈0.5 ATR⌉ — over
+/// 9 %) is closed at the scenario step, `STRUCTURE_LOST` with
+/// `STOP_TOO_WIDE`, and never gets a scenario to trigger on (the planner's
+/// gate 4 would refuse each trigger against the same cap); the same detection
+/// signals nothing again. The pair on the other instrument (`X` 9,500) gets
+/// its scenario from the same factory — `E` and `X` as published, `H` under
+/// `X` within the cap — and its T4 trigger orders.
+#[test]
+fn stop_too_wide_closes_at_scenario() {
+    let deep = C4.floored(9_000);
+    let narrow = Pick::s03s(OTHER, "C4_SUPPORT_ZONE", Timing::LimitAtLine);
+    let lake = lake_with(&[]);
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[deep, narrow]).planned());
+    rig.boot(day(8, 55, 0));
+    let mut closed = Vec::new();
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        let report = rig.tick(at);
+        assert!(admitted_all(&report).is_empty(), "{report:?}");
+        closed.extend(report.candidates_closed);
+    }
+    let closes: Vec<_> = closed
+        .iter()
+        .filter(|close| close.candidate_id == deep.candidate())
+        .collect();
+    let [close] = closes.as_slice() else {
+        panic!("one close of the deep pair: {closed:?}\n{}", explain(&rig));
+    };
+    assert_eq!(close.why, CandidateTerminalReason::StructureLost);
+    assert!(
+        close
+            .evidence_refs
+            .iter()
+            .any(|evidence| evidence == "close_code:STOP_TOO_WIDE"),
+        "{close:?}"
+    );
+    let again = CandidateId::new(INSTRUMENT, S03S, VERSION, &deep.scope(), Horizon::Days, 2)
+        .expect("candidate id");
+    let (record, second, scenario) = {
+        let candidates = rig.runner().scan().candidates();
+        (
+            candidates.get(&deep.candidate()).cloned(),
+            candidates.get(&again).cloned(),
+            candidates
+                .get(&narrow.candidate())
+                .and_then(|record| record.scenario())
+                .cloned(),
+        )
+    };
+    let record = record.expect("the deep pair");
+    assert_eq!(record.state(), CandidateState::Closed);
+    assert!(record.scenario().is_none(), "no scenario to trigger on");
+    assert!(second.is_none(), "the same detection signals nothing again");
+
+    // The other pair: the same factory, within the cap.
+    let scenario =
+        scenario.unwrap_or_else(|| panic!("the narrow pair's scenario\n{}", explain(&rig)));
+    assert!(
+        closed
+            .iter()
+            .all(|close| close.candidate_id != narrow.candidate()),
+        "{closed:?}"
+    );
+    let coordinates = scenario.coordinates();
+    assert_eq!(coordinates.entry(), price(ENTRY));
+    assert_eq!(coordinates.structure_floor(), Some(price(FLOOR)));
+    let stop = coordinates.stop().expect("H").raw();
+    assert!(
+        stop < FLOOR && (ENTRY - stop) * 100 <= 8 * ENTRY,
+        "H {stop}"
+    );
+    assert_eq!(rig.entry_of(&narrow.candidate()), Some(EntryState::Watch));
+
+    // The band: only the other pair orders.
+    rig.reconcile_flat(day(9, 15, 0) + NS / 2);
+    let at = day(9, 15, 1);
+    let trigger = rig.tick(at);
+    assert_eq!(
+        admitted_all(&trigger),
+        [format!("buy:{}@{at}", narrow.candidate())],
+        "{trigger:?}\n{}",
+        explain(&rig)
+    );
+}
+
+// ── T1: the opening range ───────────────────────────────────────────────────
+
+/// A session's first six `M1` bars of `instrument` (`on` its instants): the
+/// opening range 09:00–09:05, every high 9,950, then the 09:05 bar reaching
+/// 9,980 — over `max(E, ORH)` = 9,950.
+fn opening(instrument: &str, on: Session) -> Vec<NormalizedFact> {
+    (0..6)
+        .map(|minute| {
+            let ohlc = if minute < 5 {
+                [9_900, 9_950, 9_880, 9_920]
+            } else {
+                [9_920, 9_980, 9_910, 9_970]
+            };
+            m1(instrument, on(9, minute + 1, 0), ohlc)
+        })
+        .collect()
+}
+
+/// STR-31 §4 (T1 row, S08's F1 on `M1`): the opening range breaks only in a
+/// regular session that opened after the scenario was ready. The day the
+/// scenario attaches (09:02) the 09:05 bar reaching 9,980 — over
+/// `max(E, ORH)` = 9,950, ORH the first five minutes' high — fires nothing,
+/// decided on that bar's view; the next session the same break fires at
+/// 09:06 and the planner orders a `DAY` limit at the breakout cap
+/// `⌊E × 1.03⌋` on the grid = 10,190, one tranche.
+#[test]
+fn t1_opening_range_break_next_session() {
+    let t1 = Pick::s08(INSTRUMENT, "F1_EPISODIC_PIVOT", Timing::OpenRange);
+    let mut tape = opening(INSTRUMENT, day);
+    tape.extend(opening(INSTRUMENT, next_day));
+    // The next session's `M15` lane serves from its second fact (it lapsed
+    // overnight): one more pre-open bar ahead of the tape's own, so the
+    // required `M15` is served by the opening range's end.
+    let end = next_day(8, 30, 0);
+    tape.push(fact(
+        INSTRUMENT,
+        "kr-m15",
+        "KIS_WS",
+        (end, end, next_day(9, 0, 0)),
+        bar(10_000, 10_050, 9_950, 10_000, 1_000),
+    ));
+    let lake = lake_with(&[]);
+    let mut rig = Rig::new(&lake.0, Fixture::s08(&[t1]).taping(tape));
+    rig.boot(day(8, 55, 0));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        let report = rig.tick(at);
+        assert!(admitted_all(&report).is_empty(), "{report:?}");
+    }
+    rig.reconcile_flat(day(9, 5, 30));
+    let at = day(9, 6, 1);
+    let ready_day = rig.tick(at);
+    assert!(
+        admitted_all(&ready_day).is_empty(),
+        "the session ready fell in breaks nothing: {ready_day:?}\n{}",
+        explain(&rig)
+    );
+    let ready_at = rig
+        .runner()
+        .scan()
+        .candidates()
+        .get(&t1.candidate())
+        .and_then(|record| record.ready_at_ns());
+    assert_eq!(ready_at, Some(day(9, 2, 0)), "{}", explain(&rig));
+    assert_eq!(rig.entry_of(&t1.candidate()), Some(EntryState::Watch));
+    let rows = conditions(&rig, &t1.candidate());
+    let last = rows.last().expect("T1's rows");
+    assert_eq!(last.0, ["ENTRY_NOT_TRIGGERED"], "{rows:?}");
+    assert_eq!(last.2, at, "decided on the break's view: {rows:?}");
+    rig.tick(day(15, 30, 1));
+    dart_snapshot(&lake.0.join("acc_inputs"), "2026-09-22");
+
+    // The next session: the same break fires.
+    rig.tick(next_day(9, 0, 1));
+    rig.renew_flat(next_day(9, 5, 59));
+    let at = next_day(9, 6, 1);
+    let next = rig.tick(at);
+    assert_eq!(
+        admitted_all(&next),
+        [format!("buy:{}@{at}", t1.candidate())],
+        "{next:?}\n{}",
+        explain(&rig)
+    );
+    rig.pump(at + 100 * MS);
+    let (_, numbers) = capital_link(&rig, &t1.candidate(), at);
+    assert_eq!(numbers["limit"], 10_190, "the breakout cap, floored");
+    assert!(!numbers.contains_key("x_line"), "one tranche");
+}
+
+// ── T2: the line cross, filled, exited by the average ───────────────────────
+
+/// The box of [`t2_box_breakout_fills_and_exits_by_avg`]: `E` its top over
+/// every history close, `X` its floor, `H` under it — the stop width at the
+/// breakout cap's limit (10,400 − 9,700) / 10,400 = 6.7 % ≤ 8 %.
+const BOX_TOP: i64 = 10_100;
+const BOX_FLOOR: i64 = 9_800;
+const BOX_STOP: i64 = 9_700;
+
+/// The level map's zones of `instrument` at the open: two facts a
+/// microsecond apart (a route serves its second), the box as a zone.
+fn zones(instrument: &str) -> Vec<NormalizedFact> {
+    (1..=2)
+        .map(|offset| {
+            let at = day(9, 0, 0) + 100 * MICRO + offset * MICRO;
+            fact(
+                instrument,
+                "kr-zones",
+                "LEVEL_MAP",
+                (at, at, at),
+                values(&[("zone_hi", BOX_TOP), ("zone_lo", BOX_FLOOR)]),
+            )
+        })
+        .collect()
+}
+
+/// The regular-session inputs the session activity paces and floors on
+/// (`regular_sessions.rs`), committed into `lake`: thirty past sessions of
+/// minutes for both instruments at the daily volume — the RVOL baseline
+/// 1,000,000 shares — beside a 500-wide cap-eligible cohort whose turnover
+/// puts the X-1 floor at its 10억 clamp (as `tests/runner.rs`
+/// `the_first_print_of_a_session_measures_it_against_its_regular_inputs`).
+fn paced(lake: &Path) {
+    let cohort = regular_history::kr_cohort(500, 10);
+    let days: Vec<(NaiveDate, Vec<regular_history::Day>)> = open_days()
+        .range(..date("2026-09-22"))
+        .rev()
+        .take(30)
+        .map(|session| {
+            let mut rows = cohort.clone();
+            for instrument in INSTRUMENTS {
+                rows.push((instrument.to_owned(), 10_000, DAILY_VOLUME));
+            }
+            (*session, rows)
+        })
+        .collect();
+    regular_history::commit_sessions(lake, MarketId::Kr, &days);
+    let analysis = lake.join("analysis");
+    std::fs::create_dir_all(&analysis).expect("analysis lake");
+    let ids: Vec<&str> = cohort.iter().map(|(id, _, _)| id.as_str()).collect();
+    kr_status::board_caps(
+        &analysis,
+        &ids,
+        date("2026-08-01"),
+        2e11,
+        kst(date("2026-08-01"), 18, 0, 0),
+    );
+}
+
+/// STR-31 §4 (T2 row, S04 1.5.0's A2) and `STRATEGY.md` §4-1 EXIT_BY_AVG: the
+/// box breakout arms and fires on a completed `M15` close over `E × 1.001`
+/// only with the session's pace confirmed — the 09:15 bar closes under the
+/// box and fires nothing; a print of 200,000 shares at 09:29 puts the RVOL
+/// over 2 (against the 1,000,000-share baseline at 29/390 of the session)
+/// and the turnover over the 10억 floor, and the 09:30 bar closing 10,150
+/// arms and fires: a `DAY` limit at the breakout cap `⌊E × 1.03⌋` on the grid
+/// = 10,400. Filled at 10,150, the lot is judged in the closing call: the
+/// day's latest print, 9,740, is under `X × (1 − 50 bp)` = 9,751 and over
+/// `H` — the break is confirmed (one day) and, under the lot's average, sells
+/// the whole lot `EXIT_BY_AVG_STOP_LOSS` into the call.
+#[test]
+fn t2_box_breakout_fills_and_exits_by_avg() {
+    let t2 = Pick::s04(INSTRUMENT, "A2_BOX_BREAKOUT", Timing::LineCross)
+        .lines(BOX_TOP, BOX_FLOOR, BOX_STOP);
+    let lake = lake_with(&[
+        heavy(day(9, 29, 0), 10_150, 200_000),
+        print(day(15, 19, 0), 9_740),
+    ]);
+    paced(&lake.0);
+    let mut tape = zones(INSTRUMENT);
+    tape.push(m15(
+        INSTRUMENT,
+        day(9, 30, 0),
+        [10_000, 10_200, 9_990, 10_150],
+    ));
+    let mut rig = Rig::new(&lake.0, Fixture::s04(&[t2]).taping(tape));
+    morning(&mut rig);
+    let under = rig.tick(day(9, 15, 1));
+    assert!(
+        admitted_all(&under).is_empty(),
+        "a close under the box fires nothing: {under:?}"
+    );
+
+    // The breakout on the session's pace.
+    rig.renew_flat(day(9, 29, 59));
+    let at = day(9, 30, 1);
+    let trigger = rig.tick(at);
+    let entry = admitted(&trigger).unwrap_or_else(|| {
+        panic!(
+            "the breakout was not admitted: {trigger:?}\n{}",
+            explain(&rig)
+        )
+    });
+    assert_eq!(entry, format!("buy:{}@{at}", t2.candidate()));
+    rig.pump(at + 100 * MS);
+    let (_, numbers) = capital_link(&rig, &t2.candidate(), at);
+    assert_eq!(numbers["limit"], 10_400, "the breakout cap, floored");
+    // What the T2 guard read: the pace confirmed, over 2, the turnover over
+    // its floor.
+    let activity = activity(&mut rig, INSTRUMENT, at);
+    assert_eq!(activity.codes[RVOL_BAND], "CONFIRMED", "{activity:?}");
+    let rvol = activity.values[TICK_RVOL];
+    assert!(
+        rvol.raw() >= 2 * 10_i64.pow(u32::from(rvol.scale())),
+        "{activity:?}"
+    );
+    let floor = activity.values[TURNOVER_FLOOR];
+    assert_eq!(floor, fixed(1_000_000_000), "the 10억 clamp");
+    let turnover = activity.values[SESSION_TURNOVER];
+    assert_eq!(turnover.scale(), floor.scale());
+    assert!(turnover.raw() >= floor.raw(), "{activity:?}");
+    let shares = numbers["qty"];
+    rig.drive(
+        &entry,
+        &mut ScriptAdapter::filling_at("F-T2", 10_150, 10),
+        at + 200 * MS,
+    );
+    rig.tick(at + NS);
+    assert_eq!(
+        rig.entry_of(&t2.candidate()),
+        Some(EntryState::Active),
+        "{}",
+        explain(&rig)
+    );
+
+    // The closing call judges the day's latest print against X.
+    rig.reconcile_on(INSTRUMENT, shares, day(15, 19, 30));
+    let close = day(15, 20, 1);
+    let exit = rig.tick(close);
+    let sell = format!(
+        "pm:lot:{}@{at}:EXIT_BY_AVG_STOP_LOSS:{close}",
+        t2.candidate()
+    );
+    assert_eq!(
+        admitted_all(&exit),
+        std::slice::from_ref(&sell),
+        "{exit:?}\n{}",
+        explain(&rig)
+    );
+    rig.pump(close + 100 * MS);
+    let order = rig.order(&sell);
+    assert_eq!(order.intent().side(), Side::Sell, "{order:?}");
+    assert_eq!(
+        order.intent().qty(),
+        qty(shares),
+        "the whole lot: {order:?}"
     );
 }
