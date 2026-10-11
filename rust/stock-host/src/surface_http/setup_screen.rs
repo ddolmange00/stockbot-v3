@@ -22,9 +22,14 @@
 //! lane the lake judged and published, so its window is one segment and it clears the floor;
 //! what remains is the runner's universe — `OUTSIDE_RUNNER_UNIVERSE` when no deployment names a
 //! runner instrument for the symbol, `ELIGIBLE` otherwise, nothing (with the reason) when the
-//! deployments cannot tell (the chart's codes, `chart::setups`). **`capital_rank`** is null
-//! with a gap until the deployed priority table's reader (WP-D) is joined — never a rank the
-//! planner would not read.
+//! deployments cannot tell (the chart's codes, `chart::setups`). **`capital_rank`** is the
+//! planner's own: the deployed setup package whose discovery rule owns the row's pair (the
+//! runtime's verified active set, `scenario::active_set`) and the deployment's pinned priority
+//! table (`ShadowConfig::setup_priority`) read through `plan::rank_of` — the row the planner orders
+//! and caps a draft by, so the screen and the planner cannot disagree. A rank the planner would
+//! not read is null, the gaps saying why and for how many rows: `priority_row_missing`, no
+//! deployed package trades the pair, the deployment not readable. `package` is that package
+//! (`id@version`), else the joined candidate's.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -51,9 +56,14 @@ use super::envelope::SourceFile;
 use super::materializer::Store;
 use super::runtime::read::{Candidate, InstrumentMap, candidate_rows, decimal};
 use super::runtime::{Answer, Refused, RuntimeConfig, open_all};
+use super::scenario::{active_set, shadow_config};
+use crate::composition::plan::rank_of;
 use crate::composition::runner_inputs::feature_knowable_ns;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
+use stock_strategy::ir::{CompiledPackage, RuntimeState};
+use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
+use stock_strategy::registry::store::ActiveSet;
 
 /// The model's schema.
 pub const SETUP_SCREEN: &str = "ui.setup_screen.v1";
@@ -419,6 +429,10 @@ struct ScreenRow {
     runner: Option<(String, Option<&'static str>, String)>,
     /// The runner's universe (module doc, "Eligibility"): in it, or why that is unknown.
     universe: Result<bool, String>,
+    /// The deployed setup package that trades the pair (`id@version`, module doc).
+    package: Option<String>,
+    /// The planner's capital rank (module doc).
+    capital_rank: Option<u32>,
 }
 
 impl ScreenRow {
@@ -448,7 +462,7 @@ impl ScreenRow {
             "fact_id": fact_id(setup, timing),
             "archetype": self.archetype,
             "playbook": self.playbook,
-            "package": self.runner.as_ref().map(|r| r.2.clone()),
+            "package": self.package.clone().or_else(|| self.runner.as_ref().map(|r| r.2.clone())),
             "bucket": self.bucket(),
             "proximity_ok": flag(self.fields.proximity_ok),
             "proximity_score": four(self.fields.proximity_score),
@@ -457,7 +471,7 @@ impl ScreenRow {
             "hard_stop": price(self.fields.hard_stop),
             "atr": price(self.fields.atr),
             "entry_dist_atr": four(self.fields.entry_dist_atr),
-            "capital_rank": null,
+            "capital_rank": self.capital_rank,
             "runner": self.runner.as_ref().map(|(id, state, _)| json!({"candidate_id": id, "entry_state": state})),
             "eligibility": match &self.universe {
                 Ok(true) => json!([ELIGIBLE]),
@@ -553,12 +567,86 @@ fn order(rows: &mut [ScreenRow]) {
             .unwrap_or(usize::MAX)
     };
     rows.sort_by(|a, b| {
+        let rank = |r: &ScreenRow| r.capital_rank.unwrap_or(u32::MAX);
         let score = |r: &ScreenRow| r.fields.proximity_score.unwrap_or(f64::NEG_INFINITY);
-        score(b)
-            .total_cmp(&score(a))
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| score(b).total_cmp(&score(a)))
             .then_with(|| a.instrument_id.cmp(&b.instrument_id))
             .then_with(|| index(&a.pair).cmp(&index(&b.pair)))
     });
+}
+
+/// The deployed setup package that trades `pair` — the one whose discovery rule owns it — when
+/// the active set holds one (a retired member takes no new work).
+fn package_of(set: &ActiveSet, pair: Pair) -> Option<&CompiledPackage> {
+    set.members
+        .iter()
+        .map(|(_, member)| member)
+        .filter(|member| member.runtime_state != RuntimeState::Retired)
+        .map(|member| &member.verified.compiled)
+        .find(|compiled| {
+            compiled
+                .frozen
+                .ir
+                .discovery
+                .policy_ref
+                .as_ref()
+                .and_then(DiscoveryRule::of)
+                .is_some_and(|rule| {
+                    rule.kind() == DiscoveryKind::Setups && rule.pairs().contains(&pair)
+                })
+        })
+}
+
+/// Every row's capital rank and package (module doc), and the gaps that say why a rank is
+/// missing — one per reason, with how many rows it covers.
+fn rank_rows(rows: &mut [ScreenRow], config: &RuntimeConfig, now_ns: i64) -> Vec<Value> {
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let mut missing: BTreeMap<String, usize> = BTreeMap::new();
+    let deployed = active_set(config, now_ns)
+        .and_then(|(set, _)| shadow_config(config).map(|(shadow, _)| (set, shadow)));
+    match deployed {
+        Err(reason) => {
+            missing.insert(
+                format!("러너 배포를 읽지 못해 순위를 싣지 않음 — {reason}"),
+                rows.len(),
+            );
+        }
+        Ok((set, shadow)) => {
+            for row in rows.iter_mut() {
+                let Some(compiled) = package_of(&set, row.pair) else {
+                    *missing
+                        .entry("이 쌍을 거래하는 셋업 패키지가 배포되지 않음".to_string())
+                        .or_default() += 1;
+                    continue;
+                };
+                let ir = &compiled.frozen.ir;
+                row.package = Some(format!(
+                    "{}@{}",
+                    ir.identity.strategy_id, ir.identity.version
+                ));
+                match rank_of(shadow.setup_priority(), compiled, row.pair.0, row.pair.1) {
+                    Ok(Some(rank)) => row.capital_rank = Some(rank),
+                    Ok(None) => {
+                        *missing
+                            .entry(
+                                "배포 고정 우선순위 표에 행 없음(priority_row_missing — 계획기도 목록 뒤 카탈로그 순)"
+                                    .to_string(),
+                            )
+                            .or_default() += 1;
+                    }
+                    Err(why) => *missing.entry(why).or_default() += 1,
+                }
+            }
+        }
+    }
+    missing
+        .into_iter()
+        .map(|(reason, n)| gap("capital_rank", format!("{reason} — {n}행")))
+        .collect()
 }
 
 /// `YYYYMMDD` → `YYYY-MM-DD`.
@@ -619,6 +707,8 @@ fn rows_of(
                 fields: fields.clone(),
                 runner: joined,
                 universe: universe.clone(),
+                package: None,
+                capital_rank: None,
             });
         }
     }
@@ -745,13 +835,7 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
         ));
     }
     let facet_counts = facets(&rows);
-    if !rows.is_empty() {
-        gaps.push(gap(
-            "capital_rank",
-            "배포 고정 우선순위 표(WP-D) 연결 전 — 계획기가 읽는 순위만 싣기 위해 비워 둠"
-                .to_string(),
-        ));
-    }
+    gaps.extend(rank_rows(&mut rows, store.runtime_config(), now_ns));
     rows.retain(|row| filters.keeps(row));
     order(&mut rows);
     let as_of = run
@@ -823,6 +907,8 @@ mod tests {
                 )
             }),
             universe: Ok(held),
+            package: None,
+            capital_rank: None,
         }
     }
 
@@ -946,6 +1032,18 @@ mod tests {
             rows[2].json()["eligibility"],
             json!(["OUTSIDE_RUNNER_UNIVERSE"])
         );
+    }
+
+    #[test]
+    fn a_ranked_row_goes_before_any_unranked_one_then_proximity() {
+        let mut rows = sample();
+        rows[2].capital_rank = Some(3);
+        rows[1].capital_rank = Some(1);
+        order(&mut rows);
+        let ids: Vec<&str> = rows.iter().map(|r| r.instrument_id.as_str()).collect();
+        assert_eq!(ids, ["KR-2", "KR-3", "KR-1"]);
+        assert_eq!(rows[0].json()["capital_rank"], 1);
+        assert_eq!(rows[2].json()["capital_rank"], Value::Null);
     }
 
     #[test]
