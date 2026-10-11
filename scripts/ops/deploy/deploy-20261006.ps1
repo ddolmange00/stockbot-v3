@@ -50,8 +50,10 @@
                   runner starts (scripts\ops\deploy\package-set.ps1, which the DB-copy rehearsal runs too): deploy.toml's
                   packages array rewritten to the set (the retired lines out) and its [capabilities] tables to what the
                   set binds (deploy.rs plan: a table nothing binds goes, a missing one is written from package-set.ps1's
-                  templates with the declaring packages' max_staleness_ms; -NoCapabilityReconcile: checked only), then
-                  deploy init rehearses it; a first boot without the runner (stockctl.first-boot.toml) migrates the
+                  templates with the declaring packages' max_staleness_ms; -NoCapabilityReconcile: checked only) and
+                  [runner] corporate_action_revision recomputed as in f (what was committed since the install - the
+                  IDENTITY_CHANGE verdicts - is what this runner reads), then deploy init rehearses it; a first boot
+                  without the runner (stockctl.first-boot.toml) migrates the
                   databases when they are behind, since stockctl packages reads only this release's generation;
                   stockctl packages handover per strategy (read-only) - an open lot of a re-versioned or retired
                   strategy stops the run with the drain order; else one register of the new packages, a re-versioned
@@ -1767,6 +1769,29 @@ function Invoke-FirstBoot {
     }
 }
 
+# Step o: the Shadow trial's corporate-action label recomputed over the lake as it is now - the same computation as
+# step f 5d (the release checkout's corporate_action_revision.py, read-only: PRICE_POLICY_RULE and a digest of the
+# committed corporate_actions, break_verdicts and symbol_master generations), right before the deploy init the Shadow
+# runner starts under. Step f wrote it before the install's deploy init; what is committed between the two - the
+# install day's IDENTITY_CHANGE verdicts (2026-10-12), which need the installed release - is what this runner reads.
+# Step f is left as it is (it runs the install).
+function Set-ShadowLedgerLabel([string]$Text) {
+    $lakeHit = [regex]::Match($Text, "(?m)^lake_root = '([^']*)'")
+    Assert $lakeHit.Success 'deploy.toml: no [paths] lake_root line'
+    $caScript = Join-Path $SrcTree 'scripts\ops\deploy\corporate_action_revision.py'
+    Assert (Test-Path -LiteralPath $caScript) "missing $caScript - the release checkout predates the label script"
+    if (-not $lakeHit.Success -or -not (Test-Path -LiteralPath $caScript)) { return $Text }
+    $caOut = if ($WhatIfPreference) { '' } else { Join-Path $Work 'corporate-action-revision-o.txt' }
+    $ca = Invoke-Native $VenvPy @('-I', $caScript, '--lake-root', $lakeHit.Groups[1].Value, '--repo', $SrcTree) $caOut
+    Assert ($ca.ExitCode -eq 0) "corporate_action_revision.py exit $($ca.ExitCode): $($ca.Text)"
+    $label = @($ca.Lines | Where-Object { $_ -match '^price-policy\.[^|]+\|ledger-sha256:[0-9a-f]{16}$' }) | Select-Object -Last 1
+    Assert ($null -ne $label) "corporate_action_revision.py printed no label: $($ca.Text)"
+    if ($null -eq $label) { return $Text }
+    $old = [regex]::Match($Text, '(?m)^corporate_action_revision = "(?<v>[^"]*)"')
+    Log ("  [runner] corporate_action_revision {0}" -f $(if ($old.Success -and $old.Groups['v'].Value -ceq $label) { "$label (unchanged)" } else { "$($old.Groups['v'].Value) -> $label" }))
+    return (Set-TomlLine $Text '^corporate_action_revision = "[^"]*"[^\r\n]*' ('corporate_action_revision = "{0}"   # by content: scripts/ops/deploy/corporate_action_revision.py (lead 2026-10-11)' -f $label) 1 '[runner] corporate_action_revision')
+}
+
 # Step o [Shadow]: the package set ACTIVE and -RetireStrategies RETIRED in one registry revision before the runner
 # starts (package-set.ps1; packages.rs module doc, "Handing a strategy to a new version"). The registry deploys one
 # package per strategy, refuses to re-version one that still owns open candidates or lots and to retire one that owns a
@@ -1801,19 +1826,22 @@ function Step-O-Packages {
     }
 
     # 2. deploy.toml names the set and states what it binds (package-set.ps1 Edit-PackageSetOperatorText: every check
-    #    before the write), and deploy init rehearses it - a refusal stops before the live registry. Run again whenever
-    #    this run's last passing deploy init was over other bytes: a refused init leaves the edited file behind, and the
-    #    next run must not take it as rehearsed.
+    #    before the write) and the trial's ledger label as the lake holds it now (Set-ShadowLedgerLabel), and deploy
+    #    init rehearses it - a refusal stops before the live registry. Run again whenever this run's last passing
+    #    deploy init was over other bytes: a refused init leaves the edited file behind, and the next run must not take
+    #    it as rehearsed.
     $text = [System.IO.File]::ReadAllText($OperatorToml, [System.Text.Encoding]::UTF8)
     $edit = Edit-PackageSetOperatorText -Text $text -Targets $targets -Retire $retire -Derivable (Get-DerivedVocabulary $Repo $release) `
         -Templates (Get-CapabilityTemplates) -NoReconcile:$NoCapabilityReconcile
     foreach ($line in $edit.Report) { Log "  $line" }
-    if ($edit.Changed) {
-        Invoke-Change "edit $OperatorToml (the package set and its capability tables, above)" { Write-Utf8 $OperatorToml $edit.Text }
+    $edited = Set-ShadowLedgerLabel $edit.Text
+    $changed = $edited -cne $text
+    if ($changed) {
+        Invoke-Change "edit $OperatorToml (the package set, its capability tables and the ledger label, above)" { Write-Utf8 $OperatorToml $edited }
     }
-    $sha = Get-TextSha $edit.Text
+    $sha = Get-TextSha $edited
     $init = $st.package_init
-    if ($edit.Changed -or -not $init -or [string]$init.operator_sha -ne $sha) {
+    if ($changed -or -not $init -or [string]$init.operator_sha -ne $sha) {
         Invoke-DeployInit 'deploy-init-package.txt' @($targets | ForEach-Object { $_.Target }) $retire
         if (-not $WhatIfPreference) {
             Set-DeployState 'package_init' ([pscustomobject]@{ operator_sha = $sha; members = $edit.Members; at = (Get-Date).ToString('s') })
