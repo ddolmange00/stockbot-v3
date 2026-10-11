@@ -137,11 +137,17 @@ pub enum Trigger {
     CloseConfirm,
     /// At `T`'s own close.
     AtClose,
+    /// STR-31 §4 T3: once a completed session closes at or above the line
+    /// (and `X` holds), the next session's `DAY LIMIT` at the chase cap.
+    T3NextSession,
+    /// STR-31 §4 T6: the first session after `T` only, a `DAY LIMIT` at the
+    /// chase cap.
+    T6OneShot,
 }
 
 impl Trigger {
     /// Every trigger.
-    pub const ALL: [Trigger; 7] = [
+    pub const ALL: [Trigger; 9] = [
         Trigger::NextOpen,
         Trigger::PriorHighStop,
         Trigger::ReversalClose,
@@ -149,6 +155,8 @@ impl Trigger {
         Trigger::LimitAtLine,
         Trigger::CloseConfirm,
         Trigger::AtClose,
+        Trigger::T3NextSession,
+        Trigger::T6OneShot,
     ];
 
     /// Stable contract string.
@@ -161,6 +169,8 @@ impl Trigger {
             Trigger::LimitAtLine => "LIMIT_AT_LINE",
             Trigger::CloseConfirm => "CLOSE_CONFIRM",
             Trigger::AtClose => "AT_CLOSE",
+            Trigger::T3NextSession => "T3_NEXT_SESSION",
+            Trigger::T6OneShot => "T6_ONE_SHOT",
         }
     }
 
@@ -173,7 +183,11 @@ impl Trigger {
     pub const fn needs_line(self) -> bool {
         matches!(
             self,
-            Trigger::LineCross | Trigger::LimitAtLine | Trigger::CloseConfirm
+            Trigger::LineCross
+                | Trigger::LimitAtLine
+                | Trigger::CloseConfirm
+                | Trigger::T3NextSession
+                | Trigger::T6OneShot
         )
     }
 }
@@ -962,7 +976,7 @@ fn find_fill(
         });
     }
     let cap = match (trigger, line) {
-        (Trigger::LineCross, Some(line)) => Some(
+        (Trigger::LineCross | Trigger::T3NextSession | Trigger::T6OneShot, Some(line)) => Some(
             chase_limit(
                 market,
                 line,
@@ -974,7 +988,34 @@ fn find_fill(
         ),
         _ => None,
     };
-    let window = usize::try_from(window.max(1)).unwrap_or(usize::MAX);
+    // STR-31 §4: a `DAY LIMIT` at `cap` placed at the open — marketable when
+    // the open is at or under it (the open plus slippage, never above the
+    // cap), else resting at the cap and filled only through it.
+    let day_limit = |index: usize, open: Price, low: Price, cap: Price| -> Result<Option<Fill>, NoFill> {
+        if open.raw() <= cap.raw() {
+            let price = buy(open).ok_or(NoFill::Arithmetic)?;
+            let price = if price.raw() <= cap.raw() { price } else { cap };
+            return Ok(Some(Fill {
+                index,
+                price,
+                at_close: false,
+                intraday: false,
+                anchor: line.unwrap_or(price),
+            }));
+        }
+        Ok((low.raw() < cap.raw()).then_some(Fill {
+            index,
+            price: cap,
+            at_close: false,
+            intraday: false,
+            anchor: line.unwrap_or(cap),
+        }))
+    };
+    let window = if trigger == Trigger::T6OneShot {
+        1
+    } else {
+        usize::try_from(window.max(1)).unwrap_or(usize::MAX)
+    };
     let mut below: u32 = 0;
     for index in t + 1..=t.saturating_add(window) {
         let Some(bar) = bars.get(index) else {
@@ -1027,25 +1068,24 @@ fn find_fill(
                 }
             }
             (Trigger::LineCross, Some(line)) => {
-                let at = if open.raw() >= line.raw() {
-                    Some((open, false))
+                let Some(cap) = cap else {
+                    return Err(NoFill::Arithmetic);
+                };
+                if open.raw() >= line.raw() {
+                    // Fired at the open: the DAY LIMIT at the cap.
+                    day_limit(index, open, low, cap)?
                 } else if high.raw() >= line.raw() {
-                    Some((line, true))
+                    // Fired inside the session: marketable at the line.
+                    let price = buy(line).ok_or(NoFill::Arithmetic)?;
+                    Some(Fill {
+                        index,
+                        price: if price.raw() <= cap.raw() { price } else { cap },
+                        at_close: false,
+                        intraday: true,
+                        anchor: line,
+                    })
                 } else {
                     None
-                };
-                match (at, cap) {
-                    (Some((price, intraday)), Some(cap)) => {
-                        let price = buy(price).ok_or(NoFill::Arithmetic)?;
-                        (price.raw() <= cap.raw()).then_some(Fill {
-                            index,
-                            price,
-                            at_close: false,
-                            intraday,
-                            anchor: line,
-                        })
-                    }
-                    _ => None,
                 }
             }
             (Trigger::LimitAtLine, Some(line)) => (low.raw() < line.raw()).then(|| Fill {
@@ -1068,6 +1108,23 @@ fn find_fill(
                     None
                 }
             }
+            (Trigger::T3NextSession, Some(line)) => {
+                let confirmed = previous.close();
+                match cap {
+                    Some(cap)
+                        if confirmed.raw() >= line.raw()
+                            && !below_x(confirmed, x, plan.confirm_buffer_bps) =>
+                    {
+                        day_limit(index, open, low, cap)?
+                    }
+                    Some(_) => None,
+                    None => return Err(NoFill::Arithmetic),
+                }
+            }
+            (Trigger::T6OneShot, Some(_)) => match cap {
+                Some(cap) => day_limit(index, open, low, cap)?,
+                None => return Err(NoFill::Arithmetic),
+            },
             _ => return Err(NoFill::Arithmetic),
         };
         if let Some(fill) = filled {
@@ -1246,7 +1303,8 @@ pub fn simulate(plan: &ManagePlan, lane: &Lane, candidate: &Candidate) -> Trade 
             }
             bars[t + 1 - n..=t].iter().map(Bar::low).min_by_key(|p| p.raw())
         }
-        XRule::Given(value) => price_of(value, scale),
+        XRule::Given(value) => price_of(value, scale)
+            .and_then(|raw| round_to_market_tick(plan.market, raw, RoundMode::Down).ok()),
     };
     let Some(x) = x else {
         return stop_with(trade, Status::Refused, "NO_X");
@@ -1258,8 +1316,15 @@ pub fn simulate(plan: &ManagePlan, lane: &Lane, candidate: &Candidate) -> Trade 
     trade.hard_stop = Some(h);
     let line = match (candidate.trigger.needs_line(), candidate.entry_line) {
         (true, Some(value)) => {
+            // `SETUP_SCENARIO_FACTORY_V1` (STR-31 §3): up for a breakout-type
+            // line, down for a resting limit.
+            let mode = if candidate.trigger == Trigger::LimitAtLine {
+                RoundMode::Down
+            } else {
+                RoundMode::Up
+            };
             let rounded = price_of(value, scale)
-                .and_then(|raw| round_to_market_tick(plan.market, raw, RoundMode::Nearest).ok());
+                .and_then(|raw| round_to_market_tick(plan.market, raw, mode).ok());
             match rounded {
                 Some(line) if line.raw() > x.raw() => Some(line),
                 Some(_) => return stop_with(trade, Status::Refused, "X_NOT_BELOW_ENTRY"),
@@ -2124,6 +2189,45 @@ mod tests {
         assert_eq!(lot.exits[0].price, "9290");
         let alt = trade.lot_alt.as_ref().unwrap();
         assert_eq!((alt.status, alt.reason.as_str()), (Status::Censored, "OPEN_AT_DATA_END"));
+    }
+
+    fn setup_candidate(trigger: Trigger, line: f64, window: u32) -> Candidate {
+        Candidate {
+            window,
+            entry_line: Some(line),
+            chase_bp: Some(100),
+            ..candidate(trigger, XRule::Given(9_400.0))
+        }
+    }
+
+    /// STR-31 T3: `T` closes 10 000 ≥ E 10 000 → 20's DAY LIMIT at
+    /// ⌊10 000 × 1.01⌋ = 10 100; 20 opens 10 000 → 10 005 → 10 010 on the grid.
+    /// With E 10 050 `T` does not confirm; 20 closes 10 150 ≥ 10 050 → 21's limit
+    /// at ⌊10 150.5⌋ → 10 150; 21 opens 10 150 → 10 156 → 10 160 > the cap →
+    /// filled at the cap 10 150.
+    #[test]
+    fn t3_buys_the_session_after_a_confirming_close() {
+        let plan = plan(true);
+        let lane = lane(&PATH);
+        let trade = simulate(&plan, &lane, &setup_candidate(Trigger::T3NextSession, 10_000.0, 5));
+        assert_eq!((trade.fill_date, trade.fill), (Some(session(20).0), Some(px(10_010))));
+        assert_eq!(trade.anchor, Some(px(10_000)));
+        let later = simulate(&plan, &lane, &setup_candidate(Trigger::T3NextSession, 10_050.0, 5));
+        assert_eq!((later.fill_date, later.fill), (Some(session(21).0), Some(px(10_150))));
+    }
+
+    /// STR-31 T6 and the DAY LIMIT resting at the cap: E 10 000, cap 10 100; 20
+    /// opens 10 200 above it and trades down to 10 050 → filled at 10 100. T6 is
+    /// one shot: a first session that never reaches the cap expires it.
+    #[test]
+    fn t6_is_one_day_limit_resting_at_the_cap() {
+        let plan = plan(true);
+        let through = lane(&[(10_200, 10_300, 10_050, 10_250), (10_250, 10_300, 10_000, 10_100)]);
+        let trade = simulate(&plan, &through, &setup_candidate(Trigger::T6OneShot, 10_000.0, 1));
+        assert_eq!((trade.fill_date, trade.fill), (Some(session(20).0), Some(px(10_100))));
+        let away = lane(&[(10_200, 10_300, 10_150, 10_250), (10_250, 10_300, 10_000, 10_100)]);
+        let missed = simulate(&plan, &away, &setup_candidate(Trigger::T6OneShot, 10_000.0, 5));
+        assert_eq!((missed.status, missed.reason.as_str()), (Status::NotEntered, "EXPIRED"));
     }
 
     #[test]
