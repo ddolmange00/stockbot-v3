@@ -1382,131 +1382,153 @@ fn a_filled_ladder_entry_rests_its_next_leg_on_the_band() {
 
 // ── the gate preview never decides (desk <-> runner parity 5) ──────────────
 
-/// What one run of the T4 morning and its re-arm committed and previewed.
-#[derive(Default)]
-struct Run {
-    /// Each tick's commit digest and admitted intents, in tick order.
-    commits: Vec<(Option<String>, Vec<String>)>,
-    /// Each tick's gate preview, in tick order.
-    previews: Vec<Option<Vec<GatePreview>>>,
-    /// The restarted runner's first commit: the journal replayed.
-    restarted: Option<String>,
-    /// The decisions the runtime file holds at the end: candidates, no-trade
-    /// rows, tape links.
-    tables: Vec<Vec<String>>,
-}
-
-impl Run {
-    fn note(&mut self, report: &TickReport) {
-        self.commits.push((
-            report.commit_digest.clone(),
-            report
-                .receipt
-                .as_ref()
-                .map(|receipt| receipt.admitted.clone())
-                .unwrap_or_default(),
-        ));
-        self.previews.push(report.gate_preview.clone());
-    }
-}
-
 /// The gate preview every `every` (`None` = off), reading the test book
 /// through its own reader.
 fn preview(every: Option<i64>) -> Option<(i64, Box<dyn QuoteSource>)> {
     every.map(|every| (every, Box::new(Book) as Box<dyn QuoteSource>))
 }
 
-/// [`t4_support_zone_rests_at_entry_and_rearms`]'s two sessions — the
-/// trigger at 09:15, the DAY order resting and ending at the close, the next
-/// session's re-arm — with the gate preview every `every` (`None` = off),
-/// then a new runtime process on the same directory and its first tick.
-fn t4_with_preview(every: Option<i64>) -> Run {
-    let lake = lake();
-    let mut rig = Rig::new(&lake.0);
-    let mut run = Run::default();
-    rig.boot(day(8, 55, 0));
-    rig.runner().set_gate_preview(preview(every));
-    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
-        run.note(&rig.tick(at));
+/// Two runners on one lake — the gate preview off and on — driven in
+/// lockstep. One lake: two lakes commit other bytes from the first tick (a
+/// generation's own stamps; 2a measured it), and the evening's DART list is
+/// written once, between the same two ticks of both.
+struct Twins {
+    off: Rig,
+    on: Rig,
+    /// The preview of each tick of `on`, in tick order.
+    previews: Vec<Option<Vec<GatePreview>>>,
+    /// Ticks whose commit admitted an intent.
+    admissions: usize,
+}
+
+impl Twins {
+    /// One tick of both: the same commit, byte for byte, and the same
+    /// admissions; only `on` previews. Returns `on`'s report.
+    fn tick(&mut self, at: i64) -> TickReport {
+        let off = self.off.tick(at);
+        let on = self.on.tick(at);
+        assert_eq!(on.commit_digest, off.commit_digest, "the commit at {at}");
+        let admitted = |report: &TickReport| {
+            report
+                .receipt
+                .as_ref()
+                .map(|receipt| receipt.admitted.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(admitted(&on), admitted(&off), "the admissions at {at}");
+        assert!(off.gate_preview.is_none(), "off, no tick previews");
+        if !admitted(&off).is_empty() {
+            self.admissions += 1;
+        }
+        self.previews.push(on.gate_preview.clone());
+        on
     }
-    rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
-    let trigger = rig.tick(day(9, 15, 1));
-    run.note(&trigger);
-    let entry = admitted(&trigger)
-        .unwrap_or_else(|| panic!("the entry was not admitted: {trigger:?}\n{}", explain(&rig)));
-    rig.pump(day(9, 15, 1) + 100 * MS);
-    let mut venue = Resting::until(day(15, 30, 0));
-    rig.drive(&entry, &mut venue, day(9, 15, 1) + 200 * MS);
-    run.note(&rig.tick(day(9, 15, 2)));
-    rig.drive(&entry, &mut venue, day(15, 30, 0));
-    run.note(&rig.tick(day(15, 30, 1)));
-    dart_snapshot(&lake.0.join("acc_inputs"), "2026-09-22");
-    run.note(&rig.tick(next_day(9, 0, 1)));
-    let orders = rig.mirror();
-    rig.reconcile(0, orders, next_day(9, 15, 0) + NS / 2);
-    run.note(&rig.tick(next_day(9, 15, 1)));
-    // A new runtime process on the same directory: the journal replayed.
-    drop(rig.runner.take());
-    drop(rig.runtime.take());
-    rig.open_runtime(time(next_day(9, 16, 0)));
-    rig.boot(next_day(9, 16, 0) + MS);
-    rig.runner().set_gate_preview(preview(every));
-    run.restarted = rig.tick(next_day(9, 16, 1)).commit_digest;
-    run.tables = [
-        "SELECT record_json FROM candidate_record ORDER BY rowid",
-        "SELECT record_json FROM no_trade_record ORDER BY rowid",
-        "SELECT item_json FROM decision_tape_link ORDER BY rowid",
-    ]
-    .iter()
-    .map(|sql| rig.strings(sql))
-    .collect();
-    run
+
+    /// The same act on both.
+    fn both(&mut self, act: impl Fn(&mut Rig)) {
+        act(&mut self.off);
+        act(&mut self.on);
+    }
 }
 
 /// Desk <-> runner parity 5 (`composition::gate_preview`): the preview is
-/// never a decision. The same two sessions with it every 15 s and without it
-/// commit the same bytes at every tick, admit the same two entries, leave the
-/// same decisions in the file and replay the same after a restart — and the
-/// run with it did judge: at 09:02 the waiting candidate (the scenario's tick
-/// waited) is refused at gate 3 by the planner's own words, broker truth not
-/// reconciled yet; within 15 s of a preview nothing is due; an ordered
-/// candidate is not previewed; and after its order ended unfilled it waits
-/// with no decision of this process to draft from until its next one.
+/// never a decision. [`t4_support_zone_rests_at_entry_and_rearms`]'s two
+/// sessions — the trigger at 09:15, the DAY order resting and ending at the
+/// close, the next session's re-arm — and a new runtime process after them,
+/// with the preview every 15 s and without it: every tick commits the same
+/// bytes and admits the same intents, the restarted runner replays to the
+/// same commit, and the file holds the same decisions. And the run with it
+/// did judge: at 09:02 the waiting candidate (the scenario's tick waited) is
+/// refused at gate 3 in the planner's own words, broker truth not reconciled
+/// yet; within 15 s of a preview nothing is due; an ordered candidate is not
+/// previewed; after its order ended unfilled it waits with no decision of
+/// this process to draft from until its next one.
 #[test]
 fn the_gate_preview_never_changes_a_decision() {
-    let off = t4_with_preview(None);
-    let on = t4_with_preview(Some(PREVIEW_EVERY_NS));
+    let lake = lake();
+    let mut twins = Twins {
+        off: Rig::new(&lake.0),
+        on: Rig::new(&lake.0),
+        previews: Vec::new(),
+        admissions: 0,
+    };
+    twins.both(|rig| rig.boot(day(8, 55, 0)));
+    twins
+        .on
+        .runner()
+        .set_gate_preview(preview(Some(PREVIEW_EVERY_NS)));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        twins.tick(at);
+    }
+    twins.both(|rig| rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2));
+    let trigger = twins.tick(day(9, 15, 1));
+    let entry = admitted(&trigger).unwrap_or_else(|| {
+        panic!(
+            "the entry was not admitted: {trigger:?}\n{}",
+            explain(&twins.on)
+        )
+    });
+    twins.both(|rig| rig.pump(day(9, 15, 1) + 100 * MS));
+    let mut venues = [
+        Resting::until(day(15, 30, 0)),
+        Resting::until(day(15, 30, 0)),
+    ];
+    let [off_venue, on_venue] = &mut venues;
+    twins
+        .off
+        .drive(&entry, &mut *off_venue, day(9, 15, 1) + 200 * MS);
+    twins
+        .on
+        .drive(&entry, &mut *on_venue, day(9, 15, 1) + 200 * MS);
+    twins.tick(day(9, 15, 2));
+    twins.off.drive(&entry, &mut *off_venue, day(15, 30, 0));
+    twins.on.drive(&entry, &mut *on_venue, day(15, 30, 0));
+    twins.tick(day(15, 30, 1));
+    dart_snapshot(&lake.0.join("acc_inputs"), "2026-09-22");
+    twins.tick(next_day(9, 0, 1));
+    twins.both(|rig| {
+        let orders = rig.mirror();
+        rig.reconcile(0, orders, next_day(9, 15, 0) + NS / 2);
+    });
+    twins.tick(next_day(9, 15, 1));
+    // A new runtime process on each directory: the journal replayed.
+    twins.both(|rig| {
+        drop(rig.runner.take());
+        drop(rig.runtime.take());
+        rig.open_runtime(time(next_day(9, 16, 0)));
+        rig.boot(next_day(9, 16, 0) + MS);
+    });
+    twins
+        .on
+        .runner()
+        .set_gate_preview(preview(Some(PREVIEW_EVERY_NS)));
+    twins.tick(next_day(9, 16, 1));
 
-    assert!(
-        off.previews.iter().all(Option::is_none),
-        "off, no tick previews"
-    );
-    assert_eq!(on.commits, off.commits, "every tick commits the same bytes");
-    assert_eq!(on.tables, off.tables, "the same decisions in the file");
-    assert_eq!(on.restarted, off.restarted, "the journal replays the same");
-    let entries: Vec<&Vec<String>> = off
-        .commits
-        .iter()
-        .map(|(_, admitted)| admitted)
-        .filter(|admitted| !admitted.is_empty())
-        .collect();
-    assert_eq!(entries.len(), 2, "the entry and its re-arm: {entries:?}");
+    assert_eq!(twins.admissions, 2, "the entry and its re-arm");
+    for sql in [
+        "SELECT record_json FROM candidate_record ORDER BY rowid",
+        "SELECT record_json FROM no_trade_record ORDER BY rowid",
+        "SELECT item_json FROM decision_tape_link ORDER BY rowid",
+    ] {
+        assert_eq!(twins.on.strings(sql), twins.off.strings(sql), "{sql}");
+    }
 
-    // Ticks: 09:00:01 09:00:02 09:01 09:02 09:15:01 09:15:02 15:30:01, then
-    // the next session's 09:00:01 and 09:15:01.
-    assert_eq!(on.previews.len(), 9);
+    // Ticks: 09:00:01 09:00:02 09:01 09:02 09:15:01 09:15:02 15:30:01, the
+    // next session's 09:00:01 and 09:15:01, the restarted 09:16:01.
+    let previews = &twins.previews;
+    assert_eq!(previews.len(), 10);
     assert!(
-        on.previews[1].is_none(),
+        previews[1].is_none(),
         "09:00:02 is a second after a preview"
     );
     assert!(
-        on.previews[5].is_none(),
+        previews[5].is_none(),
         "09:15:02 is a second after a preview"
     );
     let at = |index: usize| -> &Vec<GatePreview> {
-        on.previews[index]
+        previews[index]
             .as_ref()
-            .unwrap_or_else(|| panic!("tick {index} previewed nothing: {:?}", on.previews))
+            .unwrap_or_else(|| panic!("tick {index} previewed nothing: {previews:?}"))
     };
     let mine = |index: usize| -> Option<&GatePreview> {
         at(index)
