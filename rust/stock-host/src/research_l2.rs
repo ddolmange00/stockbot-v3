@@ -44,10 +44,11 @@
 //! lane's data ended, the data's end, the session guard) — a censored row is
 //! never forced to a result; its mark at the last close is stated beside it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arrow::array::{
     Array, ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array, StringArray,
@@ -1052,6 +1053,20 @@ fn find_fill(
     Err(NoFill::Expired)
 }
 
+/// One segment of a lane (between two cuts of the view) and what every
+/// candidate in it reads: Wilder ATR(14) and EMA(20) of each prefix.
+#[derive(Clone, Debug)]
+pub struct Segment {
+    /// First bar.
+    pub start: usize,
+    /// One past the last bar.
+    pub end: usize,
+    /// `wilder_atr_prefixes` over `bars[start..end]`.
+    pub atr: Vec<Option<AtrValue>>,
+    /// `ema_series(closes, 20)` over `bars[start..end]`.
+    pub ema20: Vec<Option<f64>>,
+}
+
 /// One lane's bars on the view, as the harness reads them.
 #[derive(Clone, Debug)]
 pub struct Lane {
@@ -1059,14 +1074,60 @@ pub struct Lane {
     pub bars: Vec<Bar>,
     /// Their sessions.
     pub dates: Vec<NaiveDate>,
-    /// Indices of the first bar after each cut of the view.
-    pub cut_starts: Vec<usize>,
+    /// The segments, in order; together they cover every bar.
+    pub segments: Vec<Segment>,
     /// The view's flag.
     pub lookahead_risk: bool,
     /// The view's factor revision.
     pub factor_revision: String,
     /// The lane ended before the market's newest session.
     pub ended: bool,
+}
+
+impl Lane {
+    /// The lane of `bars`, cut before each index of `cut_starts`, with every
+    /// segment's ATR and EMA computed once. `None` when a kernel refuses a
+    /// segment (mixed scales, unordered bars).
+    pub fn new(
+        bars: Vec<Bar>,
+        dates: Vec<NaiveDate>,
+        cut_starts: &[usize],
+        lookahead_risk: bool,
+        factor_revision: String,
+        ended: bool,
+    ) -> Option<Lane> {
+        let mut bounds: Vec<usize> = cut_starts
+            .iter()
+            .copied()
+            .filter(|&start| start > 0 && start < bars.len())
+            .collect();
+        bounds.sort_unstable();
+        bounds.dedup();
+        let mut segments = Vec::with_capacity(bounds.len() + 1);
+        let mut start = 0;
+        for end in bounds.into_iter().chain(std::iter::once(bars.len())) {
+            if end <= start {
+                continue;
+            }
+            let slice = &bars[start..end];
+            let closes: Vec<Price> = slice.iter().map(Bar::close).collect();
+            segments.push(Segment {
+                start,
+                end,
+                atr: wilder_atr_prefixes(slice, ATR_PERIOD).ok()?,
+                ema20: ema_series(&closes, EMA_WINDOW).ok()?,
+            });
+            start = end;
+        }
+        Some(Lane {
+            bars,
+            dates,
+            segments,
+            lookahead_risk,
+            factor_revision,
+            ended,
+        })
+    }
 }
 
 fn row(candidate: &Candidate, status: Status, reason: &str) -> Trade {
@@ -1104,37 +1165,25 @@ pub fn simulate(plan: &ManagePlan, lane: &Lane, candidate: &Candidate) -> Trade 
     let Ok(at) = lane.dates.binary_search(&candidate.decided) else {
         return stop_with(trade, Status::Refused, "NO_BAR_AT_DECISION");
     };
-    // The segment holding `T`: from the last cut at or before it to the next.
-    let seg_start = lane
-        .cut_starts
+    // The segment holding `T`.
+    let Some(segment) = lane
+        .segments
         .iter()
-        .copied()
-        .filter(|&start| start <= at)
-        .max()
-        .unwrap_or(0);
-    let seg_end = lane
-        .cut_starts
-        .iter()
-        .copied()
-        .filter(|&start| start > at)
-        .min()
-        .unwrap_or(lane.bars.len());
+        .find(|segment| segment.start <= at && at < segment.end)
+    else {
+        return stop_with(trade, Status::Refused, "NO_SEGMENT");
+    };
+    let (seg_start, seg_end) = (segment.start, segment.end);
     let bars = &lane.bars[seg_start..seg_end];
     let dates = &lane.dates[seg_start..seg_end];
     let cut_after = seg_end < lane.bars.len();
     let t = at - seg_start;
     let scale = bars[t].close().scale();
-    let Ok(atr) = wilder_atr_prefixes(bars, ATR_PERIOD) else {
-        return stop_with(trade, Status::Refused, "ATR_REFUSED");
-    };
+    let (atr, ema20) = (&segment.atr, &segment.ema20);
     let Some(atr_t) = atr[t] else {
         return stop_with(trade, Status::Refused, "NO_ATR");
     };
     trade.atr = atr_t.to_price_delta(RoundMode::Up).ok();
-    let closes: Vec<Price> = bars.iter().map(Bar::close).collect();
-    let Ok(ema20) = ema_series(&closes, EMA_WINDOW) else {
-        return stop_with(trade, Status::Refused, "EMA_REFUSED");
-    };
     let x = match candidate.x_rule {
         XRule::RangeLow { from, to } => {
             if to > candidate.decided || from > to {
@@ -1230,8 +1279,8 @@ pub fn simulate(plan: &ManagePlan, lane: &Lane, candidate: &Candidate) -> Trade 
     let lane_ended = lane.ended && !cut_after;
     let input = |skip_entry_stop: bool| LotInput {
         bars,
-        atr: &atr,
-        ema20: &ema20,
+        atr,
+        ema20,
         entry_index: fill.index,
         fill_at_close: fill.at_close,
         skip_entry_stop,
@@ -1527,89 +1576,61 @@ fn read_exclusions(path: &Path) -> Result<HashSet<String>, L2Error> {
         .collect())
 }
 
-/// What [`load_lanes`] read.
-struct Lanes {
-    lanes: HashMap<String, Lane>,
-    generations: BTreeMap<String, u64>,
-    skipped: HashMap<String, String>,
-}
-
-/// The lanes the candidates name, on the market's view as of `known_at_ns`.
-fn load_lanes(
-    request: &L2Request,
-    market: MarketId,
-    wanted: &HashSet<String>,
-) -> Result<Lanes, L2Error> {
-    let root = &request.lake_root;
-    let code = market.code();
-    let load = stock_analysis::bars::load_d1(root, code, request.months)
-        .map_err(|e| refused(format!("bars: {e}")))?;
+/// The D1 partitions `load` read and their committed generations.
+fn d1_generations(
+    root: &Path,
+    code: &str,
+    months: &[String],
+) -> Result<BTreeMap<String, u64>, L2Error> {
     let mut generations = BTreeMap::new();
-    for month in &load.months {
+    for month in months {
         let partition = format!("market={code}/tf=D1/{month}");
-        let dir = stock_lake::layout::partition_dir(
-            root,
-            stock_analysis::bars::BARS_DATASET,
-            &partition,
-        )
-        .map_err(|e| refused(format!("{partition}: {e}")))?;
+        let dir =
+            stock_lake::layout::partition_dir(root, stock_analysis::bars::BARS_DATASET, &partition)
+                .map_err(|e| refused(format!("{partition}: {e}")))?;
         let generation = stock_lake::layout::read_current(&dir)
             .map_err(|e| refused(format!("{partition}: {e}")))?
             .unwrap_or(0);
         generations.insert(month.clone(), generation);
     }
-    let basis = stock_analysis::edge::MarketBasis::load(root, market, &load, request.known_at_ns)
-        .map_err(|e| refused(format!("price basis: {e}")))?;
-    let tz = market_tz(market);
-    let newest = load
-        .series
-        .values()
-        .filter_map(|series| series.last().map(|bar| bar.ts_ns))
-        .max()
-        .map(|ns| local_datetime(ns, tz).date_naive());
-    let mut lanes = HashMap::new();
-    let mut skipped = HashMap::new();
-    for id in wanted {
-        let Some(raw) = load.series.get(id) else {
-            skipped.insert(id.clone(), "NO_LANE".to_owned());
-            continue;
-        };
-        let view = match stock_analysis::edge::instrument_view(id, tz, raw, &load.sources, &basis)
-        {
-            Ok((view, _)) => view,
-            Err(error) => {
-                skipped.insert(id.clone(), format!("VIEW_REFUSED {error}"));
-                continue;
-            }
-        };
-        let bars = view.kernel_bars();
-        let dates: Vec<NaiveDate> = bars.iter().map(|bar| date_of(bar, market)).collect();
-        let ended = match (raw.last(), newest) {
-            (Some(last), Some(newest)) => {
-                (newest - local_datetime(last.ts_ns, tz).date_naive()).num_days() > DATA_END_DAYS
-            }
-            _ => false,
-        };
-        lanes.insert(
-            id.clone(),
-            Lane {
-                bars,
-                dates,
-                cut_starts: view.cuts.iter().map(|cut| cut.index).collect(),
-                lookahead_risk: view.lookahead_risk,
-                factor_revision: view.factor_revision.clone(),
-                ended,
-            },
-        );
-    }
-    Ok(Lanes {
-        lanes,
-        generations,
-        skipped,
-    })
+    Ok(generations)
 }
 
-/// Runs `request` (module doc): reads the candidates and their lanes,
+/// One lane on the market's view (`edge::instrument_view`, the scan's view),
+/// or the reason it cannot be read.
+fn lane_of(
+    id: &str,
+    market: MarketId,
+    load: &stock_analysis::bars::BarsLoad,
+    basis: &stock_analysis::edge::MarketBasis,
+    newest: Option<NaiveDate>,
+) -> Result<Lane, &'static str> {
+    let tz = market_tz(market);
+    let raw = load.series.get(id).ok_or("NO_LANE")?;
+    let (view, _) = stock_analysis::edge::instrument_view(id, tz, raw, &load.sources, basis)
+        .map_err(|_| "VIEW_REFUSED")?;
+    let bars = view.kernel_bars();
+    let dates: Vec<NaiveDate> = bars.iter().map(|bar| date_of(bar, market)).collect();
+    let ended = match (raw.last(), newest) {
+        (Some(last), Some(newest)) => {
+            (newest - local_datetime(last.ts_ns, tz).date_naive()).num_days() > DATA_END_DAYS
+        }
+        _ => false,
+    };
+    let cuts: Vec<usize> = view.cuts.iter().map(|cut| cut.index).collect();
+    Lane::new(
+        bars,
+        dates,
+        &cuts,
+        view.lookahead_risk,
+        view.factor_revision.clone(),
+        ended,
+    )
+    .ok_or("LANE_REFUSED")
+}
+
+/// Runs `request` (module doc): reads the candidates, then each lane they name
+/// on the market's view as of `known_at_ns` (one lane at a time per worker),
 /// simulates every row, writes `trades.parquet` and `manifest.json` under
 /// `out`.
 ///
@@ -1639,51 +1660,83 @@ pub fn run(request: &L2Request) -> Result<Manifest, L2Error> {
         Some(path) => read_exclusions(path)?,
         None => HashSet::new(),
     };
-    let wanted: HashSet<String> = candidates
-        .iter()
-        .filter(|c| !excluded.contains(&c.instrument))
-        .map(|c| c.instrument.clone())
-        .collect();
-    let loaded = load_lanes(request, market, &wanted)?;
-    let threads = request.threads.max(1);
-    let chunk = candidates.len().div_ceil(threads).max(1);
-    let mut trades: Vec<Trade> = Vec::with_capacity(candidates.len());
-    let (plan_ref, loaded_ref, excluded_ref) = (&plan, &loaded, &excluded);
+    let root = &request.lake_root;
+    let code = market.code();
+    let load = stock_analysis::bars::load_d1(root, code, request.months)
+        .map_err(|e| refused(format!("bars: {e}")))?;
+    let generations = d1_generations(root, code, &load.months)?;
+    let basis = stock_analysis::edge::MarketBasis::load(root, market, &load, request.known_at_ns)
+        .map_err(|e| refused(format!("price basis: {e}")))?;
+    let tz = market_tz(market);
+    let newest = load
+        .series
+        .values()
+        .filter_map(|series| series.last().map(|bar| bar.ts_ns))
+        .max()
+        .map(|ns| local_datetime(ns, tz).date_naive());
+    let mut by_lane: BTreeMap<&str, Vec<&Candidate>> = BTreeMap::new();
+    for candidate in &candidates {
+        by_lane
+            .entry(candidate.instrument.as_str())
+            .or_default()
+            .push(candidate);
+    }
+    let groups: Vec<(&str, Vec<&Candidate>)> = by_lane.into_iter().collect();
+    let next = AtomicUsize::new(0);
+    let collected: Mutex<Vec<Trade>> = Mutex::new(Vec::with_capacity(candidates.len()));
+    let lane_counts: Mutex<BTreeMap<&'static str, usize>> = Mutex::new(BTreeMap::new());
+    let (plan_ref, load_ref, basis_ref, excluded_ref) = (&plan, &load, &basis, &excluded);
     std::thread::scope(|scope| {
-        let handles: Vec<_> = candidates
-            .chunks(chunk)
-            .map(|part| {
-                scope.spawn(move || {
-                    part.iter()
-                        .map(|candidate| {
-                            if excluded_ref.contains(&candidate.instrument) {
-                                return row(candidate, Status::Refused, "LANE_EXCLUDED");
-                            }
-                            match loaded_ref.lanes.get(&candidate.instrument) {
-                                Some(lane) => simulate(plan_ref, lane, candidate),
-                                None => row(
-                                    candidate,
-                                    Status::Refused,
-                                    loaded_ref
-                                        .skipped
-                                        .get(&candidate.instrument)
-                                        .map_or("NO_LANE", String::as_str),
-                                ),
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        for handle in handles {
-            if let Ok(part) = handle.join() {
-                trades.extend(part);
-            }
+        for _ in 0..request.threads.max(1) {
+            scope.spawn(|| {
+                let mut local: Vec<Trade> = Vec::new();
+                let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((id, group)) = groups.get(i) else {
+                        break;
+                    };
+                    if excluded_ref.contains(*id) {
+                        *counts.entry("LANE_EXCLUDED").or_default() += 1;
+                        local.extend(
+                            group
+                                .iter()
+                                .map(|c| row(c, Status::Refused, "LANE_EXCLUDED")),
+                        );
+                        continue;
+                    }
+                    match lane_of(id, market, load_ref, basis_ref, newest) {
+                        Ok(lane) => {
+                            *counts.entry("READ").or_default() += 1;
+                            local.extend(group.iter().map(|c| simulate(plan_ref, &lane, c)));
+                        }
+                        Err(reason) => {
+                            *counts.entry(reason).or_default() += 1;
+                            local.extend(group.iter().map(|c| row(c, Status::Refused, reason)));
+                        }
+                    }
+                }
+                collected
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend(local);
+                let mut total = lane_counts.lock().unwrap_or_else(PoisonError::into_inner);
+                for (reason, n) in counts {
+                    *total.entry(reason).or_default() += n;
+                }
+            });
         }
     });
+    let mut trades = collected
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    let lane_counts = lane_counts
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
     if trades.len() != candidates.len() {
         return Err(refused("a worker failed"));
     }
+    trades.sort_by(|a, b| a.candidate.candidate_id.cmp(&b.candidate.candidate_id));
     fs::create_dir_all(&request.out).map_err(io(&request.out))?;
     write_trades(&trades, &request.out.join("trades.parquet"))?;
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -1724,10 +1777,9 @@ pub fn run(request: &L2Request) -> Result<Manifest, L2Error> {
             "nominal_r_shares": NOMINAL_R_SHARES,
             "max_sessions": MAX_SESSIONS,
             "data_end_days": DATA_END_DAYS,
-            "lanes_read": loaded.lanes.len(),
-            "lanes_skipped": loaded.skipped.len(),
+            "lanes": lane_counts,
         }),
-        d1_generations: loaded.generations.clone(),
+        d1_generations: generations,
         counts,
         rows: trades.len(),
     };
@@ -1900,14 +1952,7 @@ mod tests {
             bars.push(Bar::new(ts, px(o), px(h), px(l), px(c), 1_000).unwrap());
             dates.push(date);
         }
-        Lane {
-            bars,
-            dates,
-            cut_starts: Vec::new(),
-            lookahead_risk: false,
-            factor_revision: String::new(),
-            ended: false,
-        }
+        Lane::new(bars, dates, &[], false, String::new(), false).unwrap()
     }
 
     /// The breakout and its higher low: entry 20, pivot low 23 (10 100)
