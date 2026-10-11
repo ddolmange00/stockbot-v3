@@ -50,7 +50,7 @@ CATALOG_CHASE_BP = 500  # setups::CHASE_CAP
 MIN_TURNOVER = {"KR": 1.0e9}
 MIN_PRICE = {"KR": 1000.0}
 FIRST_DECISION = {"KR": 20110103}
-CHUNK = 250
+CHUNK = 500
 SESSIONS_BACK = 4_000
 # 전조 규칙(사전등록 §3, mover_management_sim.entry_sets() 의 all1·all2 그대로)
 PRECURSORS = {
@@ -105,9 +105,11 @@ def scan(market: str) -> None:
             log(f"  skip {target.name} (있음)")
             continue
         hi = min(lo + CHUNK, SESSIONS_BACK)
+        # 읽는 달 = 이 구간의 가장 오래된 결정일 + 판정 창 310봉(+여유)까지 — 20.5세션/월로 넉넉히.
+        months = min(240, (hi + 330) // 20 + 2)
         cmd = [str(SCAN_EXE), "scan-setups", "--market", market, "--data-root", str(lake_root),
                "--out", str(target), "--offsets", ",".join(str(o) for o in range(lo, hi)), "--horizon", "0",
-               "--months", "240", "--min-turnover", str(int(MIN_TURNOVER[market])),
+               "--months", str(months), "--min-turnover", str(int(MIN_TURNOVER[market])),
                "--floors", str(int(MIN_TURNOVER[market])), "--threads", "2"]
         t = time.time()
         log(f"scan {market} chunk {k} offsets {lo}..{hi - 1}")
