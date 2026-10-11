@@ -444,8 +444,9 @@ provider 약관 위반 파일을 Google Drive에 올리지 않는다.
   `setups_as_of` · 후보 모양 쌍마다 `<id>__entry` · `__invalidation` · `__detected_at_ns` · `__fired` · `__bucket_ready` · `__proximity_ok`(`<id>` =
   `setups::fact_id` = 이 절 A 의 `<ID>` 철자). lake A 와의 일치는 `setup_parity.rs`(틱 반올림 뒤 같음)가 잰다 — A 는 연구·데스크의 거울이다.
 - 후보 모양 = READY ∧ `proximity_ok` ∧ 관측 전용 아님 = 위 첫 줄과 같은 조건(`setups_judged` 가 참인데 쓰이지 않은 쌍 = "모양 아님"으로 판정됨).
-  규칙 `.3` 에서 C5 가 들어오고 D3(`D3_DOWNTREND_SUPPORT_LADDER`, T4)가 더해져 러너 쌍 = 33. 옛 32쌍의 판정은 `.2` 와 바이트 같다(골든
-  `old_pairs_identical_to_rule_2`) — `.2` 로 만든 연구 후보 파일은 그대로 유효하다. lake `scan_setup` `feature_version` = 1.1.0(읽는 쪽 major "1." 유지).
+  규칙 `.3` 에서 C5 가 들어오고 D3(`D3_DOWNTREND_SUPPORT_LADDER`, T4)가 더해져 러너 쌍 = 33. 옛 32쌍 중 30쌍의 판정은 `.2` 와 바이트
+  같다(골든 `old_pairs_identical_to_rule_2`) — D2(존 합류의 두 번째 원천 계열 없음)·E3(`detect_crr` 에 추세 입력 없음)는 `.2` 에서 한 번도
+  발화하지 않던 결함을 `.3` 이 고친다(WP-A, 10-11). 그래서 `.2` 로 만든 연구 후보 파일은 그 30쌍에만 유효하고 D2·E3 는 `.3` 으로 다시 만든다. lake `scan_setup` `feature_version` = 1.1.0(읽는 쪽 major "1." 유지).
 - 33쌍 → 패키지 8개(계약 §2 표, `strategies/packages/*`), 시나리오 = `SETUP_SCENARIO_FACTORY_V1`(E·X 틱 반올림, H = X − 0.5 ATR, `STOP_TOO_WIDE`),
   진입 = 계약 §4 커널(T1–T6), 같은 틱 안 자본 순서 = `strategies/capital/setup_priority.v1.json`(배포 때 핀, 러너는 저장소 파일을 읽지 않음).
 

@@ -65,6 +65,8 @@ def load(dirs: list[Path]) -> pd.DataFrame:
             "engine_build": manifest["engine_build"], "run_dir": str(d),
             # 패키지의 지문 PM 축(af7aee33 부터). 측정 행의 `pm` 키 — 없는 옛 실행은 자본 순서 표에 들어가지 않는다.
             "pm_axis": manifest.get("pm_axis"), "manage": manifest["manage"],
+            # 관리에 쓴 패키지(ID@VERSION) — 측정 행의 패키지와 다를 수 있다(E1 은 모든 쌍을 S04 1.4.0 의 V4 로 관리).
+            "management_package": "@".join(Path(manifest["request"]["package"]).parts[-3:-1]),
         }
         frames.append(t)
     t = pd.concat(frames, ignore_index=True)
@@ -258,7 +260,9 @@ def priority(exp: pd.DataFrame, current: dict, val_end: str) -> dict:
     table = json.loads(json.dumps(current))
     # Only a run managed exactly as the package declares (M0) measures the package's `pm`: M1 switches stage 1′
     # off, which the manifest's pm_axis (the compiled package's) does not show.
-    eligible = sorted(run for run in exp["run"].unique() if run.startswith("M0") and PROVENANCE[run].get("pm_axis"))
+    eligible = sorted(run for run in exp["run"].unique()
+                      if run.startswith("M0") and PROVENANCE[run].get("pm_axis")
+                      and PROVENANCE[run]["manage"].get("adds") is True)  # KR 의 V4 구조 불타기 그대로
     exp = exp[exp["run"].isin(eligible)]
     group_mu: dict[tuple[str, str], float] = {}
     for run, rows in exp.groupby("run"):
@@ -295,7 +299,8 @@ def priority(exp: pd.DataFrame, current: dict, val_end: str) -> dict:
                               "shrunk_mean_net_r": finite(e["shrunk_R"])},
                 "val": {"n_trades": finite(e["val_n"]), "mean_net_r": finite(e["val_mean_R"]),
                         "direction_agrees": finite(e["direction_agrees"])},
-                "package_hash": prov["package_hash"], "engine_build": prov["engine_build"],
+                "management_package": prov["management_package"],
+                "management_package_hash": prov["package_hash"], "engine_build": prov["engine_build"],
             }
         row["value_ppm"] = round(value * 1e6)
     ordered = sorted(table["rows"], key=lambda r: (-r["value_ppm"], r["prereg_rank"]))
