@@ -81,6 +81,7 @@ pub enum Binding {
 /// |---|---|---|
 /// | `open` `high` `low` `close` `volume` `turnover` | `OHLCV.<TF>` | `stock-data/src/bar.rs:22` `Bar` |
 /// | `level_respect` `resistance_break` `trigger_level_break_intraday` | `OHLCV.<TF>`, candidate-scoped | `structure/breakout_geometry.rs` `level_respect` · `resistance_break` · `touched` + `trigger_level_break` (S-4b), applied per candidate by `stock-host` `composition/scan.rs` |
+/// | `setup_arm` `setup_fire` `setup_needs_rvol` `setup_x_broken` | `OHLCV.<TF>`, candidate-scoped | `structure/setup_entry.rs` (rule `setup-entry.2026-10-11.1`, STR-31 §4), applied per candidate by `stock-host` `composition/scan.rs` |
 /// | `rvol_band` `session_turnover` `tick_rvol` `turnover_floor` | `SESSION.ACTIVITY` | `intraday.rs` `SessionAccumulator` · `rvol_pace` · `rvol_band` (S-4b), published by `stock-host` `composition/derive.rs` |
 /// | `swing_high` `swing_low` | `STRUCTURE.SWINGS` | `structure/swings.rs:149` `detect_swings`, `:24` `SwingKind` |
 /// | `zone_lo` `zone_hi` `zone_role` | `STRUCTURE.ZONES` | `structure/level_map.rs:1169` `build_level_map`, `:769` `LevelZone`, `:746` `ZoneRole` |
@@ -117,6 +118,21 @@ pub enum Binding {
 /// is `FALSE` with the bar's quality, never missing, as the legacy queue
 /// suppresses it pre-touch (`stockbot/entry/band_advance.py:134-181`).
 ///
+/// The `setup_*` rows are a setup candidate's entry kernel
+/// (`plan/impl/STR-31-setups.md` §4 table, `stock_data::structure::setup_entry`),
+/// read against the candidate's frozen `E` (`scenario.coordinates().entry()`),
+/// `X` (`structure_floor()`), `H` (`stop()`), its pair's timing (its structural
+/// scope) and its `ready_at_ns`: `setup_arm` and `setup_fire` are the timing's
+/// arm and fire conditions, `setup_needs_rvol` is `TRUE` for a T2 pair only, and
+/// `setup_x_broken` is a completed D1 close under
+/// `X × (1 − invalidation_confirm_buffer_bps)` or a trigger-TF low at or under
+/// `H` since `ready_at_ns`. Their reads of D1 bars are covered by the `OHLCV.D1`
+/// every setup rule requires
+/// (`registry::policy::DiscoveryRule::required_capabilities`). `setup_needs_rvol`
+/// is a constant of the pair, so the host supplies it `HEALTHY` whatever the
+/// bars' quality: a missing one leaves `NOT setup_needs_rvol` undecided, and with
+/// it every non-T2 guard written `… AND (NOT setup_needs_rvol OR …)`.
+///
 /// The `SESSION.ACTIVITY` rows are one fact's keys: `tick_rvol` is the
 /// regular-session RVOL pace
 /// (`stockbot/strategies/signals/specialists/intraday_signals.py:430-458`),
@@ -125,7 +141,7 @@ pub enum Binding {
 /// market's turnover floor. The bar field `turnover` stays one bar's value.
 ///
 /// Sorted by identifier so a reader can find a name and a duplicate is visible.
-pub const BINDINGS: [(&str, InputSource); 39] = [
+pub const BINDINGS: [(&str, InputSource); 43] = [
     ("bar_quality", InputSource::Capability("QUALITY.BARS")),
     (
         "breadth_internals",
@@ -180,6 +196,10 @@ pub const BINDINGS: [(&str, InputSource); 39] = [
         "session_turnover",
         InputSource::Capability("SESSION.ACTIVITY"),
     ),
+    ("setup_arm", InputSource::Scenario),
+    ("setup_fire", InputSource::Scenario),
+    ("setup_needs_rvol", InputSource::Scenario),
+    ("setup_x_broken", InputSource::Scenario),
     ("swing_high", InputSource::Capability("STRUCTURE.SWINGS")),
     ("swing_low", InputSource::Capability("STRUCTURE.SWINGS")),
     (

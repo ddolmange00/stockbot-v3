@@ -6,16 +6,19 @@
 //! arrives as a [`ScenarioFacts`] field. This module is where a label becomes a
 //! fact. The factory is chosen by the IR's scenario policy pin
 //! (`scenario.policy_refs[]`, [`ScenarioFactory::of`]), never by strategy id
-//! (`IMP-30` 금지: strategy별 if/else), and one factory has a producer:
+//! (`IMP-30` 금지: strategy별 if/else), and three factories have a producer:
 //!
 //! | pin | labels it reads | producer |
 //! |---|---|---|
 //! | `SWING_SCENARIO_FACTORY_V1@1.0.0` | entry `trigger_level` · stop `base_low` · target `NONE` · expiry `queue_ttl_5_trading_days` | [`swing_v1`] |
 //! | `SWING_SCENARIO_FACTORY_V2@1.0.0` | entry `trigger_level` · stop `invalidation_hard_stop` · target `NONE` · expiry `queue_ttl_5_trading_days` | [`swing_v2`] |
+//! | `SETUP_SCENARIO_FACTORY_V1@1.0.0` | entry `setup_entry_line` · stop `invalidation_hard_stop` · target `NONE` · expiry `queue_ttl_5_trading_days` | [`setup_scenario`] |
 //!
 //! Any other pin (`ACC_SCENARIO_FACTORY_V1` is Tier B: its review schedule is
 //! unbuilt) and any label the factory has no rule for are refused, never
-//! approximated.
+//! approximated. The two swing factories read a breakout detection
+//! ([`SwingInputs`]) and the setup factory a setup pair ([`SetupInputs`]): a
+//! producer called on the other kind's pin is `UNSUPPORTED_SCENARIO_FACTORY`.
 //!
 //! # `SWING_SCENARIO_FACTORY_V1@1.0.0`
 //!
@@ -102,6 +105,30 @@
 //! too: legacy's calendar-day fallback is not ported, an unknown calendar is
 //! not a known lifetime.
 //!
+//! # `SETUP_SCENARIO_FACTORY_V1@1.0.0` (`plan/impl/STR-31-setups.md` §3)
+//!
+//! The §4-1 invalidation model for one live `STRUCTURE.SETUPS` pair of a setup
+//! candidate: its entry line `E` and invalidation line `X` are the pair's own
+//! — no support zone is resolved, no breakout level read. In order:
+//!
+//! | step | rule |
+//! |---|---|
+//! | pair | the candidate's structural scope names a pair of the setup rule the package pins (`registry::policy::DiscoveryRule::pair_of_scope`); the inputs carry that pair's timing, and — through [`setup_scenario`] — the detection the candidate was created from (`detected_at_ns` = the creation's `occurred_at_ns`); `E` is a positive price. Otherwise `SETUP_NOT_LIVE`. The host decides newer and older detections before it calls (a newer one supersedes the candidate, an older one waits) and raises `SETUP_NOT_LIVE` itself for a pair whose facts are absent or unreadable |
+//! | scale | the lane's price scale is the ATR's ([`AtrValue::price_scale`]); the latest trigger-timeframe close must be on it (`MIXED_SCALE`) and positive (`NOT_POSITIVE`) |
+//! | `E` | the published line (any scale, up to the fact's six decimals) on the market's tick grid, **up** for T1, T2, T3, T5 and T6 — the line has to be reached — and **down** for T4 — a resting limit never pays above its line — then on the lane's scale (`MIXED_SCALE` if the tick cannot be written there); no positive tick is `DEGENERATE_ENTRY` |
+//! | `X` | the published line on the tick grid, **down**, then on the lane's scale; not above zero, or not strictly below `E`, is `NO_INVALIDATION_STRUCTURE` |
+//! | `H` (stop `invalidation_hard_stop`) | `X − cushion × ATR`, as V2: the delta rounded **up** onto the price grid, `H` **down** onto the tick grid; not strictly in `(0, X)` is `DEGENERATE_STOP`; a package without the §4-1 keys is `NO_HARD_STOP_CUSHION` |
+//! | width | `(E − H) × 10⁶ > stop_width_cap_pct (ppm) × E` is `STOP_TOO_WIDE` — the planner's gate 4 formula (`stock-host` `plan.rs` `x_width_refusal`), applied at the scenario so a deep-`X` setup closes once instead of re-triggering against the cap every session |
+//! | gates | V2's stale gate and reach gate on the rounded `E` and the latest trigger-timeframe close (`STALE_BREAKOUT`, `ENTRY_UNREACHABLE`) |
+//! | target, expiry | none (the PM manages the exit); the 5th trading day at the creation's local time, as V1 |
+//!
+//! The scenario's `structure_floor` is `X`. The provenance reuses
+//! [`SwingProvenance`]: `breakout_level` and `detector_base_low` carry the
+//! published `E` and `X` before rounding, `breakout_detector` the pair's fact
+//! id (`stock_data::screen::setups::fact_id`, `a2_box_breakout_t2`),
+//! `floor_source` [`FloorSource::SetupInvalidation`], `support_zone` is empty
+//! (no zone is measured) and `hard_stop_cushion` is `X − H`.
+//!
 //! # Refusals
 //!
 //! In this order — a kernel refusal surfaces from the step that called the
@@ -111,26 +138,33 @@
 //! |---|---|
 //! | `NO_SCENARIO_FACTORY` | the IR pins no scenario factory |
 //! | `AMBIGUOUS_SCENARIO_FACTORY` | the IR pins more than one |
-//! | `UNSUPPORTED_SCENARIO_FACTORY` | the pin has no producer here (another id, or another version) |
+//! | `UNSUPPORTED_SCENARIO_FACTORY` | the pin has no producer here (another id, or another version), or the producer is the other kind's (a swing factory on a setup pin, the setup factory on a swing pin) |
 //! | `UNSUPPORTED_LABEL` | a coordinate label the factory has no rule for (entry, stop, target, expiry, in that order) |
 //! | `CALENDAR_MARKET_MISMATCH` | the calendar is another market's |
-//! | `MIXED_SCALE` | an input off the breakout level's grid |
+//! | `SETUP_NOT_LIVE` | setup: the candidate's pair is not the package rule's, the inputs carry another timing or another detection than the candidate's, or `E` is not a positive price (module doc, step "pair") |
+//! | `MIXED_SCALE` | an input off the breakout level's grid; setup: a last price off the lane's scale, or a rounded `E` or `X` the lane's scale cannot write |
 //! | `NOT_POSITIVE` | a non-positive last price or breakout level |
-//! | `DEGENERATE_ENTRY` | the breakout level rounds to no positive tick |
-//! | `STALE_BREAKOUT` | the stale gate |
-//! | `ENTRY_UNREACHABLE` | the reach gate |
+//! | `DEGENERATE_ENTRY` | the breakout level (setup: `E`) rounds to no positive tick |
+//! | `STALE_BREAKOUT` | the stale gate (setup: after the stop width) |
+//! | `ENTRY_UNREACHABLE` | the reach gate (setup: after the stale gate) |
 //! | `ZONE_ANCHOR_MISMATCH` | the support zone was selected at another price than the entry |
 //! | `SUPPORT_ZONE_INCONSISTENT` | a base-low resolution the kernel cannot give at the entry: a found or too-deep verdict without its zone, or with a low not strictly between zero and the entry; an absent verdict with a zone; a verdict that measured nothing (`base_low_no_input` — the factory always has its anchor and ATR) |
-//! | `NO_INVALIDATION_STRUCTURE` | V2: no base zone below the entry, or only a too-deep one |
-//! | `NO_HARD_STOP_CUSHION` | V2: the package declares no `hard_stop_cushion_atr` (not `SWING_PM_V3`) |
-//! | `DEGENERATE_STOP` | the stop is not above zero, or not below the entry (V2: not below `X`) |
+//! | `NO_INVALIDATION_STRUCTURE` | V2: no base zone below the entry, or only a too-deep one; setup: `X` not above zero or not below `E` on the tick grid |
+//! | `NO_HARD_STOP_CUSHION` | V2, setup: the package declares no `hard_stop_cushion_atr` (neither `SWING_PM_V3` nor `SWING_PM_V4`) |
+//! | `DEGENERATE_STOP` | the stop is not above zero, or not below the entry (V2, setup: not below `X`) |
+//! | `STOP_TOO_WIDE` | setup: `E − H` wider than the package's `stop_width_cap_pct` of `E` |
 //! | `CALENDAR_UNKNOWN` | an unknown day before the 5th trading day, or an expiry local time the zone does not have on that day |
 //! | `KERNEL_REFUSED` | a `stock-data` kernel refused (an ATR whose reach horizon or stop buffer leaves `i64`, …) |
+//!
+//! The setup factory refuses in its own order: pin, labels, cushion
+//! (`NO_HARD_STOP_CUSHION`), calendar, pair (`SETUP_NOT_LIVE`), scale, `E`,
+//! `X`, `H`, width (`STOP_TOO_WIDE`), stale, reach, expiry.
 
 use stock_data::calendar::{MarketCalendar, add_trading_days, local_datetime, market_tz};
 use stock_data::error::KernelError;
 use stock_data::indicators::AtrValue;
 use stock_data::quant::{DEFAULT_STOP_BUFFER_ATR, DEFAULT_STOP_MIN_ATR, apply_stop_atr_floor};
+use stock_data::screen::setups::{Timing, fact_id};
 use stock_data::structure::breakout::{STALE_BREAKOUT_BP, breakout_is_stale};
 use stock_data::structure::key_levels::{
     BREAKOUT_BASE_MAX_ATR, BaseLowProvenance, BaseLowResolution,
@@ -144,10 +178,15 @@ use thiserror::Error;
 use super::{CandidateRecord, ScenarioFacts};
 use crate::ir::{NormalizedCoordinates, NormalizedStrategyIr};
 use crate::policy_params::{PPM, position_policy_params};
-use crate::registry::policy::{PolicyKind, X_MODEL_SCENARIO_FACTORY};
+use crate::registry::policy::{
+    DiscoveryKind, DiscoveryRule, PolicyKind, SETUP_SCENARIO_FACTORY, X_MODEL_SCENARIO_FACTORY,
+};
 
 /// Coordinate label: the breakout trigger (entry).
 pub const TRIGGER_LEVEL: &str = "trigger_level";
+/// Coordinate label: a setup pair's entry line `E` (entry,
+/// `SETUP_SCENARIO_FACTORY_V1`, `plan/impl/STR-31-setups.md` §2).
+pub const SETUP_ENTRY_LINE: &str = "setup_entry_line";
 /// Coordinate label: the base-low structural stop.
 pub const BASE_LOW: &str = "base_low";
 /// Coordinate label: the queue lifetime of five trading days (expiry).
@@ -197,31 +236,39 @@ pub enum ScenarioFactory {
     SwingV1,
     /// `SWING_SCENARIO_FACTORY_V2@1.0.0` ([`swing_v2`], `STRATEGY.md` §4-1).
     SwingV2,
+    /// `SETUP_SCENARIO_FACTORY_V1@1.0.0` ([`setup_scenario`],
+    /// `plan/impl/STR-31-setups.md` §3).
+    SetupV1,
 }
 
 impl ScenarioFactory {
     /// Every factory with a producer.
-    pub const ALL: [ScenarioFactory; 2] = [ScenarioFactory::SwingV1, ScenarioFactory::SwingV2];
+    pub const ALL: [ScenarioFactory; 3] = [
+        ScenarioFactory::SwingV1,
+        ScenarioFactory::SwingV2,
+        ScenarioFactory::SetupV1,
+    ];
 
     /// The policy id a package pins.
     pub const fn id(self) -> &'static str {
         match self {
             Self::SwingV1 => "SWING_SCENARIO_FACTORY_V1",
             Self::SwingV2 => X_MODEL_SCENARIO_FACTORY,
+            Self::SetupV1 => SETUP_SCENARIO_FACTORY,
         }
     }
 
     /// The one version the producer implements.
     pub const fn version(self) -> &'static str {
         match self {
-            Self::SwingV1 | Self::SwingV2 => "1.0.0",
+            Self::SwingV1 | Self::SwingV2 | Self::SetupV1 => "1.0.0",
         }
     }
 
     /// Whether the factory states the §4-1 invalidation model: its stop is the
     /// hard stop `H` and its structure floor the invalidation line `X`.
     pub const fn is_invalidation_model(self) -> bool {
-        matches!(self, Self::SwingV2)
+        matches!(self, Self::SwingV2 | Self::SetupV1)
     }
 
     /// `ID@VERSION`, the spelling of [`crate::registry::policy::PolicyRef::pin`].
@@ -311,9 +358,37 @@ pub struct SwingInputs {
     pub atr_14: AtrValue,
 }
 
+/// Everything [`setup_scenario`] reads besides the IR, the candidate and the
+/// calendar (`plan/impl/STR-31-setups.md` §2-1): the candidate's live
+/// `STRUCTURE.SETUPS` pair as published, and the market facts the gates read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetupInputs {
+    /// The instrument's market; its tick grid and calendar zone.
+    pub market: MarketId,
+    /// Close of the latest completed trigger-timeframe bar, on the lane's
+    /// price scale.
+    pub last_price: Price,
+    /// The pair's entry line `E` as published (`<id>__entry`), before tick
+    /// rounding: on the lane's price basis, at the fact's own scale (at most
+    /// six decimals).
+    pub entry: Price,
+    /// The pair's invalidation line `X` as published (`<id>__invalidation`),
+    /// before tick rounding, as [`SetupInputs::entry`].
+    pub invalidation: Price,
+    /// `<id>__detected_at_ns`: the end of the session whose completed D1 bar
+    /// the pair was judged on. [`setup_scenario`] requires the candidate's
+    /// own detection (its creation's `occurred_at_ns`).
+    pub detected_at_ns: i64,
+    /// The pair's entry timing; it decides how `E` meets the tick grid.
+    pub timing: Timing,
+    /// `FEATURE.atr_14` (D1) as the statistic, on the lane's price scale —
+    /// the scale `E`, `X` and `H` are written on.
+    pub atr_14: AtrValue,
+}
+
 /// Where the stop's structural floor came from (legacy `FLOOR_SOURCE_*`,
 /// `trade_plan.py:173-177`): the kernel's base-low verdict
-/// (`BaseLowProvenance`).
+/// (`BaseLowProvenance`), or a setup pair's own invalidation line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FloorSource {
     /// The support zone's low, within [`BASE_MAX_ATR`] of the entry.
@@ -322,29 +397,39 @@ pub enum FloorSource {
     BaseLowAbsent,
     /// The support zone lies deeper than [`BASE_MAX_ATR`]: the breakout level.
     BaseLowTooDeep,
+    /// `SETUP_SCENARIO_FACTORY_V1`: the setup pair's published invalidation
+    /// line `X`, on the tick grid — no zone is resolved.
+    SetupInvalidation,
 }
 
 impl FloorSource {
-    /// Legacy provenance spelling.
+    /// Legacy provenance spelling (`setup_invalidation` for the setup
+    /// factory's, which legacy did not have).
     pub const fn code(self) -> &'static str {
         match self {
             Self::BaseLow => "base_low",
             Self::BaseLowAbsent => "base_low_absent",
             Self::BaseLowTooDeep => "base_low_too_deep",
+            Self::SetupInvalidation => "setup_invalidation",
         }
     }
 }
 
-/// How the swing factory reached its facts, for evidence.
+/// How a scenario factory reached its facts, for evidence. The field names are
+/// the breakout factories'; the setup factory fills each with its own
+/// counterpart (module doc, `SETUP_SCENARIO_FACTORY_V1`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwingProvenance {
     /// The factory that produced the facts.
     pub factory: ScenarioFactory,
-    /// The detection's `breakout_level`, before tick rounding.
+    /// The detection's `breakout_level`, before tick rounding; setup: the
+    /// pair's published entry line `E`, before tick rounding.
     pub breakout_level: Price,
-    /// The detection's `breakout_detector`.
+    /// The detection's `breakout_detector`; setup: the pair's fact id
+    /// (`a2_box_breakout_t2`).
     pub breakout_detector: String,
-    /// The detection's `base_low`; the 52-week detector stamps none.
+    /// The detection's `base_low`; the 52-week detector stamps none. Setup:
+    /// the pair's published invalidation line `X`, before tick rounding.
     pub detector_base_low: Option<Price>,
     /// The structural floor the stop hangs from — the level a later
     /// `structure_break` evaluation reads.
@@ -353,12 +438,13 @@ pub struct SwingProvenance {
     pub floor_source: FloorSource,
     /// The sources of the zone the resolution measured (`LevelSource::name`,
     /// `+`-joined, in the zone's order), found or too deep; empty when no zone
-    /// lies below the entry.
+    /// lies below the entry, and for a setup (no zone is resolved).
     pub support_zone: String,
     /// Whether the [`MIN_STOP_ATR`] floor moved the stop on the price grid.
     pub atr_floor_widened: bool,
-    /// V2: the distance `X − H` on the price grid (`hard_stop_cushion_atr` ×
-    /// ATR, rounded up, then `H` down onto the tick grid); `None` for V1.
+    /// V2 and setup: the distance `X − H` on the price grid
+    /// (`hard_stop_cushion_atr` × ATR, rounded up, then `H` down onto the tick
+    /// grid); `None` for V1.
     pub hard_stop_cushion: Option<Price>,
 }
 
@@ -432,6 +518,22 @@ pub enum FactoryRefusal {
     /// The stop is not strictly between zero and the entry.
     #[error("degenerate stop: {reason}")]
     DegenerateStop { reason: &'static str },
+    /// Setup: the candidate's pair is not the one the inputs carry, or cannot
+    /// be read (module doc, step "pair"). The host raises it as well for a
+    /// pair whose facts are absent or unreadable — the factory's inputs cannot
+    /// say "absent".
+    #[error("the setup pair is not live: {reason}")]
+    SetupNotLive { reason: &'static str },
+    /// Setup: `(E − H) × 10⁶ > cap × E` — the hard stop lies further under
+    /// the entry than the package's `stop_width_cap_pct` allows.
+    #[error(
+        "stop too wide: the entry {entry:?} lies more than {cap_ppm} ppm of it above the hard stop {hard_stop:?}"
+    )]
+    StopTooWide {
+        entry: Price,
+        hard_stop: Price,
+        cap_ppm: u32,
+    },
     /// The calendar does not know every day up to the target trading day.
     #[error(
         "the calendar does not know every day up to the 5th trading day after the creation at {created_at_ns}"
@@ -461,6 +563,8 @@ impl FactoryRefusal {
             Self::NoInvalidationStructure { .. } => "NO_INVALIDATION_STRUCTURE",
             Self::NoHardStopCushion => "NO_HARD_STOP_CUSHION",
             Self::DegenerateStop { .. } => "DEGENERATE_STOP",
+            Self::SetupNotLive { .. } => "SETUP_NOT_LIVE",
+            Self::StopTooWide { .. } => "STOP_TOO_WIDE",
             Self::CalendarUnknown { .. } => "CALENDAR_UNKNOWN",
             Self::Kernel(_) => "KERNEL_REFUSED",
         }
@@ -565,7 +669,7 @@ pub fn swing_v1_at(
     if factory != ScenarioFactory::SwingV1 {
         return Err(FactoryRefusal::UnsupportedFactory { pin: factory.pin() });
     }
-    swing_labels(&ir.scenario.coordinates, BASE_LOW)?;
+    coordinate_labels(&ir.scenario.coordinates, TRIGGER_LEVEL, BASE_LOW)?;
     let (entry, zone_resolution) = breakout_entry(inputs, calendar)?;
     let (floor, floor_source) = stop_floor(entry, inputs.breakout.breakout_level, zone_resolution)?;
     let (stop, atr_floor_widened) = stop_price(inputs.market, entry, floor, inputs.atr_14)?;
@@ -607,6 +711,8 @@ pub fn swing_scenario(
 }
 
 /// [`swing_v1_at`] or [`swing_v2_at`], whichever the IR's scenario pin names.
+/// A setup pin reads a setup pair, not a breakout detection
+/// ([`setup_scenario`]): `UNSUPPORTED_SCENARIO_FACTORY` here.
 pub fn swing_scenario_at(
     ir: &NormalizedStrategyIr,
     scenario_id: String,
@@ -617,6 +723,9 @@ pub fn swing_scenario_at(
     match ScenarioFactory::of(ir)? {
         ScenarioFactory::SwingV1 => swing_v1_at(ir, scenario_id, created_at_ns, inputs, calendar),
         ScenarioFactory::SwingV2 => swing_v2_at(ir, scenario_id, created_at_ns, inputs, calendar),
+        factory @ ScenarioFactory::SetupV1 => {
+            Err(FactoryRefusal::UnsupportedFactory { pin: factory.pin() })
+        }
     }
 }
 
@@ -649,7 +758,7 @@ pub fn swing_v2_at(
     if factory != ScenarioFactory::SwingV2 {
         return Err(FactoryRefusal::UnsupportedFactory { pin: factory.pin() });
     }
-    swing_labels(&ir.scenario.coordinates, INVALIDATION_HARD_STOP)?;
+    coordinate_labels(&ir.scenario.coordinates, TRIGGER_LEVEL, INVALIDATION_HARD_STOP)?;
     let cushion_ppm = match position_policy_params(ir) {
         Ok(params) => params
             .invalidation_model()
@@ -679,6 +788,241 @@ pub fn swing_v2_at(
             Some(cushion),
         ),
     })
+}
+
+/// `SETUP_SCENARIO_FACTORY_V1@1.0.0` (module doc): the scenario facts of the
+/// setup candidate `candidate`, from its live pair.
+///
+/// `candidate` supplies the pair (its structural scope), the detection the
+/// inputs must be (its creation's `occurred_at_ns`), the scenario id, and the
+/// creation instant the expiry counts from. The host decides a newer live
+/// detection (the candidate is superseded) and an older one (the candidate
+/// waits) before it calls, as for a breakout; any other mismatch is
+/// `SETUP_NOT_LIVE`.
+pub fn setup_scenario(
+    ir: &NormalizedStrategyIr,
+    candidate: &CandidateRecord,
+    inputs: &SetupInputs,
+    calendar: &dyn MarketCalendar,
+) -> Result<SwingScenario, FactoryRefusal> {
+    let id = candidate.id();
+    let created = candidate.created();
+    setup_facts(
+        ir,
+        id.structural_scope(),
+        scenario_id(id),
+        created.decision_at_ns(),
+        Some(created.occurred_at_ns()),
+        inputs,
+        calendar,
+    )
+}
+
+/// [`setup_scenario`] for a scenario no candidate record names (as
+/// [`swing_v1_at`]): the candidate's structural scope, the scenario id and the
+/// creation instant are given. Without a record there is no detection to hold
+/// the inputs to; every other rule and refusal is [`setup_scenario`]'s.
+pub fn setup_scenario_at(
+    ir: &NormalizedStrategyIr,
+    structural_scope: &str,
+    scenario_id: String,
+    created_at_ns: i64,
+    inputs: &SetupInputs,
+    calendar: &dyn MarketCalendar,
+) -> Result<SwingScenario, FactoryRefusal> {
+    setup_facts(
+        ir,
+        structural_scope,
+        scenario_id,
+        created_at_ns,
+        None,
+        inputs,
+        calendar,
+    )
+}
+
+/// The setup factory's steps (module doc), in its refusal order. `detection`
+/// = the candidate's detection instant, when a record is at hand.
+fn setup_facts(
+    ir: &NormalizedStrategyIr,
+    structural_scope: &str,
+    scenario_id: String,
+    created_at_ns: i64,
+    detection: Option<i64>,
+    inputs: &SetupInputs,
+    calendar: &dyn MarketCalendar,
+) -> Result<SwingScenario, FactoryRefusal> {
+    let factory = ScenarioFactory::of(ir)?;
+    if factory != ScenarioFactory::SetupV1 {
+        return Err(FactoryRefusal::UnsupportedFactory { pin: factory.pin() });
+    }
+    coordinate_labels(
+        &ir.scenario.coordinates,
+        SETUP_ENTRY_LINE,
+        INVALIDATION_HARD_STOP,
+    )?;
+    let (cushion_ppm, cap_ppm) = match position_policy_params(ir) {
+        Ok(params) => params
+            .invalidation_model()
+            .map(|model| (model.hard_stop_cushion_atr_ppm(), model.stop_width_cap_ppm()))
+            .ok_or(FactoryRefusal::NoHardStopCushion)?,
+        Err(_) => return Err(FactoryRefusal::NoHardStopCushion),
+    };
+    if calendar.market() != inputs.market {
+        return Err(FactoryRefusal::CalendarMarketMismatch {
+            instrument: inputs.market,
+            calendar: calendar.market(),
+        });
+    }
+    let (setup, timing) = live_pair(ir, structural_scope, detection, inputs)?;
+    let lane = inputs.atr_14.price_scale();
+    if inputs.last_price.scale() != lane {
+        return Err(FactoryRefusal::MixedScale {
+            field: "last_price",
+            expected: lane,
+            found: inputs.last_price.scale(),
+        });
+    }
+    positive("last_price", inputs.last_price)?;
+    // E: up to the line a buy-stop or a close has to reach; down for T4's
+    // resting limit, which never pays above its line.
+    let entry_mode = if timing == Timing::LimitAtLine {
+        RoundMode::Down
+    } else {
+        RoundMode::Up
+    };
+    let entry = on_lane_tick(inputs.market, inputs.entry, entry_mode, lane, "entry")?;
+    if entry.raw() <= 0 {
+        return Err(FactoryRefusal::DegenerateEntry {
+            breakout_level: inputs.entry,
+        });
+    }
+    let x_not_above_zero = FactoryRefusal::NoInvalidationStructure {
+        reason: "the invalidation line is not above zero",
+    };
+    if inputs.invalidation.raw() <= 0 {
+        return Err(x_not_above_zero);
+    }
+    let x = on_lane_tick(
+        inputs.market,
+        inputs.invalidation,
+        RoundMode::Down,
+        lane,
+        "invalidation",
+    )?;
+    if x.raw() <= 0 {
+        return Err(x_not_above_zero);
+    }
+    if x.raw() >= entry.raw() {
+        return Err(FactoryRefusal::NoInvalidationStructure {
+            reason: "the invalidation line is not below the entry",
+        });
+    }
+    let (stop, cushion) = hard_stop(inputs.market, x, inputs.atr_14, cushion_ppm)?;
+    // `(E − H) × 10⁶ > cap × E`, the planner's gate 4 (`x_width_refusal`).
+    let width = i128::from(entry.raw()) - i128::from(stop.raw());
+    if width * i128::from(PPM) > i128::from(cap_ppm) * i128::from(entry.raw()) {
+        return Err(FactoryRefusal::StopTooWide {
+            entry,
+            hard_stop: stop,
+            cap_ppm,
+        });
+    }
+    if breakout_is_stale(inputs.last_price, entry)? {
+        return Err(FactoryRefusal::StaleBreakout {
+            last: inputs.last_price,
+            entry,
+        });
+    }
+    if entry_unreachable(inputs.last_price, entry, inputs.atr_14)? {
+        return Err(FactoryRefusal::EntryUnreachable {
+            last: inputs.last_price,
+            entry,
+        });
+    }
+    let expiry_at_ns = queue_expiry(calendar, created_at_ns)?;
+    Ok(SwingScenario {
+        facts: ScenarioFacts {
+            scenario_id,
+            entry_price: entry,
+            stop_price: Some(stop),
+            target_price: None,
+            expiry_at_ns,
+            structure_floor: Some(x),
+        },
+        provenance: SwingProvenance {
+            factory,
+            breakout_level: inputs.entry,
+            breakout_detector: fact_id(setup, timing),
+            detector_base_low: Some(inputs.invalidation),
+            floor: x,
+            floor_source: FloorSource::SetupInvalidation,
+            support_zone: String::new(),
+            atr_floor_widened: false,
+            hard_stop_cushion: Some(cushion),
+        },
+    })
+}
+
+/// The candidate's pair, held to the inputs (module doc, step "pair"): a pair
+/// of the setup rule the package pins, named by the candidate's structural
+/// scope, carried by inputs of its timing and — with a record — of its
+/// detection, with a positive entry line.
+fn live_pair(
+    ir: &NormalizedStrategyIr,
+    structural_scope: &str,
+    detection: Option<i64>,
+    inputs: &SetupInputs,
+) -> Result<(&'static str, Timing), FactoryRefusal> {
+    let not_live = |reason: &'static str| FactoryRefusal::SetupNotLive { reason };
+    let rule = ir
+        .discovery
+        .policy_ref
+        .as_ref()
+        .and_then(DiscoveryRule::of)
+        .filter(|rule| rule.kind() == DiscoveryKind::Setups)
+        .ok_or_else(|| not_live("the package pins no setup discovery rule"))?;
+    let (setup, timing) = rule.pair_of_scope(structural_scope).ok_or_else(|| {
+        not_live("the candidate's scope is no pair of the package's discovery rule")
+    })?;
+    if timing != inputs.timing {
+        return Err(not_live(
+            "the inputs carry another timing than the candidate's pair",
+        ));
+    }
+    if detection.is_some_and(|detected_at_ns| detected_at_ns != inputs.detected_at_ns) {
+        return Err(not_live(
+            "the inputs carry another detection than the candidate's",
+        ));
+    }
+    if inputs.entry.raw() <= 0 {
+        return Err(not_live("the pair's entry line is not a positive price"));
+    }
+    Ok((setup, timing))
+}
+
+/// `price` on `market`'s tick grid by `mode`, written on the lane's scale
+/// (module doc, steps `E` and `X`): raised to a scale that holds both its own
+/// digits and the lane's, rounded there, then lowered to the lane's scale.
+/// Lowering is exact when the tick is a whole number of the lane's units; a
+/// lane too coarse for the tick is `MIXED_SCALE`, never a second rounding.
+fn on_lane_tick(
+    market: MarketId,
+    price: Price,
+    mode: RoundMode,
+    lane: u8,
+    field: &'static str,
+) -> Result<Price, FactoryRefusal> {
+    let work = price.scale().max(lane);
+    let raised = price.normalize_to(work).map_err(KernelError::from)?;
+    let rounded = round_to_market_tick(market, raised, mode)?;
+    rounded
+        .normalize_to(lane)
+        .map_err(|_| FactoryRefusal::MixedScale {
+            field,
+            expected: lane,
+            found: work,
+        })
 }
 
 /// The evidence both swing factories record.
@@ -847,17 +1191,17 @@ fn hard_stop(
     Ok((stop, cushion))
 }
 
-/// The labels the swing factories have rules for, checked in coordinate order;
-/// `stop` = the factory's stop label.
-fn swing_labels(coordinates: &NormalizedCoordinates, stop: &str) -> Result<(), FactoryRefusal> {
+/// The labels the factories have rules for, checked in coordinate order;
+/// `entry` and `stop` = the factory's entry and stop labels.
+fn coordinate_labels(
+    coordinates: &NormalizedCoordinates,
+    entry: &str,
+    stop: &str,
+) -> Result<(), FactoryRefusal> {
     let rules: [(&'static str, Option<&str>, Option<&str>); 4] = [
-        (
-            "entry",
-            Some(coordinates.entry.as_str()),
-            Some(TRIGGER_LEVEL),
-        ),
+        ("entry", Some(coordinates.entry.as_str()), Some(entry)),
         ("stop", coordinates.stop.as_deref(), Some(stop)),
-        // A breakout runs on the PM trail: the factory produces no target.
+        // A breakout or a setup runs on the PM: the factory produces no target.
         ("target", coordinates.target.as_deref(), None),
         (
             "expiry",

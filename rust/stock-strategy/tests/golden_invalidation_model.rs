@@ -16,6 +16,11 @@
 //!   producer on a V2 pin;
 //! * **restart / version pin** — 1.0.0–1.2.0 keep their content addresses and
 //!   fingerprints.
+//!
+//! STR-31 (`plan/impl/STR-31-setups.md` §3, §4): the setup scenario factory is
+//! a member of the model's unit beside V2 (`x_model_unit_accepts_setup_factory`),
+//! and the setup ladder — three equal tranches between `E` and `X` — is a
+//! kernel of the same 1R arithmetic (`plan_setup_ladder`).
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -23,6 +28,7 @@ use std::sync::LazyLock;
 use stock_data::bar::to_f64;
 use stock_data::calendar::{TradingDaySet, local_datetime, market_tz};
 use stock_data::indicators::AtrValue;
+use stock_data::screen::setups::Timing;
 use stock_data::structure::key_levels::{BaseLowProvenance, BaseLowResolution};
 use stock_data::structure::level_map::{
     LevelSource, LevelZone, Timeframe as LevelTimeframe, ZoneRole, ZoneSide,
@@ -40,9 +46,11 @@ use stock_strategy::policy_params::{
     ConfirmTf, PositionGrammar, PositionPolicyParams, SwingPmParams,
 };
 use stock_strategy::position_policy_params;
+use stock_strategy::registry::policy::DiscoveryRule;
 use stock_strategy::swing_ladder::{
     InvalidationLadderInput, LadderGeometry, LadderRefusal, LegSource, PlannedTranche,
-    plan_invalidation_ladder,
+    SETUP_LADDER_PAIRS, SetupLadder, SetupLadderInput, plan_invalidation_ladder,
+    plan_setup_ladder, setup_ladder_prices,
 };
 
 fn lf(source: &str) -> String {
@@ -67,6 +75,11 @@ static S04_1_2_0: LazyLock<String> = LazyLock::new(|| {
 static S04_1_3_0: LazyLock<String> = LazyLock::new(|| {
     lf(include_str!(
         "../../../strategies/packages/S04_SWING_BREAKOUT/1.3.0/strategy.toml"
+    ))
+});
+static S04_1_4_0: LazyLock<String> = LazyLock::new(|| {
+    lf(include_str!(
+        "../../../strategies/packages/S04_SWING_BREAKOUT/1.4.0/strategy.toml"
     ))
 });
 
@@ -707,4 +720,288 @@ fn the_geometry_must_be_h_under_x_under_the_starter() {
             "{starter} {main:?} {x} {h}"
         );
     }
+}
+
+// ------------------------------------------------ STR-31: the setup factory
+
+/// `source` without its one line that starts with `prefix`.
+fn without_line(source: &str, prefix: &str) -> String {
+    let kept: Vec<&str> = source
+        .lines()
+        .filter(|line| !line.starts_with(prefix))
+        .collect();
+    assert_eq!(
+        kept.len() + 1,
+        source.lines().count(),
+        "one line starts with {prefix}"
+    );
+    kept.join("\n") + "\n"
+}
+
+/// The setup scenario factory states the §4-1 model as V2 does
+/// (`plan/impl/STR-31-setups.md` §3), so the model's unit takes either —
+/// exactly one — and a package outside the model takes neither. The
+/// discovery rule is dropped here so that only the unit judges; which factory
+/// a discovery rule takes is `golden_setup_rules.rs`'.
+#[test]
+fn x_model_unit_accepts_setup_factory() {
+    assert!(ScenarioFactory::SetupV1.is_invalidation_model());
+    assert!(ScenarioFactory::SwingV2.is_invalidation_model());
+    let ruleless = |source: &str| without_line(source, "policy_ref = \"D1_BREAKOUT_DETECTORS_V1\"");
+    let to_setup = |source: &str, from: &str| {
+        let swapped = source.replacen(from, "\"SETUP_SCENARIO_FACTORY_V1\"", 1);
+        assert_ne!(swapped, source, "{from}");
+        swapped
+    };
+    let axis_of = |source: &str| match refusal(source) {
+        CompileError::PolicyIncompatible { axis, .. } => axis,
+        other => panic!("expected POLICY_INCOMPATIBLE, got {other:?}"),
+    };
+    // SWING_PM_V4 (1.4.0) and SWING_PM_V3 (1.3.0) take the setup factory, as
+    // they take V2.
+    for (source, version) in [
+        (S04_1_4_0.as_str(), "1.4.0"),
+        (S04_1_3_0.as_str(), "1.3.0"),
+    ] {
+        let without_rule = ruleless(source);
+        let setup = compiled(&to_setup(&without_rule, "\"SWING_SCENARIO_FACTORY_V2\""));
+        assert_eq!(
+            ScenarioFactory::of(&setup.frozen.ir),
+            Ok(ScenarioFactory::SetupV1),
+            "{version}"
+        );
+        assert_eq!(
+            ScenarioFactory::of(&compiled(&without_rule).frozen.ir),
+            Ok(ScenarioFactory::SwingV2),
+            "{version}"
+        );
+    }
+    // A SWING_PM_V2 package (1.2.0) takes neither.
+    assert_eq!(
+        axis_of(&to_setup(
+            &ruleless(S04_1_2_0.as_str()),
+            "\"SWING_SCENARIO_FACTORY_V1\""
+        )),
+        "scenario.policy_refs"
+    );
+    // Exactly one: V2 and the setup factory together are refused.
+    let v4 = ruleless(S04_1_4_0.as_str());
+    let both = v4.replacen(
+        "[\"SWING_SCENARIO_FACTORY_V2\"]",
+        "[\"SWING_SCENARIO_FACTORY_V2\", \"SETUP_SCENARIO_FACTORY_V1\"]",
+        1,
+    );
+    assert_ne!(both, v4);
+    assert_eq!(axis_of(&both), "scenario.policy_refs");
+    // The rest of the unit still holds beside the setup factory.
+    let starter = to_setup(&v4, "\"SWING_SCENARIO_FACTORY_V2\"").replacen(
+        "\"SWING_INVALIDATION_LADDER_V1\"",
+        "\"SWING_STARTER_LADDER_V1\"",
+        1,
+    );
+    assert_eq!(axis_of(&starter), "capital_policy.tranche_policy_ref");
+}
+
+// ------------------------------------------------- STR-31: the setup ladder
+
+fn usd(raw: i64) -> Fixed {
+    Fixed::new(raw, 4).expect("scale 4")
+}
+
+fn setup_ladder(
+    entry: i64,
+    x: i64,
+    h: i64,
+    budget: i128,
+    cap: i128,
+    order_cap: Option<i128>,
+) -> Result<SetupLadder, LadderRefusal> {
+    plan_setup_ladder(&SetupLadderInput {
+        market: MarketId::Kr,
+        entry: px(entry),
+        invalidation: px(x),
+        hard_stop: px(h),
+        budget_1r: budget,
+        notional_cap: cap,
+        order_cap,
+    })
+}
+
+/// E 50,000, X 46,000, H 45,500, 1R 100,000 won, cap 4,000,000
+/// (`plan/impl/STR-31-setups.md` §4).
+///
+/// Legs: 50,000 · ⌊96,000 / 2⌋ = 48,000 · ⌊(50,000 + 3 × 46,000) / 4⌋ =
+/// 47,000, on the 50-won tick and above X. p − H = 4,500 · 2,500 · 1,500:
+/// D = 8,500, S = 145,000; cap × D / S = 234,482 > 1R → B' = 100,000;
+/// q = ⌊100,000 / 8,500⌋ = 11 in every tranche. Σ q (p − H) = 93,500 ≤ 1R;
+/// Σ q = 33, Σ q p = 1,595,000 — planned average 48,333.3, and
+/// (average − H) × 33 = 93,500: the 1R denominator is the planned average
+/// less H. The deepest tranche is no larger than the first (equal shares, not
+/// 30/30/40).
+#[test]
+fn the_setup_ladder_is_three_equal_tranches_between_e_and_x() {
+    let plan = setup_ladder(50_000, 46_000, 45_500, 100_000, 4_000_000, None).expect("plans");
+    assert_eq!(
+        plan.tranches,
+        [
+            tranche(50_000, 11),
+            tranche(48_000, 11),
+            tranche(47_000, 11)
+        ]
+    );
+    assert_eq!(plan.sized_budget, 100_000);
+    assert_eq!(plan.planned_risk, 93_500);
+    assert_eq!((plan.planned_qty, plan.planned_notional), (33, 1_595_000));
+    let at_h: i128 = plan
+        .tranches
+        .iter()
+        .map(|tranche| i128::from(tranche.qty) * (i128::from(tranche.price.raw()) - 45_500))
+        .sum();
+    assert_eq!(at_h, plan.planned_risk, "every tranche filled and stopped at H");
+    // The legs are a function of the frozen (E, X) alone.
+    assert_eq!(
+        setup_ladder_prices(MarketId::Kr, px(50_000), px(46_000)),
+        Ok(vec![px(50_000), px(48_000), px(47_000)])
+    );
+}
+
+/// Each leg goes down onto its own band's tick and is placed only strictly
+/// between X and the price above it.
+#[test]
+fn setup_ladder_legs_go_down_onto_the_tick_and_stay_above_x() {
+    let prices = |entry: i64, x: i64| setup_ladder_prices(MarketId::Kr, px(entry), px(x));
+    // E 50,100 (100-won band), X 47,850: ⌊97,950 / 2⌋ = 48,975 → 48,950;
+    // ⌊(50,100 + 143,550) / 4⌋ = 48,412 → 48,400 (50-won band).
+    assert_eq!(
+        prices(50_100, 47_850),
+        Ok(vec![px(50_100), px(48_950), px(48_400)])
+    );
+    // X 49,800: 49,900 and ⌊199,400 / 4⌋ = 49,850.
+    assert_eq!(
+        prices(50_000, 49_800),
+        Ok(vec![px(50_000), px(49_900), px(49_850)])
+    );
+    // X 49,900: 49,950; ⌊199,700 / 4⌋ = 49,925 → 49,900 = X is not placed.
+    assert_eq!(
+        prices(50_000, 49_900),
+        Ok(vec![px(50_000), px(49_950)])
+    );
+    // X 49,950: 49,975 → 49,950 and 49,962 → 49,950 both sit on X — one
+    // tranche at E.
+    assert_eq!(prices(50_000, 49_950), Ok(vec![px(50_000)]));
+    // US, the cent grid: E $150.04, X $146.00 → $148.02 and
+    // ⌊($150.04 + 3 × $146.00) / 4⌋ = $147.01.
+    assert_eq!(
+        setup_ladder_prices(MarketId::Us, usd(1_500_400), usd(1_460_000)),
+        Ok(vec![usd(1_500_400), usd(1_480_200), usd(1_470_100)])
+    );
+}
+
+/// The notional cap scales the whole plan; one order's cap binds at E, the
+/// dearest tranche, and so every tranche alike.
+#[test]
+fn setup_ladder_caps_scale_every_tranche_alike() {
+    // Cap 1,000,000: B' = ⌊1,000,000 × 8,500 / 145,000⌋ = 58,620;
+    // q = ⌊58,620 / 8,500⌋ = 6; notional 870,000, risk 51,000.
+    let capped = setup_ladder(50_000, 46_000, 45_500, 100_000, 1_000_000, None).expect("plans");
+    assert_eq!(capped.sized_budget, 58_620);
+    assert_eq!(
+        capped.tranches,
+        [tranche(50_000, 6), tranche(48_000, 6), tranche(47_000, 6)]
+    );
+    assert_eq!(
+        (capped.planned_notional, capped.planned_risk),
+        (870_000, 51_000)
+    );
+    // 1 % of ADV = 300,000 per order: ⌊300,000 / 50,000⌋ = 6 in every tranche.
+    let per_order = setup_ladder(
+        50_000,
+        46_000,
+        45_500,
+        100_000,
+        4_000_000,
+        Some(300_000),
+    )
+    .expect("plans");
+    assert_eq!(
+        per_order.tranches,
+        [tranche(50_000, 6), tranche(48_000, 6), tranche(47_000, 6)]
+    );
+}
+
+/// A budget too small for every tranche drops the deepest first; not one
+/// share at E is no plan.
+#[test]
+fn setup_ladder_small_budgets_drop_the_deepest_leg_first() {
+    // 1R 8,000: three tranches need 8,500 a share; two (4,500 + 2,500 =
+    // 7,000) take one each.
+    let two = setup_ladder(50_000, 46_000, 45_500, 8_000, 4_000_000, None).expect("plans");
+    assert_eq!(two.tranches, [tranche(50_000, 1), tranche(48_000, 1)]);
+    assert_eq!(two.planned_risk, 7_000);
+    // 1R 4,600: one share at E (4,500).
+    let one = setup_ladder(50_000, 46_000, 45_500, 4_600, 4_000_000, None).expect("plans");
+    assert_eq!(one.tranches, [tranche(50_000, 1)]);
+    assert_eq!(one.planned_risk, 4_500);
+    // 1R 4,000: not one share at E.
+    assert_eq!(
+        setup_ladder(50_000, 46_000, 45_500, 4_000, 4_000_000, None),
+        Err(LadderRefusal::NoShares)
+    );
+}
+
+#[test]
+fn setup_ladder_geometry_is_h_under_x_under_e_on_the_tick() {
+    for (entry, x, h) in [
+        (50_000, 46_000, 46_000),
+        (50_000, 50_000, 45_500),
+        (50_000, 51_000, 45_500),
+        (50_000, 46_000, 0),
+    ] {
+        assert_eq!(
+            setup_ladder(entry, x, h, 100_000, 4_000_000, None),
+            Err(LadderRefusal::Geometry),
+            "{entry} {x} {h}"
+        );
+    }
+    assert_eq!(
+        setup_ladder(50_000, 46_000, 45_500, 0, 4_000_000, None),
+        Err(LadderRefusal::Geometry)
+    );
+    // E off the 100-won tick of 50,000–200,000.
+    assert_eq!(
+        setup_ladder(50_050, 46_000, 45_500, 100_000, 4_000_000, None),
+        Err(LadderRefusal::Tick)
+    );
+    // Prices of two scales.
+    assert_eq!(
+        plan_setup_ladder(&SetupLadderInput {
+            market: MarketId::Kr,
+            entry: px(50_000),
+            invalidation: Fixed::new(460_000, 1).expect("scale 1"),
+            hard_stop: px(45_500),
+            budget_1r: 100_000,
+            notional_cap: 4_000_000,
+            order_cap: None,
+        }),
+        Err(LadderRefusal::Geometry)
+    );
+}
+
+/// The ladder pairs are C4 and D2 (the pullback rule's) and D3 (the value
+/// rule's), all on T4 (`plan/impl/STR-31-setups.md` §4).
+#[test]
+fn the_setup_ladder_pairs_are_c4_d2_d3_on_t4() {
+    assert_eq!(
+        SETUP_LADDER_PAIRS,
+        [
+            ("C4_SUPPORT_ZONE", Timing::LimitAtLine),
+            ("D2_CONFLUENCE_ZONE", Timing::LimitAtLine),
+            ("D3_DOWNTREND_SUPPORT_LADDER", Timing::LimitAtLine),
+        ]
+    );
+    let pullback = DiscoveryRule::D1SetupsPullbackV1.pairs();
+    let value = DiscoveryRule::D1SetupsValueV1.pairs();
+    assert!(pullback.contains(&SETUP_LADDER_PAIRS[0]));
+    assert!(pullback.contains(&SETUP_LADDER_PAIRS[1]));
+    assert!(value.contains(&SETUP_LADDER_PAIRS[2]));
 }

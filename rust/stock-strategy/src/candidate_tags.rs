@@ -33,10 +33,17 @@
 //! observations: no discovery, gate, grade, rank or size reads them — they reach this record only.
 //! `SETUP_<ID>` = the setup fired on the as-of session, whatever its bucket, proximity or
 //! observe-only flag; `SETUP_<ID>_SHAPED` = it is candidate-shaped (§19 consumer boundary:
-//! READY ∧ within 0.5 ATR of its entry line ∧ not observe-only — never for the observe-only
-//! `C5_H2_PULLBACK`, whose shaped tag is not registered). Judged with nothing fired = every setup
-//! tag absent and `SCAN_SETUP_SCANNED` present; not judged, stale, `MISSING`, unresolved = every
-//! setup tag undecided.
+//! READY ∧ within 0.5 ATR of its entry line ∧ not observe-only — never for an observe-only setup,
+//! whose shaped tag is not registered). Judged with nothing fired = every setup tag absent and
+//! `SCAN_SETUP_SCANNED` present; not judged, stale, `MISSING`, unresolved = every setup tag
+//! undecided.
+//!
+//! The vocabulary follows `stock_data::screen::setups::SETUP_TIMINGS` and `OBSERVE_ONLY`. Rule
+//! `scan-setups.2026-10-11.3` (STR-31, `plan/impl/STR-31-setups.md` §0, §7) lists
+//! `D3_DOWNTREND_SUPPORT_LADDER` on T4 and takes `C5_H2_PULLBACK` out of observe-only: one fired
+//! tag and two shaped tags more (64 → 67 in the two setup families), hence rule
+//! `candidate-tags.2026-10-11.1`. The tags stay weight 0 here; the setup packages trade on the
+//! `STRUCTURE.SETUPS` fact, not on this record.
 //!
 //! # Selection quality (weight 0)
 //!
@@ -120,8 +127,10 @@ pub const CANDIDATE_TAGS_SCHEMA: &str = "candidate_tags.v1";
 /// Identity of the tag assembly above; a change of what a tag means moves it.
 /// `2026-10-06.2`: the scan setup tags (module doc, "Scan setups"); `2026-10-07.1`: the
 /// selection-quality tags (module doc, "Selection quality"); `2026-10-07.2`: the supply-flow
-/// tags; `2026-10-08.1`: the fundamentals tags (module doc, "Fundamentals").
-pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-08.1";
+/// tags; `2026-10-08.1`: the fundamentals tags (module doc, "Fundamentals"); `2026-10-11.1`:
+/// the setup vocabulary of rule `scan-setups.2026-10-11.3` — `D3_DOWNTREND_SUPPORT_LADDER`
+/// listed, `C5_H2_PULLBACK` shaped (module doc, "Scan setups").
+pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-11.1";
 /// The prefix of the support-confluence corroboration tags.
 pub const LEVEL_CONFLUENCE_PREFIX: &str = "LEVEL_CONFLUENCE_";
 /// Family of a `LEVEL_CONFLUENCE_<n>` tag.
@@ -721,9 +730,15 @@ mod tests {
         tags.sort_unstable();
         tags.dedup();
         assert_eq!(tags.len(), n, "a tag is listed twice");
+        // The two setup families follow `SETUP_TIMINGS` and `OBSERVE_ONLY` (module doc).
+        let pairs = SETUP_TIMINGS.len();
+        let shaped = SETUP_TIMINGS
+            .iter()
+            .filter(|(setup, _)| !OBSERVE_ONLY.contains(setup))
+            .count();
         assert_eq!(
             n,
-            3 + 3 + 3 + 15 + 1 + 2 + 13 + 4 + 4 + 9 + 1 + 32 + 31 + 3 + 3 + 3
+            3 + 3 + 3 + 15 + 1 + 2 + 13 + 4 + 4 + 9 + 1 + pairs + shaped + 3 + 3 + 3
         );
     }
 
@@ -787,13 +802,18 @@ mod tests {
         assert_eq!(none.present, vec![SCAN_SETUP_SCANNED.to_owned()]);
         assert!(none.undecided.is_empty());
 
+        // An observe-only hit is recorded and never shaped, whichever setup the list names.
+        let observe_only = SetupFired {
+            observe_only: true,
+            ..fired("C5_H2_PULLBACK", Timing::SignalBar, true, true)
+        };
         let some = setup_tags(&SetupReading::Scanned {
             as_of,
             fired: vec![
                 fired("A1_52W_HIGH", Timing::LineCross, true, true),
                 fired("A3_VCP", Timing::LineCross, true, false),
                 fired("B1_PIVOT_RETEST", Timing::LimitAtLine, false, true),
-                fired("C5_H2_PULLBACK", Timing::SignalBar, true, true),
+                observe_only,
             ],
         });
         assert_eq!(
@@ -814,11 +834,21 @@ mod tests {
             family_of("SETUP_A1_52W_HIGH_T2_SHAPED"),
             SCAN_SETUP_SHAPED_FAMILY
         );
-        assert_eq!(family_of("SETUP_C5_H2_PULLBACK_T5_SHAPED"), UNREGISTERED);
+        // A shaped tag is registered exactly for a setup the observe-only list leaves out.
+        let c5_shaped = if OBSERVE_ONLY.contains(&"C5_H2_PULLBACK") {
+            UNREGISTERED
+        } else {
+            SCAN_SETUP_SHAPED_FAMILY
+        };
+        assert_eq!(family_of("SETUP_C5_H2_PULLBACK_T5_SHAPED"), c5_shaped);
 
         let unknown = setup_tags(&SetupReading::Unknown("stale".into()));
         assert!(unknown.present.is_empty());
-        assert_eq!(unknown.undecided.len(), 1 + 32 + 31);
+        let shaped = SETUP_TIMINGS
+            .iter()
+            .filter(|(setup, _)| !OBSERVE_ONLY.contains(setup))
+            .count();
+        assert_eq!(unknown.undecided.len(), 1 + SETUP_TIMINGS.len() + shaped);
     }
 
     #[test]

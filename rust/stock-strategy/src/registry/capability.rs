@@ -30,6 +30,12 @@
 //! package that requires them — nothing reads as available because it is
 //! registered.
 //!
+//! `STRUCTURE.SETUPS` (`plan/impl/STR-31-setups.md` §1) follows the same rule:
+//! its kernel is `rust/stock-data/src/screen/setups.rs` `scan`, and the host
+//! derivation `rust/stock-host/src/composition/derive.rs` publishes it beside
+//! `STRUCTURE.BREAKOUT` (STR-31 WP-C). Until that derivation runs, a setup
+//! package is blocked on it — honest `NOT_READY`.
+//!
 //! The canonical ACCUMULATE package (`STRATEGY.md` §7-2) adds four produced
 //! ids and one registered ahead of any producer:
 //!
@@ -322,6 +328,7 @@ const BUILTIN_FEATURES: [(&str, u32); 13] = [
 /// | `OHLCV.<TF>` | `stock-data/src/bar.rs:22` `Bar`, resampled by `resample.rs:872` |
 /// | `STRUCTURE.SWINGS` · `ZONES` · `TRENDLINES` | `structure/swings.rs:149`, `structure/level_map.rs:1169`, `structure/trendline.rs:382` |
 /// | `STRUCTURE.BREAKOUT` | `structure/breakout.rs` daily detectors, published by `stock-host` `composition/derive.rs` (S-4b) |
+/// | `STRUCTURE.SETUPS` | `screen/setups.rs` `scan` over the completed D1 lane, published by `stock-host` `composition/derive.rs` (STR-31) |
 /// | `SESSION.ACTIVITY` | `intraday.rs` `SessionAccumulator` · `rvol_pace` · `rvol_band`, published by `stock-host` `composition/derive.rs` (S-4b) |
 /// | `BENCHMARK.MA50_MA200` | the market benchmark's completed `D1` closes, published by `stock-host` `composition/derive_acc.rs` |
 /// | `HIDDEN_GEM.GRADE` | `accumulate.rs` over the `acc_inputs.v1` snapshots, published by `stock-host` `composition/derive_acc.rs` |
@@ -388,6 +395,17 @@ pub fn builtin() -> CapabilityRegistry {
     // free, and producer-derived: the detector publishes nothing before its
     // own history is met, so the requirement's warmup is 0.
     add("STRUCTURE.BREAKOUT".to_owned(), None, Required, None);
+    // The instrument's candidate-shaped scan setups (STR-31 §1): flag
+    // `setups_judged`, value `setups_as_of`, and per candidate-shaped pair
+    // `<id>` = `fact_id(setup, timing)` the values `<id>__entry`,
+    // `<id>__invalidation` (price units on the lane's basis) and
+    // `<id>__detected_at_ns`, the flags `<id>__fired`, `<id>__bucket_ready`,
+    // `<id>__proximity_ok`. Kernel `screen/setups.rs` `scan` over the
+    // completed D1 lane, published per D1 close by `stock-host`
+    // `composition/derive.rs` once the lane holds 260 bars. Timeframe free and
+    // producer-derived like `STRUCTURE.BREAKOUT`; read by the setup discovery
+    // rules (`registry::policy::SETUPS_CAPABILITY`), not by a guard.
+    add("STRUCTURE.SETUPS".to_owned(), None, Required, None);
 
     // The instrument's regular-session activity (S-4b): values `tick_rvol`
     // (scale 4), `session_turnover` and `turnover_floor` (market money scale)

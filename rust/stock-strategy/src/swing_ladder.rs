@@ -15,6 +15,9 @@
 //! [`plan_invalidation_ladder`] is the `STRATEGY.md` §4-1 plan
 //! (`SWING_INVALIDATION_LADDER_V1`, module doc "The §4-1 plan").
 //!
+//! [`plan_setup_ladder`] is the setup ladder of `plan/impl/STR-31-setups.md`
+//! §4 (module doc, "The setup ladder").
+//!
 //! # The plan (`STRATEGY.md` §5-2)
 //!
 //! ```text
@@ -87,6 +90,28 @@
 //! main either (no chase limit above the starter) the starter alone is sized
 //! on a third of `B'` and the rest of 1R is not planned.
 //!
+//! # The setup ladder (`plan/impl/STR-31-setups.md` §4, [`SETUP_LADDER_PAIRS`])
+//!
+//! A support setup (C4, D2, D3 on T4) buys its line in three equal tranches
+//! between the entry line `E` and the invalidation line `X`; no starter, no
+//! main entry:
+//!
+//! ```text
+//! legs        = E · ⌊(E + X)/2⌋ · ⌊X + (E − X)/4⌋, each down onto the tick grid, kept only X < leg < the leg above
+//! weights     = 1 each: equal shares, so quantities are non-increasing (STRATEGY.md:303)
+//! D           = Σ (pᵢ − H)          S = Σ pᵢ
+//! B'          = min(B, floor(notional_cap × D / S))
+//! q           = floor(B' / D), then ≤ floor(order_cap / E) — the dearest tranche binds every one
+//! q < 1       → the deepest leg goes and the plan is sized again; the first tranche alone at 0 is no plan
+//! ```
+//!
+//! So `Σ q (pᵢ − H) = q × D ≤ B' ≤ 1R` and `Σ q pᵢ ≤ notional_cap`. The legs are
+//! a pure function of the scenario's frozen `(E, X)` ([`setup_ladder_prices`]):
+//! fixed at discovery, nothing is added on the way down. The lead signed equal
+//! shares in place of the scan-setups README's 30/30/40, whose largest tranche
+//! would be the deepest one, beside `X`. The first tranche's fill opens the
+//! lot; the legs follow the planner's band and re-arm rules.
+//!
 //! # Where this differs from Python (`STRATEGY.md` wins)
 //!
 //! * **Grade.** The canon's starter row reads "후보 등급 A"; the legacy loose
@@ -103,7 +128,8 @@
 //!   stop is not placed.
 
 use serde::Serialize;
-use stock_data::tick::round_to_market_tick;
+use stock_data::screen::setups::Timing;
+use stock_data::tick::{is_tick_aligned, round_to_market_tick};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Price, RoundMode};
 
@@ -750,6 +776,137 @@ pub fn plan_invalidation_ladder(
             planned_risk,
             planned_qty,
             planned_notional,
+        });
+    }
+}
+
+/// The `(setup, timing)` pairs whose entry is the setup ladder
+/// ([`plan_setup_ladder`], `plan/impl/STR-31-setups.md` §4 "Ladders for C4,
+/// D2, D3"). Every other setup pair enters in one tranche.
+pub const SETUP_LADDER_PAIRS: [(&str, Timing); 3] = [
+    ("C4_SUPPORT_ZONE", Timing::LimitAtLine),
+    ("D2_CONFLUENCE_ZONE", Timing::LimitAtLine),
+    ("D3_DOWNTREND_SUPPORT_LADDER", Timing::LimitAtLine),
+];
+
+/// The setup ladder's prices (module doc, "The setup ladder"): `E`, then
+/// `⌊(E + X)/2⌋` and `⌊X + (E − X)/4⌋` down onto `market`'s tick grid, each
+/// kept only strictly between `X` and the price above it — one, two or three
+/// prices, strictly descending.
+///
+/// `E` must lie on the tick grid (the scenario factory's entry), `X` strictly
+/// between zero and `E`, both at one scale: [`LadderRefusal::Geometry`]
+/// otherwise, [`LadderRefusal::Tick`] for an `E` off the grid.
+pub fn setup_ladder_prices(
+    market: MarketId,
+    entry: Price,
+    invalidation: Price,
+) -> Result<Vec<Price>, LadderRefusal> {
+    let scale = entry.scale();
+    let e = i128::from(entry.raw());
+    let x = i128::from(invalidation.raw());
+    if invalidation.scale() != scale || !(0 < x && x < e) {
+        return Err(LadderRefusal::Geometry);
+    }
+    if !is_tick_aligned(market, entry).map_err(|_| LadderRefusal::Tick)? {
+        return Err(LadderRefusal::Tick);
+    }
+    let mut prices = vec![entry];
+    let mut above = e;
+    // `⌊X + (E − X)/4⌋ = ⌊(E + 3X)/4⌋`. Flooring in raw units first changes no
+    // floor onto the tick grid, whose points are whole raw units.
+    for level in [(e + x).div_euclid(2), (e + 3 * x).div_euclid(4)] {
+        let raw = i64::try_from(level).map_err(|_| LadderRefusal::Tick)?;
+        let price = Price::new(raw, scale).map_err(|_| LadderRefusal::Tick)?;
+        let price = round_to_market_tick(market, price, RoundMode::Down)
+            .map_err(|_| LadderRefusal::Tick)?;
+        let price_raw = i128::from(price.raw());
+        if x < price_raw && price_raw < above {
+            prices.push(price);
+            above = price_raw;
+        }
+    }
+    Ok(prices)
+}
+
+/// What [`plan_setup_ladder`] reads: the scenario's frozen `E`, `X` and `H` at
+/// one scale, money at the same scale.
+#[derive(Clone, Copy, Debug)]
+pub struct SetupLadderInput {
+    pub market: MarketId,
+    /// The entry line `E` (the scenario's entry), on the tick grid.
+    pub entry: Price,
+    /// The invalidation line `X` (the scenario's structure floor).
+    pub invalidation: Price,
+    /// The hard stop `H` (the scenario's stop), below `X`.
+    pub hard_stop: Price,
+    /// `B`: the 1R budget (raw money).
+    pub budget_1r: i128,
+    /// The notional the plan may take in all (raw money).
+    pub notional_cap: i128,
+    /// The notional one order may take (1 % of ADV, raw money); `None` =
+    /// unknown, not clipped.
+    pub order_cap: Option<i128>,
+}
+
+/// [`plan_setup_ladder`]'s plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SetupLadder {
+    /// The tranches: the first at `E` — its fill opens the lot — then the
+    /// legs, strictly descending, every one strictly above `X`, every one the
+    /// same number of shares.
+    pub tranches: Vec<PlannedTranche>,
+    /// The budget the plan was sized on (`B'`, raw money): 1R, or less when
+    /// the notional cap binds.
+    pub sized_budget: i128,
+    /// `Σ q (pᵢ − H)` (raw money) — the loss with every tranche filled and
+    /// stopped at `H`; `≤ sized_budget`.
+    pub planned_risk: i128,
+    /// `Σ q`.
+    pub planned_qty: i64,
+    /// `Σ q pᵢ` (raw money).
+    pub planned_notional: i128,
+}
+
+/// The setup ladder (module doc, "The setup ladder"): the prices of
+/// [`setup_ladder_prices`], equal shares at the planned average with every
+/// tranche filled.
+pub fn plan_setup_ladder(input: &SetupLadderInput) -> Result<SetupLadder, LadderRefusal> {
+    let h = i128::from(input.hard_stop.raw());
+    let x = i128::from(input.invalidation.raw());
+    if input.hard_stop.scale() != input.entry.scale() || !(0 < h && h < x) || input.budget_1r <= 0
+    {
+        return Err(LadderRefusal::Geometry);
+    }
+    let mut prices = setup_ladder_prices(input.market, input.entry, input.invalidation)?;
+    loop {
+        let d: i128 = prices.iter().map(|price| i128::from(price.raw()) - h).sum();
+        let s: i128 = prices.iter().map(|price| i128::from(price.raw())).sum();
+        let budget = input.budget_1r.min(input.notional_cap.max(0) * d / s);
+        let mut qty = budget / d;
+        if let Some(cap) = input.order_cap {
+            // The first tranche is the dearest: its cap binds every one.
+            qty = qty.min(cap.max(0) / i128::from(input.entry.raw()));
+        }
+        if qty < 1 {
+            if prices.len() == 1 {
+                return Err(LadderRefusal::NoShares);
+            }
+            // The deepest leg goes first.
+            prices.truncate(prices.len() - 1);
+            continue;
+        }
+        let shares = i64::try_from(qty).map_err(|_| LadderRefusal::Tick)?;
+        let count = i64::try_from(prices.len()).map_err(|_| LadderRefusal::Tick)?;
+        return Ok(SetupLadder {
+            tranches: prices
+                .iter()
+                .map(|&price| PlannedTranche { price, qty: shares })
+                .collect(),
+            sized_budget: budget,
+            planned_risk: qty * d,
+            planned_qty: shares.checked_mul(count).ok_or(LadderRefusal::Tick)?,
+            planned_notional: qty * s,
         });
     }
 }
