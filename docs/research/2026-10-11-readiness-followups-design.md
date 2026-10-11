@@ -220,6 +220,28 @@ LIVE-12 공통 층의 동작:
    - `KisLive`·`ShadowBook` 프로필: 지금 골든 그대로.
 6. **미확인 `[U]`:** 현금 보정 금액의 산식·입금일, 유상 권리 보정일. 첫 사건을 실측해 고정한다.
 
+### ⑥ 구현 지점 (af, 코드 읽기 결과 — 구현은 IDENTITY_CHANGE 뒤 cargo 슬롯에서)
+
+- **프로필 선언:** 설정 키를 새로 두지 않는다. `[[paper]]` 선언은 이미 `venue = "KIS_PAPER"`·`contest = "hantoo_mtb_2026"` 를 갖는다(`shadow_config.rs` `PaperVenueDecl`). 코드 표로 정한다.
+  - (KIS_PAPER, hantoo_mtb_2026) → `KisPaperContest2026`.
+  - Shadow 장부 계좌 → `ShadowBook`.
+  - (미래) 실계좌 → `KisLive`.
+  - 대회 규칙이 정산 방식을 정하므로 대회 id 가 열쇠다.
+- **6a — 수량·재기준 의미(먼저):**
+  - execd 대조 `expected_holding`(`stock-host/src/service/durable/chain.rs`): 프로필이 `CashInLieu` 인 BONUS_ISSUE 는 기대 수량 계수에서 뺀다. `PriorSession` 인 분할·병합·감자는 ex 전 영업일부터 새 수량을 기대한다(venue 달력).
+  - 러너 `ManageRuntime::on_corporate_actions`·`corporate_step`(`manage.rs`): `CashInLieu` 무상은 lot 의 손절·레벨·평단만 ÷ 계수 하고(평단 (가)), 수량은 그대로 둔다. ex 에 정산 완료로 보아 `CORPORATE_ACTION_UNRESOLVED` 추가 매수 차단을 걸지 않는다.
+  - reducer(`stock-position` `rebase_prices` 재사용, `confirm_rebases` 는 수량 변화 없음으로 즉시 CONFIRMED).
+  - `CorporateWatch` 의 브로커 비율 의심(3b)은, 비율이 정산 창(ex 전 영업일~ex)에 들어온 알려진 사건과 맞으면 켜지지 않는다.
+- **6b — 보정 현금 회계(첫 사건 실측 뒤):**
+  - 브로커 현금 입금을 '받지 못한 무상 신주 N주의 매도'로 실현 처리한다(대금 = 입금액, 실현 = 입금액 − N × 재기준 평단).
+  - 입금 전에는 대조 현금 항목 `CA_CASH_IN_LIEU_PENDING`(매매 차단 아님)이다.
+  - 금액 산식·입금일 `[U]` 이라 첫 사건을 실측한 뒤 고정한다.
+- **골든:**
+  - (6a) 모의 무상: ex 뒤 차단 없음·수량 불변·손절 재기준.
+  - (6a) 모의 분할: ex 전 영업일 브로커 새 수량 → 대조 MATCHED, ex 에 CONFIRMED.
+  - (6a) `ShadowBook`: 지금 골든 그대로.
+  - (6b) 입금 → 실현 손익 한 줄.
+
 **구현 순서(리드 확정, 같은 날 갱신):** 설치 → B → C0 → 탐침 → (2a·33 안전 슬롯) → ① `IDENTITY_CHANGE` → ⑥ → ②. ④·⑤ 는 설치 끝 뒤 바로 할 수 있는 작은 일이다.
 
 - 탐침을 B·C0 뒤로 미룬 이유: 정민님 결정(f2d632d0)으로 카탈로그 22종 + D3 를 연결한 뒤에 Shadow·모의를 시작한다(1~2주 뒤).
