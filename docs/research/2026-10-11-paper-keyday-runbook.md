@@ -249,8 +249,27 @@ RN = `tests/runner.rs`, KV = `src/execution/kis_venue.rs`, PF = `rust/stock-exec
 | 저장소 ↔ API | `snapshot_id` 같음, KRW·USD 예수금과 시장별 평가 **정확** 일치 |
 | 동기 | 2026-10-06 02:13 ~ 10-11 14:42 = 성공 4,116 · 실패 2(10-11 00:02·00:07 토스 HTTP 500, 다음 주기 회복). 주기: 장외 5분·장중 90초(`gaps.live_quote`) |
 | 주문 원장 | 체결 83건, 마지막 주문 이력 읽기 154초 전 |
-| **결함: 원화 환산 NAV** | 데스크 '원화 곡선'의 자본 스냅샷 `nav_krw` = KRW 예수금 + USD 예수금×환율 + `holdings_krw` 인데, `holdings_krw` = 토스 개요 `marketValue.amount.krw` = **국장 보유분만**(지금 0). 미장 보유 평가액(현재 원화 환산 총액의 15.5%)이 빠진다. 근거: `components.holdings_krw` = `broker_totals.market_krw` = KR 평가 정확 일치, US 평가×환율과는 100% 차이 · 저장된 스냅샷 212개 전부(모두 미장 보유만 있던 시점)에서 `market_krw` = 0 — 토스 원응답의 USD 몫은 저장되지 않아 원문 대조는 못 했지만 '원화 값 = 국장분만' 해석과 212/212 일치. 따라서 과거 원화 곡선(`capital_samples`)도 전부 미장 보유만큼 낮게 기록됐다 — 수정 때 `snapshot_history` 의 포지션으로 재계산할지 같이 정할 것. 생산자 `rust/stock-broker-view/src/ledger.rs:450-499`(`capital_snapshot`), 개요 파싱 `snapshot.rs:206-241`(USD 몫은 파싱 뒤 버림). 표시 전용(`combined.basis` `DISPLAY_ONLY`, 사이징 무관 STRATEGY §1)이지만 데스크 사실 오류 — PM 지시로 worktree 에서 수정 예정 |
+| **결함: 원화 환산 NAV** | 데스크 '원화 곡선'의 자본 스냅샷 `nav_krw` = KRW 예수금 + USD 예수금×환율 + `holdings_krw` 인데, `holdings_krw` = 토스 개요 `marketValue.amount.krw` = **국장 보유분만**(지금 0). 미장 보유 평가액(현재 원화 환산 총액의 15.5%)이 빠진다. 근거: `components.holdings_krw` = `broker_totals.market_krw` = KR 평가 정확 일치, US 평가×환율과는 100% 차이 · 저장된 스냅샷 212개 전부(모두 미장 보유만 있던 시점)에서 `market_krw` = 0 — 토스 원응답의 USD 몫은 저장되지 않아 원문 대조는 못 했지만 '원화 값 = 국장분만' 해석과 212/212 일치. 따라서 과거 원화 곡선(`capital_samples`)도 전부 미장 보유만큼 낮게 기록됐다 — 수정 때 `snapshot_history` 의 포지션으로 재계산할지 같이 정할 것. 생산자 `rust/stock-broker-view/src/ledger.rs:450-499`(`capital_snapshot`), 개요 파싱 `snapshot.rs:206-241`(USD 몫은 파싱 뒤 버림). 표시 전용(`combined.basis` `DISPLAY_ONLY`, 사이징 무관 STRATEGY §1)이지만 데스크 사실 오류 — **수정 작성됨(아래 '원화 NAV 수정'), 컴파일 전** |
 | 데스크 상태 | `/api/v1/runtime/paper-accounts` = 미선언 문구(정상), `/api/v1/stack/health` 503(러너 정지, 정상) |
+
+### 원화 NAV 수정 (2a, `wk/2a-paper`, 리드 97 승인 2026-10-11) — 작성만, cargo 슬롯 전
+
+- **`capital_snapshot.v2`**: 보유 평가 = 포지션에서 — KRW 보유 그대로 + USD 보유 × 환율. 토스 개요 값은 `components.toss_overview_market_krw` 로
+  옆에 남기고 어떤 수치도 그 뜻에 기대지 않는다. 새 성분 `holdings_kr_krw`·`holdings_usd`·`holdings_usd_krw`, `holdings_krw` = 원화 환산 보유 합계
+  (USD 보유를 환산 못 하면 null). USD 보유도 환율이 필요하다(USD 예수금 0 이어도) → 없거나 묵으면 `FX_UNUSABLE`; 환율 조회 조건도
+  'USD 예수금 또는 USD 보유 ≠ 0'(`ledger::needs_usdkrw`). KRW·USD 밖 통화 보유 = `INCOMPLETE`(0 으로 빼지 않음).
+- **과거 표본 재계산** `stock-broker-view recompute-capital --repo-root <repo> [--db <store>] [--apply]`: 기본 dry-run(읽기 전용 열기, 쓰기 0),
+  `--apply` = 한 트랜잭션. v1 표본마다 `snapshot_history` 의 같은 `snapshot_id`(내용 해시 = 같은 포지션·예수금·개요) 스냅샷을 **그 표본의
+  관측 시각·기록된 환율**로 다시 계산. 보유 말고 표본이 적은 값(예수금·환율·환율 판정·종목 수·개요)이 하나라도 다르면 바꾸지 않고 보고
+  (`inputs_disagree` — 예: 10-05 주말 종가 규칙으로 환율 판정이 뒤집히는 옛 표본은 재판정하지 않는다). v1 값은 문서 안 `restated.previous` 로 보존,
+  두 번째 실행은 쓰기 0. 보고서에는 날짜·상태·필드명만(금액 없음).
+- **운영 저장소 실측(읽기 전용, 금액 미출력)**: 표본 24일(2026-09-15~10-11, 전부 v1). `snapshot_history` 가 2026-09-28 18:50 KST(러스트 서비스 시작)부터라
+  **재계산 가능 11일(09-28~10-11)**, **불가 13일(09-15~09-27)** — 그 날들의 포지션은 저장소 어디에도 없다(옛 `pnl_samples` 에는 `market_values` 도 없음).
+  불가 13일은 v1 그대로 두고 목록으로 보고 → 재계산 뒤 원화 곡선은 09-28 에서 미장 보유만큼 계단이 생긴다(표시 방식은 별도 결정).
+- **실행 순서(리드·승인 사항)**: 설치(v2 빌드) → `stock-broker-view` 재기동 → `recompute-capital` dry-run → `--apply`. 서비스는 오늘 표본만 쓰므로
+  재기동 전에 돌리면 오늘 행만 다음 주기에 v1 로 돌아가고, 다시 `--apply` 하면 고쳐진다.
+- 시험: `tests/capital_v2.rs`(v2 값 손계산·환율 필요 조건·재계산 판정·임시 저장소 dry-run 무쓰기/apply 1회), `tests/parity.rs` 는 의도한 이탈만
+  빼고 Python 값 유지(예수금·환율·판정·식별, v1 `holdings_krw` = 개요).
 
 러너 소유 전환 때 주의(Shadow 기동 = stockctl 이 broker_view 자식을 띄움): 독립 실행 조회기(`STOCK Broker view standalone`, pid 12632)는
 `stockctl start` 에 스스로 양보한다(`C:\stock\bin\broker-view-standalone.cmd` 주석). 같은 저장소에 두 작성자가 겹치지 않는지
@@ -274,6 +293,10 @@ RN = `tests/runner.rs`, KV = `src/execution/kis_venue.rs`, PF = `rust/stock-exec
 6. **`plan/LIVE.md:24`** 인수 "LIVE-5 골든 'restart during pending order'" → 골든은 있다(PE `:275`·`:297`, 가짜 브로커, UNKNOWN 까지).
    남은 것 = 실제 venue 로 확정까지(§6 행 4)와 `--features order` 시험의 게이트 편입(§6 '먼저'). `:25` "전송 꺼짐 상태의 보호 청산 자체를 돌린
    골든은 없다" → 동작은 확인됨(check 5 `PAPER_AUTHORITY_MISSING` 거부, §6 행 11), 골든은 추가안 3.
+7. **원화 NAV v2 뒤(§7)** 남는 v1 표기 — 2a 파일 소유 밖이라 손대지 않음:
+   `STRATEGY.md:31` "일 1회 `capital_snapshot.v1`(NAV = 예수금 + USD 예수금 환산 + 보유 평가)" → `capital_snapshot.v2`(보유 = 포지션, USD 보유도 환산),
+   `rust/stock-host/src/surface_http/account_toss.rs:16` 표 `capital_snapshot.v1` → `v2`(v1 은 재계산 못 한 2026-09-27 이전 날), `rust/stock-host/README.md:651` 같음.
+   데스크 읽기 코드는 스키마를 검사하지 않고 `components` 를 그대로 넘기므로(`stage6.ts` `jsonObjectOrNull`) 동작 변경은 없다.
 
 ## 9. 새로 찾은 위험·설계 공백
 
