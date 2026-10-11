@@ -36,8 +36,9 @@ export const SETUP_OVERLAY_KR = {
         { role: 'INVALIDATION', from: { at: '2026-08-28', level: 268000 }, to: { at: '2026-09-02', level: 268000 }, extend: true },
         { role: 'HARD_STOP', from: { at: '2026-08-28', level: 263500 }, to: { at: '2026-09-02', level: 263500 }, extend: true },
       ],
+      // A2·D1 박스 = 박스 검출기 창 전체(레일 피벗은 서버가 내지 않는다 — WP-A 기하 v1).
       boxes: [{ role: 'BOX', from_at: '2026-08-27', to_at: '2026-09-01', lo: 268500, hi: 276000 }],
-      pivots: [{ at: '2026-08-27', price: 268500, label: '저점' }],
+      pivots: [],
       runner: {
         candidate_id: 'cand:S04_SWING_BREAKOUT:005930:1791000000000000000',
         strategy: 'S04_SWING_BREAKOUT',
@@ -54,8 +55,8 @@ export const SETUP_OVERLAY_KR = {
       setup: 'C4_SUPPORT_ZONE',
       timing: 'T4',
       fact_id: 'c4_support_zone_t4',
-      archetype: 'SUPPORT',
-      playbook: 'S03S',
+      archetype: 'PULLBACK',
+      playbook: 'S03s',
       package: 'S03S_SWING_PULLBACK_BUY@1.0.0',
       scope: 'D1_SETUP_C4_SUPPORT_ZONE_T4',
       state: 'INVALIDATED',
@@ -72,8 +73,9 @@ export const SETUP_OVERLAY_KR = {
       atr: 3000,
       entry_dist_atr: null,
       lines: [{ role: 'ENTRY', from: { at: '2026-08-27', level: 271000 }, to: { at: '2026-09-01', level: 271000 }, extend: false }],
+      // 존 기하 = 존 상자 + 그 존의 스윙 피벗(B2 · C4 · D2 · D3).
       boxes: [{ role: 'ZONE', from_at: '2026-08-27', to_at: '2026-09-01', lo: 269000, hi: 271000 }],
-      pivots: [],
+      pivots: [{ at: '2026-08-27', price: 269000, label: 'SWING_LOW' }],
       runner: null,
     },
     {
@@ -146,7 +148,7 @@ export const SETUP_SCREEN = {
       screenRow({}),
       screenRow({
         instrument_id: 'KR-000000002', symbol: '000660', name: 'SK하이닉스', setup: 'C2_EMA21_PULLBACK', timing: 'T4', fact_id: 'c2_ema21_pullback_t4',
-        archetype: 'PULLBACK', playbook: 'S03S', package: 'S03S_SWING_PULLBACK_BUY@1.0.0', proximity_score: 0.61, entry: '182000.0000',
+        archetype: 'PULLBACK', playbook: 'S03s', package: 'S03S_SWING_PULLBACK_BUY@1.0.0', proximity_score: 0.61, entry: '182000.0000',
         invalidation: '176500.0000', hard_stop: '172000.0000', atr: '4100.0000', entry_dist_atr: 0.42, capital_rank: 5, runner: null,
       }),
       screenRow({

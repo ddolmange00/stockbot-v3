@@ -31,6 +31,14 @@ export const LINE_ROLES = ['UPPER', 'LOWER', 'ENTRY', 'INVALIDATION', 'HARD_STOP
 export type SetupLineRole = (typeof LINE_ROLES)[number];
 export const BOX_ROLES = ['BASE', 'BOX', 'FLAG', 'ZONE', 'RANGE', 'GAP'] as const;
 export type SetupBoxRole = (typeof BOX_ROLES)[number];
+/**
+ * 피벗 이름표 코드(scan-setups `.3` `PivotLabel::ALL` 그대로) — 용어집 `setupPivot` 이 모두 옮기는지 시험이 본다.
+ * 읽을 때는 거르지 않는다(새 이름표가 와도 차트가 멈추지 않고 코드 그대로 보인다).
+ */
+export const SETUP_PIVOT_LABELS = [
+  'HIGH_52W', 'PIVOT', 'BASE_LOW', 'BASE_HIGH', 'HANDLE_LOW', 'CUP_LOW', 'NECKLINE', 'SUPPORT', 'PRIOR_LOW', 'POLE_LOW', 'FLAG_HIGH', 'FLAG_LOW',
+  'CHANNEL_HIGH', 'CHANNEL_LOW', 'SWING_HIGH', 'SWING_LOW', 'BREAKOUT', 'SIGNAL', 'SURGE_DAY', 'SPRING_LOW', 'BREAKDOWN', 'RECLAIM_REF', 'GAP_DAY', 'RECENT_LOW',
+] as const;
 
 /** 선 끝 한 점 — 봉 이름표와 그 자리 값. */
 export interface SetupPoint {

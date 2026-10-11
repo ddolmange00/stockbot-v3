@@ -4,8 +4,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { Bar, ChartOverlays } from '../../data/instrument';
-import { parseSetupOverlay } from '../../data/setups';
+import { SETUP_PIVOT_LABELS, parseSetupOverlay } from '../../data/setups';
 import { SETUP_OVERLAY_KR } from '../../fixtures/setups';
+import { term } from '../../glossary';
 import { INDICATORS, legendRows } from './chartLegend';
 import { dimmed, faded, focusIn, focused, itemKey, runnerNote, setupDraws, setupLegend, setupName } from './setups';
 
@@ -26,7 +27,9 @@ describe('setupDraws', () => {
       ['A2_BOX_BREAKOUT', 'BOX', 0, 3, 268500, 276000],
       ['C4_SUPPORT_ZONE', 'ZONE', 0, 3, 269000, 271000],
     ]);
-    expect(d.pivots).toEqual([expect.objectContaining({ index: 0, price: 268500, label: '저점' })]);
+    // 피벗 이름표는 서버 코드 → 용어집 말
+    expect(d.pivots).toEqual([expect.objectContaining({ index: 0, price: 269000, label: '스윙 저점' })]);
+    expect(d.pivots[0].item.setup).toBe('C4_SUPPORT_ZONE');
   });
 
   it('E/X/H 선만 이름표, 무효·만료는 흐리게', () => {
@@ -59,6 +62,14 @@ describe('범례 · 이름', () => {
     const a2 = ov().items![0];
     expect(runnerNote({ ...a2, runner: { ...a2.runner!, chart_matches_runner: false } })).toContain('차트 값이 러너 시나리오와 다름');
     expect(runnerNote({ ...a2, runner: null })).toBeNull();
+  });
+});
+
+describe('용어집 — 서버 코드마다 화면 말', () => {
+  it('피벗 이름표 24종(scan-setups .3 PivotLabel) 모두 옮긴다, 모르는 코드는 그대로', () => {
+    expect(SETUP_PIVOT_LABELS.filter((c) => !term('setupPivot', c)?.known)).toEqual([]);
+    const d = setupDraws({ ...ov(), items: [{ ...ov().items![1], pivots: [{ at: '2026-08-27', price: 269000, label: 'NEW_LABEL' }] }] }, bars);
+    expect(d.pivots[0].label).toBe('NEW_LABEL');
   });
 });
 

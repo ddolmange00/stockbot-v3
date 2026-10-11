@@ -28,7 +28,7 @@ export interface SetupLineDraw {
   label: string | null;
 }
 
-/** 피벗 — 봉 번호와 서버 이름표. */
+/** 피벗 — 봉 번호와 서버 이름표(코드 → 용어집 말). */
 export interface SetupPivotDraw {
   item: SetupItem;
   index: number;
@@ -103,7 +103,7 @@ export function setupDraws(ov: SetupOverlay | null | undefined, bars: readonly B
     for (const p of item.pivots) {
       const i = at(p.at);
       if (i === undefined || p.price === null) continue;
-      out.pivots.push({ item, index: i, price: p.price, label: p.label ?? '' });
+      out.pivots.push({ item, index: i, price: p.price, label: p.label ? say('setupPivot', p.label, p.label) : '' });
     }
   }
   return out;

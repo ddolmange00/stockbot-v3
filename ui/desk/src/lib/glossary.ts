@@ -58,6 +58,7 @@ export type Domain =
   | 'setupRole'
   | 'setupBucket'
   | 'setupRunner'
+  | 'setupPivot'
   | 'runnerObsCode'
   | 'killState'
   | 'family'
@@ -885,6 +886,33 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ZONE: '존',
     RANGE: '범위',
     GAP: '갭',
+  },
+  /** 셋업 피벗 이름표(scan-setups `.3` PivotLabel — 차트 봉 아래 작은 원의 글). */
+  setupPivot: {
+    HIGH_52W: '52주 고점',
+    PIVOT: '피벗(매수점)',
+    BASE_LOW: '베이스 저점',
+    BASE_HIGH: '주봉 베이스 고점',
+    HANDLE_LOW: '손잡이 저점',
+    CUP_LOW: '컵 바닥',
+    NECKLINE: '넥라인',
+    SUPPORT: '지지 저점',
+    PRIOR_LOW: '상승 전 저점',
+    POLE_LOW: '깃대 저점',
+    FLAG_HIGH: '깃발 고점',
+    FLAG_LOW: '깃발 저점',
+    CHANNEL_HIGH: '채널 고점',
+    CHANNEL_LOW: '채널 저점',
+    SWING_HIGH: '스윙 고점',
+    SWING_LOW: '스윙 저점',
+    BREAKOUT: '돌파 종가',
+    SIGNAL: '신호봉 고가',
+    SURGE_DAY: '급등일 저가',
+    SPRING_LOW: '스프링 저점',
+    BREAKDOWN: '하향 이탈 저점',
+    RECLAIM_REF: '되찾은 스윙 저점',
+    GAP_DAY: '갭 날 저가',
+    RECENT_LOW: '최근 저점',
   },
   /** 러너 관측(`ui.runtime_observations.v1` kind — 정합 4). */
   runnerObs: {
