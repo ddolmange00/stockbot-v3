@@ -55,6 +55,7 @@ use stock_host::composition::manage::{
     HoldReason, InstrumentGates, ManageBatch, ManageGates, ManageOutput, ManageRuntime, Mark,
     QuoteState, StarterPlan, VI_RESUME_HOLD_NS, ViState, ViUnknown,
 };
+use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{
     DesignationGate, InstrumentFacts, MacroDial, PlanAccount, PlanMarket, PlanPolicy,
     SUPPORTS_NONE_BELOW, SizingContext, StarterBatch, StarterDraft, StarterInput, plan_starters,
@@ -846,6 +847,12 @@ impl Lot {
     }
 
     fn mark(&mut self, raw: i64, at: i64) -> ManageBatch {
+        self.mark_late(raw, at, at)
+    }
+
+    /// A print of `occurred` judged at `now` (delivered late).
+    fn mark_late(&mut self, raw: i64, occurred: i64, now: i64) -> ManageBatch {
+        let at = occurred;
         let fact = NormalizedFact {
             provider: ProviderId::new("KIS_WS").expect("provider"),
             route: "kr-s1".into(),
@@ -863,7 +870,7 @@ impl Lot {
         if let Some(account) = self.gates.accounts.get_mut(ACCOUNT)
             && let Some(instrument) = account.instruments.get_mut(INSTRUMENT)
         {
-            instrument.market_event_ns = Some(at);
+            instrument.market_event_ns = Some(now);
         }
         let batch = self
             .manage
@@ -877,7 +884,7 @@ impl Lot {
                 &self.calendar,
                 &self.gates,
                 &mut self.seq,
-                pit(at),
+                pit(now),
             )
             .expect("on_mark");
         self.take(batch)
@@ -2035,4 +2042,103 @@ fn a_v1_stop_exit_never_invalidates_the_candidate() {
         "{:?}",
         exit.outputs
     );
+}
+
+// ── capital actions and the ladder (LIVE-12) ────────────────────────────────
+
+/// LIVE-12 3b: the next session's 9,948 — the print that rests leg2 on a lot no watch
+/// reaches (`a_leg_rests_at_its_price_once_the_pullback_reaches_its_band`) — is outside
+/// KRX's daily limit of the prior close 20,000: suspected of a capital action the lot
+/// has not taken, it sends no leg.
+#[test]
+fn a_suspected_price_sends_no_ladder_leg() {
+    let mut lot = Lot::starter_filled();
+    let day = |d: u32| chrono::NaiveDate::from_ymd_opt(2026, 9, d).expect("date");
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .corporate_watch
+        .insert(
+            lot.lot_id.clone(),
+            CorporateWatch {
+                prior_close: price(20_000),
+                prior_session: day(22),
+                previous_session: Some(day(22)),
+                session_date: day(23),
+                session_start_ns: kst(0, 0, 0) + DAY,
+                broker: None,
+            },
+        );
+    let near = lot.mark(9_948, kst(10, 6, 0) + DAY);
+    assert!(
+        !near
+            .outputs
+            .iter()
+            .any(|output| matches!(output, ManageOutput::Plan { .. })),
+        "{:?}",
+        near.outputs
+    );
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+}
+
+/// LIVE-12: after a 2:1 rebase ex 2026-09-24 (legs 9,850 → 4,925), a print of the
+/// session before (old basis) delivered after the ex-date's midnight sends no leg —
+/// 4,970 would arm the rebased leg2 if it were read on the new basis.
+#[test]
+fn a_print_from_before_the_ex_date_sends_no_ladder_leg() {
+    use stock_execution::corporate::ShareAction;
+    use stock_host::execution::LotActionOutcome;
+    use stock_host::execution::share_actions::{KnownAction, ShareActions};
+    let mut lot = Lot::starter_filled();
+    let boundary = kst(0, 0, 0) + 2 * DAY;
+    let facts = BTreeMap::from([(
+        (ACCOUNT.to_owned(), INSTRUMENT.to_owned()),
+        CorporateFacts {
+            actions: Some(ShareActions {
+                known: vec![KnownAction {
+                    identity: "KR-000000001:2026-09-24:SHARE".into(),
+                    revision: 0,
+                    rows: vec![("kis_ksd:fixture:r0".into(), 0)],
+                    ex_date: "2026-09-24".into(),
+                    share: ShareAction {
+                        boundary_ns: boundary,
+                        factor: stock_position::QtyFactor::new(2, 1).expect("factor"),
+                    },
+                    prior: None,
+                }],
+                unresolved: Vec::new(),
+            }),
+            broker: None,
+        },
+    )]);
+    let mut apply = |_: &LotActionRequest| Ok(LotActionOutcome::Applied { lots: 1 });
+    let now = boundary + 8 * 3_600 * NS;
+    let (batch, _) = lot
+        .manage
+        .on_corporate_actions(&facts, &mut apply, &mut lot.seq, pit(now))
+        .expect("on_corporate_actions");
+    lot.take(batch);
+    let legs: Vec<i64> = lot
+        .manage
+        .lot(&lot.position_id)
+        .expect("the lot")
+        .state()
+        .ladder()
+        .rungs()
+        .iter()
+        .filter(|rung| rung.kind() == RungKind::Ladder)
+        .map(|rung| rung.trigger_price().raw())
+        .collect();
+    assert_eq!(legs.first(), Some(&4_925), "{legs:?}");
+    let late = lot.mark_late(4_970, kst(15, 0, 0) + DAY, now + 60 * NS);
+    assert!(
+        !late
+            .outputs
+            .iter()
+            .any(|output| matches!(output, ManageOutput::Plan { .. })),
+        "{:?}",
+        late.outputs
+    );
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
 }

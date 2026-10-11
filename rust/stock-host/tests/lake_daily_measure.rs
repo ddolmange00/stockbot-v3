@@ -359,3 +359,159 @@ fn measure_daily_backfill() {
         writeln!(file, "{result}").expect("write");
     }
 }
+
+/// F2 (lead 2026-10-11): the quality of the US daily lanes the runner's daily facts
+/// inherit — ATR, the breakout detectors and the zones take the worst quality of the
+/// lane they read (`derive.rs`) — per instrument of `MEASURE_INSTRUMENTS` (a file, one
+/// id a line) the deployed US universe holds, warmed by the runner's own backfill
+/// (`LakeDailyBackfill`, the deployed `daily_history`) — run on two builds, the same
+/// lake, to compare a change of the quality rule. Per instrument: the stored D1
+/// lane's worst quality (an upper bound of the window a fact reads after the price
+/// view's last cut), how many of its bars are `DEGRADED`, `ATR(14)` over it and a digest
+/// of the bars' values (prices, scale, volume, turnover — never the quality), which
+/// shows the values unchanged between the builds.
+///
+/// ```text
+/// MEASURE_SHADOW_CONFIG=C:/stock/deploy/shadow_config.json MEASURE_TO=2026-10-09 \
+/// MEASURE_INSTRUMENTS=<file> MEASURE_OUT=<json> \
+/// cargo test -p stock-host --test lake_daily_measure measure_daily_lane_quality -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "reads a real deployment and lake; see the module doc"]
+fn measure_daily_lane_quality() {
+    let config_path = PathBuf::from(env("MEASURE_SHADOW_CONFIG").expect("MEASURE_SHADOW_CONFIG"));
+    let to: NaiveDate = env("MEASURE_TO")
+        .expect("MEASURE_TO")
+        .parse()
+        .expect("MEASURE_TO is an ISO date");
+    let wanted: BTreeSet<String> =
+        std::fs::read_to_string(env("MEASURE_INSTRUMENTS").expect("MEASURE_INSTRUMENTS"))
+            .expect("instrument file")
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
+    let document: Value =
+        serde_json::from_slice(&std::fs::read(&config_path).expect("shadow config")).expect("json");
+    let path = document["boot"]["path"].as_str().expect("boot.path");
+    let mut doc: BootDocument =
+        serde_json::from_slice(&std::fs::read(path).expect("boot document")).expect("boot");
+    doc.runtime.session_revision = session_revision();
+    let bytes = serde_json::to_vec(&doc).expect("boot bytes");
+    let boot = BootInputs::load(&bytes, &digest(&bytes)).expect("boot loads");
+    let lake_root = PathBuf::from(document["lake_root"].as_str().expect("lake_root"));
+    let history = document["runner"]["daily_history"]
+        .as_array()
+        .expect("daily_history")
+        .iter()
+        .find(|h| h["market"].as_str() == Some("US"))
+        .expect("the US daily history");
+    let universe: BTreeSet<String> = document["instruments"]
+        .as_array()
+        .expect("instruments")
+        .iter()
+        .filter(|i| i["venue_symbol"]["market"].as_str() == Some("US"))
+        .map(|i| i["instrument_id"].as_str().expect("id").to_owned())
+        .filter(|id| wanted.contains(id))
+        .collect();
+    let mut store = BarStore::default()
+        .with_calendar(boot.calendar_handle(MarketId::Us))
+        .expect("calendar")
+        .with_capacity(Timeframe::D1, 501)
+        .expect("D1 capacity")
+        .with_capacity(Timeframe::W1, 104)
+        .expect("W1 capacity");
+    let ingest = match history["ingest"].as_str().expect("ingest") {
+        "GENERATION_COMMIT" => IngestClock::GenerationCommit,
+        "ROW" => IngestClock::Row,
+        other => panic!("ingest clock {other}"),
+    };
+    let backfill = LakeDailyBackfill::new(
+        &boot,
+        DailyHistory {
+            root: lake_root,
+            market: MarketId::Us,
+            route: history["route"].as_str().expect("route").to_owned(),
+            provider: ProviderId::new(history["provider"].as_str().expect("provider"))
+                .expect("provider"),
+            ingest,
+            instruments: universe.clone(),
+            from: history["from"]
+                .as_str()
+                .expect("from")
+                .parse()
+                .expect("from date"),
+            to,
+        },
+    )
+    .expect("backfill");
+    let until_ns = chrono::Utc::now()
+        .timestamp_nanos_opt()
+        .expect("now in range");
+    backfill
+        .backfill(&mut store, until_ns)
+        .expect("backfill runs");
+    let mut rows = Vec::new();
+    for id in &universe {
+        let held: Vec<_> = store.completed(id, Timeframe::D1).collect();
+        if held.is_empty() {
+            rows.push(json!({ "instrument": id, "bars": 0 }));
+            continue;
+        }
+        let quality = store
+            .input_window(id, Timeframe::D1, 0..held.len())
+            .map(|window| window.quality.code().to_owned());
+        let degraded = held
+            .iter()
+            .filter(|bar| bar.provenance.quality == stock_domain::quality::Quality::Degraded)
+            .count();
+        let bars: Vec<stock_data::bar::Bar> = held.iter().map(|bar| *bar.bar).collect();
+        let atr = stock_data::indicators::wilder_atr(&bars, 14)
+            .ok()
+            .flatten()
+            .map(|atr| format!("{atr:?}"));
+        let mut values = String::new();
+        for bar in &bars {
+            values.push_str(&format!(
+                "{}|{}|{}|{}|{}|{}|{}|{:?};",
+                bar.ts_ns(),
+                bar.open().raw(),
+                bar.high().raw(),
+                bar.low().raw(),
+                bar.close().raw(),
+                bar.price_scale(),
+                bar.volume(),
+                bar.turnover()
+            ));
+        }
+        rows.push(json!({
+            "instrument": id,
+            "bars": bars.len(),
+            "lane_quality": quality,
+            "degraded_bars": degraded,
+            "atr14": atr,
+            "values_sha256": hex(values.as_bytes()),
+        }));
+    }
+    let healthy = rows
+        .iter()
+        .filter(|row| row["lane_quality"] == "HEALTHY")
+        .count();
+    let result = json!({
+        "to": to.to_string(),
+        "wanted": wanted.len(),
+        "in_universe": universe.len(),
+        "lanes_healthy": healthy,
+        "instruments": rows,
+    });
+    println!(
+        "MEASURE wanted {} in_universe {} lanes_healthy {}",
+        wanted.len(),
+        universe.len(),
+        healthy
+    );
+    if let Some(out) = env("MEASURE_OUT") {
+        std::fs::write(&out, serde_json::to_vec_pretty(&result).expect("json")).expect("out");
+    }
+}
