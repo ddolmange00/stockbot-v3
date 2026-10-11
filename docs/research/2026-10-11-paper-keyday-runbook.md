@@ -8,7 +8,7 @@
 > 계획 원문은 `plan/LIVE.md` LIVE-13(가동 절차·꺼둔 채 선언 절차)이다. 이 문서는 그 절차를 **이 PC 의 실제 배치**에 맞춰
 > 실행 순서로 옮기고, 거기서 어긋난 곳(§8)과 새로 찾은 위험(§9)을 적는다.
 
-## 1. 대표님이 할 일 (최소 단계)
+## 1. 정민님이 할 일 (최소 단계)
 
 | # | 할 일 | 언제 | 막히면 보이는 것 |
 |---|---|---|---|
@@ -59,10 +59,10 @@
 |---|---|---|---|---|
 | S1 | 리드 | `C:\stock\etc\deploy.toml` 에 §3 블록 추가 — **다음 설치 스크립트 시작 전** | 설치 로그에 `cargo build … kis-paper-probe … net`·`cargo build … stock-execd … kis-paper-order` 두 줄 · deploy init WARNING 2줄(모의 예외로 실행 `deploy.rs:2412-2417`, kis-paper-order 빌드 필요 `deploy.rs:2428-2433` — 예상된 경고) | deploy init 거부(§4) → 단계 f 중단 · `[[paper]]` 줄이 `^\s*\[\[paper\]\]\s*$` 에 안 맞으면(같은 줄 주석 등) 빌드 안 함 |
 | S2 | 설치(자동) | 단계 a 가 probe·모의 execd 빌드, f 가 설치·`stockctl deploy init` → `shadow_config.json` 에 `paper` 목록 | `C:\stock\bin\kis-paper-probe.exe` 있음 · `C:\stock\deploy\shadow_config.json` 에 `"paper"` 키 · `host_deployment.json` `credentials.paper_identity_exemption` · 설치 뒤에도 `deploy.toml` 에 `[[paper]]` 블록 그대로(단계 f 는 정해진 줄만 고쳐 쓰므로 남아야 하지만 미확인 — 한 번 볼 것) | execd 가 기본 빌드로 남으면 기동 뒤 venue `DISABLED` `PAPER_ORDER_FEATURE_ABSENT` |
-| S3 | 대표님 | 키 파일(§1 ③) — S2 전후 언제든 | 세션은 파일 존재만 확인(`Test-Path`), 값 안 읽음 | §1 ③ 의 `PAPER_ENV_*` |
-| S4 | 리드(1회성 예약 작업) | 읽기 전용 프로브 1회, **주문 0**: `C:\stock\bin\kis-paper-probe.exe --env-file C:/Users/ddolm/orca/stockbot-v3/env/kis-paper.env --token-cache C:/stock/state/kis-paper --ws-seconds 30` (`--token-cache` = `[[paper]].token_cache_dir` 과 같게 — execd 가 같은 토큰을 이어 씀, 토큰 파일 이름 = 앱키·시크릿 지문 `rust/stock-broker-kis/src/net/mod.rs:194,204`) | 출력 JSON(비밀 없음 `kis-paper-probe.rs:11-13`): `orders_sent` 0 · `submit_mode` `would_submit_only` · `token.ok` · `balance.ok`(`VTTC8434R`) · `buying_power.ok`(`VTTC8908R`, 시장가 구분 `ORD_DVSN=01`) · `daily_ccld.ok`(`VTTC0081R`, 오늘 행 0 정상) · `notice.ok`(`H0STCNI9`, 30초) · 잔고 보유 0 | 종료 코드 `2` = 인자·자격증명 거부(env 형식·금지 키) · `1` = 토큰 못 받음(키·시크릿 틀림·모의 키 아님·발급 한도) · `0` = 실행됨, 단계별 `ok:false` 를 본다(`kis-paper-probe.rs:18-19`). 잔고에 보유가 보이면 무보유 시작이 깨짐 → 대표님 결정 |
-| S5 | 대표님 승인 → 리드 | Shadow 기동(`SUBMIT=0` 그대로). 기동 절차 자체는 Shadow 준비표 소관(33, `docs/research/2026-10-11-shadow-readiness.md`). 모의 쪽은 execd 가 기동 때 env 파일을 한 번 읽는다 | `C:\stock\state\paper_venue_status.json`(`paper_venue_status.v1`): `state` `ENABLED` · `order_capability` false · `degraded` 에 "order submission is off (KIS_PAPER_SUBMIT=0): would-submit only"(`rust/stock-broker-kis/src/error.rs:145`) · `C:\stock\state\paper_account_status.json`: `KR-PAPER-1` `EXCLUDED` `PAPER_ACCOUNT_NOT_OPENED` ("the broker cash is DEGRADED: …") · stack 로그 `PAPER_VENUE_STATUS`·`PAPER_ACCOUNT_STATUS` 줄 · 데스크 모의투자 탭 같은 내용. 모의 intent 0 · 전송 0 · Shadow READY 그대로 | venue `DISABLED` + `PAPER_ENV_MISSING` · `PAPER_ENV_FORBIDDEN_KEY` · `PAPER_ENV_INVALID` · `PAPER_ISOLATION_REQUIRED`(예외 줄이 사라짐) · `PAPER_ORDER_FEATURE_ABSENT`(기본 빌드) · `PAPER_SERVICE_START_FAILED`(토큰·네트워크) · `PAPER_VENUE_REFUSED` · `PAPER_DUPLICATE_ACCOUNT`(`shadow_config.rs:907-927`). `ENABLED` 인데 `degraded` 에 "contest list NOT_READY: …"(→ `contest_lake_root` 확인) · "execution notices not connected"(→ HTS ID·웹소켓) · "cash STALE/MISSING …" (`kis_venue.rs:2411-2445`) |
-| S6 | 대표님 승인 → 리드 | env 파일의 `KIS_PAPER_SUBMIT=1` 만 바꿔 재기동: `stockctl stop C:/stock/state --namespace stockbot-shadow --runtime-sid <deploy.toml [identities].runtime_sid> --account KR-SHADOW-1 --config C:/stock/deploy/stockctl.toml`(설치 스크립트 `Stop-Stack` 과 같은 명령 `deploy-20261006.ps1:573-600`) → `schtasks /run /tn "STOCK Rust runner"`. 순서 = 감시기('STOCK Stack watchdog') 끄기 → 데스크 내리기 → 러너 기동 → SERVING·테이프 적체 0 → 데스크 올리기 → 감시기 켜기(execd 부팅 중 데스크 부하 = lease 실패 전례 2026-09-29; 감시기는 9120 이 내려가면 데스크를 되살린다). 설치 스크립트의 Shadow 단계(`-Step b,c,h,j,k`)가 같은 순서를 정본으로 갖고 있다(`deploy-20261006.ps1` 머리말) | venue `order_capability` true · `new_risk_ready` true(현금 HEALTHY·체결통보 연결·목록 OK) · 첫 HEALTHY 현금 + 신선한 잔고 보유 0 → 계좌 `OPEN` · `C:\stock\state\paper_account_openings.jsonl` 첫 줄(`paper_account_opening.v1`: `opening_cash` = 잔고 `VTTC8434R` 의 예수금총금액 `dnca_tot_amt` `kis_venue.rs:1860-1878`·`inquiry.rs:272-273`, TR·as_of·config sha) → **`opening_cash` raw 100000000 · scale 0 (1억 원)과 대조**(대표님 결정 10-10) · 다음 틱부터 모의 intent·`execution_broker_submits` 행 | `EXCLUDED` `PAPER_ACCOUNT_HOLDINGS_PRESENT`(보유 있음) · `PAPER_ACCOUNT_NOT_OPENED` 문장(`shadow_config.rs:3926-3991`): "execd has sent no broker cash …" / "the broker cash is STALE·MISSING·DEGRADED: …" / "holdings unconfirmed: no fresh balance answer" / "… quantity is unreadable" / "the broker states no deposit" / "the deposit is zero: the account is not funded"(대회 미신청 계좌·잘못된 계좌) · venue `degraded` "the paper account cannot take orders (40910000)"(계좌 해지·대회 종료 `kis_venue.rs:1761-1762`) · "the broker refused the access token" |
+| S3 | 정민님 | 키 파일(§1 ③) — S2 전후 언제든 | 세션은 파일 존재만 확인(`Test-Path`), 값 안 읽음 | §1 ③ 의 `PAPER_ENV_*` |
+| S4 | 리드(1회성 예약 작업) | 읽기 전용 프로브 1회, **주문 0**: `C:\stock\bin\kis-paper-probe.exe --env-file C:/Users/ddolm/orca/stockbot-v3/env/kis-paper.env --token-cache C:/stock/state/kis-paper --ws-seconds 30` (`--token-cache` = `[[paper]].token_cache_dir` 과 같게 — execd 가 같은 토큰을 이어 씀, 토큰 파일 이름 = 앱키·시크릿 지문 `rust/stock-broker-kis/src/net/mod.rs:194,204`) | 출력 JSON(비밀 없음 `kis-paper-probe.rs:11-13`): `orders_sent` 0 · `submit_mode` `would_submit_only` · `token.ok` · `balance.ok`(`VTTC8434R`) · `buying_power.ok`(`VTTC8908R`, 시장가 구분 `ORD_DVSN=01`) · `daily_ccld.ok`(`VTTC0081R`, 오늘 행 0 정상) · `notice.ok`(`H0STCNI9`, 30초) · 잔고 보유 0 | 종료 코드 `2` = 인자·자격증명 거부(env 형식·금지 키) · `1` = 토큰 못 받음(키·시크릿 틀림·모의 키 아님·발급 한도) · `0` = 실행됨, 단계별 `ok:false` 를 본다(`kis-paper-probe.rs:18-19`). 잔고에 보유가 보이면 무보유 시작이 깨짐 → 정민님 결정 |
+| S5 | 정민님 승인 → 리드 | Shadow 기동(`SUBMIT=0` 그대로). 기동 절차 자체는 Shadow 준비표 소관(33, `docs/research/2026-10-11-shadow-readiness.md`). 모의 쪽은 execd 가 기동 때 env 파일을 한 번 읽는다 | `C:\stock\state\paper_venue_status.json`(`paper_venue_status.v1`): `state` `ENABLED` · `order_capability` false · `degraded` 에 "order submission is off (KIS_PAPER_SUBMIT=0): would-submit only"(`rust/stock-broker-kis/src/error.rs:145`) · `C:\stock\state\paper_account_status.json`: `KR-PAPER-1` `EXCLUDED` `PAPER_ACCOUNT_NOT_OPENED` ("the broker cash is DEGRADED: …") · stack 로그 `PAPER_VENUE_STATUS`·`PAPER_ACCOUNT_STATUS` 줄 · 데스크 모의투자 탭 같은 내용. 모의 intent 0 · 전송 0 · Shadow READY 그대로 | venue `DISABLED` + `PAPER_ENV_MISSING` · `PAPER_ENV_FORBIDDEN_KEY` · `PAPER_ENV_INVALID` · `PAPER_ISOLATION_REQUIRED`(예외 줄이 사라짐) · `PAPER_ORDER_FEATURE_ABSENT`(기본 빌드) · `PAPER_SERVICE_START_FAILED`(토큰·네트워크) · `PAPER_VENUE_REFUSED` · `PAPER_DUPLICATE_ACCOUNT`(`shadow_config.rs:907-927`). `ENABLED` 인데 `degraded` 에 "contest list NOT_READY: …"(→ `contest_lake_root` 확인) · "execution notices not connected"(→ HTS ID·웹소켓) · "cash STALE/MISSING …" (`kis_venue.rs:2411-2445`) |
+| S6 | 정민님 승인 → 리드 | env 파일의 `KIS_PAPER_SUBMIT=1` 만 바꿔 재기동: `stockctl stop C:/stock/state --namespace stockbot-shadow --runtime-sid <deploy.toml [identities].runtime_sid> --account KR-SHADOW-1 --config C:/stock/deploy/stockctl.toml`(설치 스크립트 `Stop-Stack` 과 같은 명령 `deploy-20261006.ps1:573-600`) → `schtasks /run /tn "STOCK Rust runner"`. 순서 = 감시기('STOCK Stack watchdog') 끄기 → 데스크 내리기 → 러너 기동 → SERVING·테이프 적체 0 → 데스크 올리기 → 감시기 켜기(execd 부팅 중 데스크 부하 = lease 실패 전례 2026-09-29; 감시기는 9120 이 내려가면 데스크를 되살린다). 설치 스크립트의 Shadow 단계(`-Step b,c,h,j,k`)가 같은 순서를 정본으로 갖고 있다(`deploy-20261006.ps1` 머리말) | venue `order_capability` true · `new_risk_ready` true(현금 HEALTHY·체결통보 연결·목록 OK) · 첫 HEALTHY 현금 + 신선한 잔고 보유 0 → 계좌 `OPEN` · `C:\stock\state\paper_account_openings.jsonl` 첫 줄(`paper_account_opening.v1`: `opening_cash` = 잔고 `VTTC8434R` 의 예수금총금액 `dnca_tot_amt` `kis_venue.rs:1860-1878`·`inquiry.rs:272-273`, TR·as_of·config sha) → **`opening_cash` raw 100000000 · scale 0 (1억 원)과 대조**(정민님 결정 10-10) · 다음 틱부터 모의 intent·`execution_broker_submits` 행 | `EXCLUDED` `PAPER_ACCOUNT_HOLDINGS_PRESENT`(보유 있음) · `PAPER_ACCOUNT_NOT_OPENED` 문장(`shadow_config.rs:3926-3991`): "execd has sent no broker cash …" / "the broker cash is STALE·MISSING·DEGRADED: …" / "holdings unconfirmed: no fresh balance answer" / "… quantity is unreadable" / "the broker states no deposit" / "the deposit is zero: the account is not funded"(대회 미신청 계좌·잘못된 계좌) · venue `degraded` "the paper account cannot take orders (40910000)"(계좌 해지·대회 종료 `kis_venue.rs:1761-1762`) · "the broker refused the access token" |
 | S7 | 리드 | 첫 주문들로 `[U]` 확인: 체결통보 매수/매도 코드(`SELN_BYOV_CLS`)·거부 코드(`RFUS_YN`)·취소 확인(`ACPT_YN`)·`ODNO` 0 채움과 일별 재시작·`KRX_FWDG_ORD_ORGNO` 고정 여부(`kis_venue.rs:49-60`, 프로브로는 주문이 없어 못 본다) | 첫 체결 뒤 `execution_broker_submits`·체결·잔고 대조가 맞음 · 데스크 모의투자 탭 수상 조건 추적 | 대조 불일치 = 그 종목 신규 위험 보류(기존 경로). 이상하면 `SUBMIT=0` |
 
 ### 되돌리기
@@ -157,9 +157,9 @@ E. dry 검증 방법:
 | 항목 | 규정 원문(요지) | 코드·데이터 | 판정 |
 |---|---|---|---|
 | 기간 | 참가 09.21~10.31, 대회 10.12(월)~11.20(금), 수상자 검증 11.23~11.27 | `surface_http/runtime/paper.rs:126-127` · `cost_effective_from` 2026-10-12 | 일치 |
-| 집계 시작 | (가이드북 FAQ) "대회 참가 신청일 기준 다음 영업일에 적용" | — | 대표님 할 일 ① |
+| 집계 시작 | (가이드북 FAQ) "대회 참가 신청일 기준 다음 영업일에 적용" | — | 정민님 할 일 ① |
 | 원금 | "대회 참가신청을 하면 자동으로 1억원(사이버머니)이 계좌에 입금" | 수익률 기준 1억 `paper.rs:132` · 장부 개설 = 첫 예수금(코드에 시드 없음) | 일치 — S6 대조 |
-| 리그 | AI리그(OpenAPI 활용): 개인·팀 리그 중복 불가, 팀 불가 | — | 대표님 할 일 ① |
+| 리그 | AI리그(OpenAPI 활용): 개인·팀 리그 중복 불가, 팀 불가 | — | 정민님 할 일 ① |
 | 비용 | 거래소/코스닥 수수료 0.0140527% · 세금 0.20% (ETF 0.0146527%·세금 없음) | `kis_venue.rs:246-266`(ETF 는 대회 목록에 없음) | 일치 |
 | 대상 | "코스피200 종목 및 코스닥150 종목(26.09.21 기준)", 대회 중 지수 변경과 무관하게 시작일 목록 유지(상장폐지·거래정지는 매매 불가일 수 있음) | lake 351 · 신규 위험은 목록 밖이면 `VENUE_INSTRUMENT_NOT_ELIGIBLE`, 목록 미독이면 `VENUE_UNIVERSE_NOT_READY`, 보호 청산은 항상 통과(`kis_venue.rs:2530-2571`) | 일치 — DAT-26 '잔여'는 이미 구현(§8) |
 | 위험 종목 | "관리, 감리종목, 우선주, 유동성이 낮은 주식 등 리스크가 높은 종목은 투자대상에서 제외" · 초저가주(1,000원 미만) 거래 제한 | 351 중 10월 종가 1,000원 미만 0 · 우선주형 코드 0(실측) · 관리·감리는 러너 지정 게이트(kr_status) | 현재 해당 없음 |
@@ -174,7 +174,7 @@ E. dry 검증 방법:
 | 시장 조치 반영 | "실시간 변경되지 않으며 … 최소 1일 이상 차이" | — | 참고 |
 | 결제 | 3일 결제, 체결 즉시 재매수·재매도 가능 | 주문가능현금 = `VTTC8908R` `ord_psbl_cash` | 참고 |
 | 불공정 | 동일 IP·복수 아이디·허수성·통정성·고의적 반복 단일종목 매매 = 수상 자격 박탈 | — | 참고 |
-| 증빙 | 1~10위는 11-30(월) 17:00 까지 재학·휴학증명서 이메일 제출 | — | 대표님(해당 시) |
+| 증빙 | 1~10위는 11-30(월) 17:00 까지 재학·휴학증명서 이메일 제출 | — | 정민님(해당 시) |
 
 ## 6. 모의 경로 안전 시험 현황 (LIVE-5·LIVE-12 기준)
 
@@ -223,7 +223,7 @@ RN = `tests/runner.rs`, KV = `src/execution/kis_venue.rs`, PF = `rust/stock-exec
    취소 1회 → CANCELLED·예약 해제 ③ 보유 lot 보호 매도 = ACK·POST 1 ④ **의도적으로 실패하는 시험**: BUY 승인 → kill → tick ⇒ 기대
    `KILL_ENGAGED`, 지금은 전송됨. 모의 계좌에 kill 을 거는 운영 경로(§9 ②)도 같이.
 3. **P1 보호 청산 × `SUBMIT=0`**(행 11-b): `paper_venue_with(…, false)` 로 보호 매도 → REJECTED `PAPER_AUTHORITY_MISSING`·POST 0 — 지금 동작을
-   골든으로 박아 `plan/LIVE.md:25` 'no golden' 을 채우고, 원하는 동작(보호 청산만 허용할지)은 대표님·리드 결정.
+   골든으로 박아 `plan/LIVE.md:25` 'no golden' 을 채우고, 원하는 동작(보호 청산만 허용할지)은 정민님·리드 결정.
 4. **P2 드라이버 단 애매·늦은 응답**(행 1·2): `Unanswered` → UNKNOWN(전송 1·예약 유지) → 통보 4주 + 늦은 Accepted → PARTIAL 4·시도 행
    `ACCEPTED`/`RECONCILED`, 변형 = 접수 통보 2개 → 운영자, 일별체결 행 확정, +605초 운영자, 늦은 Rejected → REJECTED·예약 0, 그리고
    **의도적 실패 시험**: 통보가 ODNO X 를 확정한 뒤 늦은 답이 Y ⇒ 운영자 + 중복 주문 계수 +1 기대.
@@ -279,7 +279,7 @@ RN = `tests/runner.rs`, KV = `src/execution/kis_venue.rs`, PF = `rust/stock-exec
 
 1. **대회 리셋 ↔ 봇 장부.** 리셋은 브로커 계좌를 1억 현금으로 되돌리지만 봇 장부(runtime)는 lot 을 그대로 든다 → 대조 불일치
    (`DIVERGED`/`MISSING_BROKER_STATE`). 장부를 다시 여는 경로는 없다(개설 기록은 '미개설'일 때만). 권고: 리셋은 쓰지 않는 것을 기본,
-   쓰려면 그 전에 절차 설계(대표님 결정 항목).
+   쓰려면 그 전에 절차 설계(정민님 결정 항목).
 2. **모의 계좌 kill 은 지금 운영할 길이 없다.** ⓐ stock-human 은 `markets.<code>.account_id` 만 서비스한다(`deploy.rs:434-439,1874-1878`)
    → `KR-PAPER-1` 에 kill/pause/resume 을 보낼 수 없다. ⓑ 주문 서비스 안의 kill 래치(`ShadowExecutionAdapter::set_kill`
    `shadow_adapter.rs:854`)는 부르는 곳이 없어 늘 Clear 다(§6 행 12) — kill 은 runtime 의 BUY 승인과 러너 취소에서만 집행된다. 지금
@@ -288,7 +288,7 @@ RN = `tests/runner.rs`, KV = `src/execution/kis_venue.rs`, PF = `rust/stock-exec
 3. **모의 대회의 기업행위 처리가 실제와 다르다**(LIVE-12, af 에 전달): 유·무상·배당 권리는 **현금 보정**(무상증자 신주 미입고),
    분할·병합·감자는 **매매개시일 전영업일**에 수량 조정. 공통 층의 BONUS_ISSUE 재기준(수량 ×q 를 브로커가 확인해야 CONFIRMED)은
    모의 venue 에서 끝내 확인되지 않고, 분할 수량이 원장 ex(변경상장일)보다 하루 먼저 바뀐다. 어댑터별 기업행위 의미(신주 vs 현금)를
-   venue 능력으로 선언할지 af 판단 필요(대표님 결정 2026-10-11 '어댑터는 거래처 차이만'에 해당).
+   venue 능력으로 선언할지 af 판단 필요(정민님 결정 2026-10-11 '어댑터는 거래처 차이만'에 해당).
 4. **수상 조건 5억(매수+매도) 회전율.** 1억 계좌로 6주(29영업일) 안에 자본 2.5회 회전이 필요하다. S04 스윙 보유 기간으로 닿는지는
    Shadow 표본으로 추정해야 한다(c2·PM). 5영업일·5종목·체결 5회는 쉽게 넘는다.
 5. **`SUBMIT=0` 되돌리기 = 보유 무보호 ✔.** 전송 스위치가 보호 청산까지 막는다 — preflight check 5 가 `SUBMIT=0` 이면 보호 매도도
@@ -302,10 +302,10 @@ RN = `tests/runner.rs`, KV = `src/execution/kis_venue.rs`, PF = `rust/stock-exec
 8. **'한 번만 보냄' HTTP 시험이 게이트 밖 ✔** — §6 '먼저'. 배포는 `kis-paper-order` 로 빌드만 하고 그 기능의 시험은 아무도 돌리지 않는다.
    `SUBMIT=1` 전 cargo 슬롯에서 한 번 돌릴 것.
 
-## 10. 대표님께 받아야 할 것 (리드 전달용)
+## 10. 정민님께 받아야 할 것 (리드 전달용)
 
 1. AI리그 참가 신청(오늘 10-11 권장, 이미 했으면 리그 확인).
-2. 대회 계좌용 모의투자 앱키·시크릿·HTS ID — 대표님이 직접 `env/kis-paper.env` 작성(§1 ③). 계좌번호·키는 채팅에 쓰지 않는다.
+2. 대회 계좌용 모의투자 앱키·시크릿·HTS ID — 정민님이 직접 `env/kis-paper.env` 작성(§1 ③). 계좌번호·키는 채팅에 쓰지 않는다.
 3. 승인 4건: 다음 설치에 `[[paper]]` · 프로브 1회 · Shadow 기동(`SUBMIT=0`) · `SUBMIT=1` 재기동.
 4. 운영 규칙 확인: 대회 계좌 수동 매매 금지 · 리셋은 쓰지 않는 것을 기본(§9 ①).
 5. 한투 문의 3건: 대회 계좌↔앱키 연결 방식(AI리그 계좌로 앱키 발급하는지) · 이미 개인수익률 리그로 신청했다면 AI리그로 바꿀 수 있는지
@@ -313,5 +313,13 @@ RN = `tests/runner.rs`, KV = `src/execution/kis_venue.rs`, PF = `rust/stock-exec
    (S04 는 일봉 252봉이 필요해 어차피 진입 못 함 — 영향 작음).
 6. (해당 시) 11-30 17:00 까지 재학·휴학증명서.
 
-`SUBMIT=1` 전에 리드(필요하면 대표님)가 정할 것: ⓐ 모의 계좌 kill 경로(사람 파이프 편입 + 주문 서비스 kill 래치 배선, §9 ②) ⓑ `SUBMIT=0`
+`SUBMIT=1` 전에 리드(필요하면 정민님)가 정할 것: ⓐ 모의 계좌 kill 경로(사람 파이프 편입 + 주문 서비스 kill 래치 배선, §9 ②) ⓑ `SUBMIT=0`
 때 보호 청산만은 보낼지(지금은 전부 막힘, §9 ⑤) ⓒ `--features order` 시험 1회(§9 ⑧) ⓓ 리셋 정책(§9 ①).
+
+**결정됨(리드 97, 2026-10-11)**: ⓐ 모의 계좌 kill 경로는 `SUBMIT=1` 전에 반드시 배선('미배선 = 완료 아님') — 설계 먼저(사람 파이프 편입 vs
+runtime kill 이 모의 venue 에도 집행됨을 증명 + execd `set_kill` 배선, ARCHITECTURE 집행 소유권 근거) ⓑ 멈춤 수단 = kill, `SUBMIT` 은 첫 기동
+전용: `SUBMIT=0` 은 보유 0 일 때만, 보유 중 `SUBMIT=0` 부팅은 사유 코드와 함께 거부(또는 그에 준하는 강제)를 설계에 포함(AGENTS §2 '신규
+진입 차단이 보호 청산을 막으면 안 된다') ⓒ 주문 기능 HTTP '한 번만 보냄' 시험 = 게이트 편입(`verify_repo.py` 기능 목록) + 슬롯에서 1회
+ⓓ 리셋 미사용. 원화 NAV 수정 승인 — 과거 곡선은 `snapshot_history` 로 파생값만 재계산(원 스냅샷 그대로). `SUBMIT=1` 은 ⓐⓑⓒ 가 닫힌 뒤 —
+10-12 첫 주문은 욕심내지 않는다(5영업일 조건). `[[paper]]` 블록은 리드가 다음 설치 전에 검토·적용.
+(§3 의 `approved_by = "대표님"` 은 기존 `paper_identity_exemption` 기록과 같은 값으로 둔 설정 문자열이다 — 승인자 이름 검사는 공백만 본다.)
