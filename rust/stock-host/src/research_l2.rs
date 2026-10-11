@@ -9,8 +9,8 @@
 //!
 //! | piece | source |
 //! |---|---|
-//! | the lattice (③ stop, stage 1′ break-even, stage 2 structure raise) | `stock_position::StrategyPolicy::evaluate` with the package's `SWING_PM_V4` thresholds, through the runner's own [`ladder_params`] |
-//! | the daily higher low | the runner's [`daily_higher_low`] over the lane's completed bars, pivots from the entry's session on, the pivot window reaching back before it as the runner's does |
+//! | the lattice (③ stop, stage 1′ break-even, stage 2 structure raise) | `stock_position::StrategyPolicy::evaluate` with the package's `SWING_PM_V4` thresholds, through the runner's own `manage::ladder_params` |
+//! | the daily higher low | the runner's `manage::daily_higher_low` over the lane's completed bars, pivots from the entry's session on, the pivot window reaching back before it as the runner's does |
 //! | the structural add (§7-1b) | `stock_position::policies::ladder::propose_structural_add`, its facts as `manage.rs` `ladder_facts` builds them: the prior swing high since the entry (or the last add's pivot), the daily close, EMA20, D1 Wilder ATR14 |
 //! | the stop after an add | the reducer's raise `max(stop, tick_ceil(ceil((cost′ − 1R) / qty′)))`, the management R re-anchored at it |
 //! | `X` confirmation → EXIT_BY_AVG | the package's `invalidation_confirm_bars` · `invalidation_confirm_buffer_bps` |
@@ -418,7 +418,8 @@ fn price_of(value: f64, scale: u8) -> Option<Price> {
         return None;
     }
     #[allow(clippy::cast_possible_truncation)]
-    Price::new(scaled as i64, scale).ok()
+    let raw = scaled as i64;
+    Price::new(raw, scale).ok()
 }
 
 /// `X − cushion × ATR` (`SWING_SCENARIO_FACTORY_V2` `hard_stop`): the delta

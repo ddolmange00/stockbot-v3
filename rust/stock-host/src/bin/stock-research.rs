@@ -134,7 +134,8 @@ fn l2_request(args: &[String]) -> Result<L2Request, String> {
                 return Err("--cap-pct is in (0, 100]".to_owned());
             }
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            Some((pct * 10_000.0).round() as u32)
+            let ppm = (pct * 10_000.0).round() as u32;
+            Some(ppm)
         }
         None => None,
     };
