@@ -112,6 +112,14 @@
 
 wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 깨끗하다(`merge-tree` rc 0). 02 주의: `golden_scan_setups`가 깨지면 정의 변경이다. 판정 봉이 H에 닿으면 셋업 없음, 창 끝 스윙 저점은 버림. 시험 의도를 지키며 fixture를 고친다. `CANDIDATE_TAGS_RULE` 판 올림은 리드 결정 대기다.
 
+**07:1x — 기준 c2-wp3 84edcf22** (01457adb + 진입 문턱 0.35: plan.rs `below_threshold`, score.rs `ScoreCard::enters`·`ENTRY_THRESHOLD_PPM`, `SCORE_RULE` playbook_score.2026-10-13.3).
+- 최신 머리로 다시 돌렸다: af ea350ac0, wp5 26893bc1, sb16 9dd3b0ec, ec 7e7b510c, G-01 eeb14c02, desk-runner-gate 6c642ff3, 5a ecd7fc3d, kisq2·sb31·sb43·sb50·regvol.
+- 결과는 같다:
+  - 기준+본선 깨끗;
+  - 충돌은 wp5(plan.rs 2곳, runner.rs 1곳), sb16(5파일), regvol(3파일)뿐이다.
+  - c2의 새 함수는 wp5 정리(Stated → (code, 1), `Missing.value`)와 겹치지 않는다(c2: card 필드만 읽음).
+- 게이트에서 볼 것: `golden_playbook_score`(SCORE_RULE .3), `tests/plan.rs`.
+
 ## 3. 충돌 정리 방법
 
 **(a) str32-wp5 26893bc1 ← 기준** (abbb88f8 때와 같은 두 파일. 02의 정리 지시 05:4x를 아래에 적었다) (02와 c2가 함께 본다. 리드 규칙은 '충돌은 c2-wp3 정본'이다)
