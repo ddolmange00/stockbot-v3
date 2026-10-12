@@ -34,6 +34,7 @@ pub mod runner;
 pub mod runner_facts;
 pub mod runner_inputs;
 pub mod scan;
+pub mod score_inputs;
 pub mod setup_priority;
 mod source;
 mod truth;
