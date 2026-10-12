@@ -6139,6 +6139,12 @@ impl Runner {
         InstrumentFacts {
             market,
             session: view.session,
+            session_after_lead: self
+                .composition
+                .boot
+                .calendar(market)
+                .session_state(now_ns.saturating_add(super::plan::ENTRY_CLOSE_LEAD_NS))
+                .ok(),
             last_market_event_ns: self.market_events.get(instrument).copied(),
             quote,
             vi,
