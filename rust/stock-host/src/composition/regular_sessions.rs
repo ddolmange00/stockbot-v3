@@ -90,12 +90,21 @@ const X1_SESSIONS_READ: usize = 3 * LOOKBACK_SESSIONS;
 /// Generations walked back from `CURRENT` for the one knowable at an instant.
 const GENERATIONS_BACK: u64 = 16;
 
+/// The steps of a held day's cumulative profile ([`RegularDay::profile`]): a
+/// 390-minute session is 13 [`stock_data::intraday::PROFILE_STEP_NS`] steps,
+/// one spare.
+pub const PROFILE_STEPS: usize = 14;
+
 /// What the live accumulation would have summed of one instrument's minutes
 /// of one past session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct RegularDay {
     /// Regular-session volume, auctions excluded.
     pub volume: i64,
+    /// The admitted volume cumulated through each 30-minute step from the open
+    /// (`stock_data::intraday::RegularTotals::profile`), the steps past the
+    /// session's end holding its total — the time-of-day RVOL's past sessions.
+    pub profile: [i64; PROFILE_STEPS],
     /// Regular-session traded value at `price_scale`; `None` when a minute's
     /// turnover was missing or not trusted.
     pub turnover: Option<i64>,
@@ -243,6 +252,42 @@ impl RegularSessionBook {
         self.session(market, date)
             .filter(|held| held.committed_at_ns <= cutoff_ns)
             .and_then(|held| held.days.get(instrument))
+    }
+
+    /// The cumulative regular volumes of `instrument` at `elapsed_ns` into
+    /// each of its newest [`BASELINE_SESSIONS`] known sessions before
+    /// `session`, as knowable at `cutoff_ns` — the time-of-day RVOL's past
+    /// sessions (`stock_data::intraday::profile_at`, interpolated inside a
+    /// step); fewer known sessions is `Err` with how many.
+    pub fn tod_baseline(
+        &self,
+        market: MarketId,
+        calendar: &dyn MarketCalendar,
+        instrument: &str,
+        session: NaiveDate,
+        cutoff_ns: i64,
+        elapsed_ns: i64,
+    ) -> std::result::Result<Vec<i64>, String> {
+        let mut past = Vec::with_capacity(BASELINE_SESSIONS);
+        let mut day = session;
+        for _ in 0..BASELINE_LOOKBACK_SESSIONS {
+            let Some(before) = previous_session(calendar, day) else {
+                break;
+            };
+            day = before;
+            if let Some(held) = self.day(market, day, instrument, cutoff_ns)
+                && let Some(volume) = stock_data::intraday::profile_at(&held.profile, elapsed_ns)
+            {
+                past.push(volume);
+            }
+            if past.len() == BASELINE_SESSIONS {
+                return Ok(past);
+            }
+        }
+        Err(format!(
+            "{} known sessions of {instrument} before {session}, fewer than {BASELINE_SESSIONS}",
+            past.len()
+        ))
     }
 
     /// The RVOL baseline of `instrument` for `session`, as knowable at
@@ -661,10 +706,19 @@ pub fn regular_days(
         let Some(totals) = totals else {
             continue;
         };
+        if totals.profile.len() > PROFILE_STEPS {
+            return Err(CompositionError::Contract(format!(
+                "{instrument} {date}: a session of {} profile steps, more than {PROFILE_STEPS}",
+                totals.profile.len()
+            )));
+        }
+        let mut profile = [totals.volume.raw(); PROFILE_STEPS];
+        profile[..totals.profile.len()].copy_from_slice(&totals.profile);
         days.insert(
             instrument.clone(),
             RegularDay {
                 volume: totals.volume.raw(),
+                profile,
                 turnover: totals.turnover.map(|money| money.raw()),
                 price_scale: first.price_scale(),
             },

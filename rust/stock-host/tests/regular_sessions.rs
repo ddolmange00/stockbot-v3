@@ -22,7 +22,7 @@ use stock_data::intraday::REGULAR_SESSION_TOTALS_RULE;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 use stock_host::composition::regular_sessions::{
-    BASELINE_SESSIONS, RegularDay, RegularSessionBook, RvolBaseline, regular_days,
+    BASELINE_SESSIONS, PROFILE_STEPS, RegularDay, RegularSessionBook, RvolBaseline, regular_days,
 };
 use stock_strategy::x1_floor::{X1Basis, X1Floor};
 
@@ -71,6 +71,7 @@ fn sessions_before(calendar: &dyn MarketCalendar, day: NaiveDate, n: usize) -> V
 fn traded(volume: i64) -> RegularDay {
     RegularDay {
         volume,
+        profile: [volume; PROFILE_STEPS],
         turnover: Some(volume * 10_000),
         price_scale: 0,
     }
@@ -181,6 +182,7 @@ fn the_kr_x1_floor_reads_the_cross_sections_ending_at_the_month_anchor() {
                     format!("KRX:{j:06}"),
                     RegularDay {
                         volume: j + 1,
+                        profile: [j + 1; PROFILE_STEPS],
                         turnover: Some((j + 1) * (3_000_000 + i * 40_000)),
                         price_scale: 0,
                     },
@@ -230,6 +232,7 @@ fn the_us_x1_floor_reads_the_regular_share_of_each_session() {
                 "NASDAQ:AAPL".to_owned(),
                 RegularDay {
                     volume: millions * 1_000_000,
+                    profile: [millions * 1_000_000; PROFILE_STEPS],
                     // The turnover is not what the share reads.
                     turnover: None,
                     price_scale: 4,
@@ -294,6 +297,12 @@ fn a_past_days_totals_are_the_live_accumulations() {
         days[ONE],
         RegularDay {
             volume: 2_000,
+            // 09:00 in the first 30-minute step, 15:19 in the 13th, the spare
+            // step the total.
+            profile: [
+                1_200, 1_200, 1_200, 1_200, 1_200, 1_200, 1_200, 1_200, 1_200, 1_200, 1_200, 1_200,
+                2_000, 2_000,
+            ],
             turnover: Some(20_000_000),
             price_scale: 0,
         }
@@ -302,6 +311,9 @@ fn a_past_days_totals_are_the_live_accumulations() {
         days[TWO],
         RegularDay {
             volume: 150,
+            profile: [
+                100, 100, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150, 150,
+            ],
             turnover: None,
             price_scale: 0,
         }

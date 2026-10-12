@@ -32,7 +32,7 @@ use stock_data::error::KernelError;
 use stock_data::intraday::SessionAdmission::{Admitted, Excluded};
 use stock_data::intraday::{
     ELAPSED_FRACTION_FLOOR_BP, RVOL_BANDS_COLD_START, RVOL_SCALE, RvolBand, RvolBands,
-    SessionAccumulator, SessionFraction, regular_session_totals, rvol_band, rvol_pace,
+    SessionAccumulator, SessionFraction, profile_at, regular_session_totals, rvol_band, rvol_pace,
     session_elapsed_fraction, session_elapsed_ns,
 };
 use stock_data::resample::{
@@ -401,6 +401,23 @@ fn a_finished_sessions_totals_count_what_the_live_accumulation_counts() {
     assert_eq!(totals.volume, fx(2_300, 0));
     assert_eq!(totals.turnover, Some(fx(23_000_000, 0)));
     assert_eq!((totals.admitted, totals.excluded), (3, 3));
+    // The 30-minute cumulative profile over 09:00–15:30: 09:00 in the first
+    // step, 12:00 in the seventh, 15:19 in the last.
+    assert_eq!(
+        totals.profile,
+        [
+            1_200, 1_200, 1_200, 1_200, 1_200, 1_200, 1_500, 1_500, 1_500, 1_500, 1_500, 1_500,
+            2_300
+        ]
+    );
+    let minute = 60_000_000_000_i64;
+    assert_eq!(
+        profile_at(&totals.profile, 15 * minute),
+        Some(600),
+        "half the first step"
+    );
+    assert_eq!(profile_at(&totals.profile, 195 * minute), Some(1_350));
+    assert_eq!(profile_at(&totals.profile, 400 * minute), Some(2_300));
     let mut live = SessionAccumulator::new(MarketId::Kr, Timeframe::M1).expect("M1");
     for minute in &minutes {
         live.push(minute, &kr_cal).expect("in order");

@@ -346,9 +346,15 @@ impl SessionAccumulator {
 
 // ── a finished session's totals ───────────────────────────────────────────────
 
+/// The step of a finished session's cumulative volume profile
+/// ([`RegularTotals::profile`]): every 30 minutes from the regular open — the
+/// time-of-day RVOL's past sessions (STR-32 §0-2 `rvol_tod`), interpolated
+/// linearly inside a step by the reader.
+pub const PROFILE_STEP_NS: i64 = 30 * 60 * 1_000_000_000;
+
 /// What continuous matching printed in one finished session of one
 /// instrument ([`regular_session_totals`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegularTotals {
     /// The session's regular open.
     pub session_start_ns: i64,
@@ -362,6 +368,11 @@ pub struct RegularTotals {
     /// Bars of the date not admitted: the closing auction, pre- and
     /// after-hours prints.
     pub excluded: u32,
+    /// The admitted volume cumulated through each [`PROFILE_STEP_NS`] step of
+    /// the session: `profile[k]` = the volume of the admitted bars that began
+    /// before `open + (k + 1) × step`; one entry per step of the session's
+    /// length (a partial last step counts whole), the last equal to `volume`.
+    pub profile: Vec<i64>,
 }
 
 /// The rule [`regular_session_totals`] sums a finished session under, named
@@ -371,7 +382,7 @@ pub struct RegularTotals {
 /// admits and sums, and what the book keeps of a day (a minute whose turnover
 /// is not trusted carries none) — or the totals kept under the old one are
 /// served as this one's.
-pub const REGULAR_SESSION_TOTALS_RULE: &str = "regular_sessions.v1";
+pub const REGULAR_SESSION_TOTALS_RULE: &str = "regular_sessions.v2";
 
 /// One instrument's totals of the finished session of `date` from its bars of
 /// that date, in strictly increasing time: the bars through a fresh
@@ -391,6 +402,8 @@ pub fn regular_session_totals(
 ) -> Result<Option<RegularTotals>, KernelError> {
     let tz = market_tz(market);
     let mut accumulator = SessionAccumulator::new(market, source_tf)?;
+    // Each admitted bar's start and the volume it added.
+    let mut added: Vec<(i64, i64)> = Vec::new();
     for bar in bars {
         let day = local_datetime(bar.ts_ns(), tz).date_naive();
         if day != date {
@@ -399,20 +412,72 @@ pub fn regular_session_totals(
                 reason: format!("a bar of {day} among the bars of {date}"),
             });
         }
+        let before = accumulator
+            .session_volume()
+            .map_or(0, |volume| volume.raw());
         accumulator.push(bar, calendar)?;
+        let after = accumulator
+            .session_volume()
+            .map_or(0, |volume| volume.raw());
+        if after > before {
+            added.push((bar.ts_ns(), after - before));
+        }
     }
     let (Some(session_start_ns), Some(volume)) =
         (accumulator.session_start_ns(), accumulator.session_volume())
     else {
         return Ok(None);
     };
+    let length = crate::resample::session_interval(Timeframe::D1, calendar, date)?
+        .map_or(0, |interval| {
+            interval.end_ns.saturating_sub(session_start_ns)
+        });
+    let steps = usize::try_from(length.max(1).div_ceil(PROFILE_STEP_NS).max(1))
+        .map_err(|_| KernelError::Overflow)?;
+    let mut profile = vec![0_i64; steps];
+    for (start, volume) in added {
+        let step = usize::try_from(start.saturating_sub(session_start_ns).max(0) / PROFILE_STEP_NS)
+            .map_err(|_| KernelError::Overflow)?
+            .min(steps - 1);
+        profile[step] = profile[step]
+            .checked_add(volume)
+            .ok_or(KernelError::Overflow)?;
+    }
+    let mut running = 0_i64;
+    for slot in &mut profile {
+        running = running.checked_add(*slot).ok_or(KernelError::Overflow)?;
+        *slot = running;
+    }
     Ok(Some(RegularTotals {
         session_start_ns,
         volume,
         turnover: accumulator.session_turnover(),
         admitted: accumulator.admitted(),
         excluded: accumulator.excluded(),
+        profile,
     }))
+}
+
+/// The cumulative volume of `profile` ([`RegularTotals::profile`]) at
+/// `elapsed_ns` into the session, interpolated linearly inside its step (the
+/// volume before the first step's end grows from 0 at the open); past the
+/// last step, the session's total. `None` for an empty profile or a negative
+/// offset.
+pub fn profile_at(profile: &[i64], elapsed_ns: i64) -> Option<i64> {
+    if elapsed_ns < 0 {
+        return None;
+    }
+    let last = *profile.last()?;
+    let step = usize::try_from(elapsed_ns / PROFILE_STEP_NS).ok()?;
+    if step >= profile.len() {
+        return Some(last);
+    }
+    let low = if step == 0 { 0 } else { profile[step - 1] };
+    let high = profile[step];
+    let within = i128::from(elapsed_ns % PROFILE_STEP_NS);
+    let value = i128::from(low)
+        + (i128::from(high) - i128::from(low)) * within / i128::from(PROFILE_STEP_NS);
+    i64::try_from(value).ok()
 }
 
 // ── session time ──────────────────────────────────────────────────────────────

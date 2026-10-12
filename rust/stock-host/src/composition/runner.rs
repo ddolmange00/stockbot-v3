@@ -445,7 +445,9 @@ use super::plan::{
     takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
-use super::regular_sessions::{KrX1Reading, RegularReadReport, RegularSessionBook, RvolBaseline};
+use super::regular_sessions::{
+    BASELINE_SESSIONS, KrX1Reading, RegularReadReport, RegularSessionBook, RvolBaseline,
+};
 use super::runner_facts::{HeldFloor, hold_floor};
 use super::runner_inputs::{DesignationReading, LakeInputs};
 use super::scan::{
@@ -6212,7 +6214,7 @@ impl Runner {
             upper_limit: self.upper_limit(market, instrument, now_ns),
             // STR-32 §0-2: the readings this runner produces (`score_inputs.rs`),
             // each a value or its cause code.
-            score_inputs: self.score_readings(market, instrument, now_ns),
+            score_inputs: self.score_readings(view, instrument, now_ns),
         }
     }
 
@@ -6275,10 +6277,11 @@ impl Runner {
     /// code it has none.
     fn score_readings(
         &self,
-        market: MarketId,
+        view: &TruthView,
         instrument: &str,
         now_ns: i64,
     ) -> Vec<(&'static str, std::result::Result<Statistic, &'static str>)> {
+        let market = view.market;
         use super::score_inputs::{
             d1_volume_readings, intraday_readings, sector_leader_rank, sector_return,
         };
@@ -6367,6 +6370,10 @@ impl Runner {
             None => Vec::new(),
         };
         readings.push((
+            stock_strategy::playbook::score::RVOL_TOD,
+            self.rvol_tod(view, instrument, now_ns),
+        ));
+        readings.push((
             stock_strategy::playbook::score::SECTOR_LEADER_RANK,
             sector_leader_rank(
                 sector.as_ref().map(SectorId::as_str),
@@ -6378,6 +6385,83 @@ impl Runner {
             .into_iter()
             .map(|(id, reading)| (id, reading.map(Statistic).map_err(|missing| missing.code)))
             .collect()
+    }
+
+    /// The time-of-day RVOL of `instrument` at `now_ns` (`score_inputs.rs`,
+    /// STR-32 §0-2 `rvol_tod`): the session's regular volume so far — the
+    /// view's `SESSION.ACTIVITY` — over the mean cumulative regular volume at
+    /// the same offset of its newest [`BASELINE_SESSIONS`] known sessions
+    /// (`regular_sessions.rs` `tod_baseline`, as knowable at the session's
+    /// open); `stock_data::intraday_levels::rvol_time_of_day`, nothing stated
+    /// in the first [`RVOL_TOD_OPENING_FLOOR_NS`].
+    fn rvol_tod(
+        &self,
+        view: &TruthView,
+        instrument: &str,
+        now_ns: i64,
+    ) -> std::result::Result<f64, super::score_inputs::Missing> {
+        use super::derive::{SESSION_ACTIVITY, SESSION_START_NS, SESSION_VOLUME};
+        use super::score_inputs::Missing;
+        let missing = |code: &'static str, detail: String| Err(Missing { code, detail });
+        let id = CapabilityId(SESSION_ACTIVITY.to_owned());
+        let quality = view.capabilities.get(&id).map(|state| state.quality);
+        let Some(fact) = view.facts.get(&id) else {
+            return missing("NO_SESSION_ACTIVITY", format!("{instrument}: no fact"));
+        };
+        if quality != Some(Quality::Healthy) {
+            return missing(
+                "SESSION_ACTIVITY_NOT_HEALTHY",
+                format!("{instrument}: {quality:?}"),
+            );
+        }
+        let (Some(volume), Some(start)) = (
+            fact.values.get(SESSION_VOLUME).copied(),
+            fact.values.get(SESSION_START_NS).copied(),
+        ) else {
+            return missing(
+                "NO_SESSION_ACTIVITY",
+                format!("{instrument}: no {SESSION_VOLUME} / {SESSION_START_NS}"),
+            );
+        };
+        let market = view.market;
+        let tz = market_tz(market);
+        let date = local_datetime(start.raw(), tz).date_naive();
+        if date != local_datetime(now_ns, tz).date_naive() {
+            return missing(
+                "NO_SESSION_ACTIVITY",
+                format!("{instrument}: the activity is of {date}"),
+            );
+        }
+        let calendar = self.composition.boot.calendar(market);
+        let Some(cutoff) = liquidity_floor::session_cutoff(calendar, date) else {
+            return missing("CALENDAR_UNKNOWN", format!("{date}"));
+        };
+        let elapsed = now_ns.saturating_sub(start.raw());
+        let past = match self
+            .regular
+            .tod_baseline(market, calendar, instrument, date, cutoff, elapsed)
+        {
+            Ok(past) => past,
+            Err(why) => return missing("RVOL_TOD_BASELINE_SHORT", why),
+        };
+        match stock_data::intraday_levels::rvol_time_of_day(
+            volume.raw(),
+            &past,
+            elapsed,
+            RVOL_TOD_OPENING_FLOOR_NS,
+            BASELINE_SESSIONS,
+        ) {
+            Ok(Some(rvol)) => Ok(stock_data::bar::to_f64(rvol)),
+            Ok(None) if elapsed < RVOL_TOD_OPENING_FLOOR_NS => missing(
+                "RVOL_TOD_OPENING_FLOOR",
+                format!("{} s into the session", elapsed / 1_000_000_000),
+            ),
+            Ok(None) => missing(
+                "RVOL_TOD_ZERO_BASELINE",
+                format!("no volume at this offset in the {BASELINE_SESSIONS} past sessions"),
+            ),
+            Err(error) => missing("RVOL_TOD_UNREADABLE", error.to_string()),
+        }
     }
 
     /// The poll's filings of `instrument` usable at `now_ns`
@@ -10262,6 +10346,11 @@ const SETUP_WAIT_SESSIONS: u64 = 6;
 /// The longest regular session of the markets traded (KRX 09:00–15:30, the
 /// US 09:30–16:00): 390 minutes.
 const REGULAR_SESSION_NS: u64 = 390 * 60 * 1_000_000_000;
+
+/// The opening minutes in which the time-of-day RVOL states nothing: the
+/// opening range's five minutes (`[U]`, STR-32 §2 ORB width).
+const RVOL_TOD_OPENING_FLOOR_NS: i64 = 5 * 60 * 1_000_000_000;
+/// The opening minutes in which the time-of-day RVOL states nothing: the/// opening range's five minutes (`[U]`, STR-32 §2 ORB width).const RVOL_TOD_OPENING_FLOOR_NS: i64 = 5 * 60 * 1_000_000_000;
 
 /// The lanes the active setup packages (they require `STRUCTURE.SETUPS`)
 /// judge "since `ready_at`" on, deep enough for their wait (contract v1.5):
