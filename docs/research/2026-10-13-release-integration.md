@@ -378,3 +378,5 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - c16c3ba05: 2a 2eec53b33(리드 안전 검수의 SB-50 고침, 오늘 밤 필수). `ReconciledOrder::restated`가 추가됐고, 구조체 리터럴 검사에서 빠진 리터럴은 0건이다(선언 1곳).
   - 76b60a918: af 5cb716aa4(E4-1 뒤 KRX 목이 두 보드를 다 돌려주게 고침, 시험만).
   - af의 day_states 결함(한쪽 보드만 빈 날을 present로 세어 다시 받지 않음)은 af가 같은 브랜치에 따로 고친다. 이번 릴리스에는 넣지 않는다.
+- 다음 묶음에 추가: af wk/af-sb54 f8a77857e(21030aa70 위, Python만). 영수증은 그 read의 모든 공시가 실제로 들어간 단일 종목에만 만든다. 종류주가 둘인 filer에서 거짓 '무공시 1'이 나오는 것을 막는다.
+  - c2-sb54 dcb965e0c와 함께 넣는다. 33 확인(06:0x): 두 머리의 merge-tree는 깨끗하다. dcb965e0c는 Rust만, f8a77857e는 poll_adverse_disclosures.py와 그 시험만 바꾼다.
