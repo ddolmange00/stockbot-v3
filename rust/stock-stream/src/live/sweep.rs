@@ -453,7 +453,7 @@ pub fn kr_multi_quotes(body: &Value, asked: &[String]) -> Vec<StockQuote> {
         let Some(code) = text(row, "inter_shrn_iscd") else {
             continue;
         };
-        if !asked.iter().any(|a| *a == code) || out.iter().any(|q: &StockQuote| q.code == code) {
+        if !asked.contains(&code) || out.iter().any(|q: &StockQuote| q.code == code) {
             continue;
         }
         let mut missing = Vec::new();

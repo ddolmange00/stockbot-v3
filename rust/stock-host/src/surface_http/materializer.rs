@@ -808,7 +808,7 @@ impl Materializer {
                 .name("atlas-rotation-warm".to_string())
                 .spawn(move || super::server::warm_rotations(&store, &warm_index));
             if let Err(error) = spawned {
-                tracing::warn!(error = %error, "rotation warmer not started");
+                eprintln!("stock-surface: rotation warmer not started: {error}");
             }
         }
         let Some(state_dir) = self.store.runtime_config().state_dirs.first().cloned() else {
@@ -827,7 +827,9 @@ impl Materializer {
                     self.sweep.demand_tree = tree_id;
                 }
                 Err(error) => {
-                    tracing::warn!(error = %error, "sweep demand not written; retried next tick");
+                    eprintln!(
+                        "stock-surface: sweep demand not written ({error}); retried next tick"
+                    );
                 }
             }
         }

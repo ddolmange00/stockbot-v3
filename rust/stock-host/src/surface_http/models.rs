@@ -594,7 +594,6 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
 
 // ------------------------------------------------------------- index strip
 
-/// How an item's status is decided once it has a value.
 /// `+1.23%` / `−3.62%` (U+2212 minus, the desk's sign) of a percent as received.
 fn signed_pct(pct: f64) -> String {
     let sign = if pct > 0.0 {
@@ -607,6 +606,7 @@ fn signed_pct(pct: f64) -> String {
     format!("{sign}{:.2}%", pct.abs())
 }
 
+/// How an item's status is decided once it has a value.
 enum Class {
     /// A finished session's value: `CLOSE`.
     Close,
@@ -1088,8 +1088,8 @@ impl Strip<'_> {
         let block = section.map(|section| &section.fields);
         item.value = number(block.and_then(|fields| fields.get("usdkrw")));
         if item.value.is_none() {
-            let blank = block
-                .and_then(|fields| text(fields.get("blank_reason")))
+            let blank = section
+                .and_then(|section| text(section.get("blank_reason")))
                 .unwrap_or_else(|| "USD/KRW 미수집".to_string());
             item.reasons.push(self.no_snapshot().unwrap_or(blank));
             return self.finish(item, Class::Live("fx_live"));

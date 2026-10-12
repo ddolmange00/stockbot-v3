@@ -44,6 +44,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use stock_domain::market::MarketId;
+use stock_stream::hot::UsVenue;
 use stock_stream::live::sweep::{
     CycleRecord, SWEEP_STORE_FILE, StoredIndex, StoredStock, SweepDemandDocument, SweepInstrument,
     SweepMarket, SweepReader, SweepTier,
@@ -68,8 +69,9 @@ pub const US_CADENCE_S: u32 = 90;
 pub const US_TOP_N: usize = 240;
 /// Each US field's largest members swept first.
 pub const US_FIELD_FLOOR: usize = 3;
-/// A stock cycle older than this many cadences is stale in the session.
-pub const STALE_CYCLES: i64 = 3;
+/// A stock cycle older than this many cadences is stale in the session — past a quiet window's
+/// thinned stock tier (every `QUIET_EVERY` = 3rd cycle) and a rate penalty's halved pace.
+pub const STALE_CYCLES: i64 = 5;
 /// The SPDR sector funds trade on NYSE Arca: KIS answers them as `AMS`
 /// (`stockbot/markets/us/sources/kis_us_realtime.py`, measured 2026-07-22).
 const SPDR_VENUE: &str = "AMS";
@@ -160,11 +162,16 @@ pub fn sweep_demand(index: &AtlasIndex, now_ns: i64) -> SweepDemandDocument {
         rest.sort_by_key(|n| std::cmp::Reverse(cap(*n)));
         chosen.extend(rest.into_iter().take(US_TOP_N - chosen.len()));
     }
+    // The map's exchange (the screener's `exchange`) names the KIS venue, so a map ticker outside
+    // the collector's `--us-venues` table (the runner's universe) is still asked; an exchange KIS
+    // does not quote is left to that table.
     let mut instruments: Vec<SweepInstrument> = chosen
         .iter()
         .map(|n| SweepInstrument {
             symbol: us.nodes[*n].code.clone(),
-            venue: None,
+            venue: UsVenue::parse(&us.nodes[*n].board)
+                .ok()
+                .map(|venue| venue.realtime_code().to_string()),
         })
         .collect();
     let funds: Vec<String> = tree
@@ -689,7 +696,7 @@ pub fn model(
                 "coverage_bp": coverage,
                 "source": source,
                 "fields": fields.len(),
-                "fields_priced": fields.iter().filter(|f| field_change.contains_key(f)).count(),
+                "fields_priced": fields.iter().filter(|f| field_change.contains_key(*f)).count(),
                 "adv": sum(|v| v["adv"].as_i64()),
                 "dec": sum(|v| v["dec"].as_i64()),
                 "limit_up": sum(|v| v["limit_up"].as_i64()),

@@ -35,6 +35,9 @@ use stock_host::surface_http::models::{self, Context, ModelOutput};
 const PYTHON_SOURCE: &str = "stockbot.surface.desk_sections";
 /// The section projected from the live producer since it left `FROZEN` (no Python projection).
 const SECTOR_FLOW: &str = "sector_flow";
+/// The USD/KRW axis (memo 2026-10-12 §1.3) — newer than the frozen Python reference, like
+/// `sector_flow` the Rust projection's own.
+const FX_LIVE: &str = "fx_live";
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/desk_projection")
@@ -211,6 +214,7 @@ fn normalized(name: &str, section: &Value) -> Value {
         && let Some(map) = section.as_object_mut()
     {
         map.remove(SECTOR_FLOW);
+        map.remove(FX_LIVE);
     }
     // By design the Rust index states every frozen section `RETIRED_PRODUCER` (its producer is
     // retired), where the Python job restated the seed's health.
@@ -331,7 +335,7 @@ fn every_projected_section_equals_the_python_projection() {
         assert_eq!(
             projected
                 .keys()
-                .filter(|name| *name != SECTOR_FLOW)
+                .filter(|name| *name != SECTOR_FLOW && *name != FX_LIVE)
                 .collect::<Vec<_>>(),
             python.keys().collect::<Vec<_>>(),
             "{case_name}: section names"
@@ -363,6 +367,7 @@ fn python_export(
     cutoff: &str,
     state_dir: &Path,
     sector_flow: &Value,
+    fx_live: &Value,
 ) -> Value {
     let (frozen, _) = store_inputs(expected);
     let mut document = Map::new();
@@ -372,6 +377,7 @@ fn python_export(
         document.insert(name, section);
     }
     document.insert(SECTOR_FLOW.into(), sector_flow.clone());
+    document.insert(FX_LIVE.into(), fx_live.clone());
     for (name, section) in expected["cases"][case]["sections"].as_object().unwrap() {
         let mut section = section.clone();
         // The index as the Rust store path states it (frozen = `RETIRED_PRODUCER`, by design).
@@ -454,9 +460,10 @@ fn the_projection_gives_the_python_export_digest_and_read_models() {
     );
     let store_models = models_of(&from_store, now);
     let sector_flow = from_store.desk_projection()[SECTOR_FLOW].clone();
+    let fx_live = from_store.desk_projection()[FX_LIVE].clone();
     // The legacy path: the export the Python job would have written (no store).
     std::fs::remove_file(repo.root().join(REL_PATH)).unwrap();
-    let export = python_export(&expected, case, cutoff, &state_dir, &sector_flow);
+    let export = python_export(&expected, case, cutoff, &state_dir, &sector_flow, &fx_live);
     std::fs::write(repo.path(SourceId::SurfaceSnapshot), export.to_string()).unwrap();
     let mut from_file = Importer::new(repo.root());
     from_file.poll_at(now);

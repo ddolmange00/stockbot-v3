@@ -926,12 +926,13 @@ pub(super) fn warm_rotations(store: &Store, index: &atlas::AtlasIndex) {
         let outcome = atlas::rotation::Args::parse(Some(market), Some("MARKET"), None, Some("40"))
             .and_then(|args| rotation_body(store, index, args));
         match outcome {
-            Ok(_) => tracing::info!(
-                market,
-                ms = started.elapsed().as_millis(),
-                "rotation warmed"
+            Ok(_) => eprintln!(
+                "stock-surface: rotation {market} warmed in {} ms",
+                started.elapsed().as_millis()
             ),
-            Err(_) => tracing::info!(market, "rotation not warmed (refused for this index)"),
+            Err(_) => {
+                eprintln!("stock-surface: rotation {market} not warmed (refused for this index)")
+            }
         }
     }
 }
