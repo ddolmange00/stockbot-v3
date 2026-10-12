@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use arrow::array::{
-    Array, ArrayRef, Date32Array, FixedSizeBinaryArray, Float64Array, Int32Array, Int64Array,
-    ListArray, RecordBatch, StringArray, UInt8Array, UInt32Array,
+    Array, ArrayRef, BooleanArray, Date32Array, FixedSizeBinaryArray, Float64Array, Int32Array,
+    Int64Array, ListArray, RecordBatch, StringArray, UInt8Array, UInt32Array,
 };
 use arrow::datatypes::{DataType, Int64Type, Schema};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -1292,7 +1292,7 @@ fn symbol_issuer_instruments(
 /// 키가 행 id 하나인 것은 계약이다: `fact_id`·`event_id`·`action_row_id` 는 "source 신원 +
 /// revision" 으로 만들어진 **불변 행 식별자**라 정정판(revision+1)은 다른 행이고, 논리 신원으로
 /// 키를 잡으면 정정이 원본을 덮어쓴다.
-const CANONICAL_DATASETS: [(&str, &str, &str); 9] = [
+const CANONICAL_DATASETS: [(&str, &str, &str); 10] = [
     (
         domain_canonical::FUNDAMENTALS_DATASET,
         lake_schema::FUNDAMENTALS_V1,
@@ -1338,6 +1338,11 @@ const CANONICAL_DATASETS: [(&str, &str, &str); 9] = [
         lake_schema::VOLUME_PROFILES_V1,
         "profile_id",
     ),
+    (
+        domain_canonical::SEC_FETCH_RECEIPTS_DATASET,
+        lake_schema::SEC_FETCH_RECEIPTS_V1,
+        "receipt_id",
+    ),
 ];
 
 fn canonical_binding(dataset: &str) -> PyResult<(&'static str, &'static str)> {
@@ -1382,6 +1387,8 @@ enum ColumnValues {
     Digest(Vec<Option<Vec<u8>>>),
     /// `List<Int64>` (`volume_profiles.volumes`): a Python `list` of `int`.
     I64List(Vec<Option<Vec<i64>>>),
+    /// `Boolean` (`sec_fetch_receipts.recent_truncated`): exactly a Python `bool`.
+    Bool(Vec<Option<bool>>),
 }
 
 impl ColumnValues {
@@ -1398,6 +1405,7 @@ impl ColumnValues {
             DataType::List(item) if item.data_type() == &DataType::Int64 => {
                 ColumnValues::I64List(Vec::new())
             }
+            DataType::Boolean => ColumnValues::Bool(Vec::new()),
             other => {
                 return Err(PyRuntimeError::new_err(format!(
                     "{name} 열의 Arrow 타입 {other:?} 은 이 바인딩이 변환하지 못한다"
@@ -1466,6 +1474,19 @@ impl ColumnValues {
                     Some(out)
                 }
             }),
+            ColumnValues::Bool(values) => values.push(match value {
+                None => None,
+                Some(value) => {
+                    // Exactly a bool: 0/1 or "true" are not one.
+                    if !value.is_exact_instance_of::<PyBool>() {
+                        return Err(row_err(
+                            index,
+                            format!("{name} 가 bool 이 아니다: {}", type_name(&value)),
+                        ));
+                    }
+                    Some(value.extract::<bool>()?)
+                }
+            }),
         }
         Ok(())
     }
@@ -1493,6 +1514,7 @@ impl ColumnValues {
                         .map(|list| list.map(|items| items.into_iter().map(Some))),
                 ))
             }
+            ColumnValues::Bool(values) => Arc::new(values.into_iter().collect::<BooleanArray>()),
         })
     }
 }
@@ -1703,6 +1725,9 @@ fn batch_to_rows(py: Python<'_>, batch: &RecordBatch, out: &Bound<'_, PyList>) -
                     name,
                     encode_digest(downcast::<FixedSizeBinaryArray>(array, name)?.value(index)),
                 )?,
+                DataType::Boolean => {
+                    row.set_item(name, downcast::<BooleanArray>(array, name)?.value(index))?
+                }
                 DataType::List(item) if item.data_type() == &DataType::Int64 => {
                     let list = downcast::<ListArray>(array, name)?.value(index);
                     let items = list.as_any().downcast_ref::<Int64Array>().ok_or_else(|| {
@@ -1817,6 +1842,12 @@ fn canonical_partition(
                 PyValueError::new_err("volume_profiles 파티션에는 market 이 필요하다")
             })?;
             domain_lake::volume_profiles_partition(market_id, date_iso).map_err(arg_err)?
+        }
+        domain_canonical::SEC_FETCH_RECEIPTS_DATASET => {
+            let market_id = market_id.ok_or_else(|| {
+                PyValueError::new_err("sec_fetch_receipts 파티션에는 market 이 필요하다")
+            })?;
+            domain_lake::sec_fetch_receipts_partition(market_id, date_iso).map_err(arg_err)?
         }
         other => {
             canonical_binding(other)?;

@@ -451,6 +451,22 @@ def merge_regular_session_value_rows(existing, rows):
     return merged, added, notes
 
 
+def merge_sec_fetch_receipt_rows(existing, rows):
+    """``sec_fetch_receipts.v1`` (SB-54): a receipt is one read and never restated — the union by
+    ``receipt_id``; the same id with other values is a writer defect, refused."""
+    held = {row["receipt_id"]: row for row in existing}
+    added = []
+    for row in rows:
+        before = held.get(row["receipt_id"])
+        if before is None:
+            held[row["receipt_id"]] = row
+            added.append(row)
+        elif before != row:
+            raise ValueError(f"receipt {row['receipt_id']} 가 다른 값으로 다시 왔다")
+    snapshot = sorted(held.values(), key=lambda row: row["receipt_id"])
+    return snapshot, added, []
+
+
 MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
     "events": merge_event_rows,
     "relations": merge_relation_rows,
@@ -460,6 +476,7 @@ MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
     "investor_flows": merge_investor_flow_rows,
     "volume_profiles": merge_volume_profile_rows,
     "regular_session_values": merge_regular_session_value_rows,
+    "sec_fetch_receipts": merge_sec_fetch_receipt_rows,
 }
 
 
@@ -553,6 +570,7 @@ __all__ = [
     "merge_fundamental_rows",
     "merge_investor_flow_rows",
     "merge_relation_rows",
+    "merge_sec_fetch_receipt_rows",
     "merge_volume_profile_rows",
     "split_lineage",
     "volume_profile_id",
