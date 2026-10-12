@@ -968,6 +968,165 @@ pub fn no_trade_row(record: &NoTrade, read: &InstrumentMap, names: &NameIndex) -
     })
 }
 
+// ── SB-52: why a row's cell is blank ─────────────────────────────────────────
+//
+// Read from the row itself: a candidate's lifecycle marks say which stage it has not
+// reached, a lot's stops and marks what it has not got, a no-trade record whether it is
+// labelled yet. The market model applies them ([`reason_auto`]); the other models that
+// carry these rows take them with their own goldens.
+
+/// Why a row's market, symbol or name is blank: the deployment's instrument map or the
+/// name index has no entry (`why`, [`named`]'s reason, when the row kept one).
+fn name_blank(why: Option<&str>) -> Value {
+    blank::unjudgeable(
+        why.unwrap_or("배포 설정 종목 지도·종목 사전에 이 종목이 없음"),
+        "배포 설정 종목 지도 · 종목 사전",
+        "없음",
+    )
+}
+
+/// Why each blank cell of a candidate row ([`candidate_row`]) is blank.
+fn reason_candidate(row: &mut Value) {
+    let ready = !row["ready_at"].is_null();
+    let name_why = row["blank_reason"].as_str().map(str::to_string);
+    if let Some(scenario) = row.get_mut("scenario").filter(|s| s.is_object()) {
+        blank::reason_nulls(scenario, |key| match key {
+            "structure_floor" => blank::not_applicable(
+                "이 시나리오는 구조 무효선 X 를 얼리지 않음 — 구조 시나리오(SWING_SCENARIO_FACTORY_V2) 아님",
+            ),
+            "stop" => blank::not_applicable("이 시나리오에는 손절가가 없음"),
+            "target" => blank::not_applicable("이 시나리오에는 목표가가 없음"),
+            _ => blank::unjudgeable(
+                format!("시나리오에 {key} 없음"),
+                "runtime.sqlite candidate_record scenario",
+                "칸 없음",
+            ),
+        });
+    }
+    blank::reason_nulls(row, |key| match key {
+        "market" | "symbol" | "name" => name_blank(name_why.as_deref()),
+        "observing_at" => blank::not_applicable("관찰(OBSERVING) 단계에 들어간 적 없음"),
+        "ready_at" | "scenario" | "entry_state" => {
+            blank::not_applicable("시나리오 준비(SCENARIO_READY) 전 — 시나리오·진입 상태 없음")
+        }
+        "last_step_at" | "decision" | "last_why_not" | "order" if !ready => {
+            blank::not_applicable("시나리오 준비(SCENARIO_READY) 전 — 진입 단계·판단·주문 없음")
+        }
+        "last_step_at" => blank::not_applicable(
+            "진입 단계 이동 없음 — 첫 진입 상태(WATCH)에서 아직 움직이지 않음",
+        ),
+        "decision" => blank::not_ready(
+            "러너가 이 후보의 진입 판단을 아직 기록하지 않음",
+            None,
+            None,
+            "",
+        ),
+        "last_why_not" => blank::not_applicable("진입을 거절한 기록 없음"),
+        "order" => blank::not_applicable("진입 주문 전(ORDER_PENDING 전) — 주문 없음"),
+        "family" => blank::unjudgeable(
+            "이 종목의 스캔 가족 판정 기록 없음",
+            "러너 스캔 가족 사실",
+            "기록 없음",
+        ),
+        "ended_at" => blank::not_applicable("진행 중 — 종료 전"),
+        _ => blank::unjudgeable(
+            format!("후보 기록에 {key} 없음"),
+            "runtime.sqlite candidate_record",
+            "칸 없음",
+        ),
+    });
+}
+
+/// Why each blank cell of a position row ([`position_row`]) is blank.
+fn reason_position(row: &mut Value) {
+    let name_why = row["blank_reason"].as_str().map(str::to_string);
+    blank::reason_nulls(row, |key| match key {
+        "symbol" | "name" => name_blank(name_why.as_deref()),
+        "mark" => blank::not_ready(
+            "이 로트에 시세 반영 전 — 러너가 아직 기준가를 받지 않음",
+            None,
+            None,
+            "",
+        ),
+        "protection_due_at" => blank::not_applicable("무장된 보호 행동 없음 — 보호 기한 없음"),
+        "x" => blank::not_applicable("이 로트는 진입 때 구조 무효선 X 를 얼리지 않음"),
+        "stop" | "initial_stop" => blank::not_applicable("이 슬리브에는 손절가가 없음"),
+        "per_share_risk" => blank::not_applicable("손절가가 없거나 본절 이상 — 1주 계획 손실 없음"),
+        _ => blank::unjudgeable(
+            format!("로트 상태에 {key} 없음"),
+            "runtime.sqlite positions",
+            "칸 없음",
+        ),
+    });
+}
+
+/// Why each blank cell of a no-trade row ([`no_trade_row`]) is blank.
+fn reason_no_trade(row: &mut Value) {
+    let name_why = row["blank_reason"].as_str().map(str::to_string);
+    blank::reason_nulls(row, |key| match key {
+        "symbol" | "name" => name_blank(name_why.as_deref()),
+        "outcome" => blank::not_ready(
+            "결과 라벨 전 — 관찰 창이 끝나야 결과(R)가 붙음",
+            None,
+            None,
+            "",
+        ),
+        _ => blank::unjudgeable(
+            format!("미진입 기록에 {key} 없음"),
+            "runtime.sqlite no_trade_records",
+            "칸 없음",
+        ),
+    });
+}
+
+/// SB-52: every list of the market model ([`auto_for`]) with its cells' reasons.
+fn reason_auto(data: &mut Map<String, Value>) {
+    for key in ["waiting", "observing"] {
+        if let Some(Value::Array(rows)) = data.get_mut(key) {
+            rows.iter_mut().for_each(reason_candidate);
+        }
+    }
+    if let Some(Value::Array(rows)) = data.get_mut("positions") {
+        rows.iter_mut().for_each(reason_position);
+    }
+    if let Some(Value::Object(no_trade)) = data.get_mut("no_trade") {
+        for key in ["by_candidate", "recent"] {
+            if let Some(Value::Array(rows)) = no_trade.get_mut(key) {
+                rows.iter_mut().for_each(reason_no_trade);
+            }
+        }
+    }
+    if let Some(Value::Array(rows)) = data.get_mut("timeline") {
+        rows.iter_mut()
+            .filter(|row| row["kind"] == "NO_TRADE")
+            .for_each(reason_no_trade);
+    }
+    if let Some(Value::Array(rows)) = data
+        .get_mut("lanes")
+        .and_then(|lanes| lanes.get_mut("open"))
+    {
+        for row in rows.iter_mut() {
+            blank::reason_nulls(row, |_| {
+                blank::not_applicable("진입 상태는 시나리오 준비(SCENARIO_READY) 레인에만 있음")
+            });
+        }
+    }
+    if let Some(Value::Array(runs)) = data.get_mut("tape").and_then(|tape| tape.get_mut("runs")) {
+        for run in runs.iter_mut() {
+            blank::reason_nulls(run, |key| match key {
+                "sealed_at" => {
+                    blank::not_ready("테이프 실행이 아직 봉인되지 않음 — 진행 중", None, None, "")
+                }
+                _ => blank::unjudgeable(
+                    format!("테이프 실행 기록에 {key} 없음"),
+                    "runtime.sqlite tape runs",
+                    "칸 없음",
+                ),
+            });
+        }
+    }
+}
+
 fn fill_row(fill: &read::Fill, read: &InstrumentMap, names: &NameIndex) -> Value {
     let market = read.market(&fill.instrument_id);
     let symbol = read.symbol(&fill.instrument_id);
@@ -1014,7 +1173,15 @@ fn control_json(control: Option<&read::Control>, view: Option<&read::ControlView
     if let Some(read::ControlView::Unreadable(why)) = view {
         return json!({
             "state": "UNREADABLE",
-            "kill": {"engaged": null, "reason": null, "actor": null, "engaged_at": null},
+            "kill": {
+                "engaged": null, "reason": null, "actor": null, "engaged_at": null,
+                "blank_reason": blank::error(
+                    "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단)",
+                    "runtime.sqlite kill_switch · human_account_control",
+                    why,
+                    None,
+                ),
+            },
             "paused": null,
             "reconcile_requested": null,
             "revision": null,
@@ -1041,8 +1208,14 @@ fn control_rows_json(control: Option<&read::Control>) -> Value {
             "reason": reason,
             "actor": actor,
             "engaged_at": at_ns(at_s.saturating_mul(1_000_000_000)),
+            "blank_reason": null,
         }),
-        None => json!({"engaged": false, "reason": null, "actor": null, "engaged_at": null}),
+        None => json!({
+            "engaged": false, "reason": null, "actor": null, "engaged_at": null,
+            "blank_reason": blank::not_applicable(
+                "킬 기록 없음 — 러너는 킬 작동 아님으로 읽음(계좌 개설 상태)",
+            ),
+        }),
     };
     let (revision, paused, reconcile, updated) = match control.human {
         Some((revision, paused, reconcile, updated)) => (
@@ -1745,6 +1918,15 @@ pub fn auto_for(
             facts.and_then(|f| f.control_views.get(&account.account_id)),
         )
     });
+    if control.is_none() {
+        data.insert(
+            "control_blank_reason".into(),
+            scope
+                .account_reason
+                .clone()
+                .map_or(Value::Null, Value::String),
+        );
+    }
     data.insert("control".into(), control.unwrap_or(Value::Null));
 
     let blank = candidate_blank(read);
@@ -1756,6 +1938,7 @@ pub fn auto_for(
         Some(reason) => {
             for key in ["lanes", "waiting", "observing", "no_trade"] {
                 data.insert(key.into(), Value::Null);
+                data.insert(format!("{key}_blank_reason"), Value::String(reason.clone()));
             }
             data.insert(
                 "candidates_blank_reason".into(),
@@ -1866,18 +2049,20 @@ pub fn auto_for(
             data.insert("positions_blank_reason".into(), Value::Null);
         }
         _ => {
-            data.insert("positions".into(), Value::Null);
-            data.insert("risk_budget".into(), Value::Null);
-            data.insert("today_realized".into(), Value::Null);
-            data.insert("valuation".into(), Value::Null);
-            data.insert("closed_positions".into(), Value::Null);
-            data.insert(
-                "positions_blank_reason".into(),
-                scope
-                    .account_reason
-                    .clone()
-                    .map_or(Value::Null, Value::String),
-            );
+            let why = scope
+                .account_reason
+                .clone()
+                .map_or(Value::Null, Value::String);
+            for key in [
+                "positions",
+                "risk_budget",
+                "today_realized",
+                "valuation",
+                "closed_positions",
+            ] {
+                data.insert(key.into(), Value::Null);
+                data.insert(format!("{key}_blank_reason"), why.clone());
+            }
         }
     }
     data.insert("today".into(), today_json(read, &scope));
@@ -1890,6 +2075,7 @@ pub fn auto_for(
     gaps.extend(broker_gaps);
     data.insert("gaps".into(), Value::Array(gaps));
     data.insert("row_defects".into(), defects_json(&defects));
+    reason_auto(&mut data);
     ModelOutput {
         data: Value::Object(data),
         files: read.files(),
@@ -2023,6 +2209,18 @@ fn account_model(
                 "blank_reason".into(),
                 reason.map_or(Value::Null, Value::String),
             );
+        }
+        if row.get("limit_price").is_some_and(Value::is_null) {
+            let reason = if row.get("order_kind").and_then(Value::as_str) == Some("MARKET") {
+                blank::not_applicable("시장가 주문 — 지정가 없음")
+            } else {
+                blank::unjudgeable(
+                    "주문 행에 지정가 없음",
+                    "execution.sqlite orders limit_price",
+                    "값 없음",
+                )
+            };
+            row.insert("limit_price_blank_reason".into(), reason);
         }
         Value::Object(row)
     };

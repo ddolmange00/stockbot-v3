@@ -32,6 +32,10 @@
       "blank_reason": "제어 기록 없음",
       "kill": {
         "actor": null,
+        "blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "킬 기록 없음 — 러너는 킬 작동 아님으로 읽음(계좌 개설 상태)"
+        },
         "engaged": false,
         "engaged_at": null,
         "reason": null
@@ -140,11 +144,19 @@
         {
           "count": 0,
           "entry_state": null,
+          "entry_state_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "진입 상태는 시나리오 준비(SCENARIO_READY) 레인에만 있음"
+          },
           "state": "DISCOVERED"
         },
         {
           "count": 1,
           "entry_state": null,
+          "entry_state_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "진입 상태는 시나리오 준비(SCENARIO_READY) 레인에만 있음"
+          },
           "state": "OBSERVING"
         },
         {
@@ -342,6 +354,10 @@
           "status": "MISSING"
         },
         "decision": null,
+        "decision_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 진입 단계·판단·주문 없음"
+        },
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
@@ -351,19 +367,53 @@
           "target": null
         },
         "ended_at": null,
+        "ended_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진행 중 — 종료 전"
+        },
         "entry_state": null,
+        "entry_state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 시나리오·진입 상태 없음"
+        },
         "family": null,
+        "family_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "러너 스캔 가족 사실",
+          "quality": "기록 없음",
+          "text": "이 종목의 스캔 가족 판정 기록 없음"
+        },
         "horizon": "DAYS",
         "instrument_id": "KR:000660",
         "last_step_at": null,
+        "last_step_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 진입 단계·판단·주문 없음"
+        },
         "last_why_not": null,
+        "last_why_not_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 진입 단계·판단·주문 없음"
+        },
         "market": "KR",
         "name": "SK하이닉스",
         "observing_at": "2023-11-14T17:13:20.000000Z",
         "order": null,
+        "order_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 진입 단계·판단·주문 없음"
+        },
         "ready_at": null,
+        "ready_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 시나리오·진입 상태 없음"
+        },
         "revision": 1,
         "scenario": null,
+        "scenario_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 시나리오·진입 상태 없음"
+        },
         "state": "OBSERVING",
         "strategy_id": "W01",
         "strategy_version": "1.0.0",
@@ -388,12 +438,20 @@
         "kill": "CLEAR",
         "lot_id": "lot-kr-1",
         "mark": null,
+        "mark_blank_reason": {
+          "code": "NOT_READY",
+          "text": "이 로트에 시세 반영 전 — 러너가 아직 기준가를 받지 않음"
+        },
         "name": "삼성전자",
         "package_version": "1.0.0",
         "per_share_risk": "50",
         "phase": "OPEN",
         "position_id": "KR-ACCT-1:lot-kr-1",
         "protection_due_at": null,
+        "protection_due_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "무장된 보호 행동 없음 — 보호 기한 없음"
+        },
         "qty": "30",
         "row_version": 1,
         "scenario_id": "scn-W01",
@@ -434,6 +492,11 @@
           "unrealized_gross": "600",
           "unrealized_net": "484",
           "unrealized_net_bp_of_cost": 161
+        },
+        "x": null,
+        "x_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 로트는 진입 때 구조 무효선 X 를 얼리지 않음"
         }
       }
     ],
@@ -510,7 +573,11 @@
           "opened_at": "2023-11-14T22:13:20.000000Z",
           "replay_mode": "SHADOW_REPLAY",
           "run_id": "run-kr-1",
-          "sealed_at": null
+          "sealed_at": null,
+          "sealed_at_blank_reason": {
+            "code": "NOT_READY",
+            "text": "테이프 실행이 아직 봉인되지 않음 — 진행 중"
+          }
         }
       ]
     },
@@ -692,6 +759,10 @@
           "status": "LIVE"
         },
         "decision": null,
+        "decision_blank_reason": {
+          "code": "NOT_READY",
+          "text": "러너가 이 후보의 진입 판단을 아직 기록하지 않음"
+        },
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": "LEVEL_MINUS_MARK_BP_OF_MARK",
@@ -713,6 +784,10 @@
           }
         },
         "ended_at": null,
+        "ended_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진행 중 — 종료 전"
+        },
         "entry_state": "WATCH",
         "family": {
           "at": "2023-11-14T17:13:20.000000Z",
@@ -721,11 +796,23 @@
         "horizon": "DAYS",
         "instrument_id": "KR:005930",
         "last_step_at": null,
+        "last_step_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진입 단계 이동 없음 — 첫 진입 상태(WATCH)에서 아직 움직이지 않음"
+        },
         "last_why_not": null,
+        "last_why_not_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진입을 거절한 기록 없음"
+        },
         "market": "KR",
         "name": "삼성전자",
         "observing_at": "2023-11-14T17:13:20.000000Z",
         "order": null,
+        "order_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진입 주문 전(ORDER_PENDING 전) — 주문 없음"
+        },
         "ready_at": "2023-11-14T18:13:20.000000Z",
         "revision": 2,
         "scenario": {
@@ -746,6 +833,10 @@
           "scenario_id": "scn-kr-1",
           "stop": "68500",
           "structure_floor": null,
+          "structure_floor_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 시나리오는 구조 무효선 X 를 얼리지 않음 — 구조 시나리오(SWING_SCENARIO_FACTORY_V2) 아님"
+          },
           "target": "76000",
           "wait_label": "M15 종가 돌파"
         },

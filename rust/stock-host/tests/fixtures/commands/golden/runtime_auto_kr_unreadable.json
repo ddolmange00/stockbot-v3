@@ -32,6 +32,12 @@
       "blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단): invalid field human control persistence: missing/contradictory authoritative kill state",
       "kill": {
         "actor": null,
+        "blank_reason": {
+          "code": "ERROR",
+          "message": "invalid field human control persistence: missing/contradictory authoritative kill state",
+          "source": "runtime.sqlite kill_switch · human_account_control",
+          "text": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단)"
+        },
         "engaged": null,
         "engaged_at": null,
         "reason": null
@@ -105,9 +111,12 @@
       }
     ],
     "lanes": null,
+    "lanes_blank_reason": "배포 설정(--shadow-config)이 없어 후보의 시장을 정할 수 없음",
     "market": "KR",
     "no_trade": null,
+    "no_trade_blank_reason": "배포 설정(--shadow-config)이 없어 후보의 시장을 정할 수 없음",
     "observing": null,
+    "observing_blank_reason": "배포 설정(--shadow-config)이 없어 후보의 시장을 정할 수 없음",
     "positions": [],
     "positions_blank_reason": null,
     "risk_budget": {
@@ -205,7 +214,8 @@
       "unrealized_net": null,
       "unrealized_net_bp_of_book": null
     },
-    "waiting": null
+    "waiting": null,
+    "waiting_blank_reason": "배포 설정(--shadow-config)이 없어 후보의 시장을 정할 수 없음"
   },
   "files": []
 }

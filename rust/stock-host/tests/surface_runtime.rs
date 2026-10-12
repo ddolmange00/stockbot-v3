@@ -868,16 +868,14 @@ fn golden_runner_models_for_both_markets() {
     let us = runtime::auto(&read, "US", &fx.names);
     model_golden("runtime_auto_kr", &kr, &state);
     model_golden("runtime_auto_us", &us, &state);
-    model_golden(
-        "runtime_account_kr",
-        &runtime::account(&read, "KR", &fx.names),
-        &state,
-    );
-    model_golden(
-        "runtime_account_us",
-        &runtime::account(&read, "US", &fx.names),
-        &state,
-    );
+    reasoned("runtime_auto_kr", &kr.data);
+    reasoned("runtime_auto_us", &us.data);
+    let account_kr = runtime::account(&read, "KR", &fx.names);
+    let account_us = runtime::account(&read, "US", &fx.names);
+    model_golden("runtime_account_kr", &account_kr, &state);
+    model_golden("runtime_account_us", &account_us, &state);
+    reasoned("runtime_account_kr", &account_kr.data);
+    reasoned("runtime_account_us", &account_us.data);
     model_golden("runtime_health", &runtime::system(&read), &state);
     let safety_runner = normalized(&runtime::runner_block(&read), &state);
     golden("safety_runner_rust", &safety_runner);
@@ -2120,12 +2118,13 @@ fn the_paper_models_read_execds_status_the_fills_and_the_shadow_book() {
             .iter()
             .any(|r| r["source"] == "VENUE_MANUAL_INTERVENTION" && r["intent_id"] == "i-manual")
     );
-    paper_golden(
+    let paper_kr = paper_golden(
         "runtime_paper_kr",
         runtime::paper::paper_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US),
         &fx.world.dir.0,
         &paper.dir.0,
     );
+    reasoned("runtime_paper_kr", &paper_kr);
     let ret = &data["contest"]["return"];
     assert_eq!(ret["inputs"]["deposit"]["value"], "96000000");
     if ret["inputs"]["holdings_value"]["value"].is_null() {

@@ -52,6 +52,10 @@
       "blank_reason": "제어 기록 없음",
       "kill": {
         "actor": null,
+        "blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "킬 기록 없음 — 러너는 킬 작동 아님으로 읽음(계좌 개설 상태)"
+        },
         "engaged": false,
         "engaged_at": null,
         "reason": null
@@ -154,6 +158,10 @@
         "instrument_id": "KR:005930",
         "intent_id": "i-kr-1",
         "limit_price": null,
+        "limit_price_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시장가 주문 — 지정가 없음"
+        },
         "name": "삼성전자",
         "order_id": "i-kr-1",
         "order_kind": "MARKET",
