@@ -91,6 +91,11 @@ pub struct ScenarioCoordinates {
     /// the field existed reads and writes exactly as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     structure_floor: Option<Price>,
+    /// STR-32 `PB-PULL`: the ladder's legs below the entry on evidence bands,
+    /// fixed at discovery ([`ScenarioCoordinates::with_ladder_legs`]). Absent
+    /// from the document when empty, as `structure_floor`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ladder_legs: Vec<Price>,
 }
 
 /// Untrusted on-the-wire shape of [`ScenarioCoordinates`].
@@ -104,6 +109,8 @@ struct ScenarioCoordinatesWire {
     expiry_at_ns: i64,
     #[serde(default)]
     structure_floor: Option<Price>,
+    #[serde(default)]
+    ladder_legs: Vec<Price>,
 }
 
 impl TryFrom<ScenarioCoordinatesWire> for ScenarioCoordinates {
@@ -117,9 +124,14 @@ impl TryFrom<ScenarioCoordinatesWire> for ScenarioCoordinates {
             wire.wait_label,
             wire.expiry_at_ns,
         )?;
-        match wire.structure_floor {
-            None => Ok(coordinates),
-            Some(floor) => coordinates.with_structure_floor(floor),
+        let coordinates = match wire.structure_floor {
+            None => coordinates,
+            Some(floor) => coordinates.with_structure_floor(floor)?,
+        };
+        if wire.ladder_legs.is_empty() {
+            Ok(coordinates)
+        } else {
+            coordinates.with_ladder_legs(wire.ladder_legs)
         }
     }
 }
@@ -173,6 +185,7 @@ impl ScenarioCoordinates {
             wait_label,
             expiry_at_ns,
             structure_floor: None,
+            ladder_legs: Vec::new(),
         })
     }
 
@@ -203,6 +216,47 @@ impl ScenarioCoordinates {
             structure_floor: Some(floor),
             ..self
         })
+    }
+
+    /// The same coordinates with a laddered pullback's legs below the entry
+    /// (STR-32 §2 `PB-PULL`, `SETUP_SCENARIO_FACTORY_V2`): one or two prices,
+    /// strictly descending, each strictly below the entry and strictly above
+    /// the structure floor `X` — which must be set first — so above the stop
+    /// too. Fixed before entry like every coordinate.
+    pub fn with_ladder_legs(self, legs: Vec<Price>) -> Result<ScenarioCoordinates, DomainError> {
+        let refuse = |reason: &str| DomainError::InvalidField {
+            field: "scenario.coordinates.ladder_legs".to_string(),
+            reason: reason.to_string(),
+        };
+        let Some(floor) = self.structure_floor else {
+            return Err(refuse("need the structure floor"));
+        };
+        if legs.is_empty() || legs.len() > 2 {
+            return Err(refuse("must hold one or two legs"));
+        }
+        let mut above = self.entry;
+        for leg in &legs {
+            let leg = positive_price("scenario.coordinates.ladder_legs", *leg)?;
+            let scale = leg.scale().max(above.scale()).max(floor.scale());
+            let raw = leg.normalize_to(scale)?.raw();
+            if raw >= above.normalize_to(scale)?.raw() {
+                return Err(refuse("must descend strictly from the entry"));
+            }
+            if raw <= floor.normalize_to(scale)?.raw() {
+                return Err(refuse("must lie above the structure floor"));
+            }
+            above = leg;
+        }
+        Ok(ScenarioCoordinates {
+            ladder_legs: legs,
+            ..self
+        })
+    }
+
+    /// The ladder's legs below the entry ([`ScenarioCoordinates::with_ladder_legs`]);
+    /// empty when the factory chose none (the planner's setup geometry then).
+    pub fn ladder_legs(&self) -> &[Price] {
+        &self.ladder_legs
     }
 
     /// Planned entry price.

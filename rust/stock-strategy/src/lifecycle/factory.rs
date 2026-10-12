@@ -705,6 +705,7 @@ pub fn swing_v1_at(
             target_price: None,
             expiry_at_ns,
             structure_floor: Some(floor),
+            ladder_legs: Vec::new(),
         },
         provenance: provenance(
             factory,
@@ -805,6 +806,7 @@ pub fn swing_v2_at(
             target_price: None,
             expiry_at_ns,
             structure_floor: Some(x),
+            ladder_legs: Vec::new(),
         },
         provenance: provenance(
             factory,
@@ -981,6 +983,7 @@ fn setup_facts(
             target_price: None,
             expiry_at_ns,
             structure_floor: Some(x),
+            ladder_legs: Vec::new(),
         },
         provenance: SwingProvenance {
             factory,

@@ -1662,6 +1662,7 @@ impl ScenarioWire {
                 target_price: self.target_price,
                 expiry_at_ns: self.expiry_at_ns,
                 structure_floor: self.structure_floor,
+                ladder_legs: Vec::new(),
             },
             self.at,
         )

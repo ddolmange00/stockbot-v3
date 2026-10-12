@@ -130,6 +130,7 @@ fn s04_facts() -> ScenarioFacts {
         target_price: Some(fixed(12_000)),
         expiry_at_ns: T0 + 1_000,
         structure_floor: None,
+        ladder_legs: Vec::new(),
     }
 }
 
@@ -1460,6 +1461,7 @@ fn a_declared_coordinate_needs_its_fact_and_an_absent_one_takes_none() {
     // A structure level is the stop's own: none without a stop.
     let floor_without_stop = ScenarioFacts {
         structure_floor: Some(fixed(9_500)),
+        ladder_legs: Vec::new(),
         ..acc_facts.clone()
     };
     assert_eq!(
@@ -1472,12 +1474,14 @@ fn a_declared_coordinate_needs_its_fact_and_an_absent_one_takes_none() {
     // Beside the stop it is carried into the envelope, strictly above it.
     let floored = ScenarioFacts {
         structure_floor: Some(fixed(9_900)),
+        ladder_legs: Vec::new(),
         ..s04_facts()
     };
     let envelope = on_candidate_ready(record, &floored, &S04).expect("a floored scenario");
     assert_eq!(envelope.coordinates().structure_floor(), Some(fixed(9_900)));
     let at_the_stop = ScenarioFacts {
         structure_floor: Some(fixed(9_800)),
+        ladder_legs: Vec::new(),
         ..s04_facts()
     };
     assert_eq!(
