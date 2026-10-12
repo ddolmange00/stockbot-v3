@@ -24,6 +24,7 @@
 //! | `daily_values` | `daily_values.v1` | [`daily_values_schema`] — per-session values beside the bars, keyed by ticker |
 //! | `investor_flows` | `investor_flows.v1` | [`investor_flows_schema`] — KR sessions by investor type, keyed by ticker (DAT-29) |
 //! | `break_verdicts` | `break_verdicts.v1` | [`break_verdicts_schema`] — fact-checked verdicts on close-ratio breaks, keyed by permanent id (owner 2026-10-10) |
+//! | `volume_profiles` | `volume_profiles.v1` | [`volume_profiles_schema`] — one ticker's regular-session volume at price per session, one `List<Int64>` column (STR-32 §1-1 E2) |
 //! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
 //! | `quotes` | `quotes.v2` | [`quotes_schema_v2`] — additive top-five depth sums |
 //! | `vi_state` | `vi_state.v1` | [`vi_state_schema_v1`] — the collector's polled KRX VI state (`stock_stream::vi`) |
@@ -64,7 +65,7 @@ use stock_domain::arrow_schema::{
     Timeframe, bars_schema, bars_schema_v2, break_verdicts_schema, candidates_schema,
     corporate_actions_schema, daily_values_schema, decisions_schema, events_schema,
     features_schema, fundamentals_schema, investor_flows_schema, relations_schema,
-    symbol_master_schema,
+    symbol_master_schema, volume_profiles_schema,
 };
 use stock_domain::canonical;
 use stock_domain::feature_rows;
@@ -130,6 +131,9 @@ pub const INVESTOR_FLOWS_V1: &str = "investor_flows.v1";
 /// Fact-checked verdicts on close-ratio breaks, first contract
 /// (`stock_domain::canonical::BREAK_VERDICTS_DATASET`, owner decision 2026-10-10).
 pub const BREAK_VERDICTS_V1: &str = "break_verdicts.v1";
+/// Regular-session volume at price per ticker and session, first contract
+/// (`stock_domain::canonical::VOLUME_PROFILES_DATASET`, STR-32 §1-1 E2).
+pub const VOLUME_PROFILES_V1: &str = "volume_profiles.v1";
 /// End-of-second top of book of the HOT stream, first contract
 /// (`stock_stream::quotes`).
 pub const QUOTES_V1: &str = "quotes.v1";
@@ -144,7 +148,7 @@ pub const VI_STATE_DATASET: &str = "vi_state";
 pub const VI_STATE_V1: &str = "vi_state.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 39] = [
+pub const KNOWN: [(&str, &[&str]); 40] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -175,6 +179,7 @@ pub const KNOWN: [(&str, &[&str]); 39] = [
     (canonical::DAILY_VALUES_DATASET, &[DAILY_VALUES_V1]),
     (canonical::INVESTOR_FLOWS_DATASET, &[INVESTOR_FLOWS_V1]),
     (canonical::BREAK_VERDICTS_DATASET, &[BREAK_VERDICTS_V1]),
+    (canonical::VOLUME_PROFILES_DATASET, &[VOLUME_PROFILES_V1]),
     ("quotes", &[QUOTES_V1, QUOTES_V2]),
     // The collector's polled KRX VI state: what the runner's §5-1 X-3 hold reads.
     (VI_STATE_DATASET, &[VI_STATE_V1]),
@@ -378,6 +383,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (canonical::DAILY_VALUES_DATASET, DAILY_VALUES_V1) => Ok(daily_values_schema()),
         (canonical::INVESTOR_FLOWS_DATASET, INVESTOR_FLOWS_V1) => Ok(investor_flows_schema()),
         (canonical::BREAK_VERDICTS_DATASET, BREAK_VERDICTS_V1) => Ok(break_verdicts_schema()),
+        (canonical::VOLUME_PROFILES_DATASET, VOLUME_PROFILES_V1) => Ok(volume_profiles_schema()),
         ("quotes", QUOTES_V1) => Ok(quotes_schema_v1()),
         ("quotes", QUOTES_V2) => Ok(quotes_schema_v2()),
         (VI_STATE_DATASET, VI_STATE_V1) => Ok(vi_state_schema_v1()),
@@ -427,30 +433,57 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
     }
 }
 
-/// Row rules a `dataset` declares beyond its field list, over **all batches of
-/// one commit** and against the partition they are addressed to.
-///
-/// Returns `Ok(())` for a dataset that has none — `bars` geometry is owned by
-/// `stock_data::bar::Bar` at the producer, and `candidates`/`decisions` are
-/// engine output whose invariants were already enforced by the types that
-/// produced them. The three canonical **source** datasets and `features` are
-/// different: their rows come from outside (a collector job writes market-scope
-/// features), so the boundary that writes them is where a violation has to
-/// stop.
-///
-/// The whole request is checked at once, not batch by batch: a commit writes
-/// every batch into one partition, so a duplicate-identity rule applied per
-/// batch would be satisfied by splitting the two offending rows across two
-/// batches. Row positions in the message are counted across the request.
-///
-/// A violation is an [`LakeError::InvalidArgument`] naming the row and the
-/// column (`events.rows[7].available_at_ns`), never a dropped row.
-pub fn validate_rows(
+/// Datasets whose rows carry **no rules beyond their field list**, by design:
+/// `bars` geometry is owned by `stock_data::bar::Bar` at the producer,
+/// `candidates`/`decisions` are engine output whose invariants the producing
+/// types enforced, and the collector and analysis datasets are written by one
+/// producer each against its own types. Every other dataset in [`KNOWN`] has
+/// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
+/// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
+/// new dataset cannot slip through with no validation at all).
+pub const NO_ROW_RULES: [&str; 31] = [
+    "bars",
+    BARS_EXT_DATASET,
+    BARS_REST_DATASET,
+    BARS_REST_EXT_DATASET,
+    "candidates",
+    "decisions",
+    "symbol_master",
+    "quotes",
+    VI_STATE_DATASET,
+    INSTRUMENT_REFERENCE_DATASET,
+    FUNDAMENTAL_PERIODS_DATASET,
+    ANALYSIS_UNIVERSE_DATASET,
+    ANALYSIS_EVALUATIONS_DATASET,
+    ANALYSIS_DEEP_DATASET,
+    FILING_DOCUMENTS_DATASET,
+    FILING_DIGESTS_DATASET,
+    PROVIDER_CACHE_DATASET,
+    CHART_SERIES_DATASET,
+    CHART_LATEST_DATASET,
+    ANALYSIS_SCORES_DATASET,
+    ANALYSIS_SCORES_HISTORY_DATASET,
+    ANALYSIS_ARTIFACTS_DATASET,
+    KNOWLEDGE_EVENTS_DATASET,
+    EDGE_EVENTS_DATASET,
+    EDGE_STATS_DATASET,
+    SETUP_EVENTS_DATASET,
+    CORE_SCREEN_DATASET,
+    CORE_SCREEN_ROWS_DATASET,
+    TAG_EDGE_OBS_DATASET,
+    TAG_EDGE_STATS_DATASET,
+    ACC_INPUTS_DATASET,
+];
+
+/// The row rules of a `dataset` that declares some — `None` when it declares
+/// none (a dataset of [`NO_ROW_RULES`], or one this build does not know).
+/// The one place the datasets with rules are named.
+pub(crate) fn dataset_rules(
     dataset: &str,
     partition: &str,
     batches: &[RecordBatch],
-) -> Result<(), LakeError> {
-    let checked = match dataset {
+) -> Option<Result<(), stock_domain::error::DomainError>> {
+    Some(match dataset {
         canonical::FUNDAMENTALS_DATASET => canonical::validate_fundamentals_batches(batches)
             .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
         canonical::EVENTS_DATASET => canonical::validate_events_batches(batches)
@@ -467,13 +500,49 @@ pub fn validate_rows(
             .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
         canonical::BREAK_VERDICTS_DATASET => canonical::validate_break_verdicts_batches(batches)
             .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
+        canonical::VOLUME_PROFILES_DATASET => canonical::validate_volume_profiles_batches(batches)
+            .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
         FEATURES_DATASET => feature_rows::validate_features_batches(batches)
             .and_then(|()| feature_rows::validate_features_partition(partition, batches)),
-        _ => return Ok(()),
-    }
-    .map_err(|err| domain_err(dataset, err));
+        _ => return None,
+    })
+}
 
-    checked?;
+/// Row rules a `dataset` declares beyond its field list, over **all batches of
+/// one commit** and against the partition they are addressed to
+/// ([`dataset_rules`]).
+///
+/// A dataset of [`NO_ROW_RULES`] has none and passes. The canonical **source**
+/// datasets, `volume_profiles` and `features` are different: their rows come
+/// from outside or from a job (a collector job writes market-scope features),
+/// so the boundary that writes them is where a violation has to stop. A
+/// dataset with neither rules nor a place in [`NO_ROW_RULES`] is refused — the
+/// silent "no rules" of a forgotten arm was a hole (lead 46 2026-10-13).
+///
+/// The whole request is checked at once, not batch by batch: a commit writes
+/// every batch into one partition, so a duplicate-identity rule applied per
+/// batch would be satisfied by splitting the two offending rows across two
+/// batches. Row positions in the message are counted across the request.
+///
+/// A violation is an [`LakeError::InvalidArgument`] naming the row and the
+/// column (`events.rows[7].available_at_ns`), never a dropped row.
+pub fn validate_rows(
+    dataset: &str,
+    partition: &str,
+    batches: &[RecordBatch],
+) -> Result<(), LakeError> {
+    let Some(checked) = dataset_rules(dataset, partition, batches) else {
+        if NO_ROW_RULES.contains(&dataset) {
+            return Ok(());
+        }
+        return Err(LakeError::InvalidArgument {
+            field: dataset.to_string(),
+            reason: "the dataset declares no row rules and is not listed in NO_ROW_RULES — \
+                     add its arm to dataset_rules (or, if it truly has none, list it)"
+                .to_string(),
+        });
+    };
+    checked.map_err(|err| domain_err(dataset, err))?;
     if dataset == canonical::EVENTS_DATASET {
         validate_canonical_json(batches, "events", "payload_json")?;
     }
@@ -613,4 +682,38 @@ pub fn compare_fields(expected: &Schema, found: &Schema, context: &str) -> Resul
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every dataset this build knows either has row rules ([`dataset_rules`])
+    /// or is listed in [`NO_ROW_RULES`] — exactly one of the two. A dataset
+    /// added to [`KNOWN`] without either fails here, and would be refused at
+    /// commit, instead of committing with no validation at all (lead 46
+    /// 2026-10-13: the silent `_ => Ok(())` this replaced).
+    #[test]
+    fn every_known_dataset_declares_its_row_rules() {
+        for (dataset, _) in KNOWN {
+            let rules = dataset_rules(dataset, "market=KR/period=2026-09", &[]).is_some();
+            let listed = NO_ROW_RULES.contains(&dataset);
+            assert!(
+                rules != listed,
+                "{dataset}: has rules = {rules}, listed without rules = {listed} — exactly one"
+            );
+        }
+        for dataset in NO_ROW_RULES {
+            assert!(
+                known_versions(dataset).is_some(),
+                "{dataset} is listed in NO_ROW_RULES but not in KNOWN"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dataset_with_neither_rules_nor_a_listing_is_refused() {
+        assert!(validate_rows("not_a_dataset", "market=KR/period=2026", &[]).is_err());
+        assert!(validate_rows("bars", "market=KR/tf=D1/period=2026-09", &[]).is_ok());
+    }
 }

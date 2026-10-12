@@ -55,6 +55,9 @@ use stock_data::structure::swings::{
     Swing, SwingKind, SwingParams, contraction_depths as kernel_depths,
     detect_swings as kernel_swings, nearest_swing_levels as kernel_nearest,
 };
+use stock_data::structure::volume_profile::{
+    VpParams, VpSource, profile_levels, session_profile as kernel_session_profile,
+};
 use stock_data::tick;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
@@ -1320,7 +1323,93 @@ fn daily_series_integrity(
 // ── 등록 ────────────────────────────────────────────────────────────────────
 
 /// 커널 함수를 `stockcore` 모듈에 등록한다.
+/// `stock_data::structure::volume_profile::session_profile` — one session's
+/// regular-session volume at price on the tick at its high (the
+/// `volume_profiles.v1` row's grid and bins), plus the default levels' POC and
+/// value-area bins (the overlap check compares them). The session's
+/// regular-session bars come as columns, oldest first (`ts_ns` = bar start,
+/// prices raw at `scale`) — a 5-year archive is ~250M bars, so no dict per bar.
+/// `None` when no volume landed.
+#[pyfunction]
+#[pyo3(signature = (market, bar_source, ts_ns, open, high, low, close, volume, scale))]
+#[allow(clippy::too_many_arguments)]
+fn volume_profile_session(
+    py: Python<'_>,
+    market: &str,
+    bar_source: &str,
+    ts_ns: Vec<i64>,
+    open: Vec<i64>,
+    high: Vec<i64>,
+    low: Vec<i64>,
+    close: Vec<i64>,
+    volume: Vec<i64>,
+    scale: u8,
+) -> PyResult<Py<PyAny>> {
+    let market = market_of(market)?;
+    let source = match bar_source {
+        "M1" => VpSource::M1,
+        "M5" => VpSource::M5,
+        other => {
+            return Err(PyValueError::new_err(format!(
+                "bar_source 는 M1 또는 M5 다: {other}"
+            )));
+        }
+    };
+    let n = ts_ns.len();
+    if [open.len(), high.len(), low.len(), close.len(), volume.len()]
+        .iter()
+        .any(|&len| len != n)
+    {
+        return Err(PyValueError::new_err(
+            "ts_ns·open·high·low·close·volume 의 길이가 같아야 한다",
+        ));
+    }
+    let bars = (0..n)
+        .map(|k| {
+            Bar::new(
+                ts_ns[k],
+                price_of(open[k], scale)?,
+                price_of(high[k], scale)?,
+                price_of(low[k], scale)?,
+                price_of(close[k], scale)?,
+                volume[k],
+            )
+            .map_err(err)
+        })
+        .collect::<PyResult<Vec<Bar>>>()?;
+    let Some(profile) = kernel_session_profile(market, source, &bars).map_err(err)? else {
+        return Ok(py.None());
+    };
+    let Some(first_bin) = profile.first_bin() else {
+        return Ok(py.None());
+    };
+    let Some(levels) = profile_levels(&profile, &VpParams::default()).map_err(err)? else {
+        return Ok(py.None());
+    };
+    let bin = profile.grid().bin();
+    let volumes = profile
+        .volumes()
+        .iter()
+        .map(|&v| i64::try_from(v).map_err(err))
+        .collect::<PyResult<Vec<i64>>>()?;
+    let total = i64::try_from(profile.total_volume()).map_err(err)?;
+    let d = PyDict::new(py);
+    d.set_item("price_scale", profile.grid().price_scale())?;
+    d.set_item("bin_width", bin)?;
+    d.set_item("first_bin", first_bin)?;
+    d.set_item("volumes", volumes)?;
+    d.set_item("total_volume", total)?;
+    d.set_item("session_bars", profile.bars())?;
+    d.set_item("first_bar_ns", profile.first_ns())?;
+    d.set_item("last_bar_ns", profile.last_ns())?;
+    d.set_item("poc_bin", levels.poc.bin)?;
+    d.set_item("val_bin", levels.val.raw().div_euclid(bin))?;
+    d.set_item("vah_bin", levels.vah.raw().div_euclid(bin) - 1)?;
+    Ok(d.into_any().unbind())
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(volume_profile_session, m)?)?;
     m.add_function(wrap_pyfunction!(calendar_session_hours, m)?)?;
     m.add_function(wrap_pyfunction!(calendar_session_hours_many, m)?)?;
     m.add_function(wrap_pyfunction!(atr, m)?)?;

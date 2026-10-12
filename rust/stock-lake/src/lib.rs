@@ -75,6 +75,7 @@ pub mod price_basis;
 pub mod reader;
 pub mod recover;
 pub mod schema;
+pub mod volume_profiles;
 
 pub use commit::{
     CommitRequest, FailPoint, HEARTBEAT_ROWS, commit_partition, commit_partition_locked,

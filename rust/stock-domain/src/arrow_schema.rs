@@ -496,6 +496,46 @@ pub fn break_verdicts_schema() -> Schema {
     ])
 }
 
+/// One instrument's regular-session volume at price for one session
+/// (`volume_profiles.v1`, `crate::canonical::volume_profiles` — the grid, the
+/// one list column and the clocks). `volumes` holds bin `first_bin + k` at
+/// position `k`; its items are never NULL (the list field is declared
+/// nullable only because that is Arrow's default list item field, so a
+/// writer's list and the contract compare equal).
+pub fn volume_profiles_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("profile_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        // The raw ticker the `bars` dataset is keyed by (`id_scheme` = TICKER).
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("id_scheme", DataType::Utf8, false),
+        Field::new("session_date", DataType::Date32, false),
+        Field::new("bar_source", DataType::Utf8, false),
+        Field::new("price_scale", DataType::UInt8, false),
+        Field::new("bin_width", DataType::Int64, false),
+        Field::new("first_bin", DataType::Int64, false),
+        Field::new(
+            "volumes",
+            DataType::List(std::sync::Arc::new(Field::new_list_field(
+                DataType::Int64,
+                true,
+            ))),
+            false,
+        ),
+        Field::new("total_volume", DataType::Int64, false),
+        Field::new("session_bars", DataType::UInt32, false),
+        Field::new("first_bar_ns", DataType::Int64, false),
+        Field::new("last_bar_ns", DataType::Int64, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("source_revision", DataType::Utf8, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("quality", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+        Field::new("supersedes", DataType::Utf8, true),
+    ])
+}
+
 /// Durable decision transitions (`ARCHITECTURE.md` §8 event sourcing).
 ///
 /// `ordering_seq` is the causal engine sequence; the four `pit_*` columns keep
