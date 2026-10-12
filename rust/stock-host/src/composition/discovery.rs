@@ -1697,7 +1697,7 @@ fn compose_momentum(
     match setup_scenario_v2(package.ir, record, &inputs, calendar) {
         Ok(scenario) if scenario.scenario.facts.expiry_at_ns <= now => ended("FIRED_AT_THE_CLOSE"),
         Ok(scenario) => {
-            let note = scenario_note(record, view.market, &scenario);
+            let note = scenario_note(record, market, &scenario);
             Step::AttachNoted(scenario.scenario.facts, note)
         }
         Err(refusal) => Step::Close(

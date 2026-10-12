@@ -266,13 +266,27 @@ pub fn demand_with(
     pending: &mut PendingMemory,
 ) -> (Vec<HotDemandEntry>, Vec<UnplacedDemand>) {
     let mut pending_seen: BTreeMap<String, PendingSeen> = BTreeMap::new();
-    let triggers: BTreeMap<&str, Timeframe> = scan
+    let triggers: BTreeMap<&str, (Timeframe, Timeframe)> = scan
         .stepping_packages()
         // The price conditions' timeframe (STR-32 WP2: `entry.price_tf`,
         // else `trigger_tf`): the close a distance is measured from and the
         // bar a pending entry is held for.
         .map(|(strategy, ir)| (strategy, (ir.entry.price_timeframe(), ir.entry.trigger_tf)))
         .collect();
+    // The lane a candidate's price conditions read: decision ③ — a US candidate reads its
+    // trigger TF until SB-47 (`playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF`), every other
+    // its price TF. One rule for the pending-entry hold and the distance below.
+    let price_lane = |strategy: &str, instrument: &str| -> Option<Timeframe> {
+        triggers.get(strategy).map(|&(price, trigger)| {
+            if market_of(instrument) == Some(MarketId::Us)
+                && stock_data::structure::playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF
+            {
+                trigger
+            } else {
+                price
+            }
+        })
+    };
     let mut entries = Vec::new();
     let mut unplaced = Vec::new();
     let mut seen_now: BTreeMap<(String, &'static str), i64> = BTreeMap::new();
@@ -321,9 +335,8 @@ pub fn demand_with(
             (_, Some(EntryState::Active)) => continue,
             (_, Some(EntryState::OrderPending)) => DemandReason::PendingOrder,
             (CandidateState::ScenarioReady, entry) => {
-                let hold_ns = triggers
-                    .get(record.id().strategy_id())
-                    .and_then(|tf| fixed_width_ns(*tf));
+                let hold_ns = price_lane(record.id().strategy_id(), record.id().instrument_id())
+                    .and_then(fixed_width_ns);
                 if pending.judge(
                     &mut pending_seen,
                     record.id().as_str(),
@@ -346,19 +359,7 @@ pub fn demand_with(
             _ => record.created().decision_at_ns(),
         };
         let known = hints(record);
-        // Decision ③: a US candidate's price conditions read its trigger TF
-        // until SB-47 (`playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF`).
-        let tf = triggers
-            .get(record.id().strategy_id())
-            .map(|&(price, trigger)| {
-                if market_of(&instrument) == Some(MarketId::Us)
-                    && stock_data::structure::playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF
-                {
-                    trigger
-                } else {
-                    price
-                }
-            });
+        let tf = price_lane(record.id().strategy_id(), &instrument);
         let (priority, measured) = match (reason, record.state()) {
             (
                 DemandReason::EntryNearCandidate | DemandReason::PendingEntry,

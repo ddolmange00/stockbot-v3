@@ -5703,7 +5703,7 @@ impl Runner {
                 instrument,
                 session,
                 cutoff,
-                actions.and_then(Result::ok).as_ref(),
+                actions.and_then(|read| read.ok()).as_ref(),
             ),
         };
         let (floor, own_floor) = match market {
