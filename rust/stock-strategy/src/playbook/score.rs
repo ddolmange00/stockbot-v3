@@ -60,7 +60,7 @@ use crate::policy_params::PPM;
 
 /// Rule version of this module (bump on any change of a table, anchor,
 /// boundary or tier).
-pub const SCORE_RULE: &str = "playbook_score.2026-10-13.4";
+pub const SCORE_RULE: &str = "playbook_score.2026-10-13.5";
 
 /// Grade boundaries in ppm of score [U].
 pub const GRADE_A_MIN_PPM: u32 = 750_000;
@@ -394,6 +394,98 @@ pub static REV: [Indicator; 11] = [
     row("sector_heat", SECTOR_RS_STRENGTH, 50_000, -1.0, 1.0),
 ];
 
+/// PB-BRK in a `RANGE` regime (STR-32 §0-3 4, 정민님 05:1x: "돌파의 거래량 가중은 상승추세 0.25·박스
+/// 0.35"): the breakout volume 0.2975 (0.35 × 0.85), the two RS rows giving it up [U].
+pub static BRK_RANGE: [Indicator; 13] = [
+    // [U] 1.0× = an ordinary minute, 3.0× = a full-conviction breakout.
+    row("rvol_tod", RVOL_TOD, 297_500, 1.0, 3.0),
+    // [U] one contraction = no tightening, four = a complete VCP.
+    row("base_quality", BASE_CONTRACTIONS, 56_667, 1.0, 4.0),
+    // [U] 15 % last contraction = loose, 3 % = tight.
+    row("base_quality", BASE_LAST_CONTRACTION_PCT, 56_667, 15.0, 3.0),
+    // [U] last contraction at average volume = no dry-up, 0.4× = dried up.
+    row("base_quality", BASE_VOLUME_DRYUP_RATIO, 56_666, 1.0, 0.4),
+    // [U] in line with the market = 0, +20 pp over 3M = 1.
+    row("relative_strength", RS_3M_VS_MARKET_PP, 42_500, 0.0, 20.0),
+    // [U] in line with the sector = 0, +10 pp over 3M = 1.
+    row("relative_strength", RS_3M_VS_SECTOR_PP, 42_500, 0.0, 10.0),
+    // [U] index 5 % under its SMA200 = 0, 5 % over = 1.
+    row(
+        "regime_breadth",
+        REGIME_INDEX_VS_SMA200_PCT,
+        63_750,
+        -5.0,
+        5.0,
+    ),
+    // [U] 30 % of members over SMA50 = 0, 70 % = 1.
+    row(
+        "regime_breadth",
+        BREADTH_ABOVE_SMA50_PCT,
+        63_750,
+        30.0,
+        70.0,
+    ),
+    // [U] mid-bar close = 0, close at the high = 1 (upper third ≈ 0.33).
+    row("close_location", BREAKOUT_CLOSE_LOCATION, 85_000, 0.5, 1.0),
+    // [U] at the pivot = 1, the 5 % chase cap = 0.
+    row("pivot_distance", ENTRY_PIVOT_DISTANCE_PCT, 85_000, 5.0, 0.0),
+    // §0-3 sector heat (정민님 2026-10-13 05:3x, 02's producers): every playbook,
+    // 0.15 in all, the other rows scaled by 0.85 [U].
+    row("sector_heat", SECTOR_RETURN_TODAY_PCT, 50_000, 0.0, 5.0),
+    row("sector_heat", SECTOR_HOT_COUNT, 50_000, 0.0, 3.0),
+    row("sector_heat", SECTOR_RS_STRENGTH, 50_000, -1.0, 1.0),
+];
+
+/// PB-REV in a `DOWNTREND` regime (§0-3 4: "반등의 투매 거래량은 하락추세에서 올린다"): the
+/// capitulation volume 0.34, the two zone rows giving it up [U].
+pub static REV_DOWNTREND: [Indicator; 11] = [
+    // [U] 1.5× the 50-session mean = 0, 4× = 1.
+    row(
+        "capitulation_volume",
+        CAPITULATION_VOLUME_MULTIPLE,
+        340_000,
+        1.5,
+        4.0,
+    ),
+    // [U] as PB-BRK-PB.
+    row(
+        "reclaim_strength",
+        M5_RECLAIM_STRENGTH_ATR,
+        170_000,
+        0.0,
+        1.0,
+    ),
+    // [U] as PB-PULL.
+    row("zone_strength", ZONE_EVIDENCE_COUNT, 42_500, 1.0, 4.0),
+    // [U] as PB-PULL.
+    row("zone_strength", ZONE_TIMEFRAME_COUNT, 42_500, 1.0, 3.0),
+    // [U] as PB-BRK.
+    row(
+        "regime_breadth",
+        REGIME_INDEX_VS_SMA200_PCT,
+        63_750,
+        -5.0,
+        5.0,
+    ),
+    // [U] as PB-BRK.
+    row(
+        "regime_breadth",
+        BREADTH_ABOVE_SMA50_PCT,
+        63_750,
+        30.0,
+        70.0,
+    ),
+    // [U] as PB-BRK.
+    row("relative_strength", RS_3M_VS_MARKET_PP, 63_750, 0.0, 20.0),
+    // [U] as PB-BRK.
+    row("relative_strength", RS_3M_VS_SECTOR_PP, 63_750, 0.0, 10.0),
+    // §0-3 sector heat (정민님 2026-10-13 05:3x, 02's producers): every playbook,
+    // 0.15 in all, the other rows scaled by 0.85 [U].
+    row("sector_heat", SECTOR_RETURN_TODAY_PCT, 50_000, 0.0, 5.0),
+    row("sector_heat", SECTOR_HOT_COUNT, 50_000, 0.0, 3.0),
+    row("sector_heat", SECTOR_RS_STRENGTH, 50_000, -1.0, 1.0),
+];
+
 /// PB-MOM. §0-2: volume surge = time-of-day RVOL 0.25 · rank and change 0.20 ·
 /// sector leader 0.20 · catalyst = today's disclosure or news 0.20 · position
 /// over VWAP 0.15.
@@ -420,6 +512,62 @@ pub static MOM: [Indicator; 9] = [
 /// The §0-2 table of `playbook`; `None` for PB-RET and PB-EVT, which §0-2
 /// does not score (the caller keeps the base risk, tier B).
 pub fn table(playbook: Playbook) -> Option<&'static [Indicator]> {
+    table_in(playbook, None)
+}
+
+/// A market regime bucket (STR-32 §0-3 4; 02's `regime_bucket` from
+/// `REGIME.COMPOSITE`: volatility elevated or panic = `HIGH_VOL`, else the trend).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RegimeBucket {
+    /// `UPTREND`.
+    Uptrend,
+    /// `RANGE`.
+    Range,
+    /// `DOWNTREND`.
+    Downtrend,
+    /// `HIGH_VOL`.
+    HighVol,
+}
+
+impl RegimeBucket {
+    /// The fact's code; `None` for another spelling.
+    pub fn parse(code: &str) -> Option<RegimeBucket> {
+        Some(match code {
+            "UPTREND" => RegimeBucket::Uptrend,
+            "RANGE" => RegimeBucket::Range,
+            "DOWNTREND" => RegimeBucket::Downtrend,
+            "HIGH_VOL" => RegimeBucket::HighVol,
+            _ => return None,
+        })
+    }
+
+    /// Stable code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            RegimeBucket::Uptrend => "UPTREND",
+            RegimeBucket::Range => "RANGE",
+            RegimeBucket::Downtrend => "DOWNTREND",
+            RegimeBucket::HighVol => "HIGH_VOL",
+        }
+    }
+}
+
+/// The table `playbook` is scored by in `regime` (STR-32 §0-3 4): the base
+/// table, except the two variants §0-3 names — PB-BRK in a `RANGE`
+/// ([`BRK_RANGE`]) and PB-REV in a `DOWNTREND` ([`REV_DOWNTREND`]). No bucket
+/// (`None`, the regime not known) is the base table. Every table sums to 10⁶;
+/// the buckets start from the base and are recalibrated on the Shadow forward
+/// (every 100 trades, each search counted).
+pub fn table_in(playbook: Playbook, regime: Option<RegimeBucket>) -> Option<&'static [Indicator]> {
+    match (playbook, regime) {
+        (Playbook::Brk, Some(RegimeBucket::Range)) => return Some(&BRK_RANGE[..]),
+        (Playbook::Rev, Some(RegimeBucket::Downtrend)) => return Some(&REV_DOWNTREND[..]),
+        _ => {}
+    }
+    table_base(playbook)
+}
+
+fn table_base(playbook: Playbook) -> Option<&'static [Indicator]> {
     match playbook {
         Playbook::Brk => Some(&BRK[..]),
         Playbook::BrkPb => Some(&BRK_PB[..]),

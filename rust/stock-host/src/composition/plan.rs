@@ -3530,8 +3530,19 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         .iter()
         .filter_map(|(id, value)| value.as_ref().err().map(|cause| (*id, *cause)))
         .collect();
-    stock_strategy::playbook::score::score_with_states(playbook, &inputs, &states)
-        .map(|card| PlaybookCard { card, causes })
+    // STR-32 §0-3 4: the table of the instrument's regime bucket (02's
+    // `regime_bucket`); no bucket = the base table, said on the link.
+    let regime = facts
+        .regime_bucket
+        .ok()
+        .and_then(stock_strategy::playbook::score::RegimeBucket::parse);
+    stock_strategy::playbook::score::score_in(playbook, regime, &inputs, &states).map(|card| {
+        PlaybookCard {
+            card,
+            causes,
+            regime: facts.regime_bucket,
+        }
+    })
 }
 
 /// A draft's score card and why each unknown row is unknown.
@@ -3540,6 +3551,8 @@ struct PlaybookCard {
     /// `(indicator id, (cause code, its number))` of every reading the runner
     /// stated as missing.
     causes: Vec<(&'static str, (&'static str, i64))>,
+    /// The regime bucket the table was chosen by, or why there is none.
+    regime: Result<&'static str, (&'static str, i64)>,
 }
 
 /// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
@@ -3572,7 +3585,24 @@ fn with_card(judged: Judged, card: Option<&PlaybookCard>) -> Judged {
 }
 
 fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128, u8)>) {
-    let PlaybookCard { card, causes } = card;
+    let PlaybookCard {
+        card,
+        causes,
+        regime,
+    } = card;
+    // STR-32 §0-3 4: which regime table scored it, or why the base did.
+    match regime {
+        Ok(bucket) => evidence.push((
+            format!("score_regime_{}", bucket.to_ascii_lowercase()).into(),
+            1,
+            0,
+        )),
+        Err((cause, number)) => evidence.push((
+            format!("score_regime_missing__{cause}").into(),
+            i128::from(*number),
+            0,
+        )),
+    }
     let grade = match card.grade {
         ScoreGrade::A => "score_grade_a",
         ScoreGrade::B => "score_grade_b",

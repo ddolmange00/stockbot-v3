@@ -1,4 +1,4 @@
-//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-13.4`):
+//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-13.5`):
 //! the tables, the normalizations, the score → grade → tier arithmetic, and one
 //! hand-computed card per scored playbook. Every expected value is an integer
 //! (ppm) worked out in the comments.
@@ -47,7 +47,7 @@ fn group_weights(playbook: Playbook) -> Vec<(&'static str, u32)> {
 
 #[test]
 fn rule_pin() {
-    assert_eq!(SCORE_RULE, "playbook_score.2026-10-13.4");
+    assert_eq!(SCORE_RULE, "playbook_score.2026-10-13.5");
 }
 
 #[test]
@@ -608,4 +608,40 @@ fn worked_pb_mom() {
     assert_eq!(c.coverage, 1.0);
     assert_eq!(c.grade, Grade::B);
     assert!(c.unrecognized.is_empty());
+}
+
+/// STR-32 §0-3 4: the regime tables — PB-BRK in a `RANGE` weighs the breakout
+/// volume 0.2975 and PB-REV in a `DOWNTREND` the capitulation 0.34; every
+/// bucket table sums to 10⁶; any other playbook or bucket is the base table.
+#[test]
+fn regime_tables_move_only_what_section_0_3_names() {
+    use stock_strategy::playbook::score::{RegimeBucket, table_in};
+    let weight = |rows: &[score::Indicator], id: &str| {
+        rows.iter()
+            .find(|row| row.id == id)
+            .map(|row| row.weight_ppm)
+    };
+    let range = table_in(Playbook::Brk, Some(RegimeBucket::Range)).unwrap();
+    assert_eq!(weight(range, "rvol_tod"), Some(297_500));
+    assert_eq!(weight(range, "rs_3m_vs_market_pp"), Some(42_500));
+    let down = table_in(Playbook::Rev, Some(RegimeBucket::Downtrend)).unwrap();
+    assert_eq!(weight(down, "capitulation_volume_multiple"), Some(340_000));
+    for bucket in [
+        RegimeBucket::Uptrend,
+        RegimeBucket::Range,
+        RegimeBucket::Downtrend,
+        RegimeBucket::HighVol,
+    ] {
+        for playbook in Playbook::ALL {
+            if let Some(rows) = table_in(playbook, Some(bucket)) {
+                let sum: u32 = rows.iter().map(|row| row.weight_ppm).sum();
+                assert_eq!(sum, PPM, "{} {}", playbook.code(), bucket.code());
+            }
+        }
+    }
+    assert_eq!(
+        table_in(Playbook::Pull, Some(RegimeBucket::Downtrend)),
+        table(Playbook::Pull)
+    );
+    assert_eq!(table_in(Playbook::Brk, None), table(Playbook::Brk));
 }
