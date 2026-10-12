@@ -120,6 +120,7 @@ def lane_rows(ln: s1.Lane) -> pd.DataFrame:
         "ret20": f["F10"].astype(np.float32), "dd252": f["F05"].astype(np.float32),
         "vr": np.where(age >= 50, v5 / np.where(v50 > 0, v50, np.nan), np.nan).astype(np.float32),
         "ret5": ret5.astype(np.float32),
+        "close": c.astype(np.float32),  # W1 의 시총 근사층(이른 상장주식수 × 조정 종가)만 읽는다
         "from_end": (n - 1 - np.arange(n)).astype(np.int32),
     })
     return df[keep | starts]
