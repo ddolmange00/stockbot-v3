@@ -100,6 +100,22 @@
 - D2(설계): drain에 '신규 진입 미체결 취소' 단계를 둔다. 보호 매도 미체결은 그대로 둔다.
   - ARCHITECTURE §9-4("pending orders를 깨지 않는 graceful shutdown")와의 관계를 리드가 정한다.
   - 시험: `a_drain_cancels_working_paper_entries_and_keeps_protective_exits`.
+  - **리드 결정(10-13 02:4x)**: 진입 매수만 취소한다. 보호 매도·청산 주문은 취소하지 않는다. 코드는 2a 모의 시험 뒤.
+  - **2a와 맞춘 설계(10-13 03:xx)**
+    - 방식: `kill_step`이 이미 일하는 매수만 취소하고(`CancelReason::KillRestingBuy`) 매도는 둔다. drain 때 킬 래치 없이 같은 매수 취소만 하는 `on_drain(account)`을 둔다.
+    - 런타임 틱은 DRAINING 중에도 커밋된다(local.rs:1213).
+      - `commit_tick_with_modes`는 draining 중 계획을 `ProtectiveExit`만 받고, 취소는 목적과 무관하게 받는다(service.rs:1542-1548).
+      - 함정: 검사가 계획 단위라, 보호가 아닌 계획이 하나라도 섞이면 틱 전체가 거부되고 취소도 버려진다.
+      - 지금은 막혀 있다(33 확인): 진입은 plan.rs:683 계정 게이트가 같은 신호(service.rs:1455 `view.draining`)로 거부하고, manage는 재량·축소를 `DRAINING`으로 보류한다.
+      - 시험으로 고정한다: `a_draining_tick_with_an_entry_candidate_commits_only_the_cancels`.
+    - execd는 drain 중에도 `Wire::Cancel`을 받아 `advance_cancel`하고(service.rs:1304-1329), 드라이버는 수명 상태와 무관하게 돈다(2a 확인). paper `drive_broker_cancel`(chain.rs:2374)의 조건 전체는 확인할 것이 남았다.
+    - PENDING_CANCEL로 끝나는 경우: 다음 부팅의 gap 처리에 맡기면 위험하다.
+      - 모의 일별 주문 행(VTTC0081R)이 비어 올 수 있다([U]).
+      - 다운 중의 취소 확인 통지는 재전송되지 않는다.
+      - 대책:
+        - (a) drain 보류에 'paper PENDING_CANCEL 확인 대기'를 상한 60 s와 함께 넣는다.
+        - (b) 다음 부팅은 잔고(VTTC8434R)의 보유 변화도 근거로 쓴다. 둘 다 증명하지 못하면 바로 사람에게 넘기고 알린다(SB-49).
+    - 근거: 오늘 10:05 2a 모의 시험 보고서의 `daily_orders` 행 수가 VTTC0081R의 첫 실측이다.
 
 ### E. 알림 (SB-49, 5a 협업)
 
