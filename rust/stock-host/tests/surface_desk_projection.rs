@@ -377,7 +377,15 @@ fn python_export(
         document.insert(name, section);
     }
     document.insert(SECTOR_FLOW.into(), sector_flow.clone());
-    document.insert(FX_LIVE.into(), fx_live.clone());
+    // fx_live is a section like the Python ones: the export dates it by the cutoff when it
+    // carries no time of its own (the store path's `mark_dated` / `date_by_cutoff`).
+    let mut fx_live = fx_live.clone();
+    if let Some(map) = fx_live.as_object_mut()
+        && !map.get("as_of").is_some_and(Value::is_string)
+    {
+        map.insert("as_of".into(), json!(cutoff));
+    }
+    document.insert(FX_LIVE.into(), fx_live);
     for (name, section) in expected["cases"][case]["sections"].as_object().unwrap() {
         let mut section = section.clone();
         // The index as the Rust store path states it (frozen = `RETIRED_PRODUCER`, by design).

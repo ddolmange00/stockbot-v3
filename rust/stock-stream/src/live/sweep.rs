@@ -1419,7 +1419,7 @@ pub async fn run<A: QuoteApi + Send>(
                 if !plan.indices.is_empty() {
                     tiers.push(SweepTier::Index);
                 }
-                if !plan.targets.is_empty() && (!quiet || index % QUIET_EVERY == 0) {
+                if !plan.targets.is_empty() && (!quiet || index.is_multiple_of(QUIET_EVERY)) {
                     tiers.push(SweepTier::Stock);
                 }
                 for tier in tiers {
