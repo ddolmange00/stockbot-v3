@@ -877,6 +877,7 @@ fn config(m: Mkt, dir: &Path, variant: &Variant) -> RunnerConfig {
             facts: vec![ATR_14, BREAKOUT, ZONES, SESSION_ACTIVITY],
             tape_from_ns: open - HOUR,
             benchmarks: Vec::new(),
+            board_benchmarks: Vec::new(),
             acc_inputs: acc_inputs(m, &dir.join("acc_inputs")),
             analysis_lake: Some(analysis_lake(m, dir)),
             features_lake: features,

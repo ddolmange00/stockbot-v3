@@ -53,7 +53,11 @@ from .kr.krx_daily import DEFAULT_TIMEOUT_S, ROWS_KEY, fetch_block
 PROVIDER_ID = "krx_openapi"
 PROVIDER_VERSION = "1.0.0"
 #: 기준지수 `instrument_id` → (엔드포인트, ``IDX_NM``). 목록 밖 기준지수는 이 원천으로 받지 않는다.
-KRX_INDEX: dict[str, tuple[str, str]] = {"KOSPI": ("idx/kospi_dd_trd", "코스피")}
+KRX_INDEX: dict[str, tuple[str, str]] = {
+    "KOSPI": ("idx/kospi_dd_trd", "코스피"),
+    # SB-56. IDX_NM 미확인(추정 '코스닥') — 틀리면 provider 가 '한 행이 아님'으로 실패한다(값을 지어내지 않는다).
+    "KOSDAQ": ("idx/kosdaq_dd_trd", "코스닥"),
+}
 #: 값이 아닌 표기.
 BLANKS = frozenset({"", "-"})
 

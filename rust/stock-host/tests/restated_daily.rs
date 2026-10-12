@@ -555,6 +555,7 @@ fn config(lake: &Path, history: &History, tape_from_ns: i64) -> RunnerConfig {
             facts: vec![ATR_14, BREAKOUT],
             tape_from_ns,
             benchmarks: Vec::new(),
+            board_benchmarks: Vec::new(),
             acc_inputs: None,
             analysis_lake: None,
             features_lake: None,

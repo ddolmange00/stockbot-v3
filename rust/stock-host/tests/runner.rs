@@ -846,6 +846,7 @@ fn config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
             facts: vec![SESSION_ACTIVITY],
             tape_from_ns: day(9, 0, 0),
             benchmarks: Vec::new(),
+            board_benchmarks: Vec::new(),
             acc_inputs: Some(acc_inputs(&lake.join("acc_inputs"), &[])),
             analysis_lake: Some(analysis),
             features_lake: Some(features),

@@ -57,8 +57,8 @@ const ABSENT_BECAUSE: &str = "_absent_";
 /// `stock_strategy::playbook::pm::RECORD_CODES` lower-cased).
 const CATEGORIES: [(&str, &[&str]); 5] = [
     ("regime", &["bull", "sideways", "bear"]),
-    // The index `rs_3m_vs_market_pp` was read against (`composition/plan.rs`): the
-    // benchmarks file's indexes, lower-cased (KOSDAQ comes with SB-56's board benchmarks).
+    // The index `rs_3m_vs_market_pp` was read against (`composition/plan.rs`, SB-56): the
+    // benchmarks file's market and board benchmarks, lower-cased.
     ("rs_benchmark", &["kospi", "kosdaq", "spy"]),
     // The structure tiers' alignment the score ranked (`composition/plan.rs`, rule .7).
     (
@@ -387,6 +387,9 @@ mod tests {
         let index = number_json(&number("rs_benchmark_kospi", 1, 0));
         assert_eq!(index["subject"], "rs_benchmark");
         assert_eq!(index["category"], "KOSPI");
+        let index = number_json(&number("rs_benchmark_kosdaq", 1, 0));
+        assert_eq!(index["subject"], "rs_benchmark");
+        assert_eq!(index["category"], "KOSDAQ");
         // Every playbook raise code reads as a `pm_reason` category.
         for code in stock_strategy::playbook::pm::RECORD_CODES {
             let json = number_json(&number(

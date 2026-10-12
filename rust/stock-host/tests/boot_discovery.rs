@@ -448,6 +448,7 @@ fn config(series: &[Row], inputs: Box<dyn DecisionInputs>, dir: &Path) -> Runner
             facts: vec![ATR_14, BREAKOUT],
             tape_from_ns: evening(8, 40, 0),
             benchmarks: Vec::new(),
+            board_benchmarks: Vec::new(),
             acc_inputs: None,
             analysis_lake: Some(analysis),
             features_lake: Some(features),

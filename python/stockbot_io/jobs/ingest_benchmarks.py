@@ -79,6 +79,7 @@ from ..universe import (
     DEFAULT_REFERENCE_ETFS,
     UniverseError,
     load_benchmarks,
+    load_board_benchmarks,
     load_reference_etfs,
 )
 from ._state_job import read_env_file
@@ -150,6 +151,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="이 파일에서 원천에 필요한 이름만 읽는다(py-module.cmd 가 넘김)",
     )
     parser.add_argument("--benchmarks", default=None, help="기준지수 목록(생략 = 커밋된 기본)")
+    parser.add_argument(
+        "--board",
+        default=None,
+        help="SB-56: 시장 방향 기준지수 대신 이 보드의 기준지수(목록의 board_benchmarks, 예 KOSDAQ)",
+    )
     parser.add_argument(
         "--reference-etf",
         default=None,
@@ -241,10 +247,23 @@ def main(
     try:
         if args.reference_etf:
             if args.market != "US" or args.benchmarks:
-                raise UniverseError("--reference-etf 는 --market US 이고 --benchmarks 와 함께 쓰지 않는다")
+                raise UniverseError(
+                    "--reference-etf 는 --market US 이고 --benchmarks 와 함께 쓰지 않는다"
+                )
             benchmark = load_reference_etfs(
                 Path(args.reference_etfs) if args.reference_etfs else DEFAULT_REFERENCE_ETFS
             )[args.reference_etf]
+        elif args.board:
+            matched = [
+                held
+                for held in load_board_benchmarks(
+                    Path(args.benchmarks) if args.benchmarks else DEFAULT_BENCHMARKS
+                )
+                if held.market == args.market and held.board == args.board
+            ]
+            if not matched:
+                raise KeyError(f"{args.market} {args.board} 보드 기준지수가 목록에 없다")
+            benchmark = matched[0]
         else:
             benchmark = load_benchmarks(
                 Path(args.benchmarks) if args.benchmarks else DEFAULT_BENCHMARKS
@@ -323,8 +342,13 @@ def main(
     def fail(code: int, error: str) -> int:
         return finish(exit_code=code, partition=to_partition, date_iso=args.to, error=error)
 
-    if krx and (args.market != "KR" or benchmark.instrument_id != "KOSPI"):
-        return fail(EXIT_PROVIDER, f"--source {SOURCE_KRX} 는 KR KOSPI 만 받는다")
+    if krx:
+        from ..providers.krx_benchmark_daily import KRX_INDEX
+
+        if args.market != "KR" or benchmark.instrument_id not in KRX_INDEX:
+            return fail(
+                EXIT_PROVIDER, f"--source {SOURCE_KRX} 는 KR {'·'.join(KRX_INDEX)} 만 받는다"
+            )
     if args.env_file:
         names = [args.api_key_env] if krx else [*KIS_QUOTE_NAMES, *FORBIDDEN_QUOTE_VARS]
         try:

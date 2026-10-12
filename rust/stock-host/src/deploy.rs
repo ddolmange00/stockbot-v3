@@ -626,6 +626,17 @@ struct UniverseMember {
 struct BenchmarksFile {
     schema: String,
     benchmarks: Vec<BenchmarkEntry>,
+    /// SB-56: each listing board's index, the benchmark its names' relative strength is
+    /// read against (`runner.derivations.board_benchmarks`); absent = none.
+    #[serde(default)]
+    board_benchmarks: Vec<BoardBenchmarkEntry>,
+}
+
+#[derive(Deserialize)]
+struct BoardBenchmarkEntry {
+    market: String,
+    board: String,
+    instrument_id: String,
 }
 
 #[derive(Deserialize)]
@@ -1297,7 +1308,7 @@ fn universe(
     market: MarketId,
     decl: &UniverseDecl,
     scan: &LakeScan,
-    benchmark: Option<&str>,
+    context: &[&str],
     (from, to): (NaiveDate, NaiveDate),
     on: NaiveDate,
 ) -> Result<Universe> {
@@ -1323,7 +1334,7 @@ fn universe(
             let instruments: Vec<InstrumentOut> = scan
                 .rows
                 .keys()
-                .filter(|id| Some(id.as_str()) != benchmark)
+                .filter(|id| !context.contains(&id.as_str()))
                 .filter(|id| scan.last.get(*id).is_some_and(|last| *last >= first))
                 .map(|id| InstrumentOut {
                     instrument_id: id.clone(),
@@ -1373,9 +1384,9 @@ fn universe(
             let mut instruments = Vec::with_capacity(file.members.len());
             let mut venues = BTreeMap::new();
             for member in &file.members {
-                if Some(member.instrument_id.as_str()) == benchmark {
+                if context.contains(&member.instrument_id.as_str()) {
                     return Err(refuse(format!(
-                        "{}: {} is the {market} benchmark — context, never a universe member",
+                        "{}: {} is a {market} benchmark — context, never a universe member",
                         path.display(),
                         member.instrument_id
                     )));
@@ -1533,6 +1544,8 @@ struct MarketPlan {
     scan: LakeScan,
     universe: Universe,
     benchmark: Option<String>,
+    /// SB-56: `(board, index)` of each board benchmark of the market.
+    boards: Vec<(String, String)>,
 }
 
 /// The price scales of the D1 rows the runner reads — the universe's and the
@@ -1561,6 +1574,7 @@ impl MarketPlan {
             .iter()
             .copied()
             .chain(self.benchmark.as_deref())
+            .chain(self.boards.iter().map(|(_, id)| id.as_str()))
             .collect::<BTreeSet<&str>>();
         let mut scales = ReadScales {
             all: BTreeSet::new(),
@@ -1724,6 +1738,7 @@ fn shadow_config(
     let mut daily_feeds = Vec::new();
     let mut daily_history = Vec::new();
     let mut benchmarks = Vec::new();
+    let mut board_benchmarks = Vec::new();
     let mut venues = Vec::new();
     for market in markets {
         let code = market.market.code();
@@ -1760,6 +1775,9 @@ fn shadow_config(
         }
         if let Some(benchmark) = &market.benchmark {
             benchmarks.push(json!({"market": code, "instrument_id": benchmark}));
+        }
+        for (board, id) in &market.boards {
+            board_benchmarks.push(json!({"market": code, "board": board, "instrument_id": id}));
         }
         venues.push(json!({
             "market": code, "lot_size": VENUE_LOT_SIZE,
@@ -1845,6 +1863,10 @@ fn shadow_config(
     // build parses (`shadow_config.rs`, "S04 grade references").
     if let Some(lake) = &operator.paths.analysis_lake {
         document["runner"]["derivations"]["analysis_lake"] = json!(lake);
+    }
+    // SB-56, written only when named for the same reason.
+    if !board_benchmarks.is_empty() {
+        document["runner"]["derivations"]["board_benchmarks"] = json!(board_benchmarks);
     }
     if let Some(lake) = &operator.paths.features_lake {
         document["runner"]["derivations"]["features_lake"] = json!(lake);
@@ -2301,6 +2323,7 @@ fn rehearse_in(
             .iter()
             .map(|i| i.instrument_id.as_str())
             .chain(market.benchmark.as_deref())
+            .chain(market.boards.iter().map(|(_, id)| id.as_str()))
             .filter(|id| market.scan.rows.contains_key(*id))
             .collect();
         expected.sort_unstable();
@@ -2356,6 +2379,15 @@ fn rehearse_in(
                 bars.completed_len(benchmark, Timeframe::D1),
             ));
             regimes.push((market.market, runner.market_regime(market.market, now_ns)));
+        }
+        // SB-56: a board benchmark is context too, never a universe member.
+        for (board, id) in &market.boards {
+            if !runner.is_benchmark(id) {
+                return Err(refuse(format!(
+                    "rehearsal: the runner does not hold {id} as the {} {board} benchmark — it                      would be read as a universe member",
+                    market.market
+                )));
+            }
         }
         if let Some(first) = market.universe.instruments.first() {
             bases.push((
@@ -2676,6 +2708,17 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
             .iter()
             .find(|entry| entry.market == market.code())
             .map(|entry| entry.instrument_id.clone());
+        let boards: Vec<(String, String)> = benchmark_file
+            .board_benchmarks
+            .iter()
+            .filter(|entry| entry.market == market.code())
+            .map(|entry| (entry.board.clone(), entry.instrument_id.clone()))
+            .collect();
+        let context: Vec<&str> = benchmark
+            .as_deref()
+            .into_iter()
+            .chain(boards.iter().map(|(_, id)| id.as_str()))
+            .collect();
         if gate && benchmark.is_none() {
             return Err(refuse(format!(
                 "{} names no {market} benchmark and the deployment derives {}",
@@ -2702,7 +2745,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
             market,
             &decl.universe,
             &scan,
-            benchmark.as_deref(),
+            &context,
             (from, to),
             calendars.next_session(market, now_ns)?,
         )?;
@@ -2732,7 +2775,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
             .instruments
             .iter()
             .map(|instrument| instrument.instrument_id.as_str())
-            .chain(benchmark.as_deref())
+            .chain(context.iter().copied())
             .collect();
         // A row the runner's conversion refuses is contained to its
         // instrument (`lake_daily.rs`, "A refused row"): the runtime boots,
@@ -2880,6 +2923,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
             scan,
             universe,
             benchmark,
+            boards,
         };
         // The prices as the runner reads them (`source::at_market_scale`):
         // only a tradable still off the account's money scale after it is

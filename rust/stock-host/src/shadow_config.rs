@@ -163,6 +163,13 @@
 //! universe; a benchmark is context, not universe — it is not an
 //! `instruments` entry, and the host derives nothing tradable from it.
 //!
+//! `runner.derivations.board_benchmarks` — `[{ "market": "KR", "board": "KOSDAQ",
+//! "instrument_id": "<id>" }]`, a key a document may omit (SB-56) — names the index each
+//! listing board's names read their relative strength against (KOSPI names the KOSPI,
+//! KOSDAQ names the KOSDAQ; `composition/runner.rs` `rs_index`). Each is of a market an
+//! account trades, one per board, never an `instruments` entry, and its daily lane is read
+//! like the market benchmark's.
+//!
 //! # ACCUMULATE inputs
 //!
 //! `runner.derivations.acc_inputs` — an absolute directory, required when the
@@ -662,6 +669,10 @@ struct DerivationsDecl {
     /// (module doc, "Benchmarks").
     #[serde(default)]
     benchmarks: Vec<BenchmarkDecl>,
+    /// Each listing board's benchmark (module doc, "Benchmarks"); a key a document may
+    /// omit.
+    #[serde(default)]
+    board_benchmarks: Vec<BoardBenchmarkDecl>,
     /// Required when `HIDDEN_GEM.GRADE` or `THESIS.INVALIDATION` is derived;
     /// the A11 disclosure gate reads it whatever is derived (module doc,
     /// "ACCUMULATE inputs").
@@ -714,6 +725,14 @@ struct PinnedTableDecl {
 #[serde(deny_unknown_fields)]
 struct BenchmarkDecl {
     market: MarketId,
+    instrument_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoardBenchmarkDecl {
+    market: MarketId,
+    board: String,
     instrument_id: String,
 }
 
@@ -1361,6 +1380,7 @@ fn refuse(reason: &'static str) -> HostError {
 fn daily_universe(
     instruments: &[Instrument],
     benchmarks: &[(MarketId, String)],
+    boards: &[(MarketId, String, String)],
     market: MarketId,
 ) -> BTreeSet<String> {
     instruments
@@ -1372,6 +1392,13 @@ fn daily_universe(
                 .iter()
                 .filter(|(held, _)| *held == market)
                 .map(|(_, id)| id.clone()),
+        )
+        // SB-56: each board's benchmark, read like the market's.
+        .chain(
+            boards
+                .iter()
+                .filter(|(held, _, _)| *held == market)
+                .map(|(_, _, id)| id.clone()),
         )
         .collect()
 }
@@ -1964,6 +1991,12 @@ impl ShadowConfig {
                 .into_iter()
                 .map(|benchmark| (benchmark.market, benchmark.instrument_id))
                 .collect(),
+            board_benchmarks: runner
+                .derivations
+                .board_benchmarks
+                .into_iter()
+                .map(|board| (board.market, board.board, board.instrument_id))
+                .collect(),
             acc_inputs: runner.derivations.acc_inputs,
             analysis_lake: runner.derivations.analysis_lake,
             features_lake: runner.derivations.features_lake,
@@ -1973,7 +2006,12 @@ impl ShadowConfig {
             regular_cache: None,
         };
         for feed in &mut daily_feeds {
-            feed.instruments = daily_universe(&instruments, &derivations.benchmarks, feed.market);
+            feed.instruments = daily_universe(
+                &instruments,
+                &derivations.benchmarks,
+                &derivations.board_benchmarks,
+                feed.market,
+            );
         }
         let axes = runner.trial;
         if [
@@ -2058,6 +2096,29 @@ impl ShadowConfig {
             return Err(refuse(
                 "shadow config: a benchmark names a market no account trades",
             ));
+        }
+        // SB-56: a board benchmark is of a traded market, one per board, and context — never
+        // an `instruments` entry (module doc, "Benchmarks").
+        for (index, (market, board, id)) in derivations.board_benchmarks.iter().enumerate() {
+            if !markets.contains(market.code()) {
+                return Err(refuse(
+                    "shadow config: a board benchmark names a market no account trades",
+                ));
+            }
+            if derivations.board_benchmarks[..index]
+                .iter()
+                .any(|(held, named, _)| held == market && named == board)
+            {
+                return Err(refuse("shadow config: a board names two benchmarks"));
+            }
+            if instruments
+                .iter()
+                .any(|instrument| instrument.id.as_str() == id.as_str())
+            {
+                return Err(refuse(
+                    "shadow config: a board benchmark is an instruments entry",
+                ));
+            }
         }
         let routed = truth
             .derived_routes()
@@ -2409,6 +2470,7 @@ impl ShadowConfig {
             let instruments = daily_universe(
                 &self.instruments,
                 &self.derivations.benchmarks,
+                &self.derivations.board_benchmarks,
                 history.market,
             );
             backfills.push(
@@ -4633,7 +4695,25 @@ fn write_account_status(
 
 #[cfg(test)]
 mod tests {
-    use super::{BookLine, book_holds};
+    use super::{BookLine, book_holds, daily_universe};
+    use stock_domain::market::MarketId;
+
+    /// SB-56: a market's daily lanes read its board benchmarks beside its market benchmark
+    /// (one id once), and none of another market's.
+    #[test]
+    fn the_daily_universe_reads_the_board_benchmarks() {
+        let benchmarks = [(MarketId::Kr, "KOSPI".to_owned())];
+        let boards = [
+            (MarketId::Kr, "KOSPI".to_owned(), "KOSPI".to_owned()),
+            (MarketId::Kr, "KOSDAQ".to_owned(), "KOSDAQ".to_owned()),
+            (MarketId::Us, "NASDAQ".to_owned(), "QQQ".to_owned()),
+        ];
+        let universe = daily_universe(&[], &benchmarks, &boards, MarketId::Kr);
+        assert_eq!(
+            universe.into_iter().collect::<Vec<_>>(),
+            ["KOSDAQ".to_owned(), "KOSPI".to_owned()]
+        );
+    }
 
     const PAPER: &str = "KR-PAPER-1";
 

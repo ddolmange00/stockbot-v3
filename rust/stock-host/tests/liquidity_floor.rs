@@ -178,6 +178,7 @@ fn references() -> ReferenceBook {
         knowable_ns: closes[&as_of] + REFERENCE_ADMISSION_DELAY_NS,
         sector: None,
         market_cap: Some(cap),
+        board: None,
     };
     let mut rows = Vec::new();
     let all = sessions();

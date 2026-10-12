@@ -19,5 +19,22 @@
    "kis_excd": "AMS",
    "precedent": "legacy stockbot/markets/us/us_index_history.py US_BENCHMARK_SYMBOL SPY / US_BENCHMARK_EXCD AMS (live call recorded in stockbot/markets/us/sources/kis_us_realtime.py: rsym DAMSSPY)"
   }
+ ],
+ "board_benchmarks": [
+  {
+   "market": "KR",
+   "board": "KOSPI",
+   "instrument_id": "KOSPI",
+   "note": "SB-56: KOSPI names read their relative strength against the market-direction benchmark itself"
+  },
+  {
+   "market": "KR",
+   "board": "KOSDAQ",
+   "instrument_id": "KOSDAQ",
+   "name": "KOSDAQ composite index",
+   "source": "kis_index_daily",
+   "kis_index_code": "1001",
+   "precedent": "KIS 업종 일별(FHPUP02120000) 코드 1001 = KOSDAQ 종합; KRX Open API idx/kosdaq_dd_trd (legacy stockbot/markets/kr/sources/krx_openapi_client.py _INDEX_ENDPOINTS, probed 2026-09-03)"
+  }
  ]
 }

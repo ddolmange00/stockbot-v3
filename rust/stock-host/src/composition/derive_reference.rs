@@ -125,6 +125,10 @@ pub struct ReferenceFact {
     pub sector: Option<Arc<str>>,
     /// Market capitalisation in the market's money (`None` = not stated).
     pub market_cap: Option<f64>,
+    /// The listing board the KIS sector master states (`KOSPI` · `KOSDAQ` · `KONEX`; SB-56:
+    /// the benchmark a KR name's relative strength is read against); `None` for every other
+    /// source.
+    pub board: Option<Arc<str>>,
 }
 
 /// A value and where it came from.
@@ -311,6 +315,14 @@ impl ReferenceBook {
                         .number("market_cap")
                         .filter(|cap| cap.is_finite() && *cap > 0.0),
                 };
+                let board = match source {
+                    ReferenceSource::KisSectorMaster => row
+                        .text("board")
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(Arc::from),
+                    _ => None,
+                };
                 kept.push((
                     row.instrument_id.clone(),
                     ReferenceFact {
@@ -322,6 +334,7 @@ impl ReferenceBook {
                             .saturating_add(REFERENCE_ADMISSION_DELAY_NS),
                         sector,
                         market_cap,
+                        board,
                     },
                 ));
             }
@@ -430,6 +443,7 @@ mod tests {
             knowable_ns,
             sector: Some(Arc::from("제약")),
             market_cap: Some(cap),
+            board: None,
         }
     }
 

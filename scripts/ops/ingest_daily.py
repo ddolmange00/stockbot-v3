@@ -88,6 +88,7 @@ from stockbot_io.universe import (  # noqa: E402
     Benchmark,
     UniverseError,
     load_benchmarks,
+    load_board_benchmarks,
     load_universe,
     load_us_master_roster,
     restrict_to_master,
@@ -267,7 +268,10 @@ def day_states(
         expected=list(expected) if expected is not None else None,
         benchmark=bench,
     )
-    return {day: (present, list(missing), bench_present) for day, (present, missing, bench_present) in zip(days, states, strict=True)}
+    return {
+        day: (present, list(missing), bench_present)
+        for day, (present, missing, bench_present) in zip(days, states, strict=True)
+    }
 
 
 def _candidates(
@@ -321,7 +325,9 @@ def _benchmark_step(
     step: dict[str, Any] = {"benchmark": benchmark.instrument_id}
     if history_short:
         sessions = max(args.benchmark_history_sessions, len(days))
-        log(f"[ingest_daily] 기준지수 {benchmark.instrument_id} 이력이 {sessions}거래일에 못 미친다 — 이력 적재")
+        log(
+            f"[ingest_daily] 기준지수 {benchmark.instrument_id} 이력이 {sessions}거래일에 못 미친다 — 이력 적재"
+        )
     else:
         sessions = len(days)
         log(
@@ -342,6 +348,8 @@ def _benchmark_step(
     ]
     if args.benchmarks:
         job_argv += ["--benchmarks", args.benchmarks]
+    if benchmark.board is not None:
+        job_argv += ["--board", benchmark.board]
     if args.dry_run:
         job_argv.append("--dry-run")
     if args.no_gc:
@@ -569,6 +577,32 @@ def main(
                         args, benchmark, days, states, lake_root, state_dir, log, run, history_short
                     )
                 )
+                # SB-56: each board's own index (KR KOSDAQ) under the same rules; a board that
+                # names the direction benchmark itself (KR KOSPI) was just taken.
+                for board in load_board_benchmarks(
+                    Path(args.benchmarks) if args.benchmarks else DEFAULT_BENCHMARKS
+                ):
+                    if (
+                        board.market != args.market
+                        or board.instrument_id == benchmark.instrument_id
+                    ):
+                        continue
+                    board_states = day_states(lake_root, args.market, days, expected, board)
+                    results.append(
+                        _benchmark_step(
+                            args,
+                            board,
+                            days,
+                            board_states,
+                            lake_root,
+                            state_dir,
+                            log,
+                            run,
+                            _benchmark_history_short(
+                                args, board, days[-1], lake_root, sessions, log
+                            ),
+                        )
+                    )
     except RuntimeError as exc:
         log(f"[ingest_daily] {exc}")
         return EXIT_USAGE

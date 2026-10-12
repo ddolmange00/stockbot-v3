@@ -578,6 +578,7 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
                         knowable_ns: kst(DETECTED, 16, 0),
                         sector: None,
                         market_cap: Some(cap(ticker)),
+                        board: None,
                     },
                 )
             })
@@ -681,6 +682,7 @@ fn a_kr_bar_without_its_traded_value_reads_the_official_one_beside_it() {
                         knowable_ns: kst(DETECTED, 16, 0),
                         sector: None,
                         market_cap: Some(2e11),
+                        board: None,
                     },
                 )
             })
@@ -768,6 +770,7 @@ fn a_dry_day_before_a_move_keeps_a_name_whose_mean_passes() {
             knowable_ns: kst(DETECTED, 16, 0),
             sector: None,
             market_cap: Some(8e10),
+            board: None,
         },
     )]);
     let none = DailyValueBook::default();

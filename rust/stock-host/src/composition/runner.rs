@@ -751,6 +751,10 @@ pub struct Derivations {
     /// from (`derive_acc.rs`) — one per market that derives it, none
     /// otherwise ([`Derivation::with_benchmarks`]).
     pub benchmarks: Vec<(MarketId, String)>,
+    /// Each board's benchmark, `(market, board, instrument)` (SB-56: a KR name's
+    /// relative strength is read against its own board's index); context, never
+    /// universe, its daily lane read like the market benchmark's.
+    pub board_benchmarks: Vec<(MarketId, String, String)>,
     /// The directory the `acc_inputs.v1` snapshots are read below
     /// (`acc_inputs.rs`): `HIDDEN_GEM.GRADE`'s inputs, and the DART
     /// disclosure list of the A11 entry gate and the §7-1 ⑤ exit
@@ -3255,11 +3259,29 @@ impl Runner {
             let mut derived = Derivation::new(&truth, &bars, tape_from)
                 .and_then(|derivation| derivation.with_benchmarks(&config.derivations.benchmarks))
                 .map(|derivation| {
-                    // The breadth's universe: every daily feed's instruments.
+                    derivation.with_board_benchmarks(&config.derivations.board_benchmarks)
+                })
+                .map(|derivation| {
+                    // The breadth's universe: every daily feed's instruments, the
+                    // board benchmarks left out (an index is not a member).
                     let universe: Vec<(MarketId, BTreeSet<String>)> = config
                         .daily_feeds
                         .iter()
-                        .map(|feed| (feed.market, feed.instruments.clone()))
+                        .map(|feed| {
+                            let members = feed
+                                .instruments
+                                .iter()
+                                .filter(|id| {
+                                    !config
+                                        .derivations
+                                        .board_benchmarks
+                                        .iter()
+                                        .any(|(_, _, board)| board == *id)
+                                })
+                                .cloned()
+                                .collect();
+                            (feed.market, members)
+                        })
                         .collect();
                     derivation.with_regime_universe(&universe)
                 })
@@ -6621,11 +6643,7 @@ impl Runner {
                         .to_vec()
                 },
                 news_window: news.1,
-                rs_benchmark: self
-                    .derivation
-                    .as_ref()
-                    .and_then(|derivation| derivation.benchmark_of(market))
-                    .map(str::to_owned),
+                rs_benchmark: self.rs_index(market, instrument, now_ns).ok(),
             },
         }
     }
@@ -6987,6 +7005,46 @@ impl Runner {
         super::score_inputs::sector_heat_readings(instrument, &members, in_session, book)
     }
 
+    /// The index `instrument`'s `rs_3m_vs_market_pp` is read against at `now_ns` (SB-56): in a
+    /// market naming board benchmarks, its board's (`derive_grade::board_of`, as of the
+    /// instant — `BOARD_UNKNOWN` without one, `BOARD_UNBENCHMARKED` for a board naming none,
+    /// e.g. KONEX); elsewhere the market's benchmark (`INDEX_UNNAMED` without one).
+    fn rs_index(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> std::result::Result<String, super::score_inputs::Missing> {
+        use super::score_inputs::Missing;
+        let unnamed = || Missing {
+            code: "INDEX_UNNAMED",
+            value: 1,
+            detail: format!("no benchmark is named for {}", market.code()),
+        };
+        let derivation = self.derivation.as_ref().ok_or_else(unnamed)?;
+        if !derivation.reads_boards(market) {
+            return derivation
+                .benchmark_of(market)
+                .map(str::to_owned)
+                .ok_or_else(unnamed);
+        }
+        let board =
+            super::derive_grade::board_of(self.grades.references(), market, instrument, now_ns)
+                .ok_or_else(|| Missing {
+                    code: "BOARD_UNKNOWN",
+                    value: 1,
+                    detail: format!("{instrument}: no listing board as of the decision"),
+                })?;
+        derivation
+            .board_benchmark(market, &board)
+            .map(str::to_owned)
+            .ok_or_else(|| Missing {
+                code: "BOARD_UNBENCHMARKED",
+                value: 1,
+                detail: format!("{instrument}: board {board} names no benchmark"),
+            })
+    }
+
     /// `rs_3m_vs_market_pp` and `rs_3m_vs_sector_pp` of `instrument` at `now_ns`
     /// (`score_geometry.rs`): every lane on its adjusted basis as of the instant,
     /// the members' returns cached per window and basis generation.
@@ -7011,19 +7069,9 @@ impl Runner {
         let own_lane = lane(instrument);
         let own_series = basis.series(market, instrument, &own_lane, Some(calendar), now_ns);
         let own = own_series.last_segment();
-        let index = self
-            .derivation
-            .as_ref()
-            .and_then(|derivation| derivation.benchmark_of(market))
-            .map(str::to_owned);
-        let vs_market = match &index {
-            None => Err(Missing {
-                code: "INDEX_UNNAMED",
-                value: 1,
-                detail: format!("no benchmark is named for {}", market.code()),
-            }),
-            Some(index) => rs_vs_market(own, &lane(index), index),
-        };
+        let vs_market = self
+            .rs_index(market, instrument, now_ns)
+            .and_then(|index| rs_vs_market(own, &lane(&index), &index));
         let vs_sector = (|| {
             let (start, end) = rs_window(own, |_| true)?.ok_or_else(|| Missing {
                 code: "D1_HISTORY_SHORT",

@@ -227,6 +227,8 @@ class Benchmark:
     kis_index_code: str | None
     #: US: KIS 해외 거래소 코드. KR: None.
     kis_excd: str | None
+    #: SB-56: 보드 기준지수(`board_benchmarks`)의 보드(KR ``KOSPI``·``KOSDAQ``) — 시장 방향 기준지수는 None.
+    board: str | None = None
 
 
 def load_benchmarks(path: Path | str = DEFAULT_BENCHMARKS) -> dict[str, Benchmark]:
@@ -268,6 +270,56 @@ def load_benchmarks(path: Path | str = DEFAULT_BENCHMARKS) -> dict[str, Benchmar
             kis_index_code=code,
             kis_excd=excd,
         )
+    return out
+
+
+def load_board_benchmarks(path: Path | str = DEFAULT_BENCHMARKS) -> list[Benchmark]:
+    """SB-56: 보드마다 그 보드 종목의 상대강도를 재는 지수(최상위 ``board_benchmarks``, 없으면 빈 목록).
+
+    시장 방향 기준지수와 같은 지수를 이름하는 행(KR ``KOSPI``)은 그 원천·코드를 그대로 쓰고, 다른 지수(KR
+    ``KOSDAQ`` = KIS 업종 ``1001``)는 시장 방향 행과 같은 규칙으로 원천·코드를 갖는다. 한 보드에 둘이면 오류."""
+    direction = load_benchmarks(path)
+    doc = json.loads(Path(path).read_bytes().decode("utf-8"))
+    items = doc.get("board_benchmarks") or []
+    if not isinstance(items, list):
+        raise UniverseError(f"{path}: board_benchmarks 가 목록이 아니다")
+    out: list[Benchmark] = []
+    for index, item in enumerate(items):
+        where = f"{path} board_benchmarks[{index}]"
+        if not isinstance(item, dict):
+            raise UniverseError(f"{where}: 객체가 아니다")
+        market = _text(item, "market", where)
+        board = _text(item, "board", where)
+        instrument = _text(item, "instrument_id", where)
+        if market not in BENCHMARK_SOURCES:
+            raise UniverseError(f"{where}: market {market!r} 는 KR·US 가 아니다")
+        if any(held.market == market and held.board == board for held in out):
+            raise UniverseError(f"{where}: {market} {board} 기준지수가 둘이다")
+        same = direction.get(market)
+        if same is not None and same.instrument_id == instrument:
+            out.append(
+                Benchmark(
+                    same.market,
+                    same.instrument_id,
+                    same.source,
+                    same.kis_index_code,
+                    same.kis_excd,
+                    board,
+                )
+            )
+            continue
+        source = _text(item, "source", where)
+        if source != BENCHMARK_SOURCES[market]:
+            raise UniverseError(
+                f"{where}: {market} 원천은 {BENCHMARK_SOURCES[market]} 다({source!r})"
+            )
+        code = item.get("kis_index_code")
+        excd = item.get("kis_excd")
+        if market == "KR" and not (isinstance(code, str) and code.isdigit() and excd is None):
+            raise UniverseError(f"{where}: KR 기준지수는 kis_index_code(숫자)만 갖는다")
+        if market == "US" and not (excd in US_KIS_EXCD and code is None):
+            raise UniverseError(f"{where}: US 기준지수는 kis_excd(NAS·NYS·AMS)만 갖는다")
+        out.append(Benchmark(market, instrument, source, code, excd, board))
     return out
 
 

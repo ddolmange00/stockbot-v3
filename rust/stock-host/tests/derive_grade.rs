@@ -143,6 +143,7 @@ fn references(day: NaiveDate, at: i64) -> ReferenceBook {
         knowable_ns: at + REFERENCE_ADMISSION_DELAY_NS,
         sector: sector.map(Arc::from),
         market_cap: cap,
+        board: None,
     };
     let mut rows = Vec::new();
     for index in 1..=MEMBERS {

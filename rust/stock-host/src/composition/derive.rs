@@ -784,6 +784,10 @@ pub struct Derivation {
     boundaries: BTreeMap<&'static str, i64>,
     /// The ACCUMULATE market-direction gate (`derive_acc.rs`).
     benchmark: BenchmarkGate,
+    /// Each board's benchmark, `(market, board, instrument)` (SB-56: a KR name's relative
+    /// strength is read against its own board's index — KOSPI, KOSDAQ); context, never
+    /// universe ([`Derivation::is_benchmark`]).
+    board_benchmarks: Vec<(MarketId, String, String)>,
     /// The §3-2 grade (`derive_acc.rs`).
     grade: HiddenGemGrade,
     /// The trading-day axis (`derive_acc.rs`).
@@ -1139,6 +1143,7 @@ impl Derivation {
             instruments: BTreeMap::new(),
             boundaries: BTreeMap::new(),
             benchmark: BenchmarkGate::default(),
+            board_benchmarks: Vec::new(),
             grade: HiddenGemGrade::default(),
             axis: TradingDayAxis::default(),
             schedule: TrancheSchedule::default(),
@@ -1395,6 +1400,33 @@ impl Derivation {
     /// leaves it out (`derive_grade.rs`).
     pub fn is_benchmark(&self, instrument: &str) -> bool {
         self.benchmark.is_benchmark(instrument)
+            || self
+                .board_benchmarks
+                .iter()
+                .any(|(_, _, id)| id == instrument)
+    }
+
+    /// Names each board's benchmark, `(market, board, instrument)` (SB-56,
+    /// `runner.derivations.board_benchmarks`).
+    pub fn with_board_benchmarks(mut self, boards: &[(MarketId, String, String)]) -> Self {
+        self.board_benchmarks = boards.to_vec();
+        self
+    }
+
+    /// The benchmark of `board` in `market` (SB-56); `None` when the board names none.
+    pub fn board_benchmark(&self, market: MarketId, board: &str) -> Option<&str> {
+        self.board_benchmarks
+            .iter()
+            .find(|(held, named, _)| *held == market && named == board)
+            .map(|(_, _, id)| id.as_str())
+    }
+
+    /// Whether `market` reads its relative strength by board (SB-56): it names at least one
+    /// board benchmark.
+    pub fn reads_boards(&self, market: MarketId) -> bool {
+        self.board_benchmarks
+            .iter()
+            .any(|(held, _, _)| *held == market)
     }
 
     /// The benchmark named for `market` — the residual momentum's market

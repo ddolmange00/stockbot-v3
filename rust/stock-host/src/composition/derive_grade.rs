@@ -386,6 +386,25 @@ pub fn sector_of(
     reference_reading(refs, market, instrument, now_ns).sector
 }
 
+/// The KR listing board of `instrument` as of `now_ns` (SB-56): the KIS sector master's
+/// `board` on the snapshot the sector is read from; `None` outside KR or when not stated.
+pub fn board_of(
+    refs: &ReferenceBook,
+    market: MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> Option<String> {
+    if market != MarketId::Kr {
+        return None;
+    }
+    let source = membership_source(market);
+    let day = refs.snapshot(source, now_ns)?;
+    refs.on(source, instrument, day, now_ns)?
+        .board
+        .as_deref()
+        .map(str::to_owned)
+}
+
 /// `instrument`'s market cap at `now_ns` (the same reference source the grade reads); `None`
 /// when no row states one.
 pub fn market_cap_of(
