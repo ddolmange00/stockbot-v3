@@ -548,7 +548,7 @@
    - `-RollbackNoStart`.
 3. **IDENTITY_CHANGE 적용됨**(§3.2~3.6 의 3). 다시 dry-run 하면 `unchanged 9` 다.
    - step o 가 그 원장으로 `[runner] corporate_action_revision` 을 다시 쓴다.
-   - 로그 줄: `[runner] corporate_action_revision <설치 때 값> -> <지금 값>`.
+   - 로그 줄: 설치 뒤 원장이 바뀌었으면 `[runner] corporate_action_revision <설치 때 값> -> <지금 값>`, 아니면 `… <값> (unchanged)`. 10-12 실제 = `(unchanged)` — IDENTITY_CHANGE 가 2차 설치(07:5x) 전에 적용돼 설치 때 이미 그 값이었다(감사 `2026-10-12-system-audit-ops.md` D5).
 4. **6~7 리허설 통과.** 새 릴리스로 사본에서 다음이 모두 통과했다:
    - step o 편집 + deploy init(세트 8, `refus` 없음).
    - 레지스트리 순서(8 ACTIVE + ACC RETIRED).
@@ -579,7 +579,7 @@
    - 리허설 스택이 떠 있지 않음 — 이미지 이름으로 세므로 step c 가 거부한다.
 10. **시점.** KR·US 장 밖. 10-12(월)이면 KR 마감 뒤(15:40~)부터 US 정규장(22:30 KST) 전이 맞다. 수집기 창은 KR 08:50부터다.
 11. **모의.**
-    - `[[paper]]` 가 설치에 들어갔고(§3.2~3.6 의 2) 키 파일이 아직 없으면, venue 는 `DISABLED PAPER_ENV_MISSING` 이고 Shadow 는 READY 다(설계, `a_paper_account_declared_before_its_key_is_off_and_shadow_is_ready`).
+    - `[[paper]]` 가 설치에 들어갔고(§3.2~3.6 의 2) 키 파일이 아직 없으면, venue 는 `DISABLED PAPER_ENV_MISSING`, 계좌는 `EXCLUDED PAPER_ACCOUNT_NOT_OPENED`(`paper_account_status.json` — venue 가 브로커 현금을 보내지 않아서) 이고 Shadow 는 READY 다(설계, `a_paper_account_declared_before_its_key_is_off_and_shadow_is_ready`; 10-12 실제 두 코드 그대로).
     - `KIS_PAPER_SUBMIT=1` 은 별도 승인이다(런북 §2 S6).
 12. **soak 를 셀 거라면**(§3.8): 시작 직전 재부팅 → w32time 동기 확인(관리자) → 시작. 기반 측정만이면 생략할 수 있다.
 
@@ -630,6 +630,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 중단되면:
 
 - 스크립트가 "Resume with -Step <next>" 를 찍는다.
+- **o 의 첫 부팅 정지는 최대 4분 걸릴 수 있다(10-12 실측, SB-27).** `execution.sqlite` 에 대조 이력이 있으면 execd 가 브로커 증거를 기다리며 감사 stop 으로 내려가지 않고, stockctl 이 STOP 뒤 120 s 에 FAILED, 다시 120 s 뒤 execd 를 강제 종료한다. 이것은 멈춤이 아니다 — 스크립트(`Stop-FirstBoot`, 리드 46 승인 10-12)는 STOP 을 한 번만 보내고 `2 × stop_timeout_ms + 60 s`(지금 300 s)까지 기다리며 보류 사유와 강제 종료를 로그에 남긴다. 그 뒤 h 의 execd 는 `dirty_restart=true`(거부 아님). 그 시간이 지나도 남아 있으면 o 가 멈추고, 그때만 손으로 끈 뒤 `-Step o,h,i,j,k,m,n,l -ShadowStart -Stamp <stamp>` 로 다시 한다(세대가 이미 맞으면 첫 부팅을 건너뛴다).
 - o 가 supersede 뒤에 멈췄으면 `NOT ACTIVATED AFTER THE SUPERSESSION - DO NOT START THE RUNNER` 가 찍힌다. 그때는 h 로 가지 말고 원인을 고친 뒤 `-Step o,h,i,j,k,m,n,l -ShadowStart -Stamp 20261012b` 로 o 부터 다시 한다(supersede·register 는 멱등).
 - h 가 SERVING 뒤 표지 확인에서 멈췄으면 러너는 돌고 있다. `-Step i,j,k,m,n,l -ShadowStart -Stamp 20261012b` 로 이어 간다.
 - 단독 둘은 중단 시 꺼진 채 남는다. 롤백이 아니면 `C:\stock\bin\register-collector-standalone.ps1 -Child collector -Run` / `-Child broker_view -Run`.
@@ -680,10 +681,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 
 | 시점 | 확인 | 명령·위치 | 기대 |
 |---|---|---|---|
-| h 직후 | 스택 상태 | `C:\stock\bin\stockctl.exe health C:/stock/state --config C:/stock/deploy/stockctl.toml` | stockctl SERVING · runtime/execd `host_safety_verified=true`·`execution_connected=true`·fault 없음 · collector IDLE/STREAMING · broker_view SYNCED |
+| h 직후 | 스택 상태 | `C:\stock\bin\stockctl.exe health C:/stock/state --config C:/stock/deploy/stockctl.toml` | stockctl SERVING · runtime/execd `host_safety_verified=true`·`execution_connected=true`·fault 없음 · runtime `READY` · execd `RECOVERING`(설계 — 남은 조건 `EXECUTION_MODE_LOADED` 하나, 생산자 없음 `rust/stock-host/README.md:731`; 첫 부팅이 강제 종료로 끝났으면 `dirty_restart=true`, 거부 아님) · collector IDLE/STREAMING · broker_view SYNCED |
 | h 직후 | 부팅 기록 | `C:\stock\logs\stack.log` | `HOST_OPEN_STAGE`(runtime·execd) · `SHADOW_RUNNER_BOOTED` · `SHADOW_BOOT_REFUSED`/`HOST_COMPOSITION_REFUSED`/`old Python daemon` 없음 |
 | h 직후 | 세대·패키지 | 요약(l) 줄 · `stockctl packages list C:/stock/state` · deploy 로그 o 절 | runtime 21 · execution 8 · `S04_SWING_BREAKOUT@1.5.1=ACTIVE` · `S04_SWING_RETEST@1.0.0` · `S03S_SWING_PULLBACK_BUY@1.0.0` · `S06_SWING_TREND_FOLLOW@1.0.0` · `S07_EVENT_GAP_FILL@1.0.0` · `S08_EVENT_CONTINUATION@1.0.0` · `S09_VALUE_PULLBACK_BUY@1.0.0` · `S10_WYCKOFF_SPRING@1.0.1` 모두 `=ACTIVE` · `ACC_HIDDEN_GEM@1.0.0=RETIRED` · o 로그에 `supersede: 145 open candidate(s) of S04_SWING_BREAKOUT@1.0.0 …`(첫 부팅 뒤 수와 같아야 함)·`activate: revision N -> N+1` · deploy.toml `corporate_action_revision` = 3 뒤 값 |
-| h 직후 | 모의 venue | 설치일 2단계의 합격 기준 · `stack.log` `PAPER_VENUE_STATUS`·`PAPER_ACCOUNT_STATUS` · `C:\stock\state\paper_account_status.json` | 리허설로 보지 않는다(prep 이 `[[paper]]` 를 지운다, 1e8a47d5) · `deploy-init.txt` WARNING 2줄 · `shadow_config.json` 에 `"paper"` · 키 파일이 없으면 `DISABLED`·`PAPER_ENV_MISSING` 이고 Shadow 는 READY(설계) |
+| h 직후 | 모의 venue | 설치일 2단계의 합격 기준 · `stack.log` `PAPER_VENUE_STATUS`·`PAPER_ACCOUNT_STATUS` · `C:\stock\state\paper_account_status.json` | 리허설로 보지 않는다(prep 이 `[[paper]]` 를 지운다, 1e8a47d5) · `deploy-init.txt` WARNING 2줄 · `shadow_config.json` 에 `"paper"` · 키 파일이 없으면 venue `DISABLED`·`PAPER_ENV_MISSING`, 계좌 `EXCLUDED`·`PAPER_ACCOUNT_NOT_OPENED` 이고 Shadow 는 READY(설계) |
 | h 직후 | 프로세스 | 작업 관리자/CIM | `stock-stream.exe` 1개·`stock-broker-view.exe` 1개(단독 감독은 `collector-standalone.log` 에 양보 줄) · 저장소 `.venv` python 0 |
 | 첫 10분 | 틱·지연 | `stack.log` `SHADOW_RUNNER_TICK`·`SHADOW_SLOW_STEP` | 거부(`refused`) 없음 · 1초 넘는 단계가 매 틱 반복되지 않음(과거 09-27~10-04: SLOW_STEP 41,301줄) |
 | 첫 10분 | SLA | `C:\stock\state\health\sla.json` | 측정 축 목록(여섯 계수 축) · RSS/private vs 512 MiB · host step p95/p99 vs 10/25 ms |

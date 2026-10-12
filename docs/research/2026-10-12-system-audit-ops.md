@@ -74,6 +74,8 @@
 
 권고: ① 을 다음 설치 전에 넣고(스크립트만, 46 승인), ③ 은 safety-auditor 검수 뒤 정민님 결정. ④ 는 범위가 넓어 ③ 이 거절될 때만.
 
+**처리(10-12 22시대).** 리드 46 이 ① 을 승인했다 → `deploy-20261006.ps1` `Stop-FirstBoot`(감사 STOP 1회 → stockctl 이 스스로 내려가기를 `2 × stop_timeout_ms + 60 s` 기다림, stockctl 단계·fault 와 execd `shutdown_hold` 를 바뀔 때마다 기록, `stop_timeout_ms` 를 넘겨 끝났으면 "stockctl's own exit path … execd terminated … dirty_restart" 를 기록). 확인 = Windows PowerShell 5.1·pwsh 구문 0 오류, 함수만 뽑아 가짜 stockctl·프로세스로 2사례(보류 뒤 강제 종료 = 참·STOP 1회·사유 기록 / 처음부터 없음 = 참·STOP 0회). 판정표 §5.2 "중단되면" 에 적었다. ③ 은 이 절의 설계 메모로만 둔다(안전 검수 + 정민님).
+
 ## 2. 예약 작업 전체(\STOCK\ 112개 + 루트 `\STOCK Rust runner`)
 
 목록 원본 = `scratchpad\33-audit\tasks.csv`(21:46 조회: 이름·상태·트리거·마지막 실행·결과·동작). 상태: Ready 92 · Disabled 16 · Running 4(단독 수집기·broker_view 감독 — 정상, `company_analysis US` 21:40, c2 의 1회성 슬롯). 러너 작업 `\STOCK Rust runner` = Ready, 마지막 16:31:20 rc 0, RunLevel Highest.
@@ -115,6 +117,8 @@
 | `STOCK OneOff ksd refetch` | 2031-10-04(먼 미래, '직접 실행' 관례) | 10-04 rc 0 | 해제 |
 | `STOCK OneOff hist us tiingo retry` | 10-06(지남) | rc 0 | **저장소 `.venv` 파이썬을 부른다** — 누가 손으로 돌리면 컷오버 가드가 구 데몬으로 세어 Shadow READY 철회. 해제 |
 | `4f dart dividend backfill` · `4f US M1 revise` · `fear-greed history` · `KRX board backfill` · `minute US 2473 backfill` · `us identity events` · `US universe refresh 20261006` · `STOCK Deploy tiered tape`(꺼짐) | 모두 지난 트리거 | rc 0·4·1 | 해제 |
+
+**처리(10-12 22시대, 리드 46).** 위 10개를 Disable 했다(삭제 아님, 되돌릴 수 있음). `deploy 20261006 install` 은 다음 설치가 다시 쓰지 않는다 — 동작에 옛 설치 값(`-Commit e7990174 -Stamp 20261008c`)이 박혀 있고, 그 뒤 설치는 스탬프마다 새 1회성 래퍼(`\STOCK\STOCK OneOff deploy 20261011c`·`…20261012b`, 끝난 뒤 해제)를 썼다. 켜서 돌리면 옛 커밋을 다시 설치하므로 **삭제 권고**(리드 결정). 런북 규칙은 지금 관례 그대로: 설치마다 새 래퍼, 끝나면 해제.
 
 정기 작업 중 저장소 밖 파이썬을 쓰는 것(`us_identity lists` = venv-dev, `us_task_clock` = venv-desk)은 문제 없다.
 

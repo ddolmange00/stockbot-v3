@@ -1724,6 +1724,63 @@ function Invoke-DeployInit([string]$OutName, [string[]]$Expect, [string[]]$Absen
     }
 }
 
+# The first-boot platform's stop (SB-27, 2026-10-12 Shadow start): one audited STOP, then stockctl is left to come
+# down by itself. Once execution.sqlite holds any state (orders, fills or execution_reconcile rows - 7,039 resolved
+# ones on 10-12), execd leaves RECONCILE_PENDING_BROKER only on credential, broker-read and reconcile statements
+# (service.rs shutdown_hold_for), and a first boot has nothing that states them (no venue, no --shadow-config). So
+# stockctl turns FAILED stop_timeout_ms after the STOP, and its own exit path (supervisor.rs shutdown) sends STOP
+# again, waits stop_timeout_ms more and terminates execd: at most twice stop_timeout_ms (10-12: 16:27:13 STOP,
+# 16:29:14 FAILED, 16:31:14 execd terminated). A stop re-sent after the runtime left only fails ("human runtime pipe
+# unavailable"), which is why this does not use Stop-Stack's resend loop. The next start reports execd's
+# dirty_restart (its lease was not released) - not a refusal: a lease is refused only while its heartbeat lives.
+function Stop-FirstBoot([string]$Config) {
+    $alive = @(Get-RunnerProcesses)
+    if ($alive.Count -eq 0) { Log 'first boot: no runner process'; return $true }
+    Log ("first-boot processes: " + (($alive | ForEach-Object { "$($_.Name)#$($_.Pid)" }) -join ', '))
+    $stopMs = 120000
+    $hit = [regex]::Match([System.IO.File]::ReadAllText($Config.Replace('/', '\')), '(?m)^stop_timeout_ms\s*=\s*(\d+)')
+    if ($hit.Success) { $stopMs = [int64]$hit.Groups[1].Value }
+    $budget = 2 * $stopMs / 1000 + 60
+    $issued = Get-Date
+    Invoke-Change "stockctl stop (audited human pipe), once; then up to $budget s for stockctl to come down by itself" {
+        $r = Invoke-Native $Ctl @('stop', 'C:/stock/state', '--namespace', $Namespace, '--runtime-sid', $RuntimeSid,
+                                  '--account', $Account, '--config', $Config)
+        Log ("stockctl stop exit={0} after {1:N0} s: {2}" -f $r.ExitCode, ((Get-Date) - $issued).TotalSeconds, $r.Text)
+    }
+    if ($WhatIfPreference) { return $true }
+    $execdDoc = Join-Path $State 'health\stock-execd.json'
+    $seen = @{}
+    while (((Get-Date) - $issued).TotalSeconds -lt $budget) {
+        if (@(Get-RunnerProcesses).Count -eq 0) { break }
+        $h = Get-Health $Config
+        $sup = if ($h) { $h.documents.stockctl } else { $null }
+        $hold = $null
+        try { $hold = (Read-Json $execdDoc).snapshot.shutdown_hold } catch { }
+        foreach ($line in @(
+                $(if ($sup -and $sup.phase) { "stockctl phase $($sup.phase)" }),
+                $(if ($sup -and $sup.fault) { "stockctl fault: $($sup.fault)" }),
+                $(if ($hold) { "execd shutdown hold: $hold" }))) {
+            if ($line -and -not $seen.ContainsKey($line)) {
+                $seen[$line] = $true
+                Log ("  +{0:N0} s first-boot stop: {1}" -f ((Get-Date) - $issued).TotalSeconds, $line)
+            }
+        }
+        Start-Sleep -Seconds 2
+    }
+    $left = @(Get-RunnerProcesses)
+    if ($left.Count -gt 0) {
+        Log ("first boot still alive {0} s after the stop: {1}" -f $budget, (($left | ForEach-Object { "$($_.Name)#$($_.Pid)" }) -join ', '))
+        return $false
+    }
+    $took = ((Get-Date) - $issued).TotalSeconds
+    if ($took -gt $stopMs / 1000) {
+        Log ("first boot down after {0:N0} s: stockctl's own exit path ended it after the hold above (execd terminated) - the next start reports execd dirty_restart=true" -f $took)
+    } else {
+        Log ("first boot down after {0:N0} s (audited stop)" -f $took)
+    }
+    return $true
+}
+
 # The first-boot platform (stockctl.first-boot.toml: runtime and execd without the Shadow runner, its venue or the
 # collector - deploy.rs `stockctl_files`) opens both databases, so each migrates to this release's generation as at a
 # runner start (HOST_OPEN_STAGE host_migrate, the runtime's own repairs), and nothing discovers, decides or trades.
@@ -1763,8 +1820,8 @@ function Invoke-FirstBoot {
     }
     $gen = Get-Generations
     Log ("  generations after the first boot: runtime {0}, execution {1}" -f $gen['runtime.sqlite'], $gen['execution.sqlite'])
-    $stopped = Stop-Stack 300 15 $cfg
-    Assert $stopped 'the first-boot platform did not stop within 5 minutes - stop it by hand, then run o again'
+    $stopped = Stop-FirstBoot $cfg
+    Assert $stopped 'the first-boot platform did not stop within twice its stop timeout - stop it by hand, then run o again'
     Assert $ready ("the first-boot platform was not SERVING within {0:n0} s (last phase '{1}')" -f (($StartTimeoutMs + 180000) / 1000), $phase)
     foreach ($name in $StateDbs.Keys) {
         Assert ($gen[$name] -eq $want[$name]) "$name is at generation $($gen[$name]) after the first boot, the release's is $($want[$name])"
