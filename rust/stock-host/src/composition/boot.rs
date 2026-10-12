@@ -12,16 +12,41 @@ use stock_strategy::registry::capability::{CapabilityId, CapabilityRegistry, bui
 use super::{CompositionError, Result};
 
 /// Revision covers the canonical kernels AND locked timezone/dependency data.
+///
+/// It is a revision of their **content**: the bytes are read from the working
+/// tree the binary was built in, and a Windows checkout writes them with CRLF
+/// (`core.autocrlf`) where another holds LF — 521799c5 built in a mixed tree
+/// pinned `247755fe…` while an all-CRLF checkout of the same commit made
+/// `b8b08b67…`, and the boot refused the deployed pin. Each part's line ends
+/// are therefore read as LF ([`content_revision`]): the same commit makes the
+/// same revision in any checkout. (This changed the value once; a deploy
+/// writes `boot.json` with the release's own revision, so a new install pins
+/// the new value.)
 pub fn session_revision() -> String {
-    let mut bytes = Vec::new();
-    for part in [
+    content_revision(&[
         include_bytes!("../../../stock-data/src/calendar/mod.rs").as_slice(),
         include_bytes!("../../../stock-data/src/calendar/session.rs").as_slice(),
         include_bytes!("../../../stock-data/src/calendar/trading_days.rs").as_slice(),
         include_bytes!("../../../stock-data/src/calendar/us_rules.rs").as_slice(),
         include_bytes!("../../../Cargo.lock").as_slice(),
-    ] {
-        bytes.extend_from_slice(part);
+    ])
+}
+
+/// The digest of `parts` concatenated, each with every CRLF read as LF (byte
+/// for byte; a lone CR is kept) — a revision that does not depend on the line
+/// ends a checkout wrote.
+pub fn content_revision(parts: &[&[u8]]) -> String {
+    let mut bytes = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
+    for part in parts {
+        let mut index = 0;
+        while index < part.len() {
+            if part[index] == b'\r' && part.get(index + 1) == Some(&b'\n') {
+                index += 1; // the LF is pushed next
+                continue;
+            }
+            bytes.push(part[index]);
+            index += 1;
+        }
     }
     digest(&bytes)
 }
@@ -246,5 +271,37 @@ impl BootInputs {
                 UsCalendar::Table(table) => Arc::new(table.clone()),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{content_revision, digest};
+
+    /// Golden: LF, CRLF and a mix of both are one content, one revision — the
+    /// line ends a checkout wrote never move the boot pin; a lone CR and other
+    /// bytes still do.
+    #[test]
+    fn a_revision_is_the_same_whatever_line_ends_the_checkout_wrote() {
+        let lf: [&[u8]; 2] = [b"fn a() {}\nfn b() {}\n", b"[[package]]\nname = \"x\"\n"];
+        let crlf: [&[u8]; 2] = [
+            b"fn a() {}\r\nfn b() {}\r\n",
+            b"[[package]]\r\nname = \"x\"\r\n",
+        ];
+        let mixed: [&[u8]; 2] = [b"fn a() {}\r\nfn b() {}\n", b"[[package]]\nname = \"x\"\r\n"];
+        let want = content_revision(&lf);
+        assert_eq!(content_revision(&crlf), want);
+        assert_eq!(content_revision(&mixed), want);
+        // The LF content's own digest: normalizing LF bytes changes nothing.
+        assert_eq!(
+            want,
+            digest(b"fn a() {}\nfn b() {}\n[[package]]\nname = \"x\"\n")
+        );
+        // A lone CR is content, not a line end.
+        assert_ne!(
+            content_revision(&[b"fn a() {}\rfn b() {}\n".as_slice()]),
+            content_revision(&[b"fn a() {}\nfn b() {}\n".as_slice()])
+        );
+        assert_ne!(content_revision(&[b"fn a() {}\n".as_slice()]), want);
     }
 }
