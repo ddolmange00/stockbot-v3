@@ -70,7 +70,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
   - precheck(아무것도 바꾸기 전):
     - 설치 릴리스: `host_deployment.json` 의 번들을 가진 배포 스탬프에서 스탬프·커밋을 찾는다. 손으로 치지 않는다.
     - 상태: start 는 러너가 꺼져 있어야 하고, restart 는 SERVING 이어야 한다.
-    - restart 만: 모의 계좌 보유·미체결이 있으면 shadow-stop 과 같은 검사로 거부한다("kill first"). 재기동 동안(부팅 5~7분 이상) 보호 청산이 멈추기 때문이다(검수 F-2).
+    - restart 만: 모의 계좌 보유·미체결이 있으면 shadow-stop 과 같은 검사로 거부한다("kill first"). 재기동 동안(감사 정지 + 부팅, 수 분) 보호 청산이 멈추기 때문이다(검수 F-2).
     - 저장소 파이썬 0.
     - 물리 여유 ≥ 6,600 MB. 거부 사유는 숫자로 쓴다("memory: free now X MB / needed 6600 MB …").
     - 미장 시간대 여유는 6.2~6.5 GB 라 거부될 수 있다. 기준은 부팅 메모리 근거로 유지한다(리드 46).
