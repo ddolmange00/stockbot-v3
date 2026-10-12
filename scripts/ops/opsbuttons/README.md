@@ -60,7 +60,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 - **shadow-stop**(판정표 §5.3 (A)). 러너 스택만 내린다. 데이터·릴리스·데스크는 그대로다.
   - precheck: 설치 릴리스, 서빙 중, 보류본 파일을 확인한다.
   - **모의 계좌 보유·미체결 주문이 있으면 거부한다.**
-    - 보는 것: `paper_account_status.json` 의 계좌가 `runtime.sqlite` `open_positions`·`open_orders` 에 행을 가지는지(mode=ro), 그리고 `PAPER_ACCOUNT_HOLDINGS_PRESENT` 인지.
+    - 보는 것: `C:\stock\deploy\shadow_config.json` 의 `paper` 가 선언한 계좌와 `paper_account_status.json` 의 계좌(둘의 합). 각 계좌의 `runtime.sqlite` 행을 mode=ro 로 읽는다. 보유 = `open_positions` 의 `qty_raw <> 0`(닫힌 lot 은 0주 행으로 남는다). 미체결 = `open_orders` 의 FILLED·CANCELLED·REJECTED 가 아닌 행(UNKNOWN_RECOVERY 포함). `PAPER_ACCOUNT_HOLDINGS_PRESENT` 도 본다.
+    - **읽지 못하면 거부한다(fail-closed, 검수 F-2 2026-10-13).** 거부하는 경우: 설정 파일을 읽지 못함, 상태 파일이 깨짐, 계좌가 선언됐는데 상태 파일이 없음, DB 를 읽지 못함.
     - 거부 사유: "kill first". 강제 옵션은 없다.
   - 순서: 감시기 끔 → 감사 stop(최대 `2 × stop_timeout_ms + 60 s`) → 러너 입력 3작업 끔 → 로그온 러너 줄 보류 → 감시기 켬.
     - 감시기는 STOPPED 러너를 건드리지 않고 데스크는 지킨다.
@@ -69,6 +70,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
   - precheck(아무것도 바꾸기 전):
     - 설치 릴리스: `host_deployment.json` 의 번들을 가진 배포 스탬프에서 스탬프·커밋을 찾는다. 손으로 치지 않는다.
     - 상태: start 는 러너가 꺼져 있어야 하고, restart 는 SERVING 이어야 한다.
+    - restart 만: 모의 계좌 보유·미체결이 있으면 shadow-stop 과 같은 검사로 거부한다("kill first"). 재기동 동안(부팅 5~7분 이상) 보호 청산이 멈추기 때문이다(검수 F-2).
     - 저장소 파이썬 0.
     - 물리 여유 ≥ 6,600 MB. 거부 사유는 숫자로 쓴다("memory: free now X MB / needed 6600 MB …").
     - 미장 시간대 여유는 6.2~6.5 GB 라 거부될 수 있다. 기준은 부팅 메모리 근거로 유지한다(리드 46).

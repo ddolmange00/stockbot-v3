@@ -36,6 +36,7 @@ param(
     [string]$Account = 'KR-SHADOW-1',
     [string]$StackBoot = 'C:\stock\bin\stack-boot.cmd',
     [string]$Python = 'C:\stock\venv-desk\Scripts\python.exe',
+    [string]$ShadowConfig = 'C:\stock\deploy\shadow_config.json',
     [string[]]$CoreNames = @('stockctl', 'stock-runtime', 'stock-execd'),
     [string]$RuntimeName = 'stock-runtime',
     [int]$TakeoverSeconds = 180
@@ -61,7 +62,7 @@ try {
     $held = [string]$rel.State.stack_boot_held
     if (-not $held -or -not (Test-Path -LiteralPath $held)) { throw "the held logon line of stamp $($rel.Stamp) is missing ($held)" }
     $inputs = Get-ShadowInputTaskNames
-    $paper = Get-PaperHoldingReason $StateDir.Replace('/', '\') $Python
+    $paper = Get-PaperHoldingReason $StateDir.Replace('/', '\') $Python $ShadowConfig
     if ($paper) { throw "REFUSED: $paper" }
     Set-OpsStep $run 'precheck' 'done' ("release {0} stamp {1}; no paper holding or working order" -f $rel.Commit.Substring(0, 8), $rel.Stamp)
 
