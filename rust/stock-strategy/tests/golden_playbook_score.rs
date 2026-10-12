@@ -1,4 +1,4 @@
-//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-13.2`):
+//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-13.3`):
 //! the tables, the normalizations, the score → grade → tier arithmetic, and one
 //! hand-computed card per scored playbook. Every expected value is an integer
 //! (ppm) worked out in the comments.
@@ -47,7 +47,7 @@ fn group_weights(playbook: Playbook) -> Vec<(&'static str, u32)> {
 
 #[test]
 fn rule_pin() {
-    assert_eq!(SCORE_RULE, "playbook_score.2026-10-13.2");
+    assert_eq!(SCORE_RULE, "playbook_score.2026-10-13.3");
 }
 
 #[test]

@@ -2769,8 +2769,34 @@ fn size(
     // risk step of the base — A ×1.25 · B ×1 · C ×0.75 · D ×0.5 — and that is
     // the only thing the score does to the size.
     let card = playbook_card(entry, usable.facts);
+    if let Some(refusal) = below_threshold(entry, card.as_ref()) {
+        return Ok(Err(refusal));
+    }
     let judged = size_tiered(entry, usable, input, base, stop, risk_bp, card.as_ref());
     with_card(judged, card.as_ref())
+}
+
+/// STR-32 §0-3 5 (정민님 2026-10-13 05:3x): a card scored under the entry
+/// threshold 0.35 does not enter. The row says so with the score — the
+/// "진입했다면" measurement reads it as a policy refusal — and is the only
+/// filter the score is (a coverage-low card is B and enters).
+fn below_threshold(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> Option<Refusal> {
+    let card = &card?.card;
+    if card.enters() {
+        return None;
+    }
+    Some(entry.refusal(
+        Gate::Size,
+        NoTradeReason::CapitalDeny,
+        format!(
+            "SCORE_BELOW_THRESHOLD: score_below_threshold {} score_ppm {} under {} (grade D, coverage_ppm {}, rule {})",
+            card.playbook.code(),
+            card.score_ppm.map_or_else(|| "none".to_owned(), |score| score.to_string()),
+            stock_strategy::playbook::score::ENTRY_THRESHOLD_PPM,
+            card.coverage_ppm,
+            card.rule,
+        ),
+    ))
 }
 
 /// [`size`] once the card's tier is known.
@@ -4547,8 +4573,12 @@ fn size_starter(
     stop: Price,
     risk_bp: u32,
 ) -> Result<Result<StarterSized, Refusal>, PlanError> {
-    // STR-32 §0-2: the playbook grade's risk step, as [`size`].
+    // STR-32 §0-2: the playbook grade's risk step, as [`size`]; §0-3: no
+    // entry under the threshold.
     let card = playbook_card(entry, usable.facts);
+    if let Some(refusal) = below_threshold(entry, card.as_ref()) {
+        return Ok(Err(refusal));
+    }
     let sized = size_starter_tiered(
         entry,
         starter,

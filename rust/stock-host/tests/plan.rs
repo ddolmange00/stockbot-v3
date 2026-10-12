@@ -3929,7 +3929,7 @@ fn the_chase_limit_is_capped_at_the_upper_limit() {
 /// ```text
 /// nothing supplied   coverage 0 → B (the base, coverage_low)  50 bp → 50,000 / 500 = 100
 /// every row at f = 1 score 1.0, coverage 1 → A          ⌊50 × 1.25⌋ = 62 bp → 62,000 / 500 = 124
-/// every row at f = 0 score 0,   coverage 1 → D          ⌊50 × 0.5⌋  = 25 bp → 25,000 / 500 =  50
+/// every row at f = 0 score 0,   coverage 1 → D          not entered (§0-3: under 0.35), recorded
 /// ```
 #[test]
 fn a_playbook_grade_steps_the_risk_once() {
@@ -4003,11 +4003,78 @@ fn a_playbook_grade_steps_the_risk_once() {
     assert_eq!(capital["score_f_zone_evidence_count"], (1_000_000, 6));
     assert!(!capital.contains_key("score_coverage_low"));
 
-    let (qty, capital) = run(&worst);
-    assert_eq!(qty, 50);
-    assert_eq!(capital["score_grade_d"], (1, 0));
-    assert_eq!(capital["risk_tier_ppm"], (500_000, 6));
-    assert_eq!(capital["score_ppm"], (0, 6));
+    // Grade D does not enter (STR-32 §0-3 5): a policy refusal with the score.
+    let mut case = setup_case(at);
+    let id = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    case.facts("KRX:005930").score_inputs = worst.clone();
+    let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+    let condition = row.missing_condition().unwrap_or_default().to_owned();
+    assert!(
+        condition.starts_with(
+            "SCORE_BELOW_THRESHOLD: score_below_threshold PB_PULL score_ppm 0 under 350000"
+        ),
+        "{condition}"
+    );
+}
+
+/// STR-32 §0-3 5: the threshold sits at 0.35 — a score of 0.30 with full
+/// coverage stays out, said with its score; a coverage of 0.4 is grade B and
+/// enters at the base risk (C2 T4, risk 500: 50,000 / 500 = 100).
+///
+/// ```text
+/// 0.30: zone_evidence_count f 1 (w 150k) + zone_timeframe_count f 1 (w 150k), the other
+///       eight rows f 0 (w 700k): ⌊300,000 × 10⁶ / 10⁶⌋ = 300,000 < 350,000 → D
+/// 0.4 coverage: zone rows (300k) + rs market (75k) + rs sector (75k) known = 450k < 500k → B
+/// ```
+#[test]
+fn the_entry_threshold_is_a_score_of_point_three_five() {
+    let at = at_default();
+    let thirty: Vec<(&'static str, Result<Statistic, &'static str>)> = vec![
+        ("zone_evidence_count", Ok(Statistic(4.0))),
+        ("zone_timeframe_count", Ok(Statistic(3.0))),
+        ("trend_d1_hh_hl", Ok(Statistic(0.0))),
+        ("trend_w1_hh_hl", Ok(Statistic(0.0))),
+        ("trend_sma50_slope_pct", Ok(Statistic(0.0))),
+        ("pullback_volume_ratio", Ok(Statistic(1.0))),
+        ("rs_3m_vs_market_pp", Ok(Statistic(0.0))),
+        ("rs_3m_vs_sector_pp", Ok(Statistic(0.0))),
+        ("next_resistance_r", Ok(Statistic(1.0))),
+        ("regime_index_vs_sma200_pct", Ok(Statistic(-5.0))),
+    ];
+    let mut case = setup_case(at);
+    let id = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    case.facts("KRX:005930").score_inputs = thirty;
+    let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+    let condition = row.missing_condition().unwrap_or_default().to_owned();
+    assert!(
+        condition.contains("score_ppm 300000 under 350000"),
+        "{condition}"
+    );
+
+    let sparse: Vec<(&'static str, Result<Statistic, &'static str>)> = vec![
+        ("zone_evidence_count", Ok(Statistic(1.0))),
+        ("zone_timeframe_count", Ok(Statistic(1.0))),
+        ("rs_3m_vs_market_pp", Ok(Statistic(0.0))),
+        ("rs_3m_vs_sector_pp", Ok(Statistic(0.0))),
+    ];
+    let mut case = setup_case(at);
+    case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    case.facts("KRX:005930").score_inputs = sparse;
+    let batch = case.ok();
+    let capital = numbers(capital_links(&batch)[0]);
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 100);
+    assert_eq!(capital["score_grade_b"], (1, 0));
+    assert_eq!(capital["score_coverage_low"], (1, 0));
+    assert_eq!(capital["score_coverage_ppm"], (450_000, 6));
 }
 
 /// The regular session's last minute holds new entries (`SESSION_CLOSING`):

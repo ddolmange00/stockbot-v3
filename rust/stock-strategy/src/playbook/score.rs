@@ -60,7 +60,7 @@ use crate::policy_params::PPM;
 
 /// Rule version of this module (bump on any change of a table, anchor,
 /// boundary or tier).
-pub const SCORE_RULE: &str = "playbook_score.2026-10-13.2";
+pub const SCORE_RULE: &str = "playbook_score.2026-10-13.3";
 
 /// Grade boundaries in ppm of score [U].
 pub const GRADE_A_MIN_PPM: u32 = 750_000;
@@ -70,6 +70,12 @@ pub const GRADE_B_MIN_PPM: u32 = 550_000;
 pub const GRADE_C_MIN_PPM: u32 = 350_000;
 /// Coverage under this sets the grade to B (the base risk), `coverage_low`.
 pub const COVERAGE_CAP_PPM: u32 = 500_000;
+
+/// The entry threshold (STR-32 §0-3 5, 정민님 2026-10-13 05:3x "일정 수치 이상이면
+/// 진입" = 0.35, the grade-D boundary): a card under it does not enter — the
+/// planner records the score instead (`score_below_threshold`). The one
+/// filter the score is; a card with coverage under 0.5 is B and enters.
+pub const ENTRY_THRESHOLD_PPM: u32 = GRADE_C_MIN_PPM;
 
 /// Risk tier per grade in ppm of the base [U].
 pub const TIER_A_PPM: u32 = 1_250_000;
@@ -514,6 +520,12 @@ pub struct ScoreCard {
 }
 
 impl ScoreCard {
+    /// Whether the card enters: its grade is above D ([`ENTRY_THRESHOLD_PPM`]);
+    /// a coverage-low card is B and enters. Grade D's tier is recorded only.
+    pub fn enters(&self) -> bool {
+        self.grade != Grade::D
+    }
+
     /// The risk of this entry: `⌊base_risk × risk_tier_ppm / 10⁶⌋` — the only
     /// sizing hook of §0-2. `base_risk` is today's base in any integer unit
     /// (the package `risk_bp`, or 400 bp = NAV 4 % for the PB-PULL ladder).
