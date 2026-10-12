@@ -3428,3 +3428,64 @@ fn timing_one_candidates_gate_preview() {
         floors[floors.len() / 2]
     );
 }
+
+// ── STR-32: a playbook package's missing M1 leaves that candidate unjudged ──
+
+/// S03S 1.2.0 (the KR playbook version, decision ③): `OHLCV.M1` is optional
+/// and is the price lane of `setup_fire`. Two C2 T4 candidates, the M1 bar
+/// closing in the PB-PULL band (9,950 ≤ E 9,900 + 1 ATR 400, over
+/// X × 0.995 = 9,452) taped for `INSTRUMENT` only: its candidate fires and is
+/// ordered; `OTHER`'s, without an M1 bar, is not judged — no order, a stated
+/// reason on its record — and the package is not blocked (lead 46).
+#[test]
+fn a_missing_m1_leaves_only_that_candidate_unjudged() {
+    let version = "1.2.0";
+    let with_m1 = Pick {
+        version,
+        ..Pick::of(S03S, INSTRUMENT, "C2_EMA21_PULLBACK", Timing::LimitAtLine)
+    };
+    let without_m1 = Pick {
+        version,
+        ..Pick::of(S03S, OTHER, "C2_EMA21_PULLBACK", Timing::LimitAtLine)
+    };
+    let fixture = Fixture::of(
+        (
+            "S03S_SWING_PULLBACK_BUY/1.2.0",
+            "S03S_SWING_PULLBACK_BUY@1.2.0",
+        ),
+        &[with_m1, without_m1],
+    )
+    .taping(vec![m1(
+        INSTRUMENT,
+        day(9, 15, 0),
+        [10_000, 10_010, 9_880, IN_BAND],
+    )]);
+    let lake = lake_with(&[]);
+    let mut rig = Rig::new(&lake.0, fixture);
+    morning(&mut rig);
+    let report = rig.tick(day(9, 15, 1));
+    let admitted = admitted_all(&report);
+    assert_eq!(
+        admitted,
+        vec![format!("buy:{}@{}", with_m1.candidate(), day(9, 15, 1))],
+        "only the candidate with its M1 bar: {report:?}\n{}",
+        explain(&rig)
+    );
+    assert_eq!(
+        rig.entry_of(&without_m1.candidate()),
+        Some(EntryState::Watch),
+        "{}",
+        explain(&rig)
+    );
+    let why = rig
+        .runner()
+        .scan()
+        .candidates()
+        .get(&without_m1.candidate())
+        .and_then(|record| record.last_why_not().map(str::to_owned));
+    assert!(
+        why.is_some(),
+        "an unjudged candidate says why: {}",
+        explain(&rig)
+    );
+}
