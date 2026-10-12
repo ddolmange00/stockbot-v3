@@ -1711,3 +1711,312 @@ fn setup_factory_refusals() {
     };
     assert_eq!(refused(&wide_and_stale).code(), "STOP_TOO_WIDE");
 }
+
+// ------------------------------------------- SETUP_SCENARIO_FACTORY_V2 (STR-32)
+
+use stock_strategy::lifecycle::{
+    BandState, FallbackReason, LegPlan, LevelBand, LevelInput, MomEntry, MomStop, MomentumAnchor,
+    PlaybookScenario, SetupStage, V2Inputs, V2Source, XSource, pick_legs, setup_scenario_v2,
+};
+use stock_strategy::playbook::{Playbook, Variant};
+
+/// [`setup_package`] pinned to `SETUP_SCENARIO_FACTORY_V2` instead of V1.
+fn setup_package_v2(rule: &str, opportunities: &str) -> String {
+    let source = setup_package(rule, opportunities);
+    let v2 = source.replace(
+        r#"policy_refs = ["SETUP_SCENARIO_FACTORY_V1"]"#,
+        r#"policy_refs = ["SETUP_SCENARIO_FACTORY_V2"]"#,
+    );
+    assert_ne!(v2, source, "the factory pin must really be replaced");
+    v2
+}
+
+static V2_BREAKOUT: LazyLock<NormalizedStrategyIr> = LazyLock::new(|| {
+    compile_ir(&setup_package_v2(
+        "D1_SETUPS_BREAKOUT_V1",
+        r#"["T2_LINE_CROSS", "T3_CLOSE_CONFIRM"]"#,
+    ))
+});
+
+static V2_RETEST: LazyLock<NormalizedStrategyIr> = LazyLock::new(|| {
+    compile_ir(&setup_package_v2(
+        "D1_SETUPS_RETEST_V1",
+        r#"["T4_LIMIT_AT_LINE"]"#,
+    ))
+});
+
+fn band(k: u8, lo: i64, hi: i64, strength: i64, state: BandState) -> LevelBand {
+    LevelBand {
+        k,
+        lo: px(lo),
+        hi: px(hi),
+        strength,
+        evidence_n: 2,
+        state,
+        tfs: "D1+H1".to_owned(),
+    }
+}
+
+/// KR V2 inputs as [`kr_setup`]: last M15 close 50,500, ATR 1,000.
+fn kr_v2(entry: Fixed, invalidation: Fixed, timing: Timing, levels: LevelInput) -> V2Inputs {
+    V2Inputs {
+        market: MarketId::Kr,
+        last_price: px(50_500),
+        atr_14: atr(1_000.0),
+        source: V2Source::Setup {
+            entry,
+            invalidation,
+            detected_at_ns: CREATED_NS - 3,
+            timing,
+            stage: SetupStage::First,
+        },
+        levels,
+    }
+}
+
+fn v2_run(
+    ir: &NormalizedStrategyIr,
+    scope: &str,
+    inputs: &V2Inputs,
+) -> Result<PlaybookScenario, FactoryRefusal> {
+    let (registry, id) = setup_candidate(ir, SAMSUNG, scope, CREATED_NS);
+    setup_scenario_v2(ir, registry.get(&id).expect("record"), inputs, &*CALENDAR)
+}
+
+/// 정민님 2026-10-13 03:2x (SB-44): `X` is the deepest band above the pair's
+/// `X` whose `lo × (1 − 50 bp)` keeps `H` within the 8 % cap. A2 T2, E 50,100
+/// (up), the pair's X 40,000 — V1 refuses it (H 39,500, 21 % wide):
+///
+/// ```text
+/// sup3 44,000–44,500  X = ⌊44,000 × 0.995⌋₅₀ = 43,750  H = 43,250  E − H = 6,850 = 13.7 % > 8 %
+/// sup2 46,000–46,400  X = ⌊45,770⌋₅₀ = 45,750          H = 45,250  E − H = 4,850 =  9.7 % > 8 %
+/// sup1 48,000–48,500  X = ⌊47,760⌋₅₀ = 47,750          H = 47,250  E − H = 2,850 =  5.7 % ok
+/// ```
+#[test]
+fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
+    let levels = LevelInput::Bands(vec![
+        band(1, 48_000, 48_500, 900, BandState::Tested),
+        band(2, 46_000, 46_400, 2_000, BandState::Untested),
+        band(3, 44_000, 44_500, 1_500, BandState::Tested),
+    ]);
+    let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, levels);
+    let v2 = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a scenario");
+    assert_eq!(v2.playbook, Playbook::Brk);
+    assert_eq!(v2.variant, Variant::Brk);
+    assert_eq!(v2.x_source, XSource::Band { k: 1 });
+    assert_eq!(v2.x_source.code(), "BAND_SUP1");
+    let facts = &v2.scenario.facts;
+    assert_eq!(
+        (facts.entry_price, facts.structure_floor, facts.stop_price),
+        (px(50_100), Some(px(47_750)), Some(px(47_250)))
+    );
+    assert_eq!(v2.scenario.provenance.factory, ScenarioFactory::SetupV2);
+    assert_eq!(v2.scenario.provenance.detector_base_low, Some(px(40_000)));
+    assert_eq!(v2.scenario.provenance.support_zone, "sup1:D1+H1");
+    assert!(!v2.stale_breakout && !v2.entry_unreachable);
+    assert_eq!(v2.legs, None, "legs are a T4 pullback's");
+
+    // A BROKEN band is never X: with sup1 broken, nothing fits the cap.
+    let broken = LevelInput::Bands(vec![
+        band(1, 48_000, 48_500, 900, BandState::Broken),
+        band(2, 46_000, 46_400, 2_000, BandState::Untested),
+    ]);
+    let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, broken);
+    assert_eq!(
+        v2_run(&V2_BREAKOUT, A2_T2, &inputs).map(|v2| v2.x_source),
+        Err(FactoryRefusal::StopTooWide {
+            entry: px(50_100),
+            hard_stop: px(39_500),
+            cap_ppm: 80_000,
+        }),
+        "no band within the cap: the setup X, refused as V1 refuses it"
+    );
+}
+
+/// No `STRUCTURE.CONFLUENCE` fact: the setup geometry, as V1 — the same X,
+/// H and width refusal.
+#[test]
+fn v2_without_a_fact_keeps_the_setup_x() {
+    let inputs = kr_v2(
+        px(50_012),
+        fixed(479_805, 1),
+        Timing::LineCross,
+        LevelInput::Absent,
+    );
+    let v2 = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a scenario");
+    assert_eq!(v2.x_source, XSource::Setup);
+    assert_eq!(
+        (
+            v2.scenario.facts.structure_floor,
+            v2.scenario.facts.stop_price
+        ),
+        (Some(px(47_950)), Some(px(47_450)))
+    );
+    let deep = kr_v2(
+        px(50_012),
+        px(40_000),
+        Timing::LineCross,
+        LevelInput::Absent,
+    );
+    assert_eq!(
+        v2_run(&V2_BREAKOUT, A2_T2, &deep)
+            .map(|v2| v2.x_source)
+            .unwrap_err()
+            .code(),
+        "STOP_TOO_WIDE"
+    );
+}
+
+/// 정민님 2026-10-13 03:0x: the stale and reach gates are records. Last
+/// 56,000 is 11.8 % over E 50,100 — V1 refuses `STALE_BREAKOUT`; V2 plans it
+/// and says so. E far under the last price is recorded unreachable.
+#[test]
+fn v2_records_stale_and_unreachable_instead_of_refusing() {
+    let mut inputs = kr_v2(
+        px(50_012),
+        fixed(479_805, 1),
+        Timing::LineCross,
+        LevelInput::Absent,
+    );
+    inputs.last_price = px(56_000);
+    let v2 = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("planned, not refused");
+    assert!(v2.stale_breakout);
+    assert!(!v2.entry_unreachable);
+
+    // E 50,100 under a last price of 80,000: beyond 5 × 1.5 ATR and 30 %.
+    inputs.last_price = px(80_000);
+    let v2 = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("planned, not refused");
+    assert!(v2.entry_unreachable);
+}
+
+/// `RET` (B1 T4): X is the level under the buffer, whatever the pair's X —
+/// E 50,000 (down), X = ⌊50,000 × 0.995⌋₅₀ = 49,750, H = 49,250.
+#[test]
+fn v2_ret_x_is_the_level_under_the_buffer() {
+    let inputs = kr_v2(
+        px(50_000),
+        px(45_000),
+        Timing::LimitAtLine,
+        LevelInput::Absent,
+    );
+    let v2 = v2_run(&V2_RETEST, B1_T4, &inputs).expect("a scenario");
+    assert_eq!((v2.playbook, v2.x_source), (Playbook::Ret, XSource::Level));
+    assert_eq!(
+        (
+            v2.scenario.facts.structure_floor,
+            v2.scenario.facts.stop_price
+        ),
+        (Some(px(49_750)), Some(px(49_250)))
+    );
+    assert_eq!(v2.legs, None, "a retest is not a laddered pullback");
+}
+
+/// A momentum anchor on a setup package, and a non-breakout pair after a
+/// breakout, are `V2_SOURCE_MISMATCH`.
+#[test]
+fn v2_refuses_a_source_its_playbook_does_not_read() {
+    let mut inputs = kr_v2(
+        px(50_012),
+        fixed(479_805, 1),
+        Timing::LineCross,
+        LevelInput::Absent,
+    );
+    inputs.source = V2Source::Momentum(MomentumAnchor {
+        entry_kind: MomEntry::OrbHigh,
+        entry: px(50_100),
+        stop_kind: MomStop::M3SwingLow,
+        invalidation: px(49_500),
+        stop_atr: atr(150.0),
+        observed_at_ns: CREATED_NS - 60 * SECOND_NS,
+        session_close_ns: CREATED_NS + 3_600 * SECOND_NS,
+    });
+    assert_eq!(
+        v2_run(&V2_BREAKOUT, A2_T2, &inputs).unwrap_err().code(),
+        "V2_SOURCE_MISMATCH"
+    );
+    let mut after = kr_v2(
+        px(50_000),
+        px(45_000),
+        Timing::LimitAtLine,
+        LevelInput::Absent,
+    );
+    if let V2Source::Setup { stage, .. } = &mut after.source {
+        *stage = SetupStage::AfterBreakout;
+    }
+    assert_eq!(
+        v2_run(&V2_RETEST, B1_T4, &after).unwrap_err().code(),
+        "V2_SOURCE_MISMATCH"
+    );
+}
+
+/// `PB-BRK-PB`: the same A2 pair after its breakout — X = ⌊(E − 0.5 ATR) ×
+/// 0.995⌋₅₀ = ⌊49,600 × 0.995⌋₅₀ = ⌊49,352⌋₅₀ = 49,350, H = 48,850.
+#[test]
+fn v2_brk_pb_x_is_the_breakout_band_low_under_the_buffer() {
+    let mut inputs = kr_v2(
+        px(50_012),
+        px(40_000),
+        Timing::LineCross,
+        LevelInput::Absent,
+    );
+    if let V2Source::Setup { stage, .. } = &mut inputs.source {
+        *stage = SetupStage::AfterBreakout;
+    }
+    let v2 = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a scenario");
+    assert_eq!((v2.playbook, v2.variant), (Playbook::BrkPb, Variant::BrkPb));
+    assert_eq!(v2.x_source, XSource::BreakoutBand);
+    assert_eq!(
+        (
+            v2.scenario.facts.structure_floor,
+            v2.scenario.facts.stop_price
+        ),
+        (Some(px(49_350)), Some(px(48_850)))
+    );
+}
+
+/// [`pick_legs`] (STR-32 §2 `PB-PULL`): E 50,000, X 44,000, ATR 1,000 — the
+/// gap 500, so a band whose top is over 49,500 is no leg; a broken band never
+/// is. Leg 3 = the strongest (sup3, 3,000), leg 2 = the strongest at least the
+/// gap over it (sup2 48,400 over sup4).
+#[test]
+fn legs_sit_on_the_strongest_bands_between_x_and_e() {
+    let pick = |levels: &LevelInput| {
+        pick_legs(
+            MarketId::Kr,
+            px(50_000),
+            px(44_000),
+            levels,
+            atr(1_000.0),
+            0,
+        )
+        .expect("legs")
+    };
+    assert_eq!(
+        pick(&LevelInput::Absent),
+        LegPlan::Fallback(FallbackReason::NoConfluenceFact)
+    );
+    assert_eq!(
+        pick(&LevelInput::Bands(Vec::new())),
+        LegPlan::Fallback(FallbackReason::NoBandInRange)
+    );
+    let bands = LevelInput::Bands(vec![
+        band(1, 49_700, 49_800, 9_000, BandState::Untested),
+        band(2, 48_000, 48_400, 1_500, BandState::Tested),
+        band(3, 46_500, 47_000, 3_000, BandState::Tested),
+        band(4, 45_000, 45_300, 2_000, BandState::Flipped),
+        band(5, 44_500, 44_800, 9_000, BandState::Broken),
+    ]);
+    assert_eq!(
+        pick(&bands),
+        LegPlan::Bands(vec![(px(48_400), 2), (px(47_000), 3)])
+    );
+    // Only bands too close to E or under X: no leg.
+    let none = LevelInput::Bands(vec![
+        band(1, 49_700, 49_800, 9_000, BandState::Untested),
+        band(2, 43_000, 43_500, 9_000, BandState::Tested),
+    ]);
+    assert_eq!(
+        pick(&none),
+        LegPlan::Fallback(FallbackReason::NoBandInRange)
+    );
+}

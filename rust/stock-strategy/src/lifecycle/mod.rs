@@ -77,6 +77,11 @@ pub use candidate::{
     ScenarioRef,
 };
 pub use entry::{EntryAction, EntryStep, WaitReason, step_entry};
+pub use factory::v2::{
+    BandState, FallbackReason, LegPlan, LevelBand, LevelInput, MomEntry, MomStop, MomentumAnchor,
+    PlaybookScenario, SetupStage, V2Inputs, V2Source, XSource, pick_legs, setup_scenario_v2,
+    setup_scenario_v2_at,
+};
 pub use factory::{
     BASE_LOW, BASE_MAX_ATR, BreakoutDetection, FactoryRefusal, FloorSource, INVALIDATION_HARD_STOP,
     MIN_STOP_ATR, QUEUE_TTL_5_TRADING_DAYS, QUEUE_TTL_TRADING_DAYS, REACH_ATR_PER_SESSION,

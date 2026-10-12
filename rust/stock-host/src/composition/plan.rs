@@ -61,11 +61,10 @@
 //! | 3 | quote absent, from the future, older than the policy's quote tolerance (`STALE`), or not `HEALTHY` — except a replay without a quote, which records `spread_unobserved` and passes | `DATA_NOT_READY` |
 //! | 3 | `STRATEGY.md` §5-1 X-3 (`vi.rs`): a KRX VI single-price call in force (`VI_ACTIVE`), or one that may have ended less than 60 s ago (`VI_RESUME_HOLD`) | `SAFETY_DENY` |
 //! | 3 | X-3's input cannot show the instrument clear: no VI row, the newest older than 30 s, an unreadable answer or partition (`VI_UNKNOWN`; a market without VI, US, passes) — except a replay with no VI recorded at all, which records `vi_unobserved` and passes | `DATA_NOT_READY` |
-//! | 4 | the chase limit cannot be placed; the limit is not above the stop; the stop is wider than 8 % of the limit (`STOP_TOO_WIDE`); reward/risk below 1.5 (`HARD_GATE`) — a `SWING_PM_V3` package's width and reward/risk are the §4-1 rules ("§4-1 invalidation model") | `SAFETY_DENY` |
+//! | 4 | the chase limit cannot be placed; the limit is not above the stop; the stop is wider than 8 % of the limit (`STOP_TOO_WIDE`) — a `SWING_PM_V3` package's width is the §4-1 rule ("§4-1 invalidation model"); reward/risk below 1.5 is stamped `rr_below_floor`, not refused (decision h) | `SAFETY_DENY` |
 //! | 4 | the 1R budget sizes below one share | `CAPITAL_DENY` (policy) |
-//! | 5 | spread above 50 bp of the mid; ADV 1 % leaves below one share | `LIQUIDITY_DENY` |
+//! | 5 | ADV 1 % leaves below one share (a spread above 50 bp of the mid is stamped `spread_above_cap`, not refused — decision h) | `LIQUIDITY_DENY` |
 //! | 5 | the notional cap leaves below one share | `CAPITAL_DENY` (policy) |
-//! | 5 | after arbitration: the grant would hold a setup pair past its concurrency cap (`SETUP_CAP_REACHED`, "Capital priority") | `CAPITAL_DENY` |
 //! | 4T | `TARGET_WEIGHT`: no decided `HIDDEN_GEM.GRADE` | `DATA_NOT_READY` |
 //! | 4T | `TARGET_WEIGHT`: the limit cannot be placed; grade `C`; the tranche sizes below one share (`CAPITAL_DENY`), ADV 1 % leaves below one share (`LIQUIDITY_DENY`), the 10 % name cap or the 40 % sum of names above 5 % leaves none (`CAPITAL_DENY`) — see "ACCUMULATE sizing" | as named |
 //! | 4T | `TARGET_WEIGHT` sized: `ACCUMULATE_UNMANAGED` — no ACCUMULATE lot management exists yet, so the sized tranche is stated and not ordered | `SAFETY_DENY` |
@@ -145,14 +144,14 @@
 //! draft — each class in entry-key order, so a batch without a setup draft is
 //! the batch it always was. `arbitrate` orders by key alone, so a batch with a
 //! setup draft is arbitrated under keys minted from the cursor in that order;
-//! any other keeps its entry keys. A grant that would hold a pair past its cap
-//! (its row's `max_concurrent`, [`DEFAULT_SETUP_CAP`] without a row) —
-//! counting the account's open lots of the pair's scope, working entries
-//! included, and the batch's earlier grants — is refused `CAPITAL_DENY`
-//! `SETUP_CAP_REACHED` and the rest arbitrated again. The capital link states
-//! `capital_rank`, `capital_value_ppm`, `capital_source_<source>`,
-//! `measurement_insufficient` (or `priority_row_missing`), `setup_cap` and
-//! `setup_open`. Starters ([`plan_starters`]) follow the same order and caps.
+//! any other keeps its entry keys. There is no per-pair concurrency cap
+//! (정민님 2026-10-13 03:0x, `plan/impl/STR-32-playbooks.md` §0-1): the account
+//! limits alone arbitrate. The capital link states `capital_rank`,
+//! `capital_value_ppm`, `capital_source_<source>`, `measurement_insufficient`
+//! (or `priority_row_missing`), `setup_cap` and `setup_open`, and
+//! `setup_cap_reached` = 1 when the pair's open lots already reach its row's
+//! `max_concurrent` ([`DEFAULT_SETUP_CAP`] without a row) — a record, not a
+//! refusal. Starters ([`plan_starters`]) follow the same order.
 //!
 //! # Sizing
 //!
@@ -164,8 +163,8 @@
 //! limit       = tick_floor(entry × (10_000 + chase_bp) / 10_000)      buy limit, never above the cap
 //! risk        = limit − stop                                          worst fill ⇒ loss ≤ 1R
 //! width       = risk / limit                                          above 8 % refuses
-//! final_mult  = clamp(rr_mult × grade × vol × regime × overheat, 0.25, 2.0)
-//! qty         = floor(capital_base × risk_bp × final_mult × macro / (10_000 × risk))
+//! final_mult  = clamp(rr_mult × grade × vol × regime × overheat, 0.25, 2.0)   recorded only
+//! qty         = floor(capital_base × risk_bp / (10_000 × risk))
 //! qty         = min(qty, floor(floor(ADV × 1 %) / limit))              ADV absent: not clipped, stamped
 //! qty         = min(qty, floor(floor(capital_base × 20 %) / limit))    notional cap
 //! fee_budget  = ceil(qty × limit × commission_rate) + (qty − 1)       every split of the order covered
@@ -173,9 +172,19 @@
 //! ```
 //!
 //! `capital_base` is [`AccountSnapshot::capital_base`]. The chase cap follows
-//! the instrument's Family ([`chase_archetype`]). `rr_mult`:
-//! `(target − limit) / risk` below 1.5 refuses, below 3.0 is ×0.5, else ×1.0,
-//! no target ×1.0 — exact. The other axes are the legacy chain
+//! the instrument's Family ([`chase_archetype`]).
+//!
+//! **Decision h (정민님 2026-10-13 03:0x, `plan/impl/STR-32-playbooks.md`
+//! §0-1): the size is the risk budget alone.** `final_mult`, each of its axes
+//! and the §9 macro dial are computed and stamped on the `CAPITAL_DECISION`
+//! link (`final_mult`, `<axis>_mult`, `macro_mult`, with
+//! [`SIZE_MULT_RECORDED_ONLY`] = 1) and never applied; the caps left are
+//! feasibility only (notional 20 % · profile 30 %, ADV 1 %, cash, tick, price
+//! limit). The spread over [`MAX_SPREAD_BP`] is stamped [`SPREAD_ABOVE_CAP`]
+//! and `spread_bp`, not refused, and reward/risk below 1.5 is stamped
+//! [`RR_BELOW_FLOOR`], not refused. `rr_mult`:
+//! `(target − limit) / risk` below 3.0 is ×0.5, else ×1.0, no target ×1.0 —
+//! exact. The other axes are the legacy chain
 //! (`stock_data::quant::risk_sizer::final_size_multiplier`, the entry's
 //! `SizeMultInputs` in `order_loop`/`observe_loop`) over
 //! [`InstrumentFacts::sizing`], their product rounded to the nearest ppm:
@@ -213,9 +222,8 @@
 //! name), each the table's default basis (US only — a KR instrument reads the
 //! market's one basis).
 //!
-//! The §9 macro dial ("이벤트 창 사이징 다이얼 0.5", [`MacroDial`]) multiplies
-//! the 1R budget outside the §5-3 clamp, as the legacy multiplied its risk per
-//! trade (`us_shadow_runner` `size_dials`): ×0.5 while a scheduled official
+//! The §9 macro dial ("이벤트 창 사이징 다이얼 0.5", [`MacroDial`]) is stamped and
+//! no longer multiplies the budget (decision h): ×0.5 while a scheduled official
 //! release's window is open (`macro_mult` = 500000), ×1.0 when the schedule
 //! shows none (`macro_mult` = 1000000), and ×1.0 stamped
 //! `macro_mult_not_ready` when the schedule cannot tell — 대표님's decision
@@ -237,10 +245,10 @@
 //! | risk budget | `NAV_RISK_0P5PCT_V1` = 50 bp | [`RISK_BUDGETS`]; `STRATEGY.md` §6 1R = 0.5 % NAV |
 //! | chase cap | breakout 300 bp · recovery 150 bp · pullback 100 bp | [`ChaseArchetype`]; `STRATEGY.md` §4 추격 금지 |
 //! | stop width | 8 % of the limit | [`MAX_STOP_WIDTH_BP`]; `STRATEGY.md` §6 stop 폭 상한 SWING 8 % (`STOP_TOO_WIDE`) |
-//! | reward/risk | floor 1.5 · full 3.0 · between ×0.5 | `STRATEGY.md` §5-1 `RR_TOO_LOW` → multiplier |
+//! | reward/risk | below 1.5 stamped `rr_below_floor` · full 3.0 · between ×0.5, recorded only | `STRATEGY.md` §5-1 `RR_TOO_LOW` → multiplier → record (decision h) |
 //! | multiplier clamp | 0.25 … 2.0 | `STRATEGY.md` §5-3 |
 //! | participation | 1 % of ADV | `STRATEGY.md` §6 참여율 |
-//! | spread | 50 bp of the mid | `WAVE2_CONTRACT` §6; mid basis = `stock_provider::quote::SPREAD_BASIS` |
+//! | spread | 50 bp of the mid, stamped only (decision h) | `WAVE2_CONTRACT` §6; mid basis = `stock_provider::quote::SPREAD_BASIS` |
 //! | stale market | ≥ 15 min | `stock_execution::ENTRY_BLOCK_TIER_NS`; `STRATEGY.md` §8 |
 //! | stale quote | above [`PlanPolicy::quote_max_age_ns`] | the venue's preflight check 13 (`StaleThresholds::quote_ns`) |
 //! | notional cap | 20 % of capital (`per_instrument_ppm` 200 000) | `STRATEGY.md` §6 |
@@ -282,7 +290,7 @@
 //! qty        ≤ floor(ADV × 1 % / limit) · 10 % of capital per name · names above 5 % ≤ 40 %
 //! ```
 //!
-//! The spread gate is the same as `RISK_BASED`'s. Later tranches (one per
+//! There is no spread gate (decision h). Later tranches (one per
 //! trading week, `ACCUMULATION.TRANCHE_DUE`) add to a held position, which
 //! gate 3 refuses — they need the ACCUMULATE lot management that does not
 //! exist yet: `manage.rs` refuses to open an ACCUMULATE lot. So a sized
@@ -351,7 +359,7 @@
 //!
 //! | link | item id | `priority_class` | numbers |
 //! |---|---|---|---|
-//! | `CAPITAL_DECISION` | `capital:<candidate>@<at>` | `SCENARIO` → P2 | `qty` `limit` `requested` `granted` `budget_1r` `final_mult` · the known §5-3 axes and `macro_mult` · `adv_cap_qty` or `adv_absent` · `spread_unobserved` · `vi_unobserved` · `designation_unobserved` · the axes' inputs or `<axis>_not_ready` ("Sizing") · a starter's `conditional_claim` `supports_below` `planned_rungs_main` `planned_rungs_ladder` and, with no supports, `supports_absent_<why>` |
+//! | `CAPITAL_DECISION` | `capital:<candidate>@<at>` | `SCENARIO` → P2 | `qty` `limit` `requested` `granted` `budget_1r` `final_mult` · the known §5-3 axes and `macro_mult` · `adv_cap_qty` or `adv_absent` · `spread_unobserved` · `spread_above_cap` `spread_bp` · `rr_below_floor` · `size_mult_recorded_only` · `vi_unobserved` · `designation_unobserved` · the axes' inputs or `<axis>_not_ready` ("Sizing") · a starter's `conditional_claim` `supports_below` `planned_rungs_main` `planned_rungs_ladder` and, with no supports, `supports_absent_<why>` |
 //! | `ORDER_INTENT` | the plan's intent id — the id `ExecutionPlan::order` submits under, by which `commit_tick` pairs the plan with its link | `EXECUTION` → P1 | `qty` `limit` `fee_budget` |
 //!
 //! The allocation commits as `allocation:<input_digest>`, decided at `at`: the
@@ -476,6 +484,27 @@ const RR_HALF_PPM: i128 = 500_000;
 /// `final_mult`'s clamp (`STRATEGY.md` §5-3).
 const MULT_MIN_PPM: i128 = 250_000;
 const MULT_MAX_PPM: i128 = 2_000_000;
+
+/// Evidence label: the §5-3 chain and the §9 dial are on the link as a
+/// record only — the size is the risk budget alone (정민님 2026-10-13 03:0x,
+/// decision h, `plan/impl/STR-32-playbooks.md` §0-1).
+pub const SIZE_MULT_RECORDED_ONLY: &str = "size_mult_recorded_only";
+
+/// Evidence label: reward/risk below the old §5-1 floor of 1.5 — recorded,
+/// no longer a refusal (정민님 2026-10-13 03:0x).
+pub const RR_BELOW_FLOOR: &str = "rr_below_floor";
+
+/// The 1R budget in money: `capital_base × risk_bp / 10 000`, with no
+/// multiplier (decision h).
+fn risk_budget(base: i128, risk_bp: i128) -> i128 {
+    base * risk_bp / BP
+}
+
+/// What the §5-3 chain would have scaled the budget by — `final_mult`, stamped
+/// on the link and never applied (decision h).
+fn recorded_mult(context: &ContextAxes, rr_ppm: i128) -> i128 {
+    (context.product_ppm * rr_ppm / PPM).clamp(MULT_MIN_PPM, MULT_MAX_PPM)
+}
 
 /// The widest stop, in basis points of the limit, a SWING entry is taken with
 /// (`STRATEGY.md` §6 "stop 폭 상한 | SWING 8% … 넘으면 REJECT(STOP_TOO_WIDE)").
@@ -883,8 +912,6 @@ struct ContextAxes {
     /// is not known, `<axis>_not_ready` = 1 — that axis is 1.0, said so,
     /// never silently.
     evidence: Vec<(Cow<'static, str>, i128, u8)>,
-    /// The §9 macro dial on the 1R budget, ppm.
-    dial_ppm: i128,
 }
 
 /// `final_size_multiplier` (`stock_data::quant::risk_sizer`, the legacy
@@ -996,28 +1023,20 @@ fn context_axes(facts: &InstrumentFacts) -> Result<ContextAxes, PlanError> {
         }
         None => evidence.push(("overheat_mult_not_ready".into(), 1, 0)),
     }
-    let dial_ppm = match facts.macro_window {
-        MacroDial::Active => {
-            numbers.push(("macro_mult", MACRO_DIAL_PPM));
-            MACRO_DIAL_PPM
-        }
-        MacroDial::Inactive => {
-            numbers.push(("macro_mult", PPM));
-            PPM
-        }
-        MacroDial::NotReady => {
-            evidence.push(("macro_mult_not_ready".into(), 1, 0));
-            PPM
-        }
-    };
+    // The §9 dial: recorded, never applied (decision h).
+    match facts.macro_window {
+        MacroDial::Active => numbers.push(("macro_mult", MACRO_DIAL_PPM)),
+        MacroDial::Inactive => numbers.push(("macro_mult", PPM)),
+        MacroDial::NotReady => evidence.push(("macro_mult_not_ready".into(), 1, 0)),
+    }
     if let Some(basis) = &sizing.basis {
         basis_evidence(basis, sizing.regime.is_some(), &stat, &mut evidence);
     }
+    evidence.push((SIZE_MULT_RECORDED_ONLY.into(), 1, 0));
     Ok(ContextAxes {
         product_ppm: ppm(axes.raw_multiplier)?,
         numbers,
         evidence,
-        dial_ppm,
     })
 }
 
@@ -1807,29 +1826,14 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
         }
     }
     let mut allocation = None;
-    let mut full = if requests.is_empty() {
+    // No per-pair concurrency cap (정민님 2026-10-13 03:0x): the pair's cap
+    // and open count are recorded on the link (`setup_numbers`); the account
+    // limits alone arbitrate.
+    let full = if requests.is_empty() {
         None
     } else {
         Some(arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?)
     };
-    // A grant past its pair's concurrency cap is refused and the rest
-    // arbitrated again: the requests before it are decided as they were.
-    while let Some((position, held)) = full.as_ref().and_then(|full| {
-        let setups: Vec<Option<&SetupDraft>> = sized_at
-            .iter()
-            .map(|&index| prepared[index].setup.as_ref())
-            .collect();
-        over_cap(full, &setups, input.setup.open)
-    }) {
-        let index = sized_at.remove(position);
-        requests.remove(position);
-        outcomes[index] = Outcome::Refused(cap_refusal(&prepared[index], held));
-        full = if requests.is_empty() {
-            None
-        } else {
-            Some(arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?)
-        };
-    }
     if let Some(full) = full {
         let keep = within_budget(&full, frame_budget);
         if keep == requests.len() {
@@ -1966,51 +1970,6 @@ fn minted_key(entry: &Prepared<'_>, cursor: &mut u64) -> Result<OrderingKey, Pla
     })
 }
 
-/// The first grant of `allocation` past its setup pair's concurrency cap, and
-/// the lots the pair held then: the account's open lots of the pair's scope
-/// (`open`) and the batch's earlier grants of it reach the pair's cap.
-/// `setups[position]` is the setup pair of request `position`, if it has one.
-fn over_cap(
-    allocation: &Allocation,
-    setups: &[Option<&SetupDraft>],
-    open: &BTreeMap<String, u32>,
-) -> Option<(usize, u32)> {
-    let mut held: BTreeMap<&str, u32> = BTreeMap::new();
-    for (position, grant) in allocation.grants().iter().enumerate() {
-        let Some(Some(setup)) = setups.get(position) else {
-            continue;
-        };
-        if !grant.is_granted() {
-            continue;
-        }
-        let count = held
-            .entry(setup.scope.as_str())
-            .or_insert_with(|| open.get(&setup.scope).copied().unwrap_or(0));
-        if *count >= setup.cap() {
-            return Some((position, *count));
-        }
-        *count += 1;
-    }
-    None
-}
-
-/// `SETUP_CAP_REACHED` (a `CAPITAL_DENY` condition, `plan/impl/STR-31-setups.md`
-/// §4 "New codes"): the pair already holds its cap.
-fn cap_refusal(entry: &Prepared<'_>, held: u32) -> Refusal {
-    let (scope, cap) = entry
-        .setup
-        .as_ref()
-        .map_or(("", 0), |setup| (setup.scope.as_str(), setup.cap()));
-    entry.refusal(
-        Gate::Liquidity,
-        NoTradeReason::CapitalDeny,
-        format!(
-            "SETUP_CAP_REACHED: {scope} holds {held} of its {cap} (open lots and working entries, \
-             and this batch's earlier grants)"
-        ),
-    )
-}
-
 /// The decision link's numbers of a setup draft (`plan/impl/STR-31-setups.md`
 /// §4 "New codes"): its row's `capital_rank`, `capital_value_ppm`,
 /// `capital_source_<source>` and `measurement_insufficient` — or
@@ -2035,6 +1994,10 @@ fn setup_numbers(entry: &Prepared<'_>, open: u32) -> Result<Vec<NumericObservati
     }
     numbers.push(number("setup_cap", i128::from(setup.cap()), 0)?);
     numbers.push(number("setup_open", i128::from(open), 0)?);
+    // The old concurrency cap, recorded only (정민님 2026-10-13 03:0x).
+    if open >= setup.cap() {
+        numbers.push(number("setup_cap_reached", 1, 0)?);
+    }
     if setup.timing == Timing::CloseConfirm {
         numbers.push(number("t3_next_session", 1, 0)?);
     }
@@ -2798,44 +2761,34 @@ fn size(
             ),
         );
     }
+    // The §5-3 chain: the reward/risk axis times the axes the instant knows
+    // (grade has no producer: 1.0), clamped — recorded, never applied
+    // (정민님 2026-10-13 03:0x, module doc "Sizing").
+    let mut context = context_axes(facts)?;
     let rr_ppm = match coordinates.target() {
         None => PPM,
         Some(target) => {
             let reward = i128::from(target.raw()) - limit_raw;
-            // §4-1 "손익비는 진입 거절 사유가 아니다": an X-model package has no
-            // floor; its single entry's planned average is the limit.
+            // The §5-1 floor of 1.5 is a record, not a refusal (정민님
+            // 2026-10-13 03:0x); an X-model package never had one (§4-1).
             if usable.x_model.is_none() && 2 * reward < 3 * risk {
-                return refuse(
-                    NoTradeReason::SafetyDeny,
-                    format!(
-                        "reward/risk ({} - {}) / {risk} is below 1.5 (STRATEGY.md §5-1 floor)",
-                        target.raw(),
-                        limit.raw()
-                    ),
-                );
+                context.evidence.push((RR_BELOW_FLOOR.into(), 1, 0));
             }
             if reward < 3 * risk { RR_HALF_PPM } else { PPM }
         }
     };
-    // The §5-3 chain: the reward/risk axis above times the axes the instant
-    // knows (grade has no producer: 1.0), clamped.
-    let context = context_axes(facts)?;
-    let final_mult = (context.product_ppm * rr_ppm / PPM).clamp(MULT_MIN_PPM, MULT_MAX_PPM);
+    let final_mult = recorded_mult(&context, rr_ppm);
     let base = i128::from(base);
     let risk_bp_wide = i128::from(risk_bp);
-    let mut qty = base * risk_bp_wide * final_mult * context.dial_ppm / (BP * PPM * PPM * risk);
+    let mut qty = risk_budget(base, risk_bp_wide) / risk;
     if qty < 1 {
         return refuse(
             NoTradeReason::CapitalDeny,
-            format!(
-                "1R {risk_bp} bp of {base} x {final_mult} ppm / risk {risk} per share is below one share"
-            ),
+            format!("1R {risk_bp} bp of {base} / risk {risk} per share is below one share"),
         );
     }
 
-    if let Some(condition) = spread_refusal(facts.quote) {
-        return refuse_liquidity(NoTradeReason::LiquidityDeny, condition);
-    }
+    spread_record(facts.quote, &mut context.evidence);
     let adv_cap_qty = match facts.adv_turnover {
         None => None,
         Some(adv) => {
@@ -2968,13 +2921,8 @@ fn size_setup_ladder(
         );
     }
     let context = context_axes(facts)?;
-    let budget_for = |rr_ppm: i128| -> (i128, i128) {
-        let mult = (context.product_ppm * rr_ppm / PPM).clamp(MULT_MIN_PPM, MULT_MAX_PPM);
-        (
-            base * i128::from(risk_bp) * mult * context.dial_ppm / (BP * PPM * PPM),
-            mult,
-        )
-    };
+    // Decision h: the budget is the 1R alone; the chain is recorded.
+    let budget = risk_budget(base, i128::from(risk_bp));
     let ladder_at = |budget: i128| {
         plan_setup_ladder(&SetupLadderInput {
             market,
@@ -3003,33 +2951,23 @@ fn size_setup_ladder(
             ),
         )))
     };
-    let (full_budget, _) = budget_for(PPM);
-    let first = match ladder_at(full_budget) {
+    let ladder = match ladder_at(budget) {
         Ok(ladder) => ladder,
-        Err(refusal) => return refused_ladder(refusal, full_budget),
+        Err(refusal) => return refused_ladder(refusal, budget),
     };
-    // Reward/risk on the planned average: a multiplier only (§4-1).
+    // Reward/risk on the planned average: recorded in `final_mult` only.
     let rr_ppm = match coordinates.target() {
         None => PPM,
         Some(target) => {
-            let average = first.planned_notional / i128::from(first.planned_qty);
+            let average = ladder.planned_notional / i128::from(ladder.planned_qty);
             let reward = i128::from(target.raw()) - average;
             let risk = average - i128::from(stop.raw());
             if reward < 3 * risk { RR_HALF_PPM } else { PPM }
         }
     };
-    let (budget, final_mult) = budget_for(rr_ppm);
-    let ladder = if rr_ppm == PPM {
-        first
-    } else {
-        match ladder_at(budget) {
-            Ok(ladder) => ladder,
-            Err(refusal) => return refused_ladder(refusal, budget),
-        }
-    };
-    if let Some(condition) = spread_refusal(facts.quote) {
-        return refuse_liquidity(NoTradeReason::LiquidityDeny, condition);
-    }
+    let final_mult = recorded_mult(&context, rr_ppm);
+    let mut context = context;
+    spread_record(facts.quote, &mut context.evidence);
     let Some((head, legs)) = ladder.tranches.split_first() else {
         return Err(internal("a setup ladder without a tranche"));
     };
@@ -3206,9 +3144,8 @@ fn size_profile_ladder(
             )));
         }
     };
-    if let Some(condition) = spread_refusal(facts.quote) {
-        return refuse_liquidity(NoTradeReason::LiquidityDeny, condition);
-    }
+    let mut context = context;
+    spread_record(facts.quote, &mut context.evidence);
     let ladder = &plan.ladder;
     let Some((head, legs)) = ladder.tranches.split_first() else {
         return Err(internal("a profile ladder without a tranche"));
@@ -3287,13 +3224,36 @@ fn size_profile_ladder(
     }))
 }
 
-/// The spread gate: a quote wider than [`MAX_SPREAD_BP`] of its mid.
+/// The ⑥.5 pyramid add's spread hold (`manage.rs` `pyramid_gate`): a quote
+/// wider than [`MAX_SPREAD_BP`] of its mid holds the add. Entries no longer
+/// read it — they stamp [`spread_record`] (정민님 2026-10-13 03:0x); whether
+/// an add keeps the hold is the management owner's (WP6).
 pub(super) fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
     let quote = quote?;
     let bid = i128::from(quote.bid().raw());
     let ask = i128::from(quote.ask().raw());
     (2 * BP * (ask - bid) > i128::from(MAX_SPREAD_BP) * (ask + bid))
         .then(|| format!("spread {bid}/{ask} is wider than {MAX_SPREAD_BP} bp of the mid"))
+}
+
+/// Evidence label: the quote was wider than [`MAX_SPREAD_BP`] of its mid —
+/// recorded, no longer a `LIQUIDITY_DENY` (정민님 2026-10-13 03:0x).
+pub const SPREAD_ABOVE_CAP: &str = "spread_above_cap";
+
+/// The spread record (no longer a gate, 정민님 2026-10-13 03:0x): a quote
+/// wider than [`MAX_SPREAD_BP`] of its mid stamps [`SPREAD_ABOVE_CAP`] = 1
+/// and `spread_bp`, its width in basis points of the mid at scale 2.
+fn spread_record(quote: Option<PreflightQuote>, evidence: &mut Vec<(Cow<'static, str>, i128, u8)>) {
+    let Some(quote) = quote else {
+        return;
+    };
+    let bid = i128::from(quote.bid().raw());
+    let ask = i128::from(quote.ask().raw());
+    if 2 * BP * (ask - bid) > i128::from(MAX_SPREAD_BP) * (ask + bid) {
+        evidence.push((SPREAD_ABOVE_CAP.into(), 1, 0));
+        // 2 × (ask − bid) / (ask + bid) in bp, ×100 for scale 2.
+        evidence.push(("spread_bp".into(), 200 * BP * (ask - bid) / (ask + bid), 2));
+    }
 }
 
 /// Gate 4T: an ACCUMULATE package's first tranche (module doc, "ACCUMULATE
@@ -3343,9 +3303,8 @@ fn size_tranche_one(
             );
         }
     };
-    if let Some(condition) = spread_refusal(facts.quote) {
-        return refuse(NoTradeReason::LiquidityDeny, condition);
-    }
+    // No spread gate (정민님 2026-10-13 03:0x): the tranche is refused
+    // `ACCUMULATE_UNMANAGED` below in any case.
     let others = input
         .account
         .snapshot
@@ -3899,30 +3858,8 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
     if requests.is_empty() {
         return Ok(batch);
     }
-    let mut full = arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?;
-    loop {
-        let setups: Vec<Option<&SetupDraft>> = sized
-            .iter()
-            .map(|(index, _)| prepared[*index].1.setup.as_ref())
-            .collect();
-        let Some((position, held)) = over_cap(&full, &setups, input.setup.open) else {
-            break;
-        };
-        let (index, _) = sized.remove(position);
-        requests.remove(position);
-        let entry = &prepared[index].1;
-        skip(
-            &mut batch,
-            entry,
-            "STARTER_REFUSED",
-            describe(&cap_refusal(entry, held)),
-        );
-        if requests.is_empty() {
-            // Nothing arbitrated is recorded: the minted keys were never used.
-            return Ok(batch);
-        }
-        full = arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?;
-    }
+    // No per-pair concurrency cap (정민님 2026-10-13 03:0x): recorded only.
+    let full = arbitrate(&account.snapshot, &requests, &policy.limits).map_err(internal)?;
     let keep = within_budget(&full, frame_budget);
     let allocation = if keep == requests.len() {
         full
@@ -4298,27 +4235,21 @@ fn size_starter(
             ),
         );
     }
+    let mut context = context_axes(facts)?;
     let rr_ppm = match coordinates.target() {
         None => PPM,
         Some(target) => {
             let reward = i128::from(target.raw()) - limit_raw;
+            // The §5-1 floor is a record (정민님 2026-10-13 03:0x).
             if 2 * reward < 3 * risk {
-                return refuse(
-                    NoTradeReason::SafetyDeny,
-                    format!(
-                        "reward/risk ({} - {}) / {risk} is below 1.5 (STRATEGY.md §5-1 floor)",
-                        target.raw(),
-                        limit.raw()
-                    ),
-                );
+                context.evidence.push((RR_BELOW_FLOOR.into(), 1, 0));
             }
             if reward < 3 * risk { RR_HALF_PPM } else { PPM }
         }
     };
-    let context = context_axes(facts)?;
-    let final_mult = (context.product_ppm * rr_ppm / PPM).clamp(MULT_MIN_PPM, MULT_MAX_PPM);
+    let final_mult = recorded_mult(&context, rr_ppm);
     let base = i128::from(base);
-    let budget = base * i128::from(risk_bp) * final_mult * context.dial_ppm / (BP * PPM * PPM);
+    let budget = risk_budget(base, i128::from(risk_bp));
     let mut planned = budget / risk;
     if planned < 1 {
         return refuse(
@@ -4326,9 +4257,7 @@ fn size_starter(
             format!("1R {budget} / risk {risk} per share is below one share"),
         );
     }
-    if let Some(condition) = spread_refusal(facts.quote) {
-        return refuse_liquidity(NoTradeReason::LiquidityDeny, condition);
-    }
+    spread_record(facts.quote, &mut context.evidence);
     let adv_cap = facts
         .adv_turnover
         .map(|adv| i128::from(adv.raw()) * i128::from(ADV_PARTICIPATION_BP) / BP);
@@ -4570,13 +4499,8 @@ fn size_starter_x(
     let limit_raw = i128::from(limit.raw());
     let context = context_axes(facts)?;
     let base = i128::from(base);
-    let budget_for = |rr_ppm: i128| -> (i128, i128) {
-        let mult = (context.product_ppm * rr_ppm / PPM).clamp(MULT_MIN_PPM, MULT_MAX_PPM);
-        (
-            base * i128::from(risk_bp) * mult * context.dial_ppm / (BP * PPM * PPM),
-            mult,
-        )
-    };
+    // Decision h: the budget is the 1R alone; the chain is recorded.
+    let budget = risk_budget(base, i128::from(risk_bp));
     let cap = base * i128::from(input.policy.limits.per_instrument_ppm()) / PPM;
     if cap / limit_raw < 1 {
         return refuse_liquidity(
@@ -4639,34 +4563,24 @@ fn size_starter_x(
             ),
         )))
     };
-    let (full_budget, _) = budget_for(PPM);
-    let first = match ladder_at(full_budget) {
+    let ladder = match ladder_at(budget) {
         Ok(ladder) => ladder,
-        Err(refusal) => return refused_ladder(refusal, full_budget),
+        Err(refusal) => return refused_ladder(refusal, budget),
     };
-    // Reward/risk on the planned average: a multiplier only (§4-1).
+    // Reward/risk on the planned average: recorded in `final_mult` only.
     let rr_ppm = match coordinates.target() {
         None => PPM,
         Some(target) => {
-            let qty = i128::from(first.planned_qty);
-            let average = first.planned_notional / qty;
+            let qty = i128::from(ladder.planned_qty);
+            let average = ladder.planned_notional / qty;
             let reward = i128::from(target.raw()) - average;
             let risk = average - i128::from(stop.raw());
             if reward < 3 * risk { RR_HALF_PPM } else { PPM }
         }
     };
-    let (budget, final_mult) = budget_for(rr_ppm);
-    let ladder = if rr_ppm == PPM {
-        first
-    } else {
-        match ladder_at(budget) {
-            Ok(ladder) => ladder,
-            Err(refusal) => return refused_ladder(refusal, budget),
-        }
-    };
-    if let Some(condition) = spread_refusal(facts.quote) {
-        return refuse_liquidity(NoTradeReason::LiquidityDeny, condition);
-    }
+    let final_mult = recorded_mult(&context, rr_ppm);
+    let mut context = context;
+    spread_record(facts.quote, &mut context.evidence);
     let qty = i128::from(ladder.starter_qty);
     let scale = input.account.snapshot.scale();
     let money = |raw: i128| -> Result<Money, PlanError> {
