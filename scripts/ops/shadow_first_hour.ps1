@@ -152,7 +152,7 @@ if (-not $started) {
     Add-Row '2' '부팅 기록' $DOWN 'step h 전' 'HOST_OPEN_STAGE runtime·execd · SHADOW_RUNNER_BOOTED 1줄 · 거부 패턴 0'
 } else {
     $services = @(Events 'HOST_OPEN_STAGE' | ForEach-Object { "$($_.service)" } | Sort-Object -Unique)
-    $booted = Events 'SHADOW_RUNNER_BOOTED'
+    $booted = @(Events 'SHADOW_RUNNER_BOOTED')  # @(): one match must stay an array (PS 5.1 PSCustomObject has no .Count)
     $refusals = @($lines | Where-Object { $_ -match 'SHADOW_BOOT_REFUSED|HOST_COMPOSITION_REFUSED|old Python daemon' })
     $b = $booted | Select-Object -Last 1
     $m2 = 'open stage services [{0}] · BOOTED {1}줄{2} · 거부 {3}줄' -f ($services -join ', '), $booted.Count,
@@ -254,7 +254,7 @@ $slaFresh = $sla -and $slaVersion -ge 4 -and ($null -eq $hAt -or ($slaAt -and $s
 if (-not $started) {
     Add-Row '6' '틱·지연' $DOWN 'step h 전' 'refused 0 · 1초 넘는 단계가 매 틱 반복되지 않음'
 } else {
-    $ticks = Events 'SHADOW_RUNNER_TICK'
+    $ticks = @(Events 'SHADOW_RUNNER_TICK')
     $refused = @($ticks | Where-Object { $_.refused }).Count
     $slow = Events 'SHADOW_SLOW_STEP' | Group-Object stage | Sort-Object Count -Descending
     $slowText = ($slow | Select-Object -First 5 | ForEach-Object { '{0} {1}' -f $_.Name, $_.Count }) -join ', '
