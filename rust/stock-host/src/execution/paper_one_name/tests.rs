@@ -1,0 +1,355 @@
+//! The run over a scripted broker and a stepping clock: what is sent, how
+//! often, and what the report says.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
+use serde_json::{Value, json};
+use stock_broker_kis::inquiry::{BuyingPower, Holding};
+use stock_broker_kis::net::{Balance, DailyCcld};
+use stock_broker_kis::order::{
+    AmbiguousStage, CashOrder, OrderOutcome, OrderSide, Pdno, RvseCnclOrder,
+};
+use stock_broker_kis::value::KisDecimal;
+use stock_data::calendar::TradingDaySet;
+use stock_domain::market::MarketId;
+use stock_execution::StaleThresholds;
+
+use super::*;
+
+const SECOND: i64 = 1_000_000_000;
+
+struct Clock {
+    now: i64,
+}
+
+impl OneNameClock for Clock {
+    fn now_ns(&self) -> i64 {
+        self.now
+    }
+
+    fn sleep(&mut self, pause: Duration) {
+        self.now += i64::try_from(pause.as_nanos()).expect("pause");
+    }
+}
+
+/// 2026-10-13 `hh:mm` KST.
+fn kst(hh: u32, mm: u32) -> i64 {
+    Utc.with_ymd_and_hms(2026, 10, 13, hh - 9, mm, 0)
+        .single()
+        .and_then(|at| at.timestamp_nanos_opt())
+        .expect("instant")
+}
+
+/// What one balance call says, and how a sent order moves it.
+struct Broker {
+    capable: bool,
+    held: u64,
+    /// Balance calls left before a working order's fill shows (`None`: never).
+    fill_after: Option<u32>,
+    /// The holding a working order moves to when it fills.
+    target: u64,
+    vi: &'static str,
+    cash_answers: VecDeque<OrderOutcome>,
+    cancel_answers: VecDeque<OrderOutcome>,
+    sent: Vec<CashOrder>,
+    cancels: Vec<RvseCnclOrder>,
+    /// How a BUY fills (`None`: never), and a SELL.
+    buy_fill_after: Option<u32>,
+    sell_fill_after: Option<u32>,
+    clock_hhmmss: String,
+}
+
+impl Broker {
+    fn new() -> Broker {
+        Broker {
+            capable: true,
+            held: 0,
+            fill_after: None,
+            target: 0,
+            vi: "N",
+            cash_answers: VecDeque::new(),
+            cancel_answers: VecDeque::new(),
+            sent: Vec::new(),
+            cancels: Vec::new(),
+            buy_fill_after: Some(2),
+            sell_fill_after: Some(2),
+            clock_hhmmss: "101000".to_string(),
+        }
+    }
+}
+
+fn accepted(odno: &str) -> OrderOutcome {
+    OrderOutcome::Accepted {
+        odno: odno.to_string(),
+        org_no: Some("00950".to_string()),
+        ord_time: Some("101000".to_string()),
+        msg_cd: "40600000".to_string(),
+    }
+}
+
+impl OneNameBroker for Broker {
+    fn order_capable(&self) -> bool {
+        self.capable
+    }
+
+    fn balance(&mut self) -> Result<Balance, String> {
+        if let Some(left) = self.fill_after {
+            if left == 0 {
+                self.held = self.target;
+                self.fill_after = None;
+            } else {
+                self.fill_after = Some(left - 1);
+            }
+        }
+        Ok(Balance {
+            pages: 1,
+            holdings: vec![Holding {
+                pdno: "005930".to_string(),
+                name: "삼성전자".to_string(),
+                hldg_qty: Some(self.held),
+                ord_psbl_qty: Some(self.held),
+                thdt_buy_qty: None,
+                thdt_sll_qty: None,
+                pchs_avg_pric: None,
+                prpr: None,
+                evlu_amt: None,
+            }],
+            ..Balance::default()
+        })
+    }
+
+    fn buying_power(&mut self, _pdno: &Pdno, _won: u64) -> Result<BuyingPower, String> {
+        Ok(BuyingPower {
+            ord_psbl_cash: KisDecimal::parse("500000000"),
+            nrcvb_buy_amt: None,
+            nrcvb_buy_qty: None,
+            max_buy_amt: None,
+            max_buy_qty: None,
+            psbl_qty_calc_unpr: None,
+            msg_cd: "MCA00000".to_string(),
+        })
+    }
+
+    fn price(&mut self, _pdno: &Pdno) -> Result<Value, String> {
+        Ok(
+            json!({ "rt_cd": "0", "output": { "vi_cls_code": self.vi, "ovtm_vi_cls_code": "N", "stck_prpr": "71500" } }),
+        )
+    }
+
+    fn book(&mut self, _pdno: &Pdno) -> Result<Value, String> {
+        Ok(json!({ "rt_cd": "0", "output1": {
+            "aspr_acpt_hour": self.clock_hhmmss,
+            "askp1": "71500", "askp_rsqn1": "1200",
+            "bidp1": "71400", "bidp_rsqn1": "3400"
+        }}))
+    }
+
+    fn daily_orders(&mut self, _trade_date: &str) -> Result<DailyCcld, String> {
+        Ok(DailyCcld::default())
+    }
+
+    fn send_cash(&mut self, order: &CashOrder) -> Result<OrderOutcome, String> {
+        self.sent.push(order.clone());
+        let answer = self
+            .cash_answers
+            .pop_front()
+            .unwrap_or_else(|| accepted("0000012345"));
+        if matches!(answer, OrderOutcome::Accepted { .. }) {
+            let (after, target) = match order.side {
+                OrderSide::Buy => (self.buy_fill_after, self.held + order.qty),
+                OrderSide::Sell => (self.sell_fill_after, self.held - order.qty),
+            };
+            self.fill_after = after;
+            self.target = target;
+        }
+        Ok(answer)
+    }
+
+    fn send_cancel(&mut self, order: &RvseCnclOrder) -> Result<OrderOutcome, String> {
+        self.cancels.push(order.clone());
+        let answer = self
+            .cancel_answers
+            .pop_front()
+            .unwrap_or_else(|| accepted("0000012399"));
+        if matches!(answer, OrderOutcome::Accepted { .. }) {
+            self.fill_after = None;
+        }
+        Ok(answer)
+    }
+}
+
+struct Kill(KillRead);
+
+impl KillSource for Kill {
+    fn kill(&self, _account_id: &str) -> KillRead {
+        self.0.clone()
+    }
+}
+
+fn frame() -> OneNameFrame {
+    let day = NaiveDate::from_ymd_opt(2026, 10, 13).expect("date");
+    let calendar = TradingDaySet::new(
+        MarketId::Kr,
+        BTreeSet::from([day]),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        (
+            NaiveDate::from_ymd_opt(2026, 10, 1).expect("date"),
+            NaiveDate::from_ymd_opt(2026, 10, 31).expect("date"),
+        ),
+        "test",
+    )
+    .expect("calendar");
+    OneNameFrame {
+        approved_by: "대표님".to_string(),
+        lot_size: 1,
+        money_scale: 0,
+        stale: StaleThresholds::lifecycle_17(30 * SECOND).expect("stale"),
+        cash_max_age_ns: 30 * SECOND,
+        calendar: Arc::new(calendar),
+        contest_tradable: Ok(true),
+    }
+}
+
+fn plan(send: bool) -> OneNamePlan {
+    OneNamePlan {
+        account_id: "KR-PAPER-1".to_string(),
+        code: "005930".to_string(),
+        qty: 1,
+        fill_timeout: Duration::from_secs(60),
+        pace: Duration::from_secs(2),
+        window: (
+            NaiveTime::from_hms_opt(10, 5, 0).expect("time"),
+            NaiveTime::from_hms_opt(10, 30, 0).expect("time"),
+        ),
+        send,
+        run_id: "paper-one-name-test".to_string(),
+    }
+}
+
+fn go(send: bool, broker: &mut Broker, kill: KillRead, at: i64) -> OneNameReport {
+    let mut clock = Clock { now: at };
+    run(&plan(send), &frame(), broker, &Kill(kill), &mut clock)
+}
+
+#[test]
+fn a_rehearsal_reads_and_gates_but_sends_nothing() {
+    let mut broker = Broker::new();
+    broker.capable = false;
+    let report = go(false, &mut broker, KillRead::Clear, kst(10, 10));
+    assert_eq!(report.outcome, "REHEARSAL", "{report:#?}");
+    assert_eq!(report.exit, EXIT_REHEARSAL);
+    assert!(broker.sent.is_empty() && broker.cancels.is_empty());
+    assert!(report.steps.iter().any(|step| step.step == "preflight_buy"
+        && step.detail["permit"].is_object()
+        && step.detail["as_if_confirmed"] == json!(true)));
+}
+
+#[test]
+fn a_round_trip_sends_one_buy_and_one_sell_at_the_touch() {
+    let mut broker = Broker::new();
+    let report = go(true, &mut broker, KillRead::Clear, kst(10, 10));
+    assert_eq!(report.outcome, "ROUND_TRIP", "{report:#?}");
+    assert_eq!(report.exit, EXIT_ROUND_TRIP);
+    assert_eq!((report.orders_sent, report.cancels_sent), (2, 0));
+    assert_eq!(broker.sent.len(), 2);
+    assert_eq!(broker.sent[0].side, OrderSide::Buy);
+    assert_eq!(broker.sent[0].price, OrderPrice::Limit { won: 71_500 });
+    assert_eq!(broker.sent[1].side, OrderSide::Sell);
+    assert_eq!(broker.sent[1].price, OrderPrice::Limit { won: 71_400 });
+    assert_eq!(
+        (report.holding_before, report.holding_after),
+        (Some(0), Some(0))
+    );
+    assert_eq!((report.bought, report.sold), (1, 1));
+}
+
+#[test]
+fn a_kill_that_is_not_clear_refuses_before_any_send() {
+    for read in [
+        KillRead::Engaged,
+        KillRead::Unreadable("locked".to_string()),
+    ] {
+        let mut broker = Broker::new();
+        let report = go(true, &mut broker, read, kst(10, 10));
+        assert_eq!(report.outcome, "REFUSED");
+        assert_eq!(report.exit, EXIT_REFUSED);
+        assert!(broker.sent.is_empty());
+    }
+}
+
+#[test]
+fn a_vi_or_an_unreadable_vi_refuses_before_any_send() {
+    for code in ["1", ""] {
+        let mut broker = Broker::new();
+        broker.vi = code;
+        let report = go(true, &mut broker, KillRead::Clear, kst(10, 10));
+        assert_eq!(report.outcome, "REFUSED", "{code:?}");
+        assert!(report.reason.contains("VI"), "{}", report.reason);
+        assert!(broker.sent.is_empty());
+    }
+}
+
+#[test]
+fn outside_the_window_nothing_is_asked() {
+    let mut broker = Broker::new();
+    let report = go(true, &mut broker, KillRead::Clear, kst(10, 40));
+    assert_eq!(report.outcome, "REFUSED");
+    assert!(report.reason.contains("window"), "{}", report.reason);
+    assert!(broker.sent.is_empty());
+    assert_eq!(report.holding_before, None);
+}
+
+#[test]
+fn an_unfilled_buy_is_cancelled_and_a_rate_limited_cancel_is_sent_again() {
+    let mut broker = Broker::new();
+    broker.buy_fill_after = None;
+    broker.cancel_answers = VecDeque::from([
+        OrderOutcome::RateLimited { http_status: 500 },
+        accepted("0000012399"),
+    ]);
+    let report = go(true, &mut broker, KillRead::Clear, kst(10, 10));
+    assert_eq!(report.outcome, "NOT_FILLED", "{report:#?}");
+    assert_eq!(report.exit, EXIT_NOT_FILLED);
+    assert_eq!(broker.sent.len(), 1);
+    assert_eq!(broker.cancels.len(), 2);
+    assert_eq!(broker.cancels[0].orig_odno, "0000012345");
+    assert_eq!(broker.cancels[0].org_no, "00950");
+}
+
+#[test]
+fn an_ambiguous_buy_is_never_sent_again() {
+    let mut broker = Broker::new();
+    broker.cash_answers = VecDeque::from([OrderOutcome::AmbiguousSubmit {
+        stage: AmbiguousStage::Timeout,
+        http_status: None,
+        msg_cd: None,
+    }]);
+    let report = go(true, &mut broker, KillRead::Clear, kst(10, 10));
+    assert_eq!(report.outcome, "UNKNOWN", "{report:#?}");
+    assert_eq!(report.exit, EXIT_UNKNOWN);
+    assert_eq!(broker.sent.len(), 1);
+    assert!(broker.cancels.is_empty());
+    assert!(report.operator.is_some());
+}
+
+#[test]
+fn a_sell_that_does_not_fill_leaves_the_holding_for_lead() {
+    let mut broker = Broker::new();
+    broker.sell_fill_after = None;
+    let report = go(true, &mut broker, KillRead::Clear, kst(10, 10));
+    assert_eq!(report.outcome, "HOLDING_LEFT", "{report:#?}");
+    assert_eq!(report.exit, EXIT_HOLDING_LEFT);
+    assert_eq!(broker.sent.len(), 2);
+    assert_eq!(broker.cancels.len(), 1);
+    assert_eq!(report.holding_after, Some(1));
+    assert!(
+        report
+            .operator
+            .as_deref()
+            .is_some_and(|line| line.contains("46"))
+    );
+}

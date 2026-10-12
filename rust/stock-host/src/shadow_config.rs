@@ -1083,6 +1083,22 @@ impl PaperBrokerOpener for RefusingPaperOpener {
 /// `kis-paper-order`).
 pub const PAPER_ORDER_LINKED: bool = cfg!(feature = "kis-paper-order");
 
+/// One declared paper account with the figures of the document execd's venue
+/// takes beside it ([`ShadowConfig::paper_frame`]).
+#[cfg(feature = "kis-paper-order")]
+pub struct PaperFrame {
+    /// The declaration.
+    pub declared: PaperVenueDecl,
+    /// The market's Shadow venue lot.
+    pub lot_size: i64,
+    /// The money scale of the market's Shadow account.
+    pub money_scale: u8,
+    /// The staleness tiers (`quote_max_age_ns` as the quote tolerance).
+    pub stale: StaleThresholds,
+    /// The market's calendar from the boot document.
+    pub calendar: Arc<dyn MarketCalendar + Send + Sync>,
+}
+
 /// A broker account's fingerprint: the SHA-256 of `CANO` and the product
 /// code under a fixed domain label, hex. Compared, never shown with its
 /// inputs; nothing logs or stores the account number.
@@ -2089,6 +2105,45 @@ impl ShadowConfig {
     /// venues"); empty for a Shadow-only deployment.
     pub fn paper_venues(&self) -> &[PaperVenueDecl] {
         &self.paper
+    }
+
+    /// What execd's `ShadowConfig::paper_venue` takes from this document
+    /// for the declared paper account `account_id`, beside the declaration
+    /// itself: the market's Shadow venue lot, the money scale of the market's
+    /// Shadow account, the staleness tiers every venue's preflight is held to
+    /// and the market's calendar. Read by the one-name paper test
+    /// (`execution::paper_one_name`), so its preflight stands on the same
+    /// figures.
+    #[cfg(feature = "kis-paper-order")]
+    pub fn paper_frame(&self, account_id: &str) -> Result<PaperFrame> {
+        let declared = self
+            .paper
+            .iter()
+            .find(|paper| paper.account_id == account_id)
+            .cloned()
+            .ok_or_else(|| refuse("shadow config: no paper account of that id is declared"))?;
+        let lot_size = self
+            .venues
+            .iter()
+            .find(|venue| venue.market == declared.market)
+            .map(|venue| venue.lot_size)
+            .ok_or_else(|| refuse("shadow config: a paper account's market has no Shadow venue"))?;
+        let money_scale = self
+            .accounts
+            .iter()
+            .find(|account| account.key.market() == declared.market)
+            .map(|account| account.opening.scale())
+            .ok_or_else(|| {
+                refuse("shadow config: a paper account's market has no Shadow account")
+            })?;
+        let calendar = self.calendar(declared.market)?;
+        Ok(PaperFrame {
+            declared,
+            lot_size,
+            money_scale,
+            stale: self.stale,
+            calendar,
+        })
     }
 
     /// The digest the document was loaded under.

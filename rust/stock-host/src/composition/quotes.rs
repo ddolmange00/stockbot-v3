@@ -359,7 +359,7 @@ impl Partition {
 
 /// The quote a row states, or `None` for a book with no two-sided top
 /// (module doc, "The answer").
-fn preflight(row: &QuoteRow, market: MarketId) -> Result<Option<PreflightQuote>> {
+pub(crate) fn preflight(row: &QuoteRow, market: MarketId) -> Result<Option<PreflightQuote>> {
     let quality = match row.quality {
         QuoteQualityKind::Normal => Quality::Healthy,
         QuoteQualityKind::Stale => Quality::Stale,

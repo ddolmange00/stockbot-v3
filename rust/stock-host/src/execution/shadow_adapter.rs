@@ -1607,7 +1607,7 @@ pub(crate) struct MarketInputs {
 /// match (`stock_execution` `SessionPhase::is_vi_call`). New risk inside and
 /// just after a call is the runner's to hold (`STRATEGY.md` §5-1 X-3,
 /// `composition/vi.rs`); a protective exit is never held by one.
-const fn broker_view(session: SessionPhase) -> (bool, InstrumentStatus) {
+pub(crate) const fn broker_view(session: SessionPhase) -> (bool, InstrumentStatus) {
     if session.is_vi_call() {
         return (true, InstrumentStatus::Tradable);
     }

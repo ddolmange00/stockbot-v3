@@ -56,6 +56,25 @@ pub const TR_INQUIRE_DAILY_CCLD_BEFORE: &str = "VTSC9215R";
 /// (the docstring `:29`: "모의투자는 H0STCNI9 로 변경하여 사용합니다").
 pub const TR_NOTICE_PAPER: &str = "H0STCNI9";
 
+/// 주식현재가 호가/예상체결 [v1_국내주식-011] —
+/// `inquire_asking_price_exp_ccn/inquire_asking_price_exp_ccn.py`. A quotation:
+/// it names no account, and its TR id is the same on the paper and the real
+/// host (the paper host answering it with ten levels a side was seen by the
+/// legacy probe, `scripts/probe_kis_orderbook.py`). Read only by the one-name
+/// paper test (`stock-host` `execution::paper_one_name`).
+pub const INQUIRE_ASKING_PRICE_PATH: &str =
+    "/uapi/domestic-stock/v1/quotations/inquire-asking-price-exp-ccn";
+/// The book TR — the one `stock-stream`'s REST tape asks (`tape::KR_BOOK_TR`).
+pub const TR_INQUIRE_ASKING_PRICE: &str = "FHKST01010200";
+
+/// 주식현재가 시세 [v1_국내주식-008] — `inquire_price/inquire_price.py`. A
+/// quotation like [`TR_INQUIRE_ASKING_PRICE`]; its `vi_cls_code` is what
+/// `stock-stream`'s VI poll reads (`vi::parse_kr_vi`; the paper probe of
+/// 2026-06-01 read it on 005930). Read only by the one-name paper test.
+pub const INQUIRE_PRICE_PATH: &str = "/uapi/domestic-stock/v1/quotations/inquire-price";
+/// The price TR — the one `stock-stream`'s VI poll asks.
+pub const TR_INQUIRE_PRICE: &str = "FHKST01010100";
+
 /// Access-token issuance — `examples_llm/kis_auth.py:215`.
 pub const TOKEN_PATH: &str = "/oauth2/tokenP";
 /// Websocket approval key — `examples_llm/kis_auth.py:487`.
@@ -63,8 +82,10 @@ pub const APPROVAL_PATH: &str = "/oauth2/Approval";
 
 /// Every TR id this crate may put in a `tr_id` header. A paper TR id starts
 /// with `V` (orders and account queries) or `H0` (the realtime notice); the
-/// tests pin that no real-environment id (`T…`, `C…`) is in the set.
-pub const ALL_TR_IDS: [&str; 8] = [
+/// two quotations, [`TR_INQUIRE_ASKING_PRICE`] and [`TR_INQUIRE_PRICE`], are
+/// account-less and the same on both hosts. The tests pin that no real-environment account or order id
+/// (`T…`, `C…`) is in the set.
+pub const ALL_TR_IDS: [&str; 10] = [
     TR_ORDER_CASH_BUY,
     TR_ORDER_CASH_SELL,
     TR_ORDER_RVSECNCL,
@@ -73,6 +94,8 @@ pub const ALL_TR_IDS: [&str; 8] = [
     TR_INQUIRE_DAILY_CCLD_INNER,
     TR_INQUIRE_DAILY_CCLD_BEFORE,
     TR_NOTICE_PAPER,
+    TR_INQUIRE_ASKING_PRICE,
+    TR_INQUIRE_PRICE,
 ];
 
 #[cfg(test)]
@@ -83,7 +106,10 @@ mod tests {
     fn every_tr_id_is_a_paper_id() {
         for tr in ALL_TR_IDS {
             assert!(
-                tr.starts_with('V') || tr == TR_NOTICE_PAPER,
+                tr.starts_with('V')
+                    || tr == TR_NOTICE_PAPER
+                    || tr == TR_INQUIRE_ASKING_PRICE
+                    || tr == TR_INQUIRE_PRICE,
                 "{tr} is not a paper TR id"
             );
         }

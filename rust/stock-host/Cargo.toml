@@ -71,6 +71,17 @@ path = "src/bin/us-universe.rs"
 name = "stock-research"
 path = "src/bin/stock-research.rs"
 
+# The one-name paper test (`execution::paper_one_name`, 대표님 2026-10-13): one
+# marketable BUY and its SELL on the KIS paper account. Only the order-sender
+# build has it, and only on its own invocation — never the release `--bins`
+# build, never the execd build (`--bin stock-execd`):
+#   cargo build --release --locked -p stock-host --bin kis-paper-one-name --features kis-paper-order
+# `tests/paper_one_name_boundary.rs` pins both.
+[[bin]]
+name = "kis-paper-one-name"
+path = "src/bin/kis-paper-one-name.rs"
+required-features = ["kis-paper-order"]
+
 [dependencies]
 stock-domain = { path = "../stock-domain" }
 stock-runtime = { path = "../stock-runtime" }
