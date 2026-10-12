@@ -117,6 +117,9 @@ const S09: &str = "S09_VALUE_PULLBACK_BUY";
 const S08: &str = "S08_EVENT_CONTINUATION";
 const S04: &str = "S04_SWING_BREAKOUT";
 const VERSION: &str = "1.0.0";
+/// S03S as the step o set deploys it (STR-31 v1.15: 1.0.0 plus the C3 ladder
+/// profile).
+const S03S_VERSION: &str = "1.1.0";
 const INSTRUMENT: &str = "KRX:005930";
 const OTHER: &str = "KRX:000660";
 /// Both instruments of the fixture: each has the same history, bars, prints
@@ -301,9 +304,12 @@ impl Pick {
         }
     }
 
-    /// S03S's `setup` on `timing` on `instrument`.
+    /// S03S 1.1.0's `setup` on `timing` on `instrument`.
     const fn s03s(instrument: &'static str, setup: &'static str, timing: Timing) -> Pick {
-        Pick::of(S03S, instrument, setup, timing)
+        Pick {
+            version: S03S_VERSION,
+            ..Pick::of(S03S, instrument, setup, timing)
+        }
     }
 
     /// S09's `setup` on `timing` on `instrument`.
@@ -2257,6 +2263,136 @@ fn d3_ladder_fixed_at_discovery_never_adds_below() {
     );
 }
 
+/// STR-31 v1.15 §4 'C3 profile' (정민님 2026-10-12): C3 in KR enters by the
+/// planned rising-quantity ladder — the setup ladder's prices E 9 900, 9 700,
+/// 9 600 with the scenario's ATR read back from its cushion (X 9 500 − H
+/// 9 300 = 0.5 ATR → ATR 400): 9 600 is 100 under 9 700, nearer than 0.5 ATR,
+/// so it goes; money 1:2 on the two left, sized by L = 4 % of the base, under
+/// the profile's 30 % notional cap (which binds at this narrow stop); the plan
+/// is frozen DECLARED_RISING, the deeper leg buys more, and nothing is added
+/// beyond it.
+#[test]
+fn c3_ladder_1_2_2_fixed_at_discovery() {
+    let c3 = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine);
+    let lake = lake_with(&[print(day(9, 17, 0), 9_790), print(day(9, 21, 0), 9_550)]);
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[c3]));
+    morning(&mut rig);
+    let at = day(9, 15, 1);
+    let trigger = rig.tick(at);
+    let entry = admitted(&trigger)
+        .unwrap_or_else(|| panic!("the entry was not admitted: {trigger:?}\n{}", explain(&rig)));
+    rig.pump(at + 100 * MS);
+    let (_, numbers) = capital_link(&rig, &c3.candidate(), at);
+    assert_eq!(numbers["limit"], ENTRY, "T4 rests at E");
+    assert_eq!(numbers["x_line"], FLOOR);
+    assert_eq!(numbers["planned_rungs_ladder"], 1, "the leg at 9 600 is nearer than 0.5 ATR");
+    assert_eq!(numbers["ladder_profile_loss"], OPENING * 4 / 100, "L = 4 % of the base");
+    assert_eq!(numbers["ladder_notional_capped"], 1);
+    assert_eq!(numbers["final_mult"], 1_000_000, "no axis scales L");
+    let shares = numbers["qty"];
+    let leg_shares = numbers["planned_qty"] - shares;
+    assert!(leg_shares > shares, "money 1:2 buys more below: {numbers:?}");
+    assert!(numbers["planned_notional"] * 100 <= 30 * OPENING);
+    assert!(numbers["planned_risk"] <= OPENING * 4 / 100);
+    rig.drive(
+        &entry,
+        &mut ScriptAdapter::filling_at("F-IN", ENTRY, 10),
+        at + 200 * MS,
+    );
+    rig.tick(at + NS);
+    let lot = rig
+        .runner()
+        .manage()
+        .lots()
+        .find(|lot| lot.memory().candidate_id() == &c3.candidate())
+        .expect("the lot");
+    assert_eq!(
+        lot.state().ladder().quantities(),
+        stock_position::LadderQuantities::DeclaredRising
+    );
+    let rungs: Vec<(String, i64, i64)> = lot
+        .state()
+        .ladder()
+        .rungs()
+        .iter()
+        .map(|rung| {
+            (
+                rung.id().as_str().to_owned(),
+                rung.trigger_price().raw(),
+                rung.planned_qty().raw(),
+            )
+        })
+        .collect();
+    assert_eq!(rungs, [("leg2".to_owned(), LEG2, leg_shares)]);
+
+    // The leg rests on its band and fills; under it nothing more.
+    rig.reconcile_on(INSTRUMENT, shares, day(9, 17, 0) - 30 * NS);
+    let band = rig.tick(day(9, 17, 0) + NS);
+    let order = admitted(&band)
+        .unwrap_or_else(|| panic!("no leg at {LEG2}: {band:?}\n{}", explain(&rig)));
+    rig.pump(day(9, 17, 0) + NS + 100 * MS);
+    let record = rig.order(&order);
+    assert_eq!(record.intent().limit_price(), Some(price(LEG2)));
+    assert_eq!(record.intent().qty(), qty(leg_shares));
+    let mut venue = ScriptAdapter::filling_at("F-L2", LEG2, 10);
+    venue.position_revision = record.intent().expected_position_revision();
+    rig.drive(&order, &mut venue, day(9, 17, 0) + NS + 200 * MS);
+    rig.tick(day(9, 17, 0) + 2 * NS);
+    rig.reconcile_on(INSTRUMENT, shares + leg_shares, day(9, 20, 30));
+    let under = rig.tick(day(9, 21, 1));
+    assert!(
+        admitted_all(&under).is_empty(),
+        "nothing is added below the plan: {under:?}"
+    );
+}
+
+/// STR-31 v1.15 §3 step 5: under the C3 profile the factory's cap is 30 %, so
+/// a stop the package's 8 % refuses opens a scenario, and one past 30 % still
+/// closes `STOP_TOO_WIDE`.
+#[test]
+fn c3_stop_width_30_closes_at_scenario() {
+    let wide = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine).floored(9_000);
+    let deep = Pick::s03s(OTHER, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine).floored(6_500);
+    let lake = lake_with(&[]);
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[wide, deep]).planned());
+    rig.boot(day(8, 55, 0));
+    let mut closed = Vec::new();
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        closed.extend(rig.tick(at).candidates_closed);
+    }
+    let deep_closes: Vec<_> = closed
+        .iter()
+        .filter(|close| close.candidate_id == deep.candidate())
+        .collect();
+    let [close] = deep_closes.as_slice() else {
+        panic!("one close of the deep pair: {closed:?}\n{}", explain(&rig));
+    };
+    assert!(
+        close
+            .evidence_refs
+            .iter()
+            .any(|evidence| evidence == "close_code:STOP_TOO_WIDE"),
+        "{close:?}"
+    );
+    assert!(
+        closed.iter().all(|close| close.candidate_id != wide.candidate()),
+        "{closed:?}"
+    );
+    let scenario = rig
+        .runner()
+        .scan()
+        .candidates()
+        .get(&wide.candidate())
+        .and_then(|record| record.scenario())
+        .cloned()
+        .unwrap_or_else(|| panic!("the wide pair's scenario\n{}", explain(&rig)));
+    let stop = scenario.coordinates().stop().expect("H").raw();
+    assert!(
+        (ENTRY - stop) * 100 > 8 * ENTRY && (ENTRY - stop) * 100 <= 30 * ENTRY,
+        "H {stop}: wider than 8 %, inside 30 %"
+    );
+}
+
 // ── replays ─────────────────────────────────────────────────────────────────
 
 /// What one run of [`capital_rank_orders_same_tick_requests`]'s morning
@@ -2407,7 +2543,7 @@ fn stop_too_wide_closes_at_scenario() {
             .any(|evidence| evidence == "close_code:STOP_TOO_WIDE"),
         "{close:?}"
     );
-    let again = CandidateId::new(INSTRUMENT, S03S, VERSION, &deep.scope(), Horizon::Days, 2)
+    let again = CandidateId::new(INSTRUMENT, S03S, S03S_VERSION, &deep.scope(), Horizon::Days, 2)
         .expect("candidate id");
     let (record, second, scenario) = {
         let candidates = rig.runner().scan().candidates();
