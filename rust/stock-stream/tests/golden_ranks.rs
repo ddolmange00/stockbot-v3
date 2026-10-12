@@ -32,6 +32,9 @@ const T0: i64 = 1_790_557_200 * SECOND;
 
 type Call = (String, String, Vec<(String, String)>);
 
+/// A row as the sweep test compares it: list, board, rank, code, state, receipt.
+type Line<'a> = (RankList, &'a str, u32, Option<&'a str>, RankState, i64);
+
 /// Answers in order (an `Err` is a failed call); the clock advances 100 ms a call.
 struct Scripted {
     answers: VecDeque<Result<Value, StreamError>>,
@@ -189,7 +192,7 @@ async fn a_sweep_asks_every_list_on_every_board_and_a_failed_call_writes_no_row(
         unit.partition
             .starts_with("market=KR/tf=S1/date=2026-09-28/bucket=")
     );
-    let rows: Vec<(RankList, &str, u32, Option<&str>, RankState, i64)> = unit
+    let rows: Vec<Line<'_>> = unit
         .rows
         .iter()
         .map(|row| {
