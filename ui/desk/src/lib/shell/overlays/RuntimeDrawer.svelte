@@ -32,6 +32,7 @@
   import DecisionEvidence from './DecisionEvidence.svelte';
   import ThesisView from '../../pages/auto/ThesisView.svelte';
   import GateNow from '../../pages/auto/GateNow.svelte';
+  import DecisionPath from '../../pages/auto/DecisionPath.svelte';
   import { overlays, type OverlayContent, type OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
 
@@ -156,6 +157,7 @@
       <p class="sub"><Term domain="candidateState" code={c.state} />{#if c.entry_state} · <Term domain="entryState" code={c.entry_state} />{/if}{#if c.terminal_reason} · <Term domain="terminal" code={c.terminal_reason} />{/if} · {c.strategy_id}@{c.strategy_version} · <Term domain="horizon" code={c.horizon} /> · 발견 축 <Term domain="discoveryAxis" code={c.discovery_axis} /></p>
       {#if c.blank_reason}<p class="dim">{c.blank_reason}</p>{/if}
     </header>
+    <DecisionPath {candidate} {market} />
     {#if c.scenario}
       {@const s = c.scenario}
       <h3>시나리오 <span class="mono dim">{s.scenario_id} · 개정 {s.revision}</span></h3>

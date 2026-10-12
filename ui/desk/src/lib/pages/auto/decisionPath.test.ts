@@ -1,0 +1,116 @@
+/**
+ * 판단 경로(STR-32 WP9) — 러너 기록을 옮기기만 하는가: 플레이북은 후보 필드(없으면 공백), 지연은 결정 링크 numbers 의 각인
+ * (`fact_at_ns`·`decided_at_ns`·`order_at_ns`)만 읽고 차만 잰다, 막는 사실은 서버가 내린 부정 판정만, 없는 값은 계약 공백.
+ */
+import { describe, expect, it } from 'vitest';
+import { parseRuntimeCandidate, type RuntimeCandidateData, type TapeNumber } from '../../data/runtime';
+import type { GateItem } from '../../data/runtimeGates';
+import { fixtureRuntime } from '../../fixtures';
+import runtimeCandidateKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
+import { GAPS, decisionPath, diffMs, latencyOf, msText, pathLine } from './decisionPath';
+
+const golden = (): RuntimeCandidateData =>
+  parseRuntimeCandidate(structuredClone(fixtureRuntime('a', { kind: 'candidate', id: runtimeCandidateKr.data.candidate.candidate_id }))).data;
+
+const num = (label: string, value: string): TapeNumber =>
+  ({ label, value, raw: value, scale: 0, state: null, subject: null, reason: null, category: null }) as TapeNumber;
+
+/** CAPITAL_DECISION 링크(전달 4)와 ENTRY_PM_INTENT 링크(전달 6)에 지연 각인을 얹은 사본. */
+function stamped(): RuntimeCandidateData {
+  const d = golden();
+  const links = d.decision_evidence.groups[0].links;
+  const cap = links.find((l) => l.kind === 'CAPITAL_DECISION')!;
+  cap.numbers = [...(cap.numbers ?? []), num('fact_at_ns', '1791800000000000000'), num('decided_at_ns', '1791800000750000000')];
+  const entry = links.find((l) => l.kind === 'ENTRY_PM_INTENT')!;
+  entry.numbers = [
+    ...(entry.numbers ?? []),
+    num('fact_at_ns', '1791800060000000000'),
+    num('decided_at_ns', '1791800061200000000'),
+    num('order_at_ns', '1791800061450000000'),
+  ];
+  return d;
+}
+
+const gate = (o: Partial<GateItem>): GateItem =>
+  ({ candidate_id: 'x', account: null, instrument: null, symbol: null, name: null, at: null, verdict: 'PASS', codes: ['PASS'], gate: null, reason: null, quality: null, condition: null, sized: null, not_previewed: null, ...o }) as GateItem;
+
+describe('지연 — 결정 링크 numbers 의 각인만', () => {
+  it('각인이 없으면(오늘 러너) 값 없이 계약 공백', () => {
+    const v = decisionPath(golden(), null);
+    expect(v.latency).toEqual({ value: null, gap: GAPS.latency });
+  });
+
+  it('각인을 실은 마지막 링크(전달 순서)의 세 시각과 두 차 — 러너 각인끼리의 뺄셈만', () => {
+    const v = decisionPath(stamped(), null);
+    expect(v.latency.gap).toBeNull();
+    expect(v.latency.value).toMatchObject({
+      link_kind: 'ENTRY_PM_INTENT',
+      fact_at_ns: '1791800060000000000',
+      order_at_ns: '1791800061450000000',
+      fact_to_decision_ms: 1200,
+      decision_to_order_ms: 250,
+    });
+  });
+
+  it('한쪽 각인만 있으면 그 차는 null(짐작하지 않음) · 표지(state)는 값이 아님', () => {
+    const d = golden();
+    const cap = d.decision_evidence.groups[0].links.find((l) => l.kind === 'CAPITAL_DECISION')!;
+    cap.numbers = [num('decided_at_ns', '5'), { ...num('fact_at_ns', '1'), state: 'NOT_READY' } as TapeNumber];
+    const l = latencyOf(d.decision_evidence.groups[0].links)!;
+    expect(l).toMatchObject({ fact_at_ns: null, decided_at_ns: '5', fact_to_decision_ms: null, decision_to_order_ms: null });
+  });
+
+  it('ns 차는 BigInt 로 정확히, 글자는 ms·초·분', () => {
+    expect(diffMs('1791800000000000000', '1791800000000000001')).toBe(0.000001);
+    expect(diffMs('1.5', '2')).toBeNull();
+    expect(msText(250)).toBe('250ms');
+    expect(msText(1200)).toBe('1.2초');
+    expect(msText(125_000)).toBe('2분 5초');
+    expect(msText(-40)).toBe('−40ms');
+    expect(msText(null)).toBe('—');
+  });
+});
+
+describe('플레이북 · 무장 · 확인 조건', () => {
+  it('플레이북은 후보 필드 그대로, 없으면 공백 — 패키지·셋업 범위는 원문', () => {
+    const v = decisionPath(golden(), null);
+    expect(v.playbook).toEqual({ code: null, package: 'W01@' + golden().candidate.strategy_version, scope: 'base-1', gap: GAPS.playbook });
+    const d = golden();
+    d.candidate.playbook = 'PB-PULL';
+    expect(decisionPath(d, null).playbook).toMatchObject({ code: 'PB-PULL', gap: null });
+  });
+
+  it('무장 = 서버 상태 그대로 + HOT·무장 시각은 공백, 확인 = 최근 미진입 판정 + 확인 TF 공백', () => {
+    const v = decisionPath(golden(), null);
+    expect(v.armed).toEqual({ state: 'SCENARIO_READY', entry_state: 'WATCH', gap: GAPS.hot });
+    expect(v.confirm.last?.missing_condition).toBe('can_trigger');
+    expect(v.confirm.gap).toBe(GAPS.confirm);
+  });
+});
+
+describe('다음 판단을 막는 사실 — 서버가 내린 부정 판정만', () => {
+  it('막는 것이 없으면 빈 목록 + 단일 필드 공백', () => {
+    const v = decisionPath(golden(), gate({ verdict: 'PASS' }));
+    expect(v.blockers).toEqual({ lines: [], gap: GAPS.blocked });
+  });
+
+  it('게이트 거부 · why_not 표지(ENTRY_HELD) · 낡은 기준가 · 데이터 품질 · 종결', () => {
+    const d = golden();
+    d.candidate.last_why_not = 'ENTRY_HELD';
+    d.no_trades[0].data_quality = 'DEGRADED';
+    const lines = decisionPath(d, gate({ verdict: 'REFUSED', codes: ['GATE_2', 'STOP_TOO_WIDE', 'STOP_TOO_WIDE'], gate: '2', reason: 'STOP_TOO_WIDE' })).blockers.lines;
+    expect(lines[0]).toMatch(/^러너 게이트 지금 — /);
+    expect(lines).toContain('러너 마지막 미진입 표지 — 진입 신호가 나왔지만 하락 압력이 강해 보류 중');
+    expect(lines).toContain('최근 미진입 판정의 데이터 저하');
+    const closed = golden();
+    closed.candidate.state = 'CLOSED';
+    expect(decisionPath(closed, null).blockers.lines[0]).toMatch(/^종결.* · 더 판단하지 않음$/);
+  });
+
+  it('목록 한 줄 = 진입 상태 · 첫째 막는 사실', () => {
+    const d = golden();
+    expect(pathLine(d.candidate, null)).toBe('진입 감시');
+    d.candidate.last_why_not = 'ENTRY_HELD';
+    expect(pathLine(d.candidate, null)).toBe('진입 감시 · 러너 마지막 미진입 표지 — 진입 신호가 나왔지만 하락 압력이 강해 보류 중');
+  });
+});

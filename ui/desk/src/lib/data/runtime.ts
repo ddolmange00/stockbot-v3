@@ -333,6 +333,8 @@ export interface CandidateRow {
   current: MarkBlock | null;
   /** 시나리오 진입·손절·목표까지 러너 기준가로 잰 거리 — 옛 모델이면 null. */
   distance: DistanceBlock | null;
+  /** STR-32 §2 플레이북(PB-PULL · PB-BRK …) — 러너가 아직 내지 않으면 null(옛 서버 포함, 화면은 계약 공백). */
+  playbook: string | null;
 }
 
 export function parseCandidateRow(value: unknown, path: string): CandidateRow {
@@ -389,6 +391,7 @@ export function parseCandidateRow(value: unknown, path: string): CandidateRow {
     blank_reason: blankReasonRequired(o, path),
     current: parseMark(opt(o, 'current'), `${path}.current`),
     distance: parseDistance(opt(o, 'distance'), `${path}.distance`),
+    playbook: strOrNull(opt(o, 'playbook'), `${path}.playbook`),
   };
 }
 
