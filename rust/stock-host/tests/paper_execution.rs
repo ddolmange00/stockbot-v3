@@ -1709,8 +1709,12 @@ fn a_sell_left_working_by_a_drain_is_reseated_at_the_next_boot_without_a_second_
     world.pump();
     assert_eq!(world.order_state(&buy), "FILLED");
 
-    // Its protective sell, accepted and working.
-    world.reconcile(ACCOUNT_KR, 10, Vec::new());
+    // Its protective sell, accepted and working. The broker's complete
+    // listing names the filled buy: an `ALL_ORDERS` listing without it is the
+    // broker disagreeing with the book (a `DIVERGED_UNKNOWN` finding the drain
+    // rightly waits on, rel10).
+    let listing = world.mirror();
+    world.reconcile(ACCOUNT_KR, 10, listing);
     let revision = world.account_revision(ACCOUNT_KR);
     let sell = world
         .submit_as(

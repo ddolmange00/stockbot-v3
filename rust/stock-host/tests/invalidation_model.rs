@@ -1812,7 +1812,9 @@ fn an_exit_that_ends_unfilled_keeps_the_scenario_invalidated() {
 /// order lost) is decided all the same — `x_exit`, the candidate invalidated.
 /// The lot holds the starter's shares, so since SB-50 the lost answer leaves
 /// it open with leg 2 unknown (`STRATEGY.md` §14), and the exit is not held:
-/// it goes out on the same print and withdraws leg 2. (Before STR-27 the
+/// it goes out on the same print. Leg 2's withdrawal is wanted at once and
+/// sent once its answer returns — no cancel goes for an order whose state is
+/// unknown (`flush_cancels`: the venue must hold it). (Before STR-27 the
 /// confirmed break was only a hold and no decision survived it; before SB-50
 /// the sell waited for the reconciliation.)
 #[test]
@@ -1836,15 +1838,34 @@ fn an_x_break_confirmed_under_an_unknown_leg_is_sent_at_once() {
     assert_eq!(cause, Cause::ExitByAvgStopLoss);
     assert_eq!(plan.intents[0].side(), Side::Sell);
     assert_eq!(plan.intents[0].qty(), shares(STARTER_QTY));
+    let withdrawal = ManageOutput::Cancel {
+        position_id: lot.position_id.clone(),
+        intent_id: leg2.clone(),
+        reason: CancelReason::ExitWithdrawsBuy,
+    };
+    let withdraws_leg2 = |batch: &ManageBatch| batch.outputs.contains(&withdrawal);
     assert!(
-        sent.outputs.contains(&ManageOutput::Cancel {
-            position_id: lot.position_id.clone(),
-            intent_id: leg2.clone(),
-            reason: CancelReason::ExitWithdrawsBuy,
-        }),
-        "{:?}",
+        !withdraws_leg2(&sent),
+        "no cancel for an order whose state is unknown: {:?}",
         sent.outputs
     );
+
+    // Leg 2's answer: working, nothing bought. Its withdrawal goes now.
+    let truth = lot.fact(
+        &leg2,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Ack,
+            order_id: Some(OrderId::new(format!("sim:{leg2}")).expect("order id")),
+            cumulative_filled: shares(0),
+            avg_fill_price: None,
+            observed_cancelled: Some(shares(0)),
+            counted_fill_ids: Some(Vec::new()),
+        },
+        kst(15, 23, 0),
+    );
+    let answered = lot.exec(vec![truth]);
+    assert!(!lot.state().has_unknown_buy());
+    assert!(withdraws_leg2(&answered), "{:?}", answered.outputs);
 }
 
 /// STR-27 M2 on a frozen lot (lead 46 review of eb88bf1ff): the decided
