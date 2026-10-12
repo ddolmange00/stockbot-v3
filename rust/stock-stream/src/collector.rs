@@ -700,8 +700,9 @@ pub struct CollectorOptions {
     /// (`crate::lake_gc`). `None` = the trial-pinned datasets (`bars` S1,
     /// `bars_rest`) are not collected; the others are.
     pub runtime_db: Option<PathBuf>,
-    /// The KRX ranking lists polled in a KR window on the REST tape's client
-    /// (`crate::ranks`, `--ranks VOLUME,FLUCT`); empty = off, the default.
+    /// The ranking lists polled on the REST tape's client, each in its
+    /// market's window (`crate::ranks`, `--ranks VOLUME,FLUCT,US_UP,US_AMOUNT`);
+    /// empty = off, the default.
     /// Needs `--rest-tape`.
     pub ranks: Vec<RankList>,
 }
@@ -1402,16 +1403,23 @@ impl Collector {
             }
         };
         // The ranking lists: KR only, off unless named (`--ranks`).
-        let rank_poll =
-            (spec.market() == MarketId::Kr && !self.options.ranks.is_empty()).then(|| {
-                crate::ranks::run(
-                    api.clone(),
-                    RankPoll::new(spec.clone(), self.options.ranks.clone())
-                        .with_raw_dir(self.options.state_dir.join("logs").join("rank_raw")),
-                    events_tx.clone(),
-                    shutdown_rx.clone(),
-                )
-            });
+        // The lists of the window's market (`--ranks` names KR and US lists alike).
+        let lists: Vec<RankList> = self
+            .options
+            .ranks
+            .iter()
+            .copied()
+            .filter(|list| list.market() == spec.market())
+            .collect();
+        let rank_poll = (!lists.is_empty()).then(|| {
+            crate::ranks::run(
+                api.clone(),
+                RankPoll::new(spec.clone(), lists)
+                    .with_raw_dir(self.options.state_dir.join("logs").join("rank_raw")),
+                events_tx.clone(),
+                shutdown_rx.clone(),
+            )
+        });
         let rank_task = async move {
             match rank_poll {
                 Some(poll) => poll.await,
@@ -1743,8 +1751,11 @@ impl Collector {
         let mut rank_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false)
                 if self.options.rest_tape.is_some()
-                    && market == MarketId::Kr
-                    && !self.options.ranks.is_empty() =>
+                    && self
+                        .options
+                        .ranks
+                        .iter()
+                        .any(|list| list.market() == market) =>
             {
                 Some(RankWriter::new(
                     root.clone(),

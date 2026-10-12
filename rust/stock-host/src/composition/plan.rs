@@ -792,6 +792,10 @@ pub struct InstrumentFacts {
     /// 2026-10-13 04:1x "모르면 원인을 정확히". A table row nobody states is
     /// `NO_PRODUCER` on the link — never 0.
     pub score_inputs: Vec<(&'static str, Result<Statistic, (&'static str, i64)>)>,
+    /// The market regime's bucket the score tables are chosen by
+    /// (`score_inputs::regime_bucket`: `UPTREND` · `RANGE` · `DOWNTREND` ·
+    /// `HIGH_VOL`), or why none — `(cause, number)` as a reading's.
+    pub regime_bucket: Result<&'static str, (&'static str, i64)>,
     /// The nearest `STRUCTURE.CONFLUENCE` resistance band's low above the
     /// instant (`res1_lo`): `Ok(None)` = no band above; `Err` = why the bands
     /// are not known. Read for the draft's `next_resistance_r`.
