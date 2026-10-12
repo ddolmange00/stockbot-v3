@@ -6464,6 +6464,7 @@ impl Runner {
         vi: ViState,
     ) -> InstrumentFacts {
         let market = view.market;
+        let news = self.no_news_window(market, instrument, now_ns);
         InstrumentFacts {
             market,
             session: view.session,
@@ -6499,9 +6500,83 @@ impl Runner {
             score_inputs: {
                 let mut readings = self.score_readings(view, instrument, now_ns);
                 readings.extend(self.view_readings(view, market, instrument, now_ns));
+                readings.push((
+                    stock_strategy::playbook::score::NO_NEWS_WINDOW,
+                    news.0
+                        .map(Statistic)
+                        .map_err(|missing| (missing.code, missing.value)),
+                ));
                 readings
             },
             regime_bucket: super::score_inputs::regime_bucket(view),
+            score_context: super::plan::ScoreContext {
+                d1_recent: {
+                    let d1 = self.d1_held(instrument);
+                    d1[d1
+                        .len()
+                        .saturating_sub(super::score_geometry::BREAKOUT_LOOKBACK)..]
+                        .to_vec()
+                },
+                news_window: news.1,
+            },
+        }
+    }
+
+    /// The instrument's completed D1 bars held, oldest first.
+    fn d1_held(&self, instrument: &str) -> &[stock_data::bar::Bar] {
+        let len = self.bars.completed_len(instrument, Timeframe::D1);
+        if len == 0 {
+            return &[];
+        }
+        self.bars
+            .bars(instrument, Timeframe::D1, len)
+            .unwrap_or(&[])
+    }
+
+    /// `no_news_window` (`score_geometry.rs`; weight priors §4-3, lead 46 decision (b)) of
+    /// `instrument` at `now_ns`, and the closed-session span it read.
+    fn no_news_window(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> (
+        super::score_inputs::Reading,
+        Option<(chrono::NaiveDate, chrono::NaiveDate)>,
+    ) {
+        use super::score_inputs::Missing;
+        let start = match super::score_geometry::pullback_start_ns(self.d1_held(instrument)) {
+            Ok(start) => start,
+            Err(missing) => return (Err(missing), None),
+        };
+        let from =
+            stock_data::calendar::local_datetime(start, stock_data::calendar::market_tz(market))
+                .date_naive();
+        match disclosure::news_window(
+            self.derivation.as_ref().map(Derivation::acc_inputs),
+            &self.polled_of(market, instrument, now_ns),
+            self.composition.boot.calendar(market),
+            market,
+            instrument,
+            from,
+            now_ns,
+        ) {
+            disclosure::NewsWindow::Unknown { code, detail } => (
+                Err(Missing {
+                    code,
+                    value: 1,
+                    detail,
+                }),
+                None,
+            ),
+            disclosure::NewsWindow::Read {
+                from,
+                through,
+                material,
+            } => (
+                super::score_geometry::no_news_window(material),
+                Some((from, through)),
+            ),
         }
     }
 
@@ -6902,7 +6977,7 @@ impl Runner {
         std::result::Result<Statistic, (&'static str, i64)>,
     )> {
         use stock_strategy::playbook::score::{
-            CATALYST_TODAY, TREND_D1_HH_HL, TREND_SMA50_SLOPE_PCT, TREND_W1_HH_HL,
+            CATALYST_TODAY, HIGH52W_NEARNESS, TREND_D1_HH_HL, TREND_SMA50_SLOPE_PCT, TREND_W1_HH_HL,
         };
         let id = CapabilityId("STRUCTURE.CONFLUENCE".to_owned());
         let healthy = view
@@ -6962,6 +7037,10 @@ impl Runner {
             (
                 TREND_SMA50_SLOPE_PCT,
                 super::score_geometry::sma50_slope(d1),
+            ),
+            (
+                HIGH52W_NEARNESS,
+                super::score_geometry::high52w_nearness(d1),
             ),
             (CATALYST_TODAY, catalyst),
         ]

@@ -356,6 +356,108 @@ pub enum CatalystReading {
     },
 }
 
+/// What `no_news_window` reads (weight priors §4-3; lead 46 decision (b), 2026-10-13).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewsWindow {
+    /// The span cannot be read: a cause code and what it means.
+    Unknown {
+        /// `US_8K_NOT_WIRED` · `CALENDAR_UNKNOWN` · `NO_DISCLOSURE_SNAPSHOT` ·
+        /// `DISCLOSURE_LIST_SHORT` · `DISCLOSURE_LIST_MISSING` · `DISCLOSURE_SOURCE_UNSUPPORTED`.
+        code: &'static str,
+        /// Why, in words.
+        detail: String,
+    },
+    /// The span read: the material filings in it (and any the poll holds today).
+    Read {
+        /// The pullback's first day (moved to `through` when it is later).
+        from: NaiveDate,
+        /// The previous closed session — the list's span ends there; today is the poll's.
+        through: NaiveDate,
+        /// Material filings found: a `disclosure::classify` category matched, its sign not
+        /// judged.
+        material: usize,
+    },
+}
+
+/// The [`NewsWindow`] of `instrument` from `from` at `at_ns`: the admissible DART list's material
+/// filings dated `from ..= the previous closed session`, plus the poll's material filings of the
+/// decision day. A material filing the poll holds today is read even when the list is short.
+pub fn news_window(
+    book: Option<&AccInputBook>,
+    polled: &[PolledFiling],
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    instrument: &str,
+    from: NaiveDate,
+    at_ns: i64,
+) -> NewsWindow {
+    if !applies(market) {
+        // US filings exist (SEC 8-K: the F-8 poll, the events backfill per CIK), but the runner
+        // reads no `events` partition of them and no per-filer statement of how far a CIK's
+        // list is complete — so "none found" could not mean none (lead 46: never "not
+        // applicable"; the next work item).
+        return NewsWindow::Unknown {
+            code: "US_8K_NOT_WIRED",
+            detail: "the runner reads no SEC 8-K events list with a completeness statement"
+                .to_owned(),
+        };
+    }
+    let Some(day) = decision_day(calendar, market, at_ns) else {
+        return NewsWindow::Unknown {
+            code: "CALENDAR_UNKNOWN",
+            detail: format!("the calendar cannot place the session before {at_ns}"),
+        };
+    };
+    let through = day.previous_session;
+    let from = from.min(through);
+    let material = |title: &str| !disclosure::classify(title).matched_keyword.is_empty();
+    let today = polled
+        .iter()
+        .filter(|filing| {
+            filing.date == day.date && filing.available_at_ns <= at_ns && material(&filing.title)
+        })
+        .count();
+    let read = |listed: usize| NewsWindow::Read {
+        from,
+        through,
+        material: listed + today,
+    };
+    let snapshot = book.and_then(|book| book.admissible(market, at_ns));
+    let unknown = |code: &'static str, detail: String| {
+        if today > 0 {
+            read(0)
+        } else {
+            NewsWindow::Unknown { code, detail }
+        }
+    };
+    let Some(snapshot) = snapshot else {
+        return unknown("NO_DISCLOSURE_SNAPSHOT", no_snapshot(book, market, at_ns));
+    };
+    match &snapshot.inputs(instrument).disclosures {
+        Input::Present(feed) => {
+            if feed.complete_from > from || feed.complete_through < through {
+                return unknown(
+                    "DISCLOSURE_LIST_SHORT",
+                    format!(
+                        "the list covers {}..={}, the window {from}..={through}",
+                        feed.complete_from, feed.complete_through
+                    ),
+                );
+            }
+            read(
+                feed.records
+                    .iter()
+                    .filter(|record: &&Disclosure| {
+                        record.date >= from && record.date <= through && material(&record.title)
+                    })
+                    .count(),
+            )
+        }
+        Input::Missing(why) => unknown("DISCLOSURE_LIST_MISSING", why.to_string()),
+        Input::Unsupported(why) => unknown("DISCLOSURE_SOURCE_UNSUPPORTED", why.to_string()),
+    }
+}
+
 /// Stated whenever the poll holds no filing of the day for the instrument.
 pub const POLL_SILENCE_CAUSE: &str =
     "당일 공시는 300초 폴의 감시 종목만 수집 — 0건이 무공시를 뜻하지 않음";

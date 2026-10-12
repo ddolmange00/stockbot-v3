@@ -804,6 +804,19 @@ pub struct InstrumentFacts {
     /// `res<k>_*`) as `(lo, hi, evidence_n, timeframes)`, or why they are not
     /// known — read for the draft's zone readings at its `E`.
     pub zones: Result<Vec<(Price, Price, u32, u32)>, &'static str>,
+    /// What the draft's own score readings need beyond `score_inputs` (weight priors §4-3).
+    pub score_context: ScoreContext,
+}
+
+/// The runner's facts behind the planner's own score readings (STR-32 weight priors §4-3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScoreContext {
+    /// The last completed D1 bars, oldest first (at most
+    /// `score_geometry::BREAKOUT_LOOKBACK`) — `pullback_holds_breakout_low` at the draft's `E`.
+    pub d1_recent: Vec<stock_data::bar::Bar>,
+    /// The closed-session span `no_news_window` read (`from`, `through` = the previous closed
+    /// session), when it read one — stamped on the link, so a reading's missing today shows.
+    pub news_window: Option<(NaiveDate, NaiveDate)>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -3486,7 +3499,7 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             }
         }
     }
-    let own = [(
+    let mut own = vec![(
         stock_strategy::playbook::score::ENTRY_PIVOT_DISTANCE_PCT,
         super::score_geometry::entry_pivot_distance_pct(
             facts
@@ -3496,6 +3509,16 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             e,
         ),
     )];
+    // PB-BRK-PB's and PB-RET's breakout-low hold at the draft's E (weight priors §4-3).
+    let holds_id = stock_strategy::playbook::score::PULLBACK_HOLDS_BREAKOUT_LOW;
+    if stock_strategy::playbook::score::table(playbook)
+        .is_some_and(|rows| rows.iter().any(|row| row.id == holds_id))
+    {
+        own.push((
+            holds_id,
+            super::score_geometry::pullback_holds_breakout_low(&facts.score_context.d1_recent, e),
+        ));
+    }
     let own_room = match resistance {
         Ok(Some(r)) => Some(Ok(r)),
         Ok(None) => None,
@@ -3541,6 +3564,7 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             card,
             causes,
             regime: facts.regime_bucket,
+            news_window: facts.score_context.news_window,
         }
     })
 }
@@ -3553,6 +3577,8 @@ struct PlaybookCard {
     causes: Vec<(&'static str, (&'static str, i64))>,
     /// The regime bucket the table was chosen by, or why there is none.
     regime: Result<&'static str, (&'static str, i64)>,
+    /// The closed-session span `no_news_window` read (`ScoreContext::news_window`).
+    news_window: Option<(NaiveDate, NaiveDate)>,
 }
 
 /// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
@@ -3589,7 +3615,22 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         card,
         causes,
         regime,
+        news_window,
     } = card;
+    // Weight priors §4-3, lead 46 decision (b): the span `no_news_window` covered —
+    // `through` is the previous closed session, so today's part is not in it.
+    if let Some((from, through)) = news_window
+        && card
+            .per_indicator
+            .iter()
+            .any(|row| row.id == stock_strategy::playbook::score::NO_NEWS_WINDOW)
+    {
+        let yyyymmdd = |date: &NaiveDate| {
+            i128::from(date.year()) * 10_000 + i128::from(date.month() * 100 + date.day())
+        };
+        evidence.push(("no_news_window_from".into(), yyyymmdd(from), 0));
+        evidence.push(("no_news_window_through".into(), yyyymmdd(through), 0));
+    }
     // STR-32 §0-3 4: which regime table scored it, or why the base did.
     match regime {
         Ok(bucket) => evidence.push((
@@ -3623,6 +3664,16 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         evidence.push(("score_coverage_low".into(), 1, 0));
     }
     for reading in &card.per_indicator {
+        // §4-4: 52w nearness over 1 (a new-high day) saturates f; its raw value is kept.
+        if reading.id == stock_strategy::playbook::score::HIGH52W_NEARNESS
+            && let Some(raw) = reading.raw
+        {
+            let ppm = (raw * 1_000_000.0).round();
+            if ppm.is_finite() && ppm.abs() < 9.0e15 {
+                #[allow(clippy::cast_possible_truncation)]
+                evidence.push(("score_raw_high52w_nearness".into(), ppm as i128, 6));
+            }
+        }
         if let Some(f_ppm) = reading.f_ppm {
             evidence.push((
                 format!("score_f_{}", reading.id).into(),
