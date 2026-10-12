@@ -91,13 +91,14 @@ pub const CANDIDATE_STATES: [&str; 4] = ["DISCOVERED", "OBSERVING", "SCENARIO_RE
 /// Entry states, in `EntryState` order (`stock-domain/src/entry.rs`).
 pub const ENTRY_STATES: [&str; 5] = ["WATCH", "ARMED", "TRIGGERED", "ORDER_PENDING", "ACTIVE"];
 /// Terminal reasons, in `CandidateTerminalReason` order.
-pub const TERMINAL_REASONS: [&str; 6] = [
+pub const TERMINAL_REASONS: [&str; 7] = [
     "HORIZON_EXPIRED",
     "STRUCTURE_LOST",
     "EVIDENCE_STALE",
     "THESIS_INVALIDATED",
     "GRADE_DEMOTED",
     "SUPERSEDED",
+    "LOT_CLOSED",
 ];
 /// No-trade reasons, in IMP-70 §15 order (`no_trade_reason` CHECK).
 pub const NO_TRADE_REASONS: [&str; 9] = [

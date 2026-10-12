@@ -4121,6 +4121,33 @@ fn an_adverse_disclosure_exits_the_whole_lot_even_under_kill() {
     h.assert_tape();
 }
 
+/// Review C X1: a lot that bought and has closed — here on a §7-1 ⑤ filing,
+/// which invalidates nothing — closes its candidate `LOT_CLOSED` (the
+/// runner's `close_candidate`). Before, the candidate stayed `ACTIVE` for
+/// good: its pair was never discovered again and its package version could
+/// not be handed over.
+#[test]
+fn candidate_closes_when_its_lot_exits() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let plan = only_plan(&h.disclose(&adverse(&lot), at)).1;
+    let intent = intent_of(&plan);
+    let t = h.at(0, "10:00:02");
+    h.submit(&intent, t);
+    let closed = h.fill(&intent, "fill-disclosure", 100, 1_480, t);
+    assert!(h.state(&lot).phase().is_terminal(), "sold out");
+    assert!(
+        closed
+            .outputs
+            .contains(&ManageOutput::Candidate(CandidateMove::LotClosed {
+                candidate: h.lot(&lot).memory().candidate_id().clone(),
+                position_id: lot.position_id.clone(),
+            })),
+        "{:?}",
+        closed.outputs
+    );
+}
+
 /// Outside matching the exit holds `SESSION_CLOSED` (recorded once) and goes
 /// at the next open; a lot holding nothing — its entry still working — is
 /// left to its `DAY` entry.

@@ -1593,6 +1593,17 @@ pub enum CandidateMove {
         /// The cause's code: the close's evidence.
         cause: &'static str,
     },
+    /// The candidate's lot bought and has closed — on a raised stop, an early
+    /// exit, a disclosure, a human; an invalidation closed it already — so the
+    /// candidate closes `LOT_CLOSED` (review C X1; `ScanRuntime::close_candidate`,
+    /// a candidate already closed stays as it is): its pair can be discovered
+    /// again and its package version handed over.
+    LotClosed {
+        /// The candidate.
+        candidate: CandidateId,
+        /// The lot that closed: the close's evidence.
+        position_id: String,
+    },
 }
 
 /// Everything one call returns.
@@ -6465,6 +6476,20 @@ fn settle(
         work.output(ManageOutput::Candidate(CandidateMove::Released {
             candidate: lot.memory.candidate_id.clone(),
             reason: ENTRY_UNFILLED,
+        }));
+    }
+    // A lot that bought and has closed ends its candidate (review C X1); one
+    // that never bought released it above (or, a starter's, left it waiting).
+    let bought_any = lot.memory.entry.filled
+        || lot
+            .memory
+            .ladder
+            .as_ref()
+            .is_some_and(|ladder| ladder.main_filled);
+    if bought_any && moves {
+        work.output(ManageOutput::Candidate(CandidateMove::LotClosed {
+            candidate: lot.memory.candidate_id.clone(),
+            position_id: lot.position_id.clone(),
         }));
     }
     if let Some(parent) = lot.memory.last_mutation_link.clone() {

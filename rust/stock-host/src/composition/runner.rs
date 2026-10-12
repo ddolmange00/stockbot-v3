@@ -6243,6 +6243,42 @@ impl Runner {
                         Err(error) => report.refuse("scan.close_candidate", error.code(), &error),
                     }
                 }
+                // Review C X1: the candidate's lot bought and has closed, so the
+                // candidate ends `LOT_CLOSED`; one closed already stays closed.
+                ManageOutput::Candidate(CandidateMove::LotClosed {
+                    candidate,
+                    position_id,
+                }) => {
+                    let open = self
+                        .scan
+                        .candidates()
+                        .get(&candidate)
+                        .is_some_and(|record| record.is_open());
+                    if !open {
+                        continue;
+                    }
+                    match self.scan.close_candidate(
+                        &candidate,
+                        CandidateTerminalReason::LotClosed,
+                        at,
+                    ) {
+                        Ok(ScanOutput::CandidateClosed {
+                            id,
+                            why,
+                            mut evidence_refs,
+                        }) => {
+                            evidence_refs.push(format!("lot_closed:{position_id}"));
+                            report.scan_outputs += 1;
+                            report.candidates_closed.push(ClosedCandidate {
+                                candidate_id: id,
+                                why,
+                                evidence_refs,
+                            });
+                        }
+                        Ok(_) => {}
+                        Err(error) => report.refuse("scan.close_candidate", error.code(), &error),
+                    }
+                }
                 ManageOutput::Closed { position_id } => report.closed.push(position_id),
                 ManageOutput::Focus(note) => report.focus.push(note),
             }

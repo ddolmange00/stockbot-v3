@@ -201,6 +201,7 @@ fn remaining_enum_vocabularies_are_pinned() {
             "THESIS_INVALIDATED",
             "GRADE_DEMOTED",
             "SUPERSEDED",
+            "LOT_CLOSED",
         ]
     );
     assert_eq!(

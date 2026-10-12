@@ -139,9 +139,10 @@
         "EVIDENCE_STALE",
         "THESIS_INVALIDATED",
         "GRADE_DEMOTED",
-        "SUPERSEDED"
+        "SUPERSEDED",
+        "LOT_CLOSED"
       ],
-      "notes": "사유를 상태로 승격시키면 FSM 이 폭증한다 — 종료 상태는 CLOSED 하나고 이유만 이 어휘로 영속한다(STRATEGY.md §4 WATCHLIST '만료 사유 영속')."
+      "notes": "LOT_CLOSED = 진입한 lot 이 끝나서(올린 손절·조기청산·공시·사람) 후보를 닫음 — 검수 C X1, runtime.sqlite 세대 22(2026-10-13). 사유를 상태로 승격시키면 FSM 이 폭증한다 — 종료 상태는 CLOSED 하나고 이유만 이 어휘로 영속한다(STRATEGY.md §4 WATCHLIST '만료 사유 영속')."
     },
     {
       "id": "candidate.identity",

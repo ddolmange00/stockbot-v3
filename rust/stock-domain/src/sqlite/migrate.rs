@@ -674,7 +674,82 @@ DROP TABLE runtime_heartbeat;
 ALTER TABLE runtime_heartbeat_migrated RENAME TO runtime_heartbeat;
 ";
 
-/// `runtime.sqlite` generation 1 → 17.
+/// `candidate_record.terminal_reason` admits `LOT_CLOSED` (generation 22,
+/// review C X1): a candidate whose position was entered and has closed is
+/// closed for it, so its pair can be discovered again and its package version
+/// handed over.
+///
+/// SQLite cannot widen a CHECK in place, so the table is rebuilt the way
+/// [`RUNTIME_HEARTBEAT_PAPER_15_TO_16`] rebuilds `runtime_heartbeat`: the
+/// generation-22 shape (`migrations/lifecycle.sql`), every row copied as it
+/// is, the old table dropped and the new one renamed in its place. Every
+/// generation-21 value is still legal. Two triggers of other tables read
+/// `candidate_record` in their bodies (`candidate_tag_names_a_recorded_candidate`,
+/// `candidate_supersession_names_a_superseded_candidate`): a rename re-parses
+/// every trigger of the schema, and one that names a dropped table fails it,
+/// so both are dropped first. They, the table's own triggers and its partial
+/// unique index all come back from [`super::RUNTIME_DDL`] (`CREATE … IF NOT
+/// EXISTS`), which every open applies right after the migration. The foreign
+/// key `candidate_supersession.candidate_id` is checked before the commit
+/// ([`migrate`]).
+const RUNTIME_CANDIDATE_LOT_CLOSED_21_TO_22: &str = "\
+DROP TRIGGER IF EXISTS candidate_tag_names_a_recorded_candidate;
+DROP TRIGGER IF EXISTS candidate_supersession_names_a_superseded_candidate;
+CREATE TABLE candidate_record_migrated (
+  candidate_id     TEXT    NOT NULL PRIMARY KEY,
+  instrument_id    TEXT    NOT NULL,
+  strategy_id      TEXT    NOT NULL CHECK (instr(strategy_id, ':') = 0 AND instr(strategy_id, '@') = 0),
+  strategy_version TEXT    NOT NULL CHECK (instr(strategy_version, ':') = 0 AND instr(strategy_version, '@') = 0),
+  structural_scope TEXT    NOT NULL CHECK (instr(structural_scope, ':') = 0 AND instr(structural_scope, '@') = 0),
+  horizon          TEXT    NOT NULL CHECK (horizon IN ('INTRADAY', 'DAYS', 'WEEKS', 'MONTHS')),
+  discovery_epoch  INTEGER NOT NULL CHECK (discovery_epoch >= 1),
+  state            TEXT    NOT NULL CHECK (state IN (
+                     'DISCOVERED', 'OBSERVING', 'SCENARIO_READY', 'CLOSED')),
+  entry_state      TEXT    CHECK (entry_state IN (
+                     'WATCH', 'ARMED', 'TRIGGERED', 'ORDER_PENDING', 'ACTIVE')),
+  discovery_axis   TEXT    NOT NULL CHECK (discovery_axis IN ('STRUCTURAL', 'QUALITY', 'ANOMALY')),
+  created_at_ns    INTEGER NOT NULL CHECK (created_at_ns >= 0),
+  revision         INTEGER NOT NULL CHECK (revision >= 0),
+  row_version      INTEGER NOT NULL CHECK (row_version >= 1),
+  terminal_reason  TEXT    CHECK (terminal_reason IN (
+                     'HORIZON_EXPIRED', 'STRUCTURE_LOST', 'EVIDENCE_STALE',
+                     'THESIS_INVALIDATED', 'GRADE_DEMOTED', 'SUPERSEDED', 'LOT_CLOSED')),
+  ended_at_ns      INTEGER,
+  record_json      TEXT    NOT NULL CHECK (json_valid(record_json)),
+  UNIQUE (instrument_id, strategy_id, strategy_version, structural_scope, horizon, discovery_epoch),
+  CHECK (trim(instrument_id, char(9, 10, 11, 12, 13, 32)) <> ''),
+  CHECK (trim(strategy_id, char(9, 10, 11, 12, 13, 32)) <> ''),
+  CHECK (trim(strategy_version, char(9, 10, 11, 12, 13, 32)) <> ''),
+  CHECK (trim(structural_scope, char(9, 10, 11, 12, 13, 32)) <> ''),
+  CHECK (candidate_id = instrument_id || ':' || strategy_id || '@' || strategy_version
+                        || ':' || structural_scope || ':' || horizon || ':' || discovery_epoch),
+  CHECK ((state = 'CLOSED') = (terminal_reason IS NOT NULL)),
+  CHECK ((terminal_reason IS NULL) = (ended_at_ns IS NULL)),
+  CHECK (ended_at_ns IS NULL OR ended_at_ns >= created_at_ns),
+  CHECK (state NOT IN ('DISCOVERED', 'OBSERVING') OR entry_state IS NULL),
+  CHECK (state <> 'SCENARIO_READY' OR entry_state IS NOT NULL),
+  CHECK (candidate_id IS json_extract(record_json, '$.id')),
+  CHECK (state IS json_extract(record_json, '$.state')),
+  CHECK (entry_state IS json_extract(record_json, '$.entry')),
+  CHECK (discovery_axis IS json_extract(record_json, '$.discovery_axis')),
+  CHECK (created_at_ns IS json_extract(record_json, '$.created.decision_at_ns')),
+  CHECK (revision IS json_extract(record_json, '$.revision')),
+  CHECK (terminal_reason IS json_extract(record_json, '$.terminal.reason')),
+  CHECK (ended_at_ns IS json_extract(record_json, '$.terminal.at_ns'))
+) STRICT;
+INSERT INTO candidate_record_migrated
+  (candidate_id, instrument_id, strategy_id, strategy_version, structural_scope, horizon,
+   discovery_epoch, state, entry_state, discovery_axis, created_at_ns, revision,
+   row_version, terminal_reason, ended_at_ns, record_json)
+  SELECT candidate_id, instrument_id, strategy_id, strategy_version, structural_scope, horizon,
+         discovery_epoch, state, entry_state, discovery_axis, created_at_ns, revision,
+         row_version, terminal_reason, ended_at_ns, record_json
+  FROM candidate_record;
+DROP TABLE candidate_record;
+ALTER TABLE candidate_record_migrated RENAME TO candidate_record;
+";
+
+/// `runtime.sqlite` generation 1 → 22.
 ///
 /// Generation 2 is skipped because no generation-2 file can exist: it added the
 /// registry tables and lived in a working tree only — `git` has generation 1
@@ -825,6 +900,13 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         from: 20,
         to: 21,
         steps: &[super::LOT_ACTIONS_DDL],
+    },
+    // The candidate's terminal vocabulary widens by `LOT_CLOSED`: a table
+    // rebuild, every row carried unchanged.
+    Migration {
+        from: 21,
+        to: 22,
+        steps: &[RUNTIME_CANDIDATE_LOT_CLOSED_21_TO_22],
     },
 ];
 

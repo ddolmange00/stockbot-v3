@@ -122,10 +122,11 @@ CREATE TABLE IF NOT EXISTS candidate_record (
   created_at_ns    INTEGER NOT NULL CHECK (created_at_ns >= 0),
   revision         INTEGER NOT NULL CHECK (revision >= 0),
   row_version      INTEGER NOT NULL CHECK (row_version >= 1),
-  -- stock_domain::candidate::CandidateTerminalReason (stock-domain/src/candidate.rs:196)
+  -- stock_domain::candidate::CandidateTerminalReason (stock-domain/src/candidate.rs:196);
+  -- LOT_CLOSED since generation 22 (a table rebuild, migrate.rs)
   terminal_reason  TEXT    CHECK (terminal_reason IN (
                      'HORIZON_EXPIRED', 'STRUCTURE_LOST', 'EVIDENCE_STALE',
-                     'THESIS_INVALIDATED', 'GRADE_DEMOTED', 'SUPERSEDED')),
+                     'THESIS_INVALIDATED', 'GRADE_DEMOTED', 'SUPERSEDED', 'LOT_CLOSED')),
   ended_at_ns      INTEGER,
   record_json      TEXT    NOT NULL CHECK (json_valid(record_json)),
   UNIQUE (instrument_id, strategy_id, strategy_version, structural_scope, horizon, discovery_epoch),

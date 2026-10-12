@@ -735,6 +735,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     THESIS_INVALIDATED: '논지 무효',
     GRADE_DEMOTED: '등급 강등',
     SUPERSEDED: '다른 후보로 대체',
+    LOT_CLOSED: '포지션 종료',
   },
   noTrade: {
     DATA_NOT_READY: '데이터 준비 안 됨',
@@ -2621,6 +2622,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     THESIS_INVALIDATED: '논지 무효',
     GRADE_DEMOTED: '등급 강등',
     SUPERSEDED: '다른 후보로 대체',
+    LOT_CLOSED: '포지션 종료',
   },
   pathKind: {
     DETECTOR: '검출기',

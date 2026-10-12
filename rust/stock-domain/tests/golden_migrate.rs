@@ -1008,7 +1008,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (17, 18),
             (18, 19),
             (19, 20),
-            (20, sqlite::RUNTIME_SCHEMA_VERSION)
+            (20, 21),
+            (21, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -2738,5 +2739,123 @@ fn runtime_generation_20_to_21_adds_the_lot_actions_empty() {
         conn.execute("DELETE FROM execution_lot_actions", [])
             .is_err(),
         "nor deleted"
+    );
+}
+
+/// Generation 21 → 22 widens `candidate_record.terminal_reason` by
+/// `LOT_CLOSED` (review C X1): a table rebuild that carries every row
+/// unchanged. The rename runs past two triggers of other tables that read the
+/// table (`candidate_tag`, `candidate_supersession`): the step drops them, and
+/// the open's DDL brings them back with the table's own triggers and index. A
+/// generation-21 file refuses `LOT_CLOSED`; the migrated one takes it, still
+/// refuses an unknown reason and keeps its row rules.
+#[test]
+fn runtime_generation_21_to_22_lets_a_candidate_close_lot_closed_and_carries_every_row() {
+    const OPEN: &str = "KR:000010:S04_SWING_BREAKOUT@1.4.0:D1:DAYS:1";
+    const CLOSED: &str = "KR:000020:S04_SWING_BREAKOUT@1.4.0:D1:DAYS:1";
+    let scratch = Scratch::new("runtime-21-to-22");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 21).expect("reach generation 21");
+    let insert = |conn: &Connection,
+                  id: &str,
+                  instrument: &str,
+                  terminal: Option<&str>|
+     -> rusqlite::Result<usize> {
+        let (state, ended, terminal_json) = match terminal {
+            Some(reason) => (
+                "CLOSED",
+                Some(200_i64),
+                format!("{{\"reason\":\"{reason}\",\"at_ns\":200}}"),
+            ),
+            None => ("SCENARIO_READY", None, "null".to_owned()),
+        };
+        conn.execute(
+            "INSERT INTO candidate_record (candidate_id, instrument_id, strategy_id, \
+             strategy_version, structural_scope, horizon, discovery_epoch, state, entry_state, \
+             discovery_axis, created_at_ns, revision, row_version, terminal_reason, ended_at_ns, \
+             record_json) VALUES (?1, ?2, 'S04_SWING_BREAKOUT', '1.4.0', 'D1', 'DAYS', 1, ?3, \
+             'ACTIVE', 'STRUCTURAL', 100, 3, 1, ?4, ?5, json_object('id', ?1, 'state', ?3, \
+             'entry', 'ACTIVE', 'discovery_axis', 'STRUCTURAL', 'created', \
+             json_object('decision_at_ns', 100), 'revision', 3, 'terminal', json(?6)))",
+            rusqlite::params![id, instrument, state, terminal, ended, terminal_json],
+        )
+    };
+    insert(&conn, OPEN, "KR:000010", None).expect("an open ACTIVE candidate");
+    insert(&conn, CLOSED, "KR:000020", Some("SUPERSEDED")).expect("a closed candidate");
+    let close = |conn: &Connection| {
+        conn.execute(
+            "UPDATE candidate_record SET state = 'CLOSED', terminal_reason = 'LOT_CLOSED', \
+             ended_at_ns = 200, revision = 4, row_version = 2, record_json = json_set(\
+             record_json, '$.state', 'CLOSED', '$.revision', 4, '$.terminal', \
+             json_object('reason', 'LOT_CLOSED', 'at_ns', 200)) WHERE candidate_id = ?1",
+            [OPEN],
+        )
+    };
+    assert!(
+        close(&conn).is_err(),
+        "generation 21 must not already admit LOT_CLOSED"
+    );
+    let before = dump(&conn, "candidate_record");
+    assert_eq!(before.len(), 2);
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 21, 22).expect("generation 21 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (21, 22, 1));
+    assert_eq!(user_version(scratch.path()), 22);
+    assert_eq!(
+        dump(&conn, "candidate_record"),
+        before,
+        "the rows are carried"
+    );
+    // The open's DDL, after the migration: what the rebuild dropped comes back.
+    for ddl in [
+        sqlite::LIFECYCLE_DDL,
+        sqlite::CANDIDATE_TAG_DDL,
+        sqlite::CANDIDATE_SUPERSESSION_DDL,
+    ] {
+        conn.execute_batch(ddl)
+            .expect("the generation-22 DDL re-runs");
+    }
+    for object in [
+        "candidate_tag_names_a_recorded_candidate",
+        "candidate_supersession_names_a_superseded_candidate",
+        "candidate_record_no_delete",
+        "candidate_record_closed_is_final",
+        "ix_candidate_record_open_identity",
+    ] {
+        let present: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = ?1",
+                [object],
+                |row| row.get(0),
+            )
+            .expect("master");
+        assert_eq!(present, 1, "{object} is back");
+    }
+
+    close(&conn).expect("a candidate closes LOT_CLOSED");
+    assert!(
+        insert(
+            &conn,
+            "KR:000030:S04_SWING_BREAKOUT@1.4.0:D1:DAYS:1",
+            "KR:000030",
+            Some("GAVE_UP")
+        )
+        .is_err(),
+        "an unknown reason is still refused"
+    );
+    assert!(
+        conn.execute("DELETE FROM candidate_record", []).is_err(),
+        "a candidate is never deleted"
+    );
+    let fresh = Scratch::new("runtime-22-fresh");
+    let fresh_conn = Connection::open(fresh.path()).expect("open");
+    fresh_conn
+        .execute_batch(sqlite::RUNTIME_DDL)
+        .expect("generation 22 DDL");
+    assert_eq!(
+        columns(&conn, "candidate_record"),
+        columns(&fresh_conn, "candidate_record")
     );
 }
