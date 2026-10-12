@@ -306,3 +306,12 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 - 남은 것: 2a의 D 8건과 invalidation_model(SB-50).
 
 **다음 릴리스 묶음(이번에 넣지 않음)**: c2-sb47 68376e9d0(c35d7a680 위로 rebase, lane·lane_cause WS_SLOT_FULL), 33 STARTER_ENTRY(아직 착수 전).
+
+**085acfbe3 c2-decl(46 승인, fast-forward)**: 패키지 6개(S03S 1.2.0, S04 1.6.0, S04R 1.1.0, S06 1.1.0, S09 1.1.0, S10 1.1.0)에 `REGIME.COMPOSITE`·`BREADTH.INTERNALS`를 optional로 선언했다(D1, CONFIRMATORY). 판 번호는 그대로다.
+- 이전에는 이 둘을 선언한 패키지가 없어 배포가 묶지 않았다. 그래서 regime_bucket은 늘 미정이었고 breadth 행은 늘 unknown이었다.
+- 감액 없음(33 확인): `on_optional_missing = DEGRADE_GRADE`를 읽어 수량이나 등급을 줄이는 코드는 없다. 판정 기록에 한 줄 남을 뿐이다.
+- 게이트: 패키지 해시를 고정한 시험(golden_policy_params digest, 레지스트리 고정값, freeze_fingerprint)이 움직일 수 있다. 실패하면 c2에게 보낸다.
+- 설치에서 확인:
+  - deploy init이 두 capability를 묶는지 본다.
+  - 첫 D1 마감 뒤 점수 입력에서 `regime_index_vs_sma200_pct`·`breadth_above_sma50_pct`가 `NO_REGIME_FACT`/`NO_BREADTH_FACT`가 아닌지 본다.
+  - 운영 package_record에는 이 판들이 없으므로(c2 읽기 전용 확인 0/7) 고정값 충돌은 없다.
