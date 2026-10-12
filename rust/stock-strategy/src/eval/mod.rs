@@ -254,6 +254,9 @@ pub struct EvalContext<'a> {
     /// `entry.trigger_tf`: a bar field (`close`, `volume`, …) reads
     /// `OHLCV.<trigger_tf>`.
     pub trigger_tf: Timeframe,
+    /// `entry.price_tf` (STR-32 WP2): `setup_arm` and `setup_fire` read
+    /// `OHLCV.<price_tf>` when declared ([`inputs::bind_entry`]).
+    pub price_tf: Option<Timeframe>,
     /// The registry names bind through.
     pub registry: &'a CapabilityRegistry,
     /// `data_contract.required[]` ∪ `optional[]` — the set stage 4 checks guard
@@ -268,6 +271,7 @@ impl<'a> EvalContext<'a> {
         let contract = &ir.data_contract;
         EvalContext {
             trigger_tf: ir.entry.trigger_tf,
+            price_tf: ir.entry.price_tf,
             registry,
             declared: contract
                 .required

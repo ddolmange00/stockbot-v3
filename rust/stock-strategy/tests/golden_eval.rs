@@ -90,6 +90,7 @@ fn canonical(source: &str) -> RawPackage {
 fn canonical_context(package: &RawPackage) -> EvalContext<'static> {
     let contract = &package.data_contract;
     EvalContext {
+        price_tf: None,
         trigger_tf: package
             .entry
             .trigger_tf
@@ -1029,6 +1030,7 @@ fn a_name_that_binds_to_nothing_declared_is_refused() {
 
     // A bar field reads the bars of the context's trigger timeframe.
     let m5 = EvalContext {
+        price_tf: None,
         trigger_tf: Timeframe::M5,
         ..s04()
     };
@@ -1754,6 +1756,7 @@ fn entry_programs_refuse_an_entry_they_were_not_compiled_from() {
     );
     // Nor can a context for another timeframe compile the entry.
     let m30 = EvalContext {
+        price_tf: None,
         trigger_tf: Timeframe::M30,
         ..s04()
     };
@@ -2216,6 +2219,7 @@ fn s4b_guards_are_refused_when_their_capability_is_undeclared() {
     // ... of the entry's own trigger timeframe: on M30 it reads `OHLCV.M30`,
     // here taken out of the declarations to make the binding visible.
     let mut m30 = EvalContext {
+        price_tf: None,
         trigger_tf: Timeframe::M30,
         ..EvalContext::from_ir(&S4B, &CAPABILITIES)
     };

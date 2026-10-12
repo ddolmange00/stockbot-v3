@@ -573,6 +573,8 @@ fn bare_ir() -> NormalizedStrategyIr {
             invalidate: InvalidationGuard::Absent,
             trigger_tf: Timeframe::M15,
             eligible_families: FamilyGate::NotDeclared,
+            price_tf: None,
+            confirm_tf: None,
         },
         capital_policy: CapitalPolicy::risk_based(
             "NAV_RISK_0P5PCT_V1",

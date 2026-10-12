@@ -24,7 +24,7 @@ pub(super) fn bind_names<'a>(
         };
     let mut bound = Vec::with_capacity(names.len());
     for &(identifier, offset) in names {
-        match inputs::bind(identifier, Some(ctx.trigger_tf), ctx.registry) {
+        match inputs::bind_entry(identifier, Some(ctx.trigger_tf), ctx.price_tf, ctx.registry) {
             Binding::Capability(id) if ctx.declared.contains(&id) => bound.push((identifier, id)),
             Binding::Capability(id) => {
                 return Err(undeclared(

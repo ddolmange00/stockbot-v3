@@ -362,19 +362,106 @@ fn expand_entry(package: &ResolvedPackage) -> Result<NormalizedEntry, CompileErr
         }
         Some(families) => FamilyGate::Allow(families.to_vec()),
     };
+    let trigger_tf = raw.trigger_tf.ok_or_else(|| {
+        CompileError::DefaultExpansionAmbiguous(
+            "entry.trigger_tf is not declared; the trigger timeframe cannot be \
+             borrowed from discovery without changing what the package means"
+                .to_string(),
+        )
+    })?;
+    check_entry_timeframes(trigger_tf, raw.price_tf, raw.confirm_tf)?;
     Ok(NormalizedEntry {
         can_arm: required_text("entry.can_arm", &raw.can_arm)?,
         can_trigger: required_text("entry.can_trigger", &raw.can_trigger)?,
         invalidate,
-        trigger_tf: raw.trigger_tf.ok_or_else(|| {
-            CompileError::DefaultExpansionAmbiguous(
-                "entry.trigger_tf is not declared; the trigger timeframe cannot be \
-                 borrowed from discovery without changing what the package means"
-                    .to_string(),
-            )
-        })?,
+        trigger_tf,
         eligible_families,
+        price_tf: raw.price_tf,
+        confirm_tf: raw.confirm_tf,
     })
+}
+
+/// A fixed intraday timeframe's width in minutes; `None` for `S1` (the tape,
+/// never a lane a guard reads) and the calendar-bounded `D1` / `W1`.
+fn intraday_minutes(timeframe: Timeframe) -> Option<u32> {
+    match timeframe {
+        Timeframe::M1 => Some(1),
+        Timeframe::M5 => Some(5),
+        Timeframe::M15 => Some(15),
+        Timeframe::M30 => Some(30),
+        Timeframe::H1 => Some(60),
+        _ => None,
+    }
+}
+
+/// STR-32 WP2 (lead 46, 2026-10-12): the price and confirmation timeframes
+/// are fixed intraday widths no coarser than the management lattice
+/// (`trigger_tf`): `price_tf ≤ confirm_tf ≤ trigger_tf`, each a whole multiple
+/// of the finer (a coarser bar rolls the finer ones up — `M5` from `M1`), so a
+/// confirmation never reads bars the price condition could not have closed.
+fn check_entry_timeframes(
+    trigger_tf: Timeframe,
+    price_tf: Option<Timeframe>,
+    confirm_tf: Option<Timeframe>,
+) -> Result<(), CompileError> {
+    let invalid = |field: &str, value: Timeframe, constraint: String| CompileError::InvalidValue {
+        section: "entry".to_owned(),
+        field: field.to_owned(),
+        value: value.code().to_owned(),
+        constraint,
+    };
+    let fixed = |field: &str, value: Timeframe| {
+        intraday_minutes(value).ok_or_else(|| {
+            invalid(
+                field,
+                value,
+                "a fixed intraday timeframe (M1, M5, M15, M30, H1)".to_owned(),
+            )
+        })
+    };
+    let lattice = intraday_minutes(trigger_tf);
+    let finer = |field: &str, value: Timeframe, minutes: u32, than: (&str, u32)| {
+        if minutes > than.1 || than.1 % minutes != 0 {
+            Err(invalid(
+                field,
+                value,
+                format!("no coarser than {} and dividing it", than.0),
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    let price = match price_tf {
+        Some(tf) => {
+            let minutes = fixed("price_tf", tf)?;
+            if let Some(trigger) = lattice {
+                finer("price_tf", tf, minutes, ("entry.trigger_tf", trigger))?;
+            }
+            Some((tf, minutes))
+        }
+        None => None,
+    };
+    if let Some(tf) = confirm_tf {
+        let minutes = fixed("confirm_tf", tf)?;
+        if let Some(trigger) = lattice {
+            finer("confirm_tf", tf, minutes, ("entry.trigger_tf", trigger))?;
+        }
+        let (price_code, price_minutes) = match price {
+            Some((price_tf, price_minutes)) => (price_tf.code(), price_minutes),
+            None => match lattice {
+                Some(trigger) => (trigger_tf.code(), trigger),
+                None => return Ok(()),
+            },
+        };
+        if price_minutes > minutes || minutes % price_minutes != 0 {
+            return Err(invalid(
+                "confirm_tf",
+                tf,
+                format!("no finer than the price timeframe {price_code} and a multiple of it"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A blank required string is not an absent one: the IR has no way to say

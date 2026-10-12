@@ -276,6 +276,26 @@ pub fn bind(
     }
 }
 
+/// The candidate-scoped price conditions (STR-32 WP2): they read the
+/// package's `entry.price_tf` when it declares one.
+pub const PRICE_INPUTS: [&str; 2] = ["setup_arm", "setup_fire"];
+
+/// [`bind`] for an entry guard: a [`PRICE_INPUTS`] identifier binds on
+/// `price_tf` when declared, every other one on `trigger_tf`.
+pub fn bind_entry(
+    identifier: &str,
+    trigger_tf: Option<Timeframe>,
+    price_tf: Option<Timeframe>,
+    registry: &CapabilityRegistry,
+) -> Binding {
+    let timeframe = if PRICE_INPUTS.contains(&identifier) {
+        price_tf.or(trigger_tf)
+    } else {
+        trigger_tf
+    };
+    bind(identifier, timeframe, registry)
+}
+
 /// Every identifier in `expression`, in source order, duplicates included.
 ///
 /// This is lexing, not parsing: the compiler still does not interpret the
