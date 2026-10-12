@@ -1907,6 +1907,10 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
     routes.push(CONF_ROUTE);
     let facts: Vec<&str> = DECLARED.into_iter().chain([derived::CONFLUENCE]).collect();
     let mut world = World::holding_on(&rows, derived::SETUPS_WINDOW, &routes, &facts);
+    // The HOT names' quarter-hour lane.
+    world.bars = std::mem::take(&mut world.bars)
+        .with_capacity(Timeframe::M15, 64)
+        .expect("an M15 lane");
     let evening = kst(BREAKOUT_DAY, 20, 0);
     world.until(evening);
     let calendar = world.truth.calendar_handle(MarketId::Kr);
@@ -2040,6 +2044,69 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         "an hour zone is in a listed band: {:?}",
         fact.codes
     );
+
+    // The quarter hours of the next session: each M15 bar folds the H1 and
+    // M15 zones through its end, around its own close; the view that also
+    // carries the 10:00 hour is judged on the quarter.
+    fn zones_through(
+        bars: &BarStore,
+        timeframe: Timeframe,
+        pivot: PivotTimeframe,
+        at: i64,
+    ) -> Vec<level_engine::Evidence> {
+        let lane: Vec<Bar> = bars
+            .completed(RECT, timeframe)
+            .take_while(|done| done.provenance.occurred_at_ns <= at)
+            .map(|done| done.bar.clone())
+            .collect();
+        level_engine::tf_zone_evidence(pivot, &lane).expect("zones")
+    }
+    let quarter_day = AFTER_DAYS[4];
+    let mut price = 9_800;
+    for k in 0..12_i64 {
+        let end = kst(quarter_day, 9, 15) + k * 15 * MINUTE;
+        price += if (k / 4) % 2 == 0 { 40 } else { -40 };
+        let mut quarter = ranged_hour(RECT, end, price, 10);
+        quarter.route = "kr-m15".into();
+        let mut quarter_view = view(MarketId::Kr, RECT, end + 2 * NS, vec![]);
+        quarter_view
+            .facts
+            .insert(CapabilityId("OHLCV.M15".into()), quarter);
+        if end == kst(quarter_day, 10, 0) {
+            quarter_view.facts.insert(
+                CapabilityId("OHLCV.H1".into()),
+                ranged_hour(RECT, end, 9_000, 10),
+            );
+        }
+        assert!(
+            world
+                .bars
+                .observe(&quarter_view)
+                .iter()
+                .all(|(_, admitted)| admitted.is_ok()),
+            "the store takes quarter {k}"
+        );
+        let out = derivation
+            .on_view(&quarter_view, &world.bars)
+            .expect("derived");
+        let fact = one(&out, "kr-conf");
+        assert_eq!(fact.occurred_at_ns, end);
+        let anchor = fixed(price, 0);
+        assert_eq!(
+            fact.values[derived::CONF_ANCHOR],
+            anchor,
+            "the quarter's close"
+        );
+        let mut extra = zones_through(&world.bars, Timeframe::H1, PivotTimeframe::H1, end);
+        extra.extend(zones_through(
+            &world.bars,
+            Timeframe::M15,
+            PivotTimeframe::M15,
+            end,
+        ));
+        assert_confluence(fact, &fold(anchor, &extra), "ZONE,PERIOD,MA");
+    }
+    assert_eq!(world.bars.completed_len(RECT, Timeframe::M15), 12);
 
     // No route, no fact: the older goldens' derivation declares none.
     let (mut plain, _) = rectangle_world();
