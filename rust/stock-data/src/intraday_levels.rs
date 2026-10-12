@@ -7,7 +7,9 @@
 //! The other intraday levels of §1-1 are not here: the developing volume profile is
 //! `structure::volume_profile` (af, WP4 E2) (one accumulation kernel with the W1/D1 windows), and the
 //! M15 swings with BOS / CHoCH are [`crate::structure::market_structure::build_market_structure`]
-//! run on the M15 lane (its `Swing` depth is the ATR-proportional zigzag).
+//! run on the M15 lane with the swing thresholds of
+//! [`crate::structure::swings::pivot_params`]`(PivotTimeframe::M15)` (af's one per-TF table: ATR14 ×
+//! 2.0, floor 0.6 %, legs of 3 bars — its `Swing` depth is the ATR-proportional zigzag).
 //!
 //! **Input.** `bars` = the caller's **completed** bars of one regular session (M1 for the VWAP and
 //! the ranges), oldest first, one price scale; `session_start_ns` = the session's open; `through_ns`
