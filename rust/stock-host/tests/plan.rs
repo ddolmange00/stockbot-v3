@@ -4000,8 +4000,9 @@ fn a_playbook_grade_steps_the_risk_once() {
     assert_eq!(capital["score_grade_a"], (1, 0));
     assert_eq!(capital["risk_tier_ppm"], (1_250_000, 6));
     assert_eq!(capital["score_ppm"], (1_000_000, 6));
-    // The ten PULL rows known, the three sector-heat rows not: 850,000.
-    assert_eq!(capital["score_coverage_ppm"], (850_000, 6));
+    // Nine PULL rows known (the market regime is in no table since rule .6, §4-0-2), the
+    // 52w nearness, no-news, breadth and three sector-heat rows not: 640,000.
+    assert_eq!(capital["score_coverage_ppm"], (640_000, 6));
     assert_eq!(capital["score_f_zone_evidence_count"], (1_000_000, 6));
     assert!(!capital.contains_key("score_coverage_low"));
 
@@ -4022,15 +4023,15 @@ fn a_playbook_grade_steps_the_risk_once() {
     );
 }
 
-/// STR-32 §0-3 5: the threshold sits at 0.35 — a score of 0.30 with ample
+/// STR-32 §0-3 5: the threshold sits at 0.35 — a score of 0.3125 with ample
 /// coverage stays out, said with its score; a coverage under 0.5 is grade B
 /// and enters at the base risk (C2 T4, risk 500: 50,000 / 500 = 100).
 ///
 /// ```text
-/// 0.30: zone_evidence_count f 1 (w 127.5k) + zone_timeframe_count f 1 (w 127.5k), the other
-///       eight PULL rows f 0 (w 595k), sector heat unknown: ⌊255,000 × 10⁶ / 850,000⌋ = 300,000
+/// 0.31: zone_evidence_count f 1 (w 100k) + zone_timeframe_count f 1 (w 100k), the other
+///       seven known PULL rows f 0 (w 440k), the rest unknown: ⌊200,000 × 10⁶ / 640,000⌋ = 312,500
 ///       < 350,000 → D
-/// sparse: zone rows (2 × 127.5k) + rs market (63.75k) + rs sector (63.75k) known = 382.5k < 500k → B
+/// sparse: zone rows (2 × 100k) + rs market (45k) + rs sector (45k) known = 290k < 500k → B
 /// ```
 #[test]
 fn the_entry_threshold_is_a_score_of_point_three_five() {
@@ -4056,7 +4057,7 @@ fn the_entry_threshold_is_a_score_of_point_three_five() {
     let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
     let condition = row.missing_condition().unwrap_or_default().to_owned();
     assert!(
-        condition.contains("score_ppm 300000 under 350000"),
+        condition.contains("score_ppm 312500 under 350000"),
         "{condition}"
     );
 
@@ -4077,7 +4078,7 @@ fn the_entry_threshold_is_a_score_of_point_three_five() {
     assert_eq!(batch.plans[0].intents[0].qty().raw(), 100);
     assert_eq!(capital["score_grade_b"], (1, 0));
     assert_eq!(capital["score_coverage_low"], (1, 0));
-    assert_eq!(capital["score_coverage_ppm"], (382_500, 6));
+    assert_eq!(capital["score_coverage_ppm"], (290_000, 6));
 }
 
 /// The regular session's last minute holds new entries (`SESSION_CLOSING`):
