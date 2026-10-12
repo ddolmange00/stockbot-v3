@@ -76,6 +76,32 @@
 //! work it (`PIN_NOT_ACTIVE`); a version that cannot be read falls back to the
 //! request-time evaluation under the active package, with a gap.
 //!
+//! # Setup packages (review G-01, 2026-10-13)
+//!
+//! **Which package.** The runner's open candidates are read across every
+//! scenario package of the active set ([`RunnerView::from_read`] — never only
+//! the first member); the plan is the chosen candidate's package
+//! (`package.selection = RUNNER_CANDIDATE`), else a package whose scenario
+//! the desk recomputes (`REQUEST_EVALUATION`), else the first
+//! (`FIRST_SCENARIO_PACKAGE`); `package.scenario_packages` lists them all and
+//! `now.runner.candidates` every open candidate with its E · X · H.
+//!
+//! **A setup package** (`SETUP_SCENARIO_FACTORY_V1`, every deployed member)
+//! is planned from the runner's record only (`scenario::recomputes` is
+//! false; the scenario route's "Setup packages"): with a runner scenario, the
+//! coordinates are its E (`wait.trigger`), X and H (`invalidation_model`,
+//! `stop`), expiry and invalidations (`basis.coordinates = RUNNER_CANDIDATE`);
+//! without one, `NO_PLAN` (or `NOT_READY` when the runner's source was not
+//! read) with the runner's own reason ([`RunnerView::absent`]) — never a
+//! recomputed scenario. The S04 breakout's chase limit, arm price, Family
+//! condition, starter grade refusals and the §4-1 ladder are not stated for
+//! it: the runner prices and sizes a setup entry with its setup ladder
+//! (`plan.rs` `plan_setup_ladder`), which this model does not restate yet —
+//! `ladder.model = SETUP_LADDER` with the gap, `gaps[]` `ladder` and
+//! `against`. The breakout recomputation path stays for the breakout
+//! factories (S04 1.0.0–1.4.0 and any later breakout package); no deployed
+//! member uses it today.
+//!
 //! # The §4-1 plan ([`x_plan`])
 //!
 //! The runner's starter sizing (`plan.rs` `size_starter_x`), step for step,
@@ -158,7 +184,7 @@ use stock_domain::sqlite::registry;
 pub const SYMBOL_PLAN: &str = "ui.symbol_plan.v1";
 /// The template and reading-rule revision of this model (a change of any
 /// sentence, rule or field bumps it).
-pub const PLAN_RULE: &str = "symbol_plan.2026-10-11.1";
+pub const PLAN_RULE: &str = "symbol_plan.2026-10-13.1";
 /// The reference account the §4-1 plan is sized on (module doc, "The §4-1
 /// plan"): raw money at the price scale — 1R of it is 10¹⁰ raw units at the
 /// 50 bp budget, so the kernel's whole-share floors move a tranche's share of
@@ -230,8 +256,10 @@ pub fn routes() -> Router<AppState> {
 // ── the runner's side ───────────────────────────────────────────────────────
 
 /// What the runner holds for the instrument, as `ui.runtime_instrument.v1`
-/// reads it: its open S04 candidate (the one with a scenario first, in the
-/// cards' order) and the grade document restated for it.
+/// reads it: its open candidate of any deployed scenario package (the one
+/// with a scenario first, in the cards' order — expiry soonest, then id) and
+/// the grade document restated for it (review G-01, 2026-10-13: every
+/// scenario package of the active set, never only the first).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunnerView {
     /// `READY` | `NOT_READY` | `NOT_CONFIGURED` | `UNREADABLE`.
@@ -241,6 +269,13 @@ pub struct RunnerView {
     pub tracked_blank_reason: Option<String>,
     /// The candidate row (`runtime::candidate_row` + display decoration).
     pub candidate: Option<Value>,
+    /// Every open candidate row of the scenario packages read, in the
+    /// runner's order (the chosen one among them); `None` = not read.
+    pub candidates: Option<Vec<Value>>,
+    /// The scenario packages' most recently closed candidate row, when the
+    /// runner holds no open one (its terminal reason is the honest "why no
+    /// scenario"); `None` = none closed, or not read.
+    pub closed: Option<Value>,
     /// The candidate's grade document (`Display::candidate_grade`).
     pub grade: Option<Value>,
     /// The candidate's `SCENARIO_WEAKENED` records (`scan.rs` "Weakening"),
@@ -265,15 +300,18 @@ impl RunnerView {
         }
     }
 
-    /// From a `ui.runtime_instrument.v1` `data` and its grade documents.
-    pub fn from_read(data: &Value, grades: &BTreeMap<String, Value>, strategy_id: &str) -> Self {
+    /// From a `ui.runtime_instrument.v1` `data` and its grade documents: the
+    /// open and closed rows of the packages `strategy_ids` (the active set's
+    /// scenario packages, `scenario::scenario_packages`) — another
+    /// strategy's row (an accumulation candidate) is never the plan's.
+    pub fn from_read(
+        data: &Value,
+        grades: &BTreeMap<String, Value>,
+        strategy_ids: &[&str],
+    ) -> Self {
         let source = &data["runtime_source"];
-        let open: Vec<&Value> = data["open"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|row| row["strategy_id"].as_str() == Some(strategy_id))
-            .collect();
+        let ready = source["status"].as_str() == Some("READY");
+        let open = rows_of_packages(&data["open"], strategy_ids);
         let candidate = open
             .iter()
             .find(|row| row["scenario"].is_object())
@@ -290,6 +328,11 @@ impl RunnerView {
             tracked: data["tracked"].as_bool(),
             tracked_blank_reason: data["tracked_blank_reason"].as_str().map(str::to_string),
             candidate,
+            candidates: ready.then(|| open.iter().map(|row| (*row).clone()).collect()),
+            closed: rows_of_packages(&data["closed"], strategy_ids)
+                .first()
+                .filter(|_| ready && open.is_empty())
+                .map(|row| (*row).clone()),
             grade,
             weakened: None,
             floor: (data["session_floor"]["status"].as_str() == Some("READY"))
@@ -325,6 +368,174 @@ impl RunnerView {
             .as_ref()
             .and_then(|row| row["strategy_version"].as_str())
     }
+
+    /// The chosen candidate's package (`strategy_id`).
+    pub fn strategy_id(&self) -> Option<&str> {
+        self.candidate
+            .as_ref()
+            .and_then(|row| row["strategy_id"].as_str())
+    }
+
+    /// The chosen candidate's scenario, when the runner built one.
+    pub fn scenario(&self) -> Option<&Value> {
+        self.candidate
+            .as_ref()
+            .and_then(|row| row.get("scenario"))
+            .filter(|s| s.is_object())
+    }
+
+    /// Why the runner holds no scenario on the instrument, from its own facts
+    /// (`status`, verdict code, reason) — never a recomputed one:
+    /// [`RUNNER_NOT_READY`] (its source was not read), [`NOT_TRACKED`]
+    /// (outside its universe), [`RUNNER_OBSERVING`] (open candidates, none
+    /// with a scenario yet), [`RUNNER_CLOSED`] (the last candidate closed,
+    /// with its terminal reason) or [`NO_RUNNER_CANDIDATE`].
+    pub fn absent(&self) -> (&'static str, &'static str, String) {
+        if self.status != "READY" {
+            let reason = self
+                .blank_reason
+                .clone()
+                .unwrap_or_else(|| format!("러너 원천 {}", self.status));
+            return ("NOT_READY", RUNNER_NOT_READY, reason);
+        }
+        if self.tracked == Some(false) {
+            let reason = self
+                .tracked_blank_reason
+                .clone()
+                .unwrap_or_else(|| "러너 유니버스 밖 종목 — 러너가 보지 않음".to_string());
+            return ("NO_SCENARIO", NOT_TRACKED, reason);
+        }
+        let open = self.candidates.as_deref().unwrap_or_default();
+        if !open.is_empty() {
+            let states: Vec<String> = open
+                .iter()
+                .map(|row| {
+                    format!(
+                        "{} {}",
+                        str_of(row, "strategy_id").unwrap_or("—"),
+                        str_of(row, "state").unwrap_or("—")
+                    )
+                })
+                .collect();
+            return (
+                "NO_SCENARIO",
+                RUNNER_OBSERVING,
+                format!(
+                    "러너 열린 후보 {}건 — 아직 시나리오 없음(발견·관찰 단계: {})",
+                    open.len(),
+                    states.join(" · ")
+                ),
+            );
+        }
+        if let Some(row) = &self.closed {
+            return (
+                "NO_SCENARIO",
+                RUNNER_CLOSED,
+                format!(
+                    "러너 열린 후보 없음 — 최근 후보 {} 종결({}{})",
+                    str_of(row, "strategy_id").unwrap_or("—"),
+                    str_of(row, "terminal_reason").unwrap_or("사유 미상"),
+                    str_of(row, "ended_at").map_or(String::new(), |at| format!(", {at}"))
+                ),
+            );
+        }
+        (
+            "NO_SCENARIO",
+            NO_RUNNER_CANDIDATE,
+            "러너 후보 기록 없음 — 배포된 시나리오 패키지 어느 것도 이 종목에서 후보를 열지 않음"
+                .to_string(),
+        )
+    }
+
+    /// `runner_scenarios` of `ui.scenario_request.v1` and `ui.symbol_plan.v1`
+    /// `now.runner.candidates`: every open candidate of the scenario packages
+    /// as the runner recorded it — package, version, scope, state, and its
+    /// scenario's E · X · H, target and expiry (`expired` against `now_ns`)
+    /// — beside why there is none when there is none.
+    pub fn block(&self, now_ns: i64) -> Value {
+        let (status, code, reason) = match self.scenario() {
+            Some(_) => ("SCENARIO", RUNNER_SCENARIO, String::new()),
+            None => self.absent(),
+        };
+        json!({
+            "source": "RUNTIME",
+            "status": self.status,
+            "blank_reason": self.blank_reason,
+            "candidate_id": self.candidate.as_ref().and_then(|row| row.get("candidate_id")).cloned(),
+            "candidates": self.candidates.as_ref().map(|rows| {
+                rows.iter().map(|row| candidate_summary(row, now_ns)).collect::<Vec<_>>()
+            }),
+            "verdict": {
+                "status": status,
+                "code": code,
+                "reason": if reason.is_empty() { Value::Null } else { json!(reason) },
+            },
+        })
+    }
+}
+
+/// `verdict.code`: the answer's scenario is the runner's open candidate's
+/// (its record, not a recomputation).
+pub const RUNNER_SCENARIO: &str = "RUNNER_SCENARIO";
+/// `verdict.code`: the runner's source was not read.
+pub const RUNNER_NOT_READY: &str = "RUNNER_NOT_READY";
+/// `verdict.code`: the instrument is outside the runner's universe.
+pub const NOT_TRACKED: &str = "NOT_TRACKED";
+/// `verdict.code`: open candidates, none with a scenario yet.
+pub const RUNNER_OBSERVING: &str = "RUNNER_OBSERVING";
+/// `verdict.code`: no open candidate; the last one closed.
+pub const RUNNER_CLOSED: &str = "RUNNER_CLOSED";
+/// `verdict.code`: the runner never opened a candidate on the instrument.
+pub const NO_RUNNER_CANDIDATE: &str = "NO_RUNNER_CANDIDATE";
+
+/// The rows of `rows` (a `ui.runtime_instrument.v1` candidate list) whose
+/// package is one of `strategy_ids`, in their order.
+fn rows_of_packages<'v>(rows: &'v Value, strategy_ids: &[&str]) -> Vec<&'v Value> {
+    rows.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row["strategy_id"]
+                .as_str()
+                .is_some_and(|id| strategy_ids.contains(&id))
+        })
+        .collect()
+}
+
+/// One open runner candidate as the answers list it: its package, version,
+/// structural scope and states, and its scenario's coordinates as the runner
+/// froze them — `entry` = E, `structure_floor` = X, `stop` = H.
+pub fn candidate_summary(row: &Value, now_ns: i64) -> Value {
+    let scenario = row.get("scenario").filter(|s| s.is_object()).map(|s| {
+        json!({
+            "scenario_id": s.get("scenario_id").cloned(),
+            "entry": s.get("entry").cloned(),
+            "structure_floor": s.get("structure_floor").cloned(),
+            "stop": s.get("stop").cloned(),
+            "target": s.get("target").cloned(),
+            "wait_label": s.get("wait_label").cloned(),
+            "expiry_at": s.get("expiry_at").cloned(),
+            "expired": rfc3339_ns(&s["expiry_at"]).map(|ns| ns <= now_ns),
+        })
+    });
+    json!({
+        "candidate_id": row.get("candidate_id").cloned(),
+        "strategy_id": row.get("strategy_id").cloned(),
+        "strategy_version": row.get("strategy_version").cloned(),
+        "structural_scope": row.get("structural_scope").cloned(),
+        "state": row.get("state").cloned(),
+        "entry_state": row.get("entry_state").cloned(),
+        "last_why_not": row.get("last_why_not").cloned(),
+        "scenario": scenario,
+    })
+}
+
+/// An RFC 3339 instant in nanoseconds.
+pub(super) fn rfc3339_ns(value: &Value) -> Option<i64> {
+    value
+        .as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .and_then(|t| t.timestamp_nanos_opt())
 }
 
 // ── the plan model ──────────────────────────────────────────────────────────
@@ -1152,7 +1363,8 @@ fn zone_edge_key(overlay: &Value, zone: &Zone) -> Result<(String, String), Strin
 /// Everything [`compose`] reads.
 pub struct PlanInput<'a> {
     pub market: MarketId,
-    /// The scenario package (the runner's first scenario package).
+    /// The plan's scenario package (module doc, "Setup packages": the runner
+    /// candidate's, else one the desk recomputes, else the first).
     pub strategy_id: &'a str,
     pub ir: &'a NormalizedStrategyIr,
     /// Completed daily bars, oldest first (the runner's backfill lane).
@@ -1318,6 +1530,9 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         calendar: input.calendar,
         now_ns: input.now_ns,
     });
+    // Module doc, "Setup packages": the scenario is the runner's own record
+    // or none — never a recomputation.
+    let recompute = scenario::recomputes(input.ir);
     let mut gaps: Vec<Value> = vec![
         gap(
             "last_price",
@@ -1328,13 +1543,15 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
             "수량은 러너 계좌 자본·호가·거래대금으로 발주 직전에 정함 — 계획은 비중 규칙만 싣는다",
         ),
     ];
-    if matches!(plan_model(input.ir), PlanModel::XModel(_)) {
+    if !recompute {
+        gaps.push(gap("ladder", SETUP_LADDER_GAP));
+    } else if matches!(plan_model(input.ir), PlanModel::XModel(_)) {
         gaps.push(gap(
             "x_plan",
             "무효화 모델 계획의 비중·계획 평단은 기준 계좌(1R = 순자산 0.5%, 종목당 한도 20%, 곱수 중립)로 잰 값 — 실제 수량은 러너 1R·호가·거래대금 1% 한도로 정하고 1주 미만 칸은 빠진다",
         ));
     }
-    let package = package_facts(input);
+    let mut package = package_facts(input);
     let Some(latest) = input.d1.last() else {
         return not_ready(&s04, package, gaps, "lake 에 이 종목의 완료 일봉이 없음");
     };
@@ -1481,20 +1698,51 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
             "러너 후보의 좌표와 지금 일봉으로 다시 계산한 좌표가 다름 — 러너 값(후보가 만들어질 때 고정)을 싣는다",
         ));
     }
-    let status = match (&coords, s04_status) {
-        (Some(c), _) if !c.expired => "PLAN",
-        (_, "NOT_READY") if coords.is_none() => "NOT_READY",
+    // A setup package's plan without a runner scenario: why, from the
+    // runner's own facts (module doc, "Setup packages").
+    let absent = (!recompute && coords.is_none()).then(|| runner.absent());
+    let status = match (&coords, s04_status, &absent) {
+        (Some(c), _, _) if !c.expired => "PLAN",
+        (None, _, Some(("NOT_READY", _, _))) => "NOT_READY",
+        (None, _, Some(_)) => "NO_PLAN",
+        (_, "NOT_READY", _) if coords.is_none() => "NOT_READY",
         _ => "NO_PLAN",
     };
 
-    let now = json!({
-        "scenario": {
+    let scenario_now = match (recompute, coords.as_ref(), &absent) {
+        (false, Some(c), _) => json!({
+            "source": "RUNNER_CANDIDATE",
+            "status": if c.expired { "NO_SCENARIO" } else { "SCENARIO" },
+            "code": if c.expired { "HORIZON_EXPIRED" } else { RUNNER_SCENARIO },
+            "reason": if c.expired { json!("러너 후보 시나리오의 유효기간이 지남 — 러너는 이 후보를 닫는다") } else { Value::Null },
+            "state": if c.expired {
+                "EXPIRED"
+            } else if close.raw() >= c.entry.raw() {
+                "AT_OR_ABOVE_TRIGGER"
+            } else {
+                "BELOW_TRIGGER"
+            },
+            "detection": null,
+        }),
+        (false, None, Some((absent_status, code, reason))) => json!({
+            "source": "RUNNER_CANDIDATE",
+            "status": absent_status,
+            "code": code,
+            "reason": reason,
+            "state": null,
+            "detection": null,
+        }),
+        _ => json!({
+            "source": "REQUEST_EVALUATION",
             "status": s04_status,
             "code": s04_code,
             "reason": s04_reason,
             "state": s04.get("scenario").and_then(|s| s.get("state")).cloned().unwrap_or(Value::Null),
             "detection": s04["detection"].clone(),
-        },
+        }),
+    };
+    let now = json!({
+        "scenario": scenario_now,
         "runner": {
             "status": runner.status,
             "blank_reason": runner.blank_reason,
@@ -1512,8 +1760,11 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
             },
             "eligible_families": eligible_families,
             "candidate_blank_reason": if candidate.is_some() { Value::Null } else {
-                json!(runner.tracked_blank_reason.clone().or_else(|| runner.blank_reason.clone()).unwrap_or_else(|| "러너에 이 종목의 열린 S04 후보 없음".to_string()))
+                json!(runner.absent().2)
             },
+            "candidates": runner.candidates.as_ref().map(|rows| {
+                rows.iter().map(|row| candidate_summary(row, input.now_ns)).collect::<Vec<_>>()
+            }),
         },
         "grade": grade_value,
     });
@@ -1560,30 +1811,46 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         .filter(|z| trigger_zone.is_none_or(|t| t.ordinal != z.ordinal));
 
     // ── wait ──
+    // The breakout's chase limit and arm price are S04's rules; a setup
+    // entry is priced by the runner's setup ladder (module doc, "Setup
+    // packages") — none is stated for it.
     let chase_cap_bp = ChaseArchetype::Breakout.cap_bp();
     let chase = coords
         .as_ref()
+        .filter(|_| recompute)
         .and_then(|c| chase_limit(c.entry, chase_cap_bp, market));
     let arm_price = coords
         .as_ref()
+        .filter(|_| recompute)
         .and_then(|c| scaled(c.entry, LEVEL_BUFFER_BP, RoundMode::Up));
     let invalid_price = coords
         .as_ref()
         .and_then(|c| scaled(c.entry, -TRIGGER_BREAK_BUFFER_BP, RoundMode::Up));
     let turnover_floor = FloorView::of(input);
-    let wait = wait_value(
-        input,
-        &turnover_floor,
-        coords.as_ref(),
-        close,
-        chase,
-        arm_price,
-        trigger_zone.map(&zone_json),
-        &s04,
-        zone_set.as_ref(),
-        tol,
-        &zone_json,
-    );
+    let wait = if recompute {
+        wait_value(
+            input,
+            &turnover_floor,
+            coords.as_ref(),
+            close,
+            chase,
+            arm_price,
+            trigger_zone.map(&zone_json),
+            &s04,
+            zone_set.as_ref(),
+            tol,
+            &zone_json,
+        )
+    } else {
+        setup_wait_value(
+            input,
+            &turnover_floor,
+            coords.as_ref(),
+            close,
+            trigger_zone.map(&zone_json),
+            zone_set.as_ref(),
+        )
+    };
     // The X-1 floor is named only in the entry sentences of a plan with a
     // trigger ([`FloorView`]); where it is named without its number, the plan
     // says why.
@@ -1653,7 +1920,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     });
 
     // ── stop ──
-    let stop = stop_value(
+    let mut stop = stop_value(
         market,
         model,
         coords.as_ref(),
@@ -1663,6 +1930,18 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         &s04,
         stop_zone.map(&zone_json),
     );
+    if !recompute && let Some(text) = stop["text"].as_str() {
+        // The X of a setup scenario is its pair's invalidation line, not a
+        // breakout base (`setup_scenario`: X on the tick grid, H = X −
+        // cushion, refused when E − H is wider than the cap).
+        stop["text"] = json!(
+            text.replace("트리거 대비", "진입선 대비")
+                .replace("(베이스 존 하단)", "(러너 셋업 시나리오의 무효화선)")
+        );
+        stop["formula"] = json!(
+            "하드 손절 H = 셋업 무효화선 X − 쿠션(ATR 배수), 호가 단위 내림 — 러너가 후보 시나리오에 고정한 값 · 손절 폭 = (진입선 E − H) ÷ E 가 상한을 넘으면 러너는 시나리오를 만들지 않음 · 장중 체결가가 H 이하면 확인 없이 보호 청산(이 화면은 손절을 바꾸지 않음)"
+        );
+    }
 
     // ── ladder ──
     let starter = coords.as_ref().map(|c| {
@@ -1677,6 +1956,9 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         )
     });
     let x_planned = match (model, coords.as_ref(), starter.as_ref()) {
+        // A setup entry is planned by the runner's setup ladder, not the
+        // §4-1 kernel this screen restates (module doc, "Setup packages").
+        _ if !recompute => None,
         (PlanModel::XModel(rules), Some(c), Some(st)) => Some(match (c.stop, st.limit) {
             (Some(stop), Some(limit)) => match risk_budget_bp(input.ir) {
                 Some(risk_bp) => x_plan(&XPlanInput {
@@ -1710,15 +1992,29 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         }),
         _ => None,
     };
-    let ladder = ladder_value(
-        input,
-        &package,
-        model,
-        coords.as_ref(),
-        chase,
-        starter.as_ref(),
-        x_planned.as_ref(),
-    );
+    let ladder = if recompute {
+        ladder_value(
+            input,
+            &package,
+            model,
+            coords.as_ref(),
+            chase,
+            starter.as_ref(),
+            x_planned.as_ref(),
+        )
+    } else {
+        package["plan_model"] = json!(SETUP_LADDER);
+        json!({
+            "active": package["plans_starter"].as_bool().unwrap_or(false),
+            "version": package["version"].clone(),
+            "tranche_policy": package["tranche_policy"].clone(),
+            "model": SETUP_LADDER,
+            "rows": [], "starter": null, "refusal": null, "if_active": null,
+            "x_plan": null, "single_entry": null, "share_rule": null,
+            "text": null,
+            "blank_reason": SETUP_LADDER_GAP,
+        })
+    };
 
     // ── the §4-1 invalidation model ──
     let invalidation_model = match model {
@@ -1746,7 +2042,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     let expiry = expiry_value(market, coords.as_ref(), &s04);
 
     // ── against · observations ──
-    let (against, observations) = against_value(
+    let (mut against, observations) = against_value(
         input,
         model,
         coords.as_ref(),
@@ -1761,6 +2057,15 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         &invalidation_model,
         fresh,
     );
+    if !recompute {
+        // The grade and Family refusals restated here are the S04 starter's;
+        // a setup pair's own (its starter, priority and concurrency cap) are
+        // the runner's gate preview's — not claimed here.
+        if let Value::Array(rows) = &mut against {
+            rows.retain(|row| !SETUP_UNCLAIMED.contains(&str_of(row, "code").unwrap_or("")));
+        }
+        gaps.push(gap("against", SETUP_AGAINST_GAP));
+    }
 
     // ── chart ──
     let chart_value = chart_value(
@@ -1791,9 +2096,15 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         "rule": PLAN_RULE,
         "status": status,
         "status_reason": {
-            "code": match status { "PLAN" => Value::Null, _ => s04_code.clone() },
-            "reason": match status {
-                "PLAN" => Value::Null,
+            "code": match (status, &absent) {
+                ("PLAN", _) => Value::Null,
+                (_, Some((_, code, _))) => json!(code),
+                _ if !recompute => json!("HORIZON_EXPIRED"),
+                _ => s04_code.clone(),
+            },
+            "reason": match (status, &absent) {
+                ("PLAN", _) => Value::Null,
+                (_, Some((_, _, reason))) => json!(reason),
                 _ if coords.as_ref().is_some_and(|c| c.expired) => json!("시나리오 유효기간이 지남 — 러너는 이 후보를 닫는다"),
                 _ => json!(s04_reason),
             },
@@ -1815,9 +2126,123 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         "rules": rules_value(),
         "gaps": gaps,
     });
-    let summary = summary_lines(market, &out, close, &as_of_date, &s04);
+    let summary = summary_lines(market, &out, close, &as_of_date, &s04, recompute);
     out["summary"] = Value::Array(summary);
     out
+}
+
+/// `ladder.model` / `package.plan_model` of a setup package: the runner's
+/// setup ladder (`plan.rs` `plan_setup_ladder`), which this screen does not
+/// restate yet.
+pub const SETUP_LADDER: &str = "SETUP_LADDER";
+/// Why a setup package's plan carries no ladder rows.
+const SETUP_LADDER_GAP: &str = "셋업 패키지의 진입 사다리(진입선 E 첫 칸 · X 위 같은 수량 다리 · Σ 수량×(가격 − H) ≤ 1R)와 지정가는 러너 셋업 사다리 계획기가 정함 — 이 화면은 아직 그 계산을 싣지 않음(백엔드 계약 공백)";
+/// The `against` codes that are the S04 starter's rules, not claimed for a
+/// setup package.
+const SETUP_UNCLAIMED: [&str; 5] = [
+    "GRADE_UNKNOWN",
+    "GRADE_AXES_MISSING",
+    "GRADE_NOT_A",
+    "GRADE_UNDECIDED",
+    "FAMILY_NOT_ELIGIBLE",
+];
+/// Why a setup package's `against` omits the starter's grade and Family
+/// refusals.
+const SETUP_AGAINST_GAP: &str = "셋업 쌍의 스타터·우선순위·동시 보유 상한 거부는 러너 게이트 미리보기('러너 게이트 지금')가 판정 — 이 목록은 S04 스타터의 등급·가격 행동 유형 거부를 셋업 패키지에 적용하지 않는다";
+
+/// The wait block of a setup package's plan (module doc, "Setup packages"):
+/// the runner's entry line E and the package's arm/trigger guards as written;
+/// the order's price is the runner's setup ladder's (not stated). Without a
+/// runner scenario, why — from the runner's facts.
+fn setup_wait_value(
+    input: &PlanInput<'_>,
+    floor: &FloorView,
+    coords: Option<&Coordinates>,
+    close: Price,
+    zone: Option<Value>,
+    zone_set: Option<&ZoneSet>,
+) -> Value {
+    let market = input.market;
+    let Some(c) = coords else {
+        let resistance = zone_set.and_then(|set| {
+            set.resistances()
+                .into_iter()
+                .find(|z| z.lo.raw() > close.raw())
+                .map(|z| format!("{}~{}", money(market, z.lo), money(market, z.hi)))
+        });
+        let text = format!(
+            "기다리는 자리: 러너 셋업 시나리오 없음 — {}{}",
+            input.runner.absent().2,
+            resistance.map_or(String::new(), |words| format!(
+                " · 가장 가까운 위 저항 존 {words}"
+            ))
+        );
+        return json!({
+            "trigger": null, "arm_price": null, "chase_limit": null, "chase_cap_bp": null,
+            "distance_bp": null, "zone": null, "zone_blank_reason": null,
+            "conditions": [], "detectors": [], "nearest_resistance": null,
+            "text": text,
+        });
+    };
+    let floor_words = floor.words(market);
+    let conditions = vec![
+        condition_value(
+            market,
+            "ARM",
+            Some(input.ir.entry.can_arm.as_str()),
+            c.entry,
+            None,
+            &floor_words,
+        ),
+        condition_value(
+            market,
+            "TRIGGER",
+            Some(input.ir.entry.can_trigger.as_str()),
+            c.entry,
+            None,
+            &floor_words,
+        ),
+        json!({
+            "code": "ORDER",
+            "expression": null,
+            "text": null,
+            "blank_reason": SETUP_LADDER_GAP,
+        }),
+    ];
+    let scope = input
+        .runner
+        .candidate
+        .as_ref()
+        .and_then(|row| str_of(row, "structural_scope"))
+        .map_or(String::new(), |scope| format!(" · 셋업 쌍 {scope}"));
+    let zone_blank = if zone.is_none() {
+        json!(if zone_set.is_none() {
+            "존 계산 불가"
+        } else {
+            "진입선 가격에 겹치는 지지·저항 존 없음"
+        })
+    } else {
+        Value::Null
+    };
+    let text = format!(
+        "기다리는 자리: 진입선 E {}{}(러너 후보 시나리오{scope}) · 조건: 패키지의 무장·발화 식 그대로(러너가 15분봉 마감마다 판정)",
+        money(market, c.entry),
+        zone.as_ref()
+            .map_or(String::new(), |z| format!(" — {}", zone_words(market, z))),
+    );
+    json!({
+        "trigger": px(c.entry),
+        "arm_price": null,
+        "chase_limit": null,
+        "chase_cap_bp": null,
+        "distance_bp": bp(c.entry, close, close),
+        "zone": zone,
+        "zone_blank_reason": zone_blank,
+        "conditions": conditions,
+        "detectors": [],
+        "nearest_resistance": null,
+        "text": text,
+    })
 }
 
 /// Whose account the plan's quantities are (module doc, "Whose account"):
@@ -1894,8 +2319,7 @@ fn grade_value(runner: &RunnerView, grade: Option<&Value>) -> Value {
                 if runner.candidate.is_some() {
                     "러너가 이 후보의 등급을 게시하지 않음".to_string()
                 } else {
-                    "후보 등급은 러너 후보에만 매긴다 — 이 종목은 지금 러너 S04 후보가 아님"
-                        .to_string()
+                    "후보 등급은 러너 후보에만 매긴다 — 이 종목은 지금 러너 후보가 아님".to_string()
                 }
             });
         return json!({"grade": null, "starter_grade": null, "blank_reason": reason});
@@ -3723,6 +4147,7 @@ fn summary_lines(
     close: Price,
     as_of: &str,
     s04: &Value,
+    recompute: bool,
 ) -> Vec<Value> {
     let status = str_of(out, "status").unwrap_or("NOT_READY");
     let mut lines = Vec::new();
@@ -3756,6 +4181,57 @@ fn summary_lines(
         _ => String::new(),
     };
     match status {
+        "PLAN" if !recompute => {
+            // A setup package (module doc, "Setup packages"): the runner's
+            // scenario, its entry line E — no chase band is stated.
+            let package = &out["package"];
+            let entry = str_of(&out["wait"], "trigger").and_then(|t| parse_price(t, close.scale()));
+            let position = match entry {
+                Some(e) if close.raw() < e.raw() => format!(
+                    "진입선 E {}보다 {} 아래",
+                    money(market, e),
+                    bp(e, close, e).map_or("—".into(), pct_abs)
+                ),
+                Some(e) => format!(
+                    "진입선 E {} 위 {}",
+                    money(market, e),
+                    bp(close, e, e).map_or("—".into(), pct_abs)
+                ),
+                None => "진입선 —".to_string(),
+            };
+            lines.push(json!({"id": "now", "text": format!(
+                "지금: 러너 셋업 시나리오 대기({} {}) — 마지막 종가 {}({date}), {position} · {runner_words}{grade_words}",
+                str_of(package, "strategy_id").unwrap_or("—"),
+                str_of(package, "version").unwrap_or("—"),
+                money(market, close)
+            )}));
+            if let Some(t) = str_of(&out["wait"], "text") {
+                lines.push(json!({"id": "wait", "text": t}));
+            }
+            if let Some(t) = str_of(&out["stop"], "text") {
+                lines.push(json!({"id": "stop_ladder", "text": t}));
+            }
+            let tail: Vec<&str> = [
+                str_of(&out["reward"], "text"),
+                str_of(&out["expiry"], "text"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if !tail.is_empty() {
+                lines.push(json!({"id": "reward_expiry", "text": tail.join(" · ")}));
+            }
+        }
+        "NO_PLAN" if !recompute => {
+            lines.push(json!({"id": "now", "text": format!(
+                "지금: 러너 셋업 시나리오 없음 — {} · 마지막 종가 {}({date}) · {runner_words}{grade_words}",
+                str_of(&out["status_reason"], "reason").unwrap_or("사유 미상"),
+                money(market, close)
+            )}));
+            if let Some(t) = str_of(&out["evidence"], "headline") {
+                lines.push(json!({"id": "evidence", "text": t}));
+            }
+        }
         "PLAN" => {
             let trigger =
                 str_of(&out["wait"], "trigger").and_then(|t| parse_price(t, close.scale()));
@@ -3966,7 +4442,7 @@ pub fn read(inputs: &outlook::Inputs<'_>, inst: &analysis::Instrument, now_us: i
     };
     files.push(scenario::file("runtime_db", &dir, SourceStatus::Ok, None));
     let packages = scenario::scenario_packages(&set);
-    let Some((strategy_id, ir, rule, state)) = packages.first().copied() else {
+    if packages.is_empty() {
         return Ok((
             head(
                 "NO_SCENARIO_PACKAGE",
@@ -3974,7 +4450,8 @@ pub fn read(inputs: &outlook::Inputs<'_>, inst: &analysis::Instrument, now_us: i
             ),
             files,
         ));
-    };
+    }
+    let ids: Vec<&str> = packages.iter().map(|package| package.0).collect();
     let (shadow, _) = match outlook::shadow(inputs.config) {
         Ok(found) => found,
         Err(reason) => {
@@ -4032,13 +4509,26 @@ pub fn read(inputs: &outlook::Inputs<'_>, inst: &analysis::Instrument, now_us: i
     let runner = match bot::read_detailed(inputs.config, inputs.names, inst, now_us, true) {
         Ok(read) => {
             files.extend(read.files);
-            RunnerView::from_read(&read.data, &read.grades, strategy_id)
-                .with_weakened(&read.weakened)
+            RunnerView::from_read(&read.data, &read.grades, &ids).with_weakened(&read.weakened)
         }
         Err(_) => RunnerView::unavailable(
             "UNREADABLE",
             "러너 상태 DB 를 읽지 못함 — 러너 후보·등급 없이 계산".to_string(),
         ),
+    };
+    // The package the plan is about (module doc, "Setup packages"): the
+    // runner candidate's, else one whose scenario the desk can recompute,
+    // else the first.
+    let Some((selection, (strategy_id, ir, rule, state))) =
+        scenario::select_package(&packages, runner.strategy_id())
+    else {
+        return Ok((
+            head(
+                "NO_SCENARIO_PACKAGE",
+                "활성 패키지 중 발견 규칙과 시나리오 생산자를 둘 다 가진 것이 없음".into(),
+            ),
+            files,
+        ));
     };
     // Version-aware (module doc, "Plan models"): a candidate pinned to
     // another version is planned under that version's registered package.
@@ -4091,6 +4581,11 @@ pub fn read(inputs: &outlook::Inputs<'_>, inst: &analysis::Instrument, now_us: i
             for (key, value) in more {
                 package.entry(key).or_insert(value);
             }
+            package.insert("selection".into(), json!(selection));
+            package.insert(
+                "scenario_packages".into(),
+                scenario::packages_value(&packages),
+            );
         }
     }
     Ok((data, files))

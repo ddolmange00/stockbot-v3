@@ -426,6 +426,27 @@
         "blank_reason": null,
         "candidate_blank_reason": null,
         "candidate_id": "000001:S04_SWING_BREAKOUT:1",
+        "candidates": [
+          {
+            "candidate_id": "000001:S04_SWING_BREAKOUT:1",
+            "entry_state": "WATCH",
+            "last_why_not": null,
+            "scenario": {
+              "entry": "10050",
+              "expired": false,
+              "expiry_at": "2026-09-29T06:30:00.000000Z",
+              "scenario_id": null,
+              "stop": "9480",
+              "structure_floor": "9550",
+              "target": null,
+              "wait_label": "await_break_accept"
+            },
+            "state": "SCENARIO_READY",
+            "strategy_id": "S04_SWING_BREAKOUT",
+            "strategy_version": "1.3.0",
+            "structural_scope": null
+          }
+        ],
         "eligible_families": [
           "F02_BREAKOUT_CONTINUATION"
         ],
@@ -452,6 +473,7 @@
           "live_window_trading_days": 5
         },
         "reason": "S04 시나리오 좌표 성립",
+        "source": "REQUEST_EVALUATION",
         "state": "BELOW_TRIGGER",
         "status": "SCENARIO"
       }
@@ -516,7 +538,7 @@
         "trail_r": 2.0
       }
     },
-    "rule": "symbol_plan.2026-10-11.1",
+    "rule": "symbol_plan.2026-10-13.1",
     "rules": {
       "against": [
         {

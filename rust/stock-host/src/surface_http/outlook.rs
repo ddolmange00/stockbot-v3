@@ -23,7 +23,7 @@
 //! | block | runner | here |
 //! |---|---|---|
 //! | bars | the boot backfill over `daily_history` (`LakeDailyBackfill`) | the same, for the instrument and its market's benchmark (`scenario::history_with`), cached per lake `D1` generation set |
-//! | `s04` | `STRUCTURE.BREAKOUT` + `swing_v1` | `scenario::answer_over` — byte for byte the `ui.scenario_request.v1` data for the same bars |
+//! | `s04` | `STRUCTURE.BREAKOUT` + `swing_v1` | `scenario::answer_over` — byte for byte the `ui.scenario_request.v1` data for the same bars, without the runner's candidates (`runner_scenarios.status = NOT_READ`; a setup package's scenario is `SCENARIO_NOT_RECOMPUTED` — the runner's own is on the plan and the scenario route) |
 //! | trend template · box | `derive_acc.rs` ④ (`chart_condition`) | `accumulate::chart::trend_facts` (the values `trend_template` compares) and `base_box` |
 //! | `BENCHMARK.MA50_MA200` | `derive_acc::market_direction` over the benchmark lane | the same call, same lane |
 //! | `HIDDEN_GEM.GRADE` · `THESIS.INVALIDATION` | `accumulate::evaluate` / `thesis` over the admissible `acc_inputs.v1` snapshot, ④ from `chart_of`, decision day = market-local date and the calendar's previous session | the same calls (`derive_acc::chart_of`, `derive_acc::walk`) |
@@ -1678,7 +1678,10 @@ pub fn outlook(
         ),
     }
     // ── S04 (the scenario route's own answer over these bars) ──
-    let mut s04 = scenario::answer_over(&identity, &set, market, d1, w1, calendar, now_ns);
+    // The outlook is a fact bundle over the bars (its explanation is keyed by
+    // those facts): the runner's candidates are not read here, and a setup
+    // package's scenario says so (`scenario.rs`, "Setup packages").
+    let mut s04 = scenario::answer_over(&identity, &set, market, d1, w1, calendar, now_ns, None);
     lanes.annotate(&mut s04);
     breakout_facts(&s04, &mut facts, as_of);
     // ── pattern ──

@@ -1,0 +1,492 @@
+//! Review G-01 (2026-10-13): the deployed set's packages all pin
+//! `SETUP_SCENARIO_FACTORY_V1`, so the plan (`ui.symbol_plan.v1`) and the
+//! scenario route (`ui.scenario_request.v1`, through `scenario::answer_over`)
+//! must show the runner's own scenario — E · X · H, expiry, package, scope —
+//! read across every scenario package of the active set, and, without one,
+//! say why from the runner's facts. Never a recomputed (or a refused)
+//! breakout scenario in a setup package's name.
+//!
+//! Assertion tests (no golden): (a) one setup package with a runner
+//! candidate, (b) two packages with candidates — the scenario on the second
+//! member, (c) no runner scenario (no candidate · a closed one · one still
+//! observing · the runner unreadable · not read), and the factory gate of
+//! `scenario::evaluate` itself.
+
+use std::collections::BTreeMap;
+
+use stock_strategy::ir::RuntimeState;
+use stock_strategy::registry::store::{ActiveMember, ActiveSet};
+use stock_strategy::{compile_and_lower, load_spkg};
+
+use super::*;
+
+const S04_151: &str =
+    include_str!("../../../../../../strategies/packages/S04_SWING_BREAKOUT/1.5.1/strategy.toml");
+const S10_101: &str =
+    include_str!("../../../../../../strategies/packages/S10_WYCKOFF_SPRING/1.0.1/strategy.toml");
+
+const S04_ID: &str = "S04_SWING_BREAKOUT";
+const S10_ID: &str = "S10_WYCKOFF_SPRING";
+const S04_SCOPE: &str = "D1_SETUP_A2_BOX_BREAKOUT_T2";
+const S10_SCOPE: &str = "D1_SETUP_E1_SPRING_T3";
+/// 2026-09-25 (Fri) 15:30 KST + 5 trading days.
+const EXPIRY: &str = "2026-10-02T06:30:00.000000Z";
+/// Sooner than [`EXPIRY`] — first in the runner's order.
+const EXPIRY_SOONER: &str = "2026-09-30T06:30:00.000000Z";
+
+/// `source` compiled and re-verified the way activation does.
+fn verified(source: &str) -> stock_strategy::VerifiedPackage {
+    let source = source.replace("\r\n", "\n");
+    let ctx = crate::packages::context(1_758_400_000_000_000_000).expect("context");
+    let (_, artifacts) = compile_and_lower(&source, &ctx).expect("the package compiles");
+    load_spkg(&artifacts.spkg_pb, &ctx).expect("the artifact proves its source")
+}
+
+/// The runner's active set of `sources`, every member active.
+fn active(sources: &[&str]) -> ActiveSet {
+    let members = sources
+        .iter()
+        .map(|source| {
+            let verified = verified(source);
+            (
+                verified.compiled.frozen.ir.identity.strategy_id.clone(),
+                ActiveMember {
+                    package_id: verified.compiled.package_hash.clone(),
+                    runtime_state: RuntimeState::Active,
+                    verified,
+                },
+            )
+        })
+        .collect();
+    ActiveSet {
+        revision: 1,
+        members,
+    }
+}
+
+/// `ui.runtime_instrument.v1` `data` as `bot::read_detailed` publishes it:
+/// the runner read, the instrument tracked, its open and closed rows.
+fn runtime_data(open: Vec<Value>, closed: Vec<Value>) -> Value {
+    json!({
+        "runtime_source": {"status": "READY", "blank_reason": null},
+        "tracked": true, "tracked_blank_reason": null,
+        "open": open,
+        "closed": closed,
+    })
+}
+
+/// A setup candidate row (`runtime::candidate_row`), with the scenario the
+/// runner froze — `(E, X, H, expiry)` — or none yet.
+fn setup_row(
+    strategy: &str,
+    version: &str,
+    scope: &str,
+    state: &str,
+    scenario: Option<(&str, &str, &str, &str)>,
+) -> Value {
+    json!({
+        "candidate_id": format!("KRX:000001:{strategy}:{scope}:1"),
+        "instrument_id": "KRX:000001",
+        "strategy_id": strategy,
+        "strategy_version": version,
+        "structural_scope": scope,
+        "horizon": "DAYS",
+        "state": state,
+        "entry_state": if scenario.is_some() { json!("WATCH") } else { Value::Null },
+        "last_why_not": null,
+        "family": null,
+        "scenario": scenario.map(|(entry, x, h, expiry)| json!({
+            "scenario_id": format!("{strategy}:{scope}:1"),
+            "revision": 1,
+            "entry": entry,
+            "stop": h,
+            "target": null,
+            "structure_floor": x,
+            "wait_label": "BREAKOUT_WAIT",
+            "expiry_at": expiry,
+            "invalidation": [
+                {"kind": "PRICE_STOP", "spec": "invalidation_line_close_break"},
+                {"kind": "PRICE_STOP", "spec": "hard_stop_intraday_touch"},
+            ],
+        })),
+        "terminal_reason": null,
+        "ended_at": null,
+    })
+}
+
+/// The plan of `ir` (`strategy_id`) over the breakout bars, for `runner`.
+fn plan(strategy_id: &str, ir: &NormalizedStrategyIr, runner: &RunnerView) -> Value {
+    let cal = calendar(MarketId::Kr);
+    let d1 = bars(&breakout_path(1), MarketId::Kr, 0, WICK);
+    compose(&PlanInput {
+        market: MarketId::Kr,
+        strategy_id,
+        ir,
+        d1: &d1,
+        w1: &[],
+        calendar: &cal,
+        now_ns: at_ns("2026-09-25", 9),
+        runner,
+        market_edge: &Ok(None),
+        active_version: None,
+    })
+}
+
+/// The scenario route's `data` over the breakout bars for `set` and `runner`.
+fn route(set: &ActiveSet, runner: Option<&RunnerView>) -> Value {
+    let cal = calendar(MarketId::Kr);
+    let d1 = bars(&breakout_path(1), MarketId::Kr, 0, WICK);
+    scenario::answer_over(
+        &identity(MarketId::Kr, "000001", Some(true)),
+        set,
+        MarketId::Kr,
+        &d1,
+        &[],
+        &cal,
+        at_ns("2026-09-25", 9),
+        runner,
+    )
+}
+
+fn summary_texts(data: &Value) -> Vec<String> {
+    data["summary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The request-time evaluation of a setup package keeps the bars' facts
+/// (detectors, the live detection, levels) and builds no breakout scenario:
+/// `SCENARIO_NOT_RECOMPUTED`, never the factory's `UNSUPPORTED_SCENARIO_FACTORY`
+/// refusal, nor S04's "no detection" sentence.
+#[test]
+fn a_setup_package_is_not_recomputed_and_keeps_the_daily_facts() {
+    let ir = ir(S04_151);
+    assert!(!scenario::recomputes(&ir));
+    assert!(scenario::recomputes(&ir_of_breakout()));
+    let cal = calendar(MarketId::Kr);
+    let d1 = bars(&breakout_path(1), MarketId::Kr, 0, WICK);
+    let out = scenario::evaluate(&Evaluation {
+        market: MarketId::Kr,
+        ir: &ir,
+        d1: &d1,
+        w1: &[],
+        calendar: &cal,
+        now_ns: at_ns("2026-09-25", 9),
+    });
+    assert_eq!(out["status"], "NO_SCENARIO", "{out:#}");
+    assert_eq!(out["verdict"]["code"], scenario::SCENARIO_NOT_RECOMPUTED);
+    assert_eq!(out["scenario"], Value::Null);
+    assert_eq!(out["detectors"].as_array().unwrap().len(), 2);
+    assert!(out["detection"].is_object(), "{out:#}");
+    assert!(out["levels"].is_object());
+    assert_eq!(out["sizing"]["chase_cap_bp"], Value::Null);
+    let reason = out["verdict"]["reason"].as_str().unwrap();
+    assert!(reason.contains("S04_SWING_BREAKOUT 1.5.1"), "{reason}");
+    assert!(!reason.contains("거부"), "{reason}");
+}
+
+/// The breakout factory package the recomputation stays for (S04 1.3.0).
+fn ir_of_breakout() -> NormalizedStrategyIr {
+    ir(S04_130)
+}
+
+/// (a) One setup package, the runner's candidate with a scenario: the plan is
+/// that scenario — E, X, H, expiry as the runner froze them — with no chase
+/// band, no recomputed ladder and no refusal; the scenario route answers the
+/// same record (`RUNNER_SCENARIO`) with the package and scope.
+#[test]
+fn a_setup_factory_candidate_is_the_runners_scenario() {
+    let ir = ir(S04_151);
+    let row = setup_row(
+        S04_ID,
+        "1.5.1",
+        S04_SCOPE,
+        "SCENARIO_READY",
+        Some(("10000", "9550", "9480", EXPIRY)),
+    );
+    let data = runtime_data(vec![row], Vec::new());
+    let runner = RunnerView::from_read(&data, &BTreeMap::new(), &[S04_ID]);
+    assert_eq!(runner.strategy_id(), Some(S04_ID));
+    assert!(runner.scenario().is_some());
+
+    let out = plan(S04_ID, &ir, &runner);
+    assert_eq!(out["status"], "PLAN", "{out:#}");
+    assert_eq!(out["status_reason"]["code"], Value::Null);
+    assert_eq!(out["basis"]["coordinates"], "RUNNER_CANDIDATE");
+    assert_eq!(out["now"]["scenario"]["source"], "RUNNER_CANDIDATE");
+    assert_eq!(out["now"]["scenario"]["code"], RUNNER_SCENARIO);
+    assert_eq!(out["now"]["scenario"]["state"], "BELOW_TRIGGER");
+    assert_eq!(out["wait"]["trigger"], "10000");
+    assert_eq!(out["wait"]["chase_limit"], Value::Null);
+    assert_eq!(out["wait"]["arm_price"], Value::Null);
+    assert_eq!(out["stop"]["price"], "9480");
+    assert_eq!(out["stop"]["basis"], "HARD_STOP");
+    assert_eq!(out["invalidation_model"]["x"], "9550");
+    assert_eq!(
+        out["invalidation_model"]["x_source"],
+        "RUNNER_STRUCTURE_FLOOR"
+    );
+    assert_eq!(out["expiry"]["at"], EXPIRY);
+    assert_eq!(out["ladder"]["model"], SETUP_LADDER);
+    assert_eq!(out["ladder"]["rows"], json!([]));
+    assert!(out["ladder"]["blank_reason"].is_string());
+    assert_eq!(out["package"]["plan_model"], SETUP_LADDER);
+    assert_eq!(out["package"]["strategy_id"], S04_ID);
+    assert_eq!(out["package"]["version"], "1.5.1");
+    let candidates = out["now"]["runner"]["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0]["structural_scope"], S04_SCOPE);
+    assert_eq!(candidates[0]["scenario"]["structure_floor"], "9550");
+    assert_eq!(candidates[0]["scenario"]["expired"], false);
+    assert!(
+        out["gaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["field"] == "ladder")
+    );
+    // The S04 starter's grade refusals are not claimed for a setup pair.
+    assert!(
+        out["against"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| !a["code"].as_str().unwrap().starts_with("GRADE_"))
+    );
+    let summary = summary_texts(&out);
+    assert!(
+        summary[0].starts_with("지금: 러너 셋업 시나리오 대기"),
+        "{summary:?}"
+    );
+    assert!(
+        summary[0].contains("S04_SWING_BREAKOUT 1.5.1"),
+        "{summary:?}"
+    );
+    for text in &summary {
+        assert!(!text.contains("거부"), "{text}");
+        assert!(!text.contains("돌파 대기"), "{text}");
+        assert!(!text.contains("추격 상한"), "{text}");
+    }
+    assert_sentences(&out);
+
+    let set = active(&[S04_151]);
+    let answer = route(&set, Some(&runner));
+    assert_eq!(answer["status"], "SCENARIO", "{answer:#}");
+    assert_eq!(answer["verdict"]["code"], RUNNER_SCENARIO);
+    let s = &answer["scenario"];
+    assert_eq!(s["kind"], RUNNER_SCENARIO);
+    assert_eq!(s["entry"], "10000");
+    assert_eq!(s["floor"], "9550");
+    assert_eq!(s["stop"], "9480");
+    assert_eq!(s["stop_basis"], "HARD_STOP");
+    assert_eq!(s["structural_scope"], S04_SCOPE);
+    assert_eq!(s["strategy_version"], "1.5.1");
+    assert_eq!(s["expiry_at"], EXPIRY);
+    assert_eq!(s["expired"], false);
+    assert_eq!(s["state"], "BELOW_TRIGGER");
+    assert_eq!(s["risk_per_share"], "520");
+    assert_eq!(s["stop_width_bp"], 520);
+    assert_eq!(s["entry_distance_bp"], 40);
+    assert_eq!(s["take_profit"]["tp1"], Value::Null);
+    assert_eq!(answer["gates"], json!([]));
+    assert_eq!(answer["package"]["strategy_id"], S04_ID);
+    assert_eq!(answer["package"]["selection"], scenario::SELECTED_BY_RUNNER);
+    assert_eq!(answer["package"]["pinned_version"], "1.5.1");
+    assert_eq!(
+        answer["package"]["scenario_factory"],
+        "SETUP_SCENARIO_FACTORY_V1@1.0.0"
+    );
+    assert_eq!(
+        answer["runner_scenarios"]["verdict"]["code"],
+        RUNNER_SCENARIO
+    );
+    assert_eq!(
+        answer["runner_scenarios"]["candidates"][0]["scenario"]["stop"],
+        "9480"
+    );
+    // The bars' daily facts ride along.
+    assert_eq!(answer["detectors"].as_array().unwrap().len(), 2);
+    assert_eq!(answer["read_only"]["bot_candidate"], false);
+}
+
+/// (b) Two scenario packages with candidates: the second member's (S10)
+/// carries the scenario, the first member's (S04) is still observing. Both
+/// answers take the S10 scenario and its package — never `.first()` of the
+/// set — and list both candidates.
+#[test]
+fn two_packages_with_candidates_are_both_read() {
+    let s10 = ir(S10_101);
+    let observing = setup_row(S04_ID, "1.5.1", S04_SCOPE, "OBSERVING", None);
+    let ready = setup_row(
+        S10_ID,
+        "1.0.1",
+        S10_SCOPE,
+        "SCENARIO_READY",
+        Some(("9900", "9500", "9430", EXPIRY_SOONER)),
+    );
+    // The runner's order: the scenario (expiry soonest) first, then the row
+    // without one.
+    let data = runtime_data(vec![ready, observing], Vec::new());
+    let runner = RunnerView::from_read(&data, &BTreeMap::new(), &[S04_ID, S10_ID]);
+    assert_eq!(runner.strategy_id(), Some(S10_ID));
+    assert_eq!(runner.candidates.as_ref().map(Vec::len), Some(2));
+
+    let set = active(&[S04_151, S10_101]);
+    let packages = scenario::scenario_packages(&set);
+    assert_eq!(packages.len(), 2);
+    assert_eq!(packages[0].0, S04_ID, "BTreeMap order: S04 first");
+    let (selection, chosen) =
+        scenario::select_package(&packages, runner.strategy_id()).expect("a package");
+    assert_eq!(selection, scenario::SELECTED_BY_RUNNER);
+    assert_eq!(chosen.0, S10_ID);
+
+    let answer = route(&set, Some(&runner));
+    assert_eq!(answer["status"], "SCENARIO", "{answer:#}");
+    assert_eq!(answer["package"]["strategy_id"], S10_ID);
+    assert_eq!(answer["package"]["others"], 1);
+    assert_eq!(answer["scenario"]["entry"], "9900");
+    assert_eq!(answer["scenario"]["floor"], "9500");
+    assert_eq!(answer["scenario"]["stop"], "9430");
+    assert_eq!(answer["scenario"]["structural_scope"], S10_SCOPE);
+    assert_eq!(answer["scenario"]["state"], "AT_OR_ABOVE_TRIGGER");
+    let listed = answer["runner_scenarios"]["candidates"].as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["strategy_id"], S10_ID);
+    assert_eq!(listed[1]["strategy_id"], S04_ID);
+    assert_eq!(listed[1]["scenario"], Value::Null);
+    let considered = answer["package"]["scenario_packages"].as_array().unwrap();
+    assert_eq!(considered.len(), 2);
+    assert!(
+        considered
+            .iter()
+            .all(|p| p["recomputed_on_request"] == false)
+    );
+
+    let out = plan(S10_ID, &s10, &runner);
+    assert_eq!(out["status"], "PLAN", "{out:#}");
+    assert_eq!(out["basis"]["coordinates"], "RUNNER_CANDIDATE");
+    assert_eq!(out["package"]["strategy_id"], S10_ID);
+    assert_eq!(out["wait"]["trigger"], "9900");
+    assert_eq!(out["stop"]["price"], "9430");
+    assert_eq!(
+        out["now"]["runner"]["candidates"].as_array().unwrap().len(),
+        2
+    );
+    // The account line and the summary agree: the runner holds candidates.
+    assert_eq!(
+        out["basis"]["account"]["text"],
+        "러너 후보 있음 — 이 계획의 수량은 참조 계좌의 것, 러너 실계좌 수량은 '러너 게이트 지금'"
+    );
+    assert!(summary_texts(&out)[0].contains("러너 후보 시나리오 준비"));
+}
+
+/// (c) No runner scenario: no candidate at all, a closed one, one still
+/// observing, the runner unreadable, the runner not read. No scenario is
+/// invented and the reason is the runner's.
+#[test]
+fn no_runner_scenario_says_why_from_the_runners_facts() {
+    let ir = ir(S04_151);
+    let set = active(&[S04_151]);
+    let ids = [S04_ID];
+
+    // No candidate.
+    let none = RunnerView::from_read(
+        &runtime_data(Vec::new(), Vec::new()),
+        &BTreeMap::new(),
+        &ids,
+    );
+    let out = plan(S04_ID, &ir, &none);
+    assert_eq!(out["status"], "NO_PLAN", "{out:#}");
+    assert_eq!(out["status_reason"]["code"], NO_RUNNER_CANDIDATE);
+    assert_eq!(out["basis"]["coordinates"], Value::Null);
+    assert_eq!(out["wait"]["trigger"], Value::Null);
+    assert_eq!(out["stop"]["price"], Value::Null);
+    assert_eq!(out["now"]["scenario"]["code"], NO_RUNNER_CANDIDATE);
+    assert_eq!(out["now"]["runner"]["candidates"], json!([]));
+    let summary = summary_texts(&out);
+    assert!(
+        summary[0].starts_with("지금: 러너 셋업 시나리오 없음"),
+        "{summary:?}"
+    );
+    for text in &summary {
+        assert!(!text.contains("거부"), "{text}");
+        assert!(!text.contains("스윙 돌파"), "{text}");
+    }
+    assert_sentences(&out);
+    let answer = route(&set, Some(&none));
+    assert_eq!(answer["status"], "NO_SCENARIO", "{answer:#}");
+    assert_eq!(answer["verdict"]["code"], NO_RUNNER_CANDIDATE);
+    assert_eq!(answer["scenario"], Value::Null);
+    assert_eq!(answer["package"]["selection"], scenario::SELECTED_FIRST);
+    assert_eq!(answer["runner_scenarios"]["candidates"], json!([]));
+    assert_eq!(answer["detectors"].as_array().unwrap().len(), 2);
+
+    // The last candidate closed: its terminal reason.
+    let mut closed = setup_row(S04_ID, "1.5.1", S04_SCOPE, "CLOSED", None);
+    closed["terminal_reason"] = json!("STRUCTURE_LOST");
+    closed["ended_at"] = json!("2026-09-24T06:30:00.000000Z");
+    let ended = RunnerView::from_read(
+        &runtime_data(Vec::new(), vec![closed]),
+        &BTreeMap::new(),
+        &ids,
+    );
+    let out = plan(S04_ID, &ir, &ended);
+    assert_eq!(out["status"], "NO_PLAN");
+    assert_eq!(out["status_reason"]["code"], RUNNER_CLOSED);
+    assert!(
+        out["status_reason"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("STRUCTURE_LOST")
+    );
+    let answer = route(&set, Some(&ended));
+    assert_eq!(answer["verdict"]["code"], RUNNER_CLOSED);
+
+    // A candidate still observing: no scenario yet.
+    let observing = RunnerView::from_read(
+        &runtime_data(
+            vec![setup_row(S04_ID, "1.5.1", S04_SCOPE, "OBSERVING", None)],
+            Vec::new(),
+        ),
+        &BTreeMap::new(),
+        &ids,
+    );
+    let out = plan(S04_ID, &ir, &observing);
+    assert_eq!(out["status"], "NO_PLAN");
+    assert_eq!(out["status_reason"]["code"], RUNNER_OBSERVING);
+    assert_eq!(out["now"]["runner"]["state"], "OBSERVING");
+    let answer = route(&set, Some(&observing));
+    assert_eq!(answer["verdict"]["code"], RUNNER_OBSERVING);
+    assert_eq!(answer["scenario"], Value::Null);
+
+    // The runner unreadable: not ready, its reason.
+    let unreadable = RunnerView::unavailable("UNREADABLE", "runtime.sqlite 를 열 수 없음".into());
+    let out = plan(S04_ID, &ir, &unreadable);
+    assert_eq!(out["status"], "NOT_READY", "{out:#}");
+    assert_eq!(out["status_reason"]["code"], RUNNER_NOT_READY);
+    assert_eq!(
+        out["status_reason"]["reason"],
+        "runtime.sqlite 를 열 수 없음"
+    );
+    let answer = route(&set, Some(&unreadable));
+    assert_eq!(answer["status"], "NOT_READY");
+    assert_eq!(answer["verdict"]["code"], RUNNER_NOT_READY);
+
+    // The runner not read (the outlook): the setup package is not recomputed.
+    let answer = route(&set, None);
+    assert_eq!(answer["status"], "NO_SCENARIO");
+    assert_eq!(answer["verdict"]["code"], scenario::SCENARIO_NOT_RECOMPUTED);
+    assert_eq!(answer["runner_scenarios"]["status"], "NOT_READ");
+    assert_eq!(answer["scenario"], Value::Null);
+
+    // Another strategy's row (an accumulation candidate) is never the plan's.
+    let acc = json!({"candidate_id": "X:ACC_HIDDEN_GEM:1", "strategy_id": "ACC_HIDDEN_GEM",
+                     "state": "SCENARIO_READY", "scenario": {"entry": "1"}});
+    let only_acc =
+        RunnerView::from_read(&runtime_data(vec![acc], Vec::new()), &BTreeMap::new(), &ids);
+    assert_eq!(only_acc.candidate, None);
+    assert_eq!(only_acc.absent().1, NO_RUNNER_CANDIDATE);
+}

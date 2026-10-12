@@ -240,7 +240,7 @@
     "name_blank_reason": "골든 — 종목 사전 없음",
     "now": {
       "grade": {
-        "blank_reason": "후보 등급은 러너 후보에만 매긴다 — 이 종목은 지금 러너 S04 후보가 아님",
+        "blank_reason": "후보 등급은 러너 후보에만 매긴다 — 이 종목은 지금 러너 후보가 아님",
         "grade": null,
         "starter_grade": null
       },
@@ -248,6 +248,7 @@
         "blank_reason": "러너 상태 DB 를 읽지 못함 — 러너 후보·등급 없이 계산",
         "candidate_blank_reason": "러너 상태 DB 를 읽지 못함 — 러너 후보·등급 없이 계산",
         "candidate_id": null,
+        "candidates": null,
         "eligible_families": [
           "F02_BREAKOUT_CONTINUATION"
         ],
@@ -274,6 +275,7 @@
           "live_window_trading_days": 5
         },
         "reason": "S04 시나리오 좌표 성립",
+        "source": "REQUEST_EVALUATION",
         "state": "BELOW_TRIGGER",
         "status": "SCENARIO"
       }
@@ -334,7 +336,7 @@
         "trail_r": 2.0
       }
     },
-    "rule": "symbol_plan.2026-10-11.1",
+    "rule": "symbol_plan.2026-10-13.1",
     "rules": {
       "against": [
         {
