@@ -51,6 +51,25 @@
 3. 원인이 '오래된 가격 의심'이면 **안 A**를 한다. 커널 참조 범위 선언, 쌍별 `__unjudged`, planner의 쌍 단위 Unknown이 필요하다. 02(stock-data setups 담당)와 같이 한다.
 4. 어느 안이든 시험은 둘이다. (i) 범위 밖·안 쓰는 필드의 DEGRADED는 그 쌍의 판정을 막지 않는다. (ii) 범위 안·쓰는 필드의 DEGRADED는 막고, 이름으로 드러난다(관측과 사실 키). 둘 다 골든으로 고정한다.
 
+## 5-1. 범위 확장 — ATR·BREAKOUT·ZONES도 같은 병 (02 검수 A2-1·A2-3, 리드 46 10-13)
+
+02의 검수 A(`docs/research/2026-10-13-review-A.md` A2-1)가 같은 원인을 셋업 밖에서도 확인했다. `derive.rs:1442-1458`은 `FEATURE.atr_14`(:1460)·`STRUCTURE.BREAKOUT`(:1514)·`STRUCTURE.ZONES`(:1563, 주봉 :1576-1583)의 품질로 **저장 일봉 레인 전체**의 최저 품질을 쓴다. KR은 445봉, US는 501봉이다.
+- 실제 입력 → 틀린 결과: 311~445봉 전에 DEGRADED 일봉이 하나 있다고 하자. SETUPS(310봉 창)는 HEALTHY라 후보가 발굴된다. 그러나 `compose_setup`은 `read_atr`(discovery.rs:1042)에서 조용히 `Wait`한다. 다음 종가에 재감지되면 `DETECTION_SUPERSEDED`로 닫히고, 다시 발굴된다. 이것이 매일 반복된다. 시나리오는 0이고 기록도 0이다. S04 1.5.1은 ZONES 필수라 패키지 전체가 DATA_NOT_READY로 묶인다.
+
+**안 A를 네 사실 모두에 적용한다.** 사실마다 그 값에 실제로 닿는 봉의 최저 품질만 쓴다.
+
+| 사실 | 참조 범위(값에 닿는 봉) | 비고 |
+|---|---|---|
+| `FEATURE.atr_14` | 마지막 14봉 + Wilder 씨앗의 실효 범위. 가중 `(13/14)^n`이 문턱 1e-4 밑으로 떨어지는 n ≈ 120봉. 즉 마지막 약 134봉 | 문턱은 사전등록 [U]. 지금 커널은 첫 봉부터 재귀해서 전체 레인을 읽지만, 문턱 밖 봉의 기여는 값의 정수 자릿수를 바꾸지 못한다(골든으로 고정) |
+| `STRUCTURE.BREAKOUT` | 탐지기의 이력 창: 30봉(박스)·252봉(52주) 중 그 탐지기의 것 | 탐지기별로 선언한다 |
+| `STRUCTURE.ZONES` | 레벨 창(key_levels·zones가 읽는 봉 범위)과 주봉 보관분 | 미확인: 정확한 창. 02와 같이 정한다 |
+| `STRUCTURE.SETUPS` | 쌍별 참조 범위(§1) | 그대로 |
+
+- **비-HEALTHY일 때 `Wait`는 보이게 한다.** `read_atr`·`read_breakout`·ZONES 소비가 HEALTHY 아닌 사실로 기다릴 때마다 관측을 남긴다. 이름은 `SETUPS_NOT_HEALTHY` 계열로 `FEATURE_NOT_HEALTHY`이고, 사유 = 사실·품질·참조 범위 안 최저 봉의 날짜와 route r개정이다. 지금은 조용한 Wait다. 시험: `read_atr_wait_is_observed`.
+- **A2-3 (P2) 오류는 사실로 처리한다.** `setups_datum` 오류(:2184 달력이 모르는 날, :2203 비유한 선)가 `daily()?`(:1178)로 `on_view_on` 전체를 중단시켜 ATR·RVOL·ZONES까지 날린다. 이것을 `setups_judged = false` 사실 + 원인 코드로 바꾼다. 셋업만 판정 불가가 되고, 같은 뷰의 다른 사실은 낸다.
+- **정직성은 그대로다.** 판정한 것은 참조 범위 안 입력이 모두 HEALTHY일 때만 판정한다. 범위 밖이라 무시하는 봉은 값에 닿지 않는 봉뿐이다(ATR 문턱은 골든으로 증명한다).
+- **순서는 그대로다.** SB-32 설치 뒤 실측(남은 DEGRADED 레인 수·원천)이 먼저다. 그다음 안 B(필드 묶음) 또는 안 A를 고른다. 코드는 검수 B·C 다음이다. 이번 통합 릴리스에서는 `SETUPS_NOT_HEALTHY` 관측(02)과 c2의 `SCENARIO_V2` 관측으로 실측 재료가 쌓인다.
+
 ## 5. 미확인
 
 - 커널별 정확한 참조 범위(특히 EMA 실효 범위 문턱, A8 주봉 범위, 존 쌍의 key_levels·zones가 읽는 범위).
