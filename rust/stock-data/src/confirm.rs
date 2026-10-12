@@ -9,13 +9,18 @@
 //! kernels never roll bars up) of **one regular session**, that **began at or after** the
 //! instant the condition starts from (`since`: the band touch, the arm, the scenario's ready —
 //! the caller's), oldest first, one price scale (`check_series`). The caller cuts the slice; a
-//! bar outside it is never read. A verdict names the bar it was decided on (`at_ns` = its start,
-//! `index` = its position in `bars`).
+//! bar outside it is never read. A verdict names the bar it was decided on: `at_ns` = its
+//! **start** (`Bar::ts_ns`, the lane's label) and `index` = its position in `bars`. The kernels
+//! hold no timeframe, so the bar's completion (the instant the verdict became knowable, for the
+//! runner's PIT and latency rows) is the caller's: `at_ns` + the confirmation TF's width, or the
+//! lane's own completion stamp.
 //!
 //! **Three answers, never two** ([`Decision`]): `Confirmed` — the condition held on a bar;
 //! `Invalidated` — the playbook's own failure came first (a close under the band, under the
-//! pivot); `NotYet` — the bars decide, and neither happened; `Unknown` — the bars cannot decide
-//! (none, too few for the kernel's reference), so the caller records `NOT_READY`, not "no".
+//! pivot); `NotYet` — neither happened yet, including a slice still too short for the rule (one
+//! bar since the touch is normal waiting, not missing data — c2 2026-10-13); `Unknown` — the bars
+//! cannot decide: an empty slice ([`Unknown::NoBars`]), or for [`volume_climax`] fewer bars than
+//! its sample floor ([`Unknown::TooFewBars`]) — the caller records `NOT_READY`, not "no".
 //! Malformed input (a non-positive level, a buffer of 100 % or more, an unordered or mixed-scale
 //! slice, an overflow) is a [`KernelError`], never a verdict.
 //!
@@ -33,7 +38,9 @@
 //! | [`volume_climax`] | bar `t`'s volume is at or over the `rank`-th largest of `bars[..=t]` with at least `min_bars` bars read — asked of one bar (`at`) | — |
 //!
 //! The thresholds (`b`, `touch`, the climax rank) are the packages' (`[U]`, §7); the kernels take
-//! them as arguments and hold no default.
+//! them as arguments and hold no default. The climax is a **rank** (the `rank` largest volumes
+//! so far), not the table's "upper quantile": a package states the quantile as a rank over the
+//! session's bars read, so the kernel needs no interpolation rule.
 
 use stock_domain::numeric::Price;
 
@@ -60,7 +67,7 @@ pub struct Verdict {
 pub enum Unknown {
     /// No bar in the slice.
     NoBars,
-    /// Fewer bars than the kernel's reference needs.
+    /// Fewer bars than [`volume_climax`]'s sample floor (`min_bars`, or `rank`).
     TooFewBars {
         /// Bars needed.
         need: usize,
@@ -104,28 +111,17 @@ pub fn reclaim(bars: &[Bar], band_low: Price, buffer_bp: u32) -> Result<Decision
             }
         }
     }
-    Ok(if bars.len() < 2 {
-        Decision::Unknown(Unknown::TooFewBars {
-            need: 2,
-            have: bars.len(),
-        })
-    } else {
-        Decision::NotYet
-    })
+    Ok(Decision::NotYet)
 }
 
 /// PM-PULL: the first higher low — a bar that did not undercut the lowest low before it, right
 /// after the bar that made that low.
 pub fn higher_low(bars: &[Bar]) -> Result<Decision, KernelError> {
     check_series(bars)?;
-    if bars.len() < 2 {
-        return Ok(Decision::Unknown(if bars.is_empty() {
-            Unknown::NoBars
-        } else {
-            Unknown::TooFewBars { need: 2, have: 1 }
-        }));
-    }
-    let mut lowest = bars[0].low();
+    let Some(first) = bars.first() else {
+        return Ok(Decision::Unknown(Unknown::NoBars));
+    };
+    let mut lowest = first.low();
     let mut lowest_at = 0;
     for index in 1..bars.len() {
         let [low, floor] = common([bars[index].low(), lowest])?;
@@ -357,12 +353,9 @@ mod tests {
             reclaim(&b, p(990), 50),
             Ok(Decision::Invalidated(Verdict { at_ns: 0, index: 0 }))
         );
-        // 985.05 is not under: a close of 986 stands; one bar cannot reclaim.
+        // 985.05 is not under: a close of 986 stands; one bar is still waiting, not unknown.
         let b = bars(&[(1000, 1001, 980, 986, 10)]);
-        assert_eq!(
-            reclaim(&b, p(990), 50),
-            Ok(Decision::Unknown(Unknown::TooFewBars { need: 2, have: 1 }))
-        );
+        assert_eq!(reclaim(&b, p(990), 50), Ok(Decision::NotYet));
         assert_eq!(
             reclaim(&[], p(990), 50),
             Ok(Decision::Unknown(Unknown::NoBars))
@@ -388,6 +381,8 @@ mod tests {
         );
         let falling = bars(&[(100, 101, 95, 96, 1), (96, 97, 93, 94, 1)]);
         assert_eq!(higher_low(&falling), Ok(Decision::NotYet));
+        assert_eq!(higher_low(&falling[..1]), Ok(Decision::NotYet));
+        assert_eq!(higher_low(&[]), Ok(Decision::Unknown(Unknown::NoBars)));
     }
 
     #[test]
