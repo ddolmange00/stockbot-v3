@@ -3677,12 +3677,7 @@ fn the_setup_screens_rank_is_the_planners() {
     let s03s = &package(S03S).compiled;
     let c2_rank = s03s_row("C2_EMA21_PULLBACK", Timing::LimitAtLine).rank;
     assert_eq!(
-        rank_of(
-            Some(&table),
-            s03s,
-            "C2_EMA21_PULLBACK",
-            Timing::LimitAtLine
-        ),
+        rank_of(Some(&table), s03s, "C2_EMA21_PULLBACK", Timing::LimitAtLine),
         Ok(Some(c2_rank))
     );
     assert_eq!(
@@ -3718,12 +3713,7 @@ fn the_setup_screens_rank_is_the_planners() {
     }
     let other = SetupPriorityTable::from_value(&document, &"0".repeat(64)).expect("the table");
     assert_eq!(
-        rank_of(
-            Some(&other),
-            s03s,
-            "C2_EMA21_PULLBACK",
-            Timing::LimitAtLine
-        ),
+        rank_of(Some(&other), s03s, "C2_EMA21_PULLBACK", Timing::LimitAtLine),
         Ok(None)
     );
 
