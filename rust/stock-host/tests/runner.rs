@@ -1237,6 +1237,20 @@ impl Rig {
         self.restart_with(at, config);
     }
 
+    /// A whole stack started again after a stop longer than this file's
+    /// lease survives (three missed twelve-hour heartbeats self-fence): execd
+    /// opened again at `at`, then [`Rig::restart_with`].
+    fn restart_stack_with(&mut self, at: i64, config: RunnerConfig) {
+        drop(self.runner.take());
+        drop(self.runtime.take());
+        drop(self.execd.take());
+        self.execd = Some(
+            HostService::open(&self.dir.0, ServiceKind::Execd, "runner", time(at), lease(), DAY)
+                .expect("execd opens again"),
+        );
+        self.restart_with(at, config);
+    }
+
     /// [`Rig::restart`], the new runner booted from `config`.
     fn restart_with(&mut self, at: i64, config: RunnerConfig) {
         drop(self.runner.take());
@@ -3373,11 +3387,12 @@ fn a_run_left_open_by_a_stop_is_sealed_at_the_first_tick_after_the_boot() {
         rig.runner().run_of(ACCOUNT),
         Some("run:KR-RUNNER-1:2026-09-22")
     );
-    // Stopped at 10:00 on 09-22; the 15:30 close is never applied.
+    // Stopped at 10:00 on 09-22; the 15:30 close is never applied. Thirteen
+    // days on, the whole stack starts again (execd included).
     let later = date("2026-10-05");
     let mut quiet = rig.config();
     quiet.inputs = Box::new(NoDecisionInputs);
-    rig.restart_with(kst(later, 8, 30, 0), quiet);
+    rig.restart_stack_with(kst(later, 8, 30, 0), quiet);
     assert_eq!(
         rig.runner().run_of(ACCOUNT),
         Some("run:KR-RUNNER-1:2026-09-22"),
