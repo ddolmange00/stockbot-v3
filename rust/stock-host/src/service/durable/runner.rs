@@ -24,7 +24,7 @@ use stock_strategy::registry::store::{self as registry_store, ActiveSet, Registr
 
 use super::DurableExecution;
 use super::chain::{cancel_attempts, refused_cancels};
-use crate::composition::runner::JournalEntry;
+use crate::composition::runner::{JournalEntry, RawJournalEntry};
 use crate::execution::{
     self as chain, BrokerTruthStamp, CapitalView, ExecutionEventRecord, ExecutionUpdate,
     IntentHandoff, LotAttribution, OpenLot, OpenRun, ProtectHandoff, RunnerState, StoredCandidate,
@@ -507,6 +507,82 @@ impl DurableExecution {
                         .map_err(|_| chain::invalid("journal number is negative"))?,
                     recorded_at_ns,
                     recorded: chain::decode(&recorded)?,
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, DomainError>>()
+        })?)
+    }
+
+    /// The `now.unix_ns` of the first `STEP` record among the first `limit`
+    /// journal entries recorded at or after `from_recorded_at_ns` (journal
+    /// order) — what a boot takes as its replay start — read by SQLite's JSON
+    /// functions, so the page itself is never loaded (SB-19: today's first page
+    /// was 105 MB of JSON, ~1.6 GB once decoded). `None` when that page holds
+    /// no `STEP`.
+    pub fn runner_journal_first_step_ns(
+        &self,
+        from_recorded_at_ns: i64,
+        limit: usize,
+    ) -> Result<Option<i64>> {
+        self.runtime_seam()?;
+        if limit == 0 || limit > MAX_EVENT_PAGE {
+            return Err(HostError::Contract(
+                "a runner journal page holds 1..=1024 entries",
+            ));
+        }
+        let limit = i64::try_from(limit).map_err(|_| HostError::Contract("page too large"))?;
+        Ok(self.writer.read(|conn| {
+            conn.query_row(
+                "SELECT json_extract(recorded_json, '$.now.unix_ns') FROM ( \
+                   SELECT journal_seq, recorded_json FROM runner_journal \
+                   WHERE recorded_at_ns >= ?1 ORDER BY journal_seq LIMIT ?2) \
+                 WHERE json_extract(recorded_json, '$.record') = 'STEP' \
+                 ORDER BY journal_seq LIMIT 1",
+                params![from_recorded_at_ns, limit],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()
+            .map(Option::flatten)
+            .map_err(DomainError::from)
+        })?)
+    }
+
+    /// [`DurableExecution::runner_journal`] as the stored text, undecoded: the
+    /// replay decodes one entry at a time into only what it reads.
+    pub fn runner_journal_raw(
+        &self,
+        from_recorded_at_ns: i64,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<RawJournalEntry>> {
+        self.runtime_seam()?;
+        if limit == 0 || limit > MAX_EVENT_PAGE {
+            return Err(HostError::Contract(
+                "a runner journal page holds 1..=1024 entries",
+            ));
+        }
+        let after = i64::try_from(after_seq)
+            .map_err(|_| HostError::Contract("runner journal cursor exceeds i64"))?;
+        let limit = i64::try_from(limit).map_err(|_| HostError::Contract("page too large"))?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT journal_seq, recorded_at_ns, recorded_json FROM runner_journal \
+                 WHERE journal_seq > ?1 AND recorded_at_ns >= ?2 ORDER BY journal_seq LIMIT ?3",
+            )?;
+            stmt.query_map(params![after, from_recorded_at_ns, limit], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .map(|row| {
+                let (journal_seq, recorded_at_ns, recorded_json) = row?;
+                Ok(RawJournalEntry {
+                    journal_seq: u64::try_from(journal_seq)
+                        .map_err(|_| chain::invalid("journal number is negative"))?,
+                    recorded_at_ns,
+                    recorded_json,
                 })
             })
             .collect::<std::result::Result<Vec<_>, DomainError>>()

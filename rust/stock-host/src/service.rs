@@ -1586,6 +1586,30 @@ impl HostService {
             .runner_journal(from_recorded_at_ns, after_seq, limit)
     }
 
+    /// The first `STEP`'s instant among the first `limit` journal entries from
+    /// `from_recorded_at_ns` on, without loading them (SB-19). Read-only;
+    /// never fences.
+    pub fn runner_journal_first_step_ns(
+        &self,
+        from_recorded_at_ns: i64,
+        limit: usize,
+    ) -> Result<Option<i64>> {
+        self.durable
+            .runner_journal_first_step_ns(from_recorded_at_ns, limit)
+    }
+
+    /// [`HostService::runner_journal`] as the stored text, undecoded.
+    /// Read-only; never fences.
+    pub fn runner_journal_raw(
+        &self,
+        from_recorded_at_ns: i64,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<crate::composition::runner::RawJournalEntry>> {
+        self.durable
+            .runner_journal_raw(from_recorded_at_ns, after_seq, limit)
+    }
+
     /// Execution frames (plans and cancels) the outbox still admits before
     /// `commit_tick` refuses a whole tick for backpressure. Read-only; never
     /// fences.

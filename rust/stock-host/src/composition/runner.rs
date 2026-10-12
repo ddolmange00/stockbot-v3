@@ -449,6 +449,10 @@ pub const RESTART_RELEASE: &str = "TRIGGER_UNPLANNED_AT_RESTART";
 /// Journal entries one boot read pages through at a time.
 const JOURNAL_PAGE: usize = 1_024;
 
+/// Journal entries the replay holds at once, as stored text (SB-19: an entry
+/// reaches 1 MB, so a 1,024-entry page reached ~300 MB of text by the close).
+const REPLAY_PAGE: usize = 64;
+
 /// The source names of the backlog and of the calendar's session closes; a
 /// named source may not take either, nor start with [`LAKE_PREFIX`],
 /// [`DAILY_PREFIX`] or [`TAIL_PREFIX`].
@@ -1436,6 +1440,17 @@ pub struct JournalEntry {
     pub recorded: serde_json::Value,
 }
 
+/// A journal entry as stored, undecoded ([`HostService::runner_journal_raw`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RawJournalEntry {
+    /// `journal_seq`.
+    pub journal_seq: u64,
+    /// The commit instant.
+    pub recorded_at_ns: i64,
+    /// The record, the committed text.
+    pub recorded_json: String,
+}
+
 // ── journal records ──────────────────────────────────────────────────────────
 
 #[derive(Serialize, Deserialize)]
@@ -1458,6 +1473,42 @@ enum Record {
         tick_seq: u64,
         now: Time,
         state: CarryState,
+    },
+}
+
+/// [`Record`] as the replay reads it: a `STEP`'s instant, inputs and drain,
+/// nothing of its decisions; a `CARRY` only as a record that is no `STEP`.
+/// Field for field the same document ([`Record`]'s tag and names, unknown
+/// fields refused), so an entry the runner could not have written is refused
+/// here too; the skipped parts are checked as JSON, not built (SB-19 — the
+/// decisions are most of a page's bytes and the replay never reads them).
+#[derive(Deserialize)]
+#[serde(
+    tag = "record",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    deny_unknown_fields
+)]
+enum ReplayRecord {
+    Step {
+        #[allow(dead_code)]
+        rule: serde::de::IgnoredAny,
+        #[allow(dead_code)]
+        tick_seq: serde::de::IgnoredAny,
+        now: Time,
+        inputs: Vec<Journaled>,
+        drained: bool,
+        #[allow(dead_code)]
+        decisions: serde::de::IgnoredAny,
+    },
+    Carry {
+        #[allow(dead_code)]
+        rule: serde::de::IgnoredAny,
+        #[allow(dead_code)]
+        tick_seq: serde::de::IgnoredAny,
+        #[allow(dead_code)]
+        now: serde::de::IgnoredAny,
+        #[allow(dead_code)]
+        state: serde::de::IgnoredAny,
     },
 }
 
@@ -2832,13 +2883,12 @@ impl Runner {
         for account in &accounts {
             window = window.min(day_start(account.key.market(), now.unix_ns)?);
         }
-        let first = host.runner_journal(window, 0, JOURNAL_PAGE)?;
+        // The replay's start: the first `STEP` of today's first page, read
+        // without holding the page (SB-19 — it was held from here to the
+        // replay, ~1.6 GB of decoded JSON on 2026-10-12's journal).
         let mut start = window.min(now.unix_ns);
-        for entry in &first {
-            if let Ok(Record::Step { now: step, .. }) = parse_record(entry) {
-                start = start.min(step.unix_ns);
-                break;
-            }
+        if let Some(step_ns) = host.runner_journal_first_step_ns(window, JOURNAL_PAGE)? {
+            start = start.min(step_ns);
         }
         // The daily history the journal's runner held, and no later day
         // (module doc, "Boot" step 2): a first boot replays nothing and takes
@@ -3298,7 +3348,7 @@ impl Runner {
         trace("restore");
         runner.warm_daily(earlier, &daily_generations, window)?;
         trace("warm_daily");
-        runner.replay(host, window, first)?;
+        runner.replay(host, window)?;
         trace("journal_replay");
         // After the replay: a lane the journal already filled takes only
         // older intervals, and a route with a sample takes none
@@ -3317,12 +3367,11 @@ impl Runner {
     /// — deciding nothing. Every fact a tail gave, whatever became of it, goes
     /// back to that tail as taken (`LakeTailSource::resume`): today's journal
     /// is where a tail stands.
-    fn replay(
-        &mut self,
-        host: &HostService,
-        window: i64,
-        mut page: Vec<JournalEntry>,
-    ) -> Result<()> {
+    ///
+    /// The journal is read [`REPLAY_PAGE`] entries at a time as stored text,
+    /// each entry decoded on its own into [`ReplayRecord`] (SB-19).
+    fn replay(&mut self, host: &HostService, window: i64) -> Result<()> {
+        let mut page = host.runner_journal_raw(window, 0, REPLAY_PAGE)?;
         // What the ticks reported already; replayed, it is the same again.
         let mut reported = Vec::new();
         // The daily bars knowable before today were warmed once already
@@ -3347,12 +3396,17 @@ impl Runner {
         };
         while let Some(last) = page.last().map(|entry| entry.journal_seq) {
             for entry in &page {
-                let Record::Step {
+                let ReplayRecord::Step {
                     now,
                     inputs,
                     drained,
                     ..
-                } = parse_record(entry)?
+                } = serde_json::from_str(&entry.recorded_json).map_err(|error| {
+                    composition(format!(
+                        "journal entry {} is not a runner record: {error}",
+                        entry.journal_seq
+                    ))
+                })?
                 else {
                     continue;
                 };
@@ -3398,7 +3452,7 @@ impl Runner {
                     self.refresh_daily_inputs(&inputs, &observed.views, at, &mut reported)?;
                 }
             }
-            page = host.runner_journal(window, last, JOURNAL_PAGE)?;
+            page = host.runner_journal_raw(window, last, REPLAY_PAGE)?;
         }
         Ok(())
     }
