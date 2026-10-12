@@ -170,6 +170,7 @@ pub fn pending_book_targets(
             instrument_id: ticker.to_string(),
             us_venue,
             ws_held: false,
+            book_due: true,
         });
     }
     targets

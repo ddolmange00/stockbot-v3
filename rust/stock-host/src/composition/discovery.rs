@@ -544,6 +544,46 @@ fn read_breakout<'v>(view: &'v TruthView, faults: &mut Vec<PlanFault>) -> Breako
     })
 }
 
+/// What one view tells the HOT demand (`hot_set.rs`, "Precedence inside a
+/// rank"; lead 46, 2026-10-12 decisions b and c): the instrument's
+/// `FEATURE.atr_14` while `HEALTHY` (in price units, the band's yardstick)
+/// and, when its `STRUCTURE.SETUPS` day was judged, each candidate-shaped
+/// pair's published entry line (`<id>__entry`, before the factory's
+/// rounding) — the line an `OBSERVING` candidate of that pair will freeze.
+/// `None` = not known on this view (no healthy fact, an unjudged window, or
+/// one that cannot be read: the planner names that fault, this does not).
+/// Precedence only: nothing here decides a candidate.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViewHints {
+    pub atr: Option<f64>,
+    pub setup_lines: Option<BTreeMap<(&'static str, Timing), Price>>,
+}
+
+/// [`ViewHints`] of `view`, read as the planner reads it ([`read_setups`],
+/// [`read_atr`]'s value).
+pub fn view_hints(view: &TruthView) -> ViewHints {
+    let atr = healthy_fact(view, ATR)
+        .and_then(|fact| {
+            fact.values.get(ATR_KEY).copied().or_else(|| {
+                (fact.values.len() == 1)
+                    .then(|| fact.values.values().next().copied())
+                    .flatten()
+            })
+        })
+        .map(to_f64)
+        .filter(|atr| atr.is_finite() && *atr > 0.0);
+    let setup_lines = match read_setups(view, &mut Vec::new()) {
+        Setups::Judged(judged) => Some(
+            judged
+                .into_iter()
+                .map(|(pair, live)| (pair, live.entry))
+                .collect(),
+        ),
+        Setups::Unknown => None,
+    };
+    ViewHints { atr, setup_lines }
+}
+
 /// The view's fact of `capability` while the view reports it `HEALTHY`.
 fn healthy_fact<'v>(view: &'v TruthView, capability: &str) -> Option<&'v NormalizedFact> {
     let id = CapabilityId(capability.to_string());

@@ -175,6 +175,26 @@
 //! what lets a restarted runner number its next tick exactly as an
 //! uninterrupted one would.
 //!
+//! # Scenario follow-up
+//!
+//! The discovery planner builds an `OBSERVING` candidate's scenario on a view
+//! of its instrument (`discovery.rs`, "Scenarios"), and a candidate turns
+//! `OBSERVING` in the scan step of the very tick that discovered it — after
+//! the planner read that tick's views. Without a later view it waits: on
+//! 2026-10-12 the boot after the KR close discovered 1,691 candidates at
+//! 16:39:08 and one got its scenario (lead 46, decision a). So the instruments
+//! whose candidates turned `OBSERVING` at a tick that decided are owed a
+//! follow-up: the next tick that decides hands the decision inputs — and only
+//! them, never the scan's entry step or management — common truth's view of
+//! each such instrument its own views do not carry, at the tick's instant
+//! ([`TickReport::followup_views`]). The planner builds the scenario if its
+//! inputs are there (the latest completed `entry.trigger_tf` close, the ATR)
+//! and waits otherwise, exactly as on a delivered view; the entry is decided
+//! on the next delivered view. The first tick that decides after a boot owes
+//! it to every instrument with an `OBSERVING` candidate (the boot's views skip
+//! instruments with open candidates), so a restarted runner owes what an
+//! uninterrupted one owed. A refused commit owes it again.
+//!
 //! # The journal
 //!
 //! Every commit carries, in order, the `STEP` record of each tick whose inputs
@@ -242,6 +262,20 @@
 //! read — of a partition a tail follows, the newest generation it read, a
 //! snapshot of every row before it — and the seal instant as the end of its
 //! window.
+//!
+//! ## A run left open
+//!
+//! A run is sealed after its session's close is applied, and the runner
+//! applies the close of the session of the day it runs on (`close_due`). A
+//! runner that was down at a close never applies it: on 2026-10-12 the boot
+//! adopted `run:US-SHADOW-1:2026-09-30` (stopped that night, flat), and every
+//! link of the 10-12 US session would have gone on it, sealed at 10-13 05:00
+//! under the 09-30 run id with the trials declared then (lead 46). So a run
+//! adopted on a later day with its session over and its close not applied is
+//! **overdue**: the first tick seals it — when its account is flat, as any
+//! seal — before the tick's links look for a run, and the next link opens a
+//! run of its own session. An overdue run holding a position stays open, as
+//! any run holding one does. Its trials are registered as declared.
 //!
 //! # Research runs
 //!
@@ -415,7 +449,11 @@ use super::scan::{
     DraftSource, EntryIntentDraft, FamilyFact, PackageReadiness, PlanFailure, PreviewSource,
     ScanOutput, ScanRuntime, ScanSnapshot, draft_for, fact_event_id, waits_for_entry,
 };
+use super::hot_set::CandidateHints;
 use super::setup_priority::SetupPriorityTable;
+use stock_data::screen::setups::Timing;
+use stock_strategy::lifecycle::CandidateRecord;
+use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 use super::universe_gate::{GateInputs, UniverseExclusion, UniverseGate, completed_session};
 use super::us_universe_gate;
 use super::valuation::{
@@ -1224,6 +1262,9 @@ pub struct TickReport {
     /// The boot's views decided on with the tick's own (module doc, "Boot"
     /// step 6); 0 at every tick but the first that decides.
     pub boot_views: usize,
+    /// The scenario follow-up's views handed to the discovery planner only
+    /// (module doc, "Scenario follow-up").
+    pub followup_views: usize,
     /// A restated daily feed still held facts due at the boot's instant after
     /// this tick's inputs: the tick decided nothing (module doc, "Boot" step
     /// 6).
@@ -1309,6 +1350,11 @@ pub struct TickReport {
     /// The discoveries the §2 universe gates left out this tick — KR
     /// (`universe_gate.rs`) and US (`us_universe_gate.rs`) — each with why.
     pub universe_excluded: Vec<UniverseExclusion>,
+    /// The instruments the tick's discovery read a `STRUCTURE.SETUPS` fact of
+    /// below `HEALTHY` (lead 46, 2026-10-12): the planner reads such a fact as
+    /// unknown and decides nothing on it, which was said nowhere
+    /// ([`SetupsNotHealthy`]; observation `SETUPS_NOT_HEALTHY`).
+    pub setups_not_healthy: Vec<SetupsNotHealthy>,
     /// The KR sessions' X-1 floor readings computed since the last report
     /// (`regular_sessions.rs`): one per session, its basis and what it read,
     /// or why it is not ready.
@@ -1368,6 +1414,7 @@ impl TickReport {
             derived: 0,
             views: 0,
             boot_views: 0,
+            followup_views: 0,
             catching_up: false,
             bar_refusals: 0,
             scan_outputs: 0,
@@ -1398,6 +1445,7 @@ impl TickReport {
             paper_notes: Vec::new(),
             liquidity_floors: Vec::new(),
             universe_excluded: Vec::new(),
+            setups_not_healthy: Vec::new(),
             x1_floors: Vec::new(),
             session_inputs: Vec::new(),
             regular_sessions: Vec::new(),
@@ -1760,6 +1808,24 @@ pub(super) struct Session {
     over_ns: i64,
 }
 
+/// One lane whose `STRUCTURE.SETUPS` fact the tick's discovery read below
+/// `HEALTHY` ([`TickReport::setups_not_healthy`]). The fact's quality is its
+/// window's worst bar's (`derive.rs`, "Setups"), so the row names that bar:
+/// `detail` = `STRUCTURE.SETUPS <quality> as of <judged day>: worst bar
+/// <date> <quality> (<route> r<revision>); <k>/<n> window bars below HEALTHY`
+/// — the route and revision of the daily fact the bar came from (the lake's
+/// row source is not visible to the runner: the revision names it there).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetupsNotHealthy {
+    pub instrument: String,
+    pub market: MarketId,
+    /// The judged day: the window's last bar's local date.
+    pub session: NaiveDate,
+    /// The fact's quality.
+    pub quality: Quality,
+    pub detail: String,
+}
+
 /// One account's open run.
 #[derive(Clone, Debug)]
 struct RunState {
@@ -1769,6 +1835,11 @@ struct RunState {
     opening: CapitalOpening,
     generations: BTreeSet<String>,
     trials: Vec<TrialDeclaration>,
+    /// Adopted at boot with its session over and its close never applied,
+    /// on a later day (module doc, "Runs and trials", "A run left open"):
+    /// the close it waits for will not come, so it is sealed — when flat —
+    /// at the first tick, before the tick's links look for a run.
+    overdue: bool,
 }
 
 /// One account and its sizing policy: its fee schedule under the
@@ -1966,6 +2037,15 @@ pub struct Runner {
     regular_read: Vec<(MarketId, RegularReadReport)>,
     /// Instrument → its latest execution-critical market event.
     market_events: BTreeMap<String, i64>,
+    /// The latest `HEALTHY` `FEATURE.atr_14` of each instrument a view showed
+    /// (`discovery::view_hints`): the HOT demand's band yardstick
+    /// ([`Runner::demand_hints`]). A cache: not carried, refilled by the
+    /// boot's replay and every later view.
+    view_atr: BTreeMap<String, f64>,
+    /// The latest judged `STRUCTURE.SETUPS` lines of each instrument a view
+    /// showed, by pair: the line an `OBSERVING` setup candidate will freeze,
+    /// which the HOT demand measures its distance to. A cache, as `view_atr`.
+    setup_lines: BTreeMap<String, BTreeMap<(&'static str, Timing), Price>>,
     /// The §7-1 ⑤ verdict of each open lot, per admissible snapshot and date
     /// (`disclosure.rs`).
     disclosure_exits: disclosure::ExitMemo,
@@ -1992,6 +2072,11 @@ pub struct Runner {
     /// 6): cleared by the first tick that decided and did not have its commit
     /// refused.
     boot_views_due: bool,
+    /// Instruments owed a scenario view (module doc, "Scenario follow-up"):
+    /// those whose candidates turned `OBSERVING` at the last tick that
+    /// decided. Not carried: the boot owes one to every `OBSERVING`
+    /// candidate's instrument.
+    followups: BTreeSet<String>,
     /// The daily feeds this boot took from their first fact, by source name,
     /// with their routes (module doc, "Boot" step 2: a restated history).
     restated_daily: BTreeMap<String, String>,
@@ -3255,6 +3340,8 @@ impl Runner {
             inputs_set: Vec::new(),
             regular_read: regular_booted,
             market_events: BTreeMap::new(),
+            view_atr: BTreeMap::new(),
+            setup_lines: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
             critical,
             closes: carry.session_closes.clone(),
@@ -3273,6 +3360,7 @@ impl Runner {
             corporate_blocks: BTreeMap::new(),
             exits_first: false,
             boot_views_due: true,
+            followups: BTreeSet::new(),
             boot_ns: now.unix_ns,
             catch_up,
             withheld: BTreeSet::new(),
@@ -3498,6 +3586,22 @@ impl Runner {
                     trials.push(joined);
                 }
             }
+            // A close `close_due` never applies: the run's session is not
+            // today's, it is over, and this runner's closes stop before it.
+            let calendar = self.composition.boot.calendar(market);
+            // A calendar that cannot place the session leaves the run as it
+            // was (sealed by the close, as before) rather than fail the boot.
+            let overdue = match session_on(calendar, session).ok().flatten() {
+                Some(own) => {
+                    local_date(market, now.unix_ns) != session
+                        && now.unix_ns >= own.over_ns
+                        && !self
+                            .closes
+                            .get(market.code())
+                            .is_some_and(|closed| *closed >= own.close_ns)
+                }
+                None => false,
+            };
             let adopted = RunState {
                 run_id: run.run_id.clone(),
                 session,
@@ -3505,6 +3609,7 @@ impl Runner {
                 opening: opening_of(view)?,
                 generations,
                 trials,
+                overdue,
             };
             match self.runs.get(&run.account_id) {
                 Some(held) if held.opened_at_ns >= adopted.opened_at_ns => {}
@@ -4673,6 +4778,12 @@ impl Runner {
             .checked_add(1)
             .ok_or(HostError::Contract("tick numbers are exhausted"))?;
 
+        // ⓪ a run adopted overdue (module doc, "A run left open") is sealed
+        // before this tick's links look for a run.
+        if self.runs.values().any(|run| run.overdue) {
+            self.seal_runs(host, now, &mut report)?;
+        }
+
         // ① ② ③ inputs, journal, drain — the derivations included.
         self.probe_daily(now, &mut report);
         self.seed_intraday_due(now, false)?;
@@ -4703,6 +4814,10 @@ impl Runner {
         // The tick takes decisions: not exits first, not catching up.
         let decides = !exits_first && !catching_up;
         let mut gathered = Gathered::default();
+        // The scenario follow-up (module doc): what this tick owed, and what
+        // it leaves owed to the next deciding tick.
+        let mut due_followups: BTreeSet<String> = BTreeSet::new();
+        let mut turned_observing: BTreeSet<String> = BTreeSet::new();
 
         // ④ one read of every account, and the execution events.
         let mut reads = self.read_accounts(host, now)?;
@@ -4760,7 +4875,24 @@ impl Runner {
                 all.extend(boot_views);
                 std::borrow::Cow::Owned(all)
             };
-            let injected = self.decision_inputs(&decided, at, &mut report)?;
+            // The scenario follow-up (module doc): the discovery planner also
+            // reads the instruments owed one, the scan does not.
+            if self.boot_views_due {
+                let observing = self.observing_instruments(None);
+                self.followups.extend(observing);
+            }
+            due_followups = std::mem::take(&mut self.followups);
+            let followup_views = self.followup_views(&due_followups, &decided, now.unix_ns)?;
+            report.followup_views = followup_views.len();
+            let planned: std::borrow::Cow<'_, [TruthView]> = if followup_views.is_empty() {
+                std::borrow::Cow::Borrowed(decided.as_ref())
+            } else {
+                let mut all = decided.to_vec();
+                all.extend(followup_views);
+                std::borrow::Cow::Owned(all)
+            };
+            let injected = self.decision_inputs(&planned, at, &mut report)?;
+            self.note_setups_quality(&planned, &mut report);
             decisions = Some(InjectedWire::of(&injected));
             self.apply_injected(injected, at, &mut gathered, &mut drafts, &mut report);
             stage_mark(clock, &mut stage_from, &mut report, "tick.decision_inputs")?;
@@ -4776,6 +4908,9 @@ impl Runner {
                 }
                 Err(error) => report.refuse("scan.on_views", error.code(), &error),
             }
+            // Owed at the next deciding tick: the instruments whose
+            // candidates turned `OBSERVING` now.
+            turned_observing = self.observing_instruments(Some(at.decision_at_ns()));
             stage_mark(clock, &mut stage_from, &mut report, "tick.scan")?;
             if !views.is_empty() {
                 report
@@ -4938,6 +5073,13 @@ impl Runner {
             self.boot_views_due = false;
             self.withheld.clear();
         }
+        // A refused commit restored the scan: what this tick owed is owed
+        // again (the candidates it turned `OBSERVING` were restored away, and
+        // a view of their instruments decides their discovery again).
+        if report.refused.is_some() {
+            self.followups.extend(due_followups);
+        }
+        self.followups.extend(turned_observing);
 
         report.liquidity_floors = std::mem::take(&mut self.floors_set);
         report.x1_floors = std::mem::take(&mut self.x1_set);
@@ -5656,7 +5798,62 @@ impl Runner {
         {
             self.market_events.insert(view.instrument.clone(), at_ns);
         }
+        // The HOT demand's precedence hints (`hot_set.rs`): a view that does
+        // not know one keeps the last one known.
+        let hints = super::discovery::view_hints(view);
+        if let Some(atr) = hints.atr {
+            self.view_atr.insert(view.instrument.clone(), atr);
+        }
+        if let Some(lines) = hints.setup_lines {
+            self.setup_lines.insert(view.instrument.clone(), lines);
+        }
         refused
+    }
+
+    /// What the HOT demand states of `record` beside its tier
+    /// (`hot_set.rs`, "Precedence inside a rank"; lead 46, 2026-10-12): the
+    /// instrument's latest ATR, the capital rank of its pair as the planner
+    /// reads it ([`super::plan::rank_of`]: the pinned `setup_priority` row of
+    /// the deployed package's variant; `None` for a pair the table does not
+    /// rank or a package that is not a setup package), and the entry line its
+    /// judged day published for its pair (`OBSERVING` candidates only use it).
+    pub fn demand_hints(&self, record: &CandidateRecord) -> CandidateHints {
+        let id = record.id();
+        let instrument = id.instrument_id();
+        let pair = self
+            .active
+            .members
+            .get(id.strategy_id())
+            .filter(|member| {
+                member.verified.compiled.frozen.ir.identity.version == id.strategy_version()
+            })
+            .and_then(|member| {
+                let compiled = &member.verified.compiled;
+                let rule = compiled
+                    .frozen
+                    .ir
+                    .discovery
+                    .policy_ref
+                    .as_ref()
+                    .and_then(DiscoveryRule::of)
+                    .filter(|rule| rule.kind() == DiscoveryKind::Setups)?;
+                let pair = rule.pair_of_scope(id.structural_scope())?;
+                Some((compiled, pair))
+            });
+        CandidateHints {
+            atr: self.view_atr.get(instrument).copied(),
+            setup_rank: pair.and_then(|(compiled, (setup, timing))| {
+                super::plan::rank_of(self.setup_priority.as_ref(), compiled, setup, timing)
+                    .ok()
+                    .flatten()
+            }),
+            setup_line: pair.and_then(|(_, pair)| {
+                self.setup_lines
+                    .get(instrument)
+                    .and_then(|lines| lines.get(&pair))
+                    .copied()
+            }),
+        }
     }
 
     /// The boot's views (module doc, "Boot" step 6): common truth's view at
@@ -5679,6 +5876,116 @@ impl Runner {
             {
                 continue;
             }
+            views.push(
+                self.composition
+                    .view(*market, instrument, 0, at_ns)
+                    .map_err(composition)?,
+            );
+        }
+        Ok(views)
+    }
+
+    /// [`TickReport::setups_not_healthy`] of `views`: each view whose
+    /// `STRUCTURE.SETUPS` fact is below `HEALTHY`, with the worst of the last
+    /// [`super::derive::SETUPS_WINDOW`] completed daily bars the store holds
+    /// (the fact's window).
+    fn note_setups_quality(&self, views: &[TruthView], report: &mut TickReport) {
+        let setups = CapabilityId(super::derive::SETUPS.to_owned());
+        let daily = CapabilityId("OHLCV.D1".to_owned());
+        for view in views {
+            let Some(quality) = view
+                .capabilities
+                .get(&setups)
+                .map(|state| state.quality)
+                .filter(|quality| *quality != Quality::Healthy)
+            else {
+                continue;
+            };
+            if !view.facts.contains_key(&setups) {
+                continue;
+            }
+            let bars: Vec<_> = self
+                .bars
+                .completed(&view.instrument, Timeframe::D1)
+                .collect();
+            let window = &bars[bars.len().saturating_sub(super::derive::SETUPS_WINDOW)..];
+            let Some(last) = window.last() else {
+                continue;
+            };
+            let day = |bar: &crate::composition::bars::CompletedBar<'_>| {
+                local_date(view.market, bar.bar.ts_ns())
+            };
+            let session = day(last);
+            let below = window
+                .iter()
+                .filter(|bar| bar.provenance.quality != Quality::Healthy)
+                .count();
+            // The worst bar: the most recent one of the lowest quality met.
+            let worst = window
+                .iter()
+                .filter(|bar| bar.provenance.quality != Quality::Healthy)
+                .max_by_key(|bar| (quality_rank(bar.provenance.quality), bar.bar.ts_ns()));
+            let route = view
+                .facts
+                .get(&daily)
+                .map_or("OHLCV.D1", |fact| fact.route.as_str());
+            let worst_said = worst.map_or_else(
+                || "no window bar below HEALTHY in the store".to_owned(),
+                |bar| {
+                    format!(
+                        "worst bar {} {} ({route} r{})",
+                        day(bar),
+                        bar.provenance.quality.code(),
+                        bar.provenance.revision
+                    )
+                },
+            );
+            report.setups_not_healthy.push(SetupsNotHealthy {
+                instrument: view.instrument.clone(),
+                market: view.market,
+                session,
+                quality,
+                detail: format!(
+                    "{} {} as of {session}: {worst_said}; {below}/{} window bars below HEALTHY",
+                    super::derive::SETUPS,
+                    quality.code(),
+                    window.len()
+                ),
+            });
+        }
+    }
+
+    /// The instruments of `OBSERVING` candidates — those that turned
+    /// `OBSERVING` at `at_ns` only, when given (module doc, "Scenario
+    /// follow-up").
+    fn observing_instruments(&self, at_ns: Option<i64>) -> BTreeSet<String> {
+        self.scan
+            .candidates()
+            .iter()
+            .filter(|record| record.state() == CandidateState::Observing)
+            .filter(|record| at_ns.is_none_or(|at| record.observing_at_ns() == Some(at)))
+            .map(|record| record.id().instrument_id().to_owned())
+            .collect()
+    }
+
+    /// Common truth's view at `at_ns` of each instrument `owed` that `carried`
+    /// does not carry and whose market is known, in id order (`delivery_seq`
+    /// 0: none is a delivery) — module doc, "Scenario follow-up".
+    fn followup_views(
+        &self,
+        owed: &BTreeSet<String>,
+        carried: &[TruthView],
+        at_ns: i64,
+    ) -> Result<Vec<TruthView>> {
+        let shown: BTreeSet<&str> = carried.iter().map(|v| v.instrument.as_str()).collect();
+        let mut views = Vec::new();
+        for instrument in owed {
+            if shown.contains(instrument.as_str()) {
+                continue;
+            }
+            let Some(market) = self.markets.get(instrument) else {
+                continue;
+            };
             views.push(
                 self.composition
                     .view(*market, instrument, 0, at_ns)
@@ -8624,6 +8931,7 @@ impl Runner {
                     } else {
                         Vec::new()
                     },
+                    overdue: false,
                 },
             );
         }
@@ -9009,10 +9317,11 @@ impl Runner {
             let Some(session) = session_on(calendar, run.session)? else {
                 continue;
             };
-            let closed = self
-                .closes
-                .get(market.code())
-                .is_some_and(|closed| *closed >= session.close_ns);
+            let closed = run.overdue
+                || self
+                    .closes
+                    .get(market.code())
+                    .is_some_and(|closed| *closed >= session.close_ns);
             if now.unix_ns < session.over_ns || !closed {
                 continue;
             }
@@ -9807,6 +10116,19 @@ fn drain_into(truth: &mut RuntimeComposition, bars: &mut BarStore, at: i64) -> R
         let _ = bars.observe(view);
     }
     Ok(())
+}
+
+/// How far below `HEALTHY` a quality is, for naming a window's worst bar:
+/// a value nobody may assert (`CONFLICTED`) is the worst, then one not
+/// delivered or not supplied, then a stale one, then a degraded one.
+const fn quality_rank(quality: Quality) -> u8 {
+    match quality {
+        Quality::Healthy => 0,
+        Quality::Degraded => 1,
+        Quality::Stale => 2,
+        Quality::Missing | Quality::Unsupported => 3,
+        Quality::Conflicted => 4,
+    }
 }
 
 /// Closes `market`'s session at `close_ns` in the scratch composition.

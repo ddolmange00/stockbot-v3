@@ -634,6 +634,7 @@ async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
             instrument_id: id.clone(),
             us_venue: us_venues.get(id).copied(),
             ws_held: ws.iter().any(|held| held.eq_ignore_ascii_case(id)),
+            book_due: true,
         })
         .collect();
     tracing::info!(

@@ -1959,10 +1959,21 @@ pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec
         if hot.market() == MarketId::Us && us_venue.is_none() {
             continue;
         }
+        // Every claim of it an `OBSERVING` candidate's: no boundary book
+        // (`TapeTarget::book_due`).
+        let observing_only = demands
+            .iter()
+            .filter(|demand| demand.instrument_id.as_str() == ticker)
+            .all(|demand| {
+                demand.reason == DemandReason::EntryNearCandidate
+                    && crate::hot_demand::urgency_tier(demand.urgency)
+                        == Some(crate::hot_demand::PRIORITY_OBSERVING)
+            });
         targets.push(TapeTarget {
             instrument_id: ticker.to_string(),
             us_venue,
             ws_held: granted.contains(ticker),
+            book_due: !observing_only,
         });
     }
     targets

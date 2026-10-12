@@ -109,7 +109,7 @@ pub const PREVIEW_REFRESH_NS: i64 = 10 * 60 * 1_000_000_000;
 const PREVIEW_PASS: &str = "PASS";
 
 /// The kinds a row may state (module doc).
-pub const KINDS: [&str; 16] = [
+pub const KINDS: [&str; 17] = [
     "UNIVERSE_EXCLUDED",
     "ADD_BLOCK",
     "ESCALATION",
@@ -126,6 +126,11 @@ pub const KINDS: [&str; 16] = [
     "PRODUCER_REFUSAL",
     "RECORDER",
     PREVIEW_KIND,
+    // Lead 46, 2026-10-12: a lane the discovery skipped because its
+    // `STRUCTURE.SETUPS` fact is below HEALTHY (`runner.rs`
+    // `SetupsNotHealthy`): code = the fact's quality, detail = the judged day
+    // and the window's worst bar.
+    "SETUPS_NOT_HEALTHY",
 ];
 
 /// The Arrow schema of `runner_observations.v1`.
@@ -263,6 +268,13 @@ pub fn rows_of(report: &TickReport, places: &dyn Places) -> Vec<Observation> {
             places.market_of(&item.instrument),
             Some(item.session),
         ));
+    }
+    for item in &report.setups_not_healthy {
+        let mut obs = row("SETUPS_NOT_HEALTHY");
+        obs.instrument = Some(item.instrument.clone());
+        obs.code = Some(item.quality.code().to_string());
+        obs.detail = Some(item.detail.clone());
+        out.push(placed(obs, Some(item.market), Some(item.session)));
     }
     for (account, blocks) in &report.add_blocks {
         for (instrument, why) in blocks {
