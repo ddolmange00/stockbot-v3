@@ -80,7 +80,7 @@ use stock_strategy::x1_floor::{ShareRow, X1Floor, kr_x1_floor, us_x1_floor};
 
 use super::liquidity_floor::{month_anchor, previous_session};
 use super::{CompositionError, Result};
-use crate::execution::share_actions::ShareActions;
+use crate::execution::share_actions::{ShareActions, UnresolvedAction};
 
 /// Sessions the RVOL baseline averages: the legacy `avg_volume_20` window.
 pub const BASELINE_SESSIONS: usize = 20;
@@ -138,6 +138,42 @@ pub enum RvolBaseline {
         sessions: usize,
         skipped: usize,
     },
+}
+
+/// New shares per old share between `day` and `session` (review E-X2): the
+/// product of the share factors of `actions` whose ex-date is after `day` and
+/// on or before `session` — what a volume (or a cumulative volume profile) of
+/// `day` is multiplied by to count in `session`'s shares. 1 with no ledger or
+/// no such action. Shared by every baseline over past sessions' volumes.
+#[allow(clippy::cast_precision_loss)]
+pub fn share_rebase(actions: Option<&ShareActions>, day: NaiveDate, session: NaiveDate) -> f64 {
+    actions.map_or(1.0, |actions| {
+        actions
+            .known
+            .iter()
+            .filter(|action| iso_date(&action.ex_date).is_some_and(|ex| day < ex && ex <= session))
+            .map(|action| action.share.factor.num() as f64 / action.share.factor.den() as f64)
+            .product()
+    })
+}
+
+/// The first share action of `actions` dated after `first` and on or before
+/// `session` that states no factor — a baseline over that window would mix
+/// two share counts, so it is no baseline (review E-X2).
+pub fn unresolved_share_action(
+    actions: Option<&ShareActions>,
+    first: NaiveDate,
+    session: NaiveDate,
+) -> Option<&UnresolvedAction> {
+    actions?
+        .unresolved
+        .iter()
+        .find(|action| iso_date(&action.date).is_some_and(|day| first < day && day <= session))
+}
+
+/// A ledger date (`YYYY-MM-DD`).
+fn iso_date(date: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
 }
 
 /// The KR X-1 floor of a session and what it read.
@@ -304,14 +340,7 @@ impl RegularSessionBook {
             };
         }
         let first = volumes.last().map_or(session, |(day, _)| *day);
-        let iso = |date: &str| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
-        let inside = |date: &str| iso(date).is_some_and(|day| first < day && day <= session);
-        if let Some(action) = actions.and_then(|actions| {
-            actions
-                .unresolved
-                .iter()
-                .find(|action| inside(&action.date))
-        }) {
+        if let Some(action) = unresolved_share_action(actions, first, session) {
             return RvolBaseline::NotReady {
                 reason: format!(
                     "a share action of {instrument} on {} inside the baseline window {first}..{session} \
@@ -322,26 +351,10 @@ impl RegularSessionBook {
                 skipped,
             };
         }
-        // New shares per old share of the actions after `day`, through `session`.
-        #[allow(clippy::cast_precision_loss)]
-        let rebase = |day: NaiveDate| -> f64 {
-            actions.map_or(1.0, |actions| {
-                actions
-                    .known
-                    .iter()
-                    .filter(|action| {
-                        iso(&action.ex_date).is_some_and(|ex| day < ex && ex <= session)
-                    })
-                    .map(|action| {
-                        action.share.factor.num() as f64 / action.share.factor.den() as f64
-                    })
-                    .product()
-            })
-        };
         #[allow(clippy::cast_precision_loss)]
         let total: f64 = volumes
             .iter()
-            .map(|(day, volume)| *volume as f64 * rebase(*day))
+            .map(|(day, volume)| *volume as f64 * share_rebase(actions, *day, session))
             .sum();
         #[allow(clippy::cast_precision_loss)]
         let mean_volume = total / BASELINE_SESSIONS as f64;
