@@ -349,7 +349,9 @@ pub fn vi_state_schema_v1() -> Schema {
 /// of each list are `stock_stream::ranks::LIST_FIELDS`, and a reader parses the text it needs;
 /// nothing is turned into `0`. `state` = `OK` (the line names an instrument) or `UNREADABLE`
 /// (the answer's line had no instrument code: written so a reader sees the answer was there).
-/// A failed call writes no row.
+/// `raw_ref` = where the collector kept the whole answer of an `UNREADABLE` line
+/// (`logs/rank_raw/<date>/<HHMMSS>-<board>-<list>.json` below its state directory), `NULL`
+/// otherwise. A failed call writes no row.
 pub fn rank_snap_schema_v1() -> Schema {
     Schema::new(vec![
         Field::new("market", DataType::Utf8, false),
@@ -365,6 +367,7 @@ pub fn rank_snap_schema_v1() -> Schema {
         Field::new("cum_turnover", DataType::Utf8, true),
         Field::new("strength", DataType::Utf8, true),
         Field::new("state", DataType::Utf8, false),
+        Field::new("raw_ref", DataType::Utf8, true),
         Field::new("pit_available_at_ns", DataType::Int64, false),
         Field::new("ingested_at_ns", DataType::Int64, false),
         Field::new("source_id", DataType::Utf8, false),

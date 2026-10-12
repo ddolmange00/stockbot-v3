@@ -1291,7 +1291,8 @@ impl Collector {
             (spec.market() == MarketId::Kr && !self.options.ranks.is_empty()).then(|| {
                 crate::ranks::run(
                     api.clone(),
-                    RankPoll::new(spec.clone(), self.options.ranks.clone()),
+                    RankPoll::new(spec.clone(), self.options.ranks.clone())
+                        .with_raw_dir(self.options.state_dir.join("logs").join("rank_raw")),
                     events_tx.clone(),
                     shutdown_rx.clone(),
                 )
