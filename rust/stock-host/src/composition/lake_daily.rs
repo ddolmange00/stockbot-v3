@@ -126,6 +126,31 @@
 //! `MISSING` or uncovered session changes nothing: the capability ages from
 //! the last bar and goes `STALE` on its own budget, never a zero bar.
 //!
+//! # Holes
+//!
+//! A session inside an instrument's lane — from its first row to its last —
+//! that a generation collected and holds no row, `NO_TRADE` or refusal for
+//! (`MISSING`), one the one-row-per-session rule kept no value for
+//! (`d1_session` rule 5, `SessionReport::unknown`) and one a corrected lane
+//! left with only a migrated row the lineage states missing (rule 7,
+//! `SessionReport::superseded_gaps`) is a hole in the lane (review E-X1,
+//! E2-1). The backfill decides by the gap it opens — the calendar days from
+//! the instrument's bar before it to its bar after it — against the setups
+//! scan's own break (`stock_data::edge::segments::DEFAULT_GAP_DAYS`, 20):
+//!
+//! * a longer gap (a halt, a ticker that names another issuer after it —
+//!   the measured US cases, AKTS 244 days) cuts the lane: its last hole
+//!   session is refused (`MISSING_RUN`, [`BarStore::refuse_session`]) and
+//!   the lane reads only what follows;
+//! * a shorter one (a day the source did not deliver) is noted
+//!   ([`BarStore::note_hole`]): no bar is hidden, every window over it reads
+//!   `DEGRADED` and names it — one missing day never drops an instrument out
+//!   of its long windows for months (SB-45).
+//!
+//! A row of the session the read defers (not yet knowable) is not a hole.
+//! Measured 2026-10-13 over the CURRENT lake: KR 0 holes in 1.36 M lane
+//! instrument-days; US 3,827 in 148 instruments, 5 of them in the universe.
+//!
 //! # The universe
 //!
 //! A daily partition holds whatever the lake's writers collected for the
@@ -151,6 +176,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{Datelike, Months, NaiveDate};
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
+use stock_data::edge::segments::DEFAULT_GAP_DAYS;
 use stock_data::error::KernelError;
 use stock_data::resample::session_interval;
 use stock_domain::arrow_schema::Timeframe;
@@ -306,6 +332,23 @@ impl DailyCoverage {
             .find(|(_, status)| **status == DayStatus::NoTrade)
             .map(|((_, date), _)| *date);
         traded.max(stated)
+    }
+
+    /// `instrument`'s collected sessions inside its lane — from its first row
+    /// to its last — that are `MISSING` (module doc, "Holes").
+    fn missing_in_lane(&self, instrument: &str) -> Vec<NaiveDate> {
+        let Some((first, last)) = self
+            .traded
+            .get(instrument)
+            .and_then(|dates| Some((*dates.first()?, *dates.last()?)))
+        else {
+            return Vec::new();
+        };
+        self.covered
+            .range(first..=last)
+            .map(|(date, _)| *date)
+            .filter(|date| self.status(instrument, *date) == DayStatus::Missing)
+            .collect()
     }
 
     /// Whether `instrument` has a row of `date`.
@@ -1284,10 +1327,25 @@ pub struct BackfillReport {
     /// Rows of a cut lane before its `valid_from` (`stock_lake::lane_cuts`, DAT-30): another
     /// security's bars under the ticker — not in the holder's history, never admitted.
     pub lane_cut_rows: usize,
+    /// Hole sessions noted (module doc, "Holes").
+    pub holes_noted: usize,
+    /// Lanes cut at a hole run longer than the gap rule (module doc, "Holes").
+    pub runs_cut: usize,
     /// The months read as of the instant rather than at `CURRENT`, or not
     /// measurable there ([`LakeDailyBackfill::read_as_of_generations`]);
     /// empty unless that mode is on.
     pub as_of: Vec<AsOfRead>,
+}
+
+/// Why a collected session with no row is a hole (module doc, "Holes").
+pub const MISSING_SESSION: &str = "MISSING: 수집된 세션에 행·NO_TRADE 없음";
+/// Why a rule 7 session is a hole.
+pub const SUPERSEDED_GAP: &str =
+    "D1_SUPERSEDED_GAP: 정정된 레인에 lineage 가 MISSING 으로 적은 이관 행만 남음";
+
+/// Days since 1970-01-01 → the date; `None` out of range.
+fn epoch_day(day: i64) -> Option<NaiveDate> {
+    NaiveDate::from_ymd_opt(1970, 1, 1)?.checked_add_signed(chrono::Duration::days(day))
 }
 
 impl BackfillReport {
@@ -1568,6 +1626,10 @@ impl LakeDailyBackfill {
             daily: 0,
             weekly: 0,
         };
+        // Rows the read defers, and the rule 5 / rule 7 sessions, for the
+        // holes (module doc).
+        let mut pending: BTreeSet<(String, NaiveDate)> = BTreeSet::new();
+        let mut hole_sessions: BTreeMap<String, BTreeMap<NaiveDate, String>> = BTreeMap::new();
         let mut month = history.from.with_day(1).ok_or_else(|| {
             SourceError::Contract(format!("{} has no first of the month", history.from))
         })?;
@@ -1687,6 +1749,7 @@ impl LakeDailyBackfill {
                     Ok(fact) => fact,
                     // Not knowable yet: the live feed's, refused or not.
                     Err(_) if ingested_at_ns > read_ns => {
+                        pending.insert((row.instrument_id.clone(), date));
                         deferred += 1;
                         continue;
                     }
@@ -1699,6 +1762,7 @@ impl LakeDailyBackfill {
                 };
                 off_open.note(date, label);
                 if fact.ingested_at_ns > read_ns {
+                    pending.insert((row.instrument_id.clone(), date));
                     deferred += 1;
                     continue;
                 }
@@ -1734,6 +1798,29 @@ impl LakeDailyBackfill {
                 read,
                 left.scope(&history.instruments),
             ));
+            let in_range = |instrument: &str, day: i64| {
+                epoch_day(day).filter(|date| {
+                    history.instruments.contains(instrument)
+                        && history.from <= *date
+                        && *date <= history.to
+                })
+            };
+            for unknown in &committed.sessions.unknown {
+                if let Some(date) = in_range(&unknown.instrument_id, unknown.day) {
+                    hole_sessions
+                        .entry(unknown.instrument_id.clone())
+                        .or_default()
+                        .insert(date, format!("D1_SESSION_UNKNOWN: {}", unknown.reason));
+                }
+            }
+            for gap in &committed.sessions.superseded_gaps {
+                if let Some(date) = in_range(&gap.instrument_id, gap.day) {
+                    hole_sessions
+                        .entry(gap.instrument_id.clone())
+                        .or_default()
+                        .insert(date, SUPERSEDED_GAP.to_owned());
+                }
+            }
             sessions.absorb(committed.sessions);
             // The generation's rows go before its days are admitted.
             drop(committed.rows);
@@ -1742,6 +1829,48 @@ impl LakeDailyBackfill {
             month = month.checked_add_months(Months::new(1)).ok_or_else(|| {
                 SourceError::Contract(format!("the month after {month} is not representable"))
             })?;
+        }
+        // Holes (module doc): cut a long gap, note a short one.
+        let mut holes_noted = 0;
+        let mut runs_cut = 0;
+        for instrument in &history.instruments {
+            let mut found = hole_sessions.remove(instrument).unwrap_or_default();
+            for date in coverage.missing_in_lane(instrument) {
+                if !pending.contains(&(instrument.clone(), date)) {
+                    found
+                        .entry(date)
+                        .or_insert_with(|| MISSING_SESSION.to_owned());
+                }
+            }
+            let rows = coverage.traded.get(instrument);
+            for (date, reason) in &found {
+                let before = rows.and_then(|rows| rows.range(..*date).next_back().copied());
+                let after = rows.and_then(|rows| rows.range(*date..).next().copied());
+                let gap = match (before, after) {
+                    (Some(before), Some(after)) => (after - before).num_days(),
+                    _ => 0,
+                };
+                if gap > DEFAULT_GAP_DAYS {
+                    // One cut per run, at its last hole: the lane reads from
+                    // the bar after it.
+                    let last_of_run = after.is_some_and(|after| {
+                        found.range(*date..after).next_back().map(|(last, _)| last) == Some(date)
+                    });
+                    if last_of_run {
+                        let (before, after) = (before.unwrap_or(*date), after.unwrap_or(*date));
+                        bars.refuse_session(
+                            instrument,
+                            market,
+                            *date,
+                            0,
+                            &format!("MISSING_RUN: {before}~{after} 사이 {gap}일 공백 ({reason})"),
+                        );
+                        runs_cut += 1;
+                    }
+                } else if bars.note_hole(instrument, market, *date, reason) {
+                    holes_noted += 1;
+                }
+            }
         }
         Ok(BackfillReport {
             restated,
@@ -1754,6 +1883,8 @@ impl LakeDailyBackfill {
             sessions,
             refused,
             lane_cut_rows,
+            holes_noted,
+            runs_cut,
             as_of: {
                 if let Some(reads) = &self.as_of
                     && let Ok(mut reads) = reads.lock()

@@ -81,7 +81,7 @@ use stock_host::composition::derive::{
 };
 use stock_host::composition::derive_basis::PriceBasisBook;
 use stock_host::composition::derive_regime;
-use stock_host::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
+use stock_host::composition::lake_daily::{DailyHistory, LakeDailyBackfill, MISSING_SESSION};
 use stock_host::composition::{
     Admission, BarStore, BootDocument, BootInputs, CalendarInput, IngestClock, KrCalendarInput,
     RuntimeComposition, TruthView, session_revision,
@@ -839,6 +839,18 @@ impl World {
         routes: &[(&str, &str, &str)],
         facts: &[&str],
     ) -> World {
+        World::holding_with(rows, daily, routes, facts, &[])
+    }
+
+    /// [`World::holding_on`] whose generations state `lineage` too (each
+    /// entry in the partition of its date's month).
+    fn holding_with(
+        rows: &[BarRow],
+        daily: usize,
+        routes: &[(&str, &str, &str)],
+        facts: &[&str],
+        lineage: &[String],
+    ) -> World {
         let lake = Temp::new();
         let mut partitions: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
         for row in rows {
@@ -850,11 +862,22 @@ impl World {
         }
         let mut writer = LakeWriter::new(&lake.0, "fixture-derive");
         for (partition, rows) in partitions {
+            let month = partition.rsplit('=').next().unwrap_or_default().to_string();
+            let source_revisions = lineage
+                .iter()
+                .filter(|entry| {
+                    entry
+                        .split(':')
+                        .nth(2)
+                        .is_some_and(|day| day.starts_with(&month))
+                })
+                .cloned()
+                .collect();
             writer
                 .commit(&CommitUnit {
                     partition,
                     rows,
-                    source_revisions: Vec::new(),
+                    source_revisions,
                 })
                 .expect("committed");
         }
@@ -4999,4 +5022,94 @@ fn regime_and_breadth_are_the_kernels_over_the_benchmark_and_the_universe() {
         )
         .expect("derived");
     assert!(on(&again, "kr-regime").is_empty() && on(&again, "kr-breadth").is_empty());
+}
+
+// ── holes (review E-X1) ─────────────────────────────────────────────────────
+
+/// A session the source collected and did not deliver (review E-X1,
+/// `lake_daily.rs` "Holes"): one missing day inside the lane hides no bar, but
+/// every window over it reads `DEGRADED` and names it — the daily ATR fact
+/// included; a 25-session gap (over the 20-day rule) cuts the lane at its last
+/// missing session, so the lane reads only what follows.
+#[test]
+fn a_missing_day_degrades_its_windows_and_a_long_gap_cuts_the_lane() {
+    const SHORT: &str = "KRX:200001";
+    const LONG: &str = "KRX:200002";
+    let last = "2025-06-30";
+    let days = days_ending(last, 85);
+    let series = |n: usize| -> Vec<Row> {
+        (0..n as i64)
+            .map(|k| {
+                let close = 10_000 + 7 * k + (k % 9) * 11;
+                bar_row(close - 20, close, 30, 50_000)
+            })
+            .collect()
+    };
+    // SHORT: the last 40 sessions but its 26th; LONG: 30, a gap of 25, 30.
+    let short_days: Vec<NaiveDate> = days[45..]
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| *k != 25)
+        .map(|(_, day)| *day)
+        .collect();
+    let missing_day = days[45 + 25];
+    let long_days: Vec<NaiveDate> = days[..30].iter().chain(&days[55..]).copied().collect();
+    let mut lake = rows(SHORT, &short_days, &series(short_days.len()));
+    lake.extend(rows(LONG, &long_days, &series(long_days.len())));
+    let lineage: Vec<String> = days
+        .iter()
+        .map(|day| format!("coverage:D1:{day}:krx_openapi:ALL"))
+        .collect();
+    let mut world =
+        World::holding_with(&lake, derived::SETUPS_WINDOW, &ROUTES, &DECLARED, &lineage);
+    let evening = kst(last, 20, 0);
+    world.until(evening);
+
+    // The short hole: noted, nothing hidden, every window over it degraded.
+    let held = world.bars.completed_len(SHORT, Timeframe::D1);
+    assert_eq!(held, 39);
+    assert_eq!(
+        world.bars.holes_in(SHORT, Timeframe::D1, 0..held),
+        vec![(missing_day, MISSING_SESSION)]
+    );
+    let whole = world
+        .bars
+        .input_window(SHORT, Timeframe::D1, 0..held)
+        .expect("a window");
+    assert_eq!(whole.quality, Quality::Degraded);
+    let after = world
+        .bars
+        .input_window(SHORT, Timeframe::D1, 25..held)
+        .expect("a window after the hole");
+    assert_eq!(after.quality, Quality::Healthy);
+    assert!(
+        world
+            .bars
+            .holes_in(SHORT, Timeframe::D1, 25..held)
+            .is_empty()
+    );
+    let out = world
+        .derivation(0)
+        .on_view(&view(MarketId::Kr, SHORT, evening, vec![]), &world.bars)
+        .expect("derived");
+    assert_eq!(one(&out, "kr-atr").quality, Quality::Degraded);
+
+    // The long gap: the lane cut at its last missing session.
+    let refused: Vec<(NaiveDate, String)> = world
+        .bars
+        .refused_sessions(LONG)
+        .map(|(session, why)| (session, why.to_string()))
+        .collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].0, days[54]);
+    assert!(
+        refused[0].1.starts_with("MISSING_RUN: "),
+        "{}",
+        refused[0].1
+    );
+    assert_eq!(world.bars.completed_len(LONG, Timeframe::D1), 30);
+    assert!(
+        world.bars.holes_in(LONG, Timeframe::D1, 0..30).is_empty(),
+        "a cut run is no hole"
+    );
 }

@@ -2306,9 +2306,10 @@ fn band_keys(datum: Datum, prefix: &str, band: &Band) -> Result<Datum> {
         .code(&conf_key(prefix, "kinds"), &kinds.join("+")))
 }
 
-/// The bars of `range` on `timeframe` that are not `HEALTHY`, as one
-/// `conf_degraded` cause — the timeframe, the worst quality, how many and the
-/// latest one's end (market-local) — or `None` when all are healthy.
+/// The bars of `range` on `timeframe` that are not `HEALTHY` and the holes
+/// inside it, as one `conf_degraded` cause — the timeframe, the worst
+/// quality, how many and the latest one's end (market-local); the holes, how
+/// many and the latest with why — or `None` when the window is whole.
 fn quality_cause(
     bars: &BarStore,
     instrument: &str,
@@ -2330,16 +2331,30 @@ fn quality_cause(
             latest = Some(done.provenance.occurred_at_ns);
         }
     }
-    let at = local_datetime(latest?, market_tz(market));
-    let when = match timeframe {
-        Timeframe::D1 | Timeframe::W1 => at.format("%Y-%m-%d").to_string(),
-        _ => at.format("%Y-%m-%d %H:%M").to_string(),
-    };
-    Some(format!(
-        "{} {} ×{count} (최근 {when})",
-        timeframe.code(),
-        worst.code()
-    ))
+    let mut parts = Vec::new();
+    if let Some(latest) = latest {
+        let at = local_datetime(latest, market_tz(market));
+        let when = match timeframe {
+            Timeframe::D1 | Timeframe::W1 => at.format("%Y-%m-%d").to_string(),
+            _ => at.format("%Y-%m-%d %H:%M").to_string(),
+        };
+        parts.push(format!(
+            "{} {} ×{count} (최근 {when})",
+            timeframe.code(),
+            worst.code()
+        ));
+    }
+    // The sessions the source did not deliver inside the window (`bars.rs`,
+    // "Holes"): no bar, so no quality above names them.
+    let holes = bars.holes_in(instrument, timeframe, range);
+    if let Some((session, why)) = holes.last() {
+        parts.push(format!(
+            "{} 결손 세션 ×{} (최근 {session}: {why})",
+            timeframe.code(),
+            holes.len()
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// The evidence families folded, in a fixed order (`NONE` for none).
