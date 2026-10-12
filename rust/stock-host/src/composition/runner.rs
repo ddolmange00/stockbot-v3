@@ -8421,6 +8421,7 @@ impl Runner {
                         vi: self.quotes.vi(market, &instrument, now_ns),
                         // STR-31 v1.15-b: the latest scan's T4 entry hold.
                         entry_hold: self.entry_holds.contains(&instrument),
+                        warn_freeze: false,
                     },
                 );
             }

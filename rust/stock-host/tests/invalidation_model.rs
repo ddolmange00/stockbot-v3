@@ -705,6 +705,7 @@ impl Lot {
                                 last_active_ns: None,
                             },
                             entry_hold: false,
+                            warn_freeze: false,
                         },
                     )]),
                     new_risk_block: None,

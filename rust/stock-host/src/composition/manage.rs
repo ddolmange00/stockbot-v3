@@ -1089,6 +1089,12 @@ pub enum CancelReason {
     /// again only after a release bar under the `E × 1.01` re-check.
     #[serde(rename = "ENTRY_HOLD_WITHDRAWN")]
     EntryHoldWithdrawn,
+    /// `STRATEGY.md` §4-1 약화 · §7-1c "warn = 감자·유증 → 불타기 동결": a
+    /// 감자 or 유증 filing since the lot's entry
+    /// ([`InstrumentGates::warn_freeze`]) withdraws its resting new legs — a
+    /// ladder leg, the main entry, a ⑥.5 add — and the lot is kept.
+    #[serde(rename = "DISCLOSURE_WARN_FREEZE")]
+    DisclosureWarnFreeze,
 }
 
 impl CancelReason {
@@ -1104,6 +1110,7 @@ impl CancelReason {
             CancelReason::AddWindowClosed => "ADD_WINDOW_CLOSED",
             CancelReason::AddViHalt => "ADD_VI_HALT",
             CancelReason::EntryHoldWithdrawn => "ENTRY_HOLD_WITHDRAWN",
+            CancelReason::DisclosureWarnFreeze => "DISCLOSURE_WARN_FREEZE",
         }
     }
 }
@@ -1218,6 +1225,13 @@ pub struct InstrumentGates {
     /// latest scan of its view, `Scan::entry_hold_pressed`) — a ladder
     /// profile lot's unfilled leg 1 is withdrawn ([`withdraw_held_entry`]).
     pub entry_hold: bool,
+    /// `STRATEGY.md` §4-1 약화 · §7-1c: a 감자 or 유증 filing since the entry
+    /// of the instrument's lot (`disclosure.rs` `ExitMemo::freeze_trigger`).
+    /// Its new legs are frozen — the runner's add block holds every send
+    /// ([`AccountGates::add_blocks`] `DISCLOSURE_WARN_FREEZE`) — and the
+    /// clock withdraws the resting ones (`DISCLOSURE_WARN_FREEZE`); the lot
+    /// is kept, never sold for it.
+    pub warn_freeze: bool,
 }
 
 impl InstrumentGates {
@@ -1232,6 +1246,7 @@ impl InstrumentGates {
             why: ViUnknown::NoSource,
         },
         entry_hold: false,
+        warn_freeze: false,
     };
 }
 
@@ -11005,6 +11020,7 @@ mod tests {
             last_active_ns: None,
         },
         entry_hold: false,
+        warn_freeze: false,
     };
 
     /// Every row of the gate table, protective first: nothing but the session

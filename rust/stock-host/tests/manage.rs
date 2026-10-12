@@ -677,6 +677,7 @@ impl Harness {
                     last_active_ns: None,
                 },
                 entry_hold: false,
+                warn_freeze: false,
             },
         );
         let batch = self.manage.open_entry(
@@ -4671,6 +4672,30 @@ fn an_unknown_or_active_vi_holds_the_add_and_withdraws_a_working_one() {
     h.instrument(INSTRUMENT).vi = ViState::Active;
     let halted = h.clock(h.at(0, "10:16:00"));
     assert_eq!(cancels(&halted), vec![(intent, CancelReason::AddViHalt)]);
+}
+
+/// `STRATEGY.md` §7-1c "warn = 감자·유증 → 불타기 동결" (review C1): under a
+/// 감자·유증 filing since the entry — the runner's add block and
+/// `InstrumentGates::warn_freeze` — the next clock withdraws a working add
+/// `DISCLOSURE_WARN_FREEZE`, and the lot is kept: no sell.
+#[test]
+fn a_warn_filing_withdraws_a_working_add_and_keeps_the_lot() {
+    let (mut h, _lot) = pyramid_lot();
+    take_tp1(&mut h);
+    let add = h.bar_with(strong(0, 2, [1_610, 1_655, 1_605, 1_650]));
+    let intent = intent_of(&only_plan(&add).1);
+    h.submit(&intent, h.at(0, "09:45:05"));
+    h.account().add_blocks.insert(
+        INSTRUMENT.to_owned(),
+        "DISCLOSURE_WARN_FREEZE: rights_issue (severity -40) (§7-1c)".to_owned(),
+    );
+    h.instrument(INSTRUMENT).warn_freeze = true;
+    let frozen = h.clock(h.at(0, "10:00:00"));
+    assert_eq!(
+        cancels(&frozen),
+        vec![(intent, CancelReason::DisclosureWarnFreeze)]
+    );
+    assert!(plans(&frozen).is_empty(), "{:?}", frozen.outputs);
 }
 
 // ── the exit forecast's runner inputs (`forecast_inputs.rs`) ────────────────

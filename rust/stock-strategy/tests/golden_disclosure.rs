@@ -5,10 +5,13 @@
 //!    (2026-10-03): the legacy `classify_disclosure` of 534 titles (real DART
 //!    report names from the `acc_inputs.v1` KR snapshots and curated keyword
 //!    and reversal cases) must come out identical — category, severity,
-//!    keyword, block, warn, reversal. The §7-1 ⑤ exit verdict must be the
+//!    keyword, block, warn, reversal. The fixture's §7-1 ⑤ exit verdict is the
 //!    legacy `evaluate_news_invalidation` narrowed to the canon's seven
-//!    categories; the legacy default list differs from it exactly on
-//!    `dilutive_bond` and `unfaithful_disclosure`.
+//!    categories of 2026-10-05 (`canon_exit`); the legacy default list differs
+//!    from it exactly on `dilutive_bond` and `unfaithful_disclosure`. Since
+//!    2026-10-06 (51f87cd4, `STRATEGY.md` §4-1 약화 · §7-1c) the canon exits
+//!    on the block five of the seven only, and the warn two (감자·유증) weaken
+//!    the scenario instead: [`WARN_TWO`] splits the fixture's seven.
 //! 2. **Windows** — the legacy `assess_recent_disclosures(as_of)` cases: the
 //!    A11 gate agrees except where the legacy counts a filing dated on the
 //!    decision date itself (DAT-11: a date-only filing is used from the next
@@ -26,6 +29,11 @@ use stock_strategy::disclosure::{
 };
 
 const FIXTURE: &str = include_str!("fixtures/disclosure_parity.json");
+
+/// The warn two of `STRATEGY.md` §7-1c (감자·유증): in the fixture's seven,
+/// and since 51f87cd4 (2026-10-06) a weakening that freezes new legs, never an
+/// exit.
+const WARN_TWO: [&str; 2] = ["capital_reduction", "rights_issue"];
 
 #[derive(Deserialize)]
 struct Parity {
@@ -131,12 +139,28 @@ fn every_title_classifies_as_the_legacy_does() {
     }
 }
 
+/// The exit list is the fixture's seven less the warn two — the block five of
+/// `STRATEGY.md` §7-1c (51f87cd4) — and a title the seven exited on for 감자
+/// or 유증 no longer exits; the legacy list differs from the fixture's seven
+/// exactly on two.
 #[test]
-fn the_exit_list_is_the_canon_seven_and_differs_from_the_legacy_on_two() {
+fn the_exit_list_is_the_block_five_of_the_canon_seven() {
     let parity = parity();
-    let mut canon: Vec<&str> = EXIT_CATEGORIES.to_vec();
-    canon.sort_unstable();
-    assert_eq!(parity.canon_exit, canon);
+    let mut five: Vec<&str> = EXIT_CATEGORIES.to_vec();
+    five.sort_unstable();
+    let seven_less_warn: Vec<&str> = parity
+        .canon_exit
+        .iter()
+        .map(String::as_str)
+        .filter(|category| !WARN_TWO.contains(category))
+        .collect();
+    assert_eq!(five, seven_less_warn);
+    assert!(
+        WARN_TWO
+            .iter()
+            .all(|warn| parity.canon_exit.iter().any(|c| c.as_str() == *warn)),
+        "the fixture's seven hold the warn two"
+    );
     let extra: Vec<&String> = parity
         .legacy_exit
         .iter()
@@ -144,13 +168,18 @@ fn the_exit_list_is_the_canon_seven_and_differs_from_the_legacy_on_two() {
         .collect();
     assert_eq!(extra, ["dilutive_bond", "unfaithful_disclosure"]);
     let mut differing = 0;
+    let mut warned = 0;
     for row in &parity.titles {
+        let warn = WARN_TWO.contains(&row.category.as_str());
         assert_eq!(
             classify(&row.title).exits(),
-            row.canon_exit,
+            row.canon_exit && !warn,
             "{:?}",
             row.title
         );
+        if row.canon_exit && warn {
+            warned += 1;
+        }
         if row.legacy_exit != row.canon_exit {
             differing += 1;
             assert!(
@@ -161,6 +190,7 @@ fn the_exit_list_is_the_canon_seven_and_differs_from_the_legacy_on_two() {
         }
     }
     assert!(differing > 0, "the fixture shows the difference");
+    assert!(warned > 0, "the seven exited on 감자 or 유증 titles");
 }
 
 #[test]
@@ -298,13 +328,14 @@ fn a_filing_dated_on_or_after_the_decision_date_is_not_used() {
 }
 
 #[test]
-fn a_held_lot_leaves_on_the_seven_filed_since_its_entry() {
+fn a_held_lot_leaves_on_the_block_five_filed_since_its_entry() {
     let entered = Some(day("2026-09-30"));
     for (title, category) in [
-        ("주요사항보고서(유상증자결정)", "rights_issue"),
-        ("주요사항보고서(감자결정)", "capital_reduction"),
-        ("주권매매거래정지", "trading_halt"),
+        ("감사보고서(감사의견 거절)", "audit_rejection"),
         ("주요사항보고서(횡령ㆍ배임 혐의발생)", "embezzlement"),
+        ("상장폐지사유발생", "delisting"),
+        ("부도발생", "bankruptcy"),
+        ("주권매매거래정지", "trading_halt"),
     ] {
         let input = feed(
             "2026-06-01",
@@ -320,12 +351,44 @@ fn a_held_lot_leaves_on_the_seven_filed_since_its_entry() {
     let same_day = feed(
         "2026-06-01",
         "2026-10-02",
-        vec![filing("2026-09-30", "주요사항보고서(유상증자결정)", "S")],
+        vec![filing("2026-09-30", "주권매매거래정지", "S")],
     );
     assert!(matches!(
         exit_trigger(&same_day, monday(), entered),
         ExitTrigger::Exit(_)
     ));
+}
+
+/// `STRATEGY.md` §4-1 약화 · §7-1c (51f87cd4, 2026-10-06; review C1): a 감자
+/// or 유증 filing since the lot's entry — dated, or polled the same session —
+/// weakens the scenario and freezes the lot's new legs; it never exits the
+/// lot. Until 2026-10-06 it sold the whole lot at the market.
+#[test]
+fn warn_filing_freezes_adds_but_does_not_exit() {
+    let entered = Some(day("2026-09-30"));
+    let none = feed("2026-06-01", "2026-10-02", Vec::new());
+    // Entered at 09:30 on the decision day; the poll saw the filing at 10:00.
+    let today = Some(day("2026-10-05"));
+    let entered_at = Some(kst(9, 30));
+    for title in ["주요사항보고서(유상증자결정)", "주요사항보고서(감자결정)"]
+    {
+        let dated = feed(
+            "2026-06-01",
+            "2026-10-02",
+            vec![filing("2026-10-02", title, "W")],
+        );
+        assert_eq!(
+            exit_trigger(&dated, monday(), entered),
+            ExitTrigger::None,
+            "{title}"
+        );
+        let polls = [polled(title, "P", kst(10, 0))];
+        assert_eq!(
+            exit_trigger_polled(&none, &polls, monday(), today, entered_at, kst(10, 5)),
+            ExitTrigger::None,
+            "{title} polled"
+        );
+    }
 }
 
 #[test]
@@ -426,7 +489,7 @@ fn polls_block_but_never_clear_a_short_window() {
     ));
 }
 
-/// A lot entered at 09:30 leaves on a filing of the seven the poll saw at
+/// A lot entered at 09:30 leaves on a filing of the five the poll saw at
 /// 10:05 — at 10:05, not the next session; one seen at 09:00 was known when
 /// the lot was entered and is not news (its date-feed copy neither), unless
 /// the entry instant is unknown — then protection errs toward leaving.
@@ -435,7 +498,7 @@ fn a_polled_exit_fires_the_same_session_and_only_on_news_since_the_entry() {
     let entered = Some(day("2026-10-05"));
     let entered_at = Some(kst(9, 30));
     let none = feed("2026-06-01", "2026-10-02", Vec::new());
-    let news = [polled("주요사항보고서(감자결정)", "N", kst(10, 5))];
+    let news = [polled("주권매매거래정지", "N", kst(10, 5))];
     assert_eq!(
         exit_trigger_polled(&none, &news, monday(), entered, entered_at, kst(10, 4)),
         ExitTrigger::None
@@ -443,9 +506,13 @@ fn a_polled_exit_fires_the_same_session_and_only_on_news_since_the_entry() {
     assert!(matches!(
         exit_trigger_polled(&none, &news, monday(), entered, entered_at, kst(10, 5)),
         ExitTrigger::Exit(hit) if hit.filing == "N"
-            && hit.classification.category == "capital_reduction"
+            && hit.classification.category == "trading_halt"
     ));
-    let known = [polled("주요사항보고서(유상증자결정)", "K", kst(9, 0))];
+    let known = [polled(
+        "주요사항보고서(횡령ㆍ배임 혐의발생)",
+        "K",
+        kst(9, 0),
+    )];
     assert_eq!(
         exit_trigger_polled(&none, &known, monday(), entered, entered_at, kst(11, 0)),
         ExitTrigger::None
@@ -458,7 +525,11 @@ fn a_polled_exit_fires_the_same_session_and_only_on_news_since_the_entry() {
     let copied = feed(
         "2026-06-01",
         "2026-10-05",
-        vec![filing("2026-10-05", "주요사항보고서(유상증자결정)", "K")],
+        vec![filing(
+            "2026-10-05",
+            "주요사항보고서(횡령ㆍ배임 혐의발생)",
+            "K",
+        )],
     );
     let tuesday_open = kst(24 + 9, 0);
     assert_eq!(

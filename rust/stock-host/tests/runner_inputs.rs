@@ -840,6 +840,38 @@ fn a_polled_exit_filing_fires_the_exit_the_same_session() {
     );
 }
 
+/// `STRATEGY.md` §4-1 약화 · §7-1c (51f87cd4, 2026-10-06; review C1): a
+/// polled 유증 or 감자 filing since the entry never fires the exit — it
+/// weakens the scenario and freezes the lot's new legs instead.
+#[test]
+fn a_polled_warn_filing_never_exits() {
+    use stock_host::composition::disclosure::ExitMemo;
+    let calendar = calendar();
+    let entered = Some(date(SESSION));
+    let mut memo = ExitMemo::default();
+    let at = kst(SESSION, 11, 0);
+    for (lot, filing, title) in [
+        ("lot-1", "20260922000555", "주요사항보고서(유상증자결정)"),
+        ("lot-2", "20260922000666", "주요사항보고서(감자결정)"),
+    ] {
+        let warn = polled(filing, title, SESSION, at);
+        assert_eq!(
+            memo.exit_trigger(
+                lot,
+                None,
+                &[warn],
+                calendar.as_ref(),
+                MarketId::Kr,
+                CLEAN,
+                entered,
+                at
+            ),
+            None,
+            "{title}"
+        );
+    }
+}
+
 // ── the scan setup facts (`plan/impl/IMP-50-DATA.md` §19 A) ─────────────────
 
 /// Lists `tickers` in the US symbol master (Venue `NYS`, provider `kis`) from
