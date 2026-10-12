@@ -19,6 +19,9 @@
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price, RoundMode};
 
+use stock_domain::canonical::CorporateActionKind;
+
+use crate::adjust::resolve::ResolvedAction;
 use crate::error::KernelError;
 use crate::tick::{is_tick_aligned, round_to_market_tick};
 
@@ -125,9 +128,87 @@ pub fn marketable_buy_limit(
     })
 }
 
+/// The KRX reference price (기준가격) of a trading day, from the previous regular session's close
+/// (`previous_close`, raw basis — the price that traded, never a back-adjusted one) and the resolved corporate
+/// actions whose ex-date is that day (`ex_day_actions`: the instrument's [`ResolvedAction`]s with
+/// `ex_date == Some(day)`, resolved as of the decision instant, so a row not yet knowable is not among them).
+///
+/// The one place the reference price is decided (review D-5, lead 46 2026-10-13): `plan.rs` `chase_limit`
+/// (its upper-limit clamp) and the preflight band check both take [`kr_price_band`] of this value.
+///
+/// | action on the day | reference |
+/// |---|---|
+/// | none, a cash `DIVIDEND`, a `RENAME` | `previous_close` |
+/// | `SPLIT`, `REVERSE_SPLIT`, `BONUS_ISSUE`, `CAPITAL_REDUCTION`, `RIGHTS` with a factor | `previous_close × price_factor`, onto the nearest tick |
+/// | the same without a factor (`MISSING`, `CONFLICTED`, …) | `None` |
+/// | `MERGER`, `SPINOFF`, `DELIST` | `None` — KRX sets a relisted or changed listing's reference itself |
+///
+/// `None` = not known: the caller states it (`upper_limit_unknown`, `PriceBandUnknown`), never a guess. A day
+/// with no previous regular close (a new listing, 정리매매) has no call here at all.
+///
+/// `[U]` Two rules are read, not yet measured: that KRX does not move the reference for a cash dividend, and
+/// that a factor's product goes to the nearest tick. The golden against KIS's `stck_sdpr` (the 09:30
+/// `probe_price_limits` run, and an ex-date day when one comes) settles both.
+///
+/// # Errors
+///
+/// [`KernelError::InvalidParameter`] for `previous_close <= 0`, the factor arithmetic's
+/// [`KernelError::FactorOutOfRange`], and everything the tick table refuses.
+pub fn kr_reference_price(
+    previous_close: Price,
+    ex_day_actions: &[ResolvedAction],
+) -> Result<Option<Price>, KernelError> {
+    require_positive("previous_close", previous_close)?;
+    let mut raw = previous_close.raw();
+    let scale = previous_close.scale();
+    let mut moved = false;
+    for action in ex_day_actions {
+        match action.kind {
+            CorporateActionKind::Dividend | CorporateActionKind::Rename => {}
+            CorporateActionKind::Split
+            | CorporateActionKind::ReverseSplit
+            | CorporateActionKind::BonusIssue
+            | CorporateActionKind::CapitalReduction
+            | CorporateActionKind::Rights => {
+                let Some(factor) = action.price_factor.filter(|_| action.status.has_factor())
+                else {
+                    return Ok(None);
+                };
+                raw = factor.apply(raw, scale, scale)?;
+                moved = true;
+            }
+            CorporateActionKind::Merger
+            | CorporateActionKind::Spinoff
+            | CorporateActionKind::Delist => return Ok(None),
+        }
+    }
+    let reference = Fixed::new(raw, scale)?;
+    if !moved {
+        return Ok(Some(reference));
+    }
+    require_positive("reference", reference)?;
+    Ok(Some(round_to_market_tick(
+        MarketId::Kr,
+        reference,
+        RoundMode::Nearest,
+    )?))
+}
+
+/// The day's (상한가, 하한가) from its reference price ([`kr_reference_price`]); `None` when the reference is
+/// not known.
+///
+/// # Errors
+///
+/// As [`kr_limit_prices`].
+pub fn kr_price_band(reference: Option<Price>) -> Result<Option<(Price, Price)>, KernelError> {
+    reference.map(kr_limit_prices).transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adjust::ratio::Ratio;
+    use crate::adjust::resolve::FactorStatus;
 
     fn won(v: i64) -> Price {
         Fixed::new(v, 0).unwrap()
@@ -206,6 +287,105 @@ mod tests {
             marketable_buy_limit(MarketId::Us, usd4(5_000), 100, None).unwrap(),
             usd4(5_050)
         );
+    }
+
+    fn action(
+        kind: CorporateActionKind,
+        factor: Option<(i128, i128)>,
+        status: FactorStatus,
+    ) -> ResolvedAction {
+        ResolvedAction {
+            instrument_id: "KR-0000000001".to_string(),
+            kind,
+            ex_date: Some(20_741),
+            ex_date_derived: false,
+            record_date: None,
+            price_factor: factor.map(|(num, den)| Ratio::new(num, den).unwrap()),
+            status,
+            sources: vec!["test".to_string()],
+            rows: Vec::new(),
+            cum_close: None,
+            immaterial: Vec::new(),
+            held: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_reference_is_the_previous_close_unless_a_factor_moves_it() {
+        assert_eq!(
+            kr_reference_price(won(71_500), &[]).unwrap(),
+            Some(won(71_500))
+        );
+        let dividend = action(
+            CorporateActionKind::Dividend,
+            Some((99, 100)),
+            FactorStatus::SingleSource,
+        );
+        assert_eq!(
+            kr_reference_price(won(71_500), &[dividend]).unwrap(),
+            Some(won(71_500))
+        );
+        // 1:5 split: 71,500 / 5 = 14,300 (10-won band).
+        let split = action(
+            CorporateActionKind::Split,
+            Some((1, 5)),
+            FactorStatus::SingleSource,
+        );
+        assert_eq!(
+            kr_reference_price(won(71_500), &[split]).unwrap(),
+            Some(won(14_300))
+        );
+        // 5:1 consolidation: 71,500 × 5 = 357,500 (500-won band).
+        let merge = action(
+            CorporateActionKind::ReverseSplit,
+            Some((5, 1)),
+            FactorStatus::SingleSource,
+        );
+        assert_eq!(
+            kr_reference_price(won(71_500), &[merge]).unwrap(),
+            Some(won(357_500))
+        );
+        // A bonus issue of 0.5 new per share: 10,000 × 2/3 = 6,666.67 -> 6,667 -> the 10-won grid -> 6,670.
+        let bonus = action(
+            CorporateActionKind::BonusIssue,
+            Some((2, 3)),
+            FactorStatus::Agreed {
+                within_tolerance: false,
+            },
+        );
+        assert_eq!(
+            kr_reference_price(won(10_000), &[bonus]).unwrap(),
+            Some(won(6_670))
+        );
+    }
+
+    #[test]
+    fn an_unknown_reference_is_none_never_the_previous_close() {
+        let unfactored = action(
+            CorporateActionKind::Split,
+            None,
+            FactorStatus::Missing {
+                reason: "ratio".to_string(),
+            },
+        );
+        assert_eq!(
+            kr_reference_price(won(71_500), &[unfactored]).unwrap(),
+            None
+        );
+        let merger = action(
+            CorporateActionKind::Merger,
+            None,
+            FactorStatus::Unsupported {
+                reason: "x".to_string(),
+            },
+        );
+        assert_eq!(kr_reference_price(won(71_500), &[merger]).unwrap(), None);
+        assert_eq!(kr_price_band(None).unwrap(), None);
+        assert_eq!(
+            kr_price_band(Some(won(71_500))).unwrap(),
+            Some((won(92_900), won(50_100)))
+        );
+        assert!(kr_reference_price(won(0), &[]).is_err());
     }
 
     #[test]
