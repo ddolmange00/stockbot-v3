@@ -1,5 +1,6 @@
 //! IMP-60 composition; time, stop and readiness are explicit inputs.
 //! Transport receipt is never evidence of broker reconciliation.
+pub(crate) mod drain_left;
 pub(crate) mod durable;
 pub mod integrity;
 mod lease_keeper;
@@ -387,6 +388,8 @@ pub struct HostService {
     reconcile_requests: u64,
     /// [`Snapshot::shutdown_hold`].
     shutdown_hold: Option<String>,
+    /// How long a drain waits for the cancels it sent at its start (SB-48 3(a)).
+    drain_cancel_window_ns: i64,
     /// Runtime: the newest broker cash observation per account execd sent
     /// (`Wire::BrokerCash`). A process's own memory: a restarted runtime holds
     /// none until execd's next restatement, and a runner reads that absence
@@ -599,6 +602,7 @@ impl HostService {
             unacked_frames: 0,
             reconcile_requests: 0,
             shutdown_hold: None,
+            drain_cancel_window_ns: drain_left::DRAIN_CANCEL_WINDOW_NS,
             selected: None,
             host_observation: None,
             storage_checked: false,
@@ -607,6 +611,14 @@ impl HostService {
         };
         host.refresh_counts()?;
         host.observe(Vec::new(), now)?;
+        // SB-48 3(a): the orders the last drain left working, taken back by
+        // this boot's book — stated once on the log.
+        if kind == ServiceKind::Execd {
+            let durable = &host.durable;
+            drain_left::adopt(directory, durable.session_id(), now.unix_ns, |id| {
+                durable.knows_order(id).unwrap_or(false)
+            });
+        }
         trace("host_open");
         Ok(host)
     }
@@ -622,6 +634,13 @@ impl HostService {
         }
         self.selected = Some(selected);
         Ok(())
+    }
+
+    /// The drain's cancel window (SB-48 3(a)): `drain_left::DRAIN_CANCEL_WINDOW_NS`
+    /// (60 s) unless a driver states another — the deterministic drivers and
+    /// their tests run on nanosecond clocks.
+    pub fn set_drain_cancel_window_ns(&mut self, window_ns: i64) {
+        self.drain_cancel_window_ns = window_ns.max(0);
     }
 
     /// Moves the lease heartbeat off the calling thread (`lease_keeper.rs`).
@@ -2193,9 +2212,19 @@ impl HostService {
             self.shutdown_hold = None;
             return Ok(());
         };
-        self.shutdown_hold = self.shutdown_hold_for(step)?;
+        // SB-48 3(a): what the drain must still finish — working sells and,
+        // past the cancel window, unanswered cancels are left at the broker.
+        let cancel_window_over = self.fsm.plan().is_some_and(|plan| {
+            now.monotonic_ns.saturating_sub(plan.started_at_ns()) > self.drain_cancel_window_ns
+        });
+        let result = self.durable.drain_counts(cancel_window_over);
+        let pending = self.storage_result(result)?;
+        self.shutdown_hold = self.shutdown_hold_for(step, pending)?;
         if self.shutdown_hold.is_some() {
             return Ok(());
+        }
+        if step == ShutdownStep::ReconcilePendingBroker && self.fsm.kind() == ServiceKind::Execd {
+            self.record_drain_left(cancel_window_over, now);
         }
         match step {
             ShutdownStep::FlushDurable | ShutdownStep::PersistState => {
@@ -2216,15 +2245,40 @@ impl HostService {
             }
             _ => {}
         }
-        self.fsm
-            .complete_step(step, self.pending, now.monotonic_ns)?;
+        self.fsm.complete_step(step, pending, now.monotonic_ns)?;
         // Stop is pure; complete it immediately after release so the next tick
         // never tries to renew a lease which we deliberately relinquished.
         if step == ShutdownStep::ReleaseLease {
             self.fsm
-                .complete_step(ShutdownStep::Stop, self.pending, now.monotonic_ns)?;
+                .complete_step(ShutdownStep::Stop, pending, now.monotonic_ns)?;
         }
         Ok(())
+    }
+
+    /// SB-48 3(a): the orders this drain leaves working, written down for a
+    /// person and the next boot (`drain_left`). Never holds the drain.
+    fn record_drain_left(&self, cancel_window_over: bool, now: Time) {
+        let orders = match self.durable.drain_left_working(cancel_window_over) {
+            Ok(orders) => orders,
+            Err(error) => {
+                eprintln!("EXECD_DRAIN_RESULT unreadable: {error}");
+                return;
+            }
+        };
+        let started = self.fsm.plan().map_or(now.unix_ns, |plan| {
+            now.unix_ns
+                .saturating_sub(now.monotonic_ns.saturating_sub(plan.started_at_ns()))
+        });
+        let left = drain_left::DrainLeft {
+            schema: drain_left::DRAIN_LEFT_SCHEMA.to_owned(),
+            session_id: self.durable.session_id().to_owned(),
+            drain_started_at_ns: started,
+            drain_ended_at_ns: now.unix_ns,
+            result: drain_left::result_of(&orders),
+            orders,
+            adoption: None,
+        };
+        drain_left::record(&self.directory, &left, now.unix_ns);
     }
 
     /// Why `step` cannot complete now, named; `None` when it can.
@@ -2237,13 +2291,17 @@ impl HostService {
     ///   read and a reconcile against broker truth — and a condition that is
     ///   not met is named with its evidence, so a divergence the reconcile
     ///   found is what the drain reports.
-    fn shutdown_hold_for(&self, step: ShutdownStep) -> Result<Option<String>> {
+    fn shutdown_hold_for(
+        &self,
+        step: ShutdownStep,
+        pending: PendingWork,
+    ) -> Result<Option<String>> {
         if step.clears_pending_orders() || step == ShutdownStep::ReleaseLease {
-            if !self.pending.is_clear() {
+            if !pending.is_clear() {
                 return Ok(Some(format!(
                     "PENDING_WORK: {} orders or unresolved broker findings, {} capital \
                      reservations outstanding",
-                    self.pending.pending_orders, self.pending.capital_reservations
+                    pending.pending_orders, pending.capital_reservations
                 )));
             }
             let unacked = self.unacked_handoff()?;

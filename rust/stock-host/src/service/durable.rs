@@ -765,6 +765,114 @@ impl DurableExecution {
         })?)
     }
 
+    /// What a drain must still finish (SB-48 3(a), `service::drain_left`):
+    /// [`DurableExecution::counts`] without the orders a drain leaves working
+    /// — a working **sell** (`SUBMITTED`/`ACK`/`PARTIAL`: it keeps protecting
+    /// the lot) and, once `cancel_window_over`, a `PENDING_CANCEL` the broker
+    /// has not answered — nor, in the runtime, the reservations of the buys so
+    /// left (kept, never released, just not waited on). A sell in
+    /// `UNKNOWN_RECOVERY`, an unresolved reconcile, a buy still working, an
+    /// order not yet sent and a pending buy still hold the drain.
+    pub fn drain_counts(&self, cancel_window_over: bool) -> Result<PendingWork> {
+        let over = i64::from(cancel_window_over);
+        Ok(self.writer.read(|conn| {
+            let (orders, reservations): (u32, u32) = match self.kind {
+                ServiceKind::Runtime => (
+                    conn.query_row(
+                        "SELECT (SELECT count(*) FROM open_orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') \
+                         AND NOT ((side='SELL' AND state IN ('SUBMITTED','ACK','PARTIAL')) OR (state='PENDING_CANCEL' AND ?1=1))) \
+                         + (SELECT count(*) FROM pending_buys)",
+                        [over],
+                        |r| r.get(0),
+                    )?,
+                    conn.query_row(
+                        "SELECT count(*) FROM capital_reservations r WHERE r.state NOT IN ('REJECT','COMMITTED','RELEASED','EXPIRED') \
+                         AND NOT (?1=1 AND EXISTS (SELECT 1 FROM open_orders o WHERE o.account_id=r.account_id \
+                         AND o.scenario_id=r.scenario_id AND o.scenario_revision=r.scenario_revision \
+                         AND o.side='BUY' AND o.state='PENDING_CANCEL'))",
+                        [over],
+                        |r| r.get(0),
+                    )?,
+                ),
+                ServiceKind::Execd => (
+                    conn.query_row(
+                        "SELECT (SELECT count(*) FROM orders WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') \
+                         AND NOT ((side='SELL' AND state IN ('SUBMITTED','ACK','PARTIAL')) OR (state='PENDING_CANCEL' AND ?1=1))) \
+                         + (SELECT count(*) FROM execution_reconcile WHERE resolved_at_ns IS NULL)",
+                        [over],
+                        |r| r.get(0),
+                    )?,
+                    0,
+                ),
+                ServiceKind::Surface => return Err(invalid("unsupported service")),
+            };
+            Ok(PendingWork::new(orders, reservations))
+        })?)
+    }
+
+    /// Execd: the orders a drain leaves working (see [`Self::drain_counts`]),
+    /// each with why — `SELL_LEFT_WORKING` or `CANCEL_TIMEOUT_60S`.
+    pub fn drain_left_working(
+        &self,
+        cancel_window_over: bool,
+    ) -> Result<Vec<crate::service::drain_left::LeftOrder>> {
+        use crate::service::drain_left::{
+            CANCEL_TIMEOUT_60S, LeftOrder, SELL_LEFT_WORKING, note_of,
+        };
+        if self.kind != ServiceKind::Execd {
+            return Ok(Vec::new());
+        }
+        let over = i64::from(cancel_window_over);
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT order_id, broker_order_id, intent_id, account_id, instrument_id, side, order_kind, \
+                 qty_raw, qty_scale, limit_price_raw, price_scale, filled_qty_raw, state FROM orders \
+                 WHERE (side='SELL' AND state IN ('SUBMITTED','ACK','PARTIAL')) OR (state='PENDING_CANCEL' AND ?1=1) \
+                 ORDER BY order_id",
+            )?;
+            let rows = stmt
+                .query_map([over], |r| {
+                    let side: String = r.get(5)?;
+                    let state: String = r.get(12)?;
+                    let reason = if state == "PENDING_CANCEL" {
+                        CANCEL_TIMEOUT_60S
+                    } else {
+                        SELL_LEFT_WORKING
+                    };
+                    Ok(LeftOrder {
+                        order_id: r.get(0)?,
+                        broker_order_id: r.get(1)?,
+                        intent_id: r.get(2)?,
+                        account_id: r.get(3)?,
+                        instrument_id: r.get(4)?,
+                        note: note_of(reason, &side),
+                        side,
+                        order_kind: r.get(6)?,
+                        qty_raw: r.get(7)?,
+                        qty_scale: r.get(8)?,
+                        limit_price_raw: r.get(9)?,
+                        price_scale: r.get(10)?,
+                        filled_qty_raw: r.get(11)?,
+                        state,
+                        reason: reason.to_owned(),
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })?)
+    }
+
+    /// Execd: whether `order_id` is a row of its book.
+    pub fn knows_order(&self, order_id: &str) -> Result<bool> {
+        Ok(self.writer.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT count(*) FROM orders WHERE order_id=?1",
+                [order_id],
+                |r| r.get::<_, i64>(0),
+            )? > 0)
+        })?)
+    }
+
     /// Unacknowledged execution frames that carry more than a broker-truth
     /// restatement (`Wire::ExecutionTruth`, `Wire::ExecutionTruthRenewal`): the execution events, requests
     /// and handoffs a peer still has to act on. A frame that cannot be read
