@@ -629,8 +629,9 @@ fn e2e_02_a_cancel_ack_short_of_the_remainder_is_refused_by_both_books() {
 
 // ── 03 — lost ack, UNKNOWN_RECOVERY, reconcile ───────────────────────────────
 
-/// The acknowledgement is lost, both books freeze, and an **attributed**
-/// reconciliation is the only thing that moves them again.
+/// The acknowledgement is lost: the order book freezes, the lot — holding
+/// confirmed shares — keeps the buy unknown with its claim untouched (SB-50),
+/// and an **attributed** reconciliation is the only thing that settles it.
 ///
 /// Literals: the broker turns out to have filled the whole 100 at 98.00, so the
 /// position becomes 200 shares costing `10,000.00 + 100 × 98.00 = 19,800.00`,
@@ -707,7 +708,7 @@ fn e2e_03_lost_ack_reconciles_into_attributed_truth() {
         "the durable witness of the gap, so a restart does not read it as a deleted row"
     );
 
-    // ── position: the book freezes, then takes broker truth ──────────────
+    // ── position: the buy goes unknown, then broker truth settles it ─────
     let opened = ladder_lot();
     let pin_at_open = opened.pin().clone();
     let working = apply(
@@ -719,7 +720,7 @@ fn e2e_03_lost_ack_reconciles_into_attributed_truth() {
             max_qty: None,
         },
     );
-    let frozen = step(
+    let unknown = step(
         &working,
         PositionEvent::LostAck {
             ordering: ordering(3),
@@ -727,16 +728,19 @@ fn e2e_03_lost_ack_reconciles_into_attributed_truth() {
         },
     )
     .expect("lost ack");
-    assert_eq!(frozen.reason, ReasonCode::AwaitingReconcile);
-    assert!(frozen.intents.is_empty(), "a frozen book emits nothing");
-    let frozen = frozen.next;
-    assert_eq!(frozen.phase(), PositionPhase::UnknownRecovery);
-    assert_eq!(frozen.reservation().saga(), SagaState::Unknown);
-    assert_eq!(frozen.qty(), shares(OPEN_QTY), "nothing moved");
+    assert_eq!(unknown.reason, ReasonCode::AwaitingReconcile);
+    assert!(unknown.intents.is_empty(), "a lost ack sends nothing");
+    let unknown = unknown.next;
+    // SB-50: the lot holds confirmed shares, so it stays open with the buy
+    // unknown and its claim as it was.
+    assert_eq!(unknown.phase(), PositionPhase::Open);
+    assert!(unknown.has_unknown_buy());
+    assert_eq!(unknown.reservation(), working.reservation());
+    assert_eq!(unknown.qty(), shares(OPEN_QTY), "nothing moved");
 
     // A net snapshot is observation, never an allocation.
     let observation = step(
-        &frozen,
+        &unknown,
         PositionEvent::Reconciled {
             ordering: ordering(4),
             broker_truth: BrokerTruth::net_only(shares(200), price(9_900)),
@@ -745,17 +749,15 @@ fn e2e_03_lost_ack_reconciles_into_attributed_truth() {
     .expect("net-only reconcile");
     assert_eq!(observation.reason, ReasonCode::AwaitingReconcile);
     assert_eq!(
-        observation.next.phase(),
-        PositionPhase::UnknownRecovery,
+        observation.next.reservation(),
+        unknown.reservation(),
         "a net quantity cannot say which reservation filled"
     );
-    assert_eq!(
-        observation.next.reservation().saga(),
-        SagaState::RecoveryLock
-    );
+    assert!(observation.next.has_unknown_buy());
+    assert_eq!(observation.next.qty(), shares(OPEN_QTY));
 
     let attributed = step(
-        &frozen,
+        &unknown,
         PositionEvent::Reconciled {
             ordering: ordering(5),
             broker_truth: BrokerTruth {

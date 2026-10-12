@@ -2468,6 +2468,17 @@ fn on_reconciled(
         ));
     }
 
+    // SB-50: a held lot's unknown buy kept its claim in its own saga
+    // (`on_lost_ack`). The attributed truth that answers it settles the claim
+    // as a recovery does — every live order named, or the lock retained and
+    // the lot in recovery — so a buy the broker cancelled does not stay
+    // claimed (rel7: the claim was never settled).
+    if state.has_unknown_buy() && reservation.saga().can_transition(SagaState::Unknown) {
+        reservation = reservation
+            .transition(SagaState::Unknown)?
+            .transition(SagaState::RecoveryLock)?;
+    }
+
     // An order counted twice would inflate both totals. Refused before a
     // single share is accumulated, so a corrupt allocation cannot half-apply.
     for (position, allocation) in truth.orders.iter().enumerate() {

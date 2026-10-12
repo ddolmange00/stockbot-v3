@@ -1528,7 +1528,9 @@ fn invalidation_after_the_starter_exits_it() {
 }
 
 /// A partial leg fill, its cancel and a lost answer: nothing is released
-/// early and nothing new goes out.
+/// early and nothing new goes out. The lot holds the starter's shares, so the
+/// leg goes unknown and the lot stays open (SB-50): its sells still go, every
+/// buy is held `UNKNOWN_BUY`.
 #[test]
 fn partial_cancel_and_unknown_release_nothing_early() {
     let mut lot = Lot::starter_filled();
@@ -1551,15 +1553,21 @@ fn partial_cancel_and_unknown_release_nothing_early() {
         kst(10, 12, 0),
     );
     lot.exec(vec![lost]);
-    assert_eq!(lot.state().phase(), PositionPhase::UnknownRecovery);
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    assert!(lot.state().has_unknown_buy());
     assert_eq!(lot.state().reservation().reserved_qty(), shares(61));
-    // A leg price and a trigger change nothing.
+    // A leg price (leg3 arms at 9,800) and a trigger change nothing.
     let quiet = lot.mark(9_800, kst(10, 13, 0));
     assert!(
         !quiet
             .outputs
             .iter()
             .any(|output| matches!(output, ManageOutput::Plan { .. })),
+        "{:?}",
+        quiet.outputs
+    );
+    assert!(
+        holds(&quiet).contains(&(Cause::LadderLeg, HoldReason::UnknownBuy)),
         "{:?}",
         quiet.outputs
     );
@@ -1582,17 +1590,18 @@ fn partial_cancel_and_unknown_release_nothing_early() {
             .outputs
             .contains(&ManageOutput::Candidate(CandidateMove::TriggerReleased {
                 candidate: candidate(),
-                reason: HoldReason::UnknownRecovery.code(),
+                reason: HoldReason::UnknownBuy.code(),
             }))
     );
     assert_eq!(lot.state().reservation().reserved_qty(), shares(61));
 }
 
-/// A leg's lost answer is resolved by the leg's own broker truth: the lot
-/// leaves `UNKNOWN_RECOVERY` with the starter's shares committed and the leg's
-/// remainder still claimed. Broker truth that bought new leg shares beside
-/// the starter's cannot be priced from the leg's average alone: the lot stays
-/// recovering, its claim untouched, and the answer is escalated.
+/// A leg's lost answer is resolved by the leg's own broker truth: the leg is
+/// no longer unknown, the starter's shares committed and the leg's remainder
+/// still claimed. Broker truth that bought new leg shares beside the
+/// starter's cannot be priced from the leg's average alone: the leg stays
+/// unknown, the lot open (SB-50: its sells still go), its claim untouched,
+/// and the answer is escalated.
 #[test]
 fn a_leg_lost_answer_is_resolved_by_its_own_broker_truth() {
     let mut lot = Lot::starter_filled();
@@ -1609,7 +1618,8 @@ fn a_leg_lost_answer_is_resolved_by_its_own_broker_truth() {
         kst(10, 7, 0),
     );
     lot.exec(vec![lost]);
-    assert_eq!(lot.state().phase(), PositionPhase::UnknownRecovery);
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    assert!(lot.state().has_unknown_buy());
 
     let mut stuck = Lot::starter_filled();
     let leg = buy(&stuck.mark(9_900, kst(10, 6, 0))).intents[0]
@@ -1641,6 +1651,7 @@ fn a_leg_lost_answer_is_resolved_by_its_own_broker_truth() {
     );
     lot.exec(vec![truth]);
     assert_eq!(lot.state().phase(), PositionPhase::Open);
+    assert!(!lot.state().has_unknown_buy());
     assert_eq!(lot.state().qty(), shares(111));
     assert_eq!(lot.state().reservation().reserved_qty(), shares(111));
     assert_eq!(lot.state().reservation().committed_qty(), shares(111));
@@ -1660,7 +1671,8 @@ fn a_leg_lost_answer_is_resolved_by_its_own_broker_truth() {
         kst(10, 8, 0),
     );
     let batch = stuck.exec(vec![truth]);
-    assert_eq!(stuck.state().phase(), PositionPhase::UnknownRecovery);
+    assert_eq!(stuck.state().phase(), PositionPhase::Open);
+    assert!(stuck.state().has_unknown_buy());
     assert_eq!(stuck.state().qty(), shares(111));
     assert_eq!(stuck.state().reservation().reserved_qty(), shares(111));
     assert_eq!(
