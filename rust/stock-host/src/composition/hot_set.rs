@@ -268,7 +268,10 @@ pub fn demand_with(
     let mut pending_seen: BTreeMap<String, PendingSeen> = BTreeMap::new();
     let triggers: BTreeMap<&str, Timeframe> = scan
         .stepping_packages()
-        .map(|(strategy, ir)| (strategy, ir.entry.trigger_tf))
+        // The price conditions' timeframe (STR-32 WP2: `entry.price_tf`,
+        // else `trigger_tf`): the close a distance is measured from and the
+        // bar a pending entry is held for.
+        .map(|(strategy, ir)| (strategy, ir.entry.price_timeframe()))
         .collect();
     let mut entries = Vec::new();
     let mut unplaced = Vec::new();

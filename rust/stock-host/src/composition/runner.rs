@@ -10034,14 +10034,24 @@ fn setup_trigger_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
             continue;
         }
         depths.extend(regular(Timeframe::M15, SETUP_WAIT_SESSIONS));
-        let trigger = ir.entry.trigger_tf;
-        let sessions = if trigger == Timeframe::M1 {
-            1
-        } else {
-            SETUP_WAIT_SESSIONS
-        };
-        if trigger != Timeframe::M15 {
-            depths.extend(regular(trigger, sessions));
+        // The lattice's trigger lane, and STR-32 WP2's price and confirmation
+        // lanes (`entry.price_tf`, `entry.confirm_tf`) the same way: `M1` the
+        // current session only, any other the wait's sessions.
+        let lanes = [
+            Some(ir.entry.trigger_tf),
+            ir.entry.price_tf,
+            ir.entry.confirm_tf,
+        ];
+        for timeframe in lanes.into_iter().flatten() {
+            if timeframe == Timeframe::M15 {
+                continue;
+            }
+            let sessions = if timeframe == Timeframe::M1 {
+                1
+            } else {
+                SETUP_WAIT_SESSIONS
+            };
+            depths.extend(regular(timeframe, sessions));
         }
     }
     depths
