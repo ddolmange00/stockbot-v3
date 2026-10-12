@@ -400,6 +400,13 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
     - 합친 트리(probe d465c2eaa)에서 배열 길이 651개는 0 불일치였다.
     - 구조체 리터럴 검사는 9건을 보고했는데, 모두 알려진 enum 변형 오탐이다.
   - 컴파일은 아직 없다.
-- 보류 후보: 02 wk/02-a3parity **2b6c10f4c**(18816e2df 기준)다. 새 파일 둘(`stock-data/tests/golden_a3_real.rs`, 픽스처 `a3_real_parity.json` 1.3 MB, 103 사례)뿐이라 충돌이 없다.
+- 다음 묶음(리드 07:1x 결정, 맥북 golden_a3_real 1 passed): 02 wk/02-a3parity **2b6c10f4c**(18816e2df 기준)다. 새 파일 둘(`stock-data/tests/golden_a3_real.rs`, 픽스처 `a3_real_parity.json` 1.3 MB, 103 사례)뿐이라 충돌이 없다.
   - test_pykrx_containment는 stockbot·scripts·tests만 훑으므로 rust/ 픽스처는 그 대상 밖이다(33 확인).
   - 리드의 맥북 결과를 보고 통합 여부(오늘 밤 또는 다음 묶음)를 정한다.
+
+**Windows 게이트 실행 방식(07:1x)**: 07:12에 09:00 대기 백그라운드 셸이 메모리 위급으로 정리되었고, 그때 게이트는 아직 시작 전이었다. 정민님이 주무시는 동안 **리드 판단으로 1회성 예약 작업을 1번 썼다**.
+- 작업: `\33-gate-20261013`, 09:00:30 1회, Limited, Interactive.
+- 실행: Windows PowerShell 5.1 래퍼 `scratchpad\33-release\gate-task.ps1`(ASCII)가 실제 pwsh 7.6.6 경로로 gate.ps1을 실행한다.
+- 시작 조건: cargo 0, 여유 3 GB 이상.
+- 끝나면 status.txt에 `TASK EXIT`를 쓰고 스스로 해제한다.
+- 머리: 687ad254f(rel11 2422fd115 + b6 2c7fcdc44 drain 시험 고침).
