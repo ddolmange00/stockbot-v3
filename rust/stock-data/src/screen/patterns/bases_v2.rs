@@ -490,14 +490,14 @@ mod tests {
 
     #[test]
     fn a_flat_base_sits_within_fifteen_percent_after_an_advance() {
-        // 60 → 100, then 30 bars between 92 and 100, quiet at the end.
-        let mut legs = vec![(100.0, 60)];
+        // 70 → 60 (the swing low before), 60 → 100, then 30 bars between 92 and 100, quiet at the end.
+        let mut legs = vec![(60.0, 10), (100.0, 60)];
         for _ in 0..3 {
             legs.push((92.0, 5));
             legs.push((99.0, 5));
         }
         let n: usize = 1 + legs.iter().map(|l| l.1).sum::<usize>();
-        let bars = path(60.0, &legs, |i| if i + 10 >= n { 500.0 } else { 1_000.0 });
+        let bars = path(70.0, &legs, |i| if i + 10 >= n { 500.0 } else { 1_000.0 });
         let b = flat_base(&bars).expect("a flat base");
         assert!((b.pivot - 100.0 * 1.003).abs() < 0.5);
         assert!(b.depths[0] <= FLAT_MAX_DEPTH);
@@ -505,12 +505,20 @@ mod tests {
 
     #[test]
     fn a_double_bottom_is_a_w_in_an_uptrend_with_a_lighter_second_low() {
-        // 220 bars rising 50 → 100 (SMA200 rising, close over it), then W: 100 → 80 → 92 → 79 (a
+        // 55 → 45 (the swing low before), 220 bars rising to 100 (SMA200 rising, close over it), then
+        // W: 100 → 80 → 92 → 79 (a
         // shakeout of 1.25 %) → 88, the second leg on lighter volume.
-        let legs = [(100.0, 220), (80.0, 15), (92.0, 15), (79.0, 15), (88.0, 6)];
-        let n_first = 1 + 220 + 15;
+        let legs = [
+            (45.0, 10),
+            (100.0, 220),
+            (80.0, 15),
+            (92.0, 15),
+            (79.0, 15),
+            (88.0, 6),
+        ];
+        let n_first = 1 + 10 + 220 + 15;
         let bars = path(
-            50.0,
+            55.0,
             &legs,
             |i| if i > n_first + 15 { 600.0 } else { 1_000.0 },
         );
@@ -520,8 +528,15 @@ mod tests {
         assert!((b.pivot - 92.0 * 1.003).abs() < 0.5, "pivot {}", b.pivot);
         assert!(b.invalidation < 80.0);
         // A second low far under the first is no shakeout but a break.
-        let legs = [(100.0, 220), (80.0, 15), (92.0, 15), (70.0, 15), (80.0, 6)];
-        let bars = path(50.0, &legs, |_| 1_000.0);
+        let legs = [
+            (45.0, 10),
+            (100.0, 220),
+            (80.0, 15),
+            (92.0, 15),
+            (70.0, 15),
+            (80.0, 6),
+        ];
+        let bars = path(55.0, &legs, |_| 1_000.0);
         let e = double_bottom(&bars[..bars.len() - 1], &judged_closes(&bars)).expect_err("broke");
         assert!(e.contains(&"second_low_broke_the_first"), "{e:?}");
     }
