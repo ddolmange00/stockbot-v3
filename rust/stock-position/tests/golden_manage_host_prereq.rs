@@ -2218,3 +2218,200 @@ fn the_wire_refuses_a_deadline_beside_a_full_exit() {
         "corrupt position state: a lot whose full exit is in force carries no protection deadline"
     );
 }
+
+// ── SB-50: an unknown buy does not stop the held shares' protection ─────────
+//
+// `docs/research/2026-10-13-sb50-unknown-buy-design.md` (review D-1, lead 46
+// plan A). Written before the change: the tests that state the new rule fail
+// on the current reducer (a lost ack on any order freezes the lot); the
+// guards around it (a flat lot's buy, a sell) pass and must keep passing.
+
+/// The held lot of `lot_with_working_rung` after the rung's ack was lost.
+fn lot_with_unknown_rung() -> Transition<PositionState, PositionIntent> {
+    step(
+        &lot_with_working_rung(),
+        PositionEvent::LostAck {
+            ordering: key(3),
+            order_id: Some(order("o-C1")),
+        },
+    )
+    .expect("lost ack")
+}
+
+#[test]
+fn sb50_a_lost_ack_on_a_held_lots_buy_keeps_it_open() {
+    let before = lot_with_working_rung();
+    let lost = lot_with_unknown_rung();
+    assert!(lost.intents.is_empty(), "a lost ack sends nothing");
+    assert_eq!(
+        lost.next.phase(),
+        PositionPhase::Open,
+        "100 shares stay protectable"
+    );
+    assert_eq!(
+        lost.next.qty(),
+        shares(OPEN_QTY),
+        "the confirmed shares only"
+    );
+    assert_eq!(
+        lost.next.reservation(),
+        before.reservation(),
+        "the unknown buy's claim stays as it was: neither released nor moved"
+    );
+}
+
+#[test]
+fn sb50_a_lost_ack_on_a_flat_lots_buy_still_freezes() {
+    let lost = apply(
+        &entering(),
+        PositionEvent::LostAck {
+            ordering: key(2),
+            order_id: Some(order("o-entry")),
+        },
+    );
+    assert_eq!(
+        lost.phase(),
+        PositionPhase::UnknownRecovery,
+        "nothing held to protect"
+    );
+}
+
+#[test]
+fn sb50_a_lost_ack_on_a_sell_or_an_unnamed_order_still_freezes() {
+    let breach = step_with(
+        &lot(),
+        tick(2, 9_400),
+        &policy(LadderStage::InitialRisk, None),
+    )
+    .expect("breach tick");
+    let registered = apply(
+        &breach.next,
+        submitted(3, "o-protect", OPEN_QTY, Purpose::ProtectiveExit),
+    );
+    let lost_sell = apply(
+        &registered,
+        PositionEvent::LostAck {
+            ordering: key(4),
+            order_id: Some(order("o-protect")),
+        },
+    );
+    assert_eq!(lost_sell.phase(), PositionPhase::UnknownRecovery);
+    let again = step_with(
+        &lost_sell,
+        tick(5, 9_300),
+        &policy(LadderStage::InitialRisk, None),
+    )
+    .expect("tick under an unknown sell");
+    assert!(
+        sells(&again.intents).is_empty(),
+        "no further sell under an unknown sell"
+    );
+
+    let unnamed = apply(
+        &lot_with_working_rung(),
+        PositionEvent::LostAck {
+            ordering: key(3),
+            order_id: None,
+        },
+    );
+    assert_eq!(unnamed.phase(), PositionPhase::UnknownRecovery);
+}
+
+#[test]
+fn sb50_an_unknown_buy_lets_the_stop_sell_the_confirmed_shares() {
+    let lost = lot_with_unknown_rung().next;
+    let breach = step_with(
+        &lost,
+        tick(4, 9_400),
+        &policy(LadderStage::InitialRisk, None),
+    )
+    .expect("breach under an unknown buy");
+    assert_eq!(breach.reason, ReasonCode::ProtectiveExit);
+    assert_eq!(
+        sells(&breach.intents),
+        vec![(Purpose::ProtectiveExit, OPEN_QTY)],
+        "the confirmed 100, never the unknown rung's 10"
+    );
+}
+
+#[test]
+fn sb50_an_unknown_buy_lets_a_human_protective_exit_through() {
+    let lost = lot_with_unknown_rung().next;
+    let exit = step(
+        &lost,
+        PositionEvent::ExitRequested {
+            ordering: key(4),
+            reason: ExitReason::Protective,
+        },
+    )
+    .expect("human protective exit under an unknown buy");
+    assert_eq!(
+        sells(&exit.intents),
+        vec![(Purpose::ProtectiveExit, OPEN_QTY)]
+    );
+}
+
+#[test]
+fn sb50_a_late_fill_of_the_unknown_buy_is_protected_on_the_next_breach() {
+    let lost = lot_with_unknown_rung().next;
+    let breach = step_with(
+        &lost,
+        tick(4, 9_400),
+        &policy(LadderStage::InitialRisk, None),
+    )
+    .expect("breach");
+    let registered = apply(
+        &breach.next,
+        submitted(5, "o-protect", OPEN_QTY, Purpose::ProtectiveExit),
+    );
+    let flat = apply(
+        &registered,
+        sold(6, "f-protect", "o-protect", OPEN_QTY, None),
+    );
+    assert_eq!(flat.qty(), shares(0));
+    // The rung the ack was lost for turns out to have filled.
+    let late = apply(
+        &flat,
+        PositionEvent::Fill {
+            ordering: key(7),
+            fill_id: fill("f-C1"),
+            order_id: order("o-C1"),
+            side: Side::Buy,
+            qty: shares(10),
+            price: price(9_800),
+        },
+    );
+    assert_eq!(late.qty(), shares(10));
+    let again = step_with(
+        &late,
+        tick(8, 9_300),
+        &policy(LadderStage::InitialRisk, None),
+    )
+    .expect("next breach");
+    assert_eq!(sells(&again.intents), vec![(Purpose::ProtectiveExit, 10)]);
+}
+
+#[test]
+fn sb50_the_unknown_buy_is_on_the_wire_only_while_it_exists() {
+    let held = lot_with_working_rung();
+    let doc = serde_json::to_value(&held).expect("serialize");
+    assert!(
+        doc.get("unknown_buys").is_none(),
+        "a lot without an unknown buy keeps its bytes (replay digests unchanged)"
+    );
+    let lost = lot_with_unknown_rung().next;
+    let doc = serde_json::to_value(&lost).expect("serialize");
+    assert_eq!(doc["unknown_buys"], json!(["o-C1"]));
+    assert_eq!(roundtrip(&lost), lost);
+}
+
+#[test]
+fn sb50_a_restored_unknown_buy_that_is_not_the_lots_buy_is_refused() {
+    let message = refuse(&lot_with_working_rung(), |doc| {
+        doc["unknown_buys"] = json!(["o-someone-else"]);
+    });
+    assert!(
+        message.starts_with("corrupt position state:") && message.contains("unknown buy"),
+        "{message}"
+    );
+}
