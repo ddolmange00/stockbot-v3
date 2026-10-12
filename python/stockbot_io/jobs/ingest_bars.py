@@ -606,11 +606,18 @@ def main(
 
         # 어느 표기의 세대인지는 계보가 말한다. 한 세대가 두 표기를 섞으면 안 된다.
         revisions = sorted({*source_revisions(raw), f"{ID_SCHEME_MARKER_PREFIX}{id_scheme}"})
-        coverage = coverage_marker(
-            timeframe,
-            args.date,
-            provider.provider_id,
-            COVERAGE_SCOPE_ALL if symbols is None else listed_scope(symbols),
+        # A board that answered nothing is not covered (review E4-1): no marker, so the day stays
+        # uncovered and a later run takes it again; the rows that came commit and the run is partial.
+        empty_boards = sorted(report.empty_sources) if symbols is None else []
+        coverage = (
+            None
+            if empty_boards
+            else coverage_marker(
+                timeframe,
+                args.date,
+                provider.provider_id,
+                COVERAGE_SCOPE_ALL if symbols is None else listed_scope(symbols),
+            )
         )
         raw_statuses = dict.fromkeys(report.no_trade_symbols, BAR_STATUS_NO_TRADE)
         raw_statuses.update(dict.fromkeys(report.missing, BAR_STATUS_MISSING))
@@ -652,7 +659,7 @@ def main(
             symbol for symbol, why in report.missing.items() if why.startswith(MALFORMED_REASON_PREFIX)
         )
         # A damaged row is partial whatever --max-missing allows: the source sent something broken.
-        partial = len(report.missing) > args.max_missing or bool(malformed)
+        partial = len(report.missing) > args.max_missing or bool(malformed) or bool(empty_boards)
         if not rows:
             # `--allow-empty` 은 원천이 0행을 준 경우만 받는다 — 심볼 판정 실패·요청 종목 전부 결손은 선언으로
             # 숨기지 않는다(그 둘은 아래 사유로 실패한다).
@@ -767,8 +774,9 @@ def main(
             skipped=conflicts_note,
             gc=gc_report,
             error=(
-                f"결손 {len(report.missing)}개(손상 {len(malformed)}) — --max-missing {args.max_missing}, "
-                "커밋은 했다. 다시 돌리면 받은 종목은 그대로 두고 결손만 채운다"
+                f"결손 {len(report.missing)}개(손상 {len(malformed)}) — --max-missing {args.max_missing}"
+                + (f" · 빈 보드 {', '.join(empty_boards)} — coverage 표지를 쓰지 않았다" if empty_boards else "")
+                + ", 커밋은 했다. 다시 돌리면 받은 종목은 그대로 두고 결손만 채운다"
             )
             if partial
             else None,

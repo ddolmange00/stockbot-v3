@@ -143,6 +143,9 @@ class NormalizedBars:
     #: 요청했는데 그날 봉을 받지 못한 종목 → 사유. 종목별로 호출하는 provider 만 채운다 — 보드
     #: 전체를 한 번에 받는 KRX 에는 "요청한 종목 목록"이 없다.
     missing: dict[str, str] = field(default_factory=dict)
+    #: 행을 하나도 주지 않은 응답(보드)의 endpoint — 한 보드가 빈 날은 '보드 전체를 덮었다'가 아니다
+    #: (review E4-1): ``ingest_bars`` 는 그날 coverage 표지를 쓰지 않고 부분(4)으로 끝낸다.
+    empty_sources: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

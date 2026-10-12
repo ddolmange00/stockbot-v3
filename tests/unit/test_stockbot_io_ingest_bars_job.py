@@ -358,6 +358,25 @@ def test_one_malformed_row_is_that_instruments_missing_and_the_rest_commit(lake_
     assert "손상 1" in manifest["error"]
 
 
+def test_an_empty_board_states_no_coverage(lake_root) -> None:
+    """Review E4-1 (lead 46 2026-10-13): a day whose KOSDAQ board came back empty still got the whole-board
+    coverage marker (ALL), so every KOSDAQ instrument read MISSING for good and the day was never fetched
+    again. Now the rows of the board that answered commit, no coverage marker is written (the day stays
+    uncovered, so a later run takes it again), and the run ends partial (4) naming the empty board."""
+    from stockbot_io.normalize.bars import bar_coverage_of
+
+    boards = {KOSPI_PATH: [krx_row("005930"), krx_row("000660")], KOSDAQ_PATH: []}
+    with client_for(boards) as client:
+        assert main(argv(lake_root), client=client, now_ns=Clock()) == EXIT_PARTIAL
+
+    outcome = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)
+    assert {row["instrument_id"] for row in outcome["rows"]} == {"005930", "000660"}
+    assert bar_coverage_of(outcome["source_revisions"]).coverage == {}
+    manifest = manifests(lake_root)[-1]
+    assert manifest["committed"] is True
+    assert "빈 보드" in manifest["error"] and "ksq_bydd_trd" in manifest["error"]
+
+
 # ── 재실행·멱등 ─────────────────────────────────────────────────────────────
 
 

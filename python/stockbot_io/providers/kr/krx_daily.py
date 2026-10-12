@@ -187,6 +187,8 @@ class KrxDailyProvider:
 
         for payload in raw.payloads:
             rows = require_rows(payload.body[ROWS_KEY], payload.endpoint)
+            if not rows:
+                report.empty_sources.append(payload.endpoint)
             for index, source in enumerate(rows):
                 where = f"{payload.endpoint}[{index}]"
                 symbol = as_text(source.get(_SYMBOL_FIELD))
