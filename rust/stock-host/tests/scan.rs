@@ -826,6 +826,7 @@ fn s04_facts(expiry_at_ns: i64) -> ScenarioFacts {
         expiry_at_ns,
         structure_floor: None,
         ladder_legs: Vec::new(),
+        anchor_observed_at_ns: None,
     }
 }
 
@@ -2292,6 +2293,7 @@ fn the_canonical_acc_steps_and_waits_on_what_nothing_publishes() {
                 expiry_at_ns: far(ready_at),
                 structure_floor: None,
                 ladder_legs: Vec::new(),
+                anchor_observed_at_ns: None,
             },
             pit(ready_at),
         )
@@ -3315,6 +3317,7 @@ fn trigger_facts(expiry_at_ns: i64) -> ScenarioFacts {
         expiry_at_ns,
         structure_floor: None,
         ladder_legs: Vec::new(),
+        anchor_observed_at_ns: None,
     }
 }
 

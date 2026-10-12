@@ -1663,6 +1663,7 @@ impl ScenarioWire {
                 expiry_at_ns: self.expiry_at_ns,
                 structure_floor: self.structure_floor,
                 ladder_legs: Vec::new(),
+                anchor_observed_at_ns: None,
             },
             self.at,
         )
