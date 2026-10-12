@@ -5063,7 +5063,16 @@ fn a_missing_day_degrades_its_windows_and_a_long_gap_cuts_the_lane() {
     let mut world =
         World::holding_with(&lake, derived::SETUPS_WINDOW, &ROUTES, &DECLARED, &lineage);
     let evening = kst(last, 20, 0);
-    world.until(evening);
+    // A generation's lineage is knowable from its commit (`lake_daily.rs`,
+    // "Coverage"), and the fixture's commits carry the wall clock: warm the
+    // store as of after them, so the coverage statements are read. The bars
+    // themselves were knowable on their own days; the views stay at `evening`.
+    let after_commits = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_nanos() as i64
+        + 60 * NS;
+    world.until(after_commits);
 
     // The short hole: noted, nothing hidden, every window over it degraded.
     let held = world.bars.completed_len(SHORT, Timeframe::D1);
