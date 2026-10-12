@@ -252,3 +252,74 @@
 - `FHKST11300006` 30종목 1콜 지연·필드. 기존 프로브 스크립트를 재실행한다. 키가 필요하므로 예약 작업 방식으로 한다.
 - night_market 환율 원천의 전일 종가 필드.
 - SB-20 원인 분해(c2): 서버 회전 계산 vs 화면 cold 경로.
+
+## 9. 결정(정민님 15:0x, 46 전달)과 KIS REST 예산
+
+**결정**
+- ① 국장 = 업종지수 46개 실시간 + 종목 1분 주기. 새 키 없음.
+- ② 미장 = 섹터 ETF + 시총 상위 N 종목. 화면에 '상위 N 기준'을 표기한다.
+- ④ 분류표 검토는 화면이 나온 뒤 46 이 묻는다. 그때까지 지도에 `PROPOSED` 표지.
+- §7-2(국장 정본)는 따로 답이 없었다. ① 에 맞춰 기본값을 이렇게 둔다:
+  - 분야 = KIS 업종지수(`source SECTOR_INDEX`).
+  - 섹터 = 분야 등락의 전일 시총 가중 평균(규칙 이름·버전을 계약에 싣는다).
+  - 종목 = 1분 스윕.
+  - 구성 종목 집계는 같은 숫자에 두 원천을 섞지 않는다. 필요하면 별도 필드로 둔다.
+
+**스윕이 쓰는 호출 (같은 시세 키, 국장·미장 세션은 겹치지 않음)**
+
+| 계층 | 계산 | 초당 |
+|---|---|---|
+| 국장 종목 | `kis_sector_master` ST 2,719(코스피 914 · 코스닥 1,805) ÷ 30 = 91콜 / 60 s | 1.52 |
+| 국장 업종 | 46코드 × 1콜 / 60 s (코드별 상승·하락 수 포함) | 0.77 |
+| 국장 합 | | **≈ 2.3** |
+| 미장 종목 | N = 240(분야마다 최소 3) + SPDR 섹터 ETF 11 = 251콜 / 60 s | **≈ 4.2** |
+
+**같은 시간대의 다른 사용자**
+- 상한과 실측을 따로 적는다. 20/s 와 14/s 는 `rest.rs:50-52` 주석의 [U] 값이다.
+- 국장 정규장(09:00–15:30):
+  - 수집기 REST: 상한 8/s. Shadow 에서 `--rest-tape` 가 켜지면 수요 종목마다 분당 1콜, 대략 1–2.5/s.
+  - 데스크 live watch: 상한 3/s, 차트를 연 동안만.
+  - `desk_sections`: 2분마다, 5–40 s 동안 몇 콜.
+  - `market_context session`: 5분마다 약 2 s.
+  - **investor_flow intraday**: 09:40·11:30·13:30·14:40, 798–802종목을 2.5–4분에 → 실측 약 3.3–5.5/s(10-12 로그).
+  - company_analysis KR 12:10: 1–2.5분. kr_morning_chain 09:20–09:23.
+- 미장 정규장(22:30–05:00 KST, 겨울 23:30–06:00): company_analysis US 21:40·01:30·05:40 회차가 약 9–45분 걸린다. 01:30 회차가 세션 안이다.
+
+**판정**
+- 실측 기준 최악 겹침 = 수집기 2.5 + live 3 + investor_flow 5.5 + 스윕 2.3 ≈ **13/s < 20.**
+- 상한끼리 더하면 8 + 3 + 14 + 2.3 = 27 > 20. 그런데 스윕 전에도 이미 25 였다.
+- 그래서 스윕은 자기 상한을 낮게 두고 큰 작업의 시간대를 피한다.
+  - 스윕 페이서 상한 3/s(국장 2.3, 미장 4.2 → 미장은 cadence 를 90 s 로 늘려 2.8/s).
+  - **조용한 창**: 수집기 `[collector]` 설정의 시간대 목록. 기본은 investor_flow 4회 −1 ~ +5분, company_analysis KR 12:09–12:14, kr_morning_chain 09:19–09:25, company_analysis US 01:29–02:15.
+  - 조용한 창 안에서는 종목 계층을 3주기에 한 번만 돈다. 업종지수 계층은 그대로 돈다.
+  - 안전망: 속도 거절(`EGW00201`)을 받으면 기존 `RATE_PENALTY` 로 30 s 동안 속도를 반으로 줄인다.
+- [U] 수집기와 데이터 작업이 모두 `KIS_QUOTE_*` 를 먼저 쓴다(`stock-stream/src/config.rs:19-25`, producer view). 그래서 한 예산으로 본다.
+  - env 를 읽지 않으므로 실제로 같은 키인지는 확인하지 않았다. 다르면 예산이 나뉘어 여유가 더 크다.
+
+## 10. 인터페이스 (구현 기준)
+
+**흐름**: `stock-surface`(atlas) → `sweep_demand.v1.json` → `stock-stream` 스윕 → `live_sweep.v1.sqlite` → `stock-surface` → `ui.atlas_intraday.v1`.
+- 데스크 live watch(`ui_demand.v1` → `live_view.v2`)와 같은 모양이다.
+- 선정(어떤 종목·코드)은 atlas 를 가진 표면이 한다. 수집기는 시장 의미를 더하지 않는다(`stock-stream/src/lib.rs` 머리 원칙).
+- 수집기의 "HOT 심볼만, 전 유니버스 금지"(ARCHITECTURE §STREAM)는 **WS 구독 슬롯**의 규칙이다. 스윕은 정민님 ① 로 새로 둔 **REST 표시 계층**이고, 러너 판단에 들어가지 않는다. 문서에 새 계층으로 적는다.
+
+**`sweep_demand.v1.json`** (state dir, 원자 쓰기, 표면이 60 s 마다 갱신, 10분 리스)
+- `schema`, `written_at_ns`, `expires_at_ns`.
+- `markets[]`:
+  - `market`, `cadence_s`.
+  - `indices[]`: KR 업종 코드.
+  - `instruments[]`: KR 종목코드 / US 심볼. US 거래소는 수집기의 `us_venues` 로 푼다.
+  - `basis`: '시총 상위 240 · 분야마다 최소 3' 같은 표기 문장.
+- 리스가 지나면 수집기는 스윕을 멈춘다. 데스크가 죽으면 호출도 멈춘다.
+
+**`live_sweep.v1.sqlite`** (state dir, WAL, 쓰는 쪽은 수집기 하나)
+- `cycle`: `id`, `market`, `tier`(INDEX/STOCK), `started_ns`, `finished_ns`, `asked`, `answered`, `failed`, `rate_limited`, `quiet`.
+- `stock_latest`: PK `(market, code)`.
+  - 컬럼: `cycle_id`, `received_ns`, `price_raw`, `change_pct_raw`, `prev_close_raw`, `volume`, `turnover`, `missing`.
+  - KIS 값을 받은 그대로 문자열로 싣는다. 계산하지 않는다.
+- `index_minute`: PK `(market, code, minute_ns)`.
+  - 컬럼: `received_ns`, `value_raw`, `change_pct_raw`, `adv`, `dec`, `unch`, `limit_up`, `limit_down`.
+  - 그날의 꼬리를 그릴 재료다. 보존은 2 거래일.
+- **기록이 아니라 화면용 캐시다.** PIT 주장이 없고, lake 가 아니다. 과거 분봉 정본은 장 마감 뒤 M1 백필이다.
+
+**필드 확정**: 프로브(§8) JSONL 이 오기 전에는 응답 필드를 관대하게 읽는다. 없는 필드는 행의 `missing` 에 이름으로 남긴다. 프로브 결과로 확정한다.
