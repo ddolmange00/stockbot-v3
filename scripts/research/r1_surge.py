@@ -67,6 +67,14 @@ def _commit() -> str:
 
 # ---------------------------------------------------------------- 종목별 열
 
+def lead(x: np.ndarray, k: int, fill) -> np.ndarray:
+    """k 봉 뒤 값(뒤 k 칸 = fill), 길이 그대로 — k 가 길이보다 길어도."""
+    out = np.full(len(x), fill, dtype=np.result_type(x, type(fill)))
+    if k < len(x):
+        out[: len(x) - k] = x[k:]
+    return out
+
+
 def event_starts(c: np.ndarray, seg: np.ndarray, age: np.ndarray) -> np.ndarray:
     """급등 시작일 표지(bool) — 사전등록 R1 사건 정의."""
     n = len(c)
@@ -75,8 +83,8 @@ def event_starts(c: np.ndarray, seg: np.ndarray, age: np.ndarray) -> np.ndarray:
     one = same_prev & (c / prev >= DAY_UP)
     fwd = np.full(n, np.nan)
     for k in range(RUN_N):  # max(c_d .. c_{d+4}) — 같은 세그먼트 안만
-        sh = np.r_[c[k:], np.full(k, np.nan)]
-        sg = np.r_[seg[k:], np.full(k, -1)]
+        sh = lead(c, k, np.nan)
+        sg = lead(seg, k, -1)
         sh = np.where(sg == seg, sh, np.nan)
         fwd = np.fmax(fwd, sh)
     run = same_prev & (fwd / prev >= RUN_UP)
@@ -99,7 +107,7 @@ def lane_rows(ln: s1.Lane) -> pd.DataFrame:
     # y(s): s+1..s+5 안 시작
     y = np.zeros(n, dtype=float)
     for k in range(1, H + 1):
-        y = np.maximum(y, np.r_[starts[k:], np.zeros(k, dtype=bool)].astype(float))
+        y = np.maximum(y, lead(starts.astype(float), k, 0.0))
     v5 = s1.rolling(v, 5, "mean")
     v50 = s1.rolling(v, 50, "mean")
     ret5 = c / np.r_[np.full(5, np.nan), c[:-5]] - 1 if n > 5 else np.full(n, np.nan)
