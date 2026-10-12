@@ -693,19 +693,24 @@ const LIFECYCLE_9: &str = include_str!("../../migrations/frozen/lifecycle_9.sql"
 /// [`RUNTIME_HEARTBEAT_PAPER_15_TO_16`] rebuilds `runtime_heartbeat`: the
 /// generation-22 shape (`migrations/lifecycle.sql`), every row copied as it
 /// is, the old table dropped and the new one renamed in its place. Every
-/// generation-21 value is still legal. Two triggers of other tables read
-/// `candidate_record` in their bodies (`candidate_tag_names_a_recorded_candidate`,
-/// `candidate_supersession_names_a_superseded_candidate`): a rename re-parses
-/// every trigger of the schema, and one that names a dropped table fails it,
-/// so both are dropped first. They, the table's own triggers and its partial
-/// unique index all come back in the same migration: its later steps run the
-/// live `lifecycle.sql`, `candidate_tags.sql` and `candidate_supersession.sql`
-/// (`CREATE … IF NOT EXISTS`, which every open runs again). The foreign key
+/// generation-21 value is still legal. A rename re-parses every trigger of the
+/// schema, and one that names a table the file does not have fails it, so three
+/// triggers of other tables are dropped first: two read `candidate_record`, the
+/// table the step drops (`candidate_tag_names_a_recorded_candidate`,
+/// `candidate_supersession_names_a_superseded_candidate`), and one reads
+/// `package_record` (`candidate_supersession_names_the_successor_package`), which
+/// a file migrated up from an older generation lacks until its open runs
+/// `registry.sql` — no step creates the registry (see [`RUNTIME_MIGRATIONS`]).
+/// They, the table's own triggers and its partial unique index all come back in
+/// the same migration: its later steps run the live `lifecycle.sql`,
+/// `candidate_tags.sql` and `candidate_supersession.sql` (`CREATE … IF NOT
+/// EXISTS`, which every open runs again). The foreign key
 /// `candidate_supersession.candidate_id` is checked before the commit
 /// ([`migrate`]).
 const RUNTIME_CANDIDATE_LOT_CLOSED_21_TO_22: &str = "\
 DROP TRIGGER IF EXISTS candidate_tag_names_a_recorded_candidate;
 DROP TRIGGER IF EXISTS candidate_supersession_names_a_superseded_candidate;
+DROP TRIGGER IF EXISTS candidate_supersession_names_the_successor_package;
 CREATE TABLE candidate_record_migrated (
   candidate_id     TEXT    NOT NULL PRIMARY KEY,
   instrument_id    TEXT    NOT NULL,
