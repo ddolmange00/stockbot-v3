@@ -598,13 +598,14 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
     let session = date(DETECTED);
     let mut judge = |ticker: &str| gate.judge(&gate_inputs, ticker, session, at);
 
-    assert_eq!(judge(BIG), Ok(()));
+    assert_eq!(judge(BIG), Ok(20), "judged on the 20-session mean");
     let (code, detail) = judge(SMALL).expect_err("under 500억");
     assert_eq!(code, "BELOW_MARKET_CAP", "{detail}");
     let (code, detail) = judge(THIN).expect_err("under the floor");
     assert_eq!(code, "BELOW_LIQUIDITY", "{detail}");
     assert!(
         detail.starts_with("20세션 평균 대금 9.0억 < 10억")
+            && detail.contains("TURNOVER_MEAN_N:20")
             && detail.contains("owner_fixed_10eok")
             && detail.contains(stock_strategy::universe::KR_UNIVERSE_RULE),
         "the floor read says what it is: {detail}"
@@ -703,14 +704,15 @@ fn a_kr_bar_without_its_traded_value_reads_the_official_one_beside_it() {
     let mut gate = UniverseGate::default();
     let session = date(DETECTED);
 
-    let (code, detail) = gate
-        .judge(&gate_inputs, OFFICIAL, session, knowable - 1)
-        .expect_err("the official value is not yet knowable");
-    assert_eq!(code, "NOT_READY", "{detail}");
-    assert!(detail.starts_with("TURNOVER_HISTORY_SHORT:19"), "{detail}");
+    // Before the judged session's official value is knowable the mean is of the 19 known
+    // sessions (n ≥ 5, lead 46 2026-10-13); once knowable, of all 20.
+    assert_eq!(
+        gate.judge(&gate_inputs, OFFICIAL, session, knowable - 1),
+        Ok(19)
+    );
     assert_eq!(
         gate.judge(&gate_inputs, OFFICIAL, session, knowable),
-        Ok(())
+        Ok(20)
     );
     // The bar's own 9억 is under the owner's fixed 10억 floor (2026-10-12); the book's 70억 is
     // not read.
@@ -724,11 +726,12 @@ fn a_kr_bar_without_its_traded_value_reads_the_official_one_beside_it() {
     );
 }
 
-/// Owner 2026-10-13 05:0x (review A A3-1): the floor reads the 20-session mean official traded
-/// value — a name whose day before the move traded 0.8억 but whose 20 sessions average 15억 is
-/// in the universe (the one-day reading left the 10-12 movers out).
+/// Owner 2026-10-13 05:0x (review A A3-1) and lead 46: the floor reads the mean official traded
+/// value of the known sessions among the last 20 (5 at least) — a 12-session listing whose day
+/// before the move traded 0.8억 but whose 12 sessions average 15억 is in the universe, judged on
+/// 12 (`TURNOVER_MEAN_N:12`); the one-day reading left the 10-12 movers out.
 #[test]
-fn a_dry_day_before_a_move_keeps_a_name_whose_20_session_mean_passes() {
+fn a_dry_day_before_a_move_keeps_a_name_whose_mean_passes() {
     const DRY: &str = "KRX:000610";
     let lake = Lake::new();
     let ids = kr_status::list_tickers(&lake.canonical, &[DRY], kst("2025-01-02", 9, 0));
@@ -743,10 +746,10 @@ fn a_dry_day_before_a_move_keeps_a_name_whose_20_session_mean_passes() {
         .with_calendar(calendar.clone())
         .expect("calendar");
     let d1 = CapabilityId("OHLCV.D1".into());
-    let days = sessions_through(DETECTED, 20);
+    let days = sessions_through(DETECTED, 12);
     for (at, day) in days.iter().enumerate() {
-        // 19 sessions of 15.75억, the judged one 0.8억: a mean of 15.0억.
-        let turnover = if at == 19 { 80_000_000 } else { 1_575_000_000 };
+        // 11 sessions of 16.29억, the judged one 0.8억: a mean of 15.0억 over 12.
+        let turnover = if at == 11 { 80_000_000 } else { 1_629_090_909 };
         let fact = bar(DRY, day, Some(turnover));
         let admitted = fact.ingested_at_ns;
         store.admit(&d1, &fact, admitted).expect("admitted");
@@ -775,7 +778,8 @@ fn a_dry_day_before_a_move_keeps_a_name_whose_20_session_mean_passes() {
     };
     assert_eq!(
         UniverseGate::default().judge(&gate_inputs, DRY, date(DETECTED), kst(DETECTED, 19, 0)),
-        Ok(())
+        Ok(12),
+        "admitted on its 12 sessions' mean (TURNOVER_MEAN_N:12)"
     );
 }
 

@@ -109,8 +109,12 @@ pub const PREVIEW_REFRESH_NS: i64 = 10 * 60 * 1_000_000_000;
 const PREVIEW_PASS: &str = "PASS";
 
 /// The kinds a row may state (module doc).
-pub const KINDS: [&str; 16] = [
+pub const KINDS: [&str; 17] = [
     "UNIVERSE_EXCLUDED",
+    // Lead 46 2026-10-13: a KR discovery the §2 gate admitted — code
+    // `TURNOVER_MEAN_N`, detail `TURNOVER_MEAN_N:<n>` (the sessions its traded
+    // value was the mean of; under 20 = a new listing).
+    "UNIVERSE_ADMITTED",
     "ADD_BLOCK",
     "ESCALATION",
     "FOCUS",
@@ -252,6 +256,18 @@ pub fn rows_of(report: &TickReport, places: &dyn Places) -> Vec<Observation> {
         obs
     };
     let mut out = Vec::new();
+    for item in &report.universe_admitted {
+        let mut obs = row("UNIVERSE_ADMITTED");
+        obs.instrument = Some(item.instrument.clone());
+        obs.subject = Some(item.strategy.clone());
+        obs.code = Some(item.code.to_string());
+        obs.detail = Some(item.detail.clone());
+        out.push(placed(
+            obs,
+            places.market_of(&item.instrument),
+            Some(item.session),
+        ));
+    }
     for item in &report.universe_excluded {
         let mut obs = row("UNIVERSE_EXCLUDED");
         obs.instrument = Some(item.instrument.clone());

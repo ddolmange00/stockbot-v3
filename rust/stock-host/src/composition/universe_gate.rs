@@ -18,7 +18,7 @@
 //! | input | reading |
 //! |---|---|
 //! | market cap | as of `L` — the KRX daily board's, else the KIS value master's (`liquidity_floor::cap_as_of`, the same cap the floor's cohort reads) |
-//! | traded value | the mean over the 20 completed sessions through `L` (owner 2026-10-13 05:0x, `stock_strategy::universe::GATE_TURNOVER_SESSIONS`; before: `L`'s alone) of each session's official value: the bar's own (KRX `ACC_TRDVAL`), else — a bar of a trade without one — the one observed beside it (`daily_values.rs`, the KRX board's `ACC_TRDVAL`, `KRX_ONLY`); a bar of no trade states 0; never `close × volume`. Every session's value knowable at the decision; fewer than 20 known is `NOT_READY` with `TURNOVER_HISTORY_SHORT:<n>` (never a pass, never 0) |
+//! | traded value | the mean over the 20 completed sessions through `L` (owner 2026-10-13 05:0x, `stock_strategy::universe::GATE_TURNOVER_SESSIONS`; before: `L`'s alone) of each session's official value: the bar's own (KRX `ACC_TRDVAL`), else — a bar of a trade without one — the one observed beside it (`daily_values.rs`, the KRX board's `ACC_TRDVAL`, `KRX_ONLY`); a bar of no trade states 0; never `close × volume`. Every session's value knowable at the decision; with `n` of the 20 known, `n ≥ 5` judges the mean of those `n` (a new listing, lead 46 2026-10-13) and every verdict states `TURNOVER_MEAN_N:<n>` (an admission on `TickReport::universe_admitted`), `n < 5` is `NOT_READY` with `TURNOVER_HISTORY_SHORT:<n>` (never a pass, never 0) |
 //! | liquidity floor | the floor of `L` as the latest completed session (`liquidity_floor::kr_floor`) — the value `SESSION.ACTIVITY` publishes the session after `L` |
 //! | designation | the latest `kr_status` observation made on or after `L` (`runner_inputs.rs`) — designations are sticky across the night a discovery is made in |
 //!
@@ -38,7 +38,8 @@ use stock_data::kr_status::Designation;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_strategy::universe::{
-    GATE_TURNOVER_SESSIONS, KR_UNIVERSE_RULE, UniverseVerdict, kr_universe,
+    GATE_TURNOVER_MIN_SESSIONS, GATE_TURNOVER_SESSIONS, KR_UNIVERSE_RULE, UniverseVerdict,
+    kr_universe,
 };
 
 use stock_data::resample::session_interval;
@@ -133,9 +134,10 @@ fn session_turnover(
     })
 }
 
-/// The mean official traded value of `instrument` over the [`GATE_TURNOVER_SESSIONS`] sessions
-/// through `session` on `calendar` (module doc), each knowable at `at_ns`, with the first session
-/// read; `Err(known)` with how many sessions had a value when fewer than all.
+/// The mean official traded value of `instrument` over the sessions with a value among the
+/// [`GATE_TURNOVER_SESSIONS`] through `session` on `calendar` (module doc), each knowable at
+/// `at_ns`: `(mean, the earliest of them, how many)`; `Err(known)` when fewer than
+/// [`GATE_TURNOVER_MIN_SESSIONS`] had one.
 fn mean_turnover(
     bars: &BarStore,
     values: &DailyValueBook,
@@ -143,8 +145,9 @@ fn mean_turnover(
     instrument: &str,
     session: NaiveDate,
     at_ns: i64,
-) -> Result<(f64, NaiveDate), usize> {
+) -> Result<(f64, NaiveDate, usize), usize> {
     let mut day = session;
+    let mut first = session;
     let mut sum = 0.0;
     let mut known = 0;
     for read in 0..GATE_TURNOVER_SESSIONS {
@@ -157,13 +160,14 @@ fn mean_turnover(
         if let Some(value) = session_turnover(bars, values, instrument, day, at_ns) {
             sum += value;
             known += 1;
+            first = day;
         }
     }
-    if known < GATE_TURNOVER_SESSIONS {
+    if known < GATE_TURNOVER_MIN_SESSIONS {
         return Err(known);
     }
-    let mean = sum / GATE_TURNOVER_SESSIONS as f64;
-    Ok((mean, day))
+    let mean = sum / known as f64;
+    Ok((mean, first, known))
 }
 
 impl UniverseGate {
@@ -218,7 +222,7 @@ impl UniverseGate {
         instrument: &str,
         session: NaiveDate,
         at_ns: i64,
-    ) -> Result<(), (&'static str, String)> {
+    ) -> Result<usize, (&'static str, String)> {
         let cap = cap_as_of(inputs.refs, instrument, session, at_ns);
         let turnover = mean_turnover(
             inputs.bars,
@@ -239,7 +243,7 @@ impl UniverseGate {
         );
         let verdict = kr_universe(
             cap,
-            turnover.ok().map(|(mean, _)| mean),
+            turnover.ok().map(|(mean, _, _)| mean),
             floor.floor.value_krw,
         );
         if let UniverseVerdict::Below {
@@ -254,12 +258,14 @@ impl UniverseGate {
                     format!("{which} {value:.0} < {threshold:.0} on {session} — {floor_text}"),
                 ));
             }
-            // The desk's line: "20세션 평균 대금 n억 < 10억" (lead 46, 2026-10-13).
-            let first = turnover.map_or(session, |(_, first)| first);
+            // The desk's line: "<n>세션 평균 대금 x억 < 10억" (lead 46, 2026-10-13), and the
+            // sessions it was the mean of.
+            let (first, n) = turnover.map_or((session, 0), |(_, first, n)| (first, n));
             return Err((
                 "BELOW_LIQUIDITY",
                 format!(
-                    "20세션 평균 대금 {:.1}억 < {:.0}억 ({first}~{session}) — {floor_text}",
+                    "{n}세션 평균 대금 {:.1}억 < {:.0}억 ({first}~{session}) · TURNOVER_MEAN_N:{n} — \
+                     {floor_text}",
                     value / 1e8,
                     threshold / 1e8
                 ),
@@ -310,7 +316,8 @@ impl UniverseGate {
             DesignationReading::Unknown(why) => unknown.push(why),
         }
         if unknown.is_empty() {
-            Ok(())
+            // Judged on the mean of `n` sessions (module doc): the caller states it.
+            Ok(turnover.map_or(0, |(_, _, n)| n))
         } else {
             Err(("NOT_READY", unknown.join("; ")))
         }

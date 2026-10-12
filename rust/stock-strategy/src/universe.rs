@@ -67,6 +67,10 @@ pub const GATE_MIN_MARKET_CAP_KRW: f64 = 50_000_000_000.0;
 pub const KR_UNIVERSE_RULE: &str = "kr_universe.cap-500eok.liquidity-10eok-mean20.2026-10-13";
 /// The completed sessions the gate's traded value is the mean of (owner 2026-10-13 05:0x).
 pub const GATE_TURNOVER_SESSIONS: usize = 20;
+/// The fewest known sessions a mean is judged on (lead 46 2026-10-13: a new listing is often a
+/// mover): from this many to [`GATE_TURNOVER_SESSIONS`] the mean of the known ones, fewer is
+/// not judged.
+pub const GATE_TURNOVER_MIN_SESSIONS: usize = 5;
 /// `KR_MIN_TURNOVER_KRW`: the fixed floor (50억) and the clamp's top.
 pub const FIXED_FLOOR_KRW: f64 = 5_000_000_000.0;
 /// `KR_MEASUREMENT_MIN_TURNOVER_KRW`: the clamp's bottom (10억).

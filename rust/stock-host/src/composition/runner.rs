@@ -1309,6 +1309,11 @@ pub struct TickReport {
     /// The discoveries the §2 universe gates left out this tick — KR
     /// (`universe_gate.rs`) and US (`us_universe_gate.rs`) — each with why.
     pub universe_excluded: Vec<UniverseExclusion>,
+    /// The KR discoveries the §2 gate admitted this tick, each with the
+    /// sessions its traded value was the mean of (`code` `TURNOVER_MEAN_N`,
+    /// `detail` `TURNOVER_MEAN_N:<n>`; lead 46 2026-10-13 — a new listing is
+    /// judged on fewer than 20; observation `UNIVERSE_ADMITTED`).
+    pub universe_admitted: Vec<UniverseExclusion>,
     /// The KR sessions' X-1 floor readings computed since the last report
     /// (`regular_sessions.rs`): one per session, its basis and what it read,
     /// or why it is not ready.
@@ -1398,6 +1403,7 @@ impl TickReport {
             paper_notes: Vec::new(),
             liquidity_floors: Vec::new(),
             universe_excluded: Vec::new(),
+            universe_admitted: Vec::new(),
             x1_floors: Vec::new(),
             session_inputs: Vec::new(),
             regular_sessions: Vec::new(),
@@ -6328,7 +6334,16 @@ impl Runner {
                 .universe_gate
                 .judge(&inputs, &instrument, session, at_ns)
             {
-                Ok(()) => kept.push((signal, strategy)),
+                Ok(sessions) => {
+                    report.universe_admitted.push(UniverseExclusion {
+                        instrument,
+                        strategy: strategy.clone(),
+                        session,
+                        code: "TURNOVER_MEAN_N",
+                        detail: format!("TURNOVER_MEAN_N:{sessions}"),
+                    });
+                    kept.push((signal, strategy));
+                }
                 Err((code, detail)) => report.universe_excluded.push(UniverseExclusion {
                     instrument,
                     strategy,
