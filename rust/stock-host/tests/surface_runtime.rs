@@ -53,7 +53,8 @@ use stock_host::surface_http::models::ModelOutput;
 use stock_host::surface_http::runtime::{self, RuntimeConfig, RuntimeRead};
 use stock_host::surface_http::{ServeConfig, parse_bind, start};
 use stock_position::{
-    PlannedLadder, PositionOpen, PositionState, Reservation, ReservationClass, Sleeve,
+    EntryOpen, OrderId, PlannedLadder, PositionOpen, PositionState, Reservation, ReservationClass,
+    Sleeve,
 };
 use stock_runtime::event::EventId;
 use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord, NoTradeRecordDraft};
@@ -180,6 +181,59 @@ fn position_state(instrument: &str, qty_raw: i64, avg: i64, stop: i64) -> Positi
         clock_ns: 1_000,
     })
     .unwrap()
+}
+
+/// G-07: a lot whose entry has not filled holds nothing (`OPEN` while its buy can fill) — the
+/// row says it is not held and why; a lot with shares is held.
+#[test]
+fn a_lot_whose_entry_has_not_filled_is_not_held() {
+    let row = |state: PositionState| {
+        runtime::position_row(
+            &runtime::read::Position {
+                position_id: "KR-ACCT-1:lot-entry".into(),
+                account_id: ACCOUNT_KR.into(),
+                instrument_id: "KR:005930".into(),
+                lot_id: "lot-entry".into(),
+                applied_cursor: 1,
+                row_version: 1,
+                updated_at_ns: 1_000,
+                state,
+                state_raw: Value::Null,
+                sidecar: json!({}),
+            },
+            &Default::default(),
+            &NameIndex::default(),
+        )
+    };
+    let waiting = PositionState::open_entry(EntryOpen {
+        pin: pin("W01"),
+        instrument_id: InstrumentId::new("KR:005930").unwrap(),
+        order_id: OrderId::new("sim:entry-1").unwrap(),
+        qty: qty(30),
+        limit_price: price(1_000),
+        initial_stop: Some(price(950)),
+        initial_risk_1r: money(1_500),
+        ladder: PlannedLadder::empty(),
+        sleeve: Sleeve::Swing,
+        reservation: Reservation::new(ReservationClass::HardReserved, qty(30), price(1_000))
+            .unwrap(),
+        opened_at_seq: ordering(1),
+        clock_ns: 1_000,
+    })
+    .unwrap();
+    let entry = row(waiting);
+    assert_eq!(entry["held"], false, "{entry}");
+    assert!(
+        entry["not_held_reason"]
+            .as_str()
+            .is_some_and(|why| why.starts_with("진입 대기")),
+        "{entry}"
+    );
+    let held = row(position_state("KR:005930", 30, 1_000, 950));
+    assert_eq!(
+        (held["held"].clone(), held["not_held_reason"].clone()),
+        (json!(true), Value::Null)
+    );
 }
 
 fn link(run_id: &str, kind: StepKind, item: &str, seq: u64, parent: Option<&str>) -> RunLink {
