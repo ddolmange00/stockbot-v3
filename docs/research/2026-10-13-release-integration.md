@@ -37,7 +37,7 @@
 |---|---|---|---|
 | 0 | 8970b3c7 ← s2a-stockbot | **깨끗함** | 운영 버튼은 본선 판 |
 | 0.3 | + af wk/af-wp4a **032ab1d0** (기준 밖 1커밋: catalyst 시험·breadth 재집계) | 깨끗함 | af 05:3x |
-| 0.5 | + str32-wp5 **13eee2b7** (기준 밖 7커밋: rule .7, A1-1~3, FEATURE_VERSION 1.6.0) | **충돌 2파일** | 아래 §3 (a). 기준 없이 af와 쌍으로 붙이면 structure/mod.rs가 부딪히지만, 기준이 그 정리를 이미 가진 순서(af 다음)에서는 나지 않는다 |
+| 0.5 | + str32-wp5 **26893bc1** (13eee2b7 + `CANDIDATE_TAGS_RULE` → candidate-tags.2026-10-13.1, 리드 승인. rule .7, A1-1~3, FEATURE_VERSION 1.6.0) | **충돌 2파일** | 아래 §3 (a). 기준 없이 af와 쌍으로 붙이면 structure/mod.rs가 부딪히지만, 기준이 그 정리를 이미 가진 순서(af 다음)에서는 나지 않는다 |
 | 1 | + wk/33-kisq2 | 깨끗함 | collector.rs는 기준·wp5·5a-brief와 함께 고쳤다. 쌍 병합도 깨끗하다 |
 | 2 | + wk/af-sb31 | 깨끗함 | — |
 | 3 | + wk/af-sb43 | 깨끗함 | — |
@@ -51,12 +51,23 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 
 ## 3. 충돌 정리 방법
 
-**(a) str32-wp5 13eee2b7 ← 기준** (abbb88f8 때와 같은 두 파일) (02와 c2가 함께 본다. 리드 규칙은 '충돌은 c2-wp3 정본'이다)
+**(a) str32-wp5 26893bc1 ← 기준** (abbb88f8 때와 같은 두 파일. 02의 정리 지시 05:4x를 아래에 적었다) (02와 c2가 함께 본다. 리드 규칙은 '충돌은 c2-wp3 정본'이다)
 
 두 곳 모두 양쪽이 각자 더한 것이라 기준 판만 고르면 wp5의 새 기능이 빠진다. 그래서 둘 다 살리고, 한 줄만 02가 맞춘다.
 - `composition/plan.rs` 788행 근처: 기준은 `resistance_above`·`zones` 필드를 더했다. wp5는 `score_inputs` 타입을 `Result<Statistic, (&'static str, i64)>`로 바꿨다. → 기준의 두 필드 + wp5의 타입.
 - `composition/plan.rs` 3561행 근처: 원인 코드 match. 기준에는 `IndicatorStatus::Stated(code) => code` 갈래가 있다. wp5는 `(cause, number)` 튜플로 바꿨다. → wp5 형태에 `Stated(code) => (code, n)`을 더해야 한다. **n이 무엇인지 02 확인 필요**.
 - `composition/runner.rs` 6483행 근처: 기준은 `score_geometry::geometry_readings`, wp5는 `score_inputs::market_readings`를 더했다. → 둘 다 extend한다.
+- **02 지시대로 맞출 것**
+  - 원인 match:
+    - `IndicatorStatus::Stated(code) => (code, 1)`. Stated는 f 값이 있는 상태라 card_record가 f_ppm 갈래에서 먼저 처리한다. 이 갈래는 완전성을 위해서만 있다.
+    - `Unknown | Known => causes.iter().find(|(id, _)| *id == reading.id).map_or(("UNKNOWN", 1), |(_, cause)| *cause)`, `causes: Vec<(&'static str, (&'static str, i64))>`.
+  - c2 `playbook_card`의 `stated` 거르개(3451~3478행 근처)도 score_inputs Err를 `(code, number)`로 옮긴다.
+  - **컴파일 함정**: wp5의 `score_inputs::Missing`에 필드가 늘었다(`{ code, value: i64, detail }`). 기준의 c2 코드는 `value` 없이 만든다.
+    - 고칠 곳: plan.rs ~3401(zones Err), runner.rs ~6515·~6577(`missing` 클로저)·~6698.
+    - `value: 1`을 넣는다. 뜻 있는 수(예: 보유 봉 수)가 있으면 그것을 쓴다.
+  - 차트 골든(`stock-host/tests/fixtures/analysis/golden/*.json`): rule_version이 아직 `scan-setups.2026-10-12.5`이고, .6/.7에서 적중 자체가 바뀐다.
+    - 통합 빌드에서 해당 시험 이름으로만 `STOCK_HOST_UPDATE_GOLDEN`을 걸어 재생성한다.
+    - diff가 규칙 문자열과 A3·H 닿음·창 끝 변화뿐인지 확인한다.
 
 **(b) regvol c0fd7618 ← 기준(+wp5)** — 셋 다 '같은 자리에 새 데이터셋 추가'라 모두 살린다.
 - `rust/stock-lake/src/schema.rs`: 표 줄·import·상수·`KNOWN` 항목에 `regular_session_values`·`volume_profiles`·`rank_snap`을 모두 둔다.
@@ -136,6 +147,7 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - **정리됨 (05:4x)**: 시장별 패키지 세트는 없다(33 조사, c2 확인). 리드 결정으로 c2가 코드로 고친다.
     - US는 SB-47까지 trigger_tf(M15) 가격 조건을 쓰고, M5 확인은 없다. U5 판의 M1·M5는 optional로 바꾼다. hot_set은 US에 M1·M5 레인을 요청하지 않는다.
     - 새 판을 레지스트리에 그대로 활성화해도 US 회귀가 없다. c2-wp3 새 머리는 약 1~1.5시간 뒤에 온다. 그것이 새 기준이다.
+    - **활성화 계획(리드 05:4x)**: 새 판 6개(S03S 1.2.0·S04 1.6.0·S04R 1.1.0·S06·S09·S10 1.1.0) + S11을 전 계정에 활성화한다. step o 핀·`shadow_first_hour` `ExpectActive`·operator toml `STRUCTURE.CONFLUENCE`를 그에 맞춘다(33·46).
   - (기록) 33 조사 05:2x: 기준(8970b3c7)의 배포 스크립트와 `package-set.ps1`·`packages.rs`에는 시장별 패키지 세트가 없다.
     - 활성 세트는 레지스트리 하나이고, 러너 하나가 KR·US 두 계좌를 함께 돌린다. 패키지 문법에도 시장 키가 없다(c2).
     - 그래서 지금 새 판을 활성화하면 **US 계좌에도 적용된다**. 확인 범위는 `git grep`(runner set·market_packages·per-market package 등)이고, 찾지 못했다.
