@@ -24,6 +24,7 @@
 //! | `STRUCTURE.SETUPS` | flag `setups_judged`, value `setups_as_of`; judged: per candidate-shaped pair `<id>` (`setups::fact_id`) values `<id>__entry`, `<id>__invalidation`, `<id>__detected_at_ns`, flags `<id>__fired`, `<id>__bucket_ready`, `<id>__proximity_ok`; not judged: code `setups_unjudged` (`PRICE_BREAK_OR_GAP_IN_WINDOW` · `REGULAR_VOLUME_UNKNOWN`) | each completed `D1` bar, once the store holds [`SETUPS_WARMUP`] of the instrument's daily bars |
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
 //! | `STRUCTURE.CONFLUENCE` | value `conf_anchor`; per band below the anchor, nearest first, `sup<k>_lo`, `sup<k>_hi`, `sup<k>_strength`, `sup<k>_evidence_n`, codes `sup<k>_state`, `sup<k>_tfs`, `sup<k>_kinds` (k = 1..[`CONF_BANDS_PER_SIDE`]); the same `res<k>_*` above it and `in_*` for the strongest band holding it; codes `conf_width`, `conf_rule`, `conf_sources`, `vp_evidence` (`READY` | `NOT_READY`), `vp_evidence_cause` (not ready), `vp_bar_source`, `vp_m5` (with an `M5` session); values `vp_sessions`, `vp_window_sessions`, `vp_off_basis` (when any) | each completed `D1` bar, and again with the `H1` and `M15` zones on each completed `M15` or `H1` bar |
+//! | `STRUCTURE.TIERS` | see `derive_tiers.rs` (per tier `w1`, `d1`, `h1`, `m15`: `<p>_structure`, `<p>_pivot_run`, `<p>_slope_ppm`, `<p>_s1_atr`, `<p>_r1_atr`, `<p>_last_break`; `tiers_alignment`, `tiers_basis`, `tiers_rule`) | each completed `D1` bar (the lower lanes through the day's close), and again on each completed `M15` or `H1` bar |
 //! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `rvol_baseline_basis`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
 //! | `BENCHMARK.MA50_MA200` | see `derive_acc.rs` (the ACCUMULATE market-direction gate over the market benchmark's `D1` bars) | each new benchmark bar, for every instrument of its market; a benchmark's own views derive none of the rows above |
 //! | `HIDDEN_GEM.GRADE` | see `derive_acc.rs` (the §3-2 grade: ①–③ over the admissible `acc_inputs.v1` snapshot, `acc_inputs.rs`; ④ over the instrument's `D1` bars) | each new admissible snapshot or market-local date, for every instrument of its market; each new latest `D1` bar of the instrument |
@@ -338,6 +339,7 @@ use stock_data::structure::key_levels::{
 use stock_data::structure::level_engine::{
     self, Band, BandSet, BandWidth, Evidence, EvidenceKind, TfStructure, TrendQuality,
 };
+use stock_data::structure::tiers;
 use stock_data::structure::volume_profile::{
     Profile, ProfileGrid, VpParams, VpSource, profile_levels,
 };
@@ -361,12 +363,13 @@ use stock_strategy::x1_floor::{X1_NOT_READY, X1Basis, X1Floor};
 use stock_stream::facts::NormalizedFact;
 
 use super::acc_inputs::{AccInputBook, AccSnapshot};
-use super::bars::{BarProvenance, BarStore, HeldBar};
+use super::bars::{BarInputWindow, BarProvenance, BarStore, HeldBar};
 use super::derive_acc::{
     self, BenchmarkGate, GradeRoutes, HiddenGemGrade, TradingDayAxis, TrancheSchedule,
 };
 use super::derive_basis::{BasisSeries, PriceBasisBook};
 use super::derive_regime::{self, MarketRegime};
+use super::derive_tiers::{self, DailyTiers, Lower};
 use super::{CompositionError, Result, RuntimeComposition, TruthView};
 
 mod intraday_checkpoint;
@@ -389,10 +392,13 @@ pub const SESSION_ACTIVITY: &str = "SESSION.ACTIVITY";
 pub const SETUPS: &str = "STRUCTURE.SETUPS";
 /// The level engine's support/resistance bands around price (STR-32 §1-1).
 pub const CONFLUENCE: &str = "STRUCTURE.CONFLUENCE";
+/// The short, middle and long structure and how they line up (STR-32 §0-3 1,
+/// `derive_tiers.rs`).
+pub const TIERS: &str = "STRUCTURE.TIERS";
 
 /// Every capability this module derives — what a composition declares with
 /// `RuntimeComposition::with_derived_facts` (a subset of it, per market).
-pub const DERIVED_CAPABILITIES: [&str; 7] = [
+pub const DERIVED_CAPABILITIES: [&str; 8] = [
     ATR_14,
     AVG_VOLUME_20,
     BREAKOUT,
@@ -400,6 +406,7 @@ pub const DERIVED_CAPABILITIES: [&str; 7] = [
     SESSION_ACTIVITY,
     SETUPS,
     CONFLUENCE,
+    TIERS,
 ];
 
 /// Identity of the actual admitted whole-bar input window, including revisions.
@@ -805,6 +812,8 @@ struct Instrument {
     last_hour: Option<(i64, u32)>,
     /// The daily evidence an `H1` bar re-folds (`STRUCTURE.CONFLUENCE`).
     confluence: Option<Confluence>,
+    /// The long tiers an `H1` or `M15` bar reads again (`STRUCTURE.TIERS`).
+    tiers: Option<DailyTiers>,
     /// The fact last published per capability.
     published: BTreeMap<&'static str, NormalizedFact>,
 }
@@ -818,6 +827,7 @@ impl Instrument {
             last_print: None,
             last_hour: None,
             confluence: None,
+            tiers: None,
             published: BTreeMap::new(),
         }
     }
@@ -1063,6 +1073,12 @@ impl Derivation {
         if declares(derive_regime::BREADTH) {
             // The 252-session new highs and lows, judged on one more.
             daily_need = daily_need.max(253);
+        }
+        if declares(TIERS) {
+            // The slope's EMA and its five bars; the zones need an ATR.
+            daily_need = daily_need
+                .max(tiers::SLOPE_EMA + tiers::SLOPE_BARS + 1)
+                .max(ATR_PERIOD + 1);
         }
         if declares(CONFLUENCE) {
             // The 52-week high and the 200-day average are evidence; a store
@@ -1535,6 +1551,7 @@ impl Derivation {
             self.daily(&mut state, view, bars, basis, &mut out)?;
             self.hour(&mut state, view, &mut out)?;
             self.intraday_confluence(&mut state, view, bars, &mut out)?;
+            self.intraday_tiers(&mut state, view, bars, &mut out)?;
         }
         let (gate, gate_step) = self.benchmark.on_view(
             view,
@@ -1980,11 +1997,13 @@ impl Derivation {
         }
         let mut levels = None;
         let mut confluence = None;
+        let mut tiers = None;
         let mut weekly_cause = None;
         let mut zones_quality = quality;
         let zones_routed = self.route(market, ZONES).is_some();
         let confluence_routed = self.route(market, CONFLUENCE).is_some();
-        if (zones_routed || confluence_routed)
+        let tiers_routed = self.route(market, TIERS).is_some();
+        if (zones_routed || confluence_routed || tiers_routed)
             && let Some(atr) = atr
         {
             let week = session_interval(
@@ -2088,12 +2107,31 @@ impl Derivation {
                     }
                     confluence = Some(held);
                 }
+                if tiers_routed {
+                    let held = derive_tiers::daily_tiers(
+                        lane,
+                        &weeks,
+                        lane.first().map_or(latest.bar.ts_ns(), Bar::ts_ns),
+                    )?;
+                    let at = TiersAt {
+                        through_ns: provenance.occurred_at_ns,
+                        clocks: (clocks.0, zones_available, clocks.2),
+                        quality: zones_quality,
+                        lineage: vec![zone_inputs],
+                        label: "TIERS.DAILY",
+                    };
+                    if let Some(fact) = self.tiers_fact(instrument, market, bars, &held, at)? {
+                        publish(state, TIERS, fact, out)?;
+                    }
+                    tiers = Some(held);
+                }
             }
         }
         provenance.available_at_ns = zones_available;
         provenance.quality = zones_quality;
         state.last_hour = None;
         state.confluence = confluence;
+        state.tiers = tiers;
         state.daily = Some(Daily {
             key,
             provenance,
@@ -2350,6 +2388,102 @@ impl Derivation {
             publish(state, ZONES, with_bar_inputs(fact, read_set), out)?;
         }
         Ok(())
+    }
+
+    /// The `STRUCTURE.TIERS` fact of `held` and the lower tiers read through
+    /// `at.through_ns` (`derive_tiers.rs`); `None` without a route.
+    fn tiers_fact(
+        &self,
+        instrument: &str,
+        market: MarketId,
+        bars: &BarStore,
+        held: &DailyTiers,
+        at: TiersAt,
+    ) -> Result<Option<NormalizedFact>> {
+        let TiersAt {
+            through_ns,
+            mut clocks,
+            mut quality,
+            mut lineage,
+            label,
+        } = at;
+        let (h1, h1_inputs) = lower_tier(
+            bars,
+            instrument,
+            (Timeframe::H1, PivotTimeframe::H1),
+            through_ns,
+            held.lane_from_ns,
+        )?;
+        let (m15, m15_inputs) = lower_tier(
+            bars,
+            instrument,
+            (Timeframe::M15, PivotTimeframe::M15),
+            through_ns,
+            held.lane_from_ns,
+        )?;
+        for (inputs, digest) in [h1_inputs, m15_inputs].into_iter().flatten() {
+            clocks.1 = clocks.1.max(inputs.available_at_ns);
+            quality = worse_of(quality, inputs.quality);
+            lineage.push(digest);
+        }
+        let (values, codes) = derive_tiers::tiers_keys(held, &h1, &m15)?;
+        let datum = Datum {
+            values,
+            codes,
+            flags: BTreeMap::new(),
+        };
+        Ok(self
+            .fact(TIERS, instrument, market, clocks, quality, datum)
+            .map(|fact| with_bar_inputs(fact, super::identity::input_digest(label, lineage))))
+    }
+
+    /// A completed `M15` or `H1` bar → the tiers through its end: the day's
+    /// long tiers and the lower lanes read again (`derive_tiers.rs`). As the
+    /// confluence: a view carrying both is read on its `M15` bar, the ex-date
+    /// cut applies, an older or unchanged result is not news.
+    fn intraday_tiers(
+        &self,
+        state: &mut Instrument,
+        view: &TruthView,
+        bars: &BarStore,
+        out: &mut Vec<NormalizedFact>,
+    ) -> Result<()> {
+        if self.route(view.market, TIERS).is_none() {
+            return Ok(());
+        }
+        let Some(bar) = [QUARTERS, HOURS]
+            .into_iter()
+            .find_map(|code| view.facts.get(&CapabilityId(code.to_string())))
+        else {
+            return Ok(());
+        };
+        if !matches!(bar.quality, Quality::Healthy | Quality::Degraded) {
+            return Ok(());
+        }
+        let (Some(daily), Some(held)) = (state.daily, &state.tiers) else {
+            return Ok(());
+        };
+        if daily
+            .next_rebase
+            .is_some_and(|ex| local_date(view.market, bar.occurred_at_ns.saturating_sub(1)) >= ex)
+        {
+            return Ok(());
+        }
+        let at = TiersAt {
+            through_ns: bar.occurred_at_ns,
+            clocks: (
+                bar.occurred_at_ns,
+                bar.available_at_ns.max(daily.provenance.available_at_ns),
+                view.decision_at_ns,
+            ),
+            quality: worse_of(bar.quality, daily.provenance.quality),
+            lineage: vec![daily.zone_inputs, super::identity::fact_digest(bar)],
+            label: "TIERS.INTRADAY",
+        };
+        let Some(fact) = self.tiers_fact(&view.instrument, view.market, bars, held, at)? else {
+            return Ok(());
+        };
+        publish(state, TIERS, fact, out)
     }
 
     /// A completed `M15` or `H1` bar → the confluence bands against its close
@@ -2784,6 +2918,52 @@ fn band_keys(datum: Datum, prefix: &str, band: &Band) -> Result<Datum> {
         .code(&conf_key(prefix, "state"), band.state.code())
         .code(&conf_key(prefix, "tfs"), &tfs.join("+"))
         .code(&conf_key(prefix, "kinds"), &kinds.join("+")))
+}
+
+/// When and on what a `STRUCTURE.TIERS` fact is read ([`Derivation::tiers_fact`]).
+struct TiersAt {
+    /// The lower lanes' bars that ended by this instant are read.
+    through_ns: i64,
+    /// The fact's clocks before the lower lanes' availability joins them.
+    clocks: (i64, i64, i64),
+    /// Its quality before the lower lanes' joins it.
+    quality: Quality,
+    /// Its lineage before the lower lanes' windows join it.
+    lineage: Vec<[u8; 32]>,
+    /// The lineage frame.
+    label: &'static str,
+}
+
+/// The lower tier `pivot` of `instrument` from the store's `timeframe` lane:
+/// its bars that ended by `through_ns`, from `from_ns` on (the daily lane's
+/// first bar), with the window's inputs and identity; [`Lower::NoLane`]
+/// without such bars.
+fn lower_tier(
+    bars: &BarStore,
+    instrument: &str,
+    (timeframe, pivot): (Timeframe, PivotTimeframe),
+    through_ns: i64,
+    from_ns: i64,
+) -> Result<(Lower, Option<(BarInputWindow, [u8; 32])>)> {
+    let lane = held_bars(bars, instrument, timeframe)?;
+    let end = bars
+        .completed(instrument, timeframe)
+        .take_while(|done| done.provenance.occurred_at_ns <= through_ns)
+        .count();
+    let from = lane[..end].partition_point(|kept| kept.ts_ns() < from_ns);
+    if from >= end {
+        return Ok((Lower::NoLane, None));
+    }
+    let (Some(inputs), Some(digest)) = (
+        bars.input_window(instrument, timeframe, from..end),
+        bars.input_digest(instrument, timeframe, from..end),
+    ) else {
+        return Ok((Lower::NoLane, None));
+    };
+    Ok((
+        Lower::Read(tiers::tier(pivot, &lane[from..end])?),
+        Some((inputs, digest)),
+    ))
 }
 
 /// The bars of `range` on `timeframe` that are not `HEALTHY` and the holes

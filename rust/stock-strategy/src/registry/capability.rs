@@ -328,6 +328,7 @@ const BUILTIN_FEATURES: [(&str, u32); 13] = [
 /// | `OHLCV.<TF>` | `stock-data/src/bar.rs:22` `Bar`, resampled by `resample.rs:872` |
 /// | `STRUCTURE.SWINGS` · `ZONES` · `TRENDLINES` | `structure/swings.rs:149`, `structure/level_map.rs:1169`, `structure/trendline.rs:382` |
 /// | `STRUCTURE.BREAKOUT` | `structure/breakout.rs` daily detectors, published by `stock-host` `composition/derive.rs` (S-4b) |
+/// | `STRUCTURE.TIERS` | `structure/tiers.rs` `tier` per M15/H1/D1/W1 and `alignment`, published by `stock-host` `composition/derive.rs` (STR-32 §0-3) |
 /// | `STRUCTURE.CONFLUENCE` | `structure/level_engine.rs` `build_bands` over the W1/D1/H1 evidence, published by `stock-host` `composition/derive.rs` (STR-32 §1-1) |
 /// | `STRUCTURE.SETUPS` | `screen/setups.rs` `scan` over the completed D1 lane, published by `stock-host` `composition/derive.rs` (STR-31) |
 /// | `SESSION.ACTIVITY` | `intraday.rs` `SessionAccumulator` · `rvol_pace` · `rvol_band`, published by `stock-host` `composition/derive.rs` (S-4b) |
@@ -408,6 +409,17 @@ pub fn builtin() -> CapabilityRegistry {
     // producer-derived like `STRUCTURE.BREAKOUT`; display and ordering only
     // until the forward measurement (no gate reads the strength).
     add("STRUCTURE.CONFLUENCE".to_owned(), None, Required, None);
+    // The structure tiers (STR-32 §0-3 1): per tier `<p>` of `w1`, `d1`, `h1`,
+    // `m15` code `<p>_structure` (`UP` | `DOWN` | `RANGE`, or why not), values
+    // `<p>_pivot_run`, `<p>_slope_ppm`, `<p>_s1_atr`, `<p>_r1_atr` (scale 3),
+    // code `<p>_last_break`; codes `tiers_alignment` (`ALIGNED_UP` |
+    // `PULLBACK_IN_UPTREND` | `COUNTER_TREND` | `RANGE`, or why none),
+    // `tiers_basis`, `tiers_rule`. Kernel `structure/tiers.rs`, published by
+    // `stock-host` `composition/derive.rs` (`derive_tiers.rs`) at each
+    // completed D1 bar and again at each completed M15 or H1 bar. Timeframe
+    // free and producer-derived like `STRUCTURE.CONFLUENCE`; display, ordering
+    // and score components only.
+    add("STRUCTURE.TIERS".to_owned(), None, Required, None);
     // `structure/trendline.rs:382` compute_trendlines.
     add("STRUCTURE.TRENDLINES".to_owned(), None, Required, None);
     // The instrument's live daily breakout (S-4b): values `breakout_level` and

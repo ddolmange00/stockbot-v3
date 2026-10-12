@@ -2051,9 +2051,9 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         DERIVED_CAPABILITIES.to_vec(),
         DECLARED
             .into_iter()
-            .chain([derived::CONFLUENCE])
+            .chain([derived::CONFLUENCE, derived::TIERS])
             .collect::<Vec<_>>(),
-        "every derived capability is declared here or bound by this golden"
+        "every derived capability is declared here or bound by a golden of its own"
     );
     let (rows, series) = rectangle_rows();
     let mut routes = ROUTES.to_vec();
@@ -5189,5 +5189,117 @@ fn a_missing_day_degrades_its_windows_and_a_long_gap_cuts_the_lane() {
     assert!(
         world.bars.holes_in(LONG, Timeframe::D1, 0..30).is_empty(),
         "a cut run is no hole"
+    );
+}
+
+// ── structure tiers (STR-32 §0-3 1) ─────────────────────────────────────────
+
+/// The tiers fact is the kernel over the store's lanes: at the day's close the
+/// W1 tier of the completed weeks before the day's own and the D1 tier of the
+/// lane, the lower tiers saying their lane is not kept; on each completed hour
+/// the H1 tier of the store's hour bars through it beside the day's tiers.
+#[test]
+fn tiers_are_the_kernel_over_each_lane_with_their_alignment() {
+    use stock_data::structure::tiers::{self, alignment};
+    use stock_host::composition::derive_tiers::{TIERS_ALIGNMENT, TIERS_BASIS, tier_key};
+    let (rows, _) = rectangle_rows();
+    let mut routes = ROUTES.to_vec();
+    routes.push(("kr-tiers", derived::TIERS, KRX));
+    let facts: Vec<&str> = DECLARED.into_iter().chain([derived::TIERS]).collect();
+    let mut world = World::holding_on(&rows, derived::SETUPS_WINDOW, &routes, &facts);
+    let evening = kst(BREAKOUT_DAY, 20, 0);
+    world.until(evening);
+    let calendar = world.truth.calendar_handle(MarketId::Kr);
+    let held = world.bars.completed_len(RECT, Timeframe::D1);
+    let lane = world
+        .bars
+        .bars(RECT, Timeframe::D1, held)
+        .expect("the lane")
+        .to_vec();
+    let week_start = session_interval(Timeframe::W1, calendar.as_ref(), date(BREAKOUT_DAY))
+        .expect("known")
+        .expect("a week")
+        .start_ns;
+    let weeks_held = world.bars.completed_len(RECT, Timeframe::W1);
+    let weeks: Vec<Bar> = world
+        .bars
+        .bars(RECT, Timeframe::W1, weeks_held)
+        .expect("weeks")
+        .iter()
+        .filter(|bar| bar.ts_ns() < week_start)
+        .cloned()
+        .collect();
+    let d1 = tiers::tier(PivotTimeframe::D1, &lane).expect("D1 tier");
+    let w1 = tiers::tier(PivotTimeframe::W1, &weeks).expect("W1 tier");
+    let code_of = |tier: &tiers::Tier| match tier.state {
+        Some(state) => state.code().to_string(),
+        None => format!("피벗 부족: 고점 {}/2 · 저점 {}/2", tier.highs, tier.lows),
+    };
+
+    let mut derivation = world.derivation(0);
+    let out = derivation
+        .on_view(&view(MarketId::Kr, RECT, evening, vec![]), &world.bars)
+        .expect("derived");
+    let day = one(&out, "kr-tiers");
+    assert_eq!(day.occurred_at_ns, kst(BREAKOUT_DAY, 15, 30));
+    assert_eq!(day.codes[&tier_key("d1", "structure")], code_of(&d1));
+    assert_eq!(day.codes[&tier_key("w1", "structure")], code_of(&w1));
+    assert_eq!(
+        day.values[&tier_key("d1", "pivot_run")],
+        fixed(i64::from(d1.pivot_run), 0)
+    );
+    for lower in ["h1", "m15"] {
+        assert!(
+            day.codes[&tier_key(lower, "structure")].starts_with("봉 없음"),
+            "{lower}: {}",
+            day.codes[&tier_key(lower, "structure")]
+        );
+    }
+    match alignment(Some(&w1), Some(&d1), None, None) {
+        Some((reading, basis)) => {
+            assert_eq!(day.codes[TIERS_ALIGNMENT], reading.code());
+            let basis: Vec<&str> = basis.iter().map(|tf| tf.code()).collect();
+            assert_eq!(day.codes[TIERS_BASIS], basis.join("+"));
+        }
+        None => assert!(day.codes[TIERS_ALIGNMENT].starts_with("장기 구조 미판정")),
+    }
+
+    // A session of hours, admitted into the store: each hour reads its lane.
+    let mut price = 9_700;
+    let mut last = None;
+    for (i, session) in AFTER_DAYS[..3].iter().enumerate() {
+        for hour in 10..=15 {
+            price += if i % 2 == 0 { 100 } else { -100 };
+            let fact = hour_bar(RECT, kst(session, hour, 0), price);
+            let at = fact.ingested_at_ns + NS;
+            let hour_view = view(MarketId::Kr, RECT, at, vec![fact.clone()]);
+            assert!(
+                world
+                    .bars
+                    .observe(&hour_view)
+                    .iter()
+                    .all(|(_, admitted)| admitted.is_ok())
+            );
+            let out = derivation
+                .on_view(&hour_view, &world.bars)
+                .expect("derived");
+            let fact_out = one(&out, "kr-tiers").clone();
+            assert_eq!(fact_out.occurred_at_ns, fact.occurred_at_ns);
+            last = Some(fact_out);
+        }
+    }
+    let last = last.expect("hours");
+    let hours = world.bars.completed_len(RECT, Timeframe::H1);
+    let lane_h1 = world
+        .bars
+        .bars(RECT, Timeframe::H1, hours)
+        .expect("hours")
+        .to_vec();
+    let h1 = tiers::tier(PivotTimeframe::H1, &lane_h1).expect("H1 tier");
+    assert_eq!(last.codes[&tier_key("h1", "structure")], code_of(&h1));
+    assert_eq!(
+        last.codes[&tier_key("d1", "structure")],
+        code_of(&d1),
+        "the day's tiers ride along"
     );
 }

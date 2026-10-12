@@ -119,7 +119,8 @@ function Get-BoundCapabilities([string[]]$Declared, [string[]]$Derivable, [bool]
         if ($bars -ccontains $tf) { $bound.Add("OHLCV.$tf") }
     }
     $bound.Add('OHLCV.D1')
-    if ($bars -ccontains 'W1' -or $derived -ccontains 'STRUCTURE.ZONES' -or $derived -ccontains 'STRUCTURE.CONFLUENCE') {
+    if ($bars -ccontains 'W1' -or $derived -ccontains 'STRUCTURE.ZONES' -or $derived -ccontains 'STRUCTURE.CONFLUENCE' -or
+        $derived -ccontains 'STRUCTURE.TIERS') {
         $bound.Add('OHLCV.W1')
     }
     foreach ($d in $derived) { $bound.Add($d) }
@@ -150,6 +151,11 @@ function Get-CapabilityTemplates {
     }
     $templates['STRUCTURE.CONFLUENCE'] = [pscustomobject]@{
         About = 'STRUCTURE.CONFLUENCE (STR-32 1-1 L1): the level engine''s support/resistance bands around price, host-derived at each completed D1 bar and again with the H1 zones at each completed H1 bar (composition/derive.rs), carried on the daily provider like STRUCTURE.ZONES; display and ordering only until measured.'
+        Keys  = @('provider = "LAKE_D1"') + $daily
+        Notes = @{}
+    }
+    $templates['STRUCTURE.TIERS'] = [pscustomobject]@{
+        About = 'STRUCTURE.TIERS (STR-32 0-3 1): the short (M15), middle (H1) and long (D1, W1) structure and how they line up, host-derived at each completed D1 bar and again at each completed M15 or H1 bar (composition/derive_tiers.rs), carried on the daily provider like STRUCTURE.ZONES.'
         Keys  = @('provider = "LAKE_D1"') + $daily
         Notes = @{}
     }

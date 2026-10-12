@@ -12,6 +12,7 @@ pub mod derive_basis;
 pub mod derive_grade;
 pub mod derive_reference;
 pub mod derive_regime;
+pub mod derive_tiers;
 pub mod disclosure;
 pub mod discovery;
 mod dispatch;

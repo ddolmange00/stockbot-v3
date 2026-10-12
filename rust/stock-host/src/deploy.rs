@@ -772,7 +772,8 @@ fn plan(packages: &[Package], minutes: bool) -> Plan {
     let daily = bars.contains(Timeframe::D1.code()) || !derived.is_empty();
     let weekly = bars.contains(Timeframe::W1.code())
         || derived.contains(derive::ZONES)
-        || derived.contains(derive::CONFLUENCE);
+        || derived.contains(derive::CONFLUENCE)
+        || derived.contains(derive::TIERS);
     let mut capabilities = vec![PRINTS.to_owned()];
     if minutes {
         capabilities.push(MINUTES.to_owned());
