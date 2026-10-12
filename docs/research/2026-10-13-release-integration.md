@@ -61,6 +61,20 @@
   - ec는 X2 → X6 → X10 → 불타기 스프레드를 마친 뒤 다시 '마무리'를 보낸다.
 - 게이트 첫 실패 후보에 더한다: ec ③(공용 struct 리터럴), sb16의 `KR_UNIVERSE_RULE` 골든.
 
+**06:4x — sb16 머리 9dd3b0ec** (신규 상장: 20세션 중 아는 n ≥ 5이면 n세션 평균, n < 5이면 NOT_READY `TURNOVER_HISTORY_SHORT:n`). 02가 세 정리안에 동의했다.
+- 기준(+wp5)과 충돌 파일이 늘었다. 모두 양쪽이 각자 하나씩 더한 것이라 둘 다 살린다.
+  - `setup_facts.rs`: 1.6.0.
+  - `universe_gate.rs`:
+    - MARKET_CAP은 기준 `floor_said`;
+    - LIQUIDITY는 9dd3b0ec 문구 `"{n}세션 평균 대금 x억 < 10억 (first~session) · TURNOVER_MEAN_N:{n} — {floor_text}"`;
+    - `UniverseGate::judge`는 `Result<usize, …>`(통과 시 n).
+  - `runner.rs` `TickReport`: 기준·wp5의 `ranks`·`setups_not_healthy`·`scenario_notes`·`discovery_faults`·`lane_faults` + sb16의 `universe_admitted`. 생성자도 같다.
+  - `shadow_config.rs` `RunnerLine` 3곳: `ranks`와 `universe_admitted`를 둘 다 둔다.
+  - `runner_observations.rs` `KINDS`: 선언 줄이 충돌로 드러난다(20 vs 17). 합치면 **21**이다(UNIVERSE_ADMITTED + DISCOVERY_FAULT).
+  - wp5와: `candidate_tags.rs`·`golden_candidate_tags.rs`·`tests/runner.rs` → 2026-10-13.1.
+- ec·5a-brief·regvol과는 깨끗하다.
+- 시험(02): runner_inputs.rs의 BIG Ok(20), OFFICIAL은 가용 전 Ok(19)이고 뒤에 Ok(20), 새 시험은 12세션 → Ok(12).
+
 
 기준 `c2-wp3` **8970b3c7**(c2 05:1x): be68f8c0 + af `wk/af-wp4a` 4ec67ab4. c2가 structure/mod.rs 충돌을 정리했다.
 - 따라서 af-wp4a 단계는 빠진다. af-wp4a 머리 = 4ec67ab4, 기준 밖 0커밋.
