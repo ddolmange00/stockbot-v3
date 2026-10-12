@@ -1834,6 +1834,10 @@ fn expected_confluence(set: &BandSet) -> (BTreeMap<String, Fixed>, BTreeMap<Stri
             level_engine::LEVEL_ENGINE_RULE.to_string(),
         ),
         (derived::VP_EVIDENCE.to_string(), "NOT_READY".to_string()),
+        (
+            derived::VP_EVIDENCE_CAUSE.to_string(),
+            derived::VP_NOT_READY_CAUSE.to_string(),
+        ),
     ]);
     let mut below: Vec<&Band> = set.below.iter().collect();
     below.sort_by_key(|band| std::cmp::Reverse((band.hi.raw(), band.lo.raw())));
@@ -1870,12 +1874,14 @@ fn expected_confluence(set: &BandSet) -> (BTreeMap<String, Fixed>, BTreeMap<Stri
     (values, codes)
 }
 
-/// `fact` is `set`'s datum, its `conf_sources` naming `sources`.
-fn assert_confluence(fact: &NormalizedFact, set: &BandSet, sources: &str) {
+/// `fact` is `set`'s datum, its `conf_sources` naming `sources` and its
+/// `conf_history` `history`, every input healthy (no `conf_degraded`).
+fn assert_confluence(fact: &NormalizedFact, set: &BandSet, sources: &str, history: Option<&str>) {
     let (values, codes) = expected_confluence(set);
     assert_eq!(fact.values, values);
     let mut held = fact.codes.clone();
     assert_eq!(held.remove(derived::CONF_SOURCES).as_deref(), Some(sources));
+    assert_eq!(held.remove(derived::CONF_HISTORY).as_deref(), history);
     held.remove(derived::BAR_INPUT_DIGEST)
         .expect("input lineage");
     held.remove(derived::BAR_INPUT_VERSION)
@@ -1942,6 +1948,17 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         .collect();
     let atr = wilder_atr(&lane, 14).expect("kernel").expect("warm");
     let daily = level_engine::daily_evidence(MarketId::Kr, &lane, &weeks, atr).expect("evidence");
+    // The fixture is short of the 52-week high and the 30-week slope: says so.
+    let mut short = Vec::new();
+    if lane.len() < derived::CONF_D1_FULL {
+        short.push(format!("일봉 {}/{}", lane.len(), derived::CONF_D1_FULL));
+    }
+    if weeks.len() < derived::CONF_W1_FULL {
+        short.push(format!("주봉 {}/{}", weeks.len(), derived::CONF_W1_FULL));
+    }
+    assert!(!short.is_empty());
+    let history = Some(short.join(" · "));
+    let history = history.as_deref();
     let fold = |anchor: Fixed, extra: &[level_engine::Evidence]| -> BandSet {
         let evidence: Vec<level_engine::Evidence> = daily.iter().chain(extra).cloned().collect();
         let tick = tick_size(MarketId::Kr, anchor).expect("a tick");
@@ -1975,7 +1992,7 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
     } else {
         "PERIOD,MA"
     };
-    assert_confluence(day, &set, daily_sources);
+    assert_confluence(day, &set, daily_sources, history);
     // The zones' own fact is unchanged beside it.
     assert_eq!(one(&out, "kr-zones").values[derived::ZONE_ANCHOR], close);
 
@@ -2032,7 +2049,7 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         } else {
             "ZONE,PERIOD,MA"
         };
-        assert_confluence(&fact, &set, sources);
+        assert_confluence(&fact, &set, sources, history);
         last = Some((fact, h1));
     }
     let (fact, h1) = last.expect("hours");
@@ -2104,7 +2121,7 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
             PivotTimeframe::M15,
             end,
         ));
-        assert_confluence(fact, &fold(anchor, &extra), "ZONE,PERIOD,MA");
+        assert_confluence(fact, &fold(anchor, &extra), "ZONE,PERIOD,MA", history);
     }
     assert_eq!(world.bars.completed_len(RECT, Timeframe::M15), 12);
 

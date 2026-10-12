@@ -118,7 +118,11 @@
 //!   the strongest one holding the anchor; a band that does not exist has no
 //!   keys. The strength is the kernel's preregistered product, display and
 //!   ordering only. The session profiles (`vp_evidence` = `NOT_READY`) and
-//!   the anchored VWAP are not read yet (`conf_sources` names what was). An
+//!   the anchored VWAP are not read yet (`conf_sources` names what was;
+//!   `vp_evidence_cause` says why). A history short of the full evidence
+//!   says how short (`conf_history`), and every input lane with a bar that
+//!   is not `HEALTHY` is named with its latest such bar (`conf_degraded`) —
+//!   the cause, never a blanket "unknown" (owner 2026-10-13 04:1x). An
 //!   anchor with no market tick (a non-positive close)
 //!   publishes nothing.
 //!
@@ -423,6 +427,22 @@ pub const CONF_SOURCES: &str = "conf_sources";
 pub const VP_EVIDENCE: &str = "vp_evidence";
 /// `vp_evidence` until the stored session profiles are read.
 pub const VP_NOT_READY: &str = "NOT_READY";
+/// `STRUCTURE.CONFLUENCE`: why `vp_evidence` is not ready (owner 2026-10-13
+/// 04:1x: no blanket "unknown", the exact cause).
+pub const VP_EVIDENCE_CAUSE: &str = "vp_evidence_cause";
+/// `vp_evidence_cause` while the session profiles are not read.
+pub const VP_NOT_READY_CAUSE: &str = "volume_profiles.v1 미설치 · 세션 매물대 백필 대기 \
+     (scripts/ops/build_session_profiles.py, 리드 1회성 lake 작업)";
+/// `STRUCTURE.CONFLUENCE`: the history still short of the full evidence
+/// (`일봉 129/252 · 주봉 26/35`), absent once both are full.
+pub const CONF_HISTORY: &str = "conf_history";
+/// `STRUCTURE.CONFLUENCE`: each input lane with a bar that is not `HEALTHY`
+/// (`D1 DEGRADED ×1 (최근 2026-10-08)`), `; `-joined, absent when none.
+pub const CONF_DEGRADED: &str = "conf_degraded";
+/// Daily bars the full evidence reads: the 52-week high.
+pub const CONF_D1_FULL: usize = level_engine::BARS_52W;
+/// Weekly bars the full evidence reads: the 30-week average and its slope.
+pub const CONF_W1_FULL: usize = 30 + level_engine::MA_SLOPE_BARS;
 /// Bands listed on each side of the anchor.
 pub const CONF_BANDS_PER_SIDE: usize = 5;
 /// Scale of a band's `_strength` value.
@@ -703,6 +723,10 @@ struct Confluence {
     /// Start of the daily lane's first bar: an `H1` bar before it lies
     /// before the lane's last price cut.
     lane_from_ns: i64,
+    /// `conf_history`, when the lanes are short of the full evidence.
+    history: Option<String>,
+    /// The daily and weekly lanes' `conf_degraded` causes.
+    degraded: Vec<String>,
 }
 
 /// What one completed daily bar gave: the levels an `H1` bar re-anchors.
@@ -1639,6 +1663,7 @@ impl Derivation {
         }
         let mut levels = None;
         let mut confluence = None;
+        let mut weekly_cause = None;
         let mut zones_quality = quality;
         let zones_routed = self.route(market, ZONES).is_some();
         let confluence_routed = self.route(market, CONFLUENCE).is_some();
@@ -1663,6 +1688,7 @@ impl Derivation {
                     zones_available = zones_available.max(inputs.available_at_ns);
                     zones_quality = worse_of(zones_quality, inputs.quality);
                 }
+                weekly_cause = quality_cause(bars, instrument, market, Timeframe::W1, 0..before);
                 let weekly_inputs = bars
                     .input_digest(instrument, Timeframe::W1, 0..before)
                     .unwrap_or_else(|| super::identity::input_digest("W1", []));
@@ -1703,15 +1729,33 @@ impl Derivation {
                     levels = Some((atr, key_levels));
                 }
                 if confluence_routed {
+                    let mut short = Vec::new();
+                    if lane.len() < CONF_D1_FULL {
+                        short.push(format!("일봉 {}/{CONF_D1_FULL}", lane.len()));
+                    }
+                    if weeks.len() < CONF_W1_FULL {
+                        short.push(format!("주봉 {}/{CONF_W1_FULL}", weeks.len()));
+                    }
                     let held = Confluence {
                         evidence: level_engine::daily_evidence(market, lane, &weeks, atr)?,
                         atr,
                         lane_from_ns: lane.first().map_or(latest.bar.ts_ns(), Bar::ts_ns),
+                        history: (!short.is_empty()).then(|| short.join(" · ")),
+                        degraded: quality_cause(
+                            bars,
+                            instrument,
+                            market,
+                            Timeframe::D1,
+                            daily.from..end,
+                        )
+                        .into_iter()
+                        .chain(weekly_cause.take())
+                        .collect(),
                     };
                     if let Some(fact) = self.confluence(
                         instrument,
                         market,
-                        (&held, &[]),
+                        (&held, &[], &held.degraded),
                         close,
                         (clocks.0, zones_available, clocks.2),
                         zones_quality,
@@ -1764,19 +1808,25 @@ impl Derivation {
         &self,
         instrument: &str,
         market: MarketId,
-        evidence: (&Confluence, &[Evidence]),
+        evidence: (&Confluence, &[Evidence], &[String]),
         anchor: Price,
         clocks: (i64, i64, i64),
         quality: Quality,
     ) -> Result<Option<NormalizedFact>> {
-        let (held, extra) = evidence;
+        let (held, extra, degraded) = evidence;
         // A non-positive anchor has no tick: no bands, not a refused view.
         let Ok(tick) = tick_size(market, anchor) else {
             return Ok(None);
         };
         let folded: Vec<Evidence> = held.evidence.iter().chain(extra).cloned().collect();
         let set = level_engine::build_bands(anchor, held.atr, tick, &folded, BandWidth::SINGLE)?;
-        let datum = confluence_datum(&set, &folded)?;
+        let mut datum = confluence_datum(&set, &folded)?;
+        if let Some(history) = &held.history {
+            datum = datum.code(CONF_HISTORY, history);
+        }
+        if !degraded.is_empty() {
+            datum = datum.code(CONF_DEGRADED, &degraded.join("; "));
+        }
         Ok(self.fact(CONFLUENCE, instrument, market, clocks, quality, datum))
     }
 
@@ -1924,6 +1974,15 @@ impl Derivation {
         let mut quality = worse_of(bar.quality, daily.provenance.quality);
         let mut lineage = vec![daily.zone_inputs, super::identity::fact_digest(bar)];
         let mut extra = Vec::new();
+        let mut degraded = held.degraded.clone();
+        if bar.quality != Quality::Healthy {
+            let at = local_datetime(bar.occurred_at_ns, market_tz(view.market));
+            degraded.push(format!(
+                "{code} {} (이 봉 {})",
+                bar.quality.code(),
+                at.format("%Y-%m-%d %H:%M")
+            ));
+        }
         for (pivot, timeframe) in [
             (PivotTimeframe::H1, Timeframe::H1),
             (PivotTimeframe::M15, Timeframe::M15),
@@ -1951,12 +2010,19 @@ impl Derivation {
             clocks.1 = clocks.1.max(inputs.available_at_ns);
             quality = worse_of(quality, inputs.quality);
             lineage.push(digest);
+            degraded.extend(quality_cause(
+                bars,
+                &view.instrument,
+                view.market,
+                timeframe,
+                from..end,
+            ));
         }
         let read_set = super::identity::input_digest("CONFLUENCE.INTRADAY", lineage);
         let Some(fact) = self.confluence(
             &view.instrument,
             view.market,
-            (held, &extra),
+            (held, &extra, &degraded),
             close,
             clocks,
             quality,
@@ -2096,7 +2162,8 @@ fn confluence_datum(set: &BandSet, evidence: &[Evidence]) -> Result<Datum> {
         .code(CONF_WIDTH, set.width.code())
         .code(CONF_RULE, set.rule)
         .code(CONF_SOURCES, &conf_sources(evidence))
-        .code(VP_EVIDENCE, VP_NOT_READY);
+        .code(VP_EVIDENCE, VP_NOT_READY)
+        .code(VP_EVIDENCE_CAUSE, VP_NOT_READY_CAUSE);
     for (k, band) in set
         .supports_nearest()
         .into_iter()
@@ -2146,6 +2213,42 @@ fn band_keys(datum: Datum, prefix: &str, band: &Band) -> Result<Datum> {
         .code(&conf_key(prefix, "state"), band.state.code())
         .code(&conf_key(prefix, "tfs"), &tfs.join("+"))
         .code(&conf_key(prefix, "kinds"), &kinds.join("+")))
+}
+
+/// The bars of `range` on `timeframe` that are not `HEALTHY`, as one
+/// `conf_degraded` cause — the timeframe, the worst quality, how many and the
+/// latest one's end (market-local) — or `None` when all are healthy.
+fn quality_cause(
+    bars: &BarStore,
+    instrument: &str,
+    market: MarketId,
+    timeframe: Timeframe,
+    range: std::ops::Range<usize>,
+) -> Option<String> {
+    let mut count = 0_usize;
+    let mut worst = Quality::Healthy;
+    let mut latest = None;
+    for done in bars
+        .completed(instrument, timeframe)
+        .skip(range.start)
+        .take(range.len())
+    {
+        if done.provenance.quality != Quality::Healthy {
+            count += 1;
+            worst = worse_of(worst, done.provenance.quality);
+            latest = Some(done.provenance.occurred_at_ns);
+        }
+    }
+    let at = local_datetime(latest?, market_tz(market));
+    let when = match timeframe {
+        Timeframe::D1 | Timeframe::W1 => at.format("%Y-%m-%d").to_string(),
+        _ => at.format("%Y-%m-%d %H:%M").to_string(),
+    };
+    Some(format!(
+        "{} {} ×{count} (최근 {when})",
+        timeframe.code(),
+        worst.code()
+    ))
 }
 
 /// The evidence families folded, in a fixed order (`NONE` for none).
