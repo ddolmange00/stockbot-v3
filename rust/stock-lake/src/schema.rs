@@ -27,6 +27,7 @@
 //! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
 //! | `quotes` | `quotes.v2` | [`quotes_schema_v2`] — additive top-five depth sums |
 //! | `vi_state` | `vi_state.v1` | [`vi_state_schema_v1`] — the collector's polled KRX VI state (`stock_stream::vi`) |
+//! | `stream_coverage` | `stream_coverage.v1` | [`stream_coverage_schema_v1`] — what the collector's realtime socket covered, per instrument and TR (`stock_stream::coverage`, SB-47) |
 //! | `instrument_reference` | `instrument_reference.v1` | [`crate::analysis_schema`] |
 //! | `instrument_reference` | `instrument_reference.v2` | additive original share kind and separate equity/share dates |
 //! | `fundamental_periods` | `fundamental_periods.v1` | [`crate::analysis_schema`] |
@@ -142,9 +143,15 @@ pub const VI_STATE_DATASET: &str = "vi_state";
 /// One row per poll of one instrument's VI state (`inquire-price`
 /// `vi_cls_code`/`ovtm_vi_cls_code`), first contract.
 pub const VI_STATE_V1: &str = "vi_state.v1";
+/// Dataset of what the collector's realtime socket covered (SB-47,
+/// `stock_stream::coverage`): per instrument and trade TR, the intervals it was
+/// subscribed and how far the TR was proven alive.
+pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
+/// One row per subscription interval of one instrument on one TR, first contract.
+pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 39] = [
+pub const KNOWN: [(&str, &[&str]); 40] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -178,6 +185,9 @@ pub const KNOWN: [(&str, &[&str]); 39] = [
     ("quotes", &[QUOTES_V1, QUOTES_V2]),
     // The collector's polled KRX VI state: what the runner's §5-1 X-3 hold reads.
     (VI_STATE_DATASET, &[VI_STATE_V1]),
+    // What the collector's socket covered: why an S1 second has no row
+    // (no trade, not subscribed, feed not proven alive) — SB-47.
+    (STREAM_COVERAGE_DATASET, &[STREAM_COVERAGE_V1]),
     (
         INSTRUMENT_REFERENCE_DATASET,
         &[INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2],
@@ -328,6 +338,44 @@ pub fn vi_state_schema_v1() -> Schema {
     ])
 }
 
+/// `stream_coverage.v1` — one row per interval during which one instrument was
+/// subscribed on one realtime trade TR of the collector's socket (SB-47, owner
+/// principle "모르는 값이 없게"): an S1 second with no `bars` row is then
+/// `NO_TRADE` (subscribed and the TR proven alive through the second),
+/// `NOT_WS_SUBSCRIBED` (no interval covers it) or `FEED_MISSING` (covered,
+/// but the TR not proven alive through it) — `stock_stream::coverage::classify_empty_second`.
+///
+/// * `subscribed_from_ns` — the subscription's acceptance; `subscribed_to_ns`
+///   its end (an unsubscribe or the socket's end), `NULL` while open. An
+///   interval that ends and opens again is **two rows**, never merged.
+/// * `feed_alive_through_ns` — the latest market event time of **the same TR**
+///   (any instrument's print on it) received while the interval was open,
+///   capped at its end: "a print of this instrument on this TR up to here would
+///   have been received". Only the same TR proves it; another TR, a quote, a
+///   keepalive or the market's clock never do. `NULL` = nothing proven yet.
+///   `[U]`: KIS dropping one instrument's subscription while the socket and the
+///   TR keep flowing is not observable here (never seen).
+/// * `pit_available_at_ns` / `ingested_at_ns` — the generation's commit, the
+///   same instant as the `bars` generation it was committed beside: a reader
+///   at decision time `t` reads the generation committed at or before `t`.
+///
+/// Key: (`instrument_id`, `tr`, `subscribed_from_ns`, `revision`). A
+/// generation is a snapshot of the session's rows.
+pub fn stream_coverage_schema_v1() -> Schema {
+    Schema::new(vec![
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        Field::new("tr", DataType::Utf8, false),
+        Field::new("subscribed_from_ns", DataType::Int64, false),
+        Field::new("subscribed_to_ns", DataType::Int64, true),
+        Field::new("feed_alive_through_ns", DataType::Int64, true),
+        Field::new("pit_available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+    ])
+}
+
 /// Versions this build understands for `dataset`, or `None` for an unknown
 /// dataset.
 pub fn known_versions(dataset: &str) -> Option<&'static [&'static str]> {
@@ -381,6 +429,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         ("quotes", QUOTES_V1) => Ok(quotes_schema_v1()),
         ("quotes", QUOTES_V2) => Ok(quotes_schema_v2()),
         (VI_STATE_DATASET, VI_STATE_V1) => Ok(vi_state_schema_v1()),
+        (STREAM_COVERAGE_DATASET, STREAM_COVERAGE_V1) => Ok(stream_coverage_schema_v1()),
         (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1) => {
             Ok(instrument_reference_schema_v1())
         }
