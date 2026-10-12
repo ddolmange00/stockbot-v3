@@ -4146,7 +4146,7 @@ fn a_paper_venue_with_submit_off_sends_nothing_and_shadow_runs_on() {
         status[0]
             .degraded
             .iter()
-            .any(|reason| reason.contains("KIS_PAPER_SUBMIT=0")),
+            .any(|reason| reason.contains("[[paper]] submit = false")),
         "the reason is stated: {status:?}"
     );
     let cash = status[0].broker_cash.as_ref().expect("cash published");
@@ -4154,7 +4154,7 @@ fn a_paper_venue_with_submit_off_sends_nothing_and_shadow_runs_on() {
     assert!(
         cash.reason
             .as_deref()
-            .is_some_and(|reason| reason.contains("KIS_PAPER_SUBMIT=0")),
+            .is_some_and(|reason| reason.contains("[[paper]] submit = false")),
         "{cash:?}"
     );
 

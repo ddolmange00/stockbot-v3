@@ -24,9 +24,20 @@
 //! * the same key twice;
 //! * a blank required value, or `KIS_PAPER_ENV` other than `paper`.
 //!
-//! Keys outside the `KIS_` prefix are ignored. `KIS_PAPER_HTS_ID` is the one
-//! optional key: absent **or blank** both mean "no execution-notice
+//! Keys outside the `KIS_` prefix are ignored. `KIS_PAPER_HTS_ID` is
+//! optional: absent **or blank** both mean "no execution-notice
 //! subscription", because the committed template carries it blank.
+//!
+//! # The submit switch is not here (SB-38)
+//!
+//! Whether an order may leave the process is the deployment's
+//! (`deploy.toml` `[[paper]] submit`, default `false`, owner decision
+//! 2026-10-13): the loader always yields [`SubmitMode::WouldSubmitOnly`], and
+//! the process that opens the account applies the declaration
+//! ([`PaperCredentials::with_deployment_submit`]). `KIS_PAPER_SUBMIT` is still
+//! an allowed key, so an older file keeps loading, but its value is ignored —
+//! [`PaperCredentials::env_submit_key_stated`] says it was there, for a
+//! warning.
 //!
 //! Note the deliberate overlap with `stock-stream`'s guard
 //! (`rust/stock-stream/src/config.rs` `ACCOUNT_KEY_MARKER`): the paper account
@@ -52,7 +63,8 @@ pub const KEY_ACCOUNT_PRODUCT_CODE: &str = "KIS_PAPER_ACCOUNT_PRODUCT_CODE";
 pub const KEY_HTS_ID: &str = "KIS_PAPER_HTS_ID";
 /// Must be `paper`.
 pub const KEY_ENV: &str = "KIS_PAPER_ENV";
-/// `0` would-submit only, `1` send to the paper account.
+/// The retired submit switch (SB-38): allowed, never required, its value
+/// ignored — `deploy.toml` `[[paper]] submit` decides.
 pub const KEY_SUBMIT: &str = "KIS_PAPER_SUBMIT";
 
 /// Every key this loader accepts.
@@ -261,7 +273,9 @@ fn is_digits(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// `KIS_PAPER_SUBMIT`: whether an order may leave this process at all.
+/// Whether an order may leave this process at all — the deployment's
+/// declaration (`[[paper]] submit`, SB-38), applied by
+/// [`PaperCredentials::with_deployment_submit`].
 ///
 /// Independent of the live locks (`ENABLE_TRADING`, `CONFIRM_LIVE_TRADING`),
 /// which this loader refuses to see.
@@ -281,6 +295,8 @@ pub struct PaperCredentials {
     account: PaperAccount,
     hts_id: Option<SecretString>,
     submit: SubmitMode,
+    /// The file stated `KIS_PAPER_SUBMIT` (ignored, SB-38).
+    env_submit_key_stated: bool,
 }
 
 impl fmt::Debug for PaperCredentials {
@@ -347,11 +363,8 @@ impl PaperCredentials {
             return Err(lines.invalid(KEY_ACCOUNT_PRODUCT_CODE, "must be exactly 2 ASCII digits"));
         }
         let account = PaperAccount::new(cano, product)?;
-        let submit = match lines.require(KEY_SUBMIT)? {
-            "0" => SubmitMode::WouldSubmitOnly,
-            "1" => SubmitMode::Submit,
-            _ => return Err(lines.invalid(KEY_SUBMIT, "must be 0 or 1")),
-        };
+        // SB-38: the switch is the deployment's; a stated key is ignored.
+        let env_submit_key_stated = lines.get(KEY_SUBMIT).is_some();
         let hts_id = match lines.get(KEY_HTS_ID).map(str::trim) {
             None | Some("") => None,
             Some(value) => {
@@ -366,7 +379,8 @@ impl PaperCredentials {
             app_secret,
             account,
             hts_id,
-            submit,
+            submit: SubmitMode::WouldSubmitOnly,
+            env_submit_key_stated,
         })
     }
 
@@ -390,9 +404,29 @@ impl PaperCredentials {
         self.hts_id.as_ref()
     }
 
-    /// `KIS_PAPER_SUBMIT`.
+    /// Whether orders may be sent: [`SubmitMode::WouldSubmitOnly`] as loaded,
+    /// until [`PaperCredentials::with_deployment_submit`] applies the
+    /// deployment's declaration.
     pub const fn submit(&self) -> SubmitMode {
         self.submit
+    }
+
+    /// The same credentials under the deployment's `[[paper]] submit`
+    /// (SB-38): `true` lets orders leave, `false` keeps would-submit only.
+    #[must_use]
+    pub fn with_deployment_submit(mut self, submit: bool) -> PaperCredentials {
+        self.submit = if submit {
+            SubmitMode::Submit
+        } else {
+            SubmitMode::WouldSubmitOnly
+        };
+        self
+    }
+
+    /// The file stated `KIS_PAPER_SUBMIT`, whose value is ignored (SB-38):
+    /// the opener warns that the deployment decides.
+    pub const fn env_submit_key_stated(&self) -> bool {
+        self.env_submit_key_stated
     }
 }
 
@@ -438,13 +472,36 @@ UNRELATED_SETTING=whatever
         }
     }
 
+    /// SB-38: the env file's switch is read as present, never as a value; the
+    /// deployment's declaration alone opens sending.
     #[test]
-    fn submit_one_and_a_blank_or_absent_hts_id() {
-        let text = GOOD
-            .replace("KIS_PAPER_SUBMIT=0", "KIS_PAPER_SUBMIT=1")
-            .replace("KIS_PAPER_HTS_ID=myhts01", "KIS_PAPER_HTS_ID=");
+    fn the_deployment_not_the_env_file_decides_submission() {
+        for stated in [
+            "KIS_PAPER_SUBMIT=1",
+            "KIS_PAPER_SUBMIT=true",
+            "KIS_PAPER_SUBMIT=0",
+        ] {
+            let creds = load(&GOOD.replace("KIS_PAPER_SUBMIT=0", stated)).expect("loads");
+            assert_eq!(creds.submit(), SubmitMode::WouldSubmitOnly, "{stated}");
+            assert!(creds.env_submit_key_stated());
+            assert_eq!(
+                creds.clone().with_deployment_submit(true).submit(),
+                SubmitMode::Submit
+            );
+            assert_eq!(
+                creds.with_deployment_submit(false).submit(),
+                SubmitMode::WouldSubmitOnly
+            );
+        }
+        let absent = load(&GOOD.replace("KIS_PAPER_SUBMIT=0\n", "")).expect("loads");
+        assert!(!absent.env_submit_key_stated());
+        assert_eq!(absent.submit(), SubmitMode::WouldSubmitOnly);
+    }
+
+    #[test]
+    fn a_blank_or_absent_hts_id() {
+        let text = GOOD.replace("KIS_PAPER_HTS_ID=myhts01", "KIS_PAPER_HTS_ID=");
         let creds = load(&text).expect("loads");
-        assert_eq!(creds.submit(), SubmitMode::Submit);
         assert!(creds.hts_id().is_none());
         let absent = GOOD.replace("KIS_PAPER_HTS_ID=myhts01\n", "");
         assert!(load(&absent).expect("loads").hts_id().is_none());
@@ -500,7 +557,6 @@ UNRELATED_SETTING=whatever
             KEY_ACCOUNT_NO,
             KEY_ACCOUNT_PRODUCT_CODE,
             KEY_ENV,
-            KEY_SUBMIT,
         ] {
             let blank: String = GOOD
                 .lines()
@@ -552,8 +608,6 @@ UNRELATED_SETTING=whatever
                 "KIS_PAPER_ACCOUNT_PRODUCT_CODE=01",
                 "KIS_PAPER_ACCOUNT_PRODUCT_CODE=0a",
             ),
-            ("KIS_PAPER_SUBMIT=0", "KIS_PAPER_SUBMIT=true"),
-            ("KIS_PAPER_SUBMIT=0", "KIS_PAPER_SUBMIT=2"),
             ("KIS_PAPER_HTS_ID=myhts01", "KIS_PAPER_HTS_ID=\"my hts\""),
         ];
         for (from, to) in cases {

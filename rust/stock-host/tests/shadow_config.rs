@@ -3390,3 +3390,37 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
         .expect_err("an omitted measurement is not a statement");
     assert!(refused.to_string().contains("measurement"), "{refused}");
 }
+
+/// SB-38 (owner decision 2026-10-13): `[[paper]] submit` decides whether the
+/// account's orders may leave execd — absent or `false`, no order capability;
+/// `true`, capability — whatever the env file still says.
+#[test]
+fn the_paper_declaration_not_the_env_file_switches_order_submission() {
+    use stock_broker_kis::config::{PaperCredentials, SubmitMode};
+    use stock_broker_kis::net::KisPaperClient;
+    use stock_host::shadow_config::deployment_credentials;
+
+    let env = "KIS_PAPER_APP_KEY=k\nKIS_PAPER_APP_SECRET=s\nKIS_PAPER_ACCOUNT_NO=50123456\n\
+               KIS_PAPER_ACCOUNT_PRODUCT_CODE=01\nKIS_PAPER_ENV=paper\nKIS_PAPER_SUBMIT=1\n";
+    let deploy = Deploy::new();
+    for (submit, expected) in [
+        (None, SubmitMode::WouldSubmitOnly),
+        (Some(false), SubmitMode::WouldSubmitOnly),
+        (Some(true), SubmitMode::Submit),
+    ] {
+        let document = match submit {
+            None => deploy.with_paper(),
+            Some(value) => with(&deploy.with_paper(), "/paper/0/submit", json!(value)),
+        };
+        let config = deploy.load(&document).expect("loads");
+        let declared = config.paper_venues()[0].clone();
+        let credentials = PaperCredentials::from_env_text("paper.env", env).expect("credentials");
+        let client = KisPaperClient::new(&deployment_credentials(credentials, &declared), None)
+            .expect("client");
+        assert_eq!(
+            client.submit_mode(),
+            expected,
+            "[[paper]] submit = {submit:?}"
+        );
+    }
+}

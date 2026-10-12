@@ -2506,8 +2506,8 @@ impl KisPaperVenue {
         {
             degraded.push(format!(
                 "{}: the broker balance holds {held} instrument(s) while order submission is \
-                 off (KIS_PAPER_SUBMIT=0) — nothing can protect them; stop a holding account \
-                 with its kill (stockctl kill), not SUBMIT=0",
+                 off ([[paper]] submit = false) — nothing can protect them; stop a holding \
+                 account with its kill (stockctl kill), not by turning submission off",
                 crate::shadow_config::PAPER_SUBMIT_OFF_WITH_HOLDINGS
             ));
         }
