@@ -77,16 +77,25 @@ function Enter-OpsLock($Run) {
     try {
         $fs = [System.IO.File]::Open($Run.LockPath, 'OpenOrCreate', 'ReadWrite', 'None')
     } catch {
+        # The lock itself is unreadable while held (no sharing): who holds it is in the .holder note beside it.
         $holder = ''
-        try { $holder = [System.IO.File]::ReadAllText($Run.LockPath) } catch { }
-        return "another ops action holds $($Run.LockPath) ($holder)"
+        try { $holder = [System.IO.File]::ReadAllText($Run.LockPath + '.holder').Trim() } catch { }
+        return "another ops action is running ($(if ($holder) { $holder } else { 'holder unknown' }); lock $($Run.LockPath))"
     }
-    $fs.SetLength(0)
-    $bytes = [System.Text.Encoding]::ASCII.GetBytes("pid $PID $($Run.Action) $(Get-IsoNow)")
-    $fs.Write($bytes, 0, $bytes.Length)
-    $fs.Flush()
     $Run.Lock = $fs
+    try { [System.IO.File]::WriteAllText($Run.LockPath + '.holder', "$($Run.Action) run $($Run.Doc.run_id) pid $PID since $(Get-IsoNow)", $Utf8NoBom) } catch { }
     return $null
+}
+
+# A press turned away by the lock: the status file stays the running action's, so the reason goes to its own file
+# C:\stock\state\ops\<action>.refused.json (schema stock_ops_refused.v1) beside the run's log line.
+function Save-OpsRefusal($Run, [string]$Reason) {
+    Write-OpsLog $Run "not started: $Reason"
+    $doc = [ordered]@{ schema = 'stock_ops_refused.v1'; action = $Run.Doc.action; task = $Run.Doc.task; run_id = $Run.Doc.run_id; refused_at = (Get-IsoNow); reason = $Reason; log = $Run.Doc.log }
+    $path = Join-Path (Split-Path -Parent $Run.StatePath) ("{0}.refused.json" -f $Run.Doc.action)
+    $tmp = '{0}.{1}.tmp' -f $path, $PID
+    [System.IO.File]::WriteAllText($tmp, ($doc | ConvertTo-Json), $Utf8NoBom)
+    Move-Item -LiteralPath $tmp -Destination $path -Force -WhatIf:$false
 }
 
 function Exit-OpsLock($Run) {

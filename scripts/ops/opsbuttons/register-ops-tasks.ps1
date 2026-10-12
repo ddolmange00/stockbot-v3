@@ -9,7 +9,8 @@
      writable from an unelevated process (C:\stock\bin itself is writable by every signed-in user).
   2. Pinned copies into it: the button scripts (this folder), the deploy folder the restart runs
      (deploy-20261006.ps1, package-set.ps1, state_db.py, corporate_action_revision.py from the repository, and the
-     INSTALLED stack-watchdog.ps1 - deploy step k compares the installed watchdog with the one beside the script),
+     INSTALLED stack-watchdog.ps1 - deploy step k compares the installed watchdog with the one beside the script -,
+     and the INSTALLED register-collector-standalone.ps1, which steps c and the end of a run call: -StandaloneScript),
      and 2a's shadow_first_hour.ps1. manifest.json records each file's sha256 and the repository commit. Run this
      again to take a newer version (an install that changes these scripts).
   3. Tasks, no trigger (run on request only), the current user, Highest, one instance:
@@ -31,7 +32,8 @@ param(
     [string]$Source = '',
     [string]$Repo = 'C:\Users\ddolm\orca\stockbot-v3',
     [string]$OpsDir = 'C:\stock\bin\ops',
-    [string]$InstalledWatchdog = 'C:\stock\bin\stack-watchdog.ps1'
+    [string]$InstalledWatchdog = 'C:\stock\bin\stack-watchdog.ps1',
+    [string]$InstalledStandalone = 'C:\stock\bin\register-collector-standalone.ps1'
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Source) { $Source = Split-Path -Parent $MyInvocation.MyCommand.Path }
@@ -70,7 +72,8 @@ $files = @(
     @{ From = (Join-Path $Repo 'scripts\ops\deploy\package-set.ps1'); To = 'deploy\package-set.ps1' },
     @{ From = (Join-Path $Repo 'scripts\ops\deploy\state_db.py'); To = 'deploy\state_db.py' },
     @{ From = (Join-Path $Repo 'scripts\ops\deploy\corporate_action_revision.py'); To = 'deploy\corporate_action_revision.py' },
-    @{ From = $InstalledWatchdog; To = 'deploy\stack-watchdog.ps1' }
+    @{ From = $InstalledWatchdog; To = 'deploy\stack-watchdog.ps1' },
+    @{ From = $InstalledStandalone; To = 'deploy\register-collector-standalone.ps1' }
 )
 $manifest = [ordered]@{ schema = 'stock_ops_manifest.v1'; registered_at = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz'); by = $user; repo_commit = ''; files = @() }
 try { $manifest.repo_commit = (& git -C $Repo rev-parse HEAD 2>$null | Out-String).Trim() } catch { }
@@ -109,4 +112,4 @@ foreach ($t in $tasks) {
         "{0}: {1}, RunLevel {2}, triggers {3}" -f $t.Name, $got.State, $got.Principal.RunLevel, @($got.Triggers).Count
     }
 }
-'done - the commander center may now run these three tasks'
+'done - the commander center may now run these seven tasks'

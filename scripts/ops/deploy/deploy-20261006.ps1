@@ -205,6 +205,10 @@ param(
     [string]$Uv = '',
     # stack-boot.cmd as it was before its runner line was held (2026-10-04).
     [string]$StackBootBackup = 'C:\stock\bin\stack-boot.cmd.bak-20261004',
+    # The standalone collector / Toss reader script steps c and the end of a run call (stop, then register and
+    # start again). Absent = C:\stock\bin\register-collector-standalone.ps1. The ops buttons pass their pinned copy
+    # (scripts\ops\opsbuttons: a Highest task must not run a script any signed-in user can edit).
+    [string]$StandaloneScript = '',
     # Step o: the strategy packages the Shadow phase deploys ACTIVE before the runner starts, '<strategy>@<version>'
     # each (source <Repo>\strategies\packages\<strategy>\<version>\strategy.toml). The STR-31 set (owner decision
     # 2026-10-11: the setup catalogue before Shadow; lead 97 2026-10-11; plan/impl/STR-31-setups.md 2): S04 1.5.1, whose
@@ -443,7 +447,7 @@ $Standalones = @(
 $script:StandaloneResume = @()
 
 function Invoke-StandaloneScript([string]$Child, [string]$Switch) {
-    $script = Join-Path (Join-Path $StockRoot 'bin') 'register-collector-standalone.ps1'
+    $script = if ($StandaloneScript) { $StandaloneScript } else { Join-Path (Join-Path $StockRoot 'bin') 'register-collector-standalone.ps1' }
     $r = Invoke-Native 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-Child', $Child, $Switch)
     foreach ($line in $r.Lines) { Log "  standalone ${Child}: $line" }
     return $r.ExitCode

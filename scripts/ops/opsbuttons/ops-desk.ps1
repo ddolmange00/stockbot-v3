@@ -40,7 +40,7 @@ $Steps = switch ($Mode) {
 }
 $run = New-OpsRun $action "\STOCK\STOCK Ops desk $Mode" $Steps $StateRoot $LogRoot 'stack'
 $busy = Enter-OpsLock $run
-if ($busy) { Write-OpsLog $run "not started: $busy"; exit 1 }
+if ($busy) { Save-OpsRefusal $run $busy; exit 1 }
 Save-OpsStatus $run
 Write-OpsLog $run ("==== {0} run {1} (WhatIf={2})" -f $action, $run.Doc.run_id, [bool]$WhatIfPreference)
 $holdPath = Get-DeskHoldPath $StateRoot

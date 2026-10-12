@@ -25,7 +25,7 @@ if (-not $OpsDir) { $OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
 if (-not $CheckScript) { $CheckScript = Join-Path $OpsDir 'shadow_first_hour.ps1' }
 $run = New-OpsRun 'first-hour' '\STOCK\STOCK Ops first hour' @('first-hour') $StateRoot $LogRoot 'first-hour'
 $busy = Enter-OpsLock $run
-if ($busy) { Write-OpsLog $run "not started: $busy"; exit 1 }
+if ($busy) { Save-OpsRefusal $run $busy; exit 1 }
 Save-OpsStatus $run
 Write-OpsLog $run ("==== first-hour run {0}" -f $run.Doc.run_id)
 try {

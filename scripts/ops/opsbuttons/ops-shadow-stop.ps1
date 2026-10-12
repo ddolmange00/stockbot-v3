@@ -47,7 +47,7 @@ if (-not $OpsDir) { $OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
 $Steps = @('precheck', 'watchdog-off', 'runner-stop', 'inputs-off', 'logon-hold', 'watchdog-on', 'takeover')
 $run = New-OpsRun 'shadow-stop' '\STOCK\STOCK Ops shadow stop' $Steps $StateRoot $LogRoot 'stack'
 $busy = Enter-OpsLock $run
-if ($busy) { Write-OpsLog $run "not started: $busy"; exit 1 }
+if ($busy) { Save-OpsRefusal $run $busy; exit 1 }
 Save-OpsStatus $run
 Write-OpsLog $run ("==== shadow-stop run {0} (WhatIf={1})" -f $run.Doc.run_id, [bool]$WhatIfPreference)
 $current = 'precheck'

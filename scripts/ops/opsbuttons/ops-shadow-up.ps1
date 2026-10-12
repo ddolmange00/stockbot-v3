@@ -62,7 +62,7 @@ $run = New-OpsRun $action "\STOCK\STOCK Ops shadow $Mode" $Steps $StateRoot $Log
 $busy = Enter-OpsLock $run
 if ($busy) {
     # The run that holds the lock owns the status file: only this run's log says why it did not start.
-    Write-OpsLog $run "not started: $busy"
+    Save-OpsRefusal $run $busy
     exit 1
 }
 Save-OpsStatus $run
@@ -88,10 +88,13 @@ try {
     $repoPy = Get-RepoInterpreters $Repo
     if ($repoPy.Count -gt 0) { throw ("repository python running (the runtime would refuse to boot): " + ($repoPy -join '; ')) }
     $free = Get-FreeMB
-    if ($free -lt $MinFreeMB) { throw "physical free memory $free MB < $MinFreeMB MB (the runner's boot needs it) - close what can be closed and press again" }
+    if ($free -lt $MinFreeMB) { throw "memory: free now $free MB / needed $MinFreeMB MB (a runner boot took the host down by up to 5.6 GB) - nothing was touched; close what can be closed and press again" }
     $held = Test-Path -LiteralPath (Get-DeskHoldPath $StateRoot)
     Set-OpsStep $run 'precheck' 'done' ("release {0} stamp {1}; stockctl {2}; free {3} MB{4}" -f $rel.Commit.Substring(0, 8), $rel.Stamp, $(if ($phase) { $phase } else { 'down' }), $free, $(if ($held) { '; desk held (stays down)' } else { '' }))
     $deployArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $DeployScript, '-Stamp', $rel.Stamp, '-Commit', $rel.Commit, '-Repo', $Repo, '-StopDesk', '-ShadowStart')
+    # The pinned standalone script (register-ops-tasks.ps1), not C:\stock\bin's, which any signed-in user can edit.
+    $standalone = Join-Path $OpsDir 'deploy\register-collector-standalone.ps1'
+    if (Test-Path -LiteralPath $standalone) { $deployArgs += @('-StandaloneScript', $standalone) }
     if ($WhatIfPreference) { $deployArgs += '-WhatIf' }
     $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
