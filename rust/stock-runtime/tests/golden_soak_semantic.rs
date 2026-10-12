@@ -177,6 +177,40 @@ fn slow_observations_are_never_forgotten_to_make_room() {
     }
 }
 
+/// The maximum is the top of the highest non-empty bucket, on the quantiles'
+/// rule: never below the slowest observation and less than 1/16 above it. One
+/// slow observation among thousands is the maximum while the p99 stays fast;
+/// merging keeps the slowest in any order; an interval nobody timed has none.
+#[test]
+fn the_maximum_is_the_top_of_the_highest_bucket() {
+    assert_eq!(LatencyHistogram::EMPTY.max_ns(), None);
+    // Exact below 32 ns.
+    assert_eq!(histogram([3, 9, 4]).max_ns(), Some(9));
+    // 100 falls in [100, 103]: the top, not the value.
+    assert_eq!(bucket(100), (100, 103));
+    assert_eq!(histogram(1..=100).max_ns(), Some(103));
+    assert_eq!(histogram([u64::MAX]).max_ns(), Some(u64::MAX));
+
+    let slow = 10_000_000_000_u64;
+    let fast = 1_000_000_u64;
+    let mut interval = histogram(std::iter::repeat_n(fast, 4_096));
+    interval.record(slow);
+    assert_eq!(interval.p99_ns(), Some(bucket(fast).1));
+    assert_eq!(interval.max_ns(), Some(bucket(slow).1));
+
+    let a = histogram([5, 50, 500]);
+    let b = histogram([7, 9_999_999_999]);
+    let mut ab = a.clone();
+    ab.merge(&b);
+    let mut ba = b;
+    ba.merge(&a);
+    assert_eq!(ab.max_ns(), Some(bucket(9_999_999_999).1));
+    assert_eq!(ab.max_ns(), ba.max_ns());
+    let mut with_empty = ab.clone();
+    with_empty.merge(&LatencyHistogram::EMPTY);
+    assert_eq!(with_empty.max_ns(), ab.max_ns());
+}
+
 // ---------------------------------------------------------------- merging
 
 /// Merging is order-free and equals recording everything into one histogram.

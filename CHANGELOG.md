@@ -2,6 +2,10 @@
 
 > `PLAN.md` 에서 닫힌 항목은 여기로 온다. 경위·설계 서술은 git 이력이 담당한다. 이 파일은 증가만 한다.
 
+## 2026-10-12 — SB-11 OPS-15 단계 최대값(33, 리드 46)
+
+- `sla.json` `stages[]` 에 `max_ns`(표본이 든 가장 높은 칸의 상한 — p95·p99 와 같은 규칙, 실제보다 1/16 미만 크고 작게 나오지 않음), 스키마 `sla_report.v4` → `v5`. 표본 저장 모양(`soak_samples`)은 그대로. 게이트 미리보기 판정의 꼬리값(최대 > 1 s)에 쓴다(판정표 §5.4 7·11). 검증 = 리드 슬롯 10-12 16:47–17:01: stock-runtime 전체 · stock-host observability·safety_counters·stockctl · clippy -D warnings · fmt. 다음 설치부터 효력.
+
 ## 2026-10-09 — STATUS 커서에서 이관한 다음 줄(리드, 세션 마감 커서로 교체)
 
 > 원문 그대로 옮김.

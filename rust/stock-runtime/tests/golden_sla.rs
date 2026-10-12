@@ -3,6 +3,8 @@
 //! The goldens are written against one rule: a number nobody compared must not
 //! read as a pass. Every `NOT_MEASURED` branch is exercised with its own gap,
 //! and every boundary is checked at the limit, one above it and one below.
+use std::collections::BTreeMap;
+
 use stock_runtime::sla::*;
 use stock_runtime::soak::{
     LatencyHistogram, MemorySummary, ResourceGauges, SampleOrigin, SemanticLatencies, SoakCounters,
@@ -573,7 +575,7 @@ fn the_published_shape_is_the_documented_contract() {
             "producer",
         ],
     );
-    assert_eq!(value["schema"], "sla_report.v4");
+    assert_eq!(value["schema"], "sla_report.v5");
     // Nothing in this window counted work or timed a stage: null, not zero.
     assert_eq!(value["throughput"], serde_json::Value::Null);
     assert_eq!(value["stages"], serde_json::Value::Null);
@@ -631,6 +633,76 @@ fn an_unknown_report_key_is_refused() {
     let mut value = serde_json::to_value(&report).unwrap();
     value["verdicts"][0]["future_field"] = serde_json::json!(1);
     assert!(serde_json::from_value::<SlaReport>(value).is_err());
+}
+
+// --------------------------------------------------------------- the stages
+
+/// Every stage the window timed, over its intervals' merged histograms: the
+/// count, the two quantiles and the maximum (`sla_report.v5`, SB-11), each the
+/// top of its bucket, most costly first. The maximum shows the one slow run the
+/// quantiles cannot: 99 gate previews at 100 ms and one at 980 ms put both
+/// quantiles at 100 ms and the maximum at the top of 980 ms's bucket — which
+/// straddles 1 s, so a maximum read against the preview's 1 s errs on the safe
+/// side.
+#[test]
+fn stages_carry_the_merged_quantiles_and_the_maximum() {
+    let mut samples = window(4);
+    for sample in &mut samples {
+        sample.stages = Some(BTreeMap::new());
+    }
+    samples[1].stages = Some(BTreeMap::from([
+        (
+            "tick.preview".to_string(),
+            histogram(std::iter::repeat_n(100 * MS, 99)),
+        ),
+        ("tick.commit".to_string(), histogram([2 * MS])),
+    ]));
+    samples[3].stages = Some(BTreeMap::from([(
+        "tick.preview".to_string(),
+        histogram([980 * MS]),
+    )]));
+    let report = evaluate(&samples, &SlaBudget::v3(), &MeasuredMetrics::all(), 1).unwrap();
+    let stages = report.stages.as_ref().expect("the window timed stages");
+    let at = |value: u64| top(value) as u64;
+    assert_eq!(
+        stages,
+        &vec![
+            SlaStage {
+                stage: "tick.preview".to_string(),
+                observations: 100,
+                p95_ns: at(100 * MS),
+                p99_ns: at(100 * MS),
+                max_ns: at(980 * MS),
+                upper_total_ns: 99 * at(100 * MS) + at(980 * MS),
+            },
+            SlaStage {
+                stage: "tick.commit".to_string(),
+                observations: 1,
+                p95_ns: at(2 * MS),
+                p99_ns: at(2 * MS),
+                max_ns: at(2 * MS),
+                upper_total_ns: at(2 * MS),
+            },
+        ]
+    );
+    // 980 ms's bucket reaches over 1 s; the last bucket wholly under it does not.
+    assert_eq!(at(980 * MS), 1_006_632_959);
+    assert!(at(973_078_527) < 1_000 * MS);
+    // The published entry: these six keys, in this order.
+    let entry = serde_json::to_string(&stages[0]).unwrap();
+    assert_in_order(
+        &entry,
+        &[
+            "stage",
+            "observations",
+            "p95_ns",
+            "p99_ns",
+            "max_ns",
+            "upper_total_ns",
+        ],
+    );
+    let value: serde_json::Value = serde_json::from_str(&entry).unwrap();
+    assert_eq!(value.as_object().expect("an object").len(), 6, "{entry}");
 }
 
 /// The measured set is part of the evidence, so it serializes too.

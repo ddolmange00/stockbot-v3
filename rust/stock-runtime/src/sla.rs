@@ -67,7 +67,10 @@ use crate::soak::{
 /// ([`SlaVerdict::producer`]), and the report carries the window's work counts
 /// ([`SlaReport::throughput`]) and per-stage latencies ([`SlaReport::stages`]).
 /// No budget and no verdict rule changed.
-pub const SLA_REPORT_SCHEMA: &str = "sla_report.v4";
+///
+/// `v5`: every stage carries its tail beside the two quantiles
+/// ([`SlaStage::max_ns`]). No budget and no verdict rule changed.
+pub const SLA_REPORT_SCHEMA: &str = "sla_report.v5";
 
 /// Hours a daily drift projection covers.
 const HOURS_PER_DAY: i64 = 24;
@@ -787,6 +790,12 @@ pub struct SlaStage {
     pub p95_ns: u64,
     /// Nearest-rank p99 of the merged histogram, nanoseconds.
     pub p99_ns: u64,
+    /// The slowest observation's bound in the merged histogram
+    /// ([`LatencyHistogram::max_ns`]), nanoseconds: the tail beside the two
+    /// quantiles, on their rule — over the true maximum by less than 1/16,
+    /// never under it. A stage's on/off rule that reads p95 and p99 (the gate
+    /// preview's, `tick.preview`) sees how far the slowest one went.
+    pub max_ns: u64,
     /// Upper bound of the time all observations took together
     /// ([`LatencyHistogram::upper_total_ns`]) — the cost the stages are ranked
     /// by.
@@ -1055,6 +1064,7 @@ fn stages(samples: &[SoakSample]) -> Option<Vec<SlaStage>> {
                 observations: histogram.observations(),
                 p95_ns: histogram.p95_ns()?,
                 p99_ns: histogram.p99_ns()?,
+                max_ns: histogram.max_ns()?,
                 upper_total_ns: histogram.upper_total_ns(),
             })
         })

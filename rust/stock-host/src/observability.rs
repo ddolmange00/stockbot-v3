@@ -70,7 +70,7 @@
 //!
 //! ```json
 //! {
-//!   "schema": "sla_report.v4",
+//!   "schema": "sla_report.v5",
 //!   "generated_at_ns": 1750000000000000000,
 //!   "verdicts": [ { "axis": "MEMORY", "metric": "RSS_BYTES", "status": "PASS",
 //!                   "observed": 104857600, "budget": 209715200,
@@ -87,7 +87,7 @@
 //!                   "run_total": { "decisions": 9, "intents": 7, "fills": 6 } },
 //!   "stages": [ { "stage": "loop.runner_tick", "observations": 2400,
 //!                 "p95_ns": 1073741823, "p99_ns": 1140850687,
-//!                 "upper_total_ns": 1200000000000 } ],
+//!                 "max_ns": 1275068415, "upper_total_ns": 1200000000000 } ],
 //!   "samples": 120
 //! }
 //! ```

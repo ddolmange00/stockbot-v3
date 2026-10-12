@@ -453,6 +453,17 @@ impl LatencyHistogram {
         self.quantile(Quantile::P99)
     }
 
+    /// The largest duration of the highest non-empty bucket, nanoseconds —
+    /// the bound every observation is at or under, read on the quantiles' rule:
+    /// it overstates the true maximum by less than 1/16 and never understates
+    /// it. `None` when nothing was observed.
+    pub fn max_ns(&self) -> Option<u64> {
+        self.counts
+            .keys()
+            .next_back()
+            .map(|&bucket| bucket_upper(bucket))
+    }
+
     /// An upper bound of the time every observation took together: each
     /// observation counted at the largest duration of its bucket, so the bound
     /// overstates the true total by less than 1/16 and never understates it.

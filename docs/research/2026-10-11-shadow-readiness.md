@@ -675,7 +675,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 - 스크립트가 정한 규칙 두 가지(97 확인):
   - 미리보기 스위치: h 뒤에 두 파일(deploy.toml·shadow_config.json)이 다를 때만 불합격이다. h 전에 다른 것은 step o 의 deploy init 이 shadow_config.json 을 다시 쓰기 때문이다.
   - SLOW_STEP: runner_tick 1초 초과 줄 수 ÷ loop.runner_tick 관측 수가 0.5 이상이면 불합격이다.
-- sla.json 은 v4 이상을 받는다. v5 부터는 stages 에 max_ns 가 있다(SB-11, 다음 설치부터).
+- sla.json 은 v4 이상을 받는다. v5 부터는 stages 에 max_ns 가 있다(SB-11, 본선 반영 10-12 17시, 다음 설치부터 — 칸 상한이라 1 s 근처에서 크게 나오는 쪽으로 틀린다, 아래 11).
 - 표의 어느 행이든 판정이 '미확인'이면 사람이 아래 행별 명령으로 읽는다.
 
 | 시점 | 확인 | 명령·위치 | 기대 |
@@ -810,7 +810,7 @@ $sla.verdicts | Select-Object axis, metric, status, observed, budget, gap | Form
 ```
 
 - 합격:
-  - 스키마가 `sla_report.v4` 이상이다. 옛 러너가 쓴 표본은 `v3` 이고 `stages` 가 없다(10-11 밤, 10-12 12:11 에 읽어 봄). `v4` 이상이면 새 릴리스의 표본기다. 다음 설치부터는 `v5` 다(SB-11, stages 에 max_ns).
+  - 스키마가 `sla_report.v4` 이상이다. 옛 러너가 쓴 표본은 `v3` 이고 `stages` 가 없다(10-11 밤, 10-12 12:11 에 읽어 봄). `v4` 이상이면 새 릴리스의 표본기다. 다음 설치부터는 `v5` 다(SB-11, stages 에 max_ns — 본선 반영 10-12 17시, 지금 설치본 521799c5 는 `v4`).
   - h 전에 읽은 `sla.json` 은 옛 릴리스의 것이다. h 뒤 새 러너의 첫 표본이 쓰인 뒤에 읽는다(2a).
   - `samples` ≥ 1 이다.
   - FAIL 행이 있으면 metric·observed·budget 을 그대로 적어 보고한다.
@@ -864,16 +864,18 @@ for row in db.execute(
 
 - 측정 대상은 러너 OPS-15 단계 `tick.preview` 다. 미리보기가 돈 틱에만 있다(15초마다, 한 번에 최대 128).
 - 이 값은 `sla.json` 의 `stages` 에만 있다(`SHADOW_RUNNER_TICK` 줄에는 단계 시간이 없다).
-- 창 전체를 합친 p95·p99 이고, 최대값은 게시되지 않는다.
+- 창 전체를 합친 p95·p99 다. 최대값은 `sla_report.v5`(SB-11, 다음 설치부터)부터 `max_ns` 로 게시된다.
+  - `max_ns` 는 p95·p99 와 같은 규칙으로 잰다: 표본이 든 가장 높은 칸의 상한이다(`soak.rs` `LatencyHistogram::max_ns`). 실제 최대보다 1/16 미만 크고, 작게 나오는 일은 없다.
+  - 1 s 를 걸치는 칸은 [973,078,528, 1,006,632,959] ns 다. 그래서 실제 최대가 0.973~1.0 s 여도 `max_ns` 는 1 s 를 넘게 나온다. 끄는 쪽으로 틀리는, 안전한 쪽 오차다.
 
 ```powershell
 $sla = Get-Content C:\stock\state\health\sla.json -Raw | ConvertFrom-Json
 $sla.stages | Where-Object { $_.stage -in @('tick.preview', 'tick.commit', 'loop.runner_tick') } |
-  Select-Object stage, observations, @{ n = 'p95_ms'; e = { $_.p95_ns / 1e6 } }, @{ n = 'p99_ms'; e = { $_.p99_ns / 1e6 } } | Format-Table -AutoSize
+  Select-Object stage, observations, @{ n = 'p95_ms'; e = { $_.p95_ns / 1e6 } }, @{ n = 'p99_ms'; e = { $_.p99_ns / 1e6 } }, @{ n = 'max_ms'; e = { if ($null -ne $_.max_ns) { $_.max_ns / 1e6 } } } | Format-Table -AutoSize
 $sla.verdicts | Where-Object { $_.axis -eq 'REACTION' } | Select-Object metric, status, observed, budget
 ```
 
-- 판정: `tick.preview` 의 p95 > 250 ms 이거나 p99 > 1 s 이면 끈다. 5a 의 기준 '최대 > 1 s' 대신, 게시되는 꼬리값인 p99 로 본다.
+- 판정: `tick.preview` 의 p95 > 250 ms 이면 끈다. 꼬리값은 `v5` 면 최대(`max_ms` > 1,000 이면 끈다 — 5a 의 기준 '최대 > 1 s' 그대로), `v4`(지금 설치본)면 게시되는 꼬리값인 p99 > 1 s 로 본다. 2a 의 점검 스크립트(`scripts/ops/shadow_first_hour.ps1` 11번)도 `max_ns` 가 있으면 그것을 쓴다.
 - 같이 적을 값:
   - 같은 창의 `tick.commit` p95 · REACTION p95 · `loop.runner_tick` p99.
   - 미리보기는 커밋 뒤에 돌므로 REACTION 에는 들지 않고 다음 틱만 늦춘다.
