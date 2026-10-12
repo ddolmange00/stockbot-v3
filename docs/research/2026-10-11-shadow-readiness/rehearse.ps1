@@ -362,7 +362,9 @@ switch ($Phase) {
         $t = Get-Date
         $p = Start-Process -FilePath $Ctl -ArgumentList @('deploy', 'init', $Op.Replace('\', '/')) -WindowStyle Hidden -PassThru `
             -RedirectStandardOutput $out -RedirectStandardError ($out + '.err')
-        $peak = 0; $priv = 0; $minFree = [int]::MaxValue
+        # Int64 from the start: [Math]::Max on an Int32 seed takes the Int32 overload and throws past 2 GiB
+        # (2026-10-12 09:43 - the STR-31 set's deploy init passed 2.08 GB and the phase died on its own counter).
+        $peak = [int64]0; $priv = [int64]0; $minFree = [int]::MaxValue
         while (-not $p.HasExited) {
             $q = Get-Process -Id $p.Id -ErrorAction SilentlyContinue
             if ($q) { $peak = [Math]::Max($peak, $q.PeakWorkingSet64); $priv = [Math]::Max($priv, [Math]::Max($q.PrivateMemorySize64, $q.PeakPagedMemorySize64)) }
