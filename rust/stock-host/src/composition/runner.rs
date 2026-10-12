@@ -5775,10 +5775,16 @@ impl Runner {
             // re-committed after the current one (10-12 04:06, US 2026-09)
             // would otherwise reach the weekly roll-up after the newer days,
             // which refuses them (PARTIAL_BATCH, `OHLCV.W1` DEGRADED).
+            // Only a head that is due holds the feed: one drawn ahead of its
+            // time must not stall the active day.
             let history_pending: BTreeSet<MarketId> = self
                 .sources
                 .values()
-                .filter(|slot| slot.head.is_some())
+                .filter(|slot| {
+                    slot.head
+                        .as_ref()
+                        .is_some_and(|input| input_instant(input, now) <= now.unix_ns)
+                })
                 .filter_map(|slot| slot.daily.as_ref())
                 .filter(|daily| !daily.follows)
                 .map(|daily| daily.feed.market)
