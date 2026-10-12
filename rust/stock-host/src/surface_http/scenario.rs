@@ -28,6 +28,39 @@
 //! When the scenario does not hold, `verdict.code` says which step refused and
 //! `verdict.reason` why, and the detector facts of the latest bar say which of
 //! their conditions were not met — never an empty answer.
+//!
+//! # Setup packages (review G-01, 2026-10-13)
+//!
+//! The table above is the breakout factories' (`SWING_SCENARIO_FACTORY_V1`
+//! / `_V2`). A package pinning `SETUP_SCENARIO_FACTORY_V1` — every member of
+//! the deployed set — builds its scenario from the runner's own
+//! `STRUCTURE.SETUPS` pair and candidate record (`setup_scenario`), which
+//! this route does not have and does not imitate. So, in order:
+//!
+//! 1. **The runner's scenario.** The runner's open candidates on the
+//!    instrument are read (`ui.runtime_instrument.v1`'s reader, read only)
+//!    across *every* scenario package of the active set. When one carries a
+//!    scenario (the first in the runner's order — expiry soonest, then id),
+//!    the answer's `scenario` is that record — E = `entry`, X = `floor`
+//!    (`structure_floor`), H = `stop`, target, expiry, the candidate's
+//!    package, version, structural scope and states (`kind` =
+//!    `verdict.code` = `RUNNER_SCENARIO`; `HORIZON_EXPIRED` past its expiry).
+//!    Only arithmetic on those values is added (distance to E, `E − H`).
+//! 2. **A recomputation.** Without one, a package whose factory is a breakout
+//!    factory is evaluated as above (`recomputes`).
+//! 3. **Why not.** Otherwise there is no scenario, and `verdict` says why
+//!    from the runner's facts (`RUNNER_NOT_READY`, `NOT_TRACKED`,
+//!    `RUNNER_OBSERVING`, `RUNNER_CLOSED` with the terminal reason,
+//!    `NO_RUNNER_CANDIDATE`); a caller that does not read the runner (the
+//!    outlook) gets `SCENARIO_NOT_RECOMPUTED`.
+//!
+//! The evaluated package's daily facts (detectors, detection, levels, zones)
+//! are kept in every case — they are the bars'. `package.selection` says why
+//! the package was the one read (`RUNNER_CANDIDATE` | `REQUEST_EVALUATION` |
+//! `FIRST_SCENARIO_PACKAGE`), `package.scenario_packages` lists every
+//! package considered, and `runner_scenarios` every open candidate of them
+//! with its E · X · H — so a second package's candidate is never dropped.
+//! The shape is additive to v1 (no field removed or retyped).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -74,6 +107,7 @@ use super::envelope::SourceFile;
 use super::runtime::read::{self, InstrumentMap, decimal};
 use super::runtime::{Answer, Refused, RuntimeConfig};
 use super::server::AppState;
+use super::symbol_plan::{RUNNER_SCENARIO, RunnerView};
 use crate::composition::BarStore;
 use crate::composition::derive::{
     ATR_PERIOD, BREAKOUT_WARMUP, DailyLane, fixed_from_stat, lane_breakout,
@@ -223,13 +257,20 @@ pub(super) fn active_set(
     Ok((set, dir.display().to_string()))
 }
 
+/// One scenario package of the active set: strategy id, its verified IR, its
+/// discovery rule and runtime state.
+pub(super) type ScenarioPackage<'a> = (
+    &'a str,
+    &'a NormalizedStrategyIr,
+    DiscoveryRule,
+    RuntimeState,
+);
+
 /// The members whose discovery pin names a rule this build implements and
 /// whose scenario pin has a producer — the packages the runner discovers and
 /// builds scenarios for (`discovery.rs`, "Packages"). A retired member is not
 /// one: it takes no new work.
-pub(super) fn scenario_packages(
-    set: &ActiveSet,
-) -> Vec<(&str, &NormalizedStrategyIr, DiscoveryRule, RuntimeState)> {
+pub(super) fn scenario_packages(set: &ActiveSet) -> Vec<ScenarioPackage<'_>> {
     set.members
         .iter()
         .filter(|(_, member)| member.runtime_state != RuntimeState::Retired)
@@ -244,6 +285,66 @@ pub(super) fn scenario_packages(
             Some((strategy_id.as_str(), ir, rule, member.runtime_state))
         })
         .collect()
+}
+
+/// Whether the desk recomputes `ir`'s scenario on request (module doc, "Setup
+/// packages"): the breakout factories (`SWING_SCENARIO_FACTORY_V1`/`_V2`),
+/// whose inputs are the completed daily bars' breakout. A setup package's
+/// scenario (`SETUP_SCENARIO_FACTORY_V1`) is built from the runner's
+/// `STRUCTURE.SETUPS` pair and its candidate record — it is the runner's
+/// record or none, never a recomputation here.
+pub(super) fn recomputes(ir: &NormalizedStrategyIr) -> bool {
+    matches!(
+        ScenarioFactory::of(ir),
+        Ok(ScenarioFactory::SwingV1 | ScenarioFactory::SwingV2)
+    )
+}
+
+/// `package.selection`: the package is the runner candidate's.
+pub const SELECTED_BY_RUNNER: &str = "RUNNER_CANDIDATE";
+/// `package.selection`: no runner scenario; the first package whose scenario
+/// the desk recomputes.
+pub const SELECTED_FOR_RECOMPUTE: &str = "REQUEST_EVALUATION";
+/// `package.selection`: no runner scenario and no package the desk
+/// recomputes — the first scenario package, named so the answer says whose
+/// rules it read.
+pub const SELECTED_FIRST: &str = "FIRST_SCENARIO_PACKAGE";
+
+/// The package an answer is about, and why (`package.selection`): the runner
+/// candidate's (`candidate` = its `strategy_id`) when it is one of
+/// `packages`, else the first package the desk recomputes, else the first.
+pub(super) fn select_package<'a>(
+    packages: &[ScenarioPackage<'a>],
+    candidate: Option<&str>,
+) -> Option<(&'static str, ScenarioPackage<'a>)> {
+    if let Some(found) = candidate.and_then(|id| packages.iter().find(|p| p.0 == id)) {
+        return Some((SELECTED_BY_RUNNER, *found));
+    }
+    if let Some(found) = packages.iter().find(|p| recomputes(p.1)) {
+        return Some((SELECTED_FOR_RECOMPUTE, *found));
+    }
+    packages.first().map(|found| (SELECTED_FIRST, *found))
+}
+
+/// `package.scenario_packages`: every scenario package of the active set the
+/// answer considered — its version, scenario factory and whether the desk
+/// recomputes its scenario.
+pub(super) fn packages_value(packages: &[ScenarioPackage<'_>]) -> Value {
+    Value::Array(
+        packages
+            .iter()
+            .map(|(strategy_id, ir, rule, state)| {
+                json!({
+                    "strategy_id": strategy_id,
+                    "version": ir.identity.version,
+                    "runtime_state": runtime_state_code(*state),
+                    "discovery_rule": rule.id(),
+                    "scenario_factory": ScenarioFactory::of(ir).map(ScenarioFactory::pin).ok(),
+                    "recomputed_on_request": recomputes(ir),
+                })
+            })
+            .collect(),
+    )
 }
 
 // ── the bars ─────────────────────────────────────────────────────────────────
@@ -626,6 +727,27 @@ pub fn read(
     ));
     let lanes = history.on_basis(instrument, market, now_ns);
     files.extend(lanes.file(&history.lake_root));
+    // The runner's own candidates on the instrument (`ui.runtime_instrument.v1`
+    // through the same read-only reader), every scenario package's.
+    let ids: Vec<&str> = scenario_packages(&set)
+        .iter()
+        .map(|package| package.0)
+        .collect();
+    let inst = super::analysis::Instrument {
+        market: market.code(),
+        symbol: instrument.to_string(),
+    };
+    let now_us = now_ns.div_euclid(1_000);
+    let runner = match super::analysis::bot::read_detailed(config, names, &inst, now_us, false) {
+        Ok(read) => {
+            files.extend(read.files);
+            RunnerView::from_read(&read.data, &read.grades, &ids)
+        }
+        Err(_) => RunnerView::unavailable(
+            "UNREADABLE",
+            "러너 상태 DB 를 읽지 못함 — 러너 후보 시나리오를 확인하지 못함".to_string(),
+        ),
+    };
     let mut data = answer_over(
         &identity,
         &set,
@@ -634,15 +756,25 @@ pub fn read(
         &lanes.w1,
         history.calendar.as_ref(),
         now_ns,
+        Some(&runner),
     );
     lanes.annotate(&mut data);
     Ok((data, files))
 }
 
-/// `ui.scenario_request.v1` `data` over bars already read: the first
-/// scenario package of `set` evaluated on `d1`/`w1` ([`evaluate`]), with the
-/// identity and the package. The route and `ui.instrument_outlook.v1` both
-/// answer through here, so the two never differ for the same bars.
+/// `ui.scenario_request.v1` `data` over bars already read (module doc,
+/// "Setup packages"): when the runner holds an open candidate with a
+/// scenario on the instrument (any scenario package of `set` — `runner`),
+/// that scenario as the runner recorded it (`verdict.code` =
+/// [`RUNNER_SCENARIO`]) beside the daily facts of its package's evaluation;
+/// else a package whose scenario the desk recomputes, evaluated on `d1`/`w1`
+/// ([`evaluate`]); else no scenario, and why — from the runner's facts.
+/// `runner_scenarios` lists every open candidate of the scenario packages;
+/// `package.scenario_packages` every package considered. The route and
+/// `ui.instrument_outlook.v1` both answer through here, so the two never
+/// differ for the same bars and runner facts. `runner = None`: the runner was
+/// not read (the outlook), and the answer says so.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn answer_over(
     identity: &serde_json::Map<String, Value>,
     set: &ActiveSet,
@@ -651,9 +783,12 @@ pub(super) fn answer_over(
     w1: &[Bar],
     calendar: &dyn MarketCalendar,
     now_ns: i64,
+    runner: Option<&RunnerView>,
 ) -> Value {
     let packages = scenario_packages(set);
-    let Some((strategy_id, ir, rule, state)) = packages.first().copied() else {
+    let candidate = runner.and_then(RunnerView::strategy_id);
+    let Some((selection, (strategy_id, ir, rule, state))) = select_package(&packages, candidate)
+    else {
         let mut head = identity.clone();
         head.insert("status".into(), json!("NOT_READY"));
         head.insert(
@@ -671,16 +806,146 @@ pub(super) fn answer_over(
         calendar,
         now_ns,
     });
+    let last = d1.last().map(Bar::close);
+    match runner {
+        Some(view) if view.scenario().is_some() => {
+            if let Some(row) = &view.candidate {
+                project_runner_scenario(&mut data, row, ir, last, now_ns);
+            }
+        }
+        Some(view) if !recomputes(ir) => {
+            let (status, code, reason) = view.absent();
+            data["status"] = json!(status);
+            data["verdict"] = json!({"code": code, "reason": reason});
+        }
+        None if !recomputes(ir) => {
+            data["status"] = json!("NO_SCENARIO");
+            data["verdict"] = json!({"code": SCENARIO_NOT_RECOMPUTED, "reason": format!(
+                "{} — 이 답은 러너 후보 기록을 읽지 않음(종목 계획·시나리오 보기가 러너 시나리오를 보인다)",
+                not_recomputed_reason(ir)
+            )});
+        }
+        _ => {}
+    }
     if let Value::Object(map) = &mut data {
         for (key, value) in identity {
             map.insert(key.clone(), value.clone());
         }
+        let mut package = package_value(set, strategy_id, ir, rule, state, packages.len() - 1);
+        package["selection"] = json!(selection);
+        package["pinned_version"] = runner
+            .filter(|_| selection == SELECTED_BY_RUNNER)
+            .and_then(RunnerView::pinned_version)
+            .map_or(Value::Null, |version| json!(version));
+        package["scenario_packages"] = packages_value(&packages);
+        map.insert("package".into(), package);
         map.insert(
-            "package".into(),
-            package_value(set, strategy_id, ir, rule, state, packages.len() - 1),
+            "runner_scenarios".into(),
+            runner.map_or_else(
+                || {
+                    json!({"source": "RUNTIME", "status": "NOT_READ", "blank_reason": "이 답은 러너 후보 기록을 읽지 않음",
+                           "candidate_id": null, "candidates": null,
+                           "verdict": {"status": "NOT_READY", "code": "RUNNER_NOT_READ", "reason": "이 답은 러너 후보 기록을 읽지 않음"}})
+                },
+                |view| view.block(now_ns),
+            ),
         );
     }
     data
+}
+
+/// Replaces `data`'s request-time scenario by the runner's: `row` is the
+/// runner's open candidate (`runtime::candidate_row`) whose scenario the
+/// answer shows — E (`entry`), X (`structure_floor` → `floor`), H (`stop`),
+/// target, expiry as the runner froze them; `entry_distance_bp`,
+/// `risk_per_share` and `stop_width_bp` are arithmetic on those and the
+/// latest completed close. Nothing the runner did not record is filled in.
+fn project_runner_scenario(
+    data: &mut Value,
+    row: &Value,
+    ir: &NormalizedStrategyIr,
+    last: Option<Fixed>,
+    now_ns: i64,
+) {
+    let s = &row["scenario"];
+    let scale = last.map_or(0, |close| close.scale());
+    let price = |key: &str| {
+        s[key]
+            .as_str()
+            .and_then(|text| super::symbol_plan::parse_price(text, scale))
+    };
+    let entry = price("entry");
+    let stop = price("stop");
+    let risk = entry
+        .zip(stop)
+        .and_then(|(entry, stop)| Fixed::new(entry.raw() - stop.raw(), entry.scale()).ok());
+    let expired = super::symbol_plan::rfc3339_ns(&s["expiry_at"]).map(|ns| ns <= now_ns);
+    let state = match (expired, entry, last) {
+        (Some(true), _, _) => json!("EXPIRED"),
+        (_, Some(entry), Some(last)) if last.raw() >= entry.raw() => json!("AT_OR_ABOVE_TRIGGER"),
+        (_, Some(_), Some(_)) => json!("BELOW_TRIGGER"),
+        _ => Value::Null,
+    };
+    let invalidation_model = ScenarioFactory::of(ir)
+        .is_ok_and(ScenarioFactory::is_invalidation_model)
+        || !s["structure_floor"].is_null();
+    data["scenario"] = json!({
+        "kind": RUNNER_SCENARIO,
+        "source": "RUNNER_CANDIDATE",
+        "candidate_id": row["candidate_id"].clone(),
+        "strategy_id": row["strategy_id"].clone(),
+        "strategy_version": row["strategy_version"].clone(),
+        "structural_scope": row["structural_scope"].clone(),
+        "candidate_state": row["state"].clone(),
+        "entry_state": row["entry_state"].clone(),
+        "last_why_not": row["last_why_not"].clone(),
+        "scenario_id": s["scenario_id"].clone(),
+        "scenario_revision": s["revision"].clone(),
+        "wait_label": s["wait_label"].clone(),
+        "entry": s["entry"].clone(),
+        "entry_basis": "RUNNER_ENTRY",
+        "entry_distance_bp": match (entry, last) {
+            (Some(entry), Some(last)) => json!(bp(entry, last, last)),
+            _ => Value::Null,
+        },
+        "stop": s["stop"].clone(),
+        "stop_basis": if invalidation_model { "HARD_STOP" } else { "RUNNER_STOP" },
+        "floor": s["structure_floor"].clone(),
+        "floor_source": if s["structure_floor"].is_null() { Value::Null } else { json!("RUNNER_STRUCTURE_FLOOR") },
+        "support_zone_sources": [],
+        "atr_floor_widened": null,
+        "target": s["target"].clone(),
+        "target_rule": if s["target"].is_null() { "TRAIL" } else { "PRICE" },
+        "take_profit": {"tp1": null, "tp2": null, "basis": null},
+        "risk_per_share": risk.map(px),
+        "stop_width_bp": match (entry, stop) {
+            (Some(entry), Some(stop)) => json!(bp(entry, stop, entry)),
+            _ => Value::Null,
+        },
+        "atr_14": null,
+        "expiry_at": s["expiry_at"].clone(),
+        "expiry_basis": "RUNNER_CANDIDATE_EXPIRY",
+        "expired": expired,
+        "state": state,
+        "invalidation": s["invalidation"].clone(),
+    });
+    if expired == Some(true) {
+        data["status"] = json!("NO_SCENARIO");
+        data["verdict"] = json!({"code": "HORIZON_EXPIRED",
+            "reason": "러너 후보 시나리오의 유효기간이 지남 — 러너는 이 후보를 닫는다"});
+    } else {
+        data["status"] = json!("SCENARIO");
+        data["verdict"] = json!({"code": RUNNER_SCENARIO, "reason": format!(
+            "러너 후보 {}({} {}{})의 시나리오 — 러너 기록 그대로(요청 때 다시 계산하지 않음)",
+            row["candidate_id"].as_str().unwrap_or("—"),
+            row["strategy_id"].as_str().unwrap_or("—"),
+            row["strategy_version"].as_str().unwrap_or("—"),
+            row["structural_scope"].as_str().map_or(String::new(), |scope| format!(", 셋업 쌍 {scope}")),
+        )});
+    }
+    // The request-time gates and detection belong to the recomputation; the
+    // runner's scenario is not judged by them here.
+    data["gates"] = json!([]);
 }
 
 /// What every answer about one instrument states first: who it is, that
@@ -940,7 +1205,25 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
         .ok()
     });
     out["levels"] = levels(key_levels.as_ref(), latest.close(), atr, e.d1, market);
+    // A setup package's scenario is the runner's record or none (module doc,
+    // "Setup packages"): the daily facts above stay — they are the bars' —
+    // and no breakout scenario is built in its name.
+    let recompute = recomputes(ir);
+    let not_recomputed = |out: &mut Value| {
+        set_verdict(
+            out,
+            "NO_SCENARIO",
+            SCENARIO_NOT_RECOMPUTED,
+            not_recomputed_reason(ir),
+        );
+        out["sizing"] = setup_sizing(ir);
+    };
     let Some(live) = breakout.live else {
+        if !recompute {
+            not_recomputed(&mut out);
+            out["gaps"] = Value::Array(gaps);
+            return out;
+        }
         set_verdict(
             &mut out,
             "NO_SCENARIO",
@@ -967,6 +1250,11 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
         "age_trading_days": age,
         "live_window_trading_days": LIVE_WINDOW,
     });
+    if !recompute {
+        not_recomputed(&mut out);
+        out["gaps"] = Value::Array(gaps);
+        return out;
+    }
     let Some(atr) = atr else {
         set_verdict(
             &mut out,
@@ -1123,6 +1411,53 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
     }
     out["gaps"] = Value::Array(gaps);
     out
+}
+
+/// `verdict.code`: the package's scenario is not recomputed on request (a
+/// setup package, module doc "Setup packages") — the answer's scenario, if
+/// any, is the runner's record.
+pub const SCENARIO_NOT_RECOMPUTED: &str = "SCENARIO_NOT_RECOMPUTED";
+
+/// Why `ir`'s scenario is not recomputed on request.
+fn not_recomputed_reason(ir: &NormalizedStrategyIr) -> String {
+    let pin = ScenarioFactory::of(ir).map_or_else(|_| "—".to_string(), ScenarioFactory::pin);
+    format!(
+        "{} {} 의 시나리오 생산자({pin})는 러너의 셋업 쌍(STRUCTURE.SETUPS)과 후보 기록으로 시나리오를 만든다 — 데스크는 요청 때 다시 계산하지 않고 러너 후보의 시나리오만 보인다",
+        ir.identity.strategy_id, ir.identity.version
+    )
+}
+
+/// `sizing` of a setup package: the 1R budget its risk policy names and the
+/// width cap its scenario factory refuses on (`E − H` against `E`); the
+/// order's price and the ladder's shares are the runner's setup ladder's, not
+/// stated here.
+fn setup_sizing(ir: &NormalizedStrategyIr) -> Value {
+    let budget = match &ir.capital_policy {
+        stock_domain::capital::CapitalPolicy::RiskBased {
+            risk_budget_policy_ref,
+            ..
+        } => RISK_BUDGETS
+            .iter()
+            .find(|(id, _)| *id == risk_budget_policy_ref.as_str())
+            .copied(),
+        _ => None,
+    };
+    let cap_bp = stock_strategy::position_policy_params(ir)
+        .ok()
+        .and_then(|params| {
+            params
+                .invalidation_model()
+                .map(|model| model.stop_width_cap_ppm() / 100)
+        });
+    json!({
+        "kind": "RISK_BASED",
+        "risk_budget_ref": budget.map(|(id, _)| id),
+        "risk_budget_bp": budget.map(|(_, bp)| bp),
+        "max_stop_width_bp": cap_bp,
+        "chase_cap_bp": null,
+        "formula": "계획 위험 Σ 수량×(가격 − 하드 손절 H) ≤ 1R · (진입선 E − H) ÷ E 가 상한을 넘으면 시나리오를 만들지 않음",
+        "blank_reason": "셋업 진입의 지정가·다리별 수량은 러너 셋업 사다리가 계좌 자본·호가로 발주 직전에 정함 — 이 답은 수량·지정가를 내지 않음",
+    })
 }
 
 /// A factory refusal in words (codes: `factory.rs` "Refusals").

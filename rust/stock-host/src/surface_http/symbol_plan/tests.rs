@@ -24,6 +24,7 @@ const S04_130: &str =
 
 mod price_basis;
 mod runner_parity;
+mod setup_packages;
 
 /// The breakout fixture's wick above and below each body (raw units).
 const WICK: i64 = 50;
@@ -223,6 +224,8 @@ fn untracked() -> RunnerView {
             "배포 설정에 이 종목 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)".into(),
         ),
         candidate: None,
+        candidates: Some(Vec::new()),
+        closed: None,
         grade: None,
         weakened: None,
         floor: None,
@@ -496,7 +499,7 @@ fn kr_runner_candidate_with_the_starter_version_active() {
         "open": [row],
     });
     let grades = BTreeMap::from([("000001:S04_SWING_BREAKOUT:1".to_string(), grade)]);
-    let runner = RunnerView::from_read(&data_read, &grades, "S04_SWING_BREAKOUT");
+    let runner = RunnerView::from_read(&data_read, &grades, &["S04_SWING_BREAKOUT"]);
     assert!(runner.candidate.is_some() && runner.grade.is_some());
     let data = run(&Case {
         market: MarketId::Kr,
@@ -772,7 +775,7 @@ fn the_runner_view_reads_the_s04_candidate_with_a_scenario() {
         ],
     });
     let grades = BTreeMap::from([("X:S04_SWING_BREAKOUT:2".to_string(), json!({"grade": "B"}))]);
-    let view = RunnerView::from_read(&data, &grades, "S04_SWING_BREAKOUT");
+    let view = RunnerView::from_read(&data, &grades, &["S04_SWING_BREAKOUT"]);
     assert_eq!(
         view.candidate.unwrap()["candidate_id"],
         "X:S04_SWING_BREAKOUT:2"
@@ -853,7 +856,7 @@ fn runner_on(
     let weakened = weakened.map_or_else(BTreeMap::new, |list| {
         BTreeMap::from([(CANDIDATE.to_string(), list)])
     });
-    RunnerView::from_read(&data, &grades, "S04_SWING_BREAKOUT").with_weakened(&weakened)
+    RunnerView::from_read(&data, &grades, &["S04_SWING_BREAKOUT"]).with_weakened(&weakened)
 }
 
 fn raw(value: &Value) -> i64 {
