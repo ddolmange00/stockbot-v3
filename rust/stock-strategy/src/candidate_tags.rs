@@ -174,6 +174,9 @@ pub fn setup_meaning(rule: &str) -> Option<&'static str> {
             Some("scan-setups.2026-10-11.4")
         }
         "candidate-tags.2026-10-11.1" => Some("scan-setups.2026-10-11.3"),
+        // `.6`/`.7` (the A3 bases, review A A1-1..3) change what the setup tags mean: never pooled
+        // with the rules above.
+        "candidate-tags.2026-10-13.1" => Some("scan-setups.2026-10-13.7"),
         _ => None,
     }
 }
@@ -961,11 +964,17 @@ mod tests {
     /// changes none), and an unknown rule has none.
     #[test]
     fn the_setup_meaning_carries_over_the_d3_filter_rule() {
+        // The D3 filter rule (`2026-10-12.1`) carries `.2`'s meaning over; the current rule
+        // (`2026-10-13.1`, setups `.6`/`.7`) has a meaning of its own.
         assert_eq!(
-            setup_meaning(CANDIDATE_TAGS_RULE),
+            setup_meaning("candidate-tags.2026-10-12.1"),
             setup_meaning("candidate-tags.2026-10-11.2")
         );
         assert!(setup_meaning(CANDIDATE_TAGS_RULE).is_some());
+        assert_ne!(
+            setup_meaning(CANDIDATE_TAGS_RULE),
+            setup_meaning("candidate-tags.2026-10-11.2")
+        );
         assert_ne!(
             setup_meaning("candidate-tags.2026-10-11.1"),
             setup_meaning(CANDIDATE_TAGS_RULE)

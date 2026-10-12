@@ -60,9 +60,10 @@ fn a_row_of_another_tags_rule_is_in_neither_arm_of_a_setup_tag() {
     assert!(!pair.judged_for(shaped));
 }
 
-/// SB-16: a row of `candidate-tags.2026-10-11.2` keeps its setup tags under this build's rule (the
-/// D3 filter rule only added tags — the setup meaning is the same), and the D3 filter tags are their
-/// own FDR family gated by `D3_FILTER_JUDGED`.
+/// SB-16: the D3 filter rule (`candidate-tags.2026-10-12.1`) pools with `2026-10-11.2` (it only
+/// added tags); this build's rule (`2026-10-13.1`, setups `.7`) does not, so a `2026-10-11.2` row
+/// keeps only its base tag here (as the `2026-10-11.1` row above). The D3 filter tags are their own
+/// FDR family gated by `D3_FILTER_JUDGED`.
 #[test]
 fn the_d3_filter_rule_keeps_the_setup_rows_and_gates_its_own_family() {
     let (base, setup) = tags();
@@ -79,15 +80,11 @@ fn the_d3_filter_rule_keeps_the_setup_rows_and_gates_its_own_family() {
         rule: "candidate-tags.2026-10-11.2".to_owned(),
         ..doc
     };
-    let mut kept = judged_tags(&prior);
-    kept.sort_unstable();
-    let mut want = screen.present.clone();
-    want.sort_unstable();
-    assert_eq!(kept, want);
+    assert_eq!(judged_tags(&prior), vec![base.to_owned()]);
     // The table is an explicit list (lead 97): a rule it does not name never pools, whatever it
     // is called.
     for unknown in [
-        "candidate-tags.2026-10-13.1",
+        "candidate-tags.2099-12-31.1",
         "candidate-tags.2026-10-12.2",
         "x",
     ] {
