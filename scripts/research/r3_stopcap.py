@@ -141,9 +141,15 @@ def peak_gb() -> float:
     return m.PeakWorkingSetSize / 2**30
 
 
-def guard(floor: float, where: str) -> None:
-    """Start check: free memory at the floor now."""
+def guard(floor: float, where: str, wait_min: float = 0.0) -> None:
+    """Start check: free memory at `floor`, waited for up to `wait_min` minutes (checked every 5 s)."""
+    deadline = time.monotonic() + 60 * wait_min
     free = free_gb()
+    if free < floor and wait_min > 0:
+        log(f"waiting for {floor} GB free (now {free:.2f} GB, up to {wait_min:.0f} min)")
+    while free < floor and time.monotonic() < deadline:
+        time.sleep(5)
+        free = free_gb()
     if free < floor:
         log(f"STOP {where}: free memory {free:.2f} GB below {floor} GB (PM 97)")
         sys.exit(9)
@@ -512,9 +518,10 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=OUT / "report")
     ap.add_argument("--floor-gb", type=float, default=0.3)
     ap.add_argument("--start-gb", type=float, default=0.3, help="free memory needed to start")
+    ap.add_argument("--wait-min", type=float, default=0.0, help="wait this long for --start-gb")
     a = ap.parse_args()
     t0 = time.time()
-    guard(a.start_gb, "start")
+    guard(a.start_gb, "start", a.wait_min)
     watch = Watch(a.floor_gb)
     log(
         f"free {free_gb():.2f} GB; reading {EVENTS.name} (decided {a.day_from or '-'}..{a.day_to or '-'})"
