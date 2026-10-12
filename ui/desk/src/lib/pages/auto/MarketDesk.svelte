@@ -7,6 +7,7 @@
    * 사유를 보인다(0·빈 목록으로 바꾸지 않음). Z1 운영 명령 단추 = §22 CommandBar(허용·사유는 서버 값, 누르면 P-11).
    */
   import { orderCapabilityNote } from '../../shell/orderCapability';
+  import { STOP_LINES } from './stopLadder';
   import CommandBar from '../../shell/CommandBar.svelte';
   import { commandDesk } from '../../data/commands.svelte';
   import { demandTopics, desk } from '../../data/client.svelte';
@@ -275,7 +276,7 @@
               {:else}
                 <div class="tbl-wrap">
                   <table class="tbl">
-                    <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">관리 기준가</th><th class="num">손절(최초→현재)</th><th class="num">1R</th><th>단계</th><th>관리 기록</th><th>가격 사다리</th></tr></thead>
+                    <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">관리 기준가</th><th class="num" use:tip={`${STOP_LINES.H.note} · 무효선 X(종가 기준)는 포지션 행에 아직 없음 — 그 후보의 시나리오에서(백엔드 계약 공백)`}>하드 손절 H(최초→현재)</th><th class="num">1R</th><th>단계</th><th>관리 기록</th><th>가격 사다리</th></tr></thead>
                     <tbody>
                       {#each d.positions as p (p.position_id)}
                         {@const open = (e: Event) => overlays.open('drawer', { type: 'runtimePosition', id: p.position_id }, { returnFocus: e.currentTarget as HTMLElement })}

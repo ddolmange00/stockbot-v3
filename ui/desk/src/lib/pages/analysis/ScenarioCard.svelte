@@ -11,6 +11,7 @@
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import Term from '../../widgets/Term.svelte';
+  import StopLadder from '../auto/StopLadder.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import { decimalText, distanceCell, gapOf, markCell, untilText } from '../auto/view';
@@ -56,16 +57,10 @@
           {#if s.market_sentence}<span class="sent">{s.market_sentence}</span>{/if}
         </dd>
       </div>
-      {#if s.structure_floor}
-        <div>
-          <dt>무효선 X</dt>
-          <dd><span class="px tnum">{decimalText(s.structure_floor)}</span><span class="dim">시나리오가 얼린 구조 레벨 — 종가 이탈이 주된 무효 기준</span></dd>
-        </div>
-      {/if}
       <div>
-        <dt>{s.structure_floor ? '하드 손절 H' : '무효화·손절'}</dt>
+        <dt>진입 · 무효선 · 손절</dt>
         <dd>
-          <span class="px tnum">{s.stop ? decimalText(s.stop) : '손절 가격 없음'}</span>
+          <StopLadder entry={s.entry} x={s.structure_floor} h={s.stop} unit={c.market === 'US' ? ' USD' : '원'} />
           {#each s.invalidation as inv, i (i)}
             <span class="dim"><Term domain="invalidation" code={inv.kind} /> · <span class="mono">{inv.spec}</span></span>
           {/each}

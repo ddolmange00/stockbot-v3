@@ -18,6 +18,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import { setupFocus } from '../analysis/setupFocus.svelte';
+  import { BEFORE_ENTRY, STOP_LINES } from '../auto/stopLadder';
   import Section from '../auto/Section.svelte';
   import { DetailQuery } from './detail.svelte';
   import { FILTERS, NO_FILTERS, activeFilters, analysisHref, filterOptions, rowView, runnerSourceLine, runnerTarget, summaryLine, type FilterKey, type Filters } from './setupScreen';
@@ -110,7 +111,10 @@
               <th scope="col">셋업</th>
               <th scope="col">원형 · 플레이북</th>
               <th scope="col">버킷</th>
-              <th scope="col" class="num" use:tip={'윗줄 = 검색식 값(레이크) · 아랫줄 = 러너 시나리오 값(틱 반올림), 다른 칸은 굵게'}>진입 / 무효 / 하드 손절</th>
+              <th scope="col" class="num" use:tip={`윗줄 = 검색식 값(레이크) · 아랫줄 = 러너 시나리오 값(틱 반올림), 다른 칸은 굵게
+${STOP_LINES.X.name}: ${STOP_LINES.X.note}
+${STOP_LINES.H.name}: ${STOP_LINES.H.note}
+${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
               <th scope="col" class="num">진입선까지</th>
               <th scope="col" class="num">자본 순위</th>
               <th scope="col">러너</th>
