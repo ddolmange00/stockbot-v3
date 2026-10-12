@@ -57,6 +57,14 @@ kis-paper-one-name --shadow-config C:/stock/deploy/shadow_config.json --shadow-c
   --report C:/stock/logs/ops/paper-one-name-rehearsal-<stamp>.json --window 09:30-10:30
 ```
 
+**리허설 직후 판정 (46 2026-10-13):** 도구는 토큰 캐시를 쓰지 않으므로 같은 앱 키로 토큰을 새로 발급한다. KIS는 6시간 안에 재발급하면 기존 토큰을 돌려준다고 알려져 있으나, 모의 서버에서 실측하지는 않았다. 그래서 리허설 직후 execd 로그를 본다.
+- `AuthFailed`·토큰 오류(`EGW00121`·`EGW00123`)가 없으면 본 시험으로 간다.
+- 있으면 본 시험을 미룬다.
+
+리허설 보고 파일에서 함께 확인할 것:
+- `vi`·`book_before_buy` 단계가 읽혔는지. 시계가 어긋나 있으면 '호가 없음'으로 거부된다.
+- `preflight_buy`가 permit인지.
+
 본 시험(10:05–10:30):
 
 ```text
