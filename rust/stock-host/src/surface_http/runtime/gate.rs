@@ -12,9 +12,11 @@
 //!   `as_of`: the runner keeps a detection only past the gate (`runner.rs` `gate_kr_discoveries`,
 //!   `gate_us_discoveries`);
 //! * both — the newer row wins (a gate input that became knowable later);
-//! * `NOT_JUDGED` — neither: `not_judged` = `RUNNER_BEHIND_SESSION` when the newest session the
-//!   runner's rows of the market name is before `as_of`, else `NO_SIGNAL` (no detection reached the
-//!   gate);
+//! * `NOT_JUDGED` — neither: `not_judged` = [`SETUPS_NOT_HEALTHY`] when the runner recorded that
+//!   its `STRUCTURE.SETUPS` fact of the instrument at that session was below `HEALTHY` (discovery
+//!   skips such a lane; code = the fact's quality, detail verbatim — c2 2026-10-12); else
+//!   `RUNNER_BEHIND_SESSION` when the newest session the runner's rows of the market name is
+//!   before `as_of`; else `NO_SIGNAL` (no detection reached the gate);
 //! * no object — the runner's rows could not be read, or no deployment names the instrument; the
 //!   reason says which.
 
@@ -41,6 +43,10 @@ pub const RUNNER_BEHIND_SESSION: &str = "RUNNER_BEHIND_SESSION";
 /// `runner_gate.not_judged`: the runner judged the session but no detection of the instrument
 /// reached the gate.
 pub const NO_SIGNAL: &str = "NO_SIGNAL";
+/// The observation kind (and `runner_gate.not_judged`) of a lane discovery skipped because its
+/// `STRUCTURE.SETUPS` fact was below `HEALTHY` (`runner_observations.v1`, c2's row: code = the
+/// fact's quality, detail = `STRUCTURE.SETUPS <q> as of <day>: worst bar …`).
+pub const SETUPS_NOT_HEALTHY: &str = "SETUPS_NOT_HEALTHY";
 
 /// One gate row of an instrument at a session.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,11 +57,16 @@ struct Seen {
     excluded: Option<(String, Option<String>)>,
 }
 
+/// A [`SETUPS_NOT_HEALTHY`] row: `(at_ns, code, detail)`.
+type NotHealthy = (i64, String, Option<String>);
+
 /// What the runner's rows say about the gate, by `(market, runner instrument id)` and session.
 #[derive(Clone, Debug, Default)]
 pub struct GateBook {
-    /// The newest row per instrument and session.
+    /// The newest gate row (exclusion or admission) per instrument and session.
     seen: HashMap<(String, String), BTreeMap<NaiveDate, Seen>>,
+    /// The newest [`SETUPS_NOT_HEALTHY`] row per instrument and session: `(at_ns, code, detail)`.
+    not_healthy: HashMap<(String, String), BTreeMap<NaiveDate, NotHealthy>>,
     /// The newest session any row of a market names.
     latest: HashMap<String, NaiveDate>,
     /// Why the rows could not be read (`None` = read).
@@ -88,14 +99,24 @@ impl GateBook {
         }
         let mut book = GateBook::default();
         for row in &read.rows {
-            if row.kind != "UNIVERSE_EXCLUDED" {
-                continue;
-            }
             let (Some(market), Some(instrument), Some(session)) =
                 (&row.market, &row.instrument, row.session)
             else {
                 continue;
             };
+            if row.kind == SETUPS_NOT_HEALTHY {
+                let code = row.code.clone().unwrap_or_default();
+                book.note_not_healthy(
+                    market,
+                    instrument,
+                    session,
+                    (row.at_ns, code, row.detail.clone()),
+                );
+                continue;
+            }
+            if row.kind != "UNIVERSE_EXCLUDED" {
+                continue;
+            }
             book.note(
                 market,
                 instrument,
@@ -164,6 +185,26 @@ impl GateBook {
         }
     }
 
+    fn note_not_healthy(
+        &mut self,
+        market: &str,
+        instrument: &str,
+        session: NaiveDate,
+        row: NotHealthy,
+    ) {
+        let latest = self.latest.entry(market.to_string()).or_insert(session);
+        *latest = (*latest).max(session);
+        let held = self
+            .not_healthy
+            .entry((market.to_string(), instrument.to_string()))
+            .or_default()
+            .entry(session)
+            .or_insert_with(|| row.clone());
+        if row.0 > held.0 {
+            *held = row;
+        }
+    }
+
     /// `(runner_gate, runner_gate_blank_reason)` of an instrument of `market` — `ids` its runner
     /// ids (empty = no deployment names it) — at session `as_of` (module doc).
     pub fn judge(&self, market: &str, ids: &[String], as_of: NaiveDate) -> (Value, Option<String>) {
@@ -209,7 +250,27 @@ impl GateBook {
                     "not_judged": null,
                 })
             }
-            None => json!({
+            None => match ids
+                .iter()
+                .filter_map(|id| {
+                    self.not_healthy
+                        .get(&(market.to_string(), id.clone()))
+                        .and_then(|by| by.get(&as_of))
+                })
+                .max_by_key(|row| row.0)
+            {
+                Some((at, code, detail)) => json!({
+                    "status": "NOT_JUDGED",
+                    "session": day(Some(as_of)),
+                    "runner_session": day(runner_session),
+                    "code": code,
+                    "detail": detail,
+                    "strategy": null,
+                    "observed_at": at_ns(*at),
+                    "source": "runner_observations.v1",
+                    "not_judged": SETUPS_NOT_HEALTHY,
+                }),
+                None => json!({
                 "status": "NOT_JUDGED",
                 "session": day(Some(as_of)),
                 "runner_session": day(runner_session),
@@ -223,7 +284,8 @@ impl GateBook {
                 } else {
                     RUNNER_BEHIND_SESSION
                 },
-            }),
+                }),
+            },
         };
         (gate, None)
     }
@@ -240,6 +302,10 @@ pub fn gate_terms(gate: &Value, blank: Option<&str>) -> (bool, bool, Option<Stri
             false,
             false,
             Some(match gate["not_judged"].as_str() {
+                Some(SETUPS_NOT_HEALTHY) => format!(
+                    "셋업 판정 불가(사실 품질 미달: {}) — 러너가 이 종목을 발굴에서 건너뜀",
+                    gate["code"].as_str().unwrap_or("?")
+                ),
                 Some(RUNNER_BEHIND_SESSION) => {
                     "러너가 이 세션을 아직 판정하지 않음 — 러너 관문 결과 없음".to_string()
                 }
@@ -331,6 +397,28 @@ mod tests {
             gate_terms(&g, why.as_deref()).2.as_deref(),
             Some("읽지 못함")
         );
+        // A lane discovery skipped for its fact's quality: the runner's code and text.
+        let mut b = book();
+        let text = "STRUCTURE.SETUPS DEGRADED as of 2026-10-08: worst bar 2026-09-03 DEGRADED \
+                    (kr-d1 r0); 280/310 window bars below HEALTHY";
+        b.note_not_healthy(
+            "KR",
+            "028300",
+            date("2026-10-08"),
+            (30, "DEGRADED".into(), Some(text.into())),
+        );
+        let (g, _) = b.judge("KR", &ids("028300"), date("2026-10-08"));
+        assert_eq!(g["status"], "NOT_JUDGED");
+        assert_eq!(g["not_judged"], SETUPS_NOT_HEALTHY);
+        assert_eq!(g["code"], "DEGRADED");
+        assert_eq!(g["detail"], text);
+        assert_eq!(g["source"], "runner_observations.v1");
+        let (exclude, admitted, reason) = gate_terms(&g, None);
+        assert!(!exclude && !admitted);
+        assert!(reason.is_some_and(|r| r.contains("사실 품질 미달: DEGRADED")));
+        // A gate row of the same session outranks it (the gate ran).
+        let (g, _) = b.judge("KR", &ids("003490"), date("2026-10-08"));
+        assert_eq!(g["status"], "ADMITTED");
         // Another market's rows say nothing of this one.
         let (g, _) = b.judge("US", &ids("003490"), date("2026-10-08"));
         assert_eq!(g["not_judged"], RUNNER_BEHIND_SESSION);
