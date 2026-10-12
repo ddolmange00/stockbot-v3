@@ -1398,6 +1398,13 @@ pub struct TickReport {
     /// unknown and decides nothing on it, which was said nowhere
     /// ([`SetupsNotHealthy`]; observation `SETUPS_NOT_HEALTHY`).
     pub setups_not_healthy: Vec<SetupsNotHealthy>,
+    /// The lane faults common truth applied since the last tick — a boot's
+    /// warm and replay included, reported by its first tick — one per
+    /// (route, instrument, kind) with how many and the first reason (SB-40
+    /// (c): 10-12, the US weekly lane's PARTIAL_BATCH left no trace).
+    pub lane_faults: Vec<LaneFaultNote>,
+    /// Lane faults past common truth's keep bound, counted only.
+    pub lane_faults_dropped: usize,
     /// The KR sessions' X-1 floor readings computed since the last report
     /// (`regular_sessions.rs`): one per session, its basis and what it read,
     /// or why it is not ready.
@@ -1490,6 +1497,8 @@ impl TickReport {
             universe_excluded: Vec::new(),
             ranks: None,
             setups_not_healthy: Vec::new(),
+            lane_faults: Vec::new(),
+            lane_faults_dropped: 0,
             x1_floors: Vec::new(),
             session_inputs: Vec::new(),
             regular_sessions: Vec::new(),
@@ -1870,6 +1879,40 @@ pub struct SetupsNotHealthy {
     /// The fact's quality.
     pub quality: Quality,
     pub detail: String,
+}
+
+/// The lane faults of one (route, instrument, kind) a tick reports
+/// ([`TickReport::lane_faults`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LaneFaultNote {
+    pub route: String,
+    pub instrument: String,
+    /// The fault kind's code (`PARTIAL_BATCH`, `MALFORMED`).
+    pub kind: &'static str,
+    pub count: usize,
+    /// The first refusal's reason.
+    pub reason: String,
+    pub first_at_ns: i64,
+}
+
+/// [`LaneFaultNote`]s of `faults`, in (route, instrument, kind) order.
+fn lane_fault_notes(faults: Vec<super::truth::LaneFault>) -> Vec<LaneFaultNote> {
+    let mut notes: BTreeMap<(String, String, &'static str), LaneFaultNote> = BTreeMap::new();
+    for fault in faults {
+        let kind = fault.kind.code();
+        notes
+            .entry((fault.route.clone(), fault.instrument.clone(), kind))
+            .and_modify(|note| note.count += 1)
+            .or_insert(LaneFaultNote {
+                route: fault.route,
+                instrument: fault.instrument,
+                kind,
+                count: 1,
+                reason: fault.reason,
+                first_at_ns: fault.at_ns,
+            });
+    }
+    notes.into_values().collect()
 }
 
 /// One account's open run.
@@ -5161,6 +5204,10 @@ impl Runner {
         report.x1_floors = std::mem::take(&mut self.x1_set);
         report.session_inputs = std::mem::take(&mut self.inputs_set);
         report.regular_sessions = std::mem::take(&mut self.regular_read);
+        // SB-40 (c): the lane faults since the last tick, the boot's included.
+        let (faults, dropped) = self.composition.take_lane_faults();
+        report.lane_faults = lane_fault_notes(faults);
+        report.lane_faults_dropped = dropped;
         stage_mark(clock, &mut stage_from, &mut report, "tick.commit")?;
         // ⑧½ the gate preview (`gate_preview.rs`): after the commit, which
         // cannot see it; a refused commit restored the scan — none then.
@@ -5723,10 +5770,28 @@ impl Runner {
                     slot.head = slot.source.next(now).map_err(composition)?;
                 }
             }
+            // SB-40 (a): a market's pinned preceding month delivers before its
+            // active daily feed, whatever their ingest instants — a month
+            // re-committed after the current one (10-12 04:06, US 2026-09)
+            // would otherwise reach the weekly roll-up after the newer days,
+            // which refuses them (PARTIAL_BATCH, `OHLCV.W1` DEGRADED).
+            let history_pending: BTreeSet<MarketId> = self
+                .sources
+                .values()
+                .filter(|slot| slot.head.is_some())
+                .filter_map(|slot| slot.daily.as_ref())
+                .filter(|daily| !daily.follows)
+                .map(|daily| daily.feed.market)
+                .collect();
             // A head a splice drew ahead of its time waits until it is due.
             let pick = self
                 .sources
                 .iter()
+                .filter(|(_, slot)| {
+                    !slot.daily.as_ref().is_some_and(|daily| {
+                        daily.follows && history_pending.contains(&daily.feed.market)
+                    })
+                })
                 .filter_map(|(name, slot)| {
                     slot.head
                         .as_ref()

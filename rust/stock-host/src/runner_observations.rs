@@ -109,7 +109,7 @@ pub const PREVIEW_REFRESH_NS: i64 = 10 * 60 * 1_000_000_000;
 const PREVIEW_PASS: &str = "PASS";
 
 /// The kinds a row may state (module doc).
-pub const KINDS: [&str; 17] = [
+pub const KINDS: [&str; 18] = [
     "UNIVERSE_EXCLUDED",
     "ADD_BLOCK",
     "ESCALATION",
@@ -131,6 +131,9 @@ pub const KINDS: [&str; 17] = [
     // `SetupsNotHealthy`): code = the fact's quality, detail = the judged day
     // and the window's worst bar.
     "SETUPS_NOT_HEALTHY",
+    // SB-40 (c): a lane fault common truth applied — code = the fault kind,
+    // subject = the route, detail = how many and the first reason.
+    "LANE_FAULT",
 ];
 
 /// The Arrow schema of `runner_observations.v1`.
@@ -275,6 +278,14 @@ pub fn rows_of(report: &TickReport, places: &dyn Places) -> Vec<Observation> {
         obs.code = Some(item.quality.code().to_string());
         obs.detail = Some(item.detail.clone());
         out.push(placed(obs, Some(item.market), Some(item.session)));
+    }
+    for note in &report.lane_faults {
+        let mut obs = row("LANE_FAULT");
+        obs.instrument = Some(note.instrument.clone());
+        obs.subject = Some(note.route.clone());
+        obs.code = Some(note.kind.to_string());
+        obs.detail = Some(format!("{} x{}: {}", note.route, note.count, note.reason));
+        out.push(placed(obs, places.market_of(&note.instrument), None));
     }
     for (account, blocks) in &report.add_blocks {
         for (instrument, why) in blocks {

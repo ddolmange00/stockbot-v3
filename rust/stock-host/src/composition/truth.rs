@@ -412,8 +412,27 @@ pub(super) struct LaneSeedPlan {
 /// by derived route, and the derived routes to fault.
 struct LanePlan {
     bars: Vec<(String, HeldBar)>,
-    faults: Vec<(String, FaultKind)>,
+    /// `(route, kind, the refusal's reason)`.
+    faults: Vec<(String, FaultKind, String)>,
 }
+
+/// One lane fault common truth applied ([`RuntimeComposition::take_lane_faults`],
+/// SB-40 (c)): a derived route's lane left uncorrected by a refusal — the
+/// weekly roll-up's included — which reads `DEGRADED` until the provider's
+/// recovery streak.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaneFault {
+    pub route: String,
+    pub instrument: String,
+    pub kind: FaultKind,
+    /// The refusal, as the lane stated it.
+    pub reason: String,
+    pub at_ns: i64,
+}
+
+/// How many [`LaneFault`]s common truth keeps between two takes; past it they
+/// are counted, not kept ([`RuntimeComposition::take_lane_faults`]).
+pub const LANE_FAULTS_KEPT: usize = 4_096;
 
 /// The fault a lane's refusal is on the routes it leaves uncorrected:
 /// `PARTIAL_BATCH` for a correction past the lane's window or a day the
@@ -450,7 +469,7 @@ impl LanePlan {
             let kind = lane_fault(reason);
             for timeframe in spec.downstream(*lane) {
                 if let Some(route) = targets.get(timeframe.code()) {
-                    faults.push((route.clone(), kind));
+                    faults.push((route.clone(), kind, reason.to_string()));
                 }
             }
         }
@@ -471,7 +490,13 @@ impl LanePlan {
             faults: output
                 .refused
                 .iter()
-                .map(|(_, reason)| (weekly_route.to_string(), lane_fault(reason)))
+                .map(|(_, reason)| {
+                    (
+                        weekly_route.to_string(),
+                        lane_fault(reason),
+                        reason.to_string(),
+                    )
+                })
                 .collect(),
         }
     }
@@ -516,6 +541,10 @@ pub struct RuntimeComposition {
     dirty_lanes: BTreeSet<Key>,
     /// Coverage is not past proof until its receipt is reached.
     pending_coverage: BTreeMap<i64, BTreeSet<Key>>,
+    /// The lane faults applied since the last take (SB-40 (c)), at most
+    /// [`LANE_FAULTS_KEPT`]; the rest counted in `lane_faults_dropped`.
+    lane_faults: Vec<LaneFault>,
+    lane_faults_dropped: usize,
 }
 
 impl RuntimeComposition {
@@ -539,7 +568,19 @@ impl RuntimeComposition {
             swept_for_enqueue: None,
             dirty_lanes: BTreeSet::new(),
             pending_coverage: BTreeMap::new(),
+            lane_faults: Vec::new(),
+            lane_faults_dropped: 0,
         })
+    }
+
+    /// The lane faults applied since the last take, and how many past
+    /// [`LANE_FAULTS_KEPT`] were only counted (SB-40 (c)). A fault changes
+    /// nothing here: it is a report of what `publish` already applied.
+    pub fn take_lane_faults(&mut self) -> (Vec<LaneFault>, usize) {
+        (
+            std::mem::take(&mut self.lane_faults),
+            std::mem::take(&mut self.lane_faults_dropped),
+        )
     }
 
     /// Whether any input has reached this composition: every declaration
@@ -1910,7 +1951,7 @@ impl RuntimeComposition {
             fact.validate(now.unix_ns).map_err(contract)?;
             self.deliver(Queued::Fact(fact))?;
         }
-        for (route, kind) in plan.faults {
+        for (route, kind, reason) in plan.faults {
             let key = self.ensure_lane(&route, instrument)?;
             self.dirty_lanes.insert(key.clone());
             let lane = self
@@ -1924,6 +1965,17 @@ impl RuntimeComposition {
                 DamageScope::Row,
                 now.unix_ns,
             )?;
+            if self.lane_faults.len() < LANE_FAULTS_KEPT {
+                self.lane_faults.push(LaneFault {
+                    route,
+                    instrument: instrument.to_owned(),
+                    kind,
+                    reason,
+                    at_ns: now.unix_ns,
+                });
+            } else {
+                self.lane_faults_dropped += 1;
+            }
         }
         Ok(())
     }

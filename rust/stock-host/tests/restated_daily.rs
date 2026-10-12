@@ -474,6 +474,40 @@ fn commit_edited_months(
     }
 }
 
+/// Commits one more generation of `partition` alone, sealed at
+/// `committed_at_ns`: the same rows, a later commit (SB-40).
+fn recommit_month(lake: &Path, writer: &str, history: &History, partition: &str, committed_at_ns: i64) {
+    let mut writer = LakeWriter::without_row_ingest_clock(lake.to_path_buf(), writer);
+    let rows = history
+        .partitions(false)
+        .remove(partition)
+        .unwrap_or_else(|| panic!("the history holds {partition}"));
+    let manifest = writer
+        .commit(&CommitUnit {
+            partition: partition.to_string(),
+            rows,
+            source_revisions: Vec::new(),
+        })
+        .expect("a daily generation");
+    let sealed = GenerationManifest::seal(ManifestDraft {
+        dataset: manifest.dataset().to_string(),
+        partition: manifest.partition().to_string(),
+        generation: manifest.generation(),
+        schema_version: manifest.schema_version().to_string(),
+        files: manifest.files().to_vec(),
+        committed_at_ns,
+        source_revisions: manifest.source_revisions().to_vec(),
+        writer_id: manifest.writer_id().to_string(),
+    })
+    .expect("sealed");
+    let dir = layout::partition_dir(lake, BARS_DATASET, partition).expect("partition");
+    std::fs::write(
+        layout::manifest_path(&dir, manifest.generation()),
+        sealed.to_json_bytes().expect("manifest bytes"),
+    )
+    .expect("manifest dated");
+}
+
 fn config(lake: &Path, history: &History, tape_from_ns: i64) -> RunnerConfig {
     let universe = BTreeSet::from([INSTRUMENT.to_string(), LAST.to_string()]);
     let backfill = LakeDailyBackfill::new(
@@ -829,6 +863,88 @@ struct Held {
 }
 
 // ── the golden ──────────────────────────────────────────────────────────────
+
+/// SB-40 (lead 46, P0; 2026-10-12): the boot drains its daily sources by
+/// ingest instant, and a `bars.v1` partition's every row carries its
+/// generation's commit instant. A preceding month re-committed after the
+/// current one — C0-3/4 rewrote US 2026-09 at 04:06 on 10-12, after the
+/// 10-10 evening's October; and in the first days of a month
+/// `us_daily_backfill` writes last month's partition in the same morning run
+/// as this month's — used to reach the weekly roll-up after the newer days,
+/// which refused them (`RevisionWindowClosed` → `PARTIAL_BATCH`): `OHLCV.W1`
+/// read `DEGRADED` for every candidate that requires it, all week. The pinned
+/// history now delivers before its market's active feed: a first boot serves
+/// the week `HEALTHY` and its ticks report no lane fault on `us-w1`, for a
+/// rewrite eight hours or one minute after the current month's commit.
+#[test]
+fn a_month_committed_after_the_current_one_reaches_the_week_first() {
+    for (case, after) in [("8 h (C0-3/4, 10-12)", 8 * HOUR), ("1 min (a month's first days)", MINUTE)] {
+        // As the golden below: two full sessions ahead, the history ending on
+        // a Monday, a Tuesday or a Friday (both latest weeks fresh at the
+        // next open), and — so the boot pins two months — its last day in the
+        // month of the next session, past that month's third day.
+        let days = sessions_from(wall(), 40);
+        let (day, next) = days
+            .windows(2)
+            .map(|pair| (pair[0], pair[1]))
+            .find(|(day, next)| {
+                day.2 - day.1 == 23_400 * NS
+                    && next.2 - next.1 == 23_400 * NS
+                    && day.2 > wall() + 10 * MINUTE
+                    && day.0.month() == next.0.month()
+                    && day.0.day() > 3
+                    && matches!(
+                        day.0.weekday(),
+                        chrono::Weekday::Mon | chrono::Weekday::Tue | chrono::Weekday::Fri
+                    )
+            })
+            .expect("two full sessions ahead in one month");
+        let history = History::new(next.1);
+        assert_eq!(history.to(), day.0);
+        let lake = Temp::new();
+        let evening = history.ingested_evening();
+        commit_months(&lake.0, "us-daily", &history, false, Some(evening));
+        // The preceding month again, later than the current month's commit
+        // and before the boot.
+        let first = day.0.with_day(1).expect("the month's first day");
+        let previous = first.pred_opt().expect("a day before");
+        let partition = format!(
+            "market=US/tf=D1/period={:04}-{:02}",
+            previous.year(),
+            previous.month()
+        );
+        let rewritten = (evening + after).min(next.1 - 45 * MINUTE);
+        assert!(rewritten > evening, "{case}: the rewrite follows the current month");
+        recommit_month(&lake.0, "us-history-backfill", &history, &partition, rewritten);
+
+        let mut rig = Rig::new();
+        rig.ahead_ns = next.1 - 30 * MINUTE - wall();
+        let mut reports = vec![rig.boot_and_tick(&lake.0, &history)];
+        let mut at = wall() + rig.ahead_ns;
+        for _ in 0..200 {
+            let last = reports.last().expect("a report");
+            if !last.catching_up && last.inputs == 0 {
+                break;
+            }
+            at += NS;
+            reports.push(rig.tick_at(at));
+        }
+        let faults: Vec<_> = reports
+            .iter()
+            .flat_map(|report| report.lane_faults.iter())
+            .filter(|note| note.route == "us-w1")
+            .collect();
+        assert!(faults.is_empty(), "{case}: the weekly lane refused: {faults:?}");
+        let held = rig.held();
+        assert_eq!(
+            held.truth["OHLCV.W1"].0.as_deref(),
+            Some("Healthy"),
+            "{case}: the week is served: {:?}",
+            held.truth["OHLCV.W1"]
+        );
+        assert_eq!(held.daily.len(), history.days.len(), "{case}: the D1 lane");
+    }
+}
 
 /// A restart after a generation restating every month of the history holds
 /// what a first boot at that instant holds, and takes the daily feed from

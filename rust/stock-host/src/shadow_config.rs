@@ -3137,6 +3137,15 @@ struct RunnerLine<'a> {
         stock_domain::market::MarketId,
         crate::composition::regular_sessions::RegularReadReport,
     )],
+    /// The lane faults common truth applied (SB-40 (c)).
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    lane_faults: &'a [crate::composition::runner::LaneFaultNote],
+    #[serde(skip_serializing_if = "is_zero")]
+    lane_faults_dropped: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 #[derive(Serialize)]
@@ -3204,6 +3213,8 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
         && report.x1_floors.is_empty()
         && report.session_inputs.is_empty()
         && report.regular_sessions.is_empty()
+        && report.lane_faults.is_empty()
+        && report.lane_faults_dropped == 0
     {
         return Ok(None);
     }
@@ -3261,6 +3272,8 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
         x1_floors: &report.x1_floors,
         session_inputs: &report.session_inputs,
         regular_sessions: &report.regular_sessions,
+        lane_faults: &report.lane_faults,
+        lane_faults_dropped: report.lane_faults_dropped,
     })
     .map(Some)
 }
