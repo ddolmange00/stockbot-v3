@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import argparse
 import glob
+import heapq
 import json
 import math
 import statistics
 import sys
 import time
+import zlib
 from collections import Counter
 from pathlib import Path
 
@@ -423,12 +425,126 @@ def measure(every: int) -> None:
     log(json.dumps({p: {k: v for k, v in rep["pairs"][p].items() if k != "rejections"} for p in PAIRS}))
 
 
+# ---- the parity fixture (lead 46 2026-10-13: the mirror is read only after the Rust golden agrees)
+
+PRICE_DECIMALS = 4
+REJECTS_PER_REASON = 4
+
+
+def raw_bases(window):
+    """Each base as `bases_v2` states it on the structure (no template gate, no hit filter), and the template."""
+    structure = window[:-1]
+    s = swings(structure)
+    out = {"A3_CUP_HANDLE": cup(structure, s), "A3_VCP": vcp(structure, s), "A3_FLAT_BASE": flat(structure, s),
+           "A3_DOUBLE_BOTTOM": double_bottom(structure, s, [b.close for b in window])}
+    return out, template_pass(window)
+
+
+def stated(base, reasons, pair):
+    if base is None:
+        return {"err": sorted(reasons)}
+    ok = {"pivot": base["pivot"], "pivot_at": base["pivot_at"], "invalidation": base["x"],
+          "invalidation_at": base["x_at"], "start_at": base["start_at"], "depths": base["depths"]}
+    if pair == "A3_DOUBLE_BOTTOM":
+        ok["shakeout"] = bool(base["shakeout"])
+    return {"ok": ok}
+
+
+def fixture(every: int, per: int) -> None:
+    """`per` stock-days with each base and, spread over its rejection reasons, `per // 2` without — chosen by a
+    hash of (instrument, session), so the same lake gives the same cases. Prices at four decimals (the lane is
+    adjusted; the Rust side builds its bars at that scale), the expectations judged on the stored values."""
+    mem, _ = e1p(every)
+    want = mem.groupby("instrument")["as_of"].apply(set).to_dict()
+    log(f"fixture: {mem['as_of'].nunique()} sessions, {len(mem):,} stock-days")
+    hits = {p: [] for p in PAIRS}
+    rejects: dict[tuple[str, str], list] = {}
+
+    def keep(heap, cap, item):
+        if len(heap) < cap:
+            heapq.heappush(heap, item)
+        elif item[0] > heap[0][0]:
+            heapq.heapreplace(heap, item)
+
+    for sym, b in lanes(sorted(want)):
+        days = np.asarray([int(d) for d in b["days"]])
+        epoch = (pd.to_datetime(days.astype(str)) - pd.Timestamp("1970-01-01")).days.to_numpy()
+        pos = {int(e): i for i, e in enumerate(epoch)}
+        vol = [0 if v is None else int(v) for v in b["volume"]]
+        rows = [(round(o, PRICE_DECIMALS), round(h, PRICE_DECIMALS), round(lo, PRICE_DECIMALS),
+                 round(c, PRICE_DECIMALS), v) for o, h, lo, c, v in zip(b["open"], b["high"], b["low"], b["close"], vol)]
+        for as_of in want[sym]:
+            t = pos.get(int(as_of))
+            if t is None or t + 1 < WINDOW:
+                continue
+            window_rows = rows[t + 1 - WINDOW:t + 1]
+            window = [B(o, h, lo, c, float(v)) for o, h, lo, c, v in window_rows]
+            out, _ = raw_bases(window)
+            # Smallest hashes kept: a heap of the negated hash.
+            key = -zlib.crc32(f"{sym}:{int(as_of)}".encode())
+            case = (key, sym, int(as_of), window_rows)
+            for pair, (base, reasons) in out.items():
+                if base is not None:
+                    keep(hits[pair], per, case)
+                elif reasons:
+                    keep(rejects.setdefault((pair, reasons[0]), []), REJECTS_PER_REASON, case)
+    chosen: dict[tuple[str, int], dict] = {}
+
+    def take(case, why):
+        _, sym, as_of, window_rows = case
+        held = chosen.setdefault((sym, as_of), {"rows": window_rows, "selected_for": []})
+        held["selected_for"].append(why)
+
+    for pair in PAIRS:
+        for case in sorted(hits[pair], reverse=True):
+            take(case, f"{pair}:base")
+        reasons = sorted((r for (p, r) in rejects if p == pair), key=lambda r: -len(rejects[(pair, r)]))
+        queues = {r: sorted(rejects[(pair, r)], reverse=True) for r in reasons}
+        taken = 0
+        while taken < per // 2 and any(queues.values()):
+            for r in reasons:
+                if queues[r] and taken < per // 2:
+                    take(queues[r].pop(0), f"{pair}:rejected:{r}")
+                    taken += 1
+    cases = []
+    for (sym, as_of), held in sorted(chosen.items()):
+        window = [B(o, h, lo, c, float(v)) for o, h, lo, c, v in held["rows"]]
+        out, tt = raw_bases(window)
+        cases.append({
+            "instrument": sym,
+            "as_of": str(as_of),
+            "selected_for": held["selected_for"],
+            "bars": [list(r) for r in held["rows"]],
+            "template": tt,
+            "bases": {pair: stated(base, reasons, pair) for pair, (base, reasons) in out.items()},
+        })
+    doc = {
+        "what": "A3 bases rule scan-setups.2026-10-13.6 (bases_v2) and the trend template, as the measurement's "
+                "Python mirror states them (scripts/research/a3v2_measure.py fixture)",
+        "sample": f"E1' member stock-days (KR), every {every}th session; {per} with each base, {per // 2} without "
+                  "per base spread over its rejection reasons; chosen by crc32(instrument:session)",
+        "window": WINDOW,
+        "price_decimals": PRICE_DECIMALS,
+        "bars": "[open, high, low, close, volume], oldest first; the last bar is the judged one",
+        "cases": cases,
+    }
+    FIXTURE.parent.mkdir(parents=True, exist_ok=True)
+    FIXTURE.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    by = Counter(w.split(":")[0] + ":" + w.split(":")[1] for c in cases for w in c["selected_for"])
+    log(f"fixture: {len(cases)} cases, {FIXTURE.stat().st_size:,} bytes -> {FIXTURE}")
+    log(json.dumps(dict(sorted(by.items()))))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["measure"])
+    ap.add_argument("cmd", choices=["measure", "fixture"])
     ap.add_argument("--every", type=int, default=10)
+    ap.add_argument("--per", type=int, default=20)
     a = ap.parse_args()
-    measure(a.every)
+    if a.cmd == "fixture":
+        fixture(a.every, a.per)
+    else:
+        measure(a.every)
 
 
 if __name__ == "__main__":
