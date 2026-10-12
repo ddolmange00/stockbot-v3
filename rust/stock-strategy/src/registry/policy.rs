@@ -1194,6 +1194,10 @@ fn swing_pm_v5_defaults() -> Vec<(&'static str, toml::Value)> {
         ("ladder_profile_min_leg_gap_atr", float(0.5)),
         // 리드 결정 5: 1차 체결 뒤 20거래일 (R3/S1's 20-session window).
         ("ladder_profile_leg_ttl_sessions", integer(20)),
+        // v1.15-b (정민님 13:5x "그 시점 판단 정확히"): the T4 entry hold acts on C3.
+        ("ladder_profile_entry_hold", text("ON")),
+        // v1.15-b: approach zone E + 1 ATR [U].
+        ("ladder_profile_hold_zone_atr", float(1.0)),
     ]);
     defaults
 }

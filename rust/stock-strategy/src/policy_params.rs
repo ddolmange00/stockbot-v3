@@ -188,6 +188,8 @@
 //! | `ladder_profile_notional_cap_pct` | percent of the sizing base, `0 < v ≤ 100` | the whole ladder's planned notional |
 //! | `ladder_profile_min_leg_gap_atr` | ATR multiple, `0 ≤ v ≤ 10` | a leg nearer than this to the leg above is dropped, the deepest first |
 //! | `ladder_profile_leg_ttl_sessions` | integer, `1 ≤ v ≤ 60` | trading days a leg lives after leg 1's fill while `X` holds |
+//! | `ladder_profile_entry_hold` | `ON` or `OBSERVE` | the T4 entry hold (STR-31 v1.15-b) holds leg 1 (`ON`) or only records its verdict |
+//! | `ladder_profile_hold_zone_atr` | ATR multiple, `0 < v ≤ 10` | the hold's approach zone above `E` |
 //!
 //! The profile's numbers are package keys, so changing one is a new package
 //! version (a new trial, `STRATEGY.md` §11); its canonical text enters the
@@ -444,7 +446,7 @@ const SWING_LADDER_MARKER: &str = "ladder_pivot_bars";
 
 /// The `SWING_PM_V5` keys, in reading order: every `SWING_PM_V4` key, then
 /// the ladder profile's (module doc, [`PositionGrammar::SwingLadderProfile`]).
-const SWING_LADDER_PROFILE_KEYS: [&str; 28] = [
+const SWING_LADDER_PROFILE_KEYS: [&str; 30] = [
     "stop_rule",
     "reverse_signal_min_mfe_r",
     "reverse_signal_min_axes",
@@ -473,6 +475,8 @@ const SWING_LADDER_PROFILE_KEYS: [&str; 28] = [
     "ladder_profile_notional_cap_pct",
     "ladder_profile_min_leg_gap_atr",
     "ladder_profile_leg_ttl_sessions",
+    "ladder_profile_entry_hold",
+    "ladder_profile_hold_zone_atr",
 ];
 
 /// The key whose presence names [`PositionGrammar::SwingLadderProfile`] in an
@@ -1352,6 +1356,28 @@ pub struct LadderProfile {
     notional_cap_ppm: u32,
     min_leg_gap_atr_ppm: u32,
     leg_ttl_sessions: u32,
+    entry_hold: EntryHold,
+    hold_zone_atr_ppm: u32,
+}
+
+/// What the T4 entry hold does on a profile's pairs
+/// (`plan/impl/STR-31-setups.md` v1.15-b §4 'T4 entry hold').
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntryHold {
+    /// A held verdict keeps leg 1 from being sent.
+    On,
+    /// The verdict is recorded only.
+    Observe,
+}
+
+impl EntryHold {
+    /// The authoring spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::On => "ON",
+            Self::Observe => "OBSERVE",
+        }
+    }
 }
 
 impl LadderProfile {
@@ -1408,7 +1434,17 @@ impl LadderProfile {
         self.leg_ttl_sessions
     }
 
-    fn pairs_text(&self) -> [(&'static str, String); 8] {
+    /// What the T4 entry hold does on the governed pairs.
+    pub const fn entry_hold(&self) -> EntryHold {
+        self.entry_hold
+    }
+
+    /// The hold's approach zone above `E`, in D1 ATR, as ppm.
+    pub const fn hold_zone_atr_ppm(&self) -> u32 {
+        self.hold_zone_atr_ppm
+    }
+
+    fn pairs_text(&self) -> [(&'static str, String); 10] {
         let n = |value: u32| value.to_string();
         let pairs: Vec<String> = self
             .pairs()
@@ -1431,6 +1467,8 @@ impl LadderProfile {
             ("ladder_profile_notional_cap_pct", n(self.notional_cap_ppm)),
             ("ladder_profile_min_leg_gap_atr", n(self.min_leg_gap_atr_ppm)),
             ("ladder_profile_leg_ttl_sessions", n(self.leg_ttl_sessions)),
+            ("ladder_profile_entry_hold", self.entry_hold.code().to_owned()),
+            ("ladder_profile_hold_zone_atr", n(self.hold_zone_atr_ppm)),
         ]
     }
 }
@@ -2240,6 +2278,17 @@ fn read_profile(body: &Body<'_>) -> Result<LadderProfile, CompileError> {
             Span::closed(0, MAX_ATR_PPM),
         )?,
         leg_ttl_sessions: body.count("ladder_profile_leg_ttl_sessions", 1, MAX_PROFILE_LEG_TTL)?,
+        entry_hold: body.code(
+            "ladder_profile_entry_hold",
+            &[
+                (EntryHold::On.code(), EntryHold::On),
+                (EntryHold::Observe.code(), EntryHold::Observe),
+            ],
+        )?,
+        hold_zone_atr_ppm: body.ppm(
+            "ladder_profile_hold_zone_atr",
+            Span::open_low(0, MAX_ATR_PPM),
+        )?,
     })
 }
 
