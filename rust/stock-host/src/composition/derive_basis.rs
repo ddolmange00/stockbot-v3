@@ -546,6 +546,40 @@ impl PriceBasisBook {
         ))
     }
 
+    /// The corporate actions of `ticker` whose ex-date is `ex_day` (`Date32`), as
+    /// knowable at `now_ns` — the input of the KRX reference price
+    /// (`stock_data::order_price::kr_reference_price`, 2a). `None` = no ledger read
+    /// for `market` (the reference is then not known); `Some(Ok(empty))` = the ledger
+    /// holds none on that day.
+    pub(crate) fn ex_day_actions(
+        &self,
+        market: MarketId,
+        ticker: &str,
+        ex_day: i32,
+        now_ns: i64,
+    ) -> Option<Result<Vec<stock_data::adjust::ResolvedAction>, String>> {
+        let basis = self.markets.get(market.code())?;
+        let Some((_, rows)) = basis.ledger.for_ticker(ticker, now_ns) else {
+            return Some(Ok(Vec::new()));
+        };
+        Some(
+            stock_data::adjust::resolve_actions(
+                rows,
+                &price_basis::as_of(market, now_ns),
+                &[],
+                &|_, _| None,
+                &stock_data::adjust::ResolveConfig::default(),
+            )
+            .map(|resolved| {
+                resolved
+                    .into_iter()
+                    .filter(|action| action.ex_date == Some(ex_day))
+                    .collect()
+            })
+            .map_err(|error| error.to_string()),
+        )
+    }
+
     /// The price multiplier that carries `ticker`'s daily lane, ending on the session
     /// `last_date` (`Date32`), onto the basis of the session `now_ns` is in
     /// (`plan/LIVE.md` LIVE-12 4/4): the product of the price factors of the share

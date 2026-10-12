@@ -6161,10 +6161,14 @@ impl Runner {
     }
 
     /// KRX: the session's upper limit price of `instrument` at `now_ns` —
-    /// ±30 % of its reference price, the last completed D1 close of a session
-    /// before today's (`stock_data::order_price::kr_limit_prices`). `None`
-    /// outside KR, without such a bar, or when the close is not the previous
-    /// open session's (a gap the reference cannot be read across).
+    /// `stock_data::order_price::kr_price_band` over the reference price
+    /// `kr_reference_price` (2a, the one rule preflight reads too): the previous
+    /// open session's completed D1 close times the price factor of the actions
+    /// whose ex-date is today, knowable at `now_ns`. `None` outside KR, without
+    /// that close (a gap the reference cannot be read across, a new listing),
+    /// without a ledger, or when the rule cannot state the reference (a merger,
+    /// an action without its factor) — the planner then stamps
+    /// `upper_limit_unknown` and does not clamp.
     fn upper_limit(&self, market: MarketId, instrument: &str, now_ns: i64) -> Option<Price> {
         if market != MarketId::Kr {
             return None;
@@ -6187,8 +6191,15 @@ impl Runner {
         if prior_date != previous {
             return None;
         }
-        stock_data::order_price::kr_limit_prices(prior.bar.close())
+        let actions = self
+            .price_basis()
+            .ex_day_actions(market, instrument, today, now_ns)?
+            .ok()?;
+        let reference =
+            stock_data::order_price::kr_reference_price(prior.bar.close(), &actions).ok()?;
+        stock_data::order_price::kr_price_band(reference)
             .ok()
+            .flatten()
             .map(|(upper, _)| upper)
     }
 
