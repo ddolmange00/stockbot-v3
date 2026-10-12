@@ -370,7 +370,7 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 - 다음 릴리스 묶음에 추가: c2 c2-sb56 cb0e683a6(27270deef 기준)이다. 보드별 벤치마크(KOSDAQ)를 다룬다.
   - 컴파일 위험: `ReferenceFact.board`, `Derivations.board_benchmarks` 필드 추가, deploy `universe()` 인자 `Option<&str>`→`&[&str]`, `daily_universe` 인자 추가, evidence CATEGORIES 2→3.
   - 33 확인(05:3x): 27270deef 뒤 rel에 들어온 커밋(2a SB-47·runner 시험)은 ReferenceFact/Derivations 리터럴이나 위 호출을 새로 만들지 않았다. 913dc8a80과 merge-tree도 깨끗하다.
-- 다음 릴리스 묶음에 추가: c2-sb54 dcb965e0c. 순서는 27270deef → af 21030aa70 → c2 1ff984446 → dcb965e0c다.
+- 다음 릴리스 묶음에 추가: c2-sb54 **fea468774**(06:1x에 dcb965e0c에서 바꿈. 영수증 since_date ≤ 구간 첫날 조건이 더해졌다. af f8a77857e와 merge-tree 깨끗함). 순서는 27270deef → af 21030aa70 → c2 1ff984446 → dcb965e0c다.
   - af-sb54를 안에 담고 있다. 그래서 이 머리 하나를 합치면 af-sb54도 같이 들어온다.
   - 바뀐 곳: US no_news_window가 SEC 8-K와 af의 fetch 영수증을 읽는다. composition disclosure.rs·runner.rs·runner_inputs.rs이고, `news_window`에 receipts 인자가 늘었다(호출처 1곳).
   - 시험: `a_us_window_without_8ks_is_read_only_under_a_covering_receipt`.
