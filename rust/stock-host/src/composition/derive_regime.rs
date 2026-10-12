@@ -280,9 +280,20 @@ impl MarketRegime {
             // One more universe instrument reached the judged session.
             held.covered += 1;
             let total = universe.map_or(0, BTreeSet::len);
-            if held.next_step < COVERAGE_STEPS.len()
-                && crossed(held.covered, total, COVERAGE_STEPS[held.next_step])
-            {
+            let due = held.next_step < COVERAGE_STEPS.len()
+                && crossed(held.covered, total, COVERAGE_STEPS[held.next_step]);
+            if due {
+                // The running count can hold an instrument the last read
+                // already counted before its first view: count exactly.
+                let session = held.session;
+                held.covered = universe.map_or(0, |members| {
+                    members
+                        .iter()
+                        .filter(|id| latest_session(bars, id, market, now) == Some(session))
+                        .count()
+                });
+            }
+            if due && crossed(held.covered, total, COVERAGE_STEPS[held.next_step]) {
                 let version = self.versions + 1;
                 let lane = held_bars(bars, benchmark, Timeframe::D1)?;
                 let (breadth, covered) = breadth_payload(
