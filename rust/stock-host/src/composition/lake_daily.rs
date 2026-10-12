@@ -145,7 +145,7 @@
 //! statement is refused by the same rules whoever it names — a malformed
 //! generation is not read for part of its instruments.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -764,6 +764,43 @@ fn converted_at(
     *revision = (*revision).max(row.revision);
 }
 
+/// The source of each bar's revisions in one generation read — `(instrument_id,
+/// ts_ns)` → `(revision, source_id)` — for the quality of a revision that
+/// follows another (SB-9, [`stock_data::volume_basis::daily_price_quality`]): a
+/// raw print over a migrated provider row is the print's first statement of
+/// the bar, one over its own source's row may be a rounded restatement. Built
+/// once per generation, linear in the rows it holds.
+struct PreviousSources<'a> {
+    chains: HashMap<(&'a str, i64), Vec<(u32, &'a str)>>,
+}
+
+impl<'a> PreviousSources<'a> {
+    /// The chains of `rows` whose instrument `wanted` admits.
+    fn of(rows: &'a [BarRow], wanted: impl Fn(&str) -> bool) -> PreviousSources<'a> {
+        let mut chains: HashMap<(&'a str, i64), Vec<(u32, &'a str)>> = HashMap::new();
+        for row in rows {
+            if wanted(&row.instrument_id) {
+                chains
+                    .entry((row.instrument_id.as_str(), row.ts_ns))
+                    .or_default()
+                    .push((row.revision, row.source_id.as_str()));
+            }
+        }
+        PreviousSources { chains }
+    }
+
+    /// The source of the revision just below `row`'s in its bar, when the
+    /// generation holds one.
+    fn of_row(&self, row: &BarRow) -> Option<&'a str> {
+        self.chains
+            .get(&(row.instrument_id.as_str(), row.ts_ns))?
+            .iter()
+            .filter(|(revision, _)| *revision < row.revision)
+            .max_by_key(|(revision, _)| *revision)
+            .map(|(_, source)| *source)
+    }
+}
+
 /// The daily fact of one committed `D1` row (module doc, "A lake row as a
 /// daily fact"), on `route` under `provider`, received at `ingested_at_ns` —
 /// [`daily_fact_labelled`] without the label.
@@ -790,9 +827,27 @@ pub fn daily_fact(
 /// lake's finest, and a result that breaks the PIT-4 order (a bar received
 /// before its session completed).
 /// Prices and turnover are the row's at the market's one price scale
-/// (`source.rs`, "One price scale per market").
+/// (`source.rs`, "One price scale per market"). The bar's previous revision is
+/// not known here, so a later `tiingo_eod` revision keeps its label (SB-9 — the
+/// generation readers know it and convert through `daily_fact_following`).
 pub fn daily_fact_labelled(
     row: &BarRow,
+    calendar: &dyn MarketCalendar,
+    route: &str,
+    provider: ProviderId,
+    ingested_at_ns: i64,
+) -> Result<(NormalizedFact, DailyLabel), SourceError> {
+    daily_fact_following(row, None, calendar, route, provider, ingested_at_ns)
+}
+
+/// [`daily_fact_labelled`] of a row whose bar's previous revision in the
+/// generation read came from `superseded_source` (`None` = none known) — the
+/// quality of a later `tiingo_eod` revision depends on it (SB-9,
+/// [`stock_data::volume_basis::daily_price_quality`]). The readers that hold a
+/// whole generation pass it ([`PreviousSources`]).
+fn daily_fact_following(
+    row: &BarRow,
+    superseded_source: Option<&str>,
     calendar: &dyn MarketCalendar,
     route: &str,
     provider: ProviderId,
@@ -867,7 +922,7 @@ pub fn daily_fact_labelled(
         ingested_at_ns,
         revision: row.revision,
         // A row `DEGRADED` only for its absent traded value is healthy for the prices and
-        // volume it states (`stock_data::volume_basis::daily_price_quality`, F2); its
+        // volume it states (`stock_data::volume_basis::daily_price_quality`, F2 · SB-9); its
         // traded value stays absent.
         quality: stock_data::volume_basis::daily_price_quality(
             &row.source_id,
@@ -875,6 +930,7 @@ pub fn daily_fact_labelled(
             Quality::from_code(&row.quality)
                 .map_err(|error| SourceError::Row(format!("{}: {error}", at())))?,
             row.turnover,
+            superseded_source,
         ),
         values,
         codes: BTreeMap::new(),
@@ -1042,22 +1098,30 @@ impl LakeDailySource {
         let mut refused = Vec::new();
         let mut converted = BTreeMap::new();
         let zone = market_tz(calendar.market());
+        let previous =
+            PreviousSources::of(&committed.rows, |instrument| universe.contains(instrument));
         for (index, row) in committed.rows.iter().enumerate() {
             if !universe.contains(&row.instrument_id) {
                 left.row(&row.instrument_id);
                 continue;
             }
             let ingested_at_ns = ingest_of(row, &committed, ingest)?;
-            let (fact, label) =
-                match daily_fact_labelled(row, calendar, route, provider.clone(), ingested_at_ns) {
-                    Ok(fact) => fact,
-                    Err(error) => {
-                        // That instrument's session, not the generation
-                        // (module doc, "A refused row").
-                        refused.push(RefusedRow::of(row, calendar.market(), &error));
-                        continue;
-                    }
-                };
+            let (fact, label) = match daily_fact_following(
+                row,
+                previous.of_row(row),
+                calendar,
+                route,
+                provider.clone(),
+                ingested_at_ns,
+            ) {
+                Ok(fact) => fact,
+                Err(error) => {
+                    // That instrument's session, not the generation
+                    // (module doc, "A refused row").
+                    refused.push(RefusedRow::of(row, calendar.market(), &error));
+                    continue;
+                }
+            };
             converted_at(&mut converted, row, calendar.market());
             off_open.note(local_datetime(row.ts_ns, zone).date_naive(), label);
             let source_seq = u64::try_from(index)
@@ -1582,6 +1646,9 @@ impl LakeDailyBackfill {
             // row": a newer converting revision supersedes a refusal).
             let mut month_refused = Vec::new();
             let mut converted = BTreeMap::new();
+            let previous = PreviousSources::of(&committed.rows, |instrument| {
+                history.instruments.contains(instrument)
+            });
             for row in &committed.rows {
                 if !history.instruments.contains(&row.instrument_id) {
                     // The generation's row, whatever its date: the source
@@ -1608,8 +1675,9 @@ impl LakeDailyBackfill {
                 }
                 read += 1;
                 let ingested_at_ns = ingest_of(row, &committed, history.ingest)?;
-                let conversion = daily_fact_labelled(
+                let conversion = daily_fact_following(
                     row,
+                    previous.of_row(row),
                     calendar,
                     &history.route,
                     history.provider.clone(),

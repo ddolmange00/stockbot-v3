@@ -651,8 +651,9 @@ fn every_daily_fact_is_at_its_markets_one_price_scale() {
 /// a first statement of the print, told apart by the source of the bar's
 /// previous revision.
 ///
-/// Golden first (a trading-input meaning): before SB-9 the C0 revision reads
-/// `DEGRADED` like a rounded restatement.
+/// Golden first (a trading-input meaning): before SB-9 the C0 revision read
+/// `DEGRADED` like a rounded restatement; it now reads `HEALTHY`, and nothing
+/// else moves.
 #[test]
 fn a_tiingo_revision_reads_by_the_source_of_the_revision_it_follows() {
     let truth = composition(&document(&ROUTES));
@@ -708,8 +709,8 @@ fn a_tiingo_revision_reads_by_the_source_of_the_revision_it_follows() {
     assert_eq!(of(first, 0), Quality::Healthy);
     // A rounded restatement keeps its DEGRADED.
     assert_eq!(of(round, 1), Quality::Degraded);
-    // Before SB-9 the C0 revision over the migrated row reads DEGRADED too.
-    assert_eq!(of(c0, 1), Quality::Degraded);
+    // The C0 revision over the migrated row is the print's first statement.
+    assert_eq!(of(c0, 1), Quality::Healthy);
 }
 
 /// A row the calendar cannot place is refused — never guessed — and so is a

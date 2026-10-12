@@ -91,6 +91,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use stock_domain::market::MarketId;
 use stock_domain::quality::Quality;
 
+use crate::bars_ingest::merge::MIGRATED_SOURCES;
 use crate::calendar::session::{
     KR_CONTINUOUS_OPEN, KR_NXT_AFTER_CLOSE, KR_NXT_PRE_OPEN, KR_SESSION_COMPLETE, LocalMinute,
     US_AFTER_CLOSE, US_EARLY_CLOSE, US_PRE_OPEN, US_REGULAR_CLOSE, US_REGULAR_OPEN,
@@ -318,22 +319,43 @@ pub fn effective_bar_quality(
 
 // ── daily rows without a traded value ───────────────────────────────────────
 
+/// Which revisions of a source's rows a [`TURNOVER_ABSENT_DAILY`] reason holds for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnoverAbsentHolds {
+    /// Every revision.
+    Every,
+    /// The source's first statement of a bar: revision 0, or a revision over a
+    /// migrated provider row ([`MIGRATED_SOURCES`] — C0's raw print, SB-9).
+    FirstStatement,
+}
+
 /// The daily sources whose `DEGRADED` label states only that the row carries no traded
-/// value (F2, lead 2026-10-11) — `(source_id, reason code, the revision it holds for)`:
+/// value (F2, lead 2026-10-11) — `(source_id, reason code, the revisions it holds for)`:
 ///
 /// * `yfinance_adjusted_history`: the migrated US history (`scripts/ops/migrate_us_ledgers.py`
 ///   — "`turnover` = None, `quality` = `DEGRADED` (no traded value)"), every row revision 0
 ///   and written by nothing else;
-/// * `tiingo_eod`: the US history backfill's first statement
-///   (`scripts/ops/backfill_us_history.py` — "거래대금 없음 = `DEGRADED`"). A later revision
-///   may be a `restate_tiingo_float32 --round-row` restatement, whose `DEGRADED` says its
-///   prices are rounded — another reason, kept.
+/// * `tiingo_eod`: the US history backfill's first statement of a bar
+///   (`scripts/ops/backfill_us_history.py` — "거래대금 없음 = `DEGRADED`"): revision 0, or the
+///   revision it writes over a migrated provider row (C0's `--replace-migrated`, SB-9 — the
+///   print's first statement of that bar, told apart by the source of the bar's previous
+///   revision). A later revision over a `tiingo_eod` row may be a
+///   `restate_tiingo_float32 --round-row` restatement, whose `DEGRADED` says its prices are
+///   rounded — another reason, kept.
 ///
 /// A source or reason not listed keeps its label (a migrated chart series' gaps, a rounded
 /// restatement).
-pub const TURNOVER_ABSENT_DAILY: [(&str, &str, Option<u32>); 2] = [
-    ("yfinance_adjusted_history", "TURNOVER_ABSENT", None),
-    ("tiingo_eod", "TURNOVER_ABSENT", Some(0)),
+pub const TURNOVER_ABSENT_DAILY: [(&str, &str, TurnoverAbsentHolds); 2] = [
+    (
+        "yfinance_adjusted_history",
+        "TURNOVER_ABSENT",
+        TurnoverAbsentHolds::Every,
+    ),
+    (
+        "tiingo_eod",
+        "TURNOVER_ABSENT",
+        TurnoverAbsentHolds::FirstStatement,
+    ),
 ];
 
 /// The quality of a daily row's prices and volume — what a fact computed from them alone
@@ -341,16 +363,27 @@ pub const TURNOVER_ABSENT_DAILY: [(&str, &str, Option<u32>); 2] = [
 /// whose `DEGRADED` is [`TURNOVER_ABSENT_DAILY`]'s, its traded value indeed absent, is
 /// `HEALTHY` for them. Its traded value stays absent — never invented — so a fact that
 /// needs one still has none (unknown, as before). Every other row keeps its label.
+///
+/// `superseded_source` = the source of the bar's previous revision in the generation read
+/// (`None` = no previous revision known: a later revision is then read as a possible
+/// restatement and keeps its label).
 pub fn daily_price_quality(
     source_id: &str,
     revision: u32,
     label: Quality,
     turnover: Option<i64>,
+    superseded_source: Option<&str>,
 ) -> Quality {
+    let first_statement = revision == 0
+        || superseded_source.is_some_and(|source| MIGRATED_SOURCES.contains(&source));
     let turnover_absent_only = label == Quality::Degraded
         && turnover.is_none()
-        && TURNOVER_ABSENT_DAILY.iter().any(|(source, _, only)| {
-            *source == source_id && only.is_none_or(|held| held == revision)
+        && TURNOVER_ABSENT_DAILY.iter().any(|(source, _, holds)| {
+            *source == source_id
+                && match holds {
+                    TurnoverAbsentHolds::Every => true,
+                    TurnoverAbsentHolds::FirstStatement => first_statement,
+                }
         });
     if turnover_absent_only {
         Quality::Healthy
@@ -602,34 +635,75 @@ mod tests {
         use super::daily_price_quality as q;
         // The migrated yfinance history, any revision; the Tiingo backfill's first statement.
         assert_eq!(
-            q("yfinance_adjusted_history", 0, Quality::Degraded, None),
+            q("yfinance_adjusted_history", 0, Quality::Degraded, None, None),
             Quality::Healthy
         );
         assert_eq!(
-            q("tiingo_eod", 0, Quality::Degraded, None),
+            q("tiingo_eod", 0, Quality::Degraded, None, None),
             Quality::Healthy
         );
-        // A Tiingo restatement may be a rounded one: kept.
+        // A Tiingo restatement may be a rounded one: kept — over its own row, or when the
+        // previous revision is not known.
         assert_eq!(
-            q("tiingo_eod", 1, Quality::Degraded, None),
+            q("tiingo_eod", 1, Quality::Degraded, None, Some("tiingo_eod")),
+            Quality::Degraded
+        );
+        assert_eq!(
+            q("tiingo_eod", 1, Quality::Degraded, None, None),
+            Quality::Degraded
+        );
+        // SB-9: C0's print over a migrated provider row is the print's first statement.
+        assert_eq!(
+            q(
+                "tiingo_eod",
+                1,
+                Quality::Degraded,
+                None,
+                Some("yfinance_adjusted_history")
+            ),
+            Quality::Healthy
+        );
+        assert_eq!(
+            q(
+                "tiingo_eod",
+                1,
+                Quality::Degraded,
+                None,
+                Some("kis_us_daily_history")
+            ),
+            Quality::Healthy
+        );
+        // A rounded restatement of that print stays a restatement.
+        assert_eq!(
+            q("tiingo_eod", 2, Quality::Degraded, None, Some("tiingo_eod")),
             Quality::Degraded
         );
         // A traded value present: the label says something else — kept.
         assert_eq!(
-            q("yfinance_adjusted_history", 0, Quality::Degraded, Some(1)),
+            q("yfinance_adjusted_history", 0, Quality::Degraded, Some(1), None),
+            Quality::Degraded
+        );
+        assert_eq!(
+            q(
+                "tiingo_eod",
+                1,
+                Quality::Degraded,
+                Some(1),
+                Some("yfinance_adjusted_history")
+            ),
             Quality::Degraded
         );
         // Another source, another label: kept.
         assert_eq!(
-            q("legacy_kis_adjusted", 0, Quality::Degraded, None),
+            q("legacy_kis_adjusted", 0, Quality::Degraded, None, None),
             Quality::Degraded
         );
         assert_eq!(
-            q("yfinance_adjusted_history", 0, Quality::Stale, None),
+            q("yfinance_adjusted_history", 0, Quality::Stale, None, None),
             Quality::Stale
         );
         assert_eq!(
-            q("kis_overseas_dailyprice", 0, Quality::Healthy, Some(5)),
+            q("kis_overseas_dailyprice", 0, Quality::Healthy, Some(5), None),
             Quality::Healthy
         );
     }

@@ -14,7 +14,8 @@
 //! the market-local date of `ts_ns` (`stock_domain::canonical::local_day_of_instant`,
 //! Asia/Seoul · America/New_York) — and every reader of a `D1` partition reads
 //! it through [`normalize`] (or [`read_d1_partition`], which reads the lineage
-//! only when a split session is there to resolve).
+//! only when a split session or a mixed chain is there to resolve, and the
+//! generation's `MISSING` markers only when rule 7 has a candidate).
 //!
 //! # The rule ([`D1_SESSION_RULE`])
 //!
@@ -54,9 +55,28 @@
 //!    as usual (the value is the top visible revision). `volume` is
 //!    non-nullable; an unknown volume is refused at ingest, never written as 0.
 //!
-//! A session with one chain and a traded value is untouched, so a partition
-//! without split sessions or no-trade rows reads exactly as it did — the same
-//! batches, not a copy. A kept chain keeps **all** its revisions: which
+//! 7. **A migrated session the raw backfill left missing**
+//!    (`d1-session.2026-10-12.2`, C0 — SB-18(1), lead decision 2026-10-12):
+//!    where a raw source corrected an instrument's migrated provider history in
+//!    this partition — a chain whose top visible revision is a raw print over a
+//!    visible migrated row (the Tiingo backfill's revision 1 over the yfinance
+//!    row) — a session of that instrument whose one kept chain is migrated at
+//!    its top visible revision, and which the partition's lineage states
+//!    missing (`bar-status:D1:<date>:MISSING:<id>`: a writer's listed scope
+//!    covered the session and held no row), is not a bar. The migrated row is
+//!    on the provider's adjustment basis, which need not be the ledger's, so
+//!    read between the lane's raw prints it can be a step of any size (the
+//!    2026-10-12 desk check: 166 such steps in seven lanes). The chain leaves
+//!    the view and the session is listed in [`SessionReport::superseded_gaps`]
+//!    — unknown, never a guessed bar. A session the raw source re-observed at
+//!    the migrated value carries no marker and stays; a lane no raw source
+//!    corrected is untouched; a read before the correction was received reads
+//!    the migrated history whole. Rule 7 runs before rule 6, so such a session
+//!    is a gap, not a no-trade session.
+//!
+//! A session with one chain and a traded value is untouched unless rule 7
+//! removes it, so a partition without split sessions, no-trade rows or mixed
+//! chains reads exactly as it did — the same batches, not a copy. A kept chain keeps **all** its revisions: which
 //! revision a reader takes (and when it was known) stays the reader's own
 //! rule.
 
@@ -67,16 +87,16 @@ use arrow::array::{
     Array, BooleanArray, Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array,
 };
 use arrow::compute::filter_record_batch;
-use stock_domain::canonical::local_day_of_instant;
+use stock_domain::canonical::{date32_from_iso, local_day_of_instant};
 use stock_domain::market::MarketId;
 
 use crate::error::LakeError;
 use crate::price_basis::migration_lineage;
-use crate::reader::{ReadOutcome, Verify, read_partition};
+use crate::reader::{ReadOutcome, Verify, read_manifest_at, read_partition};
 
 /// Name and version of the rule (module doc). A reader that records what it
 /// read records this beside the generations.
-pub const D1_SESSION_RULE: &str = "d1-session.2026-10-07.1";
+pub const D1_SESSION_RULE: &str = "d1-session.2026-10-12.2";
 
 /// A source classifier: what the lineage says about one `source_id`.
 pub type Classify = Box<dyn Fn(&str) -> SourceBasis>;
@@ -155,6 +175,49 @@ pub struct NoTradeSession {
     pub day: i64,
 }
 
+/// A session the raw backfill left missing in a lane it corrected — rule 7.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SupersededGap {
+    /// `instrument_id`.
+    pub instrument_id: String,
+    /// The session: days since 1970-01-01 in the market's zone.
+    pub day: i64,
+}
+
+/// A partition's `bar-status:D1:<YYYY-MM-DD>:MISSING:<instrument_id>` lineage
+/// entries — the sessions a writer's listed scope covered and held no row for
+/// (rule 7).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MissingSessions(HashSet<(String, i64)>);
+
+impl MissingSessions {
+    /// The `MISSING` markers among a manifest's `source_revisions` (every other
+    /// entry is ignored).
+    pub fn from_lineage(entries: &[String]) -> MissingSessions {
+        let mut sessions = HashSet::new();
+        for entry in entries {
+            let mut parts = entry.splitn(5, ':');
+            if let (Some("bar-status"), Some("D1"), Some(day), Some("MISSING"), Some(instrument)) = (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) && let Ok(day) = date32_from_iso(day)
+            {
+                sessions.insert((instrument.to_string(), i64::from(day)));
+            }
+        }
+        MissingSessions(sessions)
+    }
+
+    /// Whether `instrument_id`'s session `day` (days since 1970-01-01) is
+    /// stated missing.
+    pub fn contains(&self, instrument_id: &str, day: i64) -> bool {
+        self.0.contains(&(instrument_id.to_string(), day))
+    }
+}
+
 /// What the rule did to one read. All zero / empty = no session had two labels
 /// and none was a no-trade session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -179,6 +242,11 @@ pub struct SessionReport {
     pub no_trade: Vec<NoTradeSession>,
     /// Rows removed by rule 6 (every revision of each no-trade chain).
     pub no_trade_rows: usize,
+    /// Sessions of a corrected lane left with only a migrated row the lineage
+    /// states missing — rule 7 (unknown, not bars).
+    pub superseded_gaps: Vec<SupersededGap>,
+    /// Rows removed by rule 7 (every revision of each such chain).
+    pub superseded_gap_rows: usize,
 }
 
 impl SessionReport {
@@ -203,6 +271,8 @@ impl SessionReport {
         }
         self.no_trade.extend(other.no_trade);
         self.no_trade_rows += other.no_trade_rows;
+        self.superseded_gaps.extend(other.superseded_gaps);
+        self.superseded_gap_rows += other.superseded_gap_rows;
     }
 
     /// One line for a log: counts, the days and the source pairs.
@@ -219,7 +289,8 @@ impl SessionReport {
             .collect();
         format!(
             "{D1_SESSION_RULE}: split sessions {} (days [{}]) · migrated dropped {} · agreeing dropped {} \
-             · later dropped {} · unknown {} · rows dropped {} · [{}] · no-trade sessions {} ({} rows)",
+             · later dropped {} · unknown {} · rows dropped {} · [{}] · no-trade sessions {} ({} rows) \
+             · superseded gaps {} ({} rows)",
             self.split_sessions,
             days.join(", "),
             self.migrated_dropped,
@@ -229,7 +300,9 @@ impl SessionReport {
             self.rows_dropped,
             pairs.join(", "),
             self.no_trade.len(),
-            self.no_trade_rows
+            self.no_trade_rows,
+            self.superseded_gaps.len(),
+            self.superseded_gap_rows
         )
     }
 }
@@ -254,7 +327,9 @@ pub struct Selection {
 impl Selection {
     /// Whether every row stays.
     pub fn keeps_all(&self) -> bool {
-        self.report.rows_dropped == 0 && self.report.no_trade_rows == 0
+        self.report.rows_dropped == 0
+            && self.report.no_trade_rows == 0
+            && self.report.superseded_gap_rows == 0
     }
 }
 
@@ -357,19 +432,151 @@ impl<'r, 'a> Sessions<'r, 'a> {
     }
 }
 
-/// The rule (module doc) over `rows` of one market. `basis` classifies a
-/// source; it is asked only about sources of split sessions. `as_of` = the
-/// read instant (`None` = every committed row is known).
+/// The rule (module doc) over `rows` of one market with no `MISSING` marker
+/// known, so rule 7 never removes a chain ([`select_marked`] with an empty
+/// set).
 pub fn select(
     market: MarketId,
     rows: &[SessionRow<'_>],
     basis: &dyn Fn(&str) -> SourceBasis,
     as_of: Option<i64>,
 ) -> Selection {
+    select_marked(market, rows, basis, &MissingSessions::default(), as_of)
+}
+
+/// The rule (module doc) over `rows` of one market. `basis` classifies a
+/// source; it is asked only about sources of split sessions and mixed chains.
+/// `missing` = the partition's `MISSING` markers (rule 7). `as_of` = the read
+/// instant (`None` = every committed row is known).
+pub fn select_marked(
+    market: MarketId,
+    rows: &[SessionRow<'_>],
+    basis: &dyn Fn(&str) -> SourceBasis,
+    missing: &MissingSessions,
+    as_of: Option<i64>,
+) -> Selection {
     let sessions = Sessions::build(market, rows);
     let mut selection = select_in(&sessions, basis, as_of);
+    if has_mixed_chain(rows) {
+        let candidates = superseded_candidates(market, rows, basis, as_of, &selection);
+        drop_superseded(candidates, missing, &mut selection);
+    }
     mark_no_trade(market, rows, as_of, &mut selection);
     selection
+}
+
+/// Whether some `(instrument_id, ts_ns)` chain holds rows of more than one
+/// source — rule 7's correction (a raw print over a migrated row) is one; a
+/// partition without one never pays rule 7 or its lineage read.
+fn has_mixed_chain(rows: &[SessionRow<'_>]) -> bool {
+    let sorted = rows
+        .windows(2)
+        .all(|w| (w[0].instrument_id, w[0].ts_ns) <= (w[1].instrument_id, w[1].ts_ns));
+    if sorted {
+        rows.windows(2).any(|w| {
+            w[0].instrument_id == w[1].instrument_id
+                && w[0].ts_ns == w[1].ts_ns
+                && w[0].source_id != w[1].source_id
+        })
+    } else {
+        let mut first: HashMap<(&str, i64), &str> = HashMap::with_capacity(rows.len());
+        rows.iter().any(|row| {
+            *first
+                .entry((row.instrument_id, row.ts_ns))
+                .or_insert(row.source_id)
+                != row.source_id
+        })
+    }
+}
+
+/// A chain rule 7 may remove: its instrument, its session day, its kept rows.
+type GapCandidate<'a> = (&'a str, i64, Vec<usize>);
+
+/// Rule 7's candidates over the rows still kept: in each lane with a visible
+/// correction (a chain whose top visible row is raw, over a visible migrated
+/// row), the chains whose top visible row is migrated and that are their
+/// session's one kept chain. Whether the lineage states the session missing is
+/// [`drop_superseded`]'s question.
+fn superseded_candidates<'a>(
+    market: MarketId,
+    rows: &[SessionRow<'a>],
+    basis: &dyn Fn(&str) -> SourceBasis,
+    as_of: Option<i64>,
+    selection: &Selection,
+) -> Vec<GapCandidate<'a>> {
+    let visible = |index: usize| as_of.is_none_or(|at| rows[index].available_ns <= at);
+    // (instrument, ts_ns) → (top visible revision's row, the chain's kept rows).
+    let mut chains: BTreeMap<(&'a str, i64), ChainTop> = BTreeMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        if !selection.keep[index] {
+            continue;
+        }
+        let chain = chains
+            .entry((row.instrument_id, row.ts_ns))
+            .or_insert((None, Vec::new()));
+        chain.1.push(index);
+        if visible(index) && chain.0.is_none_or(|top| rows[top].revision < row.revision) {
+            chain.0 = Some(index);
+        }
+    }
+    let corrected: HashSet<&'a str> = chains
+        .iter()
+        .filter_map(|(&(instrument, _), (top, members))| {
+            let top = (*top)?;
+            let over_migrated = basis(rows[top].source_id) == SourceBasis::Raw
+                && members.iter().any(|&index| {
+                    index != top
+                        && visible(index)
+                        && rows[index].revision < rows[top].revision
+                        && basis(rows[index].source_id) == SourceBasis::Migrated
+                });
+            over_migrated.then_some(instrument)
+        })
+        .collect();
+    if corrected.is_empty() {
+        return Vec::new();
+    }
+    let mut of = DayOf::new(market);
+    let mut per_session: HashMap<(&'a str, i64), usize> = HashMap::new();
+    let mut lane = Vec::new();
+    for (&(instrument, ts_ns), (top, members)) in &chains {
+        if !corrected.contains(instrument) {
+            continue;
+        }
+        let Some(top) = *top else { continue };
+        let day = of.day(ts_ns);
+        *per_session.entry((instrument, day)).or_insert(0) += 1;
+        lane.push((instrument, day, top, members));
+    }
+    lane.into_iter()
+        .filter(|(instrument, day, top, _)| {
+            per_session[&(*instrument, *day)] == 1
+                && basis(rows[*top].source_id) == SourceBasis::Migrated
+        })
+        .map(|(instrument, day, _, members)| (instrument, day, members.clone()))
+        .collect()
+}
+
+/// Rule 7: each candidate whose session the lineage states missing leaves the
+/// view and is listed.
+fn drop_superseded(
+    candidates: Vec<GapCandidate<'_>>,
+    missing: &MissingSessions,
+    selection: &mut Selection,
+) {
+    for (instrument, day, members) in candidates {
+        if !missing.contains(instrument, day) {
+            continue;
+        }
+        for &index in &members {
+            selection.keep[index] = false;
+        }
+        selection.report.superseded_gap_rows += members.len();
+        selection.report.superseded_gaps.push(SupersededGap {
+            instrument_id: instrument.to_string(),
+            day,
+        });
+    }
 }
 
 /// One chain for rule 6: its top visible revision's row, and its kept rows.
@@ -651,27 +858,44 @@ pub fn is_d1_partition(partition: &str) -> bool {
     partition.split('/').any(|segment| segment == "tf=D1")
 }
 
-/// [`select`] over decoded `bars` batches of one market; the batches come back
-/// filtered. `basis` is called (once) only when a split session exists — the
-/// lineage read it stands for is not paid by a clean partition.
+/// [`select_marked`] over decoded `bars` batches of one market; the batches
+/// come back filtered. `basis` is called (once) only when a split session or a
+/// mixed chain exists, `missing` (once) only when rule 7 has a candidate — the
+/// lineage and manifest reads they stand for are not paid by a clean partition.
 pub fn normalize(
     market: MarketId,
     batches: Vec<RecordBatch>,
     basis: &mut dyn FnMut() -> Result<Classify, LakeError>,
+    missing: &mut dyn FnMut() -> Result<MissingSessions, LakeError>,
     as_of: Option<i64>,
 ) -> Result<(Vec<RecordBatch>, SessionReport), LakeError> {
     let selection = {
         let rows = session_rows(&batches)?;
         let sessions = Sessions::build(market, &rows);
-        let mut selection = if sessions.has_splits() {
-            let classify = basis()?;
-            select_in(&sessions, classify.as_ref(), as_of)
+        let mixed = has_mixed_chain(&rows);
+        let classify = if sessions.has_splits() || mixed {
+            Some(basis()?)
         } else {
-            Selection {
+            None
+        };
+        let mut selection = match &classify {
+            Some(classify) if sessions.has_splits() => {
+                select_in(&sessions, classify.as_ref(), as_of)
+            }
+            _ => Selection {
                 keep: vec![true; rows.len()],
                 report: SessionReport::default(),
-            }
+            },
         };
+        if let Some(classify) = &classify
+            && mixed
+        {
+            let candidates =
+                superseded_candidates(market, &rows, classify.as_ref(), as_of, &selection);
+            if !candidates.is_empty() {
+                drop_superseded(candidates, &missing()?, &mut selection);
+            }
+        }
         mark_no_trade(market, &rows, as_of, &mut selection);
         selection
     };
@@ -703,6 +927,18 @@ pub fn lineage_basis(root: &Path, dataset: &str, partition: &str) -> Result<Clas
     }))
 }
 
+/// The `MISSING` markers of generation `generation` of a `bars` partition (its
+/// manifest's `source_revisions` — the generation read, not a later one).
+pub fn missing_sessions(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    generation: u64,
+) -> Result<MissingSessions, LakeError> {
+    let manifest = read_manifest_at(root, dataset, partition, generation)?;
+    Ok(MissingSessions::from_lineage(manifest.source_revisions()))
+}
+
 /// A `D1` partition read through the rule.
 #[derive(Clone, Debug)]
 pub struct D1Read {
@@ -714,7 +950,8 @@ pub struct D1Read {
 
 /// [`read_partition`] of a `D1` partition of `dataset` (`bars`), one bar per
 /// instrument-session (module doc) as of `as_of`. The lineage is read only
-/// when a split session needs it.
+/// when a split session or a mixed chain needs it, the markers only when rule 7
+/// has a candidate.
 pub fn read_d1_partition(
     root: &Path,
     dataset: &str,
@@ -745,6 +982,7 @@ pub fn normalize_outcome(
         market,
         batches,
         &mut || lineage_basis(root, dataset, partition),
+        &mut || missing_sessions(root, dataset, partition, generation),
         as_of,
     )?;
     Ok(D1Read {

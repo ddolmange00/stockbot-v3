@@ -15,7 +15,8 @@ use common::{TempRoot, rows_of, schema};
 use stock_domain::market::MarketId;
 use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::d1_session::{
-    SessionReport, SessionRow, SourceBasis, normalize, read_d1_partition, select,
+    MissingSessions, SessionReport, SessionRow, SourceBasis, SupersededGap, day_label, normalize,
+    read_d1_partition, select, select_marked,
 };
 use stock_lake::reader::{Verify, read_partition};
 
@@ -277,6 +278,7 @@ fn a_clean_read_is_untouched_and_never_reads_the_lineage() {
         row("000100", NEXT_0900, 68_000, BOARD_AT, "krx_openapi"),
     ];
     let asked = Cell::new(0);
+    let marked = Cell::new(0);
     let (out, report) = normalize(
         MarketId::Kr,
         vec![batch(&rows)],
@@ -284,10 +286,15 @@ fn a_clean_read_is_untouched_and_never_reads_the_lineage() {
             asked.set(asked.get() + 1);
             Ok(Box::new(lineage))
         },
+        &mut || {
+            marked.set(marked.get() + 1);
+            Ok(MissingSessions::default())
+        },
         None,
     )
     .expect("normalize");
-    assert_eq!(asked.get(), 0, "no split session, no lineage read");
+    assert_eq!(asked.get(), 0, "no split session or mixed chain, no lineage read");
+    assert_eq!(marked.get(), 0, "no rule 7 candidate, no manifest read");
     assert_eq!(report, SessionReport::default());
     assert_eq!(rows_of(&out).len(), 2);
 }
@@ -481,10 +488,11 @@ const YF_LEGACY: &str = "legacy-chart-series:us_market_ohlcv_history:2024-06:012
 /// corrected, 06-12 left `MISSING`, 06-13 re-observed at the same value (no row, no marker);
 /// AAPL 06-12 `MISSING` from another writer, AAPL never corrected.
 ///
-/// Golden first (the read changes for every reader): before SB-18(1)
-/// (`d1-session.2026-10-07.1`) every chain stays — NUWE 06-12 reads the migrated row between the
+/// Rule 7 (`d1-session.2026-10-12.2`): NUWE 06-12 is a gap — before it (the golden recorded first,
+/// `d1-session.2026-10-07.1`) every chain stayed and 06-12 read the migrated row between the
 /// lane's raw prints, a row on another price basis wherever yfinance's adjustment and the
-/// ledger's disagree (the 2026-10-12 desk check's spikes).
+/// ledger's disagree (the 2026-10-12 desk check's spikes). 06-13 (re-observed, no marker) and
+/// AAPL (never corrected) stay, and a read before the correction was received is unchanged.
 #[test]
 fn a_migrated_session_the_raw_backfill_left_missing_beside_its_corrections() {
     let temp = TempRoot::new("d1-session-c0");
@@ -543,15 +551,75 @@ fn a_migrated_session_the_raw_backfill_left_missing_beside_its_corrections() {
             ("AAPL".to_string(), US_0612, 0),
             ("NUWE".to_string(), US_0611, 0),
             ("NUWE".to_string(), US_0611, 1),
-            ("NUWE".to_string(), US_0612, 0),
             ("NUWE".to_string(), US_0613, 0),
         ]
     );
-    assert_eq!(read.sessions, SessionReport::default());
+    let june_12 = i64::from(stock_domain::canonical::date32_from_iso("2024-06-12").expect("date"));
+    assert_eq!(
+        read.sessions,
+        SessionReport {
+            superseded_gaps: vec![SupersededGap {
+                instrument_id: "NUWE".to_string(),
+                day: june_12,
+            }],
+            superseded_gap_rows: 1,
+            ..SessionReport::default()
+        }
+    );
+    assert_eq!(day_label(read.sessions.superseded_gaps[0].day), "2024-06-12");
 
     // Before the correction was received the lane is the migrated history alone.
     let then = read_d1_partition(root, DATASET, US_JUNE, Verify::Sha256, Some(TIINGO_AT - 1))
         .expect("read then");
     assert_eq!(rows_of(&then.outcome.batches).len(), 5);
     assert_eq!(then.sessions, SessionReport::default());
+}
+
+/// Rule 7 before rule 6: a migrated session a corrected lane's raw source left missing is a gap
+/// even when the migrated row says nothing traded (yfinance rounds a compounded reverse split's
+/// volume to 0 — no fact of a session without trades); a lane that holds no raw correction keeps
+/// its migrated rows, marker or not; only a correction visible at the read instant counts; and
+/// without the markers ([`select`]) rule 7 states no session missing.
+#[test]
+fn rule_7_reads_a_gap_before_rule_6_and_only_in_a_visibly_corrected_lane() {
+    let us_lineage = |source: &str| {
+        if source == "yfinance_adjusted_history" {
+            SourceBasis::Migrated
+        } else {
+            SourceBasis::Raw
+        }
+    };
+    let yf = |instrument: &'static str, ts_ns: i64, close: i64| {
+        row(instrument, ts_ns, close, YF_AT, "yfinance_adjusted_history")
+    };
+    let fixture = [
+        yf("NUWE", US_0611, 10_501_970),
+        Row {
+            revision: 1,
+            ..row("NUWE", US_0611, 71_400, TIINGO_AT, "tiingo_eod")
+        },
+        yf("NUWE", US_0612, 10_400_000),
+        yf("PPCB", US_0612, 3_000),
+    ];
+    let mut rows = session_rows(&fixture);
+    rows[2].volume = 0; // yfinance's volume, rounded to 0
+    let missing = MissingSessions::from_lineage(&[
+        "bar-status:D1:2024-06-12:MISSING:NUWE".to_string(),
+        "bar-status:D1:2024-06-12:MISSING:PPCB".to_string(),
+        "coverage:D1:2024-06-12:tiingo_eod:LISTED:2:0123456789abcdef".to_string(),
+    ]);
+    let now = select_marked(MarketId::Us, &rows, &us_lineage, &missing, None);
+    assert_eq!(now.keep, vec![true, true, false, true]);
+    assert_eq!(now.report.superseded_gap_rows, 1);
+    assert_eq!(now.report.superseded_gaps.len(), 1);
+    assert!(now.report.no_trade.is_empty(), "a gap, not a no-trade session");
+    // Before the correction was known the lane is uncorrected: the zero-volume row is rule 6's.
+    let then = select_marked(MarketId::Us, &rows, &us_lineage, &missing, Some(TIINGO_AT - 1));
+    assert_eq!(then.keep, vec![true, true, false, true]);
+    assert!(then.report.superseded_gaps.is_empty());
+    assert_eq!(then.report.no_trade.len(), 1);
+    // No markers known: nothing is stated missing.
+    let unmarked = select(MarketId::Us, &rows, &us_lineage, None);
+    assert!(unmarked.report.superseded_gaps.is_empty());
+    assert_eq!(unmarked.report.no_trade.len(), 1);
 }

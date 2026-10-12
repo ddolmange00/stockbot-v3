@@ -535,9 +535,11 @@ pub(crate) fn read_d1_view(
 /// `{"rule", "split_sessions", "migrated_dropped", "agreeing_dropped", "later_dropped",
 /// "rows_dropped", "unknown": [{"instrument_id", "day": "YYYY-MM-DD", "reason"}],
 /// "no_trade_sessions", "no_trade_rows", "no_trade_by_day": {"YYYY-MM-DD": sessions},
-/// "no_trade": [(instrument_id, "YYYY-MM-DD")]}` — what the
-/// one-bar-per-session rule did to a read (`no_trade_*` = rule 6: sessions nothing traded in,
-/// known session facts — a coverage reader counts them as no-trade, not as gaps).
+/// "no_trade": [(instrument_id, "YYYY-MM-DD")], "superseded_gap_sessions", "superseded_gap_rows",
+/// "superseded_gaps": [(instrument_id, "YYYY-MM-DD")]}` — what the one-bar-per-session rule did
+/// to a read (`no_trade_*` = rule 6: sessions nothing traded in, known session facts — a coverage
+/// reader counts them as no-trade, not as gaps; `superseded_gap*` = rule 7: a corrected lane's
+/// sessions the raw source left missing — unknown, a coverage reader counts them as gaps).
 pub(crate) fn sessions_dict<'py>(
     py: Python<'py>,
     report: &SessionReport,
@@ -577,6 +579,16 @@ pub(crate) fn sessions_dict<'py>(
         ))?;
     }
     out.set_item("no_trade", sessions)?;
+    out.set_item("superseded_gap_sessions", report.superseded_gaps.len())?;
+    out.set_item("superseded_gap_rows", report.superseded_gap_rows)?;
+    let gaps = PyList::empty(py);
+    for gap in &report.superseded_gaps {
+        gaps.append((
+            gap.instrument_id.as_str(),
+            stock_lake::d1_session::day_label(gap.day),
+        ))?;
+    }
+    out.set_item("superseded_gaps", gaps)?;
     Ok(out)
 }
 
