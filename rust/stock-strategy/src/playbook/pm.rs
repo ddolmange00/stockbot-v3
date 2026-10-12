@@ -206,6 +206,44 @@ impl RaiseReason {
     }
 }
 
+/// Every code [`record_code`] gives (the desk's evidence reader lists them as the categories of
+/// `pm_reason`, `stock-host` `surface_http/runtime/evidence.rs`).
+pub const RECORD_CODES: [&str; 7] = [
+    "PM_BREAKEVEN_1R",
+    "PM_BREAKEVEN",
+    "PM_SWING_LOW_M3",
+    "PM_SWING_LOW_M15",
+    "PM_EMA10",
+    "PM_EMA21",
+    "PM_MOVING_AVERAGE",
+];
+
+/// The decision record's code for a raise of `params` for `reason` (lead 46, 2026-10-13: the desk
+/// shows why the stop went where it did, 정민님 "원인을 정확히"): the reason with the variant's
+/// number — `PM_BREAKEVEN_1R`, `PM_SWING_LOW_M3` / `PM_SWING_LOW_M15` (`trail_tf` = the trail in
+/// force), `PM_EMA10` / `PM_EMA21`. A number no variant declares keeps the bare reason code.
+pub const fn record_code(
+    reason: RaiseReason,
+    params: &PmParams,
+    trail_tf: TrailTf,
+) -> &'static str {
+    match reason {
+        RaiseReason::Breakeven => match params.breakeven_r_ppm {
+            Some(1_000_000) => "PM_BREAKEVEN_1R",
+            _ => reason.code(),
+        },
+        RaiseReason::SwingLow => match trail_tf {
+            TrailTf::M3 => "PM_SWING_LOW_M3",
+            TrailTf::M15 => "PM_SWING_LOW_M15",
+        },
+        RaiseReason::MovingAverage => match params.switch_ma {
+            Some(MovingAverage::D1Ema(10)) => "PM_EMA10",
+            Some(MovingAverage::D1Ema(21)) => "PM_EMA21",
+            _ => reason.code(),
+        },
+    }
+}
+
 /// The highest stop the variant proposes for `facts`, and why; `None` = none yet (a proposal at or
 /// under the stop in force is the caller's to drop — raise-only is the reducer's invariant).
 /// `None` too when a price is on another scale than the average or 1 R is not positive.
@@ -253,6 +291,33 @@ pub fn raise(params: &PmParams, facts: &PmFacts) -> Option<(Price, RaiseReason)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn record_codes_name_the_variant_number() {
+        let pull = params(PmVariant::Pull);
+        let brk = params(PmVariant::Brk);
+        let mom = params(PmVariant::Mom);
+        assert_eq!(
+            record_code(RaiseReason::Breakeven, &pull, TrailTf::M15),
+            "PM_BREAKEVEN_1R"
+        );
+        assert_eq!(
+            record_code(RaiseReason::SwingLow, &pull, TrailTf::M15),
+            "PM_SWING_LOW_M15"
+        );
+        assert_eq!(
+            record_code(RaiseReason::SwingLow, &mom, TrailTf::M3),
+            "PM_SWING_LOW_M3"
+        );
+        assert_eq!(
+            record_code(RaiseReason::MovingAverage, &pull, TrailTf::M15),
+            "PM_EMA21"
+        );
+        assert_eq!(
+            record_code(RaiseReason::MovingAverage, &brk, TrailTf::M15),
+            "PM_EMA10"
+        );
+    }
 
     fn p(raw: i64) -> Price {
         Price::new(raw, 0).expect("price")

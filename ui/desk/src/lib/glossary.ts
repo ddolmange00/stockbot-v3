@@ -1254,6 +1254,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     planned_rungs_main: '계획 본 진입 칸 수',
     planned_rungs_ladder: '계획 사다리 칸 수',
     conditional_claim: '조건부 배정(사다리 칸 — 현금 잠금 없음)',
+    pm_reason: '손절 상향 사유',
+    pm_level: '관리 기준가(틱 정렬 전)',
   },
   /** 결정 링크의 표지(값이 아닌 상태 — label 접미사 _not_ready·_unobserved·_absent). */
   tapeState: {
@@ -1268,11 +1270,18 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NONE_BELOW: '현재가 아래 구조 레벨 없음',
     UNSTATED: '사유 미기재',
   },
-  /** 원핫 label 의 범주(러너 plan.rs 사이징 regime_<상태>). */
+  /** 원핫 label 의 범주(러너 plan.rs 사이징 regime_<상태> · manage.rs 플레이북 손절 상향 pm_reason_<코드>). */
   tapeCategory: {
     BULL: '상승',
     SIDEWAYS: '횡보',
     BEAR: '하락',
+    PM_BREAKEVEN_1R: '1R 도달 — 본절(왕복 비용 포함)',
+    PM_BREAKEVEN: '본절(왕복 비용 포함)',
+    PM_SWING_LOW_M3: '3분봉 스윙 저점',
+    PM_SWING_LOW_M15: '15분봉 스윙 저점',
+    PM_EMA10: '일봉 EMA10',
+    PM_EMA21: '일봉 EMA21',
+    PM_MOVING_AVERAGE: '일봉 이동평균',
   },
   replayMode: {
     IDEAL_PIT_REPLAY: '이상 재현',

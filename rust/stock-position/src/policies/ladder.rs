@@ -93,6 +93,9 @@ pub struct PlaybookStop {
     /// The variant's proposal (before tick alignment and raise-only, which
     /// are the caller's); `None` = nothing to raise to yet.
     pub proposal: Option<(Rule, Price)>,
+    /// The proposal's record code (`stock_strategy::playbook::pm::record_code`,
+    /// e.g. `PM_SWING_LOW_M15`): the manage decision that raises to it says why.
+    pub reason: Option<&'static str>,
     /// The variant's adds in all (one).
     pub max_adds: u32,
 }

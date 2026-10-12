@@ -597,7 +597,6 @@ use stock_execution::{
     AccountKey, DenyReason, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent,
     PreflightQuote, StrategyId, StrategyIntent, TimeInForce,
 };
-use stock_position::policies::Fired;
 use stock_position::policies::focus::{
     self as focus_kernel, FocusEvent, FocusLevel, LevelKind, NextTakeProfit, Observation,
 };
@@ -606,6 +605,7 @@ use stock_position::policies::forecast::{
 };
 use stock_position::policies::ladder::{LadderAddFacts, LadderFacts, LadderParams, PlaybookStop};
 use stock_position::policies::pyramid::PyramidParams;
+use stock_position::policies::{Fired, align_stop};
 use stock_position::{
     BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState,
     LadderQuantities, LadderRung, LadderStage, ManageFacts, ManageFactsInput, OrderId,
@@ -4383,7 +4383,8 @@ fn ladder_facts(
 /// confirmed swing low since the first fill and the variant's D1 EMA. PB-MOM
 /// trails M3 in its first session and M15 after the close
 /// (`PmParams::after_close`). The proposal names the reducer's rules:
-/// break-even `BREAKEVEN_ARM`, a swing low or the EMA `STRUCTURE_BREAKEVEN`.
+/// break-even `BREAKEVEN_ARM`, a swing low or the EMA `STRUCTURE_BREAKEVEN`;
+/// its record code (`pm::record_code`) goes on the raise's PM link.
 /// `None` = the lot is no playbook lot (its pair unknown to the rule).
 #[allow(clippy::too_many_arguments)]
 fn playbook_stop(
@@ -4413,6 +4414,7 @@ fn playbook_stop(
     let Some(risk) = state.per_share_risk() else {
         return Ok(Some(PlaybookStop {
             proposal: None,
+            reason: None,
             max_adds: params.max_adds,
         }));
     };
@@ -4420,11 +4422,11 @@ fn playbook_stop(
     let tz = stock_data::calendar::market_tz(lot.market());
     let first_day = stock_data::calendar::local_datetime(first, tz).date_naive();
     let today = stock_data::calendar::local_datetime(now, tz).date_naive();
-    let trail_minutes = match params.after_close {
-        Some(after) if today > first_day => after.trail_tf.minutes(),
-        _ => params.trail_tf.minutes(),
+    let trail_tf = match params.after_close {
+        Some(after) if today > first_day => after.trail_tf,
+        _ => params.trail_tf,
     };
-    let trail = trail_bars(trail_minutes);
+    let trail = trail_bars(trail_tf.minutes());
     let swing_low = fractal_pivots(&trail, spec.pivot_bars)
         .into_iter()
         .rfind(|pivot| pivot.kind == SwingKind::Low && trail[pivot.idx].ts_ns() >= first)
@@ -4463,7 +4465,8 @@ fn playbook_stop(
         switch_ma,
         breakeven_cost_bps: spec.breakeven_cost_bps,
     };
-    let proposal = pm::raise(&params, &facts).map(|(price, reason)| {
+    let raised = pm::raise(&params, &facts);
+    let proposal = raised.map(|(price, reason)| {
         let rule = match reason {
             RaiseReason::Breakeven => Rule::BreakevenArm,
             RaiseReason::SwingLow | RaiseReason::MovingAverage => Rule::StructureBreakeven,
@@ -4472,6 +4475,7 @@ fn playbook_stop(
     });
     Ok(Some(PlaybookStop {
         proposal,
+        reason: raised.map(|(_, reason)| pm::record_code(reason, &params, trail_tf)),
         max_adds: params.max_adds,
     }))
 }
@@ -4896,6 +4900,18 @@ fn absorb(
     decision: &Decision<'_>,
     transition: &Transition<PositionState, PositionIntent>,
 ) -> Result<(), ManageError> {
+    absorb_noting(work, lot, decision, transition, Vec::new())
+}
+
+/// [`absorb`], with `raise_notes` recorded on a raise's PM link beside its
+/// `stop` (a playbook raise's reason, STR-32 WP6).
+fn absorb_noting(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    decision: &Decision<'_>,
+    transition: &Transition<PositionState, PositionIntent>,
+    raise_notes: Vec<NumericObservation>,
+) -> Result<(), ManageError> {
     let mut sell: Option<Sell> = None;
     let mut stop_to = None;
     for intent in &transition.intents {
@@ -4933,7 +4949,7 @@ fn absorb(
             hard_stop_invalidates(work, lot, decision.cause)
         }
         None => match stop_to {
-            Some(to) => emit_raise(work, lot, decision, to),
+            Some(to) => emit_raise(work, lot, decision, to, raise_notes),
             None => Ok(()),
         },
     }
@@ -4996,14 +5012,17 @@ fn pm_link(
     Ok((link, item))
 }
 
-/// A stop raise: a PM link with no order under it.
+/// A stop raise: a PM link with no order under it; `notes` follow its `stop`.
 fn emit_raise(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     decision: &Decision<'_>,
     to: Price,
+    notes: Vec<NumericObservation>,
 ) -> Result<(), ManageError> {
-    let (link, _) = pm_link(work, lot, decision, vec![observation("stop", to)?])?;
+    let mut numeric = vec![observation("stop", to)?];
+    numeric.extend(notes);
+    let (link, _) = pm_link(work, lot, decision, numeric)?;
     work.link(&lot.account, link);
     Ok(())
 }
@@ -8269,6 +8288,27 @@ fn bar_step(
         &read,
         &policy,
     )?;
+    // STR-32 WP6: a playbook raise says why the stop went there (lead 46,
+    // 2026-10-13; 정민님 "원인을 정확히"): `pm_reason_<code>` = 1 (the code
+    // lower-cased, a one-hot label like `regime_<state>`) and the
+    // variant's level before tick alignment (`pm_level`), when the fired raise
+    // is the variant's proposal.
+    let mut raise_notes = Vec::new();
+    if let Proposal::RaiseStop { to } = &fired.proposal
+        && let Some(PlaybookStop {
+            proposal: Some((rule, level)),
+            reason: Some(code),
+            ..
+        }) = ladder.and_then(|(facts, _)| facts.playbook)
+        && rule == fired.rule
+        && align_stop(lot.market(), level).is_ok_and(|aligned| aligned == *to)
+    {
+        raise_notes.push(
+            NumericObservation::new(format!("pm_reason_{}", code.to_ascii_lowercase()), 1, 0)
+                .map_err(tape_error)?,
+        );
+        raise_notes.push(observation("pm_level", level)?);
+    }
     let decision = Decision {
         cause,
         actor: ActionActor::Auto,
@@ -8279,7 +8319,7 @@ fn bar_step(
         account,
         context: judge.context(),
     };
-    absorb(work, lot, &decision, &transition)
+    absorb_noting(work, lot, &decision, &transition, raise_notes)
 }
 
 // ── marks ────────────────────────────────────────────────────────────────────
