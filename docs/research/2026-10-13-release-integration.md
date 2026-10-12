@@ -382,3 +382,11 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - c2-sb54 dcb965e0c와 함께 넣는다. 33 확인(06:0x): 두 머리의 merge-tree는 깨끗하다. dcb965e0c는 Rust만, f8a77857e는 poll_adverse_disclosures.py와 그 시험만 바꾼다.
 - 2a는 오늘 밤 더 넣을 것이 없다(b6 06:0x, rel11 2422fd115에 149311cf4·2eec53b33·cdacea4c0 셋 다 들어 있음).
   - **알려진 위험(오늘 밤 미해결)**: SB-50-CXL. leg2 취소 창이 남아 있고, 원장에 올라 있다. 10-14 아침 보고에 알려진 위험으로 적는다.
+- 다음 묶음에 추가: c2-tiers **5faeff8b6**(06:3x, 점수 규칙 .7, 46 A–D 승인)이다. rel 2422fd115 위에 af-tiers d29bccf4·084d0ed92를 병합한 머리라서, af-tiers 대신 이 머리 하나를 합친다.
+  - CATEGORIES 3→4(tiers), 패키지 5개 TIERS optional.
+  - 패키지 toml에 timeframe이 있으면 warmup_bars도 있어야 한다(rel10 교훈, expand.rs:18-25). 합칠 때 레지스트리 규칙과 대조한다.
+  - 모의 병합(33, rel 2422fd115 위 순서대로 merge-tree):
+    - 5faeff8b6 → fea468774 → 8ca77aaea: 깨끗하다.
+    - c2-sb47 68376e9d0: rel 하나와도 runner.rs가 충돌한다(rel에 RS·rs_benchmark가 들어온 뒤라서).
+    - c2-sb56 cb0e683a6: rel과 evidence.rs가, c2-tiers 뒤에서는 glossary.ts도 충돌한다.
+    - 두 브랜치는 c2에게 5faeff8b6 위로 rebase해 달라고 요청했다. CATEGORIES 네 범주를 모두 남겨야 한다.
