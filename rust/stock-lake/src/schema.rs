@@ -392,6 +392,13 @@ pub fn rank_snap_schema_v1() -> Schema {
         Field::new("strength", DataType::Utf8, true),
         Field::new("state", DataType::Utf8, false),
         Field::new("raw_ref", DataType::Utf8, true),
+        Field::new("pit_available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+    ])
+}
+
 /// `stream_coverage.v1` — one row per interval during which one instrument was
 /// subscribed on one realtime trade TR of the collector's socket (SB-47, owner
 /// principle "모르는 값이 없게"): an S1 second with no `bars` row is then
