@@ -88,6 +88,27 @@
 
 ## 5. 설치 체크리스트 초안 (마무리 뒤 확정)
 
+**0. regvol 백필 완료 확인 — 이것이 설치의 전제다** (리드 46 결정 04:5x)
+- 이유: 설치 뒤 KR SETUPS는 2026-09-14(KRX 애프터마켓 개설) 이후 창 안의 **모든 KR 세션**이 `regular_session_values`에 행을 가져야 판정한다. 하나라도 없으면 그 종목은 `REGULAR_VOLUME_UNKNOWN`이 되어 판정을 안 한다(`derive.rs` `kernel_volumes`·`unknown_from`).
+  - 백필 없이 설치하면 국장 Shadow 셋업이 전부 멈춘다.
+- 순서:
+  1. 09:00 슬롯에서 regvol(c0fd7618)·SB-42를 빌드한다.
+  2. 백필 스크립트와 dry run을 준비한다. 새 휠로, 커밋 검증기(`stockcore.lake_validate_rows`)까지 거친다.
+  3. 20:00 SB-43b lake 작업 뒤 **리드가** 백필을 실행한다. 표본 → 전체. 범위 `--from 2026-09-14`.
+  4. 그다음 통합 설치를 한다.
+- **확인 기준** (20세션이 아니라 이것이 정확한 조건이다):
+  - KR 유니버스에서 '세션 ≥ 09-14이고 D1 봉이 있는데 regular_session_values 행이 없는 (종목, 세션)'이 **0건**이어야 한다.
+  - 0건이 아니면 그 종목 목록을 리드가 받아들일지 정한다.
+- 행이 안 나오는 경우: 그날 정규장 분봉(`bars/…/tf=M1`)도 장후 분봉(`bars_ext`)도 없을 때다(`volume_basis.rs:702-720` `kr_kernel_day` → None).
+  - 실행 로그의 날짜별 `unknown` 수가 곧 그 수다. dry run에서 먼저 본다.
+- 정지일처럼 D1 봉이 없는 세션은 검사 대상이 아니다. kernel_volumes는 저장된 봉만 돈다.
+- 설치 뒤 매일: 저녁 쓰기(`minute-kr-daily.cmd`, M1 적재 직후)와 아침 쓰기(`kr-morning-chain.cmd` 1b)가 이어 쓴다. 적재 + 15분부터 읽힌다.
+
+**0-1. 첫 부팅 비용**
+- rvol_tod 규칙 v2 때문에 regular_sessions 캐시를 다시 계산한다. restore가 13 s에서 **93 s**로 는다.
+- 첫 부팅 메모리 정점은 **3.7 GB**다(SB-19 실측).
+- 설치 전 물리 여유 ≥ 6.6 GB를 확인한다.
+
 - **DB 세대 변경 없음** (확인): 어느 브랜치도 `rust/stock-domain/migrations`·`sqlite.rs`를 바꾸지 않는다. runtime 21, execution 8, human 3.
   - 그래서 step o 첫 부팅은 건너뛴다. SB-27 정지 대기도 없다.
 - **lake 새 데이터셋 둘**: `regular_session_values.v1`(regvol), `volume_profiles.v1`(wp4a).
