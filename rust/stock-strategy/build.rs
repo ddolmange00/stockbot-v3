@@ -11,12 +11,12 @@
 //!   generated types rather than re-derived from the IR, which is what makes the
 //!   two artifacts unable to drift apart.
 //!
-//! One field attribute keeps that projection stable across the one field added
-//! after artifacts were pinned by digest: an absent `Discovery.policy_ref` is
-//! omitted from `strategy.spkg.json` rather than written as `null`, so a package
-//! that pins no discovery rule projects exactly as it did before the field
-//! existed (its protobuf encoding needs no help: an absent message field has no
-//! bytes).
+//! Field attributes keep that projection stable across the fields added after
+//! artifacts were pinned by digest: an absent `Discovery.policy_ref`, and an
+//! absent `Entry.price_tf` / `Entry.confirm_tf` (STR-32 WP2a), are omitted from
+//! `strategy.spkg.json` rather than written as `null`, so a package that does
+//! not use them projects exactly as it did before they existed (its protobuf
+//! encoding needs no help: an absent optional field has no bytes).
 
 use std::io::Result;
 
@@ -27,6 +27,14 @@ fn main() -> Result<()> {
         .type_attribute(".", "#[derive(::serde::Serialize)]")
         .field_attribute(
             ".stock.strategy.v1.Discovery.policy_ref",
+            "#[serde(skip_serializing_if = \"::core::option::Option::is_none\")]",
+        )
+        .field_attribute(
+            ".stock.strategy.v1.Entry.price_tf",
+            "#[serde(skip_serializing_if = \"::core::option::Option::is_none\")]",
+        )
+        .field_attribute(
+            ".stock.strategy.v1.Entry.confirm_tf",
             "#[serde(skip_serializing_if = \"::core::option::Option::is_none\")]",
         )
         .compile_protos(&["proto/stock_strategy.v1.proto"], &["proto"])

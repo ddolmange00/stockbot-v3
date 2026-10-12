@@ -808,7 +808,8 @@ fn the_s4b_capabilities_are_timeframe_free_with_a_required_ceiling() {
 /// The guard rows S-4b adds are exactly the frozen interface: three
 /// candidate-scoped names that bind like bar fields, and four
 /// `SESSION.ACTIVITY` keys. The legacy names they replace stay unbound.
-/// STR-31 §4 adds the four candidate-scoped setup-entry names.
+/// STR-31 §4 adds the four candidate-scoped setup-entry names, STR-32 PB-MOM
+/// its three (`mom_arm`, `mom_fire`, `mom_x_broken`).
 #[test]
 fn the_s4b_guard_rows_are_the_frozen_interface() {
     let rows = |wanted: inputs::InputSource| -> Vec<&str> {
@@ -822,6 +823,9 @@ fn the_s4b_guard_rows_are_the_frozen_interface() {
         rows(inputs::InputSource::Scenario),
         [
             "level_respect",
+            "mom_arm",
+            "mom_fire",
+            "mom_x_broken",
             "resistance_break",
             "setup_arm",
             "setup_fire",

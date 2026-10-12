@@ -572,11 +572,13 @@ fn the_builtin_library_declares_one_kind_and_tier_per_id() {
             ("D1_SETUPS_TREND_V1", "DISCOVERY", "1.0.0", "A"),
             ("D1_SETUPS_VALUE_V1", "DISCOVERY", "1.0.0", "A"),
             ("EQUAL_12_TRANCHE_V1", "ACCUMULATION_PLAN", "1.0.0", "B"),
+            ("INTRADAY_MOMENTUM_V1", "DISCOVERY", "1.0.0", "A"),
             // STR-27 (intended): the §4-1 invalidation model's four policies.
             ("INVALIDATION_HARD_STOP_V1", "LOSS_DEFINITION", "1.0.0", "A"),
             ("NAV_RISK_0P5PCT_V1", "RISK_BUDGET", "1.0.0", "A"),
             // STR-31: the setup scenario factory.
             ("SETUP_SCENARIO_FACTORY_V1", "SCENARIO", "1.0.0", "A"),
+            ("SETUP_SCENARIO_FACTORY_V2", "SCENARIO", "1.0.0", "A"),
             (
                 "STRUCTURAL_INVALIDATION_V1",
                 "LOSS_DEFINITION",
@@ -928,7 +930,7 @@ fn every_discovery_rule_is_registered_at_its_exact_pin() {
             "1.0.0",
             PolicyKind::Discovery
         )),
-        Some(rule)
+        Some(DiscoveryRule::D1BreakoutDetectorsV1)
     );
     for other in [
         pin("D1_BREAKOUT_DETECTORS_V1", "1.1.0", PolicyKind::Discovery),
@@ -987,11 +989,12 @@ fn a_rule_scope_and_horizon_form_a_candidate_identity() {
             every_scope.push((scope, family(rule)));
         }
     }
-    // The breakout scope and the 33 pair scopes, each in one family.
+    // The breakout scope, the intraday momentum scope (STR-32 PB-MOM) and the 33 pair scopes,
+    // each in one family.
     let mut family_of: BTreeMap<&str, &str> = BTreeMap::new();
     for (scope, family) in &every_scope {
         let held = family_of.entry(scope.as_str()).or_insert(*family);
         assert_eq!(*held, *family, "{scope} in two families");
     }
-    assert_eq!(family_of.len(), 1 + 33);
+    assert_eq!(family_of.len(), 1 + 1 + 33);
 }

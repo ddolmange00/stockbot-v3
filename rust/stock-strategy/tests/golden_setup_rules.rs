@@ -605,7 +605,8 @@ fn a_setup_package_fits_its_rule() {
         (
             "D1_SETUPS_BREAKOUT_V1@1.0.0".to_owned(),
             "scenario.policy_refs".to_owned(),
-            "SETUP_SCENARIO_FACTORY_V1".to_owned(),
+            // STR-32 WP3: a setup rule takes either setup factory.
+            "SETUP_SCENARIO_FACTORY_V1 or SETUP_SCENARIO_FACTORY_V2".to_owned(),
             "SWING_SCENARIO_FACTORY_V2@1.0.0".to_owned(),
         )
     );

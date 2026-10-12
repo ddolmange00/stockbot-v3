@@ -619,8 +619,9 @@ fn trigger_plan(stop: i64, target: Option<i64>) -> PlanBatch {
 ///   taken; the pre-§4-1 rule measured (10,500 − 9,400) / 10,500 = 10.5 % of
 ///   the limit and refused it. qty = floor(20,000,000 × 50 bp / 1,100) = 90.
 /// * a target 11,600: reward/risk (11,600 − 10,500) / 1,100 = 1.0, under the
-///   old 1.5 floor — taken at ×0.5: floor(1e9 × 0.5 / 1e4 / 1,100) = 45 (§4-1
-///   "손익비는 진입 거절 사유가 아니다").
+///   old 1.5 floor — taken (§4-1 "손익비는 진입 거절 사유가 아니다") at the same
+///   90: the ×0.5 is recorded (`final_mult`, `size_mult_recorded_only`), never
+///   applied (decision h, 정민님 2026-10-13 03:0x).
 #[test]
 fn the_trigger_entry_is_sized_on_h_without_a_reward_risk_floor() {
     let batch = trigger_plan(9_400, None);
@@ -634,13 +635,14 @@ fn the_trigger_entry_is_sized_on_h_without_a_reward_risk_floor() {
     let [planned] = batch.plans.as_slice() else {
         panic!("one plan: {:?}", batch.no_trades);
     };
-    assert_eq!(planned.intents[0].qty(), shares(45));
+    assert_eq!(planned.intents[0].qty(), shares(90));
     let capital = batch
         .links
         .iter()
         .find(|link| link.item.kind() == StepKind::CapitalDecision)
         .expect("capital link");
     assert_eq!(numbers(capital)["final_mult"], 500_000);
+    assert_eq!(numbers(capital)["size_mult_recorded_only"], 1);
 }
 
 // ── management ──────────────────────────────────────────────────────────────
