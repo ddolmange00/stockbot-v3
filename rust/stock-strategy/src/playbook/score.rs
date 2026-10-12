@@ -743,7 +743,17 @@ pub fn score_with_states(
     inputs: &[(&str, Option<f64>)],
     states: &[(&str, &'static str, u32)],
 ) -> Option<ScoreCard> {
-    let rows = table(playbook)?;
+    score_in(playbook, None, inputs, states)
+}
+
+/// [`score_with_states`] on the table of `regime` ([`table_in`]).
+pub fn score_in(
+    playbook: Playbook,
+    regime: Option<RegimeBucket>,
+    inputs: &[(&str, Option<f64>)],
+    states: &[(&str, &'static str, u32)],
+) -> Option<ScoreCard> {
+    let rows = table_in(playbook, regime)?;
 
     let mut per_indicator = Vec::with_capacity(rows.len());
     let mut weight_all: u64 = 0;
