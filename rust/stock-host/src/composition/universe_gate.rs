@@ -18,7 +18,7 @@
 //! | input | reading |
 //! |---|---|
 //! | market cap | as of `L` — the KRX daily board's, else the KIS value master's (`liquidity_floor::cap_as_of`, the same cap the floor's cohort reads) |
-//! | traded value | the instrument's `L` bar's official value: its own (KRX `ACC_TRDVAL`), else — a bar of a trade without one — the one observed beside it (`daily_values.rs`, the KRX board's `ACC_TRDVAL`, `KRX_ONLY`); a bar of no trade states 0; never `close × volume` |
+//! | traded value | the mean over the 20 completed sessions through `L` (owner 2026-10-13 05:0x, `stock_strategy::universe::GATE_TURNOVER_SESSIONS`; before: `L`'s alone) of each session's official value: the bar's own (KRX `ACC_TRDVAL`), else — a bar of a trade without one — the one observed beside it (`daily_values.rs`, the KRX board's `ACC_TRDVAL`, `KRX_ONLY`); a bar of no trade states 0; never `close × volume`. Every session's value knowable at the decision; fewer than 20 known is `NOT_READY` with `TURNOVER_HISTORY_SHORT:<n>` (never a pass, never 0) |
 //! | liquidity floor | the floor of `L` as the latest completed session (`liquidity_floor::kr_floor`) — the value `SESSION.ACTIVITY` publishes the session after `L` |
 //! | designation | the latest `kr_status` observation made on or after `L` (`runner_inputs.rs`) — designations are sticky across the night a discovery is made in |
 //!
@@ -37,7 +37,9 @@ use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::kr_status::Designation;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
-use stock_strategy::universe::{KR_UNIVERSE_RULE, UniverseVerdict, kr_universe};
+use stock_strategy::universe::{
+    GATE_TURNOVER_SESSIONS, KR_UNIVERSE_RULE, UniverseVerdict, kr_universe,
+};
 
 use stock_data::resample::session_interval;
 
@@ -45,7 +47,7 @@ use super::BarStore;
 use super::daily_values::{DailyValueBook, bar_value, filled};
 use super::derive_acc::walk;
 use super::derive_reference::ReferenceBook;
-use super::liquidity_floor::{KrFloorReading, cap_as_of, kr_floor, month_anchor};
+use super::liquidity_floor::{KrFloorReading, cap_as_of, kr_floor, month_anchor, previous_session};
 use super::runner_inputs::{DesignationReading, LakeInputs};
 
 /// One discovery a §2 universe gate left out — this KR gate's or the US
@@ -131,6 +133,39 @@ fn session_turnover(
     })
 }
 
+/// The mean official traded value of `instrument` over the [`GATE_TURNOVER_SESSIONS`] sessions
+/// through `session` on `calendar` (module doc), each knowable at `at_ns`, with the first session
+/// read; `Err(known)` with how many sessions had a value when fewer than all.
+fn mean_turnover(
+    bars: &BarStore,
+    values: &DailyValueBook,
+    calendar: &dyn MarketCalendar,
+    instrument: &str,
+    session: NaiveDate,
+    at_ns: i64,
+) -> Result<(f64, NaiveDate), usize> {
+    let mut day = session;
+    let mut sum = 0.0;
+    let mut known = 0;
+    for read in 0..GATE_TURNOVER_SESSIONS {
+        if read > 0 {
+            match previous_session(calendar, day) {
+                Some(before) => day = before,
+                None => break,
+            }
+        }
+        if let Some(value) = session_turnover(bars, values, instrument, day, at_ns) {
+            sum += value;
+            known += 1;
+        }
+    }
+    if known < GATE_TURNOVER_SESSIONS {
+        return Err(known);
+    }
+    let mean = sum / GATE_TURNOVER_SESSIONS as f64;
+    Ok((mean, day))
+}
+
 impl UniverseGate {
     /// The floor a discovery on session `session` reads at `at_ns` (module
     /// doc).
@@ -185,7 +220,14 @@ impl UniverseGate {
         at_ns: i64,
     ) -> Result<(), (&'static str, String)> {
         let cap = cap_as_of(inputs.refs, instrument, session, at_ns);
-        let turnover = session_turnover(inputs.bars, inputs.values, instrument, session, at_ns);
+        let turnover = mean_turnover(
+            inputs.bars,
+            inputs.values,
+            inputs.calendar,
+            instrument,
+            session,
+            at_ns,
+        );
         let floor = self.floor(inputs, session, at_ns);
         // The gate's rule rides on every floor verdict (lead 46, 2026-10-12): a refusal in Shadow
         // says which floors it was judged under.
@@ -195,26 +237,44 @@ impl UniverseGate {
             floor.floor.basis.code(),
             floor.anchor
         );
-        let verdict = kr_universe(cap, turnover, floor.floor.value_krw);
+        let verdict = kr_universe(
+            cap,
+            turnover.ok().map(|(mean, _)| mean),
+            floor.floor.value_krw,
+        );
         if let UniverseVerdict::Below {
             floor: which,
             value,
             threshold,
         } = &verdict
         {
-            let code = if *which == "MARKET_CAP" {
-                "BELOW_MARKET_CAP"
-            } else {
-                "BELOW_LIQUIDITY"
-            };
+            if *which == "MARKET_CAP" {
+                return Err((
+                    "BELOW_MARKET_CAP",
+                    format!("{which} {value:.0} < {threshold:.0} on {session} — {floor_text}"),
+                ));
+            }
+            // The desk's line: "20세션 평균 대금 n억 < 10억" (lead 46, 2026-10-13).
+            let first = turnover.map_or(session, |(_, first)| first);
             return Err((
-                code,
-                format!("{which} {value:.0} < {threshold:.0} on {session} — {floor_text}"),
+                "BELOW_LIQUIDITY",
+                format!(
+                    "20세션 평균 대금 {:.1}억 < {:.0}억 ({first}~{session}) — {floor_text}",
+                    value / 1e8,
+                    threshold / 1e8
+                ),
             ));
         }
         let mut unknown: Vec<String> = Vec::new();
         if let UniverseVerdict::Unknown { why } = &verdict {
-            unknown.push(format!("{why} ({session}, {floor_text})"));
+            match turnover {
+                // The cap was known: the traded value is what is short.
+                Err(known) if cap.is_some_and(f64::is_finite) => unknown.push(format!(
+                    "TURNOVER_HISTORY_SHORT:{known} — {GATE_TURNOVER_SESSIONS}세션 중 공식 거래대금 \
+                     {known}세션 ({session}까지, {floor_text})"
+                )),
+                _ => unknown.push(format!("{why} ({session}, {floor_text})")),
+            }
         }
         match inputs.lake.designation(instrument, at_ns, session) {
             DesignationReading::Decided {

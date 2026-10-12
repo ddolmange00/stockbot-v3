@@ -46,9 +46,11 @@
 //! [`FloorBasis::OwnerFixed`] — and keeps the recalibrated quantile in `raw_quantile_krw` (the
 //! floor widens only: 10억 is the old clamp's bottom). The §5-1 X-1 intraday floor is not this value: since 2026-10-05 it is its own regular-session
 //! recalibration (`x1_floor.rs`, `legacy_liquidity_floor` over regular-session turnover) and stays
-//! so — the owner's 10억 is a full-day number for the §2 universe gate. The gate still reads the as-of
-//! session's **one-day** official traded value, not R2's 20-session average (2026-10-08: 805
-//! common stocks pass on the day, 902 on the average).
+//! so — the owner's 10억 is a full-day number for the §2 universe gate. Since owner decision
+//! 2026-10-13 05:0x (review A A3-1) the gate compares it with the **mean official traded value of
+//! the 20 completed sessions** through the as-of session (R2's measure; a day of dried-up trading
+//! before a move no longer drops a name — the 10-12 movers), not one day's
+//! (`stock-host` `universe_gate.rs`; fewer than 20 known sessions = not judged).
 
 use chrono::NaiveDate;
 use serde::Serialize;
@@ -60,8 +62,11 @@ pub const MIN_MARKET_CAP_KRW: f64 = 100_000_000_000.0;
 /// `docs/research/2026-10-12-r1-r2-surge-watchlist/RESULTS.md` — no sign of weaker selection
 /// under 1,000억; cap approximated there). [`kr_universe`] reads it.
 pub const GATE_MIN_MARKET_CAP_KRW: f64 = 50_000_000_000.0;
-/// Rule id of the §2 gate's floors (cap 500억, liquidity [`OWNER_FIXED_FLOOR_KRW`]).
-pub const KR_UNIVERSE_RULE: &str = "kr_universe.cap-500eok.liquidity-10eok.2026-10-12";
+/// Rule id of the §2 gate's floors (cap 500억, liquidity [`OWNER_FIXED_FLOOR_KRW`] against the
+/// [`GATE_TURNOVER_SESSIONS`]-session mean official traded value, owner 2026-10-13 05:0x).
+pub const KR_UNIVERSE_RULE: &str = "kr_universe.cap-500eok.liquidity-10eok-mean20.2026-10-13";
+/// The completed sessions the gate's traded value is the mean of (owner 2026-10-13 05:0x).
+pub const GATE_TURNOVER_SESSIONS: usize = 20;
 /// `KR_MIN_TURNOVER_KRW`: the fixed floor (50억) and the clamp's top.
 pub const FIXED_FLOOR_KRW: f64 = 5_000_000_000.0;
 /// `KR_MEASUREMENT_MIN_TURNOVER_KRW`: the clamp's bottom (10억).
@@ -323,7 +328,7 @@ pub fn kr_universe(market_cap: Option<f64>, turnover: Option<f64>, floor: f64) -
     }
     let Some(turnover) = turnover.filter(|t| t.is_finite()) else {
         return UniverseVerdict::Unknown {
-            why: "기준 세션 공식 거래대금 미상".to_owned(),
+            why: "20세션 평균 공식 거래대금 미상".to_owned(),
         };
     };
     if turnover < floor {

@@ -469,6 +469,21 @@ fn calendar() -> Arc<dyn MarketCalendar + Send + Sync> {
     Arc::new(TradingDaySet::kr(open, (first, last), "inputs-test-v1").expect("calendar"))
 }
 
+/// The `n` sessions of the test calendar through `day`, oldest first (the gate's 20-session mean).
+fn sessions_through(day: &str, n: usize) -> Vec<String> {
+    let calendar = calendar();
+    let mut out = vec![date(day)];
+    while out.len() < n {
+        let before = stock_host::composition::liquidity_floor::previous_session(
+            calendar.as_ref(),
+            *out.last().expect("a session"),
+        )
+        .expect("a session before");
+        out.push(before);
+    }
+    out.into_iter().rev().map(|day| day.to_string()).collect()
+}
+
 /// A completed `D1` bar of `instrument` on `day`, its traded value `turnover`.
 fn bar(instrument: &str, day: &str, turnover: Option<i64>) -> NormalizedFact {
     let calendar = calendar();
@@ -540,10 +555,13 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
         (WARNED, Some(6_000_000_000)),
         (CLEAN, Some(6_000_000_000)),
     ];
-    for (ticker, turnover) in traded {
-        let fact = bar(ticker, DETECTED, turnover);
-        let at = fact.ingested_at_ns;
-        store.admit(&d1, &fact, at).expect("admitted");
+    // Twenty sessions of each (owner 2026-10-13: the gate reads the 20-session mean).
+    for day in sessions_through(DETECTED, 20) {
+        for (ticker, turnover) in traded {
+            let fact = bar(ticker, &day, turnover);
+            let at = fact.ingested_at_ns;
+            store.admit(&d1, &fact, at).expect("admitted");
+        }
     }
     let cap = |ticker: &str| if ticker == SMALL { 4e10 } else { 2e11 };
     let refs = ReferenceBook::from_rows(
@@ -586,12 +604,14 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
     let (code, detail) = judge(THIN).expect_err("under the floor");
     assert_eq!(code, "BELOW_LIQUIDITY", "{detail}");
     assert!(
-        detail.contains("owner_fixed_10eok")
+        detail.starts_with("20세션 평균 대금 9.0억 < 10억")
+            && detail.contains("owner_fixed_10eok")
             && detail.contains(stock_strategy::universe::KR_UNIVERSE_RULE),
         "the floor read says what it is: {detail}"
     );
     let (code, detail) = judge(NO_VALUE).expect_err("no official traded value");
     assert_eq!(code, "NOT_READY", "{detail}");
+    assert!(detail.starts_with("TURNOVER_HISTORY_SHORT:0"), "{detail}");
     let (code, detail) = judge(WARNED).expect_err("designated");
     assert_eq!(code, "DESIGNATED", "{detail}");
     assert!(detail.starts_with("INVEST_WARNING"), "{detail}");
@@ -628,6 +648,15 @@ fn a_kr_bar_without_its_traded_value_reads_the_official_one_beside_it() {
         .with_calendar(calendar.clone())
         .expect("calendar");
     let d1 = CapabilityId("OHLCV.D1".into());
+    // Nineteen earlier sessions of each bar's own value, then the judged one.
+    let days = sessions_through(DETECTED, 20);
+    for day in &days[..19] {
+        for (ticker, turnover) in [(OFFICIAL, 6_000_000_000), (OWN, 900_000_000)] {
+            let fact = bar(ticker, day, Some(turnover));
+            let at = fact.ingested_at_ns;
+            store.admit(&d1, &fact, at).expect("admitted");
+        }
+    }
     for (ticker, turnover) in [(OFFICIAL, None), (OWN, Some(900_000_000))] {
         let fact = bar(ticker, DETECTED, turnover);
         let at = fact.ingested_at_ns;
@@ -678,6 +707,7 @@ fn a_kr_bar_without_its_traded_value_reads_the_official_one_beside_it() {
         .judge(&gate_inputs, OFFICIAL, session, knowable - 1)
         .expect_err("the official value is not yet knowable");
     assert_eq!(code, "NOT_READY", "{detail}");
+    assert!(detail.starts_with("TURNOVER_HISTORY_SHORT:19"), "{detail}");
     assert_eq!(
         gate.judge(&gate_inputs, OFFICIAL, session, knowable),
         Ok(())
@@ -688,7 +718,65 @@ fn a_kr_bar_without_its_traded_value_reads_the_official_one_beside_it() {
         .judge(&gate_inputs, OWN, session, knowable)
         .expect_err("its own value is under the floor");
     assert_eq!(code, "BELOW_LIQUIDITY", "{detail}");
-    assert!(detail.starts_with("LIQUIDITY 900000000 <"), "{detail}");
+    assert!(
+        detail.starts_with("20세션 평균 대금 9.0억 < 10억"),
+        "{detail}"
+    );
+}
+
+/// Owner 2026-10-13 05:0x (review A A3-1): the floor reads the 20-session mean official traded
+/// value — a name whose day before the move traded 0.8억 but whose 20 sessions average 15억 is
+/// in the universe (the one-day reading left the 10-12 movers out).
+#[test]
+fn a_dry_day_before_a_move_keeps_a_name_whose_20_session_mean_passes() {
+    const DRY: &str = "KRX:000610";
+    let lake = Lake::new();
+    let ids = kr_status::list_tickers(&lake.canonical, &[DRY], kst("2025-01-02", 9, 0));
+    kr_status::observe(
+        &lake.features,
+        &[(ids[DRY].as_str(), kr_status::CLEAR.map(Some))],
+        kst(DETECTED, 7, 40),
+    );
+    let inputs = lake.inputs(kst(DETECTED, 20, 0));
+    let calendar = calendar();
+    let mut store = BarStore::from_capabilities(&builtin())
+        .with_calendar(calendar.clone())
+        .expect("calendar");
+    let d1 = CapabilityId("OHLCV.D1".into());
+    let days = sessions_through(DETECTED, 20);
+    for (at, day) in days.iter().enumerate() {
+        // 19 sessions of 15.75억, the judged one 0.8억: a mean of 15.0억.
+        let turnover = if at == 19 { 80_000_000 } else { 1_575_000_000 };
+        let fact = bar(DRY, day, Some(turnover));
+        let admitted = fact.ingested_at_ns;
+        store.admit(&d1, &fact, admitted).expect("admitted");
+    }
+    let refs = ReferenceBook::from_rows(vec![(
+        MarketId::Kr,
+        DRY.to_string(),
+        ReferenceFact {
+            source: ReferenceSource::KrxOpenapiDaily,
+            as_of: date(DETECTED),
+            revision: 0,
+            knowable_ns: kst(DETECTED, 16, 0),
+            sector: None,
+            market_cap: Some(8e10),
+        },
+    )]);
+    let none = DailyValueBook::default();
+    let universe = vec![DRY];
+    let gate_inputs = GateInputs {
+        bars: &store,
+        refs: &refs,
+        lake: &inputs,
+        values: &none,
+        calendar: calendar.as_ref(),
+        universe: &universe,
+    };
+    assert_eq!(
+        UniverseGate::default().judge(&gate_inputs, DRY, date(DETECTED), kst(DETECTED, 19, 0)),
+        Ok(())
+    );
 }
 
 // ── the 300 s poll in A11 and §7-1 ⑤ ───────────────────────────────────────
