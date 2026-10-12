@@ -840,6 +840,13 @@ pub struct PaperVenueDecl {
     /// stays `MISSING`.
     #[serde(deserialize_with = "stated")]
     pub buying_power_probe: Option<(String, u64)>,
+    /// Whether this account's orders may leave execd (SB-38, owner decision
+    /// 2026-10-13: paper order submission from 10-14). The one declared value
+    /// with a default — `false`, sends off — so a file written before the key
+    /// keeps its meaning; the env file's `KIS_PAPER_SUBMIT` is ignored with a
+    /// warning. Turned on and off by this line and a runner restart.
+    #[serde(default)]
+    pub submit: bool,
 }
 
 /// A whole number of milliseconds as nanoseconds, when it is positive and
@@ -949,7 +956,7 @@ fn validated_paper(
 pub struct PaperIo {
     /// The broker's I/O the venue talks to.
     pub io: Box<dyn PaperBrokerIo + Send>,
-    /// `KIS_PAPER_SUBMIT`: whether an order may leave the process at all.
+    /// `[[paper]] submit` (SB-38): whether an order may leave the process at all.
     pub submit_enabled: bool,
 }
 
@@ -977,8 +984,8 @@ pub const PAPER_SERVICE_START_FAILED: &str = "PAPER_SERVICE_START_FAILED";
 /// The venue refused its configuration (`KisPaperVenue::new`, a symbol, the
 /// calendar).
 pub const PAPER_VENUE_REFUSED: &str = "PAPER_VENUE_REFUSED";
-/// `KIS_PAPER_SUBMIT=0` with something held (lead decision 2026-10-11:
-/// `SUBMIT` is the first boot's alone, the stop for a holding account is its
+/// `[[paper]] submit = false` with something held (lead decision 2026-10-11:
+/// sends off is the first boot's alone, the stop for a holding account is its
 /// kill). Sends off stop protective exits too (check 5), so an account whose
 /// own execd book holds anything is not opened with them off — the venue is
 /// `DISABLED` with this code, Shadow opens; an opened venue whose broker
@@ -1147,6 +1154,7 @@ impl PaperBrokerOpener for KisPaperOpener {
             Some(credentials) => credentials,
             None => KisPaperOpener::credentials(declared)?,
         };
+        let credentials = deployment_credentials(credentials, declared);
         let buying_power_probe = match &declared.buying_power_probe {
             Some((code, price)) => Some((
                 stock_broker_kis::order::Pdno::new(code).map_err(|error| {
@@ -1175,6 +1183,24 @@ impl PaperBrokerOpener for KisPaperOpener {
     fn release(&mut self, declared: &PaperVenueDecl) {
         self.read.remove(&declared.account_id);
     }
+}
+
+/// The credentials under the declaration's `[[paper]] submit` (SB-38): the
+/// deployment decides whether orders leave; an env file that still states
+/// `KIS_PAPER_SUBMIT` is warned about on execd's log and not read.
+pub fn deployment_credentials(
+    credentials: stock_broker_kis::config::PaperCredentials,
+    declared: &PaperVenueDecl,
+) -> stock_broker_kis::config::PaperCredentials {
+    if credentials.env_submit_key_stated() {
+        eprintln!(
+            "paper venue {}: KIS_PAPER_SUBMIT in {} is ignored; deploy.toml [[paper]] submit = {} decides (SB-38)",
+            declared.account_id,
+            declared.env_file.display(),
+            declared.submit
+        );
+    }
+    credentials.with_deployment_submit(declared.submit)
 }
 
 const NO_PAPER_OPENER: &str =
@@ -2472,7 +2498,7 @@ impl ShadowConfig {
     }
 
     /// One declared paper account's venue over `opened`: the authority
-    /// (`KIS_PAPER`, the account's label, `KIS_PAPER_SUBMIT`, the approver),
+    /// (`KIS_PAPER`, the account's label, `[[paper]] submit`, the approver),
     /// the market's Shadow venue lot and Shadow account money scale, the
     /// declared periods, the contest's cost schedule, the contest list read
     /// from `contest_lake_root` (an `Err` holds paper new risk `NOT_READY`),
@@ -2890,8 +2916,9 @@ impl ShadowExecd {
                     return Err(PaperOpenRefused::new(
                         PAPER_SUBMIT_OFF_WITH_HOLDINGS,
                         "execd's book holds orders or shares of this account while \
-                         KIS_PAPER_SUBMIT=0: sends off would stop its protective exits too — \
-                         stop a holding account with its kill (stockctl kill), not SUBMIT=0",
+                         [[paper]] submit = false: sends off would stop its protective exits \
+                         too — stop a holding account with its kill (stockctl kill), not by \
+                         turning submission off",
                     ));
                 }
                 config

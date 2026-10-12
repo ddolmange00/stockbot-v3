@@ -195,10 +195,12 @@ fn credentials(submit: &str) -> PaperCredentials {
         &format!(
             "KIS_PAPER_APP_KEY=appkey-test\nKIS_PAPER_APP_SECRET=appsecret-test\n\
              KIS_PAPER_ACCOUNT_NO=50123456\nKIS_PAPER_ACCOUNT_PRODUCT_CODE=01\n\
-             KIS_PAPER_HTS_ID=testhts01\nKIS_PAPER_ENV=paper\nKIS_PAPER_SUBMIT={submit}\n"
+             KIS_PAPER_HTS_ID=testhts01\nKIS_PAPER_ENV=paper\n"
         ),
     )
     .expect("credentials")
+    // SB-38: the deployment's `[[paper]] submit`, as execd's opener applies it.
+    .with_deployment_submit(submit == "1")
 }
 
 fn client_for(mock: &Mock, submit: &str, cache: Option<&Path>) -> KisPaperClient {

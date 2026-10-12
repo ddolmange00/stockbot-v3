@@ -254,8 +254,10 @@ account_seq = 1
 # otherwise. The env file (template env/kis-paper.env.example) is passed through, never read here;
 # execd alone reads it, by this path, once at its boot. Declared before the key exists = off: no
 # env file at that path → the venue is DISABLED (PAPER_ENV_MISSING), the runner leaves the account
-# out (PAPER_ACCOUNT_NOT_OPENED), Shadow runs and stays READY. Key day: write the env file with
-# KIS_PAPER_SUBMIT=0 and restart, then KIS_PAPER_SUBMIT=1 and restart (plan/LIVE.md LIVE-13).
+# out (PAPER_ACCOUNT_NOT_OPENED), Shadow runs and stays READY. Key day: write the env file and
+# restart with submit = false, then set submit = true below and restart (plan/LIVE.md LIVE-13).
+# The switch is this file's, not the env file's (SB-38, owner decision 2026-10-13): an env file
+# that still states KIS_PAPER_SUBMIT is warned about on execd's log and its value ignored.
 # [[paper]]
 # account_id = "KR-PAPER-1"                          # internal label, never the broker account number
 # venue = "KIS_PAPER"
@@ -274,3 +276,4 @@ account_seq = 1
 # unknown_escalate_after_ms = 600_000                # [U]
 # notice_backoff_ms = 5_000                          # [U]
 # buying_power_probe = ["005930", 70_000]            # [U] KRX code and whole-won price of the buying-power query
+# submit = false                                    # orders leave execd only when true (default false; runner restart)

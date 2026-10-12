@@ -150,8 +150,9 @@ pub enum KisError {
         /// Failure category.
         kind: String,
     },
-    /// The order sender was asked for while `KIS_PAPER_SUBMIT=0`.
-    #[error("order submission is off (KIS_PAPER_SUBMIT=0): would-submit only")]
+    /// The order sender was asked for while submission is off
+    /// (`deploy.toml` `[[paper]] submit = false`, SB-38).
+    #[error("order submission is off ([[paper]] submit = false): would-submit only")]
     SubmitDisabled,
     /// The token cache could not be used.
     #[error("token cache {path}: {reason}")]
