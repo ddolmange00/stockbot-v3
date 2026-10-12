@@ -9,6 +9,7 @@
 
 export type Domain =
   | 'status'
+  | 'deskPatternCause'
   | 'basis'
   | 'authority'
   | 'lane'
@@ -2862,6 +2863,22 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   planCoordinates: {
     RUNNER_CANDIDATE: '러너 후보 좌표',
     REQUEST_EVALUATION: '같은 규칙 분석용 계산',
+    DESK_PATTERN: '종목 패턴 시나리오',
+  },
+  /** 종목 패턴 시나리오가 없는 이유(서버 `desk_pattern.causes` · 쌍의 `cause` 코드). */
+  deskPatternCause: {
+    NO_SETUP_MATCH: '맞는 셋업 쌍 없음',
+    D1_HISTORY_SHORT: '일봉 이력 부족',
+    NO_LAKE_D1: '레이크 일봉 없음',
+    KERNEL_INPUT: '판정 입력을 읽을 수 없음',
+    CALENDAR_UNKNOWN: '달력이 세션을 모름',
+    UNSUPPORTED_PLAYBOOK: '플레이북 공장이 그리지 않는 쌍(이벤트)',
+    NO_V2_PACKAGE_FOR_PAIR: '이 쌍을 덮는 활성 패키지 없음',
+    LEVEL_FACT_MISSING: '레벨 사실 없음 — 셋업의 무효화선으로 그림',
+    STOP_TOO_WIDE: '손절 폭 상한 초과',
+    SETUP_NOT_LIVE: '셋업이 살아 있지 않음',
+    NO_INVALIDATION_STRUCTURE: '무효화 구조 없음',
+    DEGENERATE_STOP: '손절선이 진입과 너무 가까움',
   },
   planLeg: {
     STARTER: '스타터',

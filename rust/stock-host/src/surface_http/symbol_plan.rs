@@ -61,6 +61,14 @@
 //! reaches it). `ui.scenario_request.v1` and `ui.instrument_outlook.v1` read
 //! the same lanes, so the three never differ for one instrument.
 //!
+//! # The desk pattern scenario (정민님 2026-10-13 04:1x)
+//!
+//! `desk_pattern`: when the coordinates are not a runner candidate's, the scenarios the
+//! instrument's own daily pattern draws through the runner's kernels (`desk_pattern.rs`: the
+//! chart's last-bar setup verdict, `playbook::of_pair`, the active V2 package of the pair,
+//! `setup_scenario_v2_at`) — `source = DESK_PATTERN`, display only, each pair or its cause; with a
+//! runner candidate's scenario, `status = RUNNER_FIRST` and nothing is computed.
+//!
 //! # Plan models (version-aware)
 //!
 //! The plan is the one the package **the scenario is pinned to** declares,
@@ -242,7 +250,7 @@ async fn plan_route(
                 root: &root,
                 names: &names,
             };
-            read(&inputs, &inst, now_us)
+            read(&inputs, store.instrument(), &inst, now_us)
         },
     )
     .await
@@ -4396,7 +4404,12 @@ fn pinned_package(
 }
 
 /// `ui.symbol_plan.v1` for one instrument at `now_us`.
-pub fn read(inputs: &outlook::Inputs<'_>, inst: &analysis::Instrument, now_us: i64) -> Answer {
+pub fn read(
+    inputs: &outlook::Inputs<'_>,
+    reads: &analysis::InstrumentReads,
+    inst: &analysis::Instrument,
+    now_us: i64,
+) -> Answer {
     let now_ns = now_us.saturating_mul(1_000);
     let market = if inst.market == "US" {
         MarketId::Us
@@ -4587,6 +4600,25 @@ pub fn read(inputs: &outlook::Inputs<'_>, inst: &analysis::Instrument, now_us: i
                 scenario::packages_value(&packages),
             );
         }
+        // The desk pattern scenario (정민님 04:1x, `desk_pattern.rs`): the instrument's own
+        // pattern when the runner holds no candidate scenario of it — the runner's comes first.
+        let runner_first = map
+            .get("basis")
+            .and_then(|basis| basis.get("coordinates"))
+            .and_then(Value::as_str)
+            == Some("RUNNER_CANDIDATE");
+        let block = super::desk_pattern::block_for(runner_first, || {
+            let scan = analysis::chart::setups::last_bar_scan(reads, inst);
+            super::desk_pattern::desk_patterns(
+                scan.as_ref(),
+                market,
+                instrument,
+                &packages,
+                history.calendar.as_ref(),
+                now_ns,
+            )
+        });
+        map.insert("desk_pattern".into(), block);
     }
     Ok((data, files))
 }

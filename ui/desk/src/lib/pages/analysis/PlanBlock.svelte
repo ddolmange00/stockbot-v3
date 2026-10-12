@@ -61,6 +61,43 @@
       {/each}
     </ul>
 
+    {#if plan.desk_pattern && plan.desk_pattern.status !== 'RUNNER_FIRST'}
+      {@const dp = plan.desk_pattern}
+      <!-- 종목 패턴 시나리오(정민님 2026-10-13): 러너 후보 아님 · 표시 전용 — 러너와 같은 공장의 값 그대로, 화면은 옮기기만. -->
+      <div class="pattern" aria-label="종목 패턴 시나리오">
+        <p class="head">
+          <span class="eyebrow"><Term domain="planCoordinates" code="DESK_PATTERN" /></span>
+          <span class="k">러너 후보 아님 · 표시 전용 · 일봉 {dp.as_of ?? '—'} 종가 {dp.last_price ? priceText(dp.last_price) : '—'} 기준</span>
+          {#if dp.levels_cause}<Mark reason={say('deskPatternCause', dp.levels_cause.split(':')[0])} tone="muted" />{/if}
+        </p>
+        {#if dp.scenarios.length === 0}
+          {#each dp.causes as c (c.code)}
+            <p class="dim"><Term domain="deskPatternCause" code={c.code} /> — {c.text}</p>
+          {/each}
+        {:else}
+          <table class="ptab">
+            <thead><tr><th>셋업</th><th>방식</th><th>진입 E</th><th>무효화 X</th><th>손절 H</th><th>패키지</th></tr></thead>
+            <tbody>
+              {#each dp.scenarios as s (`${s.setup}-${s.timing}`)}
+                <tr>
+                  <td><Term domain="setup" code={s.setup} /> · <Term domain="setupTiming" code={s.timing} /></td>
+                  <td>{#if s.playbook}<Term domain="playbook" code={s.playbook} />{:else}—{/if}</td>
+                  {#if s.status === 'SCENARIO'}
+                    <td>{priceText(s.entry)}</td>
+                    <td>{priceText(s.invalidation)}</td>
+                    <td>{priceText(s.hard_stop)}</td>
+                    <td class="dim">{s.package ?? '—'}</td>
+                  {:else}
+                    <td colspan="4" class="dim">{#if s.cause}<Term domain="deskPatternCause" code={s.cause.code} /> — {s.cause.text}{:else}{NO_REASON}{/if}</td>
+                  {/if}
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+      </div>
+    {/if}
+
     {#if plan.status !== 'NOT_READY'}
       <details class="why">
         <summary>계획 펼쳐 보기 — 상태 · 조건 · 근거 통계 · 손절 · 사다리 · 손익 · 반대 근거</summary>
@@ -410,6 +447,34 @@
   .ladder {
     display: grid;
     min-width: 0;
+  }
+
+  /* 종목 패턴 시나리오 — 러너 계획과 구분(무채색, 상자 없이 흐린 글자·밑줄). */
+  .pattern {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .ptab {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .ptab th {
+    text-align: left;
+    font-weight: 500;
+    color: var(--ink3);
+    border-bottom: 1px solid var(--line);
+    padding: 3px 8px 3px 0;
+  }
+
+  .ptab td {
+    padding: 4px 8px 4px 0;
+    border-bottom: 1px solid var(--line);
+    overflow-wrap: anywhere;
   }
 
   .rung {

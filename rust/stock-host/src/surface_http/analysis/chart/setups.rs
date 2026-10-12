@@ -490,7 +490,7 @@ pub(crate) fn setups_overlay(
     for (t, pairs) in by_bar {
         let w = window(t);
         let offset = *w.start();
-        let geometry = setups::scan_with_geometry(&bars[w.clone()], &days[w], money_floor);
+        let geometry = scan_cached(&bars[w.clone()], &days[w], money_floor);
         for pair in pairs {
             let Some(g) = geometry
                 .iter()
@@ -559,7 +559,7 @@ pub(crate) fn last_bar_overlay(
     let last = bars.len() - 1;
     let w = window(last);
     let offset = *w.start();
-    let mut hits = setups::scan_with_geometry(&bars[w.clone()], &days[w], money_floor);
+    let mut hits: Vec<GeometryHit> = scan_cached(&bars[w.clone()], &days[w], money_floor).to_vec();
     hits.sort_by_key(|g| order(&(g.hit.setup, g.hit.timing)));
     let items: Vec<Value> = hits
         .into_iter()
@@ -665,6 +665,154 @@ pub(crate) fn mini_overlay(
     let gate = runner_gate_of(config, inst);
     finish_eligibility(&mut block, &universe(config, inst), &gate);
     block
+}
+
+// ── the shared last-bar verdict (the desk pattern scenario, lead 46 2026-10-13) ──────
+
+/// Verdicts kept by their input (`scan_cached`): the chart overlays and the desk pattern scenario
+/// (`surface_http::desk_pattern`) judge the same window once (lead 46 2026-10-13: never twice).
+const SCAN_CACHE_CAP: usize = 512;
+
+fn scan_cache() -> &'static std::sync::Mutex<BTreeMap<u64, std::sync::Arc<Vec<GeometryHit>>>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<BTreeMap<u64, std::sync::Arc<Vec<GeometryHit>>>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
+}
+
+/// `setups::scan_with_geometry` of one window, kept by a digest of its every input (the bars,
+/// their days, the floor) — the same input is judged once whichever route asks; a full cache is
+/// emptied (verdicts are cheap to remake, never stale: the key is the input itself).
+pub(crate) fn scan_cached(
+    bars: &[Bar],
+    days: &[i32],
+    money_floor: Option<f64>,
+) -> std::sync::Arc<Vec<GeometryHit>> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    SETUP_RULE.hash(&mut hasher);
+    bars.hash(&mut hasher);
+    days.hash(&mut hasher);
+    money_floor.map(f64::to_bits).hash(&mut hasher);
+    let key = hasher.finish();
+    if let Ok(cache) = scan_cache().lock()
+        && let Some(held) = cache.get(&key)
+    {
+        return held.clone();
+    }
+    let hits = std::sync::Arc::new(setups::scan_with_geometry(bars, days, money_floor));
+    if let Ok(mut cache) = scan_cache().lock() {
+        if cache.len() >= SCAN_CACHE_CAP {
+            cache.clear();
+        }
+        cache.insert(key, hits.clone());
+    }
+    hits
+}
+
+/// The last bar's verdict of an instrument's daily lane, assembled as the chart judges it
+/// ([`mini_overlay`]'s steps: the lake lane, the view's price basis and last cut, the kernels'
+/// regular-session volume, the market's money floor): the kernel bars and their days of the
+/// judged window and the hits, in the kernel's order.
+pub(crate) struct LastBarScan {
+    /// The judged window's kernel bars (the last is the judged bar).
+    pub bars: Vec<Bar>,
+    /// Their session dates (days since the epoch).
+    pub days: Vec<i32>,
+    /// The verdict ([`scan_cached`]).
+    pub hits: std::sync::Arc<Vec<GeometryHit>>,
+}
+
+/// [`LastBarScan`] of `inst`, or why there is none: `(code, number, text)` — `D1_HISTORY_SHORT`
+/// (number = the bars held), `NO_LAKE_D1`, `KERNEL_INPUT` (the kernel cannot read the bars).
+pub(crate) fn last_bar_scan(
+    reads: &InstrumentReads,
+    inst: &Instrument,
+) -> Result<LastBarScan, (&'static str, i64, String)> {
+    let lake = super::lake_root(reads.root());
+    let market = super::market_key(inst.market);
+    let Ok(listing) = super::scan(&lake, market) else {
+        return Err((
+            "NO_LAKE_D1",
+            1,
+            "lake 에 이 시장 일봉 파티션 없음".to_owned(),
+        ));
+    };
+    let lane = super::assemble_daily(reads, &lake, market, &inst.symbol, &listing);
+    let mut all = lane.all;
+    let (basis, _) = super::chart_basis(
+        &lake,
+        market,
+        &inst.symbol,
+        &mut all,
+        &lane.bar_sources,
+        &lane.months,
+        false,
+    );
+    let basis_from = basis.overlay_from().map_or(0, |cut| {
+        all.iter()
+            .position(|bar| bar.day.as_str() >= cut.as_str())
+            .unwrap_or(all.len())
+    });
+    let on_basis = &all[basis_from..];
+    let Some(first) = on_basis.first() else {
+        return Err((
+            "D1_HISTORY_SHORT",
+            0,
+            "가격 기준 단절 뒤 봉 없음".to_owned(),
+        ));
+    };
+    let scale = first.row.scale;
+    let all_kernel_volume: Option<Vec<Option<i64>>> = all
+        .iter()
+        .map(|bar| stock_analysis::time::parse_date(&bar.day).ok())
+        .collect::<Option<Vec<i32>>>()
+        .map(|all_days| {
+            let volumes: Vec<i64> = all.iter().map(|bar| bar.row.volume).collect();
+            kernel_volume(&lake, market, &inst.symbol, &all_days, &volumes, &basis)
+                .unwrap_or_else(|_| vec![None; all_days.len()])
+        });
+    let rows: Vec<Row> = on_basis.iter().map(|bar| bar.row).collect();
+    let Some(days) = on_basis
+        .iter()
+        .map(|bar| stock_analysis::time::parse_date(&bar.day).ok())
+        .collect::<Option<Vec<i32>>>()
+    else {
+        return Err((
+            "KERNEL_INPUT",
+            1,
+            "거래일을 해석할 수 없는 봉이 있어 셋업을 판정하지 않음".to_owned(),
+        ));
+    };
+    let bars = kernel_input(
+        &rows,
+        scale,
+        all_kernel_volume
+            .as_deref()
+            .map(|volumes| &volumes[basis_from..]),
+    )
+    .map_err(|why| ("KERNEL_INPUT", 1, why))?;
+    if bars.len() < LOOKBACK {
+        return Err((
+            "D1_HISTORY_SHORT",
+            i64::try_from(bars.len()).unwrap_or(i64::MAX),
+            format!(
+                "판정 봉까지 {LOOKBACK}봉이 있어야 판정(레이크와 같은 기준), 이 종목 {}봉",
+                bars.len()
+            ),
+        ));
+    }
+    let w = window(bars.len() - 1);
+    let hits = scan_cached(
+        &bars[w.clone()],
+        &days[w.clone()],
+        setup_money_floor(market),
+    );
+    Ok(LastBarScan {
+        bars: bars[w.clone()].to_vec(),
+        days: days[w].to_vec(),
+        hits,
+    })
 }
 
 // ── runner eligibility (module doc, "Eligibility") ──────────────────────────────
