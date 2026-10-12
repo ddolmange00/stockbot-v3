@@ -355,7 +355,7 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 - 머리: rel10 79b8bfe68은 맥북에서 실행 중이다. rel11 후보 27270deef(c2 818a45f5b, rs_benchmark 각인)는 그 위에 쌓아 두었다.
 
 **rel10·rel11 (05:xx)**
-- rel10 79b8bfe68(맥북 실행 중) = 088876cba5 + c2-decl 085acfbe3 + ec 617155a7d(E0618) + 2a 5e2d72d67(SB-50 9건, reducer·manage, coverage 문서, drain 진단) + c2 RS 생산자 c64883ff7(score-geometry.2026-10-13.3).
+- rel10 79b8bfe68(맥북 실행 중) = 88876cba5 + c2-decl 085acfbe3 + ec 617155a7d(E0618) + 2a 5e2d72d67(SB-50 9건, reducer·manage, coverage 문서, drain 진단) + c2 RS 생산자 c64883ff7(score-geometry.2026-10-13.3).
   - 시험 이름이 하나 바뀌었다: `an_x_break_confirmed_under_unknown_truth_is_sent_once_it_resolves` → `an_x_break_confirmed_under_an_unknown_leg_is_sent_at_once`.
 - rel11 593c731f6 = rel10 + 27270deef(c2 818a45f5b, rs_benchmark 각인 SB-56) + 2a 0b418d06f(SB-47 세션별 coverage, TR 생존은 그 세션 프레임만).
   - 0b418d06f 조건(리드): 맥북 stock-stream lib 시험과 Windows 게이트 clippy -D warnings가 통과해야 한다. 실패하면 이 병합만 뺀다(부모 27270deef).
