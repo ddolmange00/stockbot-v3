@@ -1413,6 +1413,40 @@ fn a_warn_filing_withdraws_the_resting_new_legs_but_not_the_lots_own_entry() {
     assert!(cancels(&kept).is_empty(), "{:?}", kept.outputs);
 }
 
+/// Review C2: a resting entry — the lot's own (the starter) and the main
+/// entry — is withdrawn `ENTRY_WINDOW_CLOSED` a minute before the regular
+/// session ends, not earlier: a `DAY` limit left resting would fill at the KR
+/// closing call's single price. Nor does a leg go out in that last minute.
+#[test]
+fn resting_entry_withdrawn_before_kr_closing_call() {
+    let mut lot = Lot::open();
+    let starter = lot.starter.clone();
+    lot.ack(&starter, kst(10, 0, 1));
+    let early = clock(&mut lot, kst(15, 18, 30));
+    assert!(cancels(&early).is_empty(), "{:?}", early.outputs);
+    let late = clock(&mut lot, kst(15, 19, 0));
+    assert_eq!(
+        cancels(&late),
+        vec![(starter, CancelReason::EntryWindowClosed)]
+    );
+
+    let mut lot = Lot::starter_filled();
+    let main = rest_main(&mut lot, kst(11, 0, 0));
+    let late = clock(&mut lot, kst(15, 19, 0));
+    assert_eq!(
+        cancels(&late),
+        vec![(main, CancelReason::EntryWindowClosed)]
+    );
+
+    let mut lot = Lot::starter_filled();
+    let held = lot.mark(9_948, kst(15, 19, 30));
+    assert_eq!(
+        holds(&held),
+        vec![(Cause::LadderLeg, HoldReason::SessionClosed)]
+    );
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+}
+
 /// The scenario invalidated after the starter: the planned rungs are
 /// written off and the starter leaves at the market.
 #[test]

@@ -535,12 +535,17 @@
 //! | resting buy | withdrawn when | reason |
 //! |---|---|---|
 //! | a ⑥.5 add | [`ADD_CLOSE_LEAD_NS`] before the regular session ends; the VI state not clear ("Pyramiding") | `ADD_WINDOW_CLOSED`, `ADD_VI_HALT` |
+//! | the lot's own entry (a single entry, a starter, a setup ladder's first tranche), the main entry | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — resting into the KR closing call auction it would fill at the call's single price, an entry in the call (review C2); the unfilled end returns the candidate to `WATCH` | `ENTRY_WINDOW_CLOSED` |
 //! | a ladder leg, the main entry, a ⑥.5 add | a 감자·유증 filing since the lot's entry ([`InstrumentGates::warn_freeze`], `STRATEGY.md` §4-1 약화 · §7-1c "불타기 동결"; the runner's add block holds every new send meanwhile) | `DISCLOSURE_WARN_FREEZE` |
 //!
-//! The lot's own entry — a single entry, a starter, a setup ladder's first
-//! tranche — is not a new leg: a warn filing does not refuse a first entry
-//! (A11 blocks the block five only), so withdrawing it would only fire the
-//! candidate again.
+//! Nor does a buy of a lot go out in that last minute or after it — every
+//! planned add holds `SESSION_CLOSED` there ([`add_gate`]). The planner's own
+//! entries (`plan.rs` gate 3) still go out in the whole `REGULAR` session; one
+//! sent in its last minute is withdrawn by the next clock.
+//!
+//! The lot's own entry is not a new leg: a warn filing does not refuse a
+//! first entry (A11 blocks the block five only), so withdrawing it would
+//! only fire the candidate again.
 //!
 //! # Not decided here
 //!
@@ -663,14 +668,22 @@ pub const MAIN_UNFILLED: &str = "MAIN_ENTRY_ENDED_UNFILLED";
 /// leg is a conditional claim and locks no cash (§6).
 pub const LEG_ARMING_BAND_BP: i64 = 100;
 
-/// How long before the regular session ends a ⑥.5 add stops going out and a
-/// working one is withdrawn, in ns: the KR closing call auction starts at
-/// 15:20 and a `DAY` limit resting into it could fill at its single price
-/// (2026-10-04 audit MUST-FIX 2). `[U]` prior — one minute, a cancel's round
-/// trip with room; the shadow venue has no `IOC` (`shadow_adapter.rs`
-/// `payload.tif`: the KR order body carries no time-in-force), so the add is
-/// a `DAY` limit withdrawn in time rather than an immediate-or-cancel.
+/// How long before the regular session ends a buy of a lot — a ⑥.5 add, a
+/// ladder leg, the main entry — stops going out and a resting one is
+/// withdrawn (the lot's own entry too: module doc, "Withdrawals"), in ns: the
+/// KR closing call auction starts at 15:20 and a `DAY` limit resting into it
+/// could fill at its single price (2026-10-04 audit MUST-FIX 2; review C2).
+/// `[U]` prior — one minute, a cancel's round trip with room; the shadow
+/// venue has no `IOC` (`shadow_adapter.rs` `payload.tif`: the KR order body
+/// carries no time-in-force), so the buy is a `DAY` limit withdrawn in time
+/// rather than an immediate-or-cancel.
 pub const ADD_CLOSE_LEAD_NS: i64 = 60 * 1_000_000_000;
+
+/// The detail of a buy held in the regular session's last
+/// [`ADD_CLOSE_LEAD_NS`] or after it (`SESSION_CLOSED`, [`add_gate`]).
+const LAST_MINUTE: &str = "a buy goes out in the REGULAR session only, and not in its last \
+                           minute: resting into the KR closing call auction it could fill at its \
+                           single price";
 
 /// The why_not marker of a trigger released because the frozen 1R had no
 /// share left for the main entry.
@@ -1111,6 +1124,14 @@ pub enum CancelReason {
     /// ladder leg, the main entry, a ⑥.5 add — and the lot is kept.
     #[serde(rename = "DISCLOSURE_WARN_FREEZE")]
     DisclosureWarnFreeze,
+    /// The lot's resting entry — a single entry, a starter, a setup ladder's
+    /// first tranche — or a starter's main entry is withdrawn
+    /// [`ADD_CLOSE_LEAD_NS`] before the regular session ends: a `DAY` limit
+    /// left resting would take part in the KR closing call auction and fill at
+    /// its single price — an entry in the call, which no planner makes (review
+    /// C2). Its unfilled end returns the candidate to `WATCH`.
+    #[serde(rename = "ENTRY_WINDOW_CLOSED")]
+    EntryWindowClosed,
 }
 
 impl CancelReason {
@@ -1127,6 +1148,7 @@ impl CancelReason {
             CancelReason::AddViHalt => "ADD_VI_HALT",
             CancelReason::EntryHoldWithdrawn => "ENTRY_HOLD_WITHDRAWN",
             CancelReason::DisclosureWarnFreeze => "DISCLOSURE_WARN_FREEZE",
+            CancelReason::EntryWindowClosed => "ENTRY_WINDOW_CLOSED",
         }
     }
 }
@@ -8214,9 +8236,10 @@ enum Added {
 /// the instrument's new-risk refusal (kill, pause, clock, A11), the lot's kill
 /// latch, stale truth or a stale market (15 min, `STRATEGY.md` §8), an
 /// unusable quote, the §5-1 X-3 VI hold (`vi.rs`: in a call, within 60 s of
-/// one, or unknown) — and, first of all, a decided §4-1 EXIT_BY_AVG: an
-/// invalidated scenario takes no new risk until the lot is closed. A
-/// protective exit is never judged here.
+/// one, or unknown), the regular session's last [`ADD_CLOSE_LEAD_NS`] and
+/// after it ([`LAST_MINUTE`]) — and, first of all, a decided §4-1
+/// EXIT_BY_AVG: an invalidated scenario takes no new risk until the lot is
+/// closed. A protective exit is never judged here.
 fn add_gate(
     lot: &ManagedLot,
     account: &AccountGates,
@@ -8258,7 +8281,13 @@ fn add_gate(
     }
     // `STRATEGY.md` §5-1 X-3: no new risk in a VI single-price call or the
     // 60 s after it, nor while the state is unknown (`vi.rs`).
-    vi_add_hold(judge.instrument.vi, judge.now_ns)
+    if let Some(held) = vi_add_hold(judge.instrument.vi, judge.now_ns) {
+        return Some(held);
+    }
+    if !judge.add_window_open {
+        return Some((HoldReason::SessionClosed, Some(LAST_MINUTE.to_owned())));
+    }
+    None
 }
 
 /// `ceil(notional × rate) + (qty − 1)`: the venue's `BUY` fee of the whole
@@ -9598,20 +9627,9 @@ fn pyramid_gate(
     if work.sell_working(lot) {
         return Ok(Some((HoldReason::ExitWorking, None)));
     }
+    // The regular session's last minute holds it in `add_gate` ([`LAST_MINUTE`]).
     if let Some(held) = add_gate(lot, account, judge) {
         return Ok(Some(held));
-    }
-    if !judge.add_window_open {
-        // The closing auction matches orders, but no entry is planned in it,
-        // and an add resting into it could fill at its single price.
-        return Ok(Some((
-            HoldReason::SessionClosed,
-            Some(
-                "an add, like an entry, goes out in the REGULAR session only, and not in its \
-                 last minute"
-                    .to_owned(),
-            ),
-        )));
     }
     match judge.instrument.book {
         None if !account.unquoted_adds => {
@@ -9905,9 +9923,10 @@ fn withdraw_losing_add(
 }
 
 /// The resting buys of `lot` the clock withdraws now, each with its reason
-/// (module doc, "Withdrawals"): a working ⑥.5 add before the closing call
-/// auction or while the VI state is not clear, and every working rung — a
-/// ladder leg, the main entry, a ⑥.5 add — under a §7-1c warn filing.
+/// (module doc, "Withdrawals"): the lot's own entry and the main entry before
+/// the closing call auction, a working ⑥.5 add then or while the VI state is
+/// not clear, and every working rung — a ladder leg, the main entry, a ⑥.5
+/// add — under a §7-1c warn filing.
 fn resting_withdrawals(
     lot: &ManagedLot,
     instrument: &InstrumentGates,
@@ -9915,7 +9934,18 @@ fn resting_withdrawals(
     now: i64,
 ) -> Vec<(String, CancelReason)> {
     let vi_held = vi_hold(instrument.vi, now).is_some();
-    lot.state
+    let entry = lot
+        .state
+        .entry()
+        .filter(|entry| entry.status() == RungStatus::Working && !window)
+        .map(|entry| {
+            (
+                entry.order_id().as_str().to_owned(),
+                CancelReason::EntryWindowClosed,
+            )
+        });
+    let rungs = lot
+        .state
         .ladder()
         .rungs()
         .iter()
@@ -9925,12 +9955,13 @@ fn resting_withdrawals(
                 _ if instrument.warn_freeze => CancelReason::DisclosureWarnFreeze,
                 RungKind::Pyramid if !window => CancelReason::AddWindowClosed,
                 RungKind::Pyramid if vi_held => CancelReason::AddViHalt,
+                RungKind::Main if !window => CancelReason::EntryWindowClosed,
                 _ => return None,
             };
             rung.order()
                 .map(|order| (order.order_id().as_str().to_owned(), reason))
-        })
-        .collect()
+        });
+    entry.into_iter().chain(rungs).collect()
 }
 
 /// Asks each of `orders` of `lot` to cancel under its reason.
