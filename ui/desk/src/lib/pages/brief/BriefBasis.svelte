@@ -5,6 +5,8 @@
    * as-of `header.export_as_of`(ui.briefing.v1). 생산자가 기준일보다 이전이라 판정한 원천(`stale_sources`)·머리줄 결함·
    * 생산자 불가는 호박 점 하나씩(Mark — 원천·날짜·사유는 올림·누름·포커스), 조회 실패는 [다시 시도].
    * 글자 폭이 바뀌어도 아래 칸이 밀리지 않게 한 줄 높이를 고정하고 줄 안에서만 접힌다.
+   * 세션 칸은 가장 긴 짧은 이름 짝("국장 시가호가 · 미장 종가호가")만큼 폭을 잡아 둔다 — 골격 → 글자로 바뀔 때 같은 줄의
+   * 기준일·기준·as-of 가 가로로 밀리지 않게(2026-10-11 perf-gate 1440 layout_shift, dy 0).
    */
   import { desk, retryTopic } from '../../data/client.svelte';
   import { currentError, describeError } from '../../data/protocol';
@@ -33,7 +35,7 @@
 </script>
 
 <p class="basis" aria-busy={header === null && !failed}>
-  <span class="it" use:tip={session?.text ?? null}>
+  <span class="it session" use:tip={session?.text ?? null}>
     {#if session === null}
       {#if marketSession.kind === 'error'}<span class="dim">세션 — 조회 실패</span>{:else}<Skeleton width="120px" height="12px" />{/if}
     {:else if session.kr === null}
@@ -82,6 +84,12 @@
     display: inline-flex;
     align-items: center;
     white-space: nowrap;
+  }
+
+  /* 가장 긴 짧은 이름 짝의 폭 — 설치본 화면 실측(2026-10-12, 1440·390 같음): 12px Pretendard 에서
+     "국장 시가호가 · 미장 종가호가" 158.6px = 13.22em, 여유를 두고 13.5em. 짧은 이름 표 = format.ts SESSION_LABEL. */
+  .session {
+    min-width: 13.5em;
   }
 
   .it + .it::before {
