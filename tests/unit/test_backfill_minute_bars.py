@@ -643,8 +643,15 @@ def test_a_universe_file_selects_the_minutes_the_runner_seeds_from(tmp_path: Pat
 HALTED, GAP, LISTED = "000020", "000030", "000040"
 
 
-def seed_daily_board(tmp_path: Path) -> None:
-    """KR_DAYS 의 일봉 보드(종목 100 + 시험 종목): HALTED 는 09-23 거래량 0 봉 · LISTED 는 09-23 상장."""
+#: 시험 분봉(`kr_minutes`)의 하루: 시가 1000 · 고가 1007 · 저가 999 · 15:30 종가 단일가 1002 — 일봉 보드가 같은
+#: 원주가 하루를 말해야 원주가 대조(SB-43)를 지난다.
+BOARD_PRICES = {"open": 1000, "high": 1007, "low": 999, "close": 1002}
+
+
+def seed_daily_board(tmp_path: Path, scale: int = 1) -> None:
+    """KR_DAYS 의 일봉 보드(종목 100 + 시험 종목): HALTED 는 09-23 거래량 0 봉 · LISTED 는 09-23 상장.
+
+    `scale` ≠ 1 = 보드가 분봉과 다른 가격 기준(분봉 = 일봉 × `scale`, 수정주가로 받은 분봉의 모양)."""
     from decimal import Decimal
 
     from stockbot_io.normalize.bars import bars_row, session_open_ns
@@ -652,7 +659,7 @@ def seed_daily_board(tmp_path: Path) -> None:
     def bar(symbol: str, day: date, volume: int) -> dict:
         return bars_row(
             instrument_id=symbol, market="KR", ts_ns=session_open_ns("KR", day.isoformat()),
-            prices={k: Decimal("1000") for k in ("open", "high", "low", "close")}, volume=volume,
+            prices={k: Decimal(v) / scale for k, v in BOARD_PRICES.items()}, volume=volume,
             turnover=volume * 1000 if volume else None, pit_available_at_ns=ns(datetime(2026, 9, 23, 0, 0, tzinfo=UTC)),
             quality="HEALTHY" if volume else "DEGRADED", source_id="krx_openapi",
         )  # fmt: skip
@@ -746,3 +753,111 @@ def test_a_session_whose_daily_board_is_not_in_yet_is_called_as_before(tmp_path:
         (r.url.params["FID_INPUT_ISCD"], r.url.params["FID_INPUT_DATE_1"]) for r in seen
     }
     assert code == job.EXIT_PARTIAL and summary["incomplete"] == 1
+
+
+# ── SB-43 / SB-43b ────────────────────────────────────────────────────────────────────────────────
+
+
+def test_a_closing_auction_labelled_after_the_close_is_moved_to_the_close_on_krx_only() -> None:
+    from stockbot_io.providers import kis_minute
+
+    def collected(*labels: str) -> dict:
+        return {label: ({"stck_cntg_hour": label}, None) for label in labels}
+
+    late = collected("151900", "153200", "160000")
+    assert kis_minute.closing_auction_relabel(late, "153000", "J") == "153200"
+    assert sorted(late) == ["151900", "153000", "160000"]
+    assert late["153000"][0]["stck_cntg_hour"] == "153200"  # the row itself is untouched
+    # a 15:30 row already there, a row past the window, NXT / the consolidated board: nothing moves
+    on_time = collected("153000", "153200")
+    assert (
+        kis_minute.closing_auction_relabel(on_time, "153000", "J") is None and "153200" in on_time
+    )
+    assert kis_minute.closing_auction_relabel(collected("154000"), "153000", "J") is None
+    for board in ("NX", "UN"):
+        nxt = collected("151900", "153200")
+        assert kis_minute.closing_auction_relabel(nxt, "153000", board) is None
+        assert "153200" in nxt and "153000" not in nxt
+    # only the first row inside the window is the auction
+    two = collected("153100", "153500")
+    assert kis_minute.closing_auction_relabel(two, "153000", "J") == "153100"
+    assert sorted(two) == ["153000", "153500"]
+
+
+def auction_late_handler(seen: list[httpx.Request]):
+    """`kr_handler`, but 005930's closing auction comes labelled 15:32 (KIS, SB-43b) and every request is J."""
+    inner = kr_handler(seen)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        response = inner(request)
+        if request.url.path == "/oauth2/tokenP":
+            return response
+        assert request.url.params["FID_COND_MRKT_DIV_CODE"] == "J"  # KRX only — never NXT/UN
+        body = response.json()
+        if request.url.params["FID_INPUT_ISCD"] == "005930":
+            for row in body["output2"]:
+                if row["stck_cntg_hour"] == "153000":
+                    row["stck_cntg_hour"] = "153200"
+        return httpx.Response(200, json=body)
+
+    return handler
+
+
+def test_a_closing_auction_labelled_15_32_lands_in_the_regular_session_even_before_the_after_market_ends(
+    tmp_path: Path,
+) -> None:
+    # 2026-09-23 16:30 KST: the after-market is not over, so extended rows are not kept — before the fix
+    # the 15:32 auction row (classified AFTER) was dropped and the regular session ended at 15:19.
+    now = ns(datetime(2026, 9, 23, 7, 30, tzinfo=UTC))
+    seen: list[httpx.Request] = []
+    code = run(
+        tmp_path,
+        "KR",
+        auction_late_handler(seen),
+        now,
+        KR_DAYS,
+        KR_CALENDAR,
+        ["--symbols", "005930"],
+    )
+    assert code == 0
+    day = date(2026, 9, 23)
+    got = read(tmp_path, "KR", day)
+    rows = sorted(
+        (r for r in got["rows"] if r["instrument_id"] == "005930"), key=lambda r: r["ts_ns"]
+    )
+    assert len(rows) == 380 and local_hm(rows[-1]["ts_ns"], KST) == "15:30"
+    auction = next(m for m in kr_minutes(day, "005930") if m["stck_cntg_hour"] == "153000")
+    assert rows[-1]["volume"] == int(auction["cntg_vol"]) and rows[-1]["close"] == int(
+        auction["stck_prpr"]
+    )
+    assert f"auction-relabel:M1:{day.isoformat()}:005930:153200" in got["source_revisions"]
+
+
+def test_a_day_off_the_raw_daily_close_is_not_written(tmp_path: Path) -> None:
+    # the board says the day closed at a tenth of what the minutes say: minutes on another price basis
+    seed_daily_board(tmp_path, scale=10)
+    now = ns(datetime(2026, 9, 23, 12, 0, tzinfo=UTC))
+    seen: list[httpx.Request] = []
+    code = run(tmp_path, "KR", kr_handler(seen), now, KR_DAYS, KR_CALENDAR, ["--symbols", "005930"])
+    summary = done_summary(tmp_path)
+    assert code == job.EXIT_PARTIAL
+    assert summary["basis_mismatch"] == len(KR_DAYS)
+    assert all(m.startswith("005930:") for m in summary["basis_mismatch_first"])
+    for day in KR_DAYS:
+        regular = tmp_path / "lake" / "bars" / "market=KR" / "tf=M1" / f"date={day.isoformat()}"
+        assert not regular.exists() or "005930" not in {
+            r["instrument_id"] for r in read(tmp_path, "KR", day)["rows"]
+        }
+
+
+def test_a_day_on_the_raw_daily_close_is_written(tmp_path: Path) -> None:
+    seed_daily_board(tmp_path)
+    now = ns(datetime(2026, 9, 23, 12, 0, tzinfo=UTC))
+    seen: list[httpx.Request] = []
+    code = run(tmp_path, "KR", kr_handler(seen), now, KR_DAYS, KR_CALENDAR, ["--symbols", "005930"])
+    assert code == 0 and done_summary(tmp_path)["basis_mismatch"] == 0
+    for day in KR_DAYS:
+        assert (
+            len([r for r in read(tmp_path, "KR", day)["rows"] if r["instrument_id"] == "005930"])
+            == 380
+        )
