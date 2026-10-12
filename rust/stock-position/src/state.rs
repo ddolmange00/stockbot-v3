@@ -33,7 +33,7 @@
 //!
 //! A mismatch is [`PositionError::ScaleMismatch`], never a silent rescale.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::{Fixed, Money, Price, Qty, RoundMode};
@@ -2092,6 +2092,11 @@ pub struct PositionState {
     pending: FillLedger,
     /// Capital actions applied to the lot, oldest first (LIVE-12, [`BasisRebase`]).
     rebases: Vec<BasisRebase>,
+    /// Buy orders of this lot whose acknowledgement was lost while it held
+    /// shares (SB-50, `STRATEGY.md` §14): the lot stays managed, every sell
+    /// up to the confirmed shares goes, no new buy does until each resolves.
+    /// Empty everywhere else, and then omitted from the wire.
+    unknown_buys: BTreeSet<OrderId>,
     last_event_seq: OrderingKey,
 }
 
@@ -2131,6 +2136,10 @@ struct PositionStateWire {
     /// while empty, so such a lot's bytes do not change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rebases: Vec<BasisRebase>,
+    /// Absent before SB-50 and omitted while empty, so a lot without an
+    /// unknown buy keeps its bytes (and every replay digest over them).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unknown_buys: BTreeSet<OrderId>,
     last_event_seq: OrderingKey,
 }
 
@@ -2159,6 +2168,7 @@ impl From<PositionState> for PositionStateWire {
             fills: state.fills,
             pending: state.pending,
             rebases: state.rebases,
+            unknown_buys: state.unknown_buys,
             last_event_seq: state.last_event_seq,
         }
     }
@@ -2191,6 +2201,7 @@ impl TryFrom<PositionStateWire> for PositionState {
             fills: wire.fills,
             pending: wire.pending,
             rebases: wire.rebases,
+            unknown_buys: wire.unknown_buys,
             last_event_seq: wire.last_event_seq,
         };
         state.check_restored()?;
@@ -2328,6 +2339,7 @@ impl PositionState {
             fills: FillLedger::new(),
             pending: FillLedger::new(),
             rebases: Vec::new(),
+            unknown_buys: BTreeSet::new(),
             last_event_seq: opened_at_seq,
         };
         crate::safety::check_state_wellformed(&state)?;
@@ -2518,6 +2530,7 @@ impl PositionState {
             fills: FillLedger::new(),
             pending: FillLedger::new(),
             rebases: Vec::new(),
+            unknown_buys: BTreeSet::new(),
             last_event_seq: opened_at_seq,
         };
         crate::safety::check_state_wellformed(&state)?;
@@ -2977,6 +2990,26 @@ impl PositionState {
     pub(crate) fn with_rebases(&self, rebases: Vec<BasisRebase>) -> PositionState {
         PositionState {
             rebases,
+            ..self.clone()
+        }
+    }
+
+    /// The lot's buy orders whose acknowledgement was lost while it held
+    /// shares (SB-50); empty when none.
+    pub fn unknown_buys(&self) -> &BTreeSet<OrderId> {
+        &self.unknown_buys
+    }
+
+    /// Whether a buy of this lot is unknown (SB-50): no new buy until it
+    /// resolves.
+    pub fn has_unknown_buy(&self) -> bool {
+        !self.unknown_buys.is_empty()
+    }
+
+    /// The reducer's, never a policy's (`check_policy_scope`).
+    pub(crate) fn with_unknown_buys(&self, unknown_buys: BTreeSet<OrderId>) -> PositionState {
+        PositionState {
+            unknown_buys,
             ..self.clone()
         }
     }

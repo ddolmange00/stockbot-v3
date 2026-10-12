@@ -37,6 +37,10 @@ code_enum! {
         /// §14 / IMP-40 §11: while broker truth is unknown, quantity, cost
         /// basis and reservations are frozen and no order intent is emitted.
         UnknownRecoveryFrozen => "UNKNOWN_RECOVERY_FROZEN",
+        /// §14 SB-50: while a buy of a held lot is unknown, every sell up to
+        /// the confirmed shares goes and no new buy (entry, rung, pyramid,
+        /// re-arm) does.
+        UnknownBuyPending => "UNKNOWN_BUY_PENDING",
         /// §1 / §7-3: `ACCUMULATE → SWING` downgrade is forbidden.
         SleeveDowngrade => "SLEEVE_DOWNGRADE",
         /// §7-3: promotion while the position is losing is forbidden.
