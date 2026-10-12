@@ -18,7 +18,7 @@
 //! | base | conditions (all) | pivot `E` | `X` |
 //! |---|---|---|---|
 //! | VCP | contractions = the swing pairs `H → L` from `H0` (plus a trailing `H` whose pullback the zigzag has not confirmed yet: its low = the lowest low since), 2–6 of them; depths `(H − L) / H`: at most one rise over the previous depth, and that within 15 %, the last two strictly decreasing (decision a), the last ≤ 10 % and ≤ 0.75 × the first; the last contraction's median volume ≤ 0.85 × the base's; no bar under the last low after it | the last contraction's high | the last contraction's low |
-//! | cup with handle | left rim `H0`; cup low = the lowest low after it to the right rim; right rim = the last swing high after the cup low within 10 % under `H0`; cup ≥ 35 bars rim to rim, depth 12–33 %; handle = the bars after the right rim, ≥ 5 of them, depth ≤ 15 % and ≤ half the cup's, low in the cup's upper half; handle median volume ≤ 0.85 × the cup's | the right rim | the handle low |
+//! | cup with handle | left rim `H0`; cup low = the lowest low after it; right rim = the highest high after the cup low (not a confirmed swing — a shallow handle never confirms one), within 10 % under `H0`; cup ≥ 35 bars rim to rim, depth 12–33 %; handle = the bars after the right rim, ≥ 5 of them, depth ≤ 15 % and ≤ half the cup's, low in the cup's upper half; handle median volume ≤ 0.85 × the cup's | the right rim | the handle low |
 //! | flat base | the bars from `H0`, ≥ 25 of them, within 15 % of `H0`; `H0` ≥ 1.30 × the swing low before it; the last 10 bars' median volume ≤ 0.85 × the base's | `H0` | the base low |
 //! | double bottom (O'Neil base in an uptrend, decision b) | swings `H0 → L1 → M → L2`, `L2` the last swing; `H0` ≥ 1.30 × the swing low before it; depth `(H0 − min(L1, L2)) / H0` ≤ 33 %; `M` under `H0`; a shakeout `L2 < L1` allowed within 3 % and recorded; the `M → L2` leg's median volume under the `H0 → L1` leg's; close over SMA200 and SMA200 not under its value 20 sessions earlier; no bar under `L2` after it | `M` (the middle peak) | `min(L1, L2)` |
 //!
@@ -233,32 +233,29 @@ pub fn vcp(structure: &[Ohlcv]) -> Result<Base, Reasons> {
     })
 }
 
-/// Cup with handle (module doc).
+/// Cup with handle (module doc). The right rim is **not** a confirmed swing: a handle shallower
+/// than the zigzag's threshold (4 % or 2 ATR) never confirms one, and O'Neil's handle is often
+/// that shallow — so the rim is the highest high after the cup's low (the lowest low after `H0`).
 pub fn cup_with_handle(structure: &[Ohlcv]) -> Result<Base, Reasons> {
     let s = swings(structure);
     let k0 = base_start(structure, &s).map_err(|r| vec![r])?;
     let (left_at, _, left) = s.all[k0];
-    // The right rim: the last swing high after the cup's low within the tolerance under the left.
-    let rim = s.all[k0 + 1..]
-        .iter()
-        .rev()
-        .find(|(at, kind, price)| {
-            *kind == Kind::High && *at > left_at && *price >= left * (1.0 - CUP_RIM_TOLERANCE)
-        })
-        .copied();
-    let Some((right_at, _, right)) = rim else {
-        return Err(vec!["no_right_rim"]);
-    };
-    let Some((cup_low, cup_low_at)) = structure[left_at + 1..right_at].iter().enumerate().fold(
-        None,
-        |best: Option<(f64, usize)>, (i, b)| match best {
-            Some((low, _)) if low <= b.low => best,
-            _ => Some((b.low, left_at + 1 + i)),
-        },
-    ) else {
+    let Some((cup_low, cup_low_at)) = min_low_at(structure, left_at + 1) else {
         return Err(vec!["no_cup"]);
     };
+    let Some((right, right_at)) = structure.iter().enumerate().skip(cup_low_at + 1).fold(
+        None,
+        |best: Option<(f64, usize)>, (i, b)| match best {
+            Some((high, _)) if high >= b.high => best,
+            _ => Some((b.high, i)),
+        },
+    ) else {
+        return Err(vec!["no_right_rim"]);
+    };
     let mut reasons = Reasons::new();
+    if right < left * (1.0 - CUP_RIM_TOLERANCE) {
+        reasons.push("right_rim_too_low");
+    }
     let depth = (left - cup_low) / left;
     if right_at - left_at < CUP_MIN_BARS {
         reasons.push("cup_too_short");
