@@ -257,7 +257,7 @@
   .cap i {
     flex: none;
     height: 6px;
-    border-radius: 3px;
+    border-radius: var(--r-chip);
     background: var(--ink3);
     opacity: 0.5;
   }

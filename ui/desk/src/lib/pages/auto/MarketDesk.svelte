@@ -708,7 +708,7 @@
     font: 600 var(--fs-13) / 1 var(--f-mono);
     background: var(--bg);
     border: 1px solid var(--ink2);
-    border-radius: 14px;
+    border-radius: 999px;
   }
 
   .station.empty .count {

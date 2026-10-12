@@ -522,7 +522,7 @@
       flex: none;
       width: auto;
       border: 1px solid var(--line);
-      border-radius: 16px;
+      border-radius: 999px;
       padding: 4px 10px;
     }
 

@@ -376,14 +376,14 @@
   .track {
     height: 6px;
     background: var(--s2);
-    border-radius: 3px;
+    border-radius: var(--r-chip);
   }
 
   .hit {
     display: block;
     height: 100%;
     background: var(--ink2);
-    border-radius: 3px;
+    border-radius: var(--r-chip);
   }
 
   .why {

@@ -188,7 +188,7 @@
   .split {
     display: flex;
     height: 6px;
-    border-radius: 3px;
+    border-radius: var(--r-chip);
     background: var(--s2);
     overflow: hidden;
   }

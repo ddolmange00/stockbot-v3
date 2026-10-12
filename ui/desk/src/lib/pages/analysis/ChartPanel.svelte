@@ -553,7 +553,7 @@
     gap: 6px;
     height: 34px;
     padding: 0 10px;
-    border-radius: 6px;
+    border-radius: var(--r-panel);
     font-size: var(--fs-13);
     color: var(--ink2);
     transition:
@@ -642,7 +642,7 @@
     gap: 12px;
     height: 34px;
     padding: 0 10px;
-    border-radius: 6px;
+    border-radius: var(--r-panel);
     font-size: var(--fs-13);
     color: var(--ink2);
     text-align: left;

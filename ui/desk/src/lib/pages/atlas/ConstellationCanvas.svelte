@@ -782,7 +782,7 @@
     padding: 6px 8px;
     background: var(--s2);
     border: 1px solid var(--line2);
-    border-radius: 6px;
+    border-radius: var(--r-panel);
     font-size: var(--fs-12);
     color: var(--ink2);
     pointer-events: none;

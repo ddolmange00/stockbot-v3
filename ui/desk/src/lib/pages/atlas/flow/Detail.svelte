@@ -366,7 +366,7 @@
     position: absolute;
     top: 5px;
     height: 12px;
-    border-radius: 3px;
+    border-radius: var(--r-chip);
     transition:
       left 360ms var(--ease),
       width 360ms var(--ease);
