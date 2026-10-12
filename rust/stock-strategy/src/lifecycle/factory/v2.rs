@@ -141,10 +141,32 @@ pub struct MomentumAnchor {
     pub invalidation: Price,
     /// The ATR the cushion is measured in (the package's intraday TF).
     pub stop_atr: AtrValue,
+    /// Where `stop_atr` came from: the M3 ATR14, or the D1 ATR when the M3
+    /// bars were too few (02, 2026-10-13 — stated, never silent).
+    pub atr_source: MomAtrSource,
     /// The trigger bar's completion (PIT).
     pub observed_at_ns: i64,
     /// The session's close: an unfilled `PB-MOM` scenario expires there.
     pub session_close_ns: i64,
+}
+
+/// Where a `PB-MOM` anchor's cushion ATR came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MomAtrSource {
+    /// The M3 ATR14 (the previous session's M3 bars and today's).
+    M3,
+    /// Too few M3 bars: the D1 ATR14 (`MOM_ATR_D1_FALLBACK`).
+    D1Fallback,
+}
+
+impl MomAtrSource {
+    /// Stable code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            MomAtrSource::M3 => "M3",
+            MomAtrSource::D1Fallback => "MOM_ATR_D1_FALLBACK",
+        }
+    }
 }
 
 /// A setup pair's stage: its first playbook, or `PB-BRK-PB` once the D1 close
@@ -269,6 +291,8 @@ pub struct PlaybookScenario {
     pub entry_unreachable: bool,
     /// `PULL` on T4: the legs; `None` for every other scenario.
     pub legs: Option<LegPlan>,
+    /// `MOM`: where the cushion ATR came from; `None` for a setup scenario.
+    pub mom_atr_source: Option<MomAtrSource>,
 }
 
 /// `SETUP_SCENARIO_FACTORY_V2@1.0.0` (module doc) for `candidate`.
@@ -501,6 +525,10 @@ fn v2_facts(
         stale_breakout,
         entry_unreachable: unreachable,
         legs,
+        mom_atr_source: match &inputs.source {
+            V2Source::Momentum(anchor) => Some(anchor.atr_source),
+            V2Source::Setup { .. } => None,
+        },
     })
 }
 

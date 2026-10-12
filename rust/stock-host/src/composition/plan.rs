@@ -436,7 +436,7 @@ use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
 use stock_strategy::lifecycle::CandidateRegistry;
-use stock_strategy::playbook::score::{Grade as ScoreGrade, ScoreCard};
+use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
 use stock_strategy::registry::policy::{
     DiscoveryKind, DiscoveryRule, EntryArchetype, X_MODEL_TRANCHE,
@@ -775,9 +775,11 @@ pub struct InstrumentFacts {
     /// draft) or no fixed limit (US).
     pub upper_limit: Option<Price>,
     /// The playbook score's indicator readings the runner states (STR-32
-    /// §0-2, `stock_strategy::playbook::score`), by indicator id; `None` = the
-    /// producer does not know. A row nobody states is `NOT_SUPPLIED` — never 0.
-    pub score_inputs: Vec<(&'static str, Option<Statistic>)>,
+    /// §0-2, `stock_strategy::playbook::score`), by indicator id: the value, or
+    /// why its producer cannot state one (a cause code — `D1_HISTORY_SHORT`,
+    /// `RANK_STALE`, … — 정민님 2026-10-13 04:1x "모르면 원인을 정확히"). A
+    /// table row nobody states is `NO_PRODUCER` on the link — never 0.
+    pub score_inputs: Vec<(&'static str, Result<Statistic, &'static str>)>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -3300,32 +3302,48 @@ pub(super) fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
 /// The draft's playbook score card (STR-32 §0-2): its setup pair's playbook
 /// scored on the runner's indicator readings; `None` for a draft without a
 /// pair, or a playbook §0-2 has no table for (PB-RET, PB-EVT — the base risk).
-fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<ScoreCard> {
+fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<PlaybookCard> {
     let setup = entry.setup.as_ref()?;
     let (code, timing) = *SETUP_TIMINGS.get(setup.catalog)?;
     let playbook = stock_strategy::playbook::of_pair(code, timing)?;
     let inputs: Vec<(&str, Option<f64>)> = facts
         .score_inputs
         .iter()
-        .map(|(id, value)| (*id, value.map(|value| value.0)))
+        .map(|(id, value)| (*id, value.as_ref().ok().map(|value| value.0)))
+        .collect();
+    let causes = facts
+        .score_inputs
+        .iter()
+        .filter_map(|(id, value)| value.as_ref().err().map(|cause| (*id, *cause)))
         .collect();
     stock_strategy::playbook::score::score(playbook, &inputs)
+        .map(|card| PlaybookCard { card, causes })
+}
+
+/// A draft's score card and why each unknown row is unknown.
+struct PlaybookCard {
+    card: ScoreCard,
+    /// `(indicator id, cause code)` of every reading the runner stated as
+    /// missing.
+    causes: Vec<(&'static str, &'static str)>,
 }
 
 /// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
 /// without a card. Rounds down, as the kernel.
-fn tiered(card: Option<&ScoreCard>, base: u32) -> u32 {
+fn tiered(card: Option<&PlaybookCard>, base: u32) -> u32 {
     card.map_or(base, |card| {
-        u32::try_from(card.apply_tier(base)).unwrap_or(u32::MAX)
+        u32::try_from(card.card.apply_tier(base)).unwrap_or(u32::MAX)
     })
 }
 
 /// A sized request with its playbook card on the `CAPITAL_DECISION` link:
 /// `score_grade_<a|b|c|d>` = 1, `risk_tier_ppm`, `score_ppm` (absent without a
 /// known row), `score_coverage_ppm`, `score_coverage_low` = 1 under half
-/// coverage, and each known indicator's `score_f_<id>` (its normalized
-/// reading, ppm).
-fn with_card(judged: Judged, card: Option<&ScoreCard>) -> Judged {
+/// coverage, each known indicator's `score_f_<id>` (its normalized reading,
+/// ppm), and for every row not known `score_missing_<id>__<CAUSE>` = 1 — the
+/// producer's cause code, `NO_PRODUCER` for a row nobody states, `NON_FINITE`
+/// or `DUPLICATE` for a reading the kernel set aside.
+fn with_card(judged: Judged, card: Option<&PlaybookCard>) -> Judged {
     let Some(card) = card else {
         return judged;
     };
@@ -3337,7 +3355,8 @@ fn with_card(judged: Judged, card: Option<&ScoreCard>) -> Judged {
     })
 }
 
-fn card_record(card: &ScoreCard, evidence: &mut Vec<(Cow<'static, str>, i128, u8)>) {
+fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128, u8)>) {
+    let PlaybookCard { card, causes } = card;
     let grade = match card.grade {
         ScoreGrade::A => "score_grade_a",
         ScoreGrade::B => "score_grade_b",
@@ -3364,7 +3383,22 @@ fn card_record(card: &ScoreCard, evidence: &mut Vec<(Cow<'static, str>, i128, u8
                 i128::from(f_ppm),
                 6,
             ));
+            continue;
         }
+        let cause = match reading.status {
+            IndicatorStatus::NotSupplied => "NO_PRODUCER",
+            IndicatorStatus::NonFinite => "NON_FINITE",
+            IndicatorStatus::Duplicate => "DUPLICATE",
+            IndicatorStatus::Unknown | IndicatorStatus::Known => causes
+                .iter()
+                .find(|(id, _)| *id == reading.id)
+                .map_or("UNKNOWN", |(_, cause)| *cause),
+        };
+        evidence.push((
+            format!("score_missing_{}__{cause}", reading.id).into(),
+            1,
+            0,
+        ));
     }
 }
 

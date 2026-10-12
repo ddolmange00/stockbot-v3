@@ -336,7 +336,7 @@ use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::intraday::session_elapsed_ns;
 use stock_data::resample::session_interval;
 use stock_data::screen::setups::Timing;
-use stock_data::structure::{breakout_geometry, setup_entry};
+use stock_data::structure::{breakout_geometry, playbook_entry, setup_entry};
 use stock_domain::abi::SemanticAbiV1;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
@@ -369,6 +369,7 @@ use stock_strategy::lifecycle::{
     EntryAction, EntryMove, EntryStep, LifecycleError, ScenarioFactory, ScenarioFacts,
     ScenarioRefusal, WaitReason, on_candidate_ready, step_entry,
 };
+use stock_strategy::playbook::Playbook;
 use stock_strategy::policy_params::{EntryHold, PositionPolicyParams};
 use stock_strategy::registry::capability::{
     CapabilityGate, CapabilityId, CapabilityRegistry, FEATURE_FAMILY, RuntimeCapability,
@@ -424,6 +425,12 @@ const SETUP_INPUTS: [&str; 5] = [
     SETUP_X_BROKEN,
     SETUP_HOLD,
 ];
+/// A `PB-MOM` candidate's inputs ([`mom_slot`], STR-32 §3; 02's
+/// `S11_INTRADAY_MOMENTUM`).
+const MOM_ARM: &str = "mom_arm";
+const MOM_FIRE: &str = "mom_fire";
+const MOM_X_BROKEN: &str = "mom_x_broken";
+const MOM_INPUTS: [&str; 3] = [MOM_ARM, MOM_FIRE, MOM_X_BROKEN];
 
 /// Rule id leading every read-set digest.
 const READ_SET_RULE: &str = "scan_read_set.v1";
@@ -2609,6 +2616,20 @@ fn scenario_slot(
             "a candidate-scoped input without the candidate's scenario",
         )));
     };
+    if MOM_INPUTS.contains(&identifier) {
+        return mom_slot(
+            package,
+            identifier,
+            capability,
+            timeframe,
+            requirement,
+            record,
+            scenario,
+            ready_at_ns,
+            context,
+            quality,
+        );
+    }
     if SETUP_INPUTS.contains(&identifier) {
         return setup_slot(
             package,
@@ -2766,6 +2787,37 @@ fn setup_slot(
     let session = session_position(context, ready_at_ns);
     let since_ready = since_ready_lane(context, timeframe, trigger_lane)?;
     let kernel = |error| refused("SETUP_ENTRY_REFUSED", error);
+    // STR-32 WP3: a package pinning SETUP_SCENARIO_FACTORY_V2 arms and fires by
+    // its playbook's trigger table (`stock_data::structure::playbook_entry`) —
+    // one definition + one confirmation — on the price lane (`timeframe`, the
+    // package's `entry.price_tf`) and the confirmation lane (`entry.confirm_tf`).
+    if (identifier == SETUP_ARM || identifier == SETUP_FIRE)
+        && ScenarioFactory::of(&package.ir) == Ok(ScenarioFactory::SetupV2)
+    {
+        let Some(verdict) = playbook_verdict(
+            package,
+            &rule,
+            setup,
+            timing,
+            &kernel_scenario,
+            trigger_lane,
+            d1,
+            session,
+            context,
+        )?
+        else {
+            return Ok(missing());
+        };
+        let value = if identifier == SETUP_ARM {
+            verdict.arm
+        } else {
+            verdict.fire
+        };
+        return Ok(InputSlot {
+            value: Some(Value::Bool(value)),
+            quality: worse_of(quality, latest.provenance.quality),
+        });
+    }
     let value = if identifier == SETUP_X_BROKEN {
         let held = setup_entry::Held {
             trigger: &since_ready[..],
@@ -2811,6 +2863,214 @@ fn setup_slot(
         value: Some(Value::Bool(value)),
         quality: worse_of(quality, latest.provenance.quality),
     })
+}
+
+/// A `PB-MOM` candidate's inputs (STR-32 §3, `playbook_entry::Rule::Mom`):
+/// `mom_arm` = `mom_fire` = a completed price-lane bar that began at or after
+/// the anchor's trigger bar closed at or over `E`, under the rule's chase cap;
+/// `mom_x_broken` = `setup_entry::x_broken` (a completed D1 close under
+/// `X × (1 − b)` or a price-lane low at or under `H`, since ready). The anchor
+/// bar is the one that ended at the candidate's discovery instant (02's
+/// `observed_at` = the trigger bar's start + one price bar). `None` = `MISSING`.
+#[allow(clippy::too_many_arguments)]
+fn mom_slot(
+    package: &Package,
+    identifier: &str,
+    capability: &CapabilityId,
+    timeframe: Timeframe,
+    requirement: &NormalizedCapabilityRequirement,
+    record: &CandidateRecord,
+    scenario: &ScenarioEnvelope,
+    ready_at_ns: i64,
+    context: &Context<'_>,
+    quality: Quality,
+) -> Result<InputSlot, PlanFailure> {
+    let Some(latest) = own_bar(
+        capability,
+        timeframe,
+        requirement,
+        context.view,
+        context.bars,
+    )?
+    else {
+        return Ok(missing());
+    };
+    let coordinates = scenario.coordinates();
+    let (Some(invalidation), Some(hard_stop)) = (coordinates.structure_floor(), coordinates.stop())
+    else {
+        return Err(refused(
+            "MOM_SCENARIO_INCOMPLETE",
+            format!("{identifier} on a scenario without its invalidation line or hard stop"),
+        ));
+    };
+    let params = stock_strategy::position_policy_params(&package.ir).ok();
+    let model = params
+        .as_ref()
+        .and_then(|params| params.invalidation_model());
+    let (Some(buffer_bp), Some(cushion_ppm)) = (
+        model.map(|v3| v3.invalidation_confirm_buffer_bps()),
+        model
+            .map(|v3| v3.hard_stop_cushion_atr_ppm())
+            .filter(|cushion| *cushion > 0),
+    ) else {
+        return Err(refused(
+            "MOM_SCENARIO_INCOMPLETE",
+            format!("{identifier} on a package without the invalidation model"),
+        ));
+    };
+    let price = completed_lane(context, timeframe)?;
+    let d1 = completed_lane(context, Timeframe::D1)?;
+    let session = session_position(context, ready_at_ns);
+    let kernel = |error| refused("PLAYBOOK_ENTRY_REFUSED", error);
+    let scenario = setup_entry::Scenario {
+        entry: coordinates.entry(),
+        invalidation,
+        hard_stop,
+        ready_at_ns,
+        buffer_bp,
+    };
+    let value = if identifier == MOM_X_BROKEN {
+        let since = price.partition_point(|bar| bar.ts_ns() < ready_at_ns);
+        let held = setup_entry::Held {
+            trigger: &price[since..],
+            d1,
+            session,
+        };
+        setup_entry::x_broken(&scenario, &held).map_err(kernel)?
+    } else {
+        let width = interval_ns(timeframe).unwrap_or(60_000_000_000);
+        let anchor_bar_ns = record.created().occurred_at_ns() - width;
+        let cushion = i128::from(invalidation.raw()) - i128::from(hard_stop.raw());
+        let atr_raw = i64::try_from(cushion * 1_000_000 / i128::from(cushion_ppm))
+            .map_err(|_| refused("PLAYBOOK_ENTRY_REFUSED", "the ATR leaves i64"))?;
+        let rule = package
+            .ir
+            .discovery
+            .policy_ref
+            .as_ref()
+            .and_then(DiscoveryRule::of);
+        let lines = playbook_entry::Lines {
+            entry: coordinates.entry(),
+            invalidation,
+            hard_stop,
+            atr: Price::new(atr_raw, coordinates.entry().scale())
+                .map_err(|error| refused("PLAYBOOK_ENTRY_REFUSED", error))?,
+            ready_at_ns,
+            buffer_bp,
+            chase_bp: rule
+                .and_then(DiscoveryRule::entry_archetype)
+                .map_or(0, |archetype| archetype.cap_bp()),
+        };
+        let lanes = playbook_entry::Lanes {
+            price,
+            confirm: &[],
+            d1,
+            session,
+        };
+        playbook_entry::decide(playbook_entry::Rule::Mom { anchor_bar_ns }, &lines, &lanes)
+            .map_err(kernel)?
+            .map(|verdict| {
+                if identifier == MOM_ARM {
+                    verdict.arm
+                } else {
+                    verdict.fire
+                }
+            })
+    };
+    let Some(value) = value else {
+        return Ok(missing());
+    };
+    Ok(InputSlot {
+        value: Some(Value::Bool(value)),
+        quality: worse_of(quality, latest.provenance.quality),
+    })
+}
+
+/// The playbook trigger table's verdict for a V2 candidate (STR-32 §2, §0-1):
+/// the pair's playbook picks the rule (PB-PULL on T4 rests at `E`, on another
+/// timing waits for the M5 reclaim; PB-BRK one M1 close over `E`; PB-RET the
+/// M5 retest hold; PB-REV the reclaim; PB-EVT its STR-31 timing); the D1 ATR
+/// is read back from the scenario's cushion `X − H` (the factory's
+/// `hard_stop_cushion_atr` × ATR, rounded up — the profile ladder reads it the
+/// same way); the chase cap is the rule's archetype's (0 on T4). The
+/// confirmation lane is cut to the current regular session after ready. `None`
+/// = the bars cannot decide. PB-BRK-PB and PB-MOM need the scenario's stage and
+/// anchor, which the V2 factory states but the record does not carry yet: a
+/// BRK pair fires as PB-BRK until then.
+#[allow(clippy::too_many_arguments)]
+fn playbook_verdict(
+    package: &Package,
+    rule: &DiscoveryRule,
+    setup: &'static str,
+    timing: Timing,
+    scenario: &setup_entry::Scenario,
+    price: &[Bar],
+    d1: &[Bar],
+    session: Option<setup_entry::SessionPosition>,
+    context: &Context<'_>,
+) -> Result<Option<playbook_entry::Verdict>, PlanFailure> {
+    let kernel = |error| refused("PLAYBOOK_ENTRY_REFUSED", error);
+    let entry_rule = match stock_strategy::playbook::of_pair(setup, timing) {
+        Some(Playbook::Pull) if timing == Timing::LimitAtLine => playbook_entry::Rule::PullLimit,
+        Some(Playbook::Pull) => playbook_entry::Rule::PullReclaim,
+        Some(Playbook::Brk | Playbook::BrkPb) => playbook_entry::Rule::Brk,
+        Some(Playbook::Ret) => playbook_entry::Rule::Ret,
+        Some(Playbook::Rev) => playbook_entry::Rule::Rev,
+        Some(Playbook::Evt) => playbook_entry::Rule::Evt(timing),
+        Some(Playbook::Mom) | None => {
+            return Err(refused(
+                "PLAYBOOK_UNKNOWN",
+                format!("{setup} {} has no setup playbook", timing.code()),
+            ));
+        }
+    };
+    let cushion_ppm = stock_strategy::position_policy_params(&package.ir)
+        .ok()
+        .and_then(|params| {
+            params
+                .invalidation_model()
+                .map(|v3| v3.hard_stop_cushion_atr_ppm())
+        })
+        .filter(|cushion| *cushion > 0)
+        .ok_or_else(|| {
+            refused(
+                "SETUP_SCENARIO_INCOMPLETE",
+                "a V2 package without its hard_stop_cushion_atr",
+            )
+        })?;
+    let cushion = i128::from(scenario.invalidation.raw()) - i128::from(scenario.hard_stop.raw());
+    let atr_raw = i64::try_from(cushion * 1_000_000 / i128::from(cushion_ppm))
+        .map_err(|_| refused("PLAYBOOK_ENTRY_REFUSED", "the ATR leaves i64"))?;
+    let atr = Price::new(atr_raw, scenario.entry.scale())
+        .map_err(|error| refused("PLAYBOOK_ENTRY_REFUSED", error))?;
+    let chase_bp = match timing {
+        Timing::LimitAtLine => 0,
+        _ => rule
+            .entry_archetype()
+            .map_or(0, |archetype| archetype.cap_bp()),
+    };
+    let confirm_tf = package.ir.entry.confirm_tf.unwrap_or(Timeframe::M5);
+    let confirm_all = completed_lane(context, confirm_tf)?;
+    let since = session.map_or(i64::MAX, |session| {
+        session.open_ns.max(scenario.ready_at_ns)
+    });
+    let start = confirm_all.partition_point(|bar| bar.ts_ns() < since);
+    let lines = playbook_entry::Lines {
+        entry: scenario.entry,
+        invalidation: scenario.invalidation,
+        hard_stop: scenario.hard_stop,
+        atr,
+        ready_at_ns: scenario.ready_at_ns,
+        buffer_bp: scenario.buffer_bp,
+        chase_bp,
+    };
+    let lanes = playbook_entry::Lanes {
+        price,
+        confirm: &confirm_all[start..],
+        d1,
+        session,
+    };
+    playbook_entry::decide(entry_rule, &lines, &lanes).map_err(kernel)
 }
 
 /// The T4 entry hold of one candidate (`plan/impl/STR-31-setups.md` v1.15-b
