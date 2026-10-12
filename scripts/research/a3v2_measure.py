@@ -2,6 +2,8 @@
 rejected (lead 46 2026-10-13, after the MacBook pre-check found no A3 double bottom or flat base in the synthetic corpus).
 
     C:\\stock\\venv-dev\\Scripts\\python.exe -X utf8 -I scripts\\research\\a3v2_measure.py measure [--every 10]
+    C:\\stock\\venv-dev\\Scripts\\python.exe -X utf8 -I scripts\\research\\a3v2_measure.py scan --market US [--every 10]
+    C:\\stock\\venv-dev\\Scripts\\python.exe -X utf8 -I scripts\\research\\a3v2_measure.py measure --market US [--every 10]
     C:\\stock\\venv-dev\\Scripts\\python.exe -X utf8 -I scripts\\research\\a3v2_measure.py fixture [--per 20]
 
 * **Mirror:** `stock_data::screen::patterns::bases_v2` (branch str32-confirm a068c054) and the trend-template gate of
@@ -14,6 +16,11 @@ rejected (lead 46 2026-10-13, after the MacBook pre-check found no A3 double bot
   `E × 1.03` (A3's chase cap 300 bp). READY = `(E − close) ≤ 0.5 ATR` and close ≤ `E × 1.03`, or fired (close > E).
 * **Sample:** E1′'s own member stock-days (`data/research/l2-e1p/scan/scan_KR_*.members.parquet`, rule `.4`, the A3
   definitions `.5` kept), every `--every`-th session; `.4`/`.5` hits = E1′'s A3 rows on the same stock-days.
+* **US** (lead 46 2026-10-13: KR and US both): E1′ has no US scan, so `scan --market US` runs the installed
+  `stock-analysis scan-setups` (rule `.5`, recorded in `scan_engine.json`) read-only on every `--every`-th session of the
+  last `US_SESSIONS_BACK` into `data/research/a3v2/scan_us/`, at E1′'s floor position: the scan's lowest sensitivity
+  floor (KR ₩1bn there, US $1M — `stock-analysis.rs` design §4), no price floor (E1′'s scan had none). `measure
+  --market US` then reads those members and A3 rows as the KR run reads E1′'s.
 * Output `data/research/a3v2/measure.json` (counts, rejection reasons, template pass rate) and, for `fixture`,
   `rust/stock-data/tests/fixtures/a3_real_parity.json`.
 """
@@ -21,10 +28,13 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import heapq
 import json
 import math
+import re
 import statistics
+import subprocess
 import sys
 import time
 import zlib
@@ -45,7 +55,11 @@ from stockbot.structure.swings import SwingParams, detect_swings  # noqa: E402
 
 OUT = REPO / "data/research/a3v2"
 FIXTURE = REPO / "rust/stock-data/tests/fixtures/a3_real_parity.json"
-SCAN = REPO / "data/research/l2-e1p/scan"
+SCANS = {"KR": REPO / "data/research/l2-e1p/scan", "US": OUT / "scan_us"}
+SCAN_EXE = Path(r"C:\stock\bin\stock-analysis.exe")
+US_FLOOR = 1_000_000
+US_SESSIONS_BACK = 2_200
+US_CHUNK = 550
 WINDOW = 310
 BATCH = 200
 
@@ -356,12 +370,12 @@ def judge(window):
 
 # ---- data
 
-def lanes(ids):
+def lanes(ids, market="KR"):
     end = str(pd.Timestamp.today().date())
     known = time.time_ns()  # every lane as known at the run's start (acc_factor_search.read_panel)
     for at in range(0, len(ids), BATCH):
         part = ids[at:at + BATCH]
-        panel = afs.stockcore.bars_view_panel(str(afs.LAKE), "KR", afs.START["KR"], end, known_at_ns=known,
+        panel = afs.stockcore.bars_view_panel(str(afs.LAKE), market, afs.START[market], end, known_at_ns=known,
                                                 symbols=part)
         bars = panel["bars"]
         del panel
@@ -377,24 +391,63 @@ def to_bars(b):
     return [B(o, h, lo, c, v) for o, h, lo, c, v in zip(b["open"], b["high"], b["low"], b["close"], vol)]
 
 
-def e1p(every: int):
-    fs = [f for f in sorted(glob.glob(str(SCAN / "scan_KR_*.parquet"))) if not f.endswith(".members.parquet")]
+def e1p(every: int, market: str = "KR"):
+    fs = [f for f in sorted(glob.glob(str(SCANS[market] / f"scan_{market}_*.parquet")))
+          if not f.endswith(".members.parquet")]
+    if not fs:
+        raise SystemExit(f"no scan_{market}_*.parquet under {SCANS[market]} (US: run `scan --market US` first)")
+    step = every
+    if market == "US":
+        # The US scan judged only every `every`-th session already.
+        scanned = json.loads((SCANS[market] / "scan_engine.json").read_text(encoding="utf-8"))["every"]
+        if scanned != every:
+            raise SystemExit(f"the US scan sampled every {scanned}th session, not every {every}th")
+        step = 1
     mem = pd.concat([pq.read_table(f.replace(".parquet", ".members.parquet"), columns=["as_of", "instrument"]).to_pandas()
                      for f in fs]).drop_duplicates()
-    sessions = np.sort(mem["as_of"].unique())[::every]
+    sessions = np.sort(mem["as_of"].unique())[::step]
     mem = mem[mem["as_of"].isin(set(sessions))]
     rows = pd.concat([pq.read_table(f, columns=["as_of", "instrument", "setup", "bucket"]).to_pandas() for f in fs])
     rows = rows[rows["setup"].isin(PAIRS) & rows["as_of"].isin(set(sessions))]
     return mem, rows
 
 
-def measure(every: int) -> None:
+def scan_us(every: int) -> None:
+    """The installed scan-setups (read-only) on every `every`-th US session, in chunks of `US_CHUNK` sessions."""
+    out = SCANS["US"]
+    out.mkdir(parents=True, exist_ok=True)
+    rules = sorted({m.decode() for m in re.findall(rb"scan-setups\.2026-\d\d-\d\d\.\d+", SCAN_EXE.read_bytes())})
+    digest = hashlib.sha256(SCAN_EXE.read_bytes()).hexdigest()
+    engine = {"path": str(SCAN_EXE), "sha256": digest, "setup_rule": rules, "every": every, "floor": US_FLOOR,
+              "sessions_back": US_SESSIONS_BACK}
+    (out / "scan_engine.json").write_text(json.dumps(engine, indent=1), encoding="utf-8")
+    log(f"scan US: {SCAN_EXE} {rules} sha256 {digest[:12]}")
+    for k, lo in enumerate(range(0, US_SESSIONS_BACK, US_CHUNK)):
+        target = out / f"scan_US_{k:02d}.parquet"
+        if target.exists():
+            log(f"  skip {target.name} (exists)")
+            continue
+        hi = min(lo + US_CHUNK, US_SESSIONS_BACK)
+        months = min(240, (hi + 330) // 20 + 2)  # l2_candidates.scan: the oldest decision + the 310-bar window
+        cmd = [str(SCAN_EXE), "scan-setups", "--market", "US", "--data-root", str(REPO / "data"),
+               "--out", str(target), "--offsets", ",".join(str(o) for o in range(lo, hi, every)), "--horizon", "0",
+               "--months", str(months), "--min-turnover", str(US_FLOOR), "--floors", str(US_FLOOR), "--threads", "2"]
+        t = time.time()
+        log(f"scan US chunk {k} offsets {lo}..{hi - 1} every {every}, months {months}")
+        done = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+        (out / f"scan_US_{k:02d}.log").write_text(done.stdout + done.stderr, encoding="utf-8")
+        if done.returncode != 0:
+            raise SystemExit(f"scan-setups chunk {k} exit {done.returncode}: {done.stderr[-2000:]}")
+        log(f"  done {time.time() - t:.0f}s")
+
+
+def measure(every: int, market: str = "KR") -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    mem, old = e1p(every)
+    mem, old = e1p(every, market)
     log(f"sample: {mem['as_of'].nunique()} sessions, {len(mem):,} stock-days; .4/.5 A3 rows {len(old):,}")
     want = mem.groupby("instrument")["as_of"].apply(set).to_dict()
     hits, ready, reasons, tt_n, judged = Counter(), Counter(), {p: Counter() for p in PAIRS}, 0, 0
-    for sym, b in lanes(sorted(want)):
+    for sym, b in lanes(sorted(want), market):
         days = np.asarray([int(d) for d in b["days"]])
         epoch = (pd.to_datetime(days.astype(str)) - pd.Timestamp("1970-01-01")).days.to_numpy()
         pos = {int(e): i for i, e in enumerate(epoch)}
@@ -414,14 +467,15 @@ def measure(every: int) -> None:
                     reasons[pair][r] += 1
     old_hits = old.groupby("setup").size().to_dict()
     old_ready = old[old["bucket"] == "READY"].groupby("setup").size().to_dict()
-    rep = {"sample_sessions": int(mem["as_of"].nunique()), "stock_days_judged": judged,
+    rep = {"market": market, "sample_sessions": int(mem["as_of"].nunique()), "stock_days_judged": judged,
            "template_pass": tt_n, "pairs": {}}
     for p in PAIRS:
         rep["pairs"][p] = {"old_hits": int(old_hits.get(p, 0)), "old_ready": int(old_ready.get(p, 0)),
                            "new_hits": hits[p], "new_ready": ready[p],
                            "change_hits": (hits[p] / old_hits[p] - 1) if old_hits.get(p) else None,
                            "rejections": dict(reasons[p].most_common(12))}
-    (OUT / f"measure_every{every}.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
+    name = f"measure_every{every}.json" if market == "KR" else f"measure_{market}_every{every}.json"
+    (OUT / name).write_text(json.dumps(rep, ensure_ascii=False, indent=1), encoding="utf-8")
     log(json.dumps({p: {k: v for k, v in rep["pairs"][p].items() if k != "rejections"} for p in PAIRS}))
 
 
@@ -537,14 +591,21 @@ def fixture(every: int, per: int) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["measure", "fixture"])
+    ap.add_argument("cmd", choices=["measure", "fixture", "scan"])
+    ap.add_argument("--market", choices=["KR", "US"], default="KR")
     ap.add_argument("--every", type=int, default=10)
     ap.add_argument("--per", type=int, default=20)
     a = ap.parse_args()
     if a.cmd == "fixture":
+        if a.market != "KR":
+            raise SystemExit("the parity fixture is KR (the definitions are market-free)")
         fixture(a.every, a.per)
+    elif a.cmd == "scan":
+        if a.market != "US":
+            raise SystemExit("KR reads E1' scan (data/research/l2-e1p/scan)")
+        scan_us(a.every)
     else:
-        measure(a.every)
+        measure(a.every, a.market)
 
 
 if __name__ == "__main__":
