@@ -645,6 +645,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 
 ### 5.4 첫 1시간 확인 항목
 
+**한 번에 돌리기(2a, 8818c8fa).** 아래 표와 '행별 읽기 명령과 합격 기준'의 0~12 를 같은 기준으로 판정해 표로 낸다. 읽기 전용이다. 결과 사본은 `C:\stock\tmp\shadow-first-hour` 에 남고, exit 1 이면 불합격 행이 하나 이상 있다.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\shadow_first_hour.ps1 -Stamp 20261012b
+```
+
+- h 전에 돌리면 러너 쪽 행은 '미기동'으로 나온다. 정상이다.
+- 스크립트가 정한 규칙 두 가지(97 확인):
+  - 미리보기 스위치: h 뒤에 두 파일(deploy.toml·shadow_config.json)이 다를 때만 불합격이다. h 전에 다른 것은 step o 의 deploy init 이 shadow_config.json 을 다시 쓰기 때문이다.
+  - SLOW_STEP: runner_tick 1초 초과 줄 수 ÷ loop.runner_tick 관측 수가 0.5 이상이면 불합격이다.
+- sla.json 은 v4 이상을 받는다. v5 부터는 stages 에 max_ns 가 있다(SB-11, 다음 설치부터).
+- 표의 어느 행이든 판정이 '미확인'이면 사람이 아래 행별 명령으로 읽는다.
+
 | 시점 | 확인 | 명령·위치 | 기대 |
 |---|---|---|---|
 | h 직후 | 스택 상태 | `C:\stock\bin\stockctl.exe health C:/stock/state --config C:/stock/deploy/stockctl.toml` | stockctl SERVING · runtime/execd `host_safety_verified=true`·`execution_connected=true`·fault 없음 · collector IDLE/STREAMING · broker_view SYNCED |
@@ -777,7 +790,7 @@ $sla.verdicts | Select-Object axis, metric, status, observed, budget, gap | Form
 ```
 
 - 합격:
-  - 스키마가 `sla_report.v4` 다. 지금 설치본은 `v3` 이고 `stages` 가 없다(10-11 밤에 읽어 봄). `v4` 이면 새 릴리스의 표본기다.
+  - 스키마가 `sla_report.v4` 이상이다. 옛 러너가 쓴 표본은 `v3` 이고 `stages` 가 없다(10-11 밤, 10-12 12:11 에 읽어 봄). `v4` 이상이면 새 릴리스의 표본기다. 다음 설치부터는 `v5` 다(SB-11, stages 에 max_ns).
   - h 전에 읽은 `sla.json` 은 옛 릴리스의 것이다. h 뒤 새 러너의 첫 표본이 쓰인 뒤에 읽는다(2a).
   - `samples` ≥ 1 이다.
   - FAIL 행이 있으면 metric·observed·budget 을 그대로 적어 보고한다.
