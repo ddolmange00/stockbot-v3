@@ -6522,6 +6522,11 @@ impl Runner {
                         .to_vec()
                 },
                 news_window: news.1,
+                rs_benchmark: self
+                    .derivation
+                    .as_ref()
+                    .and_then(|derivation| derivation.benchmark_of(market))
+                    .map(str::to_owned),
             },
         }
     }
