@@ -282,6 +282,9 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 - 롤백 런북: SB-50으로 미확인 매수가 있는 lot에는 `unknown_buys` 필드가 붙고, 옛 바이너리는 `deny_unknown_fields`로 거부한다.
   - 평시에는 비어 있어 바이트가 같다.
   - 롤백 전 확인: 열린 lot 중 `unknown_buys`가 있는 것 = 0. 모의 보유 검사(4a9f8c19)와 함께.
+  - **2a 2eec53b33 뒤(리드 05:4x, b6 확인)**: 저장된 PositionState에 '동결된 lot의 미확인 매수'가 들어갈 수 있다. 옛 바이너리는 이것을 CorruptState로 거부한다.
+    - 그래서 롤백은 **설치 전 runtime.sqlite(+wal) 백업 복원으로만** 한다. 세대 22 규칙과 같은 결론이다.
+    - 반대 방향(새 바이너리가 옛 행을 읽기)은 문제없다. 이벤트는 직렬화 전용이고 `unknown_buys`는 serde default다.
 - 모의 주문 전송 켜기(10-14 개장 전, 리드 런북): deploy.toml `[[paper]] submit = true` → 'shadow restart' → paper_venue_status order_capability.
   - 설치된 옛 버튼 사본에는 모의 보유 검사가 없으니, 켜기 전에 보유 0을 확인한다.
   - 새 사본은 설치 뒤 `register-ops-tasks.ps1`을 다시 돌려야 들어간다.
@@ -371,3 +374,7 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - af-sb54를 안에 담고 있다. 그래서 이 머리 하나를 합치면 af-sb54도 같이 들어온다.
   - 바뀐 곳: US no_news_window가 SEC 8-K와 af의 fetch 영수증을 읽는다. composition disclosure.rs·runner.rs·runner_inputs.rs이고, `news_window`에 receipts 인자가 늘었다(호출처 1곳).
   - 시험: `a_us_window_without_8ks_is_read_only_under_a_covering_receipt`.
+- rel 머리 76b60a918(05:4x)은 5a3fecf2a(c2-label)에 아래 두 병합을 더한 것이다.
+  - c16c3ba05: 2a 2eec53b33(리드 안전 검수의 SB-50 고침, 오늘 밤 필수). `ReconciledOrder::restated`가 추가됐고, 구조체 리터럴 검사에서 빠진 리터럴은 0건이다(선언 1곳).
+  - 76b60a918: af 5cb716aa4(E4-1 뒤 KRX 목이 두 보드를 다 돌려주게 고침, 시험만).
+  - af의 day_states 결함(한쪽 보드만 빈 날을 present로 세어 다시 받지 않음)은 af가 같은 브랜치에 따로 고친다. 이번 릴리스에는 넣지 않는다.
