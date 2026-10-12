@@ -411,6 +411,11 @@ impl PriceBasisBook {
             .map_or_else(Vec::new, MarketBasis::bars_generations)
     }
 
+    /// Bumped whenever a market's basis changes: a cache of views keys on it.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Partition reads of `D1` bars this book has made since it was built
     /// (diagnostics and tests: an unchanged lake reads none).
     pub fn partition_reads(&self) -> u64 {

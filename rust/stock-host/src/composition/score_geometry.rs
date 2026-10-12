@@ -25,6 +25,8 @@
 //! | `entry_pivot_distance_pct` | the quote's ask ÷ `E` − 1, % | `NO_QUOTE` |
 //! | `zone_evidence_count`, `zone_timeframe_count` | the evidence count and the timeframes (`tfs`) of the `STRUCTURE.CONFLUENCE` band holding `E`, else the nearest within half the draft's risk; none there is the known state `NO_BAND_AT_E` at f = 0 | the runner's cause for the bands |
 //! | `next_resistance_r` | (the nearest `STRUCTURE.CONFLUENCE` resistance band's low − `E`) ÷ (`E` − `H`); no band above is the known state `NO_BAND_ABOVE` at f = 1 — no raw value is made up for it (lead 46, 정민님 rule) | the runner's cause for the band (`NO_CONFLUENCE_FACT`, `CONFLUENCE_UNREADABLE`) |
+//! | `rs_3m_vs_market_pp` | the instrument's [`RS_SESSIONS`]-session return on its adjusted `D1` (`derive_basis`: back-adjusted as knowable at the decision; the last continuous stretch) − the market benchmark's over the same two session ends, %p — the window ends at the latest completed session both hold (an index `D1` is the lake's settled bar) (lead 46: the benchmark the runner names per market — KR's one benchmark for KOSPI and KOSDAQ names alike until a KOSDAQ lane exists [U]) | `D1_HISTORY_SHORT` (the continuous bars held) · `INDEX_UNNAMED` · `INDEX_D1_MISSING` |
+//! | `rs_3m_vs_sector_pp` | the same return − the cap-weighted mean return of its atlas sector's other members over the same ends (membership and caps as of the decision, each member on its own adjusted `D1`; the instrument itself left out) | `D1_HISTORY_SHORT` · `SECTOR_UNMAPPED` · `SECTOR_TOO_SMALL` (the members with a return and a cap, fewer than [`RS_SECTOR_MIN_PEERS`]) |
 //! | `pullback_holds_breakout_low` | on the runner's last [`BREAKOUT_LOOKBACK`] completed D1 bars: the breakout day = the latest bar closing over `E` whose previous bar closed at or under it; 1 when no bar after it traded under its low, 0 when one did (PB-BRK-PB's and PB-RET's table; weight priors §4-3, Bulkowski ThrowPull) | `NO_BREAKOUT_DAY` (the bars read) · `PULLBACK_NOT_IN_D1` (the breakout day is the latest bar) |
 
 use stock_data::bar::{Bar, to_f64};
@@ -40,9 +42,16 @@ use stock_strategy::playbook::score::{
 use super::score_inputs::{Missing, Reading};
 
 /// Rule version of this module (bump on any change of a definition or a window).
-pub const SCORE_GEOMETRY_RULE: &str = "score-geometry.2026-10-13.2";
+pub const SCORE_GEOMETRY_RULE: &str = "score-geometry.2026-10-13.3";
 /// The window the pullback's high is the highest of `[U]`.
 pub const PULLBACK_WINDOW: usize = 10;
+/// The relative-strength window: 63 completed sessions, three months (weight priors §4-1,
+/// Jegadeesh-Titman) `[U]`.
+pub const RS_SESSIONS: usize = 63;
+/// The fewest other members a sector return is read over (lead 46).
+pub const RS_SECTOR_MIN_PEERS: usize = 3;
+/// How many of its latest bars an instrument's window end may step back to meet the index's.
+const RS_END_SLACK: usize = 3;
 /// The D1 bars `pullback_holds_breakout_low` looks back over for the breakout day `[U]`
 /// (the runner's `ScoreContext::d1_recent`).
 pub const BREAKOUT_LOOKBACK: usize = 30;
@@ -328,4 +337,136 @@ pub fn pullback_holds_breakout_low(d1: &[Bar], entry: f64) -> Reading {
         .map(|bar| to_f64(bar.low()))
         .fold(f64::INFINITY, f64::min);
     Ok(if pullback_low >= low { 1.0 } else { 0.0 })
+}
+
+/// The return of `bars` from the close of the bar starting at `start_ns` to the close of the one
+/// starting at `end_ns`, %; `None` when either is not held or the start close is not positive.
+pub fn window_return_pct(bars: &[Bar], start_ns: i64, end_ns: i64) -> Option<f64> {
+    let close = |at: i64| {
+        bars.binary_search_by_key(&at, Bar::ts_ns)
+            .ok()
+            .map(|index| to_f64(bars[index].close()))
+    };
+    let (start, end) = (close(start_ns)?, close(end_ns)?);
+    (start > 0.0).then(|| (end / start - 1.0) * 100.0)
+}
+
+/// The `[start, end]` bar instants of an `rs_3m_*` window on an instrument's continuous adjusted
+/// bars (oldest first) whose end bar `accept`s: the latest such of its last [`RS_END_SLACK`]
+/// bars, and the bar [`RS_SESSIONS`] sessions before it. `D1_HISTORY_SHORT` (the bars held) when
+/// the stretch is shorter; `None` inside when no end is accepted.
+pub fn rs_window(
+    bars: &[Bar],
+    accept: impl Fn(i64) -> bool,
+) -> Result<Option<(i64, i64)>, Missing> {
+    if bars.len() <= RS_SESSIONS {
+        return Err(Missing {
+            code: "D1_HISTORY_SHORT",
+            value: i64::try_from(bars.len()).unwrap_or(i64::MAX),
+            detail: format!(
+                "{} continuous D1 bars, {} needed",
+                bars.len(),
+                RS_SESSIONS + 1
+            ),
+        });
+    }
+    let last = bars.len() - 1;
+    Ok((0..RS_END_SLACK.min(last + 1 - RS_SESSIONS))
+        .map(|back| last - back)
+        .find(|&end| accept(bars[end].ts_ns()))
+        .map(|end| (bars[end - RS_SESSIONS].ts_ns(), bars[end].ts_ns())))
+}
+
+/// `rs_3m_vs_market_pp` (module doc): `own` the instrument's continuous adjusted bars, `index`
+/// the benchmark's `D1` (`index_id`), both oldest first.
+pub fn rs_vs_market(own: &[Bar], index: &[Bar], index_id: &str) -> Reading {
+    let held = |at: i64| index.binary_search_by_key(&at, Bar::ts_ns).is_ok();
+    let Some((start, end)) = rs_window(own, held)? else {
+        return Err(Missing {
+            code: "INDEX_D1_MISSING",
+            value: 1,
+            detail: format!("{index_id}: no settled D1 at the instrument's latest sessions"),
+        });
+    };
+    let (Some(stock), Some(market)) = (
+        window_return_pct(own, start, end),
+        window_return_pct(index, start, end),
+    ) else {
+        return Err(Missing {
+            code: "INDEX_D1_MISSING",
+            value: 1,
+            detail: format!("{index_id}: no D1 at the window's start or a close not positive"),
+        });
+    };
+    Ok(stock - market)
+}
+
+/// `rs_3m_vs_sector_pp` (module doc): `own_pct` the instrument's window return, `peers` the other
+/// members' `(cap, return %)` over the same ends.
+pub fn rs_vs_sector(own_pct: f64, peers: &[(f64, f64)]) -> Reading {
+    let usable: Vec<(f64, f64)> = peers
+        .iter()
+        .copied()
+        .filter(|(cap, ret)| *cap > 0.0 && cap.is_finite() && ret.is_finite())
+        .collect();
+    if usable.len() < RS_SECTOR_MIN_PEERS {
+        return Err(Missing {
+            code: "SECTOR_TOO_SMALL",
+            value: i64::try_from(usable.len()).unwrap_or(i64::MAX),
+            detail: format!(
+                "{} other members with a return and a cap, {RS_SECTOR_MIN_PEERS} needed",
+                usable.len()
+            ),
+        });
+    }
+    let weight: f64 = usable.iter().map(|(cap, _)| cap).sum();
+    let sector = usable.iter().map(|(cap, ret)| cap * ret).sum::<f64>() / weight;
+    Ok(own_pct - sector)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stock_domain::numeric::Price;
+
+    const DAY: i64 = 86_400_000_000_000;
+
+    fn bars(closes: &[i64]) -> Vec<Bar> {
+        closes
+            .iter()
+            .enumerate()
+            .map(|(i, close)| {
+                let p = Price::new(*close, 0).expect("price");
+                Bar::new(i as i64 * DAY, p, p, p, p, 1).expect("bar")
+            })
+            .collect()
+    }
+
+    /// 64 bars: the stock 100 → 120 (+20 %), the index 100 → 110 (+10 %): +10 %p; the
+    /// sector's other members (caps 1, 3, 2 at +10, +30, +20 %) average +23.33 %, so −3.33 %p —
+    /// the instrument itself is not among them (the caller leaves it out); two members are
+    /// too few.
+    #[test]
+    fn rs_is_the_window_return_over_the_market_and_the_sector_without_itself() {
+        let mut own = vec![100; RS_SESSIONS];
+        own.push(120);
+        let mut index = vec![100; RS_SESSIONS];
+        index.push(110);
+        let rs = rs_vs_market(&bars(&own), &bars(&index), "KRX:KOSPI").expect("rs");
+        assert!((rs - 10.0).abs() < 1e-9, "{rs}");
+        let sector = rs_vs_sector(20.0, &[(1.0, 10.0), (3.0, 30.0), (2.0, 20.0)]).expect("rs");
+        assert!((sector + 10.0 / 3.0).abs() < 1e-9, "{sector}");
+        assert_eq!(
+            rs_vs_sector(20.0, &[(1.0, 10.0), (3.0, 30.0)])
+                .unwrap_err()
+                .code,
+            "SECTOR_TOO_SMALL"
+        );
+        assert_eq!(
+            rs_vs_market(&bars(&own[1..]), &bars(&index), "KRX:KOSPI")
+                .unwrap_err()
+                .code,
+            "D1_HISTORY_SHORT"
+        );
+    }
 }
