@@ -1604,6 +1604,16 @@ pub enum CandidateMove {
         /// The lot that closed: the close's evidence.
         position_id: String,
     },
+    /// The lot's own entry — a single entry, a starter, a setup ladder's first
+    /// tranche — was refused (execd's preflight or the broker) and the lot
+    /// closed with nothing bought: the candidate is not entered again before
+    /// the next session (review C X2; STR-31 §4 "fires again next session").
+    /// A record for the runner only: the registry move, where there is one,
+    /// is the [`CandidateMove::Released`] beside it.
+    EntryRefused {
+        /// The candidate.
+        candidate: CandidateId,
+    },
 }
 
 /// Everything one call returns.
@@ -6476,6 +6486,18 @@ fn settle(
         work.output(ManageOutput::Candidate(CandidateMove::Released {
             candidate: lot.memory.candidate_id.clone(),
             reason: ENTRY_UNFILLED,
+        }));
+    }
+    // Review C X2: an entry the venue refused ends the candidate's tries for
+    // the session — the runner fires it again the next one.
+    let refused = lot
+        .memory
+        .buys
+        .get(&lot.memory.entry.intent_id)
+        .is_some_and(|track| track.state == Some(OrderState::Rejected));
+    if !lot.memory.entry.filled && refused && moves {
+        work.output(ManageOutput::Candidate(CandidateMove::EntryRefused {
+            candidate: lot.memory.candidate_id.clone(),
         }));
     }
     // A lot that bought and has closed ends its candidate (review C X1); one
