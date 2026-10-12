@@ -429,6 +429,45 @@ pub fn daily_values_schema() -> Schema {
     ])
 }
 
+/// One KR ticker's regular-session day as the setup and screen kernels read it
+/// (`regular_session_values.v1`, `crate::canonical::REGULAR_SESSION_VALUES_DATASET` — why, the
+/// derivations, and the point-in-time rule it shares with `daily_values`).
+pub fn regular_session_values_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("row_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        // The raw ticker the `bars` dataset is keyed by (`id_scheme` = TICKER).
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("id_scheme", DataType::Utf8, false),
+        // NULL until a point-in-time resolution exists.
+        Field::new("permanent_id", DataType::Utf8, true),
+        Field::new("session_date", DataType::Date32, false),
+        // The kernels' volume of the session, shares.
+        Field::new("regular_volume", DataType::Int64, false),
+        // Σ the regular minutes' turnover, NULL unless every one is stated.
+        Field::new("regular_value", DataType::Int64, true),
+        Field::new("value_scale", DataType::UInt8, false),
+        Field::new("currency", DataType::Utf8, false),
+        // PRE_AFTER_MARKET · REGULAR_MINUTES · DAILY_LESS_AFTER.
+        Field::new("derivation", DataType::Utf8, false),
+        // NULL on a REGULAR_MINUTES day written before the daily bar (the evening write).
+        Field::new("daily_volume", DataType::Int64, true),
+        // Σ regular + Σ after-close minutes − daily_volume, when both parts are known.
+        Field::new("parts_gap", DataType::Int64, true),
+        Field::new("regular_minutes", DataType::Int64, true),
+        Field::new("extended_minutes", DataType::Int64, true),
+        Field::new("rule", DataType::Utf8, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("source_revision", DataType::Utf8, false),
+        Field::new("occurred_at_ns", DataType::Int64, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("quality", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+        Field::new("supersedes", DataType::Utf8, true),
+    ])
+}
+
 /// One source's statement of a KR session by investor type for one instrument
 /// (`investor_flows.v1`, `crate::canonical` — shape, units and acquisition).
 /// Per group of `INVESTOR_FLOW_GROUPS`: `<group>_buy_qty` · `_sell_qty` (raw

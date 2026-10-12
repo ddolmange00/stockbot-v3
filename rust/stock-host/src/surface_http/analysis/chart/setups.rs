@@ -272,6 +272,125 @@ fn item(j: &Judged, last: usize, from: usize, scale: u8, label: &dyn Fn(usize) -
     })
 }
 
+// ── the kernels' daily volume (owner decision 2026-10-12) ───────────────────────────
+
+/// The lake's regular-session days, one book per lake root, read again only when a partition's
+/// committed generation moved (`RegularSessionValueBook::refresh`).
+fn regular_book() -> &'static std::sync::Mutex<
+    BTreeMap<std::path::PathBuf, stock_lake::regular_session_values::RegularSessionValueBook>,
+> {
+    static BOOKS: std::sync::OnceLock<
+        std::sync::Mutex<
+            BTreeMap<
+                std::path::PathBuf,
+                stock_lake::regular_session_values::RegularSessionValueBook,
+            >,
+        >,
+    > = std::sync::OnceLock::new();
+    BOOKS.get_or_init(Default::default)
+}
+
+/// The volume the setup kernels read for each of a lane's daily bars (`days` = each bar's session,
+/// `volumes` = its daily volume as served, aligned): the lake's rule (`stock_analysis::bars::
+/// apply_regular_volume`, `regular_session_values.v1`) — a KR bar from 2026-09-14 takes its
+/// regular-session volume, the latest the lake holds as the chart reads the bars; the bars before
+/// and every US bar keep theirs. The lake states a raw share count and the lake scan replaces the
+/// stored volume before its view rebases the bar; so here, on a back-adjusted lane, the
+/// regular-session volume is divided by the bar's view multiplier exactly as the view divides a
+/// volume (`stock_data::adjust::view`, `multiplier.recip().apply(volume, 0, 0)`) — a split after
+/// the session would otherwise put a raw count among adjusted ones. `None` = a KR session from that
+/// date with no regular-session day (the setups are then not judged — never at the daily volume).
+/// `Err` = the days could not be read.
+pub(crate) fn kernel_volume(
+    lake: &std::path::Path,
+    market: &str,
+    symbol: &str,
+    days: &[i32],
+    volumes: &[i64],
+    basis: &ChartBasis,
+) -> Result<Vec<Option<i64>>, String> {
+    if days.len() != volumes.len() {
+        return Err("거래일과 거래량 수가 맞지 않음".to_string());
+    }
+    let multipliers: Option<Vec<stock_data::adjust::Ratio>> = match basis.back_adjusted() {
+        Some(view) => Some(
+            view.bars
+                .get(..days.len())
+                .filter(|bars| bars.iter().zip(days).all(|(bar, day)| bar.date == *day))
+                .ok_or_else(|| "가격 기준 뷰와 봉의 거래일이 맞지 않음".to_string())?
+                .iter()
+                .map(|bar| bar.multiplier)
+                .collect(),
+        ),
+        None => None,
+    };
+    let market_id = market_id(market);
+    let mut books = regular_book()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let book = books.entry(lake.to_path_buf()).or_insert_with(|| {
+        stock_lake::regular_session_values::RegularSessionValueBook::from_lake(Some(
+            lake.to_path_buf(),
+        ))
+    });
+    if market_id == MarketId::Kr {
+        book.refresh(&[MarketId::Kr])
+            .map_err(|why| format!("정규장 거래량(regular_session_values)을 읽지 못함 — {why}"))?;
+    }
+    let first = stock_lake::regular_session_values::krx_after_market_first_session();
+    days.iter()
+        .zip(volumes)
+        .enumerate()
+        .map(|(index, (day, volume))| {
+            let session = stock_analysis::time::date_of(*day)
+                .ok_or_else(|| format!("거래일 {day} 을 날짜로 읽지 못함"))?;
+            if market_id != MarketId::Kr || session < first {
+                return Ok(Some(*volume));
+            }
+            let Some(raw) = book.kernel_volume(market_id, symbol, session, *volume, i64::MAX)
+            else {
+                return Ok(None);
+            };
+            match multipliers.as_ref().map(|all| all[index]) {
+                Some(multiplier) => multiplier
+                    .recip()
+                    .apply(raw, 0, 0)
+                    .map(Some)
+                    .map_err(|why| format!("정규장 거래량을 가격 기준으로 옮기지 못함 — {why}")),
+                None => Ok(Some(raw)),
+            }
+        })
+        .collect()
+}
+
+/// The setup kernels' bars of `series` (`kernel_volume` aligned with it, from the chart's
+/// [`super::EdgeInput`]): each row with its kernel volume, or why the setups are not judged — a
+/// bar whose regular-session volume is unknown. Without a stated kernel volume (a route that
+/// states none) the rows as they are.
+pub(crate) fn kernel_input(
+    series: &[Row],
+    scale: u8,
+    kernel_volume: Option<&[Option<i64>]>,
+) -> Result<Vec<Bar>, String> {
+    let Some(volumes) = kernel_volume else {
+        return super::kernel_bars(series, scale);
+    };
+    if volumes.len() != series.len() {
+        return Err("커널 거래량과 봉 수가 맞지 않음".to_string());
+    }
+    let mut rows = series.to_vec();
+    for (index, (row, volume)) in rows.iter_mut().zip(volumes).enumerate() {
+        let Some(volume) = volume else {
+            return Err(format!(
+                "정규장 거래량을 모르는 봉이 있음({}번째 봉) — 셋업을 판정하지 않음(정규장만 읽는 규칙, regular_session_values)",
+                index + 1
+            ));
+        };
+        row.volume = *volume;
+    }
+    super::kernel_bars(&rows, scale)
+}
+
 /// The inputs both overlays read, or the blank that says why there are none.
 fn inputs(
     tf: Tf,
@@ -492,6 +611,17 @@ pub(crate) fn mini_overlay(
         return blank("가격 기준 단절 뒤 봉 없음");
     };
     let scale = first.row.scale;
+    // The kernels' volume of the whole lane (owner decision 2026-10-12): the setups and the floor
+    // read it; unreadable = every bar unknown, nothing judged.
+    let all_kernel_volume: Option<Vec<Option<i64>>> = all
+        .iter()
+        .map(|bar| stock_analysis::time::parse_date(&bar.day).ok())
+        .collect::<Option<Vec<i32>>>()
+        .map(|all_days| {
+            let volumes: Vec<i64> = all.iter().map(|bar| bar.row.volume).collect();
+            kernel_volume(&lake, market, &inst.symbol, &all_days, &volumes, &basis)
+                .unwrap_or_else(|_| vec![None; all_days.len()])
+        });
     let rows: Vec<Row> = on_basis.iter().map(|bar| bar.row).collect();
     let days: Option<Vec<i32>> = on_basis
         .iter()
@@ -500,14 +630,26 @@ pub(crate) fn mini_overlay(
     let from = rows.len().saturating_sub(mini_bars);
     let labels: Vec<String> = on_basis[from..].iter().map(|bar| bar.day.clone()).collect();
     let mut block = last_bar_overlay(
-        super::kernel_bars(&rows, scale),
+        kernel_input(
+            &rows,
+            scale,
+            all_kernel_volume
+                .as_deref()
+                .map(|volumes| &volumes[basis_from..]),
+        ),
         days.as_deref(),
         setup_money_floor(market),
         from,
         scale,
         &|i| super::label_at(&labels, from, i),
     );
-    mark_lake(&mut block, &basis, &all, market_id(market));
+    mark_lake(
+        &mut block,
+        &basis,
+        &all,
+        market_id(market),
+        all_kernel_volume.as_deref(),
+    );
     finish_eligibility(&mut block, &universe(config, inst));
     block
 }
@@ -533,6 +675,7 @@ fn lake_gates(
     basis: &ChartBasis,
     lane: &[DayBar],
     market: MarketId,
+    kernel_volume: Option<&[Option<i64>]>,
 ) -> Result<(Vec<Segment>, bool), String> {
     let view = basis
         .view
@@ -542,10 +685,16 @@ fn lake_gates(
         return Err("가격 기준 뷰와 일봉 목록이 맞지 않음 — 판정 불가".to_string());
     }
     let last = lane.len() - 1;
-    let tail: Vec<Row> = lane[(last + 1).saturating_sub(20)..]
-        .iter()
-        .map(|bar| bar.row)
-        .collect();
+    let start = (last + 1).saturating_sub(20);
+    let mut tail: Vec<Row> = lane[start..].iter().map(|bar| bar.row).collect();
+    // The floor reads the kernels' volume (owner decision 2026-10-12), as the lake's facts do.
+    if let Some(volumes) = kernel_volume.filter(|volumes| volumes.len() == lane.len()) {
+        for (row, volume) in tail.iter_mut().zip(&volumes[start..]) {
+            row.volume = volume.ok_or_else(|| {
+                "정규장 거래량을 모르는 봉이 있어 하한을 판정하지 않음".to_string()
+            })?;
+        }
+    }
     let scale = tail[0].scale;
     if tail.iter().any(|row| row.scale != scale) {
         return Err("봉마다 가격 자릿수가 달라 하한을 판정하지 않음".to_string());
@@ -567,11 +716,17 @@ fn lake_gates(
 /// The lake's continuity gate of every item of a `setups` block, at its verdict (`judged_at`),
 /// and the block's `lake_listing` (the floor) — or why the view cannot tell. The universe and
 /// `ELIGIBLE` come after ([`finish_eligibility`]).
-fn mark_lake(block: &mut Value, basis: &ChartBasis, lane: &[DayBar], market: MarketId) {
+fn mark_lake(
+    block: &mut Value,
+    basis: &ChartBasis,
+    lane: &[DayBar],
+    market: MarketId,
+    kernel_volume: Option<&[Option<i64>]>,
+) {
     if !block["items"].is_array() {
         return;
     }
-    let gates = lake_gates(basis, lane, market);
+    let gates = lake_gates(basis, lane, market, kernel_volume);
     match &gates {
         Ok((_, over)) => {
             block["lake_listing"] = json!(if *over { LISTED } else { BELOW_LIQUIDITY_FLOOR });
@@ -681,9 +836,10 @@ pub(super) fn mark_eligibility(
     basis: &ChartBasis,
     lane: &[DayBar],
     market: &str,
+    kernel_volume: Option<&[Option<i64>]>,
 ) {
     if let Some(block) = overlays.get_mut("setups") {
-        mark_lake(block, basis, lane, market_id(market));
+        mark_lake(block, basis, lane, market_id(market), kernel_volume);
     }
 }
 

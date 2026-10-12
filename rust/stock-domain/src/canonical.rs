@@ -47,7 +47,7 @@ use sha2::{Digest, Sha256};
 
 use crate::arrow_schema::{
     corporate_actions_schema, daily_values_schema, events_schema, fundamentals_schema,
-    investor_flows_schema, relations_schema,
+    investor_flows_schema, regular_session_values_schema, relations_schema,
 };
 use crate::error::DomainError;
 use crate::market::MarketId;
@@ -120,6 +120,56 @@ pub const fn daily_value_basis(market: MarketId) -> &'static str {
         MarketId::Us => "CONSOLIDATED",
     }
 }
+
+/// Dataset name of `regular_session_values.v1`: the regular-session day of one KR ticker as the
+/// setup and screen kernels read it (`stock_data::volume_basis::kr_kernel_day`, owner decision
+/// 2026-10-12 15:1x — the kernels' daily volume is the regular session only; lead 46 put it in a
+/// dataset of its own so the `daily_values` readers and writers stay as they are).
+///
+/// # Why
+///
+/// From [`KRX_AFTER_MARKET_FIRST_SESSION`] the KRX daily bar (and KIS's with it) counts the KRX
+/// after-market, 16:00–20:00 continuous matching (measured 2026-10-12: daily ÷ Σ regular minutes,
+/// median 1.0007 before → 1.034 after, p90 1.015 → 1.137). A kernel reading the daily volume
+/// would mix two definitions across the change and judge a same-day close on the evening's prints.
+///
+/// # A row
+///
+/// Keyed and point-in-time like [`DAILY_VALUES_DATASET`]: by the raw ticker
+/// ([`ID_SCHEME_TICKER`]) and the market-local session, `market=KR/period=<YYYY>`, knowable from
+/// `ingested_at_ns` plus the daily values' admission grace. `regular_volume` is the kernels'
+/// volume; `derivation` says how it was made ([`REGULAR_SESSION_DERIVATIONS`]):
+///
+/// * `PRE_AFTER_MARKET` — a session before [`KRX_AFTER_MARKET_FIRST_SESSION`]: the daily bar's
+///   own volume, unchanged (it counts the old after-hours markets — median 0.07 % of the day).
+/// * `REGULAR_MINUTES` — Σ the `bars/…/tf=M1` minutes, 09:00–15:30 with both auctions. The KR
+///   minute writer stores a regular session only when it received the whole of it
+///   (`stockbot_io.providers.kis_minute`, `complete`), so the sum is the day's.
+/// * `DAILY_LESS_AFTER` — the daily volume less Σ the after-close minutes, only where no regular
+///   minute is committed: an upper bound, since prints the minutes never carry stay in it — by
+///   estimate (not verified) the off-hours block and basket trades (to 20:00) and the 15:40–16:00
+///   closing-price market.
+///
+/// Two writes a session (lead 46, 2026-10-12): the evening one right after the KR minute ingest
+/// (20:05) states each REGULAR_MINUTES day from the minutes alone, `daily_volume` NULL — the
+/// daily bar is committed only the next morning (08:15) — so a reader holds the session's
+/// regular volume before the daily bar arrives; the morning one, right after the daily ingest,
+/// restates the day as its next revision with `daily_volume` and `parts_gap`, and writes the
+/// DAILY_LESS_AFTER days (no regular minute) and the PRE_AFTER_MARKET ones, which need the daily
+/// bar. `daily_volume` is the daily bar's volume it was made beside and `parts_gap` = Σ regular +
+/// Σ after-close minutes − `daily_volume` when both parts are known (exact integers; the ratio is
+/// `parts_gap / daily_volume`). `regular_value` is Σ the regular minutes' turnover when every one
+/// is stated, else NULL — the kernels' money tests are close × volume and do not read it.
+/// Nothing is written for a day whose regular volume is unknown: a reader holds that day
+/// unjudgeable, never at the daily volume and never at 0.
+pub const REGULAR_SESSION_VALUES_DATASET: &str = "regular_session_values";
+/// How a `regular_session_values` row's volume was derived
+/// ([`REGULAR_SESSION_VALUES_DATASET`]; `stock_data::volume_basis::KernelDaySource` codes).
+pub const REGULAR_SESSION_DERIVATIONS: [&str; 3] =
+    ["PRE_AFTER_MARKET", "REGULAR_MINUTES", "DAILY_LESS_AFTER"];
+/// The first KR session whose KRX daily bar counts the KRX after-market (KRX press release
+/// 2026-09-09, "주식시장 애프터마켓 개설(9.14)").
+pub const KRX_AFTER_MARKET_FIRST_SESSION: &str = "2026-09-14";
 
 /// Dataset name of `investor_flows.v1`: one source's statement of a KR
 /// session's trading by investor type for one instrument (`plan/DAT.md`
@@ -732,6 +782,61 @@ pub struct DailyValueRow<'a> {
     /// Revision, starting at 0.
     pub revision: u32,
     /// Prior `value_id` this row restates.
+    pub supersedes: Option<&'a str>,
+}
+
+/// One KR ticker's regular-session day as the kernels read it (`regular_session_values.v1`,
+/// [`REGULAR_SESSION_VALUES_DATASET`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegularSessionValueRow<'a> {
+    /// Immutable row identity ([`regular_session_value_id`]).
+    pub row_id: &'a str,
+    /// `KR`.
+    pub market: &'a str,
+    /// The raw ticker, as `bars` keys the session's bar.
+    pub instrument_id: &'a str,
+    /// [`ID_SCHEME_TICKER`].
+    pub id_scheme: &'a str,
+    /// The permanent id, only from a point-in-time resolution.
+    pub permanent_id: Option<&'a str>,
+    /// The market-local session.
+    pub session_date: i32,
+    /// The kernels' volume of the session, shares.
+    pub regular_volume: i64,
+    /// Σ the regular minutes' turnover at `value_scale`, when every one is stated.
+    pub regular_value: Option<i64>,
+    /// Decimal scale of `regular_value`.
+    pub value_scale: u8,
+    /// `KRW`.
+    pub currency: &'a str,
+    /// One of [`REGULAR_SESSION_DERIVATIONS`].
+    pub derivation: &'a str,
+    /// The daily bar's volume the row was made beside; `None` on a REGULAR_MINUTES day written from
+    /// the minutes before the daily bar is committed (the evening write, restated in the morning).
+    pub daily_volume: Option<i64>,
+    /// Σ regular + Σ after-close minutes − `daily_volume`, when both parts are known.
+    pub parts_gap: Option<i64>,
+    /// Regular-session minutes with a row, when the regular partition names the ticker.
+    pub regular_minutes: Option<i64>,
+    /// Extended-session minutes with a row, when the extended partition holds the ticker.
+    pub extended_minutes: Option<i64>,
+    /// The rule version it was made under (`stock_data::volume_basis::KR_KERNEL_DAY_RULE`).
+    pub rule: &'a str,
+    /// Producer id (`[a-z0-9]+(_[a-z0-9]+)*`).
+    pub source_id: &'a str,
+    /// Digest-bearing identity of the inputs (the bar's row and the minute generations).
+    pub source_revision: &'a str,
+    /// The session's completion.
+    pub occurred_at_ns: i64,
+    /// When the producer made it.
+    pub available_at_ns: i64,
+    /// Our receipt / normalize time.
+    pub ingested_at_ns: i64,
+    /// [`Quality`] code.
+    pub quality: &'a str,
+    /// Revision, starting at 0.
+    pub revision: u32,
+    /// Prior `row_id` this row restates.
     pub supersedes: Option<&'a str>,
 }
 
@@ -1954,6 +2059,220 @@ pub fn validate_daily_value_row(row: &DailyValueRow<'_>) -> Result<(), DomainErr
     Ok(())
 }
 
+/// The `row_id` of a `regular_session_values` row: producer, market, ticker, session and
+/// revision — a re-derivation is the same row, a restatement a new one.
+pub fn regular_session_value_id(
+    source_id: &str,
+    market: &str,
+    instrument_id: &str,
+    session_iso: &str,
+    revision: u32,
+) -> String {
+    format!("{source_id}:{market}:{instrument_id}:{session_iso}:{revision}")
+}
+
+/// Validates one `regular_session_values.v1` row ([`REGULAR_SESSION_VALUES_DATASET`]).
+pub fn validate_regular_session_value_row(
+    row: &RegularSessionValueRow<'_>,
+) -> Result<(), DomainError> {
+    let market = MarketId::from_code(row.market)
+        .map_err(|_| invalid("market", format!("{:?} is not KR or US", row.market)))?;
+    if market != MarketId::Kr {
+        return Err(invalid(
+            "market",
+            format!(
+                "{:?} — the regular-session day is a KR rule (the KRX after-market)",
+                row.market
+            ),
+        ));
+    }
+    require_ticker("instrument_id", row.instrument_id)?;
+    if row.id_scheme != ID_SCHEME_TICKER {
+        return Err(invalid(
+            "id_scheme",
+            format!(
+                "{:?} — a regular_session_values row is keyed by the ticker ({ID_SCHEME_TICKER})",
+                row.id_scheme
+            ),
+        ));
+    }
+    if let Some(id) = row.permanent_id {
+        require_instrument_id("permanent_id", id)?;
+        if market_id_of(id)? != market {
+            return Err(invalid(
+                "permanent_id",
+                format!("{id:?} is not an id of market {}", row.market),
+            ));
+        }
+    }
+    let session_iso = date32_to_iso(row.session_date)
+        .map_err(|_| invalid("session_date", "not a calendar date"))?;
+    if row.regular_volume < 0 {
+        return Err(invalid("regular_volume", "a share count is never negative"));
+    }
+    if row.daily_volume.is_some_and(|volume| volume < 0) {
+        return Err(invalid("daily_volume", "a share count is never negative"));
+    }
+    if row.parts_gap.is_some() && row.daily_volume.is_none() {
+        return Err(invalid(
+            "parts_gap",
+            "a gap is measured against a daily volume the row states",
+        ));
+    }
+    if let Some(value) = row.regular_value {
+        if value < 0 {
+            return Err(invalid("regular_value", "a traded value is never negative"));
+        }
+        if row.regular_volume == 0 && value != 0 {
+            return Err(invalid(
+                "regular_value",
+                "a session without a share traded has no traded value",
+            ));
+        }
+    }
+    require_scale("value_scale", row.value_scale)?;
+    if row.currency != "KRW" {
+        return Err(invalid(
+            "currency",
+            format!("{:?} — a KR value is in KRW", row.currency),
+        ));
+    }
+    for (field, count) in [
+        ("regular_minutes", row.regular_minutes),
+        ("extended_minutes", row.extended_minutes),
+    ] {
+        if count.is_some_and(|count| count < 0) {
+            return Err(invalid(field, "a minute count is never negative"));
+        }
+    }
+    if !REGULAR_SESSION_DERIVATIONS.contains(&row.derivation) {
+        return Err(invalid(
+            "derivation",
+            format!(
+                "unknown derivation {:?} (one of {})",
+                row.derivation,
+                codes(&REGULAR_SESSION_DERIVATIONS)
+            ),
+        ));
+    }
+    let before = session_iso.as_str() < KRX_AFTER_MARKET_FIRST_SESSION;
+    match row.derivation {
+        "PRE_AFTER_MARKET" => {
+            if !before {
+                return Err(invalid(
+                    "derivation",
+                    format!(
+                        "PRE_AFTER_MARKET on {session_iso} — the daily bar counts the after-market \
+                         from {KRX_AFTER_MARKET_FIRST_SESSION}"
+                    ),
+                ));
+            }
+            let Some(daily) = row.daily_volume else {
+                return Err(invalid(
+                    "daily_volume",
+                    "a PRE_AFTER_MARKET day states the daily bar it is",
+                ));
+            };
+            if row.regular_volume != daily {
+                return Err(invalid(
+                    "regular_volume",
+                    "a PRE_AFTER_MARKET day is the daily bar's own volume",
+                ));
+            }
+            if row.parts_gap.is_some() {
+                return Err(invalid(
+                    "parts_gap",
+                    "a PRE_AFTER_MARKET day is not made from minutes",
+                ));
+            }
+        }
+        derivation => {
+            if before {
+                return Err(invalid(
+                    "derivation",
+                    format!(
+                        "{derivation} on {session_iso} — before {KRX_AFTER_MARKET_FIRST_SESSION} \
+                         the daily bar is the day (PRE_AFTER_MARKET)"
+                    ),
+                ));
+            }
+            if derivation == "REGULAR_MINUTES" {
+                if row.regular_minutes.is_none() {
+                    return Err(invalid(
+                        "regular_minutes",
+                        "a REGULAR_MINUTES day states the minutes it summed",
+                    ));
+                }
+            } else {
+                if row.extended_minutes.is_none() {
+                    return Err(invalid(
+                        "extended_minutes",
+                        "a DAILY_LESS_AFTER day states the after-close minutes it subtracted",
+                    ));
+                }
+                let Some(daily) = row.daily_volume else {
+                    return Err(invalid(
+                        "daily_volume",
+                        "a DAILY_LESS_AFTER day states the daily bar it was made from",
+                    ));
+                };
+                if row.regular_volume > daily {
+                    return Err(invalid(
+                        "regular_volume",
+                        "the daily volume less the after-close minutes is not over the daily",
+                    ));
+                }
+                if row.parts_gap.is_some() || row.regular_minutes.is_some() {
+                    return Err(invalid(
+                        "parts_gap",
+                        "a DAILY_LESS_AFTER day has no regular minute",
+                    ));
+                }
+            }
+        }
+    }
+    require_text("rule", row.rule)?;
+    require_text("source_id", row.source_id)?;
+    if !crate::lake::is_feature_set(row.source_id) {
+        return Err(invalid(
+            "source_id",
+            format!("{:?} is not [a-z0-9]+(_[a-z0-9]+)*", row.source_id),
+        ));
+    }
+    require_text("source_revision", row.source_revision)?;
+    if local_day_of_instant(market, row.occurred_at_ns) != i64::from(row.session_date) {
+        return Err(invalid(
+            "occurred_at_ns",
+            format!("is not on the session {session_iso} (market-local)"),
+        ));
+    }
+    if row.available_at_ns < row.occurred_at_ns {
+        return Err(invalid(
+            "available_at_ns",
+            "made before the session completed",
+        ));
+    }
+    if row.ingested_at_ns < row.available_at_ns {
+        return Err(invalid("ingested_at_ns", "ingested before it was made"));
+    }
+    require_quality("quality", row.quality)?;
+    validate_revision(row.row_id, row.revision, row.supersedes)?;
+    let expected = regular_session_value_id(
+        row.source_id,
+        row.market,
+        row.instrument_id,
+        &session_iso,
+        row.revision,
+    );
+    if row.row_id != expected {
+        return Err(invalid(
+            "row_id",
+            format!("{:?} — the row's own fields make {expected:?}", row.row_id),
+        ));
+    }
+    Ok(())
+}
+
 /// The `flow_id` of an `investor_flows` row: source, market, ticker, session and
 /// revision — a re-observation is the same row, a restatement a new one.
 pub fn investor_flow_id(
@@ -2593,6 +2912,93 @@ impl<'a> DailyValueColumns<'a> {
     }
 }
 
+struct RegularSessionValueColumns<'a> {
+    row_id: &'a StringArray,
+    market: &'a StringArray,
+    instrument_id: &'a StringArray,
+    id_scheme: &'a StringArray,
+    permanent_id: &'a StringArray,
+    session_date: &'a Date32Array,
+    regular_volume: &'a Int64Array,
+    regular_value: &'a Int64Array,
+    value_scale: &'a UInt8Array,
+    currency: &'a StringArray,
+    derivation: &'a StringArray,
+    daily_volume: &'a Int64Array,
+    parts_gap: &'a Int64Array,
+    regular_minutes: &'a Int64Array,
+    extended_minutes: &'a Int64Array,
+    rule: &'a StringArray,
+    source_id: &'a StringArray,
+    source_revision: &'a StringArray,
+    occurred_at_ns: &'a Int64Array,
+    available_at_ns: &'a Int64Array,
+    ingested_at_ns: &'a Int64Array,
+    quality: &'a StringArray,
+    revision: &'a UInt32Array,
+    supersedes: &'a StringArray,
+}
+
+impl<'a> RegularSessionValueColumns<'a> {
+    fn new(batch: &'a RecordBatch) -> Result<Self, DomainError> {
+        Ok(RegularSessionValueColumns {
+            row_id: column(batch, "row_id")?,
+            market: column(batch, "market")?,
+            instrument_id: column(batch, "instrument_id")?,
+            id_scheme: column(batch, "id_scheme")?,
+            permanent_id: column(batch, "permanent_id")?,
+            session_date: column(batch, "session_date")?,
+            regular_volume: column(batch, "regular_volume")?,
+            regular_value: column(batch, "regular_value")?,
+            value_scale: column(batch, "value_scale")?,
+            currency: column(batch, "currency")?,
+            derivation: column(batch, "derivation")?,
+            daily_volume: column(batch, "daily_volume")?,
+            parts_gap: column(batch, "parts_gap")?,
+            regular_minutes: column(batch, "regular_minutes")?,
+            extended_minutes: column(batch, "extended_minutes")?,
+            rule: column(batch, "rule")?,
+            source_id: column(batch, "source_id")?,
+            source_revision: column(batch, "source_revision")?,
+            occurred_at_ns: column(batch, "occurred_at_ns")?,
+            available_at_ns: column(batch, "available_at_ns")?,
+            ingested_at_ns: column(batch, "ingested_at_ns")?,
+            quality: column(batch, "quality")?,
+            revision: column(batch, "revision")?,
+            supersedes: column(batch, "supersedes")?,
+        })
+    }
+
+    fn row(&self, index: usize) -> Result<RegularSessionValueRow<'a>, DomainError> {
+        Ok(RegularSessionValueRow {
+            row_id: text(self.row_id, index, "row_id")?,
+            market: text(self.market, index, "market")?,
+            instrument_id: text(self.instrument_id, index, "instrument_id")?,
+            id_scheme: text(self.id_scheme, index, "id_scheme")?,
+            permanent_id: opt_text(self.permanent_id, index),
+            session_date: number(self.session_date, index, "session_date")?,
+            regular_volume: number(self.regular_volume, index, "regular_volume")?,
+            regular_value: opt_number(self.regular_value, index),
+            value_scale: number(self.value_scale, index, "value_scale")?,
+            currency: text(self.currency, index, "currency")?,
+            derivation: text(self.derivation, index, "derivation")?,
+            daily_volume: opt_number(self.daily_volume, index),
+            parts_gap: opt_number(self.parts_gap, index),
+            regular_minutes: opt_number(self.regular_minutes, index),
+            extended_minutes: opt_number(self.extended_minutes, index),
+            rule: text(self.rule, index, "rule")?,
+            source_id: text(self.source_id, index, "source_id")?,
+            source_revision: text(self.source_revision, index, "source_revision")?,
+            occurred_at_ns: number(self.occurred_at_ns, index, "occurred_at_ns")?,
+            available_at_ns: number(self.available_at_ns, index, "available_at_ns")?,
+            ingested_at_ns: number(self.ingested_at_ns, index, "ingested_at_ns")?,
+            quality: text(self.quality, index, "quality")?,
+            revision: number(self.revision, index, "revision")?,
+            supersedes: opt_text(self.supersedes, index),
+        })
+    }
+}
+
 struct InvestorFlowColumns<'a> {
     flow_id: &'a StringArray,
     market: &'a StringArray,
@@ -2742,6 +3148,16 @@ fn daily_value_logical_key(row: &DailyValueRow<'_>) -> String {
         row.instrument_id,
         &row.session_date.to_string(),
         row.metric_id,
+    ])
+}
+
+/// One producer's regular-session day of one ticker, without the revision.
+fn regular_session_value_logical_key(row: &RegularSessionValueRow<'_>) -> String {
+    logical_key(&[
+        row.source_id,
+        row.market,
+        row.instrument_id,
+        &row.session_date.to_string(),
     ])
 }
 
@@ -3052,6 +3468,51 @@ pub fn visit_daily_value_rows(
     Ok(())
 }
 
+/// Hands every row of a committed `regular_session_values.v1` batch to `visit`, in batch order,
+/// after the same per-row validation a commit runs (a row that no longer validates is an error,
+/// never skipped).
+pub fn visit_regular_session_value_rows(
+    batch: &RecordBatch,
+    mut visit: impl FnMut(&RegularSessionValueRow<'_>) -> Result<(), DomainError>,
+) -> Result<(), DomainError> {
+    let columns = RegularSessionValueColumns::new(batch)?;
+    for position in 0..batch.num_rows() {
+        let row = columns.row(position).map_err(|err| at_row(position, err))?;
+        validate_regular_session_value_row(&row).map_err(|err| at_row(position, err))?;
+        visit(&row)?;
+    }
+    Ok(())
+}
+
+/// Validates every row of a `regular_session_values.v1` batch.
+pub fn validate_regular_session_values_batch(batch: &RecordBatch) -> Result<(), DomainError> {
+    validate_regular_session_values_batches(std::slice::from_ref(batch))
+}
+
+/// Validates every row of every `regular_session_values.v1` batch of one commit request, plus
+/// one row per (logical day, revision) and in-request lineage.
+pub fn validate_regular_session_values_batches(batches: &[RecordBatch]) -> Result<(), DomainError> {
+    let mut lineage = Lineage::new();
+    let mut index = 0;
+    for batch in batches {
+        let columns = RegularSessionValueColumns::new(batch)?;
+        for position in 0..batch.num_rows() {
+            let row = columns.row(position).map_err(|err| at_row(index, err))?;
+            validate_regular_session_value_row(&row).map_err(|err| at_row(index, err))?;
+            lineage.observe(
+                index,
+                row.row_id,
+                regular_session_value_logical_key(&row),
+                row.revision,
+                row.supersedes,
+                true,
+            )?;
+            index += 1;
+        }
+    }
+    lineage.resolve("row_id")
+}
+
 /// Validates every row of a `daily_values.v1` batch.
 pub fn validate_daily_values_batch(batch: &RecordBatch) -> Result<(), DomainError> {
     validate_daily_values_batches(std::slice::from_ref(batch))
@@ -3159,6 +3620,7 @@ pub fn has_supersedes_lineage(dataset: &str) -> bool {
             | CORPORATE_ACTIONS_DATASET
             | RELATIONS_DATASET
             | DAILY_VALUES_DATASET
+            | REGULAR_SESSION_VALUES_DATASET
             | INVESTOR_FLOWS_DATASET
             | BREAK_VERDICTS_DATASET
     )
@@ -3229,6 +3691,19 @@ fn lineage_rows(dataset: &str, batches: &[RecordBatch]) -> Result<Vec<LineageRow
                     out.push((
                         row.value_id.to_owned(),
                         daily_value_logical_key(&row),
+                        row.revision,
+                        row.supersedes.map(str::to_owned),
+                    ));
+                    index += 1;
+                }
+            }
+            REGULAR_SESSION_VALUES_DATASET => {
+                let columns = RegularSessionValueColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.row_id.to_owned(),
+                        regular_session_value_logical_key(&row),
                         row.revision,
                         row.supersedes.map(str::to_owned),
                     ));
@@ -3546,6 +4021,20 @@ pub fn validate_partition(
             }
             DAILY_VALUES_DATASET => {
                 let columns = DailyValueColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    check_partition(
+                        index,
+                        partition,
+                        row.market,
+                        row.session_date,
+                        "session_date",
+                    )?;
+                    index += 1;
+                }
+            }
+            REGULAR_SESSION_VALUES_DATASET => {
+                let columns = RegularSessionValueColumns::new(batch)?;
                 for position in 0..batch.num_rows() {
                     let row = columns.row(position).map_err(|err| at_row(index, err))?;
                     check_partition(
@@ -3916,6 +4405,47 @@ pub fn daily_values_batch(rows: &[DailyValueRow<'_>]) -> Result<RecordBatch, Dom
     ];
     let encoded = batch(daily_values_schema(), columns)?;
     validate_daily_values_batch(&encoded)?;
+    Ok(encoded)
+}
+
+/// Encodes `regular_session_values.v1` rows (validated first, then as a batch).
+pub fn regular_session_values_batch(
+    rows: &[RegularSessionValueRow<'_>],
+) -> Result<RecordBatch, DomainError> {
+    require_rows(rows.len())?;
+    for (index, row) in rows.iter().enumerate() {
+        validate_regular_session_value_row(row).map_err(|err| at_row(index, err))?;
+    }
+    let columns: Vec<ArrayRef> = vec![
+        utf8(rows.iter().map(|row| row.row_id)),
+        utf8(rows.iter().map(|row| row.market)),
+        utf8(rows.iter().map(|row| row.instrument_id)),
+        utf8(rows.iter().map(|row| row.id_scheme)),
+        opt_utf8(rows.iter().map(|row| row.permanent_id)),
+        date32(rows.iter().map(|row| row.session_date)),
+        i64(rows.iter().map(|row| row.regular_volume)),
+        opt_i64(rows.iter().map(|row| row.regular_value)),
+        Arc::new(UInt8Array::from_iter_values(
+            rows.iter().map(|row| row.value_scale),
+        )),
+        utf8(rows.iter().map(|row| row.currency)),
+        utf8(rows.iter().map(|row| row.derivation)),
+        opt_i64(rows.iter().map(|row| row.daily_volume)),
+        opt_i64(rows.iter().map(|row| row.parts_gap)),
+        opt_i64(rows.iter().map(|row| row.regular_minutes)),
+        opt_i64(rows.iter().map(|row| row.extended_minutes)),
+        utf8(rows.iter().map(|row| row.rule)),
+        utf8(rows.iter().map(|row| row.source_id)),
+        utf8(rows.iter().map(|row| row.source_revision)),
+        i64(rows.iter().map(|row| row.occurred_at_ns)),
+        i64(rows.iter().map(|row| row.available_at_ns)),
+        i64(rows.iter().map(|row| row.ingested_at_ns)),
+        utf8(rows.iter().map(|row| row.quality)),
+        u32(rows.iter().map(|row| row.revision)),
+        opt_utf8(rows.iter().map(|row| row.supersedes)),
+    ];
+    let encoded = batch(regular_session_values_schema(), columns)?;
+    validate_regular_session_values_batch(&encoded)?;
     Ok(encoded)
 }
 

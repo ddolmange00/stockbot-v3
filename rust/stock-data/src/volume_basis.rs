@@ -595,6 +595,131 @@ pub fn day_volumes(
     out.into_iter().collect()
 }
 
+// ── the kernels' regular-session day (KR) ────────────────────────────────────
+
+/// The KR daily volume the setup and screen kernels read, and its rule version (bump on any
+/// change of a source, an order or a date).
+///
+/// Since 2026-09-14 the KRX daily bar (`krx_openapi`, and KIS's `kis_daily` with it) counts the
+/// KRX after-market — 16:00–20:00 continuous matching, which replaced the 16:00–18:00
+/// single-price market (KRX press release 2026-09-09, `calendar::session` `KR_NXT_AFTER_CLOSE`).
+/// Measured 2026-10-12 (33, lake 2026-08-20..10-08, per instrument-day, daily ÷ Σ regular
+/// minutes): before it median 1.0007 · p90 1.015 · p99 1.27; from it 1.034 · 1.137 · 1.79, the
+/// excess equal to the `bars_ext` after-market minutes (median ratio 1.000–1.007). Owner
+/// decision 2026-10-12 15:1x: the kernels read the regular session only — one basis with the
+/// intraday RVOL and with the history before the change, and no same-day close verdict reads the
+/// evening's prints.
+///
+/// **Regular** here is the `bars/…/tf=M1` rows, 09:00–15:30 with both auctions
+/// ([`VolumeScope::Regular`]) — the definition the daily bar had before the change. It is not
+/// the RVOL baseline's continuous-matching total (`stock-host` `regular_sessions`,
+/// `stock_data::intraday::regular_session_totals`, auctions excluded).
+pub const KR_KERNEL_DAY_RULE: &str = "kr-kernel-day.2026-10-12.1";
+
+/// The first KR session whose KRX daily bar counts the KRX after-market
+/// (`stock_domain::canonical::KRX_AFTER_MARKET_FIRST_SESSION`).
+pub fn krx_after_market_first_session() -> chrono::NaiveDate {
+    chrono::NaiveDate::parse_from_str(
+        stock_domain::canonical::KRX_AFTER_MARKET_FIRST_SESSION,
+        "%Y-%m-%d",
+    )
+    .expect("an ISO date")
+}
+
+/// Where a kernel day's volume came from ([`kr_kernel_day`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KernelDaySource {
+    /// A session before [`krx_after_market_first_session`]: the daily bar's own volume, as every
+    /// reading before the change had it (it counts the old after-hours markets, 15:40–16:00
+    /// closing price and 16:00–18:00 single price — median 0.07 % of the day, more in the tail).
+    PreAfterMarket,
+    /// Σ the regular-session minutes.
+    RegularMinutes,
+    /// The daily bar less Σ the after-close minutes (`bars_ext`): only where no regular minute is
+    /// committed. An upper bound of the regular session — a missing after-market minute, or a
+    /// print the minutes do not carry (the 15:40–16:00 closing-price market), stays in it.
+    DailyLessAfter,
+}
+
+impl KernelDaySource {
+    /// Stable contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            KernelDaySource::PreAfterMarket => "PRE_AFTER_MARKET",
+            KernelDaySource::RegularMinutes => "REGULAR_MINUTES",
+            KernelDaySource::DailyLessAfter => "DAILY_LESS_AFTER",
+        }
+    }
+
+    /// Parses [`KernelDaySource::code`].
+    pub fn from_code(code: &str) -> Option<KernelDaySource> {
+        match code {
+            "PRE_AFTER_MARKET" => Some(KernelDaySource::PreAfterMarket),
+            "REGULAR_MINUTES" => Some(KernelDaySource::RegularMinutes),
+            "DAILY_LESS_AFTER" => Some(KernelDaySource::DailyLessAfter),
+            _ => None,
+        }
+    }
+}
+
+/// One KR instrument-day's volume as the kernels read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KernelDay {
+    /// Shares.
+    pub volume: i64,
+    pub source: KernelDaySource,
+    /// Σ regular + Σ after-close minutes − the daily volume, when the minutes of both parts are
+    /// known: how far the parts miss the daily bar (0 = exact; measured 2026-10-12: exact 39 %,
+    /// within 0.1 % 64 %, within 1 % 82 %). Negative = minutes the day has that are not
+    /// committed, or a print the minutes never carry. A statement beside the volume, not a
+    /// correction of it.
+    pub gap: Option<i64>,
+}
+
+/// The kernels' volume of one KR instrument-day (module doc at [`KR_KERNEL_DAY_RULE`]):
+/// before [`krx_after_market_first_session`] the daily volume as it is; from it Σ the regular
+/// minutes when committed, else the daily volume less Σ the after-close minutes when those are
+/// known, else `None` — unknown, never the daily volume and never `0`. `minutes` = the day's
+/// [`day_volumes`] entry of the instrument (`None` = no minute partition names it).
+/// `daily_volume` = `None` before the daily bar is committed (the evening write): only the regular
+/// minutes can state the day then. A negative daily volume, or one the after-close minutes
+/// exceed, is `None`.
+pub fn kr_kernel_day(
+    session: chrono::NaiveDate,
+    daily_volume: Option<i64>,
+    minutes: Option<&DayVolume>,
+) -> Option<KernelDay> {
+    if daily_volume.is_some_and(|volume| volume < 0) {
+        return None;
+    }
+    if session < krx_after_market_first_session() {
+        return daily_volume.map(|volume| KernelDay {
+            volume,
+            source: KernelDaySource::PreAfterMarket,
+            gap: None,
+        });
+    }
+    let regular = minutes.and_then(|day| day.regular);
+    let after = minutes.and_then(|day| day.after);
+    if let Some(volume) = regular {
+        let gap = after
+            .and_then(|after| volume.checked_add(after))
+            .zip(daily_volume)
+            .and_then(|(parts, daily)| parts.checked_sub(daily));
+        return Some(KernelDay {
+            volume,
+            source: KernelDaySource::RegularMinutes,
+            gap,
+        });
+    }
+    let volume = daily_volume?.checked_sub(after?)?;
+    (volume >= 0).then_some(KernelDay {
+        volume,
+        source: KernelDaySource::DailyLessAfter,
+        gap: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -635,6 +760,137 @@ mod tests {
     }
 
     use super::*;
+
+    fn day(y: i32, m: u32, d: u32) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    fn minutes(regular: Option<i64>, after: Option<i64>) -> DayVolume {
+        DayVolume {
+            regular,
+            pre: after.map(|_| 0),
+            after,
+            regular_minutes: regular.map_or(0, |_| 381),
+            extended_minutes: after.map_or(0, |_| 12),
+        }
+    }
+
+    /// Before 2026-09-14 the daily bar is the kernels' day, whatever the minutes say — the
+    /// history the kernels read before the change stays exactly as it was.
+    #[test]
+    fn a_session_before_the_after_market_keeps_the_daily_volume() {
+        assert_eq!(krx_after_market_first_session(), day(2026, 9, 14));
+        let kept = KernelDay {
+            volume: 1_000,
+            source: KernelDaySource::PreAfterMarket,
+            gap: None,
+        };
+        assert_eq!(
+            kr_kernel_day(day(2026, 9, 11), Some(1_000), None),
+            Some(kept)
+        );
+        assert_eq!(
+            kr_kernel_day(
+                day(2026, 9, 11),
+                Some(1_000),
+                Some(&minutes(Some(900), Some(50)))
+            ),
+            Some(kept)
+        );
+        assert_eq!(
+            kr_kernel_day(day(2021, 1, 4), Some(0), None).map(|d| d.volume),
+            Some(0)
+        );
+    }
+
+    /// From 2026-09-14: the regular minutes first, with the parts' gap beside them; the daily
+    /// less the after-close minutes only without a regular minute; unknown otherwise.
+    #[test]
+    fn from_the_after_market_the_regular_minutes_then_the_daily_less_after() {
+        let on = day(2026, 9, 14);
+        // 1,034 daily = 1,000 regular + 34 after-market: the measured median day, exact.
+        assert_eq!(
+            kr_kernel_day(on, Some(1_034), Some(&minutes(Some(1_000), Some(34)))),
+            Some(KernelDay {
+                volume: 1_000,
+                source: KernelDaySource::RegularMinutes,
+                gap: Some(0),
+            })
+        );
+        // A block trade in the daily the minutes never carry: the gap says so, the volume stays.
+        assert_eq!(
+            kr_kernel_day(on, Some(5_000), Some(&minutes(Some(1_000), Some(34)))),
+            Some(KernelDay {
+                volume: 1_000,
+                source: KernelDaySource::RegularMinutes,
+                gap: Some(-3_966),
+            })
+        );
+        // Regular minutes without a committed extended part: no gap.
+        assert_eq!(
+            kr_kernel_day(on, Some(1_034), Some(&minutes(Some(1_000), None))).map(|d| d.gap),
+            Some(None)
+        );
+        // No regular minute: the daily less the after-close minutes.
+        assert_eq!(
+            kr_kernel_day(on, Some(1_034), Some(&minutes(None, Some(34)))),
+            Some(KernelDay {
+                volume: 1_000,
+                source: KernelDaySource::DailyLessAfter,
+                gap: None,
+            })
+        );
+        // Neither part, no minutes at all, after-close over the daily, a negative daily: unknown.
+        assert_eq!(
+            kr_kernel_day(on, Some(1_034), Some(&minutes(None, None))),
+            None
+        );
+        assert_eq!(kr_kernel_day(on, Some(1_034), None), None);
+        assert_eq!(
+            kr_kernel_day(on, Some(10), Some(&minutes(None, Some(34)))),
+            None
+        );
+        assert_eq!(kr_kernel_day(on, Some(-1), None), None);
+    }
+
+    /// The evening write, before the daily bar is committed: the regular minutes alone state the
+    /// day (no gap to state); nothing else can — the daily less the after-close minutes needs the
+    /// daily, and a session before the change is the daily itself.
+    #[test]
+    fn without_the_daily_bar_only_the_regular_minutes_state_the_day() {
+        let on = day(2026, 10, 12);
+        assert_eq!(
+            kr_kernel_day(on, None, Some(&minutes(Some(1_000), Some(34)))),
+            Some(KernelDay {
+                volume: 1_000,
+                source: KernelDaySource::RegularMinutes,
+                gap: None,
+            })
+        );
+        assert_eq!(
+            kr_kernel_day(on, None, Some(&minutes(None, Some(34)))),
+            None
+        );
+        assert_eq!(kr_kernel_day(day(2026, 9, 11), None, None), None);
+    }
+
+    /// The derivation codes are the dataset's (`regular_session_values.v1`).
+    #[test]
+    fn the_kernel_day_sources_are_the_datasets_derivations() {
+        let all = [
+            KernelDaySource::PreAfterMarket,
+            KernelDaySource::RegularMinutes,
+            KernelDaySource::DailyLessAfter,
+        ];
+        assert_eq!(
+            all.map(KernelDaySource::code),
+            stock_domain::canonical::REGULAR_SESSION_DERIVATIONS
+        );
+        for source in all {
+            assert_eq!(KernelDaySource::from_code(source.code()), Some(source));
+        }
+        assert_eq!(KernelDaySource::from_code("DAILY"), None);
+    }
 
     fn hms(h: u32, m: u32, s: u32) -> u32 {
         h * 3600 + m * 60 + s

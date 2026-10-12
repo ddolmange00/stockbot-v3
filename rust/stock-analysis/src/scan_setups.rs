@@ -291,6 +291,7 @@ pub fn run(
                         id,
                         tz,
                         &bars.series[*id],
+                        bars.volume_unknown.get(*id),
                         &bars.sources,
                         basis,
                         params,
@@ -367,6 +368,7 @@ fn one(
     id: &str,
     tz: chrono_tz::Tz,
     raw: &[crate::bars::RawBar],
+    volume_unknown: Option<&BTreeSet<i64>>,
     sources: &[String],
     basis: &MarketBasis,
     params: &ScanParams,
@@ -398,6 +400,14 @@ fn one(
     let segments = view.segments(DEFAULT_GAP_DAYS);
     let ohlcv: Vec<Ohlcv> = ohlcv_of(&kernel);
     let index: HashMap<i32, usize> = days.iter().enumerate().map(|(i, d)| (*d, i)).collect();
+    // The sessions whose kernel volume is unknown (`bars::apply_regular_volume`): a window that
+    // reads one is not judged — never at the daily volume, never at 0.
+    let unknown_days: BTreeSet<i32> = volume_unknown
+        .into_iter()
+        .flatten()
+        .filter_map(|ts| crate::time::session_date(tz, *ts).map(crate::time::date32))
+        .collect();
+    let volume_unknown_at: Vec<bool> = days.iter().map(|d| unknown_days.contains(d)).collect();
     for &(offset, day) in sessions {
         let Some(&t) = index.get(&day) else {
             skips.add("no_bar_on_session");
@@ -426,6 +436,10 @@ fn one(
         // One continuous segment over what the scan reads and the horizon.
         if !window_is_continuous(&segments, t, params.horizon, kernel.len()) {
             unjudgeable("price_break_or_gap_in_window");
+            continue;
+        }
+        if volume_unknown_at[from..=end].iter().any(|&unknown| unknown) {
+            unjudgeable("regular_volume_unknown");
             continue;
         }
         let turnover = turnover.unwrap_or(f64::NAN);

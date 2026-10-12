@@ -1522,6 +1522,17 @@ fn completed_overlays_on(
                     .zip(complete)
                     .filter_map(|(day, done)| done.then_some(*day))
                     .collect(),
+                kernel_volume: e
+                    .kernel_volume
+                    .as_ref()
+                    .filter(|volumes| volumes.len() == series.len())
+                    .map(|volumes| {
+                        volumes
+                            .iter()
+                            .zip(complete)
+                            .filter_map(|(volume, done)| done.then_some(*volume))
+                            .collect()
+                    }),
                 ..e.clone()
             });
     let kept_from = complete[..from].iter().filter(|done| **done).count();
@@ -1780,6 +1791,11 @@ fn overlays(
             .get(set_from..)
             .map(<[i32]>::to_vec)
             .unwrap_or_default(),
+        kernel_volume: input
+            .kernel_volume
+            .as_ref()
+            .and_then(|volumes| volumes.get(set_from..))
+            .map(<[Option<i64>]>::to_vec),
         ..input.clone()
     });
     let edge = edge_window.as_ref();
@@ -1822,7 +1838,7 @@ fn overlays(
                 "blank_reason": format!("봉을 커널 입력으로 옮길 수 없음 — {why}"),
             }),
         },
-        "setups": setups::setups_overlay(tf, kernel_bars(series, scale), edge.map(|e| e.days.as_slice()), edge.and_then(|e| stock_analysis::scan_setups::setup_money_floor(e.market)), from, scale, &|i| label_at(labels, from, i)),
+        "setups": setups::setups_overlay(tf, setups::kernel_input(series, scale, edge.and_then(|e| e.kernel_volume.as_deref())), edge.map(|e| e.days.as_slice()), edge.and_then(|e| stock_analysis::scan_setups::setup_money_floor(e.market)), from, scale, &|i| label_at(labels, from, i)),
         "edge_stats": edge_stats,
         "range_52w": if tf == Tf::D1 { range_52w(series, from, labels, scale) } else {
             json!({"blank_reason": match tf {
@@ -3852,6 +3868,19 @@ fn read_daily(
                     .collect::<Option<Vec<i32>>>()
                     .map(|days| EdgeInput {
                         market,
+                        // The setup kernels' volume (owner decision 2026-10-12): the KR regular
+                        // session from 2026-09-14; unreadable = every bar unknown, no setup judged.
+                        kernel_volume: Some(
+                            setups::kernel_volume(
+                                &lake,
+                                market,
+                                &inst.symbol,
+                                &days,
+                                &lane.iter().map(|bar| bar.row.volume).collect::<Vec<_>>(),
+                                &price_basis,
+                            )
+                            .unwrap_or_else(|_| vec![None; days.len()]),
+                        ),
                         days,
                         market_stats: stock_analysis::edge::MarketEdgeCache::global()
                             .get(
@@ -3886,7 +3915,13 @@ fn read_daily(
                 basis_from.min(end),
                 single_set_from(lane, from, rolled),
             );
-            setups::mark_eligibility(&mut value, &price_basis, lane, market);
+            setups::mark_eligibility(
+                &mut value,
+                &price_basis,
+                lane,
+                market,
+                edge_input.as_ref().and_then(|e| e.kernel_volume.as_deref()),
+            );
             if tf == Tf::D1 && !newest_page && value.get("edge_stats").is_some() {
                 value["edge_stats"] = json!({
                     "rule_version": stock_data::edge::stats::EDGE_STATS_RULE,

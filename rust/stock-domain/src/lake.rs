@@ -513,6 +513,24 @@ pub fn daily_values_partition(market: MarketId, session_iso: &str) -> Result<Str
     ))
 }
 
+/// Partition directory of one market's `regular_session_values.v1` rows for the year of their
+/// session (`crate::canonical::REGULAR_SESSION_VALUES_DATASET`).
+///
+/// ```text
+/// lake/canonical/regular_session_values/market=KR/period=2026
+/// ```
+pub fn regular_session_values_partition(
+    market: MarketId,
+    session_iso: &str,
+) -> Result<String, DomainError> {
+    let period = canonical_period(session_iso)?;
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/{}",
+        crate::canonical::REGULAR_SESSION_VALUES_DATASET,
+        canonical_partition_segment(market.code(), &period.label)
+    ))
+}
+
 /// Partition directory of one market's `break_verdicts.v1` rows for the year
 /// of the session they judge (`crate::canonical::BREAK_VERDICTS_DATASET`).
 ///

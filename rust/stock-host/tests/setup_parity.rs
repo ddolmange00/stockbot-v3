@@ -29,8 +29,23 @@
 //! (`setup_facts::facts_rows`, 4 decimals) are those lines within 0.505 of
 //! their last digit (the publisher's half plus the runner's 6-decimal
 //! rounding).
+//!
+//! The kernels' daily volume (owner decision 2026-10-12): a KR fixture whose
+//! last session is [`REGULAR_LAST`], its lanes under plain tickers, beside
+//! `regular_session_values` rows committed to a canonical lake for every
+//! session from 2026-09-14 — the lake's scan reads them
+//! (`stock_analysis::bars::apply_regular_volume`), the runner's derivation
+//! reads them (`Derivation::with_regular_session_values`), and the two judge
+//! alike: `RND007` one day short of a row is held unjudged on both sides, a
+//! lane no row can name (`CUT_OUT`, not a ticker) too, and `SPLIT-LATE` — a
+//! 3:1 ledger split five sessions before its end — divides the regular
+//! volume of the sessions before its ex-date on both sides.
+
+#[path = "support/kr_regular.rs"]
+mod kr_regular;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, NaiveDate, Weekday};
 use serde_json::json;
@@ -73,7 +88,10 @@ const NYSE: &str = "US_DAILY";
 const LAST: &str = "2025-10-14";
 /// The KR fixture calendar: every weekday of this range.
 const KR_FIRST: &str = "2024-01-02";
-const KR_LAST: &str = "2026-06-30";
+const KR_LAST: &str = "2026-12-31";
+/// The latest session of the regular-volume fixture (a Friday), four weeks
+/// after the KRX after-market's first session.
+const REGULAR_LAST: &str = "2026-10-09";
 /// Sessions a halt leaves out: over 20 calendar days.
 const HALT: usize = 17;
 
@@ -195,11 +213,11 @@ fn kr_open_days() -> BTreeSet<NaiveDate> {
     open
 }
 
-/// The `n` sessions of `calendar` up to [`LAST`], oldest first, each as
+/// The `n` sessions of `calendar` up to `last`, oldest first, each as
 /// `(start_ns, end_ns)`.
-fn sessions(calendar: &dyn MarketCalendar, n: usize) -> Vec<(i64, i64)> {
+fn sessions(calendar: &dyn MarketCalendar, n: usize, last: NaiveDate) -> Vec<(i64, i64)> {
     let mut out = Vec::with_capacity(n);
-    let mut day = date(LAST);
+    let mut day = last;
     while out.len() < n {
         if let Ok(Some(session)) = session_interval(Timeframe::D1, calendar, day) {
             out.push((session.start_ns, session.end_ns));
@@ -345,12 +363,25 @@ type Lane = (Vec<(i64, i64)>, Vec<Row>);
 struct Fixture {
     market: MarketId,
     scale: u8,
+    /// What every lane id begins with (`KRX:` / `US:`; none for plain tickers).
+    prefix: &'static str,
     lanes: BTreeMap<String, Lane>,
     /// The ledger: each reached lane's id and its one row.
     actions: Vec<(String, RawAction)>,
     /// The market's sessions (`Date32`) from the fixture's first through 40
     /// days past [`LAST`] — the runner book's reach (`sessions_of`).
     sessions: Vec<i32>,
+}
+
+/// `rows` with every price from bar `at` on a third — what a 3:1 split
+/// explains.
+fn divided_from(mut rows: Vec<Row>, at: usize) -> Vec<Row> {
+    for row in &mut rows[at..] {
+        for price in &mut row[..4] {
+            *price = (*price / 3).max(1);
+        }
+    }
+    rows
 }
 
 /// `rows` with every price from bar `at` on doubled.
@@ -389,10 +420,27 @@ fn split_row(market: MarketId, id: &str, ex_start_ns: i64, known_ns: i64) -> Raw
 
 impl Fixture {
     fn new(market: MarketId, calendar: &dyn MarketCalendar) -> Fixture {
+        let prefix = match market {
+            MarketId::Kr => "KRX:",
+            MarketId::Us => "US:",
+        };
+        Fixture::on(market, calendar, date(LAST), prefix, false)
+    }
+
+    /// The lanes ending at `last_day`, each id `prefix` + its name; `late_split`
+    /// adds `SPLIT-LATE`, a walk a ledger 3:1 split divides five sessions
+    /// before its end (its prices a third from that day: a continuous view).
+    fn on(
+        market: MarketId,
+        calendar: &dyn MarketCalendar,
+        last_day: NaiveDate,
+        prefix: &'static str,
+        late_split: bool,
+    ) -> Fixture {
         // Each market's one price scale (`MarketId::price_scale`): KR 0, US 4.
-        let (prefix, scale, start) = match market {
-            MarketId::Kr => ("KRX:", market.price_scale(), 12_000.0),
-            MarketId::Us => ("US:", market.price_scale(), 85.0),
+        let (scale, start) = match market {
+            MarketId::Kr => (market.price_scale(), 12_000.0),
+            MarketId::Us => (market.price_scale(), 85.0),
         };
         // The 52-week fixture in won, or in dollars at US scale (×100: $70–$100).
         let unit = match market {
@@ -405,7 +453,7 @@ impl Fixture {
                 [open * unit, high * unit, low * unit, close * unit, volume]
             })
             .collect();
-        let all = sessions(calendar, 330 + HALT);
+        let all = sessions(calendar, 330 + HALT, last_day);
         let last = |n: usize| all[all.len() - n..].to_vec();
         let seed = match market {
             MarketId::Kr => 1_000,
@@ -453,9 +501,19 @@ impl Fixture {
             let rows = doubled_from(walk(seed + k, n, start, scale), at);
             lanes.insert(id, (days, rows));
         }
+        if late_split {
+            let (n, k) = (300, 107);
+            let days = last(n);
+            let at = n - 5;
+            let id = format!("{prefix}SPLIT-LATE");
+            let row_id = format!("{}-000000{k:03}", market.code());
+            actions.push((id.clone(), split_row(market, &row_id, days[at].0, known)));
+            let rows = divided_from(walk(seed + k, n, start, scale), at);
+            lanes.insert(id, (days, rows));
+        }
         let mut sessions = Vec::new();
         let mut day = price_basis::bar_date(market, all[0].0);
-        let through = stock_analysis::time::date32(date(LAST) + chrono::Duration::days(40));
+        let through = stock_analysis::time::date32(last_day + chrono::Duration::days(40));
         while day <= through {
             let open = stock_analysis::time::date_of(day)
                 .is_some_and(|date| calendar.is_open_day(date) == Some(true));
@@ -467,6 +525,7 @@ impl Fixture {
         Fixture {
             market,
             scale,
+            prefix,
             lanes,
             actions,
             sessions,
@@ -495,14 +554,13 @@ impl Fixture {
     }
 
     fn id(&self, name: &str) -> String {
-        match self.market {
-            MarketId::Kr => format!("KRX:{name}"),
-            MarketId::Us => format!("US:{name}"),
-        }
+        format!("{}{name}", self.prefix)
     }
 
-    /// The lake's run of these lanes at their latest session, read as stored.
-    fn lake(&self) -> ScanRun {
+    /// The lake's run of these lanes at their latest session, read as stored —
+    /// with `regular` (a canonical lake of `regular_session_values`), on the
+    /// kernels' daily volume (`apply_regular_volume`).
+    fn lake(&self, regular: Option<&Path>) -> ScanRun {
         let series: HashMap<String, Vec<RawBar>> = self
             .lanes
             .iter()
@@ -526,11 +584,15 @@ impl Fixture {
                 (id.clone(), bars)
             })
             .collect();
-        let load = BarsLoad {
+        let mut load = BarsLoad {
             series,
             sources: vec!["setup-parity-fixture".to_string()],
             ..BarsLoad::default()
         };
+        if let Some(root) = regular {
+            stock_analysis::bars::apply_regular_volume(&mut load, root, self.market.code())
+                .expect("the regular-session days");
+        }
         let params = ScanParams {
             offsets: vec![0],
             horizon: 1,
@@ -567,8 +629,13 @@ impl Fixture {
     }
 
     /// The runner's setups facts of these lanes, an hour after their latest
-    /// session, from a store keeping 400 daily bars.
-    fn runner(&self, truth: &RuntimeComposition) -> BTreeMap<String, NormalizedFact> {
+    /// session, from a store keeping 400 daily bars — with `regular`, reading
+    /// its `regular_session_values`.
+    fn runner(
+        &self,
+        truth: &RuntimeComposition,
+        regular: Option<&Path>,
+    ) -> BTreeMap<String, NormalizedFact> {
         let mut bars = BarStore::from_capabilities(&builtin())
             .with_calendar(truth.calendar_handle(MarketId::Kr))
             .and_then(|store| store.with_calendar(truth.calendar_handle(MarketId::Us)))
@@ -633,7 +700,12 @@ impl Fixture {
             .collect();
         let book =
             PriceBasisBook::from_parts(self.market, self.ledger(), BasisLineage::of([]), sources);
-        let mut derivation = Derivation::new(truth, &bars, 0).expect("a derivation");
+        let mut derivation = Derivation::new(truth, &bars, 0)
+            .expect("a derivation")
+            .with_regular_session_values(regular.map(Path::to_path_buf));
+        derivation
+            .refresh_regular_session_values()
+            .expect("the regular-session days");
         let mut out = BTreeMap::new();
         for id in self.lanes.keys() {
             let view = TruthView {
@@ -667,6 +739,9 @@ enum Lake {
     Judged(BTreeMap<String, Fixed>, BTreeMap<String, bool>),
     /// Not judged: a price break or a calendar gap in the window.
     Unjudged,
+    /// Not judged: the window reads a KR session whose regular-session volume
+    /// is unknown.
+    VolumeUnknown,
     /// Under the scan's lookback.
     Short,
 }
@@ -731,6 +806,7 @@ fn verdicts(run: &ScanRun, detected_at_ns: i64) -> BTreeMap<String, Lake> {
         let verdict = match unjudged.reason {
             "short_history" => Lake::Short,
             "price_break_or_gap_in_window" => Lake::Unjudged,
+            "regular_volume_unknown" => Lake::VolumeUnknown,
             other => panic!("{}: an unjudged reason {other}", unjudged.instrument),
         };
         assert!(
@@ -749,15 +825,11 @@ fn runner_verdict(fact: Option<&NormalizedFact>) -> Lake {
     };
     match fact.flags.get(derived::SETUPS_JUDGED) {
         Some(true) => Lake::Judged(fact.values.clone(), fact.flags.clone()),
-        Some(false) => {
-            assert_eq!(
-                fact.codes[derived::SETUPS_UNJUDGED],
-                derived::PRICE_BREAK_OR_GAP_IN_WINDOW,
-                "{}",
-                fact.instrument
-            );
-            Lake::Unjudged
-        }
+        Some(false) => match fact.codes[derived::SETUPS_UNJUDGED].as_str() {
+            derived::PRICE_BREAK_OR_GAP_IN_WINDOW => Lake::Unjudged,
+            derived::REGULAR_VOLUME_UNKNOWN => Lake::VolumeUnknown,
+            other => panic!("{}: setups_unjudged {other}", fact.instrument),
+        },
         None => panic!("{}: a setups fact without setups_judged", fact.instrument),
     }
 }
@@ -809,10 +881,10 @@ fn parity(market: MarketId) {
     let truth = truth();
     let calendar = truth.calendar_handle(market);
     let fixture = Fixture::new(market, calendar.as_ref());
-    let run = fixture.lake();
-    let last_end = sessions(calendar.as_ref(), 1)[0].1;
+    let run = fixture.lake(None);
+    let last_end = sessions(calendar.as_ref(), 1, date(LAST))[0].1;
     let lake = verdicts(&run, last_end);
-    let runner = fixture.runner(&truth);
+    let runner = fixture.runner(&truth, None);
     assert_eq!(
         lake.keys().collect::<BTreeSet<_>>(),
         fixture.lanes.keys().collect::<BTreeSet<_>>(),
@@ -868,4 +940,124 @@ fn kr_setups_are_the_lakes_scan() {
 #[test]
 fn us_setups_are_the_lakes_scan() {
     parity(MarketId::Us);
+}
+
+/// A scratch canonical lake, removed with the guard.
+struct ScratchLake(PathBuf);
+
+impl ScratchLake {
+    fn new() -> ScratchLake {
+        let path = std::env::temp_dir().join(format!(
+            "stock-host-setup-parity-regular-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("a scratch lake");
+        ScratchLake(path)
+    }
+}
+
+impl Drop for ScratchLake {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The lane that misses one regular-session day, and how far before its end.
+const SHORT_OF_A_DAY: (&str, usize) = ("RND007", 5);
+
+/// Every regular-session day of the fixture's KR lanes from the KRX
+/// after-market's first session on: a deterministic share of the daily
+/// volume (55–99 %), staged five minutes after the session completed — but
+/// none for a lane id that is not a ticker, and none for
+/// [`SHORT_OF_A_DAY`]'s day.
+fn regular_days(fixture: &Fixture) -> Vec<(String, NaiveDate, i64, i64, i64)> {
+    let first: NaiveDate = "2026-09-14".parse().expect("a date");
+    let mut out = Vec::new();
+    for (k, (id, (days, rows))) in fixture.lanes.iter().enumerate() {
+        if !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        {
+            continue;
+        }
+        let mut rng = Lcg(9_000 + k as u64);
+        for (i, ((start, end), row)) in days.iter().zip(rows).enumerate() {
+            let session =
+                stock_analysis::time::date_of(price_basis::bar_date(MarketId::Kr, *start))
+                    .expect("a date");
+            let share = 55 + (rng.unit() * 45.0) as i64;
+            if session < first || (id == SHORT_OF_A_DAY.0 && i == days.len() - SHORT_OF_A_DAY.1) {
+                continue;
+            }
+            out.push((
+                id.clone(),
+                session,
+                *end,
+                row[4] * share / 100,
+                end + 5 * 60 * NS,
+            ));
+        }
+    }
+    out
+}
+
+/// From the KRX after-market on the KR setups read each session's
+/// regular-session volume, and the lake's scan and the runner's fact judge
+/// alike over the same rows (module doc, "The kernels' daily volume").
+#[test]
+fn kr_setups_read_the_regular_session_volume_as_the_lakes_scan() {
+    let truth = truth();
+    let calendar = truth.calendar_handle(MarketId::Kr);
+    let last = date(REGULAR_LAST);
+    let fixture = Fixture::on(MarketId::Kr, calendar.as_ref(), last, "", true);
+    let lake = ScratchLake::new();
+    let days = regular_days(&fixture);
+    let rows: Vec<kr_regular::Day<'_>> = days
+        .iter()
+        .map(|(id, session, end, volume, staged)| (id.as_str(), *session, *end, *volume, *staged))
+        .collect();
+    assert_eq!(
+        kr_regular::commit(&lake.0, &rows),
+        vec![("market=KR/period=2026".to_string(), 1)]
+    );
+    let last_end = sessions(calendar.as_ref(), 1, last)[0].1;
+    let run = fixture.lake(Some(&lake.0));
+    let on_regular = verdicts(&run, last_end);
+    let runner = fixture.runner(&truth, Some(&lake.0));
+    assert_eq!(
+        on_regular.keys().collect::<BTreeSet<_>>(),
+        fixture.lanes.keys().collect::<BTreeSet<_>>(),
+        "the lake states every lane"
+    );
+    for (id, verdict) in &on_regular {
+        assert_eq!(&runner_verdict(runner.get(id)), verdict, "{id}");
+    }
+    assert_eq!(on_regular[SHORT_OF_A_DAY.0], Lake::VolumeUnknown);
+    // No row names a lane that is not a ticker: every day of it is unknown.
+    assert_eq!(on_regular["CUT_OUT"], Lake::VolumeUnknown);
+    // The break is named before the unknown volume, as the lake orders them.
+    assert_eq!(on_regular["CUT_IN"], Lake::Unjudged);
+    assert!(
+        matches!(on_regular["SPLIT-LATE"], Lake::Judged(..)),
+        "a split after the change is a continuous view: {:?}",
+        on_regular["SPLIT-LATE"]
+    );
+    // The rows are read: on the daily volume the same lanes judge otherwise.
+    let on_daily = verdicts(&fixture.lake(None), last_end);
+    let moved = on_regular
+        .iter()
+        .filter(|(id, verdict)| {
+            matches!(verdict, Lake::Judged(..)) && on_daily.get(*id) != Some(*verdict)
+        })
+        .count();
+    eprintln!(
+        "KR regular volume: {} lanes, {moved} judged otherwise than on the daily volume",
+        on_regular.len()
+    );
+    assert!(
+        moved > 0,
+        "a lane whose setups read the regular-session volume"
+    );
+    assert_published(&run, &runner);
 }

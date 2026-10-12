@@ -52,6 +52,9 @@ def run(tmp: Path, codes: dict[str, int]) -> tuple[int, list[str], str]:
 
 
 DEPENDENTS = [
+    # Before setup_facts, which reads it (owner decision 2026-10-12: the kernels' regular volume).
+    "py-module.cmd scripts.ops.kr_regular_session_values --lake-root data\\lake\\canonical"
+    " --state-dir data\\state",
     "data-job.cmd setup_facts --market KR",
     "data-job.cmd screen_inputs --market KR",
     "data-job.cmd market_context --phase krx",

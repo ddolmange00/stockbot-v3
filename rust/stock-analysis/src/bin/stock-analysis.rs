@@ -56,7 +56,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use stock_analysis::bars::load_d1;
+use stock_analysis::bars::{apply_regular_volume, load_d1};
 use stock_analysis::compute::{
     self, Inputs, commit_outputs, index_cache_closes, lake_benchmark, lake_closes, read_periods,
     read_references, reference_months,
@@ -1500,7 +1500,12 @@ fn scan_setups_market(args: &Args) -> Result<(), (u8, String)> {
     let started = Instant::now();
     let canonical = args.data_root.join(CANONICAL_LAKE);
     let months = args.months_given.unwrap_or(18);
-    let bars = load_d1(&canonical, market, months).map_err(|e| (2, format!("bars: {e}")))?;
+    let mut bars = load_d1(&canonical, market, months).map_err(|e| (2, format!("bars: {e}")))?;
+    // The kernels' daily volume = the regular session (owner decision 2026-10-12): KR bars from
+    // 2026-09-14 on take their regular_session_values day; a day without one is not judged.
+    let regular = apply_regular_volume(&mut bars, &canonical, market)
+        .map_err(|e| (2, format!("regular volume: {e}")))?;
+    log(&format!("regular volume: {regular:?}"));
     log(&format!(
         "scan-setups {market} bars: months={} rows={} instruments={} skipped={:?} ({:.2}s)",
         bars.months.len(),
@@ -1599,8 +1604,13 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
     let started = Instant::now();
     let now = args.as_of_ns.unwrap_or_else(now_ns);
     let canonical = args.data_root.join(CANONICAL_LAKE);
-    let bars = load_d1(&canonical, market, args.months_given.unwrap_or(18))
+    let mut bars = load_d1(&canonical, market, args.months_given.unwrap_or(18))
         .map_err(|e| (2, format!("bars: {e}")))?;
+    // The kernels' daily volume = the regular session (owner decision 2026-10-12): KR bars from
+    // 2026-09-14 on take their regular_session_values day; a day without one is not judged.
+    let regular = apply_regular_volume(&mut bars, &canonical, market)
+        .map_err(|e| (2, format!("regular volume: {e}")))?;
+    log(&format!("regular volume: {regular:?}"));
     let basis = edge::MarketBasis::load(&canonical, market_id, &bars, now)
         .map_err(|e| (2, format!("price basis: {e}")))?;
     // Owner decision ③ (2026-10-06): KR ₩5bn · US $10m (`setup_facts::facts_floor`).
@@ -1705,7 +1715,12 @@ fn setup_events(args: &Args) -> Result<(), (u8, String)> {
     let months = args
         .months_given
         .unwrap_or((sessions + scan_setups::SCAN_WINDOW + horizon) / 20 + 2);
-    let bars = load_d1(&canonical, market, months).map_err(|e| (2, format!("bars: {e}")))?;
+    let mut bars = load_d1(&canonical, market, months).map_err(|e| (2, format!("bars: {e}")))?;
+    // The kernels' daily volume = the regular session (owner decision 2026-10-12): KR bars from
+    // 2026-09-14 on take their regular_session_values day; a day without one is not judged.
+    let regular = apply_regular_volume(&mut bars, &canonical, market)
+        .map_err(|e| (2, format!("regular volume: {e}")))?;
+    log(&format!("regular volume: {regular:?}"));
     let basis = edge::MarketBasis::load(&canonical, market_id, &bars, now)
         .map_err(|e| (2, format!("price basis: {e}")))?;
     let floor = args.min_turnover.unwrap_or(if market == "KR" {
