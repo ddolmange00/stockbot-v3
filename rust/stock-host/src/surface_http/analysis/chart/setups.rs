@@ -58,9 +58,17 @@
 //! when the lane's last session is under the setup facts' floor (`scan_setups::over_floor` with
 //! `setup_facts::facts_floor`) — the lake scan does not publish the lane, the reason the setups
 //! screen does not list it (`lake_listing_blank_reason` when the view cannot tell).
+//!
+//! **The runner's recorded gate** (lead 46 2026-10-12, audit finding 1): each item also carries
+//! `runner_gate` — the runner's own §2 gate rows at the item's verdict session
+//! ([`crate::surface_http::runtime::gate`]: `EXCLUDED` with the runner's code and text verbatim,
+//! `ADMITTED`, `NOT_JUDGED`; null with `runner_gate_blank_reason` when unread). It goes first as
+//! [`RUNNER_GATE_EXCLUDED`], and `ELIGIBLE` is stated only when that gate `ADMITTED` the
+//! instrument — a gate the runner did not judge is no `ELIGIBLE`; the desk judges nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::NaiveDate;
 use rusqlite::ToSql;
 use serde_json::{Value, json};
 use stock_analysis::scan_setups::{
@@ -84,11 +92,12 @@ use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::analysis::{Instrument, InstrumentReads};
 use crate::surface_http::envelope::SourceFile;
+use crate::surface_http::runtime::gate::{GateBook, RUNNER_GATE_EXCLUDED, gate_terms};
 use crate::surface_http::runtime::read::{Candidate, InstrumentMap, candidate_rows, fixed};
 use crate::surface_http::runtime::{RuntimeConfig, open_all};
 
 /// The `setups` overlay rule version (bump on any change of a window, a state rule or a field).
-pub const SETUPS_OVERLAY_RULE: &str = "chart-setups.2026-10-11.1";
+pub const SETUPS_OVERLAY_RULE: &str = "chart-setups.2026-10-12.1";
 /// How many latest completed bars are judged.
 pub const SETUP_LOOKBACK: usize = 60;
 /// Bars after the reference a state is decided over — the runner's 5-trading-day queue
@@ -508,7 +517,8 @@ pub(crate) fn mini_overlay(
         &|i| super::label_at(&labels, from, i),
     );
     mark_lake(&mut block, &basis, &all, market_id(market));
-    finish_eligibility(&mut block, &universe(config, inst));
+    let gate = runner_gate_of(config, inst);
+    finish_eligibility(&mut block, &universe(config, inst), &gate);
     block
 }
 
@@ -634,17 +644,73 @@ pub(crate) fn universe_of(
     Ok(!instruments.ids_of(market, symbol).is_empty())
 }
 
-/// The final codes of every item (module doc, "Eligibility"): the universe gate first, the
-/// lake's after, `ELIGIBLE` only when every gate is known and none excludes; the reasons of the
-/// gates that could not be told joined.
-fn finish_eligibility(block: &mut Value, universe: &Result<bool, String>) {
+/// The runner's recorded gate of one item or row at its verdict's day: `(runner_gate,
+/// runner_gate_blank_reason)` ([`GateBook::judge`]).
+pub(crate) type GateAt<'a> = &'a dyn Fn(Option<&str>) -> (Value, Option<String>);
+
+/// The runner's recorded gate of `inst` by verdict day (`judged_at`, `YYYY-MM-DD`), read once from
+/// the deployments' rows ([`GateBook`]).
+fn runner_gate_of(
+    config: &RuntimeConfig,
+    inst: &Instrument,
+) -> impl Fn(Option<&str>) -> (Value, Option<String>) + use<> {
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
+    let book = GateBook::load(config, now_ns);
+    let ids = if config.configured() {
+        InstrumentMap::load_cached(&config.shadow_configs).ids_of(inst.market, &inst.symbol)
+    } else {
+        Vec::new()
+    };
+    let market = inst.market.to_string();
+    move |day: Option<&str>| match day.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) {
+        Some(day) => book.judge(&market, &ids, day),
+        None => (
+            Value::Null,
+            Some("판정 봉 날짜를 읽지 못함 — 러너 관문 결과를 잇지 않음".to_string()),
+        ),
+    }
+}
+
+/// The eligibility of one item or row (module doc, "Eligibility" and "The runner's recorded
+/// gate"): `codes` / `reasons` = the lake's gates already stated, `lake_known` = none of them
+/// unknown; the runner's recorded gate ([`RUNNER_GATE_EXCLUDED`]) first, the universe next, the
+/// lake's after; `ELIGIBLE` only when every gate is known, none excludes and the runner's gate
+/// admitted the instrument at the verdict's session. Returns the codes and the joined reasons.
+pub(crate) fn runner_eligibility(
+    mut codes: Vec<String>,
+    mut reasons: Vec<String>,
+    lake_known: bool,
+    universe: &Result<bool, String>,
+    gate: &Value,
+    gate_blank: Option<&str>,
+) -> (Vec<String>, Option<String>) {
+    let (excluded, admitted, gate_reason) = gate_terms(gate, gate_blank);
+    match universe {
+        Ok(false) => codes.insert(0, OUTSIDE_RUNNER_UNIVERSE.to_owned()),
+        Ok(true) => reasons.extend(gate_reason),
+        Err(why) => reasons.push(why.clone()),
+    }
+    if excluded {
+        codes.insert(0, RUNNER_GATE_EXCLUDED.to_owned());
+    }
+    if codes.is_empty() && lake_known && universe.is_ok() && admitted {
+        codes.push(ELIGIBLE.to_owned());
+    }
+    (codes, (!reasons.is_empty()).then(|| reasons.join(" · ")))
+}
+
+/// The final codes of every item (module doc, "Eligibility"): [`runner_eligibility`] at each
+/// item's verdict day, the item's `runner_gate` beside them.
+fn finish_eligibility(block: &mut Value, universe: &Result<bool, String>, gate: GateAt<'_>) {
     let Some(items) = block.get_mut("items").and_then(Value::as_array_mut) else {
         return;
     };
     for item in items.iter_mut() {
         let lake_known =
             item["eligibility"].is_array() && item["eligibility_blank_reason"].is_null();
-        let mut codes: Vec<String> = item["eligibility"]
+        let codes: Vec<String> = item["eligibility"]
             .as_array()
             .map(|codes| {
                 codes
@@ -653,24 +719,23 @@ fn finish_eligibility(block: &mut Value, universe: &Result<bool, String>) {
                     .collect()
             })
             .unwrap_or_default();
-        let mut reasons: Vec<String> = item["eligibility_blank_reason"]
+        let reasons: Vec<String> = item["eligibility_blank_reason"]
             .as_str()
             .map(|r| vec![r.to_owned()])
             .unwrap_or_default();
-        match universe {
-            Ok(false) => codes.insert(0, OUTSIDE_RUNNER_UNIVERSE.to_owned()),
-            Ok(true) => {}
-            Err(why) => reasons.push(why.clone()),
-        }
-        if codes.is_empty() && lake_known && universe.is_ok() {
-            codes.push(ELIGIBLE.to_owned());
-        }
+        let (runner_gate, gate_blank) = gate(item["judged_at"].as_str());
+        let (codes, reason) = runner_eligibility(
+            codes,
+            reasons,
+            lake_known,
+            universe,
+            &runner_gate,
+            gate_blank.as_deref(),
+        );
+        item["runner_gate"] = runner_gate;
+        item["runner_gate_blank_reason"] = json!(gate_blank);
         item["eligibility"] = json!(codes);
-        item["eligibility_blank_reason"] = if reasons.is_empty() {
-            Value::Null
-        } else {
-            json!(reasons.join(" · "))
-        };
+        item["eligibility_blank_reason"] = json!(reason);
     }
 }
 
@@ -744,8 +809,13 @@ fn chart_matches(
     Some(e.raw() == entry.raw() && x.raw() == floor.raw())
 }
 
-/// The runner's block of one joined item.
-fn runner_block(item: &Value, candidate: &Candidate, timing: Timing, market: MarketId) -> Value {
+/// `runner.levels_blank_reason`: the candidate has no scenario yet (OBSERVING), so no prices.
+pub const SCENARIO_NOT_BUILT: &str = "SCENARIO_NOT_BUILT";
+
+/// The runner's candidate as the desk shows it beside a lake verdict (the chart's items and the
+/// setups screen's rows): ids, states and the scenario's prices as the runner froze them (on the
+/// tick, decimal strings) — `levels_blank_reason` = [`SCENARIO_NOT_BUILT`] while it has none.
+pub(crate) fn runner_levels(candidate: &Candidate) -> Value {
     let record = &candidate.record;
     let coordinates = record.scenario.as_ref().map(|s| s.coordinates());
     json!({
@@ -757,8 +827,15 @@ fn runner_block(item: &Value, candidate: &Candidate, timing: Timing, market: Mar
         "invalidation": coordinates.and_then(|c| c.structure_floor().map(fixed)),
         "hard_stop": coordinates.and_then(|c| c.stop().map(fixed)),
         "expiry_at": coordinates.and_then(|c| rfc3339_micros(c.expiry_at_ns().div_euclid(1_000))),
-        "chart_matches_runner": chart_matches(item, candidate, timing, market),
+        "levels_blank_reason": coordinates.is_none().then_some(SCENARIO_NOT_BUILT),
     })
+}
+
+/// The runner's block of one joined item: [`runner_levels`] and `chart_matches_runner`.
+fn runner_block(item: &Value, candidate: &Candidate, timing: Timing, market: MarketId) -> Value {
+    let mut block = runner_levels(candidate);
+    block["chart_matches_runner"] = json!(chart_matches(item, candidate, timing, market));
+    block
 }
 
 /// The instrument's candidates in every deployment's runtime DB (newest first), or why the
@@ -862,6 +939,7 @@ pub(crate) fn join_runner(
         return (data, files);
     }
     let (candidates, status, reason, in_universe) = runner_candidates(config, inst);
+    let gate = runner_gate_of(config, inst);
     let market = market_id(inst.market);
     let open: Vec<(&Candidate, Pair)> = candidates
         .iter()
@@ -886,7 +964,7 @@ pub(crate) fn join_runner(
             }
         }
         block["runner_source"] = json!({"status": status, "blank_reason": reason});
-        finish_eligibility(block, &in_universe);
+        finish_eligibility(block, &in_universe, &gate);
     }
     (data, files)
 }
@@ -1042,29 +1120,66 @@ mod tests {
 
     #[test]
     fn eligibility_is_the_gates_in_priority_order_and_eligible_only_when_every_gate_is_known() {
-        let block = |codes: Value, reason: Value| json!({"items": [{"eligibility": codes, "eligibility_blank_reason": reason}]});
+        let block = |codes: Value, reason: Value| json!({"items": [{"eligibility": codes, "eligibility_blank_reason": reason, "judged_at": "2026-10-08"}]});
         let codes = |b: &Value| b["items"][0]["eligibility"].clone();
+        let admitted = |_: Option<&str>| (json!({"status": "ADMITTED"}), None);
         let mut b = block(json!([]), Value::Null);
-        finish_eligibility(&mut b, &Ok(true));
+        finish_eligibility(&mut b, &Ok(true), &admitted);
         assert_eq!(codes(&b), json!([ELIGIBLE]));
+        assert_eq!(b["items"][0]["runner_gate"]["status"], "ADMITTED");
+        // The runner's recorded gate goes first; a gate it did not judge is no ELIGIBLE.
+        let excluded = |day: Option<&str>| {
+            assert_eq!(day, Some("2026-10-08"), "the item's verdict day");
+            (
+                json!({"status": "EXCLUDED", "code": "BELOW_MARKET_CAP"}),
+                None,
+            )
+        };
+        let mut b = block(json!([PRICE_BREAK_OR_GAP_IN_WINDOW]), Value::Null);
+        finish_eligibility(&mut b, &Ok(true), &excluded);
+        assert_eq!(
+            codes(&b),
+            json!([RUNNER_GATE_EXCLUDED, PRICE_BREAK_OR_GAP_IN_WINDOW])
+        );
+        let not_judged = |_: Option<&str>| {
+            (
+                json!({"status": "NOT_JUDGED", "not_judged": "NO_SIGNAL"}),
+                None,
+            )
+        };
+        let mut b = block(json!([]), Value::Null);
+        finish_eligibility(&mut b, &Ok(true), &not_judged);
+        assert_eq!(codes(&b), json!([]));
+        assert!(
+            b["items"][0]["eligibility_blank_reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("신호 없음"))
+        );
+        let unread = |_: Option<&str>| (Value::Null, Some("러너 관측 없음".to_string()));
+        let mut b = block(json!([]), Value::Null);
+        finish_eligibility(&mut b, &Ok(true), &unread);
+        assert_eq!(codes(&b), json!([]));
+        assert_eq!(b["items"][0]["runner_gate"], Value::Null);
+        assert_eq!(b["items"][0]["runner_gate_blank_reason"], "러너 관측 없음");
+        assert_eq!(b["items"][0]["eligibility_blank_reason"], "러너 관측 없음");
         // The universe first, the window's after; all that apply. The floor is no runner gate
         // (contract v1.12): it is the block's `lake_listing`, never an item code.
         let mut b = block(json!([PRICE_BREAK_OR_GAP_IN_WINDOW]), Value::Null);
-        finish_eligibility(&mut b, &Ok(false));
+        finish_eligibility(&mut b, &Ok(false), &unread);
         assert_eq!(
             codes(&b),
             json!([OUTSIDE_RUNNER_UNIVERSE, PRICE_BREAK_OR_GAP_IN_WINDOW])
         );
         // A gate that cannot be told is no code and no ELIGIBLE, with its reason.
         let mut b = block(json!([]), json!("가격 기준 뷰 없음"));
-        finish_eligibility(&mut b, &Ok(true));
+        finish_eligibility(&mut b, &Ok(true), &admitted);
         assert_eq!(codes(&b), json!([]));
         assert_eq!(
             b["items"][0]["eligibility_blank_reason"],
             "가격 기준 뷰 없음"
         );
         let mut b = block(json!([]), Value::Null);
-        finish_eligibility(&mut b, &Err("배포 설정 없음".into()));
+        finish_eligibility(&mut b, &Err("배포 설정 없음".into()), &unread);
         assert_eq!(codes(&b), json!([]));
         assert_eq!(b["items"][0]["eligibility_blank_reason"], "배포 설정 없음");
     }

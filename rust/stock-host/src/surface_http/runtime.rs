@@ -25,6 +25,7 @@
 pub mod attribution;
 pub mod display;
 pub mod evidence;
+pub mod gate;
 pub mod gates;
 pub mod holding_events;
 pub mod observations;

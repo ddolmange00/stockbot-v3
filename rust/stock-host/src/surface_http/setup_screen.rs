@@ -21,8 +21,12 @@
 //! the row's pair (`chart::setups::pair_of`) on the row's symbol. **Eligibility**: a row is a
 //! lane the lake judged and published, so its window is one segment and it clears the floor;
 //! what remains is the runner's universe — `OUTSIDE_RUNNER_UNIVERSE` when no deployment names a
-//! runner instrument for the symbol, `ELIGIBLE` otherwise, nothing (with the reason) when the
-//! deployments cannot tell (the chart's codes, `chart::setups`). **`capital_rank`** is the
+//! runner instrument for the symbol — and the runner's own recorded §2 gate at the row's session
+//! (`runner_gate`, `runtime::gate`; `RUNNER_GATE_EXCLUDED` first), `ELIGIBLE` only when that gate
+//! admitted the instrument, nothing (with the reason) when the deployments cannot tell or the
+//! runner did not judge it (the chart's codes and rule, `chart::setups::runner_eligibility`).
+//! **Runner** levels: the joined candidate's scenario prices as the runner froze them
+//! (`chart::setups::runner_levels`) beside the row's lake values (the scan's). **`capital_rank`** is the
 //! planner's own: the deployed setup package whose discovery rule owns the row's pair (the
 //! runtime's verified active set, `scenario::active_set`) and the deployment's pinned priority
 //! table (`ShadowConfig::setup_priority`) read through `plan::rank_of` — the row the planner orders
@@ -49,11 +53,12 @@ use stock_domain::lake::{
 use stock_domain::market::MarketId;
 use stock_symbol::{CanonicalId, SymbolMaster};
 
-use super::analysis::chart::setups::{ELIGIBLE, OUTSIDE_RUNNER_UNIVERSE, pair_of, universe_of};
+use super::analysis::chart::setups::{pair_of, runner_eligibility, runner_levels, universe_of};
 use super::analysis::last;
 use super::briefing::NameIndex;
 use super::envelope::SourceFile;
 use super::materializer::Store;
+use super::runtime::gate::GateBook;
 use super::runtime::read::{Candidate, InstrumentMap, candidate_rows, decimal};
 use super::runtime::{Answer, Refused, RuntimeConfig, open_all};
 use super::scenario::{active_set, shadow_config};
@@ -71,6 +76,9 @@ pub const SETUP_SCREEN: &str = "ui.setup_screen.v1";
 pub const MONTHS: usize = 2;
 /// Producer instants held per partition (the newest may not be knowable yet).
 const RUNS_HELD: usize = 2;
+/// The screen's own rule (bump on a change of a field or a join): `.1` = the runner's recorded gate
+/// (`runner_gate`, `RUNNER_GATE_EXCLUDED`) and the runner block's scenario levels (lead 46 2026-10-12).
+pub const SCREEN_RULE: &str = "setup-screen.2026-10-12.1";
 /// Open setup candidates read per deployment for the runner join (newest first).
 const RUNNER_CANDIDATES: usize = 5_000;
 /// The model's own name in `source.files`.
@@ -333,7 +341,7 @@ fn symbol_of(master: &SymbolMaster, market: MarketId, id: &str, at_ns: i64) -> O
 
 /// The runner's newest open candidate per `(symbol, pair)` of `market` — `(candidate id, entry
 /// state, package)` — and how the read went.
-type RunnerIndex = HashMap<(String, Pair), (String, Option<&'static str>, String)>;
+type RunnerIndex = HashMap<(String, Pair), (Value, String)>;
 
 fn runner_index(
     config: &RuntimeConfig,
@@ -406,8 +414,7 @@ fn runner_index(
         let id = &candidate.record.id;
         index.entry((symbol.to_string(), pair)).or_insert_with(|| {
             (
-                id.as_str().to_string(),
-                candidate.record.entry.map(|e| e.code()),
+                runner_levels(candidate),
                 format!("{}@{}", id.strategy_id(), id.strategy_version()),
             )
         });
@@ -425,10 +432,12 @@ struct ScreenRow {
     archetype: Option<&'static str>,
     playbook: Option<&'static str>,
     fields: PairFields,
-    /// `(candidate id, entry state, package)` of the runner's open candidate on the pair.
-    runner: Option<(String, Option<&'static str>, String)>,
+    /// `(runner block, package)` of the runner's open candidate on the pair.
+    runner: Option<(Value, String)>,
     /// The runner's universe (module doc, "Eligibility"): in it, or why that is unknown.
     universe: Result<bool, String>,
+    /// `(runner_gate, runner_gate_blank_reason)` at the row's session (module doc).
+    gate: (Value, Option<String>),
     /// The deployed setup package that trades the pair (`id@version`, module doc).
     package: Option<String>,
     /// The planner's capital rank (module doc).
@@ -446,6 +455,15 @@ impl ScreenRow {
 
     fn json(&self) -> Value {
         let (setup, timing) = self.pair;
+        // A published row cleared the lake's gates (module doc, "Eligibility").
+        let (eligibility, eligibility_reason) = runner_eligibility(
+            Vec::new(),
+            Vec::new(),
+            true,
+            &self.universe,
+            &self.gate.0,
+            self.gate.1.as_deref(),
+        );
         let price = |v: Option<(i64, u8)>| v.map(|(raw, scale)| decimal(raw, i64::from(scale)));
         let four = |v: Option<f64>| v.map(|v| (v * 10_000.0).round() / 10_000.0);
         let flag = |v: Option<f64>| match v {
@@ -462,7 +480,7 @@ impl ScreenRow {
             "fact_id": fact_id(setup, timing),
             "archetype": self.archetype,
             "playbook": self.playbook,
-            "package": self.package.clone().or_else(|| self.runner.as_ref().map(|r| r.2.clone())),
+            "package": self.package.clone().or_else(|| self.runner.as_ref().map(|r| r.1.clone())),
             "bucket": self.bucket(),
             "proximity_ok": flag(self.fields.proximity_ok),
             "proximity_score": four(self.fields.proximity_score),
@@ -472,13 +490,11 @@ impl ScreenRow {
             "atr": price(self.fields.atr),
             "entry_dist_atr": four(self.fields.entry_dist_atr),
             "capital_rank": self.capital_rank,
-            "runner": self.runner.as_ref().map(|(id, state, _)| json!({"candidate_id": id, "entry_state": state})),
-            "eligibility": match &self.universe {
-                Ok(true) => json!([ELIGIBLE]),
-                Ok(false) => json!([OUTSIDE_RUNNER_UNIVERSE]),
-                Err(_) => json!([]),
-            },
-            "eligibility_blank_reason": self.universe.as_ref().err(),
+            "runner": self.runner.as_ref().map(|(block, _)| block.clone()),
+            "runner_gate": self.gate.0,
+            "runner_gate_blank_reason": self.gate.1,
+            "eligibility": eligibility,
+            "eligibility_blank_reason": eligibility_reason,
         })
     }
 }
@@ -674,6 +690,7 @@ fn rows_of(
     names: &NameIndex,
     runner: &RunnerIndex,
     instruments: Option<&InstrumentMap>,
+    gates: &GateBook,
 ) -> Vec<ScreenRow> {
     let mut rows = Vec::new();
     for (id, inst) in &run.instruments {
@@ -691,6 +708,27 @@ fn rows_of(
             }
             (_, None) => Err("종목 코드 없음 — 러너 유니버스 판정 불가".to_string()),
         };
+        let session = inst
+            .as_of
+            .and_then(day_text)
+            .and_then(|d| chrono::NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok());
+        let gate = match (instruments, symbol.as_deref(), session) {
+            (Some(map), Some(s), Some(day)) => {
+                gates.judge(market.code(), &map.ids_of(market.code(), s), day)
+            }
+            (None, _, _) => (
+                Value::Null,
+                Some("러너 상태 폴더가 지정되지 않음 — 러너 관문 결과를 읽지 않음".to_string()),
+            ),
+            (_, None, _) => (
+                Value::Null,
+                Some("종목 코드 없음 — 러너 관문 결과를 잇지 않음".to_string()),
+            ),
+            (_, _, None) => (
+                Value::Null,
+                Some("판정 세션 없음 — 러너 관문 결과를 잇지 않음".to_string()),
+            ),
+        };
         for (pair, fields) in &inst.pairs {
             let row_catalog = catalog(pair.0);
             let joined = symbol
@@ -706,6 +744,7 @@ fn rows_of(
                 fields: fields.clone(),
                 runner: joined,
                 universe: universe.clone(),
+                gate: gate.clone(),
                 package: None,
                 capital_rank: None,
             });
@@ -742,6 +781,7 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
                 "as_of": null,
                 "source": {"set": SETUP_SET, "run_ts": null},
                 "rule_version": null,
+                "screen_rule": SCREEN_RULE,
                 "facets": facets(&[]),
                 "rows": [],
                 "filters": filters.json(),
@@ -815,6 +855,7 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
     let instruments = config
         .configured()
         .then(|| InstrumentMap::load_cached(&config.shadow_configs));
+    let gates = GateBook::load(config, now_ns);
     let mut rows = rows_of(
         &run,
         market,
@@ -822,6 +863,7 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
         &names,
         &runner,
         instruments.as_ref(),
+        &gates,
     );
     let unnamed = rows.iter().filter(|r| r.symbol.is_none()).count();
     if unnamed > 0 && master.is_some() {
@@ -857,6 +899,7 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
                 "runner_source": {"status": runner_status, "blank_reason": runner_reason},
             },
             "rule_version": rule_version,
+            "screen_rule": SCREEN_RULE,
             "facets": facet_counts,
             "rows": rows.iter().map(ScreenRow::json).collect::<Vec<_>>(),
             "filters": filters.json(),
@@ -900,12 +943,17 @@ mod tests {
             },
             runner: held.then(|| {
                 (
-                    "cand:1".to_string(),
-                    Some("WATCH"),
+                    json!({"candidate_id": "cand:1", "entry_state": "WATCH", "hard_stop": null,
+                           "levels_blank_reason": "SCENARIO_NOT_BUILT"}),
                     "S04_SWING_BREAKOUT@1.5.0".to_string(),
                 )
             }),
             universe: Ok(held),
+            gate: if held {
+                (json!({"status": "ADMITTED"}), None)
+            } else {
+                (Value::Null, Some("러너 유니버스 밖 종목".to_string()))
+            },
             package: None,
             capital_rank: None,
         }
@@ -1025,8 +1073,27 @@ mod tests {
         assert_eq!(j["package"], "S04_SWING_BREAKOUT@1.5.0");
         assert_eq!(rows[2].json()["runner"], Value::Null);
         assert_eq!(rows[2].json()["bucket"], "WATCH");
-        // A lake row's remaining gate is the runner's universe.
+        assert_eq!(j["runner"]["levels_blank_reason"], "SCENARIO_NOT_BUILT");
+        // A lake row's remaining gates are the runner's universe and its recorded gate.
         assert_eq!(j["eligibility"], json!(["ELIGIBLE"]));
+        assert_eq!(j["runner_gate"]["status"], "ADMITTED");
+        let mut refused = rows[0].clone();
+        refused.gate = (json!({"status": "EXCLUDED", "code": "DESIGNATED"}), None);
+        assert_eq!(
+            refused.json()["eligibility"],
+            json!(["RUNNER_GATE_EXCLUDED"])
+        );
+        let mut unjudged = rows[0].clone();
+        unjudged.gate = (
+            json!({"status": "NOT_JUDGED", "not_judged": "RUNNER_BEHIND_SESSION"}),
+            None,
+        );
+        assert_eq!(unjudged.json()["eligibility"], json!([]));
+        assert!(
+            unjudged.json()["eligibility_blank_reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("아직 판정하지 않음"))
+        );
         assert_eq!(
             rows[2].json()["eligibility"],
             json!(["OUTSIDE_RUNNER_UNIVERSE"])
