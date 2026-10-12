@@ -74,6 +74,8 @@ export interface SetupRowView {
   gate: string | null;
   /** 러너 적격 표지의 첫째(적격이 아니면) — 짧은 말, 문장은 `excludedTip`. 관문 줄과 같은 말이면 null. */
   excluded: string | null;
+  /** 러너 칸 첫 줄 — 러너를 막는 표지가 먼저, 관문 결과는 그 뒤(통과면 '종목' 단위라고). 둘 다 없으면 null. */
+  gateLine: string | null;
   excludedTip: string | null;
   /** 러너 시나리오 E/X/H(서버 문자열을 자리 구분만) — 검색식과 다른 칸은 `differs`. 러너 후보가 없으면 null. */
   runnerLevels: { tag: 'E' | 'X' | 'H'; text: string; scan: string; differs: boolean }[] | null;
@@ -106,6 +108,8 @@ export function rowView(r: SetupScreenRow): SetupRowView {
     runner: r.runner ? (r.runner.entry_state ? say('entryState', r.runner.entry_state, r.runner.entry_state) : '러너 후보') : null,
     gate,
     excluded: ex === gate ? null : ex,
+    // 막는 표지가 있으면 그것이 먼저 — '통과'가 앞에 오면 봇이 산다고 읽힌다(02 제안 10-13). 관문 통과는 종목 단위다.
+    gateLine: ex && ex !== gate ? [ex, gate && r.runner_gate?.status === 'ADMITTED' ? `${gate}(종목)` : gate].filter(Boolean).join(' · ') : gate,
     excludedTip: eligibilityText(r.eligibility, r.eligibility_blank_reason, r.runner_gate, r.runner_gate_blank_reason),
     runnerLevels: runnerLevels(r.runner, r)?.map((l) => ({ tag: l.tag, text: price(l.runner), scan: price(l.scan === null ? null : String(l.scan)), differs: l.differs })) ?? null,
     runnerLevelsBlank: levelsBlankText(r.runner),

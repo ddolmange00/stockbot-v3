@@ -139,12 +139,12 @@
                 <td class="num tnum">{v.dist}</td>
                 <td class="num tnum" use:tip={r.capital_rank === null ? rankGap : null}>{v.rank}</td>
                 <td>
-                  {#if v.gate || v.excluded}
-                    <span class="gate" use:tip={v.excludedTip}>{[v.gate, v.excluded].filter(Boolean).join(' · ')}</span>
+                  {#if v.gateLine}
+                    <span class="gate" use:tip={v.excludedTip}>{v.gateLine}</span>
                   {/if}
                   {#if v.runner}
                     <button type="button" class="link" onclick={(e) => openRunner(e, r)}>{v.runner}</button>
-                  {:else if !v.gate && !v.excluded}
+                  {:else if !v.gateLine}
                     <span class="dim" use:tip={v.excludedTip}>—</span>
                   {/if}
                 </td>

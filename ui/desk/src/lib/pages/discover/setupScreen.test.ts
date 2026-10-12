@@ -97,7 +97,11 @@ describe('행', () => {
     expect(rows[1].runnerLevels).toBeNull();
     expect(rows[5]).toMatchObject({ runnerLevels: [], runnerLevelsBlank: '러너 시나리오 전 — 러너 가격 아직 없음' });
     // 관찰 행은 같은 종목이 관문을 통과해도 후보 모양 아님(02 6c642ff3) — 관문 줄과 표지를 함께
-    expect(rows[5]).toMatchObject({ gate: '러너 관문 통과', excluded: '후보 모양 아님' });
+    expect(rows[5]).toMatchObject({ gate: '러너 관문 통과', excluded: '후보 모양 아님', gateLine: '후보 모양 아님 · 러너 관문 통과(종목)' });
+    // 막는 표지가 없으면 관문 결과만 · 관문 제외는 한 번만
+    expect(rows[0].gateLine).toBe('러너 관문 통과');
+    expect(rows[4].gateLine).toBe('러너 관문 제외 · 지정 종목');
+    expect(rows[2].gateLine).toBe('러너 유니버스 밖');
   });
 
   it('행 → 종목분석 차트 탭(쿼리 없이 — 강조는 setupFocus 가 넘긴다)', () => {
