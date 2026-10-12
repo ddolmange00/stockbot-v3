@@ -97,6 +97,19 @@
 //! too, stays: its VAL runs against DEV, and the Shadow forward decides. The
 //! scan still states all 33 (facts, the desk).
 //!
+//! # The intraday momentum rule (`plan/impl/STR-32-playbooks.md` §3, `PB-MOM`)
+//!
+//! [`DiscoveryRule::IntradayMomentumV1`] ([`DiscoveryKind::IntradayMomentum`]) creates one
+//! candidate per instrument and session from the collector's KRX ranking lists (`rank_snap`,
+//! `stock_stream::ranks`): a name on a list passes to the runner's universe floors, which decide
+//! (정민님 2026-10-13 03:0x — promotion is the list and the floors only; the change, the
+//! time-of-day RVOL and the sector are recorded, never gating). Scope [`M1_INTRADAY_MOMENTUM_SCOPE`],
+//! horizon `INTRADAY`, detection on M1 (`entry.trigger_tf` `M1`), axis `STRUCTURAL` (the triggers
+//! are the session's chart structure: the opening range and the VWAP), the breakout chase cap.
+//! Its scenario is the playbook factory's `PB-MOM` variant only
+//! ([`SETUP_SCENARIO_FACTORY_V2`]): the candidate's trigger draws the momentum anchor
+//! (`stock_data::intraday_momentum`).
+//!
 //! Every setup rule reads D1 (horizon `DAYS`, axis `STRUCTURAL`), requires
 //! `OHLCV.D1` and [`SETUPS_CAPABILITY`], has no `breakout_detector` codes and
 //! no constant scope ([`DiscoveryRule::structural_scope`] is `None`), and its
@@ -398,6 +411,11 @@ pub const D1_BREAKOUT_SCOPE: &str = "D1_BREAKOUT";
 /// [`stock_domain::candidate::CandidateId`] part.
 pub const SETUP_SCOPE_PREFIX: &str = "D1_SETUP_";
 
+/// The structural scope of every intraday momentum candidate
+/// ([`DiscoveryRule::IntradayMomentumV1`]): one candidate per instrument at a time, as the
+/// breakout rule's [`D1_BREAKOUT_SCOPE`].
+pub const M1_INTRADAY_MOMENTUM_SCOPE: &str = "M1_INTRADAY_MOMENTUM";
+
 /// The capability every setup rule reads (`plan/impl/STR-31-setups.md` §1): the
 /// instrument's candidate-shaped setup pairs, published per completed D1 bar
 /// (registered in [`crate::registry::capability`]).
@@ -430,6 +448,9 @@ pub enum DiscoveryKind {
     /// The `STRUCTURE.SETUPS` pairs: one candidate per instrument and pair,
     /// scope `D1_SETUP_<SETUP>_<Tn>`.
     Setups,
+    /// The KRX ranking lists (`rank_snap`): one candidate per instrument, scope
+    /// [`M1_INTRADAY_MOMENTUM_SCOPE`] (module doc, "The intraday momentum rule").
+    IntradayMomentum,
 }
 
 impl DiscoveryKind {
@@ -438,6 +459,7 @@ impl DiscoveryKind {
         match self {
             Self::Breakout => "BREAKOUT",
             Self::Setups => "SETUPS",
+            Self::IntradayMomentum => "INTRADAY_MOMENTUM",
         }
     }
 }
@@ -591,13 +613,16 @@ pub enum DiscoveryRule {
     D1SetupsBreakoutV2,
     /// `D1_SETUPS_SPRING_V2@1.0.0`: V1 without E2 on T3 (decision c).
     D1SetupsSpringV2,
+    /// `INTRADAY_MOMENTUM_V1@1.0.0`: a name on the KRX ranking lists, traded by
+    /// `PB-MOM` (module doc, "The intraday momentum rule").
+    IntradayMomentumV1,
 }
 
 impl DiscoveryRule {
     /// Every rule this build implements: the breakout rule, the eight V1
     /// setup rules in `plan/impl/STR-31-setups.md` §2 order, then decision c's
-    /// two V2 rules.
-    pub const ALL: [DiscoveryRule; 11] = [
+    /// two V2 rules, then the intraday momentum rule.
+    pub const ALL: [DiscoveryRule; 12] = [
         DiscoveryRule::D1BreakoutDetectorsV1,
         DiscoveryRule::D1SetupsBreakoutV1,
         DiscoveryRule::D1SetupsRetestV1,
@@ -609,6 +634,7 @@ impl DiscoveryRule {
         DiscoveryRule::D1SetupsEventV1,
         DiscoveryRule::D1SetupsBreakoutV2,
         DiscoveryRule::D1SetupsSpringV2,
+        DiscoveryRule::IntradayMomentumV1,
     ];
 
     /// The policy id a package pins in `discovery.policy_ref`.
@@ -625,6 +651,7 @@ impl DiscoveryRule {
             Self::D1SetupsEventV1 => "D1_SETUPS_EVENT_V1",
             Self::D1SetupsBreakoutV2 => "D1_SETUPS_BREAKOUT_V2",
             Self::D1SetupsSpringV2 => "D1_SETUPS_SPRING_V2",
+            Self::IntradayMomentumV1 => "INTRADAY_MOMENTUM_V1",
         }
     }
 
@@ -663,6 +690,7 @@ impl DiscoveryRule {
             | Self::D1SetupsEventV1
             | Self::D1SetupsBreakoutV2
             | Self::D1SetupsSpringV2 => DiscoveryKind::Setups,
+            Self::IntradayMomentumV1 => DiscoveryKind::IntradayMomentum,
         }
     }
 
@@ -672,7 +700,7 @@ impl DiscoveryRule {
     /// breakout rule.
     pub const fn pairs(self) -> &'static [(&'static str, Timing)] {
         match self {
-            Self::D1BreakoutDetectorsV1 => &[],
+            Self::D1BreakoutDetectorsV1 | Self::IntradayMomentumV1 => &[],
             Self::D1SetupsBreakoutV1 => &BREAKOUT_PAIRS,
             Self::D1SetupsRetestV1 => &RETEST_PAIRS,
             Self::D1SetupsPullbackV1 => &PULLBACK_PAIRS,
@@ -715,6 +743,7 @@ impl DiscoveryRule {
         match self.kind() {
             DiscoveryKind::Breakout => scope == D1_BREAKOUT_SCOPE,
             DiscoveryKind::Setups => self.pair_of_scope(scope).is_some(),
+            DiscoveryKind::IntradayMomentum => scope == M1_INTRADAY_MOMENTUM_SCOPE,
         }
     }
 
@@ -725,6 +754,7 @@ impl DiscoveryRule {
         match self.kind() {
             DiscoveryKind::Breakout => Some(D1_BREAKOUT_SCOPE),
             DiscoveryKind::Setups => None,
+            DiscoveryKind::IntradayMomentum => Some(M1_INTRADAY_MOMENTUM_SCOPE),
         }
     }
 
@@ -732,10 +762,15 @@ impl DiscoveryRule {
     /// horizon, so a package pinning the rule must declare the same
     /// `scenario.horizon` ([`check_discovery_fit`]).
     ///
-    /// `DAYS` for every rule: a D1 candidate's queue lives five trading days
-    /// (`STRATEGY.md` §4 TTL).
+    /// `DAYS` for every D1 rule: a D1 candidate's queue lives five trading days
+    /// (`STRATEGY.md` §4 TTL). `INTRADAY` for the intraday momentum rule: an
+    /// unfilled scenario expires at its session's close (a filled lot is
+    /// managed on, STR-32 PM-MOM).
     pub const fn horizon(self) -> Horizon {
-        Horizon::Days
+        match self.kind() {
+            DiscoveryKind::IntradayMomentum => Horizon::Intraday,
+            DiscoveryKind::Breakout | DiscoveryKind::Setups => Horizon::Days,
+        }
     }
 
     /// The discovery axis the rule searches on (`STRATEGY.md:131`): a
@@ -745,9 +780,13 @@ impl DiscoveryRule {
     }
 
     /// The timeframe whose completed bars the detectors read: D1 for every
-    /// rule (a setup is judged on a completed D1 bar).
+    /// D1 rule (a setup is judged on a completed D1 bar), M1 for the intraday
+    /// momentum rule (its triggers read the session's M1 bars).
     pub const fn detection_tf(self) -> Timeframe {
-        Timeframe::D1
+        match self.kind() {
+            DiscoveryKind::IntradayMomentum => Timeframe::M1,
+            DiscoveryKind::Breakout | DiscoveryKind::Setups => Timeframe::D1,
+        }
     }
 
     /// The detectors whose detections create candidates, as the
@@ -758,7 +797,7 @@ impl DiscoveryRule {
     pub const fn detectors(self) -> &'static [&'static str] {
         match self.kind() {
             DiscoveryKind::Breakout => &["MOMENTUM_52W", "RECTANGLE"],
-            DiscoveryKind::Setups => &[],
+            DiscoveryKind::Setups | DiscoveryKind::IntradayMomentum => &[],
         }
     }
 
@@ -774,7 +813,9 @@ impl DiscoveryRule {
     /// ([`SETUPS_CAPABILITY`]).
     pub fn required_capabilities(self) -> Vec<CapabilityId> {
         match self.kind() {
-            DiscoveryKind::Breakout => vec![self.detection_bars()],
+            DiscoveryKind::Breakout | DiscoveryKind::IntradayMomentum => {
+                vec![self.detection_bars()]
+            }
             DiscoveryKind::Setups => vec![
                 self.detection_bars(),
                 CapabilityId(SETUPS_CAPABILITY.to_owned()),
@@ -787,9 +828,10 @@ impl DiscoveryRule {
     pub const fn entry_archetype(self) -> Option<EntryArchetype> {
         match self {
             Self::D1BreakoutDetectorsV1 => None,
-            Self::D1SetupsBreakoutV1 | Self::D1SetupsBreakoutV2 | Self::D1SetupsEventV1 => {
-                Some(EntryArchetype::Breakout)
-            }
+            Self::D1SetupsBreakoutV1
+            | Self::D1SetupsBreakoutV2
+            | Self::D1SetupsEventV1
+            | Self::IntradayMomentumV1 => Some(EntryArchetype::Breakout),
             Self::D1SetupsSpringV1 | Self::D1SetupsSpringV2 | Self::D1SetupsGapFillV1 => {
                 Some(EntryArchetype::Recovery)
             }
@@ -804,7 +846,11 @@ impl DiscoveryRule {
     /// enters on T1 — its opening range is the high of the session's first
     /// five M1 bars (`plan/impl/STR-31-setups.md` §4 "T1 requires trigger TF
     /// M1"); `None` otherwise (the package chooses).
+    /// The intraday momentum rule requires `M1`: its triggers are M1 closes.
     pub fn required_trigger_tf(self) -> Option<Timeframe> {
+        if self.kind() == DiscoveryKind::IntradayMomentum {
+            return Some(Timeframe::M1);
+        }
         self.pairs()
             .iter()
             .any(|&(_, timing)| timing == Timing::OpenRange)
@@ -889,7 +935,10 @@ pub fn check_discovery_fit(package: &ResolvedPackage) -> Result<(), CompileError
             horizon.code().to_owned(),
         ));
     }
-    if rule.kind() == DiscoveryKind::Setups {
+    if matches!(
+        rule.kind(),
+        DiscoveryKind::Setups | DiscoveryKind::IntradayMomentum
+    ) {
         if let (Some(required), Some(declared)) = (rule.required_trigger_tf(), raw.entry.trigger_tf)
             && declared != required
         {
@@ -920,6 +969,10 @@ pub fn check_discovery_fit(package: &ResolvedPackage) -> Result<(), CompileError
     let fits = match rule.kind() {
         DiscoveryKind::Setups => setup_factory && factories.len() == 1,
         DiscoveryKind::Breakout => !setup_factory,
+        // The momentum anchor is read by the playbook factory's `PB-MOM` variant only.
+        DiscoveryKind::IntradayMomentum => {
+            factories.len() == 1 && factories[0].id == SETUP_SCENARIO_FACTORY_V2
+        }
     };
     if !fits {
         let expected = match rule.kind() {
@@ -927,6 +980,7 @@ pub fn check_discovery_fit(package: &ResolvedPackage) -> Result<(), CompileError
                 format!("{SETUP_SCENARIO_FACTORY} or {SETUP_SCENARIO_FACTORY_V2}")
             }
             DiscoveryKind::Breakout => format!("a factory other than {SETUP_SCENARIO_FACTORY}"),
+            DiscoveryKind::IntradayMomentum => SETUP_SCENARIO_FACTORY_V2.to_owned(),
         };
         let pinned: Vec<String> = factories.iter().map(|factory| factory.pin()).collect();
         return Err(incompatible(
@@ -1282,6 +1336,15 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //   contract: plan/impl/STR-31-setups.md v1.14
         discovery(DiscoveryRule::D1SetupsBreakoutV2, Tier::A),
         discovery(DiscoveryRule::D1SetupsSpringV2, Tier::A),
+        // Intraday momentum discovery (STR-32 §3 PB-MOM, owner decision 2026-10-13 03:0x):
+        // a candidate per instrument and session from the collector's KRX ranking lists,
+        // scope M1_INTRADAY_MOMENTUM, horizon INTRADAY, requires OHLCV.M1; the universe
+        // floors decide, nothing else filters.
+        //   rust:   stock_stream::ranks (rank_snap); stock-host composition/ranks.rs,
+        //           discovery.rs; stock_data::intraday_momentum (the triggers)
+        //   contract: plan/impl/STR-32-playbooks.md §3
+        //   tier A: the source, the reader and the kernel are built in this program (WP5).
+        discovery(DiscoveryRule::IntradayMomentumV1, Tier::A),
         // SWING scenario factory: a swing setup's six coordinate axes come from
         // the playbook's own structure.
         //   canon:  STRATEGY.md:187 (coordinate axes) - STRATEGY.md:189 (stop ownership)
