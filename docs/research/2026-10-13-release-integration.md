@@ -394,3 +394,9 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - 바뀐 것: Rust `scan::day_states`에 `collected` 인자가 늘었다. 호출 3곳(merge_io.rs, golden_day_states.rs 두 곳)을 모두 고친 것을 33이 확인했다. rel 2422fd115와 merge-tree는 깨끗하다.
   - af 실측(실 lake 읽기): 해당하는 종목·날이 0일이라 설치해도 다시 받는 날은 없다.
   - 새 pytest는 묶음 휠로만 녹색이다.
+- **다음 묶음 확정 순서(06:4x, c2 rebase 뒤)**: rel 2422fd115 → c2-tiers **0e1151bc2**(5faeff8b6 + zone_hold_at_e_basis 각인, CATEGORIES 5) → c2-sb54 fea468774 → af-sb54 8ca77aaea → af-e41fix 957c5dde5 → c2-sb47 **99dfb9cba** → c2-sb56 **e65c68897**.
+  - 33 모의 병합 결과:
+    - 순서대로 merge-tree를 돌렸고 6개 모두 깨끗했다.
+    - 합친 트리(probe d465c2eaa)에서 배열 길이 651개는 0 불일치였다.
+    - 구조체 리터럴 검사는 9건을 보고했는데, 모두 알려진 enum 변형 오탐이다.
+  - 컴파일은 아직 없다.
