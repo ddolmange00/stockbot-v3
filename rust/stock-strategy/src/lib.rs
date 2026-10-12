@@ -68,6 +68,7 @@ pub mod ir;
 pub mod lifecycle;
 pub mod lower;
 pub mod parse;
+pub mod playbook;
 pub mod policy_params;
 pub mod registry;
 pub mod resolve;
