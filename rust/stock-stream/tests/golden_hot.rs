@@ -910,3 +910,88 @@ fn us_without_the_day_market_is_the_regular_feed_and_its_book() {
     assert!(feeds.contains(&format!("{TR_OVERSEAS_TRADE}:DNASSYM000")));
     assert!(feeds.contains(&format!("{TR_OVERSEAS_QUOTE}:DNASSYM000")));
 }
+
+// --- the HOT targets over two keys' sessions (SB-42) -------------------------
+
+fn kr_feeds(ticker: &str) -> Vec<Subscription> {
+    ["H0STCNT0", "H0NXCNT0", "H0STASP0"]
+        .into_iter()
+        .map(|tr_id| Subscription::new(tr_id, ticker).expect("feed"))
+        .collect()
+}
+
+fn tickers(n: usize, from: usize) -> Vec<String> {
+    (from..from + n)
+        .map(|i| format!("{:06}", 100_000 + i))
+        .collect()
+}
+
+/// Two keys, a KR window: the allocator grants 26 instruments (78 feeds), and the two sockets carry
+/// 13 each, every instrument's three feeds on one socket, none over the cap.
+#[test]
+fn two_keys_carry_twice_the_instruments_each_whole_on_one_socket() {
+    let all: Vec<Subscription> = tickers(26, 0).iter().flat_map(|t| kr_feeds(t)).collect();
+    let (groups, unplaced) =
+        stock_stream::hot::split_targets(&all, 2, KIS_WS_SUBSCRIPTION_CAP_DEFAULT, &[]);
+    assert!(unplaced.is_empty(), "{unplaced:?}");
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].len() + groups[1].len(), 78);
+    for group in &groups {
+        assert!(group.len() <= KIS_WS_SUBSCRIPTION_CAP_DEFAULT);
+        let keys: std::collections::BTreeSet<&str> =
+            group.iter().map(|s| s.tr_key.as_str()).collect();
+        for key in keys {
+            assert_eq!(
+                group.iter().filter(|s| s.tr_key == key).count(),
+                3,
+                "{key} whole"
+            );
+        }
+    }
+}
+
+/// One key: the one socket carries the targets as before.
+#[test]
+fn one_key_carries_everything_on_its_socket() {
+    let all: Vec<Subscription> = tickers(13, 0).iter().flat_map(|t| kr_feeds(t)).collect();
+    let (groups, unplaced) =
+        stock_stream::hot::split_targets(&all, 1, KIS_WS_SUBSCRIPTION_CAP_DEFAULT, &[]);
+    assert!(unplaced.is_empty());
+    let mut sorted = all.clone();
+    sorted.sort();
+    assert_eq!(groups, vec![sorted]);
+}
+
+/// A cycle that adds and drops an instrument moves no other instrument between sockets.
+#[test]
+fn instruments_stay_on_their_socket_across_cycles() {
+    let first: Vec<Subscription> = tickers(20, 0).iter().flat_map(|t| kr_feeds(t)).collect();
+    let (before, _) =
+        stock_stream::hot::split_targets(&first, 2, KIS_WS_SUBSCRIPTION_CAP_DEFAULT, &[]);
+    // Drop the first instrument, add a new one.
+    let mut next: Vec<Subscription> = tickers(19, 1).iter().flat_map(|t| kr_feeds(t)).collect();
+    next.extend(kr_feeds("200000"));
+    let (after, unplaced) =
+        stock_stream::hot::split_targets(&next, 2, KIS_WS_SUBSCRIPTION_CAP_DEFAULT, &before);
+    assert!(unplaced.is_empty());
+    for (index, held) in before.iter().enumerate() {
+        for s in held
+            .iter()
+            .filter(|s| s.tr_key != format!("{:06}", 100_000))
+        {
+            assert!(after[index].contains(s), "{s:?} stayed on socket {index}");
+        }
+    }
+}
+
+/// Uneven feeds can leave room nowhere: what does not fit is returned, never sent over the cap.
+#[test]
+fn what_no_socket_has_room_for_is_returned_not_sent() {
+    // 41 one-feed instruments on one socket of cap 40.
+    let all: Vec<Subscription> = (0..41)
+        .map(|i| Subscription::new("HDFSCNT0", format!("DNAS{i:04}")).expect("feed"))
+        .collect();
+    let (groups, unplaced) = stock_stream::hot::split_targets(&all, 1, 40, &[]);
+    assert_eq!(groups[0].len(), 40);
+    assert_eq!(unplaced.len(), 1);
+}

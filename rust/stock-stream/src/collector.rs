@@ -60,7 +60,20 @@
 //! and its partitions are that date's), and the KIS subscription cap belongs
 //! to the connection. KR and US windows never overlap, so each window gets a
 //! fresh pipeline, a fresh HOT set with the whole cap, and a fresh connection;
-//! nothing of one market's day leaks into the next. A restart inside a window
+//! nothing of one market's day leaks into the next.
+//!
+//! # Two keys (SB-42)
+//!
+//! With `KIS_QUOTE_2_*` configured (`StreamCredentials::all_from_env_file`) a
+//! window opens a connection per key, the HOT set's cap is the provider's cap
+//! times the keys, and `hot::split_targets` places the granted feeds on the
+//! connections — an instrument's feeds together, on the connection it was on —
+//! with none over a connection's cap. A connection that drops is retried on its
+//! own while the other serves its share. The REST tape stays on the first key;
+//! the pending-entry book, the VI poll and the desk's live watch run on the
+//! second key's client and pacer (KIS meters REST calls per app key). Health
+//! adds `sessions` (each key's namespace, fingerprint and wire counts) only
+//! with two keys. A restart inside a window
 //! continues the day's partitions: the lake writer seeds itself from the
 //! committed generation.
 //!
@@ -538,6 +551,21 @@ pub struct WireView {
     pub reconnects: u64,
 }
 
+/// One key's websocket session (SB-42).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SessionKeyView {
+    /// `KIS_QUOTE_*`, `KIS_*` or `KIS_QUOTE_2_*`.
+    pub namespace: &'static str,
+    /// The key's fingerprint, as the token cache file names it (`rest::fingerprint`; no secret).
+    pub key_fingerprint: String,
+    /// What this session holds.
+    pub wire: WireView,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 /// How the demanded instruments are fed (module doc, "Tiers").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct TierView {
@@ -583,8 +611,15 @@ pub struct CollectorSnapshot {
     pub demand: DemandView,
     /// The active session's HOT set.
     pub hot: Option<HotView>,
-    /// The connection.
+    /// The connection: every session's total.
     pub wire: WireView,
+    /// Per key's session, with two keys (SB-42); absent with one, so a one-key snapshot is the
+    /// document it always was.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<SessionKeyView>,
+    /// HOT targets the allocator granted that no session had room for (`hot::split_targets`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unplaced_targets: usize,
     /// Bar rows committed, this process.
     pub rows_committed: u64,
     /// Quote rows committed, this process.
@@ -695,7 +730,16 @@ impl Link {
 
 struct Collector {
     options: CollectorOptions,
-    credentials: StreamCredentials,
+    /// One or two account-less quote keys (`StreamCredentials::all_from_env_file`, SB-42): a
+    /// websocket per key in each window, the HOT targets split over them (`hot::split_targets`);
+    /// the REST tape on the first key, the pending-entry book, VI poll and the desk's live watch on
+    /// the last one.
+    credentials: Vec<StreamCredentials>,
+    /// Per session: its key's namespace and fingerprint (the token cache file's), shown in health.
+    session_keys: Vec<(&'static str, String)>,
+    /// Per session: what it holds, and the targets no session had room for, from the last split.
+    session_wires: Vec<WireView>,
+    unplaced: usize,
     kr: TradingDaySet,
     us: UsRuleCalendar,
     started_at_ns: i64,
@@ -838,6 +882,20 @@ impl Collector {
             demand: self.demand_view.clone(),
             hot: self.hot_view.clone(),
             wire: self.wire,
+            sessions: if self.credentials.len() > 1 {
+                self.session_keys
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (namespace, fingerprint))| SessionKeyView {
+                        namespace: *namespace,
+                        key_fingerprint: fingerprint.clone(),
+                        wire: self.session_wires.get(index).copied().unwrap_or_default(),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            unplaced_targets: self.unplaced,
             rows_committed: self.rows_committed,
             quote_rows_committed: self.quote_rows_committed,
             tiers: self.tiers(),
@@ -1267,7 +1325,13 @@ impl Collector {
     /// (`crate::pending_book`) and, in a KR session, the VI poll (`crate::vi`,
     /// module doc "budget"): one task, all ending with the session.
     fn start_tape(&self, spec: &SessionSpec, config: &RestConfig) -> Result<TapeLink, StreamError> {
-        let api = SharedRest::new(KisRest::new(&self.credentials, config)?);
+        let api = SharedRest::new(KisRest::new(&self.credentials[0], config)?);
+        // With a second key, the polls beside the tape run on its own client and pacer: KIS meters
+        // REST calls per app key (EGW00201), so the second key's budget is added, not shared (SB-42).
+        let side_api = match self.credentials.get(1) {
+            Some(second) => SharedRest::new(KisRest::new(second, config)?),
+            None => api.clone(),
+        };
         let buckets = stock_domain::lake::INTRADAY_DEFAULT_BUCKETS;
         let tape = Tape::new(spec.clone(), buckets, self.options.quotes);
         let (plan, plan_rx) = watch::channel(self.tape_targets.clone());
@@ -1275,18 +1339,13 @@ impl Collector {
         let (pending_plan, pending_plan_rx) = watch::channel(self.pending_targets.clone());
         let (events_tx, events) = mpsc::channel(256);
         let (shutdown, shutdown_rx) = watch::channel(false);
-        let tape_task = crate::tape::run(
-            api.clone(),
-            tape,
-            plan_rx,
-            events_tx.clone(),
-            shutdown_rx.clone(),
-        );
+        let tape_task =
+            crate::tape::run(api, tape, plan_rx, events_tx.clone(), shutdown_rx.clone());
         // Books are written only with `--quotes`, as the tape's boundary books
         // are: without a quote writer the poll would spend calls on nothing.
         let pending_poll = self.options.quotes.then(|| {
             crate::pending_book::run(
-                api.clone(),
+                side_api.clone(),
                 PendingBooks::new(spec.clone(), buckets),
                 pending_plan_rx,
                 events_tx.clone(),
@@ -1318,7 +1377,7 @@ impl Collector {
         };
         let vi_task = (spec.market() == MarketId::Kr).then(|| {
             crate::vi::run(
-                api,
+                side_api,
                 ViPoll::new(spec.clone(), buckets),
                 vi_plan_rx,
                 events_tx,
@@ -1393,7 +1452,9 @@ impl Collector {
         commit_tape_batch(writers, self.options.dry_run, batch)
     }
 
-    fn connect(&self, targets: Vec<Subscription>) -> Result<Link, StreamError> {
+    /// Opens the websocket session of key `index` over `targets`.
+    fn connect(&self, index: usize, targets: Vec<Subscription>) -> Result<Link, StreamError> {
+        let credentials = &self.credentials[index];
         let (targets_tx, targets_rx) = watch::channel::<Vec<Subscription>>(targets);
         let (events_tx, events) = mpsc::channel::<SessionEvent>(EVENT_CHANNEL_CAPACITY);
         let (shutdown, shutdown_rx) = watch::channel(false);
@@ -1406,11 +1467,11 @@ impl Collector {
         // Re-issued on every connect, as the Python reference implementation does.
         let approval = ApprovalSource::Kis(KisApproval::new(
             http,
-            self.credentials.rest_base(),
-            self.credentials.app_key().clone(),
-            self.credentials.app_secret().clone(),
+            credentials.rest_base(),
+            credentials.app_key().clone(),
+            credentials.app_secret().clone(),
         ));
-        let session = KisWsSession::new(SessionConfig::new(self.credentials.ws_url())?, approval);
+        let session = KisWsSession::new(SessionConfig::new(credentials.ws_url())?, approval);
         let metrics = session.metrics();
         let handle = tokio::spawn(session.run(targets_rx, events_tx, shutdown_rx));
         Ok(Link {
@@ -1422,16 +1483,29 @@ impl Collector {
         })
     }
 
-    fn note_wire(&mut self, link: Option<&Link>, pipeline: &Pipeline, now_ns: i64) {
-        self.wire = match link {
-            Some(link) => WireView {
-                held: link.metrics.held(),
-                pending: link.metrics.pending(),
-                refused: link.metrics.refused(),
-                reconnects: link.metrics.reconnects(),
-            },
-            None => WireView::default(),
-        };
+    fn note_wire(&mut self, links: &[Option<Link>], pipeline: &Pipeline, now_ns: i64) {
+        self.session_wires = links
+            .iter()
+            .map(|link| match link {
+                Some(link) => WireView {
+                    held: link.metrics.held(),
+                    pending: link.metrics.pending(),
+                    refused: link.metrics.refused(),
+                    reconnects: link.metrics.reconnects(),
+                },
+                None => WireView::default(),
+            })
+            .collect();
+        // `wire` is every session's total, as it was the one session's.
+        self.wire = self
+            .session_wires
+            .iter()
+            .fold(WireView::default(), |sum, one| WireView {
+                held: sum.held + one.held,
+                pending: sum.pending + one.pending,
+                refused: sum.refused + one.refused,
+                reconnects: sum.reconnects + one.reconnects,
+            });
         // Silence is judged inside the trading session only: before the open
         // and after the close a quiet feed is the market, not an outage.
         let trading = self.session.as_ref().is_some_and(|window| {
@@ -1567,9 +1641,12 @@ impl Collector {
             ),
             _ => (None, None),
         };
+        // One websocket per key, each with the provider's cap (SB-42): the allocator ranks for all of
+        // them, `split_targets` places what it granted.
+        let keys = self.credentials.len();
         let mut hot = HotSet::new(
             self.hot_config(market),
-            KIS_WS_SUBSCRIPTION_CAP_DEFAULT,
+            KIS_WS_SUBSCRIPTION_CAP_DEFAULT * keys,
             HOT_COOLDOWN_NS,
         )?
         .with_hysteresis(HOT_URGENCY_HYSTERESIS_BP);
@@ -1581,8 +1658,12 @@ impl Collector {
         self.refresh_demand(now);
         self.refresh_ui(now);
         let update = self.allocate(&mut hot, now)?;
-        let mut link = Some(self.connect(update.targets)?);
-        let mut retry_at: Option<tokio::time::Instant> = None;
+        let mut groups = self.split(&update.targets, &[]);
+        let mut links: Vec<Option<Link>> = Vec::with_capacity(keys);
+        for (index, group) in groups.iter().enumerate() {
+            links.push(Some(self.connect(index, group.clone())?));
+        }
+        let mut retry_at: Vec<Option<tokio::time::Instant>> = vec![None; keys];
         let mut tape_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) if self.options.rest_tape.is_some() => {
                 Some(LakeWriter::for_dataset(
@@ -1639,7 +1720,7 @@ impl Collector {
         let mut tape_rows = 0_u64;
         let mut tape_ext_rows = 0_u64;
         let mut tape_quotes = 0_u64;
-        self.note_wire(link.as_ref(), &pipeline, now);
+        self.note_wire(&links, &pipeline, now);
         self.publish(false)?;
 
         let remaining = u64::try_from(window.end_ns.saturating_sub(now)).unwrap_or(0);
@@ -1667,7 +1748,7 @@ impl Collector {
                     }
                     Some(Control::Stop | Control::Closed) | None => break Served::Stop,
                 },
-                event = next_event(&mut link) => event,
+                (from, event) = next_event_any(&mut links) => (from, event),
                 tape_event = next_tape(&mut tape) => {
                     match tape_event {
                         Some(TapeEvent::Rows(batch)) => {
@@ -1720,10 +1801,10 @@ impl Collector {
                     self.publish(false)?;
                     continue;
                 }
-                () = retry(retry_at) => {
-                    retry_at = None;
-                    self.session_failed = false;
-                    link = Some(self.connect(hot.targets())?);
+                index = retry_any(&retry_at) => {
+                    retry_at[index] = None;
+                    self.session_failed = retry_at.iter().any(Option::is_some);
+                    links[index] = Some(self.connect(index, groups[index].clone())?);
                     continue;
                 }
                 _ = poll.tick() => {
@@ -1734,13 +1815,8 @@ impl Collector {
                     self.refresh_demand(now);
                     self.refresh_ui(now);
                     self.check_live().await;
-                    let before = hot.targets();
                     let update = self.allocate(&mut hot, now)?;
-                    if update.targets != before
-                        && let Some(link) = &link
-                    {
-                        let _ = link.targets.send(update.targets);
-                    }
+                    groups = self.send_split(&links, &update.targets, groups);
                     if let Some(tape) = &tape {
                         let _ = tape.plan.send(self.tape_targets.clone());
                         let _ = tape.vi_plan.send(self.vi_targets.clone());
@@ -1754,7 +1830,7 @@ impl Collector {
                         });
                     }
                     pipeline.on_idle(now)?;
-                    self.note_wire(link.as_ref(), &pipeline, now);
+                    self.note_wire(&links, &pipeline, now);
                     self.publish(false)?;
                     continue;
                 }
@@ -1780,18 +1856,24 @@ impl Collector {
                 }
             };
             let now = wall_clock_ns()?;
+            let (from, event) = event;
             match event {
                 // The session task ended: a refused approval, or a transport it
-                // gave up on. The window stays open and the session is retried.
+                // gave up on. The window stays open and the session is retried;
+                // another key's session keeps serving its own targets meanwhile.
                 None => {
-                    if let Some(ended) = link.take()
+                    if let Some(ended) = links[from].take()
                         && let Err(error) = ended.close().await
                     {
-                        tracing::error!(code = error.code(), "kis session ended: {error}");
-                        self.fault = Some(format!("session: {}", error.code()));
+                        tracing::error!(
+                            code = error.code(),
+                            session = from,
+                            "kis session ended: {error}"
+                        );
+                        self.fault = Some(format!("session {from}: {}", error.code()));
                     }
                     self.session_failed = true;
-                    retry_at = Some(tokio::time::Instant::now() + SESSION_RETRY);
+                    retry_at[from] = Some(tokio::time::Instant::now() + SESSION_RETRY);
                 }
                 Some(SessionEvent::Frame(frame)) => {
                     // Refusals are acted on from the session's acknowledgement,
@@ -1817,9 +1899,7 @@ impl Collector {
                     if action == SubscribeAction::Subscribe && !accepted {
                         hot.hold_refused(&subscription, now.saturating_add(REFUSAL_HOLD_NS));
                         let update = self.allocate(&mut hot, now)?;
-                        if let Some(link) = &link {
-                            let _ = link.targets.send(update.targets);
-                        }
+                        groups = self.send_split(&links, &update.targets, groups);
                     }
                 }
                 Some(
@@ -1839,7 +1919,7 @@ impl Collector {
             )?;
             self.rows_committed = base_rows + pipeline.counters().rows_committed;
             self.quote_rows_committed = base_quotes + pipeline.counters().quote_rows_committed;
-            self.note_wire(link.as_ref(), &pipeline, now);
+            self.note_wire(&links, &pipeline, now);
             self.publish(false)?;
         };
 
@@ -1888,10 +1968,16 @@ impl Collector {
         // The window is over or a stop arrived: close the socket, then close
         // the open second and write what is held, so the tail of the session
         // is not lost with the process.
-        if let Some(link) = link.take()
-            && let Err(error) = link.close().await
-        {
-            tracing::error!(code = error.code(), "kis session ended: {error}");
+        for (index, link) in links.iter_mut().enumerate() {
+            if let Some(link) = link.take()
+                && let Err(error) = link.close().await
+            {
+                tracing::error!(
+                    code = error.code(),
+                    session = index,
+                    "kis session ended: {error}"
+                );
+            }
         }
         let now = wall_clock_ns()?;
         pipeline.close_bars_until(now, now)?;
@@ -1945,8 +2031,52 @@ impl Collector {
         self.capacity_breach = false;
         self.session_failed = false;
         self.wire = WireView::default();
+        self.session_wires = Vec::new();
+        self.unplaced = 0;
         self.feed_stale = false;
         Ok(outcome)
+    }
+
+    /// `targets` placed on the sessions (`hot::split_targets`, the provider's cap each), keeping
+    /// each instrument on the session `previous` had it on; what no session had room for is counted
+    /// in health and logged, never sent.
+    fn split(
+        &mut self,
+        targets: &[Subscription],
+        previous: &[Vec<Subscription>],
+    ) -> Vec<Vec<Subscription>> {
+        let (groups, unplaced) = crate::hot::split_targets(
+            targets,
+            self.credentials.len(),
+            KIS_WS_SUBSCRIPTION_CAP_DEFAULT,
+            previous,
+        );
+        if !unplaced.is_empty() && unplaced.len() != self.unplaced {
+            tracing::error!(
+                unplaced = unplaced.len(),
+                "HOT targets no session had room for (uneven feeds per instrument); not sent"
+            );
+        }
+        self.unplaced = unplaced.len();
+        groups
+    }
+
+    /// Splits `targets` again and tells every session whose share changed.
+    fn send_split(
+        &mut self,
+        links: &[Option<Link>],
+        targets: &[Subscription],
+        previous: Vec<Vec<Subscription>>,
+    ) -> Vec<Vec<Subscription>> {
+        let groups = self.split(targets, &previous);
+        for (index, group) in groups.iter().enumerate() {
+            if previous.get(index) != Some(group)
+                && let Some(Some(link)) = links.get(index)
+            {
+                let _ = link.targets.send(group.clone());
+            }
+        }
+        groups
     }
 }
 
@@ -1961,6 +2091,34 @@ async fn retry(at: Option<tokio::time::Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
+    }
+}
+
+/// The next event of any session (one or two keys, SB-42), with the index of the session it came
+/// from; never ready while no session is open.
+async fn next_event_any(links: &mut [Option<Link>]) -> (usize, Option<SessionEvent>) {
+    match links {
+        [only] => (0, next_event(only).await),
+        [first, second] => tokio::select! {
+            event = next_event(first) => (0, event),
+            event = next_event(second) => (1, event),
+        },
+        _ => std::future::pending().await,
+    }
+}
+
+/// The session whose retry falls due first; never ready while none is scheduled.
+async fn retry_any(at: &[Option<tokio::time::Instant>]) -> usize {
+    match at {
+        [only] => {
+            retry(*only).await;
+            0
+        }
+        [first, second] => tokio::select! {
+            () = retry(*first) => 0,
+            () = retry(*second) => 1,
+        },
+        _ => std::future::pending().await,
     }
 }
 
@@ -2266,7 +2424,18 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         });
     }
     let env_file = EnvFile::read(&options.env_file)?;
-    let credentials = StreamCredentials::from_env_file(&env_file)?;
+    // One key, or two with `KIS_QUOTE_2_*` (SB-42); the file itself is dropped right after.
+    let credentials = StreamCredentials::all_from_env_file(&env_file)?;
+    drop(env_file);
+    let session_keys: Vec<(&'static str, String)> = credentials
+        .iter()
+        .map(|key| {
+            (
+                key.namespace().code(),
+                crate::rest::fingerprint(key.app_key(), key.app_secret()),
+            )
+        })
+        .collect();
     let boot = std::fs::read(&options.calendar).map_err(|error| StreamError::Config {
         field: "--calendar",
         reason: format!("{}: {error}", options.calendar.display()),
@@ -2278,8 +2447,8 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         wire_instrument(symbol, None)?;
     }
     tracing::info!(
-        namespace = credentials.namespace().code(),
-        env = credentials.env().code(),
+        keys = ?session_keys,
+        env = credentials[0].env().code(),
         markets = ?options.markets.iter().map(|m| m.code()).collect::<Vec<_>>(),
         dry_run = options.dry_run,
         "stock-stream supervised boot"
@@ -2288,7 +2457,8 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
     let started_at_ns = wall_clock_ns()?;
     let live = match &options.live {
         Some(rest) => {
-            let api = KisRest::new(&credentials, rest)?;
+            // The desk's watch on the last key: with two, off the REST tape's budget (SB-42).
+            let api = KisRest::new(&credentials[credentials.len() - 1], rest)?;
             let config = LiveConfig {
                 state_dir: options.state_dir.clone(),
                 markets: options.markets.clone(),
@@ -2322,6 +2492,9 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
     let mut collector = Collector {
         options,
         credentials,
+        session_keys,
+        session_wires: Vec::new(),
+        unplaced: 0,
         kr,
         us,
         started_at_ns,
