@@ -430,7 +430,12 @@ fn two_volumes_under_one_revision_are_refused() {
         ..minutes_day(&on, 0, None)
     };
     match regular_session_values_batch(&[minutes_day(&on, 0, None), changed]) {
-        Err(error) => assert!(error.to_string().contains("row_id"), "{error}"),
+        Err(error) => assert!(
+            error
+                .to_string()
+                .contains("already states this logical fact at revision 0"),
+            "{error}"
+        ),
         Ok(_) => panic!("two statements of one revision must be refused"),
     }
 }
