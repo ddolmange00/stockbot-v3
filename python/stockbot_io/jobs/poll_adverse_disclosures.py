@@ -449,7 +449,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--api-key-env", default="DART_API_KEY")
     parser.add_argument("--user-agent-env", default="SEC_USER_AGENT")
     parser.add_argument("--daily-cap", type=int, default=None)
-    parser.add_argument("--us-since-days", type=int, default=3)
+    # The runner's 8-K no-news window reaches back to a pullback start weeks ago and needs receipts
+    # whose since_date is no later (SB-54, c2): the runner's POLL_HISTORY_DAYS. SEC calls are the same
+    # (one submissions read per filer, since only filters it); the re-offered rows are a union.
+    parser.add_argument("--us-since-days", type=int, default=100)
     parser.add_argument(
         "--us-near-per-run",
         type=int,
