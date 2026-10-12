@@ -15,7 +15,7 @@
 //! | 09:01:00 | a print; the injected discovery signal and Family: the candidate is `DISCOVERED`, then `OBSERVING` |
 //! | 09:02:00 | a print; the injected scenario: `SCENARIO_READY`, the entry waits |
 //! | 09:15:01 | the `M15` breakout bar and a print: arm, trigger, plan, lot opened — one commit |
-//! | 09:15:02 | the entry's fill: `ACTIVE`, the lot holds 30 |
+//! | 09:15:02 | the entry's fill: `ACTIVE`, the lot holds 61 |
 //! | 09:20:01 | a print below the stop: a protective exit |
 //! | 09:20:02 | the exit's fill: the lot closes |
 //! | 15:30:00 | the calendar's session close |
@@ -121,10 +121,11 @@ const ENTRY: i64 = 10_550;
 /// 810 below the limit: inside the 8 % stop width of 10 860.
 const STOP: i64 = 10_050;
 const TARGET: i64 = 13_000;
-/// `floor(10 000 000 × 50 bp × 0.5 / (10 000 × (10 860 − 10 050)))`: the
-/// limit is 10 550 × 1.03 floored to the 10-won tick, reward/risk 2 140 / 810
-/// halves the size.
-const SHARES: i64 = 30;
+/// `floor(10 000 000 × 50 bp / (10 000 × (10 860 − 10 050)))`: the limit is
+/// 10 550 × 1.03 floored to the 10-won tick; reward/risk 2 140 / 810 records a
+/// ×0.5 (`final_mult`) that is never applied (decision h, 정민님 2026-10-13
+/// 03:0x — quantity = the risk budget only).
+const SHARES: i64 = 61;
 /// Every tick applies at most this many inputs — the boot's queue capacity.
 const BUDGET: usize = 512;
 /// S04's `warmup_bars` for every bar lane it requires.
@@ -2697,14 +2698,14 @@ fn the_polled_vi_holds_the_entry_until_sixty_seconds_after_it_ends() {
 
 // ── the display valuation (runtime.sqlite generation 10) ────────────────────
 
-/// After the entry fills (30 shares at 10 560, fee 10), the runner's display
+/// After the entry fills (61 shares at 10 560, fee 10), the runner's display
 /// valuation over its own book and state: the mark is the book's mid, the
 /// mean of 10 550 and 10 560 = 10 555 — fresh, since the book is as of the
 /// instant asked;
-/// the lot is worth 316 650, −150 gross, and −841 after its 10 entry fee and
-/// the 681 the KR schedule would charge to close it (0.015% + 0.20% of
-/// 316 650 = 680.7975, rounded up); the account's NAV is its cash
-/// (10 000 000 − 316 800 − 10) + 316 650 = 9 999 840; the scenario's entry
+/// the lot is worth 643 855, −305 gross, and −1 700 after its 10 entry fee and
+/// the 1 385 the KR schedule would charge to close it (0.015% + 0.20% of
+/// 643 855 = 1 384.28825, rounded up); the account's NAV is its cash
+/// (10 000 000 − 644 160 − 10) + 643 855 = 9 999 685; the scenario's entry
 /// 10 550 is −5 below the mark, −5 bp. The refusal the scenario tick recorded
 /// has no session after it yet: pending, never labelled from today's bars.
 /// The host publishes it all and nothing on the decision side reads it.
@@ -2742,16 +2743,16 @@ fn the_runner_values_its_own_book_at_the_mark_and_publishes_it() {
         .expect("the open lot is valued")
         .doc
         .clone();
-    assert_eq!(lot["market_value"], "316650");
-    assert_eq!(lot["unrealized_gross"], "-150");
-    assert_eq!(lot["close_fee"], "681");
-    assert_eq!(lot["unrealized_net"], "-841");
+    assert_eq!(lot["market_value"], "643855");
+    assert_eq!(lot["unrealized_gross"], "-305");
+    assert_eq!(lot["close_fee"], "1385");
+    assert_eq!(lot["unrealized_net"], "-1700");
     assert!(
         lot["r_multiple_bp"].as_i64().is_some_and(|r| r < 0),
         "{lot}"
     );
     let account = row("ACCOUNT", ACCOUNT);
-    assert_eq!(account["nav_mark"], "9999840");
+    assert_eq!(account["nav_mark"], "9999685");
     assert_eq!(account["missing"], Value::Null);
     let scenario = row("SCENARIO", candidate().as_str());
     assert_eq!(scenario["entry"]["distance"], "-5");
@@ -3191,7 +3192,7 @@ fn no_floor_config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
     reverse_config_with(lake, until, None)
 }
 
-/// The morning, broker truth stating the lot's 30 shares, and the tick that
+/// The morning, broker truth stating the lot's 61 shares, and the tick that
 /// closes the 09:30 bar.
 fn reverse_day(rig: &mut Rig, restarts: Restarts) -> Vec<(&'static str, TickReport)> {
     let mut reports = morning(rig, restarts);
@@ -5437,7 +5438,7 @@ fn split_config(lake: &Path, until: &Rc<RefCell<Vec<i64>>>) -> RunnerConfig {
 /// A provisional split on the runner (LIVE-12): from the pre-open tick that re-bases
 /// the lot, the gates hold adds on the instrument (`CORPORATE_ACTION_UNRESOLVED`) —
 /// and in the ex session's tick that still holds them, a print under the re-based stop
-/// (10,050 → 5,025; 4,900) is a protective exit of the 60 shares the lot now holds.
+/// (10,050 → 5,025; 4,900) is a protective exit of the 122 shares the lot now holds.
 #[test]
 fn a_provisional_split_holds_adds_and_never_the_protective_exit_on_the_runner() {
     let ex = date("2026-09-23");

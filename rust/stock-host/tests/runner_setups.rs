@@ -3434,9 +3434,11 @@ fn timing_one_candidates_gate_preview() {
 /// S03S 1.2.0 (the KR playbook version, decision ③): `OHLCV.M1` is optional
 /// and is the price lane of `setup_fire`. Two C2 T4 candidates, the M1 bar
 /// closing in the PB-PULL band (9,950 ≤ E 9,900 + 1 ATR 400, over
-/// X × 0.995 = 9,452) taped for `INSTRUMENT` only: its candidate fires and is
-/// ordered; `OTHER`'s, without an M1 bar, is not judged — no order, a stated
-/// reason on its record — and the package is not blocked (lead 46).
+/// X × 0.995 = 9,452) taped for `INSTRUMENT` only — the 09:14 bar ahead of it,
+/// since a capability serves from its second fact (hysteresis 2, as the T1
+/// case's pre-open `M15`): its candidate fires and is ordered; `OTHER`'s,
+/// without an M1 bar, is not judged — no order, a stated reason on its record
+/// — and the package is not blocked (lead 46).
 #[test]
 fn a_missing_m1_leaves_only_that_candidate_unjudged() {
     let version = "1.2.0";
@@ -3455,11 +3457,10 @@ fn a_missing_m1_leaves_only_that_candidate_unjudged() {
         ),
         &[with_m1, without_m1],
     )
-    .taping(vec![m1(
-        INSTRUMENT,
-        day(9, 15, 0),
-        [10_000, 10_010, 9_880, IN_BAND],
-    )]);
+    .taping(vec![
+        m1(INSTRUMENT, day(9, 14, 0), [10_000, 10_010, 9_880, IN_BAND]),
+        m1(INSTRUMENT, day(9, 15, 0), [10_000, 10_010, 9_880, IN_BAND]),
+    ]);
     let lake = lake_with(&[]);
     let mut rig = Rig::new(&lake.0, fixture);
     morning(&mut rig);

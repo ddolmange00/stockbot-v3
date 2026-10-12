@@ -3238,8 +3238,8 @@ fn the_setup_priority_table_is_read_from_the_config_never_the_file() {
     assert!(unpinned.setup_priority().is_none());
     assert_eq!(
         read.rows().len(),
-        31,
-        "the 31 runner pairs (decision c: A4 and E2 out)"
+        31 + 28,
+        "the 31 runner pairs (decision c: A4 and E2 out) and their 28 rows carried into the          STR-32 playbook versions (PREREGISTERED)"
     );
     let a2 = read
         .row(
