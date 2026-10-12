@@ -203,7 +203,10 @@ impl UniverseGate {
             // reading — never the one beside it (10-12 observations printed
             // the liquidity floor under a market-cap exclusion).
             let (code, floor_said) = if *which == "MARKET_CAP" {
-                ("BELOW_MARKET_CAP", "floor = the §2 market-cap line".to_string())
+                (
+                    "BELOW_MARKET_CAP",
+                    "floor = the §2 market-cap line".to_string(),
+                )
             } else {
                 ("BELOW_LIQUIDITY", floor_text)
             };

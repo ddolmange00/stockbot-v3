@@ -169,7 +169,10 @@ impl HotDemandEntry {
         }
         let tier = u64::from(self.priority.unwrap_or(u8::MAX));
         let band = self.band.map_or(BAND_UNKNOWN, u64::from).min(0xFF);
-        let rank = self.setup_rank.map_or(RANK_UNKNOWN, u64::from).min(RANK_UNKNOWN);
+        let rank = self
+            .setup_rank
+            .map_or(RANK_UNKNOWN, u64::from)
+            .min(RANK_UNKNOWN);
         let distance = u64::from(self.distance_bp.unwrap_or(u32::MAX));
         (tier << 56) | (band << 48) | (rank << 32) | distance
     }
@@ -492,10 +495,19 @@ mod tests {
         );
         let document = HotDemandDocument::new(1, "p", vec![near_best_far_off.clone()], vec![]);
         let text = serde_json::to_string(&document).expect("json");
-        assert!(text.contains("\"band\":0") && text.contains("\"setup_rank\":1"), "{text}");
-        assert_eq!(HotDemandDocument::parse(text.as_bytes()).expect("parse"), document);
+        assert!(
+            text.contains("\"band\":0") && text.contains("\"setup_rank\":1"),
+            "{text}"
+        );
+        assert_eq!(
+            HotDemandDocument::parse(text.as_bytes()).expect("parse"),
+            document
+        );
         let plain = serde_json::to_string(&base).expect("json");
-        assert!(!plain.contains("band") && !plain.contains("setup_rank"), "{plain}");
+        assert!(
+            !plain.contains("band") && !plain.contains("setup_rank"),
+            "{plain}"
+        );
     }
 
     /// 2026-10-12: 1,691 candidates were discovered at 16:39:08, all
@@ -518,7 +530,11 @@ mod tests {
                 let lead = i >= N - 20;
                 HotDemandEntry {
                     priority: Some(PRIORITY_OBSERVING),
-                    band: Some(if lead || i % 2 == 0 { BAND_NEAR } else { BAND_FAR }),
+                    band: Some(if lead || i % 2 == 0 {
+                        BAND_NEAR
+                    } else {
+                        BAND_FAR
+                    }),
                     setup_rank: Some(if lead { 1 } else { 2 + (i % 30) as u32 }),
                     distance_bp: Some(if lead { 10 + i as u32 % 7 } else { 5 }),
                     ..entry(
@@ -535,7 +551,10 @@ mod tests {
             .demands(MarketId::Us)
             .expect("demands")
             .into_iter()
-            .map(|demand| Demand { weight: 2, ..demand })
+            .map(|demand| Demand {
+                weight: 2,
+                ..demand
+            })
             .collect();
         let mut allocator = stock_feed::alloc::Allocator::new(LIMIT, 60_000_000_000)
             .expect("allocator")

@@ -934,12 +934,32 @@ fn an_instrument_claimed_only_while_observing_takes_no_boundary_book() {
     };
     let near = DemandReason::EntryNearCandidate;
     let demands = [
-        demand("000100", near, tier(stock_stream::hot_demand::PRIORITY_SCENARIO_READY)),
-        demand("000200", near, tier(stock_stream::hot_demand::PRIORITY_OBSERVING) | 40),
-        demand("000300", near, tier(stock_stream::hot_demand::PRIORITY_OBSERVING)),
-        demand("000300", near, tier(stock_stream::hot_demand::PRIORITY_SCENARIO_READY) | 7),
+        demand(
+            "000100",
+            near,
+            tier(stock_stream::hot_demand::PRIORITY_SCENARIO_READY),
+        ),
+        demand(
+            "000200",
+            near,
+            tier(stock_stream::hot_demand::PRIORITY_OBSERVING) | 40,
+        ),
+        demand(
+            "000300",
+            near,
+            tier(stock_stream::hot_demand::PRIORITY_OBSERVING),
+        ),
+        demand(
+            "000300",
+            near,
+            tier(stock_stream::hot_demand::PRIORITY_SCENARIO_READY) | 7,
+        ),
         demand("000400", near, NO_URGENCY),
-        demand("000500", DemandReason::PendingEntry, tier(stock_stream::hot_demand::PRIORITY_OBSERVING)),
+        demand(
+            "000500",
+            DemandReason::PendingEntry,
+            tier(stock_stream::hot_demand::PRIORITY_OBSERVING),
+        ),
     ];
     let update = hot.apply(&demands, 2 * SECOND).expect("apply");
     let targets = tape_targets(&hot, &demands, &update);

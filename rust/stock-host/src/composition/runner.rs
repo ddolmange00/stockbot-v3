@@ -425,6 +425,7 @@ use super::forecast_inputs::{
     indicator_adv, indicator_rsi, sector_strength,
 };
 use super::gate_preview::{GatePreview, PREVIEW_MAX_PER_RUN, PreviewOutcome};
+use super::hot_set::CandidateHints;
 use super::lake_daily::{LakeDailySource, RefusedRow};
 use super::lake_intraday::{self, IntradayHistory};
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
@@ -451,11 +452,7 @@ use super::scan::{
     DraftSource, EntryIntentDraft, FamilyFact, PackageReadiness, PlanFailure, PreviewSource,
     ScanOutput, ScanRuntime, ScanSnapshot, draft_for, fact_event_id, waits_for_entry,
 };
-use super::hot_set::CandidateHints;
 use super::setup_priority::SetupPriorityTable;
-use stock_data::screen::setups::Timing;
-use stock_strategy::lifecycle::CandidateRecord;
-use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 use super::universe_gate::{GateInputs, UniverseExclusion, UniverseGate, completed_session};
 use super::us_universe_gate;
 use super::valuation::{
@@ -473,7 +470,10 @@ use crate::execution::{
     RunnerState, TickCommit, TickReceipt,
 };
 use crate::service::{Clock, HostError, HostService, ReadinessSource, Result, Time};
+use stock_data::screen::setups::Timing;
 use stock_strategy::disclosure::PolledFiling;
+use stock_strategy::lifecycle::CandidateRecord;
+use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 
 /// Rule id of every record the runner journals.
 pub const JOURNAL_RULE: &str = "stock-host.runner_journal.v1";
@@ -3595,8 +3595,7 @@ impl Runner {
             // first tick and decides nothing more ("A run left open"). One
             // still holding stays open and decides on, so it takes them.
             let holding = self.manage.lots().any(|lot| {
-                lot.account().account_id() == run.account_id
-                    && !lot.state().phase().is_terminal()
+                lot.account().account_id() == run.account_id && !lot.state().phase().is_terminal()
             });
             let joining = if self.is_shadow_account(&run.account_id) && (!overdue || holding) {
                 self.declare(market, now.unix_ns)
@@ -5921,9 +5920,8 @@ impl Runner {
             let Some(last) = window.last() else {
                 continue;
             };
-            let day = |bar: &super::bars::CompletedBar<'_>| {
-                local_date(view.market, bar.bar.ts_ns())
-            };
+            let day =
+                |bar: &super::bars::CompletedBar<'_>| local_date(view.market, bar.bar.ts_ns());
             let session = day(last);
             let below = window
                 .iter()

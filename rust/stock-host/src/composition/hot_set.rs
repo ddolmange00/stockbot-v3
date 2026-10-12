@@ -490,10 +490,16 @@ mod tests {
     #[test]
     fn the_band_is_one_atr_either_side() {
         let line = price(10_000, 0);
-        assert_eq!(band_of(price(10_400, 0), line, Some(400.0)), Some(BAND_NEAR));
+        assert_eq!(
+            band_of(price(10_400, 0), line, Some(400.0)),
+            Some(BAND_NEAR)
+        );
         assert_eq!(band_of(price(9_600, 0), line, Some(400.0)), Some(BAND_NEAR));
         assert_eq!(band_of(price(10_401, 0), line, Some(400.0)), Some(BAND_FAR));
-        assert_eq!(band_of(price(1_000_500, 2), line, Some(6.0)), Some(BAND_NEAR));
+        assert_eq!(
+            band_of(price(1_000_500, 2), line, Some(6.0)),
+            Some(BAND_NEAR)
+        );
         assert_eq!(band_of(price(10_100, 0), line, None), None);
         assert_eq!(band_of(price(10_100, 0), line, Some(0.0)), None);
         assert_eq!(band_of(price(10_100, 0), line, Some(f64::NAN)), None);
