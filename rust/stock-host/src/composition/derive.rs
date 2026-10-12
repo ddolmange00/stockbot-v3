@@ -326,6 +326,7 @@ use super::derive_acc::{
     self, BenchmarkGate, GradeRoutes, HiddenGemGrade, TradingDayAxis, TrancheSchedule,
 };
 use super::derive_basis::{BasisSeries, PriceBasisBook};
+use super::derive_regime::{self, MarketRegime};
 use super::{CompositionError, Result, RuntimeComposition, TruthView};
 
 mod intraday_checkpoint;
@@ -701,6 +702,8 @@ pub struct Derivation {
     axis: TradingDayAxis,
     /// The weekly tranche schedule (`derive_acc.rs`).
     schedule: TrancheSchedule,
+    /// The market regime and breadth (`derive_regime.rs`).
+    regime: MarketRegime,
     /// What each instrument's session is measured against, by instrument and
     /// session date ([`Derivation::set_session_inputs`]).
     inputs: BTreeMap<(String, chrono::NaiveDate), SessionInputs>,
@@ -903,6 +906,7 @@ impl Derivation {
             let capability = DERIVED_CAPABILITIES
                 .into_iter()
                 .chain(derive_acc::DERIVED_CAPABILITIES)
+                .chain(derive_regime::DERIVED_CAPABILITIES)
                 .find(|known| *known == declared.capability.as_str())
                 .ok_or_else(|| {
                     contract(format!(
@@ -957,6 +961,13 @@ impl Derivation {
                 )));
             }
         }
+        if declares(derive_regime::REGIME) {
+            daily_need = daily_need.max(stock_data::regime::MIN_TREND_BARS);
+        }
+        if declares(derive_regime::BREADTH) {
+            // The 252-session new highs and lows, judged on one more.
+            daily_need = daily_need.max(253);
+        }
         if declares(CONFLUENCE) {
             // The 52-week high and the 200-day average are evidence; a store
             // that keeps fewer bars would never list them.
@@ -1000,6 +1011,7 @@ impl Derivation {
             grade: HiddenGemGrade::default(),
             axis: TradingDayAxis::default(),
             schedule: TrancheSchedule::default(),
+            regime: MarketRegime::default(),
             inputs: BTreeMap::new(),
         })
     }
@@ -1198,7 +1210,21 @@ impl Derivation {
             .map(|(market, _)| *market)
             .collect();
         self.benchmark = BenchmarkGate::new(&routed, benchmarks)?;
+        let regime_routed = self
+            .routes
+            .keys()
+            .filter(|(_, capability)| derive_regime::DERIVED_CAPABILITIES.contains(capability))
+            .map(|(market, _)| *market)
+            .collect();
+        self.regime = MarketRegime::new(&regime_routed, benchmarks)?;
         Ok(self)
+    }
+
+    /// The universe each market's `BREADTH.INTERNALS` reads (`derive_regime.rs`):
+    /// the deployment's daily instruments; the benchmark is left out.
+    pub fn with_regime_universe(mut self, universe: &[(MarketId, BTreeSet<String>)]) -> Self {
+        self.regime.set_universe(universe);
+        self
     }
 
     fn route(&self, market: MarketId, capability: &'static str) -> Option<&(String, ProviderId)> {
@@ -1353,6 +1379,15 @@ impl Derivation {
             consumer,
         )?;
         out.extend(axis);
+        let (regime, regime_step) = self.regime.on_view(
+            view,
+            bars,
+            (
+                self.route(view.market, derive_regime::REGIME),
+                self.route(view.market, derive_regime::BREADTH),
+            ),
+        )?;
+        out.extend(regime);
         let (remeasured, passed) = self.remeasure(view, &mut state, &mut out)?;
         for (instrument, fact) in remeasured {
             if let Some(held) = self.instruments.get_mut(&instrument) {
@@ -1367,6 +1402,7 @@ impl Derivation {
         self.grade.commit(grade_step);
         self.schedule.commit(schedule_step);
         self.axis.commit(axis_step);
+        self.regime.commit(regime_step);
         Ok(out)
     }
 

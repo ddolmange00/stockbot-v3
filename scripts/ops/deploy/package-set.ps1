@@ -70,11 +70,13 @@ function Get-PackageDeclarations([string]$Path) {
     }
 }
 
-# The capabilities the host derives - deploy.rs `plan` reads derive::DERIVED_CAPABILITIES, then derive_acc's - from the
+# The capabilities the host derives - deploy.rs `plan` reads derive::DERIVED_CAPABILITIES, then derive_acc's, then
+# derive_regime's - from the
 # release's own source, so a derived fact added later is followed; a source this cannot read stops the step.
 function Get-DerivedVocabulary([string]$Repo, [string]$Rev) {
     $vocabulary = New-Object System.Collections.Generic.List[string]
-    foreach ($file in @('rust/stock-host/src/composition/derive.rs', 'rust/stock-host/src/composition/derive_acc.rs')) {
+    foreach ($file in @('rust/stock-host/src/composition/derive.rs', 'rust/stock-host/src/composition/derive_acc.rs',
+                        'rust/stock-host/src/composition/derive_regime.rs')) {
         $src = Invoke-PackageSetNative 'git' @('-C', $Repo, 'show', "${Rev}:$file")
         if ($src.ExitCode -ne 0) { Fail "cannot read $file at ${Rev}: $($src.Text)" }
         $consts = @{}
@@ -148,6 +150,16 @@ function Get-CapabilityTemplates {
     }
     $templates['STRUCTURE.CONFLUENCE'] = [pscustomobject]@{
         About = 'STRUCTURE.CONFLUENCE (STR-32 1-1 L1): the level engine''s support/resistance bands around price, host-derived at each completed D1 bar and again with the H1 zones at each completed H1 bar (composition/derive.rs), carried on the daily provider like STRUCTURE.ZONES; display and ordering only until measured.'
+        Keys  = @('provider = "LAKE_D1"') + $daily
+        Notes = @{}
+    }
+    $templates['REGIME.COMPOSITE'] = [pscustomobject]@{
+        About = 'REGIME.COMPOSITE (STR-32 0-2 market axis): the market regime over the benchmark''s D1 lane (trend, posture, volatility, composite; composition/derive_regime.rs), carried on the daily provider like the other host-derived daily facts.'
+        Keys  = @('provider = "LAKE_D1"') + $daily
+        Notes = @{}
+    }
+    $templates['BREADTH.INTERNALS'] = [pscustomobject]@{
+        About = 'BREADTH.INTERNALS (STR-32 0-2 market axis): the market breadth over the deployment universe''s D1 lanes (A/D, MA 20/50/200, 52-week highs/lows; composition/derive_regime.rs), carried on the daily provider like the other host-derived daily facts.'
         Keys  = @('provider = "LAKE_D1"') + $daily
         Notes = @{}
     }

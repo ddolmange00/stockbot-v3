@@ -693,6 +693,7 @@ fn plan(packages: &[Package], minutes: bool) -> Plan {
     let derivable: Vec<&'static str> = derive::DERIVED_CAPABILITIES
         .into_iter()
         .chain(derive_acc::DERIVED_CAPABILITIES)
+        .chain(crate::composition::derive_regime::DERIVED_CAPABILITIES)
         .collect();
     let mut bars: BTreeSet<&'static str> = BTreeSet::new();
     let mut derived: BTreeSet<&'static str> = BTreeSet::new();

@@ -34,6 +34,8 @@
 //!   another's clock, marks what its sums miss, waits for its baseline, and
 //!   runs on each market's own session and floor — US in New York time at
 //!   its 10,000,000 USD floor;
+//! * the market regime and breadth are the kernels over the benchmark's lane
+//!   and the universe's lanes, published to each instrument of the market;
 //! * a refused view changes nothing;
 //! * a derived datum has one source, and derived facts are drained and served
 //!   like any other; the same inputs give the same facts through common truth,
@@ -50,8 +52,15 @@ use serde_json::json;
 use stock_analysis::price_basis::{self, BasisLineage, Ledger};
 use stock_data::adjust::{BarBasis, CutReason, Knowable, Ratio, RawAction};
 use stock_data::bar::Bar;
+use stock_data::breadth::{
+    BreadthField, BreadthInternalsParams, CaJump, compute_breadth_internals, kr_limit_jump,
+};
 use stock_data::indicators::{avg_volume, wilder_atr};
 use stock_data::intraday::{RVOL_BANDS_COLD_START, rvol_band, rvol_pace, session_elapsed_fraction};
+use stock_data::regime::{
+    Board, compute_composite_regime, compute_market_posture, compute_trend_state,
+    compute_volatility_state,
+};
 use stock_data::resample::{SessionPolicy, session_interval};
 use stock_data::screen::setups::{self, Bucket};
 use stock_data::structure::breakout::{Detector, momentum_52w, rectangle};
@@ -71,6 +80,7 @@ use stock_host::composition::derive::{
     BaselineTerms, DERIVED_CAPABILITIES, Derivation, FloorTerms, SessionInputs, fixed_from_stat,
 };
 use stock_host::composition::derive_basis::PriceBasisBook;
+use stock_host::composition::derive_regime;
 use stock_host::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
 use stock_host::composition::{
     Admission, BarStore, BootDocument, BootInputs, CalendarInput, IngestClock, KrCalendarInput,
@@ -4822,4 +4832,171 @@ fn setups_with_a_view_cut_before_the_window_judge_its_last_310_bars() {
         )
         .expect("derived");
     assert_eq!(setups_datum(one(&out, "kr-setups")), expected);
+}
+
+// ── market regime and breadth ───────────────────────────────────────────────
+
+/// The KR benchmark of the regime golden.
+const BENCH: &str = "KRX:KOSPI";
+
+/// The regime and breadth (`derive_regime.rs`) are the kernels over the
+/// benchmark's `D1` lane and the universe's `D1` lanes on the benchmark's
+/// session axis, clocked at the benchmark's day and published to each
+/// instrument of the market; the benchmark's own view publishes nothing.
+#[test]
+fn regime_and_breadth_are_the_kernels_over_the_benchmark_and_the_universe() {
+    let last = "2025-06-30";
+    let days = days_ending(last, 300);
+    let bench: Vec<Row> = (0..300_i64)
+        .map(|k| {
+            let close = 2_500 + 2 * k + k % 17 - 8;
+            bar_row(close - 3, close, 4, 1_000_000)
+        })
+        .collect();
+    let mut lake = rows(BENCH, &days, &bench);
+    let universe: Vec<String> = (0..25).map(|i| format!("KRX:1{i:05}")).collect();
+    for (i, id) in universe.iter().enumerate() {
+        let i = i as i64;
+        let series: Vec<Row> = (0..300_i64)
+            .map(|k| {
+                let close = 10_000 + 100 * i + k * (i % 5 - 2) * 3 + (k * (7 + i)) % 40 * 5;
+                bar_row(close - 10, close, 15, 100_000 + 1_000 * i)
+            })
+            .collect();
+        lake.extend(rows(id, &days, &series));
+    }
+    let mut routes = ROUTES.to_vec();
+    routes.push(("kr-regime", derive_regime::REGIME, KRX));
+    routes.push(("kr-breadth", derive_regime::BREADTH, KRX));
+    let facts: Vec<&str> = DECLARED
+        .into_iter()
+        .chain(derive_regime::DERIVED_CAPABILITIES)
+        .collect();
+    let mut world = World::holding_on(&lake, derived::SETUPS_WINDOW, &routes, &facts);
+    let evening = kst(last, 20, 0);
+    world.until(evening);
+    let members: BTreeSet<String> = universe.iter().cloned().collect();
+    let mut derivation = world
+        .derivation(0)
+        .with_benchmarks(&[(MarketId::Kr, BENCH.to_string())])
+        .expect("a benchmark")
+        .with_regime_universe(&[(MarketId::Kr, members)]);
+
+    // The benchmark is context.
+    let out = derivation
+        .on_view(&view(MarketId::Kr, BENCH, evening, vec![]), &world.bars)
+        .expect("derived");
+    assert!(on(&out, "kr-regime").is_empty() && on(&out, "kr-breadth").is_empty());
+
+    // The oracle: the kernels over the same lanes.
+    let lane = world
+        .bars
+        .bars(
+            BENCH,
+            Timeframe::D1,
+            world.bars.completed_len(BENCH, Timeframe::D1),
+        )
+        .expect("the benchmark lane")
+        .to_vec();
+    let (trend, metrics) = compute_trend_state(&lane)
+        .expect("kernel")
+        .expect("300 bars decide the trend");
+    let posture = compute_market_posture(&lane, Some(trend)).expect("kernel");
+    let volatility = compute_volatility_state(&lane, Board::Kospi).expect("kernel");
+    let sessions: Vec<NaiveDate> = lane.iter().map(|bar| kst_day(bar.ts_ns())).collect();
+    let panel_bars: Vec<(String, Vec<(NaiveDate, Bar)>)> = universe
+        .iter()
+        .map(|id| {
+            let held = world.bars.completed_len(id, Timeframe::D1);
+            let bars = world.bars.bars(id, Timeframe::D1, held).expect("a lane");
+            let dated = bars
+                .iter()
+                .map(|bar| (kst_day(bar.ts_ns()), *bar))
+                .collect();
+            (id.clone(), dated)
+        })
+        .collect();
+    let panel: Vec<(&str, &[(NaiveDate, Bar)])> = panel_bars
+        .iter()
+        .map(|(id, bars)| (id.as_str(), bars.as_slice()))
+        .collect();
+    let guard: CaJump<'_> = &kr_limit_jump;
+    let snapshot = compute_breadth_internals(
+        &panel,
+        &sessions,
+        BreadthInternalsParams::default(),
+        Some(guard),
+    )
+    .expect("kernel")
+    .expect("25 members");
+
+    for instrument in [&universe[0], &universe[7]] {
+        let at = evening + NS;
+        let out = derivation
+            .on_view(&view(MarketId::Kr, instrument, at, vec![]), &world.bars)
+            .expect("derived");
+        let regime = one(&out, "kr-regime");
+        assert_eq!(regime.instrument, *instrument);
+        assert_eq!(regime.occurred_at_ns, kst(last, 15, 30));
+        assert_eq!(regime.ingested_at_ns, at);
+        assert_eq!(regime.codes[derive_regime::REGIME_BENCHMARK], BENCH);
+        assert_eq!(regime.codes[derive_regime::REGIME_TREND], trend.code());
+        assert_eq!(
+            regime.values.get("ma200_dist_pct"),
+            metrics
+                .ma200_dist_pct
+                .map(|value| fixed_from_stat(value).expect("a stat"))
+                .as_ref()
+        );
+        assert_eq!(
+            regime.values["trend_vote"],
+            fixed_from_stat(f64::from(metrics.vote)).expect("a stat")
+        );
+        if let Some((state, _)) = posture {
+            assert_eq!(regime.codes[derive_regime::REGIME_POSTURE], state.code());
+        }
+        match volatility {
+            Some((state, _)) => {
+                assert_eq!(regime.codes[derive_regime::REGIME_VOLATILITY], state.code());
+                assert_eq!(
+                    Some(regime.codes[derive_regime::REGIME_COMPOSITE].clone()),
+                    compute_composite_regime(Some(trend), Some(state))
+                );
+            }
+            None => assert!(
+                regime.codes[derive_regime::REGIME_VOLATILITY].starts_with("판정 불가"),
+                "a cause, not a blank"
+            ),
+        }
+
+        let breadth = one(&out, "kr-breadth");
+        assert_eq!(breadth.quality, Quality::Healthy);
+        assert_eq!(breadth.occurred_at_ns, kst(last, 15, 30));
+        assert_eq!(
+            breadth.codes[derive_regime::BREADTH_COVERAGE],
+            format!("25/25 종목 {last} 봉 보유")
+        );
+        assert_eq!(breadth.codes[derive_regime::BREADTH_SESSION], last);
+        for (key, field) in snapshot.to_flat_dict() {
+            match field {
+                BreadthField::Count(count) => {
+                    assert_eq!(breadth.values[&key], fixed(count as i64, 0), "{key}");
+                }
+                BreadthField::Stat(Some(stat)) => {
+                    let want = fixed_from_stat(stat).expect("a stat");
+                    assert_eq!(breadth.values[&key], want, "{key}");
+                }
+                BreadthField::Stat(None) => assert!(!breadth.values.contains_key(&key), "{key}"),
+                BreadthField::Session(_) | BreadthField::Reasons(_) => {}
+            }
+        }
+    }
+    // The same readings again are not news.
+    let again = derivation
+        .on_view(
+            &view(MarketId::Kr, &universe[0], evening + 2 * NS, vec![]),
+            &world.bars,
+        )
+        .expect("derived");
+    assert!(on(&again, "kr-regime").is_empty() && on(&again, "kr-breadth").is_empty());
 }

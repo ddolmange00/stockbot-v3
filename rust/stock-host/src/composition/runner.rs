@@ -2800,9 +2800,14 @@ impl Runner {
         // grade depth above it) is refused by `Derivation::new`.
         // `STRUCTURE.CONFLUENCE` reads the 52-week high (`derive.rs`
         // `Derivation::new`): the same window covers it.
-        let reads_window = [super::derive::SETUPS, super::derive::CONFLUENCE]
-            .iter()
-            .any(|fact| config.derivations.facts.contains(fact));
+        let reads_window = [
+            super::derive::SETUPS,
+            super::derive::CONFLUENCE,
+            super::derive_regime::REGIME,
+            super::derive_regime::BREADTH,
+        ]
+        .iter()
+        .any(|fact| config.derivations.facts.contains(fact));
         if reads_window
             && bars
                 .capacity(Timeframe::D1)
@@ -2896,6 +2901,15 @@ impl Runner {
             };
             let mut derived = Derivation::new(&truth, &bars, tape_from)
                 .and_then(|derivation| derivation.with_benchmarks(&config.derivations.benchmarks))
+                .map(|derivation| {
+                    // The breadth's universe: every daily feed's instruments.
+                    let universe: Vec<(MarketId, BTreeSet<String>)> = config
+                        .daily_feeds
+                        .iter()
+                        .map(|feed| (feed.market, feed.instruments.clone()))
+                        .collect();
+                    derivation.with_regime_universe(&universe)
+                })
                 .and_then(|derivation| {
                     derivation.with_acc_inputs(config.derivations.acc_inputs.clone())
                 })
