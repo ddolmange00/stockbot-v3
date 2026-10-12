@@ -384,6 +384,12 @@ use super::{BarStore, BarsUnavailable, CompletedBar, TruthView, bar_timeframe, i
 /// could not decide, so the first row after recovery is written again. Not a
 /// §15 code: no row ever carries it.
 const PACKAGE_NOT_READY_MARK: &str = "PACKAGE_NOT_READY";
+/// The why_not marker of a candidate whose T4 fire the entry hold keeps back
+/// (STR-31 v1.15-b): its own marker so the held fire writes its no-trade row
+/// (`ENTRY_NOT_TRIGGERED`, the condition naming `setup_hold`) — the offline
+/// `HOLD_OFF` measurement's material — even after a morning's ordinary wait,
+/// and the release writes one again.
+const ENTRY_HELD_MARK: &str = "ENTRY_HELD";
 
 /// The session-scoped activity capability (`registry::capability`): it never
 /// carries across a session open (module doc, "Readiness").
@@ -1425,8 +1431,8 @@ impl ScanRuntime {
                     });
                 }
                 match finish {
-                    Finish::Wait { code, row } => {
-                        let changed = self.candidates.note_why_not(id, code.code())?;
+                    Finish::Wait { code: _, marker, row } => {
+                        let changed = self.candidates.note_why_not(id, marker)?;
                         if changed != row.is_some() {
                             return Err(ScanError::Internal(
                                 "the why_not marker disagrees with the planned row",
@@ -1530,9 +1536,11 @@ enum CandidatePlan {
 
 /// How a decision ends.
 enum Finish {
-    /// `row` is `Some` exactly when `code` differs from the candidate's marker.
+    /// `row` is `Some` exactly when `marker` differs from the candidate's
+    /// marker; `marker` is `code`'s, or [`ENTRY_HELD_MARK`] for a held fire.
     Wait {
         code: NoTradeReason,
+        marker: &'static str,
         row: Option<Box<NoTradeRecord>>,
     },
     Trigger(Box<EntryIntentDraft>),
@@ -1865,7 +1873,15 @@ fn plan_decision(
                     false_guard(guards, last.decision())?,
                 ),
             };
-            wait(package, record, &context.at, code, read, quality, condition)?
+            // A fire the T4 entry hold keeps back: its own marker
+            // ([`ENTRY_HELD_MARK`]), so its row is written.
+            let held = code == NoTradeReason::EntryNotTriggered
+                && slot_true(&input, SETUP_FIRE)
+                && slot_true(&input, SETUP_HOLD);
+            let marker = if held { ENTRY_HELD_MARK } else { code.code() };
+            marked_wait(
+                package, record, &context.at, code, marker, read, quality, condition,
+            )?
         }
         EntryAction::Trigger => Finish::Trigger(Box::new(entry_intent(
             package, record, scenario, read, context, cursor,
@@ -2006,7 +2022,23 @@ fn wait(
     quality: Quality,
     condition: String,
 ) -> Result<Finish, PlanFailure> {
-    let row = if record.last_why_not() == Some(code.code()) {
+    marked_wait(package, record, at, code, code.code(), read, quality, condition)
+}
+
+/// [`wait`] under `marker` ([`ENTRY_HELD_MARK`] for a held fire): the row
+/// only when `marker` differs from the candidate's.
+#[allow(clippy::too_many_arguments)]
+fn marked_wait(
+    package: &Package,
+    record: &CandidateRecord,
+    at: &Pit4,
+    code: NoTradeReason,
+    marker: &'static str,
+    read: &ReadSet,
+    quality: Quality,
+    condition: String,
+) -> Result<Finish, PlanFailure> {
+    let row = if record.last_why_not() == Some(marker) {
         None
     } else {
         Some(
@@ -2014,7 +2046,14 @@ fn wait(
                 .map_err(PlanFailure::Package)?,
         )
     };
-    Ok(Finish::Wait { code, row })
+    Ok(Finish::Wait { code, marker, row })
+}
+
+/// Whether `identifier`'s slot of `input` reads `true`.
+fn slot_true(input: &EvalInput, identifier: &str) -> bool {
+    input
+        .get(identifier)
+        .is_some_and(|slot| matches!(slot.value, Some(Value::Bool(true))))
 }
 
 /// Family eligibility before a step that would arm or trigger: `None` =

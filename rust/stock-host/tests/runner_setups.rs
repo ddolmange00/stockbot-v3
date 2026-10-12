@@ -2410,6 +2410,8 @@ fn c3_hold_on_pressure_then_release() {
 {}",
         explain(&rig)
     );
+    // The morning already waited ENTRY_NOT_TRIGGERED: the held fire writes
+    // its row all the same (marker ENTRY_HELD).
     let rows = conditions(&rig, &c3.candidate());
     assert!(
         rows.iter().any(|(reasons, condition, at)| *at == held_at
@@ -2417,6 +2419,13 @@ fn c3_hold_on_pressure_then_release() {
             && condition.contains("setup_hold")),
         "the held fire's row: {rows:?}"
     );
+    let marker = rig
+        .runner()
+        .scan()
+        .candidates()
+        .get(&c3.candidate())
+        .and_then(|record| record.last_why_not().map(str::to_owned));
+    assert_eq!(marker.as_deref(), Some("ENTRY_HELD"));
     rig.renew_flat(day(10, 29, 59));
     let at = day(10, 30, 1);
     let released = rig.tick(at);
