@@ -295,6 +295,13 @@
   - 안전망: 속도 거절(`EGW00201`)을 받으면 기존 `RATE_PENALTY` 로 30 s 동안 속도를 반으로 줄인다.
 - [U] 수집기와 데이터 작업이 모두 `KIS_QUOTE_*` 를 먼저 쓴다(`stock-stream/src/config.rs:19-25`, producer view). 그래서 한 예산으로 본다.
   - env 를 읽지 않으므로 실제로 같은 키인지는 확인하지 않았다. 다르면 예산이 나뉘어 여유가 더 크다.
+- **같은 키인지 env 를 읽지 않고 확인하는 법(46 요청)**
+  - 토큰 캐시 파일 이름으로 본다. 이름은 `kis_token.<env>.<지문16>.json` 이고, 지문 = `sha256("<key>:<secret>")` 앞 16 hex(`stock-stream/src/rest.rs:110-118`). Python 클라이언트도 같은 규칙이다.
+  - 수집기는 `--token-cache-dir data/state` 로 이 캐시를 쓴다. Python 시세 작업도 같은 폴더를 쓴다.
+  - 그래서 `data/state/kis_token.prod.*.json` 의 파일 **이름과 mtime** 만 보면 된다. 내용은 열지 않는다.
+  - 지금 갱신되는 지문이 하나뿐이면 같은 키다. 둘이면 각 프로세스의 토큰 발급 시각과 맞춰 본다.
+  - 10-12 관측: 갱신 중인 prod 지문은 `2c9ef93e…` 하나다(09:10 갱신). 다른 하나 `7dab8713…` 는 09-25 이후 갱신이 없다. 따라서 **한 예산으로 보는 가정과 맞는다.**
+  - 보고 항목: 스윕은 주기마다 `EGW00201`(속도 거절) 횟수를 `cycle.rate_limited` 에 싣는다. 수집기 health 의 sweep 계층과 `ui.atlas_intraday.v1` 의 source 에도 같은 수를 낸다.
 
 ## 10. 인터페이스 (구현 기준)
 
