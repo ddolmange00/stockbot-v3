@@ -1739,3 +1739,168 @@ fn authority_marker_binds_a_single_state_directory() {
             .contains("NO_PYTHON_FALLBACK")
     );
 }
+
+// ── SB-48 3(a): what a drain leaves working ────────────────────────────────
+
+/// One `orders` row of KR:005930, 10 shares at 70,000, in `state`.
+fn drain_order(db: &Connection, id: &str, side: &str, state: &str) {
+    db.execute(
+        "INSERT INTO orders (order_id, broker_order_id, intent_id, idempotency_key, account_id, \
+         market, instrument_id, side, order_kind, qty_raw, qty_scale, limit_price_raw, price_scale, \
+         filled_qty_raw, state, execution_mode, scenario_id, scenario_revision, rung_id, \
+         submitted_at_ns, updated_at_ns) VALUES (?1, 'b-' || ?1, 'i-' || ?1, 'k-' || ?1, \
+         'KR-ACCT-1', 'KR', 'KR:005930', ?2, 'LIMIT', 10, 0, 70000, 0, 0, ?3, 'PAPER', 's', 1, \
+         NULL, 1, 1)",
+        rusqlite::params![id, side, state],
+    )
+    .unwrap();
+}
+
+fn drain_left(dir: &Temp) -> serde_json::Value {
+    serde_json::from_str(&std::fs::read_to_string(dir.0.join("execd_drain_left.json")).unwrap())
+        .unwrap()
+}
+
+/// A working protective sell neither holds the drain nor is cancelled by it:
+/// execd stops with the sell still `ACK` in its book, writes it down
+/// (`ORDERS_LEFT_WORKING:1`, `SELL_LEFT_WORKING`), and the next boot states
+/// that its book took it back (`adoption` 1/1).
+#[test]
+fn a_drain_leaves_a_working_sell_at_the_broker_and_the_next_boot_takes_it_back() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Execd, 0);
+    let db = dir.db(K::Execd);
+    drain_order(&db, "o-sell", "SELL", "ACK");
+    let met = |time| evidence(&[C::CredentialHealth, C::BrokerRead, C::Reconcile], time);
+    for time in 1..8 {
+        host.tick(now(time), met(time), true).unwrap();
+    }
+    assert_eq!(
+        host.snapshot().lifecycle_state,
+        S::Stopped,
+        "{:?}",
+        host.snapshot().shutdown_hold
+    );
+    let state: String = db
+        .query_row(
+            "SELECT state FROM orders WHERE order_id='o-sell'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "ACK", "the sell keeps working");
+    let left = drain_left(&dir);
+    assert_eq!(left["schema"], "execd_drain_left.v1");
+    assert_eq!(left["result"], "ORDERS_LEFT_WORKING:1");
+    assert_eq!(left["orders"][0]["order_id"], "o-sell");
+    assert_eq!(left["orders"][0]["reason"], "SELL_LEFT_WORKING");
+    drop(host);
+
+    let reopened = dir.open(K::Execd, 20);
+    drop(reopened);
+    let adopted = drain_left(&dir);
+    assert_eq!(adopted["adoption"]["adopted"], 1);
+    assert_eq!(adopted["adoption"]["listed"], 1);
+}
+
+/// A buy whose cancel the broker has not answered holds the drain for the
+/// window; past it the drain stops, the buy is written down as
+/// `CANCEL_TIMEOUT_60S` with the operator-alert note, and nothing is cancelled
+/// or released by execd for it.
+#[test]
+fn an_unanswered_cancel_holds_the_drain_for_its_window_then_goes_to_a_person() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Execd, 0);
+    host.set_drain_cancel_window_ns(5);
+    let db = dir.db(K::Execd);
+    drain_order(&db, "o-buy", "BUY", "PENDING_CANCEL");
+    let met = |time| evidence(&[C::CredentialHealth, C::BrokerRead, C::Reconcile], time);
+    for time in 1..4 {
+        host.tick(now(time), met(time), true).unwrap();
+    }
+    assert!(
+        host.snapshot()
+            .shutdown_hold
+            .is_some_and(|hold| hold.starts_with("PENDING_WORK: 1 orders")),
+        "{:?}",
+        host.snapshot().shutdown_hold
+    );
+    for time in 4..14 {
+        host.tick(now(time), met(time), true).unwrap();
+    }
+    assert_eq!(
+        host.snapshot().lifecycle_state,
+        S::Stopped,
+        "{:?}",
+        host.snapshot().shutdown_hold
+    );
+    let left = drain_left(&dir);
+    assert_eq!(left["orders"][0]["reason"], "CANCEL_TIMEOUT_60S");
+    let note = left["orders"][0]["note"].as_str().unwrap();
+    assert!(
+        note.starts_with("DRAIN_CANCEL_TIMEOUT") && note.contains("BUY is live"),
+        "{note}"
+    );
+    assert!(
+        note.contains("UNKNOWN_RECOVERY"),
+        "the next boot's state is stated: {note}"
+    );
+}
+
+/// Lead review SHOULD-FIX 1: a buy left past its cancel window drops only its
+/// own reservation from the runtime drain's count — a sibling leg of the same
+/// scenario in RECOVERY_LOCK still holds the lease (its recovery is not
+/// released by another leg's timeout).
+#[test]
+fn a_sibling_reservation_in_recovery_lock_still_holds_the_runtime_drain() {
+    let dir = Temp::new();
+    let mut runtime = dir.open(K::Runtime, 0);
+    runtime.set_drain_cancel_window_ns(3);
+    let db = dir.db(K::Runtime);
+    db.execute(
+        "INSERT INTO open_orders VALUES ('leg-b', 'k-leg-b', 'KR-ACCT-1', 'KR:005930', 'BUY', \
+         'LIMIT', 10, 0, 70000, 0, 'PENDING_CANCEL', 's', 1, 'B', 1, 1)",
+        [],
+    )
+    .unwrap();
+    for (id, state) in [("leg-a", "RECOVERY_LOCK"), ("leg-b", "SUBMITTING")] {
+        db.execute(
+            "INSERT INTO capital_reservations VALUES (?1, 'KR-ACCT-1', 'W01', 's', 1, 700000, 0, \
+             'KRW', 'HARD_RESERVED', ?2, 1, 999999999999)",
+            rusqlite::params![id, state],
+        )
+        .unwrap();
+    }
+    for time in 1..12 {
+        runtime.tick(now(time), Vec::new(), true).unwrap();
+    }
+    assert_ne!(runtime.snapshot().lifecycle_state, S::Stopped);
+    let hold = runtime.snapshot().shutdown_hold.unwrap_or_default();
+    assert!(
+        hold.contains("1 capital reservations"),
+        "leg-a's claim holds: {hold}"
+    );
+    assert_ne!(lease_pid(&db), 0);
+}
+
+/// A sell whose fate is unknown is not "working": it holds the drain as before.
+#[test]
+fn a_sell_in_unknown_recovery_still_holds_the_drain() {
+    let dir = Temp::new();
+    let mut host = dir.open(K::Execd, 0);
+    let db = dir.db(K::Execd);
+    drain_order(&db, "o-lost", "SELL", "UNKNOWN_RECOVERY");
+    let met = |time| evidence(&[C::CredentialHealth, C::BrokerRead, C::Reconcile], time);
+    for time in 1..10 {
+        host.tick(now(time), met(time), true).unwrap();
+    }
+    assert_ne!(host.snapshot().lifecycle_state, S::Stopped);
+    assert!(
+        host.snapshot()
+            .shutdown_hold
+            .is_some_and(|hold| hold.starts_with("PENDING_WORK: 1 orders")),
+        "{:?}",
+        host.snapshot().shutdown_hold
+    );
+    assert_ne!(lease_pid(&db), 0);
+}
