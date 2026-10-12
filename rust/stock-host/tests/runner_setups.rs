@@ -2364,41 +2364,45 @@ fn c3_ladder_1_2_2_fixed_at_discovery() {
 /// STR-31 v1.15-b 'T4 entry hold' (정민님 13:5x "그 시점 판단 정확히"; lead 46):
 /// C3 on its own lines (E 9 800, X 9 400, H 9 200: ATR 400 read back from the
 /// cushion, the approach zone E + 1 ATR = 10 200), so the fixture's 09:15 bar
-/// (close 9 950) does not fire it. On the session's pace (RVOL decided, over
-/// 1.5) the closes fall 9 950 → 9 930 → 9 910 → 9 880: the last fires the T4
-/// band (≤ 9 898) and is the third fall inside the zone — the hold keeps leg 1
-/// back, and the held fire reaches the tape as the no-trade row the offline
-/// `HOLD_OFF` measurement reads (`NOT setup_hold`, its instant). A rising bar
-/// without a new low releases it and leg 1 goes at E, the fire's notes stating
-/// neither a press nor an unjudged hold.
+/// (close 9 950) does not fire it. The hold counts the session's completed
+/// `M15` bars that began at or after ready (09:02): a three-fall pressure needs
+/// four. On the session's pace (RVOL decided, over 1.5) the closes of the bars
+/// ending 09:30 … 10:15 fall 9 945 → 9 930 → 9 910 → 9 880: the last fires the
+/// T4 band (≤ 9 898) and is the third fall inside the zone — the hold keeps
+/// leg 1 back, and the held fire reaches the tape as the no-trade row the
+/// offline `HOLD_OFF` measurement reads (`NOT setup_hold`, its instant). The
+/// 10:30 bar rises without a new low: it releases the hold and leg 1 goes at
+/// E, the fire's notes stating neither a press nor an unjudged hold.
 #[test]
 fn c3_hold_on_pressure_then_release() {
     let c3 = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine)
         .lines(9_800, 9_400, 9_200);
     let lake = lake_with(&[
-        heavy(day(9, 29, 0), 9_930, 400_000),
-        print(day(9, 44, 0), 9_910),
-        print(day(9, 59, 0), 9_880),
-        print(day(10, 14, 0), 9_895),
+        heavy(day(9, 29, 0), 9_945, 900_000),
+        print(day(9, 44, 0), 9_930),
+        print(day(9, 59, 0), 9_910),
+        print(day(10, 14, 0), 9_880),
+        print(day(10, 29, 0), 9_895),
     ]);
     paced(&lake.0);
     let tape = vec![
-        m15(INSTRUMENT, day(9, 30, 0), [9_950, 9_960, 9_920, 9_930]),
-        m15(INSTRUMENT, day(9, 45, 0), [9_930, 9_935, 9_900, 9_910]),
-        m15(INSTRUMENT, day(10, 0, 0), [9_910, 9_915, 9_870, 9_880]),
-        m15(INSTRUMENT, day(10, 15, 0), [9_880, 9_900, 9_872, 9_895]),
+        m15(INSTRUMENT, day(9, 30, 0), [9_950, 9_960, 9_935, 9_945]),
+        m15(INSTRUMENT, day(9, 45, 0), [9_945, 9_950, 9_925, 9_930]),
+        m15(INSTRUMENT, day(10, 0, 0), [9_930, 9_935, 9_900, 9_910]),
+        m15(INSTRUMENT, day(10, 15, 0), [9_910, 9_915, 9_870, 9_880]),
+        m15(INSTRUMENT, day(10, 30, 0), [9_880, 9_900, 9_872, 9_895]),
     ];
     let mut rig = Rig::new(&lake.0, Fixture::s03s(&[c3]).taping(tape));
     morning(&mut rig);
-    for at in [day(9, 15, 1), day(9, 30, 1), day(9, 45, 1)] {
+    for at in [day(9, 15, 1), day(9, 30, 1), day(9, 45, 1), day(10, 0, 1)] {
         let report = rig.tick(at);
         assert!(
             admitted_all(&report).is_empty(),
             "above the band: {report:?}"
         );
     }
-    rig.renew_flat(day(9, 59, 59));
-    let held_at = day(10, 0, 1);
+    rig.renew_flat(day(10, 14, 59));
+    let held_at = day(10, 15, 1);
     let held = rig.tick(held_at);
     assert!(
         admitted_all(&held).is_empty(),
@@ -2413,8 +2417,8 @@ fn c3_hold_on_pressure_then_release() {
             && condition.contains("setup_hold")),
         "the held fire's row: {rows:?}"
     );
-    rig.renew_flat(day(10, 14, 59));
-    let at = day(10, 15, 1);
+    rig.renew_flat(day(10, 29, 59));
+    let at = day(10, 30, 1);
     let released = rig.tick(at);
     let entry = admitted(&released).unwrap_or_else(|| {
         panic!(
