@@ -57,7 +57,7 @@
 //!   feature with quality `DEGRADED` so no reader takes it for the KR tag's meaning;
 //!   using it as `SHORT_COVER_CANDIDATE` for the US is an owner decision.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use arrow::array::RecordBatch;
@@ -986,6 +986,13 @@ pub const SELECT_LOOKBACK_DAYS: i64 = 480;
 /// sessions ≈ 3.05 KR years, with room). A read of its own so the axis above reads exactly what it
 /// read before (a longer window can change which lanes the view refuses).
 pub const D3F_LOOKBACK_DAYS: i64 = 1_200;
+/// Calendar days of the second read, of only the lanes [`crate::selection::drawdown_wants_history`]
+/// names: the drawdown is over the lane's own bars, so a long trading halt needs bars from further
+/// back — at 2026-10-08, 29 of the 2,052 lanes the research knew were unknown after the first read
+/// (their 756th bar back fell 2019-05 … 2023-06). Ten years for every lane doubled the run's peak
+/// working set (989 → 2,028 MiB); the second read of the few is what it needs. A halt longer than
+/// this leaves the drawdown unknown, never clear.
+pub const D3F_HISTORY_DAYS: i64 = 3_650;
 /// `op_profit_pos` / `d3f_hit` unknown reasons.
 pub const D3F_NO_ANNUAL: &str = "NO_ANNUAL_OPERATING_PROFIT";
 /// `d3f_hit` undecided: neither leg hits and one of them is unknown.
@@ -1122,8 +1129,9 @@ pub fn select_rows(
     Ok(rows)
 }
 
-/// Each common KR lane's [`crate::selection::drawdown_at`] at `session`, read over
-/// [`D3F_LOOKBACK_DAYS`] on the view as known at the cutoff; a lane the view refuses is absent.
+/// Each common KR lane's [`crate::selection::drawdown_at`] at `session` on the view as known at
+/// the cutoff: every lane over [`D3F_LOOKBACK_DAYS`], then the lanes short of history alone over
+/// [`D3F_HISTORY_DAYS`]; a lane the view refuses is absent.
 fn d3f_drawdowns(
     roots: &Roots,
     clock: Clock,
@@ -1132,26 +1140,45 @@ fn d3f_drawdowns(
 ) -> Result<BTreeMap<String, Option<f64>>> {
     use crate::selection as sel;
     let end = crate::time::date_of(clock.as_of).ok_or_else(|| invalid("as-of out of range"))?;
-    let start = end - chrono::Duration::days(D3F_LOOKBACK_DAYS);
-    let read = crate::daily_view::read_daily_panel(
-        &roots.canonical,
-        MarketId::Kr,
-        start,
-        end,
-        None,
-        Some(clock.cutoff_ns),
-    )?;
-    let (lanes, refused) =
-        crate::daily_view::view_series(&roots.canonical, MarketId::Kr, &read, clock.cutoff_ns)?;
-    drop(read);
-    let out: BTreeMap<String, Option<f64>> = lanes
+    let lanes_over = |days: i64, wanted: Option<HashSet<String>>| {
+        let read = crate::daily_view::read_daily_panel(
+            &roots.canonical,
+            MarketId::Kr,
+            end - chrono::Duration::days(days),
+            end,
+            wanted,
+            Some(clock.cutoff_ns),
+        )?;
+        crate::daily_view::view_series(&roots.canonical, MarketId::Kr, &read, clock.cutoff_ns)
+    };
+    let (lanes, refused) = lanes_over(D3F_LOOKBACK_DAYS, None)?;
+    let mut out: BTreeMap<String, Option<f64>> = lanes
         .iter()
         .filter(|(id, _)| sel::is_common(id))
         .map(|(id, s)| (id.clone(), sel::drawdown_at(s, session, sel::DD_SESSIONS)))
         .collect();
+    let short: HashSet<String> = lanes
+        .iter()
+        .filter(|(id, s)| {
+            sel::is_common(id) && sel::drawdown_wants_history(s, session, sel::DD_SESSIONS)
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    drop(lanes);
+    let asked = short.len();
+    let mut decided = 0;
+    if !short.is_empty() {
+        let (longer, _) = lanes_over(D3F_HISTORY_DAYS, Some(short))?;
+        for (id, s) in &longer {
+            if let Some(dd) = sel::drawdown_at(s, session, sel::DD_SESSIONS) {
+                out.insert(id.clone(), Some(dd));
+                decided += 1;
+            }
+        }
+    }
     let known = out.values().filter(|d| d.is_some()).count();
     report.notes.push(format!(
-        "select d3f: {} lanes · dd756 known {known} · view refused {}",
+        "select d3f: {} lanes · dd756 known {known} (second read {asked} lanes, {decided} decided) · view refused {}",
         out.len(),
         refused.len()
     ));

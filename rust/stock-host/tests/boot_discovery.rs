@@ -332,7 +332,7 @@ fn daily_fact(
             ("volume".to_string(), fixed(volume)),
             // The board's official traded value (`ACC_TRDVAL`), stated
             // twice `close × volume`: the breakout day's 59.7억 clears the
-            // fixed 50억 floor a one-instrument universe reads (§2).
+            // owner's fixed 10억 floor (§2, 2026-10-12).
             ("turnover".to_string(), fixed(2 * close * volume)),
         ]),
         codes: BTreeMap::new(),

@@ -503,6 +503,16 @@ pub fn drawdown_at(s: &ViewSeries, session: NaiveDate, n: usize) -> Option<f64> 
     (max.is_finite() && max > 0.0).then(|| s.close[k] / max - 1.0)
 }
 
+/// Whether [`drawdown_at`] at `session` is unknown only for want of older bars: the lane has a bar
+/// at `session`, fewer than `n` bars up to it and no cut after its first bar — a longer read can
+/// decide it; a cut inside cannot.
+pub fn drawdown_wants_history(s: &ViewSeries, session: NaiveDate, n: usize) -> bool {
+    let Ok(k) = s.days.binary_search(&session) else {
+        return false;
+    };
+    k + 1 < n && !s.days[1..=k].iter().any(|d| s.cuts.contains(d))
+}
+
 /// The D3 filter on one name (preregistration §0): `Some(true)` when the drawdown is at or below
 /// [`D3F_DD_BOUND`] **or** the latest annual operating profit is not positive (either alone
 /// decides a hit), `Some(false)` when both are known and neither holds, `None` otherwise — an
@@ -650,6 +660,36 @@ mod d3_filter_tests {
         assert_eq!(drawdown_at(&lane(&c, Some(5)), last, 7), None);
         // a cut on the window's first bar is the segment's start: allowed (S1 `age >= n - 1`)
         assert!(drawdown_at(&lane(&c, Some(3)), last, 7).is_some());
+    }
+
+    #[test]
+    fn only_a_lane_short_of_bars_without_a_cut_asks_for_a_longer_read() {
+        let s = lane(&[100.0; 10], None);
+        let last = s.days[9];
+        // ten bars, eleven wanted, no cut: a longer read can decide it
+        assert!(drawdown_wants_history(&s, last, 11));
+        // enough bars already, no bar on the session
+        assert!(!drawdown_wants_history(&s, last, 7));
+        assert!(!drawdown_wants_history(
+            &s,
+            last + chrono::Duration::days(1),
+            11
+        ));
+        // a cut after the first bar: older bars are another segment
+        assert!(!drawdown_wants_history(
+            &lane(&[100.0; 10], Some(4)),
+            last,
+            11
+        ));
+        // a cut on the first bar read is no cut inside
+        assert!(drawdown_wants_history(
+            &lane(&[100.0; 10], Some(0)),
+            last,
+            11
+        ));
+        // one bar only
+        let one = lane(&[100.0], None);
+        assert!(drawdown_wants_history(&one, one.days[0], 2));
     }
 
     #[test]

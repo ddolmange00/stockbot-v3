@@ -331,7 +331,13 @@ fn the_floor_reads_the_month_anchors_window_and_the_boards_caps_first() {
         expected(date("2026-09-01"), WIDE, &BTreeSet::new(), |_| true)
     );
     assert_eq!(september.floor.sample_last, Some(date("2026-09-01")));
-    assert_ne!(september.floor.value_krw, october.floor.value_krw);
+    // Both months apply the owner's fixed 10억; the recalibration on record moves with the anchor.
+    assert_eq!(september.floor.value_krw, october.floor.value_krw);
+    assert!(september.floor.raw_quantile_krw.is_some());
+    assert_ne!(
+        september.floor.raw_quantile_krw,
+        october.floor.raw_quantile_krw
+    );
 }
 
 /// A bar without its own traded value is out of the cohort — never

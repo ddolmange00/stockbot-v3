@@ -628,7 +628,7 @@ fn a_kr_bar_without_its_traded_value_reads_the_official_one_beside_it() {
         .with_calendar(calendar.clone())
         .expect("calendar");
     let d1 = CapabilityId("OHLCV.D1".into());
-    for (ticker, turnover) in [(OFFICIAL, None), (OWN, Some(4_000_000_000))] {
+    for (ticker, turnover) in [(OFFICIAL, None), (OWN, Some(900_000_000))] {
         let fact = bar(ticker, DETECTED, turnover);
         let at = fact.ingested_at_ns;
         store.admit(&d1, &fact, at).expect("admitted");
@@ -682,13 +682,13 @@ fn a_kr_bar_without_its_traded_value_reads_the_official_one_beside_it() {
         gate.judge(&gate_inputs, OFFICIAL, session, knowable),
         Ok(())
     );
-    // The bar's own 40억 is under the fixed 50억 floor; the book's 70억 is
+    // The bar's own 9억 is under the owner's fixed 10억 floor (2026-10-12); the book's 70억 is
     // not read.
     let (code, detail) = gate
         .judge(&gate_inputs, OWN, session, knowable)
         .expect_err("its own value is under the floor");
     assert_eq!(code, "BELOW_LIQUIDITY", "{detail}");
-    assert!(detail.starts_with("LIQUIDITY 4000000000 <"), "{detail}");
+    assert!(detail.starts_with("LIQUIDITY 900000000 <"), "{detail}");
 }
 
 // ── the 300 s poll in A11 and §7-1 ⑤ ───────────────────────────────────────
