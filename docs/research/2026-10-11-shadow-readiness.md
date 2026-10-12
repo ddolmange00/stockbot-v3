@@ -329,7 +329,12 @@
 >   - `restore` 로 6-2 백업에서 사본 DB 를 10/5 로 되돌린다. human.sqlite 에 남은 STOP 명령도 함께 지워진다.
 >   - 그다음 `firstboot` → `packages` → `runner -RunMinutes 10` → `restart` → `legacy` → `restore` → `cleanup`.
 >   - prep·init 은 다시 하지 않는다. 사본 바이너리와 deploy 파일이 521799c5 그대로다.
-> - 33 세션이 없으면 97 이 이 순서로 돌린다.
+>   - 한 줄로 돌린다(cleanup 제외): `pwsh -NoProfile -File C:\t\33-shadow-evidence\tools\resume-after-reboot.ps1`. 진행은 같은 폴더 `rh-progress.txt` 에 남는다.
+>     - runner·restart·legacy 는 여유 8 GB 가 될 때까지 최대 20분 기다린 뒤 시작하고, 안 되면 부팅 없이 멈춘다(97 승인 10-12). 다른 단계는 2 GB 다. 09:55 부팅이 여유 4.35 GB 에서 시작해 보호선에 걸렸기 때문이다.
+>     - 1초 메모리 샘플러(5a SB-19)가 함께 돈다. 출력은 `C:\t\33-shadow-evidence\sampler-*` 의 mem.csv·events.csv·procs.csv 다.
+>     - cleanup 은 5a 가 사본이 필요 없다고 한 뒤에 한다.
+>   - §5.1-9 값은 두 가지로 적는다. 하나는 시작 직전 여유 − 부팅 중 최저 여유, 다른 하나는 같은 순간 리허설 스택 프로세스 합이다. 리허설 스택에는 collector·broker_view·`[[paper]]` 가 없다. 그래서 실제 Shadow 스택 최대는 리허설 값 이상이다(97 10-12).
+> - 33 세션이 없으면 97 이 같은 줄로 돌린다.
 
 - **언제·누가.**
   - 1·3·3b(C0-2) 뒤에 한다. IDENTITY_CHANGE 와 C0 원장이 들어간 lake 로 deploy init 리허설·러너 부팅을 재야 Shadow 와 원장이 같다.
