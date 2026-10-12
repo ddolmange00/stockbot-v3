@@ -327,13 +327,27 @@
 >   - 러너 부팅 최대와 SERVING 까지 시간은 아직 모른다. 4 GB 보다 크다.
 > - 재부팅 뒤 이어 하기:
 >   - `restore` 로 6-2 백업에서 사본 DB 를 10/5 로 되돌린다. human.sqlite 에 남은 STOP 명령도 함께 지워진다.
->   - 그다음 `firstboot` → `packages` → `runner -RunMinutes 10` → `restart` → `legacy` → `restore` → `cleanup`.
->   - prep·init 은 다시 하지 않는다. 사본 바이너리와 deploy 파일이 521799c5 그대로다.
+>   - 그다음 이 순서로 한다: `runner-key` → `init` → `preview-check` → `shim` → `firstboot` → `packages` → `uncache` → `runner -RunMinutes 10` → `restart` → `legacy` → `restore` → `cleanup`.
+>   - prep 은 다시 하지 않는다. 사본 바이너리가 521799c5 그대로다.
+>   - init 은 다시 한다(약 4.4분, 97 10:2x).
+>     - 97 이 10:19 에 운영 deploy.toml `[runner]` 에 `gate_preview_every_s = 0` 을 넣었다. 09:38 prep 이 복사한 사본에는 이 키가 없다.
+>     - `runner-key` 가 운영 줄을 바이트 그대로 사본 `[runner]` 에 넣는다. tomllib 으로 양쪽이 0 으로 읽히는지 확인한다.
+>     - `init` 은 그 파일로 deploy init 을 다시 돌린다. `preview-check` 는 새 `shadow_config.json` 의 `runner.gate_preview_every_s` 가 0 인지 확인한다.
+>     - 그래야 러너가 운영처럼 미리보기 없이 돈다. 0 이면 두 번째 시세 판독기를 열지 않는다(`shadow_config.rs` `gate_preview`). 이 판독기는 부팅이 끝난 뒤(`set_gate_preview`) 열리므로, 부팅 단계가 아니라 부팅 뒤 메모리에 걸린다.
+>     - 새 deploy 파일에는 shim 이 없어서 `shim` 을 다시 한다.
+>   - `uncache`(5a SB-19 10:2x)
+>     - 러너 restore 단계는 `<state>\regular_sessions` 캐시가 있으면 읽는다. 운영 `C:\stock\state` 에는 아직 없으므로 첫 Shadow 부팅은 캐시 없는 부팅이다.
+>     - 6-5 부팅이 09:57~09:58 에 사본 캐시를 썼고, DB restore 는 이 캐시를 지우지 않는다.
+>     - 그래서 `uncache` 가 캐시를 `backup\regular_sessions-aside-*` 로 옮긴다(삭제 아님). 10-12 10:26 에 한 번 옮겨 두었다.
+>     - 결과: `runner` 는 캐시 없는 부팅(운영 첫 부팅)이고, `restart`·`legacy` 는 캐시 있는 부팅(평시)이다.
+>     - 스택을 띄울 때마다 rehearsal.log 에 `before <단계> - regular_sessions: …` 줄이 남는다.
 >   - 한 줄로 돌린다(cleanup 제외): `pwsh -NoProfile -File C:\t\33-shadow-evidence\tools\resume-after-reboot.ps1`. 진행은 같은 폴더 `rh-progress.txt` 에 남는다.
->     - runner·restart·legacy 는 여유 8 GB 가 될 때까지 최대 20분 기다린 뒤 시작하고, 안 되면 부팅 없이 멈춘다(97 승인 10-12). 다른 단계는 2 GB 다. 09:55 부팅이 여유 4.35 GB 에서 시작해 보호선에 걸렸기 때문이다.
+>     - init·runner·restart·legacy 는 여유 8 GB 가 될 때까지 최대 20분 기다린 뒤 시작하고, 안 되면 부팅 없이 멈춘다(97 승인 10-12). init 도 같은 게이트다. deploy init 이 러너 부팅을 프로세스 안에서 돈다(3.77 GB private).
+>     - 다른 단계는 2 GB 다. 09:55 부팅이 여유 4.35 GB 에서 시작해 보호선에 걸렸기 때문이다.
 >     - 1초 메모리 샘플러(5a SB-19)가 함께 돈다. 출력은 `C:\t\33-shadow-evidence\sampler-*` 의 mem.csv·events.csv·procs.csv 다.
 >     - cleanup 은 5a 가 사본이 필요 없다고 한 뒤에 한다.
 >   - §5.1-9 값은 두 가지로 적는다. 하나는 시작 직전 여유 − 부팅 중 최저 여유, 다른 하나는 같은 순간 리허설 스택 프로세스 합이다. 리허설 스택에는 collector·broker_view·`[[paper]]` 가 없다. 그래서 실제 Shadow 스택 최대는 리허설 값 이상이다(97 10-12).
+>     - Shadow 시작 조건에는 캐시 없는 `runner` 부팅의 값을 쓴다. 캐시 있는 `restart` 값은 평시 재기동 값으로 따로 적는다.
 > - 33 세션이 없으면 97 이 같은 줄로 돌린다.
 
 - **언제·누가.**
@@ -638,7 +652,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 | 첫 30분 | 데이터 판정 | 틱 기록의 거절 사유·데스크 시스템 › 데이터 상태 | 장 밖이면 신규 진입 없음이 정상. 개장 뒤 `DATA_NOT_READY` 사유가 필수 8종의 어느 것인지(SESSION.ACTIVITY 는 첫 체결 전 `live_tape_only`, af) |
 | 첫 30분 | 입력 작업 | `Get-ScheduledTaskInfo` 3작업 | 켜짐·첫 실행 결과 0 · KR `kr_status` 는 매 거래일 07:40 작업이 단일 의존(af) |
 | 첫 1시간 | 데스크(5a) | 데스크 | ① 상단 배지(러너 가동·모드) ② 자동 KR/US 레인 대기·관찰 수와 첫 미진입 사유 ③ 추적 종목 계획 블록 `RUNNER_CANDIDATE`·`PIN_NOT_ACTIVE`/`PACKAGE_UNAVAILABLE` 없음 ④ 시나리오 요청 화면 ⑤ 첫 결정의 결정 서랍(`CAPITAL_DECISION` 축·`budget_1r`) ⑥ 시스템 › 데이터 상태 러너 원천 READY ⑦ 후보·보유 실시간 호가(WS 계층) ⑧ 보유 일정(runtime 원천) |
-| 첫 1시간 | 게이트 미리보기 비용(5a·97) | `C:\stock\state\health\sla.json` `stages` 의 `tick.preview` | p95 ≤ 250 ms · p99 ≤ 1 s — 넘으면 끈다(아래 11) |
+| 첫 1시간 | 게이트 미리보기 스위치(5a·97) | `C:\stock\etc\deploy.toml` `[runner]` · `C:\stock\deploy\shadow_config.json` `runner.gate_preview_every_s` | 시작 값 0(꺼짐 — 10-12 release 실측 최악 259 ms > 250 ms, 97). 두 파일 모두 0 · `sla.json` `stages` 에 `tick.preview` 관측 없음(미리보기가 돈 틱에만 찍힌다, `runner.rs`). 장중 `tick.preview` 실측 뒤 켠다(아래 11) |
 | 첫 1시간 | 호스트 | `Get-Counter '\Memory\Pool Nonpaged Bytes'`·물리 여유 | 누수 추세 기록 시작(§3.8), 여유 3 GB 이상 |
 
 #### 행별 읽기 명령과 합격 기준
@@ -803,6 +817,12 @@ for row in db.execute(
 **10. 데스크(첫 1시간, 5a).** 데스크 `http://127.0.0.1:9120` 에서 표의 ①~⑧ 을 본다. 게이트 미리보기의 원천은 `GET http://127.0.0.1:9120/api/v1/runtime/gates?market=KR`(`ui.runtime_gates.v1` 의 `preview.items`·`counts`)이다.
 
 **11. 게이트 미리보기 비용(첫 1시간, 5a·97).**
+
+- 10-12 시작 값은 0(꺼짐)이다.
+  - 근거: 5a 의 release 실측 최악값 259 ms 가 기준 250 ms 를 넘었다. 97 이 10:19 에 운영 deploy.toml `[runner]` 에 `gate_preview_every_s = 0` 을 넣었다(백업 `deploy.toml.bak-preview-20261012`).
+  - step o 의 편집(`Edit-PackageSetOperatorText`·`Set-ShadowLedgerLabel`)은 이 줄을 바꾸지 않는다. 운영 파일을 메모리에서 두 편집에 넣어 PowerShell 5.1·7 양쪽으로 확인했다(10-12 10:2x, 파일 쓰기 없음). `[runner]` 에서 바뀌는 줄은 `corporate_action_revision` 하나다.
+  - 설치 릴리스 521799c5 는 스위치 커밋 0cfaeecd 를 포함한다.
+  - 장중 `tick.preview` 를 실측한 뒤 켠다. 켜는 순서는 아래 '끄는 법'과 같고, 1 단계만 다르다: 키를 지우거나 15 로 둔다.
 
 - 측정 대상은 러너 OPS-15 단계 `tick.preview` 다. 미리보기가 돈 틱에만 있다(15초마다, 한 번에 최대 128).
 - 이 값은 `sla.json` 의 `stages` 에만 있다(`SHADOW_RUNNER_TICK` 줄에는 단계 시간이 없다).

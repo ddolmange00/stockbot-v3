@@ -8,8 +8,12 @@
   connection); never opens C:\stock\state databases; never runs anything from C:\stock\bin.
   The live deploy script counts stack processes by IMAGE NAME: never run a phase that starts processes while the
   PM's install / Shadow run is in progress.
-  Phases: prep | init [-Edit set|s04|acc|none] | backup | firstboot | packages | retire | runner | legacy (stack stopped;
-          three inventory experiments over a scratch legacy root) | stop | restart | restore | status | cleanup
+  Phases: prep | init [-Edit set|s04|acc|none] | backup | firstboot | packages | retire | uncache | runner | legacy (stack
+          stopped; three inventory experiments over a scratch legacy root) | stop | restart | restore | status | cleanup
+  2026-10-12 (5a, SB-19): the runner's restore stage reads regular-session totals from <state>\regular_sessions when
+  they are there (RegularSessionBook, written at the end of a boot); the production state has none before the first
+  Shadow boot. Every stack start logs that directory; 'uncache' moves it aside (kept under <root>\backup) so the next
+  boot is the uncached one - restore's database step leaves it, so without 'uncache' a second rehearsal boots cached.
   2026-10-11 (lead 97): the STR-31 package set. 'init -Edit set' edits the scratch operator file and 'packages' runs the
   registry sequence through scripts\ops\deploy\package-set.ps1 - the functions deploy-20261006.ps1 step o runs - so the
   rehearsal tests step o's own code: -PackageSet (absent: the STR-31 set) ACTIVE and -Retire RETIRED in one activate.
@@ -18,7 +22,7 @@
 #>
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('prep', 'init', 'shim', 'backup', 'firstboot', 'packages', 'retire', 'runner', 'legacy', 'stop', 'restart', 'restore', 'status', 'cleanup')]
+    [ValidateSet('prep', 'init', 'shim', 'backup', 'firstboot', 'packages', 'retire', 'uncache', 'runner', 'legacy', 'stop', 'restart', 'restore', 'status', 'cleanup')]
     [string]$Phase,
     [ValidateSet('none', 'set', 's04', 'acc')][string]$Edit = 'none',
     [string]$Root = 'C:\t\33-shadow',
@@ -192,8 +196,16 @@ function Guard-Start {
     $legacy = @(RepoInterpreters)
     Log ("free {0} MB; repo interpreters now: {1}" -f $free, $(if ($legacy.Count) { ($legacy | ForEach-Object { "$($_.ProcessId)" }) -join ',' } else { 'none' }))
 }
+function RegularCache {
+    $d = Join-Path $State 'regular_sessions'
+    if (-not (Test-Path -LiteralPath $d)) { return 'regular_sessions: none - an uncached boot' }
+    $files = @(Get-ChildItem -LiteralPath $d -File -Force)
+    if ($files.Count -eq 0) { return 'regular_sessions: an empty directory - an uncached boot' }
+    'regular_sessions: ' + (($files | ForEach-Object { '{0} {1:n0} B {2:yyyy-MM-dd HH:mm:ss}' -f $_.Name, $_.Length, $_.LastWriteTime }) -join '; ')
+}
 function Start-Stack([string]$cfg, [string]$name) {
     Guard-Start
+    Log "before $name - $(RegularCache)"
     $script:Offset = LogSize
     $script:Started = Get-Date
     $script:T0ns = [int64]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) * 1000000
@@ -252,6 +264,7 @@ function Stage-Report([string]$label, [string]$From = '') {
     Log ("  SHADOW_SLOW_STEP lines: {0}; SHADOW_RUNNER_TICK lines: {1}; SHADOW_DAILY_FEED lines: {2}" -f $slow.Count, @(Events $seg '"event":"SHADOW_RUNNER_TICK"').Count, @(Events $seg '"event":"SHADOW_DAILY_FEED"').Count)
     $err = Join-Path $Logs 'stack.err.log'
     Log ("  stack.log bytes since start {0:n0}" -f ([long](LogSize) - $script:Offset))
+    Log "  after $label - $(RegularCache)"
 }
 
 New-Item -ItemType Directory -Force -Path $Logs | Out-Null
@@ -467,6 +480,18 @@ switch ($Phase) {
         $after = & $pk @('list', $State)
         Log ("after retire: revision {0}: {1}" -f $after.active.revision, ((@($after.active.members) | ForEach-Object { "$($_.strategy)=$($_.state)" }) -join ' '))
     }
+    'uncache' {
+        # The production first Shadow boot reads no regular-session cache (C:\stock\state has none): the next boot
+        # here is that one once the scratch cache is moved aside - kept, never deleted, for reading.
+        if (@(ScratchProcs).Count -gt 0) { Fail 'scratch processes are up' }
+        $d = Join-Path $State 'regular_sessions'
+        Log (RegularCache)
+        if (Test-Path -LiteralPath $d) {
+            $aside = Join-Path (Join-Path $Root 'backup') ('regular_sessions-aside-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+            Move-Item -LiteralPath $d -Destination $aside
+            Log "moved aside to $aside; now $(RegularCache)"
+        }
+    }
     'runner' {
         Log "generations before: $(Generations)"
         $p = Start-Stack $RunnerCfg 'runner'
@@ -537,12 +562,14 @@ switch ($Phase) {
             Start-Sleep -Seconds 2
             $p = Start-Stack $RunnerCfg 'legacy-c'
             $t = Get-Date
-            while (((Get-Date) - $t).TotalSeconds -lt 150) { Start-Sleep -Seconds 10; Log ("  C +{0:n0} s interpreter alive | {1}" -f ((Get-Date) - $t).TotalSeconds, (Brief (Health $RunnerCfg))); if ($p.HasExited) { Log "C: stockctl exited $($p.ExitCode)"; break } }
+            while (((Get-Date) - $t).TotalSeconds -lt 150) { Start-Sleep -Seconds 10; [void](Guard-Host $RunnerCfg); Log ("  C +{0:n0} s interpreter alive | {1}" -f ((Get-Date) - $t).TotalSeconds, (Brief (Health $RunnerCfg))); if ($p.HasExited) { Log "C: stockctl exited $($p.ExitCode)"; break } }
             [void](Native 'C:\Windows\System32\taskkill.exe' @('/PID', [string]$py.Id, '/T', '/F'))
             Log 'C: fake interpreter stopped'
+            # The retry is a whole runner boot (2026-10-12: 272 s to SHADOW_RUNNER_BOOTED, 4 GB+): Wait-Serving's bound
+            # and its host guard, not the 300 s of the 2026-10-11 boot.
             $t = Get-Date
-            while (((Get-Date) - $t).TotalSeconds -lt 300 -and -not $p.HasExited) {
-                Start-Sleep -Seconds 10; $h = Health $RunnerCfg
+            while (((Get-Date) - $t).TotalSeconds -lt (($StartTimeoutMs + 180000) / 1000) -and -not $p.HasExited) {
+                Start-Sleep -Seconds 10; [void](Guard-Host $RunnerCfg); $h = Health $RunnerCfg
                 Log ("  C after +{0:n0} s | {1}" -f ((Get-Date) - $t).TotalSeconds, (Brief $h))
                 if (CoreServing $h) { Log 'C: SERVING after the interpreter went'; break }
             }
@@ -571,6 +598,7 @@ switch ($Phase) {
         Log "scratch processes: $(Mem)"
         if (Test-Path -LiteralPath $RunnerCfg) { Log (Brief (Health $RunnerCfg)) }
         if (Test-Path -LiteralPath (Join-Path $State 'runtime.sqlite')) { Log "generations: $(Generations)" }
+        Log (RegularCache)
         Log "free $(FreeMb) MB"
     }
     'cleanup' {
