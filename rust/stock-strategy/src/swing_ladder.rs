@@ -112,6 +112,29 @@
 //! would be the deepest one, beside `X`. The first tranche's fill opens the
 //! lot; the legs follow the planner's band and re-arm rules.
 //!
+//! # The profile ladder (`plan/impl/STR-31-setups.md` v1.15 §4 'C3 profile', [`plan_profile_ladder`])
+//!
+//! A pair a `SWING_PM_V5` ladder profile governs (정민님 2026-10-12, first C3
+//! in KR) buys the same prices as the setup ladder, but by **money weights**
+//! (C3 = 1:2:2, the lower legs the larger) and sized by a **planned loss L**
+//! instead of the 1R:
+//!
+//! ```text
+//! legs        = setup_ladder_prices(E, X), the first len(w) of them
+//! gap rule    = while some leg is nearer than min_gap × ATR to the leg above, the deepest goes
+//! A_risk      = ⌊L / Σ wᵢ (pᵢ − H)/pᵢ⌋   (exact rational, then floored)
+//! A           = min(A_risk, ⌊notional_cap / W⌋, ⌊cash / W⌋)     W = Σ wᵢ
+//! qᵢ          = min(⌊wᵢ A / pᵢ⌋, ⌊order_cap / pᵢ⌋); a leg with qᵢ = 0 goes; q₁ = 0 → NoShares
+//! ```
+//!
+//! So `Σ qᵢ (pᵢ − H) ≤ Σ wᵢ A (pᵢ − H)/pᵢ ≤ L`, `Σ qᵢ pᵢ ≤ W A ≤` both caps:
+//! the floors only lower the loss and the notional. The notional cap and the
+//! cash scale the **whole** ladder (one `A`), never one leg; the per-order ADV
+//! cap cuts the leg it binds. Quantities rise downwards — the setup ladder's
+//! "non-increasing" does not hold here (STRATEGY.md §4-1 사다리 프로필). The
+//! legs are a pure function of the frozen `(E, X, H)`, the ATR at the scenario
+//! and the profile: fixed at discovery.
+//!
 //! # Where this differs from Python (`STRATEGY.md` wins)
 //!
 //! * **Grade.** The canon's starter row reads "후보 등급 A"; the legacy loose
@@ -909,6 +932,163 @@ pub fn plan_setup_ladder(input: &SetupLadderInput) -> Result<SetupLadder, Ladder
         });
     }
 }
+
+/// What [`plan_profile_ladder`] reads: the scenario's frozen `E`, `X` and
+/// `H`, the D1 ATR at the scenario, at one price scale; money at the same
+/// scale (module doc, "The profile ladder").
+#[derive(Clone, Copy, Debug)]
+pub struct ProfileLadderInput<'a> {
+    pub market: MarketId,
+    /// The entry line `E`, on the tick grid.
+    pub entry: Price,
+    /// The invalidation line `X`.
+    pub invalidation: Price,
+    /// The hard stop `H`, below `X`.
+    pub hard_stop: Price,
+    /// D1 ATR(14) (raw, the price scale), `> 0`.
+    pub atr: i128,
+    /// Money per leg, top to bottom (the profile's `amount_weights`).
+    pub weights: &'a [u32],
+    /// The least leg gap in ATR, as ppm.
+    pub min_leg_gap_atr_ppm: u32,
+    /// `L`: the planned loss at `H` with every leg filled (raw money).
+    pub loss_budget: i128,
+    /// The whole ladder's notional cap (raw money).
+    pub notional_cap: i128,
+    /// One order's notional cap (1 % of ADV, raw money); `None` = unknown.
+    pub order_cap: Option<i128>,
+    /// New-entry cash (raw money); `None` = not checked here.
+    pub cash: Option<i128>,
+}
+
+/// [`plan_profile_ladder`]'s plan: the ladder and what bound it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProfileLadder {
+    /// The tranches (strictly descending prices above `X`, the first at `E`),
+    /// `sized_budget` = `L`, `planned_risk` = `Σ qᵢ (pᵢ − H) ≤ L`.
+    pub ladder: SetupLadder,
+    /// `A`: leg 1's money unit the quantities were floored from (raw money).
+    pub unit: i128,
+    /// The notional cap lowered `A` below the planned loss's.
+    pub notional_capped: bool,
+    /// The cash lowered `A` below the planned loss's and the notional cap's
+    /// (`ladder_cash_clipped`).
+    pub cash_clipped: bool,
+    /// The ADV cap cut at least one leg.
+    pub order_capped: bool,
+}
+
+/// The profile ladder (module doc, "The profile ladder").
+pub fn plan_profile_ladder(input: &ProfileLadderInput<'_>) -> Result<ProfileLadder, LadderRefusal> {
+    let h = i128::from(input.hard_stop.raw());
+    let x = i128::from(input.invalidation.raw());
+    if input.hard_stop.scale() != input.entry.scale()
+        || !(0 < h && h < x)
+        || input.loss_budget <= 0
+        || input.atr <= 0
+        || input.weights.is_empty()
+        || input.weights.contains(&0)
+    {
+        return Err(LadderRefusal::Geometry);
+    }
+    let mut prices = setup_ladder_prices(input.market, input.entry, input.invalidation)?;
+    prices.truncate(input.weights.len());
+    let gap = input.atr * i128::from(input.min_leg_gap_atr_ppm) / PPM_I128;
+    while prices.len() > 1
+        && prices
+            .windows(2)
+            .any(|pair| i128::from(pair[0].raw()) - i128::from(pair[1].raw()) < gap)
+    {
+        prices.pop();
+    }
+    let weights: Vec<i128> = input.weights[..prices.len()]
+        .iter()
+        .map(|&w| i128::from(w))
+        .collect();
+    let raw: Vec<i128> = prices.iter().map(|price| i128::from(price.raw())).collect();
+    // A_risk = ⌊L × Πp / Σ wᵢ (pᵢ − H) Π_{j≠i} pⱼ⌋, exact in i128 (≤ 3 prices).
+    let product = raw
+        .iter()
+        .try_fold(1_i128, |acc, &p| acc.checked_mul(p))
+        .ok_or(LadderRefusal::Tick)?;
+    let mut denominator = 0_i128;
+    for (i, (&p, &w)) in raw.iter().zip(&weights).enumerate() {
+        let others = raw
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != i)
+            .try_fold(1_i128, |acc, (_, &q)| acc.checked_mul(q))
+            .ok_or(LadderRefusal::Tick)?;
+        let term = w
+            .checked_mul(p - h)
+            .and_then(|v| v.checked_mul(others))
+            .ok_or(LadderRefusal::Tick)?;
+        denominator = denominator.checked_add(term).ok_or(LadderRefusal::Tick)?;
+    }
+    if denominator <= 0 {
+        return Err(LadderRefusal::Geometry);
+    }
+    let a_risk = input
+        .loss_budget
+        .checked_mul(product)
+        .ok_or(LadderRefusal::Tick)?
+        / denominator;
+    let total_weight: i128 = weights.iter().sum();
+    let a_notional = input.notional_cap.max(0) / total_weight;
+    let a_cash = input.cash.map(|cash| cash.max(0) / total_weight);
+    let a_capped = a_risk.min(a_notional);
+    let unit = a_cash.map_or(a_capped, |cash| a_capped.min(cash));
+    let mut order_capped = false;
+    let mut tranches = Vec::with_capacity(raw.len());
+    for ((&p, &w), &price) in raw.iter().zip(&weights).zip(&prices) {
+        let mut qty = w * unit / p;
+        if let Some(cap) = input.order_cap {
+            let by_order = cap.max(0) / p;
+            if by_order < qty {
+                qty = by_order;
+                order_capped = true;
+            }
+        }
+        let qty = i64::try_from(qty).map_err(|_| LadderRefusal::Tick)?;
+        tranches.push(PlannedTranche { price, qty });
+    }
+    if tranches.first().is_none_or(|first| first.qty < 1) {
+        return Err(LadderRefusal::NoShares);
+    }
+    tranches.retain(|tranche| tranche.qty > 0);
+    let planned_risk: i128 = tranches
+        .iter()
+        .map(|t| i128::from(t.qty) * (i128::from(t.price.raw()) - h))
+        .sum();
+    let planned_notional: i128 = tranches
+        .iter()
+        .map(|t| i128::from(t.qty) * i128::from(t.price.raw()))
+        .sum();
+    let planned_qty = tranches
+        .iter()
+        .try_fold(0_i64, |acc, t| acc.checked_add(t.qty))
+        .ok_or(LadderRefusal::Tick)?;
+    // The floors only lower the loss (module doc); a plan over L is a defect.
+    if planned_risk > input.loss_budget {
+        return Err(LadderRefusal::LegsUnplaceable);
+    }
+    Ok(ProfileLadder {
+        ladder: SetupLadder {
+            tranches,
+            sized_budget: input.loss_budget,
+            planned_risk,
+            planned_qty,
+            planned_notional,
+        },
+        unit,
+        notional_capped: a_notional < a_risk,
+        cash_clipped: a_cash.is_some_and(|cash| cash < a_capped),
+        order_capped,
+    })
+}
+
+/// Millionths in one, as `i128` (the profile's ATR gap).
+const PPM_I128: i128 = 1_000_000;
 
 /// The main entry's (leg 1) planned shares: what the 1R left after
 /// `committed_risk` buys at `limit` above `stop`, within `notional_room` of

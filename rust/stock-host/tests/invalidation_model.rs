@@ -573,6 +573,7 @@ fn trigger_draft(at: i64, envelope: ScenarioEnvelope) -> EntryIntentDraft {
         pin,
         decision,
         links: vec![root, middle, leaf],
+        notes: Vec::new(),
     }
 }
 
@@ -703,6 +704,7 @@ impl Lot {
                             vi: ViState::Clear {
                                 last_active_ns: None,
                             },
+                            entry_hold: false,
                         },
                     )]),
                     new_risk_block: None,

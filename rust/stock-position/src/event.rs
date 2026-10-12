@@ -256,6 +256,11 @@ pub enum PositionEvent {
         /// Idempotent order id the runtime assigns to the resulting order
         /// (`IMP-CODE-RULES` §7: stable across a restart).
         order_id: OrderId,
+        /// A ceiling on the shares the order may take — a leg short of cash
+        /// sends what the cash pays (`plan/impl/STR-31-setups.md` v1.15-b
+        /// rule 3). `None` = the reducer's own size; it only ever lowers it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_qty: Option<Qty>,
     },
     /// Someone asked to add to a winner (`STRATEGY.md` §7-1 ⑥.5 피라미딩): a
     /// pyramid leg no plan could price in advance — it is bought at a new high

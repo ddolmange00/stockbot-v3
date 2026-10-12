@@ -152,7 +152,7 @@
 //! | `NO_INVALIDATION_STRUCTURE` | V2: no base zone below the entry, or only a too-deep one; setup: `X` not above zero or not below `E` on the tick grid |
 //! | `NO_HARD_STOP_CUSHION` | V2, setup: the package declares no `hard_stop_cushion_atr` (neither `SWING_PM_V3` nor `SWING_PM_V4`) |
 //! | `DEGENERATE_STOP` | the stop is not above zero, or not below the entry (V2, setup: not below `X`) |
-//! | `STOP_TOO_WIDE` | setup: `E − H` wider than the package's `stop_width_cap_pct` of `E` |
+//! | `STOP_TOO_WIDE` | setup: `E − H` wider than the pair's cap of `E` — its ladder profile's `ladder_profile_stop_width_cap_pct` in the profile's markets (`SWING_PM_V5`, STR-31 v1.15), else the package's `stop_width_cap_pct` |
 //! | `CALENDAR_UNKNOWN` | an unknown day before the 5th trading day, or an expiry local time the zone does not have on that day |
 //! | `KERNEL_REFUSED` | a `stock-data` kernel refused (an ATR whose reach horizon or stop buffer leaves `i64`, …) |
 //!
@@ -865,18 +865,13 @@ fn setup_facts(
         SETUP_ENTRY_LINE,
         INVALIDATION_HARD_STOP,
     )?;
-    let (cushion_ppm, cap_ppm) = match position_policy_params(ir) {
-        Ok(params) => params
-            .invalidation_model()
-            .map(|model| {
-                (
-                    model.hard_stop_cushion_atr_ppm(),
-                    model.stop_width_cap_ppm(),
-                )
-            })
-            .ok_or(FactoryRefusal::NoHardStopCushion)?,
-        Err(_) => return Err(FactoryRefusal::NoHardStopCushion),
+    let Ok(params) = position_policy_params(ir) else {
+        return Err(FactoryRefusal::NoHardStopCushion);
     };
+    let cushion_ppm = params
+        .invalidation_model()
+        .map(|model| model.hard_stop_cushion_atr_ppm())
+        .ok_or(FactoryRefusal::NoHardStopCushion)?;
     if calendar.market() != inputs.market {
         return Err(FactoryRefusal::CalendarMarketMismatch {
             instrument: inputs.market,
@@ -884,6 +879,11 @@ fn setup_facts(
         });
     }
     let (setup, timing) = live_pair(ir, structural_scope, detection, inputs)?;
+    // Step 5's cap is the pair's: its ladder profile's in this market, else the
+    // package's (`plan/impl/STR-31-setups.md` v1.15 §3).
+    let cap_ppm = params
+        .stop_width_cap_ppm_for(setup, timing, inputs.market)
+        .ok_or(FactoryRefusal::NoHardStopCushion)?;
     let lane = inputs.atr_14.price_scale();
     if inputs.last_price.scale() != lane {
         return Err(FactoryRefusal::MixedScale {

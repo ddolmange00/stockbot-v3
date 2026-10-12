@@ -91,6 +91,7 @@
 | # | 단계 | 누가 · 언제 | 운영 쓰기 |
 |---|---|---|---|
 | 1 | 설치(설치 단계 a b c d e f g j k l, 러너 기동 없음) | 97 의 1회성 래퍼, 게이트 통과 시 05:10~08:00 | 바이너리·deploy 파일·휠·DB 백업 |
+| 1b | 셋업 규칙이 바뀐 설치(`SETUP_RULE` 또는 `scan_setup` feature_version)면 setup_facts 를 곧바로 한 번: US = `\STOCK\STOCK Data setup_facts US` 작업 1회 실행, KR = `C:\stock\bin\data-job.cmd setup_facts --market KR` 1회(KR 은 따로 된 작업이 없고 KR 아침 체인 2단계가 돈다). 안 하면 lake·데스크가 다음 정기 실행까지 옛 규칙의 사실을 보인다 — KR 다음 날 08:15(재시도 09:20), US 다음 화~토 20:50. 근거: 10-12 규칙 .5 설치 뒤 US lake·데스크는 feature 1.0.0 행(10-10 20:50 실행)이었고 러너는 .5 — US 후보 1,397 을 대조할 수 없었고 그중 1,009 는 데스크에 보이지 않았다(02 `2026-10-12-system-audit-scan.md`, f6c35c70·a299a93a, 리드 46 결정 ④). setup_events(일요일 원장, `SETUP_RULE` 을 찍음)는 곧바로 돌리지 않아도 된다 — 러너·데스크가 읽지 않고(IMP-50-DATA §19 B), 다음 일요일 11:00 실행이 창 전체를 새 규칙으로 다시 쓴다(02 확인) | 97, 1 뒤(셋업 규칙이 바뀐 설치일 때만) | lake `analysis` setup_facts |
 | 2 | 모의 선언 `[[paper]]` + `kis-paper-order` execd | 97, **설치 시작 전(05:10 전)** — 늦으면 다음 설치 | `C:\stock\etc\deploy.toml` |
 | 3 | IDENTITY_CHANGE 9행 dry-run → `--apply` | 97, 1 뒤 | lake `break_verdicts` |
 | 3b | C0 → [`2026-10-11-us-yf-extreme-rows.md`](2026-10-11-us-yf-extreme-rows.md) §4-4 (af 8047c770) · ABTC 는 이번 C0 에서 뺀다(97 결정) | 97 의 1회성 작업(키). C0-1·2 = 설치 전 가능(C0-1 은 10-11 22:44 시작), C0-3·4 = 1·3 뒤, 5 앞 | `data\state\ca_backfill` 원장 · lake US 기업행동·D1 |

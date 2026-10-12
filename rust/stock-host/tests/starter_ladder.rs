@@ -692,6 +692,7 @@ impl Lot {
                             vi: ViState::Clear {
                                 last_active_ns: None,
                             },
+                            entry_hold: false,
                         },
                     )]),
                     new_risk_block: None,
@@ -1556,6 +1557,7 @@ fn trigger_draft(at: i64) -> EntryIntentDraft {
         pin,
         decision,
         links: vec![root, middle, leaf],
+        notes: Vec::new(),
     }
 }
 
@@ -1750,6 +1752,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
                         vi: ViState::Clear {
                             last_active_ns: None,
                         },
+                        entry_hold: false,
                     },
                 )]),
                 new_risk_block: None,

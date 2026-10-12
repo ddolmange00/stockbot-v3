@@ -2048,6 +2048,10 @@ pub struct Runner {
     /// showed, by pair: the line an `OBSERVING` setup candidate will freeze,
     /// which the HOT demand measures its distance to. A cache, as `view_atr`.
     setup_lines: BTreeMap<String, BTreeMap<(&'static str, Timing), Price>>,
+    /// STR-31 v1.15-b: the instruments whose T4 entry hold the latest scan of
+    /// their view found pressed (`Scan::entry_hold_pressed`) — the next
+    /// management step's `InstrumentGates::entry_hold`.
+    entry_holds: BTreeSet<String>,
     /// The §7-1 ⑤ verdict of each open lot, per admissible snapshot and date
     /// (`disclosure.rs`).
     disclosure_exits: disclosure::ExitMemo,
@@ -3344,6 +3348,7 @@ impl Runner {
             market_events: BTreeMap::new(),
             view_atr: BTreeMap::new(),
             setup_lines: BTreeMap::new(),
+            entry_holds: BTreeSet::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
             critical,
             closes: carry.session_closes.clone(),
@@ -4919,6 +4924,14 @@ impl Runner {
             // Owed at the next deciding tick: the instruments whose
             // candidates turned `OBSERVING` now.
             turned_observing = self.observing_instruments(Some(at.decision_at_ns()));
+            // STR-31 v1.15-b: the T4 entry hold the next management step reads.
+            for view in decided.iter() {
+                if self.scan.entry_hold_pressed(view, &self.bars, at) {
+                    self.entry_holds.insert(view.instrument.clone());
+                } else {
+                    self.entry_holds.remove(&view.instrument);
+                }
+            }
             stage_mark(clock, &mut stage_from, &mut report, "tick.scan")?;
             if !views.is_empty() {
                 report
@@ -8720,6 +8733,8 @@ impl Runner {
                         // The collector's polled KRX VI state (`vi.rs`); the US
                         // has none.
                         vi: self.quotes.vi(market, &instrument, now_ns),
+                        // STR-31 v1.15-b: the latest scan's T4 entry hold.
+                        entry_hold: self.entry_holds.contains(&instrument),
                     },
                 );
             }

@@ -169,12 +169,40 @@
 //! model as well (its scenario factory, tranche and loss definition, as
 //! `SWING_PM_V3`) and its exit order is [`ExitPriority::StructureLadder`].
 //!
+//! # [`PositionGrammar::SwingLadderProfile`] (`STRATEGY.md` §4-1 사다리 프로필, 정민님 2026-10-12)
+//!
+//! `SWING_PM_V5` — every `SWING_PM_V4` key with its range, then the **ladder
+//! profile** a package declares for some of its setup pairs
+//! (`plan/impl/STR-31-setups.md` v1.15 §4 'C3 profile'): a governed pair enters
+//! by a planned rising-quantity ladder sized by a planned loss instead of the
+//! 1R, under its own stop-width and notional caps. Pairs the profile does not
+//! govern keep the package's paths. The body carries exactly one profile.
+//!
+//! | key | type · range | §4-1 |
+//! |---|---|---|
+//! | `ladder_profile_pairs` | array of `"<SETUP>:<Tn>"` (a [`SETUP_TIMINGS`] pair, `Tn` its timing code's head), `1..=4` items, each once | the pairs it governs |
+//! | `ladder_profile_markets` | array of `KR` / `US`, `1..=2` items, each once | the markets it governs |
+//! | `ladder_profile_amount_weights` | array of integers `1 ≤ v ≤ 10`, `1..=3` items | money per leg, top to bottom (C3 = 1:2:2) |
+//! | `ladder_profile_loss_pct` | percent of the sizing base, `0 < v ≤ 10` | planned loss L at `H` with every leg filled at plan |
+//! | `ladder_profile_stop_width_cap_pct` | percent of the anchor, `0 < v ≤ 50` | the pair's `STOP_TOO_WIDE` cap (정민님 ④ "50퍼 밑 지지선은 의미 없음" = the ceiling) |
+//! | `ladder_profile_notional_cap_pct` | percent of the sizing base, `0 < v ≤ 100` | the whole ladder's planned notional |
+//! | `ladder_profile_min_leg_gap_atr` | ATR multiple, `0 ≤ v ≤ 10` | a leg nearer than this to the leg above is dropped, the deepest first |
+//! | `ladder_profile_leg_ttl_sessions` | integer, `1 ≤ v ≤ 60` | trading days a leg lives after leg 1's fill while `X` holds |
+//! | `ladder_profile_entry_hold` | `ON` or `OBSERVE` | the T4 entry hold (STR-31 v1.15-b) holds leg 1 (`ON`) or only records its verdict |
+//! | `ladder_profile_hold_zone_atr` | ATR multiple, `0 < v ≤ 10` | the hold's approach zone above `E` |
+//!
+//! The profile's numbers are package keys, so changing one is a new package
+//! version (a new trial, `STRATEGY.md` §11); its canonical text enters the
+//! fingerprint's PM axis like every other key. A `SWING_PM_V5` package is the
+//! §4-1 model and its exit order is [`ExitPriority::StructureLadder`], as
+//! `SWING_PM_V4`.
+//!
 //! # Compatibility (stage 6)
 //!
 //! | position grammar | capital kind | stop coordinate | exit grammar |
 //! |---|---|---|---|
 //! | [`PositionGrammar::Swing`], [`PositionGrammar::SwingV2`], [`PositionGrammar::SwingV3`] | `RISK_BASED` | declared | [`ExitPriority::StructureFirst`] |
-//! | [`PositionGrammar::SwingLadder`] | `RISK_BASED` | declared | [`ExitPriority::StructureLadder`] |
+//! | [`PositionGrammar::SwingLadder`], [`PositionGrammar::SwingLadderProfile`] | `RISK_BASED` | declared | [`ExitPriority::StructureLadder`] |
 //! | [`PositionGrammar::Accumulate`] | `TARGET_WEIGHT` | `NONE` | [`ExitPriority::Accumulate`] |
 //!
 //! Any other pairing is [`CompileError::PolicyIncompatible`]: swing
@@ -210,7 +238,9 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use stock_data::screen::setups::{SETUP_TIMINGS, Timing};
 use stock_domain::arrow_schema::Timeframe;
+use stock_domain::market::MarketId;
 
 use crate::error::CompileError;
 use crate::expand::NONE_SENTINEL;
@@ -414,6 +444,62 @@ const SWING_LADDER_KEYS: [&str; 20] = [
 /// body: no earlier swing body carries it.
 const SWING_LADDER_MARKER: &str = "ladder_pivot_bars";
 
+/// The `SWING_PM_V5` keys, in reading order: every `SWING_PM_V4` key, then
+/// the ladder profile's (module doc, [`PositionGrammar::SwingLadderProfile`]).
+const SWING_LADDER_PROFILE_KEYS: [&str; 30] = [
+    "stop_rule",
+    "reverse_signal_min_mfe_r",
+    "reverse_signal_min_axes",
+    "pyramid_max_adds",
+    "pyramid_size_ratio",
+    "focus_band_atr",
+    "anticipatory_observation_tf",
+    "anticipatory_confirm_bars",
+    "anticipatory_rvol_min",
+    "hard_stop_cushion_atr",
+    "invalidation_confirm_tf",
+    "invalidation_confirm_bars",
+    "invalidation_confirm_buffer_bps",
+    "stop_width_cap_pct",
+    "ladder_pivot_bars",
+    "ladder_cushion_atr",
+    "ladder_intraday_tf",
+    "ladder_breakeven_fallback_mfe_r",
+    "ladder_breakeven_cost_bps",
+    "pyramid_overheat_atr",
+    "ladder_profile_pairs",
+    "ladder_profile_markets",
+    "ladder_profile_amount_weights",
+    "ladder_profile_loss_pct",
+    "ladder_profile_stop_width_cap_pct",
+    "ladder_profile_notional_cap_pct",
+    "ladder_profile_min_leg_gap_atr",
+    "ladder_profile_leg_ttl_sessions",
+    "ladder_profile_entry_hold",
+    "ladder_profile_hold_zone_atr",
+];
+
+/// The key whose presence names [`PositionGrammar::SwingLadderProfile`] in an
+/// IR body: no `SWING_PM_V4` body carries it.
+const SWING_LADDER_PROFILE_MARKER: &str = "ladder_profile_pairs";
+
+/// Most pairs one ladder profile governs.
+pub const MAX_PROFILE_PAIRS: usize = 4;
+/// Most legs a profile plans: the setup ladder's three prices
+/// (`swing_ladder::setup_ladder_prices`).
+pub const MAX_PROFILE_LEGS: usize = 3;
+/// Ceiling of one amount weight (`[U]` prior): ten times the top leg.
+const MAX_PROFILE_WEIGHT: u32 = 10;
+/// Ceiling of `ladder_profile_loss_pct`, in ppm (`[U]` prior): 10 % of the base.
+const MAX_PROFILE_LOSS_PPM: u32 = 100_000;
+/// Ceiling of `ladder_profile_stop_width_cap_pct`, in ppm: 50 % of the anchor —
+/// 정민님 ④ (2026-10-05 00:40) "50퍼 밑에 지지선 … 의미가 없거든".
+const MAX_PROFILE_STOP_WIDTH_PPM: u32 = 500_000;
+/// Ceiling of `ladder_profile_notional_cap_pct`, in ppm: the whole base.
+const MAX_PROFILE_NOTIONAL_PPM: u32 = PPM;
+/// Ceiling of `ladder_profile_leg_ttl_sessions` (`[U]` prior): three months.
+const MAX_PROFILE_LEG_TTL: u32 = 60;
+
 /// The key whose presence names [`PositionGrammar::SwingV2`] in an IR body:
 /// `SWING_PM_V1` bodies never carry it (stage 6 refuses an unknown key).
 const SWING_V2_MARKER: &str = "pyramid_arm_mfe_r";
@@ -469,6 +555,9 @@ pub enum PositionGrammar {
     /// rung, the structural stop ladder and structural pyramiding, with the
     /// §4-1 model (`SWING_PM_V4`, module doc).
     SwingLadder,
+    /// `SwingLadder` with one ladder profile for some setup pairs
+    /// (`SWING_PM_V5`, module doc).
+    SwingLadderProfile,
     /// `STRATEGY.md` §7-2 (`ACC_PM_V1`).
     Accumulate,
 }
@@ -481,6 +570,7 @@ impl PositionGrammar {
             Self::SwingV2 => "SWING_PM_V2",
             Self::SwingV3 => "SWING_PM_V3",
             Self::SwingLadder => "SWING_PM_V4",
+            Self::SwingLadderProfile => "SWING_PM_V5",
             Self::Accumulate => "ACCUMULATE_PM",
         }
     }
@@ -492,6 +582,7 @@ impl PositionGrammar {
             Self::SwingV2 => &SWING_V2_KEYS,
             Self::SwingV3 => &SWING_V3_KEYS,
             Self::SwingLadder => &SWING_LADDER_KEYS,
+            Self::SwingLadderProfile => &SWING_LADDER_PROFILE_KEYS,
             Self::Accumulate => &ACC_KEYS,
         }
     }
@@ -503,7 +594,9 @@ impl PositionGrammar {
             Self::Swing | Self::SwingV2 | Self::SwingV3 => {
                 ("RISK_BASED", true, ExitPriority::StructureFirst)
             }
-            Self::SwingLadder => ("RISK_BASED", true, ExitPriority::StructureLadder),
+            Self::SwingLadder | Self::SwingLadderProfile => {
+                ("RISK_BASED", true, ExitPriority::StructureLadder)
+            }
             Self::Accumulate => ("TARGET_WEIGHT", false, ExitPriority::Accumulate),
         }
     }
@@ -1113,9 +1206,16 @@ pub struct SwingLadderParams {
     breakeven_fallback_mfe_r_ppm: u32,
     breakeven_cost_bps: u32,
     pyramid_overheat_atr_ppm: u32,
+    /// The `SWING_PM_V5` ladder profile; `None` under `SWING_PM_V4`.
+    profile: Option<LadderProfile>,
 }
 
 impl SwingLadderParams {
+    /// The ladder profile (`SWING_PM_V5`); `None` for a `SWING_PM_V4` body.
+    pub const fn profile(&self) -> Option<&LadderProfile> {
+        self.profile.as_ref()
+    }
+
     /// Always [`StopRule::RaiseOnly`].
     pub const fn stop_rule(&self) -> StopRule {
         self.stop_rule
@@ -1234,8 +1334,172 @@ impl SwingLadderParams {
             ("ladder_breakeven_cost_bps", n(self.breakeven_cost_bps)),
             ("pyramid_overheat_atr", n(self.pyramid_overheat_atr_ppm)),
         ]);
+        if let Some(profile) = &self.profile {
+            pairs.extend(profile.pairs_text());
+        }
         pairs
     }
+}
+
+/// The `SWING_PM_V5` ladder profile (module doc,
+/// [`PositionGrammar::SwingLadderProfile`]), read exactly: every field is in
+/// its range, the pairs are [`SETUP_TIMINGS`] pairs, each once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LadderProfile {
+    pairs: [Option<(&'static str, Timing)>; MAX_PROFILE_PAIRS],
+    kr: bool,
+    us: bool,
+    weights: [u32; MAX_PROFILE_LEGS],
+    legs: u8,
+    loss_ppm: u32,
+    stop_width_cap_ppm: u32,
+    notional_cap_ppm: u32,
+    min_leg_gap_atr_ppm: u32,
+    leg_ttl_sessions: u32,
+    entry_hold: EntryHold,
+    hold_zone_atr_ppm: u32,
+}
+
+/// What the T4 entry hold does on a profile's pairs
+/// (`plan/impl/STR-31-setups.md` v1.15-b §4 'T4 entry hold').
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntryHold {
+    /// A held verdict keeps leg 1 from being sent.
+    On,
+    /// The verdict is recorded only.
+    Observe,
+}
+
+impl EntryHold {
+    /// The authoring spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::On => "ON",
+            Self::Observe => "OBSERVE",
+        }
+    }
+}
+
+impl LadderProfile {
+    /// Whether the profile governs `(setup, timing)` in `market`.
+    pub fn governs(&self, setup: &str, timing: Timing, market: MarketId) -> bool {
+        self.covers(market)
+            && self
+                .pairs()
+                .any(|(name, pair_timing)| name == setup && pair_timing == timing)
+    }
+
+    /// Whether the profile governs `market` at all.
+    pub const fn covers(&self, market: MarketId) -> bool {
+        match market {
+            MarketId::Kr => self.kr,
+            MarketId::Us => self.us,
+        }
+    }
+
+    /// The governed pairs, in declaration order.
+    pub fn pairs(&self) -> impl Iterator<Item = (&'static str, Timing)> + '_ {
+        self.pairs.iter().filter_map(|pair| *pair)
+    }
+
+    /// Money per leg, top to bottom (`1..=3` positive integers).
+    pub fn amount_weights(&self) -> &[u32] {
+        &self.weights[..usize::from(self.legs)]
+    }
+
+    /// Planned loss L at `H` with every leg filled at plan, as ppm of the
+    /// sizing base.
+    pub const fn loss_ppm(&self) -> u32 {
+        self.loss_ppm
+    }
+
+    /// The pair's `STOP_TOO_WIDE` cap: the widest `anchor − H`, as ppm of the
+    /// anchor.
+    pub const fn stop_width_cap_ppm(&self) -> u32 {
+        self.stop_width_cap_ppm
+    }
+
+    /// The whole ladder's planned notional cap, as ppm of the sizing base.
+    pub const fn notional_cap_ppm(&self) -> u32 {
+        self.notional_cap_ppm
+    }
+
+    /// The least gap between a leg and the leg above, in D1 ATR, as ppm.
+    pub const fn min_leg_gap_atr_ppm(&self) -> u32 {
+        self.min_leg_gap_atr_ppm
+    }
+
+    /// Trading days a leg lives after leg 1's fill while `X` holds.
+    pub const fn leg_ttl_sessions(&self) -> u32 {
+        self.leg_ttl_sessions
+    }
+
+    /// What the T4 entry hold does on the governed pairs.
+    pub const fn entry_hold(&self) -> EntryHold {
+        self.entry_hold
+    }
+
+    /// The hold's approach zone above `E`, in D1 ATR, as ppm.
+    pub const fn hold_zone_atr_ppm(&self) -> u32 {
+        self.hold_zone_atr_ppm
+    }
+
+    fn pairs_text(&self) -> [(&'static str, String); 10] {
+        let n = |value: u32| value.to_string();
+        let pairs: Vec<String> = self
+            .pairs()
+            .map(|(setup, timing)| format!("{setup}:{}", timing_head(timing)))
+            .collect();
+        let mut markets = Vec::with_capacity(2);
+        if self.kr {
+            markets.push(MarketId::Kr.code());
+        }
+        if self.us {
+            markets.push(MarketId::Us.code());
+        }
+        let weights: Vec<String> = self
+            .amount_weights()
+            .iter()
+            .map(|w| w.to_string())
+            .collect();
+        [
+            ("ladder_profile_pairs", pairs.join(",")),
+            ("ladder_profile_markets", markets.join(",")),
+            ("ladder_profile_amount_weights", weights.join(",")),
+            ("ladder_profile_loss_pct", n(self.loss_ppm)),
+            (
+                "ladder_profile_stop_width_cap_pct",
+                n(self.stop_width_cap_ppm),
+            ),
+            ("ladder_profile_notional_cap_pct", n(self.notional_cap_ppm)),
+            (
+                "ladder_profile_min_leg_gap_atr",
+                n(self.min_leg_gap_atr_ppm),
+            ),
+            ("ladder_profile_leg_ttl_sessions", n(self.leg_ttl_sessions)),
+            (
+                "ladder_profile_entry_hold",
+                self.entry_hold.code().to_owned(),
+            ),
+            ("ladder_profile_hold_zone_atr", n(self.hold_zone_atr_ppm)),
+        ]
+    }
+}
+
+/// A timing's short spelling, `T1`..`T6`: the head of [`Timing::code`]
+/// (`T4_LIMIT_AT_LINE` → `T4`), as `plan/impl/STR-31-setups.md` writes pairs.
+pub fn timing_head(timing: Timing) -> &'static str {
+    let code = timing.code();
+    code.split_once('_').map_or(code, |(head, _)| head)
+}
+
+/// `"<SETUP>:<Tn>"` as its [`SETUP_TIMINGS`] pair.
+fn setup_pair(text: &str) -> Option<(&'static str, Timing)> {
+    let (setup, head) = text.split_once(':')?;
+    SETUP_TIMINGS
+        .iter()
+        .copied()
+        .find(|(name, timing)| *name == setup && timing_head(*timing) == head)
 }
 
 /// A [`PositionGrammar::Accumulate`] body, read exactly.
@@ -1327,8 +1591,46 @@ impl PositionPolicyParams {
     pub const fn grammar(&self) -> PositionGrammar {
         match self {
             Self::Swing(params) => params.grammar(),
+            Self::Ladder(params) if params.profile.is_some() => PositionGrammar::SwingLadderProfile,
             Self::Ladder(_) => PositionGrammar::SwingLadder,
             Self::Accumulate(_) => PositionGrammar::Accumulate,
+        }
+    }
+
+    /// The ladder profile the package declares (`SWING_PM_V5`), if any.
+    pub const fn ladder_profile(&self) -> Option<&LadderProfile> {
+        match self {
+            Self::Ladder(params) => params.profile(),
+            _ => None,
+        }
+    }
+
+    /// The ladder profile governing `(setup, timing)` in `market`, if any.
+    pub fn profile_for(
+        &self,
+        setup: &str,
+        timing: Timing,
+        market: MarketId,
+    ) -> Option<&LadderProfile> {
+        self.ladder_profile()
+            .filter(|profile| profile.governs(setup, timing, market))
+    }
+
+    /// The `STOP_TOO_WIDE` cap of `(setup, timing)` in `market`, as ppm of the
+    /// anchor: its profile's when one governs it, else the package's §4-1 cap;
+    /// `None` without the §4-1 model (`plan/impl/STR-31-setups.md` v1.15 §3
+    /// step 5 — the factory and plan gate 4 read the same value).
+    pub fn stop_width_cap_ppm_for(
+        &self,
+        setup: &str,
+        timing: Timing,
+        market: MarketId,
+    ) -> Option<u32> {
+        match self.profile_for(setup, timing, market) {
+            Some(profile) => Some(profile.stop_width_cap_ppm()),
+            None => self
+                .invalidation_model()
+                .map(SwingV3Params::stop_width_cap_ppm),
         }
     }
 
@@ -1401,7 +1703,9 @@ pub fn position_policy_params(
             (StopRule::NoStop.code(), PositionGrammar::Accumulate),
         ],
     )?;
-    if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_LADDER_MARKER) {
+    if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_LADDER_PROFILE_MARKER) {
+        grammar = PositionGrammar::SwingLadderProfile;
+    } else if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_LADDER_MARKER) {
         grammar = PositionGrammar::SwingLadder;
     } else if grammar == PositionGrammar::Swing && body.table.contains_key(SWING_V3_MARKER) {
         grammar = PositionGrammar::SwingV3;
@@ -1694,7 +1998,9 @@ fn check_compatibility(
 fn check_x_model(package: &ResolvedPackage, grammar: PositionGrammar) -> Result<(), CompileError> {
     let want = matches!(
         grammar,
-        PositionGrammar::SwingV3 | PositionGrammar::SwingLadder
+        PositionGrammar::SwingV3
+            | PositionGrammar::SwingLadder
+            | PositionGrammar::SwingLadderProfile
     );
     let pinned = |path: &str| {
         package
@@ -1782,7 +2088,10 @@ fn read_position(
         PositionGrammar::Swing => read_swing(body, false, false).map(PositionPolicyParams::Swing),
         PositionGrammar::SwingV2 => read_swing(body, true, false).map(PositionPolicyParams::Swing),
         PositionGrammar::SwingV3 => read_swing(body, true, true).map(PositionPolicyParams::Swing),
-        PositionGrammar::SwingLadder => read_ladder(body).map(PositionPolicyParams::Ladder),
+        PositionGrammar::SwingLadder => read_ladder(body, false).map(PositionPolicyParams::Ladder),
+        PositionGrammar::SwingLadderProfile => {
+            read_ladder(body, true).map(PositionPolicyParams::Ladder)
+        }
         PositionGrammar::Accumulate => read_accumulate(body).map(PositionPolicyParams::Accumulate),
     }
 }
@@ -1911,7 +2220,7 @@ fn read_swing_v3(body: &Body<'_>) -> Result<SwingV3Params, CompileError> {
     })
 }
 
-fn read_ladder(body: &Body<'_>) -> Result<SwingLadderParams, CompileError> {
+fn read_ladder(body: &Body<'_>, profile: bool) -> Result<SwingLadderParams, CompileError> {
     let positive_r = Span::open_low(0, MAX_R_PPM);
     let positive_atr = Span::open_low(0, MAX_ATR_PPM);
     let axes_key = "reverse_signal_min_axes";
@@ -1956,6 +2265,53 @@ fn read_ladder(body: &Body<'_>) -> Result<SwingLadderParams, CompileError> {
         breakeven_fallback_mfe_r_ppm: body.ppm("ladder_breakeven_fallback_mfe_r", positive_r)?,
         breakeven_cost_bps: body.count("ladder_breakeven_cost_bps", 0, MAX_BREAKEVEN_COST_BPS)?,
         pyramid_overheat_atr_ppm: body.ppm("pyramid_overheat_atr", positive_atr)?,
+        profile: if profile {
+            Some(read_profile(body)?)
+        } else {
+            None
+        },
+    })
+}
+
+/// The `SWING_PM_V5` profile keys (module doc).
+fn read_profile(body: &Body<'_>) -> Result<LadderProfile, CompileError> {
+    let pairs = body.profile_pairs("ladder_profile_pairs")?;
+    let (kr, us) = body.markets("ladder_profile_markets")?;
+    let (weights, legs) = body.weights("ladder_profile_amount_weights")?;
+    Ok(LadderProfile {
+        pairs,
+        kr,
+        us,
+        weights,
+        legs,
+        loss_ppm: body.percent(
+            "ladder_profile_loss_pct",
+            Span::open_low(0, MAX_PROFILE_LOSS_PPM),
+        )?,
+        stop_width_cap_ppm: body.percent(
+            "ladder_profile_stop_width_cap_pct",
+            Span::open_low(0, MAX_PROFILE_STOP_WIDTH_PPM),
+        )?,
+        notional_cap_ppm: body.percent(
+            "ladder_profile_notional_cap_pct",
+            Span::open_low(0, MAX_PROFILE_NOTIONAL_PPM),
+        )?,
+        min_leg_gap_atr_ppm: body.ppm(
+            "ladder_profile_min_leg_gap_atr",
+            Span::closed(0, MAX_ATR_PPM),
+        )?,
+        leg_ttl_sessions: body.count("ladder_profile_leg_ttl_sessions", 1, MAX_PROFILE_LEG_TTL)?,
+        entry_hold: body.code(
+            "ladder_profile_entry_hold",
+            &[
+                (EntryHold::On.code(), EntryHold::On),
+                (EntryHold::Observe.code(), EntryHold::Observe),
+            ],
+        )?,
+        hold_zone_atr_ppm: body.ppm(
+            "ladder_profile_hold_zone_atr",
+            Span::open_low(0, MAX_ATR_PPM),
+        )?,
     })
 }
 
@@ -2219,6 +2575,90 @@ impl<'a> Body<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// The items of a required array of `1..=max` items.
+    fn items(&self, key: &str, max: usize) -> Result<&'a Vec<toml::Value>, CompileError> {
+        let value = self.required(key)?;
+        let Some(items) = value.as_array() else {
+            return Err(self.invalid(key, Some(value), "type = array"));
+        };
+        if items.is_empty() || items.len() > max {
+            return Err(self.invalid(key, Some(value), format!("1 <= items <= {max}")));
+        }
+        Ok(items)
+    }
+
+    /// `ladder_profile_pairs`: `"<SETUP>:<Tn>"` items, each a [`SETUP_TIMINGS`]
+    /// pair, each once.
+    fn profile_pairs(
+        &self,
+        key: &str,
+    ) -> Result<[Option<(&'static str, Timing)>; MAX_PROFILE_PAIRS], CompileError> {
+        let items = self.items(key, MAX_PROFILE_PAIRS)?;
+        let mut pairs = [None; MAX_PROFILE_PAIRS];
+        for (index, item) in items.iter().enumerate() {
+            let path = format!("{key}[{index}]");
+            let Some(text) = item.as_str() else {
+                return Err(self.invalid(&path, Some(item), "type = string"));
+            };
+            let Some(pair) = setup_pair(text) else {
+                return Err(self.invalid(
+                    &path,
+                    Some(item),
+                    "a SETUP_TIMINGS pair as \"<SETUP>:<Tn>\"",
+                ));
+            };
+            if pairs.contains(&Some(pair)) {
+                return Err(self.invalid(&path, Some(item), "uniqueItems = true"));
+            }
+            pairs[index] = Some(pair);
+        }
+        Ok(pairs)
+    }
+
+    /// `ladder_profile_markets`: `KR` / `US`, each once.
+    fn markets(&self, key: &str) -> Result<(bool, bool), CompileError> {
+        let items = self.items(key, 2)?;
+        let (mut kr, mut us) = (false, false);
+        for (index, item) in items.iter().enumerate() {
+            let path = format!("{key}[{index}]");
+            let seen = match item.as_str() {
+                Some(code) if code == MarketId::Kr.code() => &mut kr,
+                Some(code) if code == MarketId::Us.code() => &mut us,
+                Some(_) => return Err(self.invalid(&path, Some(item), "one of KR, US")),
+                None => return Err(self.invalid(&path, Some(item), "type = string")),
+            };
+            if *seen {
+                return Err(self.invalid(&path, Some(item), "uniqueItems = true"));
+            }
+            *seen = true;
+        }
+        Ok((kr, us))
+    }
+
+    /// `ladder_profile_amount_weights`: `1..=3` integers, each `1..=10`.
+    fn weights(&self, key: &str) -> Result<([u32; MAX_PROFILE_LEGS], u8), CompileError> {
+        let items = self.items(key, MAX_PROFILE_LEGS)?;
+        let mut weights = [0; MAX_PROFILE_LEGS];
+        for (index, item) in items.iter().enumerate() {
+            let path = format!("{key}[{index}]");
+            let weight = item
+                .as_integer()
+                .and_then(|raw| u32::try_from(raw).ok())
+                .filter(|weight| (1..=MAX_PROFILE_WEIGHT).contains(weight))
+                .ok_or_else(|| {
+                    self.invalid(
+                        &path,
+                        Some(item),
+                        format!("integer 1 <= value <= {MAX_PROFILE_WEIGHT}"),
+                    )
+                })?;
+            weights[index] = weight;
+        }
+        let legs = u8::try_from(items.len())
+            .map_err(|_| self.invalid(key, self.table.get(key), "<= 3 items"))?;
+        Ok((weights, legs))
     }
 
     /// `priority_order` as its list of codes: required, an array of strings.

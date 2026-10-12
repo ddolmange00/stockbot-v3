@@ -82,6 +82,7 @@ pub enum Binding {
 /// | `open` `high` `low` `close` `volume` `turnover` | `OHLCV.<TF>` | `stock-data/src/bar.rs:22` `Bar` |
 /// | `level_respect` `resistance_break` `trigger_level_break_intraday` | `OHLCV.<TF>`, candidate-scoped | `structure/breakout_geometry.rs` `level_respect` · `resistance_break` · `touched` + `trigger_level_break` (S-4b), applied per candidate by `stock-host` `composition/scan.rs` |
 /// | `setup_arm` `setup_fire` `setup_needs_rvol` `setup_x_broken` | `OHLCV.<TF>`, candidate-scoped | `structure/setup_entry.rs` (rule `setup-entry.2026-10-11.1`, STR-31 §4), applied per candidate by `stock-host` `composition/scan.rs` |
+/// | `setup_hold` | `OHLCV.<TF>` and `SESSION.ACTIVITY`, candidate-scoped | `structure/setup_entry.rs` `hold_pressure` (rule `setup-hold.2026-10-12.1`, STR-31 v1.15-b §4 'T4 entry hold') with the session's `tick_rvol`, applied per candidate by `stock-host` `composition/scan.rs`: `TRUE` only for a pair a ladder profile with `entry_hold = ON` governs, else `FALSE`; an undecided RVOL is `FALSE` with `setup_hold_unjudged` stamped, never missing |
 /// | `rvol_band` `session_turnover` `tick_rvol` `turnover_floor` | `SESSION.ACTIVITY` | `intraday.rs` `SessionAccumulator` · `rvol_pace` · `rvol_band` (S-4b), published by `stock-host` `composition/derive.rs` |
 /// | `swing_high` `swing_low` | `STRUCTURE.SWINGS` | `structure/swings.rs:149` `detect_swings`, `:24` `SwingKind` |
 /// | `zone_lo` `zone_hi` `zone_role` | `STRUCTURE.ZONES` | `structure/level_map.rs:1169` `build_level_map`, `:769` `LevelZone`, `:746` `ZoneRole` |
@@ -141,7 +142,7 @@ pub enum Binding {
 /// market's turnover floor. The bar field `turnover` stays one bar's value.
 ///
 /// Sorted by identifier so a reader can find a name and a duplicate is visible.
-pub const BINDINGS: [(&str, InputSource); 43] = [
+pub const BINDINGS: [(&str, InputSource); 44] = [
     ("bar_quality", InputSource::Capability("QUALITY.BARS")),
     (
         "breadth_internals",
@@ -198,6 +199,7 @@ pub const BINDINGS: [(&str, InputSource); 43] = [
     ),
     ("setup_arm", InputSource::Scenario),
     ("setup_fire", InputSource::Scenario),
+    ("setup_hold", InputSource::Scenario),
     ("setup_needs_rvol", InputSource::Scenario),
     ("setup_x_broken", InputSource::Scenario),
     ("swing_high", InputSource::Capability("STRUCTURE.SWINGS")),

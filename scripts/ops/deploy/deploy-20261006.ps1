@@ -211,8 +211,10 @@ param(
     # discovery is the setup pairs, and the seven setup packages. Decision c (owner 2026-10-12, contract v1.14): S04
     # 1.5.1 and S10 1.0.1 are 1.5.0 and 1.0.0 without A4 and E2 (the capital table ranks only these versions). S04 goes
     # from the deployed 1.0.0 straight to 1.5.1 - contract v1.5 0's "1.4.0 NO_NEW when 1.5.0 is activated" does not
-    # apply, 1.4.0 was never deployed. A comma list is split (powershell -File passes -PackageSet a,b as one string).
-    [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.5.1', 'S04_SWING_RETEST@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.0.0',
+    # apply, 1.4.0 was never deployed. STR-31 v1.15 (owner 2026-10-12): S03S 1.1.0 = 1.0.0 plus the C3 ladder profile
+    # (SWING_PM_V5); with an S03S lot open step o stops before any write (drain, contract v1.15 7). A comma list is
+    # split (powershell -File passes -PackageSet a,b as one string).
+    [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.5.1', 'S04_SWING_RETEST@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.1.0',
                               'S06_SWING_TREND_FOLLOW@1.0.0', 'S07_EVENT_GAP_FILL@1.0.0', 'S08_EVENT_CONTINUATION@1.0.0',
                               'S09_VALUE_PULLBACK_BUY@1.0.0', 'S10_WYCKOFF_SPRING@1.0.1'),
     # Step o, the path before 2026-10-11: either one given = a set of that one package (owner decision 2026-10-06:

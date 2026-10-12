@@ -117,6 +117,9 @@ const S09: &str = "S09_VALUE_PULLBACK_BUY";
 const S08: &str = "S08_EVENT_CONTINUATION";
 const S04: &str = "S04_SWING_BREAKOUT";
 const VERSION: &str = "1.0.0";
+/// S03S as the step o set deploys it (STR-31 v1.15: 1.0.0 plus the C3 ladder
+/// profile).
+const S03S_VERSION: &str = "1.1.0";
 const INSTRUMENT: &str = "KRX:005930";
 const OTHER: &str = "KRX:000660";
 /// Both instruments of the fixture: each has the same history, bars, prints
@@ -301,9 +304,12 @@ impl Pick {
         }
     }
 
-    /// S03S's `setup` on `timing` on `instrument`.
+    /// S03S 1.1.0's `setup` on `timing` on `instrument`.
     const fn s03s(instrument: &'static str, setup: &'static str, timing: Timing) -> Pick {
-        Pick::of(S03S, instrument, setup, timing)
+        Pick {
+            version: S03S_VERSION,
+            ..Pick::of(S03S, instrument, setup, timing)
+        }
     }
 
     /// S09's `setup` on `timing` on `instrument`.
@@ -418,8 +424,8 @@ impl Fixture {
     fn s03s(picks: &[Pick]) -> Fixture {
         Fixture::of(
             (
-                "S03S_SWING_PULLBACK_BUY/1.0.0",
-                "S03S_SWING_PULLBACK_BUY@1.0.0",
+                "S03S_SWING_PULLBACK_BUY/1.1.0",
+                "S03S_SWING_PULLBACK_BUY@1.1.0",
             ),
             picks,
         )
@@ -1105,7 +1111,7 @@ fn priority_table() -> SetupPriorityTable {
 fn s03s_t4(setup: &str) -> (i64, i64) {
     let table = priority_table();
     let row = table
-        .row("S03S_SWING_PULLBACK_BUY@1.0.0", setup, Timing::LimitAtLine)
+        .row("S03S_SWING_PULLBACK_BUY@1.1.0", setup, Timing::LimitAtLine)
         .unwrap_or_else(|| panic!("the table ranks {setup} on T4"));
     (i64::from(row.rank), i64::from(row.max_concurrent))
 }
@@ -2001,7 +2007,7 @@ fn setup_cap_reached_denies() {
     let table = edited_table(|document| {
         for row in document["rows"].as_array_mut().expect("rows") {
             if row["setup"] == "C4_SUPPORT_ZONE"
-                && row["package"] == "S03S_SWING_PULLBACK_BUY@1.0.0"
+                && row["package"] == "S03S_SWING_PULLBACK_BUY@1.1.0"
             {
                 row["max_concurrent"] = json!(1);
             }
@@ -2257,6 +2263,236 @@ fn d3_ladder_fixed_at_discovery_never_adds_below() {
     );
 }
 
+/// STR-31 v1.15 §4 'C3 profile' (정민님 2026-10-12): C3 in KR enters by the
+/// planned rising-quantity ladder — the setup ladder's prices E 9 900, 9 700,
+/// 9 600 with the scenario's ATR read back from its cushion (X 9 500 − H
+/// 9 300 = 0.5 ATR → ATR 400): 9 600 is 100 under 9 700, nearer than 0.5 ATR,
+/// so it goes; money 1:2 on the two left, sized by L = 4 % of the base, under
+/// the profile's 30 % notional cap (which binds at this narrow stop); the plan
+/// is frozen DECLARED_RISING, the deeper leg buys more, and nothing is added
+/// beyond it.
+#[test]
+fn c3_ladder_1_2_2_fixed_at_discovery() {
+    let c3 = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine);
+    let lake = lake_with(&[print(day(9, 17, 0), 9_790), print(day(9, 21, 0), 9_550)]);
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[c3]));
+    morning(&mut rig);
+    let at = day(9, 15, 1);
+    let trigger = rig.tick(at);
+    let entry = admitted(&trigger)
+        .unwrap_or_else(|| panic!("the entry was not admitted: {trigger:?}\n{}", explain(&rig)));
+    rig.pump(at + 100 * MS);
+    let (_, numbers) = capital_link(&rig, &c3.candidate(), at);
+    assert_eq!(numbers["limit"], ENTRY, "T4 rests at E");
+    assert_eq!(numbers["x_line"], FLOOR);
+    assert_eq!(
+        numbers["planned_rungs_ladder"], 1,
+        "the leg at 9 600 is nearer than 0.5 ATR"
+    );
+    assert_eq!(
+        numbers["ladder_profile_loss"],
+        OPENING * 4 / 100,
+        "L = 4 % of the base"
+    );
+    assert_eq!(numbers["ladder_notional_capped"], 1);
+    assert_eq!(numbers["final_mult"], 1_000_000, "no axis scales L");
+    // STR-31 v1.15-b (lead 46): the fixture's session activity has no RVOL
+    // baseline, so the hold was not judged — stated, never read as "no
+    // pressure" — and the entry was not blocked by it.
+    assert_eq!(numbers["setup_hold_unjudged"], 1, "{numbers:?}");
+    assert!(!numbers.contains_key("setup_press"), "{numbers:?}");
+    let shares = numbers["qty"];
+    let leg_shares = numbers["planned_qty"] - shares;
+    assert!(
+        leg_shares > shares,
+        "money 1:2 buys more below: {numbers:?}"
+    );
+    assert!(numbers["planned_notional"] * 100 <= 30 * OPENING);
+    assert!(numbers["planned_risk"] <= OPENING * 4 / 100);
+    rig.drive(
+        &entry,
+        &mut ScriptAdapter::filling_at("F-IN", ENTRY, 10),
+        at + 200 * MS,
+    );
+    rig.tick(at + NS);
+    let lot = rig
+        .runner()
+        .manage()
+        .lots()
+        .find(|lot| lot.memory().candidate_id() == &c3.candidate())
+        .expect("the lot");
+    assert_eq!(
+        lot.state().ladder().quantities(),
+        stock_position::LadderQuantities::DeclaredRising
+    );
+    let rungs: Vec<(String, i64, i64)> = lot
+        .state()
+        .ladder()
+        .rungs()
+        .iter()
+        .map(|rung| {
+            (
+                rung.id().as_str().to_owned(),
+                rung.trigger_price().raw(),
+                rung.planned_qty().raw(),
+            )
+        })
+        .collect();
+    assert_eq!(rungs, [("leg2".to_owned(), LEG2, leg_shares)]);
+
+    // The leg rests on its band and fills; under it nothing more.
+    rig.reconcile_on(INSTRUMENT, shares, day(9, 17, 0) - 30 * NS);
+    let band = rig.tick(day(9, 17, 0) + NS);
+    let order =
+        admitted(&band).unwrap_or_else(|| panic!("no leg at {LEG2}: {band:?}\n{}", explain(&rig)));
+    rig.pump(day(9, 17, 0) + NS + 100 * MS);
+    let record = rig.order(&order);
+    assert_eq!(record.intent().limit_price(), Some(price(LEG2)));
+    assert_eq!(record.intent().qty(), qty(leg_shares));
+    let mut venue = ScriptAdapter::filling_at("F-L2", LEG2, 10);
+    venue.position_revision = record.intent().expected_position_revision();
+    rig.drive(&order, &mut venue, day(9, 17, 0) + NS + 200 * MS);
+    rig.tick(day(9, 17, 0) + 2 * NS);
+    rig.reconcile_on(INSTRUMENT, shares + leg_shares, day(9, 20, 30));
+    let under = rig.tick(day(9, 21, 1));
+    assert!(
+        admitted_all(&under).is_empty(),
+        "nothing is added below the plan: {under:?}"
+    );
+}
+
+/// STR-31 v1.15-b 'T4 entry hold' (정민님 13:5x "그 시점 판단 정확히"; lead 46):
+/// C3 on its own lines (E 9 800, X 9 400, H 9 200: ATR 400 read back from the
+/// cushion, the approach zone E + 1 ATR = 10 200), so the fixture's 09:15 bar
+/// (close 9 950) does not fire it. The hold counts the session's completed
+/// `M15` bars that began at or after ready (09:02): a three-fall pressure needs
+/// four. On the session's pace (RVOL decided, over 1.5) the closes of the bars
+/// ending 09:30 … 10:15 fall 9 945 → 9 930 → 9 910 → 9 880: the last fires the
+/// T4 band (≤ 9 898) and is the third fall inside the zone — the hold keeps
+/// leg 1 back, and the held fire reaches the tape as the no-trade row the
+/// offline `HOLD_OFF` measurement reads (`NOT setup_hold`, its instant). The
+/// 10:30 bar rises without a new low: it releases the hold and leg 1 goes at
+/// E, the fire's notes stating neither a press nor an unjudged hold.
+#[test]
+fn c3_hold_on_pressure_then_release() {
+    let c3 = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine)
+        .lines(9_800, 9_400, 9_200);
+    let lake = lake_with(&[
+        heavy(day(9, 29, 0), 9_945, 900_000),
+        print(day(9, 44, 0), 9_930),
+        print(day(9, 59, 0), 9_910),
+        print(day(10, 14, 0), 9_880),
+        print(day(10, 29, 0), 9_895),
+    ]);
+    paced(&lake.0);
+    let tape = vec![
+        m15(INSTRUMENT, day(9, 30, 0), [9_950, 9_960, 9_935, 9_945]),
+        m15(INSTRUMENT, day(9, 45, 0), [9_945, 9_950, 9_925, 9_930]),
+        m15(INSTRUMENT, day(10, 0, 0), [9_930, 9_935, 9_900, 9_910]),
+        m15(INSTRUMENT, day(10, 15, 0), [9_910, 9_915, 9_870, 9_880]),
+        m15(INSTRUMENT, day(10, 30, 0), [9_880, 9_900, 9_872, 9_895]),
+    ];
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[c3]).taping(tape));
+    morning(&mut rig);
+    for at in [day(9, 15, 1), day(9, 30, 1), day(9, 45, 1), day(10, 0, 1)] {
+        let report = rig.tick(at);
+        assert!(
+            admitted_all(&report).is_empty(),
+            "above the band: {report:?}"
+        );
+    }
+    rig.renew_flat(day(10, 14, 59));
+    let held_at = day(10, 15, 1);
+    let held = rig.tick(held_at);
+    assert!(
+        admitted_all(&held).is_empty(),
+        "the pressure holds leg 1: {held:?}
+{}",
+        explain(&rig)
+    );
+    // The morning already waited ENTRY_NOT_TRIGGERED: the held fire writes
+    // its row all the same (marker ENTRY_HELD).
+    let rows = conditions(&rig, &c3.candidate());
+    assert!(
+        rows.iter().any(|(reasons, condition, at)| *at == held_at
+            && reasons.iter().any(|reason| reason == "ENTRY_NOT_TRIGGERED")
+            && condition.contains("setup_hold")),
+        "the held fire's row: {rows:?}"
+    );
+    let marker = rig
+        .runner()
+        .scan()
+        .candidates()
+        .get(&c3.candidate())
+        .and_then(|record| record.last_why_not().map(str::to_owned));
+    assert_eq!(marker.as_deref(), Some("ENTRY_HELD"));
+    rig.renew_flat(day(10, 29, 59));
+    let at = day(10, 30, 1);
+    let released = rig.tick(at);
+    let entry = admitted(&released).unwrap_or_else(|| {
+        panic!(
+            "released, leg 1 goes: {released:?}
+{}",
+            explain(&rig)
+        )
+    });
+    assert_eq!(entry, format!("buy:{}@{at}", c3.candidate()));
+    rig.pump(at + 100 * MS);
+    let (_, numbers) = capital_link(&rig, &c3.candidate(), at);
+    assert_eq!(numbers["limit"], 9_800);
+    assert!(!numbers.contains_key("setup_press"), "{numbers:?}");
+    assert!(!numbers.contains_key("setup_hold_unjudged"), "{numbers:?}");
+}
+
+/// STR-31 v1.15 §3 step 5: under the C3 profile the factory's cap is 30 %, so
+/// a stop the package's 8 % refuses opens a scenario, and one past 30 % still
+/// closes `STOP_TOO_WIDE`.
+#[test]
+fn c3_stop_width_30_closes_at_scenario() {
+    let wide = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine).floored(9_000);
+    let deep = Pick::s03s(OTHER, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine).floored(6_500);
+    let lake = lake_with(&[]);
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[wide, deep]).planned());
+    rig.boot(day(8, 55, 0));
+    let mut closed = Vec::new();
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        closed.extend(rig.tick(at).candidates_closed);
+    }
+    let deep_closes: Vec<_> = closed
+        .iter()
+        .filter(|close| close.candidate_id == deep.candidate())
+        .collect();
+    let [close] = deep_closes.as_slice() else {
+        panic!("one close of the deep pair: {closed:?}\n{}", explain(&rig));
+    };
+    assert!(
+        close
+            .evidence_refs
+            .iter()
+            .any(|evidence| evidence == "close_code:STOP_TOO_WIDE"),
+        "{close:?}"
+    );
+    assert!(
+        closed
+            .iter()
+            .all(|close| close.candidate_id != wide.candidate()),
+        "{closed:?}"
+    );
+    let scenario = rig
+        .runner()
+        .scan()
+        .candidates()
+        .get(&wide.candidate())
+        .and_then(|record| record.scenario())
+        .cloned()
+        .unwrap_or_else(|| panic!("the wide pair's scenario\n{}", explain(&rig)));
+    let stop = scenario.coordinates().stop().expect("H").raw();
+    assert!(
+        (ENTRY - stop) * 100 > 8 * ENTRY && (ENTRY - stop) * 100 <= 30 * ENTRY,
+        "H {stop}: wider than 8 %, inside 30 %"
+    );
+}
+
 // ── replays ─────────────────────────────────────────────────────────────────
 
 /// What one run of [`capital_rank_orders_same_tick_requests`]'s morning
@@ -2348,7 +2584,7 @@ fn replay_identical_with_pinned_priority_table() {
 
     let swapped = edited_table(|document| {
         for row in document["rows"].as_array_mut().expect("rows") {
-            if row["package"] != "S03S_SWING_PULLBACK_BUY@1.0.0" {
+            if row["package"] != "S03S_SWING_PULLBACK_BUY@1.1.0" {
                 continue;
             }
             if row["setup"] == "C3_SMA50_FIRST_TOUCH" {
@@ -2407,8 +2643,15 @@ fn stop_too_wide_closes_at_scenario() {
             .any(|evidence| evidence == "close_code:STOP_TOO_WIDE"),
         "{close:?}"
     );
-    let again = CandidateId::new(INSTRUMENT, S03S, VERSION, &deep.scope(), Horizon::Days, 2)
-        .expect("candidate id");
+    let again = CandidateId::new(
+        INSTRUMENT,
+        S03S,
+        S03S_VERSION,
+        &deep.scope(),
+        Horizon::Days,
+        2,
+    )
+    .expect("candidate id");
     let (record, second, scenario) = {
         let candidates = rig.runner().scan().candidates();
         (
@@ -2852,8 +3095,8 @@ fn s04_1_4_0_decisions_unchanged() {
     let alone = Fixture::s04_breakout(&[S04_BREAKOUT]).taping(breakout_tape());
     let beside = Fixture::s04_breakout(&[S04_BREAKOUT, c4])
         .with((
-            "S03S_SWING_PULLBACK_BUY/1.0.0",
-            "S03S_SWING_PULLBACK_BUY@1.0.0",
+            "S03S_SWING_PULLBACK_BUY/1.1.0",
+            "S03S_SWING_PULLBACK_BUY@1.1.0",
         ))
         .taping(breakout_tape());
     let (alone_rig, alone_decided) = breakout_run(&lake.0, alone);

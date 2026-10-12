@@ -34,6 +34,18 @@
 //! the D1 bar the setup was judged on is not re-judged (the screen admitted it,
 //! with its own 0.5 % buffer), and a break on a bar no view saw still counts.
 //!
+//! **The T4 entry hold** ([`hold_pressure`], rule [`SETUP_HOLD_RULE`],
+//! `plan/impl/STR-31-setups.md` v1.15-b §4 'T4 entry hold'): over the current
+//! regular session's completed trigger-TF bars after ready, a **pressure bar**
+//! `p` closes lower than each of the `n` bars before it in turn
+//! (`close[p−n] > … > close[p]`, `n` = the package's
+//! `anticipatory_confirm_bars`) inside the approach zone (`close[p] ≤ E + zone`)
+//! and above `X`; a **release bar** `r > p` closes above the previous bar's high
+//! or rises (`close > open`) without a new low (`low ≥` the previous low). The
+//! verdict is "a pressure bar with no release bar after the last one" — the
+//! session RVOL half of the hold is the caller's (a session fact, not a bar).
+//! Stateless: the next session's bars start unheld.
+//!
 //! **Unknown is not false.** `Ok(None)` = the held bars cannot decide: no bar
 //! at all, a "since ready" window the lane no longer covers (its oldest held
 //! bar began after ready) with nothing found, an opening range the lane does
@@ -56,6 +68,9 @@ use crate::structure::breakout_geometry::{level_respect, resistance_break};
 
 /// Rule version of this module (bump on any change of a rule or constant).
 pub const SETUP_ENTRY_RULE: &str = "setup-entry.2026-10-11.1";
+
+/// Rule version of the T4 entry hold ([`hold_pressure`]; bump on any change).
+pub const SETUP_HOLD_RULE: &str = "setup-hold.2026-10-12.1";
 
 const NS_PER_MINUTE: i64 = 60_000_000_000;
 
@@ -331,6 +346,79 @@ pub fn t6_fire(session: Option<SessionPosition>) -> bool {
 
 /// The lane still holds every bar since `since_ns`: its oldest bar began at or
 /// before it.
+/// The T4 entry hold's bar half (module doc, "The T4 entry hold"): whether
+/// `session` — the current regular session's completed trigger-TF bars at or
+/// after ready, oldest first — holds a pressure bar with no release bar after
+/// the last one. `falling_closes` ≥ 1 is the run of lower closes a pressure bar
+/// ends; `zone` ≥ 0 the approach zone above `E` (the caller's `hold_zone_atr ×
+/// ATR`, at any scale). No bar = `false`: nothing pressed in this session yet.
+pub fn hold_pressure(
+    scenario: &Scenario,
+    falling_closes: u32,
+    zone: Price,
+    session: &[Bar],
+) -> Result<bool, KernelError> {
+    scenario.validate()?;
+    check_series(session)?;
+    if falling_closes == 0 {
+        return Err(KernelError::InvalidParameter {
+            name: "falling_closes",
+            reason: "a pressure bar ends at least one lower close".to_owned(),
+        });
+    }
+    if zone.raw() < 0 {
+        return Err(KernelError::InvalidParameter {
+            name: "zone",
+            reason: format!("the approach zone is not negative, got {zone:?}"),
+        });
+    }
+    let run = usize::try_from(falling_closes).map_err(|_| KernelError::Overflow)?;
+    let mut held = false;
+    for (index, bar) in session.iter().enumerate() {
+        if index >= run && pressure(scenario, zone, &session[index - run..=index])? {
+            held = true;
+        } else if held && index > 0 && release(&session[index - 1], bar)? {
+            held = false;
+        }
+    }
+    Ok(held)
+}
+
+/// `window` = the bars `p − n … p`: their closes fall bar by bar, and the last
+/// one sits in the approach zone and above `X`.
+fn pressure(scenario: &Scenario, zone: Price, window: &[Bar]) -> Result<bool, KernelError> {
+    for pair in window.windows(2) {
+        let [before, after] = common([("close", pair[0].close()), ("close", pair[1].close())])?;
+        if after >= before {
+            return Ok(false);
+        }
+    }
+    let Some(last) = window.last() else {
+        return Ok(false);
+    };
+    let [close, e, zone, x] = common([
+        ("close", last.close()),
+        ("entry", scenario.entry),
+        ("zone", zone),
+        ("invalidation", scenario.invalidation),
+    ])?;
+    let ceiling = e.checked_add(zone).ok_or(KernelError::Overflow)?;
+    Ok(close <= ceiling && close > x)
+}
+
+/// `bar` ends the pressure: it closes above `previous`'s high, or it rises
+/// without a new low.
+fn release(previous: &Bar, bar: &Bar) -> Result<bool, KernelError> {
+    let [close, high_before, open, low, low_before] = common([
+        ("close", bar.close()),
+        ("high", previous.high()),
+        ("open", bar.open()),
+        ("low", bar.low()),
+        ("low", previous.low()),
+    ])?;
+    Ok(close > high_before || (close > open && low >= low_before))
+}
+
 fn covers(bars: &[Bar], since_ns: i64) -> bool {
     bars.first()
         .is_some_and(|oldest| oldest.ts_ns() <= since_ns)

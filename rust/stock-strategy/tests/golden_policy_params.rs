@@ -421,6 +421,11 @@ fn every_builtin_position_and_exit_definition_carries_its_grammar() {
                 "SWING_PM_V4",
                 PolicyGrammar::Position(PositionGrammar::SwingLadder)
             ),
+            // STR-31 v1.15 (정민님 2026-10-12): V4 with one ladder profile.
+            (
+                "SWING_PM_V5",
+                PolicyGrammar::Position(PositionGrammar::SwingLadderProfile)
+            ),
         ]
     );
 }
