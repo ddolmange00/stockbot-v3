@@ -1426,10 +1426,13 @@ fn definitions_hold_on_the_corpus() {
                     );
                 }
                 "E4_RSI2_OVERSOLD" => {
+                    // Rule `.7` (review A A1-3): a swing low of the whole series' zigzag that lies
+                    // in the 60-bar window — the window alone would invent one at its edge.
                     let from = t.saturating_sub(60);
-                    let swings = pyf::detect_swings(&o[from..t], &SwingParams::default());
+                    let swings = pyf::detect_swings(&o[..t], &SwingParams::default());
                     assert!(
                         swings.iter().any(|w| w.kind == Kind::Low
+                            && w.idx >= from
                             && w.price == h.invalidation
                             && w.price < c),
                         "{what}"

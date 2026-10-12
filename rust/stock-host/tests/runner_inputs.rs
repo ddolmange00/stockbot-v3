@@ -602,7 +602,7 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
     let (code, detail) = judge(SMALL).expect_err("under 500억");
     assert_eq!(code, "BELOW_MARKET_CAP", "{detail}");
     // It names the market-cap line, not the liquidity floor beside it.
-    assert!(detail.contains("< 100000000000"), "{detail}");
+    assert!(detail.contains("< 50000000000"), "{detail}");
     assert!(detail.contains("market-cap line"), "{detail}");
     assert!(!detail.contains("fixed_fallback"), "{detail}");
     let (code, detail) = judge(THIN).expect_err("under the floor");
