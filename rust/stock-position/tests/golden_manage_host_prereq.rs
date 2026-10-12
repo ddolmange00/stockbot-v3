@@ -1474,6 +1474,7 @@ fn reconciliation_attributes_the_entry_and_keeps_a_live_one_open() {
                     remaining: shares(remaining),
                     cancelled: shares(cancelled),
                     counted_fill_ids: None,
+                    restated: false,
                 }],
             },
         }
@@ -1737,6 +1738,7 @@ fn the_wire_refuses_an_entry_lot_whose_entry_was_deleted() {
                     remaining: shares(60),
                     cancelled: shares(0),
                     counted_fill_ids: None,
+                    restated: false,
                 }],
             },
         },
@@ -1796,6 +1798,7 @@ fn reconciliation_keeps_a_requested_cancel_in_flight() {
                 remaining: shares(remaining),
                 cancelled: shares(cancelled),
                 counted_fill_ids: None,
+                restated: false,
             }],
         },
     };
@@ -1849,6 +1852,7 @@ fn reconciliation_keeps_a_requested_cancel_in_flight() {
                     remaining: shares(6),
                     cancelled: shares(0),
                     counted_fill_ids: None,
+                    restated: false,
                 }],
             },
         },
@@ -1915,6 +1919,7 @@ fn a_cancel_ack_waits_for_reconciliation_under_unknown_truth() {
                     remaining: shares(OPEN_QTY),
                     cancelled: shares(0),
                     counted_fill_ids: None,
+                    restated: false,
                 }],
             },
         },
@@ -1949,6 +1954,7 @@ fn a_buy_reconciliation_may_not_un_fill_or_un_cancel() {
                 remaining: shares(remaining),
                 cancelled: shares(cancelled),
                 counted_fill_ids: None,
+                restated: false,
             }],
         },
     };
@@ -1998,6 +2004,7 @@ fn a_buy_reconciliation_may_not_un_fill_or_un_cancel() {
                     remaining: shares(20),
                     cancelled: shares(40),
                     counted_fill_ids: None,
+                    restated: false,
                 }],
             },
         },
@@ -2315,6 +2322,86 @@ fn sb50_a_lost_ack_on_a_sell_or_an_unnamed_order_still_freezes() {
         },
     );
     assert_eq!(unnamed.phase(), PositionPhase::UnknownRecovery);
+}
+
+/// Lead 46 review of eb88bf1ff: the rung's answer is lost, then the
+/// protective sell's too — the lot freezes. The reconciliation that lifts the
+/// freeze answers for the sell and only restates the rung's last figures (the
+/// runtime lists every live order): the rung stays unknown and no buy may
+/// join it — it may have filled. Only the broker's answer for the rung itself
+/// clears it.
+#[test]
+fn sb50_an_unknown_buy_survives_another_orders_freeze_until_the_broker_answers_for_it() {
+    let lost = lot_with_unknown_rung().next;
+    let breach = step_with(
+        &lost,
+        tick(4, 9_400),
+        &policy(LadderStage::InitialRisk, None),
+    )
+    .expect("breach under an unknown buy")
+    .next;
+    let registered = apply(
+        &breach,
+        submitted(5, "o-protect", OPEN_QTY, Purpose::ProtectiveExit),
+    );
+    let frozen = apply(
+        &registered,
+        PositionEvent::LostAck {
+            ordering: key(6),
+            order_id: Some(order("o-protect")),
+        },
+    );
+    assert_eq!(frozen.phase(), PositionPhase::UnknownRecovery);
+    assert!(
+        frozen.has_unknown_buy(),
+        "the freeze keeps the rung unknown"
+    );
+
+    let truth = |rung_restated: bool| PositionEvent::Reconciled {
+        ordering: key(7),
+        broker_truth: BrokerTruth {
+            qty: shares(OPEN_QTY),
+            avg_price: price(ENTRY),
+            orders: vec![
+                ReconciledOrder {
+                    order_id: order("o-protect"),
+                    cumulative_filled: shares(0),
+                    remaining: shares(0),
+                    cancelled: shares(OPEN_QTY),
+                    counted_fill_ids: None,
+                    restated: false,
+                },
+                ReconciledOrder {
+                    order_id: order("o-C1"),
+                    cumulative_filled: shares(0),
+                    remaining: shares(10),
+                    cancelled: shares(0),
+                    counted_fill_ids: None,
+                    restated: rung_restated,
+                },
+            ],
+        },
+    };
+    let add = PositionEvent::AddRequested {
+        ordering: key(8),
+        tranche_idx: 0,
+        order_id: order("o-C1b"),
+        max_qty: None,
+    };
+
+    let restated = apply(&frozen, truth(true));
+    assert_ne!(restated.phase(), PositionPhase::UnknownRecovery);
+    assert!(restated.has_unknown_buy(), "a restatement is not an answer");
+    assert_eq!(
+        step(&restated, add.clone()).expect_err("no buy beside the unknown rung"),
+        PositionError::InvariantViolated(Invariant::UnknownBuyPending)
+    );
+
+    let answered = apply(&frozen, truth(false));
+    assert!(
+        !answered.has_unknown_buy(),
+        "the broker answered for the rung"
+    );
 }
 
 #[test]

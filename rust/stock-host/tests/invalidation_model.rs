@@ -1847,6 +1847,58 @@ fn an_x_break_confirmed_under_an_unknown_leg_is_sent_at_once() {
     );
 }
 
+/// STR-27 M2 on a frozen lot (lead 46 review of eb88bf1ff): the decided
+/// EXIT_BY_AVG's sell loses its answer — a sell's lost answer still freezes
+/// the held lot (SB-50 frees only a buy's) — and the decision survives the
+/// freeze: a print meanwhile sends nothing and keeps `x_exit`; once a
+/// reconciliation states the sell ended unfilled, the next print sends the
+/// exit again, once.
+#[test]
+fn a_decided_exit_whose_sell_is_lost_is_sent_once_the_freeze_resolves() {
+    let mut lot = Lot::starter_filled();
+    let exit = lot.close(9_700, kst(15, 22, 0));
+    let (cause, plan) = one_plan(&exit);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    let sell = plan.intents[0].intent_id().as_str().to_owned();
+    lot.ack(&sell, kst(15, 22, 1));
+    let lost = lot.fact(
+        &sell,
+        OrderEvent::Unknown {
+            reason: "no answer".to_owned(),
+        },
+        kst(15, 23, 0),
+    );
+    lot.exec(vec![lost]);
+    assert_eq!(lot.state().phase(), PositionPhase::UnknownRecovery);
+
+    let held = lot.mark(9_710, kst(15, 24, 0));
+    assert!(plans(&held).is_empty(), "{:?}", held.outputs);
+    assert_eq!(lot.memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
+
+    // The venue ended the sell unfilled.
+    let truth = lot.fact(
+        &sell,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Cancelled,
+            order_id: Some(OrderId::new(format!("sim:{sell}")).expect("order id")),
+            cumulative_filled: shares(0),
+            avg_fill_price: None,
+            observed_cancelled: Some(shares(STARTER_QTY)),
+            counted_fill_ids: Some(Vec::new()),
+        },
+        kst(15, 25, 0),
+    );
+    lot.exec(vec![truth]);
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    assert_eq!(lot.state().qty(), shares(STARTER_QTY));
+
+    let sent = lot.mark(9_720, kst(15, 26, 0));
+    let (cause, plan) = one_plan(&sent);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    assert_eq!(plan.intents[0].side(), Side::Sell);
+    assert_eq!(plan.intents[0].qty(), shares(STARTER_QTY));
+}
+
 /// STR-27 M3: while a decided EXIT_BY_AVG waits — the durable ledger is
 /// behind the lot, so the sell is cut to nothing — the scenario's trigger
 /// sends no main entry and the next day's pullback rests no leg. Two guards
