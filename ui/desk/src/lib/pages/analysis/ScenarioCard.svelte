@@ -81,7 +81,7 @@
     {#if distance}<ContractGap field="현재가와의 거리" reason={distance.reason} compact />{/if}
     <p class="foot mono">{s.scenario_id} · 개정 {s.revision} · {s.policy_version}</p>
   {/if}
-  {#if c.last_why_not}<p class="why">마지막 미진입 판단 — {c.last_why_not}</p>{/if}
+  {#if c.last_why_not}<p class="why">마지막 미진입 판단 — <Term domain="noTrade" code={c.last_why_not} /></p>{/if}
 </article>
 
 <style>

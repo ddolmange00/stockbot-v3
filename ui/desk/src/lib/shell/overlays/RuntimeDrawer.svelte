@@ -186,7 +186,7 @@
       <div><dt>종결</dt><dd class="tnum">{stamp(c.ended_at)}</dd></div>
       <div><dt>마지막 결정</dt><dd>{c.decision ? `${stamp(c.decision.at)} · ${c.decision.read}` : '—'}</dd></div>
       <div><dt>주문</dt><dd class="mono">{c.order ? `${c.order.intent_id} · ${stamp(c.order.at)}` : '—'}</dd></div>
-      <div><dt>마지막 미진입 코드</dt><dd class="mono">{c.last_why_not ?? '—'}</dd></div>
+      <div><dt>마지막 미진입</dt><dd><Term domain="noTrade" code={c.last_why_not} /></dd></div>
       <div><dt>가격 행동 유형</dt><dd>{#if c.family}<Term domain="family" code={c.family.family} /> · {stamp(c.family.at)}{:else}—{/if}</dd></div>
     </dl>
     <h3>미진입 기록 {candidate.no_trades.length}</h3>
