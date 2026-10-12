@@ -6833,15 +6833,32 @@ impl Runner {
             return missing("CALENDAR_UNKNOWN", format!("{date}"));
         };
         let elapsed = now_ns.saturating_sub(start.raw());
-        let past = match self
-            .regular
-            .tod_baseline(market, calendar, instrument, date, cutoff, elapsed)
-        {
+        // On the session's share count (review E-X2, as the RVOL baseline):
+        // the ledger knowable at the cutoff; none read = the profiles as
+        // stored; one that cannot be read is no reading, and says why.
+        let actions = match self.price_basis().share_actions(market, instrument, cutoff) {
+            Some(Err(why)) => {
+                return missing(
+                    "RVOL_TOD_SHARE_ACTIONS_UNREADABLE",
+                    format!("the share actions of {instrument} cannot be read: {why}"),
+                );
+            }
+            actions => actions.and_then(std::result::Result::ok),
+        };
+        let past = match self.regular.tod_baseline_on(
+            market,
+            calendar,
+            instrument,
+            date,
+            cutoff,
+            elapsed,
+            actions.as_ref(),
+        ) {
             Ok(past) => past,
-            Err((known, why)) => {
+            Err((code, value, why)) => {
                 return Err(Missing {
-                    code: "RVOL_TOD_BASELINE_SHORT",
-                    value: i64::try_from(known).unwrap_or(i64::MAX),
+                    code,
+                    value,
                     detail: why,
                 });
             }
