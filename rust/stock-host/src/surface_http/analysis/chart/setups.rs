@@ -64,7 +64,10 @@
 //! ([`crate::surface_http::runtime::gate`]: `EXCLUDED` with the runner's code and text verbatim,
 //! `ADMITTED`, `NOT_JUDGED`; null with `runner_gate_blank_reason` when unread). It goes first as
 //! [`RUNNER_GATE_EXCLUDED`], and `ELIGIBLE` is stated only when that gate `ADMITTED` the
-//! instrument — a gate the runner did not judge is no `ELIGIBLE`; the desk judges nothing.
+//! instrument — a gate the runner did not judge is no `ELIGIBLE`; the desk judges nothing. A verdict
+//! that is not candidate-shaped (READY ∧ within reach ∧ not observe-only — the only pairs the
+//! runner discovers, STR-31 §1) carries [`NOT_CANDIDATE_SHAPED`] and is never `ELIGIBLE` either:
+//! the runner will not act on it whatever its gate says (review G F5, 2026-10-13).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -535,6 +538,9 @@ pub const LISTED: &str = "LISTED";
 pub const BELOW_LIQUIDITY_FLOOR: &str = "BELOW_LIQUIDITY_FLOOR";
 /// Every gate known and none excludes.
 pub const ELIGIBLE: &str = "ELIGIBLE";
+/// The verdict is not candidate-shaped: the runner discovers only READY pairs within reach that are
+/// not observe-only (STR-31 §1, `SetupFired::candidate_shaped`), so it will not act on this one.
+pub const NOT_CANDIDATE_SHAPED: &str = "NOT_CANDIDATE_SHAPED";
 
 /// The lake's two gates on the chart's view of the whole lane (`basis`, aligned with `lane`):
 /// its segments and whether the last session clears the facts' floor — or why the view cannot
@@ -685,8 +691,14 @@ pub(crate) fn runner_eligibility(
     universe: &Result<bool, String>,
     gate: &Value,
     gate_blank: Option<&str>,
+    shaped: Option<bool>,
 ) -> (Vec<String>, Option<String>) {
     let (excluded, admitted, gate_reason) = gate_terms(gate, gate_blank);
+    match shaped {
+        Some(true) => {}
+        Some(false) => codes.push(NOT_CANDIDATE_SHAPED.to_owned()),
+        None => reasons.push("후보 모양(READY·도달 범위) 여부를 알 수 없음".to_owned()),
+    }
     match universe {
         Ok(false) => codes.insert(0, OUTSIDE_RUNNER_UNIVERSE.to_owned()),
         Ok(true) => reasons.extend(gate_reason),
@@ -695,7 +707,7 @@ pub(crate) fn runner_eligibility(
     if excluded {
         codes.insert(0, RUNNER_GATE_EXCLUDED.to_owned());
     }
-    if codes.is_empty() && lake_known && universe.is_ok() && admitted {
+    if codes.is_empty() && lake_known && universe.is_ok() && admitted && shaped == Some(true) {
         codes.push(ELIGIBLE.to_owned());
     }
     (codes, (!reasons.is_empty()).then(|| reasons.join(" · ")))
@@ -731,6 +743,7 @@ fn finish_eligibility(block: &mut Value, universe: &Result<bool, String>, gate: 
             universe,
             &runner_gate,
             gate_blank.as_deref(),
+            item["shaped"].as_bool(),
         );
         item["runner_gate"] = runner_gate;
         item["runner_gate_blank_reason"] = json!(gate_blank);
@@ -1120,13 +1133,18 @@ mod tests {
 
     #[test]
     fn eligibility_is_the_gates_in_priority_order_and_eligible_only_when_every_gate_is_known() {
-        let block = |codes: Value, reason: Value| json!({"items": [{"eligibility": codes, "eligibility_blank_reason": reason, "judged_at": "2026-10-08"}]});
+        let block = |codes: Value, reason: Value| json!({"items": [{"eligibility": codes, "eligibility_blank_reason": reason, "judged_at": "2026-10-08", "shaped": true}]});
         let codes = |b: &Value| b["items"][0]["eligibility"].clone();
         let admitted = |_: Option<&str>| (json!({"status": "ADMITTED"}), None);
         let mut b = block(json!([]), Value::Null);
         finish_eligibility(&mut b, &Ok(true), &admitted);
         assert_eq!(codes(&b), json!([ELIGIBLE]));
         assert_eq!(b["items"][0]["runner_gate"]["status"], "ADMITTED");
+        // Not candidate-shaped: never ELIGIBLE, whatever the gate (review G F5).
+        let mut b = block(json!([]), Value::Null);
+        b["items"][0]["shaped"] = json!(false);
+        finish_eligibility(&mut b, &Ok(true), &admitted);
+        assert_eq!(codes(&b), json!([NOT_CANDIDATE_SHAPED]));
         // The runner's recorded gate goes first; a gate it did not judge is no ELIGIBLE.
         let excluded = |day: Option<&str>| {
             assert_eq!(day, Some("2026-10-08"), "the item's verdict day");

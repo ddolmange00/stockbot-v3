@@ -456,6 +456,12 @@ impl ScreenRow {
     fn json(&self) -> Value {
         let (setup, timing) = self.pair;
         // A published row cleared the lake's gates (module doc, "Eligibility").
+        // Candidate-shaped = READY ∧ within reach (`OBSERVE_ONLY` is empty, golden
+        // `rule_five_keeps_rule_three_s_pairs`; the screen does not read the observe-only flag).
+        let shaped = match (self.bucket(), self.fields.proximity_ok) {
+            (Some(bucket), Some(near)) => Some(bucket == "READY" && near == 1.0),
+            _ => None,
+        };
         let (eligibility, eligibility_reason) = runner_eligibility(
             Vec::new(),
             Vec::new(),
@@ -463,6 +469,7 @@ impl ScreenRow {
             &self.universe,
             &self.gate.0,
             self.gate.1.as_deref(),
+            shaped,
         );
         let price = |v: Option<(i64, u8)>| v.map(|(raw, scale)| decimal(raw, i64::from(scale)));
         let four = |v: Option<f64>| v.map(|v| (v * 10_000.0).round() / 10_000.0);
@@ -556,7 +563,9 @@ fn facet<'a>(values: impl Iterator<Item = &'a str>, order: &[&str]) -> Value {
 }
 
 /// The facet counts of the whole run (module doc).
-fn facets(rows: &[ScreenRow]) -> Value {
+/// `runner_read` = the runtime was read (`runner_index` READY): otherwise the `runner` facet is
+/// `null` — unknown, never "NONE" for every row (review G F1, 2026-10-13).
+fn facets(rows: &[ScreenRow], runner_read: bool) -> Value {
     let setups: Vec<&str> = SETUP_CATALOG.iter().map(|(s, _, _)| *s).collect();
     json!({
         "setup": facet(rows.iter().map(|r| r.pair.0), &setups),
@@ -566,10 +575,14 @@ fn facets(rows: &[ScreenRow]) -> Value {
             &["BREAKOUT", "RETEST", "PULLBACK", "SUPPORT", "REVERSAL", "EVENT"],
         ),
         "bucket": facet(rows.iter().filter_map(ScreenRow::bucket), &["READY", "WATCH"]),
-        "runner": facet(
-            rows.iter().map(|r| if r.runner.is_some() { "HELD" } else { "NONE" }),
-            &["HELD", "NONE"],
-        ),
+        "runner": if runner_read {
+            facet(
+                rows.iter().map(|r| if r.runner.is_some() { "HELD" } else { "NONE" }),
+                &["HELD", "NONE"],
+            )
+        } else {
+            Value::Null
+        },
     })
 }
 
@@ -782,7 +795,7 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
                 "source": {"set": SETUP_SET, "run_ts": null},
                 "rule_version": null,
                 "screen_rule": SCREEN_RULE,
-                "facets": facets(&[]),
+                "facets": facets(&[], false),
                 "rows": [],
                 "filters": filters.json(),
                 "gaps": gaps,
@@ -875,7 +888,7 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
             ),
         ));
     }
-    let facet_counts = facets(&rows);
+    let facet_counts = facets(&rows, runner_status == "READY");
     gaps.extend(rank_rows(&mut rows, store.runtime_config(), now_ns));
     rows.retain(|row| filters.keeps(row));
     order(&mut rows);
@@ -938,6 +951,7 @@ mod tests {
             fields: PairFields {
                 bucket: Some(bucket),
                 entry: Some((2_770_000_000, 4)),
+                proximity_ok: Some(1.0),
                 proximity_score: Some(score),
                 ..PairFields::default()
             },
@@ -1015,7 +1029,12 @@ mod tests {
     #[test]
     fn facets_count_the_whole_run_and_filters_keep_the_rows_they_name() {
         let rows = sample();
-        let f = facets(&rows);
+        let f = facets(&rows, true);
+        assert_eq!(
+            facets(&rows, false)["runner"],
+            Value::Null,
+            "unread runtime: unknown"
+        );
         assert_eq!(
             f["archetype"],
             json!([
@@ -1094,10 +1113,14 @@ mod tests {
                 .as_str()
                 .is_some_and(|r| r.contains("아직 판정하지 않음"))
         );
+        // A WATCH row is not candidate-shaped: the runner never acts on it (review G F5).
         assert_eq!(
             rows[2].json()["eligibility"],
-            json!(["OUTSIDE_RUNNER_UNIVERSE"])
+            json!(["OUTSIDE_RUNNER_UNIVERSE", "NOT_CANDIDATE_SHAPED"])
         );
+        let mut far = rows[0].clone();
+        far.fields.proximity_ok = Some(0.0);
+        assert_eq!(far.json()["eligibility"], json!(["NOT_CANDIDATE_SHAPED"]));
     }
 
     #[test]
