@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { orderCapabilityNote } from './orderCapability';
   import { say } from '../glossary';
   /**
    * 상단 바 — plan/UI.md §4.2. T1 마크(→ 브리핑) + 레일 접기·펼치기 아이콘 · T2 검색 캡슐(/, Ctrl K = 제자리에서 명령 팔레트로
@@ -37,7 +38,7 @@
     // 정지·실패 감독기의 마지막 문서 시각(서버 supervisor_observed_at) — "러너 정지"가 언제부터인지.
     const r = data.runner;
     const stopped = r && (r.alive === false || r.lifecycle_state === 'STOPPED') && r.supervisor_observed_at ? ` · 러너 정지 기록 ${kstStamp(r.supervisor_observed_at, now.minute)}` : '';
-    return `주문 능력 ${cap}${reason} · env ${env}${source}${stopped}${blank} · 누르면 운용 상태`;
+    return `주문 능력 ${cap}${reason} · env ${env} (${orderCapabilityNote(data).source})${source}${stopped}${blank} · 누르면 운용 상태`;
   });
 
   /** 모드 배지의 접근 이름 — 받기 전에는 "불러오는 중", 조회 실패면 실패, 받은 뒤 null 이면 "미상". */
@@ -46,7 +47,7 @@
       ? safety.kind === 'error'
         ? '운용 모드 — 안전 조회 실패'
         : '운용 모드 불러오는 중'
-      : `운용 모드 ${say('mode', data.mode, '미상')} · ${say('capability', data.order_capability, '주문 능력 미상')}`,
+      : `운용 모드 ${say('mode', data.mode, '미상')}${orderCapabilityNote(data).badge ? ` · ${orderCapabilityNote(data).badge}` : ''}`,
   );
 
   const requests = $derived(data?.owner_requests ?? null);
@@ -153,11 +154,11 @@
         <!-- 모드를 모르면 빈 상자 대신 러너 상태(서버 runner.alive) + 주문 능력 — 2026-10-11 D5. 모드 미상 사유는 툴팁. -->
         <span class="ring" aria-hidden="true"></span>
         <span class="m none">러너 {data.runner?.alive === true ? '가동' : data.runner?.alive === false || data.runner?.lifecycle_state === 'STOPPED' ? '정지' : '모름'}</span>
-        <span class="oc">· {data.order_capability === 'DISABLED' ? '주문 없음' : say('capability', data.order_capability, '주문 능력 미상')}</span>
+        {#if orderCapabilityNote(data).badge}<span class="oc">· {orderCapabilityNote(data).badge}</span>{/if}
       {:else}
         <span class="pulse" aria-hidden="true"></span>
         <span class="m">{say('mode', data.mode)}</span>
-        <span class="oc">· {data.order_capability === 'DISABLED' ? '주문 없음' : say('capability', data.order_capability)}</span>
+        {#if orderCapabilityNote(data).badge}<span class="oc">· {orderCapabilityNote(data).badge}</span>{/if}
       {/if}
     </button>
 

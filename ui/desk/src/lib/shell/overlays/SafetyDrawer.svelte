@@ -5,6 +5,7 @@
    * 드로어가 열려 있는 동안 러너 원천 시스템 주제를 요구한다. 운영 명령 = §22 CommandBar(국장 · 미장 · 플랫폼, 누르면 P-11)
    * + 명령 기록(이 세션의 영수증 + 서버 원장 최신 20).
    */
+  import { orderCapabilityNote } from '../orderCapability';
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
   import Term from '../../widgets/Term.svelte';
   import { ago, kstStamp, seconds } from '../../format';
@@ -90,8 +91,8 @@
   {:else}
     <dl class="kv">
       <div><dt>모드</dt><dd class="mono">{d.mode ?? '—'}</dd></div>
-      <div><dt>env</dt><dd class="mono">{d.env ?? '—'}</dd></div>
-      <div><dt>주문 능력</dt><dd><span class="mono">{d.order_capability ?? '—'}</span>{#if d.order_capability_reason}<span class="r">{' — '}{d.order_capability_reason}</span>{/if}</dd></div>
+      <div><dt>env</dt><dd><span class="mono">{d.env ?? '—'}</span><span class="r">{' — '}{orderCapabilityNote(d).source}</span></dd></div>
+      <div><dt>주문 능력</dt><dd><span class="mono">{d.order_capability ?? '—'}</span>{#if d.order_capability_reason}<span class="r">{' — '}{d.order_capability_reason}</span>{/if}<span class="r">{' — '}{orderCapabilityNote(d).source}</span></dd></div>
       <div>
         <dt>러너</dt>
         <dd>

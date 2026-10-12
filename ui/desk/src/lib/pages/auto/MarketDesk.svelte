@@ -6,6 +6,7 @@
    * 않는 값은 서버가 선언한 계약 공백(`gaps`) 줄로만 말한다. 원천이 준비되지 않으면(NOT_READY) 구획은 null 이고
    * 사유를 보인다(0·빈 목록으로 바꾸지 않음). Z1 운영 명령 단추 = §22 CommandBar(허용·사유는 서버 값, 누르면 P-11).
    */
+  import { orderCapabilityNote } from '../../shell/orderCapability';
   import CommandBar from '../../shell/CommandBar.svelte';
   import { commandDesk } from '../../data/commands.svelte';
   import { demandTopics, desk } from '../../data/client.svelte';
@@ -119,7 +120,7 @@
         <div class="z1">
           <Section id="{market}-z1" title="운용 상태" meta={{ tone: control.tone, text: control.text, tip: control.tip }}>
             <button type="button" class="band" onclick={(e) => overlays.open('drawer', { type: 'safety' }, { returnFocus: e.currentTarget })}>
-              <span class="cell"><span class="k">운용</span><span class="v">{say('mode', safety?.mode, '모드 모름')}{safety?.order_capability === 'DISABLED' ? ' · 주문 없음' : ''}</span></span>
+              <span class="cell"><span class="k">운용</span><span class="v">{say('mode', safety?.mode, '모드 모름')}{safety && orderCapabilityNote(safety).badge ? ` · ${orderCapabilityNote(safety).badge}` : ''}</span></span>
               <span class="cell">
                 <span class="k">러너</span>
                 <span class="v tone-{runnerTone(runner?.alive)}" use:tip={runner?.blank_reason ?? null}>
