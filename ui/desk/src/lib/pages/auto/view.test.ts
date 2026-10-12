@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { parseCandidateRow } from '../../data/runtime';
+import runtimeCandidateKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
 import { heldCount, zeroQty } from './view';
 
 describe('수량 0 열린 로트(검수 G-07)', () => {
@@ -12,5 +14,15 @@ describe('수량 0 열린 로트(검수 G-07)', () => {
     expect(heldCount([{ qty: '30' }])).toBe('1');
     expect(heldCount([])).toBe('0');
     expect(heldCount(null)).toBe('—');
+  });
+});
+
+describe('무효선 X(검수 G-05)', () => {
+  it('시나리오의 structure_floor 를 읽는다 — 키가 없으면(옛 서버) null', () => {
+    const raw = structuredClone(runtimeCandidateKr.data.candidate) as Record<string, any>;
+    raw.scenario.structure_floor = '995';
+    expect(parseCandidateRow(raw, 'c').scenario?.structure_floor).toBe('995');
+    delete raw.scenario.structure_floor;
+    expect(parseCandidateRow(raw, 'c').scenario?.structure_floor).toBeNull();
   });
 });

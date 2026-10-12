@@ -167,7 +167,8 @@
           <div><dt>현재가(러너)</dt><dd class="tnum" use:tip={cur.tip}>{cur.text}{cur.stale ? ' · 낡음' : ''}</dd></div>
         {/if}
         <div><dt>진입가</dt><dd class="tnum">{decimalText(s.entry)}{c.distance ? ` · 까지 ${distanceCell(c.distance.entry, c.distance).text}` : ''}</dd></div>
-        <div><dt>손절</dt><dd class="tnum">{s.stop ? decimalText(s.stop) : '—'}{c.distance?.stop ? ` · 까지 ${distanceCell(c.distance.stop, c.distance).text}` : ''}</dd></div>
+        {#if s.structure_floor}<div><dt>무효선 X</dt><dd class="tnum">{decimalText(s.structure_floor)}</dd></div>{/if}
+        <div><dt>{s.structure_floor ? '하드 손절 H' : '손절'}</dt><dd class="tnum">{s.stop ? decimalText(s.stop) : '—'}{c.distance?.stop ? ` · 까지 ${distanceCell(c.distance.stop, c.distance).text}` : ''}</dd></div>
         <div><dt>목표</dt><dd class="tnum">{s.target ? decimalText(s.target) : '—'}{c.distance?.target ? ` · 까지 ${distanceCell(c.distance.target, c.distance).text}` : ''}</dd></div>
         <div><dt>기다리는 것</dt><dd>{s.wait_label}</dd></div>
         <div><dt>만료</dt><dd class="tnum">{stamp(s.expiry_at)} · {untilText(s.expiry_at, now.minute)}</dd></div>

@@ -293,8 +293,11 @@ export interface Scenario {
   scenario_id: string;
   revision: number;
   entry: string;
+  /** 하드 손절 H(X/H 모형) 또는 그 시나리오의 손절. */
   stop: string | null;
   target: string | null;
+  /** 무효선 X — 시나리오가 얼린 구조 레벨(STRATEGY §4-1, X/H 모형이면 `stop` 은 H). 옛 서버·X 없는 모형이면 null. */
+  structure_floor: string | null;
   wait_label: string;
   expiry_at: string | null;
   market_sentence: string;
@@ -376,6 +379,7 @@ export function parseCandidateRow(value: unknown, path: string): CandidateRow {
       entry: decimal(has(s, 'entry', p), `${p}.entry`),
       stop: decimalOrNull(has(s, 'stop', p), `${p}.stop`),
       target: decimalOrNull(has(s, 'target', p), `${p}.target`),
+      structure_floor: decimalOrNull(opt(s, 'structure_floor'), `${p}.structure_floor`),
       wait_label: str(has(s, 'wait_label', p), `${p}.wait_label`),
       expiry_at: timeOrNull(has(s, 'expiry_at', p), `${p}.expiry_at`),
       market_sentence: str(has(s, 'market_sentence', p), `${p}.market_sentence`),
