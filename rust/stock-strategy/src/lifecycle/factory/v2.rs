@@ -503,6 +503,10 @@ fn v2_facts(
                 expiry_at_ns,
                 structure_floor: Some(x),
                 ladder_legs,
+                anchor_observed_at_ns: match &inputs.source {
+                    V2Source::Momentum(anchor) => Some(anchor.observed_at_ns),
+                    V2Source::Setup { .. } => None,
+                },
             },
             provenance: SwingProvenance {
                 factory,

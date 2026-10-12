@@ -236,6 +236,7 @@ fn facts(at: i64) -> InstrumentFacts {
     InstrumentFacts {
         market: MarketId::Kr,
         session: Some(SessionState::Regular),
+        session_after_lead: Some(SessionState::Regular),
         last_market_event_ns: Some(at - NS),
         quote: Some(book(at)),
         vi: ViState::Clear {

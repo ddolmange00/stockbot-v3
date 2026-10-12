@@ -420,6 +420,7 @@ fn facts(at: i64) -> InstrumentFacts {
     InstrumentFacts {
         market: MarketId::Kr,
         session: Some(SessionState::Regular),
+        session_after_lead: Some(SessionState::Regular),
         last_market_event_ns: Some(at - NS),
         quote: Some(quote(at)),
         vi: ViState::Clear {
@@ -4000,4 +4001,22 @@ fn a_playbook_grade_steps_the_risk_once() {
     assert_eq!(capital["score_grade_d"], (1, 0));
     assert_eq!(capital["risk_tier_ppm"], (500_000, 6));
     assert_eq!(capital["score_ppm"], (0, 6));
+}
+
+/// The regular session's last minute holds new entries (`SESSION_CLOSING`):
+/// an order sent then is withdrawn at the next clock (`ENTRY_WINDOW_CLOSED`).
+#[test]
+fn no_new_entry_in_the_sessions_last_minute() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    case.facts("KRX:005930").session_after_lead = Some(SessionState::CloseAuction);
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    assert!(
+        row.missing_condition()
+            .unwrap()
+            .starts_with("SESSION_CLOSING"),
+        "{:?}",
+        row.missing_condition()
+    );
 }

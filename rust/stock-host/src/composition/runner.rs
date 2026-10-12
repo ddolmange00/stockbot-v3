@@ -870,6 +870,9 @@ pub struct Injected {
     pub signals: Vec<(DiscoverySignal, String)>,
     /// Scenario coordinates for a candidate, with the instant they attach at.
     pub scenario_facts: Vec<(CandidateId, ScenarioFacts, Pit4)>,
+    /// What the V2 factory decided for a scenario of `scenario_facts`
+    /// (`discovery.rs` `ScenarioNote`): reported when its scenario attaches.
+    pub scenario_notes: Vec<super::discovery::ScenarioNote>,
     /// The latest Family of an instrument.
     pub families: Vec<FamilyFact>,
     /// Candidates to close at the tick's instant, for a reason their producer
@@ -885,6 +888,7 @@ impl Injected {
     fn extend(&mut self, other: Injected) {
         self.signals.extend(other.signals);
         self.scenario_facts.extend(other.scenario_facts);
+        self.scenario_notes.extend(other.scenario_notes);
         self.families.extend(other.families);
         self.closes.extend(other.closes);
     }
@@ -1400,6 +1404,16 @@ pub struct TickReport {
     /// unknown and decides nothing on it, which was said nowhere
     /// ([`SetupsNotHealthy`]; observation `SETUPS_NOT_HEALTHY`).
     pub setups_not_healthy: Vec<SetupsNotHealthy>,
+    /// The V2 scenarios attached this tick and what their factory decided
+    /// (STR-32 WP3 (a); observation `SCENARIO_V2`).
+    pub scenario_notes: Vec<super::discovery::ScenarioNote>,
+    /// The lane faults common truth applied since the last tick — a boot's
+    /// warm and replay included, reported by its first tick — one per
+    /// (route, instrument, kind) with how many and the first reason (SB-40
+    /// (c): 10-12, the US weekly lane's PARTIAL_BATCH left no trace).
+    pub lane_faults: Vec<LaneFaultNote>,
+    /// Lane faults past common truth's keep bound, counted only.
+    pub lane_faults_dropped: usize,
     /// The KR sessions' X-1 floor readings computed since the last report
     /// (`regular_sessions.rs`): one per session, its basis and what it read,
     /// or why it is not ready.
@@ -1492,6 +1506,9 @@ impl TickReport {
             universe_excluded: Vec::new(),
             ranks: None,
             setups_not_healthy: Vec::new(),
+            scenario_notes: Vec::new(),
+            lane_faults: Vec::new(),
+            lane_faults_dropped: 0,
             x1_floors: Vec::new(),
             session_inputs: Vec::new(),
             regular_sessions: Vec::new(),
@@ -1707,6 +1724,7 @@ impl ScenarioWire {
                 expiry_at_ns: self.expiry_at_ns,
                 structure_floor: self.structure_floor,
                 ladder_legs: Vec::new(),
+                anchor_observed_at_ns: None,
             },
             self.at,
         )
@@ -1871,6 +1889,40 @@ pub struct SetupsNotHealthy {
     /// The fact's quality.
     pub quality: Quality,
     pub detail: String,
+}
+
+/// The lane faults of one (route, instrument, kind) a tick reports
+/// ([`TickReport::lane_faults`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LaneFaultNote {
+    pub route: String,
+    pub instrument: String,
+    /// The fault kind's code (`PARTIAL_BATCH`, `MALFORMED`).
+    pub kind: &'static str,
+    pub count: usize,
+    /// The first refusal's reason.
+    pub reason: String,
+    pub first_at_ns: i64,
+}
+
+/// [`LaneFaultNote`]s of `faults`, in (route, instrument, kind) order.
+fn lane_fault_notes(faults: Vec<super::truth::LaneFault>) -> Vec<LaneFaultNote> {
+    let mut notes: BTreeMap<(String, String, &'static str), LaneFaultNote> = BTreeMap::new();
+    for fault in faults {
+        let kind = fault.kind.code();
+        notes
+            .entry((fault.route.clone(), fault.instrument.clone(), kind))
+            .and_modify(|note| note.count += 1)
+            .or_insert(LaneFaultNote {
+                route: fault.route,
+                instrument: fault.instrument,
+                kind,
+                count: 1,
+                reason: fault.reason,
+                first_at_ns: fault.at_ns,
+            });
+    }
+    notes.into_values().collect()
 }
 
 /// One account's open run.
@@ -5162,6 +5214,10 @@ impl Runner {
         report.x1_floors = std::mem::take(&mut self.x1_set);
         report.session_inputs = std::mem::take(&mut self.inputs_set);
         report.regular_sessions = std::mem::take(&mut self.regular_read);
+        // SB-40 (c): the lane faults since the last tick, the boot's included.
+        let (faults, dropped) = self.composition.take_lane_faults();
+        report.lane_faults = lane_fault_notes(faults);
+        report.lane_faults_dropped = dropped;
         stage_mark(clock, &mut stage_from, &mut report, "tick.commit")?;
         // ⑧½ the gate preview (`gate_preview.rs`): after the commit, which
         // cannot see it; a refused commit restored the scan — none then.
@@ -5724,10 +5780,34 @@ impl Runner {
                     slot.head = slot.source.next(now).map_err(composition)?;
                 }
             }
+            // SB-40 (a): a market's pinned preceding month delivers before its
+            // active daily feed, whatever their ingest instants — a month
+            // re-committed after the current one (10-12 04:06, US 2026-09)
+            // would otherwise reach the weekly roll-up after the newer days,
+            // which refuses them (PARTIAL_BATCH, `OHLCV.W1` DEGRADED).
+            // Only a head that is due holds the feed: one drawn ahead of its
+            // time must not stall the active day.
+            let history_pending: BTreeSet<MarketId> = self
+                .sources
+                .values()
+                .filter(|slot| {
+                    slot.head
+                        .as_ref()
+                        .is_some_and(|input| input_instant(input, now) <= now.unix_ns)
+                })
+                .filter_map(|slot| slot.daily.as_ref())
+                .filter(|daily| !daily.follows)
+                .map(|daily| daily.feed.market)
+                .collect();
             // A head a splice drew ahead of its time waits until it is due.
             let pick = self
                 .sources
                 .iter()
+                .filter(|(_, slot)| {
+                    !slot.daily.as_ref().is_some_and(|daily| {
+                        daily.follows && history_pending.contains(&daily.feed.market)
+                    })
+                })
                 .filter_map(|(name, slot)| {
                     slot.head
                         .as_ref()
@@ -6193,6 +6273,12 @@ impl Runner {
         InstrumentFacts {
             market,
             session: view.session,
+            session_after_lead: self
+                .composition
+                .boot
+                .calendar(market)
+                .session_state(now_ns.saturating_add(super::plan::ENTRY_CLOSE_LEAD_NS))
+                .ok(),
             last_market_event_ns: self.market_events.get(instrument).copied(),
             quote,
             vi,
@@ -7088,8 +7174,19 @@ impl Runner {
             }
         }
         for (candidate, facts, attach_at) in injected.scenario_facts {
-            if let Err(error) = self.scan.on_scenario_facts(&candidate, facts, attach_at) {
-                report.refuse("scan.on_scenario_facts", error.code(), &error);
+            match self.scan.on_scenario_facts(&candidate, facts, attach_at) {
+                Ok(super::scan::ScenarioAttach::Attached(_)) => {
+                    // STR-32 WP3 (a): the V2 factory's decisions, said once.
+                    report.scenario_notes.extend(
+                        injected
+                            .scenario_notes
+                            .iter()
+                            .filter(|note| note.candidate == candidate)
+                            .cloned(),
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => report.refuse("scan.on_scenario_facts", error.code(), &error),
             }
         }
         for (candidate, why, code) in injected.closes {

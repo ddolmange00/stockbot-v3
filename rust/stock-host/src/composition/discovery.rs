@@ -212,8 +212,7 @@ use stock_strategy::lifecycle::{
     classify_family_v0, setup_scenario, setup_scenario_v2, swing_scenario, trigger_level,
 };
 use stock_strategy::lifecycle::{
-    LevelInput, MomAtrSource, MomEntry, MomStop, MomentumAnchor, V2Inputs, V2Source,
-    setup_scenario_v2,
+    LegPlan, MomAtrSource, MomEntry, MomStop, MomentumAnchor, PlaybookScenario,
 };
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
@@ -279,6 +278,61 @@ pub struct PlanFault {
     pub detail: String,
 }
 
+/// What `SETUP_SCENARIO_FACTORY_V2` decided for one attached scenario
+/// (STR-32 WP3 (a)): `code` = the playbook (`PB_PULL`, …); `detail` = the
+/// variant, where `X` came from, the stale and reach records, the legs' source
+/// and the momentum ATR's — the decision row of the scenario (the attach
+/// itself writes none).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScenarioNote {
+    pub candidate: CandidateId,
+    pub instrument: String,
+    pub market: MarketId,
+    pub code: &'static str,
+    pub detail: String,
+}
+
+/// The note of a V2 scenario (module doc of [`ScenarioNote`]).
+fn scenario_note(
+    record: &CandidateRecord,
+    market: MarketId,
+    v2: &PlaybookScenario,
+) -> ScenarioNote {
+    let legs = match &v2.legs {
+        None => "none".to_owned(),
+        Some(LegPlan::Bands(legs)) => format!(
+            "bands[{}]",
+            legs.iter()
+                .map(|(price, k)| format!("sup{k}@{}", price.raw()))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Some(LegPlan::Fallback(reason)) => format!("ladder_levels_fallback:{}", reason.code()),
+    };
+    let facts = &v2.scenario.facts;
+    let mut detail = format!(
+        "{} x_source={} x={} h={} e={} stale_breakout={} entry_unreachable={} legs={}",
+        v2.variant.code(),
+        v2.x_source.code(),
+        facts.structure_floor.map_or(0, |x| x.raw()),
+        facts.stop_price.map_or(0, |h| h.raw()),
+        facts.entry_price.raw(),
+        u8::from(v2.stale_breakout),
+        u8::from(v2.entry_unreachable),
+        legs,
+    );
+    if let Some(source) = v2.mom_atr_source {
+        detail.push_str(&format!(" atr_source={}", source.code()));
+    }
+    ScenarioNote {
+        candidate: record.id().clone(),
+        instrument: record.id().instrument_id().to_owned(),
+        market,
+        code: v2.playbook.code(),
+        detail,
+    }
+}
+
 /// Everything one call planned, in the order it was planned.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DiscoveryPlan {
@@ -293,6 +347,8 @@ pub struct DiscoveryPlan {
     pub closes: Vec<PlannedClose>,
     /// Inputs that could not be used and packages not planned for.
     pub faults: Vec<PlanFault>,
+    /// What the V2 factory decided for each scenario it made.
+    pub scenario_notes: Vec<ScenarioNote>,
 }
 
 impl DiscoveryPlan {
@@ -302,6 +358,7 @@ impl DiscoveryPlan {
         Injected {
             signals: self.signals,
             scenario_facts: self.scenario_facts,
+            scenario_notes: self.scenario_notes,
             families: self.families,
             closes: self
                 .closes
@@ -392,6 +449,9 @@ enum Step {
     /// An input is missing: nothing yet.
     Wait,
     Attach(ScenarioFacts),
+    /// A V2 scenario and what the factory decided on the way
+    /// ([`ScenarioNote`], observation `SCENARIO_V2`).
+    AttachNoted(ScenarioFacts, ScenarioNote),
     Close(CandidateTerminalReason, String),
 }
 
@@ -466,10 +526,15 @@ impl DiscoveryPlanner {
                 }
             };
             // A breakout candidate's facts come from the swing factories, a
-            // setup candidate's from the setup factory only (STR-31 §2-1).
+            // setup candidate's from a setup factory only (STR-31 §2-1; V2 =
+            // the STR-32 playbook factory).
             let fits = match rule.kind() {
-                DiscoveryKind::Breakout => !matches!(factory, ScenarioFactory::SetupV1),
-                DiscoveryKind::Setups => matches!(factory, ScenarioFactory::SetupV1),
+                DiscoveryKind::Breakout => {
+                    !matches!(factory, ScenarioFactory::SetupV1 | ScenarioFactory::SetupV2)
+                }
+                DiscoveryKind::Setups => {
+                    matches!(factory, ScenarioFactory::SetupV1 | ScenarioFactory::SetupV2)
+                }
                 DiscoveryKind::IntradayMomentum => matches!(factory, ScenarioFactory::SetupV2),
             };
             if !fits {
@@ -959,6 +1024,10 @@ fn scenarios(
         match step {
             Step::Wait => {}
             Step::Attach(facts) => plan.scenario_facts.push((id.clone(), facts, at)),
+            Step::AttachNoted(facts, note) => {
+                plan.scenario_facts.push((id.clone(), facts, at));
+                plan.scenario_notes.push(note);
+            }
             Step::Close(why, code) => plan.closes.push(PlannedClose {
                 candidate: id.clone(),
                 why,
@@ -1166,7 +1235,18 @@ fn compose_setup(
             },
             levels: confluence_bands(view, faults),
         };
-        setup_scenario_v2(ir, record, &inputs, calendar).map(|v2| v2.scenario.facts)
+        return match setup_scenario_v2(ir, record, &inputs, calendar) {
+            Ok(v2) if v2.scenario.facts.expiry_at_ns <= at.decision_at_ns() => Step::Close(
+                CandidateTerminalReason::HorizonExpired,
+                HORIZON_EXPIRED.to_string(),
+            ),
+            Ok(v2) => {
+                let note = scenario_note(record, view.market, &v2);
+                Step::AttachNoted(v2.scenario.facts, note)
+            }
+            Err(FactoryRefusal::CalendarUnknown { .. }) => Step::Wait,
+            Err(refusal) => structure_lost(refusal.code()),
+        };
     } else {
         let inputs = SetupInputs {
             market: view.market,
@@ -1394,6 +1474,10 @@ fn momentum(
         match step {
             Step::Wait => {}
             Step::Attach(facts) => plan.scenario_facts.push((id.clone(), facts, at)),
+            Step::AttachNoted(facts, note) => {
+                plan.scenario_facts.push((id.clone(), facts, at));
+                plan.scenario_notes.push(note);
+            }
             Step::Close(why, code) => plan.closes.push(PlannedClose {
                 candidate: id.clone(),
                 why,
@@ -1584,7 +1668,10 @@ fn compose_momentum(
     };
     match setup_scenario_v2(package.ir, record, &inputs, calendar) {
         Ok(scenario) if scenario.scenario.facts.expiry_at_ns <= now => ended(),
-        Ok(scenario) => Step::Attach(scenario.scenario.facts),
+        Ok(scenario) => {
+            let note = scenario_note(record, view.market, &scenario);
+            Step::AttachNoted(scenario.scenario.facts, note)
+        }
         Err(refusal) => Step::Close(
             CandidateTerminalReason::StructureLost,
             refusal.code().to_string(),

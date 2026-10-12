@@ -2879,7 +2879,7 @@ fn mom_slot(
     capability: &CapabilityId,
     timeframe: Timeframe,
     requirement: &NormalizedCapabilityRequirement,
-    record: &CandidateRecord,
+    _record: &CandidateRecord,
     scenario: &ScenarioEnvelope,
     ready_at_ns: i64,
     context: &Context<'_>,
@@ -2938,8 +2938,16 @@ fn mom_slot(
         };
         setup_entry::x_broken(&scenario, &held).map_err(kernel)?
     } else {
+        // The anchor's trigger bar (02's `MomentumAnchor::observed_at_ns`,
+        // frozen on the scenario): it may fire on that very bar.
+        let Some(observed) = coordinates.anchor_observed_at_ns() else {
+            return Err(refused(
+                "MOM_SCENARIO_INCOMPLETE",
+                format!("{identifier} on a scenario without its anchor"),
+            ));
+        };
         let width = interval_ns(timeframe).unwrap_or(60_000_000_000);
-        let anchor_bar_ns = record.created().occurred_at_ns() - width;
+        let anchor_bar_ns = observed - width;
         let cushion = i128::from(invalidation.raw()) - i128::from(hard_stop.raw());
         let atr_raw = i64::try_from(cushion * 1_000_000 / i128::from(cushion_ppm))
             .map_err(|_| refused("PLAYBOOK_ENTRY_REFUSED", "the ATR leaves i64"))?;

@@ -910,6 +910,15 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
         "avg_price": fixed(state.avg_price()),
         "cost_basis": fixed(state.cost_basis()),
         "stop": state.stop().map(fixed),
+        // The lot's entry-frozen invalidation line `X` (`manage.rs`
+        // `entry_structure_lo`, in the sidecar): the desk shows E / X / H.
+        "x": position
+            .sidecar
+            .get("entry_structure_lo")
+            .and_then(|value| {
+                serde_json::from_value::<stock_domain::numeric::Fixed>(value.clone()).ok()
+            })
+            .map(fixed),
         "initial_stop": state.initial_stop().map(fixed),
         "initial_risk_1r": fixed(state.initial_risk_1r()),
         "per_share_risk": state.per_share_risk().map(fixed),

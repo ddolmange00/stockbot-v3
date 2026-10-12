@@ -482,6 +482,11 @@ const BP: i128 = 10_000;
 /// 1.5~3.0 구간 0.5×").
 const RR_HALF_PPM: i128 = 500_000;
 
+/// How long before the regular session ends no new entry goes out
+/// (`SESSION_CLOSING`): the lead a working order is withdrawn with
+/// (`manage.rs` `ADD_CLOSE_LEAD_NS`, 60 s).
+pub const ENTRY_CLOSE_LEAD_NS: i64 = 60 * 1_000_000_000;
+
 /// `final_mult`'s clamp (`STRATEGY.md` §5-3).
 const MULT_MIN_PPM: i128 = 250_000;
 const MULT_MAX_PPM: i128 = 2_000_000;
@@ -741,6 +746,10 @@ pub struct InstrumentFacts {
     /// The calendar's session at the instant; `None` = the calendar has no
     /// verdict.
     pub session: Option<SessionState>,
+    /// The calendar's session [`ENTRY_CLOSE_LEAD_NS`] after the instant
+    /// (`None` = no verdict): a regular session ending inside it holds new
+    /// entries (`SESSION_CLOSING`).
+    pub session_after_lead: Option<SessionState>,
     /// The latest execution-critical market event
     /// (`TruthView::execution_market_event_ns`); `None` = none observed.
     pub last_market_event_ns: Option<i64>,
@@ -1563,6 +1572,33 @@ pub fn takes_starter(ir: &NormalizedStrategyIr, candidate: &CandidateId) -> bool
     }
 }
 
+/// A draft's place by its playbook card (STR-32 §0-2, 정민님 2026-10-13
+/// 03:2x "현금이 모자라면 등급 순, 같은 등급 안에서는 점수 순"): setup drafts
+/// before every other, then grade A → D (a draft without a card — PB-RET,
+/// PB-EVT, a draft whose facts are not usable — is the base grade B), then
+/// the higher score (none last). [`capital_order`] breaks what is left.
+fn grade_order(entry: &Prepared<'_>) -> (u8, u8, std::cmp::Reverse<u32>, bool) {
+    let class = u8::from(entry.setup.is_none());
+    let card = entry
+        .usable
+        .as_ref()
+        .ok()
+        .and_then(|usable| playbook_card(entry, usable.facts));
+    let grade = match card.as_ref().map_or(ScoreGrade::B, |card| card.card.grade) {
+        ScoreGrade::A => 0,
+        ScoreGrade::B => 1,
+        ScoreGrade::C => 2,
+        ScoreGrade::D => 3,
+    };
+    let score = card.as_ref().and_then(|card| card.card.score_ppm);
+    (
+        class,
+        grade,
+        std::cmp::Reverse(score.unwrap_or(0)),
+        score.is_none(),
+    )
+}
+
 /// A draft's place in the batch's capital order (module doc, "Capital
 /// priority"): the setup pairs the table ranks, by rank; then the setup pairs
 /// it does not, in catalog order; then every other draft. Ties — and every
@@ -1785,8 +1821,9 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
     // The capital order (module doc, "Capital priority"); a batch without a
     // setup draft is in entry-key order, as it always was.
     prepared.sort_by(|left, right| {
-        capital_order(left)
-            .cmp(&capital_order(right))
+        grade_order(left)
+            .cmp(&grade_order(right))
+            .then_with(|| capital_order(left).cmp(&capital_order(right)))
             .then_with(|| left.entry_key.cmp(&right.entry_key))
     });
     let mut keys = BTreeSet::new();
@@ -2565,6 +2602,16 @@ fn instrument_gate(
     let facts = usable.facts;
     let instrument = entry.instrument.as_str();
     match facts.session {
+        // The session's last minute (KR: before the closing call; US: before
+        // the close): an order sent now would be withdrawn at the next clock
+        // (`manage.rs` ENTRY_WINDOW_CLOSED, ec C2) — the session's own limit,
+        // feasibility under decision h, so it waits, said.
+        Some(SessionState::Regular) if facts.session_after_lead != Some(SessionState::Regular) => {
+            return safety(format!(
+                "SESSION_CLOSING: the regular session ends within {} s of {now} — no new entry rests into the close",
+                ENTRY_CLOSE_LEAD_NS / 1_000_000_000
+            ));
+        }
         Some(SessionState::Regular) => {}
         Some(session) => {
             return safety(format!(
@@ -3953,8 +4000,9 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
     }
     // The capital order, as `plan`'s (module doc, "Capital priority").
     prepared.sort_by(|left, right| {
-        capital_order(&left.1)
-            .cmp(&capital_order(&right.1))
+        grade_order(&left.1)
+            .cmp(&grade_order(&right.1))
+            .then_with(|| capital_order(&left.1).cmp(&capital_order(&right.1)))
             .then_with(|| left.1.entry_key.cmp(&right.1.entry_key))
     });
 

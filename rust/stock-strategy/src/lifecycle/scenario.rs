@@ -80,6 +80,9 @@ pub struct ScenarioFacts {
     /// STR-32 `PB-PULL`: the legs below the entry the V2 factory chose on
     /// evidence bands (`LegPlan::Bands`); empty otherwise.
     pub ladder_legs: Vec<Fixed>,
+    /// STR-32 `PB-MOM`: the anchor's trigger-bar completion (02's
+    /// `MomentumAnchor::observed_at_ns`); `None` otherwise.
+    pub anchor_observed_at_ns: Option<i64>,
 }
 
 /// Why no scenario was built.
@@ -197,6 +200,9 @@ pub fn on_candidate_ready(
     }
     if !facts.ladder_legs.is_empty() {
         coordinates = coordinates.with_ladder_legs(facts.ladder_legs.clone())?;
+    }
+    if let Some(at) = facts.anchor_observed_at_ns {
+        coordinates = coordinates.with_anchor_observed_at_ns(at)?;
     }
     let created_at_ns = candidate.created().decision_at_ns();
     if facts.expiry_at_ns <= created_at_ns {

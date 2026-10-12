@@ -96,6 +96,10 @@ pub struct ScenarioCoordinates {
     /// from the document when empty, as `structure_floor`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ladder_legs: Vec<Price>,
+    /// STR-32 `PB-MOM`: when the anchor's trigger bar completed (UTC ns) —
+    /// the bar the entry may fire on. Absent from the document when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor_observed_at_ns: Option<i64>,
 }
 
 /// Untrusted on-the-wire shape of [`ScenarioCoordinates`].
@@ -111,6 +115,8 @@ struct ScenarioCoordinatesWire {
     structure_floor: Option<Price>,
     #[serde(default)]
     ladder_legs: Vec<Price>,
+    #[serde(default)]
+    anchor_observed_at_ns: Option<i64>,
 }
 
 impl TryFrom<ScenarioCoordinatesWire> for ScenarioCoordinates {
@@ -128,10 +134,14 @@ impl TryFrom<ScenarioCoordinatesWire> for ScenarioCoordinates {
             None => coordinates,
             Some(floor) => coordinates.with_structure_floor(floor)?,
         };
-        if wire.ladder_legs.is_empty() {
-            Ok(coordinates)
+        let coordinates = if wire.ladder_legs.is_empty() {
+            coordinates
         } else {
-            coordinates.with_ladder_legs(wire.ladder_legs)
+            coordinates.with_ladder_legs(wire.ladder_legs)?
+        };
+        match wire.anchor_observed_at_ns {
+            None => Ok(coordinates),
+            Some(at) => coordinates.with_anchor_observed_at_ns(at),
         }
     }
 }
@@ -186,7 +196,29 @@ impl ScenarioCoordinates {
             expiry_at_ns,
             structure_floor: None,
             ladder_legs: Vec::new(),
+            anchor_observed_at_ns: None,
         })
+    }
+
+    /// The same coordinates with a `PB-MOM` anchor's trigger-bar completion
+    /// (positive). Fixed before entry like every coordinate.
+    pub fn with_anchor_observed_at_ns(self, at: i64) -> Result<ScenarioCoordinates, DomainError> {
+        if at <= 0 {
+            return Err(DomainError::InvalidField {
+                field: "scenario.coordinates.anchor_observed_at_ns".to_string(),
+                reason: "must be a positive timestamp".to_string(),
+            });
+        }
+        Ok(ScenarioCoordinates {
+            anchor_observed_at_ns: Some(at),
+            ..self
+        })
+    }
+
+    /// The `PB-MOM` anchor's trigger-bar completion; `None` for every other
+    /// scenario.
+    pub const fn anchor_observed_at_ns(&self) -> Option<i64> {
+        self.anchor_observed_at_ns
     }
 
     /// The same coordinates with the setup's structural level: the price the
