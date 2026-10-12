@@ -109,7 +109,7 @@ pub const PREVIEW_REFRESH_NS: i64 = 10 * 60 * 1_000_000_000;
 const PREVIEW_PASS: &str = "PASS";
 
 /// The kinds a row may state (module doc).
-pub const KINDS: [&str; 19] = [
+pub const KINDS: [&str; 20] = [
     "UNIVERSE_EXCLUDED",
     "ADD_BLOCK",
     "ESCALATION",
