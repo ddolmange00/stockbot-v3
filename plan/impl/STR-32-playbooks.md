@@ -57,6 +57,16 @@
 
 - `BOOK.IMBALANCE`(상위 5호가 매수/매도 잔량비), `BOOK.ASK_AT_LEVEL`(피벗 ±1틱 매도 잔량 변화), `EXEC.STRENGTH`(KR 체결강도), `EXEC.AGGRESSOR`(M1 매수·매도 주도 체결량)를 둔다. WS 를 받는 HOT 종목만 대상이다. 커널은 `stock_data::order_book` 을 재사용한다.
 - OPTIONAL capability 다. 없으면 Kleene unknown 으로 둔다(정상으로 둔갑시키지 않는다). v0 에서는 모든 트리거 결정 행에 값을 기록만 한다. 게이트 승격은 전방 측정 뒤다.
+- af 정정(10-12 23:5x)과 결정:
+  - a. `EXEC.STRENGTH`(거래소가 낸 CTTR 을 그대로 기록)와 `EXEC.AGGRESSOR`(계산값)는 order_book 재사용으로 만들 수 없다. CTTR 은 fields.rs 에 있지만 디코드되지 않는다. TradeSide 는 디코드되지만 M1 집계에서 버려진다.
+    - provider 디코드 → stock-stream 집계 → lake 스키마로 잇는 배관이 필요하다.
+    - AGGRESSOR 는 KRX 한정이다(NXT side 값 표 없음, US side [U]).
+  - b. `BOOK.ASK_AT_LEVEL` 은 지금 lake 로는 만들 수 없다. quotes.v2 는 최우선 호가와 5호가 합만 커밋한다.
+    - **결정(리드)**: 단계 전용 데이터셋 `kr_book_levels` 를 새로 둔다. HOT KR 종목, 10단계, 변경 시 또는 1초 표본, PIT.
+    - quotes.v2 스키마는 올리지 않는다.
+  - c. US 는 1단계 호가다(HDFSASP0, depth NULL). IMBALANCE·ASK_AT_LEVEL 은 KR 한정이고, US 는 Kleene unknown 이다.
+  - d. '기록 먼저'는 수집기 코드와 lake 스키마 변경이다. 그래서 수집기 재설치·재기동이 필요하고, 러너 릴리스와 별개인 리드 작업이다.
+  - 묶음: 4a CONFLUENCE(커널 `structure/confluence_mtf.rs` + derive 생산자, golden-first) → 4b IMBALANCE(quotes.v2 5호가 합 + `obi_from_depth`) + CTTR·AGGRESSOR 배관 → 4c `kr_book_levels`.
 
 ## 5. 판단 지연 목표
 
@@ -77,7 +87,7 @@
 | WP1 | c2 | c2-hot 빌드·시험: 발굴 틱 시나리오 부착·HOT 순위·문구·run 봉인(SB-33) | 없음(코드 준비됨) |
 | WP2 | c2 | **배관만**. 새 패키지 버전의 entry 에 키 둘을 둔다: `entry.price_tf = "M1"`(가격 조건) · `entry.confirm_tf = "M5"`(확인 커널 입력, M1 롤업). `entry.trigger_tf` 는 관리 격자 TF 로 의미를 좁힌다(스윙 M15). `anticipatory_observation_tf = trigger_tf` 는 그대로다. 컴파일 규칙: price_tf ≤ trigger_tf, confirm_tf 는 price_tf 의 배수이면서 ≤ trigger_tf. M1·M5 lane 은 HOT 후보에만 둔다(bar_lanes 에 M5 추가, OHLCV.M5 바인딩·신선도, deploy init·shadow_config 골든). 지연 필드 `fact_at_ns`·`decided_at_ns`·`order_at_ns` 는 CAPITAL_DECISION·no-trade(record_json 옵션 필드)·Armed/EntryIntent 링크에 넣는다. 조건 의미 변경은 WP3 에서 패키지 새 버전과 함께 한다. 옛 버전은 M15 의미 그대로 | WP1 |
 | WP3 | 02 = 커널, c2 = 러너 쪽 | 02: `stock_data::confirm` 순수 커널(M5 롤업은 `resample` 재사용, reclaim·higher_low·failed_breakout·retest_hold·volume_climax)과 골든(합성 + 10-12 KR M1 실표본), 서명과 문서를 먼저 낸다. c2: 공장 V2 4변형 + 플레이북 트리거 표 + 패키지 새 버전(S03S·S04·S04R·S06·S09·S10) | 커널은 의존 없음, 러너 쪽은 WP2 |
-| WP4 | af | `STRUCTURE.CONFLUENCE` 커널·사실 생산자(W1·D1·H1) + §4 호가·체결 사실(HOT·WS) | 병렬 가능 |
+| WP4 | af | 4a `STRUCTURE.CONFLUENCE`(confluence_mtf.rs, 기존 근거 수집 함수 + level_confluence 규칙 0.5 ATR·MIN_COUNT 2 를 W1·D1·H1 로, derive 생산자, abi IDS·골든·schema 같은 커밋) → 4b IMBALANCE·CTTR·AGGRESSOR 배관 → 4c kr_book_levels (§4) | 병렬 가능(슬롯은 단독) |
 | WP5 | 02 | 장중 발굴 원천 확인(KIS 순위 API·수집기) → 스냅샷 lake 적재 → `INTRADAY_MOMENTUM_V1` + S11 패키지 + PM-MOM. 10-12 급등 13종목 재생 측정 | WP2 |
 | WP6 | c2 | PM-PULL·PM-BRK·PM-MOM 관리 변형(본절·트레일 TF·불타기 1회, 사다리 불변식 유지) | WP3 |
 | WP7 | 02 | L0 태그(W1·D1 구조·국면·섹터 순위·폭) = candidate_tags 새 계열 `l0_context`. 게이트가 아니고, 자기 FDR 계열, 규칙 버전을 올린다. 트리거·no_trade 행은 태그를 복제하지 않고 후보 키로 조인한다(WP2 결정 필드) | 없음(CONFLUENCE 를 읽지 않음) |
