@@ -60,3 +60,9 @@
 ## 변경 기록
 
 - v1 2026-10-12 — 초안(값 계산 전).
+- v1.1 2026-10-12(값 계산 전, b6 읽기 전용 조사) — Q4 의 접수 시각 원천: `poll_adverse_disclosures.py` 가 응답 수신 시각을 `available_at_ns`(EXACT)로
+  lake `events/market=KR/source=dart_list_poll` 에 쓰는 코드는 이미 있다. 예약 작업 `\STOCK\STOCK Data runner_inputs disclosures_kr` 가 Disabled ·
+  실행 이력 0 이라 데이터가 0 이다. Q4 전방 측정의 전제 = ① 그 작업이 켜지고 ② 대상이 전 종목(`--all-listed`, 래퍼에 phase 추가 필요)이며 ③ 시간창이 20:00
+  까지(지금 07:00~19:00) — 셋 다 운영 승인 사항(리드). **Q4 의 전방 구간은 이 셋이 갖춰진 첫 날부터** 센다. 보유·대기 종목만 폴하는 동안 쌓인 행은 Q4 에서
+  모집단이 달라 쓰지 않는다. (참고: 앞서 적은 'lake events KR 2026 dart_ds005 3,054행'은 옛 레이아웃 파티션 `events/market=KR/period=2026` 의 수이고,
+  현재 레이아웃 `source=dart_ds005/period=2026` 은 4,170행이라는 작업자 보고가 있다 — Q4 는 이 수와 무관.)
