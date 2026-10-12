@@ -27,7 +27,21 @@
 - `c2-sb40` 1dcaeca9: 옛 WIP다. 같은 내용이 기준에 0bcf7dfd·123f7407로 다시 들어 있다.
 - `wk/2a-paper-one-name`: 모의 도구, 별도 빌드(리드).
 
-## 2. 병합 순서와 예상 충돌 (05:2x, 기준 8970b3c7로 다시 돌림)
+## 2. 병합 순서와 예상 충돌 (06:1x, 기준 **01457adb**로 다시 돌림)
+
+**기준 갱신 (c2 06:1x)**: `c2-wp3` **01457adb** = 8970b3c7 + 3커밋. 미빌드다.
+- 103ab128: US 뷰의 가격 조건과 확인 레인은 SB-47 전까지 trigger_tf(M15)를 읽는다. U5 판 6개의 OHLCV.M1·M5는 optional이다. hot_set은 US 후보를 trigger TF로 잰다. 규칙 `playbook-entry.2026-10-13.2`.
+- de35b158: WP6 1부(playbook::pm 규칙 표·raise 커널. manage.rs 연결 전이라 동작 변화 없음).
+- 01457adb: 경계 시험 `runner_setups` `a_missing_m1_leaves_only_that_candidate_unjudged`.
+  - c2 주의: S03S 1.2.0은 optional `STRUCTURE.CONFLUENCE`를 선언하는데, 시험 ROUTES에 그 경로가 없다. 부트가 이를 거부하면 이 시험이 깨진다. 파일:줄을 c2에 보낸다.
+- 다시 돌린 결과는 같다:
+  - 기준+본선 깨끗;
+  - wp5 26893bc1 충돌 2파일(plan.rs 2곳, runner.rs 1곳);
+  - regvol 3파일;
+  - 나머지(af 032ab1d0, kisq2, sb31, sb43, sb50, ec, G-01, desk-runner-gate, 5a-brief ecd7fc3d)는 깨끗하다.
+
+(아래 표는 05:2x 판이다. 기준 이름만 01457adb로 읽는다.)
+
 
 기준 `c2-wp3` **8970b3c7**(c2 05:1x): be68f8c0 + af `wk/af-wp4a` 4ec67ab4. c2가 structure/mod.rs 충돌을 정리했다.
 - 따라서 af-wp4a 단계는 빠진다. af-wp4a 머리 = 4ec67ab4, 기준 밖 0커밋.
