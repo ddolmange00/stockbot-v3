@@ -98,7 +98,7 @@ static ACC_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
 /// S03S as the repository ships it (`strategies/packages`, WP-F).
 static S03S_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
     verified(include_str!(
-        "../../../strategies/packages/S03S_SWING_PULLBACK_BUY/1.0.0/strategy.toml"
+        "../../../strategies/packages/S03S_SWING_PULLBACK_BUY/1.1.0/strategy.toml"
     ))
 });
 
@@ -331,6 +331,7 @@ fn trigger_floored(
         pin,
         decision,
         links: vec![root, middle, leaf],
+        notes: Vec::new(),
     };
     (draft, record)
 }
@@ -3309,10 +3310,10 @@ fn setup_case(at: i64) -> Case {
     case
 }
 
-/// The row of `setup` on `timing` in S03S 1.0.0.
+/// The row of `setup` on `timing` in S03S 1.1.0.
 fn s03s_row(setup: &str, timing: Timing) -> PriorityRow {
     priority_table()
-        .row("S03S_SWING_PULLBACK_BUY@1.0.0", setup, timing)
+        .row("S03S_SWING_PULLBACK_BUY@1.1.0", setup, timing)
         .cloned()
         .expect("the table ranks the pair")
 }

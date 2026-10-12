@@ -418,8 +418,8 @@ impl Fixture {
     fn s03s(picks: &[Pick]) -> Fixture {
         Fixture::of(
             (
-                "S03S_SWING_PULLBACK_BUY/1.0.0",
-                "S03S_SWING_PULLBACK_BUY@1.0.0",
+                "S03S_SWING_PULLBACK_BUY/1.1.0",
+                "S03S_SWING_PULLBACK_BUY@1.1.0",
             ),
             picks,
         )
@@ -1105,7 +1105,7 @@ fn priority_table() -> SetupPriorityTable {
 fn s03s_t4(setup: &str) -> (i64, i64) {
     let table = priority_table();
     let row = table
-        .row("S03S_SWING_PULLBACK_BUY@1.0.0", setup, Timing::LimitAtLine)
+        .row("S03S_SWING_PULLBACK_BUY@1.1.0", setup, Timing::LimitAtLine)
         .unwrap_or_else(|| panic!("the table ranks {setup} on T4"));
     (i64::from(row.rank), i64::from(row.max_concurrent))
 }
@@ -2001,7 +2001,7 @@ fn setup_cap_reached_denies() {
     let table = edited_table(|document| {
         for row in document["rows"].as_array_mut().expect("rows") {
             if row["setup"] == "C4_SUPPORT_ZONE"
-                && row["package"] == "S03S_SWING_PULLBACK_BUY@1.0.0"
+                && row["package"] == "S03S_SWING_PULLBACK_BUY@1.1.0"
             {
                 row["max_concurrent"] = json!(1);
             }
@@ -2348,7 +2348,7 @@ fn replay_identical_with_pinned_priority_table() {
 
     let swapped = edited_table(|document| {
         for row in document["rows"].as_array_mut().expect("rows") {
-            if row["package"] != "S03S_SWING_PULLBACK_BUY@1.0.0" {
+            if row["package"] != "S03S_SWING_PULLBACK_BUY@1.1.0" {
                 continue;
             }
             if row["setup"] == "C3_SMA50_FIRST_TOUCH" {
@@ -2852,8 +2852,8 @@ fn s04_1_4_0_decisions_unchanged() {
     let alone = Fixture::s04_breakout(&[S04_BREAKOUT]).taping(breakout_tape());
     let beside = Fixture::s04_breakout(&[S04_BREAKOUT, c4])
         .with((
-            "S03S_SWING_PULLBACK_BUY/1.0.0",
-            "S03S_SWING_PULLBACK_BUY@1.0.0",
+            "S03S_SWING_PULLBACK_BUY/1.1.0",
+            "S03S_SWING_PULLBACK_BUY@1.1.0",
         ))
         .taping(breakout_tape());
     let (alone_rig, alone_decided) = breakout_run(&lake.0, alone);

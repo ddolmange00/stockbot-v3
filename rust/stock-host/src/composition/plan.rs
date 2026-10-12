@@ -117,6 +117,21 @@
 //! `conditional_claim` and `planned_rungs_ladder`. Only a T2 pair takes a
 //! starter (§4 table, [`takes_starter`]).
 //!
+//! A pair a `SWING_PM_V5` ladder profile governs in the account's market
+//! (`plan/impl/STR-31-setups.md` v1.15 §4 'C3 profile', 정민님 2026-10-12 —
+//! first C3 in KR) is sized by [`size_profile_ladder`] instead: the same
+//! prices, money weights (C3 1:2:2, quantities rising downwards), the planned
+//! loss `L` = the base × `loss_pct` in place of the 1R — no §5-3 axis, no
+//! reward/risk, no macro dial — within the profile's notional cap and ADV 1 %,
+//! gate 4 at the profile's stop-width cap. The ATR of the leg-gap rule is the
+//! scenario's own (its cushion `X − H` ÷ `hard_stop_cushion_atr`, the factory's
+//! ATR rounded up to the tick), so the legs are a pure function of the frozen
+//! `(E, X, H)`. The lot's budget is the plan's planned loss
+//! ([`LadderOrigin::Profile`]); the capital link adds `ladder_profile_loss`,
+//! `ladder_profile_unit` and, when they bound it, `ladder_notional_capped` /
+//! `ladder_order_capped`. Legs 2–3 take nothing from new entries' cash (v1.15-b
+//! rule 3).
+//!
 //! # Capital priority
 //!
 //! 정민님 2026-10-11: capital goes by measured per-setup expectancy, a
@@ -413,15 +428,16 @@ use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
 use stock_strategy::lifecycle::CandidateRegistry;
-use stock_strategy::policy_params::position_policy_params;
+use stock_strategy::policy_params::{LadderProfile, position_policy_params};
 use stock_strategy::registry::policy::{
     DiscoveryKind, DiscoveryRule, EntryArchetype, X_MODEL_TRANCHE,
 };
 use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{
     ApproachSide, InvalidationLadderInput, LadderGeometry, LadderRefusal, SETUP_LADDER_PAIRS,
-    SetupLadderInput, StarterFacts, StarterGrade, StarterLadderInput, decide_starter, main_leg_qty,
-    plan_invalidation_ladder, plan_setup_ladder, plan_starter_ladder,
+    ProfileLadderInput, SetupLadderInput, StarterFacts, StarterGrade, StarterLadderInput,
+    decide_starter, main_leg_qty, plan_invalidation_ladder, plan_profile_ladder, plan_setup_ladder,
+    plan_starter_ladder,
 };
 
 use super::disclosure::DisclosureGate;
@@ -1334,6 +1350,10 @@ struct SetupDraft {
     /// The pair enters by the setup ladder (`SETUP_LADDER_PAIRS`: C4 · D2 ·
     /// D3 on T4, [`size_setup_ladder`]).
     ladder: bool,
+    /// The ladder profile governing the pair in the account's market, with the
+    /// package's `hard_stop_cushion_atr` (ppm) the scenario's ATR is read
+    /// back from ([`size_profile_ladder`]); `None` = no profile.
+    profile: Option<(LadderProfile, u32)>,
     /// The row of the pair in this package, measured under the package's own
     /// stop-width cap and PM axis; `None` = `priority_row_missing`.
     row: Option<PriorityRow>,
@@ -1434,6 +1454,11 @@ fn setup_draft(
         catalog,
         archetype: rule.entry_archetype(),
         ladder: SETUP_LADDER_PAIRS.contains(&(setup, timing)),
+        profile: position_policy_params(ir).ok().and_then(|params| {
+            let profile = *params.profile_for(setup, timing, input.account.account.market())?;
+            let cushion = params.invalidation_model()?.hard_stop_cushion_atr_ppm();
+            Some((profile, cushion))
+        }),
         row,
     }))
 }
@@ -2706,6 +2731,9 @@ fn size(
     stop: Price,
     risk_bp: u32,
 ) -> Judged {
+    if let Some((profile, cushion_ppm)) = entry.setup.as_ref().and_then(|setup| setup.profile) {
+        return size_profile_ladder(entry, usable, input, base, stop, &profile, cushion_ppm);
+    }
     if entry.setup.as_ref().is_some_and(|setup| setup.ladder) {
         return size_setup_ladder(entry, usable, input, base, stop, risk_bp);
     }
@@ -3069,6 +3097,196 @@ fn size_setup_ladder(
     }))
 }
 
+/// [`size`] for a ladder-profile pair (module doc, "Setup entries";
+/// `plan/impl/STR-31-setups.md` v1.15 §4 'C3 profile' rules 1–4):
+/// [`plan_profile_ladder`] over the scenario's frozen `E`, `X` and `H`, its
+/// ATR read back from the cushion (`(X − H) ÷ cushion`), the planned loss
+/// `L` = `base × loss_pct`, the profile's notional cap and ADV 1 %. Gate 4 is
+/// the profile's stop-width cap. No §5-3 axis, reward/risk or macro dial
+/// scales `L` — the axes are still read and stamped as evidence. The request
+/// is the first tranche, a `DAY` limit at `E`; the legs ride on the lot
+/// ([`LadderOrigin::Profile`]), whose budget is the plan's planned loss.
+#[allow(clippy::too_many_arguments)]
+fn size_profile_ladder(
+    entry: &Prepared<'_>,
+    usable: &Usable<'_>,
+    input: &PlanInput<'_>,
+    base: i64,
+    stop: Price,
+    profile: &LadderProfile,
+    cushion_ppm: u32,
+) -> Judged {
+    let refuse = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Size, reason, condition)))
+    };
+    let refuse_liquidity = |reason: NoTradeReason, condition: String| {
+        Ok(Err(entry.refusal(Gate::Liquidity, reason, condition)))
+    };
+    let facts = usable.facts;
+    let market = input.account.account.market();
+    let coordinates = entry.draft.scenario.coordinates();
+    let line = coordinates.entry();
+    let Some(x) = coordinates.structure_floor() else {
+        return refuse(
+            NoTradeReason::SafetyDeny,
+            "NO_INVALIDATION_LINE: a profile ladder is planned between its scenario's E and X \
+             (plan/impl/STR-31-setups.md v1.15 §4)"
+                .to_owned(),
+        );
+    };
+    let pair_cap = XModel {
+        cap_ppm: profile.stop_width_cap_ppm(),
+    };
+    if let Some(condition) = x_width_refusal(line, stop, pair_cap) {
+        return refuse(NoTradeReason::SafetyDeny, condition);
+    }
+    let line_raw = i128::from(line.raw());
+    let base = i128::from(base);
+    let cap = base * i128::from(profile.notional_cap_ppm()) / PPM;
+    if cap / line_raw < 1 {
+        return refuse_liquidity(
+            NoTradeReason::CapitalDeny,
+            format!(
+                "the profile's notional cap {cap} is below one share at {}",
+                line.raw()
+            ),
+        );
+    }
+    let adv_cap = facts
+        .adv_turnover
+        .map(|adv| i128::from(adv.raw()) * i128::from(ADV_PARTICIPATION_BP) / BP);
+    if let Some(order_cap) = adv_cap
+        && order_cap / line_raw < 1
+    {
+        return refuse_liquidity(
+            NoTradeReason::LiquidityDeny,
+            format!(
+                "{ADV_PARTICIPATION_BP} bp of ADV is {order_cap}, below one share at {}",
+                line.raw()
+            ),
+        );
+    }
+    // The scenario's ATR: the factory put `H = X − ⌈cushion × ATR⌉`.
+    let cushion = i128::from(x.raw()) - i128::from(stop.raw());
+    if cushion <= 0 || cushion_ppm == 0 {
+        return Err(internal("a profile scenario without a positive cushion"));
+    }
+    let atr = cushion * PPM / i128::from(cushion_ppm);
+    let context = context_axes(facts)?;
+    let loss = base * i128::from(profile.loss_ppm()) / PPM;
+    let plan = match plan_profile_ladder(&ProfileLadderInput {
+        market,
+        entry: line,
+        invalidation: x,
+        hard_stop: stop,
+        atr,
+        weights: profile.amount_weights(),
+        min_leg_gap_atr_ppm: profile.min_leg_gap_atr_ppm(),
+        loss_budget: loss,
+        notional_cap: cap,
+        order_cap: adv_cap,
+        cash: None,
+    }) {
+        Ok(plan) => plan,
+        Err(refusal) => {
+            let reason = match refusal {
+                LadderRefusal::NoShares => NoTradeReason::CapitalDeny,
+                _ => NoTradeReason::SafetyDeny,
+            };
+            return Ok(Err(entry.refusal(
+                Gate::Size,
+                reason,
+                format!(
+                    "{}: no profile ladder for L {loss} from E {} over X {} and H {}",
+                    refusal.code(),
+                    line.raw(),
+                    x.raw(),
+                    stop.raw()
+                ),
+            )));
+        }
+    };
+    if let Some(condition) = spread_refusal(facts.quote) {
+        return refuse_liquidity(NoTradeReason::LiquidityDeny, condition);
+    }
+    let ladder = &plan.ladder;
+    let Some((head, legs)) = ladder.tranches.split_first() else {
+        return Err(internal("a profile ladder without a tranche"));
+    };
+    let qty = i128::from(head.qty);
+    let scale = input.account.snapshot.scale();
+    let money = |raw: i128| -> Result<Money, PlanError> {
+        Money::new(i64::try_from(raw).map_err(internal)?, scale).map_err(internal)
+    };
+    let mut rungs = Vec::with_capacity(legs.len());
+    let mut conditional_claim: i128 = 0;
+    for (position, leg) in legs.iter().enumerate() {
+        conditional_claim += i128::from(leg.qty) * i128::from(leg.price.raw());
+        rungs.push(PlannedRung {
+            id: format!("leg{}", position + 2),
+            kind: RungKind::Ladder,
+            price: leg.price,
+            qty: Qty::new(leg.qty, 0).map_err(internal)?,
+        });
+    }
+    let notional = qty * line_raw;
+    let fee_budget = money(fee_budget(notional, qty, &input.policy.fees))?;
+    let sector = match &facts.sector {
+        Some(sector) => sector.clone(),
+        None => SectorId::new(UNCLASSIFIED_SECTOR).map_err(internal)?,
+    };
+    let mut numbers = vec![
+        ("x_line", i128::from(x.raw()), x.scale()),
+        ("planned_qty", i128::from(ladder.planned_qty), 0),
+        ("planned_notional", ladder.planned_notional, scale),
+        ("planned_risk", ladder.planned_risk, scale),
+        ("conditional_claim", conditional_claim, scale),
+        (
+            "planned_rungs_ladder",
+            i128::try_from(legs.len()).map_err(internal)?,
+            0,
+        ),
+        ("ladder_profile_loss", loss, scale),
+        ("ladder_profile_unit", plan.unit, scale),
+    ];
+    if plan.notional_capped {
+        numbers.push(("ladder_notional_capped", 1, 0));
+    }
+    if plan.order_capped {
+        numbers.push(("ladder_order_capped", 1, 0));
+    }
+    Ok(Ok(Sized {
+        qty: i64::try_from(qty).map_err(internal)?,
+        limit: head.price,
+        sector,
+        budget_1r: i64::try_from(ladder.planned_risk).map_err(internal)?,
+        final_mult_ppm: i64::try_from(PPM).map_err(internal)?,
+        axes: context.numbers,
+        evidence: context.evidence,
+        requested: money(notional + i128::from(fee_budget.raw()))?,
+        exposure: money(notional)?,
+        loss: money(qty * (line_raw - i128::from(stop.raw())))?,
+        fee_budget,
+        adv_cap_qty: adv_cap
+            .map(|order_cap| i64::try_from(order_cap / line_raw).map_err(internal))
+            .transpose()?,
+        spread_unobserved: facts.quote.is_none(),
+        vi_unobserved: vi_unobserved(facts.vi),
+        designation_unobserved: designation_unobserved(&facts.designation),
+        ladder: Some(Box::new(LadderSized {
+            plan: StarterPlan {
+                budget_1r: money(ladder.planned_risk)?,
+                rungs,
+                origin: LadderOrigin::Profile {
+                    leg_ttl_sessions: profile.leg_ttl_sessions(),
+                },
+            },
+            tranches: u8::try_from(ladder.tranches.len()).map_err(internal)?,
+            numbers,
+        })),
+    }))
+}
+
 /// The spread gate: a quote wider than [`MAX_SPREAD_BP`] of its mid.
 pub(super) fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
     let quote = quote?;
@@ -3416,6 +3634,7 @@ pub fn starter_draft(
         pin,
         decision,
         links,
+        notes: Vec::new(),
     })
 }
 
@@ -4603,6 +4822,11 @@ fn capital_link(
         numbers.push(number(label, *raw, *scale)?);
     }
     numbers.extend(setup);
+    // The scan's notes of the decision (STR-31 v1.15-b: a T4 fire's
+    // `setup_press` / `setup_hold_unjudged`).
+    for (label, raw) in &entry.draft.notes {
+        numbers.push(number(label, *raw, 0)?);
+    }
     link(
         entry,
         StepKind::CapitalDecision,

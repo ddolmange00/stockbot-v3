@@ -286,6 +286,7 @@ fn a_live_order_or_unknown_truth_refuses_the_rebase() {
             ordering: key(2),
             tranche_idx: 0,
             order_id: order("add-1"),
+            max_qty: None,
         },
     );
     assert!(matches!(

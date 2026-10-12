@@ -1556,6 +1556,7 @@ fn trigger_draft(at: i64) -> EntryIntentDraft {
         pin,
         decision,
         links: vec![root, middle, leaf],
+        notes: Vec::new(),
     }
 }
 

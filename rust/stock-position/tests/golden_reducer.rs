@@ -17,6 +17,7 @@ use stock_domain::numeric::{Money, Price, Qty};
 use stock_domain::package::PositionPin;
 use stock_domain::quality::Quality;
 use stock_domain::time::{Deadline, DeadlineClass, MissPolicy, OrderingKey};
+use stock_position::LadderQuantities;
 use stock_position::{
     BrokerTruth, ExitReason, FillId, HoldPolicy, Invariant, KillState, LadderRung, OrderId,
     PlannedLadder, PolicyContext, PositionError, PositionEvent, PositionIntent, PositionOpen,
@@ -186,6 +187,7 @@ fn add_event(seq: u64, idx: usize, order_id: &str) -> PositionEvent {
         ordering: key(seq),
         tranche_idx: idx,
         order_id: order(order_id),
+        max_qty: None,
     }
 }
 
@@ -4191,4 +4193,102 @@ fn p1_astra_a_counted_list_that_omits_an_applied_fill_freezes_the_book() {
     .expect("settled");
     assert_eq!(silent.reason, ReasonCode::Reconciled);
     assert_ne!(silent.next.phase(), PositionPhase::UnknownRecovery);
+}
+
+/// STR-31 v1.15-b rule 3 (`PositionEvent::AddRequested::max_qty`): a ceiling
+/// only lowers a planned leg — above the reducer's own size it changes
+/// nothing, and a ceiling of zero shares is no add.
+#[test]
+fn a_max_qty_ceiling_only_lowers_the_leg() {
+    let capped = |max: i64| PositionEvent::AddRequested {
+        ordering: key(2),
+        tranche_idx: 0,
+        order_id: order("o-C1"),
+        max_qty: Some(shares(max)),
+    };
+    let four = step(&ten_share_lot(), capped(4), &ctx()).expect("a capped add");
+    assert_eq!(add_qty(&four), 4);
+    assert_eq!(status_of(&four.next, "C1"), RungStatus::Working);
+    let loose = step(&ten_share_lot(), capped(25), &ctx()).expect("a loose ceiling");
+    assert_eq!(add_qty(&loose), 10, "the leg's planned shares still bind");
+    assert!(matches!(
+        step(&ten_share_lot(), capped(0), &ctx()),
+        Err(PositionError::NoAddQuantity(_))
+    ));
+}
+
+/// STR-31 v1.15 rule 2 (lead 46, 2026-10-12): a ladder whose quantities rise
+/// downwards is a plan only when frozen `DECLARED_RISING`; the mark keeps the
+/// price order and travels with the document, and a plan without it writes
+/// exactly the document it wrote before the mark existed.
+#[test]
+fn a_rising_ladder_needs_the_declared_mark_and_keeps_it_on_the_wire() {
+    let rising = || {
+        vec![
+            rung("L1", RungKind::Ladder, 9_800, 10),
+            rung("L2", RungKind::Ladder, 9_600, 20),
+        ]
+    };
+    assert!(PlannedLadder::new(rising()).is_err(), "non-increasing by default");
+    let declared = PlannedLadder::with_quantities(rising(), LadderQuantities::DeclaredRising)
+        .expect("a declared rising plan");
+    assert_eq!(declared.quantities(), LadderQuantities::DeclaredRising);
+    assert!(
+        PlannedLadder::with_quantities(
+            vec![
+                rung("L1", RungKind::Ladder, 9_600, 10),
+                rung("L2", RungKind::Ladder, 9_800, 20),
+            ],
+            LadderQuantities::DeclaredRising,
+        )
+        .is_err(),
+        "prices still strictly descend"
+    );
+    let wire = serde_json::to_value(&declared).expect("the plan's document");
+    assert_eq!(wire["quantities"], "DECLARED_RISING");
+    let restored: PlannedLadder = serde_json::from_value(wire.clone()).expect("restored");
+    assert_eq!(restored, declared);
+    let mut unmarked = wire;
+    unmarked
+        .as_object_mut()
+        .expect("an object")
+        .remove("quantities");
+    assert!(
+        serde_json::from_value::<PlannedLadder>(unmarked).is_err(),
+        "rising quantities without the mark are refused on restore"
+    );
+    let plain = PlannedLadder::new(vec![
+        rung("L1", RungKind::Ladder, 9_800, 20),
+        rung("L2", RungKind::Ladder, 9_600, 10),
+    ])
+    .expect("a non-increasing plan");
+    let plain_wire = serde_json::to_value(&plain).expect("its document");
+    let keys: Vec<&String> = plain_wire.as_object().expect("an object").keys().collect();
+    assert_eq!(keys, vec!["rungs"], "no mark at the default");
+    assert_eq!(
+        serde_json::from_value::<PlannedLadder>(plain_wire).expect("restored"),
+        plain
+    );
+}
+
+/// The mark does not loosen the frozen 1R: a rising plan's legs are still
+/// sized against what the budget has left.
+#[test]
+fn a_rising_plan_still_sizes_legs_inside_the_frozen_budget() {
+    let state = lot(
+        60_000,
+        PlannedLadder::with_quantities(
+            vec![
+                rung("L1", RungKind::Ladder, 9_800, 50),
+                rung("L2", RungKind::Ladder, 9_600, 80),
+            ],
+            LadderQuantities::DeclaredRising,
+        )
+        .expect("plan"),
+        130,
+        Sleeve::Swing,
+    );
+    let t = step(&state, add_event(2, 0, "o-L1"), &ctx()).expect("ladder add accepted");
+    assert!(add_qty(&t) <= 50);
+    assert!(t.next.total_committed_risk().expect("risk").raw() <= 60_000);
 }

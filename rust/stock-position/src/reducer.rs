@@ -245,8 +245,9 @@ fn apply_mechanical(
         PositionEvent::AddRequested {
             tranche_idx,
             order_id,
+            max_qty,
             ..
-        } => on_add_requested(state, *tranche_idx, order_id),
+        } => on_add_requested(state, *tranche_idx, order_id, *max_qty),
         PositionEvent::PyramidRequested {
             rung_id,
             limit,
@@ -586,7 +587,7 @@ fn rebase_prices(state: &PositionState, factor: QtyFactor) -> Result<PositionSta
         .iter()
         .map(|rung| rung.rebased(factor))
         .collect::<Result<Vec<_>, _>>()?;
-    let ladder = PlannedLadder::new(rungs).map_err(|_| {
+    let ladder = PlannedLadder::with_quantities(rungs, state.ladder().quantities()).map_err(|_| {
         PositionError::RebaseRefused("the re-based ladder no longer fits its price grid")
     })?;
     let mut next = state.with_stops(stop, initial).with_ladder(ladder);
@@ -1011,6 +1012,7 @@ fn on_add_requested(
     state: &PositionState,
     tranche_idx: usize,
     order_id: &OrderId,
+    max_qty: Option<Qty>,
 ) -> Result<Mechanical, PositionError> {
     refuse_if_closed(state)?;
     refuse_if_unknown(state)?;
@@ -1126,6 +1128,19 @@ fn on_add_requested(
             }
             Qty::new(n_max.min(rung.planned_qty().raw()), 0)?
         }
+    };
+    // The caller's ceiling (`PositionEvent::AddRequested::max_qty`, a leg
+    // short of cash — STR-31 v1.15-b rule 3) only lowers the order.
+    let add_qty = match max_qty {
+        Some(cap) if cap.raw() < add_qty.raw() => {
+            if cap.raw() < 1 {
+                return Err(PositionError::NoAddQuantity(
+                    NoEntryReason::RiskBudgetBelowOneShare,
+                ));
+            }
+            cap
+        }
+        _ => add_qty,
     };
 
     let progress = OrderProgress::submitted(order_id.clone(), add_qty)?;

@@ -761,6 +761,7 @@ fn lot_with_working_rung() -> PositionState {
             ordering: key(2),
             tranche_idx: 0,
             order_id: order("o-C1"),
+            max_qty: None,
         },
     )
 }
@@ -1248,6 +1249,7 @@ fn an_add_is_refused_while_a_full_exit_is_in_force_and_taken_once_it_ends() {
         ordering: key(seq),
         tranche_idx: 0,
         order_id: order("o-C1"),
+        max_qty: None,
     };
     let blocked = PositionError::InvariantViolated(Invariant::ExitNewRiskBlocked);
 
