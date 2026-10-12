@@ -6561,15 +6561,19 @@ impl Runner {
         let from =
             stock_data::calendar::local_datetime(start, stock_data::calendar::market_tz(market))
                 .date_naive();
-        let sec = if market == MarketId::Us {
-            self.lake_inputs.sec_filings(instrument, now_ns)
+        let (sec, receipts) = if market == MarketId::Us {
+            (
+                self.lake_inputs.sec_filings(instrument, now_ns),
+                self.lake_inputs.sec_receipts(instrument, now_ns),
+            )
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         match disclosure::news_window(
             self.derivation.as_ref().map(Derivation::acc_inputs),
             &self.polled_of(market, instrument, now_ns),
             &sec,
+            &receipts,
             self.composition.boot.calendar(market),
             market,
             instrument,

@@ -120,6 +120,10 @@ pub const POLL_SOURCE_KR: &str = "dart_list_poll";
 /// The SEC filings' source family (`stockbot_io.providers.us.sec_events`: the US 300 s poll
 /// and the universe backfill, one normaliser) — read for its 8-Ks (SB-54).
 pub const SEC_SOURCE_US: &str = "sec_edgar";
+/// The filers' SEC fetch receipts (af `sec_fetch_receipts.v1`, SB-54).
+const SEC_RECEIPTS_DATASET: &str = stock_domain::canonical::SEC_FETCH_RECEIPTS_DATASET;
+/// US days of receipts read: a window's last closed session is at most a few days back.
+pub const RECEIPT_DAYS: u32 = 5;
 /// The macro schedule's source family (`stockbot_io.jobs.ingest_macro_schedule`).
 pub const MACRO_SOURCE: &str = "macro_releases";
 /// The `kr_status` feature set.
@@ -359,6 +363,21 @@ struct Polled {
     revision: u32,
 }
 
+/// One SEC `submissions` read of a filer (`sec_fetch_receipts.v1`, SB-54): what it covered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecReceipt {
+    /// Immutable identity.
+    pub receipt_id: String,
+    /// When the response was received.
+    pub fetched_at_ns: i64,
+    /// The oldest acceptance in `filings.recent`; `None` = the list was empty.
+    pub recent_from_ns: Option<i64>,
+    /// Older filings sit in pages the read did not open.
+    pub truncated: bool,
+    /// Our commit of it: usable from then on.
+    pub knowable_ns: i64,
+}
+
 /// What one market holds.
 #[derive(Default)]
 struct MarketInputs {
@@ -366,6 +385,8 @@ struct MarketInputs {
     features: HashMap<String, BTreeMap<String, Vec<Observation>>>,
     /// master id → its polled filings.
     polled: HashMap<String, Vec<Polled>>,
+    /// master id → its SEC fetch receipts (US, SB-54).
+    receipts: HashMap<String, Vec<SecReceipt>>,
     /// master id → `scan_setup` runs by `ts_ns` (module doc, "Scan setup facts").
     setups: HashMap<String, BTreeMap<i64, SetupRun>>,
     /// The market's committed symbol master (module doc, "Identity").
@@ -511,6 +532,11 @@ impl LakeInputs {
         for &market in markets {
             if market == MarketId::Kr
                 && let Err(problem) = self.refresh_polled(now_ns)
+            {
+                problems.push(problem);
+            }
+            if market == MarketId::Us
+                && let Err(problem) = self.refresh_us_filings(now_ns)
             {
                 problems.push(problem);
             }
@@ -746,8 +772,6 @@ impl LakeInputs {
         let oldest = now_ns.saturating_sub(POLL_HISTORY_DAYS * DAY_NS);
         let mut problems = Vec::new();
         for year in utc_years(oldest, now_ns) {
-            // SB-54: the US 8-Ks, beside the KR poll, under the same window.
-            self.refresh_sec(&root, year, &mut problems);
             let partition = format!("market=KR/source={POLL_SOURCE_KR}/period={year:04}");
             let generation = match self.moved(&root, EVENTS_DATASET, &partition) {
                 Ok(Some(generation)) => generation,
@@ -782,6 +806,90 @@ impl LakeInputs {
             Ok(())
         } else {
             Err(problems.join("; "))
+        }
+    }
+
+    /// SB-54: the US SEC 8-Ks over the poll window and the filers' fetch receipts of the last
+    /// [`RECEIPT_DAYS`] US days (`sec_fetch_receipts.v1`, af).
+    fn refresh_us_filings(&mut self, now_ns: i64) -> Result<(), String> {
+        let Some(root) = self.canonical.clone() else {
+            return Ok(());
+        };
+        let oldest = now_ns.saturating_sub(POLL_HISTORY_DAYS * DAY_NS);
+        let mut problems = Vec::new();
+        for year in utc_years(oldest, now_ns) {
+            self.refresh_sec(&root, year, &mut problems);
+        }
+        let today = local_datetime(now_ns, market_tz(MarketId::Us)).date_naive();
+        for back in 0..RECEIPT_DAYS {
+            let Some(day) = today.checked_sub_days(chrono::Days::new(u64::from(back))) else {
+                continue;
+            };
+            self.refresh_receipts(&root, day, &mut problems);
+        }
+        // Receipts older than the window are not read again.
+        let floor = now_ns.saturating_sub(i64::from(RECEIPT_DAYS + 1) * DAY_NS);
+        if let Some(held) = self.markets.get_mut(MarketId::Us.code()) {
+            for list in held.receipts.values_mut() {
+                list.retain(|receipt| receipt.fetched_at_ns >= floor);
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// One US day's `sec_fetch_receipts` partition (SB-54).
+    fn refresh_receipts(&mut self, root: &Path, day: NaiveDate, problems: &mut Vec<String>) {
+        let partition = format!("market=US/period={day}");
+        let generation = match self.moved(root, SEC_RECEIPTS_DATASET, &partition) {
+            Ok(Some(generation)) => generation,
+            Ok(None) => return,
+            Err(problem) => {
+                problems.push(problem);
+                return;
+            }
+        };
+        match read_committed(root, SEC_RECEIPTS_DATASET, &partition) {
+            Ok(Some((_, batches))) => {
+                let mut rows = Vec::new();
+                for batch in &batches {
+                    let read =
+                        stock_domain::canonical::visit_sec_fetch_receipt_rows(batch, |row| {
+                            rows.push((
+                                row.instrument_id.to_owned(),
+                                SecReceipt {
+                                    receipt_id: row.receipt_id.to_owned(),
+                                    fetched_at_ns: row.fetched_at_ns,
+                                    recent_from_ns: row.recent_from_ns,
+                                    truncated: row.recent_truncated,
+                                    knowable_ns: row.ingested_at_ns,
+                                },
+                            ));
+                            Ok(())
+                        });
+                    if let Err(error) = read {
+                        problems.push(format!("{SEC_RECEIPTS_DATASET}/{partition}: {error}"));
+                        return;
+                    }
+                }
+                let held = self.markets.entry(MarketId::Us.code()).or_default();
+                for (instrument, receipt) in rows {
+                    let list = held.receipts.entry(instrument).or_default();
+                    if !list
+                        .iter()
+                        .any(|kept| kept.receipt_id == receipt.receipt_id)
+                    {
+                        list.push(receipt);
+                    }
+                }
+                self.read
+                    .insert(format!("{SEC_RECEIPTS_DATASET}/{partition}"), generation);
+            }
+            Ok(None) => {}
+            Err(error) => problems.push(format!("{SEC_RECEIPTS_DATASET}/{partition}: {error}")),
         }
     }
 
@@ -1167,6 +1275,23 @@ impl LakeInputs {
     /// SEC acceptance.
     pub fn sec_filings(&self, ticker: &str, at_ns: i64) -> Vec<PolledFiling> {
         self.filings_of(MarketId::Us, ticker, at_ns)
+    }
+
+    /// The SEC fetch receipts of `ticker` (US) committed by `at_ns` (SB-54).
+    pub fn sec_receipts(&self, ticker: &str, at_ns: i64) -> Vec<SecReceipt> {
+        let Some(id) = self.master_id(MarketId::Us, ticker, at_ns) else {
+            return Vec::new();
+        };
+        self.markets
+            .get(MarketId::Us.code())
+            .and_then(|held| held.receipts.get(&id))
+            .map(|list| {
+                list.iter()
+                    .filter(|receipt| receipt.knowable_ns <= at_ns)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn filings_of(&self, market: MarketId, ticker: &str, at_ns: i64) -> Vec<PolledFiling> {

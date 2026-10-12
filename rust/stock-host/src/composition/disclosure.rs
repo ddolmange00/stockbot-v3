@@ -424,6 +424,7 @@ pub fn news_window(
     book: Option<&AccInputBook>,
     polled: &[PolledFiling],
     sec: &[PolledFiling],
+    receipts: &[super::runner_inputs::SecReceipt],
     calendar: &dyn MarketCalendar,
     market: MarketId,
     instrument: &str,
@@ -437,7 +438,7 @@ pub fn news_window(
         };
     };
     if !applies(market) {
-        return us_news_window(sec, &day, from, at_ns);
+        return us_news_window(sec, receipts, &day, from, at_ns);
     }
     let through = day.previous_session;
     let from = from.min(through);
@@ -489,9 +490,15 @@ pub fn news_window(
     }
 }
 
-/// The US [`NewsWindow`] (SB-54) over the SEC 8-Ks of the instrument.
+/// The US [`NewsWindow`] (SB-54) over the SEC 8-Ks of the instrument and its filer's fetch
+/// receipts: a material 8-K in the window or today is 0; none is 1 only when a receipt
+/// committed by the decision was fetched on a US day after the window's last session and its
+/// list holds the whole window — `filings.recent` not truncated (every filing is in it), or its
+/// oldest acceptance on a US day before the window's first (a same-day older one may sit in an
+/// unread page) — else `US_8K_COVERAGE_UNSTATED`.
 fn us_news_window(
     sec: &[PolledFiling],
+    receipts: &[super::runner_inputs::SecReceipt],
     day: &DecisionDay,
     from: NaiveDate,
     at_ns: i64,
@@ -510,17 +517,34 @@ fn us_news_window(
             material,
         };
     }
-    let last = sec
+    let tz = market_tz(MarketId::Us);
+    let local = |at: i64| local_datetime(at, tz).date_naive();
+    let covered = receipts.iter().any(|receipt| {
+        receipt.knowable_ns <= at_ns
+            && local(receipt.fetched_at_ns) > through
+            && (!receipt.truncated
+                || receipt
+                    .recent_from_ns
+                    .is_some_and(|oldest| local(oldest) < from))
+    });
+    if covered {
+        return NewsWindow::Read {
+            from,
+            through,
+            material: 0,
+        };
+    }
+    let last_fetched = receipts
         .iter()
-        .filter(|filing| filing.available_at_ns <= at_ns)
-        .map(|filing| filing.date)
+        .filter(|receipt| receipt.knowable_ns <= at_ns)
+        .map(|receipt| receipt.fetched_at_ns)
         .max();
     NewsWindow::Unknown {
         code: "US_8K_COVERAGE_UNSTATED",
         detail: format!(
             "no material 8-K in {from}..={through}, and no receipt states the filer's SEC list was \
-             fetched over it (latest 8-K held: {})",
-            last.map_or_else(|| "none".to_owned(), |date| date.to_string())
+             read over it (latest receipt fetched at {})",
+            last_fetched.map_or_else(|| "none".to_owned(), |at| at.to_string())
         ),
     }
 }
@@ -601,7 +625,7 @@ pub fn catalyst(
 
 #[cfg(test)]
 mod tests {
-    use super::material_8k;
+    use super::{DecisionDay, NaiveDate, NewsWindow, material_8k, us_news_window};
 
     /// SB-54: an 8-K is material by its items, its sign not judged; exhibits, votes and the
     /// like are not; a bare 8-K or an unknown item errs toward news; other forms are not 8-Ks.
@@ -616,5 +640,74 @@ mod tests {
         assert!(!material_8k("8-K:6.01"));
         assert!(!material_8k("10-Q"));
         assert!(!material_8k("4"));
+    }
+
+    /// SB-54: no material 8-K reads 1 only under a receipt committed by the decision, fetched
+    /// after the window's last session, whose list reaches before the window's first day.
+    #[test]
+    fn a_us_window_without_8ks_is_read_only_under_a_covering_receipt() {
+        use crate::composition::runner_inputs::SecReceipt;
+        let date = |d: u32| NaiveDate::from_ymd_opt(2026, 10, d).unwrap();
+        // 2026-10-13 09:00 New York (EDT) = 13:00 UTC.
+        let ny = |d: u32, h: i64| {
+            date(d)
+                .and_hms_opt(0, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp_nanos_opt()
+                .unwrap()
+                + (h + 4) * 3_600_000_000_000
+        };
+        let day = DecisionDay {
+            date: date(13),
+            previous_session: date(12),
+        };
+        let at = ny(13, 9);
+        let receipt =
+            |fetched: i64, oldest: Option<i64>, truncated: bool, knowable: i64| SecReceipt {
+                receipt_id: format!("r{fetched}"),
+                fetched_at_ns: fetched,
+                recent_from_ns: oldest,
+                truncated,
+                knowable_ns: knowable,
+            };
+        let read = |receipts: &[SecReceipt]| us_news_window(&[], receipts, &day, date(1), at);
+        let covered = |window: NewsWindow| matches!(window, NewsWindow::Read { material: 0, .. });
+        // fetched this morning, the truncated list reaching September
+        assert!(covered(read(&[receipt(
+            ny(13, 6),
+            Some(ny(20, 0) - 30 * 86_400_000_000_000),
+            true,
+            ny(13, 6)
+        )])));
+        // an untruncated list holds every filing
+        assert!(covered(read(&[receipt(
+            ny(13, 6),
+            Some(ny(5, 10)),
+            false,
+            ny(13, 6)
+        )])));
+        // truncated, its oldest on the window's first day: unstated
+        assert!(!covered(read(&[receipt(
+            ny(13, 6),
+            Some(ny(1, 10)),
+            true,
+            ny(13, 6)
+        )])));
+        // fetched on the window's last session: unstated
+        assert!(!covered(read(&[receipt(
+            ny(12, 15),
+            None,
+            false,
+            ny(12, 15)
+        )])));
+        // committed after the decision: unstated
+        assert!(!covered(read(&[receipt(
+            ny(13, 6),
+            None,
+            false,
+            ny(13, 10)
+        )])));
+        assert!(!covered(read(&[])));
     }
 }
