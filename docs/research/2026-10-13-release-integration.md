@@ -295,3 +295,14 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - `ok`가 아니면 이관하지 않고 멈춘다.
 - B 고침(설치 차단): wk/ec-mig22 388d629f9. 21→22 단계가 `candidate_supersession_names_the_successor_package` 트리거를 먼저 내렸다가 같은 이관에서 되살린다.
   - live 사본 리허설: FK 0, 후보 1,974행 SHA-256 동일, 객체 전부 복귀(ec).
+
+**rel8c 이후 병합(07:xx~)** — 모두 git 병합만 했고, 깨끗하다. 배열 길이 스캐너는 0건이다.
+- b8e27ba55: c2 c6c48695b(rel7 D 15건).
+- c35d7a680: ec 55432e185(starter_ladder 달력).
+- 2e82eda77: 5a-brief 3949d7e6c(UI만 — 보유 표 무효선 X 열, 종료 사유 수 = TERMINAL_REASONS.length).
+- 1f9cb47ab: ec G-07 eb0a278fa.
+  - position_row에 `held`·`not_held_reason`이 붙고, 골든 6개에 `"x": null`이 함께 들어갔다.
+  - 그래서 ec의 x 누락 재생성은 diff가 없어야 맞다.
+- 남은 것: 2a의 D 8건과 invalidation_model(SB-50).
+
+**다음 릴리스 묶음(이번에 넣지 않음)**: c2-sb47 68376e9d0(c35d7a680 위로 rebase, lane·lane_cause WS_SLOT_FULL), 33 STARTER_ENTRY(아직 착수 전).
