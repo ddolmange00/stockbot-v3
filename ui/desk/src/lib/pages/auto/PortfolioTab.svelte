@@ -263,7 +263,7 @@
           {:else}
             <div class="tbl-wrap">
               <table class="tbl">
-                <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">원가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">비중</th><th class="num" use:tip={STOP_LINES.H.note}>하드 손절 H(최초→현재)</th><th>시나리오</th></tr></thead>
+                <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">원가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">비중</th>{#if (d.holdings ?? []).some((q) => q.x !== null)}<th class="num" use:tip={STOP_LINES.X.note}>무효선 X(종가 기준)</th>{/if}<th class="num" use:tip={STOP_LINES.H.note}>하드 손절 H(최초→현재)</th><th>시나리오</th></tr></thead>
                 <tbody>
                   {#each d.holdings as h (h.position_id)}
                     {@const cur = markCell(h.valuation?.mark ?? null, now.ms)}
@@ -277,6 +277,7 @@
                       <td class="num tnum dir-{decimalDirection(h.valuation?.unrealized_net ?? null)}" use:tip={h.valuation ? (h.valuation.blank_reason ?? `가정 청산 수수료 ${h.valuation.close_fee ?? '—'} 뺌`) : null}>{h.valuation?.unrealized_net ? decimalText(h.valuation.unrealized_net) : '—'}</td>
                       <td class="num tnum" use:tip={h.valuation?.r_blank_reason ?? null}>{rText(h.valuation?.r_multiple_bp ?? null) ?? '—'}</td>
                       <td class="num tnum" use:tip={'원가 기준 장부 안의 비중(서버 bp) — 평가 비중 아님'}>{shareText(h.share_bp)}</td>
+                      {#if (d.holdings ?? []).some((q) => q.x !== null)}<td class="num tnum" use:tip={h.x === null ? h.x_blank_reason : null}>{h.x !== null ? decimalText(h.x) : '—'}</td>{/if}
                       <td class="num tnum">{h.initial_stop ? decimalText(h.initial_stop) : '—'} → {h.stop ? decimalText(h.stop) : '—'}</td>
                       <td class="mono dim">{h.scenario_id} · {h.scenario_revision}</td>
                     </tr>
