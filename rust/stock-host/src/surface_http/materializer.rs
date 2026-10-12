@@ -206,10 +206,14 @@ pub enum Model {
     AtlasGraphKr,
     /// `ui.sector_graph.v1`, US.
     AtlasGraphUs,
+    /// `ui.atlas_intraday.v1`, KR (the map's intraday change, memo 2026-10-12).
+    AtlasIntradayKr,
+    /// `ui.atlas_intraday.v1`, US.
+    AtlasIntradayUs,
 }
 
 impl Model {
-    const ALL: [Model; 31] = [
+    const ALL: [Model; 33] = [
         Model::Safety,
         Model::IndexStrip,
         Model::Dictionary,
@@ -241,6 +245,8 @@ impl Model {
         Model::AtlasSectors,
         Model::AtlasGraphKr,
         Model::AtlasGraphUs,
+        Model::AtlasIntradayKr,
+        Model::AtlasIntradayUs,
     ];
 
     /// `(invalidation topic, schema)`. The two candidate views are separate
@@ -279,6 +285,8 @@ impl Model {
             Model::AtlasSectors => ("atlas_sectors", atlas::SECTOR_TREE),
             Model::AtlasGraphKr => ("atlas_graph_kr", atlas::graph::SECTOR_GRAPH),
             Model::AtlasGraphUs => ("atlas_graph_us", atlas::graph::SECTOR_GRAPH),
+            Model::AtlasIntradayKr => ("atlas_intraday_kr", atlas::intraday::ATLAS_INTRADAY),
+            Model::AtlasIntradayUs => ("atlas_intraday_us", atlas::intraday::ATLAS_INTRADAY),
         }
     }
 
@@ -322,6 +330,15 @@ impl Model {
         match market {
             "KR" => Some(Model::AtlasGraphKr),
             "US" => Some(Model::AtlasGraphUs),
+            _ => None,
+        }
+    }
+
+    /// The atlas intraday model of `market` (memo 2026-10-12 §10).
+    pub fn atlas_intraday(market: &str) -> Option<Model> {
+        match market {
+            "KR" => Some(Model::AtlasIntradayKr),
+            "US" => Some(Model::AtlasIntradayUs),
             _ => None,
         }
     }
@@ -723,7 +740,27 @@ pub struct Materializer {
     refdata: super::refdata::RefFiles,
     /// The semantic producers' overlay files (plan/UI.md §24).
     semantic: SemanticReader,
+    /// The map sweep (memo 2026-10-12 §10): when the demand was last written,
+    /// the store generation and session states the intraday models were last
+    /// built over, when they were, and the tree the rotations were warmed for.
+    sweep: SweepState,
 }
+
+/// What the materializer remembers of the map sweep between ticks.
+#[derive(Debug, Default)]
+struct SweepState {
+    demand_written_us: Option<i64>,
+    demand_tree: usize,
+    generation: i64,
+    sessions: (Option<String>, Option<String>),
+    built_us: Option<i64>,
+    warmed_tree: usize,
+}
+
+/// How often the sweep demand is renewed (its lease is ten minutes).
+const SWEEP_DEMAND_EVERY_US: i64 = stock_stream::live::sweep::SWEEP_DEMAND_RENEW_NS / 1_000;
+/// The intraday models are rebuilt at least this often (the session state and the staleness move with the clock).
+const INTRADAY_EVERY_US: i64 = 30_000_000;
 
 impl Materializer {
     /// A materializer over the repository at `root`; the runner PID is asked
@@ -748,7 +785,88 @@ impl Materializer {
             session_briefs: SessionBriefs::new(root),
             refdata: super::refdata::RefFiles::new(root),
             semantic: SemanticReader::new(root),
+            sweep: SweepState::default(),
         }
+    }
+
+    /// The map sweep's part of a tick (memo 2026-10-12 §10): renews the sweep
+    /// demand, rebuilds the intraday models when the store, the atlas tree or
+    /// a session moved (or every [`INTRADAY_EVERY_US`]), and warms the
+    /// default rotation bodies once per new tree, off this thread.
+    fn sweep_tick(&mut self, now_us: i64) -> Vec<(Model, ModelOutput)> {
+        let index = self.atlas.index();
+        let tree_id = Arc::as_ptr(&index.tree) as usize;
+        let now_ns = now_us.saturating_mul(1_000);
+        if self.sweep.warmed_tree != tree_id && !index.tree.fields.is_empty() {
+            self.sweep.warmed_tree = tree_id;
+            let store = Arc::clone(&self.store);
+            let warm_index = Arc::clone(&index);
+            // Off the importer thread: a cold rotation is ≈ 0.5 s a market (SB-20, c2), and the
+            // request path is unchanged — a warmed body is a cache hit. Whether this removes the
+            // first visit's cost depends on SB-20's cause (server compute vs the canvas).
+            let spawned = std::thread::Builder::new()
+                .name("atlas-rotation-warm".to_string())
+                .spawn(move || super::server::warm_rotations(&store, &warm_index));
+            if let Err(error) = spawned {
+                tracing::warn!(error = %error, "rotation warmer not started");
+            }
+        }
+        let Some(state_dir) = self.store.runtime_config().state_dirs.first().cloned() else {
+            return Vec::new();
+        };
+        let demand_due = self.sweep.demand_tree != tree_id
+            || self
+                .sweep
+                .demand_written_us
+                .is_none_or(|at| now_us < at || now_us - at >= SWEEP_DEMAND_EVERY_US);
+        if demand_due && !index.tree.fields.is_empty() {
+            let demand = atlas::intraday::sweep_demand(&index, now_ns);
+            match demand.write(&state_dir) {
+                Ok(()) => {
+                    self.sweep.demand_written_us = Some(now_us);
+                    self.sweep.demand_tree = tree_id;
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "sweep demand not written; retried next tick");
+                }
+            }
+        }
+        let (session_data, _) = super::market_session::read(self.store.runtime_config(), now_ns);
+        let state_of = |market: &str| -> Option<String> {
+            session_data["markets"]
+                .as_array()?
+                .iter()
+                .find(|m| m["market"] == market)?["state"]
+                .as_str()
+                .map(str::to_string)
+        };
+        let sessions = (state_of("KR"), state_of("US"));
+        let generation = atlas::intraday::generation(&state_dir);
+        let due = generation != self.sweep.generation
+            || sessions != self.sweep.sessions
+            || self.sweep.demand_tree != tree_id
+            || self
+                .sweep
+                .built_us
+                .is_none_or(|at| now_us < at || now_us - at >= INTRADAY_EVERY_US);
+        if !due {
+            return Vec::new();
+        }
+        let snapshot = atlas::intraday::read_snapshot(&state_dir);
+        self.sweep.generation = generation;
+        self.sweep.built_us = Some(now_us);
+        let out = vec![
+            (
+                Model::AtlasIntradayKr,
+                atlas::intraday::model(&index, &snapshot, "KR", sessions.0.as_deref(), now_ns),
+            ),
+            (
+                Model::AtlasIntradayUs,
+                atlas::intraday::model(&index, &snapshot, "US", sessions.1.as_deref(), now_ns),
+            ),
+        ];
+        self.sweep.sessions = sessions;
+        out
     }
 
     /// The store requests read.
@@ -1030,6 +1148,7 @@ impl Materializer {
                 built.push((model, output));
             }
         }
+        built.extend(self.sweep_tick(now_us));
         for (model, output) in &built {
             if !steady_due && STEADY_MODELS.contains(model) {
                 continue;

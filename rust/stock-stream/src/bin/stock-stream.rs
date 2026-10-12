@@ -98,12 +98,13 @@ use stock_domain::market::MarketId;
 use stock_feed::alloc::{Demand, DemandReason, KIS_WS_SUBSCRIPTION_CAP_DEFAULT};
 use stock_stream::collector::{
     self, APPROVAL_TIMEOUT, CollectorOptions, EVENT_CHANNEL_CAPACITY, HOT_COOLDOWN_NS,
-    REFUSAL_HOLD_NS, commit_bars as commit, commit_quotes,
+    REFUSAL_HOLD_NS, SweepOptions, commit_bars as commit, commit_quotes,
 };
 use stock_stream::config::{EnvFile, SessionSpec, StreamCredentials};
 use stock_stream::error::StreamError;
 use stock_stream::hot::{HotConfig, HotSet, UsVenue};
 use stock_stream::lake_gc;
+use stock_stream::live::sweep::{DEFAULT_QUIET, DEFAULT_SWEEP_RATE_PER_SEC, parse_quiet};
 use stock_stream::live::watch::{DEFAULT_LIVE_RATE_PER_SEC, LiveCalendars, LiveConfig, LiveWatch};
 use stock_stream::live::{LiveReader, UiDemandDocument, UiDemandEntry};
 use stock_stream::pipeline::{LakeWriter, Pipeline, PipelineConfig};
@@ -149,6 +150,10 @@ supervised (stockctl), every session of every market until stopped:
   --token-cache-dir <p>  directory of the shared KIS token cache (the Python quote client's)
   --live-rate <n>        the desk live view's REST calls per second at most (default 3)
   --no-live              no desk live view (ui_demand.v1 is not read, no live_view.v2 cache)
+  --sweep-rate <n>       the desk map sweep's REST calls per second at most (default 3)
+  --sweep-quiet <list>   KST windows HH:MM-HH:MM[,...] where the sweep's stock tier thins out
+                         (default: the data jobs' windows, live::sweep::DEFAULT_QUIET)
+  --no-sweep             no desk map sweep (sweep_demand.v1 is not read, no live_sweep.v1)
   --runtime-db <path>    the runtime's runtime.sqlite, the lake pin authority: lake gc of the
                          session's bars (S1) and bars_rest partitions; without it only quotes,
                          bars_rest_ext and vi_state are collected
@@ -310,6 +315,9 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
         token_cache_dir: None,
     });
     let mut live_rate = DEFAULT_LIVE_RATE_PER_SEC;
+    let mut sweep = true;
+    let mut sweep_rate = DEFAULT_SWEEP_RATE_PER_SEC;
+    let mut sweep_quiet = DEFAULT_QUIET.to_vec();
     let mut runtime_db: Option<PathBuf> = None;
     while let Some(flag) = iter.next() {
         match flag.as_str() {
@@ -320,6 +328,9 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
             "--no-live" => live = None,
             "--rest-rate" => rest.rate_per_sec = rest_rate(&value(&mut iter, "--rest-rate")?)?,
             "--live-rate" => live_rate = rest_rate(&value(&mut iter, "--live-rate")?)?,
+            "--no-sweep" => sweep = false,
+            "--sweep-rate" => sweep_rate = rest_rate(&value(&mut iter, "--sweep-rate")?)?,
+            "--sweep-quiet" => sweep_quiet = parse_quiet(&value(&mut iter, "--sweep-quiet")?)?,
             "--token-cache-dir" => {
                 rest.token_cache_dir = Some(PathBuf::from(value(&mut iter, "--token-cache-dir")?));
             }
@@ -374,6 +385,14 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
         rate_per_sec: live_rate,
         token_cache_dir: rest.token_cache_dir.clone(),
     });
+    // The map sweep likewise: its own pacer, the same token cache.
+    let sweep = sweep.then(|| SweepOptions {
+        rest: RestConfig {
+            rate_per_sec: sweep_rate,
+            token_cache_dir: rest.token_cache_dir.clone(),
+        },
+        quiet: sweep_quiet,
+    });
     Ok(CollectorOptions {
         state_dir,
         env_file: env_file.ok_or_else(|| required("--env-file"))?,
@@ -386,6 +405,7 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
         dry_run,
         rest_tape: rest_tape.then_some(rest),
         live,
+        sweep,
         runtime_db,
     })
 }

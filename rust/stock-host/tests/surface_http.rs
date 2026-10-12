@@ -814,7 +814,9 @@ async fn websocket_says_hello_then_invalidates_on_change() {
             "atlas_library",
             "atlas_sectors",
             "atlas_graph_kr",
-            "atlas_graph_us"
+            "atlas_graph_us",
+            "atlas_intraday_kr",
+            "atlas_intraday_us"
         ])
     );
     let seq = hello["seq"].as_u64().unwrap();

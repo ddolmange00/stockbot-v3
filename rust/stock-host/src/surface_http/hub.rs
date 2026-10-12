@@ -48,6 +48,8 @@ pub const TOPICS: [&str; 28] = [
     "atlas_sectors",
     "atlas_graph_kr",
     "atlas_graph_us",
+    "atlas_intraday_kr",
+    "atlas_intraday_us",
 ];
 
 struct Client {
