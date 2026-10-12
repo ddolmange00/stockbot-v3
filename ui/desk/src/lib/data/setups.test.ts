@@ -30,14 +30,26 @@ describe('overlays.setups', () => {
     expect(ov.items![1].runner).toBeNull();
     expect(ov.items![2].bucket).toBeNull();
     // 러너 적격 표지(서버 우선순위 순)와 판정 봉
-    expect(ov.items!.map((i) => i.eligibility)).toEqual([['ELIGIBLE'], ['ELIGIBLE'], ['PRICE_BREAK_OR_GAP_IN_WINDOW']]);
+    expect(ov.items!.map((i) => i.eligibility)).toEqual([['ELIGIBLE'], ['RUNNER_GATE_EXCLUDED'], ['PRICE_BREAK_OR_GAP_IN_WINDOW']]);
+    // 러너 관문 결과(02 계약 chart-setups.2026-10-12.1) — 상태·러너 원 코드·원문·세션 그대로
+    expect(ov.overlay_rule).toBe('chart-setups.2026-10-12.1');
+    expect(ov.items!.map((i) => i.runner_gate?.status)).toEqual(['ADMITTED', 'EXCLUDED', 'NOT_JUDGED']);
+    expect(ov.items![1].runner_gate).toMatchObject({ code: 'DESIGNATED', detail: 'INVEST_WARNING observed at 1791758595721750100', session: '2026-08-28' });
+    expect(ov.items![2].runner_gate).toMatchObject({ not_judged: 'NO_SIGNAL', runner_session: '2026-09-02' });
+    expect(a2.runner?.levels_blank_reason).toBeNull();
     expect(ov.items![0].judged_at).toBe('2026-09-02');
     // 레이크 게시는 블록 단위(러너 관문 아님, 계약 v1.12)
     expect(ov.lake_listing).toBe('LISTED');
     // 옛 서버(키 없음)는 null — 적격으로 보지 않는다.
     const old = structuredClone(SETUP_OVERLAY_KR) as { items: Record<string, unknown>[] };
     delete old.items[0].eligibility;
+    delete old.items[0].runner_gate;
     expect(parseSetupOverlay(old, 'ov')!.items![0].eligibility).toBeNull();
+    expect(parseSetupOverlay(old, 'ov')!.items![0].runner_gate).toBeNull();
+    // 관문 상태는 닫힌 집합 — 모르는 상태는 계약 위반(화면이 짐작해 채우지 않는다)
+    const odd = structuredClone(SETUP_OVERLAY_KR) as { items: { runner_gate: Record<string, unknown> }[] };
+    odd.items[0].runner_gate.status = 'MAYBE';
+    expect(() => parseSetupOverlay(odd, 'ov')).toThrow(ContractError);
   });
 
   it('옛 서버(키 없음) = null · 계산 못 함 = items null + 사유', () => {
@@ -70,12 +82,19 @@ describe('overlays.setups', () => {
 describe('ui.setup_screen.v1', () => {
   it('국장 견본 — 서버 순서·facets 건수(러너 보유 포함)·순위 없음은 null + gap', () => {
     const env = parseSetupScreen(envelope(structuredClone(SETUP_SCREEN.kr)));
-    expect(env.data.rows.map((r) => r.symbol)).toEqual(['005930', '000660', '035720']);
+    expect(env.data.rows.map((r) => r.symbol)).toEqual(['005930', '000660', '035720', '003490', '064290', '000100']);
+    expect(env.data.screen_rule).toBe('setup-screen.2026-10-12.1');
     expect(env.data.rows[2].capital_rank).toBeNull();
     expect(env.data.gaps[0].field).toBe('capital_rank');
-    expect(env.data.facets.runner).toEqual([{ value: 'HELD', count: 1 }, { value: 'NONE', count: 2 }]);
-    expect(env.data.facets.bucket.find((f) => f.value === 'READY')?.count).toBe(2);
+    expect(env.data.facets.runner).toEqual([{ value: 'HELD', count: 3 }, { value: 'NONE', count: 3 }]);
+    expect(env.data.facets.bucket.find((f) => f.value === 'READY')?.count).toBe(4);
     expect(env.data.rows[0].runner?.entry_state).toBe('WATCH');
+    // 러너 블록은 차트와 같은 모양(가격 = 러너 틱 반올림 문자열), 관문 결과 · 까닭
+    expect(env.data.rows[3].runner).toMatchObject({ hard_stop: '29750', levels_blank_reason: null });
+    expect(env.data.rows[3].hard_stop).toBe('29759.4230');
+    expect(env.data.rows[5].runner).toMatchObject({ entry: null, levels_blank_reason: 'SCENARIO_NOT_BUILT' });
+    expect(env.data.rows[2]).toMatchObject({ runner_gate: null, runner_gate_blank_reason: '러너 유니버스 밖 종목 — 러너 관문에 오르지 않음' });
+    expect(env.data.rows[4].runner_gate?.status).toBe('EXCLUDED');
   });
 
   it('미장 = 0행 + gap 사유 그대로', () => {

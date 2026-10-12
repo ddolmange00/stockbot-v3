@@ -26,7 +26,7 @@
   import Term from '../../widgets/Term.svelte';
   import CandleChart, { type Level } from '../analysis/CandleChart.svelte';
   import { setupFocus } from '../analysis/setupFocus.svelte';
-  import { eligibilityText, excludedBy, setupName } from '../analysis/setups';
+  import { eligibilityText, excludedLabel, setupName } from '../analysis/setups';
   import { setupKey, type SetupItem } from '../../data/setups';
   import OutlookLine from '../analysis/OutlookLine.svelte';
   import { InstrumentQuery } from '../analysis/query.svelte';
@@ -364,8 +364,8 @@
           <p class="chips" aria-label="마지막 봉에서 성립한 셋업">
             <span class="dim small">셋업</span>
             {#each quick.mini.setups.items as it (setupKey(it.setup, it.timing))}
-              {@const ex = excludedBy(it.eligibility)}
-              <a class="chip" href={router.href(analysisPath(market, symbol, 'chart'))} onclick={(e) => focusSetup(e, it)} use:tip={eligibilityText(it.eligibility, it.eligibility_blank_reason)}>{setupName(it)}{#if ex}<span class="dim"> · {say('setupEligibilityShort', ex, ex)}</span>{/if}</a>
+              {@const ex = excludedLabel(it.eligibility, it.runner_gate, 'setupEligibilityShort')}
+              <a class="chip" href={router.href(analysisPath(market, symbol, 'chart'))} onclick={(e) => focusSetup(e, it)} use:tip={eligibilityText(it.eligibility, it.eligibility_blank_reason, it.runner_gate, it.runner_gate_blank_reason)}>{setupName(it)}{#if ex}<span class="dim"> · {ex}</span>{/if}</a>
             {/each}
           </p>
         {/if}

@@ -3,7 +3,7 @@
  * 선을 다시 맞추거나 상태를 판정하지 않는다(상태·진입/무효/하드 손절·러너 일치는 서버 값).
  */
 import type { Bar } from '../../data/instrument';
-import { setupKey, type SetupBoxRole, type SetupItem, type SetupLineRole, type SetupOverlay } from '../../data/setups';
+import { setupKey, type SetupBoxRole, type SetupItem, type SetupLineRole, type SetupOverlay, type SetupRunner, type SetupRunnerGate } from '../../data/setups';
 import { say } from '../../glossary';
 import { numberText } from './view';
 
@@ -109,13 +109,74 @@ export function setupDraws(ov: SetupOverlay | null | undefined, bars: readonly B
   return out;
 }
 
-/** 러너 연결 한 마디 — 러너가 이 셋업으로 연 후보가 있으면 그 상태, 차트 값이 러너 시나리오와 다르면 그렇다고. */
+/**
+ * 두 서버 값이 둘 다 있고 수로 다른가 — 검색식(lake scale 4)과 러너(틱 반올림)는 표기가 달라 글자로 견주지 않는다
+ * (`263500` = `263500.0000`). 수로 못 읽으면 다르다고 말하지 않는다.
+ */
+export function differs(a: string | number | null, b: string | number | null): boolean {
+  if (a === null || b === null) return false;
+  const x = Number(a);
+  const y = Number(b);
+  return Number.isFinite(x) && Number.isFinite(y) && x !== y;
+}
+
+/** 러너 시나리오 가격 한 칸 — 검색식 값 곁에(값은 서버 문자열 그대로). */
+export interface RunnerLevel {
+  tag: 'E' | 'X' | 'H';
+  runner: string | null;
+  scan: string | number | null;
+  differs: boolean;
+}
+
+/** 러너 E/X/H 와 검색식 E/X/H 짝 — 러너 블록이 없으면 null. 셋 다 비면 빈 목록(까닭은 `levels_blank_reason`). */
+export function runnerLevels(
+  runner: SetupRunner | null,
+  scan: { entry: string | number | null; invalidation: string | number | null; hard_stop: string | number | null },
+): RunnerLevel[] | null {
+  if (!runner) return null;
+  const pairs = [
+    ['E', runner.entry, scan.entry],
+    ['X', runner.invalidation, scan.invalidation],
+    ['H', runner.hard_stop, scan.hard_stop],
+  ] as const;
+  if (pairs.every(([, r]) => r === null)) return [];
+  return pairs.map(([tag, r, s]) => ({ tag, runner: r, scan: s, differs: differs(r, s) }));
+}
+
+/** 러너 가격이 없는 까닭(용어집 말) — 가격이 있거나 러너 블록이 없으면 null. */
+export function levelsBlankText(runner: SetupRunner | null): string | null {
+  return runner?.levels_blank_reason ? say('runnerLevelsBlank', runner.levels_blank_reason, runner.levels_blank_reason) : null;
+}
+
+/** 러너 관문 한 마디(짧은 말 · 툴팁 문장) — 값은 서버 그대로, 사유 코드는 러너 원 코드의 용어집 말, `detail` 은 원문. */
+export function gateNote(gate: SetupRunnerGate | null, blank: string | null): { short: string | null; tip: string | null } {
+  if (!gate) return { short: null, tip: blank ? `러너 관문 — ${blank}` : null };
+  const status = say('runnerGateStatus', gate.status, gate.status);
+  const why = gate.status === 'EXCLUDED' && gate.code ? say('runnerObsCode', gate.code, gate.code) : null;
+  const notJudged = gate.status === 'NOT_JUDGED' && gate.not_judged ? say('runnerGateNotJudged', gate.not_judged, gate.not_judged) : null;
+  const tip = [
+    why ? `${status} — ${why}` : status,
+    gate.detail ? `러너 원문: ${gate.detail}` : null,
+    notJudged,
+    gate.session ? `세션 ${gate.session}${gate.runner_session && gate.runner_session !== gate.session ? ` · 러너 최신 세션 ${gate.runner_session}` : ''}` : null,
+    gate.strategy ? `전략 ${gate.strategy}` : null,
+    gate.observed_at ? `관측 ${gate.observed_at}` : null,
+  ].filter((p): p is string => p !== null);
+  return { short: why ? `${status} · ${why}` : status, tip: tip.join('\n') };
+}
+
+/** 러너 연결 한 마디 — 러너가 이 셋업으로 연 후보가 있으면 그 상태, 러너 가격이 검색식과 다르면 그 칸(러너 값 · 검색식 값). */
 export function runnerNote(item: SetupItem): string | null {
   const r = item.runner;
   if (!r) return null;
   const state = r.entry_state ? say('entryState', r.entry_state, r.entry_state) : r.candidate_state ? say('candidateState', r.candidate_state, r.candidate_state) : '상태 미상';
   const mismatch = r.chart_matches_runner === false ? ' · 차트 값이 러너 시나리오와 다름' : '';
-  return `러너 보유 후보 · ${state}${mismatch}`;
+  const diff = (runnerLevels(r, item) ?? [])
+    .filter((l) => l.differs)
+    .map((l) => ` · 러너 ${l.tag} ${numberText(Number(l.runner))}(검색식 ${numberText(Number(l.scan))})`)
+    .join('');
+  const blank = levelsBlankText(r);
+  return `러너 보유 후보 · ${state}${mismatch}${diff}${blank ? ` · ${blank}` : ''}`;
 }
 
 /** 러너 적격 표지의 첫째(서버 우선순위) — 적격이거나 표지가 없으면 null(화면이 적격으로 채우지 않는다). */
@@ -124,16 +185,41 @@ export function excludedBy(eligibility: readonly string[] | null | undefined): s
   return first && first !== 'ELIGIBLE' ? first : null;
 }
 
-/** 표지 전부를 문장으로(툴팁) — 판정 못 한 관문의 사유 포함. 아무것도 없으면 null. */
-export function eligibilityText(eligibility: readonly string[] | null | undefined, blank: string | null | undefined): string | null {
-  const parts = [...(eligibility ?? []).map((c) => say('setupEligibility', c, c)), ...(blank ? [`판정 불가 — ${blank}`] : [])];
+/**
+ * 첫째 표지의 말 — 러너 관문 제외면 러너 사유 코드까지(`러너 관문 제외 · 지정 종목`), 그 밖은 용어집 그대로.
+ * 적격이거나 표지가 없으면 null. `domain` = 문장(범례) 또는 짧은 말(표 칸·칩).
+ */
+export function excludedLabel(
+  eligibility: readonly string[] | null | undefined,
+  gate: SetupRunnerGate | null,
+  domain: 'setupEligibility' | 'setupEligibilityShort',
+): string | null {
+  const ex = excludedBy(eligibility);
+  if (!ex) return null;
+  if (ex === 'RUNNER_GATE_EXCLUDED' && gate?.status === 'EXCLUDED') return gateNote(gate, null).short;
+  return say(domain, ex, ex);
+}
+
+/** 표지 전부를 문장으로(툴팁) — 판정 못 한 관문의 사유, 러너 관문 결과(원문·세션·관측) 포함. 아무것도 없으면 null. */
+export function eligibilityText(
+  eligibility: readonly string[] | null | undefined,
+  blank: string | null | undefined,
+  gate: SetupRunnerGate | null = null,
+  gateBlank: string | null = null,
+): string | null {
+  const gateTip = gate ? gateNote(gate, null).tip : gateBlank && gateBlank !== blank ? gateNote(null, gateBlank).tip : null;
+  const parts = [
+    ...(eligibility ?? []).filter((c) => !(gate && (c === 'RUNNER_GATE_EXCLUDED' || c === 'ELIGIBLE'))).map((c) => say('setupEligibility', c, c)),
+    ...(blank ? [`판정 불가 — ${blank}`] : []),
+    ...(gateTip ? [gateTip] : []),
+  ];
   return parts.length ? parts.join('\n') : null;
 }
 
 /** 범례 한 줄 — 이름·(러너 적격 표지의 첫째)·상태·E/X/H·형성 시점·러너 연결(값은 서버). */
 export function setupLegend(item: SetupItem): string {
-  const excluded = excludedBy(item.eligibility);
-  const parts = [setupName(item), ...(excluded ? [say('setupEligibility', excluded, excluded)] : []), say('setupState', item.state, item.state)];
+  const excluded = excludedLabel(item.eligibility, item.runner_gate, 'setupEligibility');
+  const parts = [setupName(item), ...(excluded ? [excluded] : []), say('setupState', item.state, item.state)];
   const lv = [
     item.entry !== null ? `E ${numberText(item.entry)}` : null,
     item.invalidation !== null ? `X ${numberText(item.invalidation)}` : null,

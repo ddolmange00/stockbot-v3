@@ -6,7 +6,7 @@
 import type { SetupFacet, SetupScreenData, SetupScreenRow } from '../../data/setups';
 import { setupKey } from '../../data/setups';
 import { say, type Domain } from '../../glossary';
-import { eligibilityText, excludedBy } from '../analysis/setups';
+import { eligibilityText, excludedLabel, gateNote, levelsBlankText, runnerLevels } from '../analysis/setups';
 import type { OverlayContent } from '../../shell/overlay.svelte';
 
 /** 거름 칸 — 서버 facets 의 칸 이름과 용어집. */
@@ -63,9 +63,15 @@ export interface SetupRowView {
   dist: string;
   rank: string;
   runner: string | null;
-  /** 러너 적격 표지의 첫째(적격이 아니면) — 짧은 말, 문장은 `excludedTip`. */
+  /** 러너 관문 결과의 짧은 말(제외 · 통과 · 판정 없음) — 결과가 없으면 null(까닭은 `excludedTip`). */
+  gate: string | null;
+  /** 러너 적격 표지의 첫째(적격이 아니면) — 짧은 말, 문장은 `excludedTip`. 관문 줄과 같은 말이면 null. */
   excluded: string | null;
   excludedTip: string | null;
+  /** 러너 시나리오 E/X/H(서버 문자열을 자리 구분만) — 검색식과 다른 칸은 `differs`. 러너 후보가 없으면 null. */
+  runnerLevels: { tag: 'E' | 'X' | 'H'; text: string; scan: string; differs: boolean }[] | null;
+  /** 러너 가격이 없는 까닭. */
+  runnerLevelsBlank: string | null;
 }
 
 const price = (v: string | null) => {
@@ -75,7 +81,8 @@ const price = (v: string | null) => {
 };
 
 export function rowView(r: SetupScreenRow): SetupRowView {
-  const ex = excludedBy(r.eligibility);
+  const gate = gateNote(r.runner_gate, null).short;
+  const ex = excludedLabel(r.eligibility, r.runner_gate, 'setupEligibilityShort');
   return {
     key: `${r.instrument_id}:${setupKey(r.setup, r.timing)}`,
     name: r.name ?? r.symbol ?? r.instrument_id,
@@ -90,8 +97,11 @@ export function rowView(r: SetupScreenRow): SetupRowView {
     dist: r.entry_dist_atr === null ? '—' : `${new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 }).format(r.entry_dist_atr)} ATR`,
     rank: r.capital_rank === null ? '—' : String(r.capital_rank),
     runner: r.runner ? (r.runner.entry_state ? say('entryState', r.runner.entry_state, r.runner.entry_state) : '러너 후보') : null,
-    excluded: ex ? say('setupEligibilityShort', ex, ex) : null,
-    excludedTip: eligibilityText(r.eligibility, r.eligibility_blank_reason),
+    gate,
+    excluded: ex === gate ? null : ex,
+    excludedTip: eligibilityText(r.eligibility, r.eligibility_blank_reason, r.runner_gate, r.runner_gate_blank_reason),
+    runnerLevels: runnerLevels(r.runner, r)?.map((l) => ({ tag: l.tag, text: price(l.runner), scan: price(l.scan === null ? null : String(l.scan)), differs: l.differs })) ?? null,
+    runnerLevelsBlank: levelsBlankText(r.runner),
   };
 }
 

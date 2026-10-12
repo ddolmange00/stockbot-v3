@@ -62,6 +62,9 @@ export type Domain =
   | 'capitalSchema'
   | 'setupEligibility'
   | 'setupEligibilityShort'
+  | 'runnerGateStatus'
+  | 'runnerGateNotJudged'
+  | 'runnerLevelsBlank'
   | 'lakeListing'
   | 'lakeListingDetail'
   | 'runnerObsCode'
@@ -898,15 +901,32 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   /** 러너 적격 표지(서버 우선순위 순, 첫째를 크게) — 차트 범례·툴팁의 문장. */
   setupEligibility: {
+    RUNNER_GATE_EXCLUDED: '러너 관문 제외 — 러너가 이 세션에 이 종목을 유니버스 관문에서 뺌(사유는 러너 원문)',
     OUTSIDE_RUNNER_UNIVERSE: '러너 유니버스 밖 — 배포 설정에 없는 종목이라 러너가 보지 않음',
     PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창에 가격 단절 또는 20일 넘는 공백 — 레이크·러너 규칙상 판정하지 않는 창',
-    ELIGIBLE: '러너 판정 대상',
+    ELIGIBLE: '러너 관문 통과 — 러너가 이 세션에 이 종목을 관문에서 받아들임',
   },
   /** 같은 표지의 짧은 말 — 표 칸·칩에(문장은 툴팁). */
   setupEligibilityShort: {
+    RUNNER_GATE_EXCLUDED: '러너 관문 제외',
     OUTSIDE_RUNNER_UNIVERSE: '러너 유니버스 밖',
     PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창 단절',
-    ELIGIBLE: '러너 판정 대상',
+    ELIGIBLE: '러너 관문 통과',
+  },
+  /** 러너 관문 결과(`runner_gate.status`, 02 계약 2026-10-12) — 사유 코드는 `runnerObsCode`, 원문은 `detail`. */
+  runnerGateStatus: {
+    EXCLUDED: '러너 관문 제외',
+    ADMITTED: '러너 관문 통과',
+    NOT_JUDGED: '러너 관문 판정 없음',
+  },
+  /** 판정 없음의 까닭(`runner_gate.not_judged`). */
+  runnerGateNotJudged: {
+    RUNNER_BEHIND_SESSION: '러너가 이 세션을 아직 판정하지 않음',
+    NO_SIGNAL: '러너가 이 세션을 판정했지만 이 종목 신호가 관문에 오지 않음',
+  },
+  /** 러너 시나리오 가격이 없는 까닭(`runner.levels_blank_reason`). 모르는 코드는 원문 그대로. */
+  runnerLevelsBlank: {
+    SCENARIO_NOT_BUILT: '러너 시나리오 전 — 러너 가격 아직 없음',
   },
   /** 레이크 셋업 스캔 게시(블록 `lake_listing` — 러너 관문 아님): 범례 꼬리 한 줄. */
   lakeListing: {
