@@ -295,7 +295,8 @@ impl RegularSessionBook {
     /// each of its newest [`BASELINE_SESSIONS`] known sessions before
     /// `session`, as knowable at `cutoff_ns` — the time-of-day RVOL's past
     /// sessions (`stock_data::intraday::profile_at`, interpolated inside a
-    /// step); fewer known sessions is `Err` with how many.
+    /// step), with no share-count ledger read: the profiles as stored. `Err` =
+    /// `(cause, number, why)` ([`Self::tod_baseline_on`]).
     pub fn tod_baseline(
         &self,
         market: MarketId,
@@ -304,8 +305,31 @@ impl RegularSessionBook {
         session: NaiveDate,
         cutoff_ns: i64,
         elapsed_ns: i64,
-    ) -> std::result::Result<Vec<i64>, (usize, String)> {
-        let mut past = Vec::with_capacity(BASELINE_SESSIONS);
+    ) -> std::result::Result<Vec<i64>, (&'static str, i64, String)> {
+        self.tod_baseline_on(
+            market, calendar, instrument, session, cutoff_ns, elapsed_ns, None,
+        )
+    }
+
+    /// [`Self::tod_baseline`] on `session`'s share count (review E-X2, as
+    /// [`Self::rvol_baseline_on`]): each past session's cumulative volume ×
+    /// [`share_rebase`] of `actions` (the ledger knowable at the cutoff). Fewer
+    /// known sessions is `RVOL_TOD_BASELINE_SHORT` with how many; a share
+    /// action without a factor inside the window ([`unresolved_share_action`])
+    /// is `RVOL_TOD_SPLIT_UNRESOLVED`, naming its date and status — the
+    /// sessions would be on two share counts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tod_baseline_on(
+        &self,
+        market: MarketId,
+        calendar: &dyn MarketCalendar,
+        instrument: &str,
+        session: NaiveDate,
+        cutoff_ns: i64,
+        elapsed_ns: i64,
+        actions: Option<&ShareActions>,
+    ) -> std::result::Result<Vec<i64>, (&'static str, i64, String)> {
+        let mut past: Vec<(NaiveDate, i64)> = Vec::with_capacity(BASELINE_SESSIONS);
         let mut day = session;
         for _ in 0..BASELINE_LOOKBACK_SESSIONS {
             let Some(before) = previous_session(calendar, day) else {
@@ -315,19 +339,42 @@ impl RegularSessionBook {
             if let Some(held) = self.day(market, day, instrument, cutoff_ns)
                 && let Some(volume) = stock_data::intraday::profile_at(&held.profile, elapsed_ns)
             {
-                past.push(volume);
+                past.push((day, volume));
             }
             if past.len() == BASELINE_SESSIONS {
-                return Ok(past);
+                break;
             }
         }
-        Err((
-            past.len(),
-            format!(
-                "{} known sessions of {instrument} before {session}, fewer than {BASELINE_SESSIONS}",
-                past.len()
-            ),
-        ))
+        if past.len() < BASELINE_SESSIONS {
+            return Err((
+                "RVOL_TOD_BASELINE_SHORT",
+                i64::try_from(past.len()).unwrap_or(i64::MAX),
+                format!(
+                    "{} known sessions of {instrument} before {session}, fewer than {BASELINE_SESSIONS}",
+                    past.len()
+                ),
+            ));
+        }
+        let first = past.last().map_or(session, |(day, _)| *day);
+        if let Some(action) = unresolved_share_action(actions, first, session) {
+            return Err((
+                "RVOL_TOD_SPLIT_UNRESOLVED",
+                1,
+                format!(
+                    "a share action of {instrument} on {} inside the baseline window \
+                     {first}..{session} states no factor ({})",
+                    action.date, action.status
+                ),
+            ));
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+        let rebased = past
+            .into_iter()
+            .map(|(day, volume)| {
+                (volume as f64 * share_rebase(actions, day, session)).round() as i64
+            })
+            .collect();
+        Ok(rebased)
     }
 
     /// The RVOL baseline of `instrument` for `session`, as knowable at

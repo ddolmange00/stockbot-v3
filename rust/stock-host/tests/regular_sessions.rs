@@ -222,6 +222,70 @@ fn rvol_baseline_rebases_or_refuses_across_a_split_in_its_window() {
     }
 }
 
+/// Review E-X2 for the time-of-day baseline: the past sessions' cumulative volumes are on the
+/// session's share count — the same 1:10 split on the fifth newest session counts the fifteen
+/// before it ×10 (late enough in the session to read each day's whole profile: 1,000 × (1 + … +
+/// 5) + 10 × 1,000 × (6 + … + 20) = 1,965,000 summed); in the window without a factor, the cause.
+#[test]
+fn tod_baseline_rebases_or_refuses_across_a_split_in_its_window() {
+    use stock_execution::corporate::ShareAction;
+    use stock_host::execution::share_actions::{KnownAction, ShareActions, UnresolvedAction};
+    let calendar = kr_calendar();
+    let session = date("2026-10-05");
+    let cutoff = kst(session, 9, 0);
+    let (book, before) = kr_book(&calendar, session);
+    let whole_day = 400 * 60 * 1_000_000_000;
+    let split = ShareActions {
+        known: vec![KnownAction {
+            identity: format!("KR-000000001:{}:SHARE", before[4]),
+            revision: 0,
+            rows: vec![("kis_ksd:fixture:r0".into(), 0)],
+            ex_date: before[4].to_string(),
+            share: ShareAction {
+                boundary_ns: kst(before[4], 0, 0),
+                factor: stock_position::QtyFactor::new(10, 1).expect("factor"),
+            },
+            prior: None,
+        }],
+        unresolved: Vec::new(),
+    };
+    let past = book
+        .tod_baseline_on(
+            MarketId::Kr,
+            &calendar,
+            ONE,
+            session,
+            cutoff,
+            whole_day,
+            Some(&split),
+        )
+        .expect("a baseline");
+    assert_eq!(past.iter().sum::<i64>(), 1_965_000);
+    let unresolved = ShareActions {
+        known: Vec::new(),
+        unresolved: vec![UnresolvedAction {
+            identity: "KR-000000001:SHARE".into(),
+            date: before[10].to_string(),
+            boundary_ns: kst(before[10], 0, 0),
+            status: "MISSING: issuer share ratio not stated".into(),
+            rows: vec![("kis_ksd:fixture:r0".into(), 0)],
+        }],
+    };
+    let (code, _, why) = book
+        .tod_baseline_on(
+            MarketId::Kr,
+            &calendar,
+            ONE,
+            session,
+            cutoff,
+            whole_day,
+            Some(&unresolved),
+        )
+        .expect_err("two share counts");
+    assert_eq!(code, "RVOL_TOD_SPLIT_UNRESOLVED");
+    assert!(why.contains(&before[10].to_string()), "{why}");
+}
+
 /// [`TWO`] is in fifteen of the thirty held days: within sixty sessions back
 /// that is fifteen known, not twenty — no shorter mean.
 #[test]
