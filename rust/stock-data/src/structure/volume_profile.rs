@@ -750,11 +750,8 @@ pub fn profile_levels(
         // floor(m / peak × 10⁶), at most 10⁶.
         let num = m.0 * peak.1 * PPM;
         let den = peak.0 * m.1;
-        if den == 0 {
-            0
-        } else {
-            u32::try_from((num / den).min(PPM)).unwrap_or(u32::MAX)
-        }
+        num.checked_div(den)
+            .map_or(0, |q| u32::try_from(q.min(PPM)).unwrap_or(u32::MAX))
     };
     let node = |i: usize| -> Result<VolumeNode, KernelError> {
         let bin = first + i as i64;
