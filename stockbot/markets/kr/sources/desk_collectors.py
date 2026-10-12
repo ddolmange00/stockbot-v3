@@ -154,6 +154,7 @@ def build_krx_regime_bar_source(
     max_fetch_per_call: int | None = None,
     client: KisReadOnlyClient | None = None,
     retry_window_trading_days: int | None = None,
+    revise_recent_trading_days: int | None = None,
 ):
     """지수 일봉 백필 bar_source(KospiRegimeFeed 주입용·I4b·§14 — SH-8.11 이후 **KIS 1차·KRX 폴백**).
 
@@ -166,11 +167,14 @@ def build_krx_regime_bar_source(
     구 KRX 단독 경로(``build_regime_bar_source``)로 자동 강등(회귀 0).
     ``max_fetch_per_call``: 런타임 배선=소값(tick-블록 방지)·warmup=None(bulk).
     ``KRX_INDEX_RETRY_WINDOW_TRADING_DAYS``(기본 10·SH-8.5): 최근 이 거래일수 안의 고착 None 자동재시도 창.
+    ``KRX_INDEX_REVISE_RECENT_TRADING_DAYS``(기본 3·lead 97 2026-10-12): 봉이 있는 최근 이 거래일수를 매 호출
+    KRX 우선·KIS 차선 기준으로 다시 받아 다르면 덮는 개정 창(provenance ``<원천>-revised-<td>``).
     """
     import httpx
 
     from stockbot.markets.kr.market_context.krx_index_history import (
         RECENT_RETRY_TRADING_DAYS_DEFAULT,
+        REVISE_RECENT_TRADING_DAYS_DEFAULT,
         build_kis_krx_regime_bar_source,
         build_regime_bar_source,
     )
@@ -184,6 +188,10 @@ def build_krx_regime_bar_source(
         retry_window_trading_days = settings.get_int(
             "KRX_INDEX_RETRY_WINDOW_TRADING_DAYS", RECENT_RETRY_TRADING_DAYS_DEFAULT
         )
+    if revise_recent_trading_days is None:
+        revise_recent_trading_days = settings.get_int(
+            "KRX_INDEX_REVISE_RECENT_TRADING_DAYS", REVISE_RECENT_TRADING_DAYS_DEFAULT
+        )
 
     def _get_json(url: str, params: dict[str, str], headers: dict[str, str]) -> dict:
         return httpx.get(url, params=params, headers=headers, timeout=30.0).json()
@@ -193,11 +201,13 @@ def build_krx_regime_bar_source(
         return build_kis_krx_regime_bar_source(
             kis_client, _get_json, key, cache_path=cache_path, market=market, idx_name=idx_name,
             max_fetch_per_call=max_fetch_per_call, retry_window_trading_days=retry_window_trading_days,
+            revise_recent_trading_days=revise_recent_trading_days,
         )
     log.warning("regime: KIS quote client 부재(자격증명) — index history KRX 단독(폴백 없는 구 경로)")
     return build_regime_bar_source(
         _get_json, key, cache_path=cache_path, market=market, idx_name=idx_name,
         max_fetch_per_call=max_fetch_per_call, retry_window_trading_days=retry_window_trading_days,
+        revise_recent_trading_days=revise_recent_trading_days,
     )
 
 

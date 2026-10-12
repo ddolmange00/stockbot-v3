@@ -979,16 +979,21 @@ def test_completed_index_refresh_builds_market_flow_with_the_same_quote_client(
     assert refresh_calls == [(tmp_path, {"now": now, "board_context_provider": provider})]
 
 
-def test_completed_bar_cursor_advances_after_close_and_on_weekend() -> None:
+def test_completed_bar_cursor_advances_once_the_daily_bar_is_final_and_on_weekend() -> None:
+    """The cursor moves past today only at KR_INDEX_DAILY_FINAL (18:30), not at the 15:30 auction end:
+    a bar taken at 15:30 was the pre-auction close (KOSPI 10-08 6666.92 vs the official 6625.93)."""
     subject = _subject()
     from zoneinfo import ZoneInfo
 
     kst = ZoneInfo("Asia/Seoul")
     assert subject._completed_bar_cursor(
-        datetime(2026, 8, 21, 15, 29, tzinfo=kst)
+        datetime(2026, 8, 21, 15, 30, tzinfo=kst)
     ) == "20260821"
     assert subject._completed_bar_cursor(
-        datetime(2026, 8, 21, 15, 30, tzinfo=kst)
+        datetime(2026, 8, 21, 18, 29, tzinfo=kst)
+    ) == "20260821"
+    assert subject._completed_bar_cursor(
+        datetime(2026, 8, 21, 18, 30, tzinfo=kst)
     ) == "20260822"
     assert subject._completed_bar_cursor(
         datetime(2026, 8, 22, 23, 0, tzinfo=kst)
@@ -1014,7 +1019,7 @@ def test_completed_index_refresh_gate_uses_request_cursor_not_stale_anchor(
     monkeypatch.setattr(subject, "_latest_completed_anchor", lambda *_a: "20260820")
     monkeypatch.setattr(subject, "build_board_context_provider", lambda **_k: object())
     monkeypatch.setattr(subject, "refresh_market_context_cache_fallback", lambda *_a, **_k: None)
-    now = datetime(2026, 8, 21, 15, 31, tzinfo=ZoneInfo("Asia/Seoul"))
+    now = datetime(2026, 8, 21, 18, 31, tzinfo=ZoneInfo("Asia/Seoul"))
 
     subject._refresh_completed_index_context(settings, tmp_path, now)
     subject._refresh_completed_index_context(settings, tmp_path, now)

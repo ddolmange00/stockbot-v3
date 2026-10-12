@@ -466,3 +466,178 @@ def test_build_kis_krx_regime_bar_source_fills_gap_krx_cannot_and_records_proven
     assert cache["20260708"] == [752.34, 754.34, 751.34, 753.34]
     assert load_provenance(cp) == {"20260708": "kis", "20260709": "kis"}
     assert len(kis_client.calls) == 1   # 1콜로 두 날짜 확보(백필 콜 절감)
+
+
+# ── 개정 창(lead 97 2026-10-12) — 15:30 커서 전환 때 받은 마감 동시호가 전 값이 굳은 사고의 수리 ──
+# 실측: 캐시 KOSPI 10-08 6666.92(공식 6625.93) · 10-07 6816.00(공식 6803.90). refresh_cache 는 캐시된
+# 날짜를 다시 받지 않아 스스로 고치지 못했다.
+
+_OLD = [6900.0, 6950.0, 6880.0, 6941.39]
+_SAME = [6864.25, 6977.77, 6800.0, 6803.9]
+_WRONG = [6808.68, 6810.83, 6650.29, 6666.92]
+_RIGHT = [6808.68, 6810.83, 6610.0, 6625.93]
+
+
+def test_revise_recent_overwrites_only_differing_bars_of_the_last_trading_days():
+    from stockbot.markets.kr.market_context.krx_index_history import revise_recent
+
+    cache = {"20261002": [1.0, 2.0, 0.5, 1.5], "20261003": None, "20261006": _OLD,
+             "20261007": _SAME, "20261008": _WRONG, "20261009": None}
+    answers = {"20261006": _OLD, "20261007": [*_SAME[:3], _SAME[3] + 0.004], "20261008": _RIGHT}
+    asked: list[str] = []
+
+    def reference(day):
+        asked.append(day)
+        return answers[day], "krx"
+
+    revised = revise_recent(reference, sorted(cache), cache, recent_bars=3)
+    assert asked == ["20261006", "20261007", "20261008"]   # 봉 있는 최근 3거래일만(None·창 밖 제외)
+    assert revised == {"20261008": {"from": _WRONG, "to": _RIGHT, "source": "krx"}}
+    assert cache["20261008"] == _RIGHT
+    assert cache["20261007"] == _SAME                       # 허용 오차(0.005) 안 = 그대로
+    assert cache["20261002"] == [1.0, 2.0, 0.5, 1.5] and cache["20261009"] is None
+
+
+def test_revise_recent_keeps_the_bar_when_the_reference_fails_or_says_no_bar():
+    from stockbot.markets.kr.market_context.krx_index_history import revise_recent
+
+    cache = {"20261007": _SAME, "20261008": _WRONG}
+    answers = {"20261007": (None, "kis"), "20261008": (FetchFailed(reason="empty_response"), "kis")}
+    assert revise_recent(lambda d: answers[d], sorted(cache), cache, recent_bars=3) == {}
+    assert cache == {"20261007": _SAME, "20261008": _WRONG}   # 실패·부재 신호로 거래일 봉을 지우지 않는다
+
+    def never(_day):
+        raise AssertionError("recent_bars=0 must not fetch")
+
+    assert revise_recent(never, sorted(cache), cache, recent_bars=0) == {}
+
+
+def _krx_payload(day, ohlc):
+    o, h, low, c = ohlc
+    return {"OutBlock_1": [{"IDX_NM": "코스피", "BAS_DD": day, "OPNPRC_IDX": str(o), "HGPRC_IDX": str(h),
+                            "LWPRC_IDX": str(low), "CLSPRC_IDX": str(c), "FLUC_RT": "0"}]}
+
+
+def _kis_bar(close):
+    return [close - 1, close + 1, close - 2, close]
+
+
+def test_kis_krx_bar_source_revises_the_stuck_close_and_follows_krx_where_it_differs(tmp_path):
+    """10-08 이 동시호가 전 값으로 굳은 캐시 → 개정 창이 KIS 재수신·KRX 와 대조해 KRX 봉으로 덮고
+    provenance·revisions 에 남긴다. KRX 가 아직 안 주는 날(빈 응답)은 KIS 가 기준이다."""
+    from stockbot.markets.kr.market_context.krx_index_history import (
+        build_kis_krx_regime_bar_source,
+        load_cache,
+        load_provenance,
+        load_revisions,
+        save_cache,
+    )
+
+    cp = tmp_path / "kospi_index_history.json"
+    stuck = _kis_bar(6666.92)
+    save_cache(cp, {"20261006": _kis_bar(6941.39), "20261007": _kis_bar(6803.9), "20261008": stuck},
+               idx_name="코스피", provenance={"20261006": "kis", "20261007": "kis", "20261008": "kis"})
+    krx_bar = [6624.93, 6626.93, 6623.93, 6625.9]   # KRX 공식(KIS 6625.93 과 0.03 차)
+
+    def krx_get_json(url, params, headers):
+        day = params["basDd"]
+        return _krx_payload(day, krx_bar) if day == "20261008" else {"OutBlock_1": []}
+
+    def kis_respond(params):
+        return {"output2": [_kis_row("20261008", 6625.93), _kis_row("20261007", 6803.9),
+                            _kis_row("20261006", 6941.39)]}
+
+    kis_client = _FakeKisClient(kis_respond)
+    src = build_kis_krx_regime_bar_source(
+        kis_client, krx_get_json, "KRXKEY", cache_path=cp, lookback_cal_days=3,
+        retry_window_trading_days=0, revise_recent_trading_days=3,
+    )
+    src("20261009")
+    cache = load_cache(cp)
+    assert cache["20261008"] == krx_bar
+    assert cache["20261007"] == _kis_bar(6803.9)
+    provenance = load_provenance(cp)
+    assert provenance == {"20261006": "kis", "20261007": "kis", "20261008": "krx-revised-20261009"}
+    assert load_revisions(cp) == {
+        "20261008": [{"from": stuck, "to": krx_bar, "source": "krx", "stamp": "20261009"}],
+    }
+    assert len(kis_client.calls) == 1   # 결측 없음 → 개정 기준의 KIS 범위 1콜뿐
+
+    # 다시 불러도 같은 값이면 쓰지 않는다(이력·출처 그대로).
+    src("20261010")
+    assert load_revisions(cp)["20261008"] == [{"from": stuck, "to": krx_bar, "source": "krx", "stamp": "20261009"}]
+    assert load_provenance(cp)["20261008"] == "krx-revised-20261009"
+
+
+def test_kis_krx_bar_source_without_the_window_keeps_the_old_behaviour(tmp_path):
+    from stockbot.markets.kr.market_context.krx_index_history import (
+        build_kis_krx_regime_bar_source,
+        load_cache,
+        save_cache,
+    )
+
+    cp = tmp_path / "kospi_index_history.json"
+    stuck = _kis_bar(6666.92)
+    save_cache(cp, {"20261006": _kis_bar(6941.39), "20261007": _kis_bar(6803.9), "20261008": stuck},
+               idx_name="코스피")
+
+    def krx_get_json(url, params, headers):
+        raise AssertionError("no KRX call without a missing date or a revision window")
+
+    kis_client = _FakeKisClient(lambda params: {"output2": [_kis_row("20261008", 6625.93)]})
+    src = build_kis_krx_regime_bar_source(
+        kis_client, krx_get_json, "KRXKEY", cache_path=cp, lookback_cal_days=3, retry_window_trading_days=0,
+    )
+    src("20261009")
+    assert load_cache(cp)["20261008"] == stuck
+    assert kis_client.calls == []
+
+
+def test_revision_runs_alongside_max_fetch_and_the_newest_missing_date_is_still_fetched(tmp_path):
+    from stockbot.markets.kr.market_context.krx_index_history import (
+        build_regime_bar_source,
+        load_cache,
+        load_provenance,
+        save_cache,
+    )
+
+    cp = tmp_path / "kospi_index_history.json"
+    save_cache(cp, {"20261006": _OLD, "20261007": _WRONG}, idx_name="코스피")
+    official = {"20261006": _OLD, "20261007": _RIGHT, "20261008": _SAME}
+    fetched: list[str] = []
+
+    def gj(url, params, headers):
+        day = params["basDd"]
+        fetched.append(day)
+        return _krx_payload(day, official[day])
+
+    src = build_regime_bar_source(
+        gj, "KEY", cache_path=cp, lookback_cal_days=3, max_fetch_per_call=1,
+        retry_window_trading_days=0, revise_recent_trading_days=3,
+    )
+    src("20261009")
+    assert fetched == ["20261008", "20261006", "20261007", "20261008"]   # 결측 1건 + 개정 창 3거래일
+    cache = load_cache(cp)
+    assert cache["20261008"] == _SAME and cache["20261007"] == _RIGHT and cache["20261006"] == _OLD
+    assert load_provenance(cp) == {"20261007": "krx-revised-20261009"}
+
+
+def test_desk_wiring_turns_the_revision_window_on_by_default(monkeypatch, tmp_path):
+    import stockbot.markets.kr.market_context.krx_index_history as subject
+    from stockbot.markets.kr.sources.desk_collectors import build_krx_regime_bar_source
+    from stockbot.shared.utils.env_loader import Settings
+
+    seen: list[int] = []
+
+    def _capture(*_args, **kwargs):
+        seen.append(kwargs["revise_recent_trading_days"])
+        return lambda _td: []
+
+    monkeypatch.setattr(subject, "build_kis_krx_regime_bar_source", _capture)
+    build_krx_regime_bar_source(Settings({"KRX_OPENAPI_KEY": "KEY"}, "test"),
+                                cache_path=tmp_path / "c.json", client=object())
+    build_krx_regime_bar_source(
+        Settings({"KRX_OPENAPI_KEY": "KEY", "KRX_INDEX_REVISE_RECENT_TRADING_DAYS": "0"}, "test"),
+        cache_path=tmp_path / "c.json", client=object(),
+    )
+    assert seen == [subject.REVISE_RECENT_TRADING_DAYS_DEFAULT, 0] and seen[0] == 3

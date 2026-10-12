@@ -68,6 +68,15 @@ KIS_RANGE_CHUNK_CAL_DAYS = 45
 # 가능(``KRX_INDEX_RETRY_WINDOW_TRADING_DAYS``·wiring=desk_collectors.build_krx_regime_bar_source).
 RECENT_RETRY_TRADING_DAYS_DEFAULT = 10
 
+# 개정 창(거래일 단위·lead 97 2026-10-12): 봉이 있는 최근 이 거래일 수는 매 호출 기준 원천으로 다시
+# 받아 다르면 덮는다(provenance ``<원천>-revised-<td>`` · ``revisions`` envelope 에 이전값).
+# 실사고: 15:30 커서 전환 때 받은 봉이 마감 동시호가 전 값(KOSPI 10-08 6666.92, 공식 6625.93)으로
+# 굳었고 ``refresh_cache`` 는 캐시된 날짜를 다시 받지 않아 고쳐지지 않았다. 기준 = KRX OpenAPI 봉이
+# 있으면 KRX, 없으면(당일 미공개 등) KIS. 라이브러리 기본은 0(비활성) — 배선(desk_collectors)이 켠다.
+REVISE_RECENT_TRADING_DAYS_DEFAULT = 3
+# 지수는 소수 2자리라 반올림 차보다 크고 0.01 보다 작은 값(1회성 처치 ``index_cache_revise`` 와 같은 값).
+REVISION_TOLERANCE = 0.005
+
 
 def _retry_window_cal_days(trading_days: int) -> int:
     """거래일 수 → ``calendar_dates()`` 캘린더일 창(주말/공휴일 버퍼는 DEFAULT_LOOKBACK_CAL_DAYS 와
@@ -87,6 +96,8 @@ class FetchFailed:
 
 
 FetchOneResult = list[float] | None | FetchFailed
+# 개정 기준 조회 결과: (봉·None·FetchFailed, 원천 "kis"|"krx").
+ReferenceResult = tuple[FetchOneResult, str]
 
 
 def index_bar_to_ohlc(bar: KrxIndexBar) -> list[float] | None:
@@ -146,6 +157,45 @@ def refresh_cache(
     return cache
 
 
+def same_bar(a: Sequence[float], b: Sequence[float], *, tolerance: float = REVISION_TOLERANCE) -> bool:
+    """두 [o,h,l,c] 가 허용 오차 안에서 같은가."""
+    return len(a) == len(b) == 4 and all(abs(x - y) <= tolerance for x, y in zip(a, b, strict=True))
+
+
+def revise_recent(
+    reference_one: Callable[[str], ReferenceResult],
+    dates: Sequence[str],
+    cache: dict[str, list[float] | None],
+    *,
+    recent_bars: int,
+    tolerance: float = REVISION_TOLERANCE,
+) -> dict[str, dict]:
+    """개정 창: ``dates`` 중 봉이 있는 최근 ``recent_bars`` 거래일을 기준 원천으로 다시 받아, 허용 오차를
+    넘게 다르면 캐시를 덮는다(in-place). 반환 = ``{date: {"from": 이전봉, "to": 새봉, "source": 원천}}``.
+
+    기준이 실패(``FetchFailed``)하거나 "그날 봉 없음"(``None``)을 주면 **아무것도 바꾸지 않는다** —
+    이미 받은 거래일 봉을 실패·부재 신호로 지우지 않는다(로그만). 비거래일 None 과 창 밖 날짜는
+    대상이 아니다. 순수(주입).
+    """
+    if recent_bars <= 0:
+        return {}
+    targets = [d for d in dates if isinstance(cache.get(d), list)][-recent_bars:]
+    revised: dict[str, dict] = {}
+    for d in targets:
+        result, source = reference_one(d)
+        if not isinstance(result, list):
+            if result is None:
+                log.warning("index revision: %s says no bar on cached trading day %s - kept", source, d)
+            continue
+        old = cache[d]
+        if old is None or same_bar(old, result, tolerance=tolerance):
+            continue
+        log.warning("index revision: %s %s -> %s (%s)", d, old, result, source)
+        cache[d] = result
+        revised[d] = {"from": old, "to": result, "source": source}
+    return revised
+
+
 def cache_to_bars(cache: dict[str, list[float] | None]) -> list[DailyBar]:
     """캐시 → 시간오름차순 DailyBar[](거래일만·volume=0.0). regime LABEL 입력."""
     out: list[DailyBar] = []
@@ -202,6 +252,17 @@ def load_failures(path: str | Path) -> dict[str, str]:
     return {str(k): str(v) for k, v in failures.items()} if isinstance(failures, dict) else {}
 
 
+def load_revisions(path: str | Path) -> dict[str, list[dict]]:
+    """디스크 → 개정 이력(``{date: [{"from","to","source","stamp"}, ...]}``·오래된→최신). 부재/구포맷 → {}."""
+    data = read_json_or_none(path)
+    if not data or data.get("version") != _CACHE_VERSION:
+        return {}
+    revisions = data.get("revisions")
+    if not isinstance(revisions, dict):
+        return {}
+    return {str(k): [e for e in v if isinstance(e, dict)] for k, v in revisions.items() if isinstance(v, list)}
+
+
 def load_provenance(path: str | Path) -> dict[str, str]:
     """디스크 → 출처 dict(``{date: "kis"|"krx"}``·SH-8.11 — owner "출처를 알 수 없다" 지적 해소).
     부재/구포맷 → {}(하위호환 — ``provenance`` 필드 없는 구 캐시도 정상 로드). ``load_cache``(bars)와
@@ -220,15 +281,18 @@ def save_cache(
     idx_name: str,
     failures: dict[str, str] | None = None,
     provenance: dict[str, str] | None = None,
+    revisions: dict[str, list[dict]] | None = None,
 ) -> None:
-    """캐시 → 디스크(atomic·버전 envelope). None(비거래일 마커) 보존. ``failures``·``provenance`` 는
-    additive-only 필드라 미제공/빈 dict 면 envelope 에서 생략 — 구 로더(``load_cache``)는 이 키들을
-    무시하므로 포맷 불변(하위호환)."""
+    """캐시 → 디스크(atomic·버전 envelope). None(비거래일 마커) 보존. ``failures``·``provenance``·
+    ``revisions`` 는 additive-only 필드라 미제공/빈 dict 면 envelope 에서 생략 — 구 로더(``load_cache``)는
+    이 키들을 무시하므로 포맷 불변(하위호환)."""
     payload: dict = {"version": _CACHE_VERSION, "idx_name": idx_name, "bars": cache}
     if failures:
         payload["failures"] = failures
     if provenance:
         payload["provenance"] = provenance
+    if revisions:
+        payload["revisions"] = revisions
     write_json(path, payload)
 
 
@@ -365,6 +429,21 @@ def build_kis_then_krx_fetch_one(
     return _fetch_one
 
 
+def build_reference_fetch_one(
+    kis_fetch_one: Callable[[str], FetchOneResult],
+    krx_fetch_one: Callable[[str], FetchOneResult],
+) -> Callable[[str], ReferenceResult]:
+    """개정 창의 기준(lead 97 2026-10-12 — KIS 와 다르면 KRX 를 따른다): KRX OpenAPI 가 그날 봉을 주면
+    KRX, 아니면(당일 미공개 빈 응답·실패·부재) KIS. KRX 는 날짜당 1콜이라 개정 창(최근 몇 거래일)에만
+    쓴다 — 백필은 여전히 KIS 1차·KRX 폴백(``build_kis_then_krx_fetch_one``)."""
+    def _reference(date: str) -> ReferenceResult:
+        krx = krx_fetch_one(date)
+        if isinstance(krx, list):
+            return krx, "krx"
+        return kis_fetch_one(date), "kis"
+    return _reference
+
+
 def build_regime_bar_source_from_fetch_one_factory(
     fetch_one_factory: Callable[[str, dict[str, str]], Callable[[str], FetchOneResult]],
     *,
@@ -373,6 +452,8 @@ def build_regime_bar_source_from_fetch_one_factory(
     lookback_cal_days: int = DEFAULT_LOOKBACK_CAL_DAYS,
     max_fetch_per_call: int | None = None,
     retry_window_trading_days: int = RECENT_RETRY_TRADING_DAYS_DEFAULT,
+    revise_recent_trading_days: int = 0,
+    reference_factory: Callable[[str], Callable[[str], ReferenceResult]] | None = None,
 ) -> Callable[[str], list[DailyBar]]:
     """KospiRegimeFeed ``bar_source`` 어댑터: ``td``(YYYYMMDD) → 완료봉 DailyBar[](디스크캐시 load→증분
     refresh→save→bars). fail-soft(fetch_one 실패→그 date 캐시 안 씀·다음 호출 재시도·regime 안전 degrade).
@@ -390,6 +471,10 @@ def build_regime_bar_source_from_fetch_one_factory(
     trailing window 전체가 필요해 on-tick 증분으론 못 채운다 → warmup CLI 로 bulk, 런타임은 warm 캐시 위 1콜.
     ``retry_window_trading_days``: 최근 이 거래일수 안의 기존 None 은 원인 불문 강제 재시도(SH-8.5 고착
     None 자동복구). 실패 사유는 ``failures`` envelope 에 누적·회복 시 제거(§4 "실패 사유를 남긴다").
+    ``revise_recent_trading_days``: 봉이 있는 최근 이 거래일수는 매 호출 ``reference_factory(max_date)``
+    가 짓는 기준으로 다시 받아 다르면 덮는다(``revise_recent``). 덮은 날짜의 provenance =
+    ``<원천>-revised-<td>``, 이전값은 ``revisions`` envelope 에 누적. ``reference_factory`` 미제공 →
+    ``fetch_one_factory`` 의 조회 자체가 기준이다(원천 = 그 조회가 남긴 provenance).
     """
     retry_window_cal_days = _retry_window_cal_days(retry_window_trading_days)
 
@@ -417,7 +502,22 @@ def build_regime_bar_source_from_fetch_one_factory(
                 del failures[d]
         provenance = load_provenance(cache_path)
         provenance.update(new_provenance)
-        save_cache(cache_path, cache, idx_name=idx_name, failures=failures, provenance=provenance)
+        revisions = load_revisions(cache_path)
+        if revise_recent_trading_days > 0 and dates:
+            if reference_factory is not None:
+                reference_one = reference_factory(dates[-1])
+            else:
+                sink: dict[str, str] = {}
+                plain = fetch_one_factory(dates[-1], sink)
+
+                def reference_one(day: str) -> ReferenceResult:
+                    return plain(day), sink.get(day, "unknown")
+            revised = revise_recent(reference_one, dates, cache, recent_bars=revise_recent_trading_days)
+            for d, change in revised.items():
+                provenance[d] = f"{change['source']}-revised-{td}"
+                revisions.setdefault(d, []).append({**change, "stamp": td})
+        save_cache(cache_path, cache, idx_name=idx_name, failures=failures, provenance=provenance,
+                   revisions=revisions)
         return cache_to_bars(cache)
 
     return _bar_source
@@ -433,16 +533,20 @@ def build_regime_bar_source(
     lookback_cal_days: int = DEFAULT_LOOKBACK_CAL_DAYS,
     max_fetch_per_call: int | None = None,
     retry_window_trading_days: int = RECENT_RETRY_TRADING_DAYS_DEFAULT,
+    revise_recent_trading_days: int = 0,
 ) -> Callable[[str], list[DailyBar]]:
     """KRX 전용 bar_source(SH-8.11 이전 유일 경로 — 이제는 KRX 단독 테스트/폴백용). 실배선의 1차
     경로는 ``build_kis_krx_regime_bar_source``(KIS 1차·이 함수는 그 안에서 폴백으로 재사용된다).
     나머지 계약은 ``build_regime_bar_source_from_fetch_one_factory`` 참조(캐시/재시도/실패기록 동일 소스).
+    개정 창의 기준은 KRX 자신이다.
     """
     fetch_one = build_index_fetch_one(get_json, api_key, market=market, idx_name=idx_name)
     return build_regime_bar_source_from_fetch_one_factory(
         lambda _max_date, _provenance: fetch_one,
         cache_path=cache_path, idx_name=idx_name, lookback_cal_days=lookback_cal_days,
         max_fetch_per_call=max_fetch_per_call, retry_window_trading_days=retry_window_trading_days,
+        revise_recent_trading_days=revise_recent_trading_days,
+        reference_factory=lambda _max_date: (lambda day: (fetch_one(day), "krx")),
     )
 
 
@@ -458,10 +562,12 @@ def build_kis_krx_regime_bar_source(
     max_fetch_per_call: int | None = None,
     retry_window_trading_days: int = RECENT_RETRY_TRADING_DAYS_DEFAULT,
     kis_range_chunk_cal_days: int = KIS_RANGE_CHUNK_CAL_DAYS,
+    revise_recent_trading_days: int = 0,
 ) -> Callable[[str], list[DailyBar]]:
     """SH-8.11(owner 2026-07-22) — **KIS 1차 · KRX 폴백** bar_source. ``kis_client`` = 계좌없는
     quote-only(``build_quote_client`` — 주문능력 구조적 0). KRX(``get_json``/``api_key``)는 그대로
     폴백 소스로 유지된다(KIS 가 실패한 날짜만 재조회 — 콜 낭비 없음, ``build_kis_then_krx_fetch_one``).
+    개정 창(``revise_recent_trading_days``)의 기준은 KRX 우선·KIS 차선(``build_reference_fetch_one``).
     """
     krx_fetch_one = build_index_fetch_one(get_json, api_key, market=market, idx_name=idx_name)
 
@@ -471,9 +577,16 @@ def build_kis_krx_regime_bar_source(
         )
         return build_kis_then_krx_fetch_one(kis_fetch_one, krx_fetch_one, provenance=provenance)
 
+    def _reference_factory(max_date: str) -> Callable[[str], ReferenceResult]:
+        kis_fetch_one = build_kis_index_fetch_one(
+            kis_client, market=market, max_date=max_date, range_chunk_cal_days=kis_range_chunk_cal_days,
+        )
+        return build_reference_fetch_one(kis_fetch_one, krx_fetch_one)
+
     return build_regime_bar_source_from_fetch_one_factory(
         _factory, cache_path=cache_path, idx_name=idx_name, lookback_cal_days=lookback_cal_days,
         max_fetch_per_call=max_fetch_per_call, retry_window_trading_days=retry_window_trading_days,
+        revise_recent_trading_days=revise_recent_trading_days, reference_factory=_reference_factory,
     )
 
 
@@ -481,11 +594,14 @@ __all__ = [
     "DEFAULT_LOOKBACK_CAL_DAYS",
     "KIS_RANGE_CHUNK_CAL_DAYS",
     "RECENT_RETRY_TRADING_DAYS_DEFAULT",
+    "REVISE_RECENT_TRADING_DAYS_DEFAULT",
+    "REVISION_TOLERANCE",
     "FetchFailed",
     "build_index_fetch_one",
     "build_kis_index_fetch_one",
     "build_kis_krx_regime_bar_source",
     "build_kis_then_krx_fetch_one",
+    "build_reference_fetch_one",
     "build_regime_bar_source",
     "build_regime_bar_source_from_fetch_one_factory",
     "cache_to_bars",
@@ -494,8 +610,11 @@ __all__ = [
     "load_cache",
     "load_failures",
     "load_provenance",
+    "load_revisions",
     "pick_index_close",
     "refresh_cache",
     "regime_state_from_cache",
+    "revise_recent",
+    "same_bar",
     "save_cache",
 ]

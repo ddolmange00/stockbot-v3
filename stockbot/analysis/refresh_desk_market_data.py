@@ -19,7 +19,7 @@ import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from html import unescape
 from pathlib import Path
 
@@ -50,7 +50,7 @@ from stockbot.market_data.macro_release_store import (
     MACRO_RELEASE_STORE_FILENAME,
     MacroReleaseStore,
 )
-from stockbot.markets.kr.calendar.market_session import KR_SESSION_COMPLETE, KST
+from stockbot.markets.kr.calendar.market_session import KST
 from stockbot.markets.kr.market_context.market_context_builder import (
     refresh_market_context_cache_fallback,
 )
@@ -107,6 +107,17 @@ class MarketDataRefreshReceipt:
     attempted: tuple[str, ...]
     failures: dict[str, str]
 
+
+# When the KR index daily bar may be fixed in the desk cache (lead 97 2026-10-12, 정민님: "일봉은 마감
+# 확정 뒤 값으로만 고정"). At the 15:30 auction end KIS still served the pre-auction close (cache KOSPI
+# 10-08 6666.92 / 10-07 6816.00, fetched at the old 15:30 flip; official 6625.93 / 6803.90), while the
+# lake's kis_index_daily rows ingested 18:30-18:54 KST were the official closes on every day checked
+# (09-28..10-06). On 10-12 the bar taken at the 15:30 flip was 6394.26, a KIS re-fetch at 16:43 gave
+# 6384.24 and the 18:57 re-check gave the same 6384.24 (KOSDAQ 849.99 -> 849.19 -> 849.19). The
+# settle minute therefore lies between 15:30 and 16:43 on one day's evidence; 18:30 stays the bound
+# backed by every day checked (lead 97: not moved earlier on one day). The cache's revision window
+# (``KRX_INDEX_REVISE_RECENT_TRADING_DAYS``) re-checks the last bars against KRX on every later fire.
+KR_INDEX_DAILY_FINAL = time(18, 30)
 
 _context_lock = threading.Lock()
 _context_sources: dict[str, dict[str, object]] = {}
@@ -1191,14 +1202,14 @@ def _completed_bar_cursor(cutoff: datetime) -> str:
     """Return the exclusive date cursor expected by the completed-bar source.
 
     ``build_krx_regime_bar_source`` deliberately fetches dates strictly earlier than its
-    argument so an intraday partial bar can never enter the daily cache.  After the KRX closing
-    auction, therefore, the correct cursor is the *next* calendar day; before completion it is
-    the current KST date.  Weekend cursors naturally include Friday without a trading-calendar
-    guess.
+    argument so an intraday partial bar can never enter the daily cache.  Once KIS serves the
+    day's final index bar (``KR_INDEX_DAILY_FINAL``), therefore, the correct cursor is the *next*
+    calendar day; before that it is the current KST date.  Weekend cursors naturally include
+    Friday without a trading-calendar guess.
     """
     local = cutoff.astimezone(KST)
     cursor = local.date()
-    if local.weekday() < 5 and local.time() >= KR_SESSION_COMPLETE:
+    if local.weekday() < 5 and local.time() >= KR_INDEX_DAILY_FINAL:
         cursor += timedelta(days=1)
     return cursor.strftime("%Y%m%d")
 
