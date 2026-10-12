@@ -164,6 +164,16 @@ impl ProfileGrid {
         ProfileGrid::new(Fixed::new(bin, high.scale())?)
     }
 
+    /// The grid of one session's stored profile (`volume_profiles.v1`): the
+    /// market tick at the session's high — the finest legal grid of its
+    /// prices. A window grid ([`ProfileGrid::for_window`]: a multiple of the
+    /// tick at a high at least as high) is a whole multiple of it, because both
+    /// markets' tick tables step by whole multiples (KR 1·5·10·50·100·500·1000,
+    /// US 0.0001·0.01), so a window rebins its sessions exactly.
+    pub fn for_session(market: MarketId, session_high: Price) -> Result<ProfileGrid, KernelError> {
+        ProfileGrid::new(tick_size(market, session_high)?)
+    }
+
     /// Bin width in raw ticks.
     pub const fn bin(&self) -> i64 {
         self.bin
@@ -544,6 +554,24 @@ impl Profile {
     fn slot(&self, index: i64) -> usize {
         (index - self.first_bin) as usize
     }
+}
+
+/// One session's profile from its regular-session bars, oldest first, on the
+/// [`ProfileGrid::for_session`] grid of their high. `Ok(None)` without bars.
+/// The bars are the regular session only (owner 2026-10-12 15:1x: the kernels'
+/// volume is the regular session's) — the caller leaves the extended hours out.
+pub fn session_profile(
+    market: MarketId,
+    source: VpSource,
+    bars: &[Bar],
+) -> Result<Option<Profile>, KernelError> {
+    check_series(bars)?;
+    let Some(high) = bars.iter().map(Bar::high).max_by_key(|p| p.raw()) else {
+        return Ok(None);
+    };
+    let mut profile = Profile::new(ProfileGrid::for_session(market, high)?, source);
+    profile.accumulate(bars)?;
+    Ok(Some(profile))
 }
 
 /// Preregistered thresholds of [`profile_levels`] (`[U]` priors, module doc).
