@@ -5253,9 +5253,24 @@ impl Runner {
             return;
         }
         let instrument = view.instrument.as_str();
-        let baseline = self
-            .regular
-            .rvol_baseline(market, calendar, instrument, session, cutoff);
+        // On the session's share count (review E-X2): the ledger knowable at
+        // the cutoff; none read = the volumes as stored; one that cannot be
+        // read is no baseline, and says why.
+        let baseline = match self.price_basis().share_actions(market, instrument, cutoff) {
+            Some(Err(why)) => RvolBaseline::NotReady {
+                reason: format!("the share actions of {instrument} cannot be read: {why}"),
+                sessions: 0,
+                skipped: 0,
+            },
+            actions => self.regular.rvol_baseline_on(
+                market,
+                calendar,
+                instrument,
+                session,
+                cutoff,
+                actions.and_then(Result::ok).as_ref(),
+            ),
+        };
         let (floor, own_floor) = match market {
             MarketId::Kr => {
                 if !self.kr_x1.contains_key(&session) {

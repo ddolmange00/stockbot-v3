@@ -141,6 +141,86 @@ fn the_baseline_is_the_newest_twenty_known_sessions_as_of_the_cutoff() {
     ));
 }
 
+/// Review E-X2: the baseline is on the session's share count. A 1:10 split
+/// whose ex-date is the fifth newest session counts the fifteen sessions
+/// before it ×10:
+///
+/// ```text
+/// 1,000 × (1 + … + 5) + 10 × 1,000 × (6 + … + 20) = 15,000 + 1,950,000
+/// / 20 = 98,250
+/// ```
+///
+/// An action before the window, or one not begun, moves nothing; one in the
+/// window without a factor is no baseline, naming it.
+#[test]
+fn rvol_baseline_rebases_or_refuses_across_a_split_in_its_window() {
+    use stock_execution::corporate::ShareAction;
+    use stock_host::execution::share_actions::{KnownAction, ShareActions, UnresolvedAction};
+    let calendar = kr_calendar();
+    let session = date("2026-10-05");
+    let cutoff = kst(session, 9, 0);
+    let (book, before) = kr_book(&calendar, session);
+    let split = |ex: NaiveDate| ShareActions {
+        known: vec![KnownAction {
+            identity: format!("KR-000000001:{ex}:SHARE"),
+            revision: 0,
+            rows: vec![("kis_ksd:fixture:r0".into(), 0)],
+            ex_date: ex.to_string(),
+            share: ShareAction {
+                boundary_ns: kst(ex, 0, 0),
+                factor: stock_position::QtyFactor::new(10, 1).expect("factor"),
+            },
+            prior: None,
+        }],
+        unresolved: Vec::new(),
+    };
+    let baseline = |actions: &ShareActions| {
+        book.rvol_baseline_on(MarketId::Kr, &calendar, ONE, session, cutoff, Some(actions))
+    };
+    assert_eq!(
+        baseline(&split(before[4])),
+        RvolBaseline::Ready {
+            mean_volume: 98_250.0,
+            sessions: BASELINE_SESSIONS,
+            first: before[19],
+            last: before[0],
+            skipped: 0,
+        }
+    );
+    // Before the window, or not begun: the stored volumes.
+    for ex in [before[25], date("2026-10-06")] {
+        assert!(
+            matches!(baseline(&split(ex)), RvolBaseline::Ready { mean_volume, .. } if mean_volume == 10_500.0),
+            "{ex}"
+        );
+    }
+    assert_eq!(
+        book.rvol_baseline_on(MarketId::Kr, &calendar, ONE, session, cutoff, None),
+        book.rvol_baseline(MarketId::Kr, &calendar, ONE, session, cutoff)
+    );
+    // In the window without a factor: no baseline, and why.
+    let unresolved = ShareActions {
+        known: Vec::new(),
+        unresolved: vec![UnresolvedAction {
+            identity: "KR-000000001:SHARE".into(),
+            date: before[10].to_string(),
+            boundary_ns: kst(before[10], 0, 0),
+            status: "MISSING: issuer share ratio not stated".into(),
+            rows: vec![("kis_ksd:fixture:r0".into(), 0)],
+        }],
+    };
+    match baseline(&unresolved) {
+        RvolBaseline::NotReady {
+            reason, sessions, ..
+        } => {
+            assert_eq!(sessions, BASELINE_SESSIONS);
+            assert!(reason.contains(&before[10].to_string()), "{reason}");
+            assert!(reason.contains("issuer share ratio not stated"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 /// [`TWO`] is in fifteen of the thirty held days: within sixty sessions back
 /// that is fifteen known, not twenty — no shorter mean.
 #[test]
