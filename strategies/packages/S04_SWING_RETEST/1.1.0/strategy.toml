@@ -94,6 +94,7 @@ trigger = "SCHEDULED"
 [[data_contract.optional]]
 capability = "REGIME.COMPOSITE"      # STR-32 §0-3 4 · 가중치 문헌 §4-2: 점수표를 국면 세트(UPTREND·RANGE·DOWNTREND·HIGH_VOL)로 고른다(af derive_regime). 결손 = 기준표 + 사유 기록, 진입을 막지 않는다
 timeframe = "D1"
+warmup_bars = 1                      # 규칙 (W): 게시된 최신 D1 국면 사실 하나(레지스트리 최소 창 None — 생산자 창은 af derive_regime 이 정함)
 max_staleness_ms = 35100000          # 규칙 (S): D1 마감마다 재게시 = 정규장 390분 x 1.5
 authority = "CONFIRMATORY"           # 레지스트리 상한 CONFIRMATORY — 점수 표 선택만, 진입 originate 아님
 trigger = "SCHEDULED"
@@ -101,6 +102,7 @@ trigger = "SCHEDULED"
 [[data_contract.optional]]
 capability = "BREADTH.INTERNALS"     # 점수표 breadth_above_sma50_pct 행(af derive_regime). 결손 = 그 행만 unknown(커버리지에서 빠짐)
 timeframe = "D1"
+warmup_bars = 1                      # 규칙 (W): 게시된 최신 D1 폭 사실 하나(레지스트리 최소 창 None)
 max_staleness_ms = 35100000          # 규칙 (S): 위와 같음
 authority = "CONFIRMATORY"           # 레지스트리 상한 CONFIRMATORY
 trigger = "SCHEDULED"
