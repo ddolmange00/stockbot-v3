@@ -247,3 +247,40 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - 모의 보유·미체결 0을 확인한 뒤 설치한다. 롤백도 같은 검사를 한다(4a9f8c19).
   - 설치 중에는 커밋하지 않는다(HEAD 고정).
 - 확정할 것: 각 브랜치의 마무리 머리, 게이트 결과, 설치 시각(장 마감 뒤), step 목록(-Stamp), 롤백 아카이브.
+
+## 6. 병합 실행 기록과 체크리스트 갱신 (06:xx~07:xx)
+
+**통합 브랜치**: `rel/20261013`, worktree `C:\t\33-int`. 맥북 컴파일 회차마다 머리를 올렸다(rel4 fba9067b → rel5 03619d7a → rel6 2b2b24f0). 지금 들어 있는 것:
+- c2: wp3 9be03a92, wp6 7b26eac32.
+- 02: str32-wp5 dc513956, tod-split d02846a0.
+- af: 91ca2ca7.
+- ec: e3e1ac16.
+- 2a: sb50b 051c40e6, c2970197, SB-38 본선.
+- 5a: brief 3cb21703, G-01, desk-runner-gate.
+- 33: regvol, SB-42.
+- 보류: 2a f34e72831(SB-48 3(a), 독립 검수 대기).
+
+**병합 직후 단계 (리드 46 지시로 체크리스트에 고정)**
+1. 충돌 표지 0을 확인한다.
+2. **고정 길이 배열 검사기**(`scratchpad/33-release/array_len_check.py <tree>/rust`)로 `[T; N] = [..]`의 선언 N과 실제 원소 수를 대조한다.
+   - 여러 브랜치가 같은 배열을 각자 +1 하면, git은 충돌 없이 틀린 N으로 합친다.
+   - 이번에 잡은 것: KNOWN 40→42, CANONICAL_DATASETS 8→9, BINDINGS 44→47, KINDS 21.
+3. 같은 부류의 '목록 등록' 확인:
+   - rank_snap이 행 규칙도 NO_ROW_RULES 자리도 없어 커밋이 거부될 뻔했다. 데이터셋이 늘면 `NO_ROW_RULES` 또는 `dataset_rules` 중 한쪽에 있어야 한다.
+4. 새 필드의 구조체 리터럴: 시험 fixture까지 확인한다. 예: runner_parity의 InstrumentFacts 6필드.
+5. `cargo fmt --all -- --check`.
+
+**설치 체크리스트에 추가**
+- step o PackageSet = S04 1.6.0 · S04R 1.1.0 · S03S 1.2.0 · S06 1.1.0 · S09 1.1.0 · S10 1.1.0 · S11 1.0.0 · S07/S08 1.0.0, 전 계정(f278ecaf 기본값).
+  - shadow_first_hour 기대값도 같은 세트이고, 세대 기대는 매개변수 22/8이다.
+- **라이브 `C:\stock\etc\deploy.toml`에 `[collector]` `ranks = ["VOLUME","FLUCT","US_UP","US_AMOUNT"]`**.
+  - 이 줄이 없으면 S11이 든 세트로 deploy init이 `S11_RANKS_NOT_CONFIGURED`로 거부한다(6099c15e).
+  - `[capabilities."OHLCV.M1"]`이 있어야 한다(없으면 `COLLECTOR_RANKS_WITHOUT_REST_TAPE`).
+- 롤백 런북: SB-50으로 미확인 매수가 있는 lot에는 `unknown_buys` 필드가 붙고, 옛 바이너리는 `deny_unknown_fields`로 거부한다.
+  - 평시에는 비어 있어 바이트가 같다.
+  - 롤백 전 확인: 열린 lot 중 `unknown_buys`가 있는 것 = 0. 모의 보유 검사(4a9f8c19)와 함께.
+- 모의 주문 전송 켜기(10-14 개장 전, 리드 런북): deploy.toml `[[paper]] submit = true` → 'shadow restart' → paper_venue_status order_capability.
+  - 설치된 옛 버튼 사본에는 모의 보유 검사가 없으니, 켜기 전에 보유 0을 확인한다.
+  - 새 사본은 설치 뒤 `register-ops-tasks.ps1`을 다시 돌려야 들어간다.
+- Windows 게이트: 맥북 컴파일이 통과한 머리로 `scratchpad/33-release/gate.ps1`을 돌린다.
+  - 07:15~09:00은 멈춘다. 같은 머리에서 통과한 단계는 건너뛴다.
