@@ -45,7 +45,11 @@
 | 5 | + wk/33-kr-regvol (c0fd7618) | **충돌 3파일** | 아래 §3 (b). 33이 정리한다 |
 | 6 | + wk/ec-reviewC | 깨끗함 | 마무리 해시가 오면 다시 돌린다(세대 22) |
 | 7 | + G-01 eeb14c02 | 깨끗함 | — |
-| 8 | + wk/5a-brief | 깨끗함 | — |
+| 8 | + wk/5a-brief **ecd7fc3d** (26커밋) | 깨끗함 | 5a 05:5x. **러스트 쪽은 한 번도 컴파일되지 않았다**(21파일 +3207/−92: stock-stream live::sweep, surface_http atlas·intraday·materializer·server·hub, desk_projection fx_live, SB-19 처치 durable/runner.rs·service.rs·composition/runner.rs).
+|  |  |  | 게이트에서 골든 재생성(시험 이름 한정):
+|  |  |  | - `surface_read_models` `read_models_match_their_goldens`: 지수 띠 fx_live
+|  |  |  | - `surface_runtime` `golden_runner_models_for_both_markets`: KR 시나리오 1,050/980/1,150 축척
+|  |  |  | diff를 손으로 보고, 줄바꿈만 바뀐 것은 되돌린다. UI: svelte-check 0/0, vitest 751/752(realism 1건은 그 골든 뒤 통과 예정). vite build·perf-gate는 통합 설치 때 1회 |
 
 wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 깨끗하다(`merge-tree` rc 0). 02 주의: `golden_scan_setups`가 깨지면 정의 변경이다. 판정 봉이 H에 닿으면 셋업 없음, 창 끝 스윙 저점은 버림. 시험 의도를 지키며 fixture를 고친다. `CANDIDATE_TAGS_RULE` 판 올림은 리드 결정 대기다.
 
