@@ -639,3 +639,61 @@ fn rule_7_reads_a_gap_before_rule_6_and_only_in_a_visibly_corrected_lane() {
     assert!(unmarked.report.superseded_gaps.is_empty());
     assert_eq!(unmarked.report.no_trade.len(), 1);
 }
+
+/// SB-31: the lineage walk (earlier generations' files) is paid only when a
+/// mixed-chain instrument has a session the markers state missing — a partition
+/// with a correction but no such marker reads the manifest once and not the
+/// lineage, and reads the same; with the marker the gap is as before.
+#[test]
+fn the_lineage_is_read_only_for_a_possible_rule_7_gap() {
+    let yf = |instrument: &'static str, ts_ns: i64, close: i64| {
+        row(instrument, ts_ns, close, YF_AT, "yfinance_adjusted_history")
+    };
+    let rows = [
+        yf("NUWE", US_0611, 10_501_970),
+        Row {
+            revision: 1,
+            ..row("NUWE", US_0611, 71_400, TIINGO_AT, "tiingo_eod")
+        },
+        yf("NUWE", US_0612, 10_400_000),
+        yf("PPCB", US_0612, 3_000),
+    ];
+    let run = |entries: &[&str]| {
+        let asked = Cell::new(0);
+        let marked = Cell::new(0);
+        let entries: Vec<String> = entries.iter().map(|e| (*e).to_string()).collect();
+        let (out, report) = normalize(
+            MarketId::Us,
+            vec![batch_in("US", &rows)],
+            &mut || {
+                asked.set(asked.get() + 1);
+                Ok(Box::new(|source: &str| {
+                    if source == "yfinance_adjusted_history" {
+                        SourceBasis::Migrated
+                    } else {
+                        SourceBasis::Raw
+                    }
+                }))
+            },
+            &mut || {
+                marked.set(marked.get() + 1);
+                Ok(MissingSessions::from_lineage(&entries))
+            },
+            None,
+        )
+        .expect("normalize");
+        (rows_of(&out).len(), report, asked.get(), marked.get())
+    };
+    // A marker for the lane that holds no correction only: no possible gap, no lineage read.
+    let (kept, report, asked, marked) = run(&["bar-status:D1:2024-06-12:MISSING:PPCB"]);
+    assert_eq!((kept, asked, marked), (4, 0, 1));
+    assert_eq!(report, SessionReport::default());
+    // The corrected lane's session stated missing: the lineage is read and the gap listed.
+    let (kept, report, asked, marked) = run(&[
+        "bar-status:D1:2024-06-12:MISSING:NUWE",
+        "bar-status:D1:2024-06-12:MISSING:PPCB",
+    ]);
+    assert_eq!((kept, asked, marked), (3, 1, 1));
+    assert_eq!(report.superseded_gap_rows, 1);
+    assert_eq!(day_label(report.superseded_gaps[0].day), "2024-06-12");
+}
