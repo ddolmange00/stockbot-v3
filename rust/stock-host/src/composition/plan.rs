@@ -789,6 +789,10 @@ pub struct InstrumentFacts {
     /// `RANK_STALE`, … — 정민님 2026-10-13 04:1x "모르면 원인을 정확히"). A
     /// table row nobody states is `NO_PRODUCER` on the link — never 0.
     pub score_inputs: Vec<(&'static str, Result<Statistic, &'static str>)>,
+    /// The nearest `STRUCTURE.CONFLUENCE` resistance band's low above the
+    /// instant (`res1_lo`): `Ok(None)` = no band above; `Err` = why the bands
+    /// are not known. Read for the draft's `next_resistance_r`.
+    pub resistance_above: Result<Option<Price>, &'static str>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -3357,13 +3361,55 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
     let setup = entry.setup.as_ref()?;
     let (code, timing) = *SETUP_TIMINGS.get(setup.catalog)?;
     let playbook = stock_strategy::playbook::of_pair(code, timing)?;
-    let inputs: Vec<(&str, Option<f64>)> = facts
+    // The draft's own readings (`score_geometry.rs`): the ask over `E`, and
+    // the room to the next resistance band in R.
+    let coordinates = entry.draft.scenario.coordinates();
+    let e = stock_data::bar::to_f64(coordinates.entry());
+    let h = coordinates.stop().map_or(e, stock_data::bar::to_f64);
+    let own = [
+        (
+            stock_strategy::playbook::score::ENTRY_PIVOT_DISTANCE_PCT,
+            super::score_geometry::entry_pivot_distance_pct(
+                facts
+                    .quote
+                    .as_ref()
+                    .map(|quote| stock_data::bar::to_f64(quote.ask())),
+                e,
+            ),
+        ),
+        (
+            stock_strategy::playbook::score::NEXT_RESISTANCE_R,
+            super::score_geometry::next_resistance_r(
+                &facts
+                    .resistance_above
+                    .map(|band| band.map(stock_data::bar::to_f64)),
+                e,
+                h,
+            ),
+        ),
+    ];
+    let stated: Vec<(&'static str, Result<f64, &'static str>)> = facts
         .score_inputs
         .iter()
-        .map(|(id, value)| (*id, value.as_ref().ok().map(|value| value.0)))
+        .map(|(id, value)| {
+            (
+                *id,
+                value.as_ref().map(|value| value.0).map_err(|cause| *cause),
+            )
+        })
+        .chain(
+            own.into_iter()
+                // The runner's reading of an id wins: a second one would be a
+                // duplicate the kernel sets aside.
+                .filter(|(id, _)| !facts.score_inputs.iter().any(|(stated, _)| stated == id))
+                .map(|(id, reading)| (id, reading.map_err(|missing| missing.code))),
+        )
         .collect();
-    let causes = facts
-        .score_inputs
+    let inputs: Vec<(&str, Option<f64>)> = stated
+        .iter()
+        .map(|(id, value)| (*id, value.as_ref().ok().copied()))
+        .collect();
+    let causes = stated
         .iter()
         .filter_map(|(id, value)| value.as_ref().err().map(|cause| (*id, *cause)))
         .collect();

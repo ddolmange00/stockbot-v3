@@ -1871,6 +1871,21 @@ pub(super) struct Session {
     over_ns: i64,
 }
 
+/// The nearest `STRUCTURE.CONFLUENCE` resistance band's low of `view`
+/// (`res1_lo`, af 221b3f23) for the planner's `next_resistance_r`: `Ok(None)`
+/// = the fact states no band above; `Err` = no healthy fact.
+fn resistance_above(view: &TruthView) -> std::result::Result<Option<Price>, &'static str> {
+    let id = CapabilityId("STRUCTURE.CONFLUENCE".to_owned());
+    let healthy = view
+        .capabilities
+        .get(&id)
+        .is_some_and(|state| state.quality == Quality::Healthy);
+    let Some(fact) = view.facts.get(&id).filter(|_| healthy) else {
+        return Err("NO_CONFLUENCE_FACT");
+    };
+    Ok(fact.values.get("res1_lo").copied())
+}
+
 /// One lane whose `STRUCTURE.SETUPS` fact the tick's discovery read below
 /// `HEALTHY` ([`TickReport::setups_not_healthy`]). The fact's quality is its
 /// window's worst bar's (`derive.rs`, "Setups"), so the row names that bar:
@@ -6296,6 +6311,7 @@ impl Runner {
             sizing: self.sizing_context(market, instrument, scale, now_ns),
             macro_window: self.macro_dial(market, now_ns),
             upper_limit: self.upper_limit(market, instrument, now_ns),
+            resistance_above: resistance_above(view),
             // STR-32 §0-2: the readings this runner produces (`score_inputs.rs`),
             // each a value or its cause code.
             score_inputs: self.score_readings(market, instrument, now_ns),
@@ -6379,6 +6395,13 @@ impl Runner {
         }
         let d1 = held(&self.bars, instrument, Timeframe::D1);
         let mut readings = d1_volume_readings(d1);
+        // c2's share (STR-32 §0-2): base geometry, the fire bar's close
+        // location, the M5 reclaim strength, the pullback depth.
+        readings.extend(super::score_geometry::geometry_readings(
+            d1,
+            held(&self.bars, instrument, Timeframe::M5),
+            held(&self.bars, instrument, Timeframe::M1),
+        ));
         let calendar = self.composition.boot.calendar(market);
         let tz = market_tz(market);
         let open_ns = calendar
