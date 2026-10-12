@@ -69,6 +69,8 @@ const ACC: &str = "ACC_HIDDEN_GEM";
 /// C5 on T5, `D1_SETUPS_PULLBACK_V1`.
 const S03S: &str = "S03S_SWING_PULLBACK_BUY";
 const VERSION: &str = "1.0.0";
+/// S03S as the step o set deploys it (STR-31 v1.15).
+const S03S_VERSION: &str = "1.1.0";
 
 /// Compiles, lowers and re-verifies a declared-only fixture the way
 /// activation does.
@@ -3287,12 +3289,12 @@ fn priority_table() -> SetupPriorityTable {
     .expect("the repository's table")
 }
 
-/// An S03S candidate of `setup` on timing `short` (`T4`, `T5`).
+/// An S03S 1.1.0 candidate of `setup` on timing `short` (`T4`, `T5`).
 fn setup_candidate(instrument: &str, setup: &str, short: &str) -> CandidateId {
     CandidateId::new(
         instrument,
         S03S,
-        VERSION,
+        S03S_VERSION,
         &format!("D1_SETUP_{setup}_{short}"),
         Horizon::Days,
         1,

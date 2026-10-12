@@ -434,8 +434,8 @@ use stock_strategy::registry::policy::{
 };
 use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{
-    ApproachSide, InvalidationLadderInput, LadderGeometry, LadderRefusal, SETUP_LADDER_PAIRS,
-    ProfileLadderInput, SetupLadderInput, StarterFacts, StarterGrade, StarterLadderInput,
+    ApproachSide, InvalidationLadderInput, LadderGeometry, LadderRefusal, ProfileLadderInput,
+    SETUP_LADDER_PAIRS, SetupLadderInput, StarterFacts, StarterGrade, StarterLadderInput,
     decide_starter, main_leg_qty, plan_invalidation_ladder, plan_profile_ladder, plan_setup_ladder,
     plan_starter_ladder,
 };

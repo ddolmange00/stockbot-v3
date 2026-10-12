@@ -587,9 +587,10 @@ fn rebase_prices(state: &PositionState, factor: QtyFactor) -> Result<PositionSta
         .iter()
         .map(|rung| rung.rebased(factor))
         .collect::<Result<Vec<_>, _>>()?;
-    let ladder = PlannedLadder::with_quantities(rungs, state.ladder().quantities()).map_err(|_| {
-        PositionError::RebaseRefused("the re-based ladder no longer fits its price grid")
-    })?;
+    let ladder =
+        PlannedLadder::with_quantities(rungs, state.ladder().quantities()).map_err(|_| {
+            PositionError::RebaseRefused("the re-based ladder no longer fits its price grid")
+        })?;
     let mut next = state.with_stops(stop, initial).with_ladder(ladder);
     if let Some(mark) = state.mark() {
         next = next.with_mark(factor.price(mark, RoundMode::Nearest)?);
@@ -1130,16 +1131,13 @@ fn on_add_requested(
         }
     };
     // The caller's ceiling (`PositionEvent::AddRequested::max_qty`, a leg
-    // short of cash — STR-31 v1.15-b rule 3) only lowers the order.
+    // short of cash — STR-31 v1.15-b rule 3) only lowers the order; it is
+    // whole positive shares or no ceiling at all.
+    if let Some(cap) = max_qty {
+        whole_shares_positive("add.max_qty", cap)?;
+    }
     let add_qty = match max_qty {
-        Some(cap) if cap.raw() < add_qty.raw() => {
-            if cap.raw() < 1 {
-                return Err(PositionError::NoAddQuantity(
-                    NoEntryReason::RiskBudgetBelowOneShare,
-                ));
-            }
-            cap
-        }
+        Some(cap) if cap.raw() < add_qty.raw() => cap,
         _ => add_qty,
     };
 

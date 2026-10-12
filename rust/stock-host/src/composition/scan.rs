@@ -369,10 +369,10 @@ use stock_strategy::lifecycle::{
     EntryAction, EntryMove, EntryStep, LifecycleError, ScenarioFactory, ScenarioFacts,
     ScenarioRefusal, WaitReason, on_candidate_ready, step_entry,
 };
+use stock_strategy::policy_params::{EntryHold, PositionPolicyParams};
 use stock_strategy::registry::capability::{
     CapabilityGate, CapabilityId, CapabilityRegistry, FEATURE_FAMILY, RuntimeCapability,
 };
-use stock_strategy::policy_params::{EntryHold, PositionPolicyParams};
 use stock_strategy::registry::inputs::{self, BINDINGS, InputSource};
 use stock_strategy::registry::policy::DiscoveryRule;
 use stock_strategy::registry::store::{ActiveMember, ActiveSet};
@@ -1204,7 +1204,8 @@ impl ScanRuntime {
             .open_for_instrument(&view.instrument)
             .into_iter()
             .any(|record| {
-                let (Ok(package), Some(scenario)) = (self.package_of(record.id()), record.scenario())
+                let (Ok(package), Some(scenario)) =
+                    (self.package_of(record.id()), record.scenario())
                 else {
                     return false;
                 };
@@ -2852,7 +2853,8 @@ fn hold_verdict(
     if timing != Timing::LimitAtLine {
         return Ok(None);
     }
-    let Ok(PositionPolicyParams::Ladder(ladder)) = stock_strategy::position_policy_params(&package.ir)
+    let Ok(PositionPolicyParams::Ladder(ladder)) =
+        stock_strategy::position_policy_params(&package.ir)
     else {
         return Ok(None);
     };
@@ -2882,13 +2884,9 @@ fn hold_verdict(
             .collect(),
         None => Vec::new(),
     };
-    let pressed = setup_entry::hold_pressure(
-        scenario,
-        ladder.anticipatory_confirm_bars(),
-        zone,
-        &bars,
-    )
-    .map_err(|error| refused("SETUP_HOLD_REFUSED", error))?;
+    let pressed =
+        setup_entry::hold_pressure(scenario, ladder.anticipatory_confirm_bars(), zone, &bars)
+            .map_err(|error| refused("SETUP_HOLD_REFUSED", error))?;
     let rvol = view
         .facts
         .get(&CapabilityId(SESSION_ACTIVITY.to_owned()))

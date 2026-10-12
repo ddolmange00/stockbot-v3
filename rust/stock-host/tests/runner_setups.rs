@@ -2285,8 +2285,15 @@ fn c3_ladder_1_2_2_fixed_at_discovery() {
     let (_, numbers) = capital_link(&rig, &c3.candidate(), at);
     assert_eq!(numbers["limit"], ENTRY, "T4 rests at E");
     assert_eq!(numbers["x_line"], FLOOR);
-    assert_eq!(numbers["planned_rungs_ladder"], 1, "the leg at 9 600 is nearer than 0.5 ATR");
-    assert_eq!(numbers["ladder_profile_loss"], OPENING * 4 / 100, "L = 4 % of the base");
+    assert_eq!(
+        numbers["planned_rungs_ladder"], 1,
+        "the leg at 9 600 is nearer than 0.5 ATR"
+    );
+    assert_eq!(
+        numbers["ladder_profile_loss"],
+        OPENING * 4 / 100,
+        "L = 4 % of the base"
+    );
     assert_eq!(numbers["ladder_notional_capped"], 1);
     assert_eq!(numbers["final_mult"], 1_000_000, "no axis scales L");
     // STR-31 v1.15-b (lead 46): the fixture's session activity has no RVOL
@@ -2296,7 +2303,10 @@ fn c3_ladder_1_2_2_fixed_at_discovery() {
     assert!(!numbers.contains_key("setup_press"), "{numbers:?}");
     let shares = numbers["qty"];
     let leg_shares = numbers["planned_qty"] - shares;
-    assert!(leg_shares > shares, "money 1:2 buys more below: {numbers:?}");
+    assert!(
+        leg_shares > shares,
+        "money 1:2 buys more below: {numbers:?}"
+    );
     assert!(numbers["planned_notional"] * 100 <= 30 * OPENING);
     assert!(numbers["planned_risk"] <= OPENING * 4 / 100);
     rig.drive(
@@ -2333,8 +2343,8 @@ fn c3_ladder_1_2_2_fixed_at_discovery() {
     // The leg rests on its band and fills; under it nothing more.
     rig.reconcile_on(INSTRUMENT, shares, day(9, 17, 0) - 30 * NS);
     let band = rig.tick(day(9, 17, 0) + NS);
-    let order = admitted(&band)
-        .unwrap_or_else(|| panic!("no leg at {LEG2}: {band:?}\n{}", explain(&rig)));
+    let order =
+        admitted(&band).unwrap_or_else(|| panic!("no leg at {LEG2}: {band:?}\n{}", explain(&rig)));
     rig.pump(day(9, 17, 0) + NS + 100 * MS);
     let record = rig.order(&order);
     assert_eq!(record.intent().limit_price(), Some(price(LEG2)));
@@ -2352,30 +2362,40 @@ fn c3_ladder_1_2_2_fixed_at_discovery() {
 }
 
 /// STR-31 v1.15-b 'T4 entry hold' (정민님 13:5x "그 시점 판단 정확히"; lead 46):
-/// on the session's pace (RVOL decided, over 1.5) three falling `M15` closes
-/// inside the approach zone (E + 1 ATR, ATR 400 read back from the cushion)
-/// hold C3's leg 1 although its fire holds (close 9 960 ≤ E × 1.01) — the
-/// held fire reaches the tape as the no-trade row the offline `HOLD_OFF`
-/// measurement reads (`NOT setup_hold`, its instant); a rising bar without a
-/// new low releases it and leg 1 goes at E, the fire's notes stating neither
-/// a press nor an unjudged hold.
+/// C3 on its own lines (E 9 800, X 9 400, H 9 200: ATR 400 read back from the
+/// cushion, the approach zone E + 1 ATR = 10 200), so the fixture's 09:15 bar
+/// (close 9 950) does not fire it. On the session's pace (RVOL decided, over
+/// 1.5) the closes fall 9 950 → 9 930 → 9 910 → 9 880: the last fires the T4
+/// band (≤ 9 898) and is the third fall inside the zone — the hold keeps leg 1
+/// back, and the held fire reaches the tape as the no-trade row the offline
+/// `HOLD_OFF` measurement reads (`NOT setup_hold`, its instant). A rising bar
+/// without a new low releases it and leg 1 goes at E, the fire's notes stating
+/// neither a press nor an unjudged hold.
 #[test]
 fn c3_hold_on_pressure_then_release() {
-    let c3 = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine);
-    let lake = lake_with(&[heavy(day(9, 29, 0), 10_150, 200_000)]);
+    let c3 = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine)
+        .lines(9_800, 9_400, 9_200);
+    let lake = lake_with(&[
+        heavy(day(9, 29, 0), 9_930, 400_000),
+        print(day(9, 44, 0), 9_910),
+        print(day(9, 59, 0), 9_880),
+        print(day(10, 14, 0), 9_895),
+    ]);
     paced(&lake.0);
     let tape = vec![
-        m15(INSTRUMENT, day(9, 15, 0), [10_300, 10_320, 10_240, 10_250]),
-        m15(INSTRUMENT, day(9, 30, 0), [10_250, 10_260, 10_140, 10_150]),
-        m15(INSTRUMENT, day(9, 45, 0), [10_150, 10_160, 10_040, 10_050]),
-        m15(INSTRUMENT, day(10, 0, 0), [10_050, 10_060, 9_950, 9_960]),
-        m15(INSTRUMENT, day(10, 15, 0), [9_960, 10_000, 9_950, 9_990]),
+        m15(INSTRUMENT, day(9, 30, 0), [9_950, 9_960, 9_920, 9_930]),
+        m15(INSTRUMENT, day(9, 45, 0), [9_930, 9_935, 9_900, 9_910]),
+        m15(INSTRUMENT, day(10, 0, 0), [9_910, 9_915, 9_870, 9_880]),
+        m15(INSTRUMENT, day(10, 15, 0), [9_880, 9_900, 9_872, 9_895]),
     ];
     let mut rig = Rig::new(&lake.0, Fixture::s03s(&[c3]).taping(tape));
     morning(&mut rig);
     for at in [day(9, 15, 1), day(9, 30, 1), day(9, 45, 1)] {
         let report = rig.tick(at);
-        assert!(admitted_all(&report).is_empty(), "above the band: {report:?}");
+        assert!(
+            admitted_all(&report).is_empty(),
+            "above the band: {report:?}"
+        );
     }
     rig.renew_flat(day(9, 59, 59));
     let held_at = day(10, 0, 1);
@@ -2396,13 +2416,17 @@ fn c3_hold_on_pressure_then_release() {
     rig.renew_flat(day(10, 14, 59));
     let at = day(10, 15, 1);
     let released = rig.tick(at);
-    let entry = admitted(&released)
-        .unwrap_or_else(|| panic!("released, leg 1 goes: {released:?}
-{}", explain(&rig)));
+    let entry = admitted(&released).unwrap_or_else(|| {
+        panic!(
+            "released, leg 1 goes: {released:?}
+{}",
+            explain(&rig)
+        )
+    });
     assert_eq!(entry, format!("buy:{}@{at}", c3.candidate()));
     rig.pump(at + 100 * MS);
     let (_, numbers) = capital_link(&rig, &c3.candidate(), at);
-    assert_eq!(numbers["limit"], ENTRY);
+    assert_eq!(numbers["limit"], 9_800);
     assert!(!numbers.contains_key("setup_press"), "{numbers:?}");
     assert!(!numbers.contains_key("setup_hold_unjudged"), "{numbers:?}");
 }
@@ -2436,7 +2460,9 @@ fn c3_stop_width_30_closes_at_scenario() {
         "{close:?}"
     );
     assert!(
-        closed.iter().all(|close| close.candidate_id != wide.candidate()),
+        closed
+            .iter()
+            .all(|close| close.candidate_id != wide.candidate()),
         "{closed:?}"
     );
     let scenario = rig
@@ -2604,8 +2630,15 @@ fn stop_too_wide_closes_at_scenario() {
             .any(|evidence| evidence == "close_code:STOP_TOO_WIDE"),
         "{close:?}"
     );
-    let again = CandidateId::new(INSTRUMENT, S03S, S03S_VERSION, &deep.scope(), Horizon::Days, 2)
-        .expect("candidate id");
+    let again = CandidateId::new(
+        INSTRUMENT,
+        S03S,
+        S03S_VERSION,
+        &deep.scope(),
+        Horizon::Days,
+        2,
+    )
+    .expect("candidate id");
     let (record, second, scenario) = {
         let candidates = rig.runner().scan().candidates();
         (

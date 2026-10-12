@@ -4197,7 +4197,8 @@ fn p1_astra_a_counted_list_that_omits_an_applied_fill_freezes_the_book() {
 
 /// STR-31 v1.15-b rule 3 (`PositionEvent::AddRequested::max_qty`): a ceiling
 /// only lowers a planned leg — above the reducer's own size it changes
-/// nothing, and a ceiling of zero shares is no add.
+/// nothing; it must be whole positive shares (zero, or a fraction, is
+/// refused, safety-auditor 2026-10-12).
 #[test]
 fn a_max_qty_ceiling_only_lowers_the_leg() {
     let capped = |max: i64| PositionEvent::AddRequested {
@@ -4211,10 +4212,14 @@ fn a_max_qty_ceiling_only_lowers_the_leg() {
     assert_eq!(status_of(&four.next, "C1"), RungStatus::Working);
     let loose = step(&ten_share_lot(), capped(25), &ctx()).expect("a loose ceiling");
     assert_eq!(add_qty(&loose), 10, "the leg's planned shares still bind");
-    assert!(matches!(
-        step(&ten_share_lot(), capped(0), &ctx()),
-        Err(PositionError::NoAddQuantity(_))
-    ));
+    assert!(step(&ten_share_lot(), capped(0), &ctx()).is_err());
+    let fractional = PositionEvent::AddRequested {
+        ordering: key(2),
+        tranche_idx: 0,
+        order_id: order("o-C1"),
+        max_qty: Some(Qty::new(450, 2).expect("4.50 shares")),
+    };
+    assert!(step(&ten_share_lot(), fractional, &ctx()).is_err());
 }
 
 /// STR-31 v1.15 rule 2 (lead 46, 2026-10-12): a ladder whose quantities rise
@@ -4229,7 +4234,10 @@ fn a_rising_ladder_needs_the_declared_mark_and_keeps_it_on_the_wire() {
             rung("L2", RungKind::Ladder, 9_600, 20),
         ]
     };
-    assert!(PlannedLadder::new(rising()).is_err(), "non-increasing by default");
+    assert!(
+        PlannedLadder::new(rising()).is_err(),
+        "non-increasing by default"
+    );
     let declared = PlannedLadder::with_quantities(rising(), LadderQuantities::DeclaredRising)
         .expect("a declared rising plan");
     assert_eq!(declared.quantities(), LadderQuantities::DeclaredRising);

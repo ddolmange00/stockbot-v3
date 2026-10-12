@@ -577,12 +577,11 @@ use stock_position::policies::ladder::{LadderAddFacts, LadderFacts, LadderParams
 use stock_position::policies::pyramid::PyramidParams;
 use stock_position::{
     BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState,
-    LadderQuantities, LadderRung,
-    LadderStage, ManageFacts, ManageFactsInput, OrderId, PlannedLadder, PolicyContext,
-    PositionError, PositionEvent, PositionIntent, PositionPhase, PositionPolicy, PositionState,
-    PromotionGate, Proposal, Purpose, PyramidFacts, Ratio, ReasonCode, ReconciledOrder,
-    Reservation, ReservationClass, Rule, RungId, RungKind, RungStatus, Side, Sleeve,
-    StrategyParams, StrategyPolicy, Tp1Anchor, Transition, reduce_position,
+    LadderQuantities, LadderRung, LadderStage, ManageFacts, ManageFactsInput, OrderId,
+    PlannedLadder, PolicyContext, PositionError, PositionEvent, PositionIntent, PositionPhase,
+    PositionPolicy, PositionState, PromotionGate, Proposal, Purpose, PyramidFacts, Ratio,
+    ReasonCode, ReconciledOrder, Reservation, ReservationClass, Rule, RungId, RungKind, RungStatus,
+    Side, Sleeve, StrategyParams, StrategyPolicy, Tp1Anchor, Transition, reduce_position,
 };
 use stock_provider::orchestrator::health::worse_of;
 use stock_runtime::config::digest;
@@ -2397,11 +2396,14 @@ struct LadderMemory {
     /// so their documents read and write as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     profile_leg_ttl_sessions: Option<u32>,
-    /// A ladder profile's legs that ended short of their plan, by rung id
-    /// (`ladder_leg_partial`, `ladder_leg_cash_short` — STR-31 v1.15-b rules 3
-    /// and 5): v1 re-arms none of their unbought shares.
+    /// A ladder profile's legs that went or ended short of their plan, by rung
+    /// id, one record per attempt (`ladder_leg_cash_short` when sent for what
+    /// the cash paid, `ladder_leg_partial` when its order ended part-filled —
+    /// STR-31 v1.15-b rules 3 and 5): a leg that bought nothing is re-armed as
+    /// any leg (and capped again if the cash is still short); one that bought
+    /// some is done — v1 re-arms none of its unbought shares.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    short_legs: BTreeMap<String, ShortLeg>,
+    short_legs: BTreeMap<String, Vec<ShortLeg>>,
 }
 
 /// A ladder profile's leg that ended short of its plan (STR-31 v1.15-b).
@@ -8373,16 +8375,13 @@ fn emit_add(
         .as_ref()
         .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
     let capped = match (amount > free, profile, planned_index) {
-        (true, true, Some(index)) => affordable_shares(
-            free,
-            i128::from(limit.raw()),
-            i128::from(qty.raw()),
-            rate,
-        )
-        .map(|shares| (index, shares)),
+        (true, true, Some(index)) => {
+            affordable_shares(free, i128::from(limit.raw()), i128::from(qty.raw()), rate)
+                .map(|shares| (index, shares))
+        }
         _ => None,
     };
-    let (transition, qty, limit, rung, notional, fee, amount, evidence) = match capped {
+    let (transition, qty, limit, rung, _notional, fee, amount, evidence) = match capped {
         Some((index, shares)) => {
             let event = PositionEvent::AddRequested {
                 ordering: retry.0,
@@ -8395,17 +8394,21 @@ fn emit_add(
                     "a cash-capped add the reducer refused after it sized the full one",
                 ));
             };
-            let Some((sent, sent_limit, sent_rung)) = next.intents.iter().find_map(|intent| match intent {
-                PositionIntent::OrderIntent {
-                    side: Side::Buy,
-                    qty,
-                    limit: Some(limit),
-                    purpose: Purpose::Add,
-                    rung: Some(rung),
-                } => Some((*qty, *limit, rung.clone())),
-                _ => None,
-            }) else {
-                return Err(ManageError::Internal("a cash-capped add emitted no LIMIT BUY"));
+            let Some((sent, sent_limit, sent_rung)) =
+                next.intents.iter().find_map(|intent| match intent {
+                    PositionIntent::OrderIntent {
+                        side: Side::Buy,
+                        qty,
+                        limit: Some(limit),
+                        purpose: Purpose::Add,
+                        rung: Some(rung),
+                    } => Some((*qty, *limit, rung.clone())),
+                    _ => None,
+                })
+            else {
+                return Err(ManageError::Internal(
+                    "a cash-capped add emitted no LIMIT BUY",
+                ));
             };
             let planned = lot
                 .state
@@ -8413,21 +8416,28 @@ fn emit_add(
                 .rung(index)
                 .map_or(qty.raw(), |rung| rung.planned_qty().raw());
             if let Some(ladder) = lot.memory.ladder.as_mut() {
-                ladder.short_legs.insert(
-                    sent_rung.to_string(),
-                    ShortLeg {
+                ladder
+                    .short_legs
+                    .entry(sent_rung.to_string())
+                    .or_default()
+                    .push(ShortLeg {
                         cause: LADDER_LEG_CASH_SHORT.to_owned(),
                         planned,
                         shares: sent.raw(),
-                    },
-                );
+                    });
             }
             let sent_notional = i128::from(sent.raw()) * i128::from(sent_limit.raw());
             let sent_fee = buy_fee_budget(sent_notional, i128::from(sent.raw()), rate);
             let mut evidence = evidence;
             evidence.push(observation(LADDER_LEG_CASH_SHORT, Fixed::new(1, 0)?)?);
-            evidence.push(observation("ladder_leg_planned_qty", Fixed::new(planned, 0)?)?);
-            evidence.push(observation("ladder_leg_free_cash", money_of(free, account.money_scale)?)?);
+            evidence.push(observation(
+                "ladder_leg_planned_qty",
+                Fixed::new(planned, 0)?,
+            )?);
+            evidence.push(observation(
+                "ladder_leg_free_cash",
+                money_of(free, account.money_scale)?,
+            )?);
             (
                 next,
                 sent,
@@ -8439,7 +8449,9 @@ fn emit_add(
                 evidence,
             )
         }
-        None => (transition, qty, limit, rung, notional, fee, amount, evidence),
+        None => (
+            transition, qty, limit, rung, notional, fee, amount, evidence,
+        ),
     };
     if amount > free {
         return Ok(Added::Held(
@@ -8888,14 +8900,17 @@ fn note_partial_legs(lot: &mut ManagedLot) {
             && filled > 0
             && filled < planned
         {
-            ladder
-                .short_legs
-                .entry(rung.id().to_string())
-                .or_insert_with(|| ShortLeg {
+            let attempts = ladder.short_legs.entry(rung.id().to_string()).or_default();
+            if !attempts
+                .iter()
+                .any(|attempt| attempt.cause == LADDER_LEG_PARTIAL)
+            {
+                attempts.push(ShortLeg {
                     cause: LADDER_LEG_PARTIAL.to_owned(),
                     planned,
                     shares: filled,
                 });
+            }
         }
     }
 }

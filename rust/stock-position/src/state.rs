@@ -1514,7 +1514,9 @@ pub struct PlannedLadder {
 /// `DeclaredRising`, which skips the quantity-order check **only** — prices
 /// still strictly descend and the committed risk stays within the frozen
 /// `initial_risk_1r` (`safety`'s invariant 3).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum LadderQuantities {
     /// Each ladder leg buys at most the leg above it.
     #[default]
@@ -2462,7 +2464,13 @@ impl PositionState {
                             "a ladder leg is priced below the entry limit",
                         ));
                     }
-                    if rung.planned_qty().raw() > qty.raw() {
+                    // A plan frozen DECLARED_RISING (a ladder profile, STR-31
+                    // v1.15) buys more below by design: only this size check
+                    // follows the mark — the price order above and the plan
+                    // stop below hold for every plan.
+                    if ladder.quantities() == LadderQuantities::NonIncreasing
+                        && rung.planned_qty().raw() > qty.raw()
+                    {
                         return Err(PositionError::invalid_field(
                             "entry.ladder",
                             "a ladder leg is no larger than the entry (non-increasing)",
