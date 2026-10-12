@@ -49,7 +49,7 @@
 use crate::bar::{Bar, to_f64};
 use crate::indicators::wilder_atr;
 use crate::regime::adx;
-use crate::screen::patterns::{bases, daily, reversals};
+use crate::screen::patterns::{bases_v2, daily};
 use crate::screen::pyf::{self, Kind, Ohlcv, SwingParams};
 use crate::screen::trend_state::{TrendState, trend_state};
 use crate::screen::trend_template::{TrendTemplateGrade, trend_template};
@@ -64,8 +64,11 @@ use crate::structure::zones::{Zone, ZoneSet, ZoneState, build_zones};
 
 /// The rule version of this module (bump on any change of a definition). `.5` (2026-10-12): the
 /// zone setups' `X` falls back to the entry zone's own bottom when the next support's would make
-/// the planned stop wider than the package's cap ([`zone_x`]).
-pub const SETUP_RULE: &str = "scan-setups.2026-10-12.5";
+/// the planned stop wider than the package's cap ([`zone_x`]). `.6` (2026-10-13, STR-32 WP3b, lead
+/// 46 decisions a–c): the four A3 bases from the ATR zigzag ([`super::patterns::bases_v2`]) —
+/// the trend template, 2–6 tightening contractions, a volume dry-up, the pivot on the last
+/// contraction's high, the double bottom an O'Neil base in an uptrend; every other pair as `.5`.
+pub const SETUP_RULE: &str = "scan-setups.2026-10-13.6";
 /// Distance (in ATR) under which a line is reachable next session.
 pub const READY_ATR: f64 = 0.5;
 /// The research tracking rule's chase cap over a breakout entry line (O'Neil's buy range, the
@@ -884,17 +887,6 @@ impl Sink for WithGeometry {
 /// and at it — a chord of the curve, both ends exact).
 const MA_SPAN: usize = 5;
 
-/// The window `reversals::detect_double_bottom` reads its swings from (`tail(bars, 130)`).
-const DOUBLE_BOTTOM_WINDOW: usize = 130;
-
-/// A3 double bottom: O'Neil's deepest W, from its left high to its lower bottom (design §2).
-const DOUBLE_BOTTOM_MAX_DEPTH: f64 = 0.30;
-/// A3 cup: O'Neil's shortest cup, 7 weeks (design §2).
-const CUP_MIN_BARS: usize = 35;
-/// A3 cup: O'Neil's deepest cup (design §2; the detector's own ceiling is 50 %).
-const CUP_MAX_DEPTH: f64 = 0.33;
-/// A3 cup: O'Neil's shortest handle, one week (the detector's own floor is 3 bars).
-const HANDLE_MIN_BARS: usize = 5;
 /// A8: the completed weeks its 30-week average needs four weeks back (the breakout week `w`, the
 /// average at `w − 4` over 30 weeks).
 const A8_MIN_WEEKS: usize = 34;
@@ -1188,142 +1180,68 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], money_floor: Option<f64>, sink: &m
             );
         }
     }
-    // A3 cup with handle: the detector on the bars before the judged one (the structure ends
-    // there), formed, with O'Neil's cup length, depth and handle length.
-    if let Some(v) = bases::detect_cup_handle(&ohlcv[..t])
-        && v.is_cup_handle
-        && v.cup_bars >= CUP_MIN_BARS
-        && v.cup_depth <= CUP_MAX_DEPTH
-        && v.handle_bars >= HANDLE_MIN_BARS
-    {
+    // A3 bases, rule `.6` (STR-32 WP3b, `patterns::bases_v2`): from the ATR zigzag's swings, the
+    // trend template gating VCP, cup and flat, the double bottom an O'Neil base in an uptrend.
+    let structure = &ohlcv[..t];
+    let mut a3 = |name: &'static str, base: &bases_v2::Base| {
         sink.emit(
             ctx.hit(
-                "A3_CUP_HANDLE",
+                name,
                 A::Breakout,
                 "S04",
                 T::LineCross,
-                v.pivot_price,
-                v.handle_low,
-                ctx.c > v.pivot_price,
+                base.pivot,
+                base.invalidation,
+                ctx.c > base.pivot,
             ),
             |h| {
-                let window = (t - 1).saturating_sub(bases::cup_params::BASE_WINDOW - 1);
-                let pivot_at = s.last_high_at(window, t - 1, v.pivot_price);
-                let handle_at = s.last_low_at(window, t - 1, v.handle_low);
-                let cup_at = s.last_low_at(window, t - 1, v.cup_low);
-                Geo::new(
-                    h,
-                    t,
-                    pivot_at.unwrap_or(window),
-                    handle_at.unwrap_or(window),
-                )
-                .pivot(pivot_at, v.pivot_price, PivotLabel::Pivot)
-                .pivot(handle_at, v.handle_low, PivotLabel::HandleLow)
-                .pivot(cup_at, v.cup_low, PivotLabel::CupLow)
-                .done()
-            },
-        );
-    }
-    // A3 VCP: formed (contractions tightening, volume dried up, stage 2); X = the last
-    // contraction's low (Minervini).
-    if let Some(v) = bases::detect_vcp(&ohlcv)
-        && v.is_vcp
-        && let Some(x) = v.last_contraction_low
-    {
-        sink.emit(
-            ctx.hit(
-                "A3_VCP",
-                A::Breakout,
-                "S04",
-                T::LineCross,
-                v.pivot_price,
-                x,
-                ctx.c > v.pivot_price,
-            ),
-            |h| {
-                // The structure is the base window without the judged bar.
-                let window = t.saturating_sub(bases::vcp_params::BASE_WINDOW - 1);
-                let pivot_at = s.last_high_at(window, t - 1, v.pivot_price);
-                let low_at = s.last_low_at(window, t - 1, x);
-                Geo::new(h, t, pivot_at.unwrap_or(window), low_at.unwrap_or(window))
+                let mut geo = Geo::new(h, t, base.pivot_at, base.invalidation_at)
                     .rect(
                         BoxRole::Base,
-                        window,
+                        base.start_at,
                         t - 1,
-                        v.base_low,
-                        s.max_h(window, t - 1),
+                        s.min_l(base.start_at, t - 1),
+                        s.max_h(base.start_at, t - 1),
                     )
-                    .pivot(pivot_at, v.pivot_price, PivotLabel::Pivot)
-                    .pivot(low_at, x, PivotLabel::BaseLow)
-                    .done()
+                    .pivot(Some(base.pivot_at), base.pivot, PivotLabel::Pivot);
+                geo = match (name, base.low) {
+                    ("A3_CUP_HANDLE", Some((low, at))) => geo
+                        .pivot(
+                            Some(base.invalidation_at),
+                            base.invalidation,
+                            PivotLabel::HandleLow,
+                        )
+                        .pivot(Some(at), low, PivotLabel::CupLow),
+                    ("A3_DOUBLE_BOTTOM", Some((low, at))) => {
+                        geo.pivot(Some(at), low, PivotLabel::Support).pivot(
+                            Some(base.invalidation_at),
+                            base.invalidation,
+                            PivotLabel::BaseLow,
+                        )
+                    }
+                    _ => geo.pivot(
+                        Some(base.invalidation_at),
+                        base.invalidation,
+                        PivotLabel::BaseLow,
+                    ),
+                };
+                geo.done()
             },
         );
-    }
-    // A3 double bottom: formed (no reason fires), the W at most 30 % deep from its left high.
-    if let Some(d) = reversals::detect_double_bottom_full(&ohlcv)
-        && d.reversal.reasons.is_empty()
-        && d.left_high.is_some_and(|left| {
-            left > 0.0 && (left - d.reversal.support) / left <= DOUBLE_BOTTOM_MAX_DEPTH
-        })
-    {
-        let v = &d.reversal;
-        sink.emit(
-            ctx.hit(
-                "A3_DOUBLE_BOTTOM",
-                A::Breakout,
-                "S04",
-                T::LineCross,
-                v.resistance,
-                v.support,
-                ctx.c > v.resistance,
-            ),
-            |h| {
-                // The swings come from the window without the judged bar.
-                let window = t.saturating_sub(DOUBLE_BOTTOM_WINDOW - 1);
-                let neck_at = s.last_high_at(window, t - 1, v.resistance);
-                let support_at = s.last_low_at(window, t - 1, v.support);
-                Geo::new(
-                    h,
-                    t,
-                    neck_at.unwrap_or(window),
-                    support_at.unwrap_or(window),
-                )
-                .pivot(neck_at, v.resistance, PivotLabel::Neckline)
-                .pivot(support_at, v.support, PivotLabel::Support)
-                .done()
-            },
-        );
-    }
-    // A3 flat base: the 25 bars (5 weeks) before the judged one within 15 %, after a ≥ 30 % rise
-    // into them; X = the base low.
-    if t >= 85 {
-        let (from, to) = (t - 25, t - 1);
-        let (bh, bl) = (s.max_h(from, to), s.min_l(from, to));
-        let prior_low = s.min_l(t - 85, t - 26);
-        if bh > 0.0 && (bh - bl) / bh <= 0.15 && bh >= 1.30 * prior_low {
-            let (x, x_at) = base_low(&supports, &s, bh, from, to);
-            sink.emit(
-                ctx.hit(
-                    "A3_FLAT_BASE",
-                    A::Breakout,
-                    "S04",
-                    T::LineCross,
-                    bh,
-                    x,
-                    ctx.c > bh,
-                ),
-                |h| {
-                    let pivot_at = s.last_high_at(from, to, bh);
-                    let prior_at = s.last_low_at(t - 85, t - 26, prior_low);
-                    Geo::new(h, t, pivot_at.unwrap_or(from), x_at)
-                        .rect(BoxRole::Base, from, to, bl, bh)
-                        .pivot(pivot_at, bh, PivotLabel::Pivot)
-                        .pivot(s.last_low_at(x_at.min(from), to, x), x, PivotLabel::BaseLow)
-                        .pivot(prior_at, prior_low, PivotLabel::PriorLow)
-                        .done()
-                },
-            );
+    };
+    if template {
+        if let Ok(base) = bases_v2::cup_with_handle(structure) {
+            a3("A3_CUP_HANDLE", &base);
         }
+        if let Ok(base) = bases_v2::vcp(structure) {
+            a3("A3_VCP", &base);
+        }
+        if let Ok(base) = bases_v2::flat_base(structure) {
+            a3("A3_FLAT_BASE", &base);
+        }
+    }
+    if let Ok(base) = bases_v2::double_bottom(structure, &bases_v2::judged_closes(&ohlcv[..=t])) {
+        a3("A3_DOUBLE_BOTTOM", &base);
     }
     // A4 tight consolidation after a ≥ 30 % move (Qullamaggie): the 10 bars before the judged one,
     // higher lows and a tightening range (the last 5 bars' range under the first 5's), over EMA20;
