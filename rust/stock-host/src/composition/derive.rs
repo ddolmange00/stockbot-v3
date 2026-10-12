@@ -119,7 +119,11 @@
 //!   keys. The strength is the kernel's preregistered product, display and
 //!   ordering only. The session profiles (`vp_evidence` = `NOT_READY`) and
 //!   the anchored VWAP are not read yet (`conf_sources` names what was;
-//!   `vp_evidence_cause` says why). A history short of the full evidence
+//!   `vp_evidence_cause` says why). The same fact carries the day's trend
+//!   quality (STR-32 §0-2 PB-PULL): the D1 and W1 swing structures
+//!   (`trend_d1`, `trend_w1`, or how many pivots short), each moving
+//!   average's slope (`trend_slope_*`, ppm) and their preregistered mean
+//!   (`trend_quality`, `level_engine::trend_quality`). A history short of the full evidence
 //!   says how short (`conf_history`), and every input lane with a bar that
 //!   is not `HEALTHY` is named with its latest such bar (`conf_degraded`) —
 //!   the cause, never a blanket "unknown" (owner 2026-10-13 04:1x). An
@@ -298,7 +302,9 @@ use stock_data::structure::breakout::{
 use stock_data::structure::key_levels::{
     KeyLevelInputs, MA_LEVEL_PERIODS, WEEKLY_MIN_WEEKS, build_key_levels,
 };
-use stock_data::structure::level_engine::{self, Band, BandSet, BandWidth, Evidence, EvidenceKind};
+use stock_data::structure::level_engine::{
+    self, Band, BandSet, BandWidth, Evidence, EvidenceKind, TfStructure, TrendQuality,
+};
 use stock_data::structure::{KeyLevels, PivotTimeframe, nearest_support_zone};
 use stock_data::tick::tick_size;
 use stock_domain::arrow_schema::Timeframe;
@@ -439,6 +445,35 @@ pub const CONF_HISTORY: &str = "conf_history";
 /// `STRUCTURE.CONFLUENCE`: each input lane with a bar that is not `HEALTHY`
 /// (`D1 DEGRADED ×1 (최근 2026-10-08)`), `; `-joined, absent when none.
 pub const CONF_DEGRADED: &str = "conf_degraded";
+/// `STRUCTURE.CONFLUENCE`: trend quality (STR-32 §0-2 PB-PULL) in [0, 1],
+/// scale 3 — `level_engine::trend_quality`; absent when no component is.
+pub const TREND_QUALITY: &str = "trend_quality";
+/// `STRUCTURE.CONFLUENCE`: the D1 swing structure (`HH_HL` …), or how many
+/// pivots it is short of one.
+pub const TREND_D1: &str = "trend_d1";
+/// `STRUCTURE.CONFLUENCE`: the W1 swing structure, as [`TREND_D1`].
+pub const TREND_W1: &str = "trend_w1";
+
+/// The key of a moving average's slope (ppm over five bars): `D1:EMA21` →
+/// `trend_slope_d1_ema21`.
+pub fn trend_slope_key(label: &str) -> String {
+    format!(
+        "trend_slope_{}",
+        label.to_ascii_lowercase().replace(':', "_")
+    )
+}
+
+/// A timeframe's [`TREND_D1`]/[`TREND_W1`] code.
+pub fn trend_structure_code(structure: &TfStructure) -> String {
+    match structure.structure {
+        Some(known) => known.code().to_owned(),
+        None => format!(
+            "피벗 부족: 고점 {}/2 · 저점 {}/2",
+            structure.highs, structure.lows
+        ),
+    }
+}
+
 /// Daily bars the full evidence reads: the 52-week high.
 pub const CONF_D1_FULL: usize = level_engine::BARS_52W;
 /// Weekly bars the full evidence reads: the 30-week average and its slope.
@@ -727,6 +762,8 @@ struct Confluence {
     history: Option<String>,
     /// The daily and weekly lanes' `conf_degraded` causes.
     degraded: Vec<String>,
+    /// The day's trend quality.
+    trend: TrendQuality,
 }
 
 /// What one completed daily bar gave: the levels an `H1` bar re-anchors.
@@ -1736,8 +1773,10 @@ impl Derivation {
                     if weeks.len() < CONF_W1_FULL {
                         short.push(format!("주봉 {}/{CONF_W1_FULL}", weeks.len()));
                     }
+                    let evidence = level_engine::daily_evidence(market, lane, &weeks, atr)?;
+                    let trend = level_engine::trend_quality(lane, &weeks, &evidence)?;
                     let held = Confluence {
-                        evidence: level_engine::daily_evidence(market, lane, &weeks, atr)?,
+                        evidence,
                         atr,
                         lane_from_ns: lane.first().map_or(latest.bar.ts_ns(), Bar::ts_ns),
                         history: (!short.is_empty()).then(|| short.join(" · ")),
@@ -1751,6 +1790,7 @@ impl Derivation {
                         .into_iter()
                         .chain(weekly_cause.take())
                         .collect(),
+                        trend,
                     };
                     if let Some(fact) = self.confluence(
                         instrument,
@@ -1826,6 +1866,21 @@ impl Derivation {
         }
         if !degraded.is_empty() {
             datum = datum.code(CONF_DEGRADED, &degraded.join("; "));
+        }
+        datum = datum
+            .code(TREND_D1, &trend_structure_code(&held.trend.d1))
+            .code(TREND_W1, &trend_structure_code(&held.trend.w1));
+        for (label, ppm) in &held.trend.slopes {
+            datum = datum.value(&trend_slope_key(label), fixed(*ppm, 0)?);
+        }
+        if let Some(quality) = held.trend.quality {
+            datum = datum.value(
+                TREND_QUALITY,
+                fixed(
+                    (quality * 1000.0).round_ties_even() as i64,
+                    CONF_STRENGTH_SCALE,
+                )?,
+            );
         }
         Ok(self.fact(CONFLUENCE, instrument, market, clocks, quality, datum))
     }

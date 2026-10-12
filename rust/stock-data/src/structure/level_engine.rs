@@ -71,7 +71,7 @@ use crate::calendar::session::{local_datetime, market_tz};
 use crate::error::KernelError;
 use crate::indicators::{AtrValue, ema_series, sma, wilder_atr};
 use crate::structure::swings::{
-    ConfirmedSwing, PivotTimeframe, detect_confirmed_swings, pivot_params,
+    ConfirmedSwing, PivotTimeframe, SwingKind, detect_confirmed_swings, pivot_params,
 };
 use crate::structure::volume_profile::{ProfileLevels, VolumeNode};
 use crate::structure::zones::{ZoneParams, ZoneSet, ZoneState, build_zones};
@@ -1023,4 +1023,131 @@ pub fn ma_evidence(
         out.push(e);
     }
     Ok(out)
+}
+
+// ── trend quality (STR-32 §0-2 PB-PULL "추세 품질") ──────────────────────────
+
+/// A timeframe's swing structure: its last confirmed high against the one
+/// before, and its last confirmed low against the one before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum SwingStructure {
+    /// Higher high, higher low.
+    HhHl,
+    /// Higher high, lower (or equal) low.
+    HhLl,
+    /// Lower (or equal) high, higher low.
+    LhHl,
+    /// Lower (or equal) high, lower (or equal) low.
+    LhLl,
+}
+
+impl SwingStructure {
+    /// Wire code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            SwingStructure::HhHl => "HH_HL",
+            SwingStructure::HhLl => "HH_LL",
+            SwingStructure::LhHl => "LH_HL",
+            SwingStructure::LhLl => "LH_LL",
+        }
+    }
+
+    /// Its share of a rising trend: both higher 1, one of the two 0.5, none 0
+    /// [U, preregistered].
+    pub const fn score(self) -> f64 {
+        match self {
+            SwingStructure::HhHl => 1.0,
+            SwingStructure::HhLl | SwingStructure::LhHl => 0.5,
+            SwingStructure::LhLl => 0.0,
+        }
+    }
+}
+
+/// One timeframe's structure, or how many pivots it is short of one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct TfStructure {
+    /// The structure, once two highs and two lows are confirmed.
+    pub structure: Option<SwingStructure>,
+    /// Confirmed highs found, at most 2.
+    pub highs: usize,
+    /// Confirmed lows found, at most 2.
+    pub lows: usize,
+}
+
+/// The swing structure of `bars` on `tf` with the shared pivot table.
+pub fn swing_structure(tf: PivotTimeframe, bars: &[Bar]) -> Result<TfStructure, KernelError> {
+    let swings = detect_confirmed_swings(bars, &pivot_params(tf), None)?;
+    let last_two = |kind: SwingKind| -> Vec<i64> {
+        let mut prices: Vec<i64> = swings
+            .iter()
+            .rev()
+            .filter(|s| s.swing.kind == kind)
+            .take(2)
+            .map(|s| s.swing.price.raw())
+            .collect();
+        prices.reverse();
+        prices
+    };
+    let (highs, lows) = (last_two(SwingKind::High), last_two(SwingKind::Low));
+    let structure = match (highs.as_slice(), lows.as_slice()) {
+        ([h0, h1], [l0, l1]) => Some(match (h1 > h0, l1 > l0) {
+            (true, true) => SwingStructure::HhHl,
+            (true, false) => SwingStructure::HhLl,
+            (false, true) => SwingStructure::LhHl,
+            (false, false) => SwingStructure::LhLl,
+        }),
+        _ => None,
+    };
+    Ok(TfStructure {
+        structure,
+        highs: highs.len(),
+        lows: lows.len(),
+    })
+}
+
+/// Trend quality as of the last completed day: the D1 and W1 swing
+/// structures and the moving averages' slopes.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TrendQuality {
+    /// D1 structure.
+    pub d1: TfStructure,
+    /// W1 structure (completed weeks).
+    pub w1: TfStructure,
+    /// Each moving average of [`MA_SET`] with a slope: its label and the
+    /// slope in ppm over [`MA_SLOPE_BARS`] bars.
+    pub slopes: Vec<(String, i64)>,
+    /// The mean of the components present — the D1 structure's score, the
+    /// W1 structure's score, the share of rising averages — [U, equal
+    /// weights, preregistered]; `None` when none is present.
+    pub quality: Option<f64>,
+}
+
+/// [`TrendQuality`] from completed `d1` and `w1` bars and the moving-average
+/// evidence of [`ma_evidence`] over the same bars.
+pub fn trend_quality(
+    d1: &[Bar],
+    w1: &[Bar],
+    moving_averages: &[Evidence],
+) -> Result<TrendQuality, KernelError> {
+    let d1s = swing_structure(PivotTimeframe::D1, d1)?;
+    let w1s = swing_structure(PivotTimeframe::W1, w1)?;
+    let slopes: Vec<(String, i64)> = moving_averages
+        .iter()
+        .filter(|e| e.kind == EvidenceKind::MovingAverage)
+        .filter_map(|e| e.slope_ppm.map(|ppm| (e.label.clone(), ppm)))
+        .collect();
+    let mut parts = Vec::new();
+    parts.extend(d1s.structure.map(SwingStructure::score));
+    parts.extend(w1s.structure.map(SwingStructure::score));
+    if !slopes.is_empty() {
+        let rising = slopes.iter().filter(|(_, ppm)| *ppm > 0).count();
+        parts.push(rising as f64 / slopes.len() as f64);
+    }
+    let quality = (!parts.is_empty()).then(|| parts.iter().sum::<f64>() / parts.len() as f64);
+    Ok(TrendQuality {
+        d1: d1s,
+        w1: w1s,
+        slopes,
+        quality,
+    })
 }

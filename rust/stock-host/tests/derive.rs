@@ -1874,14 +1874,59 @@ fn expected_confluence(set: &BandSet) -> (BTreeMap<String, Fixed>, BTreeMap<Stri
     (values, codes)
 }
 
-/// `fact` is `set`'s datum, its `conf_sources` naming `sources` and its
-/// `conf_history` `history`, every input healthy (no `conf_degraded`).
-fn assert_confluence(fact: &NormalizedFact, set: &BandSet, sources: &str, history: Option<&str>) {
-    let (values, codes) = expected_confluence(set);
+/// What every confluence fact of one day carries beside its bands: the
+/// history it is short of and the day's trend keys.
+struct DayKeys {
+    history: Option<String>,
+    values: BTreeMap<String, Fixed>,
+    codes: BTreeMap<String, String>,
+}
+
+/// The keys of the kernel's `trend`, with `history`.
+fn day_keys(history: Option<String>, trend: &level_engine::TrendQuality) -> DayKeys {
+    let mut values = BTreeMap::new();
+    for (label, ppm) in &trend.slopes {
+        let key = format!(
+            "trend_slope_{}",
+            label.to_ascii_lowercase().replace(':', "_")
+        );
+        values.insert(key, fixed(*ppm, 0));
+    }
+    if let Some(quality) = trend.quality {
+        values.insert(
+            derived::TREND_QUALITY.to_string(),
+            fixed((quality * 1000.0).round_ties_even() as i64, 3),
+        );
+    }
+    let code = |tf: &level_engine::TfStructure| match tf.structure {
+        Some(known) => known.code().to_string(),
+        None => format!("피벗 부족: 고점 {}/2 · 저점 {}/2", tf.highs, tf.lows),
+    };
+    let codes = BTreeMap::from([
+        (derived::TREND_D1.to_string(), code(&trend.d1)),
+        (derived::TREND_W1.to_string(), code(&trend.w1)),
+    ]);
+    DayKeys {
+        history,
+        values,
+        codes,
+    }
+}
+
+/// `fact` is `set`'s datum with the day's keys, its `conf_sources` naming
+/// `sources`, every input healthy (no `conf_degraded`).
+fn assert_confluence(fact: &NormalizedFact, set: &BandSet, sources: &str, day: &DayKeys) {
+    let (mut values, mut codes) = expected_confluence(set);
+    values.extend(day.values.clone());
+    codes.extend(day.codes.clone());
     assert_eq!(fact.values, values);
     let mut held = fact.codes.clone();
     assert_eq!(held.remove(derived::CONF_SOURCES).as_deref(), Some(sources));
-    assert_eq!(held.remove(derived::CONF_HISTORY).as_deref(), history);
+    assert_eq!(
+        held.remove(derived::CONF_HISTORY),
+        day.history,
+        "conf_history"
+    );
     held.remove(derived::BAR_INPUT_DIGEST)
         .expect("input lineage");
     held.remove(derived::BAR_INPUT_VERSION)
@@ -1957,8 +2002,12 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         short.push(format!("주봉 {}/{}", weeks.len(), derived::CONF_W1_FULL));
     }
     assert!(!short.is_empty());
-    let history = Some(short.join(" · "));
-    let history = history.as_deref();
+    let trend = level_engine::trend_quality(&lane, &weeks, &daily).expect("trend");
+    assert!(
+        trend.quality.is_some(),
+        "the fixture's averages have slopes"
+    );
+    let keys_of_day = day_keys(Some(short.join(" · ")), &trend);
     let fold = |anchor: Fixed, extra: &[level_engine::Evidence]| -> BandSet {
         let evidence: Vec<level_engine::Evidence> = daily.iter().chain(extra).cloned().collect();
         let tick = tick_size(MarketId::Kr, anchor).expect("a tick");
@@ -1992,7 +2041,7 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
     } else {
         "PERIOD,MA"
     };
-    assert_confluence(day, &set, daily_sources, history);
+    assert_confluence(day, &set, daily_sources, &keys_of_day);
     // The zones' own fact is unchanged beside it.
     assert_eq!(one(&out, "kr-zones").values[derived::ZONE_ANCHOR], close);
 
@@ -2049,7 +2098,7 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         } else {
             "ZONE,PERIOD,MA"
         };
-        assert_confluence(&fact, &set, sources, history);
+        assert_confluence(&fact, &set, sources, &keys_of_day);
         last = Some((fact, h1));
     }
     let (fact, h1) = last.expect("hours");
@@ -2121,7 +2170,7 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
             PivotTimeframe::M15,
             end,
         ));
-        assert_confluence(fact, &fold(anchor, &extra), "ZONE,PERIOD,MA", history);
+        assert_confluence(fact, &fold(anchor, &extra), "ZONE,PERIOD,MA", &keys_of_day);
     }
     assert_eq!(world.bars.completed_len(RECT, Timeframe::M15), 12);
 
