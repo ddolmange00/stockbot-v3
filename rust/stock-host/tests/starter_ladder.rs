@@ -2012,7 +2012,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
         .on_main_trigger(
             &trigger,
             Some(SessionState::Regular),
-            &RegularAllDay(calendar()),
+            &RegularAllDay(calendar.clone()),
             &gates,
             &mut cursor,
             pit(at),
