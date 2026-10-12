@@ -890,10 +890,25 @@ fn capital_actions(state: &stock_position::state::PositionState) -> Vec<Value> {
         .collect()
 }
 
+/// Why an open lot holds nothing yet (review G-07): which of its buys can still fill into it
+/// (`PositionPhase::Open` holds a lot with no shares while one can).
+fn not_held_reason(state: &stock_position::state::PositionState) -> &'static str {
+    if state.has_unknown_buy() {
+        "진입 매수 결과 미확인(UNKNOWN) — 대조가 체결 여부를 정할 때까지 수량 0"
+    } else if state.entry_is_live() {
+        "진입 대기 — 진입 주문이 브로커에 걸려 있고 아직 체결 없음(평단 = 진입 지정가)"
+    } else if state.has_live_buy() {
+        "진입 대기 — 청산이 취소를 요청한 매수를 브로커가 아직 확인하지 않음"
+    } else {
+        "수량 0 — 살아 있는 매수 없음(닫히지 않은 로트)"
+    }
+}
+
 /// One position as Z5/P-03 carry it.
 pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex) -> Value {
     let state = &position.state;
     let pin = state.pin();
+    let held = state.qty().raw() > 0;
     let market = read.market(&position.instrument_id);
     let symbol = read.symbol(&position.instrument_id);
     let (name, name_reason) = named(names, market, symbol);
@@ -910,6 +925,9 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
         "scenario_revision": pin.originating_scenario_revision(),
         "entry_decision_id": pin.entry_decision_id(),
         "qty": fixed(state.qty()),
+        // G-07: shares held, or an entry still waiting (then `avg_price` is its price).
+        "held": held,
+        "not_held_reason": (!held).then(|| not_held_reason(state)),
         "avg_price": fixed(state.avg_price()),
         "cost_basis": fixed(state.cost_basis()),
         "stop": state.stop().map(fixed),
