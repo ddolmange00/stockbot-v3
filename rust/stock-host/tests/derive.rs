@@ -1251,6 +1251,48 @@ fn a_degraded_day_degrades_what_is_derived_from_it() {
     assert!(restored.iter().all(|fact| fact.revision == 1));
 }
 
+/// The daily facts of `rows` (MOM's lane) at [`BASIS_END`]'s evening, route →
+/// quality, from a fresh derivation over the lake of `rows`.
+fn mom_daily_qualities(rows: &[BarRow]) -> BTreeMap<String, Quality> {
+    let mut world = World::new(rows);
+    let mut derivation = world.derivation(0);
+    let evening = kst(BASIS_END, 20, 0);
+    world.until(evening);
+    derivation
+        .on_view(&view(MarketId::Kr, MOM, evening, vec![]), &world.bars)
+        .expect("derived")
+        .into_iter()
+        .filter(|fact| fact.instrument == MOM)
+        .map(|fact| (fact.route, fact.quality))
+        .collect()
+}
+
+/// SB-32 (lead 46, 2026-10-12): a migrated KR history row is `DEGRADED` for
+/// its series' gap label and absent traded value only (`stock-migrate`
+/// `bars.rs` — `gap_count != 0` or unknown, `turnover` none), not for its
+/// prices. One such row inside MOM's 260-bar lane decided the quality of every
+/// daily fact discovery reads (`healthy_fact`: `STRUCTURE.BREAKOUT`,
+/// `STRUCTURE.SETUPS`, `FEATURE.atr_14`) and of the others derived from it.
+///
+/// Golden first: before SB-32 they all read `DEGRADED`.
+#[test]
+fn a_migrated_history_rows_gap_label_decides_the_lanes_daily_facts() {
+    let base = rows(MOM, &days_ending(BASIS_END, 260), &momentum_base());
+    let healthy = mom_daily_qualities(&base);
+    let routes = ["kr-atr", "kr-avgvol", "kr-breakout", "kr-setups", "kr-zones"];
+    for route in routes {
+        assert_eq!(healthy.get(route), Some(&Quality::Healthy), "{route}: {healthy:?}");
+    }
+    let mut migrated = base.clone();
+    migrated[250].source_id = "krx_daily_history".to_string();
+    migrated[250].quality = "DEGRADED".to_string();
+    migrated[250].turnover = None;
+    let read = mom_daily_qualities(&migrated);
+    for route in routes {
+        assert_eq!(read.get(route), Some(&Quality::Degraded), "{route}: {read:?}");
+    }
+}
+
 /// The mean drops a degraded input after twenty bars. The recursive Wilder
 /// ATR retains the seed history, and the zones inherit that dependency.
 #[test]
