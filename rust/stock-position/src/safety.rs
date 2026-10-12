@@ -87,6 +87,28 @@ pub fn check_state_wellformed(state: &PositionState) -> Result<(), PositionError
     // ever close, and a closed lot with a live buy is one that can still be
     // bought into. `UNKNOWN_RECOVERY` is outside both: until broker truth
     // returns, the book states what it last knew.
+    // SB-50: an unknown buy is one of this lot's open buy orders, on a lot
+    // that is neither frozen nor closed.
+    if state.has_unknown_buy() {
+        if state.phase() == PositionPhase::UnknownRecovery || state.phase().is_terminal() {
+            return Err(PositionError::CorruptState(
+                "an unknown buy on a frozen or closed lot",
+            ));
+        }
+        for id in state.unknown_buys() {
+            let open = match state.ladder().by_order(id) {
+                Some((_, rung)) => rung.status().is_open(),
+                None => state
+                    .entry()
+                    .is_some_and(|entry| entry.order_id() == id && entry.status().is_open()),
+            };
+            if !open {
+                return Err(PositionError::CorruptState(
+                    "an unknown buy that is not one of the lot's open buy orders",
+                ));
+            }
+        }
+    }
     let recovering = state.phase() == PositionPhase::UnknownRecovery;
     if state.qty().raw() == 0
         && !state.phase().is_terminal()
@@ -363,6 +385,9 @@ pub fn check_policy_scope(base: &PositionState, next: &PositionState) -> Result<
     if base.last_event_seq() != next.last_event_seq() {
         return Err(PositionError::PolicyScopeViolation("last_event_seq"));
     }
+    if base.unknown_buys() != next.unknown_buys() {
+        return Err(PositionError::PolicyScopeViolation("unknown_buys"));
+    }
     if base.phase() == PositionPhase::UnknownRecovery && next.phase() != base.phase() {
         return Err(PositionError::PolicyScopeViolation(
             "phase (only reconciliation leaves UNKNOWN_RECOVERY)",
@@ -530,6 +555,17 @@ pub(crate) fn check_invariants_rearming(
                 Invariant::UnknownRecoveryFrozen,
             ));
         }
+    }
+
+    // SB-50 — an unknown buy: sells go (up to the held shares, below), no buy.
+    if next.has_unknown_buy()
+        && intents
+            .iter()
+            .any(|intent| intent.adds_risk() || intent.side() == Some(Side::Buy))
+    {
+        return Err(PositionError::InvariantViolated(
+            Invariant::UnknownBuyPending,
+        ));
     }
 
     // The rung lifecycle only moves forward. `CancelPending` is deliberately
