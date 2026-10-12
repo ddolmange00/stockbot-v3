@@ -304,15 +304,32 @@
 
 #### 6~7. DB 사본 리허설 + step o 리허설 (새 릴리스)
 
-> **상태(10-12 08:0x) — 재부팅 뒤 6-1 부터(97).**
+> **상태(10-12 10:01) — 재부팅 뒤 restore 부터.**
 >
-> - 02:35 의 prep 은 1차 설치(90193ac6) 바이너리와 `pre-deploy-20261012a` 로 했다. 2차 설치(521799c5, `20261012b`) 뒤에는 6-1 부터 다시 한다. prep 이 바이너리·운영자 파일·DB 사본을 덮어쓴다.
-> - 7-1 은 두 번 멈췄다.
->   - 1차: 시작 순간 여유가 `-MinFreeMb` 아래였다.
->   - 2차(02:36:41 시작): 2분 32초 뒤 HOST GUARD 가 멈췄다. 호스트 여유 819 MB, deploy init 최대 작업집합 1,721 MB 에서 아직 오르는 중이었다.
-> - 운영자 편집은 이미 사본에 써졌다. 멱등이다.
-> - 97 결정: 재부팅 → 이 리허설 → Shadow.
-> - 33 세션이 없으면 97 이 아래 표대로 돌린다.
+> 09:38~10:01 에 2차 설치(521799c5) 위에서 리허설을 돌렸다.
+>
+> - 6-1 prep: 24 s. 사본에 `[[paper]]` 없음.
+> - 7-1 init(deploy init, STR-31 세트):
+>   - exit 0, 264 s. 최대 작업집합 3,486 MB, private 3,766 MB. 그동안 호스트 최저 여유 1,259 MB.
+>   - `rehearsal names the set` 8개(S04 1.5.1·S10 1.0.1)이고 ACC 없음. refus 0(걸린 2건은 `lane_refused:0` 필드 이름).
+>   - 첫 시도는 리허설 스크립트의 Int32 카운터가 2 GB 에서 넘쳐 멈췄다. e4cbfc3f 로 고쳤다.
+> - 6-2 backup: 30 s.
+> - 6-3 봉인된 첫 부팅: 8 s 에 거부됐다. 사유는 ClickToDo 정의의 봉인 불일치다(§4.4 와 같음).
+> - 6-4 shim + 첫 부팅: 322 s 에 SERVING, 세대 10→21 · 5→8. execd 단계별 host_migrate 31.7 s · host_integrity 14.1 s · host_recover 8.1 s.
+> - 7-2 packages:
+>   - handover 에서 S04 1.0.0 은 후보 145(OBSERVING 53 · ARMED 9 · WATCH 83), lot 0 이었다.
+>   - register 8 → supersede 145(92건은 이미 만료 시각이 지남, `--by 1.5.1`) → activate 1→2.
+>   - 결과: 8 ACTIVE + `ACC_HIDDEN_GEM@1.0.0=RETIRED`. 예상과 같다.
+> - **6-5 runner: 멈춤.**
+>   - 부팅 +243 s 에 stock-runtime 혼자 private 3.85 GB(최고 4.05 GB, 작업집합 최고 3.76 GB)였고, 아직 SERVING 전이었다.
+>   - 호스트 여유가 533 MB 로 떨어져 HOST GUARD 가 스택을 내렸다(96.7 s, stop 5회째).
+>   - 궤적: +33 s 443 MB → +99 s 1.3 GB → +132 s 2.46 GB → +231 s 3.17 GB.
+>   - 러너 부팅 최대와 SERVING 까지 시간은 아직 모른다. 4 GB 보다 크다.
+> - 재부팅 뒤 이어 하기:
+>   - `restore` 로 6-2 백업에서 사본 DB 를 10/5 로 되돌린다. human.sqlite 에 남은 STOP 명령도 함께 지워진다.
+>   - 그다음 `firstboot` → `packages` → `runner -RunMinutes 10` → `restart` → `legacy` → `restore` → `cleanup`.
+>   - prep·init 은 다시 하지 않는다. 사본 바이너리와 deploy 파일이 521799c5 그대로다.
+> - 33 세션이 없으면 97 이 이 순서로 돌린다.
 
 - **언제·누가.**
   - 1·3·3b(C0-2) 뒤에 한다. IDENTITY_CHANGE 와 C0 원장이 들어간 lake 로 deploy init 리허설·러너 부팅을 재야 Shadow 와 원장이 같다.
@@ -509,9 +526,12 @@
 8. **저장소 인터프리터 0.** 모든 세션이 `C:\stock\venv-dev\Scripts\python.exe` 를 쓰고 실행 중인 저장소 python 이 없어야 한다. 사전 점검(acc04a7c)이 o·h 직전에 다시 본다.
 9. **메모리.**
    - cargo/rustc 없음 — 다른 프로젝트의 것도 센다(메모리는 기계 전체다. 10-12 08:29 crypto 의 `cargo test` 4프로세스로 여유 1.06 GB, 2a).
-   - 물리 여유 ≥ (6~7 리허설의 deploy init 최대 작업집합 실측 + 1 GB)(97 결정, 10-12).
-     - step o 의 deploy init·첫 부팅에는 메모리 정지 장치가 없다. `Wait-FreeMemory`(1.5 GB)는 step a 에만 있다(`deploy-20261006.ps1:1210`).
-     - 실측 전 하한: 10-12 02:39 리허설의 deploy init 이 작업집합 1,721 MB 에서도 오르던 중이었으므로 2.7 GB 를 넘는다. 재부팅 뒤 리허설 값으로 이 줄을 확정한다.
+   - 물리 여유 ≥ (실측 최대 + 1 GB)(97 결정, 10-12). 최대는 deploy init 이 아니라 **러너 부팅**이 정한다.
+     - 10-12 리허설 실측: step o 의 deploy init 은 작업집합 3,486 MB(private 3,766 MB, 264 s)였다.
+     - 러너 부팅은 stock-runtime 혼자 private 4.05 GB 에서도 오르던 중(+243 s, SERVING 전) 호스트 보호로 멈췄다.
+     - 그래서 하한은 5.1 GB 를 넘는다. 재부팅 뒤 리허설의 러너 부팅 최대로 이 줄을 확정한다.
+     - step o·h 에는 메모리 정지 장치가 없다. `Wait-FreeMemory`(1.5 GB)는 step a 에만 있다(`deploy-20261006.ps1:1210`).
+     - OPS-15 예산 512 MiB 의 8배를 넘는다. soak 시계 조건(§3.8, MemoryPeak)은 정민님 결정이다. 러너 부팅 4 GB+ 의 원인 분해는 별도 과제로 제안했다(97).
    - 리허설 스택이 떠 있지 않음 — 이미지 이름으로 세므로 step c 가 거부한다.
 10. **시점.** KR·US 장 밖. 10-12(월)이면 KR 마감 뒤(15:40~)부터 US 정규장(22:30 KST) 전이 맞다. 수집기 창은 KR 08:50부터다.
 11. **모의.**
