@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { ContractError } from '../../data/contracts';
 import { parseRuntimeDetail, runtimePath, type RuntimePortfolioData, type RuntimeReviewData, type ZonedGap } from '../../data/runtime';
 import { fixtureRuntime } from '../../fixtures/index';
-import { ends, gapLabel, sealedSeries, shareText } from './ledger';
+import { ends, feedbackMeta, gapLabel, sealedSeries, shareText } from './ledger';
 
 type Loose = Record<string, any>;
 
@@ -135,5 +135,14 @@ describe('표시 계산(값을 만들지 않는다)', () => {
   it('서버 정렬의 앞 n · 뒤 n 은 겹치지 않는다', () => {
     expect(ends([1, 2, 3], 5)).toEqual({ top: [1, 2, 3], bottom: [] });
     expect(ends([1, 2, 3, 4, 5, 6, 7], 3)).toEqual({ top: [1, 2, 3], bottom: [7, 6, 5] });
+  });
+});
+
+describe('복기 피드백 머리글(검수 G-11)', () => {
+  it('서버 상태를 센 것 그대로 — 전부 미해당이면 표본 미달이라고 하지 않는다', () => {
+    expect(feedbackMeta([{ status: 'NOT_FIRED' }, { status: 'NOT_FIRED' }])).toEqual({ tone: 'muted', text: '미해당 2' });
+    expect(feedbackMeta([{ status: 'FIRED' }, { status: 'INSUFFICIENT_SAMPLE' }])).toEqual({ tone: 'warn', text: '해당 1 · 표본 미달 1' });
+    expect(feedbackMeta([{ status: 'INSUFFICIENT_SAMPLE' }])).toEqual({ tone: 'muted', text: '표본 미달 1' });
+    expect(feedbackMeta([])).toBeNull();
   });
 });

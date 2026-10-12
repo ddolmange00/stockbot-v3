@@ -27,7 +27,7 @@
   import RowDefects from '../brief/RowDefects.svelte';
   import AttributionDetail from './AttributionDetail.svelte';
   import EntryArms from './EntryArms.svelte';
-  import { gapLabel, gapsIn, shareText } from './ledger';
+  import { feedbackMeta, gapLabel, gapsIn, shareText } from './ledger';
   import Section from './Section.svelte';
   import { absentShort, decimalDirection, decimalText, moneyText } from './view';
 
@@ -62,7 +62,13 @@
     if (s !== 'ALL') {
       jobs.push(
         requestRuntime({ kind: 'review', market: s }).then((outcome) => {
-          if (mine !== seq || outcome.kind === 'error') return;
+          if (mine !== seq) return;
+          if (outcome.kind === 'error') {
+            // 지난 답을 지금처럼 남기지 않는다(검수 G-13) — 오류는 아래 ErrorState 가 보인다.
+            rev = null;
+            error = outcome.error;
+            return;
+          }
           if (outcome.env.schema === 'ui.runtime_review.v1') rev = outcome.env;
         }),
       );
@@ -188,7 +194,7 @@
     {#if error}<ErrorState {error} pending={loading} onretry={load} compact />{/if}
 
     <!-- 피드백 — 서버 판정 문장 -->
-    <Section id="rv-fb" title="피드백" meta={{ tone: fired.length ? 'warn' : 'muted', text: fired.length ? `해당 ${fired.length}` : '표본 게이트 미달' }}>
+    <Section id="rv-fb" title="피드백" meta={feedbackMeta(rows.flatMap((g) => g.verdicts))}>
       {#if fired.length}
         <ul class="fb">
           {#each fired as { g, v } (g.key + v.code)}
@@ -307,7 +313,7 @@
               <li>
                 <span class="tnum">{s.session ?? '세션 미상'}</span> · <Term domain="replayMode" code={s.replay_mode} /> · 링크 {s.link_count}{#if s.last_kind} · 마지막 <Term domain="tapeKind" code={s.last_kind} />{/if}
                 {#if s.sealed_at && s.books}
-                  <span class="sub">봉인 {stamp(s.sealed_at)} · 실현 <span class="tnum dir-{decimalDirection(s.books.realized_pnl)}">{decimalText(s.books.realized_pnl)}</span> · 원가 기준 {decimalText(s.books.book_at_cost)}</span>
+                  <span class="sub">봉인 {stamp(s.sealed_at)} · 누적 실현(봉인 시점) <span class="tnum dir-{decimalDirection(s.books.realized_pnl)}">{decimalText(s.books.realized_pnl)}</span> · 원가 기준 {decimalText(s.books.book_at_cost)}</span>
                 {:else}
                   <span class="sub">{s.blank_reason ?? '봉인 전'}</span>
                 {/if}

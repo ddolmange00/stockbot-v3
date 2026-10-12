@@ -3,7 +3,20 @@
  * 값·판정은 만들지 않는다: 비중(bp)·합계·대조 결과·순서는 서버 값 그대로, 없는 값은 서버가 칸(`zone`)까지 정해 보낸 계약 공백 줄.
  * 여기서 하는 일은 셋뿐이다 — 공백 코드의 화면 이름, bp 정수의 % 표기, 서버가 정렬해 보낸 목록의 앞·뒤 자르기.
  */
+import type { Verdict } from '../../data/attribution';
 import type { SessionRow, ZonedGap } from '../../data/runtime';
+
+/**
+ * 복기 피드백 머리글 — 서버 판정 상태(FIRED · NOT_FIRED · INSUFFICIENT_SAMPLE)를 센 것 그대로(검수 G-11: 해당이 없을 때
+ * '표본 게이트 미달'로 단정하지 않는다). 판정이 하나도 없으면 null.
+ */
+export function feedbackMeta(verdicts: readonly Pick<Verdict, 'status'>[]): { tone: 'warn' | 'muted'; text: string } | null {
+  if (!verdicts.length) return null;
+  const n = (s: Verdict['status']) => verdicts.filter((v) => v.status === s).length;
+  const [fired, quiet, thin] = [n('FIRED'), n('NOT_FIRED'), n('INSUFFICIENT_SAMPLE')];
+  const text = [fired ? `해당 ${fired}` : null, quiet ? `미해당 ${quiet}` : null, thin ? `표본 미달 ${thin}` : null].filter(Boolean).join(' · ');
+  return { tone: fired ? 'warn' : 'muted', text };
+}
 
 /** §18 계약 공백 코드 → 화면 이름(§7 이동 항목의 새 자리 이름과 같게). 모르는 코드는 원문 그대로. */
 export const GAP_LABEL: Readonly<Record<string, string>> = {

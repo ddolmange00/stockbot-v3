@@ -319,7 +319,7 @@
               <span class="k">venue</span>
               {#if v.status === 'REPORTED'}
                 <Term domain="venueState" code={v.state} />{#if v.reason_code} · <Term domain="paperReason" code={v.reason_code} />{/if}
-                {#if v.state === 'ENABLED'} · 주문 {v.order_capability ? '가능' : '불가'} · 신규 진입 {v.new_risk_ready ? '준비됨' : '보류'} · 체결통보 {v.notices_connected === null ? '모름' : v.notices_connected ? '연결' : '끊김'}{#if v.account_truth} · 계좌 진실 <Term domain="dataQuality" code={v.account_truth} />{/if}{/if}
+                {#if v.state === 'ENABLED'} · 주문 {v.order_capability === null ? '모름' : v.order_capability ? '가능' : '불가'} · 신규 진입 {v.new_risk_ready === null ? '모름' : v.new_risk_ready ? '준비됨' : '보류'} · 체결통보 {v.notices_connected === null ? '모름' : v.notices_connected ? '연결' : '끊김'}{#if v.account_truth} · 계좌 진실 <Term domain="dataQuality" code={v.account_truth} />{/if}{/if}
               {:else}
                 <Term domain="venueReport" code={v.status} />
               {/if}

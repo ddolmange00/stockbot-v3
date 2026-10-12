@@ -193,7 +193,7 @@
             {:else}
               <div class="tbl-wrap">
                 <table class="tbl">
-                  <thead><tr><th>세션</th><th>봉인</th><th class="num">실현 손익</th><th class="num">원가 기준 장부</th></tr></thead>
+                  <thead><tr><th>세션</th><th>봉인</th><th class="num" use:tip={'계좌의 누적 실현 손익을 봉인 시점에 적은 값 — 그 세션 하루치가 아니다'}>누적 실현(봉인 시점)</th><th class="num">원가 기준 장부</th></tr></thead>
                   <tbody>
                     {#each d.sessions.rows as s (s.run_id)}
                       <tr>
