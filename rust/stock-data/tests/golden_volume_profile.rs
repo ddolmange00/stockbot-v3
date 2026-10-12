@@ -199,11 +199,12 @@ fn the_window_grid_is_the_smallest_tick_multiple_at_least_a_twentieth_of_the_atr
 /// bins 10..=16 = [1, 2, 8, 3, 1, 5, 1], total 21.
 fn seven_bins() -> Profile {
     let mut p = Profile::new(grid(10), VpSource::M1);
-    let volumes = [1, 2, 8, 3, 1, 5, 1];
+    // u64: a profile's bins (`Profile::volumes`); the stored row carries them as Int64.
+    let volumes: [u64; 7] = [1, 2, 8, 3, 1, 5, 1];
     let bars: Vec<Bar> = volumes
         .iter()
         .enumerate()
-        .map(|(k, &v)| dot(k as i64 + 1, 105 + 10 * k as i64, v))
+        .map(|(k, &v)| dot(k as i64 + 1, 105 + 10 * k as i64, v as i64))
         .collect();
     p.accumulate(&bars).expect("bars");
     assert_eq!(p.volumes(), &volumes);
