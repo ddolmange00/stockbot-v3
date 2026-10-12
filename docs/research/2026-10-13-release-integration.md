@@ -275,8 +275,9 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 **설치 체크리스트에 추가**
 - step o PackageSet = S04 1.6.0 · S04R 1.1.0 · S03S 1.2.0 · S06 1.1.0 · S09 1.1.0 · S10 1.1.0 · S11 1.0.0 · S07/S08 1.0.0, 전 계정(f278ecaf 기본값).
   - shadow_first_hour 기대값도 같은 세트이고, 세대 기대는 매개변수 22/8이다.
-- **라이브 `C:\stock\etc\deploy.toml`에 `[collector]` `ranks = ["VOLUME","FLUCT","US_UP","US_AMOUNT"]`**.
-  - 이 줄이 없으면 S11이 든 세트로 deploy init이 `S11_RANKS_NOT_CONFIGURED`로 거부한다(6099c15e).
+- **라이브 `C:\stock\etc\deploy.toml`에 `[collector]` 표를 새로 추가하고 그 안에 `ranks = ["VOLUME","FLUCT","US_UP","US_AMOUNT"]` 줄을 넣는다**.
+  - 05:1x 확인 결과 라이브 파일에는 `[collector]` 표가 아예 없다. 그래서 줄 하나가 아니라 표를 추가하는 일이다. 배치는 `[capabilities.*]` 표들 뒤, `[identities]` 앞에 둔다.
+  - 이 표·줄이 없으면 S11이 든 세트로 deploy init이 `S11_RANKS_NOT_CONFIGURED`로 거부한다(6099c15e). 리허설 §7 4에서 빼고 한 번 더 돌려 이 거부를 미리 본다.
   - `[capabilities."OHLCV.M1"]`이 있어야 한다(없으면 `COLLECTOR_RANKS_WITHOUT_REST_TAPE`).
 - 롤백 런북: SB-50으로 미확인 매수가 있는 lot에는 `unknown_buys` 필드가 붙고, 옛 바이너리는 `deny_unknown_fields`로 거부한다.
   - 평시에는 비어 있어 바이트가 같다.
@@ -345,3 +346,10 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 - 여유 메모리가 3 GB 미만이면 시작하지 않는다(스크립트가 0.9 GB에서 사본 스택을 끈다).
 - 배포 스크립트가 도는 중이면 시작하지 않는다(Guard-Start).
 - 라이브 Shadow·데스크는 건드리지 않는다.
+
+**§7 승인(리드 05:2x)**: (a) 릴리스 빌드와 (b) live DB backup-API 사본을 승인받았다. 조건은 다음과 같다.
+- 시각: Windows 게이트 통과 뒤에 한다. 07:20~09:00은 피한다. 장중에는 여유 메모리 3 GB 이상을 지키고, 그 아래로 내려가면 멈춘다.
+- (b): 사본은 backup API로만 뜬다. 먼저 디스크 여유를 확인한다(사본 약 4 GB). quick_check 결과(ok 여부)는 리드에게 보낸다.
+- 끝나면 지운다: `C:\t\33-rel-db`, `C:\t\33-rel`(사본 스택). 확보한 용량을 보고한다.
+- (a)의 release 산출물은 설치에 다시 쓸 수 있으면 남겨도 된다. 남기면 경로와 이미지별 sha256을 여기에 적는다. 아니면 release target도 지운다.
+- 머리: rel10 79b8bfe68은 맥북에서 실행 중이다. rel11 후보 27270deef(c2 818a45f5b, rs_benchmark 각인)는 그 위에 쌓아 두었다.
