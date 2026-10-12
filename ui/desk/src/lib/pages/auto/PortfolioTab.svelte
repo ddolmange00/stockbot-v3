@@ -28,7 +28,7 @@
   import RiskBudgetBar from './RiskBudgetBar.svelte';
   import ShadowBook from './ShadowBook.svelte';
   import { bpText, rText } from '../../data/valuation';
-  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, markCell, moneyText, sourceLine } from './view';
+  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, heldCount, markCell, moneyText, sourceLine, zeroQty } from './view';
 
   $effect(() => demandTopics('auto-portfolio', ['runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem']));
 
@@ -253,7 +253,7 @@
 
       <!-- P4 보유 목록 -->
       <div class="p4">
-        <Section id="pf-p4" title="보유 목록" meta={d.holdings ? { tone: 'muted', text: `보유 ${d.holdings.length}` } : null}>
+        <Section id="pf-p4" title="보유 목록" meta={d.holdings ? { tone: 'muted', text: `보유 ${heldCount(d.holdings)}` } : null}>
           {#if d.holdings === null}
             <Absent what="보유" reason={d.account_blank_reason} short={selShort} />
           {:else if d.holdings.length === 0}
@@ -268,8 +268,8 @@
                     <tr>
                       <td><button type="button" class="link nm" onclick={(e) => openPosition(h.position_id, e)}>{nameOf(h)}</button>{#if h.symbol}<span class="code mono">{h.symbol}</span>{/if}</td>
                       <td><Term domain="sleeve" code={h.sleeve} /></td>
-                      <td class="num tnum">{decimalText(h.qty)}</td>
-                      <td class="num tnum">{decimalText(h.avg_price)}</td>
+                      <td class="num tnum">{decimalText(h.qty)}{#if zeroQty(h.qty)}<span class="sub">진입 주문 대기</span>{/if}</td>
+                      <td class="num tnum" use:tip={zeroQty(h.qty) ? '체결 전 — 이 값은 진입 지정가(실제 평단 아님)' : null}>{decimalText(h.avg_price)}{#if zeroQty(h.qty)}<span class="sub">진입 지정가</span>{/if}</td>
                       <td class="num tnum" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
                       <td class="num tnum">{decimalText(h.cost_basis)}</td>
                       <td class="num tnum dir-{decimalDirection(h.valuation?.unrealized_net ?? null)}" use:tip={h.valuation ? (h.valuation.blank_reason ?? `가정 청산 수수료 ${h.valuation.close_fee ?? '—'} 뺌`) : null}>{h.valuation?.unrealized_net ? decimalText(h.valuation.unrealized_net) : '—'}</td>

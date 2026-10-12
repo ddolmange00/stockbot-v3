@@ -18,7 +18,7 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import Mark from '../../../widgets/state/Mark.svelte';
   import Skeleton from '../../../widgets/state/Skeleton.svelte';
-  import { decimalDirection, decimalText, moneyText } from '../../auto/view';
+  import { decimalDirection, decimalText, moneyText, zeroQty } from '../../auto/view';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import { holdingEventsView, type HoldingEventsView } from '../holdingEvents';
   import { marketHoldings, type HoldMarket, type MarketHoldings } from '../holdings';
@@ -130,7 +130,7 @@
                   <button type="button" class="sym" disabled={!h.symbol} onclick={() => openSymbol(m, h.symbol)} use:tip={`${h.instrument_id} · 평단 ${decimalText(h.avg_price)}`}>
                     {h.name ?? h.symbol ?? h.instrument_id}
                   </button>
-                  <span class="qty tnum">{decimalText(h.qty)}주</span>
+                  <span class="qty tnum">{zeroQty(h.qty) ? '진입 주문 대기' : `${decimalText(h.qty)}주`}</span>
                   {#each tags as t (t.kind + t.text)}
                     <span class="ev" class:strong={t.kind !== 'earnings' && t.kind !== 'ex_dividend'} use:tip={t.tip}>{t.text}</span>
                   {/each}

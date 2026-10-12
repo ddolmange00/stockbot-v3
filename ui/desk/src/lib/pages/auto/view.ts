@@ -11,6 +11,21 @@ import { bpText, type DistanceBlock, type LevelDistance, type MarkBlock } from '
 export type Tone = 'ok' | 'warn' | 'crit' | 'muted';
 
 /** 서버 10진 문자열(`"-15000.25"`) → 자릿수 구분 표기(`"−15,000.25"`). 숫자로 바꾸지 않는다(반올림 없음). */
+/**
+ * 수량이 0 인 열린 로트 — 진입 주문이 걸려 있고 아직 체결이 없다(검수 G-07: 러너는 CLOSED 아닌 로트를 모두 보유 목록에 싣고,
+ * 그때 평단 칸은 진입 지정가다). 서버 값(10진 문자열)이 0 인지만 본다 — 판정이 아니라 사실. 서버의 '실보유' 필드는 계약 공백.
+ */
+export function zeroQty(qty: string): boolean {
+  return /^-?0+(\.0+)?$/.test(qty);
+}
+
+/** 보유 칸 글자 — 실보유 로트 수와 진입 대기 로트 수를 따로. 목록이 null 이면 '—'. */
+export function heldCount(rows: readonly { qty: string }[] | null): string {
+  if (rows === null) return '—';
+  const pending = rows.filter((r) => zeroQty(r.qty)).length;
+  return `${rows.length - pending}${pending ? ` · 진입 대기 로트 ${pending}` : ''}`;
+}
+
 export function decimalText(value: string): string {
   const negative = value.startsWith('-');
   const body = negative ? value.slice(1) : value;
