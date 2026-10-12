@@ -38,6 +38,7 @@ T_BAR = 3.4  # 본페로니 0.05/62 (31쌍 × 2구간)
 ONE_R = 100_000.0
 CAP = 0.08
 CAP_SENS = 0.003
+FIXED_ORDERS = (1.0e6, 3.0e6, 5.0e6, 1.0e7)  # v1.7 — 한 종목 총 주문 금액(원)
 
 
 def log(msg: str) -> None:
@@ -190,6 +191,14 @@ def measure() -> None:
                .agg(n="size", median="median", p90=lambda x: x.quantile(0.9), gt1=lambda x: (x > 0.01).mean())
                .reset_index())
     near = p[(p["stop_pct"] - CAP).abs() <= CAP_SENS].groupby("bucket").size().to_dict()
+    # v1.7: 고정 주문 금액(정민님 10-12 13:2x 계획 3분할·NAV 4 % 사다리 — 1R 고정이 아니어서 금액 범위로 본다)
+    fixed = {}
+    for amount in FIXED_ORDERS:
+        sh = amount / p["turn"]
+        fixed[str(int(amount))] = (p.assign(sh=sh).groupby("bucket")["sh"]
+                                   .agg(median="median", p90=lambda x: x.quantile(0.9),
+                                        gt1=lambda x: (x > 0.01).mean(), gt5=lambda x: (x > 0.05).mean())
+                                   .to_dict("index"))
     # 구간 종목 수(마지막 결정일 기준, 보통주) — S1 행의 거래대금으로 센다(종목별 가장 최근 행)
     last = ev.sort_values("decided").groupby("instrument").tail(1)
     counts = last[last["decided"] >= last["decided"].max() - 100].groupby("bucket")["instrument"].nunique().to_dict()
@@ -198,6 +207,7 @@ def measure() -> None:
            "executability": ex.to_dict("records"), "executability_by_pair": ex_pair.to_dict("records"),
            "cap_sensitivity_rows_within_0.3pp": near, "bucket_instruments_recent": counts,
            "sensitivity_changed_verdicts": sens_changed,
+           "executability_fixed_orders": fixed,
            "s1_mixed_non_common": ("S1 events held 42 non-common instruments (REIT 18, FS 12, DR 9, infra 2, fund 1) "
                                    "and the 17 no-class ones excluded here; this run judges common stocks only"),
            "peak_ws_gb": s1.peak_ws_gb()}
