@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 
 from ...normalize.bars import (
+    MALFORMED_REASON_PREFIX,
     QUALITY_DEGRADED,
     QUALITY_HEALTHY,
     NormalizedBars,
@@ -172,7 +173,8 @@ class KrxDailyProvider:
     ) -> NormalizedBars:
         """원문 → `bars` 14 열 dict + 버려진 행 집계.
 
-        ``malformed_as_missing`` (과거 이력 채움 전용, 기본 끔): 한 종목 행의 가격·거래량 칸이 손상됐으면(수치 아님 ·
+        ``malformed_as_missing`` (기본 끔 — ``ingest_bars`` 는 라이브·이력 모두 켠다, review E4-3 리드 46
+        2026-10-13): 한 종목 행의 가격·거래량 칸이 손상됐으면(수치 아님 ·
         가격 일부만 0) 거래일 전체를 거부하는 대신 그 종목만 ``report.missing`` 에 사유와 함께 남긴다 — 행을 지어내지
         않고 결손(MISSING)으로 드러낸다. 응답 자체의 결함(단축코드 없음 · 다른 거래일 · 같은 종목 두 번)은 그대로 오류다.
         """
@@ -205,7 +207,7 @@ class KrxDailyProvider:
                 except NormalizeError as exc:
                     if not malformed_as_missing:
                         raise
-                    report.missing[symbol] = f"손상된 행 — {exc}"
+                    report.missing[symbol] = f"{MALFORMED_REASON_PREFIX}{exc}"
 
         report.no_trade_symbols.sort()
         report.rows.sort(key=_row_order)

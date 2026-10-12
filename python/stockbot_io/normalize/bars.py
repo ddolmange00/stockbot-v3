@@ -122,6 +122,11 @@ def call_kernel(function: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
         raise
 
 
+#: ``NormalizedBars.missing`` reason prefix of an instrument row the provider sent damaged (a provider's
+#: ``malformed_as_missing``) — what ``ingest_bars`` counts as a malformed row (review E4-3).
+MALFORMED_REASON_PREFIX = "손상된 행 — "
+
+
 @dataclass
 class NormalizedBars:
     """정규화 결과.

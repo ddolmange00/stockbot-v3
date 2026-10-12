@@ -334,6 +334,30 @@ def test_corrupt_row_exits_two_without_committing(lake_root) -> None:
     assert stockcore.lake_current_generation(str(lake_root), "bars", PARTITION) is None
 
 
+def test_one_malformed_row_is_that_instruments_missing_and_the_rest_commit(lake_root) -> None:
+    """Review E4-3 (lead 46 2026-10-13): one damaged row refused the whole day, so every KR D1 bar of that
+    session went missing the next morning. Now that instrument alone is stated MISSING in the generation's
+    lineage (a hole downstream, not a cut), the rest commit, and the run ends partial (4) naming it."""
+    from stockbot_io.normalize.bars import bar_coverage_of
+
+    boards = {
+        KOSPI_PATH: [krx_row("005930", TDD_CLSPRC="7O,000"), krx_row("000660")],
+        KOSDAQ_PATH: [krx_row("035720", MKT_NM="KOSDAQ")],
+    }
+    with client_for(boards) as client:
+        assert main(argv(lake_root, "--max-missing", "5"), client=client, now_ns=Clock()) == EXIT_PARTIAL
+
+    outcome = stockcore.lake_read_bars(str(lake_root), "KR", "D1", DATE)
+    assert {row["instrument_id"] for row in outcome["rows"]} == {"000660", "035720"}
+    coverage = bar_coverage_of(outcome["source_revisions"])
+    assert coverage.statuses == {("D1", DATE, "005930"): "MISSING"}
+    manifest = manifests(lake_root)[-1]
+    assert manifest["exit_code"] == EXIT_PARTIAL and manifest["committed"] is True
+    assert [line.split(":")[0] for line in manifest["missing_symbols"]] == ["005930"]
+    assert manifest["missing_symbols"][0].startswith("005930: 손상된 행")
+    assert "손상 1" in manifest["error"]
+
+
 # ── 재실행·멱등 ─────────────────────────────────────────────────────────────
 
 
