@@ -361,3 +361,6 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - 0b418d06f 조건(리드): 맥북 stock-stream lib 시험과 Windows 게이트 clippy -D warnings가 통과해야 한다. 실패하면 이 병합만 뺀다(부모 27270deef).
   - 오늘 밤 coverage는 기록 전용이다. 러너가 읽는 것은 다음 릴리스다.
 - 다음 릴리스 묶음에 추가: af wk/af-tiers d29bccf4(STRUCTURE.TIERS 생산자, CONFLUENCE zone hold). 합칠 때 DERIVED_CAPABILITIES 배열 길이와 package-set.ps1 템플릿을 확인한다.
+- 다음 릴리스 묶음에 추가: af wk/af-sb54 21030aa7(88876cba5 기준). 새 canonical 데이터셋 `sec_fetch_receipts.v1`이다.
+  - 배열: stock-lake KNOWN 43→44, stock-py CANONICAL_DATASETS 9→10. 같은 배열을 바꾸는 다른 브랜치와 합칠 때 배열 길이 스캐너와 `dataset_rules`/NO_ROW_RULES 등록을 확인한다.
+  - pytest(test_stockbot_io_adverse_disclosure_poll.py, test_canonical_partition_every_dataset.py)는 그 브랜치 휠로만 녹색이다. 설치된 옛 휠로 돌리면 US 커밋 경로가 exit 3이 되는데, 정상이다.
