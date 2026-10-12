@@ -6,7 +6,7 @@ use stock_data::adjust::Ratio;
 use stock_data::bar::Bar;
 use stock_data::indicators::AtrValue;
 use stock_data::structure::volume_profile::{
-    MAX_BINS, Profile, ProfileGrid, VP_FROM_D1, VpParams, VpSource, profile_levels,
+    MAX_BINS, Profile, ProfileGrid, VP_FROM_D1, VpParams, VpSource, profile_levels, session_profile,
 };
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price};
@@ -334,4 +334,32 @@ fn appending_bars_never_changes_a_past_verdict() {
             profile_levels(&prefix, &params).expect("levels"),
         );
     }
+}
+
+#[test]
+fn a_session_profile_sits_on_the_tick_at_its_high_and_rebins_to_any_window_grid() {
+    // KR 71,000..71,500: tick 100 at the high → bins 710..=715.
+    let bars = [
+        bar(1, 71_200, 71_000, 71_100, 30),
+        bar(2, 71_500, 71_300, 71_500, 20),
+    ];
+    let p = session_profile(MarketId::Kr, VpSource::M1, &bars)
+        .expect("profile")
+        .expect("some");
+    assert_eq!(p.grid().bin(), 100);
+    assert_eq!(p.first_bin(), Some(710));
+    assert_eq!(p.total_volume(), 50);
+    // the window grid for a high of 71,500 and an ATR of 3,000 is 200: a whole multiple
+    let window = ProfileGrid::for_window(
+        MarketId::Kr,
+        px(71_500),
+        AtrValue::new(3_000.0, 0).expect("atr"),
+    )
+    .expect("grid");
+    let wide = p.rebin(px(window.bin())).expect("rebin");
+    assert_eq!(wide.total_volume(), 50);
+    assert_eq!(
+        session_profile(MarketId::Kr, VpSource::M1, &[]).expect("empty"),
+        None
+    );
 }
