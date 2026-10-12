@@ -42,6 +42,25 @@
 
 (아래 표는 05:2x 판이다. 기준 이름만 01457adb로 읽는다.)
 
+**06:3x 추가**
+- **02 `sb16-d3-filter` 82de79e2** (리드 06:3x 포함 결정): 기준 밖 6커밋. SB-16 D3 거르개, 판정 하한 1억, 시총 500억, `KR_UNIVERSE_RULE` 증거, 20세션 평균 대금 하한(정민님 05:0x). 02가 신규 상장 처리(n ≥ 5면 n세션 평균) 한 커밋을 더 올린다.
+  - **순서: wp5 다음(0.7).** 기준과 충돌 2파일, wp5와 쌍으로 더 3파일. ec·regvol·5a와는 깨끗하다.
+  - `stock-analysis/src/setup_facts.rs` `FEATURE_VERSION`: 기준 1.5.0(문서: "SB-16의 1.4.0은 통합에서 1.5.0이 품는다"), SB-16 1.4.0, wp5 1.6.0. → **1.6.0**(SB-16 하한 변경을 포함). 문서 줄에 1.4.0 내용을 한 줄 남긴다. 02 확인.
+  - `composition/universe_gate.rs` 제외 문구: 기준은 '제외마다 자기 하한을 말한다'(시총 → §2 선), SB-16은 20세션 평균 대금 문구다. → 둘 다 산다:
+    - MARKET_CAP은 기준의 `floor_said`;
+    - LIQUIDITY는 SB-16의 "20세션 평균 대금 n억 < 10억 (first~session)";
+    - 02 확인.
+  - wp5와: `CANDIDATE_TAGS_RULE` candidate-tags.2026-10-13.1(wp5)과 2026-10-12.1(SB-16 D3 태그). → **2026-10-13.1**, 문서에 D3 거르개 태그 줄도 남긴다. `tests/runner.rs`·`golden_candidate_tags.rs` 단언도 13.1.
+  - 리드 주의: `KR_UNIVERSE_RULE` 문자열이 바뀐다. 유니버스 관련 골든과 step o 기본값이 흔들릴 수 있다. 게이트에서 보고, 바뀌면 재생성 대상(시험 이름 한정)이다.
+- **ec `wk/ec-reviewC` 7e7b510c** (리드 승인: C1 1fdbe0b2·7a795249, C2 4c63989a, C3 45577f49, 다리 철회 67b1c6d5, X1 7e7b510c): 모든 브랜치와 깨끗하다.
+  - 세대 확인: runtime **22**, execution 8, human 3.
+  - ec 주의:
+    - ① 휠을 다시 빌드한다. `CandidateTerminalReason::ALL`과 ABI JSON을 대조하는 Python 계약 시험이 있다.
+    - ② desk vitest. `TERMINAL_REASONS`에 LOT_CLOSED가 들어갔고, UI 시험이 runtime_auto_kr/us.json 골든을 읽는다.
+    - ③ stock-host 전체 시험이 컴파일되는지 본다. 공용 struct `InstrumentGates.warn_freeze`, `CancelReason`·`CandidateMove` 변형이 늘었다. 미컴파일.
+  - ec는 X2 → X6 → X10 → 불타기 스프레드를 마친 뒤 다시 '마무리'를 보낸다.
+- 게이트 첫 실패 후보에 더한다: ec ③(공용 struct 리터럴), sb16의 `KR_UNIVERSE_RULE` 골든.
+
 
 기준 `c2-wp3` **8970b3c7**(c2 05:1x): be68f8c0 + af `wk/af-wp4a` 4ec67ab4. c2가 structure/mod.rs 충돌을 정리했다.
 - 따라서 af-wp4a 단계는 빠진다. af-wp4a 머리 = 4ec67ab4, 기준 밖 0커밋.
