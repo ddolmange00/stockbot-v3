@@ -34,7 +34,8 @@
 //!      rolled up from `S1` (`REGULAR_ONLY`);
 //!    * `OHLCV.D1` when a package declares it or any daily-derived fact is
 //!      bound (the daily feed and backfill), `OHLCV.W1` when a package
-//!      declares it or the zones are derived (the weekly lane);
+//!      declares it or the zones or the confluence bands are derived (the
+//!      weekly lane);
 //!    * every capability a package declares that the host derives
 //!      (`derive::DERIVED_CAPABILITIES`, `derive_acc::DERIVED_CAPABILITIES`),
 //!      and `FEATURE.atr_14`, which no package declares and the host's own
@@ -724,7 +725,9 @@ fn plan(packages: &[Package], minutes: bool) -> Plan {
         })
         .collect();
     let daily = bars.contains(Timeframe::D1.code()) || !derived.is_empty();
-    let weekly = bars.contains(Timeframe::W1.code()) || derived.contains(derive::ZONES);
+    let weekly = bars.contains(Timeframe::W1.code())
+        || derived.contains(derive::ZONES)
+        || derived.contains(derive::CONFLUENCE);
     let mut capabilities = vec![PRINTS.to_owned()];
     if minutes {
         capabilities.push(MINUTES.to_owned());

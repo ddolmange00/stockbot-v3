@@ -2798,7 +2798,12 @@ impl Runner {
         // stays 260, so a lane is judged from 260 bars while the store keeps
         // the window. Without it a deployment of setup packages alone (no S04
         // grade depth above it) is refused by `Derivation::new`.
-        if config.derivations.facts.contains(&super::derive::SETUPS)
+        // `STRUCTURE.CONFLUENCE` reads the 52-week high (`derive.rs`
+        // `Derivation::new`): the same window covers it.
+        let reads_window = [super::derive::SETUPS, super::derive::CONFLUENCE]
+            .iter()
+            .any(|fact| config.derivations.facts.contains(fact));
+        if reads_window
             && bars
                 .capacity(Timeframe::D1)
                 .is_none_or(|held| held < super::derive::SETUPS_WINDOW)

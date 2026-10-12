@@ -69,10 +69,12 @@ use stock_domain::numeric::{Fixed, Price};
 use crate::bar::{Bar, check_series, scale_factor};
 use crate::calendar::session::{local_datetime, market_tz};
 use crate::error::KernelError;
-use crate::indicators::{AtrValue, ema_series, sma};
-use crate::structure::swings::{ConfirmedSwing, PivotTimeframe, detect_confirmed_swings};
+use crate::indicators::{AtrValue, ema_series, sma, wilder_atr};
+use crate::structure::swings::{
+    ConfirmedSwing, PivotTimeframe, detect_confirmed_swings, pivot_params,
+};
 use crate::structure::volume_profile::{ProfileLevels, VolumeNode};
-use crate::structure::zones::{ZoneSet, ZoneState};
+use crate::structure::zones::{ZoneParams, ZoneSet, ZoneState, build_zones};
 
 /// Rule label carried by every band set.
 pub const LEVEL_ENGINE_RULE: &str = "level-engine.v0";
@@ -414,6 +416,24 @@ pub struct BandSet {
     pub inside: Vec<Band>,
 }
 
+impl BandSet {
+    /// The bands below the price, nearest first (`hi` descending, then `lo`
+    /// descending) — the order a stop or a ladder walks them in.
+    pub fn supports_nearest(&self) -> Vec<&Band> {
+        let mut bands: Vec<&Band> = self.below.iter().collect();
+        bands.sort_by(|a, b| (b.hi.raw(), b.lo.raw()).cmp(&(a.hi.raw(), a.lo.raw())));
+        bands
+    }
+
+    /// The bands above the price, nearest first (`lo` ascending, then `hi`
+    /// ascending) — the order a target walks them in.
+    pub fn resistances_nearest(&self) -> Vec<&Band> {
+        let mut bands: Vec<&Band> = self.above.iter().collect();
+        bands.sort_by(|a, b| (a.lo.raw(), a.hi.raw()).cmp(&(b.lo.raw(), b.hi.raw())));
+        bands
+    }
+}
+
 /// Folds `evidence` into bands around `price` (module doc, "Bands").
 ///
 /// `d1_atr` is the instrument's daily ATR as of the last completed day and
@@ -604,6 +624,40 @@ pub fn zone_evidence(
             label: format!("{}:zone#{}", tf.code(), zone.ordinal),
         });
     }
+    Ok(out)
+}
+
+/// E1/E6 on one timeframe with the shared pivot table: the zones of `bars`
+/// built with [`pivot_params`]`(tf)` and the level map's other zone defaults,
+/// as evidence. Fewer bars than a pivot needs is no evidence.
+pub fn tf_zone_evidence(tf: PivotTimeframe, bars: &[Bar]) -> Result<Vec<Evidence>, KernelError> {
+    let params = ZoneParams {
+        swing: pivot_params(tf),
+        ..ZoneParams::default()
+    };
+    let zones = build_zones(bars, None, Some(&params))?;
+    zone_evidence(tf, &zones, bars)
+}
+
+/// ATR period of the weekly moving averages' tolerance ([`daily_evidence`]).
+pub const W1_ATR_PERIOD: usize = 14;
+
+/// The daily-close evidence of one instrument as of its last completed day:
+/// the W1 and D1 zones ([`tf_zone_evidence`]), the prior-period levels
+/// ([`period_evidence`]) and the moving averages ([`ma_evidence`]). `w1` are
+/// the completed weeks before the last day's own week, `d1_atr` the daily ATR
+/// as of the last day; every bar shares one scale.
+pub fn daily_evidence(
+    market: MarketId,
+    d1: &[Bar],
+    w1: &[Bar],
+    d1_atr: AtrValue,
+) -> Result<Vec<Evidence>, KernelError> {
+    let mut out = tf_zone_evidence(PivotTimeframe::W1, w1)?;
+    out.extend(tf_zone_evidence(PivotTimeframe::D1, d1)?);
+    out.extend(period_evidence(market, d1, Some(d1_atr))?);
+    let w1_atr = wilder_atr(w1, W1_ATR_PERIOD)?;
+    out.extend(ma_evidence(d1, w1, Some(d1_atr), w1_atr)?);
     Ok(out)
 }
 
