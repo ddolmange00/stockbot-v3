@@ -504,8 +504,8 @@ fn bar(instrument: &str, day: &str, turnover: Option<i64>) -> NormalizedFact {
 }
 
 /// The detection's session and the instruments the gate is asked about:
-/// `(ticker, cap, traded value)` — a narrow universe, so the floor is the
-/// fixed 50억 the reading states.
+/// `(ticker, cap, traded value)` — the floor is the owner's fixed 10억 (2026-10-12) whatever the
+/// narrow universe's samples say; the cap floor is 500억.
 const DETECTED: &str = "2026-09-21";
 const BIG: &str = "KRX:000100";
 const SMALL: &str = "KRX:000200";
@@ -535,7 +535,7 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
     let traded = [
         (BIG, Some(6_000_000_000)),
         (SMALL, Some(6_000_000_000)),
-        (THIN, Some(4_000_000_000)),
+        (THIN, Some(900_000_000)),
         (NO_VALUE, None),
         (WARNED, Some(6_000_000_000)),
         (CLEAN, Some(6_000_000_000)),
@@ -545,7 +545,7 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
         let at = fact.ingested_at_ns;
         store.admit(&d1, &fact, at).expect("admitted");
     }
-    let cap = |ticker: &str| if ticker == SMALL { 5e10 } else { 2e11 };
+    let cap = |ticker: &str| if ticker == SMALL { 4e10 } else { 2e11 };
     let refs = ReferenceBook::from_rows(
         tickers
             .iter()
@@ -581,12 +581,12 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
     let mut judge = |ticker: &str| gate.judge(&gate_inputs, ticker, session, at);
 
     assert_eq!(judge(BIG), Ok(()));
-    let (code, detail) = judge(SMALL).expect_err("under 1,000억");
+    let (code, detail) = judge(SMALL).expect_err("under 500억");
     assert_eq!(code, "BELOW_MARKET_CAP", "{detail}");
     let (code, detail) = judge(THIN).expect_err("under the floor");
     assert_eq!(code, "BELOW_LIQUIDITY", "{detail}");
     assert!(
-        detail.contains("fixed_fallback"),
+        detail.contains("owner_fixed_10eok"),
         "the floor read says what it is: {detail}"
     );
     let (code, detail) = judge(NO_VALUE).expect_err("no official traded value");

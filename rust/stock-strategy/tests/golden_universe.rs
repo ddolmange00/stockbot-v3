@@ -186,8 +186,13 @@ fn the_universe_predicate_tells_below_from_unknown() {
         kr_universe(Some(1e11), Some(floor), floor),
         UniverseVerdict::Pass
     );
+    // Owner decision 2026-10-12 14:1x: the gate's cap floor is 500억 (the cohort keeps 1,000억).
+    assert_eq!(
+        kr_universe(Some(5e10), Some(floor), floor),
+        UniverseVerdict::Pass
+    );
     assert!(matches!(
-        kr_universe(Some(1e11 - 1.0), Some(9e9), floor),
+        kr_universe(Some(5e10 - 1.0), Some(9e9), floor),
         UniverseVerdict::Below {
             floor: "MARKET_CAP",
             ..

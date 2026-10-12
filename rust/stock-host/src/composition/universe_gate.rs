@@ -1,5 +1,7 @@
 //! The `STRATEGY.md` §2 KR universe a discovery must belong to before it
-//! becomes a candidate — market cap 1,000억, the recalibrated liquidity floor,
+//! becomes a candidate — market cap 500억 and liquidity 10억 since owner
+//! decisions 2026-10-12 (`stock_strategy::universe` `KR_UNIVERSE_RULE`; before: 1,000억 and the
+//! recalibrated liquidity floor),
 //! no HARD designation (관리 · 투자위험 · 투자경고 · 거래정지 · 정리매매) — as the
 //! runner reads it when the discovery planner signals (`runner.rs`
 //! `decision_inputs`). The legacy applied it to its scan universe

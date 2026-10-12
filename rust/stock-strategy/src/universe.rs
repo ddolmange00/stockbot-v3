@@ -1,5 +1,6 @@
 //! `STRATEGY.md` §2 KR universe floors — pure, no clock and no I/O: the
-//! market-cap floor (1,000억), the liquidity floor — **fixed at 10억 since owner
+//! market-cap floor (500억 since owner decision 2026-10-12 14:1x,
+//! [`GATE_MIN_MARKET_CAP_KRW`]; the recalibration cohort keeps 1,000억), the liquidity floor — **fixed at 10억 since owner
 //! decision 2026-10-12 14:0x** ([`OWNER_FIXED_FLOOR_KRW`]; the monthly
 //! recalibration below is still computed and recorded beside it, not applied)
 //! — and the predicate a discovery applies. The
@@ -52,8 +53,15 @@
 use chrono::NaiveDate;
 use serde::Serialize;
 
-/// `KR_MIN_MARKET_CAP_KRW`: 1,000억.
+/// `KR_MIN_MARKET_CAP_KRW`: 1,000억 — the recalibration's cohort ([`eligible_turnovers`], read by
+/// the recorded legacy floor and by the X-1 regular-session floor), no longer the gate's floor.
 pub const MIN_MARKET_CAP_KRW: f64 = 100_000_000_000.0;
+/// The §2 gate's market-cap floor since owner decision 2026-10-12 14:1x: 500억 (R2-b,
+/// `docs/research/2026-10-12-r1-r2-surge-watchlist/RESULTS.md` — no sign of weaker selection
+/// under 1,000억; cap approximated there). [`kr_universe`] reads it.
+pub const GATE_MIN_MARKET_CAP_KRW: f64 = 50_000_000_000.0;
+/// Rule id of the §2 gate's floors (cap 500억, liquidity [`OWNER_FIXED_FLOOR_KRW`]).
+pub const KR_UNIVERSE_RULE: &str = "kr_universe.cap-500eok.liquidity-10eok.2026-10-12";
 /// `KR_MIN_TURNOVER_KRW`: the fixed floor (50억) and the clamp's top.
 pub const FIXED_FLOOR_KRW: f64 = 5_000_000_000.0;
 /// `KR_MEASUREMENT_MIN_TURNOVER_KRW`: the clamp's bottom (10억).
@@ -306,11 +314,11 @@ pub fn kr_universe(market_cap: Option<f64>, turnover: Option<f64>, floor: f64) -
             why: "시총 미상".to_owned(),
         };
     };
-    if cap < MIN_MARKET_CAP_KRW {
+    if cap < GATE_MIN_MARKET_CAP_KRW {
         return UniverseVerdict::Below {
             floor: "MARKET_CAP",
             value: cap,
-            threshold: MIN_MARKET_CAP_KRW,
+            threshold: GATE_MIN_MARKET_CAP_KRW,
         };
     }
     let Some(turnover) = turnover.filter(|t| t.is_finite()) else {
