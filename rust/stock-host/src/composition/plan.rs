@@ -444,8 +444,8 @@ use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{
     ApproachSide, InvalidationLadderInput, LadderGeometry, LadderRefusal, ProfileLadderInput,
     SETUP_LADDER_PAIRS, SetupLadderInput, StarterFacts, StarterGrade, StarterLadderInput,
-    decide_starter, main_leg_qty, plan_invalidation_ladder, plan_profile_ladder, plan_setup_ladder,
-    plan_starter_ladder,
+    decide_starter, main_leg_qty, plan_invalidation_ladder, plan_profile_ladder_on,
+    plan_setup_ladder_on, plan_starter_ladder,
 };
 
 use super::disclosure::DisclosureGate;
@@ -768,6 +768,11 @@ pub struct InstrumentFacts {
     /// The `STRATEGY.md` §9 macro event window of the instrument's market at
     /// the instant (module doc, "Sizing").
     pub macro_window: MacroDial,
+    /// KRX: the session's upper limit price (상한가) from its reference price
+    /// (`stock_data::order_price`); a buy limit never rests above it — KIS
+    /// refuses one. `None` = not known (stamped `upper_limit_unknown` on a KR
+    /// draft) or no fixed limit (US).
+    pub upper_limit: Option<Price>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -2718,6 +2723,7 @@ fn size(
         coordinates.entry(),
         rule.cap_bp(),
         input.account.account.market(),
+        facts.upper_limit,
     ) {
         Ok(limit) => limit,
         Err(reason) => {
@@ -2789,6 +2795,12 @@ fn size(
     }
 
     spread_record(facts.quote, &mut context.evidence);
+    upper_limit_record(
+        input.account.account.market(),
+        facts.upper_limit,
+        limit,
+        &mut context.evidence,
+    );
     let adv_cap_qty = match facts.adv_turnover {
         None => None,
         Some(adv) => {
@@ -2923,16 +2935,22 @@ fn size_setup_ladder(
     let context = context_axes(facts)?;
     // Decision h: the budget is the 1R alone; the chain is recorded.
     let budget = risk_budget(base, i128::from(risk_bp));
+    // STR-32 PB-PULL: the legs the scenario froze on evidence bands, else
+    // the setup geometry (`ladder_levels_fallback`).
+    let frozen = coordinates.ladder_legs();
     let ladder_at = |budget: i128| {
-        plan_setup_ladder(&SetupLadderInput {
-            market,
-            entry: line,
-            invalidation: x,
-            hard_stop: stop,
-            budget_1r: budget,
-            notional_cap: cap,
-            order_cap: adv_cap,
-        })
+        plan_setup_ladder_on(
+            &SetupLadderInput {
+                market,
+                entry: line,
+                invalidation: x,
+                hard_stop: stop,
+                budget_1r: budget,
+                notional_cap: cap,
+                order_cap: adv_cap,
+            },
+            frozen,
+        )
     };
     let refused_ladder = |refusal: LadderRefusal, budget: i128| {
         let reason = match refusal {
@@ -2993,7 +3011,7 @@ fn size_setup_ladder(
         Some(sector) => sector.clone(),
         None => SectorId::new(UNCLASSIFIED_SECTOR).map_err(internal)?,
     };
-    let numbers = vec![
+    let mut numbers = vec![
         ("x_line", i128::from(x.raw()), x.scale()),
         ("planned_qty", i128::from(ladder.planned_qty), 0),
         ("planned_notional", ladder.planned_notional, scale),
@@ -3005,6 +3023,7 @@ fn size_setup_ladder(
             0,
         ),
     ];
+    ladder_source(frozen, &mut numbers)?;
     Ok(Ok(Sized {
         qty: i64::try_from(qty).map_err(internal)?,
         limit: head.price,
@@ -3112,19 +3131,23 @@ fn size_profile_ladder(
     let atr = cushion * PPM / i128::from(cushion_ppm);
     let context = context_axes(facts)?;
     let loss = base * i128::from(profile.loss_ppm()) / PPM;
-    let plan = match plan_profile_ladder(&ProfileLadderInput {
-        market,
-        entry: line,
-        invalidation: x,
-        hard_stop: stop,
-        atr,
-        weights: profile.amount_weights(),
-        min_leg_gap_atr_ppm: profile.min_leg_gap_atr_ppm(),
-        loss_budget: loss,
-        notional_cap: cap,
-        order_cap: adv_cap,
-        cash: None,
-    }) {
+    let frozen = coordinates.ladder_legs();
+    let plan = match plan_profile_ladder_on(
+        &ProfileLadderInput {
+            market,
+            entry: line,
+            invalidation: x,
+            hard_stop: stop,
+            atr,
+            weights: profile.amount_weights(),
+            min_leg_gap_atr_ppm: profile.min_leg_gap_atr_ppm(),
+            loss_budget: loss,
+            notional_cap: cap,
+            order_cap: adv_cap,
+            cash: None,
+        },
+        frozen,
+    ) {
         Ok(plan) => plan,
         Err(refusal) => {
             let reason = match refusal {
@@ -3192,6 +3215,7 @@ fn size_profile_ladder(
     if plan.order_capped {
         numbers.push(("ladder_order_capped", 1, 0));
     }
+    ladder_source(frozen, &mut numbers)?;
     Ok(Ok(Sized {
         qty: i64::try_from(qty).map_err(internal)?,
         limit: head.price,
@@ -3234,6 +3258,26 @@ pub(super) fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
     let ask = i128::from(quote.ask().raw());
     (2 * BP * (ask - bid) > i128::from(MAX_SPREAD_BP) * (ask + bid))
         .then(|| format!("spread {bid}/{ask} is wider than {MAX_SPREAD_BP} bp of the mid"))
+}
+
+/// Where a setup ladder's legs came from (STR-32 §2 `PB-PULL`): the legs the
+/// scenario froze on evidence bands (`ladder_legs_frozen` = their count), or
+/// the setup geometry (`ladder_levels_fallback` = 1 — the factory's
+/// provenance says why: no `STRUCTURE.CONFLUENCE` fact, or no band in range).
+fn ladder_source(
+    frozen: &[Price],
+    numbers: &mut Vec<(&'static str, i128, u8)>,
+) -> Result<(), PlanError> {
+    if frozen.is_empty() {
+        numbers.push(("ladder_levels_fallback", 1, 0));
+    } else {
+        numbers.push((
+            "ladder_legs_frozen",
+            i128::try_from(frozen.len()).map_err(internal)?,
+            0,
+        ));
+    }
+    Ok(())
 }
 
 /// Evidence label: the quote was wider than [`MAX_SPREAD_BP`] of its mid —
@@ -3373,11 +3417,35 @@ fn size_tranche_one(
 
 /// `tick_floor(entry × (10_000 + cap) / 10_000)` on the market's grid — `E`
 /// itself (on the grid, the factory's rounding) for a cap of 0.
-fn chase_limit(entry: Price, cap_bp: u32, market: MarketId) -> Result<Price, String> {
-    let raw = i128::from(entry.raw()) * (BP + i128::from(cap_bp)) / BP;
-    let raw = i64::try_from(raw).map_err(|_| "the chase limit leaves i64".to_string())?;
-    let capped = Price::new(raw, entry.scale()).map_err(|error| error.to_string())?;
-    round_to_market_tick(market, capped, RoundMode::Down).map_err(|error| error.to_string())
+fn chase_limit(
+    entry: Price,
+    cap_bp: u32,
+    market: MarketId,
+    upper: Option<Price>,
+) -> Result<Price, String> {
+    // ⌊entry × (1 + cap)⌋ on the tick grid, then at most the session's upper
+    // limit (`stock_data::order_price`, 2a WP8): an order over it is refused.
+    stock_data::order_price::marketable_buy_limit(market, entry, cap_bp, upper)
+        .map_err(|error| error.to_string())
+}
+
+/// What a KR entry's limit says about the upper limit: `upper_limit_unknown`
+/// = 1 when the session's 상한가 is not known (no clamp), `limit_at_upper` = 1
+/// when the clamp lowered the chase limit to it.
+fn upper_limit_record(
+    market: MarketId,
+    upper: Option<Price>,
+    limit: Price,
+    evidence: &mut Vec<(Cow<'static, str>, i128, u8)>,
+) {
+    if market != MarketId::Kr {
+        return;
+    }
+    match upper {
+        None => evidence.push(("upper_limit_unknown".into(), 1, 0)),
+        Some(upper) if upper == limit => evidence.push(("limit_at_upper".into(), 1, 0)),
+        Some(_) => {}
+    }
 }
 
 /// `ceil(notional × commission) + (qty − 1)` at the account's scale: the
@@ -4339,7 +4407,7 @@ fn size_starter(
         || LimitRule::Family(chase_archetype(facts.family)),
         SetupDraft::limit_rule,
     );
-    if let Ok(main_limit) = chase_limit(trigger, rule.cap_bp(), market) {
+    if let Ok(main_limit) = chase_limit(trigger, rule.cap_bp(), market, facts.upper_limit) {
         let main_raw = i128::from(main_limit.raw());
         let width_ok = (main_raw - stop_raw) * BP <= i128::from(MAX_STOP_WIDTH_BP) * main_raw;
         let room = cap - qty * limit_raw - legs_notional;
@@ -4529,7 +4597,7 @@ fn size_starter_x(
         || LimitRule::Family(chase_archetype(facts.family)),
         SetupDraft::limit_rule,
     );
-    let main_limit = chase_limit(trigger, rule.cap_bp(), market)
+    let main_limit = chase_limit(trigger, rule.cap_bp(), market, facts.upper_limit)
         .ok()
         .filter(|main| main.scale() == limit.scale() && main.raw() > limit.raw());
     let ladder_at = |budget: i128| {

@@ -285,6 +285,7 @@ fn facts(at: i64, quote: Option<PreflightQuote>) -> InstrumentFacts {
         designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
+        upper_limit: None,
     }
 }
 

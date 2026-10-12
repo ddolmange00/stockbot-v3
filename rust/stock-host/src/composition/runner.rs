@@ -6156,7 +6156,40 @@ impl Runner {
             designation: self.designation_gate(market, instrument, now_ns),
             sizing: self.sizing_context(market, instrument, scale, now_ns),
             macro_window: self.macro_dial(market, now_ns),
+            upper_limit: self.upper_limit(market, instrument, now_ns),
         }
+    }
+
+    /// KRX: the session's upper limit price of `instrument` at `now_ns` —
+    /// ±30 % of its reference price, the last completed D1 close of a session
+    /// before today's (`stock_data::order_price::kr_limit_prices`). `None`
+    /// outside KR, without such a bar, or when the close is not the previous
+    /// open session's (a gap the reference cannot be read across).
+    fn upper_limit(&self, market: MarketId, instrument: &str, now_ns: i64) -> Option<Price> {
+        if market != MarketId::Kr {
+            return None;
+        }
+        let today = stock_analysis::price_basis::bar_date(market, now_ns);
+        let prior = self
+            .bars
+            .completed(instrument, Timeframe::D1)
+            .filter(|bar| stock_analysis::price_basis::bar_date(market, bar.bar.ts_ns()) < today)
+            .last()?;
+        let calendar = self.composition.boot.calendar(market);
+        let today_date = stock_analysis::time::date_of(today)?;
+        let previous = (1..=14)
+            .filter_map(|back| today_date.checked_sub_days(chrono::Days::new(back)))
+            .find(|day| calendar.is_open_day(*day) == Some(true))?;
+        let prior_date = stock_analysis::time::date_of(stock_analysis::price_basis::bar_date(
+            market,
+            prior.bar.ts_ns(),
+        ))?;
+        if prior_date != previous {
+            return None;
+        }
+        stock_data::order_price::kr_limit_prices(prior.bar.close())
+            .ok()
+            .map(|(upper, _)| upper)
     }
 
     /// The concentration bucket of `instrument` at `now_ns`: its sector in
