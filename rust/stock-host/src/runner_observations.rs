@@ -109,7 +109,7 @@ pub const PREVIEW_REFRESH_NS: i64 = 10 * 60 * 1_000_000_000;
 const PREVIEW_PASS: &str = "PASS";
 
 /// The kinds a row may state (module doc).
-pub const KINDS: [&str; 18] = [
+pub const KINDS: [&str; 19] = [
     "UNIVERSE_EXCLUDED",
     "ADD_BLOCK",
     "ESCALATION",
@@ -134,6 +134,10 @@ pub const KINDS: [&str; 18] = [
     // SB-40 (c): a lane fault common truth applied — code = the fault kind,
     // subject = the route, detail = how many and the first reason.
     "LANE_FAULT",
+    // STR-32 WP3 (a): a V2 scenario attached — code = the playbook, subject =
+    // the candidate, detail = the factory's decisions (X source, stale, reach,
+    // legs, momentum ATR).
+    "SCENARIO_V2",
 ];
 
 /// The Arrow schema of `runner_observations.v1`.
@@ -278,6 +282,14 @@ pub fn rows_of(report: &TickReport, places: &dyn Places) -> Vec<Observation> {
         obs.code = Some(item.quality.code().to_string());
         obs.detail = Some(item.detail.clone());
         out.push(placed(obs, Some(item.market), Some(item.session)));
+    }
+    for note in &report.scenario_notes {
+        let mut obs = row("SCENARIO_V2");
+        obs.instrument = Some(note.instrument.clone());
+        obs.subject = Some(note.candidate.as_str().to_owned());
+        obs.code = Some(note.code.to_string());
+        obs.detail = Some(note.detail.clone());
+        out.push(placed(obs, Some(note.market), None));
     }
     for note in &report.lane_faults {
         let mut obs = row("LANE_FAULT");

@@ -868,6 +868,9 @@ pub struct Injected {
     pub signals: Vec<(DiscoverySignal, String)>,
     /// Scenario coordinates for a candidate, with the instant they attach at.
     pub scenario_facts: Vec<(CandidateId, ScenarioFacts, Pit4)>,
+    /// What the V2 factory decided for a scenario of `scenario_facts`
+    /// (`discovery.rs` `ScenarioNote`): reported when its scenario attaches.
+    pub scenario_notes: Vec<super::discovery::ScenarioNote>,
     /// The latest Family of an instrument.
     pub families: Vec<FamilyFact>,
     /// Candidates to close at the tick's instant, for a reason their producer
@@ -883,6 +886,7 @@ impl Injected {
     fn extend(&mut self, other: Injected) {
         self.signals.extend(other.signals);
         self.scenario_facts.extend(other.scenario_facts);
+        self.scenario_notes.extend(other.scenario_notes);
         self.families.extend(other.families);
         self.closes.extend(other.closes);
     }
@@ -1398,6 +1402,9 @@ pub struct TickReport {
     /// unknown and decides nothing on it, which was said nowhere
     /// ([`SetupsNotHealthy`]; observation `SETUPS_NOT_HEALTHY`).
     pub setups_not_healthy: Vec<SetupsNotHealthy>,
+    /// The V2 scenarios attached this tick and what their factory decided
+    /// (STR-32 WP3 (a); observation `SCENARIO_V2`).
+    pub scenario_notes: Vec<super::discovery::ScenarioNote>,
     /// The lane faults common truth applied since the last tick — a boot's
     /// warm and replay included, reported by its first tick — one per
     /// (route, instrument, kind) with how many and the first reason (SB-40
@@ -1497,6 +1504,7 @@ impl TickReport {
             universe_excluded: Vec::new(),
             ranks: None,
             setups_not_healthy: Vec::new(),
+            scenario_notes: Vec::new(),
             lane_faults: Vec::new(),
             lane_faults_dropped: 0,
             x1_floors: Vec::new(),
@@ -7082,8 +7090,19 @@ impl Runner {
             }
         }
         for (candidate, facts, attach_at) in injected.scenario_facts {
-            if let Err(error) = self.scan.on_scenario_facts(&candidate, facts, attach_at) {
-                report.refuse("scan.on_scenario_facts", error.code(), &error);
+            match self.scan.on_scenario_facts(&candidate, facts, attach_at) {
+                Ok(super::scan::ScenarioAttach::Attached(_)) => {
+                    // STR-32 WP3 (a): the V2 factory's decisions, said once.
+                    report.scenario_notes.extend(
+                        injected
+                            .scenario_notes
+                            .iter()
+                            .filter(|note| note.candidate == candidate)
+                            .cloned(),
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => report.refuse("scan.on_scenario_facts", error.code(), &error),
             }
         }
         for (candidate, why, code) in injected.closes {
