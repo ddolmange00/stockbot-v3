@@ -31,8 +31,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use chrono::{Datelike, FixedOffset, NaiveDate, TimeZone};
-use stock_data::calendar::{SessionState, TradingDaySet};
+use stock_data::calendar::{
+    CalendarRevision, MarketCalendar, SessionState, TradingDay, TradingDaySet, TradingDayVerdict,
+};
 use stock_data::cost::KrCostModel;
+use stock_data::error::KernelError;
 use stock_domain::candidate::{CandidateId, CandidateState};
 use stock_domain::discovery::DiscoveryAxis;
 use stock_domain::entry::EntryState;
@@ -168,6 +171,40 @@ fn calendar() -> TradingDaySet {
         "starter-fixture-v1",
     )
     .expect("calendar")
+}
+
+/// [`calendar`] with every instant in the `REGULAR` session: the host-commit test runs on the
+/// world's clock (`world::BASE_NS`, 2023), outside that table, and tells `on_main_trigger` the
+/// session is regular; the main entry's last-minute hold reads the calendar too (review C2,
+/// `add_window_open`), so the calendar says the same.
+struct RegularAllDay(TradingDaySet);
+
+impl TradingDayVerdict for RegularAllDay {
+    fn is_open_day(&self, date: NaiveDate) -> Option<bool> {
+        self.0.is_open_day(date)
+    }
+}
+
+impl MarketCalendar for RegularAllDay {
+    fn market(&self) -> MarketId {
+        self.0.market()
+    }
+
+    fn session_state(&self, _at_utc_ns: i64) -> Result<SessionState, KernelError> {
+        Ok(SessionState::Regular)
+    }
+
+    fn trading_day(&self, at_utc_ns: i64) -> Result<Option<TradingDay>, KernelError> {
+        self.0.trading_day(at_utc_ns)
+    }
+
+    fn latest_completed_session(&self, at_utc_ns: i64) -> Result<Option<NaiveDate>, KernelError> {
+        self.0.latest_completed_session(at_utc_ns)
+    }
+
+    fn revision(&self) -> CalendarRevision {
+        self.0.revision()
+    }
 }
 
 fn candidate() -> CandidateId {
@@ -1975,7 +2012,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
         .on_main_trigger(
             &trigger,
             Some(SessionState::Regular),
-            &calendar,
+            &RegularAllDay(calendar()),
             &gates,
             &mut cursor,
             pit(at),
