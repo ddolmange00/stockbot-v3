@@ -2289,6 +2289,11 @@ fn c3_ladder_1_2_2_fixed_at_discovery() {
     assert_eq!(numbers["ladder_profile_loss"], OPENING * 4 / 100, "L = 4 % of the base");
     assert_eq!(numbers["ladder_notional_capped"], 1);
     assert_eq!(numbers["final_mult"], 1_000_000, "no axis scales L");
+    // STR-31 v1.15-b (lead 46): the fixture's session activity has no RVOL
+    // baseline, so the hold was not judged — stated, never read as "no
+    // pressure" — and the entry was not blocked by it.
+    assert_eq!(numbers["setup_hold_unjudged"], 1, "{numbers:?}");
+    assert!(!numbers.contains_key("setup_press"), "{numbers:?}");
     let shares = numbers["qty"];
     let leg_shares = numbers["planned_qty"] - shares;
     assert!(leg_shares > shares, "money 1:2 buys more below: {numbers:?}");
