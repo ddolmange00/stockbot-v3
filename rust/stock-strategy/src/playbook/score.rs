@@ -458,6 +458,10 @@ pub enum IndicatorStatus {
     NonFinite,
     /// Supplied more than once: ambiguous, treated as unknown.
     Duplicate,
+    /// Known as a state, not a measured value — its producer's code and the
+    /// `f` the state means (`next_resistance_r` with no band above:
+    /// `NO_BAND_ABOVE`, f = 1). No raw value is made up for it.
+    Stated(&'static str),
 }
 
 /// One scored row of a [`ScoreCard`].
@@ -469,7 +473,7 @@ pub struct IndicatorReading {
     pub id: &'static str,
     /// The raw value when finite and unambiguous, else `None`.
     pub raw: Option<f64>,
-    /// `f` in millionths, `Some` exactly when `status` is `Known`.
+    /// `f` in millionths, `Some` exactly when `status` is `Known` or `Stated`.
     pub f_ppm: Option<u32>,
     /// `f` as a fraction (`f_ppm / 10⁶`), the readable view.
     pub f: Option<f64>,
@@ -540,6 +544,18 @@ pub fn allocation_order(a: &ScoreCard, b: &ScoreCard) -> Ordering {
 /// The table is iterated, never the inputs, so the result does not depend on
 /// the inputs' order.
 pub fn score(playbook: Playbook, inputs: &[(&str, Option<f64>)]) -> Option<ScoreCard> {
+    score_with_states(playbook, inputs, &[])
+}
+
+/// [`score`] with readings known as a state (`(id, code, f_ppm)`, f clamped
+/// to 10⁶): such a row is known at that `f` with no raw value
+/// ([`IndicatorStatus::Stated`]); a row also supplied a raw value is
+/// [`IndicatorStatus::Duplicate`].
+pub fn score_with_states(
+    playbook: Playbook,
+    inputs: &[(&str, Option<f64>)],
+    states: &[(&str, &'static str, u32)],
+) -> Option<ScoreCard> {
     let rows = table(playbook)?;
 
     let mut per_indicator = Vec::with_capacity(rows.len());
@@ -549,11 +565,18 @@ pub fn score(playbook: Playbook, inputs: &[(&str, Option<f64>)]) -> Option<Score
     for indicator in rows {
         weight_all += u64::from(indicator.weight_ppm);
         let mut supplied = inputs.iter().filter(|(id, _)| *id == indicator.id);
-        let (raw, f_ppm, status) = match (supplied.next(), supplied.next()) {
-            (None, _) => (None, None, IndicatorStatus::NotSupplied),
-            (Some(_), Some(_)) => (None, None, IndicatorStatus::Duplicate),
-            (Some((_, None)), None) => (None, None, IndicatorStatus::Unknown),
-            (Some((_, Some(raw))), None) => match indicator.norm.f_ppm(*raw) {
+        let state = states.iter().find(|(id, _, _)| *id == indicator.id);
+        let (raw, f_ppm, status) = match (supplied.next(), supplied.next(), state) {
+            (None, _, Some((_, code, f_ppm))) => (
+                None,
+                Some((*f_ppm).min(PPM)),
+                IndicatorStatus::Stated(*code),
+            ),
+            (Some(_), _, Some(_)) => (None, None, IndicatorStatus::Duplicate),
+            (None, _, None) => (None, None, IndicatorStatus::NotSupplied),
+            (Some(_), Some(_), None) => (None, None, IndicatorStatus::Duplicate),
+            (Some((_, None)), None, None) => (None, None, IndicatorStatus::Unknown),
+            (Some((_, Some(raw))), None, None) => match indicator.norm.f_ppm(*raw) {
                 Some(f_ppm) => (Some(*raw), Some(f_ppm), IndicatorStatus::Known),
                 None => (None, None, IndicatorStatus::NonFinite),
             },
@@ -589,8 +612,10 @@ pub fn score(playbook: Playbook, inputs: &[(&str, Option<f64>)]) -> Option<Score
 
     let mut unrecognized: Vec<String> = inputs
         .iter()
-        .filter(|(id, _)| !rows.iter().any(|row| row.id == *id))
-        .map(|(id, _)| (*id).to_owned())
+        .map(|(id, _)| *id)
+        .chain(states.iter().map(|(id, _, _)| *id))
+        .filter(|id| !rows.iter().any(|row| row.id == *id))
+        .map(str::to_owned)
         .collect();
     unrecognized.sort();
     unrecognized.dedup();

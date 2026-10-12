@@ -17,7 +17,7 @@
 //! | id | value | none when |
 //! |---|---|---|
 //! | `entry_pivot_distance_pct` | the quote's ask ÷ `E` − 1, % | `NO_QUOTE` |
-//! | `next_resistance_r` | (the nearest `STRUCTURE.CONFLUENCE` resistance band's low − `E`) ÷ (`E` − `H`); no band above = [`NO_RESISTANCE_R`] (room the engine sees no end to) | the runner's cause for the band (`NO_CONFLUENCE_FACT`, `CONFLUENCE_UNREADABLE`) |
+//! | `next_resistance_r` | (the nearest `STRUCTURE.CONFLUENCE` resistance band's low − `E`) ÷ (`E` − `H`); no band above is the known state `NO_BAND_ABOVE` at f = 1 — no raw value is made up for it (lead 46, 정민님 rule) | the runner's cause for the band (`NO_CONFLUENCE_FACT`, `CONFLUENCE_UNREADABLE`) |
 
 use stock_data::bar::{Bar, to_f64};
 use stock_data::indicators::wilder_atr;
@@ -36,8 +36,8 @@ pub const SCORE_GEOMETRY_RULE: &str = "score-geometry.2026-10-13.1";
 pub const PULLBACK_WINDOW: usize = 10;
 /// The ATR period of the M5 and D1 readings.
 const ATR_PERIOD: usize = 14;
-/// `next_resistance_r` when no resistance band lies above (`[U]`, well past the table's 3 R).
-pub const NO_RESISTANCE_R: f64 = 99.0;
+/// The state of `next_resistance_r` when no resistance band lies above: known, f = 1.
+pub const NO_BAND_ABOVE: &str = "NO_BAND_ABOVE";
 
 fn missing(code: &'static str, detail: impl Into<String>) -> Reading {
     Err(Missing {
@@ -146,19 +146,26 @@ pub fn entry_pivot_distance_pct(ask: Option<f64>, entry: f64) -> Reading {
 }
 
 /// `next_resistance_r` of a draft (module doc): `resistance` = the runner's nearest band low
-/// above (`Ok(None)` = none above), `entry` and `stop` the draft's `E` and `H`.
+/// above (`Ok(None)` = none above), `entry` and `stop` the draft's `E` and `H`. `Ok(None)` =
+/// the known state [`NO_BAND_ABOVE`] (the caller states it at f = 1).
 pub fn next_resistance_r(
     resistance: &Result<Option<f64>, &'static str>,
     entry: f64,
     stop: f64,
-) -> Reading {
+) -> Result<Option<f64>, Missing> {
     let risk = entry - stop;
     if risk <= 0.0 {
-        return missing("NO_RISK", "the draft's E is not above its H");
+        return Err(Missing {
+            code: "NO_RISK",
+            detail: "the draft's E is not above its H".to_owned(),
+        });
     }
     match resistance {
-        Ok(Some(low)) => Ok((low - entry) / risk),
-        Ok(None) => Ok(NO_RESISTANCE_R),
-        Err(cause) => missing(*cause, "the level engine's bands"),
+        Ok(Some(low)) => Ok(Some((low - entry) / risk)),
+        Ok(None) => Ok(None),
+        Err(cause) => Err(Missing {
+            code: cause,
+            detail: "the level engine's bands".to_owned(),
+        }),
     }
 }

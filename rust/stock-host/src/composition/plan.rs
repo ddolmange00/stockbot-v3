@@ -3366,28 +3366,39 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
     let coordinates = entry.draft.scenario.coordinates();
     let e = stock_data::bar::to_f64(coordinates.entry());
     let h = coordinates.stop().map_or(e, stock_data::bar::to_f64);
-    let own = [
-        (
-            stock_strategy::playbook::score::ENTRY_PIVOT_DISTANCE_PCT,
-            super::score_geometry::entry_pivot_distance_pct(
-                facts
-                    .quote
-                    .as_ref()
-                    .map(|quote| stock_data::bar::to_f64(quote.ask())),
-                e,
-            ),
+    let resistance = super::score_geometry::next_resistance_r(
+        &facts
+            .resistance_above
+            .map(|band| band.map(stock_data::bar::to_f64)),
+        e,
+        h,
+    );
+    let room_id = stock_strategy::playbook::score::NEXT_RESISTANCE_R;
+    let runner_states_room = facts.score_inputs.iter().any(|(id, _)| *id == room_id);
+    // No band above is a known state (f = 1), never a made-up R.
+    let states: Vec<(&str, &'static str, u32)> = match &resistance {
+        Ok(None) if !runner_states_room => vec![(
+            room_id,
+            super::score_geometry::NO_BAND_ABOVE,
+            stock_strategy::policy_params::PPM,
+        )],
+        _ => Vec::new(),
+    };
+    let own = [(
+        stock_strategy::playbook::score::ENTRY_PIVOT_DISTANCE_PCT,
+        super::score_geometry::entry_pivot_distance_pct(
+            facts
+                .quote
+                .as_ref()
+                .map(|quote| stock_data::bar::to_f64(quote.ask())),
+            e,
         ),
-        (
-            stock_strategy::playbook::score::NEXT_RESISTANCE_R,
-            super::score_geometry::next_resistance_r(
-                &facts
-                    .resistance_above
-                    .map(|band| band.map(stock_data::bar::to_f64)),
-                e,
-                h,
-            ),
-        ),
-    ];
+    )];
+    let own_room = match resistance {
+        Ok(Some(r)) => Some(Ok(r)),
+        Ok(None) => None,
+        Err(missing) => Some(Err(missing)),
+    };
     let stated: Vec<(&'static str, Result<f64, &'static str>)> = facts
         .score_inputs
         .iter()
@@ -3399,6 +3410,7 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         })
         .chain(
             own.into_iter()
+                .chain(own_room.map(|reading| (room_id, reading)))
                 // The runner's reading of an id wins: a second one would be a
                 // duplicate the kernel sets aside.
                 .filter(|(id, _)| !facts.score_inputs.iter().any(|(stated, _)| stated == id))
@@ -3413,7 +3425,7 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         .iter()
         .filter_map(|(id, value)| value.as_ref().err().map(|cause| (*id, *cause)))
         .collect();
-    stock_strategy::playbook::score::score(playbook, &inputs)
+    stock_strategy::playbook::score::score_with_states(playbook, &inputs, &states)
         .map(|card| PlaybookCard { card, causes })
 }
 
@@ -3480,12 +3492,17 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
                 i128::from(f_ppm),
                 6,
             ));
+            // A row known as a state says which (`NO_BAND_ABOVE`), no raw.
+            if let IndicatorStatus::Stated(code) = reading.status {
+                evidence.push((format!("score_state_{}__{code}", reading.id).into(), 1, 0));
+            }
             continue;
         }
         let cause = match reading.status {
             IndicatorStatus::NotSupplied => "NO_PRODUCER",
             IndicatorStatus::NonFinite => "NON_FINITE",
             IndicatorStatus::Duplicate => "DUPLICATE",
+            IndicatorStatus::Stated(code) => code,
             IndicatorStatus::Unknown | IndicatorStatus::Known => causes
                 .iter()
                 .find(|(id, _)| *id == reading.id)
