@@ -871,6 +871,7 @@ pub fn manage_lot(plan: &ManagePlan, input: &LotInput<'_>) -> Option<LotResult> 
                 daily_atr,
                 intraday_low: None,
                 add: None,
+                playbook: None,
             }),
         };
         // A raise, then once more: the runner's next decision on the same

@@ -79,6 +79,22 @@ pub struct LadderFacts {
     /// §7-1b's facts, present only when a higher low was confirmed since the
     /// last add (or the entry) and no add used it yet.
     pub add: Option<LadderAddFacts>,
+    /// STR-32 WP6: a playbook lot's management (`stock_strategy::playbook::pm`,
+    /// host-computed): when present it replaces the ladder's raise stages and
+    /// caps the structural adds; `None` for every other lot.
+    pub playbook: Option<PlaybookStop>,
+}
+
+/// What a playbook PM variant asks of one decision (STR-32 WP6): its highest
+/// stop and the rule that names it, and how many structural adds the lot may
+/// take in all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaybookStop {
+    /// The variant's proposal (before tick alignment and raise-only, which
+    /// are the caller's); `None` = nothing to raise to yet.
+    pub proposal: Option<(Rule, Price)>,
+    /// The variant's adds in all (one).
+    pub max_adds: u32,
 }
 
 /// What a structural add reads beyond the lot's books.
@@ -250,6 +266,7 @@ mod tests {
         daily_atr: None,
         intraday_low: None,
         add: None,
+        playbook: None,
     };
 
     #[test]
@@ -287,6 +304,7 @@ mod tests {
             daily_atr: Some(px(200)),
             intraday_low: Some(px(10_200)),
             add: None,
+            playbook: None,
         };
         // the daily stage owns it now: 9 800 − ceil(0.3 × 200) = 9 740.
         assert_eq!(
