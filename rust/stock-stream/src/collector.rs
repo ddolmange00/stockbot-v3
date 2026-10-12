@@ -1412,8 +1412,10 @@ impl Collector {
             .filter(|list| list.market() == spec.market())
             .collect();
         let rank_poll = (!lists.is_empty()).then(|| {
+            // The ranking polls ride the second key beside the book and VI polls (SB-42); with one key
+            // `side_api` is the tape's client.
             crate::ranks::run(
-                api.clone(),
+                side_api.clone(),
                 RankPoll::new(spec.clone(), lists)
                     .with_raw_dir(self.options.state_dir.join("logs").join("rank_raw")),
                 events_tx.clone(),
@@ -2545,7 +2547,9 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
     };
     let sweep = match &options.sweep {
         Some(sweep) => {
-            let api = KisRest::new(&credentials, &sweep.rest)?;
+            // The desk's sweep on the last key, beside the live watch: with two keys it stays off the
+            // REST tape's budget (SB-42); with one it is that key, as before.
+            let api = KisRest::new(&credentials[credentials.len() - 1], &sweep.rest)?;
             let config = SweepConfig {
                 state_dir: options.state_dir.clone(),
                 markets: options.markets.clone(),
