@@ -1,0 +1,386 @@
+﻿<#
+.SYNOPSIS
+  Shadow 첫 1시간 점검 — 판정표 §5.4(docs/research/2026-10-11-shadow-readiness.md)를 명령 하나로. 읽기 전용.
+
+.DESCRIPTION
+  §5.4 표의 행과 '행별 읽기 명령과 합격 기준'을 그대로 옮겼다. 행마다 실측·기대·판정을 표로 낸다.
+  판정 = 합격 · 불합격 · 미확인(사람이 읽거나 아직 값이 없음) · 미기동(러너가 아직 안 떠서 볼 수 없음).
+
+  쓰는 것: -OutDir(기본 C:\stock\tmp\shadow-first-hour)의 결과 사본(json·md) 하나뿐이다(-NoSave 면 그것도 없음).
+  읽는 것: stockctl health · packages list(둘 다 읽기 전용), health\*.json, stack.log(step h 가 deploy 로그에 적은
+  offset 뒤만), sqlite(venv-dev python, mode=ro), deploy-init.txt, shadow_config.json, deploy.toml, sla.json,
+  예약 작업 3개, 데스크 GET 두 개, 성능 카운터. env 파일은 열지도 존재를 보지도 않는다.
+
+  러너가 아직 안 떴으면(deploy 로그에 step h 의 'stack log: … (offset N)' 줄이 없으면) 러너 쪽 행은 '미기동'이다.
+  이 스크립트가 정한 판정 규칙(97 확인 2026-10-12):
+  - 미리보기 스위치: h 전 두 파일 불일치는 정상(step o 의 deploy init 이 shadow_config.json 을 다시 쓴다), h 뒤 불일치는 불합격.
+  - SLOW_STEP: runner_tick 1초 초과 줄 ÷ loop.runner_tick 관측 ≥ 0.5 면 불합격.
+  - sla.json: sla_report.v4 이상을 새 릴리스 표본으로 본다(v5 = stages 에 max_ns, 33 SB-11).
+  exit 1 = 불합격 행이 하나라도 있음.
+
+.EXAMPLE
+  powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot-v3\scripts\ops\shadow_first_hour.ps1 -Stamp 20261012b
+#>
+param(
+    [string]$Stamp = '20261012b',
+    [string]$State = 'C:\stock\state',
+    [string]$Bin = 'C:\stock\bin',
+    [string]$CtlConfig = 'C:\stock\deploy\stockctl.toml',
+    [string]$Operator = 'C:\stock\etc\deploy.toml',
+    [string]$ShadowConfig = 'C:\stock\deploy\shadow_config.json',
+    [string]$Python = 'C:\stock\venv-dev\Scripts\python.exe',
+    [string]$Logs = 'C:\stock\logs',
+    [string]$Tmp = 'C:\stock\tmp',
+    [string]$RepoVenv = 'C:\Users\ddolm\orca\stockbot-v3\.venv',
+    [string]$DeskUrl = 'http://127.0.0.1:9120',
+    [int]$NoTradeMinutes = 30,
+    # §5.4 '세대·패키지' 행의 기대(33): 8개 ACTIVE + ACC RETIRED.
+    [string[]]$ExpectActive = @('S04_SWING_BREAKOUT@1.5.1', 'S04_SWING_RETEST@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.0.0',
+        'S06_SWING_TREND_FOLLOW@1.0.0', 'S07_EVENT_GAP_FILL@1.0.0', 'S08_EVENT_CONTINUATION@1.0.0',
+        'S09_VALUE_PULLBACK_BUY@1.0.0', 'S10_WYCKOFF_SPRING@1.0.1'),
+    [string[]]$ExpectRetired = @('ACC_HIDDEN_GEM@1.0.0'),
+    # 결과 사본 — 저장소 밖(실행이 저장소에 추적 안 된 파일을 남기지 않게).
+    [string]$OutDir = 'C:\stock\tmp\shadow-first-hour',
+    [switch]$NoSave
+)
+
+$ErrorActionPreference = 'Continue'
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
+
+$PASS = '합격'; $FAIL = '불합격'; $UNKNOWN = '미확인'; $DOWN = '미기동'
+$rows = New-Object System.Collections.Generic.List[object]
+function Add-Row([string]$No, [string]$Check, [string]$Verdict, [string]$Measured, [string]$Expected) {
+    $rows.Add([pscustomobject]@{ '번호' = $No; '확인' = $Check; '판정' = $Verdict; '실측' = $Measured; '기대' = $Expected })
+}
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+
+function Invoke-Native([string]$Exe, [string[]]$Arguments) {
+    $text = & $Exe @Arguments 2>&1 | ForEach-Object { "$_" }
+    [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($text -join "`n") }
+}
+
+# Python (venv-dev) fed on stdin; the code prints one JSON line. ASCII-only code.
+function Invoke-PyJson([string]$Code) {
+    $env:PYTHONIOENCODING = 'utf-8'
+    $text = $Code | & $Python -I - 2>&1 | ForEach-Object { "$_" }
+    $code = $LASTEXITCODE
+    $last = @($text | Where-Object { $_ -match '^\s*[\{\[]' }) | Select-Object -Last 1
+    if ($code -ne 0 -or -not $last) { return [pscustomobject]@{ Ok = $false; Error = (($text | Select-Object -Last 3) -join ' | ') } }
+    try { return [pscustomobject]@{ Ok = $true; Value = ($last | ConvertFrom-Json) } }
+    catch { return [pscustomobject]@{ Ok = $false; Error = "json: $last" } }
+}
+
+function Read-Json([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    try { return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+}
+
+# Bytes of $Path from $Offset on, the writer left writing (FileShare ReadWrite).
+function Read-From([string]$Path, [int64]$Offset) {
+    $fs = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+    try {
+        if ($Offset -gt $fs.Length) { return '' }
+        [void]$fs.Seek($Offset, 'Begin')
+        return [IO.StreamReader]::new($fs).ReadToEnd()
+    } finally { $fs.Dispose() }
+}
+
+# ── 0. the stack log after step h ───────────────────────────────────────────
+
+$deployLog = Join-Path $Logs "deploy-$Stamp.log"
+$hLine = $null
+if (Test-Path -LiteralPath $deployLog) {
+    $hLine = Select-String -LiteralPath $deployLog -Pattern 'stack log: (?<p>\S+) \(offset (?<o>\d+)\)' | Select-Object -Last 1
+}
+$started = $null -ne $hLine
+$lines = @()
+$hAt = $null
+$sliceNote = 'step h 전(deploy 로그에 stack log 줄 없음)'
+if ($started) {
+    $stackLog = $hLine.Matches[0].Groups['p'].Value
+    $offset = [int64]$hLine.Matches[0].Groups['o'].Value
+    if ($hLine.Line -match '^(?<t>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})') { $hAt = [datetime]::ParseExact($Matches['t'], 'yyyy-MM-dd HH:mm:ss', $null) }
+    $text = ''
+    $live = Get-Item -LiteralPath $stackLog -ErrorAction SilentlyContinue
+    if ($live -and $live.Length -ge $offset) {
+        $text = Read-From $stackLog $offset
+        $sliceNote = "{0} offset {1} 뒤 {2:N0} B" -f $stackLog, $offset, ($live.Length - $offset)
+    } else {
+        # rotated after h: the newest rotated file from the offset, then the live file from its start
+        $dir = Split-Path -Parent $stackLog
+        $stem = [IO.Path]::GetFileNameWithoutExtension($stackLog)
+        $rot = Get-ChildItem -LiteralPath $dir -Filter "$stem.*.log" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+        if ($rot) { $text += Read-From $rot.FullName $offset }
+        if ($live) { $text += Read-From $stackLog 0 }
+        $sliceNote = "회전됨: {0} offset {1} 뒤 + {2}" -f $(if ($rot) { $rot.Name } else { '(회전 파일 없음)' }), $offset, $stackLog
+    }
+    $lines = $text -split "`r?`n" | Where-Object { $_ }
+}
+function Events([string]$Name) {
+    $needle = '"event":"' + $Name + '"'
+    @($lines | Where-Object { $_.Contains($needle) } | ForEach-Object { try { $_ | ConvertFrom-Json } catch { } })
+}
+Add-Row '0' '스택 로그(h 뒤)' $(if ($started) { $PASS } else { $DOWN }) $sliceNote 'deploy 로그의 step h `stack log: … (offset N)` 뒤를 읽는다'
+
+# ── 1. 스택 상태 ─────────────────────────────────────────────────────────────
+
+$health = Invoke-Native (Join-Path $Bin 'stockctl.exe') @('health', $State.Replace('\', '/'), '--config', $CtlConfig.Replace('\', '/'))
+$okLine = if ($health.Text -match 'ok = (true|false)') { $Matches[1] } else { '?' }
+$snap = @{}
+foreach ($s in 'stock-runtime', 'stock-execd', 'stock-stream', 'stock-broker-view') {
+    $doc = Read-Json (Join-Path $State "health\$s.json")
+    $snap[$s] = if ($doc) { $doc.snapshot } else { $null }
+}
+$rt = $snap['stock-runtime']; $ex = $snap['stock-execd']; $st = $snap['stock-stream']; $bv = $snap['stock-broker-view']
+$m1 = 'exit {0} ok={1} · runtime {2} conn={3} safety={4} · execd {5} conn={6} safety={7} · collector {8} · broker {9}' -f `
+    $health.Code, $okLine, $rt.lifecycle_state, $rt.execution_connected, $rt.host_safety_verified,
+    $ex.lifecycle_state, $ex.execution_connected, $ex.host_safety_verified, $st.collector_state, $bv.broker_state
+$ok1 = ($health.Code -eq 0) -and ($okLine -eq 'true') -and ($rt.execution_connected -eq $true) -and ($rt.host_safety_verified -eq $true) `
+    -and ($ex.execution_connected -eq $true) -and ($ex.host_safety_verified -eq $true) `
+    -and (@('IDLE', 'STREAMING') -contains $st.collector_state) -and ($bv.broker_state -eq 'SYNCED')
+$notRunning = $health.Text -match 'stockctl\.json\s+NOT_RUNNING'
+$v1 = if ($ok1) { $PASS } elseif ($notRunning -or -not $started) { $DOWN } else { $FAIL }
+Add-Row '1' '스택 상태' $v1 $m1 'exit 0 · ok=true · runtime·execd connected·safety True · collector IDLE/STREAMING · broker SYNCED'
+
+# ── 2. 부팅 기록 ─────────────────────────────────────────────────────────────
+
+if (-not $started) {
+    Add-Row '2' '부팅 기록' $DOWN 'step h 전' 'HOST_OPEN_STAGE runtime·execd · SHADOW_RUNNER_BOOTED 1줄 · 거부 패턴 0'
+} else {
+    $services = @(Events 'HOST_OPEN_STAGE' | ForEach-Object { "$($_.service)" } | Sort-Object -Unique)
+    $booted = Events 'SHADOW_RUNNER_BOOTED'
+    $refusals = @($lines | Where-Object { $_ -match 'SHADOW_BOOT_REFUSED|HOST_COMPOSITION_REFUSED|old Python daemon' })
+    $b = $booted | Select-Object -Last 1
+    $m2 = 'open stage services [{0}] · BOOTED {1}줄{2} · 거부 {3}줄' -f ($services -join ', '), $booted.Count,
+        $(if ($b) { " (release {0}, config {1})" -f $b.release_identity, ("$($b.config_sha256)".Substring(0, [Math]::Min(12, "$($b.config_sha256)".Length))) } else { '' }),
+        $refusals.Count
+    $hasRt = @($services | Where-Object { $_ -match '(?i)runtime' }).Count -gt 0
+    $hasEx = @($services | Where-Object { $_ -match '(?i)execd' }).Count -gt 0
+    $v2 = if ($hasRt -and $hasEx -and $booted.Count -eq 1 -and $refusals.Count -eq 0) { $PASS } else { $FAIL }
+    Add-Row '2' '부팅 기록' $v2 $m2 'HOST_OPEN_STAGE runtime·execd · SHADOW_RUNNER_BOOTED 1줄 · 거부 패턴 0'
+}
+
+# ── 3. 세대·패키지 ───────────────────────────────────────────────────────────
+
+$stateFwd = $State.Replace('\', '/')
+$gen = Invoke-PyJson (@'
+import json, sqlite3
+out = {}
+for name in ("runtime.sqlite", "execution.sqlite"):
+    db = sqlite3.connect("file:@@STATE@@/" + name + "?mode=ro", uri=True)
+    out[name] = db.execute("PRAGMA user_version").fetchone()[0]
+    db.close()
+print(json.dumps(out))
+'@).Replace('@@STATE@@', $stateFwd)
+$genRt = $null; $genEx = $null
+if ($gen.Ok) { $genRt = $gen.Value.'runtime.sqlite'; $genEx = $gen.Value.'execution.sqlite' }
+$plist = Invoke-Native (Join-Path $Bin 'stockctl.exe') @('packages', 'list', $stateFwd)
+$pjson = $null; try { $pjson = ($plist.Text -split "`n" | Where-Object { $_ -match '^\s*\{' } | Select-Object -Last 1) | ConvertFrom-Json } catch { }
+$members = @{}
+if ($pjson -and $pjson.ok -and $pjson.active) { foreach ($mbr in $pjson.active.members) { $members[$mbr.strategy] = $mbr.state } }
+$missing = @()
+foreach ($a in $ExpectActive) { if ($members[$a] -ne 'ACTIVE') { $missing += "$a=$($members[$a])" } }
+foreach ($r in $ExpectRetired) { if ($members[$r] -ne 'RETIRED') { $missing += "$r=$($members[$r])" } }
+$extra = @($members.Keys | Where-Object { ($ExpectActive -notcontains $_) -and ($ExpectRetired -notcontains $_) } | ForEach-Object { "$_=$($members[$_])" })
+$superseded = $null; $activated = $null
+if (Test-Path -LiteralPath $deployLog) {
+    $s = Select-String -LiteralPath $deployLog -Pattern 'supersede: (\d+) open candidate' | Select-Object -Last 1
+    if ($s) { $superseded = $s.Matches[0].Groups[1].Value }
+    $a = Select-String -LiteralPath $deployLog -Pattern 'activate: revision (\d+) -> (\d+)' | Select-Object -Last 1
+    if ($a) { $activated = "$($a.Matches[0].Groups[1].Value)->$($a.Matches[0].Groups[2].Value)" }
+}
+$label = (Select-String -LiteralPath $Operator -Pattern '^corporate_action_revision\s*=\s*"(?<v>[^"]*)"' | Select-Object -First 1)
+$labelValue = if ($label) { $label.Matches[0].Groups['v'].Value } else { '?' }
+$preO = (-not $started) -and ($genRt -lt 21)
+if ($preO) { $missing = @('(o 전 — packages list 는 세대 21 에서만 읽는다)') }
+$m3 = '세대 runtime {0} · execution {1} · packages list exit {2}{3} · 누락/틀림 [{4}] · 추가 [{5}] · supersede {6} · activate {7} · 원장 라벨 {8}' -f `
+    $genRt, $genEx, $plist.Code, $(if ($pjson -and -not $pjson.ok) { " ($($pjson.reason))" } else { '' }), ($missing -join ', '), ($extra -join ', '),
+    $(if ($superseded) { $superseded } else { '-' }), $(if ($activated) { $activated } else { '-' }), $labelValue
+$v3 = if (-not $gen.Ok) { $FAIL }
+      elseif ($genRt -eq 21 -and $genEx -eq 8 -and $plist.Code -eq 0 -and $missing.Count -eq 0 -and $superseded) { if ($extra.Count -gt 0) { $UNKNOWN } else { $PASS } }
+      elseif ($preO) { $DOWN }
+      else { $FAIL }
+Add-Row '3' '세대·패키지' $v3 $m3 ('runtime 21 · execution 8 · ACTIVE: ' + ($ExpectActive -join ', ') + ' · RETIRED: ' + ($ExpectRetired -join ', ') + ' · o 로그 supersede(첫 부팅 뒤 수와 같아야)·activate')
+
+# ── 4. 모의 venue ────────────────────────────────────────────────────────────
+
+$initTxt = Join-Path $Tmp "deploy-$Stamp\deploy-init.txt"
+$warn = if (Test-Path -LiteralPath $initTxt) { @(Select-String -LiteralPath $initTxt -Pattern 'WARNING \[\[paper\]\]').Count } else { -1 }
+$paperKey = if (Test-Path -LiteralPath $ShadowConfig) { @(Select-String -LiteralPath $ShadowConfig -Pattern '"paper"' -SimpleMatch).Count } else { -1 }
+$venue = Events 'PAPER_VENUE_STATUS' | Select-Object -Last 1
+$acctFile = Join-Path $State 'paper_account_status.json'
+$acct = Read-Json $acctFile
+$m4 = 'deploy-init WARNING [[paper]] {0} · shadow_config "paper" {1} · venue {2} · 계좌 상태 파일 {3}' -f $warn, $paperKey,
+    $(if ($venue) { "{0} {1} degraded=[{2}]" -f $venue.state, $venue.reason_code, ($venue.degraded -join '; ') } else { '-' }),
+    $(if ($acct) { 'schema ' + $acct.schema } elseif (Test-Path -LiteralPath $acctFile) { '읽기 실패' } else { '없음' })
+$v4 = if ($warn -ne 2 -or $paperKey -lt 1) { $FAIL }
+      elseif (-not $started) { $DOWN }
+      elseif (-not $venue) { $UNKNOWN }
+      elseif ($venue.state -eq 'DISABLED' -and $venue.reason_code -eq 'PAPER_ENV_MISSING') { $PASS }
+      elseif ($venue.state -eq 'ENABLED' -and -not (@($venue.degraded) -match 'NOT_READY')) { $PASS }
+      else { $FAIL }
+Add-Row '4' '모의 venue' $v4 $m4 'WARNING 2 · "paper" ≥1 · 키 없으면 DISABLED PAPER_ENV_MISSING(설계) · 키 있으면 ENABLED, degraded 에 NOT_READY 없음 · 계좌 파일은 첫 틱 뒤'
+
+# ── 5. 프로세스 ──────────────────────────────────────────────────────────────
+
+$procs = Get-CimInstance Win32_Process
+function Count-Proc([string]$Name) { @($procs | Where-Object { $_.Name -eq $Name }).Count }
+$venvPy = @($procs | Where-Object { $_.Name -eq 'python.exe' -and $_.ExecutablePath -like ($RepoVenv + '\*') }).Count
+$cargo = @($procs | Where-Object { @('cargo.exe', 'rustc.exe') -contains $_.Name }).Count
+$m5 = 'stock-stream {0} · stock-broker-view {1} · stockctl {2} · stock-runtime {3} · stock-execd {4} · 저장소 .venv python {5} · cargo/rustc {6}' -f `
+    (Count-Proc 'stock-stream.exe'), (Count-Proc 'stock-broker-view.exe'), (Count-Proc 'stockctl.exe'), (Count-Proc 'stock-runtime.exe'), (Count-Proc 'stock-execd.exe'), $venvPy, $cargo
+$v5 = if ((Count-Proc 'stock-stream.exe') -ne 1 -or (Count-Proc 'stock-broker-view.exe') -ne 1 -or $venvPy -gt 0) { $FAIL }
+      elseif ((Count-Proc 'stock-runtime.exe') -lt 1 -or (Count-Proc 'stock-execd.exe') -lt 1) { $DOWN }
+      else { $PASS }
+Add-Row '5' '프로세스' $v5 $m5 'stock-stream 1 · stock-broker-view 1 · 저장소 .venv python 0 (h 뒤 stockctl·runtime·execd 1)'
+
+# ── 6·7·11 share sla.json ───────────────────────────────────────────────────
+
+$sla = Read-Json (Join-Path $State 'health\sla.json')
+function Stage([string]$Name) { if ($sla -and $sla.stages) { $sla.stages | Where-Object { $_.stage -eq $Name } | Select-Object -First 1 } }
+$slaAt = $null
+if ($sla -and $sla.generated_at_ns) { $slaAt = [DateTimeOffset]::FromUnixTimeMilliseconds([int64]($sla.generated_at_ns / 1000000)).LocalDateTime }
+# sla_report.v4 or later (v5 adds stages[].max_ns - 33 SB-11); v3 is the release before STR-31's.
+$slaVersion = if ($sla -and "$($sla.schema)" -match '^sla_report\.v(\d+)$') { [int]$Matches[1] } else { 0 }
+$slaFresh = $sla -and $slaVersion -ge 4 -and ($null -eq $hAt -or ($slaAt -and $slaAt -gt $hAt))
+
+# ── 6. 틱·지연 ───────────────────────────────────────────────────────────────
+
+if (-not $started) {
+    Add-Row '6' '틱·지연' $DOWN 'step h 전' 'refused 0 · 1초 넘는 단계가 매 틱 반복되지 않음'
+} else {
+    $ticks = Events 'SHADOW_RUNNER_TICK'
+    $refused = @($ticks | Where-Object { $_.refused }).Count
+    $slow = Events 'SHADOW_SLOW_STEP' | Group-Object stage | Sort-Object Count -Descending
+    $slowText = ($slow | Select-Object -First 5 | ForEach-Object { '{0} {1}' -f $_.Name, $_.Count }) -join ', '
+    $slowTick = ($slow | Where-Object { $_.Name -eq 'runner_tick' } | Select-Object -First 1).Count
+    $tickObs = (Stage 'loop.runner_tick').observations
+    $ratio = if ($slowFresh = ($slaFresh -and $tickObs -gt 0)) { [double]$slowTick / [double]$tickObs } else { $null }
+    $m6 = 'TICK 줄 {0} · refused {1} · SLOW_STEP [{2}] · runner_tick SLOW/관측 {3}' -f $ticks.Count, $refused, $slowText,
+        $(if ($null -ne $ratio) { '{0}/{1} = {2:P1}' -f $slowTick, $tickObs, $ratio } else { '관측 수 없음(sla.json)' })
+    $v6 = if ($refused -gt 0) { $FAIL } elseif ($null -eq $ratio) { $UNKNOWN } elseif ($ratio -ge 0.5) { $FAIL } else { $PASS }
+    Add-Row '6' '틱·지연' $v6 $m6 'refused 0 · runner_tick 1초 넘는 줄이 틱의 절반 미만(매 틱 반복 아님 — 이 스크립트의 기준)'
+}
+
+# ── 7. SLA ───────────────────────────────────────────────────────────────────
+
+if (-not $sla) {
+    Add-Row '7' 'SLA' $(if ($started) { $FAIL } else { $DOWN }) 'sla.json 없음' 'sla_report.v4 이상 · samples ≥ 1 · FAIL 행은 그대로 보고 · NOT_MEASURED 는 gap 있음'
+} else {
+    $fails = @($sla.verdicts | Where-Object { $_.status -eq 'FAIL' } | ForEach-Object { '{0}={1}/{2}' -f $_.metric, $_.observed, $_.budget })
+    $noGap = @($sla.verdicts | Where-Object { $_.status -eq 'NOT_MEASURED' -and -not $_.gap }).Count
+    $m7 = '{0} samples {1} · 쓴 때 {2:MM-dd HH:mm:ss} · FAIL [{3}] · gap 없는 NOT_MEASURED {4}' -f $sla.schema, $sla.samples, $slaAt, ($fails -join ', '), $noGap
+    $v7 = if (-not $slaFresh) { if ($started) { $UNKNOWN } else { $DOWN } }
+          elseif ($sla.samples -lt 1 -or $noGap -gt 0) { $FAIL }
+          else { $PASS }
+    Add-Row '7' 'SLA' $v7 $m7 'sla_report.v4 이상(h 뒤 새 표본, v5 = stages 에 max_ns) · samples ≥ 1 · FAIL 행은 그대로 적어 보고 · NOT_MEASURED 는 gap 이름'
+}
+
+# ── 8. 데이터 판정 ───────────────────────────────────────────────────────────
+
+$nt = Invoke-PyJson (@'
+import json, sqlite3, time
+db = sqlite3.connect("file:@@STATE@@/runtime.sqlite?mode=ro", uri=True)
+since = time.time_ns() - @@MIN@@ * 60 * 10**9
+rows = db.execute(
+    "SELECT json_extract(record_json, '$.reasons[0]'), substr(json_extract(record_json, '$.missing_condition'), 1, 70), count(*) "
+    "FROM no_trade_record WHERE decided_at_ns > ? GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 6", (since,)).fetchall()
+total = db.execute("SELECT count(*) FROM no_trade_record WHERE decided_at_ns > ?", (since,)).fetchone()[0]
+db.close()
+print(json.dumps({"total": total, "top": [list(r) for r in rows]}))
+'@).Replace('@@STATE@@', $stateFwd).Replace('@@MIN@@', "$NoTradeMinutes")
+if (-not $nt.Ok) {
+    Add-Row '8' '데이터 판정' $FAIL ('조회 실패: ' + $nt.Error) "최근 $NoTradeMinutes 분 무거래 사유"
+} else {
+    $top = ($nt.Value.top | Select-Object -First 4 | ForEach-Object { '{0} {1} ×{2}' -f $_[0], $_[1], $_[2] }) -join ' / '
+    $m8 = "최근 $NoTradeMinutes 분 {0}행 · {1}" -f $nt.Value.total, $(if ($top) { $top } else { '-' })
+    Add-Row '8' '데이터 판정' $(if ($started) { $UNKNOWN } else { $DOWN }) $m8 '사람이 읽는다: 장 밖이면 신규 진입 없음이 정상 · "market event … old" = 그 종목만 15분 무체결(§8) · TRUTH_LAPSED = 브로커 진실 만료'
+}
+
+# ── 9. 입력 작업 ─────────────────────────────────────────────────────────────
+
+$taskNames = @('STOCK Data symbol_features kr_status_hot', 'STOCK Data runner_inputs disclosures_kr', 'STOCK Data runner_inputs disclosures_us')
+$tParts = @(); $tDisabled = 0; $tBad = 0
+foreach ($name in $taskNames) {
+    $t = Get-ScheduledTask -TaskPath '\STOCK\' -TaskName $name -ErrorAction SilentlyContinue
+    if (-not $t) { $tParts += "$name 없음"; $tBad++; continue }
+    $i = $t | Get-ScheduledTaskInfo
+    if ("$($t.State)" -eq 'Disabled') { $tDisabled++ }
+    $res = [int64]$i.LastTaskResult
+    if (@(0, 267011, 267009) -notcontains $res) { $tBad++ }
+    $tParts += '{0}: {1} result {2} next {3:MM-dd HH:mm}' -f ($name -replace '^STOCK Data ', ''), $t.State, $res, $i.NextRunTime
+}
+$v9 = if ($tBad -gt 0) { $FAIL } elseif ($tDisabled -gt 0) { if ($started) { $FAIL } else { $DOWN } } else { $PASS }
+Add-Row '9' '입력 작업' $v9 ($tParts -join ' · ') 'Ready/Running(m 전에는 Disabled) · result 0, 아직 안 돌았으면 267011 과 next'
+
+# ── 10. 데스크 ───────────────────────────────────────────────────────────────
+
+$d1 = try { Invoke-WebRequest -UseBasicParsing -Uri "$DeskUrl/api/v1/health" -TimeoutSec 15 } catch { $null }
+$g = try { Invoke-RestMethod -Uri "$DeskUrl/api/v1/runtime/gates?market=KR" -TimeoutSec 20 } catch { $null }
+$m10 = 'health {0} · gates {1} preview {2}{3}' -f $(if ($d1) { $d1.StatusCode } else { '응답 없음' }), $(if ($g) { $g.schema } else { '응답 없음' }),
+    $(if ($g -and $g.preview) { 'items ' + @($g.preview.items).Count } else { 'null' }), $(if ($g -and $g.blank_reason) { " ($($g.blank_reason))" } else { '' })
+$v10 = if (-not $d1 -or -not $g -or $g.schema -ne 'ui.runtime_gates.v1') { $FAIL } elseif (-not $started) { $DOWN } elseif (-not $g.preview) { $UNKNOWN } else { $PASS }
+Add-Row '10' '데스크' $v10 $m10 'health 200 · ui.runtime_gates.v1 의 preview(첫 미리보기 뒤) · 화면 ①~⑧ 은 사람이 본다'
+
+# ── 11. 게이트 미리보기 비용과 스위치 ────────────────────────────────────────
+
+$opText = if (Test-Path -LiteralPath $Operator) { [IO.File]::ReadAllText($Operator) } else { '' }
+$runnerTable = [regex]::Match($opText, '(?ms)^\[runner\]\s*$(?<body>.*?)(?=^\[|\z)')
+$opSwitch = if ($runnerTable.Success -and $runnerTable.Groups['body'].Value -match '(?m)^\s*gate_preview_every_s\s*=\s*(-?\d+)') { [int]$Matches[1] } else { $null }
+$sc = Read-Json $ShadowConfig
+$scSwitch = $null
+if ($sc -and $sc.runner -and ($sc.runner.PSObject.Properties.Name -contains 'gate_preview_every_s')) { $scSwitch = $sc.runner.gate_preview_every_s }
+$sameSwitch = ("$opSwitch" -eq "$scSwitch")
+$effective = if ($null -eq $scSwitch) { '15(기본)' } elseif ($scSwitch -eq 0) { '0(끔)' } else { "$scSwitch" }
+$pv = Stage 'tick.preview'; $cm = Stage 'tick.commit'; $lt = Stage 'loop.runner_tick'
+$reaction = if ($sla) { $sla.verdicts | Where-Object { $_.metric -eq 'REACTION_P95_NS' } | Select-Object -First 1 } else { $null }
+$ms = { param($ns) if ($null -eq $ns) { '-' } else { '{0:N1}' -f ($ns / 1e6) } }
+$hasMax = $pv -and ($pv.PSObject.Properties.Name -contains 'max_ns')
+$tailNs = if ($hasMax) { $pv.max_ns } elseif ($pv) { $pv.p99_ns } else { $null }
+$tailName = if ($hasMax) { 'max' } else { 'p99' }
+$m11 = 'tick.preview n={0} p95 {1} ms p99 {2} ms max {9} ms · tick.commit p95 {3} ms · loop.runner_tick p99 {4} ms · REACTION p95 {5} ms · 스위치 deploy.toml {6} / shadow_config {7} → {8}' -f `
+    $(if ($pv) { $pv.observations } else { 0 }), (& $ms $pv.p95_ns), (& $ms $pv.p99_ns), (& $ms $cm.p95_ns), (& $ms $lt.p99_ns),
+    $(if ($reaction) { & $ms $reaction.observed } else { '-' }), $(if ($null -eq $opSwitch) { '없음' } else { $opSwitch }), $(if ($null -eq $scSwitch) { '없음' } else { $scSwitch }), $effective,
+    $(if ($hasMax) { '{0} ({1} ns, 칸 상한)' -f (& $ms $pv.max_ns), $pv.max_ns } else { '-(v4)' })
+$v11 = if (-not $started) { $DOWN }
+       elseif (-not $sameSwitch) { $FAIL }
+       elseif (-not $slaFresh -or -not $pv) { if ($scSwitch -eq 0) { $PASS } else { $UNKNOWN } }
+       elseif ($pv.p95_ns -gt 250000000 -or $tailNs -gt 1000000000) { $FAIL }
+       else { $PASS }
+if (-not $started -and -not $sameSwitch) { $m11 += ' · 지금 다른 것은 정상: step o 의 deploy init 이 deploy.toml 로 shadow_config.json 을 다시 쓴다' }
+Add-Row '11' '게이트 미리보기' $v11 $m11 'p95 ≤ 250 ms · 최대 ≤ 1 s(v5 의 max_ns, v4 면 p99 — 넘으면 끈다, §5.4-11; max_ns 는 칸 상한이라 실제보다 1/16 미만 크다: 1,006,632,959 ns 면 실제 0.973~1.0 s 일 수 있음, 판정은 끄는 쪽으로만 틀린다) · h 뒤 두 파일의 스위치가 같다(0 이면 미리보기 없음 = 합격)'
+
+# ── 12. 호스트 ───────────────────────────────────────────────────────────────
+
+$counters = try { (Get-Counter '\Memory\Pool Nonpaged Bytes', '\Memory\Available MBytes' -ErrorAction Stop).CounterSamples } catch { $null }
+$nonpaged = if ($counters) { ($counters | Where-Object { $_.Path -like '*nonpaged*' } | Select-Object -First 1).CookedValue } else { $null }
+$avail = if ($counters) { ($counters | Where-Object { $_.Path -like '*available mbytes*' } | Select-Object -First 1).CookedValue } else { $null }
+$m12 = 'nonpaged {0} GB · 여유 {1} MB' -f $(if ($null -ne $nonpaged) { '{0:N2}' -f ($nonpaged / 1GB) } else { '?' }), $(if ($null -ne $avail) { '{0:N0}' -f $avail } else { '?' })
+$v12 = if ($null -eq $avail) { $UNKNOWN } elseif ($avail -ge 3072) { $PASS } else { $FAIL }
+Add-Row '12' '호스트' $v12 $m12 '여유 ≥ 3 GB · nonpaged 는 h 직후·+30분·+60분 세 번 적는다(§3.8)'
+
+# ── output ───────────────────────────────────────────────────────────────────
+
+$now = Get-Date
+"Shadow 첫 1시간 점검 · 스탬프 $Stamp · {0:yyyy-MM-dd HH:mm:ss} · 러너 {1}" -f $now, $(if ($started) { "h 뒤($hAt)" } else { '미기동' })
+function To-Markdown($Rows) {
+    $cell = { param($v) ("$v" -replace '\|', '/' -replace "`r?`n", ' ') }
+    $out = @('| 번호 | 확인 | 판정 | 실측 | 기대 |', '|---|---|---|---|---|')
+    foreach ($r in $Rows) { $out += '| {0} | {1} | {2} | {3} | {4} |' -f (& $cell $r.'번호'), (& $cell $r.'확인'), (& $cell $r.'판정'), (& $cell $r.'실측'), (& $cell $r.'기대') }
+    $out -join "`n"
+}
+$table = To-Markdown $rows
+$table
+$summary = $rows | Group-Object '판정' | ForEach-Object { '{0} {1}' -f $_.Name, $_.Count }
+'요약: ' + ($summary -join ' · ')
+if (-not $NoSave) {
+    try {
+        New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+        $base = Join-Path $OutDir ('shadow-first-hour-{0}-{1:yyyyMMdd-HHmmss}' -f $Stamp, $now)
+        $rows | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$base.json" -Encoding UTF8
+        $table | Set-Content -LiteralPath "$base.md" -Encoding UTF8
+        "사본: $base.json"
+    } catch { "사본 저장 실패: $($_.Exception.Message)" }
+}
+if (@($rows | Where-Object { $_.'판정' -eq $FAIL }).Count -gt 0) { exit 1 } else { exit 0 }
