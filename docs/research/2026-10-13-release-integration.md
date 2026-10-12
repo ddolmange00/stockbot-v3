@@ -45,6 +45,7 @@
 | 5 | + wk/33-kr-regvol (c0fd7618) | **충돌 3파일** | 아래 §3 (b). 33이 정리한다 |
 | 6 | + wk/ec-reviewC | 깨끗함 | 마무리 해시가 오면 다시 돌린다(세대 22) |
 | 7 | + G-01 eeb14c02 | 깨끗함 | — |
+| 7.5 | + 02 desk-runner-gate **6c642ff3** (3커밋) | 깨끗함 | 리드 06:0x 포함 결정. 데스크 감사 P0/P1(10-12, da6843db)의 백엔드 짝이다. 5a-brief의 UI 러너 게이트가 이것을 읽는다. 기준·wp5·5a-brief와 쌍 병합도 깨끗하다 |
 | 8 | + wk/5a-brief **ecd7fc3d** (26커밋) | 깨끗함 | 5a 05:5x. **러스트 쪽은 한 번도 컴파일되지 않았다**(21파일 +3207/−92: stock-stream live::sweep, surface_http atlas·intraday·materializer·server·hub, desk_projection fx_live, SB-19 처치 durable/runner.rs·service.rs·composition/runner.rs).
 |  |  |  | 게이트에서 골든 재생성(시험 이름 한정):
 |  |  |  | - `surface_read_models` `read_models_match_their_goldens`: 지수 띠 fx_live
@@ -100,6 +101,14 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 4. release 빌드;
 5. stockcore 휠;
 6. pytest(전체 `tests/unit`, 그 휠로). stock-py가 `CandidateTerminalReason::ALL`을 내보내므로(ec X1), maturin 휠 재빌드와 Python 계약 시험은 꼭 들어간다.
+
+**첫 실패 후보 (리드 06:0x)**
+- 5a-brief의 러스트 21파일(+3207/−92)이 한 번도 컴파일되지 않았다. stock-stream live::sweep, surface_http, desk_projection, SB-19 처치가 들어 있다.
+- 게이트가 여기서 먼저 깨질 가능성이 가장 크다. 5a가 바로 고치도록 대기한다.
+- 그다음 후보:
+  - c2 기준(8970b3c7, fmt만);
+  - wp5의 `Missing.value` 4곳;
+  - `KNOWN` 42.
 
 **실패 규칙**
 - 실패는 그 단계 로그로 판단하고 담당에게 돌린다. 고친 뒤에는 실패한 단계부터 다시 돈다.
