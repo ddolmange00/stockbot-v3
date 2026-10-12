@@ -271,7 +271,7 @@ pub fn demand_with(
         // The price conditions' timeframe (STR-32 WP2: `entry.price_tf`,
         // else `trigger_tf`): the close a distance is measured from and the
         // bar a pending entry is held for.
-        .map(|(strategy, ir)| (strategy, ir.entry.price_timeframe()))
+        .map(|(strategy, ir)| (strategy, (ir.entry.price_timeframe(), ir.entry.trigger_tf)))
         .collect();
     let mut entries = Vec::new();
     let mut unplaced = Vec::new();
@@ -346,7 +346,19 @@ pub fn demand_with(
             _ => record.created().decision_at_ns(),
         };
         let known = hints(record);
-        let tf = triggers.get(record.id().strategy_id()).copied();
+        // Decision ③: a US candidate's price conditions read its trigger TF
+        // until SB-47 (`playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF`).
+        let tf = triggers
+            .get(record.id().strategy_id())
+            .map(|&(price, trigger)| {
+                if market_of(&instrument) == Some(MarketId::Us)
+                    && stock_data::structure::playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF
+                {
+                    trigger
+                } else {
+                    price
+                }
+            });
         let (priority, measured) = match (reason, record.state()) {
             (
                 DemandReason::EntryNearCandidate | DemandReason::PendingEntry,

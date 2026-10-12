@@ -6,7 +6,9 @@
 #   ladder_levels_fallback; stale·도달 범위는 기록만). 진입 = 플레이북 트리거 표(stock_data::structure::playbook_entry,
 #   정의 하나 + 확인 하나, 나머지는 결정 행 기록) — 가격 조건 entry.price_tf = M1, 확인 entry.confirm_tf = M5(M1 롤업),
 #   trigger_tf M15 는 관리 격자. 수량 = 위험 예산 × 플레이북 등급 단계(§0-2, 곱수 사슬 없음 — plan.rs 결정 h).
-#   국장 전용: US M1 은 WS 20종목 한계(F9)라 이 판은 KR 러너 세트에만 활성화한다(step o, 패키지 문법에 시장 키 없음).
+#   시장별 가격 레인(리드 46 결정 ③, 33 지적 반영): KR = price_tf M1 · confirm_tf M5. US = SB-47(US M1) 전까지 trigger_tf(M15)
+#   하나로 판정한다(확인 생략, 정의 조건 하나) — 코드 규칙 playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF(규칙 버전 = 지문). M1·M5 는
+#   optional: 결손이면 그 후보만 미판정(MISSING), 패키지 전체를 막지 않는다.
 #   1.0.0 는 등록부에 남는다(재생·그 판으로 연 후보·lot 관리). 전환 = `stockctl packages handover`(step o).
 #
 #
@@ -70,16 +72,16 @@ max_staleness_ms = 35100000          # 규칙 (S): D1 마감마다 재게시 = �
 authority = "REQUIRED"
 trigger = "SCHEDULED"
 
-[[data_contract.required]]
-capability = "OHLCV.M1"              # STR-32 WP2 entry.price_tf — 플레이북 트리거 표의 가격 조건(완료 M1 봉)
+[[data_contract.optional]]
+capability = "OHLCV.M1"              # STR-32 WP2 entry.price_tf — 플레이북 트리거 표의 가격 조건(완료 M1 봉). optional: 결손이면 그 후보만 미판정(MISSING), 패키지는 막지 않는다
 timeframe = "M1"
 warmup_bars = 1                      # 규칙 (W): 가격 조건이 읽는 확정봉 하나
 max_staleness_ms = 90000             # 규칙 (S): 1분 x 1.5
 authority = "REQUIRED"
 trigger = "EVENT"
 
-[[data_contract.required]]
-capability = "OHLCV.M5"              # STR-32 WP2 entry.confirm_tf — 확인 커널(stock_data::confirm)의 M5(M1 롤업)
+[[data_contract.optional]]
+capability = "OHLCV.M5"              # STR-32 WP2 entry.confirm_tf — 확인 커널(stock_data::confirm)의 M5(M1 롤업). optional, 위와 같음
 timeframe = "M5"
 warmup_bars = 2                      # 규칙 (W): reclaim·retest 가 읽는 직전 봉과 현재 봉
 max_staleness_ms = 450000            # 규칙 (S): 5분 x 1.5
@@ -134,7 +136,7 @@ can_arm = "setup_arm"                # 계약 §4: S04 1.5.0 밖 7개 패키지�
 can_trigger = "setup_fire"           # 계약 §4 표 — 이 패키지의 타이밍별 발화 조건(호스트 scan.rs 가 후보마다 계산)
 invalidate = "setup_x_broken"        # 계약 §4: 완료 D1 종가 < X × (1 − 확인 버퍼) 또는 준비 뒤 트리거 TF 저가 ≤ H → THESIS_INVALIDATED
 trigger_tf = "M15"                   # 계약 §2 v1.2
-price_tf = "M1"                      # STR-32 WP2: 가격 조건 TF(플레이북 트리거 표)
+price_tf = "M1"                      # STR-32 WP2: 가격 조건 TF(플레이북 트리거 표) — KR. US 는 SB-47 까지 trigger_tf
 confirm_tf = "M5"                    # STR-32 WP2: 확인 커널 TF
 # eligible_families 없음: 계약 §2 — Family v0 는 옛 돌파 검출기 둘만 안다(Family 게이트 없음).
 

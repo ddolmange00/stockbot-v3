@@ -2481,7 +2481,11 @@ fn assemble(
 ) -> Result<(EvalInput, Quality), PlanFailure> {
     let mut slots = Vec::with_capacity(guards.bindings.len());
     let mut worst = Quality::Healthy;
-    for (identifier, capability) in &guards.bindings {
+    for (identifier, bound) in &guards.bindings {
+        // Decision ③ (`playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF`): a US
+        // view's price conditions read the trigger lane until SB-47.
+        let us_trigger = us_trigger_lane(package, context, identifier);
+        let capability = us_trigger.as_ref().unwrap_or(bound);
         let requirement = package
             .requirements
             .get(capability)
@@ -2994,6 +2998,25 @@ fn mom_slot(
     })
 }
 
+/// The capability a US view's price input reads instead of its binding
+/// (decision ③, `playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF`): the package's
+/// `OHLCV.<trigger_tf>` when the input is a price condition and the package
+/// declares an `entry.price_tf` other than its trigger TF; `None` otherwise.
+fn us_trigger_lane(
+    package: &Package,
+    context: &Context<'_>,
+    identifier: &str,
+) -> Option<CapabilityId> {
+    let entry = &package.ir.entry;
+    (playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF
+        && context.view.market == MarketId::Us
+        && inputs::PRICE_INPUTS.contains(&identifier)
+        && entry
+            .price_tf
+            .is_some_and(|price| price != entry.trigger_tf))
+    .then(|| CapabilityId(format!("OHLCV.{}", entry.trigger_tf.code())))
+}
+
 /// The playbook trigger table's verdict for a V2 candidate (STR-32 §2, §0-1):
 /// the pair's playbook picks the rule (PB-PULL on T4 rests at `E`, on another
 /// timing waits for the M5 reclaim; PB-BRK one M1 close over `E`; PB-RET the
@@ -3064,8 +3087,17 @@ fn playbook_verdict(
             .entry_archetype()
             .map_or(0, |archetype| archetype.cap_bp()),
     };
-    let confirm_tf = package.ir.entry.confirm_tf.unwrap_or(Timeframe::M5);
-    let confirm_all = completed_lane(context, confirm_tf)?;
+    // A US view confirms on its price lane (the trigger TF, decision ③): one
+    // definition, no M5 confirmation until SB-47.
+    let confirm_all =
+        if context.view.market == MarketId::Us && playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF {
+            price
+        } else {
+            completed_lane(
+                context,
+                package.ir.entry.confirm_tf.unwrap_or(Timeframe::M5),
+            )?
+        };
     let since = session.map_or(i64::MAX, |session| {
         session.open_ns.max(scenario.ready_at_ns)
     });

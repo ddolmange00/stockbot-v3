@@ -41,7 +41,13 @@ use crate::screen::setups::Timing;
 use crate::structure::setup_entry::{self, SessionPosition};
 
 /// Rule version of this module (bump on any change of a rule or constant).
-pub const PLAYBOOK_ENTRY_RULE: &str = "playbook-entry.2026-10-13.1";
+pub const PLAYBOOK_ENTRY_RULE: &str = "playbook-entry.2026-10-13.2";
+
+/// Lead 46 decision ③ (2026-10-13): a US candidate's price conditions read the package's
+/// `trigger_tf` lane, not `entry.price_tf`, until SB-47 brings US M1 (KIS REST M1 is DEGRADED and
+/// WS covers 20 names). Its confirmation lane is that same lane: one definition, no M5 confirmation.
+/// Part of this rule's version: SB-47 moves it, and so the trial.
+pub const US_PRICE_LANE_IS_TRIGGER_TF: bool = true;
 
 /// `PB-RET`: how far over the level a confirmation bar may trade and still be its retest [U].
 pub const RETEST_TOUCH_BP: u32 = 50;
