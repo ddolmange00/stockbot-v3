@@ -422,7 +422,7 @@ fn check_entry_timeframes(
     };
     let lattice = intraday_minutes(trigger_tf);
     let finer = |field: &str, value: Timeframe, minutes: u32, than: (&str, u32)| {
-        if minutes > than.1 || than.1 % minutes != 0 {
+        if minutes > than.1 || !than.1.is_multiple_of(minutes) {
             Err(invalid(
                 field,
                 value,
@@ -454,7 +454,7 @@ fn check_entry_timeframes(
                 None => return Ok(()),
             },
         };
-        if price_minutes > minutes || minutes % price_minutes != 0 {
+        if price_minutes > minutes || !minutes.is_multiple_of(price_minutes) {
             return Err(invalid(
                 "confirm_tf",
                 tf,
