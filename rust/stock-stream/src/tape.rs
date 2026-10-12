@@ -1532,6 +1532,10 @@ pub enum TapeEvent {
     Vi(Vec<crate::vi::ViCommitUnit>),
     /// The VI poll's health after a sweep.
     ViView(crate::vi::ViView),
+    /// Ranking rows to commit (`crate::ranks`, the KR list poll beside the tape).
+    Ranks(Vec<crate::ranks::RankCommitUnit>),
+    /// The ranking poll's health after a sweep.
+    RanksView(crate::ranks::RankView),
     /// The pending-entry book poll's health after a sweep
     /// (`crate::pending_book`; its books arrive as [`TapeEvent::Rows`]).
     PendingView(crate::pending_book::PendingBookView),

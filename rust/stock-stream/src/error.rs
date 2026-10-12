@@ -127,6 +127,14 @@ pub enum StreamError {
         reason: String,
     },
 
+    /// A polled ranking answer could not be turned into `rank_snap.v1` rows,
+    /// or a committed row breaks that contract (`crate::ranks`).
+    #[error("rank row: {reason}")]
+    RankRow {
+        /// Why the row was refused.
+        reason: String,
+    },
+
     /// The partition already holds rows under a different instrument-id
     /// spelling.
     ///
@@ -219,6 +227,7 @@ impl StreamError {
             StreamError::BarRow { .. } => "BAR_ROW",
             StreamError::QuoteRow { .. } => "QUOTE_ROW",
             StreamError::ViRow { .. } => "VI_ROW",
+            StreamError::RankRow { .. } => "RANK_ROW",
             StreamError::IdSchemeMismatch { .. } => "ID_SCHEME_MISMATCH",
             StreamError::Arrow { .. } => "ARROW",
             StreamError::Provider(_) => "PROVIDER",

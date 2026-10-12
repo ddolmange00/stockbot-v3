@@ -27,6 +27,7 @@
 //! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
 //! | `quotes` | `quotes.v2` | [`quotes_schema_v2`] — additive top-five depth sums |
 //! | `vi_state` | `vi_state.v1` | [`vi_state_schema_v1`] — the collector's polled KRX VI state (`stock_stream::vi`) |
+//! | `rank_snap` | `rank_snap.v1` | [`rank_snap_schema_v1`] — the collector's polled KRX ranking lists (`stock_stream::ranks`, STR-32 §3 PB-MOM) |
 //! | `instrument_reference` | `instrument_reference.v1` | [`crate::analysis_schema`] |
 //! | `instrument_reference` | `instrument_reference.v2` | additive original share kind and separate equity/share dates |
 //! | `fundamental_periods` | `fundamental_periods.v1` | [`crate::analysis_schema`] |
@@ -142,9 +143,13 @@ pub const VI_STATE_DATASET: &str = "vi_state";
 /// One row per poll of one instrument's VI state (`inquire-price`
 /// `vi_cls_code`/`ovtm_vi_cls_code`), first contract.
 pub const VI_STATE_V1: &str = "vi_state.v1";
+/// Dataset of the collector's polled KRX ranking lists (`stock_stream::ranks`).
+pub const RANK_SNAP_DATASET: &str = "rank_snap";
+/// One row per ranked line of one list answer, first contract.
+pub const RANK_SNAP_V1: &str = "rank_snap.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 39] = [
+pub const KNOWN: [(&str, &[&str]); 40] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -178,6 +183,8 @@ pub const KNOWN: [(&str, &[&str]); 39] = [
     ("quotes", &[QUOTES_V1, QUOTES_V2]),
     // The collector's polled KRX VI state: what the runner's §5-1 X-3 hold reads.
     (VI_STATE_DATASET, &[VI_STATE_V1]),
+    // The collector's polled KRX ranking lists: what the runner's intraday momentum discovery reads.
+    (RANK_SNAP_DATASET, &[RANK_SNAP_V1]),
     (
         INSTRUMENT_REFERENCE_DATASET,
         &[INSTRUMENT_REFERENCE_V1, INSTRUMENT_REFERENCE_V2],
@@ -328,6 +335,43 @@ pub fn vi_state_schema_v1() -> Schema {
     ])
 }
 
+/// `rank_snap.v1` — one row per ranked line of one KRX ranking answer the collector polled
+/// (`stock_stream::ranks`: the volume rank `FHPST01710000`, the change-rate rank `FHPST01700000`,
+/// the execution-strength rank `FHPST01680000`), for one board (`board`: the `FID_INPUT_ISCD` asked —
+/// `0000` all, `0001` KOSPI, `1001` KOSDAQ).
+///
+/// The field list lives here, its writer and decoder are `stock_stream::ranks`. The answer
+/// carries no event time, so `ts_ns` (the commit key with `list`, `board`, `rank` and `revision`),
+/// `pit_available_at_ns` and `ingested_at_ns` are the answer's receipt. `rank` = the line's
+/// position in the answer (1 = first; the lists are rank-ordered by definition). The answer's
+/// values are kept **verbatim** (trimmed, `NULL` when the answer had no such non-blank field):
+/// `name`, `price`, `change_rate`, `cum_volume`, `cum_turnover`, `strength` — the field names
+/// of each list are `stock_stream::ranks::LIST_FIELDS`, and a reader parses the text it needs;
+/// nothing is turned into `0`. `state` = `OK` (the line names an instrument) or `UNREADABLE`
+/// (the answer's line had no instrument code: written so a reader sees the answer was there).
+/// A failed call writes no row.
+pub fn rank_snap_schema_v1() -> Schema {
+    Schema::new(vec![
+        Field::new("market", DataType::Utf8, false),
+        Field::new("ts_ns", DataType::Int64, false),
+        Field::new("list", DataType::Utf8, false),
+        Field::new("board", DataType::Utf8, false),
+        Field::new("rank", DataType::UInt32, false),
+        Field::new("instrument_id", DataType::Utf8, true),
+        Field::new("name", DataType::Utf8, true),
+        Field::new("price", DataType::Utf8, true),
+        Field::new("change_rate", DataType::Utf8, true),
+        Field::new("cum_volume", DataType::Utf8, true),
+        Field::new("cum_turnover", DataType::Utf8, true),
+        Field::new("strength", DataType::Utf8, true),
+        Field::new("state", DataType::Utf8, false),
+        Field::new("pit_available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+    ])
+}
+
 /// Versions this build understands for `dataset`, or `None` for an unknown
 /// dataset.
 pub fn known_versions(dataset: &str) -> Option<&'static [&'static str]> {
@@ -381,6 +425,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         ("quotes", QUOTES_V1) => Ok(quotes_schema_v1()),
         ("quotes", QUOTES_V2) => Ok(quotes_schema_v2()),
         (VI_STATE_DATASET, VI_STATE_V1) => Ok(vi_state_schema_v1()),
+        (RANK_SNAP_DATASET, RANK_SNAP_V1) => Ok(rank_snap_schema_v1()),
         (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1) => {
             Ok(instrument_reference_schema_v1())
         }

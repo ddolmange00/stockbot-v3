@@ -76,6 +76,7 @@ pub mod live;
 pub mod pending_book;
 pub mod pipeline;
 pub mod quotes;
+pub mod ranks;
 pub mod rest;
 pub mod schedule;
 pub mod session;
