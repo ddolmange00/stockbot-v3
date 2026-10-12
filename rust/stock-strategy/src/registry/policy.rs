@@ -926,6 +926,29 @@ pub fn check_discovery_fit(package: &ResolvedPackage) -> Result<(), CompileError
             pinned.join(", "),
         ));
     }
+    // `plan/impl/STR-31-setups.md` v1.15: a ladder profile governs pairs of the
+    // package's own setup rule, each on T4 (leg 1 is the T4 limit at `E`).
+    if let Ok(reading) = crate::policy_params::resolved_policy_reading(package)
+        && let Some(profile) = reading.position.ladder_profile()
+    {
+        for (setup, timing) in profile.pairs() {
+            let named = format!("{setup}:{}", crate::policy_params::timing_head(timing));
+            if rule.kind() != DiscoveryKind::Setups || !rule.pairs().contains(&(setup, timing)) {
+                return Err(incompatible(
+                    "position_policy.ladder_profile_pairs",
+                    format!("pairs of {}", pin.pin()),
+                    named,
+                ));
+            }
+            if timing != stock_data::screen::setups::Timing::LimitAtLine {
+                return Err(incompatible(
+                    "position_policy.ladder_profile_pairs",
+                    "T4 pairs (STR-31 v1.15)".to_owned(),
+                    named,
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -945,8 +968,8 @@ pub const X_MODEL_SCENARIO_FACTORY: &str = "SWING_SCENARIO_FACTORY_V2";
 /// the hard stop `H`, its structure floor the invalidation line `X`: the
 /// breakout's [`X_MODEL_SCENARIO_FACTORY`] and the setups'
 /// [`SETUP_SCENARIO_FACTORY`] (`plan/impl/STR-31-setups.md` §3). A
-/// `SWING_PM_V3`/`SWING_PM_V4` package pins exactly one of them, and no other
-/// package pins either (`policy_params`, "Compatibility").
+/// `SWING_PM_V3`/`SWING_PM_V4`/`SWING_PM_V5` package pins exactly one of
+/// them, and no other package pins either (`policy_params`, "Compatibility").
 pub const X_MODEL_SCENARIO_FACTORIES: [&str; 2] =
     [X_MODEL_SCENARIO_FACTORY, SETUP_SCENARIO_FACTORY];
 
@@ -1142,6 +1165,37 @@ fn swing_pm_v4_defaults() -> Vec<(&'static str, toml::Value)> {
         // §7-1b ⑤ "종가 ≤ EMA20 + 3 ATR".
         ("pyramid_overheat_atr", float(3.0)),
     ]
+}
+
+/// `SWING_PM_V5@1.0.0`: every `SWING_PM_V4` default, then the ladder profile
+/// 정민님 decided for C3 (2026-10-12 13:2x, `docs/research/2026-10-05-owner-
+/// decisions.md` top section; lead 46's decisions on the design 15891514;
+/// `plan/impl/STR-31-setups.md` v1.15 §4 'C3 profile'). A package restates
+/// them; the defaults exist because every grammar key has one.
+fn swing_pm_v5_defaults() -> Vec<(&'static str, toml::Value)> {
+    let texts = |items: &[&str]| toml::Value::Array(items.iter().map(|item| text(item)).collect());
+    let mut defaults = swing_pm_v4_defaults();
+    defaults.extend([
+        // 첫 적용 C3 (정민님 "첫 적용은 C3"), 국장만(리드 결정 7).
+        ("ladder_profile_pairs", texts(&["C3_SMA50_FIRST_TOUCH:T4"])),
+        ("ladder_profile_markets", texts(&["KR"])),
+        // 정민님 "-15프로쯤에 물량 두배로 2차매수" → 금액 1:2:2.
+        (
+            "ladder_profile_amount_weights",
+            toml::Value::Array(vec![integer(1), integer(2), integer(2)]),
+        ),
+        // 정민님 "계좌의 4%" (AskUserQuestion, 13:2x).
+        ("ladder_profile_loss_pct", float(4.0)),
+        // 리드 결정 2: 30 % [U → M1], ceiling 50 % (정민님 ④).
+        ("ladder_profile_stop_width_cap_pct", float(30.0)),
+        // 리드 결정 1: 집중 한도 30 %.
+        ("ladder_profile_notional_cap_pct", float(30.0)),
+        // Design 15891514 §1: legs nearer than 0.5 ATR fill together.
+        ("ladder_profile_min_leg_gap_atr", float(0.5)),
+        // 리드 결정 5: 1차 체결 뒤 20거래일 (R3/S1's 20-session window).
+        ("ladder_profile_leg_ttl_sessions", integer(20)),
+    ]);
+    defaults
 }
 
 /// `ACC_PM_V1@1.0.0`: the `STRATEGY.md` §7-2 sentences, one entry per key of
@@ -1342,6 +1396,21 @@ fn builtin_specs() -> Vec<PolicySpec> {
             Tier::A,
             PolicyGrammar::Position(PositionGrammar::SwingLadder),
             swing_pm_v4_defaults(),
+        ),
+        // SWING_PM_V4 with one ladder profile for some setup pairs: a governed
+        // pair enters by a planned rising-quantity ladder sized by a planned
+        // loss instead of the 1R (정민님 2026-10-12, first = C3 in KR). A new id
+        // for the same reason as SWING_PM_V2: every SWING_PM_V4 package keeps
+        // its fingerprint. Grammar PositionGrammar::SwingLadderProfile,
+        // defaults swing_pm_v5_defaults.
+        //   canon:  STRATEGY.md §4-1 사다리 프로필 · §6 1R row; plan/impl/STR-31-setups.md v1.15
+        //   rust:   stock-strategy swing_ladder::plan_profile_ladder, stock-host composition/{plan,manage}.rs
+        //   tier A.
+        governed(
+            "SWING_PM_V5",
+            Tier::A,
+            PolicyGrammar::Position(PositionGrammar::SwingLadderProfile),
+            swing_pm_v5_defaults(),
         ),
         // ACCUMULATE position management: no per-name hard stop, trim only above
         // the growth threshold, forbidden sell inputs. Grammar
