@@ -6401,6 +6401,8 @@ impl Runner {
         }
         let d1 = held(&self.bars, instrument, Timeframe::D1);
         let mut readings = d1_volume_readings(d1);
+        // The market axis: af's REGIME.COMPOSITE and BREADTH.INTERNALS on the view.
+        readings.extend(super::score_inputs::market_readings(view));
         let calendar = self.composition.boot.calendar(market);
         let tz = market_tz(market);
         let open_ns = calendar

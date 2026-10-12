@@ -13,6 +13,8 @@
 //! | `intraday_rank` | the instrument's rank on the change-rate list (`FLUCT`) of its board while the book is `Ready`; not on it = [`LIST_LENGTH`] + 1 (the list names the top [`LIST_LENGTH`]: below them is a fact, not an unknown) | `RANK_<state>` (the book's: `RANK_STALE`, `NO_RANK_OBSERVATION`, `RANK_LAKE_UNREADABLE`, `NO_RANK_SOURCE`) · `RANK_NOT_APPLICABLE` (US) |
 //! | `intraday_change_pct` | the listing's own `prdy_ctrt` when listed and readable; else the latest completed M1 close ÷ the previous session's D1 close − 1, % | `NO_SESSION_M1` · `NO_PREVIOUS_CLOSE` |
 //! | `vwap_position_sigma` | (the latest completed M1 close − the session VWAP) ÷ its σ, over the session's M1 from the open | `M1_NOT_FROM_OPEN` (with the minutes before the first held bar) · `NO_SESSION_M1` · `ZERO_VWAP_SIGMA` |
+//! | `regime_index_vs_sma200_pct` | `REGIME.COMPOSITE`'s `ma200_dist_pct` — the market benchmark's close ÷ its SMA200 − 1, % (af `derive_regime.rs`, on the instrument's view) | `NO_REGIME_FACT` · `REGIME_<QUALITY>` (a fact below `DEGRADED`) · `REGIME_BENCHMARK_SHORT` (number = the benchmark bars held, from the fact's `regime_trend` cause) · `REGIME_UNDECIDED` |
+//! | `breadth_above_sma50_pct` | `BREADTH.INTERNALS`'s `above_ma50_pct` — the universe's members closing over their SMA50, % | `NO_BREADTH_FACT` · `BREADTH_TOO_FEW_MEMBERS` (number = the members holding the session's bar, from `breadth_cause`) · `BREADTH_<QUALITY>` · `BREADTH_BLANK` (the kernel's blank reasons) |
 //! | `sector_leader_rank` | the instrument's rank within its sector by the [`SECTOR_RETURN_SESSIONS`]-session D1 return, 1 = the leader, among the sector's universe members with that return known | `SECTOR_UNKNOWN` · `D1_HISTORY_SHORT` · `SECTOR_TOO_FEW_MEMBERS` (fewer than [`SECTOR_MIN_MEMBERS`]) |
 //!
 //! Every window and anchor is `[U]`, preregistered with the §0-2 tables; changing one bumps the
@@ -27,12 +29,16 @@ use stock_data::screen::pyf::ohlcv_of;
 use stock_data::structure::swings::{
     PivotTimeframe, SwingKind, detect_confirmed_swings, pivot_params,
 };
+use stock_domain::quality::Quality;
 use stock_strategy::playbook::score::{
-    BASE_VOLUME_DRYUP_RATIO, CAPITULATION_VOLUME_MULTIPLE, INTRADAY_CHANGE_PCT, INTRADAY_RANK,
-    PULLBACK_VOLUME_RATIO, SECTOR_LEADER_RANK, VWAP_POSITION_SIGMA,
+    BASE_VOLUME_DRYUP_RATIO, BREADTH_ABOVE_SMA50_PCT, CAPITULATION_VOLUME_MULTIPLE,
+    INTRADAY_CHANGE_PCT, INTRADAY_RANK, PULLBACK_VOLUME_RATIO, REGIME_INDEX_VS_SMA200_PCT,
+    SECTOR_LEADER_RANK, VWAP_POSITION_SIGMA,
 };
+use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::ranks::RankList;
 
+use super::TruthView;
 use super::ranks::{RankBook, RankBookState, RankUnknown};
 
 /// Rule version of this module (bump on any change of a definition or a window).
@@ -313,6 +319,110 @@ pub fn sector_leader_rank(
         );
     }
     Ok((1 + known.iter().filter(|peer| **peer > own).count()) as f64)
+}
+
+/// The market regime fact (af `derive_regime.rs` `REGIME`).
+pub const REGIME_FACT: &str = "REGIME.COMPOSITE";
+/// The market breadth fact (af `derive_regime.rs` `BREADTH`).
+pub const BREADTH_FACT: &str = "BREADTH.INTERNALS";
+
+/// The market axis of the score (module doc): the regime and the breadth the instrument's view
+/// carries.
+pub fn market_readings(view: &TruthView) -> Vec<(&'static str, Reading)> {
+    vec![
+        (REGIME_INDEX_VS_SMA200_PCT, regime_reading(view)),
+        (BREADTH_ABOVE_SMA50_PCT, breadth_reading(view)),
+    ]
+}
+
+/// The fact `capability` of `view` when it is `HEALTHY` or `DEGRADED`, else the cause.
+fn usable_fact<'v>(
+    view: &'v TruthView,
+    capability: &str,
+    absent: &'static str,
+    below: [&'static str; 3],
+) -> Result<&'v stock_stream::facts::NormalizedFact, Missing> {
+    let id = CapabilityId(capability.to_owned());
+    let Some(fact) = view.facts.get(&id) else {
+        return Err(Missing {
+            code: absent,
+            value: 1,
+            detail: format!("{} has no {capability} fact", view.instrument),
+        });
+    };
+    let quality = view.capabilities.get(&id).map(|state| state.quality);
+    match quality {
+        Some(Quality::Healthy | Quality::Degraded) => Ok(fact),
+        Some(Quality::Stale) => Err(Missing {
+            code: below[0],
+            value: 1,
+            detail: format!("{capability} stale"),
+        }),
+        Some(Quality::Missing) => Err(Missing {
+            code: below[1],
+            value: 1,
+            detail: format!("{capability} missing"),
+        }),
+        other => Err(Missing {
+            code: below[2],
+            value: 1,
+            detail: format!("{capability} {other:?}"),
+        }),
+    }
+}
+
+/// The first number of `text` (`"벤치마크 일봉 180/264"` → 180); `1` without one.
+fn first_number(text: &str) -> i64 {
+    text.split(|c: char| !c.is_ascii_digit())
+        .find(|part| !part.is_empty())
+        .and_then(|part| part.parse().ok())
+        .unwrap_or(1)
+}
+
+fn regime_reading(view: &TruthView) -> Reading {
+    let fact = usable_fact(
+        view,
+        REGIME_FACT,
+        "NO_REGIME_FACT",
+        ["REGIME_STALE", "REGIME_MISSING", "REGIME_NOT_USABLE"],
+    )?;
+    if let Some(value) = fact.values.get("ma200_dist_pct") {
+        return Ok(to_f64(*value));
+    }
+    let cause = fact.codes.get("regime_trend").cloned().unwrap_or_default();
+    if cause.contains('/') {
+        return counted("REGIME_BENCHMARK_SHORT", first_number(&cause), cause);
+    }
+    missing("REGIME_UNDECIDED", cause)
+}
+
+fn breadth_reading(view: &TruthView) -> Reading {
+    let id = CapabilityId(BREADTH_FACT.to_owned());
+    if let Some(cause) = view
+        .facts
+        .get(&id)
+        .and_then(|fact| fact.codes.get("breadth_cause"))
+    {
+        // "표본 부족: <session> 등락 집계 종목 20개 미만 (봉 보유 <n>)": the members held.
+        let held = cause.rsplit("봉 보유").next().map_or(1, first_number);
+        return counted("BREADTH_TOO_FEW_MEMBERS", held, cause.clone());
+    }
+    let fact = usable_fact(
+        view,
+        BREADTH_FACT,
+        "NO_BREADTH_FACT",
+        ["BREADTH_STALE", "BREADTH_MISSING", "BREADTH_NOT_USABLE"],
+    )?;
+    match fact.values.get("above_ma50_pct") {
+        Some(value) => Ok(to_f64(*value)),
+        None => missing(
+            "BREADTH_BLANK",
+            fact.codes
+                .get("breadth_blank_reasons")
+                .cloned()
+                .unwrap_or_default(),
+        ),
+    }
 }
 
 #[cfg(test)]
