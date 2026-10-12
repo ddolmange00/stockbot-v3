@@ -6403,6 +6403,8 @@ impl Runner {
         let mut readings = d1_volume_readings(d1);
         // The market axis: af's REGIME.COMPOSITE and BREADTH.INTERNALS on the view.
         readings.extend(super::score_inputs::market_readings(view));
+        // Sector heat (정민님 05:3x): the instrument's atlas sector today and its RS.
+        readings.extend(self.sector_heat(market, instrument, now_ns));
         let calendar = self.composition.boot.calendar(market);
         let tz = market_tz(market);
         let open_ns = calendar
@@ -6500,6 +6502,90 @@ impl Runner {
                 )
             })
             .collect()
+    }
+
+    /// The sector heat readings of `instrument` (`score_inputs.rs`, "Sector heat"): every
+    /// universe member of `market` with its atlas sector, cap, change today (in the session the
+    /// ranking line's, else its HOT M1 over its previous close; outside it the latest session's)
+    /// and 20-session return.
+    fn sector_heat(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Vec<(&'static str, super::score_inputs::Reading)> {
+        use chrono::TimeZone;
+        use stock_data::bar::to_f64;
+        let calendar = self.composition.boot.calendar(market);
+        let tz = market_tz(market);
+        let date = local_datetime(now_ns, tz).date_naive();
+        // The regular session's `[open, completion)` of today, when it is a session.
+        let bounds = calendar.session_hours(date).ok().and_then(|hours| {
+            let midnight = tz
+                .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
+                .single()?
+                .timestamp_nanos_opt()?;
+            let at =
+                |minute: u16| midnight.checked_add(i64::from(minute).checked_mul(60_000_000_000)?);
+            Some((
+                at(hours.regular_open.minutes_since_midnight())?,
+                at(hours.session_complete.minutes_since_midnight())?,
+            ))
+        });
+        let open_ns = bounds.map(|(open, _)| open);
+        let in_session = bounds.is_some_and(|(open, close)| open <= now_ns && now_ns < close);
+        let book = match market {
+            MarketId::Kr => &self.rank_book,
+            MarketId::Us => &self.us_rank_book,
+        };
+        let refs = self.grades.references();
+        let members: Vec<super::score_inputs::SectorMember> = universe_of(
+            &self.sources,
+            &self.markets,
+            self.derivation.as_ref(),
+            market,
+        )
+        .into_iter()
+        .map(|id| {
+            let len = self.bars.completed_len(id, Timeframe::D1);
+            let d1 = self.bars.bars(id, Timeframe::D1, len).unwrap_or(&[]);
+            let listing = book.members.get(id);
+            let today_pct = if in_session {
+                let open = open_ns.unwrap_or(now_ns);
+                let previous = d1
+                    .iter()
+                    .rev()
+                    .find(|bar| bar.ts_ns() < open)
+                    .map(|bar| to_f64(bar.close()));
+                listing
+                    .into_iter()
+                    .flatten()
+                    .find_map(|line| line.change_rate.as_deref()?.parse::<f64>().ok())
+                    .or_else(|| {
+                        let last = self.bars.latest_completed(id, Timeframe::M1)?;
+                        let close = previous.filter(|close| *close > 0.0)?;
+                        (last.bar.ts_ns() >= open)
+                            .then(|| (to_f64(last.bar.close()) / close - 1.0) * 100.0)
+                    })
+            } else {
+                match d1 {
+                    [.., before, last] if to_f64(before.close()) > 0.0 => {
+                        Some((to_f64(last.close()) / to_f64(before.close()) - 1.0) * 100.0)
+                    }
+                    _ => None,
+                }
+            };
+            super::score_inputs::SectorMember {
+                instrument: id.to_owned(),
+                sector: super::derive_grade::sector_of(refs, market, id, now_ns),
+                cap: super::derive_grade::market_cap_of(refs, market, id, now_ns),
+                today_pct: today_pct.filter(|change| change.is_finite()),
+                return_pct: super::score_inputs::sector_return(d1).map(|ret| ret * 100.0),
+                listed: listing.is_some(),
+            }
+        })
+        .collect();
+        super::score_inputs::sector_heat_readings(instrument, &members, in_session, book)
     }
 
     /// The time-of-day RVOL of `instrument` at `now_ns` (`score_inputs.rs`,
