@@ -324,7 +324,21 @@
 >   - 부팅 +243 s 에 stock-runtime 혼자 private 3.85 GB(최고 4.05 GB, 작업집합 최고 3.76 GB)였고, 아직 SERVING 전이었다.
 >   - 호스트 여유가 533 MB 로 떨어져 HOST GUARD 가 스택을 내렸다(96.7 s, stop 5회째).
 >   - 궤적: +33 s 443 MB → +99 s 1.3 GB → +132 s 2.46 GB → +231 s 3.17 GB.
->   - 러너 부팅 최대와 SERVING 까지 시간은 아직 모른다. 4 GB 보다 크다.
+>   - 러너 부팅 최대와 SERVING 까지 시간은 아직 모른다. 4 GB 보다 크다. → 재부팅 뒤 실측(아래 '13:20~13:54')으로 정했다.
+> - **재부팅 뒤 13:20~13:54(97 이 띄움, all phases passed).**
+>   - 단계: restore 9 s · runner-key · init 205 s · preview-check(0) · shim · firstboot · packages · uncache · runner 920 s · restart 191 s · legacy 386 s · restore 10 s. 모두 exit 0 이다.
+>   - 러너 부팅 메모리(1초 샘플러 `sampler-20261012-132021`, `reduce-boot-mem.py`)
+>     - runner(캐시 없음 = 운영 첫 부팅): SERVING 310 s, BOOTED +240 s.
+>       - stock-runtime 최고 private 4,047 MB, 작업집합 3,775 MB. 같은 순간 스택 합 private 3,934 MB(+222 s).
+>       - 호스트 여유 9,149 MB 에서 최저 3,520 MB(+165 s)로 내려갔다. 차이 5,629 MB.
+>       - 단계별 private 증가: daily_backfill +677 MB(62.6 s) · restore +1,579 MB(110.5 s) · intraday_seed +1,042 MB(29.5 s).
+>     - restart(캐시 있음 = 평시 재기동): SERVING 183 s.
+>       - stock-runtime 최고 private 4,295 MB, 작업집합 4,002 MB.
+>       - 호스트 여유 10,043 MB 에서 최저 5,921 MB 로 내려갔다. 차이 4,122 MB.
+>       - 이 부팅에는 journal_replay 65 s 가 생겼다.
+>     - legacy A(캐시 있음): stock-runtime 최고 private 4,303 MB, SERVING 178 s.
+>     - execd 최고 private 82 MB.
+>     - 900 MB 보호선에는 걸리지 않았다.
 > - 재부팅 뒤 이어 하기:
 >   - `restore` 로 6-2 백업에서 사본 DB 를 10/5 로 되돌린다. human.sqlite 에 남은 STOP 명령도 함께 지워진다.
 >   - 그다음 이 순서로 한다: `runner-key` → `init` → `preview-check` → `shim` → `firstboot` → `packages` → `uncache` → `runner -RunMinutes 10` → `restart` → `legacy` → `restore` → `cleanup`.
@@ -554,6 +568,12 @@
      - 10-12 리허설 실측: step o 의 deploy init 은 작업집합 3,486 MB(private 3,766 MB, 264 s)였다.
      - 러너 부팅은 stock-runtime 혼자 private 4.05 GB 에서도 오르던 중(+243 s, SERVING 전) 호스트 보호로 멈췄다.
      - 그래서 하한은 5.1 GB 를 넘는다. 재부팅 뒤 리허설의 러너 부팅 최대로 이 줄을 확정한다.
+     - **확정(10-12 13:54 리허설, 위 6~7 상태): 물리 여유 ≥ 6.6 GB.**
+       - 근거 하나: 캐시 없는 첫 부팅에서 호스트 여유가 5,629 MB 줄었다. 여기에 1 GB 를 더했다.
+       - 근거 둘: 스택 자체로 보면 stock-runtime 최고 private 이 4.30 GB 다(캐시 있는 재부팅 쪽이 더 크다). 1 GB 를 더하면 5.3 GB 다.
+       - 둘 중 큰 값을 조건으로 둔다. 호스트 차이에는 같은 시각 다른 세션의 부하도 섞여 있다. 하지만 실제 Shadow 도 같은 기계 상태에서 시작하고, step o·h 에는 메모리 정지 장치가 없다.
+       - 리허설 스택에는 collector·broker_view·`[[paper]]` 가 없다. 운영에서 그 둘은 수십 MB 다(10-12 실측 stream 34 MB·broker-view 21 MB 작업집합).
+       - h 직후 §5.4-12(호스트)에서 여유를 다시 본다.
      - step o·h 에는 메모리 정지 장치가 없다. `Wait-FreeMemory`(1.5 GB)는 step a 에만 있다(`deploy-20261006.ps1:1210`).
      - OPS-15 예산 512 MiB 의 8배를 넘는다. soak 시계 조건(§3.8, MemoryPeak)은 정민님 결정이다. 러너 부팅 4 GB+ 의 원인 분해는 별도 과제로 제안했다(97).
    - 리허설 스택이 떠 있지 않음 — 이미지 이름으로 세므로 step c 가 거부한다.
