@@ -390,3 +390,7 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
     - c2-sb47 68376e9d0: rel 하나와도 runner.rs가 충돌한다(rel에 RS·rs_benchmark가 들어온 뒤라서).
     - c2-sb56 cb0e683a6: rel과 evidence.rs가, c2-tiers 뒤에서는 glossary.ts도 충돌한다.
     - 두 브랜치는 c2에게 5faeff8b6 위로 rebase해 달라고 요청했다. CATEGORIES 네 범주를 모두 남겨야 한다.
+- 다음 묶음에 추가: af wk/af-e41fix **957c5dde5**(5cb716aa4 위). day_states가 coverage 표지 없는 원천 날을 '없는 날'로 보게 고쳐서, ingest_daily가 그날을 다시 받는다.
+  - 바뀐 것: Rust `scan::day_states`에 `collected` 인자가 늘었다. 호출 3곳(merge_io.rs, golden_day_states.rs 두 곳)을 모두 고친 것을 33이 확인했다. rel 2422fd115와 merge-tree는 깨끗하다.
+  - af 실측(실 lake 읽기): 해당하는 종목·날이 0일이라 설치해도 다시 받는 날은 없다.
+  - 새 pytest는 묶음 휠로만 녹색이다.
