@@ -1256,6 +1256,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     conditional_claim: '조건부 배정(사다리 칸 — 현금 잠금 없음)',
     pm_reason: '손절 상향 사유',
     pm_level: '관리 기준가(틱 정렬 전)',
+    no_news_window_from: '무공시 구간 시작일(yyyymmdd)',
+    no_news_window_through: '무공시 구간 끝(직전 닫힌 세션, 당일 제외)',
   },
   /** 결정 링크의 표지(값이 아닌 상태 — label 접미사 _not_ready·_unobserved·_absent). */
   tapeState: {
