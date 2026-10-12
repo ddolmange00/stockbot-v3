@@ -767,6 +767,12 @@ pub enum HoldReason {
     /// The lot's broker truth is unknown; only reconciliation moves it.
     #[serde(rename = "UNKNOWN_RECOVERY")]
     UnknownRecovery,
+    /// SB-50 (`STRATEGY.md` §14): a buy of the lot is unknown — its ack was
+    /// lost while the lot held shares. No new risk (a leg, a ⑥.5 add, a
+    /// re-arm) until it resolves; every sell up to the confirmed shares still
+    /// goes, so this reason never holds an exit.
+    #[serde(rename = "UNKNOWN_BUY")]
+    UnknownBuy,
     /// An `ACCUMULATE` lot: no stop, no §7-1 lattice (`STRATEGY.md` §7-2).
     #[serde(rename = "NO_STOP_ACCUMULATE")]
     NoStopAccumulate,
@@ -867,7 +873,7 @@ pub enum HoldReason {
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 26] = [
+    pub const ALL: [HoldReason; 27] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -875,6 +881,7 @@ impl HoldReason {
         HoldReason::QuoteUnusable,
         HoldReason::SessionClosed,
         HoldReason::UnknownRecovery,
+        HoldReason::UnknownBuy,
         HoldReason::NoStopAccumulate,
         HoldReason::Draining,
         HoldReason::CorporateActionRefused,
@@ -906,6 +913,7 @@ impl HoldReason {
             HoldReason::QuoteUnusable => "QUOTE_UNUSABLE",
             HoldReason::SessionClosed => "SESSION_CLOSED",
             HoldReason::UnknownRecovery => "UNKNOWN_RECOVERY",
+            HoldReason::UnknownBuy => "UNKNOWN_BUY",
             HoldReason::NoStopAccumulate => "NO_STOP_ACCUMULATE",
             HoldReason::Draining => "DRAINING",
             HoldReason::CorporateActionRefused => "CORPORATE_ACTION_REFUSED",
@@ -8339,6 +8347,21 @@ fn add_gate(
     if lot.memory.x_exit.is_some() {
         return Some((HoldReason::ScenarioInvalidated, None));
     }
+    // SB-50: no new risk while one of the lot's buys is unknown — the reducer
+    // would refuse it (`UNKNOWN_BUY_PENDING`); held here, it is a hold, not a
+    // refusal.
+    if lot.state.has_unknown_buy() {
+        let ids: Vec<&str> = lot
+            .state
+            .unknown_buys()
+            .iter()
+            .map(|id| id.as_str())
+            .collect();
+        return Some((
+            HoldReason::UnknownBuy,
+            Some(format!("unknown buy order(s): {}", ids.join(", "))),
+        ));
+    }
     if !judge.session_ok || !judge.matching_ok {
         return Some((HoldReason::SessionClosed, None));
     }
@@ -9117,6 +9140,8 @@ fn rearm_legs(
         || lot.state.kill() == KillState::Engaged
         || lot.memory.x_confirm.is_some_and(|confirm| confirm.broken)
         || judge.instrument.warn_freeze
+        // SB-50: a re-arm is a new buy; none while a buy is unknown.
+        || lot.state.has_unknown_buy()
     {
         return Ok(());
     }

@@ -113,3 +113,21 @@ fn whole_won_refuses_a_fraction() {
     );
     assert_eq!(won_price(KisDecimal::parse("72600.5").unwrap()), None);
 }
+
+/// SB-50 (lead 46 2026-10-13): an ambiguous sell is an operator's after a
+/// minute — the lot's exits wait on it; a buy keeps the deployment's window.
+#[test]
+fn an_unknown_sell_goes_to_an_operator_after_a_minute_and_a_buy_keeps_its_window() {
+    const TEN_MINUTES: i64 = 600 * 1_000_000_000;
+    assert_eq!(
+        unknown_escalate_window(Side::Sell, TEN_MINUTES),
+        SELL_UNKNOWN_ESCALATE_AFTER_NS
+    );
+    assert_eq!(SELL_UNKNOWN_ESCALATE_AFTER_NS, 60 * 1_000_000_000);
+    assert_eq!(unknown_escalate_window(Side::Buy, TEN_MINUTES), TEN_MINUTES);
+    // A deployment window shorter than a minute is kept for both.
+    assert_eq!(
+        unknown_escalate_window(Side::Sell, 30 * 1_000_000_000),
+        30 * 1_000_000_000
+    );
+}

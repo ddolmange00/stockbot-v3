@@ -149,6 +149,25 @@ pub const MAX_EVIDENCE: usize = 5_000;
 /// prior: five seconds — paper REST takes one call a second and the I/O
 /// sends orders first, so the re-asks take at most a fifth of the lane.
 pub const DAILY_CCLD_REFRESH_NS: i64 = 5 * 1_000_000_000;
+/// How long an unmatched ambiguous **sell** waits before it is an operator's
+/// (SB-50, lead 46 2026-10-13): the lot's exits wait on it, so a minute — not
+/// the deployment's `unknown_escalate_after_ms`, which stays for buys (the
+/// shorter of the two when that one is shorter).
+pub const SELL_UNKNOWN_ESCALATE_AFTER_NS: i64 = 60 * 1_000_000_000;
+/// How long an unmatched ambiguous send of `side` waits before it is an
+/// operator's (SB-50): a sell, [`SELL_UNKNOWN_ESCALATE_AFTER_NS`] (or the
+/// deployment's window when that is shorter); a buy, the deployment's
+/// `unknown_escalate_after_ms`.
+pub fn unknown_escalate_window(side: Side, configured_ns: i64) -> i64 {
+    match side {
+        Side::Sell => SELL_UNKNOWN_ESCALATE_AFTER_NS.min(configured_ns),
+        Side::Buy => configured_ns,
+    }
+}
+
+/// The prefix of a sell's escalation in [`KisPaperVenue::status`]'s manual
+/// list — what the operator alert (SB-49) keys on.
+pub const SELL_UNKNOWN_ESCALATED: &str = "SELL_UNKNOWN";
 /// Consecutive cancels of one order that did not leave (no branch number,
 /// the I/O busy) before an operator is told; past it the cancel is tried
 /// again only every [`CANCEL_RETRY_BACKOFF_NS`]. `[U]` prior: ten.
@@ -2125,6 +2144,10 @@ impl KisPaperVenue {
         let need = self.need(intent.intent_id(), order.record.revision(), now_ns);
         let since = need.since_ns.max(attempt.attempt_at_ns);
         let asked_from = need.first_ns.max(attempt.attempt_at_ns);
+        // SB-50: an unknown sell holds the lot's exits — an operator's after a
+        // minute; a buy keeps the deployment's window.
+        let window_ns =
+            unknown_escalate_window(intent.side(), self.config.unknown_escalate_after_ns);
         let trade_date = kst_date(attempt.attempt_at_ns);
 
         // A known broker id (an accepted send a restart left unknown, or an
@@ -2142,12 +2165,14 @@ impl KisPaperVenue {
                     attempt,
                     asked_from,
                     now_ns,
+                    window_ns,
                     "no daily-order answer of the accepted order newer than the question yet",
                 ),
                 RowVerdict::NoRow => self.wait_or_escalate(
                     attempt,
                     asked_from,
                     now_ns,
+                    window_ns,
                     "no daily-order row of the accepted order yet",
                 ),
                 RowVerdict::Manual(reason) => {
@@ -2205,6 +2230,7 @@ impl KisPaperVenue {
                     attempt,
                     asked_from,
                     now_ns,
+                    window_ns,
                     "the late answer was itself ambiguous",
                 ),
             };
@@ -2290,6 +2316,7 @@ impl KisPaperVenue {
                 attempt,
                 asked_from,
                 now_ns,
+                window_ns,
                 "no broker order matches the send yet (not grounds to send again)",
             ),
             many => {
@@ -2305,10 +2332,18 @@ impl KisPaperVenue {
         attempt: &BrokerAttempt,
         asked_from_ns: i64,
         now_ns: i64,
+        window_ns: i64,
         why: &str,
     ) -> UnknownVerdict {
-        if now_ns.saturating_sub(asked_from_ns) > self.config.unknown_escalate_after_ns {
-            let reason = format!("{why}; past the escalation window: an operator decides");
+        if now_ns.saturating_sub(asked_from_ns) > window_ns {
+            let reason = if window_ns < self.config.unknown_escalate_after_ns {
+                format!(
+                    "{SELL_UNKNOWN_ESCALATED}: {why}; a sell's fate unknown past a minute: an \
+                     operator checks the broker screen now"
+                )
+            } else {
+                format!("{why}; past the escalation window: an operator decides")
+            };
             self.manual
                 .insert(attempt.intent_id.clone(), reason.clone());
             UnknownVerdict::ManualIntervention(reason)
