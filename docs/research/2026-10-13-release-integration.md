@@ -287,3 +287,9 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 - **SB-48 3(a) 승인(리드 07:xx)**: wk/2a-sb50b 093b6ef53(f34e72831 포함). rel7 결과가 나온 뒤 얹는다. 미리 merge-tree로 확인했고 깨끗하다. tests/support/world.rs의 `drain_execd` 도우미는 다른 브랜치와 겹치지 않는다.
   - 정지 뒤에도 일하는 매도가 브로커에 남을 수 있다. 60 s 넘긴 PENDING_CANCEL은 사람에게 넘긴다. 기록은 `execd_drain_left.json`이다.
 - **첫 1시간 점검 15행**(본선 8e8490c09): 지난 drain이 살려 둔 주문 = 다음 부팅이 이어받은 주문인지 본다(`DRAIN_LEFT_ADOPTED:n/m`). 본선을 다시 합칠 때 함께 들어온다. 설치 뒤 첫 1시간 점검에서 이 행을 확인한다.
+- **설치 전 DB 백업 필수(리드 05:xx)**: runtime.sqlite와 -wal을 함께 백업한다(배포 step d). 세대 22로 올라간 파일은 옛 바이너리가 거부하므로, 롤백은 이 백업에서만 된다.
+- **이관 전 live 무결성 확인(리드 05:xx)**: 러너를 내린 뒤, 세대 이관 전에 live runtime.sqlite에 `PRAGMA quick_check`를 돌린다.
+  - ec의 사본(04:48, 러너 가동 중 복사)에서 runtime_valuation 트리 131에 찢긴 페이지가 보였다. 복사 시점 문제일 가능성이 크지만 live 상태로 확인한다.
+  - `ok`가 아니면 이관하지 않고 멈춘다.
+- B 고침(설치 차단): wk/ec-mig22 388d629f9. 21→22 단계가 `candidate_supersession_names_the_successor_package` 트리거를 먼저 내렸다가 같은 이관에서 되살린다.
+  - live 사본 리허설: FK 0, 후보 1,974행 SHA-256 동일, 객체 전부 복귀(ec).
