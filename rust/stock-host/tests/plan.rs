@@ -3879,3 +3879,41 @@ fn only_a_t2_setup_pair_takes_a_starter() {
     assert!(takes_starter(ir, &pair("D1_SETUP_A1_52W_HIGH_T2")));
     assert!(!takes_starter(ir, &pair("D1_SETUP_A5_HIGH_TIGHT_FLAG_T3")));
 }
+
+/// The chase limit never rests above the KR session's upper limit (KIS
+/// refuses it; `stock_data::order_price::marketable_buy_limit`): entry
+/// 10,000 with the breakout chase 300 bp is 10,300, capped at an upper limit
+/// of 10,200 and stamped `limit_at_upper`; risk 10,200 − 9,500 = 700, so
+/// qty = ⌊50,000 / 700⌋ = 71. An unknown upper limit leaves the chase limit
+/// and is stamped `upper_limit_unknown`; one above it leaves both unstamped.
+#[test]
+fn the_chase_limit_is_capped_at_the_upper_limit() {
+    let at = at_default();
+    let run = |upper: Option<i64>| {
+        let mut case = Case::new(at);
+        case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case.facts("KRX:005930").upper_limit = upper.map(price);
+        let batch = case.ok();
+        let intent = &batch.plans[0].intents[0];
+        let capital = numbers(capital_links(&batch)[0]);
+        (
+            intent.limit().expect("a limit").raw(),
+            intent.qty().raw(),
+            capital,
+        )
+    };
+    let (limit, qty, capital) = run(Some(10_200));
+    assert_eq!((limit, qty), (10_200, 71));
+    assert_eq!(capital["limit_at_upper"], (1, 0));
+    assert!(!capital.contains_key("upper_limit_unknown"));
+
+    let (limit, qty, capital) = run(None);
+    assert_eq!((limit, qty), (10_300, 62));
+    assert_eq!(capital["upper_limit_unknown"], (1, 0));
+    assert!(!capital.contains_key("limit_at_upper"));
+
+    let (limit, _, capital) = run(Some(13_000));
+    assert_eq!(limit, 10_300);
+    assert!(!capital.contains_key("limit_at_upper"));
+    assert!(!capital.contains_key("upper_limit_unknown"));
+}
