@@ -1,4 +1,4 @@
-//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-13.1`):
+//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-13.2`):
 //! the tables, the normalizations, the score → grade → tier arithmetic, and one
 //! hand-computed card per scored playbook. Every expected value is an integer
 //! (ppm) worked out in the comments.
@@ -47,7 +47,7 @@ fn group_weights(playbook: Playbook) -> Vec<(&'static str, u32)> {
 
 #[test]
 fn rule_pin() {
-    assert_eq!(SCORE_RULE, "playbook_score.2026-10-13.1");
+    assert_eq!(SCORE_RULE, "playbook_score.2026-10-13.2");
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn ret_and_evt_have_no_table() {
 }
 
 #[test]
-fn all_unknown_is_d_without_a_score() {
+fn all_unknown_is_b_without_a_score() {
     for playbook in [
         Playbook::Brk,
         Playbook::BrkPb,
@@ -155,9 +155,10 @@ fn all_unknown_is_d_without_a_score() {
         assert_eq!(empty.score_ppm, None);
         assert_eq!(empty.score, None);
         assert_eq!(empty.coverage_ppm, 0);
-        assert_eq!(empty.grade, Grade::D);
-        assert!(!empty.capped_by_coverage);
-        assert_eq!(empty.risk_tier_ppm, 500_000);
+        // Coverage 0 < 0.5: the base risk, said (§0-2 amended).
+        assert_eq!(empty.grade, Grade::B);
+        assert!(empty.coverage_low);
+        assert_eq!(empty.risk_tier_ppm, 1_000_000);
         assert!(
             empty
                 .per_indicator
@@ -173,7 +174,8 @@ fn all_unknown_is_d_without_a_score() {
             .collect();
         let unknown = card(playbook, &unknown);
         assert_eq!(unknown.score_ppm, None);
-        assert_eq!(unknown.grade, Grade::D);
+        assert_eq!(unknown.grade, Grade::B);
+        assert!(unknown.coverage_low);
         assert!(
             unknown
                 .per_indicator
@@ -184,7 +186,7 @@ fn all_unknown_is_d_without_a_score() {
 }
 
 #[test]
-fn coverage_caps_the_grade_at_c() {
+fn coverage_under_half_is_the_base_grade_b() {
     // PB-BRK, f = 1 on rvol (250k) + regime (75k) + breadth (75k) + close (100k):
     // coverage exactly 500_000, not under the cap — score 1.0, grade A.
     let half = [
@@ -197,23 +199,24 @@ fn coverage_caps_the_grade_at_c() {
     assert_eq!(at.coverage_ppm, COVERAGE_CAP_PPM);
     assert_eq!(at.score_ppm, Some(PPM));
     assert_eq!(at.grade, Grade::A);
-    assert!(!at.capped_by_coverage);
+    assert!(!at.coverage_low);
     assert_eq!(at.risk_tier_ppm, 1_250_000);
 
-    // Without the close location: coverage 400_000 < 500_000 — still score 1.0, capped to C.
+    // Without the close location: coverage 400_000 < 500_000 — score 1.0, but
+    // the base grade B (§0-2 amended: too little is known to raise or cut).
     let under = card(Playbook::Brk, &half[..3]);
     assert_eq!(under.coverage_ppm, 400_000);
     assert_eq!(under.score_ppm, Some(PPM));
-    assert_eq!(under.grade, Grade::C);
-    assert!(under.capped_by_coverage);
-    assert_eq!(under.risk_tier_ppm, 750_000);
+    assert_eq!(under.grade, Grade::B);
+    assert!(under.coverage_low);
+    assert_eq!(under.risk_tier_ppm, 1_000_000);
 
-    // A low score under the cap stays D; the cap only lowers.
+    // A low score under half coverage is B too: a quarter known cuts nothing.
     let low = card(Playbook::Brk, &[("rvol_tod", Some(1.0))]);
     assert_eq!(low.coverage_ppm, 250_000);
     assert_eq!(low.score_ppm, Some(0));
-    assert_eq!(low.grade, Grade::D);
-    assert!(!low.capped_by_coverage);
+    assert_eq!(low.grade, Grade::B);
+    assert!(low.coverage_low);
 }
 
 #[test]
@@ -318,10 +321,11 @@ fn duplicate_and_unrecognized_inputs_surface() {
     assert_eq!(status_of(&c, "catalyst_today"), IndicatorStatus::Duplicate);
     assert_eq!(status_of(&c, "rvol_tod"), IndicatorStatus::Known);
     assert_eq!(c.unrecognized, ["base_contractions", "rvol_todd"]);
-    // Only rvol is known: score 1.0, coverage 250_000 → capped to C.
+    // Only rvol is known: score 1.0, coverage 250_000 → the base grade B.
     assert_eq!(c.score_ppm, Some(PPM));
     assert_eq!(c.coverage_ppm, 250_000);
-    assert_eq!(c.grade, Grade::C);
+    assert_eq!(c.grade, Grade::B);
+    assert!(c.coverage_low);
 }
 
 #[test]
@@ -533,7 +537,7 @@ fn worked_pb_rev() {
     assert_eq!(c.score_ppm, Some(470_588));
     assert_eq!(c.coverage_ppm, 850_000);
     assert_eq!(c.grade, Grade::C);
-    assert!(!c.capped_by_coverage);
+    assert!(!c.coverage_low);
     assert_eq!(c.risk_tier_ppm, 750_000);
 }
 

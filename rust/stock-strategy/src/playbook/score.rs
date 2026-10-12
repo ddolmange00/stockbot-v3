@@ -17,8 +17,11 @@
 //!   shows in `coverage_ppm = ⌊Σ w(known) · 10⁶ / Σ w(all)⌋` (AGENTS §3).
 //! * Grade: A ≥ 0.75 · B ≥ 0.55 · C ≥ 0.35 · D otherwise [U]. The floor in
 //!   `score_ppm` keeps the boundaries exact (`⌊x⌋ ≥ 750_000 ⇔ x ≥ 750_000`).
-//! * Coverage below 0.5 caps the grade at C (`capped_by_coverage` records it).
-//!   No known row at all: no score, grade D.
+//! * Coverage below 0.5 sets the grade to **B** — the base risk — and says so
+//!   (`coverage_low`), whatever the score (STR-32 §0-2 amended, lead 46
+//!   2026-10-13: most producers do not exist yet, and a C cap would cut every
+//!   entry to 0.75 — a hidden reduction against decision h). No known row at
+//!   all is coverage 0: no score, grade B, `coverage_low`.
 //! * Tier: A 1.25 · B 1.00 · C 0.75 · D 0.50 of the base [U]. The base is what
 //!   sizing uses today (B = today): the package `risk_bp` for single entries,
 //!   NAV 4 % = 400 bp for the PB-PULL ladder (so A 500 · B 400 · C 300 · D 200).
@@ -57,7 +60,7 @@ use crate::policy_params::PPM;
 
 /// Rule version of this module (bump on any change of a table, anchor,
 /// boundary or tier).
-pub const SCORE_RULE: &str = "playbook_score.2026-10-13.1";
+pub const SCORE_RULE: &str = "playbook_score.2026-10-13.2";
 
 /// Grade boundaries in ppm of score [U].
 pub const GRADE_A_MIN_PPM: u32 = 750_000;
@@ -65,7 +68,7 @@ pub const GRADE_A_MIN_PPM: u32 = 750_000;
 pub const GRADE_B_MIN_PPM: u32 = 550_000;
 /// See [`GRADE_A_MIN_PPM`].
 pub const GRADE_C_MIN_PPM: u32 = 350_000;
-/// Coverage under this caps the grade at C.
+/// Coverage under this sets the grade to B (the base risk), `coverage_low`.
 pub const COVERAGE_CAP_PPM: u32 = 500_000;
 
 /// Risk tier per grade in ppm of the base [U].
@@ -494,10 +497,11 @@ pub struct ScoreCard {
     pub coverage_ppm: u32,
     /// `coverage_ppm / 10⁶`, the readable view.
     pub coverage: f64,
-    /// The grade, after the coverage cap.
+    /// The grade: the score's, or B when coverage is under 0.5.
     pub grade: Grade,
-    /// The score's grade was A or B and coverage < 0.5 made it C.
-    pub capped_by_coverage: bool,
+    /// Coverage was under 0.5: the grade is B, the base risk, whatever the
+    /// score said.
+    pub coverage_low: bool,
     /// [`Grade::tier_ppm`] of `grade`.
     pub risk_tier_ppm: u32,
     /// Supplied ids no row of this table reads (wiring typos surface here),
@@ -576,12 +580,11 @@ pub fn score(playbook: Playbook, inputs: &[(&str, Option<f64>)]) -> Option<Score
     } else {
         (weight_known * u64::from(PPM) / weight_all) as u32
     };
-    let uncapped = score_ppm.map_or(Grade::D, Grade::of_score_ppm);
-    let capped_by_coverage = coverage_ppm < COVERAGE_CAP_PPM && uncapped < Grade::C;
-    let grade = if capped_by_coverage {
-        Grade::C
+    let coverage_low = coverage_ppm < COVERAGE_CAP_PPM;
+    let grade = if coverage_low {
+        Grade::B
     } else {
-        uncapped
+        score_ppm.map_or(Grade::B, Grade::of_score_ppm)
     };
 
     let mut unrecognized: Vec<String> = inputs
@@ -601,7 +604,7 @@ pub fn score(playbook: Playbook, inputs: &[(&str, Option<f64>)]) -> Option<Score
         coverage_ppm,
         coverage: ppm_fraction(coverage_ppm),
         grade,
-        capped_by_coverage,
+        coverage_low,
         risk_tier_ppm: grade.tier_ppm(),
         unrecognized,
     })
