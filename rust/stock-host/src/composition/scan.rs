@@ -1431,7 +1431,11 @@ impl ScanRuntime {
                     });
                 }
                 match finish {
-                    Finish::Wait { code: _, marker, row } => {
+                    Finish::Wait {
+                        code: _,
+                        marker,
+                        row,
+                    } => {
                         let changed = self.candidates.note_why_not(id, marker)?;
                         if changed != row.is_some() {
                             return Err(ScanError::Internal(
@@ -1880,7 +1884,14 @@ fn plan_decision(
                 && slot_true(&input, SETUP_HOLD);
             let marker = if held { ENTRY_HELD_MARK } else { code.code() };
             marked_wait(
-                package, record, &context.at, code, marker, read, quality, condition,
+                package,
+                record,
+                &context.at,
+                code,
+                marker,
+                read,
+                quality,
+                condition,
             )?
         }
         EntryAction::Trigger => Finish::Trigger(Box::new(entry_intent(
@@ -2022,7 +2033,16 @@ fn wait(
     quality: Quality,
     condition: String,
 ) -> Result<Finish, PlanFailure> {
-    marked_wait(package, record, at, code, code.code(), read, quality, condition)
+    marked_wait(
+        package,
+        record,
+        at,
+        code,
+        code.code(),
+        read,
+        quality,
+        condition,
+    )
 }
 
 /// [`wait`] under `marker` ([`ENTRY_HELD_MARK`] for a held fire): the row
