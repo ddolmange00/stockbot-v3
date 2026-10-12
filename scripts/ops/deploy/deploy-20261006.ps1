@@ -44,8 +44,8 @@
                   and the exported calendar against what exists - a conflict stops f with nothing changed
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
                   rewrites
-    o  package    [Shadow] the -PackageSet packages ACTIVE (absent: the STR-31 set - S04_SWING_BREAKOUT@1.5.1 and the seven
-                  setup packages, S10 at 1.0.1, the rest @1.0.0 - lead 97 2026-10-11, decision c 2026-10-12;
+    o  package    [Shadow] the -PackageSet packages ACTIVE (absent: the release 2026-10-13 set - S04 1.6.0, S04R 1.1.0,
+                  S03S 1.2.0, S06 1.1.0, S09 1.1.0, S10 1.1.0, S11 1.0.0, S07/S08 1.0.0 - lead 46 2026-10-13;
                   -PackageStrategy@-PackageVersion: a set of one) and
                   -RetireStrategies (ACC_HIDDEN_GEM, owner 2026-10-06) RETIRED, in one registry revision, before the
                   runner starts (scripts\ops\deploy\package-set.ps1, which the DB-copy rehearsal runs too): deploy.toml's
@@ -219,10 +219,13 @@ param(
     # from the deployed 1.0.0 straight to 1.5.1 - contract v1.5 0's "1.4.0 NO_NEW when 1.5.0 is activated" does not
     # apply, 1.4.0 was never deployed. STR-31 v1.15 (owner 2026-10-12): S03S 1.1.0 = 1.0.0 plus the C3 ladder profile
     # (SWING_PM_V5); with an S03S lot open step o stops before any write (drain, contract v1.15 7). A comma list is
-    # split (powershell -File passes -PackageSet a,b as one string).
-    [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.5.1', 'S04_SWING_RETEST@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.1.0',
-                              'S06_SWING_TREND_FOLLOW@1.0.0', 'S07_EVENT_GAP_FILL@1.0.0', 'S08_EVENT_CONTINUATION@1.0.0',
-                              'S09_VALUE_PULLBACK_BUY@1.0.0', 'S10_WYCKOFF_SPRING@1.0.1'),
+    # split (powershell -File passes -PackageSet a,b as one string). Release 2026-10-13 (lead 46, STR-32): the six
+    # playbook versions S04 1.6.0, S04R 1.1.0, S03S 1.2.0, S06 1.1.0, S09 1.1.0, S10 1.1.0 (their setup_priority rows,
+    # c2 0f226030; US reads the trigger_tf M15 lane until SB-47, c2 103ab128) and S11 1.0.0 (PB-MOM, no setup pair, no
+    # capital row) on every account; S07 and S08 stay at 1.0.0.
+    [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.6.0', 'S04_SWING_RETEST@1.1.0', 'S03S_SWING_PULLBACK_BUY@1.2.0',
+                              'S06_SWING_TREND_FOLLOW@1.1.0', 'S07_EVENT_GAP_FILL@1.0.0', 'S08_EVENT_CONTINUATION@1.0.0',
+                              'S09_VALUE_PULLBACK_BUY@1.1.0', 'S10_WYCKOFF_SPRING@1.1.0', 'S11_INTRADAY_MOMENTUM@1.0.0'),
     # Step o, the path before 2026-10-11: either one given = a set of that one package (owner decision 2026-10-06:
     # S04 1.4.0, the no-holding-time structural ladder - PLAN STR-28); not with -PackageSet.
     [string]$PackageStrategy = 'S04_SWING_BREAKOUT',

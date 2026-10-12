@@ -37,11 +37,14 @@ param(
     [string]$RepoData = 'C:\Users\ddolm\orca\stockbot-v3\data',
     [string]$DeskUrl = 'http://127.0.0.1:9120',
     [int]$NoTradeMinutes = 30,
-    # §5.4 '세대·패키지' 행의 기대(33): 8개 ACTIVE + ACC RETIRED.
-    [string[]]$ExpectActive = @('S04_SWING_BREAKOUT@1.5.1', 'S04_SWING_RETEST@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.1.0',
-        'S06_SWING_TREND_FOLLOW@1.0.0', 'S07_EVENT_GAP_FILL@1.0.0', 'S08_EVENT_CONTINUATION@1.0.0',
-        'S09_VALUE_PULLBACK_BUY@1.0.0', 'S10_WYCKOFF_SPRING@1.0.1'),
+    # §5.4 '세대·패키지' 행의 기대(33): 9개 ACTIVE(릴리스 2026-10-13 세트) + ACC RETIRED.
+    [string[]]$ExpectActive = @('S04_SWING_BREAKOUT@1.6.0', 'S04_SWING_RETEST@1.1.0', 'S03S_SWING_PULLBACK_BUY@1.2.0',
+        'S06_SWING_TREND_FOLLOW@1.1.0', 'S07_EVENT_GAP_FILL@1.0.0', 'S08_EVENT_CONTINUATION@1.0.0',
+        'S09_VALUE_PULLBACK_BUY@1.1.0', 'S10_WYCKOFF_SPRING@1.1.0', 'S11_INTRADAY_MOMENTUM@1.0.0'),
     [string[]]$ExpectRetired = @('ACC_HIDDEN_GEM@1.0.0'),
+    # The release's generations (2026-10-13: runtime 22 - ec X1 LOT_CLOSED; execution 8).
+    [int]$ExpectRuntimeGen = 22,
+    [int]$ExpectExecGen = 8,
     # 결과 사본 — 저장소 밖(실행이 저장소에 추적 안 된 파일을 남기지 않게).
     [string]$OutDir = 'C:\stock\tmp\shadow-first-hour',
     [switch]$NoSave
@@ -195,17 +198,17 @@ if (Test-Path -LiteralPath $deployLog) {
 }
 $label = (Select-String -LiteralPath $Operator -Pattern '^corporate_action_revision\s*=\s*"(?<v>[^"]*)"' | Select-Object -First 1)
 $labelValue = if ($label) { $label.Matches[0].Groups['v'].Value } else { '?' }
-$preO = (-not $started) -and ($genRt -lt 21)
-if ($preO) { $missing = @('(o 전 — packages list 는 세대 21 에서만 읽는다)') }
+$preO = (-not $started) -and ($genRt -lt $ExpectRuntimeGen)
+if ($preO) { $missing = @("(o 전 — packages list 는 세대 $ExpectRuntimeGen 에서만 읽는다)") }
 $m3 = '세대 runtime {0} · execution {1} · packages list exit {2}{3} · 누락/틀림 [{4}] · 추가 [{5}] · supersede {6} · activate {7} · 원장 라벨 {8}' -f `
     $genRt, $genEx, $plist.Code, $(if ($pjson -and -not $pjson.ok) { " ($($pjson.reason))" } else { '' }), ($missing -join ', '), ($extra -join ', '),
     $(if ($superseded) { $superseded } else { '0(줄 없음)' }), $(if ($activated) { $activated } else { '-' }), $labelValue
 # activate 줄은 필수, supersede 줄은 열린 후보가 없으면 찍히지 않는다 = 0건(33 2026-10-12).
 $v3 = if (-not $gen.Ok) { $FAIL }
-      elseif ($genRt -eq 21 -and $genEx -eq 8 -and $plist.Code -eq 0 -and $missing.Count -eq 0 -and $activated) { if ($extra.Count -gt 0) { $UNKNOWN } else { $PASS } }
+      elseif ($genRt -eq $ExpectRuntimeGen -and $genEx -eq $ExpectExecGen -and $plist.Code -eq 0 -and $missing.Count -eq 0 -and $activated) { if ($extra.Count -gt 0) { $UNKNOWN } else { $PASS } }
       elseif ($preO) { $DOWN }
       else { $FAIL }
-Add-Row '3' '세대·패키지' $v3 $m3 ('runtime 21 · execution 8 · ACTIVE: ' + ($ExpectActive -join ', ') + ' · RETIRED: ' + ($ExpectRetired -join ', ') + ' · o 로그 activate 필수 · supersede 줄 없으면 0건(있으면 첫 부팅 뒤 수와 같아야)')
+Add-Row '3' '세대·패키지' $v3 $m3 ("runtime $ExpectRuntimeGen · execution $ExpectExecGen · ACTIVE: " + ($ExpectActive -join ', ') + ' · RETIRED: ' + ($ExpectRetired -join ', ') + ' · o 로그 activate 필수 · supersede 줄 없으면 0건(있으면 첫 부팅 뒤 수와 같아야)')
 
 # ── 4. 모의 venue ────────────────────────────────────────────────────────────
 

@@ -166,7 +166,10 @@ function Get-CapabilityTemplates {
     $templates['HIDDEN_GEM.GRADE'] = [pscustomobject]@{
         About = 'HIDDEN_GEM.GRADE (STRATEGY.md 3-2): the host grades HIDDEN_GEM from paths.acc_inputs (composition/derive_acc.rs), carried on the daily provider like the other host-derived daily facts.'
         Keys  = @('provider = "LAKE_D1"') + $daily
-        Notes = @{ 'S04_SWING_BREAKOUT@1.5.1' = 'the starter''s source axis only, its candidates come from the setup discovery - STRATEGY.md 3-5: confirms, never originates' }
+        Notes = @{
+            'S04_SWING_BREAKOUT@1.5.1' = 'the starter''s source axis only, its candidates come from the setup discovery - STRATEGY.md 3-5: confirms, never originates'
+            'S04_SWING_BREAKOUT@1.6.0' = 'the starter''s source axis only, its candidates come from the setup discovery - STRATEGY.md 3-5: confirms, never originates'
+        }
     }
     return $templates
 }
