@@ -367,6 +367,7 @@ def measure(df: pd.DataFrame, floor: float) -> dict:
     pairs = sorted(str(p) for p in df.loc[df["kind"] == "PAIR", "pair"].unique())
     report: dict = {"q1": {}, "q2_pair_bands": {}, "q2_pooled": {}, "q3": {}, "q4": {}, "sens": {}}
     q2_cells: dict[tuple[str, str], list] = {}
+    q3_pair: dict = {}
     q3_parts: dict[str, dict[str, list]] = {
         str(k): {"kept": [], "revived": [], "dropped": []} for k in KS
     }
@@ -444,6 +445,7 @@ def measure(df: pd.DataFrame, floor: float) -> dict:
                     # Q3: ATR-multiple caps.
                     if name not in REFERENCE:
                         s8 = p["stop"] <= CAP
+                        n_years = max(1, int((p["decided"] // 10000).nunique()))
                         for k in KS:
                             sk = p["gap_atr"] <= (k - CUSHION)
                             for part, m in (
@@ -451,9 +453,14 @@ def measure(df: pd.DataFrame, floor: float) -> dict:
                                 ("revived", sk & ~s8),
                                 ("dropped", s8 & ~sk),
                             ):
-                                q3_parts[str(k)][part].append(
-                                    day_diffs(p[m], cm, col).assign(pair=name)
-                                )
+                                dd = day_diffs(p[m], cm, col)
+                                q3_parts[str(k)][part].append(dd.assign(pair=name))
+                                # prereg §3 Q3: per pair, rows per DEV year and their edge
+                                q3_pair.setdefault(str(k), {}).setdefault(part, {})[name] = {
+                                    **edge_of(dd),
+                                    "rows_all": int(m.sum()),
+                                    "rows_per_year": round(float(m.sum()) / n_years, 1),
+                                }
                 entry[f"{span}_{col}"] = block
         report["q1"][name] = entry
     # BH over the judged pairs (DEV B10 Δ, both sides with enough rows and days).
@@ -488,6 +495,7 @@ def measure(df: pd.DataFrame, floor: float) -> dict:
             else:
                 verdict = "NOT_DISTINGUISHED"
         e["verdict"] = verdict
+    report["q3_pair"] = q3_pair
     report["q2_pooled"] = {f"{b}|{a}": pooled(v) for (b, a), v in sorted(q2_cells.items())}
     for k, parts in q3_parts.items():
         report["q3"][k] = {}
