@@ -432,8 +432,10 @@ pub fn regular_session_totals(
         .map_or(0, |interval| {
             interval.end_ns.saturating_sub(session_start_ns)
         });
-    let steps = usize::try_from(length.max(1).div_ceil(PROFILE_STEP_NS).max(1))
-        .map_err(|_| KernelError::Overflow)?;
+    let length = u64::try_from(length.max(1)).map_err(|_| KernelError::Overflow)?;
+    let step_ns = u64::try_from(PROFILE_STEP_NS).map_err(|_| KernelError::Overflow)?;
+    let steps =
+        usize::try_from(length.div_ceil(step_ns).max(1)).map_err(|_| KernelError::Overflow)?;
     let mut profile = vec![0_i64; steps];
     for (start, volume) in added {
         let step = usize::try_from(start.saturating_sub(session_start_ns).max(0) / PROFILE_STEP_NS)
