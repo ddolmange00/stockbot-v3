@@ -2,9 +2,13 @@
 //! the verdicts `scripts/ops/ingest_daily.py` `day_states` and `scripts/ops/backfill_krx_board.py`
 //! `held_bars` produced on the same committed partitions (`fixtures/gen_day_states_parity.py`).
 
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 use stock_data::bars_ingest::markers::bar_coverage_of;
-use stock_data::bars_ingest::scan::{HeldRow, ScanRow, day_states, held_bars};
+use stock_data::bars_ingest::scan::{
+    HeldRow, ScanRow, day_states, held_bars, provider_collections,
+};
 use stock_data::calendar::market_tz;
 use stock_domain::market::MarketId;
 
@@ -28,6 +32,7 @@ fn a_session_held_under_another_label_is_present() {
     let states = day_states(
         &rows,
         &coverage,
+        &BTreeSet::new(),
         &[
             ("2024-01-02".to_string(), OPEN_1000),
             (
@@ -42,6 +47,91 @@ fn a_session_held_under_another_label_is_present() {
     assert!(states[0].present, "the 09:00 row holds the session");
     assert_eq!(states[0].missing, vec!["000200".to_string()]);
     assert!(!states[1].present);
+}
+
+/// Review E4-1: a KRX run whose KOSDAQ board answered nothing commits the KOSPI board's rows and its
+/// two board revisions without the day's `coverage:` marker. That day is partial — not present, so the
+/// daily ingest takes it again — while a migrated day (rows, no provider revision), a day the
+/// benchmark alone collected, and the same day once a later run covered it read as before.
+#[test]
+fn a_day_collected_without_its_marker_is_taken_again() {
+    const OPEN: i64 = 1_789_344_000_000_000_000; // 2026-09-14 09:00 KST
+    const DAY: i64 = 86_400_000_000_000;
+    let row = |id, ts_ns, source_id| ScanRow {
+        instrument_id: id,
+        ts_ns,
+        price_scale: 0,
+        turnover: None,
+        quality: "HEALTHY",
+        source_id,
+        revision: 0,
+    };
+    let rows = [
+        row("005930", OPEN, "krx_openapi"), // partial day: KOSPI board only
+        row("005930", OPEN + DAY, "krx_openapi"), // covered day
+        row("000100", OPEN + 2 * DAY, "krx_daily_history"), // migrated day
+        row("KOSPI", OPEN + 3 * DAY, "kis_index_daily"), // benchmark only
+    ];
+    let mut lineage: Vec<String> = [
+        "krx_openapi:2026-09-14:sto/ksq_bydd_trd:aa",
+        "krx_openapi:2026-09-14:sto/stk_bydd_trd:bb",
+        "krx_openapi:2026-09-15:sto/ksq_bydd_trd:cc",
+        "krx_openapi:2026-09-15:sto/stk_bydd_trd:dd",
+        "coverage:D1:2026-09-15:krx_openapi:ALL",
+        "legacy-chart-series:000100-1d-2026",
+        "kis_index_daily:2026-09-17:uapi/domestic-stock/v1/quotations/inquire-daily-indexchartprice:ee",
+        "coverage:D1:2026-09-17:kis_index_daily:LISTED:1:aea7469cd13882b1",
+        "id-scheme:raw",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    lineage.sort();
+    let days: Vec<(String, i64)> = (0..4)
+        .map(|i| (format!("2026-09-{}", 14 + i), OPEN + i * DAY))
+        .collect();
+    let bench = Some(("KOSPI", ("kis_index_daily", "LISTED:1:aea7469cd13882b1")));
+    let tz = market_tz(MarketId::Kr);
+    let read = |lineage: &[String]| {
+        let coverage = bar_coverage_of(lineage).unwrap();
+        day_states(
+            &rows,
+            &coverage,
+            &provider_collections(lineage),
+            &days,
+            None,
+            bench,
+            tz,
+        )
+        .iter()
+        .map(|s| (s.present, s.bench_present))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        read(&lineage),
+        vec![(false, false), (true, false), (true, false), (false, true)],
+        "partial · covered · migrated · benchmark only"
+    );
+    // The benchmark collected a day it has no bar for: the stock day stays as its own lineage says.
+    let mut bench_gap = lineage.clone();
+    bench_gap.push("kis_index_daily:2026-09-16:uapi/x:ff".to_string());
+    assert_eq!(read(&bench_gap)[2], (true, false));
+    // A later run covered the partial day: the old revisions stay in the union, the marker decides.
+    lineage.push("coverage:D1:2026-09-14:krx_openapi:ALL".to_string());
+    lineage.sort();
+    assert_eq!(read(&lineage)[0], (true, false));
+    assert_eq!(
+        provider_collections(&lineage)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [
+            ("2026-09-14", "krx_openapi"),
+            ("2026-09-15", "krx_openapi"),
+            ("2026-09-17", "kis_index_daily"),
+        ]
+        .map(|(d, s)| (d.to_string(), s.to_string()))
+        .to_vec(),
+        "markers, the scheme and the migrated lineage are not collections"
+    );
 }
 
 fn fixture() -> Value {
@@ -81,6 +171,7 @@ fn day_states_match_the_python_original() {
             .map(|v| v.as_str().unwrap().to_string())
             .collect();
         let coverage = bar_coverage_of(&lineage).unwrap();
+        let collected = provider_collections(&lineage);
         let expected: Option<Vec<String>> = case["expected"]
             .as_array()
             .map(|a| a.iter().map(|v| v.as_str().unwrap().to_string()).collect());
@@ -99,6 +190,7 @@ fn day_states_match_the_python_original() {
                 let s = &day_states(
                     &rows,
                     &coverage,
+                    &collected,
                     &[(date_iso.clone(), day[1].as_i64().unwrap())],
                     expected.as_deref(),
                     bench,
