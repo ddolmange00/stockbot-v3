@@ -8,21 +8,21 @@
 
 | # | 사실 | 근거 |
 |---|---|---|
-| F1 | 31쌍 전부 발굴이 D1 완료봉 하루 한 번이다. 장중 발굴 경로가 없다. | STR-31 §1 "horizon DAYS, detection D1", `registry/policy.rs:354` |
-| F2 | 시나리오는 공장 하나(`SETUP_SCENARIO_FACTORY_V1`)가 만든다. E·X 는 셋업 선이고, H = X − ⌈cushion·ATR⌉ 이다. 존·핵심 가격대는 옛 S04 돌파 공장(`discovery.rs:922-943` build_key_levels·resolve_base_low)만 쓰고, 셋업 공장은 쓰지 않는다. | STR-31 §3, `discovery.rs` |
+| F1 | 31쌍 전부 발굴이 D1 완료봉 하루 한 번이다. 장중 발굴 경로가 없다. | STR-31 §1, `stock-strategy/src/registry/policy.rs:71-92`(D1_SETUPS_* 규칙 표), `derive.rs` 24·66행(`STRUCTURE.SETUPS` = 완료 D1 봉마다) |
+| F2 | 시나리오는 공장 하나(`SETUP_SCENARIO_FACTORY_V1`)가 만든다. 공장은 셋업의 E·X 를 받아 H = X − ⌈cushion·ATR⌉ 을 계산한다. 셋업 선 자체는 존·핵심 가격대에서 나온다. 존형 쌍 B2·C4·D2·D3 는 E = 지지 존 상단, X = zone_x(`screen/setups.rs` 60–63·341–353행, D2 는 `d2_key_levels` 2278–2310행)다. 겹침 커널 `screen::confluence::level_confluence`(0.5 ATR 군집, MIN_COUNT 2)도 이미 있다(engines·derive_grade 소비). 다만 다중 TF(W1·H1) 겹침과 하위 TF 확인은 없다. (c2 정정 10-12 23:5x) | STR-31 §3, `discovery.rs`, `screen/setups.rs` |
 | F3 | 트리거 표 하나(T1–T6)를 31쌍이 같이 쓴다. 가격 조건은 트리거 TF 완료봉이다. S08(T1) 만 M1 이고 나머지는 전부 **M15** 다. 진입 상태는 매분 다시 계산되지만, 가격 조건은 마지막 M15 종가라서 존 도달 → 판단이 최대 15분 늦다. | STR-31 v1.2, `hot_set.rs` "Pending entries" |
 | F4 | 하위 TF 확인(반전·되찾기·흡수)이 없다. C3 의 '강한 하방 압력 보류'(v1.15) 하나뿐이다. | STR-31 §4 |
 | F5 | 호가는 **수량 산정에만** 쓰인다(PENDING_ENTRY 의 30 초 호가). 진입 신호로는 쓰지 않는다. `stock_data::order_book` 의 러너 소비처는 0이다. | `hot_set.rs`, rg `order_book` stock-host = 0 |
 | F6 | 관리 규칙은 8개 패키지가 공유한다(`SWING_PM_V4`·`STRUCTURE_LADDER_V1`). 단타형과 스윙형이 같은 관리를 받는다. | STR-31 §2 "Shared by all 8" |
-| F7 | 상대강도·FVG·추세선은 데스크 전용이다. 섹터 강도·국면은 관리 문맥(`ForecastContext`)에만 들어간다. | rg 소비처 |
+| F7 | 상대강도 순위·FVG·추세선은 데스크 전용이다. 섹터 강도는 등급(grade)의 sector 성분(`derive_grade` build_sector_rs_provider)으로 들어간다. 국면·변동성은 §5-3 사이징 곱수 `final_mult = clamp(rr × grade × vol × regime × overheat, 0.25, 2.0)`(plan.rs 152–194행, regime 돌파형 bear 0.6·sideways 0.8, 그 밖 bear 0.8·sideways 0.9)로 **진입 수량**에 들어간다. 무장·트리거 조건에는 쓰이지 않는다. C3 프로필만 축 없이 사이징한다. (c2 정정) | rg 소비처, plan.rs |
 | F8 | 장 마감 뒤 부팅에서 시나리오가 붙은 후보는 1,691건 중 1건이다(사실 묶음 경계 의존). 고칠 코드는 c2-hot 에 있고 빌드 대기다. | `docs/research/2026-10-12-system-audit-strategy-path.md` §2 #7 |
 | F9 | US 는 WS 20종목만 판단할 수 있다(REST M1 DEGRADED). | 같은 감사 #9, 결정 e 대기 |
 | F10 | KR D1 이 다음 날 08:15 에 들어오는 것은 다음 장 시작(09:00) 전이라서, 스윙 발굴에는 큰 손실이 아니다. 손실이 큰 곳은 F3(장중 판단 지연)과 F1(장중 발굴 없음)이다. | lake D1 세대 시각 |
 
 ## 1. 계층
 
-- **L0 상위 방향(종목·시장)**: W1·D1 시장 구조(`structure::market_structure` HH/HL·LL/LH), 시장 국면(`regime.rs`), 섹터 상대강도 순위(`sector_rs.rs`), 시장 폭(`market_breadth.rs`). 출력은 **플레이북 자격 태그**다(곱수가 아니다). v0 에서는 모든 결정에 태그로 기록만 하고 게이트로 쓰지 않는다. 전방 측정 뒤 게이트로 바꾼다.
-- **L1 다중 TF 존 겹침**: 새 사실 `STRUCTURE.CONFLUENCE` 를 둔다. `level_map`(W1·D1·H1)·`key_levels`·`zones`·`fvg`·`swings`·이동평균을 합친 가격 띠다. 띠마다 겹친 근거 수, TF 별 근거, 마지막 시험 시각, 깨짐 여부를 담는다. 순수 커널은 stock-data 에, 사실 생산자는 derive.rs 에 둔다. 플레이북 공장이 E 띠와 X 를 여기서 읽는다.
+- **L0 상위 방향(종목·시장)**: W1·D1 시장 구조(`structure::market_structure` HH/HL·LL/LH), 시장 국면(`regime.rs`), 섹터 상대강도 순위(`sector_rs.rs`), 시장 폭(`market_breadth.rs`). 출력은 **플레이북 자격 태그**다(곱수가 아니다). v0 에서는 태그로 기록만 하고 게이트로 쓰지 않는다. 전방 측정 뒤 게이트로 바꾼다. 이미 사이징에 들어가 있는 regime·vol 곱수(F7)와는 별개다. L0 태그는 수량을 바꾸지 않는다. 기존 곱수의 감액분(bear 0.6 등)이 §2-1 '측정 근거 없는 겹겹 감액 금지'에 맞는지는 정민님 결정 h(MacroDial·RR 감액)와 함께 따로 다룬다. 이 명세에서는 바꾸지 않는다.
+- **L1 다중 TF 존 겹침**: 새 사실 `STRUCTURE.CONFLUENCE` 를 둔다. 새로 짜지 않고, 기존 `screen::confluence::level_confluence`·`screen/setups.rs` 의 존 규칙을 W1·D1·H1 로 넓힌다. `level_map`·`key_levels`·`zones`·`fvg`·`swings`·이동평균을 합친 가격 띠다. 띠마다 겹친 근거 수, TF 별 근거, 마지막 시험 시각, 깨짐 여부를 담는다. 순수 커널은 stock-data 에, 사실 생산자는 derive.rs 에 둔다. 플레이북 공장이 E 띠와 X 를 여기서 읽는다.
 - **L2 플레이북**: 검색식 계열마다 공장·트리거·확인·관리를 따로 둔다(§2).
 - **L3 판단 지연 제거**: HOT 후보는 M1 완료봉마다 가격 조건을 판단한다. 확인 TF 는 M5(M1 롤업)다. 발굴 틱에 시나리오를 붙인다. ARMED 가 되면 WS 로 올린다(PENDING_ENTRY 경로 재사용). 결정마다 지연(사실 시각 → 결정 → 주문)을 기록한다.
 - **L4 밀착 감시**: 후보는 세션을 넘어 계속 추적한다(TTL 안). 단독 수집기는 러너와 무관하게 돈다. 각 후보가 다음 판단을 못 받는 이유(NOT_READY·unfed·STALE)를 후보마다 사실로 남긴다.
@@ -75,7 +75,7 @@
 | WP | 담당 | 내용 | 의존 |
 |---|---|---|---|
 | WP1 | c2 | c2-hot 빌드·시험: 발굴 틱 시나리오 부착·HOT 순위·문구·run 봉인(SB-33) | 없음(코드 준비됨) |
-| WP2 | c2 | 트리거 가격 조건을 HOT 후보의 M1 완료봉으로 바꾼다. 확인 TF 는 M5 롤업이다. `anticipatory_observation_tf` 계약 갱신(v1.2 의 '전 유니버스 M1 불필요'는 HOT 한정이므로 유지). 결정 지연 필드 추가 | WP1 |
+| WP2 | c2 | **배관만**. 새 패키지 버전의 entry 에 키 둘을 둔다: `entry.price_tf = "M1"`(가격 조건) · `entry.confirm_tf = "M5"`(확인 커널 입력, M1 롤업). `entry.trigger_tf` 는 관리 격자 TF 로 의미를 좁힌다(스윙 M15). `anticipatory_observation_tf = trigger_tf` 는 그대로다. 컴파일 규칙: price_tf ≤ trigger_tf, confirm_tf 는 price_tf 의 배수이면서 ≤ trigger_tf. M1·M5 lane 은 HOT 후보에만 둔다(bar_lanes 에 M5 추가, OHLCV.M5 바인딩·신선도, deploy init·shadow_config 골든). 지연 필드 `fact_at_ns`·`decided_at_ns`·`order_at_ns` 는 CAPITAL_DECISION·no-trade(record_json 옵션 필드)·Armed/EntryIntent 링크에 넣는다. 조건 의미 변경은 WP3 에서 패키지 새 버전과 함께 한다. 옛 버전은 M15 의미 그대로 | WP1 |
 | WP3 | 02 = 커널, c2 = 러너 쪽 | 02: `stock_data::confirm` 순수 커널(M5 롤업은 `resample` 재사용, reclaim·higher_low·failed_breakout·retest_hold·volume_climax)과 골든(합성 + 10-12 KR M1 실표본), 서명과 문서를 먼저 낸다. c2: 공장 V2 4변형 + 플레이북 트리거 표 + 패키지 새 버전(S03S·S04·S04R·S06·S09·S10) | 커널은 의존 없음, 러너 쪽은 WP2 |
 | WP4 | af | `STRUCTURE.CONFLUENCE` 커널·사실 생산자(W1·D1·H1) + §4 호가·체결 사실(HOT·WS) | 병렬 가능 |
 | WP5 | 02 | 장중 발굴 원천 확인(KIS 순위 API·수집기) → 스냅샷 lake 적재 → `INTRADAY_MOMENTUM_V1` + S11 패키지 + PM-MOM. 10-12 급등 13종목 재생 측정 | WP2 |
