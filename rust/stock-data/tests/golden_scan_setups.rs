@@ -16,13 +16,20 @@
 //! setup's `X` is the next support's bottom only while the stop its package
 //! plans on it fits the package's cap, else `.3`'s `X` exactly — the frozen
 //! judge holds both branches over the corpus.
+//!
+//! Rule `.6` (STR-32 WP3b, lead 46 2026-10-13): the four A3 bases from the ATR zigzag
+//! (`patterns::bases_v2`) behind the trend template (the double bottom an O'Neil base in an
+//! uptrend). The A3 fixtures were reshaped for it — each keeps its intent and now carries what
+//! `.6` reads that `.4` did not: the volume dry-up (cup handle, flat base's last 10 bars, the W's
+//! lighter second leg), the swing low before the base (flat, double bottom) and the template's 252
+//! bars (flat). The `.3` comparisons the reshaped fixtures no longer make are dropped, each noted.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use stock_data::bar::{Bar, to_f64};
 use stock_data::indicators::wilder_atr;
-use stock_data::screen::patterns::{bases, daily, reversals};
+use stock_data::screen::patterns::{bases_v2, daily};
 use stock_data::screen::pyf::{self, Kind, Ohlcv, SwingParams};
 use stock_data::screen::setups::{
     Archetype, BoxRole, Bucket, CHASE_CAP, GeometryHit, H_ATR, LineRole, OBSERVE_ONLY, Outcome,
@@ -522,9 +529,10 @@ fn path(start: f64, legs: &[(f64, usize)]) -> Vec<f64> {
 
 /// O'Neil's cup with handle in a stage-2 trend: a rise from 50 to the left rim (100, bar 199), a
 /// 50-bar fall to the cup's low (76), a rise to 95 and on to the right rim (99.5, bar 301), a
-/// 7-bar handle down to `handle`, then the judged bar closing at `last` (±1 % wicks). With the
-/// handle at 97 the cup is formed (102 bars, ~25 % deep, the handle in its upper half); at 86 the
-/// handle sits in the lower half and runs too deep — a cup the detector does not form.
+/// 7-bar handle down to `handle` on half volume (rule `.6`'s dry-up), then the judged bar closing
+/// at `last` (±1 % wicks). With the handle at 97 the cup is formed (102 bars, ~25 % deep, the
+/// handle in its upper half); at 86 the handle sits in the lower half and runs too deep — a cup
+/// the detector does not form.
 fn cup(last: f64, handle: f64) -> (Vec<Bar>, Vec<i32>) {
     let mut closes = path(
         50.0,
@@ -537,7 +545,9 @@ fn cup(last: f64, handle: f64) -> (Vec<Bar>, Vec<i32>) {
         ],
     );
     closes.push(last);
-    bars_from(&rows_of(&closes, 0.01, |_| V))
+    bars_from(&rows_of(&closes, 0.01, |i| {
+        if (302..=308).contains(&i) { 0.5 * V } else { V }
+    }))
 }
 
 /// Minervini's VCP in a stage-2 trend: a rise to 100, then three contractions — 25 %, 14 %, 9 % —
@@ -564,12 +574,22 @@ fn vcp(dry: bool) -> (Vec<Bar>, Vec<i32>) {
     ))
 }
 
-/// O'Neil's W: a rise to 100, the first bottom, the middle peak, the second bottom (within 1 % of
-/// the first) and a rally back toward the peak (judged, ±1 % wicks).
+/// O'Neil's W as a base in an uptrend (rule `.6`): a dip from 55 to 45 (the swing low the ≥ 30 %
+/// prior advance is read from), a rise to 100, the first bottom, the middle peak, the second
+/// bottom (within 1 % of the first — under it, a recorded shakeout) on 60 % volume, and a rally
+/// back toward the peak (judged, ±1 % wicks).
 fn double_bottom(legs: &[(f64, usize)]) -> (Vec<Bar>, Vec<i32>) {
-    let mut all = vec![(100.0, 199)];
+    let mut all = vec![(45.0, 10), (100.0, 199)];
     all.extend_from_slice(legs);
-    bars_from(&rows_of(&path(50.0, &all), 0.01, |_| V))
+    let middle = 10 + 199 + legs[0].1 + legs[1].1;
+    let second = middle + legs[2].1;
+    bars_from(&rows_of(&path(55.0, &all), 0.01, |i| {
+        if (middle..=second).contains(&i) {
+            0.6 * V
+        } else {
+            V
+        }
+    }))
 }
 
 /// A W about 22 % deep from its left high.
@@ -586,17 +606,25 @@ fn high_tight_flag_breakout() -> (Vec<Bar>, Vec<i32>) {
     bars_from(&rows_of(&closes, 0.01, |_| V))
 }
 
-/// O'Neil's flat base broken out on the judged bar: a rise from 50 to 79 over 100 bars, a 25-bar
-/// base swinging between about 69 and 80 (14 % deep), then the judged bar closing at 82 — inside
-/// the 3 % chase cap, its high taking the base plus that bar past 15 %.
+/// O'Neil's flat base broken out on the judged bar (rule `.6`): a dip from 60 to 50 (the swing low
+/// of the prior advance), a 220-bar rise to 80 (the template's year of bars), a 30-bar base from
+/// that top swinging between about 72 and 79.5 (about 12 % deep) with its last 10 bars on half
+/// volume (the dry-up), then the judged bar closing at 82 — over the top, inside the 3 % chase cap.
 fn flat_base_breakout() -> (Vec<Bar>, Vec<i32>) {
-    let mut closes = path(50.0, &[(79.0, 99)]);
+    let mut closes = path(60.0, &[(50.0, 10), (80.0, 220)]);
     closes.extend([
-        79.0, 76.0, 72.5, 69.7, 72.0, 76.5, 79.5, 77.0, 73.0, 70.5, 72.5, 76.0, 79.0, 79.5, 76.5,
-        73.0, 70.0, 73.5, 77.0, 79.0, 79.5, 77.0, 74.0, 72.0, 75.0,
+        76.5, 74.0, 72.0, 73.5, 76.0, 78.5, 79.5, 77.0, 74.5, 72.5, 74.0, 76.5, 78.0, 79.0, 77.5,
+        75.0, 73.0, 74.0, 76.0, 77.5, 78.5, 78.0, 77.0, 76.5, 77.0, 77.5, 78.0, 77.5, 78.0, 78.5,
     ]);
     closes.push(82.0);
-    bars_from(&rows_of(&closes, 0.01, |_| V))
+    let n = closes.len();
+    bars_from(&rows_of(&closes, 0.01, |i| {
+        if (n - 11..=n - 2).contains(&i) {
+            0.5 * V
+        } else {
+            V
+        }
+    }))
 }
 
 /// A rise from 50 to 100 over 230 bars (close over MA200), a wide prior bar (low 94.00), then a
@@ -654,7 +682,8 @@ fn template_passes(bars: &[Bar]) -> bool {
 
 #[test]
 fn rule_five_keeps_rule_three_s_pairs() {
-    assert_eq!(SETUP_RULE, "scan-setups.2026-10-12.5");
+    // Rule `.6` keeps `.5`'s (and `.3`'s) pairs and order; only the A3 definitions moved.
+    assert_eq!(SETUP_RULE, "scan-setups.2026-10-13.6");
     assert_eq!(rule_3::SETUP_RULE, "scan-setups.2026-10-11.3");
     let now: Vec<(&str, &str)> = SETUP_TIMINGS.iter().map(|(s, t)| (*s, t.code())).collect();
     let then: Vec<(&str, &str)> = rule_3::SETUP_TIMINGS
@@ -1294,42 +1323,43 @@ fn definitions_hold_on_the_corpus() {
                         assert_eq!(r.state.label(), "in_box", "{what}");
                     }
                 }
+                // Rule `.6`: the A3 bases are `bases_v2`'s on the structure before the judged bar.
                 "A3_CUP_HANDLE" => {
-                    let v = bases::detect_cup_handle(&o[..t]).expect("judged before t");
-                    assert!(
-                        v.is_cup_handle
-                            && v.cup_bars >= 35
-                            && v.cup_depth <= 0.33
-                            && v.handle_bars >= 5,
-                        "{what}: {v:?}"
-                    );
+                    let v = bases_v2::cup_with_handle(&o[..t]).expect("formed before t");
                     assert_eq!(
                         (h.entry, h.invalidation),
-                        (v.pivot_price, v.handle_low),
+                        (v.pivot, v.invalidation),
                         "{what}"
                     );
+                    assert!(template, "{what}: the trend template");
                 }
                 "A3_VCP" => {
-                    let v = bases::detect_vcp(&o).expect("judged");
-                    assert!(v.is_vcp, "{what}: {v:?}");
-                    assert_eq!(
-                        (h.entry, Some(h.invalidation)),
-                        (v.pivot_price, v.last_contraction_low),
-                        "{what}"
-                    );
-                }
-                "A3_DOUBLE_BOTTOM" => {
-                    let d = reversals::detect_double_bottom_full(&o).expect("judged");
-                    assert!(d.reversal.reasons.is_empty(), "{what}: {d:?}");
-                    let left = d.left_high.expect("a left high");
-                    assert!((left - d.reversal.support) / left <= 0.30, "{what}");
+                    let v = bases_v2::vcp(&o[..t]).expect("formed before t");
                     assert_eq!(
                         (h.entry, h.invalidation),
-                        (d.reversal.resistance, d.reversal.support),
+                        (v.pivot, v.invalidation),
+                        "{what}"
+                    );
+                    assert!(template, "{what}: the trend template");
+                }
+                "A3_DOUBLE_BOTTOM" => {
+                    let closes: Vec<f64> = o[..=t].iter().map(|b| b.close).collect();
+                    let v = bases_v2::double_bottom(&o[..t], &closes).expect("formed before t");
+                    assert_eq!(
+                        (h.entry, h.invalidation),
+                        (v.pivot, v.invalidation),
                         "{what}"
                     );
                 }
-                "A3_FLAT_BASE" => assert_eq!(h.entry, max_h(t - 25, t - 1), "{what}"),
+                "A3_FLAT_BASE" => {
+                    let v = bases_v2::flat_base(&o[..t]).expect("formed before t");
+                    assert_eq!(
+                        (h.entry, h.invalidation),
+                        (v.pivot, v.invalidation),
+                        "{what}"
+                    );
+                    assert!(template, "{what}: the trend template");
+                }
                 "A4_TIGHT_AFTER_MOVE" => {
                     assert_eq!(h.entry, max_h(t - 10, t - 1), "{what}");
                     let range = |a: usize, b: usize| max_h(a, b) - min_l(a, b);
@@ -1591,10 +1621,11 @@ fn c6_needs_a_stated_money_floor() {
     assert!(!c6(Some(f64::MAX)), "a floor the surge does not clear");
 }
 
-/// The A3 bases emit only when formed (`rule-4-definitions.md` 2-2, audit (a)1): the formed cup,
-/// VCP and double bottom fire; their twins that are only near the pivot — a handle in the cup's
-/// lower half, contractions without the volume dry-up, a W past 30 % deep — were `.3` hits and
-/// are none now. The VCP's X is its last contraction's low, over `.3`'s base low (audit (a)3).
+/// The A3 bases emit only when formed (`rule-4-definitions.md` 2-2, audit (a)1; rule `.6`): the
+/// formed cup, VCP and double bottom fire; their twins that are only near the pivot — a handle in
+/// the cup's lower half, contractions without the volume dry-up, a W past 33 % deep — are none.
+/// The cup's and the VCP's twins were `.3` hits; the reshaped W (rule `.6`) is no longer compared
+/// with `.3`. The VCP's X is its last contraction's low, over `.3`'s base low (audit (a)3).
 #[test]
 fn a3_bases_emit_only_when_formed() {
     let now = |(bars, days): &(Vec<Bar>, Vec<i32>), setup: &str| -> Vec<SetupHit> {
@@ -1620,11 +1651,13 @@ fn a3_bases_emit_only_when_formed() {
     ] {
         assert_eq!(now(&formed, setup).len(), 1, "{setup}: formed");
         assert_eq!(now(&near, setup).len(), 0, "{setup}: near only");
-        assert_eq!(
-            then(&near, setup).len(),
-            1,
-            "{setup}: `.3` took the near one"
-        );
+        if setup != "A3_DOUBLE_BOTTOM" {
+            assert_eq!(
+                then(&near, setup).len(),
+                1,
+                "{setup}: `.3` took the near one"
+            );
+        }
     }
     let (v, base) = (
         &now(&vcp(true), "A3_VCP")[0],
@@ -1679,14 +1712,11 @@ fn a_breakout_day_keeps_its_base() {
             .all(|h| h.setup != "A5_HIGH_TIGHT_FLAG")
     );
 
+    // The flat base (rule `.6`'s fixture: a year of bars and a 30-bar base) fires on its breakout
+    // day; `.3`'s lost flat base was the old 25-bar fixture's point and is not compared any more.
     let (bars, days) = flat_base_breakout();
     let now = scan(&bars, &days, FLOOR);
     assert_eq!(fired(&now, "A3_FLAT_BASE"), vec![(Timing::LineCross, true)]);
-    assert!(
-        rule_3::scan(&bars, &days)
-            .iter()
-            .all(|h| h.setup != "A3_FLAT_BASE")
-    );
 }
 
 // ── the geometry and the prefix ──────────────────────────────────────────────
