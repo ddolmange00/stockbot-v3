@@ -35,7 +35,7 @@ use stock_domain::market::MarketId;
 use stock_provider::kis::symbols::to_kis_us;
 
 use crate::error::StreamError;
-use crate::live::session::{DisplaySession, session_of_minute_with_hours};
+use crate::live::session::{DisplaySession, kr_division, session_of_minute_with_hours};
 use crate::tape::{
     KR_BOOK_PATH, KR_BOOK_TR, KR_MINUTE_PATH, KR_MINUTE_TR, MINUTE_SETTLE_NS, QuoteApi,
     US_BOOK_PATH, US_BOOK_TR, US_MINUTE_PATH, US_MINUTE_TR, decimal_at,
@@ -257,6 +257,9 @@ pub fn bars_from_rows_with_hours(
     for row in rows {
         by_ts.entry(row.ts_ns).or_insert(*row);
     }
+    if market == MarketId::Kr && venue == kr_division(DisplaySession::Regular) {
+        relabel_closing_auction(&mut by_ts, &hours_on);
+    }
     let scale = match market {
         MarketId::Kr => KR_SCALE,
         MarketId::Us => US_SCALE,
@@ -302,6 +305,60 @@ pub fn bars_from_rows_with_hours(
         });
     }
     out
+}
+
+/// Minutes after `session_complete` within which a KRX row is the closing
+/// auction's print ([`relabel_closing_auction`]).
+const CLOSING_AUCTION_WINDOW_MIN: u16 = 10;
+
+/// KIS labels some names' KRX closing-auction print a few minutes after the
+/// close instead of at it — measured `153200` (SB-43b, 2026-10-13: the row's
+/// close and volume are Creon's 15:30 bar, and no `153000` row comes beside
+/// it; all 196 such rows in the lake's minute history sit at 15:32).
+/// Classified by its label it would fall after `session_complete` and leave
+/// the regular session without its closing auction. On the KRX (`J`) feed —
+/// nothing else prints there between 15:30 and 15:40; the after-market rows
+/// come from `UN`, which keeps trading — a trade date with no
+/// `session_complete` row has its first row within
+/// [`CLOSING_AUCTION_WINDOW_MIN`] after it moved there. The same rule as the
+/// backfill parser (`stockbot_io.providers.kis_minute.closing_auction_relabel`).
+fn relabel_closing_auction(
+    by_ts: &mut std::collections::BTreeMap<i64, MinuteRow>,
+    hours_on: &impl Fn(NaiveDate) -> Option<stock_data::calendar::SessionHours>,
+) {
+    let mut moves: Vec<(i64, i64, LocalMinute)> = Vec::new();
+    let dates: std::collections::BTreeSet<NaiveDate> =
+        by_ts.values().map(|row| row.trade_date).collect();
+    for date in dates {
+        let Some(hours) = hours_on(date) else {
+            continue;
+        };
+        let close = hours.session_complete.minutes_since_midnight();
+        let mut has_close = false;
+        let mut late: Option<&MinuteRow> = None;
+        for row in by_ts.values().filter(|row| row.trade_date == date) {
+            let minute = row.minute.minutes_since_midnight();
+            if minute == close {
+                has_close = true;
+            } else if minute > close
+                && minute < close + CLOSING_AUCTION_WINDOW_MIN
+                && late.is_none_or(|first| row.ts_ns < first.ts_ns)
+            {
+                late = Some(row);
+            }
+        }
+        if let (false, Some(row)) = (has_close, late) {
+            let shift = i64::from(row.minute.minutes_since_midnight() - close) * MINUTE_NS;
+            moves.push((row.ts_ns, row.ts_ns - shift, hours.session_complete));
+        }
+    }
+    for (from, to, minute) in moves {
+        if let Some(mut row) = by_ts.remove(&from) {
+            row.ts_ns = to;
+            row.minute = minute;
+            by_ts.insert(to, row);
+        }
+    }
 }
 
 /// Book levels a quote carries at most (KRX: 10 a side).
@@ -692,6 +749,76 @@ pub fn kr_anchor_before(ts_ns: i64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn kr_row(hhmmss: &str, price: &str, volume: &str, cumulative: &str) -> serde_json::Value {
+        json!({"stck_bsop_date":"20260821","stck_cntg_hour":hhmmss,"stck_prpr":price,"stck_oprc":price,
+               "stck_hgpr":price,"stck_lwpr":price,"cntg_vol":volume,"acml_tr_pbmn":cumulative})
+    }
+
+    #[test]
+    fn a_closing_auction_labelled_15_32_is_the_regular_close_on_the_krx_feed_only() {
+        // 293780 2026-08-21 (SB-43b): KIS gave the closing auction at 15:32;
+        // Creon's 15:30 bar is 6,800 x 10,005 (the minute history: 10,001).
+        let body = json!({"output2": [
+            kr_row("153200", "6800", "10001", "1000000000"),
+            kr_row("151900", "5990", "336", "931993280"),
+            kr_row("151800", "5990", "100", "929980640")
+        ]});
+        let rows = kr_rows(&body);
+        let later = local_ns(MarketId::Kr, "20260821", "200000").expect("instant");
+        let regular = bars_from_rows(
+            MarketId::Kr,
+            "293780",
+            "J",
+            &[DisplaySession::Regular],
+            &rows,
+            later,
+            |_| false,
+        );
+        let last = regular.last().expect("bars");
+        let at_15_30 = local_ns(MarketId::Kr, "20260821", "153000").expect("instant");
+        assert_eq!(
+            (last.ts_ns, last.close, last.volume),
+            (at_15_30, 6800, 10001)
+        );
+        assert_eq!(regular.len(), 3);
+        // The consolidated feed keeps trading after 15:30: nothing moves there.
+        let after = bars_from_rows(
+            MarketId::Kr,
+            "293780",
+            "UN",
+            &[DisplaySession::After],
+            &rows,
+            later,
+            |_| false,
+        );
+        let at_15_32 = local_ns(MarketId::Kr, "20260821", "153200").expect("instant");
+        assert_eq!(
+            after.iter().map(|b| b.ts_ns).collect::<Vec<_>>(),
+            vec![at_15_32]
+        );
+        // A day with its 15:30 row keeps a later row where it is.
+        let body = json!({"output2": [
+            kr_row("153200", "6800", "5", "1000034000"),
+            kr_row("153000", "6800", "10001", "1000000000"),
+            kr_row("151900", "5990", "336", "931993280")
+        ]});
+        let rows = kr_rows(&body);
+        let regular = bars_from_rows(
+            MarketId::Kr,
+            "293780",
+            "J",
+            &[DisplaySession::Regular],
+            &rows,
+            later,
+            |_| false,
+        );
+        assert_eq!(
+            regular.last().map(|b| (b.ts_ns, b.volume)),
+            Some((at_15_30, 10001))
+        );
+        assert_eq!(regular.len(), 2);
+    }
 
     #[test]
     fn a_forming_domestic_minute_counts_only_once_it_printed() {
