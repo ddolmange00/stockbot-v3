@@ -469,6 +469,21 @@ fn calendar() -> Arc<dyn MarketCalendar + Send + Sync> {
     Arc::new(TradingDaySet::kr(open, (first, last), "inputs-test-v1").expect("calendar"))
 }
 
+/// The `n` sessions of the test calendar through `day`, oldest first (the gate's 20-session mean).
+fn sessions_through(day: &str, n: usize) -> Vec<String> {
+    let calendar = calendar();
+    let mut out = vec![date(day)];
+    while out.len() < n {
+        let before = stock_host::composition::liquidity_floor::previous_session(
+            calendar.as_ref(),
+            *out.last().expect("a session"),
+        )
+        .expect("a session before");
+        out.push(before);
+    }
+    out.into_iter().rev().map(|day| day.to_string()).collect()
+}
+
 /// A completed `D1` bar of `instrument` on `day`, its traded value `turnover`.
 fn bar(instrument: &str, day: &str, turnover: Option<i64>) -> NormalizedFact {
     let calendar = calendar();
@@ -504,8 +519,8 @@ fn bar(instrument: &str, day: &str, turnover: Option<i64>) -> NormalizedFact {
 }
 
 /// The detection's session and the instruments the gate is asked about:
-/// `(ticker, cap, traded value)` — a narrow universe, so the floor is the
-/// fixed 50억 the reading states.
+/// `(ticker, cap, traded value)` — the floor is the owner's fixed 10억 (2026-10-12) whatever the
+/// narrow universe's samples say; the cap floor is 500억.
 const DETECTED: &str = "2026-09-21";
 const BIG: &str = "KRX:000100";
 const SMALL: &str = "KRX:000200";
@@ -535,17 +550,20 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
     let traded = [
         (BIG, Some(6_000_000_000)),
         (SMALL, Some(6_000_000_000)),
-        (THIN, Some(4_000_000_000)),
+        (THIN, Some(900_000_000)),
         (NO_VALUE, None),
         (WARNED, Some(6_000_000_000)),
         (CLEAN, Some(6_000_000_000)),
     ];
-    for (ticker, turnover) in traded {
-        let fact = bar(ticker, DETECTED, turnover);
-        let at = fact.ingested_at_ns;
-        store.admit(&d1, &fact, at).expect("admitted");
+    // Twenty sessions of each (owner 2026-10-13: the gate reads the 20-session mean).
+    for day in sessions_through(DETECTED, 20) {
+        for (ticker, turnover) in traded {
+            let fact = bar(ticker, &day, turnover);
+            let at = fact.ingested_at_ns;
+            store.admit(&d1, &fact, at).expect("admitted");
+        }
     }
-    let cap = |ticker: &str| if ticker == SMALL { 5e10 } else { 2e11 };
+    let cap = |ticker: &str| if ticker == SMALL { 4e10 } else { 2e11 };
     let refs = ReferenceBook::from_rows(
         tickers
             .iter()
@@ -580,8 +598,8 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
     let session = date(DETECTED);
     let mut judge = |ticker: &str| gate.judge(&gate_inputs, ticker, session, at);
 
-    assert_eq!(judge(BIG), Ok(()));
-    let (code, detail) = judge(SMALL).expect_err("under 1,000억");
+    assert_eq!(judge(BIG), Ok(20), "judged on the 20-session mean");
+    let (code, detail) = judge(SMALL).expect_err("under 500억");
     assert_eq!(code, "BELOW_MARKET_CAP", "{detail}");
     // It names the market-cap line, not the liquidity floor beside it.
     assert!(detail.contains("< 100000000000"), "{detail}");
@@ -590,11 +608,15 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
     let (code, detail) = judge(THIN).expect_err("under the floor");
     assert_eq!(code, "BELOW_LIQUIDITY", "{detail}");
     assert!(
-        detail.contains("fixed_fallback"),
+        detail.starts_with("20세션 평균 대금 9.0억 < 10억")
+            && detail.contains("TURNOVER_MEAN_N:20")
+            && detail.contains("owner_fixed_10eok")
+            && detail.contains(stock_strategy::universe::KR_UNIVERSE_RULE),
         "the floor read says what it is: {detail}"
     );
     let (code, detail) = judge(NO_VALUE).expect_err("no official traded value");
     assert_eq!(code, "NOT_READY", "{detail}");
+    assert!(detail.starts_with("TURNOVER_HISTORY_SHORT:0"), "{detail}");
     let (code, detail) = judge(WARNED).expect_err("designated");
     assert_eq!(code, "DESIGNATED", "{detail}");
     assert!(detail.starts_with("INVEST_WARNING"), "{detail}");
@@ -631,7 +653,16 @@ fn a_kr_bar_without_its_traded_value_reads_the_official_one_beside_it() {
         .with_calendar(calendar.clone())
         .expect("calendar");
     let d1 = CapabilityId("OHLCV.D1".into());
-    for (ticker, turnover) in [(OFFICIAL, None), (OWN, Some(4_000_000_000))] {
+    // Nineteen earlier sessions of each bar's own value, then the judged one.
+    let days = sessions_through(DETECTED, 20);
+    for day in &days[..19] {
+        for (ticker, turnover) in [(OFFICIAL, 6_000_000_000), (OWN, 900_000_000)] {
+            let fact = bar(ticker, day, Some(turnover));
+            let at = fact.ingested_at_ns;
+            store.admit(&d1, &fact, at).expect("admitted");
+        }
+    }
+    for (ticker, turnover) in [(OFFICIAL, None), (OWN, Some(900_000_000))] {
         let fact = bar(ticker, DETECTED, turnover);
         let at = fact.ingested_at_ns;
         store.admit(&d1, &fact, at).expect("admitted");
@@ -677,21 +708,83 @@ fn a_kr_bar_without_its_traded_value_reads_the_official_one_beside_it() {
     let mut gate = UniverseGate::default();
     let session = date(DETECTED);
 
-    let (code, detail) = gate
-        .judge(&gate_inputs, OFFICIAL, session, knowable - 1)
-        .expect_err("the official value is not yet knowable");
-    assert_eq!(code, "NOT_READY", "{detail}");
+    // Before the judged session's official value is knowable the mean is of the 19 known
+    // sessions (n ≥ 5, lead 46 2026-10-13); once knowable, of all 20.
+    assert_eq!(
+        gate.judge(&gate_inputs, OFFICIAL, session, knowable - 1),
+        Ok(19)
+    );
     assert_eq!(
         gate.judge(&gate_inputs, OFFICIAL, session, knowable),
-        Ok(())
+        Ok(20)
     );
-    // The bar's own 40억 is under the fixed 50억 floor; the book's 70억 is
+    // The bar's own 9억 is under the owner's fixed 10억 floor (2026-10-12); the book's 70억 is
     // not read.
     let (code, detail) = gate
         .judge(&gate_inputs, OWN, session, knowable)
         .expect_err("its own value is under the floor");
     assert_eq!(code, "BELOW_LIQUIDITY", "{detail}");
-    assert!(detail.starts_with("LIQUIDITY 4000000000 <"), "{detail}");
+    assert!(
+        detail.starts_with("20세션 평균 대금 9.0억 < 10억"),
+        "{detail}"
+    );
+}
+
+/// Owner 2026-10-13 05:0x (review A A3-1) and lead 46: the floor reads the mean official traded
+/// value of the known sessions among the last 20 (5 at least) — a 12-session listing whose day
+/// before the move traded 0.8억 but whose 12 sessions average 15억 is in the universe, judged on
+/// 12 (`TURNOVER_MEAN_N:12`); the one-day reading left the 10-12 movers out.
+#[test]
+fn a_dry_day_before_a_move_keeps_a_name_whose_mean_passes() {
+    const DRY: &str = "KRX:000610";
+    let lake = Lake::new();
+    let ids = kr_status::list_tickers(&lake.canonical, &[DRY], kst("2025-01-02", 9, 0));
+    kr_status::observe(
+        &lake.features,
+        &[(ids[DRY].as_str(), kr_status::CLEAR.map(Some))],
+        kst(DETECTED, 7, 40),
+    );
+    let inputs = lake.inputs(kst(DETECTED, 20, 0));
+    let calendar = calendar();
+    let mut store = BarStore::from_capabilities(&builtin())
+        .with_calendar(calendar.clone())
+        .expect("calendar");
+    let d1 = CapabilityId("OHLCV.D1".into());
+    let days = sessions_through(DETECTED, 12);
+    for (at, day) in days.iter().enumerate() {
+        // 11 sessions of 16.29억, the judged one 0.8억: a mean of 15.0억 over 12.
+        let turnover = if at == 11 { 80_000_000 } else { 1_629_090_909 };
+        let fact = bar(DRY, day, Some(turnover));
+        let admitted = fact.ingested_at_ns;
+        store.admit(&d1, &fact, admitted).expect("admitted");
+    }
+    let refs = ReferenceBook::from_rows(vec![(
+        MarketId::Kr,
+        DRY.to_string(),
+        ReferenceFact {
+            source: ReferenceSource::KrxOpenapiDaily,
+            as_of: date(DETECTED),
+            revision: 0,
+            knowable_ns: kst(DETECTED, 16, 0),
+            sector: None,
+            market_cap: Some(8e10),
+        },
+    )]);
+    let none = DailyValueBook::default();
+    let universe = vec![DRY];
+    let gate_inputs = GateInputs {
+        bars: &store,
+        refs: &refs,
+        lake: &inputs,
+        values: &none,
+        calendar: calendar.as_ref(),
+        universe: &universe,
+    };
+    assert_eq!(
+        UniverseGate::default().judge(&gate_inputs, DRY, date(DETECTED), kst(DETECTED, 19, 0)),
+        Ok(12),
+        "admitted on its 12 sessions' mean (TURNOVER_MEAN_N:12)"
+    );
 }
 
 // ── the 300 s poll in A11 and §7-1 ⑤ ───────────────────────────────────────
@@ -1355,8 +1448,8 @@ fn publish_select(lake: &Lake, cutoff_ns: i64, run_ns: i64, rows: &[Select<'_>])
 #[test]
 fn the_selection_quality_is_read_whole_for_the_session_or_unknown() {
     use stock_strategy::candidate_tags::{
-        SELECT_QUALITY_HIGH_VALUE, SELECT_QUALITY_JUDGED, SELECT_QUALITY_TREND_CASH, SelectReading,
-        select_tags,
+        D3Filter, SELECT_QUALITY_HIGH_VALUE, SELECT_QUALITY_JUDGED, SELECT_QUALITY_TREND_CASH,
+        SelectReading, select_tags,
     };
 
     let lake = Lake::new();
@@ -1435,6 +1528,7 @@ fn the_selection_quality_is_read_whole_for_the_session_or_unknown() {
             session,
             rule_a: Some(true),
             rule_b: Some(false),
+            d3f: D3Filter::default(),
         }
     );
     let tags = select_tags(&a);
@@ -1451,6 +1545,7 @@ fn the_selection_quality_is_read_whole_for_the_session_or_unknown() {
             session,
             rule_a: None,
             rule_b: Some(true),
+            d3f: D3Filter::default(),
         }
     );
     let tags = select_tags(&missing_a);
@@ -1472,6 +1567,7 @@ fn the_selection_quality_is_read_whole_for_the_session_or_unknown() {
             session,
             rule_a: None,
             rule_b: None,
+            d3f: D3Filter::default(),
         }
     );
     assert_eq!(select_tags(&outside).present, vec![SELECT_QUALITY_JUDGED]);
@@ -1537,7 +1633,191 @@ fn the_selection_quality_is_read_whole_for_the_session_or_unknown() {
             session,
             rule_a: Some(false),
             rule_b: None,
+            d3f: D3Filter::default(),
         }
     );
     assert_eq!(read(&inputs, MarketId::Kr, "005930", at, "2026-10-06"), a);
+}
+
+/// The D3 filter rows of one `screen-inputs` select run (SB-16): `session` and the two rules, then
+/// `d3f_hit` · `dd756` · `op_profit_pos` — each `None` = a `MISSING` row, `skip` = no row at all.
+struct SelectD3<'a> {
+    code: &'a str,
+    session: i64,
+    hit: Option<i64>,
+    dd756: Option<f64>,
+    op_pos: Option<i64>,
+    skip: bool,
+}
+
+fn publish_select_d3(lake: &Lake, cutoff_ns: i64, run_ns: i64, rows: &[SelectD3<'_>]) {
+    let resolve = stock_analysis::adjust_check::master_lookup(&lake.canonical, MarketId::Kr, "kis")
+        .expect("the master");
+    let mut out = Vec::new();
+    for row in rows {
+        let id = resolve(row.code, cutoff_ns).expect("listed");
+        let fid = |name: &str| format!("scrin_select__{name}");
+        out.push(OwnedFeature::qty(
+            &id,
+            cutoff_ns,
+            fid("session"),
+            row.session,
+            run_ns,
+            "HEALTHY",
+        ));
+        for name in ["rule_a_trend_cash", "rule_b_high_value"] {
+            out.push(OwnedFeature::qty(
+                &id,
+                cutoff_ns,
+                fid(name),
+                0,
+                run_ns,
+                "HEALTHY",
+            ));
+        }
+        if row.skip {
+            continue;
+        }
+        for (name, value) in [("d3f_hit", row.hit), ("op_profit_pos", row.op_pos)] {
+            out.push(match value {
+                Some(v) => OwnedFeature::qty(&id, cutoff_ns, fid(name), v, run_ns, "HEALTHY"),
+                None => OwnedFeature::missing(&id, cutoff_ns, fid(name), "QTY", run_ns),
+            });
+        }
+        out.push(match row.dd756 {
+            Some(v) => OwnedFeature::stat(&id, cutoff_ns, fid("dd756"), v, run_ns, "HEALTHY"),
+            None => OwnedFeature::missing(&id, cutoff_ns, fid("dd756"), "STAT", run_ns),
+        });
+    }
+    commit_features(
+        &lake.features,
+        out,
+        |row| {
+            Ok(instrument_features_segment(
+                MarketId::Kr,
+                "scrin_select",
+                &month_of(row.ts_ns)?,
+            ))
+        },
+        "fixture",
+        &["fixture".to_string()],
+        false,
+    )
+    .expect("d3 run");
+}
+
+/// SB-16: the D3 filter is read from the same run as the selection rules — a hit on either leg, a
+/// clear filter, a `MISSING` leg, and a run without the fields (an undecided filter, the rules still
+/// judged — never an error); its tags follow (observation only).
+#[test]
+fn the_d3_filter_is_read_with_the_selection_run() {
+    use stock_strategy::candidate_tags::{
+        D3_FILTER_DD756_DEEP, D3_FILTER_HIT, D3_FILTER_JUDGED, D3_FILTER_OPERATING_LOSS, D3Filter,
+        SelectReading, d3_filter_tags,
+    };
+
+    let lake = Lake::new();
+    kr_status::list_tickers(
+        &lake.canonical,
+        &["005930", "000660", "000990", "000770"],
+        kst("2025-01-02", 9, 0),
+    );
+    let session = date("2026-10-13");
+    let cutoff = kst("2026-10-14", 6, 0);
+    let run = kst("2026-10-14", 6, 40);
+    publish_select_d3(
+        &lake,
+        cutoff,
+        run,
+        &[
+            SelectD3 {
+                code: "005930",
+                session: 20_261_013,
+                hit: Some(1),
+                dd756: Some(-0.61),
+                op_pos: Some(1),
+                skip: false,
+            },
+            SelectD3 {
+                code: "000660",
+                session: 20_261_013,
+                hit: Some(0),
+                dd756: Some(-0.20),
+                op_pos: Some(1),
+                skip: false,
+            },
+            SelectD3 {
+                code: "000990",
+                session: 20_261_013,
+                hit: None,
+                dd756: Some(-0.20),
+                op_pos: None,
+                skip: false,
+            },
+            SelectD3 {
+                code: "000770",
+                session: 20_261_013,
+                hit: None,
+                dd756: None,
+                op_pos: None,
+                skip: true,
+            },
+        ],
+    );
+    let inputs = lake.inputs(kst("2026-10-14", 8, 0));
+    let at = run + FEATURE_ADMISSION_DELAY_NS;
+    let d3 = |ticker: &str| match inputs.select_quality(MarketId::Kr, ticker, at, session) {
+        SelectReading::Judged {
+            d3f,
+            rule_a,
+            rule_b,
+            ..
+        } => {
+            assert_eq!(
+                (rule_a, rule_b),
+                (Some(false), Some(false)),
+                "{ticker}: rules still judged"
+            );
+            d3f
+        }
+        other => panic!("{ticker}: judged expected, {other:?}"),
+    };
+    assert_eq!(
+        d3("005930"),
+        D3Filter {
+            hit: Some(true),
+            dd756_deep: Some(true),
+            operating_loss: Some(false)
+        }
+    );
+    assert_eq!(
+        d3("000660"),
+        D3Filter {
+            hit: Some(false),
+            dd756_deep: Some(false),
+            operating_loss: Some(false)
+        }
+    );
+    assert_eq!(
+        d3("000990"),
+        D3Filter {
+            hit: None,
+            dd756_deep: Some(false),
+            operating_loss: None
+        }
+    );
+    assert_eq!(d3("000770"), D3Filter::default());
+
+    let tags = d3_filter_tags(&inputs.select_quality(MarketId::Kr, "005930", at, session));
+    assert_eq!(
+        tags.present,
+        vec![D3_FILTER_DD756_DEEP, D3_FILTER_HIT, D3_FILTER_JUDGED]
+    );
+    let tags = d3_filter_tags(&inputs.select_quality(MarketId::Kr, "000770", at, session));
+    assert!(tags.present.is_empty());
+    assert_eq!(tags.undecided.len(), 4);
+    assert!(
+        tags.undecided
+            .contains(&D3_FILTER_OPERATING_LOSS.to_string())
+    );
 }

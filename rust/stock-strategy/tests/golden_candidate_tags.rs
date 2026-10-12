@@ -119,7 +119,7 @@ const RULE_2_FIRED: [&str; 32] = [
 
 /// The registered vocabulary after the two setup families, family by family, in registry
 /// order.
-const TAIL: [(&str, &str); 9] = [
+const TAIL: [(&str, &str); 13] = [
     ("SELECT_QUALITY_JUDGED", "select_quality"),
     ("SELECT_QUALITY_TREND_CASH", "select_quality"),
     ("SELECT_QUALITY_HIGH_VALUE", "select_quality"),
@@ -129,6 +129,10 @@ const TAIL: [(&str, &str); 9] = [
     ("FUNDAMENTALS_JUDGED", "fundamentals"),
     ("FUND_QUALITY_STRONG", "fundamentals"),
     ("SUE_EARNINGS_PREMIUM", "fundamentals"),
+    ("D3_FILTER_JUDGED", "d3_filter"),
+    ("D3_FILTER_HIT", "d3_filter"),
+    ("D3_FILTER_DD756_DEEP", "d3_filter"),
+    ("D3_FILTER_OPERATING_LOSS", "d3_filter"),
 ];
 
 /// The two setup families in registry order, as the vocabulary is built from `stock-data`'s

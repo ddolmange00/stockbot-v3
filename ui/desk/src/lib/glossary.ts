@@ -976,7 +976,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     CORPORATE_ACTION_SUSPECTED: '기업행동 의심',
     PAPER_UNIVERSE_NOT_READY: '모의 유니버스 준비 전',
     PAPER_NOT_TRADABLE: '모의 거래 불가 종목',
-    BELOW_LIQUIDITY: '유동성 하한 미달',
+    BELOW_LIQUIDITY: '20세션 평균 거래대금 하한 미달',
     BELOW_MARKET_CAP: '시총 하한 미달',
     DESIGNATED: '지정 종목',
     NOT_READY: '판정 준비 전',

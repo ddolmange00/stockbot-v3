@@ -1425,6 +1425,11 @@ pub struct TickReport {
     pub lane_faults: Vec<LaneFaultNote>,
     /// Lane faults past common truth's keep bound, counted only.
     pub lane_faults_dropped: usize,
+    /// The KR discoveries the §2 gate admitted this tick, each with the
+    /// sessions its traded value was the mean of (`code` `TURNOVER_MEAN_N`,
+    /// `detail` `TURNOVER_MEAN_N:<n>`; lead 46 2026-10-13 — a new listing is
+    /// judged on fewer than 20; observation `UNIVERSE_ADMITTED`).
+    pub universe_admitted: Vec<UniverseExclusion>,
     /// The KR sessions' X-1 floor readings computed since the last report
     /// (`regular_sessions.rs`): one per session, its basis and what it read,
     /// or why it is not ready.
@@ -1521,6 +1526,7 @@ impl TickReport {
             discovery_faults: Vec::new(),
             lane_faults: Vec::new(),
             lane_faults_dropped: 0,
+            universe_admitted: Vec::new(),
             x1_floors: Vec::new(),
             session_inputs: Vec::new(),
             regular_sessions: Vec::new(),
@@ -4918,10 +4924,10 @@ impl Runner {
                 .get(&instrument)
                 .filter(|fact| fact.at.decision_at_ns() <= now_ns)
                 .map(|fact| fact.family);
-            // The screen's tags and, beside them, the §19 scan setup facts and
-            // the §3-2a selection-quality rules of the screen's as-of session
-            // (`runner_inputs.rs`) — read here only: observation (weight 0), no
-            // decision reads them.
+            // The screen's tags and, beside them, the §19 scan setup facts, the
+            // §3-2a selection-quality rules and the D3 filter (SB-16) of the
+            // screen's as-of session (`runner_inputs.rs`) — read here only:
+            // observation (weight 0), no decision reads them.
             let screen = screen.zip(market).map(|(screen, market)| {
                 let mut tags = stock_strategy::candidate_tags::screen_tags(&screen, family);
                 let session = local_datetime(screen.as_of_bar_ns, market_tz(market)).date_naive();
@@ -4930,11 +4936,11 @@ impl Runner {
                         .lake_inputs
                         .scan_setups(market, &instrument, now_ns, session),
                 ));
-                tags.merge(stock_strategy::candidate_tags::select_tags(
-                    &self
-                        .lake_inputs
-                        .select_quality(market, &instrument, now_ns, session),
-                ));
+                let select = self
+                    .lake_inputs
+                    .select_quality(market, &instrument, now_ns, session);
+                tags.merge(stock_strategy::candidate_tags::select_tags(&select));
+                tags.merge(stock_strategy::candidate_tags::d3_filter_tags(&select));
                 (screen.as_of_bar_ns, tags)
             });
             let reached = Reached {
@@ -7400,7 +7406,16 @@ impl Runner {
                 .universe_gate
                 .judge(&inputs, &instrument, session, at_ns)
             {
-                Ok(()) => kept.push((signal, strategy)),
+                Ok(sessions) => {
+                    report.universe_admitted.push(UniverseExclusion {
+                        instrument,
+                        strategy: strategy.clone(),
+                        session,
+                        code: "TURNOVER_MEAN_N",
+                        detail: format!("TURNOVER_MEAN_N:{sessions}"),
+                    });
+                    kept.push((signal, strategy));
+                }
                 Err((code, detail)) => report.universe_excluded.push(UniverseExclusion {
                     instrument,
                     strategy,
