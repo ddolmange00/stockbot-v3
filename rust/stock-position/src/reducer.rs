@@ -1847,7 +1847,9 @@ fn on_fill(
         // the reservation unknown (its quantities do not move) and emit
         // nothing until an attributed `Reconciled` settles which statement
         // was true.
-        FillVerdict::Conflict { .. } => return on_lost_ack(state),
+        // SB-50: never the unknown-buy carve-out — two statements of one fill
+        // disagree, so no held quantity is confirmed: the lot freezes.
+        FillVerdict::Conflict { .. } => return on_lost_ack(state, None),
         FillVerdict::New => {}
     }
     let scale = state.avg_price().scale();
@@ -1865,7 +1867,7 @@ fn on_fill(
             // because an unattributable sell means broker truth is no longer
             // established — the same condition `LostAck` reports.
             let Some(exit_order) = state.exit_orders().get(order_id) else {
-                return on_lost_ack(state);
+                return on_lost_ack(state, None);
             };
 
             // The order already carries shares reconciliation counted without
@@ -1878,7 +1880,7 @@ fn on_fill(
             // attributed `Reconciled` decides. Applying it and asking later is
             // what sold the same shares twice (`GPT-AUTO-CHECK-8c-0008` P0-1).
             if exit_order.unnamed_filled().raw() > 0 {
-                let (frozen, intents, _) = on_lost_ack(state)?;
+                let (frozen, intents, _) = on_lost_ack(state, None)?;
                 return Ok((
                     frozen.with_pending_fill(fill_id.clone(), facts)?,
                     intents,
@@ -1949,7 +1951,7 @@ fn on_fill(
             // P0-1; the BUY side does the same thing here, and the next
             // attributed `Reconciled` decides it by the same rule.
             if order.unnamed_filled().raw() > 0 {
-                let (frozen, intents, _) = on_lost_ack(state)?;
+                let (frozen, intents, _) = on_lost_ack(state, None)?;
                 return Ok((
                     frozen.with_pending_fill(fill_id.clone(), facts)?,
                     intents,
@@ -2520,7 +2522,7 @@ fn on_reconciled(
                 continue;
             }
             if !counted.contains(fill_id) {
-                return on_lost_ack(state);
+                return on_lost_ack(state, None);
             }
         }
     }
