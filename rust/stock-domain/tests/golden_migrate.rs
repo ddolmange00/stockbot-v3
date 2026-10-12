@@ -2456,13 +2456,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (17, 18),
             (18, 19),
             (19, 20),
-            (20, sqlite::RUNTIME_SCHEMA_VERSION)
+            (20, 21),
+            (21, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 16],
+        vec![5; 17],
         "nothing is published until the whole path commits"
     );
 
