@@ -52,6 +52,7 @@ manifest 의 `id_scheme` 과 generation 의 `source_revisions` 에 있는 `id-sc
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 import sys
 import time
@@ -72,6 +73,7 @@ from ..manifest import (
 )
 from ..normalize.bars import (
     BAR_STATUS_MISSING,
+    MALFORMED_REASON_PREFIX,
     BAR_STATUS_NO_TRADE,
     COVERAGE_SCOPE_ALL,
     BarConflictError,
@@ -590,7 +592,13 @@ def main(
         request = RawRequest(market=market, date_iso=args.date, symbols=symbols)
         try:
             raw = provider.fetch(request)
-            report = provider.normalize_report(raw)
+            # Review E4-3 (lead 46 2026-10-13): one damaged instrument row is that instrument's MISSING
+            # (stated in the lineage, a hole downstream), never the whole day's refusal — the run ends
+            # partial (4) naming it. A provider without the option refuses as before.
+            if "malformed_as_missing" in inspect.signature(provider.normalize_report).parameters:
+                report = provider.normalize_report(raw, malformed_as_missing=True)
+            else:
+                report = provider.normalize_report(raw)
         except (ProviderError, ValueError) as exc:
             token = _token_of(ctx)
             return finish(exit_code=EXIT_PROVIDER, error=f"{type(exc).__name__}: {exc}")
@@ -640,7 +648,11 @@ def main(
             "unresolved_symbols": unresolved,
             "missing_symbols": missing_list,
         }
-        partial = len(report.missing) > args.max_missing
+        malformed = sorted(
+            symbol for symbol, why in report.missing.items() if why.startswith(MALFORMED_REASON_PREFIX)
+        )
+        # A damaged row is partial whatever --max-missing allows: the source sent something broken.
+        partial = len(report.missing) > args.max_missing or bool(malformed)
         if not rows:
             # `--allow-empty` 은 원천이 0행을 준 경우만 받는다 — 심볼 판정 실패·요청 종목 전부 결손은 선언으로
             # 숨기지 않는다(그 둘은 아래 사유로 실패한다).
@@ -755,8 +767,8 @@ def main(
             skipped=conflicts_note,
             gc=gc_report,
             error=(
-                f"결손 {len(report.missing)}개 > --max-missing {args.max_missing} — 커밋은 했다. "
-                "다시 돌리면 받은 종목은 그대로 두고 결손만 채운다"
+                f"결손 {len(report.missing)}개(손상 {len(malformed)}) — --max-missing {args.max_missing}, "
+                "커밋은 했다. 다시 돌리면 받은 종목은 그대로 두고 결손만 채운다"
             )
             if partial
             else None,

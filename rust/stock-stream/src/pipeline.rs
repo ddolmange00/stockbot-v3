@@ -89,7 +89,8 @@
 //!
 //! A row that cannot be built (a price scale that disagrees with itself, a
 //! fractional share count) is counted in [`PipelineCounters::bar_errors`] and
-//! skipped. Only a lake failure stops the caller: losing one second is a data
+//! skipped; so is a print that is no trade (a non-positive price or size, in
+//! [`PipelineCounters::trade_errors`]). Only a lake failure stops the caller: losing one second is a data
 //! gap, losing the writer is a data loss.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -329,6 +330,11 @@ pub struct PipelineCounters {
     pub bars_missing: u64,
     /// Bars that could not be turned into a row; skipped, not fatal.
     pub bar_errors: u64,
+    /// Prints that could not be turned into a trade (a non-positive price or
+    /// size); skipped, not fatal (review E3-1). Absent from a record written
+    /// before it: zero.
+    #[serde(default)]
+    pub trade_errors: u64,
     /// Records whose symbol the master does not map at the print's instant.
     /// No bar is produced for them (fail-honest); they are not zeros.
     pub unresolved: u64,
@@ -1059,6 +1065,15 @@ impl Pipeline {
         }
     }
 
+    /// One print that is no trade (a non-positive price or size): counted and
+    /// skipped — one bad print is not a dead collector (module doc, review
+    /// E3-1). No bar event.
+    fn trade_error(&mut self, err: &impl std::fmt::Display) -> usize {
+        self.counters.trade_errors = self.counters.trade_errors.saturating_add(1);
+        tracing::error!("print skipped: {err}");
+        0
+    }
+
     /// Sends one decoded record to its consumer. Returns the number of bar
     /// events produced.
     fn route(&mut self, record: KisRecord, now_ns: i64) -> Result<usize, StreamError> {
@@ -1067,7 +1082,10 @@ impl Pipeline {
                 if !self.market_matches(frame.market(), frame.instrument_id()) {
                     return Ok(0);
                 }
-                let trade = Trade::try_from(frame.as_ref())?;
+                let trade = match Trade::try_from(frame.as_ref()) {
+                    Ok(trade) => trade,
+                    Err(err) => return Ok(self.trade_error(&err)),
+                };
                 self.feed_alive(TRADE_TR_ID, trade.occurred_at_ns(), now_ns)?;
                 let Some(trade) = self.canonicalise(trade, Some(SymbolVenue::Krx), TRADE_TR_ID)?
                 else {
@@ -1084,13 +1102,16 @@ impl Pipeline {
                 // `price_scale` is the frame's own `ZDIV`, never a constant: a
                 // venue quoting two decimals and one quoting four must not
                 // share a scale.
-                let trade = Trade::new(
+                let trade = match Trade::new(
                     frame.instrument_id().clone(),
                     frame.market(),
                     frame.price(),
                     frame.trade_volume(),
                     frame.pit().occurred_at_ns(),
-                )?;
+                ) {
+                    Ok(trade) => trade,
+                    Err(err) => return Ok(self.trade_error(&err)),
+                };
                 self.feed_alive(OVERSEAS_TRADE_TR_ID, trade.occurred_at_ns(), now_ns)?;
                 // The overseas feed tags its venue `OVERSEAS`, which is the
                 // channel, not the exchange. Asking the master for a venue the

@@ -1157,6 +1157,27 @@ fn a_malformed_line_is_counted_not_fatal() {
     assert_eq!(pipeline.counters().trades, 1);
 }
 
+/// Review E3-1: a print of size 0 passes the frame (`CNTG_VOL` is
+/// non-negative) and is no trade (`Trade::new` refuses it): counted and
+/// skipped, never the end of the collector; the next print still works.
+#[test]
+fn a_zero_size_print_is_counted_not_fatal() {
+    let mut pipeline = pipeline();
+    let line = provider_fixture_lines("kis_h0stcnt0_5.txt")
+        .first()
+        .expect("fixture line")
+        .clone();
+    let mut fields: Vec<String> = line.split('^').map(str::to_owned).collect();
+    fields[12] = "0".to_string();
+    pipeline
+        .on_frame(&fields.join("^"), ingest(0))
+        .expect("a zero-size print does not end the run");
+    assert_eq!(pipeline.counters().trade_errors, 1);
+    assert_eq!(pipeline.counters().trades, 0);
+    pipeline.on_frame(&line, ingest(0)).expect("good frame");
+    assert_eq!(pipeline.counters().trades, 1);
+}
+
 #[test]
 fn sequence_state_reports_the_absence_of_sequence_numbers() {
     let mut pipeline = pipeline();
