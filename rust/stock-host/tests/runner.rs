@@ -3018,6 +3018,58 @@ fn a_refused_trigger_is_published_as_a_pending_entry_for_one_trigger_bar() {
     );
 }
 
+// ── drain (SB-48 D2) ────────────────────────────────────────────────────────
+
+/// SB-48 D2 (lead 46 2026-10-13): a draining host's tick withdraws the
+/// account's resting entry and takes no new risk. The runtime admits only
+/// protective plans while it drains, so a tick that carried a buy beside the
+/// cancel would be refused whole and the cancel never asked.
+#[test]
+fn a_draining_tick_with_an_entry_candidate_commits_only_the_cancels() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    let reports = morning_to_trigger(&mut rig);
+    let entry = admitted(&reports).expect("the entry is admitted");
+    rig.pump(day(9, 15, 1) + 100 * MS);
+    rig.drive(
+        &entry,
+        &mut ScriptAdapter::new(vec![Ok(vec![stock_execution::OrderEvent::Ack])]),
+        day(9, 15, 1) + 150 * MS,
+    );
+
+    // The runtime begins to drain: the resting entry holds it there.
+    rig.runtime()
+        .tick(time(day(9, 15, 1) + 200 * MS), Vec::new(), true)
+        .expect("the drain begins");
+
+    let drained = rig.tick(day(9, 15, 2));
+    assert!(drained.refused.is_none(), "{:?}", drained.refused);
+    let receipt = drained.receipt.expect("the cancel is committed");
+    assert!(
+        receipt.admitted.is_empty(),
+        "no new risk: {:?}",
+        receipt.admitted
+    );
+    assert_eq!(receipt.cancels, vec![entry]);
+}
+
+/// [`morning`] to the trigger's tick: the entry admitted, not yet filled.
+fn morning_to_trigger(rig: &mut Rig) -> Vec<(&'static str, TickReport)> {
+    let mut reports = Vec::new();
+    rig.boot(day(8, 55, 0));
+    for (name, at) in [
+        ("warm-1", day(9, 0, 1)),
+        ("warm-2", day(9, 0, 2)),
+        ("discover", day(9, 1, 0)),
+        ("scenario", day(9, 2, 0)),
+    ] {
+        reports.push((name, rig.tick(at)));
+    }
+    rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
+    reports.push(("trigger", rig.tick(day(9, 15, 1))));
+    reports
+}
+
 // ── refusal ─────────────────────────────────────────────────────────────────
 
 /// The host refuses a whole tick when the outbox cannot take its frames: the
