@@ -59,13 +59,18 @@ fn row(
 }
 
 fn batch(rows: &[Row]) -> RecordBatch {
+    batch_in("KR", rows)
+}
+
+/// [`batch`] of `market`'s rows.
+fn batch_in(market: &str, rows: &[Row]) -> RecordBatch {
     let columns: Vec<ArrayRef> = vec![
         Arc::new(
             rows.iter()
                 .map(|r| Some(r.instrument))
                 .collect::<StringArray>(),
         ),
-        Arc::new(rows.iter().map(|_| Some("KR")).collect::<StringArray>()),
+        Arc::new(rows.iter().map(|_| Some(market)).collect::<StringArray>()),
         Arc::new(rows.iter().map(|r| Some(r.ts_ns)).collect::<Int64Array>()),
         Arc::new(
             rows.iter()
@@ -288,11 +293,22 @@ fn a_clean_read_is_untouched_and_never_reads_the_lineage() {
 }
 
 fn commit(root: &std::path::Path, batches: &[RecordBatch], prev: u64, lineage: &[&str]) {
+    commit_to(root, PARTITION, batches, prev, lineage);
+}
+
+/// [`commit`] into `partition`.
+fn commit_to(
+    root: &std::path::Path,
+    partition: &str,
+    batches: &[RecordBatch],
+    prev: u64,
+    lineage: &[&str],
+) {
     let lineage: Vec<String> = lineage.iter().map(|s| (*s).to_string()).collect();
     commit_partition(&CommitRequest {
         root,
         dataset: DATASET,
-        partition: PARTITION,
+        partition,
         batches,
         schema_version: stock_lake::schema::BARS_V1,
         key_columns: &["instrument_id", "ts_ns", "revision"],
@@ -445,4 +461,97 @@ fn a_raw_correction_of_a_migrated_row_is_one_chain_at_every_instant() {
         assert!(selection.report.unknown.is_empty(), "{as_of:?}");
         assert_eq!(selection.report.split_sessions, 0, "{as_of:?}");
     }
+}
+
+const US_JUNE: &str = "market=US/tf=D1/period=2024-06";
+/// 2024-06-11 09:30 EDT, and the two sessions after it.
+const US_0611: i64 = 1_718_112_600_000_000_000;
+const US_0612: i64 = US_0611 + 86_400_000_000_000;
+const US_0613: i64 = US_0612 + 86_400_000_000_000;
+/// The yfinance ledger migration's receipt (2026-09-05) and the Tiingo raw backfill's (C0,
+/// 2026-10-12 KST).
+const YF_AT: i64 = 1_788_566_400_000_000_000;
+const TIINGO_AT: i64 = 1_791_740_090_000_000_000;
+const YF_LEGACY: &str = "legacy-chart-series:us_market_ohlcv_history:2024-06:0123456789abcdef";
+
+/// SB-18(1) (C0, lead 2026-10-12): the Tiingo raw backfill corrected a lane's migrated yfinance
+/// history session by session (`tiingo_eod` revision 1 over the `yfinance_adjusted_history` row),
+/// and where Tiingo had no usable row it left the session `MISSING` — the migrated row is all the
+/// session holds. Generation 1 = the ledger migration; generation 2 = the backfill: NUWE 06-11
+/// corrected, 06-12 left `MISSING`, 06-13 re-observed at the same value (no row, no marker);
+/// AAPL 06-12 `MISSING` from another writer, AAPL never corrected.
+///
+/// Golden first (the read changes for every reader): before SB-18(1)
+/// (`d1-session.2026-10-07.1`) every chain stays — NUWE 06-12 reads the migrated row between the
+/// lane's raw prints, a row on another price basis wherever yfinance's adjustment and the
+/// ledger's disagree (the 2026-10-12 desk check's spikes).
+#[test]
+fn a_migrated_session_the_raw_backfill_left_missing_beside_its_corrections() {
+    let temp = TempRoot::new("d1-session-c0");
+    let root = temp.path();
+    let yf = |instrument: &'static str, ts_ns: i64, close: i64| {
+        row(instrument, ts_ns, close, YF_AT, "yfinance_adjusted_history")
+    };
+    let migrated = batch_in(
+        "US",
+        &[
+            yf("AAPL", US_0612, 2_150_000),
+            yf("NUWE", US_0611, 10_501_970),
+            yf("NUWE", US_0612, 10_400_000),
+            yf("NUWE", US_0613, 10_300_000),
+        ],
+    );
+    commit_to(
+        root,
+        US_JUNE,
+        std::slice::from_ref(&migrated),
+        0,
+        &["id-scheme:raw", YF_LEGACY],
+    );
+    let correction = batch_in(
+        "US",
+        &[Row {
+            revision: 1,
+            ..row("NUWE", US_0611, 71_400, TIINGO_AT, "tiingo_eod")
+        }],
+    );
+    commit_to(
+        root,
+        US_JUNE,
+        &[migrated, correction],
+        1,
+        &[
+            "bar-status:D1:2024-06-12:MISSING:AAPL",
+            "bar-status:D1:2024-06-12:MISSING:NUWE",
+            "coverage:D1:2024-06-11:tiingo_eod:LISTED:1:0123456789abcdef",
+            "coverage:D1:2024-06-12:tiingo_eod:LISTED:1:0123456789abcdef",
+            "coverage:D1:2024-06-13:tiingo_eod:LISTED:1:0123456789abcdef",
+            "id-scheme:raw",
+            YF_LEGACY,
+        ],
+    );
+
+    let read = read_d1_partition(root, DATASET, US_JUNE, Verify::Sha256, None).expect("read");
+    let mut kept: Vec<(String, i64, u32)> = rows_of(&read.outcome.batches)
+        .into_iter()
+        .map(|(id, ts, _, revision)| (id, ts, revision))
+        .collect();
+    kept.sort();
+    assert_eq!(
+        kept,
+        vec![
+            ("AAPL".to_string(), US_0612, 0),
+            ("NUWE".to_string(), US_0611, 0),
+            ("NUWE".to_string(), US_0611, 1),
+            ("NUWE".to_string(), US_0612, 0),
+            ("NUWE".to_string(), US_0613, 0),
+        ]
+    );
+    assert_eq!(read.sessions, SessionReport::default());
+
+    // Before the correction was received the lane is the migrated history alone.
+    let then = read_d1_partition(root, DATASET, US_JUNE, Verify::Sha256, Some(TIINGO_AT - 1))
+        .expect("read then");
+    assert_eq!(rows_of(&then.outcome.batches).len(), 5);
+    assert_eq!(then.sessions, SessionReport::default());
 }

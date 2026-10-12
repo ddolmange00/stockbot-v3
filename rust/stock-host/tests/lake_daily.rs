@@ -640,6 +640,78 @@ fn every_daily_fact_is_at_its_markets_one_price_scale() {
     assert_eq!(fact.values["close"], fixed(256_512, 2));
 }
 
+/// SB-9 (C0's row quality — `docs/research/2026-10-11-us-yf-extreme-rows.md`
+/// §4-4): a daily row `DEGRADED` only for its absent traded value reads
+/// `HEALTHY` for its prices and volume
+/// (`stock_data::volume_basis::daily_price_quality`). Tiingo's first statement
+/// (revision 0) is such a row. A later `tiingo_eod` revision may be a
+/// `restate_tiingo_float32 --round-row` restatement, whose `DEGRADED` says its
+/// prices are rounded, and keeps it. C0's revision over a migrated provider
+/// row — the raw print that corrected the yfinance history on 2026-10-12 — is
+/// a first statement of the print, told apart by the source of the bar's
+/// previous revision.
+///
+/// Golden first (a trading-input meaning): before SB-9 the C0 revision reads
+/// `DEGRADED` like a rounded restatement.
+#[test]
+fn a_tiingo_revision_reads_by_the_source_of_the_revision_it_follows() {
+    let truth = composition(&document(&ROUTES));
+    let us = truth.calendar_handle(MarketId::Us);
+    let partition = "market=US/tf=D1/period=2025-11";
+    let (c0, round, first) = ("XNAS:NUWE", "XNAS:SNDL", APPLE);
+    let universe: BTreeSet<String> = [c0, round, first]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let stated = et("2025-11-26", 16, 30);
+    let restated = et("2025-12-01", 9, 0);
+    let daily = |instrument: &str, source: &str, revision: u32, close: i64, received: i64| {
+        let mut row = us_row(instrument, "2025-11-26", close, 1_000);
+        row.source_id = source.to_string();
+        row.quality = "DEGRADED".to_string();
+        row.revision = revision;
+        row.pit_available_at_ns = received;
+        row.ingested_at_ns = Some(received + NS);
+        row
+    };
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.root(), "fixture-us");
+    commit(
+        &mut writer,
+        partition,
+        vec![
+            daily(c0, "yfinance_adjusted_history", 0, 1_050_197, stated),
+            daily(c0, "tiingo_eod", 1, 714, restated),
+            daily(round, "tiingo_eod", 0, 8_126, stated),
+            daily(round, "tiingo_eod", 1, 8_125, restated),
+            daily(first, "tiingo_eod", 0, 23_000, stated),
+        ],
+    );
+    let mut source = LakeDailySource::open(
+        lake.root(),
+        partition,
+        "us-d1",
+        provider(NYSE),
+        IngestClock::Row,
+        us.as_ref(),
+        &universe,
+    )
+    .expect("a daily generation");
+    let quality: BTreeMap<(String, u32), Quality> = drained(&mut source, et("2025-12-31", 0, 0))
+        .into_iter()
+        .map(|fact| ((fact.instrument.clone(), fact.revision), fact.quality))
+        .collect();
+    let of = |instrument: &str, revision: u32| quality[&(instrument.to_string(), revision)];
+    // The migrated row and each first statement: healthy prices and volume.
+    assert_eq!(of(c0, 0), Quality::Healthy);
+    assert_eq!(of(round, 0), Quality::Healthy);
+    assert_eq!(of(first, 0), Quality::Healthy);
+    // A rounded restatement keeps its DEGRADED.
+    assert_eq!(of(round, 1), Quality::Degraded);
+    // Before SB-9 the C0 revision over the migrated row reads DEGRADED too.
+    assert_eq!(of(c0, 1), Quality::Degraded);
+}
+
 /// A row the calendar cannot place is refused — never guessed — and so is a
 /// partition that is not the calendar market's daily partition.
 #[test]
