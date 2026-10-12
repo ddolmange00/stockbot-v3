@@ -2746,9 +2746,11 @@ fn runtime_generation_20_to_21_adds_the_lot_actions_empty() {
 /// `LOT_CLOSED` (review C X1): a table rebuild that carries every row
 /// unchanged. The rename runs past two triggers of other tables that read the
 /// table (`candidate_tag`, `candidate_supersession`): the step drops them, and
-/// the open's DDL brings them back with the table's own triggers and index. A
-/// generation-21 file refuses `LOT_CLOSED`; the migrated one takes it, still
-/// refuses an unknown reason and keeps its row rules.
+/// its later steps (the live DDL of the three files) bring them back with the
+/// table's own triggers and index — the migration alone leaves the schema
+/// whole. A generation-21 file (its lifecycle DDL the frozen generation-9
+/// one) refuses `LOT_CLOSED`; the migrated one takes it, still refuses an
+/// unknown reason and keeps its row rules.
 #[test]
 fn runtime_generation_21_to_22_lets_a_candidate_close_lot_closed_and_carries_every_row() {
     const OPEN: &str = "KR:000010:S04_SWING_BREAKOUT@1.4.0:D1:DAYS:1";
@@ -2801,22 +2803,14 @@ fn runtime_generation_21_to_22_lets_a_candidate_close_lot_closed_and_carries_eve
 
     let report =
         migrate::migrate(&mut conn, DbKind::Runtime, 21, 22).expect("generation 21 migrates");
-    assert_eq!((report.from, report.to, report.steps_applied), (21, 22, 1));
+    assert_eq!((report.from, report.to, report.steps_applied), (21, 22, 4));
     assert_eq!(user_version(scratch.path()), 22);
     assert_eq!(
         dump(&conn, "candidate_record"),
         before,
         "the rows are carried"
     );
-    // The open's DDL, after the migration: what the rebuild dropped comes back.
-    for ddl in [
-        sqlite::LIFECYCLE_DDL,
-        sqlite::CANDIDATE_TAG_DDL,
-        sqlite::CANDIDATE_SUPERSESSION_DDL,
-    ] {
-        conn.execute_batch(ddl)
-            .expect("the generation-22 DDL re-runs");
-    }
+    // What the rebuild dropped is back when the migration commits.
     for object in [
         "candidate_tag_names_a_recorded_candidate",
         "candidate_supersession_names_a_superseded_candidate",
