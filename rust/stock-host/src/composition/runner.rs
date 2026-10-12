@@ -1888,6 +1888,45 @@ fn resistance_above(view: &TruthView) -> std::result::Result<Option<Price>, &'st
     Ok(fact.values.get("res1_lo").copied())
 }
 
+/// Every `STRUCTURE.CONFLUENCE` band of `view` (`in_*`, `sup<k>_*`,
+/// `res<k>_*`, k = 1..5) as `(lo, hi, evidence_n, timeframes)` — the
+/// timeframes counted from its `*_tfs` code (`W1+D1+H1` = 3); a band missing
+/// a key is left out. `Err` = no healthy fact.
+fn confluence_zones(
+    view: &TruthView,
+) -> std::result::Result<Vec<(Price, Price, u32, u32)>, &'static str> {
+    let id = CapabilityId("STRUCTURE.CONFLUENCE".to_owned());
+    let healthy = view
+        .capabilities
+        .get(&id)
+        .is_some_and(|state| state.quality == Quality::Healthy);
+    let Some(fact) = view.facts.get(&id).filter(|_| healthy) else {
+        return Err("NO_CONFLUENCE_FACT");
+    };
+    let mut prefixes = vec!["in".to_owned()];
+    for k in 1..=5 {
+        prefixes.push(format!("sup{k}"));
+        prefixes.push(format!("res{k}"));
+    }
+    Ok(prefixes
+        .iter()
+        .filter_map(|prefix| {
+            let value = |field: &str| fact.values.get(&format!("{prefix}_{field}")).copied();
+            let (lo, hi, evidence) = (value("lo")?, value("hi")?, value("evidence_n")?);
+            let tfs = fact
+                .codes
+                .get(&format!("{prefix}_tfs"))
+                .map_or(0, |tfs| tfs.split('+').filter(|tf| !tf.is_empty()).count());
+            Some((
+                lo,
+                hi,
+                u32::try_from(evidence.raw()).ok()?,
+                u32::try_from(tfs).ok()?,
+            ))
+        })
+        .collect())
+}
+
 /// One lane whose `STRUCTURE.SETUPS` fact the tick's discovery read below
 /// `HEALTHY` ([`TickReport::setups_not_healthy`]). The fact's quality is its
 /// window's worst bar's (`derive.rs`, "Setups"), so the row names that bar:
@@ -6333,9 +6372,14 @@ impl Runner {
             macro_window: self.macro_dial(market, now_ns),
             upper_limit: self.upper_limit(market, instrument, now_ns),
             resistance_above: resistance_above(view),
+            zones: confluence_zones(view),
             // STR-32 §0-2: the readings this runner produces (`score_inputs.rs`),
             // each a value or its cause code.
-            score_inputs: self.score_readings(view, instrument, now_ns),
+            score_inputs: {
+                let mut readings = self.score_readings(view, instrument, now_ns);
+                readings.extend(self.view_readings(view, market, instrument, now_ns));
+                readings
+            },
         }
     }
 
@@ -6590,6 +6634,86 @@ impl Runner {
             ),
             Err(error) => missing("RVOL_TOD_UNREADABLE", error.to_string()),
         }
+    }
+
+    /// The score readings c2 wires from the view and the disclosure poll
+    /// (STR-32 §0-2, lead 46 split): `trend_d1_hh_hl` / `trend_w1_hh_hl` from
+    /// `STRUCTURE.CONFLUENCE` (af), `trend_sma50_slope_pct` from the D1 bars,
+    /// `catalyst_today` from `disclosure::catalyst` (af) — each a value or its
+    /// cause (`score_geometry.rs`).
+    fn view_readings(
+        &self,
+        view: &TruthView,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Vec<(&'static str, std::result::Result<Statistic, &'static str>)> {
+        use stock_strategy::playbook::score::{
+            CATALYST_TODAY, TREND_D1_HH_HL, TREND_SMA50_SLOPE_PCT, TREND_W1_HH_HL,
+        };
+        let id = CapabilityId("STRUCTURE.CONFLUENCE".to_owned());
+        let healthy = view
+            .capabilities
+            .get(&id)
+            .is_some_and(|state| state.quality == Quality::Healthy);
+        let confluence = view.facts.get(&id).filter(|_| healthy);
+        let code = |key: &str| confluence.and_then(|fact| fact.codes.get(key).map(String::as_str));
+        let d1 = {
+            let len = self.bars.completed_len(instrument, Timeframe::D1);
+            if len == 0 {
+                &[][..]
+            } else {
+                self.bars
+                    .bars(instrument, Timeframe::D1, len)
+                    .unwrap_or(&[])
+            }
+        };
+        let catalyst = disclosure::catalyst(
+            self.derivation.as_ref().map(Derivation::acc_inputs),
+            &self.polled_of(market, instrument, now_ns),
+            self.composition.boot.calendar(market),
+            market,
+            instrument,
+            now_ns,
+        );
+        let catalyst = match catalyst {
+            disclosure::CatalystReading::NotApplicable => {
+                super::score_geometry::catalyst_today(None, true)
+            }
+            disclosure::CatalystReading::Unknown { .. } => {
+                super::score_geometry::catalyst_today(None, false)
+            }
+            disclosure::CatalystReading::Read { today, .. } => {
+                super::score_geometry::catalyst_today(
+                    Some((
+                        today.len(),
+                        today.iter().any(|hit| hit.classification.severity > 0),
+                    )),
+                    false,
+                )
+            }
+        };
+        let trend_missing = |key: &str| -> super::score_inputs::Reading {
+            match confluence {
+                None => Err(super::score_inputs::Missing {
+                    code: "NO_CONFLUENCE_FACT",
+                    detail: String::new(),
+                }),
+                Some(_) => super::score_geometry::hh_hl(code(key)),
+            }
+        };
+        [
+            (TREND_D1_HH_HL, trend_missing(super::derive::TREND_D1)),
+            (TREND_W1_HH_HL, trend_missing(super::derive::TREND_W1)),
+            (
+                TREND_SMA50_SLOPE_PCT,
+                super::score_geometry::sma50_slope(d1),
+            ),
+            (CATALYST_TODAY, catalyst),
+        ]
+        .into_iter()
+        .map(|(id, reading)| (id, reading.map(Statistic).map_err(|missing| missing.code)))
+        .collect()
     }
 
     /// The poll's filings of `instrument` usable at `now_ns`

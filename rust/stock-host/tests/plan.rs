@@ -439,6 +439,7 @@ fn facts(at: i64) -> InstrumentFacts {
         upper_limit: None,
         score_inputs: Vec::new(),
         resistance_above: Err("NO_CONFLUENCE_FACT"),
+        zones: Err("NO_CONFLUENCE_FACT"),
     }
 }
 
@@ -3976,9 +3977,14 @@ fn a_playbook_grade_steps_the_risk_once() {
     assert_eq!(capital["risk_tier_ppm"], (1_000_000, 6));
     assert!(!capital.contains_key("score_ppm"), "no known row, no score");
     assert_eq!(
-        capital["score_missing_zone_evidence_count__NO_PRODUCER"],
+        capital["score_missing_trend_d1_hh_hl__NO_PRODUCER"],
         (1, 0),
         "a row nobody states says so"
+    );
+    assert_eq!(
+        capital["score_missing_zone_evidence_count__NO_CONFLUENCE_FACT"],
+        (1, 0),
+        "the planner's own zone reading says why it has none"
     );
 
     // A producer that cannot state a reading gives its cause.

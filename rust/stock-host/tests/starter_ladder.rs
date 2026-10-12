@@ -255,6 +255,7 @@ fn facts(at: i64) -> InstrumentFacts {
         upper_limit: None,
         score_inputs: Vec::new(),
         resistance_above: Err("NO_CONFLUENCE_FACT"),
+        zones: Err("NO_CONFLUENCE_FACT"),
     }
 }
 

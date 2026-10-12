@@ -12,11 +12,16 @@
 //! | `m5_reclaim_strength_atr` | `(close − previous high)` of the latest two completed M5 bars ÷ the M5 ATR14 — negative when the bar closed under the previous high | `M5_HISTORY_SHORT` (fewer than 15 M5 bars) |
 //! | `pullback_depth_atr` | (the highest high of the last [`PULLBACK_WINDOW`] D1 bars − the latest D1 close) ÷ the D1 ATR14 | `D1_HISTORY_SHORT` |
 //!
+//! | `trend_sma50_slope_pct` | the D1 SMA50 now over the SMA50 [`SLOPE_SESSIONS`] sessions ago − 1, % | `D1_HISTORY_SHORT` |
+//! | `trend_d1_hh_hl`, `trend_w1_hh_hl` | 1 when `STRUCTURE.CONFLUENCE` `trend_d1` / `trend_w1` (af 1212818c) is `HH_HL`, 0 for another structure | `NO_CONFLUENCE_FACT` · `PIVOTS_SHORT` (the fact's own reason) |
+//! | `catalyst_today` | 1 when a filing of the decision day carries a positive severity (`disclosure::catalyst`, af 4ec67ab4), 0 when the day's filings carry none | `POLL_HOT_SET_ONLY` (no filing seen today — the poll watches the hot set, so none seen is not none) · `CATALYST_NOT_APPLICABLE` (US) · `CATALYST_DAY_UNKNOWN` |
+//!
 //! Candidate readings (the planner's, from the draft's `E` and `H` — `plan.rs` `playbook_card`):
 //!
 //! | id | value | none when |
 //! |---|---|---|
 //! | `entry_pivot_distance_pct` | the quote's ask ÷ `E` − 1, % | `NO_QUOTE` |
+//! | `zone_evidence_count`, `zone_timeframe_count` | the evidence count and the timeframes (`tfs`) of the `STRUCTURE.CONFLUENCE` band holding `E`, else the nearest within half the draft's risk; none there is the known state `NO_BAND_AT_E` at f = 0 | the runner's cause for the bands |
 //! | `next_resistance_r` | (the nearest `STRUCTURE.CONFLUENCE` resistance band's low − `E`) ÷ (`E` − `H`); no band above is the known state `NO_BAND_ABOVE` at f = 1 — no raw value is made up for it (lead 46, 정민님 rule) | the runner's cause for the band (`NO_CONFLUENCE_FACT`, `CONFLUENCE_UNREADABLE`) |
 
 use stock_data::bar::{Bar, to_f64};
@@ -38,6 +43,11 @@ pub const PULLBACK_WINDOW: usize = 10;
 const ATR_PERIOD: usize = 14;
 /// The state of `next_resistance_r` when no resistance band lies above: known, f = 1.
 pub const NO_BAND_ABOVE: &str = "NO_BAND_ABOVE";
+/// The state of the zone readings when no band lies at `E`: known, f = 0.
+pub const NO_BAND_AT_E: &str = "NO_BAND_AT_E";
+/// The SMA50 slope's span `[U]` (§0-2: "+5 % over 20 sessions = 1").
+pub const SLOPE_SESSIONS: usize = 20;
+const SMA: usize = 50;
 
 fn missing(code: &'static str, detail: impl Into<String>) -> Reading {
     Err(Missing {
@@ -134,6 +144,73 @@ fn pullback_depth(d1: &[Bar]) -> Reading {
         .fold(f64::NEG_INFINITY, f64::max);
     let close = to_f64(d1[d1.len() - 1].close());
     Ok((high - close) / atr)
+}
+
+/// `trend_sma50_slope_pct` of the instrument's completed D1 bars (module doc).
+pub fn sma50_slope(d1: &[Bar]) -> Reading {
+    if d1.len() < SMA + SLOPE_SESSIONS {
+        return missing(
+            "D1_HISTORY_SHORT",
+            format!("{} D1 bars held, {} needed", d1.len(), SMA + SLOPE_SESSIONS),
+        );
+    }
+    let mean = |bars: &[Bar]| bars.iter().map(|bar| to_f64(bar.close())).sum::<f64>() / SMA as f64;
+    let now = mean(&d1[d1.len() - SMA..]);
+    let then = mean(&d1[d1.len() - SMA - SLOPE_SESSIONS..d1.len() - SLOPE_SESSIONS]);
+    if then <= 0.0 {
+        return missing("D1_NOT_POSITIVE", "the earlier SMA50 is not positive");
+    }
+    Ok((now / then - 1.0) * 100.0)
+}
+
+/// `trend_d1_hh_hl` / `trend_w1_hh_hl` from a `STRUCTURE.CONFLUENCE` structure code (module doc):
+/// `Ok(None)` for a code that is no structure (the fact's "pivots short" reason).
+pub fn hh_hl(code: Option<&str>) -> Reading {
+    match code {
+        None => missing("NO_CONFLUENCE_FACT", "no trend code"),
+        Some("HH_HL") => Ok(1.0),
+        Some("HH_LL" | "LH_HL" | "LH_LL") => Ok(0.0),
+        Some(reason) => missing("PIVOTS_SHORT", reason),
+    }
+}
+
+/// `catalyst_today` of `disclosure::catalyst`'s reading (module doc): `positive` = some filing of
+/// the decision day has a positive severity, `today` = how many filings of the day were seen.
+pub fn catalyst_today(read: Option<(usize, bool)>, not_applicable: bool) -> Reading {
+    if not_applicable {
+        return missing(
+            "CATALYST_NOT_APPLICABLE",
+            "no disclosure source for the market",
+        );
+    }
+    match read {
+        None => missing("CATALYST_DAY_UNKNOWN", "the calendar cannot place the day"),
+        Some((0, _)) => missing(
+            "POLL_HOT_SET_ONLY",
+            "no filing seen today; the poll watches the hot set only",
+        ),
+        Some((_, positive)) => Ok(if positive { 1.0 } else { 0.0 }),
+    }
+}
+
+/// The zone at `E` (module doc): of `bands` (`(lo, hi, evidence_n, timeframes)`), the one holding
+/// `entry`, else the nearest within `reach`; `None` = none there.
+pub fn zone_at(bands: &[(f64, f64, u32, u32)], entry: f64, reach: f64) -> Option<(u32, u32)> {
+    bands
+        .iter()
+        .map(|&(lo, hi, evidence, tfs)| {
+            let distance = if entry < lo {
+                lo - entry
+            } else if entry > hi {
+                entry - hi
+            } else {
+                0.0
+            };
+            (distance, evidence, tfs)
+        })
+        .filter(|(distance, _, _)| *distance <= reach)
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
+        .map(|(_, evidence, tfs)| (evidence, tfs))
 }
 
 /// `entry_pivot_distance_pct` of a draft (module doc): the ask over `E`, %.

@@ -793,6 +793,10 @@ pub struct InstrumentFacts {
     /// instant (`res1_lo`): `Ok(None)` = no band above; `Err` = why the bands
     /// are not known. Read for the draft's `next_resistance_r`.
     pub resistance_above: Result<Option<Price>, &'static str>,
+    /// The `STRUCTURE.CONFLUENCE` bands around the instant (`in_*`, `sup<k>_*`,
+    /// `res<k>_*`) as `(lo, hi, evidence_n, timeframes)`, or why they are not
+    /// known — read for the draft's zone readings at its `E`.
+    pub zones: Result<Vec<(Price, Price, u32, u32)>, &'static str>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -3374,16 +3378,60 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         h,
     );
     let room_id = stock_strategy::playbook::score::NEXT_RESISTANCE_R;
-    let runner_states_room = facts.score_inputs.iter().any(|(id, _)| *id == room_id);
+    let runner_states = |id: &str| facts.score_inputs.iter().any(|(stated, _)| *stated == id);
     // No band above is a known state (f = 1), never a made-up R.
-    let states: Vec<(&str, &'static str, u32)> = match &resistance {
-        Ok(None) if !runner_states_room => vec![(
+    let mut states: Vec<(&str, &'static str, u32)> = match &resistance {
+        Ok(None) if !runner_states(room_id) => vec![(
             room_id,
             super::score_geometry::NO_BAND_ABOVE,
             stock_strategy::policy_params::PPM,
         )],
         _ => Vec::new(),
     };
+    // The zone at E (af's bands): its evidence and timeframes, or the known
+    // state that no band lies there (f = 0).
+    let evidence_id = stock_strategy::playbook::score::ZONE_EVIDENCE_COUNT;
+    let tfs_id = stock_strategy::playbook::score::ZONE_TIMEFRAME_COUNT;
+    let mut zone_readings: Vec<(&'static str, super::score_inputs::Reading)> = Vec::new();
+    match &facts.zones {
+        Err(cause) => {
+            for id in [evidence_id, tfs_id] {
+                zone_readings.push((
+                    id,
+                    Err(super::score_inputs::Missing {
+                        code: cause,
+                        detail: "the level engine's bands".to_owned(),
+                    }),
+                ));
+            }
+        }
+        Ok(bands) => {
+            let bands: Vec<(f64, f64, u32, u32)> = bands
+                .iter()
+                .map(|(lo, hi, evidence, tfs)| {
+                    (
+                        stock_data::bar::to_f64(*lo),
+                        stock_data::bar::to_f64(*hi),
+                        *evidence,
+                        *tfs,
+                    )
+                })
+                .collect();
+            match super::score_geometry::zone_at(&bands, e, (e - h).max(0.0) / 2.0) {
+                Some((evidence, tfs)) => {
+                    zone_readings.push((evidence_id, Ok(f64::from(evidence))));
+                    zone_readings.push((tfs_id, Ok(f64::from(tfs))));
+                }
+                None => {
+                    for id in [evidence_id, tfs_id] {
+                        if !runner_states(id) {
+                            states.push((id, super::score_geometry::NO_BAND_AT_E, 0));
+                        }
+                    }
+                }
+            }
+        }
+    }
     let own = [(
         stock_strategy::playbook::score::ENTRY_PIVOT_DISTANCE_PCT,
         super::score_geometry::entry_pivot_distance_pct(
@@ -3411,6 +3459,7 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         .chain(
             own.into_iter()
                 .chain(own_room.map(|reading| (room_id, reading)))
+                .chain(zone_readings)
                 // The runner's reading of an id wins: a second one would be a
                 // duplicate the kernel sets aside.
                 .filter(|(id, _)| !facts.score_inputs.iter().any(|(stated, _)| stated == id))
