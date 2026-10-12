@@ -1808,14 +1808,15 @@ fn an_exit_that_ends_unfilled_keeps_the_scenario_invalidated() {
     assert_eq!(plan.intents[0].qty(), shares(STARTER_QTY));
 }
 
-/// STR-27 M2: X confirmed while the lot's broker truth is unknown (leg 2's
-/// order lost) is decided all the same — `x_exit`, the candidate invalidated
-/// — and the sell held `UNKNOWN_RECOVERY`; once a reconciliation states the
-/// truth (leg 2 working, nothing bought) the next print sends the exit and
-/// withdraws leg 2. (Before the fix the confirmed break was only a hold: no
-/// decision survived it, and the resolved lot sold nothing.)
+/// STR-27 M2: X confirmed while one of the lot's buys is unknown (leg 2's
+/// order lost) is decided all the same — `x_exit`, the candidate invalidated.
+/// The lot holds the starter's shares, so since SB-50 the lost answer leaves
+/// it open with leg 2 unknown (`STRATEGY.md` §14), and the exit is not held:
+/// it goes out on the same print and withdraws leg 2. (Before STR-27 the
+/// confirmed break was only a hold and no decision survived it; before SB-50
+/// the sell waited for the reconciliation.)
 #[test]
-fn an_x_break_confirmed_under_unknown_truth_is_sent_once_it_resolves() {
+fn an_x_break_confirmed_under_an_unknown_leg_is_sent_at_once() {
     let mut lot = Lot::starter_filled();
     let leg2 = lot.rest_leg2();
     let lost = lot.fact(
@@ -1826,32 +1827,11 @@ fn an_x_break_confirmed_under_unknown_truth_is_sent_once_it_resolves() {
         kst(15, 0, 0),
     );
     lot.exec(vec![lost]);
-    assert_eq!(lot.state().phase(), PositionPhase::UnknownRecovery);
-
-    let held = lot.close(9_700, kst(15, 22, 0));
-    assert_eq!(sells(&held), 0, "{:?}", held.outputs);
-    assert_eq!(
-        holds(&held),
-        vec![(Cause::ExitByAvgStopLoss, HoldReason::UnknownRecovery)]
-    );
-    assert_eq!(lot.memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
-
-    let truth = lot.fact(
-        &leg2,
-        OrderEvent::ReconcileResolved {
-            observed: OrderState::Ack,
-            order_id: Some(OrderId::new(format!("sim:{leg2}")).expect("order id")),
-            cumulative_filled: shares(0),
-            avg_fill_price: None,
-            observed_cancelled: Some(shares(0)),
-            counted_fill_ids: Some(Vec::new()),
-        },
-        kst(15, 23, 0),
-    );
-    lot.exec(vec![truth]);
     assert_eq!(lot.state().phase(), PositionPhase::Open);
+    assert!(lot.state().has_unknown_buy());
 
-    let sent = lot.mark(9_720, kst(15, 24, 0));
+    let sent = lot.close(9_700, kst(15, 22, 0));
+    assert_eq!(lot.memory().x_exit(), Some(Cause::ExitByAvgStopLoss));
     let (cause, plan) = one_plan(&sent);
     assert_eq!(cause, Cause::ExitByAvgStopLoss);
     assert_eq!(plan.intents[0].side(), Side::Sell);

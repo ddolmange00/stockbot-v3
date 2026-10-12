@@ -72,15 +72,26 @@ const SECOND_NS: i64 = 1_000_000_000;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoverageRow {
+    /// The subscribed instrument.
     pub instrument_id: String,
+    /// Its market code (`KR` / `US`).
     pub market: String,
+    /// The websocket TR the interval is for.
     pub tr: String,
+    /// When the subscription was acknowledged.
     pub subscribed_from_ns: i64,
+    /// When it ended; `None` while it is still open.
     pub subscribed_to_ns: Option<i64>,
+    /// The latest instant this TR was proven alive (a frame of the same TR,
+    /// any instrument); `None` = not yet.
     pub feed_alive_through_ns: Option<i64>,
+    /// When a reader may first see this row (its commit).
     pub pit_available_at_ns: i64,
+    /// When the row was written.
     pub ingested_at_ns: i64,
+    /// [`COVERAGE_SOURCE_ID`].
     pub source_id: String,
+    /// The interval's revision: each commit of the same interval is the next.
     pub revision: u32,
 }
 
@@ -99,11 +110,16 @@ pub enum EmptySecond {
     NoTrade,
     /// No interval covers the second; `last_subscribed_to_ns` = the latest
     /// end of an interval before it, if any.
-    NotWsSubscribed { last_subscribed_to_ns: Option<i64> },
+    NotWsSubscribed {
+        /// The latest end of an interval before the second.
+        last_subscribed_to_ns: Option<i64>,
+    },
     /// Covered, but the TR was proven alive only to `alive_through_ns`
     /// (`None` = not at all), `short_ns` short of the second's end.
     FeedMissing {
+        /// How far the TR was proven alive.
         alive_through_ns: Option<i64>,
+        /// How far short of the second's end.
         short_ns: i64,
     },
 }

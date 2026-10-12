@@ -1623,11 +1623,13 @@ fn row20_lost_ack_freezes_book_and_exit_request_locks_recovery_without_intent() 
     let mut state = apply(&base(), add_event(2, 0, "o-L1"), &ctx);
     assert_eq!(state.reservation().saga(), SagaState::Submitting);
 
+    // Unattributable: since SB-50 a lost ack naming a held lot's open buy
+    // freezes nothing (`sb50_*`), so the freeze is driven by the generic one.
     state = apply(
         &state,
         PositionEvent::LostAck {
             ordering: key(3),
-            order_id: Some(order("o-L1")),
+            order_id: None,
         },
         &ctx,
     );
@@ -2054,6 +2056,7 @@ fn p1_broker_originated_cancel_arrives_through_reconcile() {
         .is_err()
     );
 
+    let claimed = state.reservation().clone();
     state = apply(
         &state,
         PositionEvent::LostAck {
@@ -2062,7 +2065,11 @@ fn p1_broker_originated_cancel_arrives_through_reconcile() {
         },
         &ctx,
     );
-    assert_eq!(state.phase(), PositionPhase::UnknownRecovery);
+    // SB-50: the held lot stays open with the buy unknown and its claim kept;
+    // the reconciliation below is what settles that claim.
+    assert_eq!(state.phase(), PositionPhase::Open);
+    assert!(state.has_unknown_buy());
+    assert_eq!(state.reservation(), &claimed);
 
     let t = step(
         &state,

@@ -3260,7 +3260,11 @@ fn an_unrepresentable_reconcile_is_escalated() {
         h.at(0, "09:10:00"),
     );
     let batch = h.exec(std::slice::from_ref(&answer));
-    assert_eq!(h.state(&lot).phase(), PositionPhase::UnknownRecovery);
+    // SB-50: the lot holds 60 confirmed shares, so the entry's lost answer
+    // left it open with the entry unknown; an answer it cannot state leaves
+    // it so — and is escalated all the same.
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert!(h.state(&lot).has_unknown_buy());
     assert_eq!(
         held(&batch),
         vec![(

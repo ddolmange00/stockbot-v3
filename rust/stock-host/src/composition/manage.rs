@@ -6426,7 +6426,12 @@ fn reconcile(
         )?;
         note_fills(lot, fact)?;
     }
-    if lot.state.phase() == PositionPhase::UnknownRecovery {
+    // SB-50: a held lot whose buy is unknown stays open — its sells still go —
+    // so an answer its books cannot state leaves the buy unknown and the claim
+    // untouched; it is escalated all the same, or a person never hears of it.
+    if lot.state.phase() == PositionPhase::UnknownRecovery
+        || (!applied && lot.state.has_unknown_buy())
+    {
         let detail = if applied {
             format!(
                 "the reconciliation of {} left the lot unresolved",

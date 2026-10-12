@@ -419,11 +419,29 @@ fn partial_fill_cancel_and_unknown_never_release_a_leg_early() {
         },
     );
     assert_eq!(pending.reservation().reserved_qty(), shares(24));
-    let unknown = apply(
+    // SB-50: the lost answer names the held lot's open leg — the lot stays
+    // open, the leg is unknown, its 24 stay claimed in their own saga and no
+    // new buy goes until it resolves.
+    let named = apply(
         &pending,
         PositionEvent::LostAck {
             ordering: key(6),
             order_id: Some(order("leg2-o")),
+        },
+    );
+    assert_eq!(named.phase(), PositionPhase::Open);
+    assert!(named.has_unknown_buy());
+    assert_eq!(named.reservation(), pending.reservation());
+    assert_eq!(
+        step(&named, add(8, 0, "main-o")).expect_err("unknown buy"),
+        PositionError::InvariantViolated(Invariant::UnknownBuyPending)
+    );
+    // Unattributable: the lot freezes.
+    let unknown = apply(
+        &pending,
+        PositionEvent::LostAck {
+            ordering: key(6),
+            order_id: None,
         },
     );
     assert_eq!(unknown.phase(), PositionPhase::UnknownRecovery);

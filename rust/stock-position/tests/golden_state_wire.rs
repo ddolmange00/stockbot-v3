@@ -207,11 +207,13 @@ fn kill_engaged() -> PositionState {
 /// acknowledgement moved the saga to `UNKNOWN`, and an unattributed
 /// reconciliation locked it rather than releasing it.
 fn recovery_locked() -> PositionState {
+    // Unattributable: since SB-50 a lost ack naming a held lot's open buy
+    // leaves the lot open, and this shape is the frozen one.
     let unknown = apply(
         &resting_ladder(),
         PositionEvent::LostAck {
             ordering: key(3),
-            order_id: Some(order("BRK-1")),
+            order_id: None,
         },
     );
     apply(

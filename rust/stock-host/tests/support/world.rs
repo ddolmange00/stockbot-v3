@@ -565,8 +565,25 @@ impl World {
                 }
             }
         }
+        // What the drain still counts, named, so a failure says which row holds.
+        let db = self.db(K::Execd);
+        let rows = |sql: &str| -> Vec<String> {
+            let mut stmt = db.prepare(sql).unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let orders = rows(
+            "SELECT order_id||' '||side||' '||state FROM orders \
+             WHERE state NOT IN ('FILLED','CANCELLED','REJECTED') ORDER BY order_id",
+        );
+        let findings = rows(
+            "SELECT reconcile_id||' '||coalesce(order_id,'-')||' '||state||' '||detail \
+             FROM execution_reconcile WHERE resolved_at_ns IS NULL ORDER BY reconcile_id",
+        );
         panic!(
-            "execd did not stop: {:?}",
+            "execd did not stop: {:?}; live orders {orders:?}; unresolved findings {findings:?}",
             self.execd().snapshot().shutdown_hold
         );
     }
