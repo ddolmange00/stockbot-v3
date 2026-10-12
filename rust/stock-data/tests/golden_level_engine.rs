@@ -67,7 +67,7 @@ fn single_width_folds_within_half_a_daily_atr_of_the_first_member() {
     // Sorted by lo: zone [950,960], SMA 975, VAL 985, POC(H1) [1100,1104].
     //   975 − 960 = 15 ≤ 20 → joins; 985 − 960 = 25 > 20 → new band;
     //   1100 − 985 > 20 → new band.
-    let evidence = vec![
+    let evidence = [
         point(PivotTimeframe::H1, EvidenceKind::Poc, 1100, 8.0),
         zone(PivotTimeframe::D1, 950, 960, 3, ZoneState::Active, 40.0),
         point(PivotTimeframe::D1, EvidenceKind::Val, 985, 40.0),
@@ -99,7 +99,7 @@ fn per_tf_width_keeps_an_hourly_swing_apart_from_the_daily_level_beside_it() {
     // D1 zone [950,960] (D1-ATR 40 → own tolerance 20), H1 zone [975,978]
     // (H1-ATR 8 → own tolerance 4). Single: 975 − 960 = 15 ≤ 20 → one band.
     // Per-TF: the smaller tolerance, 4 → two bands.
-    let evidence = vec![
+    let evidence = [
         zone(PivotTimeframe::D1, 950, 960, 1, ZoneState::Active, 40.0),
         zone(PivotTimeframe::H1, 975, 978, 1, ZoneState::Active, 8.0),
     ];
@@ -138,7 +138,7 @@ fn folding_anchors_on_the_first_member_so_a_chain_does_not_drift() {
 #[test]
 fn the_tick_floor_holds_when_the_atr_is_tiny() {
     // D1-ATR 2 → 0.5 × 2 = 1 < 3 ticks of 5 = 15: points 100 and 114 join.
-    let evidence = vec![
+    let evidence = [
         point(PivotTimeframe::D1, EvidenceKind::PriorHigh, 100, 2.0),
         point(PivotTimeframe::D1, EvidenceKind::PriorLow, 114, 2.0),
     ];
@@ -183,7 +183,7 @@ fn band_state_comes_from_its_zones() {
         assert_eq!(set.below[0].state, expected);
     }
     // a price inside a band
-    let evidence = vec![zone(
+    let evidence = [zone(
         PivotTimeframe::D1,
         990,
         1010,
@@ -211,7 +211,7 @@ fn strength_factors_are_the_preregistered_table() {
 
 #[test]
 fn inputs_on_another_scale_or_inverted_are_refused() {
-    let bad = vec![point(PivotTimeframe::D1, EvidenceKind::Poc, 100, 40.0)];
+    let bad = [point(PivotTimeframe::D1, EvidenceKind::Poc, 100, 40.0)];
     assert!(
         build_bands(
             Fixed::new(1000, 2).expect("p"),
