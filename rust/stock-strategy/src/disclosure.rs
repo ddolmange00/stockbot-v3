@@ -42,23 +42,34 @@
 //! # Exit — §7-1 ⑤ ([`exit_trigger`])
 //!
 //! A held lot leaves at once, whole, on a filing whose primary category is one
-//! of the seven [`EXIT_CATEGORIES`] of `STRATEGY.md` §7-1 ⑤ (the five block
-//! categories, 감자 `capital_reduction` and 유증 `rights_issue`, whatever their
-//! grade — the legacy `require_block_grade = false`), dated on or after the
-//! lot's entry date and usable at the decision (dated before `D`). A filing
-//! before the entry date was known when the lot was entered: a block one kept
-//! it out, a warn one was accepted then and is not news now. "assessment 없음
-//! = 절대 발동 안 함": a missing feed never fires.
+//! of the five [`EXIT_CATEGORIES`] of `STRATEGY.md` §7-1c ⑤ — the block five
+//! (감사거절·횡령·상폐·부도·거래정지), whatever their grade (the legacy
+//! `require_block_grade = false`) — dated on or after the lot's entry date and
+//! usable at the decision (dated before `D`). A filing before the entry date
+//! was known when the lot was entered: a block one kept it out, a warn one was
+//! accepted then and is not news now. "assessment 없음 = 절대 발동 안 함": a
+//! missing feed never fires.
+//!
+//! # Freeze — §4-1 약화 · §7-1c warn ([`freeze_trigger`])
+//!
+//! A filing of the two [`FREEZE_CATEGORIES`] — 감자 `capital_reduction`, 유증
+//! `rights_issue` — is a weakening, not an exit (`STRATEGY.md` §4-1 "약화(무효화
+//! 아님) … warn 공시(감자·유증) … 신규 leg 동결은 warn 공시만", §7-1c "warn =
+//! 감자·유증 → 불타기 동결"; contract 51f87cd4, 2026-10-06 — until then they
+//! were two of seven exit categories): the lot is kept and its new legs are
+//! frozen. It is read by the exit's rules — filed since the entry, usable at
+//! the decision, polled filings included — and a missing feed never freezes:
+//! new risk on input that cannot decide is the A11 gate's to hold.
 //!
 //! The legacy exit list (`stockbot/position/news_invalidation.py`
 //! `_DEFAULT_MALAISE_CATEGORIES`) also names `dilutive_bond` (CB/BW 발행) and
-//! `unfaithful_disclosure` (불성실공시); the canon names seven, and this module
+//! `unfaithful_disclosure` (불성실공시); the canon names neither, and this module
 //! follows the canon. The legacy polls only the current day's filings every
 //! 300 s; a date-only feed is usable from the next session, so the exit fires
 //! at the first decision of the next session at the earliest — unless the
 //! filing was also polled (below).
 //!
-//! # Polled filings — the same session ([`entry_gate_polled`], [`exit_trigger_polled`])
+//! # Polled filings — the same session ([`entry_gate_polled`], [`exit_trigger_polled`], [`freeze_trigger_polled`])
 //!
 //! `STRATEGY.md` §7-1 ⑤ "폴 300초" and §9 "DART 공시 화이트리스트(… HOT 보유
 //! 300s)": the poller (`stockbot_io.jobs.poll_adverse_disclosures`, lake
@@ -73,13 +84,15 @@
 //!   one. Polls watch a few instruments for one day: they never complete the
 //!   window, so coverage is still the date feed's — a block they hold blocks,
 //!   their silence proves nothing.
-//! * **⑤.** A usable polled filing of the seven exits a lot when it became
+//! * **⑤.** A usable polled filing of the five exits a lot when it became
 //!   known **after the lot was entered**: after the entry decision's instant
 //!   when the caller knows it, else (as for the date feed) dated on or after
 //!   the entry date — protection errs toward leaving. A filing the poll had
 //!   already seen when the lot was entered was known then, so the date feed's
 //!   copy of it (the same `rcept_no`) is not news either. A polled filing is an
 //!   assessment of its own: it fires with the date feed missing.
+//! * **Freeze.** A usable polled filing of the warn two freezes a lot by the
+//!   same rules.
 //!
 //! # Choice among several filings
 //!
@@ -172,16 +185,21 @@ pub const POSITIVE_REVERSAL_TERMS: [&str; 5] = ["해지", "해제", "철회", "�
 pub const NON_REVERSIBLE: [&str; 4] =
     ["audit_rejection", "embezzlement", "delisting", "bankruptcy"];
 
-/// `STRATEGY.md` §7-1 ⑤ 화이트리스트 7종: block 5 + 감자·유증 (warn).
-pub const EXIT_CATEGORIES: [&str; 7] = [
+/// `STRATEGY.md` §7-1c ⑤ 악재공시 즉시 전량청산: the block five (감사거절·횡령·
+/// 상폐·부도·거래정지). 감자·유증 left the list on 2026-10-06 (51f87cd4) for
+/// [`FREEZE_CATEGORIES`].
+pub const EXIT_CATEGORIES: [&str; 5] = [
     "audit_rejection",
     "embezzlement",
     "delisting",
     "bankruptcy",
     "trading_halt",
-    "capital_reduction",
-    "rights_issue",
 ];
+
+/// `STRATEGY.md` §4-1 약화 · §7-1c "warn = 감자·유증 → 불타기 동결": a filing of
+/// these weakens the scenario and freezes the lot's new legs; it never exits
+/// the lot (module doc, "Freeze").
+pub const FREEZE_CATEGORIES: [&str; 2] = ["capital_reduction", "rights_issue"];
 
 /// `category` of a title no keyword matched.
 pub const NEUTRAL: &str = "neutral";
@@ -212,9 +230,14 @@ impl Classification {
         self.severity <= WARN_THRESHOLD
     }
 
-    /// One of the §7-1 ⑤ seven.
+    /// One of the §7-1 ⑤ five.
     pub fn exits(&self) -> bool {
         EXIT_CATEGORIES.contains(&self.category)
+    }
+
+    /// One of the §7-1c warn two: freezes new legs, never exits.
+    pub fn freezes(&self) -> bool {
+        FREEZE_CATEGORIES.contains(&self.category)
     }
 }
 
@@ -309,6 +332,37 @@ pub enum ExitTrigger {
     Unknown(String),
 }
 
+impl ExitTrigger {
+    fn of(found: Result<Option<Hit>, String>) -> ExitTrigger {
+        match found {
+            Ok(Some(hit)) => ExitTrigger::Exit(hit),
+            Ok(None) => ExitTrigger::None,
+            Err(why) => ExitTrigger::Unknown(why),
+        }
+    }
+}
+
+/// The §4-1 약화 · §7-1c verdict for a held lot (module doc, "Freeze").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FreezeTrigger {
+    /// No 감자·유증 filing since the entry among those held.
+    None,
+    /// Freeze the lot's new legs on this filing; the lot is kept.
+    Freeze(Hit),
+    /// No feed: never freezes (why).
+    Unknown(String),
+}
+
+impl FreezeTrigger {
+    fn of(found: Result<Option<Hit>, String>) -> FreezeTrigger {
+        match found {
+            Ok(Some(hit)) => FreezeTrigger::Freeze(hit),
+            Ok(None) => FreezeTrigger::None,
+            Err(why) => FreezeTrigger::Unknown(why),
+        }
+    }
+}
+
 fn feed_of(input: &Input<Feed<Disclosure>>) -> Result<&Feed<Disclosure>, String> {
     match input {
         Input::Present(feed) => Ok(feed),
@@ -377,6 +431,22 @@ pub fn entry_gate(disclosures: &Input<Feed<Disclosure>>, day: DecisionDay) -> En
     EntryGate::Clear
 }
 
+/// The worst filing of `keep` a lot entered on `entered` reads on `day` in
+/// the date feed (module doc, "Exit"); `Err` = the feed cannot be read. A lot
+/// whose entry date is unknown reads the whole [`BLOCK_WINDOW_DAYS`] window.
+fn lot_filing(
+    disclosures: &Input<Feed<Disclosure>>,
+    day: DecisionDay,
+    entered: Option<NaiveDate>,
+    keep: fn(&Classification) -> bool,
+) -> Result<Option<Hit>, String> {
+    let feed = feed_of(disclosures)?;
+    let from = entered
+        .or_else(|| day.date.checked_sub_days(Days::new(BLOCK_WINDOW_DAYS)))
+        .ok_or_else(|| format!("{} 의 창을 셀 수 없음", day.date))?;
+    Ok(worst(hits(feed, from, day, keep)))
+}
+
 /// §7-1 ⑤ on `day` for a lot entered on `entered` (module doc, "Exit"). A
 /// lot whose entry date is unknown reads the whole [`BLOCK_WINDOW_DAYS`]
 /// window — protection errs toward leaving.
@@ -385,18 +455,22 @@ pub fn exit_trigger(
     day: DecisionDay,
     entered: Option<NaiveDate>,
 ) -> ExitTrigger {
-    let feed = match feed_of(disclosures) {
-        Ok(feed) => feed,
-        Err(why) => return ExitTrigger::Unknown(why),
-    };
-    let from = match entered.or_else(|| day.date.checked_sub_days(Days::new(BLOCK_WINDOW_DAYS))) {
-        Some(from) => from,
-        None => return ExitTrigger::Unknown(format!("{} 의 창을 셀 수 없음", day.date)),
-    };
-    match worst(hits(feed, from, day, Classification::exits)) {
-        Some(hit) => ExitTrigger::Exit(hit),
-        None => ExitTrigger::None,
-    }
+    ExitTrigger::of(lot_filing(disclosures, day, entered, Classification::exits))
+}
+
+/// §4-1 약화 · §7-1c on `day` for a lot entered on `entered` (module doc,
+/// "Freeze"), by the rules of [`exit_trigger`].
+pub fn freeze_trigger(
+    disclosures: &Input<Feed<Disclosure>>,
+    day: DecisionDay,
+    entered: Option<NaiveDate>,
+) -> FreezeTrigger {
+    FreezeTrigger::of(lot_filing(
+        disclosures,
+        day,
+        entered,
+        Classification::freezes,
+    ))
 }
 
 /// One filing a poll saw at a known instant (module doc, "Polled filings").
@@ -449,17 +523,19 @@ pub fn entry_gate_polled(
     }
 }
 
-/// §7-1 ⑤ on `day` at `at_ns` for a lot entered on `entered` — at
-/// `entered_at_ns` when the caller knows the entry decision's instant — over
-/// the date feed and the polled filings (module doc, "Polled filings").
-pub fn exit_trigger_polled(
+/// The worst filing of `keep` a lot entered on `entered` — at `entered_at_ns`
+/// when the caller knows the entry decision's instant — reads on `day` at
+/// `at_ns` over the date feed and the polled filings (module doc, "Polled
+/// filings"); `Err` = neither the date feed nor a usable poll can decide.
+fn lot_filing_polled(
     disclosures: &Input<Feed<Disclosure>>,
     polled: &[PolledFiling],
     day: DecisionDay,
     entered: Option<NaiveDate>,
     entered_at_ns: Option<i64>,
     at_ns: i64,
-) -> ExitTrigger {
+    keep: fn(&Classification) -> bool,
+) -> Result<Option<Hit>, String> {
     let usable = polled.iter().filter(|p| p.available_at_ns <= at_ns);
     // Known when the lot was entered: not news, in either feed.
     let known_at_entry: Vec<&str> = match entered_at_ns {
@@ -471,29 +547,70 @@ pub fn exit_trigger_polled(
         None => Vec::new(),
     };
     let window_from = entered.or_else(|| day.date.checked_sub_days(Days::new(BLOCK_WINDOW_DAYS)));
-    let polled_exit = worst(
+    let polled_hit = worst(
         usable
             .filter(|p| match entered_at_ns {
                 Some(entry) => p.available_at_ns > entry,
                 None => window_from.is_some_and(|from| p.date >= from),
             })
             .map(PolledFiling::hit)
-            .filter(|hit| hit.classification.exits()),
+            .filter(|hit| keep(&hit.classification)),
     );
     // The date feed, without the filings the poll had seen by the entry.
     let dated = match (disclosures, window_from) {
-        (Input::Present(feed), Some(from)) if !known_at_entry.is_empty() => match worst(
-            hits(feed, from, day, Classification::exits)
-                .filter(|hit| !known_at_entry.contains(&hit.filing.as_str())),
-        ) {
-            Some(hit) => ExitTrigger::Exit(hit),
-            None => ExitTrigger::None,
-        },
-        _ => exit_trigger(disclosures, day, entered),
+        (Input::Present(feed), Some(from)) if !known_at_entry.is_empty() => {
+            Ok(worst(hits(feed, from, day, keep).filter(|hit| {
+                !known_at_entry.contains(&hit.filing.as_str())
+            })))
+        }
+        _ => lot_filing(disclosures, day, entered, keep),
     };
-    match (dated, polled_exit) {
-        (ExitTrigger::Exit(held), Some(polled)) => ExitTrigger::Exit(worse(held, polled)),
-        (_, Some(polled)) => ExitTrigger::Exit(polled),
+    match (dated, polled_hit) {
+        (Ok(Some(held)), Some(polled)) => Ok(Some(worse(held, polled))),
+        (_, Some(polled)) => Ok(Some(polled)),
         (dated, None) => dated,
     }
+}
+
+/// §7-1 ⑤ on `day` at `at_ns` for a lot entered on `entered` — at
+/// `entered_at_ns` when the caller knows the entry decision's instant — over
+/// the date feed and the polled filings (module doc, "Polled filings").
+pub fn exit_trigger_polled(
+    disclosures: &Input<Feed<Disclosure>>,
+    polled: &[PolledFiling],
+    day: DecisionDay,
+    entered: Option<NaiveDate>,
+    entered_at_ns: Option<i64>,
+    at_ns: i64,
+) -> ExitTrigger {
+    ExitTrigger::of(lot_filing_polled(
+        disclosures,
+        polled,
+        day,
+        entered,
+        entered_at_ns,
+        at_ns,
+        Classification::exits,
+    ))
+}
+
+/// §4-1 약화 · §7-1c on `day` at `at_ns` (module doc, "Freeze"), by the rules
+/// of [`exit_trigger_polled`].
+pub fn freeze_trigger_polled(
+    disclosures: &Input<Feed<Disclosure>>,
+    polled: &[PolledFiling],
+    day: DecisionDay,
+    entered: Option<NaiveDate>,
+    entered_at_ns: Option<i64>,
+    at_ns: i64,
+) -> FreezeTrigger {
+    FreezeTrigger::of(lot_filing_polled(
+        disclosures,
+        polled,
+        day,
+        entered,
+        entered_at_ns,
+        at_ns,
+        Classification::freezes,
+    ))
 }

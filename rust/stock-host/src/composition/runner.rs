@@ -8354,11 +8354,12 @@ impl Runner {
             let acc_inputs = self.derivation.as_ref().map(Derivation::acc_inputs);
             for instrument in held {
                 let quote = self.quotes.quote(market, &instrument, now_ns)?;
+                let polled = self.polled_of(market, &instrument, now_ns);
                 // A planned add is new risk: the A11 and A16 gates the planner
                 // holds a new entry to hold it too (`plan.rs` gate 3).
                 match disclosure::entry_gate(
                     acc_inputs,
-                    &self.polled_of(market, &instrument, now_ns),
+                    &polled,
                     self.composition.boot.calendar(market),
                     market,
                     &instrument,
@@ -8399,6 +8400,40 @@ impl Runner {
                         }
                     }
                 }
+                // §4-1 약화 · §7-1c: a 감자·유증 filing since a lot's entry
+                // freezes the lot's new legs — every send held here, the
+                // resting ones withdrawn by the clock (`warn_freeze`) — and the
+                // lot is kept (`disclosure.rs` `ExitMemo::freeze_trigger`).
+                let mut warn_freeze = false;
+                for lot in self.manage.lots() {
+                    if lot.account().account_id() != account
+                        || lot.state().instrument_id().as_str() != instrument
+                        || lot.state().phase().is_terminal()
+                    {
+                        continue;
+                    }
+                    let Some((source, hit)) = self.disclosure_exits.freeze_trigger(
+                        lot.position_id(),
+                        acc_inputs,
+                        &polled,
+                        self.composition.boot.calendar(market),
+                        market,
+                        &instrument,
+                        lot.memory().entry_date(),
+                        now_ns,
+                    ) else {
+                        continue;
+                    };
+                    add_block(
+                        &mut add_blocks,
+                        &instrument,
+                        &format!(
+                            "DISCLOSURE_WARN_FREEZE: {} in {source} (§7-1c)",
+                            hit.describe()
+                        ),
+                    );
+                    warn_freeze = true;
+                }
                 instruments.insert(
                     instrument.clone(),
                     InstrumentGates {
@@ -8421,7 +8456,7 @@ impl Runner {
                         vi: self.quotes.vi(market, &instrument, now_ns),
                         // STR-31 v1.15-b: the latest scan's T4 entry hold.
                         entry_hold: self.entry_holds.contains(&instrument),
-                        warn_freeze: false,
+                        warn_freeze,
                     },
                 );
             }

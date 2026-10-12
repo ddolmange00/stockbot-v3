@@ -24,8 +24,9 @@ use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::{Disclosure, block_category};
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
 use stock_strategy::disclosure::{
-    EXIT_CATEGORIES, EntryGate, ExitTrigger, PolledFiling, classify, entry_gate, entry_gate_polled,
-    exit_trigger, exit_trigger_polled,
+    EXIT_CATEGORIES, EntryGate, ExitTrigger, FREEZE_CATEGORIES, FreezeTrigger, PolledFiling,
+    classify, entry_gate, entry_gate_polled, exit_trigger, exit_trigger_polled, freeze_trigger,
+    freeze_trigger_polled,
 };
 
 const FIXTURE: &str = include_str!("fixtures/disclosure_parity.json");
@@ -161,6 +162,7 @@ fn the_exit_list_is_the_block_five_of_the_canon_seven() {
             .all(|warn| parity.canon_exit.iter().any(|c| c.as_str() == *warn)),
         "the fixture's seven hold the warn two"
     );
+    assert_eq!(FREEZE_CATEGORIES, WARN_TWO);
     let extra: Vec<&String> = parity
         .legacy_exit
         .iter()
@@ -174,6 +176,12 @@ fn the_exit_list_is_the_block_five_of_the_canon_seven() {
         assert_eq!(
             classify(&row.title).exits(),
             row.canon_exit && !warn,
+            "{:?}",
+            row.title
+        );
+        assert_eq!(
+            classify(&row.title).freezes(),
+            row.canon_exit && warn,
             "{:?}",
             row.title
         );
@@ -388,7 +396,41 @@ fn warn_filing_freezes_adds_but_does_not_exit() {
             ExitTrigger::None,
             "{title} polled"
         );
+        // It freezes instead: dated from the next session, polled from 10:00.
+        assert!(matches!(
+            freeze_trigger(&dated, monday(), entered),
+            FreezeTrigger::Freeze(hit) if hit.filing == "W"
+        ));
+        assert_eq!(
+            freeze_trigger_polled(&none, &polls, monday(), today, entered_at, kst(9, 59)),
+            FreezeTrigger::None
+        );
+        assert!(matches!(
+            freeze_trigger_polled(&none, &polls, monday(), today, entered_at, kst(10, 5)),
+            FreezeTrigger::Freeze(hit) if hit.filing == "P"
+        ));
+        // Seen at 09:00, before the 09:30 entry: accepted then, not news now.
+        let known = [polled(title, "K", kst(9, 0))];
+        assert_eq!(
+            freeze_trigger_polled(&none, &known, monday(), today, entered_at, kst(10, 5)),
+            FreezeTrigger::None
+        );
     }
+    // A block filing exits; it does not freeze. A missing feed never freezes.
+    let halt = feed(
+        "2026-06-01",
+        "2026-10-02",
+        vec![filing("2026-10-02", "주권매매거래정지", "H")],
+    );
+    assert_eq!(
+        freeze_trigger(&halt, monday(), entered),
+        FreezeTrigger::None
+    );
+    let missing: Input<Feed<Disclosure>> = Input::Missing("not produced".into());
+    assert!(matches!(
+        freeze_trigger(&missing, monday(), entered),
+        FreezeTrigger::Unknown(_)
+    ));
 }
 
 #[test]

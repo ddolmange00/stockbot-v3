@@ -51,7 +51,7 @@
 //! | [`ManageRuntime::on_execution`] | [`ExecutionFact`]s after each lot's applied cursor | fills, cancels, rejections, lost acks, reconciliations — held back while the lot's truth is unknown or its books contradicted |
 //! | [`ManageRuntime::on_bar`] | the view's closed `entry.trigger_tf` bar, the session's activity, completed bars and the runner's [`ForecastContext`] (the exit forecast) | `Clock`, then `MarketData` under the full lattice; `PyramidRequested` for a ⑥.5 add (module doc, "Pyramiding"); under a §4-1 focus watch the close moves the focus set first ("Focus") |
 //! | [`ManageRuntime::on_mark`] | one price | `Clock`, then `MarketData` for ③ only, and only on a breach; a working ⑥.5 add at or below the average asked to cancel; under a §4-1 focus watch the print may enter a zone ("Focus") |
-//! | [`ManageRuntime::on_clock`] | the engine clock | `Clock` for a lot whose `PM_PROTECTION` deadline has passed |
+//! | [`ManageRuntime::on_clock`] | the engine clock, the instrument gates | `Clock` for a lot whose `PM_PROTECTION` deadline has passed; the resting buys it withdraws are cancel requests, not reducer events ("Withdrawals") |
 //! | [`ManageRuntime::on_kill`] | the account's kill switch | `Kill` |
 //! | [`ManageRuntime::on_protect`] | a human protective command | `ExitRequested`, or a partial protective sell |
 //! | [`ManageRuntime::on_disclosure`] | a §7-1 ⑤ adverse DART filing usable since the lot's entry (`disclosure.rs`) | `ExitRequested{PROTECTIVE}` — protective, `AUTO`, cause `ADVERSE_DISCLOSURE` |
@@ -525,6 +525,22 @@
 //! `_grow_pyramid_position`'s `initial_stop = new_stop`); the reducer's
 //! `initial_stop` — the entry's, which the surfaces and attribution read — is
 //! not moved.
+//!
+//! # Withdrawals ([`ManageRuntime::on_clock`])
+//!
+//! Every clock asks the venue to cancel the resting buys that may no longer
+//! wait, each under its [`CancelReason`] (a cancel request, nothing to the
+//! reducer; the order's end then comes back as an execution fact):
+//!
+//! | resting buy | withdrawn when | reason |
+//! |---|---|---|
+//! | a ⑥.5 add | [`ADD_CLOSE_LEAD_NS`] before the regular session ends; the VI state not clear ("Pyramiding") | `ADD_WINDOW_CLOSED`, `ADD_VI_HALT` |
+//! | a ladder leg, the main entry, a ⑥.5 add | a 감자·유증 filing since the lot's entry ([`InstrumentGates::warn_freeze`], `STRATEGY.md` §4-1 약화 · §7-1c "불타기 동결"; the runner's add block holds every new send meanwhile) | `DISCLOSURE_WARN_FREEZE` |
+//!
+//! The lot's own entry — a single entry, a starter, a setup ladder's first
+//! tranche — is not a new leg: a warn filing does not refuse a first entry
+//! (A11 blocks the block five only), so withdrawing it would only fire the
+//! candidate again.
 //!
 //! # Not decided here
 //!
@@ -3102,29 +3118,22 @@ impl ManageRuntime {
             })
             .map(|lot| lot.position_id.clone())
             .collect();
-        // ⑥.5's working adds leave before the closing call auction and while
-        // the instrument's VI state is not clear (module doc, "Pyramiding").
+        // The resting buys that may no longer wait (module doc, "Withdrawals").
         let window = add_window_open(calendar, now);
-        let adds: Vec<(String, CancelReason)> = self
+        let withdrawals: Vec<(String, Vec<(String, CancelReason)>)> = self
             .book
             .lots
             .values()
-            .filter(|lot| lot.market() == market && has_working_add(lot))
+            .filter(|lot| lot.market() == market)
             .filter_map(|lot| {
-                if !window {
-                    return Some((lot.position_id.clone(), CancelReason::AddWindowClosed));
-                }
-                let vi = gates
+                let instrument = gates
                     .accounts
                     .get(lot.account.account_id())
                     .and_then(|account| account.instruments.get(lot.instrument()))
-                    .map_or(
-                        ViState::Unknown {
-                            why: ViUnknown::NoSource,
-                        },
-                        |instrument| instrument.vi,
-                    );
-                vi_hold(vi, now).map(|_| (lot.position_id.clone(), CancelReason::AddViHalt))
+                    .copied()
+                    .unwrap_or(InstrumentGates::UNKNOWN);
+                let orders = resting_withdrawals(lot, &instrument, window, now);
+                (!orders.is_empty()).then(|| (lot.position_id.clone(), orders))
             })
             .collect();
         let what = format!("CLOCK at {now}");
@@ -3141,9 +3150,9 @@ impl ManageRuntime {
                 work.put(lot);
                 result?;
             }
-            for (id, reason) in &adds {
+            for (id, orders) in &withdrawals {
                 let mut lot = work.take(id)?;
-                let result = withdraw_working_adds(work, &mut lot, *reason);
+                let result = withdraw(work, &mut lot, orders);
                 work.put(lot);
                 result?;
             }
@@ -9895,13 +9904,45 @@ fn withdraw_losing_add(
     withdraw_working_adds(work, lot, CancelReason::AddOutOfProfit)
 }
 
-/// Whether a lot has an add working at the venue.
-fn has_working_add(lot: &ManagedLot) -> bool {
+/// The resting buys of `lot` the clock withdraws now, each with its reason
+/// (module doc, "Withdrawals"): a working ⑥.5 add before the closing call
+/// auction or while the VI state is not clear, and every working rung — a
+/// ladder leg, the main entry, a ⑥.5 add — under a §7-1c warn filing.
+fn resting_withdrawals(
+    lot: &ManagedLot,
+    instrument: &InstrumentGates,
+    window: bool,
+    now: i64,
+) -> Vec<(String, CancelReason)> {
+    let vi_held = vi_hold(instrument.vi, now).is_some();
     lot.state
         .ladder()
         .rungs()
         .iter()
-        .any(|rung| rung.kind() == RungKind::Pyramid && rung.status() == RungStatus::Working)
+        .filter(|rung| rung.status() == RungStatus::Working)
+        .filter_map(|rung| {
+            let reason = match rung.kind() {
+                _ if instrument.warn_freeze => CancelReason::DisclosureWarnFreeze,
+                RungKind::Pyramid if !window => CancelReason::AddWindowClosed,
+                RungKind::Pyramid if vi_held => CancelReason::AddViHalt,
+                _ => return None,
+            };
+            rung.order()
+                .map(|order| (order.order_id().as_str().to_owned(), reason))
+        })
+        .collect()
+}
+
+/// Asks each of `orders` of `lot` to cancel under its reason.
+fn withdraw(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    orders: &[(String, CancelReason)],
+) -> Result<(), ManageError> {
+    for (intent, reason) in orders {
+        want_cancel(work, lot, intent, *reason)?;
+    }
+    Ok(())
 }
 
 /// A statistic as a tape number: six decimals, rounded half away from zero.

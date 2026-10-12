@@ -1374,18 +1374,19 @@ fn warn_freeze(lot: &mut Lot) {
 }
 
 /// `STRATEGY.md` §4-1 약화 · §7-1c (review C1): under a 감자·유증 filing since
-/// the entry the clock withdraws the resting ladder leg
-/// `DISCLOSURE_WARN_FREEZE`, and the lot is kept — no sell.
+/// the entry the clock withdraws the resting new legs — a ladder leg, the
+/// main entry — `DISCLOSURE_WARN_FREEZE`, and the lot is kept: no sell. The
+/// lot's own entry (the starter) is not a new leg: a warn filing does not
+/// refuse a first entry (A11 blocks the five only), so withdrawing it would
+/// only fire the candidate again.
 #[test]
-fn a_warn_filing_withdraws_the_resting_leg_and_keeps_the_lot() {
+fn a_warn_filing_withdraws_the_resting_new_legs_but_not_the_lots_own_entry() {
     let mut lot = Lot::starter_filled();
     let leg2 = buy(&lot.mark(9_948, kst(10, 6, 0))).intents[0]
         .intent_id()
         .as_str()
         .to_owned();
     lot.ack(&leg2, kst(10, 6, 1));
-    let before = clock(&mut lot, kst(10, 8, 0));
-    assert!(cancels(&before).is_empty(), "{:?}", before.outputs);
     warn_freeze(&mut lot);
     let frozen = clock(&mut lot, kst(10, 10, 0));
     assert_eq!(
@@ -1394,14 +1395,7 @@ fn a_warn_filing_withdraws_the_resting_leg_and_keeps_the_lot() {
     );
     assert!(!plans_any(&frozen), "{:?}", frozen.outputs);
     assert_eq!(lot.state().qty(), shares(111));
-}
 
-/// The main entry is a new leg: resting under a warn filing, it is withdrawn
-/// `DISCLOSURE_WARN_FREEZE`. The lot's own entry — the starter — is not: a
-/// warn filing does not refuse a first entry (A11 blocks the five only), so
-/// withdrawing it would only fire the candidate again.
-#[test]
-fn a_warn_filing_withdraws_the_resting_main_but_not_the_lots_own_entry() {
     let mut lot = Lot::starter_filled();
     let main = rest_main(&mut lot, kst(11, 0, 0));
     warn_freeze(&mut lot);
