@@ -341,11 +341,20 @@ pub enum TurnoverAbsentHolds {
 ///   print's first statement of that bar, told apart by the source of the bar's previous
 ///   revision). A later revision over a `tiingo_eod` row may be a
 ///   `restate_tiingo_float32 --round-row` restatement, whose `DEGRADED` says its prices are
-///   rounded — another reason, kept.
+///   rounded — another reason, kept;
+/// * the migrated chart series (`stock-migrate` `bars.rs`; SB-32, lead 2026-10-12) — KR
+///   `krx_daily_history`, `krx_kis_fallback_daily_history`,
+///   `kis_daily@membership=<date>_daily_history` (one `*` in an entry stands for any text), `kis_daily_history` and US
+///   `kis_us_daily_history`: one label per series file, `HEALTHY` only when the legacy file
+///   stated `gap_count == 0`, so `DEGRADED` says the series misses sessions (or did not say)
+///   and carries no traded value — every row of it, never a doubt about the prices a row
+///   states. A missing session is no bar (coverage reads it), not a row's quality; before
+///   SB-32 one such row in a lane's window kept every daily fact discovery reads
+///   (`healthy_fact`: breakout, setups, ATR) off — KR 179 lanes, measured 2026-10-12.
 ///
-/// A source or reason not listed keeps its label (a migrated chart series' gaps, a rounded
-/// restatement).
-pub const TURNOVER_ABSENT_DAILY: [(&str, &str, TurnoverAbsentHolds); 2] = [
+/// A source or reason not listed keeps its label (a rounded restatement, a print whose
+/// traded value is present).
+pub const TURNOVER_ABSENT_DAILY: [(&str, &str, TurnoverAbsentHolds); 7] = [
     (
         "yfinance_adjusted_history",
         "TURNOVER_ABSENT",
@@ -356,7 +365,45 @@ pub const TURNOVER_ABSENT_DAILY: [(&str, &str, TurnoverAbsentHolds); 2] = [
         "TURNOVER_ABSENT",
         TurnoverAbsentHolds::FirstStatement,
     ),
+    (
+        "krx_daily_history",
+        "SERIES_GAP_LABEL",
+        TurnoverAbsentHolds::Every,
+    ),
+    (
+        "krx_kis_fallback_daily_history",
+        "SERIES_GAP_LABEL",
+        TurnoverAbsentHolds::Every,
+    ),
+    (
+        "kis_daily@membership=*_daily_history",
+        "SERIES_GAP_LABEL",
+        TurnoverAbsentHolds::Every,
+    ),
+    (
+        "kis_daily_history",
+        "SERIES_GAP_LABEL",
+        TurnoverAbsentHolds::Every,
+    ),
+    (
+        "kis_us_daily_history",
+        "SERIES_GAP_LABEL",
+        TurnoverAbsentHolds::Every,
+    ),
 ];
+
+/// Whether a [`TURNOVER_ABSENT_DAILY`] entry names `source_id`: equal, or — an entry with one
+/// `*` — the text before it a prefix and the text after it a suffix (a membership date).
+fn source_matches(entry: &str, source_id: &str) -> bool {
+    match entry.split_once('*') {
+        None => entry == source_id,
+        Some((prefix, suffix)) => {
+            source_id.len() >= prefix.len() + suffix.len()
+                && source_id.starts_with(prefix)
+                && source_id.ends_with(suffix)
+        }
+    }
+}
 
 /// The quality of a daily row's prices and volume — what a fact computed from them alone
 /// reads (ATR, the mean volume, the breakout detectors, the key levels and zones): a row
@@ -379,7 +426,7 @@ pub fn daily_price_quality(
     let turnover_absent_only = label == Quality::Degraded
         && turnover.is_none()
         && TURNOVER_ABSENT_DAILY.iter().any(|(source, _, holds)| {
-            *source == source_id
+            source_matches(source, source_id)
                 && match holds {
                     TurnoverAbsentHolds::Every => true,
                     TurnoverAbsentHolds::FirstStatement => first_statement,
@@ -705,9 +752,48 @@ mod tests {
             ),
             Quality::Degraded
         );
+        // SB-32: a migrated chart series' gap label, every revision — healthy prices; with a
+        // traded value present the label says something else and is kept.
+        for source in [
+            "krx_daily_history",
+            "krx_kis_fallback_daily_history",
+            "kis_daily@membership=20260904_daily_history",
+            "kis_daily_history",
+            "kis_us_daily_history",
+        ] {
+            assert_eq!(
+                q(source, 0, Quality::Degraded, None, None),
+                Quality::Healthy,
+                "{source}"
+            );
+            assert_eq!(
+                q(source, 0, Quality::Degraded, Some(1), None),
+                Quality::Degraded,
+                "{source}"
+            );
+        }
+        // Any membership date of the KIS chart series; not another source sharing a prefix.
+        assert_eq!(
+            q(
+                "kis_daily@membership=20261001_daily_history",
+                0,
+                Quality::Degraded,
+                None,
+                None
+            ),
+            Quality::Healthy
+        );
+        assert_eq!(
+            q("kis_daily@membership=20261001_minute", 0, Quality::Degraded, None, None),
+            Quality::Degraded
+        );
         // Another source, another label: kept.
         assert_eq!(
             q("legacy_kis_adjusted", 0, Quality::Degraded, None, None),
+            Quality::Degraded
+        );
+        assert_eq!(
+            q("krx_openapi", 0, Quality::Degraded, None, None),
             Quality::Degraded
         );
         assert_eq!(

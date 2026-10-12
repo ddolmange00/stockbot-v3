@@ -1274,9 +1274,12 @@ fn mom_daily_qualities(rows: &[BarRow]) -> BTreeMap<String, Quality> {
 /// daily fact discovery reads (`healthy_fact`: `STRUCTURE.BREAKOUT`,
 /// `STRUCTURE.SETUPS`, `FEATURE.atr_14`) and of the others derived from it.
 ///
-/// Golden first: before SB-32 they all read `DEGRADED`.
+/// Golden first: before SB-32 they all read `DEGRADED`. Now the row's prices
+/// read `HEALTHY` (`stock_data::volume_basis::TURNOVER_ABSENT_DAILY`), so the
+/// lane's facts do; a `DEGRADED` exchange print in the same place still
+/// degrades them.
 #[test]
-fn a_migrated_history_rows_gap_label_decides_the_lanes_daily_facts() {
+fn a_migrated_history_rows_gap_label_no_longer_decides_the_lanes_daily_facts() {
     let base = rows(MOM, &days_ending(BASIS_END, 260), &momentum_base());
     let healthy = mom_daily_qualities(&base);
     let routes = ["kr-atr", "kr-avgvol", "kr-breakout", "kr-setups", "kr-zones"];
@@ -1288,6 +1291,12 @@ fn a_migrated_history_rows_gap_label_decides_the_lanes_daily_facts() {
     migrated[250].quality = "DEGRADED".to_string();
     migrated[250].turnover = None;
     let read = mom_daily_qualities(&migrated);
+    for route in routes {
+        assert_eq!(read.get(route), Some(&Quality::Healthy), "{route}: {read:?}");
+    }
+    let mut print = base.clone();
+    print[250].quality = "DEGRADED".to_string();
+    let read = mom_daily_qualities(&print);
     for route in routes {
         assert_eq!(read.get(route), Some(&Quality::Degraded), "{route}: {read:?}");
     }
