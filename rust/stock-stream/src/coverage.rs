@@ -33,7 +33,10 @@
 //!
 //! # Reading it
 //!
-//! [`classify_empty_second`]: for an S1 second with no `bars` row, `NO_TRADE`
+//! [`absent_coverage`] first: an instrument whose partition is not committed
+//! has no coverage to read, and gets a cause — `PRE_SB47_SESSION`,
+//! `COVERAGE_WRITER_FAILED` or `COVERAGE_PARTITION_ABSENT`, each with the day.
+//! Then [`classify_empty_second`]: for an S1 second with no `bars` row, `NO_TRADE`
 //! (covered and the TR proven alive through the second's end),
 //! `NOT_WS_SUBSCRIBED` (no interval covers it — with the last covered end, if
 //! any) or `FEED_MISSING` (covered, the TR not proven alive through it — with
@@ -120,11 +123,11 @@ impl EmptySecond {
 /// on `tr`, from the coverage rows a reader may use (those committed at or
 /// before its decision time — the caller's PIT filter).
 ///
-/// No rows at all for a day the reader expected coverage on (no committed
-/// partition — a session before SB-47, or one whose coverage writer failed)
-/// is **unknown**, not `NOT_WS_SUBSCRIBED`: the caller states its own
-/// `COVERAGE_UNKNOWN` and never calls this with an empty set as if it were
-/// evidence.
+/// Only for an instrument whose partition is committed: a partition that is
+/// not is no evidence of anything, and calling this with an empty set would
+/// read as `NOT_WS_SUBSCRIBED`. The caller asks [`absent_coverage`] instead,
+/// which names why there is none (owner "모르는 값 금지": a cause, never
+/// "unknown").
 pub fn classify_empty_second(
     rows: &[CoverageRow],
     instrument: &str,
@@ -155,6 +158,103 @@ pub fn classify_empty_second(
     EmptySecond::NotWsSubscribed {
         last_subscribed_to_ns: last_to,
     }
+}
+
+/// Why an instrument's coverage partition for a day is not committed — a
+/// cause with the day (`yyyymmdd`), never "unknown".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cause", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AbsentCoverage {
+    /// The market has no coverage that day nor on any earlier day: a session
+    /// before the collector wrote `stream_coverage` (SB-47).
+    PreSb47Session { date: u32 },
+    /// The market has coverage on an earlier day but none that day: the
+    /// collector or its coverage writer did not write it (the day's collector
+    /// log holds why).
+    CoverageWriterFailed { date: u32 },
+    /// The day was written for the market, but not this instrument's bucket:
+    /// none of its instruments was ever covered, or the writer stopped before
+    /// one was — the rows cannot tell which.
+    CoveragePartitionAbsent { date: u32 },
+}
+
+impl AbsentCoverage {
+    /// The stable code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            AbsentCoverage::PreSb47Session { .. } => "PRE_SB47_SESSION",
+            AbsentCoverage::CoverageWriterFailed { .. } => "COVERAGE_WRITER_FAILED",
+            AbsentCoverage::CoveragePartitionAbsent { .. } => "COVERAGE_PARTITION_ABSENT",
+        }
+    }
+}
+
+/// The committed coverage days of `market` (`YYYY-MM-DD`, ascending): days
+/// with at least one bucket holding a committed generation.
+fn committed_days(root: &Path, market: MarketId) -> Result<Vec<String>, StreamError> {
+    let base = root
+        .join(STREAM_COVERAGE_DATASET)
+        .join(format!("market={}", market.code()))
+        .join("tf=S1");
+    let Ok(dates) = std::fs::read_dir(&base) else {
+        return Ok(Vec::new());
+    };
+    let mut days = Vec::new();
+    for date in dates.flatten() {
+        let name = date.file_name().to_string_lossy().to_string();
+        let Some(day) = name.strip_prefix("date=") else {
+            continue;
+        };
+        let Ok(buckets) = std::fs::read_dir(date.path()) else {
+            continue;
+        };
+        let mut committed = false;
+        for bucket in buckets.flatten() {
+            if layout::read_current(&bucket.path())?.is_some() {
+                committed = true;
+                break;
+            }
+        }
+        if committed {
+            days.push(day.to_owned());
+        }
+    }
+    days.sort();
+    Ok(days)
+}
+
+/// Why `instrument_id`'s coverage partition of `date_iso` on `market` is not
+/// committed ([`AbsentCoverage`]); `Ok(None)` when it is (read it).
+///
+/// # Errors
+///
+/// A lake directory that does not read, a malformed day.
+pub fn absent_coverage(
+    root: &Path,
+    market: MarketId,
+    date_iso: &str,
+    instrument_id: &str,
+    buckets: u16,
+) -> Result<Option<AbsentCoverage>, StreamError> {
+    let partition = coverage_partition(market, date_iso, instrument_id, buckets)?;
+    let dir = layout::partition_dir(root, STREAM_COVERAGE_DATASET, &partition)?;
+    if layout::read_current(&dir)?.is_some() {
+        return Ok(None);
+    }
+    let date: u32 = date_iso
+        .replace('-', "")
+        .parse()
+        .map_err(|_| StreamError::CoverageRow {
+            reason: format!("{date_iso:?} is not YYYY-MM-DD"),
+        })?;
+    let days = committed_days(root, market)?;
+    Ok(Some(if days.iter().any(|day| day == date_iso) {
+        AbsentCoverage::CoveragePartitionAbsent { date }
+    } else if days.iter().any(|day| day.as_str() < date_iso) {
+        AbsentCoverage::CoverageWriterFailed { date }
+    } else {
+        AbsentCoverage::PreSb47Session { date }
+    }))
 }
 
 /// An interval being built.
