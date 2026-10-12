@@ -19,7 +19,8 @@
 //!
 //! # Sector heat (정민님 2026-10-13 05:3x: limit-up names cluster in a sector)
 //!
-//! The sector is the atlas sector map's (KR the KIS industry axis, US the NASDAQ screener sector —
+//! KR and US alike (the US lists `US_UP`/`US_AMOUNT` count as "listed"). The sector is the atlas
+//! sector map's (KR the KIS industry axis, US the NASDAQ screener sector —
 //! the runner's references, `derive_grade::sector_of`). Members = the runner's universe in that
 //! sector. "Today's change" of a member: in the regular session, its ranking line's `prdy_ctrt`,
 //! else its HOT M1 lane's latest close ÷ its previous D1 close; outside it, its latest completed
@@ -72,7 +73,9 @@ pub const SECTOR_RETURN_SESSIONS: usize = 20;
 pub const SECTOR_MIN_MEMBERS: usize = 3;
 /// One M1 bar, ns.
 const M1_NS: i64 = 60_000_000_000;
-/// A change today at or over this is "near the limit" (`[U]`; the KRX band is ±30 %).
+/// A change today at or over this is "near the limit" (`[U]`; the KRX band is ±30 %). The US has no
+/// daily limit: there the same cut counts a big mover (`[U]`, one value for both, lead 46 2026-10-13
+/// "섹터 열기를 US 에도").
 pub const NEAR_LIMIT_PCT: f64 = 25.0;
 /// Sector heat: the sector's return today.
 pub const SECTOR_RETURN_TODAY_PCT: &str = "sector_return_today_pct";
