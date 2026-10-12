@@ -18,9 +18,12 @@ rejected (lead 46 2026-10-13, after the MacBook pre-check found no A3 double bot
   definitions `.5` kept), every `--every`-th session; `.4`/`.5` hits = E1′'s A3 rows on the same stock-days.
 * **US** (lead 46 2026-10-13: KR and US both): E1′ has no US scan, so `scan --market US` runs the installed
   `stock-analysis scan-setups` (rule `.5`, recorded in `scan_engine.json`) read-only on every `--every`-th session of the
-  last `US_SESSIONS_BACK` into `data/research/a3v2/scan_us/`, at E1′'s floor position: the scan's lowest sensitivity
-  floor (KR ₩1bn there, US $1M — `stock-analysis.rs` design §4), no price floor (E1′'s scan had none). `measure
-  --market US` then reads those members and A3 rows as the KR run reads E1′'s.
+  last `US_SESSIONS_BACK` into `data/research/a3v2/scan_us/`, at the runner's US universe floor (lead 46: as E1′'s KR
+  ₩1bn) — `stock_strategy::us_universe::US_MIN_ADV_USD` $10M over `US_ADV_SESSIONS` 20 (us_universe.rs:49,51), read by
+  the scan as its own 20-bar mean close × volume (`scan_setups::turnover20`, not the official traded value) and without
+  the universe's $300M market cap (the scan has none; E1′'s KR had no cap either); no price floor (E1′'s scan had none).
+  Each chunk's peak working set (the scan's log) is recorded; a chunk over 2 GB stops the run. `measure --market US`
+  then reads those members and A3 rows as the KR run reads E1′'s.
 * Output `data/research/a3v2/measure.json` (counts, rejection reasons, template pass rate) and, for `fixture`,
   `rust/stock-data/tests/fixtures/a3_real_parity.json`.
 """
@@ -57,7 +60,8 @@ OUT = REPO / "data/research/a3v2"
 FIXTURE = REPO / "rust/stock-data/tests/fixtures/a3_real_parity.json"
 SCANS = {"KR": REPO / "data/research/l2-e1p/scan", "US": OUT / "scan_us"}
 SCAN_EXE = Path(r"C:\stock\bin\stock-analysis.exe")
-US_FLOOR = 1_000_000
+US_FLOOR = 10_000_000  # stock_strategy::us_universe::US_MIN_ADV_USD (us_universe.rs:49)
+PEAK_LIMIT_MIB = 2048
 US_SESSIONS_BACK = 2_200
 US_CHUNK = 550
 WINDOW = 310
@@ -420,6 +424,9 @@ def scan_us(every: int) -> None:
     digest = hashlib.sha256(SCAN_EXE.read_bytes()).hexdigest()
     engine = {"path": str(SCAN_EXE), "sha256": digest, "setup_rule": rules, "every": every, "floor": US_FLOOR,
               "sessions_back": US_SESSIONS_BACK}
+    old = out / "scan_engine.json"
+    if old.exists():
+        engine["peaks_mib"] = json.loads(old.read_text(encoding="utf-8")).get("peaks_mib", {})
     (out / "scan_engine.json").write_text(json.dumps(engine, indent=1), encoding="utf-8")
     log(f"scan US: {SCAN_EXE} {rules} sha256 {digest[:12]}")
     for k, lo in enumerate(range(0, US_SESSIONS_BACK, US_CHUNK)):
@@ -438,7 +445,13 @@ def scan_us(every: int) -> None:
         (out / f"scan_US_{k:02d}.log").write_text(done.stdout + done.stderr, encoding="utf-8")
         if done.returncode != 0:
             raise SystemExit(f"scan-setups chunk {k} exit {done.returncode}: {done.stderr[-2000:]}")
-        log(f"  done {time.time() - t:.0f}s")
+        peak = re.findall(r"peak working set ([0-9.]+) MiB", done.stdout + done.stderr)
+        peak_mib = float(peak[-1]) if peak else None
+        engine.setdefault("peaks_mib", {})[target.name] = peak_mib
+        (out / "scan_engine.json").write_text(json.dumps(engine, indent=1), encoding="utf-8")
+        log(f"  done {time.time() - t:.0f}s, peak working set {peak_mib} MiB")
+        if peak_mib is None or peak_mib > PEAK_LIMIT_MIB:
+            raise SystemExit(f"chunk {k} peak {peak_mib} MiB (limit {PEAK_LIMIT_MIB}): stopped before the next chunk")
 
 
 def measure(every: int, market: str = "KR") -> None:
