@@ -715,9 +715,10 @@ fn a_tiingo_revision_reads_by_the_source_of_the_revision_it_follows() {
     // A rounded restatement keeps its DEGRADED.
     assert_eq!(of(round, 1), Quality::Degraded);
     // The C0 revision over the migrated row is the print's first statement — over either
-    // migrated source; the chart series row keeps its own DEGRADED (gaps, another reason).
+    // migrated source; the chart series row's DEGRADED is its gap label and absent traded
+    // value (SB-32) — healthy prices too.
     assert_eq!(of(c0, 1), Quality::Healthy);
-    assert_eq!(of(c0_chart, 0), Quality::Degraded);
+    assert_eq!(of(c0_chart, 0), Quality::Healthy);
     assert_eq!(of(c0_chart, 1), Quality::Healthy);
 }
 

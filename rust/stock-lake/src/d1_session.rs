@@ -14,8 +14,8 @@
 //! the market-local date of `ts_ns` (`stock_domain::canonical::local_day_of_instant`,
 //! Asia/Seoul · America/New_York) — and every reader of a `D1` partition reads
 //! it through [`normalize`] (or [`read_d1_partition`], which reads the lineage
-//! only when a split session or a mixed chain is there to resolve, and the
-//! generation's `MISSING` markers only when rule 7 has a candidate).
+//! only when a split session or a possible rule 7 gap is there to resolve, and
+//! the generation's `MISSING` markers only when a chain mixes sources).
 //!
 //! # The rule ([`D1_SESSION_RULE`])
 //!
@@ -445,7 +445,8 @@ pub fn select(
 }
 
 /// The rule (module doc) over `rows` of one market. `basis` classifies a
-/// source; it is asked only about sources of split sessions and mixed chains.
+/// source; it is asked only about sources of split sessions and of a partition
+/// that may hold a rule 7 gap.
 /// `missing` = the partition's `MISSING` markers (rule 7). `as_of` = the read
 /// instant (`None` = every committed row is known).
 pub fn select_marked(
@@ -457,7 +458,8 @@ pub fn select_marked(
 ) -> Selection {
     let sessions = Sessions::build(market, rows);
     let mut selection = select_in(&sessions, basis, as_of);
-    if has_mixed_chain(rows) {
+    let mixed = mixed_instruments(rows);
+    if may_hold_gap(market, rows, &mixed, missing) {
         let candidates = superseded_candidates(market, rows, basis, as_of, &selection);
         drop_superseded(candidates, missing, &mut selection);
     }
@@ -465,28 +467,56 @@ pub fn select_marked(
     selection
 }
 
-/// Whether some `(instrument_id, ts_ns)` chain holds rows of more than one
-/// source — rule 7's correction (a raw print over a migrated row) is one; a
-/// partition without one never pays rule 7 or its lineage read.
-fn has_mixed_chain(rows: &[SessionRow<'_>]) -> bool {
+/// The instruments with a `(instrument_id, ts_ns)` chain that holds rows of
+/// more than one source — rule 7's correction (a raw print over a migrated row)
+/// is such a chain, so a lane without one is never rule 7's.
+fn mixed_instruments<'a>(rows: &[SessionRow<'a>]) -> HashSet<&'a str> {
+    let mut mixed = HashSet::new();
     let sorted = rows
         .windows(2)
         .all(|w| (w[0].instrument_id, w[0].ts_ns) <= (w[1].instrument_id, w[1].ts_ns));
     if sorted {
-        rows.windows(2).any(|w| {
-            w[0].instrument_id == w[1].instrument_id
+        for w in rows.windows(2) {
+            if w[0].instrument_id == w[1].instrument_id
                 && w[0].ts_ns == w[1].ts_ns
                 && w[0].source_id != w[1].source_id
-        })
+            {
+                mixed.insert(w[1].instrument_id);
+            }
+        }
     } else {
         let mut first: HashMap<(&str, i64), &str> = HashMap::with_capacity(rows.len());
-        rows.iter().any(|row| {
-            *first
+        for row in rows {
+            if *first
                 .entry((row.instrument_id, row.ts_ns))
                 .or_insert(row.source_id)
                 != row.source_id
-        })
+            {
+                mixed.insert(row.instrument_id);
+            }
+        }
     }
+    mixed
+}
+
+/// Rule 7's necessary condition, read without the lineage (SB-31): some
+/// session of a mixed-chain instrument is stated missing by the markers. Every
+/// gap rule 7 lists is one (a corrected lane has a mixed chain; a gap carries
+/// its marker), so a partition without one skips the lineage read and reads
+/// the same.
+fn may_hold_gap(
+    market: MarketId,
+    rows: &[SessionRow<'_>],
+    mixed: &HashSet<&str>,
+    missing: &MissingSessions,
+) -> bool {
+    if mixed.is_empty() || missing.0.is_empty() {
+        return false;
+    }
+    let mut of = DayOf::new(market);
+    rows.iter().any(|row| {
+        mixed.contains(row.instrument_id) && missing.contains(row.instrument_id, of.day(row.ts_ns))
+    })
 }
 
 /// A chain rule 7 may remove: its instrument, its session day, its kept rows.
@@ -859,9 +889,11 @@ pub fn is_d1_partition(partition: &str) -> bool {
 }
 
 /// [`select_marked`] over decoded `bars` batches of one market; the batches
-/// come back filtered. `basis` is called (once) only when a split session or a
-/// mixed chain exists, `missing` (once) only when rule 7 has a candidate — the
-/// lineage and manifest reads they stand for are not paid by a clean partition.
+/// come back filtered. `missing` (the generation's manifest, one small read) is
+/// called (once) only when a mixed chain exists; `basis` (the lineage walk,
+/// which reads earlier generations) only when a split session exists or a
+/// mixed-chain instrument has a session the markers state missing (SB-31) — a
+/// clean partition pays neither.
 pub fn normalize(
     market: MarketId,
     batches: Vec<RecordBatch>,
@@ -872,8 +904,14 @@ pub fn normalize(
     let selection = {
         let rows = session_rows(&batches)?;
         let sessions = Sessions::build(market, &rows);
-        let mixed = has_mixed_chain(&rows);
-        let classify = if sessions.has_splits() || mixed {
+        let mixed = mixed_instruments(&rows);
+        let marked = if mixed.is_empty() {
+            None
+        } else {
+            let marked = missing()?;
+            may_hold_gap(market, &rows, &mixed, &marked).then_some(marked)
+        };
+        let classify = if sessions.has_splits() || marked.is_some() {
             Some(basis()?)
         } else {
             None
@@ -887,14 +925,10 @@ pub fn normalize(
                 report: SessionReport::default(),
             },
         };
-        if let Some(classify) = &classify
-            && mixed
-        {
+        if let (Some(classify), Some(marked)) = (&classify, &marked) {
             let candidates =
                 superseded_candidates(market, &rows, classify.as_ref(), as_of, &selection);
-            if !candidates.is_empty() {
-                drop_superseded(candidates, &missing()?, &mut selection);
-            }
+            drop_superseded(candidates, marked, &mut selection);
         }
         mark_no_trade(market, &rows, as_of, &mut selection);
         selection
@@ -949,9 +983,9 @@ pub struct D1Read {
 }
 
 /// [`read_partition`] of a `D1` partition of `dataset` (`bars`), one bar per
-/// instrument-session (module doc) as of `as_of`. The lineage is read only
-/// when a split session or a mixed chain needs it, the markers only when rule 7
-/// has a candidate.
+/// instrument-session (module doc) as of `as_of`. The markers are read only
+/// when a chain mixes sources, the lineage only when a split session or a
+/// possible rule 7 gap needs it ([`normalize`]).
 pub fn read_d1_partition(
     root: &Path,
     dataset: &str,
