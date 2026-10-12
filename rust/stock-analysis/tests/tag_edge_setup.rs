@@ -4,15 +4,15 @@
 //! undecided.
 
 use stock_analysis::tag_edge::{
-    FDR_FAMILY_BASE, FDR_FAMILY_FUNDAMENTALS, FDR_FAMILY_SCAN_SETUP, FDR_FAMILY_SELECT_QUALITY,
-    FDR_FAMILY_SUPPLY_FLOW, Pair, decided_gate, edge_report, fdr_family, judged_tags,
-    verdict_report,
+    FDR_FAMILY_BASE, FDR_FAMILY_D3_FILTER, FDR_FAMILY_FUNDAMENTALS, FDR_FAMILY_SCAN_SETUP,
+    FDR_FAMILY_SELECT_QUALITY, FDR_FAMILY_SUPPLY_FLOW, Pair, decided_gate, edge_report, fdr_family,
+    judged_tags, verdict_report,
 };
 use stock_strategy::candidate_tags::{
-    CANDIDATE_TAGS_RULE, CandidateTagsDoc, FUNDAMENTALS_JUDGED, FUNDAMENTALS_TAGS,
-    SCAN_SETUP_SCANNED, SELECT_QUALITY_HIGH_VALUE, SELECT_QUALITY_JUDGED, SELECT_QUALITY_TAGS,
-    SELECT_QUALITY_TREND_CASH, SUPPLY_FLOW_JUDGED, SUPPLY_FLOW_TAGS, ScreenTags, registry,
-    setup_tag_names,
+    CANDIDATE_TAGS_RULE, CandidateTagsDoc, D3_FILTER_JUDGED, D3_FILTER_TAGS, FUNDAMENTALS_JUDGED,
+    FUNDAMENTALS_TAGS, SCAN_SETUP_SCANNED, SELECT_QUALITY_HIGH_VALUE, SELECT_QUALITY_JUDGED,
+    SELECT_QUALITY_TAGS, SELECT_QUALITY_TREND_CASH, SUPPLY_FLOW_JUDGED, SUPPLY_FLOW_TAGS,
+    ScreenTags, registry, setup_tag_names,
 };
 
 /// A row of this build's candidate-tags rule and the same row written under the `.3` setup rule's
@@ -58,6 +58,49 @@ fn a_row_of_another_tags_rule_is_in_neither_arm_of_a_setup_tag() {
     assert!(pair.judged_for(base));
     assert!(!pair.judged_for(setup));
     assert!(!pair.judged_for(shaped));
+}
+
+/// SB-16: a row of `candidate-tags.2026-10-11.2` keeps its setup tags under this build's rule (the
+/// D3 filter rule only added tags — the setup meaning is the same), and the D3 filter tags are their
+/// own FDR family gated by `D3_FILTER_JUDGED`.
+#[test]
+fn the_d3_filter_rule_keeps_the_setup_rows_and_gates_its_own_family() {
+    let (base, setup) = tags();
+    let screen = ScreenTags {
+        present: vec![
+            base.to_owned(),
+            setup.to_owned(),
+            SCAN_SETUP_SCANNED.to_owned(),
+        ],
+        undecided: Vec::new(),
+    };
+    let doc = CandidateTagsDoc::tagged("c1", "000001", "KR", "S", 1, 2, 3, &screen);
+    let prior = CandidateTagsDoc {
+        rule: "candidate-tags.2026-10-11.2".to_owned(),
+        ..doc
+    };
+    let mut kept = judged_tags(&prior);
+    kept.sort_unstable();
+    let mut want = screen.present.clone();
+    want.sort_unstable();
+    assert_eq!(kept, want);
+    // The table is an explicit list (lead 97): a rule it does not name never pools, whatever it
+    // is called.
+    for unknown in [
+        "candidate-tags.2026-10-13.1",
+        "candidate-tags.2026-10-12.2",
+        "x",
+    ] {
+        let other = CandidateTagsDoc {
+            rule: unknown.to_owned(),
+            ..prior.clone()
+        };
+        assert_eq!(judged_tags(&other), vec![base.to_owned()], "{unknown}");
+    }
+    for tag in D3_FILTER_TAGS {
+        assert_eq!(fdr_family(tag), FDR_FAMILY_D3_FILTER, "{tag}");
+        assert_eq!(decided_gate(tag), Some(D3_FILTER_JUDGED), "{tag}");
+    }
 }
 
 /// A base tag (family `momentum`) and a fired setup tag.

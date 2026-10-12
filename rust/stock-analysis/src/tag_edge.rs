@@ -76,9 +76,13 @@
 //! * **This build's tag rule for the setup families** ([`judged_tags`], lead 2026-10-12): a setup
 //!   tag means what its setup rule says, and the candidate-tags rule moves with the setup rule
 //!   (`scan-setups` `.3` → `.4` moved it to `candidate-tags.2026-10-11.2`). A row written under
-//!   another candidate-tags rule than this build's ([`CANDIDATE_TAGS_RULE`]) loses its setup-family
-//!   tags, the gate included, so it is in neither arm of a setup tag; its other families' tags are
-//!   judged as before (their meaning did not move with the rule).
+//!   candidate-tags rule whose setup tags mean something else than this build's
+//!   ([`CANDIDATE_TAGS_RULE`], compared through `setup_meaning`) loses its setup-family tags, the
+//!   gate included, so it is in neither arm of a setup tag; its other families' tags are judged as
+//!   before (their meaning did not move with the rule). A rule that only adds tags keeps the setup
+//!   meaning — `candidate-tags.2026-10-12.1` (the D3 filter, SB-16) pools with `2026-10-11.2`.
+//! * **D3 filter** (SB-16, observation only): its own FDR family `d3_filter`, gate
+//!   `D3_FILTER_JUDGED`; rows before the fields carry the family undecided.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -104,10 +108,10 @@ use stock_lake::d1_session::{SessionReport, read_d1_partition};
 use stock_lake::layout;
 use stock_lake::reader::Verify;
 use stock_strategy::candidate_tags::{
-    CANDIDATE_TAGS_RULE, CANDIDATE_TAGS_SCHEMA, CandidateTagsDoc, FUNDAMENTALS_FAMILY,
-    FUNDAMENTALS_JUDGED, SCAN_SETUP_FAMILY, SCAN_SETUP_SCANNED, SCAN_SETUP_SHAPED_FAMILY,
-    SELECT_QUALITY_FAMILY, SELECT_QUALITY_JUDGED, SUPPLY_FLOW_FAMILY, SUPPLY_FLOW_JUDGED,
-    TagStatus, family_of, registry,
+    CANDIDATE_TAGS_RULE, CANDIDATE_TAGS_SCHEMA, CandidateTagsDoc, D3_FILTER_FAMILY,
+    D3_FILTER_JUDGED, FUNDAMENTALS_FAMILY, FUNDAMENTALS_JUDGED, SCAN_SETUP_FAMILY,
+    SCAN_SETUP_SCANNED, SCAN_SETUP_SHAPED_FAMILY, SELECT_QUALITY_FAMILY, SELECT_QUALITY_JUDGED,
+    SUPPLY_FLOW_FAMILY, SUPPLY_FLOW_JUDGED, TagStatus, family_of, registry, setup_meaning,
 };
 
 use crate::bars::{BARS_DATASET, month_partitions};
@@ -145,6 +149,8 @@ pub const FDR_FAMILY_SELECT_QUALITY: &str = "select_quality";
 pub const FDR_FAMILY_SUPPLY_FLOW: &str = "supply_flow";
 /// The FDR family of the fundamentals tags (owner decision 2026-10-08).
 pub const FDR_FAMILY_FUNDAMENTALS: &str = "fundamentals";
+/// The FDR family of the D3 filter tags (SB-16, observation only).
+pub const FDR_FAMILY_D3_FILTER: &str = "d3_filter";
 
 /// The BHY family `tag` is adjusted in (module doc, "Gated tag families").
 pub fn fdr_family(tag: &str) -> &'static str {
@@ -153,6 +159,7 @@ pub fn fdr_family(tag: &str) -> &'static str {
         SELECT_QUALITY_FAMILY => FDR_FAMILY_SELECT_QUALITY,
         SUPPLY_FLOW_FAMILY => FDR_FAMILY_SUPPLY_FLOW,
         FUNDAMENTALS_FAMILY => FDR_FAMILY_FUNDAMENTALS,
+        D3_FILTER_FAMILY => FDR_FAMILY_D3_FILTER,
         _ => FDR_FAMILY_BASE,
     }
 }
@@ -167,15 +174,19 @@ pub fn decided_gate(tag: &str) -> Option<&'static str> {
         FDR_FAMILY_SELECT_QUALITY => Some(SELECT_QUALITY_JUDGED),
         FDR_FAMILY_SUPPLY_FLOW => Some(SUPPLY_FLOW_JUDGED),
         FDR_FAMILY_FUNDAMENTALS => Some(FUNDAMENTALS_JUDGED),
+        FDR_FAMILY_D3_FILTER => Some(D3_FILTER_JUDGED),
         _ => None,
     }
 }
 
 /// The tags a candidate row is judged with (module doc, "Gated tag families"): its present tags,
-/// without the setup families' (the gate included) when the row was written under another
-/// candidate-tags rule than this build's.
+/// without the setup families' (the gate included) when the row was written under a
+/// candidate-tags rule whose setup tags mean something else than this build's
+/// ([`setup_meaning`] — a rule that only added tags, like the D3 filter's `2026-10-12.1`, keeps
+/// the meaning, so its predecessor's rows still count).
 pub fn judged_tags(doc: &CandidateTagsDoc) -> Vec<String> {
-    let current = doc.rule == CANDIDATE_TAGS_RULE;
+    let current = doc.rule == CANDIDATE_TAGS_RULE
+        || setup_meaning(&doc.rule).is_some_and(|m| setup_meaning(CANDIDATE_TAGS_RULE) == Some(m));
     doc.tags
         .iter()
         .map(|t| t.tag.clone())

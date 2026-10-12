@@ -15,6 +15,7 @@
 //! | `scrin_select` (KR) | `rule_a_trend_cash` · `rule_b_high_value` (1/0) · `eligible` (1/0) · `ineligible_bits` · `session` (YYYYMMDD) · `fund_fiscal_year` · `fund_scope` (1 consolidated · 2 separate) | QTY | canonical lake KR `D1` on its view + analysis lake `fundamental_periods`, [`crate::selection`] (`STRATEGY.md` §3-2a, STR-30) |
 //! | `scrin_select` (KR) | `rule_a_reason` · `rule_b_reason` — only when the rule is `MISSING`: [`SELECT_MISSING_REASONS`] (1 `outside_population` · 2 `no_annual_statement` · 3 `financial_input_missing` · 4 `no_score`) | QTY | same |
 //! | `scrin_select` (KR) | `near_high` · `trend_tpl` · `adv20_research` · `cash_quality` · `earn_yield` · `pctile_a` · `pctile_b` | STAT | same |
+//! | `scrin_select` (KR) | `dd756` (STAT) · `op_profit_pos` (1/0) · `d3f_hit` (1/0) — the D3 filter, observation only (SB-16, `docs/research/2026-10-12-d3-filter-forward/PREREGISTRATION.md`) | STAT/QTY | canonical lake KR `D1` view over [`D3F_LOOKBACK_DAYS`] (a read of its own) + the same annual statement |
 //!
 //! A tag value is `1` (the screen's `Present`) or `0` (`Absent`, decided on enough
 //! data); a row with quality `MISSING` and no value is `Unknown` — the producer looked
@@ -77,7 +78,8 @@ use crate::staging::PeriodRow;
 use crate::time::{date_label, date32, day_start_ns, market_tz, session_date};
 
 /// Rule version of this producer (sources, clocks, row layout).
-pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-09.1";
+/// `2026-10-12.1`: `scrin_select` adds the D3 filter fields (`dd756` · `op_profit_pos` · `d3f_hit`, SB-16).
+pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-12.1";
 /// Writer identity.
 pub const WRITER_ID: &str = "stock_analysis.screen_inputs";
 /// Fundamentals set.
@@ -980,6 +982,14 @@ pub fn select_rule_judgement(
 /// Calendar days of `D1` read behind the as-of date for the selection axis
 /// ([`crate::selection::HISTORY_SESSIONS`] sessions with holidays of room).
 pub const SELECT_LOOKBACK_DAYS: i64 = 480;
+/// Calendar days of `D1` read for the D3 filter's drawdown ([`crate::selection::DD_SESSIONS`]
+/// sessions ≈ 3.05 KR years, with room). A read of its own so the axis above reads exactly what it
+/// read before (a longer window can change which lanes the view refuses).
+pub const D3F_LOOKBACK_DAYS: i64 = 1_200;
+/// `op_profit_pos` / `d3f_hit` unknown reasons.
+pub const D3F_NO_ANNUAL: &str = "NO_ANNUAL_OPERATING_PROFIT";
+/// `d3f_hit` undecided: neither leg hits and one of them is unknown.
+pub const D3F_UNDECIDED: &str = "D3F_LEG_UNKNOWN";
 
 /// The `scrin_select` rows (KR): the selection-quality axis at the last market session on or
 /// before the as-of date ([`crate::selection`] — the research's definitions; a rule is
@@ -1039,6 +1049,7 @@ pub fn select_rows(
             .parse::<i32>()
             .unwrap_or(0),
     );
+    let drawdowns = d3f_drawdowns(roots, clock, session, report)?;
     let mut rows = Vec::new();
     for j in &judged {
         let Some(id) = resolve(&j.id, clock.cutoff_ns) else {
@@ -1064,6 +1075,26 @@ pub fn select_rows(
             emit.qty("fund_fiscal_year", i64::from(a.fiscal_year));
             emit.qty("fund_scope", if a.scope == "CONSOLIDATED" { 1 } else { 2 });
         }
+        // The D3 filter (observation only): its drawdown, the annual operating profit's sign, the
+        // filter (`sel::d3_filter` — undecided is never clear).
+        let dd = drawdowns.get(&j.id).copied().flatten();
+        emit.stat("dd756", dd);
+        let op_pos = j
+            .annual
+            .as_ref()
+            .and_then(|a| a.operating_profit)
+            .map(|op| op > 0.0);
+        emit.tag(
+            report,
+            "op_profit_pos",
+            op_pos.map_or(TagVerdict::unknown(D3F_NO_ANNUAL), TagVerdict::decided),
+        );
+        emit.tag(
+            report,
+            "d3f_hit",
+            sel::d3_filter(dd, op_pos)
+                .map_or(TagVerdict::unknown(D3F_UNDECIDED), TagVerdict::decided),
+        );
         for (pctile, (name, reason_name), rule, input) in [
             (
                 ("pctile_a", j.pctile_a),
@@ -1089,6 +1120,42 @@ pub fn select_rows(
         }
     }
     Ok(rows)
+}
+
+/// Each common KR lane's [`crate::selection::drawdown_at`] at `session`, read over
+/// [`D3F_LOOKBACK_DAYS`] on the view as known at the cutoff; a lane the view refuses is absent.
+fn d3f_drawdowns(
+    roots: &Roots,
+    clock: Clock,
+    session: chrono::NaiveDate,
+    report: &mut Report,
+) -> Result<BTreeMap<String, Option<f64>>> {
+    use crate::selection as sel;
+    let end = crate::time::date_of(clock.as_of).ok_or_else(|| invalid("as-of out of range"))?;
+    let start = end - chrono::Duration::days(D3F_LOOKBACK_DAYS);
+    let read = crate::daily_view::read_daily_panel(
+        &roots.canonical,
+        MarketId::Kr,
+        start,
+        end,
+        None,
+        Some(clock.cutoff_ns),
+    )?;
+    let (lanes, refused) =
+        crate::daily_view::view_series(&roots.canonical, MarketId::Kr, &read, clock.cutoff_ns)?;
+    drop(read);
+    let out: BTreeMap<String, Option<f64>> = lanes
+        .iter()
+        .filter(|(id, _)| sel::is_common(id))
+        .map(|(id, s)| (id.clone(), sel::drawdown_at(s, session, sel::DD_SESSIONS)))
+        .collect();
+    let known = out.values().filter(|d| d.is_some()).count();
+    report.notes.push(format!(
+        "select d3f: {} lanes · dd756 known {known} · view refused {}",
+        out.len(),
+        refused.len()
+    ));
+    Ok(out)
 }
 
 /// Produces and (unless `dry_run`) commits the sets of `market` at `clock`.

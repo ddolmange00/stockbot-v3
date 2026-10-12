@@ -59,8 +59,9 @@
 //!
 //! The `scrin_select` set (`STRATEGY.md` §3-2a, PLAN STR-30, `stock-analysis
 //! screen-inputs` family `select`, KR only) is read through the feature path
-//! above, only its [`SELECT_FIELDS`]: the judged `session` and the two rule
-//! verdicts. [`LakeInputs::select_quality`] answers from the latest knowable
+//! above, only its [`SELECT_FIELDS`]: the judged `session`, the two rule
+//! verdicts and the D3 filter (`d3f_hit` · `dd756` · `op_profit_pos`, SB-16 — a
+//! run without them reads as an undecided filter, never as an error). [`LakeInputs::select_quality`] answers from the latest knowable
 //! run, whole — every field of the one producer instant the `session` row is
 //! of — and only when that run judged the session asked, else unknown (a stale
 //! or missing run is never "no rule"). Weight 0: its one consumer is the
@@ -73,7 +74,7 @@ use arrow::array::{Array, Int64Array, RecordBatch, StringArray, UInt32Array};
 use chrono::{Datelike, NaiveDate};
 use serde_json::Value;
 use stock_analysis::ingest::read_committed;
-use stock_analysis::selection::SET_SELECT;
+use stock_analysis::selection::{D3F_DD_BOUND, SET_SELECT};
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_data::event_windows::MacroReleaseRow;
 use stock_data::kr_status::{Designation, REQUIRED_FIELDS, classify_features};
@@ -84,7 +85,7 @@ use stock_domain::lake::{FEATURES_DATASET, MARKETWIDE, instrument_features_segme
 use stock_domain::market::MarketId;
 use stock_lake::layout;
 use stock_strategy::candidate_grade::ScreenInputs;
-use stock_strategy::candidate_tags::{SelectReading, SetupFired, SetupReading};
+use stock_strategy::candidate_tags::{D3Filter, SelectReading, SetupFired, SetupReading};
 use stock_strategy::disclosure::PolledFiling;
 use stock_symbol::{ResolveQuery, Resolver, SymbolMaster};
 
@@ -180,7 +181,14 @@ pub const SCREEN_TAGS: [(&str, &str, &str, &[MarketId]); 7] = [
 /// The `scrin_select` fields the runner reads (module doc, "Selection
 /// quality"): the judged session (`YYYYMMDD`) and the two rule verdicts (1/0,
 /// `MISSING` = undecided).
-pub const SELECT_FIELDS: [&str; 3] = ["session", "rule_a_trend_cash", "rule_b_high_value"];
+pub const SELECT_FIELDS: [&str; 6] = [
+    "session",
+    "rule_a_trend_cash",
+    "rule_b_high_value",
+    "d3f_hit",
+    "dd756",
+    "op_profit_pos",
+];
 
 /// `scrin_select__<field>`.
 fn select_feature(field: &str) -> String {
@@ -1087,11 +1095,25 @@ impl LakeInputs {
                     .ok_or_else(|| format!("{field} 값 {v} (1/0 아님)")),
             }
         };
+        // The D3 filter of the same run: a missing row (a run before the fields) or a value
+        // that is not 1/0 is an undecided part, never an error of the whole reading.
+        let value = |field: &str| -> Option<f64> {
+            knowable(field)
+                .into_iter()
+                .find(|o| o.ts_ns == anchor.ts_ns && o.knowable_ns == anchor.knowable_ns)
+                .and_then(|o| o.value)
+        };
+        let d3f = D3Filter {
+            hit: flag(value(SELECT_FIELDS[3])),
+            dd756_deep: value(SELECT_FIELDS[4]).map(|dd| dd <= D3F_DD_BOUND),
+            operating_loss: flag(value(SELECT_FIELDS[5])).map(|positive| !positive),
+        };
         match (rule(SELECT_FIELDS[1]), rule(SELECT_FIELDS[2])) {
             (Ok(rule_a), Ok(rule_b)) => SelectReading::Judged {
                 session,
                 rule_a,
                 rule_b,
+                d3f,
             },
             (Err(why), _) | (_, Err(why)) => unknown(why),
         }

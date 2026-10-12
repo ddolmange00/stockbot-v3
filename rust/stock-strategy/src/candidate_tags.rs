@@ -25,6 +25,7 @@
 //! | `select_quality` | `SELECT_QUALITY_JUDGED` · `SELECT_QUALITY_TREND_CASH` (rule ⓐ) · `SELECT_QUALITY_HIGH_VALUE` (rule ⓑ) | `stock-analysis screen-inputs` set `scrin_select` (`STRATEGY.md` §3-2a, PLAN STR-30), read by the runner ([`SelectReading`]) |
 //! | `supply_flow` | `SUPPLY_FLOW_JUDGED` · `SUPPLY_FOREIGN_INST_STREAK` · `SUPPLY_ACCELERATING` | the screen's input tags (`stock-analysis screen-inputs` set `scrin_flow`, KR) |
 //! | `fundamentals` | `FUNDAMENTALS_JUDGED` · `FUND_QUALITY_STRONG` · `SUE_EARNINGS_PREMIUM` | the screen's input tags (`stock-analysis screen-inputs` set `scrin_fund`, KR and US) |
+//! | `d3_filter` | `D3_FILTER_JUDGED` · `D3_FILTER_HIT` · `D3_FILTER_DD756_DEEP` · `D3_FILTER_OPERATING_LOSS` | `stock-analysis screen-inputs` set `scrin_select` fields `d3f_hit` · `dd756` · `op_profit_pos` (SB-16), read by the runner with the selection axis ([`SelectReading`]) |
 //!
 //! # Scan setups (weight 0)
 //!
@@ -86,6 +87,20 @@
 //! leaves the family out of both arms. Both markets: the runner adopts `scrin_fund` for KR and
 //! US (`stock_host` `runner_inputs::SCREEN_TAGS`).
 //!
+//! # D3 filter (weight 0)
+//!
+//! The D3 filter of `docs/research/2026-10-12-d3-filter-forward/PREREGISTRATION.md` (S1 hypothesis:
+//! a three-year drawdown at or below −54.3 % **or** an annual operating loss — supports of such names
+//! broke more often) is recorded so its forward test can read it among the runner's candidates.
+//! Observation only (lead 97 SB-16, owner decision a pending): no discovery, gate, grade, rank or
+//! size reads it — the D3 package trades as before. It is an instrument fact, so every candidate
+//! carries it (the D3 measurement selects the D3 candidates by their scope, and the other setups get
+//! the same fact for free). `D3_FILTER_HIT` = the producer's `d3f_hit` is 1; `D3_FILTER_DD756_DEEP`
+//! = `dd756` ≤ −0.543; `D3_FILTER_OPERATING_LOSS` = `op_profit_pos` is 0. `D3_FILTER_JUDGED` is the
+//! family's gate: present = `d3f_hit` was decided for the screen's session; each leg undecided by
+//! itself stays undecided. A run before the producer had the fields (rule `screen-inputs.2026-10-09.1`
+//! and older) leaves the family undecided, as an unknown selection reading does.
+//!
 //! The tag strings are the legacy `engine_votes` strings where the legacy had
 //! the same tag (`LEVEL_CONFLUENCE_<n>` included), so a reader of both sees one
 //! vocabulary. `PLAYBOOK_SCORE` is left out on purpose: it reads the
@@ -134,8 +149,27 @@ pub const CANDIDATE_TAGS_SCHEMA: &str = "candidate_tags.v1";
 /// the setup vocabulary of rule `scan-setups.2026-10-11.3` — `D3_DOWNTREND_SUPPORT_LADDER`
 /// listed, `C5_H2_PULLBACK` shaped (module doc, "Scan setups"); `2026-10-11.2`: rule
 /// `scan-setups.2026-10-11.4` — the same tags, new meanings (the setups' gates, lines and
-/// proximity bounds; `docs/research/2026-10-11-setup-logic-audit/rule-4-definitions.md`).
-pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-11.2";
+/// proximity bounds; `docs/research/2026-10-11-setup-logic-audit/rule-4-definitions.md`);
+/// `2026-10-12.1`: the D3 filter tags (module doc, "D3 filter") — no existing tag changes meaning,
+/// so the setup tags keep the meaning of `2026-10-11.2` ([`setup_meaning`]).
+pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-12.1";
+
+/// The setup-rule meaning the setup tags of a candidate-tags `rule` carry — two rules with the same
+/// meaning record the same setup tags, so a measurement may pool their rows (`tag_edge`
+/// `judged_tags`). `None` = a rule this build does not know.
+///
+/// An explicit list (lead 97, SB-16): a rule it does not name has no meaning and never pools —
+/// a new candidate-tags rule is added here only after checking that its setup tags mean what an
+/// earlier rule's do.
+pub fn setup_meaning(rule: &str) -> Option<&'static str> {
+    match rule {
+        "candidate-tags.2026-10-11.2" | "candidate-tags.2026-10-12.1" => {
+            Some("scan-setups.2026-10-11.4")
+        }
+        "candidate-tags.2026-10-11.1" => Some("scan-setups.2026-10-11.3"),
+        _ => None,
+    }
+}
 /// The prefix of the support-confluence corroboration tags.
 pub const LEVEL_CONFLUENCE_PREFIX: &str = "LEVEL_CONFLUENCE_";
 /// Family of a `LEVEL_CONFLUENCE_<n>` tag.
@@ -201,15 +235,46 @@ pub const SELECT_QUALITY_TAGS: [&str; 3] = [
     SELECT_QUALITY_HIGH_VALUE,
 ];
 
+/// Family of the D3 filter tags (module doc, "D3 filter").
+pub const D3_FILTER_FAMILY: &str = "d3_filter";
+/// Present = the D3 filter (`scrin_select__d3f_hit`) was decided for the screen's session.
+pub const D3_FILTER_JUDGED: &str = "D3_FILTER_JUDGED";
+/// `scrin_select__d3f_hit` = 1.
+pub const D3_FILTER_HIT: &str = "D3_FILTER_HIT";
+/// `scrin_select__dd756` ≤ −0.543.
+pub const D3_FILTER_DD756_DEEP: &str = "D3_FILTER_DD756_DEEP";
+/// `scrin_select__op_profit_pos` = 0.
+pub const D3_FILTER_OPERATING_LOSS: &str = "D3_FILTER_OPERATING_LOSS";
+/// The family's tags, in registry order.
+pub const D3_FILTER_TAGS: [&str; 4] = [
+    D3_FILTER_JUDGED,
+    D3_FILTER_HIT,
+    D3_FILTER_DD756_DEEP,
+    D3_FILTER_OPERATING_LOSS,
+];
+
+/// The D3 filter as the runner read it from the selection run (module doc, "D3 filter"): each
+/// part decided or `None` (the producer left it `MISSING`, or the run predates the fields).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct D3Filter {
+    /// `d3f_hit`.
+    pub hit: Option<bool>,
+    /// `dd756` ≤ −0.543.
+    pub dd756_deep: Option<bool>,
+    /// `op_profit_pos` = 0.
+    pub operating_loss: Option<bool>,
+}
+
 /// The selection-quality axis of one instrument as the runner read it for one screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelectReading {
     /// The run of `session` holds the instrument: each rule decided (1 → `true`, 0 → `false`) or
-    /// `None` = the producer left it `MISSING`.
+    /// `None` = the producer left it `MISSING`; the same run's D3 filter.
     Judged {
         session: NaiveDate,
         rule_a: Option<bool>,
         rule_b: Option<bool>,
+        d3f: D3Filter,
     },
     /// Not produced, stale, unresolved, not a KR instrument — and why. Never "no rule".
     Unknown(String),
@@ -230,6 +295,43 @@ pub fn select_tags(reading: &SelectReading) -> ScreenTags {
                 (rule_b, SELECT_QUALITY_HIGH_VALUE),
             ] {
                 match rule {
+                    Some(true) => tags.present.push(tag.to_owned()),
+                    Some(false) => {}
+                    None => tags.undecided.push(tag.to_owned()),
+                }
+            }
+        }
+    }
+    tags.normalize();
+    tags
+}
+
+/// The D3 filter tags of a selection reading (module doc, "D3 filter").
+pub fn d3_filter_tags(reading: &SelectReading) -> ScreenTags {
+    let mut tags = ScreenTags::default();
+    match reading {
+        SelectReading::Unknown(_) => {
+            tags.undecided
+                .extend(D3_FILTER_TAGS.iter().map(|t| (*t).to_owned()));
+        }
+        SelectReading::Judged { d3f, .. } => {
+            match d3f.hit {
+                Some(hit) => {
+                    tags.present.push(D3_FILTER_JUDGED.to_owned());
+                    if hit {
+                        tags.present.push(D3_FILTER_HIT.to_owned());
+                    }
+                }
+                None => {
+                    tags.undecided.push(D3_FILTER_JUDGED.to_owned());
+                    tags.undecided.push(D3_FILTER_HIT.to_owned());
+                }
+            }
+            for (part, tag) in [
+                (d3f.dd756_deep, D3_FILTER_DD756_DEEP),
+                (d3f.operating_loss, D3_FILTER_OPERATING_LOSS),
+            ] {
+                match part {
                     Some(true) => tags.present.push(tag.to_owned()),
                     Some(false) => {}
                     None => tags.undecided.push(tag.to_owned()),
@@ -432,6 +534,9 @@ pub fn registry() -> Vec<(&'static str, &'static str)> {
     out.push((FUNDAMENTALS_JUDGED, FUNDAMENTALS_FAMILY));
     for tag in FUNDAMENTALS_TAGS {
         out.push((tag, FUNDAMENTALS_FAMILY));
+    }
+    for tag in D3_FILTER_TAGS {
+        out.push((tag, D3_FILTER_FAMILY));
     }
     out
 }
@@ -743,7 +848,7 @@ mod tests {
             .count();
         assert_eq!(
             n,
-            3 + 3 + 3 + 15 + 1 + 2 + 13 + 4 + 4 + 9 + 1 + pairs + shaped + 3 + 3 + 3
+            3 + 3 + 3 + 15 + 1 + 2 + 13 + 4 + 4 + 9 + 1 + pairs + shaped + 3 + 3 + 3 + 4
         );
     }
 
@@ -756,6 +861,7 @@ mod tests {
             session,
             rule_a: Some(true),
             rule_b: Some(false),
+            d3f: D3Filter::default(),
         });
         assert_eq!(
             a_only.present,
@@ -767,6 +873,7 @@ mod tests {
             session,
             rule_a: None,
             rule_b: Some(true),
+            d3f: D3Filter::default(),
         });
         assert_eq!(
             missing.present,
@@ -782,6 +889,81 @@ mod tests {
             assert_eq!(family_of(tag), SELECT_QUALITY_FAMILY, "{tag}");
         }
         assert_ne!(SELECT_QUALITY_FAMILY, SCAN_SETUP_FAMILY);
+    }
+
+    /// The D3 filter: decided `hit` = the gate (and `HIT` when true), each leg its own; an
+    /// undecided `hit` leaves the gate and `HIT` undecided; unknown leaves all four undecided; a run
+    /// before the fields (all `None`) is undecided too, never clear. The family is its own.
+    #[test]
+    fn d3_filter_readings_become_tags() {
+        let session = NaiveDate::from_ymd_opt(2026, 10, 13).unwrap();
+        let judged = |d3f: D3Filter| SelectReading::Judged {
+            session,
+            rule_a: None,
+            rule_b: None,
+            d3f,
+        };
+        let hit = d3_filter_tags(&judged(D3Filter {
+            hit: Some(true),
+            dd756_deep: Some(false),
+            operating_loss: Some(true),
+        }));
+        assert_eq!(
+            hit.present,
+            vec![D3_FILTER_HIT, D3_FILTER_JUDGED, D3_FILTER_OPERATING_LOSS]
+        );
+        assert!(hit.undecided.is_empty());
+
+        let clear = d3_filter_tags(&judged(D3Filter {
+            hit: Some(false),
+            dd756_deep: Some(false),
+            operating_loss: Some(false),
+        }));
+        assert_eq!(clear.present, vec![D3_FILTER_JUDGED]);
+
+        let deep_only = d3_filter_tags(&judged(D3Filter {
+            hit: Some(true),
+            dd756_deep: Some(true),
+            operating_loss: None,
+        }));
+        assert_eq!(
+            deep_only.present,
+            vec![D3_FILTER_DD756_DEEP, D3_FILTER_HIT, D3_FILTER_JUDGED]
+        );
+        assert_eq!(deep_only.undecided, vec![D3_FILTER_OPERATING_LOSS]);
+
+        let before = d3_filter_tags(&judged(D3Filter::default()));
+        assert!(before.present.is_empty());
+        assert_eq!(before.undecided.len(), 4);
+
+        let unknown = d3_filter_tags(&SelectReading::Unknown("stale".into()));
+        assert!(unknown.present.is_empty());
+        assert_eq!(unknown.undecided.len(), 4);
+
+        for tag in D3_FILTER_TAGS {
+            assert_eq!(family_of(tag), D3_FILTER_FAMILY, "{tag}");
+        }
+        // The selection tags do not move with the filter.
+        assert_eq!(
+            select_tags(&judged(D3Filter::default())).present,
+            vec![SELECT_QUALITY_JUDGED]
+        );
+    }
+
+    /// The setup tags keep their meaning from `2026-10-11.2` to this rule (the D3 filter adds tags,
+    /// changes none), and an unknown rule has none.
+    #[test]
+    fn the_setup_meaning_carries_over_the_d3_filter_rule() {
+        assert_eq!(
+            setup_meaning(CANDIDATE_TAGS_RULE),
+            setup_meaning("candidate-tags.2026-10-11.2")
+        );
+        assert!(setup_meaning(CANDIDATE_TAGS_RULE).is_some());
+        assert_ne!(
+            setup_meaning("candidate-tags.2026-10-11.1"),
+            setup_meaning(CANDIDATE_TAGS_RULE)
+        );
+        assert_eq!(setup_meaning("candidate-tags.2026-10-08.1"), None);
     }
 
     fn fired(setup: &'static str, timing: Timing, ready: bool, near: bool) -> SetupFired {

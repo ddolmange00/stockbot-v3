@@ -119,7 +119,7 @@ const RULE_2_FIRED: [&str; 32] = [
 
 /// The registered vocabulary after the two setup families, family by family, in registry
 /// order.
-const TAIL: [(&str, &str); 9] = [
+const TAIL: [(&str, &str); 13] = [
     ("SELECT_QUALITY_JUDGED", "select_quality"),
     ("SELECT_QUALITY_TREND_CASH", "select_quality"),
     ("SELECT_QUALITY_HIGH_VALUE", "select_quality"),
@@ -129,6 +129,10 @@ const TAIL: [(&str, &str); 9] = [
     ("FUNDAMENTALS_JUDGED", "fundamentals"),
     ("FUND_QUALITY_STRONG", "fundamentals"),
     ("SUE_EARNINGS_PREMIUM", "fundamentals"),
+    ("D3_FILTER_JUDGED", "d3_filter"),
+    ("D3_FILTER_HIT", "d3_filter"),
+    ("D3_FILTER_DD756_DEEP", "d3_filter"),
+    ("D3_FILTER_OPERATING_LOSS", "d3_filter"),
 ];
 
 /// The two setup families in registry order, as the vocabulary is built from `stock-data`'s
@@ -175,7 +179,7 @@ fn the_vocabulary_and_its_families_are_pinned() {
     assert_eq!(family_of("LEVEL_CONFLUENCE_4"), LEVEL_CONFLUENCE_FAMILY);
     assert_eq!(family_of("ENGINE_VOTE_NOBODY_EMITS"), "unregistered");
     assert_eq!(CANDIDATE_TAGS_SCHEMA, "candidate_tags.v1");
-    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-11.2");
+    assert_eq!(CANDIDATE_TAGS_RULE, "candidate-tags.2026-10-12.1");
 }
 
 /// Every setup tag of rule `scan-setups.2026-10-04.2` keeps its name and family under rule

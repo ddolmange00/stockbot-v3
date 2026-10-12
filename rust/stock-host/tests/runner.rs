@@ -2102,7 +2102,7 @@ fn the_candidate_tags_change_no_decision() {
     };
     let mut recorded = 0;
     for doc in docs(&rows_facts) {
-        assert_eq!(doc.rule, "candidate-tags.2026-10-11.2");
+        assert_eq!(doc.rule, "candidate-tags.2026-10-12.1");
         if doc.instrument_id == INSTRUMENT {
             assert!(has(&doc, "SCAN_SETUP_SCANNED", true), "{doc:?}");
             assert!(has(&doc, "SETUP_A1_52W_HIGH_T2", true), "{doc:?}");
@@ -2127,6 +2127,11 @@ fn the_candidate_tags_change_no_decision() {
                     .all(|t| t.family == "select_quality"),
                 "{doc:?}"
             );
+            // SB-16: the fixture's selection run predates the D3 filter fields — the family is
+            // undecided (never clear), in its own family.
+            assert!(has(&doc, "D3_FILTER_JUDGED", false), "{doc:?}");
+            assert!(has(&doc, "D3_FILTER_HIT", false), "{doc:?}");
+            assert!(!has(&doc, "D3_FILTER_HIT", true), "{doc:?}");
             recorded += 1;
         } else {
             assert!(has(&doc, "SCAN_SETUP_SCANNED", false), "{doc:?}");
@@ -2145,8 +2150,9 @@ fn the_candidate_tags_change_no_decision() {
     }
     // Apart from the setup and selection tags, the rows are the same.
     let strip = |mut doc: stock_strategy::candidate_tags::CandidateTagsDoc| {
-        let observed =
-            |family: &str| family.starts_with("scan_setup") || family == "select_quality";
+        let observed = |family: &str| {
+            family.starts_with("scan_setup") || family == "select_quality" || family == "d3_filter"
+        };
         doc.tags.retain(|t| !observed(&t.family));
         doc.undecided.retain(|t| !observed(&t.family));
         doc

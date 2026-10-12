@@ -1277,8 +1277,8 @@ fn publish_select(lake: &Lake, cutoff_ns: i64, run_ns: i64, rows: &[Select<'_>])
 #[test]
 fn the_selection_quality_is_read_whole_for_the_session_or_unknown() {
     use stock_strategy::candidate_tags::{
-        SELECT_QUALITY_HIGH_VALUE, SELECT_QUALITY_JUDGED, SELECT_QUALITY_TREND_CASH, SelectReading,
-        select_tags,
+        D3Filter, SELECT_QUALITY_HIGH_VALUE, SELECT_QUALITY_JUDGED, SELECT_QUALITY_TREND_CASH,
+        SelectReading, select_tags,
     };
 
     let lake = Lake::new();
@@ -1357,6 +1357,7 @@ fn the_selection_quality_is_read_whole_for_the_session_or_unknown() {
             session,
             rule_a: Some(true),
             rule_b: Some(false),
+            d3f: D3Filter::default(),
         }
     );
     let tags = select_tags(&a);
@@ -1373,6 +1374,7 @@ fn the_selection_quality_is_read_whole_for_the_session_or_unknown() {
             session,
             rule_a: None,
             rule_b: Some(true),
+            d3f: D3Filter::default(),
         }
     );
     let tags = select_tags(&missing_a);
@@ -1394,6 +1396,7 @@ fn the_selection_quality_is_read_whole_for_the_session_or_unknown() {
             session,
             rule_a: None,
             rule_b: None,
+            d3f: D3Filter::default(),
         }
     );
     assert_eq!(select_tags(&outside).present, vec![SELECT_QUALITY_JUDGED]);
@@ -1459,7 +1462,191 @@ fn the_selection_quality_is_read_whole_for_the_session_or_unknown() {
             session,
             rule_a: Some(false),
             rule_b: None,
+            d3f: D3Filter::default(),
         }
     );
     assert_eq!(read(&inputs, MarketId::Kr, "005930", at, "2026-10-06"), a);
+}
+
+/// The D3 filter rows of one `screen-inputs` select run (SB-16): `session` and the two rules, then
+/// `d3f_hit` · `dd756` · `op_profit_pos` — each `None` = a `MISSING` row, `skip` = no row at all.
+struct SelectD3<'a> {
+    code: &'a str,
+    session: i64,
+    hit: Option<i64>,
+    dd756: Option<f64>,
+    op_pos: Option<i64>,
+    skip: bool,
+}
+
+fn publish_select_d3(lake: &Lake, cutoff_ns: i64, run_ns: i64, rows: &[SelectD3<'_>]) {
+    let resolve = stock_analysis::adjust_check::master_lookup(&lake.canonical, MarketId::Kr, "kis")
+        .expect("the master");
+    let mut out = Vec::new();
+    for row in rows {
+        let id = resolve(row.code, cutoff_ns).expect("listed");
+        let fid = |name: &str| format!("scrin_select__{name}");
+        out.push(OwnedFeature::qty(
+            &id,
+            cutoff_ns,
+            fid("session"),
+            row.session,
+            run_ns,
+            "HEALTHY",
+        ));
+        for name in ["rule_a_trend_cash", "rule_b_high_value"] {
+            out.push(OwnedFeature::qty(
+                &id,
+                cutoff_ns,
+                fid(name),
+                0,
+                run_ns,
+                "HEALTHY",
+            ));
+        }
+        if row.skip {
+            continue;
+        }
+        for (name, value) in [("d3f_hit", row.hit), ("op_profit_pos", row.op_pos)] {
+            out.push(match value {
+                Some(v) => OwnedFeature::qty(&id, cutoff_ns, fid(name), v, run_ns, "HEALTHY"),
+                None => OwnedFeature::missing(&id, cutoff_ns, fid(name), "QTY", run_ns),
+            });
+        }
+        out.push(match row.dd756 {
+            Some(v) => OwnedFeature::stat(&id, cutoff_ns, fid("dd756"), v, run_ns, "HEALTHY"),
+            None => OwnedFeature::missing(&id, cutoff_ns, fid("dd756"), "STAT", run_ns),
+        });
+    }
+    commit_features(
+        &lake.features,
+        out,
+        |row| {
+            Ok(instrument_features_segment(
+                MarketId::Kr,
+                "scrin_select",
+                &month_of(row.ts_ns)?,
+            ))
+        },
+        "fixture",
+        &["fixture".to_string()],
+        false,
+    )
+    .expect("d3 run");
+}
+
+/// SB-16: the D3 filter is read from the same run as the selection rules — a hit on either leg, a
+/// clear filter, a `MISSING` leg, and a run without the fields (an undecided filter, the rules still
+/// judged — never an error); its tags follow (observation only).
+#[test]
+fn the_d3_filter_is_read_with_the_selection_run() {
+    use stock_strategy::candidate_tags::{
+        D3_FILTER_DD756_DEEP, D3_FILTER_HIT, D3_FILTER_JUDGED, D3_FILTER_OPERATING_LOSS, D3Filter,
+        SelectReading, d3_filter_tags,
+    };
+
+    let lake = Lake::new();
+    kr_status::list_tickers(
+        &lake.canonical,
+        &["005930", "000660", "000990", "000770"],
+        kst("2025-01-02", 9, 0),
+    );
+    let session = date("2026-10-13");
+    let cutoff = kst("2026-10-14", 6, 0);
+    let run = kst("2026-10-14", 6, 40);
+    publish_select_d3(
+        &lake,
+        cutoff,
+        run,
+        &[
+            SelectD3 {
+                code: "005930",
+                session: 20_261_013,
+                hit: Some(1),
+                dd756: Some(-0.61),
+                op_pos: Some(1),
+                skip: false,
+            },
+            SelectD3 {
+                code: "000660",
+                session: 20_261_013,
+                hit: Some(0),
+                dd756: Some(-0.20),
+                op_pos: Some(1),
+                skip: false,
+            },
+            SelectD3 {
+                code: "000990",
+                session: 20_261_013,
+                hit: None,
+                dd756: Some(-0.20),
+                op_pos: None,
+                skip: false,
+            },
+            SelectD3 {
+                code: "000770",
+                session: 20_261_013,
+                hit: None,
+                dd756: None,
+                op_pos: None,
+                skip: true,
+            },
+        ],
+    );
+    let inputs = lake.inputs(kst("2026-10-14", 8, 0));
+    let at = run + FEATURE_ADMISSION_DELAY_NS;
+    let d3 = |ticker: &str| match inputs.select_quality(MarketId::Kr, ticker, at, session) {
+        SelectReading::Judged {
+            d3f,
+            rule_a,
+            rule_b,
+            ..
+        } => {
+            assert_eq!(
+                (rule_a, rule_b),
+                (Some(false), Some(false)),
+                "{ticker}: rules still judged"
+            );
+            d3f
+        }
+        other => panic!("{ticker}: judged expected, {other:?}"),
+    };
+    assert_eq!(
+        d3("005930"),
+        D3Filter {
+            hit: Some(true),
+            dd756_deep: Some(true),
+            operating_loss: Some(false)
+        }
+    );
+    assert_eq!(
+        d3("000660"),
+        D3Filter {
+            hit: Some(false),
+            dd756_deep: Some(false),
+            operating_loss: Some(false)
+        }
+    );
+    assert_eq!(
+        d3("000990"),
+        D3Filter {
+            hit: None,
+            dd756_deep: Some(false),
+            operating_loss: None
+        }
+    );
+    assert_eq!(d3("000770"), D3Filter::default());
+
+    let tags = d3_filter_tags(&inputs.select_quality(MarketId::Kr, "005930", at, session));
+    assert_eq!(
+        tags.present,
+        vec![D3_FILTER_DD756_DEEP, D3_FILTER_HIT, D3_FILTER_JUDGED]
+    );
+    let tags = d3_filter_tags(&inputs.select_quality(MarketId::Kr, "000770", at, session));
+    assert!(tags.present.is_empty());
+    assert_eq!(tags.undecided.len(), 4);
+    assert!(
+        tags.undecided
+            .contains(&D3_FILTER_OPERATING_LOSS.to_string())
+    );
 }

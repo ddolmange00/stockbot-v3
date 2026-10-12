@@ -480,6 +480,42 @@ pub const RULE_A: [fn(&Member) -> Option<f64>; 3] = [
 /// Rule ⓑ factors.
 pub const RULE_B: [fn(&Member) -> Option<f64>; 2] = [|m| Some(m.near_high), |m| m.earn_yield];
 
+/// Sessions of a lane's own bars the D3 filter's drawdown reads (`dd756`, S1 F06 —
+/// `docs/research/2026-10-12-d3-filter-forward/PREREGISTRATION.md`).
+pub const DD_SESSIONS: usize = 756;
+/// The D3 filter's drawdown bound: `dd756 ≤` this is a hit (S1 cohort Z DEV F06 first quintile edge
+/// −0.5426, frozen by the preregistration).
+pub const D3F_DD_BOUND: f64 = -0.543;
+
+/// `close / max(close of the last DD_SESSIONS bars) − 1` of `s` at `session` — the lane's own bars
+/// (not the market calendar), all inside one segment (no cut after the window's first bar), as S1's
+/// F06 (`s1_selection.py` `lane_features`). `None`: no bar at `session`, fewer bars, a cut inside.
+pub fn drawdown_at(s: &ViewSeries, session: NaiveDate, n: usize) -> Option<f64> {
+    let k = s.days.binary_search(&session).ok()?;
+    let first = k.checked_sub(n.checked_sub(1)?)?;
+    if s.days[first + 1..=k].iter().any(|d| s.cuts.contains(d)) {
+        return None;
+    }
+    let max = s.close[first..=k]
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    (max.is_finite() && max > 0.0).then(|| s.close[k] / max - 1.0)
+}
+
+/// The D3 filter on one name (preregistration §0): `Some(true)` when the drawdown is at or below
+/// [`D3F_DD_BOUND`] **or** the latest annual operating profit is not positive (either alone
+/// decides a hit), `Some(false)` when both are known and neither holds, `None` otherwise — an
+/// undecided filter is never a clear one.
+pub fn d3_filter(dd: Option<f64>, operating_profit_positive: Option<bool>) -> Option<bool> {
+    let deep = dd.map(|d| d <= D3F_DD_BOUND);
+    match (deep, operating_profit_positive) {
+        (Some(true), _) | (_, Some(false)) => Some(true),
+        (Some(false), Some(true)) => Some(false),
+        _ => None,
+    }
+}
+
 /// The axis for one name at the as-of session.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Judged {
@@ -568,4 +604,62 @@ pub fn judge(
         judged[k].rule_b = b[n].1;
     }
     Some((session, judged))
+}
+
+#[cfg(test)]
+mod d3_filter_tests {
+    use super::*;
+
+    fn lane(closes: &[f64], cut_at: Option<usize>) -> ViewSeries {
+        let start = NaiveDate::from_ymd_opt(2020, 1, 1).expect("date");
+        let days: Vec<NaiveDate> = (0..closes.len())
+            .map(|i| start + chrono::Duration::days(i as i64))
+            .collect();
+        let cuts = cut_at.map(|i| days[i]).into_iter().collect();
+        ViewSeries {
+            days,
+            open: closes.to_vec(),
+            high: closes.to_vec(),
+            low: closes.to_vec(),
+            close: closes.to_vec(),
+            volume: vec![1.0; closes.len()],
+            turnover: vec![None; closes.len()],
+            cuts,
+        }
+    }
+
+    #[test]
+    fn the_drawdown_reads_the_last_n_own_bars_inside_one_segment() {
+        let mut c = vec![100.0; 10];
+        c[3] = 200.0; // inside the 7-bar window ending at index 9
+        c[9] = 50.0;
+        let s = lane(&c, None);
+        let last = s.days[9];
+        assert_eq!(drawdown_at(&s, last, 7), Some(50.0 / 200.0 - 1.0));
+        // the window is the last 7 bars: index 2 (outside) does not count
+        let mut c2 = c.clone();
+        c2[3] = 100.0;
+        c2[2] = 400.0;
+        assert_eq!(
+            drawdown_at(&lane(&c2, None), last, 7),
+            Some(50.0 / 100.0 - 1.0)
+        );
+        // too few bars, no bar on the session, a cut inside the window
+        assert_eq!(drawdown_at(&s, last, 11), None);
+        assert_eq!(drawdown_at(&s, last + chrono::Duration::days(1), 7), None);
+        assert_eq!(drawdown_at(&lane(&c, Some(5)), last, 7), None);
+        // a cut on the window's first bar is the segment's start: allowed (S1 `age >= n - 1`)
+        assert!(drawdown_at(&lane(&c, Some(3)), last, 7).is_some());
+    }
+
+    #[test]
+    fn the_filter_is_a_hit_on_either_leg_and_undecided_without_both() {
+        assert_eq!(d3_filter(Some(-0.60), None), Some(true));
+        assert_eq!(d3_filter(None, Some(false)), Some(true));
+        assert_eq!(d3_filter(Some(-0.543), Some(true)), Some(true));
+        assert_eq!(d3_filter(Some(-0.20), Some(true)), Some(false));
+        assert_eq!(d3_filter(Some(-0.20), None), None);
+        assert_eq!(d3_filter(None, Some(true)), None);
+        assert_eq!(d3_filter(None, None), None);
+    }
 }

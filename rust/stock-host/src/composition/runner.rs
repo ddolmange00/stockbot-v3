@@ -4603,10 +4603,10 @@ impl Runner {
                 .get(&instrument)
                 .filter(|fact| fact.at.decision_at_ns() <= now_ns)
                 .map(|fact| fact.family);
-            // The screen's tags and, beside them, the §19 scan setup facts and
-            // the §3-2a selection-quality rules of the screen's as-of session
-            // (`runner_inputs.rs`) — read here only: observation (weight 0), no
-            // decision reads them.
+            // The screen's tags and, beside them, the §19 scan setup facts, the
+            // §3-2a selection-quality rules and the D3 filter (SB-16) of the
+            // screen's as-of session (`runner_inputs.rs`) — read here only:
+            // observation (weight 0), no decision reads them.
             let screen = screen.zip(market).map(|(screen, market)| {
                 let mut tags = stock_strategy::candidate_tags::screen_tags(&screen, family);
                 let session = local_datetime(screen.as_of_bar_ns, market_tz(market)).date_naive();
@@ -4615,11 +4615,11 @@ impl Runner {
                         .lake_inputs
                         .scan_setups(market, &instrument, now_ns, session),
                 ));
-                tags.merge(stock_strategy::candidate_tags::select_tags(
-                    &self
-                        .lake_inputs
-                        .select_quality(market, &instrument, now_ns, session),
-                ));
+                let select = self
+                    .lake_inputs
+                    .select_quality(market, &instrument, now_ns, session);
+                tags.merge(stock_strategy::candidate_tags::select_tags(&select));
+                tags.merge(stock_strategy::candidate_tags::d3_filter_tags(&select));
                 (screen.as_of_bar_ns, tags)
             });
             let reached = Reached {
