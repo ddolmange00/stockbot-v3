@@ -374,6 +374,9 @@ pub struct SecReceipt {
     pub recent_from_ns: Option<i64>,
     /// Older filings sit in pages the read did not open.
     pub truncated: bool,
+    /// The window start the read asked for (US date): nothing accepted before it reaches the
+    /// events (af f8a77857e).
+    pub since: NaiveDate,
     /// Our commit of it: usable from then on.
     pub knowable_ns: i64,
 }
@@ -858,6 +861,14 @@ impl LakeInputs {
                 for batch in &batches {
                     let read =
                         stock_domain::canonical::visit_sec_fetch_receipt_rows(batch, |row| {
+                            // Date32 = days since 1970-01-01; the row rules checked it is a date.
+                            let Some(since) = row
+                                .since_date
+                                .checked_add(719_163)
+                                .and_then(NaiveDate::from_num_days_from_ce_opt)
+                            else {
+                                return Ok(());
+                            };
                             rows.push((
                                 row.instrument_id.to_owned(),
                                 SecReceipt {
@@ -865,6 +876,7 @@ impl LakeInputs {
                                     fetched_at_ns: row.fetched_at_ns,
                                     recent_from_ns: row.recent_from_ns,
                                     truncated: row.recent_truncated,
+                                    since,
                                     knowable_ns: row.ingested_at_ns,
                                 },
                             ));

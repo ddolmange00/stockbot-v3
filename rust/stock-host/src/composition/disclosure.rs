@@ -492,10 +492,11 @@ pub fn news_window(
 
 /// The US [`NewsWindow`] (SB-54) over the SEC 8-Ks of the instrument and its filer's fetch
 /// receipts: a material 8-K in the window or today is 0; none is 1 only when a receipt
-/// committed by the decision was fetched on a US day after the window's last session and its
-/// list holds the whole window — `filings.recent` not truncated (every filing is in it), or its
-/// oldest acceptance on a US day before the window's first (a same-day older one may sit in an
-/// unread page) — else `US_8K_COVERAGE_UNSTATED`.
+/// committed by the decision was fetched on a US day after the window's last session, asked from
+/// the window's first day or earlier (`since_date`: older acceptances never reach the events), and
+/// its list holds the whole window — `filings.recent` not truncated (every filing is in it), or
+/// its oldest acceptance on a US day before the window's first (a same-day older one may sit in
+/// an unread page) — else `US_8K_COVERAGE_UNSTATED`.
 fn us_news_window(
     sec: &[PolledFiling],
     receipts: &[super::runner_inputs::SecReceipt],
@@ -522,6 +523,7 @@ fn us_news_window(
     let covered = receipts.iter().any(|receipt| {
         receipt.knowable_ns <= at_ns
             && local(receipt.fetched_at_ns) > through
+            && receipt.since <= from
             && (!receipt.truncated
                 || receipt
                     .recent_from_ns
@@ -669,6 +671,7 @@ mod tests {
                 fetched_at_ns: fetched,
                 recent_from_ns: oldest,
                 truncated,
+                since: date(1) - chrono::Days::new(30),
                 knowable_ns: knowable,
             };
         let read = |receipts: &[SecReceipt]| us_news_window(&[], receipts, &day, date(1), at);
@@ -709,5 +712,11 @@ mod tests {
             ny(13, 10)
         )])));
         assert!(!covered(read(&[])));
+        // asked from after the window's first day: its older 8-Ks never reached the events
+        let late = SecReceipt {
+            since: date(2),
+            ..receipt(ny(13, 6), None, false, ny(13, 6))
+        };
+        assert!(!covered(read(&[late])));
     }
 }
