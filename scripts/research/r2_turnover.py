@@ -216,11 +216,99 @@ def measure() -> None:
                                         "peak_ws_gb")}, ensure_ascii=False, default=s1._json))
 
 
+CAP_BUCKETS = ((0.0, 5.0e10, "CAP_LT500"), (5.0e10, 1.0e11, "CAP_500_1000"), (1.0e11, math.inf, "CAP_GE1000"))
+CAP_T_BAR = 3.5  # 본페로니 0.05/93 (31쌍 × 3구간)
+REF = REPO / "data/lake/analysis/instrument_reference/market=KR"
+CAP_FROM = 20250602
+
+
+def cap_source() -> tuple[dict[str, float], dict[str, tuple[np.ndarray, np.ndarray]]]:
+    """(종목 → 가장 이른 listed_shares, 종목 → (as_of YYYYMMDD 정렬, market_cap)) — analysis lake instrument_reference, 각 기간 CURRENT."""
+    import pyarrow.dataset as pads
+    frames = []
+    for part in sorted(REF.glob("period=*")):
+        cur = part / "CURRENT"
+        if cur.exists():
+            frames.append(pads.dataset(part / f"gen-{cur.read_text().strip()}", format="parquet").to_table(
+                columns=["instrument_id", "as_of_date", "listed_shares", "market_cap"]).to_pandas())
+    r = pd.concat(frames, ignore_index=True)
+    r["day"] = pd.to_datetime(r["as_of_date"]).dt.strftime("%Y%m%d").astype(int)
+    r = r.sort_values(["instrument_id", "day"])
+    first = r.dropna(subset=["listed_shares"]).groupby("instrument_id")["listed_shares"].first().to_dict()
+    caps = {i: (g["day"].to_numpy(), g["market_cap"].to_numpy(dtype=float))
+            for i, g in r.dropna(subset=["market_cap"]).groupby("instrument_id")}
+    return first, caps
+
+
+def capb() -> None:
+    """R2-b(사전등록 v1.8): 시총 구간별 31쌍 B10 우위 — 시총은 근사(모듈 상수 위 주석·사전등록)."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    cls = population(write=False)
+    keep = set(cls.index[cls["keep"]])
+    ev = load()
+    ev = ev[ev["instrument"].isin(keep)].copy()
+    first, caps = cap_source()
+    # 결정일 T 조정 종가 — 조정 뷰(S1 과 같은 호출)
+    close = np.full(len(ev), np.nan)
+    pos_of = {}
+    for i, (inst, day) in enumerate(zip(ev["instrument"], ev["decided"], strict=True)):
+        pos_of.setdefault(inst, []).append((i, int(day)))
+    for sym, ln in s1.iter_lanes(sorted(pos_of)):
+        idx = np.asarray([i for i, _ in pos_of[sym]])
+        days = np.asarray([d for _, d in pos_of[sym]])
+        k = np.searchsorted(ln.days, days)
+        ok = (k < len(ln.days)) & (ln.days[np.minimum(k, len(ln.days) - 1)] == days)
+        close[idx[ok]] = ln.c[k[ok]]
+    cap = np.full(len(ev), np.nan)
+    how = np.full(len(ev), "NONE", dtype=object)
+    for i, (inst, day) in enumerate(zip(ev["instrument"], ev["decided"], strict=True)):
+        if day >= CAP_FROM and inst in caps:
+            d_, v_ = caps[inst]
+            j = int(np.searchsorted(d_, day, side="right")) - 1
+            if j >= 0:
+                cap[i], how[i] = v_[j], "PIT_MARKET_CAP"
+                continue
+        sh = first.get(inst)
+        if sh and np.isfinite(close[i]):
+            cap[i], how[i] = sh * close[i], "EARLIEST_SHARES_X_CLOSE"
+    ev["cap"] = cap
+    ev["cap_how"] = how
+    ev["bucket"] = None
+    for lo, hi, name in CAP_BUCKETS:
+        ev.loc[(ev["cap"] >= lo) & (ev["cap"] < hi), "bucket"] = name
+    ev.loc[ev["kind"] == "PAIR", "dec"] = pair_deciles(ev)
+    ev["dec"] = ev["dec"].fillna(0).astype(int)
+    ev["s"] = score(ev["B10"])
+    missing = ev[ev["bucket"].isna()].groupby("kind").size().to_dict()
+    ev = ev.dropna(subset=["s", "bucket"])
+    ctrl = ev[ev["kind"] == "R0V"].drop_duplicates(["instrument", "decided"])
+    cell_mean = ctrl.groupby(["decided", "dec", "bucket"])["s"].mean()
+    pairs = ev[ev["kind"] == "PAIR"]
+    rows = []
+    for (pair, bucket), p in pairs.groupby(["pair", "bucket"]):
+        e = edge_rows(p, cell_mean)
+        dev, val = e[e["decided"] <= s1.DEV_END], e[e["decided"] >= s1.VAL_FROM]
+        v = verdict(dev, val)
+        if v.get("verdict") in ("SELECTS", "DEV_ONLY") and v.get("t", 0) < CAP_T_BAR:
+            v["verdict"] = "UNDECIDED"
+        if v.get("verdict") == "ADVERSE" and v.get("t", 0) > -CAP_T_BAR:
+            v["verdict"] = "UNDECIDED"
+        rows.append({"pair": pair, "bucket": bucket, "rows": len(p), "paired": len(e), **v})
+    sel = pd.DataFrame(rows)
+    rep = {"prereg": "PREREGISTRATION.md v1.8 (0e2249cc)", "script_commit": _commit(), "t_bar": CAP_T_BAR,
+           "cap_approximation": ev.groupby("cap_how").size().to_dict(), "rows_without_cap": missing,
+           "verdicts": sel["verdict"].value_counts().to_dict(), "selection": sel.to_dict("records"),
+           "peak_ws_gb": s1.peak_ws_gb()}
+    (OUT / "report_r2b.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1, default=s1._json), encoding="utf-8")
+    log(json.dumps({k: rep[k] for k in ("verdicts", "cap_approximation", "rows_without_cap", "peak_ws_gb")},
+                   ensure_ascii=False, default=s1._json))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["population", "measure"])
+    ap.add_argument("cmd", choices=["population", "measure", "capb"])
     a = ap.parse_args()
-    population() if a.cmd == "population" else measure()
+    {"population": population, "measure": measure, "capb": capb}[a.cmd]()
 
 
 if __name__ == "__main__":
