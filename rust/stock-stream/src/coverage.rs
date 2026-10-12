@@ -46,9 +46,19 @@
 //! bars, book, VI state and coverage sit in same-named partitions.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use arrow::array::{Array, ArrayRef, Int64Array, RecordBatch, StringArray, UInt32Array};
 use serde::{Deserialize, Serialize};
+use stock_domain::market::MarketId;
+use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::layout;
+use stock_lake::reader::{Verify, read_manifest_at, read_partition};
+use stock_lake::schema::stream_coverage_schema_v1;
 pub use stock_lake::schema::{STREAM_COVERAGE_DATASET, STREAM_COVERAGE_V1};
+
+use crate::error::StreamError;
 
 /// `source_id` of every row this collector writes.
 pub const COVERAGE_SOURCE_ID: &str = "stock-stream-ws";
@@ -109,6 +119,12 @@ impl EmptySecond {
 /// The cause of an empty S1 second `[second_start_ns, +1 s)` of `instrument`
 /// on `tr`, from the coverage rows a reader may use (those committed at or
 /// before its decision time — the caller's PIT filter).
+///
+/// No rows at all for a day the reader expected coverage on (no committed
+/// partition — a session before SB-47, or one whose coverage writer failed)
+/// is **unknown**, not `NOT_WS_SUBSCRIBED`: the caller states its own
+/// `COVERAGE_UNKNOWN` and never calls this with an empty set as if it were
+/// evidence.
 pub fn classify_empty_second(
     rows: &[CoverageRow],
     instrument: &str,
@@ -247,6 +263,401 @@ impl CoverageTracker {
             ))
         });
         rows
+    }
+}
+
+// ── the writer and the reader ───────────────────────────────────────────────
+
+/// Commit key of `stream_coverage.v1`.
+pub const COVERAGE_COMMIT_KEY: [&str; 4] =
+    ["instrument_id", "tr", "subscribed_from_ns", "revision"];
+
+/// The least time between two coverage commits while nothing closed (an
+/// interval's end commits at once): an open interval's proof advances with
+/// every print, and a commit per bars batch (≤ 5 s) per bucket would rewrite
+/// the partitions for nothing a minute-scale reader needs.
+pub const COVERAGE_COMMIT_EVERY_NS: i64 = 15 * SECOND_NS;
+
+impl CoverageRow {
+    /// The interval's identity (the commit key without the revision).
+    fn interval(&self) -> (String, String, i64) {
+        (
+            self.instrument_id.clone(),
+            self.tr.clone(),
+            self.subscribed_from_ns,
+        )
+    }
+
+    /// Everything but the delivery stamps and the revision.
+    fn same_statement(&self, other: &CoverageRow) -> bool {
+        self.instrument_id == other.instrument_id
+            && self.market == other.market
+            && self.tr == other.tr
+            && self.subscribed_from_ns == other.subscribed_from_ns
+            && self.subscribed_to_ns == other.subscribed_to_ns
+            && self.feed_alive_through_ns == other.feed_alive_through_ns
+    }
+
+    /// The row contract.
+    fn check(&self) -> Result<(), StreamError> {
+        let bad = |reason: &str| StreamError::CoverageRow {
+            reason: format!(
+                "{}/{} from {}: {reason}",
+                self.instrument_id, self.tr, self.subscribed_from_ns
+            ),
+        };
+        if self.instrument_id.trim().is_empty() || self.tr.trim().is_empty() {
+            return Err(bad("blank instrument or TR"));
+        }
+        if self
+            .subscribed_to_ns
+            .is_some_and(|to| to < self.subscribed_from_ns)
+        {
+            return Err(bad("ends before it starts"));
+        }
+        if self.feed_alive_through_ns.is_some_and(|alive| {
+            alive < self.subscribed_from_ns || self.subscribed_to_ns.is_some_and(|to| alive > to)
+        }) {
+            return Err(bad("proven alive outside its interval"));
+        }
+        Ok(())
+    }
+}
+
+/// What a reader at `decision_ns` may use (module doc, "A row"): per interval,
+/// its latest revision committed at or before `decision_ns`.
+pub fn rows_as_of(rows: &[CoverageRow], decision_ns: i64) -> Vec<CoverageRow> {
+    let mut latest: BTreeMap<(String, String, i64), &CoverageRow> = BTreeMap::new();
+    for row in rows
+        .iter()
+        .filter(|row| row.pit_available_at_ns <= decision_ns)
+    {
+        match latest.get(&row.interval()) {
+            Some(held) if held.revision >= row.revision => {}
+            _ => {
+                latest.insert(row.interval(), row);
+            }
+        }
+    }
+    latest.into_values().cloned().collect()
+}
+
+fn rows_to_batch<'a>(
+    rows: impl ExactSizeIterator<Item = &'a CoverageRow>,
+) -> Result<RecordBatch, StreamError> {
+    let count = rows.len();
+    let mut instrument = Vec::with_capacity(count);
+    let mut market = Vec::with_capacity(count);
+    let mut tr = Vec::with_capacity(count);
+    let mut from = Vec::with_capacity(count);
+    let mut to = Vec::with_capacity(count);
+    let mut alive = Vec::with_capacity(count);
+    let mut available = Vec::with_capacity(count);
+    let mut ingested = Vec::with_capacity(count);
+    let mut source = Vec::with_capacity(count);
+    let mut revision = Vec::with_capacity(count);
+    for row in rows {
+        row.check()?;
+        instrument.push(row.instrument_id.clone());
+        market.push(row.market.clone());
+        tr.push(row.tr.clone());
+        from.push(row.subscribed_from_ns);
+        to.push(row.subscribed_to_ns);
+        alive.push(row.feed_alive_through_ns);
+        available.push(row.pit_available_at_ns);
+        ingested.push(row.ingested_at_ns);
+        source.push(row.source_id.clone());
+        revision.push(row.revision);
+    }
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(instrument)),
+        Arc::new(StringArray::from(market)),
+        Arc::new(StringArray::from(tr)),
+        Arc::new(Int64Array::from(from)),
+        Arc::new(Int64Array::from(to)),
+        Arc::new(Int64Array::from(alive)),
+        Arc::new(Int64Array::from(available)),
+        Arc::new(Int64Array::from(ingested)),
+        Arc::new(StringArray::from(source)),
+        Arc::new(UInt32Array::from(revision)),
+    ];
+    Ok(RecordBatch::try_new(
+        Arc::new(stream_coverage_schema_v1()),
+        columns,
+    )?)
+}
+
+fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<CoverageRow>, StreamError> {
+    fn column<'a, T: Array + 'static>(
+        batch: &'a RecordBatch,
+        name: &str,
+    ) -> Result<&'a T, StreamError> {
+        batch
+            .column_by_name(name)
+            .and_then(|column| column.as_any().downcast_ref::<T>())
+            .ok_or_else(|| StreamError::CoverageRow {
+                reason: format!("committed batch has no usable column {name:?}"),
+            })
+    }
+    let opt =
+        |array: &Int64Array, index: usize| (!array.is_null(index)).then(|| array.value(index));
+    let instrument = column::<StringArray>(batch, "instrument_id")?;
+    let market = column::<StringArray>(batch, "market")?;
+    let tr = column::<StringArray>(batch, "tr")?;
+    let from = column::<Int64Array>(batch, "subscribed_from_ns")?;
+    let to = column::<Int64Array>(batch, "subscribed_to_ns")?;
+    let alive = column::<Int64Array>(batch, "feed_alive_through_ns")?;
+    let available = column::<Int64Array>(batch, "pit_available_at_ns")?;
+    let ingested = column::<Int64Array>(batch, "ingested_at_ns")?;
+    let source = column::<StringArray>(batch, "source_id")?;
+    let revision = column::<UInt32Array>(batch, "revision")?;
+    let mut rows = Vec::with_capacity(batch.num_rows());
+    for index in 0..batch.num_rows() {
+        let row = CoverageRow {
+            instrument_id: instrument.value(index).to_string(),
+            market: market.value(index).to_string(),
+            tr: tr.value(index).to_string(),
+            subscribed_from_ns: from.value(index),
+            subscribed_to_ns: opt(to, index),
+            feed_alive_through_ns: opt(alive, index),
+            pit_available_at_ns: available.value(index),
+            ingested_at_ns: ingested.value(index),
+            source_id: source.value(index).to_string(),
+            revision: revision.value(index),
+        };
+        row.check()?;
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+/// Reads the committed generation of a `stream_coverage` partition (every
+/// revision; [`rows_as_of`] picks what a decision may use). `Ok(None)` =
+/// nothing committed there.
+///
+/// # Errors
+///
+/// A lake failure, another schema, a row that breaks the contract, a file
+/// that did not verify.
+pub fn read_committed_coverage(
+    root: &Path,
+    partition: &str,
+) -> Result<Option<(u64, Vec<CoverageRow>)>, StreamError> {
+    let partition_dir = layout::partition_dir(root, STREAM_COVERAGE_DATASET, partition)?;
+    if layout::read_current(&partition_dir)?.is_none() {
+        return Ok(None);
+    }
+    let outcome = read_partition(root, STREAM_COVERAGE_DATASET, partition, Verify::Sha256)?;
+    if !outcome.quarantined.is_empty() {
+        return Err(StreamError::CoverageRow {
+            reason: format!(
+                "partition {partition} generation {} has {} unreadable file(s)",
+                outcome.generation,
+                outcome.quarantined.len()
+            ),
+        });
+    }
+    let manifest = read_manifest_at(root, STREAM_COVERAGE_DATASET, partition, outcome.generation)?;
+    if manifest.schema_version() != STREAM_COVERAGE_V1 {
+        return Err(StreamError::CoverageRow {
+            reason: format!(
+                "partition {partition} generation {} is {}; this decoder reads {STREAM_COVERAGE_V1}",
+                outcome.generation,
+                manifest.schema_version()
+            ),
+        });
+    }
+    let mut rows = Vec::new();
+    for batch in &outcome.batches {
+        rows.append(&mut batch_to_rows(batch)?);
+    }
+    Ok(Some((outcome.generation, rows)))
+}
+
+/// The partition of `instrument_id`'s coverage on `market` for `date_iso`: the
+/// quotes' segments (module doc, "Layout").
+///
+/// # Errors
+///
+/// As [`crate::quotes::quotes_partition`].
+pub fn coverage_partition(
+    market: MarketId,
+    date_iso: &str,
+    instrument_id: &str,
+    buckets: u16,
+) -> Result<String, StreamError> {
+    crate::quotes::quotes_partition(market, date_iso, instrument_id, buckets)
+}
+
+#[derive(Debug, Default)]
+struct CoveragePartition {
+    generation: u64,
+    rows: BTreeMap<(String, String, i64, u32), CoverageRow>,
+}
+
+/// Commits the session's coverage, partition by partition (the `ViWriter`
+/// rules: a generation is a snapshot seeded from the committed one on first
+/// touch; a published revision is never overwritten — the same statement
+/// again is nothing, a changed one is the next revision, stamped with this
+/// commit). An interval a previous process left open is closed at its last
+/// proof on first touch: that process is gone, and nothing it did not prove
+/// is claimed. Synchronous `std::fs`: the caller keeps it off the reactor.
+#[derive(Debug)]
+pub struct CoverageWriter {
+    root: PathBuf,
+    writer_id: String,
+    partitions: BTreeMap<String, CoveragePartition>,
+    last_commit_ns: Option<i64>,
+}
+
+impl CoverageWriter {
+    /// Binds a writer identity to a lake root (`data/lake/canonical`).
+    pub fn new(root: impl Into<PathBuf>, writer_id: impl Into<String>) -> CoverageWriter {
+        CoverageWriter {
+            root: root.into(),
+            writer_id: writer_id.into(),
+            partitions: BTreeMap::new(),
+            last_commit_ns: None,
+        }
+    }
+
+    /// Whether a commit is due at `now_ns`: `force` (an interval closed, the
+    /// session ends) or [`COVERAGE_COMMIT_EVERY_NS`] since the last.
+    pub fn due(&self, now_ns: i64, force: bool) -> bool {
+        force
+            || self
+                .last_commit_ns
+                .is_none_or(|last| now_ns.saturating_sub(last) >= COVERAGE_COMMIT_EVERY_NS)
+    }
+
+    /// Commits `rows` (the tracker's, stamped at `now_ns`) into their
+    /// partitions; a partition whose statements did not change is not
+    /// rewritten. Returns the rows appended.
+    ///
+    /// # Errors
+    ///
+    /// A row that breaks the contract, a committed generation that does not
+    /// read, a lake failure.
+    pub fn commit(
+        &mut self,
+        market: MarketId,
+        date_iso: &str,
+        buckets: u16,
+        rows: &[CoverageRow],
+        now_ns: i64,
+    ) -> Result<u64, StreamError> {
+        let mut by_partition: BTreeMap<String, Vec<&CoverageRow>> = BTreeMap::new();
+        for row in rows {
+            let partition = coverage_partition(market, date_iso, &row.instrument_id, buckets)?;
+            by_partition.entry(partition).or_default().push(row);
+        }
+        let mut appended = 0_u64;
+        for (partition, rows) in by_partition {
+            self.load(&partition)?;
+            let Some(state) = self.partitions.get_mut(&partition) else {
+                return Err(StreamError::CoverageRow {
+                    reason: format!("partition {partition} vanished after load"),
+                });
+            };
+            let mut changed = false;
+            for row in rows {
+                row.check()?;
+                let (instrument, tr, from) = row.interval();
+                let latest = state
+                    .rows
+                    .range(
+                        (instrument.clone(), tr.clone(), from, 0)
+                            ..=(instrument.clone(), tr.clone(), from, u32::MAX),
+                    )
+                    .next_back()
+                    .map(|(_, held)| held.clone());
+                let revision = match latest {
+                    Some(held) if held.same_statement(row) => continue,
+                    Some(held) => held.revision.saturating_add(1),
+                    None => 0,
+                };
+                let stamped = CoverageRow {
+                    revision,
+                    pit_available_at_ns: now_ns,
+                    ingested_at_ns: now_ns,
+                    ..row.clone()
+                };
+                state.rows.insert((instrument, tr, from, revision), stamped);
+                appended += 1;
+                changed = true;
+            }
+            if !changed {
+                continue;
+            }
+            let batches = [rows_to_batch(state.rows.values())?];
+            let manifest = commit_partition(&CommitRequest {
+                root: &self.root,
+                dataset: STREAM_COVERAGE_DATASET,
+                partition: &partition,
+                batches: &batches,
+                schema_version: STREAM_COVERAGE_V1,
+                key_columns: &COVERAGE_COMMIT_KEY,
+                expected_prev: state.generation,
+                writer_id: &self.writer_id,
+                source_revisions: &[],
+                heartbeat_rows: None,
+            })?;
+            state.generation = manifest.generation();
+        }
+        self.last_commit_ns = Some(now_ns);
+        Ok(appended)
+    }
+
+    fn load(&mut self, partition: &str) -> Result<(), StreamError> {
+        if self.partitions.contains_key(partition) {
+            return Ok(());
+        }
+        let mut state = CoveragePartition::default();
+        if let Some((generation, rows)) = read_committed_coverage(&self.root, partition)? {
+            state.generation = generation;
+            // Latest revision per interval: one another process left open is
+            // closed at its last proof (or its start), as the next revision.
+            let mut latest: BTreeMap<(String, String, i64), CoverageRow> = BTreeMap::new();
+            for row in rows {
+                state.rows.insert(
+                    (
+                        row.instrument_id.clone(),
+                        row.tr.clone(),
+                        row.subscribed_from_ns,
+                        row.revision,
+                    ),
+                    row.clone(),
+                );
+                match latest.get(&row.interval()) {
+                    Some(held) if held.revision >= row.revision => {}
+                    _ => {
+                        latest.insert(row.interval(), row);
+                    }
+                }
+            }
+            for row in latest
+                .into_values()
+                .filter(|row| row.subscribed_to_ns.is_none())
+            {
+                let end = row.feed_alive_through_ns.unwrap_or(row.subscribed_from_ns);
+                let closed = CoverageRow {
+                    subscribed_to_ns: Some(end),
+                    revision: row.revision.saturating_add(1),
+                    ..row.clone()
+                };
+                state.rows.insert(
+                    (
+                        closed.instrument_id.clone(),
+                        closed.tr.clone(),
+                        closed.subscribed_from_ns,
+                        closed.revision,
+                    ),
+                    closed,
+                );
+            }
+        }
+        self.partitions.insert(partition.to_string(), state);
+        Ok(())
     }
 }
 

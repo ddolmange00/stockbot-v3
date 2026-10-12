@@ -702,6 +702,9 @@ pub struct Pipeline {
     counters: PipelineCounters,
     krx_venue: Venue,
     overseas_venue: Venue,
+    /// The latest market event time seen on each trade TR — how far each feed
+    /// is proven alive (`stream_coverage`, SB-47).
+    tr_alive: BTreeMap<&'static str, i64>,
 }
 
 impl Pipeline {
@@ -744,6 +747,7 @@ impl Pipeline {
             counters: PipelineCounters::default(),
             krx_venue: Venue::new(VENUE_KRX)?,
             overseas_venue: Venue::new(VENUE_OVERSEAS)?,
+            tr_alive: BTreeMap::new(),
             config,
         })
     }
@@ -751,6 +755,18 @@ impl Pipeline {
     /// Counters so far.
     pub const fn counters(&self) -> PipelineCounters {
         self.counters
+    }
+
+    /// The latest market event time seen on each trade TR (any instrument's
+    /// print, attributed or not): how far each feed is proven alive — the
+    /// source of `stream_coverage`'s `feed_alive_through_ns` (SB-47).
+    pub fn tr_alive_through(&self) -> impl Iterator<Item = (&'static str, i64)> + '_ {
+        self.tr_alive.iter().map(|(tr, at)| (*tr, *at))
+    }
+
+    /// Hash buckets per intraday partition.
+    pub const fn bucket_count(&self) -> u16 {
+        self.config.bucket_count
     }
 
     /// Latest book for an instrument, if one has been published.
@@ -1366,6 +1382,8 @@ impl Pipeline {
         event_ns: i64,
         now_ns: i64,
     ) -> Result<(), StreamError> {
+        let alive = self.tr_alive.entry(tr_id).or_insert(event_ns);
+        *alive = (*alive).max(event_ns);
         for entry in self
             .aggregators
             .values_mut()
