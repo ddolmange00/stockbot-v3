@@ -37,6 +37,7 @@ pub mod fvg;
 pub mod key_levels;
 pub mod level_map;
 pub mod market_structure;
+pub mod playbook_entry;
 pub mod setup_entry;
 pub mod swings;
 pub mod trendline;
