@@ -34,6 +34,7 @@ pub mod indicators;
 pub mod integrity;
 pub mod intraday;
 pub mod intraday_levels;
+pub mod intraday_momentum;
 pub mod kr_derive;
 pub mod kr_status;
 pub mod macro_window;
