@@ -2195,6 +2195,7 @@ impl RuntimeComposition {
         if after.parse_failures > before.parse_failures
             || after.control_rejected > before.control_rejected
             || after.bar_errors > before.bar_errors
+            || after.trade_errors > before.trade_errors
         {
             // This feed route alone is affected; a different route using the
             // same provider still has its own observations and recovery streak.
