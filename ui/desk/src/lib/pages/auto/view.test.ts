@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseCandidateRow, parsePositionRow } from '../../data/runtime';
 import runtimeAutoKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_auto_kr.json';
 import runtimeCandidateKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
-import { heldCount, zeroQty } from './view';
+import { heldCount, notHeld, notHeldNote, zeroQty } from './view';
 
 describe('수량 0 열린 로트(검수 G-07)', () => {
   it('서버 10진 문자열이 0 인지만 본다', () => {
@@ -37,5 +37,20 @@ describe('보유 행 무효선 X(c2 x · SB-52 x_blank_reason)', () => {
     raw.x = null;
     raw.x_blank_reason = '이 로트는 진입 때 구조 무효선 X 를 얼리지 않음';
     expect(parsePositionRow(raw, 'p').x_blank_reason).toContain('얼리지 않음');
+  });
+});
+
+describe('실보유 여부 = 서버 held(검수 G-07, ec eb0a278fa)', () => {
+  it('서버 held 가 먼저 — 없을 때(옛 서버)만 수량 0 으로', () => {
+    expect(notHeld({ qty: '30', held: false })).toBe(true);
+    expect(notHeld({ qty: '0', held: true })).toBe(false);
+    expect(notHeld({ qty: '0', held: null })).toBe(true);
+    expect(heldCount([{ qty: '30', held: true }, { qty: '0', held: false }])).toBe('1 · 진입 대기 로트 1');
+  });
+
+  it('짧은 말 = 서버 문장의 앞 마디, 툴팁 = 문장 전체', () => {
+    const reason = '진입 매수 결과 미확인(UNKNOWN) — 대조가 체결 여부를 정할 때까지 수량 0';
+    expect(notHeldNote({ qty: '0', held: false, not_held_reason: reason })).toEqual({ short: '진입 매수 결과 미확인(UNKNOWN)', tip: reason });
+    expect(notHeldNote({ qty: '0', held: null }).short).toBe('진입 주문 대기');
   });
 });

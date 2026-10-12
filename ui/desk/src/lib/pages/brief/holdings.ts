@@ -23,6 +23,9 @@ export interface Holding {
   qty: string;
   avg_price: string;
   pnl: string | null;
+  /** 서버 실보유 여부·사유(검수 G-07) — 옛 서버면 null. */
+  held: boolean | null;
+  not_held_reason: string | null;
 }
 
 /** 값 또는 그 값이 없는 사유(둘 중 하나). */
@@ -51,6 +54,8 @@ function holding(p: PositionRow): Holding {
     qty: p.qty,
     avg_price: p.avg_price,
     pnl: p.valuation?.unrealized_net ?? null,
+    held: p.held,
+    not_held_reason: p.not_held_reason,
   };
 }
 

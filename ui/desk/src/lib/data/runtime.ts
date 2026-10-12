@@ -419,6 +419,10 @@ export interface PositionRow {
   /** 로트가 진입 때 얼린 무효선 X(종가 기준) — 옛 서버·X 를 얼리지 않은 로트는 null(사유 = `x_blank_reason`). */
   x: string | null;
   x_blank_reason: string | null;
+  /** 실보유(수량 > 0, 서버 — 검수 G-07 ec eb0a278fa). 옛 서버면 null — 화면은 수량 0 으로만 가른다. */
+  held: boolean | null;
+  /** held = false 일 때 서버 문장(진입 대기 · 진입 매수 결과 미확인 …). */
+  not_held_reason: string | null;
   initial_risk_1r: string;
   per_share_risk: string | null;
   mark: string | null;
@@ -738,6 +742,8 @@ export function parsePositionRow(value: unknown, path: string): PositionRow {
     initial_stop: decimalOrNull(has(o, 'initial_stop', path), `${path}.initial_stop`),
     x: decimalOrNull(opt(o, 'x'), `${path}.x`),
     x_blank_reason: strOrNull(opt(o, 'x_blank_reason'), `${path}.x_blank_reason`),
+    held: boolOrNull(opt(o, 'held'), `${path}.held`),
+    not_held_reason: strOrNull(opt(o, 'not_held_reason'), `${path}.not_held_reason`),
     initial_risk_1r: decimal(has(o, 'initial_risk_1r', path), `${path}.initial_risk_1r`),
     per_share_risk: decimalOrNull(has(o, 'per_share_risk', path), `${path}.per_share_risk`),
     mark: decimalOrNull(has(o, 'mark', path), `${path}.mark`),

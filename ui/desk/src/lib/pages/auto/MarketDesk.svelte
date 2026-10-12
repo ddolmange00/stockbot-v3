@@ -32,7 +32,7 @@
   import { gateCell } from './gates';
   import { GatesNow } from './gatesNow.svelte';
   import { rText } from '../../data/valuation';
-  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, distanceCell, gapOf, heldCount, ladder, markCell, moneyText, sourceLine, stations, untilText, zeroQty, type Tone } from './view';
+  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, distanceCell, gapOf, heldCount, ladder, markCell, moneyText, sourceLine, stations, untilText, notHeld, notHeldNote, type Tone } from './view';
 
   let { market }: { market: RuntimeMarket } = $props();
 
@@ -163,7 +163,7 @@
                   {@const tr = d.today_realized}
                   <div><dt>오늘 실현 손익{tr.sells !== null ? ` · 매도 ${tr.sells}건` : ''}</dt><dd class="tnum dir-{decimalDirection(tr.amount)}" use:tip={tr.blank_reason}>{tr.amount !== null ? moneyText(tr.amount, tr.currency ?? a.currency) : '—'}</dd></div>
                 {/if}
-                <div><dt>보유</dt><dd class="tnum" use:tip={'수량 0 인 열린 로트(진입 주문 대기)는 보유에서 따로 센다'}>{heldCount(d.positions)}</dd></div>
+                <div><dt>보유</dt><dd class="tnum" use:tip={'실보유가 아닌 열린 로트(진입 대기 · 진입 매수 결과 미확인 — 서버 held)는 보유에서 따로 센다'}>{heldCount(d.positions)}</dd></div>
                 <div><dt>진입 대기</dt><dd class="tnum">{d.waiting?.length ?? '—'}</dd></div>
                 <div><dt>오늘 체결</dt><dd class="tnum" use:tip={d.today?.fills_blank_reason ?? null}>{d.today?.fills ? `매수 ${d.today.fills.buy} · 매도 ${d.today.fills.sell}` : '—'}</dd></div>
                 <div><dt>오늘 미진입</dt><dd class="tnum">{d.today?.no_trade_total ?? '—'}</dd></div>
@@ -294,8 +294,8 @@
                         <tr class="row">
                           <td><button type="button" class="link nm" onclick={open}>{candidateName(p)}</button>{#if p.symbol}<span class="code mono">{p.symbol}</span>{/if}</td>
                           <td><Term domain="sleeve" code={p.sleeve} /></td>
-                          <td class="num tnum">{decimalText(p.qty)}{#if zeroQty(p.qty)}<span class="sub">진입 주문 대기</span>{/if}</td>
-                          <td class="num tnum" use:tip={zeroQty(p.qty) ? '체결 전 — 이 값은 진입 지정가(실제 평단 아님)' : null}>{decimalText(p.avg_price)}{#if zeroQty(p.qty)}<span class="sub">진입 지정가</span>{/if}</td>
+                          <td class="num tnum">{decimalText(p.qty)}{#if notHeld(p)}<span class="sub" use:tip={notHeldNote(p).tip}>{notHeldNote(p).short}</span>{/if}</td>
+                          <td class="num tnum" use:tip={notHeld(p) ? '체결 전 — 이 값은 진입 지정가(실제 평단 아님)' : null}>{decimalText(p.avg_price)}{#if notHeld(p)}<span class="sub">진입 지정가</span>{/if}</td>
                           <td class="num tnum" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
                           <td class="num tnum dir-{decimalDirection(p.valuation?.unrealized_net ?? null)}" use:tip={p.valuation ? (p.valuation.blank_reason ?? `원가 대비 ${p.valuation.unrealized_gross ?? '—'} · 가정 청산 수수료 ${p.valuation.close_fee ?? '—'} 뺌`) : null}>{p.valuation?.unrealized_net ? decimalText(p.valuation.unrealized_net) : '—'}</td>
                           <td class="num tnum" use:tip={p.valuation?.r_blank_reason ?? null}>{rText(p.valuation?.r_multiple_bp ?? null) ?? '—'}</td>
