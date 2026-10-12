@@ -109,7 +109,7 @@ foreach ($t in $tasks) {
     if ($PSCmdlet.ShouldProcess("\STOCK\$($t.Name)", 'register (no trigger, Highest)')) {
         Register-ScheduledTask -TaskPath '\STOCK\' -TaskName $t.Name -Action $action -Principal $principal -Settings $settings -Force | Out-Null
         $got = Get-ScheduledTask -TaskPath '\STOCK\' -TaskName $t.Name
-        "{0}: {1}, RunLevel {2}, triggers {3}" -f $t.Name, $got.State, $got.Principal.RunLevel, @($got.Triggers).Count
+        "{0}: {1}, RunLevel {2}, triggers {3}" -f $t.Name, $got.State, $got.Principal.RunLevel, @($got.Triggers | Where-Object { $_ }).Count
     }
 }
 'done - the commander center may now run these seven tasks'

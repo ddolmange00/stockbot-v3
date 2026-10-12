@@ -243,6 +243,13 @@ function Start-DeskServe($Run, [string]$DeskCmd, [int]$WaitSeconds = 180) {
 # desk-restart clear it and enable the watchdog again, and shadow-start/restart leave the desk down while it is held.
 function Get-DeskHoldPath([string]$StateRoot) { return (Join-Path $StateRoot 'desk-hold.json') }
 
+# Whether the installed watchdog honours the hold (SB-39: it names desk-hold.json). Then a held desk needs no
+# watchdog off - the runner stays guarded; before that release the hold has to turn the watchdog off.
+function Test-WatchdogKnowsHold([string]$Watchdog = 'C:\stock\bin\stack-watchdog.ps1') {
+    if (-not (Test-Path -LiteralPath $Watchdog)) { return $false }
+    return ([System.IO.File]::ReadAllText($Watchdog)).Contains('desk-hold.json')
+}
+
 # ---- the paper accounts: a holding or a working order there means a stop could leave a protective exit undone
 
 # Accounts from the runner's paper_account_status.json; their rows in runtime.sqlite's open_positions and

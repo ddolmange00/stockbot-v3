@@ -1222,7 +1222,7 @@ function Step-A-Build {
     $base = Invoke-Native $git @('-C', $Repo, 'merge-base', '--is-ancestor', $BaselineCommit, $target)
     Assert ($base.ExitCode -eq 0) "release commit $target does not contain $BaselineCommit (the generation change of this redeploy)"
     # python/ too: the data jobs import stockbot_io from this checkout (data-job.cmd PYTHONPATH) beside the release.
-    $dirty = (Invoke-Native $git @('-C', $Repo, 'status', '--porcelain', '--untracked-files=all', '--', 'rust', 'ui/desk', 'scripts/ops', 'python')).Text.Trim()
+    $dirty = (Invoke-Native $git @('-c', 'core.fsmonitor=false', '-C', $Repo, 'status', '--porcelain', '--untracked-files=all', '--', 'rust', 'ui/desk', 'scripts/ops', 'python')).Text.Trim()
     Assert ($dirty -eq '') "rust/, ui/desk/, scripts/ops/ or python/ differ from $target in ${Repo}:`n$dirty"
     Log "release commit $target"
 
@@ -1302,7 +1302,7 @@ function Step-A-Build {
     }
     if (-not $WhatIfPreference) {
         Assert ((Invoke-Native $git @('-C', $SrcTree, 'rev-parse', 'HEAD')).Text.Trim() -eq $target) "$SrcTree is not at $target"
-        Assert ((Invoke-Native $git @('-C', $SrcTree, 'status', '--porcelain')).Text.Trim() -eq '') "$SrcTree is dirty"
+        Assert ((Invoke-Native $git @('-c', 'core.fsmonitor=false', '-C', $SrcTree, 'status', '--porcelain')).Text.Trim() -eq '') "$SrcTree is dirty"
     }
     Set-DeployState 'commit' $target
     Set-DeployState 'built' ([pscustomobject]$built)
@@ -1876,7 +1876,7 @@ function Step-O-Packages {
     foreach ($t in $targets) {
         Assert (Test-Path -LiteralPath $t.Source) "missing $($t.Source)"
         Assert ((Invoke-Native 'git' @('-C', $Repo, 'diff', '--quiet', $release, '--', $t.Rel)).ExitCode -eq 0) "$($t.Rel) in $Repo differs from the release $release"
-        $dirty = (Invoke-Native 'git' @('-C', $Repo, 'status', '--porcelain', '--untracked-files=all', '--', $t.Rel)).Text.Trim()
+        $dirty = (Invoke-Native 'git' @('-c', 'core.fsmonitor=false', '-C', $Repo, 'status', '--porcelain', '--untracked-files=all', '--', $t.Rel)).Text.Trim()
         Assert ($dirty -eq '') "$($t.Rel) has uncommitted changes in ${Repo}: $dirty"
     }
     # ... and so is the setup packages' capital priority table deploy init pins into the shadow config (deploy.rs
@@ -1884,7 +1884,7 @@ function Step-O-Packages {
     $priorityRel = 'strategies/capital/setup_priority.v1.json'
     if ([System.IO.File]::ReadAllText($OperatorToml, [System.Text.Encoding]::UTF8) -notmatch '(?m)^[ \t]*setup_priority[ \t]*=') {
         Assert ((Invoke-Native 'git' @('-C', $Repo, 'diff', '--quiet', $release, '--', $priorityRel)).ExitCode -eq 0) "$priorityRel in $Repo differs from the release $release"
-        $dirty = (Invoke-Native 'git' @('-C', $Repo, 'status', '--porcelain', '--untracked-files=all', '--', $priorityRel)).Text.Trim()
+        $dirty = (Invoke-Native 'git' @('-c', 'core.fsmonitor=false', '-C', $Repo, 'status', '--porcelain', '--untracked-files=all', '--', $priorityRel)).Text.Trim()
         Assert ($dirty -eq '') "$priorityRel has uncommitted changes in ${Repo}: $dirty"
     }
 

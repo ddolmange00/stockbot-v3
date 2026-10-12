@@ -133,8 +133,8 @@ try {
 
     $current = 'watchdog-on'
     Set-OpsStep $run $current 'running'
-    if ($held) {
-        Set-OpsStep $run $current 'done' 'skipped: the desk is held - the watchdog would bring 9120 back; desk start enables it'
+    if ($held -and -not (Test-WatchdogKnowsHold)) {
+        Set-OpsStep $run $current 'done' 'skipped: the desk is held and the installed watchdog would bring 9120 back; desk start enables it'
     } else {
         $code = Invoke-Logged $run $ps ($deployArgs + @('-Step', 'k'))
         if ($code -ne 0) { throw "deploy step k (watchdog) exit $code - the runner is serving; see the log" }

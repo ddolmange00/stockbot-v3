@@ -81,6 +81,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
   - 그래서 desk-stop 은 감시기를 끄고 `C:\stock\state\ops\desk-hold.json` 를 남긴다. **보류 동안은 러너의 비정상 종료도 감시기가 되살리지 않는다.**
   - desk-start·restart 는 보류를 지우고 감시기를 켠다.
   - 다음 릴리스: 감시기가 이 보류 파일을 읽어 데스크만 건너뛰게 한다. 그러면 러너 감시는 계속된다(원장 SB-39, 33).
+    - **반영(저장소, 10-12 23:0x):** `scripts/ops/deploy/stack-watchdog.ps1` 이 보류 파일이 있으면 9120 을 되살리지 않는다. 그 사실은 한 시간에 한 번 로그에 남긴다.
+    - 버튼은 설치된 감시기가 보류를 아는지 본다(`Test-WatchdogKnowsHold` — 설치본에 `desk-hold.json` 이 있는지). 알면 desk stop 은 감시기를 끄지 않고, shadow start/restart 는 보류 중에도 k(감시기 켬)를 돈다. 모르면(지금 설치본) 예전처럼 감시기를 끈다.
+    - 보류 파일에 `watchdog_disabled` 를 남겨, desk start 가 보류 때문에 꺼진 감시기만 다시 켠다.
+    - 효력: 다음 설치(새 감시기)가 들어가고 이 등록을 다시 돌린 뒤부터다. 22:59 등록본(84bb79a1)은 예전 동작이다.
 - **first-hour.** 설치 스탬프로 2a 의 첫 1시간 점검을 돌리고 표를 로그에 남긴다. 불합격·미확인 행이 있으면 FAILED(exit 1)이고, 사유는 "the table is in the log" 다.
 
 ## 걸리는 시간(실측 근거)

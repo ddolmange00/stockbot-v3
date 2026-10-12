@@ -7,11 +7,11 @@
   The runner stack (stockctl and its supervised read model), the collectors and the data jobs are not touched;
   the runner runs on without the desk.
 
-  The watchdog: it starts the desk again whenever 9120 is unreachable (stack-watchdog.ps1, every 2 minutes) and
-  the installed one knows no hold. So
-    stop     disables the watchdog and writes the hold C:\stock\state\ops\desk-hold.json - while held, the
-             watchdog does not guard the runner either (an unclean runner death is not restarted); shadow
-             start/restart leave the desk down and the watchdog off while it is held
+  The watchdog: it starts the desk again whenever 9120 is unreachable (stack-watchdog.ps1, every 2 minutes) - unless
+  it honours the hold C:\stock\state\ops\desk-hold.json (SB-39; Test-WatchdogKnowsHold reads the installed one). So
+    stop     writes the hold; with a watchdog that does not honour it, disables the watchdog too - then, while held,
+             the watchdog does not guard the runner either (an unclean runner death is not restarted); shadow
+             start/restart leave the desk down while it is held (and the watchdog off when it had to go off)
     start    starts the desk, waits for 9120's health, then clears the hold and enables the watchdog
     restart  watchdog off -> desk down -> desk up (health) -> hold cleared, watchdog on
   The watchdog is enabled again only if it was off because of the desk (the hold) or this run turned it off.
@@ -52,23 +52,30 @@ try {
     $wd = Get-ScheduledTask -TaskPath '\STOCK\' -TaskName 'STOCK Stack watchdog'
     $wdWas = [string]$wd.State
     $held = Test-Path -LiteralPath $holdPath
+    $knows = Test-WatchdogKnowsHold
+    # A hold from a watchdog that did not honour it turned the watchdog off (holds before SB-39 carry no field).
+    $heldDisabled = $false
+    if ($held) { try { $hd = Get-Content -LiteralPath $holdPath -Raw | ConvertFrom-Json; $heldDisabled = ($null -eq $hd.watchdog_disabled) -or [bool]$hd.watchdog_disabled } catch { $heldDisabled = $true } }
     if ($Mode -eq 'start' -and $serve.Count -gt 0) { throw ("the desk is already running (pid {0}) - use desk restart" -f (($serve | ForEach-Object { $_.ProcessId }) -join ', ')) }
     if ($Mode -eq 'stop' -and $serve.Count -eq 0 -and $held) { throw 'the desk is already stopped and held' }
-    Set-OpsStep $run 'precheck' 'done' ("desk serve {0}; watchdog {1}; hold {2}" -f $serve.Count, $wdWas, $held)
+    Set-OpsStep $run 'precheck' 'done' ("desk serve {0}; watchdog {1} (honours the hold: {2}); hold {3}" -f $serve.Count, $wdWas, $knows, $held)
     $turnedOff = $false
 
     if ($Mode -in @('restart', 'stop')) {
         $current = 'watchdog-off'
         Set-OpsStep $run $current 'running'
-        if ($wdWas -ne 'Disabled' -and $PSCmdlet.ShouldProcess('\STOCK\STOCK Stack watchdog', 'disable')) {
+        # A stop with a watchdog that honours the hold keeps it on (the runner stays guarded); a restart turns it off
+        # for the few seconds the desk is down either way.
+        $needOff = ($Mode -eq 'restart') -or -not $knows
+        if ($needOff -and $wdWas -ne 'Disabled' -and $PSCmdlet.ShouldProcess('\STOCK\STOCK Stack watchdog', 'disable')) {
             Disable-ScheduledTask -TaskPath '\STOCK\' -TaskName 'STOCK Stack watchdog' | Out-Null
             $turnedOff = $true
         }
         if ($Mode -eq 'stop' -and $PSCmdlet.ShouldProcess($holdPath, 'write the desk hold')) {
-            $hold = [ordered]@{ schema = 'stock_ops_desk_hold.v1'; held_at = (Get-IsoNow); run_id = $run.Doc.run_id; watchdog_was = $wdWas; note = 'the watchdog is off while the desk is held: an unclean runner death is not restarted' }
+            $hold = [ordered]@{ schema = 'stock_ops_desk_hold.v1'; held_at = (Get-IsoNow); run_id = $run.Doc.run_id; watchdog_was = $wdWas; watchdog_disabled = $turnedOff; note = $(if ($turnedOff) { 'the watchdog is off while the desk is held: an unclean runner death is not restarted' } else { 'the watchdog honours the hold and keeps guarding the runner' }) }
             [System.IO.File]::WriteAllText($holdPath, ($hold | ConvertTo-Json), $Utf8NoBom)
         }
-        Set-OpsStep $run $current 'done' $(if ($Mode -eq 'stop') { 'held: the runner is not guarded by the watchdog until desk start' } else { '' })
+        Set-OpsStep $run $current 'done' $(if ($Mode -eq 'stop' -and $needOff) { 'held: the watchdog is off - the runner is not guarded by it until desk start' } elseif ($Mode -eq 'stop') { 'held: the watchdog stays on and honours the hold (the runner stays guarded)' } else { '' })
 
         $current = 'desk-stop'
         Set-OpsStep $run $current 'running'
@@ -92,7 +99,7 @@ try {
 
         $current = 'watchdog-on'
         Set-OpsStep $run $current 'running'
-        $restore = $turnedOff -or $held -or $wdWas -ne 'Disabled'
+        $restore = $turnedOff -or $heldDisabled -or $wdWas -ne 'Disabled'
         if ($held -and $PSCmdlet.ShouldProcess($holdPath, 'clear the desk hold')) { Remove-Item -LiteralPath $holdPath -Force }
         if ($restore -and $PSCmdlet.ShouldProcess('\STOCK\STOCK Stack watchdog', 'enable')) { Enable-ScheduledTask -TaskPath '\STOCK\' -TaskName 'STOCK Stack watchdog' | Out-Null }
         Set-OpsStep $run $current 'done' $(if ($restore) { 'watchdog enabled' } else { 'watchdog left off (it was off before, not by the desk)' })
