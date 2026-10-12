@@ -1257,6 +1257,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     planned_rungs_ladder: '계획 사다리 칸 수',
     conditional_claim: '조건부 배정(사다리 칸 — 현금 잠금 없음)',
     pm_reason: '손절 상향 사유',
+    rs_benchmark: '상대강도 기준 지수',
     pm_level: '관리 기준가(틱 정렬 전)',
     score_raw_high52w_nearness: '52주 고가 근접도 원값(1 초과 = 신고가)',
     no_news_window_from: '무공시 구간 시작일(yyyymmdd)',
@@ -1287,6 +1288,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PM_EMA10: '일봉 EMA10',
     PM_EMA21: '일봉 EMA21',
     PM_MOVING_AVERAGE: '일봉 이동평균',
+    KOSPI: '코스피 지수',
+    KOSDAQ: '코스닥 지수',
+    SPY: 'SPY(S&P 500)',
   },
   replayMode: {
     IDEAL_PIT_REPLAY: '이상 재현',

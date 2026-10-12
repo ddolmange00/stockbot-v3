@@ -3632,7 +3632,13 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
             .iter()
             .any(|row| row.id == stock_strategy::playbook::score::RS_3M_VS_MARKET_PP)
     {
-        evidence.push((format!("rs_benchmark__{benchmark}").into(), 1, 0));
+        // One-hot, the id lower-cased (`regime_<state>`'s form): the desk reads it as a
+        // category of `rs_benchmark` (`surface_http/runtime/evidence.rs`).
+        evidence.push((
+            format!("rs_benchmark_{}", benchmark.to_ascii_lowercase()).into(),
+            1,
+            0,
+        ));
     }
     // Weight priors §4-3, lead 46 decision (b): the span `no_news_window` covered —
     // `through` is the previous closed session, so today's part is not in it.
