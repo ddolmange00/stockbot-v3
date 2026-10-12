@@ -13,7 +13,24 @@
 //! | `intraday_rank` | the instrument's rank on the change-rate list (`FLUCT`) of its board while the book is `Ready`; not on it = [`LIST_LENGTH`] + 1 (the list names the top [`LIST_LENGTH`]: below them is a fact, not an unknown) | `RANK_<state>` (the book's: `RANK_STALE`, `NO_RANK_OBSERVATION`, `RANK_LAKE_UNREADABLE`, `NO_RANK_SOURCE`) · `RANK_NOT_APPLICABLE` (US) |
 //! | `intraday_change_pct` | the listing's own `prdy_ctrt` when listed and readable; else the latest completed M1 close ÷ the previous session's D1 close − 1, % | `NO_SESSION_M1` · `NO_PREVIOUS_CLOSE` |
 //! | `vwap_position_sigma` | (the latest completed M1 close − the session VWAP) ÷ its σ, over the session's M1 from the open | `M1_NOT_FROM_OPEN` (with the minutes before the first held bar) · `NO_SESSION_M1` · `ZERO_VWAP_SIGMA` |
+//! | `regime_index_vs_sma200_pct` | `REGIME.COMPOSITE`'s `ma200_dist_pct` — the market benchmark's close ÷ its SMA200 − 1, % (af `derive_regime.rs`, on the instrument's view) | `NO_REGIME_FACT` · `REGIME_<QUALITY>` (a fact below `DEGRADED`) · `REGIME_BENCHMARK_SHORT` (number = the benchmark bars held, from the fact's `regime_trend` cause) · `REGIME_UNDECIDED` |
+//! | `breadth_above_sma50_pct` | `BREADTH.INTERNALS`'s `above_ma50_pct` — the universe's members closing over their SMA50, % | `NO_BREADTH_FACT` · `BREADTH_TOO_FEW_MEMBERS` (number = the members holding the session's bar, from `breadth_cause`) · `BREADTH_<QUALITY>` · `BREADTH_BLANK` (the kernel's blank reasons) |
 //! | `sector_leader_rank` | the instrument's rank within its sector by the [`SECTOR_RETURN_SESSIONS`]-session D1 return, 1 = the leader, among the sector's universe members with that return known | `SECTOR_UNKNOWN` · `D1_HISTORY_SHORT` · `SECTOR_TOO_FEW_MEMBERS` (fewer than [`SECTOR_MIN_MEMBERS`]) |
+//!
+//! # Sector heat (정민님 2026-10-13 05:3x: limit-up names cluster in a sector)
+//!
+//! The sector is the atlas sector map's (KR the KIS industry axis, US the NASDAQ screener sector —
+//! the runner's references, `derive_grade::sector_of`). Members = the runner's universe in that
+//! sector. "Today's change" of a member: in the regular session, its ranking line's `prdy_ctrt`,
+//! else its HOT M1 lane's latest close ÷ its previous D1 close; outside it, its latest completed
+//! session's D1 return. In the session only the members the collector sees have one (the listed
+//! and the HOT — the active ones); the reading is of those, and says how many.
+//!
+//! | id | value | none when |
+//! |---|---|---|
+//! | `sector_return_today_pct` | the cap-weighted mean of the members' change today, % (`sector_rs::cap_weighted_return`) | `SECTOR_UNKNOWN` · `SECTOR_TOO_FEW_MEMBERS:n` (fewer than [`SECTOR_MIN_MEMBERS`] with a change and a cap) |
+//! | `sector_hot_count` | the members on a fresh ranking list or [`NEAR_LIMIT_PCT`] % up and more (outside the session: the latest session's near-limit members) | `SECTOR_UNKNOWN` · `RANK_<state>` (in the session, a book not `Ready`) |
+//! | `sector_rs_strength` | `sector_rs`: the sector's rank by its cap-weighted [`SECTOR_RETURN_SESSIONS`]-session return less the market's, as `1 − 2·(rank − 1)/(n − 1)` ∈ [−1, 1] | `SECTOR_UNKNOWN` · `SECTOR_TOO_FEW_MEMBERS:n` (the kernel dropped the sector) · `SECTOR_RS_TOO_FEW_SECTORS:n` |
 //!
 //! Every window and anchor is `[U]`, preregistered with the §0-2 tables; changing one bumps the
 //! rule. The intraday sector return is not collected (no KR sector-index poll): the sector leader
@@ -27,16 +44,20 @@ use stock_data::screen::pyf::ohlcv_of;
 use stock_data::structure::swings::{
     PivotTimeframe, SwingKind, detect_confirmed_swings, pivot_params,
 };
+use stock_domain::quality::Quality;
 use stock_strategy::playbook::score::{
-    BASE_VOLUME_DRYUP_RATIO, CAPITULATION_VOLUME_MULTIPLE, INTRADAY_CHANGE_PCT, INTRADAY_RANK,
-    PULLBACK_VOLUME_RATIO, SECTOR_LEADER_RANK, VWAP_POSITION_SIGMA,
+    BASE_VOLUME_DRYUP_RATIO, BREADTH_ABOVE_SMA50_PCT, CAPITULATION_VOLUME_MULTIPLE,
+    INTRADAY_CHANGE_PCT, INTRADAY_RANK, PULLBACK_VOLUME_RATIO, REGIME_INDEX_VS_SMA200_PCT,
+    SECTOR_LEADER_RANK, VWAP_POSITION_SIGMA,
 };
+use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::ranks::RankList;
 
+use super::TruthView;
 use super::ranks::{RankBook, RankBookState, RankUnknown};
 
 /// Rule version of this module (bump on any change of a definition or a window).
-pub const SCORE_INPUTS_RULE: &str = "score-inputs.2026-10-13.1";
+pub const SCORE_INPUTS_RULE: &str = "score-inputs.2026-10-13.2";
 /// The volume mean every D1 ratio divides by: the 50-session mean (§0-2 "50-session mean").
 pub const MEAN_SESSIONS: usize = 50;
 /// The window the capitulation bar is the lowest low of `[U]`.
@@ -51,13 +72,43 @@ pub const SECTOR_RETURN_SESSIONS: usize = 20;
 pub const SECTOR_MIN_MEMBERS: usize = 3;
 /// One M1 bar, ns.
 const M1_NS: i64 = 60_000_000_000;
+/// A change today at or over this is "near the limit" (`[U]`; the KRX band is ±30 %).
+pub const NEAR_LIMIT_PCT: f64 = 25.0;
+/// Sector heat: the sector's return today.
+pub const SECTOR_RETURN_TODAY_PCT: &str = "sector_return_today_pct";
+/// Sector heat: the sector's strong members today.
+pub const SECTOR_HOT_COUNT: &str = "sector_hot_count";
+/// Sector heat: the sector's relative-strength rank as a strength in [−1, 1].
+pub const SECTOR_RS_STRENGTH: &str = "sector_rs_strength";
+
+/// One universe member as sector heat reads it (module doc, "Sector heat").
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectorMember {
+    /// The instrument.
+    pub instrument: String,
+    /// Its atlas sector; `None` = unknown.
+    pub sector: Option<String>,
+    /// Its market cap.
+    pub cap: Option<f64>,
+    /// Its change today, % (module doc).
+    pub today_pct: Option<f64>,
+    /// Its [`SECTOR_RETURN_SESSIONS`]-session D1 return, %.
+    pub return_pct: Option<f64>,
+    /// On a fresh ranking list (in the session).
+    pub listed: bool,
+}
 
 /// Why a reading has no value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Missing {
     /// Stable cause code.
     pub code: &'static str,
-    /// What was read.
+    /// The cause's one number, stated on the decision row
+    /// (`score_missing_<id>__<CODE>` = it): the minutes missing, the bars or
+    /// sessions held, the members known, the book's age in s; `1` when the
+    /// cause has none.
+    pub value: i64,
+    /// What was read, in words.
     pub detail: String,
 }
 
@@ -65,10 +116,19 @@ pub struct Missing {
 pub type Reading = Result<f64, Missing>;
 
 fn missing(code: &'static str, detail: impl Into<String>) -> Reading {
+    counted(code, 1, detail)
+}
+
+fn counted(code: &'static str, value: i64, detail: impl Into<String>) -> Reading {
     Err(Missing {
         code,
+        value,
         detail: detail.into(),
     })
+}
+
+fn count(n: usize) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
 }
 
 /// The mean volume of `bars`; `None` for none.
@@ -80,8 +140,9 @@ fn mean_volume(bars: &[Bar]) -> Option<f64> {
 /// `numerator ÷` the mean of the [`MEAN_SESSIONS`] bars of `d1` ending before `end` (exclusive).
 fn over_mean(numerator: f64, d1: &[Bar], end: usize) -> Reading {
     if end < MEAN_SESSIONS {
-        return missing(
+        return counted(
             "D1_HISTORY_SHORT",
+            count(end),
             format!("{end} D1 bars before the window, {MEAN_SESSIONS} needed"),
         );
     }
@@ -113,8 +174,9 @@ fn pullback_volume_ratio(d1: &[Bar]) -> Reading {
         .filter(|confirmed| confirmed.swing.kind == SwingKind::High)
         .max_by_key(|confirmed| confirmed.swing.idx)
     else {
-        return missing(
+        return counted(
             "NO_CONFIRMED_SWING_HIGH",
+            count(d1.len()),
             format!("{} D1 bars held", d1.len()),
         );
     };
@@ -189,7 +251,13 @@ pub fn intraday_readings(
             listing.map_or(LIST_LENGTH + 1, |listing| listing.rank),
         )),
         RankBookState::NotApplicable => missing("RANK_NOT_APPLICABLE", "the market has no lists"),
-        RankBookState::Unknown(why) => missing(rank_code(why), format!("book at {now_ns}")),
+        RankBookState::Unknown(why) => counted(
+            rank_code(why),
+            book.snapshot_ns.map_or(-1, |snapshot| {
+                now_ns.saturating_sub(snapshot) / 1_000_000_000
+            }),
+            "number = the newest snapshot's age in s, -1 without one",
+        ),
     };
     let listed_change = book
         .members
@@ -227,21 +295,17 @@ const fn rank_code(why: RankUnknown) -> &'static str {
 
 fn vwap_position(session: &[Bar], open_ns: i64, now_ns: i64) -> Reading {
     let Some(first) = session.first() else {
-        return missing(
+        return counted(
             "NO_SESSION_M1",
-            format!(
-                "no completed M1 bar since the open, {} minutes in",
-                now_ns.saturating_sub(open_ns) / M1_NS
-            ),
+            now_ns.saturating_sub(open_ns) / M1_NS,
+            "no completed M1 bar since the open (number = minutes in)",
         );
     };
     if first.ts_ns() != open_ns {
-        return missing(
+        return counted(
             "M1_NOT_FROM_OPEN",
-            format!(
-                "the first held bar is {} minutes after the open",
-                (first.ts_ns() - open_ns) / M1_NS
-            ),
+            (first.ts_ns() - open_ns) / M1_NS,
+            "the first held bar is after the open (number = minutes missing)",
         );
     }
     let bands = match session_vwap(session, open_ns) {
@@ -288,12 +352,233 @@ pub fn sector_leader_rank(
     };
     let known: Vec<f64> = peers.iter().flatten().copied().collect();
     if known.len() + 1 < SECTOR_MIN_MEMBERS {
-        return missing(
+        return counted(
             "SECTOR_TOO_FEW_MEMBERS",
+            count(known.len() + 1),
             format!("{sector}: {} members with a known return", known.len() + 1),
         );
     }
     Ok((1 + known.iter().filter(|peer| **peer > own).count()) as f64)
+}
+
+/// The market regime fact (af `derive_regime.rs` `REGIME`).
+pub const REGIME_FACT: &str = "REGIME.COMPOSITE";
+/// The market breadth fact (af `derive_regime.rs` `BREADTH`).
+pub const BREADTH_FACT: &str = "BREADTH.INTERNALS";
+
+/// The market axis of the score (module doc): the regime and the breadth the instrument's view
+/// carries.
+pub fn market_readings(view: &TruthView) -> Vec<(&'static str, Reading)> {
+    vec![
+        (REGIME_INDEX_VS_SMA200_PCT, regime_reading(view)),
+        (BREADTH_ABOVE_SMA50_PCT, breadth_reading(view)),
+    ]
+}
+
+/// The fact `capability` of `view` when it is `HEALTHY` or `DEGRADED`, else the cause.
+fn usable_fact<'v>(
+    view: &'v TruthView,
+    capability: &str,
+    absent: &'static str,
+    below: [&'static str; 3],
+) -> Result<&'v stock_stream::facts::NormalizedFact, Missing> {
+    let id = CapabilityId(capability.to_owned());
+    let Some(fact) = view.facts.get(&id) else {
+        return Err(Missing {
+            code: absent,
+            value: 1,
+            detail: format!("{} has no {capability} fact", view.instrument),
+        });
+    };
+    let quality = view.capabilities.get(&id).map(|state| state.quality);
+    match quality {
+        Some(Quality::Healthy | Quality::Degraded) => Ok(fact),
+        Some(Quality::Stale) => Err(Missing {
+            code: below[0],
+            value: 1,
+            detail: format!("{capability} stale"),
+        }),
+        Some(Quality::Missing) => Err(Missing {
+            code: below[1],
+            value: 1,
+            detail: format!("{capability} missing"),
+        }),
+        other => Err(Missing {
+            code: below[2],
+            value: 1,
+            detail: format!("{capability} {other:?}"),
+        }),
+    }
+}
+
+/// The first number of `text` (`"벤치마크 일봉 180/264"` → 180); `1` without one.
+fn first_number(text: &str) -> i64 {
+    text.split(|c: char| !c.is_ascii_digit())
+        .find(|part| !part.is_empty())
+        .and_then(|part| part.parse().ok())
+        .unwrap_or(1)
+}
+
+fn regime_reading(view: &TruthView) -> Reading {
+    let fact = usable_fact(
+        view,
+        REGIME_FACT,
+        "NO_REGIME_FACT",
+        ["REGIME_STALE", "REGIME_MISSING", "REGIME_NOT_USABLE"],
+    )?;
+    if let Some(value) = fact.values.get("ma200_dist_pct") {
+        return Ok(to_f64(*value));
+    }
+    let cause = fact.codes.get("regime_trend").cloned().unwrap_or_default();
+    if cause.contains('/') {
+        return counted("REGIME_BENCHMARK_SHORT", first_number(&cause), cause);
+    }
+    missing("REGIME_UNDECIDED", cause)
+}
+
+fn breadth_reading(view: &TruthView) -> Reading {
+    let id = CapabilityId(BREADTH_FACT.to_owned());
+    if let Some(cause) = view
+        .facts
+        .get(&id)
+        .and_then(|fact| fact.codes.get("breadth_cause"))
+    {
+        // "표본 부족: <session> 등락 집계 종목 20개 미만 (봉 보유 <n>)": the members held.
+        let held = cause.rsplit("봉 보유").next().map_or(1, first_number);
+        return counted("BREADTH_TOO_FEW_MEMBERS", held, cause.clone());
+    }
+    let fact = usable_fact(
+        view,
+        BREADTH_FACT,
+        "NO_BREADTH_FACT",
+        ["BREADTH_STALE", "BREADTH_MISSING", "BREADTH_NOT_USABLE"],
+    )?;
+    match fact.values.get("above_ma50_pct") {
+        Some(value) => Ok(to_f64(*value)),
+        None => missing(
+            "BREADTH_BLANK",
+            fact.codes
+                .get("breadth_blank_reasons")
+                .cloned()
+                .unwrap_or_default(),
+        ),
+    }
+}
+
+/// The sector heat readings of `own`'s sector among `members` (module doc): `in_session` = the
+/// regular session is open, `book` its ranking lists.
+pub fn sector_heat_readings(
+    own: &str,
+    members: &[SectorMember],
+    in_session: bool,
+    book: &RankBook,
+) -> Vec<(&'static str, Reading)> {
+    let sector = members
+        .iter()
+        .find(|member| member.instrument == own)
+        .and_then(|member| member.sector.clone());
+    let Some(sector) = sector else {
+        return [
+            SECTOR_RETURN_TODAY_PCT,
+            SECTOR_HOT_COUNT,
+            SECTOR_RS_STRENGTH,
+        ]
+        .into_iter()
+        .map(|id| {
+            (
+                id,
+                missing("SECTOR_UNKNOWN", format!("{own}: no atlas sector")),
+            )
+        })
+        .collect();
+    };
+    let peers: Vec<&SectorMember> = members
+        .iter()
+        .filter(|member| member.sector.as_deref() == Some(sector.as_str()))
+        .collect();
+    let today: Vec<stock_data::sector_rs::SectorMemberReturn> = peers
+        .iter()
+        .filter_map(|member| {
+            Some(stock_data::sector_rs::SectorMemberReturn::new(
+                &member.instrument,
+                &sector,
+                member.cap?,
+                member.today_pct?,
+            ))
+        })
+        .collect();
+    let today_reading = if today.len() < SECTOR_MIN_MEMBERS {
+        counted(
+            "SECTOR_TOO_FEW_MEMBERS",
+            count(today.len()),
+            format!(
+                "{sector}: {} of {} members with a change today",
+                today.len(),
+                peers.len()
+            ),
+        )
+    } else {
+        match stock_data::sector_rs::cap_weighted_return(&today) {
+            Some((mean, _)) => Ok(mean),
+            None => counted(
+                "SECTOR_TOO_FEW_MEMBERS",
+                0,
+                format!("{sector}: no positive cap"),
+            ),
+        }
+    };
+    let hot = |member: &&SectorMember| {
+        (in_session && member.listed)
+            || member
+                .today_pct
+                .is_some_and(|change| change >= NEAR_LIMIT_PCT)
+    };
+    let hot_reading = match (in_session, book.state) {
+        (true, RankBookState::Unknown(why)) => counted(
+            rank_code(why),
+            1,
+            format!("{sector}: the lists are not known"),
+        ),
+        _ => Ok(peers.iter().filter(hot).count() as f64),
+    };
+    let ranked: Vec<stock_data::sector_rs::SectorMemberReturn> = members
+        .iter()
+        .filter_map(|member| {
+            Some(stock_data::sector_rs::SectorMemberReturn::new(
+                &member.instrument,
+                member.sector.as_deref()?,
+                member.cap?,
+                member.return_pct?,
+            ))
+        })
+        .collect();
+    let map = stock_data::sector_rs::compute_sector_rs_map(&ranked, Default::default());
+    let rs_reading = match map.get(&sector) {
+        None => {
+            let held = ranked
+                .iter()
+                .filter(|member| member.sector == sector)
+                .count();
+            counted(
+                "SECTOR_TOO_FEW_MEMBERS",
+                count(held),
+                format!("{sector}: {held} members with a return, the kernel dropped the sector"),
+            )
+        }
+        Some(signal) => match stock_data::sector_rs::normalize_sector_strength(Some(signal)) {
+            Some(strength) => Ok(strength),
+            None => counted(
+                "SECTOR_RS_TOO_FEW_SECTORS",
+                count(signal.n_sectors),
+                format!("{} ranked sectors", signal.n_sectors),
+            ),
+        },
+    };
+    vec![
+        (SECTOR_RETURN_TODAY_PCT, today_reading),
+        (SECTOR_HOT_COUNT, hot_reading),
+        (SECTOR_RS_STRENGTH, rs_reading),
+    ]
 }
 
 #[cfg(test)]
@@ -351,6 +636,54 @@ mod tests {
         assert_eq!(
             sector_leader_rank(None, Some(0.1), &[]).unwrap_err().code,
             "SECTOR_UNKNOWN"
+        );
+    }
+
+    fn member(id: &str, sector: &str, today: f64, ret: f64, listed: bool) -> SectorMember {
+        SectorMember {
+            instrument: id.to_owned(),
+            sector: Some(sector.to_owned()),
+            cap: Some(1e11),
+            today_pct: Some(today),
+            return_pct: Some(ret),
+            listed,
+        }
+    }
+
+    /// 정민님 05:3x: a sector of limit-up names is hot — its return today, how many of it are
+    /// listed or near the limit, its RS rank; an unknown sector says so.
+    #[test]
+    fn a_sector_of_limit_up_names_reads_hot() {
+        let mut members = vec![
+            member("A", "건설", 29.9, 10.0, true),
+            member("B", "건설", 26.0, 8.0, false),
+            member("C", "건설", 3.0, 6.0, false),
+        ];
+        for (k, sector) in ["반도체", "은행", "화학", "유통"].iter().enumerate() {
+            for j in 0..3 {
+                members.push(member(&format!("{k}{j}"), sector, 0.0, -(k as f64), false));
+            }
+        }
+        let book = RankBook::empty(RankBookState::Ready);
+        let readings = sector_heat_readings("A", &members, true, &book);
+        let value = |id: &str| readings.iter().find(|(r, _)| *r == id).unwrap().1.clone();
+        let today = value(SECTOR_RETURN_TODAY_PCT).unwrap();
+        assert!((today - (29.9 + 26.0 + 3.0) / 3.0).abs() < 1e-9);
+        assert_eq!(
+            value(SECTOR_HOT_COUNT),
+            Ok(2.0),
+            "A listed, B near the limit"
+        );
+        assert_eq!(
+            value(SECTOR_RS_STRENGTH),
+            Ok(1.0),
+            "the strongest of five sectors"
+        );
+        let unknown = sector_heat_readings("Z", &members, true, &book);
+        assert!(
+            unknown
+                .iter()
+                .all(|(_, r)| r.as_ref().unwrap_err().code == "SECTOR_UNKNOWN")
         );
     }
 

@@ -386,6 +386,17 @@ pub fn sector_of(
     reference_reading(refs, market, instrument, now_ns).sector
 }
 
+/// `instrument`'s market cap at `now_ns` (the same reference source the grade reads); `None`
+/// when no row states one.
+pub fn market_cap_of(
+    refs: &ReferenceBook,
+    market: MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> Option<f64> {
+    reference_reading(refs, market, instrument, now_ns).market_cap
+}
+
 /// `instrument`'s membership and cap readings at `now_ns`.
 fn reference_reading(
     refs: &ReferenceBook,

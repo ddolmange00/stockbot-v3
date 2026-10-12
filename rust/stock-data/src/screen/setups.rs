@@ -68,7 +68,12 @@ use crate::structure::zones::{Zone, ZoneSet, ZoneState, build_zones};
 /// 46 decisions a–c): the four A3 bases from the ATR zigzag ([`super::patterns::bases_v2`]) —
 /// the trend template, 2–6 tightening contractions, a volume dry-up, the pivot on the last
 /// contraction's high, the double bottom an O'Neil base in an uptrend; every other pair as `.5`.
-pub const SETUP_RULE: &str = "scan-setups.2026-10-13.6";
+/// `.7` (2026-10-13, review A A1-1..3, lead 46): a judged bar whose low reached the hard stop `H`
+/// is no setup (every pair — [`Ctx::hit`]); E1's spring low is the lowest low from the
+/// penetration through the judged bar, not only to the recovery ([`spring`]); a swing low is a
+/// pivot of the zigzag over the whole series, never one the window's first bar invents
+/// ([`swing_low_under`], A9's lines alike).
+pub const SETUP_RULE: &str = "scan-setups.2026-10-13.7";
 /// Distance (in ATR) under which a line is reachable next session.
 pub const READY_ATR: f64 = 0.5;
 /// The research tracking rule's chase cap over a breakout entry line (O'Neil's buy range, the
@@ -787,21 +792,25 @@ fn downtrend(s: &S, t: usize) -> bool {
     }
 }
 
-/// The latest confirmed swing low strictly under `below` within the last `look` bars: its bar
-/// and its price.
+/// The latest confirmed swing low strictly under `below` among the pivots of the last `look`
+/// bars: its bar and its price. The zigzag runs over every bar before `t` (rule `.7`, review A
+/// A1-3): run over the window alone it starts afresh at the window's first bar, which a 4 % rise
+/// then "confirms" as a swing low that the whole series never had.
 fn swing_low_under(s: &S, t: usize, below: f64, look: usize) -> Option<(usize, f64)> {
     let from = t.saturating_sub(look);
-    let sw = pyf::detect_swings(&s.b[from..t], &SwingParams::default());
+    let sw = pyf::detect_swings(&s.b[..t], &SwingParams::default());
     sw.iter()
         .rev()
-        .filter(|w| w.kind == Kind::Low && w.price < below)
-        .map(|w| (w.idx + from, w.price))
+        .filter(|w| w.kind == Kind::Low && w.idx >= from && w.price < below)
+        .map(|w| (w.idx, w.price))
         .next()
 }
 
 struct Ctx {
     t: usize,
     c: f64,
+    /// The judged bar's low (rule `.7`: a low at or under `H` invalidated the setup that day).
+    l: f64,
     atr: f64,
 }
 
@@ -826,8 +835,10 @@ impl Ctx {
         {
             return None;
         }
-        // Already invalidated on the judged bar: not a candidate.
-        if self.c < invalidation * (1.0 - X_BUFFER) {
+        // Already invalidated on the judged bar: not a candidate — a close under `X`, or a low
+        // that reached the hard stop (rule `.7`, review A A1-1: `setup_entry` never looks back
+        // at the judged bar, and STRATEGY §4-1 has `H` touched before the entry void the setup).
+        if self.c < invalidation * (1.0 - X_BUFFER) || self.l <= hard_stop {
             return None;
         }
         let reach = within_reach(setup, timing, entry, invalidation, self.c, self.atr);
@@ -1064,7 +1075,12 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], money_floor: Option<f64>, sink: &m
     let s = S { b: &ohlcv };
     let t = s.n() - 1;
     let Some(atr) = s.atr(t) else { return };
-    let ctx = Ctx { t, c: s.c(t), atr };
+    let ctx = Ctx {
+        t,
+        c: s.c(t),
+        l: s.l(t),
+        atr,
+    };
     // The zones the zone setups, the base lows (A1, A3 flat, A4) and C6 read (STR-24), nearest
     // support first.
     let zone_set = build_zones(bars, None, None).ok();
@@ -1993,10 +2009,12 @@ fn spring(bars: &[Bar], s: &S, t: usize) -> Option<(f64, usize, f64, usize)> {
             continue;
         };
         let lo = to_f64(z.lo);
-        let Some(r) = (i..=(i + 2).min(t)).find(|&r| s.c(r) >= lo) else {
+        if !(i..=(i + 2).min(t)).any(|r| s.c(r) >= lo) {
             continue;
-        };
-        return Some((lo, i, s.min_l(i, r), z.created_idx));
+        }
+        // The spring's low: the lowest from the penetration through the judged bar — a low after
+        // the recovery is under the spring too (rule `.7`, review A A1-2).
+        return Some((lo, i, s.min_l(i, t), z.created_idx));
     }
     None
 }
@@ -2088,12 +2106,13 @@ fn weekly_stage2<K: Sink>(s: &S, days: &[i32], ctx: &Ctx, sink: &mut K) {
 fn converging_lines<K: Sink>(s: &S, ctx: &Ctx, sink: &mut K) {
     let t = ctx.t;
     let from = t.saturating_sub(120);
-    let sw = pyf::detect_swings(&s.b[from..t], &SwingParams::default());
+    // The whole series' zigzag, its pivots of the last 120 bars (rule `.7`, as [`swing_low_under`]).
+    let sw = pyf::detect_swings(&s.b[..t], &SwingParams::default());
     let pick = |kind: Kind| -> Vec<(f64, f64)> {
         let v: Vec<(f64, f64)> = sw
             .iter()
-            .filter(|w| w.kind == kind)
-            .map(|w| ((w.idx + from) as f64, w.price))
+            .filter(|w| w.kind == kind && w.idx >= from)
+            .map(|w| (w.idx as f64, w.price))
             .collect();
         v[v.len().saturating_sub(3)..].to_vec()
     };
@@ -2481,6 +2500,75 @@ mod tests {
     /// [`SETUP_TIMINGS`] against this file's hit sites: every setup code the judge names is listed,
     /// every literal `(code, timing)` a hit states is listed, and a hit whose code is a variable
     /// states the timing its listed codes carry.
+    fn ohlcv(close: f64) -> pyf::Ohlcv {
+        pyf::Ohlcv {
+            open: close,
+            high: close * 1.002,
+            low: close * 0.998,
+            close,
+            volume: 1_000.0,
+        }
+    }
+
+    /// Rule `.7` (review A A1-1): a judged bar whose low reached `H` is no setup, whatever its
+    /// close — A5's case: flag low `X` 80, ATR 4, `H` 78, the bar's low 77 and close 80.5.
+    #[test]
+    fn hit_dropped_when_judged_low_touched_hard_stop() {
+        let hit = |l: f64| {
+            Ctx {
+                t: 0,
+                c: 80.5,
+                l,
+                atr: 4.0,
+            }
+            .hit(
+                "A5_HIGH_TIGHT_FLAG",
+                Archetype::Breakout,
+                "S04",
+                Timing::LimitAtLine,
+                82.0,
+                80.0,
+                false,
+            )
+        };
+        assert!(hit(77.0).is_none(), "the low went through H 78");
+        assert!(hit(78.0).is_none(), "touching H is reaching it");
+        assert!(hit(78.5).is_some(), "over H: a setup");
+    }
+
+    /// Rule `.7` (review A A1-3): a gentle rise with no 4 % pullback has no swing low in the
+    /// window — the window's first bar is not one.
+    #[test]
+    fn swing_low_under_ignores_window_edge() {
+        let bars: Vec<pyf::Ohlcv> = (0..100).map(|i| ohlcv(100.0 * 1.003_f64.powi(i))).collect();
+        let s = S { b: &bars };
+        let t = 99;
+        assert_eq!(swing_low_under(&s, t, s.c(t), 60), None);
+        // The zigzag over the window alone would have invented one at the window's edge.
+        let windowed = pyf::detect_swings(&s.b[39..t], &SwingParams::default());
+        assert!(
+            windowed.iter().any(|w| w.kind == Kind::Low && w.idx == 0),
+            "the old reading's edge pivot"
+        );
+    }
+
+    /// Rule `.7` (review A A1-2): the spring's low covers the lows after the recovery — the
+    /// review's case: penetration low 97 at `t − 3`, recovery at `t − 2`, the judged bar's low 95.
+    #[test]
+    fn e1_x_covers_lows_after_recovery() {
+        let mut bars: Vec<pyf::Ohlcv> = (0..6).map(|_| ohlcv(101.0)).collect();
+        bars[2].low = 97.0;
+        bars[2].close = 99.0;
+        bars[5].low = 95.0;
+        bars[5].close = 98.0;
+        let s = S { b: &bars };
+        assert_eq!(
+            s.min_l(2, 5),
+            95.0,
+            "the spring low E1 states from rule `.7` on"
+        );
+    }
+
     #[test]
     fn every_emitted_pair_is_listed() {
         let source = include_str!("setups.rs");

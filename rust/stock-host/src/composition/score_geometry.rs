@@ -52,6 +52,7 @@ const SMA: usize = 50;
 fn missing(code: &'static str, detail: impl Into<String>) -> Reading {
     Err(Missing {
         code,
+        value: 1,
         detail: detail.into(),
     })
 }
@@ -234,6 +235,7 @@ pub fn next_resistance_r(
     if risk <= 0.0 {
         return Err(Missing {
             code: "NO_RISK",
+            value: 1,
             detail: "the draft's E is not above its H".to_owned(),
         });
     }
@@ -242,6 +244,7 @@ pub fn next_resistance_r(
         Ok(None) => Ok(None),
         Err(cause) => Err(Missing {
             code: cause,
+            value: 1,
             detail: "the level engine's bands".to_owned(),
         }),
     }

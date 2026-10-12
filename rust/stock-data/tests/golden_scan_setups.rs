@@ -683,7 +683,7 @@ fn template_passes(bars: &[Bar]) -> bool {
 #[test]
 fn rule_five_keeps_rule_three_s_pairs() {
     // Rule `.6` keeps `.5`'s (and `.3`'s) pairs and order; only the A3 definitions moved.
-    assert_eq!(SETUP_RULE, "scan-setups.2026-10-13.6");
+    assert_eq!(SETUP_RULE, "scan-setups.2026-10-13.7");
     assert_eq!(rule_3::SETUP_RULE, "scan-setups.2026-10-11.3");
     let now: Vec<(&str, &str)> = SETUP_TIMINGS.iter().map(|(s, t)| (*s, t.code())).collect();
     let then: Vec<(&str, &str)> = rule_3::SETUP_TIMINGS

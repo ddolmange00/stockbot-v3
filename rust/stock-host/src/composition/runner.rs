@@ -866,6 +866,10 @@ pub struct TickBudget {
 /// `DiscoveryPlanner` is the production one).
 #[derive(Clone, Debug, Default)]
 pub struct Injected {
+    /// What the producer could not use this tick (`discovery.rs` `PlanFault`):
+    /// reported once per scope, code and session (`TickReport::discovery_faults`),
+    /// never applied.
+    pub discovery_faults: Vec<super::discovery::PlanFault>,
     /// Discovery hits, each with the strategy id it is for.
     pub signals: Vec<(DiscoverySignal, String)>,
     /// Scenario coordinates for a candidate, with the instant they attach at.
@@ -889,6 +893,7 @@ impl Injected {
         self.signals.extend(other.signals);
         self.scenario_facts.extend(other.scenario_facts);
         self.scenario_notes.extend(other.scenario_notes);
+        self.discovery_faults.extend(other.discovery_faults);
         self.families.extend(other.families);
         self.closes.extend(other.closes);
     }
@@ -1407,6 +1412,12 @@ pub struct TickReport {
     /// The V2 scenarios attached this tick and what their factory decided
     /// (STR-32 WP3 (a); observation `SCENARIO_V2`).
     pub scenario_notes: Vec<super::discovery::ScenarioNote>,
+    /// What the discovery planner could not use (`discovery.rs` `PlanFault`:
+    /// a fact it could not read, a MOM candidate waiting on its M1 —
+    /// `MOM_NO_M1_LANE`, `MOM_M1_NOT_FROM_OPEN` —, a package it does not plan
+    /// for), each `(scope, code)` once per session (lead 46 2026-10-13;
+    /// observation `DISCOVERY_FAULT`).
+    pub discovery_faults: Vec<super::discovery::PlanFault>,
     /// The lane faults common truth applied since the last tick — a boot's
     /// warm and replay included, reported by its first tick — one per
     /// (route, instrument, kind) with how many and the first reason (SB-40
@@ -1507,6 +1518,7 @@ impl TickReport {
             ranks: None,
             setups_not_healthy: Vec::new(),
             scenario_notes: Vec::new(),
+            discovery_faults: Vec::new(),
             lane_faults: Vec::new(),
             lane_faults_dropped: 0,
             x1_floors: Vec::new(),
@@ -2294,6 +2306,9 @@ pub struct Runner {
     /// The KRX ranking lists' newest snapshot reported (`ranks.rs`): a tick
     /// reports the book ([`TickReport::ranks`]) when it moved.
     rank_snapshot_ns: Option<i64>,
+    /// The discovery faults reported this session: `(scope, code)`, and the
+    /// local date of the KR session they belong to (a new date clears them).
+    discovery_faults_seen: (Option<NaiveDate>, BTreeSet<(String, &'static str)>),
     /// The tick's KR ranking lists, restricted to the KR universe: what the
     /// planner's score readings read (`score_inputs.rs`).
     rank_book: super::ranks::RankBook,
@@ -3564,6 +3579,7 @@ impl Runner {
             setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
             rank_snapshot_ns: None,
+            discovery_faults_seen: (None, BTreeSet::new()),
             rank_book: super::ranks::RankBook::no_source(MarketId::Kr),
             us_rank_book: super::ranks::RankBook::no_source(MarketId::Us),
             intraday_seeds,
@@ -6460,7 +6476,10 @@ impl Runner {
         view: &TruthView,
         instrument: &str,
         now_ns: i64,
-    ) -> Vec<(&'static str, std::result::Result<Statistic, &'static str>)> {
+    ) -> Vec<(
+        &'static str,
+        std::result::Result<Statistic, (&'static str, i64)>,
+    )> {
         let market = view.market;
         use super::score_inputs::{
             d1_volume_readings, intraday_readings, sector_leader_rank, sector_return,
@@ -6483,6 +6502,10 @@ impl Runner {
             held(&self.bars, instrument, Timeframe::M5),
             held(&self.bars, instrument, Timeframe::M1),
         ));
+        // The market axis: af's REGIME.COMPOSITE and BREADTH.INTERNALS on the view.
+        readings.extend(super::score_inputs::market_readings(view));
+        // Sector heat (정민님 05:3x): the instrument's atlas sector today and its RS.
+        readings.extend(self.sector_heat(market, instrument, now_ns));
         let calendar = self.composition.boot.calendar(market);
         let tz = market_tz(market);
         let open_ns = calendar
@@ -6529,6 +6552,7 @@ impl Runner {
                         id,
                         Err(super::score_inputs::Missing {
                             code: "NO_SESSION_TODAY",
+                            value: 1,
                             detail: String::new(),
                         }),
                     ));
@@ -6570,8 +6594,99 @@ impl Runner {
         ));
         readings
             .into_iter()
-            .map(|(id, reading)| (id, reading.map(Statistic).map_err(|missing| missing.code)))
+            .map(|(id, reading)| {
+                (
+                    id,
+                    reading
+                        .map(Statistic)
+                        .map_err(|missing| (missing.code, missing.value)),
+                )
+            })
             .collect()
+    }
+
+    /// The sector heat readings of `instrument` (`score_inputs.rs`, "Sector heat"): every
+    /// universe member of `market` with its atlas sector, cap, change today (in the session the
+    /// ranking line's, else its HOT M1 over its previous close; outside it the latest session's)
+    /// and 20-session return.
+    fn sector_heat(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Vec<(&'static str, super::score_inputs::Reading)> {
+        use chrono::TimeZone;
+        use stock_data::bar::to_f64;
+        let calendar = self.composition.boot.calendar(market);
+        let tz = market_tz(market);
+        let date = local_datetime(now_ns, tz).date_naive();
+        // The regular session's `[open, completion)` of today, when it is a session.
+        let bounds = calendar.session_hours(date).ok().and_then(|hours| {
+            let midnight = tz
+                .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
+                .single()?
+                .timestamp_nanos_opt()?;
+            let at =
+                |minute: u16| midnight.checked_add(i64::from(minute).checked_mul(60_000_000_000)?);
+            Some((
+                at(hours.regular_open.minutes_since_midnight())?,
+                at(hours.session_complete.minutes_since_midnight())?,
+            ))
+        });
+        let open_ns = bounds.map(|(open, _)| open);
+        let in_session = bounds.is_some_and(|(open, close)| open <= now_ns && now_ns < close);
+        let book = match market {
+            MarketId::Kr => &self.rank_book,
+            MarketId::Us => &self.us_rank_book,
+        };
+        let refs = self.grades.references();
+        let members: Vec<super::score_inputs::SectorMember> = universe_of(
+            &self.sources,
+            &self.markets,
+            self.derivation.as_ref(),
+            market,
+        )
+        .into_iter()
+        .map(|id| {
+            let len = self.bars.completed_len(id, Timeframe::D1);
+            let d1 = self.bars.bars(id, Timeframe::D1, len).unwrap_or(&[]);
+            let listing = book.members.get(id);
+            let today_pct = if in_session {
+                let open = open_ns.unwrap_or(now_ns);
+                let previous = d1
+                    .iter()
+                    .rev()
+                    .find(|bar| bar.ts_ns() < open)
+                    .map(|bar| to_f64(bar.close()));
+                listing
+                    .into_iter()
+                    .flatten()
+                    .find_map(|line| line.change_rate.as_deref()?.parse::<f64>().ok())
+                    .or_else(|| {
+                        let last = self.bars.latest_completed(id, Timeframe::M1)?;
+                        let close = previous.filter(|close| *close > 0.0)?;
+                        (last.bar.ts_ns() >= open)
+                            .then(|| (to_f64(last.bar.close()) / close - 1.0) * 100.0)
+                    })
+            } else {
+                match d1 {
+                    [.., before, last] if to_f64(before.close()) > 0.0 => {
+                        Some((to_f64(last.close()) / to_f64(before.close()) - 1.0) * 100.0)
+                    }
+                    _ => None,
+                }
+            };
+            super::score_inputs::SectorMember {
+                instrument: id.to_owned(),
+                sector: super::derive_grade::sector_of(refs, market, id, now_ns),
+                cap: super::derive_grade::market_cap_of(refs, market, id, now_ns),
+                today_pct: today_pct.filter(|change| change.is_finite()),
+                return_pct: super::score_inputs::sector_return(d1).map(|ret| ret * 100.0),
+                listed: listing.is_some(),
+            }
+        })
+        .collect();
+        super::score_inputs::sector_heat_readings(instrument, &members, in_session, book)
     }
 
     /// The time-of-day RVOL of `instrument` at `now_ns` (`score_inputs.rs`,
@@ -6589,7 +6704,13 @@ impl Runner {
     ) -> std::result::Result<f64, super::score_inputs::Missing> {
         use super::derive::{SESSION_ACTIVITY, SESSION_START_NS, SESSION_VOLUME};
         use super::score_inputs::Missing;
-        let missing = |code: &'static str, detail: String| Err(Missing { code, detail });
+        let missing = |code: &'static str, detail: String| {
+            Err(Missing {
+                code,
+                value: 1,
+                detail,
+            })
+        };
         let id = CapabilityId(SESSION_ACTIVITY.to_owned());
         let quality = view.capabilities.get(&id).map(|state| state.quality);
         let Some(fact) = view.facts.get(&id) else {
@@ -6629,7 +6750,13 @@ impl Runner {
             .tod_baseline(market, calendar, instrument, date, cutoff, elapsed)
         {
             Ok(past) => past,
-            Err(why) => return missing("RVOL_TOD_BASELINE_SHORT", why),
+            Err((known, why)) => {
+                return Err(Missing {
+                    code: "RVOL_TOD_BASELINE_SHORT",
+                    value: i64::try_from(known).unwrap_or(i64::MAX),
+                    detail: why,
+                });
+            }
         };
         match stock_data::intraday_levels::rvol_time_of_day(
             volume.raw(),
@@ -6712,6 +6839,7 @@ impl Runner {
             match confluence {
                 None => Err(super::score_inputs::Missing {
                     code: "NO_CONFLUENCE_FACT",
+                    value: 1,
                     detail: String::new(),
                 }),
                 Some(_) => super::score_geometry::hh_hl(code(key)),
@@ -7186,6 +7314,8 @@ impl Runner {
         self.rank_book = ranks;
         match injected_ranks {
             Ok(mut fresh) => {
+                let faults = std::mem::take(&mut fresh.discovery_faults);
+                self.note_discovery_faults(faults, at, report);
                 self.gate_kr_discoveries(&mut fresh, at, report);
                 self.gate_us_discoveries(&mut fresh, at, report);
                 injected.extend(fresh);
@@ -7193,6 +7323,27 @@ impl Runner {
             Err(error) => report.refuse("decision_inputs", "PRODUCER_REFUSED", &error),
         }
         Ok(injected)
+    }
+
+    /// Reports each discovery fault `(scope, code)` once per session
+    /// ([`TickReport::discovery_faults`]); the detail is the first one seen.
+    fn note_discovery_faults(
+        &mut self,
+        faults: Vec<super::discovery::PlanFault>,
+        at: Pit4,
+        report: &mut TickReport,
+    ) {
+        let day = local_datetime(at.decision_at_ns(), market_tz(MarketId::Kr)).date_naive();
+        let (seen_day, seen) = &mut self.discovery_faults_seen;
+        if *seen_day != Some(day) {
+            *seen_day = Some(day);
+            seen.clear();
+        }
+        for fault in faults {
+            if seen.insert((fault.scope.clone(), fault.code)) {
+                report.discovery_faults.push(fault);
+            }
+        }
     }
 
     /// `STRATEGY.md` §2: each KR discovery the producers signal now is kept

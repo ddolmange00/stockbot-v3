@@ -591,6 +591,10 @@ pub struct CollectorSnapshot {
     pub quote_rows_committed: u64,
     /// How the active session's demand is fed; `None` outside a window.
     pub tiers: Option<TierView>,
+    /// Where each demanded instrument of the active window landed — socket
+    /// rank, REST order, why it is not on the socket (`crate::placement`);
+    /// empty outside a window.
+    pub hot_placement: Vec<crate::placement::Placement>,
     /// The REST tape of the active session; `None` without `--rest-tape`.
     pub tape: Option<TapeView>,
     /// REST minute bars committed, this process.
@@ -716,6 +720,8 @@ struct Collector {
     /// The VI poll's targets, in poll order, from the last allocation.
     vi_targets: Vec<String>,
     vi_view: Option<ViView>,
+    /// The active window's placements (`crate::placement`).
+    placements: Vec<crate::placement::Placement>,
     rank_view: Option<RankView>,
     rank_rows_committed: u64,
     /// The pending-entry book poll's targets, from the last allocation.
@@ -835,6 +841,7 @@ impl Collector {
             rows_committed: self.rows_committed,
             quote_rows_committed: self.quote_rows_committed,
             tiers: self.tiers(),
+            hot_placement: self.placements.clone(),
             tape: self.tape_view.clone(),
             tape_rows_committed: self.tape_rows_committed,
             tape_ext_rows_committed: self.tape_ext_rows_committed,
@@ -1184,6 +1191,12 @@ impl Collector {
         let update = hot.apply(&demands, now_ns)?;
         let (targets, desk_held) = runner_tape_targets(hot, &demands, &desk_demands, &update);
         self.tape_targets = targets;
+        let polled: &[TapeTarget] = if self.options.rest_tape.is_some() {
+            &self.tape_targets
+        } else {
+            &[]
+        };
+        self.placements = crate::placement::placements(&demands, &update, polled);
         self.vi_targets = vi_targets(market, &demands, &desk_demands);
         self.pending_targets = pending_book_targets(hot, &demands, &update);
         self.tell_ws_held(market, desk_held);
@@ -1291,7 +1304,8 @@ impl Collector {
             (spec.market() == MarketId::Kr && !self.options.ranks.is_empty()).then(|| {
                 crate::ranks::run(
                     api.clone(),
-                    RankPoll::new(spec.clone(), self.options.ranks.clone()),
+                    RankPoll::new(spec.clone(), self.options.ranks.clone())
+                        .with_raw_dir(self.options.state_dir.join("logs").join("rank_raw")),
                     events_tx.clone(),
                     shutdown_rx.clone(),
                 )
@@ -1923,6 +1937,7 @@ impl Collector {
         self.hot_view = None;
         self.tape_view = None;
         self.tape_targets = Vec::new();
+        self.placements = Vec::new();
         self.vi_view = None;
         self.vi_targets = Vec::new();
         self.pending_view = None;
@@ -2329,6 +2344,7 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         tape_view: None,
         vi_targets: Vec::new(),
         vi_view: None,
+        placements: Vec::new(),
         rank_view: None,
         rank_rows_committed: 0,
         pending_targets: Vec::new(),

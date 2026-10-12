@@ -376,3 +376,34 @@ fn rows_commit_as_snapshots_and_a_restarted_writer_continues() {
         );
     }
 }
+
+/// An answer with an unreadable line is kept whole below the raw directory, named on that line
+/// only (lead 46 2026-10-13: the cause of an unreadable line is findable, not in the lake).
+#[tokio::test]
+async fn an_unreadable_answer_is_kept_whole_and_named_on_its_line() {
+    let root = common::TempRoot::new("ranks-raw");
+    let mut api = Scripted {
+        answers: VecDeque::from([
+            Ok(volume_answer(&["005930", ""])),
+            Ok(volume_answer(&["000660"])),
+        ]),
+        now: T0,
+        calls: Vec::new(),
+    };
+    let mut poll =
+        RankPoll::new(kr_session(), vec![RankList::Volume]).with_raw_dir(root.path().to_path_buf());
+    let units = poll.sweep(&mut api).await.expect("sweep");
+    let rows = &units[0].rows;
+    let kept: Vec<Option<&str>> = rows.iter().map(|row| row.raw_ref.as_deref()).collect();
+    assert_eq!(
+        kept,
+        [None, Some("2026-09-28/100000-0001-VOLUME.json"), None],
+        "the 0001 answer's unreadable line names the file; the readable lines and the 1001 answer none"
+    );
+    let raw = std::fs::read_to_string(root.path().join("2026-09-28/100000-0001-VOLUME.json"))
+        .expect("kept");
+    assert_eq!(
+        serde_json::from_str::<Value>(&raw).expect("json"),
+        volume_answer(&["005930", ""])
+    );
+}

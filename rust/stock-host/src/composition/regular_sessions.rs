@@ -304,7 +304,7 @@ impl RegularSessionBook {
         session: NaiveDate,
         cutoff_ns: i64,
         elapsed_ns: i64,
-    ) -> std::result::Result<Vec<i64>, String> {
+    ) -> std::result::Result<Vec<i64>, (usize, String)> {
         let mut past = Vec::with_capacity(BASELINE_SESSIONS);
         let mut day = session;
         for _ in 0..BASELINE_LOOKBACK_SESSIONS {
@@ -321,9 +321,12 @@ impl RegularSessionBook {
                 return Ok(past);
             }
         }
-        Err(format!(
-            "{} known sessions of {instrument} before {session}, fewer than {BASELINE_SESSIONS}",
-            past.len()
+        Err((
+            past.len(),
+            format!(
+                "{} known sessions of {instrument} before {session}, fewer than {BASELINE_SESSIONS}",
+                past.len()
+            ),
         ))
     }
 
