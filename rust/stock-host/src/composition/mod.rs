@@ -27,6 +27,7 @@ pub mod manage;
 pub mod nav_history;
 pub mod plan;
 pub mod quotes;
+pub mod ranks;
 pub mod regime_basis;
 pub mod regular_sessions;
 pub mod runner;

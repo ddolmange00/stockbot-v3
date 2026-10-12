@@ -920,6 +920,24 @@ pub trait DecisionInputs {
         self.on_views(views, bars, scan, at)
     }
 
+    /// [`DecisionInputs::on_views_on`] with the KRX ranking lists of the
+    /// tick, restricted to the runner's KR universe (`ranks.rs`): the intraday
+    /// momentum rule's source (`discovery.rs`). A producer that reads none
+    /// ignores it.
+    #[allow(clippy::too_many_arguments)]
+    fn on_views_ranked(
+        &mut self,
+        views: &[TruthView],
+        bars: &BarStore,
+        scan: &ScanRuntime,
+        at: Pit4,
+        basis: &PriceBasisBook,
+        ranks: &super::ranks::RankBook,
+    ) -> Result<Injected> {
+        let _ = ranks;
+        self.on_views_on(views, bars, scan, at, basis)
+    }
+
     /// The producer's position; `None` = it keeps none.
     fn checkpoint(&self) -> Option<serde_json::Value> {
         None
@@ -1121,6 +1139,15 @@ pub trait QuoteSource {
             MarketId::Us => ViState::NotApplicable,
         }
     }
+
+    /// The KRX ranking lists of `market` as of `at_ns` (`ranks.rs`, "The
+    /// answer"), the intraday momentum rule's source. Never an error: what
+    /// cannot be read lists nobody, and says why. A source that keeps none
+    /// answers KR `Unknown { NoSource }` and the US `NotApplicable`.
+    fn ranks(&mut self, market: MarketId, at_ns: i64) -> super::ranks::RankBook {
+        let _ = at_ns;
+        super::ranks::RankBook::no_source(market)
+    }
 }
 
 /// No book: no Shadow entry is ever planned.
@@ -1246,6 +1273,16 @@ pub struct TrialRecord {
     pub recorded: Recorded,
 }
 
+/// The ranking lists a tick read (`ranks.rs`), as reported.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RankReading {
+    /// The book, its members the runner's KR universe.
+    pub book: super::ranks::RankBook,
+    /// The members the lists named outside the runner's KR universe (an ETF,
+    /// a name the deployment does not serve): never discovered.
+    pub outside_universe: Vec<String>,
+}
+
 /// What one tick did.
 #[derive(Clone, Debug)]
 pub struct TickReport {
@@ -1352,6 +1389,10 @@ pub struct TickReport {
     /// The discoveries the §2 universe gates left out this tick — KR
     /// (`universe_gate.rs`) and US (`us_universe_gate.rs`) — each with why.
     pub universe_excluded: Vec<UniverseExclusion>,
+    /// The KRX ranking lists the tick's discovery read, when their newest
+    /// snapshot moved since the last report (`ranks.rs`; the intraday momentum
+    /// rule's source, its listings' values recorded verbatim — STR-32 §3).
+    pub ranks: Option<RankReading>,
     /// The instruments the tick's discovery read a `STRUCTURE.SETUPS` fact of
     /// below `HEALTHY` (lead 46, 2026-10-12): the planner reads such a fact as
     /// unknown and decides nothing on it, which was said nowhere
@@ -1447,6 +1488,7 @@ impl TickReport {
             paper_notes: Vec::new(),
             liquidity_floors: Vec::new(),
             universe_excluded: Vec::new(),
+            ranks: None,
             setups_not_healthy: Vec::new(),
             x1_floors: Vec::new(),
             session_inputs: Vec::new(),
@@ -2140,6 +2182,9 @@ pub struct Runner {
     setup_priority: Option<SetupPriorityTable>,
     /// The §2 universe gate's floors (`universe_gate.rs`), a cache.
     universe_gate: UniverseGate,
+    /// The KRX ranking lists' newest snapshot reported (`ranks.rs`): a tick
+    /// reports the book ([`TickReport::ranks`]) when it moved.
+    rank_snapshot_ns: Option<i64>,
     /// The intraday lanes' lake seeds (`lake_intraday.rs`): one per daily
     /// feed — its market and instruments, the lake root's minute history.
     /// Empty without a lake root.
@@ -3385,6 +3430,7 @@ impl Runner {
             regime_basis,
             setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
+            rank_snapshot_ns: None,
             intraday_seeds,
             intraday_seeded: BTreeMap::new(),
             intraday_drain_due: false,
@@ -6587,10 +6633,39 @@ impl Runner {
             Some(pending) => pending.into_kernel()?,
             None => Injected::default(),
         };
-        match self
-            .inputs
-            .on_views_on(views, &self.bars, &self.scan, at, self.grades.price_basis())
-        {
+        // The KRX ranking lists, restricted to the KR universe the §2 gate
+        // judges (a member outside it would pass ungated: `gate_kr_discoveries`
+        // reads the runner's markets).
+        let mut ranks = self.quotes.ranks(MarketId::Kr, at.decision_at_ns());
+        let outside_universe = {
+            let universe: BTreeSet<&str> = universe_of(
+                &self.sources,
+                &self.markets,
+                self.derivation.as_ref(),
+                MarketId::Kr,
+            )
+            .into_iter()
+            .collect();
+            let markets = &self.markets;
+            ranks.retain_members(|instrument| {
+                universe.contains(instrument) && markets.get(instrument) == Some(&MarketId::Kr)
+            })
+        };
+        if ranks.snapshot_ns != self.rank_snapshot_ns {
+            self.rank_snapshot_ns = ranks.snapshot_ns;
+            report.ranks = Some(RankReading {
+                book: ranks.clone(),
+                outside_universe,
+            });
+        }
+        match self.inputs.on_views_ranked(
+            views,
+            &self.bars,
+            &self.scan,
+            at,
+            self.grades.price_basis(),
+            &ranks,
+        ) {
             Ok(mut fresh) => {
                 self.gate_kr_discoveries(&mut fresh, at, report);
                 self.gate_us_discoveries(&mut fresh, at, report);
@@ -10039,6 +10114,17 @@ fn setup_trigger_depths(active: &ActiveSet) -> Vec<(Timeframe, usize)> {
     let mut depths = Vec::new();
     for member in active.members.values() {
         let ir = &member.verified.compiled.frozen.ir;
+        // The intraday momentum rule reads the session's M1 from the open and
+        // the previous session's for its M3 ATR (`discovery.rs`).
+        if ir
+            .discovery
+            .policy_ref
+            .as_ref()
+            .and_then(DiscoveryRule::of)
+            .is_some_and(|rule| rule.kind() == DiscoveryKind::IntradayMomentum)
+        {
+            depths.extend(regular(Timeframe::M1, 2));
+        }
         let contract = &ir.data_contract;
         let setups = contract
             .required
