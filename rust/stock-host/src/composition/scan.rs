@@ -1431,11 +1431,7 @@ impl ScanRuntime {
                     });
                 }
                 match finish {
-                    Finish::Wait {
-                        code: _,
-                        marker,
-                        row,
-                    } => {
+                    Finish::Wait { marker, row } => {
                         let changed = self.candidates.note_why_not(id, marker)?;
                         if changed != row.is_some() {
                             return Err(ScanError::Internal(
@@ -1541,9 +1537,9 @@ enum CandidatePlan {
 /// How a decision ends.
 enum Finish {
     /// `row` is `Some` exactly when `marker` differs from the candidate's
-    /// marker; `marker` is `code`'s, or [`ENTRY_HELD_MARK`] for a held fire.
+    /// marker; `marker` is the wait's no-trade code, or [`ENTRY_HELD_MARK`]
+    /// for a held fire (the row itself carries the reason).
     Wait {
-        code: NoTradeReason,
         marker: &'static str,
         row: Option<Box<NoTradeRecord>>,
     },
@@ -2066,7 +2062,7 @@ fn marked_wait(
                 .map_err(PlanFailure::Package)?,
         )
     };
-    Ok(Finish::Wait { code, marker, row })
+    Ok(Finish::Wait { marker, row })
 }
 
 /// Whether `identifier`'s slot of `input` reads `true`.
