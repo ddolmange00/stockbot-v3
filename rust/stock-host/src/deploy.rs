@@ -30,6 +30,9 @@
 //!      lane market the lanes' routes and `SESSION.ACTIVITY` are registered
 //!      under the minute tape's provider — the one their facts carry — and
 //!      elsewhere under the provider the operator states;
+//!      With it, `[collector] ranks` adds the ranking polls (`--ranks`, lake
+//!      `rank_snap.v1`) the intraday momentum discovery reads; a deployed package
+//!      of that rule without them is refused (`S11_RANKS_NOT_CONFIGURED`).
 //!    * every other intraday `OHLCV.<TF>` a package declares, as a bar lane
 //!      rolled up from `S1` (`REGULAR_ONLY`);
 //!    * `OHLCV.D1` when a package declares it or any daily-derived fact is
@@ -160,6 +163,7 @@ use stock_lake::d1_session::SessionReport;
 use stock_provider::orchestrator::registry::ProviderRegistry;
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
 use stock_runtime::lifecycle::ServiceKind;
+use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 use stock_stream::pipeline::{BARS_DATASET, read_committed_bars};
 
 use crate::composition::forecast_inputs::RegimeReading;
@@ -192,6 +196,16 @@ pub const US_VENUES_FILE: &str = "us_venues.json";
 const PRINTS: &str = "OHLCV.S1";
 /// The REST minute tape's bars (module doc, step 2).
 const MINUTES: &str = "OHLCV.M1";
+/// The ranking lists `[collector] ranks` may name: the ones lake `rank_snap.v1` records
+/// (`stock_stream::ranks`, the intraday momentum discovery's source).
+pub const COLLECTOR_RANK_LISTS: [&str; 4] = ["VOLUME", "FLUCT", "US_UP", "US_AMOUNT"];
+/// `[collector] ranks` names a list outside [`COLLECTOR_RANK_LISTS`], or one twice.
+pub const COLLECTOR_RANK_LIST_INVALID: &str = "COLLECTOR_RANK_LIST_INVALID";
+/// `[collector] ranks` without the REST tape (`[capabilities."OHLCV.M1"]`) the polls run beside.
+pub const COLLECTOR_RANKS_WITHOUT_REST_TAPE: &str = "COLLECTOR_RANKS_WITHOUT_REST_TAPE";
+/// A deployed package discovers with the intraday momentum rule (`S11`) and `[collector] ranks`
+/// names no list: its discovery would read no ranking and starve without saying so.
+pub const S11_RANKS_NOT_CONFIGURED: &str = "S11_RANKS_NOT_CONFIGURED";
 /// Markets whose bar lanes take the REST minute tape when it is bound
 /// (module doc, step 2).
 pub const MINUTE_LANE_MARKETS: [MarketId; 1] = [MarketId::Kr];
@@ -274,6 +288,22 @@ pub struct OperatorFile {
     /// written to the shadow config's `paper` list; absent = none (module doc).
     #[serde(default)]
     pub paper: Vec<crate::shadow_config::PaperVenueDecl>,
+    /// `[collector]`: what the supervised collector runs beyond what the
+    /// capabilities imply; absent = nothing more.
+    #[serde(default)]
+    pub collector: CollectorDecl,
+}
+
+/// `[collector]` (lead 46 2026-10-13).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectorDecl {
+    /// The ranking lists the collector polls (`--ranks`, lake `rank_snap.v1`), each of
+    /// [`COLLECTOR_RANK_LISTS`] at most once: the intraday momentum discovery reads them.
+    /// They run beside the REST tape, so they need `[capabilities."OHLCV.M1"]`. Absent =
+    /// none, refused when a deployed package discovers with the momentum rule.
+    #[serde(default)]
+    pub ranks: Vec<String>,
 }
 
 /// `[broker_view]`: the Toss account reader's credentials, by path.
@@ -623,6 +653,9 @@ struct Package {
     /// The fingerprint's PM axis (`pm_policy_version`): what a capital
     /// priority row must have been measured under.
     pm_axis: String,
+    /// The package discovers with the intraday momentum rule (`S11`): it reads
+    /// the collector's ranking lists (`[collector] ranks`).
+    momentum: bool,
 }
 
 fn compile_packages(sources: &[PathBuf], now_ns: i64) -> Result<Vec<Package>> {
@@ -663,6 +696,12 @@ fn compile_packages(sources: &[PathBuf], now_ns: i64) -> Result<Vec<Package>> {
             requirements,
             cap_ppm,
             pm_axis: package.abi.pm_policy_version.clone(),
+            momentum: ir
+                .discovery
+                .policy_ref
+                .as_ref()
+                .and_then(DiscoveryRule::of)
+                .is_some_and(|rule| rule.kind() == DiscoveryKind::IntradayMomentum),
         });
     }
     Ok(compiled)
@@ -1994,6 +2033,11 @@ fn stockctl_files(
                 "--token-cache-dir".to_owned(),
                 text(&operator.paths.authority_root),
             ]);
+            // The ranking polls ride the tape's REST session (`[collector] ranks`,
+            // checked by [`collector_ranks`]).
+            if !operator.collector.ranks.is_empty() {
+                args.extend(["--ranks".to_owned(), operator.collector.ranks.join(",")]);
+            }
         }
         if let Some(venues) = us_venues {
             args.extend(["--us-venues".to_owned(), text(venues)]);
@@ -2381,6 +2425,40 @@ fn absolute(paths: &PathsDecl) -> Result<()> {
     Ok(())
 }
 
+/// `[collector] ranks` (lead 46 2026-10-13): each a list `rank_snap.v1` records, once; only
+/// with the REST tape the polls run beside; and named whenever a deployed package discovers
+/// with the intraday momentum rule — never turned on by itself.
+fn collector_ranks(operator: &OperatorFile, packages: &[Package]) -> Result<()> {
+    let ranks = &operator.collector.ranks;
+    let mut seen = BTreeSet::new();
+    for list in ranks {
+        if !COLLECTOR_RANK_LISTS.contains(&list.as_str()) || !seen.insert(list.as_str()) {
+            return Err(refuse(format!(
+                "{COLLECTOR_RANK_LIST_INVALID}: [collector] ranks names {list:?} - each of {} at most once (the lists rank_snap.v1 records)",
+                COLLECTOR_RANK_LISTS.join(", ")
+            )));
+        }
+    }
+    if !ranks.is_empty() && !operator.capabilities.contains_key(MINUTES) {
+        return Err(refuse(format!(
+            "{COLLECTOR_RANKS_WITHOUT_REST_TAPE}: [collector] ranks needs the REST tape the polls run beside ([capabilities.\"{MINUTES}\"])"
+        )));
+    }
+    let momentum: Vec<String> = packages
+        .iter()
+        .filter(|package| package.momentum)
+        .map(|package| format!("{}@{}", package.strategy_id, package.version))
+        .collect();
+    if ranks.is_empty() && !momentum.is_empty() {
+        return Err(refuse(format!(
+            "{S11_RANKS_NOT_CONFIGURED}: {} discover(s) with the intraday momentum rule, which reads the collector's ranking lists, and [collector] ranks names none - state them ({})",
+            momentum.join(", "),
+            COLLECTOR_RANK_LISTS.join(", ")
+        )));
+    }
+    Ok(())
+}
+
 fn broker_view(decl: Option<&BrokerViewDecl>) -> Result<()> {
     let Some(decl) = decl else {
         return Ok(());
@@ -2507,6 +2585,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
 
     // 1–2: the packages and what they need bound.
     let packages = compile_packages(&operator.paths.packages, now_ns)?;
+    collector_ranks(&operator, &packages)?;
     let plan = plan(&packages, operator.capabilities.contains_key(MINUTES));
 
     // 3: the calendar.

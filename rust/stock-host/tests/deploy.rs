@@ -1425,6 +1425,95 @@ fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
     );
 }
 
+/// The minute tape's capability and provider, as
+/// `a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it` adds them.
+const MINUTE_TAPE: &str = "[capabilities.\"OHLCV.M1\"]\nprovider = \"KIS_REST\"\nfreshness_ns = 180000000000\n\
+     freshness_clock = \"EVENT\"\nclass = \"NEW_ENTRY\"\n\
+     budget_priority = \"REQUIRED_LIVE_TRUTH\"\n\
+     timestamp_semantics = \"exchange_event_time\"\nrevision_policy = \"append_revision\"\n\n\
+     [providers.KIS_REST]\n\
+     budget = { req_per_sec = 8, concurrent = 1, daily_quota = 1000000, monthly_quota = 30000000, \
+     monthly_cost_cap = { raw = 0, scale = 0 }, cost_per_request = { raw = 0, scale = 0 } }\n\
+     fault = { auth = \"KEYED\", hysteresis_n = 2, requires_resync = true }\n\n[identities]";
+
+/// The operator file of `world`, with the minute tape when `minutes`, the S11 package
+/// beside the others when `s11`, and `[collector] ranks = <ranks>` when given.
+fn ranks_operator(world: &World, minutes: bool, s11: bool, ranks: Option<&str>) -> PathBuf {
+    let path = world.operator(&world.us_universe, world.start);
+    let mut text = std::fs::read_to_string(&path).expect("operator");
+    if minutes {
+        text = text.replace("[identities]", MINUTE_TAPE);
+    }
+    if s11 {
+        let s11 = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../strategies/packages/S11_INTRADAY_MOMENTUM/1.0.0/strategy.toml");
+        text = text.replace(
+            "packages = [",
+            &format!("packages = ['{}', ", s11.display()),
+        );
+    }
+    if let Some(ranks) = ranks {
+        text.push_str(&format!("\n[collector]\nranks = {ranks}\n"));
+    }
+    std::fs::write(&path, text).expect("operator rewritten");
+    path
+}
+
+/// `[collector] ranks` (lead 46 2026-10-13) reaches the collector as one `--ranks` beside the
+/// REST tape.
+#[test]
+fn collector_ranks_ride_the_rest_tape_as_one_flag() {
+    let world = World::new();
+    let path = ranks_operator(
+        &world,
+        true,
+        false,
+        Some(r#"["VOLUME", "FLUCT", "US_UP", "US_AMOUNT"]"#),
+    );
+    deploy::init(&path, wall_ns() + NS).unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let config = Config::parse(
+        &std::fs::read_to_string(world.out().join(deploy::STOCKCTL_FILE)).expect("toml"),
+    )
+    .expect("stockctl.toml");
+    let collector = config.collector.expect("the collector is supervised");
+    assert!(args(&collector.args).contains(&"--rest-tape"));
+    assert!(has(
+        &collector.args,
+        "--ranks",
+        "VOLUME,FLUCT,US_UP,US_AMOUNT"
+    ));
+}
+
+/// Ranking polls without the REST tape they run beside are refused before anything is written.
+#[test]
+fn collector_ranks_without_the_rest_tape_are_refused() {
+    let world = World::new();
+    let path = ranks_operator(&world, false, false, Some(r#"["VOLUME"]"#));
+    let error = deploy::init(&path, wall_ns() + NS).expect_err("no REST tape");
+    let message = error.to_string();
+    assert!(
+        message.contains(deploy::COLLECTOR_RANKS_WITHOUT_REST_TAPE),
+        "{message}"
+    );
+    assert!(!world.out().exists(), "nothing written");
+}
+
+/// A deployed intraday momentum package (S11) with no ranking list stated is refused with its
+/// code: it would read no ranking and starve without saying so.
+#[test]
+fn an_s11_deployment_without_ranks_is_refused() {
+    let world = World::new();
+    let path = ranks_operator(&world, true, true, None);
+    let error = deploy::init(&path, wall_ns() + NS).expect_err("S11 without ranks");
+    let message = error.to_string();
+    assert!(
+        message.contains(deploy::S11_RANKS_NOT_CONFIGURED)
+            && message.contains("S11_INTRADAY_MOMENTUM@1.0.0"),
+        "{message}"
+    );
+    assert!(!world.out().exists(), "nothing written");
+}
+
 /// `paths.analysis_lake` (the S04 grade's sector membership and market caps,
 /// `composition/derive_reference.rs`) is passed through as
 /// `runner.derivations.analysis_lake` only when named: without it the shadow
