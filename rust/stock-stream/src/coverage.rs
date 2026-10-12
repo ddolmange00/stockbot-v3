@@ -14,13 +14,18 @@
 //! `subscribed_from_ns`, `revision`):
 //!
 //! * `subscribed_from_ns` — the subscription's acceptance; `subscribed_to_ns`
-//!   its end (an unsubscribe, an eviction, the socket's end), `None` while
-//!   open. An interval that ends and opens again is **two rows** — a gap is
-//!   never covered over ([`CoverageTracker`]).
-//! * `feed_alive_through_ns` — the latest market event time of **the same TR**
-//!   received while the interval was open (any instrument's print on it: the
-//!   pipeline's own liveness rule, [`crate::pipeline`] "heartbeat"), capped at
-//!   the interval's end. It means "a print of this instrument on this TR up
+//!   its end (an unsubscribe, an eviction, the end of **its own** socket),
+//!   `None` while open. An interval that ends and opens again is **two rows**
+//!   — a gap is never covered over ([`CoverageTracker`]). With two keys'
+//!   sessions (SB-42) an interval belongs to the session whose
+//!   acknowledgement opened it: one session's socket ending closes its own
+//!   intervals only, and an instrument moving between sessions may show two
+//!   overlapping rows.
+//! * `feed_alive_through_ns` — the latest market event time of **the same TR
+//!   on the same session** received while the interval was open (any
+//!   instrument's print on it: the pipeline's own liveness rule,
+//!   [`crate::pipeline`] "heartbeat"), capped at the interval's end. The other
+//!   session's prints prove nothing about this socket. It means "a print of this instrument on this TR up
 //!   to here would have been received". Only the same TR proves it: another
 //!   TR, a quote, a `PINGPONG` keepalive or the market's clock never do.
 //!   `None` = nothing proven yet in this interval. `[U]`: KIS dropping one
@@ -155,15 +160,17 @@ pub fn classify_empty_second(
         .iter()
         .filter(|row| row.instrument_id == instrument && row.tr == tr);
     let mut last_to = None;
+    // Two sessions may both carry the instrument for a moment (module doc):
+    // the second is proven by whichever covering row proves the most.
+    let mut covered: Option<(Option<i64>, i64)> = None;
     for row in mine {
         if row.covers(second_start_ns, end) {
-            return match row.feed_alive_through_ns {
-                Some(alive) if alive >= end => EmptySecond::NoTrade,
-                alive => EmptySecond::FeedMissing {
-                    alive_through_ns: alive,
-                    short_ns: end.saturating_sub(alive.unwrap_or(row.subscribed_from_ns)),
-                },
-            };
+            let short =
+                end.saturating_sub(row.feed_alive_through_ns.unwrap_or(row.subscribed_from_ns));
+            if covered.is_none_or(|(_, best)| short < best) {
+                covered = Some((row.feed_alive_through_ns, short));
+            }
+            continue;
         }
         if let Some(to) = row.subscribed_to_ns
             && to <= second_start_ns
@@ -171,8 +178,15 @@ pub fn classify_empty_second(
             last_to = Some(last_to.map_or(to, |last: i64| last.max(to)));
         }
     }
-    EmptySecond::NotWsSubscribed {
-        last_subscribed_to_ns: last_to,
+    match covered {
+        Some((Some(alive), _)) if alive >= end => EmptySecond::NoTrade,
+        Some((alive_through_ns, short_ns)) => EmptySecond::FeedMissing {
+            alive_through_ns,
+            short_ns,
+        },
+        None => EmptySecond::NotWsSubscribed {
+            last_subscribed_to_ns: last_to,
+        },
     }
 }
 
@@ -279,15 +293,17 @@ struct Open {
     from_ns: i64,
 }
 
-/// Turns the socket's subscription and liveness events into rows (module doc,
-/// "A row"). Pure: the collector hands it what happened and when.
+/// Turns the sockets' subscription and liveness events into rows (module doc,
+/// "A row"). Pure: the collector hands it what happened, on which session
+/// (the key's index, SB-42) and when.
 #[derive(Clone, Debug, Default)]
 pub struct CoverageTracker {
     market: String,
-    open: BTreeMap<(String, String), Open>,
+    /// Open intervals by (instrument, TR, session).
+    open: BTreeMap<(String, String, usize), Open>,
     closed: Vec<(String, String, i64, i64, Option<i64>)>,
-    /// The latest market event time seen on each TR.
-    alive: BTreeMap<String, i64>,
+    /// The latest market event time seen on each (session, TR).
+    alive: BTreeMap<(usize, String), i64>,
 }
 
 impl CoverageTracker {
@@ -299,18 +315,22 @@ impl CoverageTracker {
         }
     }
 
-    /// `instrument` was accepted on `tr` at `at_ns`. Already open: nothing.
-    pub fn subscribed(&mut self, instrument: &str, tr: &str, at_ns: i64) {
+    /// `session` accepted `instrument` on `tr` at `at_ns`. Already open on
+    /// that session: nothing.
+    pub fn subscribed(&mut self, session: usize, instrument: &str, tr: &str, at_ns: i64) {
         self.open
-            .entry((instrument.to_owned(), tr.to_owned()))
+            .entry((instrument.to_owned(), tr.to_owned(), session))
             .or_insert(Open { from_ns: at_ns });
     }
 
-    /// `instrument` left `tr` at `at_ns`: its interval closes — a later
-    /// subscribe opens a new one.
-    pub fn unsubscribed(&mut self, instrument: &str, tr: &str, at_ns: i64) {
-        if let Some(open) = self.open.remove(&(instrument.to_owned(), tr.to_owned())) {
-            let alive = self.alive_within(tr, open.from_ns, at_ns);
+    /// `instrument` left `tr` on `session` at `at_ns`: that interval closes —
+    /// a later subscribe opens a new one.
+    pub fn unsubscribed(&mut self, session: usize, instrument: &str, tr: &str, at_ns: i64) {
+        if let Some(open) = self
+            .open
+            .remove(&(instrument.to_owned(), tr.to_owned(), session))
+        {
+            let alive = self.alive_within(session, tr, open.from_ns, at_ns);
             self.closed.push((
                 instrument.to_owned(),
                 tr.to_owned(),
@@ -321,25 +341,43 @@ impl CoverageTracker {
         }
     }
 
-    /// The socket ended at `at_ns`: every open interval closes.
-    pub fn socket_ended(&mut self, at_ns: i64) {
-        let open: Vec<(String, String)> = self.open.keys().cloned().collect();
+    /// `session`'s socket ended at `at_ns`: its open intervals close — the
+    /// other session's stay open.
+    pub fn socket_ended(&mut self, session: usize, at_ns: i64) {
+        let open: Vec<(String, String)> = self
+            .open
+            .keys()
+            .filter(|(_, _, owner)| *owner == session)
+            .map(|(instrument, tr, _)| (instrument.clone(), tr.clone()))
+            .collect();
         for (instrument, tr) in open {
-            self.unsubscribed(&instrument, &tr, at_ns);
+            self.unsubscribed(session, &instrument, &tr, at_ns);
         }
     }
 
-    /// A print on `tr` carried market time `event_ns`: the TR is proven alive
-    /// to there (any instrument's print — the pipeline's heartbeat).
-    pub fn print_seen(&mut self, tr: &str, event_ns: i64) {
-        let alive = self.alive.entry(tr.to_owned()).or_insert(event_ns);
+    /// The window ended at `at_ns`: every session's open intervals close.
+    pub fn all_ended(&mut self, at_ns: i64) {
+        let sessions: Vec<usize> = self.open.keys().map(|(_, _, session)| *session).collect();
+        for session in sessions {
+            self.socket_ended(session, at_ns);
+        }
+    }
+
+    /// A print on `tr`, received on `session`, carried market time
+    /// `event_ns`: that session's TR is proven alive to there (any
+    /// instrument's print — the pipeline's heartbeat).
+    pub fn print_seen(&mut self, session: usize, tr: &str, event_ns: i64) {
+        let alive = self
+            .alive
+            .entry((session, tr.to_owned()))
+            .or_insert(event_ns);
         *alive = (*alive).max(event_ns);
     }
 
-    /// How far `tr` is proven alive within `[from_ns, to_ns]`.
-    fn alive_within(&self, tr: &str, from_ns: i64, to_ns: i64) -> Option<i64> {
+    /// How far `tr` on `session` is proven alive within `[from_ns, to_ns]`.
+    fn alive_within(&self, session: usize, tr: &str, from_ns: i64, to_ns: i64) -> Option<i64> {
         self.alive
-            .get(tr)
+            .get(&(session, tr.to_owned()))
             .copied()
             .filter(|alive| *alive >= from_ns)
             .map(|alive| alive.min(to_ns))
@@ -366,8 +404,8 @@ impl CoverageTracker {
             .closed
             .iter()
             .map(|(instrument, tr, from, to, alive)| row(instrument, tr, *from, Some(*to), *alive))
-            .chain(self.open.iter().map(|((instrument, tr), open)| {
-                let alive = self.alive_within(tr, open.from_ns, i64::MAX);
+            .chain(self.open.iter().map(|((instrument, tr, session), open)| {
+                let alive = self.alive_within(*session, tr, open.from_ns, i64::MAX);
                 row(instrument, tr, open.from_ns, None, alive)
             }))
             .collect();
@@ -787,11 +825,11 @@ mod tests {
     #[test]
     fn an_interval_that_ends_and_opens_again_is_two_rows() {
         let mut tracker = CoverageTracker::new("US");
-        tracker.subscribed("AAPL", TR, 10 * S);
-        tracker.print_seen(TR, 15 * S);
-        tracker.unsubscribed("AAPL", TR, 20 * S);
-        tracker.subscribed("AAPL", TR, 30 * S);
-        tracker.print_seen(TR, 35 * S);
+        tracker.subscribed(0, "AAPL", TR, 10 * S);
+        tracker.print_seen(0, TR, 15 * S);
+        tracker.unsubscribed(0, "AAPL", TR, 20 * S);
+        tracker.subscribed(0, "AAPL", TR, 30 * S);
+        tracker.print_seen(0, TR, 35 * S);
         let rows = tracker.rows(40 * S);
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(
@@ -816,10 +854,10 @@ mod tests {
     #[test]
     fn an_empty_second_is_no_trade_not_subscribed_or_feed_missing() {
         let mut tracker = CoverageTracker::new("US");
-        tracker.subscribed("AAPL", TR, 10 * S);
-        tracker.print_seen(TR, 25 * S);
-        tracker.unsubscribed("AAPL", TR, 30 * S);
-        tracker.subscribed("AAPL", TR, 40 * S);
+        tracker.subscribed(0, "AAPL", TR, 10 * S);
+        tracker.print_seen(0, TR, 25 * S);
+        tracker.unsubscribed(0, "AAPL", TR, 30 * S);
+        tracker.subscribed(0, "AAPL", TR, 40 * S);
         let rows = tracker.rows(50 * S);
         // Subscribed, the TR alive past the second's end.
         assert_eq!(
@@ -851,11 +889,61 @@ mod tests {
         );
         // Another TR's prints prove nothing about this one.
         let mut other = CoverageTracker::new("US");
-        other.subscribed("AAPL", TR, 0);
-        other.print_seen("HDFSASP0", 100 * S);
+        other.subscribed(0, "AAPL", TR, 0);
+        other.print_seen(0, "HDFSASP0", 100 * S);
         assert_eq!(
             classify_empty_second(&other.rows(100 * S), "AAPL", TR, 5 * S).code(),
             "FEED_MISSING"
+        );
+    }
+
+    /// Two keys' sessions (SB-42): one socket ending closes its own intervals
+    /// only, and one session's prints prove nothing about the other's socket.
+    #[test]
+    fn one_sessions_socket_ending_closes_only_its_own_intervals() {
+        let mut tracker = CoverageTracker::new("US");
+        tracker.subscribed(0, "AAPL", TR, 10 * S);
+        tracker.subscribed(1, "MSFT", TR, 10 * S);
+        tracker.print_seen(1, TR, 18 * S);
+        tracker.socket_ended(0, 20 * S);
+        let rows = tracker.rows(30 * S);
+        let of = |instrument: &str| {
+            rows.iter()
+                .find(|row| row.instrument_id == instrument)
+                .map(|row| (row.subscribed_to_ns, row.feed_alive_through_ns))
+        };
+        assert_eq!(of("AAPL"), Some((Some(20 * S), None)), "{rows:?}");
+        assert_eq!(of("MSFT"), Some((None, Some(18 * S))), "{rows:?}");
+        assert_eq!(
+            classify_empty_second(&rows, "MSFT", TR, 15 * S),
+            EmptySecond::NoTrade
+        );
+        assert_eq!(
+            classify_empty_second(&rows, "AAPL", TR, 15 * S).code(),
+            "FEED_MISSING"
+        );
+
+        // Moving between sessions: the second interval proves what the first
+        // does not.
+        tracker.subscribed(1, "AAPL", TR, 22 * S);
+        tracker.print_seen(1, TR, 28 * S);
+        tracker.all_ended(30 * S);
+        let rows = tracker.rows(30 * S);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.subscribed_to_ns.is_none())
+                .count(),
+            0
+        );
+        assert_eq!(
+            classify_empty_second(&rows, "AAPL", TR, 25 * S),
+            EmptySecond::NoTrade
+        );
+        assert_eq!(
+            classify_empty_second(&rows, "AAPL", TR, 21 * S),
+            EmptySecond::NotWsSubscribed {
+                last_subscribed_to_ns: Some(20 * S)
+            }
         );
     }
 }
