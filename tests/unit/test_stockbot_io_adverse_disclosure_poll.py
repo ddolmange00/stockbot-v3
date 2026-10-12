@@ -331,3 +331,56 @@ def test_preferred_target_gets_its_issuers_filing(tmp_path: Path, monkeypatch, c
     assert payload["issuer_link"] == {"issuer": "005930", "source": "krx_isin_issuer_link",
                                       "listing_revision": "2026-10-03:ba33aa429731c571"}
     assert rows[0]["available_at_ns"] == RUN
+
+
+def test_us_poll_reads_core_targets_every_run_and_rotates_ready_candidates(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Review F-8: hundreds of scenario-ready candidates spent the SEC day in ~2.5 h. A US poll reads every
+    core claim each run and a rotating slice of the ready candidates (module doc, "US budget")."""
+
+    def resolve(root, market, symbols, *, provider, at_ns, venue=None):
+        return [{"symbol": s, "status": "RESOLVED", "instrument_id": f"US-{s}"} for s in symbols]
+
+    monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
+    near = [f"T{i:03d}" for i in range(100)]
+    doc = {
+        "schema": "hot_demand.v1", "produced_at_ns": 0, "producer": "test",
+        "entries": [{"market": "US", "instrument_id": "AAPL", "reason": "OPEN_POSITION", "requested_at_ns": 1}]
+        + [{"market": "US", "instrument_id": t, "reason": "ENTRY_NEAR_CANDIDATE", "priority": 1,
+            "requested_at_ns": 1} for t in near],
+        "unplaced": [],
+    }
+    hd = tmp_path / "hd.json"
+    hd.write_text(json.dumps(doc), encoding="utf-8")
+    assert job.core_targets_of([doc], "US") == ["AAPL"]
+    polled, rotation = job.near_slice(near, 40, 0)
+    assert polled == near[:40] and rotation == {"near": 100, "polled": 40, "slot": 0, "slots": 3}
+    assert job.near_slice(near, 40, 2 * job.POLL_PERIOD_NS)[0] == near[80:]
+    assert job.near_slice(near, 0, 0)[0] == near
+
+    tickers = {str(i): {"cik_str": 1000 + i, "ticker": t, "title": t} for i, t in enumerate(["AAPL", *near])}
+    calls: list[str] = []
+
+    def sec(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path.endswith("company_tickers.json"):
+            return httpx.Response(200, json=tickers)
+        cik = request.url.path.rsplit("CIK", 1)[-1].split(".")[0]
+        return httpx.Response(200, json={"cik": cik, "tickers": [], "filings": {"recent": {
+            "accessionNumber": [], "filingDate": [], "acceptanceDateTime": [], "form": [], "items": [],
+            "reportDate": [],
+        }}})
+
+    run_us = 5 * job.POLL_PERIOD_NS  # slot 5 % 3 = 2: T080..T099
+    with httpx.Client(transport=httpx.MockTransport(sec)) as client:
+        code = job.main(
+            ["--market", "US", "--hot-demand", str(hd), "--lake-root", str(tmp_path / "lake" / "canonical"),
+             "--symbol-master", str(tmp_path / "master"), "--state-dir", str(tmp_path / "state"),
+             "--no-gc", "--dry-run"],
+            client=client, environ={"SEC_USER_AGENT": "Test Bot test@example.com"}, now_ns=lambda: run_us,
+        )
+    assert code == 0
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert summary["near_rotation"] == {"near": 100, "polled": 20, "slot": 2, "slots": 3}
+    assert summary["targets"] == 21
+    submissions = [c for c in calls if not c.endswith("company_tickers.json")]
+    assert len(submissions) == 21  # AAPL every run + this run's 20 candidates

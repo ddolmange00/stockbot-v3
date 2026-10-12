@@ -17,6 +17,16 @@ decided), and ``ENTRY_NEAR_CANDIDATE`` whose scenario is ready
 followed (dropping the protection of open positions because the producer went quiet would be the
 worse error) and the run says so.
 
+**US budget** (review F-8, af 2026-10-13): SEC reads one ``submissions`` document per filer, and the
+runner's hot demand can name hundreds of scenario-ready candidates (821 US ``ENTRY_NEAR_CANDIDATE``
+priority-1 entries, 724 tickers, on 2026-10-13 03:33) — one poll every 300 s then spent the 20,000
+daily calls by ~2.5 h and starved the daily universe-wide record (``sec_filings_us``, same ledger). So a
+US poll reads every **core** target each run — the claims that hold risk or are being entered,
+``--symbols`` and every ``--universe`` member — and of the ready candidates only a rotating slice of
+``--us-near-per-run`` (default 40) by the run's 300 s slot: every candidate within
+``ceil(n / 40)`` polls, and ``--us-since-days`` overlaps far longer than that, so a filing is late, never
+missed. ``near_rotation`` in the summary says which slice.
+
 **KR** — DART ``list.json`` for the KST date, filing types ``I`` (거래소공시: 감사의견·횡령/배임·상장폐지·
 부도·거래정지·조회공시) and ``B`` (주요사항보고: 감자·유상증자·회생 …) — the ⑤ seven and the A11 five
 are filed under these two — every page, all companies (one query per type instead of one per target);
@@ -89,6 +99,8 @@ WRITER_ID = "stockbot_io.poll_adverse_disclosures"
 KR_TYPES = ("I", "B")
 TARGET_REASONS = {"OPEN_POSITION", "PENDING_ORDER", "PENDING_ENTRY"}
 SCENARIO_READY = 1
+POLL_PERIOD_NS = 300 * 1_000_000_000
+US_NEAR_PER_RUN = 40
 HOT_DEMAND_STALE_NS = 120 * 1_000_000_000
 EXIT_OK, EXIT_SOURCE, EXIT_LAKE = 0, 2, 3
 
@@ -107,6 +119,28 @@ def targets_of(documents: Iterable[Mapping[str, Any]], market: str) -> list[str]
             if reason in TARGET_REASONS or ready:
                 out.add(str(entry["instrument_id"]))
     return sorted(out)
+
+
+def core_targets_of(documents: Iterable[Mapping[str, Any]], market: str) -> list[str]:
+    """The ``targets_of`` claims that hold risk or are being entered (``TARGET_REASONS``), sorted."""
+    return sorted(
+        {
+            str(entry["instrument_id"])
+            for doc in documents
+            for entry in doc.get("entries") or []
+            if entry.get("market") == market and entry.get("reason") in TARGET_REASONS
+        }
+    )
+
+
+def near_slice(near: Sequence[str], per_run: int, started_ns: int) -> tuple[list[str], dict[str, int]]:
+    """The rotating slice of the sorted ready candidates ``near`` this run reads (module doc, "US budget")."""
+    if per_run <= 0 or len(near) <= per_run:
+        return list(near), {"near": len(near), "polled": len(near), "slot": 0, "slots": 1}
+    slots = -(-len(near) // per_run)
+    slot = (started_ns // POLL_PERIOD_NS) % slots
+    polled = list(near[slot * per_run : (slot + 1) * per_run])
+    return polled, {"near": len(near), "polled": len(polled), "slot": slot, "slots": slots}
 
 
 class CallLedger:
@@ -312,6 +346,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--daily-cap", type=int, default=None)
     parser.add_argument("--us-since-days", type=int, default=3)
     parser.add_argument(
+        "--us-near-per-run",
+        type=int,
+        default=US_NEAR_PER_RUN,
+        help="US: ready candidates read per poll, rotating (module doc, 'US budget'); 0 = all",
+    )
+    parser.add_argument(
         "--us-since",
         help="US: filings on or after this date (YYYY-MM-DD) — a backfill window; overrides --us-since-days",
     )
@@ -370,9 +410,12 @@ def main(
         documents.append(doc)
     try:
         targets = set(targets_of(documents, args.market))
+        core = set(core_targets_of(documents, args.market))
     except (ValueError, KeyError) as exc:
         return done(EXIT_SOURCE, error=str(exc))
-    targets |= {s.strip() for s in args.symbols.split(",") if s.strip()}
+    symbols = {s.strip() for s in args.symbols.split(",") if s.strip()}
+    targets |= symbols
+    core |= symbols
     if args.universe and args.market != "US":
         return done(EXIT_SOURCE, error="--universe is US only")
     for path in args.universe:
@@ -382,6 +425,11 @@ def main(
             return done(EXIT_SOURCE, error=f"universe unreadable: {path}: {exc}")
         summary.setdefault("universe", []).append({"path": path, "members": len(members)})
         targets |= members
+        core |= members
+    if args.market == "US":
+        polled, rotation = near_slice(sorted(targets - core), args.us_near_per_run, started)
+        targets = core | set(polled)
+        summary["near_rotation"] = rotation
     summary["targets"] = len(targets)
     if not targets and not args.all_listed:
         return done(EXIT_OK, rows=0)
