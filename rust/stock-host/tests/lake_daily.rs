@@ -660,7 +660,10 @@ fn a_tiingo_revision_reads_by_the_source_of_the_revision_it_follows() {
     let us = truth.calendar_handle(MarketId::Us);
     let partition = "market=US/tf=D1/period=2025-11";
     let (c0, round, first) = ("XNAS:NUWE", "XNAS:SNDL", APPLE);
-    let universe: BTreeSet<String> = [c0, round, first]
+    // C0 corrected both migrated sources (2026-10-12: 61,458 rows over yfinance, 1,014 over
+    // the stock-migrate chart series).
+    let c0_chart = "XNAS:BDRX";
+    let universe: BTreeSet<String> = [c0, c0_chart, round, first]
         .into_iter()
         .map(str::to_string)
         .collect();
@@ -683,6 +686,8 @@ fn a_tiingo_revision_reads_by_the_source_of_the_revision_it_follows() {
         vec![
             daily(c0, "yfinance_adjusted_history", 0, 1_050_197, stated),
             daily(c0, "tiingo_eod", 1, 714, restated),
+            daily(c0_chart, "kis_us_daily_history", 0, 4_200, stated),
+            daily(c0_chart, "tiingo_eod", 1, 4_210, restated),
             daily(round, "tiingo_eod", 0, 8_126, stated),
             daily(round, "tiingo_eod", 1, 8_125, restated),
             daily(first, "tiingo_eod", 0, 23_000, stated),
@@ -709,8 +714,11 @@ fn a_tiingo_revision_reads_by_the_source_of_the_revision_it_follows() {
     assert_eq!(of(first, 0), Quality::Healthy);
     // A rounded restatement keeps its DEGRADED.
     assert_eq!(of(round, 1), Quality::Degraded);
-    // The C0 revision over the migrated row is the print's first statement.
+    // The C0 revision over the migrated row is the print's first statement — over either
+    // migrated source; the chart series row keeps its own DEGRADED (gaps, another reason).
     assert_eq!(of(c0, 1), Quality::Healthy);
+    assert_eq!(of(c0_chart, 0), Quality::Degraded);
+    assert_eq!(of(c0_chart, 1), Quality::Healthy);
 }
 
 /// A row the calendar cannot place is refused — never guessed — and so is a
