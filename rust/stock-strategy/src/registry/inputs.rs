@@ -143,7 +143,7 @@ pub enum Binding {
 /// market's turnover floor. The bar field `turnover` stays one bar's value.
 ///
 /// Sorted by identifier so a reader can find a name and a duplicate is visible.
-pub const BINDINGS: [(&str, InputSource); 44] = [
+pub const BINDINGS: [(&str, InputSource); 47] = [
     ("bar_quality", InputSource::Capability("QUALITY.BARS")),
     (
         "breadth_internals",

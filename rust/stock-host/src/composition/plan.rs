@@ -436,6 +436,7 @@ use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
 use stock_strategy::lifecycle::CandidateRegistry;
+use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
 use stock_strategy::registry::policy::{
@@ -1382,6 +1383,10 @@ struct Prepared<'a> {
     /// The draft's setup pair, when its package is a setup package (module
     /// doc, "Setup entries", "Capital priority").
     setup: Option<SetupDraft>,
+    /// The draft's playbook (STR-32): its setup pair's, or `PB-MOM` for an
+    /// intraday momentum package's draft — which has no pair; `None` for any
+    /// other package. Its score card sizes and gates the entry.
+    playbook: Option<Playbook>,
 }
 
 /// A setup package's draft: its pair, how its order is priced and its place
@@ -2177,6 +2182,7 @@ fn prepare<'a>(
     );
     let suffix = account_suffix(input.account.account.account_id(), input.mode);
     let setup = setup_draft(candidate, &compiled.frozen.ir, &compiled.abi, input)?;
+    let playbook = draft_playbook(&compiled.frozen.ir, setup.as_ref());
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,
@@ -2196,6 +2202,7 @@ fn prepare<'a>(
         quality,
         usable,
         setup,
+        playbook,
     })
 }
 
@@ -3386,13 +3393,27 @@ pub(super) fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
         .then(|| format!("spread {bid}/{ask} is wider than {MAX_SPREAD_BP} bp of the mid"))
 }
 
+/// The playbook of a draft of `ir` (STR-32): its setup pair's
+/// (`playbook::of_pair`), `PB-MOM` for an intraday momentum package (no pair:
+/// its candidates come from the rank lists), `None` otherwise.
+fn draft_playbook(ir: &NormalizedStrategyIr, setup: Option<&SetupDraft>) -> Option<Playbook> {
+    if let Some(setup) = setup {
+        let (code, timing) = *SETUP_TIMINGS.get(setup.catalog)?;
+        return stock_strategy::playbook::of_pair(code, timing);
+    }
+    ir.discovery
+        .policy_ref
+        .as_ref()
+        .and_then(DiscoveryRule::of)
+        .filter(|rule| rule.kind() == DiscoveryKind::IntradayMomentum)
+        .map(|_| Playbook::Mom)
+}
+
 /// The draft's playbook score card (STR-32 §0-2): its setup pair's playbook
 /// scored on the runner's indicator readings; `None` for a draft without a
 /// pair, or a playbook §0-2 has no table for (PB-RET, PB-EVT — the base risk).
 fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<PlaybookCard> {
-    let setup = entry.setup.as_ref()?;
-    let (code, timing) = *SETUP_TIMINGS.get(setup.catalog)?;
-    let playbook = stock_strategy::playbook::of_pair(code, timing)?;
+    let playbook = entry.playbook?;
     // The draft's own readings (`score_geometry.rs`): the ask over `E`, and
     // the room to the next resistance band in R.
     let coordinates = entry.draft.scenario.coordinates();
@@ -4504,6 +4525,7 @@ fn prepare_starter<'a>(
     );
     let suffix = account_suffix(input.account.account.account_id(), input.mode);
     let setup = setup_draft(candidate, &compiled.frozen.ir, &compiled.abi, input)?;
+    let playbook = draft_playbook(&compiled.frozen.ir, setup.as_ref());
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,
@@ -4523,6 +4545,7 @@ fn prepare_starter<'a>(
         quality,
         usable,
         setup,
+        playbook,
     })
 }
 
