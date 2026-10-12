@@ -288,6 +288,7 @@ fn facts(at: i64, quote: Option<PreflightQuote>) -> InstrumentFacts {
         macro_window: MacroDial::Inactive,
         upper_limit: None,
         score_inputs: Vec::new(),
+        regime_bucket: Err(("NO_REGIME_FACT", 1)),
         resistance_above: Err("NO_CONFLUENCE_FACT"),
         zones: Err("NO_CONFLUENCE_FACT"),
     }

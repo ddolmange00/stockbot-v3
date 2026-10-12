@@ -69,14 +69,18 @@ pub const RANK_COMMIT_KEY: [&str; 5] = ["list", "board", "ts_ns", "rank", "revis
 pub const RANK_SOURCE_ID: &str = TAPE_SOURCE_ID;
 /// The interval between sweep starts (a snapshot a minute — STR-32 §5 "스냅샷 주기 1분").
 pub const RANK_POLL_PERIOD: Duration = Duration::from_secs(60);
-/// The boards asked, each a call: KOSPI and KOSDAQ (`FID_INPUT_ISCD`).
+/// The KR boards asked, each a call: KOSPI and KOSDAQ (`FID_INPUT_ISCD`).
 pub const BOARDS: [&str; 2] = ["0001", "1001"];
+/// The US exchanges asked, each a call (`EXCD`, the legacy `kis_symbol_observe` ones).
+pub const US_BOARDS: [&str; 3] = ["NAS", "NYS", "AMS"];
 /// The single bucket of the day's partition.
 const BUCKETS: u16 = 1;
 /// The key the day's partition is placed by (one partition a day).
 const PARTITION_KEY: &str = "RANKS";
 
-/// One KRX ranking list.
+/// One ranking list: the KRX's, and the US exchanges' (KIS overseas ranking, the TRs the legacy
+/// `stockbot_io` `kis_symbol_observe` `us_rank_*` sets call — 2026-10 answers in the features lake:
+/// lines in `output2`, `symb`, `last`, `rate`, `tvol`, `tamt`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RankList {
@@ -87,13 +91,17 @@ pub enum RankList {
     /// `FHPST01680000` execution-strength rank (`volume-power`): never called here before the
     /// 2026-10-13 probe; its parameters are the KIS sample's.
     Power,
+    /// US `HHDFS76290000` up-rate rank (`updown-rate`, `GUBN 1`, `NDAY 0`).
+    UsUp,
+    /// US `HHDFS76320010` traded-amount rank (`trade-pbmn`, `NDAY 0`).
+    UsAmount,
 }
 
 /// The value names of a list's answer lines: `(ticker, name, price, change_rate, cum_volume,
 /// cum_turnover, strength)`. The ticker keys were measured (module doc); the others are the KIS
 /// field names of the domestic quote answers and are confirmed by the 2026-10-13 probe — a name an
 /// answer lacks reads `None`.
-pub const LIST_FIELDS: [(RankList, [&str; 7]); 3] = [
+pub const LIST_FIELDS: [(RankList, [&str; 7]); 5] = [
     (
         RankList::Volume,
         [
@@ -130,6 +138,14 @@ pub const LIST_FIELDS: [(RankList, [&str; 7]); 3] = [
             "tday_rltv",
         ],
     ),
+    (
+        RankList::UsUp,
+        ["symb", "name", "last", "rate", "tvol", "", ""],
+    ),
+    (
+        RankList::UsAmount,
+        ["symb", "name", "last", "rate", "tvol", "tamt", ""],
+    ),
 ];
 
 impl RankList {
@@ -139,6 +155,32 @@ impl RankList {
             RankList::Volume => "VOLUME",
             RankList::Fluct => "FLUCT",
             RankList::Power => "POWER",
+            RankList::UsUp => "US_UP",
+            RankList::UsAmount => "US_AMOUNT",
+        }
+    }
+
+    /// The market whose lists it is.
+    pub const fn market(self) -> MarketId {
+        match self {
+            RankList::Volume | RankList::Fluct | RankList::Power => MarketId::Kr,
+            RankList::UsUp | RankList::UsAmount => MarketId::Us,
+        }
+    }
+
+    /// The boards (KR) or exchanges (US) it is asked on, a call each.
+    pub const fn boards(self) -> &'static [&'static str] {
+        match self.market() {
+            MarketId::Kr => &BOARDS,
+            MarketId::Us => &US_BOARDS,
+        }
+    }
+
+    /// Where an answer holds its lines.
+    pub const fn output_key(self) -> &'static str {
+        match self.market() {
+            MarketId::Kr => "output",
+            MarketId::Us => "output2",
         }
     }
 
@@ -152,6 +194,8 @@ impl RankList {
             "VOLUME" => Ok(RankList::Volume),
             "FLUCT" => Ok(RankList::Fluct),
             "POWER" => Ok(RankList::Power),
+            "US_UP" => Ok(RankList::UsUp),
+            "US_AMOUNT" => Ok(RankList::UsAmount),
             other => Err(StreamError::RankRow {
                 reason: format!("unknown list {other:?}"),
             }),
@@ -172,6 +216,14 @@ impl RankList {
             RankList::Power => (
                 "/uapi/domestic-stock/v1/ranking/volume-power",
                 "FHPST01680000",
+            ),
+            RankList::UsUp => (
+                "/uapi/overseas-stock/v1/ranking/updown-rate",
+                "HHDFS76290000",
+            ),
+            RankList::UsAmount => (
+                "/uapi/overseas-stock/v1/ranking/trade-pbmn",
+                "HHDFS76320010",
             ),
         }
     }
@@ -207,6 +259,22 @@ impl RankList {
                 ("fid_rsfl_rate1", ""),
                 ("fid_rsfl_rate2", ""),
             ],
+            // US: the legacy client's sets (`kis_symbol_observe` RANKINGS), the exchange added below.
+            RankList::UsUp => &[
+                ("VOL_RANG", "0"),
+                ("AUTH", ""),
+                ("KEYB", ""),
+                ("NDAY", "0"),
+                ("GUBN", "1"),
+            ],
+            RankList::UsAmount => &[
+                ("VOL_RANG", "0"),
+                ("AUTH", ""),
+                ("KEYB", ""),
+                ("NDAY", "0"),
+                ("PRC1", ""),
+                ("PRC2", ""),
+            ],
             RankList::Power => &[
                 ("fid_trgt_exls_cls_code", "0"),
                 ("fid_cond_mrkt_div_code", "J"),
@@ -221,6 +289,7 @@ impl RankList {
         let board_key = match self {
             RankList::Volume => "FID_INPUT_ISCD",
             RankList::Fluct | RankList::Power => "fid_input_iscd",
+            RankList::UsUp | RankList::UsAmount => "EXCD",
         };
         let mut out: Vec<(&'static str, String)> =
             fixed.iter().map(|(k, v)| (*k, (*v).to_string())).collect();
@@ -349,10 +418,12 @@ impl RankRow {
                 ),
             })
         };
-        if MarketId::from_code(&self.market).ok() != Some(MarketId::Kr) {
+        if MarketId::from_code(&self.market).ok() != Some(self.list.market()) {
             return refuse(format!(
-                "{:?}: the lists are KRX's, the market is KR",
-                self.market
+                "{:?}: {} is a {} list",
+                self.market,
+                self.list.code(),
+                self.list.market().code()
             ));
         }
         if self.board.trim().is_empty() || self.source_id.trim().is_empty() {
@@ -466,7 +537,7 @@ pub fn parse_rank_answer(
     board: &str,
     received_ns: i64,
 ) -> Result<Vec<RankRow>, StreamError> {
-    let Some(lines) = body.get("output").and_then(Value::as_array) else {
+    let Some(lines) = body.get(list.output_key()).and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
     let [
@@ -480,9 +551,13 @@ pub fn parse_rank_answer(
     ] = list.fields();
     let mut rows = Vec::with_capacity(lines.len());
     for (index, line) in lines.iter().enumerate() {
-        let instrument_id = text_of(line, ticker);
+        // A US class share is `BRK/B` at KIS, `BRK.B` in the symbol master the runner reads.
+        let instrument_id = text_of(line, ticker).map(|code| match list.market() {
+            MarketId::Us => stock_provider::kis::symbols::from_kis_us(&code).into_owned(),
+            MarketId::Kr => code,
+        });
         let row = RankRow {
-            market: MarketId::Kr.code().to_string(),
+            market: list.market().code().to_string(),
             ts_ns: received_ns,
             list,
             board: board.to_string(),
@@ -518,8 +593,8 @@ pub fn parse_rank_answer(
 /// # Errors
 ///
 /// As [`quotes_partition`].
-pub fn rank_partition(date_iso: &str) -> Result<String, StreamError> {
-    quotes_partition(MarketId::Kr, date_iso, PARTITION_KEY, BUCKETS)
+pub fn rank_partition(market: MarketId, date_iso: &str) -> Result<String, StreamError> {
+    quotes_partition(market, date_iso, PARTITION_KEY, BUCKETS)
 }
 
 /// One partition's worth of rows, ready for [`RankWriter::commit`].
@@ -557,7 +632,7 @@ pub fn rank_commit_units(
     source_revisions.sort();
     rows.sort_by_key(RankRow::key);
     Ok(vec![RankCommitUnit {
-        partition: rank_partition(date)?,
+        partition: rank_partition(session.market(), date)?,
         rows,
         source_revisions,
     }])
@@ -956,7 +1031,7 @@ impl RankPoll {
         let started = api.now_ns()?;
         let mut rows = Vec::new();
         for list in self.lists.clone() {
-            for board in BOARDS {
+            for &board in list.boards() {
                 let (path, tr) = list.endpoint();
                 let params = list.params(board);
                 let pairs: Vec<(&str, &str)> =
@@ -1023,7 +1098,7 @@ impl RankPoll {
         };
         let local = stock_data::calendar::local_datetime(
             received_ns,
-            stock_data::calendar::market_tz(MarketId::Kr),
+            stock_data::calendar::market_tz(list.market()),
         );
         let relative = format!(
             "{}/{}-{board}-{}.json",

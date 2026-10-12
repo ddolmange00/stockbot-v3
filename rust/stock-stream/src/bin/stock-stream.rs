@@ -35,8 +35,8 @@
 //! follows the HOT demand the runtime publishes in that directory, and speaks
 //! the platform's stdin/stdout control contract (`stock_stream::collector`).
 //! `--rest-tape` adds the REST minute tape and book of every demanded
-//! instrument (`stock_stream::tape`); with it, `--ranks VOLUME,FLUCT` polls those
-//! KRX ranking lists in a KR window (`stock_stream::ranks`, off by default).
+//! instrument (`stock_stream::tape`); with it, `--ranks VOLUME,FLUCT,US_UP,US_AMOUNT` polls
+//! those ranking lists, each in its market's window (`stock_stream::ranks`, off by default).
 //!
 //! # REST probe
 //!

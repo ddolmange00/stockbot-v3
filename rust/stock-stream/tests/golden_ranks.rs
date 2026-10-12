@@ -186,7 +186,7 @@ async fn a_sweep_asks_every_list_on_every_board_and_a_failed_call_writes_no_row(
     let unit = &units[0];
     assert_eq!(
         unit.partition,
-        rank_partition("2026-09-28").expect("partition")
+        rank_partition(MarketId::Kr, "2026-09-28").expect("partition")
     );
     assert!(
         unit.partition
@@ -316,7 +316,7 @@ fn rows_commit_as_snapshots_and_a_restarted_writer_continues() {
     for unit in units(volume_rows(&["000660", ""], T0 + 60 * SECOND)) {
         writer.commit(&unit).expect("commit");
     }
-    let partition = rank_partition("2026-09-28").expect("partition");
+    let partition = rank_partition(MarketId::Kr, "2026-09-28").expect("partition");
     let read = |root: &std::path::Path| {
         read_committed_ranks(root, &partition)
             .expect("read")
@@ -405,5 +405,34 @@ async fn an_unreadable_answer_is_kept_whole_and_named_on_its_line() {
     assert_eq!(
         serde_json::from_str::<Value>(&raw).expect("json"),
         volume_answer(&["005930", ""])
+    );
+}
+
+/// The US lists (`US_UP` `HHDFS76290000`, `US_AMOUNT` `HHDFS76320010`): lines in `output2`, the
+/// ticker `symb` in the symbol master's spelling (`BRK/B` → `BRK.B`), the row's market US, the
+/// exchange asked as `EXCD` — the shape of the 2026-10 answers in the features lake.
+#[test]
+fn a_us_answer_reads_output2_and_the_masters_spelling() {
+    let answer = json!({"rt_cd": "0", "output2": [
+        {"symb": "NVDA", "name": "NVIDIA", "last": "181.2", "rate": "4.51", "tvol": "1234567", "tamt": "223700000"},
+        {"symb": "BRK/B", "last": "470.1", "rate": "0.3"},
+    ]});
+    let rows = parse_rank_answer(&answer, RankList::UsAmount, "NYS", T0).expect("rows");
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| row.market == "US" && row.board == "NYS")
+    );
+    assert_eq!(rows[0].cum_turnover.as_deref(), Some("223700000"));
+    assert_eq!(rows[1].instrument_id.as_deref(), Some("BRK.B"));
+    assert!(
+        RankList::UsUp
+            .params("NAS")
+            .contains(&("EXCD", "NAS".to_string()))
+    );
+    assert_eq!(RankList::UsUp.boards(), ["NAS", "NYS", "AMS"]);
+    assert_eq!(
+        RankList::from_code("US_AMOUNT").expect("code"),
+        RankList::UsAmount
     );
 }

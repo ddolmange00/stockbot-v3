@@ -480,8 +480,7 @@ impl DiscoveryPlanner {
         at: Pit4,
         basis: &PriceBasisBook,
     ) -> Result<DiscoveryPlan, DiscoveryError> {
-        let none = RankBook::empty(RankBookState::NotApplicable);
-        self.plan_ranked(views, bars, scan, at, basis, &none)
+        self.plan_ranked(views, bars, scan, at, basis, &[])
     }
 
     /// [`DiscoveryPlanner::plan_on`] with the KRX ranking lists `ranks`, the
@@ -493,7 +492,7 @@ impl DiscoveryPlanner {
         scan: &ScanRuntime,
         at: Pit4,
         basis: &PriceBasisBook,
-        ranks: &RankBook,
+        ranks: &[(MarketId, RankBook)],
     ) -> Result<DiscoveryPlan, DiscoveryError> {
         let now = at.decision_at_ns();
         let mut last: BTreeMap<&str, &TruthView> = BTreeMap::new();
@@ -631,7 +630,7 @@ impl DecisionInputs for DiscoveryPlanner {
         scan: &ScanRuntime,
         at: Pit4,
         basis: &PriceBasisBook,
-        ranks: &RankBook,
+        ranks: &[(MarketId, RankBook)],
     ) -> crate::service::Result<Injected> {
         self.plan_ranked(views, bars, scan, at, basis, ranks)
             .map(DiscoveryPlan::into_injected)
@@ -1382,22 +1381,25 @@ pub(crate) fn weeks_before<'b>(
 /// intraday momentum rule").
 fn momentum(
     packages: &[Discovering<'_>],
-    ranks: &RankBook,
+    ranks: &[(MarketId, RankBook)],
     bars: &BarStore,
     scan: &ScanRuntime,
     at: Pit4,
     plan: &mut DiscoveryPlan,
 ) -> Result<(), DiscoveryError> {
     let now = at.decision_at_ns();
-    let tz = market_tz(MarketId::Kr);
-    let today = local_datetime(now, tz).date_naive();
     let rules: Vec<&Discovering<'_>> = packages
         .iter()
         .filter(|package| package.rule.kind() == DiscoveryKind::IntradayMomentum)
         .collect();
-    // 1. Signals.
-    if ranks.state == RankBookState::Ready {
-        for (instrument, listings) in &ranks.members {
+    // 1. Signals, from each market's lists on its own session date.
+    for (market, book) in ranks {
+        if book.state != RankBookState::Ready {
+            continue;
+        }
+        let tz = market_tz(*market);
+        let today = local_datetime(now, tz).date_naive();
+        for (instrument, listings) in &book.members {
             let Some(newest) = listings.iter().max_by_key(|listing| listing.ts_ns) else {
                 continue;
             };
@@ -1517,9 +1519,15 @@ fn compose_momentum(
     at: Pit4,
     faults: &mut Vec<PlanFault>,
 ) -> Step {
-    let market = MarketId::Kr;
     let now = at.decision_at_ns();
     let instrument = record.id().instrument_id();
+    // A KRX short code is six characters led by a digit; every other id is a US ticker (the two
+    // markets' lists are the only source of the rule's candidates).
+    let market = if stock_stream::hot::is_krx_short_code(instrument) {
+        MarketId::Kr
+    } else {
+        MarketId::Us
+    };
     // Closed at its session's end, with the reason it was still waiting
     // (lead 46 2026-10-13: a MOM candidate that never fired says why).
     let ended = |last_wait: &str| {

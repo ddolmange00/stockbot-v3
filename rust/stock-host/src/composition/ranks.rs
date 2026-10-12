@@ -1,12 +1,12 @@
-//! The KRX ranking lists at a decision instant, read from the lake: [`LakeRanks`] over the
+//! The ranking lists (KRX's, and the US exchanges' — `stock_stream::ranks::RankList`) at a decision instant, read from the lake: [`LakeRanks`] over the
 //! `rank_snap` dataset the collector's ranking poll commits (`stock_stream::ranks`), the source of
 //! the intraday momentum discovery (`plan/impl/STR-32-playbooks.md` §3, `INTRADAY_MOMENTUM_V1`,
 //! `discovery.rs` "The intraday momentum rule").
 //!
 //! # The answer
 //!
-//! `book(market, at_ns)`: a market without the lists (US) is [`RankBookState::NotApplicable`].
-//! For KR, today's partition — today being the market's local date of `at_ns` — and its rows
+//! `book(market, at_ns)`: the market's own partition (KR and US alike).
+//! Today's partition — today being the market's local date of `at_ns` — and its rows
 //! knowable at `at_ns` (`pit_available_at_ns <= at_ns`; per `(list, board, ts_ns, rank)` the
 //! highest knowable revision). Per `(list, board)` the newest answer is the snapshot; a snapshot
 //! older than [`RANK_MAX_AGE_NS`] is stale and lists nobody (the poll failed or fell behind — a
@@ -134,13 +134,11 @@ impl RankBook {
 
     /// The book of a source that keeps none.
     pub fn no_source(market: MarketId) -> RankBook {
-        match market {
-            MarketId::Kr => RankBook::empty(RankBookState::Unknown(RankUnknown::NoSource)),
-            MarketId::Us => RankBook::empty(RankBookState::NotApplicable),
-        }
+        let _ = market;
+        RankBook::empty(RankBookState::Unknown(RankUnknown::NoSource))
     }
 
-    /// The book with its members restricted to `keep` (the runner's KR universe); the dropped
+    /// The book with its members restricted to `keep` (the runner's universe of the market); the dropped
     /// ones returned, so a caller can say who the lists named outside it.
     pub fn retain_members(&mut self, keep: impl Fn(&str) -> bool) -> Vec<String> {
         let dropped: Vec<String> = self
@@ -156,7 +154,7 @@ impl RankBook {
     }
 }
 
-/// The book `rows` (one KR day's, any order) state at `at_ns` (module doc, "The answer").
+/// The book `rows` (one market day's, any order) state at `at_ns` (module doc, "The answer").
 pub fn book_at(rows: &[RankRow], at_ns: i64) -> RankBook {
     // Per line, the highest revision knowable at `at_ns`.
     let mut lines: BTreeMap<(RankList, &str, i64, u32), &RankRow> = BTreeMap::new();
@@ -225,7 +223,8 @@ pub fn book_at(rows: &[RankRow], at_ns: i64) -> RankBook {
 #[derive(Debug)]
 pub struct LakeRanks {
     root: PathBuf,
-    day: Option<Day>,
+    /// Per market code, today's partition.
+    days: std::collections::BTreeMap<&'static str, Day>,
 }
 
 #[derive(Debug)]
@@ -244,31 +243,35 @@ impl LakeRanks {
     pub fn new(root: impl Into<PathBuf>) -> LakeRanks {
         LakeRanks {
             root: root.into(),
-            day: None,
+            days: std::collections::BTreeMap::new(),
         }
     }
 
     /// The lists of `market` at `at_ns` (module doc).
     pub fn book(&mut self, market: MarketId, at_ns: i64) -> RankBook {
-        if market != MarketId::Kr {
-            return RankBook::empty(RankBookState::NotApplicable);
-        }
         let date = local_datetime(at_ns, market_tz(market))
             .date_naive()
             .to_string();
-        if self.day.as_ref().is_none_or(|day| day.date != date) {
-            let Ok(partition) = rank_partition(&date) else {
+        if self
+            .days
+            .get(market.code())
+            .is_none_or(|day| day.date != date)
+        {
+            let Ok(partition) = rank_partition(market, &date) else {
                 return RankBook::empty(RankBookState::Unknown(RankUnknown::LakeUnreadable));
             };
-            self.day = Some(Day {
-                date,
-                partition,
-                generation: None,
-                probed_at_ns: None,
-                rows: Vec::new(),
-            });
+            self.days.insert(
+                market.code(),
+                Day {
+                    date,
+                    partition,
+                    generation: None,
+                    probed_at_ns: None,
+                    rows: Vec::new(),
+                },
+            );
         }
-        let Some(day) = self.day.as_mut() else {
+        let Some(day) = self.days.get_mut(market.code()) else {
             return RankBook::empty(RankBookState::Unknown(RankUnknown::LakeUnreadable));
         };
         match day.refresh(&self.root, at_ns) {
@@ -400,11 +403,12 @@ mod tests {
     }
 
     #[test]
-    fn the_us_has_no_lists() {
+    fn no_partition_committed_reads_as_no_observation() {
         let mut ranks = LakeRanks::new(std::env::temp_dir().join("no-such-rank-lake"));
         assert_eq!(
             ranks.book(MarketId::Us, T0).state,
-            RankBookState::NotApplicable
+            RankBookState::Unknown(RankUnknown::NoObservation),
+            "the US lists are polled too (US_UP, US_AMOUNT)"
         );
         assert_eq!(
             ranks.book(MarketId::Kr, T0).state,

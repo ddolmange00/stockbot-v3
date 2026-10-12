@@ -10,7 +10,7 @@
 //! | `pullback_volume_ratio` | mean volume of the D1 bars after the latest confirmed D1 swing high (the pivot table's D1 row) ÷ the mean of the [`MEAN_SESSIONS`] bars ending at that high | `D1_HISTORY_SHORT` · `NO_CONFIRMED_SWING_HIGH` · `NO_PULLBACK_BAR` (the high is the latest bar) · `ZERO_MEAN_VOLUME` |
 //! | `base_volume_dryup_ratio` | mean volume of the base's last contraction ÷ the mean of the [`MEAN_SESSIONS`] bars before it — the base of `screen::patterns::bases_v2`, first that forms of VCP (its last `H → L` contraction), cup with handle (the handle, from the right rim), flat base (its last 10 bars) | `D1_HISTORY_SHORT` · `NO_BASE` (with each detector's reasons) · `ZERO_MEAN_VOLUME` |
 //! | `capitulation_volume_multiple` | volume of the bar with the lowest low of the last [`CAPITULATION_SESSIONS`] D1 bars ÷ the mean of the [`MEAN_SESSIONS`] bars before it | `D1_HISTORY_SHORT` · `ZERO_MEAN_VOLUME` |
-//! | `intraday_rank` | the instrument's rank on the change-rate list (`FLUCT`) of its board while the book is `Ready`; not on it = [`LIST_LENGTH`] + 1 (the list names the top [`LIST_LENGTH`]: below them is a fact, not an unknown) | `RANK_<state>` (the book's: `RANK_STALE`, `NO_RANK_OBSERVATION`, `RANK_LAKE_UNREADABLE`, `NO_RANK_SOURCE`) · `RANK_NOT_APPLICABLE` (US) |
+//! | `intraday_rank` | the instrument's rank on the change-rate list (KR `FLUCT`, US `US_UP`) of its board while the book is `Ready`; not on it = [`LIST_LENGTH`] + 1 (the list names the top [`LIST_LENGTH`]: below them is a fact, not an unknown) | `RANK_<state>` (the book's: `RANK_STALE`, `NO_RANK_OBSERVATION`, `RANK_LAKE_UNREADABLE`, `NO_RANK_SOURCE`) · `RANK_NOT_APPLICABLE` (a source without lists) |
 //! | `intraday_change_pct` | the listing's own `prdy_ctrt` when listed and readable; else the latest completed M1 close ÷ the previous session's D1 close − 1, % | `NO_SESSION_M1` · `NO_PREVIOUS_CLOSE` |
 //! | `vwap_position_sigma` | (the latest completed M1 close − the session VWAP) ÷ its σ, over the session's M1 from the open | `M1_NOT_FROM_OPEN` (with the minutes before the first held bar) · `NO_SESSION_M1` · `ZERO_VWAP_SIGMA` |
 //! | `regime_index_vs_sma200_pct` | `REGIME.COMPOSITE`'s `ma200_dist_pct` — the market benchmark's close ÷ its SMA200 − 1, % (af `derive_regime.rs`, on the instrument's view) | `NO_REGIME_FACT` · `REGIME_<QUALITY>` (a fact below `DEGRADED`) · `REGIME_BENCHMARK_SHORT` (number = the benchmark bars held, from the fact's `regime_trend` cause) · `REGIME_UNDECIDED` |
@@ -246,7 +246,7 @@ pub fn intraday_readings(
     let listing = book.members.get(instrument).and_then(|listings| {
         listings
             .iter()
-            .find(|listing| listing.list == RankList::Fluct)
+            .find(|listing| matches!(listing.list, RankList::Fluct | RankList::UsUp))
     });
     let rank = match book.state {
         RankBookState::Ready => Ok(f64::from(
@@ -365,6 +365,53 @@ pub fn sector_leader_rank(
 
 /// The market regime fact (af `derive_regime.rs` `REGIME`).
 pub const REGIME_FACT: &str = "REGIME.COMPOSITE";
+
+/// The market regime's bucket the score tables are chosen by (정민님 2026-10-13, lead 46): four,
+/// from `REGIME.COMPOSITE`'s labels (`stock_data::regime`) — volatility `elevated` or `panic` is
+/// [`REGIME_HIGH_VOL`] whatever the trend; else the trend `bull` [`REGIME_UPTREND`], `sideways`
+/// [`REGIME_RANGE`], `bear` [`REGIME_DOWNTREND`].
+pub const REGIME_UPTREND: &str = "UPTREND";
+/// See [`REGIME_UPTREND`].
+pub const REGIME_RANGE: &str = "RANGE";
+/// See [`REGIME_UPTREND`].
+pub const REGIME_DOWNTREND: &str = "DOWNTREND";
+/// See [`REGIME_UPTREND`].
+pub const REGIME_HIGH_VOL: &str = "HIGH_VOL";
+
+/// The regime bucket of the instrument's market at the view (module doc's market axis): `Err` =
+/// `(cause, number)` — `NO_REGIME_FACT`, `REGIME_STALE` / `REGIME_MISSING` / `REGIME_NOT_USABLE`,
+/// `REGIME_BENCHMARK_SHORT` (number = the benchmark bars held), `REGIME_UNDECIDED` (a label the
+/// kernel left without a cause the bucket can read). Volatility undecided is no bucket: a high
+/// volatility market would be read as its trend.
+pub fn regime_bucket(view: &TruthView) -> Result<&'static str, (&'static str, i64)> {
+    let fact = usable_fact(
+        view,
+        REGIME_FACT,
+        "NO_REGIME_FACT",
+        ["REGIME_STALE", "REGIME_MISSING", "REGIME_NOT_USABLE"],
+    )
+    .map_err(|missing| (missing.code, missing.value))?;
+    let code = |key: &str| fact.codes.get(key).map(String::as_str).unwrap_or_default();
+    let undecided = |label: &str| {
+        if label.contains('/') {
+            ("REGIME_BENCHMARK_SHORT", first_number(label))
+        } else {
+            ("REGIME_UNDECIDED", 1)
+        }
+    };
+    let volatility = code("regime_volatility");
+    match volatility {
+        "elevated" | "panic" => return Ok(REGIME_HIGH_VOL),
+        "calm" | "normal" => {}
+        other => return Err(undecided(other)),
+    }
+    match code("regime_trend") {
+        "bull" => Ok(REGIME_UPTREND),
+        "sideways" => Ok(REGIME_RANGE),
+        "bear" => Ok(REGIME_DOWNTREND),
+        other => Err(undecided(other)),
+    }
+}
 /// The market breadth fact (af `derive_regime.rs` `BREADTH`).
 pub const BREADTH_FACT: &str = "BREADTH.INTERNALS";
 

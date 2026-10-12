@@ -193,7 +193,7 @@
   바뀐 호가만 쓴다(같은 호가 재기록 없음, `occurred_at` 은 호가 자체 시각 그대로). 같은 `SharedRest` 페이서(8/초) 안:
   VI ≤ 4/초 · 이 폴 ≤ 2/초 · 테이프 나머지. `--rest-tape` 없으면(단독 수집기) 클라이언트가 없어, `--quotes` 없으면 쓸 곳이 없어 돌지 않고, 러너 수요가 없으면
   대상 0 = 호출 0. health = 스냅샷 `pending_books`(targets·polls·books·unchanged·without_time·failed·period_ms·errors).
-- **KR 순위 목록**(`src/ranks.rs`, STR-32 PB-MOM WP5, 2026-10-13): `--ranks VOLUME,FLUCT`(기본 꺼짐, `--rest-tape` 필요)면
+- **순위 목록**(`src/ranks.rs`, STR-32 PB-MOM WP5, 2026-10-13): US 도 같은 방식이다(`US_UP` `HHDFS76290000` · `US_AMOUNT` `HHDFS76320010`, 거래소 NAS·NYS·AMS, 답의 줄 = `output2`, `BRK/B` → `BRK.B`, 2026-10-13 정민님 "국장 미장 둘 다"). `--ranks VOLUME,FLUCT`(기본 꺼짐, `--rest-tape` 필요)면
   KR 정규장 동안 60초마다 거래량 순위 `FHPST01710000`·등락률 순위 `FHPST01700000`(`POWER` = 체결강도 `FHPST01680000`,
   프로브 전 미검증)을 보드 `0001`(코스피)·`1001`(코스닥)별로 같은 `SharedRest` 페이서에서 부른다(4콜/분). 답 한 줄 = `rank_snap.v1`
   한 행(`rank` = 줄 위치, 값은 원문 텍스트 그대로, 없으면 NULL — 0 으로 바꾸지 않음; 종목 코드가 없는 줄은 `UNREADABLE` 행).
