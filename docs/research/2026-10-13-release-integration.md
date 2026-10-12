@@ -36,7 +36,8 @@
 | 순서 | 병합 | 결과 | 정리 |
 |---|---|---|---|
 | 0 | 8970b3c7 ← s2a-stockbot | **깨끗함** | 운영 버튼은 본선 판 |
-| 0.5 | + str32-wp5 **abbb88f8** (기준 밖 6커밋) | **충돌 2파일** | 아래 §3 (a) |
+| 0.3 | + af wk/af-wp4a **032ab1d0** (기준 밖 1커밋: catalyst 시험·breadth 재집계) | 깨끗함 | af 05:3x |
+| 0.5 | + str32-wp5 **13eee2b7** (기준 밖 7커밋: rule .7, A1-1~3, FEATURE_VERSION 1.6.0) | **충돌 2파일** | 아래 §3 (a). 기준 없이 af와 쌍으로 붙이면 structure/mod.rs가 부딪히지만, 기준이 그 정리를 이미 가진 순서(af 다음)에서는 나지 않는다 |
 | 1 | + wk/33-kisq2 | 깨끗함 | collector.rs는 기준·wp5·5a-brief와 함께 고쳤다. 쌍 병합도 깨끗하다 |
 | 2 | + wk/af-sb31 | 깨끗함 | — |
 | 3 | + wk/af-sb43 | 깨끗함 | — |
@@ -46,11 +47,11 @@
 | 7 | + G-01 eeb14c02 | 깨끗함 | — |
 | 8 | + wk/5a-brief | 깨끗함 | — |
 
-wp5(abbb88f8)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 깨끗하다(`merge-tree` rc 0).
+wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 깨끗하다(`merge-tree` rc 0). 02 주의: `golden_scan_setups`가 깨지면 정의 변경이다. 판정 봉이 H에 닿으면 셋업 없음, 창 끝 스윙 저점은 버림. 시험 의도를 지키며 fixture를 고친다. `CANDIDATE_TAGS_RULE` 판 올림은 리드 결정 대기다.
 
 ## 3. 충돌 정리 방법
 
-**(a) str32-wp5 abbb88f8 ← 기준** (02와 c2가 함께 본다. 리드 규칙은 '충돌은 c2-wp3 정본'이다)
+**(a) str32-wp5 13eee2b7 ← 기준** (abbb88f8 때와 같은 두 파일) (02와 c2가 함께 본다. 리드 규칙은 '충돌은 c2-wp3 정본'이다)
 
 두 곳 모두 양쪽이 각자 더한 것이라 기준 판만 고르면 wp5의 새 기능이 빠진다. 그래서 둘 다 살리고, 한 줄만 02가 맞춘다.
 - `composition/plan.rs` 788행 근처: 기준은 `resistance_above`·`zones` 필드를 더했다. wp5는 `score_inputs` 타입을 `Result<Statistic, (&'static str, i64)>`로 바꿨다. → 기준의 두 필드 + wp5의 타입.
@@ -132,7 +133,10 @@ wp5(abbb88f8)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - 리드 지시: KR 패키지 새 판은 KR 러너 세트에만 활성화한다.
     - c2 기준의 새 판: S03S 1.2.0, S04 1.6.0, S04R 1.1.0, S06, S09, S10 1.1.0. `S04_SWING_BREAKOUT/1.6.0/strategy.toml:9`도 'KR 러너 세트에만'이라고 적는다.
     - 활성화 작업(step o 핀, `shadow_first_hour` `ExpectActive`, operator toml에 `STRUCTURE.CONFLUENCE`)은 33과 46이 한다(c2).
-  - **결정 필요 (33 조사, 05:2x)**: 기준(8970b3c7)의 배포 스크립트와 `package-set.ps1`·`packages.rs`에는 시장별 패키지 세트가 없다.
+  - **정리됨 (05:4x)**: 시장별 패키지 세트는 없다(33 조사, c2 확인). 리드 결정으로 c2가 코드로 고친다.
+    - US는 SB-47까지 trigger_tf(M15) 가격 조건을 쓰고, M5 확인은 없다. U5 판의 M1·M5는 optional로 바꾼다. hot_set은 US에 M1·M5 레인을 요청하지 않는다.
+    - 새 판을 레지스트리에 그대로 활성화해도 US 회귀가 없다. c2-wp3 새 머리는 약 1~1.5시간 뒤에 온다. 그것이 새 기준이다.
+  - (기록) 33 조사 05:2x: 기준(8970b3c7)의 배포 스크립트와 `package-set.ps1`·`packages.rs`에는 시장별 패키지 세트가 없다.
     - 활성 세트는 레지스트리 하나이고, 러너 하나가 KR·US 두 계좌를 함께 돌린다. 패키지 문법에도 시장 키가 없다(c2).
     - 그래서 지금 새 판을 활성화하면 **US 계좌에도 적용된다**. 확인 범위는 `git grep`(runner set·market_packages·per-market package 등)이고, 찾지 못했다.
     - 길은 셋이다:
