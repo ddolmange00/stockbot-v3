@@ -106,15 +106,27 @@ def lanes_for(syms: list[str]) -> dict[str, s1.Lane]:
     return dict(s1.iter_lanes(sorted(set(syms))))
 
 
+def latest_annual_op(fa, day: int) -> float:
+    """그날 알려진 연간 재무 중 **가장 최근 회계연도**의 영업이익 흑자 1/0(연결 우선, 같은 해 안에서는 가장 늦게 공개된 것) — Rust
+    `selection::select_annual` 과 같은 규칙(v1.3). 가장 늦게 공개된 행을 그대로 쓰면 뒤늦게 적재된 옛 연도(예: 2022FY 를 2026-06 에)가
+    최신 연도를 덮는다."""
+    if fa is None:
+        return math.nan
+    k = int(np.searchsorted(fa[0], day, side="right"))
+    if k <= 0:
+        return math.nan
+    g = fa[1].iloc[:k]
+    g = g[g["fiscal_year"] == g["fiscal_year"].max()]
+    if (g["scope_rank"] == 0).any():
+        g = g[g["scope_rank"] == 0]
+    return float(g.iloc[-1]["F18"])
+
+
 def flag_of(ln: s1.Lane, t: int, fa) -> tuple[float, float, float]:
     """(dd756, 영업이익 흑자 1/0, 거르개 1/0/NaN). 판정 불가 = NaN — 0 이 아니다."""
     dd = float(ln.feat["F06"][t])
     day = int(ln.days[t])
-    op = math.nan
-    if fa is not None:
-        k = int(np.searchsorted(fa[0], day, side="right")) - 1
-        if k >= 0:
-            op = float(fa[1].iloc[k]["F18"])
+    op = latest_annual_op(fa, day)
     if np.isfinite(dd) and dd <= DD_THRESHOLD:
         hit = 1.0
     elif np.isfinite(op) and op == 0.0:

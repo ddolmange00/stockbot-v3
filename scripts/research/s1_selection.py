@@ -448,7 +448,8 @@ def fundamentals() -> dict[str, tuple[np.ndarray, pd.DataFrame]]:
     out = {}
     for inst, g in t.groupby("instrument_id", sort=False):
         g = g.sort_values("avail")
-        out[inst] = (g["avail"].to_numpy(), g[["F18", "F19", "F20", "eps"]].reset_index(drop=True))
+        out[inst] = (g["avail"].to_numpy(),
+                     g[["F18", "F19", "F20", "eps", "fiscal_year", "scope_rank"]].reset_index(drop=True))
     return out
 
 
