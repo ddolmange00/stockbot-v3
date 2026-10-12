@@ -138,6 +138,10 @@ pub const KINDS: [&str; 19] = [
     // the candidate, detail = the factory's decisions (X source, stale, reach,
     // legs, momentum ATR).
     "SCENARIO_V2",
+    // Lead 46 2026-10-13: what the discovery planner could not use — code =
+    // the fault (`MOM_NO_M1_LANE`, `MOM_M1_NOT_FROM_OPEN`, `SETUPS_UNREADABLE`,
+    // …), subject = the scope (an instrument or a strategy), once per session.
+    "DISCOVERY_FAULT",
 ];
 
 /// The Arrow schema of `runner_observations.v1`.
@@ -290,6 +294,14 @@ pub fn rows_of(report: &TickReport, places: &dyn Places) -> Vec<Observation> {
         obs.code = Some(note.code.to_string());
         obs.detail = Some(note.detail.clone());
         out.push(placed(obs, Some(note.market), None));
+    }
+    for fault in &report.discovery_faults {
+        let mut obs = row("DISCOVERY_FAULT");
+        obs.instrument = Some(fault.scope.clone());
+        obs.subject = Some(fault.scope.clone());
+        obs.code = Some(fault.code.to_string());
+        obs.detail = Some(fault.detail.clone());
+        out.push(placed(obs, places.market_of(&fault.scope), None));
     }
     for note in &report.lane_faults {
         let mut obs = row("LANE_FAULT");

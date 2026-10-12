@@ -866,6 +866,10 @@ pub struct TickBudget {
 /// `DiscoveryPlanner` is the production one).
 #[derive(Clone, Debug, Default)]
 pub struct Injected {
+    /// What the producer could not use this tick (`discovery.rs` `PlanFault`):
+    /// reported once per scope, code and session (`TickReport::discovery_faults`),
+    /// never applied.
+    pub discovery_faults: Vec<super::discovery::PlanFault>,
     /// Discovery hits, each with the strategy id it is for.
     pub signals: Vec<(DiscoverySignal, String)>,
     /// Scenario coordinates for a candidate, with the instant they attach at.
@@ -889,6 +893,7 @@ impl Injected {
         self.signals.extend(other.signals);
         self.scenario_facts.extend(other.scenario_facts);
         self.scenario_notes.extend(other.scenario_notes);
+        self.discovery_faults.extend(other.discovery_faults);
         self.families.extend(other.families);
         self.closes.extend(other.closes);
     }
@@ -1407,6 +1412,12 @@ pub struct TickReport {
     /// The V2 scenarios attached this tick and what their factory decided
     /// (STR-32 WP3 (a); observation `SCENARIO_V2`).
     pub scenario_notes: Vec<super::discovery::ScenarioNote>,
+    /// What the discovery planner could not use (`discovery.rs` `PlanFault`:
+    /// a fact it could not read, a MOM candidate waiting on its M1 —
+    /// `MOM_NO_M1_LANE`, `MOM_M1_NOT_FROM_OPEN` —, a package it does not plan
+    /// for), each `(scope, code)` once per session (lead 46 2026-10-13;
+    /// observation `DISCOVERY_FAULT`).
+    pub discovery_faults: Vec<super::discovery::PlanFault>,
     /// The lane faults common truth applied since the last tick — a boot's
     /// warm and replay included, reported by its first tick — one per
     /// (route, instrument, kind) with how many and the first reason (SB-40
@@ -1507,6 +1518,7 @@ impl TickReport {
             ranks: None,
             setups_not_healthy: Vec::new(),
             scenario_notes: Vec::new(),
+            discovery_faults: Vec::new(),
             lane_faults: Vec::new(),
             lane_faults_dropped: 0,
             x1_floors: Vec::new(),
@@ -2240,6 +2252,9 @@ pub struct Runner {
     /// The KRX ranking lists' newest snapshot reported (`ranks.rs`): a tick
     /// reports the book ([`TickReport::ranks`]) when it moved.
     rank_snapshot_ns: Option<i64>,
+    /// The discovery faults reported this session: `(scope, code)`, and the
+    /// local date of the KR session they belong to (a new date clears them).
+    discovery_faults_seen: (Option<NaiveDate>, BTreeSet<(String, &'static str)>),
     /// The tick's KR ranking lists, restricted to the KR universe: what the
     /// planner's score readings read (`score_inputs.rs`).
     rank_book: super::ranks::RankBook,
@@ -3491,6 +3506,7 @@ impl Runner {
             setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
             rank_snapshot_ns: None,
+            discovery_faults_seen: (None, BTreeSet::new()),
             rank_book: super::ranks::RankBook::no_source(MarketId::Kr),
             us_rank_book: super::ranks::RankBook::no_source(MarketId::Us),
             intraday_seeds,
@@ -7028,6 +7044,8 @@ impl Runner {
         self.rank_book = ranks;
         match injected_ranks {
             Ok(mut fresh) => {
+                let faults = std::mem::take(&mut fresh.discovery_faults);
+                self.note_discovery_faults(faults, at, report);
                 self.gate_kr_discoveries(&mut fresh, at, report);
                 self.gate_us_discoveries(&mut fresh, at, report);
                 injected.extend(fresh);
@@ -7035,6 +7053,27 @@ impl Runner {
             Err(error) => report.refuse("decision_inputs", "PRODUCER_REFUSED", &error),
         }
         Ok(injected)
+    }
+
+    /// Reports each discovery fault `(scope, code)` once per session
+    /// ([`TickReport::discovery_faults`]); the detail is the first one seen.
+    fn note_discovery_faults(
+        &mut self,
+        faults: Vec<super::discovery::PlanFault>,
+        at: Pit4,
+        report: &mut TickReport,
+    ) {
+        let day = local_datetime(at.decision_at_ns(), market_tz(MarketId::Kr)).date_naive();
+        let (seen_day, seen) = &mut self.discovery_faults_seen;
+        if *seen_day != Some(day) {
+            *seen_day = Some(day);
+            seen.clear();
+        }
+        for fault in faults {
+            if seen.insert((fault.scope.clone(), fault.code)) {
+                report.discovery_faults.push(fault);
+            }
+        }
     }
 
     /// `STRATEGY.md` §2: each KR discovery the producers signal now is kept

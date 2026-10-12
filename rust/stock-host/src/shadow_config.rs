@@ -3140,6 +3140,10 @@ struct RunnerLine<'a> {
     /// The lane faults common truth applied (SB-40 (c)).
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     lane_faults: &'a [crate::composition::runner::LaneFaultNote],
+    /// What the discovery planner could not use, once per scope, code and
+    /// session.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    discovery_faults: &'a [crate::composition::discovery::PlanFault],
     #[serde(skip_serializing_if = "is_zero")]
     lane_faults_dropped: usize,
 }
@@ -3214,6 +3218,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
         && report.session_inputs.is_empty()
         && report.regular_sessions.is_empty()
         && report.lane_faults.is_empty()
+        && report.discovery_faults.is_empty()
         && report.lane_faults_dropped == 0
     {
         return Ok(None);
@@ -3273,6 +3278,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
         session_inputs: &report.session_inputs,
         regular_sessions: &report.regular_sessions,
         lane_faults: &report.lane_faults,
+        discovery_faults: &report.discovery_faults,
         lane_faults_dropped: report.lane_faults_dropped,
     })
     .map(Some)
