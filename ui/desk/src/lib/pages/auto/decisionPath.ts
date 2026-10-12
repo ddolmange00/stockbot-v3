@@ -10,6 +10,7 @@ import type { CandidateRow, EvidenceLink, NoTradeRow, RuntimeCandidateData, Tape
 import type { GateItem } from '../../data/runtimeGates';
 import { say } from '../../glossary';
 import { gateShort } from './gates';
+import type { ScoreCard } from './scoreCard';
 
 /** 계약 공백 한 칸 — 필드 이름과 그 값을 낼 작업(STR-32). */
 export interface PathGap {
@@ -36,6 +37,8 @@ export interface Latency {
 
 export interface DecisionPathView {
   playbook: { code: string | null; package: string; scope: string; gap: PathGap | null };
+  /** 플레이북 점수카드(STR-32 §0-2) — 결정 행에 싣는 자리가 정해지기 전에는 null + 공백. */
+  score: { card: ScoreCard | null; gap: PathGap | null };
   armed: { state: string; entry_state: string | null; gap: PathGap };
   confirm: {
     /** 가장 최근 미진입 판정(서버 순서가 아닌 결정 시각 기준 최신 — 시각이 없으면 목록 첫째). */
@@ -68,6 +71,7 @@ export function recordedOf(links: readonly EvidenceLink[]): DecisionPathView['re
 }
 
 export const GAPS = {
+  score: { field: '점수·등급', reason: '플레이북 점수카드(playbook_score.2026-10-13.1)를 결정 행에 싣는 라벨을 c2 가 연결 중 — STR-32 §0-2' },
   playbook: { field: '플레이북', reason: '러너 후보에 playbook 이 아직 없음 — STR-32 §2 PB-* (WP2·WP3 패키지 새 버전)' },
   hot: { field: 'HOT(M1 수신)·무장 시각', reason: '러너가 HOT 소속과 ARMED 전환 시각을 후보 행에 내지 않음 — STR-32 §1 L3 (WP1·WP2)' },
   confirm: { field: '확인 조건(M5) 상태', reason: '확인 TF(M5 되찾기·저점 높임 …)의 지금 상태를 러너가 내지 않음 — STR-32 §2 확인 칸 (WP2 confirm_tf · WP3 확인 커널)' },
@@ -139,7 +143,8 @@ function blockersOf(c: CandidateRow, last: NoTradeRow | null, gate: GateItem | n
   return out;
 }
 
-export function decisionPath(d: RuntimeCandidateData, gate: GateItem | null): DecisionPathView {
+/** `score` — 점수카드(서버). 결정 행 라벨이 정해지면 그 링크에서 읽어 넘긴다(지금은 호출자가 null). */
+export function decisionPath(d: RuntimeCandidateData, gate: GateItem | null, score: ScoreCard | null = null): DecisionPathView {
   const c = d.candidate;
   const last = latestNoTrade(d.no_trades);
   const links = d.decision_evidence.groups.flatMap((g) => g.links);
@@ -151,6 +156,7 @@ export function decisionPath(d: RuntimeCandidateData, gate: GateItem | null): De
       scope: c.structural_scope,
       gap: c.playbook ? null : GAPS.playbook,
     },
+    score: { card: score, gap: score ? null : GAPS.score },
     armed: { state: c.state, entry_state: c.entry_state, gap: GAPS.hot },
     confirm: { last, last_why_not: c.last_why_not, gap: GAPS.confirm },
     latency: { value: latency, gap: latency ? null : GAPS.latency },

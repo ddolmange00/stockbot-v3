@@ -11,6 +11,7 @@
   import Term from '../../widgets/Term.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import { decisionPath, msText } from './decisionPath';
+  import { GRADE_MEANING, indicatorLines, scoreLine } from './scoreCard';
   import { GatesNow } from './gatesNow.svelte';
 
   let { candidate, market }: { candidate: RuntimeCandidateData; market: RuntimeMarket | null } = $props();
@@ -46,6 +47,13 @@
     <dd>
       {#if v.playbook.code}<Term domain="playbook" code={v.playbook.code} />{:else if v.playbook.gap}<ContractGap field={v.playbook.gap.field} reason={v.playbook.gap.reason} compact />{/if}
       <span class="dim">패키지 <span class="mono">{v.playbook.package}</span> · 범위 <span class="mono">{v.playbook.scope}</span></span>
+    </dd>
+  </div>
+  <div>
+    <dt>점수·등급</dt>
+    <dd>
+      {#if v.score.card}<span class="tnum" use:tip={indicatorLines(v.score.card).join('\n')}>{scoreLine(v.score.card)}</span>{:else if v.score.gap}<ContractGap field={v.score.gap.field} reason={v.score.gap.reason} compact />{/if}
+      <span class="dim">{GRADE_MEANING}</span>
     </dd>
   </div>
   <div>
