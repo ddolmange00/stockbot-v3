@@ -1968,9 +1968,7 @@ fn resistance_above(view: &TruthView) -> std::result::Result<Option<Price>, &'st
 /// `res<k>_*`, k = 1..5) as `(lo, hi, evidence_n, timeframes)` — the
 /// timeframes counted from its `*_tfs` code (`W1+D1+H1` = 3); a band missing
 /// a key is left out. `Err` = no healthy fact.
-fn confluence_zones(
-    view: &TruthView,
-) -> std::result::Result<Vec<(Price, Price, u32, u32)>, &'static str> {
+fn confluence_zones(view: &TruthView) -> std::result::Result<Vec<super::plan::Zone>, &'static str> {
     let id = CapabilityId("STRUCTURE.CONFLUENCE".to_owned());
     let healthy = view
         .capabilities
@@ -1993,11 +1991,26 @@ fn confluence_zones(
                 .codes
                 .get(&format!("{prefix}_tfs"))
                 .map_or(0, |tfs| tfs.split('+').filter(|tf| !tf.is_empty()).count());
+            // af publishes no hold for the band holding the price (it has no side): PB-PULL
+            // buys it as a support, so its hold is the kernel's over the pressure down.
+            let hold = if prefix == "in" {
+                value("strength").and_then(|strength| {
+                    stock_data::structure::level_engine::hold_score(
+                        stock_data::bar::to_f64(strength),
+                        fact.values
+                            .get(super::derive::HOLD_PRESSURE_DOWN)
+                            .map(|pressure| stock_data::bar::to_f64(*pressure)),
+                    )
+                })
+            } else {
+                value("hold").map(stock_data::bar::to_f64)
+            };
             Some((
                 lo,
                 hi,
                 u32::try_from(evidence.raw()).ok()?,
                 u32::try_from(tfs).ok()?,
+                hold.ok_or("HOLD_PRESSURE_UNSTATED"),
             ))
         })
         .collect())
@@ -7189,7 +7202,8 @@ impl Runner {
         now_ns: i64,
     ) -> Vec<super::plan::ScoreReading> {
         use stock_strategy::playbook::score::{
-            CATALYST_TODAY, HIGH52W_NEARNESS, TREND_D1_HH_HL, TREND_SMA50_SLOPE_PCT, TREND_W1_HH_HL,
+            CATALYST_TODAY, HIGH52W_NEARNESS, TIERS_ALIGNMENT_RANK, TREND_D1_HH_HL,
+            TREND_SMA50_SLOPE_PCT, TREND_W1_HH_HL,
         };
         let id = CapabilityId("STRUCTURE.CONFLUENCE".to_owned());
         let healthy = view
@@ -7198,6 +7212,21 @@ impl Runner {
             .is_some_and(|state| state.quality == Quality::Healthy);
         let confluence = view.facts.get(&id).filter(|_| healthy);
         let code = |key: &str| confluence.and_then(|fact| fact.codes.get(key).map(String::as_str));
+        // Rule .7: the structure tiers' alignment (af `STRUCTURE.TIERS`), ranked.
+        let tiers_id = CapabilityId(super::derive::TIERS.to_owned());
+        let tiers = view
+            .facts
+            .get(&tiers_id)
+            .filter(|_| {
+                view.capabilities
+                    .get(&tiers_id)
+                    .is_some_and(|state| state.quality == Quality::Healthy)
+            })
+            .map(|fact| {
+                fact.codes
+                    .get(super::derive_tiers::TIERS_ALIGNMENT)
+                    .map(String::as_str)
+            });
         let d1 = {
             let len = self.bars.completed_len(instrument, Timeframe::D1);
             if len == 0 {
@@ -7246,6 +7275,10 @@ impl Runner {
         [
             (TREND_D1_HH_HL, trend_missing(super::derive::TREND_D1)),
             (TREND_W1_HH_HL, trend_missing(super::derive::TREND_W1)),
+            (
+                TIERS_ALIGNMENT_RANK,
+                super::score_geometry::tiers_alignment_rank(tiers),
+            ),
             (
                 TREND_SMA50_SLOPE_PCT,
                 super::score_geometry::sma50_slope(d1),

@@ -34,7 +34,7 @@
 //! that is not finite (NaN, ±∞) is unknown and flagged
 //! [`IndicatorStatus::NonFinite`] — it never reaches the arithmetic.
 //!
-//! # Tables — the literature priors (rule `.6`)
+//! # Tables — the literature priors (rule `.6`, `.7` the structure rows)
 //!
 //! The weights are the preregistered priors of `docs/research/2026-10-13-weight-priors-literature.md`
 //! (a2bba1062, adopted by lead 46 on 정민님's 05:3x "가중치는 이미 연구된 것, 전문가 근거로 —
@@ -58,6 +58,18 @@
 //! anchors §4-4's where it moves them (BRK-PB breakout multiple 1.4→2.0, pivot distance 3→0,
 //! `high52w_nearness` 0.70→1.00) and as before otherwise.
 //!
+//! **Rule `.7`** (lead 46 2026-10-13, STR-32 §0-3 1·2, af `STRUCTURE.TIERS` and the confluence
+//! hold): [`TIERS_ALIGNMENT_RANK`] joins `trend_quality` in PB-BRK, PB-BRK-PB and PB-PULL — inside
+//! the group, its sum kept: PB-BRK takes 2/7 of the group (the SMA50 slope and the W1 structure
+//! keep 5/7 each of theirs), PB-BRK-PB and PB-PULL half of `trend_d1_hh_hl` (the alignment reads
+//! the D1 structure, so the D1 row would count it twice). PB-BRK reads the rank linearly (a base
+//! breakout is a D1 `RANGE`, not 0); PB-BRK-PB and PB-PULL peak at `PULLBACK_IN_UPTREND` (the
+//! long tier up, a lower one pulling back — Elder's triple screen) with `ALIGNED_UP` at 0.5. Not in
+//! PB-REV (its D1 is down by definition: a constant) nor PB-MOM (no source; the intraday rows
+//! read the lower timeframes). [`ZONE_HOLD_AT_E`] joins PB-PULL's `zone_strength` at 0.30 of the
+//! group (evidence and timeframes 0.35 each). Not in PB-REV: the hold's approach volume presses
+//! toward a break, where a capitulation's volume (C08) is the reversal's sign.
+//!
 //! Every weight, split and anchor is **[U] — preregistered initial values**, recalibrated on the
 //! Shadow forward n ≥ 100 per playbook (§0-2; §4-0-5 caps a step by confidence). Changing any of
 //! them is a new [`SCORE_RULE`] and a new package version (§11 trial).
@@ -69,7 +81,7 @@ use crate::policy_params::PPM;
 
 /// Rule version of this module (bump on any change of a table, anchor,
 /// boundary or tier).
-pub const SCORE_RULE: &str = "playbook_score.2026-10-13.6";
+pub const SCORE_RULE: &str = "playbook_score.2026-10-13.7";
 
 /// Grade boundaries in ppm of score [U].
 pub const GRADE_A_MIN_PPM: u32 = 750_000;
@@ -299,9 +311,15 @@ pub const PULLBACK_HOLDS_BREAKOUT_LOW: &str = "pullback_holds_breakout_low";
 /// No material disclosure in the pullback (or decline) window: 1, one or more: 0 — its sign not
 /// judged (§4-3, Da-Liu-Schaumburg 2014; AGENTS §3).
 pub const NO_NEWS_WINDOW: &str = "no_news_window";
+/// `STRUCTURE.TIERS` `tiers_alignment` as a rank (rule `.7`, STR-32 §0-3 1, af `tiers::alignment`):
+/// `COUNTER_TREND` 0 · `RANGE` 1 · `PULLBACK_IN_UPTREND` 2 · `ALIGNED_UP` 3.
+pub const TIERS_ALIGNMENT_RANK: &str = "tiers_alignment_rank";
+/// The `STRUCTURE.CONFLUENCE` hold score (`sup<k>_hold`, af `level_engine::hold_score`, 0..1, over
+/// one half = the band outweighs the pressure) of the band at the draft's `E` (rule `.7`, §0-3 2).
+pub const ZONE_HOLD_AT_E: &str = "zone_hold_at_e";
 
 /// PB-BRK (VCP included), the base table (weight priors §4-1; the regime unknown): rvol 0.15 (Band) · base 0.12 · RS with 52w nearness 0.22 · trend 0.07 · breadth 0.08 · close 0.04 · pivot 0.12 · sector 0.20.
-pub static BRK: [Indicator; 15] = [
+pub static BRK: [Indicator; 16] = [
     band("rvol_tod", RVOL_TOD, 150_000, 1.0, 1.5, 5.0, 10.0, 300_000),
     row("base_quality", BASE_CONTRACTIONS, 30_000, 1.0, 4.0),
     row("base_quality", BASE_LAST_CONTRACTION_PCT, 60_000, 15.0, 3.0),
@@ -309,8 +327,9 @@ pub static BRK: [Indicator; 15] = [
     row("relative_strength", RS_3M_VS_MARKET_PP, 77_000, 0.0, 20.0),
     row("relative_strength", RS_3M_VS_SECTOR_PP, 55_000, 0.0, 10.0),
     row("relative_strength", HIGH52W_NEARNESS, 88_000, 0.7, 1.0),
-    row("trend_quality", TREND_SMA50_SLOPE_PCT, 42_000, 0.0, 5.0),
-    row("trend_quality", TREND_W1_HH_HL, 28_000, 0.0, 1.0),
+    row("trend_quality", TREND_SMA50_SLOPE_PCT, 30_000, 0.0, 5.0),
+    row("trend_quality", TREND_W1_HH_HL, 20_000, 0.0, 1.0),
+    row("trend_quality", TIERS_ALIGNMENT_RANK, 20_000, 0.0, 3.0),
     row("breadth", BREADTH_ABOVE_SMA50_PCT, 80_000, 30.0, 70.0),
     row("close_location", BREAKOUT_CLOSE_LOCATION, 40_000, 0.5, 1.0),
     row(
@@ -326,7 +345,7 @@ pub static BRK: [Indicator; 15] = [
 ];
 
 /// PB-BRK (VCP included) in a `UPTREND` regime (weight priors §4-2).
-pub static BRK_UPTREND: [Indicator; 15] = [
+pub static BRK_UPTREND: [Indicator; 16] = [
     band("rvol_tod", RVOL_TOD, 148_000, 1.0, 1.5, 5.0, 10.0, 300_000),
     row("base_quality", BASE_CONTRACTIONS, 29_500, 1.0, 4.0),
     row("base_quality", BASE_LAST_CONTRACTION_PCT, 59_000, 15.0, 3.0),
@@ -334,8 +353,9 @@ pub static BRK_UPTREND: [Indicator; 15] = [
     row("relative_strength", RS_3M_VS_MARKET_PP, 87_500, 0.0, 20.0),
     row("relative_strength", RS_3M_VS_SECTOR_PP, 62_500, 0.0, 10.0),
     row("relative_strength", HIGH52W_NEARNESS, 100_000, 0.7, 1.0),
-    row("trend_quality", TREND_SMA50_SLOPE_PCT, 54_000, 0.0, 5.0),
-    row("trend_quality", TREND_W1_HH_HL, 36_000, 0.0, 1.0),
+    row("trend_quality", TREND_SMA50_SLOPE_PCT, 38_571, 0.0, 5.0),
+    row("trend_quality", TREND_W1_HH_HL, 25_714, 0.0, 1.0),
+    row("trend_quality", TIERS_ALIGNMENT_RANK, 25_715, 0.0, 3.0),
     row("breadth", BREADTH_ABOVE_SMA50_PCT, 40_000, 30.0, 70.0),
     row("close_location", BREAKOUT_CLOSE_LOCATION, 39_000, 0.5, 1.0),
     row(
@@ -351,7 +371,7 @@ pub static BRK_UPTREND: [Indicator; 15] = [
 ];
 
 /// PB-BRK (VCP included) in a `RANGE` regime (weight priors §4-2).
-pub static BRK_RANGE: [Indicator; 15] = [
+pub static BRK_RANGE: [Indicator; 16] = [
     band("rvol_tod", RVOL_TOD, 150_000, 1.0, 1.5, 5.0, 10.0, 300_000),
     row("base_quality", BASE_CONTRACTIONS, 35_000, 1.0, 4.0),
     row("base_quality", BASE_LAST_CONTRACTION_PCT, 70_000, 15.0, 3.0),
@@ -359,8 +379,9 @@ pub static BRK_RANGE: [Indicator; 15] = [
     row("relative_strength", RS_3M_VS_MARKET_PP, 66_500, 0.0, 20.0),
     row("relative_strength", RS_3M_VS_SECTOR_PP, 47_500, 0.0, 10.0),
     row("relative_strength", HIGH52W_NEARNESS, 76_000, 0.7, 1.0),
-    row("trend_quality", TREND_SMA50_SLOPE_PCT, 30_000, 0.0, 5.0),
-    row("trend_quality", TREND_W1_HH_HL, 20_000, 0.0, 1.0),
+    row("trend_quality", TREND_SMA50_SLOPE_PCT, 21_429, 0.0, 5.0),
+    row("trend_quality", TREND_W1_HH_HL, 14_286, 0.0, 1.0),
+    row("trend_quality", TIERS_ALIGNMENT_RANK, 14_285, 0.0, 3.0),
     row("breadth", BREADTH_ABOVE_SMA50_PCT, 80_000, 30.0, 70.0),
     row("close_location", BREAKOUT_CLOSE_LOCATION, 40_000, 0.5, 1.0),
     row(
@@ -376,7 +397,7 @@ pub static BRK_RANGE: [Indicator; 15] = [
 ];
 
 /// PB-BRK (VCP included) in a `DOWNTREND` regime (weight priors §4-2).
-pub static BRK_DOWNTREND: [Indicator; 15] = [
+pub static BRK_DOWNTREND: [Indicator; 16] = [
     band("rvol_tod", RVOL_TOD, 171_000, 1.0, 1.5, 5.0, 10.0, 300_000),
     row("base_quality", BASE_CONTRACTIONS, 34_000, 1.0, 4.0),
     row("base_quality", BASE_LAST_CONTRACTION_PCT, 68_000, 15.0, 3.0),
@@ -384,8 +405,9 @@ pub static BRK_DOWNTREND: [Indicator; 15] = [
     row("relative_strength", RS_3M_VS_MARKET_PP, 63_000, 0.0, 20.0),
     row("relative_strength", RS_3M_VS_SECTOR_PP, 45_000, 0.0, 10.0),
     row("relative_strength", HIGH52W_NEARNESS, 72_000, 0.7, 1.0),
-    row("trend_quality", TREND_SMA50_SLOPE_PCT, 30_000, 0.0, 5.0),
-    row("trend_quality", TREND_W1_HH_HL, 20_000, 0.0, 1.0),
+    row("trend_quality", TREND_SMA50_SLOPE_PCT, 21_429, 0.0, 5.0),
+    row("trend_quality", TREND_W1_HH_HL, 14_286, 0.0, 1.0),
+    row("trend_quality", TIERS_ALIGNMENT_RANK, 14_285, 0.0, 3.0),
     row("breadth", BREADTH_ABOVE_SMA50_PCT, 40_000, 30.0, 70.0),
     row("close_location", BREAKOUT_CLOSE_LOCATION, 45_000, 0.5, 1.0),
     row(
@@ -401,7 +423,7 @@ pub static BRK_DOWNTREND: [Indicator; 15] = [
 ];
 
 /// PB-BRK (VCP included) in a `HIGH_VOL` (market volatility) regime (weight priors §4-2).
-pub static BRK_HIGH_VOL: [Indicator; 15] = [
+pub static BRK_HIGH_VOL: [Indicator; 16] = [
     band("rvol_tod", RVOL_TOD, 158_000, 1.0, 1.5, 5.0, 10.0, 300_000),
     row("base_quality", BASE_CONTRACTIONS, 31_500, 1.0, 4.0),
     row("base_quality", BASE_LAST_CONTRACTION_PCT, 63_000, 15.0, 3.0),
@@ -409,8 +431,9 @@ pub static BRK_HIGH_VOL: [Indicator; 15] = [
     row("relative_strength", RS_3M_VS_MARKET_PP, 63_000, 0.0, 20.0),
     row("relative_strength", RS_3M_VS_SECTOR_PP, 45_000, 0.0, 10.0),
     row("relative_strength", HIGH52W_NEARNESS, 72_000, 0.7, 1.0),
-    row("trend_quality", TREND_SMA50_SLOPE_PCT, 44_400, 0.0, 5.0),
-    row("trend_quality", TREND_W1_HH_HL, 29_600, 0.0, 1.0),
+    row("trend_quality", TREND_SMA50_SLOPE_PCT, 31_714, 0.0, 5.0),
+    row("trend_quality", TREND_W1_HH_HL, 21_143, 0.0, 1.0),
+    row("trend_quality", TIERS_ALIGNMENT_RANK, 21_143, 0.0, 3.0),
     row("breadth", BREADTH_ABOVE_SMA50_PCT, 60_000, 30.0, 70.0),
     row("close_location", BREAKOUT_CLOSE_LOCATION, 42_000, 0.5, 1.0),
     row(
@@ -426,7 +449,7 @@ pub static BRK_HIGH_VOL: [Indicator; 15] = [
 ];
 
 /// PB-BRK-PB (and PB-RET, §4-6), the base table (weight priors §4-1; the regime unknown): breakout volume 0.15 · pullback dry-up 0.08 · depth and holds-the-breakout-low 0.20 · RS 0.15 · trend 0.10 · reclaim 0.07 · breadth 0.05 · sector 0.20.
-pub static BRK_PB: [Indicator; 13] = [
+pub static BRK_PB: [Indicator; 14] = [
     row(
         "breakout_volume",
         BREAKOUT_VOLUME_MULTIPLE,
@@ -452,7 +475,17 @@ pub static BRK_PB: [Indicator; 13] = [
     row("relative_strength", RS_3M_VS_MARKET_PP, 82_000, 0.0, 20.0),
     row("relative_strength", RS_3M_VS_SECTOR_PP, 68_000, 0.0, 10.0),
     row("trend_quality", TREND_SMA50_SLOPE_PCT, 60_000, 0.0, 5.0),
-    row("trend_quality", TREND_D1_HH_HL, 40_000, 0.0, 1.0),
+    row("trend_quality", TREND_D1_HH_HL, 20_000, 0.0, 1.0),
+    band(
+        "trend_quality",
+        TIERS_ALIGNMENT_RANK,
+        20_000,
+        0.0,
+        2.0,
+        2.0,
+        3.0,
+        500_000,
+    ),
     row(
         "reclaim_strength",
         M5_RECLAIM_STRENGTH_ATR,
@@ -467,7 +500,7 @@ pub static BRK_PB: [Indicator; 13] = [
 ];
 
 /// PB-BRK-PB (and PB-RET, §4-6) in a `UPTREND` regime (weight priors §4-2).
-pub static BRK_PB_UPTREND: [Indicator; 13] = [
+pub static BRK_PB_UPTREND: [Indicator; 14] = [
     row(
         "breakout_volume",
         BREAKOUT_VOLUME_MULTIPLE,
@@ -493,7 +526,17 @@ pub static BRK_PB_UPTREND: [Indicator; 13] = [
     row("relative_strength", RS_3M_VS_MARKET_PP, 98_400, 0.0, 20.0),
     row("relative_strength", RS_3M_VS_SECTOR_PP, 81_600, 0.0, 10.0),
     row("trend_quality", TREND_SMA50_SLOPE_PCT, 72_000, 0.0, 5.0),
-    row("trend_quality", TREND_D1_HH_HL, 48_000, 0.0, 1.0),
+    row("trend_quality", TREND_D1_HH_HL, 24_000, 0.0, 1.0),
+    band(
+        "trend_quality",
+        TIERS_ALIGNMENT_RANK,
+        24_000,
+        0.0,
+        2.0,
+        2.0,
+        3.0,
+        500_000,
+    ),
     row(
         "reclaim_strength",
         M5_RECLAIM_STRENGTH_ATR,
@@ -508,7 +551,7 @@ pub static BRK_PB_UPTREND: [Indicator; 13] = [
 ];
 
 /// PB-BRK-PB (and PB-RET, §4-6) in a `RANGE` regime (weight priors §4-2).
-pub static BRK_PB_RANGE: [Indicator; 13] = [
+pub static BRK_PB_RANGE: [Indicator; 14] = [
     row(
         "breakout_volume",
         BREAKOUT_VOLUME_MULTIPLE,
@@ -534,7 +577,17 @@ pub static BRK_PB_RANGE: [Indicator; 13] = [
     row("relative_strength", RS_3M_VS_MARKET_PP, 65_600, 0.0, 20.0),
     row("relative_strength", RS_3M_VS_SECTOR_PP, 54_400, 0.0, 10.0),
     row("trend_quality", TREND_SMA50_SLOPE_PCT, 60_000, 0.0, 5.0),
-    row("trend_quality", TREND_D1_HH_HL, 40_000, 0.0, 1.0),
+    row("trend_quality", TREND_D1_HH_HL, 20_000, 0.0, 1.0),
+    band(
+        "trend_quality",
+        TIERS_ALIGNMENT_RANK,
+        20_000,
+        0.0,
+        2.0,
+        2.0,
+        3.0,
+        500_000,
+    ),
     row(
         "reclaim_strength",
         M5_RECLAIM_STRENGTH_ATR,
@@ -549,7 +602,7 @@ pub static BRK_PB_RANGE: [Indicator; 13] = [
 ];
 
 /// PB-BRK-PB (and PB-RET, §4-6) in a `DOWNTREND` regime (weight priors §4-2).
-pub static BRK_PB_DOWNTREND: [Indicator; 13] = [
+pub static BRK_PB_DOWNTREND: [Indicator; 14] = [
     row(
         "breakout_volume",
         BREAKOUT_VOLUME_MULTIPLE,
@@ -575,7 +628,17 @@ pub static BRK_PB_DOWNTREND: [Indicator; 13] = [
     row("relative_strength", RS_3M_VS_MARKET_PP, 65_600, 0.0, 20.0),
     row("relative_strength", RS_3M_VS_SECTOR_PP, 54_400, 0.0, 10.0),
     row("trend_quality", TREND_SMA50_SLOPE_PCT, 48_000, 0.0, 5.0),
-    row("trend_quality", TREND_D1_HH_HL, 32_000, 0.0, 1.0),
+    row("trend_quality", TREND_D1_HH_HL, 16_000, 0.0, 1.0),
+    band(
+        "trend_quality",
+        TIERS_ALIGNMENT_RANK,
+        16_000,
+        0.0,
+        2.0,
+        2.0,
+        3.0,
+        500_000,
+    ),
     row(
         "reclaim_strength",
         M5_RECLAIM_STRENGTH_ATR,
@@ -590,7 +653,7 @@ pub static BRK_PB_DOWNTREND: [Indicator; 13] = [
 ];
 
 /// PB-BRK-PB (and PB-RET, §4-6) in a `HIGH_VOL` (market volatility) regime (weight priors §4-2).
-pub static BRK_PB_HIGH_VOL: [Indicator; 13] = [
+pub static BRK_PB_HIGH_VOL: [Indicator; 14] = [
     row(
         "breakout_volume",
         BREAKOUT_VOLUME_MULTIPLE,
@@ -616,7 +679,17 @@ pub static BRK_PB_HIGH_VOL: [Indicator; 13] = [
     row("relative_strength", RS_3M_VS_MARKET_PP, 65_600, 0.0, 20.0),
     row("relative_strength", RS_3M_VS_SECTOR_PP, 54_400, 0.0, 10.0),
     row("trend_quality", TREND_SMA50_SLOPE_PCT, 60_000, 0.0, 5.0),
-    row("trend_quality", TREND_D1_HH_HL, 40_000, 0.0, 1.0),
+    row("trend_quality", TREND_D1_HH_HL, 20_000, 0.0, 1.0),
+    band(
+        "trend_quality",
+        TIERS_ALIGNMENT_RANK,
+        20_000,
+        0.0,
+        2.0,
+        2.0,
+        3.0,
+        500_000,
+    ),
     row(
         "reclaim_strength",
         M5_RECLAIM_STRENGTH_ATR,
@@ -631,10 +704,21 @@ pub static BRK_PB_HIGH_VOL: [Indicator; 13] = [
 ];
 
 /// PB-PULL, the base table (weight priors §4-1; the regime unknown): zone 0.20 · trend 0.22 · dry-up 0.07 · no news 0.04 · RS with 52w nearness 0.15 · room 0.06 · breadth 0.06 · sector 0.20.
-pub static PULL: [Indicator; 15] = [
-    row("zone_strength", ZONE_EVIDENCE_COUNT, 100_000, 1.0, 4.0),
-    row("zone_strength", ZONE_TIMEFRAME_COUNT, 100_000, 1.0, 3.0),
-    row("trend_quality", TREND_D1_HH_HL, 66_000, 0.0, 1.0),
+pub static PULL: [Indicator; 17] = [
+    row("zone_strength", ZONE_EVIDENCE_COUNT, 70_000, 1.0, 4.0),
+    row("zone_strength", ZONE_TIMEFRAME_COUNT, 70_000, 1.0, 3.0),
+    row("zone_strength", ZONE_HOLD_AT_E, 60_000, 0.0, 1.0),
+    row("trend_quality", TREND_D1_HH_HL, 33_000, 0.0, 1.0),
+    band(
+        "trend_quality",
+        TIERS_ALIGNMENT_RANK,
+        33_000,
+        0.0,
+        2.0,
+        2.0,
+        3.0,
+        500_000,
+    ),
     row("trend_quality", TREND_W1_HH_HL, 66_000, 0.0, 1.0),
     row("trend_quality", TREND_SMA50_SLOPE_PCT, 88_000, 0.0, 5.0),
     row(
@@ -656,10 +740,21 @@ pub static PULL: [Indicator; 15] = [
 ];
 
 /// PB-PULL in a `UPTREND` regime (weight priors §4-2).
-pub static PULL_UPTREND: [Indicator; 15] = [
-    row("zone_strength", ZONE_EVIDENCE_COUNT, 100_000, 1.0, 4.0),
-    row("zone_strength", ZONE_TIMEFRAME_COUNT, 100_000, 1.0, 3.0),
-    row("trend_quality", TREND_D1_HH_HL, 75_000, 0.0, 1.0),
+pub static PULL_UPTREND: [Indicator; 17] = [
+    row("zone_strength", ZONE_EVIDENCE_COUNT, 70_000, 1.0, 4.0),
+    row("zone_strength", ZONE_TIMEFRAME_COUNT, 70_000, 1.0, 3.0),
+    row("zone_strength", ZONE_HOLD_AT_E, 60_000, 0.0, 1.0),
+    row("trend_quality", TREND_D1_HH_HL, 37_500, 0.0, 1.0),
+    band(
+        "trend_quality",
+        TIERS_ALIGNMENT_RANK,
+        37_500,
+        0.0,
+        2.0,
+        2.0,
+        3.0,
+        500_000,
+    ),
     row("trend_quality", TREND_W1_HH_HL, 75_000, 0.0, 1.0),
     row("trend_quality", TREND_SMA50_SLOPE_PCT, 100_000, 0.0, 5.0),
     row(
@@ -681,10 +776,21 @@ pub static PULL_UPTREND: [Indicator; 15] = [
 ];
 
 /// PB-PULL in a `RANGE` regime (weight priors §4-2).
-pub static PULL_RANGE: [Indicator; 15] = [
-    row("zone_strength", ZONE_EVIDENCE_COUNT, 120_000, 1.0, 4.0),
-    row("zone_strength", ZONE_TIMEFRAME_COUNT, 120_000, 1.0, 3.0),
-    row("trend_quality", TREND_D1_HH_HL, 54_000, 0.0, 1.0),
+pub static PULL_RANGE: [Indicator; 17] = [
+    row("zone_strength", ZONE_EVIDENCE_COUNT, 84_000, 1.0, 4.0),
+    row("zone_strength", ZONE_TIMEFRAME_COUNT, 84_000, 1.0, 3.0),
+    row("zone_strength", ZONE_HOLD_AT_E, 72_000, 0.0, 1.0),
+    row("trend_quality", TREND_D1_HH_HL, 27_000, 0.0, 1.0),
+    band(
+        "trend_quality",
+        TIERS_ALIGNMENT_RANK,
+        27_000,
+        0.0,
+        2.0,
+        2.0,
+        3.0,
+        500_000,
+    ),
     row("trend_quality", TREND_W1_HH_HL, 54_000, 0.0, 1.0),
     row("trend_quality", TREND_SMA50_SLOPE_PCT, 72_000, 0.0, 5.0),
     row(
@@ -706,10 +812,21 @@ pub static PULL_RANGE: [Indicator; 15] = [
 ];
 
 /// PB-PULL in a `DOWNTREND` regime (weight priors §4-2).
-pub static PULL_DOWNTREND: [Indicator; 15] = [
-    row("zone_strength", ZONE_EVIDENCE_COUNT, 110_000, 1.0, 4.0),
-    row("zone_strength", ZONE_TIMEFRAME_COUNT, 110_000, 1.0, 3.0),
-    row("trend_quality", TREND_D1_HH_HL, 57_000, 0.0, 1.0),
+pub static PULL_DOWNTREND: [Indicator; 17] = [
+    row("zone_strength", ZONE_EVIDENCE_COUNT, 77_000, 1.0, 4.0),
+    row("zone_strength", ZONE_TIMEFRAME_COUNT, 77_000, 1.0, 3.0),
+    row("zone_strength", ZONE_HOLD_AT_E, 66_000, 0.0, 1.0),
+    row("trend_quality", TREND_D1_HH_HL, 28_500, 0.0, 1.0),
+    band(
+        "trend_quality",
+        TIERS_ALIGNMENT_RANK,
+        28_500,
+        0.0,
+        2.0,
+        2.0,
+        3.0,
+        500_000,
+    ),
     row("trend_quality", TREND_W1_HH_HL, 57_000, 0.0, 1.0),
     row("trend_quality", TREND_SMA50_SLOPE_PCT, 76_000, 0.0, 5.0),
     row(
@@ -731,10 +848,21 @@ pub static PULL_DOWNTREND: [Indicator; 15] = [
 ];
 
 /// PB-PULL in a `HIGH_VOL` (market volatility) regime (weight priors §4-2).
-pub static PULL_HIGH_VOL: [Indicator; 15] = [
-    row("zone_strength", ZONE_EVIDENCE_COUNT, 110_000, 1.0, 4.0),
-    row("zone_strength", ZONE_TIMEFRAME_COUNT, 110_000, 1.0, 3.0),
-    row("trend_quality", TREND_D1_HH_HL, 60_000, 0.0, 1.0),
+pub static PULL_HIGH_VOL: [Indicator; 17] = [
+    row("zone_strength", ZONE_EVIDENCE_COUNT, 77_000, 1.0, 4.0),
+    row("zone_strength", ZONE_TIMEFRAME_COUNT, 77_000, 1.0, 3.0),
+    row("zone_strength", ZONE_HOLD_AT_E, 66_000, 0.0, 1.0),
+    row("trend_quality", TREND_D1_HH_HL, 30_000, 0.0, 1.0),
+    band(
+        "trend_quality",
+        TIERS_ALIGNMENT_RANK,
+        30_000,
+        0.0,
+        2.0,
+        2.0,
+        3.0,
+        500_000,
+    ),
     row("trend_quality", TREND_W1_HH_HL, 60_000, 0.0, 1.0),
     row("trend_quality", TREND_SMA50_SLOPE_PCT, 80_000, 0.0, 5.0),
     row(

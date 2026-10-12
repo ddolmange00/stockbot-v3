@@ -14,6 +14,7 @@
 //!
 //! | `trend_sma50_slope_pct` | the D1 SMA50 now over the SMA50 [`SLOPE_SESSIONS`] sessions ago − 1, % | `D1_HISTORY_SHORT` |
 //! | `trend_d1_hh_hl`, `trend_w1_hh_hl` | 1 when `STRUCTURE.CONFLUENCE` `trend_d1` / `trend_w1` (af 1212818c) is `HH_HL`, 0 for another structure | `NO_CONFLUENCE_FACT` · `PIVOTS_SHORT` (the fact's own reason) |
+//! | `tiers_alignment_rank` | `STRUCTURE.TIERS` `tiers_alignment` (af d25b15af) ranked: `COUNTER_TREND` 0 · `RANGE` 1 · `PULLBACK_IN_UPTREND` 2 · `ALIGNED_UP` 3; the code itself goes on the link (`tiers_alignment_<code>`) | `NO_TIERS_FACT` · `TIERS_LONG_UNDECIDED` (af `TIERS_NOT_READY`: neither D1 nor W1 has a state) · `TIERS_CODE_UNKNOWN` |
 //! | `catalyst_today` | 1 when a filing of the decision day carries a positive severity (`disclosure::catalyst`, af 4ec67ab4), 0 when the day's filings carry none | `POLL_HOT_SET_ONLY` (no filing seen today — the poll watches the hot set, so none seen is not none) · `US_8K_NOT_WIRED` (US: the 8-K list is not read yet, as `no_news_window`'s — never "not applicable", lead 46) · `CATALYST_DAY_UNKNOWN` |
 //! | `high52w_nearness` | the latest completed D1 close ÷ the highest high of the [`BARS_52W`] completed D1 bars before it (weight priors §4-3: the judged day excluded) — over 1 on a new-high day; the raw value goes on the link (`score_raw_high52w_nearness`, §4-4 tallies 0.90–1.00 and ≥ 1.00 apart) | `D1_HISTORY_SHORT` (the bars held) · `D1_NOT_POSITIVE` |
 //! | `no_news_window` | 1 when no material filing (`disclosure::classify` matched a category; its sign not judged) is dated from the pullback's start — the bar of the last [`PULLBACK_WINDOW`] D1 bars' highest high — through the previous closed session in the admissible DART list, and the poll holds none today; 0 when one is (lead 46 decision (b): today's poll silence is outside the definition; the span is stamped `no_news_window_from` / `_through`) | `D1_HISTORY_SHORT` · `US_8K_NOT_WIRED` (US: the 8-K list is not read yet) · `NO_DISCLOSURE_SNAPSHOT` · `DISCLOSURE_LIST_SHORT` · `DISCLOSURE_LIST_MISSING` · `DISCLOSURE_SOURCE_UNSUPPORTED` · `CALENDAR_UNKNOWN` |
@@ -23,6 +24,7 @@
 //! | id | value | none when |
 //! |---|---|---|
 //! | `entry_pivot_distance_pct` | the quote's ask ÷ `E` − 1, % | `NO_QUOTE` |
+//! | `zone_hold_at_e` | the hold score of the band `zone_evidence_count` reads (`sup<k>_hold`/`res<k>_hold`); the band holding the price has none published, so its hold is af's `hold_score` of its strength against `hold_pressure_down` — PB-PULL buys it as a support; no band is the known state `NO_BAND_AT_E` at f = 0 | the runner's cause for the bands · `HOLD_PRESSURE_UNSTATED` (no pressure term had a window) |
 //! | `zone_evidence_count`, `zone_timeframe_count` | the evidence count and the timeframes (`tfs`) of the `STRUCTURE.CONFLUENCE` band holding `E`, else the nearest within half the draft's risk; none there is the known state `NO_BAND_AT_E` at f = 0 | the runner's cause for the bands |
 //! | `next_resistance_r` | (the nearest `STRUCTURE.CONFLUENCE` resistance band's low − `E`) ÷ (`E` − `H`); no band above is the known state `NO_BAND_ABOVE` at f = 1 — no raw value is made up for it (lead 46, 정민님 rule) | the runner's cause for the band (`NO_CONFLUENCE_FACT`, `CONFLUENCE_UNREADABLE`) |
 //! | `rs_3m_vs_market_pp` | the instrument's [`RS_SESSIONS`]-session return on its adjusted `D1` (`derive_basis`: back-adjusted as knowable at the decision; the last continuous stretch) − the market benchmark's over the same two session ends, %p — the window ends at the latest completed session both hold (an index `D1` is the lake's settled bar) (lead 46: the benchmark the runner names per market — KR's one benchmark for KOSPI and KOSDAQ names alike until a KOSDAQ lane exists [U]) | `D1_HISTORY_SHORT` (the continuous bars held) · `INDEX_UNNAMED` · `INDEX_D1_MISSING` |
@@ -198,6 +200,43 @@ pub fn hh_hl(code: Option<&str>) -> Reading {
     }
 }
 
+/// The [`TIERS_ALIGNMENT_RANK`](stock_strategy::playbook::score::TIERS_ALIGNMENT_RANK) of a
+/// `STRUCTURE.TIERS` fact's `tiers_alignment` (module doc): `None` = no healthy fact,
+/// `Some(None)` = a fact without the code.
+pub fn tiers_alignment_rank(code: Option<Option<&str>>) -> Reading {
+    match code {
+        None => missing("NO_TIERS_FACT", "no healthy STRUCTURE.TIERS fact"),
+        Some(None) => missing("TIERS_CODE_UNKNOWN", "the fact has no tiers_alignment"),
+        Some(Some(super::derive_tiers::TIERS_NOT_READY)) => {
+            missing("TIERS_LONG_UNDECIDED", super::derive_tiers::TIERS_NOT_READY)
+        }
+        Some(Some(code)) => TIERS_CODES
+            .iter()
+            .position(|known| *known == code)
+            .map_or_else(
+                || missing("TIERS_CODE_UNKNOWN", code),
+                |rank| Ok(rank as f64),
+            ),
+    }
+}
+
+/// `tiers_alignment` codes by rank ([`tiers_alignment_rank`]).
+pub const TIERS_CODES: [&str; 4] = [
+    "COUNTER_TREND",
+    "RANGE",
+    "PULLBACK_IN_UPTREND",
+    "ALIGNED_UP",
+];
+
+/// The code of a rank [`tiers_alignment_rank`] gave, for the link.
+pub fn tiers_alignment_code(rank: f64) -> Option<&'static str> {
+    TIERS_CODES
+        .iter()
+        .enumerate()
+        .find(|(position, _)| *position as f64 == rank)
+        .map(|(_, code)| *code)
+}
+
 /// `catalyst_today` of `disclosure::catalyst`'s reading (module doc): `positive` = some filing of
 /// the decision day has a positive severity, `today` = how many filings of the day were seen.
 pub fn catalyst_today(read: Option<(usize, bool)>, not_applicable: bool) -> Reading {
@@ -219,10 +258,10 @@ pub fn catalyst_today(read: Option<(usize, bool)>, not_applicable: bool) -> Read
 
 /// The zone at `E` (module doc): of `bands` (`(lo, hi, evidence_n, timeframes)`), the one holding
 /// `entry`, else the nearest within `reach`; `None` = none there.
-pub fn zone_at(bands: &[(f64, f64, u32, u32)], entry: f64, reach: f64) -> Option<(u32, u32)> {
+pub fn zone_at(bands: &[ZoneBand], entry: f64, reach: f64) -> Option<(u32, u32, ZoneHold)> {
     bands
         .iter()
-        .map(|&(lo, hi, evidence, tfs)| {
+        .map(|&(lo, hi, evidence, tfs, hold)| {
             let distance = if entry < lo {
                 lo - entry
             } else if entry > hi {
@@ -230,12 +269,17 @@ pub fn zone_at(bands: &[(f64, f64, u32, u32)], entry: f64, reach: f64) -> Option
             } else {
                 0.0
             };
-            (distance, evidence, tfs)
+            (distance, evidence, tfs, hold)
         })
-        .filter(|(distance, _, _)| *distance <= reach)
+        .filter(|(distance, ..)| *distance <= reach)
         .min_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
-        .map(|(_, evidence, tfs)| (evidence, tfs))
+        .map(|(_, evidence, tfs, hold)| (evidence, tfs, hold))
 }
+
+/// A band's hold score (`zone_hold_at_e`, `leg<n>_hold`), or why it has none.
+pub type ZoneHold = Result<f64, &'static str>;
+/// `(lo, hi, evidence_n, timeframes, hold)` of a `STRUCTURE.CONFLUENCE` band.
+pub type ZoneBand = (f64, f64, u32, u32, ZoneHold);
 
 /// `entry_pivot_distance_pct` of a draft (module doc): the ask over `E`, %.
 pub fn entry_pivot_distance_pct(ask: Option<f64>, entry: f64) -> Reading {
@@ -540,5 +584,24 @@ mod tests {
             breakout_volume_multiple(&flat, 100.0).unwrap_err().code,
             "NO_BREAKOUT_DAY"
         );
+    }
+
+    /// Rule .7: the tiers' four codes rank 0..3 and come back as themselves; af's not-ready
+    /// reason and a missing fact say why, never a rank.
+    #[test]
+    fn the_tiers_alignment_ranks_its_codes() {
+        for (rank, code) in TIERS_CODES.iter().enumerate() {
+            let read = tiers_alignment_rank(Some(Some(code))).expect("a code");
+            assert_eq!(read, rank as f64);
+            assert_eq!(tiers_alignment_code(read), Some(*code));
+        }
+        let cause = |code| tiers_alignment_rank(code).expect_err("no rank").code;
+        assert_eq!(cause(None), "NO_TIERS_FACT");
+        assert_eq!(cause(Some(None)), "TIERS_CODE_UNKNOWN");
+        assert_eq!(
+            cause(Some(Some(super::super::derive_tiers::TIERS_NOT_READY))),
+            "TIERS_LONG_UNDECIDED"
+        );
+        assert_eq!(tiers_alignment_code(1.5), None);
     }
 }

@@ -825,9 +825,9 @@ pub struct InstrumentFacts {
     /// are not known. Read for the draft's `next_resistance_r`.
     pub resistance_above: Result<Option<Price>, &'static str>,
     /// The `STRUCTURE.CONFLUENCE` bands around the instant (`in_*`, `sup<k>_*`,
-    /// `res<k>_*`) as `(lo, hi, evidence_n, timeframes)`, or why they are not
-    /// known — read for the draft's zone readings at its `E`.
-    pub zones: Result<Vec<(Price, Price, u32, u32)>, &'static str>,
+    /// `res<k>_*`) as [`Zone`]s, or why they are not known — read for the
+    /// draft's zone readings at its `E` and its ladder legs' holds.
+    pub zones: Result<Vec<Zone>, &'static str>,
     /// What the draft's own score readings need beyond `score_inputs` (weight priors §4-3).
     pub score_context: ScoreContext,
 }
@@ -3185,6 +3185,13 @@ fn size_setup_ladder(
     let Some((head, legs)) = ladder.tranches.split_first() else {
         return Err(internal("a setup ladder without a tranche"));
     };
+    if !frozen.is_empty() {
+        leg_holds(
+            &facts.zones,
+            legs.iter().map(|leg| leg.price),
+            &mut context.evidence,
+        );
+    }
     let qty = i128::from(head.qty);
     let scale = input.account.snapshot.scale();
     let money = |raw: i128| -> Result<Money, PlanError> {
@@ -3372,6 +3379,13 @@ fn size_profile_ladder(
     let Some((head, legs)) = ladder.tranches.split_first() else {
         return Err(internal("a profile ladder without a tranche"));
     };
+    if !frozen.is_empty() {
+        leg_holds(
+            &facts.zones,
+            legs.iter().map(|leg| leg.price),
+            &mut context.evidence,
+        );
+    }
     let qty = i128::from(head.qty);
     let scale = input.account.snapshot.scale();
     let money = |raw: i128| -> Result<Money, PlanError> {
@@ -3536,10 +3550,18 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
     // state that no band lies there (f = 0).
     let evidence_id = stock_strategy::playbook::score::ZONE_EVIDENCE_COUNT;
     let tfs_id = stock_strategy::playbook::score::ZONE_TIMEFRAME_COUNT;
+    // Rule .7: PB-PULL's hold of that band.
+    let hold_id = stock_strategy::playbook::score::ZONE_HOLD_AT_E;
+    let reads_hold = stock_strategy::playbook::score::table(playbook)
+        .is_some_and(|rows| rows.iter().any(|row| row.id == hold_id));
+    let zone_ids: Vec<&'static str> = [evidence_id, tfs_id]
+        .into_iter()
+        .chain(reads_hold.then_some(hold_id))
+        .collect();
     let mut zone_readings: Vec<(&'static str, super::score_inputs::Reading)> = Vec::new();
     match &facts.zones {
         Err(cause) => {
-            for id in [evidence_id, tfs_id] {
+            for &id in &zone_ids {
                 zone_readings.push((
                     id,
                     Err(super::score_inputs::Missing {
@@ -3551,24 +3573,35 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             }
         }
         Ok(bands) => {
-            let bands: Vec<(f64, f64, u32, u32)> = bands
+            let bands: Vec<super::score_geometry::ZoneBand> = bands
                 .iter()
-                .map(|(lo, hi, evidence, tfs)| {
+                .map(|(lo, hi, evidence, tfs, hold)| {
                     (
                         stock_data::bar::to_f64(*lo),
                         stock_data::bar::to_f64(*hi),
                         *evidence,
                         *tfs,
+                        *hold,
                     )
                 })
                 .collect();
             match super::score_geometry::zone_at(&bands, e, (e - h).max(0.0) / 2.0) {
-                Some((evidence, tfs)) => {
+                Some((evidence, tfs, hold)) => {
                     zone_readings.push((evidence_id, Ok(f64::from(evidence))));
                     zone_readings.push((tfs_id, Ok(f64::from(tfs))));
+                    if reads_hold {
+                        zone_readings.push((
+                            hold_id,
+                            hold.map_err(|code| super::score_inputs::Missing {
+                                code,
+                                value: 1,
+                                detail: "the band at E".to_owned(),
+                            }),
+                        ));
+                    }
                 }
                 None => {
-                    for id in [evidence_id, tfs_id] {
+                    for &id in &zone_ids {
                         if !runner_states(id) {
                             states.push((id, super::score_geometry::NO_BAND_AT_E, 0));
                         }
@@ -3657,6 +3690,44 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             rs_benchmark: facts.score_context.rs_benchmark.clone(),
         }
     })
+}
+
+/// One `STRUCTURE.CONFLUENCE` band: `(lo, hi, evidence_n, timeframes, hold)` — the hold score
+/// (rule `.7`, `score_geometry::ZoneHold`) or why it has none.
+pub type Zone = (Price, Price, u32, u32, Result<f64, &'static str>);
+
+/// `leg<n>_hold` (lead 46 2026-10-13 C): the hold score of the band each frozen ladder leg sits in,
+/// at scale 3 — recorded for the Shadow tally only; the legs stay the strongest bands
+/// (`pick_legs`: one side's pressure is shared, so the hold orders them as the strength does).
+/// None: `leg<n>_hold_missing__<cause>` = 1.
+fn leg_holds(
+    zones: &Result<Vec<Zone>, &'static str>,
+    legs: impl Iterator<Item = Price>,
+    evidence: &mut Vec<(Cow<'static, str>, i128, u8)>,
+) {
+    for (position, price) in legs.enumerate() {
+        let n = position + 2;
+        let hold = match zones {
+            Err(cause) => Err(*cause),
+            Ok(bands) => bands
+                .iter()
+                .find(|(lo, hi, ..)| lo.raw() <= price.raw() && price.raw() <= hi.raw())
+                .map_or(Err("NO_BAND_AT_LEG"), |(.., hold)| *hold),
+        };
+        let scaled = hold.and_then(|hold| {
+            let raw = (hold * 1_000.0).round();
+            if raw.is_finite() && raw.abs() < 9.0e15 {
+                #[allow(clippy::cast_possible_truncation)]
+                Ok(raw as i128)
+            } else {
+                Err("HOLD_NON_FINITE")
+            }
+        });
+        match scaled {
+            Ok(raw) => evidence.push((format!("leg{n}_hold").into(), raw, 3)),
+            Err(cause) => evidence.push((format!("leg{n}_hold_missing__{cause}").into(), 1, 0)),
+        }
+    }
 }
 
 /// A draft's score card and why each unknown row is unknown.
@@ -3774,6 +3845,18 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
     }
     for reading in &card.per_indicator {
         // §4-4: 52w nearness over 1 (a new-high day) saturates f; its raw value is kept.
+        // Rule .7: the tiers' alignment code itself, for the Shadow tally per code (lead 46).
+        if reading.id == stock_strategy::playbook::score::TIERS_ALIGNMENT_RANK
+            && let Some(code) = reading
+                .raw
+                .and_then(super::score_geometry::tiers_alignment_code)
+        {
+            evidence.push((
+                format!("tiers_alignment_{}", code.to_ascii_lowercase()).into(),
+                1,
+                0,
+            ));
+        }
         if reading.id == stock_strategy::playbook::score::HIGH52W_NEARNESS
             && let Some(raw) = reading.raw
         {

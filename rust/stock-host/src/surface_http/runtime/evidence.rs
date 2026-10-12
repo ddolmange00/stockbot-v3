@@ -55,11 +55,21 @@ const ABSENT_BECAUSE: &str = "_absent_";
 /// "Sizing": `regime_<state>`), and why a playbook lot's stop was raised
 /// (`composition/manage.rs` STR-32 WP6: `pm_reason_<code>`, the codes of
 /// `stock_strategy::playbook::pm::RECORD_CODES` lower-cased).
-const CATEGORIES: [(&str, &[&str]); 3] = [
+const CATEGORIES: [(&str, &[&str]); 4] = [
     ("regime", &["bull", "sideways", "bear"]),
     // The index `rs_3m_vs_market_pp` was read against (`composition/plan.rs`): the
     // benchmarks file's indexes, lower-cased (KOSDAQ comes with SB-56's board benchmarks).
     ("rs_benchmark", &["kospi", "kosdaq", "spy"]),
+    // The structure tiers' alignment the score ranked (`composition/plan.rs`, rule .7).
+    (
+        "tiers_alignment",
+        &[
+            "aligned_up",
+            "pullback_in_uptrend",
+            "range",
+            "counter_trend",
+        ],
+    ),
     (
         "pm_reason",
         &[

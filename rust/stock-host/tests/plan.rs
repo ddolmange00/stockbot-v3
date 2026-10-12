@@ -3951,7 +3951,9 @@ fn a_playbook_grade_steps_the_risk_once() {
     let best: Vec<ScoreReading> = vec![
         ("zone_evidence_count", Ok(Statistic(4.0))),
         ("zone_timeframe_count", Ok(Statistic(3.0))),
+        ("zone_hold_at_e", Ok(Statistic(1.0))),
         ("trend_d1_hh_hl", Ok(Statistic(1.0))),
+        ("tiers_alignment_rank", Ok(Statistic(2.0))),
         ("trend_w1_hh_hl", Ok(Statistic(1.0))),
         ("trend_sma50_slope_pct", Ok(Statistic(5.0))),
         ("pullback_volume_ratio", Ok(Statistic(0.4))),
@@ -3963,7 +3965,9 @@ fn a_playbook_grade_steps_the_risk_once() {
     let worst: Vec<ScoreReading> = vec![
         ("zone_evidence_count", Ok(Statistic(1.0))),
         ("zone_timeframe_count", Ok(Statistic(1.0))),
+        ("zone_hold_at_e", Ok(Statistic(0.0))),
         ("trend_d1_hh_hl", Ok(Statistic(0.0))),
+        ("tiers_alignment_rank", Ok(Statistic(0.0))),
         ("trend_w1_hh_hl", Ok(Statistic(0.0))),
         ("trend_sma50_slope_pct", Ok(Statistic(0.0))),
         ("pullback_volume_ratio", Ok(Statistic(1.0))),
@@ -4013,10 +4017,15 @@ fn a_playbook_grade_steps_the_risk_once() {
     assert_eq!(capital["score_grade_a"], (1, 0));
     assert_eq!(capital["risk_tier_ppm"], (1_250_000, 6));
     assert_eq!(capital["score_ppm"], (1_000_000, 6));
-    // Nine PULL rows known (the market regime is in no table since rule .6, §4-0-2), the
+    // Eleven PULL rows known (the market regime is in no table since rule .6, §4-0-2), the
     // 52w nearness, no-news, breadth and three sector-heat rows not: 640,000.
     assert_eq!(capital["score_coverage_ppm"], (640_000, 6));
     assert_eq!(capital["score_f_zone_evidence_count"], (1_000_000, 6));
+    assert_eq!(
+        capital["tiers_alignment_pullback_in_uptrend"],
+        (1, 0),
+        "the alignment code itself is on the link (rule .7)"
+    );
     assert!(!capital.contains_key("score_coverage_low"));
 
     // Grade D does not enter (STR-32 §0-3 5): a policy refusal with the score.
@@ -4093,10 +4102,11 @@ fn the_grade_orders_setup_and_other_drafts_alike() {
 /// and enters at the base risk (C2 T4, risk 500: 50,000 / 500 = 100).
 ///
 /// ```text
-/// 0.31: zone_evidence_count f 1 (w 100k) + zone_timeframe_count f 1 (w 100k), the other
-///       seven known PULL rows f 0 (w 440k), the rest unknown: ⌊200,000 × 10⁶ / 640,000⌋ = 312,500
-///       < 350,000 → D
-/// sparse: zone rows (2 × 100k) + rs market (45k) + rs sector (45k) known = 290k < 500k → B
+/// 0.31: zone_evidence_count f 1 (w 70k) + zone_timeframe_count f 1 (w 70k) + zone_hold_at_e f 1
+///       (w 60k), the other eight known PULL rows f 0 (w 440k), the rest unknown:
+///       ⌊200,000 × 10⁶ / 640,000⌋ = 312,500 < 350,000 → D
+/// sparse: zone rows (2 × 70k + hold 60k) + rs market (45k) + rs sector (45k) known = 290k < 500k
+///         → B
 /// ```
 #[test]
 fn the_entry_threshold_is_a_score_of_point_three_five() {
@@ -4104,7 +4114,9 @@ fn the_entry_threshold_is_a_score_of_point_three_five() {
     let thirty: Vec<ScoreReading> = vec![
         ("zone_evidence_count", Ok(Statistic(4.0))),
         ("zone_timeframe_count", Ok(Statistic(3.0))),
+        ("zone_hold_at_e", Ok(Statistic(1.0))),
         ("trend_d1_hh_hl", Ok(Statistic(0.0))),
+        ("tiers_alignment_rank", Ok(Statistic(0.0))),
         ("trend_w1_hh_hl", Ok(Statistic(0.0))),
         ("trend_sma50_slope_pct", Ok(Statistic(0.0))),
         ("pullback_volume_ratio", Ok(Statistic(1.0))),
@@ -4129,6 +4141,7 @@ fn the_entry_threshold_is_a_score_of_point_three_five() {
     let sparse: Vec<ScoreReading> = vec![
         ("zone_evidence_count", Ok(Statistic(1.0))),
         ("zone_timeframe_count", Ok(Statistic(1.0))),
+        ("zone_hold_at_e", Ok(Statistic(0.0))),
         ("rs_3m_vs_market_pp", Ok(Statistic(0.0))),
         ("rs_3m_vs_sector_pp", Ok(Statistic(0.0))),
     ];

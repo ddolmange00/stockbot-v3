@@ -1,4 +1,4 @@
-//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-13.6`, the
+//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-13.7`, the
 //! literature priors of `docs/research/2026-10-13-weight-priors-literature.md`): the tables, the
 //! normalizations, the score → grade → tier arithmetic, and one worked card per scored playbook.
 //! Every expected value is an integer (ppm), recomputed by a replica of the kernel and worked out
@@ -54,7 +54,7 @@ fn weight(rows: &[score::Indicator], id: &str) -> Option<u32> {
 
 #[test]
 fn rule_pin() {
-    assert_eq!(SCORE_RULE, "playbook_score.2026-10-13.6");
+    assert_eq!(SCORE_RULE, "playbook_score.2026-10-13.7");
 }
 
 /// Every table — 5 playbooks × (base + 4 regime sets) — sums to exactly 10⁶, with every row
@@ -280,7 +280,7 @@ fn all_unknown_is_b_without_a_score() {
 fn coverage_under_half_is_the_base_grade_b() {
     // Every known row at f = 1, so only coverage decides. rvol 150 + RS 77 + 55 + 52w 88 +
     // breadth 80 + close 40 = 490k < 500k → the base grade B (§0-2 amended); add the W1 trend
-    // (28k): 518k → the score's own grade, A.
+    // (20k, rule .7): 510k → the score's own grade, A.
     let mut inputs = vec![
         ("rvol_tod", Some(2.0)),
         ("rs_3m_vs_market_pp", Some(20.0)),
@@ -299,7 +299,7 @@ fn coverage_under_half_is_the_base_grade_b() {
 
     inputs.push(("trend_w1_hh_hl", Some(1.0)));
     let at = card(Playbook::Brk, &inputs);
-    assert_eq!(at.coverage_ppm, 518_000);
+    assert_eq!(at.coverage_ppm, 510_000);
     assert_eq!(at.score_ppm, Some(PPM));
     assert_eq!(at.grade, Grade::A);
     assert!(!at.coverage_low);
@@ -332,7 +332,7 @@ fn grade_boundaries() {
         [1_250_000, 1_000_000, 750_000, 500_000]
     );
 
-    // End to end on PB-BRK, all fifteen rows known: base ×3 (120k) and the pivot distance at
+    // End to end on PB-BRK, all sixteen rows known: base ×3 (120k) and the pivot distance at
     // the 3 % cap (120k) at f = 0, sector RS 0.8 → f 0.9 (100k × 0.9 = 90k), every other row
     // f = 1: 1,000k − 240k − 10k = 750_000 exactly → A.
     let mut inputs = vec![
@@ -345,6 +345,7 @@ fn grade_boundaries() {
         ("high52w_nearness", Some(1.0)),
         ("trend_sma50_slope_pct", Some(5.0)),
         ("trend_w1_hh_hl", Some(1.0)),
+        ("tiers_alignment_rank", Some(3.0)),
         ("breadth_above_sma50_pct", Some(70.0)),
         ("breakout_close_location", Some(1.0)),
         ("entry_pivot_distance_pct", Some(3.0)),
@@ -625,7 +626,7 @@ fn worked_pb_brk() {
         ("entry_pivot_distance_pct", Some(0.0)), // at the pivot = 1.0                × 120_000 = 120_000
     ];
     let c = card(Playbook::Brk, &inputs);
-    // Trend ×2 (70_000) and sector heat ×3 (200_000) not supplied, out of both sums.
+    // Trend ×3 (70_000) and sector heat ×3 (200_000) not supplied, out of both sums.
     // Σ w·f = 463_500 (×10⁶), Σ w = 700_000 → 0.662142… → 662_142 → B.
     assert_eq!(f_of(&c, "rvol_tod"), Some(500_000));
     assert_eq!(f_of(&c, "high52w_nearness"), Some(500_000));
@@ -664,7 +665,8 @@ fn worked_pb_brk_pb() {
             ("pullback_holds_breakout_low", Some(1.0)), // held                              ×  80_000 =  80_000
             ("rs_3m_vs_market_pp", Some(10.0)), // 0.5                               ×  82_000 =  41_000
             // rs_3m_vs_sector_pp not supplied (68_000 out of both sums)
-            ("trend_d1_hh_hl", Some(1.0)), // 1.0                               ×  40_000 =  40_000
+            ("trend_d1_hh_hl", Some(1.0)), // 1.0                               ×  20_000 =  20_000
+            ("tiers_alignment_rank", Some(2.0)), // PULLBACK_IN_UPTREND = the peak 1.0 ×  20_000 =  20_000
             ("m5_reclaim_strength_atr", Some(0.25)), // 0.25                              ×  70_000 =  17_500
             ("breadth_above_sma50_pct", Some(50.0)), // 0.5                               ×  50_000 =  25_000
         ],
@@ -686,9 +688,11 @@ fn worked_pb_pull() {
     let c = card(
         Playbook::Pull,
         &[
-            ("zone_evidence_count", Some(4.0)),     // 1.0  × 100_000 = 100_000
-            ("zone_timeframe_count", Some(2.0)),    // 0.5  × 100_000 =  50_000
-            ("trend_d1_hh_hl", Some(1.0)),          // 1.0  ×  66_000 =  66_000
+            ("zone_evidence_count", Some(4.0)),     // 1.0  ×  70_000 =  70_000
+            ("zone_timeframe_count", Some(2.0)),    // 0.5  ×  70_000 =  35_000
+            ("zone_hold_at_e", Some(0.5)),          // 0.5  ×  60_000 =  30_000
+            ("trend_d1_hh_hl", Some(1.0)),          // 1.0  ×  33_000 =  33_000
+            ("tiers_alignment_rank", Some(3.0)),    // ALIGNED_UP 0.5 × 33_000 = 16_500
             ("trend_w1_hh_hl", Some(0.0)),          // 0    ×  66_000 =       0
             ("trend_sma50_slope_pct", Some(2.5)),   // 0.5  ×  88_000 =  44_000
             ("pullback_volume_ratio", Some(0.4)),   // 1.0  ×  70_000 =  70_000
@@ -699,13 +703,14 @@ fn worked_pb_pull() {
         ],
     );
     // 52w nearness (60_000), breadth (60_000) and sector heat ×3 (200_000) not supplied.
-    // Σ w·f = 445_000, Σ w = 635_000 → 0.700787… → 700_787 → B.
+    // Σ w·f = 413_500, Σ w = 635_000 → 0.651181… → 651_181 → B.
     assert_eq!(
         status_of(&c, "rs_3m_vs_market_pp"),
         IndicatorStatus::NonFinite
     );
     assert_eq!(f_of(&c, "trend_w1_hh_hl"), Some(0));
-    assert_eq!(c.score_ppm, Some(700_787));
+    assert_eq!(f_of(&c, "tiers_alignment_rank"), Some(500_000));
+    assert_eq!(c.score_ppm, Some(651_181));
     assert_eq!(c.coverage_ppm, 635_000);
     assert_eq!(c.grade, Grade::B);
     assert_eq!(c.apply_tier(400), 400);

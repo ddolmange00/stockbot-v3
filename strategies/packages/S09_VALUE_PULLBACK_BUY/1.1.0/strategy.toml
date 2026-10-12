@@ -95,6 +95,12 @@ authority = "REQUIRED"
 trigger = "SCHEDULED"
 
 [[data_contract.optional]]
+capability = "STRUCTURE.TIERS"       # STR-32 §0-3 1 구조 3계층(af d25b15af) — 점수표 tiers_alignment_rank 행(c2, rule .7). 결손 = 그 행만 사유 기록, 진입을 막지 않는다. timeframe 없는 사실이라 warmup 없음
+max_staleness_ms = 35100000          # 규칙 (S): D1 마감마다 재게시 = 정규장 390분 x 1.5 (M15·H1 마감에도 다시 게시)
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[[data_contract.optional]]
 capability = "REGIME.COMPOSITE"      # STR-32 §0-3 4 · 가중치 문헌 §4-2: 점수표를 국면 세트(UPTREND·RANGE·DOWNTREND·HIGH_VOL)로 고른다(af derive_regime). 결손 = 기준표 + 사유 기록, 진입을 막지 않는다
 timeframe = "D1"
 warmup_bars = 1                      # 규칙 (W): 게시된 최신 D1 국면 사실 하나(레지스트리 최소 창 None — 생산자 창은 af derive_regime 이 정함)
