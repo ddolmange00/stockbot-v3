@@ -284,3 +284,6 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - 새 사본은 설치 뒤 `register-ops-tasks.ps1`을 다시 돌려야 들어간다.
 - Windows 게이트: 맥북 컴파일이 통과한 머리로 `scratchpad/33-release/gate.ps1`을 돌린다.
   - 07:15~09:00은 멈춘다. 같은 머리에서 통과한 단계는 건너뛴다.
+- **SB-48 3(a) 승인(리드 07:xx)**: wk/2a-sb50b 093b6ef53(f34e72831 포함). rel7 결과가 나온 뒤 얹는다. 미리 merge-tree로 확인했고 깨끗하다. tests/support/world.rs의 `drain_execd` 도우미는 다른 브랜치와 겹치지 않는다.
+  - 정지 뒤에도 일하는 매도가 브로커에 남을 수 있다. 60 s 넘긴 PENDING_CANCEL은 사람에게 넘긴다. 기록은 `execd_drain_left.json`이다.
+- **첫 1시간 점검 15행**(본선 8e8490c09): 지난 drain이 살려 둔 주문 = 다음 부팅이 이어받은 주문인지 본다(`DRAIN_LEFT_ADOPTED:n/m`). 본선을 다시 합칠 때 함께 들어온다. 설치 뒤 첫 1시간 점검에서 이 행을 확인한다.
