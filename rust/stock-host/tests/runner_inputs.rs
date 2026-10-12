@@ -586,7 +586,8 @@ fn a_kr_discovery_must_belong_to_the_universe_or_says_why_not() {
     let (code, detail) = judge(THIN).expect_err("under the floor");
     assert_eq!(code, "BELOW_LIQUIDITY", "{detail}");
     assert!(
-        detail.contains("owner_fixed_10eok"),
+        detail.contains("owner_fixed_10eok")
+            && detail.contains(stock_strategy::universe::KR_UNIVERSE_RULE),
         "the floor read says what it is: {detail}"
     );
     let (code, detail) = judge(NO_VALUE).expect_err("no official traded value");

@@ -37,7 +37,7 @@ use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::kr_status::Designation;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
-use stock_strategy::universe::{UniverseVerdict, kr_universe};
+use stock_strategy::universe::{KR_UNIVERSE_RULE, UniverseVerdict, kr_universe};
 
 use stock_data::resample::session_interval;
 
@@ -187,8 +187,10 @@ impl UniverseGate {
         let cap = cap_as_of(inputs.refs, instrument, session, at_ns);
         let turnover = session_turnover(inputs.bars, inputs.values, instrument, session, at_ns);
         let floor = self.floor(inputs, session, at_ns);
+        // The gate's rule rides on every floor verdict (lead 46, 2026-10-12): a refusal in Shadow
+        // says which floors it was judged under.
         let floor_text = format!(
-            "floor {:.0} ({}, anchor {:?})",
+            "floor {:.0} ({}, anchor {:?}), rule {KR_UNIVERSE_RULE}",
             floor.floor.value_krw,
             floor.floor.basis.code(),
             floor.anchor
