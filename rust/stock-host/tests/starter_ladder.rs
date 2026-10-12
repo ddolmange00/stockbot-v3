@@ -252,6 +252,7 @@ fn facts(at: i64) -> InstrumentFacts {
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
         upper_limit: None,
+        score_inputs: Vec::new(),
     }
 }
 

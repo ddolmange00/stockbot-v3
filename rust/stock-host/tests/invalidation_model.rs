@@ -286,6 +286,7 @@ fn facts(at: i64, quote: Option<PreflightQuote>) -> InstrumentFacts {
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
         upper_limit: None,
+        score_inputs: Vec::new(),
     }
 }
 

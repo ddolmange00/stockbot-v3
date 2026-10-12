@@ -6157,6 +6157,9 @@ impl Runner {
             sizing: self.sizing_context(market, instrument, scale, now_ns),
             macro_window: self.macro_dial(market, now_ns),
             upper_limit: self.upper_limit(market, instrument, now_ns),
+            // STR-32 §0-2: no indicator producer is wired yet — every row is
+            // NOT_SUPPLIED, the card's coverage 0, grade B (the base risk).
+            score_inputs: Vec::new(),
         }
     }
 

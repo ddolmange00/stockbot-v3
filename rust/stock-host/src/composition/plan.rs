@@ -436,6 +436,7 @@ use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
 use stock_strategy::lifecycle::CandidateRegistry;
+use stock_strategy::playbook::score::{Grade as ScoreGrade, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
 use stock_strategy::registry::policy::{
     DiscoveryKind, DiscoveryRule, EntryArchetype, X_MODEL_TRANCHE,
@@ -773,6 +774,10 @@ pub struct InstrumentFacts {
     /// refuses one. `None` = not known (stamped `upper_limit_unknown` on a KR
     /// draft) or no fixed limit (US).
     pub upper_limit: Option<Price>,
+    /// The playbook score's indicator readings the runner states (STR-32
+    /// §0-2, `stock_strategy::playbook::score`), by indicator id; `None` = the
+    /// producer does not know. A row nobody states is `NOT_SUPPLIED` — never 0.
+    pub score_inputs: Vec<(&'static str, Option<Statistic>)>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -2699,8 +2704,37 @@ fn size(
     stop: Price,
     risk_bp: u32,
 ) -> Judged {
+    // STR-32 §0-2 (정민님 2026-10-13 03:2x): the playbook's grade picks one
+    // risk step of the base — A ×1.25 · B ×1 · C ×0.75 · D ×0.5 — and that is
+    // the only thing the score does to the size.
+    let card = playbook_card(entry, usable.facts);
+    let judged = size_tiered(entry, usable, input, base, stop, risk_bp, card.as_ref());
+    with_card(judged, card.as_ref())
+}
+
+/// [`size`] once the card's tier is known.
+fn size_tiered(
+    entry: &Prepared<'_>,
+    usable: &Usable<'_>,
+    input: &PlanInput<'_>,
+    base: i64,
+    stop: Price,
+    risk_bp: u32,
+    card: Option<&ScoreCard>,
+) -> Judged {
+    let risk_bp = tiered(card, risk_bp);
     if let Some((profile, cushion_ppm)) = entry.setup.as_ref().and_then(|setup| setup.profile) {
-        return size_profile_ladder(entry, usable, input, base, stop, &profile, cushion_ppm);
+        let loss_ppm = tiered(card, profile.loss_ppm());
+        return size_profile_ladder(
+            entry,
+            usable,
+            input,
+            base,
+            stop,
+            &profile,
+            cushion_ppm,
+            loss_ppm,
+        );
     }
     if entry.setup.as_ref().is_some_and(|setup| setup.ladder) {
         return size_setup_ladder(entry, usable, input, base, stop, risk_bp);
@@ -3072,6 +3106,7 @@ fn size_profile_ladder(
     stop: Price,
     profile: &LadderProfile,
     cushion_ppm: u32,
+    loss_ppm: u32,
 ) -> Judged {
     let refuse = |reason: NoTradeReason, condition: String| {
         Ok(Err(entry.refusal(Gate::Size, reason, condition)))
@@ -3130,7 +3165,9 @@ fn size_profile_ladder(
     }
     let atr = cushion * PPM / i128::from(cushion_ppm);
     let context = context_axes(facts)?;
-    let loss = base * i128::from(profile.loss_ppm()) / PPM;
+    // The profile's planned loss L, stepped by the playbook grade (§0-2:
+    // B = 4 % NAV, A 5 %, C 3 %, D 2 %).
+    let loss = base * i128::from(loss_ppm) / PPM;
     let frozen = coordinates.ladder_legs();
     let plan = match plan_profile_ladder_on(
         &ProfileLadderInput {
@@ -3258,6 +3295,77 @@ pub(super) fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
     let ask = i128::from(quote.ask().raw());
     (2 * BP * (ask - bid) > i128::from(MAX_SPREAD_BP) * (ask + bid))
         .then(|| format!("spread {bid}/{ask} is wider than {MAX_SPREAD_BP} bp of the mid"))
+}
+
+/// The draft's playbook score card (STR-32 §0-2): its setup pair's playbook
+/// scored on the runner's indicator readings; `None` for a draft without a
+/// pair, or a playbook §0-2 has no table for (PB-RET, PB-EVT — the base risk).
+fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<ScoreCard> {
+    let setup = entry.setup.as_ref()?;
+    let (code, timing) = *SETUP_TIMINGS.get(setup.catalog)?;
+    let playbook = stock_strategy::playbook::of_pair(code, timing)?;
+    let inputs: Vec<(&str, Option<f64>)> = facts
+        .score_inputs
+        .iter()
+        .map(|(id, value)| (*id, value.map(|value| value.0)))
+        .collect();
+    stock_strategy::playbook::score::score(playbook, &inputs)
+}
+
+/// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
+/// without a card. Rounds down, as the kernel.
+fn tiered(card: Option<&ScoreCard>, base: u32) -> u32 {
+    card.map_or(base, |card| {
+        u32::try_from(card.apply_tier(base)).unwrap_or(u32::MAX)
+    })
+}
+
+/// A sized request with its playbook card on the `CAPITAL_DECISION` link:
+/// `score_grade_<a|b|c|d>` = 1, `risk_tier_ppm`, `score_ppm` (absent without a
+/// known row), `score_coverage_ppm`, `score_coverage_low` = 1 under half
+/// coverage, and each known indicator's `score_f_<id>` (its normalized
+/// reading, ppm).
+fn with_card(judged: Judged, card: Option<&ScoreCard>) -> Judged {
+    let Some(card) = card else {
+        return judged;
+    };
+    judged.map(|result| {
+        result.map(|mut sized| {
+            card_record(card, &mut sized.evidence);
+            sized
+        })
+    })
+}
+
+fn card_record(card: &ScoreCard, evidence: &mut Vec<(Cow<'static, str>, i128, u8)>) {
+    let grade = match card.grade {
+        ScoreGrade::A => "score_grade_a",
+        ScoreGrade::B => "score_grade_b",
+        ScoreGrade::C => "score_grade_c",
+        ScoreGrade::D => "score_grade_d",
+    };
+    evidence.push((grade.into(), 1, 0));
+    evidence.push(("risk_tier_ppm".into(), i128::from(card.risk_tier_ppm), 6));
+    if let Some(score) = card.score_ppm {
+        evidence.push(("score_ppm".into(), i128::from(score), 6));
+    }
+    evidence.push((
+        "score_coverage_ppm".into(),
+        i128::from(card.coverage_ppm),
+        6,
+    ));
+    if card.coverage_low {
+        evidence.push(("score_coverage_low".into(), 1, 0));
+    }
+    for reading in &card.per_indicator {
+        if let Some(f_ppm) = reading.f_ppm {
+            evidence.push((
+                format!("score_f_{}", reading.id).into(),
+                i128::from(f_ppm),
+                6,
+            ));
+        }
+    }
 }
 
 /// Where a setup ladder's legs came from (STR-32 §2 `PB-PULL`): the legs the
@@ -4233,6 +4341,35 @@ fn starter_standing(
 /// with its lot's plan.
 #[allow(clippy::too_many_arguments)]
 fn size_starter(
+    entry: &Prepared<'_>,
+    starter: &StarterDraft,
+    usable: &Usable<'_>,
+    input: &PlanInput<'_>,
+    base: i64,
+    stop: Price,
+    risk_bp: u32,
+) -> Result<Result<StarterSized, Refusal>, PlanError> {
+    // STR-32 §0-2: the playbook grade's risk step, as [`size`].
+    let card = playbook_card(entry, usable.facts);
+    let sized = size_starter_tiered(
+        entry,
+        starter,
+        usable,
+        input,
+        base,
+        stop,
+        tiered(card.as_ref(), risk_bp),
+    )?;
+    Ok(sized.map(|mut result| {
+        if let Some(card) = &card {
+            card_record(card, &mut result.sized.evidence);
+        }
+        result
+    }))
+}
+
+/// [`size_starter`] at the tiered risk.
+fn size_starter_tiered(
     entry: &Prepared<'_>,
     starter: &StarterDraft,
     usable: &Usable<'_>,

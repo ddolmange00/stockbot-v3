@@ -436,6 +436,7 @@ fn facts(at: i64) -> InstrumentFacts {
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
         upper_limit: None,
+        score_inputs: Vec::new(),
     }
 }
 
@@ -3916,4 +3917,75 @@ fn the_chase_limit_is_capped_at_the_upper_limit() {
     assert_eq!(limit, 10_300);
     assert!(!capital.contains_key("limit_at_upper"));
     assert!(!capital.contains_key("upper_limit_unknown"));
+}
+
+/// STR-32 §0-2 (정민님 2026-10-13 03:2x): a setup draft's playbook grade picks
+/// one risk step of the base 50 bp — no multiplier chain. C2 T4 (PB-PULL),
+/// limit = E = 10,000, stop 9,500, risk 500:
+///
+/// ```text
+/// nothing supplied   coverage 0 → B (the base, coverage_low)  50 bp → 50,000 / 500 = 100
+/// every row at f = 1 score 1.0, coverage 1 → A          ⌊50 × 1.25⌋ = 62 bp → 62,000 / 500 = 124
+/// every row at f = 0 score 0,   coverage 1 → D          ⌊50 × 0.5⌋  = 25 bp → 25,000 / 500 =  50
+/// ```
+#[test]
+fn a_playbook_grade_steps_the_risk_once() {
+    let at = at_default();
+    let best: Vec<(&'static str, Option<Statistic>)> = vec![
+        ("zone_evidence_count", Some(Statistic(4.0))),
+        ("zone_timeframe_count", Some(Statistic(3.0))),
+        ("trend_d1_hh_hl", Some(Statistic(1.0))),
+        ("trend_w1_hh_hl", Some(Statistic(1.0))),
+        ("trend_sma50_slope_pct", Some(Statistic(5.0))),
+        ("pullback_volume_ratio", Some(Statistic(0.4))),
+        ("rs_3m_vs_market_pp", Some(Statistic(20.0))),
+        ("rs_3m_vs_sector_pp", Some(Statistic(10.0))),
+        ("next_resistance_r", Some(Statistic(3.0))),
+        ("regime_index_vs_sma200_pct", Some(Statistic(5.0))),
+    ];
+    let worst: Vec<(&'static str, Option<Statistic>)> = vec![
+        ("zone_evidence_count", Some(Statistic(1.0))),
+        ("zone_timeframe_count", Some(Statistic(1.0))),
+        ("trend_d1_hh_hl", Some(Statistic(0.0))),
+        ("trend_w1_hh_hl", Some(Statistic(0.0))),
+        ("trend_sma50_slope_pct", Some(Statistic(0.0))),
+        ("pullback_volume_ratio", Some(Statistic(1.0))),
+        ("rs_3m_vs_market_pp", Some(Statistic(0.0))),
+        ("rs_3m_vs_sector_pp", Some(Statistic(0.0))),
+        ("next_resistance_r", Some(Statistic(1.0))),
+        ("regime_index_vs_sma200_pct", Some(Statistic(-5.0))),
+    ];
+    let run = |inputs: &[(&'static str, Option<Statistic>)]| {
+        let mut case = setup_case(at);
+        case.add_id(
+            setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+            BASE_GEOMETRY,
+        );
+        case.facts("KRX:005930").score_inputs = inputs.to_vec();
+        let batch = case.ok();
+        let capital = numbers(capital_links(&batch)[0]);
+        (batch.plans[0].intents[0].qty().raw(), capital)
+    };
+
+    let (qty, capital) = run(&[]);
+    assert_eq!(qty, 100);
+    assert_eq!(capital["score_grade_b"], (1, 0));
+    assert_eq!(capital["score_coverage_low"], (1, 0));
+    assert_eq!(capital["risk_tier_ppm"], (1_000_000, 6));
+    assert!(!capital.contains_key("score_ppm"), "no known row, no score");
+
+    let (qty, capital) = run(&best);
+    assert_eq!(qty, 124);
+    assert_eq!(capital["score_grade_a"], (1, 0));
+    assert_eq!(capital["risk_tier_ppm"], (1_250_000, 6));
+    assert_eq!(capital["score_ppm"], (1_000_000, 6));
+    assert_eq!(capital["score_coverage_ppm"], (1_000_000, 6));
+    assert_eq!(capital["score_f_zone_evidence_count"], (1_000_000, 6));
+    assert!(!capital.contains_key("score_coverage_low"));
+
+    let (qty, capital) = run(&worst);
+    assert_eq!(qty, 50);
+    assert_eq!(capital["score_grade_d"], (1, 0));
+    assert_eq!(capital["risk_tier_ppm"], (500_000, 6));
+    assert_eq!(capital["score_ppm"], (0, 6));
 }
