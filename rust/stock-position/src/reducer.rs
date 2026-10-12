@@ -56,6 +56,8 @@ use stock_data::tick::round_to_market_tick;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Money, Price, Qty, RoundMode};
 
+use std::collections::BTreeSet;
+
 use crate::capital::SagaState;
 use crate::error::{Invariant, PositionError};
 use crate::event::{BrokerTruth, ExitReason, PositionEvent, ReconciledOrder};
@@ -114,7 +116,7 @@ pub fn reduce_position(
         next = reaped;
         intents.extend(reaps);
     }
-    let next = settle_protection(next);
+    let next = prune_unknown_buys(settle_protection(next), event);
     let rearmed = match event {
         PositionEvent::RungRearmed { tranche_idx, .. } => Some(*tranche_idx),
         _ => None,
@@ -312,7 +314,7 @@ fn apply_mechanical(
             ..
         } => on_cancel_ack(state, order_id, *released_qty),
         PositionEvent::CancelRejected { order_id, .. } => on_cancel_rejected(state, order_id),
-        PositionEvent::LostAck { .. } => on_lost_ack(state),
+        PositionEvent::LostAck { order_id, .. } => on_lost_ack(state, order_id.as_ref()),
         PositionEvent::Reconciled { broker_truth, .. } => {
             on_reconciled(state, broker_truth, ctx.tick_market())
         }
@@ -335,6 +337,52 @@ fn refuse_if_unknown(state: &PositionState) -> Result<(), PositionError> {
         ));
     }
     Ok(())
+}
+
+/// SB-50: no new buy while one of this lot's buys is unknown.
+fn refuse_if_unknown_buy(state: &PositionState) -> Result<(), PositionError> {
+    if state.has_unknown_buy() {
+        return Err(PositionError::InvariantViolated(
+            Invariant::UnknownBuyPending,
+        ));
+    }
+    Ok(())
+}
+
+/// SB-50: an unknown buy leaves the set once its order is no longer open
+/// (filled, cancelled, reaped) or a reconciliation names it, and the whole set
+/// goes when the lot freezes or closes — recovery then covers every order.
+fn prune_unknown_buys(next: PositionState, event: &PositionEvent) -> PositionState {
+    if !next.has_unknown_buy() {
+        return next;
+    }
+    if next.phase() == PositionPhase::UnknownRecovery || next.phase().is_terminal() {
+        return next.with_unknown_buys(BTreeSet::new());
+    }
+    let named: BTreeSet<&OrderId> = match event {
+        PositionEvent::Reconciled { broker_truth, .. } => broker_truth
+            .orders
+            .iter()
+            .map(|order| &order.order_id)
+            .collect(),
+        _ => BTreeSet::new(),
+    };
+    let kept: BTreeSet<OrderId> = next
+        .unknown_buys()
+        .iter()
+        .filter(|id| !named.contains(id))
+        .filter(|id| {
+            find_buy_order(&next, id)
+                .and_then(|at| buy_progress(&next, at).ok())
+                .is_some_and(|(status, _)| status.is_open())
+        })
+        .cloned()
+        .collect();
+    if &kept == next.unknown_buys() {
+        next
+    } else {
+        next.with_unknown_buys(kept)
+    }
 }
 
 /// Names the broker order a conservation refusal belongs to.
@@ -1017,6 +1065,7 @@ fn on_add_requested(
 ) -> Result<Mechanical, PositionError> {
     refuse_if_closed(state)?;
     refuse_if_unknown(state)?;
+    refuse_if_unknown_buy(state)?;
     if state.kill() == KillState::Engaged {
         return Err(PositionError::InvariantViolated(
             Invariant::KillNewRiskBlocked,
@@ -1201,6 +1250,7 @@ fn on_pyramid_requested(
 ) -> Result<Mechanical, PositionError> {
     refuse_if_closed(state)?;
     refuse_if_unknown(state)?;
+    refuse_if_unknown_buy(state)?;
     if state.kill() == KillState::Engaged {
         return Err(PositionError::InvariantViolated(
             Invariant::KillNewRiskBlocked,
@@ -1416,6 +1466,7 @@ fn on_rung_discarded(
 /// filled share, and never plans new risk under a kill.
 fn on_rung_rearmed(state: &PositionState, tranche_idx: usize) -> Result<Mechanical, PositionError> {
     refuse_if_closed(state)?;
+    refuse_if_unknown_buy(state)?;
     if !matches!(state.phase(), PositionPhase::Open | PositionPhase::Reducing) {
         return Err(PositionError::UnplannedAdd(format!(
             "a {} lot re-arms no leg",
@@ -1990,7 +2041,30 @@ fn on_fill(
 
 /// Broker truth was lost. The book freezes: no quantity change, no release, no
 /// intent. Only an **attributed** [`PositionEvent::Reconciled`] leaves it.
-fn on_lost_ack(state: &PositionState) -> Result<Mechanical, PositionError> {
+fn on_lost_ack(
+    state: &PositionState,
+    order_id: Option<&OrderId>,
+) -> Result<Mechanical, PositionError> {
+    // SB-50 (`STRATEGY.md` §14): a lost ack on one of this lot's open buys,
+    // while it holds confirmed shares, freezes nothing — the buy is marked
+    // unknown, its claim stays as it was, every sell up to the held shares
+    // stays possible and no new buy goes until the buy resolves. A sell's, a
+    // flat lot's or an unattributable lost ack freezes the lot as before.
+    if state.phase() != PositionPhase::UnknownRecovery
+        && !state.phase().is_terminal()
+        && state.qty().raw() > 0
+        && let Some(id) = order_id
+        && let Some(at) = find_buy_order(state, id)
+        && buy_progress(state, at)?.0.is_open()
+    {
+        let mut unknown = state.unknown_buys().clone();
+        unknown.insert(id.clone());
+        return Ok((
+            state.with_unknown_buys(unknown),
+            Vec::new(),
+            ReasonCode::AwaitingReconcile,
+        ));
+    }
     let reservation = if state
         .reservation()
         .saga()
@@ -2003,7 +2077,8 @@ fn on_lost_ack(state: &PositionState) -> Result<Mechanical, PositionError> {
     Ok((
         state
             .with_phase(PositionPhase::UnknownRecovery)
-            .with_reservation(reservation),
+            .with_reservation(reservation)
+            .with_unknown_buys(BTreeSet::new()),
         Vec::new(),
         ReasonCode::AwaitingReconcile,
     ))
