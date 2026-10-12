@@ -13,6 +13,7 @@
 //! | `SWING_SCENARIO_FACTORY_V1@1.0.0` | entry `trigger_level` · stop `base_low` · target `NONE` · expiry `queue_ttl_5_trading_days` | [`swing_v1`] |
 //! | `SWING_SCENARIO_FACTORY_V2@1.0.0` | entry `trigger_level` · stop `invalidation_hard_stop` · target `NONE` · expiry `queue_ttl_5_trading_days` | [`swing_v2`] |
 //! | `SETUP_SCENARIO_FACTORY_V1@1.0.0` | entry `setup_entry_line` · stop `invalidation_hard_stop` · target `NONE` · expiry `queue_ttl_5_trading_days` | [`setup_scenario`] |
+//! | `SETUP_SCENARIO_FACTORY_V2@1.0.0` | the same labels (`PB-MOM`: expiry = the anchor's session close) | [`v2::setup_scenario_v2`] (STR-32 playbooks) |
 //!
 //! Any other pin (`ACC_SCENARIO_FACTORY_V1` is Tier B: its review schedule is
 //! unbuilt) and any label the factory has no rule for are refused, never
@@ -179,8 +180,11 @@ use super::{CandidateRecord, ScenarioFacts};
 use crate::ir::{NormalizedCoordinates, NormalizedStrategyIr};
 use crate::policy_params::{PPM, position_policy_params};
 use crate::registry::policy::{
-    DiscoveryKind, DiscoveryRule, PolicyKind, SETUP_SCENARIO_FACTORY, X_MODEL_SCENARIO_FACTORY,
+    DiscoveryKind, DiscoveryRule, PolicyKind, SETUP_SCENARIO_FACTORY, SETUP_SCENARIO_FACTORY_V2,
+    X_MODEL_SCENARIO_FACTORY,
 };
+
+pub mod v2;
 
 /// Coordinate label: the breakout trigger (entry).
 pub const TRIGGER_LEVEL: &str = "trigger_level";
@@ -239,14 +243,18 @@ pub enum ScenarioFactory {
     /// `SETUP_SCENARIO_FACTORY_V1@1.0.0` ([`setup_scenario`],
     /// `plan/impl/STR-31-setups.md` §3).
     SetupV1,
+    /// `SETUP_SCENARIO_FACTORY_V2@1.0.0` ([`v2::setup_scenario_v2`],
+    /// `plan/impl/STR-32-playbooks.md` §2): the playbook scenario.
+    SetupV2,
 }
 
 impl ScenarioFactory {
     /// Every factory with a producer.
-    pub const ALL: [ScenarioFactory; 3] = [
+    pub const ALL: [ScenarioFactory; 4] = [
         ScenarioFactory::SwingV1,
         ScenarioFactory::SwingV2,
         ScenarioFactory::SetupV1,
+        ScenarioFactory::SetupV2,
     ];
 
     /// The policy id a package pins.
@@ -255,20 +263,21 @@ impl ScenarioFactory {
             Self::SwingV1 => "SWING_SCENARIO_FACTORY_V1",
             Self::SwingV2 => X_MODEL_SCENARIO_FACTORY,
             Self::SetupV1 => SETUP_SCENARIO_FACTORY,
+            Self::SetupV2 => SETUP_SCENARIO_FACTORY_V2,
         }
     }
 
     /// The one version the producer implements.
     pub const fn version(self) -> &'static str {
         match self {
-            Self::SwingV1 | Self::SwingV2 | Self::SetupV1 => "1.0.0",
+            Self::SwingV1 | Self::SwingV2 | Self::SetupV1 | Self::SetupV2 => "1.0.0",
         }
     }
 
     /// Whether the factory states the §4-1 invalidation model: its stop is the
     /// hard stop `H` and its structure floor the invalidation line `X`.
     pub const fn is_invalidation_model(self) -> bool {
-        matches!(self, Self::SwingV2 | Self::SetupV1)
+        matches!(self, Self::SwingV2 | Self::SetupV1 | Self::SetupV2)
     }
 
     /// `ID@VERSION`, the spelling of [`crate::registry::policy::PolicyRef::pin`].
@@ -539,6 +548,17 @@ pub enum FactoryRefusal {
         "the calendar does not know every day up to the 5th trading day after the creation at {created_at_ns}"
     )]
     CalendarUnknown { created_at_ns: i64 },
+    /// V2: the input's source is not the one the playbook reads (a momentum
+    /// anchor on a setup package, a setup pair on a `PB-MOM` scenario, a
+    /// non-breakout pair after a breakout).
+    #[error("the factory V2 input does not fit: {reason}")]
+    V2SourceMismatch { reason: &'static str },
+    /// V2: the pair's playbook has no V2 variant (`PB-EVT` keeps V1).
+    #[error("playbook {playbook} has no SETUP_SCENARIO_FACTORY_V2 variant")]
+    UnsupportedPlaybook { playbook: &'static str },
+    /// V2 `PB-MOM`: the anchor was observed at or after its session's close.
+    #[error("the momentum anchor observed at {observed_at_ns} is past its session")]
+    MomAnchorStale { observed_at_ns: i64 },
     /// A `stock-data` kernel refused.
     #[error("kernel refused: {0}")]
     Kernel(#[from] KernelError),
@@ -566,6 +586,9 @@ impl FactoryRefusal {
             Self::SetupNotLive { .. } => "SETUP_NOT_LIVE",
             Self::StopTooWide { .. } => "STOP_TOO_WIDE",
             Self::CalendarUnknown { .. } => "CALENDAR_UNKNOWN",
+            Self::V2SourceMismatch { .. } => "V2_SOURCE_MISMATCH",
+            Self::UnsupportedPlaybook { .. } => "UNSUPPORTED_PLAYBOOK",
+            Self::MomAnchorStale { .. } => "MOM_ANCHOR_STALE",
             Self::Kernel(_) => "KERNEL_REFUSED",
         }
     }
@@ -723,7 +746,7 @@ pub fn swing_scenario_at(
     match ScenarioFactory::of(ir)? {
         ScenarioFactory::SwingV1 => swing_v1_at(ir, scenario_id, created_at_ns, inputs, calendar),
         ScenarioFactory::SwingV2 => swing_v2_at(ir, scenario_id, created_at_ns, inputs, calendar),
-        factory @ ScenarioFactory::SetupV1 => {
+        factory @ (ScenarioFactory::SetupV1 | ScenarioFactory::SetupV2) => {
             Err(FactoryRefusal::UnsupportedFactory { pin: factory.pin() })
         }
     }

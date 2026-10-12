@@ -141,9 +141,18 @@ pub fn of_pair(setup: &str, timing: Timing) -> Option<Playbook> {
         | "D3_DOWNTREND_SUPPORT_LADDER"
         | "E3_CRR_RECLAIM"
         | "E4_RSI2_OVERSOLD" => Playbook::Pull,
-        "A1_52W_HIGH" | "A2_BOX_BREAKOUT" | "A3_CUP_HANDLE" | "A3_VCP" | "A3_DOUBLE_BOTTOM"
-        | "A3_FLAT_BASE" | "A4_TIGHT_AFTER_MOVE" | "A5_HIGH_TIGHT_FLAG" | "A6_DONCHIAN_20"
-        | "A7_DONCHIAN_55" | "A8_STAGE2_WEEKLY" | "A9_CONVERGING_LINES" => Playbook::Brk,
+        "A1_52W_HIGH"
+        | "A2_BOX_BREAKOUT"
+        | "A3_CUP_HANDLE"
+        | "A3_VCP"
+        | "A3_DOUBLE_BOTTOM"
+        | "A3_FLAT_BASE"
+        | "A4_TIGHT_AFTER_MOVE"
+        | "A5_HIGH_TIGHT_FLAG"
+        | "A6_DONCHIAN_20"
+        | "A7_DONCHIAN_55"
+        | "A8_STAGE2_WEEKLY"
+        | "A9_CONVERGING_LINES" => Playbook::Brk,
         "B1_PIVOT_RETEST" | "B2_FLIP_RETEST" => Playbook::Ret,
         "E1_SPRING" | "E2_FAILED_BREAKDOWN" => Playbook::Rev,
         "F1_EPISODIC_PIVOT" | "F2_POST_GAP_PULLBACK" | "F3_GAPDOWN_RECLAIM" => Playbook::Evt,
@@ -165,7 +174,11 @@ mod tests {
             let playbook = of_pair(setup, timing);
             assert!(playbook.is_some(), "{setup} {timing:?}");
             assert_ne!(playbook, Some(Playbook::Mom), "{setup}: Mom has no pair");
-            assert_ne!(playbook, Some(Playbook::BrkPb), "{setup}: BrkPb is reached, not given");
+            assert_ne!(
+                playbook,
+                Some(Playbook::BrkPb),
+                "{setup}: BrkPb is reached, not given"
+            );
         }
     }
 
@@ -182,14 +195,26 @@ mod tests {
             of_pair("A5_HIGH_TIGHT_FLAG", Timing::CloseConfirm),
             Some(Playbook::Brk)
         );
-        assert_eq!(of_pair("B2_FLIP_RETEST", Timing::LimitAtLine), Some(Playbook::Ret));
-        assert_eq!(of_pair("E1_SPRING", Timing::CloseConfirm), Some(Playbook::Rev));
+        assert_eq!(
+            of_pair("B2_FLIP_RETEST", Timing::LimitAtLine),
+            Some(Playbook::Ret)
+        );
+        assert_eq!(
+            of_pair("E1_SPRING", Timing::CloseConfirm),
+            Some(Playbook::Rev)
+        );
         assert_eq!(
             of_pair("D3_DOWNTREND_SUPPORT_LADDER", Timing::LimitAtLine),
             Some(Playbook::Pull)
         );
-        assert_eq!(of_pair("E3_CRR_RECLAIM", Timing::AtClose), Some(Playbook::Pull));
-        assert_eq!(of_pair("F1_EPISODIC_PIVOT", Timing::OpenRange), Some(Playbook::Evt));
+        assert_eq!(
+            of_pair("E3_CRR_RECLAIM", Timing::AtClose),
+            Some(Playbook::Pull)
+        );
+        assert_eq!(
+            of_pair("F1_EPISODIC_PIVOT", Timing::OpenRange),
+            Some(Playbook::Evt)
+        );
         assert_eq!(Playbook::Evt.variant(), None);
         assert_eq!(Playbook::Mom.variant(), Some(Variant::Mom));
     }

@@ -1,0 +1,744 @@
+//! `SETUP_SCENARIO_FACTORY_V2@1.0.0` (`plan/impl/STR-32-playbooks.md` §2, §0-1):
+//! the playbook scenario of one setup candidate — or of an intraday momentum
+//! candidate (`PB-MOM`, STR-32 §3) — with its invalidation line on the nearest
+//! structural evidence band and, for a laddered pullback, its legs on evidence
+//! bands (`STRUCTURE.CONFLUENCE`, the level engine of STR-32 §1-1).
+//!
+//! The steps of `SETUP_SCENARIO_FACTORY_V1` hold unless the table says
+//! otherwise (pin, labels, cushion, calendar, pair, scale, `E` on the tick
+//! grid by timing, `H = X − cushion × ATR`, the width cap of the pair):
+//!
+//! | step | rule |
+//! |---|---|
+//! | playbook | the pair's ([`crate::playbook::of_pair`]); a pair after its confirmed breakout ([`SetupStage::AfterBreakout`]) is `PB-BRK-PB`; a [`V2Source::Momentum`] input is `PB-MOM`. `PB-EVT` pairs have no V2 variant (`UNSUPPORTED_PLAYBOOK`) |
+//! | `X` by variant | `PULL`, `BRK`: the **band rule** below over the pair's `X` · `BRK-PB`: `(E − 0.5 ATR) × (1 − b)` — the breakout band's low under the buffer · `RET`: `E × (1 − b)` — an M15 close under the level · `REV`: the pair's `X` (the spring or breakdown low) · `MOM`: the anchor's invalidation (the M3 swing low or VWAP − buffer) |
+//! | band rule (정민님 2026-10-13 03:2x, SB-44) | of the support bands of `STRUCTURE.CONFLUENCE` that are not `BROKEN` and lie strictly between the pair's `X` and `E` (`lo > X`, `hi < E`), the deepest whose `lo × (1 − b)` gives a hard stop within the pair's width cap: `X = lo × (1 − b)` on the tick grid, down. No band, or none within the cap: the pair's `X` ([`XSource::Setup`]) — the setup geometry, as V1 |
+//! | `H` | `X − cushion × ATR` — the D1 ATR, `MOM` the anchor's `stop_atr` |
+//! | width | `E − H` above the pair's cap of `E` is `STOP_TOO_WIDE` (kept: 정민님 2026-10-13 03:2x "상한 유지 + X 정의 고침") |
+//! | stale, reach | **recorded, not refused** (정민님 2026-10-13 03:0x): [`PlaybookScenario::stale_breakout`], [`PlaybookScenario::entry_unreachable`]; the chase cap stops the order |
+//! | legs (`PULL`, T4 only) | [`pick_legs`] between `X` and `E` (module doc there) |
+//! | expiry | the 5th trading day as V1; `MOM` the anchor's session close |
+//!
+//! `b` = the package's `invalidation_confirm_buffer_bps`. Every price is on
+//! the lane's scale (the ATR's) and the market's tick grid.
+
+use stock_data::calendar::MarketCalendar;
+use stock_data::error::KernelError;
+use stock_data::indicators::AtrValue;
+use stock_data::screen::setups::{Timing, fact_id};
+use stock_data::structure::breakout::breakout_is_stale;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Fixed, Price, RoundMode};
+
+use super::{
+    FactoryRefusal, FloorSource, INVALIDATION_HARD_STOP, SETUP_ENTRY_LINE, ScenarioFactory,
+    SetupInputs, SwingProvenance, SwingScenario, coordinate_labels, entry_unreachable, hard_stop,
+    live_pair, on_lane_tick, positive, queue_expiry, scenario_id,
+};
+use crate::ir::NormalizedStrategyIr;
+use crate::lifecycle::{CandidateRecord, ScenarioFacts};
+use crate::playbook::{Playbook, Variant, of_pair};
+use crate::policy_params::{PPM, position_policy_params};
+use crate::registry::policy::{DiscoveryKind, DiscoveryRule};
+
+/// Basis points per unit.
+const BP: i128 = 10_000;
+
+/// `BRK-PB`: half the breakout band below the pivot, in ATR (STR-32 §2 "돌파
+/// 구간(피벗 ± 0.5 ATR)").
+pub const BRK_PB_BAND_ATR_PPM: u32 = 500_000;
+
+/// The narrowest gap between two legs, and between a leg and `E`, in D1 ATR
+/// (STR-32 §2 `min_leg_gap_atr`; the C3 profile's 0.5, design 15891514 §1:
+/// legs closer than this fill together).
+pub const MIN_LEG_GAP_ATR_PPM: u32 = 500_000;
+
+/// A level-engine band's state (`STRUCTURE.CONFLUENCE` `*_state`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandState {
+    /// `UNTESTED`.
+    Untested,
+    /// `TESTED`.
+    Tested,
+    /// `BROKEN`: closed through on its TF beyond the buffer — never a leg or `X`.
+    Broken,
+    /// `FLIPPED`: a broken resistance retested as support.
+    Flipped,
+}
+
+impl BandState {
+    /// The fact's code; `None` for another spelling.
+    pub fn parse(code: &str) -> Option<BandState> {
+        Some(match code {
+            "UNTESTED" => BandState::Untested,
+            "TESTED" => BandState::Tested,
+            "BROKEN" => BandState::Broken,
+            "FLIPPED" => BandState::Flipped,
+            _ => return None,
+        })
+    }
+}
+
+/// One support band of `STRUCTURE.CONFLUENCE` (`sup<k>_*`, af 221b3f23).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LevelBand {
+    /// `k` of `sup<k>_*` (1 = nearest under the anchor).
+    pub k: u8,
+    /// `sup<k>_lo`.
+    pub lo: Price,
+    /// `sup<k>_hi`.
+    pub hi: Price,
+    /// `sup<k>_strength`, raw at scale 3 (display and ordering only until the
+    /// forward measurement; here: which band of a range is the leg).
+    pub strength: i64,
+    /// `sup<k>_evidence_n`.
+    pub evidence_n: u32,
+    /// `sup<k>_state`.
+    pub state: BandState,
+    /// `sup<k>_tfs` (`W1+D1+H1`).
+    pub tfs: String,
+}
+
+/// What the level engine states for the instrument at the decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LevelInput {
+    /// No `STRUCTURE.CONFLUENCE` fact readable — "사실 없음" (STR-32 WP3):
+    /// the setup geometry, stamped [`FallbackReason::NoConfluenceFact`].
+    Absent,
+    /// The fact: its support bands under `conf_anchor`, nearest first. An
+    /// empty list is a fact that found no band — "구간 없음".
+    Bands(Vec<LevelBand>),
+}
+
+/// `PB-MOM`'s entry anchor (02's discovery side, STR-32 §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MomEntry {
+    /// The first M1 close over the complete five-minute opening range's high.
+    OrbHigh,
+    /// The M1 close that crossed over the session VWAP holding the prior low.
+    VwapReclaim,
+}
+
+/// `PB-MOM`'s invalidation anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MomStop {
+    /// The latest confirmed M3 swing low.
+    M3SwingLow,
+    /// The session VWAP under the package's buffer.
+    VwapBuffer,
+}
+
+/// The anchor of a `PB-MOM` candidate, as its trigger bar decided it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MomentumAnchor {
+    /// Which entry.
+    pub entry_kind: MomEntry,
+    /// The entry line (rounded up onto the tick grid here).
+    pub entry: Price,
+    /// Which invalidation.
+    pub stop_kind: MomStop,
+    /// `X`, the buffer already applied by the producer (down onto the grid here).
+    pub invalidation: Price,
+    /// The ATR the cushion is measured in (the package's intraday TF).
+    pub stop_atr: AtrValue,
+    /// The trigger bar's completion (PIT).
+    pub observed_at_ns: i64,
+    /// The session's close: an unfilled `PB-MOM` scenario expires there.
+    pub session_close_ns: i64,
+}
+
+/// A setup pair's stage: its first playbook, or `PB-BRK-PB` once the D1 close
+/// confirmed its breakout (the scan's decision).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupStage {
+    /// The pair's own playbook.
+    First,
+    /// A `PB-BRK` pair after a D1 close over its pivot.
+    AfterBreakout,
+}
+
+/// Where the scenario's lines come from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum V2Source {
+    /// A live `STRUCTURE.SETUPS` pair, as V1 reads it.
+    Setup {
+        /// The pair's published `E`, before rounding.
+        entry: Price,
+        /// The pair's published `X`, before rounding.
+        invalidation: Price,
+        /// `<id>__detected_at_ns`.
+        detected_at_ns: i64,
+        /// The pair's timing.
+        timing: Timing,
+        /// The pair's stage.
+        stage: SetupStage,
+    },
+    /// A `PB-MOM` candidate's anchor.
+    Momentum(MomentumAnchor),
+}
+
+/// Everything [`setup_scenario_v2`] reads besides the IR, the candidate and
+/// the calendar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct V2Inputs {
+    /// The instrument's market.
+    pub market: MarketId,
+    /// The latest completed price-TF close, on the lane's scale.
+    pub last_price: Price,
+    /// D1 ATR14 on the lane's scale.
+    pub atr_14: AtrValue,
+    /// The lines' source.
+    pub source: V2Source,
+    /// The level engine's bands.
+    pub levels: LevelInput,
+}
+
+/// Where `X` came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XSource {
+    /// The pair's own `X` (no band, or none within the cap; `REV` always).
+    Setup,
+    /// The support band `sup<k>` under the buffer.
+    Band { k: u8 },
+    /// `RET`: the level under the buffer.
+    Level,
+    /// `BRK-PB`: the breakout band's low under the buffer.
+    BreakoutBand,
+    /// `MOM`: the anchor's invalidation.
+    Momentum(MomStop),
+}
+
+impl XSource {
+    /// Stable code, the provenance's and decision rows' spelling.
+    pub fn code(self) -> String {
+        match self {
+            XSource::Setup => "SETUP".to_owned(),
+            XSource::Band { k } => format!("BAND_SUP{k}"),
+            XSource::Level => "LEVEL".to_owned(),
+            XSource::BreakoutBand => "BREAKOUT_BAND".to_owned(),
+            XSource::Momentum(MomStop::M3SwingLow) => "MOM_M3_SWING_LOW".to_owned(),
+            XSource::Momentum(MomStop::VwapBuffer) => "MOM_VWAP_BUFFER".to_owned(),
+        }
+    }
+}
+
+/// Why a laddered pullback's legs are the setup geometry (`ladder_levels_fallback`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FallbackReason {
+    /// No `STRUCTURE.CONFLUENCE` fact — "사실 없음".
+    NoConfluenceFact,
+    /// The fact holds no usable band between `X` and `E` — "구간 없음".
+    NoBandInRange,
+}
+
+impl FallbackReason {
+    /// Stable code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            FallbackReason::NoConfluenceFact => "NO_CONFLUENCE_FACT",
+            FallbackReason::NoBandInRange => "NO_BAND_IN_RANGE",
+        }
+    }
+}
+
+/// A laddered pullback's legs below `E` (leg 1 is `E` itself).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LegPlan {
+    /// Legs 2 (and 3) on evidence bands, strictly descending, each strictly
+    /// between `X` and `E`: `(price, k)` with `k` the band's `sup<k>`.
+    Bands(Vec<(Price, u8)>),
+    /// The setup geometry (`plan_setup_ladder`'s `⌊(E + X)/2⌋`,
+    /// `⌊X + (E − X)/4⌋`), and why.
+    Fallback(FallbackReason),
+}
+
+/// A V2 scenario and how it was reached.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlaybookScenario {
+    /// The facts and V1-shaped provenance (`E`, `H`, `structure_floor` = `X`).
+    pub scenario: SwingScenario,
+    /// The playbook.
+    pub playbook: Playbook,
+    /// The variant that drew it.
+    pub variant: Variant,
+    /// Where `X` came from.
+    pub x_source: XSource,
+    /// The last price was more than 10 % over `E` (recorded, not refused).
+    pub stale_breakout: bool,
+    /// `E` lay beyond the reach horizon below the last price (recorded, not refused).
+    pub entry_unreachable: bool,
+    /// `PULL` on T4: the legs; `None` for every other scenario.
+    pub legs: Option<LegPlan>,
+}
+
+/// `SETUP_SCENARIO_FACTORY_V2@1.0.0` (module doc) for `candidate`.
+pub fn setup_scenario_v2(
+    ir: &NormalizedStrategyIr,
+    candidate: &CandidateRecord,
+    inputs: &V2Inputs,
+    calendar: &dyn MarketCalendar,
+) -> Result<PlaybookScenario, FactoryRefusal> {
+    let id = candidate.id();
+    let created = candidate.created();
+    v2_facts(
+        ir,
+        id.structural_scope(),
+        scenario_id(id),
+        created.decision_at_ns(),
+        Some(created.occurred_at_ns()),
+        inputs,
+        calendar,
+    )
+}
+
+/// [`setup_scenario_v2`] for a scenario no candidate record names (as
+/// [`super::setup_scenario_at`]).
+pub fn setup_scenario_v2_at(
+    ir: &NormalizedStrategyIr,
+    structural_scope: &str,
+    scenario_id: String,
+    created_at_ns: i64,
+    inputs: &V2Inputs,
+    calendar: &dyn MarketCalendar,
+) -> Result<PlaybookScenario, FactoryRefusal> {
+    v2_facts(
+        ir,
+        structural_scope,
+        scenario_id,
+        created_at_ns,
+        None,
+        inputs,
+        calendar,
+    )
+}
+
+/// The lines a variant starts from, before the band rule.
+struct Lines {
+    playbook: Playbook,
+    variant: Variant,
+    /// `E` on the tick grid and the lane's scale.
+    entry: Price,
+    /// The published `X` (the pair's or the anchor's), before rounding.
+    published_x: Price,
+    /// The published `E`, before rounding.
+    published_e: Price,
+    /// The fact id the provenance names.
+    detector: String,
+    /// `(setup, timing)` of a setup pair; the width cap and legs read it.
+    pair: Option<(&'static str, Timing)>,
+}
+
+fn v2_facts(
+    ir: &NormalizedStrategyIr,
+    structural_scope: &str,
+    scenario_id: String,
+    created_at_ns: i64,
+    detection: Option<i64>,
+    inputs: &V2Inputs,
+    calendar: &dyn MarketCalendar,
+) -> Result<PlaybookScenario, FactoryRefusal> {
+    let factory = ScenarioFactory::of(ir)?;
+    if factory != ScenarioFactory::SetupV2 {
+        return Err(FactoryRefusal::UnsupportedFactory { pin: factory.pin() });
+    }
+    coordinate_labels(
+        &ir.scenario.coordinates,
+        SETUP_ENTRY_LINE,
+        INVALIDATION_HARD_STOP,
+    )?;
+    let Ok(params) = position_policy_params(ir) else {
+        return Err(FactoryRefusal::NoHardStopCushion);
+    };
+    let model = params
+        .invalidation_model()
+        .ok_or(FactoryRefusal::NoHardStopCushion)?;
+    let cushion_ppm = model.hard_stop_cushion_atr_ppm();
+    let buffer_bps = model.invalidation_confirm_buffer_bps();
+    if calendar.market() != inputs.market {
+        return Err(FactoryRefusal::CalendarMarketMismatch {
+            instrument: inputs.market,
+            calendar: calendar.market(),
+        });
+    }
+    let lane = inputs.atr_14.price_scale();
+    if inputs.last_price.scale() != lane {
+        return Err(FactoryRefusal::MixedScale {
+            field: "last_price",
+            expected: lane,
+            found: inputs.last_price.scale(),
+        });
+    }
+    positive("last_price", inputs.last_price)?;
+    let lines = lines(ir, structural_scope, detection, inputs, lane)?;
+    let cap_ppm = match lines.pair {
+        Some((setup, timing)) => params.stop_width_cap_ppm_for(setup, timing, inputs.market),
+        None => Some(model.stop_width_cap_ppm()),
+    }
+    .ok_or(FactoryRefusal::NoHardStopCushion)?;
+    let entry = lines.entry;
+    let stop_atr = match &inputs.source {
+        V2Source::Momentum(anchor) => anchor.stop_atr,
+        V2Source::Setup { .. } => inputs.atr_14,
+    };
+    let within_cap = |x: Price| -> Result<Option<(Price, Price)>, FactoryRefusal> {
+        let (stop, cushion) = hard_stop(inputs.market, x, stop_atr, cushion_ppm)?;
+        let width = i128::from(entry.raw()) - i128::from(stop.raw());
+        Ok(
+            (width * i128::from(PPM) <= i128::from(cap_ppm) * i128::from(entry.raw()))
+                .then_some((stop, cushion)),
+        )
+    };
+    // X by variant (module doc).
+    let setup_x = on_lane_tick(
+        inputs.market,
+        lines.published_x,
+        RoundMode::Down,
+        lane,
+        "invalidation",
+    )?;
+    let (x, x_source) = match lines.variant {
+        Variant::Pull | Variant::Brk => {
+            band_x(inputs, entry, setup_x, buffer_bps, lane, &within_cap)?
+        }
+        Variant::BrkPb => {
+            let half = AtrValue::new(
+                f64::from(BRK_PB_BAND_ATR_PPM) / f64::from(PPM) * inputs.atr_14.stat(),
+                lane,
+            )?
+            .to_price_delta(RoundMode::Up)?;
+            let low = Fixed::new(entry.raw() - half.raw(), lane).map_err(KernelError::from)?;
+            (
+                under_buffer(inputs.market, low, buffer_bps, lane)?,
+                XSource::BreakoutBand,
+            )
+        }
+        Variant::Ret => (
+            under_buffer(inputs.market, entry, buffer_bps, lane)?,
+            XSource::Level,
+        ),
+        Variant::Rev => (setup_x, XSource::Setup),
+        Variant::Mom => match &inputs.source {
+            V2Source::Momentum(anchor) => (setup_x, XSource::Momentum(anchor.stop_kind)),
+            V2Source::Setup { .. } => {
+                return Err(FactoryRefusal::V2SourceMismatch {
+                    reason: "a MOM scenario reads a momentum anchor",
+                });
+            }
+        },
+    };
+    if x.raw() <= 0 {
+        return Err(FactoryRefusal::NoInvalidationStructure {
+            reason: "the invalidation line is not above zero",
+        });
+    }
+    if x.raw() >= entry.raw() {
+        return Err(FactoryRefusal::NoInvalidationStructure {
+            reason: "the invalidation line is not below the entry",
+        });
+    }
+    let (stop, cushion) = hard_stop(inputs.market, x, stop_atr, cushion_ppm)?;
+    let width = i128::from(entry.raw()) - i128::from(stop.raw());
+    if width * i128::from(PPM) > i128::from(cap_ppm) * i128::from(entry.raw()) {
+        return Err(FactoryRefusal::StopTooWide {
+            entry,
+            hard_stop: stop,
+            cap_ppm,
+        });
+    }
+    // 정민님 2026-10-13 03:0x: stale and reach are records, never refusals.
+    let stale_breakout = breakout_is_stale(inputs.last_price, entry)?;
+    let unreachable = entry_unreachable(inputs.last_price, entry, inputs.atr_14)?;
+    let expiry_at_ns = match &inputs.source {
+        V2Source::Momentum(anchor) => anchor.session_close_ns,
+        V2Source::Setup { .. } => queue_expiry(calendar, created_at_ns)?,
+    };
+    let legs = match (lines.variant, lines.pair) {
+        (Variant::Pull, Some((_, Timing::LimitAtLine))) => Some(pick_legs(
+            inputs.market,
+            entry,
+            x,
+            &inputs.levels,
+            inputs.atr_14,
+            lane,
+        )?),
+        _ => None,
+    };
+    Ok(PlaybookScenario {
+        scenario: SwingScenario {
+            facts: ScenarioFacts {
+                scenario_id,
+                entry_price: entry,
+                stop_price: Some(stop),
+                target_price: None,
+                expiry_at_ns,
+                structure_floor: Some(x),
+            },
+            provenance: SwingProvenance {
+                factory,
+                breakout_level: lines.published_e,
+                breakout_detector: lines.detector,
+                detector_base_low: Some(lines.published_x),
+                floor: x,
+                floor_source: FloorSource::SetupInvalidation,
+                support_zone: match x_source {
+                    XSource::Band { k } => band_tfs(&inputs.levels, k),
+                    _ => String::new(),
+                },
+                atr_floor_widened: false,
+                hard_stop_cushion: Some(cushion),
+            },
+        },
+        playbook: lines.playbook,
+        variant: lines.variant,
+        x_source,
+        stale_breakout,
+        entry_unreachable: unreachable,
+        legs,
+    })
+}
+
+/// The playbook, variant and entry line of the input (module doc, step
+/// "playbook").
+fn lines(
+    ir: &NormalizedStrategyIr,
+    structural_scope: &str,
+    detection: Option<i64>,
+    inputs: &V2Inputs,
+    lane: u8,
+) -> Result<Lines, FactoryRefusal> {
+    match &inputs.source {
+        V2Source::Setup {
+            entry,
+            invalidation,
+            detected_at_ns,
+            timing,
+            stage,
+        } => {
+            let v1 = SetupInputs {
+                market: inputs.market,
+                last_price: inputs.last_price,
+                entry: *entry,
+                invalidation: *invalidation,
+                detected_at_ns: *detected_at_ns,
+                timing: *timing,
+                atr_14: inputs.atr_14,
+            };
+            let (setup, timing) = live_pair(ir, structural_scope, detection, &v1)?;
+            let first = of_pair(setup, timing).ok_or(FactoryRefusal::SetupNotLive {
+                reason: "the pair has no playbook",
+            })?;
+            let playbook = match (first, stage) {
+                (Playbook::Brk, SetupStage::AfterBreakout) => Playbook::BrkPb,
+                (_, SetupStage::AfterBreakout) => {
+                    return Err(FactoryRefusal::V2SourceMismatch {
+                        reason: "only a PB-BRK pair moves to PB-BRK-PB",
+                    });
+                }
+                (playbook, SetupStage::First) => playbook,
+            };
+            let variant = playbook
+                .variant()
+                .ok_or(FactoryRefusal::UnsupportedPlaybook {
+                    playbook: playbook.code(),
+                })?;
+            let mode = if timing == Timing::LimitAtLine {
+                RoundMode::Down
+            } else {
+                RoundMode::Up
+            };
+            let rounded = on_lane_tick(inputs.market, *entry, mode, lane, "entry")?;
+            if rounded.raw() <= 0 {
+                return Err(FactoryRefusal::DegenerateEntry {
+                    breakout_level: *entry,
+                });
+            }
+            if invalidation.raw() <= 0 {
+                return Err(FactoryRefusal::NoInvalidationStructure {
+                    reason: "the invalidation line is not above zero",
+                });
+            }
+            Ok(Lines {
+                playbook,
+                variant,
+                entry: rounded,
+                published_x: *invalidation,
+                published_e: *entry,
+                detector: fact_id(setup, timing),
+                pair: Some((setup, timing)),
+            })
+        }
+        V2Source::Momentum(anchor) => {
+            let setup_rule = ir
+                .discovery
+                .policy_ref
+                .as_ref()
+                .and_then(DiscoveryRule::of)
+                .is_some_and(|rule| rule.kind() == DiscoveryKind::Setups);
+            if setup_rule {
+                return Err(FactoryRefusal::V2SourceMismatch {
+                    reason: "a setup package reads a setup pair, not a momentum anchor",
+                });
+            }
+            positive("momentum entry", anchor.entry)?;
+            // An anchor of a closed session cannot be entered on.
+            if anchor.observed_at_ns >= anchor.session_close_ns {
+                return Err(FactoryRefusal::MomAnchorStale {
+                    observed_at_ns: anchor.observed_at_ns,
+                });
+            }
+            if anchor.stop_atr.price_scale() != lane {
+                return Err(FactoryRefusal::MixedScale {
+                    field: "stop_atr",
+                    expected: lane,
+                    found: anchor.stop_atr.price_scale(),
+                });
+            }
+            let rounded = on_lane_tick(inputs.market, anchor.entry, RoundMode::Up, lane, "entry")?;
+            if rounded.raw() <= 0 {
+                return Err(FactoryRefusal::DegenerateEntry {
+                    breakout_level: anchor.entry,
+                });
+            }
+            if anchor.invalidation.raw() <= 0 {
+                return Err(FactoryRefusal::NoInvalidationStructure {
+                    reason: "the invalidation line is not above zero",
+                });
+            }
+            Ok(Lines {
+                playbook: Playbook::Mom,
+                variant: Variant::Mom,
+                entry: rounded,
+                published_x: anchor.invalidation,
+                published_e: anchor.entry,
+                detector: match anchor.entry_kind {
+                    MomEntry::OrbHigh => "mom_orb_high".to_owned(),
+                    MomEntry::VwapReclaim => "mom_vwap_reclaim".to_owned(),
+                },
+                pair: None,
+            })
+        }
+    }
+}
+
+/// `price × (1 − b)` on the tick grid, down, on the lane's scale.
+fn under_buffer(
+    market: MarketId,
+    price: Price,
+    buffer_bps: u32,
+    lane: u8,
+) -> Result<Price, FactoryRefusal> {
+    let raw = i128::from(price.raw()) * (BP - i128::from(buffer_bps)) / BP;
+    let raw = i64::try_from(raw).map_err(|_| KernelError::Overflow)?;
+    let scaled = Fixed::new(raw, price.scale()).map_err(KernelError::from)?;
+    on_lane_tick(market, scaled, RoundMode::Down, lane, "invalidation")
+}
+
+/// The usable support bands strictly between `x` and `entry`, deepest first,
+/// as `(lo, hi, band)` on the tick grid and the lane's scale.
+fn usable_bands<'b>(
+    market: MarketId,
+    bands: &'b [LevelBand],
+    x: Price,
+    entry: Price,
+    lane: u8,
+) -> Result<Vec<(Price, Price, &'b LevelBand)>, FactoryRefusal> {
+    let mut usable = Vec::new();
+    for band in bands {
+        if band.state == BandState::Broken || band.lo.raw() <= 0 || band.hi.raw() < band.lo.raw() {
+            continue;
+        }
+        let lo = on_lane_tick(market, band.lo, RoundMode::Down, lane, "band lo")?;
+        let hi = on_lane_tick(market, band.hi, RoundMode::Down, lane, "band hi")?;
+        if lo.raw() > x.raw() && hi.raw() < entry.raw() {
+            usable.push((lo, hi, band));
+        }
+    }
+    usable.sort_by_key(|(lo, hi, band)| (lo.raw(), hi.raw(), band.k));
+    Ok(usable)
+}
+
+/// The band rule (module doc): the deepest usable band whose `lo × (1 − b)`
+/// keeps the hard stop within the cap; otherwise the pair's `X`.
+fn band_x(
+    inputs: &V2Inputs,
+    entry: Price,
+    setup_x: Price,
+    buffer_bps: u32,
+    lane: u8,
+    within_cap: &dyn Fn(Price) -> Result<Option<(Price, Price)>, FactoryRefusal>,
+) -> Result<(Price, XSource), FactoryRefusal> {
+    let LevelInput::Bands(bands) = &inputs.levels else {
+        return Ok((setup_x, XSource::Setup));
+    };
+    for (lo, _, band) in usable_bands(inputs.market, bands, setup_x, entry, lane)? {
+        let x = under_buffer(inputs.market, lo, buffer_bps, lane)?;
+        if x.raw() <= setup_x.raw() || x.raw() >= entry.raw() {
+            continue;
+        }
+        if within_cap(x)?.is_some() {
+            return Ok((x, XSource::Band { k: band.k }));
+        }
+    }
+    Ok((setup_x, XSource::Setup))
+}
+
+/// The tfs of band `k` (the provenance's `support_zone`).
+fn band_tfs(levels: &LevelInput, k: u8) -> String {
+    match levels {
+        LevelInput::Bands(bands) => bands
+            .iter()
+            .find(|band| band.k == k)
+            .map(|band| format!("sup{k}:{}", band.tfs))
+            .unwrap_or_default(),
+        LevelInput::Absent => String::new(),
+    }
+}
+
+/// A laddered pullback's legs (STR-32 §2 `PB-PULL`, WP3 U2): of the usable
+/// support bands strictly between `X` and `E` whose top is at least
+/// [`MIN_LEG_GAP_ATR_PPM`] of D1 ATR under `E`, leg 3 is the strongest (ties:
+/// the deeper), leg 2 the strongest whose top is at least the gap over leg 3's
+/// and the gap under `E`. A leg's price is its band's top on the tick grid,
+/// down. No fact: [`FallbackReason::NoConfluenceFact`]; no usable band:
+/// [`FallbackReason::NoBandInRange`] — the setup geometry either way.
+pub fn pick_legs(
+    market: MarketId,
+    entry: Price,
+    x: Price,
+    levels: &LevelInput,
+    atr: AtrValue,
+    lane: u8,
+) -> Result<LegPlan, FactoryRefusal> {
+    let LevelInput::Bands(bands) = levels else {
+        return Ok(LegPlan::Fallback(FallbackReason::NoConfluenceFact));
+    };
+    let gap = AtrValue::new(
+        f64::from(MIN_LEG_GAP_ATR_PPM) / f64::from(PPM) * atr.stat(),
+        lane,
+    )?
+    .to_price_delta(RoundMode::Up)?
+    .raw();
+    let ceiling = entry.raw() - gap;
+    let usable: Vec<(Price, &LevelBand)> = usable_bands(market, bands, x, entry, lane)?
+        .into_iter()
+        .filter(|(_, hi, _)| hi.raw() <= ceiling)
+        .map(|(_, hi, band)| (hi, band))
+        .collect();
+    let Some((leg3, band3)) = strongest(usable.iter()) else {
+        return Ok(LegPlan::Fallback(FallbackReason::NoBandInRange));
+    };
+    let leg2 = strongest(usable.iter().filter(|(hi, _)| hi.raw() >= leg3.raw() + gap));
+    Ok(LegPlan::Bands(match leg2 {
+        Some((leg2, band2)) => vec![(leg2, band2.k), (leg3, band3.k)],
+        None => vec![(leg3, band3.k)],
+    }))
+}
+
+/// The strongest of `candidates` (ties: the deeper top).
+fn strongest<'b>(
+    candidates: impl Iterator<Item = &'b (Price, &'b LevelBand)>,
+) -> Option<(Price, &'b LevelBand)> {
+    candidates
+        .max_by_key(|(hi, band)| (band.strength, std::cmp::Reverse(hi.raw())))
+        .copied()
+}

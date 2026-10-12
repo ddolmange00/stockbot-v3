@@ -412,6 +412,13 @@ pub const SETUPS_CAPABILITY: &str = "STRUCTURE.SETUPS";
 /// ([`check_discovery_fit`]).
 pub const SETUP_SCENARIO_FACTORY: &str = "SETUP_SCENARIO_FACTORY_V1";
 
+/// The playbook scenario factory (`plan/impl/STR-32-playbooks.md` §2,
+/// `stock_strategy::lifecycle::factory::v2`): V1's lines by playbook variant,
+/// `X` on the nearest structural evidence band (`STRUCTURE.CONFLUENCE`), legs
+/// on evidence bands, stale and reach recorded. Pinned by a setup rule's
+/// package as V1 is, and by the intraday momentum package (`PB-MOM`).
+pub const SETUP_SCENARIO_FACTORY_V2: &str = "SETUP_SCENARIO_FACTORY_V2";
+
 /// What a discovery rule creates its candidates from (module doc, "Setup
 /// rules"; `plan/impl/STR-31-setups.md` §2-1). The host branches on this, never
 /// on an empty [`DiscoveryRule::detectors`].
@@ -907,16 +914,18 @@ pub fn check_discovery_fit(package: &ResolvedPackage) -> Result<(), CompileError
         .filter(|(path, _)| path.starts_with("scenario.policy_refs["))
         .map(|(_, spec)| &spec.reference)
         .collect();
-    let setup_factory = factories
-        .iter()
-        .any(|factory| factory.id == SETUP_SCENARIO_FACTORY);
+    let setup_factory = factories.iter().any(|factory| {
+        factory.id == SETUP_SCENARIO_FACTORY || factory.id == SETUP_SCENARIO_FACTORY_V2
+    });
     let fits = match rule.kind() {
         DiscoveryKind::Setups => setup_factory && factories.len() == 1,
         DiscoveryKind::Breakout => !setup_factory,
     };
     if !fits {
         let expected = match rule.kind() {
-            DiscoveryKind::Setups => SETUP_SCENARIO_FACTORY.to_owned(),
+            DiscoveryKind::Setups => {
+                format!("{SETUP_SCENARIO_FACTORY} or {SETUP_SCENARIO_FACTORY_V2}")
+            }
             DiscoveryKind::Breakout => format!("a factory other than {SETUP_SCENARIO_FACTORY}"),
         };
         let pinned: Vec<String> = factories.iter().map(|factory| factory.pin()).collect();
@@ -970,8 +979,11 @@ pub const X_MODEL_SCENARIO_FACTORY: &str = "SWING_SCENARIO_FACTORY_V2";
 /// [`SETUP_SCENARIO_FACTORY`] (`plan/impl/STR-31-setups.md` §3). A
 /// `SWING_PM_V3`/`SWING_PM_V4`/`SWING_PM_V5` package pins exactly one of
 /// them, and no other package pins either (`policy_params`, "Compatibility").
-pub const X_MODEL_SCENARIO_FACTORIES: [&str; 2] =
-    [X_MODEL_SCENARIO_FACTORY, SETUP_SCENARIO_FACTORY];
+pub const X_MODEL_SCENARIO_FACTORIES: [&str; 3] = [
+    X_MODEL_SCENARIO_FACTORY,
+    SETUP_SCENARIO_FACTORY,
+    SETUP_SCENARIO_FACTORY_V2,
+];
 
 /// The §4-1 ladder (`stock_strategy::swing_ladder::plan_invalidation_ladder`):
 /// the starter, the main entry and up to two legs strictly between `X` and the
@@ -1297,6 +1309,7 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //   contract: plan/impl/STR-31-setups.md §3
         //   tier A.
         leaf(SETUP_SCENARIO_FACTORY, PolicyKind::Scenario, Tier::A),
+        leaf(SETUP_SCENARIO_FACTORY_V2, PolicyKind::Scenario, Tier::A),
         // Risk budget: 0.5 % of NAV per position before grade multipliers.
         //   canon:  STRATEGY.md:230 (per-name risk 1R = 0.5 % NAV)
         //   python: stockbot/shared/quant/risk_sizer.py:122 risk_per_trade_pct = 0.5
