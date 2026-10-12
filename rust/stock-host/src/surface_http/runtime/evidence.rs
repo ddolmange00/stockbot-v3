@@ -22,8 +22,9 @@
 //!   `<subject>_absent_<why>` flag (a starter's `supports_absent_<why>`) also
 //!   names its `reason`. A one-hot label at 1 — the benchmark trend the
 //!   regime axis sized on, `regime_bull` · `regime_sideways` · `regime_bear` —
-//!   is a `category` of its subject. Reason and category are the label's own
-//!   words, upper-cased.
+//!   is a `category` of its subject, and so is a playbook stop raise's
+//!   `pm_reason_<code>` (`composition/manage.rs`, `pm::RECORD_CODES`).
+//!   Reason and category are the label's own words, upper-cased.
 //! * **Facts by id.** A root names the market facts its decision read; the
 //!   links under it name none (the path carries the root's). The facts'
 //!   values are not in `runtime.sqlite`: the ids are what the runner kept.
@@ -51,8 +52,24 @@ const ABSENT_BECAUSE: &str = "_absent_";
 
 /// One-hot labels the runner stamps at value 1, scale 0, by subject: the KR
 /// benchmark's trend label the regime axis sized on (`composition/plan.rs`
-/// "Sizing": `regime_<state>`).
-const CATEGORIES: [(&str, &[&str]); 1] = [("regime", &["bull", "sideways", "bear"])];
+/// "Sizing": `regime_<state>`), and why a playbook lot's stop was raised
+/// (`composition/manage.rs` STR-32 WP6: `pm_reason_<code>`, the codes of
+/// `stock_strategy::playbook::pm::RECORD_CODES` lower-cased).
+const CATEGORIES: [(&str, &[&str]); 2] = [
+    ("regime", &["bull", "sideways", "bear"]),
+    (
+        "pm_reason",
+        &[
+            "pm_breakeven_1r",
+            "pm_breakeven",
+            "pm_swing_low_m3",
+            "pm_swing_low_m15",
+            "pm_ema10",
+            "pm_ema21",
+            "pm_moving_average",
+        ],
+    ),
+];
 
 /// `raw / 10^scale` as a decimal string, every digit kept (the tape's raw
 /// range is `i64::MIN..=u64::MAX`, wider than [`read::decimal`]'s).
@@ -352,6 +369,16 @@ mod tests {
         let absent = number_json(&number("supports_absent_none_below", 1, 0));
         assert_eq!(absent["reason"], "NONE_BELOW");
         assert_eq!(absent["category"], Value::Null);
+        // Every playbook raise code reads as a `pm_reason` category.
+        for code in stock_strategy::playbook::pm::RECORD_CODES {
+            let json = number_json(&number(
+                &format!("pm_reason_{}", code.to_ascii_lowercase()),
+                1,
+                0,
+            ));
+            assert_eq!(json["subject"], "pm_reason", "{code}");
+            assert_eq!(json["category"], code);
+        }
     }
 
     fn row(account: &str, kind: stock_runtime::tape::StepKind, id: &str, seq: u64) -> TapeRow {
