@@ -86,11 +86,13 @@ def higher_low(bars):
     return ["N"]
 
 
-def failed_breakout(bars, pivot, b):
+def failed_breakout(bars, pivot, b, breakout_low):
     if not bars:
         return ["U", "NoBars"]
+    broke = False
     for t, bar in enumerate(bars):
-        if under(bar[4], pivot, b):
+        broke = broke or bar[3] < breakout_low
+        if broke and under(bar[4], pivot, b):
             return ["C", t]
     return ["N"]
 
@@ -131,9 +133,11 @@ def main() -> None:
                               "level": band_low, "buffer_bp": b, "expect": reclaim(s, band_low, b)})
             cases.append({"lane": name, "from": k, "len": len(s), "kernel": "higher_low",
                           "expect": higher_low(s)})
+            # The slice's first bar plays the breakout bar: its low is the line, the rest are after it.
             for pivot in (first[2], first[4]):
-                cases.append({"lane": name, "from": k, "len": len(s), "kernel": "failed_breakout",
-                              "level": pivot, "buffer_bp": 50, "expect": failed_breakout(s, pivot, 50)})
+                cases.append({"lane": name, "from": k + 1, "len": len(s) - 1, "kernel": "failed_breakout",
+                              "level": pivot, "buffer_bp": 50, "breakout_low": first[3],
+                              "expect": failed_breakout(s[1:], pivot, 50, first[3])})
             for pivot in (first[3], first[4]):
                 cases.append({"lane": name, "from": k, "len": len(s), "kernel": "retest_hold", "level": pivot,
                               "touch_bp": 50, "buffer_bp": 50, "expect": retest_hold(s, pivot, 50, 50)})
