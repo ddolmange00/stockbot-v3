@@ -44,7 +44,7 @@
   <div>
     <dt>플레이북</dt>
     <dd>
-      {#if v.playbook.code}<span class="mono">{v.playbook.code}</span>{:else if v.playbook.gap}<ContractGap field={v.playbook.gap.field} reason={v.playbook.gap.reason} compact />{/if}
+      {#if v.playbook.code}<Term domain="playbook" code={v.playbook.code} />{:else if v.playbook.gap}<ContractGap field={v.playbook.gap.field} reason={v.playbook.gap.reason} compact />{/if}
       <span class="dim">패키지 <span class="mono">{v.playbook.package}</span> · 범위 <span class="mono">{v.playbook.scope}</span></span>
     </dd>
   </div>
@@ -80,6 +80,19 @@
       {/if}
     </dd>
   </div>
+  {#if v.recorded}
+    <div>
+      <dt>기록만 한 값</dt>
+      <dd>
+        {#if v.recorded.items.length}
+          {#each v.recorded.items as it (it.label)}<span class="line" use:tip={`${it.label} = ${it.value} · 마지막 자본 결정 ${v.recorded.link_id}`}><Term domain="capitalRecorded" code={it.label} /> <span class="tnum">{it.value}</span></span>{/each}
+        {:else}
+          <span class="dim">마지막 자본 결정에 기록만 한 값 없음</span>
+        {/if}
+        <span class="dim">거르지 않음 — 측정용 기록이지 거절 사유가 아님</span>
+      </dd>
+    </div>
+  {/if}
   <div>
     <dt>다음 판단을 막는 것</dt>
     <dd>

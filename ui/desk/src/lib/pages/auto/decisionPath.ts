@@ -44,7 +44,27 @@ export interface DecisionPathView {
     gap: PathGap;
   };
   latency: { value: Latency | null; gap: PathGap | null };
+  /** 마지막 자본 결정(CAPITAL_DECISION)에 러너가 기록만 한 값 — 거르지 않은 관측이지 거절 사유가 아니다. 링크가 없으면 null. */
+  recorded: { link_id: string; items: { label: string; value: string }[] } | null;
   blockers: { lines: string[]; gap: PathGap };
+}
+
+/** CAPITAL_DECISION numbers 중 기록만 하는 label(c2 2026-10-13) — 게이트가 아니라 측정용 각인. */
+export const RECORD_ONLY_LABELS = ['size_mult_recorded_only', 'rr_below_floor', 'spread_above_cap', 'spread_bp', 'setup_cap_reached'] as const;
+
+/** 가장 늦게 전달된 CAPITAL_DECISION 링크의 기록만 한 값(서버 값 그대로) — 링크가 없으면 null, 링크는 있는데 각인이 없으면 빈 목록. */
+export function recordedOf(links: readonly EvidenceLink[]): DecisionPathView['recorded'] {
+  let best: EvidenceLink | null = null;
+  for (const link of links) {
+    if (link.kind !== 'CAPITAL_DECISION') continue;
+    if (best === null || link.engine_delivery_seq > best.engine_delivery_seq) best = link;
+  }
+  if (best === null) return null;
+  const items = RECORD_ONLY_LABELS.flatMap((label) => {
+    const n = best.numbers?.find((x) => x.label === label && x.state === null);
+    return n ? [{ label, value: n.value }] : [];
+  });
+  return { link_id: best.link_id, items };
 }
 
 export const GAPS = {
@@ -134,6 +154,7 @@ export function decisionPath(d: RuntimeCandidateData, gate: GateItem | null): De
     armed: { state: c.state, entry_state: c.entry_state, gap: GAPS.hot },
     confirm: { last, last_why_not: c.last_why_not, gap: GAPS.confirm },
     latency: { value: latency, gap: latency ? null : GAPS.latency },
+    recorded: recordedOf(links),
     blockers: { lines: blockersOf(c, last, gate), gap: GAPS.blocked },
   };
 }

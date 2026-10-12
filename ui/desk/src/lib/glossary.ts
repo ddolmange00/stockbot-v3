@@ -65,6 +65,8 @@ export type Domain =
   | 'runnerGateStatus'
   | 'runnerGateNotJudged'
   | 'runnerLevelsBlank'
+  | 'playbook'
+  | 'capitalRecorded'
   | 'lakeListing'
   | 'lakeListingDetail'
   | 'runnerObsCode'
@@ -930,6 +932,24 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SETUPS_NOT_HEALTHY: '셋업 판정 불가(사실 품질 미달) — 러너가 이 종목을 발굴에서 건너뜀',
   },
   /** 러너 시나리오 가격이 없는 까닭(`runner.levels_blank_reason`). 모르는 코드는 원문 그대로. */
+  /** STR-32 §2 플레이북(`stock_strategy::playbook` Playbook.code(), c2-wp3 19f8245d). */
+  playbook: {
+    PB_PULL: '스윙 눌림 분할 진입',
+    PB_BRK: '베이스 돌파',
+    PB_BRK_PB: '돌파 후 눌림 매수',
+    PB_RET: '재시험',
+    PB_REV: '반전',
+    PB_EVT: '이벤트',
+    PB_MOM: '장중 모멘텀',
+  },
+  /** CAPITAL_DECISION 에 기록만 하는 값(거르지 않음 — 거절 사유가 아니다, c2 2026-10-13). */
+  capitalRecorded: {
+    size_mult_recorded_only: '곱수 축 — 기록만(수량에 곱하지 않음)',
+    rr_below_floor: '손익비 하한 아래',
+    spread_above_cap: '호가 스프레드 상한 위',
+    spread_bp: '호가 스프레드(bp)',
+    setup_cap_reached: '셋업 상한 도달',
+  },
   runnerLevelsBlank: {
     SCENARIO_NOT_BUILT: '러너 시나리오 전 — 러너 가격 아직 없음',
   },

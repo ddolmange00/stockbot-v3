@@ -7,7 +7,7 @@ import { parseRuntimeCandidate, type RuntimeCandidateData, type TapeNumber } fro
 import type { GateItem } from '../../data/runtimeGates';
 import { fixtureRuntime } from '../../fixtures';
 import runtimeCandidateKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
-import { GAPS, decisionPath, diffMs, latencyOf, msText } from './decisionPath';
+import { GAPS, decisionPath, diffMs, latencyOf, msText, recordedOf } from './decisionPath';
 
 const golden = (): RuntimeCandidateData =>
   parseRuntimeCandidate(structuredClone(fixtureRuntime('a', { kind: 'candidate', id: runtimeCandidateKr.data.candidate.candidate_id }))).data;
@@ -105,5 +105,26 @@ describe('다음 판단을 막는 사실 — 서버가 내린 부정 판정만',
     const closed = golden();
     closed.candidate.state = 'CLOSED';
     expect(decisionPath(closed, null).blockers.lines[0]).toMatch(/^종결.* · 더 판단하지 않음$/);
+  });
+});
+
+describe('기록만 한 값 — CAPITAL_DECISION 각인 그대로(거르지 않음)', () => {
+  it('자본 결정 링크가 있으면 그 기록만 한 label 만, 없으면 빈 목록 · 링크 자체가 없으면 null', () => {
+    const d = golden();
+    expect(decisionPath(d, null).recorded).toMatchObject({ items: [] });
+    const cap = d.decision_evidence.groups[0].links.find((l) => l.kind === 'CAPITAL_DECISION')!;
+    cap.numbers = [...(cap.numbers ?? []), num('spread_bp', '42'), num('rr_below_floor', '1'), { ...num('setup_cap_reached', '1'), state: 'NOT_READY' } as TapeNumber];
+    expect(recordedOf(d.decision_evidence.groups[0].links)?.items).toEqual([
+      { label: 'rr_below_floor', value: '1' },
+      { label: 'spread_bp', value: '42' },
+    ]);
+    expect(recordedOf([])).toBeNull();
+  });
+
+  it('기록만 한 값은 막는 사실 목록에 들어가지 않는다(거절 사유처럼 보이지 않게)', () => {
+    const d = golden();
+    const cap = d.decision_evidence.groups[0].links.find((l) => l.kind === 'CAPITAL_DECISION')!;
+    cap.numbers = [num('rr_below_floor', '1'), num('spread_above_cap', '1')];
+    expect(decisionPath(d, null).blockers.lines).toEqual([]);
   });
 });
