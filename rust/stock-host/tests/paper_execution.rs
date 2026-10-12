@@ -1686,3 +1686,66 @@ fn a_brokers_message_is_written_with_long_digit_runs_masked() {
         );
     }
 }
+
+/// SB-48 3(a) (lead review NOTE 7): a protective sell working at the broker
+/// when execd drains is left there — the drain stops with it `ACK`, writes it
+/// down — and the next boot takes it back: a venue seated from execd's book
+/// and polled sends nothing again, and the order is still `ACK`.
+#[test]
+fn a_sell_left_working_by_a_drain_is_reseated_at_the_next_boot_without_a_second_send() {
+    let mut world = World::new();
+    // A held paper lot: a buy of 10, filled by its notice.
+    let buy = paper_buy(&mut world, "p-left-buy", 10);
+    let io = FakeIo::default();
+    io.healthy(world.now().unix_ns, 50_000_000, 0);
+    io.push_answer(accepted("0000041001"));
+    let mut venue = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    drive_venue(&mut world, &buy, &mut venue);
+    let at = world.now().unix_ns;
+    io.push_notice(fill_notice("0000041001", 10, "1000", "090001"), at);
+    for fill in venue.poll(at).fills {
+        world.intake(&fill.intent_id, &fill.event_id, fill.event);
+    }
+    world.pump();
+    assert_eq!(world.order_state(&buy), "FILLED");
+
+    // Its protective sell, accepted and working.
+    world.reconcile(ACCOUNT_KR, 10, Vec::new());
+    let revision = world.account_revision(ACCOUNT_KR);
+    let sell = world
+        .submit_as(
+            plan(
+                "W01",
+                "p-left-sell",
+                "lot-1",
+                &kr(),
+                Side::Sell,
+                10,
+                Purpose::ProtectiveExit,
+                revision,
+                0,
+                11,
+            ),
+            ExecutionMode::Paper,
+        )
+        .unwrap();
+    world.pump();
+    io.push_answer(accepted("0000041002"));
+    drive_venue(&mut world, &sell, &mut venue);
+    assert_eq!(world.order_state(&sell), "ACK");
+    let sent = io.state().sent.len();
+
+    // The drain stops execd with the sell still at the broker, written down.
+    world.drain_execd();
+    assert_eq!(world.order_state(&sell), "ACK");
+    assert_eq!(io.state().sent.len(), sent, "the drain sends nothing");
+
+    // The next boot: execd's book seats a new venue, which polls and answers.
+    world.restart_execd();
+    let mut seated = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    seated.seat(&world.execd().account_book(ACCOUNT_KR, 0).unwrap());
+    let _ = seated.poll(world.now().unix_ns);
+    world.pump();
+    assert_eq!(io.state().sent.len(), sent, "nothing sent again");
+    assert_eq!(world.order_state(&sell), "ACK", "taken back as it was");
+}

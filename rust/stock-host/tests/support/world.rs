@@ -40,8 +40,10 @@ use stock_host::execution::{
 use stock_host::service::{HostError, HostService, Time};
 use stock_position::OrderId;
 use stock_position::{FillId, KillState, Purpose, Side};
+use stock_runtime::alert::EvidenceRef;
 use stock_runtime::event::EventId;
 use stock_runtime::lifecycle::ServiceKind as K;
+use stock_runtime::lifecycle::{ConditionStatement, ConditionStatus, ReadyCondition, ServiceState};
 use stock_runtime::tape::{DecisionStep, StepItem, StepKind};
 
 // ── fixtures ────────────────────────────────────────────────────────────────
@@ -529,6 +531,44 @@ impl World {
         drop(self.runtime.take());
         self.open_runtime();
         self.connect();
+    }
+
+    /// Drains execd to a stop as the stack's drain does: every tick asks to
+    /// stop, states execd's three broker conditions met, and hands execd's
+    /// frames to the runtime (and the acks back) — no new intent crosses.
+    pub fn drain_execd(&mut self) {
+        for _ in 0..64 {
+            let now = self.tick();
+            let met: Vec<ConditionStatement> = [
+                ReadyCondition::CredentialHealth,
+                ReadyCondition::BrokerRead,
+                ReadyCondition::Reconcile,
+            ]
+            .into_iter()
+            .map(|condition| {
+                ConditionStatement::new(
+                    condition,
+                    ConditionStatus::Met,
+                    EvidenceRef::new("test-only observed evidence").unwrap(),
+                    now.unix_ns,
+                )
+                .unwrap()
+            })
+            .collect();
+            self.execd().tick(now, met, true).unwrap();
+            if self.execd().snapshot().lifecycle_state == ServiceState::Stopped {
+                return;
+            }
+            for frame in self.execd().replay(now).unwrap() {
+                if let Some(ack) = self.runtime().receive_frame(frame, now).unwrap() {
+                    self.execd().receive_frame(ack, now).unwrap();
+                }
+            }
+        }
+        panic!(
+            "execd did not stop: {:?}",
+            self.execd().snapshot().shutdown_hold
+        );
     }
 
     pub fn restart_execd(&mut self) {

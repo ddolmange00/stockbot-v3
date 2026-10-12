@@ -2223,7 +2223,10 @@ impl HostService {
         if self.shutdown_hold.is_some() {
             return Ok(());
         }
-        if step == ShutdownStep::ReconcilePendingBroker && self.fsm.kind() == ServiceKind::Execd {
+        // Written right before the lease goes: nothing after it can send or
+        // take an order, so the record is the drain's last word (a failed step
+        // writes it again on the next tick, over the same drain's file).
+        if step == ShutdownStep::ReleaseLease && self.fsm.kind() == ServiceKind::Execd {
             self.record_drain_left(cancel_window_over, now);
         }
         match step {
@@ -2258,12 +2261,9 @@ impl HostService {
     /// SB-48 3(a): the orders this drain leaves working, written down for a
     /// person and the next boot (`drain_left`). Never holds the drain.
     fn record_drain_left(&self, cancel_window_over: bool, now: Time) {
-        let orders = match self.durable.drain_left_working(cancel_window_over) {
-            Ok(orders) => orders,
-            Err(error) => {
-                eprintln!("EXECD_DRAIN_RESULT unreadable: {error}");
-                return;
-            }
+        let (orders, failed) = match self.durable.drain_left_working(cancel_window_over) {
+            Ok(orders) => (orders, None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
         };
         let started = self.fsm.plan().map_or(now.unix_ns, |plan| {
             now.unix_ns
@@ -2274,7 +2274,11 @@ impl HostService {
             session_id: self.durable.session_id().to_owned(),
             drain_started_at_ns: started,
             drain_ended_at_ns: now.unix_ns,
-            result: drain_left::result_of(&orders),
+            result: match failed {
+                Some(error) => format!("{}: {error}", drain_left::DRAIN_LEFT_READ_FAILED),
+                None => drain_left::result_of(&orders),
+            },
+            protection_gaps: orders.iter().filter(|order| order.protection_gap).count(),
             orders,
             adoption: None,
         };

@@ -785,10 +785,14 @@ impl DurableExecution {
                         [over],
                         |r| r.get(0),
                     )?,
+                    // A reservation is its intent's (`reservation_id` = `intent_id`):
+                    // only the left buy's own claim is not waited on, and a claim
+                    // in UNKNOWN or RECOVERY_LOCK always holds — a sibling leg's
+                    // recovery is never released by another leg's timeout.
                     conn.query_row(
                         "SELECT count(*) FROM capital_reservations r WHERE r.state NOT IN ('REJECT','COMMITTED','RELEASED','EXPIRED') \
-                         AND NOT (?1=1 AND EXISTS (SELECT 1 FROM open_orders o WHERE o.account_id=r.account_id \
-                         AND o.scenario_id=r.scenario_id AND o.scenario_revision=r.scenario_revision \
+                         AND NOT (?1=1 AND r.state NOT IN ('UNKNOWN','RECOVERY_LOCK') \
+                         AND EXISTS (SELECT 1 FROM open_orders o WHERE o.intent_id=r.reservation_id \
                          AND o.side='BUY' AND o.state='PENDING_CANCEL'))",
                         [over],
                         |r| r.get(0),
@@ -840,6 +844,7 @@ impl DurableExecution {
                         SELL_LEFT_WORKING
                     };
                     Ok(LeftOrder {
+                        protection_gap: side == "SELL" && state == "PENDING_CANCEL",
                         order_id: r.get(0)?,
                         broker_order_id: r.get(1)?,
                         intent_id: r.get(2)?,

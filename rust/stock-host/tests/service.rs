@@ -1841,6 +1841,46 @@ fn an_unanswered_cancel_holds_the_drain_for_its_window_then_goes_to_a_person() {
         note.starts_with("DRAIN_CANCEL_TIMEOUT") && note.contains("BUY is live"),
         "{note}"
     );
+    assert!(
+        note.contains("UNKNOWN_RECOVERY"),
+        "the next boot's state is stated: {note}"
+    );
+}
+
+/// Lead review SHOULD-FIX 1: a buy left past its cancel window drops only its
+/// own reservation from the runtime drain's count — a sibling leg of the same
+/// scenario in RECOVERY_LOCK still holds the lease (its recovery is not
+/// released by another leg's timeout).
+#[test]
+fn a_sibling_reservation_in_recovery_lock_still_holds_the_runtime_drain() {
+    let dir = Temp::new();
+    let mut runtime = dir.open(K::Runtime, 0);
+    runtime.set_drain_cancel_window_ns(3);
+    let db = dir.db(K::Runtime);
+    db.execute(
+        "INSERT INTO open_orders VALUES ('leg-b', 'k-leg-b', 'KR-ACCT-1', 'KR:005930', 'BUY', \
+         'LIMIT', 10, 0, 70000, 0, 'PENDING_CANCEL', 's', 1, 'B', 1, 1)",
+        [],
+    )
+    .unwrap();
+    for (id, state) in [("leg-a", "RECOVERY_LOCK"), ("leg-b", "SUBMITTING")] {
+        db.execute(
+            "INSERT INTO capital_reservations VALUES (?1, 'KR-ACCT-1', 'W01', 's', 1, 700000, 0, \
+             'KRW', 'HARD_RESERVED', ?2, 1, 999999999999)",
+            rusqlite::params![id, state],
+        )
+        .unwrap();
+    }
+    for time in 1..12 {
+        runtime.tick(now(time), Vec::new(), true).unwrap();
+    }
+    assert_ne!(runtime.snapshot().lifecycle_state, S::Stopped);
+    let hold = runtime.snapshot().shutdown_hold.unwrap_or_default();
+    assert!(
+        hold.contains("1 capital reservations"),
+        "leg-a's claim holds: {hold}"
+    );
+    assert_ne!(lease_pid(&db), 0);
 }
 
 /// A sell whose fate is unknown is not "working": it holds the drain as before.
