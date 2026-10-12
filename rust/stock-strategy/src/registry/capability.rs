@@ -328,6 +328,7 @@ const BUILTIN_FEATURES: [(&str, u32); 13] = [
 /// | `OHLCV.<TF>` | `stock-data/src/bar.rs:22` `Bar`, resampled by `resample.rs:872` |
 /// | `STRUCTURE.SWINGS` · `ZONES` · `TRENDLINES` | `structure/swings.rs:149`, `structure/level_map.rs:1169`, `structure/trendline.rs:382` |
 /// | `STRUCTURE.BREAKOUT` | `structure/breakout.rs` daily detectors, published by `stock-host` `composition/derive.rs` (S-4b) |
+/// | `STRUCTURE.CONFLUENCE` | `structure/level_engine.rs` `build_bands` over the W1/D1/H1 evidence, published by `stock-host` `composition/derive.rs` (STR-32 §1-1) |
 /// | `STRUCTURE.SETUPS` | `screen/setups.rs` `scan` over the completed D1 lane, published by `stock-host` `composition/derive.rs` (STR-31) |
 /// | `SESSION.ACTIVITY` | `intraday.rs` `SessionAccumulator` · `rvol_pace` · `rvol_band`, published by `stock-host` `composition/derive.rs` (S-4b) |
 /// | `BENCHMARK.MA50_MA200` | the market benchmark's completed `D1` closes, published by `stock-host` `composition/derive_acc.rs` |
@@ -385,6 +386,26 @@ pub fn builtin() -> CapabilityRegistry {
     add("STRUCTURE.SWINGS".to_owned(), None, Required, None);
     // `structure/level_map.rs:1169` build_level_map (multi-timeframe zones).
     add("STRUCTURE.ZONES".to_owned(), None, Required, None);
+    // The level engine's support/resistance bands (STR-32 §1-1 L1): value
+    // `conf_anchor` (the close judged against: the day's, then each completed
+    // hour's); per band below the anchor, nearest first (`hi` descending), k =
+    // 1..5: values `sup<k>_lo`, `sup<k>_hi`, `sup<k>_strength` (scale 3),
+    // `sup<k>_evidence_n`, codes `sup<k>_state` (`UNTESTED` | `TESTED` |
+    // `BROKEN` | `FLIPPED`), `sup<k>_tfs` (`W1+D1+H1`, longest first),
+    // `sup<k>_kinds` (`ZONE+MA+PRIOR_LOW`, the evidence kinds); the same
+    // `res<k>_*` above it, nearest first (`lo` ascending); `in_*` the
+    // strongest band holding the anchor. A band that does not exist has no
+    // keys — never a zero. Codes `conf_width` (`SINGLE`), `conf_rule`,
+    // `conf_sources` (the evidence families present: `ZONE`, `PERIOD`, `MA`;
+    // later `VP`, `AVWAP`) and `vp_evidence` (`NOT_READY` until the stored
+    // session profiles are read). Kernel `structure/level_engine.rs` over the
+    // W1/D1 zones, prior-period levels and moving averages, re-folded with
+    // the H1 zones on each completed hour, published by `stock-host`
+    // `composition/derive.rs`. v0: the H1 zones read the hour bars from the
+    // daily lane's first bar on (its last price cut). Timeframe free and
+    // producer-derived like `STRUCTURE.BREAKOUT`; display and ordering only
+    // until the forward measurement (no gate reads the strength).
+    add("STRUCTURE.CONFLUENCE".to_owned(), None, Required, None);
     // `structure/trendline.rs:382` compute_trendlines.
     add("STRUCTURE.TRENDLINES".to_owned(), None, Required, None);
     // The instrument's live daily breakout (S-4b): values `breakout_level` and

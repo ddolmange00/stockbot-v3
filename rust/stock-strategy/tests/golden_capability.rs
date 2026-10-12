@@ -726,11 +726,12 @@ fn builtin_bar_capabilities_are_exactly_the_supported_timeframes() {
     assert!(!bars.contains(&"OHLCV.H4"));
 
     // Registering the same id twice would overwrite silently, so the total is
-    // pinned: 8 bars + 5 structure (STR-31 adds STRUCTURE.SETUPS) + 1 session
+    // pinned: 8 bars + 6 structure (STR-31 adds STRUCTURE.SETUPS, STR-32 §1-1
+    // STRUCTURE.CONFLUENCE) + 1 session
     // + 13 features + 2 calendar + 5 regime + 1 breadth + 1 sector RS
     // + 3 factor + 1 event + 1 quality + 1 integrity + 5 ACCUMULATE (benchmark
     // gate + four ahead of producer).
-    assert_eq!(builtin.specs.len(), 47);
+    assert_eq!(builtin.specs.len(), 48);
 }
 
 #[test]
@@ -775,11 +776,11 @@ fn no_registered_capability_grants_broker_write() {
 
 // ------------------------------------------------- S-4b registrations
 
-/// The two S-4b ids, STR-31's `STRUCTURE.SETUPS` and the five ACCUMULATE ids
-/// carry no timeframe pin, a REQUIRED ceiling and no registry warmup: their
-/// producers publish only once their own history is met (four of them have
-/// none yet and publish nothing), so a package declares them without
-/// `timeframe` or `warmup_bars`.
+/// The two S-4b ids, STR-31's `STRUCTURE.SETUPS`, STR-32's
+/// `STRUCTURE.CONFLUENCE` and the five ACCUMULATE ids carry no timeframe pin,
+/// a REQUIRED ceiling and no registry warmup: their producers publish only
+/// once their own history is met (four of them have none yet and publish
+/// nothing), so a package declares them without `timeframe` or `warmup_bars`.
 #[test]
 fn the_s4b_capabilities_are_timeframe_free_with_a_required_ceiling() {
     let builtin = capability::builtin();
@@ -787,6 +788,7 @@ fn the_s4b_capabilities_are_timeframe_free_with_a_required_ceiling() {
         "SESSION.ACTIVITY",
         "STRUCTURE.BREAKOUT",
         "STRUCTURE.SETUPS",
+        "STRUCTURE.CONFLUENCE",
         "BENCHMARK.MA50_MA200",
         "HIDDEN_GEM.GRADE",
         "PROMOTION.SWING_TO_ACCUMULATE",
