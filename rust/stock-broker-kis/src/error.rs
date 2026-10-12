@@ -141,6 +141,15 @@ pub enum KisError {
         /// Fixed stage name.
         stage: &'static str,
     },
+    /// The notice websocket failed while receiving. `kind` is the transport's
+    /// failure category (`net::notice::receive_error_kind`: the tungstenite
+    /// variant, with the I/O kind or the protocol violation named) — fixed
+    /// words only, no frame bytes, no key material.
+    #[error("websocket: receiving ({kind})")]
+    WebSocketReceive {
+        /// Failure category.
+        kind: String,
+    },
     /// The order sender was asked for while `KIS_PAPER_SUBMIT=0`.
     #[error("order submission is off (KIS_PAPER_SUBMIT=0): would-submit only")]
     SubmitDisabled,

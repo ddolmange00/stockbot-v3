@@ -188,7 +188,17 @@ async fn main() -> ExitCode {
         None => json!({ "skipped": "KIS_PAPER_HTS_ID is not set" }),
         Some(hts_id) => {
             match watch_notices(&mut client, hts_id, Duration::from_secs(args.ws_seconds)).await {
-                Ok(watch) => json!({ "ok": true, "tr_id": tr::TR_NOTICE_PAPER, "result": watch }),
+                // A receive failure keeps what the watch saw before it (ack,
+                // frames, the last frame's kind and time) next to its category.
+                Ok(watch) => match watch.receive_error.clone() {
+                    None => json!({ "ok": true, "tr_id": tr::TR_NOTICE_PAPER, "result": watch }),
+                    Some(kind) => json!({
+                        "ok": false,
+                        "error": format!("websocket: receiving ({kind})"),
+                        "tr_id": tr::TR_NOTICE_PAPER,
+                        "result": watch,
+                    }),
+                },
                 Err(error) => error_json(&error),
             }
         }

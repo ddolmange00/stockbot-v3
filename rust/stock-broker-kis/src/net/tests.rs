@@ -635,6 +635,131 @@ async fn the_notice_socket_answers_pingpong_and_decodes_a_fill() {
     assert!(!rendered.contains(KEY) && !rendered.contains("5012345601"));
 }
 
+/// What a test notice server does after reading the subscribe message.
+#[derive(Clone, Copy)]
+enum AfterSubscribe {
+    /// Sends the ack, then drops the socket without a close frame.
+    AckThenDrop,
+    /// Sends one text frame whose bytes are not UTF-8 (`한글` in EUC-KR).
+    NonUtf8Text,
+}
+
+async fn notice_server(after: AfterSubscribe) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::protocol::frame::Frame;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept");
+        let mut ws = tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("handshake");
+        let _subscribe = ws.next().await;
+        match after {
+            AfterSubscribe::AckThenDrop => {
+                let ack = r#"{"header":{"tr_id":"H0STCNI9","tr_key":"testhts01","encrypt":"N"},"body":{"rt_cd":"0","msg_cd":"TEST0000","msg1":"SUBSCRIBE SUCCESS"}}"#;
+                ws.send(Message::text(ack)).await.expect("ack");
+                ws.flush().await.expect("flush");
+            }
+            AfterSubscribe::NonUtf8Text => {
+                let euc_kr = vec![0xC7_u8, 0xD1, 0xB1, 0xDB];
+                ws.send(Message::Frame(Frame::message(
+                    euc_kr,
+                    OpCode::Data(Data::Text),
+                    true,
+                )))
+                .await
+                .expect("frame");
+                ws.flush().await.expect("flush");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        drop(ws);
+    });
+    (addr, server)
+}
+
+/// Paper probe 2026-10-12: the notice socket failed right after the
+/// subscribe with an unnamed receive error, and the watch threw away what it
+/// had seen. A receive failure now comes back inside the watch, with its
+/// category and the frames before it.
+#[tokio::test]
+async fn the_notice_watch_keeps_the_ack_and_names_a_dropped_socket() {
+    let (addr, server) = notice_server(AfterSubscribe::AckThenDrop).await;
+    let approval = ApprovalKey::new("approval-test").expect("approval");
+    let hts = SecretString::new("testhts01").expect("hts");
+    let watch = notice::watch_at(
+        &format!("ws://{addr}"),
+        &approval,
+        &hts,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("a receive failure is part of the watch, not an error");
+    server.await.expect("server");
+    assert!(watch.ack.as_ref().is_some_and(|ack| ack.accepted));
+    assert_eq!(watch.text_frames, 1);
+    assert_eq!(
+        watch.last_frame.as_ref().map(|frame| frame.kind),
+        Some("ack")
+    );
+    let kind = watch.receive_error.clone().expect("receive error");
+    assert!(
+        kind == "protocol reset without closing handshake" || kind.starts_with("io "),
+        "{kind}"
+    );
+    assert!(!watch.closed_by_server);
+    assert!(watch.ended_after_ms < 5_000);
+    let rendered = serde_json::to_string(&watch).expect("json");
+    assert!(rendered.contains("receive_error") && !rendered.contains("approval-test"));
+}
+
+/// The hypothesis behind the 2026-10-12 failure: a control frame sent as
+/// text in a non-UTF-8 encoding. The watch must name it.
+#[tokio::test]
+async fn the_notice_watch_names_a_non_utf8_text_frame() {
+    let (addr, server) = notice_server(AfterSubscribe::NonUtf8Text).await;
+    let approval = ApprovalKey::new("approval-test").expect("approval");
+    let hts = SecretString::new("testhts01").expect("hts");
+    let watch = notice::watch_at(
+        &format!("ws://{addr}"),
+        &approval,
+        &hts,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("watch");
+    server.await.expect("server");
+    assert_eq!(watch.receive_error.as_deref(), Some("invalid utf-8"));
+    assert_eq!(watch.text_frames, 0);
+    assert!(watch.ack.is_none() && watch.last_frame.is_none());
+}
+
+/// execd's session reports the same category instead of a bare "receiving".
+#[tokio::test]
+async fn the_notice_session_names_its_receive_failure() {
+    use std::sync::atomic::AtomicBool;
+
+    let (addr, server) = notice_server(AfterSubscribe::NonUtf8Text).await;
+    let approval = ApprovalKey::new("approval-test").expect("approval");
+    let hts = SecretString::new("testhts01").expect("hts");
+    let stop = AtomicBool::new(false);
+    let mut events = 0_u32;
+    let ended = notice::session_at(&format!("ws://{addr}"), &approval, &hts, &stop, &mut |_| {
+        events += 1;
+    })
+    .await;
+    server.await.expect("server");
+    match ended {
+        Err(KisError::WebSocketReceive { kind }) => assert_eq!(kind, "invalid utf-8"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(events, 0);
+}
+
 /// The threaded service (`net::service`): the send/withdraw race, no resend,
 /// late answers kept, the account cache.
 #[cfg(feature = "order")]
