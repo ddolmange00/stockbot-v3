@@ -289,8 +289,9 @@ pub const SECTOR_HOT_COUNT: &str = "sector_hot_count";
 pub const SECTOR_RS_STRENGTH: &str = "sector_rs_strength";
 /// (price − session VWAP) ÷ the session VWAP σ.
 pub const VWAP_POSITION_SIGMA: &str = "vwap_position_sigma";
-/// The latest completed D1 close ÷ the 52-week high (E4's: the highest high of the last 252
-/// completed D1 bars, the latest included), 0..=1 (weight priors §4-3, George-Hwang 2004).
+/// The latest completed D1 close ÷ the highest high of the 252 completed D1 sessions before it
+/// (weight priors §4-3, George-Hwang 2004; the judged day excluded, so a new-high day reads
+/// over 1 and f saturates at the 1.00 anchor).
 pub const HIGH52W_NEARNESS: &str = "high52w_nearness";
 /// The pullback since the breakout day held that day's low: 1, broke it: 0 (§4-3, Bulkowski
 /// ThrowPull).

@@ -359,12 +359,10 @@ pub enum CatalystReading {
 /// What `no_news_window` reads (weight priors §4-3; lead 46 decision (b), 2026-10-13).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NewsWindow {
-    /// No disclosure source for the market (US).
-    NotApplicable,
     /// The span cannot be read: a cause code and what it means.
     Unknown {
-        /// `CALENDAR_UNKNOWN` · `NO_DISCLOSURE_SNAPSHOT` · `DISCLOSURE_LIST_SHORT` ·
-        /// `DISCLOSURE_LIST_MISSING`.
+        /// `US_8K_NOT_WIRED` · `CALENDAR_UNKNOWN` · `NO_DISCLOSURE_SNAPSHOT` ·
+        /// `DISCLOSURE_LIST_SHORT` · `DISCLOSURE_LIST_MISSING` · `DISCLOSURE_SOURCE_UNSUPPORTED`.
         code: &'static str,
         /// Why, in words.
         detail: String,
@@ -394,7 +392,15 @@ pub fn news_window(
     at_ns: i64,
 ) -> NewsWindow {
     if !applies(market) {
-        return NewsWindow::NotApplicable;
+        // US filings exist (SEC 8-K: the F-8 poll, the events backfill per CIK), but the runner
+        // reads no `events` partition of them and no per-filer statement of how far a CIK's
+        // list is complete — so "none found" could not mean none (lead 46: never "not
+        // applicable"; the next work item).
+        return NewsWindow::Unknown {
+            code: "US_8K_NOT_WIRED",
+            detail: "the runner reads no SEC 8-K events list with a completeness statement"
+                .to_owned(),
+        };
     }
     let Some(day) = decision_day(calendar, market, at_ns) else {
         return NewsWindow::Unknown {
@@ -448,7 +454,7 @@ pub fn news_window(
             )
         }
         Input::Missing(why) => unknown("DISCLOSURE_LIST_MISSING", why.to_string()),
-        Input::Unsupported(_) => NewsWindow::NotApplicable,
+        Input::Unsupported(why) => unknown("DISCLOSURE_SOURCE_UNSUPPORTED", why.to_string()),
     }
 }
 

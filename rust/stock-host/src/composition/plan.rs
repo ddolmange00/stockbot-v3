@@ -3664,6 +3664,16 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         evidence.push(("score_coverage_low".into(), 1, 0));
     }
     for reading in &card.per_indicator {
+        // §4-4: 52w nearness over 1 (a new-high day) saturates f; its raw value is kept.
+        if reading.id == stock_strategy::playbook::score::HIGH52W_NEARNESS
+            && let Some(raw) = reading.raw
+        {
+            let ppm = (raw * 1_000_000.0).round();
+            if ppm.is_finite() && ppm.abs() < 9.0e15 {
+                #[allow(clippy::cast_possible_truncation)]
+                evidence.push(("score_raw_high52w_nearness".into(), ppm as i128, 6));
+            }
+        }
         if let Some(f_ppm) = reading.f_ppm {
             evidence.push((
                 format!("score_f_{}", reading.id).into(),

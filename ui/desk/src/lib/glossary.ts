@@ -1256,6 +1256,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     conditional_claim: '조건부 배정(사다리 칸 — 현금 잠금 없음)',
     pm_reason: '손절 상향 사유',
     pm_level: '관리 기준가(틱 정렬 전)',
+    score_raw_high52w_nearness: '52주 고가 근접도 원값(1 초과 = 신고가)',
     no_news_window_from: '무공시 구간 시작일(yyyymmdd)',
     no_news_window_through: '무공시 구간 끝(직전 닫힌 세션, 당일 제외)',
   },

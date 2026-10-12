@@ -6561,14 +6561,6 @@ impl Runner {
             from,
             now_ns,
         ) {
-            disclosure::NewsWindow::NotApplicable => (
-                Err(Missing {
-                    code: "NEWS_NOT_APPLICABLE",
-                    value: 1,
-                    detail: "no disclosure source for the market".to_owned(),
-                }),
-                None,
-            ),
             disclosure::NewsWindow::Unknown { code, detail } => (
                 Err(Missing {
                     code,
