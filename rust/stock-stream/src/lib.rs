@@ -75,6 +75,7 @@ pub mod lake_gc;
 pub mod live;
 pub mod pending_book;
 pub mod pipeline;
+pub mod placement;
 pub mod quotes;
 pub mod ranks;
 pub mod rest;

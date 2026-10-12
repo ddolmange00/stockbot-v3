@@ -271,7 +271,7 @@ pub struct PlannedClose {
 
 /// An input the planner could not use, or a package it does not plan for
 /// (module doc, "Faults"): `scope` is the instrument or the strategy id.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PlanFault {
     pub scope: String,
     pub code: &'static str,
@@ -352,10 +352,11 @@ pub struct DiscoveryPlan {
 }
 
 impl DiscoveryPlan {
-    /// The runner's decision inputs: everything but the faults, which
-    /// `Injected` has no field for.
+    /// The runner's decision inputs, the faults with them (reported by the
+    /// runner, `TickReport::discovery_faults`).
     pub fn into_injected(self) -> Injected {
         Injected {
+            discovery_faults: self.faults,
             signals: self.signals,
             scenario_facts: self.scenario_facts,
             scenario_notes: self.scenario_notes,
@@ -1519,10 +1520,12 @@ fn compose_momentum(
     let market = MarketId::Kr;
     let now = at.decision_at_ns();
     let instrument = record.id().instrument_id();
-    let ended = || {
+    // Closed at its session's end, with the reason it was still waiting
+    // (lead 46 2026-10-13: a MOM candidate that never fired says why).
+    let ended = |last_wait: &str| {
         Step::Close(
             CandidateTerminalReason::HorizonExpired,
-            MOM_SESSION_ENDED.to_string(),
+            format!("{MOM_SESSION_ENDED}:last_wait={last_wait}"),
         )
     };
     let Some(calendar) = bars.calendar(market) else {
@@ -1531,14 +1534,12 @@ fn compose_momentum(
     let tz = market_tz(market);
     let today = local_datetime(now, tz).date_naive();
     if local_datetime(record.created().occurred_at_ns(), tz).date_naive() != today {
-        return ended();
+        return ended("SESSION_ROLLED");
     }
     let Some((open_ns, close_ns)) = session_bounds(calendar, market, today) else {
         return Step::Wait;
     };
-    if now >= close_ns {
-        return ended();
-    }
+    let past_close = now >= close_ns;
     let kernel = |faults: &mut Vec<PlanFault>, error: String| {
         faults.push(PlanFault {
             scope: instrument.to_owned(),
@@ -1551,6 +1552,15 @@ fn compose_momentum(
         )
     };
     let Some(m1) = held_bars(bars, instrument, Timeframe::M1) else {
+        if past_close {
+            return ended("NO_M1_LANE");
+        }
+        faults.push(PlanFault {
+            scope: instrument.to_owned(),
+            code: "MOM_NO_M1_LANE",
+            detail: "no completed M1 bar held: not HOT yet (collector health names the slot)"
+                .to_owned(),
+        });
         return Step::Wait;
     };
     let from = m1.partition_point(|bar| bar.ts_ns() < open_ns);
@@ -1558,12 +1568,22 @@ fn compose_momentum(
     let since = record.created().decision_at_ns();
     let trigger = match first_trigger(session, open_ns, since) {
         Ok(MomDecision::Fired(trigger)) => trigger,
+        Ok(MomDecision::NotYet) if past_close => return ended("NO_TRIGGER"),
         Ok(MomDecision::NotYet) => return Step::Wait,
         Ok(MomDecision::Unknown(why)) => {
+            if past_close {
+                return ended(why.code());
+            }
             faults.push(PlanFault {
                 scope: instrument.to_owned(),
                 code: why.code(),
-                detail: format!("{} M1 bars of the session held", session.len()),
+                detail: format!(
+                    "{} M1 bars of the session held, the first {} min after the open",
+                    session.len(),
+                    session
+                        .first()
+                        .map_or(-1, |bar| (bar.ts_ns() - open_ns) / M1_NS)
+                ),
             });
             return Step::Wait;
         }
@@ -1667,7 +1687,7 @@ fn compose_momentum(
         levels: LevelInput::Absent,
     };
     match setup_scenario_v2(package.ir, record, &inputs, calendar) {
-        Ok(scenario) if scenario.scenario.facts.expiry_at_ns <= now => ended(),
+        Ok(scenario) if scenario.scenario.facts.expiry_at_ns <= now => ended("FIRED_AT_THE_CLOSE"),
         Ok(scenario) => {
             let note = scenario_note(record, view.market, &scenario);
             Step::AttachNoted(scenario.scenario.facts, note)

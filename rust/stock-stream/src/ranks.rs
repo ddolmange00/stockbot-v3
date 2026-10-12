@@ -303,6 +303,10 @@ pub struct RankRow {
     pub strength: Option<String>,
     /// `OK` with an instrument, `UNREADABLE` without one.
     pub state: RankState,
+    /// For an `UNREADABLE` line, where the whole answer was kept
+    /// ([`RankPoll::with_raw_dir`]: `<date>/<HHMMSS>-<board>-<list>.json` below it); `None`
+    /// otherwise or when nothing was kept.
+    pub raw_ref: Option<String>,
     /// When the line became knowable: the receipt.
     pub pit_available_at_ns: i64,
     /// When this process received the answer.
@@ -364,6 +368,7 @@ impl RankRow {
             ));
         }
         for value in [
+            &self.raw_ref,
             &self.instrument_id,
             &self.name,
             &self.price,
@@ -411,6 +416,7 @@ impl RankRow {
             cum_turnover,
             strength,
             state,
+            raw_ref: _,
             pit_available_at_ns: _,
             ingested_at_ns: _,
             source_id,
@@ -495,6 +501,7 @@ pub fn parse_rank_answer(
             cum_volume: text_of(line, cum_volume),
             cum_turnover: text_of(line, cum_turnover),
             strength: text_of(line, strength),
+            raw_ref: None,
             pit_available_at_ns: received_ns,
             ingested_at_ns: received_ns,
             source_id: RANK_SOURCE_ID.to_string(),
@@ -573,6 +580,7 @@ fn rows_to_batch<'a>(
     let mut turnover = Vec::with_capacity(count);
     let mut strength = Vec::with_capacity(count);
     let mut state = Vec::with_capacity(count);
+    let mut raw_ref = Vec::with_capacity(count);
     let mut available = Vec::with_capacity(count);
     let mut ingested = Vec::with_capacity(count);
     let mut source = Vec::with_capacity(count);
@@ -592,6 +600,7 @@ fn rows_to_batch<'a>(
         turnover.push(row.cum_turnover.clone());
         strength.push(row.strength.clone());
         state.push(row.state.code());
+        raw_ref.push(row.raw_ref.clone());
         available.push(row.pit_available_at_ns);
         ingested.push(row.ingested_at_ns);
         source.push(row.source_id.clone());
@@ -611,6 +620,7 @@ fn rows_to_batch<'a>(
         Arc::new(StringArray::from(turnover)),
         Arc::new(StringArray::from(strength)),
         Arc::new(StringArray::from(state)),
+        Arc::new(StringArray::from(raw_ref)),
         Arc::new(Int64Array::from(available)),
         Arc::new(Int64Array::from(ingested)),
         Arc::new(StringArray::from(source)),
@@ -656,6 +666,7 @@ pub fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<RankRow>, StreamError> {
     let turnover = column::<StringArray>(batch, "cum_turnover", "Utf8")?;
     let strength = column::<StringArray>(batch, "strength", "Utf8")?;
     let state = column::<StringArray>(batch, "state", "Utf8")?;
+    let raw_ref = column::<StringArray>(batch, "raw_ref", "Utf8")?;
     let available = column::<Int64Array>(batch, "pit_available_at_ns", "Int64")?;
     let ingested = column::<Int64Array>(batch, "ingested_at_ns", "Int64")?;
     let source = column::<StringArray>(batch, "source_id", "Utf8")?;
@@ -676,6 +687,7 @@ pub fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<RankRow>, StreamError> {
             cum_turnover: text(turnover, index),
             strength: text(strength, index),
             state: RankState::from_code(state.value(index))?,
+            raw_ref: text(raw_ref, index),
             pit_available_at_ns: available.value(index),
             ingested_at_ns: ingested.value(index),
             source_id: source.value(index).to_string(),
@@ -892,6 +904,8 @@ pub struct RankView {
 pub struct RankPoll {
     session: SessionSpec,
     lists: Vec<RankList>,
+    /// Where an answer with an `UNREADABLE` line is kept whole ([`RankPoll::with_raw_dir`]).
+    raw_dir: Option<PathBuf>,
     view: RankView,
     /// Per `(list, board)`, the last call's error.
     last: BTreeMap<(RankList, String), Option<String>>,
@@ -903,9 +917,20 @@ impl RankPoll {
         RankPoll {
             session,
             lists,
+            raw_dir: None,
             view: RankView::default(),
             last: BTreeMap::new(),
         }
+    }
+
+    /// Keeps the whole answer of every call that had an `UNREADABLE` line under `dir`
+    /// (`<date>/<HHMMSS>-<board>-<list>.json`, the receipt's KST time), and names it on those
+    /// rows (`raw_ref`, relative to `dir`) — the collector's `logs/rank_raw` (lead 46
+    /// 2026-10-13: the cause of an unreadable line must be findable; not in the lake).
+    #[must_use]
+    pub fn with_raw_dir(mut self, dir: PathBuf) -> RankPoll {
+        self.raw_dir = Some(dir);
+        self
     }
 
     /// The session.
@@ -939,7 +964,12 @@ impl RankPoll {
                 match api.get(path, tr, &pairs).await {
                     Ok(body) => {
                         let received = api.now_ns()?;
-                        let answer = parse_rank_answer(&body, list, board, received)?;
+                        let mut answer = parse_rank_answer(&body, list, board, received)?;
+                        let kept = if answer.iter().any(|row| row.state == RankState::Unreadable) {
+                            self.keep_raw(&body, list, board, received, &mut answer)
+                        } else {
+                            None
+                        };
                         self.view.calls += 1;
                         if answer.is_empty() {
                             self.view.empty += 1;
@@ -948,7 +978,7 @@ impl RankPoll {
                             .iter()
                             .filter(|row| row.state == RankState::Unreadable)
                             .count() as u64;
-                        self.last.insert((list, board.to_string()), None);
+                        self.last.insert((list, board.to_string()), kept);
                         rows.extend(answer);
                     }
                     Err(error) => {
@@ -974,6 +1004,53 @@ impl RankPoll {
             .take(5)
             .collect();
         rank_commit_units(rows, &self.session)
+    }
+}
+
+impl RankPoll {
+    /// Writes `body` below the raw directory and names it on `rows`' unreadable lines; a write
+    /// that fails is the call's error in the view (returned), never fatal.
+    fn keep_raw(
+        &self,
+        body: &Value,
+        list: RankList,
+        board: &str,
+        received_ns: i64,
+        rows: &mut [RankRow],
+    ) -> Option<String> {
+        let Some(dir) = self.raw_dir.as_ref() else {
+            return None;
+        };
+        let local = stock_data::calendar::local_datetime(
+            received_ns,
+            stock_data::calendar::market_tz(MarketId::Kr),
+        );
+        let relative = format!(
+            "{}/{}-{board}-{}.json",
+            local.format("%Y-%m-%d"),
+            local.format("%H%M%S"),
+            list.code()
+        );
+        let path = dir.join(&relative);
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, body.to_string()));
+        match written {
+            Ok(()) => {
+                for row in rows
+                    .iter_mut()
+                    .filter(|row| row.state == RankState::Unreadable)
+                {
+                    row.raw_ref = Some(relative.clone());
+                }
+                None
+            }
+            Err(error) => Some(format!(
+                "raw answer not kept at {}: {error}",
+                path.display()
+            )),
+        }
     }
 }
 

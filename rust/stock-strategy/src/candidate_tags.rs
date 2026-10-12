@@ -45,7 +45,12 @@
 //! `candidate-tags.2026-10-11.1`. Rule `scan-setups.2026-10-11.4` keeps the 67 tags and changes
 //! what they mean (the setups' definitions), hence `candidate-tags.2026-10-11.2`. Rule
 //! `scan-setups.2026-10-12.5` moves only the zone setups' invalidation, which no tag reads (which
-//! pairs fire and are shaped is unchanged), so the tag rule stays. The tags stay
+//! pairs fire and are shaped is unchanged), so the tag rule stays. Rules
+//! `scan-setups.2026-10-13.6` (the A3 bases from the ATR zigzag) and `.7` (review A A1-1..3: no
+//! setup on a bar whose low reached `H`, E1's spring low through the judged bar, swing lows of
+//! the whole series' zigzag) change which pairs fire and what they mean, hence
+//! `candidate-tags.2026-10-13.1` — one step for both, a meaning group apart from `.5`'s rows
+//! (`stock-analysis` `tag_edge`: a row of another tag rule loses its setup-family tags). The tags stay
 //! weight 0 here; the setup packages trade on the `STRUCTURE.SETUPS` fact, not on this record.
 //!
 //! # Selection quality (weight 0)
@@ -134,8 +139,10 @@ pub const CANDIDATE_TAGS_SCHEMA: &str = "candidate_tags.v1";
 /// the setup vocabulary of rule `scan-setups.2026-10-11.3` — `D3_DOWNTREND_SUPPORT_LADDER`
 /// listed, `C5_H2_PULLBACK` shaped (module doc, "Scan setups"); `2026-10-11.2`: rule
 /// `scan-setups.2026-10-11.4` — the same tags, new meanings (the setups' gates, lines and
-/// proximity bounds; `docs/research/2026-10-11-setup-logic-audit/rule-4-definitions.md`).
-pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-11.2";
+/// proximity bounds; `docs/research/2026-10-11-setup-logic-audit/rule-4-definitions.md`);
+/// `2026-10-13.1`: rules `scan-setups.2026-10-13.6` and `.7` — the same tags, the A3 bases and
+/// review A's A1-1..3 definitions (module doc, "Scan setups").
+pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-13.1";
 /// The prefix of the support-confluence corroboration tags.
 pub const LEVEL_CONFLUENCE_PREFIX: &str = "LEVEL_CONFLUENCE_";
 /// Family of a `LEVEL_CONFLUENCE_<n>` tag.
