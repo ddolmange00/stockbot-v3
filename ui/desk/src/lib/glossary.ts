@@ -10,6 +10,7 @@
 export type Domain =
   | 'status'
   | 'deskPatternCause'
+  | 'lastPriceBasis'
   | 'basis'
   | 'authority'
   | 'lane'
@@ -2860,6 +2861,11 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NO_PLAN: '시나리오 없음',
     NOT_READY: '판정 불가',
   },
+  lastPriceBasis: {
+    LIVE: '실시간 체결',
+    M1_CLOSE: '분봉 종가',
+    D1_CLOSE: '일봉 종가',
+  },
   planCoordinates: {
     RUNNER_CANDIDATE: '러너 후보 좌표',
     REQUEST_EVALUATION: '같은 규칙 분석용 계산',
@@ -2874,7 +2880,16 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     CALENDAR_UNKNOWN: '달력이 세션을 모름',
     UNSUPPORTED_PLAYBOOK: '플레이북 공장이 그리지 않는 쌍(이벤트)',
     NO_V2_PACKAGE_FOR_PAIR: '이 쌍을 덮는 활성 패키지 없음',
-    LEVEL_FACT_MISSING: '레벨 사실 없음 — 셋업의 무효화선으로 그림',
+    LEVEL_FACT_MISSING: '레벨 사실 없음 — 러너의 합류 레벨이 데스크가 읽는 러너 사실에 없어 셋업의 무효화선으로 그림',
+    LIVE_ABSENT: '실시간 체결 없음',
+    LIVE_NOT_NEWER: '실시간 체결이 판정 일봉보다 새롭지 않음',
+    LIVE_FINER_THAN_LANE: '실시간 가격이 일봉 단위로 정확히 옮겨지지 않음',
+    LIVE_NO_STATE_DIR: '수집기 상태 폴더 미지정',
+    LIVE_CACHE_UNREADABLE: '수집기 실시간 캐시를 읽을 수 없음',
+    M1_CLOSE_ABSENT: '판정일 뒤 분봉 없음',
+    M1_CLOSE_NOT_NEWER: '분봉이 판정 일봉보다 새롭지 않음',
+    M1_CLOSE_FINER_THAN_LANE: '분봉 가격이 일봉 단위로 정확히 옮겨지지 않음',
+    M1_UNREADABLE: '레이크 분봉을 읽을 수 없음',
     STOP_TOO_WIDE: '손절 폭 상한 초과',
     SETUP_NOT_LIVE: '셋업이 살아 있지 않음',
     NO_INVALIDATION_STRUCTURE: '무효화 구조 없음',

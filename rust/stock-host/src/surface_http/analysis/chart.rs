@@ -3343,6 +3343,54 @@ pub fn last_closes(
     out
 }
 
+/// The newest lake `M1` minute of `inst` on a trading day after `after_day` (`YYYY-MM-DD`, the
+/// judged daily bar's — a minute of that day or before is not newer than its close) knowable at
+/// `now_ns`: `(close, the minute's end)`. The `bars` dataset holds the regular session and a
+/// committed minute is complete. `Ok(None)` = no such row; `Err` = a folder or partition could
+/// not be read. The desk pattern scenario's last price (`desk_pattern.rs`, "Last price").
+pub(crate) fn last_lake_minute(
+    reads: &InstrumentReads,
+    inst: &Instrument,
+    after_day: &str,
+    now_ns: i64,
+) -> Result<Option<(Price, i64)>, String> {
+    const MINUTE_NS: i64 = 60_000_000_000;
+    let lake = lake_root(reads.root());
+    let market = market_key(inst.market);
+    let listing = match intraday_listing(&lake, BARS_DATASET, market, Tf::M1) {
+        Ok(listing) => listing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("lake 분봉 폴더를 읽을 수 없음 — {error}")),
+    };
+    // Newest day first (`intraday_listing`); only days after the judged one.
+    for (day, parts) in listing.iter().filter(|(day, _)| label_of(day) > after_day) {
+        let mut newest: Option<Row> = None;
+        for (partition, generation) in parts {
+            let Some(month) = reads
+                .intraday()
+                .get_or_load(&lake, BARS_DATASET, partition, *generation, &inst.symbol)
+                .map_err(|why| format!("{day} 분봉 파티션을 읽을 수 없음 — {why}"))?
+            else {
+                continue;
+            };
+            for row in month.of(&inst.symbol) {
+                let newer = newest
+                    .as_ref()
+                    .is_none_or(|kept| (row.ts_ns, row.revision) > (kept.ts_ns, kept.revision));
+                if row.available_ns <= now_ns && newer {
+                    newest = Some(row);
+                }
+            }
+        }
+        if let Some(row) = newest {
+            let close = Price::new(row.close, row.scale)
+                .map_err(|error| format!("{day} 분봉 종가를 읽을 수 없음 — {error}"))?;
+            return Ok(Some((close, row.ts_ns.saturating_add(MINUTE_NS))));
+        }
+    }
+    Ok(None)
+}
+
 /// The as-of session of `symbol` in `market` at `now_ns`: the market-local trade date of its
 /// newest daily bar knowable then (`pit_available_at_ns <= now_ns`) — the session the runner's
 /// screen reads (`screen.as_of_bar_ns`) and judges the lake facts against. `Err` says why there
