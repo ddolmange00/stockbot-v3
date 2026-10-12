@@ -2820,7 +2820,7 @@ fn size_tiered(
     base: i64,
     stop: Price,
     risk_bp: u32,
-    card: Option<&ScoreCard>,
+    card: Option<&PlaybookCard>,
 ) -> Judged {
     let risk_bp = tiered(card, risk_bp);
     if let Some((profile, cushion_ppm)) = entry.setup.as_ref().and_then(|setup| setup.profile) {
