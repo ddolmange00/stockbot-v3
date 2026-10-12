@@ -20,10 +20,28 @@ export function zeroQty(qty: string): boolean {
   return /^-?0+(\.0+)?$/.test(qty);
 }
 
+/** 보유 여부의 재료 — 서버 `held`·`not_held_reason`(ec eb0a278fa), 옛 서버면 수량만. */
+export interface HeldFacts {
+  qty: string;
+  held?: boolean | null;
+  not_held_reason?: string | null;
+}
+
+/** 실보유가 아닌 열린 로트 — 서버 `held = false`, 서버가 그 칸을 내지 않으면(옛 서버) 수량 0. */
+export function notHeld(r: HeldFacts): boolean {
+  return r.held === false || ((r.held === null || r.held === undefined) && zeroQty(r.qty));
+}
+
+/** 실보유 아닌 행의 짧은 말(서버 문장의 앞 마디)과 툴팁 문장 — 서버 문장이 없으면(옛 서버) 수량 0 사실만. */
+export function notHeldNote(r: HeldFacts): { short: string; tip: string } {
+  const reason = r.not_held_reason ?? null;
+  return reason ? { short: reason.split(' — ')[0], tip: reason } : { short: '진입 주문 대기', tip: '수량 0 인 열린 로트 — 진입 주문이 걸려 있고 체결 없음(옛 서버: 서버 사유 칸 없음)' };
+}
+
 /** 보유 칸 글자 — 실보유 로트 수와 진입 대기 로트 수를 따로. 목록이 null 이면 '—'. */
-export function heldCount(rows: readonly { qty: string }[] | null): string {
+export function heldCount(rows: readonly HeldFacts[] | null): string {
   if (rows === null) return '—';
-  const pending = rows.filter((r) => zeroQty(r.qty)).length;
+  const pending = rows.filter(notHeld).length;
   return `${rows.length - pending}${pending ? ` · 진입 대기 로트 ${pending}` : ''}`;
 }
 
