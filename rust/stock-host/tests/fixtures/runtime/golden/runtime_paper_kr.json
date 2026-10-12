@@ -10,6 +10,10 @@
       "orderable_cash": "95000000",
       "quality": "HEALTHY",
       "reason": null,
+      "reason_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "브로커 현금 품질 정상 — 품질 사유 없음"
+      },
       "source_tr": "VTTC8908R",
       "usable_now": true,
       "valid_until": "2023-11-14T22:14:11.000000Z"
@@ -38,6 +42,7 @@
         "inputs": {
           "deposit": {
             "as_of": "2023-11-14T22:13:16.000000Z",
+            "blank_reason": null,
             "quality": "HEALTHY",
             "source": "EXECD_BROKER_CASH",
             "source_note": "execd 가 러너에 마지막으로 게시한 브로커 현금의 예수금(KIS 잔고 dnca_tot_amt)",
@@ -45,6 +50,7 @@
             "value": "96000000"
           },
           "holdings_value": {
+            "blank_reason": "보유 평가 없음 — 러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
             "lots_without_mark": null,
             "published_at": null,
             "source": "RUNNER_VALUATION",
@@ -132,6 +138,10 @@
         },
         "opened_at": "2026-10-15T02:00:00.000000Z",
         "order_id": null,
+        "order_id_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "계좌·종목 단위 대조 — 주문 하나에 묶이지 않음"
+        },
         "reconcile_id": "rc-manual",
         "state": "MANUAL_INTERVENTION_REQUIRED",
         "symbol": "000660"
@@ -148,6 +158,10 @@
         },
         "opened_at": "2026-10-15T02:00:00.000000Z",
         "order_id": null,
+        "order_id_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "계좌·종목 단위 대조 — 주문 하나에 묶이지 않음"
+        },
         "reconcile_id": "rc-open",
         "state": "DIVERGED_UNKNOWN",
         "symbol": "000660"
@@ -159,10 +173,22 @@
       {
         "at": "2026-10-15T01:00:00.000000Z",
         "broker_order_id": null,
+        "broker_order_id_blank_reason": {
+          "code": "NOT_READY",
+          "text": "브로커 주문번호 미수신 — 제출 결과를 아직 확인하지 못함"
+        },
         "detail": null,
+        "detail_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "주문 원장 행에는 브로커 응답이 없음 — 같은 의도의 제출 기록(SUBMIT_*) 행에 있음"
+        },
         "instrument_id": "KR:000660",
         "intent_id": "i-p2",
         "msg_cd": null,
+        "msg_cd_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "주문 원장 행에는 브로커 응답이 없음 — 같은 의도의 제출 기록(SUBMIT_*) 행에 있음"
+        },
         "name": "SK하이닉스",
         "order_id": "o-p2",
         "qty": "5",
@@ -174,13 +200,31 @@
       {
         "at": "2026-10-15T01:00:00.000000Z",
         "broker_order_id": null,
+        "broker_order_id_blank_reason": {
+          "code": "NOT_READY",
+          "text": "브로커 주문번호 미수신 — 제출 결과를 아직 확인하지 못함"
+        },
         "detail": null,
+        "detail_blank_reason": {
+          "code": "NOT_READY",
+          "text": "브로커 응답 미수신 — 제출 응답(코드·원문)이 오지 않음"
+        },
         "instrument_id": "KR:000660",
         "intent_id": "i-p2",
         "msg_cd": null,
+        "msg_cd_blank_reason": {
+          "code": "NOT_READY",
+          "text": "브로커 응답 미수신 — 제출 응답(코드·원문)이 오지 않음"
+        },
         "name": "SK하이닉스",
         "order_id": "o-p2",
         "qty": null,
+        "qty_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "execution.sqlite execution_broker_submits",
+          "quality": "수량 칸 없음",
+          "text": "브로커 제출 기록에는 수량이 없음 — 같은 의도의 주문 행(ORDER_UNKNOWN_RECOVERY)에 있음"
+        },
         "side": "BUY",
         "source": "SUBMIT_UNKNOWN",
         "state": "UNKNOWN",
@@ -188,30 +232,114 @@
       },
       {
         "at": null,
+        "at_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json manual_intervention",
+          "quality": "의도 id 만",
+          "text": "execd 상태 파일의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
+        },
         "broker_order_id": null,
+        "broker_order_id_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json manual_intervention",
+          "quality": "의도 id 만",
+          "text": "execd 상태 파일의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
+        },
         "detail": "모의 venue 가 브로커 증거와 맞추지 못해 운영자에게 넘긴 주문",
         "instrument_id": null,
+        "instrument_id_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "execution.sqlite orders",
+          "quality": "행 없음",
+          "text": "이 의도의 주문 행이 orders 에 없음 — 주문 id·종목·방향을 알 수 없음"
+        },
         "intent_id": "i-manual",
         "msg_cd": null,
+        "msg_cd_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json manual_intervention",
+          "quality": "의도 id 만",
+          "text": "execd 상태 파일의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
+        },
         "name": null,
+        "name_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "execution.sqlite orders",
+          "quality": "행 없음",
+          "text": "이 의도의 주문 행이 orders 에 없음 — 주문 id·종목·방향을 알 수 없음"
+        },
         "order_id": null,
+        "order_id_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "execution.sqlite orders",
+          "quality": "행 없음",
+          "text": "이 의도의 주문 행이 orders 에 없음 — 주문 id·종목·방향을 알 수 없음"
+        },
         "qty": null,
+        "qty_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json manual_intervention",
+          "quality": "의도 id 만",
+          "text": "execd 상태 파일의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
+        },
         "side": null,
+        "side_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "execution.sqlite orders",
+          "quality": "행 없음",
+          "text": "이 의도의 주문 행이 orders 에 없음 — 주문 id·종목·방향을 알 수 없음"
+        },
         "source": "VENUE_MANUAL_INTERVENTION",
         "state": null,
-        "symbol": null
+        "state_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "paper_venue_status.json manual_intervention",
+          "quality": "의도 id 만",
+          "text": "execd 상태 파일의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음"
+        },
+        "symbol": null,
+        "symbol_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "execution.sqlite orders",
+          "quality": "행 없음",
+          "text": "이 의도의 주문 행이 orders 에 없음 — 주문 id·종목·방향을 알 수 없음"
+        }
       },
       {
         "at": "2026-10-15T02:00:00.000000Z",
         "broker_order_id": null,
+        "broker_order_id_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "운영자 개입 대조 행 — 주문 하나에 묶이지 않아 주문 id·의도·방향·수량·브로커 응답이 없음(대조 내용은 reconcile_divergence)"
+        },
         "detail": "rc-manual: pair reconcile",
         "instrument_id": "KR:000660",
         "intent_id": null,
+        "intent_id_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "운영자 개입 대조 행 — 주문 하나에 묶이지 않아 주문 id·의도·방향·수량·브로커 응답이 없음(대조 내용은 reconcile_divergence)"
+        },
         "msg_cd": null,
+        "msg_cd_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "운영자 개입 대조 행 — 주문 하나에 묶이지 않아 주문 id·의도·방향·수량·브로커 응답이 없음(대조 내용은 reconcile_divergence)"
+        },
         "name": "SK하이닉스",
         "order_id": null,
+        "order_id_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "운영자 개입 대조 행 — 주문 하나에 묶이지 않아 주문 id·의도·방향·수량·브로커 응답이 없음(대조 내용은 reconcile_divergence)"
+        },
         "qty": null,
+        "qty_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "운영자 개입 대조 행 — 주문 하나에 묶이지 않아 주문 id·의도·방향·수량·브로커 응답이 없음(대조 내용은 reconcile_divergence)"
+        },
         "side": null,
+        "side_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "운영자 개입 대조 행 — 주문 하나에 묶이지 않아 주문 id·의도·방향·수량·브로커 응답이 없음(대조 내용은 reconcile_divergence)"
+        },
         "source": "RECONCILE_MANUAL_INTERVENTION",
         "state": "MANUAL_INTERVENTION_REQUIRED",
         "symbol": "000660"
@@ -239,9 +367,19 @@
       "notices_connected": true,
       "order_capability": true,
       "reason_code": null,
+      "reason_code_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "모의 venue 가 열려 있음(ENABLED) — 닫힌 사유 코드 없음"
+      },
       "state": "ENABLED",
       "status": "REPORTED",
-      "universe_generation": null
+      "universe_generation": null,
+      "universe_generation_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "paper_venue_status.json",
+        "quality": "판본 없음",
+        "text": "execd 가 대회 종목 목록 판본을 싣지 않았고 degraded 에도 사유 없음"
+      }
     },
     "venue_kind": "KIS_PAPER",
     "venue_kind_reason": null

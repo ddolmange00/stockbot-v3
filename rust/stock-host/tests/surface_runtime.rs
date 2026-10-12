@@ -2120,12 +2120,13 @@ fn the_paper_models_read_execds_status_the_fills_and_the_shadow_book() {
             .iter()
             .any(|r| r["source"] == "VENUE_MANUAL_INTERVENTION" && r["intent_id"] == "i-manual")
     );
-    paper_golden(
+    let paper_kr = paper_golden(
         "runtime_paper_kr",
         runtime::paper::paper_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US),
         &fx.world.dir.0,
         &paper.dir.0,
     );
+    reasoned("runtime_paper_kr", &paper_kr);
     let ret = &data["contest"]["return"];
     assert_eq!(ret["inputs"]["deposit"]["value"], "96000000");
     if ret["inputs"]["holdings_value"]["value"].is_null() {

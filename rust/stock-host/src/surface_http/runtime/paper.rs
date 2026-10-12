@@ -76,6 +76,7 @@ use crate::legacy_import::SourceStatus;
 use crate::shadow_config::{
     PAPER_ACCOUNT_STATUS_FILE, PAPER_ACCOUNT_STATUS_SCHEMA, PAPER_STATUS_FILE, PAPER_STATUS_SCHEMA,
 };
+use crate::surface_http::blank::{not_applicable, not_ready, unjudgeable};
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
 
@@ -707,7 +708,7 @@ fn venue_read(
                 ),
                 (true, true, Some(_), Some(_)) => (Freshness::Fresh, None),
             };
-            let file = json!({
+            let mut file = json!({
                 "path": path.display().to_string(),
                 "produced_at": at_value(produced_at_ns),
                 "producer": producer,
@@ -715,6 +716,23 @@ fn venue_read(
                 "freshness": freshness.code(),
                 "stale_after_sec": stale_after_ns.map(|ns| ns / 1_000_000_000),
                 "freshness_reason": freshness_reason,
+            });
+            reason_nulls(&mut file, |key| match key {
+                "stale_after_sec" => unjudgeable(
+                    "배포 설정에 이 계좌의 cash_validity_ms 없음 — 낡음 기준 없음",
+                    "배포 설정 [[paper]] cash_validity_ms",
+                    "값 없음",
+                ),
+                "produced_at" | "age_sec" => unjudgeable(
+                    "execd 상태 파일에 기록 시각 없음",
+                    "paper_venue_status.json produced_at_ns",
+                    "시각 없음",
+                ),
+                _ => unjudgeable(
+                    format!("execd 상태 파일에 {key} 없음"),
+                    "paper_venue_status.json",
+                    "칸 없음",
+                ),
             });
             let source = file_entry(
                 if freshness == Freshness::Stale {
@@ -760,7 +778,7 @@ fn venue_read(
                 };
             };
             let field = |key: &str| entry.get(key).cloned().unwrap_or(Value::Null);
-            let json = json!({
+            let mut json = json!({
                 "status": "REPORTED",
                 "declared": declared,
                 "state": field("state"),
@@ -775,6 +793,7 @@ fn venue_read(
                 "file": file,
                 "blank_reason": (freshness == Freshness::Stale).then_some(freshness_reason).flatten(),
             });
+            reason_nulls(&mut json, |key| venue_field_blank(&entry, key));
             VenueRead {
                 json,
                 entry: Some(entry),
@@ -782,6 +801,69 @@ fn venue_read(
                 file: source,
             }
         }
+    }
+}
+
+/// SB-52: puts `<key>_blank_reason` beside each `null` value of `row` (its own reason keys
+/// excepted), from `why(key)`.
+fn reason_nulls(row: &mut Value, why: impl Fn(&str) -> Value) {
+    let Value::Object(map) = row else {
+        return;
+    };
+    let empty: Vec<String> = map
+        .iter()
+        .filter(|(key, value)| {
+            value.is_null() && key.as_str() != "blank_reason" && !key.ends_with("_reason")
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in empty {
+        let reason = why(&key);
+        map.insert(format!("{key}_blank_reason"), reason);
+    }
+}
+
+/// Why `key` of execd's status of this venue is blank: an execd build without the field, a
+/// venue not opened, an open venue without a closing code, the contest list not read.
+fn venue_field_blank(entry: &Value, key: &str) -> Value {
+    if entry.get(key).is_none() {
+        return unjudgeable(
+            format!("execd 상태 파일에 {key} 없음 — 이 칸을 싣기 전 execd 빌드"),
+            "paper_venue_status.json",
+            "키 없음",
+        );
+    }
+    let disabled = entry.get("state").and_then(Value::as_str) == Some("DISABLED");
+    let contest = entry
+        .get("degraded")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find(|reason| reason.starts_with("contest list NOT_READY"));
+    match key {
+        _ if disabled => not_applicable(
+            "모의 venue 가 열리지 않음(DISABLED) — 브로커에 연결하지 않아 이 값이 없음",
+        ),
+        "reason_code" => not_applicable("모의 venue 가 열려 있음(ENABLED) — 닫힌 사유 코드 없음"),
+        "universe_generation" => match contest {
+            Some(reason) => not_ready(
+                format!("대회 종목 목록 준비 안 됨 — {reason}"),
+                None,
+                None,
+                "",
+            ),
+            None => unjudgeable(
+                "execd 가 대회 종목 목록 판본을 싣지 않았고 degraded 에도 사유 없음",
+                "paper_venue_status.json",
+                "판본 없음",
+            ),
+        },
+        _ => unjudgeable(
+            format!("execd 가 {key} 를 비워 보냄"),
+            "paper_venue_status.json",
+            "값 없음",
+        ),
     }
 }
 
@@ -839,40 +921,108 @@ fn broker_cash_json(venue: &VenueRead, currency: &str, now_ns: i64) -> (Value, O
     if venue.freshness == Freshness::Stale {
         reasons.push("execd 상태 파일이 낡음".to_string());
     }
-    (
-        json!({
-            "orderable_cash": amount("orderable_cash"),
-            "deposit": amount("deposit"),
-            "currency": currency,
-            "as_of": at_value(cash.get("as_of_ns").and_then(Value::as_i64)),
-            "observed_at": at_value(cash.get("observed_at_ns").and_then(Value::as_i64)),
-            "valid_until": at_value(valid_until),
-            "quality": quality,
-            "source_tr": cash.get("source_tr").cloned().unwrap_or(Value::Null),
-            "reason": cash.get("reason").cloned().unwrap_or(Value::Null),
-            "usable_now": reasons.is_empty(),
-            "blank_reason": join(&reasons),
-        }),
-        None,
-    )
+    let mut out = json!({
+        "orderable_cash": amount("orderable_cash"),
+        "deposit": amount("deposit"),
+        "currency": currency,
+        "as_of": at_value(cash.get("as_of_ns").and_then(Value::as_i64)),
+        "observed_at": at_value(cash.get("observed_at_ns").and_then(Value::as_i64)),
+        "valid_until": at_value(valid_until),
+        "quality": quality,
+        "source_tr": cash.get("source_tr").cloned().unwrap_or(Value::Null),
+        "reason": cash.get("reason").cloned().unwrap_or(Value::Null),
+        "usable_now": reasons.is_empty(),
+        "blank_reason": join(&reasons),
+    });
+    reason_nulls(&mut out, |key| match key {
+        "reason" if quality == Some("HEALTHY") => {
+            not_applicable("브로커 현금 품질 정상 — 품질 사유 없음")
+        }
+        _ => unjudgeable(
+            format!("execd 가 브로커 현금의 {key} 를 싣지 않음"),
+            "paper_venue_status.json broker_cash",
+            "값 없음",
+        ),
+    });
+    (out, None)
 }
 
 // ── unknown orders · divergence ─────────────────────────────────────────────
 
+/// `(symbol, name, why the name is blank)` of `instrument`.
 fn instrument_cells(
     instrument: Option<&str>,
     instruments: &InstrumentMap,
     names: &NameIndex,
-) -> (Value, Value) {
+) -> (Value, Value, Option<String>) {
     let Some(instrument) = instrument else {
-        return (Value::Null, Value::Null);
+        return (Value::Null, Value::Null, None);
     };
     let symbol = instruments.symbol(instrument);
-    let (name, _) = named(names, instruments.market(instrument), symbol);
+    let (name, why) = named(names, instruments.market(instrument), symbol);
     (
         symbol.map_or(Value::Null, |s| Value::String(s.to_string())),
         name,
+        why,
     )
+}
+
+/// Why a blank cell of an `unknown_orders` row from `source` is blank: what that source keeps.
+fn unknown_cell_blank(
+    source: &str,
+    field: &str,
+    instrument: bool,
+    name_why: Option<&str>,
+) -> Value {
+    let no_order = || {
+        unjudgeable(
+            "이 의도의 주문 행이 orders 에 없음 — 주문 id·종목·방향을 알 수 없음",
+            "execution.sqlite orders",
+            "행 없음",
+        )
+    };
+    match (source, field) {
+        (_, "symbol") if instrument => unjudgeable(
+            "배포 설정에 이 종목의 시장 기호 없음",
+            "배포 설정 종목 지도",
+            "기호 없음",
+        ),
+        (_, "name") if instrument => unjudgeable(
+            name_why.unwrap_or("종목 이름을 찾지 못함").to_string(),
+            "종목 사전",
+            "이름 없음",
+        ),
+        ("RECONCILE_MANUAL_INTERVENTION", _) => not_applicable(
+            "운영자 개입 대조 행 — 주문 하나에 묶이지 않아 주문 id·의도·방향·수량·브로커 응답이 없음(대조 내용은 reconcile_divergence)",
+        ),
+        (_, "order_id" | "instrument_id" | "symbol" | "name" | "side") => no_order(),
+        ("VENUE_MANUAL_INTERVENTION", _) => unjudgeable(
+            "execd 상태 파일의 운영자 개입 목록은 의도 id 만 싣는다 — 주문 상태·수량·브로커 번호·시각 없음",
+            "paper_venue_status.json manual_intervention",
+            "의도 id 만",
+        ),
+        (_, "broker_order_id") => not_ready(
+            "브로커 주문번호 미수신 — 제출 결과를 아직 확인하지 못함",
+            None,
+            None,
+            "",
+        ),
+        ("ORDER_UNKNOWN_RECOVERY", "msg_cd" | "detail") => not_applicable(
+            "주문 원장 행에는 브로커 응답이 없음 — 같은 의도의 제출 기록(SUBMIT_*) 행에 있음",
+        ),
+        (_, "msg_cd" | "detail") => not_ready(
+            "브로커 응답 미수신 — 제출 응답(코드·원문)이 오지 않음",
+            None,
+            None,
+            "",
+        ),
+        (_, "qty") => unjudgeable(
+            "브로커 제출 기록에는 수량이 없음 — 같은 의도의 주문 행(ORDER_UNKNOWN_RECOVERY)에 있음",
+            "execution.sqlite execution_broker_submits",
+            "수량 칸 없음",
+        ),
+        _ => unjudgeable(format!("{source} 행에 {field} 없음"), source, "칸 없음"),
+    }
 }
 
 fn unknown_orders(
@@ -894,13 +1044,17 @@ fn unknown_orders(
                msg_cd: Option<String>,
                at: Option<i64>,
                detail: Option<String>| {
-        let (symbol, name) = instrument_cells(instrument.as_deref(), instruments, names);
-        json!({
+        let (symbol, name, name_why) = instrument_cells(instrument.as_deref(), instruments, names);
+        let mut out = json!({
             "source": source, "order_id": order_id, "intent_id": intent_id,
             "instrument_id": instrument, "symbol": symbol, "name": name,
             "side": side, "qty": qty, "state": state, "broker_order_id": broker_order_id,
             "msg_cd": msg_cd, "at": at_value(at), "detail": detail,
-        })
+        });
+        reason_nulls(&mut out, |field| {
+            unknown_cell_blank(source, field, instrument.is_some(), name_why.as_deref())
+        });
+        out
     };
     {
         let mut stmt = conn.prepare(
@@ -1030,8 +1184,8 @@ fn divergence(
         let instrument: String = r.get(1)?;
         let parse =
             |text: String| serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text));
-        let (symbol, name) = instrument_cells(Some(&instrument), instruments, names);
-        Ok(json!({
+        let (symbol, name, name_why) = instrument_cells(Some(&instrument), instruments, names);
+        let mut out = json!({
             "reconcile_id": r.get::<_, String>(0)?,
             "instrument_id": instrument,
             "symbol": symbol,
@@ -1042,7 +1196,29 @@ fn divergence(
             "observed": parse(r.get(5)?),
             "detail": r.get::<_, String>(6)?,
             "opened_at": at_value(Some(r.get(7)?)),
-        }))
+        });
+        reason_nulls(&mut out, |field| match field {
+            "order_id" => not_applicable("계좌·종목 단위 대조 — 주문 하나에 묶이지 않음"),
+            "symbol" => unjudgeable(
+                "배포 설정에 이 종목의 시장 기호 없음",
+                "배포 설정 종목 지도",
+                "기호 없음",
+            ),
+            "name" => unjudgeable(
+                name_why
+                    .as_deref()
+                    .unwrap_or("종목 이름을 찾지 못함")
+                    .to_string(),
+                "종목 사전",
+                "이름 없음",
+            ),
+            _ => unjudgeable(
+                format!("대조 행에 {field} 없음"),
+                "execution.sqlite execution_reconcile",
+                "칸 없음",
+            ),
+        });
+        Ok(out)
     })?;
     rows.collect()
 }
@@ -1060,29 +1236,29 @@ fn contest_return(
 ) -> Value {
     let deposit = cash.get("deposit").and_then(Value::as_str);
     let held = valuation.get("market_value").and_then(Value::as_str);
-    let mut missing = Vec::new();
-    if deposit.is_none() {
-        missing.push(match cash_reason {
-            Some(reason) => format!("예수금 없음 — {reason}"),
-            None => "예수금 없음 — 브로커 잔고 응답에 예수금(dnca_tot_amt)이 없거나 읽지 못함"
-                .to_string(),
-        });
-    }
-    if held.is_none() {
-        missing.push(format!(
+    let deposit_why = deposit.is_none().then(|| match cash_reason {
+        Some(reason) => format!("예수금 없음 — {reason}"),
+        None => {
+            "예수금 없음 — 브로커 잔고 응답에 예수금(dnca_tot_amt)이 없거나 읽지 못함".to_string()
+        }
+    });
+    let held_why = held.is_none().then(|| {
+        format!(
             "보유 평가 없음 — {}",
             valuation
                 .get("blank_reason")
                 .and_then(Value::as_str)
                 .unwrap_or("러너가 이 계좌의 평가를 게시하지 않음")
-        ));
-    }
+        )
+    });
+    let mut missing: Vec<String> = deposit_why.iter().chain(&held_why).cloned().collect();
     let inputs = json!({
         "deposit": {
             "value": deposit, "as_of": cash.get("as_of").cloned().unwrap_or(Value::Null),
             "source": "EXECD_BROKER_CASH", "source_tr": cash.get("source_tr").cloned().unwrap_or(Value::Null),
             "quality": cash.get("quality").cloned().unwrap_or(Value::Null),
             "source_note": "execd 가 러너에 마지막으로 게시한 브로커 현금의 예수금(KIS 잔고 dnca_tot_amt)",
+            "blank_reason": deposit_why,
         },
         "holdings_value": {
             "value": held, "published_at": valuation.get("published_at").cloned().unwrap_or(Value::Null),
@@ -1090,6 +1266,7 @@ fn contest_return(
             "status": valuation.get("status").cloned().unwrap_or(Value::Null),
             "lots_without_mark": valuation.get("lots_without_mark").cloned().unwrap_or(Value::Null),
             "source_note": "러너가 게시한 이 계좌의 보유 평가(로트 수량×기준가)",
+            "blank_reason": held_why,
         },
     });
     let base = Exact::of(i128::from(rules.base_capital), 0);
@@ -1553,7 +1730,7 @@ pub fn venue_compare_for(
                 .map(|instrument| {
                     let p = p_hold.get(instrument).copied();
                     let s = s_hold.get(instrument).copied();
-                    let (symbol, name) = instrument_cells(Some(instrument), &read.instruments, names);
+                    let (symbol, name, _) = instrument_cells(Some(instrument), &read.instruments, names);
                     let qty = |v: Option<Option<Exact>>| v.flatten().map(Exact::text);
                     let both = p.flatten().zip(s.flatten()).and_then(|(p, s)| p.sub(s));
                     json!({
@@ -1590,7 +1767,7 @@ pub fn venue_compare_for(
                         .iter()
                         .filter_map(|(key, p)| s_entries.get(key).map(|s| (key, p, s)))
                         .map(|((scenario, instrument), p, s)| {
-                            let (symbol, name) = instrument_cells(Some(instrument), &read.instruments, names);
+                            let (symbol, name, _) = instrument_cells(Some(instrument), &read.instruments, names);
                             let p_vwap = vwap(p.0, p.1);
                             let s_vwap = vwap(s.0, s.1);
                             let delta = p_vwap.zip(s_vwap).and_then(|(p, s)| p.sub(s));
