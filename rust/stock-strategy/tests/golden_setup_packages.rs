@@ -464,7 +464,10 @@ fn every_package_pm_is_the_priority_table_s() {
             .filter(|(package, _)| *package == pin || *package == id)
             .map(|(_, pm)| *pm)
             .collect();
-        assert!(!own.is_empty(), "{pin} has no row in the priority table");
+        assert!(
+            !own.is_empty(),
+            "{pin} has no row in the priority table (its pm axis is {axis})"
+        );
         for pm in own {
             assert_eq!(pm, axis, "{pin}: a row's pm is not the package's PM axis");
         }

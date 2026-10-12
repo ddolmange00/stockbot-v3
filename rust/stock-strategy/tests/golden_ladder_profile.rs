@@ -117,9 +117,20 @@ fn the_profile_governs_c3_on_t4_in_kr_only() {
         cap("C2_EMA10_PULLBACK", Timing::LimitAtLine, MarketId::Kr),
         Some(80_000)
     );
-    assert_eq!(cap("C5_H2_PULLBACK", Timing::SignalBar, MarketId::Kr), Some(80_000));
-    assert!(params.profile_for(C3, Timing::LimitAtLine, MarketId::Kr).is_some());
-    assert!(params.profile_for(C3, Timing::LimitAtLine, MarketId::Us).is_none());
+    assert_eq!(
+        cap("C5_H2_PULLBACK", Timing::SignalBar, MarketId::Kr),
+        Some(80_000)
+    );
+    assert!(
+        params
+            .profile_for(C3, Timing::LimitAtLine, MarketId::Kr)
+            .is_some()
+    );
+    assert!(
+        params
+            .profile_for(C3, Timing::LimitAtLine, MarketId::Us)
+            .is_none()
+    );
     let old = position_policy_params(&compiled(&s03s("1.0.0")).frozen.ir).expect("1.0.0");
     assert_eq!(
         old.stop_width_cap_ppm_for(C3, Timing::LimitAtLine, MarketId::Kr),
@@ -133,27 +144,75 @@ fn a_profile_that_does_not_fit_is_refused() {
     let source = s03s("1.1.0");
     let cases = [
         // A pair of another rule.
-        ("ladder_profile_pairs", r#"ladder_profile_pairs = ["A1_52W_HIGH:T2"]"#, "POLICY_INCOMPATIBLE"),
+        (
+            "ladder_profile_pairs",
+            r#"ladder_profile_pairs = ["A1_52W_HIGH:T2"]"#,
+            "POLICY_INCOMPATIBLE",
+        ),
         // The package's own pair, but not T4.
-        ("ladder_profile_pairs", r#"ladder_profile_pairs = ["C5_H2_PULLBACK:T5"]"#, "POLICY_INCOMPATIBLE"),
+        (
+            "ladder_profile_pairs",
+            r#"ladder_profile_pairs = ["C5_H2_PULLBACK:T5"]"#,
+            "POLICY_INCOMPATIBLE",
+        ),
         // No catalog pair by that spelling.
-        ("ladder_profile_pairs", r#"ladder_profile_pairs = ["C3_SMA50_FIRST_TOUCH:T5"]"#, "POLICY_PARAM_INVALID"),
-        ("ladder_profile_pairs", r#"ladder_profile_pairs = ["C3_SMA50_FIRST_TOUCH:T4", "C3_SMA50_FIRST_TOUCH:T4"]"#, "POLICY_PARAM_INVALID"),
-        ("ladder_profile_pairs", r#"ladder_profile_pairs = []"#, "POLICY_PARAM_INVALID"),
-        ("ladder_profile_markets", r#"ladder_profile_markets = ["JP"]"#, "POLICY_PARAM_INVALID"),
-        ("ladder_profile_amount_weights", "ladder_profile_amount_weights = [1, 0, 2]", "POLICY_PARAM_INVALID"),
-        ("ladder_profile_amount_weights", "ladder_profile_amount_weights = [1, 2, 2, 2]", "POLICY_PARAM_INVALID"),
+        (
+            "ladder_profile_pairs",
+            r#"ladder_profile_pairs = ["C3_SMA50_FIRST_TOUCH:T5"]"#,
+            "POLICY_PARAM_INVALID",
+        ),
+        (
+            "ladder_profile_pairs",
+            r#"ladder_profile_pairs = ["C3_SMA50_FIRST_TOUCH:T4", "C3_SMA50_FIRST_TOUCH:T4"]"#,
+            "POLICY_PARAM_INVALID",
+        ),
+        (
+            "ladder_profile_pairs",
+            r#"ladder_profile_pairs = []"#,
+            "POLICY_PARAM_INVALID",
+        ),
+        (
+            "ladder_profile_markets",
+            r#"ladder_profile_markets = ["JP"]"#,
+            "POLICY_PARAM_INVALID",
+        ),
+        (
+            "ladder_profile_amount_weights",
+            "ladder_profile_amount_weights = [1, 0, 2]",
+            "POLICY_PARAM_INVALID",
+        ),
+        (
+            "ladder_profile_amount_weights",
+            "ladder_profile_amount_weights = [1, 2, 2, 2]",
+            "POLICY_PARAM_INVALID",
+        ),
         // 정민님 ④: no planned stop beyond half the entry.
-        ("ladder_profile_stop_width_cap_pct", "ladder_profile_stop_width_cap_pct = 60.0", "POLICY_PARAM_INVALID"),
-        ("ladder_profile_loss_pct", "ladder_profile_loss_pct = 0.0", "POLICY_PARAM_INVALID"),
-        ("ladder_profile_entry_hold", r#"ladder_profile_entry_hold = "MAYBE""#, "POLICY_PARAM_INVALID"),
+        (
+            "ladder_profile_stop_width_cap_pct",
+            "ladder_profile_stop_width_cap_pct = 60.0",
+            "POLICY_PARAM_INVALID",
+        ),
+        (
+            "ladder_profile_loss_pct",
+            "ladder_profile_loss_pct = 0.0",
+            "POLICY_PARAM_INVALID",
+        ),
+        (
+            "ladder_profile_entry_hold",
+            r#"ladder_profile_entry_hold = "MAYBE""#,
+            "POLICY_PARAM_INVALID",
+        ),
     ];
     for (key, line, code) in cases {
         let error = refused(&with_line(&source, key, line));
         assert_eq!(error.code(), code, "{line}: {error}");
     }
     // A V4 body does not take the profile's keys.
-    let v4 = source.replacen(r#"policy_ref = "SWING_PM_V5""#, r#"policy_ref = "SWING_PM_V4""#, 1);
+    let v4 = source.replacen(
+        r#"policy_ref = "SWING_PM_V5""#,
+        r#"policy_ref = "SWING_PM_V4""#,
+        1,
+    );
     assert_ne!(v4, source, "1.1.0 pins SWING_PM_V5");
     let error = refused(&v4);
     assert_eq!(error.code(), "POLICY_PARAM_UNKNOWN", "{error}");
@@ -264,7 +323,10 @@ fn no_share_or_no_geometry_is_no_plan() {
         hard_stop: px(7_200),
         ..input(400, None, None)
     };
-    assert_eq!(plan_profile_ladder(&upside_down), Err(LadderRefusal::Geometry));
+    assert_eq!(
+        plan_profile_ladder(&upside_down),
+        Err(LadderRefusal::Geometry)
+    );
 }
 
 /// Over a grid of geometries and budgets the plan never loses more than L at
@@ -295,7 +357,9 @@ fn the_plan_never_passes_l_or_the_caps() {
                     assert!(ladder.planned_notional <= 5_000_000);
                     assert_eq!(ladder.tranches[0].price, px(10_000));
                     for tranche in &ladder.tranches {
-                        assert!(i128::from(tranche.qty) * i128::from(tranche.price.raw()) <= 2_000_000);
+                        assert!(
+                            i128::from(tranche.qty) * i128::from(tranche.price.raw()) <= 2_000_000
+                        );
                         assert!(tranche.price.raw() > x);
                     }
                 }

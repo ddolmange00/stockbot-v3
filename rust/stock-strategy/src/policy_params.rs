@@ -1457,17 +1457,30 @@ impl LadderProfile {
         if self.us {
             markets.push(MarketId::Us.code());
         }
-        let weights: Vec<String> = self.amount_weights().iter().map(|w| w.to_string()).collect();
+        let weights: Vec<String> = self
+            .amount_weights()
+            .iter()
+            .map(|w| w.to_string())
+            .collect();
         [
             ("ladder_profile_pairs", pairs.join(",")),
             ("ladder_profile_markets", markets.join(",")),
             ("ladder_profile_amount_weights", weights.join(",")),
             ("ladder_profile_loss_pct", n(self.loss_ppm)),
-            ("ladder_profile_stop_width_cap_pct", n(self.stop_width_cap_ppm)),
+            (
+                "ladder_profile_stop_width_cap_pct",
+                n(self.stop_width_cap_ppm),
+            ),
             ("ladder_profile_notional_cap_pct", n(self.notional_cap_ppm)),
-            ("ladder_profile_min_leg_gap_atr", n(self.min_leg_gap_atr_ppm)),
+            (
+                "ladder_profile_min_leg_gap_atr",
+                n(self.min_leg_gap_atr_ppm),
+            ),
             ("ladder_profile_leg_ttl_sessions", n(self.leg_ttl_sessions)),
-            ("ladder_profile_entry_hold", self.entry_hold.code().to_owned()),
+            (
+                "ladder_profile_entry_hold",
+                self.entry_hold.code().to_owned(),
+            ),
             ("ladder_profile_hold_zone_atr", n(self.hold_zone_atr_ppm)),
         ]
     }
@@ -1578,9 +1591,7 @@ impl PositionPolicyParams {
     pub const fn grammar(&self) -> PositionGrammar {
         match self {
             Self::Swing(params) => params.grammar(),
-            Self::Ladder(params) if params.profile.is_some() => {
-                PositionGrammar::SwingLadderProfile
-            }
+            Self::Ladder(params) if params.profile.is_some() => PositionGrammar::SwingLadderProfile,
             Self::Ladder(_) => PositionGrammar::SwingLadder,
             Self::Accumulate(_) => PositionGrammar::Accumulate,
         }
@@ -1595,7 +1606,12 @@ impl PositionPolicyParams {
     }
 
     /// The ladder profile governing `(setup, timing)` in `market`, if any.
-    pub fn profile_for(&self, setup: &str, timing: Timing, market: MarketId) -> Option<&LadderProfile> {
+    pub fn profile_for(
+        &self,
+        setup: &str,
+        timing: Timing,
+        market: MarketId,
+    ) -> Option<&LadderProfile> {
         self.ladder_profile()
             .filter(|profile| profile.governs(setup, timing, market))
     }
@@ -1604,10 +1620,17 @@ impl PositionPolicyParams {
     /// anchor: its profile's when one governs it, else the package's §4-1 cap;
     /// `None` without the §4-1 model (`plan/impl/STR-31-setups.md` v1.15 §3
     /// step 5 — the factory and plan gate 4 read the same value).
-    pub fn stop_width_cap_ppm_for(&self, setup: &str, timing: Timing, market: MarketId) -> Option<u32> {
+    pub fn stop_width_cap_ppm_for(
+        &self,
+        setup: &str,
+        timing: Timing,
+        market: MarketId,
+    ) -> Option<u32> {
         match self.profile_for(setup, timing, market) {
             Some(profile) => Some(profile.stop_width_cap_ppm()),
-            None => self.invalidation_model().map(SwingV3Params::stop_width_cap_ppm),
+            None => self
+                .invalidation_model()
+                .map(SwingV3Params::stop_width_cap_ppm),
         }
     }
 
@@ -2580,7 +2603,11 @@ impl<'a> Body<'a> {
                 return Err(self.invalid(&path, Some(item), "type = string"));
             };
             let Some(pair) = setup_pair(text) else {
-                return Err(self.invalid(&path, Some(item), "a SETUP_TIMINGS pair as \"<SETUP>:<Tn>\""));
+                return Err(self.invalid(
+                    &path,
+                    Some(item),
+                    "a SETUP_TIMINGS pair as \"<SETUP>:<Tn>\"",
+                ));
             };
             if pairs.contains(&Some(pair)) {
                 return Err(self.invalid(&path, Some(item), "uniqueItems = true"));
@@ -2621,11 +2648,16 @@ impl<'a> Body<'a> {
                 .and_then(|raw| u32::try_from(raw).ok())
                 .filter(|weight| (1..=MAX_PROFILE_WEIGHT).contains(weight))
                 .ok_or_else(|| {
-                    self.invalid(&path, Some(item), format!("integer 1 <= value <= {MAX_PROFILE_WEIGHT}"))
+                    self.invalid(
+                        &path,
+                        Some(item),
+                        format!("integer 1 <= value <= {MAX_PROFILE_WEIGHT}"),
+                    )
                 })?;
             weights[index] = weight;
         }
-        let legs = u8::try_from(items.len()).map_err(|_| self.invalid(key, self.table.get(key), "<= 3 items"))?;
+        let legs = u8::try_from(items.len())
+            .map_err(|_| self.invalid(key, self.table.get(key), "<= 3 items"))?;
         Ok((weights, legs))
     }
 
