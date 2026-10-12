@@ -305,18 +305,21 @@ if (-not $nt.Ok) {
 # ── 9. 입력 작업 ─────────────────────────────────────────────────────────────
 
 $taskNames = @('STOCK Data symbol_features kr_status_hot', 'STOCK Data runner_inputs disclosures_kr', 'STOCK Data runner_inputs disclosures_us')
-$tParts = @(); $tDisabled = 0; $tBad = 0
+$tParts = @(); $tDisabled = 0; $tBad = 0; $tWarn = 0
 foreach ($name in $taskNames) {
     $t = Get-ScheduledTask -TaskPath '\STOCK\' -TaskName $name -ErrorAction SilentlyContinue
     if (-not $t) { $tParts += "$name 없음"; $tBad++; continue }
     $i = $t | Get-ScheduledTaskInfo
     if ("$($t.State)" -eq 'Disabled') { $tDisabled++ }
     $res = [int64]$i.LastTaskResult
-    if (@(0, 267011, 267009) -notcontains $res) { $tBad++ }
-    $tParts += '{0}: {1} result {2} next {3:MM-dd HH:mm}' -f ($name -replace '^STOCK Data ', ''), $t.State, $res, $i.NextRunTime
+    # 4 = 일부만 씀(경고, 46 2026-10-13) — 실패로 세지 않는다. 사유는 그 작업 로그(작업마다 4 의 뜻이 다름: 계약 공백).
+    $note = ''
+    if ($res -eq 4) { $tWarn++; $note = ' 일부만 씀(경고 — 사유는 작업 로그)' }
+    elseif (@(0, 267011, 267009) -notcontains $res) { $tBad++ }
+    $tParts += '{0}: {1} result {2}{3} next {4:MM-dd HH:mm}' -f ($name -replace '^STOCK Data ', ''), $t.State, $res, $note, $i.NextRunTime
 }
-$v9 = if ($tBad -gt 0) { $FAIL } elseif ($tDisabled -gt 0) { if ($started) { $FAIL } else { $DOWN } } else { $PASS }
-Add-Row '9' '입력 작업' $v9 ($tParts -join ' · ') 'Ready/Running(m 전에는 Disabled) · result 0, 아직 안 돌았으면 267011 과 next'
+$v9 = if ($tBad -gt 0) { $FAIL } elseif ($tDisabled -gt 0) { if ($started) { $FAIL } else { $DOWN } } elseif ($tWarn -gt 0) { $UNKNOWN } else { $PASS }
+Add-Row '9' '입력 작업' $v9 ($tParts -join ' · ') 'Ready/Running(m 전에는 Disabled) · result 0, 아직 안 돌았으면 267011 과 next · 4 = 일부만 씀(경고 = 미확인)'
 
 # ── 10. 데스크 ───────────────────────────────────────────────────────────────
 
@@ -413,7 +416,8 @@ $m13 = '작업 {0} result {1} next {2} · h 뒤 실행 {3}회 exit [{4}] · 마�
     $(if ($ledger) { $ledger.calls } else { '0(원장 없음)' }), $lakeText
 $v13 = if (-not $pollTask) { $FAIL }
        elseif ("$($pollTask.State)" -eq 'Disabled') { if ($started) { $FAIL } else { $DOWN } }
-       elseif (@($pollRuns | Where-Object { $_ -ne '0' }).Count -gt 0) { $FAIL }
+       elseif (@($pollRuns | Where-Object { $_ -ne '0' -and $_ -ne '4' }).Count -gt 0) { $FAIL }   # 4 = 일부만 씀(경고) — 아래에서 미확인
+       elseif (@($pollRuns | Where-Object { $_ -eq '4' }).Count -gt 0) { $UNKNOWN }
        elseif ($pollRuns.Count -eq 0) { $UNKNOWN }
        elseif ($pollLake.Ok -and $pollLake.Value.after_h -gt 0) { $PASS }
        else { $UNKNOWN }
@@ -443,14 +447,21 @@ foreach ($m in @('KR', 'US')) {
         if ($sum.unsupported) { $other += @($sum.unsupported).Count }
     }
     $first = if ($sum -and $sum.basis_mismatch_first) { ' (' + ((@($sum.basis_mismatch_first) | Select-Object -First 2) -join '; ') + ')' } else { '' }
+    # exit 4 = EXIT_PARTIAL(일부만 씀) — 실패가 아니라 경고. 사유는 요약 JSON 에서 읽고, 못 읽으면 계약 공백으로 적는다(46 정정 2026-10-13).
     $what = if ($code -eq 0) { '정상' }
-            elseif ($code -eq 4 -and $bm -gt 0 -and $other -eq 0) { $bfRefused++; '거부(기준 불일치, 데이터는 쓰지 않음)' }
-            elseif ($code -eq 4) { $bfBad++; '부분(결손·빈 응답 등)' }
+            elseif ($code -eq 4 -and $sum) {
+                $bfRefused++
+                $why = @()
+                if ($bm -gt 0) { $why += "기준 불일치 $bm 건 — 쓰지 않음$first" }
+                if ($other -gt 0) { $why += "그 밖 일부 결손 $other 건(incomplete·empty·left·unsupported)" }
+                '일부만 씀(경고) — ' + $(if ($why) { $why -join ' · ' } else { '사유 수 0(요약 확인)' })
+            }
+            elseif ($code -eq 4) { $bfRefused++; '일부만 씀(경고) — 사유는 작업 로그(요약 JSON 판독 불가: backend contract gap)' }
             else { $bfBad++; '실패' }
-    $bfParts += "$m exit $code $what · basis_mismatch $bm$first · 그 밖 부분 $other · $($f.Name)"
+    $bfParts += "$m exit $code $what · $($f.Name)"
 }
 $v14 = if ($bfBad -gt 0) { $FAIL } elseif ($bfSeen -eq 0 -or $bfRefused -gt 0) { $UNKNOWN } else { $PASS }
-Add-Row '14' '분봉 백필' $v14 ($bfParts -join ' · ') 'exit 0 = 합격 · exit 4 가 기준 불일치(basis_mismatch)만이면 거부 = 미확인(그 종목·날은 쓰지 않음, 원주가 보정은 repair_minute_basis.py) · 그 밖 exit 4·2·3 = 불합격 · 실행 없음 = 미확인'
+Add-Row '14' '분봉 백필' $v14 ($bfParts -join ' · ') 'exit 0 = 합격 · exit 4 = 일부만 씀(경고 = 미확인, 사유는 요약의 basis_mismatch·incomplete 등 — 기준 불일치 종목·날은 쓰지 않음, 보정은 repair_minute_basis.py) · exit 2·3 = 불합격 · 실행 없음 = 미확인'
 
 # ── output ───────────────────────────────────────────────────────────────────
 
