@@ -6995,3 +6995,55 @@ fn a_bar_from_before_the_ex_date_is_never_read_on_the_new_basis() {
     assert_eq!(h.lot(&lot).memory().high_water(), high_water);
     assert_eq!(h.state(&lot).stop(), stop);
 }
+
+// ── SB-50: an unknown buy does not hold the held shares' exits ──────────────
+
+/// `STRATEGY.md` §14 (SB-50, review D-1): the pyramid add's ack is lost while
+/// the lot holds 60 — the lot is not frozen, the breach sells the 60 it is
+/// sure of, and no further buy goes while the add is unknown. (An unknown
+/// *sell* still freezes: `a_lot_whose_broker_truth_is_unknown_is_frozen`.)
+#[test]
+fn an_unknown_buy_keeps_a_protective_sell_of_the_confirmed_shares() {
+    let (mut h, lot) = pyramid_lot();
+    take_tp1(&mut h);
+    let held_before = h.state(&lot).qty().raw();
+    let add = h.bar_with(strong(0, 2, [1_610, 1_655, 1_605, 1_650]));
+    let (_, plan) = only_plan(&add);
+    assert_eq!(order_of(&plan).0, Side::Buy);
+    let add_intent = intent_of(&plan);
+    let at = h.at(0, "09:45:05");
+    h.submit(&add_intent, at);
+    let lost = h.fact(
+        &add_intent,
+        OrderEvent::Unknown {
+            reason: "TIMEOUT".to_owned(),
+        },
+        at,
+    );
+    h.exec(&[lost]);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open, "not frozen");
+    assert!(h.state(&lot).has_unknown_buy());
+    assert_eq!(
+        h.state(&lot).qty().raw(),
+        held_before,
+        "the confirmed shares only"
+    );
+
+    // Another strong close: no buy while the add is unknown.
+    let again = h.bar_with(strong(0, 3, [1_650, 1_700, 1_645, 1_695]));
+    assert!(
+        again
+            .outputs
+            .iter()
+            .all(|output| !matches!(output, ManageOutput::Plan { plan, .. } if order_of(plan).0 == Side::Buy)),
+        "{:?}",
+        again.outputs
+    );
+
+    // The breach: every confirmed share goes, protectively.
+    let breach = h.bar(0, 4, BREACH_BAR);
+    let (_, exit) = only_plan(&breach);
+    let (purpose, qty, _) = sell(&exit);
+    assert_eq!(purpose, Purpose::ProtectiveExit);
+    assert_eq!(qty, held_before);
+}
