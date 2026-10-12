@@ -2351,6 +2351,62 @@ fn c3_ladder_1_2_2_fixed_at_discovery() {
     );
 }
 
+/// STR-31 v1.15-b 'T4 entry hold' (정민님 13:5x "그 시점 판단 정확히"; lead 46):
+/// on the session's pace (RVOL decided, over 1.5) three falling `M15` closes
+/// inside the approach zone (E + 1 ATR, ATR 400 read back from the cushion)
+/// hold C3's leg 1 although its fire holds (close 9 960 ≤ E × 1.01) — the
+/// held fire reaches the tape as the no-trade row the offline `HOLD_OFF`
+/// measurement reads (`NOT setup_hold`, its instant); a rising bar without a
+/// new low releases it and leg 1 goes at E, the fire's notes stating neither
+/// a press nor an unjudged hold.
+#[test]
+fn c3_hold_on_pressure_then_release() {
+    let c3 = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine);
+    let lake = lake_with(&[heavy(day(9, 29, 0), 10_150, 200_000)]);
+    paced(&lake.0);
+    let tape = vec![
+        m15(INSTRUMENT, day(9, 15, 0), [10_300, 10_320, 10_240, 10_250]),
+        m15(INSTRUMENT, day(9, 30, 0), [10_250, 10_260, 10_140, 10_150]),
+        m15(INSTRUMENT, day(9, 45, 0), [10_150, 10_160, 10_040, 10_050]),
+        m15(INSTRUMENT, day(10, 0, 0), [10_050, 10_060, 9_950, 9_960]),
+        m15(INSTRUMENT, day(10, 15, 0), [9_960, 10_000, 9_950, 9_990]),
+    ];
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[c3]).taping(tape));
+    morning(&mut rig);
+    for at in [day(9, 15, 1), day(9, 30, 1), day(9, 45, 1)] {
+        let report = rig.tick(at);
+        assert!(admitted_all(&report).is_empty(), "above the band: {report:?}");
+    }
+    rig.renew_flat(day(9, 59, 59));
+    let held_at = day(10, 0, 1);
+    let held = rig.tick(held_at);
+    assert!(
+        admitted_all(&held).is_empty(),
+        "the pressure holds leg 1: {held:?}
+{}",
+        explain(&rig)
+    );
+    let rows = conditions(&rig, &c3.candidate());
+    assert!(
+        rows.iter().any(|(reasons, condition, at)| *at == held_at
+            && reasons.iter().any(|reason| reason == "ENTRY_NOT_TRIGGERED")
+            && condition.contains("setup_hold")),
+        "the held fire's row: {rows:?}"
+    );
+    rig.renew_flat(day(10, 14, 59));
+    let at = day(10, 15, 1);
+    let released = rig.tick(at);
+    let entry = admitted(&released)
+        .unwrap_or_else(|| panic!("released, leg 1 goes: {released:?}
+{}", explain(&rig)));
+    assert_eq!(entry, format!("buy:{}@{at}", c3.candidate()));
+    rig.pump(at + 100 * MS);
+    let (_, numbers) = capital_link(&rig, &c3.candidate(), at);
+    assert_eq!(numbers["limit"], ENTRY);
+    assert!(!numbers.contains_key("setup_press"), "{numbers:?}");
+    assert!(!numbers.contains_key("setup_hold_unjudged"), "{numbers:?}");
+}
+
 /// STR-31 v1.15 §3 step 5: under the C3 profile the factory's cap is 30 %, so
 /// a stop the package's 8 % refuses opens a scenario, and one past 30 % still
 /// closes `STOP_TOO_WIDE`.
