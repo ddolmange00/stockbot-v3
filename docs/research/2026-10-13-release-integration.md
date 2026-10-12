@@ -76,7 +76,7 @@
 3. `cargo test` crate별로 나눠서(stock-data·domain·lake·analysis·position·strategy·execution·stream·host lib+tests);
 4. release 빌드;
 5. stockcore 휠;
-6. pytest(전체 `tests/unit`, 그 휠로).
+6. pytest(전체 `tests/unit`, 그 휠로). stock-py가 `CandidateTerminalReason::ALL`을 내보내므로(ec X1), maturin 휠 재빌드와 Python 계약 시험은 꼭 들어간다.
 
 **실패 규칙**
 - 실패는 그 단계 로그로 판단하고 담당에게 돌린다. 고친 뒤에는 실패한 단계부터 다시 돈다.
@@ -106,8 +106,16 @@
 - 첫 부팅 메모리 정점은 **3.7 GB**다(SB-19 실측).
 - 설치 전 물리 여유 ≥ 6.6 GB를 확인한다.
 
-- **DB 세대 변경 없음** (확인): 어느 브랜치도 `rust/stock-domain/migrations`·`sqlite.rs`를 바꾸지 않는다. runtime 21, execution 8, human 3.
-  - 그래서 step o 첫 부팅은 건너뛴다. SB-27 정지 대기도 없다.
+- **DB 세대 변경 있음 — runtime.sqlite 21 → 22** (리드 05:1x)
+  - 원인: ec X1(lot이 끝나면 후보를 `LOT_CLOSED`로 닫음)이 올린다. 04:5x 지도 시점의 브랜치에는 없었고, ec 마무리 커밋으로 들어온다. 해시는 ec가 보낸다.
+  - execution 8, human 3은 그대로다(마무리 머리에서 다시 확인).
+  - **설치 전 라이브 runtime.sqlite 사본을 뜬다.** 되돌리기는 이 사본으로만 된다. 21 바이너리는 22 DB를 열지 못한다.
+    - 배포 step d(백업)가 그 사본이다. 롤백(`-Rollback`)은 그 백업을 되돌리고, 모의 보유 검사를 먼저 한다(4a9f8c19).
+  - **step o 첫 부팅 경로를 탄다**(세대가 다르면 첫 부팅이 이관한다).
+    - 어제(10-12) 정지가 걸렸던 곳이다. execd가 broker 진술을 기다리며 120 s 뒤 FAILED, 240 s 뒤 강제 종료됐다(SB-27).
+    - `Stop-FirstBoot`(d5c2d843)가 최대 300 s 기다린 뒤 끝을 기록한다.
+    - **확인 항목**: 첫 부팅 이관 21 → 22, Stop-FirstBoot 결과(stockctl 스스로 내려감, 또는 execd 강제 종료 뒤 다음 부팅 `dirty_restart`), 그 뒤 step o가 패키지 세트까지 간다.
+  - **설치 뒤 좀비 ACTIVE 후보 수를 읽기 전용으로 센다**. lot이 끝났는데 ACTIVE로 남은 후보다. 0이 아니면 1회성으로 닫는다(리드 승인).
 - **lake 새 데이터셋 둘**: `regular_session_values.v1`(regvol), `volume_profiles.v1`(wp4a).
   - regvol의 백필은 설치 뒤 승인을 받고 작은 표본부터 한다.
   - 아침 체인 1b가 그것을 쓴다.
