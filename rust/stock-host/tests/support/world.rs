@@ -37,6 +37,10 @@ use stock_host::execution::{
     CrashPoint, ExecutionAdapter, ExecutionPlan, IntentHandoff, ObservationScope, ObservedFill,
     ObservedOrder, PreflightInput, ReconcileObservation,
 };
+use stock_host::safety::{
+    AuthorityProcess, AuthorityRole, ColdBootInventory, Compatibility, CredentialOwnership,
+    HostObservation,
+};
 use stock_host::service::{HostError, HostService, Time};
 use stock_position::OrderId;
 use stock_position::{FillId, KillState, Purpose, Side};
@@ -537,6 +541,15 @@ impl World {
     /// stop, states execd's three broker conditions met, and hands execd's
     /// frames to the runtime (and the acks back) — no new intent crosses.
     pub fn drain_execd(&mut self) {
+        // Execd's own reconcile step waits for the host's verification beside
+        // the producers' statements (`CREDENTIAL_HEALTH` is overridden while
+        // the host is unverified): the deployment adapter's selection and a
+        // passing host sample, as `tests/service.rs` opens every host.
+        let at = self.now();
+        self.execd().select_release(world_compatibility()).unwrap();
+        self.execd()
+            .observe_host(world_host_observation(at.unix_ns), at, 1_000_000)
+            .unwrap();
         for _ in 0..64 {
             let now = self.tick();
             let met: Vec<ConditionStatement> = [
@@ -1017,5 +1030,50 @@ impl Accounting {
     /// outcome, with open inventory and its entry-fee basis still deducted.
     pub fn broker_cash(&self) -> i64 {
         self.opening + self.realized_pnl - self.deployed - self.reserved - self.open_fee_basis
+    }
+}
+
+/// The release this world's host runs (`tests/service.rs`'s `compatibility`).
+fn world_compatibility() -> Compatibility {
+    Compatibility {
+        release_identity: "a".repeat(64),
+        runtime_schema: stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+        execution_schema: stock_domain::sqlite::EXECUTION_SCHEMA_VERSION,
+        protocol: stock_ipc::PROTOCOL_VERSION,
+    }
+}
+
+/// A passing host sample at `at_ns` (`tests/service.rs`'s `host_observation`).
+fn world_host_observation(at_ns: i64) -> HostObservation {
+    HostObservation {
+        inventory: ColdBootInventory {
+            observed_at_ns: at_ns,
+            complete: true,
+            old_autostart_enabled: Some(false),
+            processes: vec![
+                AuthorityProcess {
+                    pid: 101,
+                    role: AuthorityRole::Runtime,
+                },
+                AuthorityProcess {
+                    pid: 102,
+                    role: AuthorityRole::Execd,
+                },
+            ],
+        },
+        compatibility: world_compatibility(),
+        credentials: CredentialOwnership {
+            broker_owner: K::Execd,
+            runtime_has_broker_credentials: false,
+            surface_has_broker_credentials: false,
+            execd_has_broker_credentials: true,
+            isolated_service_identity: true,
+            paper_identity_exemption: None,
+            execd_paper_credentials: false,
+        },
+        available_disk_bytes: Some(2_000),
+        minimum_disk_bytes: 1_000,
+        database_integrity_ok: true,
+        execution_service_healthy: true,
     }
 }
