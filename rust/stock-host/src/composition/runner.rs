@@ -6501,6 +6501,7 @@ impl Runner {
                 readings.extend(self.view_readings(view, market, instrument, now_ns));
                 readings
             },
+            regime_bucket: super::score_inputs::regime_bucket(view),
         }
     }
 

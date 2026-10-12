@@ -363,6 +363,53 @@ pub fn sector_leader_rank(
 
 /// The market regime fact (af `derive_regime.rs` `REGIME`).
 pub const REGIME_FACT: &str = "REGIME.COMPOSITE";
+
+/// The market regime's bucket the score tables are chosen by (정민님 2026-10-13, lead 46): four,
+/// from `REGIME.COMPOSITE`'s labels (`stock_data::regime`) — volatility `elevated` or `panic` is
+/// [`REGIME_HIGH_VOL`] whatever the trend; else the trend `bull` [`REGIME_UPTREND`], `sideways`
+/// [`REGIME_RANGE`], `bear` [`REGIME_DOWNTREND`].
+pub const REGIME_UPTREND: &str = "UPTREND";
+/// See [`REGIME_UPTREND`].
+pub const REGIME_RANGE: &str = "RANGE";
+/// See [`REGIME_UPTREND`].
+pub const REGIME_DOWNTREND: &str = "DOWNTREND";
+/// See [`REGIME_UPTREND`].
+pub const REGIME_HIGH_VOL: &str = "HIGH_VOL";
+
+/// The regime bucket of the instrument's market at the view (module doc's market axis): `Err` =
+/// `(cause, number)` — `NO_REGIME_FACT`, `REGIME_STALE` / `REGIME_MISSING` / `REGIME_NOT_USABLE`,
+/// `REGIME_BENCHMARK_SHORT` (number = the benchmark bars held), `REGIME_UNDECIDED` (a label the
+/// kernel left without a cause the bucket can read). Volatility undecided is no bucket: a high
+/// volatility market would be read as its trend.
+pub fn regime_bucket(view: &TruthView) -> Result<&'static str, (&'static str, i64)> {
+    let fact = usable_fact(
+        view,
+        REGIME_FACT,
+        "NO_REGIME_FACT",
+        ["REGIME_STALE", "REGIME_MISSING", "REGIME_NOT_USABLE"],
+    )
+    .map_err(|missing| (missing.code, missing.value))?;
+    let code = |key: &str| fact.codes.get(key).map(String::as_str).unwrap_or_default();
+    let undecided = |label: &str| {
+        if label.contains('/') {
+            ("REGIME_BENCHMARK_SHORT", first_number(label))
+        } else {
+            ("REGIME_UNDECIDED", 1)
+        }
+    };
+    let volatility = code("regime_volatility");
+    match volatility {
+        "elevated" | "panic" => return Ok(REGIME_HIGH_VOL),
+        "calm" | "normal" => {}
+        other => return Err(undecided(other)),
+    }
+    match code("regime_trend") {
+        "bull" => Ok(REGIME_UPTREND),
+        "sideways" => Ok(REGIME_RANGE),
+        "bear" => Ok(REGIME_DOWNTREND),
+        other => Err(undecided(other)),
+    }
+}
 /// The market breadth fact (af `derive_regime.rs` `BREADTH`).
 pub const BREADTH_FACT: &str = "BREADTH.INTERNALS";
 
