@@ -206,9 +206,10 @@ use stock_domain::scenario::Horizon;
 use stock_domain::time::Pit4;
 use stock_strategy::ir::{NormalizedStrategyIr, RawIdentity};
 use stock_strategy::lifecycle::{
-    BASE_MAX_ATR, BreakoutDetection, CandidateRecord, CandidateRegistry, DiscoverySignal,
-    FIRST_EPOCH, FactoryRefusal, ScenarioFactory, ScenarioFacts, SetupInputs, SupportZone,
-    SwingInputs, classify_family_v0, setup_scenario, swing_scenario, trigger_level,
+    BASE_MAX_ATR, BandState, BreakoutDetection, CandidateRecord, CandidateRegistry,
+    DiscoverySignal, FIRST_EPOCH, FactoryRefusal, LevelBand, LevelInput, ScenarioFactory,
+    ScenarioFacts, SetupInputs, SetupStage, SupportZone, SwingInputs, V2Inputs, V2Source,
+    classify_family_v0, setup_scenario, setup_scenario_v2, swing_scenario, trigger_level,
 };
 use stock_strategy::lifecycle::{
     LevelInput, MomEntry, MomStop, MomentumAnchor, V2Inputs, V2Source, setup_scenario_v2,
@@ -239,6 +240,8 @@ const DETECTED_AT_KEY: &str = "detected_at_ns";
 /// The daily ATR(14) feature and its key (`feature_registry` `atr_14`).
 const ATR: &str = "FEATURE.atr_14";
 const ATR_KEY: &str = "atr_14";
+/// The level engine's bands (STR-32 1-1, af): the V2 factory's `X` and legs.
+const CONFLUENCE: &str = "STRUCTURE.CONFLUENCE";
 
 /// Close codes of the planner's own (module doc, "Closes").
 const DETECTION_ENDED: &str = "DETECTION_ENDED";
@@ -1142,26 +1145,103 @@ fn compose_setup(
         return Step::Wait;
     };
     let ir = package.ir;
-    let Some(last) = bars.latest_completed(instrument, ir.entry.trigger_tf) else {
+    // The last price is the price lane's (STR-32 WP2 `entry.price_tf`, else
+    // the trigger TF — V1 packages are unchanged).
+    let Some(last) = bars.latest_completed(instrument, ir.entry.price_timeframe()) else {
         return Step::Wait;
     };
-    let inputs = SetupInputs {
-        market: view.market,
-        last_price: last.bar.close(),
-        entry: live.entry,
-        invalidation: live.invalidation,
-        detected_at_ns: live.detected_at_ns,
-        timing: pair.1,
-        atr_14: atr,
+    let facts = if ScenarioFactory::of(ir) == Ok(ScenarioFactory::SetupV2) {
+        // STR-32 WP3: the playbook factory, with the level engine's bands.
+        let inputs = V2Inputs {
+            market: view.market,
+            last_price: last.bar.close(),
+            atr_14: atr,
+            source: V2Source::Setup {
+                entry: live.entry,
+                invalidation: live.invalidation,
+                detected_at_ns: live.detected_at_ns,
+                timing: pair.1,
+                stage: SetupStage::First,
+            },
+            levels: confluence_bands(view, faults),
+        };
+        setup_scenario_v2(ir, record, &inputs, calendar).map(|v2| v2.scenario.facts)
+    } else {
+        let inputs = SetupInputs {
+            market: view.market,
+            last_price: last.bar.close(),
+            entry: live.entry,
+            invalidation: live.invalidation,
+            detected_at_ns: live.detected_at_ns,
+            timing: pair.1,
+            atr_14: atr,
+        };
+        setup_scenario(ir, record, &inputs, calendar).map(|scenario| scenario.facts)
     };
-    match setup_scenario(ir, record, &inputs, calendar) {
-        Ok(scenario) if scenario.facts.expiry_at_ns <= at.decision_at_ns() => Step::Close(
+    match facts {
+        Ok(facts) if facts.expiry_at_ns <= at.decision_at_ns() => Step::Close(
             CandidateTerminalReason::HorizonExpired,
             HORIZON_EXPIRED.to_string(),
         ),
-        Ok(scenario) => Step::Attach(scenario.facts),
+        Ok(facts) => Step::Attach(facts),
+        // 정민님 2026-10-13 03:0x: an unknown calendar day is waited out, not a
+        // lost structure — the candidate stays and the next view decides.
+        Err(FactoryRefusal::CalendarUnknown { .. }) => Step::Wait,
         Err(refusal) => structure_lost(refusal.code()),
     }
+}
+
+/// `STRUCTURE.CONFLUENCE` (af's level engine, contract 221b3f23) as the V2
+/// factory reads it: the support bands `sup1`…`sup5` under `conf_anchor`,
+/// nearest first. A band whose keys are not all there is skipped (the fact
+/// states no band by leaving its keys out); an unreadable state is a fault and
+/// skips the band. No healthy fact = [`LevelInput::Absent`] ("사실 없음").
+fn confluence_bands(view: &TruthView, faults: &mut Vec<PlanFault>) -> LevelInput {
+    let Some(fact) = healthy_fact(view, CONFLUENCE) else {
+        return LevelInput::Absent;
+    };
+    let mut bands = Vec::new();
+    for k in 1_u8..=5 {
+        let value = |field: &str| fact.values.get(&format!("sup{k}_{field}")).copied();
+        let (Some(lo), Some(hi), Some(strength), Some(evidence_n)) = (
+            value("lo"),
+            value("hi"),
+            value("strength"),
+            value("evidence_n"),
+        ) else {
+            continue;
+        };
+        let state = fact
+            .codes
+            .get(&format!("sup{k}_state"))
+            .and_then(|code| BandState::parse(code));
+        let (Some(state), Ok(strength), Ok(evidence_n)) = (
+            state,
+            strength.normalize_to(3).map(|strength| strength.raw()),
+            u32::try_from(evidence_n.raw()),
+        ) else {
+            faults.push(PlanFault {
+                scope: view.instrument.clone(),
+                code: "CONFLUENCE_UNREADABLE",
+                detail: format!("{CONFLUENCE} sup{k} at {}", fact.occurred_at_ns),
+            });
+            continue;
+        };
+        bands.push(LevelBand {
+            k,
+            lo,
+            hi,
+            strength,
+            evidence_n,
+            state,
+            tfs: fact
+                .codes
+                .get(&format!("sup{k}_tfs"))
+                .cloned()
+                .unwrap_or_default(),
+        });
+    }
+    LevelInput::Bands(bands)
 }
 
 /// `FEATURE.atr_14` as the statistic on `price_scale` — the scale of the bars

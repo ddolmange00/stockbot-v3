@@ -1927,6 +1927,7 @@ fn v2_refuses_a_source_its_playbook_does_not_read() {
         stop_kind: MomStop::M3SwingLow,
         invalidation: px(49_500),
         stop_atr: atr(150.0),
+        atr_source: stock_strategy::lifecycle::MomAtrSource::M3,
         observed_at_ns: CREATED_NS - 60 * SECOND_NS,
         session_close_ns: CREATED_NS + 3_600 * SECOND_NS,
     });
