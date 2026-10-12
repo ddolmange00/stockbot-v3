@@ -899,7 +899,7 @@ function Get-ShadowInputTasks {
 # in runner lines (schtasks /run "STOCK Rust runner") turned into comments, RESTORED when they are the same and the
 # runner line is live, else what differs (a merge by hand).
 function Get-StackBootState {
-    $isRunner = { param($l) $l -match 'schtasks(\.exe)?\s+/run\b' -and $l -match 'STOCK Rust runner' }
+    $isRunner = { param($l) $l -match 'schtasks(\.exe)?"?\s+/run\b' -and $l -match 'STOCK Rust runner' }
     $isComment = { param($l) $l -match '^\s*(@?rem\b|::)' }
     if (-not (Test-Path -LiteralPath $StackBoot)) { return [pscustomobject]@{ State = 'MISSING'; Why = "$StackBoot is missing" } }
     if (-not (Test-Path -LiteralPath $StackBootBackup)) { return [pscustomobject]@{ State = 'NO_BACKUP'; Why = "$StackBootBackup is missing" } }
