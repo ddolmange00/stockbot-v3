@@ -1354,9 +1354,19 @@ fn mom_daily_qualities(rows: &[BarRow]) -> BTreeMap<String, Quality> {
 fn a_migrated_history_rows_gap_label_no_longer_decides_the_lanes_daily_facts() {
     let base = rows(MOM, &days_ending(BASIS_END, 260), &momentum_base());
     let healthy = mom_daily_qualities(&base);
-    let routes = ["kr-atr", "kr-avgvol", "kr-breakout", "kr-setups", "kr-zones"];
+    let routes = [
+        "kr-atr",
+        "kr-avgvol",
+        "kr-breakout",
+        "kr-setups",
+        "kr-zones",
+    ];
     for route in routes {
-        assert_eq!(healthy.get(route), Some(&Quality::Healthy), "{route}: {healthy:?}");
+        assert_eq!(
+            healthy.get(route),
+            Some(&Quality::Healthy),
+            "{route}: {healthy:?}"
+        );
     }
     let mut migrated = base.clone();
     migrated[250].source_id = "krx_daily_history".to_string();
@@ -1364,13 +1374,21 @@ fn a_migrated_history_rows_gap_label_no_longer_decides_the_lanes_daily_facts() {
     migrated[250].turnover = None;
     let read = mom_daily_qualities(&migrated);
     for route in routes {
-        assert_eq!(read.get(route), Some(&Quality::Healthy), "{route}: {read:?}");
+        assert_eq!(
+            read.get(route),
+            Some(&Quality::Healthy),
+            "{route}: {read:?}"
+        );
     }
     let mut print = base.clone();
     print[250].quality = "DEGRADED".to_string();
     let read = mom_daily_qualities(&print);
     for route in routes {
-        assert_eq!(read.get(route), Some(&Quality::Degraded), "{route}: {read:?}");
+        assert_eq!(
+            read.get(route),
+            Some(&Quality::Degraded),
+            "{route}: {read:?}"
+        );
     }
 }
 

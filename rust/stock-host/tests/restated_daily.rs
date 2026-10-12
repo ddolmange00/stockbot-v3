@@ -476,7 +476,13 @@ fn commit_edited_months(
 
 /// Commits one more generation of `partition` alone, sealed at
 /// `committed_at_ns`: the same rows, a later commit (SB-40).
-fn recommit_month(lake: &Path, writer: &str, history: &History, partition: &str, committed_at_ns: i64) {
+fn recommit_month(
+    lake: &Path,
+    writer: &str,
+    history: &History,
+    partition: &str,
+    committed_at_ns: i64,
+) {
     let mut writer = LakeWriter::without_row_ingest_clock(lake.to_path_buf(), writer);
     let rows = history
         .partitions(false)
@@ -908,7 +914,10 @@ struct Held {
 /// rewrite eight hours or one minute after the current month's commit.
 #[test]
 fn a_month_committed_after_the_current_one_reaches_the_week_first() {
-    for (case, after) in [("8 h (C0-3/4, 10-12)", 8 * HOUR), ("1 min (a month's first days)", MINUTE)] {
+    for (case, after) in [
+        ("8 h (C0-3/4, 10-12)", 8 * HOUR),
+        ("1 min (a month's first days)", MINUTE),
+    ] {
         // As the golden below: two full sessions ahead, the history ending on
         // a Monday, a Tuesday or a Friday (both latest weeks fresh at the
         // next open), and — so the boot pins two months — its last day in the
@@ -944,8 +953,17 @@ fn a_month_committed_after_the_current_one_reaches_the_week_first() {
             previous.month()
         );
         let rewritten = (evening + after).min(next.1 - 45 * MINUTE);
-        assert!(rewritten > evening, "{case}: the rewrite follows the current month");
-        recommit_month(&lake.0, "us-history-backfill", &history, &partition, rewritten);
+        assert!(
+            rewritten > evening,
+            "{case}: the rewrite follows the current month"
+        );
+        recommit_month(
+            &lake.0,
+            "us-history-backfill",
+            &history,
+            &partition,
+            rewritten,
+        );
 
         let mut rig = Rig::new();
         rig.ahead_ns = next.1 - 30 * MINUTE - wall();
@@ -964,7 +982,10 @@ fn a_month_committed_after_the_current_one_reaches_the_week_first() {
             .flat_map(|report| report.lane_faults.iter())
             .filter(|note| note.route == "us-w1")
             .collect();
-        assert!(faults.is_empty(), "{case}: the weekly lane refused: {faults:?}");
+        assert!(
+            faults.is_empty(),
+            "{case}: the weekly lane refused: {faults:?}"
+        );
         let held = rig.held();
         assert_eq!(
             held.truth["OHLCV.W1"].0.as_deref(),

@@ -72,11 +72,14 @@ fn the_price_and_confirmation_timeframes_compile_and_bind() {
     let registry = capability::builtin();
     let context = EvalContext::from_ir(&package.frozen.ir, &registry);
     assert_eq!(context.price_tf, Some(Timeframe::M1));
-    let bound = |identifier: &str| {
-        match bind_entry(identifier, Some(entry.trigger_tf), entry.price_tf, &registry) {
-            Binding::Capability(CapabilityId(id)) => id,
-            other => panic!("{identifier}: {other:?}"),
-        }
+    let bound = |identifier: &str| match bind_entry(
+        identifier,
+        Some(entry.trigger_tf),
+        entry.price_tf,
+        &registry,
+    ) {
+        Binding::Capability(CapabilityId(id)) => id,
+        other => panic!("{identifier}: {other:?}"),
     };
     assert_eq!(bound("setup_fire"), "OHLCV.M1");
     assert_eq!(bound("setup_arm"), "OHLCV.M1");
@@ -93,7 +96,10 @@ fn a_package_without_them_is_unchanged() {
     assert_eq!((entry.price_tf, entry.confirm_tf), (None, None));
     assert_eq!(entry.price_timeframe(), Timeframe::M15);
     let ir = serde_json::to_string(&plain.frozen.ir.entry).expect("json");
-    assert!(!ir.contains("price_tf") && !ir.contains("confirm_tf"), "{ir}");
+    assert!(
+        !ir.contains("price_tf") && !ir.contains("confirm_tf"),
+        "{ir}"
+    );
     let again = compiled(&with_timeframes(None, None, &[])).expect("the same text");
     assert_eq!(again.package_hash, plain.package_hash);
 }
@@ -110,7 +116,10 @@ fn the_timeframes_are_refused_out_of_order() {
         Ok(_) => panic!("compiled"),
     };
     assert_eq!(field_of(with_timeframes(Some("D1"), None, &[])), "price_tf");
-    assert_eq!(field_of(with_timeframes(Some("M30"), None, &["M30"])), "price_tf");
+    assert_eq!(
+        field_of(with_timeframes(Some("M30"), None, &["M30"])),
+        "price_tf"
+    );
     assert_eq!(
         field_of(with_timeframes(Some("M5"), Some("M1"), &["M1", "M5"])),
         "confirm_tf",

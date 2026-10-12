@@ -1245,8 +1245,15 @@ impl Rig {
         drop(self.runtime.take());
         drop(self.execd.take());
         self.execd = Some(
-            HostService::open(&self.dir.0, ServiceKind::Execd, "runner", time(at), lease(), DAY)
-                .expect("execd opens again"),
+            HostService::open(
+                &self.dir.0,
+                ServiceKind::Execd,
+                "runner",
+                time(at),
+                lease(),
+                DAY,
+            )
+            .expect("execd opens again"),
         );
         self.restart_with(at, config);
     }

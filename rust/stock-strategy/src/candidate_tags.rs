@@ -161,7 +161,6 @@ pub const CANDIDATE_TAGS_SCHEMA: &str = "candidate_tags.v1";
 /// review A's A1-1..3 definitions (module doc, "Scan setups").
 pub const CANDIDATE_TAGS_RULE: &str = "candidate-tags.2026-10-13.1";
 
-
 /// The setup-rule meaning the setup tags of a candidate-tags `rule` carry — two rules with the same
 /// meaning record the same setup tags, so a measurement may pool their rows (`tag_edge`
 /// `judged_tags`). `None` = a rule this build does not know.

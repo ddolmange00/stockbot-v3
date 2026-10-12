@@ -909,7 +909,13 @@ mod tests {
             Quality::Healthy
         );
         assert_eq!(
-            q("kis_daily@membership=20261001_minute", 0, Quality::Degraded, None, None),
+            q(
+                "kis_daily@membership=20261001_minute",
+                0,
+                Quality::Degraded,
+                None,
+                None
+            ),
             Quality::Degraded
         );
         // Another source, another label: kept.
