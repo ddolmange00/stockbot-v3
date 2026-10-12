@@ -2266,6 +2266,9 @@ pub struct Runner {
     regular_read: Vec<(MarketId, RegularReadReport)>,
     /// Instrument → its latest execution-critical market event.
     market_events: BTreeMap<String, i64>,
+    /// `rs_3m_vs_sector_pp`'s member returns (`Runner::rs_readings`), keyed by
+    /// member, window start and end, and the price basis' generation. A cache.
+    rs_member_returns: std::sync::Mutex<BTreeMap<(String, i64, i64, u64), Option<f64>>>,
     /// The latest `HEALTHY` `FEATURE.atr_14` of each instrument a view showed
     /// (`discovery::view_hints`): the HOT demand's band yardstick
     /// ([`Runner::demand_hints`]). A cache: not carried, refilled by the
@@ -3613,6 +3616,7 @@ impl Runner {
             inputs_set: Vec::new(),
             regular_read: regular_booted,
             market_events: BTreeMap::new(),
+            rs_member_returns: std::sync::Mutex::new(BTreeMap::new()),
             view_atr: BTreeMap::new(),
             setup_lines: BTreeMap::new(),
             entry_holds: BTreeSet::new(),
@@ -6672,6 +6676,9 @@ impl Runner {
         readings.extend(super::score_inputs::market_readings(view));
         // Sector heat (정민님 05:3x): the instrument's atlas sector today and its RS.
         readings.extend(self.sector_heat(market, instrument, now_ns));
+        // The 3-month relative strength over the market and the sector (lead 46: the
+        // producers the weight priors' strongest axis lacked).
+        readings.extend(self.rs_readings(market, instrument, now_ns));
         let calendar = self.composition.boot.calendar(market);
         let tz = market_tz(market);
         let open_ns = calendar
@@ -6853,6 +6860,113 @@ impl Runner {
         })
         .collect();
         super::score_inputs::sector_heat_readings(instrument, &members, in_session, book)
+    }
+
+    /// `rs_3m_vs_market_pp` and `rs_3m_vs_sector_pp` of `instrument` at `now_ns`
+    /// (`score_geometry.rs`): every lane on its adjusted basis as of the instant,
+    /// the members' returns cached per window and basis generation.
+    fn rs_readings(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Vec<(&'static str, super::score_inputs::Reading)> {
+        use super::score_geometry::{rs_vs_market, rs_vs_sector, rs_window, window_return_pct};
+        use super::score_inputs::Missing;
+        use stock_strategy::playbook::score::{RS_3M_VS_MARKET_PP, RS_3M_VS_SECTOR_PP};
+        let calendar = self.composition.boot.calendar(market);
+        let lane = |id: &str| -> Vec<stock_data::bar::Bar> {
+            let len = self.bars.completed_len(id, Timeframe::D1);
+            self.bars
+                .bars(id, Timeframe::D1, len)
+                .map(<[_]>::to_vec)
+                .unwrap_or_default()
+        };
+        let basis = self.price_basis();
+        let own_lane = lane(instrument);
+        let own_series = basis.series(market, instrument, &own_lane, Some(calendar), now_ns);
+        let own = own_series.last_segment();
+        let index = self
+            .derivation
+            .as_ref()
+            .and_then(|derivation| derivation.benchmark_of(market))
+            .map(str::to_owned);
+        let vs_market = match &index {
+            None => Err(Missing {
+                code: "INDEX_UNNAMED",
+                value: 1,
+                detail: format!("no benchmark is named for {}", market.code()),
+            }),
+            Some(index) => rs_vs_market(own, &lane(index), index),
+        };
+        let vs_sector = (|| {
+            let (start, end) = rs_window(own, |_| true)?.ok_or_else(|| Missing {
+                code: "D1_HISTORY_SHORT",
+                value: 0,
+                detail: "no window end".to_owned(),
+            })?;
+            let own_pct = window_return_pct(own, start, end).ok_or_else(|| Missing {
+                code: "D1_NOT_POSITIVE",
+                value: 1,
+                detail: "the window's start close is not positive".to_owned(),
+            })?;
+            let refs = self.grades.references();
+            let sector = super::derive_grade::sector_of(refs, market, instrument, now_ns)
+                .ok_or_else(|| Missing {
+                    code: "SECTOR_UNMAPPED",
+                    value: 1,
+                    detail: format!("{instrument}: no atlas sector as of the decision"),
+                })?;
+            let generation = basis.generation();
+            let mut peers = Vec::new();
+            for peer in universe_of(
+                &self.sources,
+                &self.markets,
+                self.derivation.as_ref(),
+                market,
+            ) {
+                if peer == instrument
+                    || super::derive_grade::sector_of(refs, market, peer, now_ns).as_deref()
+                        != Some(sector.as_str())
+                {
+                    continue;
+                }
+                let Some(cap) = super::derive_grade::market_cap_of(refs, market, peer, now_ns)
+                else {
+                    continue;
+                };
+                let key = (peer.to_owned(), start, end, generation);
+                let cached = self
+                    .rs_member_returns
+                    .lock()
+                    .ok()
+                    .and_then(|cache| cache.get(&key).copied());
+                let ret = match cached {
+                    Some(ret) => ret,
+                    None => {
+                        let peer_lane = lane(peer);
+                        let series = basis.series(market, peer, &peer_lane, Some(calendar), now_ns);
+                        let ret = window_return_pct(series.last_segment(), start, end);
+                        if let Ok(mut cache) = self.rs_member_returns.lock() {
+                            // One trading day's windows at a time, bounded.
+                            if cache.len() > 50_000 {
+                                cache.clear();
+                            }
+                            cache.insert(key, ret);
+                        }
+                        ret
+                    }
+                };
+                if let Some(ret) = ret {
+                    peers.push((cap, ret));
+                }
+            }
+            rs_vs_sector(own_pct, &peers)
+        })();
+        vec![
+            (RS_3M_VS_MARKET_PP, vs_market),
+            (RS_3M_VS_SECTOR_PP, vs_sector),
+        ]
     }
 
     /// The time-of-day RVOL of `instrument` at `now_ns` (`score_inputs.rs`,
