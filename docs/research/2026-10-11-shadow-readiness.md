@@ -331,7 +331,9 @@
 >   - prep 은 다시 하지 않는다. 사본 바이너리가 521799c5 그대로다.
 >   - init 은 다시 한다(약 4.4분, 97 10:2x).
 >     - 97 이 10:19 에 운영 deploy.toml `[runner]` 에 `gate_preview_every_s = 0` 을 넣었다. 09:38 prep 이 복사한 사본에는 이 키가 없다.
->     - `runner-key` 가 운영 줄을 바이트 그대로 사본 `[runner]` 에 넣는다. tomllib 으로 양쪽이 0 으로 읽히는지 확인한다.
+>     - `runner-key` 가 운영 `[runner]` 표를 바이트 그대로 사본에 옮긴다. 10:19 기준 차이는 이 한 줄이고, 그 뒤에 바뀐 `[runner]` 줄도 함께 옮겨져 기록된다.
+>       - prep 은 `[runner]` 를 고치지 않으므로 사본 고유 값은 잃지 않는다. `C:\stock` 경로가 든 줄이 있으면 옮기지 않고 멈춘다.
+>       - tomllib 으로 양쪽이 0 으로 읽히는지 확인한다. 파일 전체의 나머지 차이는 `tools\op-drift-*.txt` 에 남는다.
 >     - `init` 은 그 파일로 deploy init 을 다시 돌린다. `preview-check` 는 새 `shadow_config.json` 의 `runner.gate_preview_every_s` 가 0 인지 확인한다.
 >     - 그래야 러너가 운영처럼 미리보기 없이 돈다. 0 이면 두 번째 시세 판독기를 열지 않는다(`shadow_config.rs` `gate_preview`). 이 판독기는 부팅이 끝난 뒤(`set_gate_preview`) 열리므로, 부팅 단계가 아니라 부팅 뒤 메모리에 걸린다.
 >     - 새 deploy 파일에는 shim 이 없어서 `shim` 을 다시 한다.
@@ -348,6 +350,9 @@
 >     - cleanup 은 5a 가 사본이 필요 없다고 한 뒤에 한다.
 >   - §5.1-9 값은 두 가지로 적는다. 하나는 시작 직전 여유 − 부팅 중 최저 여유, 다른 하나는 같은 순간 리허설 스택 프로세스 합이다. 리허설 스택에는 collector·broker_view·`[[paper]]` 가 없다. 그래서 실제 Shadow 스택 최대는 리허설 값 이상이다(97 10-12).
 >     - Shadow 시작 조건에는 캐시 없는 `runner` 부팅의 값을 쓴다. 캐시 있는 `restart` 값은 평시 재기동 값으로 따로 적는다.
+>     - 집계: `python -I C:\t\33-shadow-evidence\tools\reduce-boot-mem.py <sampler 폴더> C:\t\33-shadow\logs\rehearsal.log`.
+>       - 부팅마다 캐시 상태, SERVING 까지 시간, 시작 직전·최저 여유, 같은 순간 합의 최대, 프로세스별 최대, runtime 단계별 시각과 private 증감을 낸다.
+>       - 결과는 `boot-mem-summary.txt`·`boot-mem-stages.csv` 다. 09:55 로그로 만든 합성 표본으로 미리 시험했다.
 > - 33 세션이 없으면 97 이 같은 줄로 돌린다.
 
 - **언제·누가.**
