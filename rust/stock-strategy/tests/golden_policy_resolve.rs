@@ -824,7 +824,7 @@ fn the_discovery_site_is_resolved_before_every_other_site() {
 #[test]
 fn every_discovery_rule_is_registered_at_its_exact_pin() {
     let rule = DiscoveryRule::D1BreakoutDetectorsV1;
-    assert_eq!(DiscoveryRule::ALL.len(), 11);
+    assert_eq!(DiscoveryRule::ALL.len(), 12);
     assert_eq!(DiscoveryRule::ALL[0], rule);
     assert_eq!(rule.id(), "D1_BREAKOUT_DETECTORS_V1");
     assert_eq!(rule.version(), policy::BUILTIN_VERSION);
@@ -842,7 +842,7 @@ fn every_discovery_rule_is_registered_at_its_exact_pin() {
     assert_eq!(rule.detection_bars(), CapabilityId("OHLCV.D1".to_owned()));
     assert_eq!(rule.required_capabilities(), [rule.detection_bars()]);
 
-    let setup_ids: Vec<&str> = DiscoveryRule::ALL[1..]
+    let setup_ids: Vec<&str> = DiscoveryRule::ALL[1..11]
         .iter()
         .map(|rule| rule.id())
         .collect();
@@ -861,7 +861,7 @@ fn every_discovery_rule_is_registered_at_its_exact_pin() {
             "D1_SETUPS_SPRING_V2",
         ]
     );
-    for rule in &DiscoveryRule::ALL[1..] {
+    for rule in &DiscoveryRule::ALL[1..11] {
         assert_eq!(rule.kind(), DiscoveryKind::Setups, "{}", rule.id());
         assert_eq!(rule.version(), policy::BUILTIN_VERSION);
         assert_eq!(rule.structural_scope(), None, "a scope per pair");
@@ -878,6 +878,28 @@ fn every_discovery_rule_is_registered_at_its_exact_pin() {
             ]
         );
     }
+
+    // The intraday momentum rule (STR-32 §3 PB-MOM): one scope, M1, INTRADAY, the breakout cap.
+    let rule = DiscoveryRule::IntradayMomentumV1;
+    assert_eq!(DiscoveryRule::ALL[11], rule);
+    assert_eq!(rule.pin(), "INTRADAY_MOMENTUM_V1@1.0.0");
+    assert_eq!(rule.kind(), DiscoveryKind::IntradayMomentum);
+    assert_eq!(rule.structural_scope(), Some("M1_INTRADAY_MOMENTUM"));
+    assert!(rule.owns_scope("M1_INTRADAY_MOMENTUM"));
+    assert!(!rule.owns_scope(D1_BREAKOUT_SCOPE));
+    assert!(rule.pairs().is_empty() && rule.detectors().is_empty());
+    assert_eq!(rule.horizon(), Horizon::Intraday);
+    assert_eq!(rule.discovery_axis(), DiscoveryAxis::Structural);
+    assert_eq!(rule.detection_tf(), Timeframe::M1);
+    assert_eq!(rule.required_trigger_tf(), Some(Timeframe::M1));
+    assert_eq!(
+        rule.required_capabilities(),
+        [CapabilityId("OHLCV.M1".to_owned())]
+    );
+    assert_eq!(
+        rule.entry_archetype(),
+        Some(stock_strategy::registry::policy::EntryArchetype::Breakout)
+    );
 
     let registry = PolicyRegistry::builtin();
     for rule in DiscoveryRule::ALL {

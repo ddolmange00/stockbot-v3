@@ -39,7 +39,9 @@ pub const PRICE_SCALE: u8 = 4;
 /// where the next support's would make the planned stop wider than the package's cap — the same
 /// document, D-2 as amended). The field ids and kinds of `1.0.0` are unchanged, so the runner's
 /// reader keeps reading major `1.`.
-pub const FEATURE_VERSION: &str = "1.3.0";
+/// `1.5.0` = rule `scan-setups.2026-10-13.6` (the A3 bases from the ATR zigzag, STR-32 WP3b; `1.4.0`
+/// is SB-16's floor change on its own branch — the integration keeps `1.5.0`).
+pub const FEATURE_VERSION: &str = "1.5.0";
 
 /// The facts' liquidity floor: the 20-session turnover in the market's currency (owner decision
 /// ③, 2026-10-06 — KR ₩5bn, US $10m), the `setup-facts` job's default (`--min-turnover`

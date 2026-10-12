@@ -54,7 +54,7 @@ use std::time::Duration;
 use tokio::sync::{Notify, oneshot};
 
 use crate::config::{PaperCredentials, SubmitMode};
-use crate::error::KisError;
+use crate::error::{KisError, bounded_msg};
 use crate::inquiry::BuyingPower;
 use crate::notice::{ApprovalKey, ExecutionNotice};
 use crate::order::{CashOrder, OrderOutcome, Pdno, RvseCnclOrder};
@@ -126,6 +126,32 @@ pub struct NoticeStatus {
     pub foreign: u64,
     /// The last failure (fixed reason).
     pub last_error: Option<Stamped<String>>,
+    /// KIS refused the latest subscribe (`rt_cd != "0"`): its code and
+    /// message. Cleared by the next accepted subscribe. A refusal is followed
+    /// by the server dropping the socket, so `last_error` alone would end up
+    /// naming only the drop.
+    pub refused: Option<Stamped<NoticeRefusal>>,
+}
+
+/// A refused notice subscribe: what KIS said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoticeRefusal {
+    /// `msg_cd`, e.g. `OPSP0017`.
+    pub msg_cd: Option<String>,
+    /// `msg1`, bounded (`error::bounded_msg`), e.g. `ERROR : htsid가잘못되었습니다`.
+    pub msg: Option<String>,
+}
+
+impl NoticeRefusal {
+    /// `OPSP0017: ERROR : htsid가잘못되었습니다` (a missing part reads `-`).
+    #[must_use]
+    pub fn describe(&self) -> String {
+        format!(
+            "{}: {}",
+            self.msg_cd.as_deref().unwrap_or("-"),
+            self.msg.as_deref().unwrap_or("-")
+        )
+    }
 }
 
 /// One notice and the wall instant (ns) it was received at.
@@ -720,20 +746,35 @@ async fn notice_loop(
         };
         if let Some(approval) = approval {
             let url = host::paper_notice_ws_url();
+            // A refusal in this session: kept in `last_error` past the drop
+            // that follows it.
+            let mut refused_here: Option<String> = None;
             let ended = run_session(&url, &approval, &hts_id, &shared.stop, |event| {
                 let at_ns = now_ns();
                 let mut state = lock(&shared.state);
                 match event {
-                    SessionEvent::Subscribed { accepted, msg_cd } => {
+                    SessionEvent::Subscribed {
+                        accepted,
+                        msg_cd,
+                        msg,
+                    } => {
                         state.status.connected = accepted;
                         if accepted {
                             state.status.sessions += 1;
                             state.status.continuous_since_ns = Some(at_ns);
+                            state.status.refused = None;
+                            refused_here = None;
                         } else {
-                            let reason = format!(
-                                "subscription refused (msg_cd {})",
-                                msg_cd.as_deref().unwrap_or("-")
-                            );
+                            let refusal = NoticeRefusal {
+                                msg_cd,
+                                msg: msg.as_deref().map(bounded_msg),
+                            };
+                            let reason = format!("subscription refused ({})", refusal.describe());
+                            refused_here = Some(reason.clone());
+                            state.status.refused = Some(Stamped {
+                                value: refusal,
+                                at_ns,
+                            });
                             break_continuity(&mut state.status, reason, at_ns);
                         }
                     }
@@ -765,10 +806,14 @@ async fn notice_loop(
             let mut state = lock(&shared.state);
             state.status.connected = false;
             state.status.continuous_since_ns = None;
-            let reason = match ended {
+            let ended = match ended {
                 Ok(SessionEnd::Stopped) => return,
                 Ok(SessionEnd::ClosedByServer) => "closed by the server".to_string(),
                 Err(error) => error.to_string(),
+            };
+            let reason = match refused_here {
+                Some(refusal) => format!("{refusal}; then {ended}"),
+                None => ended,
             };
             state.status.last_error = Some(Stamped {
                 value: reason,

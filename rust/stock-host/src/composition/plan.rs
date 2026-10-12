@@ -1558,12 +1558,16 @@ pub fn rank_of(
 /// the package `ir`: always for a package that is not a setup package; for a
 /// setup package only on a T2 pair (`plan/impl/STR-31-setups.md` §4 table,
 /// "starters allowed") — a T4 order rests at its line and the ladders take no
-/// starter third, and T1 · T3 · T5 · T6 order by their own kernels.
+/// starter third, and T1 · T3 · T5 · T6 order by their own kernels; never for
+/// the intraday momentum package, whose one entry is the marketable limit at
+/// its trigger (`plan/impl/STR-32-playbooks.md` §2 `PB-MOM`) — a starter would
+/// enter on the list alone.
 pub fn takes_starter(ir: &NormalizedStrategyIr, candidate: &CandidateId) -> bool {
     match ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of) {
         Some(rule) if rule.kind() == DiscoveryKind::Setups => rule
             .pair_of_scope(candidate.structural_scope())
             .is_some_and(|(_, timing)| timing == Timing::LineCross),
+        Some(rule) if rule.kind() == DiscoveryKind::IntradayMomentum => false,
         _ => true,
     }
 }

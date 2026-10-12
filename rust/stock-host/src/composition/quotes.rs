@@ -94,6 +94,7 @@ use stock_provider::quote::QuoteQualityKind;
 use stock_stream::quotes::{QUOTES_DATASET, QuoteRow, quotes_partition, read_committed_quotes};
 use stock_stream::tape::TAPE_SOURCE_ID;
 
+use super::ranks::{LakeRanks, RankBook};
 use super::runner::QuoteSource;
 use super::vi::{LakeVi, ViState};
 use crate::service::{HostError, Result};
@@ -108,6 +109,8 @@ pub struct LakeQuotes {
     days: BTreeMap<&'static str, Day>,
     /// The VI state below the same root and layout.
     vi: LakeVi,
+    /// The KRX ranking lists below the same root (`ranks.rs`).
+    ranks: LakeRanks,
 }
 
 /// One market's current local date and the partitions read on it.
@@ -179,6 +182,7 @@ impl LakeQuotes {
         let root = root.into();
         LakeQuotes {
             vi: LakeVi::new(root.clone()),
+            ranks: LakeRanks::new(root.clone()),
             root,
             buckets: INTRADAY_DEFAULT_BUCKETS,
             days: BTreeMap::new(),
@@ -240,6 +244,10 @@ impl QuoteSource for LakeQuotes {
 
     fn vi(&mut self, market: MarketId, instrument: &str, at_ns: i64) -> ViState {
         self.vi.vi(market, instrument, at_ns)
+    }
+
+    fn ranks(&mut self, market: MarketId, at_ns: i64) -> RankBook {
+        self.ranks.book(market, at_ns)
     }
 }
 

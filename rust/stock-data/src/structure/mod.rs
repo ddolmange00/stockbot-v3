@@ -30,6 +30,9 @@
 //! higher-timeframe periods, equal highs/lows, liquidity sweeps, non-backpaint
 //! trendline breaks), attached to the zones in a separate list.
 
+//! [`volume_profile`] is the volume-at-price kernel (STR-32 §1-1 E2) shared by
+//! the level engine's windows and the intraday developing profile.
+
 pub mod breakout;
 pub mod breakout_geometry;
 pub mod cluster;
@@ -41,6 +44,7 @@ pub mod playbook_entry;
 pub mod setup_entry;
 pub mod swings;
 pub mod trendline;
+pub mod volume_profile;
 pub mod zones;
 
 pub use cluster::cluster_levels;
@@ -51,8 +55,8 @@ pub use level_map::{
     select_pullback_support_zone, zone_entry_price,
 };
 pub use swings::{
-    ConfirmedSwing, Swing, SwingKind, SwingParams, contraction_depths, detect_confirmed_swings,
-    detect_swings, nearest_swing_levels, reversal_threshold,
+    ConfirmedSwing, PivotTimeframe, Swing, SwingKind, SwingParams, contraction_depths,
+    detect_confirmed_swings, detect_swings, nearest_swing_levels, pivot_params, reversal_threshold,
 };
 pub use trendline::{
     TRENDLINE_LEVEL_ABSENT, TRENDLINE_LEVEL_PRESENT, TRENDLINE_LEVEL_TAGS, TrendlineFit,

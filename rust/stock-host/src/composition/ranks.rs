@@ -1,0 +1,415 @@
+//! The KRX ranking lists at a decision instant, read from the lake: [`LakeRanks`] over the
+//! `rank_snap` dataset the collector's ranking poll commits (`stock_stream::ranks`), the source of
+//! the intraday momentum discovery (`plan/impl/STR-32-playbooks.md` §3, `INTRADAY_MOMENTUM_V1`,
+//! `discovery.rs` "The intraday momentum rule").
+//!
+//! # The answer
+//!
+//! `book(market, at_ns)`: a market without the lists (US) is [`RankBookState::NotApplicable`].
+//! For KR, today's partition — today being the market's local date of `at_ns` — and its rows
+//! knowable at `at_ns` (`pit_available_at_ns <= at_ns`; per `(list, board, ts_ns, rank)` the
+//! highest knowable revision). Per `(list, board)` the newest answer is the snapshot; a snapshot
+//! older than [`RANK_MAX_AGE_NS`] is stale and lists nobody (the poll failed or fell behind — a
+//! failed call writes no row):
+//!
+//! | snapshots | state |
+//! |---|---|
+//! | no row | `Unknown { NoObservation }` |
+//! | every snapshot stale | `Unknown { Stale }` |
+//! | the partition cannot be read | `Unknown { LakeUnreadable }` |
+//! | at least one fresh snapshot | `Ready` — its `OK` lines are the members ([`RankListing`]); a stale `(list, board)` is named in [`RankBook::stale`] |
+//!
+//! A member's listing keeps the line's own clocks (`ts_ns` = the answer's receipt, the instant
+//! the listing became knowable) and its values verbatim; nothing is parsed into a number here.
+//! The book decides nothing: the rule (`discovery.rs`) promotes a member, the universe gate
+//! (`universe_gate.rs`) applies the floors.
+//!
+//! # Memory
+//!
+//! Today's one partition: its `CURRENT` is probed once per instant asked and decoded again only
+//! when its generation moved; a new local date drops the old day.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use stock_data::calendar::{local_datetime, market_tz};
+use stock_domain::market::MarketId;
+use stock_lake::layout;
+use stock_stream::ranks::{
+    RANK_SNAP_DATASET, RankList, RankRow, RankState, rank_partition, read_committed_ranks,
+};
+
+use crate::service::{HostError, Result};
+
+/// The age past which a list's newest answer lists nobody: two poll periods and a half
+/// (`[U]`, the poll is every `stock_stream::ranks::RANK_POLL_PERIOD`, 60 s).
+pub const RANK_MAX_AGE_NS: i64 = 150 * 1_000_000_000;
+
+/// Why the lists are not known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RankUnknown {
+    /// The runner reads no ranking source.
+    NoSource,
+    /// No row today.
+    NoObservation,
+    /// Every list's newest answer is older than [`RANK_MAX_AGE_NS`].
+    Stale,
+    /// The partition could not be read.
+    LakeUnreadable,
+}
+
+impl RankUnknown {
+    /// Stable spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            RankUnknown::NoSource => "NO_RANK_SOURCE",
+            RankUnknown::NoObservation => "NO_RANK_OBSERVATION",
+            RankUnknown::Stale => "RANK_STALE",
+            RankUnknown::LakeUnreadable => "RANK_LAKE_UNREADABLE",
+        }
+    }
+}
+
+/// What the book can say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", content = "why", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RankBookState {
+    /// The market has no lists (US).
+    NotApplicable,
+    /// Nothing is known, and why.
+    Unknown(RankUnknown),
+    /// At least one fresh snapshot.
+    Ready,
+}
+
+/// One line that listed a member, as committed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RankListing {
+    /// The list.
+    pub list: RankList,
+    /// The board asked.
+    pub board: String,
+    /// The line's position, 1 = first.
+    pub rank: u32,
+    /// The answer's receipt: the instant the listing became knowable.
+    pub ts_ns: i64,
+    /// The row's PIT clocks.
+    pub available_at_ns: i64,
+    pub ingested_at_ns: i64,
+    /// The answer's values, verbatim.
+    pub change_rate: Option<String>,
+    pub cum_volume: Option<String>,
+    pub cum_turnover: Option<String>,
+    pub strength: Option<String>,
+}
+
+/// The lists at an instant (module doc).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RankBook {
+    /// What the book can say.
+    pub state: RankBookState,
+    /// The newest snapshot's receipt read, when any.
+    pub snapshot_ns: Option<i64>,
+    /// Members: instrument → the lines that list it, in `(list, board)` order.
+    pub members: BTreeMap<String, Vec<RankListing>>,
+    /// The `(list, board)` snapshots too old to list anyone.
+    pub stale: Vec<(RankList, String)>,
+    /// Lines without an instrument code in the fresh snapshots.
+    pub unreadable: u64,
+}
+
+impl RankBook {
+    /// A book that lists nobody, in `state`.
+    pub fn empty(state: RankBookState) -> RankBook {
+        RankBook {
+            state,
+            snapshot_ns: None,
+            members: BTreeMap::new(),
+            stale: Vec::new(),
+            unreadable: 0,
+        }
+    }
+
+    /// The book of a source that keeps none.
+    pub fn no_source(market: MarketId) -> RankBook {
+        match market {
+            MarketId::Kr => RankBook::empty(RankBookState::Unknown(RankUnknown::NoSource)),
+            MarketId::Us => RankBook::empty(RankBookState::NotApplicable),
+        }
+    }
+
+    /// The book with its members restricted to `keep` (the runner's KR universe); the dropped
+    /// ones returned, so a caller can say who the lists named outside it.
+    pub fn retain_members(&mut self, keep: impl Fn(&str) -> bool) -> Vec<String> {
+        let dropped: Vec<String> = self
+            .members
+            .keys()
+            .filter(|instrument| !keep(instrument))
+            .cloned()
+            .collect();
+        for instrument in &dropped {
+            self.members.remove(instrument);
+        }
+        dropped
+    }
+}
+
+/// The book `rows` (one KR day's, any order) state at `at_ns` (module doc, "The answer").
+pub fn book_at(rows: &[RankRow], at_ns: i64) -> RankBook {
+    // Per line, the highest revision knowable at `at_ns`.
+    let mut lines: BTreeMap<(RankList, &str, i64, u32), &RankRow> = BTreeMap::new();
+    for row in rows.iter().filter(|row| row.pit_available_at_ns <= at_ns) {
+        let key = (row.list, row.board.as_str(), row.ts_ns, row.rank);
+        let held = lines.entry(key).or_insert(row);
+        if row.revision > held.revision {
+            *held = row;
+        }
+    }
+    if lines.is_empty() {
+        return RankBook::empty(RankBookState::Unknown(RankUnknown::NoObservation));
+    }
+    // Per (list, board), the newest answer.
+    let mut newest: BTreeMap<(RankList, &str), i64> = BTreeMap::new();
+    for &(list, board, ts, _) in lines.keys() {
+        let held = newest.entry((list, board)).or_insert(ts);
+        *held = (*held).max(ts);
+    }
+    let mut book = RankBook::empty(RankBookState::Ready);
+    book.snapshot_ns = newest.values().copied().max();
+    let fresh: Vec<(RankList, &str, i64)> = newest
+        .iter()
+        .filter_map(|(&(list, board), &ts)| {
+            if at_ns.saturating_sub(ts) > RANK_MAX_AGE_NS {
+                book.stale.push((list, board.to_owned()));
+                None
+            } else {
+                Some((list, board, ts))
+            }
+        })
+        .collect();
+    if fresh.is_empty() {
+        book.state = RankBookState::Unknown(RankUnknown::Stale);
+        return book;
+    }
+    for (list, board, ts) in fresh {
+        for (_, row) in lines.range((list, board, ts, 0)..=(list, board, ts, u32::MAX)) {
+            match (&row.instrument_id, row.state) {
+                (Some(instrument), RankState::Ok) => {
+                    book.members
+                        .entry(instrument.clone())
+                        .or_default()
+                        .push(RankListing {
+                            list,
+                            board: board.to_owned(),
+                            rank: row.rank,
+                            ts_ns: row.ts_ns,
+                            available_at_ns: row.pit_available_at_ns,
+                            ingested_at_ns: row.ingested_at_ns,
+                            change_rate: row.change_rate.clone(),
+                            cum_volume: row.cum_volume.clone(),
+                            cum_turnover: row.cum_turnover.clone(),
+                            strength: row.strength.clone(),
+                        });
+                }
+                _ => book.unreadable += 1,
+            }
+        }
+    }
+    book
+}
+
+/// The runner's ranking lists, read from the collector's committed `rank_snap` generations
+/// (module doc).
+#[derive(Debug)]
+pub struct LakeRanks {
+    root: PathBuf,
+    day: Option<Day>,
+}
+
+#[derive(Debug)]
+struct Day {
+    date: String,
+    partition: String,
+    /// Generation the held rows come from; `None` = nothing committed.
+    generation: Option<u64>,
+    /// Instant `CURRENT` was last probed at.
+    probed_at_ns: Option<i64>,
+    rows: Vec<RankRow>,
+}
+
+impl LakeRanks {
+    /// Reads the `rank_snap` dataset below the lake `root`.
+    pub fn new(root: impl Into<PathBuf>) -> LakeRanks {
+        LakeRanks {
+            root: root.into(),
+            day: None,
+        }
+    }
+
+    /// The lists of `market` at `at_ns` (module doc).
+    pub fn book(&mut self, market: MarketId, at_ns: i64) -> RankBook {
+        if market != MarketId::Kr {
+            return RankBook::empty(RankBookState::NotApplicable);
+        }
+        let date = local_datetime(at_ns, market_tz(market))
+            .date_naive()
+            .to_string();
+        if self.day.as_ref().is_none_or(|day| day.date != date) {
+            let Ok(partition) = rank_partition(&date) else {
+                return RankBook::empty(RankBookState::Unknown(RankUnknown::LakeUnreadable));
+            };
+            self.day = Some(Day {
+                date,
+                partition,
+                generation: None,
+                probed_at_ns: None,
+                rows: Vec::new(),
+            });
+        }
+        let Some(day) = self.day.as_mut() else {
+            return RankBook::empty(RankBookState::Unknown(RankUnknown::LakeUnreadable));
+        };
+        match day.refresh(&self.root, at_ns) {
+            Ok(()) => book_at(&day.rows, at_ns),
+            Err(_) => {
+                // Read again at the next instant asked.
+                day.generation = None;
+                day.probed_at_ns = None;
+                day.rows.clear();
+                RankBook::empty(RankBookState::Unknown(RankUnknown::LakeUnreadable))
+            }
+        }
+    }
+}
+
+impl Day {
+    /// Probes `CURRENT` once per instant and decodes a moved generation.
+    fn refresh(&mut self, root: &Path, at_ns: i64) -> Result<()> {
+        if self.probed_at_ns == Some(at_ns) {
+            return Ok(());
+        }
+        self.probed_at_ns = Some(at_ns);
+        let partition = self.partition.as_str();
+        let dir = layout::partition_dir(root, RANK_SNAP_DATASET, partition)
+            .map_err(|error| lake(partition, error))?;
+        let current = layout::read_current(&dir).map_err(|error| lake(partition, error))?;
+        if current.is_none() {
+            self.generation = None;
+            self.rows.clear();
+            return Ok(());
+        }
+        if current == self.generation {
+            return Ok(());
+        }
+        let Some(committed) =
+            read_committed_ranks(root, partition).map_err(|error| lake(partition, error))?
+        else {
+            self.generation = None;
+            self.rows.clear();
+            return Ok(());
+        };
+        if !committed.quarantined.is_empty() {
+            return Err(lake(
+                partition,
+                format!(
+                    "generation {} has files that did not verify",
+                    committed.generation
+                ),
+            ));
+        }
+        self.rows = committed.rows;
+        self.generation = Some(committed.generation);
+        Ok(())
+    }
+}
+
+fn lake(partition: &str, error: impl std::fmt::Display) -> HostError {
+    HostError::Composition(format!("rank lake {partition}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use stock_stream::ranks::parse_rank_answer;
+
+    const S: i64 = 1_000_000_000;
+    const T0: i64 = 1_790_557_200 * S;
+
+    fn rows(list: RankList, board: &str, at: i64, codes: &[&str]) -> Vec<RankRow> {
+        let key = list.ticker_key();
+        let lines: Vec<_> = codes
+            .iter()
+            .map(|code| json!({ key: code, "prdy_ctrt": "7.5" }))
+            .collect();
+        parse_rank_answer(&json!({ "output": lines }), list, board, at).unwrap()
+    }
+
+    #[test]
+    fn the_newest_fresh_snapshot_of_each_list_names_the_members() {
+        let mut all = rows(RankList::Volume, "0001", T0, &["005930", "000660"]);
+        all.extend(rows(RankList::Volume, "0001", T0 + 60 * S, &["000660", ""]));
+        all.extend(rows(RankList::Fluct, "1001", T0 + 60 * S, &["196170"]));
+        let book = book_at(&all, T0 + 90 * S);
+        assert_eq!(book.state, RankBookState::Ready);
+        assert_eq!(book.snapshot_ns, Some(T0 + 60 * S));
+        assert_eq!(
+            book.members.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["000660", "196170"],
+            "005930 was in the older answer only"
+        );
+        assert_eq!(book.unreadable, 1);
+        let listing = &book.members["000660"][0];
+        assert_eq!((listing.rank, listing.ts_ns), (1, T0 + 60 * S));
+        assert_eq!(listing.change_rate.as_deref(), Some("7.5"), "verbatim");
+    }
+
+    #[test]
+    fn nothing_knowable_or_only_stale_answers_list_nobody() {
+        let all = rows(RankList::Volume, "0001", T0, &["005930"]);
+        assert_eq!(
+            book_at(&all, T0 - 1).state,
+            RankBookState::Unknown(RankUnknown::NoObservation),
+            "not yet knowable"
+        );
+        let stale = book_at(&all, T0 + RANK_MAX_AGE_NS + 1);
+        assert_eq!(stale.state, RankBookState::Unknown(RankUnknown::Stale));
+        assert!(stale.members.is_empty());
+        assert_eq!(stale.stale, [(RankList::Volume, "0001".to_owned())]);
+    }
+
+    #[test]
+    fn a_stale_list_beside_a_fresh_one_is_named_not_read() {
+        let mut all = rows(RankList::Volume, "0001", T0, &["005930"]);
+        all.extend(rows(RankList::Fluct, "0001", T0 + 200 * S, &["000660"]));
+        let book = book_at(&all, T0 + 210 * S);
+        assert_eq!(book.state, RankBookState::Ready);
+        assert_eq!(book.members.keys().collect::<Vec<_>>(), ["000660"]);
+        assert_eq!(book.stale, [(RankList::Volume, "0001".to_owned())]);
+    }
+
+    #[test]
+    fn members_outside_the_universe_are_dropped_and_named() {
+        let all = rows(RankList::Volume, "0001", T0, &["005930", "252670"]);
+        let mut book = book_at(&all, T0 + S);
+        let dropped = book.retain_members(|instrument| instrument != "252670");
+        assert_eq!(dropped, ["252670"]);
+        assert_eq!(book.members.keys().collect::<Vec<_>>(), ["005930"]);
+    }
+
+    #[test]
+    fn the_us_has_no_lists() {
+        let mut ranks = LakeRanks::new(std::env::temp_dir().join("no-such-rank-lake"));
+        assert_eq!(
+            ranks.book(MarketId::Us, T0).state,
+            RankBookState::NotApplicable
+        );
+        assert_eq!(
+            ranks.book(MarketId::Kr, T0).state,
+            RankBookState::Unknown(RankUnknown::NoObservation),
+            "no partition committed reads as no observation"
+        );
+    }
+}

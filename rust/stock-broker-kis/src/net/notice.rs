@@ -15,7 +15,8 @@ use futures_util::sink::SinkExt;
 use futures_util::stream::StreamExt;
 use serde::Serialize;
 use tokio::time::{Instant, timeout};
-use tokio_tungstenite::tungstenite::{Bytes, Message};
+use tokio_tungstenite::tungstenite::error::ProtocolError;
+use tokio_tungstenite::tungstenite::{Bytes, Error as WsError, Message};
 
 use crate::error::KisError;
 use crate::host;
@@ -66,6 +67,74 @@ pub struct NoticeWatch {
     pub notices: Vec<ExecutionNotice>,
     /// Whether the server closed the connection inside the window.
     pub closed_by_server: bool,
+    /// Why the watch ended before its window when receiving failed: the
+    /// failure's category ([`receive_error_kind`]). `None` when the window ran
+    /// out or the server closed. Everything above is what came before it.
+    pub receive_error: Option<String>,
+    /// Milliseconds from the subscribe message to the end of the watch.
+    pub ended_after_ms: u64,
+    /// The last frame received: its kind and when, after the subscribe.
+    pub last_frame: Option<LastFrame>,
+}
+
+/// One received frame's kind and time, for telling apart "dropped right after
+/// the subscribe", "after the ack" and "after a keepalive".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LastFrame {
+    /// `ack`, `pingpong`, `data`, `control`, `undecodable`, `ping`, `pong`,
+    /// `binary`, `close` or `frame`.
+    pub kind: &'static str,
+    /// Milliseconds after the subscribe message.
+    pub after_ms: u64,
+}
+
+fn millis_since(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The category of a websocket receive failure: the tungstenite variant, with
+/// the I/O error kind or the protocol violation named. Fixed words and numbers
+/// only, never frame bytes or key material. The categories follow
+/// `stock-stream`'s `session::ws_category`, finer where a receive failure needs
+/// it (paper probe 2026-10-12: the notice socket failed with an unnamed
+/// receive error right after the subscribe).
+#[must_use]
+pub fn receive_error_kind(error: &WsError) -> String {
+    match error {
+        WsError::ConnectionClosed => "connection closed".to_string(),
+        WsError::AlreadyClosed => "already closed".to_string(),
+        WsError::Io(io) => format!("io {:?}", io.kind()),
+        WsError::Tls(_) => "tls".to_string(),
+        WsError::Capacity(_) => "capacity".to_string(),
+        WsError::Protocol(protocol) => format!("protocol {}", protocol_kind(protocol)),
+        WsError::WriteBufferFull(_) => "write buffer full".to_string(),
+        WsError::Utf8(_) => "invalid utf-8".to_string(),
+        WsError::AttackAttempt => "attack attempt".to_string(),
+        WsError::Url(_) => "url".to_string(),
+        WsError::Http(response) => format!("http handshake {}", response.status().as_u16()),
+        WsError::HttpFormat(_) => "http format".to_string(),
+    }
+}
+
+fn protocol_kind(error: &ProtocolError) -> String {
+    match error {
+        ProtocolError::ResetWithoutClosingHandshake => {
+            "reset without closing handshake".to_string()
+        }
+        ProtocolError::ReceivedAfterClosing => "received after closing".to_string(),
+        ProtocolError::SendAfterClosing => "send after closing".to_string(),
+        ProtocolError::InvalidCloseSequence => "invalid close sequence".to_string(),
+        ProtocolError::NonZeroReservedBits => "non-zero reserved bits".to_string(),
+        ProtocolError::MaskedFrameFromServer => "masked frame from server".to_string(),
+        ProtocolError::FragmentedControlFrame => "fragmented control frame".to_string(),
+        ProtocolError::ControlFrameTooBig => "control frame too big".to_string(),
+        ProtocolError::UnknownControlFrameType(op) => format!("unknown control frame type {op}"),
+        ProtocolError::UnknownDataFrameType(op) => format!("unknown data frame type {op}"),
+        ProtocolError::UnexpectedContinueFrame => "unexpected continue frame".to_string(),
+        ProtocolError::ExpectedFragment(_) => "expected fragment".to_string(),
+        ProtocolError::InvalidOpcode(op) => format!("invalid opcode {op}"),
+        _ => "other".to_string(),
+    }
 }
 
 /// Gets an approval key from `client` and watches the paper notice channel
@@ -75,7 +144,8 @@ pub struct NoticeWatch {
 ///
 /// [`KisError::Approval`]/[`KisError::Transport`] from the approval exchange,
 /// [`KisError::HostNotPaper`] and [`KisError::WebSocket`] when the socket
-/// cannot be opened or written.
+/// cannot be opened or written. A failure while receiving is not an error: the
+/// watch comes back with what it saw and [`NoticeWatch::receive_error`].
 pub async fn watch_notices(
     client: &mut KisPaperClient,
     hts_id: &SecretString,
@@ -119,9 +189,13 @@ pub(crate) async fn watch_at(
         undecodable_reasons: Vec::new(),
         notices: Vec::new(),
         closed_by_server: false,
+        receive_error: None,
+        ended_after_ms: 0,
+        last_frame: None,
     };
     let mut cipher: Option<NoticeCipher> = None;
-    let deadline = Instant::now() + window;
+    let started = Instant::now();
+    let deadline = started + window;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -133,16 +207,28 @@ pub(crate) async fn watch_at(
                 watch.closed_by_server = true;
                 break;
             }
-            Ok(Some(Err(_))) => {
-                return Err(KisError::WebSocket { stage: "receiving" });
+            Ok(Some(Err(error))) => {
+                watch.receive_error = Some(receive_error_kind(&error));
+                break;
             }
             Ok(Some(Ok(message))) => message,
         };
+        let at = millis_since(started);
+        let seen = |kind: &'static str| Some(LastFrame { kind, after_ms: at });
+        watch.last_frame = seen(match &message {
+            Message::Text(_) => "control",
+            Message::Ping(_) => "ping",
+            Message::Pong(_) => "pong",
+            Message::Binary(_) => "binary",
+            Message::Close(_) => "close",
+            Message::Frame(_) => "frame",
+        });
         match message {
             Message::Text(text) => {
                 watch.text_frames += 1;
                 let raw = text.as_str();
                 if is_data_frame(raw) {
+                    watch.last_frame = seen("data");
                     match parse_data_frame(raw, cipher.as_ref()) {
                         Ok(notices) => watch.notices.extend(notices),
                         Err(error) => note_undecodable(&mut watch, &error),
@@ -151,6 +237,7 @@ pub(crate) async fn watch_at(
                 }
                 match parse_control_frame(raw) {
                     Ok(ControlFrame::PingPong) => {
+                        watch.last_frame = seen("pingpong");
                         sink.send(Message::Pong(Bytes::from(raw.as_bytes().to_vec())))
                             .await
                             .map_err(|_| KisError::WebSocket {
@@ -159,6 +246,7 @@ pub(crate) async fn watch_at(
                         watch.pingpongs += 1;
                     }
                     Ok(ControlFrame::Ack(ack)) => {
+                        watch.last_frame = seen("ack");
                         watch.ack = Some(AckSummary {
                             accepted: ack.accepted,
                             msg_cd: ack.msg_cd.clone(),
@@ -171,7 +259,10 @@ pub(crate) async fn watch_at(
                         }
                     }
                     Ok(ControlFrame::Other) => {}
-                    Err(error) => note_undecodable(&mut watch, &error),
+                    Err(error) => {
+                        watch.last_frame = seen("undecodable");
+                        note_undecodable(&mut watch, &error);
+                    }
                 }
             }
             Message::Ping(payload) => {
@@ -188,6 +279,7 @@ pub(crate) async fn watch_at(
             Message::Binary(_) | Message::Pong(_) | Message::Frame(_) => {}
         }
     }
+    watch.ended_after_ms = millis_since(started);
     let _ = sink.send(Message::Close(None)).await;
     Ok(watch)
 }
@@ -203,12 +295,16 @@ fn note_undecodable(watch: &mut NoticeWatch, error: &KisError) {
 /// What a supervised notice session reports while it runs ([`run_session`]).
 #[derive(Clone, Debug)]
 pub enum SessionEvent {
-    /// The subscribe acknowledgement: whether KIS accepted it, and its code.
+    /// The subscribe acknowledgement: whether KIS accepted it, its code and
+    /// its message (`OPSP0017` `ERROR : htsid가잘못되었습니다` for a wrong HTS id,
+    /// paper probe 2026-10-12; the server then dropped the socket 19 ms later).
     Subscribed {
         /// `rt_cd == "0"` and the AES material arrived.
         accepted: bool,
         /// `msg_cd`.
         msg_cd: Option<String>,
+        /// `msg1`, as KIS sent it (no key material; the caller bounds it).
+        msg: Option<String>,
     },
     /// One decoded notice.
     Notice(Box<ExecutionNotice>),
@@ -237,8 +333,10 @@ pub const SESSION_POLL: Duration = Duration::from_millis(500);
 ///
 /// # Errors
 ///
-/// [`KisError::HostNotPaper`] for a URL off the paper host, and
-/// [`KisError::WebSocket`] when the socket cannot be opened, written or read.
+/// [`KisError::HostNotPaper`] for a URL off the paper host,
+/// [`KisError::WebSocket`] when the socket cannot be opened or written, and
+/// [`KisError::WebSocketReceive`] (with the failure's category) when it cannot
+/// be read.
 pub async fn run_session(
     url: &str,
     approval: &ApprovalKey,
@@ -282,7 +380,11 @@ pub(crate) async fn session_at(
         let message = match timeout(SESSION_POLL, stream.next()).await {
             Err(_) => continue,
             Ok(None) => return Ok(SessionEnd::ClosedByServer),
-            Ok(Some(Err(_))) => return Err(KisError::WebSocket { stage: "receiving" }),
+            Ok(Some(Err(error))) => {
+                return Err(KisError::WebSocketReceive {
+                    kind: receive_error_kind(&error),
+                });
+            }
             Ok(Some(Ok(message))) => message,
         };
         match message {
@@ -315,6 +417,7 @@ pub(crate) async fn session_at(
                         on_event(SessionEvent::Subscribed {
                             accepted,
                             msg_cd: ack.msg_cd,
+                            msg: ack.msg,
                         });
                     }
                     Ok(ControlFrame::Other) => {}

@@ -14,6 +14,8 @@
 //!                                    for the ones the socket does not carry, the REST book
 //!                                 vi::run (KR) ── the VI state of the runner's KR lots, orders and
 //!                                    ready candidates, every 10 s, on the tape's client
+//!                                 (--ranks) ranks::run (KR) ── the KRX ranking lists named, each
+//!                                    board, every 60 s, on the tape's client (`rank_snap`)
 //!                                 pending_book::run ── a REST book every 10 s of each PENDING_ENTRY
 //!                                    candidate the socket did not take, on the tape's client
 //!                       at the window's end: close the open second, commit, close the socket
@@ -128,6 +130,7 @@ use crate::live::watch::{LiveCalendars, LiveConfig, LiveInput, LiveView};
 use crate::pending_book::{PendingBookView, PendingBooks, pending_book_targets};
 use crate::pipeline::{CommitUnit, LakeWriter, Pipeline, PipelineConfig};
 use crate::quotes::{QuoteCommitUnit, QuoteWriter};
+use crate::ranks::{RankCommitUnit, RankList, RankPoll, RankView, RankWriter};
 use crate::rest::{KisRest, RestConfig, SharedRest};
 use crate::schedule::{self, ClampReason, Plan, Window};
 use crate::session::{
@@ -602,6 +605,11 @@ pub struct CollectorSnapshot {
     pub vi: Option<ViView>,
     /// VI rows committed, this process.
     pub vi_rows_committed: u64,
+    /// The KR session's ranking poll (`crate::ranks`); `None` outside a KR
+    /// window, without `--rest-tape` or `--ranks`, or before its first sweep.
+    pub ranks: Option<RankView>,
+    /// Ranking rows committed, this process.
+    pub rank_rows_committed: u64,
     /// The pending-entry book poll (`crate::pending_book`): the runner's
     /// `PENDING_ENTRY` candidates the socket did not take; `None` outside a
     /// window or without `--rest-tape`, or before its first sweep.
@@ -645,6 +653,10 @@ pub struct CollectorOptions {
     /// (`crate::lake_gc`). `None` = the trial-pinned datasets (`bars` S1,
     /// `bars_rest`) are not collected; the others are.
     pub runtime_db: Option<PathBuf>,
+    /// The KRX ranking lists polled in a KR window on the REST tape's client
+    /// (`crate::ranks`, `--ranks VOLUME,FLUCT`); empty = off, the default.
+    /// Needs `--rest-tape`.
+    pub ranks: Vec<RankList>,
 }
 
 /// How a window ended.
@@ -704,6 +716,8 @@ struct Collector {
     /// The VI poll's targets, in poll order, from the last allocation.
     vi_targets: Vec<String>,
     vi_view: Option<ViView>,
+    rank_view: Option<RankView>,
+    rank_rows_committed: u64,
     /// The pending-entry book poll's targets, from the last allocation.
     pending_targets: Vec<TapeTarget>,
     pending_view: Option<PendingBookView>,
@@ -827,6 +841,8 @@ impl Collector {
             tape_quote_rows_committed: self.tape_quote_rows_committed,
             vi: self.vi_view.clone(),
             vi_rows_committed: self.vi_rows_committed,
+            ranks: self.rank_view.clone(),
+            rank_rows_committed: self.rank_rows_committed,
             pending_books: self.pending_view.clone(),
             live: self.live.as_ref().map(|link| {
                 let mut view = link.view.borrow().clone();
@@ -1270,6 +1286,22 @@ impl Collector {
                 None => Ok(()),
             }
         };
+        // The ranking lists: KR only, off unless named (`--ranks`).
+        let rank_poll =
+            (spec.market() == MarketId::Kr && !self.options.ranks.is_empty()).then(|| {
+                crate::ranks::run(
+                    api.clone(),
+                    RankPoll::new(spec.clone(), self.options.ranks.clone()),
+                    events_tx.clone(),
+                    shutdown_rx.clone(),
+                )
+            });
+        let rank_task = async move {
+            match rank_poll {
+                Some(poll) => poll.await,
+                None => Ok(()),
+            }
+        };
         let vi_task = (spec.market() == MarketId::Kr).then(|| {
             crate::vi::run(
                 api,
@@ -1281,8 +1313,10 @@ impl Collector {
         });
         let handle = tokio::spawn(async move {
             match vi_task {
-                Some(vi_task) => tokio::try_join!(tape_task, pending_task, vi_task).map(|_| ()),
-                None => tokio::try_join!(tape_task, pending_task).map(|_| ()),
+                Some(vi_task) => {
+                    tokio::try_join!(tape_task, pending_task, vi_task, rank_task).map(|_| ())
+                }
+                None => tokio::try_join!(tape_task, pending_task, rank_task).map(|_| ()),
             }
         });
         Ok(TapeLink {
@@ -1301,6 +1335,25 @@ impl Collector {
         &self,
         writer: Option<&mut ViWriter>,
         units: &[ViCommitUnit],
+    ) -> Result<u64, StreamError> {
+        let mut rows = 0_u64;
+        if let Some(writer) = writer
+            && !self.options.dry_run
+        {
+            for unit in units {
+                tokio::task::block_in_place(|| writer.commit(unit))?;
+                rows += unit.rows.len() as u64;
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Commits one ranking sweep's units through `writer`; returns the rows
+    /// committed. A dry run (or no lake) writes and counts nothing.
+    fn commit_ranks(
+        &self,
+        writer: Option<&mut RankWriter>,
+        units: &[RankCommitUnit],
     ) -> Result<u64, StreamError> {
         let mut rows = 0_u64;
         if let Some(writer) = writer
@@ -1549,6 +1602,19 @@ impl Collector {
             }
             _ => None,
         };
+        let mut rank_writer = match (&self.options.lake_root, self.options.dry_run) {
+            (Some(root), false)
+                if self.options.rest_tape.is_some()
+                    && market == MarketId::Kr
+                    && !self.options.ranks.is_empty() =>
+            {
+                Some(RankWriter::new(
+                    root.clone(),
+                    format!("stock-stream-ranks-{}", std::process::id()),
+                ))
+            }
+            _ => None,
+        };
         let mut tape = match &self.options.rest_tape {
             Some(config) => Some(self.start_tape(&spec, config)?),
             None => None,
@@ -1612,6 +1678,11 @@ impl Collector {
                             self.vi_rows_committed += rows;
                         }
                         Some(TapeEvent::ViView(view)) => self.vi_view = Some(view),
+                        Some(TapeEvent::Ranks(units)) => {
+                            let rows = self.commit_ranks(rank_writer.as_mut(), &units)?;
+                            self.rank_rows_committed += rows;
+                        }
+                        Some(TapeEvent::RanksView(view)) => self.rank_view = Some(view),
                         Some(TapeEvent::PendingView(view)) => self.pending_view = Some(view),
                         // The tape ended: its session is over, or it failed.
                         None => {
@@ -1783,7 +1854,14 @@ impl Collector {
                         let rows = self.commit_vi(vi_writer.as_mut(), &units)?;
                         self.vi_rows_committed += rows;
                     }
-                    TapeEvent::View(_) | TapeEvent::ViView(_) | TapeEvent::PendingView(_) => {}
+                    TapeEvent::Ranks(units) => {
+                        let rows = self.commit_ranks(rank_writer.as_mut(), &units)?;
+                        self.rank_rows_committed += rows;
+                    }
+                    TapeEvent::View(_)
+                    | TapeEvent::ViView(_)
+                    | TapeEvent::RanksView(_)
+                    | TapeEvent::PendingView(_) => {}
                 }
             }
             if let Ok(Err(error)) = handle.await {
@@ -2251,6 +2329,8 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         tape_view: None,
         vi_targets: Vec::new(),
         vi_view: None,
+        rank_view: None,
+        rank_rows_committed: 0,
         pending_targets: Vec::new(),
         pending_view: None,
         vi_rows_committed: 0,

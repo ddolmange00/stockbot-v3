@@ -127,6 +127,45 @@
 //! runner's `Injected` carries the reason and the code, which is the close's
 //! evidence.
 //!
+//! # The intraday momentum rule
+//!
+//! A package whose rule is of kind [`DiscoveryKind::IntradayMomentum`]
+//! (`INTRADAY_MOMENTUM_V1`, `plan/impl/STR-32-playbooks.md` §3 `PB-MOM`) is
+//! discovered from the KRX ranking lists ([`RankBook`], `ranks.rs`), which the
+//! runner hands the call restricted to its KR universe — the views play no
+//! part: a listed name is in no view until it is HOT. Its scenario is drawn by
+//! the playbook factory's `PB-MOM` variant only (`SETUP_SCENARIO_FACTORY_V2`;
+//! another factory is `FACTORY_RULE_MISMATCH`).
+//!
+//! 1. **Signals.** While the book is `Ready`, every member is a detection in
+//!    the rule's one scope (`M1_INTRADAY_MOMENTUM`), horizon `INTRADAY`, its
+//!    clocks its newest listing's (`occurred` = the answer's receipt, its
+//!    availability and receipt) — unless the identity's newest candidate is
+//!    open, or was created on this session's date (one candidate per name and
+//!    session: a name that stays listed, or whose candidate closed, is not
+//!    discovered again until the next session), or closed at or after the
+//!    decision instant. Nothing else filters (정민님 2026-10-13 03:0x): the
+//!    runner's universe gate applies the floors to the signal, the listings'
+//!    change rate is recorded with the book (`runner.rs` `TickReport::ranks`).
+//! 2. **Scenarios.** Every `OBSERVING` candidate of the rule — read from the
+//!    registry, not the views — is composed from its instrument's completed
+//!    M1 lane: the session's bars from its open, first bar the open's (else it
+//!    waits, `MOM_M1_NOT_FROM_OPEN`: an ORB and a VWAP are read from the open
+//!    only), and [`stock_data::intraday_momentum::first_trigger`] on the bars
+//!    completed after the candidate's discovery. A trigger draws the
+//!    [`MomentumAnchor`]: `E` the range high or the reclaim close,
+//!    `X` the latest confirmed M3 swing low under `E` (the pivot table's M3
+//!    row) or the VWAP under its buffer, `stop_atr` the M3 ATR of the
+//!    previous session's and this session's complete M3 buckets, else — fewer
+//!    than 15 buckets held — the D1 ATR of the held daily bars (c2 2026-10-13:
+//!    a warm-up wait would be a filter; the width cap judges the wider stop),
+//!    `observed_at` the trigger bar's completion, `session_close` the
+//!    session's completion. No trigger yet waits; the session's completion
+//!    without one closes it `HORIZON_EXPIRED` (`MOM_SESSION_ENDED`), as does a
+//!    candidate of an earlier session still observing; a factory refusal
+//!    closes it `STRUCTURE_LOST` with the refusal's code.
+//! 3. **Family.** None, as for the setup rules.
+//!
 //! # Faults
 //!
 //! Data that cannot be read — a `STRUCTURE.BREAKOUT` fact that claims a
@@ -145,11 +184,16 @@ use std::collections::BTreeMap;
 
 use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
-use stock_data::indicators::AtrValue;
+use stock_data::indicators::{AtrValue, wilder_atr};
+use stock_data::intraday_momentum::{
+    M1_NS, MOM_ATR_PERIOD, MomDecision, MomEntryKind, MomStopKind, first_trigger, invalidation,
+    m3_atr, m3_bars,
+};
 use stock_data::resample::session_interval;
 use stock_data::screen::setups::{self, Timing};
 use stock_data::structure::breakout::{Detection, Detector};
 use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels, resolve_base_low};
+use stock_data::structure::swings::{PivotTimeframe, pivot_params};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
 use stock_domain::error::DomainError;
@@ -167,6 +211,10 @@ use stock_strategy::lifecycle::{
     ScenarioFacts, SetupInputs, SetupStage, SupportZone, SwingInputs, V2Inputs, V2Source,
     classify_family_v0, setup_scenario, setup_scenario_v2, swing_scenario, trigger_level,
 };
+use stock_strategy::lifecycle::{
+    LevelInput, MomAtrSource, MomEntry, MomStop, MomentumAnchor, V2Inputs, V2Source,
+    setup_scenario_v2,
+};
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 use stock_stream::facts::NormalizedFact;
@@ -176,6 +224,7 @@ use super::derive::{
     SETUP_PROXIMITY_OK, SETUPS, SETUPS_JUDGED, daily_lane, setup_key,
 };
 use super::derive_basis::PriceBasisBook;
+use super::ranks::{RankBook, RankBookState};
 use super::runner::{DecisionInputs, Injected};
 use super::scan::{FamilyFact, ScanRuntime};
 use super::{BarStore, TruthView};
@@ -199,6 +248,8 @@ const CONFLUENCE: &str = "STRUCTURE.CONFLUENCE";
 const DETECTION_ENDED: &str = "DETECTION_ENDED";
 const DETECTION_SUPERSEDED: &str = "DETECTION_SUPERSEDED";
 const HORIZON_EXPIRED: &str = "HORIZON_EXPIRED";
+/// An intraday momentum candidate's session ended without its trigger.
+const MOM_SESSION_ENDED: &str = "MOM_SESSION_ENDED";
 /// A `stock-data` kernel refused while the inputs were composed — the
 /// factory's own code for a kernel refusal.
 const KERNEL_REFUSED: &str = "KERNEL_REFUSED";
@@ -358,7 +409,8 @@ impl DiscoveryPlanner {
     }
 
     /// [`DiscoveryPlanner::plan`] with the scenarios' daily lanes on `basis`
-    /// — the runner's, the one its daily facts read (module doc, step 2).
+    /// — the runner's, the one its daily facts read (module doc, step 2). No
+    /// ranking lists: the intraday momentum rule discovers nothing.
     pub fn plan_on(
         &self,
         views: &[TruthView],
@@ -366,6 +418,21 @@ impl DiscoveryPlanner {
         scan: &ScanRuntime,
         at: Pit4,
         basis: &PriceBasisBook,
+    ) -> Result<DiscoveryPlan, DiscoveryError> {
+        let none = RankBook::empty(RankBookState::NotApplicable);
+        self.plan_ranked(views, bars, scan, at, basis, &none)
+    }
+
+    /// [`DiscoveryPlanner::plan_on`] with the KRX ranking lists `ranks`, the
+    /// runner's KR universe only (module doc, "The intraday momentum rule").
+    pub fn plan_ranked(
+        &self,
+        views: &[TruthView],
+        bars: &BarStore,
+        scan: &ScanRuntime,
+        at: Pit4,
+        basis: &PriceBasisBook,
+        ranks: &RankBook,
     ) -> Result<DiscoveryPlan, DiscoveryError> {
         let now = at.decision_at_ns();
         let mut last: BTreeMap<&str, &TruthView> = BTreeMap::new();
@@ -403,6 +470,7 @@ impl DiscoveryPlanner {
             let fits = match rule.kind() {
                 DiscoveryKind::Breakout => !matches!(factory, ScenarioFactory::SetupV1),
                 DiscoveryKind::Setups => matches!(factory, ScenarioFactory::SetupV1),
+                DiscoveryKind::IntradayMomentum => matches!(factory, ScenarioFactory::SetupV2),
             };
             if !fits {
                 plan.faults.push(PlanFault {
@@ -459,6 +527,9 @@ impl DiscoveryPlanner {
                 instrument, view, &breakout, &packages, bars, scan, at, &mut plan,
             );
         }
+        if reads(DiscoveryKind::IntradayMomentum) {
+            momentum(&packages, ranks, bars, scan, at, &mut plan)?;
+        }
         Ok(plan)
     }
 }
@@ -483,6 +554,20 @@ impl DecisionInputs for DiscoveryPlanner {
         basis: &PriceBasisBook,
     ) -> crate::service::Result<Injected> {
         self.plan_on(views, bars, scan, at, basis)
+            .map(DiscoveryPlan::into_injected)
+            .map_err(|error| HostError::Composition(format!("{}: {error}", error.code())))
+    }
+
+    fn on_views_ranked(
+        &mut self,
+        views: &[TruthView],
+        bars: &BarStore,
+        scan: &ScanRuntime,
+        at: Pit4,
+        basis: &PriceBasisBook,
+        ranks: &RankBook,
+    ) -> crate::service::Result<Injected> {
+        self.plan_ranked(views, bars, scan, at, basis, ranks)
             .map(DiscoveryPlan::into_injected)
             .map_err(|error| HostError::Composition(format!("{}: {error}", error.code())))
     }
@@ -727,6 +812,9 @@ fn signals(
                     )?;
                 }
             }
+            // Read from the ranking lists, not the view (module doc, "The
+            // intraday momentum rule").
+            DiscoveryKind::IntradayMomentum => {}
         }
     }
     Ok(())
@@ -865,6 +953,8 @@ fn scenarios(
             DiscoveryKind::Setups => {
                 compose_setup(record, package, view, setups, bars, at, &mut plan.faults)
             }
+            // Composed from the registry (`momentum`), with or without a view.
+            DiscoveryKind::IntradayMomentum => continue,
         };
         match step {
             Step::Wait => {}
@@ -1203,6 +1293,303 @@ pub(crate) fn weeks_before<'b>(
     let date = local_datetime(day.ts_ns(), market_tz(market)).date_naive();
     let week = session_interval(Timeframe::W1, calendar, date).ok()??;
     Some(&weeks[..weeks.partition_point(|bar| bar.ts_ns() < week.start_ns)])
+}
+
+// ── the intraday momentum rule ───────────────────────────────────────────────
+
+/// The intraday momentum rule's signals and scenarios (module doc, "The
+/// intraday momentum rule").
+fn momentum(
+    packages: &[Discovering<'_>],
+    ranks: &RankBook,
+    bars: &BarStore,
+    scan: &ScanRuntime,
+    at: Pit4,
+    plan: &mut DiscoveryPlan,
+) -> Result<(), DiscoveryError> {
+    let now = at.decision_at_ns();
+    let tz = market_tz(MarketId::Kr);
+    let today = local_datetime(now, tz).date_naive();
+    let rules: Vec<&Discovering<'_>> = packages
+        .iter()
+        .filter(|package| package.rule.kind() == DiscoveryKind::IntradayMomentum)
+        .collect();
+    // 1. Signals.
+    if ranks.state == RankBookState::Ready {
+        for (instrument, listings) in &ranks.members {
+            let Some(newest) = listings.iter().max_by_key(|listing| listing.ts_ns) else {
+                continue;
+            };
+            for package in &rules {
+                let Some(scope) = package.rule.structural_scope() else {
+                    continue;
+                };
+                let horizon = package.rule.horizon();
+                let held = newest_candidate(
+                    scan.candidates(),
+                    instrument,
+                    &package.ir.identity,
+                    scope,
+                    horizon,
+                )?;
+                if let Some(record) = held {
+                    let created_today =
+                        local_datetime(record.created().occurred_at_ns(), tz).date_naive() == today;
+                    let recorded = record.is_open()
+                        || created_today
+                        || record
+                            .terminal()
+                            .is_some_and(|(_, closed_at_ns)| closed_at_ns >= now);
+                    if recorded {
+                        continue;
+                    }
+                }
+                let clocks = Pit4::new(
+                    newest.ts_ns,
+                    newest.available_at_ns,
+                    newest.ingested_at_ns,
+                    now,
+                )
+                .map_err(|error| error.to_string());
+                let signal = InstrumentId::new(instrument)
+                    .map_err(|error| error.to_string())
+                    .and_then(|id| {
+                        clocks.and_then(|clocks| {
+                            DiscoverySignal::new(id, scope, horizon, clocks)
+                                .map_err(|error| error.to_string())
+                        })
+                    });
+                match signal {
+                    Ok(signal) => plan.signals.push((signal, package.strategy_id.to_string())),
+                    Err(detail) => plan.faults.push(PlanFault {
+                        scope: instrument.clone(),
+                        code: "SIGNAL_REFUSED",
+                        detail,
+                    }),
+                }
+            }
+        }
+    }
+    // 2. Scenarios, of every observing candidate of the rule.
+    let observing: Vec<(&CandidateRecord, &Discovering<'_>)> = scan
+        .candidates()
+        .iter()
+        .filter(|record| record.state() == CandidateState::Observing)
+        .filter_map(|record| {
+            let id = record.id();
+            rules
+                .iter()
+                .find(|package| {
+                    package.strategy_id == id.strategy_id()
+                        && package.ir.identity.version == id.strategy_version()
+                        && package.rule.owns_scope(id.structural_scope())
+                        && package.rule.horizon() == id.horizon()
+                })
+                .map(|package| (record, *package))
+        })
+        .collect();
+    for (record, package) in observing {
+        let step = compose_momentum(record, package, bars, at, &mut plan.faults);
+        let id = record.id();
+        match step {
+            Step::Wait => {}
+            Step::Attach(facts) => plan.scenario_facts.push((id.clone(), facts, at)),
+            Step::Close(why, code) => plan.closes.push(PlannedClose {
+                candidate: id.clone(),
+                why,
+                code,
+            }),
+        }
+    }
+    Ok(())
+}
+
+/// `[open, completion)` of the regular session of `date`, in UTC ns.
+fn session_bounds(
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    date: chrono::NaiveDate,
+) -> Option<(i64, i64)> {
+    use chrono::TimeZone;
+    let hours = calendar.session_hours(date).ok()?;
+    let midnight = market_tz(market)
+        .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
+        .single()?
+        .timestamp_nanos_opt()?;
+    let minute = |at: u16| midnight.checked_add(i64::from(at).checked_mul(M1_NS)?);
+    Some((
+        minute(hours.regular_open.minutes_since_midnight())?,
+        minute(hours.session_complete.minutes_since_midnight())?,
+    ))
+}
+
+/// The scenario of one observing intraday momentum candidate (module doc, "The
+/// intraday momentum rule", step 2).
+fn compose_momentum(
+    record: &CandidateRecord,
+    package: &Discovering<'_>,
+    bars: &BarStore,
+    at: Pit4,
+    faults: &mut Vec<PlanFault>,
+) -> Step {
+    let market = MarketId::Kr;
+    let now = at.decision_at_ns();
+    let instrument = record.id().instrument_id();
+    let ended = || {
+        Step::Close(
+            CandidateTerminalReason::HorizonExpired,
+            MOM_SESSION_ENDED.to_string(),
+        )
+    };
+    let Some(calendar) = bars.calendar(market) else {
+        return Step::Wait;
+    };
+    let tz = market_tz(market);
+    let today = local_datetime(now, tz).date_naive();
+    if local_datetime(record.created().occurred_at_ns(), tz).date_naive() != today {
+        return ended();
+    }
+    let Some((open_ns, close_ns)) = session_bounds(calendar, market, today) else {
+        return Step::Wait;
+    };
+    if now >= close_ns {
+        return ended();
+    }
+    let kernel = |faults: &mut Vec<PlanFault>, error: String| {
+        faults.push(PlanFault {
+            scope: instrument.to_owned(),
+            code: "MOM_KERNEL_REFUSED",
+            detail: error,
+        });
+        Step::Close(
+            CandidateTerminalReason::StructureLost,
+            KERNEL_REFUSED.to_string(),
+        )
+    };
+    let Some(m1) = held_bars(bars, instrument, Timeframe::M1) else {
+        return Step::Wait;
+    };
+    let from = m1.partition_point(|bar| bar.ts_ns() < open_ns);
+    let session = &m1[from..m1.partition_point(|bar| bar.ts_ns() < close_ns)];
+    let since = record.created().decision_at_ns();
+    let trigger = match first_trigger(session, open_ns, since) {
+        Ok(MomDecision::Fired(trigger)) => trigger,
+        Ok(MomDecision::NotYet) => return Step::Wait,
+        Ok(MomDecision::Unknown(why)) => {
+            faults.push(PlanFault {
+                scope: instrument.to_owned(),
+                code: why.code(),
+                detail: format!("{} M1 bars of the session held", session.len()),
+            });
+            return Step::Wait;
+        }
+        Err(error) => return kernel(faults, error.to_string()),
+    };
+    let stop = match invalidation(
+        session,
+        open_ns,
+        &trigger,
+        &pivot_params(PivotTimeframe::M3),
+    ) {
+        Ok(Some(stop)) => stop,
+        Ok(None) => {
+            return Step::Close(
+                CandidateTerminalReason::StructureLost,
+                FactoryRefusal::NoInvalidationStructure {
+                    reason: "the momentum invalidation is not under the entry",
+                }
+                .code()
+                .to_string(),
+            );
+        }
+        Err(error) => return kernel(faults, error.to_string()),
+    };
+    // The cushion's ATR: the M3 buckets of the previous session held and of
+    // this one through the trigger; else the D1 ATR (module doc).
+    let scale = trigger.entry.scale();
+    let mut m3 = Vec::new();
+    if let Some(previous) = m1[..from].last() {
+        let date = local_datetime(previous.ts_ns(), tz).date_naive();
+        if let Some((prev_open, prev_close)) = session_bounds(calendar, market, date) {
+            let start = m1[..from].partition_point(|bar| bar.ts_ns() < prev_open);
+            match m3_bars(&m1[start..from], prev_open, prev_close) {
+                Ok(buckets) => m3.extend(buckets),
+                Err(error) => return kernel(faults, error.to_string()),
+            }
+        }
+    }
+    match m3_bars(&session[..=trigger.index], open_ns, trigger.completed_ns) {
+        Ok(buckets) => m3.extend(buckets),
+        Err(error) => return kernel(faults, error.to_string()),
+    }
+    let daily_atr = held_bars(bars, instrument, Timeframe::D1)
+        .and_then(|daily| wilder_atr(daily, MOM_ATR_PERIOD).ok().flatten());
+    let (stop_atr, atr_source) = match m3_atr(&m3) {
+        Ok(Some(atr)) => (atr, MomAtrSource::M3),
+        Ok(None) => {
+            let Some(atr) = daily_atr else {
+                return Step::Wait;
+            };
+            faults.push(PlanFault {
+                scope: instrument.to_owned(),
+                code: "MOM_ATR_D1_FALLBACK",
+                detail: format!(
+                    "{} M3 buckets held, fewer than {}: the cushion reads the D1 ATR",
+                    m3.len(),
+                    MOM_ATR_PERIOD + 1
+                ),
+            });
+            (atr, MomAtrSource::D1Fallback)
+        }
+        Err(error) => return kernel(faults, error.to_string()),
+    };
+    let Some(atr_14) = daily_atr else {
+        return Step::Wait;
+    };
+    if stop_atr.price_scale() != scale || atr_14.price_scale() != scale {
+        return kernel(
+            faults,
+            format!(
+                "the ATRs' scales {} / {} are not the M1 lane's {scale}",
+                stop_atr.price_scale(),
+                atr_14.price_scale()
+            ),
+        );
+    }
+    let Some(last) = bars.latest_completed(instrument, Timeframe::M1) else {
+        return Step::Wait;
+    };
+    let anchor = MomentumAnchor {
+        entry_kind: match trigger.kind {
+            MomEntryKind::OrbHigh => MomEntry::OrbHigh,
+            MomEntryKind::VwapReclaim => MomEntry::VwapReclaim,
+        },
+        entry: trigger.entry,
+        stop_kind: match stop.kind {
+            MomStopKind::M3SwingLow => MomStop::M3SwingLow,
+            MomStopKind::VwapBuffer => MomStop::VwapBuffer,
+        },
+        invalidation: stop.invalidation,
+        stop_atr,
+        atr_source,
+        observed_at_ns: trigger.completed_ns,
+        session_close_ns: close_ns,
+    };
+    let inputs = V2Inputs {
+        market,
+        last_price: last.bar.close(),
+        atr_14,
+        source: V2Source::Momentum(anchor),
+        levels: LevelInput::Absent,
+    };
+    match setup_scenario_v2(package.ir, record, &inputs, calendar) {
+        Ok(scenario) if scenario.scenario.facts.expiry_at_ns <= now => ended(),
+        Ok(scenario) => Step::Attach(scenario.scenario.facts),
+        Err(refusal) => Step::Close(
+            CandidateTerminalReason::StructureLost,
+            refusal.code().to_string(),
+        ),
+    }
 }
 
 // ── 3. Family ────────────────────────────────────────────────────────────────

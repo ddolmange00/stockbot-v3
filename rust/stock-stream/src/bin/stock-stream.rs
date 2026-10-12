@@ -35,7 +35,8 @@
 //! follows the HOT demand the runtime publishes in that directory, and speaks
 //! the platform's stdin/stdout control contract (`stock_stream::collector`).
 //! `--rest-tape` adds the REST minute tape and book of every demanded
-//! instrument (`stock_stream::tape`).
+//! instrument (`stock_stream::tape`); with it, `--ranks VOLUME,FLUCT` polls those
+//! KRX ranking lists in a KR window (`stock_stream::ranks`, off by default).
 //!
 //! # REST probe
 //!
@@ -108,6 +109,7 @@ use stock_stream::live::watch::{DEFAULT_LIVE_RATE_PER_SEC, LiveCalendars, LiveCo
 use stock_stream::live::{LiveReader, UiDemandDocument, UiDemandEntry};
 use stock_stream::pipeline::{LakeWriter, Pipeline, PipelineConfig};
 use stock_stream::quotes::QuoteWriter;
+use stock_stream::ranks::RankList;
 use stock_stream::rest::{KisRest, RestConfig};
 use stock_stream::session::{
     ApprovalSource, KisApproval, KisWsSession, SessionConfig, SessionEvent, SubscribeAction,
@@ -311,11 +313,24 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
     });
     let mut live_rate = DEFAULT_LIVE_RATE_PER_SEC;
     let mut runtime_db: Option<PathBuf> = None;
+    let mut ranks: Vec<RankList> = Vec::new();
     while let Some(flag) = iter.next() {
         match flag.as_str() {
             "--dry-run" => dry_run = true,
             "--quotes" => quotes = true,
             "--rest-tape" => rest_tape = true,
+            "--ranks" => {
+                for raw in value(&mut iter, "--ranks")?.split(',') {
+                    let list = RankList::from_code(&raw.trim().to_ascii_uppercase())?;
+                    if ranks.contains(&list) {
+                        return Err(StreamError::Config {
+                            field: "--ranks",
+                            reason: format!("{} is named twice", list.code()),
+                        });
+                    }
+                    ranks.push(list);
+                }
+            }
             "--runtime-db" => runtime_db = Some(PathBuf::from(value(&mut iter, "--runtime-db")?)),
             "--no-live" => live = None,
             "--rest-rate" => rest.rate_per_sec = rest_rate(&value(&mut iter, "--rest-rate")?)?,
@@ -368,6 +383,12 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
             reason: "is required unless --dry-run is given".to_string(),
         });
     }
+    if !ranks.is_empty() && !rest_tape {
+        return Err(StreamError::Config {
+            field: "--ranks",
+            reason: "polls on the REST tape's client: give --rest-tape".to_string(),
+        });
+    }
     // The live view spends the same app key under its own pacer and shares
     // the token cache (one issued token per key).
     let live = live.map(|_| RestConfig {
@@ -387,6 +408,7 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
         rest_tape: rest_tape.then_some(rest),
         live,
         runtime_db,
+        ranks,
     })
 }
 

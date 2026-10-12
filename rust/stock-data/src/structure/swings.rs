@@ -91,6 +91,83 @@ impl SwingParams {
     }
 }
 
+/// The timeframes the level engine (STR-32 §1-1 E1) and the intraday levels
+/// (WP3b, M15 BOS/CHoCH) read pivots on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum PivotTimeframe {
+    /// Three-minute bars (WP5 PB-MOM's invalidation swing, STR-32 §2).
+    M3,
+    /// Fifteen-minute bars (HOT names, intraday).
+    M15,
+    /// Hourly bars.
+    H1,
+    /// Daily bars.
+    D1,
+    /// Weekly bars.
+    W1,
+}
+
+impl PivotTimeframe {
+    /// Wire code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            PivotTimeframe::M3 => "M3",
+            PivotTimeframe::M15 => "M15",
+            PivotTimeframe::H1 => "H1",
+            PivotTimeframe::D1 => "D1",
+            PivotTimeframe::W1 => "W1",
+        }
+    }
+}
+
+/// The one pivot table per timeframe, shared by every reader of pivots on
+/// these timeframes (`level_engine`, the intraday M15 structure) — preregistered
+/// `[U]` priors, never tuned on outcomes (STR-32 §1-1, lead 46 2026-10-13).
+///
+/// `reversal_atr_mult` (k) is 2.0 everywhere, the D1 contract's own value.
+/// The fixed floor `reversal_min_pct` is what differs: the D1 default 4 %
+/// would swallow the ATR term on hourly and 15-minute bars (a 4 % reversal is
+/// rarely seen inside a session), so no H1/M15 pivot would form. The floors
+/// follow the D1 floor scaled by √(bar length / session) — ATR% grows roughly
+/// with the square root of the bar's duration [U]: W1 ≈ 4 % × √5 ≈ 9 %, held
+/// at 6 %; H1 ≈ 4 % / √6.5 ≈ 1.6 %, set 1.5 %; M15 ≈ 4 % / √26 ≈ 0.8 %, set
+/// 0.6 %; M3 ≈ 4 % / √130 ≈ 0.35 %, set 0.3 % (02 2026-10-13, WP5 PB-MOM).
+/// `min_leg_bars` stays 3 (2 on W1, where 3 weeks is a long leg).
+pub const fn pivot_params(tf: PivotTimeframe) -> SwingParams {
+    match tf {
+        PivotTimeframe::M3 => SwingParams {
+            atr_period: 14,
+            reversal_min_pct: 0.003,
+            reversal_atr_mult: 2.0,
+            min_leg_bars: 3,
+        },
+        PivotTimeframe::M15 => SwingParams {
+            atr_period: 14,
+            reversal_min_pct: 0.006,
+            reversal_atr_mult: 2.0,
+            min_leg_bars: 3,
+        },
+        PivotTimeframe::H1 => SwingParams {
+            atr_period: 14,
+            reversal_min_pct: 0.015,
+            reversal_atr_mult: 2.0,
+            min_leg_bars: 3,
+        },
+        PivotTimeframe::D1 => SwingParams {
+            atr_period: 14,
+            reversal_min_pct: 0.04,
+            reversal_atr_mult: 2.0,
+            min_leg_bars: 3,
+        },
+        PivotTimeframe::W1 => SwingParams {
+            atr_period: 14,
+            reversal_min_pct: 0.06,
+            reversal_atr_mult: 2.0,
+            min_leg_bars: 2,
+        },
+    }
+}
+
 /// Direction of the leg currently being tracked; `None` until the first pivot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Direction {

@@ -163,6 +163,18 @@
 - 실패 표지: `SHADOW_STEP_FAILED EXECUTION_TRANSPORT_FAILED`(execd_driver) 1 · `EXECUTION_FRAME_REFUSED` 1 — 둘 다 부팅 구간(D4). `SHADOW_BOOT_REFUSED`·`HOST_COMPOSITION_REFUSED`·패닉 0.
 - 읽을 거리: HOT 거절 1,563줄은 "진입 근접 후보가 40칸을 넘는다"는 뜻이라 내일 장중 후보의 실시간 시세가 일부 빠진다(데이터 판정 `live_tape_only` 와 연결). 칸 수·우선순위는 수집기 설계(브리핑 메모 §10, 1분 스윕)가 다룬다 — 장중 실측으로 확인할 항목.
 
+### 4-1. OPS-15 측정 항목에 붙일 관측(22:3x~22:5x, 리드 46 지시)
+
+- **runtime 의 짧은 DEGRADED.** fault 없이 `missing = CALENDAR_LOADED, COMMON_TRUTH_HEALTH` 로 잠깐 DEGRADED 가 된다.
+  - 관측 1: 22:50:36, 첫 1시간 점검 1행 불합격.
+  - 관측 2: 22:51 쯤 30초 동안 1초 간격 표본 94개 중 3개.
+  - 두 조건은 Shadow 러너가 매 틱 진술한다. 그래서 진술 신선도와 틱 지연(그 시각 `HOST_STEP_P99` 437 ms, `loop.runner_tick` p99 113 ms)의 관계로 보인다(**추정**).
+  - 측정할 것: DEGRADED 전이 시각을 틱 기록·`host_step` 과 대조한다. 상태 문서에는 전이 이력이 없어 표본으로만 보인다.
+- **execd fault "old Python daemon count must be zero" 1회(22:33:36).** 배포 WhatIf 가 venv-desk 파이썬(`state_db.py`)을 돌리던 때다.
+  - 가설: 짧게 사는 파이썬이 인벤토리의 열거와 이미지 읽기 사이에 끝나면 '이미지 못 읽음 = 구 데몬'으로 세어진다.
+  - 그 가설로 짧은 venv-dev 파이썬 94개를 30초 동안 띄웠는데 fault 는 다시 나지 않았다 → **기각**. 원인은 미확인이다.
+  - 측정할 것: execd 인벤토리가 센 프로세스 목록을 fault 와 함께 남기는지 확인한다(지금 문서에는 개수 문구뿐이다).
+
 ## 5. 확인하지 못한 것
 - 리허설 사본의 `execution_reconcile` 행 수와 리허설 정지 방식(로그 없음, D3).
 - 애프터마켓 후보 4작업의 원천에 16:00~20:00 체결이 들어가는지(§2-4).

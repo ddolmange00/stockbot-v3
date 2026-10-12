@@ -10,7 +10,8 @@
 #           2026-10-01 03:09 stop) -> the same rule and the same 6-hour budget (lead, 2026-10-05 redeploy), and
 #           both only while C:\stock\deploy\boot.json states mode SHADOW (owner decision 2026-09-29: Shadow only)
 #   desk:   http://127.0.0.1:9120/api/v1/health unreachable -> desk-serve.cmd started headless (not a child of
-#           any interactive session)
+#           any interactive session) - unless C:\stock\state\ops\desk-hold.json says the operator stopped it
+#           (ops button "desk stop", SB-39 2026-10-12)
 #   log:    watchdog.log is renamed to watchdog.<yyyyMMdd-HHmmss>.log once it reaches 2 MB (5 kept); the restart
 #           budgets read the current file and the newest rotated one, so a rotation does not reset them
 $ErrorActionPreference = 'Continue'
@@ -87,12 +88,22 @@ elseif ($line -and $line -match 'NOT_RUNNING' -and $line -match 'phase=FAILED' -
 }
 
 # ---- desk server ----
+# The desk hold (SB-39, 2026-10-12): the ops button "desk stop" (scripts\ops\opsbuttons\ops-desk.ps1) leaves
+# C:\stock\state\ops\desk-hold.json; while it is there the desk stays down - the runner above is still guarded.
+# Said in the log at most once an hour.
+$deskHold = 'C:\stock\state\ops\desk-hold.json'
 $deskUp = $false
 try {
     $r = Invoke-WebRequest 'http://127.0.0.1:9120/api/v1/health' -UseBasicParsing -TimeoutSec 10
     $deskUp = ($r.StatusCode -eq 200)
 } catch { $deskUp = $false }
-if (-not $deskUp) {
+if (-not $deskUp -and (Test-Path -LiteralPath $deskHold)) {
+    $since = (Get-Date).AddMinutes(-60)
+    $said = @(Get-RecentLog) | Where-Object { $_ -match 'desk held' } | Where-Object {
+        try { [datetime]::ParseExact($_.Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', $null) -ge $since } catch { $false }
+    }
+    if (@($said).Count -eq 0) { Log "desk held ($deskHold) - 9120 left down" }
+} elseif (-not $deskUp) {
     $running = Get-CimInstance Win32_Process -Filter "Name='stock-surface.exe'" |
         Where-Object { $_.CommandLine -match ' serve ' -and $_.CommandLine -notmatch '--state-dir' }
     if (-not $running) {

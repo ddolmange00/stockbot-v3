@@ -11,6 +11,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::needless_range_loop)]
 
 pub mod bases;
+pub mod bases_v2;
 pub mod daily;
 pub mod flags;
 pub mod lines;
