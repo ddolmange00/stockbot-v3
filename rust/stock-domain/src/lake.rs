@@ -554,6 +554,28 @@ pub fn investor_flows_partition(
     ))
 }
 
+/// Partition of `volume_profiles.v1` rows: market and the **month** of their
+/// session (`crate::canonical::VOLUME_PROFILES_DATASET`), as `investor_flows`:
+/// the daily writer adds one session to a month snapshot (KR ≈ 2,650 rows a
+/// session, ≈ 58k a month).
+///
+/// ```text
+/// lake/canonical/volume_profiles/market=KR/period=2026-09
+/// ```
+pub fn volume_profiles_partition(
+    market: MarketId,
+    session_iso: &str,
+) -> Result<String, DomainError> {
+    if !is_iso_date(session_iso) {
+        return Err(DomainError::InvalidDate);
+    }
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/{}",
+        crate::canonical::VOLUME_PROFILES_DATASET,
+        canonical_partition_segment(market.code(), &session_iso[..7])
+    ))
+}
+
 /// Market segment of an events partition that belongs to no single market.
 pub const MARKETWIDE: &str = "GLOBAL";
 

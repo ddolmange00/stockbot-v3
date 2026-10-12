@@ -310,6 +310,86 @@ def merge_investor_flow_rows(existing, rows):
     return merged, added, notes
 
 
+#: `volume_profiles` 의 논리 사실 — 시장·티커·세션 하나에 매물대 하나(`stock_domain::canonical`
+#: `volume_profile_logical_key`).
+VOLUME_PROFILE_LOGICAL = ("market", "instrument_id", "session_date")
+#: 봉 원천의 우선순위 — 더 고운 봉이 더 굵은 봉을 정정하고, 그 반대는 하지 않는다.
+VOLUME_PROFILE_SOURCE_RANK = {"M5": 0, "M1": 1}
+
+
+def volume_profile_id(row: Mapping[str, Any]) -> str:
+    """불변 행 id = ``시장:티커:세션:r<revision>`` (`stock_domain::canonical::volume_profile_id`)."""
+    return f"{row['market']}:{row['instrument_id']}:{row['session_date']}:r{row['revision']}"
+
+
+def _volume_profile(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """비교하는 값 — 격자·칸·합·봉 수·시각·품질(행 id·시계·계보는 제외)."""
+    return (
+        row["bar_source"],
+        int(row["price_scale"]),
+        int(row["bin_width"]),
+        int(row["first_bin"]),
+        tuple(int(v) for v in row["volumes"]),
+        int(row["total_volume"]),
+        int(row["session_bars"]),
+        int(row["first_bar_ns"]),
+        int(row["last_bar_ns"]),
+        row["quality"],
+    )
+
+
+def merge_volume_profile_rows(existing, rows):
+    """세션 매물대: 같은 값 = 재관측(첫 수신 유지), 다른 값 = 다음 revision(``supersedes``).
+
+    더 굵은 봉(``M5`` 보관본)은 이미 있는 더 고운 봉(``M1``)의 매물대를 정정하지 않는다 — 쓰지 않고 사유만 남긴다.
+    더 이른 관측이 더 늦은 revision 뒤에 오는 경우도 `daily_values` 와 같이 쓰지 않는다. 새 행의 ``revision``·
+    ``supersedes``·``profile_id`` 는 여기서 정한다.
+    """
+    merged = [dict(row) for row in existing]
+    latest: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in merged:
+        key = tuple(row[c] for c in VOLUME_PROFILE_LOGICAL)
+        if key not in latest or row["revision"] > latest[key]["revision"]:
+            latest[key] = row
+    added: list[dict[str, Any]] = []
+    reobserved = revised = coarser = held = 0
+    ordered = sorted(rows, key=lambda r: (r["available_at_ns"], r["instrument_id"], r["session_date"]))
+    for source in ordered:
+        key = tuple(source[c] for c in VOLUME_PROFILE_LOGICAL)
+        previous = latest.get(key)
+        row = dict(source)
+        row["revision"] = 0
+        row["supersedes"] = None
+        if previous is not None:
+            if _volume_profile(previous) == _volume_profile(row):
+                reobserved += 1
+                continue
+            if VOLUME_PROFILE_SOURCE_RANK[row["bar_source"]] < VOLUME_PROFILE_SOURCE_RANK[previous["bar_source"]]:
+                coarser += 1
+                continue
+            if row["available_at_ns"] < previous["available_at_ns"]:
+                held += 1
+                continue
+            row["revision"] = int(previous["revision"]) + 1
+            row["supersedes"] = previous["profile_id"]
+            revised += 1
+        row["profile_id"] = volume_profile_id(row)
+        merged.append(row)
+        added.append(row)
+        latest[key] = row
+    merged.sort(key=lambda r: (r["instrument_id"], r["session_date"], r["revision"]))
+    notes = []
+    if reobserved:
+        notes.append(f"재관측 매물대 {reobserved}건 — 같은 값, 첫 수신 유지")
+    if revised:
+        notes.append(f"정정 revision {revised}건(나중 수신의 다른 값)")
+    if coarser:
+        notes.append(f"더 굵은 봉(M5)이 이미 있는 M1 매물대를 정정하려 함 {coarser}건 — 쓰지 않음")
+    if held:
+        notes.append(f"더 이른 관측이 뒤늦게 옴 {held}건 — revision 순서를 지키려 쓰지 않음")
+    return merged, added, notes
+
+
 MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
     "events": merge_event_rows,
     "relations": merge_relation_rows,
@@ -317,6 +397,7 @@ MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
     "features": merge_feature_rows,
     "daily_values": merge_daily_value_rows,
     "investor_flows": merge_investor_flow_rows,
+    "volume_profiles": merge_volume_profile_rows,
 }
 
 
@@ -355,7 +436,14 @@ def commit_partition(
     snapshot, added, notes = MERGES[dataset](existing, clean)
     outcome.added = added
     outcome.notes = notes
-    if dry_run or not added:
+    if dry_run:
+        # A dry run judges the snapshot by the rule the commit applies (Rust row rules and the
+        # partition check, `stockcore.lake_validate_rows`) — never a green the commit would refuse
+        # (2026-10-11 LANE). `features` has its own commit binding and rules.
+        if added and dataset != "features":
+            stockcore.lake_validate_rows(dataset, partition, snapshot)
+        return outcome
+    if not added:
         return outcome
     common = {
         "writer_id": writer_id,
@@ -390,6 +478,7 @@ __all__ = [
     "INVESTOR_FLOW_VALUES",
     "MERGES",
     "REV_KEY",
+    "VOLUME_PROFILE_LOGICAL",
     "PartitionOutcome",
     "commit_partition",
     "daily_value_id",
@@ -402,5 +491,7 @@ __all__ = [
     "merge_fundamental_rows",
     "merge_investor_flow_rows",
     "merge_relation_rows",
+    "merge_volume_profile_rows",
     "split_lineage",
+    "volume_profile_id",
 ]

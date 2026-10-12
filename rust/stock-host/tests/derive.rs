@@ -20,6 +20,10 @@
 //!   legacy ranker;
 //! * zones follow each completed hour against the day's levels, and say so
 //!   when no support lies below;
+//! * the confluence bands (STR-32 §1-1) are the level engine over the same
+//!   lanes at the day's close and, on each completed hour, over them and the
+//!   store's hour bars through that hour, nearest band first, a missing band
+//!   no key;
 //! * the setups fact (STR-31) is the kernel's candidate-shaped pairs over the
 //!   last 310 bars of the lane on its price basis, from the lane's 260th bar,
 //!   on the windows the lake judges only: a KR close outside the limit on a
@@ -30,6 +34,8 @@
 //!   another's clock, marks what its sums miss, waits for its baseline, and
 //!   runs on each market's own session and floor — US in New York time at
 //!   its 10,000,000 USD floor;
+//! * the market regime and breadth are the kernels over the benchmark's lane
+//!   and the universe's lanes, published to each instrument of the market;
 //! * a refused view changes nothing;
 //! * a derived datum has one source, and derived facts are drained and served
 //!   like any other; the same inputs give the same facts through common truth,
@@ -46,13 +52,22 @@ use serde_json::json;
 use stock_analysis::price_basis::{self, BasisLineage, Ledger};
 use stock_data::adjust::{BarBasis, CutReason, Knowable, Ratio, RawAction};
 use stock_data::bar::Bar;
+use stock_data::breadth::{
+    BreadthField, BreadthInternalsParams, CaJump, compute_breadth_internals, kr_limit_jump,
+};
 use stock_data::indicators::{avg_volume, wilder_atr};
 use stock_data::intraday::{RVOL_BANDS_COLD_START, rvol_band, rvol_pace, session_elapsed_fraction};
+use stock_data::regime::{
+    Board, compute_composite_regime, compute_market_posture, compute_trend_state,
+    compute_volatility_state,
+};
 use stock_data::resample::{SessionPolicy, session_interval};
 use stock_data::screen::setups::{self, Bucket};
 use stock_data::structure::breakout::{Detector, momentum_52w, rectangle};
 use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels};
-use stock_data::structure::{LevelZone, nearest_support_zone};
+use stock_data::structure::level_engine::{self, Band, BandSet, BandWidth};
+use stock_data::structure::{LevelZone, PivotTimeframe, nearest_support_zone};
+use stock_data::tick::tick_size;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::canonical::CorporateActionKind;
 use stock_domain::exec_mode::ExecutionMode;
@@ -65,6 +80,7 @@ use stock_host::composition::derive::{
     BaselineTerms, DERIVED_CAPABILITIES, Derivation, FloorTerms, SessionInputs, fixed_from_stat,
 };
 use stock_host::composition::derive_basis::PriceBasisBook;
+use stock_host::composition::derive_regime;
 use stock_host::composition::lake_daily::{DailyHistory, LakeDailyBackfill};
 use stock_host::composition::{
     Admission, BarStore, BootDocument, BootInputs, CalendarInput, IngestClock, KrCalendarInput,
@@ -108,6 +124,20 @@ const ROUTES: [(&str, &str, &str); 14] = [
     ("us-d1", "OHLCV.D1", NYSE),
     ("us-session", "SESSION.ACTIVITY", KIS),
 ];
+
+/// The derived capabilities the goldens here declare: every one but
+/// `STRUCTURE.CONFLUENCE`, which its own golden binds ([`CONF_ROUTE`]) — the
+/// older goldens' fact streams stay what they were.
+const DECLARED: [&str; 6] = [
+    derived::ATR_14,
+    derived::AVG_VOLUME_20,
+    derived::BREAKOUT,
+    derived::ZONES,
+    derived::SESSION_ACTIVITY,
+    derived::SETUPS,
+];
+/// The confluence route, under the daily provider like the zones.
+const CONF_ROUTE: (&str, &str, &str) = ("kr-conf", derived::CONFLUENCE, KRX);
 
 /// The rectangle breakout instrument (legacy `rectangle_base` fixture).
 const RECT: &str = "KRX:000010";
@@ -248,7 +278,7 @@ fn intraday_checkpoint_preserves_minute_tail_corrections_and_source_selection() 
     let truth = composition(&document(&routes))
         .with_bar_lanes_from(&[Timeframe::H1], SessionPolicy::RegularOnly, Timeframe::M1)
         .and_then(|truth| truth.with_weekly_from_daily())
-        .and_then(|truth| truth.with_derived_facts(&DERIVED_CAPABILITIES))
+        .and_then(|truth| truth.with_derived_facts(&DECLARED))
         .unwrap();
     let minute = |start: i64, revision: u32, volume: i64| {
         let mut fact = print(FLOW, start, 50_000, volume);
@@ -590,7 +620,7 @@ fn composition(doc: &BootDocument) -> RuntimeComposition {
 fn declared(doc: &BootDocument) -> RuntimeComposition {
     composition(doc)
         .with_weekly_from_daily()
-        .and_then(|truth| truth.with_derived_facts(&DERIVED_CAPABILITIES))
+        .and_then(|truth| truth.with_derived_facts(&DECLARED))
         .expect("declared")
 }
 
@@ -799,6 +829,16 @@ impl World {
 
     /// [`World::new`] with a store keeping `daily` `D1` bars.
     fn holding(rows: &[BarRow], daily: usize) -> World {
+        World::holding_on(rows, daily, &ROUTES, &DECLARED)
+    }
+
+    /// [`World::holding`] on `routes`, deriving `facts`.
+    fn holding_on(
+        rows: &[BarRow],
+        daily: usize,
+        routes: &[(&str, &str, &str)],
+        facts: &[&str],
+    ) -> World {
         let lake = Temp::new();
         let mut partitions: BTreeMap<String, Vec<BarRow>> = BTreeMap::new();
         for row in rows {
@@ -830,8 +870,11 @@ impl World {
             from: rows.iter().map(day_of).min().expect("rows"),
             to: rows.iter().map(day_of).max().expect("rows"),
         };
-        let doc = document(&ROUTES);
-        let truth = declared(&doc);
+        let doc = document(routes);
+        let truth = composition(&doc)
+            .with_weekly_from_daily()
+            .and_then(|truth| truth.with_derived_facts(facts))
+            .expect("declared");
         let bars = BarStore::from_capabilities(&builtin())
             .with_calendar(truth.calendar_handle(MarketId::Kr))
             .and_then(|store| store.with_calendar(truth.calendar_handle(MarketId::Us)))
@@ -980,6 +1023,12 @@ fn keys(fact: &NormalizedFact) -> BTreeSet<&str> {
 /// The rectangle instrument's history through its breakout day, and the six
 /// days after it.
 fn rectangle_world() -> (World, Vec<Row>) {
+    let (rows, series) = rectangle_rows();
+    (World::new(&rows), series)
+}
+
+/// The lake rows of [`rectangle_world`] and its series.
+fn rectangle_rows() -> (Vec<BarRow>, Vec<Row>) {
     let mut series = rectangle_base();
     let before = series.len();
     series.extend(after_breakout());
@@ -993,7 +1042,7 @@ fn rectangle_world() -> (World, Vec<Row>) {
     correction.pit_available_at_ns = kst(BREAKOUT_DAY, 21, 0);
     correction.ingested_at_ns = Some(kst(BREAKOUT_DAY, 21, 0) + NS);
     rows.push(correction);
-    (World::new(&rows), series)
+    (rows, series)
 }
 
 /// The daily features are the kernels over the store's `D1` lane at the
@@ -1769,6 +1818,381 @@ fn zones_are_the_nearest_support_below_the_close_and_follow_each_hour() {
         ])
     );
     assert_eq!(zones.values[derived::ZONE_ANCHOR], fixed(1_000, 0));
+}
+
+// ── confluence ──────────────────────────────────────────────────────────────
+
+/// A completed `H1` bar of `instrument` ending at `end_ns`, closing at
+/// `close`, `wick` above and below it.
+fn ranged_hour(instrument: &str, end_ns: i64, close: i64, wick: i64) -> NormalizedFact {
+    let mut fact = hour_bar(instrument, end_ns, close);
+    fact.values.insert("high".into(), fixed(close + wick, 0));
+    fact.values.insert("low".into(), fixed(close - wick, 0));
+    fact
+}
+
+/// The values and codes a `STRUCTURE.CONFLUENCE` fact of `set` carries, but
+/// `conf_sources` and the input lineage: the bands below nearest first
+/// (`hi` descending), those above nearest first (`lo` ascending), five a
+/// side, and the strongest band holding the anchor.
+fn expected_confluence(set: &BandSet) -> (BTreeMap<String, Fixed>, BTreeMap<String, String>) {
+    let mut values = BTreeMap::from([(derived::CONF_ANCHOR.to_string(), set.price)]);
+    let mut codes = BTreeMap::from([
+        (derived::CONF_WIDTH.to_string(), "SINGLE".to_string()),
+        (
+            derived::CONF_RULE.to_string(),
+            level_engine::LEVEL_ENGINE_RULE.to_string(),
+        ),
+        (derived::VP_EVIDENCE.to_string(), "NOT_READY".to_string()),
+        (
+            derived::VP_EVIDENCE_CAUSE.to_string(),
+            derived::VP_NOT_READY_CAUSE.to_string(),
+        ),
+    ]);
+    let mut below: Vec<&Band> = set.below.iter().collect();
+    below.sort_by_key(|band| std::cmp::Reverse((band.hi.raw(), band.lo.raw())));
+    let mut above: Vec<&Band> = set.above.iter().collect();
+    above.sort_by_key(|band| (band.lo.raw(), band.hi.raw()));
+    let mut named: Vec<(String, &Band)> = Vec::new();
+    for (k, band) in below.into_iter().take(5).enumerate() {
+        named.push((format!("sup{}", k + 1), band));
+    }
+    for (k, band) in above.into_iter().take(5).enumerate() {
+        named.push((format!("res{}", k + 1), band));
+    }
+    if let Some(band) = set.inside.first() {
+        named.push(("in".to_string(), band));
+    }
+    for (name, band) in named {
+        values.insert(format!("{name}_lo"), band.lo);
+        values.insert(format!("{name}_hi"), band.hi);
+        values.insert(
+            format!("{name}_strength"),
+            fixed((band.strength * 1000.0).round_ties_even() as i64, 3),
+        );
+        values.insert(
+            format!("{name}_evidence_n"),
+            fixed(band.evidence.len() as i64, 0),
+        );
+        codes.insert(format!("{name}_state"), band.state.code().to_string());
+        let tfs: Vec<&str> = band.tfs.iter().map(|tf| tf.code()).collect();
+        codes.insert(format!("{name}_tfs"), tfs.join("+"));
+        let kinds: BTreeSet<_> = band.evidence.iter().map(|e| e.kind).collect();
+        let kinds: Vec<&str> = kinds.into_iter().map(|kind| kind.code()).collect();
+        codes.insert(format!("{name}_kinds"), kinds.join("+"));
+    }
+    (values, codes)
+}
+
+/// What every confluence fact of one day carries beside its bands: the
+/// history it is short of and the day's trend keys.
+struct DayKeys {
+    history: Option<String>,
+    values: BTreeMap<String, Fixed>,
+    codes: BTreeMap<String, String>,
+}
+
+/// The keys of the kernel's `trend`, with `history`.
+fn day_keys(history: Option<String>, trend: &level_engine::TrendQuality) -> DayKeys {
+    let mut values = BTreeMap::new();
+    for (label, ppm) in &trend.slopes {
+        let key = format!(
+            "trend_slope_{}",
+            label.to_ascii_lowercase().replace(':', "_")
+        );
+        values.insert(key, fixed(*ppm, 0));
+    }
+    if let Some(quality) = trend.quality {
+        values.insert(
+            derived::TREND_QUALITY.to_string(),
+            fixed((quality * 1000.0).round_ties_even() as i64, 3),
+        );
+    }
+    let code = |tf: &level_engine::TfStructure| match tf.structure {
+        Some(known) => known.code().to_string(),
+        None => format!("피벗 부족: 고점 {}/2 · 저점 {}/2", tf.highs, tf.lows),
+    };
+    let codes = BTreeMap::from([
+        (derived::TREND_D1.to_string(), code(&trend.d1)),
+        (derived::TREND_W1.to_string(), code(&trend.w1)),
+    ]);
+    DayKeys {
+        history,
+        values,
+        codes,
+    }
+}
+
+/// `fact` is `set`'s datum with the day's keys, its `conf_sources` naming
+/// `sources`, every input healthy (no `conf_degraded`).
+fn assert_confluence(fact: &NormalizedFact, set: &BandSet, sources: &str, day: &DayKeys) {
+    let (mut values, mut codes) = expected_confluence(set);
+    values.extend(day.values.clone());
+    codes.extend(day.codes.clone());
+    assert_eq!(fact.values, values);
+    let mut held = fact.codes.clone();
+    assert_eq!(held.remove(derived::CONF_SOURCES).as_deref(), Some(sources));
+    assert_eq!(
+        held.remove(derived::CONF_HISTORY),
+        day.history,
+        "conf_history"
+    );
+    held.remove(derived::BAR_INPUT_DIGEST)
+        .expect("input lineage");
+    held.remove(derived::BAR_INPUT_VERSION)
+        .expect("input lineage");
+    assert_eq!(held, codes);
+    assert!(fact.flags.is_empty());
+}
+
+/// The confluence bands are the level engine over the store's lanes: at the
+/// day's close the W1 zones of the completed weeks before the day's own, the
+/// D1 zones, the prior-period levels and the moving averages, folded around
+/// the close with `ATR(14)` and the tick there; on each completed hour the
+/// same evidence and the zones of the store's hour bars through it, folded
+/// around the hour's close. A band that does not exist has no key; an hour
+/// before the day's close is not taken; a derivation that binds no route
+/// publishes none.
+#[test]
+fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
+    assert_eq!(
+        DERIVED_CAPABILITIES.to_vec(),
+        DECLARED
+            .into_iter()
+            .chain([derived::CONFLUENCE])
+            .collect::<Vec<_>>(),
+        "every derived capability is declared here or bound by this golden"
+    );
+    let (rows, series) = rectangle_rows();
+    let mut routes = ROUTES.to_vec();
+    routes.push(CONF_ROUTE);
+    let facts: Vec<&str> = DECLARED.into_iter().chain([derived::CONFLUENCE]).collect();
+    let mut world = World::holding_on(&rows, derived::SETUPS_WINDOW, &routes, &facts);
+    // The HOT names' quarter-hour lane.
+    world.bars = std::mem::take(&mut world.bars)
+        .with_capacity(Timeframe::M15, 64)
+        .expect("an M15 lane");
+    let evening = kst(BREAKOUT_DAY, 20, 0);
+    world.until(evening);
+    let calendar = world.truth.calendar_handle(MarketId::Kr);
+
+    // The oracle's daily evidence: the kernels over the same lanes.
+    let held = world.bars.completed_len(RECT, Timeframe::D1);
+    let lane = world
+        .bars
+        .bars(RECT, Timeframe::D1, held)
+        .expect("the lane")
+        .to_vec();
+    assert_eq!(lane.len(), 129);
+    assert_eq!(
+        lane.last().map(Bar::close),
+        bars_of(&series[..129]).last().map(Bar::close)
+    );
+    let weeks_held = world.bars.completed_len(RECT, Timeframe::W1);
+    let week_start = session_interval(Timeframe::W1, calendar.as_ref(), date(BREAKOUT_DAY))
+        .expect("known")
+        .expect("a week")
+        .start_ns;
+    let weeks: Vec<Bar> = world
+        .bars
+        .bars(RECT, Timeframe::W1, weeks_held)
+        .expect("weeks")
+        .iter()
+        .filter(|bar| bar.ts_ns() < week_start)
+        .cloned()
+        .collect();
+    let atr = wilder_atr(&lane, 14).expect("kernel").expect("warm");
+    let daily = level_engine::daily_evidence(MarketId::Kr, &lane, &weeks, atr).expect("evidence");
+    // The fixture is short of the 52-week high and the 30-week slope: says so.
+    let mut short = Vec::new();
+    if lane.len() < derived::CONF_D1_FULL {
+        short.push(format!("일봉 {}/{}", lane.len(), derived::CONF_D1_FULL));
+    }
+    if weeks.len() < derived::CONF_W1_FULL {
+        short.push(format!("주봉 {}/{}", weeks.len(), derived::CONF_W1_FULL));
+    }
+    assert!(!short.is_empty());
+    let trend = level_engine::trend_quality(&lane, &weeks, &daily).expect("trend");
+    assert!(
+        trend.quality.is_some(),
+        "the fixture's averages have slopes"
+    );
+    let keys_of_day = day_keys(Some(short.join(" · ")), &trend);
+    let fold = |anchor: Fixed, extra: &[level_engine::Evidence]| -> BandSet {
+        let evidence: Vec<level_engine::Evidence> = daily.iter().chain(extra).cloned().collect();
+        let tick = tick_size(MarketId::Kr, anchor).expect("a tick");
+        level_engine::build_bands(anchor, atr, tick, &evidence, BandWidth::SINGLE).expect("bands")
+    };
+
+    // The day's close.
+    let mut derivation = world.derivation(0);
+    let out = derivation
+        .on_view(&view(MarketId::Kr, RECT, evening, vec![]), &world.bars)
+        .expect("derived");
+    let close = lane.last().expect("a day").close();
+    let day = one(&out, "kr-conf");
+    assert_eq!(day.occurred_at_ns, kst(BREAKOUT_DAY, 15, 30));
+    assert_eq!(day.ingested_at_ns, evening);
+    let set = fold(close, &[]);
+    assert!(
+        !set.below.is_empty(),
+        "a support band below the breakout close"
+    );
+    assert!(
+        set.below
+            .iter()
+            .all(|band| band.tfs.iter().all(|tf| *tf != PivotTimeframe::H1))
+    );
+    let daily_sources = if daily
+        .iter()
+        .any(|e| e.kind == level_engine::EvidenceKind::Zone)
+    {
+        "ZONE,PERIOD,MA"
+    } else {
+        "PERIOD,MA"
+    };
+    assert_confluence(day, &set, daily_sources, &keys_of_day);
+    // The zones' own fact is unchanged beside it.
+    assert_eq!(one(&out, "kr-zones").values[derived::ZONE_ANCHOR], close);
+
+    // An hour of the day, delivered after it: older than the day's fact.
+    let early = ranged_hour(RECT, kst(BREAKOUT_DAY, 14, 0), 10_000, 20);
+    let out = derivation
+        .on_view(
+            &view(MarketId::Kr, RECT, evening + NS, vec![early]),
+            &world.bars,
+        )
+        .expect("derived");
+    assert!(on(&out, "kr-conf").is_empty());
+
+    // Four sessions of hours, a 6 % zigzag: up six hours, down six, ...
+    let sessions = &AFTER_DAYS[..4];
+    let mut hours = Vec::new();
+    let mut price = 9_700;
+    for (i, session) in sessions.iter().enumerate() {
+        for hour in 10..=15 {
+            let step = (i * 6 + (hour as usize - 10)) / 6;
+            price += if step % 2 == 0 { 100 } else { -100 };
+            hours.push(ranged_hour(RECT, kst(session, hour, 0), price, 20));
+        }
+    }
+    let mut last = None;
+    for (k, hour) in hours.iter().enumerate() {
+        let at = hour.ingested_at_ns + NS;
+        let hour_view = view(MarketId::Kr, RECT, at, vec![hour.clone()]);
+        assert!(
+            world
+                .bars
+                .observe(&hour_view)
+                .iter()
+                .all(|(_, admitted)| admitted.is_ok()),
+            "the store takes hour {k}"
+        );
+        let out = derivation
+            .on_view(&hour_view, &world.bars)
+            .expect("derived");
+        let fact = one(&out, "kr-conf").clone();
+        assert_eq!(fact.occurred_at_ns, hour.occurred_at_ns);
+        let taken = world.bars.completed_len(RECT, Timeframe::H1);
+        assert_eq!(taken, k + 1);
+        let lane_h1 = world
+            .bars
+            .bars(RECT, Timeframe::H1, taken)
+            .expect("hours")
+            .to_vec();
+        let h1 = level_engine::tf_zone_evidence(PivotTimeframe::H1, &lane_h1).expect("H1 zones");
+        let anchor = hour.values["close"];
+        let set = fold(anchor, &h1);
+        let sources = if h1.is_empty() {
+            daily_sources
+        } else {
+            "ZONE,PERIOD,MA"
+        };
+        assert_confluence(&fact, &set, sources, &keys_of_day);
+        last = Some((fact, h1));
+    }
+    let (fact, h1) = last.expect("hours");
+    assert!(!h1.is_empty(), "the zigzag forms hour zones");
+    assert!(
+        fact.codes
+            .iter()
+            .any(|(key, code)| key.ends_with("_tfs") && code.split('+').any(|tf| tf == "H1")),
+        "an hour zone is in a listed band: {:?}",
+        fact.codes
+    );
+
+    // The quarter hours of the next session: each M15 bar folds the H1 and
+    // M15 zones through its end, around its own close; the view that also
+    // carries the 10:00 hour is judged on the quarter.
+    fn zones_through(
+        bars: &BarStore,
+        timeframe: Timeframe,
+        pivot: PivotTimeframe,
+        at: i64,
+    ) -> Vec<level_engine::Evidence> {
+        let lane: Vec<Bar> = bars
+            .completed(RECT, timeframe)
+            .take_while(|done| done.provenance.occurred_at_ns <= at)
+            .map(|done| done.bar.clone())
+            .collect();
+        level_engine::tf_zone_evidence(pivot, &lane).expect("zones")
+    }
+    let quarter_day = AFTER_DAYS[4];
+    let mut price = 9_800;
+    for k in 0..12_i64 {
+        let end = kst(quarter_day, 9, 15) + k * 15 * MINUTE;
+        price += if (k / 4) % 2 == 0 { 40 } else { -40 };
+        let mut quarter = ranged_hour(RECT, end, price, 10);
+        quarter.route = "kr-m15".into();
+        let mut quarter_view = view(MarketId::Kr, RECT, end + 2 * NS, vec![]);
+        quarter_view
+            .facts
+            .insert(CapabilityId("OHLCV.M15".into()), quarter);
+        if end == kst(quarter_day, 10, 0) {
+            quarter_view.facts.insert(
+                CapabilityId("OHLCV.H1".into()),
+                ranged_hour(RECT, end, 9_000, 10),
+            );
+        }
+        assert!(
+            world
+                .bars
+                .observe(&quarter_view)
+                .iter()
+                .all(|(_, admitted)| admitted.is_ok()),
+            "the store takes quarter {k}"
+        );
+        let out = derivation
+            .on_view(&quarter_view, &world.bars)
+            .expect("derived");
+        let fact = one(&out, "kr-conf");
+        assert_eq!(fact.occurred_at_ns, end);
+        let anchor = fixed(price, 0);
+        assert_eq!(
+            fact.values[derived::CONF_ANCHOR],
+            anchor,
+            "the quarter's close"
+        );
+        let mut extra = zones_through(&world.bars, Timeframe::H1, PivotTimeframe::H1, end);
+        extra.extend(zones_through(
+            &world.bars,
+            Timeframe::M15,
+            PivotTimeframe::M15,
+            end,
+        ));
+        assert_confluence(fact, &fold(anchor, &extra), "ZONE,PERIOD,MA", &keys_of_day);
+    }
+    assert_eq!(world.bars.completed_len(RECT, Timeframe::M15), 12);
+
+    // No route, no fact: the older goldens' derivation declares none.
+    let (mut plain, _) = rectangle_world();
+    plain.until(evening);
+    let out = plain
+        .derivation(0)
+        .on_view(&view(MarketId::Kr, RECT, evening, vec![]), &plain.bars)
+        .expect("derived");
+    assert!(on(&out, "kr-conf").is_empty());
+    assert_eq!(on(&out, "kr-zones").len(), 1);
 }
 
 /// 100 daily bars from Monday 2025-01-06 to Friday 2025-05-23 — twenty ISO
@@ -2686,7 +3110,7 @@ fn the_derived_facts_run_through_common_truth() {
         let mut truth = composition(&world.doc)
             .with_bar_lanes(&[Timeframe::H1], SessionPolicy::RegularOnly)
             .and_then(RuntimeComposition::with_weekly_from_daily)
-            .and_then(|truth| truth.with_derived_facts(&DERIVED_CAPABILITIES))
+            .and_then(|truth| truth.with_derived_facts(&DECLARED))
             .expect("declared");
         let mut bars = world.bars;
         let mut derivation =
@@ -2921,7 +3345,7 @@ fn with_the_minute_tape_the_session_activity_accumulates_its_minutes_not_the_pri
     let truth = composition(&document(&routes))
         .with_bar_lanes_from(&[Timeframe::H1], SessionPolicy::RegularOnly, Timeframe::M1)
         .and_then(|truth| truth.with_weekly_from_daily())
-        .and_then(|truth| truth.with_derived_facts(&DERIVED_CAPABILITIES))
+        .and_then(|truth| truth.with_derived_facts(&DECLARED))
         .expect("declared");
     assert_eq!(truth.lane_source(MarketId::Kr), Some(Timeframe::M1));
     let mut derivation = measured(
@@ -4408,4 +4832,171 @@ fn setups_with_a_view_cut_before_the_window_judge_its_last_310_bars() {
         )
         .expect("derived");
     assert_eq!(setups_datum(one(&out, "kr-setups")), expected);
+}
+
+// ── market regime and breadth ───────────────────────────────────────────────
+
+/// The KR benchmark of the regime golden.
+const BENCH: &str = "KRX:KOSPI";
+
+/// The regime and breadth (`derive_regime.rs`) are the kernels over the
+/// benchmark's `D1` lane and the universe's `D1` lanes on the benchmark's
+/// session axis, clocked at the benchmark's day and published to each
+/// instrument of the market; the benchmark's own view publishes nothing.
+#[test]
+fn regime_and_breadth_are_the_kernels_over_the_benchmark_and_the_universe() {
+    let last = "2025-06-30";
+    let days = days_ending(last, 300);
+    let bench: Vec<Row> = (0..300_i64)
+        .map(|k| {
+            let close = 2_500 + 2 * k + k % 17 - 8;
+            bar_row(close - 3, close, 4, 1_000_000)
+        })
+        .collect();
+    let mut lake = rows(BENCH, &days, &bench);
+    let universe: Vec<String> = (0..25).map(|i| format!("KRX:1{i:05}")).collect();
+    for (i, id) in universe.iter().enumerate() {
+        let i = i as i64;
+        let series: Vec<Row> = (0..300_i64)
+            .map(|k| {
+                let close = 10_000 + 100 * i + k * (i % 5 - 2) * 3 + (k * (7 + i)) % 40 * 5;
+                bar_row(close - 10, close, 15, 100_000 + 1_000 * i)
+            })
+            .collect();
+        lake.extend(rows(id, &days, &series));
+    }
+    let mut routes = ROUTES.to_vec();
+    routes.push(("kr-regime", derive_regime::REGIME, KRX));
+    routes.push(("kr-breadth", derive_regime::BREADTH, KRX));
+    let facts: Vec<&str> = DECLARED
+        .into_iter()
+        .chain(derive_regime::DERIVED_CAPABILITIES)
+        .collect();
+    let mut world = World::holding_on(&lake, derived::SETUPS_WINDOW, &routes, &facts);
+    let evening = kst(last, 20, 0);
+    world.until(evening);
+    let members: BTreeSet<String> = universe.iter().cloned().collect();
+    let mut derivation = world
+        .derivation(0)
+        .with_benchmarks(&[(MarketId::Kr, BENCH.to_string())])
+        .expect("a benchmark")
+        .with_regime_universe(&[(MarketId::Kr, members)]);
+
+    // The benchmark is context.
+    let out = derivation
+        .on_view(&view(MarketId::Kr, BENCH, evening, vec![]), &world.bars)
+        .expect("derived");
+    assert!(on(&out, "kr-regime").is_empty() && on(&out, "kr-breadth").is_empty());
+
+    // The oracle: the kernels over the same lanes.
+    let lane = world
+        .bars
+        .bars(
+            BENCH,
+            Timeframe::D1,
+            world.bars.completed_len(BENCH, Timeframe::D1),
+        )
+        .expect("the benchmark lane")
+        .to_vec();
+    let (trend, metrics) = compute_trend_state(&lane)
+        .expect("kernel")
+        .expect("300 bars decide the trend");
+    let posture = compute_market_posture(&lane, Some(trend)).expect("kernel");
+    let volatility = compute_volatility_state(&lane, Board::Kospi).expect("kernel");
+    let sessions: Vec<NaiveDate> = lane.iter().map(|bar| kst_day(bar.ts_ns())).collect();
+    let panel_bars: Vec<(String, Vec<(NaiveDate, Bar)>)> = universe
+        .iter()
+        .map(|id| {
+            let held = world.bars.completed_len(id, Timeframe::D1);
+            let bars = world.bars.bars(id, Timeframe::D1, held).expect("a lane");
+            let dated = bars
+                .iter()
+                .map(|bar| (kst_day(bar.ts_ns()), *bar))
+                .collect();
+            (id.clone(), dated)
+        })
+        .collect();
+    let panel: Vec<(&str, &[(NaiveDate, Bar)])> = panel_bars
+        .iter()
+        .map(|(id, bars)| (id.as_str(), bars.as_slice()))
+        .collect();
+    let guard: CaJump<'_> = &kr_limit_jump;
+    let snapshot = compute_breadth_internals(
+        &panel,
+        &sessions,
+        BreadthInternalsParams::default(),
+        Some(guard),
+    )
+    .expect("kernel")
+    .expect("25 members");
+
+    for instrument in [&universe[0], &universe[7]] {
+        let at = evening + NS;
+        let out = derivation
+            .on_view(&view(MarketId::Kr, instrument, at, vec![]), &world.bars)
+            .expect("derived");
+        let regime = one(&out, "kr-regime");
+        assert_eq!(regime.instrument, *instrument);
+        assert_eq!(regime.occurred_at_ns, kst(last, 15, 30));
+        assert_eq!(regime.ingested_at_ns, at);
+        assert_eq!(regime.codes[derive_regime::REGIME_BENCHMARK], BENCH);
+        assert_eq!(regime.codes[derive_regime::REGIME_TREND], trend.code());
+        assert_eq!(
+            regime.values.get("ma200_dist_pct"),
+            metrics
+                .ma200_dist_pct
+                .map(|value| fixed_from_stat(value).expect("a stat"))
+                .as_ref()
+        );
+        assert_eq!(
+            regime.values["trend_vote"],
+            fixed_from_stat(f64::from(metrics.vote)).expect("a stat")
+        );
+        if let Some((state, _)) = posture {
+            assert_eq!(regime.codes[derive_regime::REGIME_POSTURE], state.code());
+        }
+        match volatility {
+            Some((state, _)) => {
+                assert_eq!(regime.codes[derive_regime::REGIME_VOLATILITY], state.code());
+                assert_eq!(
+                    Some(regime.codes[derive_regime::REGIME_COMPOSITE].clone()),
+                    compute_composite_regime(Some(trend), Some(state))
+                );
+            }
+            None => assert!(
+                regime.codes[derive_regime::REGIME_VOLATILITY].starts_with("판정 불가"),
+                "a cause, not a blank"
+            ),
+        }
+
+        let breadth = one(&out, "kr-breadth");
+        assert_eq!(breadth.quality, Quality::Healthy);
+        assert_eq!(breadth.occurred_at_ns, kst(last, 15, 30));
+        assert_eq!(
+            breadth.codes[derive_regime::BREADTH_COVERAGE],
+            format!("25/25 종목 {last} 봉 보유")
+        );
+        assert_eq!(breadth.codes[derive_regime::BREADTH_SESSION], last);
+        for (key, field) in snapshot.to_flat_dict() {
+            match field {
+                BreadthField::Count(count) => {
+                    assert_eq!(breadth.values[&key], fixed(count as i64, 0), "{key}");
+                }
+                BreadthField::Stat(Some(stat)) => {
+                    let want = fixed_from_stat(stat).expect("a stat");
+                    assert_eq!(breadth.values[&key], want, "{key}");
+                }
+                BreadthField::Stat(None) => assert!(!breadth.values.contains_key(&key), "{key}"),
+                BreadthField::Session(_) | BreadthField::Reasons(_) => {}
+            }
+        }
+    }
+    // The same readings again are not news.
+    let again = derivation
+        .on_view(
+            &view(MarketId::Kr, &universe[0], evening + 2 * NS, vec![]),
+            &world.bars,
+        )
+        .expect("derived");
+    assert!(on(&again, "kr-regime").is_empty() && on(&again, "kr-breadth").is_empty());
 }

@@ -1837,6 +1837,7 @@ impl ShadowConfig {
             let known = DERIVED_CAPABILITIES
                 .iter()
                 .chain(derive_acc::DERIVED_CAPABILITIES.iter())
+                .chain(crate::composition::derive_regime::DERIVED_CAPABILITIES.iter())
                 .copied()
                 .find(|capability| *capability == name.as_str())
                 .ok_or_else(|| {

@@ -246,3 +246,111 @@ impl ExitMemo {
             .retain(|position_id, _| open.contains(position_id));
     }
 }
+
+// ── catalyst (STR-32 §0-2 PB-MOM "촉매 = 당일 공시") ────────────────────────
+
+/// What the instrument filed around the decision day, for the PB-MOM score's
+/// catalyst indicator (STR-32 §0-2; lead 46 2026-10-13): every filing
+/// classified by the one title table (`stock_strategy::disclosure::classify`
+/// — the A11 gate reads the same), with why a part could not be read (owner
+/// 2026-10-13 04:1x: the cause, never a blank "unknown").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CatalystReading {
+    /// No disclosure source for the market (module doc, "Markets") — an
+    /// item no screen shows (owner rule 3).
+    NotApplicable,
+    /// The filings read.
+    Read {
+        /// Filings dated the decision day the 300 s poll holds, usable at the
+        /// instant (module doc, "The 300 s poll").
+        today: Vec<Hit>,
+        /// Filings dated the previous session in the admissible snapshot's
+        /// DART list (every listed KR filer), when the list reaches it.
+        previous_session: Vec<Hit>,
+        /// The snapshot read, when one was.
+        source: Option<String>,
+        /// Why a part says less than it seems: the poll watches the hot set
+        /// only, so no filing today is not proof of none; no snapshot, or a
+        /// list short of the previous session.
+        causes: Vec<String>,
+    },
+    /// The calendar cannot place the decision day (why).
+    Unknown {
+        /// Why.
+        reason: String,
+    },
+}
+
+/// Stated whenever the poll holds no filing of the day for the instrument.
+pub const POLL_SILENCE_CAUSE: &str =
+    "당일 공시는 300초 폴의 감시 종목만 수집 — 0건이 무공시를 뜻하지 않음";
+
+/// The [`CatalystReading`] of `instrument` at `at_ns`: the poll's filings
+/// dated the decision day and the admissible snapshot's filings dated the
+/// previous session.
+pub fn catalyst(
+    book: Option<&AccInputBook>,
+    polled: &[PolledFiling],
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    instrument: &str,
+    at_ns: i64,
+) -> CatalystReading {
+    if !applies(market) {
+        return CatalystReading::NotApplicable;
+    }
+    let Some(day) = decision_day(calendar, market, at_ns) else {
+        return CatalystReading::Unknown {
+            reason: format!("the calendar cannot place the session before {at_ns}"),
+        };
+    };
+    let hit = |date: NaiveDate, filing: &str, title: &str| Hit {
+        date,
+        filing: filing.to_owned(),
+        title: title.to_owned(),
+        classification: disclosure::classify(title),
+    };
+    let today: Vec<Hit> = polled
+        .iter()
+        .filter(|filing| filing.date == day.date && filing.available_at_ns <= at_ns)
+        .map(|filing| hit(filing.date, &filing.filing, &filing.title))
+        .collect();
+    let mut causes = Vec::new();
+    if today.is_empty() {
+        causes.push(POLL_SILENCE_CAUSE.to_owned());
+    }
+    let snapshot = book.and_then(|book| book.admissible(market, at_ns));
+    let mut previous_session = Vec::new();
+    let inputs = snapshot.map(|snapshot| snapshot.inputs(instrument));
+    match inputs.as_ref().map(|inputs| &inputs.disclosures) {
+        None => causes.push(format!(
+            "전 세션 공시 미확인: {}",
+            no_snapshot(book, market, at_ns)
+        )),
+        Some(Input::Present(feed)) => {
+            if feed.complete_through < day.previous_session
+                || feed.complete_from > day.previous_session
+            {
+                causes.push(format!(
+                    "전 세션 {} 공시 미확인: 목록 범위 {}~{}",
+                    day.previous_session, feed.complete_from, feed.complete_through
+                ));
+            } else {
+                previous_session = feed
+                    .records
+                    .iter()
+                    .filter(|record: &&Disclosure| record.date == day.previous_session)
+                    .map(|record| hit(record.date, &record.filing, &record.title))
+                    .collect();
+            }
+        }
+        Some(Input::Missing(why)) => causes.push(format!("전 세션 공시 미확인: {why}")),
+        Some(Input::Unsupported(why)) => causes.push(format!("전 세션 공시 원천 없음: {why}")),
+    }
+    CatalystReading::Read {
+        today,
+        previous_session,
+        source: snapshot.map(|snapshot| snapshot.id.clone()),
+        causes,
+    }
+}

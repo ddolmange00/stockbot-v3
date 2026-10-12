@@ -8,31 +8,70 @@
 
 | # | 사실 | 근거 |
 |---|---|---|
-| F1 | 31쌍 전부 발굴이 D1 완료봉 하루 한 번이다. 장중 발굴 경로가 없다. | STR-31 §1 "horizon DAYS, detection D1", `registry/policy.rs:354` |
-| F2 | 시나리오는 공장 하나(`SETUP_SCENARIO_FACTORY_V1`)가 만든다. E·X 는 셋업 선이고, H = X − ⌈cushion·ATR⌉ 이다. 존·핵심 가격대는 옛 S04 돌파 공장(`discovery.rs:922-943` build_key_levels·resolve_base_low)만 쓰고, 셋업 공장은 쓰지 않는다. | STR-31 §3, `discovery.rs` |
+| F1 | 31쌍 전부 발굴이 D1 완료봉 하루 한 번이다. 장중 발굴 경로가 없다. | STR-31 §1, `stock-strategy/src/registry/policy.rs:71-92`(D1_SETUPS_* 규칙 표), `derive.rs` 24·66행(`STRUCTURE.SETUPS` = 완료 D1 봉마다) |
+| F2 | 시나리오는 공장 하나(`SETUP_SCENARIO_FACTORY_V1`)가 만든다. 공장은 셋업의 E·X 를 받아 H = X − ⌈cushion·ATR⌉ 을 계산한다. 셋업 선 자체는 존·핵심 가격대에서 나온다. 존형 쌍 B2·C4·D2·D3 는 E = 지지 존 상단, X = zone_x(`screen/setups.rs` 60–63·341–353행, D2 는 `d2_key_levels` 2278–2310행)다. 겹침 커널 `screen::confluence::level_confluence`(0.5 ATR 군집, MIN_COUNT 2)도 이미 있다(engines·derive_grade 소비). 다만 다중 TF(W1·H1) 겹침과 하위 TF 확인은 없다. (c2 정정 10-12 23:5x) | STR-31 §3, `discovery.rs`, `screen/setups.rs` |
 | F3 | 트리거 표 하나(T1–T6)를 31쌍이 같이 쓴다. 가격 조건은 트리거 TF 완료봉이다. S08(T1) 만 M1 이고 나머지는 전부 **M15** 다. 진입 상태는 매분 다시 계산되지만, 가격 조건은 마지막 M15 종가라서 존 도달 → 판단이 최대 15분 늦다. | STR-31 v1.2, `hot_set.rs` "Pending entries" |
 | F4 | 하위 TF 확인(반전·되찾기·흡수)이 없다. C3 의 '강한 하방 압력 보류'(v1.15) 하나뿐이다. | STR-31 §4 |
 | F5 | 호가는 **수량 산정에만** 쓰인다(PENDING_ENTRY 의 30 초 호가). 진입 신호로는 쓰지 않는다. `stock_data::order_book` 의 러너 소비처는 0이다. | `hot_set.rs`, rg `order_book` stock-host = 0 |
 | F6 | 관리 규칙은 8개 패키지가 공유한다(`SWING_PM_V4`·`STRUCTURE_LADDER_V1`). 단타형과 스윙형이 같은 관리를 받는다. | STR-31 §2 "Shared by all 8" |
-| F7 | 상대강도·FVG·추세선은 데스크 전용이다. 섹터 강도·국면은 관리 문맥(`ForecastContext`)에만 들어간다. | rg 소비처 |
+| F7 | 상대강도 순위·FVG·추세선은 데스크 전용이다. 섹터 강도는 등급(grade)의 sector 성분(`derive_grade` build_sector_rs_provider)으로 들어간다. 국면·변동성은 §5-3 사이징 곱수 `final_mult = clamp(rr × grade × vol × regime × overheat, 0.25, 2.0)`(plan.rs 152–194행, regime 돌파형 bear 0.6·sideways 0.8, 그 밖 bear 0.8·sideways 0.9)로 **진입 수량**에 들어간다. 무장·트리거 조건에는 쓰이지 않는다. C3 프로필만 축 없이 사이징한다. (c2 정정) | rg 소비처, plan.rs |
 | F8 | 장 마감 뒤 부팅에서 시나리오가 붙은 후보는 1,691건 중 1건이다(사실 묶음 경계 의존). 고칠 코드는 c2-hot 에 있고 빌드 대기다. | `docs/research/2026-10-12-system-audit-strategy-path.md` §2 #7 |
 | F9 | US 는 WS 20종목만 판단할 수 있다(REST M1 DEGRADED). | 같은 감사 #9, 결정 e 대기 |
 | F10 | KR D1 이 다음 날 08:15 에 들어오는 것은 다음 장 시작(09:00) 전이라서, 스윙 발굴에는 큰 손실이 아니다. 손실이 큰 곳은 F3(장중 판단 지연)과 F1(장중 발굴 없음)이다. | lake D1 세대 시각 |
 
 ## 1. 계층
 
-- **L0 상위 방향(종목·시장)**: W1·D1 시장 구조(`structure::market_structure` HH/HL·LL/LH), 시장 국면(`regime.rs`), 섹터 상대강도 순위(`sector_rs.rs`), 시장 폭(`market_breadth.rs`). 출력은 **플레이북 자격 태그**다(곱수가 아니다). v0 에서는 모든 결정에 태그로 기록만 하고 게이트로 쓰지 않는다. 전방 측정 뒤 게이트로 바꾼다.
-- **L1 다중 TF 존 겹침**: 새 사실 `STRUCTURE.CONFLUENCE` 를 둔다. `level_map`(W1·D1·H1)·`key_levels`·`zones`·`fvg`·`swings`·이동평균을 합친 가격 띠다. 띠마다 겹친 근거 수, TF 별 근거, 마지막 시험 시각, 깨짐 여부를 담는다. 순수 커널은 stock-data 에, 사실 생산자는 derive.rs 에 둔다. 플레이북 공장이 E 띠와 X 를 여기서 읽는다.
+- **L0 상위 방향(종목·시장)**: W1·D1 시장 구조(`structure::market_structure` HH/HL·LL/LH), 시장 국면(`regime.rs`), 섹터 상대강도 순위(`sector_rs.rs`), 시장 폭(`market_breadth.rs`). 출력은 **플레이북 자격 태그**다(곱수가 아니다). v0 에서는 태그로 기록만 하고 게이트로 쓰지 않는다. 전방 측정 뒤 게이트로 바꾼다. 이미 사이징에 들어가 있는 regime·vol 곱수(F7)와는 별개다. L0 태그는 수량을 바꾸지 않는다. 기존 곱수의 감액분(bear 0.6 등)이 §2-1 '측정 근거 없는 겹겹 감액 금지'에 맞는지는 정민님 결정 h(MacroDial·RR 감액)와 함께 따로 다룬다. 이 명세에서는 바꾸지 않는다.
+- **L1 다중 TF 존 겹침**: 새 사실 `STRUCTURE.CONFLUENCE` 를 둔다. 새로 짜지 않고, 기존 `screen::confluence::level_confluence`·`screen/setups.rs` 의 존 규칙을 W1·D1·H1 로 넓힌다. `level_map`·`key_levels`·`zones`·`fvg`·`swings`·이동평균을 합친 가격 띠다. 띠마다 겹친 근거 수, TF 별 근거, 마지막 시험 시각, 깨짐 여부를 담는다. 순수 커널은 stock-data 에, 사실 생산자는 derive.rs 에 둔다. 플레이북 공장이 E 띠와 X 를 여기서 읽는다.
 - **L2 플레이북**: 검색식 계열마다 공장·트리거·확인·관리를 따로 둔다(§2).
 - **L3 판단 지연 제거**: HOT 후보는 M1 완료봉마다 가격 조건을 판단한다. 확인 TF 는 M5(M1 롤업)다. 발굴 틱에 시나리오를 붙인다. ARMED 가 되면 WS 로 올린다(PENDING_ENTRY 경로 재사용). 결정마다 지연(사실 시각 → 결정 → 주문)을 기록한다.
 - **L4 밀착 감시**: 후보는 세션을 넘어 계속 추적한다(TTL 안). 단독 수집기는 러너와 무관하게 돈다. 각 후보가 다음 판단을 못 받는 이유(NOT_READY·unfed·STALE)를 후보마다 사실로 남긴다.
+
+## 1-1. 레벨 엔진 (정민님 10-12 23:5x: "지지선 저항선도 어중간하게 일봉 7일 뭐 이딴식으로 하지말고 확실한 근거있는 구간으로 산출하고 매물대도 그렇고 15분봉도 15분봉 몇개 띡 이 아니라 제대로 산출")
+
+고정 봉 수 창(N일 고저)을 레벨 근거로 쓰지 않는다. 모든 지지·저항은 **근거가 남는 구간(zone)** 으로 산출하고, 구간마다 무엇이 겹쳤는지 보인다. L1 `STRUCTURE.CONFLUENCE` 를 이 엔진으로 정의한다.
+
+**근거(evidence) — TF 별로 산출한다**
+
+| # | 근거 | 산출 | TF |
+|---|---|---|---|
+| E1 | 확정 스윙 피벗 | **ATR 비례 지그재그**(`swings::detect_confirmed_swings` 는 이미 k 2.0·ATR14·min_leg 3, swings.rs:60-68). af 정정: 고정 하한 `reversal_min_pct` 0.04 가 H1·M15 에서 ATR 항을 덮어 피벗이 거의 안 나온다 → **TF 별 하한·k 표**(사전등록 [U])로 바꾼다. 고정 창은 다른 곳에 남아 있다(trendline 120·screen/context 120·breakout 30/252) — 레벨 근거에서 뺀다. 피벗마다 반응 크기(피벗 뒤 이동 ATR 배수), 피벗 거래량 강도(후행 평균 대비), 시험 횟수를 담는다 | W1·D1·H1·M15 |
+| E2 | **매물대(거래량 가격 분포)** | M1(없으면 M5) 거래량을 가격 칸(호가단위 배수, 최소 D1-ATR/20)에 쌓는다. 산출 창은 셋이다. ① 마지막 주요 스윙(W1/D1 피벗) 이후 앵커 ② 셋업의 베이스 구간 ③ 최근 60세션 합성. 출력: POC·VAH/VAL(70 %)·HVN/LVN(평활 분포의 봉우리·골). D1 만 있는 구간(US 장기 등)은 봉 범위에 거래량을 고르게 나눈 대리 분포로 하고, 품질 표지 `VP_FROM_D1` 을 단다. **원천·저장(af 실측 10-12)**: lake M1 은 KR 34세션·US 25세션뿐이다. KR 장기는 크레온 5분 보관본(2021-07~2026-09-02, 4,253종목)을 쓴다 — 원주가 복원(adjustment_factors), as-of 기업행위만(PIT), 봉 끝 → 시작 라벨, 상폐 없음 = 생존편향 표지, 08-20~09-02 겹침 10세션으로 대조 검증. 세션 매물대(instrument·session·칸·거래량)를 열 지향 파생 데이터셋으로 한 번 만들고 창은 그 합으로 낸다(D1 완료 때 하루치만 추가, HOT 장중은 봉마다 칸 더하기). 커널 `structure/volume_profile.rs`(02 와 공유, 정수 균등 분배·결정적). 역사 백필은 lake 쓰기라 리드가 1회성 작업으로 돌린다. US 60세션 창이 전부 M1 이 되는 것은 2026-12 초. **지금 `level_map` 의 vp_poc/vah/val 필드는 생산자가 없다(항상 None) — 새로 만든다** | 앵커 창 |
+| E3 | 앵커 VWAP | 주요 스윙 저점·고점, 갭 날, 공시·실적 날에 앵커한다 | D1 앵커, M1 산출 |
+| E4 | 이전 기간 레벨 | 전일·전주·전월 고·저·종가, 미체결 갭 가장자리, 52주 고가, 상장 이후 고가 | D1·W1·MN |
+| E5 | 동적 레벨 | D1 EMA10·21, SMA50·150·200, W1 SMA10·30 (기울기 함께) | D1·W1 |
+| E6 | 돌파·역할 전환 | 깨진 저항이 재시험에서 지지로 바뀐 구간(flip), 이전 베이스 상단 | D1·H1 |
+
+**구간 만들기**
+- 근거 가격들을 `max(0.5 × D1-ATR, 3틱)` 안에서 묶는다(`screen::confluence::level_confluence` 규칙 확장).
+- 구간 경계 = 묶인 근거의 최소·최대 + 피벗 꼬리 범위.
+- 구간 강도 = Σ(근거 가중 × TF 가중 W1 > D1 > H1 > M15) × 시험 횟수 × 반응 크기 × 최근성 감쇠.
+  - 가중표는 사전등록 고정값으로 둔다. 전방 측정 전에는 튜닝하지 않는다. 표와 근거 목록을 구간마다 기록한다.
+- 구간 상태: 미시험 / 시험 n회 / 깨짐(그 TF 종가가 버퍼 넘어 이탈) / 역할 전환.
+- 출력: 현재가 위·아래 구간을 강도순으로 낸다. 구간마다 근거 목록(어느 TF 의 무엇)을 단다.
+
+**장중 레벨 (M15 이하) — "15분봉 몇 개"가 아니라 아래로 산출**
+- 세션 VWAP 과 σ 밴드(1·2σ).
+- 그 세션의 **발달 중 매물대**(developing POC·VAH·VAL).
+- 시초 범위: 첫 5·15·30분.
+- 전일 고·저·종가, US 프리마켓 고·저.
+- M15 확정 스윙: M15-ATR 비례 지그재그.
+- M15 구조: HH/HL 연속, 구조 이탈 BOS·성격 변화 CHoCH.
+- 장중 구간도 위와 같은 규칙으로 묶고, D1·W1 구간과 겹치면 강도를 합친다.
+
+**검증 — '확실하게'의 기준**
+- 순수 커널마다 합성 골든을 둔다.
+- **실차트 골든**: KR·US 실제 종목·날짜 사례로 산출 구간을 대조한다. 구간은 플레이북마다 20건 이상이다.
+  - 사례 목록과 기대 구간은 데스크 차트로 사람이 확인할 수 있게 낸다(5a 투영).
+- `appending_bars_never_changes_a_past_verdict`(PIT)를 레벨에도 적용한다.
 
 ## 2. 플레이북
 
 | 플레이북 | 쌍(STR-31) | 무장(ARM) | 트리거·확인(TF) | 진입 주문 | 무효(X)·손절(H) | 관리 |
 |---|---|---|---|---|---|---|
-| **PB-PULL** 스윙 눌림 | C1, C2 ×2, C3, C4, C5, C6, D1, D2, D3, E3 T3·T6, E4 | 가격이 E 띠(셋업 E ∪ 아래쪽 첫 CONFLUENCE 띠) 위 1.0 D1-ATR 안에 들어옴 | 띠 도달(M1 저가 ≤ 띠 상단) 뒤 **M5 반전 확인**: M5 저점 높임 + 직전 M5 고가 위 종가(되찾기). 띠 하단 아래 M5 종가면 무효. 하방 압력 보류(C3 v1.15)는 모든 PB-PULL 에 적용한다 | 사다리(C3 프로필) 또는 E 지정가. 확인 즉시 ⌊확인 종가 × (1+50bp)⌋ 상한 지정가 | X = 띠 하단 − 버퍼(CONFLUENCE 가 있으면 셋업 X 보다 그것을 우선, 폭 상한 안에서). H 규칙은 STR-31 §3 그대로 | PM-PULL: +1R 뒤 M15 저점 높임에서 본절. 트레일 = M15 스윙 저점. 불타기 = 눌림 고점 돌파 + 거래량 시 1회(계획 위험 안) |
-| **PB-BRK** 스윙 돌파 | A1, A2, A3 ×4, A5 T2·T3, A6, A7, A8, A9 | 가격이 피벗(E) 아래 0.5 D1-ATR 안 | **M1 종가 > 피벗** + tick RVOL 밴드(기존) + 스프레드 상한. 호가 확인(피벗 매도 잔량 소진)은 §4 사실이 생긴 뒤 기록만 | ⌊피벗 × (1+chase)⌋ 지정가. 놓치면 **재시험 진입**: M5 가 피벗 위에서 저점을 지키고 양봉으로 닫힐 때 | 실패 돌파: M5 종가 < 피벗 − 버퍼 → 손절. H = 베이스 저점 규칙(STR-31) | PM-BRK: +1R 뒤 본절. 트레일 M15. 첫 재시험 유지 시 불타기 1회 |
+| **PB-PULL** 스윙 눌림 **분할 진입** | C1, C2 ×2, C3, C4, C5, C6, D1, D2, D3, E3 T3·T6, E4 | 가격이 첫 다리 구간 위 1.0 D1-ATR 안 | 다리마다 **근거 구간에 걸어 두는 지정가**(사다리). 다리 가격 = §1-1 구간에서 고른다: 1차 = 셋업 E 와 겹치는 첫 지지 구간(예: EMA21·위 HVN), 2차 = 더 강한 구간(SMA50·POC·이전 돌파 레벨), 3차 = 무효선 위 가장 강한 구간(VAL·주요 스윙 저점). 구간 사이가 `min_leg_gap_atr` 보다 가까우면 합친다. 하방 압력 보류(C3 v1.15)를 모든 다리에 적용한다. 사다리가 없는 쌍은 1차 구간에서 M5 반전 확인 뒤 진입 | 금액 1:2:2, 세 다리 체결 뒤 H 에서의 계획 손실 = NAV 4 %(정민님 10-12, C3 프로필을 PB-PULL 사다리 쌍의 틀로 쓴다 — 쌍별 프로필은 패키지가 선언) | X = 3차 구간 하단 − 버퍼(구간이 없으면 셋업 X). H 규칙 STR-31 §3. 폭 상한은 쌍의 프로필 | PM-PULL: 다리 다 찬 뒤 평균가 +1R 에서 본절. 트레일 = M15 스윙 저점 → D1 EMA21. 눌림 고점 돌파 + 거래량 시 불타기 1회(계획 위험 안). 진입 뒤 H 하향·계획 밖 추가 금지 |
+| **PB-BRK** 베이스 돌파 (VCP 포함) | A1, A2, A3 ×4(컵·**VCP**·이중바닥·플랫), A5 T2·T3, A6, A7, A8, A9 | 가격이 피벗(E) 아래 0.5 D1-ATR 안 + 피벗 위 1.0 ATR 안에 강한 저항 구간(§1-1) 없음 | **M1 종가 > 피벗** + 시각 보정 RVOL(그 시각까지 누적 거래량 / 같은 시각 평균) ≥ 1.5 [U] + 돌파 봉 종가가 봉 범위 상단 1/3 + 스프레드 상한. 호가 확인(피벗 매도 잔량 소진, §4 kr_book_levels)은 기록만 | ⌊피벗 × (1+chase)⌋ 지정가, chase ≤ 3 % [U](피벗 +5 % 넘으면 추격 안 함) | X = 마지막 수축 저점(VCP)·베이스 저점. 실패 돌파 = M15 종가 < 피벗 − 버퍼 **그리고** 돌파 봉 저가 이탈 → 손절 | PM-BRK: +1R 뒤 본절. 트레일 = M15 스윙 저점 → +3R 부터 D1 EMA10/21. 돌파 뒤 첫 눌림(PB-BRK-PB) 성공 시 불타기 1회 |
+| **PB-BRK-PB** 돌파 후 눌림 매수 | PB-BRK 와 같은 쌍(돌파가 D1 종가로 확정된 뒤) | 유효 돌파(D1 종가 > 피벗, 그날 거래량 ≥ 1.4 × 50일 평균 [U]) 뒤 1–10세션 안에 돌파 구간(피벗 ± 0.5 ATR) 또는 상승하는 EMA10/21 로 **가벼운 거래량**(< 50일 평균)으로 되돌아옴 | 구간 안 **M5 반전 확인**(저점 높임 + 직전 M5 고가 위 종가) | 확인 종가 상한 지정가 ⌊× (1+50bp)⌋ | X = 돌파 구간 하단 − 버퍼. D1 종가가 피벗 − 버퍼 아래로 베이스 안 복귀하면 시나리오 무효 | PM-BRK |
 | **PB-RET** 재시험 | B1, B2 | 돌파 레벨 위 1.0 ATR 안 | 레벨 시험 뒤 M5 되찾기(PB-PULL 과 같은 확인 커널) | 레벨 지정가 | 레벨 아래 M15 종가 | PM-BRK |
 | **PB-REV** 반전 | E1 스프링(S10), D3 | 스프링 저점 아래로 내려갔다가 다시 위 | **M5 되찾기 + 거래량 절정**(그 세션 M5 거래량 상위 분위) | 되찾기 종가 상한 지정가 | 스프링 저점 − 버퍼 | PM-PULL |
 | **PB-EVT** 이벤트 | F1 T1, F2 T4, F3 T6 | 공시·갭 사실 | T1 M1(기존 ORH) | 기존 | 기존 | PM-BRK |
@@ -43,15 +82,30 @@
 
 ## 3. 장중 발굴 (PB-MOM, 신규)
 
-- 원천: 전 유니버스 M1 은 금지다(STRATEGY §9). 대신 **분 단위 순위 스냅샷**을 쓴다. 등락률·거래량 급증·체결강도 상위, KR 은 VI 발동 목록이다. 원천은 KIS 순위 API 또는 수집기의 기존 스냅샷이며 **af 확인 [U]**. 스냅샷은 lake intraday 에 PIT(가용 시각)로 저장한다.
+- 원천: 전 유니버스 실시간 M1 은 금지다(STRATEGY §9). 대신 **분 단위 순위 스냅샷**을 쓴다. 등락률·거래량 급증·체결강도 상위, KR 은 VI 발동 목록이다.
+  - 02 정정(10-12 23:3x): 기존 KIS 순위 수집은 **US 만** 있다(`kis_symbol_observe.py` 의 `us_rank_*` 4종). KR 국내 순위 TR 은 저장소 어디에도 없다. KR VI 는 있다(`kis_events.py` FHPST01390000).
+  - 그래서 KR 순위 읽기를 새로 만든다. 등락률·거래량·체결강도 순위(KOSPI·KOSDAQ) + VI 를 매분 읽는다. 약 7콜/분 ≈ 0.12/s 로, 공유 REST 페이서 8/s 안에 든다.
+  - 상주 수집기(`stock-stream`, 공유 페이서, 시세 전용 키 `KIS_QUOTE_*`/`KisQuoteOnlyConfig`) 안에 둔다. TR id 는 KIS 문서와 응답 1회로 확인한 뒤 쓴다.
+  - 새 lake 집합은 `kr_rank_snap` 이다(ts = 분, available_at = 수신 시각, PIT).
 - 승격 규칙: 하한(KR 시총 500억·대금 10억, 10-12 결정) 통과 + 등락률 ≥ [U] + 세션 RVOL ≥ [U] + 섹터 지수 대비 초과 수익이면 `INTRADAY_MOMENTUM` 후보로 발굴한다. 발굴되면 HOT(ENTRY_NEAR_CANDIDATE)로 올라가 M1 을 받는다.
 - 새 패키지 `S11_INTRADAY_MOMENTUM@1.0.0`, 새 발굴 규칙 `INTRADAY_MOMENTUM_V1`(horizon INTRADAY → 마감 뒤 스윙 전환), PM-MOM.
 - 10-12 급등 13종목(owner-decisions 12:0x 절)을 재생 픽스처로 써서, 몇 종목이 몇 시에 발굴·무장·트리거됐을지 기록한다. 이것은 **측정이지 합격선이 아니다**.
+  - 10-12 에는 순위 스냅샷이 없다. 그래서 그날 전 유니버스 KR M1(lake, 2,649종목)으로 분 단위 대리 순위(등락률·RVOL)를 만들어 재생한다. 실가동 원천(순위)과 대리 원천이 다르다는 약점을 결과에 적는다.
 
 ## 4. 호가·체결 사실 (신규, 기록 먼저)
 
 - `BOOK.IMBALANCE`(상위 5호가 매수/매도 잔량비), `BOOK.ASK_AT_LEVEL`(피벗 ±1틱 매도 잔량 변화), `EXEC.STRENGTH`(KR 체결강도), `EXEC.AGGRESSOR`(M1 매수·매도 주도 체결량)를 둔다. WS 를 받는 HOT 종목만 대상이다. 커널은 `stock_data::order_book` 을 재사용한다.
 - OPTIONAL capability 다. 없으면 Kleene unknown 으로 둔다(정상으로 둔갑시키지 않는다). v0 에서는 모든 트리거 결정 행에 값을 기록만 한다. 게이트 승격은 전방 측정 뒤다.
+- af 정정(10-12 23:5x)과 결정:
+  - a. `EXEC.STRENGTH`(거래소가 낸 CTTR 을 그대로 기록)와 `EXEC.AGGRESSOR`(계산값)는 order_book 재사용으로 만들 수 없다. CTTR 은 fields.rs 에 있지만 디코드되지 않는다. TradeSide 는 디코드되지만 M1 집계에서 버려진다.
+    - provider 디코드 → stock-stream 집계 → lake 스키마로 잇는 배관이 필요하다.
+    - AGGRESSOR 는 KRX 한정이다(NXT side 값 표 없음, US side [U]).
+  - b. `BOOK.ASK_AT_LEVEL` 은 지금 lake 로는 만들 수 없다. quotes.v2 는 최우선 호가와 5호가 합만 커밋한다.
+    - **결정(리드)**: 단계 전용 데이터셋 `kr_book_levels` 를 새로 둔다. HOT KR 종목, 10단계, 변경 시 또는 1초 표본, PIT.
+    - quotes.v2 스키마는 올리지 않는다.
+  - c. US 는 1단계 호가다(HDFSASP0, depth NULL). IMBALANCE·ASK_AT_LEVEL 은 KR 한정이고, US 는 Kleene unknown 이다.
+  - d. '기록 먼저'는 수집기 코드와 lake 스키마 변경이다. 그래서 수집기 재설치·재기동이 필요하고, 러너 릴리스와 별개인 리드 작업이다.
+  - 묶음: 4a CONFLUENCE(커널 `structure/confluence_mtf.rs` + derive 생산자, golden-first) → 4b IMBALANCE(quotes.v2 5호가 합 + `obi_from_depth`) + CTTR·AGGRESSOR 배관 → 4c `kr_book_levels`.
 
 ## 5. 판단 지연 목표
 
@@ -63,20 +117,21 @@
 | 트리거 → 주문 | 계획·호가 30 초 | 그대로 |
 | 장중 급등 → 후보 | 없음 | 스냅샷 주기(1분) + 1 틱 |
 
-결정 행에 `fact_at_ns`·`decided_at_ns`·`order_at_ns` 를 남기고, 데스크가 지연을 보인다(투영만).
+지연 `fact_at_ns`·`decided_at_ns`·`order_at_ns` 는 **결정 링크 numbers**(CAPITAL_DECISION·ENTRY·no-trade tape 링크)에만 남긴다. no_trade 행 wire 는 바꾸지 않는다(롤백 안전, c2 안 B). 링크가 생기지 않는 no-trade 행에는 지연이 없다. 데스크는 링크에서 읽어 보인다(투영만).
 
 ## 6. 작업 묶음 (슬롯 하나 = cargo 하나, 순서대로)
 
 | WP | 담당 | 내용 | 의존 |
 |---|---|---|---|
 | WP1 | c2 | c2-hot 빌드·시험: 발굴 틱 시나리오 부착·HOT 순위·문구·run 봉인(SB-33) | 없음(코드 준비됨) |
-| WP2 | c2 | 트리거 가격 조건을 HOT 후보의 M1 완료봉으로 바꾼다. 확인 TF 는 M5 롤업이다. `anticipatory_observation_tf` 계약 갱신(v1.2 의 '전 유니버스 M1 불필요'는 HOT 한정이므로 유지). 결정 지연 필드 추가 | WP1 |
-| WP3 | c2 + 02 | stock-data 확인 커널(M5 되찾기·저점 높임·실패 돌파·재시험 유지·거래량 절정)과 골든 + 공장 V2 4변형 + 플레이북 트리거 표 + 패키지 새 버전(S03S·S04·S04R·S06·S09·S10) | WP2 |
-| WP4 | af | `STRUCTURE.CONFLUENCE` 커널·사실 생산자(W1·D1·H1) + §4 호가·체결 사실(HOT·WS) | 병렬 가능 |
+| WP2 | c2 | **배관만**. 새 패키지 버전의 entry 에 키 둘을 둔다: `entry.price_tf = "M1"`(가격 조건) · `entry.confirm_tf = "M5"`(확인 커널 입력, M1 롤업). `entry.trigger_tf` 는 관리 격자 TF 로 의미를 좁힌다(스윙 M15). `anticipatory_observation_tf = trigger_tf` 는 그대로다. 컴파일 규칙: price_tf ≤ trigger_tf, confirm_tf 는 price_tf 의 배수이면서 ≤ trigger_tf. M1·M5 lane 은 HOT 후보에만 둔다(bar_lanes 에 M5 추가, OHLCV.M5 바인딩·신선도, deploy init·shadow_config 골든). 지연 필드 `fact_at_ns`·`decided_at_ns`·`order_at_ns` 는 CAPITAL_DECISION·no-trade(record_json 옵션 필드)·Armed/EntryIntent 링크에 넣는다. 조건 의미 변경은 WP3 에서 패키지 새 버전과 함께 한다. 옛 버전은 M15 의미 그대로 | WP1 |
+| WP3 | 02 = 커널, c2 = 러너 쪽 | 02: `stock_data::confirm` 순수 커널(M5 롤업은 `resample` 재사용, reclaim·higher_low·failed_breakout·retest_hold·volume_climax)과 골든(합성 + 10-12 KR M1 실표본), 서명과 문서를 먼저 낸다. c2: 공장 V2 4변형 + 플레이북 트리거 표 + 패키지 새 버전(S03S·S04·S04R·S06·S09·S10) | 커널은 의존 없음, 러너 쪽은 WP2 |
+| WP4 | af | 4a `STRUCTURE.CONFLUENCE` = **§1-1 레벨 엔진**(E1 ATR 지그재그 W1·D1·H1·M15, **E2 매물대 새로 — vp 필드 생산자 없음**, E3 앵커 VWAP, E4·E5·E6, 구간 묶기·강도·상태, 실차트 골든; confluence_mtf.rs, 기존 근거 수집 함수 + level_confluence 규칙 0.5 ATR·MIN_COUNT 2 를 W1·D1·H1 로, derive 생산자, abi IDS·골든·schema 같은 커밋) → 4b IMBALANCE·CTTR·AGGRESSOR 배관 → 4c kr_book_levels (§4) | 병렬 가능(슬롯은 단독) |
+| WP3b | 02 | VCP·컵·플랫·이중바닥(A3 ×4)·돌파 정의를 §2 PB-BRK 정의와 대조하고 차이를 고친다(`screen/setups.rs`: 추세 템플릿, 수축 2–6회 깊이 감소, 마지막 수축 거래량 고갈, 피벗 = 마지막 수축 고가, ATR 지그재그 피벗). 장중 레벨(세션 VWAP·σ, 발달 매물대, 시초 범위, M15 지그재그·BOS/CHoCH) 커널. 실차트 골든 | WP3 커널 |
 | WP5 | 02 | 장중 발굴 원천 확인(KIS 순위 API·수집기) → 스냅샷 lake 적재 → `INTRADAY_MOMENTUM_V1` + S11 패키지 + PM-MOM. 10-12 급등 13종목 재생 측정 | WP2 |
 | WP6 | c2 | PM-PULL·PM-BRK·PM-MOM 관리 변형(본절·트레일 TF·불타기 1회, 사다리 불변식 유지) | WP3 |
-| WP7 | 02 | L0 태그(W1 구조·국면·섹터 순위·폭)를 모든 결정 행에 기록 | WP4 |
-| WP8 | 2a | 플레이북별 진입 주문 형태(재시험 지정가·시장성 지정가 chase 상한)를 execd·모의 경로에 연결. 킬·중복·UNKNOWN 계약 유지 | WP3 |
+| WP7 | 02 | L0 태그(W1·D1 구조·국면·섹터 순위·폭) = candidate_tags 새 계열 `l0_context`. 게이트가 아니고, 자기 FDR 계열, 규칙 버전을 올린다. 트리거·no_trade 행은 태그를 복제하지 않고 후보 키로 조인한다(WP2 결정 필드) | 없음(CONFLUENCE 를 읽지 않음) |
+| WP8 | 2a | 플레이북별 진입 주문 형태를 execd·모의 경로에 연결한다(설계 메모 2a 10-12 23:4x). 새 주문 종류는 없다. 재시험 지정가와 시장성 지정가 모두 `OrderKind::Limit` 이다.<br>· 모든 ⌊…⌋ 는 그 가격대 **호가단위 내림**(`floor_to_tick`)이다.<br>· 매수 지정가 상한은 전일 종가 기준 가격제한(KR ±30 %)으로 클램프한다.<br>· 사이징은 그 최악 지정가로 한다(1R 초과 금지, 공장 계약).<br>· 시장성 지정가 미체결 잔량은 v0 에서 **N초 뒤 기존 취소 경로**로 정리한다(N = 10 s [U]). KIS IOC 지정가 코드는 문서와 모의 첫 주문으로 확인한 뒤 바꿀지 정한다.<br>· 재시험 지정가는 DAY + X 이탈 시 취소다.<br>· 같은 시나리오의 재시험 intent 는 앞 주문이 종결되기 전에는 만들지 않는다(rung 당 주문 하나).<br>· UNKNOWN 이면 재시험·불타기를 보류하고 기존 대조로만 푼다(재전송 0).<br>· 킬은 걸린 매수를 취소한다(KillRestingBuy). 시험 6건 | WP3 |
 | WP9 | 5a | 데스크 투영: 후보별 플레이북·무장·확인 조건 상태·지연·다음 판단을 못 받는 이유 | WP2 이후 차례로 |
 
 - WP 마다 사양 확인 → 코드 → 대상 시험 → 리드 슬롯 → 통합 순서로 간다. 컴파일과 시험 통과만으로 전략 의미가 맞다고 말하지 않는다. 명세 표와 대조한다.
@@ -85,6 +140,6 @@
 ## 7. 미확인 [U]
 
 - PB-MOM 장중 스냅샷 원천과 호출 예산(KIS 초당 한도·REST 페이서 8콜/초와의 공유).
-- US: WS 20종목 제한(결정 e). PB-* 는 US 에서 WS 밖 종목을 판단할 수 없다. 해법(실계좌 두 번째 키를 시세 전용으로 쓰기, 정민님 질문 10-12 22:0x)은 별도 결정이다.
+- US: WS 20종목 제한(결정 e). **결정됨 10-12 23:5x**: 실계좌 KIS 키 2개를 모두 시세·데이터 전용으로 쓴다(`KisQuoteOnlyConfig`·`KIS_QUOTE_*` 계열, 주문 능력 없음). 33 이 두 번째 키 WS 세션으로 구독 칸을 늘린다(SB-42).
 - CONFLUENCE 의 띠 병합 규칙(겹침 허용 폭 = ATR 배수)과 TF 근거 표기.
 - 확인 커널 수치(되찾기 버퍼·거래량 절정 분위).

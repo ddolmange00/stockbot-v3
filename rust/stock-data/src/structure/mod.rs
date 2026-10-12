@@ -30,6 +30,9 @@
 //! higher-timeframe periods, equal highs/lows, liquidity sweeps, non-backpaint
 //! trendline breaks), attached to the zones in a separate list.
 
+//! [`level_engine`] folds per-timeframe zones, profile, VWAP, prior-period and
+//! moving-average evidence into support/resistance bands (STR-32 §1-1).
+
 //! [`volume_profile`] is the volume-at-price kernel (STR-32 §1-1 E2) shared by
 //! the level engine's windows and the intraday developing profile.
 
@@ -38,6 +41,7 @@ pub mod breakout_geometry;
 pub mod cluster;
 pub mod fvg;
 pub mod key_levels;
+pub mod level_engine;
 pub mod level_map;
 pub mod market_structure;
 pub mod playbook_entry;

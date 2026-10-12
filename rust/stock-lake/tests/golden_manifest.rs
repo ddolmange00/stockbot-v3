@@ -604,6 +604,8 @@ fn the_symbol_master_dataset_is_registered() {
             "investor_flows",
             // Fact-checked verdicts on close-ratio breaks (owner 2026-10-10).
             "break_verdicts",
+            // STR-32 §1-1 E2: regular-session volume at price per ticker and session.
+            "volume_profiles",
             "quotes",
             // `stock_stream::vi`: the polled KRX VI state (STRATEGY.md §5-1 X-3).
             "vi_state",

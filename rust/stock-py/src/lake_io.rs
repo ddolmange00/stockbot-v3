@@ -23,9 +23,9 @@ use std::time::Duration;
 
 use arrow::array::{
     Array, ArrayRef, Date32Array, FixedSizeBinaryArray, Float64Array, Int32Array, Int64Array,
-    RecordBatch, StringArray, UInt8Array, UInt32Array,
+    ListArray, RecordBatch, StringArray, UInt8Array, UInt32Array,
 };
-use arrow::datatypes::{DataType, Schema};
+use arrow::datatypes::{DataType, Int64Type, Schema};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList};
@@ -1292,7 +1292,7 @@ fn symbol_issuer_instruments(
 /// 키가 행 id 하나인 것은 계약이다: `fact_id`·`event_id`·`action_row_id` 는 "source 신원 +
 /// revision" 으로 만들어진 **불변 행 식별자**라 정정판(revision+1)은 다른 행이고, 논리 신원으로
 /// 키를 잡으면 정정이 원본을 덮어쓴다.
-const CANONICAL_DATASETS: [(&str, &str, &str); 7] = [
+const CANONICAL_DATASETS: [(&str, &str, &str); 8] = [
     (
         domain_canonical::FUNDAMENTALS_DATASET,
         lake_schema::FUNDAMENTALS_V1,
@@ -1327,6 +1327,11 @@ const CANONICAL_DATASETS: [(&str, &str, &str); 7] = [
         domain_canonical::BREAK_VERDICTS_DATASET,
         lake_schema::BREAK_VERDICTS_V1,
         "verdict_id",
+    ),
+    (
+        domain_canonical::VOLUME_PROFILES_DATASET,
+        lake_schema::VOLUME_PROFILES_V1,
+        "profile_id",
     ),
 ];
 
@@ -1370,6 +1375,8 @@ enum ColumnValues {
     F64(Vec<Option<f64>>),
     Date(Vec<Option<i32>>),
     Digest(Vec<Option<Vec<u8>>>),
+    /// `List<Int64>` (`volume_profiles.volumes`): a Python `list` of `int`.
+    I64List(Vec<Option<Vec<i64>>>),
 }
 
 impl ColumnValues {
@@ -1383,6 +1390,9 @@ impl ColumnValues {
             DataType::Float64 => ColumnValues::F64(Vec::new()),
             DataType::Date32 => ColumnValues::Date(Vec::new()),
             DataType::FixedSizeBinary(DIGEST_BYTES) => ColumnValues::Digest(Vec::new()),
+            DataType::List(item) if item.data_type() == &DataType::Int64 => {
+                ColumnValues::I64List(Vec::new())
+            }
             other => {
                 return Err(PyRuntimeError::new_err(format!(
                     "{name} 열의 Arrow 타입 {other:?} 은 이 바인딩이 변환하지 못한다"
@@ -1434,6 +1444,23 @@ impl ColumnValues {
                     Some(decode_digest(&hex, index, name)?)
                 }
             }),
+            ColumnValues::I64List(values) => values.push(match value {
+                None => None,
+                Some(value) => {
+                    // Exactly a list: a str or a dict also iterates, and would become numbers.
+                    let list = value.cast::<PyList>().map_err(|_| {
+                        row_err(
+                            index,
+                            format!("{name} 가 list 가 아니다: {}", type_name(&value)),
+                        )
+                    })?;
+                    let mut out = Vec::with_capacity(list.len());
+                    for item in list.iter() {
+                        out.push(int_value(&item, index, name)?);
+                    }
+                    Some(out)
+                }
+            }),
         }
         Ok(())
     }
@@ -1454,6 +1481,13 @@ impl ColumnValues {
                 )
                 .map_err(|err| PyRuntimeError::new_err(format!("{name} 열 생성 실패: {err}")))?,
             ),
+            ColumnValues::I64List(values) => {
+                Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(
+                    values
+                        .into_iter()
+                        .map(|list| list.map(|items| items.into_iter().map(Some))),
+                ))
+            }
         })
     }
 }
@@ -1664,6 +1698,18 @@ fn batch_to_rows(py: Python<'_>, batch: &RecordBatch, out: &Bound<'_, PyList>) -
                     name,
                     encode_digest(downcast::<FixedSizeBinaryArray>(array, name)?.value(index)),
                 )?,
+                DataType::List(item) if item.data_type() == &DataType::Int64 => {
+                    let list = downcast::<ListArray>(array, name)?.value(index);
+                    let items = list.as_any().downcast_ref::<Int64Array>().ok_or_else(|| {
+                        PyRuntimeError::new_err(format!("{name} 열의 항목이 Int64 가 아니다"))
+                    })?;
+                    if items.null_count() > 0 {
+                        return Err(PyRuntimeError::new_err(format!(
+                            "{name}[{index}] 에 null 항목이 있다"
+                        )));
+                    }
+                    row.set_item(name, items.values().to_vec())?
+                }
                 other => {
                     return Err(PyRuntimeError::new_err(format!(
                         "{name} 열의 Arrow 타입 {other:?} 은 이 바인딩이 변환하지 못한다"
@@ -1755,9 +1801,19 @@ fn canonical_partition(
             })?;
             domain_lake::break_verdicts_partition(market_id, date_iso).map_err(arg_err)?
         }
+        domain_canonical::VOLUME_PROFILES_DATASET => {
+            let market_id = market_id.ok_or_else(|| {
+                PyValueError::new_err("volume_profiles 파티션에는 market 이 필요하다")
+            })?;
+            domain_lake::volume_profiles_partition(market_id, date_iso).map_err(arg_err)?
+        }
         other => {
             canonical_binding(other)?;
-            unreachable!("canonical_binding accepted an unhandled dataset")
+            // A canonical dataset without its arm here: an error, never a panic in the
+            // interpreter (tests/unit/test_canonical_partition_every_dataset.py walks them all).
+            return Err(PyValueError::new_err(format!(
+                "{other} 는 canonical dataset 인데 canonical_partition 에 파티션 규칙이 없다"
+            )));
         }
     };
     layout::from_domain_partition(dataset, &domain_path).map_err(lake_err)

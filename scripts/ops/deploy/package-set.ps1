@@ -70,11 +70,13 @@ function Get-PackageDeclarations([string]$Path) {
     }
 }
 
-# The capabilities the host derives - deploy.rs `plan` reads derive::DERIVED_CAPABILITIES, then derive_acc's - from the
+# The capabilities the host derives - deploy.rs `plan` reads derive::DERIVED_CAPABILITIES, then derive_acc's, then
+# derive_regime's - from the
 # release's own source, so a derived fact added later is followed; a source this cannot read stops the step.
 function Get-DerivedVocabulary([string]$Repo, [string]$Rev) {
     $vocabulary = New-Object System.Collections.Generic.List[string]
-    foreach ($file in @('rust/stock-host/src/composition/derive.rs', 'rust/stock-host/src/composition/derive_acc.rs')) {
+    foreach ($file in @('rust/stock-host/src/composition/derive.rs', 'rust/stock-host/src/composition/derive_acc.rs',
+                        'rust/stock-host/src/composition/derive_regime.rs')) {
         $src = Invoke-PackageSetNative 'git' @('-C', $Repo, 'show', "${Rev}:$file")
         if ($src.ExitCode -ne 0) { Fail "cannot read $file at ${Rev}: $($src.Text)" }
         $consts = @{}
@@ -99,7 +101,8 @@ function Get-DerivedVocabulary([string]$Repo, [string]$Rev) {
 # What deploy init binds for these declarations (deploy.rs `plan`): OHLCV.S1 always; OHLCV.M1 when the operator file
 # states it (the tiered tape); every other declared bar timeframe; OHLCV.D1 always (FEATURE.atr_14, read by the host's
 # discovery planner and position manager, is derived whatever the packages declare, and a derived fact needs the daily
-# feed); OHLCV.W1 when declared or STRUCTURE.ZONES is derived; every declared capability the host derives, in the
+# feed); OHLCV.W1 when declared or STRUCTURE.ZONES or STRUCTURE.CONFLUENCE is derived (both read the weekly lane);
+# every declared capability the host derives, in the
 # vocabulary's order. A declared capability the host does not produce (SECTOR_RS.MAP) is bound to nothing: deploy init
 # reports it and it takes no table.
 function Get-BoundCapabilities([string[]]$Declared, [string[]]$Derivable, [bool]$MinutesStated) {
@@ -116,7 +119,9 @@ function Get-BoundCapabilities([string[]]$Declared, [string[]]$Derivable, [bool]
         if ($bars -ccontains $tf) { $bound.Add("OHLCV.$tf") }
     }
     $bound.Add('OHLCV.D1')
-    if ($bars -ccontains 'W1' -or $derived -ccontains 'STRUCTURE.ZONES') { $bound.Add('OHLCV.W1') }
+    if ($bars -ccontains 'W1' -or $derived -ccontains 'STRUCTURE.ZONES' -or $derived -ccontains 'STRUCTURE.CONFLUENCE') {
+        $bound.Add('OHLCV.W1')
+    }
     foreach ($d in $derived) { $bound.Add($d) }
     return ,$bound
 }
@@ -130,6 +135,8 @@ function Get-BoundCapabilities([string[]]$Declared, [string[]]$Derivable, [bool]
 # (lead 97 2026-10-11: a comment of the operator file that is not the fact is not left).
 #   STRUCTURE.SETUPS (STR-31, plan/impl/STR-31-setups.md 1, "Clocks: as BREAKOUT"): host-derived from the daily lake
 #   once per completed D1 bar (composition/derive.rs), carried on the daily provider like STRUCTURE.BREAKOUT.
+#   STRUCTURE.CONFLUENCE (STR-32 1-1 L1): the level engine's bands, host-derived at each completed D1 bar and again at
+#   each completed H1 bar (composition/derive.rs), carried on the daily provider like STRUCTURE.ZONES.
 #   HIDDEN_GEM.GRADE (STRATEGY.md 3-2, composition/derive_acc.rs): ACC's grade, which S04 1.5.1 reads as its starter's
 #   source axis (optional, CONFIRMATORY: strategies/packages/S04_SWING_BREAKOUT/1.5.1/strategy.toml).
 function Get-CapabilityTemplates {
@@ -138,6 +145,21 @@ function Get-CapabilityTemplates {
     $templates = [ordered]@{}
     $templates['STRUCTURE.SETUPS'] = [pscustomobject]@{
         About = 'STRUCTURE.SETUPS (STR-31, plan/impl/STR-31-setups.md 1): the setup catalogue, host-derived from the daily lake once per completed D1 bar (composition/derive.rs), carried on the daily provider like the other host-derived daily facts.'
+        Keys  = @('provider = "LAKE_D1"') + $daily
+        Notes = @{}
+    }
+    $templates['STRUCTURE.CONFLUENCE'] = [pscustomobject]@{
+        About = 'STRUCTURE.CONFLUENCE (STR-32 1-1 L1): the level engine''s support/resistance bands around price, host-derived at each completed D1 bar and again with the H1 zones at each completed H1 bar (composition/derive.rs), carried on the daily provider like STRUCTURE.ZONES; display and ordering only until measured.'
+        Keys  = @('provider = "LAKE_D1"') + $daily
+        Notes = @{}
+    }
+    $templates['REGIME.COMPOSITE'] = [pscustomobject]@{
+        About = 'REGIME.COMPOSITE (STR-32 0-2 market axis): the market regime over the benchmark''s D1 lane (trend, posture, volatility, composite; composition/derive_regime.rs), carried on the daily provider like the other host-derived daily facts.'
+        Keys  = @('provider = "LAKE_D1"') + $daily
+        Notes = @{}
+    }
+    $templates['BREADTH.INTERNALS'] = [pscustomobject]@{
+        About = 'BREADTH.INTERNALS (STR-32 0-2 market axis): the market breadth over the deployment universe''s D1 lanes (A/D, MA 20/50/200, 52-week highs/lows; composition/derive_regime.rs), carried on the daily provider like the other host-derived daily facts.'
         Keys  = @('provider = "LAKE_D1"') + $daily
         Notes = @{}
     }

@@ -23,6 +23,7 @@
 //! | `STRUCTURE.BREAKOUT` | values `breakout_level`, `base_low` (only when the detection has one), `detected_at_ns`; code `breakout_detector`; flag `breakout_detected` | each completed `D1` bar, once the lane holds [`BREAKOUT_WARMUP`] bars |
 //! | `STRUCTURE.SETUPS` | flag `setups_judged`, value `setups_as_of`; judged: per candidate-shaped pair `<id>` (`setups::fact_id`) values `<id>__entry`, `<id>__invalidation`, `<id>__detected_at_ns`, flags `<id>__fired`, `<id>__bucket_ready`, `<id>__proximity_ok`; not judged: code `setups_unjudged` | each completed `D1` bar, once the store holds [`SETUPS_WARMUP`] of the instrument's daily bars |
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
+//! | `STRUCTURE.CONFLUENCE` | value `conf_anchor`; per band below the anchor, nearest first, `sup<k>_lo`, `sup<k>_hi`, `sup<k>_strength`, `sup<k>_evidence_n`, codes `sup<k>_state`, `sup<k>_tfs`, `sup<k>_kinds` (k = 1..[`CONF_BANDS_PER_SIDE`]); the same `res<k>_*` above it and `in_*` for the strongest band holding it; codes `conf_width`, `conf_rule`, `conf_sources`, `vp_evidence` | each completed `D1` bar, and again with the `H1` and `M15` zones on each completed `M15` or `H1` bar |
 //! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `rvol_baseline_basis`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
 //! | `BENCHMARK.MA50_MA200` | see `derive_acc.rs` (the ACCUMULATE market-direction gate over the market benchmark's `D1` bars) | each new benchmark bar, for every instrument of its market; a benchmark's own views derive none of the rows above |
 //! | `HIDDEN_GEM.GRADE` | see `derive_acc.rs` (the §3-2 grade: ①–③ over the admissible `acc_inputs.v1` snapshot, `acc_inputs.rs`; ④ over the instrument's `D1` bars) | each new admissible snapshot or market-local date, for every instrument of its market; each new latest `D1` bar of the instrument |
@@ -102,6 +103,32 @@
 //!   `zone_lo`/`zone_hi`/`zone_role` only when a support zone lies below it, so
 //!   an absent zone reads as missing, never as the previous one. `zone_role`
 //!   is the kernel's own role label, verbatim.
+//! * **Confluence** (STR-32 §1-1 L1). At each completed day `D` the level
+//!   engine's daily evidence (`level_engine::daily_evidence`: the W1 zones of
+//!   the same completed weeks as the zones read, the D1 zones of the lane,
+//!   the prior-period levels and the moving averages) is folded
+//!   (`level_engine::build_bands`, [`BandWidth::SINGLE`]) around the day's
+//!   close with `ATR(14)` and the market tick there; on each completed `M15`
+//!   or `H1` bar the same evidence plus the zones of the store's `H1` and
+//!   `M15` lanes through that bar's end — the `M15` lane is kept for the HOT
+//!   names the tape covers; from the daily lane's first bar on, so no bar
+//!   before the lane's last price cut — is folded again around the bar's
+//!   close (a view carrying both, around the `M15` bar's). The
+//!   fact lists the [`CONF_BANDS_PER_SIDE`] nearest bands on each side and
+//!   the strongest one holding the anchor; a band that does not exist has no
+//!   keys. The strength is the kernel's preregistered product, display and
+//!   ordering only. The session profiles (`vp_evidence` = `NOT_READY`) and
+//!   the anchored VWAP are not read yet (`conf_sources` names what was;
+//!   `vp_evidence_cause` says why). The same fact carries the day's trend
+//!   quality (STR-32 §0-2 PB-PULL): the D1 and W1 swing structures
+//!   (`trend_d1`, `trend_w1`, or how many pivots short), each moving
+//!   average's slope (`trend_slope_*`, ppm) and their preregistered mean
+//!   (`trend_quality`, `level_engine::trend_quality`). A history short of the full evidence
+//!   says how short (`conf_history`), and every input lane with a bar that
+//!   is not `HEALTHY` is named with its latest such bar (`conf_degraded`) —
+//!   the cause, never a blanket "unknown" (owner 2026-10-13 04:1x). An
+//!   anchor with no market tick (a non-positive close)
+//!   publishes nothing.
 //!
 //! ## The price basis
 //!
@@ -275,7 +302,11 @@ use stock_data::structure::breakout::{
 use stock_data::structure::key_levels::{
     KeyLevelInputs, MA_LEVEL_PERIODS, WEEKLY_MIN_WEEKS, build_key_levels,
 };
-use stock_data::structure::{KeyLevels, nearest_support_zone};
+use stock_data::structure::level_engine::{
+    self, Band, BandSet, BandWidth, Evidence, EvidenceKind, TfStructure, TrendQuality,
+};
+use stock_data::structure::{KeyLevels, PivotTimeframe, nearest_support_zone};
+use stock_data::tick::tick_size;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Money, Price, RoundMode};
@@ -295,6 +326,7 @@ use super::derive_acc::{
     self, BenchmarkGate, GradeRoutes, HiddenGemGrade, TradingDayAxis, TrancheSchedule,
 };
 use super::derive_basis::{BasisSeries, PriceBasisBook};
+use super::derive_regime::{self, MarketRegime};
 use super::{CompositionError, Result, RuntimeComposition, TruthView};
 
 mod intraday_checkpoint;
@@ -315,16 +347,19 @@ pub const SESSION_ACTIVITY: &str = "SESSION.ACTIVITY";
 /// The scan setups that are candidate-shaped on the instrument's latest day
 /// (STR-31, `plan/impl/STR-31-setups.md` §1).
 pub const SETUPS: &str = "STRUCTURE.SETUPS";
+/// The level engine's support/resistance bands around price (STR-32 §1-1).
+pub const CONFLUENCE: &str = "STRUCTURE.CONFLUENCE";
 
 /// Every capability this module derives — what a composition declares with
 /// `RuntimeComposition::with_derived_facts` (a subset of it, per market).
-pub const DERIVED_CAPABILITIES: [&str; 6] = [
+pub const DERIVED_CAPABILITIES: [&str; 7] = [
     ATR_14,
     AVG_VOLUME_20,
     BREAKOUT,
     ZONES,
     SESSION_ACTIVITY,
     SETUPS,
+    CONFLUENCE,
 ];
 
 /// Identity of the actual admitted whole-bar input window, including revisions.
@@ -387,6 +422,74 @@ pub const ZONE_LO: &str = "zone_lo";
 pub const ZONE_HI: &str = "zone_hi";
 /// `STRUCTURE.ZONES` code: the zone's role label.
 pub const ZONE_ROLE: &str = "zone_role";
+/// `STRUCTURE.CONFLUENCE`: the price the bands are judged against.
+pub const CONF_ANCHOR: &str = "conf_anchor";
+/// `STRUCTURE.CONFLUENCE`: the band width mode (`BandWidth::code`).
+pub const CONF_WIDTH: &str = "conf_width";
+/// `STRUCTURE.CONFLUENCE`: the kernel's rule label.
+pub const CONF_RULE: &str = "conf_rule";
+/// `STRUCTURE.CONFLUENCE`: the evidence families folded, comma-separated.
+pub const CONF_SOURCES: &str = "conf_sources";
+/// `STRUCTURE.CONFLUENCE`: whether the session volume profiles were read.
+pub const VP_EVIDENCE: &str = "vp_evidence";
+/// `vp_evidence` until the stored session profiles are read.
+pub const VP_NOT_READY: &str = "NOT_READY";
+/// `STRUCTURE.CONFLUENCE`: why `vp_evidence` is not ready (owner 2026-10-13
+/// 04:1x: no blanket "unknown", the exact cause).
+pub const VP_EVIDENCE_CAUSE: &str = "vp_evidence_cause";
+/// `vp_evidence_cause` while the session profiles are not read.
+pub const VP_NOT_READY_CAUSE: &str = "volume_profiles.v1 미설치 · 세션 매물대 백필 대기 \
+     (scripts/ops/build_session_profiles.py, 리드 1회성 lake 작업)";
+/// `STRUCTURE.CONFLUENCE`: the history still short of the full evidence
+/// (`일봉 129/252 · 주봉 26/35`), absent once both are full.
+pub const CONF_HISTORY: &str = "conf_history";
+/// `STRUCTURE.CONFLUENCE`: each input lane with a bar that is not `HEALTHY`
+/// (`D1 DEGRADED ×1 (최근 2026-10-08)`), `; `-joined, absent when none.
+pub const CONF_DEGRADED: &str = "conf_degraded";
+/// `STRUCTURE.CONFLUENCE`: trend quality (STR-32 §0-2 PB-PULL) in [0, 1],
+/// scale 3 — `level_engine::trend_quality`; absent when no component is.
+pub const TREND_QUALITY: &str = "trend_quality";
+/// `STRUCTURE.CONFLUENCE`: the D1 swing structure (`HH_HL` …), or how many
+/// pivots it is short of one.
+pub const TREND_D1: &str = "trend_d1";
+/// `STRUCTURE.CONFLUENCE`: the W1 swing structure, as [`TREND_D1`].
+pub const TREND_W1: &str = "trend_w1";
+
+/// The key of a moving average's slope (ppm over five bars): `D1:EMA21` →
+/// `trend_slope_d1_ema21`.
+pub fn trend_slope_key(label: &str) -> String {
+    format!(
+        "trend_slope_{}",
+        label.to_ascii_lowercase().replace(':', "_")
+    )
+}
+
+/// A timeframe's [`TREND_D1`]/[`TREND_W1`] code.
+pub fn trend_structure_code(structure: &TfStructure) -> String {
+    match structure.structure {
+        Some(known) => known.code().to_owned(),
+        None => format!(
+            "피벗 부족: 고점 {}/2 · 저점 {}/2",
+            structure.highs, structure.lows
+        ),
+    }
+}
+
+/// Daily bars the full evidence reads: the 52-week high.
+pub const CONF_D1_FULL: usize = level_engine::BARS_52W;
+/// Weekly bars the full evidence reads: the 30-week average and its slope.
+pub const CONF_W1_FULL: usize = 30 + level_engine::MA_SLOPE_BARS;
+/// Bands listed on each side of the anchor.
+pub const CONF_BANDS_PER_SIDE: usize = 5;
+/// Scale of a band's `_strength` value.
+pub const CONF_STRENGTH_SCALE: u8 = 3;
+/// Prefix of the strongest band holding the anchor.
+pub const CONF_INSIDE: &str = "in";
+
+/// The key of `field` of the band named `prefix` (`sup1`, `res3`, `in`).
+pub fn conf_key(prefix: &str, field: &str) -> String {
+    format!("{prefix}_{field}")
+}
 /// `SESSION.ACTIVITY` value: the RVOL pace (scale 4).
 pub const TICK_RVOL: &str = "tick_rvol";
 /// `SESSION.ACTIVITY` code: `CONFIRMED` | `SOFT_ZONE` | `WEAK`.
@@ -458,6 +561,7 @@ const PRINTS: &str = "OHLCV.S1";
 /// A minute tape's completed bars (`lake_tail.rs`, "The minute tape").
 const MINUTES: &str = "OHLCV.M1";
 const HOURS: &str = "OHLCV.H1";
+const QUARTERS: &str = "OHLCV.M15";
 
 /// The money scale a market's session turnover and X-1 floor are published
 /// at: KRW is whole won (KRX `ACC_TRDVAL`, `python/stockbot_io/README.md`),
@@ -598,6 +702,8 @@ pub struct Derivation {
     axis: TradingDayAxis,
     /// The weekly tranche schedule (`derive_acc.rs`).
     schedule: TrancheSchedule,
+    /// The market regime and breadth (`derive_regime.rs`).
+    regime: MarketRegime,
     /// What each instrument's session is measured against, by instrument and
     /// session date ([`Derivation::set_session_inputs`]).
     inputs: BTreeMap<(String, chrono::NaiveDate), SessionInputs>,
@@ -624,6 +730,8 @@ struct Instrument {
     last_print: Option<(i64, u32)>,
     /// `(occurred, revision)` of the latest `H1` bar taken.
     last_hour: Option<(i64, u32)>,
+    /// The daily evidence an `H1` bar re-folds (`STRUCTURE.CONFLUENCE`).
+    confluence: Option<Confluence>,
     /// The fact last published per capability.
     published: BTreeMap<&'static str, NormalizedFact>,
 }
@@ -636,9 +744,29 @@ impl Instrument {
             session: None,
             last_print: None,
             last_hour: None,
+            confluence: None,
             published: BTreeMap::new(),
         }
     }
+}
+
+/// What one completed daily bar gave the level engine: the evidence an `H1`
+/// bar folds again with its own zones.
+#[derive(Clone, Debug)]
+struct Confluence {
+    /// The W1/D1 evidence (`level_engine::daily_evidence`).
+    evidence: Vec<Evidence>,
+    /// The daily `ATR(14)` the bands are measured in.
+    atr: AtrValue,
+    /// Start of the daily lane's first bar: an `H1` bar before it lies
+    /// before the lane's last price cut.
+    lane_from_ns: i64,
+    /// `conf_history`, when the lanes are short of the full evidence.
+    history: Option<String>,
+    /// The daily and weekly lanes' `conf_degraded` causes.
+    degraded: Vec<String>,
+    /// The day's trend quality.
+    trend: TrendQuality,
 }
 
 /// What one completed daily bar gave: the levels an `H1` bar re-anchors.
@@ -778,6 +906,7 @@ impl Derivation {
             let capability = DERIVED_CAPABILITIES
                 .into_iter()
                 .chain(derive_acc::DERIVED_CAPABILITIES)
+                .chain(derive_regime::DERIVED_CAPABILITIES)
                 .find(|known| *known == declared.capability.as_str())
                 .ok_or_else(|| {
                     contract(format!(
@@ -832,6 +961,26 @@ impl Derivation {
                 )));
             }
         }
+        if declares(derive_regime::REGIME) {
+            daily_need = daily_need.max(stock_data::regime::MIN_TREND_BARS);
+        }
+        if declares(derive_regime::BREADTH) {
+            // The 252-session new highs and lows, judged on one more.
+            daily_need = daily_need.max(253);
+        }
+        if declares(CONFLUENCE) {
+            // The 52-week high and the 200-day average are evidence; a store
+            // that keeps fewer bars would never list them.
+            daily_need = daily_need.max(level_engine::BARS_52W).max(ATR_PERIOD + 1);
+            if bars
+                .capacity(Timeframe::W1)
+                .is_none_or(|held| held < WEEKLY_MIN_WEEKS)
+            {
+                return Err(contract(format!(
+                    "{CONFLUENCE} reads weekly zones: the bar store must keep at least                      {WEEKLY_MIN_WEEKS} W1 bars"
+                )));
+            }
+        }
         if daily_need > 0
             && bars
                 .capacity(Timeframe::D1)
@@ -862,6 +1011,7 @@ impl Derivation {
             grade: HiddenGemGrade::default(),
             axis: TradingDayAxis::default(),
             schedule: TrancheSchedule::default(),
+            regime: MarketRegime::default(),
             inputs: BTreeMap::new(),
         })
     }
@@ -1060,7 +1210,21 @@ impl Derivation {
             .map(|(market, _)| *market)
             .collect();
         self.benchmark = BenchmarkGate::new(&routed, benchmarks)?;
+        let regime_routed = self
+            .routes
+            .keys()
+            .filter(|(_, capability)| derive_regime::DERIVED_CAPABILITIES.contains(capability))
+            .map(|(market, _)| *market)
+            .collect();
+        self.regime = MarketRegime::new(&regime_routed, benchmarks)?;
         Ok(self)
+    }
+
+    /// The universe each market's `BREADTH.INTERNALS` reads (`derive_regime.rs`):
+    /// the deployment's daily instruments; the benchmark is left out.
+    pub fn with_regime_universe(mut self, universe: &[(MarketId, BTreeSet<String>)]) -> Self {
+        self.regime.set_universe(universe);
+        self
     }
 
     fn route(&self, market: MarketId, capability: &'static str) -> Option<&(String, ProviderId)> {
@@ -1177,6 +1341,7 @@ impl Derivation {
             self.prints(&mut state, view, &mut out)?;
             self.daily(&mut state, view, bars, basis, &mut out)?;
             self.hour(&mut state, view, &mut out)?;
+            self.intraday_confluence(&mut state, view, bars, &mut out)?;
         }
         let (gate, gate_step) = self.benchmark.on_view(
             view,
@@ -1214,6 +1379,15 @@ impl Derivation {
             consumer,
         )?;
         out.extend(axis);
+        let (regime, regime_step) = self.regime.on_view(
+            view,
+            bars,
+            (
+                self.route(view.market, derive_regime::REGIME),
+                self.route(view.market, derive_regime::BREADTH),
+            ),
+        )?;
+        out.extend(regime);
         let (remeasured, passed) = self.remeasure(view, &mut state, &mut out)?;
         for (instrument, fact) in remeasured {
             if let Some(held) = self.instruments.get_mut(&instrument) {
@@ -1228,6 +1402,7 @@ impl Derivation {
         self.grade.commit(grade_step);
         self.schedule.commit(schedule_step);
         self.axis.commit(axis_step);
+        self.regime.commit(regime_step);
         Ok(out)
     }
 
@@ -1379,7 +1554,7 @@ impl Derivation {
         out: &mut Vec<NormalizedFact>,
     ) -> Result<()> {
         let market = view.market;
-        let wanted = [ATR_14, AVG_VOLUME_20, BREAKOUT, ZONES, SETUPS]
+        let wanted = [ATR_14, AVG_VOLUME_20, BREAKOUT, ZONES, SETUPS, CONFLUENCE]
             .into_iter()
             .any(|capability| self.route(market, capability).is_some());
         if !wanted {
@@ -1415,7 +1590,7 @@ impl Derivation {
             },
             forward.map_or(0, forward_key),
         );
-        if state.daily.is_some_and(|daily| daily.key == key)
+        if state.daily.as_ref().is_some_and(|daily| daily.key == key)
             || provenance.ingested_at_ns > view.decision_at_ns
         {
             return Ok(());
@@ -1560,8 +1735,12 @@ impl Derivation {
             }
         }
         let mut levels = None;
+        let mut confluence = None;
+        let mut weekly_cause = None;
         let mut zones_quality = quality;
-        if self.route(market, ZONES).is_some()
+        let zones_routed = self.route(market, ZONES).is_some();
+        let confluence_routed = self.route(market, CONFLUENCE).is_some();
+        if (zones_routed || confluence_routed)
             && let Some(atr) = atr
         {
             let week = session_interval(
@@ -1582,6 +1761,7 @@ impl Derivation {
                     zones_available = zones_available.max(inputs.available_at_ns);
                     zones_quality = worse_of(zones_quality, inputs.quality);
                 }
+                weekly_cause = quality_cause(bars, instrument, market, Timeframe::W1, 0..before);
                 let weekly_inputs = bars
                     .input_digest(instrument, Timeframe::W1, 0..before)
                     .unwrap_or_else(|| super::identity::input_digest("W1", []));
@@ -1598,32 +1778,74 @@ impl Derivation {
                 // The view is on the basis of its last bar: its close is the
                 // stored close of a print (`DailyLane`).
                 let close = lane.last().map_or(latest.bar.close(), Bar::close);
-                let key_levels = build_key_levels(
-                    &KeyLevelInputs {
-                        d1: lane,
-                        w1: &weeks,
-                        price: close,
-                        atr: Some(atr),
-                        detections: &today,
-                    },
-                    None,
-                )?;
-                if let Some(fact) = self.zones(
-                    instrument,
-                    market,
-                    (&key_levels, atr),
-                    close,
-                    (clocks.0, zones_available, clocks.2),
-                    zones_quality,
-                )? {
-                    publish(state, ZONES, with_bar_inputs(fact, zone_inputs), out)?;
+                if zones_routed {
+                    let key_levels = build_key_levels(
+                        &KeyLevelInputs {
+                            d1: lane,
+                            w1: &weeks,
+                            price: close,
+                            atr: Some(atr),
+                            detections: &today,
+                        },
+                        None,
+                    )?;
+                    if let Some(fact) = self.zones(
+                        instrument,
+                        market,
+                        (&key_levels, atr),
+                        close,
+                        (clocks.0, zones_available, clocks.2),
+                        zones_quality,
+                    )? {
+                        publish(state, ZONES, with_bar_inputs(fact, zone_inputs), out)?;
+                    }
+                    levels = Some((atr, key_levels));
                 }
-                levels = Some((atr, key_levels));
+                if confluence_routed {
+                    let mut short = Vec::new();
+                    if lane.len() < CONF_D1_FULL {
+                        short.push(format!("일봉 {}/{CONF_D1_FULL}", lane.len()));
+                    }
+                    if weeks.len() < CONF_W1_FULL {
+                        short.push(format!("주봉 {}/{CONF_W1_FULL}", weeks.len()));
+                    }
+                    let evidence = level_engine::daily_evidence(market, lane, &weeks, atr)?;
+                    let trend = level_engine::trend_quality(lane, &weeks, &evidence)?;
+                    let held = Confluence {
+                        evidence,
+                        atr,
+                        lane_from_ns: lane.first().map_or(latest.bar.ts_ns(), Bar::ts_ns),
+                        history: (!short.is_empty()).then(|| short.join(" · ")),
+                        degraded: quality_cause(
+                            bars,
+                            instrument,
+                            market,
+                            Timeframe::D1,
+                            daily.from..end,
+                        )
+                        .into_iter()
+                        .chain(weekly_cause.take())
+                        .collect(),
+                        trend,
+                    };
+                    if let Some(fact) = self.confluence(
+                        instrument,
+                        market,
+                        (&held, &[], &held.degraded),
+                        close,
+                        (clocks.0, zones_available, clocks.2),
+                        zones_quality,
+                    )? {
+                        publish(state, CONFLUENCE, with_bar_inputs(fact, zone_inputs), out)?;
+                    }
+                    confluence = Some(held);
+                }
             }
         }
         provenance.available_at_ns = zones_available;
         provenance.quality = zones_quality;
         state.last_hour = None;
+        state.confluence = confluence;
         state.daily = Some(Daily {
             key,
             provenance,
@@ -1653,6 +1875,50 @@ impl Derivation {
                 .code(ZONE_ROLE, zone.role.label());
         }
         Ok(self.fact(ZONES, instrument, market, clocks, quality, datum))
+    }
+
+    /// The bands around `anchor` of the held daily evidence and `extra` (an
+    /// hour's zones), on the daily evidence's scale. `None` without a route or
+    /// without a market tick at `anchor`.
+    fn confluence(
+        &self,
+        instrument: &str,
+        market: MarketId,
+        evidence: (&Confluence, &[Evidence], &[String]),
+        anchor: Price,
+        clocks: (i64, i64, i64),
+        quality: Quality,
+    ) -> Result<Option<NormalizedFact>> {
+        let (held, extra, degraded) = evidence;
+        // A non-positive anchor has no tick: no bands, not a refused view.
+        let Ok(tick) = tick_size(market, anchor) else {
+            return Ok(None);
+        };
+        let folded: Vec<Evidence> = held.evidence.iter().chain(extra).cloned().collect();
+        let set = level_engine::build_bands(anchor, held.atr, tick, &folded, BandWidth::SINGLE)?;
+        let mut datum = confluence_datum(&set, &folded)?;
+        if let Some(history) = &held.history {
+            datum = datum.code(CONF_HISTORY, history);
+        }
+        if !degraded.is_empty() {
+            datum = datum.code(CONF_DEGRADED, &degraded.join("; "));
+        }
+        datum = datum
+            .code(TREND_D1, &trend_structure_code(&held.trend.d1))
+            .code(TREND_W1, &trend_structure_code(&held.trend.w1));
+        for (label, ppm) in &held.trend.slopes {
+            datum = datum.value(&trend_slope_key(label), fixed(*ppm, 0)?);
+        }
+        if let Some(quality) = held.trend.quality {
+            datum = datum.value(
+                TREND_QUALITY,
+                fixed(
+                    (quality * 1000.0).round_ties_even() as i64,
+                    CONF_STRENGTH_SCALE,
+                )?,
+            );
+        }
+        Ok(self.fact(CONFLUENCE, instrument, market, clocks, quality, datum))
     }
 
     /// A completed `H1` bar → the zones against its close (module doc).
@@ -1735,6 +2001,127 @@ impl Derivation {
             publish(state, ZONES, with_bar_inputs(fact, read_set), out)?;
         }
         Ok(())
+    }
+
+    /// A completed `M15` or `H1` bar → the confluence bands against its close
+    /// (module doc, "Confluence"): the day's evidence and the zones of the
+    /// store's `H1` and `M15` lanes through the bar's end. A view carrying
+    /// both is judged on its `M15` bar. A bar older than the fact last
+    /// published, or an unchanged result, is not news (`publish`); the bar
+    /// ending at the day's own close re-judges it as its next revision.
+    fn intraday_confluence(
+        &self,
+        state: &mut Instrument,
+        view: &TruthView,
+        bars: &BarStore,
+        out: &mut Vec<NormalizedFact>,
+    ) -> Result<()> {
+        if self.route(view.market, CONFLUENCE).is_none() {
+            return Ok(());
+        }
+        let Some((code, bar)) = [QUARTERS, HOURS].into_iter().find_map(|code| {
+            view.facts
+                .get(&CapabilityId(code.to_string()))
+                .map(|bar| (code, bar))
+        }) else {
+            return Ok(());
+        };
+        if !matches!(bar.quality, Quality::Healthy | Quality::Degraded) {
+            return Ok(());
+        }
+        let (Some(daily), Some(held)) = (state.daily, &state.confluence) else {
+            return Ok(());
+        };
+        // As the zones (`hour`): a bar of a session from an ex-date on is not
+        // on the day's basis.
+        if daily
+            .next_rebase
+            .is_some_and(|ex| local_date(view.market, bar.occurred_at_ns.saturating_sub(1)) >= ex)
+        {
+            return Ok(());
+        }
+        let scale = held.atr.price_scale();
+        let close = bar
+            .values
+            .get("close")
+            .ok_or_else(|| {
+                contract(format!(
+                    "the {code} bar of {} has no close",
+                    view.instrument
+                ))
+            })?
+            .normalize_to(scale)
+            .map_err(|error| {
+                contract(format!(
+                    "the {code} close of {} is off the daily grid: {error}",
+                    view.instrument
+                ))
+            })?;
+        let mut clocks = (
+            bar.occurred_at_ns,
+            bar.available_at_ns.max(daily.provenance.available_at_ns),
+            view.decision_at_ns,
+        );
+        let mut quality = worse_of(bar.quality, daily.provenance.quality);
+        let mut lineage = vec![daily.zone_inputs, super::identity::fact_digest(bar)];
+        let mut extra = Vec::new();
+        let mut degraded = held.degraded.clone();
+        if bar.quality != Quality::Healthy {
+            let at = local_datetime(bar.occurred_at_ns, market_tz(view.market));
+            degraded.push(format!(
+                "{code} {} (이 봉 {})",
+                bar.quality.code(),
+                at.format("%Y-%m-%d %H:%M")
+            ));
+        }
+        for (pivot, timeframe) in [
+            (PivotTimeframe::H1, Timeframe::H1),
+            (PivotTimeframe::M15, Timeframe::M15),
+        ] {
+            // The lane's bars that ended by the bar's end, from the daily
+            // lane's first bar on; a lane the store does not keep adds none.
+            let lane = held_bars(bars, &view.instrument, timeframe)?;
+            let end = bars
+                .completed(&view.instrument, timeframe)
+                .take_while(|done| done.provenance.occurred_at_ns <= bar.occurred_at_ns)
+                .count();
+            let from = lane[..end].partition_point(|kept| kept.ts_ns() < held.lane_from_ns);
+            if from >= end {
+                continue;
+            }
+            let (Some(inputs), Some(digest)) = (
+                bars.input_window(&view.instrument, timeframe, from..end),
+                bars.input_digest(&view.instrument, timeframe, from..end),
+            ) else {
+                continue;
+            };
+            for evidence in level_engine::tf_zone_evidence(pivot, &lane[from..end])? {
+                extra.push(on_scale_outward(evidence, scale)?);
+            }
+            clocks.1 = clocks.1.max(inputs.available_at_ns);
+            quality = worse_of(quality, inputs.quality);
+            lineage.push(digest);
+            degraded.extend(quality_cause(
+                bars,
+                &view.instrument,
+                view.market,
+                timeframe,
+                from..end,
+            ));
+        }
+        let read_set = super::identity::input_digest("CONFLUENCE.INTRADAY", lineage);
+        let Some(fact) = self.confluence(
+            &view.instrument,
+            view.market,
+            (held, &extra, &degraded),
+            close,
+            clocks,
+            quality,
+        )?
+        else {
+            return Ok(());
+        };
+        publish(state, CONFLUENCE, with_bar_inputs(fact, read_set), out)
     }
 
     /// The `M15` re-measurement (module doc): for each market whose latest
@@ -1856,6 +2243,162 @@ pub(super) fn with_bar_inputs(mut fact: NormalizedFact, digest: [u8; 32]) -> Nor
     fact.codes
         .insert(BAR_INPUT_VERSION.into(), BAR_READ_SET_V1.into());
     fact
+}
+
+/// The `STRUCTURE.CONFLUENCE` datum of `set`, folded from `evidence` (module
+/// doc, "Confluence").
+fn confluence_datum(set: &BandSet, evidence: &[Evidence]) -> Result<Datum> {
+    let mut datum = Datum::default()
+        .value(CONF_ANCHOR, set.price)
+        .code(CONF_WIDTH, set.width.code())
+        .code(CONF_RULE, set.rule)
+        .code(CONF_SOURCES, &conf_sources(evidence))
+        .code(VP_EVIDENCE, VP_NOT_READY)
+        .code(VP_EVIDENCE_CAUSE, VP_NOT_READY_CAUSE);
+    for (k, band) in set
+        .supports_nearest()
+        .into_iter()
+        .take(CONF_BANDS_PER_SIDE)
+        .enumerate()
+    {
+        datum = band_keys(datum, &format!("sup{}", k + 1), band)?;
+    }
+    for (k, band) in set
+        .resistances_nearest()
+        .into_iter()
+        .take(CONF_BANDS_PER_SIDE)
+        .enumerate()
+    {
+        datum = band_keys(datum, &format!("res{}", k + 1), band)?;
+    }
+    // `inside` is strongest first.
+    if let Some(band) = set.inside.first() {
+        datum = band_keys(datum, CONF_INSIDE, band)?;
+    }
+    Ok(datum)
+}
+
+/// One band's keys under `prefix`.
+fn band_keys(datum: Datum, prefix: &str, band: &Band) -> Result<Datum> {
+    let unit = 10f64.powi(i32::from(CONF_STRENGTH_SCALE));
+    let strength = (band.strength * unit).round_ties_even();
+    if !strength.is_finite() || strength.abs() >= i64::MAX as f64 {
+        return Err(contract(format!(
+            "a confluence band's strength {} is not a number",
+            band.strength
+        )));
+    }
+    let tfs: Vec<&str> = band.tfs.iter().map(|tf| tf.code()).collect();
+    let kinds: BTreeSet<EvidenceKind> = band.evidence.iter().map(|e| e.kind).collect();
+    let kinds: Vec<&str> = kinds.into_iter().map(EvidenceKind::code).collect();
+    let count = i64::try_from(band.evidence.len())
+        .map_err(|_| contract("a confluence band's evidence count overflows"))?;
+    Ok(datum
+        .value(&conf_key(prefix, "lo"), band.lo)
+        .value(&conf_key(prefix, "hi"), band.hi)
+        .value(
+            &conf_key(prefix, "strength"),
+            fixed(strength as i64, CONF_STRENGTH_SCALE)?,
+        )
+        .value(&conf_key(prefix, "evidence_n"), fixed(count, 0)?)
+        .code(&conf_key(prefix, "state"), band.state.code())
+        .code(&conf_key(prefix, "tfs"), &tfs.join("+"))
+        .code(&conf_key(prefix, "kinds"), &kinds.join("+")))
+}
+
+/// The bars of `range` on `timeframe` that are not `HEALTHY`, as one
+/// `conf_degraded` cause — the timeframe, the worst quality, how many and the
+/// latest one's end (market-local) — or `None` when all are healthy.
+fn quality_cause(
+    bars: &BarStore,
+    instrument: &str,
+    market: MarketId,
+    timeframe: Timeframe,
+    range: std::ops::Range<usize>,
+) -> Option<String> {
+    let mut count = 0_usize;
+    let mut worst = Quality::Healthy;
+    let mut latest = None;
+    for done in bars
+        .completed(instrument, timeframe)
+        .skip(range.start)
+        .take(range.len())
+    {
+        if done.provenance.quality != Quality::Healthy {
+            count += 1;
+            worst = worse_of(worst, done.provenance.quality);
+            latest = Some(done.provenance.occurred_at_ns);
+        }
+    }
+    let at = local_datetime(latest?, market_tz(market));
+    let when = match timeframe {
+        Timeframe::D1 | Timeframe::W1 => at.format("%Y-%m-%d").to_string(),
+        _ => at.format("%Y-%m-%d %H:%M").to_string(),
+    };
+    Some(format!(
+        "{} {} ×{count} (최근 {when})",
+        timeframe.code(),
+        worst.code()
+    ))
+}
+
+/// The evidence families folded, in a fixed order (`NONE` for none).
+fn conf_sources(evidence: &[Evidence]) -> String {
+    let family = |kind: EvidenceKind| match kind {
+        EvidenceKind::Zone => "ZONE",
+        EvidenceKind::PriorHigh
+        | EvidenceKind::PriorLow
+        | EvidenceKind::PriorClose
+        | EvidenceKind::GapEdge
+        | EvidenceKind::High52w
+        | EvidenceKind::HighAllTime => "PERIOD",
+        EvidenceKind::MovingAverage => "MA",
+        EvidenceKind::Poc
+        | EvidenceKind::Vah
+        | EvidenceKind::Val
+        | EvidenceKind::Hvn
+        | EvidenceKind::Lvn => "VP",
+        EvidenceKind::AnchoredVwap => "AVWAP",
+    };
+    let present: BTreeSet<&str> = evidence.iter().map(|e| family(e.kind)).collect();
+    let sources: Vec<&str> = ["ZONE", "PERIOD", "MA", "VP", "AVWAP"]
+        .into_iter()
+        .filter(|name| present.contains(name))
+        .collect();
+    if sources.is_empty() {
+        "NONE".to_owned()
+    } else {
+        sources.join(",")
+    }
+}
+
+/// `evidence` on `scale`: a finer box is widened outward to the coarser grid
+/// (`lo` down, `hi` up — less than one unit of `scale`), a coarser one is
+/// re-expressed exactly.
+fn on_scale_outward(mut evidence: Evidence, scale: u8) -> Result<Evidence> {
+    let from = evidence.lo.scale();
+    if from == scale && evidence.hi.scale() == scale {
+        return Ok(evidence);
+    }
+    let rescale = |price: Price, up: bool| -> Result<Price> {
+        if price.scale() <= scale {
+            return price
+                .normalize_to(scale)
+                .map_err(|error| contract(format!("an H1 zone edge: {error}")));
+        }
+        let factor = 10i64
+            .checked_pow(u32::from(price.scale() - scale))
+            .ok_or_else(|| contract("an H1 zone edge's scale overflows"))?;
+        let raw = if up {
+            price.raw().div_euclid(factor) + i64::from(price.raw().rem_euclid(factor) != 0)
+        } else {
+            price.raw().div_euclid(factor)
+        };
+        fixed(raw, scale)
+    };
+    evidence.lo = rescale(evidence.lo, false)?;
+    evidence.hi = rescale(evidence.hi, true)?;
+    Ok(evidence)
 }
 
 /// Stamps and records `fact`, and hands it out when it is news.

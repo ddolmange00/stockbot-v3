@@ -63,6 +63,14 @@ pub use break_verdicts::{
 };
 use break_verdicts::{BreakVerdictColumns, break_verdict_logical_key};
 
+mod volume_profiles;
+pub use volume_profiles::{
+    VOLUME_PROFILE_BAR_SOURCES, VOLUME_PROFILE_MAX_BINS, VOLUME_PROFILES_DATASET, VolumeProfileRow,
+    validate_volume_profile_row, validate_volume_profiles_batch, validate_volume_profiles_batches,
+    visit_volume_profile_rows, volume_profile_id, volume_profiles_batch,
+};
+use volume_profiles::{VolumeProfileColumns, volume_profile_logical_key};
+
 /// Dataset name of `fundamentals.v1` — the directory below `lake/canonical`.
 pub const FUNDAMENTALS_DATASET: &str = "fundamentals";
 /// Dataset name of `events.v1`.
@@ -3161,6 +3169,7 @@ pub fn has_supersedes_lineage(dataset: &str) -> bool {
             | DAILY_VALUES_DATASET
             | INVESTOR_FLOWS_DATASET
             | BREAK_VERDICTS_DATASET
+            | VOLUME_PROFILES_DATASET
     )
 }
 
@@ -3255,6 +3264,19 @@ fn lineage_rows(dataset: &str, batches: &[RecordBatch]) -> Result<Vec<LineageRow
                     out.push((
                         row.verdict_id.to_owned(),
                         break_verdict_logical_key(&row),
+                        row.revision,
+                        row.supersedes.map(str::to_owned),
+                    ));
+                    index += 1;
+                }
+            }
+            VOLUME_PROFILES_DATASET => {
+                let columns = VolumeProfileColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.profile_id.to_owned(),
+                        volume_profile_logical_key(&row),
                         row.revision,
                         row.supersedes.map(str::to_owned),
                     ));
@@ -3566,6 +3588,14 @@ pub fn validate_partition(
                     index += 1;
                 }
             }
+            VOLUME_PROFILES_DATASET => {
+                let columns = VolumeProfileColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    check_month_partition(index, partition, row.market, row.session_date)?;
+                    index += 1;
+                }
+            }
             BREAK_VERDICTS_DATASET => {
                 let columns = BreakVerdictColumns::new(batch)?;
                 for position in 0..batch.num_rows() {
@@ -3654,8 +3684,9 @@ fn check_partition(
     Ok(())
 }
 
-/// The `market=<M>/period=<YYYY-MM>` partition of an `investor_flows.v1` row
-/// (`crate::lake::investor_flows_partition`).
+/// The `market=<M>/period=<YYYY-MM>` partition of an `investor_flows.v1` or
+/// `volume_profiles.v1` row (`crate::lake::investor_flows_partition`,
+/// `crate::lake::volume_profiles_partition`).
 fn check_month_partition(
     index: usize,
     partition: &str,
