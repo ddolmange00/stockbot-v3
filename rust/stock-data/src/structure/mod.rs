@@ -30,6 +30,9 @@
 //! higher-timeframe periods, equal highs/lows, liquidity sweeps, non-backpaint
 //! trendline breaks), attached to the zones in a separate list.
 
+//! [`volume_profile`] is the volume-at-price kernel (STR-32 §1-1 E2) shared by
+//! the level engine's windows and the intraday developing profile.
+
 pub mod breakout;
 pub mod breakout_geometry;
 pub mod cluster;
@@ -40,6 +43,7 @@ pub mod market_structure;
 pub mod setup_entry;
 pub mod swings;
 pub mod trendline;
+pub mod volume_profile;
 pub mod zones;
 
 pub use cluster::cluster_levels;
