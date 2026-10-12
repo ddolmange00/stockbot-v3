@@ -1,0 +1,196 @@
+//! Playbooks of the setup pairs (`plan/impl/STR-32-playbooks.md` §2, rule
+//! [`PLAYBOOK_RULE`]): which playbook — arm, trigger, confirmation, order,
+//! invalidation and management — a `STRUCTURE.SETUPS` pair is traded by, and
+//! which `SETUP_SCENARIO_FACTORY_V2` variant draws its scenario.
+//!
+//! | playbook | pairs (STR-32 §2) | factory variant |
+//! |---|---|---|
+//! | `PB-PULL` swing pullback, laddered | C1 · C2 ×2 · C3 · C4 · C5 · C6 · D1 · D2 · D3 · E3 T3·T6 · E4 | [`Variant::Pull`] |
+//! | `PB-BRK` base breakout (VCP included) | A1 · A2 · A3 ×4 · A4 · A5 T2·T3 · A6 · A7 · A8 · A9 | [`Variant::Brk`] |
+//! | `PB-BRK-PB` pullback after a breakout | the `PB-BRK` pairs, once the D1 close confirmed the breakout | [`Variant::BrkPb`] |
+//! | `PB-RET` retest | B1 · B2 | [`Variant::Ret`] |
+//! | `PB-REV` reversal | E1 (S10) · E2 | [`Variant::Rev`] |
+//! | `PB-EVT` event | F1 T1 · F2 T4 · F3 T6 | none — `SETUP_SCENARIO_FACTORY_V1` as before |
+//! | `PB-MOM` intraday momentum | no setup pair: the intraday discovery rule (`INTRADAY_MOMENTUM_V1`, STR-32 §3) | [`Variant::Mom`] |
+//!
+//! Two pairs the §2 table does not place, placed here (c2 2026-10-13, for the
+//! lead to confirm): `A4_TIGHT_AFTER_MOVE` (a line cross over a tight range
+//! after a move) is a breakout, `PB-BRK`; `E2_FAILED_BREAKDOWN` (a close back
+//! over a broken low) is a reversal, `PB-REV`. `D3_DOWNTREND_SUPPORT_LADDER`
+//! is listed under both `PB-PULL` and `PB-REV` in §2; it is a resting support
+//! ladder (T4), so it is `PB-PULL` here.
+//!
+//! The playbook is a property of the pair alone: [`of_pair`] reads no market
+//! state. `PB-BRK-PB` is not a pair's first playbook — the same breakout pair
+//! moves to it once its breakout is confirmed (the scan's decision, WP3 U3).
+//!
+//! **Filtering (정민님 2026-10-13 03:0x, STR-32 §0-1).** Each playbook filters
+//! on one defining condition and one confirmation; every other condition of the
+//! §2 table is recorded on the decision row, never gating.
+
+use stock_data::screen::setups::Timing;
+
+/// Rule version of this module (bump on any change of the table).
+pub const PLAYBOOK_RULE: &str = "playbook.2026-10-13.1";
+
+/// A playbook of STR-32 §2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Playbook {
+    /// `PB-PULL`: swing pullback, legs resting on evidence bands.
+    Pull,
+    /// `PB-BRK`: base breakout, an M1 close over the pivot.
+    Brk,
+    /// `PB-BRK-PB`: the first light-volume pullback after a confirmed breakout.
+    BrkPb,
+    /// `PB-RET`: a retest of a broken level.
+    Ret,
+    /// `PB-REV`: a spring or failed breakdown reclaimed.
+    Rev,
+    /// `PB-EVT`: disclosure and gap events.
+    Evt,
+    /// `PB-MOM`: intraday momentum (STR-32 §3).
+    Mom,
+}
+
+impl Playbook {
+    /// Every playbook, in the §2 table's order.
+    pub const ALL: [Playbook; 7] = [
+        Playbook::Pull,
+        Playbook::Brk,
+        Playbook::BrkPb,
+        Playbook::Ret,
+        Playbook::Rev,
+        Playbook::Evt,
+        Playbook::Mom,
+    ];
+
+    /// Stable code (`PB_PULL`), the decision rows' spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Playbook::Pull => "PB_PULL",
+            Playbook::Brk => "PB_BRK",
+            Playbook::BrkPb => "PB_BRK_PB",
+            Playbook::Ret => "PB_RET",
+            Playbook::Rev => "PB_REV",
+            Playbook::Evt => "PB_EVT",
+            Playbook::Mom => "PB_MOM",
+        }
+    }
+
+    /// The `SETUP_SCENARIO_FACTORY_V2` variant drawing this playbook's
+    /// scenario; `None` for `PB-EVT`, which keeps `SETUP_SCENARIO_FACTORY_V1`.
+    pub const fn variant(self) -> Option<Variant> {
+        match self {
+            Playbook::Pull => Some(Variant::Pull),
+            Playbook::Brk => Some(Variant::Brk),
+            Playbook::BrkPb => Some(Variant::BrkPb),
+            Playbook::Ret => Some(Variant::Ret),
+            Playbook::Rev => Some(Variant::Rev),
+            Playbook::Evt => None,
+            Playbook::Mom => Some(Variant::Mom),
+        }
+    }
+}
+
+/// `SETUP_SCENARIO_FACTORY_V2`'s variants (`lifecycle::factory_v2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Variant {
+    /// `E` = the setup's line (leg 1), legs on evidence bands, `X` = the
+    /// deepest leg's band low − buffer (the setup's `X` without bands).
+    Pull,
+    /// `E` = the pivot, `X` = the last contraction or base low.
+    Brk,
+    /// `E` = the top of the breakout band, `X` = the band's low − buffer.
+    BrkPb,
+    /// `E` = the level, `X` = under the level by the confirm buffer.
+    Ret,
+    /// `E` = the reclaim line, `X` = the spring low − buffer.
+    Rev,
+    /// `E` = the ORB high or the VWAP reclaim close, `X` = the M3 swing low or
+    /// VWAP − buffer (`MomentumAnchor`).
+    Mom,
+}
+
+impl Variant {
+    /// Stable code, the provenance's spelling.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Variant::Pull => "PULL",
+            Variant::Brk => "BRK",
+            Variant::BrkPb => "BRK_PB",
+            Variant::Ret => "RET",
+            Variant::Rev => "REV",
+            Variant::Mom => "MOM",
+        }
+    }
+}
+
+/// The playbook a `(setup, timing)` pair is traded by (module doc table);
+/// `None` for a pair the catalog does not emit.
+pub fn of_pair(setup: &str, timing: Timing) -> Option<Playbook> {
+    let playbook = match setup {
+        "C1_HOLY_GRAIL"
+        | "C2_EMA10_PULLBACK"
+        | "C2_EMA21_PULLBACK"
+        | "C3_SMA50_FIRST_TOUCH"
+        | "C4_SUPPORT_ZONE"
+        | "C5_H2_PULLBACK"
+        | "C6_SURGE_PULLBACK"
+        | "D1_BOX_BOTTOM"
+        | "D2_CONFLUENCE_ZONE"
+        | "D3_DOWNTREND_SUPPORT_LADDER"
+        | "E3_CRR_RECLAIM"
+        | "E4_RSI2_OVERSOLD" => Playbook::Pull,
+        "A1_52W_HIGH" | "A2_BOX_BREAKOUT" | "A3_CUP_HANDLE" | "A3_VCP" | "A3_DOUBLE_BOTTOM"
+        | "A3_FLAT_BASE" | "A4_TIGHT_AFTER_MOVE" | "A5_HIGH_TIGHT_FLAG" | "A6_DONCHIAN_20"
+        | "A7_DONCHIAN_55" | "A8_STAGE2_WEEKLY" | "A9_CONVERGING_LINES" => Playbook::Brk,
+        "B1_PIVOT_RETEST" | "B2_FLIP_RETEST" => Playbook::Ret,
+        "E1_SPRING" | "E2_FAILED_BREAKDOWN" => Playbook::Rev,
+        "F1_EPISODIC_PIVOT" | "F2_POST_GAP_PULLBACK" | "F3_GAPDOWN_RECLAIM" => Playbook::Evt,
+        _ => return None,
+    };
+    stock_data::screen::setups::SETUP_TIMINGS
+        .contains(&(setup, timing))
+        .then_some(playbook)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stock_data::screen::setups::SETUP_TIMINGS;
+
+    #[test]
+    fn every_emitted_pair_has_one_playbook() {
+        for (setup, timing) in SETUP_TIMINGS {
+            let playbook = of_pair(setup, timing);
+            assert!(playbook.is_some(), "{setup} {timing:?}");
+            assert_ne!(playbook, Some(Playbook::Mom), "{setup}: Mom has no pair");
+            assert_ne!(playbook, Some(Playbook::BrkPb), "{setup}: BrkPb is reached, not given");
+        }
+    }
+
+    #[test]
+    fn a_pair_the_catalog_does_not_emit_has_none() {
+        assert_eq!(of_pair("C3_SMA50_FIRST_TOUCH", Timing::LineCross), None);
+        assert_eq!(of_pair("Z9_UNKNOWN", Timing::LimitAtLine), None);
+    }
+
+    #[test]
+    fn the_table_rows() {
+        assert_eq!(of_pair("A3_VCP", Timing::LineCross), Some(Playbook::Brk));
+        assert_eq!(
+            of_pair("A5_HIGH_TIGHT_FLAG", Timing::CloseConfirm),
+            Some(Playbook::Brk)
+        );
+        assert_eq!(of_pair("B2_FLIP_RETEST", Timing::LimitAtLine), Some(Playbook::Ret));
+        assert_eq!(of_pair("E1_SPRING", Timing::CloseConfirm), Some(Playbook::Rev));
+        assert_eq!(
+            of_pair("D3_DOWNTREND_SUPPORT_LADDER", Timing::LimitAtLine),
+            Some(Playbook::Pull)
+        );
+        assert_eq!(of_pair("E3_CRR_RECLAIM", Timing::AtClose), Some(Playbook::Pull));
+        assert_eq!(of_pair("F1_EPISODIC_PIVOT", Timing::OpenRange), Some(Playbook::Evt));
+        assert_eq!(Playbook::Evt.variant(), None);
+        assert_eq!(Playbook::Mom.variant(), Some(Variant::Mom));
+    }
+}

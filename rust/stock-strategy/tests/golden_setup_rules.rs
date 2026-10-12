@@ -682,6 +682,8 @@ fn entry(can_arm: &str, can_trigger: &str, invalidate: Option<&str>) -> Normaliz
         }),
         trigger_tf: Timeframe::M15,
         eligible_families: FamilyGate::NotDeclared,
+        price_tf: None,
+        confirm_tf: None,
     }
 }
 
@@ -690,6 +692,7 @@ fn entry(can_arm: &str, can_trigger: &str, invalidate: Option<&str>) -> Normaliz
 fn programs(entry: &NormalizedEntry) -> EntryPrograms {
     let registry = capability::builtin();
     let context = EvalContext {
+        price_tf: None,
         trigger_tf: Timeframe::M15,
         registry: &registry,
         declared: BTreeSet::from([

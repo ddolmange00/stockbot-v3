@@ -111,6 +111,7 @@
 //! |---|---|---|
 //! | bar field (`OHLCV.<trigger_tf>`) | the identifier's field of the latest completed bar in the [`BarStore`] (`open` `high` `low` `close` at the price scale, `volume` at scale 0, `turnover` at the price scale) — only when that bar is the view's own fact for the capability (same interval end and revision) and the lane holds the requirement's `warmup_bars` | the capability's judged quality, worsened by the bar's own quality |
 //! | candidate-scoped (`OHLCV.<trigger_tf>`) | `BOOL`, the same latest completed bar against the candidate's own frozen trigger `T` (`scenario.coordinates().entry()`), by `stock_data::structure::breakout_geometry`: `level_respect` = `close >= T × 1.001`, `resistance_break` = `close >= T`, `trigger_level_break_intraday` = `touched && close < T × 0.995`, touched = a completed bar that began at or after the candidate's `ready_at_ns` has `high >= T` | as a bar field |
+//! | T4 entry hold (`setup_hold`, STR-31 v1.15-b) | `BOOL`: [`hold_verdict`] acts (a ladder profile with `entry_hold = ON` governs the pair in the view's market) ∧ the session is held (`setup_entry::hold_pressure` over the session's completed trigger bars after ready ∧ the session's `SESSION.ACTIVITY` `tick_rvol` ≥ the package's `anticipatory_rvol_min`); every other pair, an undecided RVOL included, `FALSE` — never missing, so a C3 entry is never blocked by an unknown | as a bar field |
 //! | setup pair (`OHLCV.<trigger_tf>`: `setup_arm` `setup_fire` `setup_needs_rvol` `setup_x_broken`) | `BOOL`, the pair's entry kernel (`stock_data::structure::setup_entry`, `plan/impl/STR-31-setups.md` §4) over the candidate's `E`/`X`/`H`, its `ready_at_ns`, the trigger lane's completed bars, the `D1` lane's and the calendar's session — "since ready" on the `M15` lane (with a `M1` trigger's bars after it) — see `setup_slot` | as a bar field; `setup_needs_rvol`, a constant of the pair, `HEALTHY` |
 //! | any other | the view's fact datum keyed by the identifier (`values` → `NUMBER`, `codes` → `CODE`, `flags` → `BOOL`); for a capability exactly one identifier binds to (every `FEATURE.*`), the fact's datum when the fact carries exactly one | the capability's judged quality |
 //!
@@ -368,6 +369,7 @@ use stock_strategy::lifecycle::{
     EntryAction, EntryMove, EntryStep, LifecycleError, ScenarioFactory, ScenarioFacts,
     ScenarioRefusal, WaitReason, on_candidate_ready, step_entry,
 };
+use stock_strategy::policy_params::{EntryHold, PositionPolicyParams};
 use stock_strategy::registry::capability::{
     CapabilityGate, CapabilityId, CapabilityRegistry, FEATURE_FAMILY, RuntimeCapability,
 };
@@ -382,6 +384,12 @@ use super::{BarStore, BarsUnavailable, CompletedBar, TruthView, bar_timeframe, i
 /// could not decide, so the first row after recovery is written again. Not a
 /// §15 code: no row ever carries it.
 const PACKAGE_NOT_READY_MARK: &str = "PACKAGE_NOT_READY";
+/// The why_not marker of a candidate whose T4 fire the entry hold keeps back
+/// (STR-31 v1.15-b): its own marker so the held fire writes its no-trade row
+/// (`ENTRY_NOT_TRIGGERED`, the condition naming `setup_hold`) — the offline
+/// `HOLD_OFF` measurement's material — even after a morning's ordinary wait,
+/// and the release writes one again.
+const ENTRY_HELD_MARK: &str = "ENTRY_HELD";
 
 /// The session-scoped activity capability (`registry::capability`): it never
 /// carries across a session open (module doc, "Readiness").
@@ -402,7 +410,20 @@ const SETUP_ARM: &str = "setup_arm";
 const SETUP_FIRE: &str = "setup_fire";
 const SETUP_NEEDS_RVOL: &str = "setup_needs_rvol";
 const SETUP_X_BROKEN: &str = "setup_x_broken";
-const SETUP_INPUTS: [&str; 4] = [SETUP_ARM, SETUP_FIRE, SETUP_NEEDS_RVOL, SETUP_X_BROKEN];
+const SETUP_HOLD: &str = "setup_hold";
+/// The note a T4 fire carries when the hold's bar half and RVOL pressed
+/// (whatever the profile — observe only outside one).
+pub(crate) const SETUP_PRESS: &str = "setup_press";
+/// The note a T4 fire carries when the session RVOL was undecided: the hold
+/// was not judged, which is not "no pressure" (AGENTS.md §3).
+pub(crate) const SETUP_HOLD_UNJUDGED: &str = "setup_hold_unjudged";
+const SETUP_INPUTS: [&str; 5] = [
+    SETUP_ARM,
+    SETUP_FIRE,
+    SETUP_NEEDS_RVOL,
+    SETUP_X_BROKEN,
+    SETUP_HOLD,
+];
 
 /// Rule id leading every read-set digest.
 const READ_SET_RULE: &str = "scan_read_set.v1";
@@ -425,6 +446,11 @@ pub struct EntryIntentDraft {
     /// next (module doc, "Tape links"): `assemble_paths(&links)` is
     /// `[decision]`.
     pub links: Vec<TapeLink>,
+    /// What the scan noted of the decision beside its guard (STR-31 v1.15-b:
+    /// a T4 fire's `setup_press` / `setup_hold_unjudged` = 1); the planner
+    /// states them on the request's `CAPITAL_DECISION` link. Empty for every
+    /// other decision.
+    pub notes: Vec<(&'static str, i128)>,
 }
 
 /// What a scan call produced, in the order it happened.
@@ -1165,6 +1191,41 @@ impl ScanRuntime {
         self.apply_plans(planned, at, seq, cursor)
     }
 
+    /// STR-31 v1.15-b (lead 46): whether an open candidate on
+    /// `view.instrument` of a pair a ladder profile with `entry_hold = ON`
+    /// governs is held at the view — a pressure bar not yet released and a
+    /// decided session RVOL at or above the package's bar ([`hold_verdict`]).
+    /// The runner hands it to the next management step, which withdraws the
+    /// instrument's unfilled leg-1 order (`manage.rs` `withdraw_held_entry`).
+    /// Reads only: changes nothing.
+    pub fn entry_hold_pressed(&self, view: &TruthView, bars: &BarStore, at: Pit4) -> bool {
+        let context = Context {
+            view,
+            bars,
+            calendar: bars.calendar(view.market),
+            at,
+            families: &self.families,
+        };
+        self.candidates
+            .open_for_instrument(&view.instrument)
+            .into_iter()
+            .any(|record| {
+                let (Ok(package), Some(scenario)) =
+                    (self.package_of(record.id()), record.scenario())
+                else {
+                    return false;
+                };
+                matches!(
+                    hold_of(package, record, scenario, &context),
+                    Ok(Some(HoldVerdict {
+                        acts: true,
+                        press: true,
+                        ..
+                    }))
+                )
+            })
+    }
+
     /// Plans every package with an open candidate on `view.instrument`,
     /// changing nothing.
     fn plan_view(
@@ -1370,8 +1431,8 @@ impl ScanRuntime {
                     });
                 }
                 match finish {
-                    Finish::Wait { code, row } => {
-                        let changed = self.candidates.note_why_not(id, code.code())?;
+                    Finish::Wait { marker, row } => {
+                        let changed = self.candidates.note_why_not(id, marker)?;
                         if changed != row.is_some() {
                             return Err(ScanError::Internal(
                                 "the why_not marker disagrees with the planned row",
@@ -1475,9 +1536,11 @@ enum CandidatePlan {
 
 /// How a decision ends.
 enum Finish {
-    /// `row` is `Some` exactly when `code` differs from the candidate's marker.
+    /// `row` is `Some` exactly when `marker` differs from the candidate's
+    /// marker; `marker` is the wait's no-trade code, or [`ENTRY_HELD_MARK`]
+    /// for a held fire (the row itself carries the reason).
     Wait {
-        code: NoTradeReason,
+        marker: &'static str,
         row: Option<Box<NoTradeRecord>>,
     },
     Trigger(Box<EntryIntentDraft>),
@@ -1810,7 +1873,22 @@ fn plan_decision(
                     false_guard(guards, last.decision())?,
                 ),
             };
-            wait(package, record, &context.at, code, read, quality, condition)?
+            // A fire the T4 entry hold keeps back: its own marker
+            // ([`ENTRY_HELD_MARK`]), so its row is written.
+            let held = code == NoTradeReason::EntryNotTriggered
+                && slot_true(&input, SETUP_FIRE)
+                && slot_true(&input, SETUP_HOLD);
+            let marker = if held { ENTRY_HELD_MARK } else { code.code() };
+            marked_wait(
+                package,
+                record,
+                &context.at,
+                code,
+                marker,
+                read,
+                quality,
+                condition,
+            )?
         }
         EntryAction::Trigger => Finish::Trigger(Box::new(entry_intent(
             package, record, scenario, read, context, cursor,
@@ -1951,7 +2029,32 @@ fn wait(
     quality: Quality,
     condition: String,
 ) -> Result<Finish, PlanFailure> {
-    let row = if record.last_why_not() == Some(code.code()) {
+    marked_wait(
+        package,
+        record,
+        at,
+        code,
+        code.code(),
+        read,
+        quality,
+        condition,
+    )
+}
+
+/// [`wait`] under `marker` ([`ENTRY_HELD_MARK`] for a held fire): the row
+/// only when `marker` differs from the candidate's.
+#[allow(clippy::too_many_arguments)]
+fn marked_wait(
+    package: &Package,
+    record: &CandidateRecord,
+    at: &Pit4,
+    code: NoTradeReason,
+    marker: &'static str,
+    read: &ReadSet,
+    quality: Quality,
+    condition: String,
+) -> Result<Finish, PlanFailure> {
+    let row = if record.last_why_not() == Some(marker) {
         None
     } else {
         Some(
@@ -1959,7 +2062,14 @@ fn wait(
                 .map_err(PlanFailure::Package)?,
         )
     };
-    Ok(Finish::Wait { code, row })
+    Ok(Finish::Wait { marker, row })
+}
+
+/// Whether `identifier`'s slot of `input` reads `true`.
+fn slot_true(input: &EvalInput, identifier: &str) -> bool {
+    input
+        .get(identifier)
+        .is_some_and(|slot| matches!(slot.value, Some(Value::Bool(true))))
 }
 
 /// Family eligibility before a step that would arm or trigger: `None` =
@@ -2598,7 +2708,7 @@ fn setup_slot(
             )
         })?;
     let scope = record.id().structural_scope();
-    let (_, timing) = rule.pair_of_scope(scope).ok_or_else(|| {
+    let (setup, timing) = rule.pair_of_scope(scope).ok_or_else(|| {
         refused(
             "SETUP_PAIR_UNKNOWN",
             format!(
@@ -2663,6 +2773,17 @@ fn setup_slot(
             session,
         };
         setup_entry::x_broken(&kernel_scenario, &held).map_err(kernel)?
+    } else if identifier == SETUP_HOLD {
+        let verdict = hold_verdict(
+            package,
+            setup,
+            timing,
+            &kernel_scenario,
+            trigger_lane,
+            session,
+            context.view,
+        )?;
+        Some(verdict.is_some_and(|verdict| verdict.acts && verdict.press))
     } else {
         let held = setup_entry::Held {
             trigger: if timing == Timing::SignalBar {
@@ -2690,6 +2811,156 @@ fn setup_slot(
         value: Some(Value::Bool(value)),
         quality: worse_of(quality, latest.provenance.quality),
     })
+}
+
+/// The T4 entry hold of one candidate (`plan/impl/STR-31-setups.md` v1.15-b
+/// §4 'T4 entry hold').
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct HoldVerdict {
+    /// A ladder profile with `entry_hold = ON` governs the pair in the view's
+    /// market: the verdict holds leg 1 (else it is only noted).
+    pub(crate) acts: bool,
+    /// The session pressed: `hold_pressure` ∧ a decided RVOL at or above the
+    /// package's `anticipatory_rvol_min`.
+    pub(crate) press: bool,
+    /// The session RVOL was undecided: not judged (`press` false).
+    pub(crate) unjudged: bool,
+}
+
+/// [`hold_verdict`] for a candidate's scenario, from the view's own lanes —
+/// what [`entry_intent`] notes on a fire. `None` = not a T4 setup pair.
+fn hold_of(
+    package: &Package,
+    record: &CandidateRecord,
+    scenario: &ScenarioEnvelope,
+    context: &Context<'_>,
+) -> Result<Option<HoldVerdict>, PlanFailure> {
+    let Some(rule) = package
+        .ir
+        .discovery
+        .policy_ref
+        .as_ref()
+        .and_then(DiscoveryRule::of)
+    else {
+        return Ok(None);
+    };
+    let Some((setup, timing)) = rule.pair_of_scope(record.id().structural_scope()) else {
+        return Ok(None);
+    };
+    if timing != Timing::LimitAtLine {
+        return Ok(None);
+    }
+    let coordinates = scenario.coordinates();
+    let (Some(invalidation), Some(hard_stop)) = (coordinates.structure_floor(), coordinates.stop())
+    else {
+        return Ok(None);
+    };
+    let Some(ready_at_ns) = record.ready_at_ns() else {
+        return Ok(None);
+    };
+    let Some(buffer_bp) = stock_strategy::position_policy_params(&package.ir)
+        .ok()
+        .and_then(|params| {
+            params
+                .invalidation_model()
+                .map(|v3| v3.invalidation_confirm_buffer_bps())
+        })
+    else {
+        return Ok(None);
+    };
+    let kernel_scenario = setup_entry::Scenario {
+        entry: coordinates.entry(),
+        invalidation,
+        hard_stop,
+        ready_at_ns,
+        buffer_bp,
+    };
+    let trigger_lane = completed_lane(context, Timeframe::M15)?;
+    let session = session_position(context, ready_at_ns);
+    hold_verdict(
+        package,
+        setup,
+        timing,
+        &kernel_scenario,
+        trigger_lane,
+        session,
+        context.view,
+    )
+}
+
+/// The T4 entry hold (`plan/impl/STR-31-setups.md` v1.15-b §4): the session's
+/// completed trigger bars at or after ready and its open, the approach zone
+/// `E + zone × ATR` (ATR = the scenario's own, its cushion `X − H` ÷ the
+/// package's `hard_stop_cushion_atr`; zone = the governing profile's
+/// `hold_zone_atr`, 1 ATR outside a profile), `n` = the package's
+/// `anticipatory_confirm_bars`, the RVOL bar = its `anticipatory_rvol_min`.
+/// `None` = not a T4 pair, or a package without the §4-1 ladder grammar.
+#[allow(clippy::too_many_arguments)]
+fn hold_verdict(
+    package: &Package,
+    setup: &str,
+    timing: Timing,
+    scenario: &setup_entry::Scenario,
+    trigger_lane: &[Bar],
+    session: Option<setup_entry::SessionPosition>,
+    view: &TruthView,
+) -> Result<Option<HoldVerdict>, PlanFailure> {
+    if timing != Timing::LimitAtLine {
+        return Ok(None);
+    }
+    let Ok(PositionPolicyParams::Ladder(ladder)) =
+        stock_strategy::position_policy_params(&package.ir)
+    else {
+        return Ok(None);
+    };
+    let profile = ladder
+        .profile()
+        .filter(|profile| profile.governs(setup, timing, view.market));
+    let acts = profile.is_some_and(|profile| profile.entry_hold() == EntryHold::On);
+    let zone_ppm = profile.map_or(1_000_000, |profile| profile.hold_zone_atr_ppm());
+    let cushion_ppm = ladder.v3().hard_stop_cushion_atr_ppm();
+    let x = i128::from(scenario.invalidation.raw());
+    let h = i128::from(scenario.hard_stop.raw());
+    if cushion_ppm == 0 || x <= h {
+        return Ok(None);
+    }
+    let zone_raw = (x - h) * i128::from(zone_ppm) / i128::from(cushion_ppm);
+    let zone = Price::new(
+        i64::try_from(zone_raw).map_err(|_| refused("SETUP_HOLD_REFUSED", "zone overflow"))?,
+        scenario.invalidation.scale(),
+    )
+    .map_err(|error| refused("SETUP_HOLD_REFUSED", error))?;
+    let from = session.map(|session| session.open_ns.max(scenario.ready_at_ns));
+    let bars: Vec<Bar> = match from {
+        Some(from) => trigger_lane
+            .iter()
+            .filter(|bar| bar.ts_ns() >= from)
+            .copied()
+            .collect(),
+        None => Vec::new(),
+    };
+    let pressed =
+        setup_entry::hold_pressure(scenario, ladder.anticipatory_confirm_bars(), zone, &bars)
+            .map_err(|error| refused("SETUP_HOLD_REFUSED", error))?;
+    let rvol = view
+        .facts
+        .get(&CapabilityId(SESSION_ACTIVITY.to_owned()))
+        .and_then(|fact| fact.values.get("tick_rvol"))
+        .copied();
+    let (press, unjudged) = match rvol {
+        Some(rvol) => {
+            let scale = 10_i128.pow(u32::from(rvol.scale()));
+            let at_least = i128::from(rvol.raw()) * 1_000_000
+                >= i128::from(ladder.anticipatory_rvol_min_ppm()) * scale;
+            (pressed && at_least, false)
+        }
+        None => (false, true),
+    };
+    Ok(Some(HoldVerdict {
+        acts,
+        press,
+        unjudged,
+    }))
 }
 
 /// Every completed bar the store holds of `timeframe` for the view's
@@ -3031,8 +3302,16 @@ fn entry_intent(
         decided_at_ns: context.at.decision_at_ns(),
         delivery_seq: context.view.delivery_seq,
     };
-    let (draft, last) = draft_for(record, scenario, &source, *cursor)?;
+    let (mut draft, last) = draft_for(record, scenario, &source, *cursor)?;
     *cursor = last;
+    if let Some(verdict) = hold_of(package, record, scenario, context)? {
+        if verdict.press {
+            draft.notes.push((SETUP_PRESS, 1));
+        }
+        if verdict.unjudged {
+            draft.notes.push((SETUP_HOLD_UNJUDGED, 1));
+        }
+    }
     Ok(draft)
 }
 
@@ -3172,6 +3451,7 @@ pub(crate) fn draft_for(
             pin,
             decision,
             links,
+            notes: Vec::new(),
         },
         cursor,
     ))

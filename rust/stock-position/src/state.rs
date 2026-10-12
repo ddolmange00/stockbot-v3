@@ -1492,13 +1492,49 @@ impl EntryOrder {
 ///   직전 leg × 0.5").
 ///
 /// Serde goes through `PlannedLadderWire` in both directions, and the
-/// `TryFrom` calls [`PlannedLadder::new`] — the same geometry gate a plan
-/// passes when it is frozen. A restored plan therefore cannot carry two rungs
-/// with the same id, an ascending ladder or a fourth pyramid leg.
+/// `TryFrom` calls [`PlannedLadder::with_quantities`] — the same geometry
+/// gate a plan passes when it is frozen. A restored plan therefore cannot
+/// carry two rungs with the same id, an ascending ladder, a fourth pyramid leg
+/// or — unless it was frozen [`LadderQuantities::DeclaredRising`] — ladder
+/// quantities that rise.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(into = "PlannedLadderWire", try_from = "PlannedLadderWire")]
 pub struct PlannedLadder {
     rungs: Vec<LadderRung>,
+    quantities: LadderQuantities,
+}
+
+/// How a plan's ladder legs may size against each other.
+///
+/// `STRATEGY.md` §4-1/§5-2 hold the ladder to non-increasing quantities (a
+/// deeper leg never buys more). A ladder profile (`STRATEGY.md` §4-1 사다리
+/// 프로필, `plan/impl/STR-31-setups.md` v1.15 — 정민님 2026-10-12, C3 money
+/// 1:2:2) buys more on the way down by design, every price, quantity and the
+/// planned loss fixed before the first fill; its plan is frozen
+/// `DeclaredRising`, which skips the quantity-order check **only** — prices
+/// still strictly descend and the committed risk stays within the frozen
+/// `initial_risk_1r` (`safety`'s invariant 3).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum LadderQuantities {
+    /// Each ladder leg buys at most the leg above it.
+    #[default]
+    #[serde(rename = "NON_INCREASING")]
+    NonIncreasing,
+    /// The plan declares its quantities (a ladder profile): they may rise
+    /// downwards.
+    #[serde(rename = "DECLARED_RISING")]
+    DeclaredRising,
+}
+
+impl LadderQuantities {
+    /// The default is left out of a document, so every plan frozen before the
+    /// mark existed reads and writes byte for byte as it did.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn is_default(&self) -> bool {
+        *self == LadderQuantities::NonIncreasing
+    }
 }
 
 /// Untrusted shape of [`PlannedLadder`]; only reachable through `TryFrom`.
@@ -1506,12 +1542,15 @@ pub struct PlannedLadder {
 #[serde(deny_unknown_fields)]
 struct PlannedLadderWire {
     rungs: Vec<LadderRung>,
+    #[serde(default, skip_serializing_if = "LadderQuantities::is_default")]
+    quantities: LadderQuantities,
 }
 
 impl From<PlannedLadder> for PlannedLadderWire {
     fn from(ladder: PlannedLadder) -> PlannedLadderWire {
         PlannedLadderWire {
             rungs: ladder.rungs,
+            quantities: ladder.quantities,
         }
     }
 }
@@ -1520,18 +1559,29 @@ impl TryFrom<PlannedLadderWire> for PlannedLadder {
     type Error = PositionError;
 
     fn try_from(wire: PlannedLadderWire) -> Result<PlannedLadder, PositionError> {
-        PlannedLadder::new(wire.rungs)
+        PlannedLadder::with_quantities(wire.rungs, wire.quantities)
     }
 }
 
 impl PlannedLadder {
     /// An empty plan: no add is possible at all.
     pub fn empty() -> PlannedLadder {
-        PlannedLadder { rungs: Vec::new() }
+        PlannedLadder {
+            rungs: Vec::new(),
+            quantities: LadderQuantities::NonIncreasing,
+        }
     }
 
-    /// Validates and freezes a plan.
+    /// Validates and freezes a plan whose ladder quantities do not rise.
     pub fn new(rungs: Vec<LadderRung>) -> Result<PlannedLadder, PositionError> {
+        PlannedLadder::with_quantities(rungs, LadderQuantities::NonIncreasing)
+    }
+
+    /// Validates and freezes a plan under `quantities` ([`LadderQuantities`]).
+    pub fn with_quantities(
+        rungs: Vec<LadderRung>,
+        quantities: LadderQuantities,
+    ) -> Result<PlannedLadder, PositionError> {
         let mut seen: Vec<&str> = Vec::with_capacity(rungs.len());
         for rung in &rungs {
             if seen.contains(&rung.id.as_str()) {
@@ -1560,7 +1610,9 @@ impl PlannedLadder {
                     "ladder prices must strictly descend",
                 ));
             }
-            if pair[1].planned_qty.raw() > pair[0].planned_qty.raw() {
+            if quantities == LadderQuantities::NonIncreasing
+                && pair[1].planned_qty.raw() > pair[0].planned_qty.raw()
+            {
                 return Err(PositionError::invalid_field(
                     "planned_ladder.ladder",
                     "ladder quantities must be non-increasing",
@@ -1623,7 +1675,12 @@ impl PlannedLadder {
             }
         }
 
-        Ok(PlannedLadder { rungs })
+        Ok(PlannedLadder { rungs, quantities })
+    }
+
+    /// How the plan's ladder legs may size against each other.
+    pub const fn quantities(&self) -> LadderQuantities {
+        self.quantities
     }
 
     /// Every rung, in declaration order.
@@ -1676,7 +1733,10 @@ impl PlannedLadder {
             PositionError::UnplannedAdd(format!("rung index {index} is not in the plan"))
         })?;
         *slot = rung;
-        Ok(PlannedLadder { rungs })
+        Ok(PlannedLadder {
+            rungs,
+            quantities: self.quantities,
+        })
     }
 
     /// The plan with one more rung at its end, through the same geometry gate
@@ -1685,7 +1745,7 @@ impl PlannedLadder {
     pub(crate) fn appended(&self, rung: LadderRung) -> Result<PlannedLadder, PositionError> {
         let mut rungs = self.rungs.clone();
         rungs.push(rung);
-        PlannedLadder::new(rungs)
+        PlannedLadder::with_quantities(rungs, self.quantities)
     }
 
     /// Rungs with a live broker order — what a kill has to ask to cancel.
@@ -2404,7 +2464,13 @@ impl PositionState {
                             "a ladder leg is priced below the entry limit",
                         ));
                     }
-                    if rung.planned_qty().raw() > qty.raw() {
+                    // A plan frozen DECLARED_RISING (a ladder profile, STR-31
+                    // v1.15) buys more below by design: only this size check
+                    // follows the mark — the price order above and the plan
+                    // stop below hold for every plan.
+                    if ladder.quantities() == LadderQuantities::NonIncreasing
+                        && rung.planned_qty().raw() > qty.raw()
+                    {
                         return Err(PositionError::invalid_field(
                             "entry.ladder",
                             "a ladder leg is no larger than the entry (non-increasing)",

@@ -38,7 +38,7 @@ param(
     [string]$DeskUrl = 'http://127.0.0.1:9120',
     [int]$NoTradeMinutes = 30,
     # §5.4 '세대·패키지' 행의 기대(33): 8개 ACTIVE + ACC RETIRED.
-    [string[]]$ExpectActive = @('S04_SWING_BREAKOUT@1.5.1', 'S04_SWING_RETEST@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.0.0',
+    [string[]]$ExpectActive = @('S04_SWING_BREAKOUT@1.5.1', 'S04_SWING_RETEST@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.1.0',
         'S06_SWING_TREND_FOLLOW@1.0.0', 'S07_EVENT_GAP_FILL@1.0.0', 'S08_EVENT_CONTINUATION@1.0.0',
         'S09_VALUE_PULLBACK_BUY@1.0.0', 'S10_WYCKOFF_SPRING@1.0.1'),
     [string[]]$ExpectRetired = @('ACC_HIDDEN_GEM@1.0.0'),

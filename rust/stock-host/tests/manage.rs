@@ -609,6 +609,7 @@ impl Harness {
             pin: pin.clone(),
             decision: decision.clone(),
             links: vec![cand_link.clone(), scn_link.clone(), entry_link.clone()],
+            notes: Vec::new(),
         };
 
         let intent_id = format!("buy:{candidate}@{at}");
@@ -675,6 +676,7 @@ impl Harness {
                 vi: ViState::Clear {
                     last_active_ns: None,
                 },
+                entry_hold: false,
             },
         );
         let batch = self.manage.open_entry(

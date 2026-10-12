@@ -132,6 +132,12 @@ pub struct RawEntry {
     pub invalidate: Option<String>,
     pub trigger_tf: Option<Timeframe>,
     pub eligible_families: Option<Vec<Family>>,
+    /// STR-32 WP2: the price conditions' timeframe (absent = `trigger_tf`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_tf: Option<Timeframe>,
+    /// STR-32 WP2: the confirmation kernels' timeframe (absent = none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_tf: Option<Timeframe>,
 }
 
 /// Schema wire shape only. This is not a second domain capital policy:
@@ -279,8 +285,25 @@ pub struct NormalizedEntry {
     pub can_arm: String,
     pub can_trigger: String,
     pub invalidate: InvalidationGuard,
+    /// The management lattice's timeframe — and the price conditions' when
+    /// `price_tf` is absent.
     pub trigger_tf: Timeframe,
     pub eligible_families: FamilyGate,
+    /// STR-32 WP2: `setup_arm` and `setup_fire` read this timeframe's
+    /// completed bars (the HOT candidate's `M1`); absent = `trigger_tf`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price_tf: Option<Timeframe>,
+    /// STR-32 WP2: the confirmation kernels' timeframe (`stock_data::confirm`,
+    /// WP3); absent = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_tf: Option<Timeframe>,
+}
+
+impl NormalizedEntry {
+    /// The timeframe the price conditions read: `price_tf`, else `trigger_tf`.
+    pub fn price_timeframe(&self) -> Timeframe {
+        self.price_tf.unwrap_or(self.trigger_tf)
+    }
 }
 
 /// Fully expanded compiler output. PolicyRef always carries id + exact version.

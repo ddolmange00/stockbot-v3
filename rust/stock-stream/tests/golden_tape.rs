@@ -155,6 +155,7 @@ fn target(id: &str, ws_held: bool) -> TapeTarget {
         instrument_id: id.to_string(),
         us_venue: None,
         ws_held,
+        book_due: true,
     }
 }
 
@@ -425,6 +426,7 @@ async fn us_keeps_the_regular_session_at_scale_four_and_healthy() {
             instrument_id: "AAPL".to_string(),
             us_venue: Some(UsVenue::Nas),
             ws_held: false,
+            book_due: true,
         }],
         false,
     )
@@ -479,6 +481,7 @@ async fn us_first_contact(session: &SessionSpec, now: i64, rows: Vec<Value>) -> 
             instrument_id: "AAPL".to_string(),
             us_venue: Some(UsVenue::Nas),
             ws_held: false,
+            book_due: true,
         }],
         false,
     )
@@ -538,6 +541,7 @@ async fn a_us_class_share_is_asked_for_as_kis_spells_it_and_written_as_the_instr
         instrument_id: "BRK.B".to_string(),
         us_venue: Some(UsVenue::Nys),
         ws_held: false,
+        book_due: true,
     };
     let written = run_cycle(&mut tape, &mut api, &[target], false).await;
     assert_eq!(api.param(0, "SYMB"), "BRK/B");
@@ -555,6 +559,7 @@ fn us_target(id: &str) -> TapeTarget {
         instrument_id: id.to_string(),
         us_venue: Some(UsVenue::Nas),
         ws_held: false,
+        book_due: true,
     }
 }
 
@@ -902,6 +907,72 @@ fn every_supported_demand_is_a_target_and_the_tiers_add_up() {
         (2, 1, 1),
         "only the id with no wire is unfed"
     );
+}
+
+/// Lead 46 decision d (2026-10-12, measured 10-13): the `M15` boundary's REST
+/// book is due for every target but one whose only claims are `OBSERVING`
+/// candidates (tier 2 in the urgency word): it has no trigger, so no entry is
+/// sized on that book. A ready scenario (tier 1), a claim stating no
+/// precedence, an observing claim beside a ready one and a pending entry keep
+/// it.
+#[test]
+fn an_instrument_claimed_only_while_observing_takes_no_boundary_book() {
+    let kr = HotConfig {
+        include_nxt: false,
+        include_quote: true,
+        ..HotConfig::kr()
+    };
+    let mut hot = HotSet::new(kr, 2, 0).expect("hot set");
+    let tier = |tier: u8| u64::from(tier) << 56;
+    let demand = |id: &str, reason: DemandReason, urgency: u64| Demand {
+        instrument_id: InstrumentId::new(id).expect("id"),
+        reason,
+        strategy_id: Some("S04".to_string()),
+        requested_at_ns: SECOND,
+        weight: 1,
+        urgency,
+    };
+    let near = DemandReason::EntryNearCandidate;
+    let demands = [
+        demand(
+            "000100",
+            near,
+            tier(stock_stream::hot_demand::PRIORITY_SCENARIO_READY),
+        ),
+        demand(
+            "000200",
+            near,
+            tier(stock_stream::hot_demand::PRIORITY_OBSERVING) | 40,
+        ),
+        demand(
+            "000300",
+            near,
+            tier(stock_stream::hot_demand::PRIORITY_OBSERVING),
+        ),
+        demand(
+            "000300",
+            near,
+            tier(stock_stream::hot_demand::PRIORITY_SCENARIO_READY) | 7,
+        ),
+        demand("000400", near, NO_URGENCY),
+        demand(
+            "000500",
+            DemandReason::PendingEntry,
+            tier(stock_stream::hot_demand::PRIORITY_OBSERVING),
+        ),
+    ];
+    let update = hot.apply(&demands, 2 * SECOND).expect("apply");
+    let targets = tape_targets(&hot, &demands, &update);
+    let due: Vec<(&str, bool)> = targets
+        .iter()
+        .map(|target| (target.instrument_id.as_str(), target.book_due))
+        .collect();
+    let of = |id: &str| due.iter().find(|(own, _)| *own == id).map(|(_, due)| *due);
+    assert_eq!(of("000100"), Some(true), "a ready scenario");
+    assert_eq!(of("000200"), Some(false), "observing only");
+    assert_eq!(of("000300"), Some(true), "observing beside ready");
+    assert_eq!(of("000400"), Some(true), "no precedence stated");
+    assert_eq!(of("000500"), Some(true), "a pending entry");
 }
 
 /// `quotes.v2` on the REST tape: an `FHKST01010200` book carries the sums of

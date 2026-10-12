@@ -418,6 +418,7 @@ fn e2e_02_partial_fill_cancel_request_releases_nothing() {
             ordering: ordering(2),
             tranche_idx: 0,
             order_id: order_id("BRK-2"),
+            max_qty: None,
         },
     )
     .expect("planned add");
@@ -565,6 +566,7 @@ fn e2e_02_a_cancel_ack_short_of_the_remainder_is_refused_by_both_books() {
             ordering: ordering(2),
             tranche_idx: 0,
             order_id: order_id("BRK-2"),
+            max_qty: None,
         },
     );
     let filled = apply(
@@ -714,6 +716,7 @@ fn e2e_03_lost_ack_reconciles_into_attributed_truth() {
             ordering: ordering(2),
             tranche_idx: 0,
             order_id: order_id("BRK-3"),
+            max_qty: None,
         },
     );
     let frozen = step(
@@ -974,6 +977,7 @@ fn e2e_05_restart_during_pending_order_is_continuous() {
                 ordering: ordering(seq_base),
                 tranche_idx: 0,
                 order_id: order_id("BRK-2"),
+                max_qty: None,
             },
         );
         let filled = apply(
@@ -1062,6 +1066,7 @@ fn e2e_06_kill_while_resting_buy() {
             ordering: ordering(2),
             tranche_idx: 0,
             order_id: order_id("BRK-2"),
+            max_qty: None,
         },
     );
     assert_eq!(rung_status(&working, "L1"), RungStatus::Working);
@@ -1097,6 +1102,7 @@ fn e2e_06_kill_while_resting_buy() {
             ordering: ordering(4),
             tranche_idx: 0,
             order_id: order_id("BRK-4"),
+            max_qty: None,
         },
     )
     .expect_err("no new risk under a kill");
@@ -1151,6 +1157,7 @@ fn e2e_07_protective_sell_passes_under_kill() {
                 ordering: ordering(2),
                 tranche_idx: 0,
                 order_id: order_id("BRK-2"),
+                max_qty: None,
             },
         ),
         PositionEvent::Kill {

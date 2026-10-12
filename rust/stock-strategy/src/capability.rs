@@ -247,6 +247,12 @@ fn declared_timeframes(package: &ResolvedPackage) -> Vec<(String, Timeframe)> {
     if let Some(timeframe) = package.raw.entry.trigger_tf {
         named.push(("entry.trigger_tf".to_owned(), timeframe));
     }
+    if let Some(timeframe) = package.raw.entry.price_tf {
+        named.push(("entry.price_tf".to_owned(), timeframe));
+    }
+    if let Some(timeframe) = package.raw.entry.confirm_tf {
+        named.push(("entry.confirm_tf".to_owned(), timeframe));
+    }
     named
 }
 
@@ -272,7 +278,7 @@ fn check_guards(
     ];
     for (field, expression) in guards {
         for identifier in inputs::identifiers(expression) {
-            match inputs::bind(identifier, entry.trigger_tf, registry) {
+            match inputs::bind_entry(identifier, entry.trigger_tf, entry.price_tf, registry) {
                 Binding::Capability(id) => {
                     if !declared.contains(&id) {
                         return Err(CompileError::CapabilityMissingRequired {

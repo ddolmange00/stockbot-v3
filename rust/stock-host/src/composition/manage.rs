@@ -576,12 +576,12 @@ use stock_position::policies::forecast::{
 use stock_position::policies::ladder::{LadderAddFacts, LadderFacts, LadderParams};
 use stock_position::policies::pyramid::PyramidParams;
 use stock_position::{
-    BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState, LadderRung,
-    LadderStage, ManageFacts, ManageFactsInput, OrderId, PlannedLadder, PolicyContext,
-    PositionError, PositionEvent, PositionIntent, PositionPhase, PositionPolicy, PositionState,
-    PromotionGate, Proposal, Purpose, PyramidFacts, Ratio, ReasonCode, ReconciledOrder,
-    Reservation, ReservationClass, Rule, RungId, RungKind, RungStatus, Side, Sleeve,
-    StrategyParams, StrategyPolicy, Tp1Anchor, Transition, reduce_position,
+    BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState,
+    LadderQuantities, LadderRung, LadderStage, ManageFacts, ManageFactsInput, OrderId,
+    PlannedLadder, PolicyContext, PositionError, PositionEvent, PositionIntent, PositionPhase,
+    PositionPolicy, PositionState, PromotionGate, Proposal, Purpose, PyramidFacts, Ratio,
+    ReasonCode, ReconciledOrder, Reservation, ReservationClass, Rule, RungId, RungKind, RungStatus,
+    Side, Sleeve, StrategyParams, StrategyPolicy, Tp1Anchor, Transition, reduce_position,
 };
 use stock_provider::orchestrator::health::worse_of;
 use stock_runtime::config::digest;
@@ -1083,6 +1083,12 @@ pub enum CancelReason {
     /// average with no print for `ADD_OUT_OF_PROFIT` to see.
     #[serde(rename = "ADD_VI_HALT")]
     AddViHalt,
+    /// STR-31 v1.15-b (lead 46): a ladder profile's leg 1 still resting with
+    /// nothing bought is withdrawn while the T4 entry hold presses; its
+    /// unfilled end returns the candidate to `WATCH`, and the scan fires it
+    /// again only after a release bar under the `E × 1.01` re-check.
+    #[serde(rename = "ENTRY_HOLD_WITHDRAWN")]
+    EntryHoldWithdrawn,
 }
 
 impl CancelReason {
@@ -1097,6 +1103,7 @@ impl CancelReason {
             CancelReason::AddOutOfProfit => "ADD_OUT_OF_PROFIT",
             CancelReason::AddWindowClosed => "ADD_WINDOW_CLOSED",
             CancelReason::AddViHalt => "ADD_VI_HALT",
+            CancelReason::EntryHoldWithdrawn => "ENTRY_HOLD_WITHDRAWN",
         }
     }
 }
@@ -1207,6 +1214,10 @@ pub struct InstrumentGates {
     pub adv_turnover: Option<Money>,
     /// The instrument's volatility-interruption state (KRX VI) at the instant.
     pub vi: ViState,
+    /// STR-31 v1.15-b: the T4 entry hold presses on the instrument (the
+    /// latest scan of its view, `Scan::entry_hold_pressed`) — a ladder
+    /// profile lot's unfilled leg 1 is withdrawn ([`withdraw_held_entry`]).
+    pub entry_hold: bool,
 }
 
 impl InstrumentGates {
@@ -1220,6 +1231,7 @@ impl InstrumentGates {
         vi: ViState::Unknown {
             why: ViUnknown::NoSource,
         },
+        entry_hold: false,
     };
 }
 
@@ -1268,6 +1280,23 @@ pub enum LadderOrigin {
     /// (its fill `ACTIVE`, its unfilled end back to `WATCH`); the legs below
     /// follow the band and re-arm rules. No main entry.
     Setup,
+    /// A ladder profile's plan (`plan/impl/STR-31-setups.md` v1.15 §4 'C3
+    /// profile'): a setup ladder whose legs are money-weighted (quantities
+    /// rising downwards, the plan frozen [`LadderQuantities::DeclaredRising`]),
+    /// whose budget is the planned loss `L`, and whose legs live
+    /// `leg_ttl_sessions` trading days after the entry's fill instead of the
+    /// scenario's Horizon. A part-filled or cash-short leg is done (v1.15-b).
+    Profile {
+        /// Trading days a leg lives after the entry's (leg 1's) fill.
+        leg_ttl_sessions: u32,
+    },
+}
+
+impl LadderOrigin {
+    /// The lot's entry is its candidate's own (a setup ladder or a profile).
+    const fn is_setup(self) -> bool {
+        matches!(self, LadderOrigin::Setup | LadderOrigin::Profile { .. })
+    }
 }
 
 /// One planned rung of a [`StarterPlan`].
@@ -2362,7 +2391,37 @@ struct LadderMemory {
     /// §4-1: re-arming is over for the lot, and why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rearm_off: Option<RearmOff>,
+    /// A ladder profile's lot ([`LadderOrigin::Profile`]): its legs live this
+    /// many trading days after the entry's fill. Absent for every other lot,
+    /// so their documents read and write as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile_leg_ttl_sessions: Option<u32>,
+    /// A ladder profile's legs that went or ended short of their plan, by rung
+    /// id, one record per attempt (`ladder_leg_cash_short` when sent for what
+    /// the cash paid, `ladder_leg_partial` when its order ended part-filled —
+    /// STR-31 v1.15-b rules 3 and 5): a leg that bought nothing is re-armed as
+    /// any leg (and capped again if the cash is still short); one that bought
+    /// some is done — v1 re-arms none of its unbought shares.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    short_legs: BTreeMap<String, Vec<ShortLeg>>,
 }
+
+/// A ladder profile's leg that ended short of its plan (STR-31 v1.15-b).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ShortLeg {
+    /// `ladder_leg_partial` (its order ended part-filled) or
+    /// `ladder_leg_cash_short` (sent for what the cash paid).
+    cause: String,
+    /// The leg's planned shares.
+    planned: i64,
+    /// The shares it bought (`partial`) or was sent for (`cash_short`).
+    shares: i64,
+}
+
+/// `ladder_leg_partial`: a profile leg's order ended part-filled.
+const LADDER_LEG_PARTIAL: &str = "ladder_leg_partial";
+/// `ladder_leg_cash_short`: a profile leg went out for what the cash paid.
+const LADDER_LEG_CASH_SHORT: &str = "ladder_leg_cash_short";
 
 /// A false flag is left out of the sidecar document.
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -5289,7 +5348,14 @@ fn open_lot(
                     rung.qty,
                 )?);
             }
-            (starter.budget_1r, PlannedLadder::new(rungs)?)
+            let quantities = match starter.origin {
+                LadderOrigin::Profile { .. } => LadderQuantities::DeclaredRising,
+                LadderOrigin::Starter | LadderOrigin::Setup => LadderQuantities::NonIncreasing,
+            };
+            (
+                starter.budget_1r,
+                PlannedLadder::with_quantities(rungs, quantities)?,
+            )
         }
     };
     let scenario_link = draft
@@ -5372,7 +5438,11 @@ fn open_lot(
         ca_refused: false,
         ca_suspect_since: None,
         ladder: opening.starter.map(|starter| LadderMemory {
-            setup: starter.origin == LadderOrigin::Setup,
+            setup: starter.origin.is_setup(),
+            profile_leg_ttl_sessions: match starter.origin {
+                LadderOrigin::Profile { leg_ttl_sessions } => Some(leg_ttl_sessions),
+                LadderOrigin::Starter | LadderOrigin::Setup => None,
+            },
             // §4-1: an X-model lot keeps its legs to the scenario's Horizon.
             horizon_ns: package.invalidation.map(|_| coordinates.expiry_at_ns()),
             ..LadderMemory::default()
@@ -8210,11 +8280,17 @@ fn emit_add(
         format!("add:{intent_id}"),
     )?;
     let order_id = OrderId::new(intent_id.clone())?;
+    let planned_index = match &request {
+        AddRequest::Planned(index) => Some(*index),
+        AddRequest::Pyramid { .. } => None,
+    };
+    let retry = (ordering.clone(), order_id.clone());
     let event = match request {
         AddRequest::Planned(index) => PositionEvent::AddRequested {
             ordering,
             tranche_idx: index,
             order_id,
+            max_qty: None,
         },
         AddRequest::Pyramid { rung, limit, qty } => PositionEvent::PyramidRequested {
             ordering,
@@ -8290,6 +8366,93 @@ fn emit_add(
         .copied()
         .unwrap_or(0);
     let free = i128::from(cash.raw()) - i128::from(spent);
+    // STR-31 v1.15-b rule 3: a ladder profile's leg short of cash goes for
+    // the whole shares the cash pays (`AddRequested.max_qty` — the reducer
+    // only lowers its size) and is then done, noted `ladder_leg_cash_short`.
+    let profile = lot
+        .memory
+        .ladder
+        .as_ref()
+        .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
+    let capped = match (amount > free, profile, planned_index) {
+        (true, true, Some(index)) => {
+            affordable_shares(free, i128::from(limit.raw()), i128::from(qty.raw()), rate)
+                .map(|shares| (index, shares))
+        }
+        _ => None,
+    };
+    let (transition, qty, limit, rung, _notional, fee, amount, evidence) = match capped {
+        Some((index, shares)) => {
+            let event = PositionEvent::AddRequested {
+                ordering: retry.0,
+                tranche_idx: index,
+                order_id: retry.1,
+                max_qty: Some(Qty::new(shares, 0)?),
+            };
+            let Ok(next) = reduce_position(&lot.state, &event, &context, &HoldPolicy) else {
+                return Err(ManageError::Internal(
+                    "a cash-capped add the reducer refused after it sized the full one",
+                ));
+            };
+            let Some((sent, sent_limit, sent_rung)) =
+                next.intents.iter().find_map(|intent| match intent {
+                    PositionIntent::OrderIntent {
+                        side: Side::Buy,
+                        qty,
+                        limit: Some(limit),
+                        purpose: Purpose::Add,
+                        rung: Some(rung),
+                    } => Some((*qty, *limit, rung.clone())),
+                    _ => None,
+                })
+            else {
+                return Err(ManageError::Internal(
+                    "a cash-capped add emitted no LIMIT BUY",
+                ));
+            };
+            let planned = lot
+                .state
+                .ladder()
+                .rung(index)
+                .map_or(qty.raw(), |rung| rung.planned_qty().raw());
+            if let Some(ladder) = lot.memory.ladder.as_mut() {
+                ladder
+                    .short_legs
+                    .entry(sent_rung.to_string())
+                    .or_default()
+                    .push(ShortLeg {
+                        cause: LADDER_LEG_CASH_SHORT.to_owned(),
+                        planned,
+                        shares: sent.raw(),
+                    });
+            }
+            let sent_notional = i128::from(sent.raw()) * i128::from(sent_limit.raw());
+            let sent_fee = buy_fee_budget(sent_notional, i128::from(sent.raw()), rate);
+            let mut evidence = evidence;
+            evidence.push(observation(LADDER_LEG_CASH_SHORT, Fixed::new(1, 0)?)?);
+            evidence.push(observation(
+                "ladder_leg_planned_qty",
+                Fixed::new(planned, 0)?,
+            )?);
+            evidence.push(observation(
+                "ladder_leg_free_cash",
+                money_of(free, account.money_scale)?,
+            )?);
+            (
+                next,
+                sent,
+                sent_limit,
+                sent_rung,
+                sent_notional,
+                sent_fee,
+                sent_notional + sent_fee,
+                evidence,
+            )
+        }
+        None => (
+            transition, qty, limit, rung, notional, fee, amount, evidence,
+        ),
+    };
     if amount > free {
         return Ok(Added::Held(
             HoldReason::CashShort,
@@ -8584,7 +8747,16 @@ fn ladder_step(
             .ladder
             .as_ref()
             .and_then(|ladder| ladder.horizon_ns);
-        if horizon.is_some_and(|horizon| judge.now_ns >= horizon) {
+        let ttl = lot
+            .memory
+            .ladder
+            .as_ref()
+            .and_then(|ladder| ladder.profile_leg_ttl_sessions);
+        let expired = match ttl {
+            Some(ttl) => profile_legs_expired(lot, calendar, judge.now_ns, ttl)?,
+            None => horizon.is_some_and(|horizon| judge.now_ns >= horizon),
+        };
+        if expired {
             let legs = planned(lot, &[RungKind::Ladder]);
             let decision = Decision {
                 cause: Cause::LadderDiscard,
@@ -8684,6 +8856,79 @@ fn ladder_step(
     Ok(())
 }
 
+/// STR-31 v1.15 rule 5: a ladder profile's legs live `ttl` trading days after
+/// the entry's fill (`trading_days_between(fill day, today) ≥ ttl` ends them);
+/// before the fill, and on a day the calendar does not know, they live.
+fn profile_legs_expired(
+    lot: &ManagedLot,
+    calendar: &dyn MarketCalendar,
+    now_ns: i64,
+    ttl: u32,
+) -> Result<bool, ManageError> {
+    let (Some(filled), Some(today)) = (
+        lot.memory
+            .first_fill_ns
+            .and_then(|first| trading_date(calendar, first)),
+        trading_date(calendar, now_ns),
+    ) else {
+        return Ok(false);
+    };
+    if today < filled {
+        return Ok(false);
+    }
+    let days = trading_days_between(calendar, filled, today)
+        .map_err(|error| ManageError::Calendar(error.to_string()))?;
+    Ok(days.is_some_and(|days| days >= ttl))
+}
+
+/// STR-31 v1.15-b rule 5: a ladder profile's leg whose order ended
+/// part-filled is done — noted once in the lot's `short_legs`
+/// (`ladder_leg_partial`), never re-armed (`rearm_legs` re-arms only a leg
+/// that bought nothing).
+fn note_partial_legs(lot: &mut ManagedLot) {
+    let Some(ladder) = lot.memory.ladder.as_mut() else {
+        return;
+    };
+    if ladder.profile_leg_ttl_sessions.is_none() {
+        return;
+    }
+    for rung in lot.state.ladder().rungs() {
+        let filled = rung.filled_qty();
+        let planned = rung.planned_qty().raw();
+        if rung.kind() == RungKind::Ladder
+            && rung.status() == RungStatus::Reaped
+            && filled > 0
+            && filled < planned
+        {
+            let attempts = ladder.short_legs.entry(rung.id().to_string()).or_default();
+            if !attempts
+                .iter()
+                .any(|attempt| attempt.cause == LADDER_LEG_PARTIAL)
+            {
+                attempts.push(ShortLeg {
+                    cause: LADDER_LEG_PARTIAL.to_owned(),
+                    planned,
+                    shares: filled,
+                });
+            }
+        }
+    }
+}
+
+/// The whole shares `free` pays at `limit` with their `BUY` fee reserve
+/// ([`buy_fee_budget`]), fewer than `wanted` and at least one; `None` = not
+/// even one (STR-31 v1.15-b rule 3).
+fn affordable_shares(free: i128, limit: i128, wanted: i128, rate: Fixed) -> Option<i64> {
+    if limit <= 0 || free <= 0 {
+        return None;
+    }
+    let mut shares = (free / limit).min(wanted - 1);
+    while shares >= 1 && shares * limit + buy_fee_budget(shares * limit, shares, rate) > free {
+        shares -= 1;
+    }
+    (shares >= 1).then(|| i64::try_from(shares).ok()).flatten()
+}
+
 /// §4-1 재무장 (module doc, "Invalidation model"): every ladder leg of an
 /// X-model lot whose `DAY` order **expired** unfilled is planned again at its
 /// price and size (`RungRearmed`), with one PM link naming them. Expired is
@@ -8707,6 +8952,7 @@ fn rearm_legs(
     source_seq: u64,
     calendar: &dyn MarketCalendar,
 ) -> Result<(), ManageError> {
+    note_partial_legs(lot);
     if lot.memory.x_exit.is_some()
         || lot.state.kill() == KillState::Engaged
         || lot.memory.x_confirm.is_some_and(|confirm| confirm.broken)
@@ -9069,6 +9315,34 @@ fn retry_invalidation_exit(
     absorb(work, lot, &decision, &transition)
 }
 
+/// STR-31 v1.15-b (lead 46): a ladder profile lot holding no share yet whose
+/// leg-1 order still works is asked to cancel it while the T4 entry hold
+/// presses (`ENTRY_HOLD_WITHDRAWN`) — a cancel adds no risk. `true` = asked.
+fn withdraw_held_entry(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    pressed: bool,
+) -> Result<bool, ManageError> {
+    let profile = lot
+        .memory
+        .ladder
+        .as_ref()
+        .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
+    if !pressed || !profile || lot.state.qty().raw() > 0 {
+        return Ok(false);
+    }
+    let Some(order) = lot
+        .state
+        .entry()
+        .filter(|entry| entry.status().is_open())
+        .map(|entry| entry.order_id().as_str().to_owned())
+    else {
+        return Ok(false);
+    };
+    want_cancel(work, lot, &order, CancelReason::EntryHoldWithdrawn)?;
+    Ok(true)
+}
+
 /// [`ladder_step`] on one mark, under the mark's session.
 fn ladder_mark_step(
     work: &mut Work<'_>,
@@ -9106,6 +9380,9 @@ fn ladder_mark_step(
     let now = at.decision_at_ns();
     let account = gates_of(gates, lot)?;
     let judge = Judge::new(gates, account, lot, mark.session, now, calendar);
+    if withdraw_held_entry(work, lot, judge.instrument.entry_hold)? {
+        return Ok(());
+    }
     let facts = vec![fact_event_id(mark.fact).map_err(tape_error)?];
     ladder_step(
         work,
@@ -10727,6 +11004,7 @@ mod tests {
         vi: ViState::Clear {
             last_active_ns: None,
         },
+        entry_hold: false,
     };
 
     /// Every row of the gate table, protective first: nothing but the session

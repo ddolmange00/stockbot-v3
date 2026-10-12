@@ -69,6 +69,8 @@ const ACC: &str = "ACC_HIDDEN_GEM";
 /// C5 on T5, `D1_SETUPS_PULLBACK_V1`.
 const S03S: &str = "S03S_SWING_PULLBACK_BUY";
 const VERSION: &str = "1.0.0";
+/// S03S as the step o set deploys it (STR-31 v1.15).
+const S03S_VERSION: &str = "1.1.0";
 
 /// Compiles, lowers and re-verifies a declared-only fixture the way
 /// activation does.
@@ -98,7 +100,7 @@ static ACC_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
 /// S03S as the repository ships it (`strategies/packages`, WP-F).
 static S03S_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
     verified(include_str!(
-        "../../../strategies/packages/S03S_SWING_PULLBACK_BUY/1.0.0/strategy.toml"
+        "../../../strategies/packages/S03S_SWING_PULLBACK_BUY/1.1.0/strategy.toml"
     ))
 });
 
@@ -331,6 +333,7 @@ fn trigger_floored(
         pin,
         decision,
         links: vec![root, middle, leaf],
+        notes: Vec::new(),
     };
     (draft, record)
 }
@@ -3286,12 +3289,12 @@ fn priority_table() -> SetupPriorityTable {
     .expect("the repository's table")
 }
 
-/// An S03S candidate of `setup` on timing `short` (`T4`, `T5`).
+/// An S03S 1.1.0 candidate of `setup` on timing `short` (`T4`, `T5`).
 fn setup_candidate(instrument: &str, setup: &str, short: &str) -> CandidateId {
     CandidateId::new(
         instrument,
         S03S,
-        VERSION,
+        S03S_VERSION,
         &format!("D1_SETUP_{setup}_{short}"),
         Horizon::Days,
         1,
@@ -3309,10 +3312,10 @@ fn setup_case(at: i64) -> Case {
     case
 }
 
-/// The row of `setup` on `timing` in S03S 1.0.0.
+/// The row of `setup` on `timing` in S03S 1.1.0.
 fn s03s_row(setup: &str, timing: Timing) -> PriorityRow {
     priority_table()
-        .row("S03S_SWING_PULLBACK_BUY@1.0.0", setup, timing)
+        .row("S03S_SWING_PULLBACK_BUY@1.1.0", setup, timing)
         .cloned()
         .expect("the table ranks the pair")
 }
@@ -3334,20 +3337,20 @@ fn capital_of<'a>(batch: &'a PlanBatch, id: &CandidateId, at: i64) -> &'a TapeLi
 fn the_capital_rank_orders_one_ticks_requests() {
     let at = at_default();
     let mut case = setup_case(at);
-    // D1 triggered first (the earlier entry key), C3 second.
+    // D1 triggered first (the earlier entry key), C2 second.
     let d1 = case.add_id(
         setup_candidate("KRX:000660", "D1_BOX_BOTTOM", "T4"),
         BASE_GEOMETRY,
     );
-    let c3 = case.add_id(
-        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+    let c2 = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
         BASE_GEOMETRY,
     );
-    let (c3_row, d1_row) = (
-        s03s_row("C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine),
+    let (c2_row, d1_row) = (
+        s03s_row("C2_EMA21_PULLBACK", Timing::LimitAtLine),
         s03s_row("D1_BOX_BOTTOM", Timing::LimitAtLine),
     );
-    assert!(c3_row.rank < d1_row.rank, "the table ranks C3 first");
+    assert!(c2_row.rank < d1_row.rank, "the table ranks C2 first");
     let (batch, seq) = case.run().expect("plans");
 
     let order: Vec<String> = capital_links(&batch)
@@ -3356,40 +3359,40 @@ fn the_capital_rank_orders_one_ticks_requests() {
         .collect();
     assert_eq!(
         order,
-        [format!("capital:{c3}@{at}"), format!("capital:{d1}@{at}")],
+        [format!("capital:{c2}@{at}"), format!("capital:{d1}@{at}")],
         "the capital order, not the entry keys'"
     );
     assert_eq!(
         intents(&batch),
-        [entry_intent_id(&c3, at), entry_intent_id(&d1, at)]
+        [entry_intent_id(&c2, at), entry_intent_id(&d1, at)]
     );
     // Two arbitration keys minted beside the four links.
     assert_eq!(seq, case.seq + 2 + 4);
-    let c3_numbers = numbers(capital_of(&batch, &c3, at));
-    assert_eq!(c3_numbers["capital_rank"], (i128::from(c3_row.rank), 0));
+    let c2_numbers = numbers(capital_of(&batch, &c2, at));
+    assert_eq!(c2_numbers["capital_rank"], (i128::from(c2_row.rank), 0));
     assert_eq!(
-        c3_numbers["capital_value_ppm"],
-        (i128::from(c3_row.value_ppm), 0)
+        c2_numbers["capital_value_ppm"],
+        (i128::from(c2_row.value_ppm), 0)
     );
-    assert_eq!(c3_numbers[c3_row.source.link_label()], (1, 0));
+    assert_eq!(c2_numbers[c2_row.source.link_label()], (1, 0));
     assert_eq!(
-        c3_numbers.contains_key("measurement_insufficient"),
-        c3_row.status != PriorityStatus::Measured
+        c2_numbers.contains_key("measurement_insufficient"),
+        c2_row.status != PriorityStatus::Measured
     );
     assert_eq!(
-        c3_numbers["setup_cap"],
-        (i128::from(c3_row.max_concurrent), 0)
+        c2_numbers["setup_cap"],
+        (i128::from(c2_row.max_concurrent), 0)
     );
-    assert_eq!(c3_numbers["setup_open"], (0, 0));
-    assert!(!c3_numbers.contains_key("priority_row_missing"));
+    assert_eq!(c2_numbers["setup_open"], (0, 0));
+    assert!(!c2_numbers.contains_key("priority_row_missing"));
 
-    // Both kinds of row, whatever the repository's table measured: C3's row
+    // Both kinds of row, whatever the repository's table measured: C2's row
     // made PREREGISTERED (unmeasured) states that source and
     // `measurement_insufficient`.
     let bytes = include_bytes!("../../../strategies/capital/setup_priority.v1.json");
     let mut document: serde_json::Value = serde_json::from_slice(bytes).expect("json");
     for row in document["rows"].as_array_mut().expect("rows") {
-        if row["setup"] == "C3_SMA50_FIRST_TOUCH" {
+        if row["setup"] == "C2_EMA21_PULLBACK" {
             row["source"] = serde_json::Value::from("PREREGISTERED");
             row["status"] = serde_json::Value::from("MEASUREMENT_INSUFFICIENT");
             row["measurement"] = serde_json::Value::Null;
@@ -3398,10 +3401,10 @@ fn the_capital_rank_orders_one_ticks_requests() {
     case.setup_table =
         Some(SetupPriorityTable::from_value(&document, &"0".repeat(64)).expect("the table"));
     let batch = case.ok();
-    let c3_numbers = numbers(capital_of(&batch, &c3, at));
-    assert_eq!(c3_numbers["capital_source_preregistered"], (1, 0));
-    assert_eq!(c3_numbers["measurement_insufficient"], (1, 0));
-    assert!(!c3_numbers.contains_key("capital_source_research_l2"));
+    let c2_numbers = numbers(capital_of(&batch, &c2, at));
+    assert_eq!(c2_numbers["capital_source_preregistered"], (1, 0));
+    assert_eq!(c2_numbers["measurement_insufficient"], (1, 0));
+    assert!(!c2_numbers.contains_key("capital_source_research_l2"));
 }
 
 /// STR-31 §4: a T4 pair's order rests at its line `E` and never above it; a
@@ -3412,7 +3415,7 @@ fn a_t4_order_rests_at_its_line_and_a_t5_order_chases_its_rules_cap() {
     let at = at_default();
     let mut case = setup_case(at);
     let t4 = case.add_id(
-        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
         BASE_GEOMETRY,
     );
     let t5 = case.add_id(
@@ -3442,31 +3445,31 @@ fn a_t4_order_rests_at_its_line_and_a_t5_order_chases_its_rules_cap() {
 fn a_pair_at_its_cap_is_refused_and_the_next_one_is_planned() {
     let at = at_default();
     let mut case = setup_case(at);
-    let c3 = case.add_id(
-        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+    let c2 = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
         BASE_GEOMETRY,
     );
     let d1 = case.add_id(
         setup_candidate("KRX:000660", "D1_BOX_BOTTOM", "T4"),
         BASE_GEOMETRY,
     );
-    let cap = s03s_row("C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine).max_concurrent;
+    let cap = s03s_row("C2_EMA21_PULLBACK", Timing::LimitAtLine).max_concurrent;
     case.setup_open
-        .insert(c3.structural_scope().to_string(), cap);
+        .insert(c2.structural_scope().to_string(), cap);
     let batch = case.ok();
 
     assert_eq!(intents(&batch), [entry_intent_id(&d1, at)]);
-    let row = row_of(&batch, &c3);
+    let row = row_of(&batch, &c2);
     assert_eq!(row.reasons(), [NoTradeReason::CapitalDeny]);
     let condition = row.missing_condition().expect("a condition");
     assert!(
-        condition.starts_with("SETUP_CAP_REACHED: D1_SETUP_C3_SMA50_FIRST_TOUCH_T4 holds"),
+        condition.starts_with("SETUP_CAP_REACHED: D1_SETUP_C2_EMA21_PULLBACK_T4 holds"),
         "{condition}"
     );
     assert!(
         batch
             .directives
-            .contains(&release(&c3, NoTradeReason::CapitalDeny))
+            .contains(&release(&c2, NoTradeReason::CapitalDeny))
     );
     assert_eq!(numbers(capital_of(&batch, &d1, at))["setup_open"], (0, 0));
 }
@@ -3477,32 +3480,32 @@ fn a_pair_at_its_cap_is_refused_and_the_next_one_is_planned() {
 fn a_pair_without_a_row_ranks_after_the_listed_pairs() {
     let at = at_default();
     let mut case = setup_case(at);
-    let c3 = case.add_id(
-        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+    let c2 = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
         BASE_GEOMETRY,
     );
     let d1 = case.add_id(
         setup_candidate("KRX:000660", "D1_BOX_BOTTOM", "T4"),
         BASE_GEOMETRY,
     );
-    // The table without C3's row.
+    // The table without C2's row.
     let bytes = include_bytes!("../../../strategies/capital/setup_priority.v1.json");
     let mut document: serde_json::Value = serde_json::from_slice(bytes).expect("json");
     document["rows"]
         .as_array_mut()
         .expect("rows")
-        .retain(|row| row["setup"] != "C3_SMA50_FIRST_TOUCH");
+        .retain(|row| row["setup"] != "C2_EMA21_PULLBACK");
     case.setup_table =
         Some(SetupPriorityTable::from_value(&document, &"0".repeat(64)).expect("the table"));
     let batch = case.ok();
 
     assert_eq!(
         intents(&batch),
-        [entry_intent_id(&d1, at), entry_intent_id(&c3, at)]
+        [entry_intent_id(&d1, at), entry_intent_id(&c2, at)]
     );
-    let c3_numbers = numbers(capital_of(&batch, &c3, at));
-    assert_eq!(c3_numbers["priority_row_missing"], (1, 0));
-    assert!(!c3_numbers.contains_key("capital_rank"));
+    let c2_numbers = numbers(capital_of(&batch, &c2, at));
+    assert_eq!(c2_numbers["priority_row_missing"], (1, 0));
+    assert!(!c2_numbers.contains_key("capital_rank"));
 }
 
 /// STR-31 §2-1: one position per instrument holds for setup packages — a
@@ -3512,30 +3515,30 @@ fn a_pair_without_a_row_ranks_after_the_listed_pairs() {
 fn a_second_pair_on_one_instrument_is_refused_by_name() {
     let at = at_default();
     let mut case = setup_case(at);
-    // D1 triggered first; the capital order still judges C3 before D1 (the
-    // table ranks C3 first), so C3 takes the instrument.
+    // D1 triggered first; the capital order still judges C2 before D1 (the
+    // table ranks C2 first), so C2 takes the instrument.
     assert!(
-        s03s_row("C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine).rank
+        s03s_row("C2_EMA21_PULLBACK", Timing::LimitAtLine).rank
             < s03s_row("D1_BOX_BOTTOM", Timing::LimitAtLine).rank,
-        "the table ranks C3 first"
+        "the table ranks C2 first"
     );
     let d1 = case.add_id(
         setup_candidate("KRX:005930", "D1_BOX_BOTTOM", "T4"),
         BASE_GEOMETRY,
     );
-    let c3 = case.add_id(
-        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+    let c2 = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
         BASE_GEOMETRY,
     );
     let batch = case.ok();
 
-    assert_eq!(intents(&batch), [entry_intent_id(&c3, at)]);
+    assert_eq!(intents(&batch), [entry_intent_id(&c2, at)]);
     let row = row_of(&batch, &d1);
     assert_eq!(row.reasons(), [NoTradeReason::SafetyDeny]);
     assert_eq!(
         row.missing_condition(),
         Some(
-            format!("INSTRUMENT_TAKEN: KRX:005930 is sized earlier in this batch by {c3}").as_str()
+            format!("INSTRUMENT_TAKEN: KRX:005930 is sized earlier in this batch by {c2}").as_str()
         )
     );
     assert!(
@@ -3639,13 +3642,28 @@ fn a_ladder_without_its_x_is_refused_by_name() {
         "{condition}"
     );
 
+    // STR-31 v1.15 sec. 4: C3's ladder profile (S03S 1.1.0) is planned
+    // between E and X as well - refused by name without X.
     let mut case = setup_case(at);
     let c3 = case.add_id(
         setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
         geometry,
     );
+    let row = assert_refused(&case, &c3, NoTradeReason::SafetyDeny);
+    let condition = row.missing_condition().expect("a condition");
+    assert!(
+        condition.starts_with("NO_INVALIDATION_LINE:"),
+        "{condition}"
+    );
+
+    // A plain T4 pair needs no X: one tranche at E.
+    let mut case = setup_case(at);
+    let c2 = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        geometry,
+    );
     let batch = case.ok();
-    assert_eq!(intents(&batch), [entry_intent_id(&c3, at)]);
+    assert_eq!(intents(&batch), [entry_intent_id(&c2, at)]);
     assert!(batch.setup_ladders.is_empty(), "one tranche, no legs");
 }
 
@@ -3657,15 +3675,10 @@ fn a_ladder_without_its_x_is_refused_by_name() {
 fn the_setup_screens_rank_is_the_planners() {
     let table = priority_table();
     let s03s = &package(S03S).compiled;
-    let c3_rank = s03s_row("C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine).rank;
+    let c2_rank = s03s_row("C2_EMA21_PULLBACK", Timing::LimitAtLine).rank;
     assert_eq!(
-        rank_of(
-            Some(&table),
-            s03s,
-            "C3_SMA50_FIRST_TOUCH",
-            Timing::LimitAtLine
-        ),
-        Ok(Some(c3_rank))
+        rank_of(Some(&table), s03s, "C2_EMA21_PULLBACK", Timing::LimitAtLine),
+        Ok(Some(c2_rank))
     );
     assert_eq!(
         rank_of(Some(&table), s03s, "C5_H2_PULLBACK", Timing::SignalBar),
@@ -3694,37 +3707,32 @@ fn the_setup_screens_rank_is_the_planners() {
     let bytes = include_bytes!("../../../strategies/capital/setup_priority.v1.json");
     let mut document: serde_json::Value = serde_json::from_slice(bytes).expect("json");
     for row in document["rows"].as_array_mut().expect("rows") {
-        if row["setup"] == "C3_SMA50_FIRST_TOUCH" {
+        if row["setup"] == "C2_EMA21_PULLBACK" {
             row["pm"] = serde_json::Value::from("4.0.0+SWING_PM_V4@1.0.0#another");
         }
     }
     let other = SetupPriorityTable::from_value(&document, &"0".repeat(64)).expect("the table");
     assert_eq!(
-        rank_of(
-            Some(&other),
-            s03s,
-            "C3_SMA50_FIRST_TOUCH",
-            Timing::LimitAtLine
-        ),
+        rank_of(Some(&other), s03s, "C2_EMA21_PULLBACK", Timing::LimitAtLine),
         Ok(None)
     );
 
     // The capital link of the same pair states the same rank.
     let at = at_default();
     let mut case = setup_case(at);
-    let c3 = case.add_id(
-        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+    let c2 = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
         BASE_GEOMETRY,
     );
     let batch = case.ok();
     assert_eq!(
-        numbers(capital_of(&batch, &c3, at))["capital_rank"],
-        (i128::from(c3_rank), 0)
+        numbers(capital_of(&batch, &c2, at))["capital_rank"],
+        (i128::from(c2_rank), 0)
     );
     case.setup_table = Some(other);
     let batch = case.ok();
     assert_eq!(
-        numbers(capital_of(&batch, &c3, at))["priority_row_missing"],
+        numbers(capital_of(&batch, &c2, at))["priority_row_missing"],
         (1, 0)
     );
 }

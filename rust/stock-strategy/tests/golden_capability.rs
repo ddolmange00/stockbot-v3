@@ -823,6 +823,7 @@ fn the_s4b_guard_rows_are_the_frozen_interface() {
             "resistance_break",
             "setup_arm",
             "setup_fire",
+            "setup_hold",
             "setup_needs_rvol",
             "setup_x_broken",
             "trigger_level_break_intraday"

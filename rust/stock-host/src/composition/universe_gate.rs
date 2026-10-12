@@ -198,14 +198,21 @@ impl UniverseGate {
             threshold,
         } = &verdict
         {
-            let code = if *which == "MARKET_CAP" {
-                "BELOW_MARKET_CAP"
+            // Each exclusion names its own floor: the market cap's is the
+            // fixed §2 line (its threshold), the liquidity's the recalibrated
+            // reading — never the one beside it (10-12 observations printed
+            // the liquidity floor under a market-cap exclusion).
+            let (code, floor_said) = if *which == "MARKET_CAP" {
+                (
+                    "BELOW_MARKET_CAP",
+                    "floor = the §2 market-cap line".to_string(),
+                )
             } else {
-                "BELOW_LIQUIDITY"
+                ("BELOW_LIQUIDITY", floor_text)
             };
             return Err((
                 code,
-                format!("{which} {value:.0} < {threshold:.0} on {session} — {floor_text}"),
+                format!("{which} {value:.0} < {threshold:.0} on {session} — {floor_said}"),
             ));
         }
         let mut unknown: Vec<String> = Vec::new();

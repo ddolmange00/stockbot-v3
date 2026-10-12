@@ -1237,6 +1237,20 @@ impl Rig {
         self.restart_with(at, config);
     }
 
+    /// A whole stack started again after a stop longer than this file's
+    /// lease survives (three missed twelve-hour heartbeats self-fence): execd
+    /// opened again at `at`, then [`Rig::restart_with`].
+    fn restart_stack_with(&mut self, at: i64, config: RunnerConfig) {
+        drop(self.runner.take());
+        drop(self.runtime.take());
+        drop(self.execd.take());
+        self.execd = Some(
+            HostService::open(&self.dir.0, ServiceKind::Execd, "runner", time(at), lease(), DAY)
+                .expect("execd opens again"),
+        );
+        self.restart_with(at, config);
+    }
+
     /// [`Rig::restart`], the new runner booted from `config`.
     fn restart_with(&mut self, at: i64, config: RunnerConfig) {
         drop(self.runner.take());
@@ -2843,14 +2857,16 @@ fn the_hot_demand_follows_the_candidate_and_then_its_lot() {
     let written = HotDemandDocument::read(&dir.0)
         .expect("readable")
         .expect("written");
-    // The publisher also states the candidate's trigger distance where the
-    // runner holds a trigger-timeframe close (`hot_set::demand_with`); the
-    // rest of the claim is the demand's.
+    // The publisher also states the candidate's trigger distance, its band
+    // and its capital rank where the runner knows them (`hot_set::demand_with`,
+    // "Band and capital order"); the rest of the claim is the demand's.
     let undistanced: Vec<HotDemandEntry> = written
         .entries
         .iter()
         .map(|entry| HotDemandEntry {
             distance_bp: None,
+            band: None,
+            setup_rank: None,
             ..entry.clone()
         })
         .collect();
@@ -3354,6 +3370,75 @@ fn the_run_is_sealed_when_its_session_is_over() {
         None,
         "no run before the next open"
     );
+}
+
+/// runner.rs "A run left open" (lead 46, 2026-10-12): a runner stopped
+/// during its session never applies that session's close. Booted 13 days
+/// later (Monday 2026-10-05, before the open), it adopts the 09-22 run
+/// overdue and seals it at its first tick — flat, its trial registered as
+/// declared — and the 10-05 session opens a run of its own date; nothing of
+/// 10-05 is taped under 09-22.
+#[test]
+fn a_run_left_open_by_a_stop_is_sealed_at_the_first_tick_after_the_boot() {
+    let lake = lake();
+    let mut rig = quiet_rig(&lake.0);
+    rig.tick(day(9, 0, 1));
+    assert_eq!(
+        rig.runner().run_of(ACCOUNT),
+        Some("run:KR-RUNNER-1:2026-09-22")
+    );
+    // Stopped at 10:00 on 09-22; the 15:30 close is never applied. Thirteen
+    // days on, the whole stack starts again (execd included).
+    let later = date("2026-10-05");
+    let mut quiet = rig.config();
+    quiet.inputs = Box::new(NoDecisionInputs);
+    rig.restart_stack_with(kst(later, 8, 30, 0), quiet);
+    assert_eq!(
+        rig.runner().run_of(ACCOUNT),
+        Some("run:KR-RUNNER-1:2026-09-22"),
+        "adopted at the boot"
+    );
+    let first = rig.tick(kst(later, 8, 30, 1));
+    assert_eq!(first.sealed.len(), 1, "{:?}", first.refusals);
+    assert_eq!(first.sealed[0].run_id, "run:KR-RUNNER-1:2026-09-22");
+    assert_eq!(first.trials.len(), 1, "its trial, as declared");
+    assert_eq!(rig.runner().run_of(ACCOUNT), None);
+    let open = rig.tick(kst(later, 9, 0, 1));
+    assert!(open.sealed.is_empty());
+    assert_eq!(
+        rig.runner().run_of(ACCOUNT),
+        Some("run:KR-RUNNER-1:2026-10-05"),
+        "the new session's run"
+    );
+    assert_eq!(
+        rig.count(
+            "SELECT count(*) FROM decision_tape_seal WHERE run_id = 'run:KR-RUNNER-1:2026-09-22'"
+        ),
+        1
+    );
+}
+
+/// The same-day guard of "A run left open": a restart inside the run's own
+/// session adopts it as before — not overdue, not sealed — and the day's
+/// close seals it at 15:40 as any run.
+#[test]
+fn a_restart_inside_the_session_keeps_the_run_open() {
+    let lake = lake();
+    let mut rig = quiet_rig(&lake.0);
+    rig.tick(day(9, 0, 1));
+    let mut quiet = rig.config();
+    quiet.inputs = Box::new(NoDecisionInputs);
+    rig.restart_with(day(10, 0, 0), quiet);
+    let first = rig.tick(day(10, 0, 1));
+    assert!(first.sealed.is_empty());
+    assert_eq!(
+        rig.runner().run_of(ACCOUNT),
+        Some("run:KR-RUNNER-1:2026-09-22")
+    );
+    close_the_day(&mut rig);
+    let late = rig.tick(day(15, 40, 0));
+    assert_eq!(late.sealed.len(), 1);
+    assert_eq!(late.sealed[0].run_id, "run:KR-RUNNER-1:2026-09-22");
 }
 
 // ── research preregistration ────────────────────────────────────────────────

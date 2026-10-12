@@ -695,6 +695,12 @@ fn a_restarted_runner_holds_the_candidate_the_uninterrupted_one_discovered() {
                 "the one instrument has an open candidate"
             );
         }
+        // runner.rs "Scenario follow-up" (lead 46 decision a): the
+        // instrument whose candidate turned OBSERVING is owed one view to the
+        // discovery planner at the next deciding tick — after the discovery
+        // tick, and after a boot alike. The fixture holds no trigger-timeframe
+        // close, so the planner waits: the candidate stays OBSERVING.
+        assert_eq!(later.followup_views, 1, "the scenario follow-up");
         assert_eq!(rig.candidates(), discovered, "nothing discovered again");
         (rig.rows(), rig.demand(evening(20, 10, 5)))
     };
@@ -734,12 +740,22 @@ fn a_boot_decides_on_the_live_breakout_its_history_holds() {
     );
     let second = rig.tick(evening(20, 10, 10));
     assert_eq!(second.boot_views, 0, "the boot's views are decided once");
+    // Decision a: the candidate the first tick turned OBSERVING is owed its
+    // follow-up now, and only now.
+    assert_eq!(first.followup_views, 0, "nothing was observing before");
+    assert_eq!(second.followup_views, 1, "the scenario follow-up");
+    let third = rig.tick(evening(20, 10, 15));
+    assert_eq!(third.followup_views, 0, "owed once");
     let rows = rig.rows();
     assert_eq!(rows.len(), 1);
 
     rig.boot(evening(20, 20, 0), planner());
     let again = rig.tick(evening(20, 20, 5));
     assert_eq!(again.boot_views, 0, "its instrument has an open candidate");
+    assert_eq!(
+        again.followup_views, 1,
+        "a boot owes the follow-up to every OBSERVING candidate's instrument"
+    );
     assert_eq!(rig.candidates(), discovered);
     assert_eq!(rig.rows(), rows, "no second candidate");
 }

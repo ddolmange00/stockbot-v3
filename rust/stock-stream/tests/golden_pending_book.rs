@@ -118,6 +118,7 @@ fn target(id: &str) -> TapeTarget {
         instrument_id: id.to_string(),
         us_venue: None,
         ws_held: false,
+        book_due: true,
     }
 }
 

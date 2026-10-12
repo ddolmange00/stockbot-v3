@@ -621,6 +621,10 @@ fn entry(section: &NormalizedEntry) -> wire::Entry {
                 families: families.iter().map(|f| f.code().to_owned()).collect(),
             }),
         },
+        // Absent on the wire when absent in the IR: a package without them
+        // lowers to the same bytes as before (STR-32 WP2).
+        price_tf: section.price_tf.map(|tf| tf.code().to_owned()),
+        confirm_tf: section.confirm_tf.map(|tf| tf.code().to_owned()),
     }
 }
 

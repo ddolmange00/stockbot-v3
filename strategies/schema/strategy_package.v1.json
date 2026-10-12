@@ -217,6 +217,14 @@
         "can_trigger": { "$ref": "#/$defs/non_empty_string" },
         "invalidate": { "$ref": "#/$defs/non_empty_string" },
         "trigger_tf": { "$ref": "#/$defs/timeframe" },
+        "price_tf": {
+          "description": "STR-32 WP2: setup_arm · setup_fire 가 읽는 가격 조건 TF(HOT 후보의 M1). 없으면 trigger_tf. trigger_tf 이하이고 그 약수(M1·M5·M15·M30·H1).",
+          "$ref": "#/$defs/timeframe"
+        },
+        "confirm_tf": {
+          "description": "STR-32 WP2: 확인 커널(stock_data::confirm, WP3)의 TF(M5 = M1 롤업). price_tf 이상·trigger_tf 이하이고 price_tf 의 배수.",
+          "$ref": "#/$defs/timeframe"
+        },
         "eligible_families": {
           "description": "선언 시 Entry 직전 현재 Primary Family 가 이 집합에 있어야 한다. 미선언이면 Family 게이트 없음. UNRESOLVED 는 명시 포함할 때만 허용.",
           "type": "array",

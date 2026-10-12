@@ -161,6 +161,7 @@ fn resting_ladder() -> PositionState {
             ordering: key(2),
             tranche_idx: 0,
             order_id: order("BRK-1"),
+            max_qty: None,
         },
     )
 }

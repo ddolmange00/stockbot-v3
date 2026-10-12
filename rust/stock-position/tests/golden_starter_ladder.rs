@@ -144,6 +144,7 @@ fn add(seq: u64, index: usize, order_id: &str) -> PositionEvent {
         ordering: key(seq),
         tranche_idx: index,
         order_id: order(order_id),
+        max_qty: None,
     }
 }
 

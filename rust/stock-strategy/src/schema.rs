@@ -106,6 +106,8 @@ pub const ENTRY_KEYS: &[&str] = &[
     "invalidate",
     "trigger_tf",
     "eligible_families",
+    "price_tf",
+    "confirm_tf",
 ];
 /// `capital_policy` is a tagged `oneOf`; each branch declares its own keys.
 pub const CAPITAL_RISK_BASED_KEYS: &[&str] = &[
@@ -318,6 +320,8 @@ fn entry(table: &toml::Table) -> Result<RawEntry, CompileError> {
         invalidate: optional_string(table, SECTION, "invalidate")?,
         trigger_tf: optional_enum(table, SECTION, "trigger_tf", Timeframe::from_code)?,
         eligible_families,
+        price_tf: optional_enum(table, SECTION, "price_tf", Timeframe::from_code)?,
+        confirm_tf: optional_enum(table, SECTION, "confirm_tf", Timeframe::from_code)?,
     })
 }
 

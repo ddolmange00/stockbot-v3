@@ -914,6 +914,12 @@ pub struct TapeTarget {
     pub us_venue: Option<UsVenue>,
     /// The socket carries its prints and book (tier WS); `false` = tier REST.
     pub ws_held: bool,
+    /// A tier-REST target takes its book at the `M15` boundary (module doc,
+    /// "The REST book"). `false` for an instrument whose only claim is an
+    /// `OBSERVING` candidate: it has no trigger yet, so no entry is sized on
+    /// that book (lead 46, 2026-10-12: the boundary's burst delayed the
+    /// minutes of every instrument behind it).
+    pub book_due: bool,
 }
 
 /// What one cycle wrote.
@@ -1106,7 +1112,7 @@ impl Tape {
     ) -> Result<TapeBatch, StreamError> {
         let mut quotes = Vec::new();
         let live = self.lane_state(&target.instrument_id) == Some(LaneState::Live);
-        if self.books && boundary && !target.ws_held && live {
+        if self.books && boundary && !target.ws_held && target.book_due && live {
             match self.book(api, target).await {
                 Ok(Some(row)) => quotes.push(row),
                 Ok(None) => self.view.books_without_time += 1,

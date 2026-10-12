@@ -124,6 +124,11 @@ message Entry {
   optional string invalidate = 3;
   string trigger_tf = 4;
   optional FamilyGate eligible_families = 5;
+  // STR-32 WP2: the price conditions' timeframe (`setup_arm`, `setup_fire`);
+  // absent = `trigger_tf`, which also stays the management lattice.
+  optional string price_tf = 6;
+  // STR-32 WP2: the confirmation kernels' timeframe; absent = none declared.
+  optional string confirm_tf = 7;
 }
 
 // `[capital_policy] kind = "RISK_BASED"`.
