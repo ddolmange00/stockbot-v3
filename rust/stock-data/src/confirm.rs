@@ -1,7 +1,8 @@
 //! Confirmation kernels of the playbooks (`plan/impl/STR-32-playbooks.md` §2, rule
 //! [`CONFIRM_RULE`]): the lower-timeframe conditions a playbook waits for after its arm —
 //! [`reclaim`] (PB-PULL · PB-RET · PB-REV), [`higher_low`] (PM-PULL's break-even step),
-//! [`failed_breakout`] (PB-BRK's stop), [`retest_hold`] (PB-BRK's missed-breakout entry) and
+//! [`failed_breakout`] (PB-BRK's stop: an M15 close under the buffered pivot **and** the breakout
+//! bar's low broken, STR-32 v0.5 — `.2`), [`retest_hold`] (PB-BRK's missed-breakout entry) and
 //! [`volume_climax`] (PB-REV). Pure: no clock, no calendar, no resampling, no I/O.
 //!
 //! **Input (every kernel).** `bars` = the caller's **completed** confirmation-timeframe bars (M5
@@ -33,7 +34,7 @@
 //! |---|---|---|
 //! | [`reclaim`] | `t ≥ 1`, `low[t] > low[t−1]` (a higher low) and `close[t] > high[t−1]` (a close over the previous high) | `close < band_low × (1 − b)`, before `t` or on it |
 //! | [`higher_low`] | `t ≥ 1`, `low[t−1]` the lowest low of `bars[..t]` and `low[t] > low[t−1]` | — |
-//! | [`failed_breakout`] | `close < pivot × (1 − b)` (the failure is the verdict) | — |
+//! | [`failed_breakout`] | `close[t] < pivot × (1 − b)` and some `low` of `bars[..=t]` under the breakout bar's low (the failure is the verdict) | — |
 //! | [`retest_hold`] | a bar of `bars[..=t]` traded at or under `pivot × (1 + touch)` (the retest), and bar `t` closed over the pivot and over its open (a bullish hold) | `close < pivot × (1 − b)`, before `t` or on it |
 //! | [`volume_climax`] | bar `t`'s volume is at or over the `rank`-th largest of `bars[..=t]` with at least `min_bars` bars read — asked of one bar (`at`) | — |
 //!
@@ -48,7 +49,7 @@ use crate::bar::{Bar, check_series};
 use crate::error::KernelError;
 
 /// Rule version of this module (bump on any change of a rule).
-pub const CONFIRM_RULE: &str = "confirm.2026-10-13.1";
+pub const CONFIRM_RULE: &str = "confirm.2026-10-13.2";
 
 /// Basis points per unit (`10 000 bp = 100 %`).
 const BP_PER_UNIT: i64 = 10_000;
@@ -136,20 +137,27 @@ pub fn higher_low(bars: &[Bar]) -> Result<Decision, KernelError> {
     Ok(Decision::NotYet)
 }
 
-/// PB-BRK: the breakout failed — the first close under `pivot × (1 − buffer)`. The failure is the
-/// verdict (`Confirmed`); the caller stops on it.
+/// PB-BRK: the breakout failed — the first close under `pivot × (1 − buffer)` once the breakout
+/// bar's low (`breakout_low`) has been traded under, on that bar or before it (STR-32 v0.5: both).
+/// The failure is the verdict (`Confirmed`); the caller stops on it. `bars` = M15 bars from the
+/// one after the breakout bar.
 pub fn failed_breakout(
     bars: &[Bar],
     pivot: Price,
     buffer_bp: u32,
+    breakout_low: Price,
 ) -> Result<Decision, KernelError> {
     check_series(bars)?;
     let floor = level_times(pivot, "pivot", BP_PER_UNIT - buffer(buffer_bp)?)?;
+    let under_low = level_times(breakout_low, "breakout_low", BP_PER_UNIT)?;
     if bars.is_empty() {
         return Ok(Decision::Unknown(Unknown::NoBars));
     }
+    let mut broke_low = false;
     for (index, bar) in bars.iter().enumerate() {
-        if close_under(bar, &floor)? {
+        let [low, line] = scaled(bar.low(), &under_low)?;
+        broke_low |= low < line;
+        if broke_low && close_under(bar, &floor)? {
             return Ok(Decision::Confirmed(verdict(bars, index)));
         }
     }
@@ -386,16 +394,39 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_breakout_is_a_close_under_the_buffered_pivot() {
+    fn a_failed_breakout_is_a_close_under_the_buffered_pivot_and_the_breakout_bars_low_broken() {
         let b = bars(&[(1010, 1015, 1001, 1012, 1), (1012, 1013, 990, 994, 1)]);
+        // Breakout bar's low 992: bar 1 trades at 990 and closes at 994 < 995 — both.
         assert_eq!(
-            failed_breakout(&b, p(1000), 50),
+            failed_breakout(&b, p(1000), 50, p(992)),
             Ok(Decision::Confirmed(Verdict {
                 at_ns: M5,
                 index: 1
             }))
         );
-        assert_eq!(failed_breakout(&b[..1], p(1000), 50), Ok(Decision::NotYet));
+        // The breakout bar's low at 985 is not broken: a close under the pivot alone is no failure.
+        assert_eq!(
+            failed_breakout(&b, p(1000), 50, p(985)),
+            Ok(Decision::NotYet)
+        );
+        // The low broken earlier, the close under the pivot later: failed on the later bar.
+        let later = bars(&[
+            (1001, 1003, 984, 1000, 1),
+            (1000, 1004, 996, 998, 1),
+            (998, 999, 990, 994, 1),
+        ]);
+        assert_eq!(
+            failed_breakout(&later, p(1000), 50, p(985)),
+            Ok(Decision::Confirmed(Verdict {
+                at_ns: 2 * M5,
+                index: 2
+            }))
+        );
+        assert_eq!(
+            failed_breakout(&b[..1], p(1000), 50, p(992)),
+            Ok(Decision::NotYet)
+        );
+        assert!(failed_breakout(&b, p(1000), 50, p(0)).is_err());
     }
 
     #[test]

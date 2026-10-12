@@ -31,6 +31,7 @@ struct Case {
     level: Option<i64>,
     buffer_bp: Option<u32>,
     touch_bp: Option<u32>,
+    breakout_low: Option<i64>,
     at: Option<usize>,
     rank: Option<usize>,
     min_bars: Option<usize>,
@@ -74,7 +75,7 @@ fn expected(case: &Case, slice: &[Bar]) -> Decision {
 
 #[test]
 fn the_kernels_give_the_oracles_verdicts_on_the_real_session() {
-    assert_eq!(CONFIRM_RULE, "confirm.2026-10-13.1");
+    assert_eq!(CONFIRM_RULE, "confirm.2026-10-13.2");
     let golden: Golden = serde_json::from_str(FIXTURE).expect("the fixture");
     let lanes: BTreeMap<&str, Vec<Bar>> = golden
         .lanes
@@ -89,7 +90,12 @@ fn the_kernels_give_the_oracles_verdicts_on_the_real_session() {
         let got = match case.kernel.as_str() {
             "reclaim" => reclaim(slice, level(), case.buffer_bp.expect("b")),
             "higher_low" => higher_low(slice),
-            "failed_breakout" => failed_breakout(slice, level(), case.buffer_bp.expect("b")),
+            "failed_breakout" => failed_breakout(
+                slice,
+                level(),
+                case.buffer_bp.expect("b"),
+                price(case.breakout_low.expect("the breakout bar's low")),
+            ),
             "retest_hold" => retest_hold(
                 slice,
                 level(),
