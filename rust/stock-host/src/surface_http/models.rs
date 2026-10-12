@@ -515,6 +515,7 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
                 "onset": onset_at,
                 "onset_basis": onset.map(|onset| onset.basis),
                 "as_of": export_as_of,
+                "as_of_blank_reason": export_as_of.is_none().then(|| ctx.freshness_text.clone()),
             })
         })
         .collect();

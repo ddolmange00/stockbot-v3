@@ -45,6 +45,7 @@ use self::read::{
     Candidate, DbFile, Doc, ExecFacts, HealthDocs, InstrumentMap, NoTrade, Position, RuntimeFacts,
     decimal, fixed,
 };
+use super::blank;
 use super::briefing::NameIndex;
 use super::envelope::SourceFile;
 use super::models::ModelOutput;
@@ -2366,6 +2367,9 @@ pub fn runner_block(read: &RuntimeRead) -> Value {
         "last_check_at": at_value(first.and_then(|f| f.last_check_ns)),
         "heartbeat_age_sec": first.and_then(|f| f.heartbeat_age_sec),
         "watchdog_verdict": null,
+        "watchdog_verdict_blank_reason": blank::not_applicable(
+            "Rust 러너에는 구 Python 감시견(watchdog) 판정이 없음 — 생존은 감독기 phase·heartbeat 로 판정(alive)",
+        ),
         "broker_write_capable": broker,
         "supervisor_phase": first.and_then(|f| f.supervisor_phase),
         "supervisor_observed_at": at_value(first.and_then(|f| f.supervisor_observed_ns)),
@@ -2401,6 +2405,10 @@ pub fn apply_runner(safety: &mut ModelOutput, read: &RuntimeRead) {
         data.insert("mode".into(), mode.map_or(Value::Null, Value::String));
         data.insert("mode_source".into(), Value::String("RUST_RUNTIME".into()));
         data.insert("mode_as_of".into(), at_value(at));
+        data.insert(
+            "mode_as_of_blank_reason".into(),
+            json!(reason.as_deref().filter(|_| at.is_none())),
+        );
         data.insert(
             "mode_blank_reason".into(),
             reason.map_or(Value::Null, Value::String),
