@@ -1704,6 +1704,7 @@ impl ScenarioWire {
                 target_price: self.target_price,
                 expiry_at_ns: self.expiry_at_ns,
                 structure_floor: self.structure_floor,
+                ladder_legs: Vec::new(),
             },
             self.at,
         )
@@ -6201,7 +6202,54 @@ impl Runner {
             designation: self.designation_gate(market, instrument, now_ns),
             sizing: self.sizing_context(market, instrument, scale, now_ns),
             macro_window: self.macro_dial(market, now_ns),
+            upper_limit: self.upper_limit(market, instrument, now_ns),
+            // STR-32 §0-2: no indicator producer is wired yet — every row is
+            // NOT_SUPPLIED, the card's coverage 0, grade B (the base risk).
+            score_inputs: Vec::new(),
         }
+    }
+
+    /// KRX: the session's upper limit price of `instrument` at `now_ns` —
+    /// `stock_data::order_price::kr_price_band` over the reference price
+    /// `kr_reference_price` (2a, the one rule preflight reads too): the previous
+    /// open session's completed D1 close times the price factor of the actions
+    /// whose ex-date is today, knowable at `now_ns`. `None` outside KR, without
+    /// that close (a gap the reference cannot be read across, a new listing),
+    /// without a ledger, or when the rule cannot state the reference (a merger,
+    /// an action without its factor) — the planner then stamps
+    /// `upper_limit_unknown` and does not clamp.
+    fn upper_limit(&self, market: MarketId, instrument: &str, now_ns: i64) -> Option<Price> {
+        if market != MarketId::Kr {
+            return None;
+        }
+        let today = stock_analysis::price_basis::bar_date(market, now_ns);
+        let prior = self
+            .bars
+            .completed(instrument, Timeframe::D1)
+            .filter(|bar| stock_analysis::price_basis::bar_date(market, bar.bar.ts_ns()) < today)
+            .last()?;
+        let calendar = self.composition.boot.calendar(market);
+        let today_date = stock_analysis::time::date_of(today)?;
+        let previous = (1..=14)
+            .filter_map(|back| today_date.checked_sub_days(chrono::Days::new(back)))
+            .find(|day| calendar.is_open_day(*day) == Some(true))?;
+        let prior_date = stock_analysis::time::date_of(stock_analysis::price_basis::bar_date(
+            market,
+            prior.bar.ts_ns(),
+        ))?;
+        if prior_date != previous {
+            return None;
+        }
+        let actions = self
+            .price_basis()
+            .ex_day_actions(market, instrument, today, now_ns)?
+            .ok()?;
+        let reference =
+            stock_data::order_price::kr_reference_price(prior.bar.close(), &actions).ok()?;
+        stock_data::order_price::kr_price_band(reference)
+            .ok()
+            .flatten()
+            .map(|(upper, _)| upper)
     }
 
     /// The concentration bucket of `instrument` at `now_ns`: its sector in

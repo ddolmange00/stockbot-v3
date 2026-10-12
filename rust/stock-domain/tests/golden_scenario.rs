@@ -375,3 +375,53 @@ fn horizon_and_invalidation_codes_are_stable() {
     assert_eq!(InvalidationKind::PriceStop.code(), "PRICE_STOP");
     assert_eq!(InvalidationKind::DataValidity.code(), "DATA_VALIDITY");
 }
+
+/// STR-32 `PB-PULL`: the ladder's legs are optional — absent from the
+/// document when empty, so every earlier revision reads as it did — one or
+/// two, strictly descending under the entry 71,500 and strictly above the
+/// structure floor 69,000, which must be set first.
+#[test]
+fn ladder_legs_descend_between_the_entry_and_the_floor() {
+    let plain = coordinates(Some(68_000), None);
+    assert!(plain.ladder_legs().is_empty());
+    assert!(
+        plain.clone().with_ladder_legs(vec![price(70_000)]).is_err(),
+        "no floor yet"
+    );
+    let floored = plain
+        .with_structure_floor(price(69_000))
+        .expect("above the stop");
+    let json = serde_json::to_value(&floored).expect("serializable");
+    assert!(json.get("ladder_legs").is_none(), "{json}");
+
+    let legged = floored
+        .clone()
+        .with_ladder_legs(vec![price(70_500), price(69_500)])
+        .expect("two legs");
+    assert_eq!(legged.ladder_legs(), &[price(70_500), price(69_500)]);
+    let document = serde_json::to_value(&legged).expect("serializable");
+    let round: ScenarioCoordinates = serde_json::from_value(document.clone()).expect("round trip");
+    assert_eq!(round, legged);
+
+    for refused in [
+        vec![],
+        vec![price(71_500)],
+        vec![price(69_000)],
+        vec![price(69_500), price(70_500)],
+        vec![price(70_500), price(70_500)],
+        vec![price(71_000), price(70_500), price(70_000)],
+    ] {
+        assert!(
+            floored.clone().with_ladder_legs(refused.clone()).is_err(),
+            "{refused:?}"
+        );
+        if !refused.is_empty() {
+            let mut bad = document.clone();
+            bad["ladder_legs"] = serde_json::to_value(&refused).expect("prices");
+            assert!(
+                serde_json::from_value::<ScenarioCoordinates>(bad).is_err(),
+                "{refused:?} from a document"
+            );
+        }
+    }
+}

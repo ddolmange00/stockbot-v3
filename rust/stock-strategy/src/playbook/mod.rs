@@ -30,6 +30,8 @@
 
 use stock_data::screen::setups::Timing;
 
+pub mod score;
+
 /// Rule version of this module (bump on any change of the table).
 pub const PLAYBOOK_RULE: &str = "playbook.2026-10-13.1";
 

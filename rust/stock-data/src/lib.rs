@@ -41,6 +41,7 @@ pub mod macro_window;
 pub mod market_breadth;
 pub mod official_value;
 pub mod order_book;
+pub mod order_price;
 pub mod price_limit;
 pub mod quality;
 pub mod quant;

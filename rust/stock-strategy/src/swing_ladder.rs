@@ -895,12 +895,57 @@ pub struct SetupLadder {
 /// [`setup_ladder_prices`], equal shares at the planned average with every
 /// tranche filled.
 pub fn plan_setup_ladder(input: &SetupLadderInput) -> Result<SetupLadder, LadderRefusal> {
+    setup_ladder_at(input, None)
+}
+
+/// [`plan_setup_ladder`] on the legs the scenario froze on evidence bands
+/// (`ScenarioCoordinates::ladder_legs`, STR-32 §2 `PB-PULL`) instead of the
+/// setup geometry: the tranches are `E` and `legs`, which must descend
+/// strictly from `E`, stay strictly above `X` and sit on the entry's scale
+/// (`LegsUnplaceable` otherwise); everything else is [`plan_setup_ladder`]'s.
+/// Empty `legs` = [`plan_setup_ladder`].
+pub fn plan_setup_ladder_on(
+    input: &SetupLadderInput,
+    legs: &[Price],
+) -> Result<SetupLadder, LadderRefusal> {
+    setup_ladder_at(input, Some(legs))
+}
+
+/// `E` and the frozen `legs`, checked; `None` legs or none at all = the
+/// setup geometry ([`setup_ladder_prices`]).
+fn ladder_prices(
+    market: MarketId,
+    entry: Price,
+    invalidation: Price,
+    legs: Option<&[Price]>,
+) -> Result<Vec<Price>, LadderRefusal> {
+    let Some(legs) = legs.filter(|legs| !legs.is_empty()) else {
+        return setup_ladder_prices(market, entry, invalidation);
+    };
+    let x = i128::from(invalidation.raw());
+    let mut above = i128::from(entry.raw());
+    let mut prices = vec![entry];
+    for &leg in legs {
+        let raw = i128::from(leg.raw());
+        if leg.scale() != entry.scale() || raw >= above || raw <= x {
+            return Err(LadderRefusal::LegsUnplaceable);
+        }
+        prices.push(leg);
+        above = raw;
+    }
+    Ok(prices)
+}
+
+fn setup_ladder_at(
+    input: &SetupLadderInput,
+    legs: Option<&[Price]>,
+) -> Result<SetupLadder, LadderRefusal> {
     let h = i128::from(input.hard_stop.raw());
     let x = i128::from(input.invalidation.raw());
     if input.hard_stop.scale() != input.entry.scale() || !(0 < h && h < x) || input.budget_1r <= 0 {
         return Err(LadderRefusal::Geometry);
     }
-    let mut prices = setup_ladder_prices(input.market, input.entry, input.invalidation)?;
+    let mut prices = ladder_prices(input.market, input.entry, input.invalidation, legs)?;
     loop {
         let d: i128 = prices.iter().map(|price| i128::from(price.raw()) - h).sum();
         let s: i128 = prices.iter().map(|price| i128::from(price.raw())).sum();
@@ -980,6 +1025,23 @@ pub struct ProfileLadder {
 
 /// The profile ladder (module doc, "The profile ladder").
 pub fn plan_profile_ladder(input: &ProfileLadderInput<'_>) -> Result<ProfileLadder, LadderRefusal> {
+    profile_ladder_at(input, None)
+}
+
+/// [`plan_profile_ladder`] on the legs the scenario froze on evidence bands
+/// (as [`plan_setup_ladder_on`]); the leg gap and the weights apply to them
+/// as to the geometry's. Empty `legs` = [`plan_profile_ladder`].
+pub fn plan_profile_ladder_on(
+    input: &ProfileLadderInput<'_>,
+    legs: &[Price],
+) -> Result<ProfileLadder, LadderRefusal> {
+    profile_ladder_at(input, Some(legs))
+}
+
+fn profile_ladder_at(
+    input: &ProfileLadderInput<'_>,
+    legs: Option<&[Price]>,
+) -> Result<ProfileLadder, LadderRefusal> {
     let h = i128::from(input.hard_stop.raw());
     let x = i128::from(input.invalidation.raw());
     if input.hard_stop.scale() != input.entry.scale()
@@ -991,7 +1053,7 @@ pub fn plan_profile_ladder(input: &ProfileLadderInput<'_>) -> Result<ProfileLadd
     {
         return Err(LadderRefusal::Geometry);
     }
-    let mut prices = setup_ladder_prices(input.market, input.entry, input.invalidation)?;
+    let mut prices = ladder_prices(input.market, input.entry, input.invalidation, legs)?;
     prices.truncate(input.weights.len());
     let gap = input.atr * i128::from(input.min_leg_gap_atr_ppm) / PPM_I128;
     while prices.len() > 1

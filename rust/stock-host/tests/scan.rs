@@ -825,6 +825,7 @@ fn s04_facts(expiry_at_ns: i64) -> ScenarioFacts {
         target_price: Some(price(120)),
         expiry_at_ns,
         structure_floor: None,
+        ladder_legs: Vec::new(),
     }
 }
 
@@ -2290,6 +2291,7 @@ fn the_canonical_acc_steps_and_waits_on_what_nothing_publishes() {
                 target_price: Some(price(150)),
                 expiry_at_ns: far(ready_at),
                 structure_floor: None,
+                ladder_legs: Vec::new(),
             },
             pit(ready_at),
         )
@@ -3312,6 +3314,7 @@ fn trigger_facts(expiry_at_ns: i64) -> ScenarioFacts {
         target_price: Some(price(12_000)),
         expiry_at_ns,
         structure_floor: None,
+        ladder_legs: Vec::new(),
     }
 }
 

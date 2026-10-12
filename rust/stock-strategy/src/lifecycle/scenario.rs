@@ -77,6 +77,9 @@ pub struct ScenarioFacts {
     /// absent one, the breakout level. Only with a stop: the level is the
     /// stop's own structure.
     pub structure_floor: Option<Fixed>,
+    /// STR-32 `PB-PULL`: the legs below the entry the V2 factory chose on
+    /// evidence bands (`LegPlan::Bands`); empty otherwise.
+    pub ladder_legs: Vec<Fixed>,
 }
 
 /// Why no scenario was built.
@@ -191,6 +194,9 @@ pub fn on_candidate_ready(
     )?;
     if let Some(floor) = facts.structure_floor {
         coordinates = coordinates.with_structure_floor(floor)?;
+    }
+    if !facts.ladder_legs.is_empty() {
+        coordinates = coordinates.with_ladder_legs(facts.ladder_legs.clone())?;
     }
     let created_at_ns = candidate.created().decision_at_ns();
     if facts.expiry_at_ns <= created_at_ns {

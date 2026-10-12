@@ -463,6 +463,12 @@ fn v2_facts(
         )?),
         _ => None,
     };
+    // Band legs are frozen on the scenario (`coordinates.ladder_legs`); a
+    // fallback leaves them empty and the planner draws the setup geometry.
+    let ladder_legs = match &legs {
+        Some(LegPlan::Bands(legs)) => legs.iter().map(|(price, _)| *price).collect(),
+        _ => Vec::new(),
+    };
     Ok(PlaybookScenario {
         scenario: SwingScenario {
             facts: ScenarioFacts {
@@ -472,6 +478,7 @@ fn v2_facts(
                 target_price: None,
                 expiry_at_ns,
                 structure_floor: Some(x),
+                ladder_legs,
             },
             provenance: SwingProvenance {
                 factory,

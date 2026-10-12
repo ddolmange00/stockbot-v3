@@ -2020,3 +2020,50 @@ fn legs_sit_on_the_strongest_bands_between_x_and_e() {
         LegPlan::Fallback(FallbackReason::NoBandInRange)
     );
 }
+
+static V2_PULLBACK: LazyLock<NormalizedStrategyIr> = LazyLock::new(|| {
+    compile_ir(&setup_package_v2(
+        "D1_SETUPS_PULLBACK_V1",
+        r#"["T4_LIMIT_AT_LINE", "T5_SIGNAL_BAR"]"#,
+    ))
+});
+
+/// A C4 T4 pullback (8 % cap): X walks up the bands to sup2 (sup4 11.5 %,
+/// sup3 8.5 % wide), X = 47,750, H = 47,250; the legs are the usable bands
+/// between X and E = 50,000 less the 500 gap — sup2's top 48,400 alone, frozen
+/// on the facts.
+#[test]
+fn v2_pullback_freezes_its_band_legs_on_the_facts() {
+    let levels = LevelInput::Bands(vec![
+        band(2, 48_000, 48_400, 1_500, BandState::Tested),
+        band(3, 46_500, 47_000, 3_000, BandState::Tested),
+        band(4, 45_000, 45_300, 2_000, BandState::Flipped),
+    ]);
+    let inputs = kr_v2(px(50_000), px(44_000), Timing::LimitAtLine, levels);
+    let v2 = v2_run(&V2_PULLBACK, "D1_SETUP_C4_SUPPORT_ZONE_T4", &inputs).expect("a scenario");
+    assert_eq!(
+        (v2.playbook, v2.x_source),
+        (Playbook::Pull, XSource::Band { k: 2 })
+    );
+    let facts = &v2.scenario.facts;
+    assert_eq!(
+        (facts.entry_price, facts.structure_floor, facts.stop_price),
+        (px(50_000), Some(px(47_750)), Some(px(47_250)))
+    );
+    assert_eq!(v2.legs, Some(LegPlan::Bands(vec![(px(48_400), 2)])));
+    assert_eq!(facts.ladder_legs, vec![px(48_400)]);
+
+    // No fact: the setup geometry, no frozen legs, the fallback said.
+    let inputs = kr_v2(
+        px(50_000),
+        px(47_000),
+        Timing::LimitAtLine,
+        LevelInput::Absent,
+    );
+    let v2 = v2_run(&V2_PULLBACK, "D1_SETUP_C4_SUPPORT_ZONE_T4", &inputs).expect("a scenario");
+    assert_eq!(
+        v2.legs,
+        Some(LegPlan::Fallback(FallbackReason::NoConfluenceFact))
+    );
+    assert!(v2.scenario.facts.ladder_legs.is_empty());
+}

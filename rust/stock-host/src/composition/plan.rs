@@ -436,6 +436,7 @@ use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
 use stock_strategy::lifecycle::CandidateRegistry;
+use stock_strategy::playbook::score::{Grade as ScoreGrade, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
 use stock_strategy::registry::policy::{
     DiscoveryKind, DiscoveryRule, EntryArchetype, X_MODEL_TRANCHE,
@@ -444,8 +445,8 @@ use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{
     ApproachSide, InvalidationLadderInput, LadderGeometry, LadderRefusal, ProfileLadderInput,
     SETUP_LADDER_PAIRS, SetupLadderInput, StarterFacts, StarterGrade, StarterLadderInput,
-    decide_starter, main_leg_qty, plan_invalidation_ladder, plan_profile_ladder, plan_setup_ladder,
-    plan_starter_ladder,
+    decide_starter, main_leg_qty, plan_invalidation_ladder, plan_profile_ladder_on,
+    plan_setup_ladder_on, plan_starter_ladder,
 };
 
 use super::disclosure::DisclosureGate;
@@ -768,6 +769,15 @@ pub struct InstrumentFacts {
     /// The `STRATEGY.md` §9 macro event window of the instrument's market at
     /// the instant (module doc, "Sizing").
     pub macro_window: MacroDial,
+    /// KRX: the session's upper limit price (상한가) from its reference price
+    /// (`stock_data::order_price`); a buy limit never rests above it — KIS
+    /// refuses one. `None` = not known (stamped `upper_limit_unknown` on a KR
+    /// draft) or no fixed limit (US).
+    pub upper_limit: Option<Price>,
+    /// The playbook score's indicator readings the runner states (STR-32
+    /// §0-2, `stock_strategy::playbook::score`), by indicator id; `None` = the
+    /// producer does not know. A row nobody states is `NOT_SUPPLIED` — never 0.
+    pub score_inputs: Vec<(&'static str, Option<Statistic>)>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -2698,8 +2708,37 @@ fn size(
     stop: Price,
     risk_bp: u32,
 ) -> Judged {
+    // STR-32 §0-2 (정민님 2026-10-13 03:2x): the playbook's grade picks one
+    // risk step of the base — A ×1.25 · B ×1 · C ×0.75 · D ×0.5 — and that is
+    // the only thing the score does to the size.
+    let card = playbook_card(entry, usable.facts);
+    let judged = size_tiered(entry, usable, input, base, stop, risk_bp, card.as_ref());
+    with_card(judged, card.as_ref())
+}
+
+/// [`size`] once the card's tier is known.
+fn size_tiered(
+    entry: &Prepared<'_>,
+    usable: &Usable<'_>,
+    input: &PlanInput<'_>,
+    base: i64,
+    stop: Price,
+    risk_bp: u32,
+    card: Option<&ScoreCard>,
+) -> Judged {
+    let risk_bp = tiered(card, risk_bp);
     if let Some((profile, cushion_ppm)) = entry.setup.as_ref().and_then(|setup| setup.profile) {
-        return size_profile_ladder(entry, usable, input, base, stop, &profile, cushion_ppm);
+        let loss_ppm = tiered(card, profile.loss_ppm());
+        return size_profile_ladder(
+            entry,
+            usable,
+            input,
+            base,
+            stop,
+            &profile,
+            cushion_ppm,
+            loss_ppm,
+        );
     }
     if entry.setup.as_ref().is_some_and(|setup| setup.ladder) {
         return size_setup_ladder(entry, usable, input, base, stop, risk_bp);
@@ -2722,6 +2761,7 @@ fn size(
         coordinates.entry(),
         rule.cap_bp(),
         input.account.account.market(),
+        facts.upper_limit,
     ) {
         Ok(limit) => limit,
         Err(reason) => {
@@ -2793,6 +2833,12 @@ fn size(
     }
 
     spread_record(facts.quote, &mut context.evidence);
+    upper_limit_record(
+        input.account.account.market(),
+        facts.upper_limit,
+        limit,
+        &mut context.evidence,
+    );
     let adv_cap_qty = match facts.adv_turnover {
         None => None,
         Some(adv) => {
@@ -2927,16 +2973,22 @@ fn size_setup_ladder(
     let context = context_axes(facts)?;
     // Decision h: the budget is the 1R alone; the chain is recorded.
     let budget = risk_budget(base, i128::from(risk_bp));
+    // STR-32 PB-PULL: the legs the scenario froze on evidence bands, else
+    // the setup geometry (`ladder_levels_fallback`).
+    let frozen = coordinates.ladder_legs();
     let ladder_at = |budget: i128| {
-        plan_setup_ladder(&SetupLadderInput {
-            market,
-            entry: line,
-            invalidation: x,
-            hard_stop: stop,
-            budget_1r: budget,
-            notional_cap: cap,
-            order_cap: adv_cap,
-        })
+        plan_setup_ladder_on(
+            &SetupLadderInput {
+                market,
+                entry: line,
+                invalidation: x,
+                hard_stop: stop,
+                budget_1r: budget,
+                notional_cap: cap,
+                order_cap: adv_cap,
+            },
+            frozen,
+        )
     };
     let refused_ladder = |refusal: LadderRefusal, budget: i128| {
         let reason = match refusal {
@@ -2997,7 +3049,7 @@ fn size_setup_ladder(
         Some(sector) => sector.clone(),
         None => SectorId::new(UNCLASSIFIED_SECTOR).map_err(internal)?,
     };
-    let numbers = vec![
+    let mut numbers = vec![
         ("x_line", i128::from(x.raw()), x.scale()),
         ("planned_qty", i128::from(ladder.planned_qty), 0),
         ("planned_notional", ladder.planned_notional, scale),
@@ -3009,6 +3061,7 @@ fn size_setup_ladder(
             0,
         ),
     ];
+    ladder_source(frozen, &mut numbers)?;
     Ok(Ok(Sized {
         qty: i64::try_from(qty).map_err(internal)?,
         limit: head.price,
@@ -3057,6 +3110,7 @@ fn size_profile_ladder(
     stop: Price,
     profile: &LadderProfile,
     cushion_ppm: u32,
+    loss_ppm: u32,
 ) -> Judged {
     let refuse = |reason: NoTradeReason, condition: String| {
         Ok(Err(entry.refusal(Gate::Size, reason, condition)))
@@ -3115,20 +3169,26 @@ fn size_profile_ladder(
     }
     let atr = cushion * PPM / i128::from(cushion_ppm);
     let context = context_axes(facts)?;
-    let loss = base * i128::from(profile.loss_ppm()) / PPM;
-    let plan = match plan_profile_ladder(&ProfileLadderInput {
-        market,
-        entry: line,
-        invalidation: x,
-        hard_stop: stop,
-        atr,
-        weights: profile.amount_weights(),
-        min_leg_gap_atr_ppm: profile.min_leg_gap_atr_ppm(),
-        loss_budget: loss,
-        notional_cap: cap,
-        order_cap: adv_cap,
-        cash: None,
-    }) {
+    // The profile's planned loss L, stepped by the playbook grade (§0-2:
+    // B = 4 % NAV, A 5 %, C 3 %, D 2 %).
+    let loss = base * i128::from(loss_ppm) / PPM;
+    let frozen = coordinates.ladder_legs();
+    let plan = match plan_profile_ladder_on(
+        &ProfileLadderInput {
+            market,
+            entry: line,
+            invalidation: x,
+            hard_stop: stop,
+            atr,
+            weights: profile.amount_weights(),
+            min_leg_gap_atr_ppm: profile.min_leg_gap_atr_ppm(),
+            loss_budget: loss,
+            notional_cap: cap,
+            order_cap: adv_cap,
+            cash: None,
+        },
+        frozen,
+    ) {
         Ok(plan) => plan,
         Err(refusal) => {
             let reason = match refusal {
@@ -3196,6 +3256,7 @@ fn size_profile_ladder(
     if plan.order_capped {
         numbers.push(("ladder_order_capped", 1, 0));
     }
+    ladder_source(frozen, &mut numbers)?;
     Ok(Ok(Sized {
         qty: i64::try_from(qty).map_err(internal)?,
         limit: head.price,
@@ -3238,6 +3299,97 @@ pub(super) fn spread_refusal(quote: Option<PreflightQuote>) -> Option<String> {
     let ask = i128::from(quote.ask().raw());
     (2 * BP * (ask - bid) > i128::from(MAX_SPREAD_BP) * (ask + bid))
         .then(|| format!("spread {bid}/{ask} is wider than {MAX_SPREAD_BP} bp of the mid"))
+}
+
+/// The draft's playbook score card (STR-32 §0-2): its setup pair's playbook
+/// scored on the runner's indicator readings; `None` for a draft without a
+/// pair, or a playbook §0-2 has no table for (PB-RET, PB-EVT — the base risk).
+fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<ScoreCard> {
+    let setup = entry.setup.as_ref()?;
+    let (code, timing) = *SETUP_TIMINGS.get(setup.catalog)?;
+    let playbook = stock_strategy::playbook::of_pair(code, timing)?;
+    let inputs: Vec<(&str, Option<f64>)> = facts
+        .score_inputs
+        .iter()
+        .map(|(id, value)| (*id, value.map(|value| value.0)))
+        .collect();
+    stock_strategy::playbook::score::score(playbook, &inputs)
+}
+
+/// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
+/// without a card. Rounds down, as the kernel.
+fn tiered(card: Option<&ScoreCard>, base: u32) -> u32 {
+    card.map_or(base, |card| {
+        u32::try_from(card.apply_tier(base)).unwrap_or(u32::MAX)
+    })
+}
+
+/// A sized request with its playbook card on the `CAPITAL_DECISION` link:
+/// `score_grade_<a|b|c|d>` = 1, `risk_tier_ppm`, `score_ppm` (absent without a
+/// known row), `score_coverage_ppm`, `score_coverage_low` = 1 under half
+/// coverage, and each known indicator's `score_f_<id>` (its normalized
+/// reading, ppm).
+fn with_card(judged: Judged, card: Option<&ScoreCard>) -> Judged {
+    let Some(card) = card else {
+        return judged;
+    };
+    judged.map(|result| {
+        result.map(|mut sized| {
+            card_record(card, &mut sized.evidence);
+            sized
+        })
+    })
+}
+
+fn card_record(card: &ScoreCard, evidence: &mut Vec<(Cow<'static, str>, i128, u8)>) {
+    let grade = match card.grade {
+        ScoreGrade::A => "score_grade_a",
+        ScoreGrade::B => "score_grade_b",
+        ScoreGrade::C => "score_grade_c",
+        ScoreGrade::D => "score_grade_d",
+    };
+    evidence.push((grade.into(), 1, 0));
+    evidence.push(("risk_tier_ppm".into(), i128::from(card.risk_tier_ppm), 6));
+    if let Some(score) = card.score_ppm {
+        evidence.push(("score_ppm".into(), i128::from(score), 6));
+    }
+    evidence.push((
+        "score_coverage_ppm".into(),
+        i128::from(card.coverage_ppm),
+        6,
+    ));
+    if card.coverage_low {
+        evidence.push(("score_coverage_low".into(), 1, 0));
+    }
+    for reading in &card.per_indicator {
+        if let Some(f_ppm) = reading.f_ppm {
+            evidence.push((
+                format!("score_f_{}", reading.id).into(),
+                i128::from(f_ppm),
+                6,
+            ));
+        }
+    }
+}
+
+/// Where a setup ladder's legs came from (STR-32 §2 `PB-PULL`): the legs the
+/// scenario froze on evidence bands (`ladder_legs_frozen` = their count), or
+/// the setup geometry (`ladder_levels_fallback` = 1 — the factory's
+/// provenance says why: no `STRUCTURE.CONFLUENCE` fact, or no band in range).
+fn ladder_source(
+    frozen: &[Price],
+    numbers: &mut Vec<(&'static str, i128, u8)>,
+) -> Result<(), PlanError> {
+    if frozen.is_empty() {
+        numbers.push(("ladder_levels_fallback", 1, 0));
+    } else {
+        numbers.push((
+            "ladder_legs_frozen",
+            i128::try_from(frozen.len()).map_err(internal)?,
+            0,
+        ));
+    }
+    Ok(())
 }
 
 /// Evidence label: the quote was wider than [`MAX_SPREAD_BP`] of its mid —
@@ -3377,11 +3529,35 @@ fn size_tranche_one(
 
 /// `tick_floor(entry × (10_000 + cap) / 10_000)` on the market's grid — `E`
 /// itself (on the grid, the factory's rounding) for a cap of 0.
-fn chase_limit(entry: Price, cap_bp: u32, market: MarketId) -> Result<Price, String> {
-    let raw = i128::from(entry.raw()) * (BP + i128::from(cap_bp)) / BP;
-    let raw = i64::try_from(raw).map_err(|_| "the chase limit leaves i64".to_string())?;
-    let capped = Price::new(raw, entry.scale()).map_err(|error| error.to_string())?;
-    round_to_market_tick(market, capped, RoundMode::Down).map_err(|error| error.to_string())
+fn chase_limit(
+    entry: Price,
+    cap_bp: u32,
+    market: MarketId,
+    upper: Option<Price>,
+) -> Result<Price, String> {
+    // ⌊entry × (1 + cap)⌋ on the tick grid, then at most the session's upper
+    // limit (`stock_data::order_price`, 2a WP8): an order over it is refused.
+    stock_data::order_price::marketable_buy_limit(market, entry, cap_bp, upper)
+        .map_err(|error| error.to_string())
+}
+
+/// What a KR entry's limit says about the upper limit: `upper_limit_unknown`
+/// = 1 when the session's 상한가 is not known (no clamp), `limit_at_upper` = 1
+/// when the clamp lowered the chase limit to it.
+fn upper_limit_record(
+    market: MarketId,
+    upper: Option<Price>,
+    limit: Price,
+    evidence: &mut Vec<(Cow<'static, str>, i128, u8)>,
+) {
+    if market != MarketId::Kr {
+        return;
+    }
+    match upper {
+        None => evidence.push(("upper_limit_unknown".into(), 1, 0)),
+        Some(upper) if upper == limit => evidence.push(("limit_at_upper".into(), 1, 0)),
+        Some(_) => {}
+    }
 }
 
 /// `ceil(notional × commission) + (qty − 1)` at the account's scale: the
@@ -4177,6 +4353,35 @@ fn size_starter(
     stop: Price,
     risk_bp: u32,
 ) -> Result<Result<StarterSized, Refusal>, PlanError> {
+    // STR-32 §0-2: the playbook grade's risk step, as [`size`].
+    let card = playbook_card(entry, usable.facts);
+    let sized = size_starter_tiered(
+        entry,
+        starter,
+        usable,
+        input,
+        base,
+        stop,
+        tiered(card.as_ref(), risk_bp),
+    )?;
+    Ok(sized.map(|mut result| {
+        if let Some(card) = &card {
+            card_record(card, &mut result.sized.evidence);
+        }
+        result
+    }))
+}
+
+/// [`size_starter`] at the tiered risk.
+fn size_starter_tiered(
+    entry: &Prepared<'_>,
+    starter: &StarterDraft,
+    usable: &Usable<'_>,
+    input: &PlanInput<'_>,
+    base: i64,
+    stop: Price,
+    risk_bp: u32,
+) -> Result<Result<StarterSized, Refusal>, PlanError> {
     if let Some(x_model) = usable.x_model {
         return size_starter_x(entry, starter, usable, input, base, stop, risk_bp, x_model);
     }
@@ -4343,7 +4548,7 @@ fn size_starter(
         || LimitRule::Family(chase_archetype(facts.family)),
         SetupDraft::limit_rule,
     );
-    if let Ok(main_limit) = chase_limit(trigger, rule.cap_bp(), market) {
+    if let Ok(main_limit) = chase_limit(trigger, rule.cap_bp(), market, facts.upper_limit) {
         let main_raw = i128::from(main_limit.raw());
         let width_ok = (main_raw - stop_raw) * BP <= i128::from(MAX_STOP_WIDTH_BP) * main_raw;
         let room = cap - qty * limit_raw - legs_notional;
@@ -4533,7 +4738,7 @@ fn size_starter_x(
         || LimitRule::Family(chase_archetype(facts.family)),
         SetupDraft::limit_rule,
     );
-    let main_limit = chase_limit(trigger, rule.cap_bp(), market)
+    let main_limit = chase_limit(trigger, rule.cap_bp(), market, facts.upper_limit)
         .ok()
         .filter(|main| main.scale() == limit.scale() && main.raw() > limit.raw());
     let ladder_at = |budget: i128| {
