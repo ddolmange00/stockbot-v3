@@ -44,6 +44,7 @@
 //! | `GET /api/v1/runtime/review/attribution?market=KR\|US\|ALL&period=TODAY\|WEEK\|MONTH\|ALL` | `ui.runtime_review_attribution.v1` (plan/UI.md §18.1), read on request |
 //! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/runtime/instrument?market=&symbol=` | plan/UI.md §19 종목분석, read on request ([`super::analysis`]) |
 //! | `GET /api/v1/atlas/map?market=KR\|US` | `ui.market_map.v1` (plan/UI.md §21) |
+//! | `GET /api/v1/atlas/intraday?market=KR\|US` | `ui.atlas_intraday.v1` — the map's intraday change from the collector's sweep (`docs/research/2026-10-12-briefing-split-atlas-memo.md` §10, [`atlas::intraday`]) |
 //! | `GET /api/v1/atlas/relations?market=&code=[&depth=1\|2]` | `ui.relationship_graph.v1`, built per request from the importer's atlas index; unknown instrument `404` |
 //! | `GET /api/v1/atlas/sectors` | `ui.sector_tree.v1` (plan/UI.md §21.1) |
 //! | `GET /api/v1/atlas/field?market=&id=[&offset=&limit=]` | `ui.field_members.v1` (§21.1), built per request; unknown field `404` |
@@ -184,6 +185,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/system/logs", get(system_logs))
         .route("/api/v1/stack/health", get(stack_health))
         .route("/api/v1/atlas/map", get(atlas_map))
+        .route("/api/v1/atlas/intraday", get(atlas_intraday))
         .route("/api/v1/atlas/relations", get(atlas_relations))
         .route("/api/v1/atlas/sectors", get(atlas_sectors))
         .route("/api/v1/atlas/field", get(atlas_field))
@@ -689,6 +691,18 @@ async fn atlas_map(
     }
 }
 
+/// `ui.atlas_intraday.v1`: one market's published intraday map.
+async fn atlas_intraday(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    match market_model(query, Model::atlas_intraday) {
+        Ok(model) => respond(&state.store.model(model), &headers),
+        Err(refusal) => refusal.response(),
+    }
+}
+
 async fn atlas_knowledge(State(state): State<AppState>, headers: HeaderMap) -> Response {
     respond(&state.store.model(Model::AtlasKnowledge), &headers)
 }
@@ -872,24 +886,54 @@ async fn atlas_rotation(
         Err(refusal) => return refused(refusal),
     };
     let index = state.store.atlas();
-    let kept = state.store.rotations();
-    if let Some(published) = kept.get(&index, &args) {
-        return respond(&published, &headers);
-    }
-    match atlas::rotation::rotation_of(&index, &args) {
-        Ok((data, files)) => {
-            let published = Arc::new(Published::build(
-                atlas::rotation::ROTATION,
-                &data,
-                &files,
-                now_us(),
-                String::new(),
-                Effort::Dynamic,
-            ));
-            kept.put(&index, args, Arc::clone(&published));
-            respond(&published, &headers)
-        }
+    match rotation_body(&state.store, &index, args) {
+        Ok(published) => respond(&published, &headers),
         Err(refusal) => refused(refusal),
+    }
+}
+
+/// The rotation body of `args` over `index`: the kept one, or built and kept.
+fn rotation_body(
+    store: &Store,
+    index: &atlas::AtlasIndex,
+    args: atlas::rotation::Args,
+) -> Result<Arc<Published>, atlas::Refused> {
+    let kept = store.rotations();
+    if let Some(published) = kept.get(index, &args) {
+        return Ok(published);
+    }
+    let (data, files) = atlas::rotation::rotation_of(index, &args)?;
+    let published = Arc::new(Published::build(
+        atlas::rotation::ROTATION,
+        &data,
+        &files,
+        now_us(),
+        String::new(),
+        Effort::Dynamic,
+    ));
+    kept.put(index, args, Arc::clone(&published));
+    Ok(published)
+}
+
+/// The desk's first map request per market — `parent=MARKET`, the default
+/// `days`, `limit=40` (`ui/desk/src/lib/pages/atlas/flow/FlowMap.svelte`
+/// `DRAW_LIMIT`) — built into the kept bodies over `index` (the materializer
+/// calls it on its own thread once per new tree). A refusal is only logged:
+/// the request path answers it as before.
+pub(super) fn warm_rotations(store: &Store, index: &atlas::AtlasIndex) {
+    for market in ["KR", "US"] {
+        let started = std::time::Instant::now();
+        let outcome = atlas::rotation::Args::parse(Some(market), Some("MARKET"), None, Some("40"))
+            .and_then(|args| rotation_body(store, index, args));
+        match outcome {
+            Ok(_) => eprintln!(
+                "stock-surface: rotation {market} warmed in {} ms",
+                started.elapsed().as_millis()
+            ),
+            Err(_) => {
+                eprintln!("stock-surface: rotation {market} not warmed (refused for this index)")
+            }
+        }
     }
 }
 

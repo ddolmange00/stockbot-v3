@@ -6,6 +6,7 @@
    * 외부 포지션 합의 = 이름 · 순 포지션 · 롱/숏 지갑 · 최근 순매매, 외부 컨텍스트 신호 = 이름 · 점수 · 판정 변화 · 품질.
    * 행의 원 키·값은 행 툴팁에만(숨기지 않음). 값은 생산자 값 그대로 — 만들지 않는다. 제품 AI 요약은 "AI 보조" 표기.
    */
+  import { NO_REASON, reasonText } from '../../../blank';
   import { desk } from '../../../data/client.svelte';
   import type { External, Row, SectionState } from '../../../data/briefing';
   import { now } from '../../../now.svelte';
@@ -185,7 +186,7 @@
                     <span class="st tone-{line.tone}">{line.text}</span>
                   </summary>
                   {#if p.rows === null}
-                    <p class="note">구획 없음 — {p.state.blank_reason ?? '사유 미제공'}</p>
+                    <p class="note">구획 없음 — {reasonText(p.state.blank_reason, p.state.health)}</p>
                   {:else if p.rows.length === 0}
                     <p class="note">행 0{p.state.blank_reason ? ` — ${p.state.blank_reason}` : ''}</p>
                   {:else}
@@ -203,7 +204,7 @@
           {#if x.products_ai.external_products_summary}
             <p class="ai-line"><span class="ai">AI 보조</span><span class="t1">{x.products_ai.external_products_summary}</span></p>
           {:else}
-            <p class="ai-line dim"><span class="ai">AI 보조</span><span class="t1">요약 없음 — {x.products_ai.blank_reason ?? '사유 미제공'}</span></p>
+            <p class="ai-line dim"><span class="ai">AI 보조</span><span class="t1">요약 없음 — {x.products_ai.blank_reason ?? NO_REASON}</span></p>
           {/if}
           <RowDefects defects={env.data.row_defects} prefixes={['$.data.external']} />
         </div>

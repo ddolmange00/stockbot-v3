@@ -4,6 +4,7 @@
    * 백분위·모집단 탈락 조건·MISSING 사유·재무 범위는 전부 서버 값이고, 화면은 표기만 한다(점수·순위·판정을 만들지 않음).
    * 가중 0 관측 태그 — 러너 후보 태그로 기록돼 tag edge 가 재는 중이며 선정·진입·사이징에 쓰이지 않는다.
    */
+  import { NO_REASON } from '../../blank';
   import type { SelectionQuality } from '../../data/selectionQuality';
   import { say } from '../../glossary';
   import Blank from '../../widgets/state/Blank.svelte';
@@ -36,7 +37,7 @@
   {:else}
     <p class="dim">판정 세션 {block.session ?? '—'}</p>
     {#if block.stale === true}
-      <p class="stale">지난 판정 — 판정 세션 {block.session ?? '—'} ≠ 지금 기준 세션 {block.asOfSession ?? '—'} · 러너는 이 판정을 '모름'으로 읽음</p>
+      <p class="stale">지난 판정 — 판정 세션 {block.session ?? '—'} ≠ 지금 기준 세션 {block.asOfSession ?? '—'} · 러너는 이 판정을 판정 없음으로 읽음</p>
     {:else if block.asOfSessionBlankReason}
       <p class="dim">기준 세션 미확인 — {block.asOfSessionBlankReason}</p>
     {/if}
@@ -66,7 +67,7 @@
       <div><dt>20일 평균 거래대금(연구 정의)</dt><dd class="tnum">{moneyText(block.factors.adv20_research, 'KRW')}</dd></div>
       <div>
         <dt>재무 기준</dt>
-        <dd>{block.fundFiscalYear === null ? '공개된 연간 재무 없음' : `${block.fundFiscalYear} 사업연도 · ${say('selectScope', block.fundScope, '범위 미상')}`}</dd>
+        <dd>{block.fundFiscalYear === null ? '공개된 연간 재무 없음' : `${block.fundFiscalYear} 사업연도 · ${say('selectScope', block.fundScope, block.fundScope ?? `범위 — ${NO_REASON}`)}`}</dd>
       </div>
     </dl>
     <p class="legend">

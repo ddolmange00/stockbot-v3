@@ -49,7 +49,8 @@
   .chip[aria-pressed='true'] {
     color: var(--ink);
     background: var(--s3);
-    border-color: var(--accent);
+    border-color: var(--line2);
+    font-weight: 600;
   }
 
   .chip[aria-pressed='true'] .mark {

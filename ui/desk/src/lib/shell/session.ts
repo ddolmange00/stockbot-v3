@@ -4,6 +4,7 @@
  * 시각은 KST 로 적는다(서버 값은 RFC3339 UTC). 휴장일의 `CLOSED` 는 서버 `day` 가 거래일이 아니라고 할 때만 "휴장"이라 적는다.
  */
 import { sessionRow, type MarketSessionData, type MarketSessionMarket, type MarketSessionRow } from '../data/marketSession';
+import { reasonText } from '../blank';
 import { kstHm, sessionLabel } from '../format';
 
 export interface SessionView {
@@ -26,8 +27,8 @@ export function sessionChipLabel(row: MarketSessionRow | null): string | null {
 /** 시장 한 줄 풀이. */
 export function sessionLine(market: MarketSessionMarket, row: MarketSessionRow | null, nowMs: number): string {
   const name = NAME[market];
-  if (row === null) return `${name} 세션 미상 — 응답에 ${market} 줄 없음`;
-  if (row.status !== 'READY' || row.state === null) return `${name} 세션 미상 — ${row.blank_reason ?? '사유 미제공'}`;
+  if (row === null) return `${name} 세션 판정 불가 — 응답에 ${market} 줄 없음`;
+  if (row.status !== 'READY' || row.state === null) return `${name} 세션 판정 불가 — ${reasonText(row.blank_reason, row.status === 'READY' ? null : row.status)}`;
   const parts = [`${name} ${sessionLabel(market, row.state, false)}`];
   if (row.day_reason) parts.push(row.day_reason);
   if (row.special) parts.push(row.special.note);
@@ -35,7 +36,7 @@ export function sessionLine(market: MarketSessionMarket, row: MarketSessionRow |
     parts.push(`다음 ${sessionLabel(market, row.next.state, false)} ${kstHm(row.next.at, nowMs)} KST`);
     if (row.blank_reason) parts.push(row.blank_reason);
   } else {
-    parts.push(`다음 전환 미상 — ${row.blank_reason ?? '사유 미제공'}`);
+    parts.push(`다음 전환 값 없음 — ${reasonText(row.blank_reason)}`);
   }
   return parts.join(' · ');
 }
@@ -46,11 +47,11 @@ export function sessionView(d: MarketSessionData, nowMs: number): SessionView {
   const krLabel = sessionChipLabel(kr);
   const usLabel = sessionChipLabel(us);
   if (krLabel === null && usLabel === null) {
-    return { kr: null, us: null, text: `세션 미상 — ${d.blank_reason ?? kr?.blank_reason ?? us?.blank_reason ?? '사유 미제공'}` };
+    return { kr: null, us: null, text: `세션 판정 불가 — ${reasonText(d.blank_reason ?? kr?.blank_reason ?? us?.blank_reason)}` };
   }
   return {
-    kr: krLabel ?? '미상',
-    us: usLabel ?? '미상',
+    kr: krLabel ?? '판정 불가',
+    us: usLabel ?? '판정 불가',
     text: `${sessionLine('KR', kr, nowMs)} / ${sessionLine('US', us, nowMs)} — 거래소 달력 기준`,
   };
 }

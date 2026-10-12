@@ -22,6 +22,8 @@
 //!
 //!  always (unless --no-live): live::watch ── the desk's ui_demand.v1 → live_view.v2 cache,
 //!                       every session, in and out of the windows (module doc, "The desk")
+//!  always (unless --no-sweep): live::sweep ── the desk map's sweep_demand.v1 → live_sweep.v1,
+//!                       each market's regular session (a display tier: REST, never the runner's)
 //! ```
 //!
 //! # The desk
@@ -139,6 +141,7 @@ use crate::hot::{HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
 use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
 use crate::lake_gc::{self, PinAuthority};
 use crate::live::demand::{UiDemandDocument, UiWatch};
+use crate::live::sweep::{QuietWindow, SweepConfig, SweepView};
 use crate::live::watch::{LiveCalendars, LiveConfig, LiveInput, LiveView};
 use crate::pending_book::{PendingBookView, PendingBooks, pending_book_targets};
 use crate::pipeline::{CommitUnit, LakeWriter, Pipeline, PipelineConfig};
@@ -655,6 +658,8 @@ pub struct CollectorSnapshot {
     pub pending_books: Option<PendingBookView>,
     /// The desk's live view; `None` with `--no-live`.
     pub live: Option<LiveView>,
+    /// The desk map's sweep (`crate::live::sweep`); `None` with `--no-sweep`.
+    pub sweep: Option<SweepView>,
     /// Last failure, safe to show.
     pub fault: Option<String>,
 }
@@ -688,6 +693,9 @@ pub struct CollectorOptions {
     /// The desk's live view (module doc, "The desk") and its REST client;
     /// `None` = off (`--no-live`).
     pub live: Option<RestConfig>,
+    /// The desk map's sweep (`crate::live::sweep`) and its REST client;
+    /// `None` = off (`--no-sweep`).
+    pub sweep: Option<SweepOptions>,
     /// The runtime's `runtime.sqlite`, the lake pin authority
     /// (`crate::lake_gc`). `None` = the trial-pinned datasets (`bars` S1,
     /// `bars_rest`) are not collected; the others are.
@@ -696,6 +704,15 @@ pub struct CollectorOptions {
     /// (`crate::ranks`, `--ranks VOLUME,FLUCT`); empty = off, the default.
     /// Needs `--rest-tape`.
     pub ranks: Vec<RankList>,
+}
+
+/// The sweep's client and quiet windows.
+#[derive(Clone, Debug)]
+pub struct SweepOptions {
+    /// Its REST client (own pacer, shared token cache).
+    pub rest: RestConfig,
+    /// Host-clock (KST) windows in which the stock tier thins out.
+    pub quiet: Vec<QuietWindow>,
 }
 
 /// How a window ended.
@@ -776,6 +793,7 @@ struct Collector {
     printed: Option<String>,
     /// The live watch task.
     live: Option<LiveLink>,
+    sweep: Option<SweepLink>,
     /// The desk's demand, as last read.
     ui: Vec<UiWatch>,
     /// UI tickers the socket holds, per market, as last told to the watch.
@@ -807,6 +825,14 @@ struct PendingGc {
 struct LiveLink {
     inputs: mpsc::Sender<LiveInput>,
     view: watch::Receiver<LiveView>,
+    shutdown: watch::Sender<bool>,
+    handle: Option<tokio::task::JoinHandle<Result<(), StreamError>>>,
+    fault: Option<String>,
+}
+
+/// The running sweep.
+struct SweepLink {
+    view: watch::Receiver<SweepView>,
     shutdown: watch::Sender<bool>,
     handle: Option<tokio::task::JoinHandle<Result<(), StreamError>>>,
     fault: Option<String>,
@@ -916,6 +942,13 @@ impl Collector {
                 }
                 view
             }),
+            sweep: self.sweep.as_ref().map(|link| {
+                let mut view = link.view.borrow().clone();
+                if view.fault.is_none() {
+                    view.fault.clone_from(&link.fault);
+                }
+                view
+            }),
             fault: self.fault.clone(),
         }
     }
@@ -924,10 +957,8 @@ impl Collector {
     /// collector stops it): its fault goes to the snapshot, the collector goes
     /// on — the watch is display.
     async fn check_live(&mut self) {
-        let Some(link) = self.live.as_mut() else {
-            return;
-        };
-        if link.handle.as_ref().is_some_and(|h| h.is_finished())
+        if let Some(link) = self.live.as_mut()
+            && link.handle.as_ref().is_some_and(|h| h.is_finished())
             && let Some(handle) = link.handle.take()
         {
             let fault = match handle.await {
@@ -936,6 +967,18 @@ impl Collector {
                 Err(_) => "live view: task did not finish".to_string(),
             };
             tracing::error!(fault = %fault, "live view stopped; the collector continues");
+            link.fault = Some(fault);
+        }
+        if let Some(link) = self.sweep.as_mut()
+            && link.handle.as_ref().is_some_and(|h| h.is_finished())
+            && let Some(handle) = link.handle.take()
+        {
+            let fault = match handle.await {
+                Ok(Ok(())) => "sweep: ended".to_string(),
+                Ok(Err(error)) => format!("sweep: {error}"),
+                Err(_) => "sweep: task did not finish".to_string(),
+            };
+            tracing::error!(fault = %fault, "sweep stopped; the collector continues");
             link.fault = Some(fault);
         }
     }
@@ -2489,6 +2532,36 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         }
         None => None,
     };
+    let sweep = match &options.sweep {
+        Some(sweep) => {
+            let api = KisRest::new(&credentials, &sweep.rest)?;
+            let config = SweepConfig {
+                state_dir: options.state_dir.clone(),
+                markets: options.markets.clone(),
+                us_venues: options.us_venues.clone(),
+                calendars: LiveCalendars {
+                    kr: Some(kr.clone()),
+                    us: Some(us.clone()),
+                },
+                quiet: sweep.quiet.clone(),
+            };
+            let (view_tx, view) = watch::channel(SweepView::default());
+            let (shutdown, shutdown_rx) = watch::channel(false);
+            let handle = tokio::spawn(crate::live::sweep::run(api, config, view_tx, shutdown_rx));
+            tracing::info!(
+                rate = sweep.rest.rate_per_sec,
+                quiet = sweep.quiet.len(),
+                "map sweep started"
+            );
+            Some(SweepLink {
+                view,
+                shutdown,
+                handle: Some(handle),
+                fault: None,
+            })
+        }
+        None => None,
+    };
     let mut collector = Collector {
         options,
         credentials,
@@ -2526,6 +2599,7 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         fault: None,
         printed: None,
         live,
+        sweep,
         ui: Vec::new(),
         ui_ws: BTreeMap::new(),
         ui_forwarded: BTreeMap::new(),
@@ -2560,7 +2634,7 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
             let until = u64::try_from(next.start_ns.saturating_sub(now)).unwrap_or(0);
             Duration::from_nanos(until).min(IDLE_RECHECK)
         });
-        if collector.live.is_some() {
+        if collector.live.is_some() || collector.sweep.is_some() {
             // The live view's standing reaches the snapshot between windows too.
             wait = wait.min(LIVE_PUBLISH_IDLE);
         }
@@ -2575,6 +2649,13 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
     collector.lifecycle = "DRAINING";
     collector.publish(false)?;
     collector.stop_gc().await;
+    if let Some(mut link) = collector.sweep.take() {
+        let _ = link.shutdown.send(true);
+        if let Some(handle) = link.handle.take() {
+            // A cycle in flight finishes its call; bounded so it cannot hold the stop.
+            let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
+        }
+    }
     if let Some(mut link) = collector.live.take() {
         let _ = link.shutdown.send(true);
         if let Some(handle) = link.handle.take() {

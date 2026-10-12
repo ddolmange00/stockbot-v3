@@ -4,6 +4,7 @@
  * 백분율 글자(+4.86%)로 적기, 보기(국장·미장·합산)에 맞는 행 고르기. 원값은 툴팁으로 그대로 보인다.
  */
 import { decimalDirection, decimalText } from '../auto/view';
+import { NO_REASON, reasonText } from '../../blank';
 import { say } from '../../glossary';
 import type { LinePoint } from '../../components/lineChart';
 import type { AccountData, AccountMarket, CurvePoint, Fill, Holding, MarketCurvePoint, PeriodKey } from '../../data/stage6';
@@ -159,7 +160,7 @@ export const isCapitalV1 = (schema: string | null | undefined): boolean => schem
 function schemaNote(d: CurveDay, prevSchema: string | null | undefined): string | null {
   if (isCapitalV1(d.schema)) return say('capitalSchema', CAPITAL_V1);
   const parts: string[] = [];
-  if (d.restated_from) parts.push(`${isCapitalV1(d.restated_from) ? 'v1' : d.restated_from} 표본을 다시 계산한 값 — ${say('capitalSchema', d.schema, d.schema ?? '판본 모름')}`);
+  if (d.restated_from) parts.push(`${isCapitalV1(d.restated_from) ? 'v1' : d.restated_from} 표본을 다시 계산한 값 — ${say('capitalSchema', d.schema, d.schema ?? `판본 값 없음 — ${reasonText(d.blank_reason)}`)}`);
   if (isCapitalV1(prevSchema) && d.change !== null) parts.push(`전일 대비에 판본 변경이 섞임(직전 값은 ${say('capitalSchema', CAPITAL_V1)})`);
   return parts.length ? parts.join(' · ') : null;
 }
@@ -196,7 +197,7 @@ export function chartPoints(days: readonly CurveDay[], basisWord: (code: string)
   let prevSchema: string | null | undefined;
   return days.map((d) => {
     let note: string | null;
-    if (d.value === null) note = d.blank_reason ?? '값 없음 — 사유 미제공';
+    if (d.value === null) note = d.blank_reason ?? `값 없음 — ${NO_REASON}`;
     else {
       note = [d.basis ? basisWord(d.basis) : null, schemaNote(d, prevSchema)].filter(Boolean).join(' · ') || null;
       prevSchema = d.schema;
@@ -217,7 +218,7 @@ export function gapSummary(days: readonly CurveDay[]): { count: number; reasons:
   for (const d of days) {
     if (d.value !== null) continue;
     count += 1;
-    const r = d.blank_reason ?? '사유 미제공';
+    const r = d.blank_reason ?? NO_REASON;
     reasons.set(r, (reasons.get(r) ?? 0) + 1);
   }
   return { count, reasons: [...reasons].map(([r, n]) => `${n}일 — ${r}`) };

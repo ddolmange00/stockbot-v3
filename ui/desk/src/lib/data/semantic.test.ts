@@ -86,7 +86,7 @@ describe('§24 사건 결합 — 공시·뉴스·인물', () => {
     for (const f of figures) expect(f.markets).toEqual(['US', 'KR']);
     expect(byMarket(figures, 'KR')).toHaveLength(figures.length);
     expect(byMarket(figures, 'US')).toHaveLength(figures.length);
-    expect(unknownMarketCount(figures, 'KR')).toBe(0);
+    expect(unknownMarketCount(byMarket(figures, 'KR'))).toBe(0);
   });
 });
 

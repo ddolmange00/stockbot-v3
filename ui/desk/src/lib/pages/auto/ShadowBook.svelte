@@ -10,6 +10,7 @@
   import Term from '../../widgets/Term.svelte';
   import RowDefects from '../brief/RowDefects.svelte';
   import { decimalText } from './view';
+  import { NO_REASON, reasonText } from '../../blank';
 
   let { d }: { d: RuntimeAccountData } = $props();
 
@@ -34,7 +35,7 @@
   /** 장부·체결 원천이 모두 없으면 네 칸이 같은 사유를 되풀이한다 — 한 줄로 접는다(plan/UI.md §25 D1). */
   const allAbsent = $derived(d.lots === null && d.reservations === null && d.fills === null && d.orders === null);
   const absentReason = $derived(
-    [...new Set([d.book_blank_reason, d.execution_blank_reason].filter((r): r is string => !!r))].join(' · ') || '사유 미제공',
+    [...new Set([d.book_blank_reason, d.execution_blank_reason].filter((r): r is string => !!r))].join(' · ') || NO_REASON,
   );
 </script>
 
@@ -44,7 +45,7 @@
   {:else}
     <h3>보유 로트</h3>
     {#if d.lots === null}
-      <p class="blank">{d.book_blank_reason ?? '사유 미제공'}</p>
+      <p class="blank">{reasonText(d.book_blank_reason)}</p>
     {:else if d.lots.length === 0}
       <p class="blank">보유 로트 없음</p>
     {:else}
@@ -69,7 +70,7 @@
 
     <h3>예약 · 대기 매수 · 러너가 믿는 주문</h3>
     {#if d.reservations === null}
-      <p class="blank">{d.book_blank_reason ?? '사유 미제공'}</p>
+      <p class="blank">{reasonText(d.book_blank_reason)}</p>
     {:else}
       <ul class="rows">
         {#each d.reservations as r, i (i)}
@@ -87,7 +88,7 @@
 
     <h3>체결</h3>
     {#if d.fills === null}
-      <p class="blank">{d.execution_blank_reason ?? '사유 미제공'}</p>
+      <p class="blank">{reasonText(d.execution_blank_reason)}</p>
     {:else if d.fills.length === 0}
       <p class="blank">체결 없음</p>
     {:else}
@@ -113,7 +114,7 @@
 
     <h3>주문(execd)</h3>
     {#if d.orders === null}
-      <p class="blank">{d.execution_blank_reason ?? '사유 미제공'}</p>
+      <p class="blank">{reasonText(d.execution_blank_reason)}</p>
     {:else if d.orders.length === 0}
       <p class="blank">주문 없음</p>
     {:else}

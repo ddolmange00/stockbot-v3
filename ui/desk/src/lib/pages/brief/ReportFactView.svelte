@@ -8,6 +8,7 @@
    * 모양이 기대와 다르면 구조 렌더러(ValueView)로 원문을 보인다 — 숨기지 않는다. 값·판정은 만들지 않는다.
    */
   import LineChart from '../../components/LineChart.svelte';
+  import { NO_REASON } from '../../blank';
   import { desk, lookupSymbol } from '../../data/client.svelte';
   import { REPORT_KEY_LABELS, say } from '../../glossary';
   import { direction, level, pct, signed } from '../../format';
@@ -92,7 +93,7 @@
             {#if b.session}<span class="dim tnum">{dayShort(b.session)} 기준</span>{/if}
             {#if b.blankReasons.length}<Mark label="{b.board} 시장 폭" reason={b.blankReasons.join(' · ')} />{/if}
           </p>
-          <div class="adbar" role="img" aria-label="상승 {b.advances} · 보합 {b.unchanged ?? '모름'} · 하락 {b.declines}">
+          <div class="adbar" role="img" aria-label="상승 {b.advances} · 보합 {b.unchanged ?? (b.blankReasons.length ? b.blankReasons.join(' · ') : NO_REASON)} · 하락 {b.declines}">
             <span class="up" style:width={share(b.advances, total)}></span>
             {#if b.unchanged !== null}<span class="flat" style:width={share(b.unchanged, total)}></span>{/if}
             <span class="down" style:width={share(b.declines, total)}></span>

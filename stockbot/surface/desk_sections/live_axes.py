@@ -219,7 +219,7 @@ def _kr_index_quotes(snap: Any) -> dict[str, Any]:
             {"code": q.code, "name": q.name, "current": q.current,
              "change": q.change, "change_pct": q.change_pct,
              "suspect": q.suspect, "suspect_reason": q.suspect_reason,
-             "plausibility_note": q.plausibility_note}
+             "plausibility_note": q.plausibility_note, "cross_check": q.cross_check}
             for q in snap.quotes[:_KR_INDEX_SECTOR_ROWS]
         ],
         "fetched_at_utc": snap.fetched_at_utc,
@@ -604,6 +604,9 @@ def _us_realtime_live(settings: Any, provider: Any = None) -> dict[str, Any]:
 _KR_NIGHT_TTL_SEC = 90.0
 _kr_night_cache: dict[str, Any] = {"at_mono": None, "section": None}
 _kr_night_provider: Any = None
+#: USD/KRW 독립 축(2026-10-12 정민님 브리핑 개편, memo §1.3) — 야간 축(국장 정규장 동안 30분 보류)에서 떼어
+#: 국장·미장 어느 세션이든 90 s 로 갱신한다. 주말(외환 휴장)은 절전 TTL.
+_FX_TTL_SEC = 90.0
 _TOKENIZED_MARKETS_TTL_SEC = 300.0
 _tokenized_markets_cache: dict[str, Any] = {"at_mono": None, "section": None}
 _tokenized_markets_provider: Any = None
@@ -729,6 +732,61 @@ def _kr_night_blank(reason: str, *, status: str = "EMPTY") -> dict[str, Any]:
         "fetched_at_utc": None,
         "as_of": None,
         "blank_reason": reason,
+    }
+
+
+def _fx_blank(reason: str, *, status: str = "EMPTY") -> dict[str, Any]:
+    """환율을 못 읽었을 때의 정직한 빈 섹션(값 0 으로 채우지 않는다)."""
+    return {
+        "schema": "fx_live.v1",
+        "status": status,
+        "symbol": "KRW=X",
+        "usdkrw": None,
+        "prev_close": None,
+        "change": None,
+        "change_pct": None,
+        "market_time_utc": None,
+        "fetched_at_utc": None,
+        "source": "yahoo:KRW=X",
+        "blank_reason": reason,
+    }
+
+
+def _fx_live(fetch: Any = None) -> dict[str, Any]:
+    """USD/KRW 독립 축 섹션 — Yahoo ``KRW=X`` 한 번(야간 축·NAV 환산과 같은 ``fetch_yahoo_quotes`` 경로).
+
+    값 = ``regularMarketPrice``, 전일 종가 = 원천의 ``chartPreviousClose``(없으면 ``previousClose``), 등락 = 그
+    둘의 차와 비율(원천 행이 이미 싣는 ``change_pct`` 와 같은 식). 전일 종가가 없으면 등락은 ``None`` + 사유.
+    ``market_time_utc`` = 원천이 말한 마지막 체결 시각(조회 시각과 따로 — 옛 값을 방금 값으로 위장하지 않는다).
+    ``fetch`` 는 테스트 주입 seam(네트워크 0).
+    """
+    from stockbot.markets.kr.sources.night_market import USDKRW_YAHOO_SYMBOL, fetch_yahoo_quotes
+
+    fetch = fetch or fetch_yahoo_quotes
+    try:
+        rows = fetch(((USDKRW_YAHOO_SYMBOL, "USD/KRW"),))
+    except Exception as exc:  # 네트워크·형식 실패는 사유로 남긴다(다음 주기 재시도)
+        return _fx_blank(f"USD/KRW 조회 실패({type(exc).__name__}).", status="UNAVAILABLE")
+    row = next((r for r in rows or [] if isinstance(r, dict) and r.get("symbol") == USDKRW_YAHOO_SYMBOL), None)
+    rate = _finite(row.get("current")) if row else None
+    if rate is None or rate <= 0.0:
+        return _fx_blank("USD/KRW 값 없음 — 원천 응답에 현재가가 없음.")
+    prev = _finite(row.get("prev_close"))
+    prev = prev if prev is not None and prev > 0.0 else None
+    change = round(rate - prev, 4) if prev is not None else None
+    change_pct = round((rate - prev) / prev * 100.0, 2) if prev is not None else None
+    return {
+        "schema": "fx_live.v1",
+        "status": "OBSERVED",
+        "symbol": USDKRW_YAHOO_SYMBOL,
+        "usdkrw": rate,
+        "prev_close": prev,
+        "change": change,
+        "change_pct": change_pct,
+        "market_time_utc": row.get("market_time_utc"),
+        "fetched_at_utc": utc_now_iso(),
+        "source": "yahoo:KRW=X",
+        "blank_reason": None if prev is not None else "전일 종가 없음 — 원천이 chartPreviousClose 를 싣지 않음(등락 미표기).",
     }
 
 

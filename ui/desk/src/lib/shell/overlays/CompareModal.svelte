@@ -6,6 +6,7 @@
    * 바구니는 시장을 섞을 수 있다(행이 제 시장을 들고 있다) — 가격 단위는 시장마다 다르다.
    */
   import type { DiscoverMarket, ScanRow } from '../../data/discover';
+  import { reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
@@ -34,6 +35,12 @@
 
   function supported(row: ScanRow): string[] {
     return (row.match?.outcomes ?? []).filter((o) => o.status === 'SUPPORTED' && o.playbook).map((o) => o.playbook as string);
+  }
+
+  /** 러너 결합이 null 인 행의 사유 — 그 시장 조회 모델의 runner_join_blank_reason(없으면 러너 원천 blank_reason). */
+  function runnerJoinReason(market: DiscoverMarket): string {
+    const d = (market === 'KR' ? desk.discoverKr : desk.discoverUs).env?.data ?? null;
+    return reasonText(d?.runner_join_blank_reason ?? d?.runner.blank_reason);
   }
 
   function remove(key: string) {
@@ -81,7 +88,7 @@
               <div>
                 <dt>러너</dt>
                 <dd>
-                  {#if r.runner === null}<span class="dim">모름</span>{:else if run === null}<span class="dim">러너 후보 아님</span>{:else}<Term domain="candidateState" code={run.state} />{#if run.entry_state} · <Term domain="entryState" code={run.entry_state} />{/if}{#if run.wait_label} · {run.wait_label}{/if}{/if}
+                  {#if r.runner === null}<span class="dim">{runnerJoinReason(r.market)}</span>{:else if run === null}<span class="dim">러너 후보 아님</span>{:else}<Term domain="candidateState" code={run.state} />{#if run.entry_state} · <Term domain="entryState" code={run.entry_state} />{/if}{#if run.wait_label} · {run.wait_label}{/if}{/if}
                 </dd>
               </div>
             </dl>

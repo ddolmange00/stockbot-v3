@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { reasonText } from '../blank';
   import { say } from '../glossary';
   /**
    * 주의 띠 — plan/UI.md §4.3 (ML-076). 상단 바 바로 아래 레이아웃 안의 한 줄(패널을 덮지 않음).
@@ -22,7 +23,7 @@
     if (!data) return null;
     const open = data.owner_requests?.open ?? null;
     if (open !== null) return `조치 요청 ${open}`;
-    return `조치 요청 미상 — ${data.owner_requests?.blank_reason ?? data.blank_reason ?? '사유 미제공'}`;
+    return `조치 요청 수 값 없음 — ${reasonText(data.owner_requests?.blank_reason ?? data.blank_reason)}`;
   });
 
   // 해소된 항목의 확인 기록을 지워, 같은 항목이 다시 생기면 다시 점멸하게 한다.
@@ -118,7 +119,7 @@
   /* 옅은 호박 = 불투명 바탕 위에 겹친다 — 머리가 고정이라 아래로 지나가는 내용이 비치지 않게. */
   [data-state='blink'],
   [data-state='steady'] {
-    background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--bg);
+    background: var(--s2); /* 규약 ①: 신호색은 점·막대에만 — 띠 면은 무채색, 경고는 점과 글자가 말한다(2026-10-12) */
   }
 
   @keyframes blink {
@@ -147,8 +148,21 @@
 
   .sev {
     font-size: var(--fs-12);
-    color: var(--warn);
+    color: var(--ink);
+    font-weight: 600;
     margin-right: 6px;
+  }
+
+  /* 경고 색은 점에만(규약 ① 규칙 1) — 글자는 잉크, 띠 면은 무채색. */
+  .sev::before {
+    content: '';
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--warn);
+    vertical-align: 1px;
   }
 
   .title {

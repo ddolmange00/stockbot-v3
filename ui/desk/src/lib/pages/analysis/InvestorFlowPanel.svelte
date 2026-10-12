@@ -3,6 +3,7 @@
    * 수급·가격 탭 첫 칸 — §23 국장 생산자 `investor_flow` 의 종목 일별 투자자 순매수(정산된 날만) + 장중 추정 가집계.
    * 값은 파일 원값(수량 = 주, 금액 = 단위 칸 그대로), 화면은 합계·비율을 만들지 않는다. 없으면 서버 사유(미장 = 공개 원천 없음).
    */
+  import { NO_REASON } from '../../blank';
   import type { FlowBody } from '../../data/instrument';
   import { tip } from '../../shell/tooltip.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
@@ -14,7 +15,7 @@
   const est = $derived(body.investor_estimate);
   const rows = $derived(daily ? [...daily.rows].reverse() : []);
   const qty = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${numberText(Math.abs(v))}`);
-  const unit = (u: string | null) => (u === 'KIS_TR_PBMN' ? '백만원' : u === 'KRW' ? '원' : (u ?? '단위 미상'));
+  const unit = (u: string | null) => (u === 'KIS_TR_PBMN' ? '백만원' : u === 'KRW' ? '원' : (u ?? `단위 — ${NO_REASON}`));
 </script>
 
 <div class="panel">

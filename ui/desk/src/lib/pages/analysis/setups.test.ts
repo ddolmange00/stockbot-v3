@@ -8,7 +8,7 @@ import { SETUP_PIVOT_LABELS, parseSetupOverlay } from '../../data/setups';
 import { SETUP_OVERLAY_KR } from '../../fixtures/setups';
 import { term } from '../../glossary';
 import { INDICATORS, legendRows } from './chartLegend';
-import { dimmed, eligibilityText, excludedBy, faded, focusIn, focused, itemKey, runnerNote, setupDraws, setupLegend, setupName } from './setups';
+import { differs, dimmed, eligibilityText, excludedBy, excludedLabel, faded, focusIn, focused, gateNote, itemKey, runnerLevels, runnerNote, setupDraws, setupLegend, setupName } from './setups';
 
 const bar = (date: string): Bar => ({ date, open: '270000', high: '271000', low: '269000', close: '270000', volume: 0, turnover: null, quality: 'HEALTHY' });
 const bars = ['2026-08-27', '2026-08-28', '2026-08-31', '2026-09-01', '2026-09-02'].map(bar);
@@ -52,7 +52,7 @@ describe('범례 · 이름', () => {
     expect(setupLegend(a2)).toBe(
       '박스 돌파(장중 진입선 돌파) · 성립 중 — 마지막 봉까지 셋업 유지 · E 277,000 X 268,000 H 263,500 · 진입선까지 0.17 ATR · 형성 2026-08-28 · 러너 보유 후보 · 진입 감시',
     );
-    expect(setupLegend(c4)).toContain('지지존 분할 매수(진입선 지정가 대기) · 무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음');
+    expect(setupLegend(c4)).toContain('지지존 분할 매수(진입선 지정가 대기) · 러너 관문 제외 · 지정 종목 · 무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음');
     expect(setupLegend(c4)).toContain('형성 2026-08-27(시작은 창 밖)');
     expect(setupName(a7)).toBe('55일 채널 돌파(장중 진입선 돌파)');
     expect(itemKey(a7)).toBe('A7_DONCHIAN_55_T2');
@@ -61,7 +61,8 @@ describe('범례 · 이름', () => {
   it('러너 적격 표지 — 첫째(서버 우선순위)를 이름 바로 뒤에, 적격·표지 없음은 말하지 않는다', () => {
     const [a2, , a7] = ov().items!;
     expect(setupLegend(a7)).toContain('55일 채널 돌파(장중 진입선 돌파) · 판정 창에 가격 단절 또는 20일 넘는 공백');
-    expect(setupLegend(a2)).not.toContain('러너 판정 대상');
+    expect(setupLegend(a2)).not.toContain('러너 관문 통과');
+    expect(excludedBy(['RUNNER_GATE_EXCLUDED', 'OUTSIDE_RUNNER_UNIVERSE'])).toBe('RUNNER_GATE_EXCLUDED');
     expect(excludedBy(['OUTSIDE_RUNNER_UNIVERSE', 'PRICE_BREAK_OR_GAP_IN_WINDOW'])).toBe('OUTSIDE_RUNNER_UNIVERSE');
     expect(excludedBy(['ELIGIBLE'])).toBeNull();
     expect(excludedBy(null)).toBeNull();
@@ -73,6 +74,46 @@ describe('범례 · 이름', () => {
     const a2 = ov().items![0];
     expect(runnerNote({ ...a2, runner: { ...a2.runner!, chart_matches_runner: false } })).toContain('차트 값이 러너 시나리오와 다름');
     expect(runnerNote({ ...a2, runner: null })).toBeNull();
+  });
+
+  it('러너 관문 — 제외는 러너 사유 코드(용어집)와 원문, 통과·판정 없음은 그 말, 결과가 없으면 까닭만', () => {
+    const [a2, c4, a7] = ov().items!;
+    expect(excludedLabel(c4.eligibility, c4.runner_gate, 'setupEligibilityShort')).toBe('러너 관문 제외 · 지정 종목');
+    expect(excludedLabel(a2.eligibility, a2.runner_gate, 'setupEligibilityShort')).toBeNull();
+    // 관문 결과 없이 표지만 온 서버(어긋남) — 표지 말 그대로
+    expect(excludedLabel(['RUNNER_GATE_EXCLUDED'], null, 'setupEligibilityShort')).toBe('러너 관문 제외');
+    const tip = eligibilityText(c4.eligibility, c4.eligibility_blank_reason, c4.runner_gate, null)!;
+    expect(tip).toContain('러너 원문: INVEST_WARNING observed at 1791758595721750100');
+    expect(tip).toContain('세션 2026-08-28');
+    expect(gateNote(a2.runner_gate, null).short).toBe('러너 관문 통과');
+    expect(gateNote(a7.runner_gate, null)).toMatchObject({ short: '러너 관문 판정 없음' });
+    expect(gateNote(a7.runner_gate, null).tip).toContain('이 종목 신호가 관문에 오지 않음');
+    expect(gateNote(a7.runner_gate, null).tip).toContain('러너 최신 세션 2026-09-02');
+    expect(gateNote(null, '러너 관측 기록 파일 없음')).toEqual({ short: null, tip: '러너 관문 — 러너 관측 기록 파일 없음' });
+    expect(gateNote(null, null)).toEqual({ short: null, tip: null });
+    // 셋업 사실 품질 미달로 발굴에서 건너뜀(c2 관측, 02 계약 4d641bb7) — code = 사실 품질, detail = 러너 원문
+    const detail = 'STRUCTURE.SETUPS DEGRADED as of 2026-10-08: worst bar 2026-09-03 DEGRADED (kr-d1 r0); 280/310 window bars below HEALTHY';
+    const skipped = gateNote({ ...a7.runner_gate!, not_judged: 'SETUPS_NOT_HEALTHY', code: 'DEGRADED', detail, source: 'runner_observations.v1', observed_at: '2026-10-12T07:39:08Z' }, null);
+    expect(skipped.short).toBe('러너 관문 판정 없음 · 셋업 사실 품질 저하');
+    expect(skipped.tip).toContain(`러너 원문: ${detail}`);
+    expect(skipped.tip).toContain('러너가 이 종목을 발굴에서 건너뜀');
+    for (const q of ['DEGRADED', 'STALE', 'MISSING', 'UNSUPPORTED', 'CONFLICTED']) expect(term('dataQuality', q)?.known).toBe(true);
+  });
+
+  it('러너 H vs 검색식 H — 수로 견주고(표기 차이는 같음) 다른 칸만 말한다', () => {
+    const a2 = ov().items![0];
+    expect(differs('263500', 263500)).toBe(false);
+    expect(differs('263500', '263500.0000')).toBe(false);
+    expect(differs('29750', '29759.4230')).toBe(true);
+    expect(differs(null, '1')).toBe(false);
+    expect(differs('n/a', '1')).toBe(false);
+    expect(runnerNote(a2)).not.toContain('검색식');
+    const moved = { ...a2, runner: { ...a2.runner!, hard_stop: '263000' } };
+    expect(runnerNote(moved)).toContain('러너 H 263,000(검색식 263,500)');
+    const blank = { ...a2, runner: { ...a2.runner!, entry: null, invalidation: null, hard_stop: null, levels_blank_reason: 'SCENARIO_NOT_BUILT' } };
+    expect(runnerLevels(blank.runner, blank)).toEqual([]);
+    expect(runnerNote(blank)).toContain('러너 시나리오 전 — 러너 가격 아직 없음');
+    expect(runnerLevels(null, a2)).toBeNull();
   });
 });
 

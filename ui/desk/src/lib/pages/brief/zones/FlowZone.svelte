@@ -10,7 +10,9 @@
    * 미장 = FINRA 장외 공매도 거래량 비중 한 줄(`us_short_volume` — "수급 아님" 별도 축, 한계 문장은 툴팁).
    * 행 클릭 → 이벤트 탭 수급 필터는 계약 공백이라 행을 누를 수 없다(plan/UI.md §13·§15 잔여).
    */
+  import { errorText, reasonText } from '../../../blank';
   import { desk } from '../../../data/client.svelte';
+  import { currentError, describeError } from '../../../data/protocol';
   import { now } from '../../../now.svelte';
   import type { BriefMarket } from '../../../router.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
@@ -39,8 +41,12 @@
   const ID: ZoneId = 'D';
   const topic = $derived(desk.sectorFlow);
   const flows = $derived(topic.env?.data.flows ?? null);
-  /** 미장 수급 사유 = 서버 `us_flows_blank_reason`(§15 — us_flows null), 받기 전에는 §8 패리티 문구. */
-  const usReason = $derived(topic.env?.data.us_flows_blank_reason ?? '미장 대체지표 계약 공백');
+  /** 미장 수급 사유 = 서버 `us_flows_blank_reason`(§15 — us_flows null), 받기 전에는 조회 오류 또는 응답 대기. */
+  const usReason = $derived.by(() => {
+    if (topic.env) return reasonText(topic.env.data.us_flows_blank_reason);
+    const err = currentError(topic);
+    return err ? errorText('수급 조회', describeError(err)) : '응답 대기';
+  });
   const meta = $derived.by((): ZoneLine | string => {
     if (!topic.env || !flows) return zoneMeta(ZONES[ID]);
     if (market !== 'US') return stateLine(flows.state, now.ms);
@@ -73,7 +79,7 @@
   /** 보드 머리 툴팁 — 세션·상태·원천 + 누적 원숫자 · 단위와 근거 · 검증 사유 원문. */
   function rowTip(b: FlowBoard): string {
     return [
-      `${b.board} · 수급 세션 ${b.flow_asof_session ?? '—'} · ${b.state ?? '상태 미상'}${b.source ? ` · ${b.source}` : ''}`,
+      `${b.board} · 수급 세션 ${b.flow_asof_session ?? '—'} · ${b.state ?? reasonText(b.blank_reason)}${b.source ? ` · ${b.source}` : ''}`,
       `외국인 5일 ${cum(b.foreign_cum5_krw, b)?.exact ?? '—'} · 20일 ${cum(b.foreign_cum20_krw, b)?.exact ?? '—'}`,
       unitText(b),
       ...(b.unit_verified === true ? [] : [b.unit_verified_reason ?? '단위 검증 사유 없음']),
@@ -161,7 +167,7 @@
                   {#if n.state === 'unverified'}
                     <span class="flag" use:tip={n.reason}>단위 미확인</span> 외국인 누적({n.boards}) — 숫자 그대로(주·억 표기 없음)
                   {:else}
-                    <span class="flag">단위 미상</span> 외국인 누적({n.boards}) — 숫자 그대로 · {n.reason}
+                    <span class="flag">단위 없음</span> 외국인 누적({n.boards}) — 숫자 그대로 · {n.reason}
                   {/if}
                 </p>
               {/each}
@@ -233,7 +239,7 @@
   }
 
   .em.tone-warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .us-none {

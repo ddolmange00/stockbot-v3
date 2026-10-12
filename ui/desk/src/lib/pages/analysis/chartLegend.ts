@@ -53,7 +53,7 @@ export const INDICATORS: readonly IndicatorDef[] = [
   { key: 'zones', label: '지지·저항 존', group: '레벨', desc: '스윙·거래 군집으로 만든 띠 — 진할수록 근거가 많고, 점선은 이탈·역할 전환' },
   { key: 'profile', label: '매물대', group: '레벨', desc: '가격대별 거래량 — 가장 진한 칸이 거래 집중 가격' },
   { key: 'swings', label: '스윙 선', group: '레벨', desc: '가장 가까운 확정 스윙 고점·저점' },
-  { key: 'setups', label: '셋업', group: '구조', desc: '러너가 매매하는 셋업 — 최근 60봉을 레이크와 같은 규칙으로 판정해 진입선(E)·무효선(X)·하드 손절(H)과 판정 기하, 마지막 판정 뒤 5봉으로 상태(일봉)' },
+  { key: 'setups', label: '셋업', group: '구조', desc: '러너가 매매하는 셋업 — 최근 60봉을 레이크와 같은 규칙으로 판정해 진입선(E)·무효선 X(종가로 깨면 셋업 틀림 — 그날 청산)·하드 손절 H(X 아래, 장중 닿으면 즉시 청산)와 판정 기하, 마지막 판정 뒤 5봉으로 상태(일봉)' },
   { key: 'patterns', label: '차트 패턴', group: '구조', desc: '삼각형·쐐기·채널 7종(일봉 스캔 검출기) — 매매 규칙 아님' },
   { key: 'structure', label: '구조 표식', group: '구조', desc: 'BOS·CHoCH·스윕·추세선 돌파·동일 고저' },
   { key: 'orderBlocks', label: '오더블록', group: '구조', desc: '큰 이탈 직전 반대 봉의 가격대(살아 있는 것만)' },

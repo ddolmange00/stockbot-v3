@@ -30,7 +30,7 @@
   const ROW_H = '46px';
   const COLUMNS = [{ label: '종목 · 러너 상태' }, { label: '등급', width: '40px' }];
   const topic = $derived(desk.candidates);
-  const markets = $derived<Market[]>(market === 'all' ? ['KR', 'US'] : [market]);
+  const markets = $derived<Market[]>([market]);
 
   const meta = $derived.by((): ZoneLine | string => {
     const env = topic.env;
@@ -67,7 +67,6 @@
   <div class="stack">
     {#each markets as m (m)}
       <div class="group">
-        {#if market === 'all'}<p class="sub">{MARKET_LABEL[m]}</p>{/if}
         <TopicBody state={topic} topic="candidates">
           {#snippet skeleton()}
             <p class="line"><span>러너 열린 후보</span><Skeleton width="36px" height="12px" /></p>
@@ -137,12 +136,6 @@
     display: grid;
     gap: 10px;
     min-width: 0;
-  }
-
-  .sub {
-    height: 18px;
-    font-size: var(--fs-12);
-    color: var(--ink3);
   }
 
   .line {

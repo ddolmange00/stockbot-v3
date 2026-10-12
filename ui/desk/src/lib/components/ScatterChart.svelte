@@ -47,7 +47,7 @@
     up: 'var(--up)',
     down: 'var(--down)',
     muted: 'var(--ink3)',
-    accent: 'var(--accent)',
+    accent: 'var(--pt)',
     warn: 'var(--warn)',
     gold: 'var(--ma-20)',
   };

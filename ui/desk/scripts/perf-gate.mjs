@@ -108,6 +108,8 @@ const USAGE = `usage: node ui/desk/scripts/perf-gate.mjs [options]
   --ready-timeout MS    wait for data-desk-ready="1" (default 20000)
   --switch-timeout MS   per page switch: root visible + network idle (default 10000)
   --idle-ms MS          steady-state observation after boot (default 2000)
+  --theme T             light | dark | system — the desk's stored theme (localStorage ddolx.desk.theme) before the first
+                        paint script reads it (default: none stored = the desk's light default)
   --pages a,b,...       data-page value for digit keys 1..N (default ${DEFAULT_PAGES.join(',')})
   --allow-large SUBSTR  responses whose URL contains SUBSTR use the 2 MiB map-snapshot limit (repeatable)
   --self-test           verify the harness against pages served by an in-process node:http server (needs Chrome)
@@ -211,8 +213,9 @@ function parseArgs(argv) {
     idleMs: 2000,
     pages: [...DEFAULT_PAGES],
     allowLarge: [],
+    theme: null,
   };
-  const valued = new Set(['--base', '--out', '--widths', '--chrome', '--ready-timeout', '--switch-timeout', '--idle-ms', '--pages', '--allow-large']);
+  const valued = new Set(['--base', '--out', '--widths', '--chrome', '--ready-timeout', '--switch-timeout', '--idle-ms', '--pages', '--allow-large', '--theme']);
   for (let i = 0; i < argv.length; i += 1) {
     let flag = argv[i];
     let value;
@@ -244,6 +247,10 @@ function parseArgs(argv) {
       case '--idle-ms': cfg.idleMs = parseInteger(flag, value, 0); break;
       case '--pages': cfg.pages = parsePages(value); break;
       case '--allow-large': cfg.allowLarge.push(value); break;
+      case '--theme':
+        if (value !== 'light' && value !== 'dark' && value !== 'system') throw new UsageError('--theme is light, dark or system');
+        cfg.theme = value;
+        break;
       default: throw new UsageError(`unknown argument: ${flag}`);
     }
   }
@@ -1510,6 +1517,11 @@ async function runWidth(browser, cfg, spec, log) {
     await Promise.all([S('Page.enable'), S('Runtime.enable'), S('Network.enable', NETWORK_BUFFERS), S('Log.enable'), S('Performance.enable'), S('Inspector.enable')]);
     await S('Network.setCacheDisabled', { cacheDisabled: false });
     await S('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_PROBE });
+    if (cfg.theme) {
+      // Before index.html's first-paint script reads it (the same key the settings write).
+      const theme = JSON.stringify(cfg.theme);
+      await S('Page.addScriptToEvaluateOnNewDocument', { source: `try{localStorage.setItem('ddolx.desk.theme',${theme})}catch(e){}` });
+    }
     await S('Emulation.setDeviceMetricsOverride', { width: spec.width, height: spec.height, deviceScaleFactor: 1, mobile: spec.width < 800 });
     await S('Emulation.setFocusEmulationEnabled', { enabled: true });
     await S('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });

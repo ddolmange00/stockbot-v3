@@ -2,6 +2,7 @@
  * 러너 섹터 단면(runtime.sqlite 세대 17)의 글자 — 서버 값 그대로, 기준 세션·계산 시각을 값 옆에 붙인다
  * (오래된 스냅숏이 지금 값처럼 읽히지 않게). 없으면 서버 이유 그대로.
  */
+import { NO_REASON, reasonText } from '../../blank';
 import type { RsRunner, RsRunnerMember, RunnerSectorRow } from '../../data/atlas';
 import { kstShort } from '../analysis/view';
 
@@ -30,15 +31,15 @@ export function bandText(r: Pick<RunnerSectorRow, 'is_leading' | 'is_lagging'>):
 /** 단면 머리 한 줄 — 시점·크기, 만들지 못했으면 러너의 이유, 없으면 서버 이유. */
 export function sectionHead(b: RsRunner): string {
   const market = WORD[b.market ?? ''] ?? b.market ?? '';
-  if (b.status !== 'READY') return `${market} 러너 섹터 단면 — 없음: ${b.blank_reason ?? '사유 미상'}`;
+  if (b.status !== 'READY') return `${market} 러너 섹터 단면 — 없음: ${reasonText(b.blank_reason, b.status)}`;
   const basis = `기준 = ${basisText(b.basis)}`;
-  if (b.section === 'NO_MAP') return `${market} 러너 섹터 단면 — 만들지 못함: ${b.why ?? '사유 미상'} (${asOfText(b)} · ${basis})`;
+  if (b.section === 'NO_MAP') return `${market} 러너 섹터 단면 — 만들지 못함: ${b.why ?? NO_REASON} (${asOfText(b)} · ${basis})`;
   return `${market} 러너 섹터 단면 — ${asOfText(b)} · ${basis} · 구성 ${b.members ?? '—'} / 기준 세션 일봉 ${b.with_bar ?? '—'} / 유니버스 ${b.universe ?? '—'}`;
 }
 
 /** 종목의 러너 섹터 한 줄. */
 export function memberText(m: RsRunnerMember): string {
-  if (m.status !== 'READY') return `러너 섹터 — 없음: ${m.blank_reason ?? '사유 미상'}`;
+  if (m.status !== 'READY') return `러너 섹터 — 없음: ${reasonText(m.blank_reason, m.status)}`;
   const when = asOfText(m);
   const r = m.reading;
   if (!r) return `러너 섹터 — ${m.blank_reason ?? '읽기 없음'} (${when})`;

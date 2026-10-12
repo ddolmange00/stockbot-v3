@@ -4,6 +4,7 @@
    * 지식 회로(종류별 건수 · 종목·섹터 수 · 성장 · 최근 항목) + 학습(사후 판정)은 이 모델이 싣지 않아 서버 사유 한 줄.
    * 항목 클릭 = P-13. 지식은 판단 규칙이 아니라 조언 모델의 참고 자료다(화면이 무게를 매기지 않는다).
    */
+  import { NO_REASON, reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -50,14 +51,14 @@
           </li>
         {/each}
       </ul>
-      {#each d.cuts as c (c.list)}<p class="muted">전체 {c.total_count ?? '미상'} 중 {c.shown}건 — 응답 상한으로 잘림</p>{/each}
+      {#each d.cuts as c (c.list)}<p class="muted">전체 {c.total_count ?? `(${NO_REASON})`} 중 {c.shown}건 — 응답 상한으로 잘림</p>{/each}
       {#if d.broken.length}
         <section aria-label="읽지 못한 기록">
           <p class="k">읽지 못한 기록 {d.broken.length}건 — 목록에서 뺌</p>
           {#each d.broken as b, i (i)}<p class="muted">{b.file ?? '폴더'}: {b.reason}</p>{/each}
         </section>
       {/if}
-      <ContractGap field="학습(사후 판정)" reason={d.learning_blank_reason ?? '사유 미제공'} compact />
+      <ContractGap field="학습(사후 판정)" reason={reasonText(d.learning_blank_reason)} compact />
     {/snippet}
   </TopicBody>
 </div>

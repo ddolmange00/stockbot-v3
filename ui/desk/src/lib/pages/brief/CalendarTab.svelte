@@ -58,7 +58,7 @@
     KR: '국장 — 통계청 보도계획 기준',
     US: '미장 — 컨센서스·nowcast 포함',
   };
-  const depth = $derived(market === 'all' ? `${DEPTH.KR} · ${DEPTH.US}` : DEPTH[market]);
+  const depth = $derived(DEPTH[market]);
 
   const topic = $derived(desk.calendar);
   /** 달력 머리 = 원천 구획 상태(§15 state), 원천 절이 없으면 봉투 생성 시각. */
@@ -86,7 +86,7 @@
       const e = map.get(r.date) ?? { n: 0, markets: new Map<string, number>(), names: [] };
       e.n += 1;
       if (e.names.length < 2) e.names.push({ text: calendarTitle(r), kind: r.kind });
-      e.markets.set(r.market ?? '시장 미상', (e.markets.get(r.market ?? '시장 미상') ?? 0) + 1);
+      e.markets.set(r.market, (e.markets.get(r.market) ?? 0) + 1);
       map.set(r.date, e);
     }
     return map;
@@ -414,10 +414,10 @@
     background: var(--s2);
   }
 
+  /* 선택 날짜 = 잉크 면(규약 ① --acc = 잉크) — 밑줄 2px 대신. */
   .cell.sel .num {
-    text-decoration: underline;
-    text-decoration-thickness: 2px;
-    text-underline-offset: 4px;
+    background: var(--ink);
+    color: var(--bg);
   }
 
   .num {
@@ -436,9 +436,11 @@
     color: var(--ink3);
   }
 
+  /* 오늘 = 굵기 700(규약 ① 의 유일한 700 자리) + 클레이 1px 링. 선택 날짜는 잉크 면(.cell.sel). */
   .cell.today .num {
-    box-shadow: inset 0 0 0 1.5px var(--accent);
+    box-shadow: inset 0 0 0 1px var(--pt);
     color: var(--ink);
+    font-weight: 700;
   }
 
   .tag {
@@ -446,7 +448,8 @@
     top: 10px;
     right: 10px;
     font-size: 12px;
-    color: var(--accent);
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .cnt {

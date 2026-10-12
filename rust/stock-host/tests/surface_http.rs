@@ -239,8 +239,8 @@ async fn read_models_carry_the_envelope_and_answer_304() {
     // + the two ownership producer files (kr|us_ownership_events).
     assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 14);
     // 21 through §17/§18 + §20 account · data_health · log_tail + §21 atlas (4)
-    // + §21.1 sector tree + §21.2 sector graph (2).
-    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 31);
+    // + §21.1 sector tree + §21.2 sector graph (2) + the map's intraday (2, memo 2026-10-12).
+    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 33);
     assert_eq!(health["data"]["assets"]["status"], "MISSING");
     assert_eq!(health["data"]["importer"]["alive"], true);
     assert_eq!(health["data"]["importer"]["blank_reason"], Value::Null);
@@ -814,7 +814,9 @@ async fn websocket_says_hello_then_invalidates_on_change() {
             "atlas_library",
             "atlas_sectors",
             "atlas_graph_kr",
-            "atlas_graph_us"
+            "atlas_graph_us",
+            "atlas_intraday_kr",
+            "atlas_intraday_us"
         ])
     );
     let seq = hello["seq"].as_u64().unwrap();

@@ -4,6 +4,7 @@
  * 모양이 기대와 다르면 null 을 돌려 호출 쪽이 구조 렌더러(ValueView)로 원문을 보이게 한다(숨기지 않는다).
  */
 import type { LineSeries } from '../../components/lineChart';
+import { NO_REASON } from '../../blank';
 import { say } from '../../glossary';
 
 type Rec = Readonly<Record<string, unknown>>;
@@ -252,7 +253,7 @@ export function liveIndices(value: unknown): { rows: IndexRow[]; fetchedAt: stri
       current: num(r.current),
       change: num(r.change),
       changePct: num(r.change_pct),
-      suspect: r.suspect === true ? (text(r.suspect_reason) ?? '의심 — 사유 미제공') : null,
+      suspect: r.suspect === true ? (text(r.suspect_reason) ?? `의심 — ${NO_REASON}`) : null,
       note: text(r.plausibility_note),
     });
   }

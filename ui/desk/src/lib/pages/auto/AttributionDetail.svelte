@@ -10,6 +10,7 @@
   import { rText, ratioText } from '../../data/valuation';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
+  import { reasonText } from '../../blank';
   import LineChart from '../../components/LineChart.svelte';
   import ScatterChart from '../../components/ScatterChart.svelte';
   import type { LineSeries, ScatterPoint } from '../../components/lineChart';
@@ -31,7 +32,7 @@
   const gated = $derived(group.verdicts.filter((v) => v.status === 'INSUFFICIENT_SAMPLE'));
 
   function nameOf(t: AttrTrade): string {
-    return t.name ?? t.symbol ?? '종목 미상';
+    return t.name ?? t.symbol ?? t.instrument_id;
   }
 
   function openPosition(id: string, event: Event) {
@@ -55,10 +56,10 @@
         x: (t.path_metrics.mae_bp ?? 0) / 10_000,
         y: (t.path_metrics.mfe_bp ?? 0) / 10_000,
         tone: t.net_r_bp === null ? 'muted' : t.net_r_bp > 0 ? 'up' : t.net_r_bp < 0 ? 'down' : 'muted',
-        title: `${nameOf(t)} · ${t.exit_date ?? '청산일 미상'}`,
+        title: `${nameOf(t)} · ${t.exit_date ?? `청산일 — ${reasonText(t.blank_reason)}`}`,
         lines: [
           `순 R ${rText(t.net_r_bp) ?? '—'} · 청산 효율 ${t.path_metrics.capture_bp === null ? '—' : shareText(t.path_metrics.capture_bp)}`,
-          `청산 사유 ${say('exitClass', t.exit_class, '미상')}`,
+          `청산 사유 ${say('exitClass', t.exit_class, t.exit_class)}`,
         ],
       })),
   );
@@ -368,7 +369,8 @@
   }
 
   .v.st-FIRED.sev-WARN .badge {
-    color: var(--warn);
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .v.st-NOT_FIRED {

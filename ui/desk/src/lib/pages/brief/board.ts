@@ -2,6 +2,7 @@
  * 브리핑 · 오늘 보드 구획 정의와 세션 규칙 — 값은 없다. 배치는 TodayBoard 의 이름 붙은 격자 영역(편집형 고정 배치)이다.
  * 세션은 백엔드 값(ui.market_session.v1 — 거래소 달력 상태)만 쓴다 — 시계·시간표로 세션을 추정하지 않는다.
  */
+import { reasonText } from '../../blank';
 import { sessionRow, type MarketSessionData } from '../../data/marketSession';
 import type { BriefMarket } from '../../router.svelte';
 
@@ -18,7 +19,8 @@ export interface ZoneDef {
 export const ZONES: Record<ZoneId, ZoneDef> = {
   A: { title: '시장', model: 'ui.index_strip.v1' },
   B: { title: '시가 갭 예보', model: 'ui.briefing.v1 gap_forecast' },
-  C: { title: '섹터 강도', model: 'ui.sector_flow.v1 kr_rs · us_sectors' },
+  // 2026-10-12 정민님: '섹터 강도'(국장 = 퇴역 생산자 동결본) → 시장 지도 장중(섹터 → 분야 → 종목).
+  C: { title: '시장 지도', model: 'ui.atlas_intraday.v1' },
   D: { title: '수급', model: 'ui.sector_flow.v1 flows' },
   // 2026-09-27 대표님: 오늘 일정은 핵심 이벤트로 합치고(F), 그 자리에 이 달 달력(E), 봇 칸 대신 보유(G — 봇 상태는 상단 바).
   E: { title: '일정 달력', model: 'ui.calendar.v1' },
@@ -79,20 +81,29 @@ export interface BoardBasis {
  */
 export function boardBasis(ms: MarketSessionData | null, blankReason: string | null = null): BoardBasis {
   const fallback = (why: string): BoardBasis => ({ key: null, rule: DEFAULT_RULE, why });
-  if (ms === null) return fallback(`세션 미상 — ${blankReason ?? 'ui.market_session.v1 없음'}`);
+  if (ms === null) return fallback(`세션 판정 불가 — ${blankReason ?? 'ui.market_session.v1 없음'}`);
   const kr = sessionRow(ms, 'KR');
   const us = sessionRow(ms, 'US');
   if (kr === null || kr.status !== 'READY' || kr.state === null) {
-    return fallback(`세션 미상 — ${kr?.blank_reason ?? ms.blank_reason ?? '국장 세션 없음'}`);
+    return fallback(`세션 판정 불가 — ${kr?.blank_reason ?? ms.blank_reason ?? '국장 세션 없음'}`);
   }
   const usState = us !== null && us.status === 'READY' ? us.state : null;
-  const states = `국장 ${kr.state} · 미장 ${usState ?? '미상'}`;
+  const states = `국장 ${kr.state} · 미장 ${usState ?? reasonText(us?.blank_reason, us && us.status !== 'READY' ? us.status : null)}`;
   const key = Object.hasOwn(KR_STATE_RULE, kr.state) ? KR_STATE_RULE[kr.state] : null;
   if (key) return { key, rule: SESSION_RULES[key], why: states };
   if (kr.state === 'CLOSED' && usState !== null && US_NIGHT_STATES.includes(usState)) {
     return { key: 'us_night', rule: SESSION_RULES.us_night, why: states };
   }
   return fallback(`${states} — 매핑 표에 없는 세션`);
+}
+
+/**
+ * 세션이 고르는 브리핑 시장(2026-10-12 통합 제거): 국장 장전·정규·장후 → 국장, 야간(미장) → 미장, 모름 → `null`(지금 시장 유지).
+ * 주소에 시장이 없을 때 첫 진입에만 쓴다(`router.followSession`).
+ */
+export function sessionMarket(basis: BoardBasis): BriefMarket | null {
+  if (basis.key === null) return null;
+  return basis.key === 'us_night' ? 'US' : 'KR';
 }
 
 /**
@@ -124,12 +135,5 @@ export function boardColumns(market: BriefMarket): BoardBands {
   };
 }
 
-/** C 칸 생산 모양(§15 — kr_rs.sectors 25 · us_sectors rows 11): 골격 행 수이자 값 목록 칸의 최소 높이(CLS 0). */
-export const SECTOR_SHAPE = { KR: 25, US: 11 } as const;
-
-/** C 섹터 강도 골격 막대 묶음 — 국장 RS · 미장 섹터 ETF(§5.1·§8). 통합은 둘 다. */
-export function sectorGroups(market: BriefMarket): { label: string; rows: number }[] {
-  const kr = { label: `국장 · RS ${SECTOR_SHAPE.KR}섹터`, rows: SECTOR_SHAPE.KR };
-  const us = { label: `미장 · 섹터 ETF ${SECTOR_SHAPE.US}`, rows: SECTOR_SHAPE.US };
-  return market === 'KR' ? [kr] : market === 'US' ? [us] : [kr, us];
-}
+/** C 시장 지도 생산 모양(분류표 섹터 12 — config/atlas_taxonomy.v1.json): 골격 행 수이자 섹터 목록 칸의 최소 높이(CLS 0). */
+export const MAP_SHAPE = { KR: 12, US: 12 } as const;

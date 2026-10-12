@@ -5,12 +5,28 @@
  */
 import { kstStamp } from '../../format';
 import { say } from '../../glossary';
+import { NO_REASON, reasonText } from '../../blank';
 import type { Gap, Lanes, PositionRow, RuntimeControl, RuntimeMarket, RuntimeSource } from '../../data/runtime';
 import { bpText, type DistanceBlock, type LevelDistance, type MarkBlock } from '../../data/valuation';
 
 export type Tone = 'ok' | 'warn' | 'crit' | 'muted';
 
 /** 서버 10진 문자열(`"-15000.25"`) → 자릿수 구분 표기(`"−15,000.25"`). 숫자로 바꾸지 않는다(반올림 없음). */
+/**
+ * 수량이 0 인 열린 로트 — 진입 주문이 걸려 있고 아직 체결이 없다(검수 G-07: 러너는 CLOSED 아닌 로트를 모두 보유 목록에 싣고,
+ * 그때 평단 칸은 진입 지정가다). 서버 값(10진 문자열)이 0 인지만 본다 — 판정이 아니라 사실. 서버의 '실보유' 필드는 계약 공백.
+ */
+export function zeroQty(qty: string): boolean {
+  return /^-?0+(\.0+)?$/.test(qty);
+}
+
+/** 보유 칸 글자 — 실보유 로트 수와 진입 대기 로트 수를 따로. 목록이 null 이면 '—'. */
+export function heldCount(rows: readonly { qty: string }[] | null): string {
+  if (rows === null) return '—';
+  const pending = rows.filter((r) => zeroQty(r.qty)).length;
+  return `${rows.length - pending}${pending ? ` · 진입 대기 로트 ${pending}` : ''}`;
+}
+
 export function decimalText(value: string): string {
   const negative = value.startsWith('-');
   const body = negative ? value.slice(1) : value;
@@ -133,14 +149,14 @@ export function ladder(p: PositionRow): LadderMark[] {
 
 /** Z1 의 시장 몫(KILL · 진입 정지) — 러너 제어 기록 그대로. 기록이 없으면 서버가 "제어 기록 없음"을 사유로 준다. */
 export function controlLine(control: RuntimeControl | null, reason: string | null): { tone: Tone; text: string; tip: string | null } {
-  if (control === null) return { tone: 'muted', text: '제어 상태 모름', tip: reason };
+  if (control === null) return { tone: 'muted', text: `제어 상태 — ${reasonText(reason)}`, tip: reason };
   // 러너가 판독하지 못하는 제어 기록 = 러너는 킬이 켜진 것으로 취급(서버 state · 사유 그대로).
   if (control.state === 'UNREADABLE') return { tone: 'crit', text: '제어 기록 판독 불가 — 신규 진입 차단으로 취급', tip: control.blank_reason };
   if (control.kill.engaged === true) {
     return { tone: 'crit', text: `KILL 작동${control.kill.reason ? ` — ${control.kill.reason}` : ''}`, tip: control.kill.actor ? `작동 주체 ${control.kill.actor}` : null };
   }
   if (control.paused === true) return { tone: 'warn', text: '신규 진입 정지(보유 관리는 계속)', tip: control.blank_reason };
-  if (control.kill.engaged === null || control.paused === null) return { tone: 'muted', text: '제어 상태 일부 모름', tip: control.blank_reason };
+  if (control.kill.engaged === null || control.paused === null) return { tone: 'muted', text: `제어 상태 일부 빈 칸 — ${reasonText(control.blank_reason)}`, tip: control.blank_reason };
   return { tone: 'ok', text: 'KILL 해제 · 신규 진입 개방', tip: control.blank_reason };
 }
 
@@ -157,7 +173,7 @@ export function markCell(mark: MarkBlock | null, nowMs: number): { text: string;
   if (mark === null) return { text: '—', stale: false, tip: '이 조회 모델에는 러너 기준가가 없음(세대 10 이전 러너)' };
   if (mark.price === null) return { text: '—', stale: false, tip: mark.blank_reason };
   const parts = [
-    `${say('markSource', mark.source, '원천 미상')}${mark.as_of ? ` · ${MARK_TIME[mark.source ?? ''] ?? '기준'} ${kstStamp(mark.as_of, nowMs)}` : ''}`,
+    `${say('markSource', mark.source, mark.source ?? (mark.blank_reason ? '원천 값 없음' : `원천 — ${NO_REASON}`))}${mark.as_of ? ` · ${MARK_TIME[mark.source ?? ''] ?? '기준'} ${kstStamp(mark.as_of, nowMs)}` : ''}`,
     mark.age_sec !== null ? `그 시각부터 ${mark.age_sec}초` : null,
     mark.blank_reason,
   ].filter(Boolean);

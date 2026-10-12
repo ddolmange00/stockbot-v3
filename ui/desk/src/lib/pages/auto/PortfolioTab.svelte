@@ -11,9 +11,11 @@
   import type { FetchError } from '../../data/protocol';
   import type { RuntimeMarket, RuntimePortfolioEnvelope } from '../../data/runtime';
   import { kstStamp } from '../../format';
+  import { reasonText } from '../../blank';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
+  import { STOP_LINES } from './stopLadder';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Sparkline from '../../widgets/Sparkline.svelte';
   import Absent from '../../widgets/state/Absent.svelte';
@@ -28,7 +30,7 @@
   import RiskBudgetBar from './RiskBudgetBar.svelte';
   import ShadowBook from './ShadowBook.svelte';
   import { bpText, rText } from '../../data/valuation';
-  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, markCell, moneyText, sourceLine } from './view';
+  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, heldCount, markCell, moneyText, sourceLine, zeroQty } from './view';
 
   $effect(() => demandTopics('auto-portfolio', ['runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem']));
 
@@ -193,7 +195,7 @@
             {:else}
               <div class="tbl-wrap">
                 <table class="tbl">
-                  <thead><tr><th>세션</th><th>봉인</th><th class="num">실현 손익</th><th class="num">원가 기준 장부</th></tr></thead>
+                  <thead><tr><th>세션</th><th>봉인</th><th class="num" use:tip={'계좌의 누적 실현 손익을 봉인 시점에 적은 값 — 그 세션 하루치가 아니다'}>누적 실현(봉인 시점)</th><th class="num">원가 기준 장부</th></tr></thead>
                   <tbody>
                     {#each d.sessions.rows as s (s.run_id)}
                       <tr>
@@ -253,7 +255,7 @@
 
       <!-- P4 보유 목록 -->
       <div class="p4">
-        <Section id="pf-p4" title="보유 목록" meta={d.holdings ? { tone: 'muted', text: `보유 ${d.holdings.length}` } : null}>
+        <Section id="pf-p4" title="보유 목록" meta={d.holdings ? { tone: 'muted', text: `보유 ${heldCount(d.holdings)}` } : null}>
           {#if d.holdings === null}
             <Absent what="보유" reason={d.account_blank_reason} short={selShort} />
           {:else if d.holdings.length === 0}
@@ -261,15 +263,15 @@
           {:else}
             <div class="tbl-wrap">
               <table class="tbl">
-                <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">원가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">비중</th><th class="num">손절(최초→현재)</th><th>시나리오</th></tr></thead>
+                <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">원가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">비중</th><th class="num" use:tip={STOP_LINES.H.note}>하드 손절 H(최초→현재)</th><th>시나리오</th></tr></thead>
                 <tbody>
                   {#each d.holdings as h (h.position_id)}
                     {@const cur = markCell(h.valuation?.mark ?? null, now.ms)}
                     <tr>
                       <td><button type="button" class="link nm" onclick={(e) => openPosition(h.position_id, e)}>{nameOf(h)}</button>{#if h.symbol}<span class="code mono">{h.symbol}</span>{/if}</td>
                       <td><Term domain="sleeve" code={h.sleeve} /></td>
-                      <td class="num tnum">{decimalText(h.qty)}</td>
-                      <td class="num tnum">{decimalText(h.avg_price)}</td>
+                      <td class="num tnum">{decimalText(h.qty)}{#if zeroQty(h.qty)}<span class="sub">진입 주문 대기</span>{/if}</td>
+                      <td class="num tnum" use:tip={zeroQty(h.qty) ? '체결 전 — 이 값은 진입 지정가(실제 평단 아님)' : null}>{decimalText(h.avg_price)}{#if zeroQty(h.qty)}<span class="sub">진입 지정가</span>{/if}</td>
                       <td class="num tnum" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
                       <td class="num tnum">{decimalText(h.cost_basis)}</td>
                       <td class="num tnum dir-{decimalDirection(h.valuation?.unrealized_net ?? null)}" use:tip={h.valuation ? (h.valuation.blank_reason ?? `가정 청산 수수료 ${h.valuation.close_fee ?? '—'} 뺌`) : null}>{h.valuation?.unrealized_net ? decimalText(h.valuation.unrealized_net) : '—'}</td>
@@ -333,7 +335,7 @@
               <p class="sub">배포 개정 {packages.active_revision ?? '—'}</p>
               <ul class="rows">
                 {#each packages.members as m (m.state_dir + m.strategy_id)}
-                  <li><Term domain="strategy" code={m.strategy_id} /> <span class="dim">{m.version ?? '버전 미상'}</span> · <Term domain="deploymentState" code={m.runtime_state} /></li>
+                  <li><Term domain="strategy" code={m.strategy_id} /> <span class="dim">{m.version ?? `버전 — ${reasonText(packages.blank_reason)}`}</span> · <Term domain="deploymentState" code={m.runtime_state} /></li>
                 {/each}
               </ul>
             {/if}
@@ -436,7 +438,7 @@
   }
 
   .src.tone-warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .readout {
@@ -522,7 +524,7 @@
 
   .note.warn {
     font-size: var(--fs-14);
-    color: var(--warn);
+    color: var(--ink);
     overflow-wrap: anywhere;
   }
 
@@ -542,7 +544,7 @@
   .stale,
   .readout dd.stale,
   .combined.stale {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .dir-up {

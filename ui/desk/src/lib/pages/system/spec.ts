@@ -69,4 +69,9 @@ export const SYSTEM: PageSpec = {
       },
     ],
   },
+  gaps: {
+    summary: '계약 공백 — 백엔드가 아직 만들지 않아 메인 화면에서 숨긴 칸(개발 목록, 정민님 2026-10-13)',
+    stage: 6,
+    zones: [{ name: '공백 목록', content: '화면 · 칸 · 값을 낼 작업(이 세션에서 연 화면 기준)', data: '화면이 등록(shell/gaps.svelte.ts) — 서버 조회 없음' }],
+  },
 };

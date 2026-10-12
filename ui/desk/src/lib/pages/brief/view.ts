@@ -2,6 +2,7 @@
  * 브리핑 화면 계산(순수 함수) — 값을 만들지 않는다. 받은 행을 거르고(시장·날짜), 받은 시각으로 경과·남은 시간을 적고,
  * 구획 상태(§15 state)를 칸 머리 한 줄로 옮길 뿐이다. 순서는 서버 순서 그대로.
  */
+import { errorText, NO_REASON, reasonText } from '../../blank';
 import { say } from '../../glossary';
 import type { CalendarRow, EventRow, Row, SectionState } from '../../data/briefing';
 import type { Scalar } from '../../data/guard';
@@ -45,11 +46,13 @@ function stateWhen(state: SectionState, nowMs: number): string | null {
  */
 export function stateLine(state: SectionState, nowMs: number, reasonInText = true): ZoneLine {
   const tone: Tone = state.health === null ? 'muted' : (HEALTH_TONE[state.health] ?? 'muted');
-  const head = say('status', state.health ?? state.status, '상태 미상');
+  const code = state.health ?? state.status;
+  // 상태 코드가 없으면 머리 = 서버 사유(없으면 오류 코드, 그것도 없으면 NO_REASON) — 아래에서 사유를 두 번 싣지 않는다.
+  const head = code ? say('status', code, code) : reasonText(state.blank_reason ?? (state.error_code ? errorText(null, state.error_code) : null));
   const when = stateWhen(state, nowMs);
   const parts = [head];
   if (when) parts.push(when);
-  if (reasonInText && state.blank_reason && tone !== 'ok') parts.push(state.blank_reason);
+  if (reasonInText && state.blank_reason && tone !== 'ok' && code) parts.push(state.blank_reason);
   const tip = [
     `health ${state.health ?? 'null'}`,
     `status ${state.status ?? 'null'}`,
@@ -82,25 +85,33 @@ export function generatedLine(generatedAt: string, nowMs: number, extra: string 
   return { tone: 'ok', text, tip: text };
 }
 
+/** 생산자가 시장을 말하지 않은 행(`market: null`, `markets` 없음). */
+function marketUnknown(r: { market: string | null; markets?: readonly string[] }): boolean {
+  return r.market === null && (r.markets ?? []).length === 0;
+}
+
+/** 국장·미장 밖 시장의 행(예: 달력의 `EUR` — ECB 금리 결정). */
+function otherMarket(r: { market: string | null }): boolean {
+  return r.market !== null && r.market !== 'KR' && r.market !== 'US';
+}
+
 /**
- * [통합·국장·미장] 거르기 — 행의 `market`, 또는 생산자가 선언한 `markets`(§24 인물 = 발신처 등록부 — 두 시장이면 두 탭 모두)로만
- * (통합 = 그대로). 화면이 시장을 추측하지 않는다.
+ * [국장·미장] 거르기 — 행의 `market`, 또는 생산자가 선언한 `markets`(§24 인물 = 발신처 등록부 — 두 시장이면 두 탭 모두)로만.
+ * 화면이 시장을 추측하지 않는다. 통합 탭이 없어진 뒤(2026-10-12) 숨길 곳이 없는 두 종류는 두 탭 모두에 싣는다:
+ * 시장을 말하지 않은 행(그 수를 [`unknownMarketNote`] 로 밝힌다)과 국장·미장 밖 시장의 행(행의 시장 표기 그대로 — 해외 지표).
  */
 export function byMarket<T extends { market: string | null; markets?: readonly string[] }>(rows: readonly T[], market: BriefMarket): T[] {
-  return market === 'all' ? [...rows] : rows.filter((r) => r.market === market || (r.markets ?? []).includes(market));
+  return rows.filter((r) => r.market === market || (r.markets ?? []).includes(market) || marketUnknown(r) || otherMarket(r));
 }
 
-/**
- * 국장·미장으로 거를 때 빠지는 "시장 미상"(`market: null`) 행 수 — 소리 없이 빼지 않고 "시장 미상 〈n〉건 — 통합에서 보임"으로
- * 알린다(§15 화면 규칙(검수 반영)). 통합이면 0.
- */
-export function unknownMarketCount<T extends { market: string | null; markets?: readonly string[] }>(rows: readonly T[], market: BriefMarket): number {
-  return market === 'all' ? 0 : rows.filter((r) => r.market === null && (r.markets ?? []).length === 0).length;
+/** 이 탭에 실린 "시장 미상" 행 수(§15 화면 규칙(검수 반영) — 소리 없이 섞지 않는다). */
+export function unknownMarketCount<T extends { market: string | null; markets?: readonly string[] }>(rows: readonly T[]): number {
+  return rows.filter(marketUnknown).length;
 }
 
-/** "시장 미상 〈n〉건 — 통합에서 보임"(n = 0 이면 null). */
+/** "시장 값 없는 행 〈n〉건 — 두 탭 모두에 실림"(n = 0 이면 null). */
 export function unknownMarketNote(n: number): string | null {
-  return n > 0 ? `시장 미상 ${n}건 — 통합에서 보임` : null;
+  return n > 0 ? `시장 값 없는 행 ${n}건 — 두 탭 모두에 실림` : null;
 }
 
 /**
@@ -126,7 +137,7 @@ export function laneSummary(
       unknown += 1;
       const s = declared.get(lane);
       const why = [s?.status ? say('status', s.status) : null, s?.missing_capability ?? null].filter(Boolean).join(' · ');
-      return `${name} —${why ? `(${why})` : '(개수 모름)'}`;
+      return `${name} —${why ? `(${why})` : `(${NO_REASON})`}`;
     });
   return { text: parts.length ? parts.join(' · ') : '레인 0개', unknown };
 }

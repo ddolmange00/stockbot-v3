@@ -11,6 +11,7 @@
   import { tip } from '../../shell/tooltip.svelte';
   import Term from '../../widgets/Term.svelte';
   import { decimalText } from './view';
+  import { reasonText } from '../../blank';
 
   let { thesis, compact = false }: { thesis: Thesis | null; compact?: boolean } = $props();
 
@@ -36,7 +37,7 @@
 {#if thesis === null}
   <span class="dim">—</span>
 {:else if !thesis.memory}
-  <span class="dim" use:tip={thesis.blank_reason}>관리 기록 판독 불가{compact ? '' : ` — ${thesis.blank_reason ?? '사유 미제공'}`}</span>
+  <span class="dim" use:tip={thesis.blank_reason}>관리 기록 판독 불가{compact ? '' : ` — ${reasonText(thesis.blank_reason)}`}</span>
 {:else if compact}
   {@const m = thesis.memory}
   <span class="cmp" use:tip={m.contradicted ? '러너 관리 기록에 모순 표시' : null}>

@@ -4,6 +4,7 @@
    * 근거 = 서버 `spans`(섹터 ETF 편입으로 걸친 다른 선언 섹터) — 자기 분야의 섹터 점은 그 섹터 대비 값(서버 `vs_sector`)으로 칠하고,
    * ETF 로 걸친 섹터 점은 값이 없으므로 테두리만(그 섹터 대비 값을 만들지 않는다). 사업부문 매출 기준 걸침은 생산자가 없다(계약 공백).
    */
+  import { NO_REASON } from '../../../blank';
   import type { SectorGraphData } from '../../../data/atlas';
   import { tip } from '../../../shell/tooltip.svelte';
   import ContractGap from '../../../widgets/state/ContractGap.svelte';
@@ -85,7 +86,7 @@
           <small><span class="mono">{r.code}</span> · 섹터 {1 + r.spans.filter((s) => s !== r.home).length}곳 · {doc.fields[r.field]?.name ?? ''}</small>
         </span>
         {#if !narrow}
-          <span class="cap"><i style:width="{Math.max(3, Math.sqrt((r.mcap ?? 0) / maxCap) * 60)}px"></i>{mcapText(r.mcap, doc.mcap_unit) ?? '없음'}</span>
+          <span class="cap"><i style:width="{Math.max(3, Math.sqrt((r.mcap ?? 0) / maxCap) * 60)}px"></i>{mcapText(r.mcap, doc.mcap_unit) ?? NO_REASON}</span>
         {/if}
         <span class="cells">
           {#if path.sector !== null && colIdx.has(path.sector)}
@@ -189,7 +190,7 @@
   }
 
   .col.cur i {
-    background: var(--accent);
+    background: var(--ink);
     opacity: 1;
   }
 
@@ -221,7 +222,7 @@
   }
 
   .row[aria-current='true'] {
-    background: var(--accent-soft);
+    background: var(--s3);
   }
 
   .nm {
@@ -257,7 +258,7 @@
   .cap i {
     flex: none;
     height: 6px;
-    border-radius: 3px;
+    border-radius: var(--r-chip);
     background: var(--ink3);
     opacity: 0.5;
   }

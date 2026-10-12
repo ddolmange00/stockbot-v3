@@ -7,6 +7,7 @@
  * - [더보기] = facts 페이지(서버 기본 50행)를 이어 붙인다. 본문이 바뀌면 옛 응답을 버린다(요청 토큰 + 요청 구간 확인).
  * - AI 해설을 이 리포트 옆에 붙일지는 서버 판정(`ai.available`) — 화면은 날짜를 비교하지 않는다(§15 검수 반영).
  */
+import { NO_REASON } from '../../blank';
 import { REPORT_KINDS, type ReportFact, type ReportFactsData, type ReportIndexDate, type ReportKind, type SessionReportData } from '../../data/briefing';
 import type { SourceFile } from '../../data/guard';
 import { FACTS_PAGE_SIZE, type FactsRequest, type FetchError } from '../../data/protocol';
@@ -83,7 +84,7 @@ export function aiVerdict(report: SessionReportData | null): AiVerdict {
   if (report.ai === null) return { show: false, reason: '서버 판정 없음 — ui.session_report.v1 에 ai 필드 없음(서버 반영 전)', server: false };
   if (report.ai.available === true) return { show: true };
   if (report.ai.blank_reason !== null) return { show: false, reason: report.ai.blank_reason, server: true };
-  return { show: false, reason: 'AI 해설 없음 — 서버 사유 미제공', server: false };
+  return { show: false, reason: `AI 해설 없음 — ${NO_REASON}`, server: false };
 }
 
 // ─────────────────────────────── facts 페이지 ───────────────────────────────
@@ -190,7 +191,7 @@ export class FactsBook {
       return true;
     }
     if (outcome.data === null) {
-      this.put(key, { ...(prev ?? emptySlot()), loading: false, refusal: outcome.refusal ?? '서버가 본문을 거부함 — 사유 미제공' });
+      this.put(key, { ...(prev ?? emptySlot()), loading: false, refusal: outcome.refusal ?? `서버가 본문을 거부함 — ${NO_REASON}` });
       return true;
     }
     const next = appendPage(prev, outcome.data, req);

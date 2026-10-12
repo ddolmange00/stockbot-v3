@@ -594,6 +594,18 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
 
 // ------------------------------------------------------------- index strip
 
+/// `+1.23%` / `−3.62%` (U+2212 minus, the desk's sign) of a percent as received.
+fn signed_pct(pct: f64) -> String {
+    let sign = if pct > 0.0 {
+        "+"
+    } else if pct < 0.0 {
+        "\u{2212}"
+    } else {
+        ""
+    };
+    format!("{sign}{:.2}%", pct.abs())
+}
+
 /// How an item's status is decided once it has a value.
 enum Class {
     /// A finished session's value: `CLOSE`.
@@ -614,6 +626,8 @@ struct Item {
     change: Option<Value>,
     change_pct: Option<Value>,
     change_basis: Option<String>,
+    /// A short label the desk shows in place of a withheld value (`None` = the plain "값 없음").
+    blank_label: Option<String>,
     as_of: Option<String>,
     as_of_us: Option<i64>,
     trade_date: Option<String>,
@@ -639,6 +653,7 @@ impl Item {
             change: None,
             change_pct: None,
             change_basis: None,
+            blank_label: None,
             as_of: None,
             as_of_us: None,
             trade_date: None,
@@ -664,6 +679,7 @@ impl Item {
             "session": self.session,
             "status": self.status,
             "blank_reason": join(&self.reasons),
+            "blank_label": self.blank_label,
             "source": self.source,
         })
     }
@@ -880,11 +896,31 @@ impl Strip<'_> {
                 provider(block)
             );
             if truthy_opt(row.get("suspect")) {
-                // atlasIndexRow: a suspect row shows "검증 실패" + reason instead of the number.
+                // atlasIndexRow: a suspect row withholds the number (the guard is unchanged); the
+                // reason leads with what happened in plain words and the raw rate as received
+                // (memo 2026-10-12 §5.3), the producer's full reason after it.
                 let why = text(row.get("suspect_reason"))
                     .filter(|reason| !reason.is_empty())
                     .unwrap_or_else(|| "등락률 타당성 검증 실패(사유 미상).".to_string());
-                item.reasons.push(format!("검증 실패 — {why}"));
+                let raw = row.get("change_pct").and_then(Value::as_f64).map_or_else(
+                    || "원값 없음".to_string(),
+                    |pct| format!("원값 {}", signed_pct(pct)),
+                );
+                let (label, head) = match row.get("cross_check").and_then(Value::as_str) {
+                    Some("FAIL") => (
+                        format!("기준 다름 · {raw}"),
+                        format!("실시간 등락률 기준이 일봉과 다름 — {raw}"),
+                    ),
+                    _ => (
+                        format!("확인 보류 · {raw}"),
+                        format!(
+                            "실시간 등락률이 역대 일간 범위를 넘고 일봉으로 확인하지 못함 — {raw}"
+                        ),
+                    ),
+                };
+                item.blank_label = Some(label);
+                item.reasons.push(head);
+                item.reasons.push(format!("자세히: {why}"));
                 return self.finish(item, Class::Close);
             }
             item.value = price_of(row);
@@ -1019,46 +1055,63 @@ impl Strip<'_> {
             .digest
             .and_then(|digest| digest.section("kr_night_live"));
         let block = section.map(|section| &section.fields);
-        let (value, blank) = match key {
-            "USDKRW" => (
-                block.and_then(|fields| fields.get("usdkrw")),
-                block
-                    .and_then(|fields| text(fields.get("usdkrw_blank_reason")))
-                    .unwrap_or_else(|| "USD/KRW 미수집".to_string()),
-            ),
-            _ => {
-                let gauge = block.and_then(|fields| fields.get("fear_greed"));
-                (
-                    gauge.and_then(|gauge| gauge.get("score")),
-                    gauge
-                        .and_then(|gauge| text(gauge.get("blank_reason")))
-                        .unwrap_or_else(|| "공포·탐욕 판정불가".to_string()),
-                )
-            }
-        };
-        item.source = match key {
-            "USDKRW" => "surface_snapshot:kr_night_live.usdkrw".to_string(),
-            _ => "surface_snapshot:kr_night_live.fear_greed".to_string(),
-        };
+        let gauge = block.and_then(|fields| fields.get("fear_greed"));
+        let (value, blank) = (
+            gauge.and_then(|gauge| gauge.get("score")),
+            gauge
+                .and_then(|gauge| text(gauge.get("blank_reason")))
+                .unwrap_or_else(|| "공포·탐욕 판정불가".to_string()),
+        );
+        item.source = "surface_snapshot:kr_night_live.fear_greed".to_string();
         item.value = number(value);
         if item.value.is_none() {
             item.reasons.push(self.no_snapshot().unwrap_or(blank));
             return self.finish(item, Class::Live("kr_night_live"));
         }
         item.observed(section_time(block));
-        match key {
-            "USDKRW" => item.note_missing_moves(
-                "전일대비 미제공 — kr_night_live 는 환율 수준만 싣는다",
-                "등락률 미제공 — kr_night_live 는 환율 수준만 싣는다",
-            ),
-            _ => item.note_missing_moves(
-                "합성 점수(0~100) — 전일대비 없음",
-                "합성 점수(0~100) — 등락률 없음",
-            ),
-        }
+        item.note_missing_moves(
+            "합성 점수(0~100) — 전일대비 없음",
+            "합성 점수(0~100) — 등락률 없음",
+        );
         item.reasons
             .push("세션 값 없음 — 원천이 세션을 싣지 않는 축".to_string());
         self.finish(item, Class::Live("kr_night_live"))
+    }
+
+    /// USD/KRW from its own axis (`fx_live`, memo 2026-10-12 §1.3): the rate, and its change
+    /// against the source's previous close when the source states one — every weekday at the
+    /// axis' 90 s, no longer held 30 minutes through the KR session with the night axis.
+    fn fx(&self) -> Item {
+        let mut item = Item::new("USDKRW", "USD/KRW", "KR", "FX");
+        item.source = "surface_snapshot:fx_live.usdkrw".to_string();
+        let section = self.digest.and_then(|digest| digest.section("fx_live"));
+        let block = section.map(|section| &section.fields);
+        item.value = number(block.and_then(|fields| fields.get("usdkrw")));
+        if item.value.is_none() {
+            let blank = section
+                .and_then(|section| text(section.get("blank_reason")))
+                .unwrap_or_else(|| "USD/KRW 미수집".to_string());
+            item.reasons.push(self.no_snapshot().unwrap_or(blank));
+            return self.finish(item, Class::Live("fx_live"));
+        }
+        let traded = block.and_then(|fields| fields.get("market_time_utc"));
+        if traded.and_then(Value::as_str).is_some() {
+            item.observed(traded);
+        } else {
+            item.observed(section_time(block));
+        }
+        if number(block.and_then(|fields| fields.get("prev_close"))).is_some() {
+            item.change_basis = Some("PREV_CLOSE".to_string());
+            item.change = number(block.and_then(|fields| fields.get("change")));
+            item.change_pct = number(block.and_then(|fields| fields.get("change_pct")));
+        }
+        item.note_missing_moves(
+            "전일대비 없음 — 원천이 전일 종가를 싣지 않음",
+            "등락률 없음 — 원천이 전일 종가를 싣지 않음",
+        );
+        item.reasons
+            .push("세션 값 없음 — 외환은 거래소 세션이 없는 축".to_string());
+        self.finish(item, Class::Live("fx_live"))
     }
 
     fn us_index(&self, key: &'static str, label: &'static str, symbol: &str) -> Item {
@@ -1260,7 +1313,7 @@ pub fn index_strip(ctx: &Context<'_>) -> ModelOutput {
             "index_perp",
             "지수 perp 없음 — kr_night_live.index_perp 가 비어 있고 원천이 사유를 싣지 않았다",
         ),
-        strip.night_scalar("USDKRW", "USD/KRW", "FX"),
+        strip.fx(),
         strip.us_index("US_SPY", "S&P 500 (SPY)", "SPY"),
         strip.us_index("US_QQQ", "NASDAQ 100 (QQQ)", "QQQ"),
         strip.us_index("US_DIA", "DOW (DIA)", "DIA"),

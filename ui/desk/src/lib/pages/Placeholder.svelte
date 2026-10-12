@@ -115,8 +115,8 @@
   .chip {
     flex: none;
     font: 500 var(--fs-12) / 1 var(--f-sans);
-    color: var(--accent);
-    background: var(--accent-soft);
+    color: var(--ink);
+    background: var(--s3);
     border-radius: var(--r-chip);
     padding: 5px 8px;
   }
@@ -171,7 +171,8 @@
 
   .z-id {
     font-size: var(--fs-12);
-    color: var(--accent);
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .z-name {

@@ -9,6 +9,7 @@
    */
   import { GEM_CONDITIONS, type DiscoverMarket, type GemCondition, type ScreenerMarket } from '../../data/discover';
   import { say } from '../../glossary';
+  import { reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
@@ -125,7 +126,7 @@
               </ul>
               {#if m.receipts.unknown_tags.length}<p class="note">생산자가 모르는 관문 태그 {m.receipts.unknown_tags.join(', ')}</p>{/if}
             {:else}
-              <p class="blank">{marketWord(market)} 검색식 영수증 — {m.receipts_blank_reason ?? '사유 미제공'}</p>
+              <p class="blank">{marketWord(market)} 검색식 영수증 — {reasonText(m.receipts_blank_reason)}</p>
             {/if}
           </Section>
         </div>
@@ -150,7 +151,7 @@
                 </ul>
               {/if}
             {:else}
-              <p class="blank">{marketWord(market)} 태그 edge — {m.tag_edge_blank_reason ?? '사유 미제공'}</p>
+              <p class="blank">{marketWord(market)} 태그 edge — {reasonText(m.tag_edge_blank_reason)}</p>
             {/if}
           </Section>
         </div>
@@ -213,7 +214,7 @@
               {/if}
               <p class="note">복합 점수는 백분위 가중평균(0–100)이지 기대수익률이 아니다(생산자 문구). 표 순서 = 파일 순서.</p>
             {:else}
-              <p class="blank">{marketWord(market)} 팩터 스크린 — {m.factor_screen_blank_reason ?? '사유 미제공'}</p>
+              <p class="blank">{marketWord(market)} 팩터 스크린 — {reasonText(m.factor_screen_blank_reason)}</p>
             {/if}
           </Section>
         </div>
@@ -326,7 +327,7 @@
   }
 
   .warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .line {
@@ -376,14 +377,14 @@
   .track {
     height: 6px;
     background: var(--s2);
-    border-radius: 3px;
+    border-radius: var(--r-chip);
   }
 
   .hit {
     display: block;
     height: 100%;
     background: var(--ink2);
-    border-radius: 3px;
+    border-radius: var(--r-chip);
   }
 
   .why {

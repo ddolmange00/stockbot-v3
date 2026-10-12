@@ -5,6 +5,7 @@
    * 요청·알림 = 러너 경보 원장 + 셸의 조치 요청·경보(ui.safety.v1). 데이터 = §20 ui.data_health.v1(DataTab) · 로그 = §20 ui.log_tail.v1(LogsTab).
    * 램프 색은 서버 값의 참·거짓에 붙는 표시일 뿐이다(판정은 러너·감독기 문서가 한다). 모르는 값은 흐린 "?" + 사유.
    */
+  import { NO_REASON, reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import type { ServiceRow } from '../../data/runtime';
   import { ago, kstStamp } from '../../format';
@@ -24,6 +25,7 @@
   import Placeholder from '../Placeholder.svelte';
   import DataTab from './DataTab.svelte';
   import LogsTab from './LogsTab.svelte';
+  import GapsTab from './GapsTab.svelte';
   import { SYSTEM } from './spec';
 
   let { tab }: { tab: string } = $props();
@@ -67,6 +69,8 @@
     <DataTab />
   {:else if tab === 'logs'}
     <LogsTab />
+  {:else if tab === 'gaps'}
+    <GapsTab />
   {:else if !wired}
     <Placeholder {spec} />
   {:else}
@@ -86,7 +90,7 @@
                   <li>
                     <span class="mono dim">{s.state_dir}</span>
                     <span>
-                      {#if s.phase}<Term domain="supervisorPhase" code={s.phase} />{:else}단계 모름{/if} · 문서 <Term domain="status" code={s.status} />
+                      {#if s.phase}<Term domain="supervisorPhase" code={s.phase} />{:else}단계 값 없음{s.blank_reason || s.status !== 'OK' ? '' : ` — ${NO_REASON}`}{/if} · 문서 <Term domain="status" code={s.status} />
                       {#if s.observed_at} · {kstStamp(s.observed_at, now.ms)} ({ago(s.observed_at, now.ms)}){/if}
                       {#if s.pid !== null} · PID <span class="mono">{s.pid}</span>{/if}
                       {#if s.legacy_daemon_detected} · legacy 데몬 감지{/if}{#if s.legacy_autostart_detected} · legacy 자동 시작 감지{/if}{#if s.legacy_scan_incomplete} · legacy 검사 불완전{/if}
@@ -131,12 +135,12 @@
               </div>
             </Section>
 
-            <Section id="sys-storage" title="러너 heartbeat · 쓰기 임대 · 스키마 세대" meta={d.execution_mode ? { tone: d.execution_mode.mode ? 'ok' : 'muted', text: d.execution_mode.mode ? `실행 모드 ${say('execMode', d.execution_mode.mode, d.execution_mode.mode)}(러너 게시)` : '실행 모드 모름', tip: d.execution_mode.blank_reason } : null}>
+            <Section id="sys-storage" title="러너 heartbeat · 쓰기 임대 · 스키마 세대" meta={d.execution_mode ? { tone: d.execution_mode.mode ? 'ok' : 'muted', text: d.execution_mode.mode ? `실행 모드 ${say('execMode', d.execution_mode.mode, d.execution_mode.mode)}(러너 게시)` : '실행 모드 값 없음', tip: d.execution_mode.mode ? d.execution_mode.blank_reason : reasonText(d.execution_mode.blank_reason) } : null}>
               <ul class="rows">
                 {#each d.heartbeats ?? [] as h (h.state_dir)}
                   <li class:warn={h.status !== 'LIVE'}>
                     <span>
-                      러너 heartbeat · {h.status === 'LIVE' ? '살아 있음' : h.status === 'STALE' ? '멈춤 의심' : '없음'}{#if h.sent_at}{` · ${kstStamp(h.sent_at, now.ms)} (${h.age_sec !== null ? `${h.age_sec}초 전` : ago(h.sent_at, now.ms)})`}{/if}{#if h.execution_mode}{' · '}<Term domain="execMode" code={h.execution_mode} />{/if}{#if h.phase}{' · '}<Term domain="lifecycle" code={h.phase} />{/if}{#if h.sequence !== null}{' · 순번 '}<span class="mono">{h.sequence}</span>{/if}{#if h.pid !== null}{' · PID '}<span class="mono">{h.pid}</span>{/if}
+                      러너 heartbeat · {h.status === 'LIVE' ? '살아 있음' : h.status === 'STALE' ? '멈춤 의심' : say('status', h.status, h.status)}{#if h.sent_at}{` · ${kstStamp(h.sent_at, now.ms)} (${h.age_sec !== null ? `${h.age_sec}초 전` : ago(h.sent_at, now.ms)})`}{/if}{#if h.execution_mode}{' · '}<Term domain="execMode" code={h.execution_mode} />{/if}{#if h.phase}{' · '}<Term domain="lifecycle" code={h.phase} />{/if}{#if h.sequence !== null}{' · 순번 '}<span class="mono">{h.sequence}</span>{/if}{#if h.pid !== null}{' · PID '}<span class="mono">{h.pid}</span>{/if}
                     </span>
                     {#if h.blank_reason}<span class="reason">{h.blank_reason}</span>{/if}
                   </li>
@@ -154,7 +158,7 @@
               {#if d.packages.blank_reason}<p class="blank">{d.packages.blank_reason}</p>{/if}
               <ul class="rows">
                 {#each d.packages.members as m (m.state_dir + m.strategy_id)}
-                  <li use:tip={`패키지 ${m.package_id}`}>{say('strategy', m.strategy_id, m.strategy_id)} <span class="dim">{m.version ?? '버전 모름'}</span> · <Term domain="deploymentState" code={m.runtime_state} /></li>
+                  <li use:tip={`패키지 ${m.package_id}`}>{say('strategy', m.strategy_id, m.strategy_id)} <span class="dim">{m.version ?? (d.packages.blank_reason ? '버전 값 없음' : `버전 값 없음 — ${NO_REASON}`)}</span> · <Term domain="deploymentState" code={m.runtime_state} /></li>
                 {/each}
               </ul>
             </Section>
@@ -211,7 +215,7 @@
   }
 
   .source.tone-warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .rows {
@@ -241,7 +245,7 @@
   }
 
   .rows li.warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .dim,
@@ -290,7 +294,7 @@
   }
 
   .lamp.tone-warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .lamp.tone-warn::before {

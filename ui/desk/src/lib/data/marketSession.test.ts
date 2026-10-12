@@ -100,21 +100,21 @@ describe('세션 칩 풀이 — 서버 상태만, 시각은 KST', () => {
     expect(v.text).toContain('정규장 개장 10:00(평소 09:00)');
   });
 
-  it('달력을 못 읽으면 "세션 미상" + 서버 사유(닫힘으로 바꾸지 않음)', () => {
+  it('달력을 못 읽으면 "세션 판정 불가" + 서버 사유(닫힘으로 바꾸지 않음)', () => {
     const d = parseMarketSession(wrap(notReady)).data;
     const v = sessionView(d, NOW_A);
     expect(v.kr).toBeNull();
     expect(v.us).toBeNull();
-    expect(v.text).toBe(`세션 미상 — ${d.blank_reason}`);
+    expect(v.text).toBe(`세션 판정 불가 — ${d.blank_reason}`);
     expect(sessionChipLabel(sessionRow(d, 'KR'))).toBeNull();
   });
 
-  it('한 시장만 모르면 그 시장만 "미상"', () => {
+  it('한 시장만 모르면 그 시장만 "판정 불가"', () => {
     const env = raw('a');
     Object.assign(env.data.markets[1], { status: 'NOT_READY', state: null, day: null, phases: [], next: null, blank_reason: '배포가 US 를 거래하지 않음' });
     const v = sessionView(parseMarketSession(env).data, NOW_A);
     expect(v.kr).toBe('정규');
-    expect(v.us).toBe('미상');
-    expect(v.text).toContain('미장 세션 미상 — 배포가 US 를 거래하지 않음');
+    expect(v.us).toBe('판정 불가');
+    expect(v.text).toContain('미장 세션 판정 불가 — 배포가 US 를 거래하지 않음');
   });
 });

@@ -7,6 +7,7 @@
    * 구성: 요약 줄(3~5) → [계획 펼쳐 보기] 조건 · 근거 통계 · 손절 · (§4-1 판본) 무효화선 X·하드 손절 H · 사다리 · 손익 · 무효화·만료 · 반대 근거.
    * §4-1 무효화 모델 판본(S04 1.3.0~)의 X·H·쿠션·종가 확인·청산 갈래·약화 기록·계획 평단은 서버 `invalidation_model`·`ladder.x_plan` 그대로.
    */
+  import { NO_REASON } from '../../blank';
   import { say } from '../../glossary';
   import { tip } from '../../shell/tooltip.svelte';
   import Term from '../../widgets/Term.svelte';
@@ -140,7 +141,7 @@
                   {#if it.self || it.market}
                     <span class="tnum">이 종목 {estimateText(it.self)}</span>
                     {#if it.self_blank_reason}<Mark reason={it.self_blank_reason} tone="muted" />{/if}
-                    <span class="tnum">시장 단면 {it.market ? estimateText(it.market) : '없음'}</span>
+                    <span class="tnum">시장 단면 {it.market ? estimateText(it.market) : it.market_blank_reason ? '없음' : NO_REASON}</span>
                     {#if !it.market && it.market_blank_reason}<Mark reason={it.market_blank_reason} tone="muted" />{/if}
                   {:else}
                     <span class="dim">{it.text}</span>
@@ -161,7 +162,7 @@
 
         {#if plan.invalidation_model}
           {@const im = plan.invalidation_model}
-          <h3 class="sub">무효화선 X · 하드 손절 H <span class="dim">— <Term domain="planModel" code="X_MODEL" />, 값은 러너 규칙 그대로</span></h3>
+          <h3 class="sub">무효화선 X · 하드 손절 H <span class="dim">— <Term domain="planModel" code={plan.package?.plan_model ?? 'X_MODEL'} />, 값은 러너 규칙 그대로</span></h3>
           {#if im.text}<p class="line">{im.text}</p>{:else if im.blank_reason}<p class="line dim">{im.blank_reason}</p>{/if}
           <dl class="read">
             <div>
@@ -186,6 +187,8 @@
                 <dd>{ex.when}</dd>
               </div>
             {/each}
+            {#if plan.package?.plan_model !== 'SETUP_LADDER'}
+            <!-- 약화 문장은 S04 무효화 모델의 것 — 셋업 시나리오에는 쓰지 않는다(리드 46, G-01 후속) -->
             <div>
               <dt><Term domain="planInvalidation" code={im.weakening.code ?? 'SCENARIO_WEAKENED'} /></dt>
               <dd>
@@ -193,6 +196,7 @@
                 {#if im.weakening_text}<span class="dim">{im.weakening_text}</span>{/if}
               </dd>
             </div>
+            {/if}
           </dl>
         {/if}
 
@@ -279,7 +283,6 @@
   .eyebrow {
     font-family: var(--f-mono);
     font-size: var(--fs-11, 11px);
-    letter-spacing: 0.08em;
     color: var(--ink3);
   }
 

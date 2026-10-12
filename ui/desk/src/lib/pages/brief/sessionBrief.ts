@@ -17,7 +17,7 @@ import {
 } from '../../data/sessionBriefs';
 
 export function marketCode(market: BriefMarket): BriefMarketCode {
-  return market === 'all' ? 'ALL' : market;
+  return market;
 }
 
 export interface PhaseOption {

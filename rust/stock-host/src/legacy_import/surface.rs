@@ -462,6 +462,21 @@ fn spec(name: &str) -> Spec {
             ],
             None,
         ),
+        "fx_live" => (
+            false,
+            &[
+                ("schema", Whole),
+                ("symbol", Whole),
+                ("usdkrw", Whole),
+                ("prev_close", Whole),
+                ("change", Whole),
+                ("change_pct", Whole),
+                ("market_time_utc", Whole),
+                ("fetched_at_utc", Whole),
+                ("source", Whole),
+            ],
+            None,
+        ),
         "us_market" => (
             false,
             &[

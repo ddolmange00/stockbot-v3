@@ -142,7 +142,7 @@
     bottom: 10px;
     width: 2px;
     border-radius: 2px;
-    background: var(--accent);
+    background: var(--ink);
   }
 
   svg {
@@ -239,7 +239,7 @@
   }
 
   [data-fresh='stale'] .fresh-label {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .asof {

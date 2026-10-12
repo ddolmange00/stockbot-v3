@@ -720,7 +720,37 @@ impl Rig {
                 }
             }
         }
+        self.assert_raw_journal_agrees();
         inputs
+    }
+
+    /// SB-19: the boot's undecoded reads say what the decoded page says — the
+    /// stored text decodes to the same entries, and the first `STEP`'s instant
+    /// read by SQL is the one the page holds.
+    fn assert_raw_journal_agrees(&self) {
+        let runtime = self.runtime.as_ref().expect("runtime");
+        let decoded = runtime.runner_journal(0, 0, 1024).expect("journal");
+        let raw = runtime.runner_journal_raw(0, 0, 1024).expect("raw journal");
+        assert_eq!(decoded.len(), raw.len());
+        for (entry, text) in decoded.iter().zip(&raw) {
+            assert_eq!(
+                (entry.journal_seq, entry.recorded_at_ns),
+                (text.journal_seq, text.recorded_at_ns)
+            );
+            let value: serde_json::Value =
+                serde_json::from_str(&text.recorded_json).expect("stored text is JSON");
+            assert_eq!(entry.recorded, value);
+        }
+        let first_step = decoded
+            .iter()
+            .find(|entry| entry.recorded["record"] == "STEP")
+            .map(|entry| entry.recorded["now"]["unix_ns"].as_i64().expect("STEP now"));
+        assert_eq!(
+            runtime
+                .runner_journal_first_step_ns(0, 1024)
+                .expect("first step"),
+            first_step
+        );
     }
 
     /// Boots a runner now (the wall clock), a new process when one ran

@@ -15,6 +15,7 @@
    * 해석은 원문 기반 칸의 첫 줄만 잇는다(무엇 = 제목이라 뒤 세 칸, event.ts). 원문 줄이 없으면 생산자 사유 원문을 흐리게.
    * 제목 → P-06, 종목 칩 → P-01.
    */
+  import { NO_REASON } from '../../blank';
   import type { EventRow } from '../../data/briefing';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
@@ -71,11 +72,11 @@
   {#if said}
     <p class="interp" use:tip={said}>{said}</p>
   {:else}
-    <p class="interp dim" use:tip={why}>{whyShort ?? '해석 칸 사유 미제공'}</p>
+    <p class="interp dim" use:tip={why}>{whyShort ?? `해석 칸 — ${NO_REASON}`}</p>
   {/if}
   <p class="chips">
     {#each event.symbols.slice(0, 4) as s, i (i)}
-      <button type="button" class="chip" disabled={!s.market} onclick={() => openSymbol(s.market, s.code)} use:tip={s.market ? null : '종목 시장 미상 — 퀵 드로어를 열 수 없음'}>
+      <button type="button" class="chip" disabled={!s.market} onclick={() => openSymbol(s.market, s.code)} use:tip={s.market ? null : `종목 시장 — ${NO_REASON} · 퀵 드로어를 열 수 없음`}>
         {s.name ?? s.code}
       </button>
     {/each}

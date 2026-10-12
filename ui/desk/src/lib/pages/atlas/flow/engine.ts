@@ -251,7 +251,8 @@ export class FlowEngine {
       line2: v('--line2', [49, 49, 52]),
       up: v('--up', [255, 84, 104]),
       down: v('--down', [74, 141, 255]),
-      accent: v('--accent', [182, 156, 255]),
+      // 선·링 색(규약 ① --pt). 이름 글자는 잉크.
+      accent: v('--pt', [217, 119, 87]),
     };
     this.fonts = {
       sans: s.getPropertyValue('--f-sans').trim() || 'system-ui, sans-serif',
@@ -1002,7 +1003,7 @@ export class FlowEngine {
       c.strokeStyle = rgba(this.pal.bg, 0.9 * al);
       c.font = nameFont;
       c.strokeText(n.it.name, ax, pos[1]);
-      c.fillStyle = rgba(n.it.key === this.sel ? this.pal.accent : this.pal.ink, al);
+      c.fillStyle = rgba(this.pal.ink, al);
       c.fillText(n.it.name, ax, pos[1]);
       c.font = subFont;
       c.strokeText(n.it.sub, ax, pos[1] + 17);

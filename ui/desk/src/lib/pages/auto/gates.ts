@@ -5,6 +5,7 @@
 import { describeError, type FetchError } from '../../data/protocol';
 import type { GateItem, GatesData } from '../../data/runtimeGates';
 import { say } from '../../glossary';
+import { NO_REASON } from '../../blank';
 import { decimalText, type Tone } from './view';
 
 /** 조건 원문의 앞 코드(서버 `codes` 의 셋째 자리 — `GATE_<n>;<사유>;<조건 코드>`) — 없으면 null. */
@@ -23,7 +24,7 @@ export function multText(ppm: number | string | null): string {
 export function gateShort(item: GateItem): string {
   switch (item.verdict) {
     case 'REFUSED': {
-      const gate = item.gate ? say('gateNumber', item.gate, `게이트 ${item.gate}`) : '게이트 미상';
+      const gate = item.gate ? say('gateNumber', item.gate, `게이트 ${item.gate}`) : `게이트 번호 — ${NO_REASON}`;
       const parts = [gate, item.reason ? say('noTrade', item.reason, item.reason) : null];
       const code = conditionCode(item);
       if (code && code !== item.reason) parts.push(say('gateCondition', code, code));
@@ -74,7 +75,7 @@ export function gateLines(item: GateItem, stamp: (at: string) => string): string
   return out;
 }
 
-/** 표 칸 하나(후보 하나): 판정 있으면 그 말, 없으면 "—" 와 까닭(모름은 모름으로). */
+/** 표 칸 하나(후보 하나): 판정 있으면 그 말, 없으면 "—" 와 까닭(판정 없음은 판정 없음으로). */
 export interface GateCell {
   text: string;
   tone: Tone;

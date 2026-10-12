@@ -5,6 +5,7 @@
    * 원문 추출 사실(접힘 — 근거 위치·근거 종류) · 의미 출처(원문 AI 요약 모델·생성 시각) · [원문 열기 ↗](https 만).
    * 값이 없거나 최신 응답에서 사라졌으면 그렇다고 적는다(지어내지 않음).
    */
+  import { NO_REASON } from '../../blank';
   import type { RuntimeMarket } from '../../data/runtime';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -61,7 +62,7 @@
       <section aria-labelledby="iev-{entry.id}-steps">
         <h3 id="iev-{entry.id}-steps">해석 — 원문 기반</h3>
         {#if ev.interpretation === null}
-          <p class="dim">{ev.blank_reason ?? '해석 없음 — 사유 미제공'}</p>
+          <p class="dim">{ev.blank_reason ?? `해석 없음 — ${NO_REASON}`}</p>
         {:else}
           <ol class="steps">
             {#each steps(ev.interpretation, ev.reaction) as s, i (s.label)}
@@ -175,7 +176,8 @@
 
   .n {
     font-size: var(--fs-12);
-    color: var(--accent);
+    color: var(--ink);
+    font-weight: 600;
     line-height: 1.6;
   }
 

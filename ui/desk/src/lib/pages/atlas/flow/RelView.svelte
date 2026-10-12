@@ -5,6 +5,7 @@
    * 구성은 Bloomberg SPLC(가운데 기업 · 공급사 · 고객 · 경쟁사)를 따랐다. 선 굵기·거리는 세기를 뜻하지 않는다.
    * 클릭 = 선택(카드 · 아래 상세). 가운데 바꾸기는 [가운데에 놓기] 로만 — 같은 종목은 제자리에서 새 자리로 미끄러진다.
    */
+  import { NO_REASON } from '../../../blank';
   import type { SectorGraphData } from '../../../data/atlas';
   import { analysisPath } from '../../../nav';
   import { router } from '../../../router.svelte';
@@ -205,7 +206,7 @@
           <h4>{pickedNode.name} <span class="mono">{pickedNode.code}</span></h4>
           <p>
             {pickedNode.role === 'center' ? '가운데 기업' : pickedNode.role === 'supplier' ? `${doc.rows[centerRow ?? 0].name}의 공급사 · ${pickedNode.label}` : pickedNode.role === 'customer' ? `${doc.rows[centerRow ?? 0].name}의 고객 · ${pickedNode.label}` : pickedNode.label || '같은 분야'} · {doc.fields[doc.rows[pickedNode.row].field]?.name ?? ''} 대비 {window}세션
-            <span class="tnum tone-t-{tone(vs(pickedNode.row))}">{pctText(vs(pickedNode.row), '%p') ?? '값 없음'}</span> · 시총 {mcapText(doc.rows[pickedNode.row].mcap, doc.mcap_unit) ?? '없음'}
+            <span class="tnum tone-t-{tone(vs(pickedNode.row))}">{pctText(vs(pickedNode.row), '%p') ?? '값 없음'}</span> · 시총 {mcapText(doc.rows[pickedNode.row].mcap, doc.mcap_unit) ?? NO_REASON}
           </p>
           <div class="acts">
             {#if pickedNode.role !== 'center'}<button type="button" class="pri" onclick={() => recenter(pickedNode.code)}>가운데에 놓기</button>{/if}
@@ -266,7 +267,7 @@
   }
 
   .pick button[aria-current='true'] {
-    background: var(--accent-soft);
+    background: var(--s3);
     font-weight: 650;
   }
 
@@ -340,7 +341,7 @@
 
   .node .ring {
     fill: none;
-    stroke: var(--accent);
+    stroke: var(--pt);
     stroke-width: 2;
     opacity: 0;
   }
@@ -382,7 +383,7 @@
 
   .node.center .nm {
     font-size: 15px;
-    font-weight: 700;
+    font-weight: 600;
   }
 
   .node .sub {
@@ -522,7 +523,7 @@
       flex: none;
       width: auto;
       border: 1px solid var(--line);
-      border-radius: 16px;
+      border-radius: 999px;
       padding: 4px 10px;
     }
 

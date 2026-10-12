@@ -26,10 +26,11 @@ export interface RouteMemory {
   lastAnalysis: string | null;
 }
 
-/** 브리핑 머리줄의 [통합 · 국장 · 미장] 선택(§5.1). */
-export type BriefMarket = 'all' | 'KR' | 'US';
-
-/** `?m=` 값 → 브리핑 시장. 없거나 모르는 값이면 통합. */
+/**
+ * 브리핑 머리줄의 [국장 · 미장] 선택(§5.1). 통합은 없다(2026-10-12 정민님 14:4x "통합 없애고 국장·미장 각각 전용으로",
+ * docs/research/2026-10-12-briefing-split-atlas-memo.md §2).
+ */
+export type BriefMarket = 'KR' | 'US';
 /**
  * 화면 이동을 View Transition 으로(2026-10-07 대표님 "모션"): 바뀌는 내용은 150ms 크로스페이드, 서브탭 밑줄은 새 탭으로 미끄러진다
  * (`view-transition-name: subtab-underline`, PageFrame). 브라우저가 지원하지 않거나 모션 줄이기면 그냥 바꾼다.
@@ -46,8 +47,14 @@ function withTransition(update: () => void): void {
   });
 }
 
-export function parseBriefMarket(value: string | null): BriefMarket {
-  return value === 'kr' ? 'KR' : value === 'us' ? 'US' : 'all';
+/** `?m=` 값 → 브리핑 시장. 없거나 모르는 값(옛 주소의 `all` 포함)이면 `null` — 세션이 고른다(`Router.followSession`). */
+export function parseBriefMarket(value: string | null): BriefMarket | null {
+  return value === 'kr' ? 'KR' : value === 'us' ? 'US' : null;
+}
+
+/** 마지막으로 고른 브리핑 시장(주소가 시장을 말하지 않고 세션도 모를 때). 없으면 국장. */
+function storedBriefMarket(): BriefMarket {
+  return parseBriefMarket(readString('briefMarket')) ?? 'KR';
 }
 
 function isBriefPath(path: string): boolean {
@@ -150,7 +157,12 @@ class Router {
   /** `?d=` 값(열린 드로어). */
   drawer = $state<string | null>(null);
   /** 브리핑 시장(`?m=`) — 다른 페이지에 다녀와도 유지되어 브리핑으로 가는 주소에 붙는다. */
-  briefMarket = $state<BriefMarket>('all');
+  briefMarket = $state<BriefMarket>('KR');
+  /**
+   * 시장을 주소나 사용자가 정했는지. 아니면 브리핑이 백엔드 세션(ui.market_session.v1)을 받는 대로 한 번 그 세션의 시장으로
+   * 맞춘다(`followSession`) — 그 뒤로는 세션이 바뀌어도 화면을 바꾸지 않는다(보고 있는 탭이 저절로 넘어가지 않게).
+   */
+  briefMarketSettled = $state(false);
   /** 초기 진입 이후의 이동인지 — 첫 화면에서는 포커스를 옮기지 않는다. */
   navigated = $state(false);
   fixture: FixtureVariant | null = null;
@@ -170,7 +182,7 @@ class Router {
   private url(path: string, drawer: string | null = null): string {
     const params = new URLSearchParams();
     if (this.fixture) params.set('fixtures', this.fixture);
-    if (isBriefPath(path) && this.briefMarket !== 'all') params.set('m', this.briefMarket.toLowerCase());
+    if (isBriefPath(path)) params.set('m', this.briefMarket.toLowerCase());
     if (drawer) params.set('d', drawer);
     const qs = params.toString();
     return qs ? `${path}?${qs}` : path;
@@ -209,9 +221,31 @@ class Router {
 
   /** 브리핑 시장 선택 — `?m=` 갱신(히스토리를 늘리지 않는다). */
   setBriefMarket(market: BriefMarket): void {
+    this.briefMarketSettled = true;
+    writeString('briefMarket', market.toLowerCase());
     if (market === this.briefMarket) return;
     this.briefMarket = market;
     history.replaceState(history.state, '', this.url(location.pathname, this.drawer));
+  }
+
+  /** 시장이 아직 정해지지 않았으면(주소에 없음) 세션이 고른 시장으로 한 번 맞춘다. `null` = 세션 미상 — 그대로 둔다. */
+  followSession(market: BriefMarket | null): void {
+    if (this.briefMarketSettled || market === null) return;
+    this.briefMarketSettled = true;
+    if (market === this.briefMarket) return;
+    this.briefMarket = market;
+    if (isBriefPath(location.pathname)) history.replaceState(history.state, '', this.url(location.pathname, this.drawer));
+  }
+
+  /** 주소의 `?m=` — 시장을 말하면 그대로(정해짐), 아니면 지금 시장을 두고(처음이면 마지막 선택) 세션이 고르게 한다. */
+  private takeBriefMarket(m: string | null): void {
+    const named = parseBriefMarket(m);
+    if (named !== null) {
+      this.briefMarket = named;
+      this.briefMarketSettled = true;
+    } else if (!this.briefMarketSettled) {
+      this.briefMarket = storedBriefMarket();
+    }
   }
 
   private resolve(rawPathname: string): void {
@@ -228,7 +262,7 @@ class Router {
     };
     const resolved = parsePath(pathname, memory);
     if ('redirect' in resolved) {
-      if (isBriefPath(resolved.redirect)) this.briefMarket = parseBriefMarket(params.get('m'));
+      if (isBriefPath(resolved.redirect)) this.takeBriefMarket(params.get('m'));
       history.replaceState(null, '', this.url(resolved.redirect, drawer));
       this.resolve(resolved.redirect);
       return;
@@ -236,9 +270,9 @@ class Router {
     const route = resolved.route;
     if (route.kind === 'page' && route.page === 'brief') {
       const m = params.get('m');
-      this.briefMarket = parseBriefMarket(m);
-      if (m !== null && this.briefMarket === 'all') {
-        // 모르는 `?m=` 값은 주소에서 걷어 낸다(주소 = 화면 상태).
+      this.takeBriefMarket(m);
+      if (m !== null && parseBriefMarket(m) === null) {
+        // 모르는 `?m=` 값(옛 `all` 포함)은 주소에서 걷어 낸다(주소 = 화면 상태). 시장은 세션이 고른다.
         params.delete('m');
         const qs = params.toString();
         history.replaceState(history.state, '', `${location.pathname}${qs ? `?${qs}` : ''}`);

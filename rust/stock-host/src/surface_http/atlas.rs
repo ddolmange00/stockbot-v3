@@ -41,6 +41,7 @@
 
 pub mod caps;
 pub mod graph;
+pub mod intraday;
 pub mod lake;
 pub mod layout;
 pub mod library;

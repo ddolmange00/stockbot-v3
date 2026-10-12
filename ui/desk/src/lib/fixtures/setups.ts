@@ -2,14 +2,30 @@
  * 셋업(STR-31 §6) 견본 — Rust 표면(`analysis/chart/setups.rs` · `setup_screen.rs`)이 아직 없어 계약 모양대로 손으로 쓴 것.
  * Rust 골든이 생기면 그 파일로 바꾼다. 날짜는 국장 일봉 골든(`instrument_chart_kr.json`, 2026-08-27 … 09-02)의 봉에 맞춘다.
  * - 차트: A2 박스 돌파 T2(준비 · 러너 후보 있음 · 차트=러너) · C4 지지존 T4(무효 — 흐리게).
- * - 검색: 국장 3행(순위 표 둘 · 없음 하나) · 미장 = 스캔 없음(gap).
+ * - 검색: 국장 6행(관문 통과 · 판정 없음 · 유니버스 밖 · H 다름 · 관문 제외 · 러너 가격 없음) · 미장 = 스캔 없음(gap).
+ * - 러너 관문(`runner_gate`)·러너 가격 — 02 계약 `setup-screen.2026-10-12.1` · `chart-setups.2026-10-12.1` 견본(2026-10-12)의 모양.
+ *   003490 C5 = 10-08 실데이터의 H 차이(검색식 29759.4230 · 러너 29750 틱 반올림), 064290 = 지정 종목 제외(값은 예시).
  */
+const gate = (o: Record<string, unknown>) => ({
+  status: 'ADMITTED',
+  session: '2026-10-12',
+  runner_session: '2026-10-12',
+  code: null,
+  detail: null,
+  strategy: 'S04_SWING_BREAKOUT',
+  observed_at: '2026-10-12T06:39:08Z',
+  source: 'candidate_record',
+  not_judged: null,
+  ...o,
+});
+
 export const SETUP_OVERLAY_KR = {
   rule_version: 'scan-setups.2026-10-11.3',
-  overlay_rule: 'chart-setups.2026-10-11.1',
+  overlay_rule: 'chart-setups.2026-10-12.1',
   lookback: 60,
   lake_listing: 'LISTED',
   lake_listing_blank_reason: null,
+  runner_source: { status: 'READY', blank_reason: null },
   blank_reason: null,
   items: [
     {
@@ -25,6 +41,8 @@ export const SETUP_OVERLAY_KR = {
       judged_at: '2026-09-02',
       eligibility: ['ELIGIBLE'],
       eligibility_blank_reason: null,
+      runner_gate: gate({ session: '2026-09-02', runner_session: '2026-09-02' }),
+      runner_gate_blank_reason: null,
       bucket: 'READY',
       fired: false,
       shaped: true,
@@ -53,6 +71,7 @@ export const SETUP_OVERLAY_KR = {
         invalidation: '268000',
         hard_stop: '263500',
         expiry_at: '2026-09-09T06:30:00Z',
+        levels_blank_reason: null,
         chart_matches_runner: true,
       },
     },
@@ -67,8 +86,14 @@ export const SETUP_OVERLAY_KR = {
       state: 'INVALIDATED',
       state_at: '2026-09-01',
       judged_at: '2026-08-28',
-      eligibility: ['ELIGIBLE'],
+      // 러너 관문이 이 세션에 지정 종목으로 뺐다(러너 원문 그대로).
+      eligibility: ['RUNNER_GATE_EXCLUDED'],
       eligibility_blank_reason: null,
+      runner_gate: gate({
+        status: 'EXCLUDED', session: '2026-08-28', runner_session: '2026-08-28', code: 'DESIGNATED', detail: 'INVEST_WARNING observed at 1791758595721750100',
+        strategy: 'S03S_SWING_PULLBACK_BUY', source: 'runner_observations.v1',
+      }),
+      runner_gate_blank_reason: null,
       bucket: 'WATCH',
       fired: false,
       shaped: false,
@@ -101,6 +126,8 @@ export const SETUP_OVERLAY_KR = {
       // 그 판정 창에 가격 단절 — 레이크 규칙상 판정하지 않는 창(그리는 것은 그대로).
       eligibility: ['PRICE_BREAK_OR_GAP_IN_WINDOW'],
       eligibility_blank_reason: null,
+      runner_gate: gate({ status: 'NOT_JUDGED', session: '2026-08-14', runner_session: '2026-09-02', strategy: null, observed_at: null, source: null, not_judged: 'NO_SIGNAL' }),
+      runner_gate_blank_reason: null,
       bucket: null,
       fired: false,
       shaped: false,
@@ -139,24 +166,42 @@ const screenRow = (o: Record<string, unknown>) => ({
   atr: '3000.0000',
   entry_dist_atr: 0.17,
   capital_rank: 2,
-  runner: { candidate_id: 'cand:S04_SWING_BREAKOUT:005930:1791000000000000000', entry_state: 'WATCH' },
+  runner: {
+    candidate_id: 'cand:S04_SWING_BREAKOUT:005930:1791000000000000000',
+    strategy: 'S04_SWING_BREAKOUT',
+    candidate_state: 'SCENARIO_READY',
+    entry_state: 'WATCH',
+    entry: '277000',
+    invalidation: '268000',
+    hard_stop: '263500',
+    expiry_at: '2026-10-19T06:30:00Z',
+    levels_blank_reason: null,
+  },
   eligibility: ['ELIGIBLE'],
   eligibility_blank_reason: null,
+  runner_gate: gate({}),
+  runner_gate_blank_reason: null,
   ...o,
 });
 
 export const SETUP_SCREEN = {
   kr: {
     market: 'KR',
-    as_of: '2026-10-12T06:40:00Z',
-    source: { set: 'scan_setup', run_ts: '2026-10-12T06:35:00Z' },
+    as_of: '2026-10-12',
+    source: { set: 'scan_setup', run_ts: '2026-10-12T06:35:00Z', runner_source: { status: 'READY', blank_reason: null } },
     rule_version: 'scan-setups.2026-10-11.3',
+    screen_rule: 'setup-screen.2026-10-12.1',
     facets: {
-      setup: [{ value: 'A2_BOX_BREAKOUT', count: 1 }, { value: 'C2_EMA21_PULLBACK', count: 1 }, { value: 'D3_DOWNTREND_SUPPORT_LADDER', count: 1 }],
-      timing: [{ value: 'T2', count: 1 }, { value: 'T4', count: 2 }],
-      archetype: [{ value: 'BREAKOUT', count: 1 }, { value: 'PULLBACK', count: 1 }, { value: 'SUPPORT', count: 1 }],
-      bucket: [{ value: 'READY', count: 2 }, { value: 'WATCH', count: 1 }],
-      runner: [{ value: 'HELD', count: 1 }, { value: 'NONE', count: 2 }],
+      setup: [
+        { value: 'A2_BOX_BREAKOUT', count: 2 },
+        { value: 'C2_EMA21_PULLBACK', count: 1 },
+        { value: 'C5_H2_PULLBACK', count: 1 },
+        { value: 'D3_DOWNTREND_SUPPORT_LADDER', count: 2 },
+      ],
+      timing: [{ value: 'T2', count: 2 }, { value: 'T4', count: 3 }, { value: 'T5', count: 1 }],
+      archetype: [{ value: 'BREAKOUT', count: 2 }, { value: 'PULLBACK', count: 2 }, { value: 'SUPPORT', count: 2 }],
+      bucket: [{ value: 'READY', count: 4 }, { value: 'WATCH', count: 2 }],
+      runner: [{ value: 'HELD', count: 3 }, { value: 'NONE', count: 3 }],
     },
     rows: [
       screenRow({}),
@@ -164,12 +209,45 @@ export const SETUP_SCREEN = {
         instrument_id: 'KR-000000002', symbol: '000660', name: 'SK하이닉스', setup: 'C2_EMA21_PULLBACK', timing: 'T4', fact_id: 'c2_ema21_pullback_t4',
         archetype: 'PULLBACK', playbook: 'S03s', package: 'S03S_SWING_PULLBACK_BUY@1.0.0', proximity_score: 0.61, entry: '182000.0000',
         invalidation: '176500.0000', hard_stop: '172000.0000', atr: '4100.0000', entry_dist_atr: 0.42, capital_rank: 5, runner: null,
+        // 러너가 그 세션을 판정했지만 이 종목 신호가 관문에 오지 않음.
+        eligibility: [], eligibility_blank_reason: '러너가 이 세션에 이 종목을 관문에 올리지 않음(신호 없음)',
+        runner_gate: gate({ status: 'NOT_JUDGED', strategy: null, observed_at: null, source: null, not_judged: 'NO_SIGNAL' }),
       }),
       screenRow({
         instrument_id: 'KR-000000003', symbol: '035720', name: '카카오', setup: 'D3_DOWNTREND_SUPPORT_LADDER', timing: 'T4', fact_id: 'd3_downtrend_support_ladder_t4',
         archetype: 'SUPPORT', playbook: 'S09', package: 'S09_VALUE_PULLBACK_BUY@1.0.0', bucket: 'WATCH', proximity_ok: false, proximity_score: 0.2,
         entry: '38200.0000', invalidation: '36900.0000', hard_stop: '35800.0000', atr: '900.0000', entry_dist_atr: 1.4, capital_rank: null, runner: null,
         eligibility: ['OUTSIDE_RUNNER_UNIVERSE'],
+        runner_gate: null, runner_gate_blank_reason: '러너 유니버스 밖 종목 — 러너 관문에 오르지 않음',
+      }),
+      screenRow({
+        // 10-08 실데이터: 러너 H 는 틱 반올림(29750), 검색식 H 는 X − 0.5 ATR 그대로(29759.4230).
+        instrument_id: 'KR-000000004', symbol: '003490', name: '대한항공', setup: 'C5_H2_PULLBACK', timing: 'T5', fact_id: 'c5_h2_pullback_t5',
+        archetype: 'PULLBACK', playbook: 'S03s', package: 'S03S_SWING_PULLBACK_BUY@1.0.0', proximity_score: 0.55,
+        entry: '31200.0000', invalidation: '30300.0000', hard_stop: '29759.4230', atr: '481.1540', entry_dist_atr: 0.3, capital_rank: 7,
+        runner: {
+          candidate_id: '003490:S03S_SWING_PULLBACK_BUY@1.0.0:D1_SETUP_C5_H2_PULLBACK_T5:DAYS:1', strategy: 'S03S_SWING_PULLBACK_BUY', candidate_state: 'SCENARIO_READY',
+          entry_state: 'WATCH', entry: '31200', invalidation: '30300', hard_stop: '29750', expiry_at: '2026-10-19T07:39:08Z', levels_blank_reason: null,
+        },
+        runner_gate: gate({ strategy: 'S03S_SWING_PULLBACK_BUY' }),
+      }),
+      screenRow({
+        instrument_id: 'KR-000000005', symbol: '064290', name: '인텍플러스', fact_id: 'a2_box_breakout_t2', proximity_score: 0.5,
+        entry: '5600.0000', invalidation: '5300.0000', hard_stop: '5120.0000', atr: '180.0000', entry_dist_atr: 0.6, capital_rank: 3, runner: null,
+        eligibility: ['RUNNER_GATE_EXCLUDED'],
+        runner_gate: gate({ status: 'EXCLUDED', code: 'DESIGNATED', detail: 'INVEST_WARNING observed at 1791758595721750100', source: 'runner_observations.v1' }),
+      }),
+      screenRow({
+        instrument_id: 'KR-000000006', symbol: '000100', name: '유한양행', setup: 'D3_DOWNTREND_SUPPORT_LADDER', timing: 'T4', fact_id: 'd3_downtrend_support_ladder_t4',
+        archetype: 'SUPPORT', playbook: 'S09', package: 'S09_VALUE_PULLBACK_BUY@1.0.0', bucket: 'WATCH', proximity_ok: false, proximity_score: 0.25,
+        entry: '98000.0000', invalidation: '94500.0000', hard_stop: '92300.0000', atr: '2300.0000', entry_dist_atr: 1.1, capital_rank: null,
+        runner: {
+          candidate_id: '000100:S09_VALUE_PULLBACK_BUY@1.0.0:D1_SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4:DAYS:1', strategy: 'S09_VALUE_PULLBACK_BUY', candidate_state: 'OBSERVING',
+          entry_state: null, entry: null, invalidation: null, hard_stop: null, expiry_at: null, levels_blank_reason: 'SCENARIO_NOT_BUILT',
+        },
+        // 관찰(WATCH) 행 — 러너는 준비 ∧ 근접인 쌍만 발굴하므로 같은 종목이 관문을 통과해도 적격이 아니다(02 6c642ff3).
+        eligibility: ['NOT_CANDIDATE_SHAPED'],
+        runner_gate: gate({ strategy: 'S09_VALUE_PULLBACK_BUY' }),
       }),
     ],
     gaps: [{ field: 'capital_rank', reason: 'D3_DOWNTREND_SUPPORT_LADDER/T4 — 배포 우선순위 표에 행 없음(priority_row_missing)' }],
@@ -177,9 +255,11 @@ export const SETUP_SCREEN = {
   us: {
     market: 'US',
     as_of: null,
-    source: { set: 'scan_setup', run_ts: null },
+    // 러너 기록을 못 읽으면 runner facet = null(모름 — 0건 아님).
+    source: { set: 'scan_setup', run_ts: null, runner_source: { status: 'NOT_READY', blank_reason: 'runtime.sqlite 를 열지 못함' } },
     rule_version: null,
-    facets: { setup: [], timing: [], archetype: [], bucket: [], runner: [] },
+    screen_rule: 'setup-screen.2026-10-12.1',
+    facets: { setup: [], timing: [], archetype: [], bucket: [], runner: null },
     rows: [],
     gaps: [{ field: 'rows', reason: '미장 셋업 스캔 실행 없음(scan_setup 최신 실행이 이 규칙 판본에 없음)' }],
   },

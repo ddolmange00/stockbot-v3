@@ -89,7 +89,7 @@
       bg: v('--bg', '#0b0b0c'),
       up: v('--up', '#ff5468'),
       down: v('--down', '#4a8dff'),
-      accent: v('--accent', '#b69cff'),
+      accent: v('--pt', '#d97757'),
       font: v('--f-sans', 'system-ui, sans-serif'),
     };
   }
@@ -433,20 +433,20 @@
       const dim = L !== null && !L.nodes.has(i);
       const sx = n.x * k + tx;
       const sy = n.y * k + ty + S(n.r) + 2;
-      ctx.font = `${first.includes(i) ? '700 12px' : '11px'} ${c.font}`;
+      ctx.font = `${first.includes(i) ? '600 12px' : '11px'} ${c.font}`;
       const tw = ctx.measureText(n.row.name).width;
       const box: [number, number, number, number] = [sx - tw / 2 - 2, sy, sx + tw / 2 + 2, sy + 13];
       if (placed.some((p) => !(box[2] < p[0] || box[0] > p[2] || box[3] < p[1] || box[1] > p[3]))) continue;
       placed.push(box);
       budget -= 1;
       const strong = first.includes(i);
-      ctx.font = `${strong ? '700 12px' : '11px'} ${c.font}`;
+      ctx.font = `${strong ? '600 12px' : '11px'} ${c.font}`;
       ctx.globalAlpha = dim ? 0.3 : 1;
       // 배경색 테두리(후광)로 로고·원 위에서도 읽히게.
       ctx.strokeStyle = c.bg;
       ctx.lineWidth = 3;
       ctx.strokeText(n.row.name, sx, sy);
-      ctx.fillStyle = strong ? c.accent : dim ? c.ink3 : c.ink;
+      ctx.fillStyle = dim ? c.ink3 : c.ink;
       ctx.fillText(n.row.name, sx, sy);
     }
     ctx.globalAlpha = 1;
@@ -782,7 +782,7 @@
     padding: 6px 8px;
     background: var(--s2);
     border: 1px solid var(--line2);
-    border-radius: 6px;
+    border-radius: var(--r-panel);
     font-size: var(--fs-12);
     color: var(--ink2);
     pointer-events: none;

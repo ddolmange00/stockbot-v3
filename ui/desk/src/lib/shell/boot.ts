@@ -3,6 +3,7 @@
  * 줄마다 실제 결과만 적는다: /ws/v1 연결 · ui.safety.v1 표면 스냅샷 + ui.health.v1 원천 파일·임포터 · ui.safety.v1 러너 · 계좌 동기화.
  * 실패·지연 줄은 호박색 사유를 적고 진행은 막지 않는다. §14 셸 모델에 없는 항목은 "계약 공백"으로 적는다.
  */
+import { NO_REASON, reasonText } from '../blank';
 import { snapshotLive, type HealthEnvelope, type SafetyEnvelope } from '../data/contracts';
 import { describeError, type TopicState, type WsState } from '../data/protocol';
 import { kstStamp, seconds } from '../format';
@@ -49,7 +50,8 @@ function snapshotLine(safety: TopicState<SafetyEnvelope>, health: TopicState<Hea
     tone = 'warn';
   } else {
     parts.push(snap.as_of ? `as-of ${kstStamp(snap.as_of)}` : `as-of 없음${snap.blank_reason ? ` — ${snap.blank_reason}` : ''}`);
-    parts.push(snap.status ?? '상태 미상');
+    // as-of 가 없을 때 사유는 바로 앞 조각이 이미 말했다 — 되풀이하지 않는다.
+    parts.push(snap.status ?? (snap.as_of === null && snap.blank_reason ? '상태 값 없음' : `상태 값 없음 — ${reasonText(snap.blank_reason)}`));
     if (!snapshotLive(snap) || snap.as_of === null) tone = 'warn'; // 표면 스냅샷 어휘: LIVE 만 정상(§14)
   }
   if (health.env) {
@@ -63,7 +65,11 @@ function snapshotLine(safety: TopicState<SafetyEnvelope>, health: TopicState<Hea
     const importer = health.env.data.importer;
     if (importer === null || importer.alive !== true) {
       tone = 'warn';
-      parts.push(importer?.alive === false ? '임포터 정지' : '임포터 상태 미상');
+      parts.push(
+        importer?.alive === false
+          ? '임포터 정지'
+          : `${importer === null ? '임포터 기록 없음' : '임포터 가동 여부 값 없음'} — ${reasonText(importer?.blank_reason ?? health.env.data.blank_reason)}`,
+      );
     }
   } else if (health.kind === 'error') {
     tone = 'warn';
@@ -79,7 +85,7 @@ function runnerLine(safety: TopicState<SafetyEnvelope>): BootLine {
   if (safety.kind === 'error' && !safety.env) return { id: 'runner', label, text: '안전 조회 실패 — 계속 진행', tone: 'warn' };
   if (!safety.env) return { id: 'runner', label, text: '확인 중…', tone: 'pending' };
   const d = safety.env.data;
-  const parts = [d.mode ?? `모드 미상${d.blank_reason ? ` — ${d.blank_reason}` : ''}`];
+  const parts = [d.mode ?? `모드 값 없음 — ${reasonText(d.mode_blank_reason ?? d.blank_reason)}`];
   const r = d.runner;
   let tone: BootTone = 'ok';
   if (r === null) {
@@ -87,7 +93,7 @@ function runnerLine(safety: TopicState<SafetyEnvelope>): BootLine {
     tone = 'warn';
   } else {
     if (r.source === 'RUST_RUNTIME') parts.push(`Rust 러너${r.lifecycle_state ? ` ${r.lifecycle_state}` : ''}`);
-    parts.push(r.alive === true ? '가동' : r.alive === false ? '정지' : '가동 여부 미상');
+    parts.push(r.alive === true ? '가동' : r.alive === false ? '정지' : r.blank_reason ? '가동 여부 값 없음' : `가동 여부 값 없음 — ${NO_REASON}`);
     if (r.alive !== true) tone = 'warn';
     parts.push(r.heartbeat_age_sec !== null ? `heartbeat ${seconds(r.heartbeat_age_sec)}` : 'heartbeat 없음');
     if (r.watchdog_verdict !== null) parts.push(`watchdog ${r.watchdog_verdict}`);

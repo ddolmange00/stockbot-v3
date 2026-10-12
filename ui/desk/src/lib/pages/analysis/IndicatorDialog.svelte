@@ -195,7 +195,7 @@
   .cat {
     height: 36px;
     padding: 0 12px;
-    border-radius: 6px;
+    border-radius: var(--r-panel);
     text-align: left;
     font-size: var(--fs-13);
     color: var(--ink2);
@@ -225,7 +225,7 @@
     align-items: center;
     gap: 14px;
     padding: 9px 10px;
-    border-radius: 6px;
+    border-radius: var(--r-panel);
     text-align: left;
   }
 

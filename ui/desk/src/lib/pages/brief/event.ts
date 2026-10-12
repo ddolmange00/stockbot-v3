@@ -7,6 +7,7 @@
  *   "label_ko · +5분 p5% · +30분 p30%"(§15 — 변화율 %, 값이 없는 사유가 있으면 "· 갭 사유") · 관측 불가 사유(reaction.blank_reason).
  *   규칙이 만든 한국어 문장(구 confirmation_ko)은 서버가 싣지 않는다(§15).
  */
+import { NO_REASON } from '../../blank';
 import { say, term } from '../../glossary';
 import type { EventInterpretation, EventReaction, KeyPoint, ReactionAxis } from '../../data/briefing';
 import type { JsonObject } from '../../data/guard';
@@ -166,7 +167,7 @@ export function factLines(facts: readonly JsonObject[] | null | undefined): Fact
     return {
       id: textIn(f, 'fact_id') ?? String(i),
       text: label ? `${label} · ${raw}` : raw,
-      where: `${textIn(f, 'locator') ?? '위치 미상'}${span}`,
+      where: `${textIn(f, 'locator') ?? `위치 — ${NO_REASON}`}${span}`,
       quote: textIn(f, 'quote'),
     };
   });

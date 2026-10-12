@@ -15,6 +15,7 @@
   import { requestJson, type RequestError } from '../../data/http';
   import { MARKETS, type RuntimeMarket } from '../../data/runtime';
   import { kstStamp } from '../../format';
+  import { NO_REASON, reasonText } from '../../blank';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import Term from '../../widgets/Term.svelte';
@@ -197,12 +198,12 @@
     return `${Math.min(10_000, Math.max(0, c.progress_bp ?? 0)) / 100}%`;
   }
 
-  function marketWord(market: string | null): string {
-    return market === 'KR' || market === 'US' ? MARKET_WORD[market] : (market ?? '시장 미상');
+  function marketWord(market: string | null, why: string | null): string {
+    return market === 'KR' || market === 'US' ? MARKET_WORD[market] : (market ?? `시장 — ${reasonText(why)}`);
   }
 
   function sideName(row: { name: string | null; symbol: string | null; instrument_id: string | null }): string {
-    return row.name ?? row.symbol ?? row.instrument_id ?? '종목 미상';
+    return row.name ?? row.symbol ?? row.instrument_id ?? `종목 — ${NO_REASON}`;
   }
 </script>
 
@@ -236,7 +237,7 @@
             </span>
           {:else}
             <span class="big dim">—</span>
-            <span class="dim">{r.blank_reason ?? '사유 미제공'}</span>
+            <span class="dim">{reasonText(r.blank_reason)}</span>
           {/if}
         </div>
         <ul class="conds">
@@ -259,19 +260,19 @@
           {/each}
         </ul>
         <p class="dim">
-          {c.window.first_day} ~ {c.window.last_day} 체결 기준 · 기간 안 체결 {c.fills_in_window}건{#if c.fills_outside_window > 0} · 기간 밖 {c.fills_outside_window}건 제외{/if}{#if c.trade_amount.buy !== null} · 매수 {moneyText(c.trade_amount.buy, pm.currency)}{/if}{#if c.trade_amount.sell !== null} · 매도 {moneyText(c.trade_amount.sell, pm.currency)}{/if}{#if c.symbols.outside_list.length} · 목록 밖 종목 {c.symbols.outside_list.join(', ')}{/if}{#if c.symbols.unresolved.length} · 종목 기호 미상 {c.symbols.unresolved.join(', ')}{/if}
+          {c.window.first_day} ~ {c.window.last_day} 체결 기준 · 기간 안 체결 {c.fills_in_window}건{#if c.fills_outside_window > 0} · 기간 밖 {c.fills_outside_window}건 제외{/if}{#if c.trade_amount.buy !== null} · 매수 {moneyText(c.trade_amount.buy, pm.currency)}{/if}{#if c.trade_amount.sell !== null} · 매도 {moneyText(c.trade_amount.sell, pm.currency)}{/if}{#if c.symbols.outside_list.length} · 목록 밖 종목 {c.symbols.outside_list.join(', ')}{/if}{#if c.symbols.unresolved.length} · 종목 기호로 풀지 못한 체결 종목 {c.symbols.unresolved.join(', ')}{/if}
         </p>
       {:else}
         <p class="lead">
           KIS 모의투자 계좌 {paper.length}개{#if selected} · {MARKET_WORD[selected.market]} {selected.account_id}{/if}
         </p>
-        {#if pm}<p class="dim">대회 조건 — {pm.contest_blank_reason ?? '사유 미제공'}</p>{/if}
+        {#if pm}<p class="dim">대회 조건 — {reasonText(pm.contest_blank_reason)}</p>{/if}
       {/if}
       {#if selected && rm}
         <p class="dim">러너 — {#if selectedRunner}{@render runnerState(selectedRunner)}{:else}러너 기록 · 배포 선언 모두에 이 계좌 없음{/if}</p>
       {/if}
       {#each unlisted as r (`${r.market ?? ''}|${r.account_id}`)}
-        <p class="dim">러너 기록 · 선언 모의 계좌 {marketWord(r.market)} {r.account_id} — {@render runnerState(r)}</p>
+        <p class="dim">러너 기록 · 선언 모의 계좌 {marketWord(r.market, r.blank_reason)} {r.account_id} — {@render runnerState(r)}</p>
       {/each}
       {#if paperError && !pm}
         <p class="dim">모의 계좌 모델 조회 실패 · {errorText(paperError)}</p>
@@ -319,7 +320,7 @@
               <span class="k">venue</span>
               {#if v.status === 'REPORTED'}
                 <Term domain="venueState" code={v.state} />{#if v.reason_code} · <Term domain="paperReason" code={v.reason_code} />{/if}
-                {#if v.state === 'ENABLED'} · 주문 {v.order_capability ? '가능' : '불가'} · 신규 진입 {v.new_risk_ready ? '준비됨' : '보류'} · 체결통보 {v.notices_connected === null ? '모름' : v.notices_connected ? '연결' : '끊김'}{#if v.account_truth} · 계좌 진실 <Term domain="dataQuality" code={v.account_truth} />{/if}{/if}
+                {#if v.state === 'ENABLED'} · 주문 {v.order_capability === null ? reasonText(v.blank_reason) : v.order_capability ? '가능' : '불가'} · 신규 진입 {v.new_risk_ready === null ? reasonText(v.blank_reason) : v.new_risk_ready ? '준비됨' : '보류'} · 체결통보 {v.notices_connected === null ? reasonText(v.blank_reason) : v.notices_connected ? '연결' : '끊김'}{#if v.account_truth} · 계좌 진실 <Term domain="dataQuality" code={v.account_truth} />{/if}{/if}
               {:else}
                 <Term domain="venueReport" code={v.status} />
               {/if}
@@ -338,10 +339,10 @@
                 <div><dt>예수금(브로커)</dt><dd class="tnum">{b.deposit !== null ? moneyText(b.deposit, b.currency) : '—'}</dd></div>
               </dl>
               <p class="dim">
-                브로커 조회 {stamp(b.as_of)} · {b.source_tr ?? 'TR 미상'} · <Term domain="dataQuality" code={b.quality} />{#if b.blank_reason} · {b.blank_reason}{/if}
+                브로커 조회 {stamp(b.as_of)} · {b.source_tr ?? `TR — ${reasonText(b.blank_reason)}`} · <Term domain="dataQuality" code={b.quality} />{#if b.blank_reason} · {b.blank_reason}{/if}
               </p>
             {:else}
-              <p class="dim">브로커 현금 — {pm.broker_cash_blank_reason ?? '사유 미제공'}</p>
+              <p class="dim">브로커 현금 — {reasonText(pm.broker_cash_blank_reason)}</p>
             {/if}
           {:else if paperError}
             <p class="dim">모의 계좌 모델 조회 실패 · {errorText(paperError)}</p>
@@ -359,7 +360,7 @@
               {#if d.valuation?.nav_mark}<div><dt>평가 NAV</dt><dd class="tnum">{decimalText(d.valuation.nav_mark)}</dd></div>{/if}
             </dl>
           {:else}
-            <p class="dim">{d.account_blank_reason ?? '계좌 사유 미제공'}</p>
+            <p class="dim">{reasonText(d.account_blank_reason)}</p>
           {/if}
         </Section>
 
@@ -383,12 +384,12 @@
                 <div><dt>개설 현금(브로커 예수금)</dt><dd class="tnum">{o.opening_cash === null ? '—' : pm ? moneyText(o.opening_cash, pm.currency) : decimalText(o.opening_cash)}</dd></div>
               </dl>
               <p class="dim">
-                잔고 조회 {o.deposit_source_tr ?? 'TR 미상'} {stamp(o.deposit_as_of)} · 현금 조회 {o.cash_source_tr ?? 'TR 미상'} {stamp(o.cash_as_of)} · 장부 개설 {stamp(o.opened_at)}{#if o.held_instruments !== null} · 개설 때 보유 {o.held_instruments}종목{/if}
+                잔고 조회 {o.deposit_source_tr ?? `TR — ${reasonText(r.blank_reason)}`} {stamp(o.deposit_as_of)} · 현금 조회 {o.cash_source_tr ?? `TR — ${reasonText(r.blank_reason)}`} {stamp(o.cash_as_of)} · 장부 개설 {stamp(o.opened_at)}{#if o.held_instruments !== null} · 개설 때 보유 {o.held_instruments}종목{/if}
               </p>
             {:else if r.status === 'REPORTED'}
               <p class="dim">장부 개설 기록 없음</p>
             {/if}
-            <p class="dim">대회 목록 — {r.tradable_instruments !== null ? `배포 종목 중 ${r.tradable_instruments}종목` : (r.tradable_not_ready ?? '사유 미제공')}</p>
+            <p class="dim">대회 목록 — {r.tradable_instruments !== null ? `배포 종목 중 ${r.tradable_instruments}종목` : reasonText(r.tradable_not_ready ?? r.blank_reason)}</p>
           {/if}
         </Section>
 
@@ -400,7 +401,7 @@
           <Section id="paper-unknown" title="확인 필요 주문 · 대사 불일치">
             <h3 class="first">확인 필요 주문</h3>
             {#if pm.unknown_orders === null}
-              <p class="dim">{pm.unknown_orders_blank_reason ?? '사유 미제공'}</p>
+              <p class="dim">{reasonText(pm.unknown_orders_blank_reason)}</p>
             {:else if pm.unknown_orders.length === 0}
               <p class="dim">없음</p>
             {:else}
@@ -416,7 +417,7 @@
             {/if}
             <h3>러너 장부 · 브로커 불일치</h3>
             {#if pm.reconcile_divergence === null}
-              <p class="dim">{pm.reconcile_divergence_blank_reason ?? '사유 미제공'}</p>
+              <p class="dim">{reasonText(pm.reconcile_divergence_blank_reason)}</p>
             {:else if pm.reconcile_divergence.length === 0}
               <p class="dim">미해결 불일치 없음</p>
             {:else}
@@ -435,7 +436,7 @@
           {#if cmp === null}
             <p class="dim">{compareError ? `비교 모델 조회 실패 · ${errorText(compareError)}` : '비교 모델 받는 중'}</p>
           {:else if cmp.shadow === null}
-            <p class="dim">{cmp.shadow_blank_reason ?? '사유 미제공'}</p>
+            <p class="dim">{reasonText(cmp.shadow_blank_reason)}</p>
           {:else}
             {@const s = cmp.shadow}
             {@const p = cmp.paper}
@@ -501,7 +502,7 @@
 
             <h3>같은 시나리오 진입 체결가</h3>
             {#if cmp.entries === null || cmp.entries.length === 0}
-              <p class="dim">{cmp.entries_blank_reason ?? '없음'}</p>
+              <p class="dim">{cmp.entries === null ? reasonText(cmp.entries_blank_reason) : (cmp.entries_blank_reason ?? '같은 시나리오 진입 체결 없음')}</p>
             {:else}
               <div class="tbl-wrap">
                 <table class="tbl" use:tip={cmp.definition.entries}>

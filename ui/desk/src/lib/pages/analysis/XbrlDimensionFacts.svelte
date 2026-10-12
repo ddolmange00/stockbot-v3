@@ -22,7 +22,7 @@
           <p>보고 기간 {proof.periodStart ? `${proof.periodStart} ~ ${proof.periodEnd}` : `${proof.periodEnd} 시점`} · {proof.periodKind === 'DURATION' ? '기간 값 — 분기·누적·연간은 시작일과 함께 확인' : '시점 값'}</p>
           <p>계정 {proof.concept}</p>
           <ul>{#each proof.dimensions as pair, i (i)}<li>{pair.axis} → {pair.member}</li>{/each}</ul>
-          <p>원문 표기 {proof.rawText} · scale {proof.scale} · sign {proof.sign || '없음'} · 형식 {proof.format ?? '직접 decimal'}</p>
+          <p>원문 표기 {proof.rawText} · scale {proof.scale} · sign {proof.sign || '속성 없음'} · 형식 {proof.format ?? '직접 decimal'}</p>
           <p>unitRef {proof.unitRef ?? '미제공'} · 실제 단위 정의 {proof.unitMeasures.join(' · ') || '미확인'}</p>
           <p>SEC 접수 {kstShort(proof.acceptedAt)} · 문서 수신 시각 미제공 — 접수 시각만으로 과거 수신을 확정하지 않습니다.</p>
           <p>context {proof.contextId} · {proof.locator}</p>

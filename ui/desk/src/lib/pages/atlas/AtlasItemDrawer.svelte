@@ -5,6 +5,7 @@
    * 원문 PDF 는 서빙하지 않는다 — 보관 경로만 보인다(열람은 로컬 파일).
    */
   import { demandTopics, desk } from '../../data/client.svelte';
+  import { NO_REASON } from '../../blank';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import Drawer from '../../shell/Drawer.svelte';
@@ -31,16 +32,16 @@
       <div><dt>종류</dt><dd><Term domain="docKind" code={record.doc_kind} />{#if record.doc_kind_reason}<span class="why"> — {record.doc_kind_reason}</span>{/if}</dd></div>
       <div><dt>종목</dt><dd>{#if record.symbol}{record.name ?? record.symbol} <span class="mono">{record.symbol}</span>{#if record.name_blank_reason}<span class="why"> — {record.name_blank_reason}</span>{/if}{:else}{record.symbol_blank_reason ?? '종목 미매칭'}{/if} · <Term domain="symbolConfidence" code={record.symbol_confidence} /></dd></div>
       {#if record.symbol_candidates.length}<div><dt>종목 후보</dt><dd class="mono">{record.symbol_candidates.join(', ')}</dd></div>{/if}
-      <div><dt>증권사</dt><dd>{record.broker ?? record.broker_blank_reason ?? '없음'}</dd></div>
-      <div><dt>발간일</dt><dd>{record.published_date ?? record.published_date_blank_reason ?? '없음'}</dd></div>
-      <div><dt>목표가</dt><dd class="tnum">{record.target_price_krw !== null ? `${record.target_price_krw.toLocaleString('ko-KR')}원(그 리포트의 주장)` : (record.target_price_blank_reason ?? '없음')}</dd></div>
-      <div><dt>투자의견</dt><dd>{record.opinion ?? record.opinion_blank_reason ?? '없음'}</dd></div>
+      <div><dt>증권사</dt><dd>{record.broker ?? record.broker_blank_reason ?? NO_REASON}</dd></div>
+      <div><dt>발간일</dt><dd>{record.published_date ?? record.published_date_blank_reason ?? NO_REASON}</dd></div>
+      <div><dt>목표가</dt><dd class="tnum">{record.target_price_krw !== null ? `${record.target_price_krw.toLocaleString('ko-KR')}원(그 리포트의 주장)` : (record.target_price_blank_reason ?? NO_REASON)}</dd></div>
+      <div><dt>투자의견</dt><dd>{record.opinion ?? record.opinion_blank_reason ?? NO_REASON}</dd></div>
       <div><dt>등록</dt><dd>{record.registered_at ? kstStamp(record.registered_at, now.ms) : (record.registered_at_blank_reason ?? '시각 없음')}</dd></div>
       <div><dt>원본 파일</dt><dd class="wrap">{record.source_file}</dd></div>
-      <div><dt>보관 경로</dt><dd class="wrap mono">{record.processed_relpath ?? '없음'}</dd></div>
+      <div><dt>보관 경로</dt><dd class="wrap mono">{record.processed_relpath ?? NO_REASON}</dd></div>
       {#if record.source_url}<div><dt>원문 주소</dt><dd class="wrap"><a href={record.source_url} target="_blank" rel="noopener noreferrer">{record.source_url}</a></dd></div>{/if}
       <div><dt>해시</dt><dd class="wrap mono">{record.file_sha256}</dd></div>
-      <div><dt>본문</dt><dd>{record.full_text_chars !== null ? `${record.full_text_chars.toLocaleString('ko-KR')}자 추출(${record.extractor ?? '추출기 미상'})` : (record.text_blank_reason ?? '없음')}</dd></div>
+      <div><dt>본문</dt><dd>{record.full_text_chars !== null ? `${record.full_text_chars.toLocaleString('ko-KR')}자 추출(${record.extractor ?? `추출기 — ${NO_REASON}`})` : (record.text_blank_reason ?? NO_REASON)}</dd></div>
     </dl>
     <section class="sum">
       <h3>요약 <span class="ai">로컬 모델 요약{record.summary ? ` · ${record.summary.model}` : ''}</span></h3>
@@ -50,7 +51,7 @@
         {#if s.key_points.length}<p class="k">핵심</p><ul>{#each s.key_points as t, i (i)}<li>{t}</li>{/each}</ul>{/if}
         {#if s.key_metrics.length}<p class="k">수치</p><ul>{#each s.key_metrics as t, i (i)}<li>{t}</li>{/each}</ul>{/if}
         {#if s.risks.length}<p class="k">위험</p><ul>{#each s.risks as t, i (i)}<li>{t}</li>{/each}</ul>{/if}
-        <p class="k">목표가 근거 · {s.target_basis ?? '없음'}</p>
+        <p class="k">목표가 근거 · {s.target_basis ?? NO_REASON}</p>
         {#if s.keywords.length}<p class="k">키워드 · {s.keywords.join(' · ')}</p>{/if}
         {#if s.generated_at}<p class="k">요약 시각 {kstStamp(s.generated_at, now.ms)}</p>{/if}
       {:else}
@@ -63,9 +64,9 @@
       <div><dt>종류</dt><dd><Term domain="knowledgeKind" code={item.kind} /></dd></div>
       {#if item.symbol}<div><dt>종목</dt><dd>{item.name ?? item.symbol} <span class="mono">{item.symbol}</span>{#if item.blank_reason}<span class="why"> — {item.blank_reason}</span>{/if}</dd></div>{/if}
       {#if item.sector}<div><dt>섹터</dt><dd>{item.sector}</dd></div>{/if}
-      <div><dt>원자료 발행</dt><dd>{item.published_date ?? '미상'}</dd></div>
+      <div><dt>원자료 발행</dt><dd>{item.published_date ?? NO_REASON}</dd></div>
       <div><dt>등록</dt><dd>{item.registered_at ? kstStamp(item.registered_at, now.ms) : (item.registered_at_blank_reason ?? '시각 없음')}</dd></div>
-      <div><dt>원본 파일</dt><dd class="wrap">{item.source_file ?? '없음'}</dd></div>
+      <div><dt>원본 파일</dt><dd class="wrap">{item.source_file ?? NO_REASON}</dd></div>
       <div><dt>출처 참조</dt><dd class="wrap mono">{item.source}</dd></div>
       {#if item.tags.length}<div><dt>태그</dt><dd>{item.tags.join(' · ')}</dd></div>{/if}
     </dl>

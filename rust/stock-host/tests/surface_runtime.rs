@@ -456,7 +456,7 @@ fn publish_display(
             outcome: stock_runtime::no_trade::ForwardOutcome::new(
                 decided + HOUR,
                 20_000,
-                "no_trade_forward_d1.v1 outcome=WIN fill=2023-11-16 exit=2023-11-17@76000 sessions=2 horizon=10 basis=GROSS_NO_FEES",
+                "no_trade_forward_d1.v1 outcome=WIN fill=2023-11-16 exit=2023-11-17@1150 sessions=2 horizon=10 basis=GROSS_NO_FEES",
             )
             .unwrap(),
         }])
@@ -502,7 +502,7 @@ fn fixture() -> Fixture {
     registry
         .attach_scenario(
             &kr_ready,
-            scenario(&kr_ready, "kr-1", 71_000, 68_500, 76_000, expiry),
+            scenario(&kr_ready, "kr-1", 1_050, 980, 1_150, expiry),
             t0 + 2 * HOUR,
         )
         .unwrap();
@@ -612,9 +612,9 @@ fn fixture() -> Fixture {
         Some("ENTRY_PM_INTENT:dec-W01"),
         vec![
             number("qty", 30, 0),
-            number("limit", 71_000, 0),
-            number("requested", 2_130_000, 0),
-            number("granted", 2_130_000, 0),
+            number("limit", 1_050, 0),
+            number("requested", 31_500, 0),
+            number("granted", 31_500, 0),
             number("budget_1r", 75_000, 0),
             number("final_mult", 1_080_000, 6),
             number("vol_mult", 1_200_000, 6),
@@ -642,7 +642,7 @@ fn fixture() -> Fixture {
         Some(&format!("CAPITAL_DECISION:{capital_item}")),
         vec![
             number("qty", 30, 0),
-            number("limit", 71_000, 0),
+            number("limit", 1_050, 0),
             number("fee_budget", 320, 0),
         ],
     );
@@ -981,7 +981,7 @@ fn golden_runner_models_for_both_markets() {
     assert_eq!(kr.data["account"]["currency"], "KRW");
     assert_eq!(us.data["account"]["currency"], "USD");
     assert_eq!(us.data["account"]["opening"], "15000.00");
-    assert_eq!(kr.data["waiting"][0]["scenario"]["entry"], "71000");
+    assert_eq!(kr.data["waiting"][0]["scenario"]["entry"], "1050");
     assert_eq!(
         kr.data["today"]["fills"]["buy"], 1,
         "the KR BUY filled today"
@@ -1139,7 +1139,7 @@ fn golden_runner_models_for_both_markets() {
     assert_eq!(kr_row["current"]["price"], "1020");
     assert_eq!(kr_row["current"]["source"], "TRADE");
     assert_eq!(kr_row["current"]["status"], "LIVE");
-    assert_eq!(kr_row["distance"]["entry"]["price"], "71000");
+    assert_eq!(kr_row["distance"]["entry"]["price"], "1050");
     let us_row = &us.data["waiting"][0];
     assert_eq!(us_row["current"]["source"], "BOOK_MID");
     assert_eq!(

@@ -19,7 +19,7 @@
 //! | `sector_flow` | `data/observe/sector_flow_snapshot_KR.json` (`sector_flow.v1`, live producer `scripts/ops/data_jobs/sector_flow.py`), judged against `briefing_session.session_date` ([`files::sector_flow`]) |
 //! | `market_briefs` | the brief store index (`reports`, body-checked) + the `kr_calendar` observation |
 //! | `system` | `kill_switch.json`, `entry_pause.json` + the `job_facts` observation |
-//! | `kr_index_live`, `kr_night_live`, `tokenized_markets`, `external_position_consensus` | their observation (the collected axis value) |
+//! | `kr_index_live`, `kr_night_live`, `fx_live`, `tokenized_markets`, `external_position_consensus` | their observation (the collected axis value) |
 //! | `producer_roots`, `section_health` | the job's resolved roots and every published section |
 //!
 //! [`holdings`] is the one projection here that is not a desk section: the runner's own holdings
@@ -71,7 +71,7 @@ type CacheSection = (
 pub const DEFAULT_SOURCE: &str = "stock_host::legacy_import::desk_projection";
 
 /// The sections this module projects.
-pub const PROJECTED: [&str; 19] = [
+pub const PROJECTED: [&str; 20] = [
     "system",
     "producer_roots",
     "market_briefs",
@@ -85,6 +85,7 @@ pub const PROJECTED: [&str; 19] = [
     "open_gap_forecast",
     "kr_index_live",
     "kr_night_live",
+    "fx_live",
     "tokenized_markets",
     "external_position_consensus",
     "kr_earnings",
@@ -407,6 +408,10 @@ impl Projector {
                 .unwrap_or_else(|| kr_night_blank(NO_NETWORK, "NOT_REQUESTED")),
         );
         out.insert(
+            "fx_live".into(),
+            observed("fx_live").unwrap_or_else(|| fx_blank(NO_NETWORK, "NOT_REQUESTED")),
+        );
+        out.insert(
             "tokenized_markets".into(),
             observed("tokenized_markets")
                 .unwrap_or_else(|| tokenized_blank(NO_NETWORK, "NOT_REQUESTED")),
@@ -593,6 +598,15 @@ fn kr_night_blank(reason: &str, status: &str) -> Value {
         "usdkrw": null, "usdkrw_blank_reason": reason,
         "source": "binance+hyperliquid+yahoo+kis", "fetched_at_utc": null, "as_of": null,
         "blank_reason": reason,
+    })
+}
+
+/// `live_axes._fx_blank(reason, status=...)`.
+fn fx_blank(reason: &str, status: &str) -> Value {
+    json!({
+        "schema": "fx_live.v1", "status": status, "symbol": "KRW=X", "usdkrw": null,
+        "prev_close": null, "change": null, "change_pct": null, "market_time_utc": null,
+        "fetched_at_utc": null, "source": "yahoo:KRW=X", "blank_reason": reason,
     })
 }
 

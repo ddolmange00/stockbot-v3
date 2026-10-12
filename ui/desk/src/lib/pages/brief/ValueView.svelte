@@ -209,7 +209,8 @@
 
   .fold[aria-expanded='true'] {
     color: var(--ink);
-    border-color: var(--accent);
+    border-color: var(--line2);
+    font-weight: 600;
   }
 
   .inner {

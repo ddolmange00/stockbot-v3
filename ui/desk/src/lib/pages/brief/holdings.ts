@@ -9,6 +9,7 @@
  *   없으므로 화면이 곱하고 더한 표시 값이며 판단·저장에 쓰지 않는다. 한쪽 손익이나 환율이 없으면 전체도 공백.
  * 여기서 하는 계산은 10진 문자열의 덧셈(자릿수 맞춤 — 반올림 없음)과 위 표시용 환산뿐이다.
  */
+import { NO_REASON } from '../../blank';
 import type { IndexItem } from '../../data/contracts';
 import type { PositionRow, RuntimeAutoEnvelope } from '../../data/runtime';
 
@@ -79,7 +80,7 @@ export function marketHoldings(market: HoldMarket, env: RuntimeAutoEnvelope | nu
   const source = { ready: d.runtime_source.status === 'READY', reason: sourceReason };
   const currency = d.account?.currency ?? null;
   if (d.positions === null) {
-    const reason = d.positions_blank_reason ?? sourceReason ?? '보유 목록 없음 — 사유 미제공';
+    const reason = d.positions_blank_reason ?? sourceReason ?? `보유 목록 없음 — ${NO_REASON}`;
     return { market, currency, rows: { value: null, reason }, pnl: { value: null, reason }, source };
   }
   const rows = d.positions.map(holding);

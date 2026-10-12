@@ -475,7 +475,16 @@ fn index_strip_items_follow_the_documented_rules() {
     let kosdaq = item(&strip, "KOSDAQ");
     assert_eq!(kosdaq["value"], Value::Null);
     assert_eq!(kosdaq["status"], "MISSING");
-    assert!(reason(kosdaq).starts_with("검증 실패"));
+    // The plain-words head (memo 2026-10-12 §5.3) — this fixture row states no cross check, so
+    // it reads as a range breach not confirmed by the daily cache — then the producer's reason.
+    assert!(reason(kosdaq).starts_with("실시간 등락률이 역대 일간 범위를 넘고"));
+    assert!(reason(kosdaq).contains("자세히: "));
+    assert!(
+        kosdaq["blank_label"]
+            .as_str()
+            .unwrap()
+            .starts_with("확인 보류 · 원값 ")
+    );
     // Night futures in a closed session are the session's close, with their own basis.
     let night = item(&strip, "KR_NIGHT_FUTURES");
     assert_eq!(night["value"], 351.2);

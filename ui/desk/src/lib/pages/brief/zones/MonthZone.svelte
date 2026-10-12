@@ -174,10 +174,11 @@
     color: var(--ink3);
   }
 
+  /* 오늘 = 700(규약 ① 의 달력 오늘 한 자리) + 클레이 1px 링. */
   .cell.today {
-    box-shadow: inset 0 0 0 1px var(--line2);
+    box-shadow: inset 0 0 0 1px var(--pt);
     color: var(--ink);
-    font-weight: 600;
+    font-weight: 700;
   }
 
   .dots {

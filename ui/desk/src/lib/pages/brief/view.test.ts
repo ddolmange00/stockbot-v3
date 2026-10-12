@@ -120,25 +120,23 @@ describe('구획 상태 한 줄(§15 state)', () => {
 });
 
 describe('시장 거르기 — 행의 market 으로만', () => {
-  it('통합 = 그대로(순서 유지), 국장·미장 = market 일치 행만', () => {
-    const rows = [ev('a', 'KR'), ev('b', 'US'), ev('c', null)];
-    expect(byMarket(rows, 'all').map((r) => r.id)).toEqual(['a', 'b', 'c']);
-    expect(byMarket(rows, 'KR').map((r) => r.id)).toEqual(['a']);
-    expect(byMarket(rows, 'US').map((r) => r.id)).toEqual(['b']);
+  it('국장·미장 = market 일치 행 + 시장 미상·국장미장 밖 시장 행(숨길 통합 탭이 없다 — 2026-10-12), 순서 유지', () => {
+    const rows = [ev('a', 'KR'), ev('b', 'US'), ev('c', null), ev('e', 'EUR')];
+    expect(byMarket(rows, 'KR').map((r) => r.id)).toEqual(['a', 'c', 'e']);
+    expect(byMarket(rows, 'US').map((r) => r.id)).toEqual(['b', 'c', 'e']);
   });
 
   it('핵심 5 = 서버 id 순서 그대로, 응답에 없는 id 는 빠진다', () => {
     const items = [ev('x', 'KR'), ev('y', 'US'), ev('z', 'KR')];
-    expect(topRows(items, ['z', 'x', 'gone', 'y'], 'all').map((r) => r.id)).toEqual(['z', 'x', 'y']);
-    expect(topRows(items, ['z', 'x', 'y'], 'KR').map((r) => r.id)).toEqual(['z', 'x']);
+    expect(topRows(items, ['z', 'x', 'gone', 'y'], 'KR').map((r) => r.id)).toEqual(['z', 'x']);
+    expect(topRows(items, ['z', 'x', 'y'], 'US').map((r) => r.id)).toEqual(['y']);
   });
 
-  it('시장 미상(market null) 행은 국장·미장 거르기에서 소리 없이 빠지지 않고 건수로 알린다 — 통합에서는 0', () => {
+  it('시장 미상(market null) 행은 두 탭 모두에 실리고 그 수를 알린다(소리 없이 섞지 않는다)', () => {
     const rows = [ev('a', 'KR'), ev('b', null), ev('c', null), ev('d', 'US')];
-    expect(unknownMarketCount(rows, 'KR')).toBe(2);
-    expect(unknownMarketCount(rows, 'US')).toBe(2);
-    expect(unknownMarketCount(rows, 'all')).toBe(0);
-    expect(unknownMarketNote(2)).toBe('시장 미상 2건 — 통합에서 보임');
+    expect(unknownMarketCount(byMarket(rows, 'KR'))).toBe(2);
+    expect(unknownMarketCount(byMarket(rows, 'US'))).toBe(2);
+    expect(unknownMarketNote(2)).toBe('시장 값 없는 행 2건 — 두 탭 모두에 실림');
     expect(unknownMarketNote(0)).toBeNull();
   });
 

@@ -15,6 +15,7 @@
   import { rText, ratioText } from '../../data/valuation';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
+  import { NO_REASON, reasonText } from '../../blank';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
@@ -27,7 +28,7 @@
   import RowDefects from '../brief/RowDefects.svelte';
   import AttributionDetail from './AttributionDetail.svelte';
   import EntryArms from './EntryArms.svelte';
-  import { gapLabel, gapsIn, shareText } from './ledger';
+  import { feedbackMeta, gapLabel, gapsIn, shareText } from './ledger';
   import Section from './Section.svelte';
   import { absentShort, decimalDirection, decimalText, moneyText } from './view';
 
@@ -62,7 +63,13 @@
     if (s !== 'ALL') {
       jobs.push(
         requestRuntime({ kind: 'review', market: s }).then((outcome) => {
-          if (mine !== seq || outcome.kind === 'error') return;
+          if (mine !== seq) return;
+          if (outcome.kind === 'error') {
+            // 지난 답을 지금처럼 남기지 않는다(검수 G-13) — 오류는 아래 ErrorState 가 보인다.
+            rev = null;
+            error = outcome.error;
+            return;
+          }
           if (outcome.env.schema === 'ui.runtime_review.v1') rev = outcome.env;
         }),
       );
@@ -110,7 +117,8 @@
       const pair = pairOfKey(p.code);
       return pair ? setupName(pair) : p.code;
     }
-    return '경로 미상';
+    // UNKNOWN — 서버 사유는 이름 옆 i 표지가 말한다(사유가 없을 때만 여기서 그렇다고).
+    return p.blank_reason ? '경로 판정 불가' : `경로 판정 불가 — ${NO_REASON}`;
   }
 
   function groupName(g: AttrGroup): string {
@@ -188,7 +196,7 @@
     {#if error}<ErrorState {error} pending={loading} onretry={load} compact />{/if}
 
     <!-- 피드백 — 서버 판정 문장 -->
-    <Section id="rv-fb" title="피드백" meta={{ tone: fired.length ? 'warn' : 'muted', text: fired.length ? `해당 ${fired.length}` : '표본 게이트 미달' }}>
+    <Section id="rv-fb" title="피드백" meta={feedbackMeta(rows.flatMap((g) => g.verdicts))}>
       {#if fired.length}
         <ul class="fb">
           {#each fired as { g, v } (g.key + v.code)}
@@ -224,7 +232,7 @@
           {#each rows as g (g.key)}
             {@const p = g.performance}
             <button type="button" class="gr" aria-pressed={selected?.key === g.key} onclick={() => (picked = g.key)}>
-              <span class="gn">{groupName(g)}{#if g.path.blank_reason}<span class="why" use:tip={g.path.blank_reason} aria-label={`경로 미상 사유 — ${g.path.blank_reason}`}>i</span>{/if}</span>
+              <span class="gn">{groupName(g)}{#if g.path.blank_reason}<span class="why" use:tip={g.path.blank_reason} aria-label={`경로 사유 — ${g.path.blank_reason}`}>i</span>{/if}</span>
               <span class="num tnum" data-k="깔때기">{g.funnel.candidates} → {g.funnel.scenario_ready} → {g.funnel.triggered} → {g.funnel.filled}</span>
               <span class="num tnum" data-k="거래">{p.closed}{#if p.closed !== p.eligible}<span class="dim">({p.eligible})</span>{/if}</span>
               <span class="num tnum" data-k="승률">{p.win_rate_bp === null ? '—' : shareText(p.win_rate_bp)}</span>
@@ -305,9 +313,9 @@
           <ul class="rows">
             {#each d.sessions.rows.slice(0, 5) as s (s.run_id)}
               <li>
-                <span class="tnum">{s.session ?? '세션 미상'}</span> · <Term domain="replayMode" code={s.replay_mode} /> · 링크 {s.link_count}{#if s.last_kind} · 마지막 <Term domain="tapeKind" code={s.last_kind} />{/if}
+                <span class="tnum">{s.session ?? `세션 — ${reasonText(s.blank_reason)}`}</span> · <Term domain="replayMode" code={s.replay_mode} /> · 링크 {s.link_count}{#if s.last_kind} · 마지막 <Term domain="tapeKind" code={s.last_kind} />{/if}
                 {#if s.sealed_at && s.books}
-                  <span class="sub">봉인 {stamp(s.sealed_at)} · 실현 <span class="tnum dir-{decimalDirection(s.books.realized_pnl)}">{decimalText(s.books.realized_pnl)}</span> · 원가 기준 {decimalText(s.books.book_at_cost)}</span>
+                  <span class="sub">봉인 {stamp(s.sealed_at)} · 누적 실현(봉인 시점) <span class="tnum dir-{decimalDirection(s.books.realized_pnl)}">{decimalText(s.books.realized_pnl)}</span> · 원가 기준 {decimalText(s.books.book_at_cost)}</span>
                 {:else}
                   <span class="sub">{s.blank_reason ?? '봉인 전'}</span>
                 {/if}
@@ -324,7 +332,7 @@
     <div class="gaps">
       <GapFold gaps={a.gaps} noun="귀인 항목" label={gapLabel} />
       {#each a.bars.filter((b) => b.status === 'UNREADABLE' || b.status === 'PARTIAL') as b (b.market)}
-        <ContractGap field={`${say('reviewScope', b.market)} 일봉`} reason={b.blank_reason ?? `완료 일봉 ${b.with_bars}/${b.instruments} 종목 — 없는 종목은 경로·검출기 미상`} compact />
+        <ContractGap field={`${say('reviewScope', b.market)} 일봉`} reason={b.blank_reason ?? `완료 일봉 ${b.with_bars}/${b.instruments} 종목 — 없는 종목은 경로·검출기 값 없음`} compact />
       {/each}
     </div>
 
@@ -366,7 +374,7 @@
 
   .note.warn {
     font-size: var(--fs-14);
-    color: var(--warn);
+    color: var(--ink);
     overflow-wrap: anywhere;
   }
 
@@ -516,7 +524,8 @@
   }
 
   .badge.sev-WARN {
-    color: var(--warn);
+    color: var(--ink);
+    font-weight: 600;
     border-color: var(--warn);
   }
 

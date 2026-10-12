@@ -44,7 +44,7 @@ const HEAD: Record<FetchErrorKind, string> = {
   network: '연결 안 됨',
   timeout: '응답 없음',
   http: '서버 오류',
-  not_found: '없음',
+  not_found: '찾지 못함',
   contract: '형식 불일치',
   parse: '형식 불일치',
   worker: '화면 오류',

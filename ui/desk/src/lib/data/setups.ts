@@ -5,6 +5,8 @@
  * 값은 서버 그대로다 — 상태(READY/TRIGGERED/INVALIDATED/EXPIRED)·버킷·진입/무효/하드 손절·순위는 서버가 정하고, 화면은
  * 다시 계산하지 않는다. 선·상자·피벗은 봉 이름표(일봉 "YYYY-MM-DD")와 값(가격 통계, 수)이다(패턴 겹침과 같은 약속).
  * 계약이 정하지 않은(U) 모양 — facets 칸 모양, `timing` 의 짧은/긴 표기 — 은 너그럽게 읽는다.
+ * 러너 관문(`runner_gate`)·러너 시나리오 가격(`runner.entry/invalidation/hard_stop`)·`RUNNER_GATE_EXCLUDED` 는
+ * 02 계약 `setup-screen.2026-10-12.1` · `chart-setups.2026-10-12.1`(2026-10-12) — 그 전 서버는 키가 없어 null 로 읽는다.
  */
 import {
   boolOrNull,
@@ -26,11 +28,23 @@ export const SETUP_STATES = ['READY', 'TRIGGERED', 'INVALIDATED', 'EXPIRED'] as 
 export type SetupState = (typeof SETUP_STATES)[number];
 export const SETUP_BUCKETS = ['READY', 'WATCH'] as const;
 /**
- * 러너 적격 표지 — 러너 관문만(계약 v1.12, 서버 우선순위 순 — 화면은 첫째를 크게): 러너 유니버스 밖 > 판정 창 단절 > 적격.
+ * 러너 적격 표지 — 러너 관문만(서버 우선순위 순 — 화면은 첫째를 크게): 러너 관문 제외 > 러너 유니버스 밖 > 판정 창 단절 > 적격.
+ * 적격(ELIGIBLE) = 러너 관문이 실제로 통과시킴(`runner_gate.status = ADMITTED`, 02 계약 2026-10-12). 후보 모양이 아닌 쌍(준비 ∧ 근접이
+ * 아님 — 러너는 후보 모양만 발굴, STR-31 §1)은 같은 종목의 다른 쌍이 통과해도 NOT_CANDIDATE_SHAPED(02 6c642ff3). 관문에 오르지 않았거나
  * 판정을 못 한 관문은 표지가 없고 `eligibility_blank_reason` 이 사유 — 화면이 적격으로 채우지 않는다.
  * 레이크 하한은 러너 관문이 아니라 블록의 `lake_listing`(LISTED · BELOW_LIQUIDITY_FLOOR — 셋업 검색 표에 없는 이유).
  */
-export const SETUP_ELIGIBILITY = ['OUTSIDE_RUNNER_UNIVERSE', 'PRICE_BREAK_OR_GAP_IN_WINDOW', 'ELIGIBLE'] as const;
+export const SETUP_ELIGIBILITY = ['RUNNER_GATE_EXCLUDED', 'OUTSIDE_RUNNER_UNIVERSE', 'PRICE_BREAK_OR_GAP_IN_WINDOW', 'NOT_CANDIDATE_SHAPED', 'ELIGIBLE'] as const;
+/** 러너 관문 결과(`runner_gate.status`) — 제외 · 통과 · 이 세션에 관문에 오르지 않음. */
+export const RUNNER_GATE_STATUSES = ['EXCLUDED', 'ADMITTED', 'NOT_JUDGED'] as const;
+export type RunnerGateStatus = (typeof RUNNER_GATE_STATUSES)[number];
+/**
+ * 판정 없음의 까닭(`runner_gate.not_judged`) — 러너가 그 세션을 아직 판정 전 · 판정했지만 이 종목 신호가 관문에 오지 않음 ·
+ * 셋업 사실(STRUCTURE.SETUPS) 품질이 HEALTHY 밑이라 러너가 발굴에서 건너뜀(이때 `code` = 사실 품질, `detail` = 러너 원문).
+ */
+export const RUNNER_GATE_NOT_JUDGED = ['RUNNER_BEHIND_SESSION', 'NO_SIGNAL', 'SETUPS_NOT_HEALTHY'] as const;
+/** 러너 가격이 없는 까닭(`runner.levels_blank_reason`, 닫힌 코드). */
+export const RUNNER_LEVELS_BLANK = ['SCENARIO_NOT_BUILT'] as const;
 export const LAKE_LISTING = ['LISTED', 'BELOW_LIQUIDITY_FLOOR'] as const;
 export type SetupBucket = (typeof SETUP_BUCKETS)[number];
 export const SETUP_ARCHETYPES = ['BREAKOUT', 'RETEST', 'PULLBACK', 'SUPPORT', 'REVERSAL', 'EVENT'] as const;
@@ -75,7 +89,29 @@ export interface SetupPivot {
   label: string | null;
 }
 
-/** 러너가 이 셋업으로 연 후보(서버가 러너 시나리오와 맞춰 본 것) — 없으면 null. 가격 = 러너 시나리오의 10진 문자열. */
+/**
+ * 러너 관문 결과(서버 — 러너 관측 `UNIVERSE_EXCLUDED` 행 또는 후보 기록). `code` = 러너 원 코드(BELOW_MARKET_CAP …,
+ * 용어집 `runnerObsCode`), `detail` = 러너 원문. 화면은 판정하지 않고 그대로 옮긴다.
+ */
+export interface SetupRunnerGate {
+  status: RunnerGateStatus;
+  /** 이 행(차트는 `judged_at`)의 세션 — 제외·통과는 러너가 바로 이 세션을 판정했을 때만 온다. */
+  session: string | null;
+  /** 그 시장에서 러너 기록이 이름 붙인 가장 새 세션. */
+  runner_session: string | null;
+  /** NOT_JUDGED 의 까닭(닫힌 코드) — 다른 상태면 null. */
+  not_judged: string | null;
+  code: string | null;
+  detail: string | null;
+  strategy: string | null;
+  observed_at: string | null;
+  source: string | null;
+}
+
+/**
+ * 러너가 이 셋업으로 연 후보(서버가 러너 시나리오와 맞춰 본 것) — 없으면 null. 가격 = 러너 시나리오의 틱 반올림 10진 문자열
+ * (검색식 값과 다를 수 있다 — 행의 entry/invalidation/hard_stop 은 검색식 값). 시나리오 전이면 셋 다 null + `levels_blank_reason`.
+ */
 export interface SetupRunner {
   candidate_id: string;
   strategy: string | null;
@@ -85,7 +121,9 @@ export interface SetupRunner {
   invalidation: string | null;
   hard_stop: string | null;
   expiry_at: string | null;
-  /** 차트의 E/X 가 러너 시나리오의 것과 같은가(서버 판정). */
+  /** 러너 가격이 없는 까닭(닫힌 코드 `RUNNER_LEVELS_BLANK`) — 가격이 있으면 null. */
+  levels_blank_reason: string | null;
+  /** 차트의 E/X 가 러너 시나리오의 것과 같은가(서버 판정, 차트 겹침만). */
   chart_matches_runner: boolean | null;
 }
 
@@ -110,6 +148,9 @@ export interface SetupItem {
   /** 러너 적격 표지(우선순위 순) — 옛 서버면 null. */
   eligibility: string[] | null;
   eligibility_blank_reason: string | null;
+  /** 러너 관문 결과 — 옛 서버·판정 불가면 null(사유 = `runner_gate_blank_reason`). */
+  runner_gate: SetupRunnerGate | null;
+  runner_gate_blank_reason: string | null;
   entry: number | null;
   invalidation: number | null;
   hard_stop: number | null;
@@ -119,6 +160,19 @@ export interface SetupItem {
   boxes: SetupBox[];
   pivots: SetupPivot[];
   runner: SetupRunner | null;
+}
+
+/** 러너 기록(런타임 DB)을 읽었는가 — READY 가 아니면 러너 연결·관문 결과는 '모름'(사유 = blank_reason). */
+export interface RunnerSource {
+  status: string;
+  blank_reason: string | null;
+}
+
+/** `runner_source` — 옛 서버(키 없음)면 null. */
+export function parseRunnerSource(value: unknown, path: string): RunnerSource | null {
+  if (value === null || value === undefined) return null;
+  const r = obj(value, path);
+  return { status: str(has(r, 'status', path), `${path}.status`), blank_reason: strOrNull(opt(r, 'blank_reason'), `${path}.blank_reason`) };
 }
 
 /** `overlays.setups` — 일봉 겹침 블록. 옛 서버(키 없음)면 null, 계산 못 했으면 `items = null` + 사유. */
@@ -131,11 +185,30 @@ export interface SetupOverlay {
   /** 레이크 셋업 스캔이 이 종목을 싣는가(마지막 세션의 하한 — 러너 관문 아님). 옛 서버·판정 불가면 null. */
   lake_listing: string | null;
   lake_listing_blank_reason: string | null;
+  /** 러너 기록을 읽었는가(블록 단위) — 옛 서버면 null. */
+  runner_source: RunnerSource | null;
 }
 
 function point(value: unknown, path: string): SetupPoint {
   const x = obj(value, path);
   return { at: strOrNull(opt(x, 'at'), `${path}.at`), level: numOrNull(opt(x, 'level'), `${path}.level`) };
+}
+
+export function parseRunnerGate(value: unknown, path: string): SetupRunnerGate | null {
+  if (value === null || value === undefined) return null;
+  const g = obj(value, path);
+  const s = (k: string) => strOrNull(opt(g, k), `${path}.${k}`);
+  return {
+    status: oneOf(has(g, 'status', path), `${path}.status`, RUNNER_GATE_STATUSES),
+    session: s('session'),
+    runner_session: s('runner_session'),
+    not_judged: s('not_judged'),
+    code: s('code'),
+    detail: s('detail'),
+    strategy: s('strategy'),
+    observed_at: s('observed_at'),
+    source: s('source'),
+  };
 }
 
 function runner(value: unknown, path: string): SetupRunner | null {
@@ -150,6 +223,7 @@ function runner(value: unknown, path: string): SetupRunner | null {
     invalidation: strOrNull(opt(r, 'invalidation'), `${path}.invalidation`),
     hard_stop: strOrNull(opt(r, 'hard_stop'), `${path}.hard_stop`),
     expiry_at: strOrNull(opt(r, 'expiry_at'), `${path}.expiry_at`),
+    levels_blank_reason: strOrNull(opt(r, 'levels_blank_reason'), `${path}.levels_blank_reason`),
     chart_matches_runner: boolOrNull(opt(r, 'chart_matches_runner'), `${path}.chart_matches_runner`),
   };
 }
@@ -186,6 +260,8 @@ export function parseSetupItem(value: unknown, path: string): SetupItem {
     judged_at: s('judged_at'),
     eligibility: codes(opt(x, 'eligibility'), `${path}.eligibility`),
     eligibility_blank_reason: s('eligibility_blank_reason'),
+    runner_gate: parseRunnerGate(opt(x, 'runner_gate'), `${path}.runner_gate`),
+    runner_gate_blank_reason: s('runner_gate_blank_reason'),
     entry: n('entry'),
     invalidation: n('invalidation'),
     hard_stop: n('hard_stop'),
@@ -228,6 +304,7 @@ export function parseSetupOverlay(value: unknown, path: string): SetupOverlay | 
     overlay_rule: strOrNull(opt(o, 'overlay_rule'), `${path}.overlay_rule`),
     lake_listing: strOrNull(opt(o, 'lake_listing'), `${path}.lake_listing`),
     lake_listing_blank_reason: strOrNull(opt(o, 'lake_listing_blank_reason'), `${path}.lake_listing_blank_reason`),
+    runner_source: parseRunnerSource(opt(o, 'runner_source'), `${path}.runner_source`),
     lookback: numOrNull(opt(o, 'lookback'), `${path}.lookback`),
     items: items === null || items === undefined ? null : list(items, `${path}.items`, parseSetupItem),
     blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
@@ -238,7 +315,7 @@ export function parseSetupOverlay(value: unknown, path: string): SetupOverlay | 
 
 export const SETUP_SCREEN_SCHEMA = 'ui.setup_screen.v1';
 
-/** 셋업 검색 한 줄 — 가격 = lake 10진 문자열(scale 4). */
+/** 셋업 검색 한 줄 — 가격 = lake 10진 문자열(scale 4, 검색식 값). 러너 시나리오 값은 `runner` 블록(틱 반올림). */
 export interface SetupScreenRow {
   instrument_id: string;
   symbol: string | null;
@@ -259,10 +336,13 @@ export interface SetupScreenRow {
   entry_dist_atr: number | null;
   /** 배포에 고정된 우선순위 표의 순위 — 표에 없으면 null(사유 = gaps). */
   capital_rank: number | null;
-  runner: { candidate_id: string; entry_state: string | null } | null;
-  /** 러너 적격 표지 — 레이크가 실은 행이라 남는 관문은 러너 유니버스(서버). 옛 서버면 null. */
+  /** 러너가 이 셋업으로 연 후보 — 차트 겹침과 같은 블록(`chart_matches_runner` 는 차트만, 여기선 null). */
+  runner: SetupRunner | null;
+  /** 러너 적격 표지 — 레이크가 실은 행이라 남는 관문은 러너 유니버스·러너 관문(서버). 옛 서버면 null. */
   eligibility: string[] | null;
   eligibility_blank_reason: string | null;
+  runner_gate: SetupRunnerGate | null;
+  runner_gate_blank_reason: string | null;
 }
 
 /** 거름 칸 하나의 선택지 — 값과 행 수(서버). */
@@ -273,11 +353,16 @@ export interface SetupFacet {
 
 export interface SetupScreenData {
   market: 'KR' | 'US';
+  /** 판정한 세션(서버 — 스캔이 본 마지막 거래일). */
   as_of: string | null;
-  source: { set: string | null; run_ts: string | null };
+  /** `runner_source` = 러너 기록을 읽었는가(READY 가 아니면 러너 칸·러너 facets 는 '모름'). */
+  source: { set: string | null; run_ts: string | null; runner_source: RunnerSource | null };
   rule_version: string | null;
+  /** 화면 규칙 판본(`setup-screen.2026-10-12.1` …) — 옛 서버면 null. */
+  screen_rule: string | null;
   /** 거름 칸 건수(서버 — 거름과 무관한 그 시장 실행 전체). `runner` = `HELD`(러너 후보 있음) · `NONE`. 화면은 세지 않는다. */
-  facets: { setup: SetupFacet[]; timing: SetupFacet[]; archetype: SetupFacet[]; bucket: SetupFacet[]; runner: SetupFacet[] };
+  /** `runner` = null — 러너 기록을 못 읽어 보유 여부를 모름(0건이 아님, 02 6c642ff3). */
+  facets: { setup: SetupFacet[]; timing: SetupFacet[]; archetype: SetupFacet[]; bucket: SetupFacet[]; runner: SetupFacet[] | null };
   rows: SetupScreenRow[];
   gaps: { field: string; reason: string }[];
 }
@@ -310,19 +395,24 @@ export function parseSetupScreen(raw: unknown): SetupScreenEnvelope {
     return {
       market: oneOf(has(o, 'market', path), `${path}.market`, ['KR', 'US'] as const),
       as_of: strOrNull(opt(o, 'as_of'), `${path}.as_of`),
-      source: { set: so ? strOrNull(opt(so, 'set'), `${path}.source.set`) : null, run_ts: so ? strOrNull(opt(so, 'run_ts'), `${path}.source.run_ts`) : null },
+      source: {
+        set: so ? strOrNull(opt(so, 'set'), `${path}.source.set`) : null,
+        run_ts: so ? strOrNull(opt(so, 'run_ts'), `${path}.source.run_ts`) : null,
+        runner_source: so ? parseRunnerSource(opt(so, 'runner_source'), `${path}.source.runner_source`) : null,
+      },
       rule_version: strOrNull(opt(o, 'rule_version'), `${path}.rule_version`),
+      screen_rule: strOrNull(opt(o, 'screen_rule'), `${path}.screen_rule`),
       facets: {
         setup: fo ? facet(opt(fo, 'setup'), `${fp}.setup`) : [],
         timing: fo ? facet(opt(fo, 'timing'), `${fp}.timing`) : [],
         archetype: fo ? facet(opt(fo, 'archetype'), `${fp}.archetype`) : [],
         bucket: fo ? facet(opt(fo, 'bucket'), `${fp}.bucket`) : [],
-        runner: fo ? facet(opt(fo, 'runner'), `${fp}.runner`) : [],
+        // 키가 있고 null = 러너 기록을 못 읽음(모름) · 키 없음(옛 서버) = 빈 칸.
+        runner: fo && Object.prototype.hasOwnProperty.call(fo, 'runner') && fo.runner === null ? null : fo ? facet(opt(fo, 'runner'), `${fp}.runner`) : [],
       },
       rows: list(has(o, 'rows', path), `${path}.rows`, (v, p) => {
         const r = obj(v, p);
         const s = (k: string) => strOrNull(opt(r, k), `${p}.${k}`);
-        const run = opt(r, 'runner');
         return {
           instrument_id: str(has(r, 'instrument_id', p), `${p}.instrument_id`),
           symbol: s('symbol'),
@@ -344,13 +434,9 @@ export function parseSetupScreen(raw: unknown): SetupScreenEnvelope {
           capital_rank: numOrNull(opt(r, 'capital_rank'), `${p}.capital_rank`),
           eligibility: codes(opt(r, 'eligibility'), `${p}.eligibility`),
           eligibility_blank_reason: s('eligibility_blank_reason'),
-          runner:
-            run === null || run === undefined
-              ? null
-              : (() => {
-                  const ro = obj(run, `${p}.runner`);
-                  return { candidate_id: str(has(ro, 'candidate_id', `${p}.runner`), `${p}.runner.candidate_id`), entry_state: strOrNull(opt(ro, 'entry_state'), `${p}.runner.entry_state`) };
-                })(),
+          runner_gate: parseRunnerGate(opt(r, 'runner_gate'), `${p}.runner_gate`),
+          runner_gate_blank_reason: s('runner_gate_blank_reason'),
+          runner: runner(opt(r, 'runner'), `${p}.runner`),
         };
       }),
       gaps: (() => {

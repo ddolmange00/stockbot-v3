@@ -32,6 +32,8 @@
   import DecisionEvidence from './DecisionEvidence.svelte';
   import ThesisView from '../../pages/auto/ThesisView.svelte';
   import GateNow from '../../pages/auto/GateNow.svelte';
+  import DecisionPath from '../../pages/auto/DecisionPath.svelte';
+  import StopLadder from '../../pages/auto/StopLadder.svelte';
   import { overlays, type OverlayContent, type OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
 
@@ -156,6 +158,7 @@
       <p class="sub"><Term domain="candidateState" code={c.state} />{#if c.entry_state} · <Term domain="entryState" code={c.entry_state} />{/if}{#if c.terminal_reason} · <Term domain="terminal" code={c.terminal_reason} />{/if} · {c.strategy_id}@{c.strategy_version} · <Term domain="horizon" code={c.horizon} /> · 발견 축 <Term domain="discoveryAxis" code={c.discovery_axis} /></p>
       {#if c.blank_reason}<p class="dim">{c.blank_reason}</p>{/if}
     </header>
+    <DecisionPath {candidate} {market} />
     {#if c.scenario}
       {@const s = c.scenario}
       <h3>시나리오 <span class="mono dim">{s.scenario_id} · 개정 {s.revision}</span></h3>
@@ -165,7 +168,7 @@
           <div><dt>현재가(러너)</dt><dd class="tnum" use:tip={cur.tip}>{cur.text}{cur.stale ? ' · 낡음' : ''}</dd></div>
         {/if}
         <div><dt>진입가</dt><dd class="tnum">{decimalText(s.entry)}{c.distance ? ` · 까지 ${distanceCell(c.distance.entry, c.distance).text}` : ''}</dd></div>
-        <div><dt>손절</dt><dd class="tnum">{s.stop ? decimalText(s.stop) : '—'}{c.distance?.stop ? ` · 까지 ${distanceCell(c.distance.stop, c.distance).text}` : ''}</dd></div>
+        <div><dt>진입 · 무효선 · 손절</dt><dd><StopLadder entry={s.entry} x={s.structure_floor} h={s.stop} unit={c.market === 'US' ? ' USD' : '원'} />{#if c.distance?.stop}<span class="dim">현재가에서 H 까지 {distanceCell(c.distance.stop, c.distance).text}</span>{/if}</dd></div>
         <div><dt>목표</dt><dd class="tnum">{s.target ? decimalText(s.target) : '—'}{c.distance?.target ? ` · 까지 ${distanceCell(c.distance.target, c.distance).text}` : ''}</dd></div>
         <div><dt>기다리는 것</dt><dd>{s.wait_label}</dd></div>
         <div><dt>만료</dt><dd class="tnum">{stamp(s.expiry_at)} · {untilText(s.expiry_at, now.minute)}</dd></div>
@@ -186,7 +189,7 @@
       <div><dt>종결</dt><dd class="tnum">{stamp(c.ended_at)}</dd></div>
       <div><dt>마지막 결정</dt><dd>{c.decision ? `${stamp(c.decision.at)} · ${c.decision.read}` : '—'}</dd></div>
       <div><dt>주문</dt><dd class="mono">{c.order ? `${c.order.intent_id} · ${stamp(c.order.at)}` : '—'}</dd></div>
-      <div><dt>마지막 미진입 코드</dt><dd class="mono">{c.last_why_not ?? '—'}</dd></div>
+      <div><dt>마지막 미진입</dt><dd><Term domain="noTrade" code={c.last_why_not} /></dd></div>
       <div><dt>가격 행동 유형</dt><dd>{#if c.family}<Term domain="family" code={c.family.family} /> · {stamp(c.family.at)}{:else}—{/if}</dd></div>
     </dl>
     <h3>미진입 기록 {candidate.no_trades.length}</h3>
@@ -305,7 +308,7 @@
       {#each noTradeRows as r, i (i)}
         <li>
           <button type="button" class="link" onclick={(e) => openCandidate(r.candidate_id, e)}>{nameOf(r)}</button>
-          <span class="dim">{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <span class="mono">{r.missing_condition}</span>{/if}{#if r.outcome} · 사후 {r.outcome.r_multiple_bp ?? '—'}bp{/if}</span>
+          <span class="dim">{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <span class="mono">{r.missing_condition}</span>{/if}{#if r.outcome} · 사후 {rText(r.outcome.r_multiple_bp) ?? '—'} (수수료 전){/if}</span>
         </li>
       {/each}
     </ul>
@@ -319,7 +322,7 @@
   .err {
     margin-bottom: 12px;
     font-size: var(--fs-13);
-    color: var(--warn);
+    color: var(--ink);
     overflow-wrap: anywhere;
   }
 

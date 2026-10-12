@@ -1,31 +1,17 @@
 <script lang="ts">
   /**
-   * 계약 공백 — §4.6(2026-09-27 대표님 "주의 문구가 사방에 너무 많아"): 흐린 짧은 한 줄 "○ 〈필드〉 없음", 사유 전문
-   * "아직 생산자 없음 · 〈사유〉"는 빈 원 표지(Mark)를 올리거나 누르거나 포커스하면. 0·"-" 로 채우지 않는다. 상자 없음.
-   * `compact` = 좁은 칸용 작은 글씨.
+   * 계약 공백 — 백엔드가 아직 만들지 않는 값(생산자 없음 · 계약 이전 서버). 정민님 2026-10-13 04:1x: 원천이 없는 항목은 메인 화면에
+   * 명시하지 않는다 — 그리지 않고 시스템 › 계약 공백 목록(`shell/gaps.svelte.ts`)에 등록만 한다. 값이 생기면 화면이 그 값을 그리고
+   * 이 부품을 더는 부르지 않으므로 목록에서도 빠진다(새 세션부터). `compact` 는 예전 호출과 맞추려고 받기만 한다.
    */
-  import Mark from './Mark.svelte';
+  import { untrack } from 'svelte';
+  import { contractGaps } from '../../shell/gaps.svelte';
 
-  let { field, reason, compact = false }: { field: string; reason: string; compact?: boolean } = $props();
+  let { field, reason }: { field: string; reason: string; compact?: boolean } = $props();
+
+  $effect(() => {
+    const [f, r] = [field, reason];
+    // 목록 상태를 읽고 쓰는 등록은 이 효과의 의존에 넣지 않는다(무한 갱신 방지).
+    untrack(() => contractGaps.register(f, r));
+  });
 </script>
-
-<p class="gap" class:compact>
-  <Mark tone="muted" label={field} reason="아직 생산자 없음 · {reason}" />
-  <span>{field} 없음</span>
-  <span class="visually-hidden">(계약 공백)</span>
-</p>
-
-<style>
-  .gap {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    font-size: var(--fs-13);
-    line-height: 1.55;
-    color: var(--ink3);
-  }
-
-  .compact {
-    font-size: var(--fs-12);
-  }
-</style>

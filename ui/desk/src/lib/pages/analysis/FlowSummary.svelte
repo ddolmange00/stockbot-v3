@@ -280,7 +280,7 @@
   }
 
   .warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   figure {
@@ -307,7 +307,7 @@
   }
 
   .sw.accent {
-    background: var(--accent);
+    background: var(--pt);
   }
 
   .sw.muted {

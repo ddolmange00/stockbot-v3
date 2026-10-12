@@ -3162,5 +3162,19 @@
     "source": "stockbot.surface.surface_export",
     "error_code": null
   },
-  "snapshot_id": "surface_synthetic"
+  "snapshot_id": "surface_synthetic",
+  "fx_live": {
+    "schema": "fx_live.v1",
+    "status": "OBSERVED",
+    "symbol": "KRW=X",
+    "usdkrw": 1350.5,
+    "prev_close": null,
+    "change": null,
+    "change_pct": null,
+    "market_time_utc": null,
+    "fetched_at_utc": "2026-09-23T02:58:10+00:00",
+    "as_of": "2026-09-23T02:58:10+00:00",
+    "source": "yahoo:KRW=X",
+    "blank_reason": "전일 종가 없음 — 원천이 chartPreviousClose 를 싣지 않음(등락 미표기)."
+  }
 }

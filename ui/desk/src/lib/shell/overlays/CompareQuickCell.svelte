@@ -4,6 +4,7 @@
    * 생산자가 없어 정규화하지 않는다) · 밸류에이션(분석 정본 PER·PBR·EPS 원값) · 최근 이벤트 3(→ P-06). 값은 서버 그대로,
    * 없는 칸은 서버 사유. 색인이 아직 데워지는 중이면(PARTIAL·NOT_READY) 그 사실을 적고 잠시 뒤 다시 묻는다.
    */
+  import { NO_REASON } from '../../blank';
   import type { RuntimeMarket } from '../../data/runtime';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
@@ -48,7 +49,7 @@
         <CandleChart bars={d.mini.bars} height={96} interactive={false} initialSpan={60} label="{symbol} 최근 일봉 {d.mini.bars.length}개" />
         <p class="dim tnum">{d.mini.bars.length}봉 · 마지막 거래일 {d.mini.last_trade_date ?? '—'}</p>
       {:else}
-        <p class="dim">{d.mini.bars_blank_reason ?? '일봉 없음 — 사유 미제공'}</p>
+        <p class="dim">{d.mini.bars_blank_reason ?? `일봉 없음 — ${NO_REASON}`}</p>
       {/if}
       {#if warming}<p class="warn">{d.mini.completeness_blank_reason}</p>{/if}
     </div>
@@ -105,7 +106,7 @@
 
   .warn {
     font-size: var(--fs-12);
-    color: var(--warn);
+    color: var(--ink);
     overflow-wrap: anywhere;
   }
 

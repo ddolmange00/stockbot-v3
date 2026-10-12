@@ -6,7 +6,8 @@
 import type { SetupFacet, SetupScreenData, SetupScreenRow } from '../../data/setups';
 import { setupKey } from '../../data/setups';
 import { say, type Domain } from '../../glossary';
-import { eligibilityText, excludedBy } from '../analysis/setups';
+import { reasonText } from '../../blank';
+import { eligibilityText, excludedLabel, gateNote, levelsBlankText, runnerLevels } from '../analysis/setups';
 import type { OverlayContent } from '../../shell/overlay.svelte';
 
 /** 거름 칸 — 서버 facets 의 칸 이름과 용어집. */
@@ -33,7 +34,7 @@ export function summaryLine(d: Pick<SetupScreenData, 'facets'>): string | null {
   const parts = [
     part('원형', d.facets.archetype, 'setupArchetype'),
     part('버킷', d.facets.bucket, 'setupBucket'),
-    part('러너', d.facets.runner, 'setupRunner'),
+    d.facets.runner === null ? '러너 — 러너 기록을 읽지 못해 건수 없음' : part('러너', d.facets.runner, 'setupRunner'),
   ].filter((p): p is string => p !== null);
   return parts.length ? parts.join(' / ') : null;
 }
@@ -42,6 +43,13 @@ export function summaryLine(d: Pick<SetupScreenData, 'facets'>): string | null {
 export function filterOptions(d: Pick<SetupScreenData, 'facets'>, key: FilterKey): { value: string; label: string }[] {
   const domain = FILTERS.find((f) => f.key === key)!.domain;
   return d.facets[key].map((f) => ({ value: f.value, label: `${say(domain, f.value, f.value)}${countOf(f)}` }));
+}
+
+/** 러너 기록을 못 읽었으면 그 한 줄(러너 칸·러너 facets 가 빈 까닭) — 읽었거나 옛 서버면 null. */
+export function runnerSourceLine(d: Pick<SetupScreenData, 'source'>): string | null {
+  const r = d.source.runner_source;
+  if (!r || r.status === 'READY') return null;
+  return `러너 기록 ${say('status', r.status, r.status)} — ${reasonText(r.blank_reason, r.status)} · 러너 칸은 이 사유로 비어 있음`;
 }
 
 /** 걸린 거름을 사람 말로 — 0행일 때 "무엇 때문에 없는지". 하나도 없으면 null. */
@@ -63,9 +71,17 @@ export interface SetupRowView {
   dist: string;
   rank: string;
   runner: string | null;
-  /** 러너 적격 표지의 첫째(적격이 아니면) — 짧은 말, 문장은 `excludedTip`. */
+  /** 러너 관문 결과의 짧은 말(제외 · 통과 · 판정 없음) — 결과가 없으면 null(까닭은 `excludedTip`). */
+  gate: string | null;
+  /** 러너 적격 표지의 첫째(적격이 아니면) — 짧은 말, 문장은 `excludedTip`. 관문 줄과 같은 말이면 null. */
   excluded: string | null;
+  /** 러너 칸 첫 줄 — 러너를 막는 표지가 먼저, 관문 결과는 그 뒤(통과면 '종목' 단위라고). 둘 다 없으면 null. */
+  gateLine: string | null;
   excludedTip: string | null;
+  /** 러너 시나리오 E/X/H(서버 문자열을 자리 구분만) — 검색식과 다른 칸은 `differs`. 러너 후보가 없으면 null. */
+  runnerLevels: { tag: 'E' | 'X' | 'H'; text: string; scan: string; differs: boolean }[] | null;
+  /** 러너 가격이 없는 까닭. */
+  runnerLevelsBlank: string | null;
 }
 
 const price = (v: string | null) => {
@@ -75,7 +91,8 @@ const price = (v: string | null) => {
 };
 
 export function rowView(r: SetupScreenRow): SetupRowView {
-  const ex = excludedBy(r.eligibility);
+  const gate = gateNote(r.runner_gate, null).short;
+  const ex = excludedLabel(r.eligibility, r.runner_gate, 'setupEligibilityShort');
   return {
     key: `${r.instrument_id}:${setupKey(r.setup, r.timing)}`,
     name: r.name ?? r.symbol ?? r.instrument_id,
@@ -90,8 +107,13 @@ export function rowView(r: SetupScreenRow): SetupRowView {
     dist: r.entry_dist_atr === null ? '—' : `${new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 }).format(r.entry_dist_atr)} ATR`,
     rank: r.capital_rank === null ? '—' : String(r.capital_rank),
     runner: r.runner ? (r.runner.entry_state ? say('entryState', r.runner.entry_state, r.runner.entry_state) : '러너 후보') : null,
-    excluded: ex ? say('setupEligibilityShort', ex, ex) : null,
-    excludedTip: eligibilityText(r.eligibility, r.eligibility_blank_reason),
+    gate,
+    excluded: ex === gate ? null : ex,
+    // 막는 표지가 있으면 그것이 먼저 — '통과'가 앞에 오면 봇이 산다고 읽힌다(02 제안 10-13). 관문 통과는 종목 단위다.
+    gateLine: ex && ex !== gate ? [ex, gate && r.runner_gate?.status === 'ADMITTED' ? `${gate}(종목)` : gate].filter(Boolean).join(' · ') : gate,
+    excludedTip: eligibilityText(r.eligibility, r.eligibility_blank_reason, r.runner_gate, r.runner_gate_blank_reason),
+    runnerLevels: runnerLevels(r.runner, r)?.map((l) => ({ tag: l.tag, text: price(l.runner), scan: price(l.scan === null ? null : String(l.scan)), differs: l.differs })) ?? null,
+    runnerLevelsBlank: levelsBlankText(r.runner),
   };
 }
 

@@ -5,6 +5,7 @@
    * 옛 5초 전체 폴링 폐지). 시장은 따로 본다(국장 = 원화 계좌 · 미장 = USD 계좌). 합산은 토스 원화 개요와 자본 스냅샷의 환산값뿐이고
    * "표시용"으로 적는다. 값·판정은 만들지 않는다: 손익·비중·실현은 서버(토스·FIFO 원장 규칙) 값, 화면은 자릿수·백분율 표기만.
    */
+  import { NO_REASON, reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import type { AccountData, Holding, PeriodKey } from '../../data/stage6';
   import { say } from '../../glossary';
@@ -94,7 +95,7 @@
             <div>
               <dt>원화 환산 NAV{#if c?.kst_date} <span class="dim tnum">{c.kst_date.slice(5).replace('-', '.')}</span>{/if}</dt>
               <dd class="tnum">
-                {#if c && c.nav_krw !== null}{amountText(c.nav_krw, 'KRW')}{:else}<span class="dim">—</span> <Mark tone="muted" text={c ? say('capital', c.status, '없음') : '없음'} label="원화 환산 NAV" reason={c ? (c.blank_reason ?? '사유 미제공') : (d.combined.capital_blank_reason ?? '자본 스냅샷 없음')} />{/if}
+                {#if c && c.nav_krw !== null}{amountText(c.nav_krw, 'KRW')}{:else}<span class="dim">—</span> <Mark tone="muted" text={c ? say('capital', c.status, '값 없음') : '스냅샷 없음'} label="원화 환산 NAV" reason={c ? (c.blank_reason ?? (c.status ? say('capital', c.status) : NO_REASON)) : (d.combined.capital_blank_reason ?? '자본 스냅샷 없음')} />{/if}
                 {#if c && isCapitalV1(c.schema_version)} <Mark tone="muted" text={say('capitalSchema', CAPITAL_V1)} label="원화 환산 NAV 판본" reason="capital_snapshot.v1 — 토스 원화 개요의 보유평가(국장 보유만)로 계산해 미장 보유가 빠져 있다" />{/if}
               </dd>
             </div>
@@ -108,8 +109,8 @@
           {@const m = d.markets[view]}
           {@const t = m.totals}
           <dl class="readout">
-            <div><dt>{VIEW_WORD[view]} 계좌 NAV</dt><dd class="tnum">{t ? amountText(t.nav, m.currency, '모름') : '—'}</dd></div>
-            <div><dt>예수금</dt><dd class="tnum">{amountText(m.cash.amount, m.currency, '모름')}</dd></div>
+            <div><dt>{VIEW_WORD[view]} 계좌 NAV</dt><dd class="tnum">{t ? amountText(t.nav, m.currency, t.nav_blank_reason ? '—' : NO_REASON) : '—'}</dd></div>
+            <div><dt>예수금</dt><dd class="tnum">{amountText(m.cash.amount, m.currency, m.cash.blank_reason ? '—' : NO_REASON)}</dd></div>
             <div><dt>보유 평가</dt><dd class="tnum">{t ? amountText(t.market_value, m.currency) : '—'}</dd></div>
             <div><dt>평가손익</dt><dd class="tnum dir-{decimalDirection(t?.pnl ?? null)}">{t ? `${signedAmount(t.pnl, m.currency)} · ${fracPct(t.pnl_rate)}` : '—'}</dd></div>
             <div><dt>오늘 손익</dt><dd class="tnum dir-{decimalDirection(t?.daily_pnl ?? null)}">{t ? signedAmount(t.daily_pnl, m.currency) : '—'}</dd></div>
@@ -128,7 +129,7 @@
               <div>
                 <dt>{PERIOD_WORD[p]} 실현</dt>
                 <dd class="tnum dir-{decimalDirection(w?.amount ?? null)}" use:tip={w ? `${w.start} ~ ${w.through} · 체결 ${w.fill_count} · 실현 ${w.realized_count}${w.unmatched_sells ? ` · 맞는 매수 없는 매도 ${w.unmatched_sells}` : ''}` : null}>
-                  {w ? signedAmount(w.amount, m.currency, '모름') : '—'}
+                  {w ? signedAmount(w.amount, m.currency, reasonText(w.blank_reason)) : '—'}
                 </dd>
               </div>
             {/each}
@@ -209,7 +210,7 @@
                       <td>
                         {#if f.market}<button type="button" class="nm" onclick={(e) => openSymbol(e, f.market ?? '', f.symbol)}>{f.name ?? f.symbol}</button>{:else}<span class="nm">{f.name ?? f.symbol}</span>{/if}
                         <span class="code mono">{f.symbol}</span>
-                        {#if !f.market}<span class="reason">{f.name_blank_reason ?? '시장 미상'}</span>{/if}
+                        {#if !f.market}<span class="reason">{f.name_blank_reason ?? `시장 값 없음 — ${NO_REASON}`}</span>{/if}
                       </td>
                       <td><Term domain="side" code={f.side} /> <span class="dim"><Term domain="tossOrder" code={f.status} /></span></td>
                       <td class="num tnum">{plainText(f.quantity)}</td>
@@ -435,6 +436,6 @@
 
   .defects {
     font-size: var(--fs-12);
-    color: var(--warn);
+    color: var(--ink);
   }
 </style>

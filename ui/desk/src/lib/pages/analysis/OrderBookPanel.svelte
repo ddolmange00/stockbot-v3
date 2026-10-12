@@ -6,6 +6,7 @@
    * 그대로 나눈 그림. 값이 바뀐 줄은 잠깐 밝아진다(가격 플래시 토큰). 빈 칸은 비워 둔다(0 으로 그리지 않음).
    * 실시간 자리를 못 받으면(데스크 요청은 러너 후보·보유 다음 순위) 수집기가 밝힌 상태를 그대로 쓴다.
    */
+  import { NO_REASON } from '../../blank';
   import type { BookLevel, LiveMessage } from '../../data/live';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
@@ -80,7 +81,7 @@
       {#if ladder.length === 1} · 최우선 1단계만{live?.market === 'US' ? '(미장 원천)' : '(사다리 미수신)'}{:else} · 거래소 {ladder.length}단계{/if}
     </p>
   {:else}
-    <p class="meta">{w?.state === 'FAILING' ? `수집 실패 — ${w.detail ?? '사유 미제공'}` : (live?.watch_blank_reason ?? (w ? `${TIER[w.tier] ?? w.tier} — 호가 대기` : '실시간 대기'))}</p>
+    <p class="meta">{w?.state === 'FAILING' ? `수집 실패 — ${w.detail ?? NO_REASON}` : (live?.watch_blank_reason ?? (w ? `${TIER[w.tier] ?? w.tier} — 호가 대기` : '실시간 대기'))}</p>
   {/if}
 </div>
 
@@ -188,7 +189,7 @@
   .split {
     display: flex;
     height: 6px;
-    border-radius: 3px;
+    border-radius: var(--r-chip);
     background: var(--s2);
     overflow: hidden;
   }

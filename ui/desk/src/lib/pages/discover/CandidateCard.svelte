@@ -15,6 +15,7 @@
   import type { CandidateDetail, MatchDetail, ScenarioRequest } from '../../data/candidateDetail';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
+  import { NO_REASON, reasonText } from '../../blank';
   import { analysisPath } from '../../nav';
   import { now } from '../../now.svelte';
   import { router } from '../../router.svelte';
@@ -26,7 +27,7 @@
   import Term from '../../widgets/Term.svelte';
   import CandleChart, { type Level } from '../analysis/CandleChart.svelte';
   import { setupFocus } from '../analysis/setupFocus.svelte';
-  import { eligibilityText, excludedBy, setupName } from '../analysis/setups';
+  import { eligibilityText, excludedLabel, setupName } from '../analysis/setups';
   import { setupKey, type SetupItem } from '../../data/setups';
   import OutlookLine from '../analysis/OutlookLine.svelte';
   import { InstrumentQuery } from '../analysis/query.svelte';
@@ -98,7 +99,7 @@
   const nf0 = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
   // 수급 금액 = 생산자 단위 그대로(환산 없음) — KRW = 원(억·조 자릿수 표기), KIS_TR_PBMN = 백만원(옛 저장본), 그 밖 = 원문 단위.
   const supplyText = (v: number | null, u: string | null) =>
-    v === null ? '—' : u === 'KRW' ? krwText(v) : u === 'KIS_TR_PBMN' ? `${nf0.format(v)} 백만원` : `${nf0.format(v)} ${u ?? '단위 미상'}`;
+    v === null ? '—' : u === 'KRW' ? krwText(v) : u === 'KIS_TR_PBMN' ? `${nf0.format(v)} 백만원` : `${nf0.format(v)} ${u ?? `(단위 — ${NO_REASON})`}`;
 
   const picked = $derived(compare.includes(rowKey(row)));
 
@@ -182,7 +183,7 @@
         <dt>후보 유형</dt>
         <dd>{#each w.candidate_types as t, i (t)}{i > 0 ? ' · ' : ''}<Term domain="strategy" code={t} />{/each}{#if w.candidate_types.length === 0}<span class="dim">없음</span>{/if}</dd>
         <dt>편입 경로</dt>
-        <dd><Term domain="origin" code={w.origin} empty="모름" />{#if w.rank !== null}<span class="dim">{' · '}선정 순위 {w.rank}{w.display_rank !== null ? ` → 표시 ${w.display_rank}` : ''}</span>{/if}</dd>
+        <dd><Term domain="origin" code={w.origin} empty={reasonText(d.blank_reason)} />{#if w.rank !== null}<span class="dim">{' · '}선정 순위 {w.rank}{w.display_rank !== null ? ` → 표시 ${w.display_rank}` : ''}</span>{/if}</dd>
         {#if w.allowed_playbooks.length}
           <dt>허용 플레이북</dt>
           <dd>{#each w.allowed_playbooks as p, i (p)}{i > 0 ? ' · ' : ''}<Term domain="strategy" code={p} />{/each}</dd>
@@ -275,7 +276,7 @@
 
     {#if d?.scenario_match}
       {@const m = d.scenario_match}
-      <h4>스캔 때 정합 <span class="dim small">(플레이북별 진입·손절 — {d.scan?.trading_date ?? '거래일 모름'} 스캔{#if d.scan?.expired}{' · '}유효기간 지남{/if})</span></h4>
+      <h4>스캔 때 정합 <span class="dim small">(플레이북별 진입·손절 — {d.scan?.trading_date ?? `거래일 — ${reasonText(d.blank_reason)}`} 스캔{#if d.scan?.expired}{' · '}유효기간 지남{/if})</span></h4>
       <ul class="outcomes">
         {#each m.outcomes as o, i (i)}
           <li class:supported={o.status === 'SUPPORTED'}>
@@ -364,8 +365,8 @@
           <p class="chips" aria-label="마지막 봉에서 성립한 셋업">
             <span class="dim small">셋업</span>
             {#each quick.mini.setups.items as it (setupKey(it.setup, it.timing))}
-              {@const ex = excludedBy(it.eligibility)}
-              <a class="chip" href={router.href(analysisPath(market, symbol, 'chart'))} onclick={(e) => focusSetup(e, it)} use:tip={eligibilityText(it.eligibility, it.eligibility_blank_reason)}>{setupName(it)}{#if ex}<span class="dim"> · {say('setupEligibilityShort', ex, ex)}</span>{/if}</a>
+              {@const ex = excludedLabel(it.eligibility, it.runner_gate, 'setupEligibilityShort')}
+              <a class="chip" href={router.href(analysisPath(market, symbol, 'chart'))} onclick={(e) => focusSetup(e, it)} use:tip={eligibilityText(it.eligibility, it.eligibility_blank_reason, it.runner_gate, it.runner_gate_blank_reason)}>{setupName(it)}{#if ex}<span class="dim"> · {ex}</span>{/if}</a>
             {/each}
           </p>
         {/if}
@@ -480,7 +481,6 @@
   .eb {
     font: 500 var(--fs-12) / 1 var(--f-mono);
     color: var(--ink3);
-    letter-spacing: 0.08em;
   }
 
   h4 {
@@ -626,7 +626,6 @@
     display: grid;
     gap: 2px;
     padding-left: 10px;
-    border-left: 2px solid var(--line);
   }
 
   .outcomes li.supported {
@@ -677,7 +676,8 @@
   }
 
   .ladder li.ref {
-    color: var(--accent);
+    color: var(--ink);
+    font-weight: 600;
     border-bottom-style: solid;
   }
 

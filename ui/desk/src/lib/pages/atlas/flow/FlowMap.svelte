@@ -8,6 +8,7 @@
    * 묶음 가중이 표시 전용(FIXED_ASOF_CAP)이면 그 표지를 지도에 보인다. 5세션 창은 서버가 실으면 창 선택에 그대로.
    * 옛 시장 지도의 구획은 §5.7.1 표대로 모두 옮겼다(요약 수치·출처·검색·선택 종목 패널·연결 기준·형식 결함·러너 원천).
    */
+  import { NO_REASON, reasonText } from '../../../blank';
   import { demandTopics, desk, requestRotation } from '../../../data/client.svelte';
   import type { AtlasMarket, MarketMapData, SectorGraphData } from '../../../data/atlas';
   import type { RotationData, RotationRequest } from '../../../data/atlasRotation';
@@ -142,6 +143,9 @@
   const rotOutcome = $derived(rotKey ? rotCache[rotKey] : undefined);
   const rotPending = $derived(flowState.basis === 'rotation' && (rotOutcome === undefined || rotOutcome === 'pending'));
   const rot = $derived<RotationData | null>(rotOutcome && rotOutcome !== 'pending' && rotOutcome.kind === 'ready' && rotOutcome.env.data.status === 'READY' ? rotOutcome.env.data : null);
+  /** 칸 값이 null 일 때 — 문서가 준비 안 됐으면 그 사유·상태, 준비됐으면 서버 blank_reason(없으면 사유 없음). */
+  const docReason = (d: SectorGraphData) => reasonText(d.status === 'READY' ? null : d.blank_reason, d.status === 'READY' ? null : d.status);
+  const rotReason = (r: RotationData) => reasonText(r.blank_reason, null);
   /** 이 화면에서 회전 문서를 한 번이라도 받았는지 — 첫 도착 전에는 순위를 창 기준으로 먼저 줄 세웠다 다시 섞지 않는다(2026-10-11 레이아웃 이동). */
   let rotSeen = $state(false);
   $effect(() => {
@@ -344,8 +348,8 @@
     lines.push([`${words.y}${axes.rot ? '' : ` ${view.parent.name} 대비`}`, coordText(y, axes) ?? (coordBlank(it, axes, 'y') ?? '값 없음'), tone(y)]);
     const w = valueAt(it, win);
     lines.push([`${win}세션 등락`, pctText(w?.ret ?? null) ?? '값 없음', tone(w?.ret ?? null)]);
-    if (it.shareBp !== null) lines.push([`${view.parent.name} 안 비중`, shareText(it.shareBp) ?? '없음']);
-    lines.push([it.kind === 'INSTRUMENT' ? '시총' : '시총 합', mcapText(it.mcap, doc.mcap_unit) ?? '없음']);
+    if (it.shareBp !== null) lines.push([`${view.parent.name} 안 비중`, shareText(it.shareBp) ?? (it.shareBlank ?? NO_REASON)]);
+    lines.push([it.kind === 'INSTRUMENT' ? '시총' : '시총 합', mcapText(it.mcap, doc.mcap_unit) ?? NO_REASON]);
     if (w?.rank) lines.push([`${win}세션 순위`, `${w.rank.rank} / ${w.rank.of}`]);
     if (q) {
       const n = streakAt(it, axes);
@@ -525,8 +529,8 @@
 
         <div class="sources">
           <p>
-            기준일 {doc.as_of ?? '없음'} · 기준 종목 {doc.benchmark?.name ?? doc.benchmark?.instrument_id ?? '없음'}
-            {#each doc.windows as w (w.window)} · {w.window}세션 시작 {w.base_date ?? '없음'}{/each}
+            기준일 {doc.as_of ?? docReason(doc)} · 기준 종목 {doc.benchmark?.name ?? doc.benchmark?.instrument_id ?? (doc.benchmark?.blank_reason ?? docReason(doc))}
+            {#each doc.windows as w (w.window)} · {w.window}세션 시작 {w.base_date ?? reasonText(w.blank_reason)}{/each}
             {#if gState.env} · 생성 {kstStamp(gState.env.generated_at, now.ms)}{/if}
           </p>
           <!-- 원천 · 축 읽는 법 · 계산 규칙 · 계약 공백은 접어 둔다(2026-10-11 승인 — 내용은 그대로, 그림 아래 문단이 길던 것). -->
@@ -535,12 +539,12 @@
           {#if map}
             <p class="dim">
               {#each map.sources_as_of as s (s.source)}<span use:tip={s.blank_reason ?? (s.fetched_at ? `받은 시각 ${s.fetched_at}` : null)}>{s.source} {s.as_of ?? '기준일 없음'}</span> · {/each}
-              러너 원천 {say('runtimeSource', map.bot.runtime_source?.status ?? null, '모름')}{map.bot.runtime_source?.blank_reason ? ` — ${map.bot.runtime_source.blank_reason}` : ''}
+              러너 원천 {map.bot.runtime_source ? say('runtimeSource', map.bot.runtime_source.status, map.bot.runtime_source.status) : NO_REASON}{map.bot.runtime_source?.blank_reason ? ` — ${map.bot.runtime_source.blank_reason}` : ''}
               {#if map.row_defects.length}<span use:tip={map.row_defects.map((r) => `${r.code}: ${r.reason}`).join('\n')}> · 형식 결함 행 {map.row_defects.length}건(지도에 싣지 않음)</span>{/if}
             </p>
           {/if}
           {#if useRot && rot}
-            <p class="dim">x = 상대 추세 · y = 추세 변화(둘 다 100 기준, 서버 {rot.params.k_basis} 정규화) · 가운데 십자 = {rot.parent.name}(100·100) · 회전 기준일 {rot.as_of ?? '없음'} · 계산 {rot.computed_at ? kstStamp(rot.computed_at, now.ms) : '없음'}. 사분면은 두 값의 부호 정의일 뿐이다.</p>
+            <p class="dim">x = 상대 추세 · y = 추세 변화(둘 다 100 기준, 서버 {rot.params.k_basis} 정규화) · 가운데 십자 = {rot.parent.name}(100·100) · 회전 기준일 {rot.as_of ?? rotReason(rot)} · 계산 {rot.computed_at ? kstStamp(rot.computed_at, now.ms) : rotReason(rot)}. 사분면은 두 값의 부호 정의일 뿐이다.</p>
             <details class="rule"><summary>회전 계산 규칙(서버 문장)</summary><p>{rot.rule}</p></details>
           {:else}
             <p class="dim">상대강도 — {doc.rs_desk ?? '데스크 관측(서버 문장 없음)'}. x = {axesW.long}세션 부모 대비 %p, y = {axesW.short}세션 부모 대비 %p(둘 다 서버 값), 가운데 십자 = 부모. 사분면은 두 값의 부호 정의일 뿐이다.</p>
@@ -609,13 +613,13 @@
 
   .crumb.here .nm {
     font-size: var(--fs-24);
-    font-weight: 700;
+    font-weight: 600;
     color: var(--ink);
     letter-spacing: -0.02em;
   }
 
   .crumb.pick .nm {
-    color: var(--accent);
+    color: var(--ink);
     font-weight: 600;
   }
 
@@ -869,7 +873,7 @@
     height: 14px;
     margin-top: -6px;
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--ink);
     border: 2px solid var(--bg);
   }
 
@@ -877,12 +881,12 @@
     width: 14px;
     height: 14px;
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--ink);
     border: 2px solid var(--bg);
   }
 
   .track input:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--pt);
     outline-offset: 2px;
   }
 

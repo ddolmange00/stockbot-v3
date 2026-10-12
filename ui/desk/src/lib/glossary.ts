@@ -62,6 +62,11 @@ export type Domain =
   | 'capitalSchema'
   | 'setupEligibility'
   | 'setupEligibilityShort'
+  | 'runnerGateStatus'
+  | 'runnerGateNotJudged'
+  | 'runnerLevelsBlank'
+  | 'playbook'
+  | 'capitalRecorded'
   | 'lakeListing'
   | 'lakeListingDetail'
   | 'runnerObsCode'
@@ -741,6 +746,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     DATA_NOT_READY: '데이터 준비 안 됨',
     FAMILY_MISMATCH: '가격 행동 유형 불일치',
     ENTRY_NOT_TRIGGERED: '진입 조건 미충족',
+    /** 후보 why_not 표지만(C3 사다리 0027a1d5) — 미진입 사유 코드는 ENTRY_NOT_TRIGGERED 그대로. */
+    ENTRY_HELD: '진입 신호가 나왔지만 하락 압력이 강해 보류 중',
     SAFETY_DENY: '안전 거부',
     CAPITAL_DENY: '자본 거부',
     LIQUIDITY_DENY: '유동성 거부',
@@ -887,8 +894,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     UPPER: '위 선',
     LOWER: '아래 선',
     ENTRY: '진입선(E)',
-    INVALIDATION: '무효선(X)',
-    HARD_STOP: '하드 손절(H)',
+    INVALIDATION: '무효선 X(종가 기준)',
+    HARD_STOP: '하드 손절 H(장중 즉시)',
     MA: '이동평균',
     BASE: '베이스',
     BOX: '박스',
@@ -899,15 +906,53 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   /** 러너 적격 표지(서버 우선순위 순, 첫째를 크게) — 차트 범례·툴팁의 문장. */
   setupEligibility: {
+    RUNNER_GATE_EXCLUDED: '러너 관문 제외 — 러너가 이 세션에 이 종목을 유니버스 관문에서 뺌(사유는 러너 원문)',
     OUTSIDE_RUNNER_UNIVERSE: '러너 유니버스 밖 — 배포 설정에 없는 종목이라 러너가 보지 않음',
     PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창에 가격 단절 또는 20일 넘는 공백 — 레이크·러너 규칙상 판정하지 않는 창',
-    ELIGIBLE: '러너 판정 대상',
+    NOT_CANDIDATE_SHAPED: '후보 모양 아님(러너가 다루지 않음) — 준비 ∧ 진입선 근접인 쌍만 러너가 발굴함',
+    ELIGIBLE: '러너 관문 통과 — 러너가 이 세션에 이 종목을 관문에서 받아들임',
   },
   /** 같은 표지의 짧은 말 — 표 칸·칩에(문장은 툴팁). */
   setupEligibilityShort: {
+    RUNNER_GATE_EXCLUDED: '러너 관문 제외',
     OUTSIDE_RUNNER_UNIVERSE: '러너 유니버스 밖',
     PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창 단절',
-    ELIGIBLE: '러너 판정 대상',
+    NOT_CANDIDATE_SHAPED: '후보 모양 아님',
+    ELIGIBLE: '러너 관문 통과',
+  },
+  /** 러너 관문 결과(`runner_gate.status`, 02 계약 2026-10-12) — 사유 코드는 `runnerObsCode`, 원문은 `detail`. */
+  runnerGateStatus: {
+    EXCLUDED: '러너 관문 제외',
+    ADMITTED: '러너 관문 통과',
+    NOT_JUDGED: '러너 관문 판정 없음',
+  },
+  /** 판정 없음의 까닭(`runner_gate.not_judged`). */
+  runnerGateNotJudged: {
+    RUNNER_BEHIND_SESSION: '러너가 이 세션을 아직 판정하지 않음',
+    NO_SIGNAL: '러너가 이 세션을 판정했지만 이 종목 신호가 관문에 오지 않음',
+    SETUPS_NOT_HEALTHY: '셋업 판정 불가(사실 품질 미달) — 러너가 이 종목을 발굴에서 건너뜀',
+  },
+  /** 러너 시나리오 가격이 없는 까닭(`runner.levels_blank_reason`). 모르는 코드는 원문 그대로. */
+  /** STR-32 §2 플레이북(`stock_strategy::playbook` Playbook.code(), c2-wp3 19f8245d). */
+  playbook: {
+    PB_PULL: '스윙 눌림 분할 진입',
+    PB_BRK: '베이스 돌파',
+    PB_BRK_PB: '돌파 후 눌림 매수',
+    PB_RET: '재시험',
+    PB_REV: '반전',
+    PB_EVT: '이벤트',
+    PB_MOM: '장중 모멘텀',
+  },
+  /** CAPITAL_DECISION 에 기록만 하는 값(거르지 않음 — 거절 사유가 아니다, c2 2026-10-13). */
+  capitalRecorded: {
+    size_mult_recorded_only: '곱수 축 — 기록만(수량에 곱하지 않음)',
+    rr_below_floor: '손익비 하한 아래',
+    spread_above_cap: '호가 스프레드 상한 위',
+    spread_bp: '호가 스프레드(bp)',
+    setup_cap_reached: '셋업 상한 도달',
+  },
+  runnerLevelsBlank: {
+    SCENARIO_NOT_BUILT: '러너 시나리오 전 — 러너 가격 아직 없음',
   },
   /** 레이크 셋업 스캔 게시(블록 `lake_listing` — 러너 관문 아님): 범례 꼬리 한 줄. */
   lakeListing: {
@@ -1042,7 +1087,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     OUTBOX_BACKPRESSURE: '주문 출구 여유 없음',
     VI_ACTIVE: 'VI 발동 중',
     VI_RESUME_HOLD: 'VI 해제 직후 대기',
-    VI_UNKNOWN: 'VI 상태 모름',
+    VI_UNKNOWN: 'VI 상태 판정 불가 — 러너가 VI 신호를 관측하지 못함',
     SAFETY_DENY: '안전 거부',
     CAPITAL_DENY: '자본 거부',
     MARKET_MISMATCH: '시장 불일치',
@@ -1107,7 +1152,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SUBMITTING: '제출 중',
     BROKER_ACK: '브로커 접수',
     PARTIAL: '부분',
-    UNKNOWN: '모름',
+    UNKNOWN: '주문 결과 미확정 — 브로커 대조(복구) 대기',
     RECOVERY_LOCK: '복구 잠금',
     HARD_RESERVED: '확정 예약',
     CONDITIONAL_CLAIM: '조건부 청구',
@@ -1371,7 +1416,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   capital: {
     OK: '정상',
     INCOMPLETE: '구성 값 부족',
-    USD_CASH_UNKNOWN: 'USD 예수금 모름',
+    USD_CASH_UNKNOWN: 'USD 예수금 판정 불가 — 계좌 응답에 USD 예수금이 없음',
     FX_UNUSABLE: '환율 사용 불가',
     MARKET_CLOSED_CLOSE: '휴장 중 종가',
     STALE: '낡음',
@@ -1662,7 +1707,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     roe_missing: 'ROE 없음',
     insufficient_families: '팩터군 부족',
     sec_facts_missing: 'SEC 재무 없음',
-    financials_filed_date_unknown: '재무 공시일 미상',
+    financials_filed_date_unknown: '재무 공시일 기록 없음',
     momentum_window_unusable: '모멘텀 창 사용 불가',
     annual_period_unavailable: '연간 기간 없음',
     sector_blank: '섹터 없음',
@@ -1780,7 +1825,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     APPLIED: '완료',
     REJECTED: '거부',
     FAILED: '전달 실패',
-    UNKNOWN: '결과 모름',
+    UNKNOWN: '결과 미확정 — 서버 영수증을 받지 못함',
   },
   commandBlock: {
     NOT_RUNNING: '플랫폼 멈춤',
@@ -1965,7 +2010,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   cohort: {
     SWING: '스윙',
     ACCUMULATE: '적립',
-    UNKNOWN: '슬리브 미상',
+    UNKNOWN: '슬리브 기록 없는 로트',
     ALL: '전체',
   },
   /** STRATEGY §11 측정 라벨 — 판정이 아니라 표본 크기 표시. */
@@ -2434,6 +2479,14 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   scenarioVerdict: {
     SCENARIO_BUILT: '시나리오 성립',
+    // G-01(eeb14c02) — 러너가 만든 시나리오를 그대로 투영, 셋업 패키지는 화면이 다시 계산하지 않음. 사유는 서버 reason 을 뒤에 붙인다.
+    RUNNER_SCENARIO: '러너가 만든 시나리오',
+    SCENARIO_NOT_RECOMPUTED: '셋업 패키지는 화면에서 다시 계산하지 않음 — 러너 기록을 봄',
+    RUNNER_NOT_READY: '러너 기록을 읽지 못함',
+    NOT_TRACKED: '이 종목은 러너가 추적하지 않음',
+    RUNNER_OBSERVING: '발굴됨 · 시나리오 대기',
+    RUNNER_CLOSED: '닫힘',
+    NO_RUNNER_CANDIDATE: '러너 후보 없음',
     NO_LIVE_DETECTION: '최근 돌파 검출 없음',
     STALE_BREAKOUT: '돌파가 이미 진행됨',
     ENTRY_UNREACHABLE: '트리거가 도달 범위 밖',
@@ -2445,7 +2498,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NO_SCENARIO_PACKAGE: '시나리오 규칙 패키지 없음',
     HISTORY_UNREADABLE: '일봉 이력을 읽지 못함',
     KERNEL_REFUSED: '계산 커널 거부',
-    CALENDAR_UNKNOWN: '거래일 달력 모름',
+    CALENDAR_UNKNOWN: '거래일 달력 판정 불가 — 달력이 그 날을 싣지 않음',
     DEGENERATE_STOP: '손절가 성립 안 함',
     DEGENERATE_ENTRY: '진입가 성립 안 함',
     NOT_POSITIVE: '가격이 양수가 아님',
@@ -2561,7 +2614,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     BREAKEVEN_STOP: 'TP1 뒤 본전 손절',
     TRAIL_STOP: '추적 손절',
     PROFIT_STOP: '평단 위로 올린 손절선 익절',
-    STOP_UNCLASSIFIED: '손절(손절값 미상)',
+    STOP_UNCLASSIFIED: '손절(손절값 기록 없음)',
     PROTECTION_FALLBACK: '보호 기한 청산',
     ADVERSE_DISCLOSURE: '악재 공시 청산',
     GIVEBACK: '수익 반납 청산',
@@ -2577,7 +2630,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     TIME_STOP: '시간 손절',
     HOLDING_LIMIT: '보유 한도 청산',
     HUMAN: '수동 청산',
-    UNKNOWN: '청산 사유 미상',
+    UNKNOWN: '청산 사유 기록 없음',
   },
   exitFamily: {
     STOP: '손절류',
@@ -2585,7 +2638,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SIGNAL: '신호',
     TIME: '시간',
     HUMAN: '수동',
-    UNKNOWN: '미상',
+    UNKNOWN: '청산 계열 기록 없음',
   },
   /** 판정표 review_verdict.v1 의 행 이름(배지) — 문장은 서버 `text`. */
   verdict: {
@@ -2628,7 +2681,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     DETECTOR: '검출기',
     DISCOVERY_AXIS: '발견 축',
     SETUP: '셋업',
-    UNKNOWN: '경로 미상',
+    UNKNOWN: '진입 경로 기록 없음',
   },
   pathBasis: {
     RECOMPUTED_D1: '발견일 일봉으로 검출 함수 재계산',
@@ -2891,7 +2944,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     MATCHED: '일치',
     LAGGING: '반영 지연',
     DIVERGED_KNOWN: '불일치(원인 앎)',
-    DIVERGED_UNKNOWN: '불일치(원인 모름)',
+    DIVERGED_UNKNOWN: '불일치(원인 코드 없음)',
     RECOVERING: '복구 중',
     MANUAL_INTERVENTION_REQUIRED: '운영자 확인 필요',
   },
@@ -2949,6 +3002,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     X_MODEL: '무효화 모델(X·H)',
     STARTER_LADDER: '스타터 + 사다리',
     ONE_TRANCHE: '1트랜치',
+    SETUP_LADDER: '셋업 분할매수(러너 계획)',
   },
   /** §4-1 무효화 모델의 규칙·청산 갈래·약화 기록(서버 `invalidation_model`) — 문장은 서버 것, 여기는 이름표만. */
   planInvalidation: {
@@ -3090,5 +3144,5 @@ export const REPORT_KEY_LABELS: Readonly<Record<string, string>> = DICT.reportKe
 /** 원 코드 툴팁 — 번역된 글자에는 "원 코드 X", 번역이 없으면 "번역 없음 — 생산자 원 코드". */
 export function codeTip(t: Term | null): string | null {
   if (t === null) return null;
-  return t.known ? `원 코드 ${t.code}` : `번역 없음 — 생산자 원 코드 ${t.code}`;
+  return t.known ? `원 코드 ${t.code}` : `용어집에 아직 없는 코드 — 생산자 원문 ${t.code}`;
 }

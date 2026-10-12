@@ -349,7 +349,7 @@
     position: absolute;
     top: 6px;
     height: 6px;
-    border-radius: 3px;
+    border-radius: var(--r-chip);
     background: var(--s3);
   }
 

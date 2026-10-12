@@ -18,6 +18,7 @@
 //! | [`fetch`] | the KIS calls and what their answers state |
 //! | [`store`] | `live_view.v2`: the cache the desk reads |
 //! | [`watch`] | when each call is made |
+//! | [`sweep`] | the market map's sweep: `sweep_demand.v1` in, `live_sweep.v1` out (a display tier, REST, never the runner's) |
 //!
 //! # A view, not a record
 //!
@@ -33,6 +34,7 @@ pub mod demand;
 pub mod fetch;
 pub mod session;
 pub mod store;
+pub mod sweep;
 pub mod watch;
 
 pub use demand::{UI_DEMAND_FILE, UiDemandDocument, UiDemandEntry, UiWatch};

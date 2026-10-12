@@ -5,6 +5,7 @@
    * 캔버스 한 장에 섹터 블록(국장 묶음 · 미장 묶음) → 분야 원 → 종목 원(로고/이니셜). **클릭 = 선택**(카드) — 카메라는
    * [전체]·[선택으로]·[그림에서 보기]·검색만 옮긴다. 색·자리·표식은 서버 값의 표현이다.
    */
+  import { reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import type { AtlasMarket, SectorGraphData } from '../../data/atlas';
   import type { AtlasTopicId } from '../../data/protocol';
@@ -96,7 +97,7 @@
         {@const s = summary(doc)}
           <p>
             <b>{WORD[doc.market]}</b>
-            <span class="dim">기준일 {doc.as_of ?? '없음'}</span>
+            <span class="dim">기준일 {doc.as_of ?? reasonText(doc.status === 'READY' ? null : doc.blank_reason, doc.status === 'READY' ? null : doc.status)}</span>
             · {doc.benchmark?.name ?? doc.benchmark?.instrument_id ?? '시장'} {window}세션 <span class="tnum tone-{tone(s.w?.market_return_pct ?? null)}" use:tip={s.w?.blank_reason ?? null}>{pctText(s.w?.market_return_pct ?? null) ?? '—'}</span>
             {#if s.best?.g}· 강한 섹터 {s.best.s.name} <span class="tnum tone-{tone(s.best.g.vs_market_pct)}">{pctText(s.best.g.vs_market_pct, '%p') ?? '—'}</span>{/if}
             {#if s.worst?.g}· 약한 섹터 {s.worst.s.name} <span class="tnum tone-{tone(s.worst.g.vs_market_pct)}">{pctText(s.worst.g.vs_market_pct, '%p') ?? '—'}</span>{/if}
@@ -308,7 +309,9 @@
   }
 
   .chip.sel {
-    border-color: var(--accent);
+    border-color: var(--line2);
+    color: var(--ink);
+    font-weight: 600;
     color: var(--ink);
   }
 

@@ -473,7 +473,7 @@
   }
 
   .opt[aria-selected='true'] {
-    background: var(--accent-soft);
+    background: var(--s3);
   }
 
   .o-label {
@@ -513,7 +513,7 @@
     margin: 0 16px 8px;
     padding: 8px 12px;
     border-radius: var(--r-chip);
-    background: var(--warn-soft);
+    background: var(--s2);
     color: var(--ink);
     font-size: var(--fs-14);
   }

@@ -178,7 +178,9 @@
   }
 
   .act.primary {
-    border-color: var(--accent);
+    border-color: var(--ink);
+    background: var(--ink);
+    color: var(--bg);
   }
 
   .act[aria-disabled='true'] {

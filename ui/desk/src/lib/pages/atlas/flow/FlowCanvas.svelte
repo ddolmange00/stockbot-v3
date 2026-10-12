@@ -212,7 +212,7 @@
   }
 
   canvas:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--pt);
     outline-offset: -2px;
   }
 
@@ -274,7 +274,7 @@
     z-index: 2;
     height: 30px;
     padding: 0 12px;
-    border-radius: 15px;
+    border-radius: 999px;
     background: var(--ink);
     color: var(--bg);
     font-size: var(--fs-13);

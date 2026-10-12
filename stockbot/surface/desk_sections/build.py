@@ -76,6 +76,7 @@ PROJECTED_SECTIONS: tuple[str, ...] = (
     "open_gap_forecast",
     "kr_index_live",
     "kr_night_live",
+    "fx_live",
     "tokenized_markets",
     "external_position_consensus",
     "kr_earnings",
@@ -108,6 +109,9 @@ NETWORK_AXES: Mapping[str, AxisRule] = {
     "us_realtime": AxisRule(live_axes._US_INDEX_TTL_SEC, _us_open),
     "kr_index_live": AxisRule(live_axes._KR_INDEX_TTL_SEC, _kr_open),
     "kr_night_live": AxisRule(live_axes._KR_NIGHT_TTL_SEC, lambda now: not _kr_open(now)),
+    # USD/KRW (memo 2026-10-12 §1.3): every weekday at its own TTL — the night axis' 30-minute hold
+    # in the KR session left the rate frozen on the KR briefing. Saturday/Sunday UTC = FX closed.
+    "fx_live": AxisRule(live_axes._FX_TTL_SEC, lambda now: now.astimezone(UTC).weekday() < 5),
     "tokenized_markets": AxisRule(live_axes._TOKENIZED_MARKETS_TTL_SEC, lambda _now: True),
     "external_position_consensus": AxisRule(live_axes._STOCK_WHALE_TTL_SEC, lambda _now: True),
 }
@@ -271,6 +275,8 @@ def collect_desk_observations(
             ),
             cutoff,
         )
+    if due("fx_live"):
+        observed["fx_live"] = Observation(live_axes._fx_live(), cutoff)
     if due("tokenized_markets"):
         observed["tokenized_markets"] = Observation(live_axes._tokenized_markets_live(), cutoff)
     if due("external_position_consensus"):

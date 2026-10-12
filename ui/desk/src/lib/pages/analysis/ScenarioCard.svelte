@@ -11,6 +11,7 @@
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import Term from '../../widgets/Term.svelte';
+  import StopLadder from '../auto/StopLadder.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import { decimalText, distanceCell, gapOf, markCell, untilText } from '../auto/view';
@@ -57,9 +58,9 @@
         </dd>
       </div>
       <div>
-        <dt>무효화·손절</dt>
+        <dt>진입 · 무효선 · 손절</dt>
         <dd>
-          <span class="px tnum">{s.stop ? decimalText(s.stop) : '손절 가격 없음'}</span>
+          <StopLadder entry={s.entry} x={s.structure_floor} h={s.stop} unit={c.market === 'US' ? ' USD' : '원'} />
           {#each s.invalidation as inv, i (i)}
             <span class="dim"><Term domain="invalidation" code={inv.kind} /> · <span class="mono">{inv.spec}</span></span>
           {/each}
@@ -81,7 +82,7 @@
     {#if distance}<ContractGap field="현재가와의 거리" reason={distance.reason} compact />{/if}
     <p class="foot mono">{s.scenario_id} · 개정 {s.revision} · {s.policy_version}</p>
   {/if}
-  {#if c.last_why_not}<p class="why">마지막 미진입 판단 — {c.last_why_not}</p>{/if}
+  {#if c.last_why_not}<p class="why">마지막 미진입 판단 — <Term domain="noTrade" code={c.last_why_not} /></p>{/if}
 </article>
 
 <style>
@@ -94,7 +95,7 @@
   }
 
   .card.active {
-    border-top-color: var(--accent);
+    border-top-color: var(--ink);
   }
 
   .head {
@@ -112,13 +113,13 @@
   }
 
   .stale {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .slot {
     font-size: var(--fs-16);
-    font-weight: 700;
-    color: var(--accent);
+    font-weight: 600;
+    color: var(--ink);
   }
 
   .strat {

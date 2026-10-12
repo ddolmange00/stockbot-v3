@@ -144,7 +144,9 @@
   }
 
   .f.on select {
-    border-color: var(--accent);
+    border-color: var(--line2);
+    background: var(--s3);
+    font-weight: 600;
   }
 
   .clear {

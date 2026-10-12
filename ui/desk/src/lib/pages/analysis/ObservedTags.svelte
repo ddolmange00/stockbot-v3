@@ -6,6 +6,7 @@
    * 화면은 비율·유의를 다시 계산하지 않는다. 막대 길이 = 적중률 그 자체(0~100%를 이 칸 폭에, 같은 칸 안 비교용).
    * 측정 대상이 아닌 태그·측정 전·표본 없음은 그 사유를 그대로 쓴다. 가중 0 관측(진입·순위·사이징에 쓰지 않음).
    */
+  import { NO_REASON } from '../../blank';
   import type { ObservedTag, ObservedTags } from '../../data/observedTags';
   import { say } from '../../glossary';
   import Blank from '../../widgets/state/Blank.svelte';
@@ -61,7 +62,7 @@
       {#if head.status === 'READY'}
         · 적중 = 다음 세션 고가가 기준 종가보다 {head.hitThresholdPct ?? '—'}% 이상(왕복비용 뺀 뒤) · 측정 {head.asOfDate ?? '—'}
       {:else}
-        · 측정 전 — {head.reason ?? '사유 없음'}
+        · 측정 전 — {head.reason ?? NO_REASON}
       {/if}
     </p>
 
@@ -88,7 +89,7 @@
                 차이 {pp(e.edge)} · 후보 {e.treatN ?? '—'}건 중 적중 {e.treatHits ?? '—'} · q {q(e.qValue)}{e.fdrFamily ? ` (${FDR[e.fdrFamily] ?? e.fdrFamily})` : ''}
               </p>
             {:else}
-              <p class="meta">{SOURCE[t.source] ?? t.source} · {e.reason ?? '사유 없음'}</p>
+              <p class="meta">{SOURCE[t.source] ?? t.source} · {e.reason ?? NO_REASON}</p>
             {/if}
           </li>
         {/each}
@@ -100,7 +101,7 @@
     {#if unknown.length}
       <ul class="unknown">
         {#each unknown as s (s.id)}
-          <li><span>{SOURCE[s.id] ?? s.id} 모름</span> — {s.reason ?? '사유 없음'}</li>
+          <li><span>{SOURCE[s.id] ?? s.id} 읽지 못함</span> — {s.reason ?? NO_REASON}</li>
         {/each}
       </ul>
     {/if}

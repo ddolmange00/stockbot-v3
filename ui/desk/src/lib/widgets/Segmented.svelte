@@ -43,7 +43,7 @@
     bottom: 2px;
     left: 2px;
     width: calc((100% - 4px) / var(--n));
-    border-radius: 3px;
+    border-radius: var(--r-chip);
     background: var(--s3);
     transform: translateX(calc(var(--i) * 100%));
     transition: transform var(--dur-drawer) var(--ease);
@@ -53,7 +53,7 @@
     position: relative;
     height: 28px;
     padding: 0 12px;
-    border-radius: 3px;
+    border-radius: var(--r-chip);
     font-size: var(--fs-14);
     color: var(--ink2);
     white-space: nowrap;

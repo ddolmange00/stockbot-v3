@@ -4,6 +4,7 @@
    * 대비). 좋고 나쁨은 생산자가 지표별 방향 규칙으로 낸 판정 코드뿐이다(화면은 판정을 만들지 않는다). 표본 수·백분위·중앙값은
    * 표식 툴팁. 값이 없는 지표는 한 줄로 모으고 사유는 툴팁. 판정 블록 자체가 없으면 서버 공백 사유 한 줄.
    */
+  import { NO_REASON } from '../../blank';
   import type { MetricEvaluation, MetricEvaluations } from '../../data/instrument';
   import { say } from '../../glossary';
   import { tip } from '../../shell/tooltip.svelte';
@@ -69,7 +70,7 @@
       />
     </p>
   {:else}
-    <p class="none">{gap ?? '지표 판정 없음 — 사유 미제공'}</p>
+    <p class="none">{gap ?? `지표 판정 없음 — ${NO_REASON}`}</p>
   {/if}
 </div>
 

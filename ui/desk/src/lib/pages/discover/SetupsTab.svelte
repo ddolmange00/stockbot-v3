@@ -18,9 +18,10 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import { setupFocus } from '../analysis/setupFocus.svelte';
+  import { BEFORE_ENTRY, STOP_LINES } from '../auto/stopLadder';
   import Section from '../auto/Section.svelte';
   import { DetailQuery } from './detail.svelte';
-  import { FILTERS, NO_FILTERS, activeFilters, analysisHref, filterOptions, rowView, runnerTarget, summaryLine, type FilterKey, type Filters } from './setupScreen';
+  import { FILTERS, NO_FILTERS, activeFilters, analysisHref, filterOptions, rowView, runnerSourceLine, runnerTarget, summaryLine, type FilterKey, type Filters } from './setupScreen';
   import type { SetupScreenRow } from '../../data/setups';
 
   type SetupsRequest = Extract<DetailRequest, { kind: 'setups' }>;
@@ -35,10 +36,11 @@
   const data = $derived(env?.data.market === market ? env.data : null);
   const summary = $derived(data ? summaryLine(data) : null);
   const active = $derived(activeFilters(filters));
+  const runnerLine = $derived(data ? runnerSourceLine(data) : null);
   const rankGap = $derived(data?.gaps.filter((g) => g.field === 'capital_rank').map((g) => g.reason).join('\n') || null);
   const meta = $derived.by(() => {
     if (!data) return null;
-    const parts = [data.source.run_ts ? `스캔 ${kstStamp(data.source.run_ts, now.minute)}` : '스캔 시각 없음', data.rule_version ? `규칙 ${data.rule_version}` : null].filter(Boolean);
+    const parts = [data.as_of ? `판정 세션 ${data.as_of}` : '판정 세션 없음', data.source.run_ts ? `스캔 ${kstStamp(data.source.run_ts, now.minute)}` : '스캔 시각 없음', data.rule_version ? `규칙 ${data.rule_version}` : null, data.screen_rule ? `화면 ${data.screen_rule}` : null].filter(Boolean);
     return { tone: 'muted' as const, text: parts.join(' · ') };
   });
 
@@ -93,6 +95,7 @@
     <SkLines lines={4} />
   {:else}
     {#if summary}<p class="summary">{summary}</p>{/if}
+    {#if runnerLine}<p class="blank">{runnerLine}</p>{/if}
     {#if data.rows.length === 0}
       {#if active}
         <p class="blank">조건에 맞는 셋업 없음 — 거름: {active}</p>
@@ -108,7 +111,10 @@
               <th scope="col">셋업</th>
               <th scope="col">원형 · 플레이북</th>
               <th scope="col">버킷</th>
-              <th scope="col" class="num">진입 / 무효 / 하드 손절</th>
+              <th scope="col" class="num" use:tip={`윗줄 = 검색식 값(레이크) · 아랫줄 = 러너 시나리오 값(틱 반올림), 다른 칸은 굵게
+${STOP_LINES.X.name}: ${STOP_LINES.X.note}
+${STOP_LINES.H.name}: ${STOP_LINES.H.note}
+${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
               <th scope="col" class="num">진입선까지</th>
               <th scope="col" class="num">자본 순위</th>
               <th scope="col">러너</th>
@@ -126,15 +132,23 @@
                 <td><span class="setup">{v.setup}</span><span class="sub">{v.timing}</span></td>
                 <td>{v.kind}</td>
                 <td>{v.bucket}</td>
-                <td class="num tnum">{v.levels}</td>
+                <td class="num tnum">
+                  {v.levels}
+                  {#if v.runnerLevels?.length}
+                    <span class="sub">러너 {#each v.runnerLevels as l, i (l.tag)}{i ? ' / ' : ''}{#if l.differs}<b class="diff" use:tip={`러너 ${l.tag} ${l.text} — 검색식 ${l.scan}과 다름(러너 시나리오는 틱 반올림 값)`}>{l.text}</b>{:else}{l.text}{/if}{/each}</span>
+                  {:else if v.runnerLevelsBlank}
+                    <span class="sub">{v.runnerLevelsBlank}</span>
+                  {/if}
+                </td>
                 <td class="num tnum">{v.dist}</td>
                 <td class="num tnum" use:tip={r.capital_rank === null ? rankGap : null}>{v.rank}</td>
                 <td>
+                  {#if v.gateLine}
+                    <span class="gate" use:tip={v.excludedTip}>{v.gateLine}</span>
+                  {/if}
                   {#if v.runner}
                     <button type="button" class="link" onclick={(e) => openRunner(e, r)}>{v.runner}</button>
-                  {:else if v.excluded}
-                    <span class="dim" use:tip={v.excludedTip}>{v.excluded}</span>
-                  {:else}
+                  {:else if !v.gateLine}
                     <span class="dim" use:tip={v.excludedTip}>—</span>
                   {/if}
                 </td>
@@ -143,6 +157,7 @@
           </tbody>
         </table>
       </div>
+      {#each data.gaps as g (g.field + g.reason)}<p class="blank">{g.reason}</p>{/each}
     {/if}
   {/if}
 </Section>
@@ -242,6 +257,17 @@
 
   .dim {
     color: var(--ink3);
+  }
+
+  .gate {
+    display: block;
+    color: var(--ink3);
+  }
+
+  /* 러너 값이 검색식과 다른 칸 — 색이 아니라 굵기(규약 ①). */
+  .diff {
+    font-weight: 600;
+    color: var(--ink);
   }
 
   .link {

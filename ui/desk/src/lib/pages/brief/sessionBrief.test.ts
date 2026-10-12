@@ -13,11 +13,12 @@ import { citation, marketCode, summaryView } from './sessionBrief';
 const briefs = parseBriefing(structuredClone(fixtureTopic('a', 'briefing'))).data.session_briefs;
 
 describe('세션 요약 = 탭마다 그 시장의 브리핑', () => {
-  it('통합·국장·미장의 머리 문장이 서로 다르다(같은 글을 세 탭에 돌려 쓰지 않는다)', () => {
-    const heads = (['all', 'KR', 'US'] as const).map((m) => summaryView(briefs, m, null).entry?.brief?.headline?.text);
+  it('국장·미장의 머리 문장이 서로 다르다(같은 글을 두 탭에 돌려 쓰지 않는다 — 통합 없음 2026-10-12)', () => {
+    const heads = (['KR', 'US'] as const).map((m) => summaryView(briefs, m, null).entry?.brief?.headline?.text);
     expect(heads.every((h) => typeof h === 'string' && h.length > 0)).toBe(true);
-    expect(new Set(heads).size).toBe(3);
-    expect(marketCode('all')).toBe('ALL');
+    expect(new Set(heads).size).toBe(2);
+    expect(marketCode('KR')).toBe('KR');
+    expect(marketCode('US')).toBe('US');
   });
 
   it('기본 단계 = 서버 default_phase, 세션일은 시장 현지 날짜', () => {

@@ -1,11 +1,13 @@
 <script lang="ts">
   /** 비어 있음 — 백엔드 `blank_reason` 원문(+ 다음 갱신 예정, 있을 때). 사유가 없으면 없다고 적는다(§4.6). */
+  import { NO_REASON } from '../../blank';
+
   let { reason, next = null, compact = false }: { reason: string | null; next?: string | null; compact?: boolean } = $props();
 </script>
 
 <p class="blank" class:compact>
   <span class="tag">비어 있음</span>
-  <span class="why">{reason ?? '사유 미제공 — 응답에 blank_reason 없음'}</span>
+  <span class="why">{reason ?? NO_REASON}</span>
   {#if next}<span class="next">다음 갱신 {next}</span>{/if}
 </p>
 

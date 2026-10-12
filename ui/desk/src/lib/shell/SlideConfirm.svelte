@@ -136,7 +136,7 @@
       <span class="sr">{s.phase === 'refused' ? '거부' : '전달 실패'}</span>
     {:else if s.phase === 'unknown'}
       <span class="q" aria-hidden="true">?</span>
-      <span class="sr">결과 모름</span>
+      <span class="sr">결과 미확정 — 서버 영수증을 아직 받지 못함</span>
     {:else if s.phase === 'sending' || s.phase === 'accepted'}
       <span class="dot" aria-hidden="true"></span>
       <span class="sr">{s.phase === 'sending' ? '전송 중' : '접수됨'}</span>
@@ -166,7 +166,7 @@
     position: absolute;
     inset: 0 auto 0 0;
     width: calc(var(--pos) * var(--travel) + 50px);
-    background: var(--accent-soft);
+    background: var(--s3);
     border-radius: 999px;
     transition: width 180ms var(--ease);
   }
@@ -248,7 +248,7 @@
   }
 
   .handle:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--pt);
     outline-offset: 2px;
   }
 
@@ -256,12 +256,12 @@
     width: 10px;
     height: 10px;
     border-radius: 999px;
-    background: var(--accent);
+    background: var(--ink);
   }
 
   .q {
-    font-weight: 700;
-    color: var(--warn);
+    font-weight: 600;
+    color: var(--ink);
   }
 
   .check path {

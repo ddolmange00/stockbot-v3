@@ -445,7 +445,7 @@
     height: 22px;
     padding: 0 8px;
     font-size: var(--fs-12);
-    color: var(--warn);
+    color: var(--ink);
     border: 1px solid var(--line2);
     border-radius: var(--r-chip);
   }

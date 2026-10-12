@@ -249,7 +249,8 @@
       line: v('--line', '#232325'),
       line2: v('--line2', '#313134'),
       bg: v('--bg', '#0b0b0c'),
-      accent: v('--accent', '#b69cff'),
+      // 선·링 색(규약 ① --pt, 2026-10-12) — 진입·러너 선과 신호선. 면·글자에는 쓰지 않는다.
+      accent: v('--pt', '#d97757'),
       ok: v('--ok', '#34d1a4'),
       warn: v('--warn', '#f5a524'),
       crit: v('--crit', '#ff7a45'),
@@ -739,7 +740,8 @@
     const runs = sessions && sessions.length === bars.length ? extendedRuns(sessions) : [];
     bands.set(
       runs,
-      { PRE: alpha(c.accent, 0.07), AFTER: alpha(c.accent, 0.07), DAY: alpha(c.ok, 0.06) },
+      // 장외 세션 띠 = 무채색 면(규약 ①: 신호색·클레이는 넓은 면에 쓰지 않는다 — 세션 이름은 띠 라벨이 가진다).
+      { PRE: alpha(c.ink3, 0.07), AFTER: alpha(c.ink3, 0.07), DAY: alpha(c.ink3, 0.11) },
       interactive ? { PRE: SESSION_LABEL.PRE, AFTER: SESSION_LABEL.AFTER, DAY: SESSION_LABEL.DAY } : {},
       c.ink3,
       `10px ${c.mono}`,
@@ -1185,7 +1187,8 @@
   }
 
   .vlg b.sig {
-    color: var(--accent);
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .readout {
@@ -1202,11 +1205,12 @@
   }
 
   .s {
-    color: var(--accent);
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .q {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .up {

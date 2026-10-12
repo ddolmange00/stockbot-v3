@@ -74,7 +74,7 @@
 
   const rows = $derived.by((): Row[] => {
     const items = strip.env?.data.items ?? [];
-    const markets: ('KR' | 'US')[] = market === 'all' ? ['KR', 'US'] : [market];
+    const markets: ('KR' | 'US')[] = [market];
     return markets.map((m) => {
       const mine = items.filter((it) => it.market === m);
       const keys = new Set(mine.map((it) => it.key));
@@ -144,7 +144,7 @@
       const t = it.trade_date ? `${tradeDay(it.trade_date)} 마감` : '마감값';
       return { text: t, full: t, tone: 'muted' };
     }
-    if (it.status === 'MISSING') return { text: '값 없음', full: it.blank_reason ?? '값 없음', tone: 'muted' };
+    if (it.status === 'MISSING') return { text: it.blank_label ?? '값 없음', full: it.blank_reason ?? '값 없음', tone: 'muted' };
     const t = say('status', it.status);
     return { text: t, full: t, tone: 'muted' };
   }
@@ -351,7 +351,6 @@
   .gname {
     font-size: var(--fs-12);
     font-weight: 600;
-    letter-spacing: 0.04em;
     color: var(--ink3);
   }
 

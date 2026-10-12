@@ -6,10 +6,13 @@
    * 않는 값은 서버가 선언한 계약 공백(`gaps`) 줄로만 말한다. 원천이 준비되지 않으면(NOT_READY) 구획은 null 이고
    * 사유를 보인다(0·빈 목록으로 바꾸지 않음). Z1 운영 명령 단추 = §22 CommandBar(허용·사유는 서버 값, 누르면 P-11).
    */
+  import { orderCapabilityNote } from '../../shell/orderCapability';
+  import { STOP_LINES } from './stopLadder';
   import CommandBar from '../../shell/CommandBar.svelte';
   import { commandDesk } from '../../data/commands.svelte';
   import { demandTopics, desk } from '../../data/client.svelte';
-  import type { RuntimeTopicId } from '../../data/protocol';
+  import { describeError, type RuntimeTopicId } from '../../data/protocol';
+  import { errorText, reasonText } from '../../blank';
   import type { CandidateRow, NoTradeReason, RuntimeAutoEnvelope, RuntimeMarket, TimelineRow } from '../../data/runtime';
   import { ago, kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -29,7 +32,7 @@
   import { gateCell } from './gates';
   import { GatesNow } from './gatesNow.svelte';
   import { rText } from '../../data/valuation';
-  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, distanceCell, gapOf, ladder, markCell, moneyText, sourceLine, stations, untilText, type Tone } from './view';
+  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, distanceCell, gapOf, heldCount, ladder, markCell, moneyText, sourceLine, stations, untilText, zeroQty, type Tone } from './view';
 
   let { market }: { market: RuntimeMarket } = $props();
 
@@ -62,6 +65,15 @@
 
   function runnerTone(alive: boolean | null | undefined): Tone {
     return alive === true ? 'ok' : alive === false ? 'crit' : 'muted';
+  }
+
+  /** 안전 스냅샷 칸이 빈 까닭 — 받은 스냅샷이 있으면 서버 사유(칸 사유 → 최상위 사유), 없으면 조회 상태(오류 · 받는 중). */
+  function safetyBlank(own: string | null | undefined): string {
+    if (safety) return reasonText(own ?? safety.blank_reason);
+    const s = desk.safety;
+    if (s.kind === 'error') return errorText('안전 스냅샷 조회', describeError(s.error));
+    if (s.kind === 'loading' && s.lastError) return errorText('안전 스냅샷 조회', describeError(s.lastError));
+    return s.kind === 'idle' ? '안전 스냅샷 요청 전' : '안전 스냅샷 받는 중';
   }
 
   function timelineShown(rows: TimelineRow[]): TimelineRow[] {
@@ -108,10 +120,10 @@
         <div class="sk"><SkLines lines={8} /></div>
       {:else}
 
-      <!-- 요약(맨 위): 원천 준비 상태 · 시장 미상 후보 -->
+      <!-- 요약(맨 위): 원천 준비 상태 · 시장을 정할 수 없는 후보 -->
       <p class="source tone-{src.tone}" use:tip={src.tip}><span class="dot" aria-hidden="true"></span>{MARKET_WORD[market]} 러너 원천 · {src.text}</p>
       {#if d.unattributed.count > 0}
-        <p class="note">시장 미상 후보 {d.unattributed.count}건 — 배포 설정 종목 목록에 없는 종목({d.unattributed.instruments.join(', ')})은 어느 시장 탭에도 세지 않는다</p>
+        <p class="note">시장을 정할 수 없는 후보 {d.unattributed.count}건 — 배포 설정 종목 목록에 없는 종목({d.unattributed.instruments.join(', ')})은 어느 시장 탭에도 세지 않는다</p>
       {/if}
 
       <div class="grid">
@@ -119,15 +131,15 @@
         <div class="z1">
           <Section id="{market}-z1" title="운용 상태" meta={{ tone: control.tone, text: control.text, tip: control.tip }}>
             <button type="button" class="band" onclick={(e) => overlays.open('drawer', { type: 'safety' }, { returnFocus: e.currentTarget })}>
-              <span class="cell"><span class="k">운용</span><span class="v">{say('mode', safety?.mode, '모드 모름')}{safety?.order_capability === 'DISABLED' ? ' · 주문 없음' : ''}</span></span>
+              <span class="cell"><span class="k">운용</span><span class="v">{say('mode', safety?.mode, `모드 — ${safetyBlank(safety?.mode_blank_reason)}`)}{safety && orderCapabilityNote(safety).badge ? ` · ${orderCapabilityNote(safety).badge}` : ''}</span></span>
               <span class="cell">
                 <span class="k">러너</span>
                 <span class="v tone-{runnerTone(runner?.alive)}" use:tip={runner?.blank_reason ?? null}>
-                  {runner?.alive === true ? '가동' : runner?.alive === false ? '정지' : '가동 여부 모름'}
+                  {runner?.alive === true ? '가동' : runner?.alive === false ? '정지' : `가동 여부 — ${safetyBlank(runner?.blank_reason)}`}
                   {#if runner?.source === 'RUST_RUNTIME'} · Rust{#if runner.lifecycle_state} · <Term domain="lifecycle" code={runner.lifecycle_state} />{/if}{/if}
                 </span>
               </span>
-              <span class="cell"><span class="k">브로커 쓰기</span><span class="v">{runner?.broker_write_capable === false ? '없음(러너 보고)' : runner?.broker_write_capable === true ? '있음' : '모름'}</span></span>
+              <span class="cell"><span class="k">브로커 쓰기</span><span class="v">{runner?.broker_write_capable === false ? '없음(러너 보고)' : runner?.broker_write_capable === true ? '있음' : safetyBlank(runner?.blank_reason)}</span></span>
               <span class="cell"><span class="k">heartbeat</span><span class="v tnum">{runner?.heartbeat_age_sec !== null && runner?.heartbeat_age_sec !== undefined ? `${runner.heartbeat_age_sec}초` : '—'}{runner?.last_check_at ? ` · 점검 ${kstStamp(runner.last_check_at, now.ms)}` : ''}</span></span>
               <span class="cell"><span class="k">기준 시각</span><span class="v tnum" use:tip={d.runtime_source.as_of_blank_reason}>{asOf(env)}</span></span>
             </button>
@@ -151,7 +163,7 @@
                   {@const tr = d.today_realized}
                   <div><dt>오늘 실현 손익{tr.sells !== null ? ` · 매도 ${tr.sells}건` : ''}</dt><dd class="tnum dir-{decimalDirection(tr.amount)}" use:tip={tr.blank_reason}>{tr.amount !== null ? moneyText(tr.amount, tr.currency ?? a.currency) : '—'}</dd></div>
                 {/if}
-                <div><dt>보유</dt><dd class="tnum">{d.positions?.length ?? '—'}</dd></div>
+                <div><dt>보유</dt><dd class="tnum" use:tip={'수량 0 인 열린 로트(진입 주문 대기)는 보유에서 따로 센다'}>{heldCount(d.positions)}</dd></div>
                 <div><dt>진입 대기</dt><dd class="tnum">{d.waiting?.length ?? '—'}</dd></div>
                 <div><dt>오늘 체결</dt><dd class="tnum" use:tip={d.today?.fills_blank_reason ?? null}>{d.today?.fills ? `매수 ${d.today.fills.buy} · 매도 ${d.today.fills.sell}` : '—'}</dd></div>
                 <div><dt>오늘 미진입</dt><dd class="tnum">{d.today?.no_trade_total ?? '—'}</dd></div>
@@ -274,7 +286,7 @@
               {:else}
                 <div class="tbl-wrap">
                   <table class="tbl">
-                    <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">관리 기준가</th><th class="num">손절(최초→현재)</th><th class="num">1R</th><th>단계</th><th>관리 기록</th><th>가격 사다리</th></tr></thead>
+                    <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">관리 기준가</th><th class="num" use:tip={STOP_LINES.H.note}>하드 손절 H(최초→현재)</th><th class="num">1R</th><th>단계</th><th>관리 기록</th><th>가격 사다리</th></tr></thead>
                     <tbody>
                       {#each d.positions as p (p.position_id)}
                         {@const open = (e: Event) => overlays.open('drawer', { type: 'runtimePosition', id: p.position_id }, { returnFocus: e.currentTarget as HTMLElement })}
@@ -282,8 +294,8 @@
                         <tr class="row">
                           <td><button type="button" class="link nm" onclick={open}>{candidateName(p)}</button>{#if p.symbol}<span class="code mono">{p.symbol}</span>{/if}</td>
                           <td><Term domain="sleeve" code={p.sleeve} /></td>
-                          <td class="num tnum">{decimalText(p.qty)}</td>
-                          <td class="num tnum">{decimalText(p.avg_price)}</td>
+                          <td class="num tnum">{decimalText(p.qty)}{#if zeroQty(p.qty)}<span class="sub">진입 주문 대기</span>{/if}</td>
+                          <td class="num tnum" use:tip={zeroQty(p.qty) ? '체결 전 — 이 값은 진입 지정가(실제 평단 아님)' : null}>{decimalText(p.avg_price)}{#if zeroQty(p.qty)}<span class="sub">진입 지정가</span>{/if}</td>
                           <td class="num tnum" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
                           <td class="num tnum dir-{decimalDirection(p.valuation?.unrealized_net ?? null)}" use:tip={p.valuation ? (p.valuation.blank_reason ?? `원가 대비 ${p.valuation.unrealized_gross ?? '—'} · 가정 청산 수수료 ${p.valuation.close_fee ?? '—'} 뺌`) : null}>{p.valuation?.unrealized_net ? decimalText(p.valuation.unrealized_net) : '—'}</td>
                           <td class="num tnum" use:tip={p.valuation?.r_blank_reason ?? null}>{rText(p.valuation?.r_multiple_bp ?? null) ?? '—'}</td>
@@ -463,7 +475,7 @@
       <button type="button" class="link nm" onclick={open}>{candidateName(r)}</button>{#if r.symbol}<span class="code mono">{r.symbol}</span>{/if}
       <span class="sub"><span use:tip={`${r.strategy_id}@${r.strategy_version}`}><Term domain="strategy" code={r.strategy_id} /></span>{#if r.family} · <Term domain="family" code={r.family.family} />{/if}</span>
     </td>
-    <td><Term domain="entryState" code={r.entry_state} /></td>
+    <td><Term domain="entryState" code={r.entry_state} />{#if r.last_why_not}<span class="sub"><Term domain="noTrade" code={r.last_why_not} /></span>{/if}</td>
     <td class="gate" class:muted={gate.tone === 'muted'} use:tip={gate.tip}>{gate.text}</td>
     <td class="num tnum" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
     <td class="num tnum">{r.scenario ? decimalText(r.scenario.entry) : '—'}</td>
@@ -506,7 +518,7 @@
   }
 
   .source.tone-warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .source.tone-warn .dot {
@@ -590,15 +602,15 @@
   }
 
   .tone-ok {
-    color: var(--ok);
+    color: var(--ink);
   }
 
   .tone-crit {
-    color: var(--crit);
+    color: var(--ink);
   }
 
   .tone-warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .tone-muted {
@@ -638,7 +650,7 @@
 
   .stale,
   .readout dd.stale {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .dir-up {
@@ -708,7 +720,7 @@
     font: 600 var(--fs-13) / 1 var(--f-mono);
     background: var(--bg);
     border: 1px solid var(--ink2);
-    border-radius: 14px;
+    border-radius: 999px;
   }
 
   .station.empty .count {
@@ -869,7 +881,7 @@
   }
 
   .mk-mark {
-    background: var(--accent);
+    background: var(--pt);
   }
 
   .observing {

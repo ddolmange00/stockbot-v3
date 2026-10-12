@@ -5,6 +5,7 @@
    * 칸: lake D1(시장별 같은 깊이) · 일봉 적재 로그 · 수집기 · 시계(러너 서비스 자기 보고) · 매매 권한 울타리 · export 구획 건강 · 결정 축 완결성.
    * 판정은 만들지 않는다 — D1 신선도는 러너 몫(서버가 null + 사유), 완결성 낡음 판정은 달력이 필요해 서버가 null + 사유.
    */
+  import { NO_REASON, reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import type { CompletenessAxis, SectionRow } from '../../data/stage6';
   import { ACCOUNT_MARKETS, packageReadinessOf } from '../../data/stage6';
@@ -138,7 +139,7 @@
                 {#if l.malformed_lineage}<p class="warn">형식이 맞지 않는 계보 항목 {l.malformed_lineage}건</p>{/if}
                 {#each l.quarantined as q (q)}<p class="warn mono">{q}</p>{/each}
               {:else}
-                <p class="blank"><Term domain="status" code={l.status} /> — {l.blank_reason ?? '사유 미제공'}</p>
+                <p class="blank"><Term domain="status" code={l.status} /> — {reasonText(l.blank_reason, l.status)}</p>
               {/if}
             </div>
           {/each}
@@ -216,13 +217,13 @@
 
       <Section id="sys-authority" title="매매 권한 — legacy 울타리">
         {@const a = d.authority}
-        <p><Term domain="fence" code={a.fence} empty="모름" /> <span class="dim">(판정 = 권한 폴더 {a.root} 의 Rust 표지 · DB 파일 존재)</span></p>
+        <p><Term domain="fence" code={a.fence} empty={a.fence_blank_reason ? '울타리 판정 값 없음' : `울타리 판정 값 없음 — ${NO_REASON}`} /> <span class="dim">(판정 = 권한 폴더 {a.root} 의 Rust 표지 · DB 파일 존재)</span></p>
         {#if a.fence_blank_reason}<p class="dim">{a.fence_blank_reason}</p>{/if}
         <ul class="rows">
-          <li>Rust 권한 표지 · {a.rust_marker.present === null ? '모름' : a.rust_marker.present ? '있음' : '없음'}{#if a.rust_marker.valid === false}<span class="warn"> · 형식 불일치</span>{/if}{#if a.rust_marker.state_directory} · 상태 폴더 <span class="mono">{a.rust_marker.state_directory}</span>{/if}{#if a.rust_marker.blank_reason}<span class="blank"> · {a.rust_marker.blank_reason}</span>{/if}</li>
-          {#each a.sqlite_artifacts as x (x.name)}<li><span class="mono">{x.name}</span> · {x.present === null ? '모름' : x.present ? '있음' : '없음'}</li>{/each}
+          <li>Rust 권한 표지 · {a.rust_marker.present === false ? '없음' : a.rust_marker.present ? '있음' : `값 없음${a.rust_marker.blank_reason ? '' : ` — ${NO_REASON}`}`}{#if a.rust_marker.valid === false}<span class="warn"> · 형식 불일치</span>{/if}{#if a.rust_marker.state_directory} · 상태 폴더 <span class="mono">{a.rust_marker.state_directory}</span>{/if}{#if a.rust_marker.blank_reason}<span class="blank"> · {a.rust_marker.blank_reason}</span>{/if}</li>
+          {#each a.sqlite_artifacts as x (x.name)}<li><span class="mono">{x.name}</span> · {x.present === false ? '없음' : x.present ? '있음' : `값 없음 — ${NO_REASON}`}</li>{/each}
           <li>
-            legacy 러너 권한 기록 · {a.legacy_manifest.present === null ? '모름' : a.legacy_manifest.present ? '있음' : '없음'}
+            legacy 러너 권한 기록 · {a.legacy_manifest.present === false ? '없음' : a.legacy_manifest.present ? '있음' : `값 없음${a.legacy_manifest.blank_reason ? '' : ` — ${NO_REASON}`}`}
             {#if a.legacy_manifest.present} · 모드 {a.legacy_manifest.mode ?? '—'} · 원하는 상태 {a.legacy_manifest.desired_state ?? '—'} · PID <span class="mono">{a.legacy_manifest.pid ?? '—'}</span> · 세대 {a.legacy_manifest.generation ?? '—'} · 갱신 {stamp(a.legacy_manifest.updated_at)}{/if}
             {#if a.legacy_manifest.blank_reason}<span class="blank"> · {a.legacy_manifest.blank_reason}</span>{/if}
           </li>
@@ -234,8 +235,8 @@
             <li>
               <span>
                 문서 <span class="mono">{s.status}</span>
-                {#if s.status === 'OK'} · legacy 데몬 <span class:warn={s.legacy_daemon_detected !== false}>{s.legacy_daemon_detected ? '감지' : s.legacy_daemon_detected === false ? '없음' : '모름'}</span>
-                  · 자동 시작 <span class:warn={s.legacy_autostart_detected !== false}>{s.legacy_autostart_detected ? '감지' : s.legacy_autostart_detected === false ? '없음' : '모름'}</span>
+                {#if s.status === 'OK'} · legacy 데몬 <span class:warn={s.legacy_daemon_detected !== false}>{s.legacy_daemon_detected ? '감지' : s.legacy_daemon_detected === false ? '없음' : `값 없음${s.blank_reason ? '' : ` — ${NO_REASON}`}`}</span>
+                  · 자동 시작 <span class:warn={s.legacy_autostart_detected !== false}>{s.legacy_autostart_detected ? '감지' : s.legacy_autostart_detected === false ? '없음' : `값 없음${s.blank_reason ? '' : ` — ${NO_REASON}`}`}</span>
                   · 검사 <span class:warn={s.legacy_scan_incomplete !== false}>{s.legacy_scan_incomplete === false ? '완결' : '불완전'}</span>
                   · 봉인 <span class="mono">{s.attestation ?? '—'}</span>{/if}
               </span>
@@ -293,12 +294,12 @@
                   <div class="pr">
                     <p class="pr-h">패키지 준비도{pr.session ? ` — ${pr.session} 개장 전 판정` : ''}{#if pr.probe_at}<span class="dim"> · 탐침 {stamp(pr.probe_at)}</span>{/if}</p>
                     {#if pr.status !== 'ok'}
-                      <p class="dim">{pr.status === 'not_measured' ? '측정 안 함' : (pr.status ?? '상태 미상')} — {pr.reason ?? '사유 미제공'}</p>
+                      <p class="dim">{pr.status === 'not_measured' ? '측정 안 함' : (pr.status ?? '상태 값 없음')} — {reasonText(pr.reason)}</p>
                     {:else}
                       {#each pr.packages as [ref, c] (ref)}
                         <p class="tnum">
                           <span class="mono">{ref}</span> 판독 준비 <b>{c.lake_ready ?? '—'}</b>/{c.total ?? '—'}
-                          <span class="dim">· 진입 가능 {c.entry_eligible ?? '—'} · 테이프 대기 {c.awaiting_live_tape ?? '—'} · 차단 {c.blocked ?? '—'} · 모름 {c.unknown ?? '—'}</span>
+                          <span class="dim">· 진입 가능 {c.entry_eligible ?? '—'} · 테이프 대기 {c.awaiting_live_tape ?? '—'} · 차단 {c.blocked ?? '—'} · 측정 못 함(탐침 미추종) {c.unknown ?? '—'}</span>
                         </p>
                         {#if c.not_ready_required.length}<p class="warn">필수 입력 미준비 — <span class="mono">{c.not_ready_required.join(', ')}</span></p>{/if}
                         {#if c.degraded_optional.length}<p class="dim">선택 입력 저하 — <span class="mono">{c.degraded_optional.join(', ')}</span></p>{/if}
@@ -498,7 +499,7 @@
   }
 
   .warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .line {
