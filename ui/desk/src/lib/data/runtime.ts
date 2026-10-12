@@ -416,6 +416,9 @@ export interface PositionRow {
   cost_basis: string;
   stop: string | null;
   initial_stop: string | null;
+  /** 로트가 진입 때 얼린 무효선 X(종가 기준) — 옛 서버·X 를 얼리지 않은 로트는 null(사유 = `x_blank_reason`). */
+  x: string | null;
+  x_blank_reason: string | null;
   initial_risk_1r: string;
   per_share_risk: string | null;
   mark: string | null;
@@ -733,6 +736,8 @@ export function parsePositionRow(value: unknown, path: string): PositionRow {
     cost_basis: decimal(has(o, 'cost_basis', path), `${path}.cost_basis`),
     stop: decimalOrNull(has(o, 'stop', path), `${path}.stop`),
     initial_stop: decimalOrNull(has(o, 'initial_stop', path), `${path}.initial_stop`),
+    x: decimalOrNull(opt(o, 'x'), `${path}.x`),
+    x_blank_reason: strOrNull(opt(o, 'x_blank_reason'), `${path}.x_blank_reason`),
     initial_risk_1r: decimal(has(o, 'initial_risk_1r', path), `${path}.initial_risk_1r`),
     per_share_risk: decimalOrNull(has(o, 'per_share_risk', path), `${path}.per_share_risk`),
     mark: decimalOrNull(has(o, 'mark', path), `${path}.mark`),

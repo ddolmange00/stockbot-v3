@@ -286,7 +286,7 @@
               {:else}
                 <div class="tbl-wrap">
                   <table class="tbl">
-                    <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">관리 기준가</th><th class="num" use:tip={STOP_LINES.H.note}>하드 손절 H(최초→현재)</th><th class="num">1R</th><th>단계</th><th>관리 기록</th><th>가격 사다리</th></tr></thead>
+                    <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">관리 기준가</th>{#if (d.positions ?? []).some((q) => q.x !== null)}<th class="num" use:tip={STOP_LINES.X.note}>무효선 X(종가 기준)</th>{/if}<th class="num" use:tip={STOP_LINES.H.note}>하드 손절 H(최초→현재)</th><th class="num">1R</th><th>단계</th><th>관리 기록</th><th>가격 사다리</th></tr></thead>
                     <tbody>
                       {#each d.positions as p (p.position_id)}
                         {@const open = (e: Event) => overlays.open('drawer', { type: 'runtimePosition', id: p.position_id }, { returnFocus: e.currentTarget as HTMLElement })}
@@ -300,6 +300,7 @@
                           <td class="num tnum dir-{decimalDirection(p.valuation?.unrealized_net ?? null)}" use:tip={p.valuation ? (p.valuation.blank_reason ?? `원가 대비 ${p.valuation.unrealized_gross ?? '—'} · 가정 청산 수수료 ${p.valuation.close_fee ?? '—'} 뺌`) : null}>{p.valuation?.unrealized_net ? decimalText(p.valuation.unrealized_net) : '—'}</td>
                           <td class="num tnum" use:tip={p.valuation?.r_blank_reason ?? null}>{rText(p.valuation?.r_multiple_bp ?? null) ?? '—'}</td>
                           <td class="num tnum" use:tip={'포지션 관리가 마지막으로 반영한 기준가(관리 입력 — 위 현재가와 다를 수 있음)'}>{p.mark ? decimalText(p.mark) : '—'}</td>
+                          {#if (d.positions ?? []).some((q) => q.x !== null)}<td class="num tnum" use:tip={p.x === null ? p.x_blank_reason : null}>{p.x !== null ? decimalText(p.x) : '—'}</td>{/if}
                           <td class="num tnum">{p.initial_stop ? decimalText(p.initial_stop) : '—'} → {p.stop ? decimalText(p.stop) : '—'}</td>
                           <td class="num tnum">{decimalText(p.initial_risk_1r)}</td>
                           <td><Term domain="positionPhase" code={p.phase} /></td>
