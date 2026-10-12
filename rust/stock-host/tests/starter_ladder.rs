@@ -1075,17 +1075,19 @@ fn leg2_fills_and_leg3_expires_unfilled() {
     assert_eq!(lot.state().phase(), PositionPhase::Open);
 }
 
-/// The market trades through leg2 before it rests: leg2 is discarded — no
-/// fill is invented at 9,850 — and leg3 is judged on the same price.
+/// 정민님 X10 (2026-10-13): the market trades through leg2 (9,850) before it
+/// rests, still over the lot's floor — the stop 9,700, as this scenario states
+/// no `X`: leg2 is not written off but goes out now at its own price,
+/// marketable, to fill at the better one. No share is invented, and leg3
+/// waits for the next price.
 #[test]
-fn a_gap_through_a_leg_discards_it_and_invents_no_fill() {
+fn a_gap_through_a_leg_above_the_floor_sends_it_at_its_price() {
     let mut lot = Lot::starter_filled();
     let batch = lot.mark(9_840, kst(10, 6, 0));
-    assert_eq!(lot.rung("leg2"), RungStatus::Discarded);
+    assert_eq!(lot.rung("leg2"), RungStatus::Working);
+    assert_eq!(buy(&batch).intents[0].limit(), Some(price(9_850)));
     assert_eq!(lot.state().qty(), shares(111), "no share was invented");
-    // 9,840 is within 1 % above leg3 (9,750 × 1.01 = 9,847.5): it rests.
-    assert_eq!(lot.rung("leg3"), RungStatus::Working);
-    assert_eq!(buy(&batch).intents[0].limit(), Some(price(9_750)));
+    assert_eq!(lot.rung("leg3"), RungStatus::Planned);
 }
 
 /// The breakout: the trigger of the candidate is the lot's main entry,

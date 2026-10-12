@@ -674,6 +674,16 @@ DROP TABLE runtime_heartbeat;
 ALTER TABLE runtime_heartbeat_migrated RENAME TO runtime_heartbeat;
 ";
 
+/// `migrations/lifecycle.sql` **as generations 9 to 21 had it**, byte for byte
+/// (`migrations/frozen/lifecycle_9.sql`, the file at `b2c4ff89`).
+///
+/// The 8 → 9 step used to point at the live [`super::LIFECYCLE_DDL`].
+/// Generation 22 widens `candidate_record.terminal_reason` in that file, so the
+/// live constant would land a generation-8 file on generation 9 already
+/// admitting `LOT_CLOSED`; this frozen copy is what generation 9 was, and
+/// [`RUNTIME_CANDIDATE_LOT_CLOSED_21_TO_22`] is how a file leaves it.
+const LIFECYCLE_9: &str = include_str!("../../migrations/frozen/lifecycle_9.sql");
+
 /// `candidate_record.terminal_reason` admits `LOT_CLOSED` (generation 22,
 /// review C X1): a candidate whose position was entered and has closed is
 /// closed for it, so its pair can be discovered again and its package version
@@ -688,9 +698,10 @@ ALTER TABLE runtime_heartbeat_migrated RENAME TO runtime_heartbeat;
 /// `candidate_supersession_names_a_superseded_candidate`): a rename re-parses
 /// every trigger of the schema, and one that names a dropped table fails it,
 /// so both are dropped first. They, the table's own triggers and its partial
-/// unique index all come back from [`super::RUNTIME_DDL`] (`CREATE … IF NOT
-/// EXISTS`), which every open applies right after the migration. The foreign
-/// key `candidate_supersession.candidate_id` is checked before the commit
+/// unique index all come back in the same migration: its later steps run the
+/// live `lifecycle.sql`, `candidate_tags.sql` and `candidate_supersession.sql`
+/// (`CREATE … IF NOT EXISTS`, which every open runs again). The foreign key
+/// `candidate_supersession.candidate_id` is checked before the commit
 /// ([`migrate`]).
 const RUNTIME_CANDIDATE_LOT_CLOSED_21_TO_22: &str = "\
 DROP TRIGGER IF EXISTS candidate_tag_names_a_recorded_candidate;
@@ -808,11 +819,12 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     // Additive in the same way: the lifecycle tables have no generation-8
     // predecessor, and they start empty — no candidate, tape or position is
     // invented, and `engine_sequence` has no row, which is "nothing issued
-    // yet" rather than a guessed high-water mark.
+    // yet" rather than a guessed high-water mark. The DDL is the frozen
+    // [`LIFECYCLE_9`]: generation 22 changed the live file.
     Migration {
         from: 8,
         to: 9,
-        steps: &[super::LIFECYCLE_DDL],
+        steps: &[LIFECYCLE_9],
     },
     // The valuation tables are additive and start empty (the runner publishes
     // its first snapshot after boot); the heartbeat column is the one step
@@ -902,11 +914,18 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         steps: &[super::LOT_ACTIONS_DDL],
     },
     // The candidate's terminal vocabulary widens by `LOT_CLOSED`: a table
-    // rebuild, every row carried unchanged.
+    // rebuild, every row carried unchanged, then the live DDL of the three
+    // files whose objects the rebuild dropped (`CREATE … IF NOT EXISTS`), so
+    // the step itself leaves the generation-22 schema whole.
     Migration {
         from: 21,
         to: 22,
-        steps: &[RUNTIME_CANDIDATE_LOT_CLOSED_21_TO_22],
+        steps: &[
+            RUNTIME_CANDIDATE_LOT_CLOSED_21_TO_22,
+            super::LIFECYCLE_DDL,
+            super::CANDIDATE_TAG_DDL,
+            super::CANDIDATE_SUPERSESSION_DDL,
+        ],
     },
 ];
 
