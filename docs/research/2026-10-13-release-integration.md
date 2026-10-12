@@ -315,3 +315,33 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - deploy init이 두 capability를 묶는지 본다.
   - 첫 D1 마감 뒤 점수 입력에서 `regime_index_vs_sma200_pct`·`breadth_above_sma50_pct`가 `NO_REGIME_FACT`/`NO_BREADTH_FACT`가 아닌지 본다.
   - 운영 package_record에는 이 판들이 없으므로(c2 읽기 전용 확인 0/7) 고정값 충돌은 없다.
+
+## 7. 설치 전 리허설 (리드 05:1x 결정 — 게이트 통과 뒤, 실제 설치 전 1회. 실행은 리드 승인 뒤 33)
+이번 설치에서 처음 겪는 셋을 사본에서 먼저 지나간다. runtime 21→22 이관, `[collector] ranks`와 S11 거부, 국면·폭을 선언한 새 패키지 세트다. 기존 `docs/research/2026-10-11-shadow-readiness/rehearse.ps1`(10-11·10-12에 쓴 것)을 쓴다. 러너 단계(`runner`)는 돌리지 않는다.
+
+**준비(읽기만, 라이브 변경 없음)**
+1. **릴리스 바이너리**: 게이트를 통과한 rel 머리(지금 4a3a06c62)를 C:\t\33-int 자기 target에서 `cargo build --release --locked --offline -p stock-host -p stock-stream -p stock-broker-view -p stock-analysis -p stock-migrate --bins`로 빌드한다(배포 step a와 같은 패키지).
+   - 무거운 cargo 1개다. 리드 슬롯에서 돌리고, 07:15~09:00은 피한다.
+   - `-LiveBin` = `C:\t\33-int\rust\target\release`.
+2. **live DB 일관 사본**: 러너를 내리지 않고 SQLite backup API를 쓰는 `state_db.py backup`으로 뜬다(파일 복사 금지 — 찢긴 페이지).
+   - 명령: `C:\stock\venv-dev\Scripts\python.exe -X utf8 scripts\ops\deploy\state_db.py backup --state-dir C:\stock\state --out-dir C:\t\33-rel-db --quick-check --db runtime.sqlite=10 --db execution.sqlite=5 --db human.sqlite`
+   - 크기: 10-13 05:13 기준 runtime 1.71 GB(+wal 70 MB), execution 2.32 GB. C: 여유는 136 GB다.
+   - 사본의 quick_check가 `ok`가 아니면 거기서 멈춘다.
+
+**rehearse.ps1 단계** (`pwsh -File docs\research\2026-10-11-shadow-readiness\rehearse.ps1 -Phase <p> -Root C:\t\33-rel -Evidence C:\t\33-rel-evidence -Repo C:\t\33-int -LiveBin C:\t\33-int\rust\target\release -Backup C:\t\33-rel-db -Commit <rel 머리>`)
+3. `prep`: 바이너리·DB 사본·라이브 deploy.toml 사본을 만든다. 경로·pipe namespace(`stockbot-33-rehearsal`)는 사본 쪽으로 바꾸고, `[broker_view]`·`[[paper]]`는 뺀다.
+   - 그 다음 사본 `C:\t\33-rel\etc\deploy.toml`에 `[collector]` 표와 `ranks = ["VOLUME","FLUCT","US_UP","US_AMOUNT"]`를 손으로 더한다. 라이브 파일에는 `[collector]` 표가 아예 없다(05:1x 확인).
+4. `init -Edit set`: `-PackageSet`은 rel 기본값 9개(S04 1.6.0 · S04R 1.1.0 · S03S 1.2.0 · S06 1.1.0 · S07/S08 1.0.0 · S09 1.1.0 · S10 1.1.0 · S11_INTRADAY_MOMENTUM 1.0.0)를 그대로 넘긴다. `-Retire` = ACC_HIDDEN_GEM.
+   - rel package-set.ps1에 REGIME.COMPOSITE·BREADTH.INTERNALS 표 템플릿이 있다(05:1x 확인).
+   - 볼 것: `rehearsal: Runner::boot passed with <9개> active`, 두 capability가 bound로 나오는지, S11 거부가 없는지.
+   - ranks 줄을 빼고 한 번 더 돌려 `S11_RANKS_NOT_CONFIGURED`로 거부되는지도 본다. 이것으로 운영 줄이 빠졌을 때 설치가 거부된다는 것을 확인한다.
+5. `firstboot`: 사본 상태에서 첫 부팅 설정으로 스택을 띄운다. 21→22 이관이 여기서 일어난다.
+   - 볼 것: 앞뒤 `Generations`(runtime 22, execution 8), SERVING 도달, 정지가 300 s 안에 끝나는지(d5c2d843 경계).
+   - 사본 스택은 다른 설치 디렉터리라 라이브 러너의 권한 재고에 잡히지 않는다(cutover.rs `role_of`: 같은 설치 디렉터리의 이미지만 센다). pipe namespace도 다르다.
+6. `packages`: step o의 등록 순서(package-set.ps1 `Invoke-PackageSetRegistry`)로 9개를 ACTIVE로, ACC는 RETIRED로 바꾸는지 본다. 열린 lot이 있으면 쓰기 전에 멈추는지도 본다. `packages.json`을 남긴다.
+7. `status` → `cleanup`. 증거는 `C:\t\33-rel-evidence`에 남기고 `C:\t\33-rel`을 지운다. `C:\t\33-rel-db`와 릴리스 target은 따로 지운다(파일 단위).
+
+**멈춤 조건**
+- 여유 메모리가 3 GB 미만이면 시작하지 않는다(스크립트가 0.9 GB에서 사본 스택을 끈다).
+- 배포 스크립트가 도는 중이면 시작하지 않는다(Guard-Start).
+- 라이브 Shadow·데스크는 건드리지 않는다.
