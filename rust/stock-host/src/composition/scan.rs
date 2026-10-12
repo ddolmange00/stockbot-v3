@@ -3002,9 +3002,8 @@ fn mom_slot(
 /// `hard_stop_cushion_atr` × ATR, rounded up — the profile ladder reads it the
 /// same way); the chase cap is the rule's archetype's (0 on T4). The
 /// confirmation lane is cut to the current regular session after ready. `None`
-/// = the bars cannot decide. PB-BRK-PB and PB-MOM need the scenario's stage and
-/// anchor, which the V2 factory states but the record does not carry yet: a
-/// BRK pair fires as PB-BRK until then.
+/// = the bars cannot decide. A BRK pair whose breakout a D1 close confirmed
+/// trades as PB-BRK-PB (`playbook_entry::breakout_confirmed`).
 #[allow(clippy::too_many_arguments)]
 fn playbook_verdict(
     package: &Package,
@@ -3021,6 +3020,14 @@ fn playbook_verdict(
     let entry_rule = match stock_strategy::playbook::of_pair(setup, timing) {
         Some(Playbook::Pull) if timing == Timing::LimitAtLine => playbook_entry::Rule::PullLimit,
         Some(Playbook::Pull) => playbook_entry::Rule::PullReclaim,
+        // STR-32 §2 PB-BRK-PB: once a D1 close confirmed the breakout, the pair
+        // waits for its first pullback and the M5 reclaim instead of chasing
+        // the run (the scenario's X and H stay as the factory froze them).
+        Some(Playbook::Brk | Playbook::BrkPb)
+            if playbook_entry::breakout_confirmed(scenario.entry, scenario.ready_at_ns, d1) =>
+        {
+            playbook_entry::Rule::BrkPb
+        }
         Some(Playbook::Brk | Playbook::BrkPb) => playbook_entry::Rule::Brk,
         Some(Playbook::Ret) => playbook_entry::Rule::Ret,
         Some(Playbook::Rev) => playbook_entry::Rule::Rev,

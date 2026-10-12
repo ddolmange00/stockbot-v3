@@ -230,6 +230,7 @@ pub fn decide(
                     records,
                 }));
             };
+            records.push(("brk_pb", 1));
             let band_top = e + atr / 2;
             let arm = close <= band_top;
             let since = after(lanes.confirm, breakout.ts_ns().max(lines.ready_at_ns));
@@ -272,6 +273,17 @@ pub fn decide(
         Rule::Evt(_) => unreachable!("decided above"),
     };
     Ok(Some(chase_gate(rule, lines, lanes, arm, fire, records)?))
+}
+
+/// Whether a PB-BRK candidate's breakout is confirmed: a completed D1 bar that began at or after
+/// ready closed over `entry` — from then on it trades as PB-BRK-PB (STR-32 §2: the first
+/// pullback after the breakout), never chasing the run. A lane on another scale is not confirmed.
+pub fn breakout_confirmed(entry: Price, ready_at_ns: i64, d1: &[Bar]) -> bool {
+    let lane = entry.scale();
+    let e = i128::from(entry.raw());
+    d1.iter().any(|bar| {
+        bar.ts_ns() >= ready_at_ns && price_raw(bar.close(), lane).is_ok_and(|close| close > e)
+    })
 }
 
 /// The feasibility gate of a marketable rule (module doc): no fire while the latest price close
