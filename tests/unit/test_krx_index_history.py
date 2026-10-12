@@ -641,3 +641,115 @@ def test_desk_wiring_turns_the_revision_window_on_by_default(monkeypatch, tmp_pa
         cache_path=tmp_path / "c.json", client=object(),
     )
     assert seen == [subject.REVISE_RECENT_TRADING_DAYS_DEFAULT, 0] and seen[0] == 3
+
+
+# ── 유지 작업은 커서당 1회(lead 97 2026-10-12) — desk_sections 는 2분마다 새 프로세스라 메모리 게이트가
+# 매번 비어, 4e98e2a4 뒤 개정 창이 실행마다 KRX 6·KIS 2 콜을 냈다. 표지는 envelope ``maintenance``.
+
+
+def _settled_cache(cp):
+    from stockbot.markets.kr.market_context.krx_index_history import save_cache
+
+    save_cache(cp, {"20261003": None, "20261004": None, "20261005": None, "20261006": _kis_bar(6941.39),
+                    "20261007": _kis_bar(6803.9), "20261008": _kis_bar(6625.93), "20261009": None},
+               idx_name="코스피")
+
+
+def test_maintenance_runs_once_per_cursor_and_records_the_calls(tmp_path):
+    from stockbot.markets.kr.market_context.krx_index_history import (
+        build_kis_krx_regime_bar_source,
+        load_maintenance,
+    )
+
+    cp = tmp_path / "kospi_index_history.json"
+    _settled_cache(cp)
+    krx_calls: list[str] = []
+
+    def krx_get_json(url, params, headers):
+        krx_calls.append(params["basDd"])
+        return _krx_payload(params["basDd"], _kis_bar({"20261006": 6941.39, "20261007": 6803.9,
+                                                        "20261008": 6625.93}[params["basDd"]]))
+
+    kis_client = _FakeKisClient(lambda params: {"output2": [
+        _kis_row("20261008", 6625.93), _kis_row("20261007", 6803.9), _kis_row("20261006", 6941.39)]})
+    src = build_kis_krx_regime_bar_source(
+        kis_client, krx_get_json, "KRXKEY", cache_path=cp, lookback_cal_days=6,
+        retry_window_trading_days=10, revise_recent_trading_days=3,
+    )
+    src("20261010")
+    first = load_maintenance(cp)
+    assert first["cursor"] == "20261010"
+    assert first["last_call"]["maintenance"] == "ran"
+    # None 재시도 창(10-04·05·09) = KIS 범위 1콜, 개정 창 = KRX 3콜(KRX 가 다 주면 KIS 기준은 안 부른다).
+    assert first["last_call"]["calls"] == {"kis": 1, "krx": 3}
+    assert len(kis_client.calls) == 1 and krx_calls == ["20261006", "20261007", "20261008"]
+
+    src("20261010")   # 같은 커서(2분 뒤 다음 desk_sections 실행)
+    second = load_maintenance(cp)
+    assert second["cursor"] == "20261010"
+    assert second["last_call"]["maintenance"] == "skipped"
+    assert second["last_call"]["calls"] == {}
+    assert len(kis_client.calls) == 1 and len(krx_calls) == 3   # 네트워크 0
+
+    src("20261011")   # 다음 커서 → 다시 한 번
+    assert load_maintenance(cp)["last_call"]["maintenance"] == "ran"
+
+
+def test_a_failed_reference_leaves_the_cursor_unmarked_so_the_next_call_retries(tmp_path):
+    from stockbot.markets.kr.market_context.krx_index_history import (
+        build_kis_krx_regime_bar_source,
+        load_maintenance,
+    )
+
+    cp = tmp_path / "kospi_index_history.json"
+    _settled_cache(cp)
+
+    def krx_get_json(url, params, headers):
+        return {"OutBlock_1": []}   # KRX 미공개(빈 응답)
+
+    state = {"fail": True}
+
+    def kis_respond(params):
+        if state["fail"]:
+            raise RuntimeError("timeout")
+        return {"output2": [_kis_row("20261008", 6625.93), _kis_row("20261007", 6803.9),
+                            _kis_row("20261006", 6941.39)]}
+
+    kis_client = _FakeKisClient(kis_respond)
+    src = build_kis_krx_regime_bar_source(
+        kis_client, krx_get_json, "KRXKEY", cache_path=cp, lookback_cal_days=6,
+        retry_window_trading_days=0, revise_recent_trading_days=3,
+    )
+    src("20261010")
+    assert "cursor" not in load_maintenance(cp)   # 기준(KRX 빈 응답 → KIS 실패) 미해결 → 표지 없음
+    state["fail"] = False
+    src("20261010")
+    maintenance = load_maintenance(cp)
+    assert maintenance["cursor"] == "20261010" and maintenance["last_call"]["maintenance"] == "ran"
+
+
+def test_missing_dates_are_fetched_even_when_the_cursor_is_marked(tmp_path):
+    """표지는 '이미 받은 날짜를 다시 부르는 일'만 건너뛴다 — 캐시에 없는 날짜는 매 호출 받는다."""
+    from stockbot.markets.kr.market_context.krx_index_history import (
+        build_kis_krx_regime_bar_source,
+        load_cache,
+        load_maintenance,
+        save_cache,
+    )
+
+    cp = tmp_path / "kospi_index_history.json"
+    save_cache(cp, {"20261006": _kis_bar(6941.39), "20261007": _kis_bar(6803.9)}, idx_name="코스피",
+               maintenance={"cursor": "20261009"})
+    kis_client = _FakeKisClient(lambda params: {"output2": [_kis_row("20261008", 6625.93)]})
+
+    def krx_get_json(url, params, headers):
+        raise AssertionError("no revision under a marked cursor")
+
+    src = build_kis_krx_regime_bar_source(
+        kis_client, krx_get_json, "KRXKEY", cache_path=cp, lookback_cal_days=3,
+        retry_window_trading_days=10, revise_recent_trading_days=3,
+    )
+    src("20261009")
+    assert load_cache(cp)["20261008"] == _kis_bar(6625.93)
+    last = load_maintenance(cp)["last_call"]
+    assert last["maintenance"] == "skipped" and last["calls"] == {"kis": 1}
