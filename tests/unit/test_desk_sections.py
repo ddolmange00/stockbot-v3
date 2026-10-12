@@ -308,6 +308,8 @@ def test_a_not_due_network_axis_is_not_fetched_again(tmp_path, monkeypatch):
         "index": {"rows": []}, "kosdaq": {"rows": []}, "sectors": {"rows": []}}))
     monkeypatch.setattr(desk_build.live_axes, "_kr_night_live", fake("kr_night_live", {
         "status": "OBSERVED", "fetched_at_utc": NOW.isoformat()}))
+    monkeypatch.setattr(desk_build.live_axes, "_fx_live", fake("fx_live", {
+        "status": "OBSERVED", "usdkrw": 1400.0, "fetched_at_utc": NOW.isoformat()}))
     monkeypatch.setattr(desk_build.live_axes, "_tokenized_markets_live", fake("tokenized_markets", {
         "status": "OBSERVED", "rows": []}))
     monkeypatch.setattr(desk_build.live_axes, "_stock_whale_live", fake("external_position_consensus", {
@@ -363,3 +365,25 @@ def test_the_section_lists_agree_with_the_rust_reader():
     assert set(LEGACY_FROZEN_SECTIONS) == _rust_section_list("FROZEN")
     assert set(PROJECTED_SECTIONS) == _rust_section_list("PROJECTED")
     assert "sector_flow" in PROJECTED_SECTIONS and "sector_flow" not in LEGACY_FROZEN_SECTIONS
+
+
+def test_the_fx_axis_states_the_rate_and_its_change_only_against_a_stated_close():
+    """USD/KRW axis (memo 2026-10-12 §1.3): the change is carried only when the source states the
+    previous close; a failed fetch is a reason, never a zero."""
+    live_axes = desk_build.live_axes
+    row = {"symbol": "KRW=X", "current": 1400.0, "prev_close": 1386.0, "market_time_utc": "2026-10-13T01:00:00+00:00"}
+    section = live_axes._fx_live(fetch=lambda _symbols: [row])
+    assert section["status"] == "OBSERVED" and section["usdkrw"] == 1400.0
+    assert section["change"] == 14.0 and section["change_pct"] == 1.01
+    assert section["market_time_utc"] == "2026-10-13T01:00:00+00:00" and section["blank_reason"] is None
+
+    no_close = live_axes._fx_live(fetch=lambda _symbols: [{**row, "prev_close": None}])
+    assert no_close["usdkrw"] == 1400.0 and no_close["change_pct"] is None
+    assert "전일 종가 없음" in no_close["blank_reason"]
+
+    def boom(_symbols):
+        raise TimeoutError("slow")
+
+    failed = live_axes._fx_live(fetch=boom)
+    assert failed["status"] == "UNAVAILABLE" and failed["usdkrw"] is None
+    assert "TimeoutError" in failed["blank_reason"]

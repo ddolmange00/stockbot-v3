@@ -406,7 +406,7 @@
       {#if it.status === 'STALE'}
         <Mark passive tone="warn" reason="지연" />
       {:else if it.status === 'MISSING'}
-        <Mark passive tone="muted" reason="값 없음" />
+        <Mark passive tone="muted" reason={it.blank_label ?? '값 없음'} />
       {/if}
     </button>
   </li>

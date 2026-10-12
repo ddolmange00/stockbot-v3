@@ -196,6 +196,9 @@ class IndexQuote:
     # 값은 믿을 만한데 **맥락을 알려야 하는** 경우의 주석(예: 역대 범위를 넘지만 일봉 캐시가
     # 같은 값을 재현). suspect 와 배타적이다 — 화면은 수치를 정상 표시하고 이 문구만 덧붙인다.
     plausibility_note: str | None = None
+    # 판정의 교차검증 결과(``CROSS_CHECK_PASS`` · ``_FAIL`` · ``_UNKNOWN``) — 화면이 사유 문장을 해석하지 않고
+    # "기준 다름(일봉으로 재현 불가)"과 "범위 초과(확인 보류)"를 나눠 말하게 한다(2026-10-12 브리핑 개편).
+    cross_check: str | None = None
 
 
 @dataclass(frozen=True)
@@ -694,7 +697,7 @@ def apply_plausibility(
             )
         flagged.append(replace(
             quote, suspect=verdict.suspect, suspect_reason=verdict.reason,
-            plausibility_note=verdict.note,
+            plausibility_note=verdict.note, cross_check=verdict.cross_check,
         ))
     return replace(snap, quotes=tuple(flagged))
 

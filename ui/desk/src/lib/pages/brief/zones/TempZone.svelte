@@ -144,7 +144,7 @@
       const t = it.trade_date ? `${tradeDay(it.trade_date)} 마감` : '마감값';
       return { text: t, full: t, tone: 'muted' };
     }
-    if (it.status === 'MISSING') return { text: '값 없음', full: it.blank_reason ?? '값 없음', tone: 'muted' };
+    if (it.status === 'MISSING') return { text: it.blank_label ?? '값 없음', full: it.blank_reason ?? '값 없음', tone: 'muted' };
     const t = say('status', it.status);
     return { text: t, full: t, tone: 'muted' };
   }
