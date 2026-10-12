@@ -72,6 +72,8 @@ export const SCHEMA = {
   sectorTree: 'ui.sector_tree.v1',
   /** §21.2 관계망 그래프(시장마다 한 문서). */
   sectorGraph: 'ui.sector_graph.v1',
+  /** 시장 지도 장중 등락(시장마다 한 문서 — 2026-10-12, 가드는 atlasIntraday.ts). */
+  atlasIntraday: 'ui.atlas_intraday.v1',
 } as const;
 
 export type SchemaName = (typeof SCHEMA)[keyof typeof SCHEMA];

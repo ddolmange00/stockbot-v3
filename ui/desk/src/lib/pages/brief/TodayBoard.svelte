@@ -22,7 +22,7 @@
   import GapZone from './zones/GapZone.svelte';
   import HoldingsZone from './zones/HoldingsZone.svelte';
   import MonthZone from './zones/MonthZone.svelte';
-  import SectorZone from './zones/SectorZone.svelte';
+  import MapZone from './zones/MapZone.svelte';
   import SummaryZone from './zones/SummaryZone.svelte';
   import TempZone from './zones/TempZone.svelte';
 
@@ -75,7 +75,7 @@
     {:else if area === 'side'}<HoldingsZone {market} />
     {:else if area === 'market'}<TempZone {market} />
     {:else if area === 'flows'}<FlowZone {market} />
-    {:else if area === 'sectors'}<SectorZone {market} />
+    {:else if area === 'sectors'}<MapZone {market} />
     {:else if area === 'today'}<MonthZone {market} />
     {:else if area === 'events'}<EventsTopZone {market} />
     {:else if area === 'cands'}<CandidateZone {market} />

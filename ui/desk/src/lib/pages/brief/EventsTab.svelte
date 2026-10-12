@@ -48,7 +48,7 @@
   const all = $derived(topic.env?.data.items ?? []);
   const items = $derived(byMarket(all, market));
   /** 국장·미장으로 거를 때 빠지는 시장 미상 사건(인물 원문 등). */
-  const unknown = $derived(unknownMarketNote(unknownMarketCount(all, market)));
+  const unknown = $derived(unknownMarketNote(unknownMarketCount(byMarket(all, market))));
   /** 응답에 실제로 있는 중요도 값(처음 나온 순서). */
   const levels = $derived([...new Set(items.map((e) => e.importance).filter((x): x is string => x !== null))]);
   // 관심종목만 — 켤 때만 관심종목 주제를 요구하고, 활성 행의 시장:코드 집합으로 거른다.
@@ -128,7 +128,7 @@
   <p class="own">
     {#if topic.env?.data.ownership}
       {@const o = topic.env.data.ownership}
-      {@const m = market === 'all' ? null : (o.by_market?.[market] ?? null)}
+      {@const m = o.by_market?.[market] ?? null}
       {#if m}
         <span
           >지분 변동 오늘(<span class="tnum">{m.today ?? '—'}</span>) <b class="tnum">{m.today_count ?? '—'}</b>건 · 마지막 제출

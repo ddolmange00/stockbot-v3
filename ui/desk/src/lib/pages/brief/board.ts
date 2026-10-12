@@ -18,7 +18,8 @@ export interface ZoneDef {
 export const ZONES: Record<ZoneId, ZoneDef> = {
   A: { title: '시장', model: 'ui.index_strip.v1' },
   B: { title: '시가 갭 예보', model: 'ui.briefing.v1 gap_forecast' },
-  C: { title: '섹터 강도', model: 'ui.sector_flow.v1 kr_rs · us_sectors' },
+  // 2026-10-12 정민님: '섹터 강도'(국장 = 퇴역 생산자 동결본) → 시장 지도 장중(섹터 → 분야 → 종목).
+  C: { title: '시장 지도', model: 'ui.atlas_intraday.v1' },
   D: { title: '수급', model: 'ui.sector_flow.v1 flows' },
   // 2026-09-27 대표님: 오늘 일정은 핵심 이벤트로 합치고(F), 그 자리에 이 달 달력(E), 봇 칸 대신 보유(G — 봇 상태는 상단 바).
   E: { title: '일정 달력', model: 'ui.calendar.v1' },
@@ -96,6 +97,15 @@ export function boardBasis(ms: MarketSessionData | null, blankReason: string | n
 }
 
 /**
+ * 세션이 고르는 브리핑 시장(2026-10-12 통합 제거): 국장 장전·정규·장후 → 국장, 야간(미장) → 미장, 모름 → `null`(지금 시장 유지).
+ * 주소에 시장이 없을 때 첫 진입에만 쓴다(`router.followSession`).
+ */
+export function sessionMarket(basis: BoardBasis): BriefMarket | null {
+  if (basis.key === null) return null;
+  return basis.key === 'us_night' ? 'US' : 'KR';
+}
+
+/**
  * 보드 격자 영역(TodayBoard 의 이름 붙은 영역, 위→아래 · 왼→오른) — 탭마다 다른 것은 국장 탭뿐: 수급(flows — 국장 원천만,
  * 2026-09-27 대표님 "통합에서 수급 빼고 국장은 시장과 수급을 한 줄에")과 야간·외부(night — 국장 종목만).
  */
@@ -124,12 +134,5 @@ export function boardColumns(market: BriefMarket): BoardBands {
   };
 }
 
-/** C 칸 생산 모양(§15 — kr_rs.sectors 25 · us_sectors rows 11): 골격 행 수이자 값 목록 칸의 최소 높이(CLS 0). */
-export const SECTOR_SHAPE = { KR: 25, US: 11 } as const;
-
-/** C 섹터 강도 골격 막대 묶음 — 국장 RS · 미장 섹터 ETF(§5.1·§8). 통합은 둘 다. */
-export function sectorGroups(market: BriefMarket): { label: string; rows: number }[] {
-  const kr = { label: `국장 · RS ${SECTOR_SHAPE.KR}섹터`, rows: SECTOR_SHAPE.KR };
-  const us = { label: `미장 · 섹터 ETF ${SECTOR_SHAPE.US}`, rows: SECTOR_SHAPE.US };
-  return market === 'KR' ? [kr] : market === 'US' ? [us] : [kr, us];
-}
+/** C 시장 지도 생산 모양(분류표 섹터 12 — config/atlas_taxonomy.v1.json): 골격 행 수이자 섹터 목록 칸의 최소 높이(CLS 0). */
+export const MAP_SHAPE = { KR: 12, US: 12 } as const;

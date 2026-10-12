@@ -264,15 +264,14 @@ describe('ui.event_radar.v1', () => {
     const ids = env.data.top5;
     expect(ids).toEqual(['FIGURE:p-high', 'FIGURE:p-medium']);
     expect(env.data.items.some((e) => e.type === 'DISCLOSURE')).toBe(false);
-    const all = topRows(env.data.items, ids, 'all');
-    expect(all.map((e) => e.id)).toEqual(ids);
-    expect(topRows(env.data.items, ids, 'KR')).toEqual([]);
-    expect(topRows(env.data.items, ids, 'US')).toEqual([]);
-    // 인물 원문 2건(market null)은 국장·미장에서 빠진다 — 소리 없이가 아니라 "시장 미상 2건 — 통합에서 보임"(§15 화면 규칙).
-    expect(all.filter((e) => e.market === null).map((e) => e.id)).toEqual(['FIGURE:p-high', 'FIGURE:p-medium']);
-    expect(unknownMarketNote(unknownMarketCount(all, 'KR'))).toBe('시장 미상 2건 — 통합에서 보임');
-    expect(unknownMarketNote(unknownMarketCount(all, 'US'))).toBe('시장 미상 2건 — 통합에서 보임');
-    expect(unknownMarketCount(all, 'all')).toBe(0);
+    // 인물 원문 2건(market null)은 통합 탭이 없어진 뒤(2026-10-12) 두 탭 모두에 실리고 그 수를 알린다(§15 화면 규칙).
+    const kr = topRows(env.data.items, ids, 'KR');
+    const us = topRows(env.data.items, ids, 'US');
+    expect(kr.map((e) => e.id)).toEqual(ids);
+    expect(us.map((e) => e.id)).toEqual(ids);
+    expect(kr.filter((e) => e.market === null).map((e) => e.id)).toEqual(['FIGURE:p-high', 'FIGURE:p-medium']);
+    expect(unknownMarketNote(unknownMarketCount(kr))).toBe('시장 미상 2건 — 두 탭 모두에 실림');
+    expect(unknownMarketNote(unknownMarketCount(us))).toBe('시장 미상 2건 — 두 탭 모두에 실림');
   });
 
   it('top5 에 items 에 없는 id 가 오면 계약 불일치', () => {
@@ -289,7 +288,7 @@ describe('ui.event_radar.v1', () => {
     expect(parsed.data.items.some((e) => e.id === 'FIGURE:p-high')).toBe(false);
     expect(parsed.data.row_defects.map((d) => d.id)).toEqual(['FIGURE:p-high']);
     expect(parsed.data.top5).toEqual(env.data.top5);
-    expect(topRows(parsed.data.items, parsed.data.top5, 'all').map((e) => e.id)).not.toContain('FIGURE:p-high');
+    expect(topRows(parsed.data.items, parsed.data.top5, 'KR').map((e) => e.id)).not.toContain('FIGURE:p-high');
   });
 
   it('뉴스 = 해석 null + 사유 원문 · AI 메모는 4단 밖(제목 기반)', () => {

@@ -10,10 +10,8 @@
    * 다시 읽는 계기 = 그 시장 보유 목록·러너 원천 상태가 바뀔 때 + 5분마다(수집 캐시는 1시간 주기 · 러너 정지는 heartbeat 로 판정).
    */
   import { desk, requestRuntime } from '../../../data/client.svelte';
-  import type { IndexItem } from '../../../data/contracts';
   import type { HoldingEventsEnvelope } from '../../../data/holdingEvents';
   import { currentError, describeError, type FetchError } from '../../../data/protocol';
-  import { kstStamp, level } from '../../../format';
   import { now } from '../../../now.svelte';
   import type { BriefMarket } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
@@ -23,7 +21,7 @@
   import { decimalDirection, decimalText, moneyText } from '../../auto/view';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
   import { holdingEventsView, type HoldingEventsView } from '../holdingEvents';
-  import { combinedPnl, marketHoldings, type HoldMarket, type MarketHoldings } from '../holdings';
+  import { marketHoldings, type HoldMarket, type MarketHoldings } from '../holdings';
   import type { ZoneLine } from '../view';
   import Zone from '../Zone.svelte';
 
@@ -31,14 +29,12 @@
 
   const ID: ZoneId = 'G';
   const NAME: Record<HoldMarket, string> = { KR: '국장', US: '미장' };
-  const markets = $derived<HoldMarket[]>(market === 'all' ? ['KR', 'US'] : [market]);
+  const markets = $derived<HoldMarket[]>([market]);
   const topicOf = (m: HoldMarket) => (m === 'KR' ? desk.runtimeAutoKr : desk.runtimeAutoUs);
   const views = $derived<Record<HoldMarket, MarketHoldings | null>>({
     KR: marketHoldings('KR', desk.runtimeAutoKr.env),
     US: marketHoldings('US', desk.runtimeAutoUs.env),
   });
-  const fx = $derived<IndexItem | null>(desk.indexStrip.env?.data.items.find((it) => it.key === 'USDKRW') ?? null);
-  const total = $derived(combinedPnl(views.KR, views.US, fx));
 
   const meta = $derived.by((): ZoneLine | string => {
     const shown = markets.map((m) => views[m]);
@@ -95,12 +91,6 @@
   function openSymbol(m: HoldMarket, symbol: string | null) {
     if (symbol) overlays.open('drawer', { type: 'symbol', market: m, code: symbol });
   }
-
-  const fxTip = $derived(
-    fx && fx.value !== null
-      ? `표시용 환산 — 원/달러 ${level(fx.value)}${fx.as_of ? ` · ${kstStamp(fx.as_of, now.ms)}` : ''}${fx.status === 'STALE' ? ' · 지연' : ''} (지수 테이프 값, 판단에 쓰지 않음)`
-      : '표시용 환산 — 원/달러 값 없음',
-  );
 </script>
 
 <Zone id={ID} title={ZONES[ID].title} {meta} action={{ href: '/auto/portfolio', label: '포트폴리오 →' }}>
@@ -173,23 +163,6 @@
         {/if}
       </section>
     {/each}
-    {#if market === 'all'}
-      <section class="mkt total" aria-label="전체 평가 손익(표시용 환산)">
-        <header class="row-head">
-          <span class="mn">전체</span>
-          <span class="k" use:tip={fxTip}>원 환산 · 표시용</span>
-          {#if total.krw.value !== null}
-            {@const dir = total.krw.value > 0 ? 'up' : total.krw.value < 0 ? 'down' : 'flat'}
-            <span class="pnl tnum {dir}" class:dim={total.fxStale} use:tip={fxTip}>{moneyText(String(total.krw.value), 'KRW')}</span>
-            {#if total.fxStale}<Mark tone="warn" reason="원/달러 환율이 지연된 값 — {fxTip}" />{/if}
-          {:else if total.krw.reason === '보유 없음'}
-            <span class="none">보유 없음</span>
-          {:else}
-            <Mark tone="muted" text="없음" label="전체 평가 손익" reason={total.krw.reason} />
-          {/if}
-        </header>
-      </section>
-    {/if}
   </div>
 </Zone>
 

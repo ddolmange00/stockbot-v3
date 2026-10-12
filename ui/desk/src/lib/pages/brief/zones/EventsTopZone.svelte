@@ -34,8 +34,8 @@
   const topic = $derived(desk.eventRadar);
   const cal = $derived(desk.calendar);
   const rows = $derived(topic.env ? topRows(topic.env.data.items, topic.env.data.top5, market) : []);
-  /** 서버 top5 중 시장 선택으로 빠진 시장 미상 사건(인물 원문 등) — 소리 없이 빼지 않는다(§15 화면 규칙(검수 반영)). */
-  const unknown = $derived(topic.env ? unknownMarketNote(unknownMarketCount(topRows(topic.env.data.items, topic.env.data.top5, 'all'), market)) : null);
+  /** 실린 사건 중 시장 미상(인물 원문 등) — 두 탭 모두에 싣고 그 수를 밝힌다(§15 화면 규칙(검수 반영), 통합 제거 2026-10-12). */
+  const unknown = $derived(unknownMarketNote(unknownMarketCount(rows)));
   /** 오늘 = 서버 `today_kst` 만(브라우저 날짜로 대신하지 않는다). */
   const today = $derived(cal.env?.data.today_kst ?? null);
   const schedule = $derived(cal.env && today ? byMarket(todayRows(cal.env.data.rows, today), market) : []);

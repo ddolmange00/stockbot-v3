@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { parseMarketSession, type MarketSessionData, type MarketSessionRow } from '../../data/marketSession';
 import { fixtureTopic } from '../../fixtures/index';
 import { parseBriefMarket } from '../../router.svelte';
-import { DEFAULT_RULE, SESSION_RULES, ZONES, boardBasis, sectorGroups } from './board';
+import { DEFAULT_RULE, MAP_SHAPE, SESSION_RULES, ZONES, boardBasis, sessionMarket } from './board';
 
 type Loose = Record<string, any>;
 
@@ -30,10 +30,9 @@ describe('구획 정의 — 편집형 고정 배치(2026-09-24)', () => {
     }
   });
 
-  it('섹터 골격 묶음 — 통합은 국장·미장 둘, 시장 탭은 하나', () => {
-    expect(sectorGroups('all').map((g) => g.rows)).toEqual([25, 11]);
-    expect(sectorGroups('KR').map((g) => g.rows)).toEqual([25]);
-    expect(sectorGroups('US').map((g) => g.rows)).toEqual([11]);
+  it('C 칸 = 시장 지도(장중) — 퇴역한 국장 섹터 RS 대신, 골격은 분류표 섹터 12행', () => {
+    expect(ZONES.C).toEqual({ title: '시장 지도', model: 'ui.atlas_intraday.v1' });
+    expect(MAP_SHAPE).toEqual({ KR: 12, US: 12 });
   });
 });
 
@@ -96,9 +95,17 @@ describe('세션 선택은 백엔드 ui.market_session.v1 상태 원문으로만
 });
 
 describe('브리핑 시장 주소 ?m=', () => {
-  it('kr·us 만 시장, 없거나 모르는 값은 통합', () => {
+  it('kr·us 만 시장, 없거나 모르는 값(옛 all 포함)은 null — 세션이 고른다(통합 없음)', () => {
     expect(parseBriefMarket('kr')).toBe('KR');
     expect(parseBriefMarket('us')).toBe('US');
-    for (const v of [null, '', 'KR', 'all', 'jp']) expect(parseBriefMarket(v)).toBe('all');
+    for (const v of [null, '', 'KR', 'all', 'jp']) expect(parseBriefMarket(v)).toBeNull();
+  });
+
+  it('세션이 고르는 시장 — 국장 장전·정규·장후 = 국장, 야간 = 미장, 모름 = null', () => {
+    expect(sessionMarket({ key: 'kr_pre', rule: SESSION_RULES.kr_pre, why: '' })).toBe('KR');
+    expect(sessionMarket({ key: 'kr_regular', rule: SESSION_RULES.kr_regular, why: '' })).toBe('KR');
+    expect(sessionMarket({ key: 'kr_post', rule: SESSION_RULES.kr_post, why: '' })).toBe('KR');
+    expect(sessionMarket({ key: 'us_night', rule: SESSION_RULES.us_night, why: '' })).toBe('US');
+    expect(sessionMarket({ key: null, rule: DEFAULT_RULE, why: '' })).toBeNull();
   });
 });

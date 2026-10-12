@@ -58,7 +58,7 @@
     KR: '국장 — 통계청 보도계획 기준',
     US: '미장 — 컨센서스·nowcast 포함',
   };
-  const depth = $derived(market === 'all' ? `${DEPTH.KR} · ${DEPTH.US}` : DEPTH[market]);
+  const depth = $derived(DEPTH[market]);
 
   const topic = $derived(desk.calendar);
   /** 달력 머리 = 원천 구획 상태(§15 state), 원천 절이 없으면 봉투 생성 시각. */

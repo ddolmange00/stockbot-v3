@@ -37,6 +37,7 @@ import type {
   SectorGraphEnvelope,
 } from './atlas';
 import type { RotationEnvelope, RotationRequest } from './atlasRotation';
+import type { AtlasIntradayEnvelope } from './atlasIntraday';
 import type { MarketContextEnvelope } from './market_context';
 import type { MarketSessionEnvelope } from './marketSession';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeDetailEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
@@ -92,6 +93,9 @@ export const TOPICS = {
   /** §21.2 관계망 그래프 — 시장마다 한 문서(실데이터 원문 국장 311KB · 미장 847KB, br 89·228KB). */
   atlasGraphKr: { path: '/api/v1/atlas/graph?market=KR', schema: SCHEMA.sectorGraph, ws: 'atlas_graph_kr' },
   atlasGraphUs: { path: '/api/v1/atlas/graph?market=US', schema: SCHEMA.sectorGraph, ws: 'atlas_graph_us' },
+  /** 시장 지도 장중 등락 — 수집기 스윕(국장 60 s · 미장 90 s)이 움직일 때만 다시 받는다(국장 ≈ 2,700 종목 행). */
+  atlasIntradayKr: { path: '/api/v1/atlas/intraday?market=KR', schema: SCHEMA.atlasIntraday, ws: 'atlas_intraday_kr' },
+  atlasIntradayUs: { path: '/api/v1/atlas/intraday?market=US', schema: SCHEMA.atlasIntraday, ws: 'atlas_intraday_us' },
 } as const satisfies Record<string, { path: string; schema: SchemaName; ws: string | null }>;
 
 /** 브리핑 페이지 주제(§15) — 네 서브탭이 같이 쓴다(오늘 보드 합계 전송 ≈ 31KB). */
@@ -111,7 +115,17 @@ export const STAGE6_TOPICS = ['account', 'systemData', 'systemLogs'] as const;
 export type Stage6TopicId = (typeof STAGE6_TOPICS)[number];
 
 /** §21 지도·자료실 주제 — 지도·자료실 페이지(와 P-13)가 열려 있는 동안만 받는다(지도는 보고 있는 시장 하나만). */
-export const ATLAS_TOPICS = ['atlasMapKr', 'atlasMapUs', 'atlasKnowledge', 'atlasLibrary', 'atlasSectors', 'atlasGraphKr', 'atlasGraphUs'] as const;
+export const ATLAS_TOPICS = [
+  'atlasMapKr',
+  'atlasMapUs',
+  'atlasKnowledge',
+  'atlasLibrary',
+  'atlasSectors',
+  'atlasGraphKr',
+  'atlasGraphUs',
+  'atlasIntradayKr',
+  'atlasIntradayUs',
+] as const;
 export type AtlasTopicId = (typeof ATLAS_TOPICS)[number];
 
 /** 요구가 있을 때만 받는 주제(셸 주제는 늘 받는다). */
@@ -181,6 +195,8 @@ export interface TopicEnvelopes {
   atlasSectors: SectorTreeEnvelope;
   atlasGraphKr: SectorGraphEnvelope;
   atlasGraphUs: SectorGraphEnvelope;
+  atlasIntradayKr: AtlasIntradayEnvelope;
+  atlasIntradayUs: AtlasIntradayEnvelope;
 }
 
 export type FetchErrorKind = 'network' | 'timeout' | 'http' | 'not_found' | 'contract' | 'parse' | 'worker';
@@ -366,6 +382,8 @@ export type FromWorker =
   | { t: 'atlasSectors'; state: TopicWire<SectorTreeEnvelope> }
   | { t: 'atlasGraphKr'; state: TopicWire<SectorGraphEnvelope> }
   | { t: 'atlasGraphUs'; state: TopicWire<SectorGraphEnvelope> }
+  | { t: 'atlasIntradayKr'; state: TopicWire<AtlasIntradayEnvelope> }
+  | { t: 'atlasIntradayUs'; state: TopicWire<AtlasIntradayEnvelope> }
   | { t: 'dictionary'; state: TopicWire<DictionaryMeta> }
   | { t: 'ws'; state: WsState }
   | { t: 'search'; id: number; outcome: SearchOutcome }

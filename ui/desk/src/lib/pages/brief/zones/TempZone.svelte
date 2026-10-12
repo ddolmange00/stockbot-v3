@@ -74,7 +74,7 @@
 
   const rows = $derived.by((): Row[] => {
     const items = strip.env?.data.items ?? [];
-    const markets: ('KR' | 'US')[] = market === 'all' ? ['KR', 'US'] : [market];
+    const markets: ('KR' | 'US')[] = [market];
     return markets.map((m) => {
       const mine = items.filter((it) => it.market === m);
       const keys = new Set(mine.map((it) => it.key));

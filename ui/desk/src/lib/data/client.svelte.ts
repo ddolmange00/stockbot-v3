@@ -5,6 +5,7 @@
 import { untrack } from 'svelte';
 import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
 import type { RotationRequest } from './atlasRotation';
+import type { AtlasIntradayEnvelope } from './atlasIntraday';
 import type { FieldRequest, KnowledgeEnvelope, MarketMapEnvelope, RelationsRequest, ReportLibraryEnvelope, SectorGraphEnvelope, SectorTreeEnvelope } from './atlas';
 import type { MarketContextEnvelope } from './market_context';
 import type { MarketSessionEnvelope } from './marketSession';
@@ -95,6 +96,8 @@ class DeskData {
   atlasSectors = $state.raw<TopicState<SectorTreeEnvelope>>(IDLE);
   atlasGraphKr = $state.raw<TopicState<SectorGraphEnvelope>>(IDLE);
   atlasGraphUs = $state.raw<TopicState<SectorGraphEnvelope>>(IDLE);
+  atlasIntradayKr = $state.raw<TopicState<AtlasIntradayEnvelope>>(IDLE);
+  atlasIntradayUs = $state.raw<TopicState<AtlasIntradayEnvelope>>(IDLE);
   ws = $state.raw<WsState>({
     status: 'idle',
     seq: null,
@@ -237,6 +240,12 @@ function handle(message: FromWorker): void {
     case 'atlasGraphUs':
       desk.atlasGraphUs = mergeTopic(desk.atlasGraphUs, message.state);
       break;
+    case 'atlasIntradayKr':
+      desk.atlasIntradayKr = mergeTopic(desk.atlasIntradayKr, message.state);
+      break;
+    case 'atlasIntradayUs':
+      desk.atlasIntradayUs = mergeTopic(desk.atlasIntradayUs, message.state);
+      break;
     case 'relations': {
       const resolve = relationsWaiters.get(message.id);
       if (resolve) {
@@ -377,6 +386,8 @@ function workerFailed(reason: string): void {
   desk.atlasSectors = { kind: 'error', env: desk.atlasSectors.env, error, at, retryAt: null };
   desk.atlasGraphKr = { kind: 'error', env: desk.atlasGraphKr.env, error, at, retryAt: null };
   desk.atlasGraphUs = { kind: 'error', env: desk.atlasGraphUs.env, error, at, retryAt: null };
+  desk.atlasIntradayKr = { kind: 'error', env: desk.atlasIntradayKr.env, error, at, retryAt: null };
+  desk.atlasIntradayUs = { kind: 'error', env: desk.atlasIntradayUs.env, error, at, retryAt: null };
   for (const resolve of searchWaiters.values()) resolve({ kind: 'error', error });
   searchWaiters.clear();
   for (const resolve of lookupWaiters.values()) resolve({ ref: null, dictionary: 'unavailable' });

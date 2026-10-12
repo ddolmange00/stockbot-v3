@@ -82,25 +82,33 @@ export function generatedLine(generatedAt: string, nowMs: number, extra: string 
   return { tone: 'ok', text, tip: text };
 }
 
+/** 생산자가 시장을 말하지 않은 행(`market: null`, `markets` 없음). */
+function marketUnknown(r: { market: string | null; markets?: readonly string[] }): boolean {
+  return r.market === null && (r.markets ?? []).length === 0;
+}
+
+/** 국장·미장 밖 시장의 행(예: 달력의 `EUR` — ECB 금리 결정). */
+function otherMarket(r: { market: string | null }): boolean {
+  return r.market !== null && r.market !== 'KR' && r.market !== 'US';
+}
+
 /**
- * [통합·국장·미장] 거르기 — 행의 `market`, 또는 생산자가 선언한 `markets`(§24 인물 = 발신처 등록부 — 두 시장이면 두 탭 모두)로만
- * (통합 = 그대로). 화면이 시장을 추측하지 않는다.
+ * [국장·미장] 거르기 — 행의 `market`, 또는 생산자가 선언한 `markets`(§24 인물 = 발신처 등록부 — 두 시장이면 두 탭 모두)로만.
+ * 화면이 시장을 추측하지 않는다. 통합 탭이 없어진 뒤(2026-10-12) 숨길 곳이 없는 두 종류는 두 탭 모두에 싣는다:
+ * 시장을 말하지 않은 행(그 수를 [`unknownMarketNote`] 로 밝힌다)과 국장·미장 밖 시장의 행(행의 시장 표기 그대로 — 해외 지표).
  */
 export function byMarket<T extends { market: string | null; markets?: readonly string[] }>(rows: readonly T[], market: BriefMarket): T[] {
-  return market === 'all' ? [...rows] : rows.filter((r) => r.market === market || (r.markets ?? []).includes(market));
+  return rows.filter((r) => r.market === market || (r.markets ?? []).includes(market) || marketUnknown(r) || otherMarket(r));
 }
 
-/**
- * 국장·미장으로 거를 때 빠지는 "시장 미상"(`market: null`) 행 수 — 소리 없이 빼지 않고 "시장 미상 〈n〉건 — 통합에서 보임"으로
- * 알린다(§15 화면 규칙(검수 반영)). 통합이면 0.
- */
-export function unknownMarketCount<T extends { market: string | null; markets?: readonly string[] }>(rows: readonly T[], market: BriefMarket): number {
-  return market === 'all' ? 0 : rows.filter((r) => r.market === null && (r.markets ?? []).length === 0).length;
+/** 이 탭에 실린 "시장 미상" 행 수(§15 화면 규칙(검수 반영) — 소리 없이 섞지 않는다). */
+export function unknownMarketCount<T extends { market: string | null; markets?: readonly string[] }>(rows: readonly T[]): number {
+  return rows.filter(marketUnknown).length;
 }
 
-/** "시장 미상 〈n〉건 — 통합에서 보임"(n = 0 이면 null). */
+/** "시장 미상 〈n〉건 — 두 탭 모두에 실림"(n = 0 이면 null). */
 export function unknownMarketNote(n: number): string | null {
-  return n > 0 ? `시장 미상 ${n}건 — 통합에서 보임` : null;
+  return n > 0 ? `시장 미상 ${n}건 — 두 탭 모두에 실림` : null;
 }
 
 /**

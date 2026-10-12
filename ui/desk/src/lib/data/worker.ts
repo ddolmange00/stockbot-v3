@@ -13,6 +13,7 @@
  * - FIXTURE 모드는 개발 빌드(import.meta.env.DEV)에서만 — 운영 번들에는 예제 코드가 들어가지 않고, 네트워크 실패를
  *   예제로 대체하는 경로도 없다.
  */
+import { parseAtlasIntraday } from './atlasIntraday';
 import { parseLiveError, parseLiveMessage } from './live';
 import { parseDiscover, parseScreener, parseWatchlist } from './discover';
 import {
@@ -143,6 +144,8 @@ const PARSERS: { [K in TopicId]: (raw: unknown) => TopicEnvelopes[K] } = {
   atlasSectors: parseSectorTree,
   atlasGraphKr: parseSectorGraph,
   atlasGraphUs: parseSectorGraph,
+  atlasIntradayKr: parseAtlasIntraday,
+  atlasIntradayUs: parseAtlasIntraday,
 };
 
 /** 지금 페이지가 요구하는 주제(§15 브리핑 · §16 러너 원천). */

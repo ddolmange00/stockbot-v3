@@ -102,17 +102,16 @@ describe('보유(G) — 러너 원천 그대로, 없는 손익을 0 으로 만�
 });
 
 describe('보드 배치 — 수급은 국장 탭에서만', () => {
-  it('통합·미장 탭에는 수급 영역이 없고, 국장 탭은 시장 바로 뒤(한 줄)', () => {
-    expect(boardAreas('all')).not.toContain('flows');
+  it('미장 탭에는 수급 영역이 없고, 국장 탭은 시장 바로 뒤(한 줄)', () => {
     expect(boardAreas('US')).not.toContain('flows');
     const kr = boardAreas('KR');
     expect(kr.indexOf('flows')).toBe(kr.indexOf('market') + 1);
     expect(kr).toContain('night');
-    expect(boardAreas('all')).not.toContain('night');
+    expect(boardAreas('US')).not.toContain('night');
   });
 
   it('봇 칸은 없고, 세션 요약 옆은 보유', () => {
-    for (const m of ['all', 'KR', 'US'] as const) expect(boardAreas(m).slice(0, 2)).toEqual(['summary', 'side']);
+    for (const m of ['KR', 'US'] as const) expect(boardAreas(m).slice(0, 2)).toEqual(['summary', 'side']);
   });
 });
 
@@ -125,15 +124,15 @@ describe('일정 달력(E) — 종류별 점 · 날짜 팝업', () => {
     expect(monthDots(calendar().rows, '2026-10', 'US').size).toBe(0);
   });
 
-  it('한 날에 종류가 여럿이면 점도 여럿(지표 → 실적 순) · 통합은 기타국 지표도 센다', () => {
-    const sep = monthDots(calendar().rows, '2026-09', 'all');
+  it('한 날에 종류가 여럿이면 점도 여럿(지표 → 실적 순) · 국장·미장 밖 지표(ECB)는 두 탭 모두에 센다', () => {
+    const sep = monthDots(calendar().rows, '2026-09', 'US');
     expect(sep.get('2026-09-24')).toEqual({ kinds: ['MACRO', 'EARNINGS'], counts: { MACRO: 2, EARNINGS: 1 }, total: 3 });
     expect(dayDotsLabel('2026-09-24', sep.get('2026-09-24'))).toBe('9월 24일 · 지표발표 2 · 실적발표 1');
     expect(dayDotsLabel('2026-09-01', undefined)).toBe('9월 1일 · 일정 없음');
   });
 
   it('날짜 팝업 = 그 날 행(서버 순서) "〈이름〉 실적발표 · 〈지표〉 지표발표"', () => {
-    const items = dayItems(calendar().rows, '2026-10-08', 'all');
+    const items = dayItems(calendar().rows, '2026-10-08', 'KR');
     expect(items.map(dayItemLine)).toEqual(['삼성전자 실적발표']);
     expect(dayItems(calendar().rows, '2026-10-08', 'US')).toEqual([]);
     expect(DOT_LABEL.MACRO).toBe('지표발표');
