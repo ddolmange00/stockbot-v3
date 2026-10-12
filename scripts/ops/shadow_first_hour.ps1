@@ -419,6 +419,39 @@ $v13 = if (-not $pollTask) { $FAIL }
        else { $UNKNOWN }
 Add-Row '13' '공시 폴 KR' $v13 $m13 'h 뒤 Ready/Running · 실행마다 exit 0 · lake events KR source=dart_list_poll 에 h 뒤 행. 실행 0회면 미확인. 대상 0이면 DART 호출 없이 0행이라(설계) 행이 없으면 미확인 — 오늘 호출 수로 구분'
 
+# ── 14. 분봉 백필 (46 2026-10-13: SB-43b 원주가 대조 거부 = exit 4 를 실패와 구분) ─────────
+# scripts/ops/backfill_minute_bars.py 는 1회성 작업으로 돈다(데이터 작업 목록 밖). 시장마다 최근 24시간 안의 마지막 로그
+# <data>\state\logs\backfill_minute\<M>-<날짜>.log 의 마지막 'done exit=N {요약}' 줄을 읽는다. exit 4 = 부분(EXIT_PARTIAL)이라
+# 기준 불일치만으로 4 가 났는지는 요약(basis_mismatch 수와 그 밖의 부분 사유 수)으로 가린다.
+
+$bfDir = Join-Path $RepoData 'state\logs\backfill_minute'
+$bfParts = @(); $bfBad = 0; $bfRefused = 0; $bfSeen = 0
+foreach ($m in @('KR', 'US')) {
+    $f = Get-ChildItem -LiteralPath $bfDir -Filter "$m-*.log" -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -gt (Get-Date).AddHours(-24) } | Sort-Object LastWriteTime | Select-Object -Last 1
+    if (-not $f) { $bfParts += "$m 최근 24시간 실행 없음"; continue }
+    $done = Select-String -LiteralPath $f.FullName -Pattern '\[backfill_minute\] done exit=(\d+) (\{.*\})\s*$' -Encoding UTF8 | Select-Object -Last 1
+    if (-not $done) { $bfParts += "$m $($f.Name) 끝 줄 없음(실행 중이거나 중단)"; continue }
+    $bfSeen++
+    $code = [int]$done.Matches[0].Groups[1].Value
+    $sum = $null; try { $sum = $done.Matches[0].Groups[2].Value | ConvertFrom-Json } catch { }
+    $bm = if ($sum -and $null -ne $sum.basis_mismatch) { [int]$sum.basis_mismatch } else { 0 }
+    $other = 0
+    if ($sum) {
+        foreach ($k in @('incomplete', 'incomplete_extended', 'empty')) { if ($null -ne $sum.$k) { $other += [int]$sum.$k } }
+        if ($sum.left) { $other += @($sum.left).Count }
+        if ($sum.unsupported) { $other += @($sum.unsupported).Count }
+    }
+    $first = if ($sum -and $sum.basis_mismatch_first) { ' (' + ((@($sum.basis_mismatch_first) | Select-Object -First 2) -join '; ') + ')' } else { '' }
+    $what = if ($code -eq 0) { '정상' }
+            elseif ($code -eq 4 -and $bm -gt 0 -and $other -eq 0) { $bfRefused++; '거부(기준 불일치, 데이터는 쓰지 않음)' }
+            elseif ($code -eq 4) { $bfBad++; '부분(결손·빈 응답 등)' }
+            else { $bfBad++; '실패' }
+    $bfParts += "$m exit $code $what · basis_mismatch $bm$first · 그 밖 부분 $other · $($f.Name)"
+}
+$v14 = if ($bfBad -gt 0) { $FAIL } elseif ($bfSeen -eq 0 -or $bfRefused -gt 0) { $UNKNOWN } else { $PASS }
+Add-Row '14' '분봉 백필' $v14 ($bfParts -join ' · ') 'exit 0 = 합격 · exit 4 가 기준 불일치(basis_mismatch)만이면 거부 = 미확인(그 종목·날은 쓰지 않음, 원주가 보정은 repair_minute_basis.py) · 그 밖 exit 4·2·3 = 불합격 · 실행 없음 = 미확인'
+
 # ── output ───────────────────────────────────────────────────────────────────
 
 $now = Get-Date
