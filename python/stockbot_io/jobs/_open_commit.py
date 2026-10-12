@@ -390,6 +390,67 @@ def merge_volume_profile_rows(existing, rows):
     return merged, added, notes
 
 
+#: `regular_session_values` 의 논리 사실 — 같은 작성기·시장·티커·세션(`stock_domain::canonical`
+#: `regular_session_value_logical_key`).
+REGULAR_SESSION_LOGICAL = ("source_id", "market", "instrument_id", "session_date")
+#: 비교하는 값 칸 — 다르면 다음 revision(분봉 정정·작성 규칙 판 올림).
+REGULAR_SESSION_VALUES = (
+    "regular_volume", "regular_value", "value_scale", "derivation", "daily_volume", "parts_gap",
+    "regular_minutes", "extended_minutes", "rule",
+)
+
+
+def regular_session_value_id(row: Mapping[str, Any]) -> str:
+    """불변 행 id = ``작성기:시장:티커:세션:revision`` (`stock_domain::canonical::regular_session_value_id`)."""
+    return (
+        f"{row['source_id']}:{row['market']}:{row['instrument_id']}:{row['session_date']}"
+        f":{row['revision']}"
+    )
+
+
+def merge_regular_session_value_rows(existing, rows):
+    """정규장 하루(커널 거래량): 같은 값 = 재관측(첫 작성 유지), 다른 값 = 다음 revision(나중 작성, ``supersedes``).
+    더 이른 작성이 뒤늦게 오면 쓰지 않고 사유만(`merge_daily_value_rows` 와 같은 이유)."""
+    merged = [dict(row) for row in existing]
+    latest: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in merged:
+        key = tuple(row[c] for c in REGULAR_SESSION_LOGICAL)
+        if key not in latest or row["revision"] > latest[key]["revision"]:
+            latest[key] = row
+    added: list[dict[str, Any]] = []
+    reobserved = revised = held = 0
+    ordered = sorted(rows, key=lambda r: (r["available_at_ns"], r["instrument_id"], r["session_date"]))
+    for source in ordered:
+        key = tuple(source[c] for c in REGULAR_SESSION_LOGICAL)
+        previous = latest.get(key)
+        row = dict(source)
+        row["revision"] = 0
+        row["supersedes"] = None
+        if previous is not None:
+            if all(previous[c] == row[c] for c in REGULAR_SESSION_VALUES):
+                reobserved += 1
+                continue
+            if row["available_at_ns"] < previous["available_at_ns"]:
+                held += 1
+                continue
+            row["revision"] = int(previous["revision"]) + 1
+            row["supersedes"] = previous["row_id"]
+            revised += 1
+        row["row_id"] = regular_session_value_id(row)
+        merged.append(row)
+        added.append(row)
+        latest[key] = row
+    merged.sort(key=lambda r: (r["instrument_id"], r["session_date"], r["revision"]))
+    notes = []
+    if reobserved:
+        notes.append(f"재관측 정규장 하루 {reobserved}건 — 같은 값, 첫 작성 유지")
+    if revised:
+        notes.append(f"정정 revision {revised}건(나중 작성의 다른 값)")
+    if held:
+        notes.append(f"더 이른 작성이 뒤늦게 옴 {held}건 — revision 순서를 지키려 쓰지 않음")
+    return merged, added, notes
+
+
 MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
     "events": merge_event_rows,
     "relations": merge_relation_rows,
@@ -398,6 +459,7 @@ MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
     "daily_values": merge_daily_value_rows,
     "investor_flows": merge_investor_flow_rows,
     "volume_profiles": merge_volume_profile_rows,
+    "regular_session_values": merge_regular_session_value_rows,
 }
 
 

@@ -833,6 +833,41 @@ fn bars_minute_volume<'py>(
     Ok(out)
 }
 
+/// The KR kernels' volume of one instrument-day (`stock_data::volume_basis::kr_kernel_day`, rule
+/// `KR_KERNEL_DAY_RULE`): `session_iso`'s daily-bar volume (`None` before the bar is committed — the evening write) and the day's minute parts as
+/// [`bars_minute_volume`] states them (`regular`, `after`; `None` = not known). A dict
+/// `{"volume", "derivation", "gap", "rule"}`, or `None` when the day's regular volume is unknown —
+/// the writer then writes no row (`regular_session_values.v1`).
+#[pyfunction]
+#[pyo3(signature = (session_iso, daily_volume=None, regular=None, after=None))]
+fn kr_kernel_day<'py>(
+    py: Python<'py>,
+    session_iso: &str,
+    daily_volume: Option<i64>,
+    regular: Option<i64>,
+    after: Option<i64>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    use stock_data::volume_basis::{DayVolume, KR_KERNEL_DAY_RULE, kr_kernel_day};
+    let session = chrono::NaiveDate::parse_from_str(session_iso, "%Y-%m-%d")
+        .map_err(|err| PyValueError::new_err(format!("session_iso {session_iso:?}: {err}")))?;
+    let minutes = DayVolume {
+        regular,
+        pre: None,
+        after,
+        regular_minutes: 0,
+        extended_minutes: 0,
+    };
+    let Some(day) = kr_kernel_day(session, daily_volume, Some(&minutes)) else {
+        return Ok(None);
+    };
+    let out = PyDict::new(py);
+    out.set_item("volume", day.volume)?;
+    out.set_item("derivation", day.source.code())?;
+    out.set_item("gap", day.gap)?;
+    out.set_item("rule", KR_KERNEL_DAY_RULE)?;
+    Ok(Some(out))
+}
+
 /// One read partition's rows and its `NO_TRADE` instruments.
 struct VolumePart<'a> {
     rows: Vec<stock_data::volume_basis::MinuteVolumeRow<'a>>,
@@ -1367,6 +1402,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bars_turnover_ranking, m)?)?;
     m.add_function(wrap_pyfunction!(bars_instruments, m)?)?;
     m.add_function(wrap_pyfunction!(bars_minute_volume, m)?)?;
+    m.add_function(wrap_pyfunction!(kr_kernel_day, m)?)?;
     m.add_function(wrap_pyfunction!(bars_last_ts_of_other_sources, m)?)?;
     m.add_function(wrap_pyfunction!(bars_first_ts_of_other_sources, m)?)?;
     m.add_function(wrap_pyfunction!(bars_sources, m)?)?;

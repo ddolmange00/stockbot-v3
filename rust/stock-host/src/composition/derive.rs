@@ -21,7 +21,7 @@
 //! | `FEATURE.atr_14` | value `atr_14` | each completed `D1` bar: `wilder_atr(D1, 14)` over the store's `D1` lane on its price basis ("The price basis") |
 //! | `FEATURE.avg_volume_20` | value `avg_volume(D1, 20)` on the same lane | each completed `D1` bar |
 //! | `STRUCTURE.BREAKOUT` | values `breakout_level`, `base_low` (only when the detection has one), `detected_at_ns`; code `breakout_detector`; flag `breakout_detected` | each completed `D1` bar, once the lane holds [`BREAKOUT_WARMUP`] bars |
-//! | `STRUCTURE.SETUPS` | flag `setups_judged`, value `setups_as_of`; judged: per candidate-shaped pair `<id>` (`setups::fact_id`) values `<id>__entry`, `<id>__invalidation`, `<id>__detected_at_ns`, flags `<id>__fired`, `<id>__bucket_ready`, `<id>__proximity_ok`; not judged: code `setups_unjudged` | each completed `D1` bar, once the store holds [`SETUPS_WARMUP`] of the instrument's daily bars |
+//! | `STRUCTURE.SETUPS` | flag `setups_judged`, value `setups_as_of`; judged: per candidate-shaped pair `<id>` (`setups::fact_id`) values `<id>__entry`, `<id>__invalidation`, `<id>__detected_at_ns`, flags `<id>__fired`, `<id>__bucket_ready`, `<id>__proximity_ok`; not judged: code `setups_unjudged` (`PRICE_BREAK_OR_GAP_IN_WINDOW` · `REGULAR_VOLUME_UNKNOWN`) | each completed `D1` bar, once the store holds [`SETUPS_WARMUP`] of the instrument's daily bars |
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
 //! | `STRUCTURE.CONFLUENCE` | value `conf_anchor`; per band below the anchor, nearest first, `sup<k>_lo`, `sup<k>_hi`, `sup<k>_strength`, `sup<k>_evidence_n`, codes `sup<k>_state`, `sup<k>_tfs`, `sup<k>_kinds` (k = 1..[`CONF_BANDS_PER_SIDE`]); the same `res<k>_*` above it and `in_*` for the strongest band holding it; codes `conf_width`, `conf_rule`, `conf_sources`, `vp_evidence` | each completed `D1` bar, and again with the `H1` and `M15` zones on each completed `M15` or `H1` bar |
 //! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `rvol_baseline_basis`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
@@ -93,6 +93,23 @@
 //!   facts do — and else the window's gaps; on a lane read as stored also
 //!   every KR close outside the price limit — the cuts the lake's view of such
 //!   a lane makes — and no US close (a flag there, never a cut).
+//!   The scan reads the kernels' daily volume (owner decision 2026-10-12,
+//!   `regular_session_values.v1`): each KR session from the KRX after-market's
+//!   first (2026-09-14, from which the daily bar counts the 16:00–20:00
+//!   after-market) at its regular-session volume as knowable at the view
+//!   (`stock_lake::regular_session_values`, admission = ingestion + 15 min),
+//!   substituted in the stored bars before the price basis is applied — the
+//!   lake's order (`stock_analysis::bars::apply_regular_volume`, then its
+//!   view), so a split divides the regular volume as it divides any. A window
+//!   that is one segment but reads a session whose day is unknown publishes
+//!   `setups_judged` false with `REGULAR_VOLUME_UNKNOWN` (the break is named
+//!   first, as the lake orders them) — never judged at the daily volume. The
+//!   fact's availability includes those days' admission and its input digest
+//!   their session, volume and derivation (not the row's revision: the
+//!   morning's restatement of the evening's volume is no new input). The other
+//!   daily facts — the mean volume, the breakout's volume ratio and the zones
+//!   that take its detections — still read the official daily volume
+//!   (after-market included); moving them is a later item.
 //! * **Zones.** `key_levels::build_key_levels` over the lane ending at `D`,
 //!   the completed weeks before `D`'s own week (the legacy drops the latest
 //!   week), the day's close, `ATR(14)` and the day's detections; the
@@ -311,6 +328,9 @@ use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Money, Price, RoundMode};
 use stock_domain::quality::Quality;
+use stock_lake::regular_session_values::{
+    RegularSessionDay, RegularSessionValueBook, krx_after_market_first_session,
+};
 use stock_provider::orchestrator::health::worse_of;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::accumulate::tranche::AccPlan;
@@ -396,6 +416,10 @@ pub const SETUPS_UNJUDGED: &str = "setups_unjudged";
 /// rule — a price break or a calendar gap over `DEFAULT_GAP_DAYS` inside it
 /// (`stock_analysis::scan_setups`, `price_break_or_gap_in_window`).
 pub const PRICE_BREAK_OR_GAP_IN_WINDOW: &str = "PRICE_BREAK_OR_GAP_IN_WINDOW";
+/// [`SETUPS_UNJUDGED`]: the scan's window reads a KR session whose regular-session volume is
+/// unknown at the view (`regular_session_values.v1`, owner decision 2026-10-12) — the lake's
+/// `regular_volume_unknown` (`stock_analysis::scan_setups`). Never judged at the daily volume.
+pub const REGULAR_VOLUME_UNKNOWN: &str = "REGULAR_VOLUME_UNKNOWN";
 /// `STRUCTURE.SETUPS` value: the judged session, `YYYYMMDD` (scale 0).
 pub const SETUPS_AS_OF: &str = "setups_as_of";
 /// `STRUCTURE.SETUPS` per-pair value: the entry line `E` (price units on the
@@ -707,6 +731,9 @@ pub struct Derivation {
     /// What each instrument's session is measured against, by instrument and
     /// session date ([`Derivation::set_session_inputs`]).
     inputs: BTreeMap<(String, chrono::NaiveDate), SessionInputs>,
+    /// The KR setups' regular-session days (module doc, "Setups";
+    /// [`Derivation::with_regular_session_values`]).
+    regular: RegularSessionValueBook,
 }
 
 impl core::fmt::Debug for Derivation {
@@ -775,8 +802,10 @@ struct Daily {
     /// Dependency versions of the whole daily and weekly lanes, not just their
     /// tails, and of the price basis of a lane a ledger row reaches
     /// (`PriceBasisBook::stamp`; 0 for one no row reaches), and the factor the
-    /// lane was carried forward by this session (LIVE-12 4/4; 0 for none).
-    key: (u64, u64, u64, u64),
+    /// lane was carried forward by this session (LIVE-12 4/4; 0 for none), and
+    /// the KR regular-session days knowable at the view
+    /// (`RegularSessionValueBook::stamp`; 0 off KR or without setups).
+    key: (u64, u64, u64, u64, u64),
     provenance: BarProvenance,
     /// D1 and prior-W1 identities that produced the cached levels.
     zone_inputs: [u8; 32],
@@ -1013,7 +1042,26 @@ impl Derivation {
             schedule: TrancheSchedule::default(),
             regime: MarketRegime::default(),
             inputs: BTreeMap::new(),
+            regular: RegularSessionValueBook::default(),
         })
+    }
+
+    /// Names the canonical lake the KR setups' regular-session days are read from
+    /// (`regular_session_values.v1`, module doc "Setups"), nothing read yet
+    /// ([`Derivation::refresh_regular_session_values`]). Without one every KR session from the
+    /// KRX after-market's first is unknown: no KR window that reads one is judged.
+    pub fn with_regular_session_values(mut self, lake_root: Option<PathBuf>) -> Self {
+        self.regular = RegularSessionValueBook::from_lake(lake_root);
+        self
+    }
+
+    /// Reads again the KR `regular_session_values` partitions whose committed generation moved;
+    /// the partitions read, each with its generation. `Err` names what could not be read; what
+    /// was read stays.
+    pub fn refresh_regular_session_values(
+        &mut self,
+    ) -> std::result::Result<Vec<(String, u64)>, String> {
+        self.regular.refresh(&[MarketId::Kr])
     }
 
     /// Sets what `instrument`'s `session` of `market` is measured against
@@ -1139,6 +1187,58 @@ impl Derivation {
         }
         self.grade = HiddenGemGrade::new(dir);
         Ok(self)
+    }
+
+    /// `stored` (a KR lane's completed daily bars) on the kernels' daily volume as knowable at
+    /// `cutoff_ns` (module doc, "Setups"): `None` for another market or a lane with no session
+    /// from the KRX after-market's first on, which the kernels read as stored.
+    fn kernel_volumes(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        stored: &[Bar],
+        cutoff_ns: i64,
+    ) -> Result<Option<KernelVolumes>> {
+        if market != MarketId::Kr {
+            return Ok(None);
+        }
+        let first = krx_after_market_first_session();
+        let from = stored.partition_point(|bar| local_date(market, bar.ts_ns()) < first);
+        if from == stored.len() {
+            return Ok(None);
+        }
+        let mut kernel = KernelVolumes {
+            bars: stored.to_vec(),
+            days: vec![None; stored.len()],
+            unknown: vec![false; stored.len()],
+        };
+        for (index, bar) in stored.iter().enumerate().skip(from) {
+            let session = local_date(market, bar.ts_ns());
+            let Some(day) = self
+                .regular
+                .day(MarketId::Kr, instrument, session, cutoff_ns)
+            else {
+                kernel.unknown[index] = true;
+                continue;
+            };
+            kernel.bars[index] = Bar::with_turnover(
+                bar.ts_ns(),
+                bar.open(),
+                bar.high(),
+                bar.low(),
+                bar.close(),
+                day.volume,
+                bar.turnover(),
+            )
+            .map_err(|error| {
+                contract(format!(
+                    "{instrument} {session}: the regular-session volume {}: {error}",
+                    day.volume
+                ))
+            })?;
+            kernel.days[index] = Some(day);
+        }
+        Ok(Some(kernel))
     }
 
     /// Reads the `acc_inputs.v1` files not read yet, found at `now_ns`.
@@ -1589,6 +1689,11 @@ impl Derivation {
                 0
             },
             forward.map_or(0, forward_key),
+            if market == MarketId::Kr && self.route(market, SETUPS).is_some() {
+                self.regular.stamp(MarketId::Kr, view.decision_at_ns)
+            } else {
+                0
+            },
         );
         if state.daily.as_ref().is_some_and(|daily| daily.key == key)
             || provenance.ingested_at_ns > view.decision_at_ns
@@ -1694,43 +1799,84 @@ impl Derivation {
             // The lake's window (module doc, "Setups"): the last min(N, 310) of
             // the N stored bars, whatever the view cut.
             let first = end - end.min(SETUPS_WINDOW);
+            // The kernels' daily volume (module doc, "Setups"): the stored bars with each KR
+            // session's regular-session volume, put on the price basis as the stored lane is.
+            let kernel = self.kernel_volumes(market, instrument, stored, view.decision_at_ns)?;
+            let mut kernel_lane = None;
+            if let Some(kernel) = &kernel {
+                let mut on_basis = DailyLane::of(
+                    &kernel.bars,
+                    reached.then(|| {
+                        basis.series(
+                            market,
+                            instrument,
+                            &kernel.bars,
+                            Some(calendar),
+                            view.decision_at_ns,
+                        )
+                    }),
+                );
+                if let Some(multiplier) = forward {
+                    on_basis.carry_forward(multiplier, local_date(market, view.decision_at_ns))?;
+                }
+                kernel_lane = Some(on_basis);
+            }
+            // The view cuts on prices and dates alone, so the volumes leave its cuts where the
+            // stored lane's are; a lane they would move is read as unknown, never judged.
+            let aligned = kernel_lane
+                .as_ref()
+                .is_none_or(|on| on.from == daily.from && on.bars.len() == daily.bars.len());
+            let (read, read_stored): (&DailyLane, &[Bar]) = match (&kernel, &kernel_lane) {
+                (Some(kernel), Some(on_basis)) if aligned => (on_basis, &kernel.bars),
+                _ => (&daily, stored),
+            };
+            let read_lane: &[Bar] = &read.bars;
             let (from, window) = if daily.from <= first {
                 // After the view's last cut: the window's own clocks, quality
                 // and input lineage, as the mean volume's are its 20 bars'.
-                (first, Some(&lane[first - daily.from..]))
+                (first, Some(&read_lane[first - daily.from..]))
             } else {
                 // The last cut falls inside it: a break in the window, read off
                 // the lane after the cut, as the other daily facts are.
                 (daily.from, None)
             };
+            let unknown = !aligned || kernel.as_ref().is_some_and(|k| k.unknown_from(from));
             let inputs = bars
                 .input_window(instrument, Timeframe::D1, from..end)
                 .expect("a warm setups window has its input window");
+            // The lake's order: a break or a gap first, then an unknown volume.
             let datum = match window {
-                Some(window) if setups_continuous(window, market, reached) => {
-                    setups_datum(window, calendar)?
+                Some(window) if !setups_continuous(window, market, reached) => {
+                    setups_unjudged(window, market, PRICE_BREAK_OR_GAP_IN_WINDOW)?
                 }
-                Some(window) => setups_unjudged(window, market)?,
-                None => setups_unjudged(lane, market)?,
+                Some(window) if unknown => setups_unjudged(window, market, REGULAR_VOLUME_UNKNOWN)?,
+                Some(window) => setups_datum(window, calendar)?,
+                None => setups_unjudged(read_lane, market, PRICE_BREAK_OR_GAP_IN_WINDOW)?,
             };
+            let available = read.available(read_stored, from, inputs.available_at_ns);
             if let Some(fact) = self.fact(
                 SETUPS,
                 instrument,
                 market,
                 (
                     clocks.0,
-                    daily.available(stored, from, inputs.available_at_ns),
+                    kernel
+                        .as_ref()
+                        .map_or(available, |k| k.available(from, available)),
                     clocks.2,
                 ),
                 inputs.quality,
                 datum,
             ) {
-                let read_set = daily.digest(
-                    stored,
+                let read_set = read.digest(
+                    read_stored,
                     from,
                     bars.input_digest(instrument, Timeframe::D1, from..end)
                         .expect("a warm setups window has its input window"),
                 );
+                let read_set = kernel
+                    .as_ref()
+                    .map_or(read_set, |k| k.digest(from, read_set));
                 publish(state, SETUPS, with_bar_inputs(fact, read_set), out)?;
             }
         }
@@ -2775,14 +2921,69 @@ fn setups_datum(window: &[Bar], calendar: &dyn MarketCalendar) -> Result<Datum> 
 }
 
 /// The `STRUCTURE.SETUPS` datum of a window the lake does not judge (module
-/// doc, "Setups"): `setups_judged` false, its day and why — no pair, which
-/// decides nothing about any.
-fn setups_unjudged(window: &[Bar], market: MarketId) -> Result<Datum> {
+/// doc, "Setups"): `setups_judged` false, its day and `why`
+/// ([`PRICE_BREAK_OR_GAP_IN_WINDOW`], [`REGULAR_VOLUME_UNKNOWN`]) — no pair,
+/// which decides nothing about any.
+fn setups_unjudged(window: &[Bar], market: MarketId, why: &str) -> Result<Datum> {
     let judged = setups_day(window, market)?;
     Ok(Datum::default()
         .flag(SETUPS_JUDGED, false)
         .value(SETUPS_AS_OF, fixed(yyyymmdd(judged), 0)?)
-        .code(SETUPS_UNJUDGED, PRICE_BREAK_OR_GAP_IN_WINDOW))
+        .code(SETUPS_UNJUDGED, why))
+}
+
+/// One KR lane's stored bars on the kernels' daily volume (module doc, "Setups";
+/// [`Derivation::kernel_volumes`]), aligned with the stored bars.
+struct KernelVolumes {
+    /// Each stored bar from the KRX after-market's first session on with its regular-session
+    /// volume; one whose day is unknown keeps its own, which no judged window reads
+    /// ([`KernelVolumes::unknown_from`]).
+    bars: Vec<Bar>,
+    /// The regular-session day each bar read; `None` before that session or for an unknown day.
+    days: Vec<Option<RegularSessionDay>>,
+    /// The bars whose regular-session day is unknown at the view.
+    unknown: Vec<bool>,
+}
+
+impl KernelVolumes {
+    /// Whether a bar from stored index `start` on has an unknown regular-session day.
+    fn unknown_from(&self, start: usize) -> bool {
+        self.unknown[start..].iter().any(|unknown| *unknown)
+    }
+
+    /// The availability of the window from `start` (`bars_available` the bars'): also the
+    /// admission of every regular-session day it read.
+    fn available(&self, start: usize, bars_available: i64) -> i64 {
+        self.days[start..]
+            .iter()
+            .flatten()
+            .map(|day| day.knowable_ns)
+            .fold(bars_available, i64::max)
+    }
+
+    /// The input identity of the window from `start` (`read_set` the bars'): with the
+    /// regular-session days it read — session, volume and derivation, not the row's revision, so
+    /// a restatement of the same volume is no new input.
+    fn digest(&self, start: usize, read_set: [u8; 32]) -> [u8; 32] {
+        let mut read = String::new();
+        for (bar, day) in self.bars[start..].iter().zip(&self.days[start..]) {
+            if let Some(day) = day {
+                read.push_str(&format!(
+                    "{}:{}:{};",
+                    bar.ts_ns(),
+                    day.volume,
+                    day.derivation
+                ));
+            }
+        }
+        if read.is_empty() {
+            return read_set;
+        }
+        super::identity::input_digest(
+            "D1.REGULAR_VOLUME",
+            [read_set, super::identity::text_digest(&read)],
+        )
+    }
 }
 
 /// The local date of `window`'s last bar: the session a setups fact is of.

@@ -10,7 +10,8 @@ rem    nothing ran on S, the dependents are skipped and the 09:20 run retries. E
 rem    dependents would compute on S-1 (the runner reads setup facts of another session as Unknown), so they are
 rem    skipped too. Exit 0 or 4 (some names missing, the board is in) = go on.
 rem 2. The dependents, each run whatever the one before it did (independent inputs), each exit logged:
-rem    setup_facts KR (~10 s) - screen_inputs KR (~20 s, S's lending settled at 07:00) - market_context krx breadth
+rem    regular_session_values KR (lake only, the kernels' regular-session volume of S - before setup_facts, which
+rem    reads it; owner decision 2026-10-12) - setup_facts KR (~10 s) - screen_inputs KR (~20 s, S's lending settled at 07:00) - market_context krx breadth
 rem    (~60 s) - analysis_universe KR (~2 min) - core_screen KR (seconds) - KR daily_values (0 KRX calls while every
 rem    traded bar states its turnover; fills a future gap, DAT-28).
 rem Exit code = the D1 ingest's, unless a dependent fails: then the first failing dependent's.
@@ -39,6 +40,7 @@ if !D1! NEQ 0 if !D1! NEQ 4 (
 )
 set RESULT=!D1!
 
+call :step "1b kr regular_session_values" "%BIN%\py-module.cmd" scripts.ops.kr_regular_session_values --lake-root data\lake\canonical --state-dir data\state
 call :step "2 setup_facts KR" "%BIN%\data-job.cmd" setup_facts --market KR
 call :step "3 screen_inputs KR" "%BIN%\data-job.cmd" screen_inputs --market KR
 call :step "4 market_context krx" "%BIN%\data-job.cmd" market_context --phase krx

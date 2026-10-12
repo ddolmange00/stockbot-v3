@@ -606,6 +606,8 @@ fn the_symbol_master_dataset_is_registered() {
             "break_verdicts",
             // STR-32 §1-1 E2: regular-session volume at price per ticker and session.
             "volume_profiles",
+            // The KR kernels' regular-session day (owner 2026-10-12).
+            "regular_session_values",
             "quotes",
             // `stock_stream::vi`: the polled KRX VI state (STRATEGY.md §5-1 X-3).
             "vi_state",

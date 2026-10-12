@@ -74,6 +74,7 @@ pub mod manifest;
 pub mod price_basis;
 pub mod reader;
 pub mod recover;
+pub mod regular_session_values;
 pub mod schema;
 pub mod volume_profiles;
 

@@ -1397,6 +1397,8 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
                 market: market.code(),
                 days: days.clone(),
                 market_stats: input.market_edge.clone(),
+                // The plan draws no setups overlay from this input.
+                kernel_volume: None,
             },
         ),
         None => {

@@ -1319,6 +1319,11 @@ const CANONICAL_DATASETS: [(&str, &str, &str); 8] = [
         "value_id",
     ),
     (
+        domain_canonical::REGULAR_SESSION_VALUES_DATASET,
+        lake_schema::REGULAR_SESSION_VALUES_V1,
+        "row_id",
+    ),
+    (
         domain_canonical::INVESTOR_FLOWS_DATASET,
         lake_schema::INVESTOR_FLOWS_V1,
         "flow_id",
@@ -1788,6 +1793,12 @@ fn canonical_partition(
                 PyValueError::new_err("daily_values 파티션에는 market 이 필요하다")
             })?;
             domain_lake::daily_values_partition(market_id, date_iso).map_err(arg_err)?
+        }
+        domain_canonical::REGULAR_SESSION_VALUES_DATASET => {
+            let market_id = market_id.ok_or_else(|| {
+                PyValueError::new_err("regular_session_values 파티션에는 market 이 필요하다")
+            })?;
+            domain_lake::regular_session_values_partition(market_id, date_iso).map_err(arg_err)?
         }
         domain_canonical::INVESTOR_FLOWS_DATASET => {
             let market_id = market_id.ok_or_else(|| {

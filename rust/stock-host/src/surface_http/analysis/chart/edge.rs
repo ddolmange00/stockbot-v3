@@ -64,6 +64,10 @@ pub(crate) struct EdgeInput {
     pub days: Vec<i32>,
     /// The committed market summaries, `None` when never computed, `Err` when unreadable.
     pub market_stats: Result<Option<Arc<MarketEdge>>, String>,
+    /// The setup kernels' volume of every series row (`setups::kernel_volume`, owner decision
+    /// 2026-10-12 — the KR regular session from 2026-09-14): inner `None` = unknown, the setups
+    /// not judged; `None` = not stated by this route (it draws no setups).
+    pub kernel_volume: Option<Vec<Option<i64>>>,
 }
 
 /// The price basis of a daily chart's bars for the instrument's own statistics (module doc).
@@ -618,6 +622,7 @@ mod tests {
             market: "KR",
             days,
             market_stats: Ok(None),
+            kernel_volume: None,
         };
         let v = edge_overlay(&bars, 0, Some(&set), &input);
         assert_eq!(v["role"], "OBSERVE_ONLY");

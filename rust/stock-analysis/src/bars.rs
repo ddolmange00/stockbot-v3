@@ -8,7 +8,7 @@
 //! no bar), what that dropped summed in [`BarsLoad::sessions`]. Of several revisions of one bar the
 //! highest is taken.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use arrow::array::{Int64Array, StringArray, UInt8Array, UInt32Array};
@@ -73,6 +73,82 @@ pub struct BarsLoad {
     pub lane_cuts: Vec<String>,
     /// Bars before a lane's `valid_from`, not loaded.
     pub lane_cut_bars: usize,
+    /// Instrument → the sessions (bar `ts_ns`) whose kernel volume is unknown
+    /// ([`apply_regular_volume`]): a scan holds every window that reads one unjudgeable.
+    pub volume_unknown: HashMap<String, BTreeSet<i64>>,
+}
+
+/// What [`apply_regular_volume`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RegularVolumeReport {
+    /// `regular_session_values` partitions read, with their generations.
+    pub partitions: Vec<(String, u64)>,
+    /// KR bars from the KRX after-market's first session given their regular-session volume.
+    pub regular: usize,
+    /// Of those, bars whose volume it changed.
+    pub changed: usize,
+    /// KR bars from that session with no regular-session day: listed in
+    /// [`BarsLoad::volume_unknown`], their daily volume left in place for nothing to read.
+    pub unknown: usize,
+}
+
+/// The kernels' daily volume (owner decision 2026-10-12, `regular_session_values.v1`): every KR
+/// bar from the KRX after-market's first session (2026-09-14, from which the daily bar counts the
+/// 16:00–20:00 after-market) takes its regular-session volume — the latest the lake holds, as the
+/// bars themselves are read — and the bars before it keep theirs, the regular session as the daily
+/// bar had it. A bar with no regular-session day is listed in [`BarsLoad::volume_unknown`]. Another
+/// market is left as it is.
+pub fn apply_regular_volume(
+    load: &mut BarsLoad,
+    root: &Path,
+    market: &str,
+) -> Result<RegularVolumeReport> {
+    use stock_domain::market::MarketId;
+    use stock_lake::regular_session_values::{
+        RegularSessionValueBook, krx_after_market_first_session,
+    };
+    let mut report = RegularVolumeReport::default();
+    if MarketId::from_code(market).ok() != Some(MarketId::Kr) {
+        return Ok(report);
+    }
+    let tz = crate::time::market_tz(market)?;
+    let mut book = RegularSessionValueBook::from_lake(Some(root.to_path_buf()));
+    report.partitions = book
+        .refresh(&[MarketId::Kr])
+        .map_err(crate::error::invalid)?;
+    let first = krx_after_market_first_session();
+    let BarsLoad {
+        series,
+        volume_unknown,
+        ..
+    } = load;
+    for (id, bars) in series.iter_mut() {
+        for bar in bars.iter_mut() {
+            let Some(day) = crate::time::session_date(tz, bar.ts_ns) else {
+                continue;
+            };
+            if day < first {
+                continue;
+            }
+            match book.kernel_volume(MarketId::Kr, id, day, bar.volume, i64::MAX) {
+                Some(volume) => {
+                    report.regular += 1;
+                    if volume != bar.volume {
+                        report.changed += 1;
+                        bar.volume = volume;
+                    }
+                }
+                None => {
+                    report.unknown += 1;
+                    volume_unknown
+                        .entry(id.clone())
+                        .or_default()
+                        .insert(bar.ts_ns);
+                }
+            }
+        }
+    }
+    Ok(report)
 }
 
 /// US lanes that join two securities under one ticker (`plan/DAT.md` DAT-30): read by the one
