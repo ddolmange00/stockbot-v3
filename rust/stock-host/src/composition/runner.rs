@@ -275,7 +275,9 @@
 //! **overdue**: the first tick seals it — when its account is flat, as any
 //! seal — before the tick's links look for a run, and the next link opens a
 //! run of its own session. An overdue run holding a position stays open, as
-//! any run holding one does. Its trials are registered as declared.
+//! any run holding one does. Its trials are registered as declared; a flat
+//! overdue run takes no joining declaration (the packages activated while it
+//! was down never decided on it).
 //!
 //! # Research runs
 //!
@@ -372,7 +374,7 @@ use stock_data::macro_window::MacroWindow;
 use stock_data::resample::{SessionPolicy, session_interval};
 use stock_data::structure::build_structures_below;
 use stock_domain::arrow_schema::Timeframe;
-use stock_domain::candidate::{CandidateId, CandidateTerminalReason};
+use stock_domain::candidate::{CandidateId, CandidateState, CandidateTerminalReason};
 use stock_domain::entry::EntryState;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::family::Family;
@@ -3572,20 +3574,6 @@ impl Runner {
                 generations.extend(history.iter().cloned());
             }
             let mut trials = held.trials;
-            // A paper account's run declares no Shadow trial ("Paper accounts").
-            let joining = if self.is_shadow_account(&run.account_id) {
-                self.declare(market, now.unix_ns)
-            } else {
-                Vec::new()
-            };
-            for joined in joining {
-                if !trials.iter().any(|declared| {
-                    declared.strategy_id == joined.strategy_id
-                        && declared.package_hash == joined.package_hash
-                }) {
-                    trials.push(joined);
-                }
-            }
             // A close `close_due` never applies: the run's session is not
             // today's, it is over, and this runner's closes stop before it.
             let calendar = self.composition.boot.calendar(market);
@@ -3602,6 +3590,27 @@ impl Runner {
                 }
                 None => false,
             };
+            // A paper account's run declares no Shadow trial ("Paper accounts"),
+            // and an overdue flat one takes no joiner: it is sealed at the
+            // first tick and decides nothing more ("A run left open"). One
+            // still holding stays open and decides on, so it takes them.
+            let holding = self.manage.lots().any(|lot| {
+                lot.account().account_id() == run.account_id
+                    && !lot.state().phase().is_terminal()
+            });
+            let joining = if self.is_shadow_account(&run.account_id) && (!overdue || holding) {
+                self.declare(market, now.unix_ns)
+            } else {
+                Vec::new()
+            };
+            for joined in joining {
+                if !trials.iter().any(|declared| {
+                    declared.strategy_id == joined.strategy_id
+                        && declared.package_hash == joined.package_hash
+                }) {
+                    trials.push(joined);
+                }
+            }
             let adopted = RunState {
                 run_id: run.run_id.clone(),
                 session,
@@ -5912,7 +5921,7 @@ impl Runner {
             let Some(last) = window.last() else {
                 continue;
             };
-            let day = |bar: &crate::composition::bars::CompletedBar<'_>| {
+            let day = |bar: &super::bars::CompletedBar<'_>| {
                 local_date(view.market, bar.bar.ts_ns())
             };
             let session = day(last);
