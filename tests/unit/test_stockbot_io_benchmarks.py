@@ -337,21 +337,21 @@ def kr_sessions(market: str, start: date, end: date) -> list[tuple[date, int]]:
 
 
 def krx_boards(request: httpx.Request) -> httpx.Response:
+    """Both boards answer (one board empty is a partial day without coverage, review E4-1)."""
     bas_dd = request.url.params["basDd"]
-    rows = []
-    if request.url.path.endswith("stk_bydd_trd"):
-        rows = [
-            {
-                "BAS_DD": bas_dd,
-                "ISU_CD": "005930",
-                "TDD_OPNPRC": "100",
-                "TDD_HGPRC": "110",
-                "TDD_LWPRC": "90",
-                "TDD_CLSPRC": "105",
-                "ACC_TRDVOL": "10",
-                "ACC_TRDVAL": "1000",
-            }
-        ]
+    code = "005930" if request.url.path.endswith("stk_bydd_trd") else "035720"
+    rows = [
+        {
+            "BAS_DD": bas_dd,
+            "ISU_CD": code,
+            "TDD_OPNPRC": "100",
+            "TDD_HGPRC": "110",
+            "TDD_LWPRC": "90",
+            "TDD_CLSPRC": "105",
+            "ACC_TRDVOL": "10",
+            "ACC_TRDVAL": "1000",
+        }
+    ]
     return httpx.Response(200, json={"OutBlock_1": rows})
 
 
@@ -391,7 +391,7 @@ def test_daily_run_keeps_kospi_fresh_without_it_counting_as_a_stock_day(tmp_path
     assert window_call.url.params["FID_INPUT_DATE_1"] == "20260923", "있는 날도 창을 다시 받는다(정정 기록)"
     rows = stockcore.lake_read_bars(str(tmp_path / "canonical"), "KR", "D1", "2026-09-23")["rows"]
     day = session_open_ns("KR", "2026-09-23")
-    assert {r["instrument_id"] for r in rows if r["ts_ns"] == day} == {"005930", "KOSPI"}
+    assert {r["instrument_id"] for r in rows if r["ts_ns"] == day} == {"005930", "035720", "KOSPI"}
     assert {r["revision"] for r in rows if r["instrument_id"] == "KOSPI"} == {0}, "같은 값 = 재관측"
 
     # 새 거래일이 오면 기준지수도 그날만큼 받는다.

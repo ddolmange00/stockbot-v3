@@ -373,28 +373,28 @@ def kr_sessions(market: str, start: date, end: date) -> list[tuple[date, int]]:
 
 
 def krx_client(seen: list[str], *, empty: set[str] = frozenset()) -> httpx.Client:
-    """basDd 마다 같은 두 종목. `empty` 에 든 날짜는 0행(미발행)."""
+    """basDd 마다 KOSPI 두 종목·KOSDAQ 한 종목(두 보드가 함께 답한다 — 한 보드만 빈 날은 커버리지 없는 부분 적재,
+    review E4-1). `empty` 에 든 날짜는 두 보드 모두 0행(미발행)."""
 
     def handler(request: httpx.Request) -> httpx.Response:
         bas_dd = request.url.params["basDd"]
         seen.append(bas_dd)
         if bas_dd in empty:
             return httpx.Response(200, json={"OutBlock_1": []})
-        rows = []
-        if request.url.path.endswith("stk_bydd_trd"):
-            rows = [
-                {
-                    "BAS_DD": bas_dd,
-                    "ISU_CD": code,
-                    "TDD_OPNPRC": "100",
-                    "TDD_HGPRC": "110",
-                    "TDD_LWPRC": "90",
-                    "TDD_CLSPRC": "105",
-                    "ACC_TRDVOL": "10",
-                    "ACC_TRDVAL": "1000",
-                }
-                for code in ("005930", "000660")
-            ]
+        codes = ("005930", "000660") if request.url.path.endswith("stk_bydd_trd") else ("035720",)
+        rows = [
+            {
+                "BAS_DD": bas_dd,
+                "ISU_CD": code,
+                "TDD_OPNPRC": "100",
+                "TDD_HGPRC": "110",
+                "TDD_LWPRC": "90",
+                "TDD_CLSPRC": "105",
+                "ACC_TRDVOL": "10",
+                "ACC_TRDVAL": "1000",
+            }
+            for code in codes
+        ]
         return httpx.Response(200, json={"OutBlock_1": rows})
 
     return httpx.Client(transport=httpx.MockTransport(handler))
@@ -433,7 +433,7 @@ def test_daily_entry_point_fills_missing_sessions_once(tmp_path: Path) -> None:
     outcome = stockcore.lake_read_bars(str(lake_root), "KR", "D1", "2026-09-23")
     assert {(r["instrument_id"], r["ts_ns"]) for r in outcome["rows"]} == {
         (code, session_open_ns("KR", d.isoformat()))
-        for code in ("005930", "000660")
+        for code in ("005930", "000660", "035720")
         for d in KR_DAYS
     }
     generation = stockcore.lake_current_generation(
