@@ -54,8 +54,8 @@ pub use level_map::{
     select_pullback_support_zone, zone_entry_price,
 };
 pub use swings::{
-    ConfirmedSwing, Swing, SwingKind, SwingParams, contraction_depths, detect_confirmed_swings,
-    detect_swings, nearest_swing_levels, reversal_threshold,
+    ConfirmedSwing, PivotTimeframe, Swing, SwingKind, SwingParams, contraction_depths,
+    detect_confirmed_swings, detect_swings, nearest_swing_levels, pivot_params, reversal_threshold,
 };
 pub use trendline::{
     TRENDLINE_LEVEL_ABSENT, TRENDLINE_LEVEL_PRESENT, TRENDLINE_LEVEL_TAGS, TrendlineFit,
