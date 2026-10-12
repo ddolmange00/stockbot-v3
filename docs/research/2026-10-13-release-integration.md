@@ -27,42 +27,49 @@
 - `c2-sb40` 1dcaeca9: 옛 WIP다. 같은 내용이 기준에 0bcf7dfd·123f7407로 다시 들어 있다.
 - `wk/2a-paper-one-name`: 모의 도구, 별도 빌드(리드).
 
-## 2. 병합 순서와 예상 충돌
+## 2. 병합 순서와 예상 충돌 (05:2x, 기준 8970b3c7로 다시 돌림)
+
+기준 `c2-wp3` **8970b3c7**(c2 05:1x): be68f8c0 + af `wk/af-wp4a` 4ec67ab4. c2가 structure/mod.rs 충돌을 정리했다.
+- 따라서 af-wp4a 단계는 빠진다. af-wp4a 머리 = 4ec67ab4, 기준 밖 0커밋.
+- c2: fmt만 했고 미빌드다. 통합 빌드가 첫 컴파일이다. 깨지면 파일:줄을 c2에 보낸다.
 
 | 순서 | 병합 | 결과 | 정리 |
 |---|---|---|---|
-| 0 | be68f8c0 ← s2a-stockbot | **깨끗함** | 운영 버튼은 본선 판 그대로 남는다(opsbuttons 전체 blob 일치 확인). 기준 쪽 변경 둘은 정당하다: deploy 기본 패키지 세트와 shadow_first_hour 기대값이 S03S 1.1.0(b2c4ff89). str32-wp5가 가져온 opsbuttons 사본은 본선의 조상이라 본선 판이 이긴다 |
-| 1 | + wk/33-kisq2 | 깨끗함 | — |
+| 0 | 8970b3c7 ← s2a-stockbot | **깨끗함** | 운영 버튼은 본선 판 |
+| 0.5 | + str32-wp5 **abbb88f8** (기준 밖 6커밋) | **충돌 2파일** | 아래 §3 (a) |
+| 1 | + wk/33-kisq2 | 깨끗함 | collector.rs는 기준·wp5·5a-brief와 함께 고쳤다. 쌍 병합도 깨끗하다 |
 | 2 | + wk/af-sb31 | 깨끗함 | — |
 | 3 | + wk/af-sb43 | 깨끗함 | — |
 | 4 | + wk/2a-sb50 | 깨끗함 | — |
-| 5 | + wk/33-kr-regvol | 깨끗함 | — |
-| 6 | + wk/af-wp4a | **충돌 4파일** | 아래 §3 |
-| 7 | + wk/ec-reviewC | 깨끗함 | — |
-| 8 | + G-01(eeb14c02) | 깨끗함 | 리드가 걱정한 8071fa42(포지션 행 x)와도 글자 충돌은 없다 |
-| 9 | + wk/5a-brief | 깨끗함 | 가장 크다(UI 158파일). 그래서 마지막에 둔다 |
+| 5 | + wk/33-kr-regvol (c0fd7618) | **충돌 3파일** | 아래 §3 (b). 33이 정리한다 |
+| 6 | + wk/ec-reviewC | 깨끗함 | 마무리 해시가 오면 다시 돌린다(세대 22) |
+| 7 | + G-01 eeb14c02 | 깨끗함 | — |
+| 8 | + wk/5a-brief | 깨끗함 | — |
 
-**순서의 근거**
-- 작고 서로 독립인 것을 먼저 넣는다.
-- 공유 파일을 크게 건드리는 것(regvol·wp4a·ec·5a의 `runner.rs`)은 뒤로 몰아, 충돌이 나면 한 곳에서 본다.
-- 각 단계 단독으로 기준 위에 얹어 보면 af-wp4a만 기준과 `structure/mod.rs` 한 곳에서 부딪힌다. 나머지는 단독으로 모두 깨끗하다.
+wp5(abbb88f8)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 깨끗하다(`merge-tree` rc 0).
 
-## 3. 충돌 정리 방법 (af-wp4a)
+## 3. 충돌 정리 방법
 
-모두 **둘 다 살린다**. 두 쪽이 같은 자리에 서로 다른 것을 하나씩 추가했다.
+**(a) str32-wp5 abbb88f8 ← 기준** (02와 c2가 함께 본다. 리드 규칙은 '충돌은 c2-wp3 정본'이다)
 
-| 파일 | 상대 | 내용 | 정리 |
-|---|---|---|---|
-| `rust/stock-data/src/structure/mod.rs` | 기준 | 모듈 문서. wp4a가 `level_engine` 설명 두 줄을 넣은 자리 | wp4a 줄을 넣는다 |
-| `rust/stock-lake/src/schema.rs` | regvol | 데이터셋 표 한 줄, import, 상수, 등록 표 항목 | `regular_session_values`와 `volume_profiles`를 둘 다 넣는다 |
-| `rust/stock-lake/tests/golden_manifest.rs` | regvol | 데이터셋 이름 목록 | 둘 다 |
-| `python/stockbot_io/jobs/_open_commit.py` | regvol | 두 병합 함수가 diff에서 엇갈림. 재관측·정정·보류 블록과 id 줄 | **손으로**: 두 함수를 각자 온전히 복원한다. regvol은 `REGULAR_SESSION_VALUES`·`row_id`, wp4a는 `_volume_profile`·`coarser`·`profile_id`. 섞인 줄이 없어야 한다 |
+두 곳 모두 양쪽이 각자 더한 것이라 기준 판만 고르면 wp5의 새 기능이 빠진다. 그래서 둘 다 살리고, 한 줄만 02가 맞춘다.
+- `composition/plan.rs` 788행 근처: 기준은 `resistance_above`·`zones` 필드를 더했다. wp5는 `score_inputs` 타입을 `Result<Statistic, (&'static str, i64)>`로 바꿨다. → 기준의 두 필드 + wp5의 타입.
+- `composition/plan.rs` 3561행 근처: 원인 코드 match. 기준에는 `IndicatorStatus::Stated(code) => code` 갈래가 있다. wp5는 `(cause, number)` 튜플로 바꿨다. → wp5 형태에 `Stated(code) => (code, n)`을 더해야 한다. **n이 무엇인지 02 확인 필요**.
+- `composition/runner.rs` 6483행 근처: 기준은 `score_geometry::geometry_readings`, wp5는 `score_inputs::market_readings`를 더했다. → 둘 다 extend한다.
 
-**글자 충돌은 없지만 함께 고친 파일**: 빌드에서 의미 충돌을 확인한다.
-- `composition/runner.rs`: 기준(wp5 포함)·regvol·wp4a·ec·5a-brief가 고쳤다.
-- `stock-domain` `canonical.rs`·`lake.rs`·`arrow_schema.rs`, `stock-py/src/lake_io.rs`: regvol과 wp4a가 둘 다 새 데이터셋을 더했다. 데이터셋 개수를 단언하는 시험이 있으면 둘의 합으로 맞춘다.
-- `stock-stream/src/collector.rs`: 기준·SB-42·5a-brief.
-- `stock-data/src/volume_basis.rs`(regvol·af-sb31), `stock-host/tests/derive.rs`(af-sb31·wp4a), `surface_http/symbol_plan.rs`(regvol·G-01).
+**(b) regvol c0fd7618 ← 기준(+wp5)** — 셋 다 '같은 자리에 새 데이터셋 추가'라 모두 살린다.
+- `rust/stock-lake/src/schema.rs`: 표 줄·import·상수·`KNOWN` 항목에 `regular_session_values`·`volume_profiles`·`rank_snap`을 모두 둔다.
+  - rank_snap은 `NO_ROW_RULES`에서 `VI_STATE_DATASET` 바로 뒤에 둔다(02·af 합의).
+- `rust/stock-lake/tests/golden_manifest.rs`: 이름 목록에 셋 다 둔다.
+- `python/stockbot_io/jobs/_open_commit.py`: **손으로**. 두 병합 함수가 diff에서 엇갈린다. regvol은 `REGULAR_SESSION_VALUES`·`row_id`, af는 `_volume_profile`·`coarser`·`profile_id`. 섞인 줄이 없게 각자 온전히 복원한다.
+
+**(c) 글자 충돌 없이 틀리게 합쳐지는 것** (빌드에서 반드시 확인)
+- `stock-lake schema.rs` `KNOWN: [...; N]`: 기준(volume_profiles)·wp5(rank_snap)·regvol(regular_session_values)이 **각자 39 → 40**으로 올렸다.
+  - git은 같은 줄을 같은 값으로 바꾼 것으로 보고 40으로 합친다.
+  - 정답은 **42**다. 컴파일 오류(배열 길이)로 드러난다. 병합 때 바로 42로 고친다.
+- `runner_observations.rs` `KINDS`: 병합 결과는 문자열 19개 + `PREVIEW_KIND` = 20이고, 선언 `[&str; 20]`과 맞다(확인). LANE_FAULT·SCENARIO_V2(기준), DISCOVERY_FAULT(wp5).
+- `composition/runner.rs`: 기준·wp5·regvol·ec·5a-brief가 고쳤다. `stock-stream collector.rs`: 기준·wp5(hot_placement 6줄)·SB-42·5a-brief가 고쳤다. SB-42의 세션 분할과 hot_placement가 함께 맞는지 빌드와 시험에서 본다.
+- `regular_sessions.rs`: wp5 rvol_tod(`REGULAR_SESSION_TOTALS_RULE` v2, `RegularDay.profile`). 검수 E-X2(RVOL 기준선 분할 미보정)와 같은 파일이다. 이번 릴리스는 고치지 않는다(기록만).
 
 ## 4. 게이트 (1회, 리드 슬롯)
 
@@ -122,7 +129,16 @@
   - 표본이 비어 있는 동안 KR SETUPS는 `REGULAR_VOLUME_UNKNOWN`으로 판정하지 않는다. **설치 전 정민님·리드가 알아야 할 효과**다.
 - **패키지**:
   - step o 기본 세트가 S03S 1.1.0을 포함한다(기준).
-  - 리드 지시: KR 패키지 새 판은 KR 러너 세트에만 활성화한다. 세트 인자를 확인한다.
+  - 리드 지시: KR 패키지 새 판은 KR 러너 세트에만 활성화한다.
+    - c2 기준의 새 판: S03S 1.2.0, S04 1.6.0, S04R 1.1.0, S06, S09, S10 1.1.0. `S04_SWING_BREAKOUT/1.6.0/strategy.toml:9`도 'KR 러너 세트에만'이라고 적는다.
+    - 활성화 작업(step o 핀, `shadow_first_hour` `ExpectActive`, operator toml에 `STRUCTURE.CONFLUENCE`)은 33과 46이 한다(c2).
+  - **결정 필요 (33 조사, 05:2x)**: 기준(8970b3c7)의 배포 스크립트와 `package-set.ps1`·`packages.rs`에는 시장별 패키지 세트가 없다.
+    - 활성 세트는 레지스트리 하나이고, 러너 하나가 KR·US 두 계좌를 함께 돌린다. 패키지 문법에도 시장 키가 없다(c2).
+    - 그래서 지금 새 판을 활성화하면 **US 계좌에도 적용된다**. 확인 범위는 `git grep`(runner set·market_packages·per-market package 등)이고, 찾지 못했다.
+    - 길은 셋이다:
+      - (a) KR 전용 판을 US에도 적용하는 것을 받아들인다. US M1 WS 20종목 한계(F9)를 감수한다.
+      - (b) 시장 범위를 코드로 추가한다(이번 릴리스 범위 밖).
+      - (c) US 계좌를 이번 설치 동안 신규 진입 정지로 둔다.
   - S03S lot이 열려 있으면 step o는 쓰기 전에 멈춘다(drain, 계약 v1.15 7).
 - **운영 스크립트**:
   - `C:\stock\bin\*.cmd`(kr-morning-chain·minute-kr-daily)를 교체한다. 해당 작업이 돌지 않는 시각에만 한다. 실행 중인 .cmd 교체는 금지다.
