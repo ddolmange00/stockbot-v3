@@ -5248,7 +5248,9 @@ fn a_missing_day_degrades_its_windows_and_a_long_gap_cuts_the_lane() {
 #[test]
 fn tiers_are_the_kernel_over_each_lane_with_their_alignment() {
     use stock_data::structure::tiers::{self, alignment};
-    use stock_host::composition::derive_tiers::{TIERS_ALIGNMENT, TIERS_BASIS, tier_key};
+    use stock_host::composition::derive_tiers::{
+        TIERS_ALIGNMENT, TIERS_BASIS, TIERS_NOT_READY, tier_key,
+    };
     let (rows, _) = rectangle_rows();
     let mut routes = ROUTES.to_vec();
     routes.push(("kr-tiers", derived::TIERS, KRX));
@@ -5308,7 +5310,7 @@ fn tiers_are_the_kernel_over_each_lane_with_their_alignment() {
             let basis: Vec<&str> = basis.iter().map(|tf| tf.code()).collect();
             assert_eq!(day.codes[TIERS_BASIS], basis.join("+"));
         }
-        None => assert!(day.codes[TIERS_ALIGNMENT].starts_with("장기 구조 미판정")),
+        None => assert_eq!(day.codes[TIERS_ALIGNMENT], TIERS_NOT_READY),
     }
 
     // A session of hours, admitted into the store: each hour reads its lane.

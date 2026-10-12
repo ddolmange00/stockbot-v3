@@ -32,6 +32,10 @@ use super::{CompositionError, Result};
 
 /// `STRUCTURE.TIERS`: the alignment code, or why none.
 pub const TIERS_ALIGNMENT: &str = "tiers_alignment";
+/// `STRUCTURE.TIERS`: the one value of [`TIERS_ALIGNMENT`] that is not an
+/// alignment code — neither D1 nor W1 has a state (too few pivots). Consumers
+/// match it by this constant (c2).
+pub const TIERS_NOT_READY: &str = "장기 구조 미판정: D1·W1 모두 피벗 부족";
 /// `STRUCTURE.TIERS`: the tiers the alignment read, longest first.
 pub const TIERS_BASIS: &str = "tiers_basis";
 /// `STRUCTURE.TIERS`: the kernel's rule label.
@@ -139,10 +143,7 @@ pub(super) fn tiers_keys(
             codes.insert(TIERS_BASIS.to_string(), basis.join("+"));
         }
         None => {
-            codes.insert(
-                TIERS_ALIGNMENT.to_string(),
-                "장기 구조 미판정: D1·W1 모두 피벗 부족".to_string(),
-            );
+            codes.insert(TIERS_ALIGNMENT.to_string(), TIERS_NOT_READY.to_string());
         }
     }
     Ok((values, codes))
