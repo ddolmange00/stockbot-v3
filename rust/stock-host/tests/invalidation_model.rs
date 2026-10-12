@@ -710,6 +710,7 @@ impl Lot {
                                 last_active_ns: None,
                             },
                             entry_hold: false,
+                            warn_freeze: false,
                         },
                     )]),
                     new_risk_block: None,
@@ -1907,6 +1908,40 @@ fn a_leg_cancelled_during_the_session_is_not_re_armed() {
     lot.expire(&leg2, kst(15, 30, 0));
     lot.mark(10_050, kst_on(23, 9, 30, 0));
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+}
+
+/// Review C2 (lead 46 decision 2, `STRATEGY.md` §4-1 "X 아래 체결 없음"): a
+/// leg still resting a minute before the regular session ends is withdrawn
+/// `LEG_WINDOW_CLOSED` — the closing call's single price could fill it under
+/// `X` — and, the withdrawal standing in for the `DAY` expiry, the next
+/// session re-arms it with `X` unchanged.
+#[test]
+fn a_leg_is_withdrawn_before_the_closing_call_and_re_armed_the_next_session() {
+    let mut lot = Lot::starter_filled();
+    let leg2 = lot.rest_leg2();
+    let at = kst(15, 19, 0);
+    lot.fresh(at);
+    let mut seq = lot.seq;
+    let batch = lot
+        .manage
+        .on_clock(&lot.calendar, &lot.gates, &mut seq, pit(at))
+        .expect("on_clock");
+    lot.seq = seq;
+    let batch = lot.take(batch);
+    assert!(
+        batch.outputs.contains(&ManageOutput::Cancel {
+            position_id: lot.position_id.clone(),
+            intent_id: leg2.clone(),
+            reason: CancelReason::LegWindowClosed,
+        }),
+        "{:?}",
+        batch.outputs
+    );
+    lot.expire(&leg2, kst(15, 19, 1));
+    assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
+    lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    assert_eq!(lot.memory().entry_structure_lo(), Some(price(X)));
 }
 
 /// STR-27 M4 (§4-1 "kill 해제 뒤 자동 재무장하지 않는다"): leg 2 expires at the

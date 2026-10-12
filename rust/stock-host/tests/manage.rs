@@ -677,6 +677,7 @@ impl Harness {
                     last_active_ns: None,
                 },
                 entry_hold: false,
+                warn_freeze: false,
             },
         );
         let batch = self.manage.open_entry(
@@ -2535,6 +2536,10 @@ fn an_accumulate_entry_opens_no_managed_lot() {
     assert_eq!(refused.manage.lots().count(), 0);
 }
 
+/// An entry refused at preflight releases its candidate to `WATCH` and says it
+/// was refused (review C X2): the runner then holds the candidate's triggers
+/// and starters until the next session instead of sending it again on the
+/// next view (STR-31 §4 "fires again next session").
 #[test]
 fn an_entry_that_ends_unfilled_releases_its_candidate() {
     let mut h = Harness::new(&CANONICAL);
@@ -2549,13 +2554,15 @@ fn an_entry_that_ends_unfilled_releases_its_candidate() {
     let batch = h.exec(&[denied]);
     assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
     assert_eq!(h.state(&lot).reservation().reserved_qty(), shares(0));
+    let candidate = h.lot(&lot).memory().candidate_id().clone();
     assert_eq!(
         batch.outputs,
         vec![
             ManageOutput::Candidate(CandidateMove::Released {
-                candidate: h.lot(&lot).memory().candidate_id().clone(),
+                candidate: candidate.clone(),
                 reason: ENTRY_UNFILLED,
             }),
+            ManageOutput::Candidate(CandidateMove::EntryRefused { candidate }),
             ManageOutput::Closed {
                 position_id: lot.position_id.clone()
             },
@@ -4120,6 +4127,33 @@ fn an_adverse_disclosure_exits_the_whole_lot_even_under_kill() {
     h.assert_tape();
 }
 
+/// Review C X1: a lot that bought and has closed — here on a §7-1 ⑤ filing,
+/// which invalidates nothing — closes its candidate `LOT_CLOSED` (the
+/// runner's `close_candidate`). Before, the candidate stayed `ACTIVE` for
+/// good: its pair was never discovered again and its package version could
+/// not be handed over.
+#[test]
+fn candidate_closes_when_its_lot_exits() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let plan = only_plan(&h.disclose(&adverse(&lot), at)).1;
+    let intent = intent_of(&plan);
+    let t = h.at(0, "10:00:02");
+    h.submit(&intent, t);
+    let closed = h.fill(&intent, "fill-disclosure", 100, 1_480, t);
+    assert!(h.state(&lot).phase().is_terminal(), "sold out");
+    assert!(
+        closed
+            .outputs
+            .contains(&ManageOutput::Candidate(CandidateMove::LotClosed {
+                candidate: h.lot(&lot).memory().candidate_id().clone(),
+                position_id: lot.position_id.clone(),
+            })),
+        "{:?}",
+        closed.outputs
+    );
+}
+
 /// Outside matching the exit holds `SESSION_CLOSED` (recorded once) and goes
 /// at the next open; a lot holding nothing — its entry still working — is
 /// left to its `DAY` entry.
@@ -4611,6 +4645,28 @@ fn two_adds_on_one_bar_share_the_tick_cash_and_the_exit_still_goes() {
     assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
     let _ = c;
+}
+
+/// 정민님 X6 (2026-10-13): a ladder profile lot's ⑥.5 add is held to the
+/// profile's instrument cap — S03S 1.1.0's C3 `ladder_profile_notional_cap_pct`
+/// 30 % — not the account's per-instrument cap (§6 20 %); a package without a
+/// profile has none, and its lots keep the account's.
+#[test]
+fn a_ladder_profile_package_caps_its_adds_at_the_profile_cap() {
+    let s03s = verified(
+        &include_str!("../../../strategies/packages/S03S_SWING_PULLBACK_BUY/1.1.0/strategy.toml")
+            .replace("\r\n", "\n"),
+    );
+    let manage =
+        ManageRuntime::new([&s03s, LazyLock::force(&CANONICAL)]).expect("both packages load");
+    assert_eq!(
+        manage.profile_cap_ppm(&s03s.compiled.package_hash),
+        Some(300_000)
+    );
+    assert_eq!(
+        manage.profile_cap_ppm(&CANONICAL.compiled.package_hash),
+        None
+    );
 }
 
 /// MUST-FIX 2 (2026-10-04 audit): a working add is withdrawn a minute before

@@ -488,6 +488,11 @@ pub const EXECUTION_PAGE: usize = 256;
 /// carries it; the next trigger decides again.
 pub const RESTART_RELEASE: &str = "TRIGGER_UNPLANNED_AT_RESTART";
 
+/// The why_not marker of a trigger released unplanned because the
+/// candidate's entry was refused earlier the same session (review C X2,
+/// STR-31 §4 "fires again next session"). Not a §15 code: no row carries it.
+pub const ENTRY_REFUSED_THIS_SESSION: &str = "ENTRY_REFUSED_THIS_SESSION";
+
 /// Journal entries one boot read pages through at a time.
 const JOURNAL_PAGE: usize = 1_024;
 
@@ -2221,6 +2226,11 @@ pub struct Runner {
     /// their view found pressed (`Scan::entry_hold_pressed`) — the next
     /// management step's `InstrumentGates::entry_hold`.
     entry_holds: BTreeSet<String>,
+    /// Review C X2: candidate id → the market-local date its entry was
+    /// refused (`CandidateMove::EntryRefused`). That day its triggers go back
+    /// to `WATCH` unplanned and it takes no starter (STR-31 §4 "fires again
+    /// next session"). Not restored: a restart the same day may try once more.
+    entry_refusals: BTreeMap<String, NaiveDate>,
     /// The §7-1 ⑤ verdict of each open lot, per admissible snapshot and date
     /// (`disclosure.rs`).
     disclosure_exits: disclosure::ExitMemo,
@@ -3554,6 +3564,7 @@ impl Runner {
             view_atr: BTreeMap::new(),
             setup_lines: BTreeMap::new(),
             entry_holds: BTreeSet::new(),
+            entry_refusals: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
             critical,
             closes: carry.session_closes.clone(),
@@ -7271,6 +7282,51 @@ impl Runner {
                         Err(error) => report.refuse("scan.close_candidate", error.code(), &error),
                     }
                 }
+                // Review C X1: the candidate's lot bought and has closed, so the
+                // candidate ends `LOT_CLOSED`; one closed already stays closed.
+                ManageOutput::Candidate(CandidateMove::LotClosed {
+                    candidate,
+                    position_id,
+                }) => {
+                    let open = self
+                        .scan
+                        .candidates()
+                        .get(&candidate)
+                        .is_some_and(|record| record.is_open());
+                    if !open {
+                        continue;
+                    }
+                    match self.scan.close_candidate(
+                        &candidate,
+                        CandidateTerminalReason::LotClosed,
+                        at,
+                    ) {
+                        Ok(ScanOutput::CandidateClosed {
+                            id,
+                            why,
+                            mut evidence_refs,
+                        }) => {
+                            evidence_refs.push(format!("lot_closed:{position_id}"));
+                            report.scan_outputs += 1;
+                            report.candidates_closed.push(ClosedCandidate {
+                                candidate_id: id,
+                                why,
+                                evidence_refs,
+                            });
+                        }
+                        Ok(_) => {}
+                        Err(error) => report.refuse("scan.close_candidate", error.code(), &error),
+                    }
+                }
+                // Review C X2: the candidate waits for the next session.
+                ManageOutput::Candidate(CandidateMove::EntryRefused { candidate }) => {
+                    if let Some(&market) = self.markets.get(candidate.instrument_id()) {
+                        let today = local_date(market, at.decision_at_ns());
+                        self.entry_refusals.retain(|_, day| *day >= today);
+                        self.entry_refusals
+                            .insert(candidate.as_str().to_owned(), today);
+                    }
+                }
                 ManageOutput::Closed { position_id } => report.closed.push(position_id),
                 ManageOutput::Focus(note) => report.focus.push(note),
             }
@@ -7669,6 +7725,16 @@ impl Runner {
         self.account_of(*market)
     }
 
+    /// Review C X2: whether `candidate`'s entry was refused in the session of
+    /// `now_ns` (its market's local date, `entry_refusals`).
+    fn refused_today(&self, candidate: &CandidateId, now_ns: i64) -> bool {
+        self.markets
+            .get(candidate.instrument_id())
+            .is_some_and(|&market| {
+                self.entry_refusals.get(candidate.as_str()) == Some(&local_date(market, now_ns))
+            })
+    }
+
     /// Step ⑦: one planner batch per account over the tick's triggers, held
     /// to the outbox `room` management's frames left (`PlanInput::frame_budget`:
     /// the planner refuses what does not fit `OUTBOX_BACKPRESSURE`); each
@@ -7695,6 +7761,24 @@ impl Runner {
         let last = last_views(views);
         let now_ns = at.decision_at_ns();
         let mut room = room;
+        // Review C X2: a candidate whose entry was refused this session is not
+        // entered again before the next one (STR-31 §4 "fires again next
+        // session"): its trigger goes back to WATCH unplanned, once.
+        let mut refused: BTreeSet<String> = BTreeSet::new();
+        for draft in entries.drafts {
+            let candidate = &draft.candidate_id;
+            if !self.refused_today(candidate, now_ns)
+                || !refused.insert(candidate.as_str().to_owned())
+            {
+                continue;
+            }
+            if let Err(error) = self
+                .scan
+                .release_trigger(candidate, ENTRY_REFUSED_THIS_SESSION, at)
+            {
+                report.refuse("scan.release_trigger", error.code(), &error);
+            }
+        }
         for read in reads {
             let account = read.key.account_id().to_owned();
             let market = read.key.market();
@@ -7702,7 +7786,8 @@ impl Runner {
             let mut mine: Vec<EntryIntentDraft> = Vec::new();
             for draft in entries.drafts {
                 let candidate = &draft.candidate_id;
-                if self.markets.get(candidate.instrument_id()) != Some(&market)
+                if refused.contains(candidate.as_str())
+                    || self.markets.get(candidate.instrument_id()) != Some(&market)
                     || entries
                         .mains
                         .contains(&(account.clone(), candidate.as_str().to_owned()))
@@ -8645,6 +8730,8 @@ impl Runner {
                 record.is_open()
                     && matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed))
                     && !started.contains(record.id().as_str())
+                    // Review C X2: a refused starter waits for the next session.
+                    && !self.refused_today(record.id(), now_ns)
                     && self.markets.get(record.id().instrument_id()) == Some(&market)
                     && (shadow || self.tradable(&account, record.id().instrument_id()))
                     && self
@@ -9456,11 +9543,12 @@ impl Runner {
             let acc_inputs = self.derivation.as_ref().map(Derivation::acc_inputs);
             for instrument in held {
                 let quote = self.quotes.quote(market, &instrument, now_ns)?;
+                let polled = self.polled_of(market, &instrument, now_ns);
                 // A planned add is new risk: the A11 and A16 gates the planner
                 // holds a new entry to hold it too (`plan.rs` gate 3).
                 match disclosure::entry_gate(
                     acc_inputs,
-                    &self.polled_of(market, &instrument, now_ns),
+                    &polled,
                     self.composition.boot.calendar(market),
                     market,
                     &instrument,
@@ -9501,6 +9589,40 @@ impl Runner {
                         }
                     }
                 }
+                // §4-1 약화 · §7-1c: a 감자·유증 filing since a lot's entry
+                // freezes the lot's new legs — every send held here, the
+                // resting ones withdrawn by the clock (`warn_freeze`) — and the
+                // lot is kept (`disclosure.rs` `ExitMemo::freeze_trigger`).
+                let mut warn_freeze = false;
+                for lot in self.manage.lots() {
+                    if lot.account().account_id() != account
+                        || lot.state().instrument_id().as_str() != instrument
+                        || lot.state().phase().is_terminal()
+                    {
+                        continue;
+                    }
+                    let Some((source, hit)) = self.disclosure_exits.freeze_trigger(
+                        lot.position_id(),
+                        acc_inputs,
+                        &polled,
+                        self.composition.boot.calendar(market),
+                        market,
+                        &instrument,
+                        lot.memory().entry_date(),
+                        now_ns,
+                    ) else {
+                        continue;
+                    };
+                    add_block(
+                        &mut add_blocks,
+                        &instrument,
+                        &format!(
+                            "DISCLOSURE_WARN_FREEZE: {} in {source} (§7-1c)",
+                            hit.describe()
+                        ),
+                    );
+                    warn_freeze = true;
+                }
                 instruments.insert(
                     instrument.clone(),
                     InstrumentGates {
@@ -9523,6 +9645,7 @@ impl Runner {
                         vi: self.quotes.vi(market, &instrument, now_ns),
                         // STR-31 v1.15-b: the latest scan's T4 entry hold.
                         entry_hold: self.entry_holds.contains(&instrument),
+                        warn_freeze,
                     },
                 );
             }

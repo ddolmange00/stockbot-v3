@@ -823,6 +823,7 @@ _STATE_ORDER = ("DISCOVERED", "OBSERVING", "SCENARIO_READY")
 _TERMINAL = {
     "HORIZON_EXPIRED": "기간 만료", "STRUCTURE_LOST": "구조 이탈", "EVIDENCE_STALE": "근거 낡음",
     "THESIS_INVALIDATED": "논지 무효", "GRADE_DEMOTED": "등급 강등", "SUPERSEDED": "다른 후보로 대체",
+    "LOT_CLOSED": "포지션 종료",
 }
 _POSITION_PHASE = {
     "OPEN": "보유", "REDUCING": "일부 청산 중", "EXITING": "전량 청산 중", "CLOSED": "청산 완료",

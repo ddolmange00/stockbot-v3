@@ -1011,6 +1011,69 @@ fn a_polled_exit_filing_fires_the_exit_the_same_session() {
     );
 }
 
+/// `STRATEGY.md` §4-1 약화 · §7-1c (51f87cd4, 2026-10-06; review C1): a
+/// polled 유증 filing since the entry freezes the lot's new legs
+/// (`ExitMemo::freeze_trigger` → the runner's add block and
+/// `InstrumentGates::warn_freeze`) and never fires the exit; a block filing
+/// exits and does not freeze.
+#[test]
+fn a_polled_warn_filing_freezes_the_lot_and_never_exits() {
+    use stock_host::composition::disclosure::{ExitMemo, POLL_SOURCE};
+    let calendar = calendar();
+    let entered = Some(date(SESSION));
+    let mut memo = ExitMemo::default();
+    let at = kst(SESSION, 11, 0);
+    let warn = [polled(
+        "20260922000555",
+        "주요사항보고서(유상증자결정)",
+        SESSION,
+        at,
+    )];
+    let (source, hit) = memo
+        .freeze_trigger(
+            "lot-1",
+            None,
+            &warn,
+            calendar.as_ref(),
+            MarketId::Kr,
+            CLEAN,
+            entered,
+            at,
+        )
+        .expect("the 유증 freezes");
+    assert_eq!(source, POLL_SOURCE);
+    assert_eq!(hit.classification.category, "rights_issue");
+    assert_eq!(
+        memo.exit_trigger(
+            "lot-1",
+            None,
+            &warn,
+            calendar.as_ref(),
+            MarketId::Kr,
+            CLEAN,
+            entered,
+            at
+        ),
+        None,
+        "a warn filing never sells the lot"
+    );
+    let halt = [polled("20260922000333", "주권매매거래정지", SESSION, at)];
+    assert_eq!(
+        memo.freeze_trigger(
+            "lot-2",
+            None,
+            &halt,
+            calendar.as_ref(),
+            MarketId::Kr,
+            CLEAN,
+            entered,
+            at
+        ),
+        None,
+        "a block filing exits, it does not freeze"
+    );
+}
+
 // ── the scan setup facts (`plan/impl/IMP-50-DATA.md` §19 A) ─────────────────
 
 /// Lists `tickers` in the US symbol master (Venue `NYS`, provider `kis`) from

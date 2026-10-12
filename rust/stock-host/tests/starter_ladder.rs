@@ -698,6 +698,7 @@ impl Lot {
                                 last_active_ns: None,
                             },
                             entry_hold: false,
+                            warn_freeze: false,
                         },
                     )]),
                     new_risk_block: None,
@@ -1302,6 +1303,194 @@ fn a_vi_holds_the_legs_and_the_main_but_never_the_protective_exit() {
     assert_eq!(lot.rung("main"), RungStatus::Working);
 }
 
+/// The cancels a batch asks for: intent and reason.
+fn cancels(batch: &ManageBatch) -> Vec<(String, CancelReason)> {
+    batch
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Cancel {
+                intent_id, reason, ..
+            } => Some((intent_id.clone(), *reason)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a batch plans an order.
+fn plans_any(batch: &ManageBatch) -> bool {
+    batch
+        .outputs
+        .iter()
+        .any(|output| matches!(output, ManageOutput::Plan { .. }))
+}
+
+/// The engine clock at `at` (`ManageRuntime::on_clock`), the market seen then.
+fn clock(lot: &mut Lot, at: i64) -> ManageBatch {
+    lot.fresh(at);
+    let batch = lot
+        .manage
+        .on_clock(&lot.calendar, &lot.gates, &mut lot.seq, pit(at))
+        .expect("on_clock");
+    lot.take(batch)
+}
+
+/// The trigger at `at` takes the main entry, and the venue acknowledges it:
+/// its intent.
+fn rest_main(lot: &mut Lot, at: i64) -> String {
+    lot.fresh(at);
+    let mut seq = lot.seq.max(1_000);
+    let batch = lot
+        .manage
+        .on_main_trigger(
+            &trigger_draft(at),
+            Some(SessionState::Regular),
+            &lot.calendar,
+            &lot.gates,
+            &mut seq,
+            pit(at),
+        )
+        .expect("on_main_trigger")
+        .expect("a starter lot");
+    lot.seq = seq;
+    let main = buy(&lot.take(batch)).intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    lot.ack(&main, at);
+    assert_eq!(lot.rung("main"), RungStatus::Working);
+    main
+}
+
+/// The runner's gates under a §7-1c warn filing since the entry (`runner.rs`
+/// `gates`): the add block that holds every new leg and the flag the clock
+/// withdraws the resting ones by.
+fn warn_freeze(lot: &mut Lot) {
+    let account = lot.gates.accounts.get_mut(ACCOUNT).expect("account");
+    account.add_blocks.insert(
+        INSTRUMENT.to_owned(),
+        "DISCLOSURE_WARN_FREEZE: rights_issue (severity -40) (§7-1c)".to_owned(),
+    );
+    account
+        .instruments
+        .get_mut(INSTRUMENT)
+        .expect("instrument")
+        .warn_freeze = true;
+}
+
+/// `STRATEGY.md` §4-1 약화 · §7-1c (review C1): under a 감자·유증 filing since
+/// the entry the clock withdraws the resting new legs — a ladder leg, the
+/// main entry — `DISCLOSURE_WARN_FREEZE`, and the lot is kept: no sell. The
+/// lot's own entry (the starter) is not a new leg: a warn filing does not
+/// refuse a first entry (A11 blocks the five only), so withdrawing it would
+/// only fire the candidate again.
+#[test]
+fn a_warn_filing_withdraws_the_resting_new_legs_but_not_the_lots_own_entry() {
+    let mut lot = Lot::starter_filled();
+    let leg2 = buy(&lot.mark(9_948, kst(10, 6, 0))).intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    lot.ack(&leg2, kst(10, 6, 1));
+    warn_freeze(&mut lot);
+    let frozen = clock(&mut lot, kst(10, 10, 0));
+    assert_eq!(
+        cancels(&frozen),
+        vec![(leg2, CancelReason::DisclosureWarnFreeze)]
+    );
+    assert!(!plans_any(&frozen), "{:?}", frozen.outputs);
+    assert_eq!(lot.state().qty(), shares(111));
+
+    let mut lot = Lot::starter_filled();
+    let main = rest_main(&mut lot, kst(11, 0, 0));
+    warn_freeze(&mut lot);
+    let frozen = clock(&mut lot, kst(11, 5, 0));
+    assert_eq!(
+        cancels(&frozen),
+        vec![(main, CancelReason::DisclosureWarnFreeze)]
+    );
+
+    let mut lot = Lot::open();
+    let starter = lot.starter.clone();
+    lot.ack(&starter, kst(10, 0, 1));
+    warn_freeze(&mut lot);
+    let kept = clock(&mut lot, kst(10, 5, 0));
+    assert!(cancels(&kept).is_empty(), "{:?}", kept.outputs);
+}
+
+/// Review C2: a resting entry — the lot's own (the starter) and the main
+/// entry — is withdrawn `ENTRY_WINDOW_CLOSED` a minute before the regular
+/// session ends, not earlier: a `DAY` limit left resting would fill at the KR
+/// closing call's single price. Nor does a leg go out in that last minute.
+#[test]
+fn resting_entry_withdrawn_before_kr_closing_call() {
+    let mut lot = Lot::open();
+    let starter = lot.starter.clone();
+    lot.ack(&starter, kst(10, 0, 1));
+    let early = clock(&mut lot, kst(15, 18, 30));
+    assert!(cancels(&early).is_empty(), "{:?}", early.outputs);
+    let late = clock(&mut lot, kst(15, 19, 0));
+    assert_eq!(
+        cancels(&late),
+        vec![(starter, CancelReason::EntryWindowClosed)]
+    );
+
+    let mut lot = Lot::starter_filled();
+    let main = rest_main(&mut lot, kst(11, 0, 0));
+    let late = clock(&mut lot, kst(15, 19, 0));
+    assert_eq!(
+        cancels(&late),
+        vec![(main, CancelReason::EntryWindowClosed)]
+    );
+
+    let mut lot = Lot::starter_filled();
+    let held = lot.mark(9_948, kst(15, 19, 30));
+    assert_eq!(
+        holds(&held),
+        vec![(Cause::LadderLeg, HoldReason::SessionClosed)]
+    );
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+}
+
+/// The instrument's VI state, as the runner's gates read it.
+fn set_vi(lot: &mut Lot, vi: ViState) {
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .instruments
+        .get_mut(INSTRUMENT)
+        .expect("instrument")
+        .vi = vi;
+}
+
+/// Review C3: a VI call in force withdraws a resting entry — the lot's own
+/// and the main entry — `ENTRY_VI_HALT`, as its single price could fill it;
+/// an unknown state (and the resume minute) only holds new sends.
+#[test]
+fn resting_entry_withdrawn_on_vi() {
+    let mut lot = Lot::open();
+    let starter = lot.starter.clone();
+    lot.ack(&starter, kst(10, 0, 1));
+    set_vi(
+        &mut lot,
+        ViState::Unknown {
+            why: ViUnknown::Stale,
+        },
+    );
+    let unknown = clock(&mut lot, kst(10, 1, 0));
+    assert!(cancels(&unknown).is_empty(), "{:?}", unknown.outputs);
+    set_vi(&mut lot, ViState::Active);
+    let halted = clock(&mut lot, kst(10, 2, 0));
+    assert_eq!(cancels(&halted), vec![(starter, CancelReason::EntryViHalt)]);
+
+    let mut lot = Lot::starter_filled();
+    let main = rest_main(&mut lot, kst(11, 0, 0));
+    set_vi(&mut lot, ViState::Active);
+    let halted = clock(&mut lot, kst(11, 1, 0));
+    assert_eq!(cancels(&halted), vec![(main, CancelReason::EntryViHalt)]);
+}
+
 /// The scenario invalidated after the starter: the planned rungs are
 /// written off and the starter leaves at the market.
 #[test]
@@ -1758,6 +1947,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
                             last_active_ns: None,
                         },
                         entry_hold: false,
+                        warn_freeze: false,
                     },
                 )]),
                 new_risk_block: None,

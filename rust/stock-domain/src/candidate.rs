@@ -206,6 +206,11 @@ code_enum! {
         GradeDemoted => "GRADE_DEMOTED",
         /// Replaced by a newer candidate for the same opportunity.
         Superseded => "SUPERSEDED",
+        /// Its position was entered and has closed — on a raised stop, an early
+        /// exit, a disclosure, a human — so the opportunity was taken and is
+        /// over; a new discovery of the same pair is a new candidate (review C
+        /// X1, lead 46 2026-10-13; `runtime.sqlite` generation 22).
+        LotClosed => "LOT_CLOSED",
     }
 }
 

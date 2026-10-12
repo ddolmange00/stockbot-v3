@@ -96,7 +96,7 @@ export type RuntimeMarket = (typeof MARKETS)[number];
 /** 커널 어휘(§16 — 서버가 이 순서로 싣는다. 화면은 순서를 바꾸지 않는다). */
 export const CANDIDATE_STATES = ['DISCOVERED', 'OBSERVING', 'SCENARIO_READY', 'CLOSED'] as const;
 export const ENTRY_STATES = ['WATCH', 'ARMED', 'TRIGGERED', 'ORDER_PENDING', 'ACTIVE'] as const;
-export const TERMINAL_REASONS = ['HORIZON_EXPIRED', 'STRUCTURE_LOST', 'EVIDENCE_STALE', 'THESIS_INVALIDATED', 'GRADE_DEMOTED', 'SUPERSEDED'] as const;
+export const TERMINAL_REASONS = ['HORIZON_EXPIRED', 'STRUCTURE_LOST', 'EVIDENCE_STALE', 'THESIS_INVALIDATED', 'GRADE_DEMOTED', 'SUPERSEDED', 'LOT_CLOSED'] as const;
 export const NO_TRADE_REASONS = [
   'DATA_NOT_READY',
   'FAMILY_MISMATCH',

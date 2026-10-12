@@ -355,7 +355,13 @@ pub const RUNTIME_DDL: &str = concat!(
 /// is invented for a lot held before it), no existing table or row changes. Binary
 /// rollback across it is not possible once a row exists: an older build would
 /// rebuild the lots from fills alone and lose the action.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 21;
+/// Generation 22 lets a candidate close `LOT_CLOSED` (review C X1, lead 46
+/// 2026-10-13): `candidate_record.terminal_reason`'s CHECK widens, a table
+/// rebuild that carries every row unchanged
+/// (`migrate::RUNTIME_CANDIDATE_LOT_CLOSED_21_TO_22`). A generation-21 build
+/// refuses the file afterwards, so a binary rollback across it needs the
+/// pre-migration copy of `runtime.sqlite`.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 22;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

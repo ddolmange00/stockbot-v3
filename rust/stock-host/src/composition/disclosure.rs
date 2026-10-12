@@ -1,7 +1,10 @@
 //! Adverse disclosures for the Shadow runner: the `STRATEGY.md` §5-1 A11
 //! entry gate the planner holds new risk to ([`entry_gate`] →
-//! `plan.rs` gate 3) and the §7-1 ⑤ protective exit management issues
-//! ([`ExitMemo::exit_trigger`] → `ManageRuntime::on_disclosure`). The rules are the
+//! `plan.rs` gate 3), the §7-1 ⑤ protective exit management issues
+//! ([`ExitMemo::exit_trigger`] → `ManageRuntime::on_disclosure`) and the
+//! §4-1 약화 · §7-1c freeze of a lot's new legs on a 감자·유증 filing
+//! ([`ExitMemo::freeze_trigger`] → the runner's add block and
+//! `InstrumentGates::warn_freeze`; the lot is kept). The rules are the
 //! kernel's (`stock_strategy::disclosure`); this module only finds their
 //! input and the decision day.
 //!
@@ -46,7 +49,8 @@
 //! snapshot does not list, a feed short of the window or a decision date the
 //! calendar cannot place is [`DisclosureGate::Unknown`]: the planner refuses
 //! new risk `DATA_NOT_READY` (`STRATEGY.md` §5-1 "NA = 절대 PASS 아님"). An
-//! exit never fires on unknown input ("assessment 없음 = 절대 발동 안 함").
+//! exit never fires on unknown input ("assessment 없음 = 절대 발동 안 함"), and
+//! a freeze neither — an add on unknown input is held by the A11 gate itself.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,7 +59,7 @@ use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_domain::market::MarketId;
 use stock_strategy::accumulate::thesis::Disclosure;
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
-use stock_strategy::disclosure::{self, EntryGate, ExitTrigger, Hit, PolledFiling};
+use stock_strategy::disclosure::{self, EntryGate, ExitTrigger, FreezeTrigger, Hit, PolledFiling};
 
 use super::acc_inputs::AccInputBook;
 use super::derive_acc::walk;
@@ -174,18 +178,26 @@ pub fn entry_gate(
     }
 }
 
-/// What one lot's §7-1 ⑤ verdict was read on: the admissible snapshot (none
+/// What one lot's verdicts were read on: the admissible snapshot (none
 /// read), the decision date and the polled filings usable then.
 type ExitKey = (Option<String>, NaiveDate, usize);
 
-/// The §7-1 ⑤ verdicts of the open lots, each kept with what it was read on
-/// ([`ExitKey`]). A verdict is a function of the snapshot, the date, the
-/// polled filings, the instrument and the lot's entry date, so the runner's
-/// every tick reads it again only when one of them moves — a cache of
-/// derived values, never state a restart needs.
+/// One lot's verdicts on what its [`ExitKey`] names, each the source read
+/// and the filing: the §7-1 ⑤ exit and the §7-1c freeze.
+#[derive(Clone, Debug)]
+struct LotVerdicts {
+    exit: Option<(String, Hit)>,
+    freeze: Option<(String, Hit)>,
+}
+
+/// The §7-1 ⑤ and §7-1c verdicts of the open lots, each kept with what it
+/// was read on ([`ExitKey`]). A verdict is a function of the snapshot, the
+/// date, the polled filings, the instrument and the lot's entry date, so the
+/// runner's every tick reads it again only when one of them moves — a cache
+/// of derived values, never state a restart needs.
 #[derive(Clone, Debug, Default)]
 pub struct ExitMemo {
-    lots: BTreeMap<String, (ExitKey, Option<(String, Hit)>)>,
+    lots: BTreeMap<String, (ExitKey, LotVerdicts)>,
 }
 
 impl ExitMemo {
@@ -207,6 +219,62 @@ impl ExitMemo {
         entered: Option<NaiveDate>,
         at_ns: i64,
     ) -> Option<(String, Hit)> {
+        self.verdicts(
+            position_id,
+            book,
+            polled,
+            calendar,
+            market,
+            instrument,
+            entered,
+            at_ns,
+        )
+        .and_then(|verdicts| verdicts.exit)
+    }
+
+    /// §4-1 약화 · §7-1c for lot `position_id` of `instrument`, entered on
+    /// `entered`, read as [`ExitMemo::exit_trigger`]: the source read and the
+    /// 감자·유증 filing that freezes the lot's new legs, or `None` — none since
+    /// the entry, a market without the rule, or input that cannot decide
+    /// (never freezes).
+    #[allow(clippy::too_many_arguments)]
+    pub fn freeze_trigger(
+        &mut self,
+        position_id: &str,
+        book: Option<&AccInputBook>,
+        polled: &[PolledFiling],
+        calendar: &dyn MarketCalendar,
+        market: MarketId,
+        instrument: &str,
+        entered: Option<NaiveDate>,
+        at_ns: i64,
+    ) -> Option<(String, Hit)> {
+        self.verdicts(
+            position_id,
+            book,
+            polled,
+            calendar,
+            market,
+            instrument,
+            entered,
+            at_ns,
+        )
+        .and_then(|verdicts| verdicts.freeze)
+    }
+
+    /// Both verdicts of one lot, read again only when its [`ExitKey`] moved.
+    #[allow(clippy::too_many_arguments)]
+    fn verdicts(
+        &mut self,
+        position_id: &str,
+        book: Option<&AccInputBook>,
+        polled: &[PolledFiling],
+        calendar: &dyn MarketCalendar,
+        market: MarketId,
+        instrument: &str,
+        entered: Option<NaiveDate>,
+        at_ns: i64,
+    ) -> Option<LotVerdicts> {
         if !applies(market) {
             return None;
         }
@@ -217,10 +285,10 @@ impl ExitMemo {
             day.date,
             polled.len(),
         );
-        if let Some((held, verdict)) = self.lots.get(position_id)
+        if let Some((held, verdicts)) = self.lots.get(position_id)
             && *held == key
         {
-            return verdict.clone();
+            return Some(verdicts.clone());
         }
         let missing: Input<Feed<Disclosure>>;
         let feed = match snapshot {
@@ -230,14 +298,21 @@ impl ExitMemo {
                 &missing
             }
         };
-        let verdict = match disclosure::exit_trigger_polled(feed, polled, day, entered, None, at_ns)
-        {
+        let exit = match disclosure::exit_trigger_polled(feed, polled, day, entered, None, at_ns) {
             ExitTrigger::Exit(hit) => Some((source_of(&hit, polled, key.0.as_deref()), hit)),
             ExitTrigger::None | ExitTrigger::Unknown(_) => None,
         };
+        let freeze =
+            match disclosure::freeze_trigger_polled(feed, polled, day, entered, None, at_ns) {
+                FreezeTrigger::Freeze(hit) => {
+                    Some((source_of(&hit, polled, key.0.as_deref()), hit))
+                }
+                FreezeTrigger::None | FreezeTrigger::Unknown(_) => None,
+            };
+        let verdicts = LotVerdicts { exit, freeze };
         self.lots
-            .insert(position_id.to_owned(), (key, verdict.clone()));
-        verdict
+            .insert(position_id.to_owned(), (key, verdicts.clone()));
+        Some(verdicts)
     }
 
     /// Forgets every lot not in `open`.
