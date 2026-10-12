@@ -32,6 +32,7 @@ _JOB_IMPORTS = {
         "stockbot.markets.kr.sources.kr_earnings_calendar",
     ),
     "desk_sections_seed": ("stockbot.surface.desk_sections.seed",),
+    "probe_price_limits": ("stockbot.markets.kr.sources.kis_quote_feed", "stockbot.shared.paths"),
     "surface_refresh": (),
     "company_analysis": ("stockbot.analysis.analyze_symbol_jobs", "stockbot.shared.watchlist"),
     "us_market_daily": ("stockbot.markets.us.sources.us_market_daily",),
