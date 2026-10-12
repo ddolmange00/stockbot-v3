@@ -4440,21 +4440,26 @@ fn every_entry_gate_holds_an_add_and_a_protective_exit_is_never_held_by_them() {
         vec![(cause, HoldReason::StaleEscalation)]
     );
     h.market_age = 0;
-    // No book: the entry spread gate cannot be judged.
+    // No book: the add's quote cannot be judged.
     h.instrument(INSTRUMENT).book = None;
     assert_eq!(
         hold_of(&next(&mut h)),
         vec![(cause, HoldReason::QuoteUnusable)]
     );
-    // A spread wider than 50 bp of the mid.
+    // A spread wider than 50 bp of the mid holds nothing (정민님 결정 h: the
+    // add's link records it): the add goes on to the capital base, unknown.
     h.instrument(INSTRUMENT).book = Some(book(1_600, 1_700));
-    assert_eq!(hold_of(&next(&mut h)), vec![(cause, HoldReason::Liquidity)]);
-    h.instrument(INSTRUMENT).book = Some(book(1_699, 1_700));
-    // The capital base unknown, then the cap already taken by the lot.
     h.account().capital_base = None;
     assert_eq!(
         hold_of(&next(&mut h)),
         vec![(cause, HoldReason::NotionalCap)]
+    );
+    h.instrument(INSTRUMENT).book = Some(book(1_699, 1_700));
+    // The capital base still unknown (the same hold, recorded once), then the
+    // cap already taken by the lot.
+    assert!(
+        hold_of(&next(&mut h)).is_empty(),
+        "the same hold again records nothing"
     );
     h.account().capital_base = Some(Money::new(10_000_000, 0).expect("base"));
     h.account().exposure_by_instrument.insert(
@@ -4645,6 +4650,30 @@ fn two_adds_on_one_bar_share_the_tick_cash_and_the_exit_still_goes() {
     assert_eq!(cause, Cause::Rule(Rule::ProtectiveStop));
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
     let _ = c;
+}
+
+/// 정민님 결정 h (2026-10-13): the entry's 50 bp spread is recorded on a ⑥.5
+/// add, never a hold — over a 1,600 / 1,700 book the add still goes out, its
+/// link carrying `spread_bp` (2 × 100 / 3,300 of the mid, floored: 606) and
+/// `spread_above_cap` 1.
+#[test]
+fn a_wide_spread_is_recorded_on_the_add_and_holds_nothing() {
+    let (mut h, _lot) = pyramid_lot();
+    take_tp1(&mut h);
+    h.instrument(INSTRUMENT).book = Some(book(1_600, 1_700));
+    let add = h.bar_with(strong(0, 2, [1_610, 1_655, 1_605, 1_650]));
+    let (cause, _) = only_plan(&add);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    let pm = pm_link(&add).expect("the decision is on the tape");
+    let number = |label: &str| {
+        pm.item
+            .numeric()
+            .iter()
+            .find(|n| n.label() == label)
+            .map(|n| n.raw())
+    };
+    assert_eq!(number("spread_bp"), Some(606));
+    assert_eq!(number("spread_above_cap"), Some(1));
 }
 
 /// 정민님 X6 (2026-10-13): a ladder profile lot's ⑥.5 add is held to the

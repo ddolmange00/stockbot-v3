@@ -491,8 +491,9 @@
 //! [`ViState`], read from the collector's polled `vi_state` (`vi.rs`
 //! `LakeVi`); an unknown state holds it, `VI_UNKNOWN`); the `REGULAR`
 //! session with at least [`ADD_CLOSE_LEAD_NS`] of it left (no add rests into
-//! the KR closing call auction); a top of book and the
-//! entry spread gate (50 bp); no add of the lot still live (the idempotent
+//! the KR closing call auction); a top of book — its spread recorded on the
+//! add's link (`spread_bp`, `spread_above_cap` over the entry's 50 bp), never a
+//! hold (정민님 결정 h, 2026-10-13); no add of the lot still live (the idempotent
 //! marker — the rung and its order in the lot's books, committed with the
 //! order in one tick); 1 % of ADV when known (`adv_absent` on the tape
 //! otherwise, as for an entry) and the per-instrument notional cap (20 % of
@@ -9708,9 +9709,21 @@ fn pyramid_step(
             None => observation("adv_absent", Fixed::new(1, 0)?)?,
         },
     ];
-    if judge.instrument.book.is_none() {
-        // A replay plans without a book: the spread gate passed unobserved.
-        evidence.push(observation("spread_unobserved", Fixed::new(1, 0)?)?);
+    match judge.instrument.book {
+        // A replay plans without a book: the spread passed unobserved.
+        None => evidence.push(observation("spread_unobserved", Fixed::new(1, 0)?)?),
+        // 정민님 결정 h (2026-10-13): the entry spread (50 bp of the mid) is
+        // recorded on the add — its width in bp of the mid, floored, and
+        // whether it is over the cap — never a hold.
+        Some(book) => {
+            let (bid, ask) = (i128::from(book.bid().raw()), i128::from(book.ask().raw()));
+            let spread_bp = (2 * i128::from(BP) * (ask - bid)).div_euclid(ask + bid);
+            evidence.push(NumericObservation::new("spread_bp", spread_bp, 0).map_err(tape_error)?);
+            evidence.push(observation(
+                "spread_above_cap",
+                Fixed::new(i64::from(spread_refusal(Some(book)).is_some()), 0)?,
+            )?);
+        }
     }
     let intent_id = decision.id(lot);
     match emit_add(
@@ -9744,8 +9757,9 @@ fn pyramid_step(
 /// new-risk gates every add passes ([`add_gate`]: kill, pause, clock, drain,
 /// A11, stale truth, a market ≥ 15 min old, an unusable quote, the VI hold),
 /// the entry's
-/// session (`REGULAR`), quote and spread gates (`plan.rs` gates 3 and 5), and
-/// one add at a time.
+/// session (`REGULAR`) and quote gates (`plan.rs` gate 3), and one add at a
+/// time. The spread is recorded on the add's link, never a hold (정민님 결정 h,
+/// 2026-10-13: `spread_bp`, `spread_above_cap`).
 fn pyramid_gate(
     work: &Work<'_>,
     lot: &ManagedLot,
@@ -9764,16 +9778,14 @@ fn pyramid_gate(
         None if !account.unquoted_adds => {
             return Ok(Some((
                 HoldReason::QuoteUnusable,
-                Some("no top of book for the entry spread gate".to_owned()),
+                Some("no top of book to judge the add's quote by".to_owned()),
             )));
         }
         None => {}
-        Some(book) => {
+        // 정민님 결정 h (2026-10-13): the spread is recorded, not a hold.
+        Some(_) => {
             if judge.instrument.quote != QuoteState::Usable {
                 return Ok(Some((HoldReason::QuoteUnusable, None)));
-            }
-            if let Some(condition) = spread_refusal(Some(book)) {
-                return Ok(Some((HoldReason::Liquidity, Some(condition))));
             }
         }
     }
