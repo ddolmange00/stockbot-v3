@@ -96,7 +96,9 @@
       KR windows) and the extended minutes go to bars_rest_ext: code, live with the collector at h.
     - paths.features_lake (f): without it every KR new entry is refused DESIGNATION_UNKNOWN.
 
-  Rollback (-Rollback): watchdog off -> desk_sections off -> desk stop -> stockctl stop (audited human
+  Rollback (-Rollback): REFUSED while a paper account holds a position or a working order, or while that cannot
+  be read (paper-holding.ps1, SB-48 D1 2026-10-13; the restored databases would lose the lot) -> watchdog off ->
+  desk_sections off -> desk stop -> stockctl stop (audited human
   pipe, re-issued every 15 s while a stack process lives) -> DB restore from this run's backup -> the files of
   -RollbackArchive (default archive-20261005: the 09-29 release as it served until 2026-10-04 - the generations
   this run's backup holds) -> its tasks as it holds them (surface_refresh back, desk_sections absent) -> m and n
@@ -334,6 +336,10 @@ $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 # Step o's package set: the shared functions (the DB-copy rehearsal dot-sources the same file) and the names -
 # -PackageSet, or the one package -PackageStrategy / -PackageVersion name.
 . (Join-Path $PSScriptRoot 'package-set.ps1')
+# -Rollback's paper check (Get-PaperHoldingReason, shared with the ops buttons; SB-48 D1). Missing = the rollback
+# refuses (Invoke-Rollback); nothing else reads it.
+$PaperHoldingScript = Join-Path $PSScriptRoot 'paper-holding.ps1'
+if (Test-Path -LiteralPath $PaperHoldingScript) { . $PaperHoldingScript }
 $PackageSingle = $PSBoundParameters.ContainsKey('PackageStrategy') -or $PSBoundParameters.ContainsKey('PackageVersion')
 if ($PackageSingle -and $PSBoundParameters.ContainsKey('PackageSet')) { throw 'step o: -PackageSet, or -PackageStrategy / -PackageVersion - not both' }
 $PackageNames = @(if ($PackageSingle) { '{0}@{1}' -f $PackageStrategy, $PackageVersion } else {
@@ -2238,6 +2244,14 @@ function Invoke-Rollback {
     Log "the files of $RollbackArchive, the databases of $BackupDir"
     Assert (Test-Path -LiteralPath $archiveManifest) "no archive manifest $archiveManifest"
     Assert (Test-Path -LiteralPath $backupManifest) "no backup manifest $backupManifest"
+    # 0. no paper holding or working order (SB-48 D1, lead 46 2026-10-13), before anything is touched and whether
+    #    the stack runs or not: the rollback stops the stack (no protective exit meanwhile) and restores the
+    #    pre-deploy databases, which hold no lot or order opened since - a paper position would stay at the broker
+    #    with its record gone. Fail-closed, no override: kill, flatten and let the working orders end first.
+    Assert (Test-Path -LiteralPath $PaperHoldingScript) "rollback REFUSED: $PaperHoldingScript is missing - the paper holdings cannot be read"
+    $paper = Get-PaperHoldingReason $State $VenvPy (Join-Path $DeployDir 'shadow_config.json')
+    Assert (-not $paper) "rollback REFUSED: $paper"
+    Log 'paper accounts: no holding or working order'
     # 1. nothing restarts or reads behind us
     if (Get-TaskOrNull $TaskWatchdog.Path $TaskWatchdog.Name) {
         Invoke-Change 'disable watchdog' { Disable-ScheduledTask -TaskPath $TaskWatchdog.Path -TaskName $TaskWatchdog.Name | Out-Null }

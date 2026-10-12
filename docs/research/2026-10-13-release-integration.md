@@ -1,0 +1,249 @@
+# 통합 릴리스 2026-10-13 — 브랜치 지도·병합 순서·예상 충돌 (33)
+
+> 리드 46 지시(10-13 04:xx): 33이 통합 릴리스를 맡는다. 할 일은 통합 브랜치, 충돌 정리, 게이트(빌드·시험 1회), 설치 체크리스트다.
+> 실제 병합과 게이트는 각 담당의 '마무리' 신호가 모이면 한 번에 한다. 설치는 오늘 밤 장 마감 뒤가 목표다.
+> 이 문서는 지도 단계다. 측정 방법:
+> - `git merge-tree --write-tree`로 작업 트리를 건드리지 않고 병합을 시뮬레이션했다(참조 없는 개체만 생김).
+> - 스크립트는 scratch `33-release/conflict_map.py`.
+> - 머리는 측정 시각(05:0x, 기준 be68f8c0로 다시 돌림) 기준이다. 결과는 같다(af-wp4a 8b6a9add, 같은 4파일). 브랜치는 계속 움직이므로 마무리 신호 뒤 다시 돌린다.
+
+## 1. 대상과 머리
+
+| 담당 | 브랜치 | 머리 | 기준(123f7407+본선) 밖 고유 파일 | 비고 |
+|---|---|---|---|---|
+| 기준 | `c2-wp3` @ **be68f8c0** | be68f8c0 | — | c2-hot·c2-c3-int·02 confirm·intraday_levels·2a order_price·점수 커널·WP2/WP3·**SB-40 (a)(b)(c)**·V2 공장 기록·discovery.rs 중복 import 고침·**V2 fit 고침 cb01b4f0**(없으면 V2 패키지 전부 FACTORY_RULE_MISMATCH)·**str32-wp5 b1a7cdf3**(c2가 병합: intraday_momentum·S11·점수 생산자 7·rvol_tod). 리드 지정(05:0x). c2가 계속 올리므로 병합 직전에 다시 확인 |
+| 33 | `wk/33-kr-regvol` | **c0fd7618** | 29 | 정규장 거래량. 04:3x에 WIP 커밋(미빌드, 09:00 슬롯에서 빌드·시험) |
+| 33 | `wk/33-kisq2` | e4a39054 | 5 | SB-42 두 번째 시세 키(WIP, 미빌드) |
+| 2a | `wk/2a-sb50` | 97ecb40f | 5 | SB-50 position |
+| af | `wk/af-sb31` | d366af18 | 5 | SB-31/32 |
+| af | `wk/af-sb43` | 03d5e6d9 | 5 | SB-43b 파이썬 |
+| af | `wk/af-wp4a` | 8b6a9add | 28 | level_engine·volume_profile·CONFLUENCE 생산자, volume_profiles (a) |
+| ec | `wk/ec-reviewC` | 67b1c6d5 | 10 | C1·C2·C3, 진행 중(다리 철회·X1·X2·X6·X10) |
+| 5a | `worktree-agent-a6d30fa7e1375b66a` | eeb14c02 | 12 | G-01 데스크 계획·시나리오(골든 7개는 스크립트로 수정) |
+| 5a | `wk/5a-brief` | 8bed7b09 | 158 | UI |
+
+**넣지 않는 것**
+- `str32-wp5`: b1a7cdf3까지 기준(be68f8c0)에 들어 있다. 따로 병합하지 않는다.
+- `c2-sb40` 1dcaeca9: 옛 WIP다. 같은 내용이 기준에 0bcf7dfd·123f7407로 다시 들어 있다.
+- `wk/2a-paper-one-name`: 모의 도구, 별도 빌드(리드).
+
+## 2. 병합 순서와 예상 충돌 (06:1x, 기준 **01457adb**로 다시 돌림)
+
+**기준 갱신 (c2 06:1x)**: `c2-wp3` **01457adb** = 8970b3c7 + 3커밋. 미빌드다.
+- 103ab128: US 뷰의 가격 조건과 확인 레인은 SB-47 전까지 trigger_tf(M15)를 읽는다. U5 판 6개의 OHLCV.M1·M5는 optional이다. hot_set은 US 후보를 trigger TF로 잰다. 규칙 `playbook-entry.2026-10-13.2`.
+- de35b158: WP6 1부(playbook::pm 규칙 표·raise 커널. manage.rs 연결 전이라 동작 변화 없음).
+- 01457adb: 경계 시험 `runner_setups` `a_missing_m1_leaves_only_that_candidate_unjudged`.
+  - c2 주의: S03S 1.2.0은 optional `STRUCTURE.CONFLUENCE`를 선언하는데, 시험 ROUTES에 그 경로가 없다. 부트가 이를 거부하면 이 시험이 깨진다. 파일:줄을 c2에 보낸다.
+- 다시 돌린 결과는 같다:
+  - 기준+본선 깨끗;
+  - wp5 26893bc1 충돌 2파일(plan.rs 2곳, runner.rs 1곳);
+  - regvol 3파일;
+  - 나머지(af 032ab1d0, kisq2, sb31, sb43, sb50, ec, G-01, desk-runner-gate, 5a-brief ecd7fc3d)는 깨끗하다.
+
+(아래 표는 05:2x 판이다. 기준 이름만 01457adb로 읽는다.)
+
+**06:3x 추가**
+- **02 `sb16-d3-filter` 82de79e2** (리드 06:3x 포함 결정): 기준 밖 6커밋. SB-16 D3 거르개, 판정 하한 1억, 시총 500억, `KR_UNIVERSE_RULE` 증거, 20세션 평균 대금 하한(정민님 05:0x). 02가 신규 상장 처리(n ≥ 5면 n세션 평균) 한 커밋을 더 올린다.
+  - **순서: wp5 다음(0.7).** 기준과 충돌 2파일, wp5와 쌍으로 더 3파일. ec·regvol·5a와는 깨끗하다.
+  - `stock-analysis/src/setup_facts.rs` `FEATURE_VERSION`: 기준 1.5.0(문서: "SB-16의 1.4.0은 통합에서 1.5.0이 품는다"), SB-16 1.4.0, wp5 1.6.0. → **1.6.0**(SB-16 하한 변경을 포함). 문서 줄에 1.4.0 내용을 한 줄 남긴다. 02 확인.
+  - `composition/universe_gate.rs` 제외 문구: 기준은 '제외마다 자기 하한을 말한다'(시총 → §2 선), SB-16은 20세션 평균 대금 문구다. → 둘 다 산다:
+    - MARKET_CAP은 기준의 `floor_said`;
+    - LIQUIDITY는 SB-16의 "20세션 평균 대금 n억 < 10억 (first~session)";
+    - 02 확인.
+  - wp5와: `CANDIDATE_TAGS_RULE` candidate-tags.2026-10-13.1(wp5)과 2026-10-12.1(SB-16 D3 태그). → **2026-10-13.1**, 문서에 D3 거르개 태그 줄도 남긴다. `tests/runner.rs`·`golden_candidate_tags.rs` 단언도 13.1.
+  - 리드 주의: `KR_UNIVERSE_RULE` 문자열이 바뀐다. 유니버스 관련 골든과 step o 기본값이 흔들릴 수 있다. 게이트에서 보고, 바뀌면 재생성 대상(시험 이름 한정)이다.
+- **ec `wk/ec-reviewC` 7e7b510c** (리드 승인: C1 1fdbe0b2·7a795249, C2 4c63989a, C3 45577f49, 다리 철회 67b1c6d5, X1 7e7b510c): 모든 브랜치와 깨끗하다.
+  - 세대 확인: runtime **22**, execution 8, human 3.
+  - ec 주의:
+    - ① 휠을 다시 빌드한다. `CandidateTerminalReason::ALL`과 ABI JSON을 대조하는 Python 계약 시험이 있다.
+    - ② desk vitest. `TERMINAL_REASONS`에 LOT_CLOSED가 들어갔고, UI 시험이 runtime_auto_kr/us.json 골든을 읽는다.
+    - ③ stock-host 전체 시험이 컴파일되는지 본다. 공용 struct `InstrumentGates.warn_freeze`, `CancelReason`·`CandidateMove` 변형이 늘었다. 미컴파일.
+  - ec는 X2 → X6 → X10 → 불타기 스프레드를 마친 뒤 다시 '마무리'를 보낸다.
+- 게이트 첫 실패 후보에 더한다: ec ③(공용 struct 리터럴), sb16의 `KR_UNIVERSE_RULE` 골든.
+
+**06:4x — sb16 머리 9dd3b0ec** (신규 상장: 20세션 중 아는 n ≥ 5이면 n세션 평균, n < 5이면 NOT_READY `TURNOVER_HISTORY_SHORT:n`). 02가 세 정리안에 동의했다.
+- 기준(+wp5)과 충돌 파일이 늘었다. 모두 양쪽이 각자 하나씩 더한 것이라 둘 다 살린다.
+  - `setup_facts.rs`: 1.6.0.
+  - `universe_gate.rs`:
+    - MARKET_CAP은 기준 `floor_said`;
+    - LIQUIDITY는 9dd3b0ec 문구 `"{n}세션 평균 대금 x억 < 10억 (first~session) · TURNOVER_MEAN_N:{n} — {floor_text}"`;
+    - `UniverseGate::judge`는 `Result<usize, …>`(통과 시 n).
+  - `runner.rs` `TickReport`: 기준·wp5의 `ranks`·`setups_not_healthy`·`scenario_notes`·`discovery_faults`·`lane_faults` + sb16의 `universe_admitted`. 생성자도 같다.
+  - `shadow_config.rs` `RunnerLine` 3곳: `ranks`와 `universe_admitted`를 둘 다 둔다.
+  - `runner_observations.rs` `KINDS`: 선언 줄이 충돌로 드러난다(20 vs 17). 합치면 **21**이다(UNIVERSE_ADMITTED + DISCOVERY_FAULT).
+  - wp5와: `candidate_tags.rs`·`golden_candidate_tags.rs`·`tests/runner.rs` → 2026-10-13.1.
+- ec·5a-brief·regvol과는 깨끗하다.
+- 시험(02): runner_inputs.rs의 BIG Ok(20), OFFICIAL은 가용 전 Ok(19)이고 뒤에 Ok(20), 새 시험은 12세션 → Ok(12).
+
+**07:0x — af 머리 ea350ac0** (기준 밖 3커밋): 032ab1d0 + 590c9512(일봉 구멍: 검수 E-X1 + af E2-1) + ea350ac0(RVOL 기준선 분할 역보정: 검수 E-X2).
+- 순서는 0.3 그대로다(wp5 앞). 기준+본선 → af → wp5 순에서 wp5는 같은 plan.rs·runner.rs 2파일만 충돌한다. `regular_sessions.rs`는 깨끗하게 합쳐진다.
+- sb16·ec·5a·desk-runner-gate와는 깨끗하다. regvol과의 3파일은 이미 아는 충돌이다.
+- 게이트에서 볼 시험(af):
+  - `--test derive a_missing_day_degrades_its_windows_and_a_long_gap_cuts_the_lane`;
+  - `--test lake_daily` 전체;
+  - `--test regular_sessions rvol_baseline_rebases_or_refuses_across_a_split_in_its_window`;
+  - `--test runner`(ensure_session_inputs);
+  - `--test runner_inputs`(catalyst).
+- **기록(이번 범위 밖)**: 병합 결과에서 분할 역보정은 `rvol_baseline_on`에만 있다. wp5의 시간대별 기준선 `tod_baseline`(regular_sessions.rs, `RegularDay.profile`)은 지난 20세션 누적 거래량을 보정 없이 읽는다. 그래서 E-X2와 같은 문제가 rvol_tod에 남는다. af·02에 알렸다.
+
+
+기준 `c2-wp3` **8970b3c7**(c2 05:1x): be68f8c0 + af `wk/af-wp4a` 4ec67ab4. c2가 structure/mod.rs 충돌을 정리했다.
+- 따라서 af-wp4a 단계는 빠진다. af-wp4a 머리 = 4ec67ab4, 기준 밖 0커밋.
+- c2: fmt만 했고 미빌드다. 통합 빌드가 첫 컴파일이다. 깨지면 파일:줄을 c2에 보낸다.
+
+| 순서 | 병합 | 결과 | 정리 |
+|---|---|---|---|
+| 0 | 8970b3c7 ← s2a-stockbot | **깨끗함** | 운영 버튼은 본선 판 |
+| 0.3 | + af wk/af-wp4a **032ab1d0** (기준 밖 1커밋: catalyst 시험·breadth 재집계) | 깨끗함 | af 05:3x |
+| 0.5 | + str32-wp5 **26893bc1** (13eee2b7 + `CANDIDATE_TAGS_RULE` → candidate-tags.2026-10-13.1, 리드 승인. rule .7, A1-1~3, FEATURE_VERSION 1.6.0) | **충돌 2파일** | 아래 §3 (a). 기준 없이 af와 쌍으로 붙이면 structure/mod.rs가 부딪히지만, 기준이 그 정리를 이미 가진 순서(af 다음)에서는 나지 않는다 |
+| 1 | + wk/33-kisq2 | 깨끗함 | collector.rs는 기준·wp5·5a-brief와 함께 고쳤다. 쌍 병합도 깨끗하다 |
+| 2 | + wk/af-sb31 | 깨끗함 | — |
+| 3 | + wk/af-sb43 | 깨끗함 | — |
+| 4 | + wk/2a-sb50 | 깨끗함 | — |
+| 5 | + wk/33-kr-regvol (c0fd7618) | **충돌 3파일** | 아래 §3 (b). 33이 정리한다 |
+| 6 | + wk/ec-reviewC | 깨끗함 | 마무리 해시가 오면 다시 돌린다(세대 22) |
+| 7 | + G-01 eeb14c02 | 깨끗함 | — |
+| 7.5 | + 02 desk-runner-gate **6c642ff3** (3커밋) | 깨끗함 | 리드 06:0x 포함 결정. 데스크 감사 P0/P1(10-12, da6843db)의 백엔드 짝이다. 5a-brief의 UI 러너 게이트가 이것을 읽는다. 기준·wp5·5a-brief와 쌍 병합도 깨끗하다 |
+| 8 | + wk/5a-brief **ecd7fc3d** (26커밋) | 깨끗함 | 5a 05:5x. **러스트 쪽은 한 번도 컴파일되지 않았다**(21파일 +3207/−92: stock-stream live::sweep, surface_http atlas·intraday·materializer·server·hub, desk_projection fx_live, SB-19 처치 durable/runner.rs·service.rs·composition/runner.rs).
+|  |  |  | 게이트에서 골든 재생성(시험 이름 한정):
+|  |  |  | - `surface_read_models` `read_models_match_their_goldens`: 지수 띠 fx_live
+|  |  |  | - `surface_runtime` `golden_runner_models_for_both_markets`: KR 시나리오 1,050/980/1,150 축척
+|  |  |  | diff를 손으로 보고, 줄바꿈만 바뀐 것은 되돌린다. UI: svelte-check 0/0, vitest 751/752(realism 1건은 그 골든 뒤 통과 예정). vite build·perf-gate는 통합 설치 때 1회 |
+
+wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 깨끗하다(`merge-tree` rc 0). 02 주의: `golden_scan_setups`가 깨지면 정의 변경이다. 판정 봉이 H에 닿으면 셋업 없음, 창 끝 스윙 저점은 버림. 시험 의도를 지키며 fixture를 고친다. `CANDIDATE_TAGS_RULE` 판 올림은 리드 결정 대기다.
+
+**07:1x — 기준 c2-wp3 84edcf22** (01457adb + 진입 문턱 0.35: plan.rs `below_threshold`, score.rs `ScoreCard::enters`·`ENTRY_THRESHOLD_PPM`, `SCORE_RULE` playbook_score.2026-10-13.3).
+- 최신 머리로 다시 돌렸다: af ea350ac0, wp5 26893bc1, sb16 9dd3b0ec, ec 7e7b510c, G-01 eeb14c02, desk-runner-gate 6c642ff3, 5a ecd7fc3d, kisq2·sb31·sb43·sb50·regvol.
+- 결과는 같다:
+  - 기준+본선 깨끗;
+  - 충돌은 wp5(plan.rs 2곳, runner.rs 1곳), sb16(5파일), regvol(3파일)뿐이다.
+  - c2의 새 함수는 wp5 정리(Stated → (code, 1), `Missing.value`)와 겹치지 않는다(c2: card 필드만 읽음).
+- 게이트에서 볼 것: `golden_playbook_score`(SCORE_RULE .3), `tests/plan.rs`.
+
+## 3. 충돌 정리 방법
+
+**(a) str32-wp5 26893bc1 ← 기준** (abbb88f8 때와 같은 두 파일. 02의 정리 지시 05:4x를 아래에 적었다) (02와 c2가 함께 본다. 리드 규칙은 '충돌은 c2-wp3 정본'이다)
+
+두 곳 모두 양쪽이 각자 더한 것이라 기준 판만 고르면 wp5의 새 기능이 빠진다. 그래서 둘 다 살리고, 한 줄만 02가 맞춘다.
+- `composition/plan.rs` 788행 근처: 기준은 `resistance_above`·`zones` 필드를 더했다. wp5는 `score_inputs` 타입을 `Result<Statistic, (&'static str, i64)>`로 바꿨다. → 기준의 두 필드 + wp5의 타입.
+- `composition/plan.rs` 3561행 근처: 원인 코드 match. 기준에는 `IndicatorStatus::Stated(code) => code` 갈래가 있다. wp5는 `(cause, number)` 튜플로 바꿨다. → wp5 형태에 `Stated(code) => (code, n)`을 더해야 한다. **n이 무엇인지 02 확인 필요**.
+- `composition/runner.rs` 6483행 근처: 기준은 `score_geometry::geometry_readings`, wp5는 `score_inputs::market_readings`를 더했다. → 둘 다 extend한다.
+- **02 지시대로 맞출 것**
+  - 원인 match:
+    - `IndicatorStatus::Stated(code) => (code, 1)`. Stated는 f 값이 있는 상태라 card_record가 f_ppm 갈래에서 먼저 처리한다. 이 갈래는 완전성을 위해서만 있다.
+    - `Unknown | Known => causes.iter().find(|(id, _)| *id == reading.id).map_or(("UNKNOWN", 1), |(_, cause)| *cause)`, `causes: Vec<(&'static str, (&'static str, i64))>`.
+  - c2 `playbook_card`의 `stated` 거르개(3451~3478행 근처)도 score_inputs Err를 `(code, number)`로 옮긴다.
+  - **컴파일 함정**: wp5의 `score_inputs::Missing`에 필드가 늘었다(`{ code, value: i64, detail }`). 기준의 c2 코드는 `value` 없이 만든다.
+    - 고칠 곳: plan.rs ~3401(zones Err), runner.rs ~6515·~6577(`missing` 클로저)·~6698.
+    - `value: 1`을 넣는다. 뜻 있는 수(예: 보유 봉 수)가 있으면 그것을 쓴다.
+  - 차트 골든(`stock-host/tests/fixtures/analysis/golden/*.json`): rule_version이 아직 `scan-setups.2026-10-12.5`이고, .6/.7에서 적중 자체가 바뀐다.
+    - 통합 빌드에서 해당 시험 이름으로만 `STOCK_HOST_UPDATE_GOLDEN`을 걸어 재생성한다.
+    - diff가 규칙 문자열과 A3·H 닿음·창 끝 변화뿐인지 확인한다.
+
+**(b) regvol c0fd7618 ← 기준(+wp5)** — 셋 다 '같은 자리에 새 데이터셋 추가'라 모두 살린다.
+- `rust/stock-lake/src/schema.rs`: 표 줄·import·상수·`KNOWN` 항목에 `regular_session_values`·`volume_profiles`·`rank_snap`을 모두 둔다.
+  - rank_snap은 `NO_ROW_RULES`에서 `VI_STATE_DATASET` 바로 뒤에 둔다(02·af 합의).
+- `rust/stock-lake/tests/golden_manifest.rs`: 이름 목록에 셋 다 둔다.
+- `python/stockbot_io/jobs/_open_commit.py`: **손으로**. 두 병합 함수가 diff에서 엇갈린다. regvol은 `REGULAR_SESSION_VALUES`·`row_id`, af는 `_volume_profile`·`coarser`·`profile_id`. 섞인 줄이 없게 각자 온전히 복원한다.
+
+**(c) 글자 충돌 없이 틀리게 합쳐지는 것** (빌드에서 반드시 확인)
+- `stock-lake schema.rs` `KNOWN: [...; N]`: 기준(volume_profiles)·wp5(rank_snap)·regvol(regular_session_values)이 **각자 39 → 40**으로 올렸다.
+  - git은 같은 줄을 같은 값으로 바꾼 것으로 보고 40으로 합친다.
+  - 정답은 **42**다. 컴파일 오류(배열 길이)로 드러난다. 병합 때 바로 42로 고친다.
+- `runner_observations.rs` `KINDS`: 병합 결과는 문자열 19개 + `PREVIEW_KIND` = 20이고, 선언 `[&str; 20]`과 맞다(확인). LANE_FAULT·SCENARIO_V2(기준), DISCOVERY_FAULT(wp5).
+- `composition/runner.rs`: 기준·wp5·regvol·ec·5a-brief가 고쳤다. `stock-stream collector.rs`: 기준·wp5(hot_placement 6줄)·SB-42·5a-brief가 고쳤다. SB-42의 세션 분할과 hot_placement가 함께 맞는지 빌드와 시험에서 본다.
+- `regular_sessions.rs`: wp5 rvol_tod(`REGULAR_SESSION_TOTALS_RULE` v2, `RegularDay.profile`). 검수 E-X2(RVOL 기준선 분할 미보정)와 같은 파일이다. 이번 릴리스는 고치지 않는다(기록만).
+
+## 4. 게이트 (1회, 리드 슬롯)
+
+정민님 지시(04:2x)에 따라 반복하지 않는다. 통합 머리 하나에 한 번만 돈다.
+
+**조건**: 통합 worktree 하나에 자기 target을 둔다. 외부 crate만 씨앗으로 쓴다. JOBS=2. 1회성 예약 작업으로 돌린다.
+
+**순서**
+1. fmt;
+2. clippy `-D warnings`(작업 공간 전체);
+3. `cargo test` crate별로 나눠서(stock-data·domain·lake·analysis·position·strategy·execution·stream·host lib+tests);
+4. release 빌드;
+5. stockcore 휠;
+6. pytest(전체 `tests/unit`, 그 휠로). stock-py가 `CandidateTerminalReason::ALL`을 내보내므로(ec X1), maturin 휠 재빌드와 Python 계약 시험은 꼭 들어간다.
+
+**첫 실패 후보 (리드 06:0x)**
+- 5a-brief의 러스트 21파일(+3207/−92)이 한 번도 컴파일되지 않았다. stock-stream live::sweep, surface_http, desk_projection, SB-19 처치가 들어 있다.
+- 게이트가 여기서 먼저 깨질 가능성이 가장 크다. 5a가 바로 고치도록 대기한다.
+- 그다음 후보:
+  - c2 기준(8970b3c7, fmt만);
+  - wp5의 `Missing.value` 4곳;
+  - `KNOWN` 42.
+
+**실패 규칙**
+- 실패는 그 단계 로그로 판단하고 담당에게 돌린다. 고친 뒤에는 실패한 단계부터 다시 돈다.
+- G-01 골든 7개가 틀리면 그 7개만 `STOCK_HOST_UPDATE_GOLDEN=1`로 재생성하고 diff를 확인한다(리드).
+- 09:00 regvol·SB-42 슬롯 결과로 그 두 브랜치가 미리 통과했는지 본다. 통과했다면 게이트에서 다시 따로 돌리지 않는다.
+
+## 5. 설치 체크리스트 초안 (마무리 뒤 확정)
+
+**0. regvol 백필 완료 확인 — 이것이 설치의 전제다** (리드 46 결정 04:5x)
+- 이유: 설치 뒤 KR SETUPS는 2026-09-14(KRX 애프터마켓 개설) 이후 창 안의 **모든 KR 세션**이 `regular_session_values`에 행을 가져야 판정한다. 하나라도 없으면 그 종목은 `REGULAR_VOLUME_UNKNOWN`이 되어 판정을 안 한다(`derive.rs` `kernel_volumes`·`unknown_from`).
+  - 백필 없이 설치하면 국장 Shadow 셋업이 전부 멈춘다.
+- 순서:
+  1. 09:00 슬롯에서 regvol(c0fd7618)·SB-42를 빌드한다.
+  2. 백필 스크립트와 dry run을 준비한다. 새 휠로, 커밋 검증기(`stockcore.lake_validate_rows`)까지 거친다.
+  3. 20:00 SB-43b lake 작업 뒤 **리드가** 백필을 실행한다. 표본 → 전체. 범위 `--from 2026-09-14`.
+  4. 그다음 통합 설치를 한다.
+- **확인 기준** (20세션이 아니라 이것이 정확한 조건이다):
+  - KR 유니버스에서 '세션 ≥ 09-14이고 D1 봉이 있는데 regular_session_values 행이 없는 (종목, 세션)'이 **0건**이어야 한다.
+  - 0건이 아니면 그 종목 목록을 리드가 받아들일지 정한다.
+- 행이 안 나오는 경우: 그날 정규장 분봉(`bars/…/tf=M1`)도 장후 분봉(`bars_ext`)도 없을 때다(`volume_basis.rs:702-720` `kr_kernel_day` → None).
+  - 실행 로그의 날짜별 `unknown` 수가 곧 그 수다. dry run에서 먼저 본다.
+- 정지일처럼 D1 봉이 없는 세션은 검사 대상이 아니다. kernel_volumes는 저장된 봉만 돈다.
+- 설치 뒤 매일: 저녁 쓰기(`minute-kr-daily.cmd`, M1 적재 직후)와 아침 쓰기(`kr-morning-chain.cmd` 1b)가 이어 쓴다. 적재 + 15분부터 읽힌다.
+
+**0-1. 첫 부팅 비용**
+- rvol_tod 규칙 v2 때문에 regular_sessions 캐시를 다시 계산한다. restore가 13 s에서 **93 s**로 는다.
+- 첫 부팅 메모리 정점은 **3.7 GB**다(SB-19 실측).
+- 설치 전 물리 여유 ≥ 6.6 GB를 확인한다.
+
+- **DB 세대 변경 있음 — runtime.sqlite 21 → 22** (리드 05:1x)
+  - 원인: ec X1(lot이 끝나면 후보를 `LOT_CLOSED`로 닫음)이 올린다. 04:5x 지도 시점의 브랜치에는 없었고, ec 마무리 커밋으로 들어온다. 해시는 ec가 보낸다.
+  - execution 8, human 3은 그대로다(마무리 머리에서 다시 확인).
+  - **설치 전 라이브 runtime.sqlite 사본을 뜬다.** 되돌리기는 이 사본으로만 된다. 21 바이너리는 22 DB를 열지 못한다.
+    - 배포 step d(백업)가 그 사본이다. 롤백(`-Rollback`)은 그 백업을 되돌리고, 모의 보유 검사를 먼저 한다(4a9f8c19).
+  - **step o 첫 부팅 경로를 탄다**(세대가 다르면 첫 부팅이 이관한다).
+    - 어제(10-12) 정지가 걸렸던 곳이다. execd가 broker 진술을 기다리며 120 s 뒤 FAILED, 240 s 뒤 강제 종료됐다(SB-27).
+    - `Stop-FirstBoot`(d5c2d843)가 최대 300 s 기다린 뒤 끝을 기록한다.
+    - **확인 항목**: 첫 부팅 이관 21 → 22, Stop-FirstBoot 결과(stockctl 스스로 내려감, 또는 execd 강제 종료 뒤 다음 부팅 `dirty_restart`), 그 뒤 step o가 패키지 세트까지 간다.
+  - **설치 뒤 좀비 ACTIVE 후보 수를 읽기 전용으로 센다**. lot이 끝났는데 ACTIVE로 남은 후보다. 0이 아니면 1회성으로 닫는다(리드 승인).
+- **lake 새 데이터셋 둘**: `regular_session_values.v1`(regvol), `volume_profiles.v1`(wp4a).
+  - regvol의 백필은 설치 뒤 승인을 받고 작은 표본부터 한다.
+  - 아침 체인 1b가 그것을 쓴다.
+  - 표본이 비어 있는 동안 KR SETUPS는 `REGULAR_VOLUME_UNKNOWN`으로 판정하지 않는다. **설치 전 정민님·리드가 알아야 할 효과**다.
+- **패키지**:
+  - step o 기본 세트가 S03S 1.1.0을 포함한다(기준).
+  - 리드 지시: KR 패키지 새 판은 KR 러너 세트에만 활성화한다.
+    - c2 기준의 새 판: S03S 1.2.0, S04 1.6.0, S04R 1.1.0, S06, S09, S10 1.1.0. `S04_SWING_BREAKOUT/1.6.0/strategy.toml:9`도 'KR 러너 세트에만'이라고 적는다.
+    - 활성화 작업(step o 핀, `shadow_first_hour` `ExpectActive`, operator toml에 `STRUCTURE.CONFLUENCE`)은 33과 46이 한다(c2).
+  - **정리됨 (05:4x)**: 시장별 패키지 세트는 없다(33 조사, c2 확인). 리드 결정으로 c2가 코드로 고친다.
+    - US는 SB-47까지 trigger_tf(M15) 가격 조건을 쓰고, M5 확인은 없다. U5 판의 M1·M5는 optional로 바꾼다. hot_set은 US에 M1·M5 레인을 요청하지 않는다.
+    - 새 판을 레지스트리에 그대로 활성화해도 US 회귀가 없다. c2-wp3 새 머리는 약 1~1.5시간 뒤에 온다. 그것이 새 기준이다.
+    - **활성화 계획(리드 05:4x)**: 새 판 6개(S03S 1.2.0·S04 1.6.0·S04R 1.1.0·S06·S09·S10 1.1.0) + S11을 전 계정에 활성화한다. step o 핀·`shadow_first_hour` `ExpectActive`·operator toml `STRUCTURE.CONFLUENCE`를 그에 맞춘다(33·46).
+  - (기록) 33 조사 05:2x: 기준(8970b3c7)의 배포 스크립트와 `package-set.ps1`·`packages.rs`에는 시장별 패키지 세트가 없다.
+    - 활성 세트는 레지스트리 하나이고, 러너 하나가 KR·US 두 계좌를 함께 돌린다. 패키지 문법에도 시장 키가 없다(c2).
+    - 그래서 지금 새 판을 활성화하면 **US 계좌에도 적용된다**. 확인 범위는 `git grep`(runner set·market_packages·per-market package 등)이고, 찾지 못했다.
+    - 길은 셋이다:
+      - (a) KR 전용 판을 US에도 적용하는 것을 받아들인다. US M1 WS 20종목 한계(F9)를 감수한다.
+      - (b) 시장 범위를 코드로 추가한다(이번 릴리스 범위 밖).
+      - (c) US 계좌를 이번 설치 동안 신규 진입 정지로 둔다.
+  - S03S lot이 열려 있으면 step o는 쓰기 전에 멈춘다(drain, 계약 v1.15 7).
+- **운영 스크립트**:
+  - `C:\stock\bin\*.cmd`(kr-morning-chain·minute-kr-daily)를 교체한다. 해당 작업이 돌지 않는 시각에만 한다. 실행 중인 .cmd 교체는 금지다.
+  - 설치 뒤 `register-ops-tasks.ps1`를 다시 실행한다. 그래야 버튼 고정 사본이 4d67eaf1·4a9f8c19 판(F-2·D1)이 된다.
+- **정규장 캐시 다시 계산**: wp5의 rvol_tod가 `REGULAR_SESSION_TOTALS_RULE`을 v2로 올린다. 설치 뒤 첫 러너 부팅이 regular_sessions 캐시를 한 번 새로 만든다.
+  - SB-19 실측: 캐시 없는 restore는 93 s, 캐시가 있으면 13 s.
+  - 첫 부팅이 그만큼 길어지고 메모리 정점도 높다(첫 부팅 3.7 GB).
+  - 설치 전 메모리 여유 ≥ 6.6 GB 조건은 그대로 둔다.
+- **SB-40**: 기준에 (a)(b)(c)가 있다. 설치 전 순서 행 1d(bdeadb98)를 따른다.
+- **시험 수칙** (검수 F §3):
+  - 모의 보유·미체결 0을 확인한 뒤 설치한다. 롤백도 같은 검사를 한다(4a9f8c19).
+  - 설치 중에는 커밋하지 않는다(HEAD 고정).
+- 확정할 것: 각 브랜치의 마무리 머리, 게이트 결과, 설치 시각(장 마감 뒤), step 목록(-Stamp), 롤백 아카이브.

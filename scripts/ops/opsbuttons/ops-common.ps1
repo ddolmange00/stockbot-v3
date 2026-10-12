@@ -252,41 +252,17 @@ function Test-WatchdogKnowsHold([string]$Watchdog = 'C:\stock\bin\stack-watchdog
 
 # ---- the paper accounts: a holding or a working order there means a stop could leave a protective exit undone
 
-# Accounts from the runner's paper_account_status.json; their rows in runtime.sqlite's open_positions and
-# open_orders, read with mode=ro by the given python (outside the repository). Returns the reason to refuse, or $null.
-function Get-PaperHoldingReason([string]$StateDirWin, [string]$Python) {
-    $status = Join-Path $StateDirWin 'paper_account_status.json'
-    if (-not (Test-Path -LiteralPath $status)) { return $null }
-    $doc = Get-Content -LiteralPath $status -Raw | ConvertFrom-Json
-    $accounts = @($doc.accounts | ForEach-Object { [string]$_.account_id })
-    if ($accounts.Count -eq 0) { return $null }
-    $flagged = @($doc.accounts | Where-Object { $_.reason_code -eq 'PAPER_ACCOUNT_HOLDINGS_PRESENT' } | ForEach-Object { $_.account_id })
-    if ($flagged.Count -gt 0) { return ("paper account(s) {0}: the broker shows holdings (PAPER_ACCOUNT_HOLDINGS_PRESENT)" -f ($flagged -join ', ')) }
-    foreach ($a in $accounts) { if ($a -notmatch '^[A-Za-z0-9_-]+$') { return "an unexpected paper account id '$a' - not stopping blind" } }
-    $list = ($accounts | ForEach-Object { "'$_'" }) -join ','
-    $db = (Join-Path $StateDirWin 'runtime.sqlite').Replace('\', '/')
-    # The ids go in as a Python literal (checked above): Windows PowerShell 5.1 strips the quotes of a native
-    # argument, so a JSON argument would not survive.
-    $code = @"
-import json, sqlite3
-c = sqlite3.connect("file:${db}?mode=ro", uri=True)
-acc = [$list]
-q = ",".join("?" * len(acc))
-pos = c.execute(f"SELECT account_id, count(*) FROM open_positions WHERE account_id IN ({q}) GROUP BY 1", acc).fetchall()
-odr = c.execute(f"SELECT account_id, count(*) FROM open_orders WHERE account_id IN ({q}) GROUP BY 1", acc).fetchall()
-print(json.dumps({"positions": pos, "orders": odr}))
-"@
-    $out = ($code | & $Python -I - 2>&1 | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0) { return "the paper accounts' holdings could not be read ($out) - not stopping blind" }
-    $r = $out | ConvertFrom-Json
-    # Each row is [account_id, count].
-    $fmt = { param($rows) (@($rows) | Where-Object { $_ } | ForEach-Object { "{0} x{1}" -f $_[0], $_[1] }) -join ', ' }
-    $pos = & $fmt $r.positions
-    $odr = & $fmt $r.orders
-    if ($pos -or $odr) {
-        return ("paper account holdings or working orders present (positions: {0}; working orders: {1}) - a stop would halt their protective exits; kill first" -f $(if ($pos) { $pos } else { 'none' }), $(if ($odr) { $odr } else { 'none' }))
+# Get-PaperHoldingReason (fail-closed, review F-2) lives in deploy\paper-holding.ps1, shared with the deploy
+# script's -Rollback: beside this file in the pinned copy (C:\stock\bin\ops\deploy\), one folder up in the
+# repository (scripts\ops\deploy\). Neither found = every call refuses.
+$PaperHoldingScript = @((Join-Path $PSScriptRoot 'deploy\paper-holding.ps1'), (Join-Path $PSScriptRoot '..\deploy\paper-holding.ps1')) |
+    Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if ($PaperHoldingScript) {
+    . $PaperHoldingScript
+} else {
+    function Get-PaperHoldingReason([string]$StateDirWin, [string]$Python, [string]$ShadowConfig) {
+        return ("deploy\paper-holding.ps1 is missing beside {0} - the paper holdings cannot be read; not stopping blind" -f $PSScriptRoot)
     }
-    return $null
 }
 
 # ---- the standalone collector and Toss reader take over once stockctl is gone (collector_standalone.py: within

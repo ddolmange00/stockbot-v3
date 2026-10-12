@@ -22,7 +22,9 @@
   installed release's stamp and commit (from host_deployment.json, never typed), appending to that release's
   deploy log and state. The precheck stops before anything changes: the installed release found, the runner
   serving (restart) or down (start), no repository python (the runtime would refuse to boot), physical free memory
-  at least -MinFreeMB (a runner boot took the host down by up to 5.6 GB; readiness table 5.1-9).
+  at least -MinFreeMB (a runner boot took the host down by up to 5.6 GB; readiness table 5.1-9), and for restart
+  no paper holding or working order (REFUSED, no force option - the boot leaves them without a protective exit for
+  minutes: kill first; Get-PaperHoldingReason, fail-closed, review F-2 2026-10-13).
 
   Status C:\stock\state\ops\shadow-<mode>.json (stock_ops_status.v1), log C:\stock\logs\ops\shadow-<mode>-<run_id>.log.
   Exit 0 = OK; 1 = FAILED. With -WhatIf every change is logged and none is made.
@@ -40,6 +42,8 @@ param(
     [string]$Ctl = 'C:\stock\bin\stockctl.exe',
     [string]$CtlConfig = 'C:/stock/deploy/stockctl.toml',
     [string]$StateDir = 'C:/stock/state',
+    [string]$Python = 'C:\stock\venv-desk\Scripts\python.exe',
+    [string]$ShadowConfig = 'C:\stock\deploy\shadow_config.json',
     [string]$Namespace = 'stockbot-shadow',
     [string]$Account = 'KR-SHADOW-1',
     [string]$StackLog = 'C:\stock\logs\stack.log',
@@ -84,6 +88,10 @@ try {
     if ($Mode -eq 'restart') {
         $sid = Get-RuntimeSid $DeployToml
         if (-not $sid) { throw "no [identities] runtime_sid in $DeployToml" }
+        # A restart takes the stack down for the whole boot: a paper holding or working order would have no
+        # protective exit meanwhile (review F-2). Same check, same refusal as shadow stop.
+        $paper = Get-PaperHoldingReason $StateDir.Replace('/', '\') $Python $ShadowConfig
+        if ($paper) { throw "REFUSED: $paper" }
     }
     $repoPy = Get-RepoInterpreters $Repo
     if ($repoPy.Count -gt 0) { throw ("repository python running (the runtime would refuse to boot): " + ($repoPy -join '; ')) }
