@@ -61,6 +61,32 @@ fn point(tf: PivotTimeframe, kind: EvidenceKind, price: i64, tf_atr: f64) -> Evi
     )
 }
 
+/// The strongest band is not always the nearest: the walk a stop or a
+/// target takes lists each side from the price outward.
+#[test]
+fn nearest_first_walks_each_side_away_from_the_price() {
+    // Price 1000, D1-ATR 40 → tolerance 20; five isolated items, each its own band.
+    // Below: W1 zone [800,820] (strong), PRIOR_LOW 950 (weak), MA 900.
+    // Above: MA 1100, W1 zone [1300,1320] (strong).
+    let evidence = [
+        zone(PivotTimeframe::W1, 800, 820, 4, ZoneState::Active, 90.0),
+        point(PivotTimeframe::D1, EvidenceKind::PriorLow, 950, 40.0),
+        point(PivotTimeframe::D1, EvidenceKind::MovingAverage, 900, 40.0),
+        point(PivotTimeframe::D1, EvidenceKind::MovingAverage, 1100, 40.0),
+        zone(PivotTimeframe::W1, 1300, 1320, 4, ZoneState::Active, 90.0),
+    ];
+    let set = build_bands(px(1000), atr(40.0), px(1), &evidence, BandWidth::SINGLE).expect("bands");
+    assert_eq!(set.below[0].lo, px(800), "strongest first");
+    let below: Vec<i64> = set.supports_nearest().iter().map(|b| b.hi.raw()).collect();
+    assert_eq!(below, [950, 900, 820]);
+    let above: Vec<i64> = set
+        .resistances_nearest()
+        .iter()
+        .map(|b| b.lo.raw())
+        .collect();
+    assert_eq!(above, [1100, 1300]);
+}
+
 #[test]
 fn single_width_folds_within_half_a_daily_atr_of_the_first_member() {
     // Price 1000, D1-ATR 40 → tolerance max(20, 3 ticks) = 20.
