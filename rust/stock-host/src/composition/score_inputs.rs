@@ -56,6 +56,11 @@ use stock_stream::ranks::RankList;
 use super::TruthView;
 use super::ranks::{RankBook, RankBookState, RankUnknown};
 
+/// The sector-heat ids, the score tables' own (c2 0baba3ab).
+pub use stock_strategy::playbook::score::{
+    SECTOR_HOT_COUNT, SECTOR_RETURN_TODAY_PCT, SECTOR_RS_STRENGTH,
+};
+
 /// Rule version of this module (bump on any change of a definition or a window).
 pub const SCORE_INPUTS_RULE: &str = "score-inputs.2026-10-13.2";
 /// The volume mean every D1 ratio divides by: the 50-session mean (§0-2 "50-session mean").
@@ -75,11 +80,8 @@ const M1_NS: i64 = 60_000_000_000;
 /// A change today at or over this is "near the limit" (`[U]`; the KRX band is ±30 %).
 pub const NEAR_LIMIT_PCT: f64 = 25.0;
 /// Sector heat: the sector's return today.
-pub const SECTOR_RETURN_TODAY_PCT: &str = "sector_return_today_pct";
 /// Sector heat: the sector's strong members today.
-pub const SECTOR_HOT_COUNT: &str = "sector_hot_count";
 /// Sector heat: the sector's relative-strength rank as a strength in [−1, 1].
-pub const SECTOR_RS_STRENGTH: &str = "sector_rs_strength";
 
 /// One universe member as sector heat reads it (module doc, "Sector heat").
 #[derive(Clone, Debug, PartialEq)]

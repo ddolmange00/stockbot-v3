@@ -1,4 +1,4 @@
-//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-13.3`):
+//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-13.4`):
 //! the tables, the normalizations, the score → grade → tier arithmetic, and one
 //! hand-computed card per scored playbook. Every expected value is an integer
 //! (ppm) worked out in the comments.
@@ -47,7 +47,7 @@ fn group_weights(playbook: Playbook) -> Vec<(&'static str, u32)> {
 
 #[test]
 fn rule_pin() {
-    assert_eq!(SCORE_RULE, "playbook_score.2026-10-13.3");
+    assert_eq!(SCORE_RULE, "playbook_score.2026-10-13.4");
 }
 
 #[test]
@@ -66,59 +66,65 @@ fn every_table_sums_to_one() {
     }
 }
 
+/// §0-2's weights scaled by 0.85, plus §0-3's sector heat 0.15 in every table.
 #[test]
 fn group_weights_are_the_section_0_2_table() {
     assert_eq!(
         group_weights(Playbook::Brk),
         [
-            ("rvol_tod", 250_000),
-            ("base_quality", 200_000),
-            ("relative_strength", 200_000),
-            ("regime_breadth", 150_000),
-            ("close_location", 100_000),
-            ("pivot_distance", 100_000),
+            ("rvol_tod", 212_500),
+            ("base_quality", 170_000),
+            ("relative_strength", 170_000),
+            ("regime_breadth", 127_500),
+            ("close_location", 85_000),
+            ("pivot_distance", 85_000),
+            ("sector_heat", 150_000),
         ]
     );
     assert_eq!(
         group_weights(Playbook::BrkPb),
         [
-            ("breakout_volume", 250_000),
-            ("pullback_volume_dryup", 200_000),
-            ("relative_strength", 200_000),
-            ("pullback_depth", 150_000),
-            ("reclaim_strength", 100_000),
-            ("regime", 100_000),
+            ("breakout_volume", 212_500),
+            ("pullback_volume_dryup", 170_000),
+            ("relative_strength", 170_000),
+            ("pullback_depth", 127_500),
+            ("reclaim_strength", 85_000),
+            ("regime", 85_000),
+            ("sector_heat", 150_000),
         ]
     );
     assert_eq!(
         group_weights(Playbook::Pull),
         [
-            ("zone_strength", 300_000),
-            ("trend_quality", 200_000),
-            ("pullback_volume_dryup", 150_000),
-            ("relative_strength", 150_000),
-            ("resistance_room", 100_000),
-            ("regime", 100_000),
+            ("zone_strength", 255_000),
+            ("trend_quality", 170_000),
+            ("pullback_volume_dryup", 127_500),
+            ("relative_strength", 127_500),
+            ("resistance_room", 85_000),
+            ("regime", 85_000),
+            ("sector_heat", 150_000),
         ]
     );
     assert_eq!(
         group_weights(Playbook::Rev),
         [
-            ("capitulation_volume", 300_000),
-            ("reclaim_strength", 200_000),
-            ("zone_strength", 200_000),
-            ("regime_breadth", 150_000),
-            ("relative_strength", 150_000),
+            ("capitulation_volume", 255_000),
+            ("reclaim_strength", 170_000),
+            ("zone_strength", 170_000),
+            ("regime_breadth", 127_500),
+            ("relative_strength", 127_500),
+            ("sector_heat", 150_000),
         ]
     );
     assert_eq!(
         group_weights(Playbook::Mom),
         [
-            ("rvol_tod", 250_000),
-            ("rank_change", 200_000),
-            ("sector_leader", 200_000),
-            ("catalyst", 200_000),
-            ("vwap_position", 150_000),
+            ("rvol_tod", 212_500),
+            ("rank_change", 170_000),
+            ("sector_leader", 170_000),
+            ("catalyst", 170_000),
+            ("vwap_position", 127_500),
+            ("sector_heat", 150_000),
         ]
     );
 }
@@ -187,33 +193,57 @@ fn all_unknown_is_b_without_a_score() {
 
 #[test]
 fn coverage_under_half_is_the_base_grade_b() {
-    // PB-BRK, f = 1 on rvol (250k) + regime (75k) + breadth (75k) + close (100k):
-    // coverage exactly 500_000, not under the cap — score 1.0, grade A.
-    let half = [
-        ("rvol_tod", Some(3.0)),
-        ("regime_index_vs_sma200_pct", Some(5.0)),
-        ("breadth_above_sma50_pct", Some(70.0)),
-        ("breakout_close_location", Some(1.0)),
-    ];
-    let at = card(Playbook::Brk, &half);
-    assert_eq!(at.coverage_ppm, COVERAGE_CAP_PPM);
+    // No PB-BRK row set weighs exactly 500_000 (coverage depends only on which rows
+    // are known): every unsplit row is a multiple of 21_250, the base trio counts
+    // only whole (170_000), k sector rows add 7_500·k mod 21_250 ∈ {7_500, 15_000,
+    // 1_250}, and 500_000 ≡ 11_250. So the cap is bracketed as tightly as the table
+    // allows, every known f = 1 so only coverage decides.
+    //
+    // f = 1 on rvol (212_500) + dry-up (56_666) + RS ×2 (170_000) + regime (63_750):
+    // coverage 502_916 ≥ 500_000, not under the cap — score 1.0, grade A.
+    let at = card(
+        Playbook::Brk,
+        &[
+            ("rvol_tod", Some(3.0)),
+            ("base_volume_dryup_ratio", Some(0.4)),
+            ("rs_3m_vs_market_pp", Some(20.0)),
+            ("rs_3m_vs_sector_pp", Some(10.0)),
+            ("regime_index_vs_sma200_pct", Some(5.0)),
+        ],
+    );
+    assert_eq!(at.coverage_ppm, 502_916);
+    assert!(at.coverage_ppm >= COVERAGE_CAP_PPM);
     assert_eq!(at.score_ppm, Some(PPM));
     assert_eq!(at.grade, Grade::A);
     assert!(!at.coverage_low);
     assert_eq!(at.risk_tier_ppm, 1_250_000);
 
-    // Without the close location: coverage 400_000 < 500_000 — score 1.0, but
-    // the base grade B (§0-2 amended: too little is known to raise or cut).
-    let under = card(Playbook::Brk, &half[..3]);
-    assert_eq!(under.coverage_ppm, 400_000);
+    // f = 1 on contractions + last contraction (113_334) + RS ×2 (170_000) + regime
+    // (63_750) + sector heat ×3 (150_000): coverage 497_084 < 500_000 — score 1.0,
+    // but the base grade B (§0-2 amended: too little is known to raise or cut).
+    let under = card(
+        Playbook::Brk,
+        &[
+            ("base_contractions", Some(4.0)),
+            ("base_last_contraction_pct", Some(3.0)),
+            ("rs_3m_vs_market_pp", Some(20.0)),
+            ("rs_3m_vs_sector_pp", Some(10.0)),
+            ("regime_index_vs_sma200_pct", Some(5.0)),
+            ("sector_return_today_pct", Some(5.0)),
+            ("sector_hot_count", Some(3.0)),
+            ("sector_rs_strength", Some(1.0)),
+        ],
+    );
+    assert_eq!(under.coverage_ppm, 497_084);
+    assert!(under.coverage_ppm < COVERAGE_CAP_PPM);
     assert_eq!(under.score_ppm, Some(PPM));
     assert_eq!(under.grade, Grade::B);
     assert!(under.coverage_low);
     assert_eq!(under.risk_tier_ppm, 1_000_000);
 
-    // A low score under half coverage is B too: a quarter known cuts nothing.
+    // A low score under half coverage is B too: rvol alone (212_500) cuts nothing.
     let low = card(Playbook::Brk, &[("rvol_tod", Some(1.0))]);
-    assert_eq!(low.coverage_ppm, 250_000);
+    assert_eq!(low.coverage_ppm, 212_500);
     assert_eq!(low.score_ppm, Some(0));
     assert_eq!(low.grade, Grade::B);
     assert!(low.coverage_low);
@@ -239,8 +269,9 @@ fn grade_boundaries() {
     );
 
     // End to end on PB-BRK, all rows known: f = 1 on rvol, RS ×2, regime, breadth, close
-    // (250 + 100 + 100 + 75 + 75 + 100 = 700k), base ×3 = 0, pivot distance 2.5 % → f 0.5
-    // (50k): 750_000 exactly → A.
+    // (212.5 + 85 + 85 + 63.75 + 63.75 + 85 = 595k), base ×3 = 0, pivot distance 2.5 % →
+    // f 0.5 (42.5k), sector return and hot count f = 1, sector RS −0.5 → f 0.25
+    // (50 + 50 + 12.5 = 112.5k): 750_000 exactly → A.
     let mut inputs = vec![
         ("rvol_tod", Some(3.0)),
         ("base_contractions", Some(1.0)),
@@ -252,13 +283,18 @@ fn grade_boundaries() {
         ("breadth_above_sma50_pct", Some(70.0)),
         ("breakout_close_location", Some(1.0)),
         ("entry_pivot_distance_pct", Some(2.5)),
+        ("sector_return_today_pct", Some(5.0)),
+        ("sector_hot_count", Some(3.0)),
+        ("sector_rs_strength", Some(-0.5)),
     ];
     let at = card(Playbook::Brk, &inputs);
     assert_eq!(at.coverage_ppm, PPM);
+    assert_eq!(f_of(&at, "sector_rs_strength"), Some(250_000));
     assert_eq!(at.score_ppm, Some(750_000));
     assert_eq!(at.grade, Grade::A);
 
-    // 2.50001 % → t = 0.499998, f 499_998: Σ = 749_999.8k → ⌊⌋ 749_999 → B.
+    // 2.50001 % → t = 0.499998, f 499_998 (× 85_000 = 42_499.83k): Σ = 749_999.83k →
+    // ⌊⌋ 749_999 → B.
     inputs[9] = ("entry_pivot_distance_pct", Some(2.500_01));
     let below = card(Playbook::Brk, &inputs);
     assert_eq!(f_of(&below, "entry_pivot_distance_pct"), Some(499_998));
@@ -321,9 +357,9 @@ fn duplicate_and_unrecognized_inputs_surface() {
     assert_eq!(status_of(&c, "catalyst_today"), IndicatorStatus::Duplicate);
     assert_eq!(status_of(&c, "rvol_tod"), IndicatorStatus::Known);
     assert_eq!(c.unrecognized, ["base_contractions", "rvol_todd"]);
-    // Only rvol is known: score 1.0, coverage 250_000 → the base grade B.
+    // Only rvol is known: score 1.0, coverage 212_500 → the base grade B.
     assert_eq!(c.score_ppm, Some(PPM));
-    assert_eq!(c.coverage_ppm, 250_000);
+    assert_eq!(c.coverage_ppm, 212_500);
     assert_eq!(c.grade, Grade::B);
     assert!(c.coverage_low);
 }
@@ -437,26 +473,31 @@ fn worked_pb_brk() {
     let c = card(
         Playbook::Brk,
         &[
-            ("rvol_tod", Some(2.0)),          // (2−1)/(3−1) = 0.5   × 250_000 = 125_000
-            ("base_contractions", Some(4.0)), // 1.0                 ×  66_667 =  66_667
-            ("base_last_contraction_pct", Some(9.0)), // (9−15)/(3−15) = 0.5 ×  66_667 =  33_333.5
-            ("base_volume_dryup_ratio", None), // unknown, out of both sums (66_666)
-            ("rs_3m_vs_market_pp", Some(20.0)), // 1.0                 × 100_000 = 100_000
-            ("rs_3m_vs_sector_pp", Some(5.0)), // 0.5                 × 100_000 =  50_000
-            ("regime_index_vs_sma200_pct", Some(0.0)), // 0.5                 ×  75_000 =  37_500
-            ("breadth_above_sma50_pct", Some(50.0)), // 0.5                 ×  75_000 =  37_500
-            ("breakout_close_location", Some(0.75)), // 0.5                 × 100_000 =  50_000
-            ("entry_pivot_distance_pct", Some(0.0)), // at the pivot = 1.0  × 100_000 = 100_000
+            ("rvol_tod", Some(2.0)),          // (2−1)/(3−1) = 0.5   × 212_500 = 106_250
+            ("base_contractions", Some(4.0)), // 1.0                 ×  56_667 =  56_667
+            ("base_last_contraction_pct", Some(9.0)), // (9−15)/(3−15) = 0.5 ×  56_667 =  28_333.5
+            ("base_volume_dryup_ratio", None), // unknown, out of both sums (56_666)
+            ("rs_3m_vs_market_pp", Some(20.0)), // 1.0                 ×  85_000 =  85_000
+            ("rs_3m_vs_sector_pp", Some(5.0)), // 0.5                 ×  85_000 =  42_500
+            ("regime_index_vs_sma200_pct", Some(0.0)), // 0.5                 ×  63_750 =  31_875
+            ("breadth_above_sma50_pct", Some(50.0)), // 0.5                 ×  63_750 =  31_875
+            ("breakout_close_location", Some(0.75)), // 0.5                 ×  85_000 =  42_500
+            ("entry_pivot_distance_pct", Some(0.0)), // at the pivot = 1.0  ×  85_000 =  85_000
         ],
     );
-    // Σ w·f = 600_000.5 (×10⁶), Σ w = 933_334 → 0.642857… → 642_857 → B.
+    // Sector heat ×3 not supplied (150_000 out of both sums).
+    // Σ w·f = 510_000.5 (×10⁶), Σ w = 793_334 → 0.642857… → 642_857 → B.
     assert_eq!(f_of(&c, "base_last_contraction_pct"), Some(500_000));
     assert_eq!(
         status_of(&c, "base_volume_dryup_ratio"),
         IndicatorStatus::Unknown
     );
+    assert_eq!(
+        status_of(&c, "sector_rs_strength"),
+        IndicatorStatus::NotSupplied
+    );
     assert_eq!(c.score_ppm, Some(642_857));
-    assert_eq!(c.coverage_ppm, 933_334);
+    assert_eq!(c.coverage_ppm, 793_334);
     assert_eq!(c.grade, Grade::B);
     assert_eq!(c.risk_tier_ppm, 1_000_000);
     assert_eq!(c.rule, SCORE_RULE);
@@ -469,23 +510,24 @@ fn worked_pb_brk_pb() {
     let c = card(
         Playbook::BrkPb,
         &[
-            ("breakout_volume_multiple", Some(3.0)), // 1.0                       × 250_000 = 250_000
-            ("pullback_volume_ratio", Some(0.7)), // (0.7−1)/(0.4−1) = 0.5     × 200_000 = 100_000
-            ("rs_3m_vs_market_pp", Some(10.0)),   // 0.5                       × 100_000 =  50_000
-            // rs_3m_vs_sector_pp not supplied (100_000 out of both sums)
-            ("pullback_depth_atr", Some(1.5)), // (1.5−2.5)/(0.5−2.5) = 0.5 × 150_000 =  75_000
-            ("m5_reclaim_strength_atr", Some(0.25)), // 0.25                      × 100_000 =  25_000
-            ("regime_index_vs_sma200_pct", Some(5.0)), // 1.0                       × 100_000 = 100_000
+            ("breakout_volume_multiple", Some(3.0)), // 1.0                       × 212_500 = 212_500
+            ("pullback_volume_ratio", Some(0.7)), // (0.7−1)/(0.4−1) = 0.5     × 170_000 =  85_000
+            ("rs_3m_vs_market_pp", Some(10.0)),   // 0.5                       ×  85_000 =  42_500
+            // rs_3m_vs_sector_pp not supplied (85_000 out of both sums)
+            ("pullback_depth_atr", Some(1.5)), // (1.5−2.5)/(0.5−2.5) = 0.5 × 127_500 =  63_750
+            ("m5_reclaim_strength_atr", Some(0.25)), // 0.25                      ×  85_000 =  21_250
+            ("regime_index_vs_sma200_pct", Some(5.0)), // 1.0                       ×  85_000 =  85_000
         ],
     );
-    // Σ w·f = 600_000, Σ w = 900_000 → 0.6666… → 666_666 → B.
+    // Sector heat ×3 not supplied (150_000 out of both sums).
+    // Σ w·f = 510_000, Σ w = 765_000 → 0.6666… → 666_666 → B.
     assert_eq!(
         status_of(&c, "rs_3m_vs_sector_pp"),
         IndicatorStatus::NotSupplied
     );
     assert_eq!(f_of(&c, "pullback_volume_ratio"), Some(500_000));
     assert_eq!(c.score_ppm, Some(666_666));
-    assert_eq!(c.coverage_ppm, 900_000);
+    assert_eq!(c.coverage_ppm, 765_000);
     assert_eq!(c.grade, Grade::B);
 }
 
@@ -494,26 +536,27 @@ fn worked_pb_pull() {
     let c = card(
         Playbook::Pull,
         &[
-            ("zone_evidence_count", Some(4.0)),     // 1.0  × 150_000 = 150_000
-            ("zone_timeframe_count", Some(2.0)),    // 0.5  × 150_000 =  75_000
-            ("trend_d1_hh_hl", Some(1.0)),          // 1.0  ×  66_667 =  66_667
-            ("trend_w1_hh_hl", Some(0.0)),          // 0    ×  66_667 =       0
-            ("trend_sma50_slope_pct", Some(2.5)),   // 0.5  ×  66_666 =  33_333
-            ("pullback_volume_ratio", Some(0.4)),   // 1.0  × 150_000 = 150_000
-            ("rs_3m_vs_market_pp", Some(f64::NAN)), // non-finite, out (75_000)
-            ("rs_3m_vs_sector_pp", Some(10.0)),     // 1.0  ×  75_000 =  75_000
-            ("next_resistance_r", Some(2.0)),       // 0.5  × 100_000 =  50_000
-            ("regime_index_vs_sma200_pct", Some(-5.0)), // 0    × 100_000 =       0
+            ("zone_evidence_count", Some(4.0)),     // 1.0  × 127_500 = 127_500
+            ("zone_timeframe_count", Some(2.0)),    // 0.5  × 127_500 =  63_750
+            ("trend_d1_hh_hl", Some(1.0)),          // 1.0  ×  56_667 =  56_667
+            ("trend_w1_hh_hl", Some(0.0)),          // 0    ×  56_667 =       0
+            ("trend_sma50_slope_pct", Some(2.5)),   // 0.5  ×  56_666 =  28_333
+            ("pullback_volume_ratio", Some(0.4)),   // 1.0  × 127_500 = 127_500
+            ("rs_3m_vs_market_pp", Some(f64::NAN)), // non-finite, out (63_750)
+            ("rs_3m_vs_sector_pp", Some(10.0)),     // 1.0  ×  63_750 =  63_750
+            ("next_resistance_r", Some(2.0)),       // 0.5  ×  85_000 =  42_500
+            ("regime_index_vs_sma200_pct", Some(-5.0)), // 0    ×  85_000 =       0
         ],
     );
-    // Σ w·f = 600_000, Σ w = 925_000 → 0.648648… → 648_648 → B.
+    // Sector heat ×3 not supplied (150_000 out of both sums).
+    // Σ w·f = 510_000, Σ w = 786_250 → 0.648648… → 648_648 → B.
     assert_eq!(
         status_of(&c, "rs_3m_vs_market_pp"),
         IndicatorStatus::NonFinite
     );
     assert_eq!(f_of(&c, "trend_w1_hh_hl"), Some(0));
     assert_eq!(c.score_ppm, Some(648_648));
-    assert_eq!(c.coverage_ppm, 925_000);
+    assert_eq!(c.coverage_ppm, 786_250);
     assert_eq!(c.grade, Grade::B);
     assert_eq!(c.apply_tier(400), 400);
 }
@@ -523,19 +566,20 @@ fn worked_pb_rev() {
     let c = card(
         Playbook::Rev,
         &[
-            ("capitulation_volume_multiple", Some(2.75)), // (2.75−1.5)/(4−1.5) = 0.5 × 300_000 = 150_000
-            ("m5_reclaim_strength_atr", Some(1.0)), // 1.0                      × 200_000 = 200_000
-            ("zone_evidence_count", Some(2.5)),     // (2.5−1)/(4−1) = 0.5      × 100_000 =  50_000
-            ("zone_timeframe_count", Some(1.0)),    // 0                        × 100_000 =       0
-            ("regime_index_vs_sma200_pct", None),   // unknown (75_000)
-            ("breadth_above_sma50_pct", None),      // unknown (75_000)
-            ("rs_3m_vs_market_pp", Some(0.0)),      // 0                        ×  75_000 =       0
-            ("rs_3m_vs_sector_pp", Some(0.0)),      // 0                        ×  75_000 =       0
+            ("capitulation_volume_multiple", Some(2.75)), // (2.75−1.5)/(4−1.5) = 0.5 × 255_000 = 127_500
+            ("m5_reclaim_strength_atr", Some(1.0)), // 1.0                      × 170_000 = 170_000
+            ("zone_evidence_count", Some(2.5)),     // (2.5−1)/(4−1) = 0.5      ×  85_000 =  42_500
+            ("zone_timeframe_count", Some(1.0)),    // 0                        ×  85_000 =       0
+            ("regime_index_vs_sma200_pct", None),   // unknown (63_750)
+            ("breadth_above_sma50_pct", None),      // unknown (63_750)
+            ("rs_3m_vs_market_pp", Some(0.0)),      // 0                        ×  63_750 =       0
+            ("rs_3m_vs_sector_pp", Some(0.0)),      // 0                        ×  63_750 =       0
         ],
     );
-    // Σ w·f = 400_000, Σ w = 850_000 → 0.470588… → 470_588 → C.
+    // Sector heat ×3 not supplied (150_000 out of both sums).
+    // Σ w·f = 340_000, Σ w = 722_500 → 0.470588… → 470_588 → C.
     assert_eq!(c.score_ppm, Some(470_588));
-    assert_eq!(c.coverage_ppm, 850_000);
+    assert_eq!(c.coverage_ppm, 722_500);
     assert_eq!(c.grade, Grade::C);
     assert!(!c.coverage_low);
     assert_eq!(c.risk_tier_ppm, 750_000);
@@ -546,15 +590,19 @@ fn worked_pb_mom() {
     let c = card(
         Playbook::Mom,
         &[
-            ("rvol_tod", Some(4.0)),            // (4−2)/(6−2) = 0.5  × 250_000 = 125_000
-            ("intraday_rank", Some(1.0)),       // the top = 1.0      × 100_000 = 100_000
-            ("intraday_change_pct", Some(9.0)), // (9−3)/(15−3) = 0.5 × 100_000 =  50_000
-            ("sector_leader_rank", Some(3.0)),  // (3−5)/(1−5) = 0.5  × 200_000 = 100_000
-            ("catalyst_today", Some(1.0)),      // 1.0                × 200_000 = 200_000
-            ("vwap_position_sigma", Some(0.5)), // 0.5                × 150_000 =  75_000
+            ("rvol_tod", Some(4.0)),            // (4−2)/(6−2) = 0.5  × 212_500 = 106_250
+            ("intraday_rank", Some(1.0)),       // the top = 1.0      ×  85_000 =  85_000
+            ("intraday_change_pct", Some(9.0)), // (9−3)/(15−3) = 0.5 ×  85_000 =  42_500
+            ("sector_leader_rank", Some(3.0)),  // (3−5)/(1−5) = 0.5  × 170_000 =  85_000
+            ("catalyst_today", Some(1.0)),      // 1.0                × 170_000 = 170_000
+            ("vwap_position_sigma", Some(0.5)), // 0.5                × 127_500 =  63_750
+            ("sector_return_today_pct", Some(5.0)), // 5 % = 1.0          ×  50_000 =  50_000
+            ("sector_hot_count", Some(1.5)),    // 1.5/3 = 0.5        ×  50_000 =  25_000
+            ("sector_rs_strength", Some(-0.1)), // (−0.1+1)/2 = 0.45  ×  50_000 =  22_500
         ],
     );
     // Σ w·f = 650_000, Σ w = 1_000_000 → 650_000 → B.
+    assert_eq!(f_of(&c, "sector_rs_strength"), Some(450_000));
     assert_eq!(c.score_ppm, Some(650_000));
     assert_eq!(c.coverage_ppm, PPM);
     assert_eq!(c.coverage, 1.0);

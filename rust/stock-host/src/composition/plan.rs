@@ -3492,7 +3492,9 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
                 // The runner's reading of an id wins: a second one would be a
                 // duplicate the kernel sets aside.
                 .filter(|(id, _)| !facts.score_inputs.iter().any(|(stated, _)| stated == id))
-                .map(|(id, reading)| (id, reading.map_err(|missing| (missing.code, missing.value)))),
+                .map(|(id, reading)| {
+                    (id, reading.map_err(|missing| (missing.code, missing.value)))
+                }),
         )
         .collect();
     let inputs: Vec<(&str, Option<f64>)> = stated

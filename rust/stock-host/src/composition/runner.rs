@@ -6960,7 +6960,14 @@ impl Runner {
             (CATALYST_TODAY, catalyst),
         ]
         .into_iter()
-        .map(|(id, reading)| (id, reading.map(Statistic).map_err(|missing| missing.code)))
+        .map(|(id, reading)| {
+            (
+                id,
+                reading
+                    .map(Statistic)
+                    .map_err(|missing| (missing.code, missing.value)),
+            )
+        })
         .collect()
     }
 

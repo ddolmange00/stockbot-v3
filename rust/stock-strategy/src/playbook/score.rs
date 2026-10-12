@@ -60,7 +60,7 @@ use crate::policy_params::PPM;
 
 /// Rule version of this module (bump on any change of a table, anchor,
 /// boundary or tier).
-pub const SCORE_RULE: &str = "playbook_score.2026-10-13.3";
+pub const SCORE_RULE: &str = "playbook_score.2026-10-13.4";
 
 /// Grade boundaries in ppm of score [U].
 pub const GRADE_A_MIN_PPM: u32 = 750_000;
@@ -210,30 +210,38 @@ pub const SECTOR_LEADER_RANK: &str = "sector_leader_rank";
 /// An approved disclosure or news fact dated today: 1, none: 0. A fact, not
 /// an LLM judgement — the LLM has no sizing role (AGENTS §3).
 pub const CATALYST_TODAY: &str = "catalyst_today";
+/// The atlas sector's cap-weighted change today, % (02 `score_inputs.rs`; in session the rank
+/// lines' or the HOT M1s', out of session the latest session's D1).
+pub const SECTOR_RETURN_TODAY_PCT: &str = "sector_return_today_pct";
+/// The sector's members on a fresh rank list or up 25 % or more (02).
+pub const SECTOR_HOT_COUNT: &str = "sector_hot_count";
+/// The sector's 20-session cap-weighted return over the market's, ranked to [−1, 1] (02,
+/// `sector_rs`; 1 = the strongest sector).
+pub const SECTOR_RS_STRENGTH: &str = "sector_rs_strength";
 /// (price − session VWAP) ÷ the session VWAP σ.
 pub const VWAP_POSITION_SIGMA: &str = "vwap_position_sigma";
 
 /// PB-BRK (VCP included). §0-2: time-of-day RVOL 0.25 · base quality 0.20 ·
 /// RS vs market and sector 3M 0.20 · regime and breadth 0.15 · breakout bar
 /// close location 0.10 · entry's distance from the pivot (closer better) 0.10.
-pub static BRK: [Indicator; 10] = [
+pub static BRK: [Indicator; 13] = [
     // [U] 1.0× = an ordinary minute, 3.0× = a full-conviction breakout.
-    row("rvol_tod", RVOL_TOD, 250_000, 1.0, 3.0),
+    row("rvol_tod", RVOL_TOD, 212_500, 1.0, 3.0),
     // [U] one contraction = no tightening, four = a complete VCP.
-    row("base_quality", BASE_CONTRACTIONS, 66_667, 1.0, 4.0),
+    row("base_quality", BASE_CONTRACTIONS, 56_667, 1.0, 4.0),
     // [U] 15 % last contraction = loose, 3 % = tight.
-    row("base_quality", BASE_LAST_CONTRACTION_PCT, 66_667, 15.0, 3.0),
+    row("base_quality", BASE_LAST_CONTRACTION_PCT, 56_667, 15.0, 3.0),
     // [U] last contraction at average volume = no dry-up, 0.4× = dried up.
-    row("base_quality", BASE_VOLUME_DRYUP_RATIO, 66_666, 1.0, 0.4),
+    row("base_quality", BASE_VOLUME_DRYUP_RATIO, 56_666, 1.0, 0.4),
     // [U] in line with the market = 0, +20 pp over 3M = 1.
-    row("relative_strength", RS_3M_VS_MARKET_PP, 100_000, 0.0, 20.0),
+    row("relative_strength", RS_3M_VS_MARKET_PP, 85_000, 0.0, 20.0),
     // [U] in line with the sector = 0, +10 pp over 3M = 1.
-    row("relative_strength", RS_3M_VS_SECTOR_PP, 100_000, 0.0, 10.0),
+    row("relative_strength", RS_3M_VS_SECTOR_PP, 85_000, 0.0, 10.0),
     // [U] index 5 % under its SMA200 = 0, 5 % over = 1.
     row(
         "regime_breadth",
         REGIME_INDEX_VS_SMA200_PCT,
-        75_000,
+        63_750,
         -5.0,
         5.0,
     ),
@@ -241,31 +249,30 @@ pub static BRK: [Indicator; 10] = [
     row(
         "regime_breadth",
         BREADTH_ABOVE_SMA50_PCT,
-        75_000,
+        63_750,
         30.0,
         70.0,
     ),
     // [U] mid-bar close = 0, close at the high = 1 (upper third ≈ 0.33).
-    row("close_location", BREAKOUT_CLOSE_LOCATION, 100_000, 0.5, 1.0),
+    row("close_location", BREAKOUT_CLOSE_LOCATION, 85_000, 0.5, 1.0),
     // [U] at the pivot = 1, the 5 % chase cap = 0.
-    row(
-        "pivot_distance",
-        ENTRY_PIVOT_DISTANCE_PCT,
-        100_000,
-        5.0,
-        0.0,
-    ),
+    row("pivot_distance", ENTRY_PIVOT_DISTANCE_PCT, 85_000, 5.0, 0.0),
+    // §0-3 sector heat (정민님 2026-10-13 05:3x, 02's producers): every playbook,
+    // 0.15 in all, the other rows scaled by 0.85 [U].
+    row("sector_heat", SECTOR_RETURN_TODAY_PCT, 50_000, 0.0, 5.0),
+    row("sector_heat", SECTOR_HOT_COUNT, 50_000, 0.0, 3.0),
+    row("sector_heat", SECTOR_RS_STRENGTH, 50_000, -1.0, 1.0),
 ];
 
 /// PB-BRK-PB. §0-2: breakout volume multiple 0.25 · pullback volume dry-up
 /// 0.20 · RS 0.20 · pullback depth (shallower better) 0.15 · M5 reclaim
 /// strength 0.10 · regime 0.10.
-pub static BRK_PB: [Indicator; 7] = [
+pub static BRK_PB: [Indicator; 10] = [
     // [U] average volume = 0, 3× the 50-session mean = 1 (arm floor 1.4×).
     row(
         "breakout_volume",
         BREAKOUT_VOLUME_MULTIPLE,
-        250_000,
+        212_500,
         1.0,
         3.0,
     ),
@@ -273,68 +280,78 @@ pub static BRK_PB: [Indicator; 7] = [
     row(
         "pullback_volume_dryup",
         PULLBACK_VOLUME_RATIO,
-        200_000,
+        170_000,
         1.0,
         0.4,
     ),
     // [U] as PB-BRK.
-    row("relative_strength", RS_3M_VS_MARKET_PP, 100_000, 0.0, 20.0),
+    row("relative_strength", RS_3M_VS_MARKET_PP, 85_000, 0.0, 20.0),
     // [U] as PB-BRK.
-    row("relative_strength", RS_3M_VS_SECTOR_PP, 100_000, 0.0, 10.0),
+    row("relative_strength", RS_3M_VS_SECTOR_PP, 85_000, 0.0, 10.0),
     // [U] 0.5 ATR off the high = 1, 2.5 ATR = 0.
-    row("pullback_depth", PULLBACK_DEPTH_ATR, 150_000, 2.5, 0.5),
+    row("pullback_depth", PULLBACK_DEPTH_ATR, 127_500, 2.5, 0.5),
     // [U] a close just at the reclaimed level = 0, 1 M5 ATR over = 1.
     row(
         "reclaim_strength",
         M5_RECLAIM_STRENGTH_ATR,
-        100_000,
+        85_000,
         0.0,
         1.0,
     ),
     // [U] as PB-BRK.
-    row("regime", REGIME_INDEX_VS_SMA200_PCT, 100_000, -5.0, 5.0),
+    row("regime", REGIME_INDEX_VS_SMA200_PCT, 85_000, -5.0, 5.0),
+    // §0-3 sector heat (정민님 2026-10-13 05:3x, 02's producers): every playbook,
+    // 0.15 in all, the other rows scaled by 0.85 [U].
+    row("sector_heat", SECTOR_RETURN_TODAY_PCT, 50_000, 0.0, 5.0),
+    row("sector_heat", SECTOR_HOT_COUNT, 50_000, 0.0, 3.0),
+    row("sector_heat", SECTOR_RS_STRENGTH, 50_000, -1.0, 1.0),
 ];
 
 /// PB-PULL. §0-2: zone strength = overlapping evidence and timeframes 0.30 ·
 /// trend quality = D1·W1 HH/HL and MA slope 0.20 · pullback volume dry-up
 /// 0.15 · RS 0.15 · distance to the next resistance ÷ risk 0.10 · regime 0.10.
-pub static PULL: [Indicator; 10] = [
+pub static PULL: [Indicator; 13] = [
     // [U] a single level = 0, four overlapping = 1.
-    row("zone_strength", ZONE_EVIDENCE_COUNT, 150_000, 1.0, 4.0),
+    row("zone_strength", ZONE_EVIDENCE_COUNT, 127_500, 1.0, 4.0),
     // [U] one timeframe = 0, three = 1.
-    row("zone_strength", ZONE_TIMEFRAME_COUNT, 150_000, 1.0, 3.0),
+    row("zone_strength", ZONE_TIMEFRAME_COUNT, 127_500, 1.0, 3.0),
     // [U] flag.
-    row("trend_quality", TREND_D1_HH_HL, 66_667, 0.0, 1.0),
+    row("trend_quality", TREND_D1_HH_HL, 56_667, 0.0, 1.0),
     // [U] flag.
-    row("trend_quality", TREND_W1_HH_HL, 66_667, 0.0, 1.0),
+    row("trend_quality", TREND_W1_HH_HL, 56_667, 0.0, 1.0),
     // [U] flat SMA50 = 0, +5 % over 20 sessions = 1.
-    row("trend_quality", TREND_SMA50_SLOPE_PCT, 66_666, 0.0, 5.0),
+    row("trend_quality", TREND_SMA50_SLOPE_PCT, 56_666, 0.0, 5.0),
     // [U] as PB-BRK-PB.
     row(
         "pullback_volume_dryup",
         PULLBACK_VOLUME_RATIO,
-        150_000,
+        127_500,
         1.0,
         0.4,
     ),
     // [U] as PB-BRK.
-    row("relative_strength", RS_3M_VS_MARKET_PP, 75_000, 0.0, 20.0),
+    row("relative_strength", RS_3M_VS_MARKET_PP, 63_750, 0.0, 20.0),
     // [U] as PB-BRK.
-    row("relative_strength", RS_3M_VS_SECTOR_PP, 75_000, 0.0, 10.0),
+    row("relative_strength", RS_3M_VS_SECTOR_PP, 63_750, 0.0, 10.0),
     // [U] 1R of room = 0, 3R = 1.
-    row("resistance_room", NEXT_RESISTANCE_R, 100_000, 1.0, 3.0),
+    row("resistance_room", NEXT_RESISTANCE_R, 85_000, 1.0, 3.0),
     // [U] as PB-BRK.
-    row("regime", REGIME_INDEX_VS_SMA200_PCT, 100_000, -5.0, 5.0),
+    row("regime", REGIME_INDEX_VS_SMA200_PCT, 85_000, -5.0, 5.0),
+    // §0-3 sector heat (정민님 2026-10-13 05:3x, 02's producers): every playbook,
+    // 0.15 in all, the other rows scaled by 0.85 [U].
+    row("sector_heat", SECTOR_RETURN_TODAY_PCT, 50_000, 0.0, 5.0),
+    row("sector_heat", SECTOR_HOT_COUNT, 50_000, 0.0, 3.0),
+    row("sector_heat", SECTOR_RS_STRENGTH, 50_000, -1.0, 1.0),
 ];
 
 /// PB-REV. §0-2: capitulation volume 0.30 · reclaim strength 0.20 · zone
 /// strength at the spring 0.20 · regime and breadth 0.15 · RS 0.15.
-pub static REV: [Indicator; 8] = [
+pub static REV: [Indicator; 11] = [
     // [U] 1.5× the 50-session mean = 0, 4× = 1.
     row(
         "capitulation_volume",
         CAPITULATION_VOLUME_MULTIPLE,
-        300_000,
+        255_000,
         1.5,
         4.0,
     ),
@@ -342,19 +359,19 @@ pub static REV: [Indicator; 8] = [
     row(
         "reclaim_strength",
         M5_RECLAIM_STRENGTH_ATR,
-        200_000,
+        170_000,
         0.0,
         1.0,
     ),
     // [U] as PB-PULL.
-    row("zone_strength", ZONE_EVIDENCE_COUNT, 100_000, 1.0, 4.0),
+    row("zone_strength", ZONE_EVIDENCE_COUNT, 85_000, 1.0, 4.0),
     // [U] as PB-PULL.
-    row("zone_strength", ZONE_TIMEFRAME_COUNT, 100_000, 1.0, 3.0),
+    row("zone_strength", ZONE_TIMEFRAME_COUNT, 85_000, 1.0, 3.0),
     // [U] as PB-BRK.
     row(
         "regime_breadth",
         REGIME_INDEX_VS_SMA200_PCT,
-        75_000,
+        63_750,
         -5.0,
         5.0,
     ),
@@ -362,32 +379,42 @@ pub static REV: [Indicator; 8] = [
     row(
         "regime_breadth",
         BREADTH_ABOVE_SMA50_PCT,
-        75_000,
+        63_750,
         30.0,
         70.0,
     ),
     // [U] as PB-BRK.
-    row("relative_strength", RS_3M_VS_MARKET_PP, 75_000, 0.0, 20.0),
+    row("relative_strength", RS_3M_VS_MARKET_PP, 63_750, 0.0, 20.0),
     // [U] as PB-BRK.
-    row("relative_strength", RS_3M_VS_SECTOR_PP, 75_000, 0.0, 10.0),
+    row("relative_strength", RS_3M_VS_SECTOR_PP, 63_750, 0.0, 10.0),
+    // §0-3 sector heat (정민님 2026-10-13 05:3x, 02's producers): every playbook,
+    // 0.15 in all, the other rows scaled by 0.85 [U].
+    row("sector_heat", SECTOR_RETURN_TODAY_PCT, 50_000, 0.0, 5.0),
+    row("sector_heat", SECTOR_HOT_COUNT, 50_000, 0.0, 3.0),
+    row("sector_heat", SECTOR_RS_STRENGTH, 50_000, -1.0, 1.0),
 ];
 
 /// PB-MOM. §0-2: volume surge = time-of-day RVOL 0.25 · rank and change 0.20 ·
 /// sector leader 0.20 · catalyst = today's disclosure or news 0.20 · position
 /// over VWAP 0.15.
-pub static MOM: [Indicator; 6] = [
+pub static MOM: [Indicator; 9] = [
     // [U] 2× = 0, 6× = 1 (a promoted name is already active).
-    row("rvol_tod", RVOL_TOD, 250_000, 2.0, 6.0),
+    row("rvol_tod", RVOL_TOD, 212_500, 2.0, 6.0),
     // [U] rank 30 = 0, rank 1 = 1.
-    row("rank_change", INTRADAY_RANK, 100_000, 30.0, 1.0),
+    row("rank_change", INTRADAY_RANK, 85_000, 30.0, 1.0),
     // [U] +3 % = 0, +15 % = 1 (one anchor for KR and US).
-    row("rank_change", INTRADAY_CHANGE_PCT, 100_000, 3.0, 15.0),
+    row("rank_change", INTRADAY_CHANGE_PCT, 85_000, 3.0, 15.0),
     // [U] fifth in the sector = 0, the leader = 1.
-    row("sector_leader", SECTOR_LEADER_RANK, 200_000, 5.0, 1.0),
+    row("sector_leader", SECTOR_LEADER_RANK, 170_000, 5.0, 1.0),
     // [U] flag.
-    row("catalyst", CATALYST_TODAY, 200_000, 0.0, 1.0),
+    row("catalyst", CATALYST_TODAY, 170_000, 0.0, 1.0),
     // [U] at VWAP = 0, 1 σ over = 1.
-    row("vwap_position", VWAP_POSITION_SIGMA, 150_000, 0.0, 1.0),
+    row("vwap_position", VWAP_POSITION_SIGMA, 127_500, 0.0, 1.0),
+    // §0-3 sector heat (정민님 2026-10-13 05:3x, 02's producers): every playbook,
+    // 0.15 in all, the other rows scaled by 0.85 [U].
+    row("sector_heat", SECTOR_RETURN_TODAY_PCT, 50_000, 0.0, 5.0),
+    row("sector_heat", SECTOR_HOT_COUNT, 50_000, 0.0, 3.0),
+    row("sector_heat", SECTOR_RS_STRENGTH, 50_000, -1.0, 1.0),
 ];
 
 /// The §0-2 table of `playbook`; `None` for PB-RET and PB-EVT, which §0-2
