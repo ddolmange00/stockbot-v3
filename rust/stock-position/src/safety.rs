@@ -88,11 +88,11 @@ pub fn check_state_wellformed(state: &PositionState) -> Result<(), PositionError
     // bought into. `UNKNOWN_RECOVERY` is outside both: until broker truth
     // returns, the book states what it last knew.
     // SB-50: an unknown buy is one of this lot's open buy orders, on a lot
-    // that is neither frozen nor closed.
+    // that is not closed — a freeze keeps it (`prune_unknown_buys`).
     if state.has_unknown_buy() {
-        if state.phase() == PositionPhase::UnknownRecovery || state.phase().is_terminal() {
+        if state.phase().is_terminal() {
             return Err(PositionError::CorruptState(
-                "an unknown buy on a frozen or closed lot",
+                "an unknown buy on a closed lot",
             ));
         }
         for id in state.unknown_buys() {

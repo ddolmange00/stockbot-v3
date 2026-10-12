@@ -350,19 +350,24 @@ fn refuse_if_unknown_buy(state: &PositionState) -> Result<(), PositionError> {
 }
 
 /// SB-50: an unknown buy leaves the set once its order is no longer open
-/// (filled, cancelled, reaped) or a reconciliation names it, and the whole set
-/// goes when the lot freezes or closes — recovery then covers every order.
+/// (filled, cancelled, reaped) or the broker **answers** for it in a
+/// reconciliation — an allocation the lot only restated
+/// ([`ReconciledOrder::restated`]) is not an answer. The set survives a
+/// freeze: the reconciliation that lifts it may be another order's, and a
+/// buy whose answer is still lost must not come back as a known order a new
+/// buy may join (lead 46 review of eb88bf1ff). It goes when the lot closes.
 fn prune_unknown_buys(next: PositionState, event: &PositionEvent) -> PositionState {
     if !next.has_unknown_buy() {
         return next;
     }
-    if next.phase() == PositionPhase::UnknownRecovery || next.phase().is_terminal() {
+    if next.phase().is_terminal() {
         return next.with_unknown_buys(BTreeSet::new());
     }
     let named: BTreeSet<&OrderId> = match event {
         PositionEvent::Reconciled { broker_truth, .. } => broker_truth
             .orders
             .iter()
+            .filter(|order| !order.restated)
             .map(|order| &order.order_id)
             .collect(),
         _ => BTreeSet::new(),
@@ -2076,11 +2081,11 @@ fn on_lost_ack(
     } else {
         state.reservation().clone()
     };
+    // An unknown buy stays unknown through the freeze (`prune_unknown_buys`).
     Ok((
         state
             .with_phase(PositionPhase::UnknownRecovery)
-            .with_reservation(reservation)
-            .with_unknown_buys(BTreeSet::new()),
+            .with_reservation(reservation),
         Vec::new(),
         ReasonCode::AwaitingReconcile,
     ))

@@ -67,6 +67,21 @@ pub struct ReconciledOrder {
     /// removed; the one refusal left is a list that names more shares than the
     /// order ever counted without a name.
     pub counted_fill_ids: Option<Vec<FillId>>,
+    /// `true` when the figures are the lot's own record, listed only so the
+    /// allocation covers every live order — the broker did not answer for
+    /// this order. An SB-50 unknown buy leaves the unknown set only on an
+    /// answer (`false`): a restatement of its last figures says nothing about
+    /// fills the lost answer may have hidden (lead 46 review of eb88bf1ff).
+    /// Not on the wire when `false`, so the bytes of every answer stay as
+    /// they were.
+    #[serde(skip_serializing_if = "is_false")]
+    pub restated: bool,
+}
+
+/// `serde` skip predicate of [`ReconciledOrder::restated`].
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// What the broker says we hold, used to leave

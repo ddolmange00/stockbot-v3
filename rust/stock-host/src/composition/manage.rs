@@ -2361,8 +2361,9 @@ pub struct ManageMemory {
     /// A `LEDGER_BEHIND` escalation was recorded and the ledger has not
     /// caught up since.
     ledger_behind: bool,
-    /// A `RECONCILE_UNREPRESENTABLE` escalation was recorded and the lot has
-    /// not left `UNKNOWN_RECOVERY` since.
+    /// A `RECONCILE_UNREPRESENTABLE` escalation was recorded and no answer
+    /// since has been stated in the lot's books and left it out of
+    /// `UNKNOWN_RECOVERY` — one escalation per episode, frozen or not.
     reconcile_stuck: bool,
     /// The lot is frozen on a `LOT_CONTRADICTION` (escalated once): its books
     /// could not take an execution fact, and only a reconciliation they agree
@@ -6395,9 +6396,10 @@ fn translate(
 
 /// Applies one reconciliation answer: the lot's broker truth, what the
 /// reducer's records then say it traded, and — once the lot has left
-/// `UNKNOWN_RECOVERY` — the facts held back meanwhile. An answer that leaves
-/// the lot unknown — one its books cannot state, or one the reducer refuses
-/// into recovery — is escalated once per episode.
+/// `UNKNOWN_RECOVERY` — the facts held back meanwhile. An answer its books
+/// cannot state — on any lot, frozen or open — and one the reducer refuses
+/// into recovery are escalated once per episode; only the second keeps the
+/// held facts back.
 fn reconcile(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -6426,12 +6428,13 @@ fn reconcile(
         )?;
         note_fills(lot, fact)?;
     }
-    // SB-50: a held lot whose buy is unknown stays open — its sells still go —
-    // so an answer its books cannot state leaves the buy unknown and the claim
-    // untouched; it is escalated all the same, or a person never hears of it.
-    if lot.state.phase() == PositionPhase::UnknownRecovery
-        || (!applied && lot.state.has_unknown_buy())
-    {
+    // An answer the books cannot state is escalated whether or not the lot is
+    // frozen: an SB-50 lot whose buy is unknown stays open (its sells still
+    // go) with the buy unknown and the claim untouched, and an open lot
+    // without one diverges from the broker all the same — a person hears of
+    // it either way (lead 46 review of eb88bf1ff).
+    let frozen = lot.state.phase() == PositionPhase::UnknownRecovery;
+    if frozen || !applied {
         let detail = if applied {
             format!(
                 "the reconciliation of {} left the lot unresolved",
@@ -6453,9 +6456,12 @@ fn reconcile(
             HoldReason::ReconcileUnrepresentable,
             detail,
         );
-        return Ok(());
+        if frozen {
+            return Ok(());
+        }
+    } else {
+        lot.memory.reconcile_stuck = false;
     }
-    lot.memory.reconcile_stuck = false;
     // Truth the books took lifts a freeze; an answer they could not state
     // does not.
     if applied {
@@ -6942,6 +6948,7 @@ fn reconciled_truth(
                 remaining: rem,
                 cancelled: can,
                 counted_fill_ids: if named { counted.clone() } else { None },
+                restated: !named,
             });
         }
     }
@@ -6978,6 +6985,7 @@ fn reconciled_truth(
                 remaining: rem,
                 cancelled: can,
                 counted_fill_ids: if named { counted.clone() } else { None },
+                restated: !named,
             });
         }
     }
@@ -7007,6 +7015,7 @@ fn reconciled_truth(
                 remaining: rem,
                 cancelled: can,
                 counted_fill_ids: if named { counted.clone() } else { None },
+                restated: !named,
             });
         }
     }

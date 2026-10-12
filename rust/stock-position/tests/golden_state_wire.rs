@@ -568,6 +568,7 @@ fn reconcile_after_restart_settles_the_same_capital() {
                 remaining: shares(0),
                 cancelled: shares(0),
                 counted_fill_ids: None,
+                restated: false,
             }],
         },
     };
@@ -1093,6 +1094,7 @@ fn p1_astra_wire_accepts_a_rung_filled_only_by_reconciliation() {
                     remaining: shares(0),
                     cancelled: shares(0),
                     counted_fill_ids: None,
+                    restated: false,
                 }],
             },
         },
