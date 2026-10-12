@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, Date32Array, Int64Array, StringArray, UInt8Array, UInt64Array,
+    Array, ArrayRef, BinaryArray, Date32Array, Int64Array, StringArray, UInt8Array, UInt64Array,
 };
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::ipc::reader::FileReader;
@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use stock_data::intraday::REGULAR_SESSION_TOTALS_RULE;
 use stock_domain::market::MarketId;
 
-use super::{HeldSession, RegularDay};
+use super::{HeldSession, PROFILE_STEPS, RegularDay};
 
 const RULE: &str = "rule";
 const MARKET: &str = "market";
@@ -46,6 +46,7 @@ fn schema(metadata: HashMap<String, String>) -> Schema {
             Field::new("volume", DataType::Int64, false),
             Field::new("turnover", DataType::Int64, true),
             Field::new("price_scale", DataType::UInt8, false),
+            Field::new("profile", DataType::Binary, false),
         ],
         metadata,
     )
@@ -74,6 +75,24 @@ fn hash_row(
         None => hasher.update([0]),
     }
     hasher.update([day.price_scale]);
+    hasher.update(profile_bytes(&day.profile));
+}
+
+/// A day's profile as its little-endian bytes (the `profile` column).
+fn profile_bytes(profile: &[i64; PROFILE_STEPS]) -> Vec<u8> {
+    profile.iter().flat_map(|step| step.to_le_bytes()).collect()
+}
+
+/// The profile of `bytes`; `None` for another length.
+fn profile_of(bytes: &[u8]) -> Option<[i64; PROFILE_STEPS]> {
+    if bytes.len() != PROFILE_STEPS * 8 {
+        return None;
+    }
+    let mut profile = [0_i64; PROFILE_STEPS];
+    for (slot, chunk) in profile.iter_mut().zip(bytes.chunks_exact(8)) {
+        *slot = i64::from_le_bytes(chunk.try_into().ok()?);
+    }
+    Some(profile)
 }
 
 /// What a cache file holds: each `(date, generation)`'s session.
@@ -143,6 +162,10 @@ pub(super) fn load(dir: &Path, market: MarketId) -> Result<Option<CachedSessions
             .as_any()
             .downcast_ref::<UInt8Array>()
             .ok_or("price_scale is not UInt8")?;
+        let profiles = column("profile")?
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .ok_or("profile is not Binary")?;
         for row in 0..batch.num_rows() {
             let days = dates.value(row);
             let date = epoch()
@@ -153,6 +176,7 @@ pub(super) fn load(dir: &Path, market: MarketId) -> Result<Option<CachedSessions
             let instrument = instruments.value(row);
             let day = RegularDay {
                 volume: volumes.value(row),
+                profile: profile_of(profiles.value(row)).ok_or("a profile of another length")?,
                 turnover: (!turnovers.is_null(row)).then(|| turnovers.value(row)),
                 price_scale: scales.value(row),
             };
@@ -200,6 +224,7 @@ pub(super) fn save(
     let mut volumes = Vec::with_capacity(rows);
     let mut turnovers = Vec::with_capacity(rows);
     let mut scales = Vec::with_capacity(rows);
+    let mut profiles: Vec<Vec<u8>> = Vec::with_capacity(rows);
     let mut hasher = Sha256::new();
     for ((date, generation), held) in sessions {
         let days =
@@ -220,6 +245,7 @@ pub(super) fn save(
             volumes.push(day.volume);
             turnovers.push(day.turnover);
             scales.push(day.price_scale);
+            profiles.push(profile_bytes(&day.profile));
         }
     }
     let metadata = HashMap::from([
@@ -236,6 +262,7 @@ pub(super) fn save(
         Arc::new(Int64Array::from(volumes)),
         Arc::new(Int64Array::from(turnovers)),
         Arc::new(UInt8Array::from(scales)),
+        Arc::new(BinaryArray::from_iter_values(profiles.iter())),
     ];
     let batch = RecordBatch::try_new(schema.clone(), columns).map_err(|error| error.to_string())?;
     let target = path(dir, market);
