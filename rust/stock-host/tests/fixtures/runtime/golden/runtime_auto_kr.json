@@ -432,6 +432,7 @@
         "cost_basis": "30000",
         "entry_decision_id": "dec-W01",
         "exit_orders": 0,
+        "held": true,
         "initial_risk_1r": "1500",
         "initial_stop": "950",
         "instrument_id": "KR:005930",
@@ -443,6 +444,7 @@
           "text": "이 로트에 시세 반영 전 — 러너가 아직 기준가를 받지 않음"
         },
         "name": "삼성전자",
+        "not_held_reason": null,
         "package_version": "1.0.0",
         "per_share_risk": "50",
         "phase": "OPEN",

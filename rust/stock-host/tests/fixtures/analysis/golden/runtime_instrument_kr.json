@@ -292,6 +292,7 @@
         "cost_basis": "8130000",
         "entry_decision_id": "dec-S04",
         "exit_orders": 0,
+        "held": true,
         "initial_risk_1r": "270000",
         "initial_stop": "262000",
         "instrument_id": "005930",
@@ -299,6 +300,7 @@
         "lot_id": "lot-kr-1",
         "mark": null,
         "name": "삼성전자",
+        "not_held_reason": null,
         "package_version": "1.0.0",
         "per_share_risk": "9000",
         "phase": "OPEN",
@@ -338,7 +340,8 @@
           "unrealized_gross": null,
           "unrealized_net": null,
           "unrealized_net_bp_of_cost": null
-        }
+        },
+        "x": null
       }
     ],
     "row_defects": [],

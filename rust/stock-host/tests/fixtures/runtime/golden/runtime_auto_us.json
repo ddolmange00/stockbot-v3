@@ -436,6 +436,7 @@
         "cost_basis": "498000",
         "entry_decision_id": "dec-W01",
         "exit_orders": 0,
+        "held": true,
         "initial_risk_1r": "15600",
         "initial_stop": "40200",
         "instrument_id": "US:MSFT",
@@ -447,6 +448,7 @@
           "text": "이 로트에 시세 반영 전 — 러너가 아직 기준가를 받지 않음"
         },
         "name": "마이크로소프트",
+        "not_held_reason": null,
         "package_version": "1.0.0",
         "per_share_risk": "1300",
         "phase": "OPEN",

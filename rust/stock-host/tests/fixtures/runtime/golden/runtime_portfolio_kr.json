@@ -145,6 +145,7 @@
         "cost_basis": "20000",
         "entry_decision_id": "dec-W01",
         "exit_orders": 0,
+        "held": true,
         "initial_risk_1r": "1000",
         "initial_stop": "950",
         "instrument_id": "KR:005930",
@@ -152,6 +153,7 @@
         "lot_id": "lot-kr-2",
         "mark": null,
         "name": "삼성전자",
+        "not_held_reason": null,
         "package_version": "1.0.0",
         "per_share_risk": "50",
         "phase": "OPEN",
@@ -197,7 +199,8 @@
           "unrealized_gross": null,
           "unrealized_net": null,
           "unrealized_net_bp_of_cost": null
-        }
+        },
+        "x": null
       }
     ],
     "market": "KR",
