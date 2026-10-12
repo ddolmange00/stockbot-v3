@@ -363,7 +363,7 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 - rel11 593c731f6 = rel10 + 27270deef(c2 818a45f5b, rs_benchmark 각인 SB-56) + 2a 0b418d06f(SB-47 세션별 coverage, TR 생존은 그 세션 프레임만).
   - 0b418d06f 조건(리드): 맥북 stock-stream lib 시험과 Windows 게이트 clippy -D warnings가 통과해야 한다. 실패하면 이 병합만 뺀다(부모 27270deef).
   - 오늘 밤 coverage는 기록 전용이다. 러너가 읽는 것은 다음 릴리스다.
-- 다음 릴리스 묶음에 추가: af wk/af-tiers d29bccf4(STRUCTURE.TIERS 생산자, CONFLUENCE zone hold). 합칠 때 DERIVED_CAPABILITIES 배열 길이와 package-set.ps1 템플릿을 확인한다.
+- 다음 릴리스 묶음에 추가: af wk/af-tiers **084d0ed92**(06:2x, d29bccf4 위: TIERS_NOT_READY 상수만)(STRUCTURE.TIERS 생산자, CONFLUENCE zone hold). 합칠 때 DERIVED_CAPABILITIES 배열 길이와 package-set.ps1 템플릿을 확인한다.
 - 다음 릴리스 묶음에 추가: af wk/af-sb54 21030aa7(88876cba5 기준). 새 canonical 데이터셋 `sec_fetch_receipts.v1`이다.
   - 배열: stock-lake KNOWN 43→44, stock-py CANONICAL_DATASETS 9→10. 같은 배열을 바꾸는 다른 브랜치와 합칠 때 배열 길이 스캐너와 `dataset_rules`/NO_ROW_RULES 등록을 확인한다.
   - pytest(test_stockbot_io_adverse_disclosure_poll.py, test_canonical_partition_every_dataset.py)는 그 브랜치 휠로만 녹색이다. 설치된 옛 휠로 돌리면 US 커밋 경로가 exit 3이 되는데, 정상이다.
@@ -378,7 +378,7 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - c16c3ba05: 2a 2eec53b33(리드 안전 검수의 SB-50 고침, 오늘 밤 필수). `ReconciledOrder::restated`가 추가됐고, 구조체 리터럴 검사에서 빠진 리터럴은 0건이다(선언 1곳).
   - 76b60a918: af 5cb716aa4(E4-1 뒤 KRX 목이 두 보드를 다 돌려주게 고침, 시험만).
   - af의 day_states 결함(한쪽 보드만 빈 날을 present로 세어 다시 받지 않음)은 af가 같은 브랜치에 따로 고친다. 이번 릴리스에는 넣지 않는다.
-- 다음 묶음에 추가: af wk/af-sb54 f8a77857e(21030aa70 위, Python만). 영수증은 그 read의 모든 공시가 실제로 들어간 단일 종목에만 만든다. 종류주가 둘인 filer에서 거짓 '무공시 1'이 나오는 것을 막는다.
+- 다음 묶음에 추가: af wk/af-sb54 **8ca77aaea**(06:2x, f8a77857e 위: US --us-since-days 기본 3→100 = 러너 POLL_HISTORY_DAYS, SEC 호출 수 그대로)(21030aa70 위, Python만). 영수증은 그 read의 모든 공시가 실제로 들어간 단일 종목에만 만든다. 종류주가 둘인 filer에서 거짓 '무공시 1'이 나오는 것을 막는다.
   - c2-sb54 dcb965e0c와 함께 넣는다. 33 확인(06:0x): 두 머리의 merge-tree는 깨끗하다. dcb965e0c는 Rust만, f8a77857e는 poll_adverse_disclosures.py와 그 시험만 바꾼다.
 - 2a는 오늘 밤 더 넣을 것이 없다(b6 06:0x, rel11 2422fd115에 149311cf4·2eec53b33·cdacea4c0 셋 다 들어 있음).
   - **알려진 위험(오늘 밤 미해결)**: SB-50-CXL. leg2 취소 창이 남아 있고, 원장에 올라 있다. 10-14 아침 보고에 알려진 위험으로 적는다.
