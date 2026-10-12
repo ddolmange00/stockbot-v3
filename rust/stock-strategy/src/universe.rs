@@ -1,7 +1,8 @@
 //! `STRATEGY.md` §2 KR universe floors — pure, no clock and no I/O: the
-//! market-cap floor (1,000억), the liquidity floor recalibrated monthly (the
-//! cap-eligible cohort's 20-session traded-value quantile 0.6513, clamped to
-//! [10억, 50억], widened only) and the predicate a discovery applies. The
+//! market-cap floor (1,000억), the liquidity floor — **fixed at 10억 since owner
+//! decision 2026-10-12 14:0x** ([`OWNER_FIXED_FLOOR_KRW`]; the monthly
+//! recalibration below is still computed and recorded beside it, not applied)
+//! — and the predicate a discovery applies. The
 //! designation exclusions (관리·투자위험·경고·정리매매·거래정지) are
 //! `stock_data::kr_status`'s; the host joins the three
 //! (`stock-host` `composition/universe.rs`).
@@ -34,6 +35,19 @@
 //!   month, and the same value a replay of the instant reads.
 //!
 //! Every number here is the legacy's constant; nothing is re-estimated.
+//!
+//! # The applied value (owner decision 2026-10-12 14:0x)
+//!
+//! 정민님: the KR judging floor goes from 50억 to 10억 so the 10–50억 tier can be bought (R2,
+//! `docs/research/2026-10-12-r1-r2-surge-watchlist/RESULTS.md`: the tier selects as well; an
+//! order of 1,000만 is 0.48 % of its median 20-session traded value). [`compute_liquidity_floor`]
+//! applies [`OWNER_FIXED_FLOOR_KRW`] whatever the samples say — basis
+//! [`FloorBasis::OwnerFixed`] — and keeps the recalibrated quantile in `raw_quantile_krw` (the
+//! floor widens only: 10억 is the old clamp's bottom). The §5-1 X-1 intraday floor is not this value: since 2026-10-05 it is its own regular-session
+//! recalibration (`x1_floor.rs`, `legacy_liquidity_floor` over regular-session turnover) and stays
+//! so — the owner's 10억 is a full-day number for the §2 universe gate. The gate still reads the as-of
+//! session's **one-day** official traded value, not R2's 20-session average (2026-10-08: 805
+//! common stocks pass on the day, 902 on the average).
 
 use chrono::NaiveDate;
 use serde::Serialize;
@@ -52,8 +66,10 @@ pub const LOOKBACK_SESSIONS: usize = 20;
 pub const MIN_SAMPLE_SESSIONS: usize = 10;
 /// `KR_LIQUIDITY_MIN_CROSS_SECTION`.
 pub const MIN_CROSS_SECTION: usize = 500;
+/// The applied floor since owner decision 2026-10-12 14:0x: 10억, fixed (module doc).
+pub const OWNER_FIXED_FLOOR_KRW: f64 = 1_000_000_000.0;
 /// Rule id of this reading (stamped beside the value it gives).
-pub const LIQUIDITY_FLOOR_RULE: &str = "kr_liquidity_floor.legacy.2026-09-06";
+pub const LIQUIDITY_FLOOR_RULE: &str = "kr_liquidity_floor.owner-fixed-10eok.2026-10-12";
 
 /// Where an applied floor comes from (`FLOOR_BASIS_*`, the legacy codes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -66,6 +82,8 @@ pub enum FloorBasis {
     QuantileClampedHigh,
     /// Too few usable sessions, or a non-finite quantile: the fixed 50억.
     FixedFallback,
+    /// Owner decision 2026-10-12: 10억 whatever the samples say (the quantile is recorded).
+    OwnerFixed,
 }
 
 impl FloorBasis {
@@ -76,6 +94,7 @@ impl FloorBasis {
             FloorBasis::QuantileClampedLow => "quantile_clamped_low",
             FloorBasis::QuantileClampedHigh => "quantile_clamped_high",
             FloorBasis::FixedFallback => "fixed_fallback",
+            FloorBasis::OwnerFixed => "owner_fixed_10eok",
         }
     }
 }
@@ -188,11 +207,23 @@ pub(crate) fn median(mut values: Vec<f64>) -> Option<f64> {
     })
 }
 
-/// `compute_liquidity_floor` (module doc): `samples` oldest first.
+/// The applied floor (module doc, "The applied value"): [`OWNER_FIXED_FLOOR_KRW`], basis
+/// [`FloorBasis::OwnerFixed`], with the legacy recalibration's lineage (`raw_quantile_krw`,
+/// samples) kept for the record. `samples` oldest first.
 pub fn compute_liquidity_floor(
     samples: &[(NaiveDate, Vec<f64>)],
     skipped: usize,
 ) -> LiquidityFloor {
+    LiquidityFloor {
+        value_krw: OWNER_FIXED_FLOOR_KRW,
+        basis: FloorBasis::OwnerFixed,
+        ..legacy_liquidity_floor(samples, skipped)
+    }
+}
+
+/// The legacy recalibration (module doc, "The recalibration"), no longer applied: kept so the
+/// record shows what it would have said. `samples` oldest first.
+pub fn legacy_liquidity_floor(samples: &[(NaiveDate, Vec<f64>)], skipped: usize) -> LiquidityFloor {
     let usable: Vec<&(NaiveDate, Vec<f64>)> =
         samples.iter().filter(|(_, v)| !v.is_empty()).collect();
     let cohort_median = median(usable.iter().map(|(_, v)| v.len() as f64).collect());

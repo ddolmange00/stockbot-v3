@@ -12,8 +12,8 @@
 use chrono::{Days, NaiveDate};
 use stock_strategy::universe::{
     CLAMP_LOW_KRW, CrossRow, FIXED_FLOOR_KRW, FloorBasis, LiquidityFloor, MIN_MARKET_CAP_KRW,
-    QUANTILE, UniverseVerdict, collect_samples, compute_liquidity_floor, eligible_turnovers,
-    kr_universe, quantile_of_sorted,
+    OWNER_FIXED_FLOOR_KRW, QUANTILE, UniverseVerdict, collect_samples, compute_liquidity_floor,
+    eligible_turnovers, kr_universe, legacy_liquidity_floor, quantile_of_sorted,
 };
 
 fn session(i: i64, rows: i64, base: i64, step: i64) -> Vec<CrossRow> {
@@ -37,7 +37,7 @@ fn floor_of(sessions: i64, base: i64, step: i64, partial: &[i64]) -> LiquidityFl
         )
     });
     let (samples, skipped) = collect_samples(newest_first);
-    compute_liquidity_floor(&samples, skipped)
+    legacy_liquidity_floor(&samples, skipped)
 }
 
 #[test]
@@ -208,4 +208,34 @@ fn the_universe_predicate_tells_below_from_unknown() {
         kr_universe(Some(2e11), None, floor),
         UniverseVerdict::Unknown { .. }
     ));
+}
+
+/// Owner decision 2026-10-12 14:0x: the applied floor is 10억 whatever the samples say — basis
+/// `OwnerFixed` — and the legacy recalibration is kept beside it for the record (its quantile, its
+/// samples); the floor widens only (10억 is the old clamp's bottom).
+#[test]
+fn the_applied_floor_is_the_owners_fixed_10eok_with_the_legacy_lineage_kept() {
+    for (sessions, base, step, partial) in [
+        (30, 20, 1, &[][..]),
+        (5, 20, 1, &[][..]),
+        (30, 1, 0, &[][..]),
+    ] {
+        let start: NaiveDate = "2026-09-01".parse().expect("date");
+        let newest_first = (0..sessions).rev().map(|i| {
+            let rows = if partial.contains(&i) { 300 } else { 600 };
+            (
+                start + Days::new(u64::try_from(i).expect("day")),
+                session(i, rows, base, step),
+            )
+        });
+        let (samples, skipped) = collect_samples(newest_first);
+        let legacy = legacy_liquidity_floor(&samples, skipped);
+        let applied = compute_liquidity_floor(&samples, skipped);
+        assert_eq!(applied.value_krw, OWNER_FIXED_FLOOR_KRW);
+        assert_eq!(applied.basis, FloorBasis::OwnerFixed);
+        assert_eq!(applied.raw_quantile_krw, legacy.raw_quantile_krw);
+        assert_eq!(applied.sample_sessions, legacy.sample_sessions);
+        assert!(applied.value_krw <= FIXED_FLOOR_KRW && applied.value_krw >= CLAMP_LOW_KRW);
+    }
+    assert_eq!(FloorBasis::OwnerFixed.code(), "owner_fixed_10eok");
 }

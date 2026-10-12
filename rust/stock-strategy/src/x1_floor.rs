@@ -50,7 +50,7 @@ use serde::Serialize;
 
 use crate::universe::{
     CrossRow, FloorBasis, LOOKBACK_SESSIONS, MIN_SAMPLE_SESSIONS, collect_samples,
-    compute_liquidity_floor, median,
+    legacy_liquidity_floor, median,
 };
 
 /// Rule id of an X-1 floor reading (stamped beside the value it gives).
@@ -144,12 +144,14 @@ where
     I: IntoIterator<Item = (NaiveDate, Vec<CrossRow>)>,
 {
     let (samples, skipped) = collect_samples(newest_first);
-    let floor = compute_liquidity_floor(&samples, skipped);
+    // The regular-session basis keeps the legacy recalibration: the owner's 10억 (universe.rs,
+    // 2026-10-12) is the §2 universe gate's full-day floor, not this intraday one.
+    let floor = legacy_liquidity_floor(&samples, skipped);
     let basis = match floor.basis {
         FloorBasis::QuantileRecalibrated => X1Basis::RegularQuantileRecalibrated,
         FloorBasis::QuantileClampedLow => X1Basis::RegularQuantileClampedLow,
         FloorBasis::QuantileClampedHigh => X1Basis::RegularQuantileClampedHigh,
-        FloorBasis::FixedFallback => {
+        FloorBasis::FixedFallback | FloorBasis::OwnerFixed => {
             let reason = if floor.sample_sessions < MIN_SAMPLE_SESSIONS {
                 format!(
                     "{} usable regular-session cross-sections, fewer than {MIN_SAMPLE_SESSIONS} ({} skipped)",

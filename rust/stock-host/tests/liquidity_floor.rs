@@ -296,14 +296,24 @@ fn the_floor_reads_the_month_anchors_window_and_the_boards_caps_first() {
     assert_eq!(october.latest, date("2026-10-02"));
     assert_eq!(october.cutoff_ns, late);
     assert_eq!(october.instruments, WIDE);
-    assert_eq!(october.rule, "kr_liquidity_floor.legacy.2026-09-06");
+    assert_eq!(
+        october.rule,
+        "kr_liquidity_floor.owner-fixed-10eok.2026-10-12"
+    );
     assert_eq!(october.floor, want);
-    assert_eq!(october.floor.basis, FloorBasis::QuantileRecalibrated);
+    // Owner decision 2026-10-12: the applied floor is 10억; the recalibration is the record.
+    assert_eq!(october.floor.basis, FloorBasis::OwnerFixed);
     assert_eq!(october.floor.sample_sessions, 20);
     assert_eq!(october.floor.sample_last, Some(date("2026-10-01")));
     // 400 of the 600: the board's cap-eligible ones.
     assert_eq!(october.floor.cohort_median, Some(400.0));
-    assert!(october.floor.value_krw > 1e9 && october.floor.value_krw < FIXED_FLOOR_KRW);
+    assert_eq!(october.floor.value_krw, 1e9);
+    assert!(
+        october
+            .floor
+            .raw_quantile_krw
+            .is_some_and(|raw| raw > 1e9 && raw < FIXED_FLOOR_KRW)
+    );
 
     // The last session of September reads September's anchor.
     let september = kr_floor(
@@ -398,8 +408,8 @@ fn a_narrow_universe_is_the_fixed_fallback() {
         kst(date("2026-12-01"), 9, 0),
     );
     assert_eq!(reading.instruments, 400);
-    assert_eq!(reading.floor.basis, FloorBasis::FixedFallback);
-    assert_eq!(reading.floor.value_krw, FIXED_FLOOR_KRW);
+    assert_eq!(reading.floor.basis, FloorBasis::OwnerFixed);
+    assert_eq!(reading.floor.value_krw, 1e9);
     assert_eq!(reading.floor.sample_sessions, 0);
     assert_eq!(reading.floor.skipped_sessions, 60);
     assert_eq!(reading.floor.raw_quantile_krw, None);

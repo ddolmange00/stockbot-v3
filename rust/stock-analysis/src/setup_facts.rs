@@ -38,15 +38,19 @@ pub const PRICE_SCALE: u8 = 4;
 /// `scan-setups.2026-10-12.5` (the zone setups' invalidation falls back to the entry zone's bottom
 /// where the next support's would make the planned stop wider than the package's cap — the same
 /// document, D-2 as amended). The field ids and kinds of `1.0.0` are unchanged, so the runner's
-/// reader keeps reading major `1.`.
-pub const FEATURE_VERSION: &str = "1.3.0";
+/// reader keeps reading major `1.`. `1.4.0` = the KR floor ₩5bn → ₩1bn ([`facts_floor`], owner
+/// decision 2026-10-12 14:0x on R2 `docs/research/2026-10-12-r1-r2-surge-watchlist/RESULTS.md`):
+/// the same rule and fields, more instruments published.
+pub const FEATURE_VERSION: &str = "1.4.0";
 
 /// The facts' liquidity floor: the 20-session turnover in the market's currency (owner decision
-/// ③, 2026-10-06 — KR ₩5bn, US $10m), the `setup-facts` job's default (`--min-turnover`
-/// overrides it). The desk's setups overlay reads the same value (STR-31 §6 eligibility).
+/// ③, 2026-10-06 — KR ₩5bn, US $10m; KR ₩1bn from owner decision 2026-10-12 14:0x — the
+/// ₩1–5bn tier selects as well as the ₩5bn+ one, R2), the `setup-facts` job's default
+/// (`--min-turnover` overrides it). The desk's setups overlay reads the same value (STR-31 §6
+/// eligibility).
 pub fn facts_floor(market: MarketId) -> f64 {
     if market == MarketId::Kr {
-        5_000_000_000.0
+        1_000_000_000.0
     } else {
         10_000_000.0
     }
@@ -430,8 +434,8 @@ mod tests {
             (2, 1, 2, 1)
         );
         assert!(rows.iter().all(|r| r.ts_ns == 2 && r.available_at_ns == 2));
-        // Every row of the set, `MISSING` ones included, is `1.3.0` (rule `.5`).
-        assert_eq!(FEATURE_VERSION, "1.3.0");
+        // Every row of the set, `MISSING` ones included, is `1.4.0` (rule `.5`, KR floor ₩1bn).
+        assert_eq!(FEATURE_VERSION, "1.4.0");
         assert!(rows.iter().all(|r| r.feature_version == FEATURE_VERSION));
     }
 
