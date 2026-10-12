@@ -69,7 +69,7 @@
 |---|---|---|---|
 | ① 스크립트(권장, 즉시) | `Invoke-FirstBoot` 의 정지를 "감사 STOP 1회 → stockctl 이 스스로 내려가기를 기다림(`2 × stop_timeout_ms + 60 s`)"으로 바꾼다. 15초 재전송을 하지 않고, 남은 서비스의 `shutdown_hold`(health 문서)를 로그에 찍고, 강제 종료로 끝났으면 "execd terminated by stockctl after the broker-reconcile hold — the next boot reports dirty_restart" 를 남긴다. `Stop-Stack 300` 의 60초 여유도 없어진다 | 변경 없음(코드·가드 무변경) | `deploy-20261006.ps1` 수십 줄 + WhatIf·가짜 stockctl 로 확인 |
 | ② 첫 부팅 설정에 진술자 주기 | 첫 부팅에 broker_view 와 venue 를 붙여 증거가 나오게 | **넓어짐** — 첫 부팅이 브로커에 붙는다(설계 의도 "nothing discovers, decides or trades" 와 어긋남) | 비권장 |
-| ③ 보류 면제(코드) | execd 가 venue 없이 뜬 프로세스이고(`--shadow-config` 없음 = 주문 능력 없음) `pending` 이 비었고 미해결 대조가 0 이면 브로커 증거 없이 정지 단계를 넘긴다. 스냅샷에 `BROKER_RECONCILE_SKIPPED_NO_VENUE` 를 남긴다. 다음 정식 부팅은 어차피 대조부터 한다 | **안전 검수 필요** — 정지 보류는 "장부가 브로커와 맞는 상태로 lease 를 놓는다"는 계약이다. 이 프로세스가 주문을 낼 수 없었다는 사실이 그 계약을 대신하는지 판단이 필요 | `service.rs` + 시험(`tests/service.rs` 1091 옆) |
+| ③ 보류 면제(코드) | execd 가 venue 없이 뜬 프로세스이고(`--shadow-config` 없음 = 주문 능력 없음) `pending` 이 비었고 미해결 대조가 0 이면 브로커 증거 없이 정지 단계를 넘긴다. 스냅샷에 그 사실을 남긴다(이름 제안: `BROKER_RECONCILE_SKIPPED_NO_VENUE` — 아직 없는 코드). 다음 정식 부팅은 어차피 대조부터 한다 | **안전 검수 필요** — 정지 보류는 "장부가 브로커와 맞는 상태로 lease 를 놓는다"는 계약이다. 이 프로세스가 주문을 낼 수 없었다는 사실이 그 계약을 대신하는지 판단이 필요 | `service.rs` + 시험(`tests/service.rs` 1091 옆) |
 | ④ "상태" 정의 좁히기(코드) | `empty_domain` 이 resolved `execution_reconcile` 이력을 세지 않게(열린 주문·미정산 체결·미해결 대조만) | **안전 검수 필요** — 모든 정지(Shadow 포함)에 효과가 있다 | `durable.rs:807` + 시험 |
 
 권고: ① 을 다음 설치 전에 넣고(스크립트만, 46 승인), ③ 은 safety-auditor 검수 뒤 정민님 결정. ④ 는 범위가 넓어 ③ 이 거절될 때만.
@@ -86,7 +86,7 @@
 | 작업 | 결과 | 판정 |
 |---|---|---|
 | `STOCK Ingest M1 KR`(20:05) | 4 | 부분 성공: 598,112행 커밋, `incomplete 5`(210120·418620·473050·005030 …), 애프터 141,961행. 설계된 종료 코드(`EXIT_PARTIAL`). 20:05~20:28 |
-| `STOCK Data company_analysis KR`(16:10) | 267014(작업 시간 한도 50분에 종료) | 안쪽 작업은 **17:02:51 exit=0 으로 끝까지 돌았다**(`data-job-exits.log`) — 스케줄러가 `stock-launch` 만 끊고 자식은 계속 돌아 결과 코드가 실제와 다르다. 걸린 시간: 06:40 회 46분 · 12:10 회 38분 · 16:10 회 52분(Shadow 배포·SB-11 cargo 와 겹침). 한도 50분이 평소에도 빠듯하다 → 한도 70분 또는 `--limit` 조정(소유 세션) |
+| `STOCK Data company_analysis KR`(16:10) | 267014(작업 시간 한도 50분에 종료) | `data-job-exits.log` 에는 17:02:51 `exit=0` 줄이 있다. 스케줄러가 `stock-launch` 만 끊고 자식이 끝까지 돈 것으로 보인다(**추정** — `stock-launch` 의 종료 전파는 확인하지 않았다). 그렇다면 결과 코드가 실제와 다르다. 걸린 시간: 06:40 회 46분 · 12:10 회 38분 · 16:10 회 52분(Shadow 배포·SB-11 cargo 와 겹침). 한도 50분이 평소에도 빠듯하다 → 한도 70분 또는 `--limit` 조정(소유 세션) |
 | 단독 감독 둘(15분마다) | 2147946720 | "이미 실행 중"(IgnoreNew) 의 정상 결과 |
 | `kr_status_hot` | 267011(아직 실행 안 됨) | m 에서 16:40 켜짐, 첫 실행 10-13 09:00 — 정상 |
 
@@ -111,7 +111,7 @@
 ### 2-5. 1회성 작업 잔재(규칙: 끝나면 해제)
 | 작업 | 트리거 | 마지막 결과 | 비고 |
 |---|---|---|---|
-| **`STOCK OneOff deploy 20261006 install`** | **2026-12-31 23:59(미래)** | 10-08 rc 0 | **연말에 설치 스크립트가 저절로 돈다 — 우선 해제** |
+| **`STOCK OneOff deploy 20261006 install`** | **2026-12-31 23:59(미래)** | 10-08 rc 0 | **연말에 설치 스크립트가 저절로 돈다 — 우선 해제.** '먼 미래 트리거 + 직접 실행' 관례로 둔 것으로 보이지만 2.5달 뒤라 충분히 멀지 않고, 실행 뒤 해제를 놓쳤다 |
 | `STOCK OneOff ksd refetch` | 2031-10-04(먼 미래, '직접 실행' 관례) | 10-04 rc 0 | 해제 |
 | `STOCK OneOff hist us tiingo retry` | 10-06(지남) | rc 0 | **저장소 `.venv` 파이썬을 부른다** — 누가 손으로 돌리면 컷오버 가드가 구 데몬으로 세어 Shadow READY 철회. 해제 |
 | `4f dart dividend backfill` · `4f US M1 revise` · `fear-greed history` · `KRX board backfill` · `minute US 2473 backfill` · `us identity events` · `US universe refresh 20261006` · `STOCK Deploy tiered tape`(꺼짐) | 모두 지난 트리거 | rc 0·4·1 | 해제 |
@@ -140,14 +140,17 @@
 | 축 | 지표 | 판정 | 관측 | 예산 |
 |---|---|---|---|---|
 | MEMORY | RSS · private commit 최고 | FAIL | 2.99 GB · 3.15 GB | 512 MiB |
-| HOST | host_step p95 · p99 | FAIL | 249.6 ms · 276.6 ms | 10 · 25 ms |
+| MEMORY | (참고, `sla.memory`) RSS p95 · 기울기 / private p95 · 기울기 | — | 2.10 GB · −262 MiB/h(부팅 뒤 내려가는 중) / 3.15 GB(= 최고) · +12 MiB/h | 기울기 예산 없음 |
+| HOST | host_step p95 · p99(판정 = 최근 구간) | FAIL | 249.6 ms · 276.6 ms | 10 · 25 ms |
 | REACTION | p95 · p99 | WARN · FAIL | 0.70 s · 2.95 s | 1 · 2 s |
 | DURABILITY | WAL | FAIL | 88.0 MB | 64 MiB |
 | DURABILITY | 중복 주문·재시작·고아·대조 차이·PM/실행 마감 놓침 | PASS | 0 | 0 |
 | POSITION | intent p95/p99 | NOT_MEASURED | 관측 없음(진입 0) | — |
 | THROUGHPUT | universe scan | NOT_MEASURED | 생산자 없음 | — |
 
-단계(관측 약 111,650회): `loop.host_step` p95 167.8 · p99 184.5 ms, `loop.host_observe` p95 234.9 ms(1,243회), `loop.runner_tick` p95 16.8 ms, `loop.display` p99 142.6 ms, `tick.commit` p95 4.1 ms. — 메모리 초과는 OPS-15 §5 의 알려진 축(부팅 4 GB 대, 리허설 실측)이고, host_step 의 큰 값은 `host_observe`(15초 표본마다 컷오버 인벤토리·건강 수집) 쪽으로 보인다(**추정**, 분해는 OPS-15 원인 측정 항목).
+단계(`stages`, 창 전체 병합, 관측 약 111,650회): `loop.host_step` p95 167.8 · p99 184.5 ms, `loop.host_observe` p95 234.9 ms(1,243회), `loop.runner_tick` p95 16.8 ms, `loop.display` p99 142.6 ms, `tick.commit` p95 4.1 ms. 같은 host_step 이 판정(249.6 ms)과 단계(167.8 ms)에서 다른 것은 창이 달라서다 — 판정은 최근 구간, 단계는 16:38 이후 전체 병합.
+- 메모리 초과는 OPS-15 §5 의 알려진 축이다(부팅 때 4 GB 대, 리허설 실측). 지금은 RSS 가 내려가는 중이고 private commit 은 최고값에 머물러 있다.
+- `loop.host_observe`(15초마다 도는 컷오버 인벤토리·건강 수집)는 그 자체로 느리다(p95 235 ms). 그것이 `loop.host_step` 의 p95 를 설명하는지는 이 수치로 말할 수 없다(관측 수 1,243 대 111,650) — 분해는 OPS-15 원인 측정 항목.
 
 **stack.log(16:31 offset 0 ~ 21:49, 27,659줄).**
 - 비 JSON: INFO 24,884 · WARN 1,570 · ERROR 0.
