@@ -526,10 +526,15 @@ impl DiscoveryPlanner {
                 }
             };
             // A breakout candidate's facts come from the swing factories, a
-            // setup candidate's from the setup factory only (STR-31 §2-1).
+            // setup candidate's from a setup factory only (STR-31 §2-1; V2 =
+            // the STR-32 playbook factory).
             let fits = match rule.kind() {
-                DiscoveryKind::Breakout => !matches!(factory, ScenarioFactory::SetupV1),
-                DiscoveryKind::Setups => matches!(factory, ScenarioFactory::SetupV1),
+                DiscoveryKind::Breakout => {
+                    !matches!(factory, ScenarioFactory::SetupV1 | ScenarioFactory::SetupV2)
+                }
+                DiscoveryKind::Setups => {
+                    matches!(factory, ScenarioFactory::SetupV1 | ScenarioFactory::SetupV2)
+                }
                 DiscoveryKind::IntradayMomentum => matches!(factory, ScenarioFactory::SetupV2),
             };
             if !fits {
