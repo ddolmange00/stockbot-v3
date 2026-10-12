@@ -434,11 +434,16 @@ def x_stop(ln: Lane, tau: int, x: float) -> tuple[bool, bool | None]:
 
 # ---------------------------------------------------------------- 재무 (F18~F21)
 
-def fundamentals() -> dict[str, tuple[np.ndarray, pd.DataFrame]]:
+def fundamentals(fill_sources: bool = False) -> dict[str, tuple[np.ndarray, pd.DataFrame]]:
+    """`fill_sources`(F1 v1.4): 같은 공시(종목·기간·공개일·범위)의 원천 행이 둘이면(opendart_full_financial · multi_account) 한 행에
+    없는 값을 다른 행에서 읽는다 — Rust `select_annual` 의 `find_map`. S1 기록은 기본값(첫 행만)으로 만들어졌다."""
     root = afs.ANALYSIS / "fundamental_periods" / "market=KR"
     t = pq.read_table(root / f"gen-{(root / 'CURRENT').read_text().strip()}").to_pandas()
     t = t[(t["period_type"] == "ANNUAL") & (t["currency"] == "KRW")].copy()
     t["scope_rank"] = (t["statement_scope"] != "CONSOLIDATED").astype(int)
+    if fill_sources:
+        t = t.groupby(["instrument_id", "period", "available_date", "statement_scope"], sort=False,
+                      as_index=False).first()
     t = t.sort_values(["instrument_id", "available_date", "scope_rank"])
     t = t.drop_duplicates(["instrument_id", "period", "available_date"], keep="first")
     t["avail"] = pd.to_datetime(t["available_date"]).dt.strftime("%Y%m%d").astype(int)

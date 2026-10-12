@@ -239,7 +239,7 @@ def measure(day_from: int, day_to: int) -> None:
     log(f"scan rows {len(raw):,} · READY∧근접∧보통주 {len(sel):,}")
     lanes = lanes_for(sel["ticker"].tolist())
     last_day = max(int(ln.days[-1]) for ln in lanes.values())
-    fund = s1.fundamentals()
+    fund = s1.fundamentals(fill_sources=True)  # v1.4
     ev = evaluate(sel, lanes, fund, last_day)
     ev = ev[(ev["close"] >= s1.MIN_PRICE) & (ev["turn20"] >= s1.MIN_TURNOVER)]
     ev = cooldown(ev, lanes)
