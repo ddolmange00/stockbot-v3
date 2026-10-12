@@ -23,6 +23,7 @@ pub mod bar;
 pub mod bars_ingest;
 pub mod breadth;
 pub mod calendar;
+pub mod confirm;
 pub mod cost;
 pub mod edge;
 pub mod error;
