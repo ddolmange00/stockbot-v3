@@ -57,7 +57,12 @@ const M1_NS: i64 = 60_000_000_000;
 pub struct Missing {
     /// Stable cause code.
     pub code: &'static str,
-    /// What was read.
+    /// The cause's one number, stated on the decision row
+    /// (`score_missing_<id>__<CODE>` = it): the minutes missing, the bars or
+    /// sessions held, the members known, the book's age in s; `1` when the
+    /// cause has none.
+    pub value: i64,
+    /// What was read, in words.
     pub detail: String,
 }
 
@@ -65,10 +70,19 @@ pub struct Missing {
 pub type Reading = Result<f64, Missing>;
 
 fn missing(code: &'static str, detail: impl Into<String>) -> Reading {
+    counted(code, 1, detail)
+}
+
+fn counted(code: &'static str, value: i64, detail: impl Into<String>) -> Reading {
     Err(Missing {
         code,
+        value,
         detail: detail.into(),
     })
+}
+
+fn count(n: usize) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
 }
 
 /// The mean volume of `bars`; `None` for none.
@@ -80,8 +94,9 @@ fn mean_volume(bars: &[Bar]) -> Option<f64> {
 /// `numerator ÷` the mean of the [`MEAN_SESSIONS`] bars of `d1` ending before `end` (exclusive).
 fn over_mean(numerator: f64, d1: &[Bar], end: usize) -> Reading {
     if end < MEAN_SESSIONS {
-        return missing(
+        return counted(
             "D1_HISTORY_SHORT",
+            count(end),
             format!("{end} D1 bars before the window, {MEAN_SESSIONS} needed"),
         );
     }
@@ -113,8 +128,9 @@ fn pullback_volume_ratio(d1: &[Bar]) -> Reading {
         .filter(|confirmed| confirmed.swing.kind == SwingKind::High)
         .max_by_key(|confirmed| confirmed.swing.idx)
     else {
-        return missing(
+        return counted(
             "NO_CONFIRMED_SWING_HIGH",
+            count(d1.len()),
             format!("{} D1 bars held", d1.len()),
         );
     };
@@ -189,7 +205,13 @@ pub fn intraday_readings(
             listing.map_or(LIST_LENGTH + 1, |listing| listing.rank),
         )),
         RankBookState::NotApplicable => missing("RANK_NOT_APPLICABLE", "the market has no lists"),
-        RankBookState::Unknown(why) => missing(rank_code(why), format!("book at {now_ns}")),
+        RankBookState::Unknown(why) => counted(
+            rank_code(why),
+            book.snapshot_ns.map_or(-1, |snapshot| {
+                now_ns.saturating_sub(snapshot) / 1_000_000_000
+            }),
+            "number = the newest snapshot's age in s, -1 without one",
+        ),
     };
     let listed_change = book
         .members
@@ -227,21 +249,17 @@ const fn rank_code(why: RankUnknown) -> &'static str {
 
 fn vwap_position(session: &[Bar], open_ns: i64, now_ns: i64) -> Reading {
     let Some(first) = session.first() else {
-        return missing(
+        return counted(
             "NO_SESSION_M1",
-            format!(
-                "no completed M1 bar since the open, {} minutes in",
-                now_ns.saturating_sub(open_ns) / M1_NS
-            ),
+            now_ns.saturating_sub(open_ns) / M1_NS,
+            "no completed M1 bar since the open (number = minutes in)",
         );
     };
     if first.ts_ns() != open_ns {
-        return missing(
+        return counted(
             "M1_NOT_FROM_OPEN",
-            format!(
-                "the first held bar is {} minutes after the open",
-                (first.ts_ns() - open_ns) / M1_NS
-            ),
+            (first.ts_ns() - open_ns) / M1_NS,
+            "the first held bar is after the open (number = minutes missing)",
         );
     }
     let bands = match session_vwap(session, open_ns) {
@@ -288,8 +306,9 @@ pub fn sector_leader_rank(
     };
     let known: Vec<f64> = peers.iter().flatten().copied().collect();
     if known.len() + 1 < SECTOR_MIN_MEMBERS {
-        return missing(
+        return counted(
             "SECTOR_TOO_FEW_MEMBERS",
+            count(known.len() + 1),
             format!("{sector}: {} members with a known return", known.len() + 1),
         );
     }

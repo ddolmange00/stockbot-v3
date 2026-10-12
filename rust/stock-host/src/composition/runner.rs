@@ -6366,7 +6366,10 @@ impl Runner {
         view: &TruthView,
         instrument: &str,
         now_ns: i64,
-    ) -> Vec<(&'static str, std::result::Result<Statistic, &'static str>)> {
+    ) -> Vec<(
+        &'static str,
+        std::result::Result<Statistic, (&'static str, i64)>,
+    )> {
         let market = view.market;
         use super::score_inputs::{
             d1_volume_readings, intraday_readings, sector_leader_rank, sector_return,
@@ -6428,6 +6431,7 @@ impl Runner {
                         id,
                         Err(super::score_inputs::Missing {
                             code: "NO_SESSION_TODAY",
+                            value: 1,
                             detail: String::new(),
                         }),
                     ));
@@ -6469,7 +6473,14 @@ impl Runner {
         ));
         readings
             .into_iter()
-            .map(|(id, reading)| (id, reading.map(Statistic).map_err(|missing| missing.code)))
+            .map(|(id, reading)| {
+                (
+                    id,
+                    reading
+                        .map(Statistic)
+                        .map_err(|missing| (missing.code, missing.value)),
+                )
+            })
             .collect()
     }
 
@@ -6488,7 +6499,13 @@ impl Runner {
     ) -> std::result::Result<f64, super::score_inputs::Missing> {
         use super::derive::{SESSION_ACTIVITY, SESSION_START_NS, SESSION_VOLUME};
         use super::score_inputs::Missing;
-        let missing = |code: &'static str, detail: String| Err(Missing { code, detail });
+        let missing = |code: &'static str, detail: String| {
+            Err(Missing {
+                code,
+                value: 1,
+                detail,
+            })
+        };
         let id = CapabilityId(SESSION_ACTIVITY.to_owned());
         let quality = view.capabilities.get(&id).map(|state| state.quality);
         let Some(fact) = view.facts.get(&id) else {
@@ -6528,7 +6545,13 @@ impl Runner {
             .tod_baseline(market, calendar, instrument, date, cutoff, elapsed)
         {
             Ok(past) => past,
-            Err(why) => return missing("RVOL_TOD_BASELINE_SHORT", why),
+            Err((known, why)) => {
+                return Err(Missing {
+                    code: "RVOL_TOD_BASELINE_SHORT",
+                    value: i64::try_from(known).unwrap_or(i64::MAX),
+                    detail: why,
+                });
+            }
         };
         match stock_data::intraday_levels::rvol_time_of_day(
             volume.raw(),

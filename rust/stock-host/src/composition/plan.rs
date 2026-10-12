@@ -785,10 +785,12 @@ pub struct InstrumentFacts {
     pub upper_limit: Option<Price>,
     /// The playbook score's indicator readings the runner states (STR-32
     /// §0-2, `stock_strategy::playbook::score`), by indicator id: the value, or
-    /// why its producer cannot state one (a cause code — `D1_HISTORY_SHORT`,
-    /// `RANK_STALE`, … — 정민님 2026-10-13 04:1x "모르면 원인을 정확히"). A
-    /// table row nobody states is `NO_PRODUCER` on the link — never 0.
-    pub score_inputs: Vec<(&'static str, Result<Statistic, &'static str>)>,
+    /// why its producer cannot state one: a cause code — `D1_HISTORY_SHORT`,
+    /// `RANK_STALE`, … — and its one number (the minutes missing, the bars or
+    /// sessions held, the members known; `1` when the cause has none), 정민님
+    /// 2026-10-13 04:1x "모르면 원인을 정확히". A table row nobody states is
+    /// `NO_PRODUCER` on the link — never 0.
+    pub score_inputs: Vec<(&'static str, Result<Statistic, (&'static str, i64)>)>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -3374,9 +3376,9 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
 /// A draft's score card and why each unknown row is unknown.
 struct PlaybookCard {
     card: ScoreCard,
-    /// `(indicator id, cause code)` of every reading the runner stated as
-    /// missing.
-    causes: Vec<(&'static str, &'static str)>,
+    /// `(indicator id, (cause code, its number))` of every reading the runner
+    /// stated as missing.
+    causes: Vec<(&'static str, (&'static str, i64))>,
 }
 
 /// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
@@ -3391,9 +3393,11 @@ fn tiered(card: Option<&PlaybookCard>, base: u32) -> u32 {
 /// `score_grade_<a|b|c|d>` = 1, `risk_tier_ppm`, `score_ppm` (absent without a
 /// known row), `score_coverage_ppm`, `score_coverage_low` = 1 under half
 /// coverage, each known indicator's `score_f_<id>` (its normalized reading,
-/// ppm), and for every row not known `score_missing_<id>__<CAUSE>` = 1 — the
-/// producer's cause code, `NO_PRODUCER` for a row nobody states, `NON_FINITE`
-/// or `DUPLICATE` for a reading the kernel set aside.
+/// ppm), and for every row not known `score_missing_<id>__<CAUSE>` = the
+/// cause's number — the producer's cause code and number (the minutes
+/// missing, the bars held, …; `1` when it has none), `NO_PRODUCER` for a row
+/// nobody states, `NON_FINITE` or `DUPLICATE` for a reading the kernel set
+/// aside (each `1`).
 fn with_card(judged: Judged, card: Option<&PlaybookCard>) -> Judged {
     let Some(card) = card else {
         return judged;
@@ -3436,18 +3440,18 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
             ));
             continue;
         }
-        let cause = match reading.status {
-            IndicatorStatus::NotSupplied => "NO_PRODUCER",
-            IndicatorStatus::NonFinite => "NON_FINITE",
-            IndicatorStatus::Duplicate => "DUPLICATE",
+        let (cause, number) = match reading.status {
+            IndicatorStatus::NotSupplied => ("NO_PRODUCER", 1),
+            IndicatorStatus::NonFinite => ("NON_FINITE", 1),
+            IndicatorStatus::Duplicate => ("DUPLICATE", 1),
             IndicatorStatus::Unknown | IndicatorStatus::Known => causes
                 .iter()
                 .find(|(id, _)| *id == reading.id)
-                .map_or("UNKNOWN", |(_, cause)| *cause),
+                .map_or(("UNKNOWN", 1), |(_, cause)| *cause),
         };
         evidence.push((
             format!("score_missing_{}__{cause}", reading.id).into(),
-            1,
+            i128::from(number),
             0,
         ));
     }

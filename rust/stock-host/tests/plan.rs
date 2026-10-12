@@ -3932,7 +3932,7 @@ fn the_chase_limit_is_capped_at_the_upper_limit() {
 #[test]
 fn a_playbook_grade_steps_the_risk_once() {
     let at = at_default();
-    let best: Vec<(&'static str, Result<Statistic, &'static str>)> = vec![
+    let best: Vec<(&'static str, Result<Statistic, (&'static str, i64)>)> = vec![
         ("zone_evidence_count", Ok(Statistic(4.0))),
         ("zone_timeframe_count", Ok(Statistic(3.0))),
         ("trend_d1_hh_hl", Ok(Statistic(1.0))),
@@ -3944,7 +3944,7 @@ fn a_playbook_grade_steps_the_risk_once() {
         ("next_resistance_r", Ok(Statistic(3.0))),
         ("regime_index_vs_sma200_pct", Ok(Statistic(5.0))),
     ];
-    let worst: Vec<(&'static str, Result<Statistic, &'static str>)> = vec![
+    let worst: Vec<(&'static str, Result<Statistic, (&'static str, i64)>)> = vec![
         ("zone_evidence_count", Ok(Statistic(1.0))),
         ("zone_timeframe_count", Ok(Statistic(1.0))),
         ("trend_d1_hh_hl", Ok(Statistic(0.0))),
@@ -3956,7 +3956,7 @@ fn a_playbook_grade_steps_the_risk_once() {
         ("next_resistance_r", Ok(Statistic(1.0))),
         ("regime_index_vs_sma200_pct", Ok(Statistic(-5.0))),
     ];
-    let run = |inputs: &[(&'static str, Result<Statistic, &'static str>)]| {
+    let run = |inputs: &[(&'static str, Result<Statistic, (&'static str, i64)>)]| {
         let mut case = setup_case(at);
         case.add_id(
             setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
@@ -3980,11 +3980,11 @@ fn a_playbook_grade_steps_the_risk_once() {
         "a row nobody states says so"
     );
 
-    // A producer that cannot state a reading gives its cause.
-    let (_, capital) = run(&[("zone_evidence_count", Err("D1_HISTORY_SHORT"))]);
+    // A producer that cannot state a reading gives its cause and its number.
+    let (_, capital) = run(&[("zone_evidence_count", Err(("D1_HISTORY_SHORT", 37)))]);
     assert_eq!(
         capital["score_missing_zone_evidence_count__D1_HISTORY_SHORT"],
-        (1, 0)
+        (37, 0)
     );
 
     let (qty, capital) = run(&best);
