@@ -535,7 +535,7 @@
 //! | resting buy | withdrawn when | reason |
 //! |---|---|---|
 //! | a ⑥.5 add | [`ADD_CLOSE_LEAD_NS`] before the regular session ends; the VI state not clear ("Pyramiding") | `ADD_WINDOW_CLOSED`, `ADD_VI_HALT` |
-//! | the lot's own entry (a single entry, a starter, a setup ladder's first tranche), the main entry | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — resting into the KR closing call auction it would fill at the call's single price, an entry in the call (review C2); the unfilled end returns the candidate to `WATCH` | `ENTRY_WINDOW_CLOSED` |
+//! | the lot's own entry (a single entry, a starter, a setup ladder's first tranche), the main entry | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — resting into the KR closing call auction it would fill at the call's single price, an entry in the call (review C2); while a VI single-price call is in force — not its resume minute nor an unknown state, which hold new sends only (review C3); the unfilled end returns the candidate to `WATCH` | `ENTRY_WINDOW_CLOSED`, `ENTRY_VI_HALT` |
 //! | a ladder leg, the main entry, a ⑥.5 add | a 감자·유증 filing since the lot's entry ([`InstrumentGates::warn_freeze`], `STRATEGY.md` §4-1 약화 · §7-1c "불타기 동결"; the runner's add block holds every new send meanwhile) | `DISCLOSURE_WARN_FREEZE` |
 //!
 //! Nor does a buy of a lot go out in that last minute or after it — every
@@ -1132,6 +1132,13 @@ pub enum CancelReason {
     /// C2). Its unfilled end returns the candidate to `WATCH`.
     #[serde(rename = "ENTRY_WINDOW_CLOSED")]
     EntryWindowClosed,
+    /// The lot's resting entry or a starter's main entry is withdrawn while a
+    /// VI single-price call is in force: the call could fill it at one price
+    /// (review C3). Only a VI in force — its resume minute and an unknown
+    /// state hold new sends only. The unfilled end returns the candidate to
+    /// `WATCH`, and the scan fires it again past the X-3 hold.
+    #[serde(rename = "ENTRY_VI_HALT")]
+    EntryViHalt,
 }
 
 impl CancelReason {
@@ -1149,6 +1156,7 @@ impl CancelReason {
             CancelReason::EntryHoldWithdrawn => "ENTRY_HOLD_WITHDRAWN",
             CancelReason::DisclosureWarnFreeze => "DISCLOSURE_WARN_FREEZE",
             CancelReason::EntryWindowClosed => "ENTRY_WINDOW_CLOSED",
+            CancelReason::EntryViHalt => "ENTRY_VI_HALT",
         }
     }
 }
@@ -9924,9 +9932,10 @@ fn withdraw_losing_add(
 
 /// The resting buys of `lot` the clock withdraws now, each with its reason
 /// (module doc, "Withdrawals"): the lot's own entry and the main entry before
-/// the closing call auction, a working ⑥.5 add then or while the VI state is
-/// not clear, and every working rung — a ladder leg, the main entry, a ⑥.5
-/// add — under a §7-1c warn filing.
+/// the closing call auction or in a VI call in force, a working ⑥.5 add
+/// before the closing call or while the VI state is not clear, and every
+/// working rung — a ladder leg, the main entry, a ⑥.5 add — under a §7-1c
+/// warn filing.
 fn resting_withdrawals(
     lot: &ManagedLot,
     instrument: &InstrumentGates,
@@ -9934,16 +9943,22 @@ fn resting_withdrawals(
     now: i64,
 ) -> Vec<(String, CancelReason)> {
     let vi_held = vi_hold(instrument.vi, now).is_some();
+    // An entry leaves for a call that would fill it: the closing call (C2),
+    // a VI in force (C3) — not the resume minute nor an unknown state, which
+    // hold new sends only.
+    let entry_reason = if !window {
+        Some(CancelReason::EntryWindowClosed)
+    } else if matches!(instrument.vi, ViState::Active) {
+        Some(CancelReason::EntryViHalt)
+    } else {
+        None
+    };
     let entry = lot
         .state
         .entry()
-        .filter(|entry| entry.status() == RungStatus::Working && !window)
-        .map(|entry| {
-            (
-                entry.order_id().as_str().to_owned(),
-                CancelReason::EntryWindowClosed,
-            )
-        });
+        .filter(|entry| entry.status() == RungStatus::Working)
+        .zip(entry_reason)
+        .map(|(entry, reason)| (entry.order_id().as_str().to_owned(), reason));
     let rungs = lot
         .state
         .ladder()
@@ -9955,7 +9970,7 @@ fn resting_withdrawals(
                 _ if instrument.warn_freeze => CancelReason::DisclosureWarnFreeze,
                 RungKind::Pyramid if !window => CancelReason::AddWindowClosed,
                 RungKind::Pyramid if vi_held => CancelReason::AddViHalt,
-                RungKind::Main if !window => CancelReason::EntryWindowClosed,
+                RungKind::Main => entry_reason?,
                 _ => return None,
             };
             rung.order()

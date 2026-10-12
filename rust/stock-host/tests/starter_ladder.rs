@@ -1447,6 +1447,45 @@ fn resting_entry_withdrawn_before_kr_closing_call() {
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
 }
 
+/// The instrument's VI state, as the runner's gates read it.
+fn set_vi(lot: &mut Lot, vi: ViState) {
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .instruments
+        .get_mut(INSTRUMENT)
+        .expect("instrument")
+        .vi = vi;
+}
+
+/// Review C3: a VI call in force withdraws a resting entry — the lot's own
+/// and the main entry — `ENTRY_VI_HALT`, as its single price could fill it;
+/// an unknown state (and the resume minute) only holds new sends.
+#[test]
+fn resting_entry_withdrawn_on_vi() {
+    let mut lot = Lot::open();
+    let starter = lot.starter.clone();
+    lot.ack(&starter, kst(10, 0, 1));
+    set_vi(
+        &mut lot,
+        ViState::Unknown {
+            why: ViUnknown::Stale,
+        },
+    );
+    let unknown = clock(&mut lot, kst(10, 1, 0));
+    assert!(cancels(&unknown).is_empty(), "{:?}", unknown.outputs);
+    set_vi(&mut lot, ViState::Active);
+    let halted = clock(&mut lot, kst(10, 2, 0));
+    assert_eq!(cancels(&halted), vec![(starter, CancelReason::EntryViHalt)]);
+
+    let mut lot = Lot::starter_filled();
+    let main = rest_main(&mut lot, kst(11, 0, 0));
+    set_vi(&mut lot, ViState::Active);
+    let halted = clock(&mut lot, kst(11, 1, 0));
+    assert_eq!(cancels(&halted), vec![(main, CancelReason::EntryViHalt)]);
+}
+
 /// The scenario invalidated after the starter: the planned rungs are
 /// written off and the starter leaves at the market.
 #[test]
