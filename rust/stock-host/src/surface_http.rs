@@ -49,6 +49,7 @@ pub mod blank;
 pub mod briefing;
 pub mod candidate_detail;
 pub mod command;
+pub mod desk_pattern;
 pub mod discover;
 pub mod envelope;
 pub mod filecache;

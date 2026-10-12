@@ -12,7 +12,7 @@
   import SourceNote from './SourceNote.svelte';
   import { field, kstShort, levelsOf, numberText } from './view';
   import { PlanTracker } from './plan.svelte';
-  import { mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
+  import { deskPatternLevels, mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
 
   let {
     market,
@@ -48,7 +48,12 @@
   $effect(() => {
     plan.set(market, symbol);
   });
-  const levels = $derived(mergeLevels(bot ? levelsOf(bot.data.scenario_cards, bot.data.positions) : [], planLevels(plan.data?.chart.lines ?? [])));
+  const levels = $derived(
+    mergeLevels(
+      mergeLevels(bot ? levelsOf(bot.data.scenario_cards, bot.data.positions) : [], planLevels(plan.data?.chart.lines ?? [])),
+      deskPatternLevels(plan.data?.desk_pattern ?? null),
+    ),
+  );
   // 러너 지지 존(세대 17)이 먼저, 그다음 계획 자리(데스크 존 계산).
   const runnerZone = $derived(bot?.data.structure_zone ?? null);
   const planZones = $derived([...runnerZoneBox(runnerZone, chart?.data.bars ?? []), ...planBoxes(plan.data, chart?.data.bars ?? [])]);

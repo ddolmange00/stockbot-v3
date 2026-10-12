@@ -183,6 +183,48 @@ export interface SymbolPlanData {
   observations: { code: string; text: string }[];
   chart: { lines: PlanChartLine[]; zones: PlanChartZone[] };
   gaps: { field: string; reason: string }[];
+  /** 종목 패턴 시나리오(서버 `desk_pattern`, 정민님 2026-10-13) — 러너 후보 아님·표시 전용. 옛 서버면 null. */
+  desk_pattern: DeskPattern | null;
+}
+
+/** 원인 — 코드·그 수(빠진 분·보유 봉 수…)·문장(서버 그대로). */
+export interface DeskPatternCause {
+  code: string;
+  number: number | null;
+  text: string;
+}
+
+/** 종목 패턴 시나리오의 한 셋업 쌍 — 값은 서버(러너와 같은 공장 `setup_scenario_v2_at`) 그대로. */
+export interface DeskPatternScenario {
+  setup: string;
+  timing: string;
+  fired: boolean | null;
+  bucket: string | null;
+  playbook: string | null;
+  package: string | null;
+  /** `SCENARIO` | `NO_SCENARIO`. */
+  status: string;
+  variant: string | null;
+  entry: string | null;
+  invalidation: string | null;
+  hard_stop: string | null;
+  target: string | null;
+  x_source: string | null;
+  stale_breakout: boolean | null;
+  entry_unreachable: boolean | null;
+  cause: DeskPatternCause | null;
+}
+
+export interface DeskPattern {
+  source: string;
+  /** `SCENARIOS` | `NONE` | `RUNNER_FIRST`. */
+  status: string;
+  as_of: string | null;
+  last_price: string | null;
+  scenarios: DeskPatternScenario[];
+  causes: DeskPatternCause[];
+  levels_cause: string | null;
+  status_reason: string | null;
 }
 
 export type SymbolPlanEnvelope = Envelope<typeof SYMBOL_PLAN_SCHEMA, SymbolPlanData>;
@@ -196,6 +238,48 @@ const b = (o: Obj, k: string): boolean | null => {
 const d = (o: Obj, k: string, p: string) => decimalOrNull(opt(o, k) ?? null, `${p}.${k}`);
 const maybe = (value: unknown): Obj | null => (value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Obj) : null);
 const strs = (value: unknown, path: string): string[] => (value === null || value === undefined ? [] : list(value, path, (v, p) => str(v, p)));
+
+function deskCause(value: unknown, path: string): DeskPatternCause | null {
+  const x = maybe(value);
+  if (!x) return null;
+  return { code: str(has(x, 'code', path), `${path}.code`), number: n(x, 'number', path), text: str(has(x, 'text', path), `${path}.text`) };
+}
+
+function deskPattern(value: unknown, path: string): DeskPattern | null {
+  const x = maybe(value);
+  if (!x) return null;
+  const levels = maybe(opt(x, 'levels'));
+  return {
+    source: str(has(x, 'source', path), `${path}.source`),
+    status: str(has(x, 'status', path), `${path}.status`),
+    as_of: s(x, 'as_of', path),
+    last_price: d(x, 'last_price', path),
+    scenarios: list(opt(x, 'scenarios') ?? [], `${path}.scenarios`, (v, p) => {
+      const r = obj(v, p);
+      return {
+        setup: str(has(r, 'setup', p), `${p}.setup`),
+        timing: str(has(r, 'timing', p), `${p}.timing`),
+        fired: b(r, 'fired'),
+        bucket: s(r, 'bucket', p),
+        playbook: s(r, 'playbook', p),
+        package: s(r, 'package', p),
+        status: str(has(r, 'status', p), `${p}.status`),
+        variant: s(r, 'variant', p),
+        entry: d(r, 'entry', p),
+        invalidation: d(r, 'invalidation', p),
+        hard_stop: d(r, 'hard_stop', p),
+        target: d(r, 'target', p),
+        x_source: s(r, 'x_source', p),
+        stale_breakout: b(r, 'stale_breakout'),
+        entry_unreachable: b(r, 'entry_unreachable'),
+        cause: deskCause(opt(r, 'cause'), `${p}.cause`),
+      };
+    }),
+    causes: list(opt(x, 'causes') ?? [], `${path}.causes`, (v, p) => deskCause(v, p) as DeskPatternCause),
+    levels_cause: levels ? s(levels, 'cause', `${path}.levels`) : null,
+    status_reason: s(x, 'status_reason', path),
+  };
+}
 
 function zone(value: unknown, path: string): PlanZone | null {
   if (value === null || value === undefined) return null;
@@ -517,6 +601,7 @@ export function parseSymbolPlanData(value: unknown, path: string): SymbolPlanDat
       const x = obj(v, p);
       return { field: str(has(x, 'field', p), `${p}.field`), reason: str(has(x, 'reason', p), `${p}.reason`) };
     }),
+    desk_pattern: deskPattern(opt(o, 'desk_pattern'), `${path}.desk_pattern`),
   };
 }
 

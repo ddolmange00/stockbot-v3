@@ -30,7 +30,7 @@
   import PlanBlock from './PlanBlock.svelte';
   import RunnerGateLine from './RunnerGateLine.svelte';
   import { PlanTracker } from './plan.svelte';
-  import { mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
+  import { deskPatternLevels, mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
   import ScenarioCard from './ScenarioCard.svelte';
   import ScenarioOnDemand from './ScenarioOnDemand.svelte';
   import SummaryPanel from './SummaryPanel.svelte';
@@ -98,7 +98,12 @@
     plan.set(market, symbol);
   });
   const planData = $derived(plan.data);
-  const levels = $derived(mergeLevels(b ? levelsOf(cards, b.positions) : [], planLevels(planData?.chart.lines ?? [])));
+  const levels = $derived(
+    mergeLevels(
+      mergeLevels(b ? levelsOf(cards, b.positions) : [], planLevels(planData?.chart.lines ?? [])),
+      deskPatternLevels(planData?.desk_pattern ?? null),
+    ),
+  );
   // 러너 지지 존(세대 17)이 먼저, 그다음 계획 자리(데스크 존 계산).
   const runnerZone = $derived(b?.structure_zone ?? null);
   const planZones = $derived([...runnerZoneBox(runnerZone, chart?.data.bars ?? []), ...planBoxes(planData, chart?.data.bars ?? [])]);

@@ -4,7 +4,7 @@
  * 이미 그린 러너 카드 레벨과 같은 가격은 한 번만 그리며, 코드를 사전 말로 옮길 뿐이다.
  */
 import type { Bar, StructureZone } from '../../data/instrument';
-import type { PlanChartLine, PlanRow, SymbolPlanData } from '../../data/symbolPlan';
+import type { DeskPattern, PlanChartLine, PlanRow, SymbolPlanData } from '../../data/symbolPlan';
 import type { Level, PlanBox } from './CandleChart.svelte';
 import { priceText } from './view';
 
@@ -22,6 +22,23 @@ const LINE_TONE: Readonly<Record<string, Level['tone']>> = {
 /** 계획 선 → 차트 레벨. 모르는 역할은 흐린 선(이름표는 서버 글자). */
 export function planLevels(lines: readonly PlanChartLine[]): Level[] {
   return lines.map((l) => ({ key: l.key, price: l.price, label: l.label, tone: LINE_TONE[l.role] ?? 'chase' }));
+}
+
+/**
+ * 종목 패턴 시나리오(서버 `desk_pattern`) → 차트 레벨 — 그려진 쌍마다 진입 E · 무효화 X · 하드 손절 H, 흐린 점선(`pattern`)으로
+ * 러너·계획 선과 구분한다. 러너 시나리오가 있으면(`RUNNER_FIRST`) 그리지 않는다. 값은 서버 것 그대로.
+ */
+export function deskPatternLevels(dp: DeskPattern | null): Level[] {
+  if (!dp || dp.status !== 'SCENARIOS') return [];
+  const out: Level[] = [];
+  for (const s of dp.scenarios) {
+    if (s.status !== 'SCENARIO') continue;
+    const name = `패턴 ${s.setup.split('_')[0]}`;
+    if (s.entry !== null) out.push({ key: `pattern-${s.setup}-${s.timing}-e`, price: s.entry, label: `${name} 진입`, tone: 'pattern' });
+    if (s.invalidation !== null) out.push({ key: `pattern-${s.setup}-${s.timing}-x`, price: s.invalidation, label: `${name} X`, tone: 'pattern' });
+    if (s.hard_stop !== null) out.push({ key: `pattern-${s.setup}-${s.timing}-h`, price: s.hard_stop, label: `${name} H`, tone: 'pattern' });
+  }
+  return out;
 }
 
 /** 러너 카드 레벨 뒤에 계획 선을 붙인다 — 같은 가격(10진 문자열이 같은 값)의 선은 한 번만. */

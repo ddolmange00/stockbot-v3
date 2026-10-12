@@ -6,7 +6,8 @@
     label: string;
     /** entry = 진입·트리거 · stop = 손절 · target = 목표·익절 · avg = 보유 평단 · leg = 계획 2·3차 · chase = 추격 상한. */
     /** ref = 분석 정본 기술지표의 참고 레벨(거래 집중·가치 영역·매물대·전일 고저) — 흐린 점선. */
-    tone: 'entry' | 'stop' | 'target' | 'avg' | 'leg' | 'chase' | 'ref';
+    /** pattern = 종목 패턴 시나리오(러너 후보 아님, 서버 `desk_pattern`) — 흐린 촘촘한 점선. */
+    tone: 'entry' | 'stop' | 'target' | 'avg' | 'leg' | 'chase' | 'ref' | 'pattern';
   }
 
   /**
@@ -274,7 +275,7 @@
   }
 
   function toneColor(c: ReturnType<typeof colors>, tone: Level['tone']): string {
-    return tone === 'entry' ? c.accent : tone === 'stop' ? c.warn : tone === 'target' ? c.ok : tone === 'chase' || tone === 'ref' ? c.ink3 : c.ink2;
+    return tone === 'entry' ? c.accent : tone === 'stop' ? c.warn : tone === 'target' ? c.ok : tone === 'chase' || tone === 'ref' || tone === 'pattern' ? c.ink3 : c.ink2;
   }
 
   /** 봉 이름표 — 일봉 "YYYY-MM-DD", 분봉 "MM.DD HH:MM". */
@@ -641,7 +642,7 @@
       line(r52.high, c.ink2, LineStyle.SparseDotted, `252세션 고 ${r52.high !== null ? priceText(r52.high) : ''}`);
       line(r52.low, c.ink2, LineStyle.SparseDotted, `252세션 저 ${r52.low !== null ? priceText(r52.low) : ''}`);
     }
-    for (const l of levels) line(l.price, toneColor(c, l.tone), l.tone === 'ref' ? LineStyle.SparseDotted : LineStyle.Dashed, l.label);
+    for (const l of levels) line(l.price, toneColor(c, l.tone), l.tone === 'ref' ? LineStyle.SparseDotted : l.tone === 'pattern' ? LineStyle.Dotted : LineStyle.Dashed, l.label);
   }
 
   function applyMarkers() {
