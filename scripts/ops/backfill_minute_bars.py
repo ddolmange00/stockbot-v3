@@ -59,6 +59,14 @@ US = 종목마다 최신부터 거슬러 연장 시간 포함 하루 ≈ 8쪽(``
 ``incomplete``(진짜 결손) — 이것만 종료코드 4 다. 2026-10-07 실측: 1,500종목 × 30세션의 불완전 557 이 모두 상장 전·거래정지·
 무거래였다(진짜 결손 0).
 
+**원주가 대조(SB-43, 리드 2026-10-13)** — KIS 분봉 이력(``FHKST03010230``)에는 수정/원주가 선택이 없어서, 나중에
+분할·병합이 있었던 종목의 지난 날을 받으면 받는 시점 기준 수정가가 온다(2026-10-05 백필: 004920 08-21 9,240 vs KRX 924).
+그래서 KR 은 커밋 전에 종목·날마다 받은 정규장 마지막 봉을 lake `D1` 의 원주가 일봉(:data:`RAW_DAILY_SOURCES`)과
+대조한다: 마지막 봉이 마감 봉(종가 단일가)이면 종가가 같아야 하고, 아니면 그날 [저가, 고가] 안이어야 한다. 어긋난
+종목·날은 쓰지 않고 ``basis_mismatch`` 로 세며 종료코드는 4 다. 그날 원주가 일봉이 아직 없으면(국장 일봉은 다음 날
+아침) 대조하지 않는다 — 그날·다음 날 받은 분봉은 그 사이 기업행위가 없어 기준이 같다. 이미 쓰인 행의 보정은
+`scripts/ops/repair_minute_basis.py`.
+
 잠금 = ``<state-dir>/backfill_minute.<M>.lock``. 로그 = ``<state-dir>/logs/backfill_minute/<M>-<실행일>.log``.
 종료코드: 0 = 고른 종목·날을 모두 받았거나 이미 있거나 구조적으로 없다 · 2 = provider(처음 연속 실패 = 자격·네트워크) ·
 3 = lake · 4 = 남은 종목·날(호출 실패·반쪽 하루·판정 못 한 날의 거래 없음·깊이 밖이라 장전/장후를 끝까지 못 받음 —
@@ -135,6 +143,46 @@ EXIT_LAKE = ingest_bars.EXIT_LAKE
 EXIT_PARTIAL = ingest_bars.EXIT_PARTIAL
 _SEVERITY = {EXIT_LAKE: 3, EXIT_PROVIDER: 2, EXIT_PARTIAL: 1, EXIT_OK: 0}
 ABORT_AFTER_FAILURES = 5
+#: 원주가 대조의 기준 일봉 원천(SB-43) — 시장별. US 는 원주가 일봉 원천이 정해지지 않아 대조하지 않는다([U]).
+RAW_DAILY_SOURCES = {"KR": frozenset({"krx_openapi"})}
+
+
+def raw_daily_refs(lake_root: Path, market: str, day: date) -> dict[str, tuple[int, int, int, int]]:
+    """그날 원주가 일봉: 종목 → (종가, 고가, 저가, price_scale) — lake `D1` 의 :data:`RAW_DAILY_SOURCES` 행만."""
+    sources = RAW_DAILY_SOURCES.get(market)
+    if not sources:
+        return {}
+    partition = ingest_bars.bars_partition(market, "D1", day.isoformat())
+    if stockcore.lake_current_generation(str(lake_root), ingest_bars.DATASET, partition) is None:
+        return {}
+    got = stockcore.lake_read_bars(str(lake_root), market, "D1", day.isoformat())
+    out: dict[str, tuple[int, int, int, int, int]] = {}
+    for row in got["rows"]:
+        if row["source_id"] not in sources:
+            continue
+        if datetime.fromtimestamp(row["ts_ns"] / 1e9, TZ[market]).date() != day:
+            continue
+        prev = out.get(row["instrument_id"])
+        if prev is None or row["revision"] >= prev[4]:
+            out[row["instrument_id"]] = (row["close"], row["high"], row["low"], row["price_scale"], row["revision"])
+    return {k: v[:4] for k, v in out.items()}
+
+
+def basis_mismatch(rows: Sequence[Mapping[str, Any]], ref: tuple[int, int, int, int], close_ns: int) -> str | None:
+    """받은 정규장 마지막 봉이 원주가 일봉과 어긋나면 사유, 맞으면 None (모듈 문서 "원주가 대조")."""
+    if not rows:
+        return None
+    last = max(rows, key=lambda r: r["ts_ns"])
+    close, high, low, scale = ref
+    if last["price_scale"] != scale:
+        factor = 10 ** (last["price_scale"] - scale) if last["price_scale"] > scale else None
+        if factor is None:
+            return f"price_scale {last['price_scale']} < D1 {scale}"
+        close, high, low = close * factor, high * factor, low * factor
+    got = last["close"]
+    if last["ts_ns"] == close_ns:
+        return None if got == close else f"마감 봉 종가 {got} ≠ 원주가 일봉 {close} (비 {got / close:.4f})"
+    return None if low <= got <= high else f"마지막 봉 종가 {got} 이 원주가 일봉 [{low}, {high}] 밖 (비 {got / close:.4f})"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -541,6 +589,8 @@ def main(
     left: list[str] = []
     incomplete: list[str] = []
     incomplete_ext: list[str] = []
+    basis_mismatches: list[str] = []
+    raw_refs: dict[date, dict[str, tuple[int, int, int, int]]] = {}
     structural: dict[str, list[str]] = {"structural_prelisting": [], "structural_no_trade": []}
     ext_not_over: list[str] = []
     empty: list[str] = []
@@ -684,6 +734,17 @@ def main(
         try:
             with ingest_daily._run_lock(state_dir / f"backfill_minute.{market}.lock", lambda: now_ns() / 1e9):
                 for day in sorted(pending):
+                    if market in RAW_DAILY_SOURCES:
+                        if day not in raw_refs:
+                            raw_refs[day] = raw_daily_refs(lake_root, market, day)
+                        close_ns = int(datetime.combine(day, datetime.strptime(closes[day], "%H%M%S").time(), TZ[market]).timestamp() * 1e9)
+                        for symbol in sorted(pending[day]):
+                            ref = raw_refs[day].get(symbol)
+                            why = basis_mismatch(pending[day][symbol][0].rows, ref, close_ns) if ref else None
+                            if why is not None:
+                                del pending[day][symbol]
+                                basis_mismatches.append(f"{symbol}:{day}: {why}")
+                                log(f"[backfill_minute] {symbol} {day} 원주가 대조 실패 — 쓰지 않는다: {why}")
                     regular = {s: r for s, (r, write, _) in pending[day].items() if write and r.rows}
                     if regular and not commit_day(day, regular, extended=False):
                         ok = False
@@ -770,7 +831,7 @@ def main(
     if stop is not None and stop != "lake":
         results.append(EXIT_PROVIDER)
         log(f"[backfill_minute] 멈춤 — {stop}")
-    if left or incomplete or incomplete_ext or empty or unsupported:
+    if left or incomplete or incomplete_ext or empty or unsupported or basis_mismatches:
         results.append(EXIT_PARTIAL)
     worst = max([EXIT_OK, *results], key=lambda code: _SEVERITY.get(code, 3))
     summary = {
@@ -788,6 +849,8 @@ def main(
         "extended_not_over": len(ext_not_over),
         "empty": len(empty),
         "empty_first": empty[:5],
+        "basis_mismatch": len(basis_mismatches),
+        "basis_mismatch_first": basis_mismatches[:5],
         "unsupported": unsupported,
         "unsupported_sources": {s: named_by.get(s, []) for s in unsupported},
         "token_issued": kis.issued_token,

@@ -110,6 +110,12 @@ KR_ANCHOR = "200000"
 KR_CLOSE = "153000"
 #: 정규장 ≈ 382 + 장후 ≈ 270 = 6콜 + 경계 여유 2.
 KR_MAX_PAGES_PER_DAY = 8
+#: 국내 분봉을 묻는 시장 — KRX(`J`). NXT(`NX`)·통합(`UN`)은 다른 시장이라 받지 않는다.
+KR_MARKET_DIV = "J"
+#: 종가 단일가 라벨 이동의 계보 표지(SB-43b) — ``auction-relabel:M1:<날>:<종목>:<원래 라벨>``.
+AUCTION_RELABEL_MARKER = "auction-relabel"
+#: 마감 뒤 이 폭 안의 첫 행 = 종가 단일가 체결(KRX 는 15:30~15:40 에 다른 체결이 없다).
+AUCTION_WINDOW = timedelta(minutes=10)
 
 US_SOURCE = "kis_overseas_minute"
 US_PATH = "/uapi/overseas-price/v1/quotations/inquire-time-itemchartprice"
@@ -167,6 +173,31 @@ def _fields(source: dict[str, Any], keys: tuple[str, ...], where: str) -> tuple[
     except NormalizeError as exc:
         return ("err", str(exc))
     return ("ok", (prices, volume))
+
+
+def closing_auction_relabel(collected: dict[str, Any], close_hhmmss: str, market_div: str) -> str | None:
+    """KIS 가 종가 단일가 체결을 마감 라벨이 아니라 몇 분 뒤 라벨로 준 날, 그 행을 마감 라벨로 옮긴다.
+
+    실측(SB-43b, 2026-10-13): KRX(`J`) 분봉 이력에서 일부 종목·날의 종가 단일가 체결이 ``153200`` 으로 온다
+    (`153000` 행은 없다). 그 행의 종가·거래량은 크레온 5분봉의 15:30 봉과 같고(293780 2026-08-21: 6,800·10,001 vs
+    6,800·10,005), lake 33일 동안 15:31~15:39 라벨 행은 196개 전부 ``153200`` 이었으며 같은 종목·날의 ``153000``
+    행과 함께 온 적이 없다. 그대로 두면 `minute_session` 이 장후(`AFTER`)로 분류해 `bars_ext` 로 가거나, 장후를 끝까지
+    받지 않은 날(저녁 16시대 수집)에는 아예 버려져 정규장에 종가 단일가가 빠졌다(KR `M1` 종목·일의 7.4 %).
+
+    규칙: `market_div` 가 KRX(`J`)이고 마감 라벨 행이 없으며 마감 뒤 :data:`AUCTION_WINDOW` 안에 행이 있으면, 그
+    첫 행을 마감 라벨로 옮긴다(`collected` 를 바꾼다). 옮긴 원래 라벨을 돌려준다(없으면 None). NXT·통합 시장은
+    15:30 뒤에도 체결이 이어지므로 이 규칙을 쓰지 않는다 — 응답 행에는 거래소 칸이 없고, 요청한 시장 구분이 곧
+    거래소 구분이다.
+    """
+    if market_div != KR_MARKET_DIV or close_hhmmss in collected:
+        return None
+    close = datetime.strptime(close_hhmmss, "%H%M%S")
+    end = (close + AUCTION_WINDOW).strftime("%H%M%S")
+    late = sorted(label for label in collected if close_hhmmss < label < end)
+    if not late:
+        return None
+    collected[close_hhmmss] = collected.pop(late[0])
+    return late[0]
 
 
 def session_of(market: str, hhmmss: str, close_hhmmss: str) -> str | None:
@@ -254,7 +285,7 @@ class KisMinuteHistory:
         first_fetch: int | None = None
         for _ in range(KR_MAX_PAGES_PER_DAY):
             params = {
-                "FID_COND_MRKT_DIV_CODE": "J",
+                "FID_COND_MRKT_DIV_CODE": KR_MARKET_DIV,
                 "FID_INPUT_ISCD": symbol,
                 "FID_INPUT_HOUR_1": anchor,
                 "FID_INPUT_DATE_1": ymd,
@@ -284,6 +315,9 @@ class KisMinuteHistory:
         if not out.complete:
             return out
         out.extended_complete = first_fetch is not None and first_fetch >= _ns(day, EXTENDED_END, KR_TZ)
+        moved = closing_auction_relabel(collected, close_hhmmss, KR_MARKET_DIV)
+        if moved is not None:
+            out.lineage.append(f"{AUCTION_RELABEL_MARKER}:{TIMEFRAME}:{day.isoformat()}:{symbol}:{moved}")
         records, sessions = [], []
         for label in sorted(collected):
             row, payload = collected[label]
