@@ -676,6 +676,7 @@ impl Harness {
                 vi: ViState::Clear {
                     last_active_ns: None,
                 },
+                entry_hold: false,
             },
         );
         let batch = self.manage.open_entry(

@@ -1084,6 +1084,12 @@ pub enum CancelReason {
     /// average with no print for `ADD_OUT_OF_PROFIT` to see.
     #[serde(rename = "ADD_VI_HALT")]
     AddViHalt,
+    /// STR-31 v1.15-b (lead 46): a ladder profile's leg 1 still resting with
+    /// nothing bought is withdrawn while the T4 entry hold presses; its
+    /// unfilled end returns the candidate to `WATCH`, and the scan fires it
+    /// again only after a release bar under the `E × 1.01` re-check.
+    #[serde(rename = "ENTRY_HOLD_WITHDRAWN")]
+    EntryHoldWithdrawn,
 }
 
 impl CancelReason {
@@ -1098,6 +1104,7 @@ impl CancelReason {
             CancelReason::AddOutOfProfit => "ADD_OUT_OF_PROFIT",
             CancelReason::AddWindowClosed => "ADD_WINDOW_CLOSED",
             CancelReason::AddViHalt => "ADD_VI_HALT",
+            CancelReason::EntryHoldWithdrawn => "ENTRY_HOLD_WITHDRAWN",
         }
     }
 }
@@ -1208,6 +1215,10 @@ pub struct InstrumentGates {
     pub adv_turnover: Option<Money>,
     /// The instrument's volatility-interruption state (KRX VI) at the instant.
     pub vi: ViState,
+    /// STR-31 v1.15-b: the T4 entry hold presses on the instrument (the
+    /// latest scan of its view, `Scan::entry_hold_pressed`) — a ladder
+    /// profile lot's unfilled leg 1 is withdrawn ([`withdraw_held_entry`]).
+    pub entry_hold: bool,
 }
 
 impl InstrumentGates {
@@ -1221,6 +1232,7 @@ impl InstrumentGates {
         vi: ViState::Unknown {
             why: ViUnknown::NoSource,
         },
+        entry_hold: false,
     };
 }
 
@@ -9288,6 +9300,34 @@ fn retry_invalidation_exit(
     absorb(work, lot, &decision, &transition)
 }
 
+/// STR-31 v1.15-b (lead 46): a ladder profile lot holding no share yet whose
+/// leg-1 order still works is asked to cancel it while the T4 entry hold
+/// presses (`ENTRY_HOLD_WITHDRAWN`) — a cancel adds no risk. `true` = asked.
+fn withdraw_held_entry(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    pressed: bool,
+) -> Result<bool, ManageError> {
+    let profile = lot
+        .memory
+        .ladder
+        .as_ref()
+        .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
+    if !pressed || !profile || lot.state.qty().raw() > 0 {
+        return Ok(false);
+    }
+    let Some(order) = lot
+        .state
+        .entry()
+        .filter(|entry| entry.status().is_open())
+        .map(|entry| entry.order_id().as_str().to_owned())
+    else {
+        return Ok(false);
+    };
+    want_cancel(work, lot, &order, CancelReason::EntryHoldWithdrawn)?;
+    Ok(true)
+}
+
 /// [`ladder_step`] on one mark, under the mark's session.
 fn ladder_mark_step(
     work: &mut Work<'_>,
@@ -9325,6 +9365,9 @@ fn ladder_mark_step(
     let now = at.decision_at_ns();
     let account = gates_of(gates, lot)?;
     let judge = Judge::new(gates, account, lot, mark.session, now, calendar);
+    if withdraw_held_entry(work, lot, judge.instrument.entry_hold)? {
+        return Ok(());
+    }
     let facts = vec![fact_event_id(mark.fact).map_err(tape_error)?];
     ladder_step(
         work,
@@ -10946,6 +10989,7 @@ mod tests {
         vi: ViState::Clear {
             last_active_ns: None,
         },
+        entry_hold: false,
     };
 
     /// Every row of the gate table, protective first: nothing but the session

@@ -704,6 +704,7 @@ impl Lot {
                             vi: ViState::Clear {
                                 last_active_ns: None,
                             },
+                            entry_hold: false,
                         },
                     )]),
                     new_risk_block: None,

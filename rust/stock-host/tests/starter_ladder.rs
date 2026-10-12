@@ -692,6 +692,7 @@ impl Lot {
                             vi: ViState::Clear {
                                 last_active_ns: None,
                             },
+                            entry_hold: false,
                         },
                     )]),
                     new_risk_block: None,
@@ -1751,6 +1752,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
                         vi: ViState::Clear {
                             last_active_ns: None,
                         },
+                        entry_hold: false,
                     },
                 )]),
                 new_risk_block: None,

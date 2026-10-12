@@ -1185,6 +1185,39 @@ impl ScanRuntime {
         self.apply_plans(planned, at, seq, cursor)
     }
 
+    /// STR-31 v1.15-b (lead 46): whether an open candidate on
+    /// `view.instrument` of a pair a ladder profile with `entry_hold = ON`
+    /// governs is held at the view — a pressure bar not yet released and a
+    /// decided session RVOL at or above the package's bar ([`hold_verdict`]).
+    /// The runner hands it to the next management step, which withdraws the
+    /// instrument's unfilled leg-1 order (`manage.rs` `withdraw_held_entry`).
+    /// Reads only: changes nothing.
+    pub fn entry_hold_pressed(&self, view: &TruthView, bars: &BarStore, at: Pit4) -> bool {
+        let context = Context {
+            view,
+            bars,
+            calendar: bars.calendar(view.market),
+            at,
+            families: &self.families,
+        };
+        self.candidates
+            .open_for_instrument(&view.instrument)
+            .any(|record| {
+                let (Ok(package), Some(scenario)) = (self.package_of(record.id()), record.scenario())
+                else {
+                    return false;
+                };
+                matches!(
+                    hold_of(package, record, scenario, &context),
+                    Ok(Some(HoldVerdict {
+                        acts: true,
+                        press: true,
+                        ..
+                    }))
+                )
+            })
+    }
+
     /// Plans every package with an open candidate on `view.instrument`,
     /// changing nothing.
     fn plan_view(
