@@ -743,6 +743,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     DATA_NOT_READY: '데이터 준비 안 됨',
     FAMILY_MISMATCH: '가격 행동 유형 불일치',
     ENTRY_NOT_TRIGGERED: '진입 조건 미충족',
+    /** 후보 why_not 표지만(C3 사다리 0027a1d5) — 미진입 사유 코드는 ENTRY_NOT_TRIGGERED 그대로. */
+    ENTRY_HELD: '진입 신호가 나왔지만 하락 압력이 강해 보류 중',
     SAFETY_DENY: '안전 거부',
     CAPITAL_DENY: '자본 거부',
     LIQUIDITY_DENY: '유동성 거부',
