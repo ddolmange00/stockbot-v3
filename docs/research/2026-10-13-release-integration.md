@@ -364,3 +364,6 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 - 다음 릴리스 묶음에 추가: af wk/af-sb54 21030aa7(88876cba5 기준). 새 canonical 데이터셋 `sec_fetch_receipts.v1`이다.
   - 배열: stock-lake KNOWN 43→44, stock-py CANONICAL_DATASETS 9→10. 같은 배열을 바꾸는 다른 브랜치와 합칠 때 배열 길이 스캐너와 `dataset_rules`/NO_ROW_RULES 등록을 확인한다.
   - pytest(test_stockbot_io_adverse_disclosure_poll.py, test_canonical_partition_every_dataset.py)는 그 브랜치 휠로만 녹색이다. 설치된 옛 휠로 돌리면 US 커밋 경로가 exit 3이 되는데, 정상이다.
+- 다음 릴리스 묶음에 추가: c2 c2-sb56 cb0e683a6(27270deef 기준)이다. 보드별 벤치마크(KOSDAQ)를 다룬다.
+  - 컴파일 위험: `ReferenceFact.board`, `Derivations.board_benchmarks` 필드 추가, deploy `universe()` 인자 `Option<&str>`→`&[&str]`, `daily_universe` 인자 추가, evidence CATEGORIES 2→3.
+  - 33 확인(05:3x): 27270deef 뒤 rel에 들어온 커밋(2a SB-47·runner 시험)은 ReferenceFact/Derivations 리터럴이나 위 호출을 새로 만들지 않았다. 913dc8a80과 merge-tree도 깨끗하다.
