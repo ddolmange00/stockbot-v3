@@ -9,7 +9,8 @@
   쓰는 것: -OutDir(기본 C:\stock\tmp\shadow-first-hour)의 결과 사본(json·md) 하나뿐이다(-NoSave 면 그것도 없음).
   읽는 것: stockctl health · packages list(둘 다 읽기 전용), health\*.json, stack.log(step h 가 deploy 로그에 적은
   offset 뒤만), sqlite(venv-dev python, mode=ro), deploy-init.txt, shadow_config.json, deploy.toml, sla.json,
-  예약 작업 3개, 데스크 GET 두 개, 성능 카운터. env 파일은 열지도 존재를 보지도 않는다.
+  예약 작업 3개, 데스크 GET 두 개, 성능 카운터, 공시 폴의 작업 로그·DART 호출 원장·lake events(dart_list_poll).
+  env 파일은 열지도 존재를 보지도 않는다.
 
   러너가 아직 안 떴으면(deploy 로그에 step h 의 'stack log: … (offset N)' 줄이 없으면) 러너 쪽 행은 '미기동'이다.
   이 스크립트가 정한 판정 규칙(97 확인 2026-10-12):
@@ -32,6 +33,8 @@ param(
     [string]$Logs = 'C:\stock\logs',
     [string]$Tmp = 'C:\stock\tmp',
     [string]$RepoVenv = 'C:\Users\ddolm\orca\stockbot-v3\.venv',
+    # 데이터 작업(data-job.cmd)의 data/ — 작업 로그·DART 호출 원장·lake events.
+    [string]$RepoData = 'C:\Users\ddolm\orca\stockbot-v3\data',
     [string]$DeskUrl = 'http://127.0.0.1:9120',
     [int]$NoTradeMinutes = 30,
     # §5.4 '세대·패키지' 행의 기대(33): 8개 ACTIVE + ACC RETIRED.
@@ -196,12 +199,13 @@ $preO = (-not $started) -and ($genRt -lt 21)
 if ($preO) { $missing = @('(o 전 — packages list 는 세대 21 에서만 읽는다)') }
 $m3 = '세대 runtime {0} · execution {1} · packages list exit {2}{3} · 누락/틀림 [{4}] · 추가 [{5}] · supersede {6} · activate {7} · 원장 라벨 {8}' -f `
     $genRt, $genEx, $plist.Code, $(if ($pjson -and -not $pjson.ok) { " ($($pjson.reason))" } else { '' }), ($missing -join ', '), ($extra -join ', '),
-    $(if ($superseded) { $superseded } else { '-' }), $(if ($activated) { $activated } else { '-' }), $labelValue
+    $(if ($superseded) { $superseded } else { '0(줄 없음)' }), $(if ($activated) { $activated } else { '-' }), $labelValue
+# activate 줄은 필수, supersede 줄은 열린 후보가 없으면 찍히지 않는다 = 0건(33 2026-10-12).
 $v3 = if (-not $gen.Ok) { $FAIL }
-      elseif ($genRt -eq 21 -and $genEx -eq 8 -and $plist.Code -eq 0 -and $missing.Count -eq 0 -and $superseded) { if ($extra.Count -gt 0) { $UNKNOWN } else { $PASS } }
+      elseif ($genRt -eq 21 -and $genEx -eq 8 -and $plist.Code -eq 0 -and $missing.Count -eq 0 -and $activated) { if ($extra.Count -gt 0) { $UNKNOWN } else { $PASS } }
       elseif ($preO) { $DOWN }
       else { $FAIL }
-Add-Row '3' '세대·패키지' $v3 $m3 ('runtime 21 · execution 8 · ACTIVE: ' + ($ExpectActive -join ', ') + ' · RETIRED: ' + ($ExpectRetired -join ', ') + ' · o 로그 supersede(첫 부팅 뒤 수와 같아야)·activate')
+Add-Row '3' '세대·패키지' $v3 $m3 ('runtime 21 · execution 8 · ACTIVE: ' + ($ExpectActive -join ', ') + ' · RETIRED: ' + ($ExpectRetired -join ', ') + ' · o 로그 activate 필수 · supersede 줄 없으면 0건(있으면 첫 부팅 뒤 수와 같아야)')
 
 # ── 4. 모의 venue ────────────────────────────────────────────────────────────
 
@@ -359,6 +363,61 @@ $avail = if ($counters) { ($counters | Where-Object { $_.Path -like '*available 
 $m12 = 'nonpaged {0} GB · 여유 {1} MB' -f $(if ($null -ne $nonpaged) { '{0:N2}' -f ($nonpaged / 1GB) } else { '?' }), $(if ($null -ne $avail) { '{0:N0}' -f $avail } else { '?' })
 $v12 = if ($null -eq $avail) { $UNKNOWN } elseif ($avail -ge 3072) { $PASS } else { $FAIL }
 Add-Row '12' '호스트' $v12 $m12 '여유 ≥ 3 GB · nonpaged 는 h 직후·+30분·+60분 세 번 적는다(§3.8)'
+
+# ── 13. 공시 폴 KR (46 2026-10-12: 단계 m 에서 켜짐 → 실행 exit 0 → lake events 에 dart_list_poll 행) ──
+# 데이터 작업은 저장소에서 돈다(data-job.cmd: cwd = 저장소, data/state · data/lake/canonical).
+# 폴은 hot_demand 의 보유·대기 종목만 남긴다 — 대상이 0이면 DART 를 부르지 않고 0행으로 끝난다(설계).
+
+$pollTask = Get-ScheduledTask -TaskPath '\STOCK\' -TaskName 'STOCK Data runner_inputs disclosures_kr' -ErrorAction SilentlyContinue
+$pollInfo = if ($pollTask) { $pollTask | Get-ScheduledTaskInfo } else { $null }
+$sinceUtc = if ($hAt) { $hAt.ToUniversalTime() } else { (Get-Date).Date.ToUniversalTime() }
+$pollRuns = @(); $pollNote = $null
+foreach ($day in @((Get-Date).ToUniversalTime().AddDays(-1), (Get-Date).ToUniversalTime())) {
+    $f = Join-Path $RepoData ('state\logs\runner_inputs\{0:yyyy-MM-dd}.log' -f $day)
+    if (-not (Test-Path -LiteralPath $f)) { continue }
+    foreach ($ln in (Get-Content -LiteralPath $f -Encoding UTF8)) {
+        if ($ln -notmatch '^(?<t>\S+Z) \[runner_inputs\] disclosures_kr: (?<rest>.*)$') { continue }
+        $t = [datetime]::Parse($Matches['t'], $null, [Globalization.DateTimeStyles]::AdjustToUniversal)
+        if ($t -lt $sinceUtc) { continue }
+        $rest = $Matches['rest']
+        if ($rest -match '^collector exit=(?<c>\S+)') { $pollRuns += $Matches['c'] }
+        elseif ($rest -notmatch '^names from file') { $pollNote = $rest }
+    }
+}
+$ledger = Read-Json (Join-Path $RepoData ('state\disclosure_poll\KR_{0:yyyy-MM-dd}.json' -f (Get-Date)))
+$sinceNs = if ($hAt) { [int64]([DateTimeOffset]$hAt).ToUnixTimeMilliseconds() * 1000000 } else { 0 }
+$pollLake = Invoke-PyJson (@'
+import glob, json, os
+import pyarrow.parquet as pq
+base = "@@LAKE@@/events/market=KR/source=dart_list_poll"
+out = {"exists": os.path.isdir(base), "rows": 0, "after_h": 0, "max_avail_ns": 0}
+for cur in glob.glob(base + "/period=*/CURRENT"):
+    gen = open(cur).read().strip()
+    for f in glob.glob(os.path.dirname(cur) + "/gen-" + gen + "/**/*.parquet", recursive=True):
+        vals = [v for v in pq.ParquetFile(f).read(columns=["available_at_ns"]).column(0).to_pylist() if v is not None]
+        out["rows"] += len(vals)
+        out["after_h"] += sum(1 for v in vals if v >= @@SINCE@@)
+        out["max_avail_ns"] = max([out["max_avail_ns"]] + vals)
+print(json.dumps(out))
+'@).Replace('@@LAKE@@', (Join-Path $RepoData 'lake\canonical').Replace('\', '/')).Replace('@@SINCE@@', "$sinceNs")
+$lakeText = if (-not $pollLake.Ok) { '읽기 실패: ' + $pollLake.Error }
+            elseif (-not $pollLake.Value.exists) { '파티션 없음' }
+            else {
+                '{0}행(h 뒤 {1}) · 최신 관측 {2}' -f $pollLake.Value.rows, $pollLake.Value.after_h,
+                    $(if ($pollLake.Value.max_avail_ns -gt 0) { '{0:MM-dd HH:mm}' -f [DateTimeOffset]::FromUnixTimeMilliseconds([int64]($pollLake.Value.max_avail_ns / 1000000)).LocalDateTime } else { '-' })
+            }
+$m13 = '작업 {0} result {1} next {2} · h 뒤 실행 {3}회 exit [{4}] · 마지막 요약 {5} · 오늘 DART 호출 {6} · lake dart_list_poll {7}' -f `
+    $(if ($pollTask) { $pollTask.State } else { '없음' }), $(if ($pollInfo) { [int64]$pollInfo.LastTaskResult } else { '-' }),
+    $(if ($pollInfo -and $pollInfo.NextRunTime) { '{0:MM-dd HH:mm}' -f $pollInfo.NextRunTime } else { '-' }),
+    $pollRuns.Count, ($pollRuns -join ','), $(if ($pollNote) { $pollNote.Substring(0, [Math]::Min(120, $pollNote.Length)) } else { '-' }),
+    $(if ($ledger) { $ledger.calls } else { '0(원장 없음)' }), $lakeText
+$v13 = if (-not $pollTask) { $FAIL }
+       elseif ("$($pollTask.State)" -eq 'Disabled') { if ($started) { $FAIL } else { $DOWN } }
+       elseif (@($pollRuns | Where-Object { $_ -ne '0' }).Count -gt 0) { $FAIL }
+       elseif ($pollRuns.Count -eq 0) { $UNKNOWN }
+       elseif ($pollLake.Ok -and $pollLake.Value.after_h -gt 0) { $PASS }
+       else { $UNKNOWN }
+Add-Row '13' '공시 폴 KR' $v13 $m13 'h 뒤 Ready/Running · 실행마다 exit 0 · lake events KR source=dart_list_poll 에 h 뒤 행. 실행 0회면 미확인. 대상 0이면 DART 호출 없이 0행이라(설계) 행이 없으면 미확인 — 오늘 호출 수로 구분'
 
 # ── output ───────────────────────────────────────────────────────────────────
 
