@@ -50,7 +50,7 @@ const PACKAGES: [(&str, &str, DiscoveryRule, Timeframe, &str); 8] = [
     ),
     (
         "S03S_SWING_PULLBACK_BUY",
-        "1.0.0",
+        "1.1.0",
         DiscoveryRule::D1SetupsPullbackV1,
         Timeframe::M15,
         "SUPPORT_WAIT",
@@ -95,7 +95,7 @@ const PACKAGES: [(&str, &str, DiscoveryRule, Timeframe, &str); 8] = [
 /// The versions decision c superseded (contract v1.14): still shipped and
 /// compiled — replays and what they opened keep them; a deployment hands them
 /// over (`stockctl packages handover`).
-const SUPERSEDED: [(&str, &str, DiscoveryRule, Timeframe, &str); 2] = [
+const SUPERSEDED: [(&str, &str, DiscoveryRule, Timeframe, &str); 3] = [
     (
         "S04_SWING_BREAKOUT",
         "1.5.0",
@@ -110,7 +110,19 @@ const SUPERSEDED: [(&str, &str, DiscoveryRule, Timeframe, &str); 2] = [
         Timeframe::M15,
         "REVERSAL_CONFIRM_WAIT",
     ),
+    // STR-31 v1.15: 1.1.0 adds the C3 ladder profile (SWING_PM_V5).
+    (
+        "S03S_SWING_PULLBACK_BUY",
+        "1.0.0",
+        DiscoveryRule::D1SetupsPullbackV1,
+        Timeframe::M15,
+        "SUPPORT_WAIT",
+    ),
 ];
+
+/// The package that carries a ladder profile (STR-31 v1.15): its PM policy
+/// and its T4 entry hold guard (v1.15-b).
+const PROFILE_PACKAGE: (&str, &str) = ("S03S_SWING_PULLBACK_BUY", "1.1.0");
 
 /// `S04_SWING_BREAKOUT@1.5.1`'s (and 1.5.0's) guards (§4); the other seven read
 /// the kernel alone.
@@ -217,6 +229,8 @@ fn the_eight_setup_packages_compile() {
             DiscoveryRule::D1SetupsBreakoutV1 | DiscoveryRule::D1SetupsBreakoutV2
         ) {
             (S04_CAN_ARM, S04_CAN_TRIGGER)
+        } else if (id, version) == PROFILE_PACKAGE {
+            ("setup_arm", "setup_fire AND NOT setup_hold")
         } else {
             ("setup_arm", "setup_fire")
         };
@@ -230,10 +244,15 @@ fn the_eight_setup_packages_compile() {
             InvalidationGuard::Expression("setup_x_broken".to_owned()),
             "{name}"
         );
+        let pm_policy = if (id, version) == PROFILE_PACKAGE {
+            "SWING_PM_V5"
+        } else {
+            "SWING_PM_V4"
+        };
         for policy in [
             rule.id(),
             SETUP_SCENARIO_FACTORY,
-            "SWING_PM_V4",
+            pm_policy,
             "STRUCTURE_LADDER_V1",
             "SWING_INVALIDATION_LADDER_V1",
             "INVALIDATION_HARD_STOP_V1",
@@ -300,6 +319,16 @@ fn the_eight_setup_packages_compile() {
         } else {
             pm_1_4_0.clone()
         };
+        if (id, version) == PROFILE_PACKAGE {
+            // 1.4.0's values under the V5 name, then the profile's keys
+            // (golden_ladder_profile.rs pins them).
+            let head = expected.replacen("SWING_PM_V4;", "SWING_PM_V5;", 1);
+            assert!(
+                pm.starts_with(&format!("{head};ladder_profile_pairs=")),
+                "{name}: {pm}"
+            );
+            continue;
+        }
         assert_eq!(pm, expected, "{name}");
     }
 }
@@ -424,10 +453,12 @@ fn every_package_pm_is_the_priority_table_s() {
         let axis = compiled_in(&package_source(id, version), &context)
             .abi
             .pm_policy_version;
-        assert!(
-            axis.starts_with("4.0.0+SWING_PM_V4@1.0.0#"),
-            "{pin}: {axis}"
-        );
+        let prefix = if (id, version) == PROFILE_PACKAGE {
+            "5.0.0+SWING_PM_V5@1.0.0#"
+        } else {
+            "4.0.0+SWING_PM_V4@1.0.0#"
+        };
+        assert!(axis.starts_with(prefix), "{pin}: {axis}");
         let own: Vec<&str> = rows
             .iter()
             .filter(|(package, _)| *package == pin || *package == id)
