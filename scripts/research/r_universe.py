@@ -16,6 +16,12 @@ REPO = Path(__file__).resolve().parents[2]
 DICT = REPO / "data/state/symbol_dictionary.json"
 MASTER = REPO / "data/lake/canonical/symbol_master/market=KR"
 COMMON = re.compile(r"[0-9A-Z]{5}0")
+# 클래스 없는 종목(KIS 마스터·심볼 마스터 모두 분류 없음)의 결정 — 리드 97 10-12, lake instrument_reference·analysis_universe 이름 확인:
+# 9xxxxx = 해외주식·DR 취급(950110 SBI핀테크솔루션즈 확인, 나머지 추정), 140910 에이리츠 · 204210 스타에스엠리츠 = 리츠.
+NO_CLASS_REIT = frozenset({"140910", "204210"})
+# 이름 원천이 없어 남기는 13개 — '13개 제외' 민감도 대상(초기 ETF·ETN 코드대와 겹침, 추정).
+NO_CLASS_UNNAMED = frozenset({"090970", "090980", "091000", "092630", "099210", "099340", "099350", "119250", "138440",
+                              "153360", "155900", "159650", "172580"})
 
 
 def _master_classes() -> pd.DataFrame:
@@ -51,10 +57,15 @@ def classify(tickers: list[str]) -> pd.DataFrame:
         elif t in mc.index and isinstance(mc.at[t, "cls"], str):
             c = mc.at[t, "cls"]
             rows.append((t, name, c == "STOCK", "MASTER_STOCK" if c == "STOCK" else f"MASTER_{c}"))
+        elif t.startswith("9"):
+            rows.append((t, name, False, "NO_CLASS_FOREIGN"))
+        elif t in NO_CLASS_REIT:
+            rows.append((t, name, False, "NO_CLASS_REIT"))
         else:
             rows.append((t, name, True, "NO_CLASS"))
     out = pd.DataFrame(rows, columns=["ticker", "name", "keep", "why"]).set_index("ticker")
     out["spac"] = out["name"].fillna("").str.contains("스팩")
+    out["unnamed13"] = out.index.isin(NO_CLASS_UNNAMED)
     return out
 
 
@@ -67,4 +78,5 @@ def report(cls: pd.DataFrame) -> dict:
         "excluded": cls[~cls["keep"]].reset_index()[["ticker", "name", "why"]].to_dict("records"),
         "no_class": cls[cls["why"] == "NO_CLASS"].index.tolist(),
         "spac_kept": int((cls["keep"] & cls["spac"]).sum()),
+        "unnamed13_kept": int((cls["keep"] & cls["unnamed13"]).sum()),
     }

@@ -162,6 +162,20 @@ def measure() -> None:
             r["verdict"] = "REPORT_ONLY"
         rows.append(r)
     sel = pd.DataFrame(rows)
+    # 민감도(사전등록 v1.3·v1.4): 스팩 제외 · 이름 없는 13개 제외 — 판정 구간의 쌍별 판정만 다시
+    def judged(sub: pd.DataFrame) -> dict[str, str | None]:
+        out: dict[str, str | None] = {}
+        for (pr, bk), g in sub[sub["bucket"].isin(JUDGED_BUCKETS)].groupby(["pair", "bucket"]):
+            e = edge_rows(g, cell_mean)
+            out[f"{pr}|{bk}"] = verdict(e[e["decided"] <= s1.DEV_END], e[e["decided"] >= s1.VAL_FROM]).get("verdict")
+        return out
+
+    sens = {name: judged(pairs[~pairs["instrument"].isin(drop)])
+            for name, drop in (("no_spac", set(cls.index[cls["spac"]])),
+                               ("no_unnamed13", set(cls.index[cls["unnamed13"]])))}
+    main_v = {f"{r['pair']}|{r['bucket']}": r.get("verdict") for r in rows if r["bucket"] in JUDGED_BUCKETS}
+    sens_changed = {k: {"main": main_v.get(k), **{n: sens[n].get(k) for n in sens}} for k in main_v
+                    if any(sens[n].get(k) != main_v.get(k) for n in sens)}
     # 체결 가능성 — 1R ₩10만, stop_pct = (E − H)/E, H = X − 0.5·ATR, ATR = atrpct × E (c2 R3 정의)
     p = pairs[pairs["E"].notna() & pairs["X"].notna()].copy()
     atr = p["atrpct"] * p["E"]
@@ -183,6 +197,9 @@ def measure() -> None:
            "verdicts": sel["verdict"].value_counts().to_dict(), "selection": sel.to_dict("records"),
            "executability": ex.to_dict("records"), "executability_by_pair": ex_pair.to_dict("records"),
            "cap_sensitivity_rows_within_0.3pp": near, "bucket_instruments_recent": counts,
+           "sensitivity_changed_verdicts": sens_changed,
+           "s1_mixed_non_common": ("S1 events held 42 non-common instruments (REIT 18, FS 12, DR 9, infra 2, fund 1) "
+                                   "and the 17 no-class ones excluded here; this run judges common stocks only"),
            "peak_ws_gb": s1.peak_ws_gb()}
     (OUT / "report_r2.json").write_text(json.dumps(rep, ensure_ascii=False, indent=1, default=s1._json), encoding="utf-8")
     log(json.dumps({k: rep[k] for k in ("verdicts", "cap_sensitivity_rows_within_0.3pp", "bucket_instruments_recent",
