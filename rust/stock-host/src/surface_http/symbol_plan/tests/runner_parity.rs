@@ -231,6 +231,12 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
                 designation: DesignationGate::Clear { observed_ns: 0 },
                 sizing: SizingContext::default(),
                 macro_window: MacroDial::Inactive,
+                session_after_lead: Some(SessionState::Regular),
+                upper_limit: None,
+                score_inputs: Vec::new(),
+                regime_bucket: Err(("NO_REGIME_FACT", 1)),
+                resistance_above: Err("NO_CONFLUENCE_FACT"),
+                zones: Err("NO_CONFLUENCE_FACT"),
             },
         )]),
     };
