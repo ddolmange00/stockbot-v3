@@ -294,12 +294,14 @@ fn the_factory_is_selected_by_its_exact_pin_never_by_strategy_id() {
     assert_eq!(swing.pin(), "SWING_SCENARIO_FACTORY_V1@1.0.0");
     // STR-27 (intended): the §4-1 X/H factory joins V1; V1 is unchanged.
     // STR-31: the setup factory joins them; V1 and V2 are unchanged.
+    // STR-32: V2 joins (the playbook factory, SETUP_SCENARIO_FACTORY_V2); the others unchanged.
     assert_eq!(
         ScenarioFactory::ALL,
         [
             ScenarioFactory::SwingV1,
             ScenarioFactory::SwingV2,
-            ScenarioFactory::SetupV1
+            ScenarioFactory::SetupV1,
+            ScenarioFactory::SetupV2,
         ]
     );
 
