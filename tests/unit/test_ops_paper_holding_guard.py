@@ -73,9 +73,9 @@ def _db(state: Path, positions: list[int] = (), orders: list[str] = ()) -> None:
     conn.close()
 
 
-def _reason(state: Path, config: Path, python: str = sys.executable) -> str:
+def _reason(state: Path, config: Path, python: str = sys.executable, common: Path = COMMON) -> str:
     script = (
-        f". '{COMMON}'; $r = Get-PaperHoldingReason '{state}' '{python}' '{config}'; "
+        f". '{common}'; $r = Get-PaperHoldingReason '{state}' '{python}' '{config}'; "
         "if ($null -eq $r) { 'PASS' } else { 'REFUSE: ' + $r }"
     )
     done = subprocess.run(
@@ -155,3 +155,55 @@ def test_broker_holdings_flag_refuses(tmp_path: Path, state: Path) -> None:
     _status(state, [{"account_id": PAPER, "reason_code": "PAPER_ACCOUNT_HOLDINGS_PRESENT"}])
     out = _reason(state, _config(tmp_path, {"account_id": PAPER}))
     assert out.startswith("REFUSE: ") and "PAPER_ACCOUNT_HOLDINGS_PRESENT" in out
+
+
+# ---- the shared file (deploy\paper-holding.ps1) and the deploy script's -Rollback (SB-48 D1)
+
+DEPLOY = ROOT / "scripts" / "ops" / "deploy"
+
+
+def test_buttons_without_the_shared_file_refuse(tmp_path: Path, state: Path) -> None:
+    # ops-common.ps1 alone (neither layout's deploy\paper-holding.ps1 beside it): every call refuses.
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    (alone / "ops-common.ps1").write_bytes(COMMON.read_bytes())
+    out = _reason(state, _config(tmp_path, None), common=alone / "ops-common.ps1")
+    assert out.startswith("REFUSE: ") and "paper-holding.ps1 is missing" in out
+
+
+def _rollback_body() -> list[str]:
+    text = (DEPLOY / "deploy-20261006.ps1").read_text(encoding="utf-8")
+    start = text.index("function Invoke-Rollback {")
+    end = text.index("\nfunction ", start + 1)
+    return [line for line in text[start:end].splitlines() if not line.lstrip().startswith("#")]
+
+
+def test_rollback_reads_the_paper_holdings_before_it_touches_anything() -> None:
+    body = _rollback_body()
+    first = lambda token: next(i for i, line in enumerate(body) if token in line)  # noqa: E731
+    check = first("Get-PaperHoldingReason")
+    assert "Assert (-not $paper)" in body[check + 1]
+    for change in ("Invoke-Change", "Stop-Stack", "Disable-ScheduledTask", "Stop-Process"):
+        assert check < first(change), change
+
+
+def test_the_deploy_script_and_the_pinned_copy_carry_the_shared_file() -> None:
+    deploy = (DEPLOY / "deploy-20261006.ps1").read_text(encoding="utf-8")
+    assert "Join-Path $PSScriptRoot 'paper-holding.ps1'" in deploy
+    register = (ROOT / "scripts" / "ops" / "opsbuttons" / "register-ops-tasks.ps1").read_text(encoding="utf-8")
+    assert "To = 'deploy\\paper-holding.ps1'" in register
+
+
+def test_the_touched_scripts_parse_and_stay_ascii() -> None:
+    scripts = [COMMON, DEPLOY / "paper-holding.ps1", DEPLOY / "deploy-20261006.ps1",
+               COMMON.with_name("ops-shadow-up.ps1"), COMMON.with_name("ops-shadow-stop.ps1"),
+               COMMON.with_name("register-ops-tasks.ps1")]
+    for path in scripts:
+        assert path.read_bytes().isascii(), path
+        probe = (
+            f"$t = $null; $e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('{path}', "
+            "[ref]$t, [ref]$e); $e.Count"
+        )
+        done = subprocess.run([str(POWERSHELL), "-NoProfile", "-NonInteractive", "-Command", probe],
+                              capture_output=True, text=True, encoding="oem", errors="replace", timeout=120)
+        assert done.stdout.strip() == "0", (path, done.stdout, done.stderr)

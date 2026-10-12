@@ -70,6 +70,7 @@ $files = @(
     @{ From = (Join-Path $Repo 'scripts\ops\shadow_first_hour.ps1'); To = 'shadow_first_hour.ps1' },
     @{ From = (Join-Path $Repo 'scripts\ops\deploy\deploy-20261006.ps1'); To = 'deploy\deploy-20261006.ps1' },
     @{ From = (Join-Path $Repo 'scripts\ops\deploy\package-set.ps1'); To = 'deploy\package-set.ps1' },
+    @{ From = (Join-Path $Repo 'scripts\ops\deploy\paper-holding.ps1'); To = 'deploy\paper-holding.ps1' },
     @{ From = (Join-Path $Repo 'scripts\ops\deploy\state_db.py'); To = 'deploy\state_db.py' },
     @{ From = (Join-Path $Repo 'scripts\ops\deploy\corporate_action_revision.py'); To = 'deploy\corporate_action_revision.py' },
     @{ From = $InstalledWatchdog; To = 'deploy\stack-watchdog.ps1' },
