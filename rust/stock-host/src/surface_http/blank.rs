@@ -91,6 +91,25 @@ pub fn not_applicable(text: impl Into<String>) -> Value {
     reason("NOT_APPLICABLE", text, &[])
 }
 
+/// Puts `<key>_blank_reason` = `why(key)` beside each `null` value of the object `row` (its
+/// reason keys excepted); anything but an object is left as it is.
+pub fn reason_nulls(row: &mut Value, why: impl Fn(&str) -> Value) {
+    let Value::Object(map) = row else {
+        return;
+    };
+    let empty: Vec<String> = map
+        .iter()
+        .filter(|(key, value)| {
+            value.is_null() && key.as_str() != "blank_reason" && !key.ends_with("_reason")
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in empty {
+        let reason = why(&key);
+        map.insert(format!("{key}_blank_reason"), reason);
+    }
+}
+
 /// The paths (`$.a.b[]`) of `null` values with no reason beside them, and of malformed reasons
 /// (`…: malformed reason`). A `null` at `k` is explained by a `k_blank_reason` or a row
 /// `blank_reason` in the same object: a non-empty sentence or an object with a closed `code` and a

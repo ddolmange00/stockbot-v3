@@ -76,7 +76,7 @@ use crate::legacy_import::SourceStatus;
 use crate::shadow_config::{
     PAPER_ACCOUNT_STATUS_FILE, PAPER_ACCOUNT_STATUS_SCHEMA, PAPER_STATUS_FILE, PAPER_STATUS_SCHEMA,
 };
-use crate::surface_http::blank::{not_applicable, not_ready, unjudgeable};
+use crate::surface_http::blank::{not_applicable, not_ready, reason_nulls, unjudgeable};
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
 
@@ -801,25 +801,6 @@ fn venue_read(
                 file: source,
             }
         }
-    }
-}
-
-/// SB-52: puts `<key>_blank_reason` beside each `null` value of `row` (its own reason keys
-/// excepted), from `why(key)`.
-fn reason_nulls(row: &mut Value, why: impl Fn(&str) -> Value) {
-    let Value::Object(map) = row else {
-        return;
-    };
-    let empty: Vec<String> = map
-        .iter()
-        .filter(|(key, value)| {
-            value.is_null() && key.as_str() != "blank_reason" && !key.ends_with("_reason")
-        })
-        .map(|(key, _)| key.clone())
-        .collect();
-    for key in empty {
-        let reason = why(&key);
-        map.insert(format!("{key}_blank_reason"), reason);
     }
 }
 

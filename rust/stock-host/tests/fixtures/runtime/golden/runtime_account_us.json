@@ -52,6 +52,10 @@
       "blank_reason": "제어 기록 없음",
       "kill": {
         "actor": null,
+        "blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "킬 기록 없음 — 러너는 킬 작동 아님으로 읽음(계좌 개설 상태)"
+        },
         "engaged": false,
         "engaged_at": null,
         "reason": null
