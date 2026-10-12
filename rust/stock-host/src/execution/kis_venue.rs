@@ -883,6 +883,11 @@ pub struct PaperVenueStatus {
     pub account_truth: Option<Quality>,
 }
 
+/// The degraded reason of an opened venue whose execution-notice subscribe KIS
+/// refused, followed by KIS's `msg_cd` in parentheses and its message
+/// (`NOTICE_SUBSCRIBE_REFUSED(OPSP0017): ERROR : htsid가잘못되었습니다 — …`).
+pub const NOTICE_SUBSCRIBE_REFUSED: &str = "NOTICE_SUBSCRIBE_REFUSED";
+
 /// [`PaperVenueStatus::state`] of an opened venue.
 pub const PAPER_VENUE_ENABLED: &str = "ENABLED";
 /// [`PaperVenueStatus::state`] of a declared venue execd did not open.
@@ -2464,7 +2469,15 @@ impl KisPaperVenue {
             ));
         }
         let notices = self.io.notice_status();
-        if !notices.connected {
+        if let Some(refused) = &notices.refused {
+            // KIS refused the notice subscribe (e.g. OPSP0017, a wrong HTS id —
+            // paper probe 2026-10-12): said by its code, not as a bare drop.
+            degraded.push(format!(
+                "{NOTICE_SUBSCRIBE_REFUSED}({}): {} — execution notices not connected",
+                refused.value.msg_cd.as_deref().unwrap_or("-"),
+                refused.value.msg.as_deref().unwrap_or("-")
+            ));
+        } else if !notices.connected {
             degraded.push(format!(
                 "execution notices not connected{}",
                 notices

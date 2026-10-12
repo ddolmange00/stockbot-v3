@@ -5103,6 +5103,49 @@ mod paper_audit {
         assert!(io.state().sent.is_empty());
     }
 
+    /// KIS refused the notice subscribe (paper probe 2026-10-12: `OPSP0017`,
+    /// a wrong HTS id): the venue says so by its code and message, in place of
+    /// a bare "not connected", and holds new risk as for any blind channel.
+    #[test]
+    fn a_refused_notice_subscribe_is_said_by_its_code() {
+        use stock_broker_kis::net::service::NoticeRefusal;
+        use stock_host::execution::kis_venue::NOTICE_SUBSCRIBE_REFUSED;
+
+        let (mut rig, io, mut driver) = paper_world();
+        {
+            let mut state = io.state();
+            state.status.connected = false;
+            state.status.continuous_since_ns = None;
+            state.status.refused = Some(Stamped {
+                value: NoticeRefusal {
+                    msg_cd: Some("OPSP0017".to_string()),
+                    msg: Some("ERROR : htsid가잘못되었습니다".to_string()),
+                },
+                at_ns: sec(2),
+            });
+        }
+        rig.tick(&mut driver, sec(3));
+        let status = driver.paper_status(rig.now()).remove(0);
+        assert_eq!(status.notices_connected, Some(false), "{status:?}");
+        assert!(!status.new_risk_ready, "{status:?}");
+        let expected =
+            format!("{NOTICE_SUBSCRIBE_REFUSED}(OPSP0017): ERROR : htsid가잘못되었습니다");
+        assert!(
+            status
+                .degraded
+                .iter()
+                .any(|reason| reason.starts_with(&expected)),
+            "{status:?}"
+        );
+        assert!(
+            !status
+                .degraded
+                .iter()
+                .any(|reason| reason.starts_with("execution notices not connected")),
+            "one line for the channel, not two: {status:?}"
+        );
+    }
+
     /// Row 17: with the cash fresh but the notice channel down, the venue's
     /// account truth is degraded and says why, and a new BUY is refused at
     /// check 2 with nothing sent.
@@ -5123,6 +5166,14 @@ mod paper_audit {
         submit(&mut rig, "p-deaf");
         rig.tick(&mut driver, sec(4));
         assert_eq!(rig.order_state("p-deaf"), "REJECTED");
+        // The bare 'not connected' line: no refusal was stated.
+        assert!(
+            !status
+                .degraded
+                .iter()
+                .any(|reason| reason.contains("NOTICE_SUBSCRIBE_REFUSED")),
+            "{status:?}"
+        );
         assert!(
             events_of(&rig, "p-deaf")
                 .iter()

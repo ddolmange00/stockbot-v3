@@ -295,12 +295,16 @@ fn note_undecodable(watch: &mut NoticeWatch, error: &KisError) {
 /// What a supervised notice session reports while it runs ([`run_session`]).
 #[derive(Clone, Debug)]
 pub enum SessionEvent {
-    /// The subscribe acknowledgement: whether KIS accepted it, and its code.
+    /// The subscribe acknowledgement: whether KIS accepted it, its code and
+    /// its message (`OPSP0017` `ERROR : htsid가잘못되었습니다` for a wrong HTS id,
+    /// paper probe 2026-10-12; the server then dropped the socket 19 ms later).
     Subscribed {
         /// `rt_cd == "0"` and the AES material arrived.
         accepted: bool,
         /// `msg_cd`.
         msg_cd: Option<String>,
+        /// `msg1`, as KIS sent it (no key material; the caller bounds it).
+        msg: Option<String>,
     },
     /// One decoded notice.
     Notice(Box<ExecutionNotice>),
@@ -413,6 +417,7 @@ pub(crate) async fn session_at(
                         on_event(SessionEvent::Subscribed {
                             accepted,
                             msg_cd: ack.msg_cd,
+                            msg: ack.msg,
                         });
                     }
                     Ok(ControlFrame::Other) => {}

@@ -642,6 +642,9 @@ enum AfterSubscribe {
     AckThenDrop,
     /// Sends one text frame whose bytes are not UTF-8 (`한글` in EUC-KR).
     NonUtf8Text,
+    /// Refuses the subscribe as KIS did for a wrong HTS id on 2026-10-12
+    /// (`OPSP0017`), then drops the socket without a close frame.
+    RefuseThenDrop,
 }
 
 async fn notice_server(after: AfterSubscribe) -> (SocketAddr, tokio::task::JoinHandle<()>) {
@@ -662,6 +665,11 @@ async fn notice_server(after: AfterSubscribe) -> (SocketAddr, tokio::task::JoinH
             AfterSubscribe::AckThenDrop => {
                 let ack = r#"{"header":{"tr_id":"H0STCNI9","tr_key":"testhts01","encrypt":"N"},"body":{"rt_cd":"0","msg_cd":"TEST0000","msg1":"SUBSCRIBE SUCCESS"}}"#;
                 ws.send(Message::text(ack)).await.expect("ack");
+                ws.flush().await.expect("flush");
+            }
+            AfterSubscribe::RefuseThenDrop => {
+                let refusal = r#"{"header":{"tr_id":"H0STCNI9","tr_key":"testhts01","encrypt":"N"},"body":{"rt_cd":"1","msg_cd":"OPSP0017","msg1":"ERROR : htsid가잘못되었습니다"}}"#;
+                ws.send(Message::text(refusal)).await.expect("refusal");
                 ws.flush().await.expect("flush");
             }
             AfterSubscribe::NonUtf8Text => {
@@ -736,6 +744,69 @@ async fn the_notice_watch_names_a_non_utf8_text_frame() {
     assert_eq!(watch.receive_error.as_deref(), Some("invalid utf-8"));
     assert_eq!(watch.text_frames, 0);
     assert!(watch.ack.is_none() && watch.last_frame.is_none());
+}
+
+/// The 2026-10-12 cause: KIS refused the subscribe (`OPSP0017`, a wrong HTS
+/// id) and dropped the socket. execd's session hands the refusal's code and
+/// message to its caller before the drop ends it.
+#[tokio::test]
+async fn the_notice_session_hands_over_a_refused_subscribe() {
+    use std::sync::atomic::AtomicBool;
+
+    let (addr, server) = notice_server(AfterSubscribe::RefuseThenDrop).await;
+    let approval = ApprovalKey::new("approval-test").expect("approval");
+    let hts = SecretString::new("testhts01").expect("hts");
+    let stop = AtomicBool::new(false);
+    let mut seen = Vec::new();
+    let ended = notice::session_at(
+        &format!("ws://{addr}"),
+        &approval,
+        &hts,
+        &stop,
+        &mut |event| {
+            if let notice::SessionEvent::Subscribed {
+                accepted,
+                msg_cd,
+                msg,
+            } = event
+            {
+                seen.push((accepted, msg_cd, msg));
+            }
+        },
+    )
+    .await;
+    server.await.expect("server");
+    assert_eq!(
+        seen,
+        vec![(
+            false,
+            Some("OPSP0017".to_string()),
+            Some("ERROR : htsid가잘못되었습니다".to_string())
+        )]
+    );
+    assert!(
+        matches!(ended, Err(KisError::WebSocketReceive { .. })),
+        "{ended:?}"
+    );
+}
+
+#[test]
+fn a_notice_refusal_describes_itself_by_code_and_message() {
+    use crate::net::service::NoticeRefusal;
+
+    let refusal = NoticeRefusal {
+        msg_cd: Some("OPSP0017".to_string()),
+        msg: Some("ERROR : htsid가잘못되었습니다".to_string()),
+    };
+    assert_eq!(
+        refusal.describe(),
+        "OPSP0017: ERROR : htsid가잘못되었습니다"
+    );
+    let bare = NoticeRefusal {
+        msg_cd: None,
+        msg: None,
+    };
+    assert_eq!(bare.describe(), "-: -");
 }
 
 /// execd's session reports the same category instead of a bare "receiving".
