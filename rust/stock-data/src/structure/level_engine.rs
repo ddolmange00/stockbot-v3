@@ -209,13 +209,14 @@ pub const fn kind_weight(kind: EvidenceKind) -> f64 {
     }
 }
 
-/// Weight of a timeframe: W1 > D1 > H1 > M15.
+/// Weight of a timeframe: W1 > D1 > H1 > M15 > M3.
 pub const fn tf_weight(tf: PivotTimeframe) -> f64 {
     match tf {
         PivotTimeframe::W1 => 4.0,
         PivotTimeframe::D1 => 3.0,
         PivotTimeframe::H1 => 2.0,
         PivotTimeframe::M15 => 1.0,
+        PivotTimeframe::M3 => 0.5,
     }
 }
 
@@ -231,13 +232,15 @@ pub fn reaction_mult(reaction_atr: Option<f64>) -> f64 {
 }
 
 /// Half-life of evidence age, in bars of its timeframe: W1 52 (a year), D1
-/// 120 (half a year), H1 140 (about 20 sessions), M15 130 (about 5 sessions).
+/// 120 (half a year), H1 140 (about 20 sessions), M15 130 (about 5 sessions),
+/// M3 650 (about 5 KR sessions).
 pub const fn half_life_bars(tf: PivotTimeframe) -> u32 {
     match tf {
         PivotTimeframe::W1 => 52,
         PivotTimeframe::D1 => 120,
         PivotTimeframe::H1 => 140,
         PivotTimeframe::M15 => 130,
+        PivotTimeframe::M3 => 650,
     }
 }
 

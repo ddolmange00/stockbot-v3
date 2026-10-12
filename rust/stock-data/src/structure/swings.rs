@@ -95,6 +95,8 @@ impl SwingParams {
 /// (WP3b, M15 BOS/CHoCH) read pivots on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PivotTimeframe {
+    /// Three-minute bars (WP5 PB-MOM's invalidation swing, STR-32 §2).
+    M3,
     /// Fifteen-minute bars (HOT names, intraday).
     M15,
     /// Hourly bars.
@@ -109,6 +111,7 @@ impl PivotTimeframe {
     /// Wire code.
     pub const fn code(self) -> &'static str {
         match self {
+            PivotTimeframe::M3 => "M3",
             PivotTimeframe::M15 => "M15",
             PivotTimeframe::H1 => "H1",
             PivotTimeframe::D1 => "D1",
@@ -128,9 +131,16 @@ impl PivotTimeframe {
 /// follow the D1 floor scaled by √(bar length / session) — ATR% grows roughly
 /// with the square root of the bar's duration [U]: W1 ≈ 4 % × √5 ≈ 9 %, held
 /// at 6 %; H1 ≈ 4 % / √6.5 ≈ 1.6 %, set 1.5 %; M15 ≈ 4 % / √26 ≈ 0.8 %, set
-/// 0.6 %. `min_leg_bars` stays 3 (2 on W1, where 3 weeks is a long leg).
+/// 0.6 %; M3 ≈ 4 % / √130 ≈ 0.35 %, set 0.3 % (02 2026-10-13, WP5 PB-MOM).
+/// `min_leg_bars` stays 3 (2 on W1, where 3 weeks is a long leg).
 pub const fn pivot_params(tf: PivotTimeframe) -> SwingParams {
     match tf {
+        PivotTimeframe::M3 => SwingParams {
+            atr_period: 14,
+            reversal_min_pct: 0.003,
+            reversal_atr_mult: 2.0,
+            min_leg_bars: 3,
+        },
         PivotTimeframe::M15 => SwingParams {
             atr_period: 14,
             reversal_min_pct: 0.006,
