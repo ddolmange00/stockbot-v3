@@ -293,7 +293,11 @@ fn a_clean_read_is_untouched_and_never_reads_the_lineage() {
         None,
     )
     .expect("normalize");
-    assert_eq!(asked.get(), 0, "no split session or mixed chain, no lineage read");
+    assert_eq!(
+        asked.get(),
+        0,
+        "no split session or mixed chain, no lineage read"
+    );
     assert_eq!(marked.get(), 0, "no rule 7 candidate, no manifest read");
     assert_eq!(report, SessionReport::default());
     assert_eq!(rows_of(&out).len(), 2);
@@ -566,7 +570,10 @@ fn a_migrated_session_the_raw_backfill_left_missing_beside_its_corrections() {
             ..SessionReport::default()
         }
     );
-    assert_eq!(day_label(read.sessions.superseded_gaps[0].day), "2024-06-12");
+    assert_eq!(
+        day_label(read.sessions.superseded_gaps[0].day),
+        "2024-06-12"
+    );
 
     // Before the correction was received the lane is the migrated history alone.
     let then = read_d1_partition(root, DATASET, US_JUNE, Verify::Sha256, Some(TIINGO_AT - 1))
@@ -612,9 +619,18 @@ fn rule_7_reads_a_gap_before_rule_6_and_only_in_a_visibly_corrected_lane() {
     assert_eq!(now.keep, vec![true, true, false, true]);
     assert_eq!(now.report.superseded_gap_rows, 1);
     assert_eq!(now.report.superseded_gaps.len(), 1);
-    assert!(now.report.no_trade.is_empty(), "a gap, not a no-trade session");
+    assert!(
+        now.report.no_trade.is_empty(),
+        "a gap, not a no-trade session"
+    );
     // Before the correction was known the lane is uncorrected: the zero-volume row is rule 6's.
-    let then = select_marked(MarketId::Us, &rows, &us_lineage, &missing, Some(TIINGO_AT - 1));
+    let then = select_marked(
+        MarketId::Us,
+        &rows,
+        &us_lineage,
+        &missing,
+        Some(TIINGO_AT - 1),
+    );
     assert_eq!(then.keep, vec![true, true, false, true]);
     assert!(then.report.superseded_gaps.is_empty());
     assert_eq!(then.report.no_trade.len(), 1);

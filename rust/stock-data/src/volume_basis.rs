@@ -374,8 +374,8 @@ pub fn daily_price_quality(
     turnover: Option<i64>,
     superseded_source: Option<&str>,
 ) -> Quality {
-    let first_statement = revision == 0
-        || superseded_source.is_some_and(|source| MIGRATED_SOURCES.contains(&source));
+    let first_statement =
+        revision == 0 || superseded_source.is_some_and(|source| MIGRATED_SOURCES.contains(&source));
     let turnover_absent_only = label == Quality::Degraded
         && turnover.is_none()
         && TURNOVER_ABSENT_DAILY.iter().any(|(source, _, holds)| {
@@ -635,7 +635,13 @@ mod tests {
         use super::daily_price_quality as q;
         // The migrated yfinance history, any revision; the Tiingo backfill's first statement.
         assert_eq!(
-            q("yfinance_adjusted_history", 0, Quality::Degraded, None, None),
+            q(
+                "yfinance_adjusted_history",
+                0,
+                Quality::Degraded,
+                None,
+                None
+            ),
             Quality::Healthy
         );
         assert_eq!(
@@ -680,7 +686,13 @@ mod tests {
         );
         // A traded value present: the label says something else — kept.
         assert_eq!(
-            q("yfinance_adjusted_history", 0, Quality::Degraded, Some(1), None),
+            q(
+                "yfinance_adjusted_history",
+                0,
+                Quality::Degraded,
+                Some(1),
+                None
+            ),
             Quality::Degraded
         );
         assert_eq!(
@@ -703,7 +715,13 @@ mod tests {
             Quality::Stale
         );
         assert_eq!(
-            q("kis_overseas_dailyprice", 0, Quality::Healthy, Some(5), None),
+            q(
+                "kis_overseas_dailyprice",
+                0,
+                Quality::Healthy,
+                Some(5),
+                None
+            ),
             Quality::Healthy
         );
     }

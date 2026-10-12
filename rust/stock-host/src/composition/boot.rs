@@ -288,7 +288,10 @@ mod tests {
             b"fn a() {}\r\nfn b() {}\r\n",
             b"[[package]]\r\nname = \"x\"\r\n",
         ];
-        let mixed: [&[u8]; 2] = [b"fn a() {}\r\nfn b() {}\n", b"[[package]]\nname = \"x\"\r\n"];
+        let mixed: [&[u8]; 2] = [
+            b"fn a() {}\r\nfn b() {}\n",
+            b"[[package]]\nname = \"x\"\r\n",
+        ];
         let want = content_revision(&lf);
         assert_eq!(content_revision(&crlf), want);
         assert_eq!(content_revision(&mixed), want);
