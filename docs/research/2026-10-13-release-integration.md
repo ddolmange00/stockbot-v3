@@ -75,6 +75,17 @@
 - ec·5a-brief·regvol과는 깨끗하다.
 - 시험(02): runner_inputs.rs의 BIG Ok(20), OFFICIAL은 가용 전 Ok(19)이고 뒤에 Ok(20), 새 시험은 12세션 → Ok(12).
 
+**07:0x — af 머리 ea350ac0** (기준 밖 3커밋): 032ab1d0 + 590c9512(일봉 구멍: 검수 E-X1 + af E2-1) + ea350ac0(RVOL 기준선 분할 역보정: 검수 E-X2).
+- 순서는 0.3 그대로다(wp5 앞). 기준+본선 → af → wp5 순에서 wp5는 같은 plan.rs·runner.rs 2파일만 충돌한다. `regular_sessions.rs`는 깨끗하게 합쳐진다.
+- sb16·ec·5a·desk-runner-gate와는 깨끗하다. regvol과의 3파일은 이미 아는 충돌이다.
+- 게이트에서 볼 시험(af):
+  - `--test derive a_missing_day_degrades_its_windows_and_a_long_gap_cuts_the_lane`;
+  - `--test lake_daily` 전체;
+  - `--test regular_sessions rvol_baseline_rebases_or_refuses_across_a_split_in_its_window`;
+  - `--test runner`(ensure_session_inputs);
+  - `--test runner_inputs`(catalyst).
+- **기록(이번 범위 밖)**: 병합 결과에서 분할 역보정은 `rvol_baseline_on`에만 있다. wp5의 시간대별 기준선 `tod_baseline`(regular_sessions.rs, `RegularDay.profile`)은 지난 20세션 누적 거래량을 보정 없이 읽는다. 그래서 E-X2와 같은 문제가 rvol_tod에 남는다. af·02에 알렸다.
+
 
 기준 `c2-wp3` **8970b3c7**(c2 05:1x): be68f8c0 + af `wk/af-wp4a` 4ec67ab4. c2가 structure/mod.rs 충돌을 정리했다.
 - 따라서 af-wp4a 단계는 빠진다. af-wp4a 머리 = 4ec67ab4, 기준 밖 0커밋.
