@@ -91,6 +91,13 @@ describe('범례 · 이름', () => {
     expect(gateNote(a7.runner_gate, null).tip).toContain('러너 최신 세션 2026-09-02');
     expect(gateNote(null, '러너 관측 기록 파일 없음')).toEqual({ short: null, tip: '러너 관문 — 러너 관측 기록 파일 없음' });
     expect(gateNote(null, null)).toEqual({ short: null, tip: null });
+    // 셋업 사실 품질 미달로 발굴에서 건너뜀(c2 관측, 02 계약 4d641bb7) — code = 사실 품질, detail = 러너 원문
+    const detail = 'STRUCTURE.SETUPS DEGRADED as of 2026-10-08: worst bar 2026-09-03 DEGRADED (kr-d1 r0); 280/310 window bars below HEALTHY';
+    const skipped = gateNote({ ...a7.runner_gate!, not_judged: 'SETUPS_NOT_HEALTHY', code: 'DEGRADED', detail, source: 'runner_observations.v1', observed_at: '2026-10-12T07:39:08Z' }, null);
+    expect(skipped.short).toBe('러너 관문 판정 없음 · 셋업 사실 품질 저하');
+    expect(skipped.tip).toContain(`러너 원문: ${detail}`);
+    expect(skipped.tip).toContain('러너가 이 종목을 발굴에서 건너뜀');
+    for (const q of ['DEGRADED', 'STALE', 'MISSING', 'UNSUPPORTED', 'CONFLICTED']) expect(term('dataQuality', q)?.known).toBe(true);
   });
 
   it('러너 H vs 검색식 H — 수로 견주고(표기 차이는 같음) 다른 칸만 말한다', () => {

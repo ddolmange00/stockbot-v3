@@ -152,7 +152,13 @@ export function levelsBlankText(runner: SetupRunner | null): string | null {
 export function gateNote(gate: SetupRunnerGate | null, blank: string | null): { short: string | null; tip: string | null } {
   if (!gate) return { short: null, tip: blank ? `러너 관문 — ${blank}` : null };
   const status = say('runnerGateStatus', gate.status, gate.status);
-  const why = gate.status === 'EXCLUDED' && gate.code ? say('runnerObsCode', gate.code, gate.code) : null;
+  // 제외 = 러너 관문 사유 코드, 셋업 사실 품질 미달로 건너뜀 = 그 사실의 품질(DEGRADED …).
+  const why =
+    gate.status === 'EXCLUDED' && gate.code
+      ? say('runnerObsCode', gate.code, gate.code)
+      : gate.status === 'NOT_JUDGED' && gate.not_judged === 'SETUPS_NOT_HEALTHY'
+        ? `셋업 사실 품질 ${gate.code ? say('dataQuality', gate.code, gate.code) : '미달'}`
+        : null;
   const notJudged = gate.status === 'NOT_JUDGED' && gate.not_judged ? say('runnerGateNotJudged', gate.not_judged, gate.not_judged) : null;
   const tip = [
     why ? `${status} — ${why}` : status,

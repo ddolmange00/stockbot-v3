@@ -923,6 +923,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   runnerGateNotJudged: {
     RUNNER_BEHIND_SESSION: '러너가 이 세션을 아직 판정하지 않음',
     NO_SIGNAL: '러너가 이 세션을 판정했지만 이 종목 신호가 관문에 오지 않음',
+    SETUPS_NOT_HEALTHY: '셋업 판정 불가(사실 품질 미달) — 러너가 이 종목을 발굴에서 건너뜀',
   },
   /** 러너 시나리오 가격이 없는 까닭(`runner.levels_blank_reason`). 모르는 코드는 원문 그대로. */
   runnerLevelsBlank: {

@@ -37,8 +37,11 @@ export const SETUP_ELIGIBILITY = ['RUNNER_GATE_EXCLUDED', 'OUTSIDE_RUNNER_UNIVER
 /** 러너 관문 결과(`runner_gate.status`) — 제외 · 통과 · 이 세션에 관문에 오르지 않음. */
 export const RUNNER_GATE_STATUSES = ['EXCLUDED', 'ADMITTED', 'NOT_JUDGED'] as const;
 export type RunnerGateStatus = (typeof RUNNER_GATE_STATUSES)[number];
-/** 판정 없음의 까닭(`runner_gate.not_judged`) — 러너가 그 세션을 아직 판정 전 · 판정했지만 이 종목 신호가 관문에 오지 않음. */
-export const RUNNER_GATE_NOT_JUDGED = ['RUNNER_BEHIND_SESSION', 'NO_SIGNAL'] as const;
+/**
+ * 판정 없음의 까닭(`runner_gate.not_judged`) — 러너가 그 세션을 아직 판정 전 · 판정했지만 이 종목 신호가 관문에 오지 않음 ·
+ * 셋업 사실(STRUCTURE.SETUPS) 품질이 HEALTHY 밑이라 러너가 발굴에서 건너뜀(이때 `code` = 사실 품질, `detail` = 러너 원문).
+ */
+export const RUNNER_GATE_NOT_JUDGED = ['RUNNER_BEHIND_SESSION', 'NO_SIGNAL', 'SETUPS_NOT_HEALTHY'] as const;
 /** 러너 가격이 없는 까닭(`runner.levels_blank_reason`, 닫힌 코드). */
 export const RUNNER_LEVELS_BLANK = ['SCENARIO_NOT_BUILT'] as const;
 export const LAKE_LISTING = ['LISTED', 'BELOW_LIQUIDITY_FLOOR'] as const;
