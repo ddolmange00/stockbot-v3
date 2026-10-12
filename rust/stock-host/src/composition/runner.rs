@@ -3154,7 +3154,7 @@ impl Runner {
                 .with_capacity(Timeframe::D1, super::derive::SETUPS_WINDOW)
                 .map_err(composition)?;
         }
-        let critical = critical_capabilities(&boot, &active, &accounts);
+        let critical = critical_capabilities(&boot, &active, &accounts, &config.tails);
 
         let mut history = Generations::new();
         if !config.history.is_empty() {
@@ -11319,11 +11319,14 @@ fn grade_daily_depth(active: &ActiveSet, accounts: &[Account]) -> Option<usize> 
 }
 
 /// Per market: `OHLCV.S1` where the boot binds it — the print a market event
-/// is aged by — else the trigger timeframes of the active packages.
+/// is aged by — and `OHLCV.M1` where a minute tail follows the market (its
+/// tape; SB-47: a US `M1` rolled from the prints re-ages nothing), else the
+/// trigger timeframes of the active packages.
 fn critical_capabilities(
     boot: &BootInputs,
     active: &ActiveSet,
     accounts: &[Account],
+    tails: &[TailFeed],
 ) -> BTreeMap<&'static str, BTreeSet<CapabilityId>> {
     let triggers: BTreeSet<CapabilityId> = active
         .members
@@ -11350,7 +11353,10 @@ fn critical_capabilities(
         let mut events = BTreeSet::new();
         if binds(PRINTS) {
             events.insert(CapabilityId(PRINTS.to_owned()));
-            if binds(MINUTES) {
+            let minute_tape = tails
+                .iter()
+                .any(|tail| tail.market == market && tail.timeframe == Timeframe::M1);
+            if binds(MINUTES) && minute_tape {
                 events.insert(CapabilityId(MINUTES.to_owned()));
             }
         }

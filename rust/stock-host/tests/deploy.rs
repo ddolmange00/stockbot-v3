@@ -1320,8 +1320,10 @@ fn a_calendar_ending_within_the_horizon_is_warned_about() {
 /// The tiered tape: an operator file that states `OHLCV.M1` on the REST
 /// minute tape's provider — and the lanes and the session activity on it —
 /// binds `OHLCV.M1` in every market, adds a minute tail next to the prints'
-/// one, takes the bar lanes from `M1`, runs the collector with `--rest-tape`
-/// on the Python quote client's token cache, and the rehearsal boots on it.
+/// one in KR, takes KR's bar lanes from `M1`, runs the collector with
+/// `--rest-tape` on the Python quote client's token cache, and the rehearsal
+/// boots on it. SB-47 (decision (ii)): the US `OHLCV.M1` is the lane rolled
+/// from the prints — the prints' provider, a declared lane, no minute tail.
 #[test]
 fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
     let world = World::new();
@@ -1366,7 +1368,7 @@ fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
         ("kr-s1", "KIS_WS"),
         ("us-m15", "KIS_WS"),
         ("us-session-activity", "KIS_WS"),
-        ("us-m1", "KIS_REST"),
+        ("us-m1", "KIS_WS"),
     ] {
         assert_eq!(primary(route), provider, "{route}");
     }
@@ -1386,8 +1388,12 @@ fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
     let feeds = shadow["runner"]["feeds"].as_array().expect("feeds");
     assert_eq!(
         feeds.len(),
-        4,
-        "a prints' tail and a minute tail per market"
+        3,
+        "a prints' tail per market and KR's minute tail"
+    );
+    assert!(
+        !feeds.iter().any(|feed| feed["route"] == "us-m1"),
+        "no US minute tail: its M1 is rolled from the prints"
     );
     assert!(feeds.iter().any(|feed| feed["route"] == "kr-m1"
         && feed["timeframe"] == "M1"
@@ -1401,12 +1407,12 @@ fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
     // are DEGRADED: not the consolidated volume).
     assert_eq!(shadow["runner"]["bar_lanes"]["source"], json!({"KR": "M1"}));
     assert!(
-        !shadow["runner"]["bar_lanes"]["timeframes"]
+        shadow["runner"]["bar_lanes"]["timeframes"]
             .as_array()
             .expect("timeframes")
             .iter()
             .any(|tf| tf == "M1"),
-        "the tape is not a derived timeframe"
+        "M1 is a lane where the prints are the tape (US); KR's M1 stays its tape"
     );
     let config =
         Config::parse(&std::fs::read_to_string(out.join(deploy::STOCKCTL_FILE)).expect("toml"))

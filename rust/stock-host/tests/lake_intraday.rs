@@ -147,7 +147,12 @@ fn market_of(route: &str) -> MarketId {
 }
 
 fn document(lenient: bool) -> BootDocument {
-    let registry_routes: Vec<serde_json::Value> = ROUTES
+    document_routes(lenient, &ROUTES)
+}
+
+/// [`document`] over `routes`.
+fn document_routes(lenient: bool, routes: &[(&str, &str, &str, i64)]) -> BootDocument {
+    let registry_routes: Vec<serde_json::Value> = routes
         .iter()
         .map(|(id, _, provider, _)| {
             let unit = match market_of(id) {
@@ -186,7 +191,7 @@ fn document(lenient: bool) -> BootDocument {
         us_revision: "nyse-intraday-seed-fixture-v1".into(),
         us: None,
     };
-    let bindings = ROUTES
+    let bindings = routes
         .iter()
         .map(|(route, capability, _, freshness_ns)| CapabilityBinding {
             route: (*route).into(),
@@ -1355,4 +1360,47 @@ fn measure_kr_seed_over_a_real_lake() {
         line["view_quality"] = json!(qualities);
         println!("{line}");
     }
+}
+
+/// SB-47: `M1` declared is a lane where a market's tape is the prints (the US `M1` rolled from
+/// `S1` onto `us-m1`) and is the tape itself where the lanes take the minute tape (KR) — the
+/// declaration the earlier build refused ("the tape the lanes take"). A declaration no bound
+/// market derives is still refused.
+#[test]
+fn m1_is_a_lane_where_the_prints_are_the_tape() {
+    let mut routes = ROUTES.to_vec();
+    routes.push(("us-m1", "OHLCV.M1", US_TAPE, 10 * MINUTE));
+    let boot = |routes: &[(&str, &str, &str, i64)]| {
+        let bytes = serde_json::to_vec(&document_routes(false, routes)).expect("boot bytes");
+        BootInputs::load(&bytes, &digest(&bytes)).expect("boot inputs")
+    };
+    let mut declared = vec![Timeframe::M1];
+    declared.extend(TIMEFRAMES);
+    let truth = RuntimeComposition::new(boot(&routes), time(base()))
+        .expect("composition")
+        .with_bar_lanes_by_market(
+            &declared,
+            SessionPolicy::RegularOnly,
+            &[(MarketId::Kr, Timeframe::M1)],
+        )
+        .expect("M1 derived in the US, the tape in KR");
+    assert_eq!(truth.lane_source(MarketId::Kr), Some(Timeframe::M1));
+    assert_eq!(truth.lane_source(MarketId::Us), Some(Timeframe::S1));
+
+    let kr_only: Vec<_> = routes
+        .iter()
+        .copied()
+        .filter(|(route, ..)| route.starts_with("kr-"))
+        .collect();
+    assert!(
+        RuntimeComposition::new(boot(&kr_only), time(base()))
+            .expect("composition")
+            .with_bar_lanes_by_market(
+                &declared,
+                SessionPolicy::RegularOnly,
+                &[(MarketId::Kr, Timeframe::M1)],
+            )
+            .is_err(),
+        "M1 is KR's tape and no bound market derives it"
+    );
 }
