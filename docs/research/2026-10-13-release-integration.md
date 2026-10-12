@@ -380,3 +380,5 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - af의 day_states 결함(한쪽 보드만 빈 날을 present로 세어 다시 받지 않음)은 af가 같은 브랜치에 따로 고친다. 이번 릴리스에는 넣지 않는다.
 - 다음 묶음에 추가: af wk/af-sb54 f8a77857e(21030aa70 위, Python만). 영수증은 그 read의 모든 공시가 실제로 들어간 단일 종목에만 만든다. 종류주가 둘인 filer에서 거짓 '무공시 1'이 나오는 것을 막는다.
   - c2-sb54 dcb965e0c와 함께 넣는다. 33 확인(06:0x): 두 머리의 merge-tree는 깨끗하다. dcb965e0c는 Rust만, f8a77857e는 poll_adverse_disclosures.py와 그 시험만 바꾼다.
+- 2a는 오늘 밤 더 넣을 것이 없다(b6 06:0x, rel11 2422fd115에 149311cf4·2eec53b33·cdacea4c0 셋 다 들어 있음).
+  - **알려진 위험(오늘 밤 미해결)**: SB-50-CXL. leg2 취소 창이 남아 있고, 원장에 올라 있다. 10-14 아침 보고에 알려진 위험으로 적는다.
