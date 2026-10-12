@@ -49,7 +49,7 @@ use stock_domain::quality::Quality;
 use stock_strategy::playbook::score::{
     BASE_VOLUME_DRYUP_RATIO, BREADTH_ABOVE_SMA50_PCT, CAPITULATION_VOLUME_MULTIPLE,
     INTRADAY_CHANGE_PCT, INTRADAY_RANK, PULLBACK_VOLUME_RATIO, REGIME_INDEX_VS_SMA200_PCT,
-    SECTOR_LEADER_RANK, VWAP_POSITION_SIGMA,
+    VWAP_POSITION_SIGMA,
 };
 use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::ranks::RankList;
@@ -591,7 +591,7 @@ pub fn sector_heat_readings(
             1,
             format!("{sector}: the lists are not known"),
         ),
-        _ => Ok(peers.iter().filter(hot).count() as f64),
+        _ => Ok(peers.iter().filter(|member| hot(*member)).count() as f64),
     };
     let ranked: Vec<stock_data::sector_rs::SectorMemberReturn> = members
         .iter()

@@ -5981,7 +5981,7 @@ impl Runner {
             // which refuses them (PARTIAL_BATCH, `OHLCV.W1` DEGRADED).
             // Only a head that is due holds the feed: one drawn ahead of its
             // time must not stall the active day.
-            let history_pending: BTreeSet<MarketId> = self
+            let history_pending: std::collections::HashSet<MarketId> = self
                 .sources
                 .values()
                 .filter(|slot| {
@@ -6897,7 +6897,10 @@ impl Runner {
         market: MarketId,
         instrument: &str,
         now_ns: i64,
-    ) -> Vec<(&'static str, std::result::Result<Statistic, &'static str>)> {
+    ) -> Vec<(
+        &'static str,
+        std::result::Result<Statistic, (&'static str, i64)>,
+    )> {
         use stock_strategy::playbook::score::{
             CATALYST_TODAY, TREND_D1_HH_HL, TREND_SMA50_SLOPE_PCT, TREND_W1_HH_HL,
         };
