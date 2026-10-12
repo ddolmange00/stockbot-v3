@@ -6,6 +6,8 @@
  * - 실패는 `ContractError`(경로·기대·실제)로 던진다. 호출자는 이를 "계약 불일치" 오류 상태로 그린다.
  */
 
+import { normalizeReasons } from './reason';
+
 export class ContractError extends Error {
   readonly path: string;
   readonly expected: string;
@@ -295,7 +297,8 @@ export function parseEnvelope<S extends string, D>(
   schema: S,
   parseData: (data: unknown, path: string) => D,
 ): Envelope<S, D> {
-  const o = obj(raw, '$');
+  // SB-52: 사유 키의 {code, text, …} 객체를 문장으로(source.files 포함) — 가드는 그대로 문자열을 읽는다(reason.ts).
+  const o = obj(normalizeReasons(raw), '$');
   const got = has(o, 'schema', '$');
   if (got !== schema) fail('$.schema', `"${schema}"`, got);
   const snapshot = str(has(o, 'snapshot_id', '$'), '$.snapshot_id');
