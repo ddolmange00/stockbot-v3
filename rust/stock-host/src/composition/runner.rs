@@ -8106,6 +8106,21 @@ impl Runner {
                 gathered,
                 report,
             );
+            // SB-48 D2: a draining host withdraws the account's resting buys
+            // (never its sells); asked once, the rest of the drain is quiet.
+            if read.view.draining {
+                let mut seq = self.seq;
+                let result = self.manage.on_drain(&account, &mut seq, at);
+                self.manage_result(
+                    "manage.on_drain",
+                    result,
+                    seq,
+                    &account,
+                    at,
+                    gathered,
+                    report,
+                );
+            }
         }
 
         for handoff in host.unresolved_protect_handoffs()? {

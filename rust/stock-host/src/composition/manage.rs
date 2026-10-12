@@ -1101,6 +1101,10 @@ pub enum CancelReason {
     /// The kill switch withdraws every resting buy (`IMP-40` §17).
     #[serde(rename = "KILL_RESTING_BUY")]
     KillRestingBuy,
+    /// The host drains (SB-48 D2): every resting buy is withdrawn so none can
+    /// fill while nothing runs to protect it; no latch stays behind.
+    #[serde(rename = "DRAIN_RESTING_BUY")]
+    DrainRestingBuy,
     /// A full exit, or the last share sold, withdraws the lot's working buys.
     #[serde(rename = "EXIT_WITHDRAWS_BUY")]
     ExitWithdrawsBuy,
@@ -1173,6 +1177,7 @@ impl CancelReason {
     pub const fn code(self) -> &'static str {
         match self {
             CancelReason::KillRestingBuy => "KILL_RESTING_BUY",
+            CancelReason::DrainRestingBuy => "DRAIN_RESTING_BUY",
             CancelReason::ExitWithdrawsBuy => "EXIT_WITHDRAWS_BUY",
             CancelReason::ProtectCancelFirst => "PROTECT_CANCEL_FIRST",
             CancelReason::MainWithdrawsLegs => "MAIN_WITHDRAWS_LEGS",
@@ -3289,6 +3294,62 @@ impl ManageRuntime {
             for id in &ids {
                 let mut lot = work.take(id)?;
                 let result = kill_step(work, &mut lot, engaged, now, &what);
+                work.put(lot);
+                result?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The host drains (SB-48 D2, `docs/research/2026-10-13-sb48-protection-gap.md`
+    /// §4 D, lead 46 2026-10-13): every working buy of the account's open lots
+    /// — an entry, a ladder leg, an add — is asked to cancel, so none can fill
+    /// while the stack is down and nothing protects it. Sells are untouched
+    /// (a protective or exit order keeps working), and no latch is set: after
+    /// the restart the lots decide as usual, unlike a kill. Asking again for a
+    /// buy already asked is nothing ([`want_cancel`]), so the runner calls this
+    /// at every draining tick.
+    pub fn on_drain(
+        &mut self,
+        account_id: &str,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        let ids: Vec<String> = self
+            .book
+            .lots
+            .values()
+            .filter(|lot| {
+                lot.account.account_id() == account_id
+                    && !lot.state.phase().is_terminal()
+                    && lot
+                        .memory
+                        .buys
+                        .values()
+                        .any(|track| track.working() && track.cancel_wanted.is_none())
+            })
+            .map(|lot| lot.position_id.clone())
+            .collect();
+        if ids.is_empty() {
+            return Ok(ManageBatch::default());
+        }
+        self.run(seq, Some(at.decision_at_ns()), |work| {
+            for id in &ids {
+                let mut lot = work.take(id)?;
+                let working: Vec<String> = lot
+                    .memory
+                    .buys
+                    .iter()
+                    .filter(|(_, track)| track.working())
+                    .map(|(intent_id, _)| intent_id.clone())
+                    .collect();
+                let mut result = Ok(());
+                for intent_id in &working {
+                    result = want_cancel(work, &mut lot, intent_id, CancelReason::DrainRestingBuy);
+                    if result.is_err() {
+                        break;
+                    }
+                }
                 work.put(lot);
                 result?;
             }

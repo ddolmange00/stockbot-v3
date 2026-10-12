@@ -1107,6 +1107,16 @@ impl Harness {
         batch
     }
 
+    /// SB-48 D2: the account's draining tick.
+    fn drain(&mut self, at: i64) -> ManageBatch {
+        let batch = self
+            .manage
+            .on_drain(ACCOUNT, &mut self.seq, pit(at))
+            .expect("on_drain");
+        self.absorb(&batch);
+        batch
+    }
+
     fn protect(&mut self, request: &ProtectRequest, at: i64) -> ManageBatch {
         self.refresh(at);
         let session = self.calendar.session_state(at).ok();
@@ -7046,4 +7056,43 @@ fn an_unknown_buy_keeps_a_protective_sell_of_the_confirmed_shares() {
     let (purpose, qty, _) = sell(&exit);
     assert_eq!(purpose, Purpose::ProtectiveExit);
     assert_eq!(qty, held_before);
+}
+
+// ── SB-48 D2: a drain withdraws resting buys, never sells ───────────────────
+
+/// `docs/research/2026-10-13-sb48-protection-gap.md` §4 D (lead 46): when the
+/// host drains, the account's working entry is asked to cancel — it must not
+/// fill while nothing runs to protect it — and a working protective sell keeps
+/// working. No kill latch is left: after the restart the lots decide as usual.
+#[test]
+fn a_drain_cancels_working_paper_entries_and_keeps_protective_exits() {
+    let mut h = Harness::new(&CANONICAL);
+    let resting = h.open(&CANONICAL, Open::parity("RESTING"));
+    let holding = h.open(
+        &CANONICAL,
+        Open {
+            instrument: THIRD,
+            ..Open::parity("HELD")
+        },
+    );
+    let at = h.at(0, "09:00:02");
+    h.submit(&resting.entry, at);
+    h.fill_entry(&holding);
+    let breach = h.mark(THIRD, h.at(0, "10:00:00"), 1_390);
+    let protect = intent_of(&only_plan(&breach).1);
+    h.submit(&protect, h.at(0, "10:00:01"));
+
+    let drained = h.drain(h.at(0, "10:00:02"));
+    assert_eq!(
+        cancels(&drained),
+        vec![(resting.entry.clone(), CancelReason::DrainRestingBuy)],
+        "the resting entry only - the protective sell keeps working"
+    );
+    for lot in [&resting, &holding] {
+        assert_eq!(h.state(lot).kill(), KillState::Clear, "no latch");
+    }
+    assert!(
+        h.drain(h.at(0, "10:00:03")).outputs.is_empty(),
+        "nothing asked twice"
+    );
 }
