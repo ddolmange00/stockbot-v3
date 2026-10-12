@@ -221,6 +221,11 @@ export interface DeskPattern {
   status: string;
   as_of: string | null;
   last_price: string | null;
+  /** `LIVE` | `M1_CLOSE` | `D1_CLOSE` — 시나리오를 그린 기준가(셋업 판정은 완료 일봉 `as_of`). */
+  last_price_basis: string | null;
+  last_price_at_ns: number | null;
+  /** 더 새로운 기준을 쓰지 못한 이유(서버 원인 코드 그대로). */
+  last_price_skipped: DeskPatternCause[];
   scenarios: DeskPatternScenario[];
   causes: DeskPatternCause[];
   levels_cause: string | null;
@@ -254,6 +259,9 @@ function deskPattern(value: unknown, path: string): DeskPattern | null {
     status: str(has(x, 'status', path), `${path}.status`),
     as_of: s(x, 'as_of', path),
     last_price: d(x, 'last_price', path),
+    last_price_basis: s(x, 'last_price_basis', path),
+    last_price_at_ns: n(x, 'last_price_at_ns', path),
+    last_price_skipped: list(opt(x, 'last_price_skipped') ?? [], `${path}.last_price_skipped`, (v, p) => deskCause(v, p) as DeskPatternCause),
     scenarios: list(opt(x, 'scenarios') ?? [], `${path}.scenarios`, (v, p) => {
       const r = obj(v, p);
       return {

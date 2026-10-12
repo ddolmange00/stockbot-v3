@@ -4609,8 +4609,20 @@ pub fn read(
             == Some("RUNNER_CANDIDATE");
         let block = super::desk_pattern::block_for(runner_first, || {
             let scan = analysis::chart::setups::last_bar_scan(reads, inst);
+            // The last price newer than the judged close (`desk_pattern.rs`, "Last price").
+            let newer = |judged: chrono::NaiveDate| {
+                vec![
+                    ("LIVE", reads.live_regular_last(market, &inst.symbol)),
+                    (
+                        "M1_CLOSE",
+                        analysis::chart::last_lake_minute(reads, inst, &judged.to_string(), now_ns)
+                            .map_err(|why| ("M1_UNREADABLE", why)),
+                    ),
+                ]
+            };
             super::desk_pattern::desk_patterns(
                 scan.as_ref(),
+                newer,
                 market,
                 instrument,
                 &packages,

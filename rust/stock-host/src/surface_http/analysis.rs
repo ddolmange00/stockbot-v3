@@ -176,6 +176,76 @@ impl InstrumentReads {
         }
     }
 
+    /// The collector's newest regular-session trade of `symbol` (its live cache): the quote's
+    /// last price when the quote is of the regular session (its own time, else its receipt), else
+    /// the newest regular minute's close (a complete minute at its end, a forming one at its
+    /// receipt) — `(price, at_ns)`. `Ok(None)` = the cache holds no regular trade of it; `Err` =
+    /// `(code, why)` the cache cannot be read (`LIVE_NO_STATE_DIR`, `LIVE_CACHE_UNREADABLE`).
+    /// The desk pattern scenario's last price (`desk_pattern.rs`, "Last price").
+    pub fn live_regular_last(
+        &self,
+        market: stock_domain::market::MarketId,
+        symbol: &str,
+    ) -> Result<Option<(stock_domain::numeric::Price, i64)>, (&'static str, String)> {
+        use stock_stream::live::DisplaySession;
+        let Some(dir) = &self.live_state else {
+            return Err((
+                "LIVE_NO_STATE_DIR",
+                "수집기 상태 폴더(--runtime-state)가 지정되지 않음".to_owned(),
+            ));
+        };
+        let unreadable =
+            |error: &dyn std::fmt::Display| ("LIVE_CACHE_UNREADABLE", error.to_string());
+        let reader = match stock_stream::live::LiveReader::open(dir) {
+            Ok(Some(reader)) => reader,
+            Ok(None) => return Ok(None),
+            Err(error) => return Err(unreadable(&error)),
+        };
+        let price = |raw: i64, scale: u8| {
+            stock_domain::numeric::Price::new(raw, scale).map_err(|error| unreadable(&error))
+        };
+        if let Some(stored) = reader
+            .quote(market, symbol)
+            .map_err(|error| unreadable(&error))?
+            && stored.quote.session == Some(DisplaySession::Regular)
+            && let Some(raw) = stored.quote.facts.price
+            && let Some(at) = stored
+                .quote
+                .facts
+                .quoted_at_ns
+                .or(stored.quote.price_received_ns)
+        {
+            return Ok(Some((price(raw, stored.quote.price_scale)?, at)));
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_nanos()).ok())
+            .unwrap_or(0);
+        let bars = reader
+            .bars(
+                market,
+                symbol,
+                now - stock_stream::live::store::BAR_KEEP_NS,
+                i64::MAX,
+                0,
+            )
+            .map_err(|error| unreadable(&error))?;
+        let Some(last) = bars
+            .iter()
+            .rev()
+            .find(|stored| stored.bar.session == DisplaySession::Regular)
+        else {
+            return Ok(None);
+        };
+        let at = if last.bar.complete {
+            last.bar.ts_ns.saturating_add(60_000_000_000)
+        } else {
+            last.bar.received_ns
+        };
+        Ok(Some((price(last.bar.close, last.bar.price_scale)?, at)))
+    }
+
     /// The repository root.
     pub fn root(&self) -> &Path {
         &self.root

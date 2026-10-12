@@ -17,6 +17,7 @@
   import type { RequestError } from '../../data/http';
   import { estimateText, ladderColumns, rowPrice } from './planView';
   import { priceText } from './view';
+  import { kstStamp } from '../../format';
 
   let {
     plan,
@@ -67,7 +68,15 @@
       <div class="pattern" aria-label="종목 패턴 시나리오">
         <p class="head">
           <span class="eyebrow"><Term domain="planCoordinates" code="DESK_PATTERN" /></span>
-          <span class="k">러너 후보 아님 · 표시 전용 · 일봉 {dp.as_of ?? '—'} 종가 {dp.last_price ? priceText(dp.last_price) : '—'} 기준</span>
+          <span class="k"
+            >러너 후보 아님 · 표시 전용 · 셋업 판정 일봉 {dp.as_of ?? '—'} · 기준가 {dp.last_price ? priceText(dp.last_price) : '—'}
+            {#if dp.last_price_basis}(<Term domain="lastPriceBasis" code={dp.last_price_basis} />{#if dp.last_price_at_ns !== null}
+                {kstStamp(new Date(dp.last_price_at_ns / 1e6).toISOString())}{/if}){/if}</span
+          >
+          {#if dp.last_price_skipped.length > 0}<Mark
+              reason={dp.last_price_skipped.map((c) => `${say('deskPatternCause', c.code)} — ${c.text}`).join(' · ')}
+              tone="muted"
+            />{/if}
           {#if dp.levels_cause}<Mark reason={say('deskPatternCause', dp.levels_cause.split(':')[0])} tone="muted" />{/if}
         </p>
         {#if dp.scenarios.length === 0}

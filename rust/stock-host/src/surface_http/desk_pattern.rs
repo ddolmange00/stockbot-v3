@@ -10,8 +10,24 @@
 //! | verdict | `stock_data::screen::setups::scan_with_geometry` on the last bar's window, the chart's very input (`chart::setups::last_bar_scan`: the lake lane on the view's price basis, the kernels' regular-session volume, the market's money floor) — shared with the chart overlays, judged once (`scan_cached`) |
 //! | playbook | `stock_strategy::playbook::of_pair` of each pair the verdict names |
 //! | package | the active set's scenario package whose discovery rule lists the pair and which pins `SETUP_SCENARIO_FACTORY_V2` (the deployed playbook versions) |
-//! | scenario | `stock_strategy::lifecycle::setup_scenario_v2_at` — scope `rule.scope_of(pair)`, `E` and `X` at the setup fact's precision (six decimals, as the runner's `STRUCTURE.SETUPS` publishes them; the factory puts `E` on the tick by timing and `X` down), the judged bar's session completion as the detection, the request instant as the creation, the D1 ATR14 of the window, the last D1 close as the last price |
-//! | levels | `LevelInput::Absent` — the desk reads no `STRUCTURE.CONFLUENCE` fact; stated as `LEVEL_FACT_MISSING:DESK_HAS_NO_CONFLUENCE_READ` (the factory's band rule falls back to the setup's `X`, as the runner's does without the fact) |
+//! | scenario | `stock_strategy::lifecycle::setup_scenario_v2_at` — scope `rule.scope_of(pair)`, `E` and `X` at the setup fact's precision (six decimals, as the runner's `STRUCTURE.SETUPS` publishes them; the factory puts `E` on the tick by timing and `X` down), the judged bar's session completion as the detection, the request instant as the creation, the D1 ATR14 of the window, the last price below |
+//! | levels | `LevelInput::Absent` — the runner derives `STRUCTURE.CONFLUENCE` in its own fact state (`composition::derive`) but does not persist it to `runner_facts`, the desk's read path (which holds the sector cross-section, `STRUCTURE.ZONES` and the session floors only); stated as [`LEVELS_CAUSE`] (the factory's band rule falls back to the setup's `X`, as the runner's does without the fact) |
+//!
+//! # Last price
+//!
+//! The verdict stays the completed daily bar's; the price the scenario is drawn against is the
+//! newest one that is newer than that bar's session end (lead 46 2026-10-13: intraday the D1
+//! close is yesterday's), in this order — `last_price_basis`:
+//!
+//! | basis | read |
+//! |---|---|
+//! | `LIVE` | the collector's live cache: the regular-session quote's last price, else its newest regular minute (`InstrumentReads::live_regular_last`) |
+//! | `M1_CLOSE` | the lake's newest `M1` minute on a day after the judged one (`chart::last_lake_minute`) |
+//! | `D1_CLOSE` | the judged bar's close |
+//!
+//! `last_price_at_ns` is the chosen price's instant; `last_price_skipped` says why each higher
+//! basis was not taken (`<BASIS>_ABSENT`, `<BASIS>_NOT_NEWER`, `<BASIS>_FINER_THAN_LANE` — a
+//! price the D1 lane's scale cannot hold exactly — or the read's own code).
 //!
 //! Every pair is answered, in the kernel's order (no ranking is made here). A pair without a
 //! scenario says why: `UNSUPPORTED_PLAYBOOK` (a `PB-EVT` pair — V1 only), `NO_V2_PACKAGE_FOR_PAIR`,
@@ -30,7 +46,7 @@ use stock_data::resample::session_interval;
 use stock_data::screen::setups::{SETUP_RULE, SETUP_TIMINGS};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
-use stock_domain::numeric::Fixed;
+use stock_domain::numeric::{Fixed, Price};
 use stock_strategy::lifecycle::{
     LevelInput, ScenarioFactory, SetupStage, V2Inputs, V2Source, setup_scenario_v2_at,
 };
@@ -40,11 +56,50 @@ use super::analysis::chart::setups::LastBarScan;
 use super::scenario::ScenarioPackage;
 
 /// Rule version of this block (bump on any change of a step).
-pub const DESK_PATTERN_RULE: &str = "desk-pattern.2026-10-13.1";
+pub const DESK_PATTERN_RULE: &str = "desk-pattern.2026-10-13.2";
 /// The block's source: the instrument's own pattern, not a runner candidate.
 pub const DESK_PATTERN: &str = "DESK_PATTERN";
 /// The levels the block reads (module doc).
-const LEVELS_CAUSE: &str = "LEVEL_FACT_MISSING:DESK_HAS_NO_CONFLUENCE_READ";
+const LEVELS_CAUSE: &str = "LEVEL_FACT_MISSING:CONFLUENCE_NOT_IN_RUNNER_FACTS";
+
+/// A price newer than the judged daily close, read for one basis (module doc, "Last price"):
+/// `(price, at_ns)`, `Ok(None)` = none held, `Err((code, why))` = not readable.
+pub(crate) type PriceRead = Result<Option<(Price, i64)>, (&'static str, String)>;
+
+/// The last price the scenario is drawn against (module doc, "Last price"): the first of `newer`
+/// (basis, read), in order, that is newer than `d1_at_ns` and exact at `lane`, else the D1 close.
+/// Returns `(price, basis, at_ns, skipped causes)`.
+fn pick_last_price(
+    d1_close: Price,
+    d1_at_ns: i64,
+    newer: Vec<(&'static str, PriceRead)>,
+    lane: u8,
+) -> (Price, &'static str, i64, Vec<Value>) {
+    let mut skipped = Vec::new();
+    for (basis, read) in newer {
+        match read {
+            Err((code, why)) => skipped.push(cause(code, 1, why)),
+            Ok(None) => skipped.push(cause(&format!("{basis}_ABSENT"), 0, "이 기준의 가격 없음")),
+            Ok(Some((_, at))) if at <= d1_at_ns => skipped.push(cause(
+                &format!("{basis}_NOT_NEWER"),
+                at,
+                "판정 일봉 마감보다 새롭지 않음",
+            )),
+            Ok(Some((price, at))) => match price.normalize_to(lane) {
+                Ok(price) => return (price, basis, at, skipped),
+                Err(_) => skipped.push(cause(
+                    &format!("{basis}_FINER_THAN_LANE"),
+                    i64::from(price.scale()),
+                    format!(
+                        "{} 을 일봉 축척 {lane} 으로 정확히 옮길 수 없음",
+                        text(price)
+                    ),
+                )),
+            },
+        }
+    }
+    (d1_close, "D1_CLOSE", d1_at_ns, skipped)
+}
 
 /// A price as text at its own scale.
 fn text(price: Fixed) -> String {
@@ -94,10 +149,12 @@ pub(crate) fn block_for(runner_first: bool, compute: impl FnOnce() -> Value) -> 
     compute()
 }
 
-/// The block (module doc): `scan` the chart's last-bar verdict or why none, `packages` the active
-/// set's scenario packages, `calendar` the market's, `now_ns` the request.
+/// The block (module doc): `scan` the chart's last-bar verdict or why none, `newer` the prices
+/// newer than its close by basis in order, given the judged day (module doc, "Last price"),
+/// `packages` the active set's scenario packages, `calendar` the market's, `now_ns` the request.
 pub(crate) fn desk_patterns(
     scan: Result<&LastBarScan, &(&'static str, i64, String)>,
+    newer: impl FnOnce(chrono::NaiveDate) -> Vec<(&'static str, PriceRead)>,
     market: MarketId,
     instrument: &str,
     packages: &[ScenarioPackage<'_>],
@@ -136,10 +193,20 @@ pub(crate) fn desk_patterns(
     block["as_of"] = json!(date.map(|date| date.to_string()));
     block["last_price"] = json!(text(last.close()));
     block["last_price_basis"] = json!("D1_CLOSE");
-    let Some(detected_at_ns) = completed else {
+    let (Some(date), Some(detected_at_ns)) = (date, completed) else {
         block["causes"] = json!([cause("CALENDAR_UNKNOWN", 1, "판정 봉의 세션을 달력이 모름")]);
         return block;
     };
+    let (last_price, basis, at_ns, skipped) = pick_last_price(
+        last.close(),
+        detected_at_ns,
+        newer(date),
+        last.close().scale(),
+    );
+    block["last_price"] = json!(text(last_price));
+    block["last_price_basis"] = json!(basis);
+    block["last_price_at_ns"] = json!(at_ns);
+    block["last_price_skipped"] = json!(skipped);
     let Some(atr_14) = wilder_atr(&scan.bars, 14).ok().flatten() else {
         block["causes"] = json!([cause(
             "D1_HISTORY_SHORT",
@@ -209,7 +276,7 @@ pub(crate) fn desk_patterns(
         };
         let inputs = V2Inputs {
             market,
-            last_price: last.close(),
+            last_price,
             atr_14,
             source: V2Source::Setup {
                 entry,
@@ -273,7 +340,6 @@ mod tests {
     use stock_data::screen::setups::{
         Archetype, Bucket, GeometryHit, SetupGeometry, SetupHit, Timing,
     };
-    use stock_domain::numeric::Price;
     use stock_strategy::ir::{NormalizedStrategyIr, RuntimeState};
     use stock_strategy::registry::policy::DiscoveryRule;
 
@@ -381,15 +447,20 @@ mod tests {
         let rule = DiscoveryRule::of(ir.discovery.policy_ref.as_ref().unwrap()).unwrap();
         let packages = vec![("S03S_SWING_PULLBACK_BUY", &ir, rule, RuntimeState::Active)];
         let scan = scan(vec![c2_hit()]);
+        let now = scan.bars.last().unwrap().ts_ns() + 86_400_000_000_000;
+        let live = Price::new(10_100, 0).unwrap();
         let block = desk_patterns(
             Ok(&scan),
+            |_| vec![("LIVE", Ok(Some((live, now))))],
             MarketId::Kr,
             "005930",
             &packages,
             &calendar(),
-            scan.bars.last().unwrap().ts_ns() + 86_400_000_000_000,
+            now,
         );
         assert_eq!(block["source"], DESK_PATTERN);
+        assert_eq!(block["last_price_basis"], "LIVE");
+        assert_eq!(block["last_price"], "10100");
         assert_eq!(block["authority"], "DISPLAY_ONLY");
         assert_eq!(block["status"], "SCENARIOS", "{block}");
         let row = &block["scenarios"][0];
@@ -406,13 +477,51 @@ mod tests {
         let rule = DiscoveryRule::of(ir.discovery.policy_ref.as_ref().unwrap()).unwrap();
         let packages = vec![("S03S_SWING_PULLBACK_BUY", &ir, rule, RuntimeState::Active)];
         let scan = scan(Vec::new());
-        let block = desk_patterns(Ok(&scan), MarketId::Kr, "005930", &packages, &calendar(), 0);
+        let block = desk_patterns(
+            Ok(&scan),
+            |_| Vec::new(),
+            MarketId::Kr,
+            "005930",
+            &packages,
+            &calendar(),
+            0,
+        );
         assert_eq!(block["status"], "NONE");
         assert_eq!(block["causes"][0]["code"], "NO_SETUP_MATCH");
         assert_eq!(
             block["causes"][0]["number"],
             i64::try_from(SETUP_TIMINGS.len()).unwrap()
         );
+    }
+
+    /// Intraday the D1 close is yesterday's (lead 46): the first basis newer than the judged bar's
+    /// session end and exact at the lane is drawn against — each one passed over says why.
+    #[test]
+    fn the_last_price_is_the_newest_after_the_close() {
+        let p = |raw, scale| Price::new(raw, scale).unwrap();
+        let (price, basis, at, skipped) = pick_last_price(
+            p(10_200, 0),
+            100,
+            vec![
+                ("LIVE", Ok(Some((p(103_505, 1), 300)))),
+                ("M1_CLOSE", Ok(Some((p(10_300, 0), 200)))),
+            ],
+            0,
+        );
+        assert_eq!((price, basis, at), (p(10_300, 0), "M1_CLOSE", 200));
+        assert_eq!(skipped[0]["code"], "LIVE_FINER_THAN_LANE");
+        let (price, basis, _, skipped) = pick_last_price(
+            p(10_200, 0),
+            100,
+            vec![
+                ("LIVE", Ok(Some((p(10_400, 0), 90)))),
+                ("M1_CLOSE", Ok(None)),
+            ],
+            0,
+        );
+        assert_eq!((price, basis), (p(10_200, 0), "D1_CLOSE"));
+        assert_eq!(skipped[0]["code"], "LIVE_NOT_NEWER");
+        assert_eq!(skipped[1]["code"], "M1_CLOSE_ABSENT");
     }
 
     /// A runner candidate's scenario comes first: nothing is computed for the desk.
