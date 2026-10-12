@@ -536,7 +536,12 @@
 //! |---|---|---|
 //! | a ⑥.5 add | [`ADD_CLOSE_LEAD_NS`] before the regular session ends; the VI state not clear ("Pyramiding") | `ADD_WINDOW_CLOSED`, `ADD_VI_HALT` |
 //! | the lot's own entry (a single entry, a starter, a setup ladder's first tranche), the main entry | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — resting into the KR closing call auction it would fill at the call's single price, an entry in the call (review C2); while a VI single-price call is in force — not its resume minute nor an unknown state, which hold new sends only (review C3); the unfilled end returns the candidate to `WATCH` | `ENTRY_WINDOW_CLOSED`, `ENTRY_VI_HALT` |
-//! | a ladder leg, the main entry, a ⑥.5 add | a 감자·유증 filing since the lot's entry ([`InstrumentGates::warn_freeze`], `STRATEGY.md` §4-1 약화 · §7-1c "불타기 동결"; the runner's add block holds every new send meanwhile) | `DISCLOSURE_WARN_FREEZE` |
+//! | a ladder leg | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — the closing call's single price can lie below `X` (`STRATEGY.md` §4-1 "X 아래 체결 없음"); an X-model leg is re-armed the next session as a `DAY` expiry is (`rearm_legs`), a starter lot's leg ends as at its expiry | `LEG_WINDOW_CLOSED` |
+//! | a ladder leg, the main entry, a ⑥.5 add | a 감자·유증 filing since the lot's entry ([`InstrumentGates::warn_freeze`], `STRATEGY.md` §4-1 약화 · §7-1c "불타기 동결"; the runner's add block holds every new send meanwhile, and no leg is re-armed) | `DISCLOSURE_WARN_FREEZE` |
+//!
+//! A leg resting into a VI call is not withdrawn: nothing would re-arm it the
+//! same session, and losing the leg for the day was judged the larger cost —
+//! a known risk (lead 46, 2026-10-13).
 //!
 //! Nor does a buy of a lot go out in that last minute or after it — every
 //! planned add holds `SESSION_CLOSED` there ([`add_gate`]). The planner's own
@@ -1139,6 +1144,15 @@ pub enum CancelReason {
     /// `WATCH`, and the scan fires it again past the X-3 hold.
     #[serde(rename = "ENTRY_VI_HALT")]
     EntryViHalt,
+    /// A resting ladder leg is withdrawn [`ADD_CLOSE_LEAD_NS`] before the
+    /// regular session ends: a `DAY` limit left resting would take part in
+    /// the KR closing call auction, whose single price can lie below `X`
+    /// (`STRATEGY.md` §4-1 "X 아래 체결 없음"; review C2, lead 46 decision 2).
+    /// It stands in for the venue's `DAY` expiry: an X-model leg is re-armed
+    /// the next session as an expired one is (`rearm_legs`); a starter lot's
+    /// leg ends as at its expiry.
+    #[serde(rename = "LEG_WINDOW_CLOSED")]
+    LegWindowClosed,
 }
 
 impl CancelReason {
@@ -1157,6 +1171,7 @@ impl CancelReason {
             CancelReason::DisclosureWarnFreeze => "DISCLOSURE_WARN_FREEZE",
             CancelReason::EntryWindowClosed => "ENTRY_WINDOW_CLOSED",
             CancelReason::EntryViHalt => "ENTRY_VI_HALT",
+            CancelReason::LegWindowClosed => "LEG_WINDOW_CLOSED",
         }
     }
 }
@@ -8997,12 +9012,15 @@ fn affordable_shares(free: i128, limit: i128, wanted: i128, rate: Fixed) -> Opti
 /// this module asked for, sent on an earlier trading day, and ended at or
 /// after that day's session completion — an end before it is a cancel
 /// somebody made (execd's kill sweep, an operator, a drain), never re-armed.
+/// This module's own withdrawal before the closing call
+/// (`LEG_WINDOW_CLOSED`, module doc "Withdrawals") stands in for the expiry.
 /// Only while the scenario is valid: never while an EXIT_BY_AVG is decided,
 /// while the latest closing judgement saw `X` broken (a break not yet
 /// confirmed over `confirm_bars`), under the lot's kill latch (the reducer
-/// refuses it too), once a kill engaged on the lot at all (no automatic
-/// re-arm after a kill is released), or once the candidate's scenario closed
-/// ([`RearmOff`]).
+/// refuses it too), under a §7-1c warn freeze
+/// ([`InstrumentGates::warn_freeze`]: new legs are frozen), once a kill
+/// engaged on the lot at all (no automatic re-arm after a kill is released),
+/// or once the candidate's scenario closed ([`RearmOff`]).
 #[allow(clippy::too_many_arguments)]
 fn rearm_legs(
     work: &mut Work<'_>,
@@ -9017,6 +9035,7 @@ fn rearm_legs(
     if lot.memory.x_exit.is_some()
         || lot.state.kill() == KillState::Engaged
         || lot.memory.x_confirm.is_some_and(|confirm| confirm.broken)
+        || judge.instrument.warn_freeze
     {
         return Ok(());
     }
@@ -9043,8 +9062,15 @@ fn rearm_legs(
             continue;
         };
         let intent = order.order_id().as_str();
-        let cancelled = lot.memory.buys.get(intent).is_some_and(|track| {
+        let track = lot.memory.buys.get(intent);
+        let cancelled = track.is_some_and(|track| {
             track.state == Some(OrderState::Cancelled) && track.cancel_wanted.is_none()
+        });
+        // This lot's withdrawal before the closing call stands in for the
+        // venue's expiry, whenever it ended.
+        let withdrawn = track.is_some_and(|track| {
+            track.state == Some(OrderState::Cancelled)
+                && track.cancel_wanted == Some(CancelReason::LegWindowClosed)
         });
         let Some(sent) = ladder.leg_sent_on.get(intent).copied() else {
             continue;
@@ -9056,7 +9082,7 @@ fn rearm_legs(
             (Some(ended), Ok(Some(session))) => *ended >= session.end_ns,
             _ => false,
         };
-        if cancelled && sent < today && at_session_end {
+        if sent < today && ((cancelled && at_session_end) || withdrawn) {
             rearm.push(index);
         }
     }
@@ -9971,6 +9997,7 @@ fn resting_withdrawals(
                 RungKind::Pyramid if !window => CancelReason::AddWindowClosed,
                 RungKind::Pyramid if vi_held => CancelReason::AddViHalt,
                 RungKind::Main => entry_reason?,
+                RungKind::Ladder if !window => CancelReason::LegWindowClosed,
                 _ => return None,
             };
             rung.order()
