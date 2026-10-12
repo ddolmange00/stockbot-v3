@@ -57,6 +57,7 @@
 
 use std::collections::BTreeMap;
 
+use stock_domain::arrow_schema::Timeframe;
 use stock_domain::capital::CapitalPolicy;
 
 use crate::capability::{CapabilityManifest, CapabilityRole, CheckedCapability};
