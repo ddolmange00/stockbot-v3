@@ -952,7 +952,7 @@ pub trait DecisionInputs {
         scan: &ScanRuntime,
         at: Pit4,
         basis: &PriceBasisBook,
-        ranks: &super::ranks::RankBook,
+        ranks: &[(MarketId, super::ranks::RankBook)],
     ) -> Result<Injected> {
         let _ = ranks;
         self.on_views_on(views, bars, scan, at, basis)
@@ -1296,9 +1296,11 @@ pub struct TrialRecord {
 /// The ranking lists a tick read (`ranks.rs`), as reported.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct RankReading {
-    /// The book, its members the runner's KR universe.
+    /// The market of the lists.
+    pub market: MarketId,
+    /// The book, its members the runner's universe of the market.
     pub book: super::ranks::RankBook,
-    /// The members the lists named outside the runner's KR universe (an ETF,
+    /// The members the lists named outside the runner's universe (an ETF,
     /// a name the deployment does not serve): never discovered.
     pub outside_universe: Vec<String>,
 }
@@ -1412,7 +1414,7 @@ pub struct TickReport {
     /// The KRX ranking lists the tick's discovery read, when their newest
     /// snapshot moved since the last report (`ranks.rs`; the intraday momentum
     /// rule's source, its listings' values recorded verbatim — STR-32 §3).
-    pub ranks: Option<RankReading>,
+    pub ranks: Vec<RankReading>,
     /// The instruments the tick's discovery read a `STRUCTURE.SETUPS` fact of
     /// below `HEALTHY` (lead 46, 2026-10-12): the planner reads such a fact as
     /// unknown and decides nothing on it, which was said nowhere
@@ -1529,7 +1531,7 @@ impl TickReport {
             paper_notes: Vec::new(),
             liquidity_floors: Vec::new(),
             universe_excluded: Vec::new(),
-            ranks: None,
+            ranks: Vec::new(),
             setups_not_healthy: Vec::new(),
             scenario_notes: Vec::new(),
             discovery_faults: Vec::new(),
@@ -2372,7 +2374,7 @@ pub struct Runner {
     universe_gate: UniverseGate,
     /// The KRX ranking lists' newest snapshot reported (`ranks.rs`): a tick
     /// reports the book ([`TickReport::ranks`]) when it moved.
-    rank_snapshot_ns: Option<i64>,
+    rank_snapshot_ns: BTreeMap<&'static str, Option<i64>>,
     /// The discovery faults reported this session: `(scope, code)`, and the
     /// local date of the KR session they belong to (a new date clears them).
     discovery_faults_seen: (Option<NaiveDate>, BTreeSet<(String, &'static str)>),
@@ -3651,7 +3653,7 @@ impl Runner {
             regime_basis,
             setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
-            rank_snapshot_ns: None,
+            rank_snapshot_ns: BTreeMap::new(),
             discovery_faults_seen: (None, BTreeSet::new()),
             rank_book: super::ranks::RankBook::no_source(MarketId::Kr),
             us_rank_book: super::ranks::RankBook::no_source(MarketId::Us),
@@ -7428,30 +7430,36 @@ impl Runner {
             Some(pending) => pending.into_kernel()?,
             None => Injected::default(),
         };
-        // The KRX ranking lists, restricted to the KR universe the §2 gate
-        // judges (a member outside it would pass ungated: `gate_kr_discoveries`
-        // reads the runner's markets).
-        let mut ranks = self.quotes.ranks(MarketId::Kr, at.decision_at_ns());
-        let outside_universe = {
-            let universe: BTreeSet<&str> = universe_of(
-                &self.sources,
-                &self.markets,
-                self.derivation.as_ref(),
-                MarketId::Kr,
-            )
-            .into_iter()
-            .collect();
-            let markets = &self.markets;
-            ranks.retain_members(|instrument| {
-                universe.contains(instrument) && markets.get(instrument) == Some(&MarketId::Kr)
-            })
-        };
-        if ranks.snapshot_ns != self.rank_snapshot_ns {
-            self.rank_snapshot_ns = ranks.snapshot_ns;
-            report.ranks = Some(RankReading {
-                book: ranks.clone(),
-                outside_universe,
-            });
+        // Each market's ranking lists, restricted to its universe the §2 gates
+        // judge (a member outside it would pass ungated: the gates read the
+        // runner's markets).
+        let mut books: Vec<(MarketId, super::ranks::RankBook)> = Vec::new();
+        for market in [MarketId::Kr, MarketId::Us] {
+            let mut book = self.quotes.ranks(market, at.decision_at_ns());
+            let outside_universe = {
+                let universe: BTreeSet<&str> = universe_of(
+                    &self.sources,
+                    &self.markets,
+                    self.derivation.as_ref(),
+                    market,
+                )
+                .into_iter()
+                .collect();
+                let markets = &self.markets;
+                book.retain_members(|instrument| {
+                    universe.contains(instrument) && markets.get(instrument) == Some(&market)
+                })
+            };
+            let held = self.rank_snapshot_ns.entry(market.code()).or_default();
+            if book.snapshot_ns != *held {
+                *held = book.snapshot_ns;
+                report.ranks.push(RankReading {
+                    market,
+                    book: book.clone(),
+                    outside_universe,
+                });
+            }
+            books.push((market, book));
         }
         let injected_ranks = self.inputs.on_views_ranked(
             views,
@@ -7459,9 +7467,14 @@ impl Runner {
             &self.scan,
             at,
             self.grades.price_basis(),
-            &ranks,
+            &books,
         );
-        self.rank_book = ranks;
+        for (market, book) in books {
+            match market {
+                MarketId::Kr => self.rank_book = book,
+                MarketId::Us => self.us_rank_book = book,
+            }
+        }
         match injected_ranks {
             Ok(mut fresh) => {
                 let faults = std::mem::take(&mut fresh.discovery_faults);

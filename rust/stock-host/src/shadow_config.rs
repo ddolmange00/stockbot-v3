@@ -3151,8 +3151,8 @@ struct RunnerLine<'a> {
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     universe_excluded: &'a [crate::composition::universe_gate::UniverseExclusion],
     /// The KRX ranking lists, when their snapshot moved (`ranks.rs`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ranks: Option<&'a crate::composition::runner::RankReading>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    ranks: &'a [crate::composition::runner::RankReading],
     /// The KR discoveries the §2 gate admitted, with `TURNOVER_MEAN_N:<n>`.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     universe_admitted: &'a [crate::composition::universe_gate::UniverseExclusion],
@@ -3244,7 +3244,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
         && report.trials.is_empty()
         && report.liquidity_floors.is_empty()
         && report.universe_excluded.is_empty()
-        && report.ranks.is_none()
+        && report.ranks.is_empty()
         && report.universe_admitted.is_empty()
         && report.x1_floors.is_empty()
         && report.session_inputs.is_empty()
@@ -3305,7 +3305,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
             .collect(),
         liquidity_floors: &report.liquidity_floors,
         universe_excluded: &report.universe_excluded,
-        ranks: report.ranks.as_ref(),
+        ranks: &report.ranks,
         universe_admitted: &report.universe_admitted,
         x1_floors: &report.x1_floors,
         session_inputs: &report.session_inputs,
