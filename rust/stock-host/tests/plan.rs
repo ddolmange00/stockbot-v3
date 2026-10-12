@@ -665,10 +665,10 @@ fn assert_refused(case: &Case, id: &CandidateId, reason: NoTradeReason) -> NoTra
 /// capital_base = 10 000 000          1R = 50 bp = 50 000
 /// limit  = tick_floor(10 000 × 1.03) = 10 300   (tick 10 in 5 000–20 000)
 /// risk   = 10 300 − 9 500 = 800      width = 800 / 10 300 = 7.8 % ≤ 8 %
-/// reward = 12 000 − 10 300 = 1 700  rr = 2.125 ∈ [1.5, 3.0)   final_mult = 0.5
-/// qty    = floor(10 000 000 × 50 × 0.5 / (10 000 × 800)) = floor(31.25) = 31
+/// reward = 12 000 − 10 300 = 1 700  rr = 2.125 ∈ [1.5, 3.0)   final_mult = 0.5, recorded only
+/// qty    = floor(10 000 000 × 50 / (10 000 × 800)) = floor(62.5) = 62   (decision h: no multiplier)
 /// cap    = floor(2 000 000 / 10 300) = 194   (no clip)
-/// fee    = ceil(31 × 10 300 × 0.00015) + (31 − 1) = ceil(47.895) + 30 = 78
+/// fee    = ceil(62 × 10 300 × 0.00015) + (62 − 1) = ceil(95.79) + 61 = 157
 /// ```
 #[test]
 fn one_trigger_is_sized_by_hand_and_ordered() {
@@ -686,12 +686,12 @@ fn one_trigger_is_sized_by_hand_and_ordered() {
         Some(entry_lot_id(&id, at))
     );
     assert_eq!(intent.side(), Side::Buy);
-    assert_eq!(intent.qty(), Qty::new(31, 0).unwrap());
+    assert_eq!(intent.qty(), Qty::new(62, 0).unwrap());
     assert_eq!(intent.limit(), Some(price(10_300)));
     assert_eq!(intent.pin(), &case.drafts[0].pin);
     assert_eq!(intent.account().account_id(), ACCOUNT);
     assert_eq!(plan.reservation_price, price(10_300));
-    assert_eq!(plan.fee_budget, money(78));
+    assert_eq!(plan.fee_budget, money(157));
     assert_eq!(plan.expected_account_revision, REVISION);
     assert_eq!(plan.expected_position_revision, 0);
     assert_eq!(plan.intent_revision, 1);
@@ -714,7 +714,7 @@ fn one_trigger_is_sized_by_hand_and_ordered() {
     assert_eq!(allocation.record.snapshot_revision, REVISION);
     let grant = &allocation.record.grants[0];
     assert!(grant.is_granted());
-    assert_eq!(grant.granted(), money(31 * 10_300 + 78));
+    assert_eq!(grant.granted(), money(62 * 10_300 + 157));
 
     // CAPITAL_DECISION under the entry link, ORDER_INTENT under it, the
     // cursor advanced by exactly the two.
@@ -746,12 +746,14 @@ fn one_trigger_is_sized_by_hand_and_ordered() {
     );
 
     let capital = numbers(capital);
-    assert_eq!(capital["qty"], (31, 0));
+    assert_eq!(capital["qty"], (62, 0));
     assert_eq!(capital["limit"], (10_300, 0));
-    assert_eq!(capital["requested"], (319_378, 0));
-    assert_eq!(capital["granted"], (319_378, 0));
+    assert_eq!(capital["requested"], (638_757, 0));
+    assert_eq!(capital["granted"], (638_757, 0));
     assert_eq!(capital["budget_1r"], (50_000, 0));
+    // Decision h: the chain is stamped, never applied.
     assert_eq!(capital["final_mult"], (500_000, 6));
+    assert_eq!(capital["size_mult_recorded_only"], (1, 0));
     assert_eq!(
         capital["adv_absent"],
         (1, 0),
@@ -759,29 +761,32 @@ fn one_trigger_is_sized_by_hand_and_ordered() {
     );
     assert!(!capital.contains_key("spread_unobserved"));
     let order = numbers(order);
-    assert_eq!(order["qty"], (31, 0));
-    assert_eq!(order["fee_budget"], (78, 0));
+    assert_eq!(order["qty"], (62, 0));
+    assert_eq!(order["fee_budget"], (157, 0));
 }
 
 /// `STRATEGY.md` §5-3: the legacy chain's `vol`, `regime` and `overheat`
 /// axes over the instant's [`SizingContext`], times the exact `rr` axis, by
 /// hand on the base geometry (`rr` 0.5, risk 800, 1R 50 000) — the vol
-/// target 12 is the stated KOSPI basis's ([`kospi`], a fixture value):
+/// target 12 is the stated KOSPI basis's ([`kospi`], a fixture value). Decision
+/// h (정민님 2026-10-13 03:0x): the chain is stamped on the capital link and
+/// never applied — every size below is the risk budget's:
 ///
 /// ```text
-/// vol 16 %            clamp(12 / 16, 0.5, 1.5)          = 0.75
+/// vol 16 %            clamp(12 / 16, 1.0, 1.5)          = 1.0   (the vol floor, 대표님 2026-10-05)
 /// sideways, F02       breakout sideways                 = 0.8
 /// RSI 77.5            1 − (77.5 − 70) / 15 × (1 − 0.6)  = 0.8
-/// vol × regime        0.6        × rr 0.5 = 0.3   qty = floor(500 000 × 0.3 / 800) = 187 / 10 = 18
-/// vol × regime × rsi  0.48       × rr 0.5 = 0.24 → clamp 0.25   qty = floor(15.625) = 15
+/// vol × regime        0.8        × rr 0.5 = 0.4    recorded
+/// vol × regime × rsi  0.64       × rr 0.5 = 0.32   recorded
 /// bear, F04 (other)   0.8, bull 1.0
+/// qty = floor(10 000 000 × 50 / (10 000 × 800)) = floor(62.5) = 62   whatever the chain
 /// ```
 ///
 /// Each known axis is stamped on the capital link; an unknown one is not —
 /// it is stamped `<axis>_not_ready` instead
 /// (`missing_axis_inputs_are_stamped_not_ready`).
 #[test]
-fn the_vol_regime_and_overheat_axes_size_by_hand() {
+fn the_vol_regime_and_overheat_axes_are_recorded_not_applied() {
     let at = at_default();
     let sized = |sizing: SizingContext, family: Family| {
         let mut case = Case::new(at);
@@ -804,12 +809,13 @@ fn the_vol_regime_and_overheat_axes_size_by_hand() {
         Family::F02BreakoutContinuation,
     );
     // 12 % / 16 % = 0.75 clamps to the vol floor 1.0 — a volatile name is not
-    // sized down (대표님 2026-10-05); final = 1.0 × 0.8 × 0.5 = 0.4.
-    assert_eq!(qty, 25);
+    // sized down (대표님 2026-10-05); final = 1.0 × 0.8 × 0.5 = 0.4, recorded.
+    assert_eq!(qty, 62, "the risk budget's size");
     assert_eq!(capital["vol_mult"], (1_000_000, 6));
     assert_eq!(capital["regime_mult"], (800_000, 6));
     assert!(!capital.contains_key("overheat_mult"));
     assert_eq!(capital["final_mult"], (400_000, 6));
+    assert_eq!(capital["size_mult_recorded_only"], (1, 0));
 
     let (qty, capital) = sized(
         SizingContext {
@@ -820,8 +826,8 @@ fn the_vol_regime_and_overheat_axes_size_by_hand() {
         },
         Family::F02BreakoutContinuation,
     );
-    // 1.0 × 0.8 × 0.8 × 0.5 = 0.32 — above the 0.25 chain floor now.
-    assert_eq!(qty, 20);
+    // 1.0 × 0.8 × 0.8 × 0.5 = 0.32 — above the 0.25 chain floor, recorded.
+    assert_eq!(qty, 62, "the risk budget's size");
     assert_eq!(capital["overheat_mult"], (800_000, 6));
     assert_eq!(capital["final_mult"], (320_000, 6));
 
@@ -848,7 +854,7 @@ fn the_vol_regime_and_overheat_axes_size_by_hand() {
 
     // Nothing known: the base plan, no axis multiplier stamped.
     let (qty, capital) = sized(SizingContext::default(), Family::F02BreakoutContinuation);
-    assert_eq!(qty, 31);
+    assert_eq!(qty, 62);
     assert_eq!(capital["final_mult"], (500_000, 6));
     for axis in ["vol_mult", "regime_mult", "overheat_mult"] {
         assert!(!capital.contains_key(axis), "{axis}");
@@ -934,11 +940,13 @@ fn missing_axis_inputs_are_stamped_not_ready() {
 
 /// 대표님 2026-10-06: a US instrument's `vol` and `regime` read its regime
 /// basis (`regime_basis.rs`), and the capital link states it beside the axes
-/// — on the base geometry (`rr` 0.5, 1R 50 000, risk 800):
+/// — on the base geometry (`rr` 0.5, 1R 50 000, risk 800). The axes are
+/// recorded, never applied (decision h, 정민님 2026-10-13 03:0x): every size is
+/// the risk budget's, floor(50 000 / 800) = 62.
 ///
 /// ```text
-/// SPY, Finance, bull, F02     vol clamp(12.4 / 10, 1.0, 1.5) = 1.24   final 1.24 × 0.5 = 0.62   qty = floor(38.75) = 38
-/// QQQ, Technology, target —   vol 1.0 not ready (realized 10 stated)  sideways 0.8   final 0.4   qty 25
+/// SPY, Finance, bull, F02     vol clamp(12.4 / 10, 1.0, 1.5) = 1.24   final 1.24 × 0.5 = 0.62 recorded   qty 62
+/// QQQ, Technology, target —   vol 1.0 not ready (realized 10 stated)  sideways 0.8   final 0.4 recorded   qty 62
 /// SPY, stale                  vol · regime not ready, regime_basis_stale, as-of stated
 /// SPY, no bar                 regime_basis_insufficient, no as-of
 /// QQQ, 261 bars               realized read, no label: regime_basis_trend_unread
@@ -987,7 +995,8 @@ fn a_us_regime_basis_is_read_and_stated_on_the_capital_link() {
     assert_eq!(capital["vol_mult"], (1_240_000, 6));
     assert_eq!(capital["regime_mult"], (1_000_000, 6));
     assert_eq!(capital["final_mult"], (620_000, 6));
-    assert_eq!(qty, 38);
+    assert_eq!(capital["size_mult_recorded_only"], (1, 0));
+    assert_eq!(qty, 62, "the risk budget's size");
     assert_eq!(capital["realized_vol_annual_pct"], (100_000, 4));
     assert_eq!(capital["regime_bull"], (1, 0));
     assert_eq!(capital["regime_basis_spy"], (1, 0));
@@ -1039,7 +1048,7 @@ fn a_us_regime_basis_is_read_and_stated_on_the_capital_link() {
     assert_eq!(capital["regime_mult"], (800_000, 6));
     assert_eq!(capital["regime_basis_qqq"], (1, 0));
     assert_eq!(capital["final_mult"], (400_000, 6));
-    assert_eq!(qty, 25);
+    assert_eq!(qty, 62, "the risk budget's size");
     assert!(!capital.contains_key("regime_basis_spy"));
 
     // A stale basis: neither axis read, why stated, the as-of the stale bar's.
@@ -1098,7 +1107,7 @@ fn a_us_regime_basis_is_read_and_stated_on_the_capital_link() {
     assert!(!capital.contains_key("vol_mult"));
     assert_eq!(capital["vol_mult_not_ready"], (1, 0));
     assert_eq!(capital["regime_mult"], (800_000, 6));
-    assert_eq!(qty, 25);
+    assert_eq!(qty, 62, "the risk budget's size");
     assert_eq!(
         stated(&capital),
         BTreeSet::from(
@@ -1126,21 +1135,22 @@ fn a_us_regime_basis_is_read_and_stated_on_the_capital_link() {
 }
 
 /// `STRATEGY.md` §9 "이벤트 창 사이징 다이얼 0.5": while a scheduled release's
-/// window is open the 1R budget is halved — after the §5-3 clamp, as the
-/// legacy `size_dials` — on the base geometry (1R 50 000, risk 800):
+/// window is open the dial reads 0.5 — stamped on the capital link and never
+/// applied (decision h, 정민님 2026-10-13 03:0x: the size is the risk budget
+/// alone) — on the base geometry (1R 50 000, risk 800):
 ///
 /// ```text
-/// closed     macro_mult 1.0    qty = floor(50 000 × 0.5 / 800)        = floor(31.25)  = 31
-/// open       macro_mult 0.5    qty = floor(50 000 × 0.5 × 0.5 / 800)  = floor(15.625) = 15
-/// not ready  macro_mult_not_ready = 1, × 1.0                          = 31
-/// open, at the clamp (vol 16 %, sideways, RSI 77.5: final_mult 0.25)
-///            qty = floor(50 000 × 0.25 × 0.5 / 800) = floor(7.8125) = 7 — not the clamp's 15
+/// closed     macro_mult 1.0                     qty = floor(50 000 / 800) = floor(62.5) = 62
+/// open       macro_mult 0.5, recorded           qty                                     = 62
+/// not ready  macro_mult_not_ready = 1           qty                                     = 62
+/// open, vol 16 %, sideways, RSI 77.5: final_mult 1.0 × 0.8 × 0.8 × 0.5 = 0.32, recorded
+///                                               qty                                     = 62
 /// ```
 ///
-/// What to apply when the schedule cannot tell is 대표님's decision; until
-/// then the budget is untouched and the link says the dial was not read.
+/// What the dial would apply when the schedule cannot tell is 대표님's
+/// decision; the link says the dial was not read.
 #[test]
-fn the_macro_dial_halves_the_budget_while_a_window_is_open() {
+fn the_macro_dial_is_recorded_never_applied() {
     let at = at_default();
     let sized = |dial: MacroDial, sizing: SizingContext| {
         let mut case = Case::new(at);
@@ -1154,13 +1164,14 @@ fn the_macro_dial_halves_the_budget_while_a_window_is_open() {
     };
 
     let (qty, capital) = sized(MacroDial::Inactive, SizingContext::default());
-    assert_eq!(qty, 31);
+    assert_eq!(qty, 62);
     assert_eq!(capital["macro_mult"], (1_000_000, 6));
     assert!(!capital.contains_key("macro_mult_not_ready"));
 
     let (qty, capital) = sized(MacroDial::Active, SizingContext::default());
-    assert_eq!(qty, 15);
+    assert_eq!(qty, 62, "the dial is recorded, not applied");
     assert_eq!(capital["macro_mult"], (500_000, 6));
+    assert_eq!(capital["size_mult_recorded_only"], (1, 0));
     assert_eq!(
         capital["final_mult"],
         (500_000, 6),
@@ -1168,7 +1179,7 @@ fn the_macro_dial_halves_the_budget_while_a_window_is_open() {
     );
 
     let (qty, capital) = sized(MacroDial::NotReady, SizingContext::default());
-    assert_eq!(qty, 31, "neither halved nor claimed closed");
+    assert_eq!(qty, 62, "nothing applied, nor claimed closed");
     assert_eq!(capital["macro_mult_not_ready"], (1, 0));
     assert!(!capital.contains_key("macro_mult"));
 
@@ -1181,9 +1192,67 @@ fn the_macro_dial_halves_the_budget_while_a_window_is_open() {
             basis: None,
         },
     );
-    // The vol floor 1.0 (대표님 2026-10-05): final 0.32, halved by the dial.
+    // The vol floor 1.0 (대표님 2026-10-05): final 0.32 and the dial 0.5,
+    // both recorded; the size is the risk budget's.
     assert_eq!(capital["final_mult"], (320_000, 6));
-    assert_eq!(qty, 10, "the dial halves the chain's budget");
+    assert_eq!(capital["macro_mult"], (500_000, 6));
+    assert_eq!(qty, 62, "neither the chain nor the dial is applied");
+}
+
+/// Decision h (정민님 2026-10-13 03:0x): the worst every axis can be at once —
+/// a breakout in a bear market, RSI at the overheat's full, reward/risk in the
+/// halving band and a macro window open — is stamped on the capital link and
+/// leaves the size the risk budget's, the same as with nothing known and the
+/// window closed. On the base geometry (limit 10 300, risk 800, 1R 50 000):
+///
+/// ```text
+/// bear, F02           breakout bear                     = 0.6
+/// RSI 85              1 − (85 − 70) / 15 × (1 − 0.6)    = 0.6
+/// rr                  (12 000 − 10 300) / 800 = 2.125 ∈ [1.5, 3.0)   × 0.5
+/// final_mult          clamp(0.6 × 0.6 × 0.5 = 0.18, 0.25, 2.0) = 0.25   recorded
+/// macro_mult          0.5                                               recorded
+/// qty                 floor(10 000 000 × 50 / (10 000 × 800)) = floor(62.5) = 62
+/// ```
+#[test]
+fn worst_axes_and_open_macro_window_leave_the_risk_budget_size() {
+    let at = at_default();
+    let sized = |dial: MacroDial, sizing: SizingContext| {
+        let mut case = Case::new(at);
+        case.add("KRX:005930", "WORST", BASE_GEOMETRY);
+        let facts = case.facts("KRX:005930");
+        facts.family = Some(Family::F02BreakoutContinuation);
+        facts.macro_window = dial;
+        facts.sizing = sizing;
+        let batch = case.ok();
+        let capital = numbers(capital_links(&batch)[0]);
+        (batch.plans[0].intents[0].qty().raw(), capital)
+    };
+
+    let (neutral, _) = sized(MacroDial::Inactive, SizingContext::default());
+    assert_eq!(neutral, 62);
+
+    let (qty, capital) = sized(
+        MacroDial::Active,
+        SizingContext {
+            regime: Some(TrendState::Bear),
+            realized_vol_annual_pct: None,
+            rsi_14: Some(Statistic(85.0)),
+            basis: None,
+        },
+    );
+    assert_eq!(capital["regime_mult"], (600_000, 6));
+    assert_eq!(capital["overheat_mult"], (600_000, 6));
+    assert_eq!(
+        capital["final_mult"],
+        (250_000, 6),
+        "stamped at the clamp floor"
+    );
+    assert_eq!(capital["macro_mult"], (500_000, 6));
+    assert_eq!(capital["size_mult_recorded_only"], (1, 0));
+    assert!(!capital.contains_key("rr_below_floor"), "rr 2.125");
+    assert_eq!(qty, neutral, "the risk budget's size");
+    assert_eq!(capital["qty"], (62, 0));
+    assert_eq!(capital["budget_1r"], (50_000, 0));
 }
 
 /// The chase cap follows the Family: breakout 300 bp, recovery 150 bp,
@@ -1222,11 +1291,15 @@ fn the_chase_cap_follows_the_family_and_floors_onto_the_grid() {
 
 // ── reward/risk and the stop ────────────────────────────────────────────────
 
-/// `(target − limit) / risk` with limit 10 300 and risk 800: 1.5 exactly is
-/// sized at ×0.5 and one won less refuses (`HARD_GATE`); 3.0 exactly is ×1.0
-/// (qty 62) and one won less is ×0.5 (qty 31); no target is ×1.0.
+/// `(target − limit) / risk` with limit 10 300 and risk 800. Decision h
+/// (정민님 2026-10-13 03:0x): reward/risk sizes nothing — every target plans at
+/// the risk budget's floor(50 000 / 800) = 62. Its ×0.5 below 3.0 is inside the
+/// recorded `final_mult` only: 3.0 exactly stamps 1.0, one won less 0.5, no
+/// target 1.0. Below the old 1.5 floor (target 11 499: 1 199 / 800 =
+/// 1.49875) is no refusal any more: it plans, stamped `rr_below_floor`; 1.5
+/// exactly is not stamped.
 #[test]
-fn reward_risk_floors_at_one_and_a_half_and_halves_below_three() {
+fn reward_risk_is_recorded_and_never_refuses_or_sizes() {
     let at = at_default();
     let run = |target: Option<i64>| {
         let mut case = Case::new(at);
@@ -1240,24 +1313,37 @@ fn reward_risk_floors_at_one_and_a_half_and_halves_below_three() {
         );
         (case, id)
     };
-    let qty = |target| {
+    let sized = |target| {
         let (case, _) = run(target);
-        case.ok().plans[0].intents[0].qty().raw()
+        let batch = case.ok();
+        let capital = numbers(capital_links(&batch)[0]);
+        (batch.plans[0].intents[0].qty().raw(), capital)
     };
-    assert_eq!(qty(Some(11_500)), 31, "rr 1.5: ×0.5");
-    assert_eq!(qty(Some(12_699)), 31, "rr 2.99875: ×0.5");
-    assert_eq!(qty(Some(12_700)), 62, "rr 3.0: ×1.0");
-    assert_eq!(qty(None), 62, "no target: neutral");
+    for (target, final_mult, why) in [
+        (Some(11_500), 500_000, "rr 1.5: ×0.5, recorded"),
+        (Some(12_699), 500_000, "rr 2.99875: ×0.5, recorded"),
+        (Some(12_700), 1_000_000, "rr 3.0: ×1.0"),
+        (None, 1_000_000, "no target: neutral"),
+    ] {
+        let (qty, capital) = sized(target);
+        assert_eq!(qty, 62, "{why}");
+        assert_eq!(capital["final_mult"], (final_mult, 6), "{why}");
+        assert!(!capital.contains_key("rr_below_floor"), "{why}");
+    }
 
-    let (case, id) = run(Some(11_499));
-    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
-    assert!(row.missing_condition().unwrap().contains("below 1.5"));
+    // Below the old floor: planned at the same size, stamped.
+    let (qty, capital) = sized(Some(11_499));
+    assert_eq!(qty, 62, "rr 1.49875: not refused, not shrunk");
+    assert_eq!(capital["rr_below_floor"], (1, 0));
+    assert_eq!(capital["final_mult"], (500_000, 6));
+    assert_eq!(capital["size_mult_recorded_only"], (1, 0));
 }
 
 /// The stop may sit at most 8 % of the limit below it (`STRATEGY.md` §6
 /// `STOP_TOO_WIDE`), compared in integers. With limit 10 300, stop 9 476 is
-/// 824 below = exactly 800 bp of the limit and plans:
-/// qty = floor(10 000 000 × 50 × 0.5 / (10 000 × 824)) = floor(30.34) = 30.
+/// 824 below = exactly 800 bp of the limit and plans at the risk budget's
+/// size (decision h: rr 2.06's ×0.5 is recorded only):
+/// qty = floor(10 000 000 × 50 / (10 000 × 824)) = floor(60.68) = 60.
 /// Stop 9 475 is one won wider and is refused `SAFETY_DENY`.
 #[test]
 fn a_stop_wider_than_eight_percent_is_refused() {
@@ -1278,7 +1364,7 @@ fn a_stop_wider_than_eight_percent_is_refused() {
     let (edge, _) = run(9_476);
     let batch = edge.ok();
     assert_eq!(batch.plans[0].intents[0].limit(), Some(price(10_300)));
-    assert_eq!(batch.plans[0].intents[0].qty().raw(), 30);
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 60);
 
     let (wide, id) = run(9_475);
     let row = assert_refused(&wide, &id, NoTradeReason::SafetyDeny);
@@ -1926,10 +2012,18 @@ fn a_rest_snapshot_is_judged_on_its_query_not_its_last_change() {
     );
 }
 
-/// Spread against the mid: bid 9 975 / ask 10 025 is 50 bp exactly and
-/// passes; ask 10 026 is wider and is `LIQUIDITY_DENY`.
+/// Spread against the mid (decision h, 정민님 2026-10-13 03:0x: a record, no
+/// longer `LIQUIDITY_DENY`): bid 9 975 / ask 10 025 is 50 bp exactly and plans
+/// unstamped; ask 10 026 is wider and plans the same size, stamped:
+///
+/// ```text
+/// 2 × 10 000 × 50 = 1 000 000 = 50 × 20 000           not wider: no stamp
+/// 2 × 10 000 × 51 = 1 020 000 > 50 × 20 001 = 1 000 050   spread_above_cap = 1
+/// spread_bp = floor(200 × 10 000 × 51 / 20 001) = floor(5 099.745) = 5 099   (scale 2: 50.99 bp)
+/// qty       = floor(50 000 / 800) = 62 both
+/// ```
 #[test]
-fn a_spread_wider_than_fifty_bp_is_refused() {
+fn a_spread_wider_than_fifty_bp_is_recorded_not_refused() {
     let at = at_default();
     let run = |ask: i64| {
         let mut case = Case::new(at);
@@ -1948,16 +2042,27 @@ fn a_spread_wider_than_fifty_bp_is_refused() {
         (case, id)
     };
     let (exact, _) = run(10_025);
-    assert_eq!(exact.ok().plans.len(), 1);
-    let (wide, id) = run(10_026);
-    let row = assert_refused(&wide, &id, NoTradeReason::LiquidityDeny);
-    assert!(row.missing_condition().unwrap().contains("50 bp"));
+    let batch = exact.ok();
+    assert_eq!(batch.plans.len(), 1);
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 62);
+    let capital = numbers(capital_links(&batch)[0]);
+    assert!(!capital.contains_key("spread_above_cap"));
+    assert!(!capital.contains_key("spread_bp"));
+
+    let (wide, _) = run(10_026);
+    let batch = wide.ok();
+    assert_eq!(batch.plans.len(), 1, "not refused");
+    assert!(batch.no_trades.is_empty());
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 62, "not shrunk");
+    let capital = numbers(capital_links(&batch)[0]);
+    assert_eq!(capital["spread_above_cap"], (1, 0));
+    assert_eq!(capital["spread_bp"], (5_099, 2));
 }
 
 // ── size limits ─────────────────────────────────────────────────────────────
 
 /// ADV 1 %: ADV 20 600 000 caps the order at 206 000 = 20 shares at 10 300
-/// (the 1R size is 31); ADV 1 029 999 leaves 10 299, below one share —
+/// (the 1R size is 62); ADV 1 029 999 leaves 10 299, below one share —
 /// `LIQUIDITY_DENY` (the market's depth, not the cash, refuses); ADV
 /// 1 030 000 leaves exactly one share.
 #[test]
@@ -2059,13 +2164,14 @@ fn venue_fee(fees: &FeeSchedule, limit: i64, qty: i64) -> i64 {
 /// thirty fills of one. The budget is ceil(46.35) + 29 = 76, and the costliest
 /// split of the 30 shares — found by trying every one — is 60.
 ///
-/// Sizing: a 9 600 000 base with the base geometry gives
-/// floor(9 600 000 × 50 × 0.5 / (10 000 × 800)) = 30.
+/// Sizing: a 4 800 000 base with the base geometry gives the risk budget's
+/// floor(4 800 000 × 50 / (10 000 × 800)) = floor(30.0) = 30 (decision h: no
+/// multiplier); the notional cap floor(960 000 / 10 300) = 93 does not clip.
 #[test]
 fn the_fee_budget_covers_every_split_of_the_order() {
     let at = at_default();
     let mut case = Case::new(at);
-    case.account = account(9_600_000, 0, &[]);
+    case.account = account(4_800_000, 0, &[]);
     case.add("KRX:005930", "BASE", BASE_GEOMETRY);
     let batch = case.ok();
     let plan = &batch.plans[0];
@@ -2104,7 +2210,7 @@ fn the_fee_budget_covers_every_split_of_the_order() {
 /// counterfactual carrying the arbitration's precise denial, released.
 ///
 /// The base is held at 10 000 000 by a position so every request sizes at
-/// 31 shares = 319 378 with its fee; free cash is 300 000.
+/// 62 shares = 62 × 10 300 + 157 = 638 757 with its fee; free cash is 300 000.
 #[test]
 fn a_request_short_of_cash_alone_is_a_capital_denial() {
     let at = at_default();
@@ -2122,7 +2228,7 @@ fn a_request_short_of_cash_alone_is_a_capital_denial() {
     assert_eq!(row.reasons(), [NoTradeReason::CapitalDeny]);
     let denial = row.capital_denial().expect("the capital axis");
     assert_eq!(denial.reason_code(), "INSUFFICIENT_CASH");
-    assert_eq!(denial.requested(), money(319_378));
+    assert_eq!(denial.requested(), money(638_757));
     assert_eq!(denial.granted(), money(0));
     assert!(row.competing_opportunity().is_none());
     let allocation = batch.allocation.as_ref().unwrap();
@@ -2138,14 +2244,14 @@ fn a_request_short_of_cash_alone_is_a_capital_denial() {
     assert_eq!(seq, case.seq + 1);
 }
 
-/// Two requests of 319 378 on 500 000 of cash: the first by entry key is
-/// granted; the second, granted alone, lost to it — `[CAPITAL_DENY,
-/// COMPETING_OPPORTUNITY]` naming the first.
+/// Two requests of 638 757 on 1 000 000 of cash (a 10 000 000 base): the
+/// first by entry key is granted, leaving 361 243; the second, granted alone,
+/// lost to it — `[CAPITAL_DENY, COMPETING_OPPORTUNITY]` naming the first.
 #[test]
 fn a_request_that_lost_to_an_earlier_one_names_its_competitor() {
     let at = at_default();
     let mut case = Case::new(at);
-    case.account = account(500_000, 0, &[("KRX:999999", 9_500_000)]);
+    case.account = account(1_000_000, 0, &[("KRX:999999", 9_000_000)]);
     let first = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
     let second = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
     let batch = case.ok();
@@ -2182,8 +2288,9 @@ fn a_request_that_lost_to_an_earlier_one_names_its_competitor() {
 fn every_permutation_of_the_requests_plans_the_same_batch() {
     let at = at_default();
     let mut case = Case::new(at);
-    // 1 000 000 of cash: three of five 319 378 requests fit.
-    case.account = account(1_000_000, 0, &[("KRX:999999", 9_000_000)]);
+    // 2 000 000 of cash: three of five 638 757 requests fit (3 × 638 757 =
+    // 1 916 271; a fourth would need 2 555 028).
+    case.account = account(2_000_000, 0, &[("KRX:999999", 8_000_000)]);
     let instruments = [
         "KRX:005930",
         "KRX:000660",
@@ -2378,13 +2485,13 @@ fn the_outbox_budget_caps_the_plans_and_refuses_the_rest() {
 }
 
 /// A request arbitration refuses uses none of the budget. With room for one
-/// plan and 700 000 of cash on a 10 000 000 base:
+/// plan and 1 300 000 of cash on a 10 000 000 base:
 ///
 /// ```text
 /// A  pullback 10 000 / 9 999: limit 10 100, 1R size 495, notional cap 198
 ///    requested = 198 × 10 100 + ceil(299.97) + 197 = 2 000 297   refused, cash
-/// B  base geometry: 319 378                                        granted
-/// C  base geometry: 319 378 — cash would cover it                 cut
+/// B  base geometry: 62 × 10 300 + 157 = 638 757                   granted
+/// C  base geometry: 638 757 — cash would cover it (661 243 left)  cut
 /// ```
 ///
 /// A keeps its capital row, B is planned, C is refused `OUTBOX_BACKPRESSURE`;
@@ -2394,7 +2501,7 @@ fn a_refused_request_uses_none_of_the_outbox_budget() {
     let at = at_default();
     let mut case = Case::new(at);
     case.frame_budget = 1;
-    case.account = account(700_000, 0, &[("KRX:999999", 9_300_000)]);
+    case.account = account(1_300_000, 0, &[("KRX:999999", 8_700_000)]);
     let short = case.add(
         "KRX:005930",
         "BASE",
@@ -2448,7 +2555,8 @@ fn a_refused_request_uses_none_of_the_outbox_budget() {
 fn the_links_extend_the_scans_tape_in_key_order() {
     let at = at_default();
     let mut case = Case::new(at);
-    case.account = account(500_000, 0, &[("KRX:999999", 9_500_000)]);
+    // Cash for one 638 757 request of the two.
+    case.account = account(1_000_000, 0, &[("KRX:999999", 9_000_000)]);
     let granted = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
     let lost = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
     let stopless = case.add(
@@ -2669,8 +2777,8 @@ fn a_draft_the_planner_cannot_order_is_refused_beside_plannable_ones() {
         [entry_intent_id(&first, at), entry_intent_id(&last, at)]
     );
     for plan in &batch.plans {
-        assert_eq!(plan.intents[0].qty().raw(), 31, "sized as alone");
-        assert_eq!(plan.fee_budget, money(78));
+        assert_eq!(plan.intents[0].qty().raw(), 62, "sized as alone");
+        assert_eq!(plan.fee_budget, money(157));
     }
     assert_eq!(
         batch.directives,
@@ -3227,7 +3335,8 @@ fn an_accumulate_first_tranche_is_sized_within_the_caps_and_never_ordered() {
     case.facts("KRX:000660").adv_turnover = Some(money(900_000));
     assert_refused(&case, &id, NoTradeReason::LiquidityDeny);
 
-    // The spread gate is RISK_BASED's.
+    // No spread gate (decision h, 정민님 2026-10-13 03:0x): a 100 bp book is
+    // sized as the tight one, 12 shares, and refused only as unmanaged.
     let (mut case, id) = acc_case(Some(Grade::A));
     case.facts("KRX:000660").quote = Some(
         PreflightQuote::new(
@@ -3240,7 +3349,11 @@ fn an_accumulate_first_tranche_is_sized_within_the_caps_and_never_ordered() {
         )
         .expect("quote"),
     );
-    assert_refused(&case, &id, NoTradeReason::LiquidityDeny);
+    let text = condition(&assert_refused(&case, &id, NoTradeReason::SafetyDeny));
+    assert!(
+        text.starts_with("ACCUMULATE_UNMANAGED: tranche 1/12 sized 12 at limit 10000"),
+        "{text}"
+    );
 
     // Four other names at 9 % each (36 % above 5 %): a first tranche is at
     // most 1/12 × 10 % × 2.0 = 1.67 % of capital, so it never crosses 5 % and
@@ -3438,11 +3551,13 @@ fn a_t4_order_rests_at_its_line_and_a_t5_order_chases_its_rules_cap() {
     assert_eq!(limit_of(&t5), Some(price(10_100)), "T5 chases 100 bp");
 }
 
-/// STR-31 §5: a grant that would hold a pair past its concurrency cap is
-/// refused `CAPITAL_DENY` `SETUP_CAP_REACHED` — the account's open lots of the
-/// pair's scope count — and the next request is planned.
+/// No per-pair concurrency cap (정민님 2026-10-13 03:0x, the account limits
+/// alone arbitrate): a pair whose open lots already reach its row's
+/// `max_concurrent` is planned all the same, its capital link stamped
+/// `setup_cap_reached` beside `setup_cap` and `setup_open` — and the next
+/// request is planned too, unstamped.
 #[test]
-fn a_pair_at_its_cap_is_refused_and_the_next_one_is_planned() {
+fn setup_cap_reached_is_recorded_not_refused() {
     let at = at_default();
     let mut case = setup_case(at);
     let c2 = case.add_id(
@@ -3458,20 +3573,21 @@ fn a_pair_at_its_cap_is_refused_and_the_next_one_is_planned() {
         .insert(c2.structural_scope().to_string(), cap);
     let batch = case.ok();
 
-    assert_eq!(intents(&batch), [entry_intent_id(&d1, at)]);
-    let row = row_of(&batch, &c2);
-    assert_eq!(row.reasons(), [NoTradeReason::CapitalDeny]);
-    let condition = row.missing_condition().expect("a condition");
-    assert!(
-        condition.starts_with("SETUP_CAP_REACHED: D1_SETUP_C2_EMA21_PULLBACK_T4 holds"),
-        "{condition}"
+    // The capital order: C2 (the lower rank) first, then D1.
+    assert_eq!(
+        intents(&batch),
+        [entry_intent_id(&c2, at), entry_intent_id(&d1, at)]
     );
-    assert!(
-        batch
-            .directives
-            .contains(&release(&c2, NoTradeReason::CapitalDeny))
-    );
-    assert_eq!(numbers(capital_of(&batch, &d1, at))["setup_open"], (0, 0));
+    assert!(batch.no_trades.is_empty(), "{:?}", batch.no_trades);
+    assert_eq!(batch.directives, [ordered(&c2, at), ordered(&d1, at)]);
+    let c2_numbers = numbers(capital_of(&batch, &c2, at));
+    assert_eq!(c2_numbers["setup_cap"], (i128::from(cap), 0));
+    assert_eq!(c2_numbers["setup_open"], (i128::from(cap), 0));
+    assert_eq!(c2_numbers["setup_cap_reached"], (1, 0));
+    assert!(c2_numbers["granted"].0 > 0, "granted");
+    let d1_numbers = numbers(capital_of(&batch, &d1, at));
+    assert_eq!(d1_numbers["setup_open"], (0, 0));
+    assert!(!d1_numbers.contains_key("setup_cap_reached"));
 }
 
 /// STR-31 §5: a pair the table holds no row for ranks after every listed pair

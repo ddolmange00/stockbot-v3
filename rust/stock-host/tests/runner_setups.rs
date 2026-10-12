@@ -1995,13 +1995,15 @@ fn capital_rank_orders_same_tick_requests() {
     assert_eq!(c3_numbers["setup_open"], 0);
 }
 
-/// STR-31 §5: a pair holds at most its row's `max_concurrent` lots and
-/// working entries in an account — here a table capping C4 at one. Two C4
-/// candidates trigger in one tick: the first in the capital order (the same
-/// rank, so the earlier entry key) is granted, the other refused
-/// `CAPITAL_DENY` `SETUP_CAP_REACHED`.
+/// No per-pair concurrency cap (정민님 2026-10-13 03:0x, the account limits
+/// alone arbitrate) — here a table whose C4 row says `max_concurrent` 1. Two
+/// C4 candidates trigger in one tick and both are ordered: the first in the
+/// capital order (the same rank, so the earlier entry key) finds the pair
+/// empty, `setup_open` 0; the second finds the first's grant, `setup_open` 1,
+/// and its capital link records `setup_cap_reached` — a record, no
+/// `CAPITAL_DENY` row.
 #[test]
-fn setup_cap_reached_denies() {
+fn setup_cap_reached_is_recorded_not_refused() {
     let one = C4;
     let other = Pick::s03s(OTHER, "C4_SUPPORT_ZONE", Timing::LimitAtLine);
     let table = edited_table(|document| {
@@ -2020,25 +2022,36 @@ fn setup_cap_reached_denies() {
     morning(&mut rig);
     let at = day(9, 15, 1);
     let trigger = rig.tick(at);
-    let entry =
-        admitted(&trigger).unwrap_or_else(|| panic!("one entry: {trigger:?}\n{}", explain(&rig)));
-    let (granted, refused) = if entry == format!("buy:{}@{at}", one.candidate()) {
-        (one, other)
+    let mut entries = admitted_all(&trigger);
+    entries.sort();
+    let mut both = vec![
+        format!("buy:{}@{at}", one.candidate()),
+        format!("buy:{}@{at}", other.candidate()),
+    ];
+    both.sort();
+    assert_eq!(entries, both, "{trigger:?}\n{}", explain(&rig));
+    let (one_seq, one_numbers) = capital_link(&rig, &one.candidate(), at);
+    let (other_seq, other_numbers) = capital_link(&rig, &other.candidate(), at);
+    let (first, second) = if one_seq < other_seq {
+        (one_numbers, other_numbers)
     } else {
-        assert_eq!(entry, format!("buy:{}@{at}", other.candidate()));
-        (other, one)
+        (other_numbers, one_numbers)
     };
-    let rows = conditions(&rig, &refused.candidate());
-    let last = rows.last().expect("a row for the refused");
-    assert_eq!(last.0, ["CAPITAL_DENY"], "{rows:?}");
-    assert!(
-        last.1
-            .starts_with("SETUP_CAP_REACHED: D1_SETUP_C4_SUPPORT_ZONE_T4 holds 1 of its 1"),
-        "{rows:?}"
-    );
-    let (_, numbers) = capital_link(&rig, &granted.candidate(), at);
-    assert_eq!(numbers["setup_cap"], 1);
-    assert_eq!(numbers["setup_open"], 0);
+    assert_eq!(first["setup_cap"], 1);
+    assert_eq!(first["setup_open"], 0);
+    assert!(!first.contains_key("setup_cap_reached"), "{first:?}");
+    assert_eq!(second["setup_cap"], 1);
+    assert_eq!(second["setup_open"], 1, "the first's grant counts");
+    assert_eq!(second["setup_cap_reached"], 1, "{second:?}");
+    assert_eq!(second["granted"], second["requested"], "granted in full");
+    for pick in [one, other] {
+        let rows = conditions(&rig, &pick.candidate());
+        assert!(
+            rows.iter().all(|(reasons, _, decided)| *decided != at
+                || !reasons.iter().any(|reason| reason == "CAPITAL_DENY")),
+            "{rows:?}"
+        );
+    }
 }
 
 // ── T3 and T6: the session after ready ──────────────────────────────────────
