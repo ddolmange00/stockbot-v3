@@ -144,7 +144,9 @@ pub struct Evidence {
     /// Upper edge.
     pub hi: Price,
     /// Its timeframe's ATR as of the last bar ([`BandWidth::PerTf`]); `None`
-    /// in warm-up — the D1 ATR stands in.
+    /// in warm-up — the D1 ATR stands in. Not serialized: an input of the
+    /// fold, not part of what a band states.
+    #[serde(skip)]
     pub tf_atr: Option<AtrValue>,
     /// Touch events (zones; 0 otherwise).
     pub touches: u32,
@@ -503,7 +505,7 @@ pub fn build_bands(
             lo: Fixed::new(lo, scale)?,
             hi: Fixed::new(hi, scale)?,
             side,
-            strength: group.iter().map(|e| evidence_strength(e)).sum(),
+            strength: group.iter().copied().map(evidence_strength).sum(),
             state: band_state(&group),
             tfs: tfs.into_iter().rev().collect(),
             evidence: group.into_iter().cloned().collect(),
