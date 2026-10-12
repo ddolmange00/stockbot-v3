@@ -2456,13 +2456,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (17, 18),
             (18, 19),
             (19, 20),
-            (20, sqlite::RUNTIME_SCHEMA_VERSION)
+            (20, 21),
+            (21, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 16],
+        vec![5; 17],
         "nothing is published until the whole path commits"
     );
 
@@ -2744,11 +2745,13 @@ fn runtime_generation_20_to_21_adds_the_lot_actions_empty() {
 
 /// Generation 21 → 22 widens `candidate_record.terminal_reason` by
 /// `LOT_CLOSED` (review C X1): a table rebuild that carries every row
-/// unchanged. The rename runs past two triggers of other tables that read the
-/// table (`candidate_tag`, `candidate_supersession`): the step drops them, and
-/// its later steps (the live DDL of the three files) bring them back with the
-/// table's own triggers and index — the migration alone leaves the schema
-/// whole. A generation-21 file (its lifecycle DDL the frozen generation-9
+/// unchanged. The rename re-parses every trigger, so the step drops the three
+/// of other tables that name a table it lacks at that moment — two read the
+/// rebuilt table (`candidate_tag`, `candidate_supersession`), one reads
+/// `package_record`, which this file (migrated up from generation 1, the
+/// registry only created by an open) does not have — and its later steps (the
+/// live DDL of the three files) bring them back with the table's own triggers
+/// and index: the migration alone leaves the schema whole. A generation-21 file (its lifecycle DDL the frozen generation-9
 /// one) refuses `LOT_CLOSED`; the migrated one takes it, still refuses an
 /// unknown reason and keeps its row rules.
 #[test]
@@ -2814,6 +2817,7 @@ fn runtime_generation_21_to_22_lets_a_candidate_close_lot_closed_and_carries_eve
     for object in [
         "candidate_tag_names_a_recorded_candidate",
         "candidate_supersession_names_a_superseded_candidate",
+        "candidate_supersession_names_the_successor_package",
         "candidate_record_no_delete",
         "candidate_record_closed_is_final",
         "ix_candidate_record_open_identity",
