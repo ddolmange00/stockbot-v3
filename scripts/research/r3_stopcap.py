@@ -16,8 +16,9 @@ it, against the same-day, same-ATR%-decile random (S1's control):
   out.
 
 `--from/--to` restrict the decision days (the sample test: one year keeps a pair's controls with it — the file is
-sorted by instrument, so a row limit would not). Free memory below `--floor-gb` stops the run (exit 9), and the peak
-working set is measured in process and written to the report.
+sorted by instrument, so a row limit would not). The run starts only with `--start-gb` free; a watch thread samples
+free memory every 0.5 s and stops the run (exit 9) once it has stayed under `--floor-gb` for over 10 s (PM 97); the
+minimum it saw and the peak working set (measured in process) go into the report.
 """
 
 from __future__ import annotations
@@ -27,7 +28,9 @@ import ctypes
 import hashlib
 import json
 import math
+import os
 import sys
+import threading
 import time
 from ctypes import wintypes
 from pathlib import Path
@@ -139,10 +142,39 @@ def peak_gb() -> float:
 
 
 def guard(floor: float, where: str) -> None:
+    """Start check: free memory at the floor now."""
     free = free_gb()
     if free < floor:
-        log(f"STOP {where}: free memory {free:.2f} GB below the floor {floor} GB (PM 97)")
+        log(f"STOP {where}: free memory {free:.2f} GB below {floor} GB (PM 97)")
         sys.exit(9)
+
+
+class Watch:
+    """Samples free memory every 0.5 s on a daemon thread: keeps the minimum, and stops the process (exit 9) once free
+    memory has stayed under `floor` for more than `grace` seconds (PM 97: below 0.3 GB for over 10 s)."""
+
+    def __init__(self, floor: float, grace: float = 10.0) -> None:
+        self.floor, self.grace = floor, grace
+        self.min_free = free_gb()
+        self.min_at = time.strftime("%H:%M:%S")
+        self._below_since: float | None = None
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        while True:
+            free = free_gb()
+            if free < self.min_free:
+                self.min_free, self.min_at = free, time.strftime("%H:%M:%S")
+            if free < self.floor:
+                self._below_since = self._below_since or time.monotonic()
+                if time.monotonic() - self._below_since > self.grace:
+                    log(
+                        f"STOP: free memory under {self.floor} GB for over {self.grace:.0f} s (now {free:.2f} GB)"
+                    )
+                    os._exit(9)
+            else:
+                self._below_since = None
+            time.sleep(0.5)
 
 
 def log(msg: str) -> None:
@@ -161,9 +193,7 @@ def load(day_from: int | None, day_to: int | None, floor: float) -> pd.DataFrame
     keep_kind = pa.array(["PAIR", "R0V"])
     zone = pa.array(list(ZONE))
     parts = []
-    for i, batch in enumerate(
-        f.iter_batches(columns=COLUMNS, batch_size=50_000, use_threads=False)
-    ):
+    for batch in f.iter_batches(columns=COLUMNS, batch_size=50_000, use_threads=False):
         t = pa.Table.from_batches([batch])
         mask = pc.and_(
             pc.is_in(t["kind"], value_set=keep_kind), pc.invert(pc.is_in(t["pair"], value_set=zone))
@@ -175,8 +205,6 @@ def load(day_from: int | None, day_to: int | None, floor: float) -> pd.DataFrame
         t = t.filter(mask)
         if t.num_rows:
             parts.append(t)
-        if i % 10 == 0:
-            guard(floor, f"reading batch {i}")
     table = (
         pa.concat_tables(parts)
         if parts
@@ -337,7 +365,6 @@ def measure(df: pd.DataFrame, floor: float) -> dict:
         str(k): {"kept": [], "revived": [], "dropped": []} for k in KS
     }
     for name in pairs:
-        guard(floor, f"pair {name}")
         p_all = with_stops(df[(df["kind"] == "PAIR") & (df["pair"] == name)])
         ctrl_all = df[(df["kind"] == "R0V") & (df["pair"] == name)]
         cells, unmatched = assign_cells(p_all, ctrl_all)
@@ -484,9 +511,11 @@ def main() -> None:
     ap.add_argument("--to", dest="day_to", type=int, default=None)
     ap.add_argument("--out", type=Path, default=OUT / "report")
     ap.add_argument("--floor-gb", type=float, default=0.3)
+    ap.add_argument("--start-gb", type=float, default=0.3, help="free memory needed to start")
     a = ap.parse_args()
     t0 = time.time()
-    guard(a.floor_gb, "start")
+    guard(a.start_gb, "start")
+    watch = Watch(a.floor_gb)
     log(
         f"free {free_gb():.2f} GB; reading {EVENTS.name} (decided {a.day_from or '-'}..{a.day_to or '-'})"
     )
@@ -505,6 +534,8 @@ def main() -> None:
         "decided_to": a.day_to,
         "rows": len(df),
         "peak_working_set_gb": round(peak_gb(), 3),
+        "min_free_gb": round(watch.min_free, 3),
+        "min_free_at": watch.min_at,
         "seconds": round(time.time() - t0, 1),
         "definition": "stop_pct = (E - (X - 0.5*ATR))/E, ATR = atrpct*E, no tick rounding; cap 0.08",
         "p_values": "normal approximation of the month-clustered t (two-sided)",
