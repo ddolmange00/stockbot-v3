@@ -6,6 +6,7 @@
    * 차트 코드는 이 파일과 함께 지연 로드된다(WatchTab 이 처음 상세를 그릴 때).
    */
   import type { RuntimeMarket } from '../../data/runtime';
+  import { reasonText } from '../../blank';
   import CandleChart from '../analysis/CandleChart.svelte';
   import { InstrumentQuery } from '../analysis/query.svelte';
   import { levelsOf } from '../analysis/view';
@@ -39,7 +40,7 @@
       <CandleChart bars={d.mini.bars} {levels} height={120} interactive={false} initialSpan={60} label="{symbol} 최근 일봉 {d.mini.bars.length}개" />
       <p class="dim tnum">일봉 {d.mini.bars.length}개 · 마지막 거래일 {d.mini.last_trade_date ?? '—'}{levels.length ? ' · 선 = 러너 레벨' : ''}</p>
     {:else}
-      <p class="dim">60일 일봉 — {d.mini.bars_blank_reason ?? '사유 미제공'}</p>
+      <p class="dim">60일 일봉 — {reasonText(d.mini.bars_blank_reason)}</p>
     {/if}
     {#if warming}<p class="warn">{d.mini.completeness_blank_reason}</p>{/if}
     {#if q.state.error}<ErrorState error={q.state.error} pending={q.state.pending} onretry={() => q.reload(req)} compact />{/if}

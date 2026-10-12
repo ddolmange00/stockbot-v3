@@ -45,17 +45,19 @@
   <div>
     <dt>플레이북</dt>
     <dd>
-      {#if v.playbook.code}<Term domain="playbook" code={v.playbook.code} />{:else if v.playbook.gap}<ContractGap field={v.playbook.gap.field} reason={v.playbook.gap.reason} compact />{/if}
+      {#if v.playbook.code}<Term domain="playbook" code={v.playbook.code} />{:else if v.playbook.gap}<ContractGap field={v.playbook.gap.field} reason={v.playbook.gap.reason} />{/if}
       <span class="dim">패키지 <span class="mono">{v.playbook.package}</span> · 범위 <span class="mono">{v.playbook.scope}</span></span>
     </dd>
   </div>
-  <div>
-    <dt>점수·등급</dt>
-    <dd>
-      {#if v.score.card}<span class="tnum" use:tip={indicatorLines(v.score.card).join('\n')}>{scoreLine(v.score.card)}</span>{:else if v.score.gap}<ContractGap field={v.score.gap.field} reason={v.score.gap.reason} compact />{/if}
-      <span class="dim">{GRADE_MEANING}</span>
-    </dd>
-  </div>
+  {#if v.score.card}
+    <div>
+      <dt>점수·등급</dt>
+      <dd>
+        <span class="tnum" use:tip={indicatorLines(v.score.card).join('\n')}>{scoreLine(v.score.card)}</span>
+        <span class="dim">{GRADE_MEANING}</span>
+      </dd>
+    </div>
+  {:else if v.score.gap}<ContractGap field={v.score.gap.field} reason={v.score.gap.reason} />{/if}
   <div>
     <dt>무장</dt>
     <dd>
@@ -76,18 +78,16 @@
       <ContractGap field={v.confirm.gap.field} reason={v.confirm.gap.reason} compact />
     </dd>
   </div>
-  <div>
-    <dt>지연</dt>
-    <dd>
-      {#if v.latency.value}
-        {@const l = v.latency.value}
+  {#if v.latency.value}
+    {@const l = v.latency.value}
+    <div>
+      <dt>지연</dt>
+      <dd>
         <span class="tnum" use:tip={latencyTip}>사실 → 결정 {msText(l.fact_to_decision_ms)} · 결정 → 주문 {msText(l.decision_to_order_ms)}</span>
         <span class="dim">러너 각인 · 결정 {nsStamp(l.decided_at_ns)}</span>
-      {:else if v.latency.gap}
-        <ContractGap field={v.latency.gap.field} reason={v.latency.gap.reason} compact />
-      {/if}
-    </dd>
-  </div>
+      </dd>
+    </div>
+  {:else if v.latency.gap}<ContractGap field={v.latency.gap.field} reason={v.latency.gap.reason} />{/if}
   {#if v.recorded}
     <div>
       <dt>기록만 한 값</dt>

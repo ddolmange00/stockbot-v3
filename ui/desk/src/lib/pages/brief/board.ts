@@ -2,6 +2,7 @@
  * 브리핑 · 오늘 보드 구획 정의와 세션 규칙 — 값은 없다. 배치는 TodayBoard 의 이름 붙은 격자 영역(편집형 고정 배치)이다.
  * 세션은 백엔드 값(ui.market_session.v1 — 거래소 달력 상태)만 쓴다 — 시계·시간표로 세션을 추정하지 않는다.
  */
+import { reasonText } from '../../blank';
 import { sessionRow, type MarketSessionData } from '../../data/marketSession';
 import type { BriefMarket } from '../../router.svelte';
 
@@ -80,14 +81,14 @@ export interface BoardBasis {
  */
 export function boardBasis(ms: MarketSessionData | null, blankReason: string | null = null): BoardBasis {
   const fallback = (why: string): BoardBasis => ({ key: null, rule: DEFAULT_RULE, why });
-  if (ms === null) return fallback(`세션 미상 — ${blankReason ?? 'ui.market_session.v1 없음'}`);
+  if (ms === null) return fallback(`세션 판정 불가 — ${blankReason ?? 'ui.market_session.v1 없음'}`);
   const kr = sessionRow(ms, 'KR');
   const us = sessionRow(ms, 'US');
   if (kr === null || kr.status !== 'READY' || kr.state === null) {
-    return fallback(`세션 미상 — ${kr?.blank_reason ?? ms.blank_reason ?? '국장 세션 없음'}`);
+    return fallback(`세션 판정 불가 — ${kr?.blank_reason ?? ms.blank_reason ?? '국장 세션 없음'}`);
   }
   const usState = us !== null && us.status === 'READY' ? us.state : null;
-  const states = `국장 ${kr.state} · 미장 ${usState ?? '미상'}`;
+  const states = `국장 ${kr.state} · 미장 ${usState ?? reasonText(us?.blank_reason, us && us.status !== 'READY' ? us.status : null)}`;
   const key = Object.hasOwn(KR_STATE_RULE, kr.state) ? KR_STATE_RULE[kr.state] : null;
   if (key) return { key, rule: SESSION_RULES[key], why: states };
   if (kr.state === 'CLOSED' && usState !== null && US_NIGHT_STATES.includes(usState)) {

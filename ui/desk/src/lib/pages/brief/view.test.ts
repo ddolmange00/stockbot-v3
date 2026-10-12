@@ -136,7 +136,7 @@ describe('시장 거르기 — 행의 market 으로만', () => {
     const rows = [ev('a', 'KR'), ev('b', null), ev('c', null), ev('d', 'US')];
     expect(unknownMarketCount(byMarket(rows, 'KR'))).toBe(2);
     expect(unknownMarketCount(byMarket(rows, 'US'))).toBe(2);
-    expect(unknownMarketNote(2)).toBe('시장 미상 2건 — 두 탭 모두에 실림');
+    expect(unknownMarketNote(2)).toBe('시장 값 없는 행 2건 — 두 탭 모두에 실림');
     expect(unknownMarketNote(0)).toBeNull();
   });
 

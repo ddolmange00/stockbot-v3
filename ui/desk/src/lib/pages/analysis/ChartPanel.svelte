@@ -9,6 +9,7 @@
    * 조작은 트레이딩뷰식(2026-10-07 대표님 A안): 도구줄 = 봉 단위 드롭다운 · [지표] 창 · 장외 포함, 차트 왼쪽 위 범례 = 켜진 지표의 이름·인자·값
    * (올리면 숨기기·지우기), 거래량 = 가격 아래 별도 칸.
    */
+  import { NO_REASON, reasonText } from '../../blank';
   import { CHART_TFS, isIntradayTf, type ChartData, type ChartEnvelope, type ChartTf } from '../../data/instrument';
   import { desk, requestInstrument } from '../../data/client.svelte';
   import { appendOlder, sliceOlder } from './chartPages';
@@ -310,7 +311,7 @@
           // 가격 기준(서버 DAT-13 뷰) — 옛 서버면 줄 없음.
           priceBasisLine(data.price_basis),
           data.applied_actions.length
-            ? `수정에 쓴 기업행위 ${data.applied_actions.map((a) => `${a.ex_date ?? '효력일 미상'} ${a.kind}${a.price_factor ? ` ×${a.price_factor}` : ''}`).join(' · ')}`
+            ? `수정에 쓴 기업행위 ${data.applied_actions.map((a) => `${a.ex_date ?? `효력일 — ${NO_REASON}`} ${a.kind}${a.price_factor ? ` ×${a.price_factor}` : ''}`).join(' · ')}`
             : null,
           data.cuts?.length
             ? `가격 단절 ${data.cuts.length}곳(봉 위 '단절' 표식)${data.cuts.length > 5 ? ' · 최근 5곳' : ''} — ${data.cuts.slice(-5).map((c) => `${c.trade_date} ${c.text ?? c.reason}`).join(' · ')}`
@@ -399,7 +400,7 @@
         {#if watchState}
           <span class="dim">{watchState.session ? SESSION_LABEL[watchState.session as Session] : '장 닫힘'} · {VENUE_LABEL[watchState.venue ?? ''] ?? watchState.venue ?? '—'} · {TIER_LABEL[watchState.tier]}</span>
           {#if quote?.price_received_at}<span class="dim">수신 {kstStamp(quote.price_received_at, now.minute)}</span>{/if}
-          {#if watchState.state === 'FAILING'}<span class="warn" use:tip={watchState.detail}>수집 실패 — {watchState.detail ?? '사유 미제공'}</span>{/if}
+          {#if watchState.state === 'FAILING'}<span class="warn" use:tip={watchState.detail}>수집 실패 — {watchState.detail ?? NO_REASON}</span>{/if}
           {#if watchState.state === 'STARTING'}<span class="dim">수집기가 받아 오는 중</span>{/if}
         {:else}
           <span class="dim">{live.watch_blank_reason ?? '실시간 대기'}</span>
@@ -471,7 +472,7 @@
         {#if show.zones && ov?.zones?.runner}<span class="lg">존 — {ov.zones.runner}</span>{/if}
         {#if planZones.some((z) => z.tone !== 'runner') && ov?.zones?.runner}<span class="lg"><i class="box"></i>계획 자리 상자(같은 존 계산)</span>{/if}
         {#if marks.length}<span class="lg">▼ 공시 접수일(같은 날 여럿이면 숫자)</span>{/if}
-        {#if runnerZone && runnerZone.status !== 'READY'}<span class="lg"><StateMark tone="muted" label="러너 지지 존" reason={runnerZone.blank_reason ?? '사유 미상'} text="러너 지지 존 없음" /></span>{/if}
+        {#if runnerZone && runnerZone.status !== 'READY'}<span class="lg"><StateMark tone="muted" label="러너 지지 존" reason={reasonText(runnerZone.blank_reason, runnerZone.status)} text="러너 지지 존 없음" /></span>{/if}
         {#if pendingBreaks}<span class="lg">● 검증 대기 {pendingBreaks}곳(원장이 설명하지 못하는 큰 하루 변동 — 자르지 않고 이어 그림)</span>{/if}
         {#if checkedBreaks}<span class="lg">● 검증됨 {checkedBreaks}곳(표식을 누르면 근거)</span>{/if}
         {#if focus && data.tf === 'D1'}
@@ -481,7 +482,7 @@
           </span>
         {/if}
         {#if show.setups && ov?.setups?.runner_source && ov.setups.runner_source.status !== 'READY'}
-          <span class="lg"><StateMark tone="muted" label="러너 기록" reason={ov.setups.runner_source.blank_reason ?? '사유 미상'} text="셋업의 러너 연결·관문 결과 모름" /></span>
+          <span class="lg"><StateMark tone="muted" label="러너 기록" reason={reasonText(ov.setups.runner_source.blank_reason, ov.setups.runner_source.status)} text="셋업의 러너 연결·관문 결과 없음 — 러너 기록을 읽지 못함" /></span>
         {/if}
         {#if show.setups && ov?.setups?.lake_listing === 'BELOW_LIQUIDITY_FLOOR'}
           <span class="lg" use:tip={say('lakeListingDetail', 'BELOW_LIQUIDITY_FLOOR')}>{say('lakeListing', 'BELOW_LIQUIDITY_FLOOR')}</span>
@@ -491,7 +492,7 @@
         <SourceNote lines={sourceLines} />
       </p>
     {:else}
-      <p class="empty">{data.bars_blank_reason ?? '봉 없음 — 사유 미제공'}</p>
+      <p class="empty">{data.bars_blank_reason ?? `봉 없음 — ${reasonText(data.completeness_blank_reason, data.completeness === 'COMPLETE' ? null : data.completeness)}`}</p>
     {/if}
     {#if data.completeness === 'PARTIAL'}
       <p class="warn">{data.completeness_blank_reason ?? '일봉 색인 준비 중 — 일부 달의 봉이 빠져 있음'}</p>

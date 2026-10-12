@@ -97,6 +97,7 @@ export const PAGES: readonly PageDef[] = [
       { id: 'data', label: '데이터' },
       { id: 'requests', label: '요청·알림' },
       { id: 'logs', label: '로그' },
+      { id: 'gaps', label: '계약 공백' },
     ],
   },
   {

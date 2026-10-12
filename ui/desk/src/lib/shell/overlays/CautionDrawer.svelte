@@ -4,6 +4,7 @@
    * ui.safety.v1 의 alerts · owner_requests · surface_snapshot · 값 미상 원문, ui.health.v1 표면 서버 상태,
    * 변경 스트림 끊김, 조회 실패 관측만 적는다. 조치 요청 상세 모달(P-12)은 단계 6에서 연결한다.
    */
+  import { reasonText } from '../../blank';
   import Term from '../../widgets/Term.svelte';
   import { onMount } from 'svelte';
   import { retryTopic } from '../../data/client.svelte';
@@ -66,7 +67,7 @@
 
   {#if unknown.length}
     <section>
-      <h3>값 미상</h3>
+      <h3>값 없음(서버 null)</h3>
       <ul>
         {#each unknown as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
       </ul>
@@ -142,7 +143,7 @@
         <ul>
           {#each data.owner_requests.items as r, i (`${r.id ?? '#'}:${i}`)}
             <li class="row">
-              <span class="t">{r.title ?? `제목 없음 — ${data.owner_requests.blank_reason ?? '사유 미제공'}`}</span>
+              <span class="t">{r.title ?? `제목 없음 — ${reasonText(data.owner_requests.blank_reason)}`}</span>
               <span class="d">
                 <span class="mono">{r.id ?? 'id 없음'}</span>
                 {#if r.severity}· <span class="mono">{r.severity}</span>{/if}

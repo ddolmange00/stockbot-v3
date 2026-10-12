@@ -3,6 +3,7 @@
    * 사건 하나의 상세(P-06 본문 · 이벤트 탭 오른쪽 칸 공용 — 2026-10-11 대표님 승인 D3): 분류 칩(해석 아님) · 4단 해석(원문 기반 칸만,
    * 빈 칸은 생산자 사유 원문) · 영향 종목 칩(→ P-01) · 반응 · 원문 발췌(접힘) · AI 메모(제목 기반 — 4단 밖). 값은 서버 그대로.
    */
+  import { NO_REASON } from '../../blank';
   import type { EventRow } from '../../data/briefing';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -34,7 +35,7 @@
       <section aria-labelledby="ev-{uid}-steps">
         <h3 id="ev-{uid}-steps">해석 — 원문 기반</h3>
         {#if ev.interpretation === null}
-          <p class="dim">{ev.blank_reason ?? '해석 없음 — 사유 미제공'}</p>
+          <p class="dim">{ev.blank_reason ?? `해석 없음 — ${NO_REASON}`}</p>
         {:else}
           <ol class="steps">
             {#each steps(ev.interpretation, ev.reaction) as s, i (s.label)}
@@ -102,7 +103,7 @@
           <h3 id="ev-{uid}-ai">AI 메모 · 제목 기반</h3>
           {#if ev.ai_note.text}<p class="ai">{ev.ai_note.text}</p>{/if}
           {#if ev.ai_note.kr_impact}<p class="ai">국장 영향 — {ev.ai_note.kr_impact}</p>{/if}
-          <p class="dim">{ev.ai_note.model ?? '모델 미상'}{ev.ai_note.generated_at ? ` · ${kstStamp(ev.ai_note.generated_at, now.ms)}` : ''}</p>
+          <p class="dim">{ev.ai_note.model ?? `모델 — ${NO_REASON}`}{ev.ai_note.generated_at ? ` · ${kstStamp(ev.ai_note.generated_at, now.ms)}` : ''}</p>
         </section>
       {/if}
 </div>

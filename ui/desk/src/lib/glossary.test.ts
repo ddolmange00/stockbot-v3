@@ -11,10 +11,10 @@ describe('term · say', () => {
     expect(say('basis', 'LATEST_COMPLETED_KR_SESSION')).toBe('직전에 끝난 국장 세션');
   });
 
-  it('모르는 코드 = 원문 그대로(known false) — 화면이 "번역 없음" 툴팁을 단다', () => {
+  it('모르는 코드 = 원문 그대로(known false) — 툴팁이 용어집에 아직 없는 코드라고 말한다', () => {
     const t = term('strategy', 'NEW_PLAYBOOK');
     expect(t).toEqual({ text: 'NEW_PLAYBOOK', code: 'NEW_PLAYBOOK', known: false });
-    expect(codeTip(t)).toBe('번역 없음 — 생산자 원 코드 NEW_PLAYBOOK');
+    expect(codeTip(t)).toBe('용어집에 아직 없는 코드 — 생산자 원문 NEW_PLAYBOOK');
     expect(codeTip(term('lane', 'READY'))).toBe('원 코드 READY');
   });
 

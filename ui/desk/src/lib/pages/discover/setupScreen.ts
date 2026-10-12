@@ -6,6 +6,7 @@
 import type { SetupFacet, SetupScreenData, SetupScreenRow } from '../../data/setups';
 import { setupKey } from '../../data/setups';
 import { say, type Domain } from '../../glossary';
+import { reasonText } from '../../blank';
 import { eligibilityText, excludedLabel, gateNote, levelsBlankText, runnerLevels } from '../analysis/setups';
 import type { OverlayContent } from '../../shell/overlay.svelte';
 
@@ -33,7 +34,7 @@ export function summaryLine(d: Pick<SetupScreenData, 'facets'>): string | null {
   const parts = [
     part('원형', d.facets.archetype, 'setupArchetype'),
     part('버킷', d.facets.bucket, 'setupBucket'),
-    d.facets.runner === null ? '러너 — 기록을 읽지 못해 모름' : part('러너', d.facets.runner, 'setupRunner'),
+    d.facets.runner === null ? '러너 — 러너 기록을 읽지 못해 건수 없음' : part('러너', d.facets.runner, 'setupRunner'),
   ].filter((p): p is string => p !== null);
   return parts.length ? parts.join(' / ') : null;
 }
@@ -44,11 +45,11 @@ export function filterOptions(d: Pick<SetupScreenData, 'facets'>, key: FilterKey
   return d.facets[key].map((f) => ({ value: f.value, label: `${say(domain, f.value, f.value)}${countOf(f)}` }));
 }
 
-/** 러너 기록을 못 읽었으면 그 한 줄(러너 칸·러너 facets 가 '모름'인 까닭) — 읽었거나 옛 서버면 null. */
+/** 러너 기록을 못 읽었으면 그 한 줄(러너 칸·러너 facets 가 빈 까닭) — 읽었거나 옛 서버면 null. */
 export function runnerSourceLine(d: Pick<SetupScreenData, 'source'>): string | null {
   const r = d.source.runner_source;
   if (!r || r.status === 'READY') return null;
-  return `러너 기록 ${say('status', r.status, r.status)} — ${r.blank_reason ?? '사유 미제공'} · 러너 칸은 모름`;
+  return `러너 기록 ${say('status', r.status, r.status)} — ${reasonText(r.blank_reason, r.status)} · 러너 칸은 이 사유로 비어 있음`;
 }
 
 /** 걸린 거름을 사람 말로 — 0행일 때 "무엇 때문에 없는지". 하나도 없으면 null. */

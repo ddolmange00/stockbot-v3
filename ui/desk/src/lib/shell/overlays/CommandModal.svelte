@@ -17,6 +17,7 @@
     type Receipt,
     type ScopeKey,
   } from '../../data/commands';
+  import { reasonText } from '../../blank';
   import { COMMAND_EFFECT, say } from '../../glossary';
   import CommandReceipt from '../CommandReceipt.svelte';
   import Modal from '../Modal.svelte';
@@ -62,13 +63,13 @@
   const allowed = $derived(liveRow?.allowed === true && token !== null && opened.target !== null && sendRevision !== null);
   const why = $derived(
     liveRow && !liveRow.allowed
-      ? `${say('commandBlock', liveRow.block, '보낼 수 없음')} — ${liveRow.blank_reason ?? '사유 미제공'}`
+      ? `${say('commandBlock', liveRow.block, '보낼 수 없음')} — ${reasonText(liveRow.blank_reason)}`
       : commandDesk.state.kind === 'off'
         ? commandDesk.state.reason
         : live && !live.configured
           ? (live.blank_reason ?? '운영 명령 통로 미설정')
           : sendRevision === null
-            ? (liveScope?.revision_blank_reason ?? '현재 revision 을 모름 — 보내지 않음')
+            ? `현재 revision 값 없음 — ${reasonText(liveScope?.revision_blank_reason)} — 보내지 않음`
             : null,
   );
   const reasonOk = $derived(reason.trim().length > 0 && reason.trim().length <= reasonMax);
@@ -163,7 +164,7 @@
         <dt>현재 revision</dt>
         <dd>
           <span class="mono">{opened.revision ?? '—'}</span>
-          {#if opened.revision === null && protective}<span class="warn"> · 모름({liveScope?.revision_blank_reason ?? '사유 미제공'}) — 보호 명령이라 0 을 싣고 보낸다: 원장이 실제 revision 과의 차이를 기록</span>{/if}
+          {#if opened.revision === null && protective}<span class="warn"> · 값 없음({reasonText(liveScope?.revision_blank_reason)}) — 보호 명령이라 0 을 싣고 보낸다: 원장이 실제 revision 과의 차이를 기록</span>{/if}
           {#if liveScope && liveScope.revision !== opened.revision}<span class="warn"> · 연 뒤 바뀜: 지금 {liveScope.revision ?? '—'} {protective ? '(보호 명령은 통과하고 원장에 기록)' : '(위험을 늘리는 명령은 거부됨 — 닫고 다시 열기)'}</span>{/if}
         </dd>
       </div>
@@ -188,11 +189,11 @@
       <p class="why">보내지 않음(서버가 보내기 전에 거절) — <span class="mono">{refused.code}</span> {refused.message} (HTTP {refused.status})</p>
     {/if}
     {#if unknown === 'checking'}
-      <p class="why">결과 모름 — 영수증 확인 중(명령 id <span class="mono">{commandId}</span>){#if lastError} · 마지막 오류 <span class="mono">{lastError.code}</span> {lastError.message}{/if}</p>
+      <p class="why">결과 미확정 — 영수증 확인 중(명령 id <span class="mono">{commandId}</span>){#if lastError} · 마지막 오류 <span class="mono">{lastError.code}</span> {lastError.message}{/if}</p>
     {:else if unknown === 'unavailable'}
-      <p class="why">결과 모름 — 영수증 확인 불가. 명령이 원장에 들어갔을 수 있다 · P-10 명령 기록에서 id <span class="mono">{commandId}</span> 로 확인{#if lastError} · 마지막 오류 <span class="mono">{lastError.code}</span> {lastError.message}{/if}</p>
+      <p class="why">결과 미확정 — 영수증 확인 불가. 명령이 원장에 들어갔을 수 있다 · P-10 명령 기록에서 id <span class="mono">{commandId}</span> 로 확인{#if lastError} · 마지막 오류 <span class="mono">{lastError.code}</span> {lastError.message}{/if}</p>
     {:else if unknown === 'absent'}
-      <p class="why">결과 모름 — 기록 없음(표면 재기동 뒤일 수 있음): 서버의 사유 기록·원장 어디에도 id <span class="mono">{commandId}</span> 가 없다 · P-10 명령 기록에서 다시 확인</p>
+      <p class="why">결과 미확정 — 기록 없음(표면 재기동 뒤일 수 있음): 서버의 사유 기록·원장 어디에도 id <span class="mono">{commandId}</span> 가 없다 · P-10 명령 기록에서 다시 확인</p>
     {/if}
     {#if receipt}<CommandReceipt {receipt} />{/if}
   {/if}

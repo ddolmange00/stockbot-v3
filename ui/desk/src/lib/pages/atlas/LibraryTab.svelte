@@ -4,6 +4,7 @@
    * 리포트 목록(종목 리포트 · 전략 자료 · 미분류) · 받은 편지함 대기 수 · 리서치 라운지(로컬 모델 요약 — 원문 발췌는 싣지 않는다).
    * 행 클릭 = P-13. [PDF 업로드]는 쓰기라 비활성 — §22 운영 명령 어휘(제동·해제)에 업로드가 없고 Rust 쓰기 경로도 없다.
    */
+  import { NO_REASON, reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -35,10 +36,10 @@
         <p class="lead">
           자료 <b class="tnum">{d.count.toLocaleString('ko-KR')}</b>건 ·
           {#each Object.entries(d.counts) as [k, n], i (k)}{i ? ' · ' : ''}{say('docKind', k)} {n}{/each}
-          · 받은 편지함 대기 <span use:tip={d.inbox.blank_reason ?? `폴더 ${d.inbox.path}`}>{d.inbox.pending ?? '모름'}</span>
+          · 받은 편지함 대기 <span use:tip={d.inbox.blank_reason ?? `폴더 ${d.inbox.path}`}>{d.inbox.pending ?? reasonText(d.inbox.blank_reason)}</span>
         </p>
         <!-- 증권사·목표가가 없는 자료가 많아(기술신용평가 보고서 등) 행마다 '미상'을 되풀이하지 않고 여기서 한 번 센다. -->
-        {#if noBroker || noTarget}<p class="muted">증권사 미상 {noBroker}건 · 목표가 없음 {noTarget}건 — 행에는 있는 값만</p>{/if}
+        {#if noBroker || noTarget}<p class="muted">증권사 값 없음 {noBroker}건 · 목표가 없음 {noTarget}건 — 행에는 있는 값만</p>{/if}
         <button type="button" class="upload" aria-disabled="true" use:tip={'업로드 쓰기 경로 없음 — 운영 명령은 제동·해제뿐. 받은 편지함 폴더(data/inbox/reports)에 PDF 를 넣으면 리포트 처리 생산자가 돌 때 처리(대기 수 = 받은 편지함 대기)'}>PDF 업로드</button>
       </div>
       <div class="filters" role="group" aria-label="종류">
@@ -73,7 +74,7 @@
           </li>
         {/each}
       </ul>
-      {#each d.cuts as c (c.list)}<p class="muted">전체 {c.total_count ?? '미상'} 중 {c.shown}건 — 응답 상한으로 잘림</p>{/each}
+      {#each d.cuts as c (c.list)}<p class="muted">전체 {c.total_count ?? `(${NO_REASON})`} 중 {c.shown}건 — 응답 상한으로 잘림</p>{/each}
       {#if d.broken.length}
         <section aria-label="읽지 못한 기록">
           <p class="k">읽지 못한 기록 {d.broken.length}건 — 목록에서 뺌(업로드는 남아 있을 수 있음)</p>

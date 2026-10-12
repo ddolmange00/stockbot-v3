@@ -6,6 +6,7 @@
    */
   import { commandDesk } from '../data/commands.svelte';
   import { scopeOf, type CommandKind, type ScopeKey } from '../data/commands';
+  import { reasonText } from '../blank';
   import { COMMAND_EFFECT, say } from '../glossary';
   import LoadingNote from '../widgets/state/LoadingNote.svelte';
   import Mark from '../widgets/state/Mark.svelte';
@@ -26,7 +27,7 @@
     if (!s) return [];
     const out: Item[] = [];
     for (const c of s.commands) {
-      const why = c.allowed ? null : `${say('commandBlock', c.block, '보낼 수 없음')} — ${c.blank_reason ?? '사유 미제공'}`;
+      const why = c.allowed ? null : `${say('commandBlock', c.block, '보낼 수 없음')} — ${reasonText(c.blank_reason)}`;
       // 순서는 서버 순서(일시정지 · 재개 · 킬 켜기 · 킬 해제 · 대사 — 대표님 짝이 나란히).
       out.push({ key: c.kind, kind: c.kind, allowed: c.allowed && cs.kind === 'ready', why, notice: c.notice });
     }

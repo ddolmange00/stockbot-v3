@@ -42,9 +42,9 @@ describe('요약 · 거름', () => {
   it('미장 견본 = 0행 · 요약 없음 · gap 사유', () => {
     const us = parseSetupScreen(fixtureSetups('a', { kind: 'setups', market: 'US', ...NO_FILTERS })).data;
     expect(us.rows).toEqual([]);
-    // 러너 facet 이 null(기록 못 읽음) — 요약은 '모름'이라고 말하고, 러너 기록 줄이 사유를 낸다(F1)
-    expect(summaryLine(us)).toBe('러너 — 기록을 읽지 못해 모름');
-    expect(runnerSourceLine(us)).toBe('러너 기록 준비 안 됨 — runtime.sqlite 를 열지 못함 · 러너 칸은 모름');
+    // 러너 facet 이 null(기록 못 읽음) — 요약은 건수가 없는 까닭을, 러너 기록 줄이 사유를 낸다(F1)
+    expect(summaryLine(us)).toBe('러너 — 러너 기록을 읽지 못해 건수 없음');
+    expect(runnerSourceLine(us)).toBe('러너 기록 준비 안 됨 — runtime.sqlite 를 열지 못함 · 러너 칸은 이 사유로 비어 있음');
     expect(runnerSourceLine(kr())).toBeNull();
     expect(us.gaps[0].reason).toContain('미장 셋업 스캔 실행 없음');
   });

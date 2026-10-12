@@ -458,7 +458,12 @@ export interface ScenarioRequest {
   } | null;
   detectors: DetectorFacts[];
   scenario: {
+    /** `RUNNER_SCENARIO`(러너가 만든 시나리오, G-01 eeb14c02) · 그 밖 = 요청 때 S04 규칙으로 계산한 분석용. */
     kind: string;
+    /** 러너 시나리오만 — 그 후보의 패키지·셋업 범위(`D1_SETUP_<셋업>_<T>`). 옛 서버·분석용이면 null. */
+    strategy_id: string | null;
+    strategy_version: string | null;
+    structural_scope: string | null;
     wait_label: string | null;
     entry: string;
     entry_distance_bp: number | null;
@@ -596,6 +601,9 @@ export function parseScenarioRequest(value: unknown, path: string): ScenarioRequ
       const tp = obj(has(s, 'take_profit', sp), `${sp}.take_profit`);
       return {
         kind: str(has(s, 'kind', sp), `${sp}.kind`),
+        strategy_id: strOrNull(opt(s, 'strategy_id'), `${sp}.strategy_id`),
+        strategy_version: strOrNull(opt(s, 'strategy_version'), `${sp}.strategy_version`),
+        structural_scope: strOrNull(opt(s, 'structural_scope'), `${sp}.structural_scope`),
         wait_label: strOrNull(has(s, 'wait_label', sp), `${sp}.wait_label`),
         entry: str(has(s, 'entry', sp), `${sp}.entry`),
         entry_distance_bp: signedIntOrNull(has(s, 'entry_distance_bp', sp), `${sp}.entry_distance_bp`),

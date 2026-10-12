@@ -270,8 +270,8 @@ describe('ui.event_radar.v1', () => {
     expect(kr.map((e) => e.id)).toEqual(ids);
     expect(us.map((e) => e.id)).toEqual(ids);
     expect(kr.filter((e) => e.market === null).map((e) => e.id)).toEqual(['FIGURE:p-high', 'FIGURE:p-medium']);
-    expect(unknownMarketNote(unknownMarketCount(kr))).toBe('시장 미상 2건 — 두 탭 모두에 실림');
-    expect(unknownMarketNote(unknownMarketCount(us))).toBe('시장 미상 2건 — 두 탭 모두에 실림');
+    expect(unknownMarketNote(unknownMarketCount(kr))).toBe('시장 값 없는 행 2건 — 두 탭 모두에 실림');
+    expect(unknownMarketNote(unknownMarketCount(us))).toBe('시장 값 없는 행 2건 — 두 탭 모두에 실림');
   });
 
   it('top5 에 items 에 없는 id 가 오면 계약 불일치', () => {

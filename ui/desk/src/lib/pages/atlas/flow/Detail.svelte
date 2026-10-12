@@ -5,6 +5,7 @@
    * (시장구분·업종·세부 업종·섹터 ETF·시총·연결·연계 자산·봇이 아는 것·[빠른 보기][관계망에서 보기][종목분석]).
    * 상대선(120세션)·지수 시계열은 §21.3 생산자 뒤 — 계약 공백.
    */
+  import { NO_REASON, reasonText } from '../../../blank';
   import { requestRelations } from '../../../data/client.svelte';
   import type { AtlasMarket, MarketMapData, RelationshipGraphData, SectorGraphData } from '../../../data/atlas';
   import { describeError, type RelationsOutcome } from '../../../data/protocol';
@@ -121,6 +122,13 @@
 
   const item = $derived<FlowItem | null>(target.item ?? (row ? (view.items.find((x) => x.code === row.code) ?? null) : null));
   const sectorName = (id: string) => doc.sectors.find((s) => s.id === id)?.name ?? id;
+  /** 연계 자산 끝(서버 LinkEnd)의 시장 결측 사유 — connected() 가 옮기지 않는 blank_reason 을 원 링크에서 찾는다. */
+  const endReason = (relationId: string, code: string): string | null => {
+    const l = map?.links.find((x) => x.relation_id === relationId);
+    return (l ? (l.a.code === code ? l.a : l.b).blank_reason : null) ?? null;
+  };
+  /** 문서 전체가 준비 안 됐을 때만 문서 사유·상태를 칸 사유로 쓴다. */
+  const docReason = () => reasonText(doc.status === 'READY' ? null : doc.blank_reason, doc.status === 'READY' ? null : doc.status);
 </script>
 
 <section class="detail" aria-label="선택 상세">
@@ -128,13 +136,13 @@
     <h2>{title}</h2>
     <span class="meta">
       {#if row}
-        <span class="mono">{row.code}</span> · {WORD[doc.market]} · 시총 {mcapText(row.mcap, doc.mcap_unit) ?? '없음'} · {doc.fields[row.field]?.name ?? '분야 없음'}
+        <span class="mono">{row.code}</span> · {WORD[doc.market]} · 시총 {mcapText(row.mcap, doc.mcap_unit) ?? NO_REASON} · {doc.fields[row.field]?.name ?? '분야 없음'}
       {:else if target.field !== null}
-        분야 · {doc.fields[target.field]?.count.toLocaleString('ko-KR')}종목 · 시총 합 {mcapText(doc.fields[target.field]?.mcap_sum ?? null, doc.mcap_unit) ?? '없음'}
+        분야 · {doc.fields[target.field]?.count.toLocaleString('ko-KR')}종목 · 시총 합 {mcapText(doc.fields[target.field]?.mcap_sum ?? null, doc.mcap_unit) ?? NO_REASON}
       {:else if target.sector !== null}
         섹터 · 분야 {doc.sectors.find((s) => s.id === target.sector)?.fields} · {doc.sectors.find((s) => s.id === target.sector)?.count.toLocaleString('ko-KR')}종목
       {:else}
-        기준 종목 {doc.benchmark?.name ?? doc.benchmark?.instrument_id ?? '없음'} · 기준일 {doc.as_of ?? '없음'}
+        기준 종목 {doc.benchmark?.name ?? doc.benchmark?.instrument_id ?? (doc.benchmark?.blank_reason ?? docReason())} · 기준일 {doc.as_of ?? docReason()}
       {/if}
     </span>
   </div>
@@ -152,7 +160,7 @@
                 <span class="bar tone-bg-{tone(r.value)}" style:left="{Math.min(pct(0), pct(r.value))}%" style:width="{Math.max(0.6, Math.abs(pct(r.value) - pct(0)))}%"></span>
               {/if}
             </span>
-            <span class="wv tnum tone-{tone(r.value)}" use:tip={r.blank}>{pctText(r.value, i === 0 ? '%' : '%p') ?? '없음'}</span>
+            <span class="wv tnum tone-{tone(r.value)}" use:tip={r.blank}>{pctText(r.value, i === 0 ? '%' : '%p') ?? reasonText(r.blank)}</span>
           </div>
         {/each}
         <div class="wrow total">
@@ -161,7 +169,7 @@
             <span class="zero" style:left="50%"></span>
             {#if dec.total.value !== null}<span class="bar total-bar" style:left="{Math.min(pct(0), pct(dec.total.value))}%" style:width="{Math.max(0.6, Math.abs(pct(dec.total.value) - pct(0)))}%"></span>{/if}
           </span>
-          <span class="wv tnum tone-{tone(dec.total.value)}" use:tip={dec.total.blank}>{pctText(dec.total.value) ?? '없음'}</span>
+          <span class="wv tnum tone-{tone(dec.total.value)}" use:tip={dec.total.blank}>{pctText(dec.total.value) ?? reasonText(dec.total.blank)}</span>
         </div>
       </div>
       <p class="note">위 조각은 서버가 낸 값 그대로다(각 조각은 반올림 전 값끼리 뺀 차). 마지막 줄은 대상 자신의 {window}세션 수익률(서버 값) — 화면이 더하지 않는다.</p>
@@ -176,13 +184,13 @@
         {@const words = axisWords(axes)}
         <dl class="facts">
           {#if axes.rot}<dt>시점</dt><dd class="tnum">{axes.rot.dates[Math.round(axes.rot.t)] ?? ''}</dd>{/if}
-          <dt>{words.x}{axes.rot ? '(100 기준)' : ' 부모 대비'}</dt><dd class="tnum tone-{tone(c.x)}" use:tip={coordBlank(item, axes, 'x')}>{coordText(c.x, axes) ?? (coordBlank(item, axes, 'x') ?? '없음')}</dd>
-          <dt>{words.y}{axes.rot ? '(100 기준)' : ' 부모 대비'}</dt><dd class="tnum tone-{tone(c.y)}" use:tip={coordBlank(item, axes, 'y')}>{coordText(c.y, axes) ?? (coordBlank(item, axes, 'y') ?? '없음')}</dd>
+          <dt>{words.x}{axes.rot ? '(100 기준)' : ' 부모 대비'}</dt><dd class="tnum tone-{tone(c.x)}" use:tip={coordBlank(item, axes, 'x')}>{coordText(c.x, axes) ?? (coordBlank(item, axes, 'x') ?? NO_REASON)}</dd>
+          <dt>{words.y}{axes.rot ? '(100 기준)' : ' 부모 대비'}</dt><dd class="tnum tone-{tone(c.y)}" use:tip={coordBlank(item, axes, 'y')}>{coordText(c.y, axes) ?? (coordBlank(item, axes, 'y') ?? NO_REASON)}</dd>
           {#each item.windows as w (w.window)}
             {#if w.rank}<dt>{w.window}세션 부모 안 순위</dt><dd class="tnum">{w.rank.rank} / {w.rank.of}</dd>{/if}
           {/each}
           <dt>부모 안 비중</dt>
-          <dd>{#if item.shareBp !== null}<span class="tnum">{shareText(item.shareBp)}</span>{:else}<span class="dim">{item.shareBlank ?? '없음'}</span>{/if}</dd>
+          <dd>{#if item.shareBp !== null}<span class="tnum">{shareText(item.shareBp)}</span>{:else}<span class="dim">{item.shareBlank ?? NO_REASON}</span>{/if}</dd>
           <dt>사분면</dt><dd>{q ? `${quadrantWords(q, axes).name} — ${quadrantWords(q, axes).sub}${n !== null ? ` · ${n}거래일째` : ''}` : axes.rot ? '그 세션 서버 사분면 없음' : '두 창 값이 다 있어야 정해진다'}</dd>
           {#if item.spans.length}<dt>섹터 ETF 로 걸친 섹터</dt><dd>{item.spans.map(sectorName).join(' · ')}</dd>{/if}
         </dl>
@@ -217,7 +225,7 @@
             <dt>시장구분</dt><dd>{n.board}</dd>
             <dt>업종</dt><dd>{groupLabel(map.sectors[n.sector])}{map.sectors[n.sector].connects ? '' : ' — 잇지 않음'}</dd>
             {#if map.market === 'US'}
-              <dt>세부 업종</dt><dd>{n.industry !== null ? groupLabel(map.industries[n.industry]) : '없음'}</dd>
+              <dt>세부 업종</dt><dd>{n.industry !== null ? groupLabel(map.industries[n.industry]) : (map.industries_blank_reason ?? NO_REASON)}</dd>
               <dt>섹터 ETF</dt><dd>{n.fund !== null ? `${map.funds[n.fund].code} · ${map.funds[n.fund].name ?? ''}` : '편입 없음'}</dd>
             {/if}
             <dt>시총</dt><dd class="tnum">{mcapText(n.mcap, map.mcap_unit) ?? '없음(생산자 값 없음)'}</dd>
@@ -237,7 +245,7 @@
             {/each}
           </ul>
           {#each conn.external as x (x.relation_id)}
-            <p class="ext">연계 자산 · {x.label ?? x.relation_id} → {x.market ? WORD[x.market as AtlasMarket] : '시장 미상'} {x.code}</p>
+            <p class="ext">연계 자산 · {x.label ?? x.relation_id} → {x.market ? WORD[x.market as AtlasMarket] : `시장 — ${reasonText(endReason(x.relation_id, x.code))}`} {x.code}</p>
           {/each}
           <p class="k">봇이 아는 것</p>
           <ul class="bot">

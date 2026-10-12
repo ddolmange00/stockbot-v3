@@ -66,7 +66,7 @@
             </button>
           </li>
         {:else}
-          <li class="dim">{unread ? '알 수 없음 — 러너 기록을 읽지 못함' : '시나리오 없는 열린 후보·최근 종결 없음'}</li>
+          <li class="dim">{unread ? '러너 기록을 읽지 못함' : '시나리오 없는 열린 후보·최근 종결 없음'}</li>
         {/each}
       </ul>
       {#if b.closed_total_count > b.closed.length}<p class="dim">종결 {b.closed_total_count}건 중 최근 {b.closed.length}건</p>{/if}
@@ -81,7 +81,7 @@
             <span class="dim"><Term domain="dataQuality" code={r.data_quality} />{r.missing_condition ? ` · 빠진 조건 ${r.missing_condition}` : ''}</span>
           </li>
         {:else}
-          <li class="dim">{unread ? '알 수 없음 — 러너 기록을 읽지 못함' : '미진입 기록 없음'}</li>
+          <li class="dim">{unread ? '러너 기록을 읽지 못함' : '미진입 기록 없음'}</li>
         {/each}
       </ul>
       {#if b.no_trades_total_count > b.no_trades.length}<p class="dim">{b.no_trades_total_count}건 중 최근 {b.no_trades.length}건</p>{/if}
@@ -100,7 +100,7 @@
             {/if}
           </li>
         {:else}
-          <li class="dim">{unread ? '알 수 없음 — 러너 기록을 읽지 못함' : '러너가 찍은 전이 없음'}</li>
+          <li class="dim">{unread ? '러너 기록을 읽지 못함' : '러너가 찍은 전이 없음'}</li>
         {/each}
       </ol>
     </Section>

@@ -1086,7 +1086,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     OUTBOX_BACKPRESSURE: '주문 출구 여유 없음',
     VI_ACTIVE: 'VI 발동 중',
     VI_RESUME_HOLD: 'VI 해제 직후 대기',
-    VI_UNKNOWN: 'VI 상태 모름',
+    VI_UNKNOWN: 'VI 상태 판정 불가 — 러너가 VI 신호를 관측하지 못함',
     SAFETY_DENY: '안전 거부',
     CAPITAL_DENY: '자본 거부',
     MARKET_MISMATCH: '시장 불일치',
@@ -1151,7 +1151,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SUBMITTING: '제출 중',
     BROKER_ACK: '브로커 접수',
     PARTIAL: '부분',
-    UNKNOWN: '모름',
+    UNKNOWN: '주문 결과 미확정 — 브로커 대조(복구) 대기',
     RECOVERY_LOCK: '복구 잠금',
     HARD_RESERVED: '확정 예약',
     CONDITIONAL_CLAIM: '조건부 청구',
@@ -1415,7 +1415,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   capital: {
     OK: '정상',
     INCOMPLETE: '구성 값 부족',
-    USD_CASH_UNKNOWN: 'USD 예수금 모름',
+    USD_CASH_UNKNOWN: 'USD 예수금 판정 불가 — 계좌 응답에 USD 예수금이 없음',
     FX_UNUSABLE: '환율 사용 불가',
     MARKET_CLOSED_CLOSE: '휴장 중 종가',
     STALE: '낡음',
@@ -1706,7 +1706,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     roe_missing: 'ROE 없음',
     insufficient_families: '팩터군 부족',
     sec_facts_missing: 'SEC 재무 없음',
-    financials_filed_date_unknown: '재무 공시일 미상',
+    financials_filed_date_unknown: '재무 공시일 기록 없음',
     momentum_window_unusable: '모멘텀 창 사용 불가',
     annual_period_unavailable: '연간 기간 없음',
     sector_blank: '섹터 없음',
@@ -1824,7 +1824,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     APPLIED: '완료',
     REJECTED: '거부',
     FAILED: '전달 실패',
-    UNKNOWN: '결과 모름',
+    UNKNOWN: '결과 미확정 — 서버 영수증을 받지 못함',
   },
   commandBlock: {
     NOT_RUNNING: '플랫폼 멈춤',
@@ -2009,7 +2009,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   cohort: {
     SWING: '스윙',
     ACCUMULATE: '적립',
-    UNKNOWN: '슬리브 미상',
+    UNKNOWN: '슬리브 기록 없는 로트',
     ALL: '전체',
   },
   /** STRATEGY §11 측정 라벨 — 판정이 아니라 표본 크기 표시. */
@@ -2478,6 +2478,14 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   scenarioVerdict: {
     SCENARIO_BUILT: '시나리오 성립',
+    // G-01(eeb14c02) — 러너가 만든 시나리오를 그대로 투영, 셋업 패키지는 화면이 다시 계산하지 않음. 사유는 서버 reason 을 뒤에 붙인다.
+    RUNNER_SCENARIO: '러너가 만든 시나리오',
+    SCENARIO_NOT_RECOMPUTED: '셋업 패키지는 화면에서 다시 계산하지 않음 — 러너 기록을 봄',
+    RUNNER_NOT_READY: '러너 기록을 읽지 못함',
+    NOT_TRACKED: '이 종목은 러너가 추적하지 않음',
+    RUNNER_OBSERVING: '발굴됨 · 시나리오 대기',
+    RUNNER_CLOSED: '닫힘',
+    NO_RUNNER_CANDIDATE: '러너 후보 없음',
     NO_LIVE_DETECTION: '최근 돌파 검출 없음',
     STALE_BREAKOUT: '돌파가 이미 진행됨',
     ENTRY_UNREACHABLE: '트리거가 도달 범위 밖',
@@ -2489,7 +2497,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NO_SCENARIO_PACKAGE: '시나리오 규칙 패키지 없음',
     HISTORY_UNREADABLE: '일봉 이력을 읽지 못함',
     KERNEL_REFUSED: '계산 커널 거부',
-    CALENDAR_UNKNOWN: '거래일 달력 모름',
+    CALENDAR_UNKNOWN: '거래일 달력 판정 불가 — 달력이 그 날을 싣지 않음',
     DEGENERATE_STOP: '손절가 성립 안 함',
     DEGENERATE_ENTRY: '진입가 성립 안 함',
     NOT_POSITIVE: '가격이 양수가 아님',
@@ -2605,7 +2613,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     BREAKEVEN_STOP: 'TP1 뒤 본전 손절',
     TRAIL_STOP: '추적 손절',
     PROFIT_STOP: '평단 위로 올린 손절선 익절',
-    STOP_UNCLASSIFIED: '손절(손절값 미상)',
+    STOP_UNCLASSIFIED: '손절(손절값 기록 없음)',
     PROTECTION_FALLBACK: '보호 기한 청산',
     ADVERSE_DISCLOSURE: '악재 공시 청산',
     GIVEBACK: '수익 반납 청산',
@@ -2621,7 +2629,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     TIME_STOP: '시간 손절',
     HOLDING_LIMIT: '보유 한도 청산',
     HUMAN: '수동 청산',
-    UNKNOWN: '청산 사유 미상',
+    UNKNOWN: '청산 사유 기록 없음',
   },
   exitFamily: {
     STOP: '손절류',
@@ -2629,7 +2637,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SIGNAL: '신호',
     TIME: '시간',
     HUMAN: '수동',
-    UNKNOWN: '미상',
+    UNKNOWN: '청산 계열 기록 없음',
   },
   /** 판정표 review_verdict.v1 의 행 이름(배지) — 문장은 서버 `text`. */
   verdict: {
@@ -2671,7 +2679,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     DETECTOR: '검출기',
     DISCOVERY_AXIS: '발견 축',
     SETUP: '셋업',
-    UNKNOWN: '경로 미상',
+    UNKNOWN: '진입 경로 기록 없음',
   },
   pathBasis: {
     RECOMPUTED_D1: '발견일 일봉으로 검출 함수 재계산',
@@ -2934,7 +2942,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     MATCHED: '일치',
     LAGGING: '반영 지연',
     DIVERGED_KNOWN: '불일치(원인 앎)',
-    DIVERGED_UNKNOWN: '불일치(원인 모름)',
+    DIVERGED_UNKNOWN: '불일치(원인 코드 없음)',
     RECOVERING: '복구 중',
     MANUAL_INTERVENTION_REQUIRED: '운영자 확인 필요',
   },
@@ -2992,6 +3000,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     X_MODEL: '무효화 모델(X·H)',
     STARTER_LADDER: '스타터 + 사다리',
     ONE_TRANCHE: '1트랜치',
+    SETUP_LADDER: '셋업 분할매수(러너 계획)',
   },
   /** §4-1 무효화 모델의 규칙·청산 갈래·약화 기록(서버 `invalidation_model`) — 문장은 서버 것, 여기는 이름표만. */
   planInvalidation: {
@@ -3133,5 +3142,5 @@ export const REPORT_KEY_LABELS: Readonly<Record<string, string>> = DICT.reportKe
 /** 원 코드 툴팁 — 번역된 글자에는 "원 코드 X", 번역이 없으면 "번역 없음 — 생산자 원 코드". */
 export function codeTip(t: Term | null): string | null {
   if (t === null) return null;
-  return t.known ? `원 코드 ${t.code}` : `번역 없음 — 생산자 원 코드 ${t.code}`;
+  return t.known ? `원 코드 ${t.code}` : `용어집에 아직 없는 코드 — 생산자 원문 ${t.code}`;
 }

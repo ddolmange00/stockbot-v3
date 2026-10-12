@@ -8,7 +8,9 @@
    * 세션 칸은 가장 긴 짧은 이름 짝("국장 시가호가 · 미장 종가호가")만큼 폭을 잡아 둔다 — 골격 → 글자로 바뀔 때 같은 줄의
    * 기준일·기준·as-of 가 가로로 밀리지 않게(2026-10-11 perf-gate 1440 layout_shift, dy 0).
    */
+  import { NO_REASON, reasonText } from '../../blank';
   import { desk, retryTopic } from '../../data/client.svelte';
+  import { sessionRow } from '../../data/marketSession';
   import { currentError, describeError } from '../../data/protocol';
   import { ago, kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -22,6 +24,14 @@
   const session = $derived.by(() => {
     const d = marketSession.env?.data;
     return d ? sessionView(d, now.ms) : null;
+  });
+
+  /** 두 시장 세션 칩이 다 비었을 때의 원인 — 서버 사유(전체 → 국장 → 미장), 없으면 국장 상태 코드. */
+  const sessionBlank = $derived.by(() => {
+    const d = marketSession.env?.data;
+    if (!d) return NO_REASON;
+    const kr = sessionRow(d, 'KR');
+    return reasonText(d.blank_reason ?? kr?.blank_reason ?? sessionRow(d, 'US')?.blank_reason ?? null, kr && kr.status !== 'READY' ? kr.status : null);
   });
 
   const briefing = $derived(desk.briefing);
@@ -39,14 +49,14 @@
     {#if session === null}
       {#if marketSession.kind === 'error'}<span class="dim">세션 — 조회 실패</span>{:else}<Skeleton width="120px" height="12px" />{/if}
     {:else if session.kr === null}
-      <span class="dim">세션 미상</span>
+      <span class="dim">세션 — {sessionBlank}</span>
     {:else}
       국장 {session.kr} · 미장 {session.us}
     {/if}
   </span>
   {#if header}
     <span class="it tnum">기준일 {header.session_date ?? '—'}</span>
-    <span class="it" use:tip={header.basis ? `원 코드 ${header.basis}` : null}>{say('basis', header.basis, '기준 미상')}</span>
+    <span class="it" use:tip={header.basis ? `원 코드 ${header.basis}` : null}>{say('basis', header.basis, header.basis ?? `기준 — ${reasonText(header.blank_reason)}`)}</span>
     <span class="it tnum" use:tip={header.export_as_of ? `export 시각 ${kstStamp(header.export_as_of, now.ms)}` : null}>
       {header.export_as_of ? `as-of ${kstStamp(header.export_as_of, now.ms)} (${ago(header.export_as_of, now.ms)})` : 'as-of —'}
     </span>
@@ -54,7 +64,7 @@
       <span class="it"><Mark tone="warn" text="이전 원천 {header.stale_sources.length}" reason="기준일보다 이전 원천 {header.stale_sources.length} — {staleTip}" /></span>
     {/if}
     {#if header.status === 'UNAVAILABLE' || header.blank_reason}
-      <span class="it"><Mark tone="warn" reason="{say('status', header.status, '상태 미상')}{header.blank_reason ? ` — ${header.blank_reason}` : ''}" /></span>
+      <span class="it"><Mark tone="warn" reason={header.status ? `${say('status', header.status, header.status)}${header.blank_reason ? ` — ${header.blank_reason}` : ''}` : reasonText(header.blank_reason)} /></span>
     {/if}
     {#if headerDefects.length}
       <span class="it"><Mark tone="crit" reason="머리줄 형식 결함 {headerDefects.length}건 — {headerDefects.map((d) => d.reason).join(' · ')}" /></span>

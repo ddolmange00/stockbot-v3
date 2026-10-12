@@ -6,6 +6,7 @@
    * + 명령 기록(이 세션의 영수증 + 서버 원장 최신 20).
    */
   import { orderCapabilityNote } from '../orderCapability';
+  import { NO_REASON, reasonText } from '../../blank';
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
   import Term from '../../widgets/Term.svelte';
   import { ago, kstStamp, seconds } from '../../format';
@@ -50,19 +51,21 @@
     return (['KR', 'US'] as const).map((m) => sessionLine(m, sessionRow(ms, m), now.ms));
   });
 
-  function yesNo(v: boolean | null, yes: string, no: string): string {
-    return v === null ? '미상' : v ? yes : no;
+  /** null 이면 '값 없음' + 서버 사유 — `beside` = 같은 줄이 그 사유를 바로 뒤에 이미 적는다(되풀이하지 않음). */
+  function yesNo(v: boolean | null, yes: string, no: string, reason: string | null = null, beside = false): string {
+    if (v !== null) return v ? yes : no;
+    return beside && reason ? '값 없음' : `값 없음 — ${reasonText(reason)}`;
   }
 
   const MARKET_WORD: Record<string, string> = { KR: '국장', US: '미장' };
   /** 실행 장소 말(서버 venue_kind) — Shadow 계좌는 붙이지 않는다. */
-  const VENUE_WORD: Record<string, string> = { SHADOW: 'Shadow', KIS_PAPER: '모의투자', UNKNOWN: '장소 미상' };
+  const VENUE_WORD: Record<string, string> = { SHADOW: 'Shadow', KIS_PAPER: '모의투자', UNKNOWN: '실행 장소 미확인' };
   function venueWord(kind: string | null): string {
-    return kind === null ? '장소 미상' : (VENUE_WORD[kind] ?? kind);
+    return kind === null ? '장소 값 없음' : (VENUE_WORD[kind] ?? kind);
   }
   function accountLabel(a: { market: string | null; account_id: string; shadow: boolean | null; venue_kind: string | null }): string {
     const venue = a.shadow === false ? `(${venueWord(a.venue_kind)})` : '';
-    return `${a.market ? (MARKET_WORD[a.market] ?? a.market) : '시장 미상'} ${a.account_id}${venue}`;
+    return `${a.market ? (MARKET_WORD[a.market] ?? a.market) : '시장 값 없음'} ${a.account_id}${venue}`;
   }
   function scopeWord(scope: string | null): string {
     return scope === 'SHADOW' ? 'Shadow 계좌 기준 ' : '';
@@ -97,7 +100,7 @@
         <dt>러너</dt>
         <dd>
           {#if d.runner}
-            {yesNo(d.runner.alive, '가동', '정지')}{#if d.runner.pid !== null}{' · '}PID <span class="mono">{d.runner.pid}</span>{/if}
+            {yesNo(d.runner.alive, '가동', '정지', d.runner.blank_reason, true)}{#if d.runner.pid !== null}{' · '}PID <span class="mono">{d.runner.pid}</span>{/if}
             · heartbeat {d.runner.heartbeat_age_sec !== null ? seconds(d.runner.heartbeat_age_sec) : '—'} · watchdog <span class="mono">{d.runner.watchdog_verdict ?? '—'}</span>
             · 점검 {#if d.runner.last_check_at}{kstStamp(d.runner.last_check_at, now.ms)} ({ago(d.runner.last_check_at, now.ms)}){:else}—{/if}
             {#if d.runner.blank_reason}<span class="r">{' — '}{d.runner.blank_reason}</span>{/if}
@@ -111,12 +114,12 @@
         <dt>진입</dt>
         <dd>
           {#if d.entry}
-            {scopeWord(d.entry.scope)}{yesNo(d.entry.paused, '정지', '개방')}
+            {scopeWord(d.entry.scope)}{yesNo(d.entry.paused, '정지', '개방', d.entry.blank_reason, true)}
             {#if d.entry.reason}<span class="r">{' — '}{d.entry.reason}</span>{/if}
             {#if d.entry.since}<span class="r">{' · '}{kstStamp(d.entry.since, now.ms)}부터</span>{/if}
             {#if d.entry.blank_reason}<span class="r">{' — '}{d.entry.blank_reason}</span>{/if}
             {#each d.entry.accounts as a (`${a.state_dir}:${a.account_id}`)}
-              <span class="sl">{accountLabel(a)} · {yesNo(a.paused, '정지', '개방')}{#if a.state === 'UNREADABLE'}{' · '}<Term domain="killState" code={a.state} />{/if}{#if a.updated_at}<span class="r">{' · 기록 '}{kstStamp(a.updated_at, now.ms)}</span>{/if}</span>
+              <span class="sl">{accountLabel(a)} · {yesNo(a.paused, '정지', '개방', a.blank_reason)}{#if a.state === 'UNREADABLE'}{' · '}<Term domain="killState" code={a.state} />{/if}{#if a.updated_at}<span class="r">{' · 기록 '}{kstStamp(a.updated_at, now.ms)}</span>{/if}</span>
             {/each}
             {#each d.entry.other_venues as v (v.venue_kind)}
               <span class="sl r">{venueWord(v.venue_kind)} 계좌 {v.account_ids.join(', ')} · {yesNo(v.on, '정지', '개방')}(머리 값과 별개)</span>
@@ -128,7 +131,7 @@
         <dt>KILL</dt>
         <dd>
           {#if d.kill}
-            {scopeWord(d.kill.scope)}{yesNo(d.kill.active, '활성', '비활성')}
+            {scopeWord(d.kill.scope)}{yesNo(d.kill.active, '활성', '비활성', d.kill.blank_reason, true)}
             {#if d.kill.reason}<span class="r">{' — '}{d.kill.reason}</span>{/if}
             {#if d.kill.blank_reason}<span class="r">{' — '}{d.kill.blank_reason}</span>{/if}
             {#each d.kill.accounts as a (`${a.state_dir}:${a.account_id}`)}
@@ -166,7 +169,7 @@
 
   {#if rt}
     <h3 class="rt-h">Rust 러너 · 감독기</h3>
-    {#if rt.runtime_source.status !== 'READY'}<p class="blank"><Term domain="runtimeSource" code={rt.runtime_source.status} /> — {rt.runtime_source.blank_reason ?? '사유 미제공'}</p>{/if}
+    {#if rt.runtime_source.status !== 'READY'}<p class="blank"><Term domain="runtimeSource" code={rt.runtime_source.status} /> — {reasonText(rt.runtime_source.blank_reason)}</p>{/if}
     <dl class="kv">
       {#each rt.supervisors as s (s.state_dir)}
         <div>
@@ -184,7 +187,7 @@
           <dt><Term domain="service" code={sv.service ?? sv.file} /></dt>
           <dd>
             <Term domain="lifecycle" code={sv.lifecycle_state} empty="수명 상태 없음" />
-            · {sv.supervisor?.running === true ? '실행 중' : sv.supervisor?.running === false ? `멈춤${sv.supervisor.exit_code !== null ? `(코드 ${sv.supervisor.exit_code})` : ''}` : '실행 여부 모름'}
+            · {sv.supervisor?.running === true ? '실행 중' : sv.supervisor?.running === false ? `멈춤${sv.supervisor.exit_code !== null ? `(코드 ${sv.supervisor.exit_code})` : ''}` : sv.supervisor === null ? `감독기 기록 없음${sv.blank_reason || sv.fault ? '' : ` — ${NO_REASON}`}` : `실행 여부 값 없음${sv.supervisor.fault ? ` — 감독기 결함 ${sv.supervisor.fault}` : sv.blank_reason || sv.fault ? '' : ` — ${NO_REASON}`}`}
             {#if sv.clock}· 시계 <Term domain="clock" code={sv.clock.status} />{/if}
             {#if sv.new_risk_blocked === true}· 신규 위험 차단{/if}
             {#if sv.broker_write_capable === false}· 브로커 쓰기 없음{/if}

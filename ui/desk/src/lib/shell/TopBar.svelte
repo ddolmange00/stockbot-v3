@@ -1,5 +1,6 @@
 <script lang="ts">
   import { orderCapabilityNote } from './orderCapability';
+  import { NO_REASON, reasonText } from '../blank';
   import { say } from '../glossary';
   /**
    * 상단 바 — plan/UI.md §4.2. T1 마크(→ 브리핑) + 레일 접기·펼치기 아이콘 · T2 검색 캡슐(/, Ctrl K = 제자리에서 명령 팔레트로
@@ -28,17 +29,19 @@
 
   const modeTip = $derived.by(() => {
     if (!data) return safety.kind === 'error' ? `안전 조회 실패 — ${describeError(safety.error)}` : null;
-    const cap = say('capability', data.order_capability, '미상');
+    const cap = say('capability', data.order_capability, `값 없음(${reasonText(data.blank_reason)})`);
     const reason = data.order_capability_reason ? ` — ${say('capability', data.order_capability_reason)}` : '';
-    const env = data.env ?? '미상';
+    const env = data.env ?? `값 없음(${reasonText(data.blank_reason)})`;
     // 러너 배포가 있으면 모드는 러너 heartbeat 의 실행 모드다(legacy export 값이 아니다 — 세대 10).
     const source = data.mode_source === 'RUST_RUNTIME' ? ' · 모드 = 러너 heartbeat' : '';
     const why = data.mode_blank_reason ?? data.blank_reason;
-    const blank = data.mode === null && why ? ` · 모드 미상: ${why}` : '';
+    const blank = data.mode === null ? ` · 모드 값 없음: ${reasonText(why)}` : '';
     // 정지·실패 감독기의 마지막 문서 시각(서버 supervisor_observed_at) — "러너 정지"가 언제부터인지.
     const r = data.runner;
     const stopped = r && (r.alive === false || r.lifecycle_state === 'STOPPED') && r.supervisor_observed_at ? ` · 러너 정지 기록 ${kstStamp(r.supervisor_observed_at, now.minute)}` : '';
-    return `주문 능력 ${cap}${reason} · env ${env} (${orderCapabilityNote(data).source})${source}${stopped}${blank} · 누르면 운용 상태`;
+    // 러너 가동 여부가 null 이면(정지 기록도 아님) 그 사유 — 배지가 lifecycle 말이나 '기록 없음'만 보일 때.
+    const runnerBlank = data.mode === null && r?.alive !== true && r?.alive !== false && r?.lifecycle_state !== 'STOPPED' ? ` · 러너 가동 여부 값 없음: ${reasonText(r?.blank_reason ?? data.blank_reason)}` : '';
+    return `주문 능력 ${cap}${reason} · env ${env} (${orderCapabilityNote(data).source})${source}${stopped}${blank}${runnerBlank} · 누르면 운용 상태`;
   });
 
   /** 모드 배지의 접근 이름 — 받기 전에는 "불러오는 중", 조회 실패면 실패, 받은 뒤 null 이면 "미상". */
@@ -47,15 +50,15 @@
       ? safety.kind === 'error'
         ? '운용 모드 — 안전 조회 실패'
         : '운용 모드 불러오는 중'
-      : `운용 모드 ${say('mode', data.mode, '미상')}${orderCapabilityNote(data).badge ? ` · ${orderCapabilityNote(data).badge}` : ''}`,
+      : `운용 모드 ${say('mode', data.mode, '값 없음')}${orderCapabilityNote(data).badge ? ` · ${orderCapabilityNote(data).badge}` : ''}`,
   );
 
   const requests = $derived(data?.owner_requests ?? null);
   const requestsTip = $derived(
     requests
-      ? `조치 요청 열림 ${requests.open ?? '미상'} · 주의 ${requests.attention ?? '미상'}${requests.blank_reason ? ` · ${requests.blank_reason}` : ''} · 누르면 목록`
+      ? `조치 요청 열림 ${requests.open ?? '값 없음'} · 주의 ${requests.attention ?? '값 없음'}${requests.blank_reason ? ` · ${requests.blank_reason}` : requests.open === null || requests.attention === null ? ` · ${NO_REASON}` : ''} · 누르면 목록`
       : data
-        ? `조치 요청 정보 없음${data.blank_reason ? ` — ${data.blank_reason}` : ''}`
+        ? `조치 요청 정보 없음 — ${reasonText(data.blank_reason)}`
         : null,
   );
 
@@ -153,7 +156,7 @@
       {:else if data.mode === null}
         <!-- 모드를 모르면 빈 상자 대신 러너 상태(서버 runner.alive) + 주문 능력 — 2026-10-11 D5. 모드 미상 사유는 툴팁. -->
         <span class="ring" aria-hidden="true"></span>
-        <span class="m none">러너 {data.runner?.alive === true ? '가동' : data.runner?.alive === false || data.runner?.lifecycle_state === 'STOPPED' ? '정지' : '모름'}</span>
+        <span class="m none">러너 {data.runner?.alive === true ? '가동' : data.runner?.alive === false || data.runner?.lifecycle_state === 'STOPPED' ? '정지' : data.runner === null ? '기록 없음' : say('lifecycle', data.runner.lifecycle_state, '가동 여부 값 없음')}</span>
         {#if orderCapabilityNote(data).badge}<span class="oc">· {orderCapabilityNote(data).badge}</span>{/if}
       {:else}
         <span class="pulse" aria-hidden="true"></span>
@@ -171,7 +174,7 @@
         ? safety.kind === 'error'
           ? '조치 요청 — 안전 조회 실패 — 목록 열기'
           : '조치 요청 불러오는 중 — 목록 열기'
-        : `조치 요청 ${requests?.open ?? '미상'}건 — 목록 열기`}
+        : requests && requests.open !== null ? `조치 요청 ${requests.open}건 — 목록 열기` : `조치 요청 수 값 없음 — ${reasonText(requests?.blank_reason ?? data.blank_reason)} — 목록 열기`}
     >
       요청 <span class="tnum">{requests?.open ?? '—'}</span>
     </button>

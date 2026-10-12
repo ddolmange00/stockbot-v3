@@ -86,7 +86,7 @@
       const e = map.get(r.date) ?? { n: 0, markets: new Map<string, number>(), names: [] };
       e.n += 1;
       if (e.names.length < 2) e.names.push({ text: calendarTitle(r), kind: r.kind });
-      e.markets.set(r.market ?? '시장 미상', (e.markets.get(r.market ?? '시장 미상') ?? 0) + 1);
+      e.markets.set(r.market, (e.markets.get(r.market) ?? 0) + 1);
       map.set(r.date, e);
     }
     return map;

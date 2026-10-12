@@ -2,6 +2,7 @@
  * 브리핑 화면 계산(순수 함수) — 값을 만들지 않는다. 받은 행을 거르고(시장·날짜), 받은 시각으로 경과·남은 시간을 적고,
  * 구획 상태(§15 state)를 칸 머리 한 줄로 옮길 뿐이다. 순서는 서버 순서 그대로.
  */
+import { errorText, NO_REASON, reasonText } from '../../blank';
 import { say } from '../../glossary';
 import type { CalendarRow, EventRow, Row, SectionState } from '../../data/briefing';
 import type { Scalar } from '../../data/guard';
@@ -45,11 +46,13 @@ function stateWhen(state: SectionState, nowMs: number): string | null {
  */
 export function stateLine(state: SectionState, nowMs: number, reasonInText = true): ZoneLine {
   const tone: Tone = state.health === null ? 'muted' : (HEALTH_TONE[state.health] ?? 'muted');
-  const head = say('status', state.health ?? state.status, '상태 미상');
+  const code = state.health ?? state.status;
+  // 상태 코드가 없으면 머리 = 서버 사유(없으면 오류 코드, 그것도 없으면 NO_REASON) — 아래에서 사유를 두 번 싣지 않는다.
+  const head = code ? say('status', code, code) : reasonText(state.blank_reason ?? (state.error_code ? errorText(null, state.error_code) : null));
   const when = stateWhen(state, nowMs);
   const parts = [head];
   if (when) parts.push(when);
-  if (reasonInText && state.blank_reason && tone !== 'ok') parts.push(state.blank_reason);
+  if (reasonInText && state.blank_reason && tone !== 'ok' && code) parts.push(state.blank_reason);
   const tip = [
     `health ${state.health ?? 'null'}`,
     `status ${state.status ?? 'null'}`,
@@ -106,9 +109,9 @@ export function unknownMarketCount<T extends { market: string | null; markets?: 
   return rows.filter(marketUnknown).length;
 }
 
-/** "시장 미상 〈n〉건 — 두 탭 모두에 실림"(n = 0 이면 null). */
+/** "시장 값 없는 행 〈n〉건 — 두 탭 모두에 실림"(n = 0 이면 null). */
 export function unknownMarketNote(n: number): string | null {
-  return n > 0 ? `시장 미상 ${n}건 — 두 탭 모두에 실림` : null;
+  return n > 0 ? `시장 값 없는 행 ${n}건 — 두 탭 모두에 실림` : null;
 }
 
 /**
@@ -134,7 +137,7 @@ export function laneSummary(
       unknown += 1;
       const s = declared.get(lane);
       const why = [s?.status ? say('status', s.status) : null, s?.missing_capability ?? null].filter(Boolean).join(' · ');
-      return `${name} —${why ? `(${why})` : '(개수 모름)'}`;
+      return `${name} —${why ? `(${why})` : `(${NO_REASON})`}`;
     });
   return { text: parts.length ? parts.join(' · ') : '레인 0개', unknown };
 }

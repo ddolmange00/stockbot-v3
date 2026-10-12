@@ -15,6 +15,7 @@
   import { rText, ratioText } from '../../data/valuation';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
+  import { NO_REASON, reasonText } from '../../blank';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
@@ -116,7 +117,8 @@
       const pair = pairOfKey(p.code);
       return pair ? setupName(pair) : p.code;
     }
-    return '경로 미상';
+    // UNKNOWN — 서버 사유는 이름 옆 i 표지가 말한다(사유가 없을 때만 여기서 그렇다고).
+    return p.blank_reason ? '경로 판정 불가' : `경로 판정 불가 — ${NO_REASON}`;
   }
 
   function groupName(g: AttrGroup): string {
@@ -230,7 +232,7 @@
           {#each rows as g (g.key)}
             {@const p = g.performance}
             <button type="button" class="gr" aria-pressed={selected?.key === g.key} onclick={() => (picked = g.key)}>
-              <span class="gn">{groupName(g)}{#if g.path.blank_reason}<span class="why" use:tip={g.path.blank_reason} aria-label={`경로 미상 사유 — ${g.path.blank_reason}`}>i</span>{/if}</span>
+              <span class="gn">{groupName(g)}{#if g.path.blank_reason}<span class="why" use:tip={g.path.blank_reason} aria-label={`경로 사유 — ${g.path.blank_reason}`}>i</span>{/if}</span>
               <span class="num tnum" data-k="깔때기">{g.funnel.candidates} → {g.funnel.scenario_ready} → {g.funnel.triggered} → {g.funnel.filled}</span>
               <span class="num tnum" data-k="거래">{p.closed}{#if p.closed !== p.eligible}<span class="dim">({p.eligible})</span>{/if}</span>
               <span class="num tnum" data-k="승률">{p.win_rate_bp === null ? '—' : shareText(p.win_rate_bp)}</span>
@@ -311,7 +313,7 @@
           <ul class="rows">
             {#each d.sessions.rows.slice(0, 5) as s (s.run_id)}
               <li>
-                <span class="tnum">{s.session ?? '세션 미상'}</span> · <Term domain="replayMode" code={s.replay_mode} /> · 링크 {s.link_count}{#if s.last_kind} · 마지막 <Term domain="tapeKind" code={s.last_kind} />{/if}
+                <span class="tnum">{s.session ?? `세션 — ${reasonText(s.blank_reason)}`}</span> · <Term domain="replayMode" code={s.replay_mode} /> · 링크 {s.link_count}{#if s.last_kind} · 마지막 <Term domain="tapeKind" code={s.last_kind} />{/if}
                 {#if s.sealed_at && s.books}
                   <span class="sub">봉인 {stamp(s.sealed_at)} · 누적 실현(봉인 시점) <span class="tnum dir-{decimalDirection(s.books.realized_pnl)}">{decimalText(s.books.realized_pnl)}</span> · 원가 기준 {decimalText(s.books.book_at_cost)}</span>
                 {:else}
@@ -330,7 +332,7 @@
     <div class="gaps">
       <GapFold gaps={a.gaps} noun="귀인 항목" label={gapLabel} />
       {#each a.bars.filter((b) => b.status === 'UNREADABLE' || b.status === 'PARTIAL') as b (b.market)}
-        <ContractGap field={`${say('reviewScope', b.market)} 일봉`} reason={b.blank_reason ?? `완료 일봉 ${b.with_bars}/${b.instruments} 종목 — 없는 종목은 경로·검출기 미상`} compact />
+        <ContractGap field={`${say('reviewScope', b.market)} 일봉`} reason={b.blank_reason ?? `완료 일봉 ${b.with_bars}/${b.instruments} 종목 — 없는 종목은 경로·검출기 값 없음`} compact />
       {/each}
     </div>
 

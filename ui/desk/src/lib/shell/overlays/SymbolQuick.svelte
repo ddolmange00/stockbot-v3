@@ -5,6 +5,7 @@
    * ⑤ 최근 이벤트 3 ⑥ 관계 상위 3(§21 소속 묶음마다 시총 큰 순 3 — 서버 선별 그대로, 세기·점수 없음). 값은 서버 그대로, 없는 칸은 서버 사유.
    * 처음 열 때 받는다(셸 첫 청크에 차트 코드가 섞이지 않게 — SymbolDrawer 가 지연 로드).
    */
+  import { reasonText } from '../../blank';
   import type { RuntimeMarket } from '../../data/runtime';
   import { desk, watchLive } from '../../data/client.svelte';
   import { SESSION_LABEL, type Session } from '../../data/live';
@@ -112,7 +113,7 @@
     {#if d.bot.tracked === false}
       <p class="dim">{d.bot.tracked_blank_reason}</p>
     {:else if d.bot.runtime_source.status !== 'READY'}
-      <p class="warn">러너 {say('runtimeSource', d.bot.runtime_source.status, d.bot.runtime_source.status)} — {d.bot.runtime_source.blank_reason ?? '사유 미제공'}</p>
+      <p class="warn">러너 {say('runtimeSource', d.bot.runtime_source.status, d.bot.runtime_source.status)} — {reasonText(d.bot.runtime_source.blank_reason)}</p>
     {/if}
     {#if d.bot.card}
       {@const c = d.bot.card.candidate}
@@ -124,11 +125,11 @@
       </p>
       {#if d.bot.scenario_cards_total_count > 1}<p class="dim">시나리오 {d.bot.scenario_cards_total_count}건 — 전부는 종목분석 시나리오 탭</p>{/if}
     {:else}
-      <p class="dim">시나리오 — {d.bot.scenario_blank_reason ?? '없음'}</p>
+      <p class="dim">시나리오 — {reasonText(d.bot.scenario_blank_reason)}</p>
     {/if}
     <p class="row">
       <span>열린 후보 {d.bot.open_count ?? '—'}</span>
-      <span>Shadow 보유 {d.bot.positions.length ? `${d.bot.positions.length}건` : '없음'}</span>
+      <span>Shadow 보유 {d.bot.positions.length ? `${d.bot.positions.length}건` : '없음 — 0건'}</span>
     </p>
     {#if d.bot.latest_no_trade}
       {@const n = d.bot.latest_no_trade}

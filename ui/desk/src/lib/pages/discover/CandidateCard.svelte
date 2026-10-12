@@ -15,6 +15,7 @@
   import type { CandidateDetail, MatchDetail, ScenarioRequest } from '../../data/candidateDetail';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
+  import { NO_REASON, reasonText } from '../../blank';
   import { analysisPath } from '../../nav';
   import { now } from '../../now.svelte';
   import { router } from '../../router.svelte';
@@ -98,7 +99,7 @@
   const nf0 = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
   // 수급 금액 = 생산자 단위 그대로(환산 없음) — KRW = 원(억·조 자릿수 표기), KIS_TR_PBMN = 백만원(옛 저장본), 그 밖 = 원문 단위.
   const supplyText = (v: number | null, u: string | null) =>
-    v === null ? '—' : u === 'KRW' ? krwText(v) : u === 'KIS_TR_PBMN' ? `${nf0.format(v)} 백만원` : `${nf0.format(v)} ${u ?? '단위 미상'}`;
+    v === null ? '—' : u === 'KRW' ? krwText(v) : u === 'KIS_TR_PBMN' ? `${nf0.format(v)} 백만원` : `${nf0.format(v)} ${u ?? `(단위 — ${NO_REASON})`}`;
 
   const picked = $derived(compare.includes(rowKey(row)));
 
@@ -182,7 +183,7 @@
         <dt>후보 유형</dt>
         <dd>{#each w.candidate_types as t, i (t)}{i > 0 ? ' · ' : ''}<Term domain="strategy" code={t} />{/each}{#if w.candidate_types.length === 0}<span class="dim">없음</span>{/if}</dd>
         <dt>편입 경로</dt>
-        <dd><Term domain="origin" code={w.origin} empty="모름" />{#if w.rank !== null}<span class="dim">{' · '}선정 순위 {w.rank}{w.display_rank !== null ? ` → 표시 ${w.display_rank}` : ''}</span>{/if}</dd>
+        <dd><Term domain="origin" code={w.origin} empty={reasonText(d.blank_reason)} />{#if w.rank !== null}<span class="dim">{' · '}선정 순위 {w.rank}{w.display_rank !== null ? ` → 표시 ${w.display_rank}` : ''}</span>{/if}</dd>
         {#if w.allowed_playbooks.length}
           <dt>허용 플레이북</dt>
           <dd>{#each w.allowed_playbooks as p, i (p)}{i > 0 ? ' · ' : ''}<Term domain="strategy" code={p} />{/each}</dd>
@@ -275,7 +276,7 @@
 
     {#if d?.scenario_match}
       {@const m = d.scenario_match}
-      <h4>스캔 때 정합 <span class="dim small">(플레이북별 진입·손절 — {d.scan?.trading_date ?? '거래일 모름'} 스캔{#if d.scan?.expired}{' · '}유효기간 지남{/if})</span></h4>
+      <h4>스캔 때 정합 <span class="dim small">(플레이북별 진입·손절 — {d.scan?.trading_date ?? `거래일 — ${reasonText(d.blank_reason)}`} 스캔{#if d.scan?.expired}{' · '}유효기간 지남{/if})</span></h4>
       <ul class="outcomes">
         {#each m.outcomes as o, i (i)}
           <li class:supported={o.status === 'SUPPORTED'}>

@@ -8,6 +8,7 @@
    * 값은 서버 그대로. 없는 값은 사유(표지 툴팁)로.
    */
   import type { DiscoverMarket, ScanRow } from '../../data/discover';
+  import { reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import type { DiscoverTopicId } from '../../data/protocol';
   import { ago, kstStamp } from '../../format';
@@ -114,7 +115,7 @@
             {#if counts}<span class="dim" use:tip={'Rust 러너가 지금 들고 있는 열린 후보 수(스캔 목록과 별개)'}>러너 후보 {countText(counts[market].runner)}</span>{/if}
           </p>
         {:else}
-          <p class="scan dim">스캔 후보 — {d.rows_blank_reason ?? '사유 미제공'}</p>
+          <p class="scan dim">스캔 후보 — {reasonText(d.rows_blank_reason)}</p>
         {/if}
         {#if d.funnel}
           {@const f = d.funnel}
@@ -159,14 +160,14 @@
         </div>
       {:else if d.scan}
         <!-- 스캔이 없으면 위 스캔 줄이 같은 사유를 이미 말한다(2026-10-11 D1 — 같은 문장 두 줄). -->
-        <p class="blank">후보 — {d.rows_blank_reason ?? '사유 미제공'}</p>
+        <p class="blank">후보 — {reasonText(d.rows_blank_reason)}</p>
       {/if}
 
       <!-- 러너 발굴 · 장기 편입 후보 — 접힌 한 줄씩. 스캔 목록이 없는 시장(미장 — 표시 스캔 퇴역, STR-25 S4)은
            러너 발굴이 그 시장의 후보라 펼친 채로 보인다. -->
       <details class="more" open={!shown}>
         <summary>
-          러너 발굴 — {#if d.runner.rows}{d.runner.rows.length === 0 ? '열린 후보 없음' : `열린 후보 ${d.runner.rows.length}`}{:else if d.runner.runtime_source.status !== 'READY'}<Mark tone="muted" label="러너 발굴" reason={d.runner.blank_reason ?? d.runner.runtime_source.blank_reason ?? '사유 미제공'} text="러너 준비 안 됨" />{:else}{d.runner.blank_reason ?? d.runner.runtime_source.blank_reason ?? '모름'}{/if}
+          러너 발굴 — {#if d.runner.rows}{d.runner.rows.length === 0 ? '열린 후보 없음' : `열린 후보 ${d.runner.rows.length}`}{:else if d.runner.runtime_source.status !== 'READY'}<Mark tone="muted" label="러너 발굴" reason={reasonText(d.runner.blank_reason ?? d.runner.runtime_source.blank_reason, d.runner.runtime_source.status)} text="러너 준비 안 됨" />{:else}{reasonText(d.runner.blank_reason ?? d.runner.runtime_source.blank_reason)}{/if}
         </summary>
         {#if d.runner.rows && d.runner.rows.length}
           {#if d.runner.not_in_scan}<p class="dim small">스캔 목록에 없는 러너 후보 {d.runner.not_in_scan}건 포함</p>{/if}

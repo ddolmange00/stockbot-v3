@@ -4,11 +4,16 @@
    * 시장 후보 정보 카드(§17.1)와 종목분석 [시나리오 보기]가 같이 쓴다. 성립·불성립·미달 조건은 서버 값만 쓴다(표현만).
    */
   import type { ScenarioRequest } from '../../data/candidateDetail';
+  import { NO_REASON } from '../../blank';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import Term from '../../widgets/Term.svelte';
   import { priceText } from './view';
+  import StopLadder from '../auto/StopLadder.svelte';
+  import { pairOfKey } from '../../data/setups';
+  import { setupName } from '../analysis/setups';
+  import { say } from '../../glossary';
 
   let { s, market }: { s: ScenarioRequest; market: 'KR' | 'US' } = $props();
 
@@ -16,6 +21,15 @@
   const pxs = (v: string | null | undefined) => priceText(num(v), market);
   const bpPct = (bp: number | null) => (bp === null ? '—' : `${(bp / 100).toFixed(2)}%`);
   const nf1 = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
+
+  /** 러너가 만든 시나리오(G-01) — S04 돌파 문구·사이징·만료 규칙을 쓰지 않는다. */
+  const runnerScenario = $derived(s.scenario?.kind === 'RUNNER_SCENARIO');
+  /** 셋업 범위 `D1_SETUP_<셋업>_<T>` → 셋업 이름(용어집) — 모양이 아니면 원문. */
+  function scopeName(scope: string | null): string | null {
+    if (!scope) return null;
+    const pair = pairOfKey(scope.replace(/^D1_SETUP_/, ''));
+    return pair ? setupName(pair) : scope;
+  }
 
   function detFact(facts: Readonly<Record<string, string | number | boolean | null>> | null, key: string): string {
     const v = facts?.[key];
@@ -37,6 +51,23 @@
     {#if s.scenario}
       {@const sc = s.scenario}
       <dl class="kv tnum">
+        {#if runnerScenario}
+          <dt>유형</dt>
+          <dd>
+            {sc.strategy_id ? say('strategy', sc.strategy_id, sc.strategy_id) : say('scenarioVerdict', 'RUNNER_SCENARIO')}{#if scopeName(sc.structural_scope)} · {scopeName(sc.structural_scope)}{/if}
+            {#if sc.state} · <Term domain="scenarioState" code={sc.state} />{/if}
+            {#if sc.wait_label}<span class="dim"> · {sc.wait_label}</span>{/if}
+          </dd>
+          <dt>진입 · 무효선 · 손절</dt>
+          <dd>
+            <StopLadder entry={sc.entry} x={sc.floor} h={sc.stop} unit={market === 'US' ? ' USD' : '원'} />
+            {#if sc.entry_distance_bp !== null}<span class="dim">진입가는 마지막 종가 대비 {bpPct(sc.entry_distance_bp)}</span>{/if}
+          </dd>
+          <dt>목표·청산</dt>
+          <dd>{sc.target ? pxs(sc.target) : '목표가 없음 — 추적 청산'} <span class="dim small">(러너 시나리오 그대로)</span></dd>
+          <dt>유효기간</dt>
+          <dd>{sc.expiry_at ? kstStamp(sc.expiry_at, now.minute) : '—'} <span class="dim small">(러너 후보 유효기간)</span></dd>
+        {:else}
         <dt>유형</dt>
         <dd>돌파 트리거 · <Term domain="scenarioState" code={sc.state} /></dd>
         <dt>트리거</dt>
@@ -64,12 +95,13 @@
         </dd>
         <dt>유효기간</dt>
         <dd>{sc.expiry_at ? kstStamp(sc.expiry_at, now.minute) : '—'} <span class="dim small">(검출일 장 마감 + 5거래일)</span></dd>
+        {/if}
       </dl>
     {/if}
     {#if s.gates.length}
       <ul class="gates small tnum">
         {#each s.gates as g (g.gate)}
-          <li><span class={g.passed === false ? 'miss' : 'ok'}>{g.passed === false ? '미달' : g.passed ? '통과' : '모름'}</span> <Term domain="scenarioGate" code={g.gate} /> <span class="dim">— {g.rule}{g.measured_bp !== null ? ` · 측정 ${bpPct(g.measured_bp)}` : ''}</span></li>
+          <li><span class={g.passed === false ? 'miss' : 'ok'}>{g.passed === false ? '미달' : g.passed ? '통과' : `판정 — ${NO_REASON}`}</span> <Term domain="scenarioGate" code={g.gate} /> <span class="dim">— {g.rule}{g.measured_bp !== null ? ` · 측정 ${bpPct(g.measured_bp)}` : ''}</span></li>
         {/each}
       </ul>
     {/if}

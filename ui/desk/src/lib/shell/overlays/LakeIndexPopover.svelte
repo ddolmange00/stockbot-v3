@@ -4,6 +4,7 @@
    * 값은 ui.market_context.v1 그대로: 지금 값(장중 실시간 또는 거래일 종가, market_context.ts lakeIndexOf) · KIS 전일 대비율 · 서버
    * 나이·마감 판정 · 일별 종가 추이 + 직전 거래일 대비 · 창 안 백분위. 무엇을 재는지 한 줄만 싣고 해석 문장은 싣지 않는다.
    */
+  import { errorText, reasonText } from '../../blank';
   import { desk } from '../../data/client.svelte';
   import { lakeIndexOf } from '../../data/market_context';
   import { kstDay, kstStamp, level, pct, signed, tradeDay } from '../../format';
@@ -59,7 +60,7 @@
     {/if}
   {:else}
     <p class="gone">
-      {spec.title} 값 없음 — {data?.markets.KR.state.blank_reason ?? (data ? '수집 기록 없음 — 사유 미제공' : '시장 맥락 조회 모델을 아직 받지 않음')}
+      {spec.title} 값 없음 — {data?.markets.KR.state.blank_reason ?? (data ? `수집 기록 없음 — ${data.markets.KR.state.error_code ? errorText(null, data.markets.KR.state.error_code) : reasonText(data.blank_reason)}` : '시장 맥락 조회 모델을 아직 받지 않음')}
     </p>
   {/if}
 </Popover>

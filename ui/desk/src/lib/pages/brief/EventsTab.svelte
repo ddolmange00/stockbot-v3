@@ -8,6 +8,7 @@
    * "관심종목만" = 사건 행의 종목(시장·코드)이 §17 ui.watchlist.v1 활성 행에 있는 것만 거른다(켤 때만 그 주제를 요구 — 거르기만,
    * 표지를 만들지 않음). 제목 기반 AI 메모는 4단 해석 밖에 따로("AI 메모 · 제목 기반").
    */
+  import { NO_REASON } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { EVENT_TYPES, type EventRow, type EventType, type Row } from '../../data/briefing';
   import { currentError } from '../../data/protocol';
@@ -66,7 +67,7 @@
     for (const e of feed) {
       if (oneLine(e.interpretation, e.reaction) !== null) continue;
       n += 1;
-      const r = (e.interpretation?.blank_reason ?? e.blank_reason ?? '사유 미제공').split(' — ')[0];
+      const r = (e.interpretation?.blank_reason ?? e.blank_reason ?? NO_REASON).split(' — ')[0];
       counts.set(r, (counts.get(r) ?? 0) + 1);
     }
     const ranked = [...counts].sort((a, b) => b[1] - a[1]);
@@ -193,7 +194,7 @@
         AI 메모 · 제목 기반 — 국장 뉴스 {a.kr_news_notes?.length ?? '—'} · 미장 뉴스 {a.news_notes?.length ?? '—'}{a.model ? ` · ${a.model}` : ''}
       </summary>
       {#if a.kr_news_notes === null && a.news_notes === null}
-        <p class="own-sum">메모 없음 — {a.blank_reason ?? '사유 미제공'}</p>
+        <p class="own-sum">메모 없음 — {a.blank_reason ?? NO_REASON}</p>
       {:else}
         <ul>
           {#each [...(a.kr_news_notes ?? []), ...(a.news_notes ?? [])] as r, i (i)}<li>{rowText(r)}</li>{/each}

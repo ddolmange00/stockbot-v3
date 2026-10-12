@@ -8,6 +8,7 @@
   import type { NavHistory, NavPoint } from '../../data/runtime';
   import { bpText } from '../../data/valuation';
   import { decimalText, moneyText } from './view';
+  import { reasonText } from '../../blank';
 
   let {
     nav,
@@ -89,9 +90,9 @@
     </figcaption>
   </figure>
   <p class="sub tnum">
-    마지막 {last?.session_date ?? '—'} · 원가 기준 {money(last?.flow_adjusted ?? null)} · 평가 NAV {last?.valuation_nav !== null && last?.valuation_nav !== undefined ? money(last.valuation_nav) : '없음'}{#if nav.truncated} · {nav.points.length}/{nav.total_count}점{:else} · {nav.points.length}점{/if}{#if allOpening} · 입출금 없음(시작 자본 고정){/if}
+    마지막 {last?.session_date ?? '—'} · 원가 기준 {money(last?.flow_adjusted ?? null)} · 평가 NAV {last?.valuation_nav !== null && last?.valuation_nav !== undefined ? money(last.valuation_nav) : '—'}{#if nav.truncated} · {nav.points.length}/{nav.total_count}점{:else} · {nav.points.length}점{/if}{#if allOpening} · 입출금 없음(시작 자본 고정){/if}
   </p>
-  {#if last && last.valuation_nav === null && last.valuation_blank_reason}<p class="dim">평가 NAV 없음 — {last.valuation_blank_reason}</p>{/if}
+  {#if last && last.valuation_nav === null}<p class="dim">평가 NAV 없음 — {reasonText(last.valuation_blank_reason)}</p>{/if}
   {#each [['원가 기준', nav.drawdown], ['평가 NAV', nav.valuation_drawdown]] as const as [label, dd] (label)}
     {#if dd}
       <p class="sub tnum">

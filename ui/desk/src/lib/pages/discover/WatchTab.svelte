@@ -3,9 +3,10 @@
    * 시장 후보 · 관심종목(§5.3 — 목록 ↔ 상세 나란히, 계약 §17 `ui.watchlist.v1`).
    * 왼쪽 목록 = 가상 스크롤(행 높이 고정), 오른쪽 상세 = 시세 · 미니 차트(60일+레벨 — 고른 행 하나만 §19 ui.symbol_quick.v1 을
    * 지연 요청) · 등록 경로 · 뉴스·공시 3 · 봇 좌표(오늘 스캔 순위·등급, 러너 후보) · [종목분석 열기]. 두 시장이 한 응답이고 화면은
-   * 거르기만 한다. 시장을 모르는 행(서버가 추정하지 않음)은 "시장 미상"으로 남긴다. 분류 변경·삭제는 서버가 선언한 계약 공백 줄.
+   * 거르기만 한다. 시장 값이 없는 행(서버가 추정하지 않음)은 "시장 — 서버 사유"로 남긴다. 분류 변경·삭제는 서버가 선언한 계약 공백 줄.
    */
   import type { WatchRow } from '../../data/discover';
+  import { reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { kstStamp, pct } from '../../format';
   import { analysisPath } from '../../nav';
@@ -99,7 +100,7 @@
             onchange={(m) => (st.watchMarket = m)}
           />
           <label class="inactive"><input type="checkbox" bind:checked={st.watchInactive} /> 비활성 포함</label>
-          {#if d.counts && d.counts.unknown > 0}<span class="note">시장 미상 {d.counts.unknown}건 — 전부에서만 보임</span>{/if}
+          {#if d.counts && d.counts.unknown > 0}<span class="note">서버가 시장을 보내지 않은 행 {d.counts.unknown}건 — 전부에서만 보임</span>{/if}
           <span class="note">
             뉴스 {d.news.generated_at ? kstStamp(d.news.generated_at, now.minute) : '—'}{#if d.news.failed_symbols} · 수집 실패 {d.news.failed_symbols}종목{/if}
             · 공시 {d.disclosures.state.as_of ? kstStamp(d.disclosures.state.as_of, now.minute) : '—'}
@@ -143,14 +144,14 @@
                         <span class="l1">
                           <span class="nm">{r.name ?? r.symbol ?? '이름 없음'}</span>
                           <span class="mono dim">{r.symbol}</span>
-                          <span class="mk">{r.market ?? '시장 미상'}</span>
+                          <span class="mk">{r.market ?? `시장 — ${reasonText(r.blank_reason)}`}</span>
                           <span class="px tnum" class:stale={r.price.stale === true}>
                             {priceText(r.price.current, r.market ?? 'KR')}
                             {#if r.price.change_pct !== null}<span class="chg" class:up={r.price.change_pct > 0} class:down={r.price.change_pct < 0}>{pct(r.price.change_pct)}</span>{/if}
                           </span>
                         </span>
                         <span class="l2">
-                          <Term domain="registration" code={r.registration_source} empty="등록 경로 미상" />
+                          <Term domain="registration" code={r.registration_source} empty={`등록 경로 — ${reasonText(r.blank_reason)}`} />
                           {#if r.action_state} · <Term domain="watchAction" code={r.action_state} />{/if}
                           {#if r.scan} · 오늘 스캔 {r.scan.rank ?? '—'}위{#if r.scan.grade} · {r.scan.grade}{/if}{/if}
                           {#if r.runner && r.runner.length} · 러너 <Term domain="candidateState" code={r.runner[0].state} />{/if}
@@ -189,7 +190,7 @@
                       {r.scan ? `오늘 스캔 ${r.scan.rank ?? '—'}위${r.scan.grade ? ` · 등급 ${r.scan.grade}` : ''}` : '오늘 스캔 목록에 없음'}
                       ·
                       {#if r.runner === null}
-                        <span use:tip={d.runner_join_blank_reason}>러너 모름</span>
+                        <span use:tip={d.runner_join_blank_reason}>러너 — {reasonText(d.runner_join_blank_reason)}</span>
                       {:else if r.runner.length === 0}
                         러너 후보 아님
                       {:else}

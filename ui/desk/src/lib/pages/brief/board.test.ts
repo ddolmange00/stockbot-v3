@@ -79,7 +79,7 @@ describe('세션 선택은 백엔드 ui.market_session.v1 상태 원문으로만
   it('달력이 없는 국장(NOT_READY)은 기본 순서 + 서버 사유 원문', () => {
     const b = boardBasis(goldenSession('a', { KR: { status: 'NOT_READY', state: null, blank_reason: '달력 범위 밖' } }));
     expect(b.key).toBeNull();
-    expect(b.why).toBe('세션 미상 — 달력 범위 밖');
+    expect(b.why).toBe('세션 판정 불가 — 달력 범위 밖');
   });
 
   it('국장 HALTED(달력이 내지 않는 사건)는 기본 순서(원문을 사유에 그대로)', () => {
@@ -89,8 +89,8 @@ describe('세션 선택은 백엔드 ui.market_session.v1 상태 원문으로만
   });
 
   it('세션 모델이 없으면 기본 순서(사유가 있으면 그 원문)', () => {
-    expect(boardBasis(null)).toEqual({ key: null, rule: DEFAULT_RULE, why: '세션 미상 — ui.market_session.v1 없음' });
-    expect(boardBasis(null, '조회 실패').why).toBe('세션 미상 — 조회 실패');
+    expect(boardBasis(null)).toEqual({ key: null, rule: DEFAULT_RULE, why: '세션 판정 불가 — ui.market_session.v1 없음' });
+    expect(boardBasis(null, '조회 실패').why).toBe('세션 판정 불가 — 조회 실패');
   });
 });
 

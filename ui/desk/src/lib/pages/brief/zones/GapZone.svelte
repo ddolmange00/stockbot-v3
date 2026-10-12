@@ -3,6 +3,7 @@
    * B 갭 예보(장전만 A 옆) — ui.briefing.v1 `gap_forecast`. 예보값·구간·상승 확률은 받은 수 그대로(단위 환산 없음).
    * 승인된 모델이 없으면(현재 UNAVAILABLE_NO_APPROVED_MODEL) 값 자리에 생산자 사유 원문. 권한 = OBSERVE_ONLY 표기.
    */
+  import { NO_REASON, reasonText } from '../../../blank';
   import { desk } from '../../../data/client.svelte';
   import { now } from '../../../now.svelte';
   import SkKeyValues from '../../../widgets/skeleton/SkKeyValues.svelte';
@@ -38,9 +39,9 @@
         {@const g = env.data.gap_forecast}
         {#if blankBody}
           <p class="none">예보 없음</p>
-          <p class="why">{g.state.blank_reason ?? '사유 미제공'}</p>
+          <p class="why">{reasonText(g.state.blank_reason, g.state.health)}</p>
           <p class="st" use:tip={g.state.status ?? null}>
-            {say('status', g.state.status, '상태 미상')} <ObserveMark code={g.authority} />
+            {say('status', g.state.status, g.state.status ?? `상태 — ${NO_REASON}`)} <ObserveMark code={g.authority} />
           </p>
         {:else}
           <dl class="kv">

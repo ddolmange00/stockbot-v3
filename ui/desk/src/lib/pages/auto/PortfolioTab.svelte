@@ -11,6 +11,7 @@
   import type { FetchError } from '../../data/protocol';
   import type { RuntimeMarket, RuntimePortfolioEnvelope } from '../../data/runtime';
   import { kstStamp } from '../../format';
+  import { reasonText } from '../../blank';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
@@ -262,7 +263,7 @@
           {:else}
             <div class="tbl-wrap">
               <table class="tbl">
-                <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">원가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">비중</th><th class="num" use:tip={`${STOP_LINES.H.note} · 무효선 X(종가 기준)는 포지션 행에 아직 없음 — 그 후보의 시나리오에서(백엔드 계약 공백)`}>하드 손절 H(최초→현재)</th><th>시나리오</th></tr></thead>
+                <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">원가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">비중</th><th class="num" use:tip={STOP_LINES.H.note}>하드 손절 H(최초→현재)</th><th>시나리오</th></tr></thead>
                 <tbody>
                   {#each d.holdings as h (h.position_id)}
                     {@const cur = markCell(h.valuation?.mark ?? null, now.ms)}
@@ -334,7 +335,7 @@
               <p class="sub">배포 개정 {packages.active_revision ?? '—'}</p>
               <ul class="rows">
                 {#each packages.members as m (m.state_dir + m.strategy_id)}
-                  <li><Term domain="strategy" code={m.strategy_id} /> <span class="dim">{m.version ?? '버전 미상'}</span> · <Term domain="deploymentState" code={m.runtime_state} /></li>
+                  <li><Term domain="strategy" code={m.strategy_id} /> <span class="dim">{m.version ?? `버전 — ${reasonText(packages.blank_reason)}`}</span> · <Term domain="deploymentState" code={m.runtime_state} /></li>
                 {/each}
               </ul>
             {/if}

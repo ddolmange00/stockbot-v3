@@ -7,6 +7,7 @@
  * - 보유를 못 읽었으면(러너 미가동 등) 표지 없이 서버 사유 한 줄. "일정 없음"으로 보이지 않는다.
  * - LIVE · EMPTY 가 아닌 축(원천 없음·미지원·낡음·일부·손상)은 사유를 모아 한 표지로 — 표지 글자는 상태 사전, 사유는 서버 원문.
  */
+import { NO_REASON } from '../../blank';
 import { say } from '../../glossary';
 import type { AxisStatus, ExDividendRow, HoldingEventAxisKey, HoldingEventsData } from '../../data/holdingEvents';
 import { HOLDING_EVENT_AXES } from '../../data/holdingEvents';
@@ -85,7 +86,7 @@ export function holdingEventsView(d: HoldingEventsData): HoldingEventsView {
   for (const row of earnings.rows ?? []) {
     if (row.date === null || today.has(row.symbol) || tags.get(row.symbol)?.some((t) => t.kind === 'earnings')) continue;
     if (d.trading_date !== null && row.date < d.trading_date) continue;
-    const basis = row.basis ? (BASIS_LABEL[row.basis] ?? row.basis) : '근거 미상';
+    const basis = row.basis ? (BASIS_LABEL[row.basis] ?? row.basis) : `근거 — ${NO_REASON}`;
     const deadline = row.deadline ? ` · 법정 마감 ${row.deadline}` : '';
     const samples = row.n_samples != null ? ` · 표본 ${row.n_samples}` : '';
     push(tags, row.symbol, { kind: 'earnings', text: `실적 ${mmdd(row.date)}(${basis})`, tip: `실적일 ${row.date} — ${basis}${samples}${deadline}` });
@@ -110,7 +111,7 @@ export function holdingEventsView(d: HoldingEventsData): HoldingEventsView {
   for (const axis of HOLDING_EVENT_AXES) {
     const a = d.axes[axis];
     if ((a.status === 'LIVE' || a.status === 'EMPTY') && a.blank_reason === null) continue;
-    let why = a.blank_reason ?? a.error ?? '사유 미제공';
+    let why = a.blank_reason ?? a.error ?? NO_REASON;
     if (axis === 'ex_dividend' && d.axes.ex_dividend.symbols_without_ledger_rows.length > 0) {
       why += ` (원장에 배당 행이 없는 보유: ${d.axes.ex_dividend.symbols_without_ledger_rows.join(', ')})`;
     }

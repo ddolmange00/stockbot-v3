@@ -5,6 +5,7 @@
  */
 import { kstStamp } from '../../format';
 import { say } from '../../glossary';
+import { NO_REASON, reasonText } from '../../blank';
 import type { Gap, Lanes, PositionRow, RuntimeControl, RuntimeMarket, RuntimeSource } from '../../data/runtime';
 import { bpText, type DistanceBlock, type LevelDistance, type MarkBlock } from '../../data/valuation';
 
@@ -148,14 +149,14 @@ export function ladder(p: PositionRow): LadderMark[] {
 
 /** Z1 의 시장 몫(KILL · 진입 정지) — 러너 제어 기록 그대로. 기록이 없으면 서버가 "제어 기록 없음"을 사유로 준다. */
 export function controlLine(control: RuntimeControl | null, reason: string | null): { tone: Tone; text: string; tip: string | null } {
-  if (control === null) return { tone: 'muted', text: '제어 상태 모름', tip: reason };
+  if (control === null) return { tone: 'muted', text: `제어 상태 — ${reasonText(reason)}`, tip: reason };
   // 러너가 판독하지 못하는 제어 기록 = 러너는 킬이 켜진 것으로 취급(서버 state · 사유 그대로).
   if (control.state === 'UNREADABLE') return { tone: 'crit', text: '제어 기록 판독 불가 — 신규 진입 차단으로 취급', tip: control.blank_reason };
   if (control.kill.engaged === true) {
     return { tone: 'crit', text: `KILL 작동${control.kill.reason ? ` — ${control.kill.reason}` : ''}`, tip: control.kill.actor ? `작동 주체 ${control.kill.actor}` : null };
   }
   if (control.paused === true) return { tone: 'warn', text: '신규 진입 정지(보유 관리는 계속)', tip: control.blank_reason };
-  if (control.kill.engaged === null || control.paused === null) return { tone: 'muted', text: '제어 상태 일부 모름', tip: control.blank_reason };
+  if (control.kill.engaged === null || control.paused === null) return { tone: 'muted', text: `제어 상태 일부 빈 칸 — ${reasonText(control.blank_reason)}`, tip: control.blank_reason };
   return { tone: 'ok', text: 'KILL 해제 · 신규 진입 개방', tip: control.blank_reason };
 }
 
@@ -172,7 +173,7 @@ export function markCell(mark: MarkBlock | null, nowMs: number): { text: string;
   if (mark === null) return { text: '—', stale: false, tip: '이 조회 모델에는 러너 기준가가 없음(세대 10 이전 러너)' };
   if (mark.price === null) return { text: '—', stale: false, tip: mark.blank_reason };
   const parts = [
-    `${say('markSource', mark.source, '원천 미상')}${mark.as_of ? ` · ${MARK_TIME[mark.source ?? ''] ?? '기준'} ${kstStamp(mark.as_of, nowMs)}` : ''}`,
+    `${say('markSource', mark.source, mark.source ?? (mark.blank_reason ? '원천 값 없음' : `원천 — ${NO_REASON}`))}${mark.as_of ? ` · ${MARK_TIME[mark.source ?? ''] ?? '기준'} ${kstStamp(mark.as_of, nowMs)}` : ''}`,
     mark.age_sec !== null ? `그 시각부터 ${mark.age_sec}초` : null,
     mark.blank_reason,
   ].filter(Boolean);

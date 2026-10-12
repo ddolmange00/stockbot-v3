@@ -136,7 +136,7 @@
       <span class="sr">{s.phase === 'refused' ? '거부' : '전달 실패'}</span>
     {:else if s.phase === 'unknown'}
       <span class="q" aria-hidden="true">?</span>
-      <span class="sr">결과 모름</span>
+      <span class="sr">결과 미확정 — 서버 영수증을 아직 받지 못함</span>
     {:else if s.phase === 'sending' || s.phase === 'accepted'}
       <span class="dot" aria-hidden="true"></span>
       <span class="sr">{s.phase === 'sending' ? '전송 중' : '접수됨'}</span>

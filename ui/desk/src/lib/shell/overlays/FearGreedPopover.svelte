@@ -11,6 +11,7 @@
    * 2026-09-27 대표님: 이름 = 국장 공탐지수 · 미장 공탐지수, 원천(CNN · 서버 산출)은 이 팝오버에만 적는다. 값이 없는 구성 지표는
    * 0 막대가 아니라 막대 없이 빈 원 표지 + 사유(market_context.ts componentCell).
    */
+  import { errorText, reasonText } from '../../blank';
   import { desk } from '../../data/client.svelte';
   import { componentCell, fearGreedOf, fearGreedPart, type FearGreedPick } from '../../data/market_context';
   import { kstDay, kstStamp, signed, tradeDay } from '../../format';
@@ -134,7 +135,7 @@
     <p class="gone">
       {spec.title} 값 없음 — {index
         ? '산출 지표가 모자라 이번 산출에 값이 없다'
-        : (block?.state.blank_reason ?? (desk.marketContext.env ? '수집 기록 없음 — 사유 미제공' : '시장 맥락 조회 모델을 아직 받지 않음'))}
+        : (block?.state.blank_reason ?? (desk.marketContext.env ? `수집 기록 없음 — ${block?.state.error_code ? errorText(null, block.state.error_code) : reasonText(data?.blank_reason)}` : '시장 맥락 조회 모델을 아직 받지 않음'))}
     </p>
   {/if}
 </Popover>

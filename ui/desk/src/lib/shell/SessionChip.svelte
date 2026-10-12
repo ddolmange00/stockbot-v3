@@ -28,7 +28,7 @@
         ? '세션 — 조회 실패'
         : '세션 불러오는 중'
       : view.kr === null
-        ? '세션 미상'
+        ? '세션 판정 불가'
         : `세션 국장 ${view.kr} · 미장 ${view.us}`,
   );
 </script>
@@ -48,7 +48,7 @@
       <Skeleton width="96px" height="10px" />
     {/if}
   {:else if view.kr === null}
-    <span class="one">세션 미상</span>
+    <span class="one">세션 판정 불가</span>
   {:else}
     <!-- 한 줄(2026-10-11 D5) — 두 시장이 같으면 "국장·미장 휴장", 다르면 "국장 정규 · 미장 휴장". -->
     {#if view.kr === view.us}

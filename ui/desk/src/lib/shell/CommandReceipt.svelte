@@ -5,6 +5,7 @@
    */
   import type { Receipt } from '../data/commands';
   import { kstStamp } from '../format';
+  import { reasonText } from '../blank';
   import { say } from '../glossary';
   import { now } from '../now.svelte';
 
@@ -17,12 +18,12 @@
 <div class="receipt" class:compact data-phase={receipt.phase}>
   <p class="head">
     <span class="phase">{say('commandPhase', receipt.phase)}{waiting ? ' — 전달이 끝나지 않아 다음 stock-human 실행 때 복구' : ''}</span>
-    · {say('humanCommand', receipt.kind, '명령 미상')}
+    · {say('humanCommand', receipt.kind, `명령 종류 값 없음 — ${reasonText(null)}`)}
     {#if receipt.target}· 대상 <span class="mono">{receipt.target.kind}:{receipt.target.id}</span>{/if}
     {#if receipt.ledger?.received_at}· 접수 {kstStamp(receipt.ledger.received_at, now.ms)}{:else if receipt.asked_at}· 요청 {kstStamp(receipt.asked_at, now.ms)}{/if}
   </p>
   <p class="line">명령 id <span class="mono">{receipt.command_id}</span></p>
-  <p class="line">사유 — {receipt.reason ?? receipt.reason_blank_reason ?? '사유 미제공'}</p>
+  <p class="line">사유 — {receipt.reason ?? reasonText(receipt.reason_blank_reason)}</p>
   {#if receipt.ledger}
     {#if !compact}<p class="line">원장 판정 — {say('commandIntake', receipt.ledger.intake)}{#if receipt.ledger.applied_at} · 적용 {kstStamp(receipt.ledger.applied_at, now.ms)}{/if}</p>{/if}
     {#if receipt.ledger.rejection}

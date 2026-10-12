@@ -2,6 +2,7 @@
  * 셋업 겹침(STR-31 §6 — 서버 `overlays.setups`, 일봉만) → 그릴 상자·선·피벗과 범례 글. 순수 함수 — 서버 점을 봉 번호로 옮길 뿐
  * 선을 다시 맞추거나 상태를 판정하지 않는다(상태·진입/무효/하드 손절·러너 일치는 서버 값).
  */
+import { NO_REASON } from '../../blank';
 import type { Bar } from '../../data/instrument';
 import { setupKey, type SetupBoxRole, type SetupItem, type SetupLineRole, type SetupOverlay, type SetupRunner, type SetupRunnerGate } from '../../data/setups';
 import { say } from '../../glossary';
@@ -175,7 +176,7 @@ export function gateNote(gate: SetupRunnerGate | null, blank: string | null): { 
 export function runnerNote(item: SetupItem): string | null {
   const r = item.runner;
   if (!r) return null;
-  const state = r.entry_state ? say('entryState', r.entry_state, r.entry_state) : r.candidate_state ? say('candidateState', r.candidate_state, r.candidate_state) : '상태 미상';
+  const state = r.entry_state ? say('entryState', r.entry_state, r.entry_state) : r.candidate_state ? say('candidateState', r.candidate_state, r.candidate_state) : `상태 — ${NO_REASON}`;
   const mismatch = r.chart_matches_runner === false ? ' · 차트 값이 러너 시나리오와 다름' : '';
   const diff = (runnerLevels(r, item) ?? [])
     .filter((l) => l.differs)

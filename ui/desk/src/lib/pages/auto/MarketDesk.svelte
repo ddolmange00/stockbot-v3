@@ -11,7 +11,8 @@
   import CommandBar from '../../shell/CommandBar.svelte';
   import { commandDesk } from '../../data/commands.svelte';
   import { demandTopics, desk } from '../../data/client.svelte';
-  import type { RuntimeTopicId } from '../../data/protocol';
+  import { describeError, type RuntimeTopicId } from '../../data/protocol';
+  import { errorText, reasonText } from '../../blank';
   import type { CandidateRow, NoTradeReason, RuntimeAutoEnvelope, RuntimeMarket, TimelineRow } from '../../data/runtime';
   import { ago, kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -66,6 +67,15 @@
     return alive === true ? 'ok' : alive === false ? 'crit' : 'muted';
   }
 
+  /** 안전 스냅샷 칸이 빈 까닭 — 받은 스냅샷이 있으면 서버 사유(칸 사유 → 최상위 사유), 없으면 조회 상태(오류 · 받는 중). */
+  function safetyBlank(own: string | null | undefined): string {
+    if (safety) return reasonText(own ?? safety.blank_reason);
+    const s = desk.safety;
+    if (s.kind === 'error') return errorText('안전 스냅샷 조회', describeError(s.error));
+    if (s.kind === 'loading' && s.lastError) return errorText('안전 스냅샷 조회', describeError(s.lastError));
+    return s.kind === 'idle' ? '안전 스냅샷 요청 전' : '안전 스냅샷 받는 중';
+  }
+
   function timelineShown(rows: TimelineRow[]): TimelineRow[] {
     const all = timelineFilter === 'ALL' ? rows : rows.filter((r) => r.kind === timelineFilter);
     return all;
@@ -110,10 +120,10 @@
         <div class="sk"><SkLines lines={8} /></div>
       {:else}
 
-      <!-- 요약(맨 위): 원천 준비 상태 · 시장 미상 후보 -->
+      <!-- 요약(맨 위): 원천 준비 상태 · 시장을 정할 수 없는 후보 -->
       <p class="source tone-{src.tone}" use:tip={src.tip}><span class="dot" aria-hidden="true"></span>{MARKET_WORD[market]} 러너 원천 · {src.text}</p>
       {#if d.unattributed.count > 0}
-        <p class="note">시장 미상 후보 {d.unattributed.count}건 — 배포 설정 종목 목록에 없는 종목({d.unattributed.instruments.join(', ')})은 어느 시장 탭에도 세지 않는다</p>
+        <p class="note">시장을 정할 수 없는 후보 {d.unattributed.count}건 — 배포 설정 종목 목록에 없는 종목({d.unattributed.instruments.join(', ')})은 어느 시장 탭에도 세지 않는다</p>
       {/if}
 
       <div class="grid">
@@ -121,15 +131,15 @@
         <div class="z1">
           <Section id="{market}-z1" title="운용 상태" meta={{ tone: control.tone, text: control.text, tip: control.tip }}>
             <button type="button" class="band" onclick={(e) => overlays.open('drawer', { type: 'safety' }, { returnFocus: e.currentTarget })}>
-              <span class="cell"><span class="k">운용</span><span class="v">{say('mode', safety?.mode, '모드 모름')}{safety && orderCapabilityNote(safety).badge ? ` · ${orderCapabilityNote(safety).badge}` : ''}</span></span>
+              <span class="cell"><span class="k">운용</span><span class="v">{say('mode', safety?.mode, `모드 — ${safetyBlank(safety?.mode_blank_reason)}`)}{safety && orderCapabilityNote(safety).badge ? ` · ${orderCapabilityNote(safety).badge}` : ''}</span></span>
               <span class="cell">
                 <span class="k">러너</span>
                 <span class="v tone-{runnerTone(runner?.alive)}" use:tip={runner?.blank_reason ?? null}>
-                  {runner?.alive === true ? '가동' : runner?.alive === false ? '정지' : '가동 여부 모름'}
+                  {runner?.alive === true ? '가동' : runner?.alive === false ? '정지' : `가동 여부 — ${safetyBlank(runner?.blank_reason)}`}
                   {#if runner?.source === 'RUST_RUNTIME'} · Rust{#if runner.lifecycle_state} · <Term domain="lifecycle" code={runner.lifecycle_state} />{/if}{/if}
                 </span>
               </span>
-              <span class="cell"><span class="k">브로커 쓰기</span><span class="v">{runner?.broker_write_capable === false ? '없음(러너 보고)' : runner?.broker_write_capable === true ? '있음' : '모름'}</span></span>
+              <span class="cell"><span class="k">브로커 쓰기</span><span class="v">{runner?.broker_write_capable === false ? '없음(러너 보고)' : runner?.broker_write_capable === true ? '있음' : safetyBlank(runner?.blank_reason)}</span></span>
               <span class="cell"><span class="k">heartbeat</span><span class="v tnum">{runner?.heartbeat_age_sec !== null && runner?.heartbeat_age_sec !== undefined ? `${runner.heartbeat_age_sec}초` : '—'}{runner?.last_check_at ? ` · 점검 ${kstStamp(runner.last_check_at, now.ms)}` : ''}</span></span>
               <span class="cell"><span class="k">기준 시각</span><span class="v tnum" use:tip={d.runtime_source.as_of_blank_reason}>{asOf(env)}</span></span>
             </button>
@@ -276,7 +286,7 @@
               {:else}
                 <div class="tbl-wrap">
                   <table class="tbl">
-                    <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">관리 기준가</th><th class="num" use:tip={`${STOP_LINES.H.note} · 무효선 X(종가 기준)는 포지션 행에 아직 없음 — 그 후보의 시나리오에서(백엔드 계약 공백)`}>하드 손절 H(최초→현재)</th><th class="num">1R</th><th>단계</th><th>관리 기록</th><th>가격 사다리</th></tr></thead>
+                    <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">관리 기준가</th><th class="num" use:tip={STOP_LINES.H.note}>하드 손절 H(최초→현재)</th><th class="num">1R</th><th>단계</th><th>관리 기록</th><th>가격 사다리</th></tr></thead>
                     <tbody>
                       {#each d.positions as p (p.position_id)}
                         {@const open = (e: Event) => overlays.open('drawer', { type: 'runtimePosition', id: p.position_id }, { returnFocus: e.currentTarget as HTMLElement })}

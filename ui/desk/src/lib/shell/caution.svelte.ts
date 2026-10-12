@@ -8,6 +8,7 @@
  * 확인(ack)은 이 브라우저에만 기록한다 — §14 에 확인 쓰기 경로가 없다(쓰기 0). 경보·조치 요청은 발생 단위
  * (경보 = code + as_of, 조치 요청 = id + since)로 기록해 새로 생기면 다시 점멸하고, 안전 조회 모델을 받을 때 지금 없는 기록은 지운다.
  */
+import { NO_REASON, reasonText } from '../blank';
 import { say } from '../glossary';
 import { desk } from '../data/client.svelte';
 import { snapshotLive, type HealthEnvelope, type SafetyData, type SafetyEnvelope } from '../data/contracts';
@@ -112,8 +113,8 @@ function serverItems(health: TopicState<HealthEnvelope>): CautionItem[] {
     {
       key: 'importer:unknown',
       kind: 'server',
-      title: '데이터 임포터 상태 미상',
-      detail: imp?.blank_reason ?? data.blank_reason ?? '사유 미제공(importer null)',
+      title: imp === null ? '데이터 임포터 기록 없음' : '데이터 임포터 가동 여부 값 없음',
+      detail: reasonText(imp?.blank_reason ?? data.blank_reason),
       severity: null,
       since: null,
       retry: 'health',
@@ -129,17 +130,17 @@ function unknownItems(data: SafetyData): CautionItem[] {
       key: `null:${field}`,
       kind: 'unknown',
       title,
-      detail: reason ?? data.blank_reason ?? '사유 미제공',
+      detail: reasonText(reason ?? data.blank_reason),
       severity: null,
       since: null,
       retry: null,
     });
-  if (data.kill === null || data.kill.active === null) add('kill', 'KILL 상태 미상', data.kill?.blank_reason ?? null);
-  if (data.entry === null || data.entry.paused === null) add('entry', '진입 정지 여부 미상', data.entry?.blank_reason ?? null);
-  if (data.mode === null) add('mode', '운용 모드 미상', null);
-  if (data.env === null) add('env', 'env 미상', null);
-  if (data.order_capability === null) add('order_capability', '주문 능력 미상', null);
-  if (data.pending_control_requests === null) add('pending', '대기 제어 요청 미상', null);
+  if (data.kill === null || data.kill.active === null) add('kill', 'KILL 상태 값 없음', data.kill?.blank_reason ?? null);
+  if (data.entry === null || data.entry.paused === null) add('entry', '진입 정지 여부 값 없음', data.entry?.blank_reason ?? null);
+  if (data.mode === null) add('mode', '운용 모드 값 없음', data.mode_blank_reason);
+  if (data.env === null) add('env', 'env 값 없음', null);
+  if (data.order_capability === null) add('order_capability', '주문 능력 값 없음', null);
+  if (data.pending_control_requests === null) add('pending', '대기 제어 요청 값 없음', null);
   return out;
 }
 
@@ -186,8 +187,8 @@ export function deriveCaution(
     items.push({
       key: 'snapshot:none',
       kind: 'snapshot',
-      title: '화면 데이터 상태 모름',
-      detail: data.blank_reason,
+      title: '표면 스냅샷 정보 없음',
+      detail: reasonText(data.blank_reason),
       severity: null,
       since: null,
       retry: null,
@@ -196,8 +197,8 @@ export function deriveCaution(
     items.push({
       key: `snapshot:${snap.status ?? 'null'}`,
       kind: 'snapshot',
-      title: `화면 데이터 ${snap.status ? say('status', snap.status, snap.status) : '상태 미상'}`,
-      detail: snap.blank_reason ?? (snap.as_of ? `as-of ${kstStamp(snap.as_of)}` : null),
+      title: `화면 데이터 ${snap.status ? say('status', snap.status, snap.status) : '상태 값 없음'}`,
+      detail: snap.blank_reason ?? (snap.as_of ? `as-of ${kstStamp(snap.as_of)}` : snap.status ? null : NO_REASON),
       severity: null,
       since: snap.as_of,
       retry: null,
@@ -223,7 +224,7 @@ export function deriveCaution(
     items.push({
       key: `req:${req.id ?? `#${i}`}@${req.since ?? '-'}`,
       kind: 'request',
-      title: req.title ?? `제목 없음 — ${owner?.blank_reason ?? '사유 미제공'}`,
+      title: req.title ?? `제목 없음 — ${reasonText(owner?.blank_reason)}`,
       detail: null,
       severity: req.severity,
       since: req.since,

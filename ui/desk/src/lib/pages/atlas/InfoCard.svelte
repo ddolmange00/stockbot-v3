@@ -6,6 +6,7 @@
    * 분야 = 섹터 · 상대강도 · 섹터 안 분야 자리 · 선두 · 강한/약한 · 대응 분야. 섹터 = 시장별 상대강도 · 시장 안 자리 · 분야 순서.
    * 목록 항목을 누르면 **선택만** 바뀐다(카메라 그대로) — [그림에서 보기]만 카메라를 옮긴다.
    */
+  import { NO_REASON } from '../../blank';
   import { logoPath, type AtlasMarket, type RelationshipGraphData } from '../../data/atlas';
   import { requestRelations } from '../../data/client.svelte';
   import { describeError, type RelationsOutcome } from '../../data/protocol';
@@ -147,7 +148,7 @@
     {@const m = r.marks?.[wi] ?? 0}
     <section>
       <dl class="facts">
-        <div><dt>시총</dt><dd>{mcapText(r.mcap, unitOf(node.market)) ?? '없음'}</dd></div>
+        <div><dt>시총</dt><dd>{mcapText(r.mcap, unitOf(node.market)) ?? NO_REASON}</dd></div>
         <div><dt>분야 안 비중</dt><dd class="tnum">{bp(r.w_field_bp)}</dd></div>
         <div><dt>섹터 안 비중</dt><dd class="tnum">{bp(r.w_sector_bp)}</dd></div>
         <div><dt>52주 위치</dt><dd class="tnum" use:tip={detail?.position52?.blank_reason ?? null}>{r.w52 === null ? '—' : `${r.w52.toLocaleString('ko-KR', { maximumFractionDigits: 1 })}%`}</dd></div>
