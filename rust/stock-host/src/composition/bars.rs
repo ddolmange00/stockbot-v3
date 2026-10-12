@@ -80,6 +80,19 @@
 //! read. A refusal changes what the lanes read, so it moves
 //! their [`BarStore::generation`].
 //!
+//! # Holes (`D1`, `W1`)
+//!
+//! A session the source collected and did not deliver for the instrument —
+//! or one whose value the reader could not keep — over a run too short to
+//! cut (`lake_daily.rs`, "Holes": a cut would drop the instrument out of
+//! every long window for months over one day, review E-X1 / SB-45) is stated
+//! a hole ([`BarStore::note_hole`]). No bar is hidden; every `D1` window and
+//! every `W1` window whose span holds a hole reads `DEGRADED`
+//! ([`BarStore::input_window`]) and names it ([`BarStore::holes_in`]), so a
+//! 20-bar mean over 21 sessions is never `HEALTHY`. A `D1` bar of that
+//! session admitted since fills the hole. A hole changes what a window
+//! states, so it moves the lanes' [`BarStore::generation`].
+//!
 //! # Derived lanes (`S1` → `M1` → declared timeframes)
 //!
 //! [`BarLanes`] is the other half of this file: the pure roll-up the runtime
@@ -618,6 +631,17 @@ pub struct BarStore {
     /// Instrument → its refused daily sessions (module doc, "Refused
     /// sessions").
     refused: BTreeMap<String, Refusals>,
+    /// Instrument → its daily holes (module doc, "Holes").
+    holes: BTreeMap<String, Holes>,
+}
+
+/// One instrument's daily holes (module doc, "Holes").
+#[derive(Debug)]
+struct Holes {
+    /// The instrument's market: its sessions are dated in its local time.
+    market: MarketId,
+    /// Session → why it is a hole.
+    sessions: BTreeMap<NaiveDate, String>,
 }
 
 /// One instrument's refused daily sessions (module doc, "Refused sessions").
@@ -664,6 +688,7 @@ impl BarStore {
             lanes: BTreeMap::new(),
             revisions: VecDeque::new(),
             refused: BTreeMap::new(),
+            holes: BTreeMap::new(),
         }
     }
 
@@ -863,6 +888,7 @@ impl BarStore {
         // doc, "Refused sessions").
         if timeframe == Timeframe::D1 {
             self.release_by(&fact.instrument, end_ns, fact.revision);
+            self.fill_hole(&fact.instrument, end_ns);
         }
         if let Admitted::Revised { from, to } = outcome {
             // Bounded by the widest lane: a correction log is evidence, not a
@@ -999,6 +1025,87 @@ impl BarStore {
         }
     }
 
+    /// States `session` of `instrument` (of `market`) a hole, for `reason`
+    /// (module doc, "Holes"). `true` when it was not one yet, or for another
+    /// reason.
+    pub fn note_hole(
+        &mut self,
+        instrument: &str,
+        market: MarketId,
+        session: NaiveDate,
+        reason: &str,
+    ) -> bool {
+        let holes = self
+            .holes
+            .entry(instrument.to_owned())
+            .or_insert_with(|| Holes {
+                market,
+                sessions: BTreeMap::new(),
+            });
+        holes.market = market;
+        if holes
+            .sessions
+            .get(&session)
+            .is_some_and(|why| why == reason)
+        {
+            return false;
+        }
+        holes.sessions.insert(session, reason.to_owned());
+        self.touch(instrument);
+        true
+    }
+
+    /// A `D1` bar ending at `end_ns` fills the hole of its session.
+    fn fill_hole(&mut self, instrument: &str, end_ns: i64) {
+        let filled = self.holes.get_mut(instrument).is_some_and(|holes| {
+            let session = local_datetime(end_ns, market_tz(holes.market)).date_naive();
+            holes.sessions.remove(&session).is_some()
+        });
+        if filled {
+            self.touch(instrument);
+        }
+    }
+
+    /// The holes of `instrument` inside the span of the readable bars
+    /// `range` of a calendar lane (`D1`, `W1`), oldest first, each with why
+    /// (module doc, "Holes"); empty for any other lane or none.
+    pub fn holes_in(
+        &self,
+        instrument: &str,
+        timeframe: Timeframe,
+        range: std::ops::Range<usize>,
+    ) -> Vec<(NaiveDate, &str)> {
+        if !matches!(timeframe, Timeframe::D1 | Timeframe::W1) {
+            return Vec::new();
+        }
+        let (Some(holes), Some((lane, from))) = (
+            self.holes.get(instrument),
+            self.readable(instrument, timeframe),
+        ) else {
+            return Vec::new();
+        };
+        let (Some(first), Some(last)) = (
+            lane.bars.get(from + range.start),
+            range
+                .end
+                .checked_sub(1)
+                .and_then(|end| lane.meta.get(from + end)),
+        ) else {
+            return Vec::new();
+        };
+        let tz = market_tz(holes.market);
+        let start = local_datetime(first.ts_ns(), tz).date_naive();
+        let through = local_datetime(last.occurred_at_ns, tz).date_naive();
+        if start > through {
+            return Vec::new();
+        }
+        holes
+            .sessions
+            .range(start..=through)
+            .map(|(session, why)| (*session, why.as_str()))
+            .collect()
+    }
+
     /// The refused daily sessions of `instrument`, oldest first, each with
     /// why (module doc, "Refused sessions").
     pub fn refused_sessions(&self, instrument: &str) -> impl Iterator<Item = (NaiveDate, &str)> {
@@ -1113,9 +1220,9 @@ impl BarStore {
         range: std::ops::Range<usize>,
     ) -> Option<BarInputWindow> {
         let (lane, from) = self.readable(instrument, timeframe)?;
-        let meta = lane.meta[from..].get(range)?;
+        let meta = lane.meta[from..].get(range.clone())?;
         let (first, rest) = meta.split_first()?;
-        Some(rest.iter().fold(
+        let mut window = rest.iter().fold(
             BarInputWindow {
                 available_at_ns: first.available_at_ns,
                 ingested_at_ns: first.ingested_at_ns,
@@ -1126,7 +1233,12 @@ impl BarStore {
                 ingested_at_ns: window.ingested_at_ns.max(bar.ingested_at_ns),
                 quality: worse_of(window.quality, bar.quality),
             },
-        ))
+        );
+        // A window over a hole is not whole (module doc, "Holes").
+        if !self.holes_in(instrument, timeframe, range).is_empty() {
+            window.quality = worse_of(window.quality, Quality::Degraded);
+        }
+        Some(window)
     }
 
     /// Ordered identity of the admitted whole facts in the actual read window.

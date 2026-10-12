@@ -80,6 +80,7 @@ use stock_strategy::x1_floor::{ShareRow, X1Floor, kr_x1_floor, us_x1_floor};
 
 use super::liquidity_floor::{month_anchor, previous_session};
 use super::{CompositionError, Result};
+use crate::execution::share_actions::{ShareActions, UnresolvedAction};
 
 /// Sessions the RVOL baseline averages: the legacy `avg_volume_20` window.
 pub const BASELINE_SESSIONS: usize = 20;
@@ -146,6 +147,42 @@ pub enum RvolBaseline {
         sessions: usize,
         skipped: usize,
     },
+}
+
+/// New shares per old share between `day` and `session` (review E-X2): the
+/// product of the share factors of `actions` whose ex-date is after `day` and
+/// on or before `session` — what a volume (or a cumulative volume profile) of
+/// `day` is multiplied by to count in `session`'s shares. 1 with no ledger or
+/// no such action. Shared by every baseline over past sessions' volumes.
+#[allow(clippy::cast_precision_loss)]
+pub fn share_rebase(actions: Option<&ShareActions>, day: NaiveDate, session: NaiveDate) -> f64 {
+    actions.map_or(1.0, |actions| {
+        actions
+            .known
+            .iter()
+            .filter(|action| iso_date(&action.ex_date).is_some_and(|ex| day < ex && ex <= session))
+            .map(|action| action.share.factor.num() as f64 / action.share.factor.den() as f64)
+            .product()
+    })
+}
+
+/// The first share action of `actions` dated after `first` and on or before
+/// `session` that states no factor — a baseline over that window would mix
+/// two share counts, so it is no baseline (review E-X2).
+pub fn unresolved_share_action(
+    actions: Option<&ShareActions>,
+    first: NaiveDate,
+    session: NaiveDate,
+) -> Option<&UnresolvedAction> {
+    actions?
+        .unresolved
+        .iter()
+        .find(|action| iso_date(&action.date).is_some_and(|day| first < day && day <= session))
+}
+
+/// A ledger date (`YYYY-MM-DD`).
+fn iso_date(date: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
 }
 
 /// The KR X-1 floor of a session and what it read.
@@ -291,7 +328,8 @@ impl RegularSessionBook {
     }
 
     /// The RVOL baseline of `instrument` for `session`, as knowable at
-    /// `cutoff_ns` (module doc).
+    /// `cutoff_ns` (module doc), with no share-count ledger read: the
+    /// sessions' volumes as stored.
     pub fn rvol_baseline(
         &self,
         market: MarketId,
@@ -299,6 +337,26 @@ impl RegularSessionBook {
         instrument: &str,
         session: NaiveDate,
         cutoff_ns: i64,
+    ) -> RvolBaseline {
+        self.rvol_baseline_on(market, calendar, instrument, session, cutoff_ns, None)
+    }
+
+    /// [`Self::rvol_baseline`] on `session`'s share count (review E-X2): a
+    /// session's volume before a split, reverse split, bonus issue or capital
+    /// reduction of `actions` — the ledger as knowable at the cutoff
+    /// (`PriceBasisBook::share_actions`) — is counted in the new shares, × the
+    /// share factors of the actions with an ex-date after it, through
+    /// `session`. An action in the window without a factor is `NotReady`,
+    /// naming it: a mean over two share counts would read a 1:10 split as ten
+    /// times the volume for nineteen sessions.
+    pub fn rvol_baseline_on(
+        &self,
+        market: MarketId,
+        calendar: &dyn MarketCalendar,
+        instrument: &str,
+        session: NaiveDate,
+        cutoff_ns: i64,
+        actions: Option<&ShareActions>,
     ) -> RvolBaseline {
         let mut volumes: Vec<(NaiveDate, i64)> = Vec::new();
         let mut skipped = 0;
@@ -326,9 +384,25 @@ impl RegularSessionBook {
                 skipped,
             };
         }
-        let total: i128 = volumes.iter().map(|(_, volume)| i128::from(*volume)).sum();
+        let first = volumes.last().map_or(session, |(day, _)| *day);
+        if let Some(action) = unresolved_share_action(actions, first, session) {
+            return RvolBaseline::NotReady {
+                reason: format!(
+                    "a share action of {instrument} on {} inside the baseline window {first}..{session} \
+                     states no factor ({}): the sessions are on two share counts",
+                    action.date, action.status
+                ),
+                sessions: volumes.len(),
+                skipped,
+            };
+        }
         #[allow(clippy::cast_precision_loss)]
-        let mean_volume = total as f64 / BASELINE_SESSIONS as f64;
+        let total: f64 = volumes
+            .iter()
+            .map(|(day, volume)| *volume as f64 * share_rebase(actions, *day, session))
+            .sum();
+        #[allow(clippy::cast_precision_loss)]
+        let mean_volume = total / BASELINE_SESSIONS as f64;
         RvolBaseline::Ready {
             mean_volume,
             sessions: volumes.len(),

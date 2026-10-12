@@ -774,6 +774,80 @@ fn a_polled_block_filing_blocks_new_risk_the_same_session() {
     );
 }
 
+/// STR-32 §0-2 PB-MOM catalyst: a filing of the decision day the poll holds
+/// is today's catalyst, classified by the one title table; without a snapshot
+/// the previous session states why it was not read; before the filing's
+/// admission the poll's silence is stated, never read as no filing; the US
+/// has no source.
+#[test]
+fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read() {
+    use stock_host::composition::disclosure::{self, CatalystReading, POLL_SILENCE_CAUSE};
+    let calendar = calendar();
+    let admitted = kst(SESSION, 10, 8);
+    let filings = vec![polled(
+        "20260922000222",
+        "단일판매ㆍ공급계약체결",
+        SESSION,
+        admitted,
+    )];
+    match disclosure::catalyst(
+        None,
+        &filings,
+        calendar.as_ref(),
+        MarketId::Kr,
+        CLEAN,
+        admitted,
+    ) {
+        CatalystReading::Read {
+            today,
+            previous_session,
+            source,
+            causes,
+        } => {
+            assert_eq!(today.len(), 1);
+            assert_eq!(today[0].filing, "20260922000222");
+            assert_eq!(today[0].classification.category, "major_contract");
+            assert!(today[0].classification.severity > 0);
+            assert!(previous_session.is_empty());
+            assert_eq!(source, None);
+            assert_eq!(causes.len(), 1, "{causes:?}");
+            assert!(
+                causes[0].starts_with("전 세션 공시 미확인") && causes[0].contains("acc_inputs"),
+                "{causes:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    match disclosure::catalyst(
+        None,
+        &filings,
+        calendar.as_ref(),
+        MarketId::Kr,
+        CLEAN,
+        admitted - 1,
+    ) {
+        CatalystReading::Read { today, causes, .. } => {
+            assert!(today.is_empty());
+            assert!(
+                causes.iter().any(|cause| cause == POLL_SILENCE_CAUSE),
+                "{causes:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        disclosure::catalyst(
+            None,
+            &filings,
+            calendar.as_ref(),
+            MarketId::Us,
+            "AAPL",
+            admitted
+        ),
+        CatalystReading::NotApplicable
+    );
+}
+
 /// The exit fires on a polled exit filing dated on or after the entry date,
 /// from its admission, with no snapshot read; the memo reads again when a new
 /// filing arrives.
