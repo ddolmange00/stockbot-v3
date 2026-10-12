@@ -1529,6 +1529,7 @@ pub enum LadderQuantities {
 impl LadderQuantities {
     /// The default is left out of a document, so every plan frozen before the
     /// mark existed reads and writes byte for byte as it did.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
     fn is_default(&self) -> bool {
         *self == LadderQuantities::NonIncreasing
     }

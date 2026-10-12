@@ -1202,6 +1202,7 @@ impl ScanRuntime {
         };
         self.candidates
             .open_for_instrument(&view.instrument)
+            .into_iter()
             .any(|record| {
                 let (Ok(package), Some(scenario)) = (self.package_of(record.id()), record.scenario())
                 else {
