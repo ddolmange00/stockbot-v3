@@ -166,7 +166,7 @@ REST probe (no websocket):
                [--lake-root <isolated lake>] [--session-date <date>]
 
 lake gc sweep (no KIS; dry run unless --apply):
-  stock-stream --lake-gc --lake-root <lake> [--dataset <quotes|bars|bars_rest|bars_rest_ext|vi_state|all>]
+  stock-stream --lake-gc --lake-root <lake> [--dataset <quotes|bars|bars_rest|bars_rest_ext|vi_state|stream_coverage|all>]
                [--older-than-days <n>] [--runtime-db <runtime.sqlite>] [--dry-run | --apply]
   --older-than-days <n>  only sessions dated n or more days before today (market-local; default 0)
   --runtime-db <path>    the runtime's runtime.sqlite: trial pins of bars (S1) and bars_rest;

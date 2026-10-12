@@ -613,6 +613,8 @@ fn the_symbol_master_dataset_is_registered() {
             "vi_state",
             // `stock_stream::ranks`: the polled KRX ranking lists (STR-32 §3 PB-MOM).
             "rank_snap",
+            // `stock_stream::coverage`: what the collector's socket covered (SB-47).
+            "stream_coverage",
             // `rust/stock-analysis` (plan/UI.md §19 stage 1): raw-ticker analysis datasets.
             "instrument_reference",
             "fundamental_periods",

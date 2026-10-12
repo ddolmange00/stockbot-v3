@@ -135,6 +135,14 @@ pub enum StreamError {
         reason: String,
     },
 
+    /// A `stream_coverage.v1` row breaks its contract, or a committed one
+    /// could not be read back (`crate::coverage`, SB-47).
+    #[error("coverage row: {reason}")]
+    CoverageRow {
+        /// Why the row was refused.
+        reason: String,
+    },
+
     /// The partition already holds rows under a different instrument-id
     /// spelling.
     ///
@@ -228,6 +236,7 @@ impl StreamError {
             StreamError::QuoteRow { .. } => "QUOTE_ROW",
             StreamError::ViRow { .. } => "VI_ROW",
             StreamError::RankRow { .. } => "RANK_ROW",
+            StreamError::CoverageRow { .. } => "COVERAGE_ROW",
             StreamError::IdSchemeMismatch { .. } => "ID_SCHEME_MISMATCH",
             StreamError::Arrow { .. } => "ARROW",
             StreamError::Provider(_) => "PROVIDER",

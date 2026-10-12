@@ -136,6 +136,7 @@ use stock_feed::sequence::SeqState;
 use tokio::sync::{mpsc, watch};
 
 use crate::config::{EnvFile, SessionSpec, StreamCredentials};
+use crate::coverage::{CoverageTracker, CoverageWriter};
 use crate::error::StreamError;
 use crate::hot::{HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
 use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
@@ -1766,6 +1767,18 @@ impl Collector {
             }
             _ => None,
         };
+        // What the socket covered (`crate::coverage`, SB-47): intervals from
+        // the session's acknowledgements, proof from the pipeline's prints.
+        let mut coverage = CoverageTracker::new(market.code());
+        let mut coverage_writer = match (&self.options.lake_root, self.options.dry_run) {
+            (Some(root), false) => Some(CoverageWriter::new(
+                root.clone(),
+                format!("stock-stream-coverage-{}", std::process::id()),
+            )),
+            _ => None,
+        };
+        // An interval closed since the last coverage commit: commit at once.
+        let mut coverage_closed = false;
         let mut tape = match &self.options.rest_tape {
             Some(config) => Some(self.start_tape(&spec, config)?),
             None => None,
@@ -1918,6 +1931,10 @@ impl Collector {
                 // gave up on. The window stays open and the session is retried;
                 // another key's session keeps serving its own targets meanwhile.
                 None => {
+                    // The socket is gone: its intervals end here, and the
+                    // retried session opens new ones (a gap is never merged).
+                    coverage.socket_ended(now);
+                    coverage_closed = true;
                     if let Some(ended) = links[from].take()
                         && let Err(error) = ended.close().await
                     {
@@ -1936,6 +1953,9 @@ impl Collector {
                     // which knows which request was answered.
                     let _ = pipeline.on_frame(frame.as_str(), now)?;
                     self.forward_prints(market, &pipeline);
+                    for (tr, alive) in pipeline.tr_alive_through() {
+                        coverage.print_seen(tr, alive);
+                    }
                 }
                 Some(SessionEvent::Acknowledged {
                     action,
@@ -1952,17 +1972,27 @@ impl Collector {
                             "KIS refused a request"
                         );
                     }
+                    if accepted && let Some(owner) = hot.owner_of(&subscription) {
+                        let owner = owner.as_str().to_owned();
+                        if action == SubscribeAction::Subscribe {
+                            coverage.subscribed(&owner, &subscription.tr_id, now);
+                        } else {
+                            coverage.unsubscribed(&owner, &subscription.tr_id, now);
+                            coverage_closed = true;
+                        }
+                    }
                     if action == SubscribeAction::Subscribe && !accepted {
                         hot.hold_refused(&subscription, now.saturating_add(REFUSAL_HOLD_NS));
                         let update = self.allocate(&mut hot, now)?;
                         groups = self.send_split(&links, &update.targets, groups);
                     }
                 }
-                Some(
-                    SessionEvent::Idle
-                    | SessionEvent::Disconnected { .. }
-                    | SessionEvent::Reconnecting { .. },
-                ) => pipeline.on_idle(now)?,
+                Some(SessionEvent::Disconnected { .. } | SessionEvent::Reconnecting { .. }) => {
+                    coverage.socket_ended(now);
+                    coverage_closed = true;
+                    pipeline.on_idle(now)?;
+                }
+                Some(SessionEvent::Idle) => pipeline.on_idle(now)?,
                 Some(SessionEvent::Heartbeat) => pipeline.on_transport_keepalive(now)?,
                 Some(SessionEvent::Connected | SessionEvent::Requested { .. }) => {}
             }
@@ -1973,6 +2003,16 @@ impl Collector {
                 now,
                 false,
             )?;
+            if let Some(coverage_writer) = coverage_writer.as_mut()
+                && coverage_writer.due(now, coverage_closed)
+            {
+                let rows = coverage.rows(now);
+                let buckets = pipeline.bucket_count();
+                tokio::task::block_in_place(|| {
+                    coverage_writer.commit(market, spec.date_iso(), buckets, &rows, now)
+                })?;
+                coverage_closed = false;
+            }
             self.rows_committed = base_rows + pipeline.counters().rows_committed;
             self.quote_rows_committed = base_quotes + pipeline.counters().quote_rows_committed;
             self.note_wire(&links, &pipeline, now);
@@ -2044,6 +2084,14 @@ impl Collector {
             now,
             true,
         )?;
+        coverage.socket_ended(now);
+        if let Some(coverage_writer) = coverage_writer.as_mut() {
+            let rows = coverage.rows(now);
+            let buckets = pipeline.bucket_count();
+            tokio::task::block_in_place(|| {
+                coverage_writer.commit(market, spec.date_iso(), buckets, &rows, now)
+            })?;
+        }
         self.rows_committed = base_rows + pipeline.counters().rows_committed;
         self.quote_rows_committed = base_quotes + pipeline.counters().quote_rows_committed;
         // A window that ended gets its close pass and, once every grace has

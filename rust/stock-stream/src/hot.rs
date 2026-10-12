@@ -405,6 +405,10 @@ pub struct HotSet {
     /// Instruments whose feed KIS refused, held out of the allocation until
     /// the instant, with the refused feed — [`HotSet::hold_refused`].
     refused: BTreeMap<String, (i64, Subscription)>,
+    /// Every wire feed this set asked for, with the instrument it carries —
+    /// kept past a removal, so an unsubscribe's acknowledgement still names
+    /// its instrument ([`HotSet::owner_of`], `stream_coverage`).
+    owners: BTreeMap<Subscription, InstrumentId>,
 }
 
 impl HotSet {
@@ -421,6 +425,7 @@ impl HotSet {
             granted: Vec::new(),
             granted_at_ns: 0,
             refused: BTreeMap::new(),
+            owners: BTreeMap::new(),
         })
     }
 
@@ -591,6 +596,8 @@ impl HotSet {
                 .config
                 .subscriptions_for(&subscription.instrument_id, now_ns)?
             {
+                self.owners
+                    .insert(feed.clone(), subscription.instrument_id.clone());
                 wanted.insert(feed);
             }
         }
@@ -635,6 +642,11 @@ impl HotSet {
             unsupported,
             allocation,
         })
+    }
+
+    /// The instrument a wire feed this set asked for carries (SB-47).
+    pub fn owner_of(&self, subscription: &Subscription) -> Option<&InstrumentId> {
+        self.owners.get(subscription)
     }
 
     /// Records that KIS refused a feed we asked for.

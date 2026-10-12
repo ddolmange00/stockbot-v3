@@ -67,6 +67,7 @@
 pub mod auth;
 pub mod collector;
 pub mod config;
+pub mod coverage;
 pub mod error;
 pub mod facts;
 pub mod hot;
