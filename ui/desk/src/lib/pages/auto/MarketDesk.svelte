@@ -463,7 +463,7 @@
       <button type="button" class="link nm" onclick={open}>{candidateName(r)}</button>{#if r.symbol}<span class="code mono">{r.symbol}</span>{/if}
       <span class="sub"><span use:tip={`${r.strategy_id}@${r.strategy_version}`}><Term domain="strategy" code={r.strategy_id} /></span>{#if r.family} · <Term domain="family" code={r.family.family} />{/if}</span>
     </td>
-    <td><Term domain="entryState" code={r.entry_state} /></td>
+    <td><Term domain="entryState" code={r.entry_state} />{#if r.last_why_not}<span class="sub"><Term domain="noTrade" code={r.last_why_not} /></span>{/if}</td>
     <td class="gate" class:muted={gate.tone === 'muted'} use:tip={gate.tip}>{gate.text}</td>
     <td class="num tnum" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
     <td class="num tnum">{r.scenario ? decimalText(r.scenario.entry) : '—'}</td>

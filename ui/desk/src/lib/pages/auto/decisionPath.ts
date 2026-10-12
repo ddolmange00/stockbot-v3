@@ -138,10 +138,3 @@ export function decisionPath(d: RuntimeCandidateData, gate: GateItem | null): De
   };
 }
 
-/** 후보 목록 한 줄 요약 — 진입 상태 · 마지막 지연 · 첫째 막는 사실(서버 기록 그대로). 지연은 후보 서랍에만 있어 목록에서는 쓰지 않는다. */
-export function pathLine(c: CandidateRow, gate: GateItem | null): string | null {
-  const blockers = blockersOf(c, null, gate);
-  const state = c.entry_state ? say('entryState', c.entry_state, c.entry_state) : null;
-  const parts = [state, blockers[0] ?? null].filter((p): p is string => p !== null);
-  return parts.length ? parts.join(' · ') : null;
-}

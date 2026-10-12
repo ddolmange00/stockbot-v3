@@ -7,7 +7,7 @@ import { parseRuntimeCandidate, type RuntimeCandidateData, type TapeNumber } fro
 import type { GateItem } from '../../data/runtimeGates';
 import { fixtureRuntime } from '../../fixtures';
 import runtimeCandidateKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
-import { GAPS, decisionPath, diffMs, latencyOf, msText, pathLine } from './decisionPath';
+import { GAPS, decisionPath, diffMs, latencyOf, msText } from './decisionPath';
 
 const golden = (): RuntimeCandidateData =>
   parseRuntimeCandidate(structuredClone(fixtureRuntime('a', { kind: 'candidate', id: runtimeCandidateKr.data.candidate.candidate_id }))).data;
@@ -105,12 +105,5 @@ describe('다음 판단을 막는 사실 — 서버가 내린 부정 판정만',
     const closed = golden();
     closed.candidate.state = 'CLOSED';
     expect(decisionPath(closed, null).blockers.lines[0]).toMatch(/^종결.* · 더 판단하지 않음$/);
-  });
-
-  it('목록 한 줄 = 진입 상태 · 첫째 막는 사실', () => {
-    const d = golden();
-    expect(pathLine(d.candidate, null)).toBe('진입 감시');
-    d.candidate.last_why_not = 'ENTRY_HELD';
-    expect(pathLine(d.candidate, null)).toBe('진입 감시 · 러너 마지막 미진입 표지 — 진입 신호가 나왔지만 하락 압력이 강해 보류 중');
   });
 });
