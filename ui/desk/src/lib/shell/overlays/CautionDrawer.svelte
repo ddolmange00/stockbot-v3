@@ -225,7 +225,7 @@
   }
 
   .row.warn .t {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .t {
@@ -249,7 +249,8 @@
 
   .sev {
     font-size: var(--fs-12);
-    color: var(--warn);
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .at {
@@ -284,7 +285,7 @@
   }
 
   .warn-t {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .kv {

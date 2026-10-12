@@ -551,13 +551,13 @@
 
   @keyframes flash-a {
     from {
-      background: var(--accent-soft);
+      background: var(--s3);
     }
   }
 
   @keyframes flash-b {
     from {
-      background: var(--accent-soft);
+      background: var(--s3);
     }
   }
 

@@ -366,7 +366,7 @@
 
   .note.warn {
     font-size: var(--fs-14);
-    color: var(--warn);
+    color: var(--ink);
     overflow-wrap: anywhere;
   }
 
@@ -516,7 +516,8 @@
   }
 
   .badge.sev-WARN {
-    color: var(--warn);
+    color: var(--ink);
+    font-weight: 600;
     border-color: var(--warn);
   }
 

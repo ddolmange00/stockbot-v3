@@ -158,7 +158,7 @@
   }
 
   li[aria-current='true'] {
-    background: var(--accent-soft);
+    background: var(--s3);
   }
 
   .row {

@@ -179,7 +179,7 @@
   }
 
   .viewport:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--accent);
+    box-shadow: inset 0 0 0 1px var(--pt);
   }
 
   .head,
@@ -232,7 +232,7 @@
 
   .row.on {
     background: var(--s1);
-    box-shadow: inset 2px 0 0 var(--accent);
+    background: var(--s3);
   }
 
   .row > span {

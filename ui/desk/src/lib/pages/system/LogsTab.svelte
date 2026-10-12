@@ -148,6 +148,6 @@
   }
 
   .ln.err {
-    color: var(--warn);
+    color: var(--ink);
   }
 </style>

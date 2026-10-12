@@ -64,17 +64,20 @@
   }
 
   .receipt[data-phase='APPLIED'] .phase {
-    color: var(--ok);
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .receipt[data-phase='REJECTED'] .phase,
   .receipt[data-phase='FAILED'] .phase,
   .receipt[data-phase='UNKNOWN'] .phase {
-    color: var(--warn);
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .refused {
-    color: var(--warn);
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .dim {

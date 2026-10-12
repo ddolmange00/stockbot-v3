@@ -308,7 +308,9 @@
   }
 
   .chip.sel {
-    border-color: var(--accent);
+    border-color: var(--line2);
+    color: var(--ink);
+    font-weight: 600;
     color: var(--ink);
   }
 

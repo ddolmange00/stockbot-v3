@@ -319,7 +319,7 @@
   .err {
     margin-bottom: 12px;
     font-size: var(--fs-13);
-    color: var(--warn);
+    color: var(--ink);
     overflow-wrap: anywhere;
   }
 

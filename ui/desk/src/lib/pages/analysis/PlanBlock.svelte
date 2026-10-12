@@ -279,7 +279,6 @@
   .eyebrow {
     font-family: var(--f-mono);
     font-size: var(--fs-11, 11px);
-    letter-spacing: 0.08em;
     color: var(--ink3);
   }
 

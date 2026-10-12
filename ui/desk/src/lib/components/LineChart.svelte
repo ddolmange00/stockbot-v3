@@ -55,7 +55,7 @@
     up: 'var(--up)',
     down: 'var(--down)',
     muted: 'var(--ink3)',
-    accent: 'var(--accent)',
+    accent: 'var(--pt)',
     warn: 'var(--warn)',
     // 무채색 계열 옆 강조 하나(2026-10-11 — 보라는 선택·브랜드 전용이라 계열색에 쓰지 않는다).
     gold: 'var(--ma-20)',

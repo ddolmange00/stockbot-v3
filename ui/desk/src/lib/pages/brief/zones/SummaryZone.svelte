@@ -250,7 +250,7 @@
   .old {
     margin: 0 0 10px;
     font-size: var(--fs-13);
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .by {
@@ -265,7 +265,6 @@
 
   .ai {
     font: 500 12px / 1 var(--f-mono);
-    letter-spacing: 0.14em;
     color: var(--ink2);
     border: 1px solid var(--line2);
     border-radius: 999px;

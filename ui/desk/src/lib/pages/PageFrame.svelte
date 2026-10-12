@@ -121,14 +121,14 @@
   }
 
   h1 {
-    font: 700 var(--fs-24) / 1.25 var(--f-sans);
+    font: 600 var(--fs-24) / 1.25 var(--f-sans);
     letter-spacing: -0.01em;
     color: var(--ink);
     outline: none;
   }
 
   h1:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--pt);
     outline-offset: 4px;
     border-radius: var(--r-chip);
   }
@@ -203,7 +203,7 @@
     bottom: -1px;
     height: 2px;
     border-radius: 2px;
-    background: var(--accent);
+    background: var(--ink);
   }
 
   .tabs .off {

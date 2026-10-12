@@ -321,7 +321,7 @@
   }
 
   .list:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--accent);
+    box-shadow: inset 0 0 0 1px var(--pt);
   }
 
   .body {
@@ -351,7 +351,7 @@
   }
 
   .item.on {
-    box-shadow: inset 2px 0 0 var(--accent);
+    background: var(--s3);
   }
 
   .item.inactive .nm {

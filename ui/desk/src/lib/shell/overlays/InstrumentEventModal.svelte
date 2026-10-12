@@ -175,7 +175,8 @@
 
   .n {
     font-size: var(--fs-12);
-    color: var(--accent);
+    color: var(--ink);
+    font-weight: 600;
     line-height: 1.6;
   }
 

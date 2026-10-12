@@ -182,7 +182,8 @@
   }
 
   .badge.sev-WARN {
-    color: var(--warn);
+    color: var(--ink);
+    font-weight: 600;
     border-color: var(--warn);
   }
 

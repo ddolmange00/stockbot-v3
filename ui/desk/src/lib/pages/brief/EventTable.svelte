@@ -124,7 +124,7 @@
   }
 
   tr.sel td {
-    background: var(--accent-soft);
+    background: var(--s3);
   }
 
   .more {

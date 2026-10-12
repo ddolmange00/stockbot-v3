@@ -480,7 +480,6 @@
   .eb {
     font: 500 var(--fs-12) / 1 var(--f-mono);
     color: var(--ink3);
-    letter-spacing: 0.08em;
   }
 
   h4 {
@@ -626,7 +625,6 @@
     display: grid;
     gap: 2px;
     padding-left: 10px;
-    border-left: 2px solid var(--line);
   }
 
   .outcomes li.supported {
@@ -677,7 +675,8 @@
   }
 
   .ladder li.ref {
-    color: var(--accent);
+    color: var(--ink);
+    font-weight: 600;
     border-bottom-style: solid;
   }
 

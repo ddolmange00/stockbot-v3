@@ -436,7 +436,7 @@
   }
 
   .src.tone-warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .readout {
@@ -522,7 +522,7 @@
 
   .note.warn {
     font-size: var(--fs-14);
-    color: var(--warn);
+    color: var(--ink);
     overflow-wrap: anywhere;
   }
 
@@ -542,7 +542,7 @@
   .stale,
   .readout dd.stale,
   .combined.stale {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .dir-up {

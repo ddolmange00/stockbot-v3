@@ -72,12 +72,14 @@
   }
 
   .favorable {
-    color: var(--ok);
+    color: var(--ink);
+    font-weight: 600;
     background: rgb(52 209 164 / 0.1);
   }
 
   .unfavorable {
-    color: var(--crit);
+    color: var(--ink);
+    font-weight: 600;
     background: rgb(255 122 69 / 0.1);
   }
 

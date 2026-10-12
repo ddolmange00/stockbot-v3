@@ -414,10 +414,10 @@
     background: var(--s2);
   }
 
+  /* 선택 날짜 = 잉크 면(규약 ① --acc = 잉크) — 밑줄 2px 대신. */
   .cell.sel .num {
-    text-decoration: underline;
-    text-decoration-thickness: 2px;
-    text-underline-offset: 4px;
+    background: var(--ink);
+    color: var(--bg);
   }
 
   .num {
@@ -436,9 +436,11 @@
     color: var(--ink3);
   }
 
+  /* 오늘 = 굵기 700(규약 ① 의 유일한 700 자리) + 클레이 1px 링. 선택 날짜는 잉크 면(.cell.sel). */
   .cell.today .num {
-    box-shadow: inset 0 0 0 1.5px var(--accent);
+    box-shadow: inset 0 0 0 1px var(--pt);
     color: var(--ink);
+    font-weight: 700;
   }
 
   .tag {
@@ -446,7 +448,8 @@
     top: 10px;
     right: 10px;
     font-size: 12px;
-    color: var(--accent);
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .cnt {

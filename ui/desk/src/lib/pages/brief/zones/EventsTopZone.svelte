@@ -147,7 +147,6 @@
 
   .nx .k {
     font: 500 11px / 1 var(--f-mono);
-    letter-spacing: 0.18em;
     color: var(--ink3);
   }
 

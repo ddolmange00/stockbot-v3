@@ -506,7 +506,7 @@
   }
 
   .source.tone-warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .source.tone-warn .dot {
@@ -590,15 +590,15 @@
   }
 
   .tone-ok {
-    color: var(--ok);
+    color: var(--ink);
   }
 
   .tone-crit {
-    color: var(--crit);
+    color: var(--ink);
   }
 
   .tone-warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .tone-muted {
@@ -638,7 +638,7 @@
 
   .stale,
   .readout dd.stale {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .dir-up {
@@ -869,7 +869,7 @@
   }
 
   .mk-mark {
-    background: var(--accent);
+    background: var(--pt);
   }
 
   .observing {

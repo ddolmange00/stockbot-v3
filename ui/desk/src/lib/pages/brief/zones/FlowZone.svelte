@@ -233,7 +233,7 @@
   }
 
   .em.tone-warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .us-none {

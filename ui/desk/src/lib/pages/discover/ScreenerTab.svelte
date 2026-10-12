@@ -326,7 +326,7 @@
   }
 
   .warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .line {

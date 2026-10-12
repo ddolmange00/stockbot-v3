@@ -309,7 +309,7 @@
   }
 
   .mark svg {
-    fill: var(--accent);
+    fill: var(--ink);
     flex: none;
   }
 
@@ -322,7 +322,7 @@
     flex: none;
     font: 600 var(--fs-12) / 1 var(--f-mono);
     letter-spacing: 0.06em;
-    color: var(--warn);
+    color: var(--ink);
     border: 1px dashed var(--warn);
     border-radius: var(--r-chip);
     padding: 4px 6px;
@@ -347,7 +347,7 @@
   }
 
   .search:hover {
-    border-color: var(--accent);
+    border-color: var(--line2);
     background: var(--s2);
   }
 

@@ -189,7 +189,7 @@
   }
 
   .col.cur i {
-    background: var(--accent);
+    background: var(--ink);
     opacity: 1;
   }
 
@@ -221,7 +221,7 @@
   }
 
   .row[aria-current='true'] {
-    background: var(--accent-soft);
+    background: var(--s3);
   }
 
   .nm {

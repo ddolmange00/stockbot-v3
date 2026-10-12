@@ -609,13 +609,13 @@
 
   .crumb.here .nm {
     font-size: var(--fs-24);
-    font-weight: 700;
+    font-weight: 600;
     color: var(--ink);
     letter-spacing: -0.02em;
   }
 
   .crumb.pick .nm {
-    color: var(--accent);
+    color: var(--ink);
     font-weight: 600;
   }
 
@@ -869,7 +869,7 @@
     height: 14px;
     margin-top: -6px;
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--ink);
     border: 2px solid var(--bg);
   }
 
@@ -877,12 +877,12 @@
     width: 14px;
     height: 14px;
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--ink);
     border: 2px solid var(--bg);
   }
 
   .track input:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--pt);
     outline-offset: 2px;
   }
 

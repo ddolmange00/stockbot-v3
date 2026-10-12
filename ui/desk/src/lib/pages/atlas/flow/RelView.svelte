@@ -266,7 +266,7 @@
   }
 
   .pick button[aria-current='true'] {
-    background: var(--accent-soft);
+    background: var(--s3);
     font-weight: 650;
   }
 
@@ -340,7 +340,7 @@
 
   .node .ring {
     fill: none;
-    stroke: var(--accent);
+    stroke: var(--pt);
     stroke-width: 2;
     opacity: 0;
   }
@@ -382,7 +382,7 @@
 
   .node.center .nm {
     font-size: 15px;
-    font-weight: 700;
+    font-weight: 600;
   }
 
   .node .sub {

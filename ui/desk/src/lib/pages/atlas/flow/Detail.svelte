@@ -284,7 +284,7 @@
 
   h2 {
     font-size: var(--fs-20);
-    font-weight: 700;
+    font-weight: 600;
     color: var(--ink);
   }
 
@@ -430,7 +430,7 @@
   }
 
   .rel .now {
-    stroke: var(--accent);
+    stroke: var(--pt);
     stroke-width: 1;
     vector-effect: non-scaling-stroke;
   }

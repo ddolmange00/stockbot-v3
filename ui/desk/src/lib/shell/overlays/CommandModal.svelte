@@ -252,7 +252,7 @@
 
   .reason em {
     font-style: normal;
-    color: var(--warn);
+    color: var(--ink);
   }
 
   textarea {
@@ -279,7 +279,7 @@
   }
 
   .warn {
-    color: var(--warn);
+    color: var(--ink);
     font-size: var(--fs-13);
   }
 
@@ -291,7 +291,7 @@
   .why {
     margin-top: 10px;
     font-size: var(--fs-13);
-    color: var(--warn);
+    color: var(--ink);
     overflow-wrap: anywhere;
   }
 
@@ -316,7 +316,7 @@
   }
 
   .btn.primary {
-    background: var(--accent-soft);
+    background: var(--s3);
   }
 
   .btn[aria-disabled='true'] {

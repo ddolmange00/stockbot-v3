@@ -84,7 +84,8 @@
 
   a[aria-current='page'],
   button.on {
-    color: var(--accent);
+    color: var(--ink);
+    font-weight: 600;
   }
 
   svg {

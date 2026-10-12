@@ -211,7 +211,7 @@
   }
 
   .source.tone-warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .rows {
@@ -241,7 +241,7 @@
   }
 
   .rows li.warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .dim,
@@ -290,7 +290,7 @@
   }
 
   .lamp.tone-warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .lamp.tone-warn::before {

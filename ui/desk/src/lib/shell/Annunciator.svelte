@@ -118,7 +118,7 @@
   /* 옅은 호박 = 불투명 바탕 위에 겹친다 — 머리가 고정이라 아래로 지나가는 내용이 비치지 않게. */
   [data-state='blink'],
   [data-state='steady'] {
-    background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--bg);
+    background: var(--s2); /* 규약 ①: 신호색은 점·막대에만 — 띠 면은 무채색, 경고는 점과 글자가 말한다(2026-10-12) */
   }
 
   @keyframes blink {
@@ -147,8 +147,21 @@
 
   .sev {
     font-size: var(--fs-12);
-    color: var(--warn);
+    color: var(--ink);
+    font-weight: 600;
     margin-right: 6px;
+  }
+
+  /* 경고 색은 점에만(규약 ① 규칙 1) — 글자는 잉크, 띠 면은 무채색. */
+  .sev::before {
+    content: '';
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--warn);
+    vertical-align: 1px;
   }
 
   .title {

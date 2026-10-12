@@ -789,7 +789,7 @@
   .lg i.ext {
     width: 12px;
     height: 10px;
-    background: var(--accent);
+    background: var(--pt);
     opacity: 0.25;
   }
 
@@ -827,7 +827,7 @@
   }
 
   .live .warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .empty {
@@ -838,7 +838,7 @@
 
   .warn {
     font-size: var(--fs-12);
-    color: var(--warn);
+    color: var(--ink);
     overflow-wrap: anywhere;
   }
 

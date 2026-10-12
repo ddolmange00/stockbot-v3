@@ -109,11 +109,11 @@
   }
 
   .tone-warn {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .tone-crit {
-    color: var(--crit);
+    color: var(--ink);
   }
 
   .act {

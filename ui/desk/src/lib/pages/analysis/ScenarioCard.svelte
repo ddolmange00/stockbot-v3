@@ -94,7 +94,7 @@
   }
 
   .card.active {
-    border-top-color: var(--accent);
+    border-top-color: var(--ink);
   }
 
   .head {
@@ -112,13 +112,13 @@
   }
 
   .stale {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .slot {
     font-size: var(--fs-16);
-    font-weight: 700;
-    color: var(--accent);
+    font-weight: 600;
+    color: var(--ink);
   }
 
   .strat {

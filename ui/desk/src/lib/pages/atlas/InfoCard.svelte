@@ -510,7 +510,8 @@
   }
 
   .peer.me {
-    border-color: var(--accent);
+    border-color: var(--line2);
+    background: var(--s3);
   }
 
   .src {

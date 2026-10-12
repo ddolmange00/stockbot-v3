@@ -351,7 +351,6 @@
   .gname {
     font-size: var(--fs-12);
     font-weight: 600;
-    letter-spacing: 0.04em;
     color: var(--ink3);
   }
 

@@ -241,8 +241,8 @@
   }
 
   .slot {
-    font-weight: 700;
-    color: var(--accent);
+    font-weight: 600;
+    color: var(--ink);
   }
 
   .dim {
@@ -253,7 +253,7 @@
 
   .warn {
     font-size: var(--fs-13);
-    color: var(--warn);
+    color: var(--ink);
     overflow-wrap: anywhere;
   }
 

@@ -66,7 +66,7 @@
 
   .warn {
     font-size: var(--fs-12);
-    color: var(--warn);
+    color: var(--ink);
     overflow-wrap: anywhere;
   }
 </style>

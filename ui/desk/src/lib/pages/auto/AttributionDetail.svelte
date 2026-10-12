@@ -368,7 +368,8 @@
   }
 
   .v.st-FIRED.sev-WARN .badge {
-    color: var(--warn);
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .v.st-NOT_FIRED {

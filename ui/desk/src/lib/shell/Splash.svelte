@@ -56,7 +56,7 @@
   function readPalette() {
     const css = getComputedStyle(document.documentElement);
     const ink = rgbOf(css.getPropertyValue('--ink')) ?? [22, 22, 21];
-    const accent = rgbOf(css.getPropertyValue('--accent')) ?? [107, 79, 220];
+    const accent = rgbOf(css.getPropertyValue('--pt')) ?? [217, 119, 87]; // 브랜드 클레이(규약 ①, 2026-10-12 보라 폐기)
     const ink3 = rgbOf(css.getPropertyValue('--ink3')) ?? [107, 106, 101];
     binColors = Array.from({ length: BINS }, (_, b) => {
       const t = b / (BINS - 1);
@@ -546,7 +546,7 @@
 
   .tone-warn .mk,
   .tone-warn .val {
-    color: var(--warn);
+    color: var(--ink);
   }
 
   .tone-pending .mk {
