@@ -30,6 +30,7 @@
 
 use stock_data::screen::setups::Timing;
 
+pub mod pm;
 pub mod score;
 
 /// Rule version of this module (bump on any change of the table).

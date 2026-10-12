@@ -15,8 +15,8 @@
 //! | `schema_version` | [`ABI_VERSION`] |
 //! | `strategy_id`, `strategy_version` | `[identity]` |
 //! | `feature_contract_version` | [`crate::freeze::feature_revision`] |
-//! | `scenario_factory_version` | `scenario.policy_version` + every pinned scenario policy |
-//! | `pm_policy_version` | `position_policy.version` + the pinned management policy + a digest of its expanded parameters |
+//! | `scenario_factory_version` | `scenario.policy_version` + every pinned scenario policy (+ the playbook, trigger-table and score rule versions for a package pinning `SETUP_SCENARIO_FACTORY_V2`) |
+//! | `pm_policy_version` | `position_policy.version` + the pinned management policy + a digest of its expanded parameters (+ `playbook::pm::PM_RULE` for a playbook package) |
 //! | `capital_policy_compatibility` | capital kind + every pinned sizing policy |
 //! | `execution_semantics_version` | `execution_requirements.version` |
 //! | `unknown_policy` | both `data_contract.unknown_policy` branches |
@@ -162,7 +162,29 @@ fn scenario_factory_version(ir: &NormalizedStrategyIr) -> String {
         token.push('@');
         token.push_str(&pin.version);
     }
+    // STR-32: a playbook package's decisions also follow the code rules its
+    // factory pin selects — the pair table, the trigger table and the score —
+    // so each rule version is part of what a decision means (a new trial when
+    // one moves; AGENTS §3).
+    if pins_playbooks(ir) {
+        for rule in [
+            crate::playbook::PLAYBOOK_RULE,
+            stock_data::structure::playbook_entry::PLAYBOOK_ENTRY_RULE,
+            crate::playbook::score::SCORE_RULE,
+        ] {
+            token.push('+');
+            token.push_str(rule);
+        }
+    }
     token
+}
+
+/// Whether `ir` pins `SETUP_SCENARIO_FACTORY_V2` — a STR-32 playbook package.
+fn pins_playbooks(ir: &NormalizedStrategyIr) -> bool {
+    ir.scenario
+        .policy_refs
+        .iter()
+        .any(|pin| pin.id == crate::registry::policy::SETUP_SCENARIO_FACTORY_V2)
 }
 
 /// The position section's version, the management policy it pins, and the
@@ -185,12 +207,20 @@ fn pm_policy_version(ir: &NormalizedStrategyIr) -> Result<String, CompileError> 
         .ok_or_else(missing)?;
     let pin = ir.policy_refs.get(reference).ok_or_else(missing)?;
     let params = position_policy_params(ir).map_err(|_| missing())?;
-    Ok(format!(
+    let mut token = format!(
         "{section}+{}@{}#{}",
         pin.id,
         pin.version,
         pm_params_digest(&params)
-    ))
+    );
+    // STR-32 WP6: a playbook package's lots are managed by the playbook PM
+    // variants (`playbook::pm`), whose numbers are that rule's — a new rule
+    // version is a new trial (lead 46).
+    if pins_playbooks(ir) {
+        token.push('+');
+        token.push_str(crate::playbook::pm::PM_RULE);
+    }
+    Ok(token)
 }
 
 /// Lower-case sha256 hex over the rule id and the length-framed
