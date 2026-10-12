@@ -237,7 +237,8 @@ def recall(df: pd.DataFrame, sig: str, judged: np.ndarray) -> dict:
     return {"events": n, "recall": hit / n if n else math.nan, "expected": exp / n if n else math.nan}
 
 
-def run(limit: int | None) -> None:
+def build(limit: int | None) -> tuple[pd.DataFrame, pd.DataFrame, list[str], dict[str, np.ndarray]]:
+    """(종목-날 표 + 신호 열, 모집단 분류, lane 순서의 종목, 신호 → 판정 가능 마스크) — R1 `run` 과 W1 이 같이 쓴다."""
     OUT.mkdir(parents=True, exist_ok=True)
     ids = afs.common_filter("KR", afs.lake_instruments("KR"))
     cls = ru.classify(ids)
@@ -326,8 +327,14 @@ def run(limit: int | None) -> None:
                  "G3": has3, "G4": df["dd252"].notna().to_numpy(), "G5": has5, "G6": has3 & has5,
                  "G8": df["ret5"].notna().to_numpy(), "K1": judged_scan & has3 & has5, "K2": judged_scan & has3 & has5,
                  "G10": judged_dart, "K4": judged_dart & has3 & has5}
-    allj = np.ones(len(df), dtype=bool)
     log("signals built")
+    return df, cls, lanes_seen, judged_of
+
+
+def run(limit: int | None) -> None:
+    df, cls, _, judged_of = build(limit)
+    judged_scan = judged_of["G1"]
+    allj = np.ones(len(df), dtype=bool)
     rep = {"prereg": "PREREGISTRATION.md v1.5 (799f99fd)", "script_commit": _commit(), "t_bar": T_BAR,
            "stock_days": len(df), "events": int(df["start"].sum()), "scan_judged_share": float(judged_scan.mean()),
            "signals": {}, "aux": {}, "by_bucket": {}, "recall": {}, "pr_table": {}, "sensitivity": {}}
