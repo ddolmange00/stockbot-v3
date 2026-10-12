@@ -212,7 +212,8 @@ use stock_strategy::lifecycle::{
     classify_family_v0, setup_scenario, setup_scenario_v2, swing_scenario, trigger_level,
 };
 use stock_strategy::lifecycle::{
-    LevelInput, MomEntry, MomStop, MomentumAnchor, V2Inputs, V2Source, setup_scenario_v2,
+    LevelInput, MomAtrSource, MomEntry, MomStop, MomentumAnchor, V2Inputs, V2Source,
+    setup_scenario_v2,
 };
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
@@ -1523,8 +1524,8 @@ fn compose_momentum(
     }
     let daily_atr = held_bars(bars, instrument, Timeframe::D1)
         .and_then(|daily| wilder_atr(daily, MOM_ATR_PERIOD).ok().flatten());
-    let stop_atr = match m3_atr(&m3) {
-        Ok(Some(atr)) => atr,
+    let (stop_atr, atr_source) = match m3_atr(&m3) {
+        Ok(Some(atr)) => (atr, MomAtrSource::M3),
         Ok(None) => {
             let Some(atr) = daily_atr else {
                 return Step::Wait;
@@ -1538,7 +1539,7 @@ fn compose_momentum(
                     MOM_ATR_PERIOD + 1
                 ),
             });
-            atr
+            (atr, MomAtrSource::D1Fallback)
         }
         Err(error) => return kernel(faults, error.to_string()),
     };
@@ -1570,6 +1571,7 @@ fn compose_momentum(
         },
         invalidation: stop.invalidation,
         stop_atr,
+        atr_source,
         observed_at_ns: trigger.completed_ns,
         session_close_ns: close_ns,
     };

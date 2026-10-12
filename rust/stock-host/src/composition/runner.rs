@@ -2186,6 +2186,11 @@ pub struct Runner {
     /// The KRX ranking lists' newest snapshot reported (`ranks.rs`): a tick
     /// reports the book ([`TickReport::ranks`]) when it moved.
     rank_snapshot_ns: Option<i64>,
+    /// The tick's KR ranking lists, restricted to the KR universe: what the
+    /// planner's score readings read (`score_inputs.rs`).
+    rank_book: super::ranks::RankBook,
+    /// The US has no lists: its book is always `NotApplicable`.
+    us_rank_book: super::ranks::RankBook,
     /// The intraday lanes' lake seeds (`lake_intraday.rs`): one per daily
     /// feed — its market and instruments, the lake root's minute history.
     /// Empty without a lake root.
@@ -3432,6 +3437,8 @@ impl Runner {
             setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
             rank_snapshot_ns: None,
+            rank_book: super::ranks::RankBook::no_source(MarketId::Kr),
+            us_rank_book: super::ranks::RankBook::no_source(MarketId::Us),
             intraday_seeds,
             intraday_seeded: BTreeMap::new(),
             intraday_drain_due: false,
@@ -6203,9 +6210,9 @@ impl Runner {
             sizing: self.sizing_context(market, instrument, scale, now_ns),
             macro_window: self.macro_dial(market, now_ns),
             upper_limit: self.upper_limit(market, instrument, now_ns),
-            // STR-32 §0-2: no indicator producer is wired yet — every row is
-            // NOT_SUPPLIED, the card's coverage 0, grade B (the base risk).
-            score_inputs: Vec::new(),
+            // STR-32 §0-2: the readings this runner produces (`score_inputs.rs`),
+            // each a value or its cause code.
+            score_inputs: self.score_readings(market, instrument, now_ns),
         }
     }
 
@@ -6260,6 +6267,117 @@ impl Runner {
     fn sector_of(&self, market: MarketId, instrument: &str, now_ns: i64) -> Option<SectorId> {
         super::derive_grade::sector_of(self.grades.references(), market, instrument, now_ns)
             .and_then(|sector| SectorId::new(sector).ok())
+    }
+
+    /// The playbook score's indicator readings of `instrument` at `now_ns`
+    /// (`score_inputs.rs`): the D1 volume ratios, the intraday rank, change and
+    /// VWAP position, and the sector leader rank — each a value or the cause
+    /// code it has none.
+    fn score_readings(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Vec<(&'static str, std::result::Result<Statistic, &'static str>)> {
+        use super::score_inputs::{
+            d1_volume_readings, intraday_readings, sector_leader_rank, sector_return,
+        };
+        use chrono::TimeZone;
+        use stock_data::bar::{Bar, to_f64};
+        fn held<'b>(bars: &'b BarStore, instrument: &str, timeframe: Timeframe) -> &'b [Bar] {
+            let len = bars.completed_len(instrument, timeframe);
+            if len == 0 {
+                return &[];
+            }
+            bars.bars(instrument, timeframe, len).unwrap_or(&[])
+        }
+        let d1 = held(&self.bars, instrument, Timeframe::D1);
+        let mut readings = d1_volume_readings(d1);
+        let calendar = self.composition.boot.calendar(market);
+        let tz = market_tz(market);
+        let open_ns = calendar
+            .session_hours(local_datetime(now_ns, tz).date_naive())
+            .ok()
+            .and_then(|hours| {
+                let date = local_datetime(now_ns, tz).date_naive();
+                let midnight = tz
+                    .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
+                    .single()?
+                    .timestamp_nanos_opt()?;
+                midnight.checked_add(
+                    i64::from(hours.regular_open.minutes_since_midnight())
+                        .checked_mul(60_000_000_000)?,
+                )
+            });
+        match open_ns {
+            Some(open_ns) => {
+                let previous_close = d1
+                    .iter()
+                    .rev()
+                    .find(|bar| bar.ts_ns() < open_ns)
+                    .map(|bar| to_f64(bar.close()));
+                let book = match market {
+                    MarketId::Kr => &self.rank_book,
+                    MarketId::Us => &self.us_rank_book,
+                };
+                readings.extend(intraday_readings(
+                    instrument,
+                    held(&self.bars, instrument, Timeframe::M1),
+                    open_ns,
+                    now_ns,
+                    previous_close,
+                    book,
+                ));
+            }
+            None => {
+                for id in [
+                    stock_strategy::playbook::score::INTRADAY_RANK,
+                    stock_strategy::playbook::score::INTRADAY_CHANGE_PCT,
+                    stock_strategy::playbook::score::VWAP_POSITION_SIGMA,
+                ] {
+                    readings.push((
+                        id,
+                        Err(super::score_inputs::Missing {
+                            code: "NO_SESSION_TODAY",
+                            detail: String::new(),
+                        }),
+                    ));
+                }
+            }
+        }
+        let sector = self.sector_of(market, instrument, now_ns);
+        let peers: Vec<Option<f64>> = match &sector {
+            Some(sector) => universe_of(
+                &self.sources,
+                &self.markets,
+                self.derivation.as_ref(),
+                market,
+            )
+            .into_iter()
+            .filter(|peer| *peer != instrument)
+            .filter(|peer| self.sector_of(market, peer, now_ns).as_ref() == Some(sector))
+            .map(|peer| {
+                let len = self.bars.completed_len(peer, Timeframe::D1);
+                self.bars
+                    .bars(peer, Timeframe::D1, len)
+                    .ok()
+                    .and_then(sector_return)
+            })
+            .collect(),
+            None => Vec::new(),
+        };
+        readings.push((
+            stock_strategy::playbook::score::SECTOR_LEADER_RANK,
+            sector_leader_rank(
+                sector.as_ref().map(SectorId::as_str),
+                sector_return(d1),
+                &peers,
+            ),
+        ));
+        readings
+            .into_iter()
+            .map(|(id, reading)| (id, reading.map(Statistic).map_err(|missing| missing.code)))
+            .collect()
     }
 
     /// The poll's filings of `instrument` usable at `now_ns`
@@ -6706,14 +6824,16 @@ impl Runner {
                 outside_universe,
             });
         }
-        match self.inputs.on_views_ranked(
+        let injected_ranks = self.inputs.on_views_ranked(
             views,
             &self.bars,
             &self.scan,
             at,
             self.grades.price_basis(),
             &ranks,
-        ) {
+        );
+        self.rank_book = ranks;
+        match injected_ranks {
             Ok(mut fresh) => {
                 self.gate_kr_discoveries(&mut fresh, at, report);
                 self.gate_us_discoveries(&mut fresh, at, report);
