@@ -69,7 +69,7 @@ use stock_domain::numeric::{Fixed, Price};
 use crate::bar::{Bar, check_series, scale_factor};
 use crate::calendar::session::{local_datetime, market_tz};
 use crate::error::KernelError;
-use crate::indicators::{AtrValue, ema_series, sma, wilder_atr};
+use crate::indicators::{AtrValue, avg_volume, ema_series, sma, wilder_atr};
 use crate::structure::swings::{
     ConfirmedSwing, PivotTimeframe, SwingKind, detect_confirmed_swings, pivot_params,
 };
@@ -1150,4 +1150,110 @@ pub fn trend_quality(
         slopes,
         quality,
     })
+}
+
+// ── zone hold score (STR-32 §0-3 2 "구간 대 압력") ──────────────────────────
+
+/// Rule label of the hold score.
+pub const HOLD_RULE: &str = "zone-hold.v0";
+/// Band strength at which the strength term reaches 1 − 1/e [U, preregistered]:
+/// one D1 zone tested three times is 4.5.
+pub const HOLD_STRENGTH_SCALE: f64 = 6.0;
+/// Bars of the approach (volume and momentum) [U].
+pub const HOLD_APPROACH_BARS: usize = 5;
+/// Bars of the volume baseline before the approach [U].
+pub const HOLD_BASELINE_BARS: usize = 20;
+/// Approach RVOL at which the volume pressure is full (1 = none) [U].
+pub const HOLD_FULL_RVOL: f64 = 3.0;
+/// Approach move, in D1 ATRs, at which the momentum pressure is full [U].
+pub const HOLD_FULL_MOMENTUM_ATR: f64 = 3.0;
+
+/// What presses on a band from the daily lane (module "zone hold score"):
+/// each `None` when its window is short — left out, never a neutral value.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct HoldInputs {
+    /// [`TrendQuality::quality`] of the day: rising structure in `[0, 1]`.
+    pub trend_quality: Option<f64>,
+    /// Mean volume of the last [`HOLD_APPROACH_BARS`] bars over the mean of
+    /// the [`HOLD_BASELINE_BARS`] before them.
+    pub approach_rvol: Option<f64>,
+    /// Close now minus the close [`HOLD_APPROACH_BARS`] bars ago, in D1 ATRs
+    /// (positive = up).
+    pub momentum_atr: Option<f64>,
+}
+
+/// [`HoldInputs`] of completed daily `d1` bars with the day's ATR and trend
+/// quality.
+pub fn hold_inputs(
+    d1: &[Bar],
+    d1_atr: AtrValue,
+    trend_quality: Option<f64>,
+) -> Result<HoldInputs, KernelError> {
+    check_series(d1)?;
+    let n = d1.len();
+    let approach_rvol = if n >= HOLD_APPROACH_BARS + HOLD_BASELINE_BARS {
+        let approach = avg_volume(&d1[n - HOLD_APPROACH_BARS..], HOLD_APPROACH_BARS)?;
+        let baseline = avg_volume(
+            &d1[n - HOLD_APPROACH_BARS - HOLD_BASELINE_BARS..n - HOLD_APPROACH_BARS],
+            HOLD_BASELINE_BARS,
+        )?;
+        match (approach, baseline) {
+            (Some(approach), Some(baseline)) if baseline > 0.0 => Some(approach / baseline),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let atr = d1_atr.stat();
+    let momentum_atr = if n > HOLD_APPROACH_BARS && atr > 0.0 {
+        let unit = scale_factor(d1[n - 1].price_scale());
+        let moved = (d1[n - 1].close().raw() - d1[n - 1 - HOLD_APPROACH_BARS].close().raw()) as f64;
+        Some(moved / unit / atr)
+    } else {
+        None
+    };
+    Ok(HoldInputs {
+        trend_quality,
+        approach_rvol,
+        momentum_atr,
+    })
+}
+
+/// The pressure toward a band on `side` of the price in `[0, 1]`: the mean
+/// of the present terms — the trend against it (a support: `1 − quality`, a
+/// resistance: `quality`), the approach volume `(rvol − 1) / (full − 1)` and
+/// the move toward it in ATRs over the full move, each clamped to `[0, 1]`
+/// [U, equal weights]. `None` without any term, or for a band the price is
+/// inside (no side).
+pub fn side_pressure(inputs: &HoldInputs, side: BandSide) -> Option<f64> {
+    let toward = match side {
+        BandSide::Below => -1.0,
+        BandSide::Above => 1.0,
+        BandSide::Inside => return None,
+    };
+    let mut terms = Vec::new();
+    terms.extend(inputs.trend_quality.map(|q| match side {
+        BandSide::Below => 1.0 - q,
+        _ => q,
+    }));
+    terms.extend(
+        inputs
+            .approach_rvol
+            .map(|rvol| ((rvol - 1.0) / (HOLD_FULL_RVOL - 1.0)).clamp(0.0, 1.0)),
+    );
+    terms.extend(
+        inputs
+            .momentum_atr
+            .map(|moved| (toward * moved / HOLD_FULL_MOMENTUM_ATR).clamp(0.0, 1.0)),
+    );
+    (!terms.is_empty()).then(|| terms.iter().sum::<f64>() / terms.len() as f64)
+}
+
+/// The hold score of a band of `strength` under `pressure`, in `[0, 1]`:
+/// `(1 − e^(−strength / scale) − pressure + 1) / 2` — above one half the
+/// band outweighs what presses on it (a bounce is the main scenario), below
+/// it the pressure wins (a break) [U]. `None` without a pressure.
+pub fn hold_score(strength: f64, pressure: Option<f64>) -> Option<f64> {
+    let strength = 1.0 - (-strength.max(0.0) / HOLD_STRENGTH_SCALE).exp();
+    pressure.map(|pressure| ((strength - pressure + 1.0) / 2.0).clamp(0.0, 1.0))
 }

@@ -1927,7 +1927,10 @@ fn ranged_hour(instrument: &str, end_ns: i64, close: i64, wick: i64) -> Normaliz
 /// `conf_sources` and the input lineage: the bands below nearest first
 /// (`hi` descending), those above nearest first (`lo` ascending), five a
 /// side, and the strongest band holding the anchor.
-fn expected_confluence(set: &BandSet) -> (BTreeMap<String, Fixed>, BTreeMap<String, String>) {
+fn expected_confluence(
+    set: &BandSet,
+    hold: &level_engine::HoldInputs,
+) -> (BTreeMap<String, Fixed>, BTreeMap<String, String>) {
     let mut values = BTreeMap::from([(derived::CONF_ANCHOR.to_string(), set.price)]);
     let mut codes = BTreeMap::from([
         (derived::CONF_WIDTH.to_string(), "PER_TF".to_string()),
@@ -1940,7 +1943,29 @@ fn expected_confluence(set: &BandSet) -> (BTreeMap<String, Fixed>, BTreeMap<Stri
             derived::VP_EVIDENCE_CAUSE.to_string(),
             derived::VP_NO_LAKE_CAUSE.to_string(),
         ),
+        (
+            derived::HOLD_RULE_KEY.to_string(),
+            level_engine::HOLD_RULE.to_string(),
+        ),
+        // Every term present in the fixture: only the market direction is out.
+        (
+            derived::HOLD_EXCLUDED.to_string(),
+            derived::HOLD_MARKET_EXCLUDED.to_string(),
+        ),
     ]);
+    let scaled = |stat: f64| fixed((stat * 1000.0).round_ties_even() as i64, 3);
+    let down = level_engine::side_pressure(hold, level_engine::BandSide::Below);
+    let up = level_engine::side_pressure(hold, level_engine::BandSide::Above);
+    for (key, stat) in [
+        (derived::HOLD_APPROACH_RVOL, hold.approach_rvol),
+        (derived::HOLD_MOMENTUM_ATR, hold.momentum_atr),
+        (derived::HOLD_PRESSURE_DOWN, down),
+        (derived::HOLD_PRESSURE_UP, up),
+    ] {
+        if let Some(stat) = stat {
+            values.insert(key.to_string(), scaled(stat));
+        }
+    }
     let mut below: Vec<&Band> = set.below.iter().collect();
     below.sort_by_key(|band| std::cmp::Reverse((band.hi.raw(), band.lo.raw())));
     let mut above: Vec<&Band> = set.above.iter().collect();
@@ -1972,6 +1997,16 @@ fn expected_confluence(set: &BandSet) -> (BTreeMap<String, Fixed>, BTreeMap<Stri
         let kinds: BTreeSet<_> = band.evidence.iter().map(|e| e.kind).collect();
         let kinds: Vec<&str> = kinds.into_iter().map(|kind| kind.code()).collect();
         codes.insert(format!("{name}_kinds"), kinds.join("+"));
+        let pressure = if name.starts_with("sup") {
+            down
+        } else if name.starts_with("res") {
+            up
+        } else {
+            None
+        };
+        if let Some(score) = level_engine::hold_score(band.strength, pressure) {
+            values.insert(format!("{name}_hold"), scaled(score));
+        }
     }
     (values, codes)
 }
@@ -1982,10 +2017,16 @@ struct DayKeys {
     history: Option<String>,
     values: BTreeMap<String, Fixed>,
     codes: BTreeMap<String, String>,
+    /// The day's hold-score terms (every band's hold reads them).
+    hold: level_engine::HoldInputs,
 }
 
 /// The keys of the kernel's `trend`, with `history`.
-fn day_keys(history: Option<String>, trend: &level_engine::TrendQuality) -> DayKeys {
+fn day_keys(
+    history: Option<String>,
+    trend: &level_engine::TrendQuality,
+    hold: level_engine::HoldInputs,
+) -> DayKeys {
     let mut values = BTreeMap::new();
     for (label, ppm) in &trend.slopes {
         let key = format!(
@@ -2012,13 +2053,14 @@ fn day_keys(history: Option<String>, trend: &level_engine::TrendQuality) -> DayK
         history,
         values,
         codes,
+        hold,
     }
 }
 
 /// `fact` is `set`'s datum with the day's keys, its `conf_sources` naming
 /// `sources`, every input healthy (no `conf_degraded`).
 fn assert_confluence(fact: &NormalizedFact, set: &BandSet, sources: &str, day: &DayKeys) {
-    let (mut values, mut codes) = expected_confluence(set);
+    let (mut values, mut codes) = expected_confluence(set, &day.hold);
     values.extend(day.values.clone());
     codes.extend(day.codes.clone());
     assert_eq!(fact.values, values);
@@ -2109,7 +2151,12 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         trend.quality.is_some(),
         "the fixture's averages have slopes"
     );
-    let keys_of_day = day_keys(Some(short.join(" · ")), &trend);
+    let hold = level_engine::hold_inputs(&lane, atr, trend.quality).expect("hold");
+    assert!(
+        hold.approach_rvol.is_some() && hold.momentum_atr.is_some(),
+        "every hold term in the fixture"
+    );
+    let keys_of_day = day_keys(Some(short.join(" · ")), &trend, hold);
     let fold = |anchor: Fixed, extra: &[level_engine::Evidence]| -> BandSet {
         let evidence: Vec<level_engine::Evidence> = daily.iter().chain(extra).cloned().collect();
         let tick = tick_size(MarketId::Kr, anchor).expect("a tick");

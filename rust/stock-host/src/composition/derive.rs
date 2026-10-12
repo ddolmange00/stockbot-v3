@@ -337,7 +337,8 @@ use stock_data::structure::key_levels::{
     KeyLevelInputs, MA_LEVEL_PERIODS, WEEKLY_MIN_WEEKS, build_key_levels,
 };
 use stock_data::structure::level_engine::{
-    self, Band, BandSet, BandWidth, Evidence, EvidenceKind, TfStructure, TrendQuality,
+    self, Band, BandSet, BandSide, BandWidth, Evidence, EvidenceKind, HoldInputs, TfStructure,
+    TrendQuality,
 };
 use stock_data::structure::tiers;
 use stock_data::structure::volume_profile::{
@@ -545,6 +546,22 @@ pub fn trend_structure_code(structure: &TfStructure) -> String {
         ),
     }
 }
+
+/// `STRUCTURE.CONFLUENCE`: the hold score's rule (`level_engine::HOLD_RULE`).
+pub const HOLD_RULE_KEY: &str = "hold_rule";
+/// `STRUCTURE.CONFLUENCE`: approach RVOL (5 bars over the 20 before), scale 3.
+pub const HOLD_APPROACH_RVOL: &str = "hold_approach_rvol";
+/// `STRUCTURE.CONFLUENCE`: the 5-bar move in D1 ATRs (positive = up), scale 3.
+pub const HOLD_MOMENTUM_ATR: &str = "hold_momentum_atr";
+/// `STRUCTURE.CONFLUENCE`: the pressure on the bands below, in `[0, 1]`.
+pub const HOLD_PRESSURE_DOWN: &str = "hold_pressure_down";
+/// `STRUCTURE.CONFLUENCE`: the pressure on the bands above, in `[0, 1]`.
+pub const HOLD_PRESSURE_UP: &str = "hold_pressure_up";
+/// `STRUCTURE.CONFLUENCE`: the pressure terms left out and why.
+pub const HOLD_EXCLUDED: &str = "hold_excluded";
+/// Always in `hold_excluded`: v0 reads no market or sector direction.
+pub const HOLD_MARKET_EXCLUDED: &str =
+    "시장·섹터 방향: v0 미포함(REGIME.COMPOSITE·BREADTH.INTERNALS 는 별도 사실)";
 
 /// Daily bars the full evidence reads: the 52-week high.
 pub const CONF_D1_FULL: usize = level_engine::BARS_52W;
@@ -850,6 +867,8 @@ struct Confluence {
     degraded: Vec<String>,
     /// The day's trend quality.
     trend: TrendQuality,
+    /// What presses on the bands from the daily lane (the hold score).
+    hold: HoldInputs,
     /// What the stored session profiles gave (their evidence is in `evidence`).
     vp: VpStatus,
 }
@@ -2077,6 +2096,7 @@ impl Derivation {
                     let (profiles, vp) =
                         self.session_profiles(instrument, market, lane, atr, view.decision_at_ns);
                     evidence.extend(profiles);
+                    let hold = level_engine::hold_inputs(lane, atr, trend.quality)?;
                     let held = Confluence {
                         evidence,
                         atr,
@@ -2094,6 +2114,7 @@ impl Derivation {
                         .collect(),
                         trend,
                         vp,
+                        hold,
                     };
                     if let Some(fact) = self.confluence(
                         instrument,
@@ -2283,7 +2304,7 @@ impl Derivation {
         };
         let folded: Vec<Evidence> = held.evidence.iter().chain(extra).cloned().collect();
         let set = level_engine::build_bands(anchor, held.atr, tick, &folded, BandWidth::PER_TF)?;
-        let mut datum = confluence_datum(&set, &folded, &held.vp)?;
+        let mut datum = confluence_datum(&set, &folded, &held.vp, &held.hold)?;
         if let Some(history) = &held.history {
             datum = datum.code(CONF_HISTORY, history);
         }
@@ -2834,13 +2855,20 @@ fn stored_on_lane(
 }
 
 /// The `STRUCTURE.CONFLUENCE` datum of `set`, folded from `evidence`, with
-/// what the stored session profiles gave (module doc, "Confluence").
-fn confluence_datum(set: &BandSet, evidence: &[Evidence], vp: &VpStatus) -> Result<Datum> {
+/// what the stored session profiles gave and what presses on the bands (the hold score;
+/// module doc, "Confluence").
+fn confluence_datum(
+    set: &BandSet,
+    evidence: &[Evidence],
+    vp: &VpStatus,
+    hold: &HoldInputs,
+) -> Result<Datum> {
     let mut datum = Datum::default()
         .value(CONF_ANCHOR, set.price)
         .code(CONF_WIDTH, set.width.code())
         .code(CONF_RULE, set.rule)
-        .code(CONF_SOURCES, &conf_sources(evidence));
+        .code(CONF_SOURCES, &conf_sources(evidence))
+        .code(HOLD_RULE_KEY, level_engine::HOLD_RULE);
     let count = |n: usize| {
         i64::try_from(n)
             .map_err(|_| contract("a session-profile count overflows"))
@@ -2869,13 +2897,48 @@ fn confluence_datum(set: &BandSet, evidence: &[Evidence], vp: &VpStatus) -> Resu
     if vp.off_basis > 0 {
         datum = datum.value(VP_OFF_BASIS, count(vp.off_basis)?);
     }
+    // The hold score's shared terms (STR-32 §0-3 2): what presses on every
+    // band below (down) and above (up); a term with no window is left out
+    // and named, never read as neutral.
+    let (down, up) = (
+        level_engine::side_pressure(hold, BandSide::Below),
+        level_engine::side_pressure(hold, BandSide::Above),
+    );
+    for (key, stat) in [
+        (HOLD_APPROACH_RVOL, hold.approach_rvol),
+        (HOLD_MOMENTUM_ATR, hold.momentum_atr),
+        (HOLD_PRESSURE_DOWN, down),
+        (HOLD_PRESSURE_UP, up),
+    ] {
+        if let Some(stat) = stat {
+            datum = datum.value(key, scaled(stat, CONF_STRENGTH_SCALE)?);
+        }
+    }
+    let mut excluded = vec![HOLD_MARKET_EXCLUDED.to_string()];
+    if hold.trend_quality.is_none() {
+        excluded.push("추세: 추세 품질 없음(trend_quality)".to_string());
+    }
+    if hold.approach_rvol.is_none() {
+        excluded.push(format!(
+            "접근 거래량: 일봉 {}봉 미만",
+            level_engine::HOLD_APPROACH_BARS + level_engine::HOLD_BASELINE_BARS
+        ));
+    }
+    if hold.momentum_atr.is_none() {
+        excluded.push(format!(
+            "모멘텀: 일봉 {}봉 미만",
+            level_engine::HOLD_APPROACH_BARS + 1
+        ));
+    }
+    datum = datum.code(HOLD_EXCLUDED, &excluded.join(" · "));
     for (k, band) in set
         .supports_nearest()
         .into_iter()
         .take(CONF_BANDS_PER_SIDE)
         .enumerate()
     {
-        datum = band_keys(datum, &format!("sup{}", k + 1), band)?;
+        let hold = level_engine::hold_score(band.strength, down);
+        datum = band_keys(datum, &format!("sup{}", k + 1), band, hold)?;
     }
     for (k, band) in set
         .resistances_nearest()
@@ -2883,17 +2946,34 @@ fn confluence_datum(set: &BandSet, evidence: &[Evidence], vp: &VpStatus) -> Resu
         .take(CONF_BANDS_PER_SIDE)
         .enumerate()
     {
-        datum = band_keys(datum, &format!("res{}", k + 1), band)?;
+        let hold = level_engine::hold_score(band.strength, up);
+        datum = band_keys(datum, &format!("res{}", k + 1), band, hold)?;
     }
-    // `inside` is strongest first.
+    // `inside` is strongest first; a band holding the price has no side, so no hold.
     if let Some(band) = set.inside.first() {
-        datum = band_keys(datum, CONF_INSIDE, band)?;
+        datum = band_keys(datum, CONF_INSIDE, band, None)?;
     }
     Ok(datum)
 }
 
-/// One band's keys under `prefix`.
-fn band_keys(datum: Datum, prefix: &str, band: &Band) -> Result<Datum> {
+/// `stat` at `scale`, half to even; a non-finite statistic is refused.
+fn scaled(stat: f64, scale: u8) -> Result<Fixed> {
+    let raw = (stat * 10f64.powi(i32::from(scale))).round_ties_even();
+    if !raw.is_finite() || raw.abs() >= i64::MAX as f64 {
+        return Err(contract(format!("a statistic {stat} is not a number")));
+    }
+    fixed(raw as i64, scale)
+}
+
+/// One band's keys under `prefix`, its hold score when it has a side.
+fn band_keys(datum: Datum, prefix: &str, band: &Band, hold: Option<f64>) -> Result<Datum> {
+    let datum = match hold {
+        Some(hold) => datum.value(
+            &conf_key(prefix, "hold"),
+            scaled(hold, CONF_STRENGTH_SCALE)?,
+        ),
+        None => datum,
+    };
     let unit = 10f64.powi(i32::from(CONF_STRENGTH_SCALE));
     let strength = (band.strength * unit).round_ties_even();
     if !strength.is_finite() || strength.abs() >= i64::MAX as f64 {
