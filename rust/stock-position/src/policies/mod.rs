@@ -1017,15 +1017,22 @@ impl StrategyPolicy {
             daily_atr: None,
             intraday_low: None,
             add: None,
+            playbook: None,
         });
-        if let Some((rule, candidate)) = ladder::raise_candidate(&ladder::RaiseInputs {
-            mark: inp.mark,
-            avg: inp.entry,
-            per_share_risk: inp.per_share_risk,
-            mfe_numerator: inp.mfe_numerator()?,
-            facts: &facts,
-            params,
-        })? {
+        // STR-32 WP6: a playbook lot raises by its PM variant alone.
+        let candidate = match facts.playbook {
+            Some(playbook) => playbook.proposal,
+            None => ladder::raise_candidate(&ladder::RaiseInputs {
+                mark: inp.mark,
+                avg: inp.entry,
+                per_share_risk: inp.per_share_risk,
+                mfe_numerator: inp.mfe_numerator()?,
+                facts: &facts,
+                params,
+            })?,
+        };
+        if let Some((rule, candidate)) = candidate.filter(|(_, level)| level.raw() < inp.mark.raw())
+        {
             let to = align_stop(self.facts.get().market, candidate)?;
             if to.raw() > inp.stop.raw() {
                 return Ok(Some(Fired {
@@ -1041,6 +1048,13 @@ impl StrategyPolicy {
             return Ok(None);
         };
         if inp.sleeve != Sleeve::Swing {
+            return Ok(None);
+        }
+        // A playbook variant's one add (STR-32 WP6, `pm::PmParams::max_adds`).
+        if facts
+            .playbook
+            .is_some_and(|playbook| book.adds_taken >= playbook.max_adds)
+        {
             return Ok(None);
         }
         let verdict = ladder::propose_structural_add(

@@ -959,6 +959,7 @@ pub fn simulate(input: &SimInput<'_>) -> SimOutcome {
                 daily_atr: atr,
                 intraday_low: None,
                 add: None,
+                playbook: None,
             }),
         });
         let Ok(facts) = facts else {

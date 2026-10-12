@@ -604,7 +604,7 @@ use stock_position::policies::focus::{
 use stock_position::policies::forecast::{
     ExitForecastParams, ForecastInputs, compute_exit_forecast,
 };
-use stock_position::policies::ladder::{LadderAddFacts, LadderFacts, LadderParams};
+use stock_position::policies::ladder::{LadderAddFacts, LadderFacts, LadderParams, PlaybookStop};
 use stock_position::policies::pyramid::PyramidParams;
 use stock_position::{
     BrokerTruth, EntryOpen, ExitReason, FillId, ForecastLean, HoldPolicy, KillState,
@@ -625,6 +625,7 @@ use stock_strategy::policy_params::{
     Tp1Anchor as DeclaredAnchor, exit_policy_priority, position_policy_params,
 };
 use stock_strategy::registry::capability::CapabilityId;
+use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 use stock_stream::facts::NormalizedFact;
 
 use super::derive::{
@@ -1912,6 +1913,13 @@ struct LadderSpec {
     /// the account's per-instrument cap (정민님 X6, 2026-10-13); `None` = the
     /// package declares no profile (`SWING_PM_V4`).
     profile_notional_cap_ppm: Option<u32>,
+    /// The round trip break-even adds (`ladder_breakeven_cost_bps`).
+    breakeven_cost_bps: u32,
+    /// STR-32 WP6: the discovery rule of a package pinning
+    /// `SETUP_SCENARIO_FACTORY_V2` — its lots are managed by their playbook's
+    /// PM variant (`stock_strategy::playbook::pm`) instead of the ladder's
+    /// raise stages; `None` for every other package.
+    playbooks: Option<DiscoveryRule>,
 }
 
 /// A package's §4-1 invalidation model (`SWING_PM_V3`, module doc
@@ -2102,6 +2110,11 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
                 .map_err(|_| unreadable("ladder_pivot_bars does not fit".to_owned()))?,
             intraday_tf: declared.intraday_tf(),
             profile_notional_cap_ppm: declared.profile().map(|profile| profile.notional_cap_ppm()),
+            breakeven_cost_bps: declared.breakeven_cost_bps(),
+            playbooks: (stock_strategy::lifecycle::ScenarioFactory::of(ir)
+                == Ok(stock_strategy::lifecycle::ScenarioFactory::SetupV2))
+            .then(|| ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of))
+            .flatten(),
         }),
         _ => None,
     };
@@ -4263,6 +4276,7 @@ fn ladder_facts(
         daily_atr: None,
         intraday_low: None,
         add: None,
+        playbook: None,
     };
     let Some(first) = lot.memory.first_fill_ns else {
         return Ok((empty, None));
@@ -4335,15 +4349,167 @@ fn ladder_facts(
         _ => None,
     };
     let higher_end = higher.map(|(idx, _)| daily_end[idx]);
+    // STR-32 WP6: a playbook lot's PM variant (module doc of
+    // `stock_strategy::playbook::pm`).
+    let playbook = match spec.playbooks {
+        Some(rule) => {
+            let trail_bars = |minutes: u32| -> Vec<Bar> {
+                match minutes {
+                    15 => series(Timeframe::M15).0,
+                    // M3: the M1 lane rolled into whole three-minute buckets.
+                    _ => roll_minutes(&series(Timeframe::M1).0, minutes),
+                }
+            };
+            playbook_stop(lot, &rule, spec, &daily, first, now, scale, &trail_bars)?
+        }
+        None => None,
+    };
     Ok((
         LadderFacts {
             daily_higher_low: higher.map(|(_, price)| price),
             daily_atr,
             intraday_low,
             add,
+            playbook,
         },
         higher_end,
     ))
+}
+
+/// The PM variant's stop for a playbook lot (STR-32 WP6): the lot's playbook
+/// from its candidate's pair in `rule` (an intraday momentum rule's lot is
+/// PB-MOM), the variant's numbers (`pm::params`), and `pm::raise` over the
+/// lot's average, frozen 1 R, high water, legs, the trail TF's latest
+/// confirmed swing low since the first fill and the variant's D1 EMA. PB-MOM
+/// trails M3 in its first session and M15 after the close
+/// (`PmParams::after_close`). The proposal names the reducer's rules:
+/// break-even `BREAKEVEN_ARM`, a swing low or the EMA `STRUCTURE_BREAKEVEN`.
+/// `None` = the lot is no playbook lot (its pair unknown to the rule).
+#[allow(clippy::too_many_arguments)]
+fn playbook_stop(
+    lot: &ManagedLot,
+    rule: &DiscoveryRule,
+    spec: &LadderSpec,
+    daily: &[Bar],
+    first: i64,
+    now: i64,
+    scale: u8,
+    trail_bars: &dyn Fn(u32) -> Vec<Bar>,
+) -> Result<Option<PlaybookStop>, ManageError> {
+    use stock_strategy::playbook::pm::{self, MovingAverage, PmFacts, RaiseReason};
+    let scope = lot.memory.candidate_id.structural_scope();
+    let playbook = match rule.pair_of_scope(scope) {
+        Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
+        None if rule.kind() == DiscoveryKind::IntradayMomentum => {
+            Some(stock_strategy::playbook::Playbook::Mom)
+        }
+        None => None,
+    };
+    let Some(playbook) = playbook else {
+        return Ok(None);
+    };
+    let params = pm::params(pm::variant_of(playbook));
+    let state = lot.state();
+    let Some(risk) = state.per_share_risk() else {
+        return Ok(Some(PlaybookStop {
+            proposal: None,
+            max_adds: params.max_adds,
+        }));
+    };
+    // PB-MOM after its first session: the swing trail of the after-close TF.
+    let tz = stock_data::calendar::market_tz(lot.market());
+    let first_day = stock_data::calendar::local_datetime(first, tz).date_naive();
+    let today = stock_data::calendar::local_datetime(now, tz).date_naive();
+    let trail_minutes = match params.after_close {
+        Some(after) if today > first_day => after.trail_tf.minutes(),
+        _ => params.trail_tf.minutes(),
+    };
+    let trail = trail_bars(trail_minutes);
+    let swing_low = fractal_pivots(&trail, spec.pivot_bars)
+        .into_iter()
+        .rfind(|pivot| pivot.kind == SwingKind::Low && trail[pivot.idx].ts_ns() >= first)
+        .map(|pivot| pivot.price);
+    let switch_ma = match params.switch_ma {
+        Some(MovingAverage::D1Ema(period)) => {
+            let closes: Vec<Price> = daily.iter().map(Bar::close).collect();
+            let period = usize::try_from(period).unwrap_or(usize::MAX);
+            match ema_series(&closes, period) {
+                Ok(values) => values.last().copied().flatten().and_then(|value| {
+                    let scaled = (value * 10f64.powi(i32::from(scale))).round();
+                    #[allow(clippy::cast_possible_truncation)]
+                    (scaled.is_finite() && scaled > 0.0 && scaled < 9.0e15)
+                        .then(|| Price::new(scaled as i64, scale).ok())
+                        .flatten()
+                }),
+                Err(_) => None,
+            }
+        }
+        None => None,
+    };
+    let all_legs_filled = state.ladder().rungs().iter().all(|rung| {
+        rung.kind() != RungKind::Ladder
+            || !matches!(
+                rung.status(),
+                RungStatus::Planned | RungStatus::Working | RungStatus::CancelPending
+            )
+    });
+    let average = state.avg_price();
+    let facts = PmFacts {
+        average,
+        risk,
+        high_water: lot.memory.high_water.unwrap_or(average),
+        all_legs_filled,
+        trail_swing_low: swing_low,
+        switch_ma,
+        breakeven_cost_bps: spec.breakeven_cost_bps,
+    };
+    let proposal = pm::raise(&params, &facts).map(|(price, reason)| {
+        let rule = match reason {
+            RaiseReason::Breakeven => Rule::BreakevenArm,
+            RaiseReason::SwingLow | RaiseReason::MovingAverage => Rule::StructureBreakeven,
+        };
+        (rule, price)
+    });
+    Ok(Some(PlaybookStop {
+        proposal,
+        max_adds: params.max_adds,
+    }))
+}
+
+/// `bars` (completed M1, oldest first) rolled into whole `minutes`-wide
+/// buckets on the UTC minute grid (KR 09:00 KST and US 09:30 ET both fall on
+/// it for three minutes); a bucket missing a minute bar is left out.
+fn roll_minutes(bars: &[Bar], minutes: u32) -> Vec<Bar> {
+    let width = i64::from(minutes) * 60_000_000_000;
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < bars.len() {
+        let bucket = bars[start].ts_ns().div_euclid(width);
+        let mut end = start;
+        while end < bars.len() && bars[end].ts_ns().div_euclid(width) == bucket {
+            end += 1;
+        }
+        let group = &bars[start..end];
+        if group.len() == usize::try_from(minutes).unwrap_or(0) {
+            let high = group.iter().map(Bar::high).max_by_key(|price| price.raw());
+            let low = group.iter().map(Bar::low).min_by_key(|price| price.raw());
+            let volume: i64 = group.iter().map(Bar::volume).sum();
+            if let (Some(high), Some(low)) = (high, low)
+                && let Ok(bar) = Bar::new(
+                    bucket * width,
+                    group[0].open(),
+                    high,
+                    low,
+                    group[group.len() - 1].close(),
+                    volume,
+                )
+            {
+                out.push(bar);
+            }
+        }
+        start = end;
+    }
+    out
 }
 
 /// A `MarketData` event. The probe key is never fed: `evaluate` reads the
