@@ -39,6 +39,7 @@
 //! `CLOSED` outside it — the values are the last session's, said so, never
 //! zeros; `NOT_READY` without a sweep store or any row, with why.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
@@ -567,12 +568,10 @@ pub fn model(
                     })
                     .collect();
                 for n in &field.members {
-                    if let Some(c) = stock_change(rows, graph, *n) {
-                        if c > 0 {
-                            add(&mut adv, Some(1));
-                        } else if c < 0 {
-                            add(&mut dec, Some(1));
-                        }
+                    match stock_change(rows, graph, *n).map(|c| c.cmp(&0)) {
+                        Some(Ordering::Greater) => add(&mut adv, Some(1)),
+                        Some(Ordering::Less) => add(&mut dec, Some(1)),
+                        _ => {}
                     }
                 }
                 match weighted(&parts) {
