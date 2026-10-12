@@ -436,8 +436,8 @@ mod tests {
             (2, 1, 2, 1)
         );
         assert!(rows.iter().all(|r| r.ts_ns == 2 && r.available_at_ns == 2));
-        // Every row of the set, `MISSING` ones included, is `1.4.0` (rule `.5`, KR floor ₩1bn).
-        assert_eq!(FEATURE_VERSION, "1.4.0");
+        // Every row of the set, `MISSING` ones included, is `1.6.0` (rule `.7`, KR floor ₩1bn).
+        assert_eq!(FEATURE_VERSION, "1.6.0");
         assert!(rows.iter().all(|r| r.feature_version == FEATURE_VERSION));
     }
 
