@@ -356,9 +356,11 @@ def judge(window):
 
 def lanes(ids):
     end = str(pd.Timestamp.today().date())
+    known = time.time_ns()  # every lane as known at the run's start (acc_factor_search.read_panel)
     for at in range(0, len(ids), BATCH):
         part = ids[at:at + BATCH]
-        panel = afs.stockcore.bars_view_panel(str(afs.LAKE), "KR", afs.START["KR"], end, symbols=part)
+        panel = afs.stockcore.bars_view_panel(str(afs.LAKE), "KR", afs.START["KR"], end, known_at_ns=known,
+                                                symbols=part)
         bars = panel["bars"]
         del panel
         for sym in part:
