@@ -1933,7 +1933,8 @@ impl Collector {
                 None => {
                     // The socket is gone: its intervals end here, and the
                     // retried session opens new ones (a gap is never merged).
-                    coverage.socket_ended(now);
+                    // The other key's session keeps its own.
+                    coverage.socket_ended(from, now);
                     coverage_closed = true;
                     if let Some(ended) = links[from].take()
                         && let Err(error) = ended.close().await
@@ -1951,10 +1952,15 @@ impl Collector {
                 Some(SessionEvent::Frame(frame)) => {
                     // Refusals are acted on from the session's acknowledgement,
                     // which knows which request was answered.
+                    // A TR's liveness proves only the session whose frame
+                    // moved it (module doc of `crate::coverage`).
+                    let before: Vec<(&'static str, i64)> = pipeline.tr_alive_through().collect();
                     let _ = pipeline.on_frame(frame.as_str(), now)?;
                     self.forward_prints(market, &pipeline);
                     for (tr, alive) in pipeline.tr_alive_through() {
-                        coverage.print_seen(tr, alive);
+                        if !before.contains(&(tr, alive)) {
+                            coverage.print_seen(from, tr, alive);
+                        }
                     }
                 }
                 Some(SessionEvent::Acknowledged {
@@ -1975,9 +1981,9 @@ impl Collector {
                     if accepted && let Some(owner) = hot.owner_of(&subscription) {
                         let owner = owner.as_str().to_owned();
                         if action == SubscribeAction::Subscribe {
-                            coverage.subscribed(&owner, &subscription.tr_id, now);
+                            coverage.subscribed(from, &owner, &subscription.tr_id, now);
                         } else {
-                            coverage.unsubscribed(&owner, &subscription.tr_id, now);
+                            coverage.unsubscribed(from, &owner, &subscription.tr_id, now);
                             coverage_closed = true;
                         }
                     }
@@ -1988,7 +1994,7 @@ impl Collector {
                     }
                 }
                 Some(SessionEvent::Disconnected { .. } | SessionEvent::Reconnecting { .. }) => {
-                    coverage.socket_ended(now);
+                    coverage.socket_ended(from, now);
                     coverage_closed = true;
                     pipeline.on_idle(now)?;
                 }
@@ -2084,7 +2090,7 @@ impl Collector {
             now,
             true,
         )?;
-        coverage.socket_ended(now);
+        coverage.all_ended(now);
         if let Some(coverage_writer) = coverage_writer.as_mut() {
             let rows = coverage.rows(now);
             let buckets = pipeline.bucket_count();
