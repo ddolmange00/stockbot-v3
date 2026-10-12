@@ -47,6 +47,7 @@ pub mod market_structure;
 pub mod playbook_entry;
 pub mod setup_entry;
 pub mod swings;
+pub mod tiers;
 pub mod trendline;
 pub mod volume_profile;
 pub mod zones;
