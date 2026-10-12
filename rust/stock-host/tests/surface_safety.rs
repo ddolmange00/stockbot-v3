@@ -16,6 +16,7 @@ use stock_execution::AccountKey;
 use stock_host::human::HumanStore;
 use stock_host::legacy_import::SourceStatus;
 use stock_host::service::{HostService, Time};
+use stock_host::surface_http::blank;
 use stock_host::surface_http::envelope::SourceFile;
 use stock_host::surface_http::models::ModelOutput;
 use stock_host::surface_http::runtime::{RuntimeConfig, RuntimeRead};
@@ -149,9 +150,9 @@ fn legacy_safety() -> ModelOutput {
             "entry": {"paused": true, "reason": "operator:dashboard", "since": "2026-09-25T07:59:50Z", "blank_reason": null},
             "runner": {"alive": false, "pid": null, "last_check_at": null, "heartbeat_age_sec": null, "watchdog_verdict": null, "blank_reason": "PID 파일 없음"},
             "alerts": [
-                {"id": "a", "code": "ENTRY_PAUSED", "severity": "info", "detail": "x", "onset": null, "onset_basis": null, "as_of": null},
-                {"id": "b", "code": "KILL_SWITCH_ON", "severity": "critical", "detail": "x", "onset": null, "onset_basis": null, "as_of": null},
-                {"id": "c", "code": "DATA_STALE", "severity": "warning", "detail": "x", "onset": null, "onset_basis": null, "as_of": null},
+                {"id": "a", "code": "ENTRY_PAUSED", "severity": "info", "detail": "x", "onset": "2026-09-25T07:59:50.000000Z", "onset_basis": "PRODUCER", "as_of": "2026-09-25T08:00:00.000000Z", "as_of_blank_reason": null},
+                {"id": "b", "code": "KILL_SWITCH_ON", "severity": "critical", "detail": "x", "onset": "2026-09-25T07:59:50.000000Z", "onset_basis": "PRODUCER", "as_of": "2026-09-25T08:00:00.000000Z", "as_of_blank_reason": null},
+                {"id": "c", "code": "DATA_STALE", "severity": "warning", "detail": "x", "onset": "2026-09-25T08:00:00.000000Z", "onset_basis": "FIRST_SEEN", "as_of": "2026-09-25T08:00:00.000000Z", "as_of_blank_reason": null},
             ],
         }),
         files: vec![
@@ -161,6 +162,12 @@ fn legacy_safety() -> ModelOutput {
         ],
         volatile: &[],
     }
+}
+
+/// SB-52: no `null` in the published model without its reason beside it.
+fn reasoned(safety: &ModelOutput) {
+    let paths = blank::reasonless_nulls(&safety.data);
+    assert!(paths.is_empty(), "null without a reason at {paths:?}");
 }
 
 fn codes(safety: &ModelOutput) -> Vec<String> {
@@ -192,6 +199,7 @@ fn kill_and_pause_are_the_runners_rows_per_account() {
     let read = RuntimeRead::poll(&config, now(10).unix_ns / 1_000);
     let mut safety = legacy_safety();
     apply_runtime(&mut safety, &read);
+    reasoned(&safety);
     let data = &safety.data;
 
     // KR killed (the runner's reason and actor), US paused with the kill off.
@@ -259,6 +267,7 @@ fn kill_and_pause_are_the_runners_rows_per_account() {
     let read = RuntimeRead::poll(&config, now(11).unix_ns / 1_000);
     let mut safety = legacy_safety();
     apply_runtime(&mut safety, &read);
+    reasoned(&safety);
     let kr = account(&safety.data["kill"], "KR");
     assert_eq!(kr["state"], "UNREADABLE");
     assert_eq!(kr["engaged"], Value::Null);
@@ -277,6 +286,7 @@ fn kill_and_pause_are_the_runners_rows_per_account() {
         (alert["id"].clone(), alert["onset"].clone()),
         (Value::Null, Value::Null)
     );
+    assert_eq!(alert["blank_reason"]["code"], "ERROR", "{alert}");
 }
 
 #[test]
@@ -291,6 +301,7 @@ fn an_unread_runner_is_unknown_never_off() {
     let read = RuntimeRead::poll(&config, 1_000_000);
     let mut safety = legacy_safety();
     apply_runtime(&mut safety, &read);
+    reasoned(&safety);
     assert_eq!(safety.data["kill"]["active"], Value::Null);
     assert_eq!(safety.data["entry"]["paused"], Value::Null);
     assert!(
@@ -306,6 +317,7 @@ fn an_unread_runner_is_unknown_never_off() {
     let read = RuntimeRead::poll(&RuntimeConfig::default(), 1_000_000);
     let mut safety = legacy_safety();
     apply_runtime(&mut safety, &read);
+    reasoned(&safety);
     for block in ["kill", "entry"] {
         assert_eq!(safety.data[block]["source"], "NOT_CONFIGURED");
         assert!(
@@ -344,6 +356,7 @@ fn a_second_account_is_not_folded_into_the_shadow_headline() {
     let read = RuntimeRead::poll(&config, now(10).unix_ns / 1_000);
     let mut safety = legacy_safety();
     apply_runtime(&mut safety, &read);
+    reasoned(&safety);
     let kill = &safety.data["kill"];
     // KR has two accounts and neither venue is stated: no KR Shadow account can be
     // named, so the headline is not a merge of the two — it is unknown, and says why.

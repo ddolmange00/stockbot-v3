@@ -47,6 +47,7 @@ use stock_host::execution::{
 use stock_host::legacy_import::Importer;
 use stock_host::supervisor::health::{self, ChildHealth, ChildMeta, Phase, SupervisorHealth};
 use stock_host::supervisor::legacy::LegacyScan;
+use stock_host::surface_http::blank;
 use stock_host::surface_http::briefing::NameIndex;
 use stock_host::surface_http::models::ModelOutput;
 use stock_host::surface_http::runtime::{self, RuntimeConfig, RuntimeRead};
@@ -818,6 +819,15 @@ fn golden(name: &str, actual: &Value) {
     assert_eq!(actual, &expected, "golden {name} differs");
 }
 
+/// SB-52: a reasoned surface has no `null` without its reason beside it (`surface_http::blank`).
+fn reasoned(name: &str, value: &Value) {
+    let paths = blank::reasonless_nulls(value);
+    assert!(
+        paths.is_empty(),
+        "{name}: null without a reason at {paths:?}"
+    );
+}
+
 fn files_json(output: &ModelOutput) -> Value {
     Value::Array(
         output
@@ -869,10 +879,9 @@ fn golden_runner_models_for_both_markets() {
         &state,
     );
     model_golden("runtime_health", &runtime::system(&read), &state);
-    golden(
-        "safety_runner_rust",
-        &normalized(&runtime::runner_block(&read), &state),
-    );
+    let safety_runner = normalized(&runtime::runner_block(&read), &state);
+    golden("safety_runner_rust", &safety_runner);
+    reasoned("safety_runner_rust", &safety_runner);
 
     // What the goldens must say, in words: both markets READY at one depth,
     // capital strictly per market, lanes in kernel order, the unattributed
@@ -2830,6 +2839,7 @@ fn an_operator_stopped_runner_is_stopped_not_unknown() {
     });
     let runner = runtime::runner_block(&RuntimeRead::poll(&fx.config, NOW_US));
     golden("safety_runner_stopped", &normalized(&runner, &dir));
+    reasoned("safety_runner_stopped", &runner);
     assert_eq!(runner["alive"], false, "{runner}");
     assert_eq!(runner["lifecycle_state"], "STOPPED");
     assert_eq!(runner["supervisor_phase"], "STOPPED");

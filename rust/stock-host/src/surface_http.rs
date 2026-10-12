@@ -45,6 +45,7 @@ pub mod account_toss;
 pub mod analysis;
 pub mod analysis_request;
 pub mod atlas;
+pub mod blank;
 pub mod briefing;
 pub mod candidate_detail;
 pub mod command;

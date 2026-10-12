@@ -41,6 +41,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
+use super::blank;
 use super::models::{ModelOutput, alert_id};
 use super::runtime::read::{Account, Control, ControlView, RuntimeFacts};
 use super::runtime::{self, RuntimeRead, Venue, display};
@@ -138,8 +139,16 @@ impl AccountControl<'_> {
         )
     }
 
-    /// The fields every account row carries about its venue.
+    /// The fields every account row carries about its market and venue.
     fn venue_fields(&self, map: &mut Map<String, Value>) {
+        map.insert(
+            "market_blank_reason".into(),
+            json!(self.market.is_none().then(|| blank::unjudgeable(
+                "계좌 행(execution_accounts) 없음 — 제어 행만 있어 시장을 알 수 없음",
+                "runtime.sqlite execution_accounts",
+                "행 없음",
+            ))),
+        );
         map.insert("venue_kind".into(), json!(self.venue.kind));
         map.insert(
             "execution_mode".into(),
@@ -149,6 +158,15 @@ impl AccountControl<'_> {
         map.insert(
             "venue_blank_reason".into(),
             json!(self.venue.reason.as_deref()),
+        );
+        map.insert(
+            "execution_mode_blank_reason".into(),
+            json!(
+                self.venue
+                    .reason
+                    .as_deref()
+                    .filter(|_| self.venue.execution_mode.is_none())
+            ),
         );
     }
 
@@ -175,9 +193,18 @@ impl AccountControl<'_> {
                 .filter(|row| row.0)
                 .and_then(|row| row.3.checked_mul(1_000_000))
                 .and_then(rfc3339_micros),
-            "blank_reason": unreadable.map(|why| format!(
-                "제어 기록 판독 불가 — 러너는 킬 작동·진입 정지로 취급(신규 진입 차단): {why}"
-            )),
+            "engaged_at_blank_reason": row
+                .filter(|row| !row.0)
+                .map(|_| blank::not_applicable("킬 작동 아님 — 작동 시각 없음")),
+            "blank_reason": match (unreadable, row) {
+                (Some(why), _) => json!(format!(
+                    "제어 기록 판독 불가 — 러너는 킬 작동·진입 정지로 취급(신규 진입 차단): {why}"
+                )),
+                (None, None) => blank::not_applicable(
+                    "킬 기록 없음 — 러너는 킬 작동 아님으로 읽음(계좌 개설 상태)",
+                ),
+                (None, Some(_)) => Value::Null,
+            },
         });
         if let Value::Object(map) = &mut out {
             self.venue_fields(map);
@@ -368,6 +395,8 @@ impl<'a> Controls<'a> {
                 .collect::<Vec<_>>()
                 .join(" · ")
         });
+        let reason_blank = (reason.is_none() && unknown.is_none())
+            .then(|| blank::not_applicable("킬 작동 아님 — 킬 사유 없음"));
         let mut blank: Vec<String> = Vec::new();
         if let Some(why) = &unknown {
             blank.push(why.clone());
@@ -377,6 +406,7 @@ impl<'a> Controls<'a> {
             "scope": SCOPE,
             "active": active,
             "reason": reason,
+            "reason_blank_reason": reason_blank,
             "accounts": self.accounts.iter().map(AccountControl::kill_json).collect::<Vec<_>>(),
             "other_venues": self.other_venues("active", |a: &AccountControl<'_>| a.killed()),
             "blank_reason": (!blank.is_empty()).then(|| blank.join(" · ")),
@@ -397,6 +427,10 @@ impl<'a> Controls<'a> {
         } else {
             json!(false)
         };
+        // The runner stores neither a pause reason nor its start: with a pause the row's
+        // reason below says so, without one they do not apply.
+        let not_paused = (paused.is_empty() && unknown.is_none())
+            .then(|| blank::not_applicable("진입 정지 아님 — 정지 사유·시작 시각 없음"));
         let mut blank: Vec<String> = Vec::new();
         if let Some(why) = &unknown {
             blank.push(why.clone());
@@ -412,7 +446,9 @@ impl<'a> Controls<'a> {
             "scope": SCOPE,
             "paused": value,
             "reason": null,
+            "reason_blank_reason": not_paused,
             "since": null,
+            "since_blank_reason": not_paused,
             "accounts": self.accounts.iter().map(AccountControl::entry_json).collect::<Vec<_>>(),
             "other_venues": self.other_venues("paused", |a: &AccountControl<'_>| a.paused()),
             "blank_reason": (!blank.is_empty()).then(|| blank.join(" · ")),
@@ -462,6 +498,20 @@ impl<'a> Controls<'a> {
                 continue;
             };
             let onset_at = onset.and_then(rfc3339_micros);
+            let onset_blank = match (&onset_at, account.view) {
+                (Some(_), _) => Value::Null,
+                (None, ControlView::Unreadable(why)) => blank::error(
+                    "제어 기록 판독 불가 — 경보 시작 시각을 알 수 없음",
+                    "runtime.sqlite kill_switch · human_account_control",
+                    why,
+                    None,
+                ),
+                (None, _) => blank::unjudgeable(
+                    "제어 행에 시각이 없어 경보 시작 시각을 알 수 없음",
+                    "runtime.sqlite kill_switch · human_account_control",
+                    "시각 없음",
+                ),
+            };
             out.push(json!({
                 "id": onset_at.as_deref().map(|at| alert_id(&format!("{code}|{}", account.account_id), at)),
                 "code": code,
@@ -470,6 +520,7 @@ impl<'a> Controls<'a> {
                 "onset": onset_at,
                 "onset_basis": onset_at.as_ref().map(|_| basis),
                 "as_of": onset_at,
+                "blank_reason": onset_blank,
             }));
         }
         out
