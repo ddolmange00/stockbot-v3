@@ -493,7 +493,8 @@
 //! marker — the rung and its order in the lot's books, committed with the
 //! order in one tick); 1 % of ADV when known (`adv_absent` on the tape
 //! otherwise, as for an entry) and the per-instrument notional cap (20 % of
-//! the capital base, what the instrument already commits counted); the
+//! the capital base — a ladder profile lot's own profile cap instead, C3
+//! 30 %, 정민님 X6 — what the instrument already commits counted); the
 //! account's free cash with the fee budget, **after every buy any call of the
 //! same decision instant reserved** (`TickCash` — one runner tick's calls
 //! share the cash read once per tick, so two adds of one bar cannot together
@@ -1902,6 +1903,11 @@ struct LadderSpec {
     pivot_bars: usize,
     /// The series stage 1 reads (break-even only).
     intraday_tf: Timeframe,
+    /// The ladder profile's instrument cap (`ladder_profile_notional_cap_pct`,
+    /// ppm of the sizing base) a profile lot's ⑥.5 add is held to instead of
+    /// the account's per-instrument cap (정민님 X6, 2026-10-13); `None` = the
+    /// package declares no profile (`SWING_PM_V4`).
+    profile_notional_cap_ppm: Option<u32>,
 }
 
 /// A package's §4-1 invalidation model (`SWING_PM_V3`, module doc
@@ -2091,6 +2097,7 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
             pivot_bars: usize::try_from(declared.pivot_bars())
                 .map_err(|_| unreadable("ladder_pivot_bars does not fit".to_owned()))?,
             intraday_tf: declared.intraday_tf(),
+            profile_notional_cap_ppm: declared.profile().map(|profile| profile.notional_cap_ppm()),
         }),
         _ => None,
     };
@@ -3010,6 +3017,16 @@ impl ManageRuntime {
             Grid::Swing(params) => Some(**params),
             Grid::Accumulate => None,
         }
+    }
+
+    /// The ladder profile's instrument cap (ppm of the sizing base) the loaded
+    /// package `package_hash` holds its profile lots' ⑥.5 adds to (정민님 X6);
+    /// `None` = the package declares no ladder profile.
+    pub fn profile_cap_ppm(&self, package_hash: &str) -> Option<u32> {
+        self.packages
+            .get(package_hash)?
+            .ladder
+            .and_then(|spec| spec.profile_notional_cap_ppm)
     }
 
     /// Whether the loaded package `package_hash` is a §4-1 X-model package
@@ -9593,11 +9610,26 @@ fn pyramid_step(
         hold_with(work, lot, cause, reason, detail);
         return Ok(());
     }
+    // 정민님 X6: a ladder profile lot's adds are held to the profile's
+    // instrument cap (C3 30 %), every other lot's to the account's (§6 20 %).
+    let profile_lot = lot
+        .memory
+        .ladder
+        .as_ref()
+        .is_some_and(|ladder| ladder.profile_leg_ttl_sessions.is_some());
+    let cap_ppm = if profile_lot {
+        work.package(lot)?
+            .ladder
+            .and_then(|spec| spec.profile_notional_cap_ppm)
+            .or(account.per_instrument_cap_ppm)
+    } else {
+        account.per_instrument_cap_ppm
+    };
     let SizedAdd {
         qty,
         projected_stop,
         adv_cap_qty,
-    } = match pyramid_size(lot, judge, account, add)? {
+    } = match pyramid_size(lot, judge, account, add, cap_ppm)? {
         Ok(sized) => sized,
         Err((reason, detail)) => {
             hold_with(work, lot, cause, reason, Some(detail));
@@ -9766,14 +9798,16 @@ struct SizedAdd {
 
 /// The lattice's add, held to the entry sizing caps (`plan.rs` "Sizing"):
 /// 1 % of ADV when known (absent: not clipped, as an entry), and the
-/// per-instrument notional cap over what the instrument already commits. A
-/// cut add is judged again by the §7-1 stop rule — its stop below its new
-/// average — and the reducer judges it once more.
+/// per-instrument notional cap `cap_ppm` over what the instrument already
+/// commits — the account's, or a ladder profile lot's own profile cap
+/// (정민님 X6). A cut add is judged again by the §7-1 stop rule — its stop
+/// below its new average — and the reducer judges it once more.
 fn pyramid_size(
     lot: &ManagedLot,
     judge: &Judge,
     account: &AccountGates,
     add: &PyramidBar<'_>,
+    cap_ppm: Option<u32>,
 ) -> Result<Sized, ManageError> {
     let limit = i128::from(add.limit.raw());
     let mut qty = i128::from(add.qty.raw());
@@ -9792,7 +9826,7 @@ fn pyramid_size(
             )));
         }
     }
-    let (Some(base), Some(ppm)) = (account.capital_base, account.per_instrument_cap_ppm) else {
+    let (Some(base), Some(ppm)) = (account.capital_base, cap_ppm) else {
         return Ok(Err((
             HoldReason::NotionalCap,
             "the capital base or the per-instrument cap is unknown".to_owned(),

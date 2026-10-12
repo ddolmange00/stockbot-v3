@@ -4647,6 +4647,28 @@ fn two_adds_on_one_bar_share_the_tick_cash_and_the_exit_still_goes() {
     let _ = c;
 }
 
+/// 정민님 X6 (2026-10-13): a ladder profile lot's ⑥.5 add is held to the
+/// profile's instrument cap — S03S 1.1.0's C3 `ladder_profile_notional_cap_pct`
+/// 30 % — not the account's per-instrument cap (§6 20 %); a package without a
+/// profile has none, and its lots keep the account's.
+#[test]
+fn a_ladder_profile_package_caps_its_adds_at_the_profile_cap() {
+    let s03s = verified(
+        &include_str!("../../../strategies/packages/S03S_SWING_PULLBACK_BUY/1.1.0/strategy.toml")
+            .replace("\r\n", "\n"),
+    );
+    let manage =
+        ManageRuntime::new([&s03s, LazyLock::force(&CANONICAL)]).expect("both packages load");
+    assert_eq!(
+        manage.profile_cap_ppm(&s03s.compiled.package_hash),
+        Some(300_000)
+    );
+    assert_eq!(
+        manage.profile_cap_ppm(&CANONICAL.compiled.package_hash),
+        None
+    );
+}
+
 /// MUST-FIX 2 (2026-10-04 audit): a working add is withdrawn a minute before
 /// the regular session ends — a `DAY` limit resting into the KR closing call
 /// auction could fill at its single price below the average with no print to
