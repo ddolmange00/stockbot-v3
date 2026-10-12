@@ -1259,6 +1259,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     pm_reason: '손절 상향 사유',
     rs_benchmark: '상대강도 기준 지수',
     tiers_alignment: '구조 계층 정렬(주봉·일봉·1시간·15분)',
+    zone_hold_at_e_basis: '진입가 띠 버팀 점수의 출처',
     leg2_hold: '2번 다리 띠 버팀 점수(0~1, 0.5 초과 = 반등 우세)',
     leg3_hold: '3번 다리 띠 버팀 점수(0~1, 0.5 초과 = 반등 우세)',
     leg4_hold: '4번 다리 띠 버팀 점수(0~1, 0.5 초과 = 반등 우세)',
@@ -1299,6 +1300,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PULLBACK_IN_UPTREND: '상승 추세 속 되돌림',
     RANGE: '박스',
     COUNTER_TREND: '추세 역행(장기 하락)',
+    IN_BAND: '가격이 든 띠(러너가 하방 압력으로 계산)',
+    SIDE_BAND: '아래·위 띠(레벨 엔진 게시값)',
   },
   replayMode: {
     IDEAL_PIT_REPLAY: '이상 재현',

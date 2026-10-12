@@ -3559,6 +3559,7 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         .chain(reads_hold.then_some(hold_id))
         .collect();
     let mut zone_readings: Vec<(&'static str, super::score_inputs::Reading)> = Vec::new();
+    let mut hold_basis = None;
     match &facts.zones {
         Err(cause) => {
             for &id in &zone_ids {
@@ -3575,21 +3576,23 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         Ok(bands) => {
             let bands: Vec<super::score_geometry::ZoneBand> = bands
                 .iter()
-                .map(|(lo, hi, evidence, tfs, hold)| {
+                .map(|(lo, hi, evidence, tfs, hold, inside)| {
                     (
                         stock_data::bar::to_f64(*lo),
                         stock_data::bar::to_f64(*hi),
                         *evidence,
                         *tfs,
                         *hold,
+                        *inside,
                     )
                 })
                 .collect();
             match super::score_geometry::zone_at(&bands, e, (e - h).max(0.0) / 2.0) {
-                Some((evidence, tfs, hold)) => {
+                Some((evidence, tfs, hold, inside)) => {
                     zone_readings.push((evidence_id, Ok(f64::from(evidence))));
                     zone_readings.push((tfs_id, Ok(f64::from(tfs))));
                     if reads_hold {
+                        hold_basis = Some(if inside { "in_band" } else { "side_band" });
                         zone_readings.push((
                             hold_id,
                             hold.map_err(|code| super::score_inputs::Missing {
@@ -3688,13 +3691,15 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             regime: facts.regime_bucket,
             news_window: facts.score_context.news_window,
             rs_benchmark: facts.score_context.rs_benchmark.clone(),
+            hold_basis,
         }
     })
 }
 
-/// One `STRUCTURE.CONFLUENCE` band: `(lo, hi, evidence_n, timeframes, hold)` — the hold score
-/// (rule `.7`, `score_geometry::ZoneHold`) or why it has none.
-pub type Zone = (Price, Price, u32, u32, Result<f64, &'static str>);
+/// One `STRUCTURE.CONFLUENCE` band: `(lo, hi, evidence_n, timeframes, hold, inside)` — the hold
+/// score (rule `.7`, `score_geometry::ZoneHold`) or why it has none; `inside` = the band holding
+/// the price (`in_*`), whose hold the runner computes (`score_geometry::ZoneBand`).
+pub type Zone = (Price, Price, u32, u32, Result<f64, &'static str>, bool);
 
 /// `leg<n>_hold` (lead 46 2026-10-13 C): the hold score of the band each frozen ladder leg sits in,
 /// at scale 3 — recorded for the Shadow tally only; the legs stay the strongest bands
@@ -3712,7 +3717,7 @@ fn leg_holds(
             Ok(bands) => bands
                 .iter()
                 .find(|(lo, hi, ..)| lo.raw() <= price.raw() && price.raw() <= hi.raw())
-                .map_or(Err("NO_BAND_AT_LEG"), |(.., hold)| *hold),
+                .map_or(Err("NO_BAND_AT_LEG"), |(.., hold, _)| *hold),
         };
         let scaled = hold.and_then(|hold| {
             let raw = (hold * 1_000.0).round();
@@ -3742,6 +3747,9 @@ struct PlaybookCard {
     news_window: Option<(NaiveDate, NaiveDate)>,
     /// The benchmark of `rs_3m_vs_market_pp` (`ScoreContext::rs_benchmark`).
     rs_benchmark: Option<String>,
+    /// Which band `zone_hold_at_e` read: `in_band` (the band holding the price, its hold the
+    /// runner's) or `side_band` (af's `sup<k>_hold`/`res<k>_hold`); `None` = not read.
+    hold_basis: Option<&'static str>,
 }
 
 /// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
@@ -3780,7 +3788,13 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         regime,
         news_window,
         rs_benchmark,
+        hold_basis,
     } = card;
+    // Lead 46 (rule .7): where the hold at E came from, so Shadow tallies in-band and side
+    // bands apart — a category of `zone_hold_at_e_basis` (`surface_http/runtime/evidence.rs`).
+    if let Some(basis) = hold_basis {
+        evidence.push((format!("zone_hold_at_e_basis_{basis}").into(), 1, 0));
+    }
     // Lead 46 (SB-56): the index the market RS was read against, so a KOSDAQ name's RS
     // against KR's one benchmark can be tallied apart.
     if let Some(benchmark) = rs_benchmark

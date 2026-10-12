@@ -24,7 +24,7 @@
 //! | id | value | none when |
 //! |---|---|---|
 //! | `entry_pivot_distance_pct` | the quote's ask ÷ `E` − 1, % | `NO_QUOTE` |
-//! | `zone_hold_at_e` | the hold score of the band `zone_evidence_count` reads (`sup<k>_hold`/`res<k>_hold`); the band holding the price has none published, so its hold is af's `hold_score` of its strength against `hold_pressure_down` — PB-PULL buys it as a support; no band is the known state `NO_BAND_AT_E` at f = 0 | the runner's cause for the bands · `HOLD_PRESSURE_UNSTATED` (no pressure term had a window) |
+//! | `zone_hold_at_e` | the hold score of the band `zone_evidence_count` reads (`sup<k>_hold`/`res<k>_hold`); the band holding the price has none published, so its hold is af's `hold_score` of its strength against `hold_pressure_down` — PB-PULL buys it as a support, stamped `zone_hold_at_e_basis_in_band` (else `_side_band`, lead 46) so Shadow tallies them apart; no band is the known state `NO_BAND_AT_E` at f = 0 | the runner's cause for the bands · `HOLD_PRESSURE_UNSTATED` (no pressure term had a window) |
 //! | `zone_evidence_count`, `zone_timeframe_count` | the evidence count and the timeframes (`tfs`) of the `STRUCTURE.CONFLUENCE` band holding `E`, else the nearest within half the draft's risk; none there is the known state `NO_BAND_AT_E` at f = 0 | the runner's cause for the bands |
 //! | `next_resistance_r` | (the nearest `STRUCTURE.CONFLUENCE` resistance band's low − `E`) ÷ (`E` − `H`); no band above is the known state `NO_BAND_ABOVE` at f = 1 — no raw value is made up for it (lead 46, 정민님 rule) | the runner's cause for the band (`NO_CONFLUENCE_FACT`, `CONFLUENCE_UNREADABLE`) |
 //! | `rs_3m_vs_market_pp` | the instrument's [`RS_SESSIONS`]-session return on its adjusted `D1` (`derive_basis`: back-adjusted as knowable at the decision; the last continuous stretch) − the market benchmark's over the same two session ends, %p — the window ends at the latest completed session both hold (an index `D1` is the lake's settled bar) (lead 46: the benchmark the runner names per market — KR's one benchmark for KOSPI and KOSDAQ names alike until a KOSDAQ lane exists [U]) | `D1_HISTORY_SHORT` (the continuous bars held) · `INDEX_UNNAMED` · `INDEX_D1_MISSING` |
@@ -258,10 +258,10 @@ pub fn catalyst_today(read: Option<(usize, bool)>, not_applicable: bool) -> Read
 
 /// The zone at `E` (module doc): of `bands` (`(lo, hi, evidence_n, timeframes)`), the one holding
 /// `entry`, else the nearest within `reach`; `None` = none there.
-pub fn zone_at(bands: &[ZoneBand], entry: f64, reach: f64) -> Option<(u32, u32, ZoneHold)> {
+pub fn zone_at(bands: &[ZoneBand], entry: f64, reach: f64) -> Option<(u32, u32, ZoneHold, bool)> {
     bands
         .iter()
-        .map(|&(lo, hi, evidence, tfs, hold)| {
+        .map(|&(lo, hi, evidence, tfs, hold, inside)| {
             let distance = if entry < lo {
                 lo - entry
             } else if entry > hi {
@@ -269,17 +269,18 @@ pub fn zone_at(bands: &[ZoneBand], entry: f64, reach: f64) -> Option<(u32, u32, 
             } else {
                 0.0
             };
-            (distance, evidence, tfs, hold)
+            (distance, evidence, tfs, hold, inside)
         })
         .filter(|(distance, ..)| *distance <= reach)
         .min_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
-        .map(|(_, evidence, tfs, hold)| (evidence, tfs, hold))
+        .map(|(_, evidence, tfs, hold, inside)| (evidence, tfs, hold, inside))
 }
 
 /// A band's hold score (`zone_hold_at_e`, `leg<n>_hold`), or why it has none.
 pub type ZoneHold = Result<f64, &'static str>;
-/// `(lo, hi, evidence_n, timeframes, hold)` of a `STRUCTURE.CONFLUENCE` band.
-pub type ZoneBand = (f64, f64, u32, u32, ZoneHold);
+/// `(lo, hi, evidence_n, timeframes, hold, inside)` of a `STRUCTURE.CONFLUENCE` band — `inside` =
+/// the band holding the price (`in_*`), its hold the runner's (`zone_hold_at_e_basis_in_band`).
+pub type ZoneBand = (f64, f64, u32, u32, ZoneHold, bool);
 
 /// `entry_pivot_distance_pct` of a draft (module doc): the ask over `E`, %.
 pub fn entry_pivot_distance_pct(ask: Option<f64>, entry: f64) -> Reading {

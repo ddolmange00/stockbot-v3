@@ -2011,6 +2011,7 @@ fn confluence_zones(view: &TruthView) -> std::result::Result<Vec<super::plan::Zo
                 u32::try_from(evidence.raw()).ok()?,
                 u32::try_from(tfs).ok()?,
                 hold.ok_or("HOLD_PRESSURE_UNSTATED"),
+                prefix == "in",
             ))
         })
         .collect())
