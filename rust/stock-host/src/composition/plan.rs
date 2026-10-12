@@ -817,6 +817,9 @@ pub struct ScoreContext {
     /// The closed-session span `no_news_window` read (`from`, `through` = the previous closed
     /// session), when it read one — stamped on the link, so a reading's missing today shows.
     pub news_window: Option<(NaiveDate, NaiveDate)>,
+    /// The benchmark `rs_3m_vs_market_pp` is measured against (the runner's per market),
+    /// stamped on the link — KOSDAQ names are read against KR's one benchmark until SB-56.
+    pub rs_benchmark: Option<String>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -3565,6 +3568,7 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             causes,
             regime: facts.regime_bucket,
             news_window: facts.score_context.news_window,
+            rs_benchmark: facts.score_context.rs_benchmark.clone(),
         }
     })
 }
@@ -3579,6 +3583,8 @@ struct PlaybookCard {
     regime: Result<&'static str, (&'static str, i64)>,
     /// The closed-session span `no_news_window` read (`ScoreContext::news_window`).
     news_window: Option<(NaiveDate, NaiveDate)>,
+    /// The benchmark of `rs_3m_vs_market_pp` (`ScoreContext::rs_benchmark`).
+    rs_benchmark: Option<String>,
 }
 
 /// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
@@ -3616,7 +3622,18 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         causes,
         regime,
         news_window,
+        rs_benchmark,
     } = card;
+    // Lead 46 (SB-56): the index the market RS was read against, so a KOSDAQ name's RS
+    // against KR's one benchmark can be tallied apart.
+    if let Some(benchmark) = rs_benchmark
+        && card
+            .per_indicator
+            .iter()
+            .any(|row| row.id == stock_strategy::playbook::score::RS_3M_VS_MARKET_PP)
+    {
+        evidence.push((format!("rs_benchmark__{benchmark}").into(), 1, 0));
+    }
     // Weight priors §4-3, lead 46 decision (b): the span `no_news_window` covered —
     // `through` is the previous closed session, so today's part is not in it.
     if let Some((from, through)) = news_window
