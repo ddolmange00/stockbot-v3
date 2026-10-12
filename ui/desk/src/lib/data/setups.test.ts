@@ -46,6 +46,11 @@ describe('overlays.setups', () => {
     delete old.items[0].runner_gate;
     expect(parseSetupOverlay(old, 'ov')!.items![0].eligibility).toBeNull();
     expect(parseSetupOverlay(old, 'ov')!.items![0].runner_gate).toBeNull();
+    // 블록의 러너 기록 상태(F3) — 옛 서버(키 없음)는 null
+    expect(ov.runner_source).toEqual({ status: 'READY', blank_reason: null });
+    const noSrc = structuredClone(SETUP_OVERLAY_KR) as Record<string, unknown>;
+    delete noSrc.runner_source;
+    expect(parseSetupOverlay(noSrc, 'ov')!.runner_source).toBeNull();
     // 관문 상태는 닫힌 집합 — 모르는 상태는 계약 위반(화면이 짐작해 채우지 않는다)
     const odd = structuredClone(SETUP_OVERLAY_KR) as { items: { runner_gate: Record<string, unknown> }[] };
     odd.items[0].runner_gate.status = 'MAYBE';
@@ -95,11 +100,18 @@ describe('ui.setup_screen.v1', () => {
     expect(env.data.rows[5].runner).toMatchObject({ entry: null, levels_blank_reason: 'SCENARIO_NOT_BUILT' });
     expect(env.data.rows[2]).toMatchObject({ runner_gate: null, runner_gate_blank_reason: '러너 유니버스 밖 종목 — 러너 관문에 오르지 않음' });
     expect(env.data.rows[4].runner_gate?.status).toBe('EXCLUDED');
+    // 판정 세션 · 러너 기록 읽음(F1·F4, 02 6c642ff3)
+    expect(env.data.as_of).toBe('2026-10-12');
+    expect(env.data.source.runner_source).toEqual({ status: 'READY', blank_reason: null });
+    expect(env.data.rows[5].eligibility).toEqual(['NOT_CANDIDATE_SHAPED']);
   });
 
   it('미장 = 0행 + gap 사유 그대로', () => {
     const env = parseSetupScreen(envelope(structuredClone(SETUP_SCREEN.us)));
     expect(env.data.rows).toEqual([]);
+    // 러너 기록을 못 읽으면 runner facet 은 null(모름) — 빈 목록(0건)과 다르다
+    expect(env.data.facets.runner).toBeNull();
+    expect(env.data.source.runner_source?.status).toBe('NOT_READY');
     expect(env.data.gaps[0].reason).toContain('미장 셋업 스캔 실행 없음');
   });
 

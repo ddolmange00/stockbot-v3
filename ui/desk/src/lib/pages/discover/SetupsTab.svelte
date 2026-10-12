@@ -20,7 +20,7 @@
   import { setupFocus } from '../analysis/setupFocus.svelte';
   import Section from '../auto/Section.svelte';
   import { DetailQuery } from './detail.svelte';
-  import { FILTERS, NO_FILTERS, activeFilters, analysisHref, filterOptions, rowView, runnerTarget, summaryLine, type FilterKey, type Filters } from './setupScreen';
+  import { FILTERS, NO_FILTERS, activeFilters, analysisHref, filterOptions, rowView, runnerSourceLine, runnerTarget, summaryLine, type FilterKey, type Filters } from './setupScreen';
   import type { SetupScreenRow } from '../../data/setups';
 
   type SetupsRequest = Extract<DetailRequest, { kind: 'setups' }>;
@@ -35,10 +35,11 @@
   const data = $derived(env?.data.market === market ? env.data : null);
   const summary = $derived(data ? summaryLine(data) : null);
   const active = $derived(activeFilters(filters));
+  const runnerLine = $derived(data ? runnerSourceLine(data) : null);
   const rankGap = $derived(data?.gaps.filter((g) => g.field === 'capital_rank').map((g) => g.reason).join('\n') || null);
   const meta = $derived.by(() => {
     if (!data) return null;
-    const parts = [data.source.run_ts ? `스캔 ${kstStamp(data.source.run_ts, now.minute)}` : '스캔 시각 없음', data.rule_version ? `규칙 ${data.rule_version}` : null, data.screen_rule ? `화면 ${data.screen_rule}` : null].filter(Boolean);
+    const parts = [data.as_of ? `판정 세션 ${data.as_of}` : '판정 세션 없음', data.source.run_ts ? `스캔 ${kstStamp(data.source.run_ts, now.minute)}` : '스캔 시각 없음', data.rule_version ? `규칙 ${data.rule_version}` : null, data.screen_rule ? `화면 ${data.screen_rule}` : null].filter(Boolean);
     return { tone: 'muted' as const, text: parts.join(' · ') };
   });
 
@@ -93,6 +94,7 @@
     <SkLines lines={4} />
   {:else}
     {#if summary}<p class="summary">{summary}</p>{/if}
+    {#if runnerLine}<p class="blank">{runnerLine}</p>{/if}
     {#if data.rows.length === 0}
       {#if active}
         <p class="blank">조건에 맞는 셋업 없음 — 거름: {active}</p>
@@ -151,6 +153,7 @@
           </tbody>
         </table>
       </div>
+      {#each data.gaps as g (g.field + g.reason)}<p class="blank">{g.reason}</p>{/each}
     {/if}
   {/if}
 </Section>

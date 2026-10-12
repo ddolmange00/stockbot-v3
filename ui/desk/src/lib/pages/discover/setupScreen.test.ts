@@ -16,7 +16,7 @@ import {
 import { fixtureSetups } from '../../fixtures';
 import { term } from '../../glossary';
 import { PAGES } from '../../nav';
-import { NO_FILTERS, activeFilters, analysisHref, filterOptions, rowView, runnerTarget, summaryLine } from './setupScreen';
+import { NO_FILTERS, activeFilters, analysisHref, filterOptions, rowView, runnerSourceLine, runnerTarget, summaryLine } from './setupScreen';
 
 const kr = () => parseSetupScreen(fixtureSetups('a', { kind: 'setups', market: 'KR', ...NO_FILTERS })).data;
 
@@ -42,7 +42,10 @@ describe('요약 · 거름', () => {
   it('미장 견본 = 0행 · 요약 없음 · gap 사유', () => {
     const us = parseSetupScreen(fixtureSetups('a', { kind: 'setups', market: 'US', ...NO_FILTERS })).data;
     expect(us.rows).toEqual([]);
-    expect(summaryLine(us)).toBeNull();
+    // 러너 facet 이 null(기록 못 읽음) — 요약은 '모름'이라고 말하고, 러너 기록 줄이 사유를 낸다(F1)
+    expect(summaryLine(us)).toBe('러너 — 기록을 읽지 못해 모름');
+    expect(runnerSourceLine(us)).toBe('러너 기록 준비 안 됨 — runtime.sqlite 를 열지 못함 · 러너 칸은 모름');
+    expect(runnerSourceLine(kr())).toBeNull();
     expect(us.gaps[0].reason).toContain('미장 셋업 스캔 실행 없음');
   });
 });
@@ -93,6 +96,8 @@ describe('행', () => {
     // 러너 후보가 없으면 null, 시나리오 전이면 빈 목록 + 까닭
     expect(rows[1].runnerLevels).toBeNull();
     expect(rows[5]).toMatchObject({ runnerLevels: [], runnerLevelsBlank: '러너 시나리오 전 — 러너 가격 아직 없음' });
+    // 관찰 행은 같은 종목이 관문을 통과해도 후보 모양 아님(02 6c642ff3) — 관문 줄과 표지를 함께
+    expect(rows[5]).toMatchObject({ gate: '러너 관문 통과', excluded: '후보 모양 아님' });
   });
 
   it('행 → 종목분석 차트 탭(쿼리 없이 — 강조는 setupFocus 가 넘긴다)', () => {

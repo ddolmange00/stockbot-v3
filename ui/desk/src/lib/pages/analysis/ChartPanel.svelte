@@ -480,6 +480,9 @@
             <button type="button" class="unfocus" onclick={() => setupFocus.clear()}>강조 해제</button>
           </span>
         {/if}
+        {#if show.setups && ov?.setups?.runner_source && ov.setups.runner_source.status !== 'READY'}
+          <span class="lg"><StateMark tone="muted" label="러너 기록" reason={ov.setups.runner_source.blank_reason ?? '사유 미상'} text="셋업의 러너 연결·관문 결과 모름" /></span>
+        {/if}
         {#if show.setups && ov?.setups?.lake_listing === 'BELOW_LIQUIDITY_FLOOR'}
           <span class="lg" use:tip={say('lakeListingDetail', 'BELOW_LIQUIDITY_FLOOR')}>{say('lakeListing', 'BELOW_LIQUIDITY_FLOOR')}</span>
         {/if}

@@ -25,6 +25,7 @@ export const SETUP_OVERLAY_KR = {
   lookback: 60,
   lake_listing: 'LISTED',
   lake_listing_blank_reason: null,
+  runner_source: { status: 'READY', blank_reason: null },
   blank_reason: null,
   items: [
     {
@@ -186,8 +187,8 @@ const screenRow = (o: Record<string, unknown>) => ({
 export const SETUP_SCREEN = {
   kr: {
     market: 'KR',
-    as_of: '2026-10-12T06:40:00Z',
-    source: { set: 'scan_setup', run_ts: '2026-10-12T06:35:00Z' },
+    as_of: '2026-10-12',
+    source: { set: 'scan_setup', run_ts: '2026-10-12T06:35:00Z', runner_source: { status: 'READY', blank_reason: null } },
     rule_version: 'scan-setups.2026-10-11.3',
     screen_rule: 'setup-screen.2026-10-12.1',
     facets: {
@@ -244,6 +245,8 @@ export const SETUP_SCREEN = {
           candidate_id: '000100:S09_VALUE_PULLBACK_BUY@1.0.0:D1_SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4:DAYS:1', strategy: 'S09_VALUE_PULLBACK_BUY', candidate_state: 'OBSERVING',
           entry_state: null, entry: null, invalidation: null, hard_stop: null, expiry_at: null, levels_blank_reason: 'SCENARIO_NOT_BUILT',
         },
+        // 관찰(WATCH) 행 — 러너는 준비 ∧ 근접인 쌍만 발굴하므로 같은 종목이 관문을 통과해도 적격이 아니다(02 6c642ff3).
+        eligibility: ['NOT_CANDIDATE_SHAPED'],
         runner_gate: gate({ strategy: 'S09_VALUE_PULLBACK_BUY' }),
       }),
     ],
@@ -252,10 +255,11 @@ export const SETUP_SCREEN = {
   us: {
     market: 'US',
     as_of: null,
-    source: { set: 'scan_setup', run_ts: null },
+    // 러너 기록을 못 읽으면 runner facet = null(모름 — 0건 아님).
+    source: { set: 'scan_setup', run_ts: null, runner_source: { status: 'NOT_READY', blank_reason: 'runtime.sqlite 를 열지 못함' } },
     rule_version: null,
     screen_rule: 'setup-screen.2026-10-12.1',
-    facets: { setup: [], timing: [], archetype: [], bucket: [], runner: [] },
+    facets: { setup: [], timing: [], archetype: [], bucket: [], runner: null },
     rows: [],
     gaps: [{ field: 'rows', reason: '미장 셋업 스캔 실행 없음(scan_setup 최신 실행이 이 규칙 판본에 없음)' }],
   },

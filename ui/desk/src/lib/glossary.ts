@@ -906,6 +906,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     RUNNER_GATE_EXCLUDED: '러너 관문 제외 — 러너가 이 세션에 이 종목을 유니버스 관문에서 뺌(사유는 러너 원문)',
     OUTSIDE_RUNNER_UNIVERSE: '러너 유니버스 밖 — 배포 설정에 없는 종목이라 러너가 보지 않음',
     PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창에 가격 단절 또는 20일 넘는 공백 — 레이크·러너 규칙상 판정하지 않는 창',
+    NOT_CANDIDATE_SHAPED: '후보 모양 아님(러너가 다루지 않음) — 준비 ∧ 진입선 근접인 쌍만 러너가 발굴함',
     ELIGIBLE: '러너 관문 통과 — 러너가 이 세션에 이 종목을 관문에서 받아들임',
   },
   /** 같은 표지의 짧은 말 — 표 칸·칩에(문장은 툴팁). */
@@ -913,6 +914,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     RUNNER_GATE_EXCLUDED: '러너 관문 제외',
     OUTSIDE_RUNNER_UNIVERSE: '러너 유니버스 밖',
     PRICE_BREAK_OR_GAP_IN_WINDOW: '판정 창 단절',
+    NOT_CANDIDATE_SHAPED: '후보 모양 아님',
     ELIGIBLE: '러너 관문 통과',
   },
   /** 러너 관문 결과(`runner_gate.status`, 02 계약 2026-10-12) — 사유 코드는 `runnerObsCode`, 원문은 `detail`. */
