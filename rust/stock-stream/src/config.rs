@@ -80,6 +80,22 @@ const QUOTE_FORBIDDEN: [&str; 5] = [
     "KIS_QUOTE_ACNT_PRDT_CD",
 ];
 
+/// Prefix of the second quote-only key (SB-42, owner decision e 2026-10-12,
+/// lead 46): both KIS keys of the owner's account are quote and data only, and
+/// the second one gives the collector a second websocket and a second REST
+/// budget. Account-less like [`QUOTE_PREFIX`], guarded the same way, never a
+/// fallback for the first.
+const QUOTE2_PREFIX: &str = "KIS_QUOTE_2_";
+
+/// [`QUOTE_FORBIDDEN`] for the second key.
+const QUOTE2_FORBIDDEN: [&str; 5] = [
+    "KIS_QUOTE_2_ACCOUNT_NO",
+    "KIS_QUOTE_2_ACCOUNT_PD",
+    "KIS_QUOTE_2_ENABLE_TRADING",
+    "KIS_QUOTE_2_CANO",
+    "KIS_QUOTE_2_ACNT_PRDT_CD",
+];
+
 /// Recognised true tokens, matching `env_loader.Settings.get_bool`.
 fn is_truthy(raw: &str) -> bool {
     matches!(
@@ -337,6 +353,8 @@ pub enum CredentialNamespace {
     Quote,
     /// `KIS_*` — the main key, only when no quote split is configured.
     Main,
+    /// `KIS_QUOTE_2_*` — the second account-less quote key (SB-42).
+    Quote2,
 }
 
 impl CredentialNamespace {
@@ -345,6 +363,7 @@ impl CredentialNamespace {
         match self {
             CredentialNamespace::Quote => "KIS_QUOTE_*",
             CredentialNamespace::Main => "KIS_*",
+            CredentialNamespace::Quote2 => "KIS_QUOTE_2_*",
         }
     }
 }
@@ -379,6 +398,94 @@ impl StreamCredentials {
     /// Which namespace the credential came from.
     pub const fn namespace(&self) -> CredentialNamespace {
         self.namespace
+    }
+
+    /// Every credential the collector holds: the first ([`Self::from_env_file`])
+    /// and, when `KIS_QUOTE_2_*` is configured, the second (SB-42). The second
+    /// is guarded as the first quote key is — the four variables all required,
+    /// no account or trading variable in its namespace — and it is refused when
+    /// it is the first one's app key again: two sockets on one key would contend
+    /// for one subscription allowance.
+    pub fn all_from_env_file(file: &EnvFile) -> Result<Vec<StreamCredentials>, StreamError> {
+        let first = StreamCredentials::from_env_file(file)?;
+        let Some(second) = StreamCredentials::second_from_env_file(file)? else {
+            return Ok(vec![first]);
+        };
+        if second.app_key.expose() == first.app_key.expose() {
+            return Err(StreamError::BootRefused {
+                reason: format!(
+                    "{QUOTE2_PREFIX}APP_KEY is the {} key again; the second key must be another \
+                     app key",
+                    first.namespace.code()
+                ),
+            });
+        }
+        if second.env != first.env {
+            return Err(StreamError::BootRefused {
+                reason: format!(
+                    "{QUOTE2_PREFIX}ENV={} but the first key is {}: one collector, one environment",
+                    second.env.code(),
+                    first.env.code()
+                ),
+            });
+        }
+        Ok(vec![first, second])
+    }
+
+    /// The second quote key, `None` when its namespace holds nothing.
+    fn second_from_env_file(file: &EnvFile) -> Result<Option<StreamCredentials>, StreamError> {
+        let in_namespace: Vec<&str> = file
+            .keys()
+            .into_iter()
+            .filter(|key| key.to_ascii_uppercase().starts_with(QUOTE2_PREFIX))
+            .collect();
+        if in_namespace.is_empty() {
+            return Ok(None);
+        }
+        for forbidden in QUOTE2_FORBIDDEN {
+            if file.get(forbidden).is_some() {
+                return Err(StreamError::BootRefused {
+                    reason: format!(
+                        "the {QUOTE2_PREFIX}* namespace is quote-only; {forbidden} must not be set"
+                    ),
+                });
+            }
+        }
+        let strays: Vec<&str> = in_namespace
+            .iter()
+            .copied()
+            .filter(|key| {
+                let upper = key.to_ascii_uppercase();
+                upper.contains(ACCOUNT_KEY_MARKER)
+                    || ORDER_CAPABLE_SUFFIXES
+                        .iter()
+                        .any(|suffix| upper.ends_with(suffix))
+            })
+            .collect();
+        if !strays.is_empty() {
+            return Err(StreamError::BootRefused {
+                reason: format!(
+                    "the {QUOTE2_PREFIX}* namespace is quote-only and must hold no account or \
+                     trading variable: {}",
+                    strays.join(", ")
+                ),
+            });
+        }
+        // A namespace with any variable is a configured key: a half one is an
+        // operator error, never a quiet single-key run.
+        let env = KisEnv::parse(file.require("KIS_QUOTE_2_ENV")?)?;
+        let base_url = file.require("KIS_QUOTE_2_BASE_URL")?;
+        env.check_base_url(base_url)?;
+        let app_key = SecretString::new(file.require("KIS_QUOTE_2_APP_KEY")?)?;
+        let app_secret = SecretString::new(file.require("KIS_QUOTE_2_APP_SECRET")?)?;
+        Ok(Some(StreamCredentials {
+            namespace: CredentialNamespace::Quote2,
+            env,
+            app_key,
+            app_secret,
+            rest_base: env.rest_base().to_string(),
+            ws_url: env.ws_url().to_string(),
+        }))
     }
 
     fn from_quote_namespace(file: &EnvFile) -> Result<StreamCredentials, StreamError> {

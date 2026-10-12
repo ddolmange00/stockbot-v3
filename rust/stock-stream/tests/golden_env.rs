@@ -323,3 +323,131 @@ fn malformed_session_date_is_refused() {
         .expect_err("a compact date is not ISO");
     assert_eq!(error.code(), "CONFIG");
 }
+
+// --- the second quote key, KIS_QUOTE_2_* (SB-42) ------------------------------
+
+const APP_KEY_2: &str = "PSyyyyyyyyyySECONDKEYyyyyyyyyy";
+const APP_SECRET_2: &str = "SEcRETyyyyyyyyyyyyyySECONDyyyyyyyySECRET";
+
+fn second_lines(env: &str, base: &str) -> String {
+    format!(
+        "KIS_QUOTE_2_APP_KEY={APP_KEY_2}\n\
+         KIS_QUOTE_2_APP_SECRET={APP_SECRET_2}\n\
+         KIS_QUOTE_2_ENV={env}\n\
+         KIS_QUOTE_2_BASE_URL={base}\n"
+    )
+}
+
+fn parse_all(text: &str) -> Result<Vec<StreamCredentials>, StreamError> {
+    let file = EnvFile::parse("<test>", text).expect("env text parses");
+    StreamCredentials::all_from_env_file(&file)
+}
+
+/// Without the namespace the collector holds one key, exactly as before.
+#[test]
+fn without_a_second_key_the_collector_holds_one() {
+    let keys = parse_all(&quote_env("")).expect("one key boots");
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].namespace(), CredentialNamespace::Quote);
+}
+
+/// Beside the first quote key (and the runner's order-capable lines, which neither reads), the
+/// second is a key of its own: its namespace, its app key, the same environment.
+#[test]
+fn the_second_quote_key_is_read_beside_the_first() {
+    let text = quote_env(&format!(
+        "KIS_ACCOUNT_NO=12345678-01\nENABLE_TRADING=true\n{}",
+        second_lines("paper", KIS_PAPER_REST)
+    ));
+    let keys = parse_all(&text).expect("two quote keys boot");
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0].namespace(), CredentialNamespace::Quote);
+    assert_eq!(keys[0].app_key().expose(), APP_KEY);
+    assert_eq!(keys[1].namespace(), CredentialNamespace::Quote2);
+    assert_eq!(keys[1].app_key().expose(), APP_KEY_2);
+    assert_eq!(keys[1].app_secret().expose(), APP_SECRET_2);
+    assert_eq!(keys[1].rest_base(), KIS_PAPER_REST);
+    assert_eq!(keys[1].ws_url(), KIS_PAPER_WS);
+    assert_eq!(CredentialNamespace::Quote2.code(), "KIS_QUOTE_2_*");
+    // Masked like the first.
+    assert!(!format!("{:?}", keys[1]).contains(APP_SECRET_2));
+}
+
+/// The first key may also be the main one (no `KIS_QUOTE_*`): the second still reads.
+#[test]
+fn the_second_key_reads_beside_a_main_first_key() {
+    let text = env_text(&second_lines("paper", KIS_PAPER_REST));
+    let keys = parse_all(&text).expect("main + second boots");
+    assert_eq!(keys[0].namespace(), CredentialNamespace::Main);
+    assert_eq!(keys[1].namespace(), CredentialNamespace::Quote2);
+}
+
+#[test]
+fn an_account_or_trading_variable_in_the_second_namespace_refuses_boot() {
+    for line in [
+        "KIS_QUOTE_2_ACCOUNT_NO=12345678-01",
+        "KIS_QUOTE_2_ACCOUNT_PD=01",
+        "KIS_QUOTE_2_CANO=12345678",
+        "KIS_QUOTE_2_ACNT_PRDT_CD=01",
+        "KIS_QUOTE_2_ENABLE_TRADING=false",
+        "KIS_QUOTE_2_ACCOUNT_RENAMED=1",
+        "KIS_QUOTE_2_CONFIRM_LIVE_TRADING=x",
+    ] {
+        let text = quote_env(&format!(
+            "{}{line}\n",
+            second_lines("paper", KIS_PAPER_REST)
+        ));
+        let error = parse_all(&text).expect_err("the second namespace is quote-only");
+        assert_eq!(error.code(), "BOOT_REFUSED", "{line}: {error}");
+        assert!(
+            !error.to_string().contains(APP_SECRET_2),
+            "{line}: no secret in the error"
+        );
+    }
+}
+
+/// Any variable of the namespace makes it a configured key: a half one never runs on one key.
+#[test]
+fn a_half_configured_second_key_refuses_boot() {
+    for missing in [
+        "KIS_QUOTE_2_APP_KEY",
+        "KIS_QUOTE_2_APP_SECRET",
+        "KIS_QUOTE_2_ENV",
+        "KIS_QUOTE_2_BASE_URL",
+    ] {
+        let lines: String = second_lines("paper", KIS_PAPER_REST)
+            .lines()
+            .filter(|line| !line.starts_with(missing))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let error = parse_all(&quote_env(&lines)).expect_err("a half second key refuses");
+        assert!(
+            matches!(error.code(), "ENV_MISSING" | "BOOT_REFUSED"),
+            "{missing}: {error}"
+        );
+    }
+}
+
+/// Two sockets on one key would share one subscription allowance: the same key twice refuses.
+#[test]
+fn the_first_key_again_refuses_boot() {
+    let text = quote_env(&format!(
+        "KIS_QUOTE_2_APP_KEY={APP_KEY}\nKIS_QUOTE_2_APP_SECRET={APP_SECRET}\n\
+         KIS_QUOTE_2_ENV=paper\nKIS_QUOTE_2_BASE_URL={KIS_PAPER_REST}\n"
+    ));
+    let error = parse_all(&text).expect_err("the same key twice refuses");
+    assert_eq!(error.code(), "BOOT_REFUSED");
+    assert!(error.to_string().contains("another app key"), "{error}");
+    assert!(!error.to_string().contains(APP_KEY), "no key in the error");
+}
+
+/// One collector, one environment; and the second key's URL must be its own environment's.
+#[test]
+fn the_second_key_must_share_the_first_keys_environment() {
+    let error = parse_all(&quote_env(&second_lines("prod", KIS_PROD_REST)))
+        .expect_err("paper first key, prod second key");
+    assert_eq!(error.code(), "BOOT_REFUSED");
+    let error = parse_all(&quote_env(&second_lines("paper", KIS_PROD_REST)))
+        .expect_err("a paper second key with a prod url");
+    assert_eq!(error.code(), "BOOT_REFUSED");
+}

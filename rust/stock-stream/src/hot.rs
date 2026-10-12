@@ -655,3 +655,52 @@ impl HotSet {
         None
     }
 }
+
+/// The HOT targets of one window spread over the sessions of several keys (SB-42): one websocket per
+/// key, each carrying at most `cap` wire subscriptions. Grouped by `tr_key` (a KR instrument's three
+/// feeds share one key and so one session); a group stays on the session `previous` had it on when it
+/// still fits there, so a cycle that adds or drops an instrument does not move the others between
+/// sockets; a new group goes to the first session with room, in `tr_key` order. A group no session
+/// has room for is returned in the second list - the allocator's limit is `cap` x sessions, so that
+/// happens only when uneven group sizes fragment the room - for the caller to report, never sent.
+pub fn split_targets(
+    targets: &[Subscription],
+    sessions: usize,
+    cap: usize,
+    previous: &[Vec<Subscription>],
+) -> (Vec<Vec<Subscription>>, Vec<Subscription>) {
+    let sessions = sessions.max(1);
+    let mut groups: BTreeMap<&str, Vec<Subscription>> = BTreeMap::new();
+    for subscription in targets {
+        groups
+            .entry(subscription.tr_key.as_str())
+            .or_default()
+            .push(subscription.clone());
+    }
+    let home: BTreeMap<&str, usize> = previous
+        .iter()
+        .enumerate()
+        .flat_map(|(index, held)| held.iter().map(move |s| (s.tr_key.as_str(), index)))
+        .collect();
+    let mut out: Vec<Vec<Subscription>> = vec![Vec::new(); sessions];
+    let mut unplaced = Vec::new();
+    let mut fresh = Vec::new();
+    for (key, group) in &groups {
+        match home.get(key) {
+            Some(&index) if index < sessions && out[index].len() + group.len() <= cap => {
+                out[index].extend(group.iter().cloned());
+            }
+            _ => fresh.push(group),
+        }
+    }
+    for group in fresh {
+        match out.iter().position(|held| held.len() + group.len() <= cap) {
+            Some(index) => out[index].extend(group.iter().cloned()),
+            None => unplaced.extend(group.iter().cloned()),
+        }
+    }
+    for held in &mut out {
+        held.sort();
+    }
+    (out, unplaced)
+}
