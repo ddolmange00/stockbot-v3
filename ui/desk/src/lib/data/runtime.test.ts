@@ -291,7 +291,7 @@ describe('화면 계산 — 표기와 배치만', () => {
     expect(decimalText('123456789012345678.99')).toBe('123,456,789,012,345,678.99');
   });
 
-  it('노선도 역 = 서버 순서 그대로(열린 7 + 종결 6), 이름만 사전', () => {
+  it('노선도 역 = 서버 순서 그대로(열린 7 + 종결 = 종결 사유 수), 이름만 사전', () => {
     const lanes = parseRuntimeAuto(raw('runtimeAutoKr')).data.lanes;
     if (!lanes) throw new Error('lanes');
     const s = stations(lanes);
@@ -302,7 +302,8 @@ describe('화면 계산 — 표기와 배치만', () => {
       ...TERMINAL_REASONS.map((t) => `CLOSED:${t}`),
     ]);
     expect(s.find((x) => x.key === 'SCENARIO_READY:WATCH')?.label).toBe('진입 감시');
-    expect(s.filter((x) => x.terminal)).toHaveLength(6);
+    // 종결 사유가 늘면(LOT_CLOSED 2026-10-13) 골든·어휘와 함께 늘어난다 — 숫자를 박지 않는다.
+    expect(s.filter((x) => x.terminal)).toHaveLength(TERMINAL_REASONS.length);
   });
 
   it('미진입 = 후보별 마지막 판정 · 날짜별 사유 수, 깔때기 = 서버 단계·기준 그대로(2026-09-29)', () => {
