@@ -1085,6 +1085,27 @@ fn a_normal_pullback_rests_the_leg_and_never_invalidates() {
     assert_eq!(lot.memory().x_exit(), None);
 }
 
+/// 정민님 X10 (2026-10-13): a price that traded through leg 2 (9,950) but is
+/// still over `X` (9,800) sends leg 2 now at its own price, marketable, to
+/// fill at the better one; a price through `X` (9,780, over `H` 9,600) writes
+/// both legs off — no fill under the invalidation line is invented.
+#[test]
+fn a_gap_through_a_leg_sends_it_over_x_and_writes_it_off_under_x() {
+    let mut lot = Lot::starter_filled();
+    let over = lot.mark(9_900, kst(10, 6, 0));
+    let (cause, plan) = one_plan(&over);
+    assert_eq!(cause, Cause::LadderLeg);
+    assert_eq!(plan.intents[0].limit(), Some(price(9_950)));
+    assert_eq!(lot.rung("leg2"), RungStatus::Working);
+    assert_eq!(lot.rung("leg3"), RungStatus::Planned);
+
+    let mut lot = Lot::starter_filled();
+    let under = lot.mark(9_780, kst(10, 6, 0));
+    assert_eq!(buys(&under), 0, "{:?}", under.outputs);
+    assert_eq!(lot.rung("leg2"), RungStatus::Discarded);
+    assert_eq!(lot.rung("leg3"), RungStatus::Discarded);
+}
+
 /// §4-1 ③: the closing judgement of X — 9,800 × (1 − 50 bp) = 9,751: a print
 /// at 9,751 is not under the line, 9,750 is — and the lot's average 10,000 is
 /// above it: `EXIT_BY_AVG_STOP_LOSS`, the whole lot at the market.

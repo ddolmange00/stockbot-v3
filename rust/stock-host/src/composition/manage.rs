@@ -71,7 +71,10 @@
 //! `HARD_RESERVED` (`STRATEGY.md` §6).
 //!
 //! * **Legs** — on each mark ([`ManageRuntime::on_mark`], after ③): a leg the
-//!   price traded through before it rested is discarded, no fill invented; a
+//!   price traded through before it rested goes out at once at its own price,
+//!   marketable, to fill at the better one while the price is over the lot's
+//!   floor (`X` frozen at the entry, else the stop — 정민님 X10), and through
+//!   the floor it is discarded, no fill invented; a
 //!   leg the price came within [`LEG_ARMING_BAND_BP`] above rests at its
 //!   planned price, `LIMIT` `DAY`, sized by the reducer against what the 1R
 //!   has left and held to the account's free cash ([`AccountGates::cash_available`]);
@@ -8946,6 +8949,15 @@ fn ladder_step(
         &under_stop,
         &[("stop", stop)],
     )?;
+    // 정민님 X10 (2026-10-13): a leg the price traded through before it
+    // rested is kept while the price is still over the lot's floor — `X`, the
+    // structure line frozen at the entry, or the stop without one: it goes out
+    // now at its own price, marketable, and fills at the better one. Through
+    // the floor it is written off, no fill invented.
+    let floor = lot
+        .memory
+        .entry_structure_lo
+        .map_or(stop.raw(), |x| x.raw().max(stop.raw()));
     let mut discard = Vec::new();
     let mut arm = None;
     for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
@@ -8954,6 +8966,10 @@ fn ladder_step(
         }
         let level = rung.trigger_price().raw();
         if price.raw() <= level {
+            if price.raw() > floor {
+                arm = Some(index);
+                break;
+            }
             discard.push(index);
             continue;
         }
