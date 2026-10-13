@@ -471,6 +471,9 @@ pub struct ProcessMemory {
     pub rss_bytes: u64,
     /// Private committed memory, bytes.
     pub private_commit_bytes: u64,
+    /// The largest working set the process has had so far, bytes (the boot
+    /// stages' peak, lead 46 2026-10-13).
+    pub peak_rss_bytes: u64,
 }
 
 /// The operating-system queries the sampler needs.
@@ -539,6 +542,7 @@ mod windows_probe {
             Measured::Value(ProcessMemory {
                 rss_bytes: counters.WorkingSetSize as u64,
                 private_commit_bytes: counters.PrivateUsage as u64,
+                peak_rss_bytes: counters.PeakWorkingSetSize as u64,
             })
         }
 

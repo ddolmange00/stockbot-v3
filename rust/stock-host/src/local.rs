@@ -396,30 +396,78 @@ fn daily_feed_line(name: &str, provenance: &crate::composition::SourceProvenance
     }
 }
 
+/// The process's working set now (`observability::OsProbe`), or why it cannot
+/// be read.
+fn working_set() -> std::result::Result<crate::observability::ProcessMemory, &'static str> {
+    use crate::observability::{Measured, OsProbe, ProcessProbe};
+    match OsProbe.memory() {
+        Measured::Value(memory) => Ok(memory),
+        Measured::Unavailable(why) => Err(why),
+    }
+}
+
+/// A boot or open stage line's memory (lead 46 2026-10-13: the boot peak by
+/// stage, so the largest stages can be cut): the working set at the mark, its
+/// growth since the previous mark (`last`, updated), the process's peak working
+/// set so far and its private commit, in bytes. A probe that fails says why
+/// (`memory_unavailable`) instead of a zero. Observation only.
+fn stage_memory(line: &mut serde_json::Value, last: &mut std::result::Result<u64, &'static str>) {
+    let Some(fields) = line.as_object_mut() else {
+        return;
+    };
+    match working_set() {
+        Ok(memory) => {
+            let rss = i64::try_from(memory.rss_bytes).unwrap_or(i64::MAX);
+            fields.insert("rss_bytes".into(), memory.rss_bytes.into());
+            match *last {
+                Ok(before) => {
+                    let before = i64::try_from(before).unwrap_or(i64::MAX);
+                    fields.insert("rss_delta_bytes".into(), rss.saturating_sub(before).into());
+                }
+                Err(why) => {
+                    fields.insert("rss_delta_unavailable".into(), why.into());
+                }
+            }
+            fields.insert("peak_rss_bytes".into(), memory.peak_rss_bytes.into());
+            fields.insert(
+                "private_commit_bytes".into(),
+                memory.private_commit_bytes.into(),
+            );
+            *last = Ok(memory.rss_bytes);
+        }
+        Err(why) => {
+            fields.insert("memory_unavailable".into(), why.into());
+            *last = Err(why);
+        }
+    }
+}
+
 /// The Shadow runner's boot timeline on stderr, one `SHADOW_BOOT_STAGE` line
 /// per stage as it completes: the stage's own milliseconds and the process's
-/// (from the origin of its monotonic frame). Observation only.
+/// (from the origin of its monotonic frame), with its memory
+/// ([`stage_memory`]). Observation only.
 struct BootStages {
     origin: Instant,
     last: Instant,
+    last_rss: std::result::Result<u64, &'static str>,
 }
 impl BootStages {
     fn new(origin: Instant) -> Self {
         Self {
             origin,
             last: Instant::now(),
+            last_rss: working_set().map(|memory| memory.rss_bytes),
         }
     }
     fn mark(&mut self, stage: &str) {
         let now = Instant::now();
-        eprintln!(
-            "{}",
-            serde_json::json!({
-                "event": "SHADOW_BOOT_STAGE", "stage": stage,
-                "stage_ms": now.duration_since(self.last).as_millis(),
-                "process_ms": now.duration_since(self.origin).as_millis(),
-            })
-        );
+        let mut line = serde_json::json!({
+            "event": "SHADOW_BOOT_STAGE", "stage": stage,
+            "stage_ms": now.duration_since(self.last).as_millis(),
+            "process_ms": now.duration_since(self.origin).as_millis(),
+        });
+        stage_memory(&mut line, &mut self.last_rss);
+        eprintln!("{line}");
         self.last = now;
     }
 }
@@ -433,23 +481,24 @@ impl BootStages {
 struct HostOpenStages {
     service: ServiceKind,
     last: Instant,
+    last_rss: std::result::Result<u64, &'static str>,
 }
 impl HostOpenStages {
     fn new(service: ServiceKind) -> Self {
         Self {
             service,
             last: Instant::now(),
+            last_rss: working_set().map(|memory| memory.rss_bytes),
         }
     }
     fn mark(&mut self, stage: &str) {
         let now = Instant::now();
-        eprintln!(
-            "{}",
-            serde_json::json!({
-                "event": "HOST_OPEN_STAGE", "service": self.service, "stage": stage,
-                "stage_ms": now.duration_since(self.last).as_millis(),
-            })
-        );
+        let mut line = serde_json::json!({
+            "event": "HOST_OPEN_STAGE", "service": self.service, "stage": stage,
+            "stage_ms": now.duration_since(self.last).as_millis(),
+        });
+        stage_memory(&mut line, &mut self.last_rss);
+        eprintln!("{line}");
         self.last = now;
     }
 }
