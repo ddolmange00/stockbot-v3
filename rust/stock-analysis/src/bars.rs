@@ -23,7 +23,8 @@ use crate::table::column;
 pub const BARS_DATASET: &str = "bars";
 
 /// One completed session of one instrument (raw ticks at `scale`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `PartialEq` only: [`RawBar::official_value`] is an `f64`.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RawBar {
     /// Session open instant (the bar label), UTC ns.
     pub ts_ns: i64,
