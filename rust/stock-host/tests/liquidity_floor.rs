@@ -607,27 +607,30 @@ fn the_kr_participation_adv_takes_the_official_value_beside_a_bar_without_one() 
 /// counted, never a silent miss; the whole book reads it again.
 #[test]
 fn the_runners_daily_values_window_counts_a_read_before_it() {
+    use stock_data::calendar::TradingDayVerdict;
     use stock_host::composition::daily_values::{RUNNER_VALUE_SESSIONS, runner_values_since};
     let calendar = calendar();
     let today = date("2026-12-15");
     let since = runner_values_since(calendar.as_ref(), today).expect("on the calendar");
-    let weekday_before = |day: NaiveDate| {
+    // The calendar's sessions: its weekdays less the KR closures `TradingDaySet::kr` keeps
+    // closed whatever the table says (holidays, ad hoc closures).
+    let session_before = |day: NaiveDate| {
         let mut day = day.pred_opt().expect("a day");
-        while day.weekday().num_days_from_monday() >= 5 {
+        while calendar.is_open_day(day) != Some(true) {
             day = day.pred_opt().expect("a day");
         }
         day
     };
     let mut expected = today;
     for _ in 0..RUNNER_VALUE_SESSIONS {
-        expected = weekday_before(expected);
+        expected = session_before(expected);
     }
     assert_eq!(since, expected);
     assert!(
         runner_values_since(calendar.as_ref(), date("2026-07-01")).is_none(),
         "a window before the calendar: every session held"
     );
-    let earlier = weekday_before(since);
+    let earlier = session_before(since);
     let dir = Temp::new();
     let lake = dir.0.join("canonical");
     let knowable = kst(today, 9, 0);

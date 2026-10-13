@@ -1584,7 +1584,13 @@ fn a_v4_snapshot_is_refused_and_the_restart_allocates_afresh() {
     wire["version"] = serde_json::json!(4);
     match Allocator::restore(&serde_json::to_vec(&wire).expect("bytes")) {
         Err(FeedError::AllocatorStateCorrupt(detail)) => {
-            assert!(detail.contains("version 4 is not 5"), "{detail}");
+            assert!(
+                detail.contains(&format!(
+                    "version 4 is not {}",
+                    stock_feed::alloc::SNAPSHOT_VERSION
+                )),
+                "{detail}"
+            );
         }
         other => panic!("a v4 snapshot must be refused: {other:?}"),
     }

@@ -3179,7 +3179,9 @@ fn generate(operator: OperatorFile, now_ns: i64, staged: bool) -> Result<Generat
         && !operator.capabilities.contains_key(derive::SETUPS_M15)
     {
         warnings.push(format!(
-            "capabilities.\"{}\" is not stated: the setup packages are discovered from the daily              judgment only — no intraday setups (B v1; state its provider and freshness to bind              it)",
+            "capabilities.\"{}\" is not stated: the setup packages are discovered from the daily \
+             judgment only — no intraday setups (B v1; state its provider and freshness to \
+             bind it)",
             derive::SETUPS_M15
         ));
     }
