@@ -17,6 +17,11 @@
 - 첫 실제 API 호출 때 확인(8f): ① 스트림 유휴 180 s — 긴 thinking 중 ping 이 그보다 잦은지(중간 '응답 스트림 시간 초과'면 이 값이 원인, 그냥 재시도하지 말 것) ② 대체 모델이 응답한 첫 호출의 message_delta.usage 원문 1건(키 없음) 보관 — usage.iterations 의 model 필드로 시도별 과금 귀속 확인.
 - 모의(KR 전용, 정민님 10-13): 연장 세션 주문은 KIS 모의가 받지 않음 → de 가 AccountGates.extended_orders(모의=거짓) 구현 중. US 모의 매도 TR 은 출처 충돌(VTTT1001U vs 샘플 VTTT1006U) — US 모의를 켤 때 첫 응답으로 확인.
 
+- **US 8-K(D5) 운영 선행 조건(8f)**: SEC 수신 영수증이 지금 3일치뿐 → US 신규 진입·불타기가 A11 DATA_NOT_READY 로 막힘. ① 1회 백필 `poll_adverse_disclosures --market US --universe <US 유니버스> --us-since <설치일−91일>`(SEC 호출 ≈ 종목 수, 하루 20,000 한도 안) ② 일일 universe 실행에 `--us-since-days 91`.
+- **af 매물대 생산자**: 래퍼 minute-kr-daily.cmd·minute-us.cmd 가 C:\stock\bin 에 배포·예약되는지(저장소에 작업 정의 없음).
+- **mover_capture 예약**(8f 제안): KR 19:10 · US 08:10 KST, `scripts/ops/data_jobs/mover_capture.py`(최근 정산 3세션 --mode commit).
+- **KR 업종지수 일봉 예약**: scripts/ops/bin/kr-sector-indexes.cmd 평일 18:30 뒤 + 1회 --history-sessions 300(이미 체크리스트 §10 에 있음 — 확인).
+
 ## 3-1. 주간 사용 한도 (04:3x)
 - de 의 감사 서브에이전트 4개 중 2개가 **계정 주간 사용 한도(리셋 10-17 08:00)** 로 출력 없이 멈췄다. 리드·작업 세션도 언제든 멈출 수 있다 → 단위마다 바로 커밋.
 - 04:3x 에 새 서브에이전트를 금지했다가 04:5x 정민님 지시("sonnet 이던 opus 던 역할 잡다한 거 분배해서 빨리")로 해제: 조사·감사·기계적 수정 = sonnet, 설계·안전·전략·핵심 구현 = opus. 429 면 다른 모델로 재위임. 세션당 동시 2–3개, 같은 파일 동시 수정·서브에이전트 cargo 금지.
