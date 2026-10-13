@@ -285,7 +285,14 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - **2a 2eec53b33 뒤(리드 05:4x, b6 확인)**: 저장된 PositionState에 '동결된 lot의 미확인 매수'가 들어갈 수 있다. 옛 바이너리는 이것을 CorruptState로 거부한다.
     - 그래서 롤백은 **설치 전 runtime.sqlite(+wal) 백업 복원으로만** 한다. 세대 22 규칙과 같은 결론이다.
     - 반대 방향(새 바이너리가 옛 행을 읽기)은 문제없다. 이벤트는 직렬화 전용이고 `unknown_buys`는 serde default다.
-- 모의 주문 전송 켜기(10-14 개장 전, 리드 런북): deploy.toml `[[paper]] submit = true` → 'shadow restart' → paper_venue_status order_capability.
+- **모의 주문 전송(리드 10:0x 변경)**: 오늘 1종목 시험은 하지 못했다. 리허설이 session revision pin 불일치(도구 빌드 bcd94675, 배포 pin 521799c5)로 exit 2였고 아무것도 보내지 않았다. 정민님 조건 '오늘 1종목 시험 통과'가 채워지지 않았으므로:
+  - **오늘 밤 설치는 deploy.toml `[[paper]] submit = false`로 한다.**
+  - 설치 직후 같은 rel 커밋에서 `cargo build --release -p stock-host --bin kis-paper-one-name --features kis-paper-order`를 돌린다(설치 release와 같은 target).
+    - 산출물은 C:\stock\bin이 아니라 별도 폴더에 두고 sha256을 적는다.
+    - 33 확인(10:0x): rel 75fc97d98에는 `kis-paper-one-name` bin이 없다(stock-host src/bin·Cargo.toml에 없음, feature `kis-paper-order`만 있음). b6가 도구 코드를 rel에 보내야 한다.
+  - 10-14 10:05에 리드가 리허설과 본 시험을 한다.
+    - 통과하면 `submit = true` → 'shadow restart'다. 장중 재기동이므로 §8 메모리 사전 점검 ≥ 6.6 GB를 지킨다. 그다음 paper_venue_status order_capability를 확인한다.
+    - 실패하면 꺼 둔 채 보고한다.
   - 설치된 옛 버튼 사본에는 모의 보유 검사가 없으니, 켜기 전에 보유 0을 확인한다.
   - 새 사본은 설치 뒤 `register-ops-tasks.ps1`을 다시 돌려야 들어간다.
 - Windows 게이트: 맥북 컴파일이 통과한 머리로 `scratchpad/33-release/gate.ps1`을 돌린다.
