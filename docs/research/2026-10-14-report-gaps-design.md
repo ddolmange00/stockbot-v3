@@ -1,0 +1,35 @@
+# 데스크 공백 G4·G6·G7·G9·G11·G12·G15 — 생산자·조회 모델 설계 (8f, 2026-10-14)
+
+> 출처 = 84 종목분석 장면 명세 #gaps(리드 08 배정). 계약 = `report_layout.v1`(53213aa96, `plan/impl/COMPANY-REPORT.md` §1-1). 원칙: 화면은 표현만 — 값·판정은 생산자, KR/US 같은 깊이, 정본 하나(같은 계산 두 번 금지), 없는 생산자는 만든다.
+> 실측은 live lake 읽기 전용(2026-10-14, `data/lake/analysis/analysis_deep` CURRENT).
+
+## 한눈에
+
+| id | 원인(실측) | 처치 | 소유 파일 |
+|---|---|---|---|
+| G4 | PER·PBR 정의가 셋: 1단(`stock-analysis` compute.rs:702–) = 시가총액 ÷ 연간 순이익(**비지배 포함**)·시가총액 ÷ 자본총계 → 32.4·2.5 / 심층(저장 분석 `valuation`) = 가격 231,000(10-13 12:30 KST 장중) ÷ 연간 EPS 6,605 → 34.97·PBR 3.61(KIS) / 리포트 R1 = 종가 ÷ 최근 연간 EPS | **밸류에이션 함수 하나**(`stock_analysis::valuation::basis`) — 기준 가격·EPS·BPS·주당 매출과 그 기간을 이름으로 담아 1단·심층·리포트(`valuation_basis` 표)·데스크가 모두 읽음. KIS PER·PBR 은 참고 행(`kis_reference_*`)만 | stock-analysis valuation · compute.rs · 심층 생산자 · report bundle |
+| G6 | 5년 밴드는 리포트 묶음 안에만(요청 때 계산) | G15 조회 모델의 `valuation` 절이 같은 표(`multiples`·`valuation_basis`)를 리포트 없이 낸다 | G15 |
+| G7 | KR 실적일 = 과거 패턴 추정(L3)·법정 기한(L4)뿐이고 그것도 보유·관심 종목 캐시(`kr_earnings_calendar.json`); 확정일 층 L1(KIND IR 일정)·L2(DART 기업설명회(IR)개최 본문) 미배선. 배당 기준일·주총·의무보호예수는 KSD `events.v1` 에 있는데 종목 화면이 안 읽음 | ① L2 = DART 'IR 개최' 공시 본문에서 개최 일시 추출(Rust `stock-filings`, 고정 입력 시험) ② L3·L4 를 **요청 때 그 종목 하나**로(내 `dart_list_receipts` 원장의 과거 실적 공시 접수일 — 캐시 범위 제약 제거) ③ `events.v1` 배당·주총·보호예수를 같은 `calendar`·`lockups` 표로. US = Finnhub 실적일 그대로 | stock-filings · report bundle calendar |
+| G9 | **52/53주 회계연도**의 연간 YoY 가 비어 있음: NVDA FY 끝 2026-01-25 vs 전년 2025-01-26, AAPL 도 같음 → `compatible_yoy`(sec_edgar_client.py:960)가 정확히 1년 전 날짜를 요구해 `PRIOR_YEAR_DURATION_MISMATCH`. MSFT(6/30 고정)는 값 있음 | 같은 회계 기간 표지(SEC `fy`/`fp`)의 직전 해 ∧ 끝 날짜 ±7일 ∧ 기간 길이 차 ≤ 7일이면 비교 가능. 53주 해는 `basis_note = "53주 회계연도"` 를 달아 숨기지 않음. 정본은 이 한 곳(Rust 수령 검사 staging.rs:259 는 값 일치만 봄 — 그대로) | stockbot/markets/us/sources/sec_edgar_client.py |
+| G11 | 행마다 '요지 미생성' — 공시 요지 작업(`semantic_disclosures`, 로컬 LLM)이 개발 기간 정지(정민님 10-05). 작업은 실행할 때만 산출에 행별 상태(NOT_ATTEMPTED·PENDING…)와 `llm` 블록을 쓰고, 멈춰 있으면 그 사실이 어디에도 없음 | 절 머리 한 줄 = `{total, digested, pending, cause}`. 원인: 마지막 산출 시각이 작업 주기를 넘김 → `DIGEST_PRODUCER_IDLE{last_run_at}`; 산출의 `llm` 이 불가 → `DIGEST_LLM_UNAVAILABLE`; 정지 표지 파일(작업을 끌 때 운영 스크립트가 씀)이 있으면 `DIGEST_PAUSED{since, why}` — 개발 기간 정지를 정확히 말함. 행에는 요지가 있을 때만 줄 | report bundle disclosures · semantic 작업 산출 · ops LLM 끄기 스크립트(표지 한 줄) |
+| G12 | 공시 행에 분류 없음 | 배치에 이미 넣음: `risk_disclosures` 열 `category`(공시 커널 범주)·`effect`(차단·청산·동결·경고·촉매·제외 — 합병 3분할 반영)·`digest`. 보유 종목 `corporate_action_unfollowed` 표지는 묶음 금지 키(holding)라 데스크가 자기 보유 뷰와 합침(84 확인) | report bundle risks (완료: 53213aa96 배치) |
+| G15 | 희석·위험 요인 원문·이벤트 달력·서프라이즈가 리포트 묶음 안에만 | **조회 모델 `ui.company_report_data.v1`** — 리포트 빌더를 LLM 없이 절 단위로 부름(아래) | stock-host report bundle + surface_http |
+
+## G15·G6 조회 모델 (`ui.company_report_data.v1`)
+
+- 경로: `GET /api/v1/instrument/report-data?market=&symbol=&section=` (`section` ∈ 배치 10절, 여럿은 쉼표). 응답 = 그 절들의 **배치 표 그대로**(`tables` · 표가 인용한 `evidence` · `inputs` 상태) + `as_of` · `layout_revision` · `builder_revision`. 리포트 문서의 `bundle.tables` 와 같은 모양이라 데스크 파서가 하나다(D1 '가': 절마다 '지금 값' = 이것, '리포트 줄' = 리포트 문서).
+- 만드는 곳: 리포트 빌더 하나(`report::bundle`) — 절 단위 진입점 `build_sections(root, market, symbol, now, &[section])` 를 추가하고 `build` 는 그 전체 호출. 빌더의 마지막 단계(`layout::shape`·`conform`)는 요청한 절의 표에만 적용. **계산은 두 번 생기지 않는다**(워커 = 전체 절 + LLM, 데스크 = 요청 절, 같은 함수).
+- 프로세스: 데스크(`stock-surface serve`)는 키 없는 표면 그대로 — 묶음 만들기에 키가 필요 없다(lake·read model 읽기만). 상주 캐시 없음, `(종목, 절, 묶음 내용 id)` 로 짧은 응답 캐시(같은 요청 반복 방지). 요청 지연·RSS 증분은 마지막 빌드 때 실측(밴드 계산이 가장 무거움 — 수 초 넘으면 `valuation_history` 만 별도 캐시).
+- 절별 지금 값: 실적(연·분기·컨센서스·서프라이즈) · 재무 3표·이익의 질 · 사업(개요·부문·관계) · 밸류에이션(기준·배수 밴드·피어; 민감도는 리포트 줄) · 주주(배당·주요 주주·내부자·13F) · 희석(오버행·CB/BW/EB·유증·보호예수) · 수급(수익률·투자자·공매도) · 달력 · 리스크(위험 요인·공시+분류+요지 상태).
+
+## G4 밸류에이션 기준 하나 — 정의
+
+- 기준 가격 = 마지막 **완료** 일봉 종가(날짜를 `price_on` 으로) — 장중 체결가를 섞지 않는다(심층 분석의 231,000 은 10-13 장중 값이었다). 데스크 머리의 실시간 가격과 다를 수 있음을 `price_on` 이 밝힌다.
+- EPS = **지배주주** 순이익 기준. 기간 = 최근 4개 분기(3개월 기준)가 모두 있으면 TTM(`eps_period = "TTM 2026Q2"`), 없으면 최근 회계연도(`"FY2025"`). BPS = 최근 재무상태표 지배주주 자본 ÷ 그 날의 상장주식수(`bps_on`). 주당 매출 = 같은 기간 매출 ÷ 주식수.
+- PER = 가격 ÷ EPS(EPS ≤ 0 이면 빈칸 `FEATURE_UNDEFINED{per, eps<=0}`), PBR·PSR 같은 방식. 리포트 `multiples` 의 현재값·밴드·피어가 모두 이 정의(밴드는 매 거래일 원주가 ÷ 그날까지 공시된 같은 기간 값).
+- 1단(compute.rs)의 '시가총액 ÷ 순이익(비지배 포함)'은 같은 함수로 바뀐다 — 값이 달라지는 종목은 비지배지분이 큰 지주·자회사 많은 종목. 1단 점수·판정이 이 값을 읽으므로 **의도된 변경**(재생 비교 목록에 넣음).
+
+## 순서·완료
+
+1. G9(작은 고침, Python 한 곳) → 2. G4 밸류에이션 함수 + 1단·심층·리포트 연결 → 3. 빌더 내용 단계(R1 절을 배치로, `COMPANY-REPORT.md` §8 — 최종 빌드 전 필수)와 함께 G15 진입점·데스크 경로 → 4. G7 L2 생산자·요청 때 L3/L4·KSD 일정 → 5. G11 요지 상태(정지 표지 포함).
+- 완료 = 005930·NVDA 고정 입력에서: 밸류에이션 값이 1단·심층·리포트·데스크 넷에서 같음 · NVDA·AAPL 연간 YoY 있음 · KR 달력에 확정/추정 표지 달린 실적일·배당 기준일·주총 · 공시 절 머리 요지 상태 한 줄 · `conform` 위반 0.
