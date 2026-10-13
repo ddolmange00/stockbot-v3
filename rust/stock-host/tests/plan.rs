@@ -4023,6 +4023,13 @@ fn a_playbook_grade_steps_the_risk_once() {
         ),
         "{condition}"
     );
+    // The refused row carries the card's evidence, row by row (lead 46 pre-install review 9).
+    assert!(
+        condition.contains(" | evidence ")
+            && condition.contains("score_grade_d=1")
+            && condition.contains("score_f_zone_evidence_count=0e-6"),
+        "{condition}"
+    );
 }
 
 /// Lead 46 pre-install review 8 (decision h, one order): the grade orders every draft of a

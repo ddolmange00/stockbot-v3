@@ -2820,17 +2820,36 @@ fn size(
 /// STR-32 §0-3 5 (정민님 2026-10-13 05:3x): a card scored under the entry
 /// threshold 0.35 does not enter. The row says so with the score — the
 /// "진입했다면" measurement reads it as a policy refusal — and is the only
-/// filter the score is (a coverage-low card is B and enters).
+/// filter the score is (a coverage-low card is B and enters). A policy row
+/// has no link, so the card's own evidence — what the capital link of an
+/// entered card states (`card_record`: `score_f_<id>`, `score_missing_<id>__<CAUSE>`,
+/// the regime, the coverage) — follows the condition as `evidence name=value`
+/// pairs, a scaled value written `raw e-scale` (lead 46 pre-install review 9:
+/// the refused rows measured per indicator like the entered ones).
 fn below_threshold(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> Option<Refusal> {
-    let card = &card?.card;
+    let full = card?;
+    let card = &full.card;
     if card.enters() {
         return None;
     }
+    let mut evidence = Vec::new();
+    card_record(full, &mut evidence);
+    let evidence = evidence
+        .iter()
+        .map(|(name, raw, scale)| {
+            if *scale == 0 {
+                format!("{name}={raw}")
+            } else {
+                format!("{name}={raw}e-{scale}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     Some(entry.refusal(
         Gate::Size,
         NoTradeReason::CapitalDeny,
         format!(
-            "SCORE_BELOW_THRESHOLD: score_below_threshold {} score_ppm {} under {} (grade D, coverage_ppm {}, rule {})",
+            "SCORE_BELOW_THRESHOLD: score_below_threshold {} score_ppm {} under {} (grade D, coverage_ppm {}, rule {}) | evidence {evidence}",
             card.playbook.code(),
             card.score_ppm.map_or_else(|| "none".to_owned(), |score| score.to_string()),
             stock_strategy::playbook::score::ENTRY_THRESHOLD_PPM,
