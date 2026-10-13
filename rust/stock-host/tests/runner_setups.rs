@@ -2598,7 +2598,10 @@ fn c3_stop_width_30_closes_at_scenario() {
 /// The third morning the level engine states a support band 9,000–9,200 under it: the discovery
 /// planner revises the scenario before the scan judges the break — revision 2, a support scenario
 /// (`SCENARIO_NEXT_SUPPORT`, PB-PULL on T4, depth 1) with E = 9,200 and X = ⌊9,000 × 0.995⌋₁₀ =
-/// 8,950 — and the candidate stays open (no THESIS_INVALIDATED).
+/// 8,950 — and the candidate stays open (no THESIS_INVALIDATED). The V2 factory reads its last
+/// price on the package's price lane (`OHLCV.M1`): two M1 bars closing 10,300 (over the T4 band, so
+/// nothing fires) attach the scenario on the fixture day; the third morning has no M1 bar yet
+/// when the break is judged — the revision reads the break's D1 close instead.
 #[test]
 fn an_x_broken_before_entry_revises_to_the_next_support() {
     let pick = Pick {
@@ -2617,7 +2620,11 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
         INSTRUMENT,
         third_day(8, 50, 0),
         &[(1, 9_000, 9_200, 2_000)],
-    ));
+    ))
+    .taping(vec![
+        m1(INSTRUMENT, day(9, 1, 0), [10_300, 10_310, 10_290, 10_300]),
+        m1(INSTRUMENT, day(9, 2, 0), [10_300, 10_310, 10_290, 10_300]),
+    ]);
     let lake = lake_with_daily(|rows| {
         for row in rows.iter_mut() {
             if row.instrument_id == INSTRUMENT && row.ts_ns == kst(date("2026-09-23"), 9, 0, 0) {
@@ -2629,7 +2636,13 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
     });
     let mut rig = Rig::new(&lake.0, fixture);
     rig.boot(day(8, 55, 0));
-    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+    for at in [
+        day(9, 0, 1),
+        day(9, 0, 2),
+        day(9, 1, 1),
+        day(9, 2, 1),
+        day(9, 3, 0),
+    ] {
         rig.tick(at);
     }
     let scenario = |rig: &mut Rig| {
