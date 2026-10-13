@@ -538,3 +538,11 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 
 **6. 10-14 10:05**: 리드가 모의 1종목 리허설과 본 시험을 한다. 통과하면 `[[paper]] submit = true` → shadow restart(§8 ≥ 6.6 GB) → order_capability 확인. 실패하면 꺼 둔 채 보고한다.
 - 알려진 위험: SB-50-CXL(leg2 취소 창), 다음 릴리스.
+
+**설치 후보 고정(13:15): rel/20261013 = `becc65616`** — 이 뒤로 rel에는 docs 말고 커밋하지 않는다(설치 중 HEAD 고정).
+- 근거가 된 회차(모두 Windows, 이 머리 또는 lint·시험 고침만 다른 직전 머리):
+  - 3차 게이트(2b05005a8): build-tests, 골든 재생성, per-crate 17개, feature 시험 3개, 휠, pytest, svelte-check 통과.
+  - 재확인(51fa2396f): golden-command, stock-host 시험 전체(drain 인수 시험과 surface_analysis_request 포함), paper_one_name lib·boundary 통과.
+  - recheck2(becc65616): desk_pattern lib, clippy stock-host 기본과 feature kis-paper-order(둘 다 --all-targets --keep-going -D warnings), svelte-check, vitest 전체 통과.
+- 워크스페이스 clippy 나머지 crate는 재확인에서 --keep-going으로 깨끗했다. stock-host만 lint4로 고쳤다.
+- 다음: 15:30 뒤 §7 DB 사본 리허설, 20:00 뒤 §9.
