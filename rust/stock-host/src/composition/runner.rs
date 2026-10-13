@@ -2635,6 +2635,12 @@ fn universe_of<'a>(
         .collect()
 }
 
+/// The market-local date of `at_ns`.
+fn local_date_of(market: MarketId, at_ns: i64) -> NaiveDate {
+    stock_data::calendar::local_datetime(at_ns, stock_data::calendar::market_tz(market))
+        .date_naive()
+}
+
 /// Common truth's time: the wall instant on both axes (module doc, "The
 /// journal").
 const fn truth_time(now: Time) -> Time {
@@ -3709,8 +3715,14 @@ impl Runner {
         // (`daily_values.rs`): a lake that cannot be read is no value — a bar
         // without its own stays unofficial — reported by the first probe
         // (`DAILY_VALUES_NOT_READ`).
+        // The runner's window (`daily_values.rs`, "The runner's window").
         let mut daily_values = DailyValueBook::from_lake(config.lake_root.clone());
-        let _reported_by_the_first_probe = daily_values.refresh(&markets);
+        let _reported_by_the_first_probe = daily_values.refresh_since(&markets, |market| {
+            super::daily_values::runner_values_since(
+                truth.boot.calendar(market),
+                local_date_of(market, now.unix_ns),
+            )
+        });
         grades = grades.with_daily_values(daily_values);
         // The US regime bases' bars (`regime_basis.rs`), which only the
         // planner's sizing reads (no derivation the journal replay re-runs):
@@ -5921,10 +5933,41 @@ impl Runner {
                 derivation.set_event_source(MarketId::Us, None);
             }
         }
-        // Reads only the partitions whose generation moved
-        // (`DailyValueBook::refresh`).
-        if let Err(error) = self.grades.daily_values_mut().refresh(&markets) {
+        // Reads only the partitions whose generation moved, from the runner's
+        // window (`daily_values.rs`, "The runner's window").
+        let composition = &self.composition;
+        if let Err(error) = self
+            .grades
+            .daily_values_mut()
+            .refresh_since(&markets, |market| {
+                super::daily_values::runner_values_since(
+                    composition.boot.calendar(market),
+                    local_date_of(market, now.unix_ns),
+                )
+            })
+        {
             report.refuse("daily_values", "DAILY_VALUES_NOT_READ", error);
+        }
+        // A reader reaching before the window (module doc there): no value, shown.
+        let before = self.grades.daily_values().before_window_reads();
+        if before > 0 {
+            let since: Vec<String> = markets
+                .iter()
+                .filter_map(|market| {
+                    self.grades
+                        .daily_values()
+                        .since(*market)
+                        .map(|since| format!("{} {since}", market.code()))
+                })
+                .collect();
+            report.refuse(
+                "daily_values",
+                "DAILY_VALUES_BEFORE_WINDOW",
+                format!(
+                    "{before} reads of a session before the window ({}) since boot",
+                    since.join(", ")
+                ),
+            );
         }
         // Reads only the bases' partitions whose generation moved
         // (`RegimeBasisBook::refresh`).

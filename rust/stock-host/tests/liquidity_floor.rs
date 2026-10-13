@@ -599,3 +599,65 @@ fn the_kr_participation_adv_takes_the_official_value_beside_a_bar_without_one() 
     assert_eq!(adv(&values, 1, now), Some(official(1)));
     assert_eq!(adv(&DailyValueBook::default(), 1, now), Some(official(1)));
 }
+
+/// The runner's window (`daily_values.rs`, "The runner's window", lead 46
+/// 2026-10-13 after SB-70's measurement): the book holds each market's
+/// sessions from `runner_values_since` on — `RUNNER_VALUE_SESSIONS` open days
+/// before the local today — and a read of an earlier session is no value,
+/// counted, never a silent miss; the whole book reads it again.
+#[test]
+fn the_runners_daily_values_window_counts_a_read_before_it() {
+    use stock_host::composition::daily_values::{RUNNER_VALUE_SESSIONS, runner_values_since};
+    let calendar = calendar();
+    let today = date("2026-12-15");
+    let since = runner_values_since(calendar.as_ref(), today).expect("on the calendar");
+    let weekday_before = |day: NaiveDate| {
+        let mut day = day.pred_opt().expect("a day");
+        while day.weekday().num_days_from_monday() >= 5 {
+            day = day.pred_opt().expect("a day");
+        }
+        day
+    };
+    let mut expected = today;
+    for _ in 0..RUNNER_VALUE_SESSIONS {
+        expected = weekday_before(expected);
+    }
+    assert_eq!(since, expected);
+    assert!(
+        runner_values_since(calendar.as_ref(), date("2026-07-01")).is_none(),
+        "a window before the calendar: every session held"
+    );
+    let earlier = weekday_before(since);
+    let dir = Temp::new();
+    let lake = dir.0.join("canonical");
+    let knowable = kst(today, 9, 0);
+    kr_values::commit(
+        &lake,
+        &[
+            ("000001", earlier, 1_000, knowable, 0),
+            ("000001", since, 2_000, knowable, 0),
+        ],
+        0,
+    );
+    let at = kst(today, 10, 0);
+    let mut book = DailyValueBook::from_lake(Some(lake));
+    book.refresh_since(&[MarketId::Kr], |_| Some(since))
+        .expect("read");
+    assert_eq!(book.since(MarketId::Kr), Some(since));
+    assert_eq!(
+        book.value(MarketId::Kr, "000001", since, at)
+            .map(|value| value.value_raw),
+        Some(2_000)
+    );
+    assert_eq!(book.before_window_reads(), 0);
+    assert_eq!(book.value(MarketId::Kr, "000001", earlier, at), None);
+    assert_eq!(book.before_window_reads(), 1, "counted, not a silent miss");
+    book.refresh(&[MarketId::Kr]).expect("read");
+    assert_eq!(book.since(MarketId::Kr), None);
+    assert_eq!(
+        book.value(MarketId::Kr, "000001", earlier, at)
+            .map(|value| value.value_raw),
+        Some(1_000),
+        "the whole book reads it again"
+    );
+}
