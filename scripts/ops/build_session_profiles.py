@@ -22,8 +22,13 @@
 계산은 Rust 다(`stockcore.volume_profile_session` = `stock_data::structure::volume_profile::session_profile`):
 격자 = 그 세션 고가의 호가단위, 봉 거래량을 그 봉의 [저가, 고가] 칸에 정수로 고르게 나눈다.
 
-``--compare`` (KR, 겹침 구간): 같은 종목·세션을 두 원천으로 만들어 합격 조건을 잰다(46 승인) — 총 거래량 ±0.5 %,
-POC 같은 칸 ±1, 가치 영역(VA) 겹침 ≥ 90 % (칸 구간의 교집합/합집합). 커밋하지 않는다.
+``--compare`` (KR, 겹침 구간): 원천 동일성 검사(46 결정 2026-10-13) — 같은 종목·세션의 lake M1 을 5분으로 묶은
+매물대와 크레온 5분 매물대를 같은 함수로 견준다. 합격 조건: 총 거래량 ±0.5 %, POC 같은 칸 ±1, 가치 영역(VA) 겹침
+≥ 90 % (칸 구간의 교집합/합집합). 같은 굵기끼리라야 원천을 잰다 — M1 대 M5 는 5분 봉 거래량이 [저가, 고가] 칸에 고르게
+펴져 POC·VA 가 움직이므로(af 실측 08-20~09-01: 같은 lake 분봉끼리도 50.8 %) 합격 조건이 아니라 ``granularity_effect``
+(lake M1 대 그 5분 묶음) 측정값으로만 남긴다. 실패마다 원인 코드: ``CLOSING_AUCTION_MISSING`` (단일가 창 15:20~15:30
+밖은 총 거래량이 맞고 lake 단일가 거래량이 적다 — SB-43b), ``TOTAL_MISMATCH`` (그 밖의 총 거래량 차이), ``SHAPE``
+(총 거래량은 맞고 POC·VA 만 다르다). 커밋하지 않는다.
 
 ``--dry-run`` = 커밋이 적용할 Rust 행 규칙으로 판정까지(`commit_partition` → `stockcore.lake_validate_rows`),
 쓰지는 않는다. 새 휠(`volume_profile_session`·`volume_profiles` 계약)을 쓰므로 그 휠의 PYTHONPATH 로 돌린다.
@@ -67,6 +72,10 @@ CREON_BAR_S = 300
 #: KR 정규장(봉 시작 기준): 09:00 ≤ 시작 ≤ 15:30 (15:30 = 종가 단일가 봉).
 KR_OPEN = (9, 0)
 KR_LAST_START = (15, 30)
+#: KR 종가 단일가 창(봉 시작 기준) — 15:20~15:30 은 접속 매매가 없고 15:30 에 한 번 체결된다.
+KR_AUCTION_FROM = (15, 20)
+#: ``--compare`` 의 같은 굵기 = 5분.
+ROLLUP_S = 300
 #: 합격 조건(46 승인 2026-10-13).
 TOTAL_TOL = 0.005
 POC_TOL_BINS = 1
@@ -252,6 +261,51 @@ def row_of(market: str, ticker: str, day: str, bar_source: str, source_id: str, 
     }
 
 
+def rolled_up(cols: dict[str, Any], seconds: int = ROLLUP_S) -> dict[str, Any]:
+    """분봉 열 → ``seconds`` 봉 열(봉 시작 = 그 칸의 시작, OHLC·거래량 합). 크레온 5분과 같은 굵기로 견주려고."""
+    out: dict[str, Any] = {k: [] for k in ("ts_ns", "open", "high", "low", "close", "volume")}
+    out["scale"] = cols["scale"]
+    width = seconds * 1_000_000_000
+    for i, ts in enumerate(cols["ts_ns"]):
+        start = ts // width * width
+        if out["ts_ns"] and out["ts_ns"][-1] == start:
+            out["high"][-1] = max(out["high"][-1], cols["high"][i])
+            out["low"][-1] = min(out["low"][-1], cols["low"][i])
+            out["close"][-1] = cols["close"][i]
+            out["volume"][-1] += cols["volume"][i]
+            continue
+        out["ts_ns"].append(start)
+        for key in ("open", "high", "low", "close", "volume"):
+            out[key].append(cols[key][i])
+    return out
+
+
+def auction_split(cols: dict[str, Any]) -> tuple[int, int]:
+    """(단일가 창 밖 거래량, 단일가 창 거래량) — 봉 시작이 15:20 이후면 단일가 창."""
+    tz = TZ["KR"]
+    inside = outside = 0
+    for ts, volume in zip(cols["ts_ns"], cols["volume"], strict=True):
+        start = datetime.fromtimestamp(ts / 1_000_000_000, tz)
+        if (start.hour, start.minute) >= KR_AUCTION_FROM:
+            inside += volume
+        else:
+            outside += volume
+    return outside, inside
+
+
+def fail_cause(verdict: dict[str, Any], lake: dict[str, Any], archive: dict[str, Any]) -> str:
+    """실패한 쌍의 원인 코드(모듈 문서 ``--compare``)."""
+    if verdict["total_diff"] <= TOTAL_TOL:
+        return "SHAPE"
+    lake_rest, lake_auction = auction_split(lake)
+    archive_rest, archive_auction = auction_split(archive)
+    if lake_auction < archive_auction and abs(lake_rest - archive_rest) <= TOTAL_TOL * max(
+        archive_rest, 1
+    ):
+        return "CLOSING_AUCTION_MISSING"
+    return "TOTAL_MISMATCH"
+
+
 def compare_one(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     """두 원천 매물대의 합격 조건(모듈 문서)."""
     total = abs(a["total_volume"] - b["total_volume"]) / max(b["total_volume"], 1)
@@ -284,22 +338,38 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         days = lake_m1_days(lake_root, market, args.start, args.end)
         first, last = date.fromisoformat(days[0]), date.fromisoformat(days[-1])
         creon, _ = creon_sessions(con, first, last, only)
-        results, fails = [], []
+        results, fails, causes, granular = [], [], defaultdict(int), []
         for day in days:
             lake, _ = lake_m1_sessions(lake_root, market, day, only)
             for ticker in sorted(set(lake) & set(creon.get(day, {}))):
-                a = profile_of(market, "M1", lake[ticker])
+                lake5 = rolled_up(lake[ticker])
+                fine = profile_of(market, "M1", lake[ticker])
+                a = profile_of(market, "M5", lake5)
                 b = profile_of(market, "M5", creon[day][ticker])
-                if a is None or b is None:
+                if fine is None or a is None or b is None:
                     continue
                 verdict = compare_one(a, b)
                 results.append(verdict)
-                if not verdict["ok"] and len(fails) < 50:
-                    fails.append({"day": day, "ticker": ticker, **verdict})
+                granular.append(compare_one(fine, a)["ok"])
+                if not verdict["ok"]:
+                    cause = fail_cause(verdict, lake5, creon[day][ticker])
+                    causes[cause] += 1
+                    if len(fails) < 50:
+                        fails.append({"day": day, "ticker": ticker, "cause": cause, **verdict})
         passed = sum(r["ok"] for r in results)
-        report["compare_result"] = {"pairs": len(results), "passed": passed,
-                                    "share": round(passed / len(results), 4) if results else None, "first_fails": fails}  # fmt: skip
-        log(f"compare: {passed}/{len(results)} instrument-days pass")
+
+        def share(n: int, of: int) -> float | None:
+            return round(n / of, 4) if of else None
+
+        report["compare_result"] = {
+            "basis": "lake M1 rolled to 5m vs creon 5m (same grain)",
+            "pairs": len(results), "passed": passed, "share": share(passed, len(results)),
+            "causes": dict(sorted(causes.items())), "first_fails": fails,
+            "granularity_effect": {"basis": "lake M1 vs the same bars rolled to 5m (not a pass condition)",
+                                   "pairs": len(granular), "passed": sum(granular),
+                                   "share": share(sum(granular), len(granular))},
+        }  # fmt: skip
+        log(f"compare: {passed}/{len(results)} instrument-days pass {dict(causes)}")
         return finish(
             state_dir,
             market,

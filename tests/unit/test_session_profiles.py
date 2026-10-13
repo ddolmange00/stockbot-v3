@@ -6,7 +6,8 @@
 * ``commit_partition`` 의 dry run 은 커밋이 적용할 Rust 행 규칙(``stockcore.lake_validate_rows``)으로 판정한다 —
   커밋이 거부할 행을 dry run 이 통과시키지 않는다(함정: 2026-10-11 LANE)
 * ``stockcore.canonical_partition`` 은 모든 canonical dataset 에 규칙이 있다(없으면 패닉이 아니라 ValueError)
-* job: lake M1 → 종목·세션 한 행, 월 파티션, 재실행 = 재관측(쓰지 않음), ``--compare`` 의 합격 조건
+* job: lake M1 → 종목·세션 한 행, 월 파티션, 재실행 = 재관측(쓰지 않음), ``--compare`` 의 합격 조건(같은 굵기끼리 —
+  lake M1 의 5분 묶음 대 크레온 5분)과 실패 원인 코드, M1 대 M5 는 측정값만
 """
 
 from __future__ import annotations
@@ -176,7 +177,8 @@ def test_the_job_writes_one_row_per_ticker_session_and_a_rerun_writes_nothing(
 
 
 @needs_new_wheel
-def test_compare_measures_the_overlap_against_the_archive(tmp_path: Path) -> None:
+@pytest.mark.parametrize("auction", [50, 80])
+def test_compare_measures_the_overlap_against_the_archive(tmp_path: Path, auction: int) -> None:
     lake = tmp_path / "lake"
     stockcore.lake_commit_bars(str(lake), "KR", "M1", "2026-09-01", _minutes("2026-09-01"), writer_id="t",
                                source_revisions=["id-scheme:raw", "t"], expected_prev=0)  # fmt: skip
@@ -188,7 +190,7 @@ def test_compare_measures_the_overlap_against_the_archive(tmp_path: Path) -> Non
     )
     con.execute("insert into coverage values ('A005930', '5m', '2026-09-01T00:00:00Z')")
     # 5-minute bars labelled at their end: 09:05 holds 09:00..09:01, 15:30 the auction
-    for end, price, volume in [("09:05", 71200, 50), ("15:30", 71500, 50)]:
+    for end, price, volume in [("09:05", 71200, 50), ("15:30", 71500, auction)]:
         lo, hi = (71000, 71200) if end == "09:05" else (price, price)
         con.execute("insert into bars values ('A005930', '5m', ?, ?, ?, ?, ?, ?)",
                     (_ns("2026-09-01", end) // 10**9, lo, hi, lo, price, volume))  # fmt: skip
@@ -202,10 +204,22 @@ def test_compare_measures_the_overlap_against_the_archive(tmp_path: Path) -> Non
             encoding="utf-8"
         )
     )
-    # lake bins 710..715 = [30, 0, 20, 0, 0, 50] → POC 715, VA 712..715 (70 of 100);
-    # archive: the 09:05 bar spreads 50 over 710..712 = [16, 17, 17] → VA 711..715 (84).
-    # Same total, same POC, VA overlap 4/5 = 0.8 < 0.9: the pair fails, exit 5.
-    assert report["compare_result"]["pairs"] == 1 and report["compare_result"]["passed"] == 0
-    fail = report["compare_result"]["first_fails"][0]
-    assert (fail["total_diff"], fail["poc_diff_bins"], fail["va_overlap"]) == (0.0, 0, 0.8)
+    result = report["compare_result"]
+    # Grain alone: lake bins 710..715 = [30, 0, 20, 0, 0, 50] → POC 715, VA 712..715 (70 of 100);
+    # its 5-minute roll-up spreads the 09:00 bucket's 50 over 710..712 = [16, 17, 17] → VA 711..715.
+    # VA overlap 4/5 = 0.8 < 0.9: measured, not a pass condition.
+    assert result["granularity_effect"] == {
+        "basis": "lake M1 vs the same bars rolled to 5m (not a pass condition)",
+        "pairs": 1, "passed": 0, "share": 0.0,
+    }  # fmt: skip
+    if auction == 50:
+        # Same bars at the same grain: the archive matches the lake.
+        assert (result["pairs"], result["passed"], result["causes"]) == (1, 1, {})
+        assert code == job.EXIT_OK
+        return
+    # The archive's auction holds 80, the lake's 50; the rest agrees: SB-43b's short auction.
+    assert (result["pairs"], result["passed"]) == (1, 0)
+    assert result["causes"] == {"CLOSING_AUCTION_MISSING": 1}
+    fail = result["first_fails"][0]
+    assert (fail["cause"], fail["total_diff"]) == ("CLOSING_AUCTION_MISSING", round(30 / 130, 5))
     assert code == job.EXIT_COMPARE
