@@ -33,6 +33,13 @@ Rust 표면은 계산하지 않는다(§19) — 그래서 **같은 함수, 같�
 건너뛰고 사유를 로그에 남긴다(종료 3).
 
 권장 일정: 분석 정본이 갱신되는 주기를 따라 30분마다(두 시장 공통 — 파일이 바뀐 종목만 계산).
+
+입력 열쇠(메모리 인벤토리 #7 1단계, 2026-10-14): 판정은 같은 시장 정본 **전부**에 기대므로(동료 백분위) 바뀐 종목만
+다시 계산하면 결과가 달라질 수 있다. 대신 시장마다 입력 열쇠 = 분석 lake ``analysis_deep`` 버킷마다 커밋 세대 +
+공식 판본 둘을 ``<data-root>/state/analysis_scores/<M>.batch_key.json`` 에 남기고, 다음 배치의 열쇠가 같으면
+그 시장을 읽지 않고 건너뛴다(같은 입력 → 같은 문서). 열쇠는 문서를 읽기 **전에** 잡는다 — 실행 중에 쓰인 정본은
+세대를 바꿔 다음 배치가 다시 계산한다. 직전 배치의 실패 수는 열쇠와 함께 남겨 건너뛸 때도 종료 3을 유지한다.
+``--force`` 는 열쇠를 보지 않는다.
 """
 
 from __future__ import annotations
@@ -271,6 +278,22 @@ class ScoreStore:
         self.pending = []
 
 
+def batch_key(data_root: Path, market: str, revision: str) -> dict[str, Any]:
+    """이 시장 배치의 입력 열쇠(모듈 설명 '입력 열쇠') — ``analysis_deep`` 버킷마다 커밋 세대와 공식 판본 둘."""
+    from stockbot.shared.paths import analysis_lake_dir
+
+    lake = analysis_lake_dir(data_root / "observe")
+    return {
+        "deep_generations": [[name, generation] for name, generation in PeerCache._generations(lake, market)],
+        "formula_revision": revision,
+        "financial_comparison_revision": financial_comparison_revision(),
+    }
+
+
+def batch_key_path(data_root: Path, market: str) -> Path:
+    return data_root / "state" / JOB / f"{market}.batch_key.json"
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="지평 점수·슬리브 신호 저장(분석 정본마다)")
     parser.add_argument("--markets", default="KR,US")
@@ -288,6 +311,18 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
     revision = formula_revision()
     written = skipped = failed = 0
     for market in markets:
+        # The key is read before the documents: a write during the run changes it for the next batch.
+        key: dict[str, Any] | None = None
+        try:
+            key = batch_key(data_root, market, revision)
+        except Exception as exc:  # the key only saves work: without it, compute
+            log(f"{market} 입력 열쇠를 읽지 못함 — 전체 계산 ({type(exc).__name__}: {str(exc)[:120]})")
+        held = rd.read_json(batch_key_path(data_root, market)) if key is not None else None
+        if key is not None and not args.force and isinstance(held, dict) and held.get("key") == key:
+            kept = int(held.get("failed") or 0)
+            log(f"{market} 입력 변화 없음 — 건너뜀 (직전 배치 {held.get('written_at_utc')}, 그때 실패 {kept})")
+            failed += kept
+            continue
         try:
             items = stored_analyses(data_root, market)
             store = ScoreStore(data_root, market)
@@ -296,16 +331,22 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None) -> int:
             failed += 1
             continue
         peers = market_peers(items)
+        market_failed = 0
         for name, raw in items:
             outcome = score_one(name, raw, store, peers, revision, moment, force=args.force, log=log)
             written += outcome == "written"
             skipped += outcome == "skipped"
-            failed += outcome == "failed"
+            market_failed += outcome == "failed"
+        failed += market_failed
         try:
             store.flush()
         except Exception as exc:
             log(f"{market} 점수 쓰기 실패 — {type(exc).__name__}: {str(exc)[:200]}")
             return rd.EXIT_WRITE
+        if key is not None:
+            path = batch_key_path(data_root, market)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            rd.write_json(path, {"key": key, "written_at_utc": rd.utc_iso(moment), "failed": market_failed})
     log(f"done 새로 씀 {written} · 그대로 {skipped} · 실패 {failed} · 공식 판본 {revision}")
     return rd.EXIT_PARTIAL if failed else rd.EXIT_OK
 

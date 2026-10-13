@@ -525,3 +525,54 @@ def test_kr_sector_indexes_tries_every_index_after_the_official_close(
     assert first[first.index("--market") + 1] == "KR"
     assert first[first.index("--to") + 1] == "2026-10-12"
     assert first[first.index("--history-sessions") + 1] == "5"
+
+
+def test_a_batch_skips_a_market_whose_inputs_did_not_change(tmp_path):
+    """메모리 인벤토리 #7 1단계: 30분 배치는 입력 열쇠(``analysis_deep`` 세대 + 공식 판본)가 직전과 같으면 그 시장을
+    읽지 않는다 — 같은 입력이면 같은 문서다. 정본이 바뀌면(세대가 바뀌면) 다시 전부 계산하고, ``--force`` 는
+    열쇠를 보지 않는다."""
+    import re
+
+    from tests.unit._analysis_lake import store_raw_analysis
+
+    base = json.loads((_FIXTURE_ANALYSES / "KR_005930.json").read_bytes())
+
+    def store(scale: float) -> None:
+        doc = json.loads(json.dumps(base))
+        doc.pop("analysis_id", None)
+        block = doc.get("valuation")
+        for key, value in list(block.items() if isinstance(block, dict) else []):
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                block[key] = value * scale
+        store_raw_analysis(tmp_path / "observe", "KR", "005930", doc)
+
+    moment = datetime(2026, 10, 14, tzinfo=UTC)
+    args = ["--markets", "KR", "--data-root", str(tmp_path)]
+    log_dir = tmp_path / "state" / "logs" / "analysis_scores"
+
+    def log_text() -> str:
+        return "".join(p.read_text(encoding="utf-8") for p in sorted(log_dir.glob("*.log")))
+
+    def last_done() -> tuple[int, int]:
+        line = [line for line in log_text().splitlines() if "done 새로 씀" in line][-1]
+        written, kept = re.search(r"새로 씀 (\d+) · 그대로 (\d+)", line).groups()
+        return int(written), int(kept)
+
+    store(1.0)
+    assert analysis_scores.main(args, now=moment) == 0
+    held = json.loads((tmp_path / "state" / "analysis_scores" / "KR.batch_key.json").read_text(encoding="utf-8"))
+    assert held["failed"] == 0 and held["key"]["deep_generations"]
+    assert last_done() == (1, 0)
+
+    assert analysis_scores.main(args, now=moment) == 0
+    assert "KR 입력 변화 없음 — 건너뜀" in log_text()
+    assert last_done() == (0, 0), "the skipped market reads nothing"
+
+    store(1.5)  # a changed analysis: the generation moves, the market is scored again
+    assert analysis_scores.main(args, now=moment) == 0
+    assert sum(last_done()) == 1
+    assert log_text().count("KR 입력 변화 없음") == 1
+
+    assert analysis_scores.main([*args, "--force"], now=moment) == 0
+    assert log_text().count("KR 입력 변화 없음") == 1, "--force never skips"
+    assert last_done() == (1, 0)
