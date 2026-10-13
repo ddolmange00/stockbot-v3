@@ -221,7 +221,7 @@
   어느 칸에 실리는지·다음 개장 전에 지워지는지 저장소에 근거가 없고 `N` 아닌 값의 실관측도 없다. 그래서 행에는 구간과 무관하게
   두 코드를 원문(trim)으로, 응답의 `stck_prpr`(현재가 원문)와 함께 남긴다 — 첫 실 VI 가 규칙을 검증하고, VI 방향(직전 CLEAR 행
   가격 대비)은 재조회 없이 행에서 읽는다(대표님 결정 대기 P). **호출 실패 = 행 없음** — 마지막 행이 늙는다.
-- **대상**: 러너 `hot_demand.v1` 의 KR 수요 중 `OPEN_POSITION`·`PENDING_ORDER`·`PENDING_ENTRY`·`ENTRY_NEAR_CANDIDATE`(시나리오 준비
+- **대상**: 러너 `hot_demand.v1` 의 KR 수요 중 `OPEN_POSITION`·`PENDING_ORDER`·`PENDING_ENTRY`·`STARTER_ENTRY`(지금은 US 에만 붙음)·`ENTRY_NEAR_CANDIDATE`(시나리오 준비
   `priority = 1`)만. 관찰 중 후보·데스크·운영자 수요·US 는 폴링하지 않는다. 순서 = allocator 순서.
 - **주기·예산**: 10초마다 대상 전부 1회(`VI_POLL_PERIOD`), 대상이 40개를 넘으면 `ceil(대상/4)`초로 늘려 VI 몫을 평균 4콜/초
   이하로 묶는다(`VI_CALLS_PER_SEC`). 호출은 테이프와 **같은 `KisRest`**(`SharedRest`, 공정 잠금)로 나가므로 테이프 + VI 합계가

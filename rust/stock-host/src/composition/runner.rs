@@ -6219,6 +6219,19 @@ impl Runner {
                     .and_then(|lines| lines.get(&pair))
                     .copied()
             }),
+            // `hot_set` `STARTER_ENTRY`: the package test `plan_account_starters` applies.
+            starter: self.instrument_market(instrument) == Some(MarketId::Us)
+                && self
+                    .active
+                    .members
+                    .get(id.strategy_id())
+                    .filter(|member| {
+                        member.verified.compiled.frozen.ir.identity.version == id.strategy_version()
+                    })
+                    .is_some_and(|member| {
+                        let ir = &member.verified.compiled.frozen.ir;
+                        plans_starter(&ir.capital_policy) && takes_starter(ir, id)
+                    }),
         }
     }
 

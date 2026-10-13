@@ -516,7 +516,8 @@ pub fn vi_targets(market: MarketId, demands: &[Demand], desk: &[usize]) -> Vec<S
             // decided: the claim the X-3 hold is read for first.
             DemandReason::OpenPosition
             | DemandReason::PendingOrder
-            | DemandReason::PendingEntry => true,
+            | DemandReason::PendingEntry
+            | DemandReason::StarterEntry => true,
             // `HotDemandEntry::urgency`: the readiness tier is the high word.
             DemandReason::EntryNearCandidate => {
                 demand.urgency >> 32 == u64::from(PRIORITY_SCENARIO_READY)

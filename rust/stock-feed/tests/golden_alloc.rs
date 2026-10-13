@@ -944,18 +944,22 @@ fn contract_codes_and_ranks_are_stable() {
             "OPEN_POSITION",
             "PENDING_ORDER",
             "PENDING_ENTRY",
+            "STARTER_ENTRY",
             "ENTRY_NEAR_CANDIDATE",
             "ON_DEMAND_UI"
         ]
     );
-    assert_eq!(DemandReason::ALL.map(DemandReason::rank), [1, 2, 3, 4, 5]);
+    assert_eq!(
+        DemandReason::ALL.map(DemandReason::rank),
+        [1, 2, 3, 4, 5, 6]
+    );
     assert_eq!(
         DemandReason::ALL.map(DemandReason::is_trading),
-        [true, true, true, true, false]
+        [true, true, true, true, true, false]
     );
     assert_eq!(
         DemandReason::ALL.map(DemandReason::is_protective),
-        [true, true, false, false, false]
+        [true, true, false, false, false, false]
     );
     assert_eq!(
         DemandReason::from_code("ON_DEMAND_UI").expect("known code"),
@@ -1273,9 +1277,10 @@ fn snapshots_carry_their_id_scheme_and_refuse_the_other_one() {
 
     // The version moved with the field: a v2 snapshot cannot be reinterpreted
     // as a v3 one that merely forgot to say which ids it holds — nor a v3 one,
-    // whose ranks 3 and 4 name other reasons since PENDING_ENTRY, as a v4.
-    assert_eq!(stock_feed::alloc::SNAPSHOT_VERSION, 4);
-    for old in [2, 3] {
+    // whose ranks 3 and 4 name other reasons since PENDING_ENTRY, as a v4, nor
+    // a v4 one, whose ranks 4 and 5 name other reasons since STARTER_ENTRY.
+    assert_eq!(stock_feed::alloc::SNAPSHOT_VERSION, 5);
+    for old in [2, 3, 4] {
         let mut wire: serde_json::Value = serde_json::from_slice(&raw_bytes).expect("valid json");
         wire["version"] = serde_json::json!(old);
         assert!(matches!(
@@ -1463,7 +1468,7 @@ fn a_promotion_to_pending_entry_is_not_held_by_a_near_candidate_cooldown() {
         .allocate(&[urgent("A", 0, 10)], 10)
         .expect("allocation");
     assert_eq!(subscribed(&cycle), ["A"]);
-    // "B" is nearer and takes the slot; "A" is evicted and cooled at rank 4.
+    // "B" is nearer and takes the slot; "A" is evicted and cooled at rank 5.
     let cycle = alloc
         .allocate(&[urgent("A", 0, 900), urgent("B", 0, 10)], 20)
         .expect("allocation");
@@ -1492,4 +1497,97 @@ fn a_promotion_to_pending_entry_is_not_held_by_a_near_candidate_cooldown() {
         .expect("allocation");
     assert_eq!(subscribed(&cycle), ["A"]);
     assert_eq!(alloc.cooldown_until(&id("A")), None);
+}
+
+/// SB-47 (lead 46 2026-10-13): a candidate whose starter may be placed before
+/// any trigger ranks after a pending entry and before every near candidate;
+/// one the socket cannot carry waits `LIMIT_EXCEEDED` and is degraded like
+/// any trading claim — never a capacity breach, no capital is at risk yet.
+#[test]
+fn a_starter_entry_ranks_after_a_pending_entry_and_before_near_candidates() {
+    let starter =
+        |symbol: &str, at: i64| demand(symbol, DemandReason::StarterEntry, Some("S04"), at);
+    let mut alloc = Allocator::new(3, COOLDOWN_NS).expect("allocator");
+    let cycle = alloc
+        .allocate(
+            &[
+                urgent("N", 0, 0),
+                starter("S1", 1),
+                starter("S2", 2),
+                Demand {
+                    urgency: 0,
+                    ..demand("E", DemandReason::PendingEntry, Some("S04"), 9)
+                },
+                demand("UI", DemandReason::OnDemandUi, None, 0),
+            ],
+            10,
+        )
+        .expect("allocation");
+    assert_eq!(subscribed(&cycle), ["E", "S1", "S2"]);
+    assert_eq!(
+        rejected(&cycle),
+        [
+            ("N".to_string(), RejectReason::LimitExceeded),
+            ("UI".to_string(), RejectReason::LimitReservedForTrading),
+        ]
+    );
+    assert_eq!(degraded(&cycle), ["N"]);
+
+    // A third starter: the FIFO of its rank leaves the latest one waiting.
+    let cycle = alloc
+        .allocate(
+            &[
+                starter("S1", 1),
+                starter("S2", 2),
+                starter("S3", 3),
+                Demand {
+                    urgency: 0,
+                    ..demand("E", DemandReason::PendingEntry, Some("S04"), 9)
+                },
+            ],
+            20,
+        )
+        .expect("allocation");
+    assert_eq!(subscribed(&cycle), ["E", "S1", "S2"]);
+    assert_eq!(
+        rejected(&cycle),
+        [("S3".to_string(), RejectReason::LimitExceeded)]
+    );
+    assert_eq!(degraded(&cycle), ["S3"]);
+    assert_eq!(
+        cycle.capacity_breach, None,
+        "a starter is not capital at risk"
+    );
+    assert_eq!(
+        cycle.subscribed[1].reasons,
+        [DemandReason::StarterEntry],
+        "the slot says why it is held"
+    );
+}
+
+/// A v4 snapshot (before `STARTER_ENTRY` moved the ranks) is refused, never
+/// reread: the restarted caller allocates afresh, and its first cycle grants
+/// what the demands ask for.
+#[test]
+fn a_v4_snapshot_is_refused_and_the_restart_allocates_afresh() {
+    let demands = [
+        demand("P", DemandReason::OpenPosition, Some("S04"), 1),
+        demand("S", DemandReason::StarterEntry, Some("S04"), 2),
+        urgent("N", 0, 0),
+    ];
+    let mut before = Allocator::new(3, COOLDOWN_NS).expect("allocator");
+    let held = before.allocate(&demands, 10).expect("allocation");
+    let mut wire: serde_json::Value =
+        serde_json::from_slice(&before.snapshot().expect("snapshot")).expect("json");
+    wire["version"] = serde_json::json!(4);
+    match Allocator::restore(&serde_json::to_vec(&wire).expect("bytes")) {
+        Err(FeedError::AllocatorStateCorrupt(detail)) => {
+            assert!(detail.contains("version 4 is not 5"), "{detail}");
+        }
+        other => panic!("a v4 snapshot must be refused: {other:?}"),
+    }
+    let mut fresh = Allocator::new(3, COOLDOWN_NS).expect("allocator");
+    let again = fresh.allocate(&demands, 20).expect("allocation");
+    assert_eq!(subscribed(&again), subscribed(&held));
+    assert_eq!(subscribed(&again), ["P", "S", "N"]);
 }

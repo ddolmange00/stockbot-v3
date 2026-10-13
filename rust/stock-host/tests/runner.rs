@@ -2936,6 +2936,64 @@ fn the_hot_demand_follows_the_candidate_and_then_its_lot() {
     );
 }
 
+/// `hot_set` `STARTER_ENTRY` (SB-47, lead 46 2026-10-13): a ready candidate
+/// whose package takes a starter is published `STARTER_ENTRY` — after a pending
+/// entry, before a near candidate —, keeping its tier and the instant it began
+/// waiting. The runner states it for a US candidate only: this KR one stays
+/// `ENTRY_NEAR_CANDIDATE` on the runner's own hints.
+#[test]
+fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
+    use stock_host::composition::hot_set::{CandidateHints, PendingMemory, demand_with};
+    use stock_stream::hot_demand::{DemandReason, HotDemandEntry, PRIORITY_SCENARIO_READY};
+
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    rig.boot(day(8, 55, 0));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let runner: &Runner = rig.runner();
+    let build = |starter: Option<bool>| -> Vec<HotDemandEntry> {
+        let hints = |record: &stock_strategy::lifecycle::CandidateRecord| {
+            let own = runner.demand_hints(record);
+            CandidateHints {
+                starter: starter.unwrap_or(own.starter),
+                ..own
+            }
+        };
+        let (entries, unplaced) = demand_with(
+            runner.scan(),
+            runner.manage(),
+            &|instrument| runner.instrument_market(instrument),
+            &|_, _| None,
+            &hints,
+            day(9, 2, 0),
+            &mut BTreeMap::new(),
+            &mut PendingMemory::default(),
+        );
+        assert!(unplaced.is_empty(), "{unplaced:?}");
+        entries
+    };
+
+    let own = build(None);
+    assert_eq!(own.len(), 1, "{own:?}");
+    assert_eq!(
+        (own[0].market, own[0].reason),
+        (MarketId::Kr, DemandReason::EntryNearCandidate),
+        "a KR candidate is no starter entry"
+    );
+    let starter = build(Some(true));
+    assert_eq!(starter.len(), 1, "{starter:?}");
+    assert_eq!(starter[0].reason, DemandReason::StarterEntry);
+    assert_eq!(starter[0].priority, Some(PRIORITY_SCENARIO_READY));
+    assert_eq!(
+        starter[0].requested_at_ns, own[0].requested_at_ns,
+        "raised when it began waiting, whatever its rank"
+    );
+    assert!(DemandReason::PendingEntry.rank() < DemandReason::StarterEntry.rank());
+    assert!(DemandReason::StarterEntry.rank() < DemandReason::EntryNearCandidate.rank());
+}
+
 /// The test book a minute old at every instant asked: the planner's quote
 /// tolerance (30 s) refuses it `STALE`.
 struct StaleBook;

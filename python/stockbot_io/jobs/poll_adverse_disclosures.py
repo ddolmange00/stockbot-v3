@@ -12,8 +12,9 @@ One invocation = one poll (the scheduler repeats it every 300 s); nothing stays 
 
 **Targets** = the runner's ``hot_demand.v1`` claims of the market that hold or can take risk —
 ``OPEN_POSITION``, ``PENDING_ORDER``, ``PENDING_ENTRY`` (a ready candidate whose entry is being
-decided), and ``ENTRY_NEAR_CANDIDATE`` whose scenario is ready
-(``priority`` 1) — the same set the VI poll reads — plus ``--symbols``. A stale document is still
+decided), and ``ENTRY_NEAR_CANDIDATE`` or ``STARTER_ENTRY`` (a US candidate whose starter may be
+placed before any trigger, SB-47 — a ready ``ENTRY_NEAR_CANDIDATE`` until 2026-10-13) whose scenario
+is ready (``priority`` 1) — the same set the VI poll reads — plus ``--symbols``. A stale document is still
 followed (dropping the protection of open positions because the producer went quiet would be the
 worse error) and the run says so.
 
@@ -98,6 +99,8 @@ EVENT_KIND = "DISCLOSURE_FILED"
 WRITER_ID = "stockbot_io.poll_adverse_disclosures"
 KR_TYPES = ("I", "B")
 TARGET_REASONS = {"OPEN_POSITION", "PENDING_ORDER", "PENDING_ENTRY"}
+# The ready candidates (``priority`` 1): the rotating US slice, not the core (module doc).
+READY_REASONS = {"ENTRY_NEAR_CANDIDATE", "STARTER_ENTRY"}
 SCENARIO_READY = 1
 POLL_PERIOD_NS = 300 * 1_000_000_000
 US_NEAR_PER_RUN = 40
@@ -115,7 +118,7 @@ def targets_of(documents: Iterable[Mapping[str, Any]], market: str) -> list[str]
             if entry.get("market") != market:
                 continue
             reason = entry.get("reason")
-            ready = reason == "ENTRY_NEAR_CANDIDATE" and entry.get("priority") == SCENARIO_READY
+            ready = reason in READY_REASONS and entry.get("priority") == SCENARIO_READY
             if reason in TARGET_REASONS or ready:
                 out.add(str(entry["instrument_id"]))
     return sorted(out)

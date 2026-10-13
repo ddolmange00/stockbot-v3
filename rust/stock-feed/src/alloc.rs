@@ -20,13 +20,15 @@
 //! Rules it enforces, all from IN-0065:
 //!
 //! * priority is `OPEN_POSITION > PENDING_ORDER > PENDING_ENTRY >
-//!   ENTRY_NEAR_CANDIDATE > ON_DEMAND_UI` — the temperature model of
-//!   `ARCHITECTURE.md` §6, where HOT means held, order-pending or near an
-//!   entry threshold, with the candidates whose entry the runner is deciding
-//!   now (`PENDING_ENTRY`: armed, triggered, or recently stepped through an
-//!   arm or a trigger — `stock_host::composition::hot_set`) ahead of the ones
-//!   merely near it, because the planner sizes an entry only on a book at
-//!   most `quote_max_age_ns` old;
+//!   STARTER_ENTRY > ENTRY_NEAR_CANDIDATE > ON_DEMAND_UI` — the temperature
+//!   model of `ARCHITECTURE.md` §6, where HOT means held, order-pending or
+//!   near an entry threshold, with the candidates whose entry the runner is
+//!   deciding now (`PENDING_ENTRY`: armed, triggered, or recently stepped
+//!   through an arm or a trigger — `stock_host::composition::hot_set`) ahead
+//!   of the ones merely near it, because the planner sizes an entry only on a
+//!   book at most `quote_max_age_ns` old, and the candidates whose starter the
+//!   runner may place before any trigger (`STARTER_ENTRY`, lead 46 2026-10-13,
+//!   SB-47: a US starter is decided on the socket's prints) next;
 //! * several strategies wanting the same instrument share **one** subscription;
 //!   the holders are the union and the priority is the strongest claim;
 //! * ordering is `(rank, cooldown, urgency, requested_at_ns, instrument_id)`,
@@ -91,8 +93,12 @@ pub const KIS_WS_SUBSCRIPTION_CAP_DEFAULT: usize = 40;
 /// that does not say which scheme it holds cannot be restored at all. `4`
 /// inserts [`DemandReason::PendingEntry`] at rank 3: `ENTRY_NEAR_CANDIDATE`
 /// and `ON_DEMAND_UI` moved to ranks 4 and 5, so a v3 cooldown's
-/// `evicted_rank` would be read as another reason.
-pub const SNAPSHOT_VERSION: u16 = 4;
+/// `evicted_rank` would be read as another reason. `5` inserts
+/// [`DemandReason::StarterEntry`] at rank 4 (`ENTRY_NEAR_CANDIDATE` and
+/// `ON_DEMAND_UI` move to 5 and 6) for the same reason: [`Allocator::restore`]
+/// refuses a v4 snapshot, and a restarted caller allocates afresh — the
+/// demands of its first cycle say again what is wanted.
+pub const SNAPSHOT_VERSION: u16 = 5;
 
 feed_enum! {
     /// Why something wants an instrument streamed HOT. Declaration order is
@@ -108,6 +114,12 @@ feed_enum! {
         /// candidate merely near its trigger. Not protective: no capital is at
         /// risk yet, so it is cooled and evicted like any candidate.
         PendingEntry => "PENDING_ENTRY",
+        /// A candidate whose starter the runner may place before any trigger
+        /// (`STRATEGY.md` §5-2, a setup package's line-cross pair): a US
+        /// starter is decided on the socket's prints, so it needs the wire
+        /// sooner than a candidate waiting for its trigger (lead 46
+        /// 2026-10-13, SB-47). Not protective, like [`DemandReason::PendingEntry`].
+        StarterEntry => "STARTER_ENTRY",
         /// A candidate sits close enough to its trigger to need tick detail.
         EntryNearCandidate => "ENTRY_NEAR_CANDIDATE",
         /// A human opened the instrument on the desk (`ON-DEMAND HOT`).
@@ -122,8 +134,9 @@ impl DemandReason {
             DemandReason::OpenPosition => 1,
             DemandReason::PendingOrder => 2,
             DemandReason::PendingEntry => 3,
-            DemandReason::EntryNearCandidate => 4,
-            DemandReason::OnDemandUi => 5,
+            DemandReason::StarterEntry => 4,
+            DemandReason::EntryNearCandidate => 5,
+            DemandReason::OnDemandUi => 6,
         }
     }
 
