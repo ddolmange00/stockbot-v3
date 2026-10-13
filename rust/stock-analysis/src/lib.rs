@@ -26,6 +26,7 @@ pub mod acc_inputs;
 pub mod adjust_check;
 pub mod artifacts;
 pub mod bars;
+pub mod capture;
 pub mod charts;
 pub mod compute;
 pub mod core_screen;

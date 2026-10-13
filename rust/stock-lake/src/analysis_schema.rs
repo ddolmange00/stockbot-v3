@@ -33,6 +33,7 @@
 //! | `tag_edge_obs` | `tag_edge_obs.v1` | candidate (replaced per run) | `market=<M>` |
 //! | `tag_edge_stats` | `tag_edge_stats.v1` | layer · rank (replaced per run; `HEAD` row = the run) | `market=<M>` |
 //! | `acc_inputs` | `acc_inputs_rows.v1` | row key (scope · instrument · input; one immutable partition per run) | `market=<M>/snapshot=<as_of_date>.<produced_at_ns>` |
+//! | `mover_capture` | `mover_capture.v1` | instrument (the partition replaced whole per run) | `market=<M>/date=<session>` |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -80,6 +81,10 @@ pub const KNOWLEDGE_EVENTS_V1: &str = "knowledge_events.v1";
 pub const COMPANY_REPORT_DATASET: &str = "company_report";
 /// First contract of [`COMPANY_REPORT_DATASET`].
 pub const COMPANY_REPORT_V1: &str = "company_report.v1";
+/// The missed-movers producer's rows (`stock-analysis capture`, TRADING-PIPELINE §16 B).
+pub const MOVER_CAPTURE_DATASET: &str = "mover_capture";
+/// First contract of [`MOVER_CAPTURE_DATASET`].
+pub const MOVER_CAPTURE_V1: &str = "mover_capture.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -520,6 +525,50 @@ pub fn company_report_schema_v1() -> Schema {
         utf8("document_sha256", false),
         Field::new("document_bytes", DataType::Int64, false),
         utf8("document", false),
+    ])
+}
+
+/// `mover_capture.v1` — the missed-movers producer (`stock-analysis capture`, TRADING-PIPELINE §16
+/// B): one row per instrument whose session close rose at least `threshold_pct` over the previous
+/// session's (the back-adjusted view), partition `market=<M>/date=<session>`, replaced per run.
+/// `stage` = the deepest the runner got with it that session (`NONE` < `CANDIDATE` < `WATCH` <
+/// `ENTRY` < `HELD`); `cause_*` say why it got no further (only below `ENTRY`); the `nearest_*`
+/// columns are the setup verdict on the bars before the session (point in time); `runner_seen` =
+/// the runner left any trace that session (a `false` row's cause is `RUNNER_NOT_RUNNING`).
+pub fn mover_capture_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        Field::new("session", DataType::Date32, false),
+        utf8("instrument_id", false),
+        utf8("runner_instrument", true),
+        Field::new("prev_close", DataType::Float64, false),
+        Field::new("close", DataType::Float64, false),
+        Field::new("change_pct", DataType::Float64, false),
+        Field::new("threshold_pct", DataType::Float64, false),
+        utf8("bar_source", false),
+        Field::new("bar_revision", DataType::Int64, false),
+        Field::new("first_ranked_at_ns", DataType::Int64, true),
+        utf8("first_rank_list", true),
+        utf8("stage", false),
+        utf8("candidate_id", true),
+        Field::new("candidate_at_ns", DataType::Int64, true),
+        Field::new("watch_at_ns", DataType::Int64, true),
+        Field::new("entry_at_ns", DataType::Int64, true),
+        utf8("entry_intent", true),
+        utf8("held_lot", true),
+        Field::new("held_since_ns", DataType::Int64, true),
+        utf8("cause_code", true),
+        utf8("cause_detail", true),
+        utf8("cause_source", true),
+        utf8("setup_verdict", true),
+        utf8("nearest_setup", true),
+        utf8("nearest_timing", true),
+        f64n("nearest_distance_atr"),
+        utf8("nearest_missed", true),
+        Field::new("runner_seen", DataType::Boolean, false),
+        utf8("runtime_status", false),
+        utf8("capture_rule", false),
+        Field::new("computed_at_ns", DataType::Int64, false),
     ])
 }
 

@@ -632,14 +632,17 @@ fn golden_measure_for_both_markets() {
     use stock_host::surface_http::runtime::measure;
     let fx = fixture();
     let state = fx.world.dir.0.clone();
+    // The repository root carries no analysis lake: the capture block says the producer has not
+    // written a session (its aggregation is the measure.rs unit tests').
+    let root = fx._repo.root();
     let kr = golden(
         "runtime_measure_kr",
-        measure::measure_for(&fx.config, &fx.names, Some("KR"), None, NOW_US),
+        measure::measure_for(&fx.config, &fx.names, root, Some("KR"), None, NOW_US),
         &state,
     );
     let us = golden(
         "runtime_measure_us",
-        measure::measure_for(&fx.config, &fx.names, Some("US"), None, NOW_US),
+        measure::measure_for(&fx.config, &fx.names, root, Some("US"), None, NOW_US),
         &state,
     );
     for (name, model) in [("runtime_measure_kr", &kr), ("runtime_measure_us", &us)] {

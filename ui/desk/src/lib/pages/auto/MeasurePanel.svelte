@@ -250,10 +250,54 @@
       <p class="basis">{cap.basis}</p>
     {/if}
 
-    <!-- 놓친 급등주 -->
-    <h3>놓친 급등주</h3>
-    {#if d.capture === null || d.capture.rows === null}
-      <p class="blank">{d.capture?.blank_reason ?? d.blank_reason ?? NO_REASON}</p>
+    <!-- 놓친 급등주(§16 B) — 분모 = 러너가 돈 세션의 급등 종목, 포착 = 그날 진입 또는 보유 -->
+    <h3>급등주 포착 <span class="dim">— 기준 {d.capture?.threshold_pct !== null && d.capture?.threshold_pct !== undefined ? `+${d.capture.threshold_pct} %` : ''} 이상 · 포착 = 진입·보유</span></h3>
+    {#if d.capture === null}
+      <Absent what="급등주 포착" reason={d.blank_reason} />
+    {:else if d.capture.cumulative === null}
+      <p class="blank">{d.capture.blank_reason ?? NO_REASON}</p>
+    {:else}
+      {@const c = d.capture.cumulative}
+      <p class="line">
+        최근 {c.sessions}세션 · 급등 {c.movers}{#if c.not_seen}<span class="dim" use:tip={'러너가 돌지 않은 세션의 급등 종목 — 분모에서 뺌'}>(러너 미가동 {c.not_seen})</span>{/if}
+        · 포착 {#if c.caught_pct === null}<span class="dim" use:tip={c.caught_pct_blank_reason ?? NO_REASON}>—</span>{:else}<span class="tnum">{share(c.caught_pct)}</span> <span class="dim tnum">({c.caught}/{c.seen})</span>{/if}
+        · 진입 대기 이상 {#if c.watch_pct === null}<span class="dim" use:tip={c.watch_pct_blank_reason ?? NO_REASON}>—</span>{:else}<span class="tnum">{share(c.watch_pct)}</span>{/if}
+        · 후보 이상 {#if c.candidate_pct === null}<span class="dim" use:tip={c.candidate_pct_blank_reason ?? NO_REASON}>—</span>{:else}<span class="tnum">{share(c.candidate_pct)}</span>{/if}
+      </p>
+      {#if c.top_causes.length}
+        <ul class="rows">
+          {#each c.top_causes as cause (cause.cause_source + cause.cause_code)}
+            <li class="wk"><span class="dim">{say('captureSource', cause.cause_source, cause.cause_source)}</span> <span>{cause.cause_code}</span> <span class="tnum">{cause.n}</span></li>
+          {/each}
+        </ul>
+      {/if}
+      {#if d.capture.weekly && d.capture.weekly.length}
+        <ul class="rows">
+          {#each d.capture.weekly as w (w.week)}
+            <li class="wk">
+              <span class="tnum">{w.week}</span>
+              <span class="dim">급등 {w.movers}</span>
+              {#if w.caught_pct === null}<span class="dim">{w.caught_pct_blank_reason ?? NO_REASON}</span>{:else}<span class="tnum">포착 {share(w.caught_pct)} ({w.caught}/{w.seen})</span>{/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if d.capture.latest}
+        {@const latest = d.capture.latest}
+        <p class="line">{latest.session} 급등 종목 {latest.rows_total_count}{#if latest.rows.length < latest.rows_total_count}<span class="dim"> (큰 순 {latest.rows.length})</span>{/if}</p>
+        <ul class="rows">
+          {#each latest.rows as m (m.instrument_id)}
+            <li class="wk">
+              <span class="tnum">{m.instrument_id}</span>
+              <span class="tnum {dir(m.change_pct)}">{pct(m.change_pct)}</span>
+              <span>{say('captureStage', m.stage, m.stage)}</span>
+              {#if m.cause_code}<span class="dim" use:tip={m.cause_detail ?? m.reasons.cause_detail ?? NO_REASON}>{say('captureSource', m.cause_source, m.cause_source ?? '')} · {m.cause_code}</span>{/if}
+              {#if m.nearest_setup}<span class="dim">가까운 셋업 {m.nearest_setup}{#if m.nearest_distance_atr !== null} · {m.nearest_distance_atr.toFixed(2)} ATR{/if}</span>{/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <p class="basis">{d.capture.basis}{#if d.capture.rule} · 규칙 {d.capture.rule}{/if}</p>
     {/if}
 
     {#if d.limits.length}

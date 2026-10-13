@@ -37,6 +37,8 @@ import runtimePortfolioKr from '../../../../../rust/stock-host/tests/fixtures/ru
 import runtimePortfolioUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_portfolio_us.json';
 import runtimeReviewKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_kr.json';
 import runtimeReviewUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_us.json';
+import runtimeMeasureKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_measure_kr.json';
+import runtimeMeasureUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_measure_us.json';
 import runtimeAttributionKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_attribution_kr.json';
 import runtimeAttributionUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_attribution_us.json';
 import runtimeAttributionAll from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_attribution_all.json';
@@ -330,9 +332,12 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR'
         ? wrap('ui.runtime_gates.v1', 'f1a0c3e5b7d91e03', RUNTIME_GATES.kr as unknown as Golden)
         : wrap('ui.runtime_gates.v1', 'f1a0c3e5b7d91e04', RUNTIME_GATES.us as unknown as Golden);
-    // §16 목표 측정 — Rust 골든(`surface_review.rs` golden_measure_for_both_markets)이 생성되면 여기서 읽는다(생성 전 = 견본 없음).
+    // §16 목표 측정 — Rust 골든(`surface_review.rs` golden_measure_for_both_markets, 같은 러너 세계): 국장 = 닫힌 lot 1(1R 없음) ·
+    // 마감 점 한 주, 미장 = 빈 장부.
     case 'measure':
-      return null;
+      return req.market === 'KR'
+        ? wrap('ui.runtime_measure.v1', 'f1a0c3e5b7d91f05', runtimeMeasureKr as Golden)
+        : wrap('ui.runtime_measure.v1', 'f1a0c3e5b7d91f06', runtimeMeasureUs as Golden);
   }
 }
 
@@ -354,7 +359,7 @@ export const GOLDEN_HOLDING_EVENTS = {
   krStopped: runtimeHoldingEventsKrStopped as Golden,
 };
 
-export const FIXTURE_RUNTIME_SCOPE = `FIXTURE 골든 = 국장 종결 레인 · 후보 ${runtimeCandidateKr.data.candidate.candidate_id} · 포지션 ${runtimePositionKr.data.position.position_id} · 미장 미진입(전부) 한 건씩 · 포트폴리오·복기 두 시장 · 복기 귀인 세 범위(기간 전체) · 보유 일정 두 시장`;
+export const FIXTURE_RUNTIME_SCOPE = `FIXTURE 골든 = 국장 종결 레인 · 후보 ${runtimeCandidateKr.data.candidate.candidate_id} · 포지션 ${runtimePositionKr.data.position.position_id} · 미장 미진입(전부) 한 건씩 · 포트폴리오·복기 두 시장 · 복기 귀인 세 범위(기간 전체) · 보유 일정 두 시장 · 목표 측정 두 시장`;
 
 // ─────────────────────────────── §17 시장 후보 ───────────────────────────────
 

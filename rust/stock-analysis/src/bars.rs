@@ -201,6 +201,18 @@ pub fn month_partitions(root: &Path, market: &str) -> Result<Vec<String>> {
 
 /// Reads the newest `max_months` months of the market's D1 bars.
 pub fn load_d1(root: &Path, market: &str, max_months: usize) -> Result<BarsLoad> {
+    load_d1_of(root, market, max_months, None)
+}
+
+/// [`load_d1`] keeping only the lanes of `only` (`None` = every lane): each month is still read
+/// whole, the other lanes' rows dropped as they are decoded — a few instruments' history without
+/// holding the market's (the missed-movers producer, `crate::capture`).
+pub fn load_d1_of(
+    root: &Path,
+    market: &str,
+    max_months: usize,
+    only: Option<&BTreeSet<String>>,
+) -> Result<BarsLoad> {
     let mut load = BarsLoad::default();
     let mut source_index: HashMap<String, u16> = HashMap::new();
     for month in month_partitions(root, market)?.into_iter().take(max_months) {
@@ -241,6 +253,9 @@ pub fn load_d1(root: &Path, market: &str, max_months: usize) -> Result<BarsLoad>
             let revision = column::<UInt32Array>(batch, "revision")?;
             for i in 0..batch.num_rows() {
                 load.rows += 1;
+                if only.is_some_and(|only| !only.contains(ids.value(i))) {
+                    continue;
+                }
                 let src = source.value(i);
                 let src_idx = match source_index.get(src) {
                     Some(&idx) => idx,
