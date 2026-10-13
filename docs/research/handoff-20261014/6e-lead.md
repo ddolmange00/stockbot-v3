@@ -4,7 +4,7 @@
 
 ## 1. 편성
 - 작업 세션 3개(정민님이 메모리 때문에 3개만 띄움): **de = b6 + c2**(주문·안전·보유관리), **84 = ec + 02**(데스크·발굴·수집), **8f = 5a + af**(기업 리포트·측정·데이터·레벨). 각 세션은 cargo 를 돌리지 않고 리드에게 머리 해시·시험 줄을 보낸다. 세션 안 coder 서브에이전트는 파일이 겹치지 않을 때만.
-- 리드 = 통합(`C:\t\33-int`, 브랜치 **wk/33-tonight-base** 가 통합 머리), Windows 슬롯(1회성 예약 작업, `scratchpad\lead\start-slot.ps1 -Name wN`), 맥 레인(`~/orca/mac-slots/mac-run.sh`, 번들 = 맥에 있는 커밋..wk/33-tonight-base, target 은 회차마다 이름만 옮겨 재사용).
+- 리드 = 통합(04:4x 부터 병합 작업 트리 = `C:\t\6e-int`, 브랜치 **wk/33-tonight-base** 가 통합 머리; `C:\t\33-int` 는 빌드 전용 트리로 detached — 회차 사이에만 `git checkout --detach <통합 머리>` 로 옮긴다. 회차 중 빌드 트리 파일을 바꾸지 않기 위함. 회차에서 재생성한 골든은 33-int 에서 detached 커밋으로 만든 뒤 6e-int 에서 merge), Windows 슬롯(1회성 예약 작업, `scratchpad\lead\start-slot.ps1 -Name wN`), 맥 레인(`~/orca/mac-slots/mac-run.sh`, 번들 = 맥에 있는 커밋..wk/33-tonight-base, target 은 회차마다 이름만 옮겨 재사용).
 - 결정(정민님 10-14): §19 해석 4건 확정(01:3x 위임), 리포트 엔진 = Sonnet 5.5 · effort xhigh(01:5x). LLM 키 파일은 정민님이 만들었고 동작 확인(HTTP 200).
 
 ## 2. 통합 진행 (02:5x 기준 머리 5ffceaf70)
@@ -28,5 +28,6 @@
 - **정민님께 올림**: D5 US 8-K 항목 보유 청산(새 청산 규칙 — 지금은 catalyst_today 만 KR 과 같은 정의) · D7 KR NXT 연장 세션 이탈(NXT 분봉 수집이 필요해 범위 큼, 지금은 NXT_NOT_SUPPORTED 원인 표기).
 
 ## 4. 슬롯
+- Windows: 09:00–11:30 crypto-9c 슬롯(국장 장중이라 정지선 1.5 GB 로 올림 — 수집기·데스크 보호). stockbot 은 장중 무거운 cargo 없음(맥 사용). 15:40 뒤 af 데이터 작업(job-af-1014.ps1, 8f 준비, 리드가 검토 후 등록).
 - Windows: 02:2x~04:25 crypto-9c 에 빌려줌(그 세션이 C:/pt/hier_ab/cargo_slot 에 끝 시각). 그동안 맥만 사용. 이후 필요한 Windows 일: 전체 clippy -D(경고 일괄 정리 검증), af D 골든(실 lake), 5a report-bundle 실 lake 1회, Windows 전용 시험 재확인, 최종 게이트.
 - 정리한 것: clippy 서브에이전트 worktree `C:\t\6e-clippy`·브랜치 삭제. de 가 b6/c2 worktree 9개·target 3개 정리(+22 GB).
