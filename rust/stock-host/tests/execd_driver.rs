@@ -1522,9 +1522,7 @@ fn a_limit_outside_the_band_its_plan_carries_is_refused_at_execds_preflight() {
     };
     let mut above = entry("int-band-above", &instrument(), PRICE, revision);
     above.price_band = band(PRICE - 100);
-    let mut at = entry("int-band-at", &instrument(), PRICE, revision);
-    at.price_band = band(PRICE);
-    assert_eq!(rig.commit(vec![above, at], Vec::new()).len(), 2);
+    assert_eq!(rig.commit(vec![above], Vec::new()).len(), 1);
 
     let report = rig.tick(&mut driver, sec(3));
     assert_eq!(rig.order_state("int-band-above"), "REJECTED", "{report:?}");
@@ -1541,6 +1539,12 @@ fn a_limit_outside_the_band_its_plan_carries_is_refused_at_execds_preflight() {
             && event.contains("PRICE_OUTSIDE_DAILY_LIMIT")),
         "{events:?}"
     );
+    // At its 상한가, on its own tick: the refusal above left the pair's truth
+    // to be restated, which the next tick does before it drives.
+    let mut at = entry("int-band-at", &instrument(), PRICE, rig.account_revision());
+    at.price_band = band(PRICE);
+    assert_eq!(rig.commit(vec![at], Vec::new()).len(), 1);
+    let report = rig.tick(&mut driver, sec(4));
     assert_ne!(rig.order_state("int-band-at"), "REJECTED", "{report:?}");
 }
 
@@ -2394,7 +2398,11 @@ fn a_restarted_driver_never_reuses_an_observation_name_and_restores_the_book() {
         .iter()
         .map(|r| r.instrument_id.as_str())
         .collect();
-    assert_eq!(reconciled, vec![OTHER, INSTRUMENT], "pair order");
+    assert_eq!(
+        reconciled,
+        vec![INSTRUMENT, OTHER],
+        "pair order: the booked pair's tier (HELD) before the watched one's (READY)"
+    );
     assert!(!rig.execd().snapshot().fenced);
     assert_eq!(rig.truth(K::Runtime, OTHER).as_deref(), Some("MATCHED"));
     assert_eq!(
@@ -2868,7 +2876,15 @@ fn a_renewal_that_cannot_be_sent_never_holds_up_a_protective_exit() {
     commit_rows(
         &rig.lake,
         &s1_partition(INSTRUMENT),
-        (0..60).map(|s| flat(INSTRUMENT, s)).collect(),
+        (0..60)
+            .map(|s| {
+                if s == 8 {
+                    bar(INSTRUMENT, 8, (PRICE, PRICE, LIMIT - 100, LIMIT), 400)
+                } else {
+                    flat(INSTRUMENT, s)
+                }
+            })
+            .collect(),
     );
     commit_daily(&rig.lake, history(INSTRUMENT, 21));
     let mut driver = driver(&rig.lake);
@@ -4399,6 +4415,8 @@ fn a_paper_venue_outage_never_takes_the_shadow_venues_readiness_down() {
     let judged = driver.reconcile_book(&book).unwrap();
     assert!(judged.matched(), "{:?}", judged.divergences);
     let mut readiness = VenueReadiness::new();
+    // SB-48 D-6: the venue opened with its execution modes (`local.rs`).
+    readiness.mode_loaded("SHADOW_VENUE_OPENED test");
     let now = rig.now();
     readiness.note(now, Ok(judged)).unwrap();
     for statement in readiness.statements(now).unwrap() {
@@ -6154,6 +6172,11 @@ mod vi_tape {
         for (tick, report) in reports {
             let mut report = report.clone();
             report.feed.partitions.clear();
+            // Added after the witness was taken (lead 46 2026-10-13 B): the
+            // reconcile cadence's own figures, not the tape, arms or fills.
+            report.revisits.clear();
+            report.reconcile_deferred_outbox = 0;
+            report.reconcile_out_of_session = 0;
             let line = serde_json::json!({ "tick": tick, "report": report }).to_string();
             hasher.update(line.len().to_string());
             hasher.update(line);

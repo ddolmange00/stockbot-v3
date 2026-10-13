@@ -1482,6 +1482,9 @@ struct TruthHold {
     draft: EntryIntentDraft,
     /// The decision instant of the first refusal held.
     since_ns: i64,
+    /// The newest view of the instrument the draft was judged on: a tick
+    /// that brings none judges it on this one (its facts), never on none.
+    view: Option<TruthView>,
 }
 
 /// Why a held trigger went back to `WATCH` without a refusal row of its own
@@ -4354,6 +4357,7 @@ impl Runner {
         &mut self,
         batch: &mut PlanBatch,
         drafts: &[EntryIntentDraft],
+        views: &BTreeMap<&str, &TruthView>,
         at: Pit4,
         report: &mut TickReport,
     ) -> BTreeSet<String> {
@@ -4386,11 +4390,16 @@ impl Runner {
             if now_ns.saturating_sub(since_ns) >= TRUTH_HOLD_NS {
                 return true;
             }
+            let view = views
+                .get(draft.candidate_id.instrument_id())
+                .map(|view| (*view).clone())
+                .or_else(|| holds.get(candidate).and_then(|hold| hold.view.clone()));
             holds.insert(
                 candidate.to_owned(),
                 TruthHold {
                     draft: draft.clone(),
                     since_ns,
+                    view,
                 },
             );
             held.insert(candidate.to_owned());
@@ -5642,7 +5651,11 @@ impl Runner {
                 {
                     return Some(playbook);
                 }
-                let rule = ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of)?;
+                let rule = ir
+                    .discovery
+                    .policy_ref
+                    .as_ref()
+                    .and_then(DiscoveryRule::of)?;
                 match rule.pair_of_scope(record.id.structural_scope()) {
                     Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
                     None if rule.kind() == DiscoveryKind::IntradayMomentum => {
@@ -9568,7 +9581,13 @@ impl Runner {
             let mut facts = PlanMarket::default();
             for draft in &mine {
                 let instrument = draft.candidate_id.instrument_id();
-                let Some(view) = last.get(instrument) else {
+                // A trigger held for its broker truth (`hold_for_truth`) on a tick
+                // that brings no view of its instrument: the view it was judged on.
+                let held_view = self
+                    .truth_holds
+                    .get(draft.candidate_id.as_str())
+                    .and_then(|hold| hold.view.as_ref());
+                let Some(view) = last.get(instrument).copied().or(held_view) else {
                     continue;
                 };
                 let family = self
@@ -9659,7 +9678,7 @@ impl Runner {
                 continue;
             }
             let mut batch = batch;
-            judged_holds.extend(self.hold_for_truth(&mut batch, &mine, at, report));
+            judged_holds.extend(self.hold_for_truth(&mut batch, &mine, &last, at, report));
             report.skipped.extend(batch.skipped);
             // 정민님 §19 ④ (2026-10-13): a card refused under the threshold, or with no
             // score, stays on the watch list for its scenario's life — its trigger

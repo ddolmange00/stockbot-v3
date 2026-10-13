@@ -2560,8 +2560,12 @@ fn lapsed_or_missing_broker_truth_holds_the_trigger_then_refuses_it_and_says_whi
     assert!(rows.is_empty(), "no row while it waits: {rows:#?}");
     let late = day(9, 15, 1) + TRUTH_HOLD_NS;
     let last = rig.tick_with(late, BUDGET).expect("the hold's last tick");
-    assert_eq!((last.entries, last.truth_holds), (0, 0));
+    assert_eq!((last.entries, last.truth_holds), (0, 0), "{last:#?}");
     let rows = no_trade_rows(&rig, "TRUTH_LAPSED");
+    assert!(
+        !rows.is_empty(),
+        "no TRUTH_LAPSED row at the hold's end: {last:#?}"
+    );
     assert!(
         rows.iter().any(|row| {
             row.contains("SAFETY_DENY")
@@ -2604,7 +2608,7 @@ fn a_trigger_held_for_truth_enters_once_a_fresh_answer_arrives() {
     let next = rig
         .tick_with(day(9, 15, 3), BUDGET)
         .expect("the tick after the answer");
-    assert_eq!(next.entries, 1, "the held trigger entered");
+    assert_eq!(next.entries, 1, "the held trigger entered: {next:#?}");
     assert_eq!(next.truth_holds, 0);
     assert!(
         no_trade_rows(&rig, "TRUTH_").is_empty(),
