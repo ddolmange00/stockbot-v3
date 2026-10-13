@@ -395,7 +395,7 @@ fn quotes_lake(config: &super::RuntimeConfig) -> Result<(PathBuf, u16), Gap> {
     let path = config.shadow_configs.first().ok_or_else(|| {
         gap(
             "BOOK_DEPTH_LAKE_UNREADABLE",
-            "배포 설정(--shadow-config)이 지정되지 않아 quotes lake 를 모름",
+            "배포 설정(--shadow-config)이 없어 quotes lake 경로가 정해지지 않음",
         )
     })?;
     let doc: Value = std::fs::read(path)
