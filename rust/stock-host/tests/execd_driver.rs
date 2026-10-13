@@ -3077,6 +3077,165 @@ fn an_after_market_protective_sell_fills_on_the_after_market_tape() {
     );
 }
 
+/// 정민님 결정 ⑦ D7: a protective sell for NXT's after-market is priced on
+/// NXT's own minutes (`bars_nxt`), never on the KRX after-market's minute
+/// (`bars_rest_ext`) printed at the same instant, and a KRX after-market sell
+/// never on NXT's — each on its own tape. NXT's after-market fills on its own
+/// before KRX's opens (15:50), and KRX's closing-price minutes, which NXT's
+/// window holds, never reach the instrument's own tape.
+///
+/// Needs `bars_nxt` registered with the lake (`stock_lake::schema`, 064e5b941).
+#[test]
+fn an_nxt_protective_sell_fills_on_nxts_own_tape_and_a_krx_one_on_krxs() {
+    let shared = Temp::new();
+    let lake = shared.0.join("lake");
+    std::fs::create_dir_all(&lake).unwrap();
+    // The entry in continuous trading (15:15), as the KRX after-market golden.
+    let start = close_ns() - 15 * 60 * SECOND;
+    let first = (start - open_ns()) / SECOND;
+    commit_rows(
+        &lake,
+        &s1_partition(INSTRUMENT),
+        (first..first + 60)
+            .map(|s| {
+                if s == first + 8 {
+                    bar(INSTRUMENT, s, (PRICE, PRICE, LIMIT - 100, LIMIT), 400)
+                } else {
+                    flat(INSTRUMENT, s)
+                }
+            })
+            .collect(),
+    );
+    commit_daily(&lake, history(INSTRUMENT, 21));
+    // `hour:minute` KST of `day()`.
+    let at = |hour: i64, minute: i64| open_ns() + ((hour - 9) * 3_600 + minute * 60) * SECOND;
+    // A falling minute from `open` (close `open − 200` at its last point, 45 s
+    // in), received as it ended.
+    let falling = |hour: i64, minute: i64, open: i64| {
+        let mut row = bar(
+            INSTRUMENT,
+            0,
+            (open, open + 100, open - 300, open - 200),
+            4_000,
+        );
+        row.ts_ns = at(hour, minute);
+        row.pit_available_at_ns = at(hour, minute) + 60 * SECOND;
+        row.ingested_at_ns = Some(at(hour, minute) + 60 * SECOND);
+        row
+    };
+    let domain = bars_partition_bucketed(
+        MarketId::Kr,
+        Timeframe::M1,
+        &day().to_string(),
+        INSTRUMENT,
+        INTRADAY_DEFAULT_BUCKETS,
+    )
+    .unwrap();
+    let partition = stock_lake::layout::from_domain_partition("bars", &domain).unwrap();
+    for (dataset, rows) in [
+        (
+            stock_host::composition::extended_tape::NXT_DATASET,
+            vec![
+                // A point on the NXT tape before the first sell's preflight
+                // reads it.
+                falling(15, 45, PRICE - 1_800),
+                falling(15, 50, PRICE - 2_800),
+                falling(16, 5, PRICE - 5_800),
+            ],
+        ),
+        (
+            stock_stream::tape::TAPE_EXT_DATASET,
+            vec![
+                // KRX's closing-price session: no after-market print.
+                falling(15, 50, PRICE + 2_000),
+                falling(16, 5, PRICE - 300),
+            ],
+        ),
+    ] {
+        LakeWriter::for_dataset(&lake, "execd-driver-nxt", dataset, Timeframe::M1)
+            .commit(&CommitUnit {
+                partition: partition.clone(),
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .unwrap();
+    }
+
+    // One rig over the lake: the entry, then a protective sell of the whole
+    // lot for `session` committed at `submitted`, half a minute into the
+    // minute it fills on. Answers its fill price, and the last instants of the
+    // instrument's own tape and of its NXT tape.
+    let run = |session: stock_execution::OrderSession, submitted: i64| {
+        let mut rig = Rig::at(start, Some(&lake));
+        let mut driver = driver(&lake);
+        rig.tick(&mut driver, start + 2 * SECOND);
+        rig.enter(&instrument(), &["int-lot"], LIMIT);
+        for second in 5..=12 {
+            rig.tick(&mut driver, start + second * SECOND + 500_000_000);
+        }
+        assert_eq!(rig.order_state("int-lot"), "FILLED");
+        rig.to(submitted);
+        let revision = rig.account_revision();
+        let lot = rig.lot_revision("lot-int-lot");
+        let mut plan = exit("int-exit", "lot-int-lot", SHARES, None, revision, lot);
+        plan.session = session;
+        rig.commit(vec![plan], Vec::new());
+        // The commit's frame took the clock's next nanosecond: the drive is a
+        // second on, still inside the minute.
+        let sent = rig.tick(&mut driver, submitted + SECOND);
+        assert_eq!(sent.submissions, 1, "{session:?}: {sent:?}");
+        assert_eq!(sent.fills, 0, "{session:?}: the minute has not ended");
+        assert_eq!(rig.order_state("int-exit"), "ACK");
+        let landed = rig.tick(&mut driver, submitted + 31 * SECOND);
+        assert_eq!(landed.fills, 1, "{session:?}: {landed:?}");
+        assert_eq!(rig.order_state("int-exit"), "FILLED");
+        let feed = driver.feed();
+        (
+            rig.fills("int-exit")[0].2,
+            feed.last_point_ns(&instrument()),
+            feed.nxt_last_point_ns(&instrument()),
+        )
+    };
+
+    // NXT's after-market before KRX's opens: NXT's 15:50 minute (close
+    // PRICE − 3,000).
+    let (price, own, nxt) = run(
+        stock_execution::OrderSession::NxtAfter,
+        at(15, 50) + 30 * SECOND,
+    );
+    assert!(
+        price <= PRICE - 3_000 && price > PRICE - 4_000,
+        "NXT's 15:50 close less impact: {price}"
+    );
+    assert_eq!(
+        own,
+        Some(close_ns()),
+        "the own tape ends at the regular close: KRX's 15:50 closing-price minute is not on it"
+    );
+    assert_eq!(nxt, Some(at(15, 50) + 45 * SECOND), "NXT's 15:50 minute");
+
+    // 16:05, both after-markets open, each minute at its own price: NXT's
+    // closes PRICE − 6,000, KRX's PRICE − 500.
+    let (price, _, nxt) = run(
+        stock_execution::OrderSession::NxtAfter,
+        at(16, 5) + 30 * SECOND,
+    );
+    assert!(
+        price <= PRICE - 6_000 && price > PRICE - 7_000,
+        "NXT's 16:05 close less impact, not KRX's: {price}"
+    );
+    assert_eq!(nxt, Some(at(16, 5) + 45 * SECOND));
+    let (price, own, _) = run(
+        stock_execution::OrderSession::KrxAfterMarket,
+        at(16, 5) + 30 * SECOND,
+    );
+    assert!(
+        price <= PRICE - 500 && price > PRICE - 1_500,
+        "KRX's 16:05 close less impact, not NXT's: {price}"
+    );
+    assert_eq!(own, Some(at(16, 5) + 45 * SECOND));
+}
+
 /// A working order is asked about at most once per poll interval.
 #[test]
 fn a_working_order_is_asked_about_at_most_once_per_interval() {

@@ -988,7 +988,8 @@ impl ShadowExecutionAdapter {
         self.venue.market()
     }
 
-    /// Appends one market observation for `instrument`.
+    /// Appends one market observation for `instrument`, on its own tape — every order but an
+    /// NXT-session one is priced there ([`ShadowExecutionAdapter::observe_nxt_market`]).
     ///
     /// # Errors
     ///
@@ -1000,10 +1001,29 @@ impl ShadowExecutionAdapter {
         instrument: &InstrumentId,
         snapshot: MarketSnapshot,
     ) -> Result<(), DomainError> {
-        let tape = self
-            .tapes
-            .entry(instrument.as_str().to_string())
-            .or_default();
+        self.observe_on(tape_key(instrument, OrderSession::Regular), snapshot)
+    }
+
+    /// Appends one observation of NXT's own prints for `instrument` (정민님 결정 ⑦ D7): its
+    /// pre- and after-market minutes, on a tape of their own beside the instrument's KRX one —
+    /// KRX's after-market overlaps NXT's, and a tape only moves forward, so one tape could not
+    /// hold both. An NXT-session order is priced on this tape alone
+    /// (`OrderSession::is_nxt`), every other order never sees it.
+    ///
+    /// # Errors
+    ///
+    /// As [`ShadowExecutionAdapter::observe_market`], on the NXT tape.
+    pub fn observe_nxt_market(
+        &mut self,
+        instrument: &InstrumentId,
+        snapshot: MarketSnapshot,
+    ) -> Result<(), DomainError> {
+        self.observe_on(tape_key(instrument, OrderSession::NxtAfter), snapshot)
+    }
+
+    /// Appends `snapshot` to the venue's tape `key` ([`tape_key`]).
+    fn observe_on(&mut self, key: String, snapshot: MarketSnapshot) -> Result<(), DomainError> {
+        let tape = self.tapes.entry(key).or_default();
         if let Some(last) = tape.last()
             && last.at_ns() >= snapshot.at_ns()
         {
@@ -1475,9 +1495,10 @@ impl ShadowExecutionAdapter {
         Ok(report)
     }
 
-    /// The latest observation at or before `now_ns`, or a refusal.
     /// The market half of a preflight of `account_id`'s order at `now_ns`,
-    /// from the tape's last point at or before it: the session and instrument
+    /// from the last point at or before it of the tape the order's `session`
+    /// is priced on ([`tape_key`]: an NXT session's is NXT's own, so its first
+    /// order of a day waits until one NXT minute is on it): the session and instrument
     /// status the point's phase states, the market state (the lane's quality,
     /// the account's own kill switch, the venue's stale tiers) and the quote
     /// dated at its book's own observation, so check 13 judges its age. The
@@ -1504,7 +1525,7 @@ impl ShadowExecutionAdapter {
             .kill_scoped(account_id, strategy, instrument.as_str())
             .for_order(risk_increasing)?;
         let snapshot = self
-            .snapshot_at(instrument, now_ns)
+            .snapshot_at(instrument, session, now_ns)
             .map_err(|error| error.to_string())?;
         let (mut session_open, instrument_status) =
             broker_view(snapshot.point().session(), session);
@@ -1541,13 +1562,17 @@ impl ShadowExecutionAdapter {
         })
     }
 
+    /// The latest observation at or before `now_ns` on the tape an order of
+    /// `session` is priced on ([`tape_key`]), or a refusal.
     fn snapshot_at(
         &self,
         instrument: &InstrumentId,
+        session: OrderSession,
         now_ns: i64,
     ) -> Result<MarketSnapshot, DomainError> {
+        let key = tape_key(instrument, session);
         self.tapes
-            .get(instrument.as_str())
+            .get(&key)
             .and_then(|tape| {
                 tape.iter()
                     .rev()
@@ -1557,27 +1582,26 @@ impl ShadowExecutionAdapter {
             .ok_or_else(|| {
                 refuse(
                     "market_snapshot",
-                    format!(
-                        "no observation at or before {now_ns} for {}",
-                        instrument.as_str()
-                    ),
+                    format!("no observation at or before {now_ns} for {key}"),
                 )
             })
     }
 
-    /// The tape of `instrument` an order submitted at `submitted_at_ns` is
-    /// priced on up to `until_ns`: the last point before the submission — the
-    /// last touch the order could have seen — and every point after it up to
-    /// and including `until_ns`. No point after `until_ns` is read.
+    /// The tape of `instrument` an order of `session` ([`tape_key`]) submitted
+    /// at `submitted_at_ns` is priced on up to `until_ns`: the last point
+    /// before the submission — the last touch the order could have seen — and
+    /// every point after it up to and including `until_ns`. No point after
+    /// `until_ns` is read.
     fn path_through(
         &self,
         instrument: &InstrumentId,
+        session: OrderSession,
         submitted_at_ns: i64,
         until_ns: i64,
     ) -> Result<MarketPath, DomainError> {
         let tape = self
             .tapes
-            .get(instrument.as_str())
+            .get(&tape_key(instrument, session))
             .map_or(&[][..], Vec::as_slice);
         let end = tape.partition_point(|snapshot| snapshot.at_ns() <= until_ns);
         let start = tape[..end]
@@ -1623,6 +1647,22 @@ impl ShadowExecutionAdapter {
     /// at each advance (`market_feed`, `extended_hours`), replacing the last.
     pub fn note_extended_windows(&mut self, windows: Vec<super::extended_hours::ExtendedWindow>) {
         self.extended = windows;
+    }
+}
+
+/// The suffix of an instrument's NXT tape key ([`tape_key`]): an internal key of the venue's
+/// tapes, never an [`InstrumentId`].
+const NXT_TAPE_SUFFIX: &str = "#NXT";
+
+/// The key of the venue's tape an order of `session` on `instrument` is priced on (정민님 결정
+/// ⑦ D7): an NXT session's on NXT's own prints (`<instrument>#NXT`,
+/// [`ShadowExecutionAdapter::observe_nxt_market`]), every other session's on the instrument's
+/// own tape — the regular session and the KRX/US extended sessions alike.
+fn tape_key(instrument: &InstrumentId, session: OrderSession) -> String {
+    if session.is_nxt() {
+        format!("{}{NXT_TAPE_SUFFIX}", instrument.as_str())
+    } else {
+        instrument.as_str().to_string()
     }
 }
 
@@ -1991,7 +2031,8 @@ impl ShadowExecutionAdapter {
             (cancel_requested && order.state() == OrderState::Cancelled).then_some(acted_at_ns);
         let ctx = self.fill_context(intent, submitted_at_ns, expiry)?;
 
-        let reached = self.path_through(instrument, submitted_at_ns, acted_at_ns)?;
+        let reached =
+            self.path_through(instrument, intent.session(), submitted_at_ns, acted_at_ns)?;
         let walked = RealisticFillModel::new()
             .evaluate(&fill_intent, &reached, &ctx)
             .map_err(|error| refuse("fill_model", error.to_string()))?;
@@ -2005,12 +2046,12 @@ impl ShadowExecutionAdapter {
                 .map_or(acted_at_ns, |fill| fill.at_ns()),
             _ => acted_at_ns,
         };
-        let life = self.path_through(instrument, submitted_at_ns, ended_at_ns)?;
+        let life = self.path_through(instrument, intent.session(), submitted_at_ns, ended_at_ns)?;
 
         let evidence = vec![
             format!(
                 "market_path:{}:{}..{}:{}",
-                instrument.as_str(),
+                tape_key(instrument, intent.session()),
                 life.points().first().map_or(0, |point| point.at_ns()),
                 life.last_at_ns(),
                 life.points().len()
@@ -2240,7 +2281,12 @@ impl ShadowExecutionAdapter {
         now_ns: i64,
     ) -> Result<FillOutcome, DomainError> {
         let intent = order.intent();
-        let path = self.path_through(intent.instrument_id(), submitted_at_ns, now_ns)?;
+        let path = self.path_through(
+            intent.instrument_id(),
+            intent.session(),
+            submitted_at_ns,
+            now_ns,
+        )?;
         RealisticFillModel::new()
             .evaluate(
                 &FillIntent::from((intent, submitted_at_ns)),
@@ -2601,9 +2647,10 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                 }
             };
             self.pending.remove(intent_id);
+            let key = tape_key(order.intent().instrument_id(), order.intent().session());
             let acted_at_ns = self
                 .tapes
-                .get(order.intent().instrument_id().as_str())
+                .get(&key)
                 .and_then(|tape| tape.last())
                 .map_or(submitted_at_ns, |last| submitted_at_ns.max(last.at_ns()));
             let headline = self.headline_through(order, submitted_at_ns, acted_at_ns)?;
