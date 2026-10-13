@@ -40,10 +40,11 @@ type Call = (String, String, Vec<(String, String)>);
 /// A row as the sweep test compares it: list, board, rank, code, state, receipt.
 type Line<'a> = (RankList, &'a str, u32, Option<&'a str>, RankState, i64);
 
-/// Answers in order (an `Err` is a failed call); the clock advances 100 ms a call.
+/// Answers in order (an `Err` is a failed call); the clock advances `step` a call.
 struct Scripted {
     answers: VecDeque<Result<Value, StreamError>>,
     now: i64,
+    step: i64,
     calls: Vec<Call>,
 }
 
@@ -62,7 +63,7 @@ impl QuoteApi for Scripted {
                 .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
                 .collect(),
         ));
-        self.now += SECOND / 10;
+        self.now += self.step;
         let answer = self.answers.pop_front().unwrap_or_else(|| {
             Err(StreamError::Rest {
                 reason: "nothing scripted".to_string(),
@@ -243,6 +244,7 @@ async fn a_sweep_asks_every_list_on_every_board_and_a_failed_call_writes_no_row(
             Ok(fluct_answer(&["196170"])),
         ]),
         now: T0,
+        step: SECOND / 10,
         calls: Vec::new(),
     };
     let mut poll = RankPoll::new(kr_session(), vec![RankList::Volume, RankList::Fluct]);
@@ -511,6 +513,7 @@ async fn an_unreadable_answer_is_kept_whole_and_named_on_its_line() {
             Ok(volume_answer(&["000660"])),
         ]),
         now: T0,
+        step: SECOND / 10,
         calls: Vec::new(),
     };
     let mut poll =
@@ -672,6 +675,7 @@ async fn a_full_page_is_read_on_by_price_band_and_its_depth_stated() {
             kr_page(Vec::new()),
         ]),
         now: T0,
+        step: SECOND / 10,
         calls: Vec::new(),
     };
     let mut poll = RankPoll::new(kr_session(), vec![RankList::Volume]);
@@ -803,6 +807,7 @@ async fn the_call_budget_cuts_bands_and_says_so() {
             kr_page(Vec::new()),
         ]),
         now: T0,
+        step: SECOND / 10,
         calls: Vec::new(),
     };
     let mut poll = RankPoll::new(kr_session(), vec![RankList::Volume]).with_call_budget(5);
@@ -853,6 +858,7 @@ async fn a_list_without_bands_states_its_page_cap() {
             }),
         ]),
         now: T0,
+        step: SECOND / 10,
         calls: Vec::new(),
     };
     let session = SessionSpec::resolve(MarketId::Us, "2026-09-21", true, false).expect("session");
@@ -867,6 +873,32 @@ async fn a_list_without_bands_states_its_page_cap() {
             ("NAS", 1, 100, 100, 100, true, vec!["PAGE_CAP_NO_SLICE"]),
             ("NYS", 1, 1, 1, 100, false, vec!["COMPLETE"]),
             ("AMS", 1, 0, 0, 100, true, vec!["BASE_FAILED"]),
+        ]
+    );
+}
+
+/// Bands are not asked past `RANK_BAND_DEADLINE` into a sweep (slow calls must not hold the
+/// bases' rows): the rest wait for the next sweep, stated `DEADLINE`.
+#[tokio::test]
+async fn bands_past_the_deadline_wait_for_the_next_sweep() {
+    let mut api = Scripted {
+        answers: VecDeque::from([
+            kr_page(volume_run("K", 30, 1000, "3000")),
+            kr_page(volume_run("M", 30, 2000, "3000")),
+        ]),
+        now: T0,
+        step: 20 * SECOND,
+        calls: Vec::new(),
+    };
+    let mut poll = RankPoll::new(kr_session(), vec![RankList::Volume]);
+    let units = poll.sweep(&mut api).await.expect("sweep");
+    assert_eq!(api.calls.len(), 2, "40 s in, no band is asked");
+    assert_eq!(units[0].rows.len(), 60, "the bases' rows go out");
+    assert_eq!(
+        depth_of(poll.view()),
+        [
+            ("0001", 1, 30, 30, 30, true, vec!["DEADLINE:6"]),
+            ("1001", 1, 30, 30, 30, true, vec!["DEADLINE:6"]),
         ]
     );
 }

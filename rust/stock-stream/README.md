@@ -206,7 +206,7 @@
   `US_UP` 은 가격 파라미터가 없어 한 쪽 — `PAGE_CAP_NO_SLICE`). 순위 1–30 = 기본 답 그대로, 그 뒤 = 가격대 답의 새 종목을 목록의
   정렬 키(KR 거래량 `acml_vol`, KR 등락률 **`lwpr_vrss_prpr_rate`** = 저가대비 — `prdy_ctrt` 아님, US `rate`·`tamt`) 순으로.
   보드별 `depth`(calls·lines·exact_depth·page_lines·truncated·causes: `COMPLETE`·`SLICES_COMPLETE`·`BAND_AT_CAP:n`·`BUDGET:n`·
-  `BAND_FAILED:n`·`OUTSIDE_BAND:n`·`KEY_UNORDERED`·`BASE_FAILED`…). 호출: 스윕당 최대 `RANK_CALLS_PER_SWEEP` 36 `[U]`, 기본 먼저 —
+  `BAND_FAILED:n`·`OUTSIDE_BAND:n`·`KEY_UNORDERED`·`BASE_FAILED`…). 호출: 스윕당 최대 `RANK_CALLS_PER_SWEEP` 36 `[U]`, 기본 먼저, 스윕 시작 30초(`RANK_BAND_DEADLINE`) 뒤엔 가격대를 묻지 않음(`DEADLINE:n`) —
   KR `VOLUME,FLUCT` 4 → 28콜/분, US `US_UP,US_AMOUNT` 6 → 18콜/분(페이서 480/분 중). 경계 가격의 포함 여부·가격대 필터 실동작은
   첫 실가동에서 확인(`OUTSIDE_BAND`·`failed`).
 - **호출 예산**: 기본 8콜/초(`--rest-rate`, 1..=20). KIS 한도는 app key 합산 20/초, Python 작업은 각자 ≈14/초로 달린다.

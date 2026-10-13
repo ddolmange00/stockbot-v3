@@ -55,7 +55,9 @@
 //! bands are asked after the base, so a value that moved in between can sort an extra line above
 //! the base's last one; the rank is the composite of those instants.
 //!
-//! The calls: at most [`RANK_CALLS_PER_SWEEP`] a sweep, bases first. With the deploy's lists a
+//! The calls: at most [`RANK_CALLS_PER_SWEEP`] a sweep, bases first, no band asked past
+//! [`RANK_BAND_DEADLINE`] into the sweep (a band KIS refuses is one call — `rest.rs` retries
+//! only rate, 5xx and transport failures). With the deploy's lists a
 //! sweep is at most ([`max_calls_per_sweep`]) KR `VOLUME,FLUCT` 2 × 2 × (1 + 6) = **28 calls a
 //! minute** (was 4) and US `US_UP,US_AMOUNT` 3 + 3 × (1 + 4) = **18** (was 6), at
 //! [`RANK_POLL_PERIOD`] — of the shared pacer's 480 a minute (8/s). Every live KR base filled its
@@ -138,6 +140,11 @@ pub const US_PRICE_BANDS: [(&str, &str); 4] = [("", "5"), ("5", "20"), ("20", "5
 /// The calls one sweep may make, bases first `[U]`: above the deploy lists' 28 (KR) and 18 (US),
 /// below the 42 of all three KR lists — 36 a minute is 7.5 % of the shared pacer's 480.
 pub const RANK_CALLS_PER_SWEEP: usize = 36;
+/// How long into a sweep a band is still asked `[U]`: half of [`RANK_POLL_PERIOD`]. The sweep's
+/// rows go out when it ends, so slow or failing band calls (a timeout is 10 s, three attempts)
+/// must not hold the bases past the reader's freshness; the rest wait for the next sweep
+/// (`DEADLINE:n`).
+pub const RANK_BAND_DEADLINE: Duration = Duration::from_secs(30);
 /// The single bucket of the day's partition.
 const BUCKETS: u16 = 1;
 /// The key the day's partition is placed by (one partition a day).
@@ -1153,10 +1160,12 @@ pub struct RankDepth {
     /// page — the whole board read), `SLICES_COMPLETE` (it did, and no band filled its own),
     /// `PAGE_CAP_NO_SLICE` (it did, and the list has no price parameter to split by),
     /// `BAND_AT_CAP:n` (bands whose page filled), `BUDGET:n` (bands [`RANK_CALLS_PER_SWEEP`] left
-    /// unasked), `BAND_FAILED:n`, `OUTSIDE_BAND:n` (band lines priced outside the band asked — the
+    /// unasked), `DEADLINE:n` (bands not asked past [`RANK_BAND_DEADLINE`]), `BAND_FAILED:n`,
+    /// `OUTSIDE_BAND:n` (band lines priced outside the band asked — the
     /// filter not applied as read; the depth bound still holds), `KEY_UNORDERED` (the base is not
     /// ordered by a readable [`RankList::sort_key`] — nothing past it is called exact),
-    /// `BASE_BUDGET` (the base not asked: no row), `BASE_FAILED` (no row), `NO_OUTPUT` (the base
+    /// `BASE_BUDGET` (the base not asked: no row), `BASE_DEADLINE` (as much, past the deadline —
+    /// bases are asked first, so not expected), `BASE_FAILED` (no row), `NO_OUTPUT` (the base
     /// answer has no line list: no row).
     pub causes: Vec<String>,
 }
@@ -1192,6 +1201,8 @@ pub struct RankView {
 enum Asked {
     /// Not asked: the sweep's budget was spent.
     Unasked,
+    /// Not asked: the sweep ran past [`RANK_BAND_DEADLINE`].
+    Late,
     /// Asked and failed (counted in the view).
     Failed,
     /// Answered at `received`.
@@ -1214,7 +1225,7 @@ impl BoardAsks {
                 .get(self.list.output_key())
                 .and_then(Value::as_array)
                 .is_some_and(|lines| lines.len() >= self.list.page_lines()),
-            Asked::Unasked | Asked::Failed => false,
+            Asked::Unasked | Asked::Late | Asked::Failed => false,
         }
     }
 
@@ -1222,7 +1233,7 @@ impl BoardAsks {
     fn calls(&self) -> u64 {
         std::iter::once(&self.base)
             .chain(&self.bands)
-            .filter(|asked| !matches!(asked, Asked::Unasked))
+            .filter(|asked| !matches!(asked, Asked::Unasked | Asked::Late))
             .count() as u64
     }
 }
@@ -1319,6 +1330,7 @@ impl RankPoll {
                 });
             }
         }
+        let deadline_ns = i64::try_from(RANK_BAND_DEADLINE.as_nanos()).unwrap_or(i64::MAX);
         for held in &mut boards {
             if !held.base_filled() {
                 continue;
@@ -1326,6 +1338,8 @@ impl RankPoll {
             for index in 0..held.list.bands().len() {
                 let asked = if left == 0 {
                     Asked::Unasked
+                } else if api.now_ns()?.saturating_sub(started) > deadline_ns {
+                    Asked::Late
                 } else {
                     left -= 1;
                     self.ask(api, held.list, held.board, Some(index)).await?
@@ -1447,6 +1461,11 @@ impl RankPoll {
                 depth.causes.push("BASE_BUDGET".to_string());
                 return Ok((Vec::new(), depth));
             }
+            // Bases are asked before any deadline is read; named all the same.
+            Asked::Late => {
+                depth.causes.push("BASE_DEADLINE".to_string());
+                return Ok((Vec::new(), depth));
+            }
             Asked::Failed => {
                 depth.causes.push("BASE_FAILED".to_string());
                 return Ok((Vec::new(), depth));
@@ -1482,12 +1501,17 @@ impl RankPoll {
             .collect();
         let mut extras: Vec<(Option<f64>, RankRow)> = Vec::new();
         let mut floors: Vec<f64> = Vec::new();
-        let (mut at_cap, mut unasked, mut failed, mut outside) = (0_usize, 0_usize, 0_usize, 0);
+        let (mut at_cap, mut unasked, mut late, mut failed, mut outside) =
+            (0_usize, 0_usize, 0_usize, 0_usize, 0);
         let mut last_at = base_at;
         for (index, asked) in bands.into_iter().enumerate() {
             match asked {
                 Asked::Unasked => {
                     unasked += 1;
+                    floors.push(base_floor);
+                }
+                Asked::Late => {
+                    late += 1;
                     floors.push(base_floor);
                 }
                 Asked::Failed => {
@@ -1565,6 +1589,7 @@ impl RankPoll {
         for (code, count) in [
             ("BAND_AT_CAP", at_cap),
             ("BUDGET", unasked),
+            ("DEADLINE", late),
             ("BAND_FAILED", failed),
             ("OUTSIDE_BAND", outside),
         ] {
