@@ -2085,6 +2085,12 @@ fn assert_confluence(
     values.extend(day.values.clone());
     codes.extend(day.codes.clone());
     codes.extend(more.iter().map(|(k, v)| ((*k).to_string(), v.clone())));
+    // No regular-session volume in this world: the hold terms read the stored
+    // daily volume, on the daily fact and on each refold alike (46#2-1).
+    codes.insert(
+        derived::VOLUME_BASIS.to_string(),
+        derived::VOLUME_BASIS_DAILY.to_string(),
+    );
     values.insert(
         derived::CONF_AS_OF_NS.to_string(),
         fixed(fact.occurred_at_ns, 0),

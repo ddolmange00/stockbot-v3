@@ -1121,6 +1121,9 @@ struct Confluence {
     anchors: Vec<AnchorVwap>,
     /// Each anchor not read and why (`avwap_missing`).
     anchors_missing: Vec<String>,
+    /// The day's `volume_basis` (the hold terms read the volume lane): an
+    /// intraday refold carries the daily fact's, as it carries its hold.
+    volume_basis: &'static str,
 }
 
 /// What [`Derivation::daily_levels`] reads besides the lanes.
@@ -2648,6 +2651,7 @@ impl Derivation {
                         hold,
                         anchors,
                         anchors_missing,
+                        volume_basis,
                     };
                     if let Some(fact) = self.confluence(
                         instrument,
@@ -3680,7 +3684,13 @@ impl Derivation {
         };
         let (fact, generation) = fact;
         state.conf_gen = Some(generation);
-        publish(state, CONFLUENCE, with_bar_inputs(fact, read_set), out)
+        let basis = held.volume_basis;
+        publish(
+            state,
+            CONFLUENCE,
+            with_volume_basis(with_bar_inputs(fact, read_set), basis),
+            out,
+        )
     }
 
     /// The `M15` re-measurement (module doc): for each market whose latest
