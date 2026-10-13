@@ -7,7 +7,9 @@
 //! ledger (`review::ledger` — the same realized P&L the review shows), the fills' times, the lots'
 //! `position_state` (1R and sleeve) and the `CAPITAL_DECISION` link each lot was opened on
 //! (`capital:<candidate>@<at>` = the lot id's `lot:<candidate>@<at>`). It decides nothing. Every
-//! value it cannot give carries the code of why (정민님 2026-10-13 04:1x) — never a `0`.
+//! value it cannot give carries why (정민님 2026-10-13 04:1x) — never a `0`: a blank reason of the
+//! SB-52 contract (`surface_http::blank` closed codes, lead 6e 2026-10-14) with this model's own
+//! code below kept as its `cause`.
 //!
 //! | block | what | none when |
 //! |---|---|---|
@@ -34,6 +36,7 @@ use stock_domain::numeric::Fixed;
 use super::read::{self, Position};
 use super::review::{fill_times, home_for, ledger, positions_of};
 use super::{Answer, check_market, open_all, sql_refused};
+use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
 
 /// `ui.runtime_measure.v1`.
@@ -66,8 +69,37 @@ fn gap(code: &'static str, detail: impl Into<String>) -> Gap {
     }
 }
 
+/// A [`Gap`] as a blank reason of the SB-52 contract (`surface_http::blank`, lead 6e 2026-10-14):
+/// the closed code it belongs to, its sentence, and this model's own code kept as `cause`.
 fn gap_json(gap: &Gap) -> Value {
-    json!({"code": gap.code, "text": gap.detail})
+    let text = gap.detail.as_str();
+    let mut reason = match gap.code {
+        "NO_NAV_POINT" | "NO_PRIOR_WEEK_POINT" | "NO_CLOSED_LOT" | "CAPTURE_NOT_PRODUCED" => {
+            blank::not_ready(text, None, None, "")
+        }
+        "NO_LOSS" | "NO_WIN" => blank::not_applicable(text),
+        "FILL_TIMES_UNREADABLE" => blank::error(text, read::EXECUTION_DB, text, None),
+        "BOOK_DEPTH_LAKE_UNREADABLE" => blank::error(
+            text,
+            "shadow config runner.quotes · quotes lake",
+            text,
+            None,
+        ),
+        "NAV_NOT_POSITIVE" => blank::unjudgeable(
+            text,
+            "runtime_nav_point valuation_nav − cumulative_flow",
+            "0 이하",
+        ),
+        "VALUATION_NAV_MISSING" => {
+            blank::unjudgeable(text, "runtime_nav_point valuation_nav", "평가액 없음")
+        }
+        "TOTAL_NOT_POSITIVE" => blank::unjudgeable(text, "닫힌 lot 순실현 손익 합", "0 이하"),
+        "NO_R" => blank::unjudgeable(text, "position_state 1R (SWING lot)", "R 없음"),
+        "ADV_ABSENT" => blank::unjudgeable(text, "CAPITAL_DECISION adv_cap_qty", "ADV 없음"),
+        _ => blank::unjudgeable(text, "BOOK.DEPTH (quotes lake, 결정 시각)", gap.code),
+    };
+    reason["cause"] = json!(gap.code);
+    reason
 }
 
 /// `YYYY-Www`, the ISO week of `date`.
@@ -124,13 +156,13 @@ pub fn weekly_returns(points: &[NavPoint]) -> Vec<WeekReturn> {
         let return_pct = match previous {
             None => Err(gap(
                 "NO_PRIOR_WEEK_POINT",
-                "no session-close point in an earlier week",
+                "앞 주에 세션 마감 점이 없음 — 이 주의 시작 NAV 가 없다",
             )),
             Some(start) => match (&start.nav_adjusted, &end.nav_adjusted) {
                 (Err(why), _) | (_, Err(why)) => Err(why.clone()),
                 (Ok(start_nav), _) if *start_nav <= 0.0 => Err(gap(
                     "NAV_NOT_POSITIVE",
-                    format!("the start NAV {start_nav} is not positive"),
+                    format!("시작 NAV {start_nav} 가 0 이하 — 수익률을 내지 않음"),
                 )),
                 (Ok(start_nav), Ok(end_nav)) => Ok((end_nav / start_nav - 1.0) * 100.0),
             },
@@ -149,13 +181,13 @@ pub fn weekly_returns(points: &[NavPoint]) -> Vec<WeekReturn> {
 /// The shares of the largest one and three of `pnls` in their total, % (module doc, `winners`).
 pub fn winner_shares(pnls: &[f64]) -> Result<(f64, f64), Gap> {
     if pnls.is_empty() {
-        return Err(gap("NO_CLOSED_LOT", "no lot closed in the window"));
+        return Err(gap("NO_CLOSED_LOT", "이 기간에 닫힌 lot 없음"));
     }
     let total: f64 = pnls.iter().sum();
     if total <= 0.0 {
         return Err(gap(
             "TOTAL_NOT_POSITIVE",
-            format!("the window's net realized P&L {total} is not positive"),
+            format!("이 기간 닫힌 lot 순실현 손익 합 {total} 이 0 이하 — 몫을 내지 않음"),
         ));
     }
     let mut sorted = pnls.to_vec();
@@ -185,7 +217,10 @@ pub struct RStats {
 pub fn r_stats(rs: &[f64], without: usize) -> RStats {
     let n = rs.len();
     if n == 0 {
-        let none = gap("NO_R", format!("{without} closed lots, none with an R"));
+        let none = gap(
+            "NO_R",
+            format!("닫힌 lot {without}개 중 1R 이 있는 lot 없음"),
+        );
         return RStats {
             n,
             n_without_r: without,
@@ -201,11 +236,8 @@ pub fn r_stats(rs: &[f64], without: usize) -> RStats {
     let win_rate = wins.len() as f64 / n as f64;
     let loss_rate = losses.len() as f64 / n as f64;
     let payoff_ratio = match (wins.is_empty(), losses.is_empty()) {
-        (true, _) => Err(gap("NO_WIN", "no winning lot")),
-        (_, true) => Err(gap(
-            "NO_LOSS",
-            "no losing lot: the ratio has no denominator",
-        )),
+        (true, _) => Err(gap("NO_WIN", "이긴 lot 없음 — 손익비의 분자가 없음")),
+        (_, true) => Err(gap("NO_LOSS", "진 lot 없음 — 손익비의 분모가 없음")),
         _ => Ok(mean(&wins) / mean(&losses).abs()),
     };
     let expectancy = win_rate * if wins.is_empty() { 0.0 } else { mean(&wins) }
@@ -345,7 +377,9 @@ fn nav_points(conn: &Connection, account_id: &str) -> rusqlite::Result<Vec<NavPo
             Some(Ok(nav)) if nav.is_finite() => Ok(nav - flow),
             _ => Err(gap(
                 "VALUATION_NAV_MISSING",
-                reason.unwrap_or_else(|| format!("{date}: no mark-to-market NAV")),
+                reason.unwrap_or_else(|| {
+                    format!("{date}: 평가액 NAV 없음(러너가 사유를 남기지 않음)")
+                }),
             )),
         };
         out.push(NavPoint {
@@ -358,17 +392,19 @@ fn nav_points(conn: &Connection, account_id: &str) -> rusqlite::Result<Vec<NavPo
 
 /// The runner's quotes lake as the shadow config names it (`runner.quotes`), when it does.
 fn quotes_lake(config: &super::RuntimeConfig) -> Result<(PathBuf, u16), Gap> {
-    let path = config
-        .shadow_configs
-        .first()
-        .ok_or_else(|| gap("BOOK_DEPTH_LAKE_UNREADABLE", "no shadow config named"))?;
+    let path = config.shadow_configs.first().ok_or_else(|| {
+        gap(
+            "BOOK_DEPTH_LAKE_UNREADABLE",
+            "배포 설정(--shadow-config)이 지정되지 않아 quotes lake 를 모름",
+        )
+    })?;
     let doc: Value = std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .ok_or_else(|| {
             gap(
                 "BOOK_DEPTH_LAKE_UNREADABLE",
-                format!("{} could not be read", path.display()),
+                format!("배포 설정 {} 를 읽지 못함", path.display()),
             )
         })?;
     let quotes = &doc["runner"]["quotes"];
@@ -382,7 +418,7 @@ fn quotes_lake(config: &super::RuntimeConfig) -> Result<(PathBuf, u16), Gap> {
         (Some("LAKE"), Some(root), Some(buckets)) => Ok((PathBuf::from(root), buckets)),
         _ => Err(gap(
             "BOOK_DEPTH_LAKE_UNREADABLE",
-            "the shadow config names no quotes lake (runner.quotes)",
+            "배포 설정이 quotes lake(runner.quotes, source LAKE)를 지정하지 않음",
         )),
     }
 }
@@ -453,7 +489,7 @@ pub fn measure_for(
         "rows": weekly_rows,
         "target_band_pct": [TARGET_BAND_PCT.0, TARGET_BAND_PCT.1],
         "basis": "runtime_nav_point valuation_nav − cumulative_flow (Shadow = OPENING_IMMUTABLE, 흐름 0); 원장 fee = 수수료·세금 한 값이라 비용 후",
-        "blank_reason": points.is_empty().then(|| json!({"code": "NO_NAV_POINT", "text": "세션 마감 NAV 점 없음"})),
+        "blank_reason": points.is_empty().then(|| gap_json(&gap("NO_NAV_POINT", "세션 마감 NAV 점 없음 — 러너가 이 계좌의 세션 마감을 아직 기록하지 않음"))),
     });
 
     // The lots, their close times, their 1R, their opening links.
@@ -686,16 +722,42 @@ pub fn measure_for(
         values.sort_by(f64::total_cmp);
         (!values.is_empty()).then(|| values[values.len() / 2])
     };
+    // Why a week's depth median is blank: the most frequent cause among its decisions (a book cause,
+    // BOOK_DEPTH_MISSING or the lake), or no level of that depth on any book read.
+    let depth_blank = |gaps: &BTreeMap<&'static str, usize>, levels: &str| {
+        let cause = gaps
+            .iter()
+            .max_by_key(|(_, n)| **n)
+            .map_or("BOOK_DEPTH_MISSING", |(code, _)| *code);
+        let counted = if gaps.is_empty() {
+            "원인 기록 없음 — 읽은 호가에 그 단수까지의 매도 잔량이 없음".to_owned()
+        } else {
+            gaps.iter()
+                .map(|(code, n)| format!("{code} {n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        gap_json(&gap(
+            cause,
+            format!(
+                "이 주 결정 중 {levels}단 매도 호가 깊이를 잰 것이 없음 — 원인별 결정 수: {counted}"
+            ),
+        ))
+    };
     let capacity = json!({
         "rows": capacity_weeks.into_iter().rev().take(WEEKS).map(|(week, mut c)| {
             let binding_pct = (c.sized > c.adv_absent).then(|| c.adv_binding as f64 / (c.sized - c.adv_absent) as f64 * 100.0);
+            let ask5 = median(&mut c.ratios5);
+            let ask10 = median(&mut c.ratios10);
             json!({
                 "week": week, "sized": c.sized,
                 "adv_binding": c.adv_binding, "adv_absent": c.adv_absent,
                 "adv_binding_pct": binding_pct,
-                "adv_binding_pct_blank_reason": binding_pct.is_none().then(|| json!({"code": "ADV_ABSENT", "text": "ADV 가 있는 결정 없음"})),
-                "qty_over_ask5_pct_median": median(&mut c.ratios5),
-                "qty_over_ask10_pct_median": median(&mut c.ratios10),
+                "adv_binding_pct_blank_reason": binding_pct.is_none().then(|| gap_json(&gap("ADV_ABSENT", "이 주 결정 중 ADV 상한(adv_cap_qty)이 있는 결정 없음"))),
+                "qty_over_ask5_pct_median": ask5,
+                "qty_over_ask5_pct_median_blank_reason": ask5.is_none().then(|| depth_blank(&c.depth_gaps, "5")),
+                "qty_over_ask10_pct_median": ask10,
+                "qty_over_ask10_pct_median_blank_reason": ask10.is_none().then(|| depth_blank(&c.depth_gaps, "10")),
                 "depth_measured": c.ratios5.len(),
                 "depth_gaps": c.depth_gaps,
             })
@@ -706,7 +768,7 @@ pub fn measure_for(
 
     let capture = json!({
         "rows": null,
-        "blank_reason": {"code": "CAPTURE_NOT_PRODUCED", "text": "놓친 급등주 일일 생산자(stock-analysis capture) 결과가 아직 없음"},
+        "blank_reason": gap_json(&gap("CAPTURE_NOT_PRODUCED", "놓친 급등주 일일 생산자(stock-analysis capture) 결과가 아직 없음")),
     });
     let _ = defects;
     Ok((

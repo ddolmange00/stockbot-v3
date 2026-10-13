@@ -624,6 +624,45 @@ fn golden_portfolio_and_review_for_both_markets() {
     assert_eq!(kr["data"]["risk_budget"]["positions"], 1);
 }
 
+/// §16 `ui.runtime_measure.v1` over the same world: the goldens the desk's measurement page reads,
+/// and SB-52 — every blank carries a closed-code reason, the model's own code kept as `cause`
+/// (lead 6e 2026-10-14).
+#[test]
+fn golden_measure_for_both_markets() {
+    use stock_host::surface_http::runtime::measure;
+    let fx = fixture();
+    let state = fx.world.dir.0.clone();
+    let kr = golden(
+        "runtime_measure_kr",
+        measure::measure_for(&fx.config, &fx.names, Some("KR"), None, NOW_US),
+        &state,
+    );
+    let us = golden(
+        "runtime_measure_us",
+        measure::measure_for(&fx.config, &fx.names, Some("US"), None, NOW_US),
+        &state,
+    );
+    for (name, model) in [("runtime_measure_kr", &kr), ("runtime_measure_us", &us)] {
+        let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&model["data"]);
+        assert!(
+            unreasoned.is_empty(),
+            "{name}: null without a reason (or a code outside the closed five) at {unreasoned:?}"
+        );
+        assert_eq!(model["data"]["rule"], measure::MEASURE_RULE, "{name}");
+        assert_eq!(model["data"]["recalibration"]["status"], "LOCKED", "{name}");
+        let capture = &model["data"]["capture"]["blank_reason"];
+        assert_eq!(
+            (&capture["code"], &capture["cause"]),
+            (&json!("NOT_READY"), &json!("CAPTURE_NOT_PRODUCED")),
+            "{name}"
+        );
+    }
+    // The US book has no session-close point: the weekly block says so, never a 0 % week.
+    let weekly = &us["data"]["weekly"];
+    assert_eq!(weekly["rows"], json!([]));
+    assert_eq!(weekly["blank_reason"]["cause"], "NO_NAV_POINT");
+}
+
 #[test]
 fn an_unconfigured_or_unknown_market_is_said_not_emptied() {
     let names = NameIndex::default();
