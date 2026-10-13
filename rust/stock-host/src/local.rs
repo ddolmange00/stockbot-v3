@@ -787,14 +787,16 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // (`composition::gate_preview`, parity 5): never a decision; off when
             // the file says `runner.gate_preview_every_s = 0`.
             runner.set_gate_preview(config.gate_preview()?);
-            // SB-47 part 2: why a US name's socket lane is missing — the collector's
-            // placement beside the runtime's health, its coverage in the book's lake.
+            // SB-47 part 2: why a name's minute lane is missing — the collector's
+            // placement beside the runtime's health; the tape's minutes where the lanes
+            // take the tape, the socket's coverage in the book's lake elsewhere.
             runner.set_lane_causes(crate::composition::lane_cause::LaneCauseSources {
                 collector_health: options
                     .directory
                     .join(crate::observability::HEALTH_DIR)
                     .join(crate::supervisor::health::COLLECTOR_FILE),
                 coverage: config.quotes_lake(),
+                tape_markets: config.tape_lane_markets(),
             });
             let mut booted = serde_json::json!({
                 "event": "SHADOW_RUNNER_BOOTED", "config_sha256": config.sha256(),

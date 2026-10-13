@@ -2508,6 +2508,19 @@ impl ShadowConfig {
         }
     }
 
+    /// The markets whose bar lanes take the REST minute tape (`bar_lanes.source` `M1`): where
+    /// a missing lane is the tape's to explain (`composition::lane_cause`).
+    pub fn tape_lane_markets(&self) -> Vec<MarketId> {
+        self.bar_lanes.as_ref().map_or_else(Vec::new, |lanes| {
+            lanes
+                .sources
+                .iter()
+                .filter(|(_, tape)| *tape == Timeframe::M1)
+                .map(|(market, _)| *market)
+                .collect()
+        })
+    }
+
     /// The runtime's [`RunnerConfig`] at `now`, under the deployment's
     /// `release_identity`: the pinned boot, the accounts and their fee
     /// schedules, the quote tolerance, the lake feeds, tails, daily feeds,

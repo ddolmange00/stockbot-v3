@@ -368,8 +368,8 @@ pub fn seed_intraday_lanes(
     let mut targets: Vec<(Timeframe, String, usize, i64)> = Vec::new();
     for timeframe in plan.spec.declared() {
         // A seed rolls the lake's minutes into the wider lanes; an `M1` lane
-        // (SB-47: the US lane rolled from `S1`) is not seeded from them — the
-        // lake's minutes are another provider's tape.
+        // (SB-47: a market whose lanes roll from `S1`) is not seeded from them —
+        // the lake's minutes are another provider's tape.
         if *timeframe == Timeframe::M1 {
             continue;
         }
