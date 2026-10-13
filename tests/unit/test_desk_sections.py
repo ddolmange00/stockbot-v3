@@ -100,6 +100,7 @@ def test_only_changed_rows_are_rewritten_and_the_heartbeat_always_moves(tmp_path
     meta = _meta(store.path)
     assert meta["revision"] == "2"
     assert meta["generated_at_utc"] == "2026-10-03T03:04:00+00:00"
+    assert meta["generated_at_utc.python"] == "2026-10-03T03:04:00+00:00"
     assert meta["schema"] == "desk_sections.v2"
     with sqlite3.connect(store.path) as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
