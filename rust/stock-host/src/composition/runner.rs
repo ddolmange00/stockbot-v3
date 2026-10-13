@@ -11164,11 +11164,18 @@ impl Runner {
             let Some(account) = self.account_of(market) else {
                 continue;
             };
-            let window = crate::execution::extended_hours::window_at(
-                self.composition.boot.calendar(market),
-                now_ns,
-            );
             for observation in observations.into_iter().flatten() {
+                // Each session its own window: KRX's and NXT's after-markets overlap from
+                // 16:00, so the window open at the instant may be the other's (lead 6e D7).
+                let window = super::manage::ext_session_of(observation.session_kind).and_then(
+                    |session| {
+                        crate::execution::extended_hours::window(
+                            self.composition.boot.calendar(market),
+                            session,
+                            observation.session_date,
+                        )
+                    },
+                );
                 let mut seq = self.seq;
                 // The calendar is borrowed per call (as manage.on_mark does): held across the
                 // loop it would outlive manage_result's &mut self (E0502).

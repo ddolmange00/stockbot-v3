@@ -901,9 +901,10 @@ pub enum HoldReason {
     /// deadline, so the next window — or the next regular open — answers it.
     #[serde(rename = "EXT_SESSION_ORDER_UNSUPPORTED")]
     ExtSessionOrderUnsupported,
-    /// 정민님 결정 ⑦: an NXT pre- or after-market session — the paper venue
-    /// routes KRX only and the minute tape asks KRX only, so nothing there is
-    /// judged or sent.
+    /// 정민님 결정 ⑦: an extended observation of a kind no order session spells — nothing
+    /// is judged or sent. Since 2026-10-14 (D7) NXT's pre- and after-market are sessions of
+    /// their own (`OrderSession::NxtPre` / `NxtAfter`), so NXT no longer comes here; the
+    /// code stays for the rows it was written on.
     #[serde(rename = "NXT_NOT_SUPPORTED")]
     NxtNotSupported,
     /// 정민님 결정 ⑦: the lot has no entry ATR, so the after-hours buffer
@@ -10216,15 +10217,12 @@ fn bar_step(
 
 // ── marks ────────────────────────────────────────────────────────────────────
 
-/// ③ on one price for one lot, or its deadline fallback.
-/// The order session of an extended observation's kind; `None` for NXT's.
-fn ext_session_of(kind: &str) -> Option<OrderSession> {
-    match kind {
-        super::extended_tape::KRX_AFTER => Some(OrderSession::KrxAfterMarket),
-        super::extended_tape::US_PRE => Some(OrderSession::UsPre),
-        super::extended_tape::US_AFTER => Some(OrderSession::UsAfter),
-        _ => None,
-    }
+/// The order session of an extended observation's kind (`extended_tape`'s names are the
+/// sessions' codes); `None` for a kind no extended session spells.
+pub(crate) fn ext_session_of(kind: &str) -> Option<OrderSession> {
+    OrderSession::ALL
+        .into_iter()
+        .find(|session| !session.is_regular() && session.code() == kind)
 }
 
 /// One lot's extended session (정민님 결정 ⑦, [`Manage::on_extended`]).
@@ -10239,12 +10237,12 @@ fn ext_session_of(kind: &str) -> Option<OrderSession> {
 /// venue takes no extended order ([`AccountGates::extended_orders`], KIS
 /// 모의투자) — the breach is held
 /// `EXT_SESSION_ORDER_UNSUPPORTED` and arms the protection deadline, which
-/// the next window or the next regular session answers. A breach in one of
-/// NXT's sessions holds `NXT_NOT_SUPPORTED`; a lot with no entry ATR holds
-/// `EXT_ATR_UNKNOWN`; a session that printed nothing — NXT's always, its
-/// minutes are not collected — decides nothing and records nothing. The regular stop is not
-/// moved and never read against an extended price: the extended rule is its
-/// own, with its own buffer.
+/// the next window or the next regular session answers. NXT's pre- and after-market are
+/// sessions like the others (D7 2026-10-14: the Shadow venue sells on NXT's own minutes, KIS
+/// 모의투자 takes no NXT order); a lot with no entry ATR holds `EXT_ATR_UNKNOWN`; a session
+/// that printed nothing (NXT before its minutes are collected: `NXT_NOT_COLLECTED`) decides
+/// nothing and records nothing. The regular stop is not moved and never read against an
+/// extended price: the extended rule is its own, with its own buffer.
 fn ext_step(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -10329,8 +10327,7 @@ fn ext_step(
             cause,
             HoldReason::NxtNotSupported,
             Some(format!(
-                "{} {}: low {} under the extended threshold — the paper venue and the minute \
-                 tape are KRX only",
+                "{} {}: low {} under the extended threshold — no order session of that kind",
                 observation.session_kind,
                 observation.session_date,
                 low.raw()
@@ -10461,6 +10458,7 @@ fn ext_step(
     absorb(work, lot, &decision, &transition)
 }
 
+/// ③ on one price for one lot, or its deadline fallback.
 fn mark_step(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
