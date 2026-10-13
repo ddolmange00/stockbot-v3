@@ -907,8 +907,9 @@ fn a_bar_becomes_four_points_in_bar_path_order_at_the_quarter_marks() {
 /// A KIS US minute-history / REST-tape row is priced at the quality its values
 /// earn, not at its label (`stock_data::volume_basis::effective_bar_quality`,
 /// the readers' rule): written under the old blanket `DEGRADED` with its
-/// turnover inside the bar it is `HEALTHY`, without turnover `DEGRADED`; an S1
-/// bar's `DEGRADED` (an outage overlapped its second) stands.
+/// turnover inside the bar it is `HEALTHY`, without turnover `HEALTHY` too (the
+/// prices' quality, lead 46 2026-10-13), with one that contradicts the bar
+/// `DEGRADED`; an S1 bar's `DEGRADED` (an outage overlapped its second) stands.
 #[test]
 fn a_us_kis_minute_row_is_taken_at_the_quality_its_values_earn() {
     let mut us = bar(
@@ -951,9 +952,10 @@ fn a_us_kis_minute_row_is_taken_at_the_quality_its_values_earn() {
     let mut rest_outside = outside.clone();
     rest_outside.source_id = "kis-rest".to_string();
     assert_eq!(quality(&rest_outside), Quality::Degraded);
+    // No turnover is the traded value's gap, not the prices' (lead 46 2026-10-13).
     let mut no_turnover = us.clone();
     no_turnover.turnover = None;
-    assert_eq!(quality(&no_turnover), Quality::Degraded);
+    assert_eq!(quality(&no_turnover), Quality::Healthy);
     let mut rest = us.clone();
     rest.source_id = "kis-rest".to_string();
     assert_eq!(quality(&rest), Quality::Healthy);

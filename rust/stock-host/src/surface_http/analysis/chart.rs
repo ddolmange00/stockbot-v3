@@ -5443,7 +5443,8 @@ mod completion_tests {
 
     /// A US minute-history row written under the old blanket `DEGRADED` is
     /// served at the quality its values give (turnover within the bar =
-    /// `HEALTHY`); a row without turnover stays `DEGRADED`; a KR row and a
+    /// `HEALTHY`); a row without turnover is `HEALTHY` too (its prices, lead 46
+    /// 2026-10-13), one beyond the bar by more than a dollar `DEGRADED`; a KR row and a
     /// row of an unnamed source keep their label.
     #[test]
     fn a_us_kis_minute_quality_is_rederived_from_its_values() {
@@ -5468,9 +5469,10 @@ mod completion_tests {
             lake_minute_quality(MarketId::Us, us, "HEALTHY".into(), &outside),
             "DEGRADED"
         );
+        // No turnover: the traded value's gap, not the prices' (lead 46 2026-10-13).
         assert_eq!(
             lake_minute_quality(MarketId::Us, us, "DEGRADED".into(), &row(0)),
-            "DEGRADED"
+            "HEALTHY"
         );
         assert_eq!(
             lake_minute_quality(
