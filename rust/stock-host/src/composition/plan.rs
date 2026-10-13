@@ -3775,6 +3775,17 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         .regime_bucket
         .ok()
         .and_then(stock_strategy::playbook::score::RegimeBucket::parse);
+    // SB-64: every record row, the runner's reading or `NO_PRODUCER` (weight 0, never scored).
+    let records = stock_strategy::playbook::score::RECORD_ROWS
+        .iter()
+        .map(|&(id, scale)| {
+            let reading = stated
+                .iter()
+                .find(|(stated, _)| *stated == id)
+                .map_or(Err(("NO_PRODUCER", 1)), |(_, reading)| *reading);
+            (id, scale, reading)
+        })
+        .collect();
     stock_strategy::playbook::score::score_in(playbook, regime, &inputs, &states).map(|card| {
         PlaybookCard {
             card,
@@ -3784,6 +3795,7 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             rs_benchmark: facts.score_context.rs_benchmark.clone(),
             hold_basis,
             sector_stamps: facts.score_context.sector_stamps.clone(),
+            records,
         }
     })
 }
@@ -3844,7 +3856,13 @@ struct PlaybookCard {
     hold_basis: Option<&'static str>,
     /// The sector index context's link rows (`ScoreContext::sector_stamps`).
     sector_stamps: Vec<(String, i128, u8)>,
+    /// Every record row (`score::RECORD_ROWS`, SB-64), in its order: the runner's reading, or
+    /// why there is none (`NO_PRODUCER` when nobody stated it).
+    records: Vec<(&'static str, u8, StatedRecord)>,
 }
+
+/// A record row's reading: the value, or `(cause, number)`.
+type StatedRecord = Result<f64, (&'static str, i64)>;
 
 /// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
 /// without a card. Rounds down, as the kernel.
@@ -3884,10 +3902,31 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         rs_benchmark,
         hold_basis,
         sector_stamps,
+        records,
     } = card;
     // Lead 46 (owner decision 12): what the sector rows read and the sector's regime, recorded.
     for (label, value, scale) in sector_stamps {
         evidence.push((label.clone().into(), *value, *scale));
+    }
+    // SB-64 record rows (weight 0): the value at the row's scale, or why there is none.
+    for (id, scale, reading) in records {
+        let scaled = (*reading).and_then(|value| {
+            let raw = (value * 10f64.powi(i32::from(*scale))).round();
+            if raw.is_finite() && raw.abs() < 9.0e15 {
+                #[allow(clippy::cast_possible_truncation)]
+                Ok(raw as i128)
+            } else {
+                Err(("NON_FINITE", 1))
+            }
+        });
+        match scaled {
+            Ok(raw) => evidence.push((format!("score_rec_{id}").into(), raw, *scale)),
+            Err((cause, number)) => evidence.push((
+                format!("score_rec_missing_{id}__{cause}").into(),
+                i128::from(number),
+                0,
+            )),
+        }
     }
     // Lead 46 (rule .7): where the hold at E came from, so Shadow tallies in-band and side
     // bands apart — a category of `zone_hold_at_e_basis` (`surface_http/runtime/evidence.rs`).

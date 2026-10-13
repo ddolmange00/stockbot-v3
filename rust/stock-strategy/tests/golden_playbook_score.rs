@@ -797,3 +797,32 @@ fn every_id_has_one_group() {
     }
     assert_eq!(group_of("no_such_row"), None);
 }
+
+/// SB-64: a record row is no table's row, is never reported unrecognized, and leaves the score
+/// and the coverage as they are (weight 0).
+#[test]
+fn record_rows_are_never_scored() {
+    for (playbook, bucket, rows) in all_tables() {
+        for (id, _) in score::RECORD_ROWS {
+            assert!(
+                !rows.iter().any(|row| row.id == id),
+                "{id} is a row of {playbook:?} {bucket:?}"
+            );
+        }
+    }
+    let base = score::score(Playbook::Pull, &[("trend_d1_hh_hl", Some(1.0))]).expect("a table");
+    let with = score::score(
+        Playbook::Pull,
+        &[
+            ("trend_d1_hh_hl", Some(1.0)),
+            ("sector_index_intraday_pct", Some(2.5)),
+            ("book_age_ms", None),
+        ],
+    )
+    .expect("a table");
+    assert_eq!(with.score_ppm, base.score_ppm);
+    assert_eq!(with.coverage_ppm, base.coverage_ppm);
+    assert!(with.unrecognized.is_empty(), "{:?}", with.unrecognized);
+    assert_eq!(score::record_scale("short_volume_ratio"), Some(6));
+    assert_eq!(score::record_scale("trend_d1_hh_hl"), None);
+}

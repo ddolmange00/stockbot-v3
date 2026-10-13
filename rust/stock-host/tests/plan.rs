@@ -4126,6 +4126,50 @@ fn a_playbook_grade_steps_the_risk_once() {
     );
 }
 
+/// SB-64 record rows (weight 0): the capital link states every one — a supplied reading at its
+/// scale (`sector_index_intraday_pct` 1.25 % at scale 4 = 12,500), a stated cause with its
+/// number, and `NO_PRODUCER` for one nobody states — and the score is the one without them.
+#[test]
+fn record_rows_ride_on_the_card_unscored() {
+    let at = at_default();
+    let best: Vec<ScoreReading> = vec![
+        ("zone_evidence_count", Ok(Statistic(4.0))),
+        ("zone_timeframe_count", Ok(Statistic(3.0))),
+        ("zone_hold_at_e", Ok(Statistic(1.0))),
+        ("trend_d1_hh_hl", Ok(Statistic(1.0))),
+        ("tiers_alignment_rank", Ok(Statistic(2.0))),
+        ("trend_w1_hh_hl", Ok(Statistic(1.0))),
+        ("trend_sma50_slope_pct", Ok(Statistic(5.0))),
+        ("pullback_volume_ratio", Ok(Statistic(0.4))),
+        ("rs_3m_vs_market_pp", Ok(Statistic(20.0))),
+        ("rs_3m_vs_sector_pp", Ok(Statistic(10.0))),
+        ("next_resistance_r", Ok(Statistic(3.0))),
+        ("regime_index_vs_sma200_pct", Ok(Statistic(5.0))),
+    ];
+    let mut inputs = best.clone();
+    inputs.push(("sector_index_intraday_pct", Ok(Statistic(1.25))));
+    inputs.push(("foreign_net_ratio", Err(("KRX_NOT_PUBLISHED", 1))));
+    let capital = |inputs: &[ScoreReading]| {
+        let mut case = setup_case(at);
+        case.add_id(
+            setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+            BASE_GEOMETRY,
+        );
+        case.facts("KRX:005930").score_inputs = inputs.to_vec();
+        numbers(capital_links(&case.ok())[0])
+    };
+    let with = capital(&inputs);
+    let without = capital(&best);
+    assert_eq!(with["score_rec_sector_index_intraday_pct"], (12_500, 4));
+    assert_eq!(
+        with["score_rec_missing_foreign_net_ratio__KRX_NOT_PUBLISHED"],
+        (1, 0)
+    );
+    assert_eq!(with["score_rec_missing_book_age_ms__NO_PRODUCER"], (1, 0));
+    assert_eq!(with["score_ppm"], without["score_ppm"]);
+    assert_eq!(with["score_coverage_ppm"], without["score_coverage_ppm"]);
+}
+
 /// 정민님 §19 ④ (2026-10-13): a candidate refused under the threshold waits on the watch list;
 /// the scan notes its next fire (`watch_promoted_on_rescore`, read before the trigger clears
 /// the marker). A rescore that clears the score states the note on its capital link; one that
