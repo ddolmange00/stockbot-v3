@@ -591,6 +591,25 @@ mod tests {
         );
     }
 
+    /// Lead 6e 2026-10-14 (the setup packages' D1 warmup 60 = the setups kernel's
+    /// `JUDGE_MIN_BARS`): on a 60-bar lane — a new listing, a fresh mover — the long-window rows
+    /// are unknown with their cause, never a 0 or a pass: the 52-week nearness and the 3-month RS
+    /// window say `D1_HISTORY_SHORT` with the bars held; the SMA50 slope (55 bars) reads.
+    #[test]
+    fn a_sixty_bar_lane_leaves_the_long_rows_unknown_with_their_cause() {
+        let day = |i: usize, close: i64| {
+            let p = Price::new(close, 0).expect("price");
+            Bar::new(i as i64 * DAY, p, p, p, p, 100).expect("bar")
+        };
+        assert_eq!(stock_data::screen::setups::JUDGE_MIN_BARS, 60);
+        let lane: Vec<Bar> = (0..60).map(|i| day(i, 1_000 + i as i64)).collect();
+        let high = high52w_nearness(&lane).unwrap_err();
+        assert_eq!((high.code, high.value), ("D1_HISTORY_SHORT", 60));
+        let rs = rs_window(&lane, |_| true).unwrap_err();
+        assert_eq!((rs.code, rs.value), ("D1_HISTORY_SHORT", 60));
+        assert!(sma50_slope(&lane).is_ok(), "55 bars suffice");
+    }
+
     /// Rule .7: the tiers' four codes rank 0..3 and come back as themselves; af's not-ready
     /// reason and a missing fact say why, never a rank.
     #[test]

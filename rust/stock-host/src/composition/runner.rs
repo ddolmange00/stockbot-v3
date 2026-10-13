@@ -3548,30 +3548,13 @@ impl Runner {
                 .with_capacity(Timeframe::D1, depth)
                 .map_err(composition)?;
         }
-        // `STRUCTURE.SETUPS` reads the lake scan's whole window
-        // (`derive::SETUPS_WINDOW` `D1` bars, `plan/impl/STR-31-setups.md` §1
-        // v1.3): a capacity, not a warmup — the packages' `OHLCV.D1` warmup
-        // stays 260, so a lane is judged from 260 bars while the store keeps
-        // the window. Without it a deployment of setup packages alone (no S04
-        // grade depth above it) is refused by `Derivation::new`.
-        // `STRUCTURE.CONFLUENCE` reads the 52-week high (`derive.rs`
-        // `Derivation::new`): the same window covers it.
-        let reads_window = [
-            super::derive::SETUPS,
-            super::derive::CONFLUENCE,
-            super::derive_regime::REGIME,
-            super::derive_regime::BREADTH,
-        ]
-        .iter()
-        .any(|fact| config.derivations.facts.contains(fact));
-        if reads_window
-            && bars
-                .capacity(Timeframe::D1)
-                .is_none_or(|held| held < super::derive::SETUPS_WINDOW)
-        {
-            bars = bars
-                .with_capacity(Timeframe::D1, super::derive::SETUPS_WINDOW)
-                .map_err(composition)?;
+        // What the derived facts read is a capacity, not a warmup
+        // ([`derived_lane_floors`]): without it a deployment of setup packages
+        // alone (no S04 grade depth above it) is refused by `Derivation::new`.
+        for (timeframe, floor) in derived_lane_floors(&config.derivations.facts) {
+            if bars.capacity(timeframe).is_none_or(|held| held < floor) {
+                bars = bars.with_capacity(timeframe, floor).map_err(composition)?;
+            }
         }
         let critical = critical_capabilities(&boot, &active, &accounts, &config.tails);
 
@@ -11261,15 +11244,14 @@ impl Runner {
             for observation in observations.into_iter().flatten() {
                 // Each session its own window: KRX's and NXT's after-markets overlap from
                 // 16:00, so the window open at the instant may be the other's (lead 6e D7).
-                let window = super::manage::ext_session_of(observation.session_kind).and_then(
-                    |session| {
+                let window =
+                    super::manage::ext_session_of(observation.session_kind).and_then(|session| {
                         crate::execution::extended_hours::window(
                             self.composition.boot.calendar(market),
                             session,
                             observation.session_date,
                         )
-                    },
-                );
+                    });
                 let mut seq = self.seq;
                 // The calendar is borrowed per call (as manage.on_mark does): held across the
                 // loop it would outlive manage_result's &mut self (E0502).
@@ -13035,6 +13017,38 @@ fn restore_manage(active: &ActiveSet, state: &RunnerState) -> Result<ManageRunti
         },
     )
     .map_err(|error| composition(format!("manage restore: {}: {error}", error.code())))
+}
+
+/// The bar store's floors the derived facts of a deployment read (`derive.rs`
+/// `Derivation::new` refuses a store under them) — capacities, never warmups:
+/// `STRUCTURE.SETUPS`, `STRUCTURE.CONFLUENCE` (the 52-week high), the regime and
+/// the breadth read the lake scan's whole window
+/// ([`super::derive::SETUPS_WINDOW`] `D1` bars, `plan/impl/STR-31-setups.md` §1
+/// v1.3); `STRUCTURE.CONFLUENCE` and `STRUCTURE.ZONES` read the weekly swings
+/// (`WEEKLY_MIN_WEEKS` `W1` bars). A lane is judged from the packages' own warmups
+/// — the setup packages' `OHLCV.D1` 60 (the setups kernel's `JUDGE_MIN_BARS`) and
+/// `OHLCV.W1` 12, lead 6e 2026-10-14: a new listing or a fresh mover is scanned
+/// from 60 sessions — while the store keeps the windows; a shorter lane's weekly
+/// levels, 52-week high and long rows are then absent with their cause, never a
+/// block.
+pub fn derived_lane_floors(facts: &[&str]) -> Vec<(Timeframe, usize)> {
+    let reads = |any: &[&str]| any.iter().any(|fact| facts.contains(fact));
+    let mut floors = Vec::new();
+    if reads(&[
+        super::derive::SETUPS,
+        super::derive::CONFLUENCE,
+        super::derive_regime::REGIME,
+        super::derive_regime::BREADTH,
+    ]) {
+        floors.push((Timeframe::D1, super::derive::SETUPS_WINDOW));
+    }
+    if reads(&[super::derive::CONFLUENCE, super::derive::ZONES]) {
+        floors.push((
+            Timeframe::W1,
+            stock_data::structure::key_levels::WEEKLY_MIN_WEEKS,
+        ));
+    }
+    floors
 }
 
 /// The deepest `warmup_bars` the active packages declare per bar timeframe.
