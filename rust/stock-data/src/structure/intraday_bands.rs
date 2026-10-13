@@ -406,12 +406,12 @@ pub struct VwapAnchor {
     pub idx: usize,
 }
 
+/// [`vwap_anchors`]' answer: the anchors found, and `(kind, why)` for each anchor not found.
+pub type VwapAnchors = (Vec<VwapAnchor>, Vec<(&'static str, String)>);
+
 /// The swing and gap anchors over completed daily bars `d1` and the completed weeks `w1` before
 /// the last day's week (module doc); what could not be found is in the second item.
-pub fn vwap_anchors(
-    d1: &[Bar],
-    w1: &[Bar],
-) -> Result<(Vec<VwapAnchor>, Vec<(&'static str, String)>), KernelError> {
+pub fn vwap_anchors(d1: &[Bar], w1: &[Bar]) -> Result<VwapAnchors, KernelError> {
     check_series(d1)?;
     check_series(w1)?;
     let mut anchors = Vec::new();
