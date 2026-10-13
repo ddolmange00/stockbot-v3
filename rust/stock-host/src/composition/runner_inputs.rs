@@ -201,8 +201,9 @@ pub const SELECT_FIELDS: [&str; 6] = [
 /// The KR flow feature sets (SB-64, `kr_flow.rs`): the program trading and the short sales.
 pub const FLOW_SETS: [&str; 2] = ["kr_pgm_stk", "kr_ssts"];
 /// Their features the runner keeps (`kr_flow.rs`, "The rows").
-pub const FLOW_FEATURES: [&str; 3] = [
-    super::kr_flow::PROGRAM_NET_QTY_FEATURE,
+pub const FLOW_FEATURES: [&str; 4] = [
+    super::kr_flow::PROGRAM_NET_VALUE_FEATURE,
+    super::kr_flow::PROGRAM_TRADED_VALUE_FEATURE,
     super::kr_flow::SHORT_QTY_FEATURE,
     super::kr_flow::SHORT_VOLUME_FEATURE,
 ];

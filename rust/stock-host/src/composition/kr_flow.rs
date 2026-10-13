@@ -10,8 +10,8 @@
 //! |---|---|---|
 //! | `foreign_net_value` · `institution_net_value` · `retail_net_value` | the group's net KRW of the session (the source's own net, `investor_flows.v1` `foreign` · `institution` · `individual`) | lake `investor_flows` (KIS `FHPTJ04160001`, the 18:40 daily job) |
 //! | `foreign_net_ratio` · `institution_net_ratio` | that net over the session's official traded value (the session's `D1` bar's own `turnover`) | the same, beside the `D1` lane |
-//! | `program_net_value` | not stated: `PROGRAM_VALUE_NOT_COLLECTED` — the program source states shares only | — |
-//! | `program_net_ratio` | the program's net shares over the session's volume (the `D1` bar's) | features `kr_pgm_stk` (`whol_smtn_ntby_qty`, KIS `FHPPG04650201`) |
+//! | `program_net_value` | the program trading's net KRW of the session, the source's own (`whol_smtn_ntby_tr_pbmn`; KRW — its buy value over its buy shares is the price, measured 2026-10-13 on the lake's rows) | features `kr_pgm_stk` (KIS `FHPPG04650201`) |
+//! | `program_net_ratio` | that net over the same row's session traded value (`acml_tr_pbmn`) | the same row |
 //! | `short_volume_ratio` | the session's short-sale shares over its volume, both from the one row | features `kr_ssts` (`ssts_cntg_qty`, `acml_vol`, KIS `FHPST04830000`) |
 //! | `margin_balance_change_pct` | not stated: `MARGIN_SOURCE_NOT_COLLECTED` — no per-stock margin balance is collected (`FHPST04760000` is a report call only, DAT-3) | — |
 //!
@@ -81,8 +81,10 @@ pub const FLOW_RECORD_ROWS: [&str; 9] = [
 
 /// Completed sessions the flows window reads back (module doc, "Point in time").
 pub const FLOW_SESSIONS: usize = 3;
-/// `kr_pgm_stk`'s net shares feature.
-pub const PROGRAM_NET_QTY_FEATURE: &str = "kr_pgm_stk__whol_smtn_ntby_qty";
+/// `kr_pgm_stk`'s net traded value feature (KRW).
+pub const PROGRAM_NET_VALUE_FEATURE: &str = "kr_pgm_stk__whol_smtn_ntby_tr_pbmn";
+/// `kr_pgm_stk`'s session traded value feature (KRW, the same row's).
+pub const PROGRAM_TRADED_VALUE_FEATURE: &str = "kr_pgm_stk__acml_tr_pbmn";
 /// `kr_ssts`'s short-sale shares feature.
 pub const SHORT_QTY_FEATURE: &str = "kr_ssts__ssts_cntg_qty";
 /// `kr_ssts`'s session volume feature (the same row's).
@@ -242,16 +244,9 @@ pub fn readings(
     }
     let mut out = Vec::with_capacity(FLOW_RECORD_ROWS.len());
     out.extend(investor_rows(ticker, book, d1));
-    out.push((
-        PROGRAM_NET_VALUE,
-        Err(missing(
-            "PROGRAM_VALUE_NOT_COLLECTED",
-            1,
-            "kr_pgm_stk states the program's net shares only (whol_smtn_ntby_qty) — its value is \
-             not collected, never shares × close",
-        )),
-    ));
-    out.push((PROGRAM_NET_RATIO, program_ratio(ticker, inputs, d1, at_ns)));
+    let (value, ratio) = program_rows(ticker, inputs, at_ns);
+    out.push((PROGRAM_NET_VALUE, value));
+    out.push((PROGRAM_NET_RATIO, ratio));
     out.push((SHORT_VOLUME_RATIO, short_ratio(ticker, inputs, at_ns)));
     out.push((
         MARGIN_BALANCE_CHANGE_PCT,
@@ -360,24 +355,34 @@ fn investor_rows(ticker: &str, book: &KrFlowBook, d1: &[Bar]) -> Vec<(&'static s
     ]
 }
 
-/// `program_net_ratio` (module doc, "The rows").
-#[allow(clippy::cast_precision_loss)]
-fn program_ratio(ticker: &str, inputs: &LakeInputs, d1: &[Bar], at_ns: i64) -> Reading {
-    let (net, ts_ns) = inputs
-        .kr_feature(ticker, PROGRAM_NET_QTY_FEATURE, at_ns)
-        .map_err(|(code, why)| missing(code, 1, format!("{PROGRAM_NET_QTY_FEATURE}: {why}")))?;
-    let session = local_datetime(ts_ns, market_tz(MarketId::Kr)).date_naive();
-    let volume = bar_of(d1, session)
-        .map(Bar::volume)
-        .filter(|volume| *volume > 0)
-        .ok_or_else(|| {
-            missing(
-                "D1_BAR_MISSING",
-                yyyymmdd(session),
-                format!("{ticker}: no D1 bar of {session} with volume held"),
-            )
-        })?;
-    Ok(net / volume as f64)
+/// `program_net_value` and `program_net_ratio` (module doc, "The rows"): the newest knowable
+/// `kr_pgm_stk` row's net value, and it over the same row's traded value.
+fn program_rows(ticker: &str, inputs: &LakeInputs, at_ns: i64) -> (Reading, Reading) {
+    let net = inputs
+        .kr_feature(ticker, PROGRAM_NET_VALUE_FEATURE, at_ns)
+        .map_err(|(code, why)| missing(code, 1, format!("{PROGRAM_NET_VALUE_FEATURE}: {why}")));
+    let ratio = match &net {
+        Err(why) => Err(why.clone()),
+        Ok((net, net_ts)) => match inputs.kr_feature(ticker, PROGRAM_TRADED_VALUE_FEATURE, at_ns) {
+            Err((code, why)) => Err(missing(
+                code,
+                1,
+                format!("{PROGRAM_TRADED_VALUE_FEATURE}: {why}"),
+            )),
+            Ok((_, traded_ts)) if traded_ts != *net_ts => Err(missing(
+                "PROGRAM_ROWS_APART",
+                1,
+                format!("{ticker}: the net value at {net_ts} and the traded value at {traded_ts}"),
+            )),
+            Ok((traded, _)) if traded <= 0.0 => Err(missing(
+                "PROGRAM_TRADED_VALUE_ZERO",
+                1,
+                format!("{ticker}: the session traded value is {traded}"),
+            )),
+            Ok((traded, _)) => Ok(net / traded),
+        },
+    };
+    (net.map(|(net, _)| net), ratio)
 }
 
 /// `short_volume_ratio` (module doc, "The rows").
@@ -499,7 +504,7 @@ mod tests {
         assert_eq!(of(&rows, INSTITUTION_NET_VALUE).clone().ok(), Some(-1e9));
         assert_eq!(of(&rows, FOREIGN_NET_RATIO).clone().ok(), Some(0.05));
         let code = |id: &str| of(&rows, id).clone().err().map(|why| why.code);
-        assert_eq!(code(PROGRAM_NET_VALUE), Some("PROGRAM_VALUE_NOT_COLLECTED"));
+        assert_eq!(code(PROGRAM_NET_VALUE), Some("FEATURES_NO_LAKE"));
         assert_eq!(
             code(MARGIN_BALANCE_CHANGE_PCT),
             Some("MARGIN_SOURCE_NOT_COLLECTED")
