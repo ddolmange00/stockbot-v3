@@ -541,6 +541,7 @@
 //! |---|---|---|
 //! | a ⑥.5 add | [`ADD_CLOSE_LEAD_NS`] before the regular session ends; the VI state not clear ("Pyramiding") | `ADD_WINDOW_CLOSED`, `ADD_VI_HALT` |
 //! | the lot's own entry (a single entry, a starter, a setup ladder's first tranche), the main entry | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — resting into the KR closing call auction it would fill at the call's single price, an entry in the call (review C2); while a VI single-price call is in force — not its resume minute nor an unknown state, which hold new sends only (review C3); the unfilled end returns the candidate to `WATCH` | `ENTRY_WINDOW_CLOSED`, `ENTRY_VI_HALT` |
+//! | a trigger entry — the lot's own entry whose limit chases above `E`, a starter's main entry | [`ENTRY_UNFILLED_CANCEL_NS`] after it was sent, what is still unfilled (STR-32 WP8: a marketable limit that did not fill at its trigger is not left to fill on a later dip the trigger never confirmed; a partial fill keeps its shares, the lot is what filled) | `ENTRY_UNFILLED_CANCELLED` |
 //! | a ladder leg | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — the closing call's single price can lie below `X` (`STRATEGY.md` §4-1 "X 아래 체결 없음"); an X-model leg is re-armed the next session as a `DAY` expiry is (`rearm_legs`), a starter lot's leg ends as at its expiry | `LEG_WINDOW_CLOSED` |
 //! | a ladder leg, the main entry, a ⑥.5 add | a 감자·유증 filing since the lot's entry ([`InstrumentGates::warn_freeze`], `STRATEGY.md` §4-1 약화 · §7-1c "불타기 동결"; the runner's add block holds every new send meanwhile, and no leg is re-armed) | `DISCLOSURE_WARN_FREEZE` |
 //!
@@ -689,6 +690,13 @@ pub const LEG_ARMING_BAND_BP: i64 = 100;
 /// carries no time-in-force), so the buy is a `DAY` limit withdrawn in time
 /// rather than an immediate-or-cancel.
 pub const ADD_CLOSE_LEAD_NS: i64 = 60 * 1_000_000_000;
+
+/// STR-32 WP8 (lead 46 2026-10-13): a trigger entry's unfilled remainder is
+/// cancelled this long after the entry was sent (`ENTRY_UNFILLED_CANCELLED`).
+/// `[U]` v0 — the existing cancel path stands in for an immediate-or-cancel
+/// limit until KIS's IOC limit code is confirmed by documents and a first
+/// paper order.
+pub const ENTRY_UNFILLED_CANCEL_NS: i64 = 10 * 1_000_000_000;
 
 /// The detail of a buy held in the regular session's last
 /// [`ADD_CLOSE_LEAD_NS`] or after it (`SESSION_CLOSED`, [`add_gate`]).
@@ -1189,6 +1197,13 @@ pub enum CancelReason {
     /// leg ends as at its expiry.
     #[serde(rename = "LEG_WINDOW_CLOSED")]
     LegWindowClosed,
+    /// STR-32 WP8: a trigger entry — the lot's own entry whose limit chases
+    /// above `E`, a starter's main entry — still unfilled
+    /// [`ENTRY_UNFILLED_CANCEL_NS`] after it was sent: the remainder is
+    /// cancelled; a partial fill keeps its shares (the lot is what filled),
+    /// nothing filled returns the candidate to `WATCH`. Never a sell.
+    #[serde(rename = "ENTRY_UNFILLED_CANCELLED")]
+    EntryUnfilledCancelled,
 }
 
 impl CancelReason {
@@ -1209,6 +1224,7 @@ impl CancelReason {
             CancelReason::EntryWindowClosed => "ENTRY_WINDOW_CLOSED",
             CancelReason::EntryViHalt => "ENTRY_VI_HALT",
             CancelReason::LegWindowClosed => "LEG_WINDOW_CLOSED",
+            CancelReason::EntryUnfilledCancelled => "ENTRY_UNFILLED_CANCELLED",
         }
     }
 }
@@ -2478,6 +2494,14 @@ pub struct ManageMemory {
     /// refuses a sidecar that carries it: roll back with none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     zone: Option<ZoneMemory>,
+    /// STR-32 WP8: the lot's trigger entries by intent — its own entry when
+    /// its limit chases above `E`, a starter's main entry — each with the
+    /// instant it was sent; the clock cancels what is unfilled
+    /// [`ENTRY_UNFILLED_CANCEL_NS`] later. Kept in the sidecar, so a restart
+    /// cancels on the same clock. Absent while empty: every sidecar written
+    /// before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    trigger_entries: BTreeMap<String, i64>,
 }
 
 /// The §4-1 close confirmation of a lot's `X` (module doc, "Invalidation
@@ -6633,6 +6657,14 @@ fn open_lot(
                 bar: None,
             }),
         zone: None,
+        // WP8: an entry whose limit chases above `E` is a marketable one.
+        trigger_entries: if limit.scale() == coordinates.entry().scale()
+            && limit.raw() > coordinates.entry().raw()
+        {
+            BTreeMap::from([(intent_id.clone(), now)])
+        } else {
+            BTreeMap::new()
+        },
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -10554,6 +10586,8 @@ fn main_step(
     )? {
         Added::Sent(intent_id) => {
             lot.memory.last_hold = None;
+            // WP8: the main entry goes out at its trigger.
+            lot.memory.trigger_entries.insert(intent_id.clone(), now);
             if let Some(memory) = lot.memory.ladder.as_mut() {
                 memory.main_intent = Some(intent_id.clone());
             }
@@ -11353,12 +11387,24 @@ fn resting_withdrawals(
     } else {
         None
     };
+    // WP8: a trigger entry still unfilled its window after it went out.
+    let unfilled = |intent: &str| {
+        lot.memory
+            .trigger_entries
+            .get(intent)
+            .is_some_and(|sent| now.saturating_sub(*sent) >= ENTRY_UNFILLED_CANCEL_NS)
+            .then_some(CancelReason::EntryUnfilledCancelled)
+    };
     let entry = lot
         .state
         .entry()
         .filter(|entry| entry.status() == RungStatus::Working)
-        .zip(entry_reason)
-        .map(|(entry, reason)| (entry.order_id().as_str().to_owned(), reason));
+        .and_then(|entry| {
+            let intent = entry.order_id().as_str().to_owned();
+            entry_reason
+                .or_else(|| unfilled(&intent))
+                .map(|reason| (intent, reason))
+        });
     let rungs = lot
         .state
         .ladder()
@@ -11370,7 +11416,10 @@ fn resting_withdrawals(
                 _ if instrument.warn_freeze => CancelReason::DisclosureWarnFreeze,
                 RungKind::Pyramid if !window => CancelReason::AddWindowClosed,
                 RungKind::Pyramid if vi_held => CancelReason::AddViHalt,
-                RungKind::Main => entry_reason?,
+                RungKind::Main => entry_reason.or_else(|| {
+                    rung.order()
+                        .and_then(|order| unfilled(order.order_id().as_str()))
+                })?,
                 RungKind::Ladder if !window => CancelReason::LegWindowClosed,
                 _ => return None,
             };
