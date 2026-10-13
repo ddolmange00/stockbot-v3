@@ -138,7 +138,8 @@
 //! (`plan/impl/STR-31-setups.md` §5; [`SetupCapital`], the deployment's pinned
 //! `stockbot_setup_priority.v1` table and the account's lots by pair scope).
 //! Within one tick — across ticks the earlier trigger still wins — drafts are
-//! judged and arbitrated in the capital order: setup pairs with a row measured
+//! judged and arbitrated in the capital order — first by the playbook card's
+//! grade and score across every draft (`grade_order`), then: setup pairs with a row measured
 //! under their package's own stop-width cap and PM axis, by `rank`; setup
 //! pairs without one, in catalog order (`SETUP_TIMINGS`); then every other
 //! draft — each class in entry-key order, so a batch without a setup draft is
@@ -820,7 +821,8 @@ pub struct InstrumentFacts {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScoreContext {
     /// The last completed D1 bars, oldest first (at most
-    /// `score_geometry::BREAKOUT_LOOKBACK`) — `pullback_holds_breakout_low` at the draft's `E`.
+    /// `score_geometry::BREAKOUT_CONTEXT`) — `pullback_holds_breakout_low` and
+    /// `breakout_volume_multiple` at the draft's `E`.
     pub d1_recent: Vec<stock_data::bar::Bar>,
     /// The closed-session span `no_news_window` read (`from`, `through` = the previous closed
     /// session), when it read one — stamped on the link, so a reading's missing today shows.
@@ -1616,12 +1618,14 @@ pub fn takes_starter(ir: &NormalizedStrategyIr, candidate: &CandidateId) -> bool
 }
 
 /// A draft's place by its playbook card (STR-32 §0-2, 정민님 2026-10-13
-/// 03:2x "현금이 모자라면 등급 순, 같은 등급 안에서는 점수 순"): setup drafts
-/// before every other, then grade A → D (a draft without a card — PB-RET,
-/// PB-EVT, a draft whose facts are not usable — is the base grade B), then
-/// the higher score (none last). [`capital_order`] breaks what is left.
-fn grade_order(entry: &Prepared<'_>) -> (u8, u8, std::cmp::Reverse<u32>, bool) {
-    let class = u8::from(entry.setup.is_none());
+/// 03:2x "현금이 모자라면 등급 순, 같은 등급 안에서는 점수 순"): grade A → D
+/// across setup and other drafts alike — an A-grade PB-MOM (S11) is not put
+/// behind a C-grade setup (lead 46 pre-install review 8, decision h: one order,
+/// no class gate) — a draft without a card (PB-RET, PB-EVT, a package with no
+/// playbook, a draft whose facts are not usable) being the base grade B, then
+/// the higher score (none last). [`capital_order`] breaks what is left (setup
+/// drafts before the others there).
+fn grade_order(entry: &Prepared<'_>) -> (u8, std::cmp::Reverse<u32>, bool) {
     let card = entry
         .usable
         .as_ref()
@@ -1635,7 +1639,6 @@ fn grade_order(entry: &Prepared<'_>) -> (u8, u8, std::cmp::Reverse<u32>, bool) {
     };
     let score = card.as_ref().and_then(|card| card.card.score_ppm);
     (
-        class,
         grade,
         std::cmp::Reverse(score.unwrap_or(0)),
         score.is_none(),
@@ -2817,17 +2820,36 @@ fn size(
 /// STR-32 §0-3 5 (정민님 2026-10-13 05:3x): a card scored under the entry
 /// threshold 0.35 does not enter. The row says so with the score — the
 /// "진입했다면" measurement reads it as a policy refusal — and is the only
-/// filter the score is (a coverage-low card is B and enters).
+/// filter the score is (a coverage-low card is B and enters). A policy row
+/// has no link, so the card's own evidence — what the capital link of an
+/// entered card states (`card_record`: `score_f_<id>`, `score_missing_<id>__<CAUSE>`,
+/// the regime, the coverage) — follows the condition as `evidence name=value`
+/// pairs, a scaled value written `raw e-scale` (lead 46 pre-install review 9:
+/// the refused rows measured per indicator like the entered ones).
 fn below_threshold(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> Option<Refusal> {
-    let card = &card?.card;
+    let full = card?;
+    let card = &full.card;
     if card.enters() {
         return None;
     }
+    let mut evidence = Vec::new();
+    card_record(full, &mut evidence);
+    let evidence = evidence
+        .iter()
+        .map(|(name, raw, scale)| {
+            if *scale == 0 {
+                format!("{name}={raw}")
+            } else {
+                format!("{name}={raw}e-{scale}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
     Some(entry.refusal(
         Gate::Size,
         NoTradeReason::CapitalDeny,
         format!(
-            "SCORE_BELOW_THRESHOLD: score_below_threshold {} score_ppm {} under {} (grade D, coverage_ppm {}, rule {})",
+            "SCORE_BELOW_THRESHOLD: score_below_threshold {} score_ppm {} under {} (grade D, coverage_ppm {}, rule {}) | evidence {evidence}",
             card.playbook.code(),
             card.score_ppm.map_or_else(|| "none".to_owned(), |score| score.to_string()),
             stock_strategy::playbook::score::ENTRY_THRESHOLD_PPM,
@@ -3560,6 +3582,17 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             super::score_geometry::pullback_holds_breakout_low(&facts.score_context.d1_recent, e),
         ));
     }
+    // Their breakout day's volume against the 50 sessions before it (lead 46 pre-install review 7).
+    let volume_id = stock_strategy::playbook::score::BREAKOUT_VOLUME_MULTIPLE;
+    if stock_strategy::playbook::score::table(playbook)
+        .is_some_and(|rows| rows.iter().any(|row| row.id == volume_id))
+        && !runner_states(volume_id)
+    {
+        own.push((
+            volume_id,
+            super::score_geometry::breakout_volume_multiple(&facts.score_context.d1_recent, e),
+        ));
+    }
     let own_room = match resistance {
         Ok(Some(r)) => Some(Ok(r)),
         Ok(None) => None,
@@ -3752,10 +3785,14 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
             IndicatorStatus::NonFinite => ("NON_FINITE", 1),
             IndicatorStatus::Duplicate => ("DUPLICATE", 1),
             IndicatorStatus::Stated(code) => (code, 1),
-            IndicatorStatus::Unknown | IndicatorStatus::Known => causes
+            // Every reading the card got as unknown came with its cause; one that did not
+            // (or a known one without an f) says so by name, never a bare UNKNOWN (lead 46,
+            // 정민님 "모르는 값 금지·원인 명시").
+            IndicatorStatus::Unknown => causes
                 .iter()
                 .find(|(id, _)| *id == reading.id)
-                .map_or(("UNKNOWN", 1), |(_, cause)| *cause),
+                .map_or(("CAUSE_NOT_PASSED", 1), |(_, cause)| *cause),
+            IndicatorStatus::Known => ("KNOWN_WITHOUT_F", 1),
         };
         evidence.push((
             format!("score_missing_{}__{cause}", reading.id).into(),

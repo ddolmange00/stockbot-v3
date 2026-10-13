@@ -6529,7 +6529,7 @@ impl Runner {
                     let d1 = self.d1_held(instrument);
                     d1[d1
                         .len()
-                        .saturating_sub(super::score_geometry::BREAKOUT_LOOKBACK)..]
+                        .saturating_sub(super::score_geometry::BREAKOUT_CONTEXT)..]
                         .to_vec()
                 },
                 news_window: news.1,

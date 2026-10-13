@@ -14,7 +14,7 @@
 //!
 //! | `trend_sma50_slope_pct` | the D1 SMA50 now over the SMA50 [`SLOPE_SESSIONS`] sessions ago − 1, % | `D1_HISTORY_SHORT` |
 //! | `trend_d1_hh_hl`, `trend_w1_hh_hl` | 1 when `STRUCTURE.CONFLUENCE` `trend_d1` / `trend_w1` (af 1212818c) is `HH_HL`, 0 for another structure | `NO_CONFLUENCE_FACT` · `PIVOTS_SHORT` (the fact's own reason) |
-//! | `catalyst_today` | 1 when a filing of the decision day carries a positive severity (`disclosure::catalyst`, af 4ec67ab4), 0 when the day's filings carry none | `POLL_HOT_SET_ONLY` (no filing seen today — the poll watches the hot set, so none seen is not none) · `CATALYST_NOT_APPLICABLE` (US) · `CATALYST_DAY_UNKNOWN` |
+//! | `catalyst_today` | 1 when a filing of the decision day carries a positive severity (`disclosure::catalyst`, af 4ec67ab4), 0 when the day's filings carry none | `POLL_HOT_SET_ONLY` (no filing seen today — the poll watches the hot set, so none seen is not none) · `US_8K_NOT_WIRED` (US: the 8-K list is not read yet, as `no_news_window`'s — never "not applicable", lead 46) · `CATALYST_DAY_UNKNOWN` |
 //! | `high52w_nearness` | the latest completed D1 close ÷ the highest high of the [`BARS_52W`] completed D1 bars before it (weight priors §4-3: the judged day excluded) — over 1 on a new-high day; the raw value goes on the link (`score_raw_high52w_nearness`, §4-4 tallies 0.90–1.00 and ≥ 1.00 apart) | `D1_HISTORY_SHORT` (the bars held) · `D1_NOT_POSITIVE` |
 //! | `no_news_window` | 1 when no material filing (`disclosure::classify` matched a category; its sign not judged) is dated from the pullback's start — the bar of the last [`PULLBACK_WINDOW`] D1 bars' highest high — through the previous closed session in the admissible DART list, and the poll holds none today; 0 when one is (lead 46 decision (b): today's poll silence is outside the definition; the span is stamped `no_news_window_from` / `_through`) | `D1_HISTORY_SHORT` · `US_8K_NOT_WIRED` (US: the 8-K list is not read yet) · `NO_DISCLOSURE_SNAPSHOT` · `DISCLOSURE_LIST_SHORT` · `DISCLOSURE_LIST_MISSING` · `DISCLOSURE_SOURCE_UNSUPPORTED` · `CALENDAR_UNKNOWN` |
 //!
@@ -28,6 +28,7 @@
 //! | `rs_3m_vs_market_pp` | the instrument's [`RS_SESSIONS`]-session return on its adjusted `D1` (`derive_basis`: back-adjusted as knowable at the decision; the last continuous stretch) − the market benchmark's over the same two session ends, %p — the window ends at the latest completed session both hold (an index `D1` is the lake's settled bar) (lead 46: the benchmark the runner names per market — KR's one benchmark for KOSPI and KOSDAQ names alike until a KOSDAQ lane exists [U]) | `D1_HISTORY_SHORT` (the continuous bars held) · `INDEX_UNNAMED` · `INDEX_D1_MISSING` |
 //! | `rs_3m_vs_sector_pp` | the same return − the cap-weighted mean return of its atlas sector's other members over the same ends (membership and caps as of the decision, each member on its own adjusted `D1`; the instrument itself left out) | `D1_HISTORY_SHORT` · `SECTOR_UNMAPPED` · `SECTOR_TOO_SMALL` (the members with a return and a cap, fewer than [`RS_SECTOR_MIN_PEERS`]) |
 //! | `pullback_holds_breakout_low` | on the runner's last [`BREAKOUT_LOOKBACK`] completed D1 bars: the breakout day = the latest bar closing over `E` whose previous bar closed at or under it; 1 when no bar after it traded under its low, 0 when one did (PB-BRK-PB's and PB-RET's table; weight priors §4-3, Bulkowski ThrowPull) | `NO_BREAKOUT_DAY` (the bars read) · `PULLBACK_NOT_IN_D1` (the breakout day is the latest bar) |
+//! | `breakout_volume_multiple` | the same breakout day's volume ÷ the mean volume of the [`BREAKOUT_VOLUME_SESSIONS`] completed D1 bars before it (the breakout day itself left out; the runner's [`BREAKOUT_CONTEXT`] bars) (PB-BRK-PB's and PB-RET's table, lead 46 pre-install review 7) | `NO_BREAKOUT_DAY` · `D1_HISTORY_SHORT` (the bars before the breakout day) · `VOLUME_MEAN_ZERO` |
 
 use stock_data::bar::{Bar, to_f64};
 use stock_data::indicators::wilder_atr;
@@ -55,6 +56,12 @@ const RS_END_SLACK: usize = 3;
 /// The D1 bars `pullback_holds_breakout_low` looks back over for the breakout day `[U]`
 /// (the runner's `ScoreContext::d1_recent`).
 pub const BREAKOUT_LOOKBACK: usize = 30;
+/// The sessions `breakout_volume_multiple`'s mean volume is taken over (`score.rs`
+/// `BREAKOUT_VOLUME_MULTIPLE`: "50-session mean volume").
+pub const BREAKOUT_VOLUME_SESSIONS: usize = 50;
+/// The completed D1 bars the runner hands the planner (`ScoreContext::d1_recent`): the breakout
+/// look-back and the volume mean's sessions before its oldest day.
+pub const BREAKOUT_CONTEXT: usize = BREAKOUT_LOOKBACK + BREAKOUT_VOLUME_SESSIONS;
 /// The ATR period of the M5 and D1 readings.
 const ATR_PERIOD: usize = 14;
 /// The state of `next_resistance_r` when no resistance band lies above: known, f = 1.
@@ -196,8 +203,8 @@ pub fn hh_hl(code: Option<&str>) -> Reading {
 pub fn catalyst_today(read: Option<(usize, bool)>, not_applicable: bool) -> Reading {
     if not_applicable {
         return missing(
-            "CATALYST_NOT_APPLICABLE",
-            "no disclosure source for the market",
+            "US_8K_NOT_WIRED",
+            "the runner reads no SEC 8-K events list with a completeness statement",
         );
     }
     match read {
@@ -311,19 +318,49 @@ pub fn no_news_window(material: usize) -> Reading {
     Ok(if material == 0 { 1.0 } else { 0.0 })
 }
 
-/// `pullback_holds_breakout_low` of a draft at `entry` over `d1` (module doc), oldest first.
-pub fn pullback_holds_breakout_low(d1: &[Bar], entry: f64) -> Reading {
+/// The breakout day of `entry` in the last [`BREAKOUT_LOOKBACK`] bars of `d1` (module doc), as
+/// an index of `d1`; `NO_BREAKOUT_DAY` with the bars read when none.
+fn breakout_day(d1: &[Bar], entry: f64) -> Result<usize, Missing> {
     let close = |bar: &Bar| to_f64(bar.close());
-    let Some(day) = (1..d1.len())
+    let from = d1.len().saturating_sub(BREAKOUT_LOOKBACK);
+    let read = d1.len() - from;
+    (from.max(1)..d1.len())
         .rev()
         .find(|&i| close(&d1[i]) > entry && close(&d1[i - 1]) <= entry)
-    else {
-        return Err(Missing {
+        .ok_or_else(|| Missing {
             code: "NO_BREAKOUT_DAY",
-            value: i64::try_from(d1.len()).unwrap_or(i64::MAX),
-            detail: format!("no D1 close crossed E in the {} bars read", d1.len()),
+            value: i64::try_from(read).unwrap_or(i64::MAX),
+            detail: format!("no D1 close crossed E in the {read} bars read"),
+        })
+}
+
+/// `breakout_volume_multiple` of a draft at `entry` over `d1` (module doc), oldest first.
+pub fn breakout_volume_multiple(d1: &[Bar], entry: f64) -> Reading {
+    let day = breakout_day(d1, entry)?;
+    if day < BREAKOUT_VOLUME_SESSIONS {
+        return Err(Missing {
+            code: "D1_HISTORY_SHORT",
+            value: i64::try_from(day).unwrap_or(i64::MAX),
+            detail: format!(
+                "{day} completed D1 bars before the breakout day, {BREAKOUT_VOLUME_SESSIONS} needed"
+            ),
         });
-    };
+    }
+    let before = &d1[day - BREAKOUT_VOLUME_SESSIONS..day];
+    let mean =
+        before.iter().map(|bar| bar.volume() as f64).sum::<f64>() / BREAKOUT_VOLUME_SESSIONS as f64;
+    if mean <= 0.0 {
+        return missing(
+            "VOLUME_MEAN_ZERO",
+            "no volume in the sessions before the breakout day",
+        );
+    }
+    Ok(d1[day].volume() as f64 / mean)
+}
+
+/// `pullback_holds_breakout_low` of a draft at `entry` over `d1` (module doc), oldest first.
+pub fn pullback_holds_breakout_low(d1: &[Bar], entry: f64) -> Reading {
+    let day = breakout_day(d1, entry)?;
     let after = &d1[day + 1..];
     if after.is_empty() {
         return missing(
@@ -467,6 +504,41 @@ mod tests {
                 .unwrap_err()
                 .code,
             "D1_HISTORY_SHORT"
+        );
+    }
+
+    /// US `catalyst_today` names its cause (the 8-K list is not read), never "not applicable".
+    #[test]
+    fn a_us_catalyst_reading_says_the_8k_list_is_not_wired() {
+        assert_eq!(
+            catalyst_today(None, true).unwrap_err().code,
+            "US_8K_NOT_WIRED"
+        );
+    }
+
+    /// `breakout_volume_multiple`: 55 sessions at 90 on 100 shares, the breakout day at 110 on
+    /// 300, one pullback day: 300 ÷ the 50 sessions before it (100) = 3.0. Ten sessions before
+    /// it are too few (`D1_HISTORY_SHORT` 10); no cross is `NO_BREAKOUT_DAY`.
+    #[test]
+    fn the_breakout_volume_is_read_against_the_fifty_sessions_before_it() {
+        let day = |i: usize, close: i64, volume: i64| {
+            let p = Price::new(close, 0).expect("price");
+            Bar::new(i as i64 * DAY, p, p, p, p, volume).expect("bar")
+        };
+        let series = |before: usize| {
+            let mut out: Vec<Bar> = (0..before).map(|i| day(i, 90, 100)).collect();
+            out.push(day(before, 110, 300));
+            out.push(day(before + 1, 105, 150));
+            out
+        };
+        let multiple = breakout_volume_multiple(&series(55), 100.0).expect("read");
+        assert!((multiple - 3.0).abs() < 1e-9, "{multiple}");
+        let short = breakout_volume_multiple(&series(10), 100.0).unwrap_err();
+        assert_eq!((short.code, short.value), ("D1_HISTORY_SHORT", 10));
+        let flat: Vec<Bar> = (0..60).map(|i| day(i, 90, 100)).collect();
+        assert_eq!(
+            breakout_volume_multiple(&flat, 100.0).unwrap_err().code,
+            "NO_BREAKOUT_DAY"
         );
     }
 }
