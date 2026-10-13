@@ -183,3 +183,40 @@ describe('정합 6 — 계획의 계좌(basis.account)', () => {
     expect(parse(wire as unknown as Golden).basis?.account).toBeNull();
   });
 });
+
+describe('종목 패턴 시나리오 — 맞는 쌍이 없을 때(02 SB-69) · 레벨 입력(SB-55)', () => {
+  // 골든 하나를 바탕으로 desk_pattern 만 서버 모양대로 바꿔 넣는다(값은 desk_pattern.rs 시험의 모양).
+  const withPattern = (dp: unknown): SymbolPlanData => {
+    const g = structuredClone(none) as { data: Record<string, unknown> };
+    g.data.desk_pattern = dp;
+    return parse(g as Golden);
+  };
+  const base = {
+    source: 'DESK_PATTERN', rule: 'desk-pattern.2026-10-13.4', status: 'NONE', as_of: '2026-10-12', scenarios: [],
+    causes: [{ code: 'NO_SETUP_MATCH', number: 30, text: '판정 봉(2026-10-12)에 맞는 셋업 쌍 없음 — 30개 쌍 판정' }],
+    last_price_skipped: [],
+  };
+  it('가장 가까운 셋업과 걸린 가드, 구조가 서지 않은 셋업의 원인 코드는 용어집에 모두 있다', () => {
+    const p = withPattern({
+      ...base,
+      levels: { input: 'RUNNER_CONFLUENCE', bands: 3, unreadable: [] },
+      nearest_setup: { code: 'NEAREST_MISS', setup: 'A2_BOX_BREAKOUT', timing: 'T2', missed: 'BEYOND_CHASE_CAP', text: '돌파선을 추격 상한 넘게 지나감 — 진입선이 이미 뒤에 있음', distance_atr: 1.25, entry: 10500, invalidation: 9800, hard_stop: 9600, close: 10700, misses: 2 },
+      absent_setups: [{ setup: 'A1_52W_HIGH', cause: 'NO_52W_HIGH_NEAR', detail: 'close 9000 vs 52w high 12000' }],
+    }).desk_pattern!;
+    expect(p.levels_input).toBe('RUNNER_CONFLUENCE');
+    expect(p.levels_bands).toBe(3);
+    expect(p.nearest_setup).toMatchObject({ code: 'NEAREST_MISS', setup: 'A2_BOX_BREAKOUT', distance_atr: 1.25, misses: 2 });
+    expect(p.absent_setups[0]).toEqual({ setup: 'A1_52W_HIGH', cause: 'NO_52W_HIGH_NEAR', detail: 'close 9000 vs 52w high 12000' });
+    expect(term('setupAbsentCause', 'NO_52W_HIGH_NEAR')?.known).toBe(true);
+    expect(term('deskPatternCause', 'BEYOND_CHASE_CAP')?.known).toBe(true);
+  });
+  it('구조가 하나도 서지 않으면 문장만, 레벨이 없으면 원인 코드(꼬리 포함), 옛 서버는 빈 목록', () => {
+    const p = withPattern({ ...base, levels: { input: 'ABSENT', cause: 'LEVEL_FACT_NOT_HEALTHY:STALE' }, nearest_setup: { code: 'NO_STRUCTURE', text: '판정 봉까지 어느 쌍의 구조(베이스·박스·피벗·존)도 서지 않음' } }).desk_pattern!;
+    expect(p.nearest_setup).toMatchObject({ code: 'NO_STRUCTURE', setup: null, distance_atr: null });
+    expect(p.levels_cause).toBe('LEVEL_FACT_NOT_HEALTHY:STALE');
+    expect(term('deskPatternCause', 'LEVEL_FACT_NOT_HEALTHY')?.known).toBe(true);
+    const old = withPattern(base).desk_pattern!;
+    expect(old.absent_setups).toEqual([]);
+    expect(old.nearest_setup).toBeNull();
+  });
+});

@@ -77,12 +77,36 @@
               reason={dp.last_price_skipped.map((c) => `${say('deskPatternCause', c.code)} — ${c.text}`).join(' · ')}
               tone="muted"
             />{/if}
-          {#if dp.levels_cause}<Mark reason={say('deskPatternCause', dp.levels_cause.split(':')[0])} tone="muted" />{/if}
+          {#if dp.levels_cause}<Mark reason={`${say('deskPatternCause', dp.levels_cause.split(':')[0])}${dp.levels_cause.includes(':') ? ` · ${dp.levels_cause.split(':').slice(1).join(':')}` : ''}`} tone="muted" />{/if}
+          {#if dp.levels_input === 'RUNNER_CONFLUENCE'}<span class="k">레벨 = 러너가 게시한 합류 띠 {dp.levels_bands ?? '—'}개</span>{/if}
         </p>
         {#if dp.scenarios.length === 0}
           {#each dp.causes as c (c.code)}
             <p class="dim"><Term domain="deskPatternCause" code={c.code} /> — {c.text}</p>
           {/each}
+          {#if dp.nearest_setup}
+            {@const ns = dp.nearest_setup}
+            <!-- 02 SB-69: 가장 가까운 셋업과 걸린 조건 — 서버 값 그대로(거리 = 종가 − 진입선, ATR 배수). -->
+            {#if ns.code === 'NEAREST_MISS' && ns.setup}
+              <p class="near">
+                가장 가까운 셋업 <Term domain="setup" code={ns.setup} />{#if ns.timing} · <Term domain="setupTiming" code={ns.timing} />{/if}
+                — {ns.text}{#if ns.distance_atr !== null} · 진입선까지 {ns.distance_atr} ATR{/if}
+                <span class="dim">(진입 {ns.entry ?? '—'} · 무효 {ns.invalidation ?? '—'} · 손절 {ns.hard_stop ?? '—'} · 종가 {ns.close ?? '—'}{#if ns.misses !== null} · 가드에 걸린 쌍 {ns.misses}{/if})</span>
+              </p>
+            {:else}
+              <p class="dim">{ns.text}</p>
+            {/if}
+          {/if}
+          {#if dp.absent_setups.length > 0}
+            <details class="absent">
+              <summary>구조가 서지 않은 셋업 {dp.absent_setups.length} — 검출기의 첫 실패 조건</summary>
+              <ul>
+                {#each dp.absent_setups as a (a.setup)}
+                  <li><Term domain="setup" code={a.setup} /> — <span use:tip={a.detail}><Term domain="setupAbsentCause" code={a.cause} /></span></li>
+                {/each}
+              </ul>
+            </details>
+          {/if}
         {:else}
           <table class="ptab">
             <thead><tr><th>셋업</th><th>방식</th><th>진입 E</th><th>무효화 X</th><th>손절 H</th><th>패키지</th></tr></thead>
@@ -463,6 +487,27 @@
     display: grid;
     gap: 4px;
     min-width: 0;
+  }
+
+  /* 02 SB-69: 가장 가까운 셋업 한 줄 · 구조가 서지 않은 셋업 목록(접힘). */
+  .near {
+    margin: 0;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
+  }
+
+  .absent summary {
+    cursor: pointer;
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .absent ul {
+    margin: 4px 0 0;
+    padding-left: 16px;
+    font-size: var(--fs-13);
+    color: var(--ink2);
   }
 
   .ptab {
