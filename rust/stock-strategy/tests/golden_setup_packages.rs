@@ -490,20 +490,22 @@ fn every_package_pm_is_the_priority_table_s() {
     }
 }
 
-/// The STR-32 playbook versions (and PB-EVT's 1.1.0, S04 1.6.1): the runner set's check above
-/// for the versions it does not list — every row's `pm` is the compiled package's PM axis (its
+/// The STR-32 playbook versions (and PB-EVT's 1.1.0, S04 1.6.1, S06 / S09 1.2.0): the runner
+/// set's check above for the versions it does not list — every row's `pm` is the compiled package's PM axis (its
 /// `+playbook-pm.<rule>` suffix the PM rule in force), and the table's `pm_axes` states that
 /// axis with the package's canonical PM text. A stale row would rank its pair
 /// `priority_row_missing` only at run time.
 #[test]
 fn every_playbook_version_pm_is_the_priority_table_s() {
-    const PLAYBOOK_VERSIONS: [(&str, &str); 9] = [
+    const PLAYBOOK_VERSIONS: [(&str, &str); 11] = [
         ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
         ("S04_SWING_BREAKOUT", "1.6.0"),
         ("S04_SWING_BREAKOUT", "1.6.1"),
         ("S04_SWING_RETEST", "1.1.0"),
         ("S06_SWING_TREND_FOLLOW", "1.1.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.2.0"),
         ("S09_VALUE_PULLBACK_BUY", "1.1.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.2.0"),
         ("S10_WYCKOFF_SPRING", "1.1.0"),
         ("S07_EVENT_GAP_FILL", "1.1.0"),
         ("S08_EVENT_CONTINUATION", "1.1.0"),
@@ -555,6 +557,48 @@ fn every_playbook_version_pm_is_the_priority_table_s() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Re-audit 2026-10-14 (CODEMAP §9-2): a ladder profile whose T4 entry hold is `ON` holds a fire
+/// only when the entry guard reads it and its session RVOL is declared. S06 / S09 1.2.0 do and
+/// compile; the same source firing on `setup_fire` alone, or without `SESSION.ACTIVITY`, is
+/// refused on `ladder_profile_entry_hold`; 1.1.0, published before the rule, still compiles for
+/// its lots ([`stock_strategy::policy_params::ENTRY_HOLD_UNREAD_PUBLISHED`]).
+#[test]
+fn an_entry_hold_the_profile_turns_on_must_be_read_by_the_entry_guard() {
+    let context = context();
+    for id in ["S06_SWING_TREND_FOLLOW", "S09_VALUE_PULLBACK_BUY"] {
+        let source = package_source(id, "1.2.0");
+        let package = compiled_in(&source, &context);
+        assert_eq!(
+            package.frozen.ir.entry.can_trigger,
+            "setup_fire AND NOT setup_hold",
+            "{id} 1.2.0"
+        );
+        compiled_in(&package_source(id, "1.1.0"), &context);
+
+        let guard = "can_trigger = \"setup_fire AND NOT setup_hold\"";
+        assert_eq!(source.matches(guard).count(), 1, "{id}");
+        let unread = source.replace(guard, "can_trigger = \"setup_fire\"");
+        // The SESSION.ACTIVITY block left out: everything up to the next optional table.
+        let header = "[[data_contract.optional]]";
+        let mut tables: Vec<&str> = source.split(header).collect();
+        let before = tables.len();
+        tables.retain(|table| !table.contains("capability = \"SESSION.ACTIVITY\""));
+        assert_eq!(tables.len() + 1, before, "{id}: one SESSION.ACTIVITY table");
+        let undeclared = tables.join(header);
+        for (what, edited) in [("unread", unread), ("undeclared", undeclared)] {
+            match compile(&edited, &context) {
+                Err(stock_strategy::CompileError::PolicyIncompatible { axis, .. }) => {
+                    assert_eq!(axis, "ladder_profile_entry_hold", "{id} {what}");
+                }
+                other => panic!(
+                    "{id} {what}: refused on the entry hold, got {:?}",
+                    other.map(|_| "compiled")
+                ),
+            }
+        }
+    }
 }
 
 /// S04 1.4.0 is untouched by the setup registrations: compiled against the

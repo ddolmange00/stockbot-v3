@@ -247,7 +247,14 @@ fn each_mover_gets_its_deepest_stage_and_the_cause_short_of_an_entry() {
     );
     let session = date32(d(11));
     let now = kst(d(11), 20, 0);
-    let run = capture::run(&canonical, MarketId::Kr, session, &[state.clone()], now).unwrap();
+    let run = capture::run(
+        &canonical,
+        MarketId::Kr,
+        session,
+        std::slice::from_ref(&state),
+        now,
+    )
+    .unwrap();
     let rows: BTreeMap<&str, &capture::CaptureRow> = run
         .rows
         .iter()
@@ -332,7 +339,7 @@ fn a_session_without_a_runner_trace_is_not_counted_against_it() {
         &canonical,
         MarketId::Kr,
         session,
-        &[state.clone()],
+        std::slice::from_ref(&state),
         kst(d(11), 20, 0),
     )
     .unwrap();
