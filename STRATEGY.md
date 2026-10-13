@@ -418,7 +418,7 @@ Discovery 3축 = `STRUCTURAL / QUALITY / ANOMALY`. Anomaly Radar(가격·거래�
 |---|---|
 | stop 불변식 | **올릴 수만 있다**(`raise_only`), `current_stop < initial_stop` 은 PositionError [코드]. 손실 회피 목적 SL 확대 금지 |
 | 무효화 | §4-1 X 확인 이탈 → EXIT_BY_AVG · H 장중 터치 → 보호 청산 · 사건 → ⑤ |
-| 조기청산 | ① 선제손절(X 집중관찰 구간 안에서만, §4-1) · ③ 종가확정 이탈(= X 확인) · ⑤ 악재공시 즉시 전량청산(DART 화이트리스트 block 5종 = 감사거절·횡령·상폐·부도·거래정지, warn = 감자·유증 → 불타기 동결, 폴 300초, assessment 없음 = 발동 안 함; **US = SEC 8-K Item 같은 규칙**(정민님 D5 2026-10-14, 아래 표)) · ⑥ 부분 손절(M-9) **기본 OFF**. ③.42 역신호는 현행 유지(측정 대상) |
+| 조기청산 | ① 선제손절(X 집중관찰 구간 안에서만, §4-1) · ③ 종가확정 이탈(= X 확인) · ⑤ 악재공시 즉시 전량청산(DART 화이트리스트 block 5종 = 감사거절·횡령·상폐·부도·거래정지 — 합병·주식교환·주식이전·공개매수로 인한 상폐·거래정지는 `delisting_merger`: 같은 청산·신규 금지, 악재 집계에서 분리(리드 08 10-14), warn = 감자·유증 → 불타기 동결, 폴 300초, assessment 없음 = 발동 안 함; **US = SEC 8-K Item 같은 규칙**(정민님 D5 2026-10-14, 아래 표)) · ⑥ 부분 손절(M-9) **기본 OFF**. ③.42 역신호는 현행 유지(측정 대상) |
 | 물타기 | **계획 사다리(§5-2 leg 2/3) 외 금지**. 사후 판단 추가매수 0 [C Odean] |
 | attended 게이트 | 실자본 첫 ADD·첫 news 청산은 사람이 지켜보는 관측 후 무인 전환 |
 | 세션 창 | 관리 09:00~15:40 KST / US REGULAR. 장외 합성 청산 금지 |
@@ -489,7 +489,7 @@ TP1(+1R 분할 매도)·TP2(+3R 잔량 분할 매도) · time-stop(5봉 정체 �
 |---|---|---|---|
 | 4.02 | Non-Reliance on Previously Issued Financial Statements or a Related Audit Report or Completed Interim Review | 감사의견 거절·부적정 | 신규 금지(A11 90일) + 즉시 전량청산 |
 | 1.03 | Bankruptcy or Receivership | 부도·회생 | 신규 금지 + 즉시 전량청산 |
-| 3.01 | Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard; Transfer of Listing | **본문 판별**(리드 6e 10-14): 상장 기준 미달·상폐 통지·상폐 결정 = 상장폐지 / 자발적 이전·후계 발행인 = 기록만 / 판별 불가 | 상장폐지 = **신규 금지 + 즉시 전량청산**(KR 관리종목지정·상장폐지와 같음) · 이전 = 기록만 · 판별 불가 = **신규 금지만**(표지 `listing_notice_unjudged`, 청산 없음). 폴이 3.01 8-K 의 원문(primary document)을 읽어 이벤트에 `item_301`(판별·근거 문구·문서·sha256)로 싣는다; available_at = SEC 접수 시각 그대로, 한 번 판별되면 접수번호로 유지 |
+| 3.01 | Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard; Transfer of Listing | **본문 판별**(리드 6e 10-14): 상장 기준 미달 통지 `DELISTING_DEFICIENCY`·그 밖의 상폐 `DELISTING` = 상장폐지 / 합병·인수·공개매수 상폐 `DELISTING_MERGER` = `delisting_merger`(같은 청산, 악재 집계 분리) / 자발적 이전·후계 발행인 = 기록만 / 판별 불가 | 상장폐지 = **신규 금지 + 즉시 전량청산**(KR 관리종목지정·상장폐지와 같음) · 이전 = 기록만 · 판별 불가 = **신규 금지만**(표지 `listing_notice_unjudged`, 청산 없음). 폴이 3.01 8-K 의 원문(primary document)을 읽어 이벤트에 `item_301`(판별·근거 문구·문서·sha256)로 싣는다; available_at = SEC 접수 시각 그대로, 한 번 판별되면 접수번호로 유지 |
 | 3.03 | Material Modification to Rights of Security Holders | 감자·주식병합(역분할은 여기) | 불타기 동결(warn) |
 | 3.02 | Unregistered Sales of Equity Securities | 유상증자(희석) | 불타기 동결(warn) |
 | 1.01 | Entry into a Material Definitive Agreement | 단일판매·공급계약 | 촉매 양(+) |
