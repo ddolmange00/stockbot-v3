@@ -173,7 +173,10 @@ fn document_routes(lenient: bool, routes: &[(&str, &str, &str, i64)]) -> BootDoc
     let row = json!({"auth": "KEYED", "hysteresis_n": 2, "requires_resync": true});
     let mut budgets = serde_json::Map::new();
     let mut rows = serde_json::Map::new();
-    for provider in [KR_TAPE, US_TAPE] {
+    // Only the providers the routes use: a budget without a route is an orphan the registry
+    // refuses (a KR-only boot has no `KIS_WS` route).
+    let providers: BTreeSet<&str> = routes.iter().map(|(_, _, provider, _)| *provider).collect();
+    for provider in providers {
         budgets.insert(provider.to_string(), budget.clone());
         rows.insert(provider.to_string(), row.clone());
     }
