@@ -42,8 +42,9 @@
 //! # Exit — §7-1 ⑤ ([`exit_trigger`])
 //!
 //! A held lot leaves at once, whole, on a filing whose primary category is one
-//! of the five [`EXIT_CATEGORIES`] of `STRATEGY.md` §7-1c ⑤ — the block five
-//! (감사거절·횡령·상폐·부도·거래정지), whatever their grade (the legacy
+//! of the [`EXIT_CATEGORIES`] of `STRATEGY.md` §7-1c ⑤ — the block five
+//! (감사거절·횡령·상폐·부도·거래정지) and [`DELISTING_MERGER`] (the same exit for a
+//! cash-out, counted apart), whatever their grade (the legacy
 //! `require_block_grade = false`) — dated on or after the lot's entry date and
 //! usable at the decision (dated before `D`). A filing before the entry date
 //! was known when the lot was entered: a block one kept it out, a warn one was
@@ -83,8 +84,10 @@
 //! bad news), so the item number alone cannot decide it: the poll reads the 3.01 filing's text
 //! (`poll_adverse_disclosures`, "US 3.01 readings") and the event carries its reading, which the
 //! runner appends to the title as ` [3.01:<READING>]` (lead 6e 2026-10-14):
-//! [`LISTING_READING_DELISTING`] (a deficiency or delisting notice, a delisting decision) reads
-//! as `delisting` — the block and the ⑤ exit, as 관리종목지정·상장폐지 in KR;
+//! [`LISTING_READING_DEFICIENCY`] (a continued-listing deficiency or delisting notice) and
+//! [`LISTING_READING_DELISTING`] (another delisting decision) read as `delisting` — the block
+//! and the ⑤ exit, as 관리종목지정·상장폐지 in KR; [`LISTING_READING_MERGER`] (a merger's
+//! cash-out or conversion) reads as [`DELISTING_MERGER`] — the same exit, not bad news (below);
 //! [`LISTING_READING_TRANSFER`] (a voluntary transfer, no deficiency named) is recorded, nothing
 //! more; no reading (the text was not read or decided nothing) stays [`LISTING_NOTICE_UNJUDGED`]
 //! — it blocks new risk (severity [`BLOCK_THRESHOLD`]) with its cause named and never exits a
@@ -210,6 +213,27 @@ pub const LISTING_READING_DELISTING: &str = "DELISTING";
 /// recorded, no category.
 pub const LISTING_READING_TRANSFER: &str = "TRANSFER";
 
+/// A 3.01 reading of the filing's text: a continued-listing deficiency or delisting notice —
+/// read as `delisting`.
+pub const LISTING_READING_DEFICIENCY: &str = "DELISTING_DEFICIENCY";
+/// A 3.01 reading of the filing's text: the listing withdrawn on a merger, a share exchange or a
+/// tender offer — read as [`DELISTING_MERGER`].
+pub const LISTING_READING_MERGER: &str = "DELISTING_MERGER";
+
+/// A delisting or a trading halt caused by a merger, a share exchange, a share transfer or a
+/// tender offer (lead 08 2026-10-14): the holding is cashed out or converted, so it exits and
+/// blocks new risk as a delisting does — a stock about to be cash need not be held — but it is
+/// not bad news: measurement, the desk and the report count it apart from the adverse exits. KR:
+/// a `delisting` or `trading_halt` title naming one of [`MERGER_TERMS`]; US: a 3.01 read
+/// [`LISTING_READING_MERGER`].
+pub const DELISTING_MERGER: &str = "delisting_merger";
+/// [`DELISTING_MERGER`]'s severity: past [`BLOCK_THRESHOLD`], less negative than a delisting.
+pub const DELISTING_MERGER_SEVERITY: i16 = -80;
+/// The words that name a merger cause in a KR title.
+pub const MERGER_TERMS: [&str; 4] = ["합병", "주식교환", "주식이전", "공개매수"];
+/// The categories a merger cause relabels to [`DELISTING_MERGER`].
+pub const MERGER_RELABELED: [&str; 2] = ["delisting", "trading_halt"];
+
 /// The title suffix that carries a 3.01 reading (` [3.01:<READING>]`, module doc).
 pub fn listing_reading_suffix(reading: &str) -> String {
     format!(" [3.01:{reading}]")
@@ -267,10 +291,20 @@ pub fn classify_8k(text: &str) -> Option<Classification> {
         .filter_map(|item| match (item, reading) {
             // The 3.01 reading of the filing's text decides it (module doc).
             ("3.01", Some(LISTING_READING_TRANSFER)) => None,
-            ("3.01", Some(LISTING_READING_DELISTING)) => Some((
+            ("3.01", Some(LISTING_READING_DEFICIENCY)) => Some((
                 "delisting",
                 severity_of("delisting"),
                 "8-K Item 3.01 (본문: 상장 기준 미달·상폐 통지)",
+            )),
+            ("3.01", Some(LISTING_READING_DELISTING)) => Some((
+                "delisting",
+                severity_of("delisting"),
+                "8-K Item 3.01 (본문: 상장폐지)",
+            )),
+            ("3.01", Some(LISTING_READING_MERGER)) => Some((
+                DELISTING_MERGER,
+                DELISTING_MERGER_SEVERITY,
+                "8-K Item 3.01 (본문: 합병에 따른 상장폐지)",
             )),
             _ => SEC_8K_ITEMS
                 .iter()
@@ -303,14 +337,16 @@ pub const NON_REVERSIBLE: [&str; 4] =
     ["audit_rejection", "embezzlement", "delisting", "bankruptcy"];
 
 /// `STRATEGY.md` §7-1c ⑤ 악재공시 즉시 전량청산: the block five (감사거절·횡령·
-/// 상폐·부도·거래정지). 감자·유증 left the list on 2026-10-06 (51f87cd4) for
-/// [`FREEZE_CATEGORIES`].
-pub const EXIT_CATEGORIES: [&str; 5] = [
+/// 상폐·부도·거래정지) and [`DELISTING_MERGER`] — a merger's delisting or halt exits the same
+/// way, not as bad news (lead 08 2026-10-14). 감자·유증 left the list on 2026-10-06 (51f87cd4)
+/// for [`FREEZE_CATEGORIES`].
+pub const EXIT_CATEGORIES: [&str; 6] = [
     "audit_rejection",
     "embezzlement",
     "delisting",
     "bankruptcy",
     "trading_halt",
+    DELISTING_MERGER,
 ];
 
 /// `STRATEGY.md` §4-1 약화 · §7-1c "warn = 감자·유증 → 불타기 동결": a filing of
@@ -394,6 +430,15 @@ pub fn classify(title: &str) -> Classification {
             severity: 0,
             matched_keyword,
             reversed: true,
+        };
+    }
+    // A delisting or a halt a merger caused: the same exit, counted apart (DELISTING_MERGER).
+    if MERGER_RELABELED.contains(&category) && MERGER_TERMS.iter().any(|term| text.contains(term)) {
+        return Classification {
+            category: DELISTING_MERGER,
+            severity: DELISTING_MERGER_SEVERITY,
+            matched_keyword,
+            reversed: false,
         };
     }
     Classification {

@@ -7,9 +7,15 @@ listing to another exchange (no bad news — record only). The item number canno
 the poll reads the filing's primary document and states one of three readings, which the runner
 hands the kernel (`stock_strategy::disclosure`, "SEC Form 8-K"):
 
-* ``DELISTING`` — the Item 3.01 text names a deficiency (``not in compliance``, ``minimum bid
-  price``, ``hearings panel`` …) — a move to a lower tier to buy time is a deficiency too — or,
-  naming none and no transfer, a delisting (``Form 25``, ``delist``, a merger's cash-out);
+* ``DELISTING_DEFICIENCY`` — the Item 3.01 text names a deficiency (``not in compliance``,
+  ``minimum bid price``, ``hearings panel`` …) — a move to a lower tier to buy time is a deficiency
+  too: the kernel's ``delisting`` (block and exit);
+* ``DELISTING_MERGER`` — no deficiency and no transfer, a delisting (``Form 25``, ``delist``) on a
+  merger, an acquisition, a tender offer or a share exchange: the holding is cashed out or
+  converted — the kernel's ``delisting_merger``, the same exit counted apart from bad news (lead 08
+  2026-10-14);
+* ``DELISTING`` — any other delisting (a voluntary withdrawal, an exchange's removal without a
+  stated deficiency): the kernel's ``delisting``;
 * ``TRANSFER`` — no deficiency, and a transfer of the listing or a successor issuer taking it over
   (``Rule 12g-3``, a holding-company reorganisation: the shares keep trading);
 * ``UNJUDGEABLE`` — none of these, or the document could not be read: the kernel's unjudged 3.01
@@ -26,6 +32,8 @@ import html
 import re
 from typing import Any
 
+DELISTING_DEFICIENCY = "DELISTING_DEFICIENCY"
+DELISTING_MERGER = "DELISTING_MERGER"
 DELISTING = "DELISTING"
 TRANSFER = "TRANSFER"
 UNJUDGEABLE = "UNJUDGEABLE"
@@ -85,6 +93,18 @@ DELIST_TERMS = (
     "suspension of trading",
 )
 
+#: A merger's cause: the shares are cashed out or converted.
+MERGER_TERMS = (
+    "merger",
+    "acquisition",
+    "acquired by",
+    "tender offer",
+    "converted into the right to receive",
+    "share exchange",
+    "business combination",
+    "plan of arrangement",
+)
+
 _SCRIPT = re.compile(r"<(script|style)\b.*?</\1\s*>", re.I | re.S)
 _TAG = re.compile(r"<[^>]+>")
 _SPACE = re.compile(r"\s+")
@@ -136,7 +156,7 @@ def classify_listing_notice(raw: bytes) -> tuple[str, list[str]]:
     section = item_301_section(document_text(raw))
     deficiency = _hits(section, DEFICIENCY)
     if deficiency:
-        return DELISTING, deficiency[:5]
+        return DELISTING_DEFICIENCY, deficiency[:5]
     succession = _hits(section, SUCCESSION)
     if succession:
         return TRANSFER, succession[:5]
@@ -145,6 +165,9 @@ def classify_listing_notice(raw: bytes) -> tuple[str, list[str]]:
         return TRANSFER, transfer[:5]
     delist = _hits(section, DELIST_TERMS)
     if delist:
+        merger = _hits(section, MERGER_TERMS)
+        if merger:
+            return DELISTING_MERGER, (delist + merger)[:5]
         return DELISTING, delist[:5]
     return UNJUDGEABLE, []
 
@@ -166,6 +189,8 @@ def reading(raw: bytes | None, document: str, *, why: str | None = None) -> dict
 
 __all__ = [
     "DELISTING",
+    "DELISTING_DEFICIENCY",
+    "DELISTING_MERGER",
     "TRANSFER",
     "UNJUDGEABLE",
     "classify_listing_notice",

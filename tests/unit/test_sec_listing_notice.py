@@ -14,7 +14,10 @@ rendered HTML), each a 3.01 found through EDGAR full-text search:
 * `merger_faro` — …/917491/000119312525161621/d97014d8k.htm (cash merger closed, Form 25)
 * `merger_tourmaline` — …/1827506/000110465925102971/tm2529486d1_8k.htm (cash merger; the 3.01 refers to Item 2.01)
 * `holdco_blackrock` — …/1364742/000119312524229654/d856279d8k.htm (Old BlackRock withdrawn from the NYSE by Form 25
-  in the holding-company merger: the old security is delisted; its conversion is a corporate action)
+  in the holding-company merger: the old security is delisted and converted — a merger delisting, not bad news)
+
+The three delistings the kernel tells apart (lead 08 2026-10-14): a deficiency notice and another delisting read as
+`delisting`; a merger's (cash-out or conversion) as `delisting_merger` — the same exit, counted apart from bad news.
 """
 
 from __future__ import annotations
@@ -38,14 +41,14 @@ def doc(name: str) -> bytes:
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
-        ("deficiency_jupiter", notice.DELISTING),
-        ("deficiency_applied_dna", notice.DELISTING),
-        ("tier_igm", notice.DELISTING),
+        ("deficiency_jupiter", notice.DELISTING_DEFICIENCY),
+        ("deficiency_applied_dna", notice.DELISTING_DEFICIENCY),
+        ("tier_igm", notice.DELISTING_DEFICIENCY),
         ("transfer_walmart", notice.TRANSFER),
         ("transfer_lumen", notice.TRANSFER),
-        ("merger_faro", notice.DELISTING),
-        ("merger_tourmaline", notice.DELISTING),
-        ("holdco_blackrock", notice.DELISTING),
+        ("merger_faro", notice.DELISTING_MERGER),
+        ("merger_tourmaline", notice.DELISTING_MERGER),
+        ("holdco_blackrock", notice.DELISTING_MERGER),
     ],
 )
 def test_a_stored_3_01_filing_reads_as_its_event(name: str, expected: str) -> None:
@@ -94,14 +97,14 @@ def test_the_poll_reads_each_3_01_once_and_never_downgrades_a_kept_reading(tmp_p
     readings: dict = {}
     ledger = job.CallLedger(tmp_path / "ledger.json", 100)
     notes = job.read_listing_notices(rows, cik=1679628, fetch=fetch, ledger=ledger, readings=readings)
-    assert notes == ["0001-26-000001: 3.01 DELISTING"]
+    assert notes == ["0001-26-000001: 3.01 DELISTING_DEFICIENCY"]
     assert calls == [(1679628, "0001-26-000001", "notice.htm")]
     payload = json.loads(rows[0]["payload_json"])
-    assert payload["item_301"]["class"] == notice.DELISTING
+    assert payload["item_301"]["class"] == notice.DELISTING_DEFICIENCY
     assert payload["item_301"]["document"] == "notice.htm"
     assert rows[0]["payload_sha256"] == hashlib.sha256(rows[0]["payload_json"].encode()).hexdigest()
     assert "item_301" not in json.loads(rows[1]["payload_json"]), "another item is untouched"
-    assert readings["0001-26-000001"]["class"] == notice.DELISTING
+    assert readings["0001-26-000001"]["class"] == notice.DELISTING_DEFICIENCY
 
     # The next poll: a failing read would downgrade it — the kept reading is reused, nothing fetched.
     again = [row("0001-26-000001", "8-K:3.01,9.01", "notice.htm")]
@@ -118,3 +121,10 @@ def test_the_poll_reads_each_3_01_once_and_never_downgrades_a_kept_reading(tmp_p
     item = json.loads(other[0]["payload_json"])["item_301"]
     assert item == {"class": notice.UNJUDGEABLE, "document": "late.htm", "why": "SEC HTTP 503"}
     assert "0001-26-000003" not in readings
+
+
+def test_a_delisting_without_a_merger_or_a_deficiency_is_a_plain_delisting() -> None:
+    going_dark = (b"<p>Item 3.01 Notice of Delisting.</p><p>" + b"x " * 200
+                  + b"The Board approved the voluntary withdrawal of the common stock; the Company will file a "
+                    b"Form 25 to delist the shares from Nasdaq and a Form 15 to deregister them.</p>")
+    assert notice.classify_listing_notice(going_dark)[0] == notice.DELISTING

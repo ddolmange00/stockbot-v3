@@ -24,10 +24,10 @@ use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::{Disclosure, block_category};
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
 use stock_strategy::disclosure::{
-    EXIT_CATEGORIES, EntryGate, ExitTrigger, FREEZE_CATEGORIES, FreezeTrigger,
-    LISTING_READING_DELISTING, PolledFiling, SEC_8K_ITEMS, classify, classify_8k, entry_gate,
-    entry_gate_polled, exit_trigger, exit_trigger_polled, freeze_trigger, freeze_trigger_polled,
-    listing_reading_suffix,
+    DELISTING_MERGER, EXIT_CATEGORIES, EntryGate, ExitTrigger, FREEZE_CATEGORIES, FreezeTrigger,
+    LISTING_READING_DELISTING, MERGER_RELABELED, MERGER_TERMS, PolledFiling, SEC_8K_ITEMS,
+    classify, classify_8k, entry_gate, entry_gate_polled, exit_trigger, exit_trigger_polled,
+    freeze_trigger, freeze_trigger_polled, listing_reading_suffix,
 };
 
 const FIXTURE: &str = include_str!("fixtures/disclosure_parity.json");
@@ -113,8 +113,20 @@ fn monday() -> DecisionDay {
 fn every_title_classifies_as_the_legacy_does() {
     let parity = parity();
     assert!(parity.titles.len() >= 500, "the fixture holds its titles");
+    let mut relabeled = 0;
     for row in &parity.titles {
         let c = classify(&row.title);
+        // The one departure (lead 08 2026-10-14): a delisting or a halt a merger caused is
+        // DELISTING_MERGER — the same exit and block, counted apart from bad news.
+        if MERGER_RELABELED.contains(&row.category.as_str())
+            && !row.reversed
+            && MERGER_TERMS.iter().any(|term| row.title.contains(term))
+        {
+            assert_eq!(c.category, DELISTING_MERGER, "{:?}", row.title);
+            assert!(c.exits() && c.blocks_entry(), "{:?}", row.title);
+            relabeled += 1;
+            continue;
+        }
         let got = (
             c.category,
             c.severity,
@@ -139,6 +151,8 @@ fn every_title_classifies_as_the_legacy_does() {
             row.title
         );
     }
+    // The fixture's SPAC merger halt (주권매매거래정지 (SPAC 합병(예비심사청구대상))).
+    assert_eq!(relabeled, 1);
 }
 
 /// The exit list is the fixture's seven less the warn two — the block five of
@@ -148,7 +162,12 @@ fn every_title_classifies_as_the_legacy_does() {
 #[test]
 fn the_exit_list_is_the_block_five_of_the_canon_seven() {
     let parity = parity();
-    let mut five: Vec<&str> = EXIT_CATEGORIES.to_vec();
+    // The canon's five; DELISTING_MERGER (2026-10-14) exits too, a relabel of two of them.
+    let mut five: Vec<&str> = EXIT_CATEGORIES
+        .iter()
+        .copied()
+        .filter(|category| *category != DELISTING_MERGER)
+        .collect();
     five.sort_unstable();
     let seven_less_warn: Vec<&str> = parity
         .canon_exit
@@ -629,6 +648,21 @@ fn an_8k_reads_as_the_kr_category_of_its_event() {
         (
             "8-K:3.01,9.01 [3.01:DELISTING]",
             "delisting",
+            true,
+            true,
+            false,
+        ),
+        (
+            "8-K:3.01,9.01 [3.01:DELISTING_DEFICIENCY]",
+            "delisting",
+            true,
+            true,
+            false,
+        ),
+        // A merger's delisting: the same block and exit, its own category (lead 08 2026-10-14).
+        (
+            "8-K:2.01,3.01,3.03 [3.01:DELISTING_MERGER]",
+            "delisting_merger",
             true,
             true,
             false,

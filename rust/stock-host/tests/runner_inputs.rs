@@ -1108,9 +1108,20 @@ fn an_8k_3_01_title_carries_the_reading_of_its_text() {
     use stock_host::composition::runner_inputs::sec_title;
     use stock_strategy::disclosure::classify;
     let payload = |class: &str| json!({"form": "8-K", "item_301": {"class": class}}).to_string();
-    let delisting = sec_title("8-K:3.01,9.01", &payload("DELISTING"));
-    assert_eq!(delisting, "8-K:3.01,9.01 [3.01:DELISTING]");
+    let delisting = sec_title("8-K:3.01,9.01", &payload("DELISTING_DEFICIENCY"));
+    assert_eq!(delisting, "8-K:3.01,9.01 [3.01:DELISTING_DEFICIENCY]");
     assert_eq!(classify(&delisting).category, "delisting");
+    // A merger's delisting: the same exit, counted apart (lead 08 2026-10-14).
+    let merger = classify(&sec_title(
+        "8-K:2.01,3.01,3.03",
+        &payload("DELISTING_MERGER"),
+    ));
+    assert_eq!(merger.category, "delisting_merger");
+    assert!(merger.exits() && merger.blocks_entry());
+    assert_eq!(
+        classify(&sec_title("8-K:3.01", &payload("DELISTING"))).category,
+        "delisting"
+    );
     assert_eq!(
         classify(&sec_title("8-K:3.01,9.01", &payload("TRANSFER"))).category,
         "neutral"
