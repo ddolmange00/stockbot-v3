@@ -2794,6 +2794,82 @@ fn clock_json(snapshot: Option<&Value>) -> Value {
     })
 }
 
+/// Why each blank cell of a `services[]` row of [`system`] is blank: what the supervisor's
+/// record of the child (`supervisor::health::ChildMeta`) and the child's own snapshot
+/// (`service::Snapshot`) leave out. `running` / `started` = the supervisor's word on the
+/// process; without a snapshot the row's own reason covers the snapshot's cells.
+fn reason_service(row: &mut Value, running: bool, started: bool, has_snapshot: bool) {
+    if let Some(supervisor) = row.get_mut("supervisor") {
+        blank::reason_nulls(supervisor, |key| match key {
+            "pid" | "started_at" => {
+                blank::not_applicable("감독기가 아직 이 자식 프로세스를 띄우지 않음")
+            }
+            "last_snapshot_at" => {
+                blank::not_ready("자식이 아직 스냅샷을 내지 않음", None, None, "")
+            }
+            "exit_code" if running => blank::not_applicable("실행 중 — 종료 코드 없음"),
+            "exit_code" if !started => blank::not_applicable(
+                "감독기가 아직 이 자식 프로세스를 띄우지 않음 — 종료 코드 없음",
+            ),
+            "exit_code" => blank::unjudgeable(
+                "자식이 멈췄으나 감독기가 종료 코드를 받지 못함",
+                "health/<service>.json supervisor.exit_code",
+                "값 없음",
+            ),
+            "fault" => {
+                blank::not_applicable("감독기가 이 자식을 실패로 보지 않음 — 실패 사유 없음")
+            }
+            "observed_at" => instant_blank("health/<service>.json supervisor.observed_at_ns"),
+            _ => column_blank(key, "health/<service>.json supervisor"),
+        });
+    }
+    if let Some(clock) = row.get_mut("clock").filter(|clock| clock.is_object()) {
+        let unmeasured = clock["status"] == "UNKNOWN";
+        blank::reason_nulls(clock, |key| match key {
+            "sync_fault" if unmeasured => blank::not_ready(
+                "외부 시각 측정을 아직 받지 못함(UNKNOWN) — 측정 실패 코드 없음",
+                None,
+                None,
+                "",
+            ),
+            "sync_fault" => {
+                blank::not_applicable("마지막 외부 시각 측정이 실패하지 않음 — 실패 코드 없음")
+            }
+            _ => column_blank(key, "health/<service>.json snapshot.clock"),
+        });
+    }
+    if let Some(Value::Array(missing)) = row.get_mut("missing") {
+        for item in missing.iter_mut() {
+            let refuted = item["reason"] == "REFUTED";
+            blank::reason_nulls(item, |key| match key {
+                "evidence" if refuted => blank::unjudgeable(
+                    "반박(REFUTED) 진술에 근거가 실리지 않음",
+                    "health/<service>.json snapshot.missing[].evidence",
+                    "근거 없음",
+                ),
+                "evidence" => blank::not_applicable(
+                    "이 조건을 아직 아무 진술자도 진술하지 않음(NO_STATEMENT) — 반박 근거 없음",
+                ),
+                _ => column_blank(key, "health/<service>.json snapshot.missing[]"),
+            });
+        }
+    }
+    if !has_snapshot {
+        return;
+    }
+    blank::reason_nulls(row, |key| match key {
+        "fault" => blank::not_applicable("자식 서비스가 이상(fault)을 보고하지 않음"),
+        "release_identity" => blank::not_applicable(
+            "배포 어댑터가 이 프로세스에 릴리스 묶음을 지정하지 않음(select_release 없음) — 릴리스 식별 없음",
+        ),
+        _ => blank::unjudgeable(
+            format!("자식 스냅샷에 {key} 칸 없음 — 이 칸을 싣기 전 빌드"),
+            "health/<service>.json snapshot",
+            "키 없음",
+        ),
+    });
+}
+
 /// `ui.runtime_health.v1`.
 pub fn system(read: &RuntimeRead) -> ModelOutput {
     let now_ns = read.now_ns();
@@ -2824,21 +2900,29 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
             _ => None,
         };
         supervisors.push(match &deployment.health.stockctl {
-            Doc::Loaded(doc, _) => json!({
-                "state_dir": dir,
-                "status": if supervisor_stale.is_some() { "STALE" } else { "OK" },
-                "phase": doc.phase.code(),
-                "pid": doc.pid,
-                "started_at": at_ns(doc.started_at_ns),
-                "observed_at": at_ns(doc.observed_at_ns),
-                "health_stale_after_ms": doc.health_stale_after_ms,
-                "legacy_daemon_detected": doc.legacy_daemon_detected,
-                "legacy_autostart_detected": doc.legacy_autostart_detected,
-                "legacy_scan_incomplete": doc.legacy_scan_incomplete,
-                "services": doc.services,
-                "fault": doc.fault,
-                "blank_reason": supervisor_stale,
-            }),
+            Doc::Loaded(doc, _) => {
+                let mut row = json!({
+                    "state_dir": dir,
+                    "status": if supervisor_stale.is_some() { "STALE" } else { "OK" },
+                    "phase": doc.phase.code(),
+                    "pid": doc.pid,
+                    "started_at": at_ns(doc.started_at_ns),
+                    "observed_at": at_ns(doc.observed_at_ns),
+                    "health_stale_after_ms": doc.health_stale_after_ms,
+                    "legacy_daemon_detected": doc.legacy_daemon_detected,
+                    "legacy_autostart_detected": doc.legacy_autostart_detected,
+                    "legacy_scan_incomplete": doc.legacy_scan_incomplete,
+                    "services": doc.services,
+                    "fault": doc.fault,
+                    "blank_reason": supervisor_stale,
+                });
+                blank::reason_nulls(&mut row, |key| match key {
+                    "fault" => blank::not_applicable("감독기 실패 없음 — 실패 사유 없음"),
+                    "started_at" | "observed_at" => instant_blank("health/stockctl.json"),
+                    _ => column_blank(key, "health/stockctl.json"),
+                });
+                row
+            }
             other => {
                 let (status, reason) = doc_status(other);
                 json!({"state_dir": dir, "status": status.code(), "phase": null, "pid": null, "started_at": null,
@@ -2863,7 +2947,7 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                     if snapshot.is_none() {
                         reasons.push("자식이 아직 스냅샷을 내지 않음".to_string());
                     }
-                    json!({
+                    let mut row = json!({
                         "state_dir": dir,
                         "service": child.service,
                         "file": stem,
@@ -2893,7 +2977,9 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                         "unacked_frames": get("unacked_frames"),
                         "clock": clock_json(snapshot),
                         "blank_reason": join(&reasons),
-                    })
+                    });
+                    reason_service(&mut row, meta.running, meta.pid.is_some(), snapshot.is_some());
+                    row
                 }
                 other => {
                     let (status, reason) = doc_status(other);

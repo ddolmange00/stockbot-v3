@@ -930,7 +930,9 @@ fn golden_runner_models_for_both_markets() {
     model_golden("runtime_account_us", &account_us, &state);
     reasoned("runtime_account_kr", &account_kr.data);
     reasoned("runtime_account_us", &account_us.data);
-    model_golden("runtime_health", &runtime::system(&read), &state);
+    let health = runtime::system(&read);
+    model_golden("runtime_health", &health, &state);
+    reasoned("runtime_health", &health.data);
     let safety_runner = normalized(&runtime::runner_block(&read), &state);
     golden("safety_runner_rust", &safety_runner);
     reasoned("safety_runner_rust", &safety_runner);
