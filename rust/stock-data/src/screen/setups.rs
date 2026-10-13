@@ -812,6 +812,40 @@ struct Ctx {
     /// The judged bar's low (rule `.7`: a low at or under `H` invalidated the setup that day).
     l: f64,
     atr: f64,
+    /// The pairs whose structure stood but a guard of [`Ctx::hit`] dropped ([`scan_misses`]).
+    misses: std::cell::RefCell<Vec<SetupMiss>>,
+}
+
+/// A pair whose structure stood on the judged bar but [`Ctx::hit`] dropped it — the desk's
+/// "nearest setup and the condition it missed" (SB-69, 정민님 2026-10-13 04:1x ③): its levels
+/// and which guard dropped it ([`SetupMiss::reason`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetupMiss {
+    /// Setup code.
+    pub setup: &'static str,
+    /// Its timing.
+    pub timing: Timing,
+    /// Entry line, invalidation line and hard stop it would have had.
+    pub entry: f64,
+    /// Invalidation line.
+    pub invalidation: f64,
+    /// Hard stop `X − H_ATR × ATR`.
+    pub hard_stop: f64,
+    /// Close and ATR(14) of the judged bar.
+    pub close: f64,
+    /// ATR(14) at the judged bar.
+    pub atr: f64,
+    /// `CLOSE_BELOW_X` (a close under `X` less the buffer), `LOW_AT_H` (the judged bar's low
+    /// reached the hard stop, rule `.7`) or `BEYOND_CHASE_CAP` (a breakout line left behind
+    /// beyond the setup's chase cap).
+    pub reason: &'static str,
+}
+
+impl SetupMiss {
+    /// `(close − entry) / ATR`, signed: how far the judged close is from the entry line.
+    pub fn distance_atr(&self) -> f64 {
+        (self.close - self.entry) / self.atr
+    }
 }
 
 impl Ctx {
@@ -838,7 +872,22 @@ impl Ctx {
         // Already invalidated on the judged bar: not a candidate — a close under `X`, or a low
         // that reached the hard stop (rule `.7`, review A A1-1: `setup_entry` never looks back
         // at the judged bar, and STRATEGY §4-1 has `H` touched before the entry void the setup).
-        if self.c < invalidation * (1.0 - X_BUFFER) || self.l <= hard_stop {
+        let miss = |reason: &'static str| SetupMiss {
+            setup,
+            timing,
+            entry,
+            invalidation,
+            hard_stop,
+            close: self.c,
+            atr: self.atr,
+            reason,
+        };
+        if self.c < invalidation * (1.0 - X_BUFFER) {
+            self.misses.borrow_mut().push(miss("CLOSE_BELOW_X"));
+            return None;
+        }
+        if self.l <= hard_stop {
+            self.misses.borrow_mut().push(miss("LOW_AT_H"));
             return None;
         }
         let reach = within_reach(setup, timing, entry, invalidation, self.c, self.atr);
@@ -849,6 +898,7 @@ impl Ctx {
         if matches!(timing, Timing::LineCross | Timing::OpenRange)
             && chase_cap(setup).is_some_and(|cap| self.c > entry * (1.0 + cap))
         {
+            self.misses.borrow_mut().push(miss("BEYOND_CHASE_CAP"));
             return None;
         }
         Some(SetupHit {
@@ -884,6 +934,13 @@ impl Sink for Hits {
 }
 
 struct WithGeometry(Vec<GeometryHit>);
+
+/// A sink that keeps nothing ([`scan_misses`] reads the misses alone).
+struct Discard;
+
+impl Sink for Discard {
+    fn emit(&mut self, _: Option<SetupHit>, _: impl FnOnce(&SetupHit) -> SetupGeometry) {}
+}
 
 impl Sink for WithGeometry {
     fn emit(&mut self, hit: Option<SetupHit>, geometry: impl FnOnce(&SetupHit) -> SetupGeometry) {
@@ -1011,6 +1068,13 @@ pub fn scan(bars: &[Bar], days: &[i32], money_floor: Option<f64>) -> Vec<SetupHi
     sink.0
 }
 
+/// The pairs whose structure stood on the last bar but a guard dropped ([`SetupMiss`]), in the
+/// judge's order — what [`scan`] judged and did not emit. Empty when the judge read nothing
+/// (fewer than 60 bars, no ATR) or every structure that stood became a hit.
+pub fn scan_misses(bars: &[Bar], days: &[i32], money_floor: Option<f64>) -> Vec<SetupMiss> {
+    judge(bars, days, money_floor, &mut Discard)
+}
+
 /// [`scan`]'s hits, in its order, each with the geometry it was judged on (STR-31 §6).
 ///
 /// Known limits (v1, accepted 2026-10-11):
@@ -1067,19 +1131,27 @@ pub fn scan_with_geometry(
 }
 
 /// The judge behind [`scan`] and [`scan_with_geometry`]: every setup holding on the last bar.
-fn judge<K: Sink>(bars: &[Bar], days: &[i32], money_floor: Option<f64>, sink: &mut K) {
+fn judge<K: Sink>(
+    bars: &[Bar],
+    days: &[i32],
+    money_floor: Option<f64>,
+    sink: &mut K,
+) -> Vec<SetupMiss> {
     if bars.len() < 60 || days.len() != bars.len() {
-        return;
+        return Vec::new();
     }
     let ohlcv = pyf::ohlcv_of(bars);
     let s = S { b: &ohlcv };
     let t = s.n() - 1;
-    let Some(atr) = s.atr(t) else { return };
+    let Some(atr) = s.atr(t) else {
+        return Vec::new();
+    };
     let ctx = Ctx {
         t,
         c: s.c(t),
         l: s.l(t),
         atr,
+        misses: std::cell::RefCell::new(Vec::new()),
     };
     // The zones the zone setups, the base lows (A1, A3 flat, A4) and C6 read (STR-24), nearest
     // support first.
@@ -1887,6 +1959,7 @@ fn judge<K: Sink>(bars: &[Bar], days: &[i32], money_floor: Option<f64>, sink: &m
             |h| zone_geometry(h, z, below, t),
         );
     }
+    ctx.misses.into_inner()
 }
 
 /// The base low of A1, A3 flat and A4 (the design's "base low", read through STRATEGY §4-1's S04
@@ -2520,6 +2593,7 @@ mod tests {
                 c: 80.5,
                 l,
                 atr: 4.0,
+                misses: std::cell::RefCell::new(Vec::new()),
             }
             .hit(
                 "A5_HIGH_TIGHT_FLAG",
@@ -2534,6 +2608,55 @@ mod tests {
         assert!(hit(77.0).is_none(), "the low went through H 78");
         assert!(hit(78.0).is_none(), "touching H is reaching it");
         assert!(hit(78.5).is_some(), "over H: a setup");
+    }
+
+    /// SB-69: a structure a guard drops is recorded with the guard (`scan_misses`), its levels
+    /// and how far the close is from the entry in ATR — a low at `H`, a close under `X`, a
+    /// breakout line left beyond its chase cap.
+    #[test]
+    fn a_dropped_structure_is_recorded_as_a_miss_with_its_guard() {
+        let ctx = |c: f64, l: f64| Ctx {
+            t: 0,
+            c,
+            l,
+            atr: 4.0,
+            misses: std::cell::RefCell::new(Vec::new()),
+        };
+        let at = |ctx: &Ctx, timing: Timing| {
+            ctx.hit(
+                "A5_HIGH_TIGHT_FLAG",
+                Archetype::Breakout,
+                "S04",
+                timing,
+                82.0,
+                80.0,
+                false,
+            )
+        };
+        let low = ctx(80.5, 77.0);
+        assert!(at(&low, Timing::LimitAtLine).is_none());
+        let under = ctx(79.0, 78.5);
+        assert!(at(&under, Timing::LimitAtLine).is_none());
+        let chased = ctx(90.0, 89.0);
+        assert!(at(&chased, Timing::LineCross).is_none());
+        let fine = ctx(81.0, 80.5);
+        assert!(at(&fine, Timing::LimitAtLine).is_some());
+        let reasons = |ctx: Ctx| -> Vec<&'static str> {
+            ctx.misses
+                .into_inner()
+                .iter()
+                .map(|miss| miss.reason)
+                .collect()
+        };
+        assert_eq!(reasons(low), ["LOW_AT_H"]);
+        assert_eq!(reasons(under), ["CLOSE_BELOW_X"]);
+        assert_eq!(reasons(chased), ["BEYOND_CHASE_CAP"]);
+        assert!(reasons(fine).is_empty(), "a hit is no miss");
+        let miss = ctx(79.0, 78.5);
+        let _ = at(&miss, Timing::LimitAtLine);
+        let recorded = miss.misses.into_inner();
+        assert_eq!(recorded[0].distance_atr(), (79.0 - 82.0) / 4.0);
+        assert_eq!(recorded[0].hard_stop, 80.0 - H_ATR * 4.0);
     }
 
     /// Rule `.7` (review A A1-3): a gentle rise with no 4 % pullback has no swing low in the

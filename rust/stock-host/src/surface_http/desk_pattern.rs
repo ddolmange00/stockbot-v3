@@ -32,7 +32,12 @@
 //! Every pair is answered, in the kernel's order (no ranking is made here). A pair without a
 //! scenario says why: `UNSUPPORTED_PLAYBOOK` (a `PB-EVT` pair — V1 only), `NO_V2_PACKAGE_FOR_PAIR`,
 //! or the factory's refusal (`STOP_TOO_WIDE`, …). No pair at all is `NO_SETUP_MATCH` with the
-//! count judged; no verdict is the scan's cause (`D1_HISTORY_SHORT:n`, `NO_LAKE_D1`, …).
+//! count judged, and `nearest_setup` (SB-69, 정민님 2026-10-13 04:1x ③): of the pairs whose
+//! structure stood on the judged bar but a guard dropped (`setups::scan_misses` — a close under
+//! `X`, a low at `H`, a breakout line beyond its chase cap), the one whose close is nearest its
+//! entry line in ATR, with the condition it missed; none stood = `NO_STRUCTURE` (no base, box,
+//! pivot or zone of any pair formed by the judged bar). No verdict is the scan's cause
+//! (`D1_HISTORY_SHORT:n`, `NO_LAKE_D1`, …).
 //!
 //! # Priority
 //!
@@ -56,7 +61,7 @@ use super::analysis::chart::setups::LastBarScan;
 use super::scenario::ScenarioPackage;
 
 /// Rule version of this block (bump on any change of a step).
-pub const DESK_PATTERN_RULE: &str = "desk-pattern.2026-10-13.2";
+pub const DESK_PATTERN_RULE: &str = "desk-pattern.2026-10-13.3";
 /// The block's source: the instrument's own pattern, not a runner candidate.
 pub const DESK_PATTERN: &str = "DESK_PATTERN";
 /// The levels the block reads (module doc).
@@ -127,6 +132,41 @@ fn fact_price(value: f64) -> Option<Fixed> {
     (raw.is_finite() && raw.abs() < 9.0e18)
         .then(|| Fixed::new(raw as i64, 6).ok())
         .flatten()
+}
+
+/// The `nearest_setup` of a judged bar without a pair (module doc): the miss whose close is
+/// nearest its entry line in ATR, with the guard that dropped it, or `NO_STRUCTURE`.
+fn nearest_setup(misses: &[stock_data::screen::setups::SetupMiss]) -> Value {
+    let Some(miss) = misses
+        .iter()
+        .filter(|miss| miss.atr.is_finite() && miss.atr > 0.0)
+        .min_by(|a, b| a.distance_atr().abs().total_cmp(&b.distance_atr().abs()))
+    else {
+        return json!({
+            "code": "NO_STRUCTURE",
+            "text": "판정 봉까지 어느 쌍의 구조(베이스·박스·피벗·존)도 서지 않음",
+        });
+    };
+    let missed = match miss.reason {
+        "CLOSE_BELOW_X" => "종가가 무효선 X 아래 — 구조가 깨짐",
+        "LOW_AT_H" => "판정 봉 저가가 손절선 H 에 닿음 — 그날 셋업이 무효",
+        "BEYOND_CHASE_CAP" => "돌파선을 추격 상한 넘게 지나감 — 진입선이 이미 뒤에 있음",
+        _ => "판정 가드에 걸림",
+    };
+    let round = |value: f64| (value * 100.0).round() / 100.0;
+    json!({
+        "code": "NEAREST_MISS",
+        "setup": miss.setup,
+        "timing": miss.timing.code(),
+        "missed": miss.reason,
+        "text": missed,
+        "distance_atr": round(miss.distance_atr()),
+        "entry": round(miss.entry),
+        "invalidation": round(miss.invalidation),
+        "hard_stop": round(miss.hard_stop),
+        "close": round(miss.close),
+        "misses": misses.len(),
+    })
 }
 
 fn cause(code: &str, number: i64, text: impl Into<String>) -> Value {
@@ -235,6 +275,11 @@ pub(crate) fn desk_patterns(
                 SETUP_TIMINGS.len()
             )
         )]);
+        block["nearest_setup"] = nearest_setup(&stock_data::screen::setups::scan_misses(
+            &scan.bars,
+            &scan.days,
+            stock_analysis::scan_setups::setup_money_floor(market.code()),
+        ));
         return block;
     }
     let mut scenarios = Vec::new();
@@ -552,5 +597,32 @@ mod tests {
         assert_eq!(block["status"], "RUNNER_FIRST");
         let computed = block_for(false, || json!({"status": "NONE"}));
         assert_eq!(computed["status"], "NONE");
+    }
+
+    /// SB-69: no pair on the judged bar names the miss nearest its entry in ATR, with the
+    /// guard it missed; none stood is `NO_STRUCTURE`.
+    #[test]
+    fn the_nearest_miss_names_its_setup_and_the_condition_it_missed() {
+        use stock_data::screen::setups::{SetupMiss, Timing};
+        let miss = |setup: &'static str, close: f64, reason: &'static str| SetupMiss {
+            setup,
+            timing: Timing::LineCross,
+            entry: 100.0,
+            invalidation: 95.0,
+            hard_stop: 93.0,
+            close,
+            atr: 4.0,
+            reason,
+        };
+        let block = super::nearest_setup(&[
+            miss("A2_BOX_BREAKOUT", 112.0, "BEYOND_CHASE_CAP"),
+            miss("A3_VCP", 94.0, "CLOSE_BELOW_X"),
+        ]);
+        assert_eq!(block["code"], "NEAREST_MISS");
+        assert_eq!(block["setup"], "A3_VCP");
+        assert_eq!(block["missed"], "CLOSE_BELOW_X");
+        assert_eq!(block["distance_atr"], -1.5);
+        assert_eq!(block["misses"], 2);
+        assert_eq!(super::nearest_setup(&[])["code"], "NO_STRUCTURE");
     }
 }
