@@ -667,7 +667,9 @@ def main(
             partition = ingest_bars.bars_partition(market, TIMEFRAME, day.isoformat())
         try:
             current = stockcore.lake_current_generation(str(lake_root), dataset, partition)
-            snapshot = ingest_bars.snapshot_for_commit(
+            # One Rust call: the merged day partition (~600k KR rows) never becomes Python dicts
+            # (`ingest_bars.commit_snapshot`, lead 46 2026-10-13).
+            snapshot = ingest_bars.commit_snapshot(
                 lake_root,
                 market,
                 TIMEFRAME,
@@ -676,24 +678,15 @@ def main(
                 [f"{ingest_bars.ID_SCHEME_MARKER_PREFIX}{ingest_bars.ID_SCHEME_RAW}", *lineage],
                 current,
                 id_scheme=ingest_bars.ID_SCHEME_RAW,
+                writer_id=WRITER_ID,
                 statuses=statuses,
                 extra_markers=[marker],
                 extended=extended,
             )
-            if snapshot.expected_prev is None:
+            if snapshot.commit is None:
                 results.append(finish(day, extended, exit_code=EXIT_OK, generation=current, **common))
                 return True
-            summary = stockcore.lake_commit_bars(
-                str(lake_root),
-                market,
-                TIMEFRAME,
-                day.isoformat(),
-                snapshot.rows,
-                writer_id=WRITER_ID,
-                source_revisions=snapshot.source_revisions,
-                expected_prev=snapshot.expected_prev,
-                extended=extended,
-            )
+            summary = snapshot.commit
         except (BarConflictError, ValueError, RuntimeError) as exc:
             results.append(finish(day, extended, exit_code=EXIT_LAKE, error=f"커밋 거부: {exc}", **common))
             return False
