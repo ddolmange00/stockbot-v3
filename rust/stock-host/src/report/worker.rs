@@ -30,7 +30,7 @@ use super::config::{ReportConfig, worst_case_usd};
 use super::engine::{
     Engine, EngineError, estimate_input_tokens, first_turn, load_key, rewrite_turns,
 };
-use super::prompt::{Failure, PROMPT_REVISION, rewrite_instruction};
+use super::prompt::{Failure, report_revision, rewrite_instruction};
 use super::queue::{self, Outcome, Request, State, UsageRow, WorkerRow};
 
 /// The worker's arguments.
@@ -221,7 +221,7 @@ async fn process(
         &request.symbol,
         &bundle.bundle_id,
         &config.engine.model,
-        PROMPT_REVISION,
+        &report_revision(&config.engine.effort),
     ) {
         return Outcome::Done {
             report_id: row.report_id,
@@ -238,11 +238,16 @@ async fn process(
             return failed(e.code, e.detail);
         }
     };
-    let prices = match config.model_prices() {
-        Ok(prices) => prices,
-        Err(why) => return failed("REPORT_ENGINE_NOT_CONFIGURED", why),
-    };
-    let engine = match Engine::new(&config.engine, &config.engine.endpoint, key, shape, prices) {
+    if let Err(why) = config.model_prices() {
+        return failed("REPORT_ENGINE_NOT_CONFIGURED", why);
+    }
+    let engine = match Engine::new(
+        &config.engine,
+        &config.engine.endpoint,
+        key,
+        shape,
+        config.prices.clone(),
+    ) {
         Ok(engine) => engine,
         Err(e) => return failed(e.code, e.detail),
     };
@@ -328,7 +333,12 @@ fn ledger(
             request_id: request.request_id.clone(),
             day_kst: queue::day_kst(at),
             at_us: at,
-            model: model.to_owned(),
+            // The model that served (a server-side fallback's), else the one asked.
+            model: if usage.model.is_empty() {
+                model.to_owned()
+            } else {
+                usage.model.clone()
+            },
             purpose: purpose.to_owned(),
             http_status: status,
             outcome,
@@ -337,6 +347,8 @@ fn ledger(
             cache_creation_input_tokens: usage.cache_creation_input_tokens,
             cache_read_input_tokens: usage.cache_read_input_tokens,
             cost_usd: usage.cost_usd,
+            fallback_from: usage.fallback_from.clone(),
+            cost_note: usage.cost_note.clone(),
             price_revision: price_revision.to_owned(),
         },
     );
@@ -455,9 +467,24 @@ pub async fn write_report(
                     merge(&mut sentences, rewrite.sentences, &registry);
                 }
             }
+            // A failed rewrite that was charged still counts in the report's cost.
+            if let Err(EngineError {
+                usage: Some(charged),
+                ..
+            }) = &second
+            {
+                usage.calls.push((**charged).clone());
+                usage.cost_usd += charged.cost_usd;
+            }
         }
     }
-    Ok(assemble(bundle, sentences, usage, engine.model()))
+    Ok(assemble(
+        bundle,
+        sentences,
+        usage,
+        engine.model(),
+        &report_revision(engine.effort()),
+    ))
 }
 
 /// Replaces sentences by (section, index) with their rewrites (checked again, marked rewritten);
@@ -485,6 +512,7 @@ pub fn assemble(
     mut sentences: Vec<(DraftSentence, Check, bool)>,
     usage: Usage,
     model: &str,
+    revision: &str,
 ) -> Report {
     sentences.sort_by(|a, b| (a.0.index, &a.0.text).cmp(&(b.0.index, &b.0.text)));
     let inputs: BTreeMap<&str, &InputState> =
@@ -542,7 +570,7 @@ pub fn assemble(
         as_of: bundle.as_of.clone(),
         bundle_id: bundle.bundle_id.clone(),
         model: model.to_owned(),
-        prompt_revision: PROMPT_REVISION.to_owned(),
+        prompt_revision: revision.to_owned(),
         checker_revision: CHECKER_REVISION.to_owned(),
         created_at: rfc3339(now_us()),
         sections,

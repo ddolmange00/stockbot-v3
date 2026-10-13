@@ -11,6 +11,10 @@ use serde_json::Value;
 pub const CONFIG_FILE: &str = "config/company_report.v1.json";
 /// Its schema.
 pub const CONFIG_SCHEMA: &str = "company_report_config.v1";
+/// The efforts `output_config.effort` takes.
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// The models' output ceiling per call (128K; the engine streams, so any size up to it is safe).
+pub const MAX_TOKENS_CEILING: u32 = 128_000;
 
 /// The whole file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -40,10 +44,16 @@ pub struct EngineSettings {
     pub endpoint: String,
     /// The `anthropic-version` header.
     pub anthropic_version: String,
+    /// `output_config.effort` ([`EFFORTS`]).
+    pub effort: String,
+    /// Whether a policy decline is re-run server-side (`fallbacks: "default"`, Claude API only).
+    pub server_side_fallback: bool,
     /// Output tokens at most per call (thinking included).
     pub max_tokens: u32,
-    /// One call's timeout.
+    /// One call's hard limit, the whole stream.
     pub request_timeout_s: u64,
+    /// A stalled stream's limit: no byte for this long fails the call.
+    pub idle_timeout_s: u64,
     /// The key file below the repository root.
     pub env_file: String,
     /// The one name read from it.
@@ -216,6 +226,23 @@ impl ReportConfig {
         if !self.engine.models_allowed.contains(&self.engine.model) {
             return Err(format!("허용되지 않은 모델 {}", self.engine.model));
         }
+        if !EFFORTS.contains(&self.engine.effort.as_str()) {
+            return Err(format!(
+                "effort {:?} 가 {EFFORTS:?} 중 하나가 아님",
+                self.engine.effort
+            ));
+        }
+        if self.engine.max_tokens == 0 || self.engine.max_tokens > MAX_TOKENS_CEILING {
+            return Err(format!(
+                "max_tokens {} 가 1..={MAX_TOKENS_CEILING} 밖",
+                self.engine.max_tokens
+            ));
+        }
+        if self.engine.idle_timeout_s == 0
+            || self.engine.idle_timeout_s > self.engine.request_timeout_s
+        {
+            return Err("idle_timeout_s 는 0 보다 크고 request_timeout_s 이하".to_owned());
+        }
         if self.engine.key_name != "ANTHROPIC_API_KEY" {
             return Err("키 이름은 ANTHROPIC_API_KEY 하나만".to_owned());
         }
@@ -263,14 +290,19 @@ mod tests {
     fn the_repository_file_loads() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let config = ReportConfig::load(&root).expect("config/company_report.v1.json");
-        assert_eq!(config.engine.model, "claude-opus-5-5");
-        assert_eq!(config.engine.max_tokens, 32_000);
+        // 정민님 2026-10-14 01:5x: Sonnet 5.5 at effort xhigh.
+        assert_eq!(config.engine.model, "claude-sonnet-5-5");
+        assert_eq!(config.engine.effort, "xhigh");
+        assert!(config.engine.server_side_fallback);
+        assert_eq!(config.engine.max_tokens, 64_000);
         assert!((config.budget.daily_cap_usd - 10.0).abs() < 1e-9);
         let prices = config.model_prices().unwrap();
-        // 1M input + 1M output on Opus 5.5 = $4 + $20.
-        assert!((cost_usd(&prices, 1_000_000, 0, 0, 1_000_000) - 24.0).abs() < 1e-9);
-        // 100k input tokens worst case at the cache-write price, 32k output.
-        assert!((worst_case_usd(&prices, 100_000, 32_000) - (0.5 + 0.64)).abs() < 1e-9);
+        // 1M input + 1M output on Sonnet 5.5 = $2 + $10.
+        assert!((cost_usd(&prices, 1_000_000, 0, 0, 1_000_000) - 12.0).abs() < 1e-9);
+        // 100k input tokens worst case at the cache-write price ($2.50), 64k output ($10).
+        assert!((worst_case_usd(&prices, 100_000, 64_000) - (0.25 + 0.64)).abs() < 1e-9);
+        // The server-side fallback's target (Sonnet 5) is priced too.
+        assert!(config.prices.usd_per_mtok.contains_key("claude-sonnet-5"));
         let valuation = &config.valuation;
         assert_eq!(valuation.risk_free["KR"].feature, "kr_rate_ktb_10y");
         assert_eq!(valuation.equity_premium.pct["KR"], 4.87);

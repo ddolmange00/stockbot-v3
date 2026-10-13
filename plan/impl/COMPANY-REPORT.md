@@ -126,9 +126,11 @@
 ### 3-3. 엔진 (`stock_host::report::engine`, reqwest async + rustls)
 
 - `POST https://api.anthropic.com/v1/messages`, `anthropic-version: 2023-06-01`, `x-api-key`.
-- 모델 = config `model`(기본 `claude-opus-5-5`, 대안 `claude-sonnet-5-5`), `max_tokens` 32,000 [U](Opus 5.5 thinking 포함).
+- 모델 = config `model` = **`claude-sonnet-5-5`, `output_config.effort` = `xhigh`**(정민님 10-14 01:5x "그정도면 충분할듯", 리드 6e 전달; 대안 `claude-opus-5-5`). `thinking` 은 보내지 않는다(적응형이 기본 — Sonnet 5.5 는 `disabled`·`budget_tokens` 가 400, 기본값 밖 temperature/top_p/top_k 도 400). 강제 `tool_choice` 없이 `output_config.format` json_schema. 재작성 턴은 user 로 끝난다(assistant prefill 400). 응답은 `text` 블록만 읽는다(thinking 블록은 비어 오고 건너뜀).
+- **스트리밍(SSE)**: xhigh 의 thinking 은 `max_tokens` 안에서 쓰이므로 `max_tokens` = 64,000 [U](모델 상한 128K), 비스트리밍이면 잘림·HTTP 시간 초과 위험 → `stream: true`. 정지 판정 = 바이트 사이 유휴 180 s, 전체 상한 1,800 s [U]. 스트림 중 `error` 이벤트(overloaded·rate_limit·api)는 원인 코드로, `message_stop` 전에 끊기면 `REPORT_API_UNREACHABLE`, 실패한 호출도 받은 사용량만큼 장부에 기록.
+- **거절 대비**: `fallbacks: "default"` + 헤더 `anthropic-beta: server-side-fallback-2026-07-01`(스칼라 형식; 배열 형식·`-06-01` 헤더와 섞으면 400, Claude API 전용). Sonnet 5.5 는 `cyber`·`frontier_llm` 거절을 Sonnet 5 로 재실행하고 `bio`·`reasoning_extraction`·`general_harms` 는 거절 그대로(`REPORT_OUTPUT_REFUSED`, 분류 표기). 대체 모델이 응답하면 호출 사용량의 `model` = 응답한 모델, `fallback_from` = 요청 모델, 비용 = `usage.iterations` 시도별로 그 모델의 단가(표에 없는 모델은 표의 최고가로 상한 기록 + `cost_note` `UNPRICED_MODEL`, 0 금지). 단가표에 Sonnet 5 행 추가(공식 가격표 10-14: $2 / 쓰기 $2.50 / 읽기 $0.20 / $10; Sonnet 5.5 읽기 = $0.10, 0.05×).
 - 캐시: 정적 system 블록(규칙·형식·용어, ≥ 512 토큰) 끝과 묶음 user 블록에 `cache_control: ephemeral`. 재작성 호출은 같은 system·묶음 위에 이어 쓴다. `cache_read_input_tokens` 로 절감을 잰다.
-- 원인 코드: `REPORT_ENGINE_NOT_CONFIGURED`(파일·이름 없음) · `REPORT_ENGINE_AUTH_FAILED`(401; 키 접두 표지 `sk-ant-api03` / `other` — 값 아님) · `REPORT_ENGINE_FORBIDDEN`(403) · `REPORT_BILLING`(402) · `REPORT_RATE_LIMITED`(429; `enforced_spend_limit_reached` 는 `REPORT_SPEND_LIMIT`) · `REPORT_OVERLOADED`(529) · `REPORT_API_REJECTED`(그 밖 4xx, error.type) · `REPORT_API_ERROR`(5xx) · `REPORT_API_UNREACHABLE`(연결·시간 초과) · `REPORT_OUTPUT_TRUNCATED`(`stop_reason = max_tokens`) · `REPORT_OUTPUT_INVALID`(스키마 밖) · `REPORT_BUNDLE_FAILED` · `REPORT_BUDGET_EXHAUSTED`.
+- 원인 코드: `REPORT_ENGINE_NOT_CONFIGURED`(파일·이름 없음) · `REPORT_ENGINE_AUTH_FAILED`(401; 키 접두 표지 `sk-ant-api03` / `other` — 값 아님) · `REPORT_ENGINE_FORBIDDEN`(403) · `REPORT_BILLING`(402) · `REPORT_RATE_LIMITED`(429; `enforced_spend_limit_reached` 는 `REPORT_SPEND_LIMIT`) · `REPORT_OVERLOADED`(529) · `REPORT_API_REJECTED`(그 밖 4xx, error.type) · `REPORT_API_ERROR`(5xx) · `REPORT_API_UNREACHABLE`(연결·시간 초과·스트림이 `message_stop` 전에 끝남) · `REPORT_OUTPUT_TRUNCATED`(`stop_reason = max_tokens`, thinking 포함) · `REPORT_OUTPUT_REFUSED`(`stop_reason = refusal`, 대체 없음·대체도 거절) · `REPORT_OUTPUT_INVALID`(스키마 밖) · `REPORT_BUNDLE_FAILED` · `REPORT_BUDGET_EXHAUSTED`.
 - 예산: config 단가표(모델별 입력·5분 캐시 쓰기·캐시 읽기·출력 USD/MTok, `price_revision` = 날짜 + 출처 URL, [U]). 하루 = KST 날짜, `daily_cap_usd` 10 [U]. 호출 전 `(입력 토큰 추정 × 입력 단가 + max_tokens × 출력 단가)` 가 남은 예산을 넘으면 `REPORT_BUDGET_EXHAUSTED`(호출 안 함). 호출마다 `report_usage` 행.
 
 ## 4. 새 생산자 (전부 Rust, crate `stock-filings` = OpenDART·SEC·KIS 공개 API 클라이언트 + 정규화, bin 하위 명령)
@@ -161,13 +163,14 @@
                                    "check": {"code", "details": []}, "rewritten": false } ] } ],
   "check": { "status": "PASS" | "PARTIAL", "sentences", "passed", "failed", "rewritten", "codes": {} },
   "usage": { "calls": [ { "purpose": "WRITE" | "REWRITE", "model", "input_tokens", "output_tokens",
-                          "cache_creation_input_tokens", "cache_read_input_tokens", "cost_usd" } ],
+                          "cache_creation_input_tokens", "cache_read_input_tokens", "cost_usd",
+                          "fallback_from"?, "cost_note"? } ],
              "cost_usd", "price_revision" },
   "bundle": { /* company_report_bundle.v1 그대로 (tables·evidence 포함) */ }
 }
 ```
 
-- 재사용: 같은 `bundle_id`·모델·prompt_revision 리포트가 있으면 API 를 부르지 않고 `DONE`(`reused`).
+- 재사용: 같은 `bundle_id`·모델·prompt_revision 리포트가 있으면 API 를 부르지 않고 `DONE`(`reused`). 저장 `prompt_revision` = `<PROMPT_REVISION>+effort.<effort>` — effort 가 바뀌면 재사용하지 않는다.
 - 갱신 가능: 읽을 때 판정 — 리포트 `as_of` 뒤에 공시(DART 접수·8-K)나 실적 행이 있으면.
 
 ## 6. 데스크 read model `ui.company_report.v1`
@@ -180,7 +183,7 @@
     "market": "KR", "symbol": "005930", "csrf_token": "…",
     "requestable": true, "blank_reason": null,
     "engine": { "status": "CONFIGURED" | "NOT_CONFIGURED" | "AUTH_FAILED" | "UNKNOWN_YET",
-                "model": "claude-opus-5-5", "checked_at": "…", "cause": null | {"code", "detail"} },
+                "model": "claude-sonnet-5-5", "checked_at": "…", "cause": null | {"code", "detail"} },
     "budget": { "day_kst": "2026-10-14", "cap_usd": 10.0, "spent_usd": 1.23, "remaining_usd": 8.77,
                 "calls_today": 3, "status": "OK" | "EXHAUSTED", "price_revision": "…" },
     "request": null | { "request_id", "state", "stage_started_at", "requested_at", "started_at",
@@ -191,7 +194,8 @@
       "refresh": { "status": "CURRENT" | "REFRESHABLE",
                    "reasons": [ { "kind": "DISCLOSURE" | "EARNINGS", "id", "title", "available_at" } ] },
       "check": { "status", "sentences", "passed", "failed", "rewritten", "codes" },
-      "usage": { "cost_usd", "input_tokens", "output_tokens", "cache_read_input_tokens", "calls" },
+      "usage": { "cost_usd", "input_tokens", "output_tokens", "cache_read_input_tokens", "calls",
+                 "fallback_calls", "cost_notes": [] },
       "sections": [ /* 문서 sections 그대로 */ ],
       "tables": { "<table id>": { /* 묶음 표 그대로 */ } },
       "evidence": { "<id>": { "label", "display", "unit", "grade", "source", "source_url", "available_at", "input" } }

@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS usage (
   cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
   cache_read_input_tokens INTEGER NOT NULL DEFAULT 0,
   cost_usd REAL NOT NULL DEFAULT 0,
+  fallback_from TEXT,
+  cost_note TEXT,
   price_revision TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS usage_by_day ON usage (day_kst);
@@ -464,6 +466,10 @@ pub struct UsageRow {
     pub cache_read_input_tokens: u64,
     /// Its cost, USD.
     pub cost_usd: f64,
+    /// The model asked for, when a server-side fallback served the call (`model` served it).
+    pub fallback_from: Option<String>,
+    /// Why the cost is an upper bound (`UNPRICED_MODEL …`), if it is.
+    pub cost_note: Option<String>,
     /// The price table's revision.
     pub price_revision: String,
 }
@@ -477,8 +483,8 @@ pub fn record_usage(conn: &Connection, row: &UsageRow) -> Result<(), String> {
     conn.execute(
         "INSERT OR REPLACE INTO usage (call_id, request_id, day_kst, at_us, model, purpose, \
          http_status, outcome, input_tokens, output_tokens, cache_creation_input_tokens, \
-         cache_read_input_tokens, cost_usd, price_revision) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+         cache_read_input_tokens, cost_usd, fallback_from, cost_note, price_revision) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             row.call_id,
             row.request_id,
@@ -493,6 +499,8 @@ pub fn record_usage(conn: &Connection, row: &UsageRow) -> Result<(), String> {
             int(row.cache_creation_input_tokens),
             int(row.cache_read_input_tokens),
             row.cost_usd,
+            row.fallback_from,
+            row.cost_note,
             row.price_revision,
         ],
     )
@@ -709,6 +717,8 @@ mod tests {
                     cache_creation_input_tokens: 0,
                     cache_read_input_tokens: 0,
                     cost_usd: 0.25,
+                    fallback_from: None,
+                    cost_note: None,
                     price_revision: "p".into(),
                 },
             )

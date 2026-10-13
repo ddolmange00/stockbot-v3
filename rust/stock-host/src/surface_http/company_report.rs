@@ -254,6 +254,8 @@ fn report_value(
             "output_tokens": usage.calls.iter().map(|c| c.output_tokens).sum::<u64>(),
             "cache_read_input_tokens": usage.calls.iter().map(|c| c.cache_read_input_tokens).sum::<u64>(),
             "calls": usage.calls.len(),
+            "fallback_calls": usage.calls.iter().filter(|c| c.fallback_from.is_some()).count(),
+            "cost_notes": usage.calls.iter().filter_map(|c| c.cost_note.clone()).collect::<Vec<_>>(),
         },
         "sections": report.sections,
         "tables": tables,

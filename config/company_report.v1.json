@@ -2,15 +2,19 @@
   "schema": "company_report_config.v1",
   "note": "plan/impl/COMPANY-REPORT.md §3-3, §1 valuation. [U] = unconfirmed owner value (lead 46 2026-10-13 approved the defaults). The report is LLM opinion, never a runner input.",
   "engine": {
-    "model": "claude-opus-5-5",
+    "model": "claude-sonnet-5-5",
+    "model_decision": "정민님 2026-10-14 01:5x (리드 6e 전달): Sonnet 5.5, effort xhigh — '그정도면 충분할듯'",
     "models_allowed": [
       "claude-opus-5-5",
       "claude-sonnet-5-5"
     ],
     "endpoint": "https://api.anthropic.com/v1/messages",
     "anthropic_version": "2023-06-01",
-    "max_tokens": 32000,
-    "request_timeout_s": 900,
+    "effort": "xhigh",
+    "server_side_fallback": true,
+    "max_tokens": 64000,
+    "request_timeout_s": 1800,
+    "idle_timeout_s": 180,
     "env_file": "env/llm.env",
     "key_name": "ANTHROPIC_API_KEY"
   },
@@ -19,7 +23,7 @@
     "day": "KST"
   },
   "prices": {
-    "revision": "2026-10-14 https://platform.claude.com/docs/en/about-claude/pricing (read by 5a 2026-10-14: Opus 5.5 $4 / 5m write $5 / hit $0.20 / out $20; Sonnet 5.5 $2 / $2.50 / $0.10 / $10 per MTok)",
+    "revision": "2026-10-14 https://platform.claude.com/docs/en/about-claude/pricing (read 2026-10-14: Opus 5.5 $4 / 5m write $5 / hit $0.20 / out $20; Sonnet 5.5 $2 / $2.50 / $0.10 (0.05x) / $10; Sonnet 5 — the Sonnet 5.5 server-side fallback target — $2 / $2.50 / $0.20 / $10 per MTok)",
     "usd_per_mtok": {
       "claude-opus-5-5": {
         "input": 4.0,
@@ -31,6 +35,12 @@
         "input": 2.0,
         "cache_write_5m": 2.5,
         "cache_read": 0.1,
+        "output": 10.0
+      },
+      "claude-sonnet-5": {
+        "input": 2.0,
+        "cache_write_5m": 2.5,
+        "cache_read": 0.2,
         "output": 10.0
       }
     }

@@ -443,8 +443,16 @@ pub struct CallUsage {
     pub cache_creation_input_tokens: u64,
     /// Input tokens read from the cache.
     pub cache_read_input_tokens: u64,
-    /// The call's cost by the price table, USD.
+    /// The call's cost by the price table, USD (each attempt at its own model's row).
     pub cost_usd: f64,
+    /// The model asked for, when a server-side fallback served the call instead (`model` is then
+    /// the one that served).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_from: Option<String>,
+    /// Why `cost_usd` is not the table's own figure: `UNPRICED_MODEL <model> …` — the table lacked a
+    /// model that ran, charged at the table's dearest row (an upper bound, never 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_note: Option<String>,
 }
 
 /// The report's usage.

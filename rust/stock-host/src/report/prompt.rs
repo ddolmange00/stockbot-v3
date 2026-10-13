@@ -10,8 +10,14 @@
 use serde_json::{Value, json};
 use stock_analysis::report::contract::SECTIONS;
 
-/// The prompt's revision (part of the reuse key).
+/// The prompt's revision (part of the reuse key through [`report_revision`]).
 pub const PROMPT_REVISION: &str = "report-prompt.2026-10-14.1";
+
+/// The revision a report is stored and reused under: the prompt's and the engine's effort — a
+/// report written at another effort is not reused.
+pub fn report_revision(effort: &str) -> String {
+    format!("{PROMPT_REVISION}+effort.{effort}")
+}
 
 /// The static system text (cached across calls).
 pub const SYSTEM: &str = r#"[역할] 당신은 증권사 리서치센터의 기업분석 애널리스트다. 주어진 '데이터 묶음'(company_report_bundle.v1) 하나만 읽고, 개인 투자자가 이 종목을 살지 판단하는 데 쓸 증권사급 기업분석 리포트의 해석 문장을 쓴다. 표와 숫자는 이미 코드가 만들어 묶음에 들어 있다. 당신은 표를 다시 만들지 않고, 표가 말하는 바를 해석하는 문장만 쓴다.
