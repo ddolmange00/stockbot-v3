@@ -73,6 +73,16 @@
 //! ATR above is the cushion's unit; there is no intraday stage (no intraday
 //! bars here) and no structural add (an arm never adds).
 //!
+//! A playbook lot's arm (lead 46 L6; [`CandidateArms::playbook`], the runner's
+//! `stock_strategy::playbook::playbook_pm` package and its candidate's pair) raises by its PM
+//! variant (`stock_strategy::playbook::pm`, the rule `pm_rule` names with the playbook's
+//! `playbook_pm` beside it), as the runner's lot does — its break-even (every leg the arm took
+//! filled, for PM-PULL) and its switch to the D1 EMA (the closes of every session up to the
+//! one judged, those before the decision included) — and not by the reverse signal (§19 ⑨).
+//! What a daily bar cannot show is not drawn: the M3/M15 swing trail, the zone machine (M15
+//! closes, session RVOL and the `STRUCTURE.CONFLUENCE` bands of each moment) and the
+//! intraday core invalidations; the row says so (`playbook_pm_daily_only`).
+//!
 //! # Outcomes
 //!
 //! * `CLOSED` — every share sold: `r_net_bp = ⌊net × 10 000 / 1R⌋`, `net` =
@@ -332,6 +342,9 @@ pub struct CandidateArms<'a> {
     pub runner: &'a RunnerEntry,
     /// Arms already written.
     pub written: &'a BTreeSet<ArmKind>,
+    /// The playbook a playbook-PM package's lot of the candidate is managed by (module doc,
+    /// "Management"); `None` for every other package.
+    pub playbook: Option<stock_strategy::playbook::Playbook>,
 }
 
 /// What one arm concluded.
@@ -556,6 +569,76 @@ pub struct SimInput<'a> {
     pub path: &'a [&'a ForwardBar],
     /// The newest session label of the market.
     pub market_newest_ns: Option<i64>,
+    /// The playbook whose PM variant raises the stop (module doc, "Management").
+    pub playbook: Option<stock_strategy::playbook::Playbook>,
+    /// Every session's bar, one each, oldest first, whatever its availability: the D1 EMA's
+    /// closes (only those up to the session judged are read).
+    pub sessions: &'a [&'a ForwardBar],
+}
+
+/// The PM variant's stop for an arm's lot at the close of `date` (module doc, "Management"):
+/// `pm::raise` over the average, 1 R from the initial stop, the high water, whether every leg
+/// filled, no intraday trail and the variant's D1 EMA of the closes up to `date`.
+#[allow(clippy::too_many_arguments)]
+fn arm_playbook_stop(
+    market: MarketId,
+    playbook: stock_strategy::playbook::Playbook,
+    sessions: &[&ForwardBar],
+    date: NaiveDate,
+    avg: Price,
+    initial_stop: Price,
+    high_water: Option<Price>,
+    all_legs_filled: bool,
+    breakeven_cost_bps: u32,
+) -> Option<stock_position::policies::ladder::PlaybookStop> {
+    use stock_position::Rule;
+    use stock_strategy::playbook::pm::{self, MovingAverage, PmFacts, RaiseReason};
+    let params = pm::params(pm::variant_of(playbook));
+    let scale = avg.scale();
+    let risk = Price::new(avg.raw().checked_sub(initial_stop.raw())?, scale).ok()?;
+    let switch_ma = match params.switch_ma {
+        Some(MovingAverage::D1Ema(period)) => {
+            let closes: Vec<Price> = sessions
+                .iter()
+                .filter(|bar| local_date(market, bar.bar.ts_ns()) <= date)
+                .map(|bar| bar.bar.close())
+                .collect();
+            let period = usize::try_from(period).ok()?;
+            stock_data::indicators::ema_series(&closes, period)
+                .ok()
+                .and_then(|values| values.last().copied().flatten())
+                .and_then(|value| {
+                    let scaled = (value * 10f64.powi(i32::from(scale))).round();
+                    #[allow(clippy::cast_possible_truncation)]
+                    (scaled.is_finite() && scaled > 0.0 && scaled < 9.0e15)
+                        .then(|| Price::new(scaled as i64, scale).ok())
+                        .flatten()
+                })
+        }
+        None => None,
+    };
+    let facts = PmFacts {
+        average: avg,
+        risk,
+        high_water: high_water.unwrap_or(avg),
+        all_legs_filled,
+        trail_swing_low: None,
+        switch_ma,
+        breakeven_cost_bps,
+    };
+    let raised = pm::raise(&params, &facts);
+    Some(stock_position::policies::ladder::PlaybookStop {
+        proposal: raised.map(|(price, reason)| {
+            let rule = match reason {
+                RaiseReason::Breakeven => Rule::BreakevenArm,
+                RaiseReason::SwingLow | RaiseReason::MovingAverage => Rule::StructureBreakeven,
+            };
+            (rule, price)
+        }),
+        reason: raised.map(|(_, reason)| pm::record_code(reason, &params, params.trail_tf)),
+        max_adds: params.max_adds,
+        add_trigger: None,
+    })
 }
 
 const PIN_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -959,7 +1042,22 @@ pub fn simulate(input: &SimInput<'_>) -> SimOutcome {
                 daily_atr: atr,
                 intraday_low: None,
                 add: None,
-                playbook: None,
+                // Lead 46 L6: a playbook lot's arm raises by its PM variant (module doc).
+                playbook: input.playbook.and_then(|playbook| {
+                    let cost = params.breakeven_cost;
+                    let bps = cost.num().checked_mul(10_000)? / cost.den();
+                    arm_playbook_stop(
+                        market,
+                        playbook,
+                        input.sessions,
+                        date,
+                        avg,
+                        input.stop,
+                        high_water,
+                        next_leg >= legs.len(),
+                        u32::try_from(bps).ok()?,
+                    )
+                }),
             }),
         });
         let Ok(facts) = facts else {
@@ -1279,6 +1377,16 @@ fn document(
         "observed_at_ns": observed_at_ns,
         "labeled_at_ns": labeled_at_ns,
     });
+    // Lead 46 L6: a playbook lot's arm names its PM variant's rule and what a daily bar
+    // cannot draw (module doc, "Management").
+    if let (Value::Object(map), Some(playbook)) = (&mut doc, input.playbook) {
+        map.insert("playbook".into(), json!(playbook.code()));
+        map.insert(
+            "playbook_pm".into(),
+            json!(stock_strategy::playbook::pm::PM_RULE),
+        );
+        map.insert("playbook_pm_daily_only".into(), json!(true));
+    }
     if let (Value::Object(map), Some(Value::Object(extra))) = (&mut doc, figures) {
         map.extend(extra);
     } else if let Value::Object(map) = &mut doc {
@@ -1383,6 +1491,7 @@ pub fn label_arms(input: &CandidateArms<'_>, now_ns: i64) -> Vec<(ArmKind, ArmLa
     };
     let market = input.market;
     let path = readable(market, input.discovered_at_ns, input.bars);
+    let sessions = readable(market, i64::MIN, input.bars);
     let immediate = immediate_entry(input, plan, &path, input.bars);
     let scale = plan.entry.scale();
     let mut out = Vec::with_capacity(missing.len());
@@ -1451,6 +1560,8 @@ pub fn label_arms(input: &CandidateArms<'_>, now_ns: i64) -> Vec<(ArmKind, ArmLa
                                 slippage: input.slippage,
                                 path: &path,
                                 market_newest_ns: input.market_newest_ns,
+                                playbook: input.playbook,
+                                sessions: &sessions,
                             });
                             label_sim(
                                 input,
@@ -1528,6 +1639,7 @@ fn runner_label(
     let Some(budget) = widen(lot.budget_1r, scale) else {
         return ArmLabel::Unlabelable("SCALE_MISMATCH");
     };
+    let sessions = readable(input.market, i64::MIN, input.bars);
     let outcome = simulate(&SimInput {
         market: input.market,
         legs,
@@ -1540,6 +1652,8 @@ fn runner_label(
         slippage: input.slippage,
         path,
         market_newest_ns: input.market_newest_ns,
+        playbook: input.playbook,
+        sessions: &sessions,
     });
     label_sim(
         input,
@@ -1987,4 +2101,52 @@ pub fn summarize(records: &[ArmRecord]) -> Value {
             })
             .collect::<Vec<_>>(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stock_strategy::playbook::Playbook;
+
+    fn p(raw: i64) -> Price {
+        Price::new(raw, 0).expect("price")
+    }
+
+    /// Lead 46 L6: a PB-BRK arm at 1 R (average 10,000, initial stop 9,500, high water
+    /// 10,500) breaks even at the average plus 30 bp; a PB-PULL arm with a leg not taken does
+    /// not (break-even after every leg); no intraday trail is drawn.
+    #[test]
+    fn a_playbook_arm_raises_by_its_variant() {
+        let date = NaiveDate::from_ymd_opt(2026, 10, 13).expect("date");
+        let brk = arm_playbook_stop(
+            MarketId::Kr,
+            Playbook::Brk,
+            &[],
+            date,
+            p(10_000),
+            p(9_500),
+            Some(p(10_500)),
+            false,
+            30,
+        )
+        .expect("a stop");
+        assert_eq!(
+            brk.proposal,
+            Some((stock_position::Rule::BreakevenArm, p(10_030)))
+        );
+        assert_eq!(brk.reason, Some("PM_BREAKEVEN_1R"));
+        let pull = arm_playbook_stop(
+            MarketId::Kr,
+            Playbook::Pull,
+            &[],
+            date,
+            p(10_000),
+            p(9_500),
+            Some(p(10_500)),
+            false,
+            30,
+        )
+        .expect("a stop");
+        assert_eq!(pull.proposal, None, "PM-PULL waits for every leg");
+    }
 }

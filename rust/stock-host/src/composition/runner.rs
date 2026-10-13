@@ -5348,6 +5348,23 @@ impl Runner {
                 })
                 .collect();
             let written_arms = written.get(record.id.as_str()).unwrap_or(&none);
+            // Lead 46 L6: a playbook-PM package's candidate is followed by its playbook's PM
+            // variant (the manage pass's rule: the pair's playbook, PB-MOM for an intraday
+            // momentum rule).
+            let playbook = member.and_then(|m| {
+                let ir = &m.verified.compiled.frozen.ir;
+                if !stock_strategy::playbook::playbook_pm(ir) {
+                    return None;
+                }
+                let rule = ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of)?;
+                match rule.pair_of_scope(record.id.structural_scope()) {
+                    Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
+                    None if rule.kind() == DiscoveryKind::IntradayMomentum => {
+                        Some(stock_strategy::playbook::Playbook::Mom)
+                    }
+                    None => None,
+                }
+            });
             let input = CandidateArms {
                 candidate_id: record.id.as_str(),
                 instrument_id: instrument,
@@ -5366,6 +5383,7 @@ impl Runner {
                 market_newest_ns: newest.get(market.code()).copied(),
                 runner: &runner,
                 written: written_arms,
+                playbook,
             };
             pass.take(label_arms(&input, now_ns));
         }
