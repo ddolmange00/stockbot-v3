@@ -1667,12 +1667,19 @@ fn the_release_package_set_deploys_and_step_o_binds_what_deploy_init_binds() {
         .collect();
     let mut declared_lanes = BTreeSet::new();
     for (_, path) in &set {
-        let text = std::fs::read_to_string(path).expect("strategy.toml");
-        for line in text.lines() {
-            let Some(rest) = line.trim().strip_prefix("capability = \"") else {
-                continue;
-            };
-            let id = rest.split('"').next().expect("quoted").to_owned();
+        // `[[data_contract.required]]` / `[[data_contract.optional]]`, as package-set.ps1 reads them.
+        let package: toml::Value =
+            toml::from_str(&std::fs::read_to_string(path).expect("strategy.toml")).expect("toml");
+        let contract = &package["data_contract"];
+        for entry in ["required", "optional"]
+            .into_iter()
+            .filter_map(|kind| contract.get(kind).and_then(toml::Value::as_array))
+            .flatten()
+        {
+            let id = entry["capability"]
+                .as_str()
+                .expect("a data_contract entry names its capability")
+                .to_owned();
             if id.starts_with("OHLCV.")
                 && !["OHLCV.S1", "OHLCV.D1", "OHLCV.W1"].contains(&id.as_str())
             {
