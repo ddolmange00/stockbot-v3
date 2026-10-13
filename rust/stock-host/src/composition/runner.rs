@@ -1170,6 +1170,20 @@ pub trait QuoteSource {
         }
     }
 
+    /// The broker's own daily limits of `instrument` as of `at_ns`
+    /// (`vi.rs` [`super::vi::LakeVi::broker_limits`], D-5-BAND-VI): evidence
+    /// set beside the limits the runner computes, never a decision input. A
+    /// source that keeps none answers `None`.
+    fn broker_limits(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Option<PriceBand> {
+        let _ = (market, instrument, at_ns);
+        None
+    }
+
     /// The KRX ranking lists of `market` as of `at_ns` (`ranks.rs`, "The
     /// answer"), the intraday momentum rule's source. Never an error: what
     /// cannot be read lists nobody, and says why. A source that keeps none
@@ -6597,7 +6611,10 @@ impl Runner {
     ) -> Result<InstrumentFacts> {
         let quote = self.quotes.quote(view.market, instrument, now_ns)?;
         let vi = self.quotes.vi(view.market, instrument, now_ns);
-        Ok(self.facts_with(view, instrument, scale, family, now_ns, quote, vi))
+        let broker_band = self.quotes.broker_limits(view.market, instrument, now_ns);
+        let mut facts = self.facts_with(view, instrument, scale, family, now_ns, quote, vi);
+        facts.broker_band = broker_band;
+        Ok(facts)
     }
 
     /// [`Runner::instrument_facts`] with the book's answers given: the gate
@@ -6643,6 +6660,8 @@ impl Runner {
             sizing: self.sizing_context(market, instrument, scale, now_ns),
             macro_window: self.macro_dial(market, now_ns),
             price_band: self.price_band(market, instrument, now_ns),
+            // Set by the caller that reads the book (`instrument_facts`).
+            broker_band: None,
             resistance_above: resistance_above(view),
             zones: confluence_zones(view),
             // STR-32 §0-2: the readings this runner produces (`score_inputs.rs`),
@@ -6759,7 +6778,7 @@ impl Runner {
         market: MarketId,
         instrument: &str,
         now_ns: i64,
-    ) -> Result<PriceBand, &'static str> {
+    ) -> std::result::Result<PriceBand, &'static str> {
         if market != MarketId::Kr {
             return Err(super::plan::NO_FIXED_LIMIT);
         }
@@ -6788,7 +6807,7 @@ impl Runner {
         let actions = self
             .price_basis()
             .ex_day_actions(market, instrument, today, now_ns)
-            .and_then(Result::ok)
+            .and_then(|actions| actions.ok())
             .ok_or(super::plan::CA_UNRESOLVED)?;
         let reference = stock_data::order_price::kr_reference_price(prior.bar.close(), &actions)
             .map_err(|_| super::plan::REFERENCE_INVALID)?
@@ -8826,12 +8845,16 @@ impl Runner {
             Err(error) => return not("FACTS_UNREADABLE", error.to_string()),
         };
         let vi = run.quotes.vi(preview_account.market, instrument, now_ns);
+        let broker_band = run
+            .quotes
+            .broker_limits(preview_account.market, instrument, now_ns);
         let family = self
             .families
             .get(instrument)
             .filter(|fact| fact.at.decision_at_ns() <= now_ns)
             .map(|fact| fact.family);
-        let facts = self.facts_with(truth, instrument, scale, family, now_ns, quote, vi);
+        let mut facts = self.facts_with(truth, instrument, scale, family, now_ns, quote, vi);
+        facts.broker_band = broker_band;
         let drafted = draft_for(
             record,
             scenario,

@@ -675,6 +675,27 @@ fn the_symbol_master_dataset_is_registered() {
         schema::known_versions("quotes"),
         Some(["quotes.v1", "quotes.v2"].as_slice())
     );
+    // vi_state.v2 = vi_state.v1 + the answer's three nullable daily-limit
+    // prices (D-5-BAND-VI).
+    assert_eq!(
+        schema::known_versions("vi_state"),
+        Some(["vi_state.v1", "vi_state.v2"].as_slice())
+    );
+    let vi_v2 = schema::expected_schema("vi_state", schema::VI_STATE_V2).expect("vi_state.v2");
+    let vi_v1 = schema::expected_schema("vi_state", schema::VI_STATE_V1).expect("vi_state.v1");
+    assert_eq!(vi_v2.fields().len(), vi_v1.fields().len() + 3);
+    for (index, field) in vi_v1.fields().iter().enumerate() {
+        assert_eq!(
+            vi_v2.field(index),
+            field.as_ref(),
+            "v1 columns first, unchanged"
+        );
+    }
+    for name in ["stck_sdpr", "stck_mxpr", "stck_llam"] {
+        let field = vi_v2.field_with_name(name).expect("limit column");
+        assert!(field.is_nullable());
+        assert_eq!(field.data_type(), &arrow::datatypes::DataType::Utf8);
+    }
     // quotes.v2 = quotes.v1 + the two nullable top-five depth sums.
     let v2 = schema::expected_schema("quotes", schema::QUOTES_V2).expect("quotes.v2");
     let v1 = schema::expected_schema("quotes", schema::QUOTES_V1).expect("quotes.v1");

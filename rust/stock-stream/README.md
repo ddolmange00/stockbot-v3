@@ -230,7 +230,9 @@
   2번째 시세 키는 대표님 결정 대기 G.
 - **lake** = `vi_state/market=KR/tf=S1/date=<D>/bucket=<NN>`(`vi_state.v1`, stock-lake 레지스트리 등록, 시각 3종 = 응답 수신,
   `source_id=kis-rest`; 열 = instrument_id·market·ts_ns·session_phase·vi_cls_code·ovtm_vi_cls_code·stck_prpr·state·시각 2·
-  source_id·revision — `session_phase`·`stck_prpr` 는 첫 커밋 전인 10-04 에 v1 계약에 넣었다). `ViWriter` = 스냅샷 규칙(재시작 = 연속, 같은 행 재기록 무변화, 같은 키 다른 행 = 다음 revision).
+  source_id·revision — `session_phase`·`stck_prpr` 는 첫 커밋 전인 10-04 에 v1 계약에 넣었다; `vi_state.v2`(10-13 D-5-BAND-VI) =
+  v1 + 같은 응답의 `stck_sdpr`(기준가)·`stck_mxpr`(상한가)·`stck_llam`(하한가) 선택 열 — 러너가 계산한 가격띠의 증거 대조용, v1
+  세대는 세 값 없이 읽고 다음 커밋이 v2 로 이어 쓴다). `ViWriter` = 스냅샷 규칙(재시작 = 연속, 같은 행 재기록 무변화, 같은 키 다른 행 = 다음 revision).
 - **러너 판독**(`stock-host` `composition/vi.rs` `LakeVi`, `LakeQuotes` 와 같은 루트·버킷): 최신 행이 30초(`VI_MAX_AGE_NS`)보다
   오래됨·`UNREADABLE`·행 없음·파티션 판독 실패 = `VI_UNKNOWN`(보류). `ACTIVE` = 보류. `CLEAR` = 끊김 없는(간격 ≤ 30초) CLEAR 연속의
   첫 행부터 60초 보류 — VI 직후든 첫 관측·공백 직후든(그 앞에서 끝난 VI 를 못 봤을 수 있으므로) 같다.

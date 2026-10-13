@@ -119,7 +119,7 @@ pub enum StreamError {
         reason: String,
     },
 
-    /// A polled VI answer could not be turned into a `vi_state.v1` row, or a
+    /// A polled VI answer could not be turned into a `vi_state` row, or a
     /// committed row breaks that contract (`crate::vi`).
     #[error("vi row: {reason}")]
     ViRow {

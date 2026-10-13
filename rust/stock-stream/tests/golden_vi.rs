@@ -216,6 +216,9 @@ fn an_inquire_price_answer_becomes_a_row_at_its_receipt() {
             vi_cls_code: Some("N".into()),
             ovtm_vi_cls_code: None,
             stck_prpr: Some("341250".into()),
+            stck_sdpr: None,
+            stck_mxpr: None,
+            stck_llam: None,
             state: ViObserved::Clear,
             pit_available_at_ns: T0,
             ingested_at_ns: T0,
@@ -577,5 +580,99 @@ fn the_raw_codes_and_the_phase_survive_the_lake() {
             (ViSessionPhase::Regular, ViObserved::Unreadable),
             (ViSessionPhase::OutsideRegular, ViObserved::Active),
         ]
+    );
+}
+
+/// D-5-BAND-VI: a row keeps the answer's 기준가·상한가·하한가 verbatim
+/// (trimmed), a commit writes `vi_state.v2` and reads them back; a
+/// `vi_state.v1` generation already on disk (the collector before) reads with
+/// none, and the next commit carries its rows into a `v2` generation.
+#[test]
+fn the_answers_daily_limits_are_kept_and_a_v1_day_reads_without_them() {
+    use std::sync::Arc;
+
+    use arrow::array::{ArrayRef, Int64Array, StringArray, UInt32Array};
+    use arrow::record_batch::RecordBatch;
+    use stock_lake::commit::{CommitRequest, commit_partition};
+    use stock_lake::reader::read_manifest_at;
+    use stock_lake::schema::{VI_STATE_V1, VI_STATE_V2, vi_state_schema_v1};
+    use stock_stream::vi::VI_COMMIT_KEY;
+
+    let mut body = answer(Some("N"), None);
+    body["output"]["stck_sdpr"] = json!("71000");
+    body["output"]["stck_mxpr"] = json!(" 92300 ");
+    body["output"]["stck_llam"] = json!("49700");
+    let priced = parse_kr_vi(&body, "005930", T0 + 10 * SECOND).expect("row");
+    let limits = |row: &ViRow| {
+        (
+            row.stck_sdpr.clone(),
+            row.stck_mxpr.clone(),
+            row.stck_llam.clone(),
+        )
+    };
+    let stated = (
+        Some("71000".to_owned()),
+        Some("92300".to_owned()),
+        Some("49700".to_owned()),
+    );
+    assert_eq!(limits(&priced), stated);
+
+    // A `v1` generation of the day, as the collector committed it before.
+    let root = common::TempRoot::new("vi-v2");
+    let partition = vi_partition(MarketId::Kr, "2026-09-28", "005930", 16).expect("partition");
+    let old = row("005930", T0, "N");
+    let text = |value: Option<String>| Arc::new(StringArray::from(vec![value])) as ArrayRef;
+    let columns: Vec<ArrayRef> = vec![
+        text(Some(old.instrument_id.clone())),
+        text(Some(old.market.clone())),
+        Arc::new(Int64Array::from(vec![old.ts_ns])),
+        text(Some(old.session_phase.code().to_owned())),
+        text(old.vi_cls_code.clone()),
+        text(old.ovtm_vi_cls_code.clone()),
+        text(old.stck_prpr.clone()),
+        text(Some(old.state.code().to_owned())),
+        Arc::new(Int64Array::from(vec![old.pit_available_at_ns])),
+        Arc::new(Int64Array::from(vec![old.ingested_at_ns])),
+        text(Some(old.source_id.clone())),
+        Arc::new(UInt32Array::from(vec![old.revision])),
+    ];
+    let batch = RecordBatch::try_new(Arc::new(vi_state_schema_v1()), columns).expect("v1 batch");
+    commit_partition(&CommitRequest {
+        root: root.path(),
+        dataset: VI_STATE_DATASET,
+        partition: &partition,
+        batches: &[batch],
+        schema_version: VI_STATE_V1,
+        key_columns: &VI_COMMIT_KEY,
+        expected_prev: 0,
+        writer_id: "vi-v1-collector",
+        source_revisions: &["vi-v1-collector:2026-09-28".to_owned()],
+        heartbeat_rows: None,
+    })
+    .expect("v1 commit");
+    let v1 = read_committed_vi(root.path(), &partition)
+        .expect("read")
+        .expect("committed");
+    assert_eq!(v1.rows.len(), 1);
+    assert_eq!(
+        limits(&v1.rows[0]),
+        (None, None, None),
+        "a v1 row states none"
+    );
+
+    // The v2 writer seeds from it and commits both rows as `vi_state.v2`.
+    let mut writer = ViWriter::new(root.path(), "vi-v2-collector");
+    for unit in units(vec![priced]) {
+        writer.commit(&unit).expect("commit");
+    }
+    let v2 = read_committed_vi(root.path(), &partition)
+        .expect("read")
+        .expect("committed");
+    let manifest = read_manifest_at(root.path(), VI_STATE_DATASET, &partition, v2.generation)
+        .expect("manifest");
+    assert_eq!(manifest.schema_version(), VI_STATE_V2);
+    assert_eq!(
+        v2.rows.iter().map(limits).collect::<Vec<_>>(),
+        [(None, None, None), stated]
     );
 }

@@ -29,6 +29,7 @@
 //! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
 //! | `quotes` | `quotes.v2` | [`quotes_schema_v2`] — additive top-five depth sums |
 //! | `vi_state` | `vi_state.v1` | [`vi_state_schema_v1`] — the collector's polled KRX VI state (`stock_stream::vi`) |
+//! | `vi_state` | `vi_state.v2` | [`vi_state_schema_v2`] — additive 기준가·상한가·하한가 of the same answer (D-5-BAND-VI) |
 //! | `rank_snap` | `rank_snap.v1` | [`rank_snap_schema_v1`] — the collector's polled KRX ranking lists (`stock_stream::ranks`, STR-32 §3 PB-MOM) |
 //! | `stream_coverage` | `stream_coverage.v1` | [`stream_coverage_schema_v1`] — what the collector's realtime socket covered, per instrument and TR (`stock_stream::coverage`, SB-47) |
 //! | `instrument_reference` | `instrument_reference.v1` | [`crate::analysis_schema`] |
@@ -155,6 +156,11 @@ pub const VI_STATE_DATASET: &str = "vi_state";
 /// One row per poll of one instrument's VI state (`inquire-price`
 /// `vi_cls_code`/`ovtm_vi_cls_code`), first contract.
 pub const VI_STATE_V1: &str = "vi_state.v1";
+/// `vi_state.v1` plus the answer's 기준가 `stck_sdpr`, 상한가 `stck_mxpr` and
+/// 하한가 `stck_llam` (D-5-BAND-VI, lead 46 2026-10-13): the broker's own
+/// daily limits, which the runner sets beside the limits it computes —
+/// evidence only.
+pub const VI_STATE_V2: &str = "vi_state.v2";
 /// Dataset of the collector's polled KRX ranking lists (`stock_stream::ranks`).
 pub const RANK_SNAP_DATASET: &str = "rank_snap";
 /// One row per ranked line of one list answer, first contract.
@@ -210,7 +216,7 @@ pub const KNOWN: [(&str, &[&str]); 44] = [
     ),
     ("quotes", &[QUOTES_V1, QUOTES_V2]),
     // The collector's polled KRX VI state: what the runner's §5-1 X-3 hold reads.
-    (VI_STATE_DATASET, &[VI_STATE_V1]),
+    (VI_STATE_DATASET, &[VI_STATE_V1, VI_STATE_V2]),
     // The collector's polled KRX ranking lists: what the runner's intraday momentum discovery reads.
     (RANK_SNAP_DATASET, &[RANK_SNAP_V1]),
     // What the collector's socket covered: why an S1 second has no row
@@ -366,6 +372,24 @@ pub fn vi_state_schema_v1() -> Schema {
     ])
 }
 
+/// `vi_state.v2` — [`vi_state_schema_v1`] plus three nullable columns of the
+/// same `inquire-price` answer, kept verbatim (trimmed; `NULL` when the
+/// answer had no such non-blank field), as `stck_prpr` is: `stck_sdpr`
+/// (기준가), `stck_mxpr` (상한가), `stck_llam` (하한가) — the broker's own
+/// daily limits (D-5-BAND-VI). A reader of both versions reads `NULL` for
+/// a `v1` row.
+pub fn vi_state_schema_v2() -> Schema {
+    let mut fields: Vec<Field> = vi_state_schema_v1()
+        .fields()
+        .iter()
+        .map(|field| field.as_ref().clone())
+        .collect();
+    for name in ["stck_sdpr", "stck_mxpr", "stck_llam"] {
+        fields.push(Field::new(name, DataType::Utf8, true));
+    }
+    Schema::new(fields)
+}
+
 /// `rank_snap.v1` — one row per ranked line of one KRX ranking answer the collector polled
 /// (`stock_stream::ranks`: the volume rank `FHPST01710000`, the change-rate rank `FHPST01700000`,
 /// the execution-strength rank `FHPST01680000`), for one board (`board`: the `FID_INPUT_ISCD` asked —
@@ -504,6 +528,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         ("quotes", QUOTES_V1) => Ok(quotes_schema_v1()),
         ("quotes", QUOTES_V2) => Ok(quotes_schema_v2()),
         (VI_STATE_DATASET, VI_STATE_V1) => Ok(vi_state_schema_v1()),
+        (VI_STATE_DATASET, VI_STATE_V2) => Ok(vi_state_schema_v2()),
         (RANK_SNAP_DATASET, RANK_SNAP_V1) => Ok(rank_snap_schema_v1()),
         (STREAM_COVERAGE_DATASET, STREAM_COVERAGE_V1) => Ok(stream_coverage_schema_v1()),
         (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1) => {
