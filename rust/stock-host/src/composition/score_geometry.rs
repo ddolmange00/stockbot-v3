@@ -14,7 +14,7 @@
 //!
 //! | `trend_sma50_slope_pct` | the D1 SMA50 now over the SMA50 [`SLOPE_SESSIONS`] sessions ago − 1, % | `D1_HISTORY_SHORT` |
 //! | `trend_d1_hh_hl`, `trend_w1_hh_hl` | 1 when `STRUCTURE.CONFLUENCE` `trend_d1` / `trend_w1` (af 1212818c) is `HH_HL`, 0 for another structure | `NO_CONFLUENCE_FACT` · `PIVOTS_SHORT` (the fact's own reason) |
-//! | `catalyst_today` | 1 when a filing of the decision day carries a positive severity (`disclosure::catalyst`, af 4ec67ab4), 0 when the day's filings carry none | `POLL_HOT_SET_ONLY` (no filing seen today — the poll watches the hot set, so none seen is not none) · `CATALYST_NOT_APPLICABLE` (US) · `CATALYST_DAY_UNKNOWN` |
+//! | `catalyst_today` | 1 when a filing of the decision day carries a positive severity (`disclosure::catalyst`, af 4ec67ab4), 0 when the day's filings carry none | `POLL_HOT_SET_ONLY` (no filing seen today — the poll watches the hot set, so none seen is not none) · `US_8K_NOT_WIRED` (US: the 8-K list is not read yet, as `no_news_window`'s — never "not applicable", lead 46) · `CATALYST_DAY_UNKNOWN` |
 //! | `high52w_nearness` | the latest completed D1 close ÷ the highest high of the [`BARS_52W`] completed D1 bars before it (weight priors §4-3: the judged day excluded) — over 1 on a new-high day; the raw value goes on the link (`score_raw_high52w_nearness`, §4-4 tallies 0.90–1.00 and ≥ 1.00 apart) | `D1_HISTORY_SHORT` (the bars held) · `D1_NOT_POSITIVE` |
 //! | `no_news_window` | 1 when no material filing (`disclosure::classify` matched a category; its sign not judged) is dated from the pullback's start — the bar of the last [`PULLBACK_WINDOW`] D1 bars' highest high — through the previous closed session in the admissible DART list, and the poll holds none today; 0 when one is (lead 46 decision (b): today's poll silence is outside the definition; the span is stamped `no_news_window_from` / `_through`) | `D1_HISTORY_SHORT` · `US_8K_NOT_WIRED` (US: the 8-K list is not read yet) · `NO_DISCLOSURE_SNAPSHOT` · `DISCLOSURE_LIST_SHORT` · `DISCLOSURE_LIST_MISSING` · `DISCLOSURE_SOURCE_UNSUPPORTED` · `CALENDAR_UNKNOWN` |
 //!
@@ -203,8 +203,8 @@ pub fn hh_hl(code: Option<&str>) -> Reading {
 pub fn catalyst_today(read: Option<(usize, bool)>, not_applicable: bool) -> Reading {
     if not_applicable {
         return missing(
-            "CATALYST_NOT_APPLICABLE",
-            "no disclosure source for the market",
+            "US_8K_NOT_WIRED",
+            "the runner reads no SEC 8-K events list with a completeness statement",
         );
     }
     match read {
@@ -504,6 +504,15 @@ mod tests {
                 .unwrap_err()
                 .code,
             "D1_HISTORY_SHORT"
+        );
+    }
+
+    /// US `catalyst_today` names its cause (the 8-K list is not read), never "not applicable".
+    #[test]
+    fn a_us_catalyst_reading_says_the_8k_list_is_not_wired() {
+        assert_eq!(
+            catalyst_today(None, true).unwrap_err().code,
+            "US_8K_NOT_WIRED"
         );
     }
 

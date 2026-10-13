@@ -3764,10 +3764,14 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
             IndicatorStatus::NonFinite => ("NON_FINITE", 1),
             IndicatorStatus::Duplicate => ("DUPLICATE", 1),
             IndicatorStatus::Stated(code) => (code, 1),
-            IndicatorStatus::Unknown | IndicatorStatus::Known => causes
+            // Every reading the card got as unknown came with its cause; one that did not
+            // (or a known one without an f) says so by name, never a bare UNKNOWN (lead 46,
+            // 정민님 "모르는 값 금지·원인 명시").
+            IndicatorStatus::Unknown => causes
                 .iter()
                 .find(|(id, _)| *id == reading.id)
-                .map_or(("UNKNOWN", 1), |(_, cause)| *cause),
+                .map_or(("CAUSE_NOT_PASSED", 1), |(_, cause)| *cause),
+            IndicatorStatus::Known => ("KNOWN_WITHOUT_F", 1),
         };
         evidence.push((
             format!("score_missing_{}__{cause}", reading.id).into(),
