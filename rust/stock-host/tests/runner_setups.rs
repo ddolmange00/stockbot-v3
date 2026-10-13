@@ -3028,7 +3028,9 @@ fn paced(lake: &Path) {
 /// STR-31 §4 (T2 row, S04 1.5.1's A2) and `STRATEGY.md` §4-1 EXIT_BY_AVG: the
 /// box breakout arms and fires on a completed `M15` close over `E × 1.001`
 /// only with the session's pace confirmed — the 09:15 bar closes under the
-/// box and fires nothing; a print of 200,000 shares at 09:29 puts the RVOL
+/// box and fires no breakout (its close 9,950 is inside the breakout band,
+/// 300 bp under `E` 10,100, so S04's starter takes its first lot there under
+/// decision h, 정민님 2026-10-13); a print of 200,000 shares at 09:29 puts the RVOL
 /// over 2 (against the 1,000,000-share baseline at 29/390 of the session)
 /// and the turnover over the 10억 floor, and the 09:30 bar closing 10,150
 /// arms and fires: a `DAY` limit at the breakout cap `⌊E × 1.03⌋` on the grid
@@ -3054,9 +3056,12 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
     let mut rig = Rig::new(&lake.0, Fixture::s04(&[t2]).taping(tape));
     morning(&mut rig);
     let under = rig.tick(day(9, 15, 1));
-    assert!(
-        admitted_all(&under).is_empty(),
-        "a close under the box fires nothing: {under:?}"
+    // Decision h (정민님 2026-10-13: an entry = one definition + one confirmation): under the box
+    // and inside the breakout band the starter goes out; the breakout itself does not.
+    assert_eq!(
+        admitted_all(&under),
+        [format!("starter:{}@{}", t2.candidate(), day(9, 15, 1))],
+        "a close under the box takes the starter, not the breakout: {under:?}"
     );
 
     // The breakout on the session's pace.
@@ -3278,7 +3283,9 @@ fn breakout_run(lake: &Path, fixture: Fixture) -> (Rig, CandidateTrace) {
 /// decision's numbers among them — are the same, and its order the same
 /// limit and size; in the shared tick the planner arbitrates by the playbook card's grade
 /// across every draft (lead 46 pre-install review 8, decision h): C4's card grades C (score
-/// rule .8), S04 1.4.0's draft has no card (the base B), so S04's decision comes first.
+/// rule .8), S04 1.4.0's draft has no card (the base B), so S04's decision comes first. Under
+/// decision h the 09:15 close of 9,950 (inside the breakout band, 300 bp under `E` 10,100)
+/// takes S04's starter in the first tick, alone and beside S03S alike.
 #[test]
 fn s04_1_4_0_decisions_unchanged() {
     // The other instrument prints too before 09:30: new risk stops on a
@@ -3301,10 +3308,11 @@ fn s04_1_4_0_decisions_unchanged() {
 
     let at = day(9, 30, 1);
     let entry = format!("buy:{}@{at}", S04_BREAKOUT.candidate());
+    let starter = format!("starter:{}@{}", S04_BREAKOUT.candidate(), day(9, 15, 1));
     assert_eq!(
         alone_decided.admitted,
-        [Vec::new(), vec![entry.clone()]],
-        "S04 orders on the breakout alone\n{}",
+        [vec![starter], vec![entry.clone()]],
+        "S04's starter at 09:15, its order on the breakout at 09:30\n{}",
         explain(&alone_rig)
     );
     assert!(
