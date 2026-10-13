@@ -22,6 +22,9 @@
 - **mover_capture 예약**(8f 제안): KR 19:10 · US 08:10 KST, `scripts/ops/data_jobs/mover_capture.py`(최근 정산 3세션 --mode commit).
 - **KR 업종지수 일봉 예약**: scripts/ops/bin/kr-sector-indexes.cmd 평일 18:30 뒤 + 1회 --history-sessions 300(이미 체크리스트 §10 에 있음 — 확인).
 
+- **리드 몫(84 대조에서)**: 신용잔고(stock-stream --credit-daily) 예약 작업 없음 + 호출량 실측(키 실행) · STRUCTURE.SETUPS_M15 가 operator.example 에 없어 장중 셋업이 꺼짐(설치 설정) · KOSDAQ 지수 D1 레인 존재 확인(ingest_daily.py 605-625, 8f).
+- **결정(06:1x)**: 260 warmup → 패키지 새 판(D1 60) de 가 A1 판과 합쳐서 · --tape-keys 2 = 84 · US 소켓 밖 M1 = 메움(MINUTE_LANE_MARKETS 에 US, REST, 보유·주문 우선) 84 · 아침 유니버스 staging 생산자 = 84 · 러너 setup floor = 데스크·lake 와 같게 84 · 촉매 행 핫셋 밖 판정 = 8f · S7-7 개정 거절 = 지지 개정 1회 → 닫기 · §14 경고 일손실 −3 %·낙폭 −10 % [U] 표시만(정민님 보고).
+
 ## 3-1. 주간 사용 한도 (04:3x)
 - de 의 감사 서브에이전트 4개 중 2개가 **계정 주간 사용 한도(리셋 10-17 08:00)** 로 출력 없이 멈췄다. 리드·작업 세션도 언제든 멈출 수 있다 → 단위마다 바로 커밋.
 - 04:3x 에 새 서브에이전트를 금지했다가 04:5x 정민님 지시("sonnet 이던 opus 던 역할 잡다한 거 분배해서 빨리")로 해제: 조사·감사·기계적 수정 = sonnet, 설계·안전·전략·핵심 구현 = opus. 429 면 다른 모델로 재위임. 세션당 동시 2–3개, 같은 파일 동시 수정·서브에이전트 cargo 금지.
