@@ -501,4 +501,48 @@ mod tests {
             .expect("known");
         assert!(!verdict.arm && !verdict.fire);
     }
+
+    /// Lead 6e D8 (2026-10-14) [U]: PB-BRK-PB's chase cap is on its touch line — (E + ATR/2) ×
+    /// 1.03 = 10,200 × 1.03 = 10,506 — so a reclaim printing 10,400 (over E × 1.03 = 10,300, which
+    /// held it back before) fires, and one printing 10,550 waits, `chase_exceeded`.
+    #[test]
+    fn brk_pbs_chase_cap_is_on_its_touch_line() {
+        const DAY: i64 = 1_440 * MIN;
+        let d1 = [Bar::new(
+            OPEN - 2 * DAY,
+            p(9_950),
+            p(10_150),
+            p(9_900),
+            p(10_100),
+            1_000,
+        )
+        .expect("the breakout day")];
+        let confirm = [
+            bar(0, 10_250, 10_260, 10_180, 10_190),
+            bar(5, 10_190, 10_300, 10_185, 10_290),
+        ];
+        let touch = Lines {
+            ready_at_ns: OPEN,
+            detected_at_ns: OPEN - 3 * DAY,
+            ..lines()
+        };
+        let at = |close: i64| {
+            let price = [bar(0, close, close, close, close)];
+            let lanes = Lanes {
+                price: &price,
+                confirm: &confirm,
+                d1: &d1,
+                session: None,
+            };
+            decide(Rule::BrkPb, &touch, &lanes)
+                .expect("decides")
+                .expect("known")
+        };
+        let within = at(10_400);
+        assert!(within.fire, "{within:?}");
+        assert!(!within.records.contains(&("chase_exceeded", 1)));
+        let past = at(10_550);
+        assert!(!past.fire, "{past:?}");
+        assert!(past.records.contains(&("chase_exceeded", 1)));
+    }
 }
