@@ -289,10 +289,11 @@ fn as_f64(value: Fixed) -> f64 {
     value.raw() as f64 / 10_f64.powi(i32::from(value.scale()))
 }
 
+/// One link's numeric labels: `(raw, scale)` by label.
+type NumericLabels = BTreeMap<String, (i64, u32)>;
+
 /// The numeric labels of every `CAPITAL_DECISION` link, by link item id.
-fn capital_links(
-    conn: &Connection,
-) -> rusqlite::Result<BTreeMap<String, BTreeMap<String, (i64, u32)>>> {
+fn capital_links(conn: &Connection) -> rusqlite::Result<BTreeMap<String, NumericLabels>> {
     let mut stmt =
         conn.prepare("SELECT item_json FROM decision_tape_link WHERE kind = 'CAPITAL_DECISION'")?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
@@ -304,7 +305,7 @@ fn capital_links(
         let Some(id) = item["id"].as_str() else {
             continue;
         };
-        let labels: BTreeMap<String, (i64, u32)> = item["numeric"]
+        let labels: NumericLabels = item["numeric"]
             .as_array()
             .into_iter()
             .flatten()

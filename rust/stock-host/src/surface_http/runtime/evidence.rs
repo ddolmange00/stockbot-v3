@@ -1079,7 +1079,7 @@ mod tests {
         assert_eq!(raise["zone"]["lo"], "9800");
         assert_eq!(raise["zone"]["m5_close_over_hi"], true);
         assert!(blank::reasonless_nulls(&got).is_empty(), "{got}");
-        let got = read(&[older.clone()], false);
+        let got = read(std::slice::from_ref(&older), false);
         assert_eq!(got["last_raise"]["code"], "PM_BREAKEVEN_1R");
         assert_eq!(got["last_raise"]["level"], Value::Null);
         assert!(blank::reasonless_nulls(&got).is_empty(), "{got}");
@@ -1088,7 +1088,7 @@ mod tests {
         let got = read(&[unreadable, older], false);
         assert_eq!(got["last_raise"], Value::Null);
         assert_eq!(got["last_raise_blank_reason"]["code"], "UNJUDGEABLE");
-        let got = read(&[hold.clone()], true);
+        let got = read(std::slice::from_ref(&hold), true);
         assert_eq!(got["last_raise_blank_reason"]["code"], "UNJUDGEABLE");
         let got = read(&[hold], false);
         assert_eq!(got["last_raise_blank_reason"]["code"], "NOT_APPLICABLE");

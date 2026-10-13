@@ -703,6 +703,9 @@ fn bars_turnover_ranking(
     Ok(scan::turnover_ranking(&scan_rows(&read.batches)?, limit_ns))
 }
 
+/// One instrument's raw daily reference in `bars_day_refs`: `(close, high, low, price_scale)`.
+type DayRef = (i64, i64, i64, u8);
+
 /// One day's raw daily references of a `D1` partition: instrument → `(close, high, low,
 /// price_scale)` of the highest-revision row whose `source_id` is one of `sources` and whose
 /// `ts_ns` lies in `[start_ns, end_ns)` (the caller's local day). Empty when nothing is committed;
@@ -721,12 +724,12 @@ fn bars_day_refs(
     sources: Vec<String>,
     start_ns: i64,
     end_ns: i64,
-) -> PyResult<std::collections::HashMap<String, (i64, i64, i64, u8)>> {
+) -> PyResult<std::collections::HashMap<String, DayRef>> {
     let Some((_, read)) = read_optional(py, root, market, timeframe, date_iso)? else {
         return Ok(std::collections::HashMap::new());
     };
     let wanted: HashSet<&str> = sources.iter().map(String::as_str).collect();
-    let mut best: std::collections::HashMap<String, (u32, (i64, i64, i64, u8))> =
+    let mut best: std::collections::HashMap<String, (u32, DayRef)> =
         std::collections::HashMap::new();
     for batch in &read.batches {
         let instrument = typed::<StringArray>(batch, "instrument_id")?;

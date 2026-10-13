@@ -607,7 +607,6 @@ fn the_kr_participation_adv_takes_the_official_value_beside_a_bar_without_one() 
 /// counted, never a silent miss; the whole book reads it again.
 #[test]
 fn the_runners_daily_values_window_counts_a_read_before_it() {
-    use stock_data::calendar::TradingDayVerdict;
     use stock_host::composition::daily_values::{RUNNER_VALUE_SESSIONS, runner_values_since};
     let calendar = calendar();
     let today = date("2026-12-15");
