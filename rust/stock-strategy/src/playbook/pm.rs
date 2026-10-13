@@ -27,7 +27,9 @@
 //! higher of this and the stop in force), nothing outside the plan is added, and there is **no
 //! holding-time exit and no fixed take-profit**. PB-MOM is not closed at the session's end: after
 //! the close its lot is managed as a swing, the day's structure low as its hard stop and the M15
-//! swing low as its trail ([`PmParams::after_close`]).
+//! swing low as its trail ([`PmParams::after_close`]) — the host freezes that low (the latest
+//! confirmed M3 swing low of the first session since the fill) at the first decision after the
+//! session and offers it raise-only ([`MOM_DAY_LOW_CODE`]).
 //!
 //! **Core invalidation per playbook** (정민님 §19 ⑨, lead 46 approved 2026-10-13 17:3x; rule .4,
 //! [`Invalidation`]): where the scenario's reason to be held is gone before `X` breaks, judged on
@@ -266,6 +268,9 @@ pub const ZONE_REJECT_CODE: &str = "PM_ZONE_REJECT";
 pub const ZONE_ADD_BREAKOUT_CODE: &str = "PM_ADD_ZONE_BREAKOUT";
 /// The zone machine's add on the first pullback into a broken band, reclaimed.
 pub const ZONE_ADD_RETEST_CODE: &str = "PM_ADD_ZONE_RETEST";
+/// PB-MOM's raise to its first session's structure low once that session ended (module doc,
+/// STR-32 §2 "마감 뒤에는 그날 구조 저점을 H 로").
+pub const MOM_DAY_LOW_CODE: &str = "PM_MOM_DAY_LOW";
 
 /// PB-BRK B2: the D1 bars after the breakout bar the follow-through is waited for [U].
 pub const B2_WINDOW_SESSIONS: usize = 3;
@@ -392,7 +397,7 @@ pub const NEXT_SUPPORT_LINK: &str = "SCENARIO_NEXT_SUPPORT";
 /// Every code a playbook raise records: [`record_code`]'s and the zone machine's (the desk's
 /// evidence reader lists them as the categories of `pm_reason`, `stock-host`
 /// `surface_http/runtime/evidence.rs`).
-pub const RECORD_CODES: [&str; 12] = [
+pub const RECORD_CODES: [&str; 13] = [
     "PM_BREAKEVEN_1R",
     "PM_BREAKEVEN",
     "PM_SWING_LOW_M3",
@@ -402,6 +407,7 @@ pub const RECORD_CODES: [&str; 12] = [
     "PM_MOVING_AVERAGE",
     ZONE_BREAKOUT_CODE,
     ZONE_REJECT_CODE,
+    MOM_DAY_LOW_CODE,
     Invalidation::BrkB2.code(),
     Invalidation::RevR2.code(),
     Invalidation::MomM2.code(),
