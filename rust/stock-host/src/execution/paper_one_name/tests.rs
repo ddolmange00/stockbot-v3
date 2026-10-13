@@ -320,6 +320,43 @@ fn an_unfilled_buy_is_cancelled_and_a_rate_limited_cancel_is_sent_again() {
     assert_eq!(broker.cancels[0].org_no, "00950");
 }
 
+/// SB-58 S2: a cancel KIS refused (the order may have filled meanwhile) is
+/// never read as "nothing filled": the fate goes to a person.
+#[test]
+fn a_refused_cancel_of_an_unfilled_buy_is_unknown_not_unfilled() {
+    let mut broker = Broker::new();
+    broker.buy_fill_after = None;
+    broker.cancel_answers = VecDeque::from([OrderOutcome::Rejected {
+        http_status: 200,
+        msg_cd: "APBK0918".to_string(),
+        msg: "already filled".to_string(),
+    }]);
+    let report = go(true, &mut broker, KillRead::Clear, kst(10, 10));
+    assert_eq!(report.outcome, "UNKNOWN", "{report:#?}");
+    assert_eq!(report.exit, EXIT_UNKNOWN);
+    assert_eq!(broker.sent.len(), 1);
+    assert_eq!(broker.cancels.len(), 1, "a refusal is not resent");
+    assert!(report.operator.is_some());
+}
+
+/// SB-58 S1: more than one share is refused before anything is read or sent.
+#[test]
+fn more_than_one_share_is_refused_before_anything_is_read() {
+    let mut broker = Broker::new();
+    let mut over = plan(true);
+    over.qty = MAX_QTY + 1;
+    let report = run(
+        &over,
+        &frame(),
+        &mut broker,
+        &Kill(KillRead::Clear),
+        &mut Clock { now: kst(10, 10) },
+    );
+    assert_eq!(report.exit, EXIT_USAGE, "{report:#?}");
+    assert!(broker.sent.is_empty());
+    assert_eq!(report.holding_before, None);
+}
+
 #[test]
 fn an_ambiguous_buy_is_never_sent_again() {
     let mut broker = Broker::new();

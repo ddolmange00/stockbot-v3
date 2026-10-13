@@ -136,6 +136,18 @@ pub const CONFIRM_WINDOW: Duration = Duration::from_secs(20);
 pub const CANCEL_RESENDS: u32 = 3;
 /// The pause before such a resend.
 pub const CANCEL_RESEND_PAUSE: Duration = Duration::from_secs(2);
+/// The most shares one run may order (SB-58 S1, lead 46 safety review
+/// 2026-10-13): the owner's test is one share. A larger `--qty` is refused
+/// before anything is read or sent; raising it is a reviewed code change.
+pub const MAX_QTY: u64 = 1;
+/// After a cancel, the balance is read at these pauses and the largest move
+/// counts (SB-58 S2): a fill the balance shows late is not read as "nothing
+/// filled".
+pub const SETTLE_READS: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(3),
+];
 /// The regular session must still run this long after the start.
 pub const SESSION_HEADROOM_NS: i64 = 15 * 60 * 1_000_000_000;
 
@@ -324,13 +336,13 @@ pub fn run(
         steps: Vec::new(),
     };
     let (pdno, instrument) = match (Pdno::new(&plan.code), InstrumentId::new(plan.code.clone())) {
-        (Ok(pdno), Ok(instrument)) if plan.qty > 0 => (pdno, instrument),
+        (Ok(pdno), Ok(instrument)) if plan.qty > 0 && plan.qty <= MAX_QTY => (pdno, instrument),
         _ => {
             let mut report = report;
             report.outcome = "REFUSED";
             report.exit = EXIT_USAGE;
             report.reason = format!(
-                "{:?} x {} is not a KRX code and a quantity",
+                "{:?} x {} is not a KRX code and a quantity of 1 to {MAX_QTY}",
                 plan.code, plan.qty
             );
             return report;
@@ -809,11 +821,25 @@ impl Run<'_> {
         if filled >= qty {
             return LegEnd::Filled(qty);
         }
-        self.cancel(side, won, qty - filled, &working);
-        // After the cancel: what filled, read again.
-        self.clock.sleep(Duration::from_secs(1));
-        match self.filled(side, held_before, &working) {
-            Some(filled) => LegEnd::Filled(filled.min(qty)),
+        let cancelled = self.cancel(side, won, qty - filled, &working);
+        // After the cancel: what filled, read again over a few seconds — a
+        // fill the balance shows late counts (SB-58 S2).
+        let mut settled: Option<u64> = None;
+        for pause in SETTLE_READS {
+            self.clock.sleep(pause);
+            if let Some(read) = self.filled(side, held_before, &working) {
+                settled = Some(settled.map_or(read, |seen| seen.max(read)));
+            }
+        }
+        match settled {
+            Some(filled) if filled >= qty => LegEnd::Filled(qty),
+            // The remainder is still the broker's to fill: what filled so far
+            // is not the end of it.
+            Some(filled) if !cancelled => LegEnd::Unknown(format!(
+                "the cancel of the remainder was not accepted ({filled} of {qty} filled so far); \
+                 not resent"
+            )),
+            Some(filled) => LegEnd::Filled(filled),
             None => LegEnd::Unknown("what filled cannot be read after the cancel".to_string()),
         }
     }
@@ -854,8 +880,9 @@ impl Run<'_> {
     }
 
     /// Cancels the remainder: a definitive rate-limit refusal is resent up to
-    /// [`CANCEL_RESENDS`] times; anything else is not.
-    fn cancel(&mut self, side: OrderSide, won: u64, left: u64, working: &Working) {
+    /// [`CANCEL_RESENDS`] times; anything else is not. `true` when KIS
+    /// accepted the cancel.
+    fn cancel(&mut self, side: OrderSide, won: u64, left: u64, working: &Working) -> bool {
         let row = self.row_of(working);
         let odno = working
             .odno
@@ -870,7 +897,7 @@ impl Run<'_> {
                 "cancel",
                 json!({ "skipped": "no order number or branch to cancel by" }),
             );
-            return;
+            return false;
         };
         let order = RvseCnclOrder {
             org_no,
@@ -893,9 +920,11 @@ impl Run<'_> {
             );
             match outcome {
                 Ok(OrderOutcome::RateLimited { .. }) if attempt < CANCEL_RESENDS => {}
-                _ => return,
+                Ok(OrderOutcome::Accepted { .. }) => return true,
+                _ => return false,
             }
         }
+        false
     }
 
     /// An ambiguous send looked for in the balance and the day's orders.
