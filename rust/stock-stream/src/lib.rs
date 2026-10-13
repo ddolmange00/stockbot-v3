@@ -70,6 +70,7 @@ pub mod config;
 pub mod coverage;
 pub mod error;
 pub mod facts;
+pub mod flow;
 pub mod hot;
 pub mod hot_demand;
 pub mod lake_gc;

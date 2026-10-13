@@ -99,7 +99,7 @@ use stock_domain::market::MarketId;
 use stock_feed::alloc::{Demand, DemandReason, KIS_WS_SUBSCRIPTION_CAP_DEFAULT};
 use stock_stream::collector::{
     self, APPROVAL_TIMEOUT, CollectorOptions, EVENT_CHANNEL_CAPACITY, HOT_COOLDOWN_NS,
-    REFUSAL_HOLD_NS, SweepOptions, commit_bars as commit, commit_quotes,
+    REFUSAL_HOLD_NS, SweepOptions, commit_bars as commit, commit_flow, commit_quotes,
 };
 use stock_stream::config::{EnvFile, SessionSpec, StreamCredentials};
 use stock_stream::error::StreamError;
@@ -1221,6 +1221,8 @@ async fn run() -> Result<(), StreamError> {
         commit(&mut pipeline, writer.as_mut(), args.dry_run, &units)?;
         let units = pipeline.take_ready_quotes(now_ns, false)?;
         commit_quotes(&mut pipeline, quote_writer.as_mut(), args.dry_run, &units)?;
+        let flow = pipeline.take_ready_flow(now_ns, false)?;
+        commit_flow(quote_writer.as_mut(), args.dry_run, &flow)?;
     }
 
     // The socket is gone; close the open second and write what is held rather
@@ -1231,6 +1233,8 @@ async fn run() -> Result<(), StreamError> {
     commit(&mut pipeline, writer.as_mut(), args.dry_run, &units)?;
     let units = pipeline.take_ready_quotes(now_ns, true)?;
     commit_quotes(&mut pipeline, quote_writer.as_mut(), args.dry_run, &units)?;
+    let flow = pipeline.take_ready_flow(now_ns, true)?;
+    commit_flow(quote_writer.as_mut(), args.dry_run, &flow)?;
 
     let _ = shutdown_tx.send(true);
     let counters = pipeline.counters();

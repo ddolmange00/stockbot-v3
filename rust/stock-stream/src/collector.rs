@@ -1710,7 +1710,17 @@ impl Collector {
         let units = pipeline.take_ready(now_ns, force)?;
         commit_bars(pipeline, writer, self.options.dry_run, &units)?;
         let units = pipeline.take_ready_quotes(now_ns, force)?;
-        commit_quotes(pipeline, quote_writer, self.options.dry_run, &units)
+        let flow = pipeline.take_ready_flow(now_ns, force)?;
+        match quote_writer {
+            Some(writer) => {
+                commit_quotes(pipeline, Some(&mut *writer), self.options.dry_run, &units)?;
+                commit_flow(Some(writer), self.options.dry_run, &flow)
+            }
+            None => {
+                commit_quotes(pipeline, None, self.options.dry_run, &units)?;
+                commit_flow(None, self.options.dry_run, &flow)
+            }
+        }
     }
 
     /// Serves one window until it ends or a stop arrives.
@@ -2595,6 +2605,38 @@ pub fn commit_quotes(
                 rows,
                 units = units.len(),
                 "dry-run: quote rows not committed"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Commits the closed trade-flow units through the quote writer's flow writer (`crate::flow`,
+/// SB-64); a dry run or a run without a lake writes nothing and says so.
+///
+/// # Errors
+///
+/// The writer's.
+pub fn commit_flow(
+    writer: Option<&mut QuoteWriter>,
+    dry_run: bool,
+    units: &[crate::flow::FlowCommitUnit],
+) -> Result<(), StreamError> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    match (writer, dry_run) {
+        (Some(writer), false) => {
+            for unit in units {
+                tokio::task::block_in_place(|| writer.flow_mut().commit(unit))?;
+            }
+        }
+        _ => {
+            let rows: usize = units.iter().map(|unit| unit.rows.len()).sum();
+            tracing::info!(
+                rows,
+                units = units.len(),
+                "dry-run: trade flow rows not committed"
             );
         }
     }

@@ -178,9 +178,14 @@ impl StreamDataset {
 /// Every dataset and timeframe the collector writes
 /// (`collector.rs` `serve`: `LakeWriter` S1, `QuoteWriter`, the tape's two
 /// `LakeWriter::for_dataset` M1 writers, `ViWriter`).
-pub const STREAM_DATASETS: [StreamDataset; 7] = [
+pub const STREAM_DATASETS: [StreamDataset; 8] = [
     StreamDataset {
         name: crate::quotes::QUOTES_DATASET,
+        timeframe: "S1",
+        trial_pinned: false,
+    },
+    StreamDataset {
+        name: crate::flow::TRADE_FLOW_DATASET,
         timeframe: "S1",
         trial_pinned: false,
     },

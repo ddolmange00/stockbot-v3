@@ -1031,17 +1031,28 @@ pub struct QuoteWriter {
     writer_id: String,
     partitions: BTreeMap<String, QuotePartition>,
     promotions: u64,
+    /// The per-second trade flow beside the books (`crate::flow`, SB-64): same root, same writer
+    /// identity, so every path that carries the quote writer carries it.
+    flow: crate::flow::FlowWriter,
 }
 
 impl QuoteWriter {
     /// Binds a writer identity to a lake root (`data/lake/canonical`).
     pub fn new(root: impl Into<PathBuf>, writer_id: impl Into<String>) -> QuoteWriter {
+        let root = root.into();
+        let writer_id = writer_id.into();
         QuoteWriter {
-            root: root.into(),
-            writer_id: writer_id.into(),
+            flow: crate::flow::FlowWriter::new(root.clone(), writer_id.clone()),
+            root,
+            writer_id,
             partitions: BTreeMap::new(),
             promotions: 0,
         }
+    }
+
+    /// The trade-flow writer beside the books (`crate::flow`).
+    pub fn flow_mut(&mut self) -> &mut crate::flow::FlowWriter {
+        &mut self.flow
     }
 
     /// How often a book was appended as a new revision instead of overwriting

@@ -29,6 +29,7 @@
 //! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
 //! | `quotes` | `quotes.v2` | [`quotes_schema_v2`] — additive top-five depth sums |
 //! | `quotes` | `quotes.v3` | [`quotes_schema_v3`] — additive ten-level ladder (SB-64) |
+//! | `trade_flow` | `trade_flow.v1` | [`trade_flow_schema_v1`] — per-second buy/sell-initiated volume and 체결강도 (`stock_stream::flow`, SB-64) |
 //! | `vi_state` | `vi_state.v1` | [`vi_state_schema_v1`] — the collector's polled KRX VI state (`stock_stream::vi`) |
 //! | `vi_state` | `vi_state.v2` | [`vi_state_schema_v2`] — additive 기준가·상한가·하한가 of the same answer (D-5-BAND-VI) |
 //! | `rank_snap` | `rank_snap.v1` | [`rank_snap_schema_v1`] — the collector's polled KRX ranking lists (`stock_stream::ranks`, STR-32 §3 PB-MOM) |
@@ -154,6 +155,10 @@ pub const QUOTES_V2: &str = "quotes.v2";
 /// `quotes.v2` plus the book's ladder, up to ten levels a side (SB-64, af
 /// 2026-10-13): what the book-depth reading (`BOOK.DEPTH`) reads.
 pub const QUOTES_V3: &str = "quotes.v3";
+/// Dataset of the collector's per-second trade flow (`stock_stream::flow`, SB-64).
+pub const TRADE_FLOW_DATASET: &str = "trade_flow";
+/// One row per instrument per second with a print: volume by aggressor side, prints, 체결강도.
+pub const TRADE_FLOW_V1: &str = "trade_flow.v1";
 /// Dataset of the collector's polled KRX volatility-interruption state
 /// (`stock_stream::vi`).
 pub const VI_STATE_DATASET: &str = "vi_state";
@@ -219,6 +224,8 @@ pub const KNOWN: [(&str, &[&str]); 44] = [
         &[REGULAR_SESSION_VALUES_V1],
     ),
     ("quotes", &[QUOTES_V1, QUOTES_V2, QUOTES_V3]),
+    // The collector's per-second trade flow: what the runner's SESSION.FLOW reads (SB-64).
+    (TRADE_FLOW_DATASET, &[TRADE_FLOW_V1]),
     // The collector's polled KRX VI state: what the runner's §5-1 X-3 hold reads.
     (VI_STATE_DATASET, &[VI_STATE_V1, VI_STATE_V2]),
     // The collector's polled KRX ranking lists: what the runner's intraday momentum discovery reads.
@@ -370,6 +377,29 @@ pub fn quotes_schema_v3() -> Schema {
         ));
     }
     Schema::new(fields)
+}
+
+/// `trade_flow.v1` — one row per instrument per second with a print (`stock_stream::flow`):
+/// `buy_volume`, `sell_volume`, `other_volume` (no side) integer counts, `trades` the prints,
+/// `cttr` the last print's 체결강도 at scale 2 (`NULL` when the feed stated none), `side_source`
+/// how the side was read, the receipt and ingest clocks of the second's last print, the source
+/// and the revision. Commit key `(instrument_id, ts_ns, revision)`.
+pub fn trade_flow_schema_v1() -> Schema {
+    Schema::new(vec![
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        Field::new("ts_ns", DataType::Int64, false),
+        Field::new("buy_volume", DataType::Int64, false),
+        Field::new("sell_volume", DataType::Int64, false),
+        Field::new("other_volume", DataType::Int64, false),
+        Field::new("trades", DataType::UInt32, false),
+        Field::new("cttr", DataType::Int64, true),
+        Field::new("side_source", DataType::Utf8, false),
+        Field::new("pit_available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+    ])
 }
 
 /// `vi_state.v1` — one row per poll of one KR instrument's volatility
@@ -564,6 +594,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         ("quotes", QUOTES_V1) => Ok(quotes_schema_v1()),
         ("quotes", QUOTES_V2) => Ok(quotes_schema_v2()),
         ("quotes", QUOTES_V3) => Ok(quotes_schema_v3()),
+        (TRADE_FLOW_DATASET, TRADE_FLOW_V1) => Ok(trade_flow_schema_v1()),
         (VI_STATE_DATASET, VI_STATE_V1) => Ok(vi_state_schema_v1()),
         (VI_STATE_DATASET, VI_STATE_V2) => Ok(vi_state_schema_v2()),
         (RANK_SNAP_DATASET, RANK_SNAP_V1) => Ok(rank_snap_schema_v1()),

@@ -699,6 +699,9 @@ pub struct Pipeline {
     quote_keys: BTreeMap<String, String>,
     prints: BTreeMap<String, LastPrint>,
     quote_seconds: QuoteSeconds,
+    /// Per instrument, the second of prints still open, and the closed flow rows
+    /// (`crate::flow`, SB-64).
+    flow_seconds: crate::flow::FlowSeconds,
     dedup: DedupStore,
     sequence: SeqTracker,
     pending: Vec<PendingBar>,
@@ -746,6 +749,7 @@ impl Pipeline {
             quote_keys: BTreeMap::new(),
             prints: BTreeMap::new(),
             quote_seconds: QuoteSeconds::default(),
+            flow_seconds: crate::flow::FlowSeconds::default(),
             pending: Vec::new(),
             pending_since_ns: None,
             last_now_ns: None,
@@ -1109,7 +1113,39 @@ impl Pipeline {
                 };
                 self.counters.trades = self.counters.trades.saturating_add(1);
                 self.note_print(&trade, now_ns);
-                self.push_trade(&trade, frame.price().scale(), TRADE_TR_ID, now_ns)
+                let produced =
+                    self.push_trade(&trade, frame.price().scale(), TRADE_TR_ID, now_ns)?;
+                // SB-64: the print's aggressor side and 체결강도 into its second's flow.
+                if frame.trade_volume().scale() == 0 {
+                    let cttr = frame
+                        .raw()
+                        .get(stock_provider::kis::fields::index_of(
+                            &stock_provider::kis::fields::TRADE_FIELDS,
+                            "CTTR",
+                        ))
+                        .and_then(|text| crate::flow::decimal_raw(text, 2));
+                    let buy = match frame.side() {
+                        stock_provider::kis::frame::TradeSide::Buy => Some(true),
+                        stock_provider::kis::frame::TradeSide::Sell => Some(false),
+                        stock_provider::kis::frame::TradeSide::PreOpen => None,
+                    };
+                    let pit = frame.pit();
+                    self.flow_seconds.observe(
+                        trade.instrument_id().as_str(),
+                        trade.market(),
+                        crate::flow::SIDE_CCLD_DVSN,
+                        crate::flow::FlowPrint {
+                            occurred_at_ns: trade.occurred_at_ns(),
+                            volume: frame.trade_volume().raw(),
+                            buy,
+                            cttr,
+                            available_at_ns: pit.available_at_ns(),
+                            ingested_at_ns: pit.ingested_at_ns(),
+                        },
+                        now_ns,
+                    );
+                }
+                Ok(produced)
             }
             KisRecord::OverseasTrade(frame) => {
                 if !self.market_matches(frame.market(), frame.instrument_id()) {
@@ -1140,7 +1176,39 @@ impl Pipeline {
                 };
                 self.counters.trades = self.counters.trades.saturating_add(1);
                 self.note_print(&trade, now_ns);
-                self.push_trade(&trade, frame.price_scale(), OVERSEAS_TRADE_TR_ID, now_ns)
+                let produced =
+                    self.push_trade(&trade, frame.price_scale(), OVERSEAS_TRADE_TR_ID, now_ns)?;
+                // SB-64: the side from the feed's cumulative buy/sell volumes, its 체결강도.
+                if frame.trade_volume().scale() == 0 {
+                    use stock_provider::kis::fields::{OVERSEAS_TRADE_FIELDS, index_of};
+                    let field =
+                        |name: &str| frame.raw().get(index_of(&OVERSEAS_TRADE_FIELDS, name));
+                    let int =
+                        |name: &str| field(name).and_then(|text| crate::flow::decimal_raw(text, 0));
+                    let volume = frame.trade_volume().raw();
+                    let buy = self.flow_seconds.us_side(
+                        trade.instrument_id().as_str(),
+                        int("BIVL"),
+                        int("ASVL"),
+                        volume,
+                    );
+                    let pit = frame.pit();
+                    self.flow_seconds.observe(
+                        trade.instrument_id().as_str(),
+                        trade.market(),
+                        crate::flow::SIDE_BIVL_ASVL_DELTA,
+                        crate::flow::FlowPrint {
+                            occurred_at_ns: trade.occurred_at_ns(),
+                            volume,
+                            buy,
+                            cttr: field("STRN").and_then(|text| crate::flow::decimal_raw(text, 2)),
+                            available_at_ns: pit.available_at_ns(),
+                            ingested_at_ns: pit.ingested_at_ns(),
+                        },
+                        now_ns,
+                    );
+                }
+                Ok(produced)
             }
             KisRecord::NxtTrade(_) => {
                 self.counters.nxt_prints_unaggregated =
@@ -1609,6 +1677,40 @@ impl Pipeline {
     /// rows: [`PipelineConfig::batch_rows`] of them, the oldest older than
     /// [`PipelineConfig::batch_interval_ns`], or `force`. Without
     /// [`PipelineConfig::persist_quotes`] there is never anything to take.
+    /// The closed per-second trade-flow rows as commit units (`crate::flow`, SB-64), on the
+    /// quotes' close and batch rules.
+    pub fn take_ready_flow(
+        &mut self,
+        now_ns: i64,
+        force: bool,
+    ) -> Result<Vec<crate::flow::FlowCommitUnit>, StreamError> {
+        let now_ns = self.monotonic(now_ns);
+        self.flow_seconds
+            .close_due(now_ns, self.config.quote_sla_ns, force);
+        let pending = self.flow_seconds.pending();
+        if pending == 0 {
+            return Ok(Vec::new());
+        }
+        let aged = self
+            .flow_seconds
+            .pending_since_ns()
+            .is_some_and(|since| now_ns.saturating_sub(since) >= self.config.batch_interval_ns);
+        if !force && !aged && pending < self.config.batch_rows {
+            return Ok(Vec::new());
+        }
+        let trade_tr = match self.config.session.market() {
+            MarketId::Kr => TRADE_TR_ID,
+            MarketId::Us => OVERSEAS_TRADE_TR_ID,
+        };
+        crate::flow::flow_commit_units(
+            self.flow_seconds.take(),
+            &self.config.session,
+            self.config.bucket_count,
+            self.config.id_scheme(),
+            trade_tr,
+        )
+    }
+
     pub fn take_ready_quotes(
         &mut self,
         now_ns: i64,
