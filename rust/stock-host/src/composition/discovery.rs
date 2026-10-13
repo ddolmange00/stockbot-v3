@@ -1725,10 +1725,15 @@ fn revise_to_support(
     let calendar = bars.calendar(view.market)?;
     let daily = bars.latest_completed(instrument, Timeframe::D1)?;
     let atr = read_atr(view, daily.bar.close().scale(), faults)?;
-    let last = bars.latest_completed(instrument, ir.entry.price_timeframe())?;
+    // The last price only records staleness and reach: before the session's first bar on the
+    // price lane, the break's own D1 close stands for it — the revision must not wait for a
+    // bar while the scan, in the same tick, would close the candidate on the break.
+    let last_price = bars
+        .latest_completed(instrument, ir.entry.price_timeframe())
+        .map_or_else(|| daily.bar.close(), |last| last.bar.close());
     let inputs = V2Inputs {
         market: view.market,
-        last_price: last.bar.close(),
+        last_price,
         atr_14: atr,
         source: V2Source::Setup {
             entry: coordinates.entry(),
