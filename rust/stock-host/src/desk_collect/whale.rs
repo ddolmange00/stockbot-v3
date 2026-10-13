@@ -741,7 +741,7 @@ fn aggregate_registered_positions(
                 .iter()
                 .filter(|fill| fill.asset == mapping.asset)
                 .collect();
-            asset_fills.sort_by(|a, b| b.time_ms.cmp(&a.time_ms));
+            asset_fills.sort_by_key(|fill| std::cmp::Reverse(fill.time_ms));
             let side_sum = |side: &str| {
                 PySum::of(
                     asset_fills
