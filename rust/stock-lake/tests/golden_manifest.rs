@@ -548,7 +548,8 @@ fn schema_versions_resolve_to_arrow_schemas() {
         ("bars", "bars.v3"),
         ("bars", "features.v1"),
         ("bars", "quotes.v1"),
-        ("quotes", "quotes.v3"),
+        // quotes.v3 resolves since SB-64 (the ten-level ladder); the next one is unknown.
+        ("quotes", "quotes.v4"),
         ("quotes", "bars.v2"),
     ] {
         assert!(
