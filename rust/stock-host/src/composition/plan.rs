@@ -761,7 +761,7 @@ pub const CA_UNRESOLVED: &str = "CA_UNRESOLVED";
 pub const REFERENCE_INVALID: &str = "REFERENCE_INVALID";
 
 /// What the planner reads about one instrument at the decision instant.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct InstrumentFacts {
     /// The instrument's market; must be the account's.
     pub market: MarketId,
@@ -1164,7 +1164,7 @@ fn basis_evidence(
 }
 
 /// The tick's market facts, by instrument id.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlanMarket {
     /// Facts of every instrument a draft or a held position names.
     pub instruments: BTreeMap<String, InstrumentFacts>,
