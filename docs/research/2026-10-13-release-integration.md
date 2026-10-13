@@ -624,3 +624,7 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
 - 재기동 사전 점검(≥ 6.6 GB)에 걸리면 08:50까지 기다린다. 그래도 안 되면 정민님께 보고하고 장중 재기동은 하지 않는다(전송 꺼진 채로 둔다).
 - 10-14 10:05 kis-paper-one-name 시험은 필수가 아니다. 장 첫 주문이 나가면 리드가 그 체결과 VTTC0081R 행을 확인한다. 도구는 리허설에서 빌드해 둔다(C:\t\33-rel-paper-bin, 필요할 때).
 - c2-preinstall 머리 973b810e1(16:0x: 실패한 돌파, breakout_volume_multiple, US_8K_NOT_WIRED, 등급 순서, D행 증거). **롤백 런북 추가**: 55704f7f2가 ManageMemory.breakout_pivot을 sidecar에 더한다(없으면 직렬화하지 않음). 이 값이 든 PB-BRK lot의 sidecar는 옛 바이너리가 deny_unknown_fields로 거부한다. 롤백은 원래도 설치 전 백업 복원으로만 하지만, 롤백 전에 열린 PB-BRK lot이 0인지 확인한다.
+- **오늘 밤 묶음 미리보기 wk/33-tonight-base = 65517db50**(16:3x, 빌드 전): ada257c59 위에 c2-preinstall 7e48a8d9f와 SB-47 1·2부 9552fd64a(tiers 없음), 02 7d42243a9(feceaf29a, SB-68, SB-62, SB-62b)와 STARTER_ENTRY 7fc51d7bb, b6 SB-50-CXL 04c769787과 D-5-BAND 69ee1728b, af b89e5a5c3(A–D), ec SB-52 b714cc336.
+  - merge-tree는 모두 깨끗하다. 합친 트리의 구조체 리터럴 누락 0, 배열 길이 0 불일치다.
+  - **SB-47 조건이 채워졌다**(c2 1·2부와 02 STARTER_ENTRY). US_PRICE_LANE_IS_TRIGGER_TF가 없어진다. 그래서 첫 1시간 점검에 'US lane_cause·WS_SLOT_FULL·hot_placement 표시'를 더한다.
+  - 22:00 중간 병합은 이 순서대로 rel에 merge하고 빌드와 clippy를 돈다(Shadow 정지 뒤). af D 골든도 그때 만든다.
