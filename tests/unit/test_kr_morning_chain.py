@@ -4,8 +4,10 @@ Runs the real batch file with stub commands (``KR_CHAIN_TEST_BIN``) that log the
 code, and a scratch log (``KR_CHAIN_TEST_LOG``). Pinned:
 
 * D1 exit 5 (S not yet published) or 1/2/3 (failed) → no dependent runs, the chain exits with the D1 code
-* D1 exit 0 or 4 → the six dependents run in order with their arguments, each exit logged
+* D1 exit 0 or 4 → the dependents run in order with their arguments, each exit logged, then the universe
+  stage (C1-4)
 * a failing dependent does not stop the others; the chain exits with the first failing dependent's code
+* the universe stage's refusal is a chain failure; its memory skip (exit 7) is logged, not one
 """
 
 from __future__ import annotations
@@ -20,7 +22,13 @@ import pytest
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows batch file")
 
 CHAIN = Path(__file__).resolve().parents[2] / "scripts" / "ops" / "bin" / "kr-morning-chain.cmd"
-STUBS = ("ingest-daily.cmd", "data-job.cmd", "analysis-universe.cmd", "py-module.cmd")
+STUBS = (
+    "ingest-daily.cmd",
+    "data-job.cmd",
+    "analysis-universe.cmd",
+    "py-module.cmd",
+    "universe-stage.cmd",
+)
 
 
 def stub_bin(tmp: Path, codes: dict[str, int]) -> Path:
@@ -61,6 +69,8 @@ DEPENDENTS = [
     "analysis-universe.cmd KR",
     "data-job.cmd core_screen --market KR --env-file env\\trade.env",
     "py-module.cmd scripts.ops.backfill_kr_values --lake-root data\\lake\\canonical --state-dir data\\state",
+    # C1-4: the morning universe refresh, staged (universe-stage.ps1).
+    "universe-stage.cmd -Caller kr-morning-chain",
 ]
 
 
@@ -71,6 +81,7 @@ def test_a_published_session_runs_every_dependent_in_order(tmp_path: Path) -> No
     assert (
         "1 ingest-daily KR exit 0" in log
         and "7 kr daily_values exit 0" in log
+        and "8 universe stage exit 0" in log
         and "done exit 0" in log
     )
 
@@ -97,3 +108,14 @@ def test_a_failing_dependent_does_not_stop_the_rest_and_the_first_failure_is_the
     assert calls == ["ingest-daily.cmd KR", *DEPENDENTS]
     assert code == 3
     assert "3 screen_inputs KR exit 3" in log and "6 core_screen KR exit 1" in log
+
+
+@pytest.mark.parametrize(("stage", "chain"), [(3, 3), (4, 4), (6, 6), (7, 0)])
+def test_a_refused_stage_fails_the_chain_and_a_memory_skip_does_not(
+    tmp_path: Path, stage: int, chain: int
+) -> None:
+    code, calls, log = run(tmp_path, {"universe-stage.cmd -Caller": stage})
+    assert calls == ["ingest-daily.cmd KR", *DEPENDENTS]
+    assert code == chain
+    assert f"8 universe stage exit {stage}" in log
+    assert ("skipped for memory" in log) == (stage == 7)
