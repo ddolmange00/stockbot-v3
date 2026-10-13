@@ -437,7 +437,8 @@ mod tests {
             b.ok("quote");
             b.finish().unwrap()
         };
-        let (a, b) = (make(100), make(200));
+        // Instants a microsecond apart or more: `as_of` is written at microsecond precision.
+        let (a, b) = (make(100_000), make(200_000));
         assert_eq!(a.evidence.len(), 1);
         assert_eq!(a.evidence[0].display, "71,300원");
         assert_ne!(a.as_of, b.as_of);
