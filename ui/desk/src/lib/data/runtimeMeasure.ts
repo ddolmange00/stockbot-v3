@@ -37,8 +37,8 @@ const MARKETS = ['KR', 'US'] as const;
 export const MEASURE_BANDS = ['BELOW', 'IN', 'ABOVE'] as const;
 export type MeasureBand = (typeof MEASURE_BANDS)[number];
 
-/** R 통계를 자르는 축(서버 `AXES` 순서 그대로). */
-export const MEASURE_AXES = ['playbook', 'grade', 'regime', 'zone'] as const;
+/** R 통계를 자르는 축(서버 `AXES` + 구간 축 `INTERVAL_AXES` 순서 그대로). */
+export const MEASURE_AXES = ['playbook', 'grade', 'regime', 'zone', 'sector_heat', 'high52w', 'zone_hold'] as const;
 export type MeasureAxis = (typeof MEASURE_AXES)[number];
 
 export interface MeasureWeek {

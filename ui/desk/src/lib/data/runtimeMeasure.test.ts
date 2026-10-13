@@ -44,6 +44,10 @@ describe('§16 목표 측정 — 생산자 골든은 가드를 통과한다(두 
     expect(d.r_stats?.all.mean_r).toBeNull();
     expect(d.r_stats?.all.mean_r_blank_reason).toBeTruthy();
     expect(d.r_stats?.axes.playbook.map((r) => r.key)).toEqual(['AXIS_NOT_STAMPED']);
+    // 구간 축(섹터 열기 · 52주 위치 · 존 hold)도 같은 lot — 표지 전 lot 은 구간을 짓지 않는다.
+    for (const axis of ['sector_heat', 'high52w', 'zone_hold'] as const) {
+      expect(d.r_stats?.axes[axis].map((r) => r.key)).toEqual(['AXIS_NOT_STAMPED']);
+    }
     expect(d.recalibration?.status).toBe('LOCKED');
     expect(d.recalibration?.min_n).toBe(100);
     expect(d.recalibration?.step_caps.map((c) => c.confidence)).toEqual(['STRONG', 'MEDIUM', 'WEAK']);

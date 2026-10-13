@@ -56,7 +56,15 @@
 
   const d = $derived(env !== null && env.data.market === market ? env.data : null);
 
-  const AXIS_LABEL: Record<MeasureAxis, string> = { playbook: '플레이북', grade: '등급', regime: '국면', zone: '존 기준' };
+  const AXIS_LABEL: Record<MeasureAxis, string> = {
+    playbook: '플레이북',
+    grade: '등급',
+    regime: '국면',
+    zone: '존 기준',
+    sector_heat: '섹터 열기',
+    high52w: '52주 위치',
+    zone_hold: '존 hold',
+  };
 
   /** 부호 붙은 % 한 자리(서버 값 그대로 — 반올림은 표기만). */
   function pct(n: number): string {
@@ -75,9 +83,11 @@
     return n === null ? '' : n > 0 ? 'dir-up' : n < 0 ? 'dir-down' : '';
   }
 
-  /** 축 값 코드 → 화면 말(재보정 셀·R 축 행). 표지 전 lot 은 사전 말, 나머지는 서버 대문자 값 그대로. */
+  /** 축 값 코드 → 화면 말(재보정 셀·R 축 행). 표지 전 lot·구간 코드는 사전 말, 생산자 원인(MISSING_*)은 원인 코드, 나머지는 서버 값 그대로. */
   function keyText(key: string): string {
-    return key === 'AXIS_NOT_STAMPED' ? say('measureCause', key) : key;
+    if (key === 'AXIS_NOT_STAMPED') return say('measureCause', key);
+    if (key.startsWith('MISSING_')) return `값 없음 · ${key.slice('MISSING_'.length)}`;
+    return say('measureBucket', key, key);
   }
 
   const meta = $derived.by(() => {

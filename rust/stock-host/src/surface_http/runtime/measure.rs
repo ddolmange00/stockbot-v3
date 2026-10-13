@@ -15,7 +15,7 @@
 //! |---|---|---|
 //! | `weekly` | per ISO week (the market-local session date), the flow-adjusted mark-to-market NAV (`valuation_nav − cumulative_flow`) from the previous week's last session-close point to the week's last, %, and where it falls against the owner's 10–30 % band (`BELOW` / `IN` / `ABOVE`) — after fees and taxes (the ledger's one fee value carries both) | `NO_PRIOR_WEEK_POINT` · `VALUATION_NAV_MISSING` (the point's own reason) · `NAV_NOT_POSITIVE` |
 //! | `winners` | per week and overall, the share of the closed lots' net realized P&L the largest one and three lots carry, % (realized only — an open lot's mark is not a result yet) | `NO_CLOSED_LOT` · `TOTAL_NOT_POSITIVE` (a share of a non-positive total is no share) · `FILL_TIMES_UNREADABLE` (weeks) |
-//! | `r_stats` | per week and per axis (`playbook` · `grade` · `regime` · `zone` — the opening link's `score_playbook_*` · `score_grade_*` · `score_regime_*` · `zone_hold_at_e_basis_*` stamps), over the closed `SWING` lots with a 1R: n, win rate, mean R, payoff ratio, expectancy R; lots without a 1R are counted, not averaged | `NO_R` · `AXIS_NOT_STAMPED` (a lot opened before the stamp existed) · `NO_LOSS` / `NO_WIN` (the payoff ratio) |
+//! | `r_stats` | per week and per axis (`playbook` · `grade` · `regime` · `zone` — the opening link's `score_playbook_*` · `score_grade_*` · `score_regime_*` · `zone_hold_at_e_basis_*` stamps — and the interval axes `sector_heat` · `high52w` · `zone_hold` cut from the same link's numbers, [`interval_of`]), over the closed `SWING` lots with a 1R: n, win rate, mean R, payoff ratio, expectancy R; lots without a 1R are counted, not averaged | `NO_R` · `AXIS_NOT_STAMPED` (a lot opened before the stamp existed) · `NO_LOSS` / `NO_WIN` (the payoff ratio) |
 //! | `recalibration` | `LOCKED`: per (playbook, regime) cell, the closed lots with an R, whether n ≥ 100 (STR-32 §0-2), the step caps by confidence (weight priors §4-0-5: strong ±0.02, medium ±0.04, weak ±0.08, cited — the rows' confidence is the priors' table, not in code), the registered recalibration searches | nothing is run here |
 //! | `capacity` | per week, of the sized `CAPITAL_DECISION`s: the ADV cap binding (`qty == adv_cap_qty`, the cap the planner applied before the notional cap), its share, and — record only, the sizing unchanged — the order quantity over the five- and ten-level ask depth of the book as of the decision (`BOOK.DEPTH`, the runner's quotes lake read at the link's instant) | `ADV_ABSENT` · `BOOK_DEPTH_LAKE_UNREADABLE` · `BOOK_DEPTH_MISSING` (no book knowable then) · the book's own cause (`BOOK_NO_LADDER` …) |
 //! | `capture` | the missed-movers producer's sessions (`stock-analysis capture`, `mover_capture.v1` in the analysis lake, read with `stock_analysis::capture::read_range` over the last [`WEEKS`] weeks): per ISO week and over the window, the movers, the denominator `seen` (the runner ran that session, `runner_seen`), the share that reached candidate / watch / caught (`ENTRY` or `HELD` — `Stage` order), the misses' five most frequent `(cause_source, cause_code)`; the newest session's movers (largest change first, [`CAPTURE_LATEST_ROWS`]) | `CAPTURE_NOT_PRODUCED` (no session in the window) · `CAPTURE_UNREADABLE` · `NO_SEEN_MOVER` (a rate with no denominator) |
@@ -359,6 +359,90 @@ const AXES: [(&str, &str); 4] = [
     ("regime", "score_regime_"),
     ("zone", "zone_hold_at_e_basis_"),
 ];
+
+/// The axes cut from a link's numbers into intervals ([`interval_of`]; TRADING-PIPELINE §16
+/// "섹터 열기·52주·존 hold 구간별 R"), after [`AXES`] in `r_stats.axes`.
+pub const INTERVAL_AXES: [&str; 3] = ["sector_heat", "high52w", "zone_hold"];
+
+/// A number stamped on the link at its scale.
+fn link_number(labels: &BTreeMap<String, (i64, u32)>, label: &str) -> Option<f64> {
+    labels
+        .get(label)
+        .map(|(raw, scale)| *raw as f64 / 10_f64.powi(i32::try_from(*scale).unwrap_or(0)))
+}
+
+/// The producer's cause a row has none for (`score_missing_<id>__<CAUSE>`) as an interval key
+/// (`MISSING_<CAUSE>`).
+fn missing_of(labels: &BTreeMap<String, (i64, u32)>, id: &str) -> Option<String> {
+    let prefix = format!("score_missing_{id}__");
+    labels
+        .keys()
+        .find_map(|label| label.strip_prefix(&prefix))
+        .map(|cause| format!("MISSING_{cause}"))
+}
+
+/// The interval of an [`INTERVAL_AXES`] axis on a link (`None` = not stamped — a lot opened
+/// before the row existed):
+/// * `sector_heat` — the sector hot-count row's normalized reading `f` (`score_f_sector_hot_count`)
+///   in thirds: `F_0_33` · `F_33_67` · `F_67_100`;
+/// * `high52w` — the close over the 52-week high (`score_raw_high52w_nearness`, raw — a new-high
+///   day is over 1): `NEW_HIGH` (≥ 1) · `WITHIN_5` (≥ 0.95) · `WITHIN_15` (≥ 0.85) · `BELOW_15`;
+/// * `zone_hold` — the hold at E's stated band state (`score_state_zone_hold_at_e__<CODE>`, e.g.
+///   `NO_BAND_AT_E`), else its `f` in quarters: `F_0_25` … `F_75_100`.
+///
+/// A row the card could not read is the producer's cause (`MISSING_<CAUSE>`), never a bucket.
+pub fn interval_of(labels: &BTreeMap<String, (i64, u32)>, axis: &str) -> Option<String> {
+    use stock_strategy::playbook::score::{HIGH52W_NEARNESS, SECTOR_HOT_COUNT, ZONE_HOLD_AT_E};
+    fn f_bucket(f: f64, edges: &[(f64, &'static str)], last: &'static str) -> String {
+        edges
+            .iter()
+            .find(|(edge, _)| f < *edge)
+            .map_or(last, |(_, key)| *key)
+            .to_owned()
+    }
+    match axis {
+        "sector_heat" => link_number(labels, &format!("score_f_{SECTOR_HOT_COUNT}"))
+            .map(|f| {
+                f_bucket(
+                    f,
+                    &[(1.0 / 3.0, "F_0_33"), (2.0 / 3.0, "F_33_67")],
+                    "F_67_100",
+                )
+            })
+            .or_else(|| missing_of(labels, SECTOR_HOT_COUNT)),
+        "high52w" => link_number(labels, "score_raw_high52w_nearness")
+            .map(|raw| {
+                if raw >= 1.0 {
+                    "NEW_HIGH"
+                } else if raw >= 0.95 {
+                    "WITHIN_5"
+                } else if raw >= 0.85 {
+                    "WITHIN_15"
+                } else {
+                    "BELOW_15"
+                }
+                .to_owned()
+            })
+            .or_else(|| missing_of(labels, HIGH52W_NEARNESS)),
+        "zone_hold" => {
+            let state = format!("score_state_{ZONE_HOLD_AT_E}__");
+            labels
+                .keys()
+                .find_map(|label| label.strip_prefix(&state).map(str::to_owned))
+                .or_else(|| {
+                    link_number(labels, &format!("score_f_{ZONE_HOLD_AT_E}")).map(|f| {
+                        f_bucket(
+                            f,
+                            &[(0.25, "F_0_25"), (0.5, "F_25_50"), (0.75, "F_50_75")],
+                            "F_75_100",
+                        )
+                    })
+                })
+                .or_else(|| missing_of(labels, ZONE_HOLD_AT_E))
+        }
+        _ => None,
+    }
+}
 
 /// The NAV points of `account_id`, oldest first.
 fn nav_points(conn: &Connection, account_id: &str) -> rusqlite::Result<Vec<NavPoint>> {
@@ -802,12 +886,17 @@ pub fn measure_for(
             .collect(),
     };
     let mut axes = serde_json::Map::new();
-    for (axis, prefix) in AXES {
+    let one_hot = AXES.map(|(axis, prefix)| (axis, Some(prefix)));
+    let interval = INTERVAL_AXES.map(|axis| (axis, None));
+    for (axis, prefix) in one_hot.into_iter().chain(interval) {
         let mut groups: BTreeMap<String, Vec<&Closed<'_>>> = BTreeMap::new();
         for c in &closed {
             let key = c
                 .labels
-                .and_then(|labels| axis_of(labels, prefix))
+                .and_then(|labels| match prefix {
+                    Some(prefix) => axis_of(labels, prefix),
+                    None => interval_of(labels, axis),
+                })
                 .unwrap_or_else(|| "AXIS_NOT_STAMPED".to_owned());
             groups.entry(key).or_default().push(c);
         }
@@ -827,7 +916,7 @@ pub fn measure_for(
         "weekly": weekly_r,
         "weekly_blank_reason": times.as_ref().err().map(gap_json),
         "axes": axes,
-        "basis": "닫힌 SWING lot 중 position_state 1R 이 있는 것; 축 = lot 을 연 CAPITAL_DECISION 의 score_playbook_*·score_grade_*·score_regime_*·zone_hold_at_e_basis_* 표지",
+        "basis": "닫힌 SWING lot 중 position_state 1R 이 있는 것; 축 = lot 을 연 CAPITAL_DECISION 의 score_playbook_*·score_grade_*·score_regime_*·zone_hold_at_e_basis_* 표지, 구간 축 = 같은 링크의 score_f_sector_hot_count(섹터 열기, f 3구간)·score_raw_high52w_nearness(52주 고점 대비, 4구간)·score_f_zone_hold_at_e(존 hold, f 4구간 또는 상태 코드) — 값이 없으면 생산자의 MISSING 원인",
     });
 
     // 5. Recalibration skeleton (locked: nothing runs here).
@@ -1217,6 +1306,62 @@ mod tests {
         assert_eq!(block["latest"]["rows"][0]["stage"], "HELD");
         assert_eq!(block["threshold_pct"], json!(15.0));
         assert!(crate::surface_http::blank::reasonless_nulls(&block).is_empty());
+    }
+
+    /// The interval axes read the link's numbers (f at scale 6, the raw 52-week nearness) and
+    /// say a row the card could not read by the producer's cause, never as a bucket.
+    #[test]
+    fn the_interval_axes_cut_the_links_numbers() {
+        let labels = |rows: &[(&str, i64, u32)]| -> BTreeMap<String, (i64, u32)> {
+            rows.iter()
+                .map(|(label, raw, scale)| ((*label).to_owned(), (*raw, *scale)))
+                .collect()
+        };
+        let stamped = labels(&[
+            ("score_f_sector_hot_count", 700_000, 6),
+            ("score_raw_high52w_nearness", 1_020_000, 6),
+            ("score_f_zone_hold_at_e", 400_000, 6),
+        ]);
+        assert_eq!(
+            interval_of(&stamped, "sector_heat").as_deref(),
+            Some("F_67_100")
+        );
+        assert_eq!(
+            interval_of(&stamped, "high52w").as_deref(),
+            Some("NEW_HIGH")
+        );
+        assert_eq!(
+            interval_of(&stamped, "zone_hold").as_deref(),
+            Some("F_25_50")
+        );
+        let other = labels(&[
+            ("score_f_sector_hot_count", 100_000, 6),
+            ("score_raw_high52w_nearness", 900_000, 6),
+            ("score_state_zone_hold_at_e__NO_BAND_AT_E", 1, 0),
+            ("score_f_zone_hold_at_e", 0, 6),
+        ]);
+        assert_eq!(
+            interval_of(&other, "sector_heat").as_deref(),
+            Some("F_0_33")
+        );
+        assert_eq!(interval_of(&other, "high52w").as_deref(), Some("WITHIN_15"));
+        assert_eq!(
+            interval_of(&other, "zone_hold").as_deref(),
+            Some("NO_BAND_AT_E")
+        );
+        let missing = labels(&[
+            ("score_missing_sector_hot_count__NO_PRODUCER", 1, 0),
+            ("score_missing_high52w_nearness__WARMUP", 120, 0),
+        ]);
+        assert_eq!(
+            interval_of(&missing, "sector_heat").as_deref(),
+            Some("MISSING_NO_PRODUCER")
+        );
+        assert_eq!(
+            interval_of(&missing, "high52w").as_deref(),
+            Some("MISSING_WARMUP")
+        );
+        assert_eq!(interval_of(&missing, "zone_hold"), None);
     }
 
     #[test]
