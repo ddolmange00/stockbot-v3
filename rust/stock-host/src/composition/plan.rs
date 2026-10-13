@@ -940,7 +940,7 @@ pub struct ScoreContext {
     /// session), when it read one — stamped on the link, so a reading's missing today shows.
     pub news_window: Option<(NaiveDate, NaiveDate)>,
     /// The benchmark `rs_3m_vs_market_pp` is measured against (the runner's per market),
-    /// stamped on the link — KOSDAQ names are read against KR's one benchmark until SB-56.
+    /// stamped on the link — KR the instrument's board index (SB-56, `runner.rs` `rs_index`).
     pub rs_benchmark: Option<String>,
     /// The sector index context's link rows (`derive_sector.rs`, recorded only): what the two
     /// sector rows read (`sector_rows_basis_index` / `_members`), the index and its regime —
