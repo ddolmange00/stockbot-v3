@@ -1603,6 +1603,11 @@ pub struct TickReport {
     /// The discoveries the §2 universe gates left out this tick — KR
     /// (`universe_gate.rs`) and US (`us_universe_gate.rs`) — each with why.
     pub universe_excluded: Vec<UniverseExclusion>,
+    /// The HOT watch claims (`SETUP_WATCH` from a `D1` WATCH pair, `RANK_SURGE` from a ranking
+    /// list) the same gates refused this tick ([`Runner::judge_watch`]): code
+    /// [`WATCH_UNIVERSE_EXCLUDED`], `strategy` the claim's source, `detail` `<gate code>:<what was
+    /// read>`. Reported once per instrument and session; such a name takes no watch slot.
+    pub watch_excluded: Vec<UniverseExclusion>,
     /// The KRX ranking lists the tick's discovery read, when their newest
     /// snapshot moved since the last report (`ranks.rs`; the intraday momentum
     /// rule's source, its listings' values recorded verbatim — STR-32 §3).
@@ -1728,6 +1733,7 @@ impl TickReport {
             paper_notes: Vec::new(),
             liquidity_floors: Vec::new(),
             universe_excluded: Vec::new(),
+            watch_excluded: Vec::new(),
             ranks: Vec::new(),
             setups_not_healthy: Vec::new(),
             scenario_notes: Vec::new(),
@@ -2646,6 +2652,9 @@ pub struct Runner {
     setup_priority: Option<SetupPriorityTable>,
     /// The §2 universe gate's floors (`universe_gate.rs`), a cache.
     universe_gate: UniverseGate,
+    /// The §2 verdict of each instrument the HOT watch list would claim ([`Runner::judge_watch`],
+    /// lead 08 2026-10-14): judged once per completed session, kept while it is claimable.
+    watch_gate: BTreeMap<String, WatchGate>,
     /// The KRX ranking lists' newest snapshot reported (`ranks.rs`): a tick
     /// reports the book ([`TickReport::ranks`]) when it moved.
     rank_snapshot_ns: BTreeMap<&'static str, Option<i64>>,
@@ -4107,6 +4116,7 @@ impl Runner {
             regime_basis,
             setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
+            watch_gate: BTreeMap::new(),
             rank_snapshot_ns: BTreeMap::new(),
             judge_lag_seen: BTreeMap::new(),
             discovery_faults_seen: (None, BTreeSet::new()),
@@ -7233,7 +7243,9 @@ impl Runner {
     /// The `SETUP_WATCH` claims (`hot_set.rs`, "The watch list"; B v1): every instrument whose
     /// latest judged day names a WATCH pair (`D1_WATCH`, its nearest distance), and every member
     /// of the ranking lists with a setup pair — a candidate-shaped one (distance 0) or a WATCH one
-    /// (`RANK_SURGE`). An instrument no view placed on a market is not claimed.
+    /// (`RANK_SURGE`). An instrument no view placed on a market is not claimed, nor one the §2
+    /// gate did not admit on its latest session ([`Runner::judge_watch`]): it can never become a
+    /// candidate, so it takes no slot (lead 08 2026-10-14).
     pub fn watch_claims(&self) -> Vec<super::hot_set::WatchClaim> {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let milli = |d_atr: f64| (d_atr * 1_000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32;
@@ -7242,6 +7254,9 @@ impl Runner {
             let Some(market) = self.markets.get(instrument).copied() else {
                 continue;
             };
+            if !self.watch_admitted(instrument) {
+                continue;
+            }
             claims.insert(
                 instrument.clone(),
                 super::hot_set::WatchClaim {
@@ -7257,6 +7272,9 @@ impl Runner {
                 let Some(market) = self.markets.get(instrument).copied() else {
                     continue;
                 };
+                if !self.watch_admitted(instrument) {
+                    continue;
+                }
                 let shaped = self
                     .setup_lines
                     .get(instrument)
@@ -7281,6 +7299,120 @@ impl Runner {
             }
         }
         claims.into_values().collect()
+    }
+
+    /// The §2 verdict of every instrument the watch list would claim (lead 08 2026-10-14;
+    /// [`Runner::watch_claims`]): the `SETUP_WATCH` names and the ranking lists' members, each
+    /// judged by the discoveries' own gates (`gate_kr_discoveries`, `gate_us_discoveries`) on the
+    /// latest session completed at `at_ns` — once per session, kept while claimable — and a
+    /// refusal reported once ([`TickReport::watch_excluded`]). The gate is the one floor: the KR
+    /// deployment's universe is every lake `D1` id (`deploy.rs` `LAKE_D1`), so without it a name
+    /// under the market cap or the liquidity floor took a slot it could never trade. One the
+    /// calendar cannot place takes none either.
+    fn judge_watch(&mut self, at_ns: i64, report: &mut TickReport) {
+        let mut wanted: BTreeMap<String, (MarketId, &'static str)> = BTreeMap::new();
+        for instrument in self.setup_watch.keys() {
+            if let Some(market) = self.markets.get(instrument).copied() {
+                wanted.insert(instrument.clone(), (market, "D1_WATCH"));
+            }
+        }
+        for book in [&self.rank_book, &self.us_rank_book] {
+            for instrument in book.members.keys() {
+                if let Some(market) = self.markets.get(instrument).copied() {
+                    wanted
+                        .entry(instrument.clone())
+                        .or_insert((market, "RANK_SURGE"));
+                }
+            }
+        }
+        self.watch_gate
+            .retain(|instrument, _| wanted.contains_key(instrument));
+        let mut due: Vec<(String, MarketId, &'static str, NaiveDate)> = Vec::new();
+        for (instrument, (market, source)) in wanted {
+            let Some(session) = completed_session(self.composition.boot.calendar(market), at_ns)
+            else {
+                self.watch_gate.remove(&instrument);
+                continue;
+            };
+            if self
+                .watch_gate
+                .get(&instrument)
+                .is_none_or(|held| held.session != session)
+            {
+                due.push((instrument, market, source, session));
+            }
+        }
+        if due.is_empty() {
+            return;
+        }
+        let kr_universe = if due.iter().any(|(_, market, _, _)| *market == MarketId::Kr) {
+            universe_of(
+                &self.sources,
+                &self.markets,
+                self.derivation.as_ref(),
+                MarketId::Kr,
+            )
+        } else {
+            Vec::new()
+        };
+        for (instrument, market, source, session) in due {
+            let calendar = self.composition.boot.calendar(market);
+            let verdict: std::result::Result<(), (&'static str, String)> = match market {
+                MarketId::Kr => {
+                    let inputs = GateInputs {
+                        bars: &self.bars,
+                        refs: self.grades.references(),
+                        lake: &self.lake_inputs,
+                        values: self.grades.daily_values(),
+                        calendar,
+                        universe: &kr_universe,
+                    };
+                    self.universe_gate
+                        .judge(&inputs, &instrument, session, at_ns)
+                        .map(|_| ())
+                }
+                MarketId::Us => {
+                    let reading = us_universe_gate::judge(
+                        &self.bars,
+                        self.grades.references(),
+                        self.grades.daily_values(),
+                        calendar,
+                        &instrument,
+                        session,
+                        at_ns,
+                    );
+                    match us_universe_gate::exclusion_code(reading.verdict) {
+                        None => Ok(()),
+                        Some(code) => Err((code, us_universe_gate::detail(&reading, session))),
+                    }
+                }
+            };
+            if let Err((code, detail)) = &verdict {
+                report.watch_excluded.push(UniverseExclusion {
+                    instrument: instrument.clone(),
+                    strategy: source.to_owned(),
+                    session,
+                    code: WATCH_UNIVERSE_EXCLUDED,
+                    detail: format!("{code}:{detail}"),
+                });
+            }
+            self.watch_gate.insert(
+                instrument,
+                WatchGate {
+                    session,
+                    admitted: verdict.is_ok(),
+                },
+            );
+        }
+        self.floors_set.extend(self.universe_gate.take_computed());
+    }
+
+    /// Whether the §2 gate admitted `instrument` on its latest judged session
+    /// ([`Runner::judge_watch`]); a name not judged yet takes no watch slot.
+    fn watch_admitted(&self, instrument: &str) -> bool {
+        self.watch_gate
+            .get(instrument)
+            .is_some_and(|gate| gate.admitted)
     }
 
     /// What the HOT demand states of `record` beside its tier
@@ -9305,6 +9437,8 @@ impl Runner {
                 MarketId::Us => self.us_rank_book = book,
             }
         }
+        // The watch list's names through the §2 gates, before the HOT demand is built.
+        self.judge_watch(at.decision_at_ns(), report);
         // The sector indexes (SB-64; KR industry indexes, US index ETFs), read at the same
         // instant as the lists.
         self.sector_index_book = self
@@ -12938,6 +13072,18 @@ fn open_daily_previous(
             follows: false,
         },
     )))
+}
+
+/// [`TickReport::watch_excluded`]'s code: a watch claim the §2 gate refused (lead 08 2026-10-14).
+pub const WATCH_UNIVERSE_EXCLUDED: &str = "WATCH_UNIVERSE_EXCLUDED";
+
+/// One instrument's §2 verdict for the watch list ([`Runner::judge_watch`]).
+#[derive(Clone, Debug)]
+struct WatchGate {
+    /// The completed session it was judged on.
+    session: NaiveDate,
+    /// The gate admitted it.
+    admitted: bool,
 }
 
 /// What one tick's drain of common truth produced ([`Runner::drain_truth`]).
