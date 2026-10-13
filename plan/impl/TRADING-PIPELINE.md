@@ -152,7 +152,7 @@
 
 ## 6. 맥락 (국면·섹터·공시·뉴스)
 
-- **국면** `REGIME.COMPOSITE` → `regime_bucket` UPTREND/RANGE/DOWNTREND/HIGH_VOL(HIGH_VOL = 시장 변동성 분위). 점수표 세트를 고른다(곱수 아님). KR 기준 = KOSPI(목표: KOSDAQ 종목은 KOSDAQ, SB-56), US = 지금 SPY 하나(목표: 섹터 ETF RS·섹터 국면, §18 #12).
+- **국면** `REGIME.COMPOSITE` → `regime_bucket` UPTREND/RANGE/DOWNTREND/HIGH_VOL(HIGH_VOL = 시장 변동성 분위). 점수표 세트를 고른다(곱수 아님). 국면 세트 = 시장 기준 하나(KR = 보드 지수: KOSPI·KOSDAQ 종목은 KOSDAQ SB-56, US = SPY). 사이징 축 = 섹터별 기준(regime_basis). 섹터 국면(섹터 지수·ETF 추세·200일선 거리·시장 대비 63세션) = 기록. 섹터 RS 두 행 = KR 업종지수·US SPDR 일봉(표 승인 ⑫), 섹터 열기 = 같은 지수의 장중 값(KR 업종 장중 SB-64, US SPDR·SPY·QQQ 장중 폴) [리드 10-13 저녁, 5a].
 - **시장 폭** `BREADTH.INTERNALS`: SMA50 위 비율 등 — 점수 행(국면 세트 안에서는 폭만, 국면 칸 0 = 이중 계산 금지).
 - **섹터 열기** [정민님 10-13 05:3x "상한가 치는 종목들도 거의 한 섹터"]: 섹터 RS(20세션), 당일 섹터 수익률, 섹터 내 강세 종목 수, 섹터 대장 순위. 모든 플레이북 점수에 0.15–0.20.
 - **공시**: block 5종(감사거절·횡령·상폐·부도·거래정지) = 즉시 청산 + 신규 금지. warn(감자·유증) = 불타기 동결. 촉매(당일 승인 공시) = MOM 점수. 눌림 중 공시 없음(no_news_window) = PULL·REV 점수(US 8-K 영수증 완결 판정 뒤 1, SB-54).
