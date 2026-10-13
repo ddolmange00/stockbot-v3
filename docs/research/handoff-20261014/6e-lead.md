@@ -2,6 +2,14 @@
 
 > 46-lead.md 를 이어받은 리드. 커서 = `aibrain/state/STATUS.md`. 이 파일은 리드가 들고 있는 상태(통합·슬롯·배정·설치 때 할 일)만 적는다.
 
+## 0. 08:2x 현재 — 구조 단순화 트랙 (정민님 07:4x·08:1x 전권 위임)
+- 설계: `docs/research/2026-10-14-architecture-simplification.md`(§2-4 다차원·§4-0 실행·§4-1 기능 보존) · 기준 태그 `pre-restructure-20261014` = 96f3731d4 · 중간 빌드 없음, 마지막 한 번.
+- de = 판단 층 `stock-judge`(설계 wk/de-codemap `docs/research/2026-10-14-judgment-layer-design.md`; 의도된 변경 I1 손절 > 강한 존 익절 · I2 실패 돌파 > ⑥ 부분 익절 · I3 실패 돌파도 일하는 익절 취소 후 보호 사슬; 보호 관문 사슬 5벌 → 하나; stock-strategy eval Lane 일반화도 de; 열린 Shadow lot 4 → 설치 때 사이드카 1회 변환).
+- 8f = 리포트 계약 → 데스크 공백 G4·G6·G7·G9·G11·G12·G15 → 특징 층(레지스트리·텐서, eval Lane 소비).
+- 84 = 사유 코드 레지스트리(키 = (소유 기계, 코드), 별칭, 조립 코드 가족; 전수 약 260 core) → 데스크 정비(명세 https://claude.ai/artifact/UpbAF6z6nDkY8Xj8bUehT2, D1–D5 리드 승인, 대응표 70여 행) + 공백 G2·G5·G8·G10·G14; de 몫 G1·G13.
+- 리드: 경계 문서 `plan/impl/STAGE-BOUNDARIES.md`(세 설계에서 모음) · 병합 트리 C:\t\6e-int · 정적 대조.
+- 세션 이름(07:0x 재시작 뒤): 리드 = '이미지 속 진행상황', de = stockbot-v3-0d, 84 = stockbot-v3-c7, 8f = stockbot-v3-80.
+
 ## 1. 편성
 - 작업 세션 3개(정민님이 메모리 때문에 3개만 띄움): **de = b6 + c2**(주문·안전·보유관리), **84 = ec + 02**(데스크·발굴·수집), **8f = 5a + af**(기업 리포트·측정·데이터·레벨). 각 세션은 cargo 를 돌리지 않고 리드에게 머리 해시·시험 줄을 보낸다. 세션 안 coder 서브에이전트는 파일이 겹치지 않을 때만.
 - 리드 = 통합(04:4x 부터 병합 작업 트리 = `C:\t\6e-int`, 브랜치 **wk/33-tonight-base** 가 통합 머리; `C:\t\33-int` 는 빌드 전용 트리로 detached — 회차 사이에만 `git checkout --detach <통합 머리>` 로 옮긴다. 회차 중 빌드 트리 파일을 바꾸지 않기 위함. 회차에서 재생성한 골든은 33-int 에서 detached 커밋으로 만든 뒤 6e-int 에서 merge), Windows 슬롯(1회성 예약 작업, `scratchpad\lead\start-slot.ps1 -Name wN`), 맥 레인(`~/orca/mac-slots/mac-run.sh`, 번들 = 맥에 있는 커밋..wk/33-tonight-base, target 은 회차마다 이름만 옮겨 재사용).
