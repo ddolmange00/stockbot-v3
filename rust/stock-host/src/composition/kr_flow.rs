@@ -13,7 +13,7 @@
 //! | `program_net_value` | the program trading's net KRW of the session, the source's own (`whol_smtn_ntby_tr_pbmn`; KRW — its buy value over its buy shares is the price, measured 2026-10-13 on the lake's rows) | features `kr_pgm_stk` (KIS `FHPPG04650201`) |
 //! | `program_net_ratio` | that net over the same row's session traded value (`acml_tr_pbmn`) | the same row |
 //! | `short_volume_ratio` | the session's short-sale shares over its volume, both from the one row | features `kr_ssts` (`ssts_cntg_qty`, `acml_vol`, KIS `FHPST04830000`) |
-//! | `margin_balance_change_pct` | not stated: `MARGIN_SOURCE_NOT_COLLECTED` — no per-stock margin balance is collected (`FHPST04760000` is a report call only, DAT-3) | — |
+//! | `margin_balance_change_pct` | the margin loan's outstanding shares on the newest knowable trade date over the trade date before it, −1, in percent (shares, so no amount unit is assumed) | lake `credit_balance` (KIS `FHPST04760000`, `stock-stream --credit-daily`; settlement basis: the newest trade date two sessions back, `SETTLEMENT_T2`) |
 //!
 //! # Point in time
 //!
@@ -25,15 +25,26 @@
 //! ingested (`FLOW_NOT_INGESTED`) — never 0. The features are `runner_inputs.rs`'s rows
 //! (`LakeInputs::kr_feature`, its admission rule), the newest knowable.
 //!
+//! The margin balances are read by their own receipt: of a trade date's revisions the highest
+//! received by the decision, of the trade dates the newest two so knowable. With the source's
+//! two-session lag the newest trade date is the third-newest completed session once the day's
+//! collection ran, the fourth-newest between the close and that run; older still is
+//! `MARGIN_STALE` (how many completed sessions the newest is behind), never a change read off
+//! old rows. The runner passes [`FLOW_READ_SESSIONS`] sessions for it: the flows window reads
+//! the last [`FLOW_SESSIONS`] of them.
+//!
 //! # Reading
 //!
 //! [`KrFlowBook::refresh`] (the runner's daily probe) reads the window again only when a month
 //! partition it spans moved, and once more an admission grace after a move (rows committed then
-//! become knowable then); a decision reads the window held, read at or before it.
+//! become knowable then); a decision reads the window held, read at or before it. The margin
+//! balances' two months (the newest session's and the one before) are read again when either
+//! moved; what cannot be read is said on the row.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use stock_data::bar::{Bar, scale_factor};
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_domain::canonical::INVESTOR_FLOWS_DATASET;
@@ -43,6 +54,8 @@ use stock_lake::investor_flows::{
     FlowCell, FlowReadMode, FlowSession, FlowWindow, INVESTOR_FLOW_ADMISSION_DELAY_NS, read_window,
 };
 use stock_lake::layout;
+use stock_lake::schema::CREDIT_BALANCE_DATASET;
+use stock_stream::credit_balance::{credit_balance_partition, read_committed_credit_balances};
 
 use super::runner_inputs::LakeInputs;
 use super::score_inputs::{Missing, Reading};
@@ -63,7 +76,8 @@ pub const PROGRAM_NET_VALUE: &str = "program_net_value";
 pub const PROGRAM_NET_RATIO: &str = "program_net_ratio";
 /// Record row: the session's short-sale shares over its volume.
 pub const SHORT_VOLUME_RATIO: &str = "short_volume_ratio";
-/// Record row: the margin balance's change (not collected).
+/// Record row: the margin loan's outstanding shares' change between the two newest trade dates,
+/// in percent.
 pub const MARGIN_BALANCE_CHANGE_PCT: &str = "margin_balance_change_pct";
 
 /// Every row this module states, in `RECORD_ROWS` order.
@@ -81,6 +95,9 @@ pub const FLOW_RECORD_ROWS: [&str; 9] = [
 
 /// Completed sessions the flows window reads back (module doc, "Point in time").
 pub const FLOW_SESSIONS: usize = 3;
+/// Completed sessions [`KrFlowBook::refresh`] is given: the flows window's and the one before,
+/// the oldest trade date the margin balances may be of (module doc, "Point in time").
+pub const FLOW_READ_SESSIONS: usize = FLOW_SESSIONS + 1;
 /// `kr_pgm_stk`'s net traded value feature (KRW).
 pub const PROGRAM_NET_VALUE_FEATURE: &str = "kr_pgm_stk__whol_smtn_ntby_tr_pbmn";
 /// `kr_pgm_stk`'s session traded value feature (KRW, the same row's).
@@ -89,6 +106,26 @@ pub const PROGRAM_TRADED_VALUE_FEATURE: &str = "kr_pgm_stk__acml_tr_pbmn";
 pub const SHORT_QTY_FEATURE: &str = "kr_ssts__ssts_cntg_qty";
 /// `kr_ssts`'s session volume feature (the same row's).
 pub const SHORT_VOLUME_FEATURE: &str = "kr_ssts__acml_vol";
+
+/// One trade date's margin loan balance of one revision (module doc, "Point in time").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MarginPoint {
+    deal_date: NaiveDate,
+    revision: u32,
+    available_ns: i64,
+    /// Outstanding shares; `None` = the source left it blank.
+    balance_qty: Option<i64>,
+}
+
+/// The margin balances held (module doc, "Reading").
+#[derive(Debug, Default)]
+struct MarginHeld {
+    /// The sessions they were read for ([`FLOW_READ_SESSIONS`]).
+    sessions: Vec<NaiveDate>,
+    generations: Vec<(String, Option<u64>)>,
+    /// Per ticker, every revision read, by (trade date, revision).
+    points: BTreeMap<String, Vec<MarginPoint>>,
+}
 
 /// The window held (module doc, "Reading").
 struct Held {
@@ -107,6 +144,10 @@ pub struct KrFlowBook {
     held: Option<Held>,
     /// Why the last refresh could not read; `None` once one did.
     error: Option<String>,
+    /// The margin balances (module doc, "Point in time").
+    margin: Option<MarginHeld>,
+    /// Why the last margin read failed; `None` once one did.
+    margin_error: Option<String>,
 }
 
 impl core::fmt::Debug for KrFlowBook {
@@ -118,6 +159,11 @@ impl core::fmt::Debug for KrFlowBook {
                 &self.held.as_ref().map(|held| held.sessions.clone()),
             )
             .field("error", &self.error)
+            .field(
+                "margin_tickers",
+                &self.margin.as_ref().map(|margin| margin.points.len()),
+            )
+            .field("margin_error", &self.margin_error)
             .finish()
     }
 }
@@ -140,6 +186,8 @@ impl KrFlowBook {
                 window,
             }),
             error: None,
+            margin: None,
+            margin_error: None,
         }
     }
 
@@ -149,16 +197,25 @@ impl KrFlowBook {
             root,
             held: None,
             error: None,
+            margin: None,
+            margin_error: None,
         }
     }
 
-    /// Reads the window of `sessions` (ascending, the last [`FLOW_SESSIONS`] completed KR
-    /// sessions) at `now_ns` when it is due (module doc, "Reading"): `Ok(true)` when read.
-    /// `Err` names what could not be read; the window held before stays.
+    /// Reads the window of `sessions` (ascending, the last [`FLOW_READ_SESSIONS`] completed KR
+    /// sessions; the flows read the last [`FLOW_SESSIONS`]) at `now_ns` when it is due (module
+    /// doc, "Reading"): `Ok(true)` when read. `Err` names what could not be read; the window held
+    /// before stays.
     pub fn refresh(&mut self, sessions: &[NaiveDate], now_ns: i64) -> Result<bool, String> {
         let Some(root) = self.root.clone() else {
             return Ok(false);
         };
+        // The margin balances first: their failure is said on their row, not the window's.
+        match self.refresh_margin(&root, sessions) {
+            Ok(_) => self.margin_error = None,
+            Err(why) => self.margin_error = Some(why),
+        }
+        let sessions = &sessions[sessions.len().saturating_sub(FLOW_SESSIONS)..];
         let mut partitions: Vec<String> = sessions.iter().map(|s| partition_of(*s)).collect();
         partitions.dedup();
         let mut generations = Vec::with_capacity(partitions.len());
@@ -199,6 +256,153 @@ impl KrFlowBook {
             }
         }
     }
+}
+
+impl KrFlowBook {
+    /// Reads the margin balances of the newest session's month and the one before when either
+    /// moved (module doc, "Reading"): `Ok(true)` when read.
+    fn refresh_margin(
+        &mut self,
+        root: &std::path::Path,
+        sessions: &[NaiveDate],
+    ) -> Result<bool, String> {
+        let Some(newest) = sessions.last().copied() else {
+            return Ok(false);
+        };
+        let before = newest
+            .with_day(1)
+            .and_then(|first| first.pred_opt())
+            .unwrap_or(newest);
+        let mut partitions = vec![
+            credit_balance_partition(before),
+            credit_balance_partition(newest),
+        ];
+        partitions.dedup();
+        let mut generations = Vec::with_capacity(partitions.len());
+        for partition in &partitions {
+            let dir = layout::partition_dir(root, CREDIT_BALANCE_DATASET, partition)
+                .map_err(|error| format!("{CREDIT_BALANCE_DATASET}/{partition}: {error}"))?;
+            let current = layout::read_current(&dir)
+                .map_err(|error| format!("{CREDIT_BALANCE_DATASET}/{partition}: {error}"))?;
+            generations.push((partition.clone(), current));
+        }
+        if self.margin.as_ref().is_some_and(|held| {
+            held.sessions.as_slice() == sessions && held.generations == generations
+        }) {
+            return Ok(false);
+        }
+        let mut points: BTreeMap<String, Vec<MarginPoint>> = BTreeMap::new();
+        for (partition, current) in &generations {
+            if current.is_none() {
+                continue;
+            }
+            let Some(committed) = read_committed_credit_balances(root, partition)
+                .map_err(|error| format!("{CREDIT_BALANCE_DATASET}/{partition}: {error}"))?
+            else {
+                continue;
+            };
+            if !committed.quarantined.is_empty() {
+                return Err(format!(
+                    "{CREDIT_BALANCE_DATASET}/{partition} generation {}: {} unreadable file(s)",
+                    committed.generation,
+                    committed.quarantined.len()
+                ));
+            }
+            for row in committed.rows {
+                points
+                    .entry(row.instrument_id)
+                    .or_default()
+                    .push(MarginPoint {
+                        deal_date: row.deal_date,
+                        revision: row.revision,
+                        available_ns: row.pit_available_at_ns,
+                        balance_qty: row.loan_balance_qty,
+                    });
+            }
+        }
+        for held in points.values_mut() {
+            held.sort_by_key(|point| (point.deal_date, point.revision));
+        }
+        self.margin = Some(MarginHeld {
+            sessions: sessions.to_vec(),
+            generations,
+            points,
+        });
+        Ok(true)
+    }
+}
+
+/// `margin_balance_change_pct` of `ticker` at `at_ns` (module doc, "The rows", "Point in time").
+#[allow(clippy::cast_precision_loss)]
+fn margin_reading(ticker: &str, book: &KrFlowBook, at_ns: i64) -> Reading {
+    let Some(held) = &book.margin else {
+        return Err(match (&book.root, &book.margin_error) {
+            (None, _) => missing("MARGIN_NO_LAKE", 1, "no canonical lake named"),
+            (_, Some(why)) => missing("MARGIN_LAKE_UNREADABLE", 1, why.clone()),
+            _ => missing(
+                "MARGIN_NOT_READ",
+                1,
+                "the margin balances were not read yet",
+            ),
+        });
+    };
+    // Of each trade date the highest revision received by `at_ns`; the newest two dates.
+    let mut known: BTreeMap<NaiveDate, MarginPoint> = BTreeMap::new();
+    for point in held.points.get(ticker).into_iter().flatten() {
+        if point.available_ns <= at_ns {
+            known.insert(point.deal_date, *point);
+        }
+    }
+    let mut newest = known.values().rev();
+    let Some(last) = newest.next().copied() else {
+        return Err(missing(
+            "MARGIN_NOT_COLLECTED",
+            1,
+            format!("no credit balance row of {ticker} knowable (not asked, or not yet)"),
+        ));
+    };
+    if let (Some(oldest), Some(newest_session)) = (held.sessions.first(), held.sessions.last())
+        && last.deal_date < *oldest
+    {
+        return Err(missing(
+            "MARGIN_STALE",
+            yyyymmdd(last.deal_date),
+            format!(
+                "{ticker}: the newest knowable trade date {} is more than {} completed sessions \
+                 behind {newest_session} (two the source's lag, one the evening before its run)",
+                last.deal_date,
+                held.sessions.len().saturating_sub(1)
+            ),
+        ));
+    }
+    let Some(prior) = newest.next().copied() else {
+        return Err(missing(
+            "MARGIN_ONE_DATE",
+            yyyymmdd(last.deal_date),
+            format!("{ticker}: only {} is knowable", last.deal_date),
+        ));
+    };
+    let (Some(now), Some(then)) = (last.balance_qty, prior.balance_qty) else {
+        return Err(missing(
+            "MARGIN_BALANCE_BLANK",
+            yyyymmdd(last.deal_date),
+            format!(
+                "{ticker}: the outstanding shares of {} or {} are blank",
+                prior.deal_date, last.deal_date
+            ),
+        ));
+    };
+    if then <= 0 {
+        return Err(missing(
+            "MARGIN_BALANCE_ZERO_BEFORE",
+            yyyymmdd(prior.deal_date),
+            format!(
+                "{ticker}: no outstanding shares on {} ({then}); {} holds {now}",
+                prior.deal_date, last.deal_date
+            ),
+        ));
+    }
+    Ok((now - then) as f64 / then as f64 * 100.0)
 }
 
 fn missing(code: &'static str, value: i64, detail: impl Into<String>) -> Missing {
@@ -250,11 +454,7 @@ pub fn readings(
     out.push((SHORT_VOLUME_RATIO, short_ratio(ticker, inputs, at_ns)));
     out.push((
         MARGIN_BALANCE_CHANGE_PCT,
-        Err(missing(
-            "MARGIN_SOURCE_NOT_COLLECTED",
-            1,
-            "no per-stock margin balance is collected (FHPST04760000 is a report call only, DAT-3)",
-        )),
+        margin_reading(ticker, book, at_ns),
     ));
     out
 }
@@ -505,10 +705,7 @@ mod tests {
         assert_eq!(of(&rows, FOREIGN_NET_RATIO).clone().ok(), Some(0.05));
         let code = |id: &str| of(&rows, id).clone().err().map(|why| why.code);
         assert_eq!(code(PROGRAM_NET_VALUE), Some("FEATURES_NO_LAKE"));
-        assert_eq!(
-            code(MARGIN_BALANCE_CHANGE_PCT),
-            Some("MARGIN_SOURCE_NOT_COLLECTED")
-        );
+        assert_eq!(code(MARGIN_BALANCE_CHANGE_PCT), Some("MARGIN_NO_LAKE"));
         assert_eq!(code(SHORT_VOLUME_RATIO), Some("FEATURES_NO_LAKE"));
         assert_eq!(code(PROGRAM_NET_RATIO), Some("FEATURES_NO_LAKE"));
         // A covered session without the name's row: it did not trade, never 0.
@@ -537,5 +734,79 @@ mod tests {
                 .err()
                 .is_some_and(|why| why.code == "FLOW_KR_ONLY")
         }));
+    }
+
+    /// Module doc, "Point in time": the change between the two newest trade dates received by
+    /// the decision, each at its highest revision so received; a restatement received later is
+    /// not read before it; one date, a blank, a zero base and a stale newest date say why.
+    #[test]
+    fn the_margin_change_reads_what_was_received_by_the_decision() {
+        let point = |deal: &str, revision: u32, available_ns: i64, qty: Option<i64>| MarginPoint {
+            deal_date: day(deal),
+            revision,
+            available_ns,
+            balance_qty: qty,
+        };
+        let mut book = KrFlowBook::from_lake(Some(PathBuf::from("unused")));
+        book.margin = Some(MarginHeld {
+            // The runner's four: 10-13 closed, its evening run not yet in — 10-07 is the newest
+            // trade date due, 10-08 once it ran.
+            sessions: vec![
+                day("2026-10-07"),
+                day("2026-10-08"),
+                day("2026-10-12"),
+                day("2026-10-13"),
+            ],
+            generations: Vec::new(),
+            points: BTreeMap::from([
+                (
+                    "005930".to_owned(),
+                    vec![
+                        point("2026-10-07", 0, 10, Some(1_000)),
+                        point("2026-10-08", 0, 10, Some(1_100)),
+                        // The next day's fetch restated 10-08.
+                        point("2026-10-08", 1, 20, Some(1_200)),
+                    ],
+                ),
+                (
+                    "000660".to_owned(),
+                    vec![point("2026-10-08", 0, 10, Some(5))],
+                ),
+                (
+                    "035420".to_owned(),
+                    vec![
+                        point("2026-10-07", 0, 10, Some(0)),
+                        point("2026-10-08", 0, 10, Some(7)),
+                    ],
+                ),
+                (
+                    "051910".to_owned(),
+                    vec![
+                        point("2026-10-02", 0, 10, Some(1)),
+                        point("2026-10-06", 0, 10, Some(2)),
+                    ],
+                ),
+                (
+                    "105560".to_owned(),
+                    vec![
+                        point("2026-10-06", 0, 10, Some(4)),
+                        point("2026-10-07", 0, 10, Some(5)),
+                    ],
+                ),
+            ]),
+        });
+        let read = |ticker: &str, at_ns: i64| margin_reading(ticker, &book, at_ns);
+        let pct = |reading: Reading| reading.expect("a change");
+        assert!((pct(read("005930", 15)) - 10.0).abs() < 1e-9);
+        assert!((pct(read("005930", 25)) - 20.0).abs() < 1e-9);
+        let code = |reading: Reading| reading.expect_err("not stated").code;
+        assert_eq!(code(read("005930", 5)), "MARGIN_NOT_COLLECTED");
+        assert_eq!(code(read("000660", 15)), "MARGIN_ONE_DATE");
+        assert_eq!(code(read("035420", 15)), "MARGIN_BALANCE_ZERO_BEFORE");
+        let stale = read("051910", 15).expect_err("stale");
+        assert_eq!((stale.code, stale.value), ("MARGIN_STALE", 20_261_006));
+        // Between the close and the evening run: the day before is due, not stale.
+        assert!((pct(read("105560", 15)) - 25.0).abs() < 1e-9);
+        assert_eq!(code(read("068270", 15)), "MARGIN_NOT_COLLECTED");
     }
 }

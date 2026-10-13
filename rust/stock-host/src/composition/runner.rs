@@ -6398,7 +6398,7 @@ impl Runner {
                 self.composition.boot.calendar(MarketId::Kr),
                 MarketId::Kr,
                 now.unix_ns,
-                super::kr_flow::FLOW_SESSIONS,
+                super::kr_flow::FLOW_READ_SESSIONS,
             );
             if !sessions.is_empty()
                 && let Err(error) = self.kr_flow.refresh(&sessions, now.unix_ns)

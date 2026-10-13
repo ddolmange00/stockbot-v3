@@ -68,6 +68,7 @@ pub mod auth;
 pub mod collector;
 pub mod config;
 pub mod coverage;
+pub mod credit_balance;
 pub mod error;
 pub mod facts;
 pub mod flow;
