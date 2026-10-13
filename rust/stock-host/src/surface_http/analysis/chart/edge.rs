@@ -46,14 +46,17 @@ use stock_data::adjust::{AdjustedSeries, AsOf, PRICE_POLICY_RULE};
 use stock_data::bar::Bar;
 use stock_data::edge::events::{
     CensorReason, DEFAULT_FVG_HORIZON, DEFAULT_HORIZON, DEFAULT_RETEST_WINDOW, DEFAULT_TARGET_ATR,
-    EDGE_EVENT_RULE, EdgeKind, zone_retests,
+    EDGE_EVENT_RULE, EdgeKind, Outcome, zone_retests,
 };
 use stock_data::edge::segments::{DEFAULT_GAP_DAYS, SEGMENT_RULE, series_segments};
 use stock_data::edge::stats::{
-    EDGE_STATS_RULE, Estimate, MIN_ESTIMATE, MIN_RELIABLE, Quartiles, RECENT_SESSIONS,
+    EDGE_STATS_RULE, Estimate, MIN_ESTIMATE, MIN_RELIABLE, Quartiles, RECENT_SESSIONS, SampleStatus,
 };
 use stock_data::structure::swings::SwingKind;
 use stock_data::structure::zones::{Zone, ZoneSet};
+
+use super::unstated;
+use crate::surface_http::blank;
 
 /// What the daily chart hands the overlay.
 #[derive(Clone, Debug)]
@@ -230,7 +233,7 @@ fn opt(v: Option<f64>, places: i32) -> Value {
 }
 
 fn estimate_value(e: &Estimate) -> Value {
-    json!({
+    let mut value = json!({
         "n": e.n,
         "hits": e.hits,
         "n_eff": opt(e.n_eff, 1),
@@ -239,7 +242,36 @@ fn estimate_value(e: &Estimate) -> Value {
         "ci_lo": opt(e.ci_lo, 4),
         "ci_hi": opt(e.ci_hi, 4),
         "status": e.status.code(),
-    })
+    });
+    blank::reason_nulls(&mut value, |key: &str| estimate_reason(e, key));
+    value
+}
+
+/// Why a cell of one estimate is blank — the sample rule (`stock_data::edge::stats`): no
+/// resolved event (`n = 0`: no effective sample, rate or interval), or an effective sample under
+/// [`MIN_ESTIMATE`] (`NO_ESTIMATE`: counts only).
+fn estimate_reason(e: &Estimate, key: &str) -> Value {
+    match key {
+        "n_eff" | "rate" | "ci_lo" | "ci_hi" if e.n == 0 => {
+            blank::not_applicable("결정된 사건(적중·실패·무반응) 0건 — 유효 표본·비율·구간 없음")
+        }
+        "rate" | "ci_lo" | "ci_hi" if e.status == SampleStatus::NoEstimate => {
+            let n_eff = e.n_eff.unwrap_or(0.0);
+            blank::not_ready(
+                format!(
+                    "유효 표본 {n_eff:.1} — {MIN_ESTIMATE} 미만이라 비율·구간을 추정하지 않음(NO_ESTIMATE, 건수만)"
+                ),
+                Some(n_eff.floor() as u64),
+                Some(MIN_ESTIMATE as u64),
+                "유효 표본",
+            )
+        }
+        _ => blank::unjudgeable(
+            format!("추정 값({key})이 유한하지 않음"),
+            "stock_data::edge::stats",
+            "유한하지 않음",
+        ),
+    }
 }
 
 fn quartiles_value(q: Option<&Quartiles>) -> Value {
@@ -253,7 +285,15 @@ fn day(d: i32) -> Value {
     json!(date_label(d))
 }
 
-fn group_value(g: &GroupSummary, drill: Option<Vec<&DatedEvent>>) -> Value {
+/// One group's summary (`sessions` = the sessions of the instrument's own scope, `None` for the
+/// market cross-section). A blank cell says why (`stock_data::edge::stats` module doc): a half
+/// without an estimate leaves `stable` untested, a scope under [`RECENT_SESSIONS`] has no recent
+/// window, no `HIT` / `FAIL` no distribution of bars to it, an `FVG_FILL` event no excursions.
+fn group_value(
+    g: &GroupSummary,
+    drill: Option<Vec<&DatedEvent>>,
+    sessions: Option<usize>,
+) -> Value {
     let s = &g.summary;
     let mut v = json!({
         "kind": g.kind.code(),
@@ -285,21 +325,103 @@ fn group_value(g: &GroupSummary, drill: Option<Vec<&DatedEvent>>) -> Value {
         "first": s.first_day.map_or(Value::Null, day),
         "last": s.last_day.map_or(Value::Null, day),
     });
+    blank::reason_nulls(&mut v, |key: &str| match key {
+        "stable" => {
+            let missing: Vec<&str> = [("전반", &s.halves[0]), ("후반", &s.halves[1])]
+                .into_iter()
+                .filter(|(_, half)| half.rate.is_none())
+                .map(|(name, _)| name)
+                .collect();
+            blank::unjudgeable(
+                format!(
+                    "{} 비율 추정 없음(NO_ESTIMATE) — 전후반 일치 검정을 하지 않음",
+                    missing.join("·")
+                ),
+                "halves",
+                "NO_ESTIMATE",
+            )
+        }
+        "recent_from" | "recent" => match sessions {
+            Some(have) => blank::not_ready(
+                format!("이 종목 세션 {have}개 — 최근 창은 {RECENT_SESSIONS}세션부터"),
+                u64::try_from(have).ok(),
+                u64::try_from(RECENT_SESSIONS).ok(),
+                "세션",
+            ),
+            None => blank::not_ready(
+                format!("시장 단면 세션 {RECENT_SESSIONS}개 미만 — 최근 창 없음"),
+                None,
+                u64::try_from(RECENT_SESSIONS).ok(),
+                "세션",
+            ),
+        },
+        "bars_to_hit" => blank::unjudgeable(
+            "적중(HIT) 사건 0건 — 적중까지 봉 수 분포 없음",
+            "적중 사건",
+            "0건",
+        ),
+        "bars_to_fail" => blank::unjudgeable(
+            "실패(FAIL) 사건 0건 — 실패까지 봉 수 분포 없음",
+            "실패 사건",
+            "0건",
+        ),
+        "mfe_atr" | "mae_atr" if g.kind == EdgeKind::GapFill => {
+            blank::not_applicable("FVG 채움 사건은 ATR 기준 순행·역행(MFE·MAE)을 재지 않음")
+        }
+        "mfe_atr" | "mae_atr" if s.overall.n == 0 => blank::unjudgeable(
+            "결정된 사건(적중·실패·무반응) 0건 — 순행·역행 분포 없음",
+            "결정된 사건",
+            "0건",
+        ),
+        "mfe_atr" | "mae_atr" => blank::unjudgeable(
+            "결정된 사건에 ATR 기준 순행·역행 값 없음 — 사건 전 ATR 이 없어 배수로 잴 수 없음",
+            "사건 ATR",
+            "ATR 값 없음",
+        ),
+        "first" | "last" => blank::not_applicable("이 묶음에 사건 없음"),
+        _ => unstated("edge_stats group", key),
+    });
     if let Some(events) = drill {
         v["drill"] = json!(
             events
                 .iter()
-                .map(|d| json!({
-                    "at": day(d.day),
-                    "outcome": d.event.outcome.code(),
-                    "censor": d.event.censor.map(|r| r.code()),
-                    "bars": d.event.bars_to_outcome,
-                    "resolved_at": d.resolved_day.map_or(Value::Null, day),
-                }))
+                .map(|d| {
+                    let mut item = json!({
+                        "at": day(d.day),
+                        "outcome": d.event.outcome.code(),
+                        "censor": d.event.censor.map(|r| r.code()),
+                        "bars": d.event.bars_to_outcome,
+                        "resolved_at": d.resolved_day.map_or(Value::Null, day),
+                    });
+                    blank::reason_nulls(&mut item, |key: &str| drill_reason(d, key));
+                    item
+                })
                 .collect::<Vec<_>>()
         );
     }
     v
+}
+
+/// Why a cell of one drill-down event is blank (`stock_data::edge::events`): only a `CENSORED`
+/// event has a censor reason, and a `TIMEOUT` or `CENSORED` one has no resolving bar.
+fn drill_reason(d: &DatedEvent, key: &str) -> Value {
+    let outcome = d.event.outcome;
+    match (key, outcome) {
+        ("censor", _) => blank::not_applicable(format!(
+            "결과 {} — 중도 절단 사유는 중도 절단(CENSORED) 사건에만",
+            outcome.code()
+        )),
+        ("bars" | "resolved_at", Outcome::Timeout) => {
+            blank::not_applicable("무반응(TIMEOUT) — 판정 창 안에 적중·실패 없이 끝나 결정 봉 없음")
+        }
+        ("bars" | "resolved_at", Outcome::Censored) => blank::not_applicable(format!(
+            "중도 절단(CENSORED{}) — 판정 창 끝까지 관측하지 못해 결정 봉 없음",
+            d.event
+                .censor
+                .map_or(String::new(), |r| format!(" · {}", r.code()))
+        )),
+        _ => unstated("edge_stats drill", key),
+    }
 }
 
 /// The zone hover keys (module doc) of the zones the overlay lists.
@@ -374,7 +496,7 @@ fn market_value(input: &Result<Option<Arc<MarketEdge>>, String>, market: &str) -
             "computed_at": iso_utc(m.computed_at_ns),
             "generation": m.generation,
             "source": format!("data/lake/analysis/edge_stats/market={market}"),
-            "groups": m.groups.iter().map(|g| group_value(g, None)).collect::<Vec<_>>(),
+            "groups": m.groups.iter().map(|g| group_value(g, None, None)).collect::<Vec<_>>(),
             "blank_reason": null,
         }),
     }
@@ -453,6 +575,12 @@ fn own_events(
             instrument_edge(bars, &input.days, kr, None).map_err(|e| e.to_string()),
             Some(json!({
                 "policy": null,
+                "policy_blank_reason": blank::error(
+                    format!("가격 기준을 쓸 수 없어 수정 정책 없이 저장 봉(무조정)으로 계산 — {why}"),
+                    "price_basis",
+                    why,
+                    None,
+                ),
                 "blank_reason": format!(
                     "기업행위 원장을 읽을 수 없어 저장 봉(무조정)으로 계산 — {why}"
                 ),
@@ -530,10 +658,10 @@ pub(crate) fn edge_overlay_on(
                 .collect();
             mine.sort_by_key(|d| std::cmp::Reverse((d.day, d.event.idx)));
             mine.truncate(DRILL);
-            group_value(g, Some(mine))
+            group_value(g, Some(mine), Some(own.sessions.len()))
         })
         .collect();
-    out["self"] = json!({
+    let mut own_value = json!({
         "scope": "INSTRUMENT",
         // The bars the statistics read (the view's — every assembled bar — when the chart
         // drew its overlays after a cut only).
@@ -545,6 +673,11 @@ pub(crate) fn edge_overlay_on(
         "groups": self_groups,
         "blank_reason": if groups.is_empty() { json!("이 종목 이력에 사건 없음") } else { Value::Null },
     });
+    blank::reason_nulls(&mut own_value, |key: &str| match key {
+        "from" | "to" => blank::not_applicable("통계가 읽은 봉 없음 — 기간 없음"),
+        _ => unstated("edge_stats self", key),
+    });
+    out["self"] = own_value;
     if let Some(note) = basis_note {
         out["self"]["price_basis"] = note;
     }

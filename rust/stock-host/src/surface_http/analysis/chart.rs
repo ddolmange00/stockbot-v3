@@ -288,6 +288,7 @@ pub(crate) mod patterns;
 pub(crate) mod setups;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
+use crate::surface_http::blank;
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::runtime::read::decimal;
 use crate::surface_http::runtime::{Answer, Refused, local_date};
@@ -1542,6 +1543,14 @@ fn completed_overlays_on(
         .zip(&complete[from..])
         .filter_map(|(label, done)| done.then_some(label.clone()))
         .collect();
+    // The first bar on the served basis: the bars before it enter no drawn value, so a drawn
+    // value's blank reason names the bars it reads by it.
+    let cut_from = basis_from.min(series.len());
+    let scope = if cut_from > 0 {
+        "가격 기준 단절 뒤 완료 봉"
+    } else {
+        "완료 봉"
+    };
     let mut value = overlays(
         &kept,
         kept_from,
@@ -1551,6 +1560,7 @@ fn completed_overlays_on(
         kept_edge.as_ref(),
         kept_basis.as_ref(),
         kept_set_from,
+        scope,
     );
     let align = |values: &mut Value| {
         if let Some(points) = values.as_array() {
@@ -1625,25 +1635,59 @@ fn completed_overlays_on(
         .enumerate()
         .filter(|(index, _)| !finished[*index])
         .map(|(index, (row, _))| {
-            json!({
+            let mut bar = json!({
                 "input_index": index,
                 "start_ns": row.ts_ns.to_string(),
                 "label": label_at(labels, from, index),
                 "reason": "INCOMPLETE_BAR_OR_PERIOD",
-            })
+            });
+            blank::reason_nulls(&mut bar, |key: &str| match key {
+                "label" => label_reason(labels, from, index),
+                _ => unstated("chart input_basis.excluded", key),
+            });
+            bar
         })
         .collect();
     // The bars before the served basis's last cut, as one range (not a row per
     // bar): `null` when every bar is on the served basis.
-    let cut_from = basis_from.min(series.len());
     let before_cut = (cut_from > 0).then(|| {
-        json!({
+        let mut range = json!({
             "reason": "BEFORE_PRICE_BASIS_CUT",
             "count": cut_from,
             "first_on_basis_index": cut_from,
             "first_on_basis_label": label_at(labels, from, cut_from),
-        })
+        });
+        blank::reason_nulls(&mut range, |key: &str| match key {
+            "first_on_basis_label" if cut_from >= series.len() => blank::not_applicable(
+                "단절 뒤 봉 없음 — 이 쪽까지 읽은 봉이 모두 가격 기준 단절 앞",
+            ),
+            "first_on_basis_label" => label_reason(labels, from, cut_from),
+            _ => unstated("chart input_basis.before_price_basis_cut", key),
+        });
+        range
     });
+    // Why no bar of `bars` entered the drawn values: each is still forming or lies
+    // before the served basis's last cut.
+    let nothing_kept = |bars: std::ops::Range<usize>| -> Value {
+        if bars.is_empty() {
+            return blank::not_applicable("이 쪽에 표시된 봉 없음");
+        }
+        let forming = bars.clone().any(|i| !finished[i]);
+        match (forming, bars.start < cut_from) {
+            (true, true) => blank::not_applicable(
+                "봉이 모두 진행 중(미완료)이거나 가격 기준 단절 앞 — 계산에 넣은 봉 없음",
+            ),
+            (true, false) => blank::not_ready(
+                "봉이 모두 진행 중(미완료) — 완료되면 계산에 넣음",
+                None,
+                None,
+                "",
+            ),
+            (false, _) => blank::not_applicable(
+                "봉이 모두 가격 기준 단절 앞 — 겹침은 단절 뒤 봉부터(price_basis.overlay_from)",
+            ),
+        }
+    };
     value["input_basis"] = json!({
         "schema_version": "chart_overlay_basis.v1",
         "role": "INDEPENDENT_CHART_GEOMETRY",
@@ -1660,6 +1704,14 @@ fn completed_overlays_on(
         "before_price_basis_cut": before_cut,
         "single_set_from_index": set_from,
         "status": if kept.is_empty() { "NOT_READY" } else { "READY" },
+    });
+    blank::reason_nulls(&mut value["input_basis"], |key: &str| match key {
+        "completed_through" => nothing_kept(from..series.len()),
+        "completed_start_ns" => nothing_kept(0..series.len()),
+        "before_price_basis_cut" => blank::not_applicable(
+            "가격 기준 단절 앞이라 뺀 봉 없음 — 겹침은 읽은 봉 전체로 계산(price_basis.overlay_from 없음)",
+        ),
+        _ => unstated("chart input_basis", key),
     });
     value
 }
@@ -1688,7 +1740,8 @@ fn pct(value: f64) -> Value {
 /// per-row values read every bar of `series`; the single-set overlays (zones,
 /// swings, structure, patterns, volume profile, 52-week range, `edge_stats`)
 /// read `series[set_from..]` (`edge` and `week_keys` are aligned with
-/// `series`, `basis` with `series[set_from..]`).
+/// `series`, `basis` with `series[set_from..]`). `scope` names the bars
+/// `series` holds — what a blank value's reason counts.
 #[allow(clippy::too_many_arguments)]
 fn overlays(
     series: &[Row],
@@ -1699,6 +1752,7 @@ fn overlays(
     edge: Option<&EdgeInput>,
     basis: Option<&EdgeBasis>,
     set_from: usize,
+    scope: &str,
 ) -> Value {
     let rule = json!({
         "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
@@ -1743,12 +1797,23 @@ fn overlays(
         .map(|&w| {
             let values = at(&|c: &[Price]| sma(c, w).ok().flatten());
             let last = sma(&closes, w).ok().flatten();
-            json!({
+            let mut item = json!({
                 "window": w,
                 "values": values,
                 "last": last.map_or(Value::Null, |v| stat(v, scale)),
                 "close_vs_pct": last.map_or(Value::Null, |v| pct((last_close / v - 1.0) * 100.0)),
-            })
+            });
+            blank::reason_nulls(&mut item, |key: &str| match key {
+                "last" => average_blank("이동평균", w, to, scope),
+                "close_vs_pct" if last.is_none() => average_blank("이동평균", w, to, scope),
+                "close_vs_pct" => blank::unjudgeable(
+                    "마지막 종가 대비 % 가 유한하지 않음",
+                    "종가·이동평균",
+                    "유한하지 않음",
+                ),
+                _ => unstated("chart overlays.ma", key),
+            });
+            item
         })
         .collect();
     let band = |pick: fn((f64, f64, f64)) -> f64| {
@@ -1822,9 +1887,9 @@ fn overlays(
         "rule_version": OVERLAY_RULE,
         "rules": rule,
         "ma": ma,
-        "ema": ema::ema_overlay(&closes, row_from, scale),
-        "rsi": oscillators::rsi_overlay(&closes, row_from),
-        "macd": oscillators::macd_overlay(&closes, row_from, scale),
+        "ema": ema::ema_overlay(&closes, row_from, scale, scope),
+        "rsi": oscillators::rsi_overlay(&closes, row_from, scope),
+        "macd": oscillators::macd_overlay(&closes, row_from, scale, scope),
         "bollinger": bollinger,
         "change_pct": change,
         "volume_profile": volume_profile(series, labels, from, scale),
@@ -1855,6 +1920,55 @@ fn label_at(labels: &[String], from: usize, i: usize) -> Value {
     i.checked_sub(from)
         .and_then(|k| labels.get(k))
         .map_or(Value::Null, |l| json!(l))
+}
+
+/// Why [`label_at`] names no bar `i`: only the served bars `series[from..]` carry a label, so a
+/// bar before the page's first one — read for the overlays (warm-up, the single-set window) but
+/// not served — has none.
+fn label_reason(labels: &[String], from: usize, i: usize) -> Value {
+    match labels.first() {
+        Some(first) if i < from => blank::not_applicable(format!(
+            "이 쪽 첫 표시 봉({first})보다 앞선 봉 — 날짜는 이 쪽에 표시된 봉에만 붙음"
+        )),
+        None if i < from => blank::not_applicable(
+            "이 쪽에 표시된 완료 봉 없음 — 계산에만 읽은 앞선 봉이라 날짜를 붙이지 않음",
+        ),
+        _ => blank::unjudgeable(
+            format!("봉 번호 {i} 가 이 쪽 표시 봉 목록 밖 — 날짜 라벨 없음"),
+            "chart labels",
+            "범위 밖",
+        ),
+    }
+}
+
+/// A cell of `source` a chart builder left blank with no cause stated for it — a field added
+/// without its reason; names the field so the gap reads as what it is.
+fn unstated(source: &str, key: &str) -> Value {
+    blank::unjudgeable(
+        format!("{source} 의 {key} 값이 비어 있음 — 이 칸의 빈 사유가 정의되지 않음(개발 누락)"),
+        source,
+        "값 없음",
+    )
+}
+
+/// Why a moving average's `last` is blank (`stock_data::indicators::sma`, `ema_series`): fewer
+/// than `window` of the `have` bars it reads (`scope` names them), or an average that is not a
+/// positive finite number (the kernels' `None` once the window is full).
+fn average_blank(name: &str, window: usize, have: usize, scope: &str) -> Value {
+    if have < window {
+        blank::not_ready(
+            format!("{scope} {have}개 — {name} {window}봉 창이 아직 차지 않음"),
+            u64::try_from(have).ok(),
+            u64::try_from(window).ok(),
+            "봉",
+        )
+    } else {
+        blank::unjudgeable(
+            format!("{name} {window}봉 값이 0 이하이거나 유한하지 않음 — 표시하지 않음"),
+            "종가",
+            "0 이하·유한하지 않음",
+        )
+    }
 }
 
 fn volume_profile(series: &[Row], labels: &[String], from: usize, scale: u8) -> Value {
@@ -1919,14 +2033,20 @@ fn volume_profile(series: &[Row], labels: &[String], from: usize, scale: u8) -> 
             })
         })
         .collect();
-    json!({
+    let mut profile = json!({
         "bars_used": window.len(),
         "from": label_at(labels, from, start),
         "to": labels.last(),
         "poc_index": poc,
         "bins": bins,
         "blank_reason": null,
-    })
+    });
+    blank::reason_nulls(&mut profile, |key: &str| match key {
+        "from" => label_reason(labels, from, start),
+        "to" => blank::not_applicable("이 쪽에 표시된 완료 봉 없음 — 매물대 창 끝 날짜 없음"),
+        _ => unstated("chart overlays.volume_profile", key),
+    });
+    profile
 }
 
 fn kernel_bars(series: &[Row], scale: u8) -> Result<Vec<Bar>, String> {
@@ -2013,9 +2133,59 @@ pub(crate) fn zone_value(
     as_of: Option<usize>,
     label: &dyn Fn(usize) -> Value,
 ) -> Value {
+    zone_value_with(zone, rank, as_of, label, &beyond_series)
+}
+
+/// Why a caller's `label` names no bar `i` when it labels every bar the zones were built on
+/// (`ui.scenario_request.v1`, `ui.symbol_plan.v1`): `i` lies past that series.
+fn beyond_series(i: usize) -> Value {
+    blank::unjudgeable(
+        format!("존이 가리키는 봉(번호 {i})이 날짜를 붙인 일봉 목록 밖"),
+        "zone bar index",
+        "범위 밖",
+    )
+}
+
+/// [`zone_value`] with `unlabelled(i)` = why `label` names no bar `i` (the chart labels only its
+/// served bars, [`label_reason`]). A blank cell says why: the zone's state (`role` while
+/// `BROKEN`, `broken_at` never broken, `last_reaction` no finished touch run, `age_bars` no last
+/// bar) or its bar's missing label.
+fn zone_value_with(
+    zone: &Zone,
+    rank: usize,
+    as_of: Option<usize>,
+    label: &dyn Fn(usize) -> Value,
+    unlabelled: &dyn Fn(usize) -> Value,
+) -> Value {
     let px = |p: Price| decimal(p.raw(), i64::from(p.scale()));
     let kind = |k: SwingKind| if k == SwingKind::Low { "LOW" } else { "HIGH" };
-    json!({
+    let last_reaction = zone.last_reaction.map(|r| {
+        let mut reaction = json!({"at": label(r.idx), "direction": r.direction.code()});
+        blank::reason_nulls(&mut reaction, |key: &str| match key {
+            "at" => unlabelled(r.idx),
+            _ => unstated("zone last_reaction", key),
+        });
+        reaction
+    });
+    let pivots: Vec<Value> = zone
+        .pivots
+        .iter()
+        .map(|p| {
+            let mut pivot = json!({
+                "at": label(p.idx),
+                "kind": kind(p.kind),
+                "price": px(p.price),
+                "confirmed_at": label(p.confirmed_idx),
+            });
+            blank::reason_nulls(&mut pivot, |key: &str| match key {
+                "at" => unlabelled(p.idx),
+                "confirmed_at" => unlabelled(p.confirmed_idx),
+                _ => unstated("zone pivots", key),
+            });
+            pivot
+        })
+        .collect();
+    let mut value = json!({
         "id": format!("z{}", zone.ordinal),
         "rank": rank,
         "origin": if zone.origin == SwingKind::Low { "SWING_LOW" } else { "SWING_HIGH" },
@@ -2035,17 +2205,32 @@ pub(crate) fn zone_value(
         "broken_at": zone.broken_idx.map_or(Value::Null, label),
         "flips": zone.flips,
         "touches": zone.touches,
-        "last_reaction": zone.last_reaction.map(|r| json!({"at": label(r.idx), "direction": r.direction.code()})),
+        "last_reaction": last_reaction,
         "sources": zone.sources.iter().map(|s| s.name()).collect::<Vec<_>>(),
         "families": zone.families,
         "strength": zone.strength,
-        "pivots": zone.pivots.iter().map(|p| json!({
-            "at": label(p.idx),
-            "kind": kind(p.kind),
-            "price": px(p.price),
-            "confirmed_at": label(p.confirmed_idx),
-        })).collect::<Vec<_>>(),
-    })
+        "pivots": pivots,
+    });
+    blank::reason_nulls(&mut value, |key: &str| match key {
+        "role" => blank::not_applicable("이탈(BROKEN)한 존 — 지금 맡은 지지·저항 역할 없음"),
+        "created_at" => unlabelled(zone.created_idx),
+        "confirmed_at" => unlabelled(zone.confirmed_idx),
+        "state_since" => unlabelled(zone.state_since_idx),
+        "broken_at" => zone.broken_idx.map_or_else(
+            || blank::not_applicable("종가로 이탈한 적 없는 존 — 이탈 시각 없음"),
+            unlabelled,
+        ),
+        "age_bars" => blank::not_applicable("기준 봉 없음(빈 봉 목록) — 존 나이 계산 불가"),
+        // The pivot bar starts the first touch run; a run still going is no reaction yet.
+        "last_reaction" => blank::not_ready(
+            "존을 만든 봉부터 마지막 봉까지 접촉이 끊긴 적 없음 — 끝난 반응 없음",
+            None,
+            None,
+            "",
+        ),
+        _ => unstated("zone", key),
+    });
+    value
 }
 
 /// A [`ZoneSet`]'s wire form — shared by the chart overlay and the
@@ -2057,6 +2242,18 @@ pub(crate) fn zone_value(
 /// before the drawn window has nothing to draw). `counts` are the totals
 /// before the cut.
 pub fn zones_value(set: &ZoneSet, visible_from: usize, label: &dyn Fn(usize) -> Value) -> Value {
+    zones_value_with(set, visible_from, label, &beyond_series)
+}
+
+/// [`zones_value`] with `unlabelled(i)` = why `label` names no bar `i` ([`zone_value_with`]).
+/// The set's own blanks say why: `as_of` / `as_of_close` an empty series, `atr` the ATR's warm-up
+/// (`atr_period` + 1 bars, `stock_data::indicators::wilder_atr_prefixes`) or a zero range.
+fn zones_value_with(
+    set: &ZoneSet,
+    visible_from: usize,
+    label: &dyn Fn(usize) -> Value,
+    unlabelled: &dyn Fn(usize) -> Value,
+) -> Value {
     let n = set.params.per_side;
     let as_of = set.as_of_idx;
     let supports = set.supports();
@@ -2071,15 +2268,15 @@ pub fn zones_value(set: &ZoneSet, visible_from: usize, label: &dyn Fn(usize) -> 
             .iter()
             .take(n)
             .enumerate()
-            .map(|(i, z)| zone_value(z, i + 1, as_of, label))
+            .map(|(i, z)| zone_value_with(z, i + 1, as_of, label, unlabelled))
             .collect()
     };
-    let blank = if set.zones.is_empty() {
+    let empty = if set.zones.is_empty() {
         json!("확정 스윙이 없어 존 없음")
     } else {
         Value::Null
     };
-    json!({
+    let mut value = json!({
         "rule_version": ZONE_RULE,
         "role": "OBSERVE_ONLY",
         "runner": ZONES_RUNNER,
@@ -2096,8 +2293,35 @@ pub fn zones_value(set: &ZoneSet, visible_from: usize, label: &dyn Fn(usize) -> 
             "resistances": resistances.len(),
             "broken": broken.len(),
         },
-        "blank_reason": blank,
-    })
+        "blank_reason": empty,
+    });
+    let period = set.params.swing.atr_period;
+    blank::reason_nulls(&mut value, |key: &str| match key {
+        "as_of" => as_of.map_or_else(
+            || blank::not_applicable("봉 없음 — 존의 기준 봉 없음"),
+            unlabelled,
+        ),
+        "as_of_close" => blank::not_applicable("봉 없음 — 기준 종가 없음"),
+        "atr" => {
+            let bars = as_of.map_or(0, |i| i + 1);
+            if bars <= period {
+                blank::not_ready(
+                    format!("봉 {bars}개 — ATR({period}) 값은 봉 {}개부터", period + 1),
+                    u64::try_from(bars).ok(),
+                    u64::try_from(period + 1).ok(),
+                    "봉",
+                )
+            } else {
+                blank::unjudgeable(
+                    "ATR 이 0 — 봉의 고저 폭(true range)이 모두 0",
+                    "봉 고가·저가",
+                    "폭 0",
+                )
+            }
+        }
+        _ => unstated("zones", key),
+    });
+    value
 }
 
 /// The `zones` overlay over the completed series (every assembled bar, so a
@@ -2143,7 +2367,9 @@ fn zones(
     };
     match build_zones(&bars, key.as_ref(), None) {
         Ok(set) => {
-            let mut value = zones_value(&set, from, &|i| label_at(labels, from, i));
+            let mut value = zones_value_with(&set, from, &|i| label_at(labels, from, i), &|i| {
+                label_reason(labels, from, i)
+            });
             value["level_sources"] = json!(if key.is_some() {
                 "D1_ASOF_PRIOR_MA_TRENDLINE"
             } else {
@@ -2195,13 +2421,15 @@ fn structure(
         Err(why) => return blank(format!("시장구조 계산 불가 — {why}")),
     };
     let label = |i: usize| label_at(labels, from, i);
+    // Why `label(i)` is null: the bar lies before the page's first served bar.
+    let unlabelled = |i: usize| label_reason(labels, from, i);
     let px = |p: Price| decimal(p.raw(), i64::from(scale));
     let breaks: Vec<Value> = ms
         .breaks
         .iter()
         .filter(|b| b.idx >= from)
         .map(|b| {
-            json!({
+            let mut item = json!({
                 "type": b.kind.code(),
                 "depth": b.depth.code(),
                 "direction": b.direction.code(),
@@ -2209,7 +2437,14 @@ fn structure(
                 "pivot_at": label(b.pivot_idx),
                 "pivot_confirmed_at": label(b.pivot_confirmed_idx),
                 "at": label(b.idx),
-            })
+            });
+            blank::reason_nulls(&mut item, |key: &str| match key {
+                "pivot_at" => unlabelled(b.pivot_idx),
+                "pivot_confirmed_at" => unlabelled(b.pivot_confirmed_idx),
+                "at" => unlabelled(b.idx),
+                _ => unstated("chart structure.breaks", key),
+            });
+            item
         })
         .collect();
     let sweeps: Vec<Value> = ms
@@ -2217,7 +2452,7 @@ fn structure(
         .iter()
         .filter(|s| s.idx >= from)
         .map(|s| {
-            json!({
+            let mut item = json!({
                 "direction": s.direction.code(),
                 "level": px(s.level),
                 "pivot_at": label(s.pivot_idx),
@@ -2225,20 +2460,37 @@ fn structure(
                 "at": label(s.idx),
                 "extreme": px(s.extreme),
                 "levels_swept": s.levels_swept,
-            })
+            });
+            blank::reason_nulls(&mut item, |key: &str| match key {
+                "pivot_at" => unlabelled(s.pivot_idx),
+                "pivot_confirmed_at" => unlabelled(s.pivot_confirmed_idx),
+                "at" => unlabelled(s.idx),
+                _ => unstated("chart structure.sweeps", key),
+            });
+            item
         })
         .collect();
     let trendline_breaks: Vec<Value> = ms
         .trendline_breaks
         .iter()
         .map(|t| {
-            json!({
+            let mut item = json!({
                 "direction": t.direction.code(),
                 "level": px(t.level),
                 "at": label(t.idx),
                 "slope": stat(t.slope, scale),
                 "touches": t.touches,
-            })
+            });
+            blank::reason_nulls(&mut item, |key: &str| match key {
+                "at" => unlabelled(t.idx),
+                "slope" => blank::unjudgeable(
+                    "추세선 기울기가 유한하지 않음",
+                    "stock_data::structure::market_structure",
+                    "유한하지 않음",
+                ),
+                _ => unstated("chart structure.trendline_breaks", key),
+            });
+            item
         })
         .collect();
     let mut equal: Vec<_> = ms
@@ -2251,7 +2503,7 @@ fn structure(
         .iter()
         .take(STRUCTURE_EQUAL_LEVELS)
         .map(|e| {
-            json!({
+            let mut item = json!({
                 "type": if e.kind == SwingKind::High { "EQH" } else { "EQL" },
                 "lo": px(e.lo),
                 "hi": px(e.hi),
@@ -2259,7 +2511,22 @@ fn structure(
                 "second_at": label(e.second_idx),
                 "confirmed_at": label(e.confirmed_idx),
                 "taken_at": e.taken_idx.map_or(Value::Null, label),
-            })
+            });
+            let untaken = if e.kind == SwingKind::High {
+                "아직 뚫리지 않음 — 이후 고가가 이 동일 고점 위로 나간 봉 없음"
+            } else {
+                "아직 뚫리지 않음 — 이후 저가가 이 동일 저점 아래로 나간 봉 없음"
+            };
+            blank::reason_nulls(&mut item, |key: &str| match key {
+                "first_at" => unlabelled(e.first_idx),
+                "second_at" => unlabelled(e.second_idx),
+                "confirmed_at" => unlabelled(e.confirmed_idx),
+                "taken_at" => e
+                    .taken_idx
+                    .map_or_else(|| blank::not_applicable(untaken), &unlabelled),
+                _ => unstated("chart structure.equal_levels", key),
+            });
+            item
         })
         .collect();
     let latest = |mut idx: Vec<usize>, confirmed: &dyn Fn(usize) -> usize| {
@@ -2282,7 +2549,7 @@ fn structure(
         .iter()
         .map(|&i| {
             let b = &ms.order_blocks[i];
-            json!({
+            let mut item = json!({
                 "id": format!("ob{i}"),
                 "direction": b.direction.code(),
                 "depth": b.depth.code(),
@@ -2294,7 +2561,22 @@ fn structure(
                 "confirmed_at": label(b.confirmed_idx),
                 "age_bars": ms.as_of_idx.map(|k| k.saturating_sub(b.idx)),
                 "mitigated_at": b.mitigated_idx.map_or(Value::Null, label),
-            })
+            });
+            blank::reason_nulls(&mut item, |key: &str| match key {
+                "created_at" => unlabelled(b.idx),
+                "confirmed_at" => unlabelled(b.confirmed_idx),
+                "age_bars" => blank::not_applicable("봉 없음 — 나이를 셀 기준 봉 없음"),
+                "mitigated_at" => b.mitigated_idx.map_or_else(
+                    || {
+                        blank::not_applicable(
+                            "재방문 없음(ACTIVE) — 돌파 뒤 오더블록에 다시 닿은 봉 없음",
+                        )
+                    },
+                    &unlabelled,
+                ),
+                _ => unstated("chart structure.order_blocks", key),
+            });
+            item
         })
         .collect();
     let mut gaps: Vec<usize> = Vec::new();
@@ -2314,7 +2596,7 @@ fn structure(
         .iter()
         .map(|&i| {
             let g = &ms.fair_value_gaps[i];
-            json!({
+            let mut item = json!({
                 "id": format!("fvg{i}"),
                 "direction": g.direction.code(),
                 "frame": if g.frame == GapFrame::Higher { "W1" } else { "CHART" },
@@ -2325,7 +2607,22 @@ fn structure(
                 "confirmed_at": label(g.confirmed_idx),
                 "age_bars": ms.as_of_idx.map(|k| k.saturating_sub(g.created_idx)),
                 "touched_at": g.touched_idx.map_or(Value::Null, label),
-            })
+            });
+            blank::reason_nulls(&mut item, |key: &str| match key {
+                "created_at" => unlabelled(g.created_idx),
+                "confirmed_at" => unlabelled(g.confirmed_idx),
+                "age_bars" => blank::not_applicable("봉 없음 — 나이를 셀 기준 봉 없음"),
+                "touched_at" => g.touched_idx.map_or_else(
+                    || {
+                        blank::not_applicable(
+                            "다시 들어온 적 없음(OPEN) — 확정 뒤 갭 안으로 들어온 봉 없음",
+                        )
+                    },
+                    &unlabelled,
+                ),
+                _ => unstated("chart structure.fair_value_gaps", key),
+            });
+            item
         })
         .collect();
     let (zone_evidence, evidence_blank) =
@@ -2344,7 +2641,7 @@ fn structure(
             Some(Err(why)) => (Vec::new(), json!(format!("존 근거 대조 불가 — {why}"))),
             None => (Vec::new(), json!("존 목록 없음")),
         };
-    json!({
+    let mut value = json!({
         "rule_version": STRUCTURE_RULE,
         "role": "OBSERVE_ONLY",
         "as_of": ms.as_of_idx.map_or(Value::Null, label),
@@ -2375,7 +2672,15 @@ fn structure(
             "fair_value_gaps_live": ms.fair_value_gaps.iter().filter(|g| g.state().is_live()).count(),
         },
         "blank_reason": null,
-    })
+    });
+    blank::reason_nulls(&mut value, |key: &str| match key {
+        "as_of" => ms.as_of_idx.map_or_else(
+            || blank::not_applicable("봉 없음 — 시장구조의 기준 봉 없음"),
+            &unlabelled,
+        ),
+        _ => unstated("chart structure", key),
+    });
+    value
 }
 
 fn range_52w(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value {
@@ -2405,7 +2710,7 @@ fn range_52w(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value
         Value::Null
     };
     let date = |i: usize| label_at(labels, from, start + i);
-    json!({
+    let mut range = json!({
         "sessions": RANGE_WINDOW,
         "high": decimal(hi, i64::from(scale)),
         "high_date": date(hi_i),
@@ -2414,7 +2719,23 @@ fn range_52w(series: &[Row], from: usize, labels: &[String], scale: u8) -> Value
         "close": decimal(close, i64::from(scale)),
         "position_pct": position,
         "blank_reason": null,
-    })
+    });
+    blank::reason_nulls(&mut range, |key: &str| match key {
+        "high_date" => label_reason(labels, from, start + hi_i),
+        "low_date" => label_reason(labels, from, start + lo_i),
+        "position_pct" if hi <= lo => blank::unjudgeable(
+            "252세션 고가 최고와 저가 최저가 같음 — 범위 안 위치(%) 계산 불가",
+            "완료 일봉 고가·저가",
+            "범위 0",
+        ),
+        "position_pct" => blank::unjudgeable(
+            "범위 안 위치(%)가 유한하지 않음",
+            "완료 일봉 고가·저가·종가",
+            "유한하지 않음",
+        ),
+        _ => unstated("chart overlays.range_52w", key),
+    });
+    range
 }
 
 // ── answers ─────────────────────────────────────────────────────────────────
@@ -2982,6 +3303,27 @@ fn read_intraday(
     }
     // A cursor that does not move back is no page.
     .filter(|cursor| before.is_none_or(|b| *cursor < b));
+    // Why `older_cursor` is null: nothing older is left, or the fallback cursor (the oldest
+    // day read) cannot be made or does not move back.
+    let older_reason = if !has_older {
+        blank::not_applicable(
+            "더 앞선 분봉 없음 — 이 쪽이 읽은 가장 오래된 분봉부터이고 남은 거래일 없음",
+        )
+    } else if read_parts
+        .last()
+        .and_then(|day| day_start_s(market_id, label_of(day)))
+        .is_none()
+    {
+        blank::unjudgeable(
+            "읽은 거래일의 시작 시각을 정할 수 없어 다음 쪽 커서 없음",
+            "lake 분봉 파티션 거래일",
+            "시작 시각 없음",
+        )
+    } else {
+        blank::not_applicable(
+            "다음 쪽 커서(가장 오래 읽은 거래일의 시작)가 이 커서보다 앞으로 가지 않음 — 앞 쪽 없음",
+        )
+    };
     let has_older = has_older && older_cursor.is_some();
     let newest_known = listing
         .first()
@@ -3138,6 +3480,53 @@ fn read_intraday(
             "older_cursor": older_cursor,
     });
     price_basis.insert_into(&mut data, placed, series.get(from));
+    // Why the page holds no minute (`rows_blank_reason`'s cause, coded): the reason of every
+    // cell an empty page leaves blank.
+    let empty_page = if listing.is_empty() && cache_file.status != SourceStatus::Ok {
+        blank::not_ready(intraday_blank(market, tf), None, None, "")
+    } else if !unread.is_empty() {
+        blank::error(
+            format!(
+                "읽지 못한 분봉 파티션·파일 {}건 — 이 종목 분봉이 그 안에 있었다면 빠져 있음",
+                unread.len()
+            ),
+            name,
+            &unread.join("; "),
+            None,
+        )
+    } else if before.is_some() && has_older {
+        blank::not_ready(
+            "이 쪽에서 읽을 거래일 한도를 다 써 비어 있음 — 다음 쪽(older_cursor)에서 이어 읽음",
+            None,
+            None,
+            "",
+        )
+    } else if before.is_some() {
+        blank::not_applicable("이 커서보다 앞선 분봉 없음 — 저장된 가장 오래된 분봉까지 받음")
+    } else {
+        blank::not_ready(
+            format!(
+                "lake {}·수집기 캐시에 이 종목({}) 분봉 없음 — 종목을 열어 두면 수집기가 받아 온다",
+                tf.code(),
+                inst.symbol
+            ),
+            None,
+            None,
+            "",
+        )
+    };
+    blank::reason_nulls(&mut data, |key: &str| match key {
+        "last_trade_date" | "overlays" => empty_page.clone(),
+        "received_at" if series.is_empty() => empty_page.clone(),
+        "received_at" => blank::unjudgeable(
+            "받은 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+            "lake 분봉 available_at·수집기 received_ns",
+            "범위 밖",
+        ),
+        "before" => blank::not_applicable("첫 쪽 — 요청에 before 커서 없음(가장 새 분봉부터)"),
+        "older_cursor" => older_reason.clone(),
+        _ => unstated("ui.instrument_chart.v1", key),
+    });
     Ok((
         data,
         [
@@ -3683,6 +4072,18 @@ fn read_daily(
             if with_overlays {
                 data["overlays"] = Value::Null;
             }
+            // Every value this answer leaves blank has the one cause: no daily partition yet.
+            let none_yet = blank::not_ready(format!("{reason} — 일봉 적재 전"), None, None, "");
+            blank::reason_nulls(&mut data, |key: &str| match key {
+                "before" => {
+                    blank::not_applicable("첫 쪽 — 요청에 before 커서 없음(가장 새 봉부터)")
+                }
+                "total_count" | "last_trade_date" | "received_at" | "price_basis"
+                | "factor_revision" | "break_marks" | "older_cursor" | "overlays" => {
+                    none_yet.clone()
+                }
+                _ => unstated("ui.instrument_chart.v1", key),
+            });
             return Ok((
                 data,
                 vec![SourceFile {
@@ -3829,6 +4230,52 @@ fn read_daily(
         Some("일봉 적재 전".to_string())
     };
     let received = days.iter().map(|bar| bar.row.available_ns).max();
+    // Why the page holds no bar (`rows_blank_reason`'s cause, coded): the reason of every
+    // cell an empty page leaves blank.
+    let empty_page = if !pending.is_empty() {
+        blank::not_ready(
+            format!(
+                "일봉 색인 준비 중 — {}개월 검증·해독 전(곧 다시 요청)",
+                pending.len()
+            ),
+            u64::try_from(months.len()).ok(),
+            u64::try_from(months.len() + pending.len()).ok(),
+            "개월",
+        )
+    } else if months.is_empty() && unread.is_empty() {
+        blank::not_ready(
+            "lake 에 커밋된 일봉 달이 없음 — 일봉 적재 전",
+            None,
+            None,
+            "",
+        )
+    } else if before.is_some() && end < all.len() {
+        blank::not_applicable("이 커서보다 앞선 봉 없음 — 저장된 가장 오래된 봉까지 받음")
+    } else if !unread.is_empty() {
+        blank::error(
+            format!(
+                "읽지 못한 달·파일 {}건 — 이 종목 봉이 그 달에 있었다면 빠져 있음",
+                unread.len()
+            ),
+            "lake_bars_d1",
+            &unread.join("; "),
+            None,
+        )
+    } else {
+        blank::not_ready(
+            "커밋된 일봉 달에 이 종목 행 없음 — 일봉 적재 전",
+            None,
+            None,
+            "",
+        )
+    };
+    // Why `older_cursor` is null: the page holds no bar, or none lies before it and no older
+    // month is still being decoded.
+    let older_reason = if days.is_empty() {
+        empty_page.clone()
+    } else {
+        blank::not_applicable("더 앞선 봉 없음 — 이 쪽의 첫 봉이 저장된 가장 오래된 봉")
+    };
     let (status, reason) = if !unread.is_empty() {
         (
             SourceStatus::Unreadable,
@@ -3985,6 +4432,18 @@ fn read_daily(
             value
         };
     }
+    blank::reason_nulls(&mut data, |key: &str| match key {
+        "last_trade_date" | "overlays" => empty_page.clone(),
+        "received_at" if days.is_empty() => empty_page.clone(),
+        "received_at" => blank::unjudgeable(
+            "받은 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+            "lake D1 available_at",
+            "범위 밖",
+        ),
+        "before" => blank::not_applicable("첫 쪽 — 요청에 before 커서 없음(가장 새 봉부터)"),
+        "older_cursor" => older_reason.clone(),
+        _ => unstated("ui.instrument_chart.v1", key),
+    });
     Ok((
         data,
         vec![SourceFile {
@@ -4013,6 +4472,12 @@ struct ChartBasis {
     /// Why the basis is not the one it should be (`UNREADABLE`), or what the
     /// view could not tell.
     blank_reason: Option<String>,
+    /// [`Self::blank_reason`] of an `UNREADABLE` basis as a closed-code reason
+    /// (`surface_http::blank`): `ERROR` where the ledger, the lineage, a bar or
+    /// the view did not read, `NOT_READY` while the month index warms,
+    /// `UNJUDGEABLE` without a daily bar — the reason of every cell it leaves
+    /// blank.
+    cause: Option<Value>,
     /// The request's instant (`DELIVERY` clock).
     as_of_ns: i64,
     /// The view the served rows are (`BACK_ADJUSTED`) or the stored rows'
@@ -4052,6 +4517,86 @@ impl ChartBasis {
             .map(|day| stock_analysis::time::date_label(*day))
     }
 
+    /// Records why the basis is `UNREADABLE`: `cause` (a closed-code reason)
+    /// and its sentence as [`Self::blank_reason`].
+    fn unreadable_because(&mut self, cause: Value) {
+        self.blank_reason = cause["text"].as_str().map(str::to_string);
+        self.cause = Some(cause);
+    }
+
+    /// Why an `UNREADABLE` basis left a cell blank: [`Self::cause`], or its
+    /// sentence alone.
+    fn unread_cause(&self) -> Value {
+        match (&self.cause, &self.blank_reason) {
+            (Some(cause), _) => cause.clone(),
+            (None, Some(why)) => json!(why),
+            (None, None) => unstated("price_basis", "cause"),
+        }
+    }
+
+    /// Why a cell only a back-adjusted view fills (`policy`, `as_of`,
+    /// `lookahead_risk`, `migrated_volume_unverified`, `factor_revision`) is
+    /// blank: no ledger row reaches the lane (`RAW_NO_ACTION`, nothing
+    /// applied), or the basis could not be read (its cause).
+    fn unapplied(&self, key: &str) -> Value {
+        if self.code != RAW_NO_ACTION {
+            return self.unread_cause();
+        }
+        blank::not_applicable(match key {
+            "policy" => {
+                "원가 그대로(RAW_NO_ACTION) — 이 종목에 닿는 기업행위 원장 행이 없어 수정 정책을 쓰지 않음"
+            }
+            "as_of" => "원가 그대로(RAW_NO_ACTION) — 원장을 적용하지 않아 기준 시각이 쓰이지 않음",
+            "lookahead_risk" => {
+                "원가 그대로(RAW_NO_ACTION) — 적용한 수정 계수가 없어 선견 위험 판정 대상 아님"
+            }
+            "migrated_volume_unverified" => {
+                "원가 그대로(RAW_NO_ACTION) — 이관 이력 거래량을 수정하지 않음"
+            }
+            "factor_revision" => "원가 그대로(RAW_NO_ACTION) — 적용한 수정 계수 없음",
+            _ => "원가 그대로(RAW_NO_ACTION) — 수정 계수를 적용하지 않음",
+        })
+    }
+
+    /// Why `price_basis.overlay_from` is blank: a back-adjusted view without a
+    /// cut (the overlays read every bar), the stored rows (`RAW_NO_ACTION`:
+    /// the overlays they always had), or a basis that could not be read.
+    fn overlay_from_reason(&self) -> Value {
+        match self.back_adjusted() {
+            Some(view) if view.cuts.is_empty() => {
+                blank::not_applicable("가격 기준 단절 없음 — 겹침은 받은 봉 전체로 계산")
+            }
+            Some(_) => blank::unjudgeable(
+                "마지막 단절 봉의 거래일이 뷰 거래일 목록 밖",
+                "price_basis view days",
+                "범위 밖",
+            ),
+            None if self.code == RAW_NO_ACTION => blank::not_applicable(
+                "원가 그대로(RAW_NO_ACTION) — 겹침 시작점을 단절로 옮기지 않음(저장 봉 전체로 계산)",
+            ),
+            None => self.unread_cause(),
+        }
+    }
+
+    /// Why `break_marks` is blank: there is no view to mark — the basis could
+    /// not be read (its cause), or the view of the stored rows could not be
+    /// built (what `cuts_blank_reason` states).
+    fn marks_reason(&self) -> Value {
+        if self.code == BASIS_UNREADABLE {
+            return self.unread_cause();
+        }
+        let why = self
+            .cuts_blank_reason
+            .as_deref()
+            .unwrap_or("가격 기준 뷰를 만들지 못함");
+        blank::error(
+            format!("가격 기준 뷰가 없어 큰 변동 표지 없음 — {why}"),
+            "stock_data::adjust::view",
+            why,
+            None,
+        )
+    }
+
     /// `price_basis`, `factor_revision`, `applied_actions[]`, `cuts[]` and
     /// `cuts_blank_reason` of the answer `data`.
     fn insert_into(&self, data: &mut Value) {
@@ -4065,7 +4610,7 @@ impl ChartBasis {
             RAW_NO_ACTION => "원가 그대로 — 이 종목에 닿는 기업행위 원장 행 없음",
             _ => "가격 기준 미확인 — 저장 봉 그대로(원가·이관 수정 이력이 섞였을 수 있음)",
         };
-        data["price_basis"] = json!({
+        let mut basis = json!({
             "code": self.code,
             "text": text,
             "policy": back.map(|_| POLICY.basis.code()),
@@ -4077,7 +4622,18 @@ impl ChartBasis {
             "overlay_from": self.overlay_from(),
             "blank_reason": self.blank_reason,
         });
+        blank::reason_nulls(&mut basis, |key: &str| match key {
+            "policy" | "as_of" | "lookahead_risk" | "migrated_volume_unverified" => {
+                self.unapplied(key)
+            }
+            "overlay_from" => self.overlay_from_reason(),
+            _ => unstated("price_basis", key),
+        });
+        data["price_basis"] = basis;
         data["factor_revision"] = json!(back.map(|view| view.factor_revision.as_str()));
+        if back.is_none() {
+            data["factor_revision_blank_reason"] = self.unapplied("factor_revision");
+        }
         data["applied_actions"] = json!(
             back.map(|view| {
                 view.applied
@@ -4107,6 +4663,9 @@ impl ChartBasis {
             ),
             None => Value::Null,
         };
+        if self.view.is_none() {
+            data["break_marks_blank_reason"] = self.marks_reason();
+        }
     }
 }
 
@@ -4171,7 +4730,7 @@ fn break_marks(
     };
     let verdict_value = |verdict_id: &str, kind: BreakVerdictKind| {
         let evidence = ledger.evidence(verdict_id);
-        json!({
+        let mut verdict = json!({
             "verdict": kind.code(),
             "verdict_id": verdict_id,
             "evidence_url": evidence.map(|e| e.evidence_url.as_str()),
@@ -4181,22 +4740,49 @@ fn break_marks(
             "checker": evidence.map(|e| e.checker.as_str()),
             "id_resolved_at": evidence.map(|e| e.id_resolved_at.as_str()),
             "checked_at": evidence.map(|e| iso_utc(e.checked_at_ns)),
-        })
+        });
+        // The evidence is the ledger's, read with the verdicts when it has a row for this one.
+        blank::reason_nulls(&mut verdict, |key: &str| match key {
+            "evidence_url" | "evidence_kind" | "evidence_summary" | "confidence" | "checker"
+            | "id_resolved_at" | "checked_at" => blank::unjudgeable(
+                format!(
+                    "판정 {verdict_id} 의 근거 행이 원장(break_verdicts.v1)에 없음 — 판정만 있음"
+                ),
+                "break_verdicts.v1 evidence",
+                "근거 행 없음",
+            ),
+            _ => unstated("break_marks verdict", key),
+        });
+        verdict
     };
     let mut out: Vec<(usize, i32, Value)> = Vec::new();
     let mut mark = |index: usize, status: &str, text: String, verdict: Value| {
         if let Some(day) = days.get(index) {
-            out.push((
-                index,
-                *day,
-                json!({
-                    "trade_date": date_label(*day),
-                    "status": status,
-                    "text": text,
-                    "close_ratio": ratio(index),
-                    "verdict": verdict,
-                }),
-            ));
+            let mut value = json!({
+                "trade_date": date_label(*day),
+                "status": status,
+                "text": text,
+                "close_ratio": ratio(index),
+                "verdict": verdict,
+            });
+            blank::reason_nulls(&mut value, |key: &str| match key {
+                "close_ratio" if index == 0 => {
+                    blank::not_applicable("뷰의 첫 봉 — 비교할 직전 종가 없음")
+                }
+                "close_ratio" => blank::unjudgeable(
+                    "직전 종가가 0 이하이거나 종가 비가 유한하지 않음",
+                    "가격 기준 뷰 종가",
+                    "0 이하·유한하지 않음",
+                ),
+                "verdict" => blank::not_ready(
+                    "팩트체크 판정 전(검증 대기) — 판정·근거 없음",
+                    None,
+                    None,
+                    "",
+                ),
+                _ => unstated("break_marks", key),
+            });
+            out.push((index, *day, value));
         }
     };
     for flag in &view.flags {
@@ -4251,13 +4837,35 @@ fn break_marks(
 /// One `applied_actions[]` entry.
 fn action_value(action: &stock_data::adjust::ResolvedAction) -> Value {
     use stock_analysis::time::date_label;
-    json!({
+    let mut value = json!({
         "kind": action.kind.code(),
         "ex_date": action.ex_date.map(date_label),
         "price_factor": action.price_factor.map(|f| f.to_string()),
         "status": action.status.code(),
         "sources": action.sources,
-    })
+    });
+    // The resolved action's own blanks (`stock_data::adjust::ResolvedAction`): no source
+    // stated an ex-date, or the resolution left no factor.
+    blank::reason_nulls(&mut value, |key: &str| match key {
+        "ex_date" => blank::unjudgeable(
+            match action.record_date {
+                Some(day) => format!(
+                    "효력일(ex-date) 미기재 — 기준일 {} 로 자리 잡음",
+                    date_label(day)
+                ),
+                None => "효력일·기준일 모두 미기재".to_string(),
+            },
+            "corporate_actions ex_date",
+            "미기재",
+        ),
+        "price_factor" => blank::unjudgeable(
+            format!("수정 계수 없음 — 해석 상태 {}", action.status.code()),
+            "corporate_actions",
+            "계수 없음",
+        ),
+        _ => unstated("applied_actions", key),
+    });
+    value
 }
 
 /// One `cuts[]` entry: the first bar after the cut, why, and the action it
@@ -4306,14 +4914,32 @@ fn cut_value(cut: &SeriesCut, days: &[i32]) -> Value {
             Some((kind.code(), *ex_date, None)),
         ),
     };
-    json!({
+    let mut value = json!({
         "trade_date": days.get(cut.index).map(|day| date_label(*day)),
         "reason": code,
         "text": text,
         "action_kind": action.map(|(kind, _, _)| kind),
         "ex_date": action.map(|(_, ex, _)| date_label(ex)),
         "status": action.and_then(|(_, _, status)| status),
-    })
+    });
+    blank::reason_nulls(&mut value, |key: &str| match key {
+        "trade_date" => blank::unjudgeable(
+            "단절 봉의 거래일이 뷰 거래일 목록 밖",
+            "price_basis view days",
+            "범위 밖",
+        ),
+        "action_kind" | "ex_date" => blank::not_applicable(format!(
+            "{code} 단절 — 기업행위 단절이 아니라 행위 종류·효력일 없음"
+        )),
+        "status" if action.is_some() => blank::not_applicable(format!(
+            "{code} 단절 — 해석 상태는 계수 없는 기업행위(ACTION_WITHOUT_FACTOR)에만"
+        )),
+        "status" => blank::not_applicable(format!(
+            "{code} 단절 — 기업행위 단절이 아니라 해석 상태 없음"
+        )),
+        _ => unstated("cuts", key),
+    });
+    value
 }
 
 /// A served row as the view's input bar (its own scale, turnover kept).
@@ -4361,6 +4987,7 @@ fn chart_basis(
     let mut out = ChartBasis {
         code: BASIS_UNREADABLE,
         blank_reason: None,
+        cause: None,
         as_of_ns: now_ns,
         view: None,
         days: Vec::new(),
@@ -4373,8 +5000,11 @@ fn chart_basis(
         Ok(ledger) => ledger,
         Err(why) => {
             let why = why.to_string();
-            out.blank_reason = Some(format!(
-                "기업행위 원장을 읽을 수 없어 저장 봉 그대로 — {why}"
+            out.unreadable_because(blank::error(
+                format!("기업행위 원장을 읽을 수 없어 저장 봉 그대로 — {why}"),
+                "corporate_actions",
+                &why,
+                None,
             ));
             out.cuts_blank_reason = Some("가격 기준을 정할 수 없어 단절 목록 없음".to_string());
             return (out, EdgeBasis::Unreadable(why));
@@ -4398,7 +5028,12 @@ fn chart_basis(
             let why = format!("봉을 가격 기준 뷰에 넣을 수 없음 — {why}");
             out.cuts_blank_reason = Some(why.clone());
             if reached {
-                out.blank_reason = Some(format!("{why} · 저장 봉 그대로"));
+                out.unreadable_because(blank::error(
+                    format!("{why} · 저장 봉 그대로"),
+                    "lake D1 bars",
+                    &why,
+                    None,
+                ));
                 let edge = EdgeBasis::Viewed {
                     view: Err(why),
                     days: Vec::new(),
@@ -4525,23 +5160,36 @@ fn chart_basis(
             out.bar_basis = bar_basis;
         }
         (Ok(series), Ok(_)) => {
-            out.blank_reason = Some(format!(
-                "가격 기준 뷰의 봉 수({})가 저장 봉 수({})와 달라 저장 봉 그대로",
-                series.bars.len(),
-                all.len()
+            out.unreadable_because(blank::error(
+                format!(
+                    "가격 기준 뷰의 봉 수({})가 저장 봉 수({})와 달라 저장 봉 그대로",
+                    series.bars.len(),
+                    all.len()
+                ),
+                "stock_data::adjust::view",
+                "봉 수 불일치",
+                None,
             ));
             out.cuts_blank_reason = out.blank_reason.clone();
         }
         (Ok(_), Err(why)) => {
-            out.blank_reason = Some(format!(
-                "이관 계보를 읽을 수 없어 봉마다 가격 기준을 정하지 못함 — 저장 봉 그대로 — {why}"
+            out.unreadable_because(blank::error(
+                format!(
+                    "이관 계보를 읽을 수 없어 봉마다 가격 기준을 정하지 못함 — 저장 봉 그대로 — {why}"
+                ),
+                "migration lineage",
+                why,
+                None,
             ));
             out.cuts_blank_reason =
                 Some("봉마다 가격 기준을 정하지 못함(전 구간 단절)".to_string());
         }
         (Err(why), _) => {
-            out.blank_reason = Some(format!(
-                "가격 기준 뷰를 만들 수 없어 저장 봉 그대로 — {why}"
+            out.unreadable_because(blank::error(
+                format!("가격 기준 뷰를 만들 수 없어 저장 봉 그대로 — {why}"),
+                "stock_data::adjust::view",
+                why,
+                None,
             ));
             out.cuts_blank_reason = out.blank_reason.clone();
         }

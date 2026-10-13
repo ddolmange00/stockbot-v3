@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use stock_data::indicators::{ema_series, ema_series_values, wilder_rsi_series};
 use stock_domain::numeric::Price;
 
+use super::unstated;
+use crate::surface_http::blank;
+
 /// RSI period (bars).
 pub const RSI_PERIOD: usize = 14;
 /// MACD fast · slow · signal windows (bars).
@@ -36,24 +39,78 @@ fn points(series: &[Option<f64>], from: usize, places: i32) -> Vec<Value> {
         .collect()
 }
 
-/// `overlays.rsi` over every completed close.
-pub(crate) fn rsi_overlay(closes: &[Price], from: usize) -> Value {
-    let series = wilder_rsi_series(closes, RSI_PERIOD).unwrap_or_else(|_| vec![None; closes.len()]);
-    json!({
+/// Why an oscillator's last value is blank: the kernel refused the closes (`error`), fewer than
+/// `need` of the `have` bars it reads (`scope` names them) — its warm-up — or a value that is
+/// not finite once warm.
+fn last_blank(what: &str, need: usize, have: usize, scope: &str, error: Option<&str>) -> Value {
+    if let Some(why) = error {
+        return blank::error(
+            format!("{what} 계산 실패 — {why}"),
+            "stock_data::indicators",
+            why,
+            None,
+        );
+    }
+    if have < need {
+        return blank::not_ready(
+            format!("{scope} {have}개 — {what} 값은 봉 {need}개부터"),
+            u64::try_from(have).ok(),
+            u64::try_from(need).ok(),
+            "봉",
+        );
+    }
+    blank::unjudgeable(
+        format!("{what} 값이 유한하지 않음 — 표시하지 않음"),
+        "종가",
+        "유한하지 않음",
+    )
+}
+
+/// `overlays.rsi` over every completed close (`scope` names them — what a blank `last` counts).
+pub(crate) fn rsi_overlay(closes: &[Price], from: usize, scope: &str) -> Value {
+    let (series, error) = match wilder_rsi_series(closes, RSI_PERIOD) {
+        Ok(series) => (series, None),
+        Err(why) => (vec![None; closes.len()], Some(why.to_string())),
+    };
+    let mut value = json!({
         "period": RSI_PERIOD,
         "values": points(&series, from, 2),
         "last": series.last().copied().flatten().map_or(Value::Null, |v| round(v, 2)),
-    })
+    });
+    // `wilder_rsi_series`: the first value needs the period's changes, `RSI_PERIOD` + 1 closes.
+    blank::reason_nulls(&mut value, |key: &str| match key {
+        "last" => last_blank(
+            &format!("RSI({RSI_PERIOD})"),
+            RSI_PERIOD + 1,
+            closes.len(),
+            scope,
+            error.as_deref(),
+        ),
+        _ => unstated("chart overlays.rsi", key),
+    });
+    value
 }
 
-/// `overlays.macd` over every completed close; `scale` = the price scale (MACD is in price units).
-pub(crate) fn macd_overlay(closes: &[Price], from: usize, scale: u8) -> Value {
+/// `overlays.macd` over every completed close; `scale` = the price scale (MACD is in price units),
+/// `scope` names the closes (what a blank `last` counts).
+pub(crate) fn macd_overlay(closes: &[Price], from: usize, scale: u8, scope: &str) -> Value {
     let (fast, slow, signal) = MACD_WINDOWS;
     let empty = || vec![None; closes.len()];
-    let f = ema_series(closes, fast).unwrap_or_else(|_| empty());
-    let s = ema_series(closes, slow).unwrap_or_else(|_| empty());
+    // A refused series is all null and says why (`last` below).
+    let mut errors: Vec<String> = Vec::new();
+    let f = ema_series(closes, fast).unwrap_or_else(|why| {
+        errors.push(why.to_string());
+        empty()
+    });
+    let s = ema_series(closes, slow).unwrap_or_else(|why| {
+        errors.push(why.to_string());
+        empty()
+    });
     let line: Vec<Option<f64>> = f.iter().zip(&s).map(|(a, b)| Some((*a)? - (*b)?)).collect();
-    let sig = ema_series_values(&line, signal).unwrap_or_else(|_| empty());
+    let sig = ema_series_values(&line, signal).unwrap_or_else(|why| {
+        errors.push(why.to_string());
+        empty()
+    });
     let hist: Vec<Option<f64>> = line
         .iter()
         .zip(&sig)
@@ -66,6 +123,28 @@ pub(crate) fn macd_overlay(closes: &[Price], from: usize, scale: u8) -> Value {
             .flatten()
             .map_or(Value::Null, |v| round(v, places))
     };
+    let mut latest =
+        json!({"macd": last(&line), "signal_line": last(&sig), "histogram": last(&hist)});
+    // The MACD line needs the slow average's window; the signal (and the histogram) another
+    // `signal` − 1 points of that line.
+    let error = (!errors.is_empty()).then(|| errors.join("; "));
+    blank::reason_nulls(&mut latest, |key: &str| match key {
+        "macd" => last_blank(
+            &format!("MACD 선({fast}·{slow})"),
+            slow,
+            closes.len(),
+            scope,
+            error.as_deref(),
+        ),
+        "signal_line" | "histogram" => last_blank(
+            &format!("MACD 시그널({signal})"),
+            slow + signal - 1,
+            closes.len(),
+            scope,
+            error.as_deref(),
+        ),
+        _ => unstated("chart overlays.macd.last", key),
+    });
     json!({
         "fast": fast,
         "slow": slow,
@@ -73,7 +152,7 @@ pub(crate) fn macd_overlay(closes: &[Price], from: usize, scale: u8) -> Value {
         "macd": points(&line, from, places),
         "signal_line": points(&sig, from, places),
         "histogram": points(&hist, from, places),
-        "last": {"macd": last(&line), "signal_line": last(&sig), "histogram": last(&hist)},
+        "last": latest,
     })
 }
 
@@ -95,7 +174,7 @@ mod tests {
             100, 102, 101, 105, 107, 106, 108, 111, 109, 112, 115, 113, 116, 118, 117, 121, 119,
             122, 125, 124,
         ]);
-        let v = rsi_overlay(&c, 0);
+        let v = rsi_overlay(&c, 0, "완료 봉");
         let values = v["values"].as_array().expect("values");
         assert_eq!(values.len(), c.len());
         for (i, point) in values.iter().enumerate() {
@@ -113,7 +192,7 @@ mod tests {
     fn macd_is_fast_minus_slow_and_the_histogram_is_macd_minus_signal() {
         let raw: Vec<i64> = (0..60).map(|i| 1000 + (i * 7) % 23 * 3 + i * 2).collect();
         let c = closes(&raw);
-        let v = macd_overlay(&c, 0, 0);
+        let v = macd_overlay(&c, 0, 0, "완료 봉");
         let f = ema_series(&c, 12).expect("fast");
         let s = ema_series(&c, 26).expect("slow");
         let macd = v["macd"].as_array().expect("macd");
@@ -145,8 +224,8 @@ mod tests {
             .collect();
         let c = closes(&raw);
         let t0 = std::time::Instant::now();
-        let v = rsi_overlay(&c, c.len() - 731);
-        let m = macd_overlay(&c, c.len() - 731, 0);
+        let v = rsi_overlay(&c, c.len() - 731, "완료 봉");
+        let m = macd_overlay(&c, c.len() - 731, 0, "완료 봉");
         let one_pass = t0.elapsed();
         let t1 = std::time::Instant::now();
         let old: Vec<Option<f64>> = (1..=c.len())
@@ -166,9 +245,15 @@ mod tests {
     #[test]
     fn served_window_starts_at_from() {
         let c = closes(&(0..40).map(|i| 500 + i).collect::<Vec<_>>());
-        assert_eq!(rsi_overlay(&c, 30)["values"].as_array().unwrap().len(), 10);
         assert_eq!(
-            macd_overlay(&c, 30, 0)["histogram"]
+            rsi_overlay(&c, 30, "완료 봉")["values"]
+                .as_array()
+                .unwrap()
+                .len(),
+            10
+        );
+        assert_eq!(
+            macd_overlay(&c, 30, 0, "완료 봉")["histogram"]
                 .as_array()
                 .unwrap()
                 .len(),

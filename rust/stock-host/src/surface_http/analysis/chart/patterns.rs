@@ -240,7 +240,7 @@ pub(crate) fn patterns_overlay(
                 }),
                 _ => Value::Null,
             };
-            json!({
+            let mut item = json!({
                 "code": f.code,
                 "engine": f.engine,
                 "state": match f.state {
@@ -255,7 +255,21 @@ pub(crate) fn patterns_overlay(
                 "upper": line_value(&g.upper, &g.upper_touches, points, from, scale, label),
                 "lower": line_value(&g.lower, &g.lower_touches, points, from, scale, label),
                 "break": broken,
-            })
+            });
+            // Only a broken pattern has a break (module doc: the first close past a line).
+            crate::surface_http::blank::reason_nulls(&mut item, |key: &str| match key {
+                "break" => crate::surface_http::blank::not_applicable(match f.state {
+                    State::Expired => {
+                        "소멸(EXPIRED) — 선 이탈 없이 두 선이 먼저 만나 끝남".to_string()
+                    }
+                    _ => format!(
+                        "유지(ACTIVE) — 형성 뒤 선을 {}% 넘어 마감한 봉 없음",
+                        BREAK_PCT * 100.0
+                    ),
+                }),
+                _ => super::unstated("chart overlays.patterns", key),
+            });
+            item
         })
         .collect();
     json!({

@@ -90,10 +90,11 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price, RoundMode};
 use stock_strategy::registry::policy::DiscoveryRule;
 
-use super::{ChartBasis, DayBar, Row, Tf, market_id, stat};
+use super::{ChartBasis, DayBar, Row, Tf, market_id, stat, unstated};
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::analysis::{Instrument, InstrumentReads};
+use crate::surface_http::blank::{not_applicable, not_ready, reason_nulls, unjudgeable};
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::runtime::gate::{GateBook, RUNNER_GATE_EXCLUDED, gate_terms};
 use crate::surface_http::runtime::read::{Candidate, InstrumentMap, candidate_rows, fixed};
@@ -200,8 +201,16 @@ struct Judged {
     formed: Option<usize>,
 }
 
-/// One item's JSON; anchors before `from` start at it.
-fn item(j: &Judged, last: usize, from: usize, scale: u8, label: &dyn Fn(usize) -> Value) -> Value {
+/// One item's JSON; anchors before `from` start at it. `mini` = the drawer's last-bar verdict
+/// ([`last_bar_overlay`]: no run walked, no runner join).
+fn item(
+    j: &Judged,
+    last: usize,
+    from: usize,
+    scale: u8,
+    label: &dyn Fn(usize) -> Value,
+    mini: bool,
+) -> Value {
     let hit: &SetupHit = &j.geometry.hit;
     let g = &j.geometry.geometry;
     let mut clipped = false;
@@ -254,7 +263,7 @@ fn item(j: &Judged, last: usize, from: usize, scale: u8, label: &dyn Fn(usize) -
         pivots
             .push(json!({"at": label(at), "price": stat(p.price, scale), "label": p.label.code()}));
     }
-    json!({
+    let mut value = json!({
         "setup": hit.setup,
         "timing": hit.timing.short(),
         "fact_id": setups::fact_id(hit.setup, hit.timing),
@@ -281,7 +290,54 @@ fn item(j: &Judged, last: usize, from: usize, scale: u8, label: &dyn Fn(usize) -
         "boxes": boxes,
         "pivots": pivots,
         "runner": null,
-    })
+    });
+    reason_nulls(&mut value, |key: &str| item_reason(j, mini, key));
+    value
+}
+
+/// Why a cell of one item is blank: `package` / `runner` before the chart route's runner join
+/// ([`join_runner`] restates them) or on the drawer's mini (never joined); `formed_at` /
+/// `bars_since_formed` a run reaching the first judged bar (the mini walks none) or a formation
+/// bar before the first served one (no label); a judged value that is not finite.
+fn item_reason(j: &Judged, mini: bool, key: &str) -> Value {
+    match key {
+        "package" | "runner" if mini => not_applicable(
+            "미니 차트는 러너 후보를 잇지 않음 — 서랍의 러너 블록이 이 종목의 후보를 보여 줌",
+        ),
+        "package" | "runner" => not_ready(
+            "러너 후보 결합 전 — 차트 경로가 같은 셋업 쌍의 러너 후보를 잇는 단계(join_runner)에서 채움",
+            None,
+            None,
+            "",
+        ),
+        "formed_at" | "bars_since_formed" if mini => not_applicable(
+            "미니 차트는 마지막 봉만 판정 — 성립 구간을 거슬러 보지 않아 형성 봉 없음",
+        ),
+        "formed_at" | "bars_since_formed" if j.formed.is_none() => unjudgeable(
+            format!(
+                "성립 구간이 판정 창(최근 {SETUP_LOOKBACK}봉)의 첫 봉까지 이어짐 — 그 전에 성립했을 수 있어 형성 시점 미확정"
+            ),
+            "판정 창",
+            "창 첫 봉까지 성립",
+        ),
+        "formed_at" => not_applicable(
+            "형성 봉이 이 쪽 첫 표시 봉보다 앞 — 날짜는 표시된 봉에만 붙음(형성 뒤 봉 수는 bars_since_formed)",
+        ),
+        "entry_dist_atr" => unjudgeable(
+            "ATR 이 0 이거나 진입 거리(ATR 배수)가 유한하지 않음",
+            "셋업 판정 ATR",
+            "0·유한하지 않음",
+        ),
+        "entry" | "invalidation" | "hard_stop" | "atr" => unjudgeable(
+            format!("셋업 판정 값({key})이 유한하지 않음"),
+            "stock_data::screen::setups",
+            "유한하지 않음",
+        ),
+        "state_at" | "judged_at" => {
+            not_applicable("판정·상태 봉이 이 쪽 표시 봉 밖 — 날짜는 표시된 봉에만 붙음")
+        }
+        _ => unstated("chart overlays.setups item", key),
+    }
 }
 
 // ── the kernels' daily volume (owner decision 2026-10-12) ───────────────────────────
@@ -525,7 +581,7 @@ pub(crate) fn setups_overlay(
     });
     let items: Vec<Value> = judged
         .iter()
-        .map(|j| item(j, last, from, scale, label))
+        .map(|j| item(j, last, from, scale, label, false))
         .collect();
     json!({
         "rule_version": SETUP_RULE,
@@ -573,7 +629,7 @@ pub(crate) fn last_bar_overlay(
                 state_at: last,
                 formed: None,
             };
-            item(&judged, last, from, scale, label)
+            item(&judged, last, from, scale, label, true)
         })
         .collect();
     json!({
@@ -1137,7 +1193,7 @@ pub const SCENARIO_NOT_BUILT: &str = "SCENARIO_NOT_BUILT";
 pub(crate) fn runner_levels(candidate: &Candidate) -> Value {
     let record = &candidate.record;
     let coordinates = record.scenario.as_ref().map(|s| s.coordinates());
-    json!({
+    let mut value = json!({
         "candidate_id": record.id.as_str(),
         "strategy": record.id.strategy_id(),
         "candidate_state": record.state.code(),
@@ -1147,14 +1203,73 @@ pub(crate) fn runner_levels(candidate: &Candidate) -> Value {
         "hard_stop": coordinates.and_then(|c| c.stop().map(fixed)),
         "expiry_at": coordinates.and_then(|c| rfc3339_micros(c.expiry_at_ns().div_euclid(1_000))),
         "levels_blank_reason": coordinates.is_none().then_some(SCENARIO_NOT_BUILT),
-    })
+    });
+    // The candidate record's own stages (runtime.rs `candidate_row` says the same): no scenario
+    // before SCENARIO_READY, no structure floor or stop on a scenario that froze none.
+    let closed = record.terminal.is_some();
+    reason_nulls(&mut value, |key: &str| match key {
+        "entry_state" if closed => {
+            not_applicable("시나리오 준비(SCENARIO_READY)에 이르지 못하고 종료됨 — 진입 상태 없음")
+        }
+        "entry_state" => not_applicable("시나리오 준비(SCENARIO_READY) 전 — 진입 상태 없음"),
+        "entry" | "invalidation" | "hard_stop" | "expiry_at" if coordinates.is_none() => not_ready(
+            "시나리오 생성 전(SCENARIO_NOT_BUILT, 관찰 단계) — 진입·무효·손절 가격과 만료 없음",
+            None,
+            None,
+            "",
+        ),
+        "invalidation" => not_applicable(
+            "이 시나리오는 구조 무효선 X 를 얼리지 않음 — 구조 시나리오(SWING_SCENARIO_FACTORY_V2) 아님",
+        ),
+        "hard_stop" => not_applicable("적립(ACCUMULATE) 시나리오 — 구조 손절가 없음"),
+        "expiry_at" => unjudgeable(
+            "기록된 만료 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+            "runtime.sqlite candidate_record scenario expiry_at_ns",
+            "범위 밖",
+        ),
+        _ => unstated("runtime.sqlite candidate_record", key),
+    });
+    value
 }
 
 /// The runner's block of one joined item: [`runner_levels`] and `chart_matches_runner`.
 fn runner_block(item: &Value, candidate: &Candidate, timing: Timing, market: MarketId) -> Value {
     let mut block = runner_levels(candidate);
     block["chart_matches_runner"] = json!(chart_matches(item, candidate, timing, market));
+    reason_nulls(&mut block, |key: &str| match key {
+        "chart_matches_runner" => matches_reason(item, candidate),
+        _ => unstated("runtime.sqlite candidate_record", key),
+    });
     block
+}
+
+/// Why `chart_matches_runner` is blank ([`chart_matches`] gave none): the candidate has no
+/// scenario yet, its scenario froze no structure floor, the item draws no E or X, or a drawn
+/// level could not be put on the market tick.
+fn matches_reason(item: &Value, candidate: &Candidate) -> Value {
+    let Some(scenario) = candidate.record.scenario.as_ref() else {
+        return not_ready(
+            "시나리오 생성 전(SCENARIO_NOT_BUILT) — 차트 E·X 와 비교할 시나리오 가격 없음",
+            None,
+            None,
+            "",
+        );
+    };
+    if scenario.coordinates().structure_floor().is_none() {
+        return not_applicable("구조 무효선 X 를 얼리지 않은 시나리오 — 차트 X 와 비교할 값 없음");
+    }
+    if item["entry"].as_f64().is_none() || item["invalidation"].as_f64().is_none() {
+        return unjudgeable(
+            "차트 항목에 진입선 E 또는 무효선 X 값이 없음 — 비교 불가",
+            "overlays.setups item entry·invalidation",
+            "값 없음",
+        );
+    }
+    unjudgeable(
+        "차트 E·X 를 시장 호가 단위로 옮길 수 없음 — 비교 불가",
+        "stock_data::tick::round_to_market_tick",
+        "호가 단위 변환 실패",
+    )
 }
 
 /// The instrument's candidates in every deployment's runtime DB (newest first), or why the
@@ -1265,6 +1380,17 @@ pub(crate) fn join_runner(
         .filter(|c| c.record.state.code() != "CLOSED")
         .filter_map(|c| pair_of(c).map(|pair| (c, pair)))
         .collect();
+    // Why an item stays without a candidate when the runtime was not read or the instrument is
+    // outside the runner's universe (`runner_candidates`); `None` = read, so an item without one
+    // has no open candidate on its pair.
+    let unjoined: Option<Value> = reason.as_deref().map(|why| match status {
+        "NOT_CONFIGURED" => unjudgeable(why, "러너 상태 폴더(runtime state)", "지정 안 됨"),
+        "NOT_READY" if in_universe.is_err() => {
+            unjudgeable(why, "배포 설정(--shadow-config)", "배포 설정 파일 없음")
+        }
+        "NOT_READY" => crate::surface_http::blank::error(why, "runtime_db", why, None),
+        _ => not_applicable(why),
+    });
     if let Some(block) = data.pointer_mut("/overlays/setups") {
         if let Some(items) = block.get_mut("items").and_then(Value::as_array_mut) {
             for item in items.iter_mut() {
@@ -1279,6 +1405,20 @@ pub(crate) fn join_runner(
                         candidate.record.id.strategy_version()
                     ));
                     item["runner"] = runner;
+                    // Joined: the build's "before the join" reasons no longer apply.
+                    if let Some(fields) = item.as_object_mut() {
+                        fields.remove("package_blank_reason");
+                        fields.remove("runner_blank_reason");
+                    }
+                } else {
+                    let why = unjoined.clone().unwrap_or_else(|| {
+                        not_applicable(format!(
+                            "러너에 이 셋업 쌍({})의 열린 후보 없음 — 같은 쌍 후보가 없거나 모두 종료(CLOSED)",
+                            item["scope"].as_str().unwrap_or_default()
+                        ))
+                    });
+                    item["package_blank_reason"] = why.clone();
+                    item["runner_blank_reason"] = why;
                 }
             }
         }
@@ -1539,6 +1679,10 @@ mod tests {
             "NOT_CONFIGURED"
         );
         assert_eq!(out["overlays"]["setups"]["items"][0]["runner"], Value::Null);
+        // The join restates why: the runtime was not configured, not "before the join".
+        let item = &out["overlays"]["setups"]["items"][0];
+        assert_eq!(item["runner_blank_reason"]["code"], "UNJUDGEABLE");
+        assert_eq!(item["package_blank_reason"], item["runner_blank_reason"]);
     }
 
     #[test]
