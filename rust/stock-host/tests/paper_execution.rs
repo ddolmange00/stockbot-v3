@@ -1014,7 +1014,7 @@ fn an_ambiguous_send_is_named_only_by_a_unique_match_of_the_brokers_evidence() {
 
     // Nothing yet: wait — and past the escalation window, an operator.
     assert!(matches!(
-        venue.match_unknown(&attempt, &order, at + 1),
+        venue.match_unknown(&attempt, &order, None, at + 1),
         UnknownVerdict::Pending(_)
     ));
     assert!(
@@ -1022,7 +1022,7 @@ fn an_ambiguous_send_is_named_only_by_a_unique_match_of_the_brokers_evidence() {
         "the daily orders are asked for"
     );
     assert!(matches!(
-        venue.match_unknown(&attempt, &order, at + 601_000_000_000),
+        venue.match_unknown(&attempt, &order, None, at + 601_000_000_000),
         UnknownVerdict::ManualIntervention(_)
     ));
 
@@ -1040,7 +1040,7 @@ fn an_ambiguous_send_is_named_only_by_a_unique_match_of_the_brokers_evidence() {
     );
     two.poll(at + 3);
     assert!(matches!(
-        two.match_unknown(&attempt, &order, at + 5),
+        two.match_unknown(&attempt, &order, None, at + 5),
         UnknownVerdict::ManualIntervention(reason) if reason.starts_with("2 broker orders")
     ));
 
@@ -1052,7 +1052,8 @@ fn an_ambiguous_send_is_named_only_by_a_unique_match_of_the_brokers_evidence() {
     io_one.push_notice(fill_notice("0000000077", 4, "1000", "090001"), at + 2);
     let early = one.poll(at + 2);
     assert_eq!((early.fills.len(), early.orphans), (0, 1));
-    let UnknownVerdict::Resolved(resolution) = one.match_unknown(&attempt, &order, at + 5) else {
+    let UnknownVerdict::Resolved(resolution) = one.match_unknown(&attempt, &order, None, at + 5)
+    else {
         panic!("a unique receipt names the order");
     };
     let named = format!("kis-paper:{date}:0000000077");
@@ -1088,7 +1089,7 @@ fn an_ambiguous_send_is_named_only_by_a_unique_match_of_the_brokers_evidence() {
         }),
     });
     venue.poll(at + 6);
-    let UnknownVerdict::Resolved(late) = venue.match_unknown(&attempt, &order, at + 6) else {
+    let UnknownVerdict::Resolved(late) = venue.match_unknown(&attempt, &order, None, at + 6) else {
         panic!("the late answer names the order");
     };
     assert_eq!(
@@ -1518,7 +1519,7 @@ fn a_working_paper_order_across_a_restart_waits_for_the_brokers_row() {
     let order = world.execd().execution_order(&id).unwrap().unwrap();
     let at = attempt.attempt_at_ns;
     assert!(matches!(
-        seated.match_unknown(&attempt, &order, at + 1),
+        seated.match_unknown(&attempt, &order, None, at + 1),
         UnknownVerdict::Pending(_)
     ));
     // The broker's row: accepted, nothing filled, nothing cancelled.
@@ -1540,7 +1541,7 @@ fn a_working_paper_order_across_a_restart_waits_for_the_brokers_row() {
         ),
         at_ns: at + 2,
     });
-    let UnknownVerdict::Resolved(resolution) = seated.match_unknown(&attempt, &order, at + 3)
+    let UnknownVerdict::Resolved(resolution) = seated.match_unknown(&attempt, &order, None, at + 3)
     else {
         panic!("the row names the order");
     };
@@ -1874,7 +1875,7 @@ fn a_sell_left_working_by_a_drain_is_reseated_at_the_next_boot_without_a_second_
     let order = world.execd().execution_order(&sell).unwrap().unwrap();
     let at = world.now().unix_ns;
     assert!(matches!(
-        seated.match_unknown(&attempt, &order, at + 1),
+        seated.match_unknown(&attempt, &order, None, at + 1),
         UnknownVerdict::Pending(_)
     ));
     io.state().cache.daily_ccld = Some(stock_broker_kis::net::service::Stamped {
@@ -1894,7 +1895,7 @@ fn a_sell_left_working_by_a_drain_is_reseated_at_the_next_boot_without_a_second_
         ),
         at_ns: at + 2,
     });
-    let UnknownVerdict::Resolved(resolution) = seated.match_unknown(&attempt, &order, at + 3)
+    let UnknownVerdict::Resolved(resolution) = seated.match_unknown(&attempt, &order, None, at + 3)
     else {
         panic!("the row names the order");
     };
