@@ -92,7 +92,15 @@
             "id": "trigger_zone",
             "label": "트리거 존",
             "market": null,
+            "market_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "트리거 존 통계 없음 — 첫 종가 이탈 뒤의 존 — 이 규칙판(이탈 전 리테스트)의 사건 밖"
+            },
             "self": null,
+            "self_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "트리거 존 통계 없음 — 첫 종가 이탈 뒤의 존 — 이 규칙판(이탈 전 리테스트)의 사건 밖"
+            },
             "text": "트리거 존 통계 없음 — 첫 종가 이탈 뒤의 존 — 이 규칙판(이탈 전 리테스트)의 사건 밖"
           },
           {
@@ -102,6 +110,12 @@
             "label": "돌파 뒤 리테스트 반등",
             "market": null,
             "market_as_of": null,
+            "market_as_of_blank_reason": {
+              "code": "ERROR",
+              "message": "partition unreadable (golden)",
+              "source": "data/lake/analysis/edge_stats",
+              "text": "시장 단면 통계를 읽을 수 없음 — partition unreadable (golden)"
+            },
             "market_blank_reason": "시장 단면 통계를 읽을 수 없음 — partition unreadable (golden)",
             "meaning": "스윙 고점을 종가로 넘은 뒤 10봉 안 되돌림에서 위로 1 ATR 반등이 먼저 나온 비율",
             "measured": true,
@@ -128,18 +142,41 @@
             "label": "손절 근거 존 지지 반응",
             "market": null,
             "market_as_of": null,
+            "market_as_of_blank_reason": {
+              "code": "ERROR",
+              "message": "partition unreadable (golden)",
+              "source": "data/lake/analysis/edge_stats",
+              "text": "시장 단면 통계를 읽을 수 없음 — partition unreadable (golden)"
+            },
             "market_blank_reason": "시장 단면 통계를 읽을 수 없음 — partition unreadable (golden)",
             "meaning": "존에 다시 닿은 뒤 10봉 안에 위로 1 ATR 반등한 비율",
             "measured": false,
             "self": null,
-            "self_blank_reason": null,
+            "self_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "이 종목 일봉 사건(MEA-16)",
+              "quality": "사건 0건",
+              "text": "이 종목 이력에 이 조건(ZONE_RETEST·BULL·REPEAT)의 사건 없음 — 비율 없음"
+            },
             "self_events": null,
+            "self_events_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "이 종목 일봉 사건(MEA-16)",
+              "quality": "사건 0건",
+              "text": "이 종목 이력에 이 조건(ZONE_RETEST·BULL·REPEAT)의 사건 없음 — 비율 없음"
+            },
             "short": "손절 근거 존 지지 반응 — 이 종목 같은 조건의 사건 없음 · 시장 단면 통계 없음",
             "side": "BULL",
             "text": "손절 근거 존 지지 반응 — 이 종목 같은 조건의 사건 없음 · 시장 단면 통계 없음(시장 단면 통계를 읽을 수 없음 — partition unreadable (golden))"
           }
         ],
         "market_as_of": null,
+        "market_as_of_blank_reason": {
+          "code": "ERROR",
+          "message": "partition unreadable (golden)",
+          "source": "data/lake/analysis/edge_stats",
+          "text": "시장 단면 통계를 읽을 수 없음 — partition unreadable (golden)"
+        },
         "role": "OBSERVE_ONLY",
         "rule": "조건부 빈도(MEA-16, stock_data::edge, LuxAlgo edge-stats 방법론의 독립 구현) — 표시·연구 전용, 매매 판단·순위·손절 입력 아님. 사건: 존 리테스트(확정 뒤 존에 다시 닿은 봉, 첫 종가 이탈 전까지 · 첫 번째/그 뒤), 오더블록 재방문, BOS 뒤 10봉 안 리테스트, 유동성 스윕, FVG(차트 봉). 결과: 사건 봉부터 10봉 안에 존 밖 1 ATR(사건 전 봉의 ATR) 반응이 먼저면 적중, 반대쪽 종가 이탈이 먼저면 실패, 둘 다 없으면 무반응, 한 봉에 둘 다면 판정 불가, 창이 데이터 끝·가격 단절·20일 넘는 공백·거래량 0 봉에 걸리면 중도 절단(승패로 세지 않음). 사건 봉은 종가만 봄(봉 안 접촉 이전 고저는 안 씀). FVG = 20봉 안 채움. 비율 = 적중 ÷ (적중+실패+무반응). 유효 표본 = 같은 존·겹치는 창(종목 안), 같은 날(시장 단면)을 군집으로 본 분산 보정값. 유효 표본 10 미만 = 추정 안 함, 30 미만 = 표본 적음. 신뢰구간 = Wilson 95%. 전후반 = 시간순 반으로 나눈 두 추정의 일치 검정. 최근 = 마지막 250세션",
         "rule_version": "edge-stats.2026-10-03.1"
@@ -208,6 +245,10 @@
         "evaluated_by_runner": false,
         "kind": "PRICE_STOP",
         "price": null,
+        "price_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "러너 후보 시나리오는 구조 기준선을 기록하지 않음 — 요청 평가의 기준선은 섞지 않음"
+        },
         "spec": "structure_break_intraday",
         "stage": "DECLARED",
         "text": "베이스 저점 상실(시나리오 선언 — 러너가 진입 전에 판정하는 무효화는 트리거 재이탈 하나)"
@@ -216,18 +257,34 @@
         "evaluated_by_runner": false,
         "kind": "THESIS",
         "price": null,
+        "price_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "돌파 거래량 소멸 — 가격 조건이 아님"
+        },
         "spec": "rvol_collapse",
         "stage": "DECLARED",
         "text": "돌파 거래량 소멸(시나리오 선언 — 러너가 진입 전에 판정하는 무효화는 트리거 재이탈 하나)"
       }
     ],
     "invalidation_model": null,
+    "invalidation_model_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "무효화 모델(X·H 계획)은 X_MODEL 판본에만 — 이 판본의 계획 모델은 STARTER_LADDER"
+    },
     "ladder": {
       "active": true,
       "blank_reason": null,
       "if_active": null,
+      "if_active_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "활성 판본이 스타터 사다리로 계획함 — '활성 시' 열은 1트랜치 판본에만"
+      },
       "model": "STARTER_LADDER",
       "refusal": null,
+      "refusal_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "스타터 사다리 계획이 섰음 — 거부 없음"
+      },
       "rows": [
         {
           "condition": "후보 등급 A·출처(꿀종목·SEPA·MEGA·스윙 품질 검색식) 충족, 가격이 트리거 아래 3.0% 안(9,750원~10,050원 미만)이면 그때 호가로 즉시 — 마지막 종가 기준 9,960원",
@@ -253,6 +310,10 @@
           "order": "LIMIT",
           "price": "9950",
           "price_to": null,
+          "price_to_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "2·3차는 한 가격의 지정가 — 가격 범위 끝 없음"
+          },
           "share": "≤ 1/3",
           "source": "structure"
         },
@@ -262,6 +323,10 @@
           "order": "LIMIT",
           "price": "9820",
           "price_to": null,
+          "price_to_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "2·3차는 한 가격의 지정가 — 가격 범위 끝 없음"
+          },
           "share": "나머지",
           "source": "atr"
         }
@@ -327,20 +392,52 @@
             "candidate_id": "000001:S04_SWING_BREAKOUT:1",
             "entry_state": "WATCH",
             "last_why_not": null,
+            "last_why_not_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "진입을 거절한 기록 없음"
+            },
             "scenario": {
               "entry": "10050",
               "expired": false,
               "expiry_at": "2026-09-29T06:30:00.000000Z",
               "scenario_id": null,
+              "scenario_id_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 후보 행의 시나리오",
+                "quality": "칸 없음",
+                "text": "러너 후보 행의 시나리오에 scenario_id 칸이 없음"
+              },
               "stop": "9560",
               "structure_floor": null,
+              "structure_floor_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "러너 후보 행의 시나리오",
+                "quality": "칸 없음",
+                "text": "러너 후보 행의 시나리오에 structure_floor 칸이 없음"
+              },
               "target": null,
+              "target_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "추적(trail) 모드 시나리오 — 고정 목표가 없음"
+              },
               "wait_label": "await_break_accept"
             },
             "state": "SCENARIO_READY",
             "strategy_id": "S04_SWING_BREAKOUT",
             "strategy_version": null,
-            "structural_scope": null
+            "strategy_version_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "러너 후보 행",
+              "quality": "칸 없음",
+              "text": "러너 후보 행에 strategy_version 칸이 없음"
+            },
+            "structural_scope": null,
+            "structural_scope_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "러너 후보 행",
+              "quality": "칸 없음",
+              "text": "러너 후보 행에 structural_scope 칸이 없음"
+            }
           }
         ],
         "eligible_families": [
@@ -352,6 +449,10 @@
         "family_blank_reason": null,
         "family_eligible": true,
         "last_why_not": null,
+        "last_why_not_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진입을 거절한 기록 없음"
+        },
         "state": "SCENARIO_READY",
         "status": "READY",
         "tracked": true,
@@ -362,6 +463,10 @@
         "detection": {
           "age_trading_days": 3,
           "base_low": null,
+          "base_low_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "검출 날 발화한 검출기가 52주 신고가(MOMENTUM_52W)뿐 — 52주 검출은 베이스 저점을 내지 않음(박스 돌파만 박스 하단을 냄)"
+          },
           "breakout_level": "10050",
           "detected_at": "2026-09-22T06:30:00.000000Z",
           "detected_date": "2026-09-22",
@@ -385,6 +490,12 @@
       "ladder_policy": "SWING_STARTER_LADDER_V1",
       "ladder_version": "1.1.0",
       "pinned_version": null,
+      "pinned_version_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "러너 후보 행 strategy_version",
+        "quality": "칸 없음",
+        "text": "러너 후보 행에 판본(strategy_version) 칸이 없음 — 이 계획의 판본으로 봄"
+      },
       "plan_model": "STARTER_LADDER",
       "plans_starter": true,
       "strategy_id": "S04_SWING_BREAKOUT",
@@ -404,9 +515,21 @@
       "risk_per_share": "490",
       "rr": null,
       "rr_basis": "TRIGGER",
+      "rr_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "고정 목표가가 없어(추적 청산) 트리거 기준 손익비 없음"
+      },
       "rr_floor": 1.5,
       "rr_mult": null,
+      "rr_mult_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "계획 평단 기준 손익비·곱수는 무효화 모델(X_MODEL) 판본에만 — 이 판본은 트리거 기준 손익비와 그 하한(rr_floor)으로 읽음"
+      },
       "rr_planned_average": null,
+      "rr_planned_average_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "계획 평단 기준 손익비·곱수는 무효화 모델(X_MODEL) 판본에만 — 이 판본은 트리거 기준 손익비와 그 하한(rr_floor)으로 읽음"
+      },
       "take_profit": [
         {
           "fraction": 0.25,
@@ -423,6 +546,10 @@
       ],
       "take_profit_basis": "TRIGGER_PLUS_R",
       "target": null,
+      "target_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "고정 목표가 없음 — 추적 청산(TRAIL)"
+      },
       "target_rule": "TRAIL",
       "text": "목표가 없음(추적 청산) — 부분 익절 1차 10,540원(+1.0R·25%), 2차 11,520원(+3.0R·33%)",
       "trail": {
@@ -516,19 +643,43 @@
     "status": "PLAN",
     "status_reason": {
       "code": null,
-      "reason": null
+      "code_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "계획 있음(PLAN) — 상태 사유는 계획이 없을 때만 싣는다"
+      },
+      "reason": null,
+      "reason_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "계획 있음(PLAN) — 상태 사유는 계획이 없을 때만 싣는다"
+      }
     },
     "stop": {
       "atr_floor_widened": null,
+      "atr_floor_widened_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "러너 후보 시나리오의 손절(후보가 만들어질 때 고정) — 러너 기록에 이 근거가 없고 요청 평가 값은 섞지 않음"
+      },
       "basis": "BASE_LOW",
       "blank_reason": null,
       "floor": null,
+      "floor_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "러너 후보 시나리오의 손절(후보가 만들어질 때 고정) — 러너 기록에 이 근거가 없고 요청 평가 값은 섞지 않음"
+      },
       "floor_source": null,
+      "floor_source_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "러너 후보 시나리오의 손절(후보가 만들어질 때 고정) — 러너 기록에 이 근거가 없고 요청 평가 값은 섞지 않음"
+      },
       "formula": "손절 = 지지 겹침 구간 하단(3 ATR 안, 없으면 돌파선) − 0.4 ATR, 트리거보다 최소 1.0 ATR 아래, 호가 단위 내림 — 현행 산식 그대로(이 화면은 손절을 바꾸지 않음)",
       "max_width_bp": 800,
       "price": "9560",
       "source": "RUNNER_CANDIDATE",
       "support_zone_sources": null,
+      "support_zone_sources_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "러너 후보 시나리오의 손절(후보가 만들어질 때 고정) — 러너 기록에 이 근거가 없고 요청 평가 값은 섞지 않음"
+      },
       "text": "손절 9,560원(트리거 대비 -4.9%)",
       "width_basis": "LIMIT_MINUS_STOP",
       "width_bp_from_limit": 763,
@@ -536,6 +687,10 @@
       "zone": {
         "age_bars": 38,
         "broken_at": null,
+        "broken_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "종가로 이탈한 적 없는 존 — 이탈 시각 없음"
+        },
         "confirm_lag_bars": 8,
         "confirmed_at": "2026-08-14",
         "created_at": "2026-08-04",
@@ -624,18 +779,30 @@
           "blank_reason": null,
           "code": "FAMILY",
           "expression": null,
+          "expression_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "패키지 조건식이 아닌 러너 규칙(패키지 허용 가격 행동 유형) — 원 식 없음"
+          },
           "text": "60분봉 가격 행동 유형이 '돌파 지속'일 때만 진입(패키지 허용 유형)"
         },
         {
           "blank_reason": null,
           "code": "ORDER",
           "expression": null,
+          "expression_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "패키지 조건식이 아닌 러너 규칙(트리거 + 추격 상한 지정가 주문) — 원 식 없음"
+          },
           "text": "진입 주문 = 지정가 10,350원 매수(트리거 +3.0% 추격 상한 — 그보다 비싸게 사지 않음)"
         }
       ],
       "detectors": [],
       "distance_bp": 90,
       "nearest_resistance": null,
+      "nearest_resistance_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "시나리오가 있으면 기다리는 자리는 트리거와 그 존 — 위 저항 존은 시나리오가 없을 때만 싣는다"
+      },
       "text": "기다리는 자리: 트리거 10,050원 — 저항 존 10,000원~10,050원(접촉 3회·근거 위 이동평균·검출 돌파선·스윙 고점·위 추세선) · 조건: 15분봉 종가 10,061원 이상 마감(무장) → 15분봉 종가 10,050원 이상·발화 틱 거래량 2배 이상·장중 거래대금 러너가 그 세션에 정한 하한 이상이면 진입 → 지정가 상한 10,350원",
       "trigger": "10050",
       "zone": {

@@ -318,8 +318,16 @@
             "1028"
           ],
           "industry": null,
+          "industry_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 분야는 KIS 업종 코드로 정함 — 미장 스크리너 섹터·세부 업종 없음"
+          },
           "kind": "KIS",
-          "us_sector": null
+          "us_sector": null,
+          "us_sector_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 분야는 KIS 업종 코드로 정함 — 미장 스크리너 섹터·세부 업종 없음"
+          }
         },
         "with_bars": 4
       },
@@ -392,8 +400,16 @@
             "1014"
           ],
           "industry": null,
+          "industry_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 분야는 KIS 업종 코드로 정함 — 미장 스크리너 섹터·세부 업종 없음"
+          },
           "kind": "KIS",
-          "us_sector": null
+          "us_sector": null,
+          "us_sector_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 분야는 KIS 업종 코드로 정함 — 미장 스크리너 섹터·세부 업종 없음"
+          }
         },
         "with_bars": 0
       },
@@ -410,18 +426,36 @@
                 "blank_reason": null,
                 "return_pct": 0.0,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 2개 < 3"
+                },
                 "window": 5
               },
               {
                 "blank_reason": null,
                 "return_pct": 0.0,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 2개 < 3"
+                },
                 "window": 20
               },
               {
                 "blank_reason": null,
                 "return_pct": 0.0,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+                },
                 "window": 60
               }
             ]
@@ -435,12 +469,24 @@
                 "blank_reason": null,
                 "return_pct": 0.521,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 2개 < 3"
+                },
                 "window": 5
               },
               {
                 "blank_reason": null,
                 "return_pct": 2.119,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 2개 < 3"
+                },
                 "window": 20
               },
               {
@@ -491,8 +537,16 @@
             "1030"
           ],
           "industry": null,
+          "industry_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 분야는 KIS 업종 코드로 정함 — 미장 스크리너 섹터·세부 업종 없음"
+          },
           "kind": "KIS",
-          "us_sector": null
+          "us_sector": null,
+          "us_sector_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 분야는 KIS 업종 코드로 정함 — 미장 스크리너 섹터·세부 업종 없음"
+          }
         },
         "with_bars": 2
       },
@@ -564,8 +618,16 @@
             "0026"
           ],
           "industry": null,
+          "industry_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 분야는 KIS 업종 코드로 정함 — 미장 스크리너 섹터·세부 업종 없음"
+          },
           "kind": "KIS",
-          "us_sector": null
+          "us_sector": null,
+          "us_sector_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 분야는 KIS 업종 코드로 정함 — 미장 스크리너 섹터·세부 업종 없음"
+          }
         },
         "with_bars": 0
       },
@@ -582,18 +644,36 @@
                 "blank_reason": null,
                 "return_pct": 4.587,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+                },
                 "window": 5
               },
               {
                 "blank_reason": null,
                 "return_pct": 21.277,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+                },
                 "window": 20
               },
               {
                 "blank_reason": null,
                 "return_pct": 111.111,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+                },
                 "window": 60
               }
             ]
@@ -634,6 +714,10 @@
         "sector_blank_reason": null,
         "source": {
           "codes": null,
+          "codes_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "미장 분야는 NASDAQ 스크리너 섹터·세부 업종으로 정함 — KIS 업종 코드 없음"
+          },
           "industry": "Semiconductors",
           "kind": "NASDAQ",
           "us_sector": "Technology"
@@ -653,18 +737,36 @@
                 "blank_reason": null,
                 "return_pct": 1.931,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+                },
                 "window": 5
               },
               {
                 "blank_reason": null,
                 "return_pct": 8.197,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+                },
                 "window": 20
               },
               {
                 "blank_reason": null,
                 "return_pct": 29.412,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+                },
                 "window": 60
               }
             ]
@@ -705,6 +807,10 @@
         "sector_blank_reason": null,
         "source": {
           "codes": null,
+          "codes_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "미장 분야는 NASDAQ 스크리너 섹터·세부 업종으로 정함 — KIS 업종 코드 없음"
+          },
           "industry": "Computer Manufacturing",
           "kind": "NASDAQ",
           "us_sector": "Technology"
@@ -724,18 +830,36 @@
                 "blank_reason": null,
                 "return_pct": -1.466,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+                },
                 "window": 5
               },
               {
                 "blank_reason": null,
                 "return_pct": -5.618,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+                },
                 "window": 20
               },
               {
                 "blank_reason": null,
                 "return_pct": -15.152,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+                },
                 "window": 60
               }
             ]
@@ -776,6 +900,10 @@
         "sector_blank_reason": null,
         "source": {
           "codes": null,
+          "codes_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "미장 분야는 NASDAQ 스크리너 섹터·세부 업종으로 정함 — KIS 업종 코드 없음"
+          },
           "industry": "Computer Software: Prepackaged Software",
           "kind": "NASDAQ",
           "us_sector": "Technology"
@@ -872,6 +1000,10 @@
         "sector_blank_reason": null,
         "source": {
           "codes": null,
+          "codes_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "미장 분야는 NASDAQ 스크리너 섹터·세부 업종으로 정함 — KIS 업종 코드 없음"
+          },
           "industry": "Major Banks",
           "kind": "NASDAQ",
           "us_sector": "Finance"
@@ -891,18 +1023,36 @@
                 "blank_reason": null,
                 "return_pct": 0.0,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+                },
                 "window": 5
               },
               {
                 "blank_reason": null,
                 "return_pct": 0.0,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+                },
                 "window": 20
               },
               {
                 "blank_reason": null,
                 "return_pct": 0.0,
                 "vs_field_pct": null,
+                "vs_field_pct_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "분야 상대강도(시총 가중)",
+                  "quality": "값 없음",
+                  "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+                },
                 "window": 60
               }
             ]
@@ -943,6 +1093,10 @@
         "sector_blank_reason": "스크리너 섹터 Energy 가 선언 섹터에 없음",
         "source": {
           "codes": null,
+          "codes_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "미장 분야는 NASDAQ 스크리너 섹터·세부 업종으로 정함 — KIS 업종 코드 없음"
+          },
           "industry": "Integrated oil Companies",
           "kind": "NASDAQ",
           "us_sector": "Energy"
@@ -1325,6 +1479,10 @@
             "fields": 0,
             "market": "US",
             "mcap_sum": null,
+            "mcap_sum_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 시장(US)에 이 섹터의 분야·구성 종목 없음 — 시총 합 없음"
+            },
             "rs": [
               {
                 "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
@@ -1361,6 +1519,10 @@
             "fields": 0,
             "market": "KR",
             "mcap_sum": null,
+            "mcap_sum_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 시장(KR)에 이 섹터의 분야·구성 종목 없음 — 시총 합 없음"
+            },
             "rs": [
               {
                 "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
@@ -1390,6 +1552,10 @@
             "fields": 0,
             "market": "US",
             "mcap_sum": null,
+            "mcap_sum_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 시장(US)에 이 섹터의 분야·구성 종목 없음 — 시총 합 없음"
+            },
             "rs": [
               {
                 "blank_reason": "일봉·시총이 있는 구성 종목 0개 < 3",
@@ -1429,7 +1595,15 @@
         "proposed_at": "2026-09-27",
         "proposed_by": "surface_atlas fixture",
         "reviewed_at": null,
+        "reviewed_at_blank_reason": {
+          "code": "NOT_READY",
+          "text": "검토 전(PROPOSED) — 검토자·검토일은 검토(REVIEWED) 때 채워짐"
+        },
         "reviewed_by": null,
+        "reviewed_by_blank_reason": {
+          "code": "NOT_READY",
+          "text": "검토 전(PROPOSED) — 검토자·검토일은 검토(REVIEWED) 때 채워짐"
+        },
         "state": "PROPOSED"
       },
       "rule": "합성 규칙 문장",

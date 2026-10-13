@@ -1606,6 +1606,7 @@ fn a_breakout_stays_live_for_five_trading_days_and_then_reads_false() {
                     derived::BREAKOUT_DETECTED,
                     derived::BAR_INPUT_DIGEST,
                     derived::BAR_INPUT_VERSION,
+                    derived::VOLUME_BASIS,
                 ]),
                 "{day}"
             );
@@ -1623,7 +1624,8 @@ fn a_breakout_stays_live_for_five_trading_days_and_then_reads_false() {
                 BTreeSet::from([
                     derived::BREAKOUT_DETECTED,
                     derived::BAR_INPUT_DIGEST,
-                    derived::BAR_INPUT_VERSION
+                    derived::BAR_INPUT_VERSION,
+                    derived::VOLUME_BASIS
                 ]),
                 "{day}"
             );
@@ -1687,11 +1689,17 @@ fn the_52_week_detector_waits_for_its_252_bars() {
             derived::BREAKOUT_DETECTED,
             derived::BAR_INPUT_DIGEST,
             derived::BAR_INPUT_VERSION,
+            derived::VOLUME_BASIS,
         ]),
         "no base: the 52-week detector stamps none"
     );
     assert_eq!(breakout.codes[derived::BREAKOUT_DETECTOR], "MOMENTUM_52W");
     assert_eq!(breakout.values[derived::BREAKOUT_LEVEL], fixed(10_000, 0));
+    // A KR lane before 2026-09-14 has no regular-session volume: the official daily one.
+    assert_eq!(
+        breakout.codes[derived::VOLUME_BASIS],
+        derived::VOLUME_BASIS_DAILY
+    );
 
     let out = derivation
         .on_view(&view(MarketId::Kr, MOM_SHORT, evening, vec![]), &world.bars)
@@ -1702,7 +1710,8 @@ fn the_52_week_detector_waits_for_its_252_bars() {
         BTreeSet::from([
             derived::BREAKOUT_DETECTED,
             derived::BAR_INPUT_DIGEST,
-            derived::BAR_INPUT_VERSION
+            derived::BAR_INPUT_VERSION,
+            derived::VOLUME_BASIS
         ])
     );
     assert!(!breakout.flags[derived::BREAKOUT_DETECTED]);
@@ -4610,7 +4619,15 @@ fn a_replay_reads_the_basis_knowable_at_each_instant() {
             .collect::<Vec<_>>()
     };
     let first = run();
-    assert!(first[0].is_empty(), "before the row: {:?}", first[0]);
+    // Before the row: no daily fact but the setups fact, which states why it judges nothing —
+    // five bars after a cut nothing knowable explains (lead 46 C1-1: every lane has one).
+    assert_eq!(first[0].len(), 1, "before the row: {:?}", first[0]);
+    assert_eq!(
+        first[0][0].route, "kr-setups",
+        "before the row: {:?}",
+        first[0]
+    );
+    assert_unjudged(&first[0][0], 20_251_014, "PRICE_BREAK_UNADJUSTED:5/60");
     assert_eq!(datum(&first[2], SPLIT), datum(&first[1], TWIN));
     assert!(
         first[2]
@@ -4939,7 +4956,7 @@ fn setups_are_the_kernels_on_the_lakes_windows_only() {
     );
     let rect_held = world
         .bars
-        .bars(RECT, Timeframe::D1, 400)
+        .bars(RECT, Timeframe::D1, 310)
         .expect("RECT's lane")
         .to_vec();
     assert_eq!(rect_held.len(), 135);

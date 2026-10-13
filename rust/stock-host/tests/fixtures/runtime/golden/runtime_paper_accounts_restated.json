@@ -25,6 +25,10 @@
         "produced_at": "2023-11-14T22:12:21.000000Z",
         "producer": "stock-runtime:4201",
         "stale_after_sec": null,
+        "stale_after_sec_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "러너는 기동 직후와 상태가 바뀔 때만 이 파일을 씀 — 시계 주기가 없어 낡음 기준 없음(기록자 pid 대조로 판정)"
+        },
         "status": "LOADED"
       }
     ],

@@ -16,6 +16,10 @@
             "label": "market_context",
             "source_snapshot_id": "surface:synthetic",
             "total_count": null,
+            "total_count_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "값이 목록이 아닌 사실 — 원소 수 없음"
+            },
             "truncated": false,
             "value": {
               "advance_ratio": 0.54,

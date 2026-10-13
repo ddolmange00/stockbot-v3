@@ -6,6 +6,10 @@
     "market": "US",
     "offset": 0,
     "reason": null,
+    "reason_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "사유 필터 없음 — 모든 미진입 사유를 보임"
+    },
     "row_defects": [],
     "rows": [
       {
@@ -21,6 +25,10 @@
         "missing_condition": "OHLCV.D1",
         "name": "애플",
         "outcome": null,
+        "outcome_blank_reason": {
+          "code": "NOT_READY",
+          "text": "결과 라벨 전 — 관찰 창이 끝나야 결과(R)가 붙음"
+        },
         "reasons": [
           "DATA_NOT_READY"
         ],

@@ -1428,7 +1428,8 @@ fn pending_refresh(
     }
     let count = |key: &str| diff[key].as_array().map_or(0, Vec::len);
     Ok(Some(format!(
-        "deployed {} resolves +{} -{} instrument(s) into shadow config {pinned}; this runner          booted on {booted_sha256} and trades the previous list until a restart takes it",
+        "deployed {} resolves +{} -{} instrument(s) into shadow config {pinned}; this runner \
+         booted on {booted_sha256} and trades the previous list until a restart takes it",
         diff["deployed_at"].as_str().unwrap_or("?"),
         count("added"),
         count("removed"),

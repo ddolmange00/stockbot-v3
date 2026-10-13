@@ -157,6 +157,64 @@ $m1b = 'driver_stall {0} · STALLED 줄 {1}' -f $(if ($stall) { '{0} 연속 {1}�
 $v1b = if (-not $ex) { $DOWN } elseif (($stall -and $stall.stalled -eq $true) -or $stallLines.Count -gt 0) { $FAIL } elseif ($stall) { $UNKNOWN } else { $PASS }
 Add-Row '1b' 'execd 주행' $v1b $m1b 'driver_stall 없음 · SHADOW_DRIVER_STALLED 0줄(연속 20틱 또는 60초 실패 = 멈춤, 경보 execd.driver_stalled) · 실패 중이나 멈춤 전이면 미확인'
 
+# ── 1c. execd 수명 상태 — SB-48 D-6(46 2026-10-13): READY 가 정상 ────────────────────────────
+# READY 뒤에 조건을 잃은 DEGRADED 는 세 조건을 모두 만족할 때만 합격, 아니면 불합격:
+#   ① 못 채운 조건이 RECONCILE 하나이고, 그 근거의 불일치가 전부 UNKNOWN_RECOVERY 주문(코드가 근거에 적힘)
+#   ② 열린 UNKNOWN 수가 30초 사이에 줄었거나, execd 기동 뒤 대조 창($ReconcileWindowMin 분) 안
+#   ③ 다른 사유가 섞이지 않음(다른 조건 미충족·진술 없음·UNKNOWN 아닌 불일치·잘린 목록)
+# RECOVERING/STARTING(READY 전)은 기동 뒤 대조 창 안이면 미확인, 지나면 불합격.
+$ReconcileWindowMin = 15
+function Unknown-Recovery-Count($snapshot) {
+    # ①·③: 진술 없는 조건 0, 미충족 진술은 RECONCILE 하나, 그 불일치가 전부 'execd UNKNOWN_RECOVERY vs venue …'.
+    if (-not $snapshot) { return $null }
+    $silent = @($snapshot.missing | Where-Object { $_.reason -eq 'NO_STATEMENT' })
+    $notMet = @($snapshot.readiness | Where-Object { $_.status -ne 'MET' })
+    if ($silent.Count -ne 0 -or $notMet.Count -ne 1 -or $notMet[0].condition -ne 'RECONCILE') { return $null }
+    $evidence = "$($notMet[0].evidence)"
+    if ($evidence -notmatch '^SHADOW_BOOK_DIVERGED at \d+: (\d+) divergences: (.*)$') { return $null }
+    $count = [int]$Matches[1]
+    $listed = $Matches[2]
+    if ($listed.EndsWith([string][char]0x2026)) { return $null }  # 잘린 목록: 전부를 볼 수 없음
+    $items = @($listed -split '; ')
+    if ($items.Count -ne $count) { return $null }
+    foreach ($item in $items) {
+        if ($item -notmatch 'execd UNKNOWN_RECOVERY vs venue') { return $null }
+    }
+    return $count
+}
+$exDoc = Read-Json (Join-Path $State 'health\stock-execd.json')
+$exAgeMin = if ($exDoc -and $exDoc.supervisor.started_at_ns) {
+    [Math]::Round(((Get-Date).ToUniversalTime() - [DateTimeOffset]::FromUnixTimeMilliseconds([int64]($exDoc.supervisor.started_at_ns / 1000000)).UtcDateTime).TotalMinutes, 1)
+} else { $null }
+$inWindow = ($null -ne $exAgeMin) -and ($exAgeMin -le $ReconcileWindowMin)
+if (-not $ex) {
+    $v1c = $DOWN; $m1c = 'health\stock-execd.json 없음'
+} elseif ($ex.lifecycle_state -eq 'READY') {
+    $v1c = $PASS; $m1c = 'READY'
+} elseif ($ex.lifecycle_state -eq 'DEGRADED') {
+    $first = Unknown-Recovery-Count $ex
+    $reasons = (@($ex.readiness | Where-Object { $_.status -ne 'MET' } | ForEach-Object { '{0}: {1}' -f $_.condition, $_.evidence }) +
+        @($ex.missing | Where-Object { $_.reason -eq 'NO_STATEMENT' } | ForEach-Object { '{0}: 진술 없음' -f $_.condition })) -join ' | '
+    if ($null -eq $first) {
+        $v1c = $FAIL; $m1c = 'DEGRADED, UNKNOWN 복구가 아닌 사유 — ' + $reasons
+    } else {
+        Start-Sleep -Seconds 30
+        $again = Read-Json (Join-Path $State 'health\stock-execd.json')
+        $later = if ($again) { $again.snapshot } else { $null }
+        $second = Unknown-Recovery-Count $later
+        $recovered = $later -and $later.lifecycle_state -eq 'READY'
+        $decreasing = ($null -ne $second) -and ($second -lt $first)
+        $m1c = 'DEGRADED · UNKNOWN 복구 {0}건 → 30초 뒤 {1} · execd 기동 {2}분 전(창 {3}분)' -f $first,
+            $(if ($recovered) { 'READY' } elseif ($null -eq $second) { '다른 사유 섞임' } else { "$second 건" }),
+            $exAgeMin, $ReconcileWindowMin
+        $v1c = if ($recovered -or $decreasing -or (($null -ne $second) -and $inWindow)) { $PASS } else { $FAIL }
+    }
+} else {
+    $m1c = '{0} · execd 기동 {1}분 전(창 {2}분)' -f $ex.lifecycle_state, $exAgeMin, $ReconcileWindowMin
+    $v1c = if ($inWindow) { $UNKNOWN } else { $FAIL }
+}
+Add-Row '1c' 'execd 수명 상태' $v1c $m1c ('READY · DEGRADED 는 ① 미충족이 RECONCILE 하나이고 불일치가 전부 UNKNOWN_RECOVERY ② 30초 사이 감소 또는 기동 뒤 {0}분 안 ③ 다른 사유 없음 — 셋 다일 때만 합격' -f $ReconcileWindowMin)
+
 # ── 2. 부팅 기록 ─────────────────────────────────────────────────────────────
 
 if (-not $started) {

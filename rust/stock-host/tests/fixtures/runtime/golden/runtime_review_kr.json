@@ -159,12 +159,30 @@
               "rate": {
                 "basis": "WILSON_95_ON_N_EFF_TWO_WAY_INSTRUMENT_DATE",
                 "ci_hi": null,
+                "ci_hi_blank_reason": {
+                  "code": "NOT_READY",
+                  "need": 10,
+                  "text": "유효 표본 1.0/10 — 10 미만이면 비율·신뢰구간을 내지 않음",
+                  "unit": "유효 표본"
+                },
                 "ci_lo": null,
+                "ci_lo_blank_reason": {
+                  "code": "NOT_READY",
+                  "need": 10,
+                  "text": "유효 표본 1.0/10 — 10 미만이면 비율·신뢰구간을 내지 않음",
+                  "unit": "유효 표본"
+                },
                 "clusters": 1,
                 "hits": 0,
                 "n": 1,
                 "n_eff": 1.0,
                 "rate": null,
+                "rate_blank_reason": {
+                  "code": "NOT_READY",
+                  "need": 10,
+                  "text": "유효 표본 1.0/10 — 10 미만이면 비율·신뢰구간을 내지 않음",
+                  "unit": "유효 표본"
+                },
                 "status": "NO_ESTIMATE"
               },
               "text": "즉시 진입 vs 현행 규칙 — 짝 1건(유효 1.0, 같음 0) · 표본 부족 — 비율 추정 안 함(유효 1.0 < 10) · 대기로 놓친 R +0.00R · 대기로 피한 R +1.10R (수수료·세금·슬리피지 후, 일봉 근사)",
@@ -192,12 +210,30 @@
               "rate": {
                 "basis": "WILSON_95_ON_N_EFF_TWO_WAY_INSTRUMENT_DATE",
                 "ci_hi": null,
+                "ci_hi_blank_reason": {
+                  "code": "NOT_READY",
+                  "need": 10,
+                  "text": "유효 표본 1.0/10 — 10 미만이면 비율·신뢰구간을 내지 않음",
+                  "unit": "유효 표본"
+                },
                 "ci_lo": null,
+                "ci_lo_blank_reason": {
+                  "code": "NOT_READY",
+                  "need": 10,
+                  "text": "유효 표본 1.0/10 — 10 미만이면 비율·신뢰구간을 내지 않음",
+                  "unit": "유효 표본"
+                },
                 "clusters": 1,
                 "hits": 0,
                 "n": 1,
                 "n_eff": 1.0,
                 "rate": null,
+                "rate_blank_reason": {
+                  "code": "NOT_READY",
+                  "need": 10,
+                  "text": "유효 표본 1.0/10 — 10 미만이면 비율·신뢰구간을 내지 않음",
+                  "unit": "유효 표본"
+                },
                 "status": "NO_ESTIMATE"
               },
               "text": "스타터만 vs 현행 규칙 — 짝 1건(유효 1.0, 같음 0) · 표본 부족 — 비율 추정 안 함(유효 1.0 < 10) · 스타터만이 앞선 R 합 +0.00R · 현행 규칙이 앞선 R 합 +0.36R (수수료·세금·슬리피지 후, 일봉 근사)",
@@ -229,14 +265,34 @@
           "active_rule": {
             "entry_basis": "RUNNER_FILLS",
             "entry_date": null,
+            "entry_date_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "진입 없음(NOT_ENTERED) — 0R, 보유 구간·극값 없음"
+            },
             "last_date": null,
+            "last_date_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "진입 없음(NOT_ENTERED) — 0R, 보유 구간·극값 없음"
+            },
             "mae_r_bp": null,
+            "mae_r_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "진입 없음(NOT_ENTERED) — 0R, 보유 구간·극값 없음"
+            },
             "mfe_r_bp": null,
+            "mfe_r_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "진입 없음(NOT_ENTERED) — 0R, 보유 구간·극값 없음"
+            },
             "package_version": "1.1.0",
             "r_gross_bp": 0,
             "r_net_bp": 0,
             "reason": "HORIZON_EXPIRED",
             "sessions": null,
+            "sessions_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "진입 없음(NOT_ENTERED) — 0R, 보유 구간·극값 없음"
+            },
             "status": "NOT_ENTERED"
           },
           "blank_reason": null,
@@ -381,12 +437,30 @@
               "rate": {
                 "basis": "WILSON_95_ON_N_EFF_TWO_WAY_INSTRUMENT_DATE",
                 "ci_hi": null,
+                "ci_hi_blank_reason": {
+                  "code": "NOT_READY",
+                  "need": 10,
+                  "text": "유효 표본 1.0/10 — 10 미만이면 비율·신뢰구간을 내지 않음",
+                  "unit": "유효 표본"
+                },
                 "ci_lo": null,
+                "ci_lo_blank_reason": {
+                  "code": "NOT_READY",
+                  "need": 10,
+                  "text": "유효 표본 1.0/10 — 10 미만이면 비율·신뢰구간을 내지 않음",
+                  "unit": "유효 표본"
+                },
                 "clusters": 1,
                 "hits": 0,
                 "n": 1,
                 "n_eff": 1.0,
                 "rate": null,
+                "rate_blank_reason": {
+                  "code": "NOT_READY",
+                  "need": 10,
+                  "text": "유효 표본 1.0/10 — 10 미만이면 비율·신뢰구간을 내지 않음",
+                  "unit": "유효 표본"
+                },
                 "status": "NO_ESTIMATE"
               },
               "text": "즉시 진입 vs 현행 규칙 — 짝 1건(유효 1.0, 같음 0) · 표본 부족 — 비율 추정 안 함(유효 1.0 < 10) · 대기로 놓친 R +0.00R · 대기로 피한 R +1.10R (수수료·세금·슬리피지 후, 일봉 근사)",
@@ -414,12 +488,30 @@
               "rate": {
                 "basis": "WILSON_95_ON_N_EFF_TWO_WAY_INSTRUMENT_DATE",
                 "ci_hi": null,
+                "ci_hi_blank_reason": {
+                  "code": "NOT_READY",
+                  "need": 10,
+                  "text": "유효 표본 1.0/10 — 10 미만이면 비율·신뢰구간을 내지 않음",
+                  "unit": "유효 표본"
+                },
                 "ci_lo": null,
+                "ci_lo_blank_reason": {
+                  "code": "NOT_READY",
+                  "need": 10,
+                  "text": "유효 표본 1.0/10 — 10 미만이면 비율·신뢰구간을 내지 않음",
+                  "unit": "유효 표본"
+                },
                 "clusters": 1,
                 "hits": 0,
                 "n": 1,
                 "n_eff": 1.0,
                 "rate": null,
+                "rate_blank_reason": {
+                  "code": "NOT_READY",
+                  "need": 10,
+                  "text": "유효 표본 1.0/10 — 10 미만이면 비율·신뢰구간을 내지 않음",
+                  "unit": "유효 표본"
+                },
                 "status": "NO_ESTIMATE"
               },
               "text": "스타터만 vs 현행 규칙 — 짝 1건(유효 1.0, 같음 0) · 표본 부족 — 비율 추정 안 함(유효 1.0 < 10) · 스타터만이 앞선 R 합 +0.00R · 현행 규칙이 앞선 R 합 +0.36R (수수료·세금·슬리피지 후, 일봉 근사)",
@@ -435,13 +527,21 @@
             }
           ],
           "discovery_axis": null,
+          "discovery_axis_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "시장 합계 — 전략·발견 축으로 나누지 않음"
+          },
           "key": "KR||",
           "market": "KR",
           "market_word": "국장",
           "package_versions": [
             "1.1.0"
           ],
-          "strategy_id": null
+          "strategy_id": null,
+          "strategy_id_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "시장 합계 — 전략·발견 축으로 나누지 않음"
+          }
         }
       ],
       "window_days": 365
@@ -583,10 +683,18 @@
         }
       ],
       "from_date": null,
+      "from_date_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "창(최근 32일) 안에 이 시장의 미진입 기록 없음 — 기간 없음"
+      },
       "labeled": 0,
       "recent": [],
       "records": 0,
       "to_date": null,
+      "to_date_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "창(최근 32일) 안에 이 시장의 미진입 기록 없음 — 기간 없음"
+      },
       "unlabeled": 0,
       "window_days": 32
     },
@@ -603,6 +711,10 @@
         "net": "2890",
         "profit_factor_blank_reason": "손실 로트 없음 — PF 정의되지 않음",
         "profit_factor_bp": null,
+        "profit_factor_bp_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "손실 로트 없음 — PF 정의되지 않음"
+        },
         "r": null,
         "r_blank_reason": "전체 코호트는 슬리브를 섞으므로 R 을 싣지 않음 — R 은 SWING 코호트",
         "win_rate_bp": 10000,
@@ -654,6 +766,10 @@
           "net": "2890",
           "profit_factor_blank_reason": "손실 로트 없음 — PF 정의되지 않음",
           "profit_factor_bp": null,
+          "profit_factor_bp_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "손실 로트 없음 — PF 정의되지 않음"
+          },
           "r": null,
           "r_blank_reason": "슬리브를 모르는 로트(러너 관리 상태 없음)는 1R 도 없어 R 에 넣지 않음",
           "win_rate_bp": 10000,
@@ -750,6 +866,10 @@
           "execution_model_version": "execution-1",
           "execution_spec_hash": "fd0b8fa9656f2d91e62b58ba3a95910e2402f9e46e4097fff65f96b4eb1e7d77",
           "holdout_id": null,
+          "holdout_id_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 시험은 최종 보류 구간(FINAL_UNTOUCHED)을 열지 않음 — 보류 id 없음"
+          },
           "hypothesis_id": "W01",
           "label_generator_version": "label-pins.v1",
           "label_price_basis": "ADJUSTED",

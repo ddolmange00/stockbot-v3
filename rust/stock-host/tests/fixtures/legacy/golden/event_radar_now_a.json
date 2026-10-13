@@ -31,15 +31,43 @@
         "at": "2026-09-23T08:00:00.000000Z",
         "blank_reason": "기사 본문 미수집 — 제목·링크만(원문 기반 해석 없음) · 생산자 중요도 없음 · 처음 본 시각 없음",
         "classification": null,
+        "classification_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "미장 뉴스 피드는 주제 분류를 싣지 않음"
+        },
         "date": "2026-09-23",
         "filed_date": null,
+        "filed_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "뉴스 기사 — 공시 제출일 칸 없음"
+        },
         "id": "NEWS:3faa1e902cfc9964",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market.news",
+          "quality": "등급 없음",
+          "text": "뉴스 피드는 기사 중요도를 매기지 않음 — 생산자 중요도 없음"
+        },
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market.news",
+          "quality": "본문 없음",
+          "text": "기사 본문 미수집 — 제목·링크만, 원문 기반 해석 없음"
+        },
         "market": "US",
         "provider_text": "The Federal Reserve left rates unchanged.",
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "뉴스 기사 — 시장 반응 판정 대상 아님(반응 판정은 인물 원문의 통화정책·연준 분류만)"
+        },
         "seen_at": null,
+        "seen_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "뉴스 피드는 처음 본 시각을 싣지 않음 — 정렬은 게재 시각"
+        },
         "source": {
           "name": "Reuters",
           "url": "https://example.com/fed-holds"
@@ -50,21 +78,67 @@
       },
       {
         "ai_note": null,
+        "ai_note_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "interpretation news_notes",
+          "quality": "메모 없음",
+          "text": "해석 브리핑의 기사 메모(news_notes)에 이 제목 없음 — AI 메모 없음"
+        },
         "at": "2026-09-23T07:00:00.000000Z",
         "blank_reason": "기사 본문 미수집 — 제목·링크만(원문 기반 해석 없음) · https 아닌 원문 URL 은 싣지 않음 · 생산자 중요도 없음 · 처음 본 시각 없음 · 이 기사의 AI 메모 없음",
         "classification": null,
+        "classification_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "미장 뉴스 피드는 주제 분류를 싣지 않음"
+        },
         "date": "2026-09-23",
         "filed_date": null,
+        "filed_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "뉴스 기사 — 공시 제출일 칸 없음"
+        },
         "id": "NEWS:61949c4835cbaf3e",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market.news",
+          "quality": "등급 없음",
+          "text": "뉴스 피드는 기사 중요도를 매기지 않음 — 생산자 중요도 없음"
+        },
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market.news",
+          "quality": "본문 없음",
+          "text": "기사 본문 미수집 — 제목·링크만, 원문 기반 해석 없음"
+        },
         "market": "US",
         "provider_text": null,
+        "provider_text_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "us_market.news summary",
+          "quality": "값 없음",
+          "text": "기사 행에 공급자 요약(summary) 없음"
+        },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "뉴스 기사 — 시장 반응 판정 대상 아님(반응 판정은 인물 원문의 통화정책·연준 분류만)"
+        },
         "seen_at": null,
+        "seen_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "뉴스 피드는 처음 본 시각을 싣지 않음 — 정렬은 게재 시각"
+        },
         "source": {
           "name": "Bloomberg",
-          "url": null
+          "url": null,
+          "url_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "us_market.news url",
+            "quality": "https 아님",
+            "text": "https 아닌 원문 URL 은 싣지 않음"
+          }
         },
         "symbols": [],
         "title": "Chipmakers rally on AI demand",
@@ -82,17 +156,53 @@
         "classification": {
           "category_label": "코스피",
           "form_label": null,
-          "risk_level": null
+          "form_label_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "뉴스 기사 — 공시 서식·위험 등급 칸 없음"
+          },
+          "risk_level": null,
+          "risk_level_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "뉴스 기사 — 공시 서식·위험 등급 칸 없음"
+          }
         },
         "date": "2026-09-23",
         "filed_date": null,
+        "filed_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "뉴스 기사 — 공시 제출일 칸 없음"
+        },
         "id": "NEWS:0e688f1ee79500ab",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "kr_market_news",
+          "quality": "등급 없음",
+          "text": "뉴스 피드는 기사 중요도를 매기지 않음 — 생산자 중요도 없음"
+        },
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "kr_market_news",
+          "quality": "본문 없음",
+          "text": "기사 본문 미수집 — 제목·링크만, 원문 기반 해석 없음"
+        },
         "market": "KR",
         "provider_text": null,
+        "provider_text_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 뉴스 피드는 요약문을 싣지 않음 — 제목·링크만"
+        },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "뉴스 기사 — 시장 반응 판정 대상 아님(반응 판정은 인물 원문의 통화정책·연준 분류만)"
+        },
         "seen_at": null,
+        "seen_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "뉴스 피드는 처음 본 시각을 싣지 않음 — 정렬은 게재 시각"
+        },
         "source": {
           "name": "Naver News Search",
           "url": "https://news.example.com/a1"
@@ -103,25 +213,45 @@
       },
       {
         "ai_note": null,
+        "ai_note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "AI 메모는 뉴스 제목에만 붙음 — 인물 원문은 원문 AI 해석(interpretation)"
+        },
         "at": "2026-09-23T01:15:00.000000Z",
         "blank_reason": "인물 원문은 시장 귀속 없음(생산자 필드 없음) · 종목명 사전에 ZZZZ 없음",
         "classification": {
           "category_label": "TRADE_POLICY",
           "form_label": "Truth Social",
-          "risk_level": null
+          "risk_level": null,
+          "risk_level_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "인물 원문 — 위험 등급(공시 전용) 칸 없음"
+          }
         },
         "date": "2026-09-23",
         "filed_date": null,
+        "filed_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "인물 원문 — 공시 제출일 칸 없음"
+        },
         "id": "FIGURE:p-high",
         "importance": "HIGH",
         "interpretation": {
           "blank_reason": null,
           "direction_risk": {
             "confirmation": null,
+            "confirmation_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "확인 축이 없는 분류(TRADE_POLICY) — 반응 판정 대상 아님(통화정책·연준 공식 발표만)"
+            },
             "stance": "판단 불가",
             "stance_evidence": "관세 발언 — 통화정책 톤을 판정할 원문 근거가 없음"
           },
           "document_status": null,
+          "document_status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "인물 원문 — 공시 원문 상태(원문 AI 해석 상태는 status) 칸 없음"
+          },
           "key_changes": [
             {
               "point": "관세 25%",
@@ -144,8 +274,18 @@
           "what": "Tariffs on chips"
         },
         "market": null,
+        "market_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "public_figure_posts rows[]",
+          "quality": "시장 칸 없음",
+          "text": "인물 원문은 시장 귀속 없음 — 생산자 필드 없음"
+        },
         "provider_text": "We will...",
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "확인 축이 없는 분류(TRADE_POLICY) — 반응 판정 대상 아님(통화정책·연준 공식 발표만)"
+        },
         "seen_at": "2026-09-23T01:20:00.000000Z",
         "source": {
           "name": "Donald Trump",
@@ -165,7 +305,19 @@
           {
             "code": "ZZZZ",
             "market": null,
-            "name": null
+            "market_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "종목명 사전(유니버스 마스터·심볼 사전)",
+              "quality": "사전에 없음",
+              "text": "원천 행에 시장 없음 — 종목명 사전에서도 ZZZZ 를 찾지 못함"
+            },
+            "name": null,
+            "name_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "종목명 사전(유니버스 마스터·심볼 사전)",
+              "quality": "사전에 없음",
+              "text": "종목명 사전에 ZZZZ 없음"
+            }
           }
         ],
         "title": "Tariffs on chips",
@@ -173,15 +325,27 @@
       },
       {
         "ai_note": null,
+        "ai_note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "AI 메모는 뉴스 제목에만 붙음 — 인물 원문은 원문 AI 해석(interpretation)"
+        },
         "at": "2026-09-23T00:30:00.000000Z",
         "blank_reason": "인물 원문은 시장 귀속 없음(생산자 필드 없음)",
         "classification": {
           "category_label": "MONETARY_POLICY",
           "form_label": "Federal Reserve",
-          "risk_level": null
+          "risk_level": null,
+          "risk_level_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "인물 원문 — 위험 등급(공시 전용) 칸 없음"
+          }
         },
         "date": "2026-09-23",
         "filed_date": null,
+        "filed_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "인물 원문 — 공시 제출일 칸 없음"
+        },
         "id": "FIGURE:p-medium",
         "importance": "MEDIUM",
         "interpretation": {
@@ -189,15 +353,41 @@
           "direction_risk": {
             "confirmation": "POSITIVE_CONFIRMED",
             "stance": null,
-            "stance_evidence": null
+            "stance_blank_reason": {
+              "code": "NOT_READY",
+              "text": "원문 AI 해석 PENDING — 원문 AI 해석 대기 — 분석 워커의 로컬 LLM 슬롯이 아직 생산하지 않았습니다"
+            },
+            "stance_evidence": null,
+            "stance_evidence_blank_reason": {
+              "code": "NOT_READY",
+              "text": "원문 AI 해석 PENDING — 원문 AI 해석 대기 — 분석 워커의 로컬 LLM 슬롯이 아직 생산하지 않았습니다"
+            }
           },
           "document_status": null,
+          "document_status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "인물 원문 — 공시 원문 상태(원문 AI 해석 상태는 status) 칸 없음"
+          },
           "key_changes": null,
+          "key_changes_blank_reason": {
+            "code": "NOT_READY",
+            "text": "원문 AI 해석 PENDING — 원문 AI 해석 대기 — 분석 워커의 로컬 LLM 슬롯이 아직 생산하지 않았습니다"
+          },
           "meaning": null,
+          "meaning_blank_reason": {
+            "code": "NOT_READY",
+            "text": "원문 AI 해석 PENDING — 원문 AI 해석 대기 — 분석 워커의 로컬 LLM 슬롯이 아직 생산하지 않았습니다"
+          },
           "status": "PENDING",
           "what": "Speech on inflation"
         },
         "market": null,
+        "market_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "public_figure_posts rows[]",
+          "quality": "시장 칸 없음",
+          "text": "인물 원문은 시장 귀속 없음 — 생산자 필드 없음"
+        },
         "provider_text": "Inflation...",
         "reaction": {
           "as_of": "2026-09-23T01:10:00.000000Z",
@@ -206,6 +396,10 @@
               "axis": "US2Y",
               "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
               "gap": null,
+              "gap_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "US2Y 축은 두 창 모두 관측 — 결손 없음"
+              },
               "label_ko": "미국 2년물",
               "p30": -0.0305,
               "p5": -0.0102
@@ -214,6 +408,10 @@
               "axis": "DXY",
               "basis": "달러지수 %변화",
               "gap": null,
+              "gap_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "DXY 축은 두 창 모두 관측 — 결손 없음"
+              },
               "label_ko": "달러지수",
               "p30": -0.041,
               "p5": -0.012
@@ -222,6 +420,10 @@
               "axis": "NQ",
               "basis": "나스닥100 선물 %변화",
               "gap": null,
+              "gap_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "NQ 축은 두 창 모두 관측 — 결손 없음"
+              },
               "label_ko": "나스닥",
               "p30": 0.21,
               "p5": 0.08
@@ -232,7 +434,19 @@
               "gap": "확인 창(+30분)을 커버하는 봉 없음",
               "label_ko": "원/달러",
               "p30": null,
-              "p5": null
+              "p30_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "public_figure_posts reaction_reading axis_rows USDKRW",
+                "quality": "봉 결손",
+                "text": "USDKRW +30분 변화 없음 — 확인 창(+30분)을 커버하는 봉 없음"
+              },
+              "p5": null,
+              "p5_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "public_figure_posts reaction_reading axis_rows USDKRW",
+                "quality": "봉 결손",
+                "text": "USDKRW +5분 변화 없음 — 확인 창(+30분)을 커버하는 봉 없음"
+              }
             }
           ],
           "confirmation": "POSITIVE_CONFIRMED",
@@ -240,6 +454,10 @@
           "kr_next_session": {
             "basis": "발표 후 첫 완결 KRX 정규장 종가 vs 직전 정규장 종가",
             "reason": null,
+            "reason_blank_reason": {
+              "code": "NOT_READY",
+              "text": "발표 후 첫 완결 KRX 정규장 대기(PENDING_SESSION) — 관측 전이라 결손 사유 없음"
+            },
             "rows": [],
             "status": "PENDING_SESSION"
           },
@@ -256,12 +474,20 @@
       },
       {
         "ai_note": null,
+        "ai_note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "AI 메모는 뉴스 제목에만 붙음 — 지분 공시는 사실 행"
+        },
         "at": "2026-09-22T20:05:12.000000Z",
         "blank_reason": null,
         "classification": {
           "category_label": "내부자 거래(Form 4)",
           "form_label": "4",
-          "risk_level": null
+          "risk_level": null,
+          "risk_level_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지분 공시 — 위험 등급 칸 없음"
+          }
         },
         "date": "2026-09-23",
         "filed_date": "2026-09-22",
@@ -270,11 +496,27 @@
         "interpretation": {
           "blank_reason": "지분 해석 생산자 없음 — 사실 행만 · 중요도 = 선언 규칙(장내 매수(P) 포함)",
           "direction_risk": null,
+          "direction_risk_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지분 해석 생산자 없음 — 사실 행만(해석·방향·생성 상태 없음)"
+          },
           "document_status": "PARSED",
           "key_changes": {
             "pct_after": null,
+            "pct_after_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "Form 4 — 지분 비율(수량만 보고) 칸 없음"
+            },
             "pct_change_pp": null,
+            "pct_change_pp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "Form 4 — 지분 비율(수량만 보고) 칸 없음"
+            },
             "reason": null,
+            "reason_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "내부자 거래(Form 4) — 보고 사유 칸 없음"
+            },
             "relation": "director, officer (Chief Executive Officer)",
             "shares_after": "4899.5",
             "shares_change": "899.5",
@@ -282,13 +524,33 @@
             "transaction_price": "12.5"
           },
           "meaning": null,
+          "meaning_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지분 해석 생산자 없음 — 사실 행만(해석·방향·생성 상태 없음)"
+          },
           "status": null,
+          "status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지분 해석 생산자 없음 — 사실 행만(해석·방향·생성 상태 없음)"
+          },
           "what": "내부자 거래(Form 4) — DOE JANE"
         },
         "market": "US",
         "provider_text": null,
+        "provider_text_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "지분 공시 — 공급자 요약문(사실 행만) 칸 없음"
+        },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "지분 공시 — 시장 반응 판정 대상 아님(반응 판정은 인물 원문의 통화정책·연준 분류만)"
+        },
         "seen_at": null,
+        "seen_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "지분 공시 원장 — 처음 본 시각(정렬은 접수 시각·제출일) 칸 없음"
+        },
         "source": {
           "name": "SEC",
           "url": "https://www.sec.gov/Archives/edgar/data/320193/000000000926000001/0000000009-26-000001-index.htm"
@@ -305,12 +567,24 @@
       },
       {
         "ai_note": null,
+        "ai_note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "AI 메모는 뉴스 제목에만 붙음 — 지분 공시는 사실 행"
+        },
         "at": null,
+        "at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "원천이 제출일만 줌(DART 는 시각 없음) — 접수 시각 없음, 날짜는 filed_date"
+        },
         "blank_reason": "원천이 제출일만 줌(시각 없음)",
         "classification": {
           "category_label": "임원·주요주주 소유보고",
           "form_label": "임원ㆍ주요주주특정증권등소유상황보고서",
-          "risk_level": null
+          "risk_level": null,
+          "risk_level_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지분 공시 — 위험 등급 칸 없음"
+          }
         },
         "date": "2026-09-23",
         "filed_date": "2026-09-23",
@@ -319,25 +593,61 @@
         "interpretation": {
           "blank_reason": "지분 해석 생산자 없음 — 사실 행만 · 중요도 = 선언 규칙(|Δ비율| 0%p < 0.10%p)",
           "direction_risk": null,
+          "direction_risk_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지분 해석 생산자 없음 — 사실 행만(해석·방향·생성 상태 없음)"
+          },
           "document_status": "PARSED",
           "key_changes": {
             "pct_after": "0.01",
             "pct_change_pp": "0",
             "reason": null,
+            "reason_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "임원·주요주주 소유보고 — 보고 사유 칸 없음"
+            },
             "relation": "등기임원 · 대표이사",
             "shares_after": "11000",
             "shares_change": "1000",
             "transaction_codes": null,
-            "transaction_price": null
+            "transaction_codes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "임원·주요주주 소유보고 — 거래 코드·단가 칸 없음"
+            },
+            "transaction_price": null,
+            "transaction_price_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "임원·주요주주 소유보고 — 거래 코드·단가 칸 없음"
+            }
           },
           "meaning": null,
+          "meaning_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지분 해석 생산자 없음 — 사실 행만(해석·방향·생성 상태 없음)"
+          },
           "status": null,
+          "status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지분 해석 생산자 없음 — 사실 행만(해석·방향·생성 상태 없음)"
+          },
           "what": "임원·주요주주 소유보고 — 홍길동"
         },
         "market": "KR",
         "provider_text": null,
+        "provider_text_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "지분 공시 — 공급자 요약문(사실 행만) 칸 없음"
+        },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "지분 공시 — 시장 반응 판정 대상 아님(반응 판정은 인물 원문의 통화정책·연준 분류만)"
+        },
         "seen_at": null,
+        "seen_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "지분 공시 원장 — 처음 본 시각(정렬은 접수 시각·제출일) 칸 없음"
+        },
         "source": {
           "name": "DART",
           "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923900001"
@@ -354,12 +664,24 @@
       },
       {
         "ai_note": null,
+        "ai_note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "AI 메모는 뉴스 제목에만 붙음 — 지분 공시는 사실 행"
+        },
         "at": null,
+        "at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "원천이 제출일만 줌(DART 는 시각 없음) — 접수 시각 없음, 날짜는 filed_date"
+        },
         "blank_reason": "원천이 제출일만 줌(시각 없음)",
         "classification": {
           "category_label": "대량보유(5%) 보고",
           "form_label": "주식등의대량보유상황보고서(일반)",
-          "risk_level": null
+          "risk_level": null,
+          "risk_level_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지분 공시 — 위험 등급 칸 없음"
+          }
         },
         "date": "2026-09-23",
         "filed_date": "2026-09-23",
@@ -368,6 +690,10 @@
         "interpretation": {
           "blank_reason": "지분 해석 생산자 없음 — 사실 행만 · 중요도 = 선언 규칙(5% 선 통과)",
           "direction_risk": null,
+          "direction_risk_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지분 해석 생산자 없음 — 사실 행만(해석·방향·생성 상태 없음)"
+          },
           "document_status": "PARSED",
           "key_changes": {
             "pct_after": "5.2",
@@ -377,16 +703,44 @@
             "shares_after": "36000000",
             "shares_change": "1500000",
             "transaction_codes": null,
-            "transaction_price": null
+            "transaction_codes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "대량보유(5%) 보고 — 거래 코드·단가 칸 없음"
+            },
+            "transaction_price": null,
+            "transaction_price_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "대량보유(5%) 보고 — 거래 코드·단가 칸 없음"
+            }
           },
           "meaning": null,
+          "meaning_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지분 해석 생산자 없음 — 사실 행만(해석·방향·생성 상태 없음)"
+          },
           "status": null,
+          "status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지분 해석 생산자 없음 — 사실 행만(해석·방향·생성 상태 없음)"
+          },
           "what": "대량보유(5%) 보고 — 국민연금공단"
         },
         "market": "KR",
         "provider_text": null,
+        "provider_text_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "지분 공시 — 공급자 요약문(사실 행만) 칸 없음"
+        },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "지분 공시 — 시장 반응 판정 대상 아님(반응 판정은 인물 원문의 통화정책·연준 분류만)"
+        },
         "seen_at": null,
+        "seen_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "지분 공시 원장 — 처음 본 시각(정렬은 접수 시각·제출일) 칸 없음"
+        },
         "source": {
           "name": "DART",
           "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260923900002"
@@ -403,22 +757,64 @@
       },
       {
         "ai_note": null,
+        "ai_note_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "interpretation kr_news_notes",
+          "quality": "메모 없음",
+          "text": "해석 브리핑의 기사 메모(kr_news_notes)에 이 제목 없음 — AI 메모 없음"
+        },
         "at": "2026-09-22T07:05:00.000000Z",
         "blank_reason": "기사 본문 미수집 — 제목·링크만(원문 기반 해석 없음) · 생산자 중요도 없음 · 처음 본 시각 없음 · 이 기사의 AI 메모 없음",
         "classification": {
           "category_label": "환율",
           "form_label": null,
-          "risk_level": null
+          "form_label_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "뉴스 기사 — 공시 서식·위험 등급 칸 없음"
+          },
+          "risk_level": null,
+          "risk_level_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "뉴스 기사 — 공시 서식·위험 등급 칸 없음"
+          }
         },
         "date": "2026-09-22",
         "filed_date": null,
+        "filed_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "뉴스 기사 — 공시 제출일 칸 없음"
+        },
         "id": "NEWS:a76d6681bc3256d5",
         "importance": null,
+        "importance_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "kr_market_news",
+          "quality": "등급 없음",
+          "text": "뉴스 피드는 기사 중요도를 매기지 않음 — 생산자 중요도 없음"
+        },
         "interpretation": null,
+        "interpretation_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "kr_market_news",
+          "quality": "본문 없음",
+          "text": "기사 본문 미수집 — 제목·링크만, 원문 기반 해석 없음"
+        },
         "market": "KR",
         "provider_text": null,
+        "provider_text_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "국장 뉴스 피드는 요약문을 싣지 않음 — 제목·링크만"
+        },
         "reaction": null,
+        "reaction_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "뉴스 기사 — 시장 반응 판정 대상 아님(반응 판정은 인물 원문의 통화정책·연준 분류만)"
+        },
         "seen_at": null,
+        "seen_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "뉴스 피드는 처음 본 시각을 싣지 않음 — 정렬은 게재 시각"
+        },
         "source": {
           "name": "Naver News Search",
           "url": "https://news.example.com/a2"
@@ -465,8 +861,16 @@
         "as_of": "2026-09-23T03:00:00.250000Z",
         "as_of_basis": "EXPORT_CUTOFF",
         "as_of_date": null,
+        "as_of_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
+        },
         "blank_reason": null,
         "error_code": null,
+        "error_code_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "구획 오류 없음 — 오류 코드 없음"
+        },
         "health": "LIVE",
         "status": "OK"
       },
@@ -474,8 +878,16 @@
         "as_of": "2026-09-23T02:00:00.000000Z",
         "as_of_basis": "SECTION",
         "as_of_date": null,
+        "as_of_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "산출 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
+        },
         "blank_reason": "dart_elestock_majorstock PARTIAL(세부 없음 1건 · 세부 실패 회사 0)",
         "error_code": null,
+        "error_code_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "산출물을 읽음 — 오류 없음, 오류 코드 없음"
+        },
         "health": "PARTIAL",
         "status": "OBSERVED"
       },
@@ -483,8 +895,16 @@
         "as_of": "2026-09-23T02:40:00.000000Z",
         "as_of_basis": "SECTION",
         "as_of_date": null,
+        "as_of_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
+        },
         "blank_reason": null,
         "error_code": null,
+        "error_code_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "구획 오류 없음 — 오류 코드 없음"
+        },
         "health": "LIVE",
         "status": "OBSERVED"
       },
@@ -492,17 +912,39 @@
         "as_of": "2026-09-23T02:59:00.000000Z",
         "as_of_basis": "SECTION",
         "as_of_date": null,
+        "as_of_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
+        },
         "blank_reason": null,
         "error_code": null,
+        "error_code_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "구획 오류 없음 — 오류 코드 없음"
+        },
         "health": "LIVE",
-        "status": null
+        "status": null,
+        "status_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "표면 export 구획",
+          "quality": "값 없음",
+          "text": "export 가 이 구획에 status 를 싣지 않음"
+        }
       },
       "us_ownership_events": {
         "as_of": "2026-09-23T01:00:00.000000Z",
         "as_of_basis": "SECTION",
         "as_of_date": null,
+        "as_of_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "산출 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
+        },
         "blank_reason": null,
         "error_code": null,
+        "error_code_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "산출물을 읽음 — 오류 없음, 오류 코드 없음"
+        },
         "health": "LIVE",
         "status": "OBSERVED"
       },
@@ -510,8 +952,16 @@
         "as_of": "2026-09-23T02:55:00.000000Z",
         "as_of_basis": "SECTION",
         "as_of_date": null,
+        "as_of_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
+        },
         "blank_reason": "구 Python 관심종목 공시 수집 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님",
         "error_code": null,
+        "error_code_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "구획 오류 없음 — 오류 코드 없음"
+        },
         "health": "RETIRED_PRODUCER",
         "status": "OBSERVED"
       }

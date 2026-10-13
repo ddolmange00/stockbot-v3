@@ -19,6 +19,10 @@
       },
       "bars": "LAKE_COMPLETED_D1",
       "coordinates": null,
+      "coordinates_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "시나리오 좌표 없음 — NO_LIVE_DETECTION: 최근 5거래일 안에 52주 신고가 돌파·박스 돌파 검출이 없음 — S04 는 검출이 있어야 후보가 되고 시나리오를 만든다(두 검출기가 마지막 일봉에서 어느 조건에 미달했는지 함께 싣는다)"
+      },
       "d1_count": 304,
       "evaluated_at": "2026-09-25T09:00:00.000000Z",
       "expected_session": "2026-09-24",
@@ -42,18 +46,37 @@
             "label": "돌파 뒤 리테스트 반등",
             "market": null,
             "market_as_of": null,
+            "market_as_of_blank_reason": {
+              "code": "NOT_READY",
+              "text": "시장 단면 통계 미산출 — stock-analysis edge --market KR 실행 전"
+            },
             "market_blank_reason": "시장 단면 통계 미산출 — stock-analysis edge --market KR 실행 전",
             "meaning": "스윙 고점을 종가로 넘은 뒤 10봉 안 되돌림에서 위로 1 ATR 반등이 먼저 나온 비율",
             "measured": false,
             "self": null,
-            "self_blank_reason": null,
+            "self_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "이 종목 일봉 사건(MEA-16)",
+              "quality": "사건 0건",
+              "text": "이 종목 이력에 이 조건(BOS_RETEST·BULL·SWING)의 사건 없음 — 비율 없음"
+            },
             "self_events": null,
+            "self_events_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "이 종목 일봉 사건(MEA-16)",
+              "quality": "사건 0건",
+              "text": "이 종목 이력에 이 조건(BOS_RETEST·BULL·SWING)의 사건 없음 — 비율 없음"
+            },
             "short": "돌파 뒤 리테스트 반등 — 이 종목 같은 조건의 사건 없음 · 시장 단면 통계 없음",
             "side": "BULL",
             "text": "돌파 뒤 리테스트 반등 — 이 종목 같은 조건의 사건 없음 · 시장 단면 통계 없음(시장 단면 통계 미산출 — stock-analysis edge --market KR 실행 전)"
           }
         ],
         "market_as_of": null,
+        "market_as_of_blank_reason": {
+          "code": "NOT_READY",
+          "text": "시장 단면 통계 미산출 — stock-analysis edge --market KR 실행 전"
+        },
         "role": "OBSERVE_ONLY",
         "rule": "조건부 빈도(MEA-16, stock_data::edge, LuxAlgo edge-stats 방법론의 독립 구현) — 표시·연구 전용, 매매 판단·순위·손절 입력 아님. 사건: 존 리테스트(확정 뒤 존에 다시 닿은 봉, 첫 종가 이탈 전까지 · 첫 번째/그 뒤), 오더블록 재방문, BOS 뒤 10봉 안 리테스트, 유동성 스윕, FVG(차트 봉). 결과: 사건 봉부터 10봉 안에 존 밖 1 ATR(사건 전 봉의 ATR) 반응이 먼저면 적중, 반대쪽 종가 이탈이 먼저면 실패, 둘 다 없으면 무반응, 한 봉에 둘 다면 판정 불가, 창이 데이터 끝·가격 단절·20일 넘는 공백·거래량 0 봉에 걸리면 중도 절단(승패로 세지 않음). 사건 봉은 종가만 봄(봉 안 접촉 이전 고저는 안 씀). FVG = 20봉 안 채움. 비율 = 적중 ÷ (적중+실패+무반응). 유효 표본 = 같은 존·겹치는 창(종목 안), 같은 날(시장 단면)을 군집으로 본 분산 보정값. 유효 표본 10 미만 = 추정 안 함, 30 미만 = 표본 적음. 신뢰구간 = Wilson 95%. 전후반 = 시간순 반으로 나눈 두 추정의 일치 검정. 최근 = 마지막 250세션",
         "rule_version": "edge-stats.2026-10-03.1"
@@ -70,7 +93,15 @@
         "role": "OBSERVE_ONLY",
         "rule_version": "market-structure.2026-10-03.1",
         "stop_zone_sources": null,
-        "trigger_zone_sources": null
+        "stop_zone_sources_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 좌표 없음 — NO_LIVE_DETECTION: 최근 5거래일 안에 52주 신고가 돌파·박스 돌파 검출이 없음 — S04 는 검출이 있어야 후보가 되고 시나리오를 만든다(두 검출기가 마지막 일봉에서 어느 조건에 미달했는지 함께 싣는다)"
+        },
+        "trigger_zone_sources": null,
+        "trigger_zone_sources_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 좌표 없음 — NO_LIVE_DETECTION: 최근 5거래일 안에 52주 신고가 돌파·박스 돌파 검출이 없음 — S04 는 검출이 있어야 후보가 되고 시나리오를 만든다(두 검출기가 마지막 일봉에서 어느 조건에 미달했는지 함께 싣는다)"
+        }
       },
       "text": "근거(관측 통계, 진입 조건 아님): 마지막 스윙 구조 2025-08-19 하락 BOS · 돌파 뒤 리테스트 반등 — 이 종목 같은 조건의 사건 없음 · 시장 단면 통계 없음(시장 단면 통계 미산출 — stock-analysis edge --market KR 실행 전)",
       "zone_rule": "sr-zones.2026-10-03.1"
@@ -94,6 +125,10 @@
     "instrument": "000002",
     "invalidation": [],
     "invalidation_model": null,
+    "invalidation_model_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "무효화 모델(X·H 계획)은 X_MODEL 판본에만 — 이 판본의 계획 모델은 ONE_TRANCHE"
+    },
     "ladder": {
       "active": false,
       "blank_reason": "시나리오가 없어 진입 사다리도 없음",
@@ -118,17 +153,41 @@
         "blank_reason": null,
         "candidate_blank_reason": "배포 설정에 이 종목 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)",
         "candidate_id": null,
+        "candidate_id_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "배포 설정에 이 종목 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)"
+        },
         "candidates": [],
         "eligible_families": [
           "F02_BREAKOUT_CONTINUATION"
         ],
         "entry_state": null,
+        "entry_state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "배포 설정에 이 종목 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)"
+        },
         "family": null,
         "family_at": null,
+        "family_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "배포 설정에 이 종목 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)"
+        },
         "family_blank_reason": "가격 행동 유형(60분봉)은 러너 후보 행에만 찍힘 — 이 종목의 러너 후보 행에 없음",
         "family_eligible": null,
+        "family_eligible_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "배포 설정에 이 종목 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)"
+        },
         "last_why_not": null,
+        "last_why_not_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "배포 설정에 이 종목 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)"
+        },
         "state": null,
+        "state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "배포 설정에 이 종목 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)"
+        },
         "status": "READY",
         "tracked": false,
         "tracked_blank_reason": "배포 설정에 이 종목 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)"
@@ -136,9 +195,17 @@
       "scenario": {
         "code": "NO_LIVE_DETECTION",
         "detection": null,
+        "detection_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "최근 5거래일 안 돌파 검출 없음 — 검출 블록 없음"
+        },
         "reason": "최근 5거래일 안에 52주 신고가 돌파·박스 돌파 검출이 없음 — S04 는 검출이 있어야 후보가 되고 시나리오를 만든다(두 검출기가 마지막 일봉에서 어느 조건에 미달했는지 함께 싣는다)",
         "source": "REQUEST_EVALUATION",
         "state": null,
+        "state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "요청 평가에 시나리오 없음(NO_LIVE_DETECTION) — 트리거 대비 상태 없음"
+        },
         "status": "NO_SCENARIO"
       }
     },
@@ -153,6 +220,10 @@
       "ladder_policy": "SWING_STARTER_LADDER_V1",
       "ladder_version": "1.1.0",
       "pinned_version": null,
+      "pinned_version_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "러너 후보 없음 — 판본 고정(pinned_version)은 러너 후보에만 있음"
+      },
       "plan_model": "ONE_TRANCHE",
       "plans_starter": false,
       "strategy_id": "S04_SWING_BREAKOUT",
@@ -282,8 +353,20 @@
     "symbol": "000002",
     "wait": {
       "arm_price": null,
+      "arm_price_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "시나리오 없음(NO_LIVE_DETECTION) — 트리거·무장가·추격 상한·트리거 존은 돌파 검출로 시나리오가 서야 정해짐"
+      },
       "chase_cap_bp": null,
+      "chase_cap_bp_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "시나리오 없음(NO_LIVE_DETECTION) — 트리거·무장가·추격 상한·트리거 존은 돌파 검출로 시나리오가 서야 정해짐"
+      },
       "chase_limit": null,
+      "chase_limit_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "시나리오 없음(NO_LIVE_DETECTION) — 트리거·무장가·추격 상한·트리거 존은 돌파 검출로 시나리오가 서야 정해짐"
+      },
       "conditions": [],
       "detectors": [
         {
@@ -309,9 +392,17 @@
         }
       ],
       "distance_bp": null,
+      "distance_bp_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "시나리오 없음(NO_LIVE_DETECTION) — 트리거·무장가·추격 상한·트리거 존은 돌파 검출로 시나리오가 서야 정해짐"
+      },
       "nearest_resistance": {
         "age_bars": 295,
         "broken_at": null,
+        "broken_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "종가로 이탈한 적 없는 존 — 이탈 시각 없음"
+        },
         "confirm_lag_bars": 6,
         "confirmed_at": "2025-08-18",
         "created_at": "2025-08-08",
@@ -458,8 +549,15 @@
       },
       "text": "기다리는 자리: 돌파 검출 — 52주 신고가 돌파 9,490원(마지막 일봉 미달: 52주 고가의 99% 미만 · 양봉 아님 · 거래량이 20일 평균의 2배 미만) / 박스 상단 돌파 9,490원(마지막 일봉 미달: 종가가 추세 이평 아래 · 상단 확인선(+0.5%) 미돌파) · 검출된 날 트리거·손절·사다리가 정해진다 · 가장 가까운 위 저항 존 9,470원~9,490원(접촉 19회·근거 스윙 고점·위 추세선)",
       "trigger": null,
+      "trigger_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "시나리오 없음(NO_LIVE_DETECTION) — 트리거·무장가·추격 상한·트리거 존은 돌파 검출로 시나리오가 서야 정해짐"
+      },
       "zone": null,
-      "zone_blank_reason": null
+      "zone_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "시나리오 없음(NO_LIVE_DETECTION) — 트리거·무장가·추격 상한·트리거 존은 돌파 검출로 시나리오가 서야 정해짐"
+      }
     }
   },
   "files": []

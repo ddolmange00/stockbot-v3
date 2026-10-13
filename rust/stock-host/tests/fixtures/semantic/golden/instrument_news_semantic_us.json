@@ -47,12 +47,40 @@
               "direction_risk": {
                 "basis": "AI_EXPLANATION",
                 "generated_at": null,
+                "generated_at_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "semantic 다이제스트 status",
+                  "quality": "NOT_ATTEMPTED",
+                  "text": "원문 AI 요약·해석 없음 — 중요도 INFO — AI 요약은 MEDIUM 이상만"
+                },
                 "label": null,
+                "label_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "semantic 다이제스트 status",
+                  "quality": "NOT_ATTEMPTED",
+                  "text": "원문 AI 요약·해석 없음 — 중요도 INFO — AI 요약은 MEDIUM 이상만"
+                },
                 "model": null,
+                "model_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "semantic 다이제스트 status",
+                  "quality": "NOT_ATTEMPTED",
+                  "text": "원문 AI 요약·해석 없음 — 중요도 INFO — AI 요약은 MEDIUM 이상만"
+                },
                 "risks": null,
+                "risks_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "semantic 다이제스트 status",
+                  "quality": "NOT_ATTEMPTED",
+                  "text": "원문 AI 요약·해석 없음 — 중요도 INFO — AI 요약은 MEDIUM 이상만"
+                },
                 "stance": "긍정적",
                 "stance_confidence": 0.92,
                 "stance_evidence": null,
+                "stance_evidence_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "어조는 분류기 라벨 — 근거 문장(stance_evidence)은 내지 않음"
+                },
                 "stance_input_basis": "TITLE+EXCERPT",
                 "stance_label": "AI 분류 — 매매 판단 아님",
                 "stance_model": "laya:multilingual",
@@ -65,6 +93,10 @@
                 "fetched_at_utc": "2026-09-23T02:58:00.000000Z",
                 "fingerprint": "798d23b629a14679",
                 "reason": null,
+                "reason_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "원문을 읽음(FETCHED) — 실패 사유 없음"
+                },
                 "source": "SEC_ARCHIVES",
                 "status": "FETCHED",
                 "truncated": false,
@@ -84,12 +116,20 @@
                   ],
                   "text": "September 2, 2026",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-09-02"
                 },
                 {
                   "fact_id": "X-88683c2aa7",
                   "kind": "DATE",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:FORM 8-K|block:6",
                   "quote": "Date of Report (Date of earliest event reported): September 2, 2026",
                   "span": [
@@ -98,12 +138,20 @@
                   ],
                   "text": "September 2, 2026",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-09-02"
                 },
                 {
                   "fact_id": "X-040932dc7d",
                   "kind": "AMOUNT",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10",
                   "quote": "…r which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination righ…",
                   "span": [
@@ -118,6 +166,10 @@
                   "fact_id": "X-7064073ff3",
                   "kind": "DATE",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
                   "quote": "…ing 20% of the total commitment, payable to the Supplier by September 30, 2026.",
                   "span": [
@@ -126,12 +178,20 @@
                   ],
                   "text": "September 30, 2026",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-09-30"
                 },
                 {
                   "fact_id": "X-7df8002b1b",
                   "kind": "AMOUNT",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
                   "quote": "…ection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the S…",
                   "span": [
@@ -146,6 +206,10 @@
                   "fact_id": "X-dc7b59255f",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
                   "quote": "…the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by Septemb…",
                   "span": [
@@ -160,6 +224,10 @@
                   "fact_id": "X-f613a11c60",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:20",
                   "quote": "…ation accelerators and is expected to raise gross margin by 1.5% in fiscal 2027, according to management.",
                   "span": [
@@ -174,6 +242,10 @@
                   "fact_id": "X-af705964b2",
                   "kind": "SHARES",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:21",
                   "quote": "…y $250 million by September 30, 2026. The Company also said 2,000,000 shares of common stock will be issued to the Supplier as part of t…",
                   "span": [
@@ -259,6 +331,10 @@
                 "stance": "긍정적",
                 "stance_confidence": 0.92,
                 "stance_evidence": null,
+                "stance_evidence_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "어조는 분류기 라벨 — 근거 문장(stance_evidence)은 내지 않음"
+                },
                 "stance_input_basis": "TITLE+AI_SUMMARY",
                 "stance_label": "AI 분류 — 매매 판단 아님",
                 "stance_model": "laya:multilingual",
@@ -271,6 +347,10 @@
                 "fetched_at_utc": "2026-09-23T02:58:00.000000Z",
                 "fingerprint": "8fc00496105f1131",
                 "reason": null,
+                "reason_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "원문을 읽음(FETCHED) — 실패 사유 없음"
+                },
                 "source": "SEC_ARCHIVES",
                 "status": "FETCHED",
                 "truncated": false,
@@ -290,12 +370,20 @@
                   ],
                   "text": "September 2, 2026",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-09-02"
                 },
                 {
                   "fact_id": "X-66787219bd",
                   "kind": "DATE",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:FORM 8-K|block:6",
                   "quote": "Date of Report (Date of earliest event reported): September 2, 2026",
                   "span": [
@@ -304,12 +392,20 @@
                   ],
                   "text": "September 2, 2026",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-09-02"
                 },
                 {
                   "fact_id": "X-301b141cb2",
                   "kind": "AMOUNT",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10",
                   "quote": "…r which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination righ…",
                   "span": [
@@ -324,6 +420,10 @@
                   "fact_id": "X-9b8d0a2c60",
                   "kind": "DATE",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
                   "quote": "…ing 20% of the total commitment, payable to the Supplier by September 30, 2026.",
                   "span": [
@@ -332,12 +432,20 @@
                   ],
                   "text": "September 30, 2026",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-09-30"
                 },
                 {
                   "fact_id": "X-e0f2a1ab23",
                   "kind": "AMOUNT",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
                   "quote": "…ection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the S…",
                   "span": [
@@ -352,6 +460,10 @@
                   "fact_id": "X-6091c97fff",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
                   "quote": "…the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by Septemb…",
                   "span": [
@@ -499,6 +611,10 @@
                 "stance": "긍정적",
                 "stance_confidence": 0.92,
                 "stance_evidence": null,
+                "stance_evidence_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "어조는 분류기 라벨 — 근거 문장(stance_evidence)은 내지 않음"
+                },
                 "stance_input_basis": "TITLE+AI_SUMMARY",
                 "stance_label": "AI 분류 — 매매 판단 아님",
                 "stance_model": "laya:multilingual",
@@ -511,6 +627,10 @@
                 "fetched_at_utc": "2026-09-23T02:58:00.000000Z",
                 "fingerprint": "cd319ab6ceb660f1",
                 "reason": null,
+                "reason_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "원문을 읽음(FETCHED) — 실패 사유 없음"
+                },
                 "source": "SEC_ARCHIVES",
                 "status": "FETCHED",
                 "truncated": false,
@@ -530,12 +650,20 @@
                   ],
                   "text": "September 2, 2026",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-09-02"
                 },
                 {
                   "fact_id": "X-eca5cc095b",
                   "kind": "DATE",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:FORM 8-K|block:6",
                   "quote": "Date of Report (Date of earliest event reported): September 2, 2026",
                   "span": [
@@ -544,12 +672,20 @@
                   ],
                   "text": "September 2, 2026",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-09-02"
                 },
                 {
                   "fact_id": "X-3856101c1a",
                   "kind": "AMOUNT",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10",
                   "quote": "…r which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination righ…",
                   "span": [
@@ -564,6 +700,10 @@
                   "fact_id": "X-f51266a9ff",
                   "kind": "DATE",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
                   "quote": "…ing 20% of the total commitment, payable to the Supplier by September 30, 2026.",
                   "span": [
@@ -572,12 +712,20 @@
                   ],
                   "text": "September 30, 2026",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-09-30"
                 },
                 {
                   "fact_id": "X-69f4e90b4b",
                   "kind": "AMOUNT",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
                   "quote": "…ection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the S…",
                   "span": [
@@ -592,6 +740,10 @@
                   "fact_id": "X-5a4d31aa7a",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
                   "quote": "…the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by Septemb…",
                   "span": [
@@ -606,6 +758,10 @@
                   "fact_id": "X-813679d964",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:37",
                   "quote": "…ation accelerators and is expected to raise gross margin by 1.5% in fiscal 2027, according to management.",
                   "span": [
@@ -620,6 +776,10 @@
                   "fact_id": "X-c86a4c1915",
                   "kind": "SHARES",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:38",
                   "quote": "…y $250 million by September 30, 2026. The Company also said 2,000,000 shares of common stock will be issued to the Supplier as part of t…",
                   "span": [
@@ -721,6 +881,10 @@
                 "stance": "긍정적",
                 "stance_confidence": 0.92,
                 "stance_evidence": null,
+                "stance_evidence_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "어조는 분류기 라벨 — 근거 문장(stance_evidence)은 내지 않음"
+                },
                 "stance_input_basis": "TITLE+AI_SUMMARY",
                 "stance_label": "AI 분류 — 매매 판단 아님",
                 "stance_model": "laya:multilingual",
@@ -733,6 +897,10 @@
                 "fetched_at_utc": "2026-09-23T02:58:00.000000Z",
                 "fingerprint": "cd319ab6ceb660f1",
                 "reason": null,
+                "reason_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "원문을 읽음(FETCHED) — 실패 사유 없음"
+                },
                 "source": "SEC_ARCHIVES",
                 "status": "FETCHED",
                 "truncated": false,
@@ -752,12 +920,20 @@
                   ],
                   "text": "September 2, 2026",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-09-02"
                 },
                 {
                   "fact_id": "X-95078c3d86",
                   "kind": "DATE",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:FORM 8-K|block:6",
                   "quote": "Date of Report (Date of earliest event reported): September 2, 2026",
                   "span": [
@@ -766,12 +942,20 @@
                   ],
                   "text": "September 2, 2026",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-09-02"
                 },
                 {
                   "fact_id": "X-ab81fd7cba",
                   "kind": "AMOUNT",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 1.01 Entry into a Material Definitive Agreement.|block:10",
                   "quote": "…r which the Company committed to purchase wafer capacity of $1.25 billion over three years. The agreement includes a termination righ…",
                   "span": [
@@ -786,6 +970,10 @@
                   "fact_id": "X-d692fdf272",
                   "kind": "DATE",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
                   "quote": "…ing 20% of the total commitment, payable to the Supplier by September 30, 2026.",
                   "span": [
@@ -794,12 +982,20 @@
                   ],
                   "text": "September 30, 2026",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-09-30"
                 },
                 {
                   "fact_id": "X-2d6c9ce5a0",
                   "kind": "AMOUNT",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
                   "quote": "…ection with the agreement, the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the S…",
                   "span": [
@@ -814,6 +1010,10 @@
                   "fact_id": "X-bbbf8d29e1",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Item 2.03 Creation of a Direct Financial Obligation.|block:12",
                   "quote": "…the Company made a prepayment of $250 million, representing 20% of the total commitment, payable to the Supplier by Septemb…",
                   "span": [
@@ -828,6 +1028,10 @@
                   "fact_id": "X-8f448379a5",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:37",
                   "quote": "…ation accelerators and is expected to raise gross margin by 1.5% in fiscal 2027, according to management.",
                   "span": [
@@ -842,6 +1046,10 @@
                   "fact_id": "X-388b46e5ff",
                   "kind": "SHARES",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "section:Example Semiconductor Secures Long-Term Wafer Supply|block:38",
                   "quote": "…y $250 million by September 30, 2026. The Company also said 2,000,000 shares of common stock will be issued to the Supplier as part of t…",
                   "span": [
@@ -955,7 +1163,11 @@
             "importance": "INFO",
             "importance_rule": {
               "basis": {
-                "producer_topic": null
+                "producer_topic": null,
+                "producer_topic_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "뉴스 피드가 이 기사에 주제(topic)를 싣지 않음 — 주제 규칙 대상 아님"
+                }
               },
               "rule": "DEFAULT",
               "rule_version": "news_importance.v1"
@@ -973,6 +1185,10 @@
                 "stance": "판단 보류",
                 "stance_confidence": 0.55,
                 "stance_evidence": null,
+                "stance_evidence_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "어조는 분류기 라벨 — 근거 문장(stance_evidence)은 내지 않음"
+                },
                 "stance_input_basis": "TITLE+AI_SUMMARY",
                 "stance_label": "AI 분류 — 매매 판단 아님",
                 "stance_model": "laya:multilingual",
@@ -988,6 +1204,10 @@
                 "fingerprint": "77b5eba3e85df709",
                 "host": "www.cnbc.com",
                 "reason": null,
+                "reason_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "원문을 읽음(COLLECTED) — 실패 사유 없음"
+                },
                 "status": "COLLECTED"
               },
               "document_status": "COLLECTED",
@@ -996,6 +1216,10 @@
                   "fact_id": "X-b8ecf7dc9c",
                   "kind": "DATE",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:1",
                   "quote": "The Federal Reserve held its benchmark rate steady on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled i…",
                   "span": [
@@ -1004,12 +1228,20 @@
                   ],
                   "text": "September 23, 2026",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-09-23"
                 },
                 {
                   "fact_id": "X-ebab796093",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:1",
                   "quote": "…e steady on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled it would be patient before cutting.",
                   "span": [
@@ -1024,6 +1256,10 @@
                   "fact_id": "X-305a38ba54",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:1",
                   "quote": "…on September 23, 2026, keeping the target range at 4.25% to 4.50%, and signaled it would be patient before cutting.",
                   "span": [
@@ -1038,6 +1274,10 @@
                   "fact_id": "X-83c788c4e0",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:2",
                   "quote": "Chair Jerome Powell said inflation had eased to 2.6% but remained above the 2% goal, and that the labor market w…",
                   "span": [
@@ -1052,6 +1292,10 @@
                   "fact_id": "X-30477ceb46",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:2",
                   "quote": "…ell said inflation had eased to 2.6% but remained above the 2% goal, and that the labor market was cooling gradually. Trea…",
                   "span": [
@@ -1066,6 +1310,10 @@
                   "fact_id": "X-670b33aff5",
                   "kind": "AMOUNT",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:3",
                   "quote": "…d, with the sector index up 2.3%. Investors now price about $40 billion of additional corporate bond issuance before year-end, acco…",
                   "span": [
@@ -1080,6 +1328,10 @@
                   "fact_id": "X-014e093908",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:3",
                   "quote": "…ing Example Semiconductor rallied, with the sector index up 2.3%. Investors now price about $40 billion of additional corpor…",
                   "span": [
@@ -1140,12 +1392,22 @@
             "importance": "INFO",
             "importance_rule": {
               "basis": {
-                "producer_topic": null
+                "producer_topic": null,
+                "producer_topic_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "뉴스 피드가 이 기사에 주제(topic)를 싣지 않음 — 주제 규칙 대상 아님"
+                }
               },
               "rule": "DEFAULT",
               "rule_version": "news_importance.v1"
             },
             "interpretation": null,
+            "interpretation_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "news_semantic body",
+              "quality": "REFUSED",
+              "text": "기사 본문 미수집 — 허용 목록 밖 발행처(www.paywalled.example)"
+            },
             "market": "US",
             "provider_text": null,
             "reaction": null,
@@ -1175,12 +1437,22 @@
             "importance": "INFO",
             "importance_rule": {
               "basis": {
-                "producer_topic": null
+                "producer_topic": null,
+                "producer_topic_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "뉴스 피드가 이 기사에 주제(topic)를 싣지 않음 — 주제 규칙 대상 아님"
+                }
               },
               "rule": "DEFAULT",
               "rule_version": "news_importance.v1"
             },
             "interpretation": null,
+            "interpretation_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "news_semantic body",
+              "quality": "REFUSED",
+              "text": "기사 본문 미수집 — 허용 목록 밖 발행처(www.paywalled.example)"
+            },
             "market": "US",
             "provider_text": null,
             "reaction": null,
@@ -1210,12 +1482,22 @@
             "importance": "INFO",
             "importance_rule": {
               "basis": {
-                "producer_topic": null
+                "producer_topic": null,
+                "producer_topic_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "뉴스 피드가 이 기사에 주제(topic)를 싣지 않음 — 주제 규칙 대상 아님"
+                }
               },
               "rule": "DEFAULT",
               "rule_version": "news_importance.v1"
             },
             "interpretation": null,
+            "interpretation_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "news_semantic body",
+              "quality": "REFUSED",
+              "text": "기사 본문 미수집 — 허용 목록 밖 발행처(www.paywalled.example)"
+            },
             "market": "US",
             "provider_text": null,
             "reaction": null,

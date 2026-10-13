@@ -11,9 +11,17 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "QTY 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "QTY",
             "value_raw": 856,
             "value_scale": 0
@@ -25,12 +33,24 @@
             "sample_n": 1642,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": 0.5213154689403167,
             "value_kind": "RATIO",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "RATIO 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "RATIO 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_breadth_kosdaq_dec": {
             "available_at": "2026-09-23T02:57:02.000000Z",
@@ -39,9 +59,17 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "QTY 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "QTY",
             "value_raw": 786,
             "value_scale": 0
@@ -53,9 +81,17 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "QTY 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "QTY",
             "value_raw": 0,
             "value_scale": 0
@@ -67,9 +103,17 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "QTY 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "QTY",
             "value_raw": 4,
             "value_scale": 0
@@ -81,9 +125,17 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "QTY 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "QTY",
             "value_raw": 94,
             "value_scale": 0
@@ -95,9 +147,17 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "QTY 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "QTY",
             "value_raw": 311,
             "value_scale": 0
@@ -109,12 +169,24 @@
             "sample_n": 859,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": 0.3620488940628638,
             "value_kind": "RATIO",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "RATIO 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "RATIO 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_breadth_kospi_dec": {
             "available_at": "2026-09-23T02:57:02.000000Z",
@@ -123,9 +195,17 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "QTY 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "QTY",
             "value_raw": 548,
             "value_scale": 0
@@ -137,9 +217,17 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "QTY 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "QTY",
             "value_raw": 0,
             "value_scale": 0
@@ -151,9 +239,17 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "QTY 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "QTY",
             "value_raw": 0,
             "value_scale": 0
@@ -165,9 +261,17 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "QTY 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "QTY",
             "value_raw": 55,
             "value_scale": 0
@@ -179,12 +283,24 @@
             "sample_n": 5,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": 38.38,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_fear_greed_kospi_breadth": {
             "available_at": "2026-09-23T02:57:02.000000Z",
@@ -193,12 +309,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": 36.2,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_fear_greed_kospi_daily": {
             "available_at": "2026-09-22T00:00:02.000000Z",
@@ -207,12 +335,24 @@
             "sample_n": 4,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "국장 일 종가 — 분 한도 대신 오늘 전 마지막 세션의 종가인지로 판정(08:00 KST 전은 그 전 세션)"
+            },
             "stale_rule": "kr_daily",
             "ts": "2026-09-22T00:00:00.000000Z",
             "value": 40.1,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_fear_greed_kospi_daily_breadth": {
             "available_at": "2026-09-21T00:00:02.000000Z",
@@ -221,12 +361,24 @@
             "sample_n": 1,
             "stale": true,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "국장 일 종가 — 분 한도 대신 오늘 전 마지막 세션의 종가인지로 판정(08:00 KST 전은 그 전 세션)"
+            },
             "stale_rule": "kr_daily",
             "ts": "2026-09-21T00:00:00.000000Z",
             "value": 30.0,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_fear_greed_kospi_daily_momentum": {
             "available_at": "2026-09-22T00:00:02.000000Z",
@@ -235,12 +387,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "국장 일 종가 — 분 한도 대신 오늘 전 마지막 세션의 종가인지로 판정(08:00 KST 전은 그 전 세션)"
+            },
             "stale_rule": "kr_daily",
             "ts": "2026-09-22T00:00:00.000000Z",
             "value": 46.0,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_fear_greed_kospi_daily_safe_haven": {
             "available_at": "2026-09-22T00:00:02.000000Z",
@@ -249,12 +413,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "국장 일 종가 — 분 한도 대신 오늘 전 마지막 세션의 종가인지로 판정(08:00 KST 전은 그 전 세션)"
+            },
             "stale_rule": "kr_daily",
             "ts": "2026-09-22T00:00:00.000000Z",
             "value": 40.8,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_fear_greed_kospi_daily_strength": {
             "available_at": "2026-09-22T00:00:02.000000Z",
@@ -263,12 +439,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "국장 일 종가 — 분 한도 대신 오늘 전 마지막 세션의 종가인지로 판정(08:00 KST 전은 그 전 세션)"
+            },
             "stale_rule": "kr_daily",
             "ts": "2026-09-22T00:00:00.000000Z",
             "value": 58.4,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_fear_greed_kospi_daily_volatility": {
             "available_at": "2026-09-22T00:00:02.000000Z",
@@ -277,12 +465,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "국장 일 종가 — 분 한도 대신 오늘 전 마지막 세션의 종가인지로 판정(08:00 KST 전은 그 전 세션)"
+            },
             "stale_rule": "kr_daily",
             "ts": "2026-09-22T00:00:00.000000Z",
             "value": 15.2,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_fear_greed_kospi_momentum": {
             "available_at": "2026-09-23T02:57:02.000000Z",
@@ -291,12 +491,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": 44.8,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_fear_greed_kospi_safe_haven": {
             "available_at": "2026-09-23T02:57:02.000000Z",
@@ -305,12 +517,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": 42.9,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_fear_greed_kospi_strength": {
             "available_at": "2026-09-23T02:57:02.000000Z",
@@ -319,12 +543,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": 55.1,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_fear_greed_kospi_volatility": {
             "available_at": "2026-09-23T02:57:02.000000Z",
@@ -333,12 +569,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": 12.9,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_kospi": {
             "available_at": "2026-09-22T00:00:02.000000Z",
@@ -347,12 +595,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "국장 일 종가 — 분 한도 대신 오늘 전 마지막 세션의 종가인지로 판정(08:00 KST 전은 그 전 세션)"
+            },
             "stale_rule": "kr_daily",
             "ts": "2026-09-22T00:00:00.000000Z",
             "value": 7017.91,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_kospi_last": {
             "available_at": "2026-09-23T02:57:02.000000Z",
@@ -361,12 +621,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": 7080.92,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_kospi_last_change_pct": {
             "available_at": "2026-09-23T02:57:02.000000Z",
@@ -375,12 +647,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": 0.9,
             "value_kind": "RATIO",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "RATIO 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "RATIO 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_ktb10y_etf_last": {
             "available_at": "2026-09-23T02:57:02.000000Z",
@@ -389,9 +673,17 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "PRICE 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "PRICE",
             "value_raw": 104395,
             "value_scale": 0
@@ -406,6 +698,10 @@
             "stale_rule": "age",
             "ts": "2026-09-22T15:00:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "QTY 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "QTY",
             "value_raw": 1,
             "value_scale": 0
@@ -417,12 +713,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "국장 일 종가 — 분 한도 대신 오늘 전 마지막 세션의 종가인지로 판정(08:00 KST 전은 그 전 세션)"
+            },
             "stale_rule": "kr_daily",
             "ts": "2026-09-22T00:00:00.000000Z",
             "value": 42.42,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_vkospi_change_pct": {
             "available_at": "2026-09-22T00:00:02.000000Z",
@@ -431,12 +739,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "국장 일 종가 — 분 한도 대신 오늘 전 마지막 세션의 종가인지로 판정(08:00 KST 전은 그 전 세션)"
+            },
             "stale_rule": "kr_daily",
             "ts": "2026-09-22T00:00:00.000000Z",
             "value": -1.33,
             "value_kind": "RATIO",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "RATIO 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "RATIO 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_vkospi_last": {
             "available_at": "2026-09-23T02:57:02.000000Z",
@@ -445,12 +765,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": 42.98,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_mkt_vkospi_last_change_pct": {
             "available_at": "2026-09-23T02:57:02.000000Z",
@@ -459,12 +791,24 @@
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            },
             "stale_rule": "kr_session",
             "ts": "2026-09-23T02:57:00.000000Z",
             "value": 1.32,
             "value_kind": "RATIO",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "RATIO 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "RATIO 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_preopen_kospi_exp_adv": {
             "available_at": "2026-09-22T23:45:02.000000Z",
@@ -473,9 +817,17 @@
             "sample_n": 1,
             "stale": true,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "국장 장전 예상치 — 분 한도 대신 그날 정규장 시작(09:00 KST) 전까지 유효"
+            },
             "stale_rule": "kr_preopen",
             "ts": "2026-09-22T23:45:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "QTY 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "QTY",
             "value_raw": 507,
             "value_scale": 0
@@ -487,12 +839,24 @@
             "sample_n": 1,
             "stale": true,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "국장 장전 예상치 — 분 한도 대신 그날 정규장 시작(09:00 KST) 전까지 유효"
+            },
             "stale_rule": "kr_preopen",
             "ts": "2026-09-22T23:45:00.000000Z",
             "value": 2.0,
             "value_kind": "RATIO",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "RATIO 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "RATIO 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "kr_preopen_kospi_exp_dec": {
             "available_at": "2026-09-22T23:45:02.000000Z",
@@ -501,9 +865,17 @@
             "sample_n": 1,
             "stale": true,
             "stale_after_minutes": null,
+            "stale_after_minutes_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "국장 장전 예상치 — 분 한도 대신 그날 정규장 시작(09:00 KST) 전까지 유효"
+            },
             "stale_rule": "kr_preopen",
             "ts": "2026-09-22T23:45:00.000000Z",
             "value": null,
+            "value_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "QTY 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+            },
             "value_kind": "QTY",
             "value_raw": 169,
             "value_scale": 0
@@ -534,6 +906,13 @@
           },
           "kr_mkt_kospi": {
             "change": null,
+            "change_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 2,
+              "text": "직전 점이 없어 변화량을 낼 수 없음",
+              "unit": "점"
+            },
             "first_ts": "2026-09-22T00:00:00.000000Z",
             "percentile": 100.0,
             "points": [
@@ -569,8 +948,16 @@
           "as_of": "2026-09-23T02:57:02.000000Z",
           "as_of_basis": "LAKE_AVAILABLE_AT",
           "as_of_date": null,
+          "as_of_date_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "시장 맥락의 시각은 적재 시각(as_of)으로 실림 — 날짜만 쓰는 칸 아님"
+          },
           "blank_reason": null,
           "error_code": null,
+          "error_code_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "lake 읽기 오류 없음 — 오류 코드 없음"
+          },
           "health": "LIVE",
           "status": "VALID"
         }
@@ -589,7 +976,15 @@
             "value": 34.69,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "us_mkt_fear_greed_cnn_breadth": {
             "available_at": "2026-09-22T20:36:24.000000Z",
@@ -603,7 +998,15 @@
             "value": 22.0,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "us_mkt_fear_greed_cnn_junk_bond": {
             "available_at": "2026-09-22T20:36:24.000000Z",
@@ -617,7 +1020,15 @@
             "value": 41.7,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "us_mkt_fear_greed_cnn_momentum": {
             "available_at": "2026-09-22T20:36:24.000000Z",
@@ -631,7 +1042,15 @@
             "value": 31.8,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "us_mkt_fear_greed_cnn_put_call": {
             "available_at": "2026-09-22T20:36:24.000000Z",
@@ -645,7 +1064,15 @@
             "value": 48.6,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "us_mkt_fear_greed_cnn_safe_haven": {
             "available_at": "2026-09-22T20:36:24.000000Z",
@@ -659,7 +1086,15 @@
             "value": 55.2,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "us_mkt_fear_greed_cnn_strength": {
             "available_at": "2026-09-22T20:36:24.000000Z",
@@ -673,7 +1108,15 @@
             "value": 12.4,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           },
           "us_mkt_fear_greed_cnn_volatility": {
             "available_at": "2026-09-22T20:36:24.000000Z",
@@ -687,7 +1130,15 @@
             "value": 30.1,
             "value_kind": "STAT",
             "value_raw": null,
-            "value_scale": null
+            "value_raw_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            },
+            "value_scale": null,
+            "value_scale_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+            }
           }
         },
         "latest_omitted": [],
@@ -718,8 +1169,16 @@
           "as_of": "2026-09-22T23:02:05.000000Z",
           "as_of_basis": "LAKE_AVAILABLE_AT",
           "as_of_date": null,
+          "as_of_date_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "시장 맥락의 시각은 적재 시각(as_of)으로 실림 — 날짜만 쓰는 칸 아님"
+          },
           "blank_reason": null,
           "error_code": null,
+          "error_code_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "lake 읽기 오류 없음 — 오류 코드 없음"
+          },
           "health": "LIVE",
           "status": "VALID"
         }

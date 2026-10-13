@@ -39,7 +39,11 @@
         ],
         "name": "섹터 없음",
         "r": 98,
-        "sector": null
+        "sector": null,
+        "sector_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "선언 섹터가 없는 분야를 모은 묶음 — 섹터 id 없음"
+        }
       }
     ],
     "columns": [
@@ -282,7 +286,11 @@
         "basis": "반도체 수요 연계",
         "evidence_url": "https://example.com/evidence",
         "kind": "LINKED",
-        "review_state": null
+        "review_state": null,
+        "review_state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "연계 자산은 선언 매핑의 검토 대상이 아님 — 1차 근거 주소로 활성화된 관계"
+        }
       }
     ],
     "field_edges": [
@@ -554,6 +562,10 @@
           "known": 1
         },
         "share_of_parent_bp": null,
+        "share_of_parent_bp_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "선언 섹터가 없는 분야 — 부모 섹터가 없어 비중 없음"
+        },
         "x": 0,
         "y": 0
       }
@@ -916,10 +928,18 @@
       },
       {
         "cluster": null,
+        "cluster_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 시장(US)에 이 섹터의 분야·구성 종목 없음 — 묶음·시총 합·비중 없음"
+        },
         "count": 0,
         "fields": 0,
         "id": "INDUSTRIALS",
         "mcap_sum": null,
+        "mcap_sum_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 시장(US)에 이 섹터의 분야·구성 종목 없음 — 묶음·시총 합·비중 없음"
+        },
         "name": "산업재",
         "rs": [
           {
@@ -958,14 +978,26 @@
           "count": 0,
           "known": 0
         },
-        "share_of_parent_bp": null
+        "share_of_parent_bp": null,
+        "share_of_parent_bp_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 시장(US)에 이 섹터의 분야·구성 종목 없음 — 묶음·시총 합·비중 없음"
+        }
       },
       {
         "cluster": null,
+        "cluster_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 시장(US)에 이 섹터의 분야·구성 종목 없음 — 묶음·시총 합·비중 없음"
+        },
         "count": 0,
         "fields": 0,
         "id": "DISCRETIONARY",
         "mcap_sum": null,
+        "mcap_sum_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 시장(US)에 이 섹터의 분야·구성 종목 없음 — 묶음·시총 합·비중 없음"
+        },
         "name": "경기소비재",
         "rs": [
           {
@@ -1004,7 +1036,11 @@
           "count": 0,
           "known": 0
         },
-        "share_of_parent_bp": null
+        "share_of_parent_bp": null,
+        "share_of_parent_bp_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 시장(US)에 이 섹터의 분야·구성 종목 없음 — 묶음·시총 합·비중 없음"
+        }
       }
     ],
     "share_coverage": {

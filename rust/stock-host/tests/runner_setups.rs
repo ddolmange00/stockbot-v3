@@ -2632,16 +2632,17 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
     for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
         rig.tick(at);
     }
-    let scenario = |rig: &Rig| {
-        rig.runner()
+    let scenario = |rig: &mut Rig| {
+        let found = rig
+            .runner()
             .scan()
             .candidates()
             .get(&pick.candidate())
             .and_then(|record| record.scenario())
-            .cloned()
-            .unwrap_or_else(|| panic!("C2's scenario\n{}", explain(rig)))
+            .cloned();
+        found.unwrap_or_else(|| panic!("C2's scenario\n{}", explain(rig)))
     };
-    let attached = scenario(&rig);
+    let attached = scenario(&mut rig);
     assert_eq!(attached.revision(), 1);
     assert!(attached.coordinates().support().is_none());
 
@@ -2656,7 +2657,7 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
         "revised, not invalidated: {closed:?}\n{}",
         explain(&rig)
     );
-    let revised = scenario(&rig);
+    let revised = scenario(&mut rig);
     assert_eq!(revised.revision(), 2, "{}", explain(&rig));
     let coordinates = revised.coordinates();
     assert_eq!(coordinates.entry(), price(9_200));

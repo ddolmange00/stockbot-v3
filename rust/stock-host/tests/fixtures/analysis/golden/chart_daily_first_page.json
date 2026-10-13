@@ -15,6 +15,10 @@
     "as_of_blank_reason": "일봉 — 거래일만(시각 없음)",
     "bar_count": 100,
     "basis": "COMPLETED_DAILY_BAR",
+    "before_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "첫 쪽 — 요청에 before 커서 없음(가장 새 봉부터)"
+    },
     "break_marks": [],
     "columns": [
       "trade_date",
@@ -6498,6 +6502,10 @@
     "as_of_blank_reason": "일봉 — 거래일만(시각 없음)",
     "bar_count": 100,
     "basis": "COMPLETED_DAILY_BAR",
+    "before_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "첫 쪽 — 요청에 before 커서 없음(가장 새 봉부터)"
+    },
     "break_marks": [],
     "columns": [
       "trade_date",
@@ -11982,6 +11990,10 @@
       3
     ],
     "basis": "DAILY_BARS_ROLLED_UP",
+    "before_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "첫 쪽 — 요청에 before 커서 없음(가장 새 봉부터)"
+    },
     "break_marks": [],
     "columns": [
       "trade_date",
@@ -12781,6 +12793,10 @@
       5
     ],
     "basis": "DAILY_BARS_ROLLED_UP",
+    "before_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "첫 쪽 — 요청에 before 커서 없음(가장 새 봉부터)"
+    },
     "break_marks": [],
     "columns": [
       "trade_date",

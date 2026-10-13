@@ -23,7 +23,7 @@
 //! b6's call 2026-10-13).
 
 use chrono::{NaiveDate, Offset, TimeZone};
-use stock_data::calendar::{MarketCalendar, TradingDayVerdict, local_datetime, market_tz};
+use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_domain::market::MarketId;
 use stock_execution::OrderSession;
 

@@ -141,6 +141,10 @@
       "id": "005930",
       "kind": "INSTRUMENT",
       "level": null,
+      "level_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "종목 자식 — 묶음 지수(level)는 섹터·분야 자식에만, 종목은 종가 상대선(rel)으로 읽음"
+      },
       "mcap": 4500000,
       "momentum": [
         99.68,
@@ -667,6 +671,10 @@
       "id": "000660",
       "kind": "INSTRUMENT",
       "level": null,
+      "level_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "종목 자식 — 묶음 지수(level)는 섹터·분야 자식에만, 종목은 종가 상대선(rel)으로 읽음"
+      },
       "mcap": 1500000,
       "momentum": [
         101.23,
@@ -1193,6 +1201,10 @@
       "id": "247540",
       "kind": "INSTRUMENT",
       "level": null,
+      "level_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "종목 자식 — 묶음 지수(level)는 섹터·분야 자식에만, 종목은 종가 상대선(rel)으로 읽음"
+      },
       "mcap": 120000,
       "momentum": [
         96.76,
@@ -1719,7 +1731,17 @@
       "id": "042700",
       "kind": "INSTRUMENT",
       "level": null,
+      "level_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "종목 자식 — 묶음 지수(level)는 섹터·분야 자식에만, 종목은 종가 상대선(rel)으로 읽음"
+      },
       "mcap": null,
+      "mcap_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "data/state/kis_value_master.json",
+        "quality": "값 없음",
+        "text": "KIS 밸류 마스터(kis_value_master.json)에 종목 042700 의 시총(정수) 행이 없음"
+      },
       "momentum": [
         94.92,
         95.97,
@@ -2211,6 +2233,12 @@
       ],
       "share_blank_reason": "시총을 몰라 비중 없음(분모에서 뺌)",
       "share_of_parent_bp": null,
+      "share_of_parent_bp_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "data/state/kis_value_master.json",
+        "quality": "값 없음",
+        "text": "KIS 밸류 마스터(kis_value_master.json)에 종목 042700 의 시총(정수) 행이 없음"
+      },
       "windows": [
         {
           "blank_reason": null,
@@ -2513,8 +2541,18 @@
       "blank_reason": "축의 330세션에 KRX 보드 시총이 없음",
       "dataset": "analysis/instrument_reference",
       "first_date": null,
+      "first_date_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "analysis/instrument_reference",
+        "quality": "없음",
+        "text": "분석 lake(instrument_reference)에 KRX 보드 시총이 아직 없음 — 첫 날짜 없음"
+      },
       "missing_sessions": 330,
       "not_yet_available_sessions": null,
+      "not_yet_available_sessions_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "아직 못 받은 세션 수는 PIT 시총이 그 시점에 아직 없었을(NOT_YET_AVAILABLE) 때만"
+      },
       "note": "일별 시총이 축의 모든 세션을 덮지 못함 — 덮을 때(국장 = KRX 보드 소급 채움 뒤) PIT_CAP 으로 바꾼다. 한 계열 안에서 기준을 섞지 않는다",
       "source_id": "krx_openapi_daily",
       "status": "INSUFFICIENT_HISTORY"
