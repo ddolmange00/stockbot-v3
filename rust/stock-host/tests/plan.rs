@@ -4053,8 +4053,9 @@ fn a_playbook_grade_steps_the_risk_once() {
 }
 
 /// Lead 46 pre-install review 8 (decision h, one order): the grade orders every draft of a
-/// tick, setup or not. A C2 T4 setup draft scored C — the zone rows and both RS rows at f = 1
-/// (200k + 90k of the 640k known: 453,125) — is judged after a breakout draft with no card
+/// tick, setup or not. A C2 T4 setup draft scored C — the three zone rows and both RS rows at
+/// f = 1 (70k + 70k + 60k + 90k of the 640k known under rule .7: 453,125) — is judged after a
+/// breakout draft with no card
 /// (the base grade B), whose entry key is the later one; before, every setup draft came first.
 #[test]
 fn the_grade_orders_setup_and_other_drafts_alike() {
@@ -4062,6 +4063,8 @@ fn the_grade_orders_setup_and_other_drafts_alike() {
     let c_grade: Vec<ScoreReading> = vec![
         ("zone_evidence_count", Ok(Statistic(4.0))),
         ("zone_timeframe_count", Ok(Statistic(3.0))),
+        ("zone_hold_at_e", Ok(Statistic(1.0))),
+        ("tiers_alignment_rank", Ok(Statistic(0.0))),
         ("trend_d1_hh_hl", Ok(Statistic(0.0))),
         ("trend_w1_hh_hl", Ok(Statistic(0.0))),
         ("trend_sma50_slope_pct", Ok(Statistic(0.0))),
