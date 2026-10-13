@@ -2725,9 +2725,10 @@ fn run_ranked(lake: &Path, table: SetupPriorityTable) -> Decided {
 /// table rebuilt from what the deployment pins (`runner.derivations.
 /// setup_priority`'s `table` and `sha256`, as `ShadowConfig::load` rebuilds
 /// it) — commit the same bytes at every tick, admit the same intents and
-/// leave the same candidates, no-trade rows and tape links, C3 arbitrated
-/// first. Only another pin orders them otherwise: under a table with the two
-/// ranks swapped D1 is arbitrated first.
+/// leave the same candidates, no-trade rows and tape links. The pin orders
+/// nothing (lead 46 L5: grade, score, then the entry key — the rank is stated on
+/// the link only): under a table with the two ranks swapped the two are
+/// arbitrated in the same order.
 #[test]
 fn replay_identical_with_pinned_priority_table() {
     let (c3_rank, _) = s03s_t4("C3_SMA50_FIRST_TOUCH");
@@ -2757,7 +2758,6 @@ fn replay_identical_with_pinned_priority_table() {
         .collect();
     assert_eq!(entries.len(), 1, "one tick orders: {entries:?}");
     assert_eq!(entries[0].len(), 2, "both pairs: {entries:?}");
-    assert!(run.2.0 < run.2.1, "C3 first under the pin: {:?}", run.2);
 
     let swapped = edited_table(|document| {
         for row in document["rows"].as_array_mut().expect("rows") {
@@ -2772,9 +2772,11 @@ fn replay_identical_with_pinned_priority_table() {
         }
     });
     let other = run_ranked(&lake.0, swapped);
-    assert!(
-        other.2.1 < other.2.0,
-        "D1 first under the other pin: {:?}",
+    assert_eq!(
+        other.2.0 < other.2.1,
+        run.2.0 < run.2.1,
+        "the same order under another pin (L5): {:?} {:?}",
+        run.2,
         other.2
     );
 }
