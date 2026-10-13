@@ -136,7 +136,8 @@
 //!   keys. The strength is the kernel's preregistered product, display and
 //!   ordering only. The session profiles (`vp_evidence` = `NOT_READY`) and
 //!   the anchored VWAP are not read yet (`conf_sources` names what was;
-//!   `vp_evidence_cause` says why). The same fact carries the day's trend
+//!   `vp_evidence_cause` says why: no reader in this host, whatever the
+//!   lake holds). The same fact carries the day's trend
 //!   quality (STR-32 §0-2 PB-PULL): the D1 and W1 swing structures
 //!   (`trend_d1`, `trend_w1`, or how many pivots short), each moving
 //!   average's slope (`trend_slope_*`, ppm) and their preregistered mean
@@ -461,9 +462,11 @@ pub const VP_NOT_READY: &str = "NOT_READY";
 /// `STRUCTURE.CONFLUENCE`: why `vp_evidence` is not ready (owner 2026-10-13
 /// 04:1x: no blanket "unknown", the exact cause).
 pub const VP_EVIDENCE_CAUSE: &str = "vp_evidence_cause";
-/// `vp_evidence_cause` while the session profiles are not read.
-pub const VP_NOT_READY_CAUSE: &str = "volume_profiles.v1 미설치 · 세션 매물대 백필 대기 \
-     (scripts/ops/build_session_profiles.py, 리드 1회성 lake 작업)";
+/// `vp_evidence_cause` while the session profiles are not read: this host has
+/// no reader of `volume_profiles.v1` — the cause is the missing reader, not
+/// the data (lead 46 2026-10-13: the old text named a missing dataset).
+pub const VP_NOT_READY_CAUSE: &str = "세션 매물대 리더 없음 — stock-host 가 lake \
+     volume_profiles.v1 을 읽지 않는다(데이터 유무와 무관)";
 /// `STRUCTURE.CONFLUENCE`: the history still short of the full evidence
 /// (`일봉 129/252 · 주봉 26/35`), absent once both are full.
 pub const CONF_HISTORY: &str = "conf_history";
