@@ -707,6 +707,7 @@ pub fn swing_v1_at(
             structure_floor: Some(floor),
             ladder_legs: Vec::new(),
             anchor_observed_at_ns: None,
+            support: None,
         },
         provenance: provenance(
             factory,
@@ -809,6 +810,7 @@ pub fn swing_v2_at(
             structure_floor: Some(x),
             ladder_legs: Vec::new(),
             anchor_observed_at_ns: None,
+            support: None,
         },
         provenance: provenance(
             factory,
@@ -976,6 +978,7 @@ fn setup_facts(
             structure_floor: Some(x),
             ladder_legs: Vec::new(),
             anchor_observed_at_ns: None,
+            support: None,
         },
         provenance: SwingProvenance {
             factory,

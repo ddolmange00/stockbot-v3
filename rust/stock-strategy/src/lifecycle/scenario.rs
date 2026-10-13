@@ -83,6 +83,9 @@ pub struct ScenarioFacts {
     /// STR-32 `PB-MOM`: the anchor's trigger-bar completion (02's
     /// `MomentumAnchor::observed_at_ns`); `None` otherwise.
     pub anchor_observed_at_ns: Option<i64>,
+    /// TRADING-PIPELINE §7-3: the support scenario that replaced the pair's own playbook
+    /// (`stock_domain::scenario::SupportRevision`); `None` for the pair's own.
+    pub support: Option<stock_domain::scenario::SupportRevision>,
 }
 
 /// Why no scenario was built.
@@ -246,6 +249,9 @@ fn envelope(
     }
     if let Some(at) = facts.anchor_observed_at_ns {
         coordinates = coordinates.with_anchor_observed_at_ns(at)?;
+    }
+    if let Some(support) = &facts.support {
+        coordinates = coordinates.with_support(support.clone())?;
     }
     let created_at_ns = candidate.created().decision_at_ns();
     if facts.expiry_at_ns <= created_at_ns {

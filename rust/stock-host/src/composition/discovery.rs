@@ -1445,6 +1445,10 @@ fn revise_setup(
     if scenario.revision() != stock_strategy::lifecycle::FIRST_SCENARIO_REVISION {
         return None;
     }
+    // A support scenario is no breakout to confirm (TRADING-PIPELINE §7-3).
+    if scenario.coordinates().support().is_some() {
+        return None;
+    }
     let (setup, timing) = package.rule.pair_of_scope(record.id().structural_scope())?;
     let coordinates = scenario.coordinates();
     let instrument = view.instrument.as_str();
