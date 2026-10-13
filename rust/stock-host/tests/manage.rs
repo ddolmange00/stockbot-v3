@@ -3198,6 +3198,87 @@ fn a_backoff_ends_when_what_the_refusal_was_about_changes() {
     assert_eq!(h.lot(&lot).memory().reissue_after_ns(), None);
 }
 
+/// IN-0064 (lead 46): a protective sell refused while it could not physically
+/// execute — a VI single-price call in force, a mark at the 하한가 — records
+/// `FAILED_TO_EXECUTE_PROTECTION` once (the lock and the refusal), invents no
+/// fill, and is issued again on the first price after the lock clears, not
+/// after its backoff.
+#[test]
+fn a_protective_sell_refused_under_a_lock_is_recorded_and_issued_again_when_it_clears() {
+    let refuse = |h: &mut Harness, intent: &str, at: i64| {
+        let denied = h.fact(
+            intent,
+            OrderEvent::PreflightDenied {
+                reason: "ORDER_CAPABILITY_DOWN".to_owned(),
+            },
+            at,
+        );
+        h.exec(&[denied])
+    };
+    let failed = |batch: &ManageBatch| {
+        details(batch)
+            .into_iter()
+            .filter(|(reason, _)| *reason == HoldReason::FailedToExecuteProtection)
+            .map(|(_, detail)| detail)
+            .collect::<Vec<_>>()
+    };
+
+    // A VI single-price call.
+    let (mut h, lot) = parity();
+    h.instrument(INSTRUMENT).vi = ViState::Active;
+    let at = h.at(0, "10:00:00");
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    let refused = refuse(&mut h, &first, at + 1);
+    let recorded = failed(&refused);
+    assert_eq!(recorded.len(), 1, "{:?}", refused.outputs);
+    assert!(
+        recorded[0].starts_with("VI_SINGLE_PRICE: ORDER_CAPABILITY_DOWN"),
+        "{recorded:?}"
+    );
+    assert_eq!(
+        h.state(&lot).phase(),
+        PositionPhase::Open,
+        "no fill invented"
+    );
+    assert!(
+        plans(&h.mark(INSTRUMENT, at + NS / 4, 1_389)).is_empty(),
+        "still in the call"
+    );
+    h.instrument(INSTRUMENT).vi = ViState::Clear {
+        last_active_ns: Some(at + NS / 2),
+    };
+    let cleared = h.mark(INSTRUMENT, at + NS / 2, 1_388);
+    assert_eq!(
+        sell(&only_plan(&cleared).1),
+        (Purpose::ProtectiveExit, 100, None),
+        "issued again on the first price after the call, inside the backoff"
+    );
+    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), None);
+
+    // A mark at the 하한가.
+    let (mut h, lot) = parity();
+    h.instrument(INSTRUMENT).price_band = Ok(stock_execution::PriceBand {
+        lower: price(1_390),
+        upper: price(2_600),
+    });
+    let at = h.at(0, "10:00:00");
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    let refused = refuse(&mut h, &first, at + 1);
+    let recorded = failed(&refused);
+    assert_eq!(recorded.len(), 1, "{:?}", refused.outputs);
+    assert!(
+        recorded[0].starts_with("LOWER_LIMIT_LOCK: ORDER_CAPABILITY_DOWN"),
+        "{recorded:?}"
+    );
+    let off = h.mark(INSTRUMENT, at + NS / 2, 1_391);
+    assert_eq!(
+        sell(&only_plan(&off).1),
+        (Purpose::ProtectiveExit, 100, None),
+        "off the limit: issued again at once"
+    );
+    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), None);
+}
+
 #[test]
 fn a_protective_exit_after_the_closing_auction_waits_for_the_next_open() {
     let (mut h, lot) = parity();

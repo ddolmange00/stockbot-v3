@@ -971,6 +971,25 @@ pub trait DecisionInputs {
         self.on_views_on(views, bars, scan, at, basis)
     }
 
+    /// [`DecisionInputs::on_views_ranked`] with the US REST minutes `rest` of
+    /// the observing intraday momentum candidates (SB-65 (a), `discovery.rs`
+    /// [`super::discovery::RestMinutes`]). A producer that reads none ignores
+    /// them.
+    #[allow(clippy::too_many_arguments)]
+    fn on_views_momentum(
+        &mut self,
+        views: &[TruthView],
+        bars: &BarStore,
+        scan: &ScanRuntime,
+        at: Pit4,
+        basis: &PriceBasisBook,
+        ranks: &[(MarketId, super::ranks::RankBook)],
+        rest: &super::discovery::RestMinutes,
+    ) -> Result<Injected> {
+        let _ = rest;
+        self.on_views_ranked(views, bars, scan, at, basis, ranks)
+    }
+
     /// The producer's position; `None` = it keeps none.
     fn checkpoint(&self) -> Option<serde_json::Value> {
         None
@@ -6990,6 +7009,94 @@ impl Runner {
         }
     }
 
+    /// SB-65 (a): the US REST minutes of today's session (local date of
+    /// `now_ns`) of every observing intraday momentum candidate — the
+    /// collector's REST tape (`bars_rest`, `stock_stream::tape`, the default
+    /// bucket layout), rows knowable at `now_ns`, the highest revision of each
+    /// minute — which the rule stitches in front of a socket lane that did not
+    /// start at the open (`discovery.rs` `momentum_session`). A name with none
+    /// read (no lake root, no partition, a read that failed) has no entry: its
+    /// lane stands as it is and waits `MOM_M1_NOT_FROM_OPEN`, which names the
+    /// lane's first minute.
+    fn rest_minutes(&self, now_ns: i64) -> super::discovery::RestMinutes {
+        let mut rest = super::discovery::RestMinutes::new();
+        let Some(root) = self.lake_root.as_deref() else {
+            return rest;
+        };
+        let date = local_datetime(now_ns, market_tz(MarketId::Us))
+            .date_naive()
+            .to_string();
+        for record in self.scan.candidates() {
+            let id = record.id();
+            let instrument = id.instrument_id();
+            if record.state() != CandidateState::Observing
+                || id.structural_scope()
+                    != stock_strategy::registry::policy::M1_INTRADAY_MOMENTUM_SCOPE
+                || stock_stream::hot::is_krx_short_code(instrument)
+                || rest.contains_key(instrument)
+            {
+                continue;
+            }
+            let Ok(domain) = stock_domain::lake::bars_partition_bucketed(
+                MarketId::Us,
+                Timeframe::M1,
+                &date,
+                instrument,
+                stock_domain::lake::INTRADAY_DEFAULT_BUCKETS,
+            ) else {
+                continue;
+            };
+            let Ok(partition) = stock_lake::layout::from_domain_partition(
+                stock_stream::pipeline::BARS_DATASET,
+                &domain,
+            ) else {
+                continue;
+            };
+            let Ok(Some(committed)) = stock_stream::pipeline::read_committed_bars_in(
+                root,
+                stock_stream::tape::TAPE_DATASET,
+                &partition,
+                u64::MAX,
+            ) else {
+                continue;
+            };
+            let mut minutes: BTreeMap<i64, (u32, stock_data::bar::Bar)> = BTreeMap::new();
+            for row in committed
+                .rows
+                .iter()
+                .filter(|row| row.instrument_id == instrument && row.pit_available_at_ns <= now_ns)
+            {
+                let price = |raw: i64| Price::new(raw, row.price_scale).ok();
+                let (Some(open), Some(high), Some(low), Some(close)) = (
+                    price(row.open),
+                    price(row.high),
+                    price(row.low),
+                    price(row.close),
+                ) else {
+                    continue;
+                };
+                let Ok(bar) =
+                    stock_data::bar::Bar::new(row.ts_ns, open, high, low, close, row.volume)
+                else {
+                    continue;
+                };
+                if minutes
+                    .get(&row.ts_ns)
+                    .is_none_or(|(revision, _)| *revision < row.revision)
+                {
+                    minutes.insert(row.ts_ns, (row.revision, bar));
+                }
+            }
+            if !minutes.is_empty() {
+                rest.insert(
+                    instrument.to_owned(),
+                    minutes.into_values().map(|(_, bar)| bar).collect(),
+                );
+            }
+        }
+        rest
+    }
+
     /// KRX: the session's daily price limits of `instrument` at `now_ns`
     /// (review D-5-BAND) — `stock_data::order_price::kr_price_band` over the
     /// reference price `kr_reference_price`: the previous open session's
@@ -8246,13 +8353,15 @@ impl Runner {
             }
             books.push((market, book));
         }
-        let injected_ranks = self.inputs.on_views_ranked(
+        let rest = self.rest_minutes(at.decision_at_ns());
+        let injected_ranks = self.inputs.on_views_momentum(
             views,
             &self.bars,
             &self.scan,
             at,
             self.grades.price_basis(),
             &books,
+            &rest,
         );
         for (market, book) in books {
             match market {

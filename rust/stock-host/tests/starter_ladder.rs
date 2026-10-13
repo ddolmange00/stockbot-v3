@@ -1495,6 +1495,72 @@ fn resting_entry_withdrawn_before_kr_closing_call() {
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
 }
 
+/// STR-32 WP8 (lead 46 2026-10-13): a trigger entry — the starter lot's main
+/// entry — still unfilled [`ENTRY_UNFILLED_CANCEL_NS`] after it went out is
+/// cancelled `ENTRY_UNFILLED_CANCELLED`, not a nanosecond before; a partial
+/// fill keeps its shares and the remainder is asked; a cancel whose answer is
+/// lost (`UNKNOWN_RECOVERY`) is not asked again; a restart cancels on the same
+/// clock. The starter, whose limit rests under `E`, is not a trigger entry.
+#[test]
+fn an_unfilled_trigger_entry_is_cancelled_ten_seconds_after_it_went_out() {
+    use stock_host::composition::manage::ENTRY_UNFILLED_CANCEL_NS;
+    let sent = kst(11, 0, 0);
+    let due = sent + ENTRY_UNFILLED_CANCEL_NS;
+
+    let mut lot = Lot::starter_filled();
+    let main = rest_main(&mut lot, sent);
+    let early = clock(&mut lot, due - 1);
+    assert!(cancels(&early).is_empty(), "{:?}", early.outputs);
+    let cancelled = clock(&mut lot, due);
+    assert_eq!(
+        cancels(&cancelled),
+        vec![(main.clone(), CancelReason::EntryUnfilledCancelled)]
+    );
+    // Its answer lost: the order waits for reconciliation, nothing is asked again.
+    let requested = lot.fact(&main, OrderEvent::CancelRequested, due + 1);
+    lot.exec(vec![requested]);
+    let lost = lot.fact(
+        &main,
+        OrderEvent::Unknown {
+            reason: "no answer".to_owned(),
+        },
+        due + 2,
+    );
+    lot.exec(vec![lost]);
+    let quiet = clock(&mut lot, due + 60 * NS);
+    assert!(cancels(&quiet).is_empty(), "{:?}", quiet.outputs);
+
+    // A partial fill: the lot keeps what filled, the remainder is asked.
+    let mut lot = Lot::starter_filled();
+    let main = rest_main(&mut lot, sent);
+    let before = lot.state().qty().raw();
+    lot.fill(&main, "f-main-part", 10, TRIGGER, sent + 3 * NS);
+    let cancelled = clock(&mut lot, due);
+    assert_eq!(
+        cancels(&cancelled),
+        vec![(main, CancelReason::EntryUnfilledCancelled)]
+    );
+    assert_eq!(lot.state().qty(), shares(before + 10));
+
+    // A restart between the send and the clock cancels the same.
+    let mut lot = Lot::starter_filled();
+    let main = rest_main(&mut lot, sent);
+    let snapshot = lot.manage.snapshot().expect("snapshot");
+    lot.manage = ManageRuntime::restore([LazyLock::force(&PACKAGE)], snapshot).expect("restore");
+    let cancelled = clock(&mut lot, due);
+    assert_eq!(
+        cancels(&cancelled),
+        vec![(main, CancelReason::EntryUnfilledCancelled)]
+    );
+
+    // The starter rests under `E`: not a trigger entry, not cancelled.
+    let mut lot = Lot::open();
+    let starter = lot.starter.clone();
+    lot.ack(&starter, kst(10, 0, 1));
+    let resting = clock(&mut lot, kst(10, 5, 0));
+    assert!(cancels(&resting).is_empty(), "{:?}", resting.outputs);
+}
+
 /// The instrument's VI state, as the runner's gates read it.
 fn set_vi(lot: &mut Lot, vi: ViState) {
     lot.gates

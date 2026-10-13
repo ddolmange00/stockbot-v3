@@ -28,6 +28,16 @@
 //! under its VWAP and the reclaim — an `E` at the range high far under the price could never fill
 //! inside the chase cap.
 //!
+//! # A volume the VWAP cannot read ([`VwapUse::Degraded`])
+//!
+//! A US name the realtime socket did not carry from the open takes its session's first minutes
+//! from the REST minute tape (SB-65, lead 46 2026-10-13): prices that trade, but an exchange-only
+//! volume — not the consolidated tape the session VWAP is made of. Under
+//! [`VwapUse::Degraded`] the VWAP is not read for a decision: the opening-range breakout still
+//! fires on prices; a VWAP reclaim does not ([`MomUnknown::VwapDegraded`] while nothing fired),
+//! and without an M3 swing low there is no invalidation line ([`invalidation_with`] answers
+//! `None`) rather than one drawn from a VWAP made up of that volume.
+//!
 //! # The invalidation ([`invalidation`])
 //!
 //! `X` = the latest **confirmed** M3 swing low under `E`, of the session's complete M3 bars up to the
@@ -53,7 +63,7 @@ use crate::indicators::{AtrValue, wilder_atr};
 use crate::structure::swings::{SwingKind, SwingParams, detect_confirmed_swings};
 
 /// Rule version of this module (bump on any change of a rule or a constant).
-pub const MOMENTUM_RULE: &str = "intraday-momentum.2026-10-13.1";
+pub const MOMENTUM_RULE: &str = "intraday-momentum.2026-10-13.2";
 /// One M1 bar's width, ns.
 pub const M1_NS: i64 = 60_000_000_000;
 /// One M3 bucket's width, ns.
@@ -134,6 +144,19 @@ pub enum MomUnknown {
     NoBars,
     /// The slice does not begin at the session's open.
     NotFromOpen,
+    /// Nothing fired, and the VWAP half of the rule cannot be read: the session's volume is
+    /// not the consolidated tape ([`VwapUse::Degraded`]).
+    VwapDegraded,
+}
+
+/// Whether the session VWAP may be read for a decision (module doc, "A volume the VWAP cannot
+/// read").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VwapUse {
+    /// The bars' volume is the session's tape: both triggers, and the VWAP line.
+    Read,
+    /// The bars' volume is not the consolidated tape: the breakout only, no VWAP line.
+    Degraded,
 }
 
 impl MomUnknown {
@@ -142,6 +165,7 @@ impl MomUnknown {
         match self {
             MomUnknown::NoBars => "MOM_NO_BARS",
             MomUnknown::NotFromOpen => "MOM_M1_NOT_FROM_OPEN",
+            MomUnknown::VwapDegraded => "MOM_VWAP_DEGRADED",
         }
     }
 }
@@ -192,6 +216,22 @@ pub fn first_trigger(
     open_ns: i64,
     since_ns: i64,
 ) -> Result<MomDecision, KernelError> {
+    first_trigger_with(bars, open_ns, since_ns, VwapUse::Read)
+}
+
+/// [`first_trigger`] under `vwap_use` (module doc, "A volume the VWAP cannot read"): under
+/// [`VwapUse::Degraded`] only the breakout fires, and nothing fired is
+/// [`MomUnknown::VwapDegraded`].
+///
+/// # Errors
+///
+/// As [`first_trigger`].
+pub fn first_trigger_with(
+    bars: &[Bar],
+    open_ns: i64,
+    since_ns: i64,
+    vwap_use: VwapUse,
+) -> Result<MomDecision, KernelError> {
     check_series(bars)?;
     let Some(first) = bars.first() else {
         return Ok(MomDecision::Unknown(MomUnknown::NoBars));
@@ -225,6 +265,7 @@ pub fn first_trigger(
                 _ => None,
             };
             let reclaim = match (vwap[t - 1], vwap[t], dip_low) {
+                _ if vwap_use == VwapUse::Degraded => false,
                 (Some(vwap_before), Some(vwap_now), Some(low)) => {
                     to_f64(before.close()) <= vwap_before
                         && to_f64(bar.close()) > vwap_now
@@ -256,7 +297,10 @@ pub fn first_trigger(
             _ => None,
         };
     }
-    Ok(MomDecision::NotYet)
+    Ok(match vwap_use {
+        VwapUse::Read => MomDecision::NotYet,
+        VwapUse::Degraded => MomDecision::Unknown(MomUnknown::VwapDegraded),
+    })
 }
 
 /// The session's complete M3 buckets of `bars` (module doc, "M3"): three-minute buckets from
@@ -354,6 +398,22 @@ pub fn invalidation(
     trigger: &MomTrigger,
     params: &SwingParams,
 ) -> Result<Option<MomStop>, KernelError> {
+    invalidation_with(bars, open_ns, trigger, params, VwapUse::Read)
+}
+
+/// [`invalidation`] under `vwap_use` (module doc, "A volume the VWAP cannot read"): under
+/// [`VwapUse::Degraded`] only an M3 swing low is a line — no VWAP line is drawn.
+///
+/// # Errors
+///
+/// As [`invalidation`].
+pub fn invalidation_with(
+    bars: &[Bar],
+    open_ns: i64,
+    trigger: &MomTrigger,
+    params: &SwingParams,
+    vwap_use: VwapUse,
+) -> Result<Option<MomStop>, KernelError> {
     let through = bars
         .get(..=trigger.index)
         .ok_or(KernelError::InvalidParameter {
@@ -374,6 +434,9 @@ pub fn invalidation(
             invalidation: confirmed.swing.price,
             swing_at_ns: m3.get(confirmed.swing.idx).map(Bar::ts_ns),
         }));
+    }
+    if vwap_use == VwapUse::Degraded {
+        return Ok(None);
     }
     let scale = trigger.entry.scale();
     let units = 10_f64.powi(i32::from(scale));
@@ -537,5 +600,71 @@ mod tests {
         let expected = (fired.vwap * 9_970.0 / 10_000.0).floor() as i64;
         assert_eq!(stop.invalidation, p(expected));
         assert!(stop.invalidation.raw() < fired.entry.raw());
+    }
+
+    /// SB-65 (lead 46): under a degraded volume a VWAP reclaim does not fire — nothing fired
+    /// says `MOM_VWAP_DEGRADED` — while the opening-range breakout still does on prices, and
+    /// without an M3 swing low no VWAP line is drawn.
+    #[test]
+    fn a_degraded_volume_fires_the_breakout_only_and_draws_no_vwap_line() {
+        let open = 1_000 * M1_NS;
+        let bar = |minute: i64, low: i64, high: i64, close: i64| {
+            Bar::new(
+                open + minute * M1_NS,
+                Price::new(close, 0).expect("price"),
+                Price::new(high, 0).expect("price"),
+                Price::new(low, 0).expect("price"),
+                Price::new(close, 0).expect("price"),
+                100,
+            )
+            .expect("bar")
+        };
+        // A dip under the VWAP and a reclaim inside the opening range: a reclaim, no breakout.
+        let reclaim = [
+            bar(0, 100, 110, 108),
+            bar(1, 99, 106, 100),
+            bar(2, 100, 107, 106),
+        ];
+        assert!(matches!(
+            first_trigger(&reclaim, open, open).expect("decision"),
+            MomDecision::Fired(MomTrigger {
+                kind: MomEntryKind::VwapReclaim,
+                ..
+            })
+        ));
+        assert_eq!(
+            first_trigger_with(&reclaim, open, open, VwapUse::Degraded).expect("decision"),
+            MomDecision::Unknown(MomUnknown::VwapDegraded)
+        );
+        assert_eq!(MomUnknown::VwapDegraded.code(), "MOM_VWAP_DEGRADED");
+        // The range (high 110) broken after it is final: the breakout fires either way.
+        let breakout = [
+            bar(0, 100, 110, 108),
+            bar(1, 104, 109, 107),
+            bar(2, 104, 109, 108),
+            bar(3, 104, 109, 108),
+            bar(4, 104, 109, 109),
+            bar(5, 105, 109, 109),
+            bar(6, 108, 113, 112),
+        ];
+        let MomDecision::Fired(trigger) =
+            first_trigger_with(&breakout, open, open, VwapUse::Degraded).expect("decision")
+        else {
+            panic!("the breakout fires on prices");
+        };
+        assert_eq!(trigger.kind, MomEntryKind::OrbHigh);
+        let params = SwingParams::default();
+        assert_eq!(
+            invalidation_with(&breakout, open, &trigger, &params, VwapUse::Degraded).expect("line"),
+            None,
+            "no swing low yet, and no VWAP line under a degraded volume"
+        );
+        assert!(matches!(
+            invalidation(&breakout, open, &trigger, &params).expect("line"),
+            Some(MomStop {
+                kind: MomStopKind::VwapBuffer,
+                ..
+            })
+        ));
     }
 }
