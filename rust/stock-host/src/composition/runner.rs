@@ -2621,6 +2621,9 @@ pub struct Runner {
     /// The DAT-24 lake inputs (`runner_inputs.rs`): the KR designation the
     /// A16 and universe gates read, refreshed at every daily probe.
     lake_inputs: LakeInputs,
+    /// The KR investor flows window (`kr_flow.rs`, SB-64): the flow record rows' source,
+    /// refreshed at every daily probe.
+    kr_flow: super::kr_flow::KrFlowBook,
     /// The held instruments' extended-session tape (`extended_tape.rs`, SB-67),
     /// re-read at most every [`EXTENDED_REFRESH_NS`] by
     /// [`Runner::extended_observations`].
@@ -2807,6 +2810,42 @@ fn universe_of<'a>(
 fn local_date_of(market: MarketId, at_ns: i64) -> NaiveDate {
     stock_data::calendar::local_datetime(at_ns, stock_data::calendar::market_tz(market))
         .date_naive()
+}
+
+/// The last `count` sessions of `market` completed by `now_ns`, ascending (`kr_flow.rs`): open days
+/// of `calendar` whose regular session ended at or before the instant, walking back from its
+/// local date; fewer when the calendar cannot place one.
+fn completed_sessions(
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    now_ns: i64,
+    count: usize,
+) -> Vec<NaiveDate> {
+    let mut day = local_date_of(market, now_ns);
+    let ended = |day: NaiveDate| {
+        stock_data::resample::session_interval(Timeframe::D1, calendar, day)
+            .ok()
+            .flatten()
+            .is_some_and(|session| session.end_ns <= now_ns)
+    };
+    let mut out = Vec::with_capacity(count);
+    if !ended(day) {
+        match super::derive_acc::walk(calendar, day, false) {
+            Some(before) => day = before,
+            None => return out,
+        }
+    } else if calendar.is_open_day(day) != Some(true) {
+        return out;
+    }
+    while out.len() < count {
+        out.push(day);
+        match super::derive_acc::walk(calendar, day, false) {
+            Some(before) => day = before,
+            None => break,
+        }
+    }
+    out.reverse();
+    out
 }
 
 /// Common truth's time: the wall instant on both axes (module doc, "The
@@ -4027,6 +4066,7 @@ impl Runner {
             declared_markets: BTreeMap::new(),
             grades,
             lake_inputs,
+            kr_flow: super::kr_flow::KrFlowBook::from_lake(config.lake_root.clone()),
             extended,
             extended_read: None,
             regime_basis,
@@ -6282,6 +6322,21 @@ impl Runner {
         if let Err(error) = self.lake_inputs.refresh(&markets, now.unix_ns) {
             report.refuse("lake_inputs", "LAKE_INPUTS_NOT_READ", error);
         }
+        // The KR investor flows (`kr_flow.rs`, SB-64): the last completed sessions' window,
+        // read again only when its partitions moved (and once an admission grace after).
+        if markets.contains(&MarketId::Kr) {
+            let sessions = completed_sessions(
+                self.composition.boot.calendar(MarketId::Kr),
+                MarketId::Kr,
+                now.unix_ns,
+                super::kr_flow::FLOW_SESSIONS,
+            );
+            if !sessions.is_empty()
+                && let Err(error) = self.kr_flow.refresh(&sessions, now.unix_ns)
+            {
+                report.refuse("kr_flow", "KR_FLOW_NOT_READ", error);
+            }
+        }
         // The anchored VWAPs' disclosure anchors (`derive.rs`, "Confluence"), read after the
         // lake inputs: KR from the DART poll and the admissible snapshot's list, US from the
         // SEC 8-Ks (SB-54).
@@ -7780,6 +7835,16 @@ impl Runner {
         readings.extend(super::sector_index::intraday_readings(
             picked.clone(),
             index_book,
+            now_ns,
+        ));
+        // SB-64: the investor, program and short flows of the newest published session,
+        // weight-0 record rows (`kr_flow.rs`).
+        readings.extend(super::kr_flow::readings(
+            market,
+            instrument,
+            &self.kr_flow,
+            &self.lake_inputs,
+            d1,
             now_ns,
         ));
         // Where the table names the instrument's sector index (approved), the sector rows read
@@ -9991,12 +10056,8 @@ impl Runner {
             .get(instrument)
             .filter(|fact| fact.at.decision_at_ns() <= now_ns)
             .map(|fact| fact.family);
-        let (book, flow) = book_and_flow(
-            &mut *run.quotes,
-            preview_account.market,
-            instrument,
-            now_ns,
-        );
+        let (book, flow) =
+            book_and_flow(&mut *run.quotes, preview_account.market, instrument, now_ns);
         let mut facts = self.facts_with(truth, instrument, scale, family, now_ns, quote, vi);
         facts.broker_band = broker_band;
         facts.score_context.book = book;
