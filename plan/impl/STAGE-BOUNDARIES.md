@@ -1,0 +1,95 @@
+# 단계 경계 (STAGE-BOUNDARIES) — 구조 단순화의 공용 계약
+
+> 소유 = 리드. 세 영역 설계를 서로 맞물리는 곳만 모은다 — 각 영역 안의 상세는 그 설계 문서가 정본이다.
+> 근거: `docs/research/2026-10-14-architecture-simplification.md`(§2-4 다차원, §4-0 실행, §4-1 기능 보존) · 정민님 07:3x '뜰채' · 07:4x '지금 이 구조로, 마지막에 한 번 빌드' · 08:1x 전권 위임.
+> 영역 설계: 판단 층 = de `docs/research/2026-10-14-judgment-layer-design.md` + `…-judgment-preservation-map.md`(wk/de-codemap) · 사유 코드 = 84 `docs/research/2026-10-14-reason-code-registry.md`(wk/84-desk) · 특징 층·리포트 = 8f(`stock_analysis::report::layout` report_layout.v1, 특징 층 설계 문서는 작성 중).
+> 기준 태그: `pre-restructure-20261014` = 96f3731d4.
+
+## 1. crate 와 의존 방향 (한 방향만)
+
+```
+stock-reasons  (의존 없음: serde)          ← 사유 코드 정본(TOML) → Rust Reason + 데스크 사전 JSON
+stock-domain   (기존)
+stock-strategy (기존 + 가드 언어 평가 Lane: 스칼라 폭·열 폭)   ← de 가 바꿈, 8f 는 소비
+stock-position (기존 reducer — 원장·불변식 그대로)
+stock-judge    → domain · strategy · position · reasons          ← 판단 층(표·해석기·규칙 행렬·효과기 출력)
+특징 층        → domain · strategy(Lane) · reasons (위치는 8f 설계에서 확정: stock-data/stock-analysis 안 모듈 또는 새 crate)
+stock-host     → 위 전부 (스케줄러·입출력·영속만)
+```
+- 금지: judge·특징 층이 host·stream 을 import. 단계끼리 서로 import(지금의 plan↔manage 상호 의존 같은 것).
+- 판단 층과 특징 층은 서로 모른다 — 둘 사이는 §3 의 술어 표(이름·타입)로만.
+
+## 2. 단계와 기계 (누가 무엇을 쓰나)
+
+| 단계 | 기계(de §3) | 상태 | 쓰는 자 |
+|---|---|---|---|
+| 발견 | (특징 층 쿼리) | — | 특징 층: 검색식·셋업 = 텐서 위 쿼리 → 발견 사건 |
+| 후보 | `candidate` | Discovered · Observing · ScenarioReady · Closed(이유) | judge |
+| 시나리오 | `scenario` | Own(rev) · Support(depth) · BrkPb · Refused | judge — **시나리오를 쓰는 자는 이 기계 하나**(다른 기계는 결과만 내고 compose 가 개정을 유도) |
+| 진입 | `entry` · `gate` · `arbitration` | Watch…Active / Requested·Sized·Refused·Held / (순서 행렬) | judge — 한 종목 한 틱 한 요청, 등급→점수→진입 키 |
+| 포지션 원장 | `position` | reducer(기존) | stock-position — 변경 없음 |
+| 관리·청산 | `pm` · `zone` · `invalid` · `exit` · `extended` · `ladder` | de §3 | judge → compose → 효과기 하나 → reducer 사건·테이프 링크·사이드카·no-trade |
+
+- **compose(같은 lot 같은 틱)**: 0. 보호 행을 기계를 가로질러 먼저(`deadline_passed` 독립 최상위) · 1. 보호가 있으면 그것만 · 2. 재량 매도 중 최우선 하나 · 3. 손절 상향 = 최댓값(동점 = 구조 행) · 4. 불타기 틱당 하나, 상향 뒤(플레이북 lot 만, 축 매개변수 add_after_raise) · 5. 기록 전부. 같은 틱 매도 순서표 = de §3-1(10행).
+- **보호 관문 사슬 하나**(de 대응표 §I: 7벌 → 20행). stock-execution preflight 는 브로커 직전 독립 안전망으로 **따로 둔다**(이중 방어, 코드 철자만 레지스트리와 맞춤).
+
+## 3. 특징 층 → 판단 층: 술어 표
+
+판단 표의 원자 = (술어 이름, 매개변수 참조). 특징 층이 아래 표의 모든 술어를 공급한다(8f 가 채움 — de 설계 §6·§6-6 목록 기준).
+
+| 열 | 뜻 |
+|---|---|
+| 이름 | 술어 이름(점 없는 식별자, 가드 언어 문법) |
+| 값 타입 | Bool 또는 비교되는 수치 타입(Fixed 열) |
+| TF·창 | 계산 TF·창 길이 |
+| warmup | 필요한 봉 수 — 모자라면 U, 원인 `INPUT_*` 가족 코드(§5) |
+| 지식 시각 | 그 값을 알 수 있는 시각 규칙(이중 시간축: 사건 시각 × 지식 시각) |
+| U 의미 | hold / skip / skip+note (de §4 `unknown` 유도 규칙의 입력) |
+| 제공 | 특징 텐서 열 / 판단 층 내부 상태 / 축 매개변수 능력 술어 |
+
+- 평가: stock-strategy 가드 언어의 **열 폭 Lane**(T/F 비트열 + Fixed 열 + U 원인 희소 맵) 하나만 — 두 번째 평가기 금지.
+- 원자 행렬 `A[개체, 원자]` 는 재생 입력 기록: 개체마다 고른 행의 원자·원인·매개변수 출처만 저장, 전체 행렬은 해시(지문 = 표 해시 + 매개변수 표 해시 + 행렬 해시).
+
+## 4. 판단 결과 → 데스크 (읽기 전용)
+
+- `Decision { row, next, actions, code, truth: { atoms T/F/U + U 원인, params: (이름, 값, 값을 준 좌표) }, table }`.
+- 데스크 문장은 판단 층이 만들지 않는다: `{code, args, detail}` 만(G1) — 한국어는 §5 레지스트리 사전.
+- `JudgeView` = 기계 상태 + 마지막 행 + `waiting_for`(막힌 원자와 원인, 표·원자 행렬에서 기계적으로 유도 — 새 판정 아님)(G13). 저장 = runtime.sqlite `judge_view` 표(세대 26).
+- 기업분석 리포트: 8f `report_layout.v1`(10절 36표, 칸 주소 `<표>.<행>.<열>`, 근거 id 하나에 하나) → 데스크가 그대로 그림(G4·G11·G12 열 포함). 리포트 밖 조회 모델(G6·G7·G15)도 같은 표 형식.
+
+## 5. 사유 코드
+
+- 정본 = `rust/stock-reasons/registry/<owner>.toml`. 식별 = **(소유 기계, 코드)**, 지금 철자 그대로 등록(`legacy`), 동의어는 `family` 로 묶음(철자 안 바꿈), 같은 소유 거울 정의만 삭제. `Reason` = 생성된 표의 u16 색인, match 가 전수여야 하는 곳은 닫힌 enum 생성.
+- 판단 층 새 코드 = `<기계>_<사건>[_<세부>]`, 모름 원인 = `INPUT_*` 가족 × 입력 이름.
+- 데스크 사전·측정 묶음(`measure`)·근거 칸(`evidence` = 술어·특징 이름)이 같은 파일을 읽는다.
+
+## 6. 영속·이전·퇴역
+
+- **live runtime.sqlite = 세대 21** → 설치 = 21→26 사슬(22–25 는 이미 코드에 있음, 26 = `judge_view`). 리허설은 이 사슬 전체를 live 사본으로(세대 올리기 함정: 트리거 재파싱·frozen DDL·golden_migrate 경로 목록).
+- 열린 Shadow lot 4(KR-SHADOW-1, V4 판) → 사이드카 1회 변환 `stock_judge::migrate::from_manage_memory`(옛 바이트 보관, 되돌림 가능) — 리허설에서 pm·exit·ladder 변환 확인.
+- 퇴역 판: S04_SWING_BREAKOUT 1.0.0–1.3.0(V1–V3) — 등록부 상수 목록, 활성화·되돌리기 = PACKAGE_RETIRED 거절, 디렉터리는 그대로(package_set_hash 불변), 옛 기록 읽기 경로는 패키지 적재 없음(de 확인).
+
+## 7. 의도된 동작 변경 (재생 비교에서 차이를 설명하는 목록)
+
+| id | 바뀜 | 근거 |
+|---|---|---|
+| D1 | 존 거부는 터치 먼저 | 정민님 원문 "저항선 닿고 하락" |
+| D2 | 존 기계 시작 = 다리 다 참 ∨ res1 돌파 | 명세 |
+| D3 | 보유 중 개정 = 새 E·새 다리 | 명세 §7-3 |
+| I1 | 손절 > 강한 존 거부 익절(같은 틱) | 보호 우선 |
+| I2 | 실패 돌파 > ⑥ 부분 익절 | 보호 우선 |
+| I3 | 실패 돌파도 일하는 익절을 취소하고 보호 사슬로 | 보호 매도 6곳과 같게 |
+| I4 | 모든 보호 경로 = CA 먼저(Judge::hold 방식) | 틈 제거, 불변식 시험 |
+| K2 | 종가 확인 f64 0.5 % → 정수 50 bp(경계값만) | 정수 회계 |
+| K3 | V1–V3 판 퇴역, 그 판 전용 단 제거 | 정민님 10-06 TP·시간 청산·giveback 폐지 + 미배포 |
+| A1–A11·D4·D6·D8·D9·S7-7·NXT ⑦·US 사다리·한 종목 한 요청·합병 범주 3분할 | (10-14 결정들) | owner-decisions 10-14 절들·6e-lead.md |
+
+재생: 같은 실거래일(같은 lake)을 태그와 새 구조로 각각 → 같은 시각·개체의 결정(주문·손절·불타기·청산·보류 이유)을 행 단위 비교. 이 표로 설명 안 되는 차이 = 기능 손실.
+
+## 8. 마지막 빌드 순서 (중간 빌드 없음)
+
+1. 세 영역 구현 완료 + 각 기능 보존 대응표의 모든 줄 처리(대응 없는 옛 코드 = 남김).
+2. 리드 병합(정적 검사: 배열 길이·구조체 리터럴·경계 위반 import) → 검수(영역별 독립 검토).
+3. Windows 빌드·clippy -D·전체 시험·휠·pytest·데스크 vitest/svelte-check.
+4. 실거래일 재생(태그 vs 새 구조, 행 단위) → 설명 안 되는 차이 0.
+5. KOSDAQ 지수·af 데이터 적재(새 휠) → 리허설(live 사본: 세대 21→26, lot 변환, 부팅 메모리) → 설치 → Shadow·모의 전송.
