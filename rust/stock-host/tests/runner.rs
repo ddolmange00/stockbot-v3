@@ -2492,7 +2492,9 @@ fn an_adverse_filing_or_no_disclosure_list_refuses_the_entry() {
 // ── broker truth at the decision ────────────────────────────────────────────
 
 /// The broker's one answer for the instrument, observed at `observed` and
-/// valid for `validity`, handed to the runtime.
+/// valid for `validity`, handed to the runtime — a second on when it only
+/// repeats the answer execd holds (`repeats_matched_truth`): a renewal waits
+/// for execd's flush.
 fn answer_truth(rig: &mut Rig, observed: i64, validity: i64) {
     let observation = ReconcileObservation {
         observation_id: format!("obs-{observed}"),
@@ -2508,6 +2510,10 @@ fn answer_truth(rig: &mut Rig, observed: i64, validity: i64) {
         .reconcile_execution(observation, time(observed))
         .expect("reconciled");
     rig.pump(observed);
+    rig.execd()
+        .flush_truth_renewals(time(observed + NS))
+        .expect("renewals flushed");
+    rig.pump(observed + NS);
 }
 
 /// The morning up to the trigger with the broker's one answer for the
