@@ -1906,8 +1906,8 @@ async fn send(sink: &mpsc::Sender<TapeBatch>, batch: TapeBatch) -> Result<(), St
 pub enum TapeEvent {
     /// Rows to commit.
     Rows(TapeBatch),
-    /// Health after a cycle.
-    View(TapeView),
+    /// Health after a cycle (boxed: the view is the enum's largest variant by far).
+    View(Box<TapeView>),
     /// VI rows to commit (`crate::vi`, the poll beside the tape).
     Vi(Vec<crate::vi::ViCommitUnit>),
     /// The VI poll's health after a sweep.
@@ -2042,7 +2042,7 @@ async fn run_cycles<A: QuoteApi + Send>(
                 .map_err(|_| StreamError::EventChannelClosed)?;
         }
         events
-            .send(TapeEvent::View(tape.view().clone()))
+            .send(TapeEvent::View(Box::new(tape.view().clone())))
             .await
             .map_err(|_| StreamError::EventChannelClosed)?;
     }
