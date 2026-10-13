@@ -1773,7 +1773,7 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-fn encode_digest(bytes: &[u8]) -> String {
+pub(crate) fn encode_digest(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         out.push_str(&format!("{byte:02x}"));

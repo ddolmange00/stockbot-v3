@@ -111,6 +111,19 @@ class MergedEvents:
     held: list[str] = field(default_factory=list)
 
 
+def regress_policy(
+    regresses: Callable[[Mapping[str, Any], Mapping[str, Any]], bool] | None,
+) -> str | None:
+    """``regresses`` → 커널이 받는 정책 이름(``None`` 또는 ``dart_major_reports.regresses`` 의 ``policy``).
+    임의 콜백은 ``TypeError`` — 커널에 넘기지 않는다."""
+    if regresses is None:
+        return None
+    policy = getattr(regresses, "policy", None)
+    if not isinstance(policy, str):
+        raise TypeError("regresses 는 None 또는 policy 속성이 있는 정책 함수(dart_major_reports.regresses)다")
+    return policy
+
+
 def merge_events(
     existing: Iterable[Mapping[str, Any]],
     incoming: Iterable[Mapping[str, Any]],
@@ -120,12 +133,10 @@ def merge_events(
     """커밋된 행 + 이번 행 → 다음 generation 스냅샷(정렬 = 가용 날짜·식별). 커밋된 행은 그대로 둔다.
 
     ``regresses`` = ``None`` 또는 ``policy`` 속성을 든 정책 함수(``dart_major_reports.regresses``).
+    커밋 경로(읽기·병합·커밋)는 ``stockcore.merge_snapshot_commit(rule="events")`` 가 같은 커널로 한 번에 하고
+    (커밋된 행은 파이썬으로 오지 않는다), 이 함수는 그 동일성 시험의 정답이다(`tests/unit/test_merge_snapshot_commit.py`).
     """
-    policy = None
-    if regresses is not None:
-        policy = getattr(regresses, "policy", None)
-        if not isinstance(policy, str):
-            raise TypeError("regresses 는 None 또는 policy 속성이 있는 정책 함수(dart_major_reports.regresses)다")
+    policy = regress_policy(regresses)
     out = stockcore.events_merge(list(existing), list(incoming), regress=policy)
     return MergedEvents(
         snapshot=out["snapshot"],
@@ -144,4 +155,5 @@ __all__ = [
     "event_row",
     "identity",
     "merge_events",
+    "regress_policy",
 ]

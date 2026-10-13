@@ -64,6 +64,9 @@ def merge_rows(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]):
 
     Rust ``stock_data::rows_merge::immutable`` (``stockcore.immutable_events_merge``, CLEAN-4) — the same
     ``RuntimeError`` on a replay with different content; parity = ``rust/stock-data/tests/golden_rows_merge.rs``.
+    The job's commit path runs the same kernel with the read and the commit in one Rust call
+    (``stockcore.merge_snapshot_commit(rule="immutable_events")``); this stays as its identity oracle
+    (``tests/unit/test_merge_snapshot_commit.py``).
     """
     out = stockcore.immutable_events_merge(existing, incoming)
     return out["snapshot"], out["added"]
@@ -177,27 +180,21 @@ def main(
             )
         for partition, rows in sorted(groups.items()):
             try:
-                current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
-                existing = []
-                revisions = report.source_revisions
-                if current is not None:
-                    outcome = stockcore.lake_read_rows(str(lake_root), DATASET, partition)
-                    if outcome["quarantined"] or outcome["generation"] != current:
-                        raise RuntimeError("quarantined or concurrently changed snapshot")
-                    existing = outcome["rows"]
-                    revisions = sorted(set(revisions + outcome["source_revisions"]))
-                snapshot, added = merge_rows(existing, rows)
-                if added:
-                    result = stockcore.lake_commit_rows(
-                        str(lake_root),
-                        DATASET,
-                        partition,
-                        snapshot,
-                        writer_id="stockbot_io.sec_events",
-                        source_revisions=revisions,
-                        expected_prev=current or 0,
-                    )
-                    current = int(result["generation"])
+                # Read, merge (merge_rows' kernel) and commit in one Rust call: the committed partition never
+                # becomes Python dicts, only the appended rows come back (lead 46 2026-10-13 memory inventory #3).
+                # Lineage = this run's revisions | the committed generation's, sorted.
+                done = stockcore.merge_snapshot_commit(
+                    str(lake_root),
+                    DATASET,
+                    partition,
+                    rows,
+                    report.source_revisions,
+                    rule="immutable_events",
+                    writer_id="stockbot_io.sec_events",
+                )
+                added = done["added"]
+                commit = done["commit"]
+                current = done["base_generation"] if commit is None else int(commit["generation"])
             except (ValueError, RuntimeError, OSError):
                 return emit(EXIT_LAKE, rows, partition, error="SEC lake commit/read failed")
             # Only once the commit is durable, and outside the try: gc cannot fail this run.

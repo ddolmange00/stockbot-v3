@@ -63,14 +63,18 @@ def split_lineage(rows: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]],
 # ── 병합 규칙 ───────────────────────────────────────────────────────────────
 
 
+def event_notes(reobserved: int, revised: list[str]) -> list[str]:
+    notes = []
+    if reobserved:
+        notes.append(f"재관측 {reobserved}건 — 같은 payload, 첫 수신 유지")
+    if revised:
+        notes.append(f"정정 revision {len(revised)}건")
+    return notes
+
+
 def merge_event_rows(existing, rows):
     merged = merge_events(existing, rows)
-    notes = []
-    if merged.reobserved:
-        notes.append(f"재관측 {merged.reobserved}건 — 같은 payload, 첫 수신 유지")
-    if merged.revised:
-        notes.append(f"정정 revision {len(merged.revised)}건")
-    return merged.snapshot, merged.added, notes
+    return merged.snapshot, merged.added, event_notes(merged.reobserved, merged.revised)
 
 
 def merge_relation_rows(existing, rows):
@@ -536,6 +540,18 @@ def commit_partition(
         if done["commit"] is None:
             return outcome
         return _committed(outcome, done["commit"], lake_root, dataset, partition, gc_args, now_ns, label)
+    if dataset == "events":
+        # Read, merge (merge_event_rows' kernel, stock_data::rows_merge::events) and commit in one Rust call;
+        # only the appended rows come back (stockcore.merge_snapshot_commit, lead 46 2026-10-13 memory inventory #3).
+        done = stockcore.merge_snapshot_commit(
+            str(lake_root), dataset, partition, clean, sorted(lineage), rule="events", writer_id=writer_id,
+            write=not dry_run,
+        )  # fmt: skip
+        outcome.added = list(done["added"])
+        outcome.notes = event_notes(int(done["reobserved"]), list(done["revised"]))
+        if done["commit"] is None:
+            return outcome
+        return _committed(outcome, done["commit"], lake_root, dataset, partition, gc_args, now_ns, label)
     current = stockcore.lake_current_generation(str(lake_root), dataset, partition)
     existing: list[dict[str, Any]] = []
     committed_revisions: list[str] = []
@@ -609,6 +625,7 @@ __all__ = [
     "PartitionOutcome",
     "commit_partition",
     "daily_value_id",
+    "event_notes",
     "fundamentals_fact_id",
     "investor_flow_id",
     "lineage_of",
