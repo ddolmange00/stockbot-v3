@@ -150,6 +150,29 @@ pub fn playbook_pm(ir: &crate::ir::NormalizedStrategyIr) -> bool {
             .any(|(id, version)| ir.identity.strategy_id == *id && ir.identity.version == *version)
 }
 
+/// The playbook and trigger timing a support scenario is traded by (TRADING-PIPELINE §7-3: its
+/// coordinates' `SupportRevision` codes, lead 46 2026-10-13); `None` for a pair's own scenario,
+/// and for codes this build does not know (the pair's own then — never a guess).
+pub fn support_of(
+    coordinates: &stock_domain::scenario::ScenarioCoordinates,
+) -> Option<(Playbook, Timing)> {
+    let support = coordinates.support()?;
+    let playbook = Playbook::ALL
+        .into_iter()
+        .find(|playbook| playbook.code() == support.playbook)?;
+    let timing = [
+        Timing::OpenRange,
+        Timing::LineCross,
+        Timing::CloseConfirm,
+        Timing::LimitAtLine,
+        Timing::SignalBar,
+        Timing::AtClose,
+    ]
+    .into_iter()
+    .find(|timing| timing.code() == support.timing)?;
+    Some((playbook, timing))
+}
+
 /// The playbook a `(setup, timing)` pair is traded by (module doc table);
 /// `None` for a pair the catalog does not emit.
 pub fn of_pair(setup: &str, timing: Timing) -> Option<Playbook> {

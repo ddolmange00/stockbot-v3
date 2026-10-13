@@ -19,6 +19,18 @@
 //! | legs (`PULL`, T4 only) | [`pick_legs`] between `X` and `E` (module doc there) |
 //! | expiry | the 5th trading day as V1; `MOM` the anchor's session close |
 //!
+//! **Support scenarios** (TRADING-PIPELINE §7-3, 정민님 §19 ⑥ and lead 46 L2, approved 2026-10-13):
+//! a breakout-family `X` deeper than its breakout structure that the width cap refuses becomes,
+//! at the attach, a pullback to a support band (`SCENARIO_BREAKOUT_TO_SUPPORT`); a pair whose `X`
+//! broke on a D1 close before any entry is revised to the next support band under it
+//! (`SCENARIO_NEXT_SUPPORT`, [`next_support_v2`]). Either way [`support_facts`]: of the support
+//! bands not `BROKEN` whose top lies strictly under the ceiling (the breakout structure's floor, or
+//! the old `X` and the latest close), the strongest — ties: the deeper — whose hard stop fits the
+//! pair's own cap: `E` = its top (down), `X` = its low × (1 − b) (down), `H = X − cushion × ATR`,
+//! traded as `PB-PULL` on `T4` (a limit at `E`), expiring on the queue's 5th trading day from its
+//! own instant. No band: the attach is `STOP_TOO_WIDE` as before, the revision none (the scan's
+//! invalidation closes the candidate).
+//!
 //! `b` = the package's `invalidation_confirm_buffer_bps`. Every price is on
 //! the lane's scale (the ATR's) and the market's tick grid.
 
@@ -507,8 +519,43 @@ fn v2_facts(
     }
     let (stop, cushion) = hard_stop(inputs.market, x, stop_atr, cushion_ppm)?;
     let width = i128::from(entry.raw()) - i128::from(stop.raw());
+    let pair_cap_ppm = cap_ppm;
     let cap_ppm = cap_for(x);
     if width * i128::from(PPM) > i128::from(cap_ppm) * i128::from(entry.raw()) {
+        // §19 ⑥: a breakout-family `X` deeper than its structure is no breakout scenario — the
+        // pullback to a support band under the structure, when one fits (module doc).
+        if let (Some(floor), V2Source::Setup { .. }) = (structure_floor, &inputs.source)
+            && i128::from(x.raw()) < floor
+            && let Ok(floor) = i64::try_from(floor)
+            && floor > 0
+        {
+            let ceiling = Fixed::new(floor, lane).map_err(KernelError::from)?;
+            let support = stock_domain::scenario::SupportRevision {
+                cause: stock_domain::scenario::SupportRevision::BREAKOUT_TO_SUPPORT.to_owned(),
+                playbook: Playbook::Pull.code().to_owned(),
+                timing: Timing::LimitAtLine.code().to_owned(),
+                from_entry: entry,
+                depth: 1,
+            };
+            let made = support_facts(&SupportInputs {
+                inputs,
+                ceiling,
+                cushion_ppm,
+                buffer_bps,
+                cap_ppm: pair_cap_ppm,
+                lane,
+                scenario_id: scenario_id.clone(),
+                expiry_at_ns: queue_expiry(calendar, created_at_ns)?,
+                factory,
+                published_e: lines.published_e,
+                published_x: lines.published_x,
+                detector: lines.detector.clone(),
+                support,
+            })?;
+            if let Some(made) = made {
+                return Ok(made);
+            }
+        }
         return Err(FactoryRefusal::StopTooWide {
             entry,
             hard_stop: stop,
@@ -553,6 +600,7 @@ fn v2_facts(
                     V2Source::Momentum(anchor) => Some(anchor.observed_at_ns),
                     V2Source::Setup { .. } => None,
                 },
+                support: None,
             },
             provenance: SwingProvenance {
                 factory,
@@ -579,6 +627,212 @@ fn v2_facts(
             V2Source::Momentum(anchor) => Some(anchor.atr_source),
             V2Source::Setup { .. } => None,
         },
+    })
+}
+
+/// What [`support_facts`] builds a support scenario from (module doc, "Support scenarios").
+struct SupportInputs<'i> {
+    inputs: &'i V2Inputs,
+    /// Every band's top lies strictly under it.
+    ceiling: Price,
+    cushion_ppm: u32,
+    buffer_bps: u32,
+    /// The pair's own width cap.
+    cap_ppm: u32,
+    lane: u8,
+    scenario_id: String,
+    expiry_at_ns: i64,
+    factory: ScenarioFactory,
+    published_e: Price,
+    published_x: Price,
+    detector: String,
+    support: stock_domain::scenario::SupportRevision,
+}
+
+/// The support scenario of `given` (module doc, "Support scenarios"); `None` without a band that
+/// fits.
+fn support_facts(given: &SupportInputs<'_>) -> Result<Option<PlaybookScenario>, FactoryRefusal> {
+    let inputs = given.inputs;
+    let LevelInput::Bands(bands) = &inputs.levels else {
+        return Ok(None);
+    };
+    let market = inputs.market;
+    let lane = given.lane;
+    struct Pick<'b> {
+        key: (i64, i64),
+        entry: Price,
+        x: Price,
+        stop: Price,
+        cushion: Price,
+        band: &'b LevelBand,
+    }
+    let mut picked: Option<Pick<'_>> = None;
+    for band in bands {
+        if band.state == BandState::Broken || band.lo.raw() <= 0 || band.hi.raw() < band.lo.raw() {
+            continue;
+        }
+        let entry = on_lane_tick(market, band.hi, RoundMode::Down, lane, "band hi")?;
+        if entry.raw() <= 0 || entry.raw() >= given.ceiling.raw() {
+            continue;
+        }
+        let lo = on_lane_tick(market, band.lo, RoundMode::Down, lane, "band lo")?;
+        let x = under_buffer(market, lo, given.buffer_bps, lane)?;
+        if x.raw() <= 0 || x.raw() >= entry.raw() {
+            continue;
+        }
+        let Ok((stop, cushion)) = hard_stop(market, x, inputs.atr_14, given.cushion_ppm) else {
+            continue;
+        };
+        let width = i128::from(entry.raw()) - i128::from(stop.raw());
+        if width * i128::from(PPM) > i128::from(given.cap_ppm) * i128::from(entry.raw()) {
+            continue;
+        }
+        // The strongest; ties: the deeper top.
+        let key = (band.strength, -entry.raw());
+        if picked.as_ref().is_none_or(|held| key > held.key) {
+            picked = Some(Pick {
+                key,
+                entry,
+                x,
+                stop,
+                cushion,
+                band,
+            });
+        }
+    }
+    let Some(Pick {
+        entry,
+        x,
+        stop,
+        cushion,
+        band,
+        ..
+    }) = picked
+    else {
+        return Ok(None);
+    };
+    Ok(Some(PlaybookScenario {
+        scenario: SwingScenario {
+            facts: ScenarioFacts {
+                scenario_id: given.scenario_id.clone(),
+                entry_price: entry,
+                stop_price: Some(stop),
+                target_price: None,
+                expiry_at_ns: given.expiry_at_ns,
+                structure_floor: Some(x),
+                ladder_legs: Vec::new(),
+                anchor_observed_at_ns: None,
+                support: Some(given.support.clone()),
+            },
+            provenance: SwingProvenance {
+                factory: given.factory,
+                breakout_level: given.published_e,
+                breakout_detector: given.detector.clone(),
+                detector_base_low: Some(given.published_x),
+                floor: x,
+                floor_source: FloorSource::SetupInvalidation,
+                support_zone: format!("sup{}:{}", band.k, band.tfs),
+                atr_floor_widened: false,
+                hard_stop_cushion: Some(cushion),
+            },
+        },
+        playbook: Playbook::Pull,
+        variant: Variant::Pull,
+        x_source: XSource::Band { k: band.k },
+        stale_breakout: breakout_is_stale(inputs.last_price, entry)?,
+        entry_unreachable: entry_unreachable(inputs.last_price, entry, inputs.atr_14)?,
+        legs: None,
+        mom_atr_source: None,
+    }))
+}
+
+/// Lead 46 L2 (TRADING-PIPELINE §7-3, decision d): the next support revision of `candidate`'s
+/// setup scenario, whose `X` broke on a completed D1 close before any entry — a support band
+/// strictly under `ceiling` (the old `X` and the latest close), its `E`, `X`, `H` by the module
+/// doc's rule, its queue expiry counted from `revised_at_ns` (the scenario's life, not a holding
+/// time). `from_entry` and `depth` carry the support chain (the first support revision of a pair's
+/// own scenario: its `E`, depth 1). `None` without a band that fits.
+///
+/// # Errors
+///
+/// As [`setup_scenario_v2`] for the package, the calendar and the inputs' scale.
+#[allow(clippy::too_many_arguments)]
+pub fn next_support_v2(
+    ir: &NormalizedStrategyIr,
+    candidate: &CandidateRecord,
+    inputs: &V2Inputs,
+    ceiling: Price,
+    from_entry: Price,
+    depth: u32,
+    revised_at_ns: i64,
+    calendar: &dyn MarketCalendar,
+) -> Result<Option<PlaybookScenario>, FactoryRefusal> {
+    let factory = ScenarioFactory::of(ir)?;
+    if factory != ScenarioFactory::SetupV2 {
+        return Err(FactoryRefusal::UnsupportedFactory { pin: factory.pin() });
+    }
+    let Ok(params) = position_policy_params(ir) else {
+        return Err(FactoryRefusal::NoHardStopCushion);
+    };
+    let model = params
+        .invalidation_model()
+        .ok_or(FactoryRefusal::NoHardStopCushion)?;
+    if calendar.market() != inputs.market {
+        return Err(FactoryRefusal::CalendarMarketMismatch {
+            instrument: inputs.market,
+            calendar: calendar.market(),
+        });
+    }
+    let lane = inputs.atr_14.price_scale();
+    let V2Source::Setup {
+        entry,
+        invalidation,
+        timing,
+        ..
+    } = &inputs.source
+    else {
+        return Err(FactoryRefusal::V2SourceMismatch {
+            reason: "a support revision reads a setup pair",
+        });
+    };
+    let id = candidate.id();
+    let rule = ir
+        .discovery
+        .policy_ref
+        .as_ref()
+        .and_then(DiscoveryRule::of)
+        .ok_or(FactoryRefusal::SetupNotLive {
+            reason: "the package has no setup discovery rule",
+        })?;
+    let (setup, _) = rule
+        .pair_of_scope(id.structural_scope())
+        .ok_or(FactoryRefusal::SetupNotLive {
+            reason: "the scope is no pair of the rule",
+        })?;
+    let cap_ppm = params
+        .stop_width_cap_ppm_for(setup, *timing, inputs.market)
+        .ok_or(FactoryRefusal::NoHardStopCushion)?;
+    let support = stock_domain::scenario::SupportRevision {
+        cause: stock_domain::scenario::SupportRevision::NEXT_SUPPORT.to_owned(),
+        playbook: Playbook::Pull.code().to_owned(),
+        timing: Timing::LimitAtLine.code().to_owned(),
+        from_entry,
+        depth,
+    };
+    support_facts(&SupportInputs {
+        inputs,
+        ceiling,
+        cushion_ppm: model.hard_stop_cushion_atr_ppm(),
+        buffer_bps: model.invalidation_confirm_buffer_bps(),
+        cap_ppm,
+        lane,
+        scenario_id: scenario_id(id),
+        expiry_at_ns: queue_expiry(calendar, revised_at_ns)?,
+        factory,
+        published_e: *entry,
+        published_x: *invalidation,
+        detector: fact_id(setup, *timing),
+        support,
     })
 }
 

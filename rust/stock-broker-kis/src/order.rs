@@ -41,6 +41,23 @@ use crate::tr;
 pub const ORD_DVSN_LIMIT: &str = "00";
 /// `ORD_DVSN` 시장가 (`legacy/Sample01/kis_domstk.py:54`).
 pub const ORD_DVSN_MARKET: &str = "01";
+/// `ORD_DVSN` KRX애프터마켓 지정가 (portal order-cash `ORD_DVSN` `[KRX]`,
+/// 2026-05-07; the after-market, 16:00–20:00 since 2026-09-14, replaced the
+/// 시간외 단일가 `07` and takes no market order).
+pub const ORD_DVSN_AFTER_LIMIT: &str = "41";
+/// `ORD_DVSN` KRX애프터마켓 지정가 IOC.
+pub const ORD_DVSN_AFTER_LIMIT_IOC: &str = "42";
+/// `ORD_DVSN` KRX애프터마켓 지정가 FOK.
+pub const ORD_DVSN_AFTER_LIMIT_FOK: &str = "43";
+/// `ORD_DVSN` KRX애프터마켓 최유리지정가: the closest the after-market has to a
+/// market order — what a protective sell there is sent as.
+pub const ORD_DVSN_AFTER_BEST: &str = "44";
+/// `ORD_DVSN` KRX애프터마켓 최유리 IOC.
+pub const ORD_DVSN_AFTER_BEST_IOC: &str = "45";
+/// `ORD_DVSN` KRX애프터마켓 최유리 FOK.
+pub const ORD_DVSN_AFTER_BEST_FOK: &str = "46";
+/// `ORD_DVSN` KRX애프터마켓 최우선지정가.
+pub const ORD_DVSN_AFTER_PRIORITY: &str = "47";
 /// `ORD_UNPR` of a market order (`domestic_stock_functions.py:4057`).
 pub const MARKET_ORD_UNPR: &str = "0";
 /// `EXCG_ID_DVSN_CD`: KRX (`order_cash.py:62`).
@@ -92,6 +109,11 @@ pub enum OrderPrice {
     },
     /// 시장가.
     Market,
+    /// KRX 애프터마켓 최유리지정가 ([`ORD_DVSN_AFTER_BEST`]) with `ORD_UNPR`
+    /// `"0"`, as for the regular session's 최유리지정가 `03` — `[U]`: the spec
+    /// does not state the after-market's `ORD_UNPR`; the first paper check
+    /// settles whether the paper venue takes it at all.
+    AfterMarketBest,
 }
 
 impl OrderPrice {
@@ -99,6 +121,7 @@ impl OrderPrice {
         match self {
             OrderPrice::Limit { .. } => ORD_DVSN_LIMIT,
             OrderPrice::Market => ORD_DVSN_MARKET,
+            OrderPrice::AfterMarketBest => ORD_DVSN_AFTER_BEST,
         }
     }
 
@@ -109,7 +132,7 @@ impl OrderPrice {
                 reason: "a limit price must be positive".to_string(),
             }),
             OrderPrice::Limit { won } => Ok(won.to_string()),
-            OrderPrice::Market => Ok(MARKET_ORD_UNPR.to_string()),
+            OrderPrice::Market | OrderPrice::AfterMarketBest => Ok(MARKET_ORD_UNPR.to_string()),
         }
     }
 }
@@ -606,6 +629,27 @@ mod tests {
         assert_eq!(
             request.body(),
             r#"{"CANO":"50123456","ACNT_PRDT_CD":"01","PDNO":"005930","ORD_DVSN":"01","ORD_QTY":"1","ORD_UNPR":"0","EXCG_ID_DVSN_CD":"KRX","SLL_TYPE":"01","CNDT_PRIC":""}"#
+        );
+    }
+
+    /// 정민님 결정 ⑦: a protective sell in the KRX after-market is its
+    /// 최유리지정가 `44`, price `"0"`, still on KRX.
+    #[test]
+    fn an_after_market_sell_is_its_best_limit_code_44() {
+        let request = cash_order_request(
+            &account(),
+            &CashOrder {
+                pdno: samsung(),
+                side: OrderSide::Sell,
+                qty: 2,
+                price: OrderPrice::AfterMarketBest,
+            },
+        )
+        .expect("request");
+        assert_eq!(request.tr_id(), "VTTC0011U");
+        assert_eq!(
+            request.body(),
+            r#"{"CANO":"50123456","ACNT_PRDT_CD":"01","PDNO":"005930","ORD_DVSN":"44","ORD_QTY":"2","ORD_UNPR":"0","EXCG_ID_DVSN_CD":"KRX","SLL_TYPE":"01","CNDT_PRIC":""}"#
         );
     }
 

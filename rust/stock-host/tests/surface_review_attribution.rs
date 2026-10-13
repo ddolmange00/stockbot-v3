@@ -312,6 +312,7 @@ fn order(
         fee_budget: money(FEE),
         decision: decision(&format!("d-{seq}")),
         price_band: None,
+        session: Default::default(),
     };
     let id = world.submit(plan).unwrap();
     world.pump();

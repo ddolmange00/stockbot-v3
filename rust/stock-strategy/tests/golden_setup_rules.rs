@@ -394,6 +394,42 @@ fn d3_and_c5_are_rule_3s() {
 
 // --------------------------------------------------------------- the scopes
 
+/// The intraday scopes (B v1, lead 46 2026-10-13): `M15_SETUP_<SETUP>_<Tn>` for a rule's `T2`
+/// and `T4` pairs only, owned by the rule and read back to the pair; a `T3`/`T5`/`T6` pair has
+/// none, and a daily scope is not an intraday one.
+#[test]
+fn intraday_scopes_are_the_t2_t4_pairs_only() {
+    use stock_strategy::registry::policy::{M15_SETUP_SCOPE_PREFIX, M15_SETUP_TIMINGS};
+    assert_eq!(M15_SETUP_SCOPE_PREFIX, "M15_SETUP_");
+    let mut seen = 0;
+    for rule in setup_rules() {
+        for &(setup, timing) in rule.pairs() {
+            let intraday = rule.m15_scope_of((setup, timing));
+            if !M15_SETUP_TIMINGS.contains(&timing) {
+                assert_eq!(intraday, None, "{setup} {timing:?}");
+                continue;
+            }
+            seen += 1;
+            let scope = intraday.expect("a T2/T4 pair has an intraday scope");
+            assert_eq!(scope, format!("M15_SETUP_{setup}_{}", timing.short()));
+            assert!(DiscoveryRule::is_m15_scope(&scope));
+            assert!(!DiscoveryRule::is_m15_scope(
+                &rule.scope_of((setup, timing)).expect("a daily scope")
+            ));
+            assert_eq!(rule.pair_of_scope(&scope), Some((setup, timing)));
+            assert!(rule.owns_scope(&scope), "{scope}");
+        }
+    }
+    assert!(seen > 0, "the setup rules hold T2/T4 pairs");
+    // A T3 pair's would-be intraday scope reads back to nothing.
+    for rule in setup_rules() {
+        if let Some(&(setup, timing)) = rule.pairs().iter().find(|(_, t)| *t == T3) {
+            let scope = format!("M15_SETUP_{setup}_{}", timing.short());
+            assert_eq!(rule.pair_of_scope(&scope), None, "{scope}");
+        }
+    }
+}
+
 /// Every pair's scope is `D1_SETUP_<SETUP>_<Tn>` — its fact id upper-cased
 /// behind the prefix — and maps back to that pair under its own rule only, or
 /// under the other generation of its rule's family (V1 / V2, decision c) when

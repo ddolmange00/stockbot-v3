@@ -39,7 +39,8 @@
 //! months covering the last [`FEATURE_HISTORY_DAYS`] days, the poll's years
 //! covering [`POLL_HISTORY_DAYS`], the macro schedule's receipt years. Only
 //! the features a consumer reads are kept ([`STATUS_FIELDS`],
-//! [`SCREEN_TAGS`], [`SELECT_FIELDS`]); everything older than the history
+//! [`SCREEN_TAGS`], [`SELECT_FIELDS`], the KR flow sets' [`FLOW_FEATURES`] —
+//! SB-64, `kr_flow.rs`); everything older than the history
 //! window is dropped.
 //!
 //! # Scan setup facts
@@ -195,6 +196,16 @@ pub const SELECT_FIELDS: [&str; 6] = [
     "d3f_hit",
     "dd756",
     "op_profit_pos",
+];
+
+/// The KR flow feature sets (SB-64, `kr_flow.rs`): the program trading and the short sales.
+pub const FLOW_SETS: [&str; 2] = ["kr_pgm_stk", "kr_ssts"];
+/// Their features the runner keeps (`kr_flow.rs`, "The rows").
+pub const FLOW_FEATURES: [&str; 4] = [
+    super::kr_flow::PROGRAM_NET_VALUE_FEATURE,
+    super::kr_flow::PROGRAM_TRADED_VALUE_FEATURE,
+    super::kr_flow::SHORT_QTY_FEATURE,
+    super::kr_flow::SHORT_VOLUME_FEATURE,
 ];
 
 /// `scrin_select__<field>`.
@@ -621,6 +632,7 @@ impl LakeInputs {
         if market == MarketId::Kr {
             sets.insert(STATUS_SET);
             sets.insert(SET_SELECT);
+            sets.extend(FLOW_SETS);
         }
         let wanted: BTreeSet<String> = SCREEN_TAGS
             .iter()
@@ -635,6 +647,12 @@ impl LakeInputs {
             .chain(
                 (market == MarketId::Kr)
                     .then(|| SELECT_FIELDS.iter().map(|field| select_feature(field)))
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(
+                (market == MarketId::Kr)
+                    .then(|| FLOW_FEATURES.iter().map(|feature| (*feature).to_owned()))
                     .into_iter()
                     .flatten(),
             )
@@ -980,6 +998,53 @@ impl LakeInputs {
         } else {
             Err(problems.join("; "))
         }
+    }
+
+    /// The newest observation of `feature` (one of [`FLOW_FEATURES`]) of the KR `ticker`
+    /// knowable at `at_ns` — `(value, ts_ns)` — or why not, `(code, words)`: no features lake
+    /// (`FEATURES_NO_LAKE`), a ticker the master does not resolve (`SYMBOL_UNRESOLVED`), no row
+    /// knowable in the history window (`FEATURE_NOT_KNOWABLE`), the newest one `MISSING`
+    /// (`FEATURE_MISSING`). SB-64, `kr_flow.rs`.
+    pub fn kr_feature(
+        &self,
+        ticker: &str,
+        feature: &str,
+        at_ns: i64,
+    ) -> std::result::Result<(f64, i64), (&'static str, String)> {
+        if self.features.is_none() {
+            return Err(("FEATURES_NO_LAKE", "no features lake named".to_owned()));
+        }
+        let Some(id) = self.master_id(MarketId::Kr, ticker, at_ns) else {
+            return Err((
+                "SYMBOL_UNRESOLVED",
+                format!("the KR symbol master does not resolve {ticker}"),
+            ));
+        };
+        let newest = self
+            .markets
+            .get(MarketId::Kr.code())
+            .and_then(|held| held.features.get(&id))
+            .and_then(|features| features.get(feature))
+            .and_then(|list| {
+                list.iter()
+                    .filter(|o| o.knowable_ns <= at_ns)
+                    .max_by_key(|o| (o.ts_ns, o.knowable_ns))
+            });
+        let Some(newest) = newest else {
+            return Err((
+                "FEATURE_NOT_KNOWABLE",
+                format!(
+                    "no row of {ticker} knowable at {at_ns} in the last {FEATURE_HISTORY_DAYS} days"
+                ),
+            ));
+        };
+        newest.value.map(|value| (value, newest.ts_ns)).ok_or((
+            "FEATURE_MISSING",
+            format!(
+                "the row of {ticker} at {} states MISSING (the producer could not decide)",
+                newest.ts_ns
+            ),
+        ))
     }
 
     /// The master id of `ticker` in `market` at `at_ns` (module doc,

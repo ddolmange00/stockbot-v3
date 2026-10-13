@@ -1552,6 +1552,7 @@ fn same_facts(stored: &ScenarioEnvelope, facts: &ScenarioFacts) -> bool {
         && coordinates.target() == facts.target_price
         && coordinates.expiry_at_ns() == facts.expiry_at_ns
         && coordinates.structure_floor() == facts.structure_floor
+        && coordinates.support() == facts.support.as_ref()
 }
 
 // ── planning ─────────────────────────────────────────────────────────────────
@@ -2798,6 +2799,9 @@ fn setup_slot(
             ),
         )
     })?;
+    // TRADING-PIPELINE §7-3: a support scenario fires by its own timing (a pullback limit at E).
+    let timing = stock_strategy::playbook::support_of(scenario.coordinates())
+        .map_or(timing, |(_, timing)| timing);
     if identifier == SETUP_NEEDS_RVOL {
         return Ok(InputSlot {
             value: Some(Value::Bool(setup_entry::needs_rvol(timing))),
@@ -2857,8 +2861,12 @@ fn setup_slot(
         let Some(verdict) = playbook_verdict(
             package,
             &rule,
-            setup,
-            timing,
+            (
+                setup,
+                timing,
+                stock_strategy::playbook::support_of(scenario.coordinates())
+                    .map(|(playbook, _)| playbook),
+            ),
             record.created().occurred_at_ns(),
             &kernel_scenario,
             trigger_lane,
@@ -3090,8 +3098,7 @@ pub fn after_breakout(
 fn playbook_verdict(
     package: &Package,
     rule: &DiscoveryRule,
-    setup: &'static str,
-    timing: Timing,
+    (setup, timing, support): (&'static str, Timing, Option<Playbook>),
     detected_at_ns: i64,
     scenario: &setup_entry::Scenario,
     price: &[Bar],
@@ -3100,14 +3107,18 @@ fn playbook_verdict(
     context: &Context<'_>,
 ) -> Result<Option<playbook_entry::Verdict>, PlanFailure> {
     let kernel = |error| refused("PLAYBOOK_ENTRY_REFUSED", error);
-    let entry_rule = match stock_strategy::playbook::of_pair(setup, timing) {
+    // TRADING-PIPELINE §7-3: a support scenario fires by its own playbook (a PB-PULL limit at its
+    // E), never the pair's — and is no breakout to confirm.
+    let playbook = support.or_else(|| stock_strategy::playbook::of_pair(setup, timing));
+    let entry_rule = match playbook {
         Some(Playbook::Pull) if timing == Timing::LimitAtLine => playbook_entry::Rule::PullLimit,
         Some(Playbook::Pull) => playbook_entry::Rule::PullReclaim,
         // STR-32 §2 PB-BRK-PB: once a D1 close confirmed the breakout, the pair
         // waits for its first pullback and the M5 reclaim instead of chasing
         // the run ([`after_breakout`], from the detection instant).
         Some(Playbook::Brk | Playbook::BrkPb)
-            if after_breakout(setup, timing, scenario.entry, detected_at_ns, d1) =>
+            if support.is_none()
+                && after_breakout(setup, timing, scenario.entry, detected_at_ns, d1) =>
         {
             playbook_entry::Rule::BrkPb
         }
@@ -3210,6 +3221,8 @@ fn hold_of(
     let Some((setup, timing)) = rule.pair_of_scope(record.id().structural_scope()) else {
         return Ok(None);
     };
+    let timing = stock_strategy::playbook::support_of(scenario.coordinates())
+        .map_or(timing, |(_, timing)| timing);
     if timing != Timing::LimitAtLine {
         return Ok(None);
     }
@@ -4036,6 +4049,7 @@ mod tests {
             fee_budget: Money::new(500, 0).expect("money"),
             decision,
             price_band: None,
+            session: Default::default(),
         }
     }
 

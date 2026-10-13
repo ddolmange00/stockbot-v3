@@ -260,6 +260,7 @@ fn plan(
         fee_budget: money(FEE_BUDGET),
         decision: decision(intent_id),
         price_band: None,
+        session: Default::default(),
     }
 }
 
@@ -1011,6 +1012,7 @@ fn protective_exit(
         fee_budget: money(FEE_BUDGET),
         decision: decision(intent_id),
         price_band: None,
+        session: Default::default(),
     }
 }
 
@@ -2241,6 +2243,7 @@ fn us_plan(
         fee_budget: Money::new(1_000, 2).unwrap(),
         decision: decision(intent_id),
         price_band: None,
+        session: Default::default(),
     }
 }
 

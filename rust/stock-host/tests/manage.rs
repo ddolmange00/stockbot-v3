@@ -57,7 +57,11 @@ use stock_execution::corporate::ShareAction;
 use stock_execution::{
     AccountKey, IntentId, LotId, OrderEvent, StrategyId, StrategyIntent, TimeInForce,
 };
+use stock_host::composition::extended_tape::{
+    ExtendedObservation, KRX_AFTER, NXT_AFTER, NXT_NOT_COLLECTED,
+};
 use stock_host::composition::manage::DisclosureExit;
+use stock_host::composition::manage::ExtendedMark;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
     ForecastContext, HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch,
@@ -69,6 +73,7 @@ use stock_host::composition::manage::{
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::{BarStore, TruthView};
+use stock_host::execution::extended_hours;
 use stock_host::execution::share_actions::{KnownAction, ShareActions, UnresolvedAction};
 use stock_host::execution::{BrokerTruthStamp, ExecutionPlan, LotActionOutcome};
 use stock_position::policies::focus::{FocusEvent, LevelKind};
@@ -651,6 +656,7 @@ impl Harness {
             fee_budget: Money::new(0, self.venue.scale).expect("money"),
             decision,
             price_band: None,
+            session: Default::default(),
         };
         self.links.extend([
             cand_link,
@@ -1086,6 +1092,61 @@ impl Harness {
                 pit(at),
             )
             .expect("on_mark");
+        self.absorb(&batch);
+        batch
+    }
+
+    /// The lot's instrument in the KRX after-market at `at`, its cumulative
+    /// low `low` (a minute before), and the broker's window when `window`.
+    fn extended(&mut self, at: i64, low: i64, window: bool) -> ManageBatch {
+        self.extended_as(KRX_AFTER, None, at, low, window)
+    }
+
+    fn extended_as(
+        &mut self,
+        kind: &'static str,
+        cause: Option<&'static str>,
+        at: i64,
+        low: i64,
+        window: bool,
+    ) -> ManageBatch {
+        self.refresh(at);
+        let date = stock_data::calendar::local_datetime(
+            at,
+            stock_data::calendar::market_tz(self.venue.market),
+        )
+        .date_naive();
+        let observation = ExtendedObservation {
+            session_kind: kind,
+            session_date: date,
+            ext_low: cause.is_none().then(|| self.px(low)),
+            ext_low_ns: cause.is_none().then_some(at - 60 * NS),
+            ext_last: cause.is_none().then(|| self.px(low)),
+            ext_volume: 100,
+            ext_minutes: 1,
+            ext_generation: Some(1),
+            ext_cause: cause,
+        };
+        let window = if window {
+            extended_hours::window_at(&self.calendar, at)
+        } else {
+            None
+        };
+        let batch = self
+            .manage
+            .on_extended(
+                &ExtendedMark {
+                    market: self.venue.market,
+                    instrument: INSTRUMENT,
+                    observation,
+                    window,
+                },
+                &self.calendar,
+                &self.gates,
+                &mut self.seq,
+                pit(at),
+            )
+            .expect("on_extended");
         self.absorb(&batch);
         batch
     }
@@ -2176,6 +2237,69 @@ fn a_breach_the_lattice_cannot_read_falls_back_to_one_protective_exit() {
         "the fallback fires once"
     );
     h.assert_tape();
+}
+
+// ── 12½. 정민님 결정 ⑦: the extended sessions ───────────────────────────────
+
+/// The after-market's cumulative low within `stop − 0.3·ATR` (stop 1,400,
+/// ATR 30: 1,391) decides nothing; under it, with the broker's window open,
+/// the whole lot's protective sell goes out for the KRX after-market
+/// (`AFTER_H_BREACH`), the regular stop untouched.
+#[test]
+fn an_after_hours_breach_sells_in_the_after_market() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "16:30:00");
+    let inside = h.extended(at, 1_391, true);
+    assert!(plans(&inside).is_empty() && held(&inside).is_empty());
+    assert_eq!(h.state(&lot).protection_due_ns(), None);
+
+    let breach = h.extended(at + 60 * NS, 1_390, true);
+    let (cause, plan) = only_plan(&breach);
+    assert_eq!(cause, Cause::AfterHoursBreach);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert_eq!(plan.session, stock_execution::OrderSession::KrxAfterMarket);
+    assert_eq!(h.state(&lot).exit_outstanding_raw(), 100);
+    assert_eq!(h.state(&lot).stop().map(|stop| stop.raw()), Some(1_400));
+    // Working: the next minute sends nothing more.
+    let again = h.extended(at + 120 * NS, 1_380, true);
+    assert!(plans(&again).is_empty());
+    h.assert_tape();
+}
+
+/// Without a broker window for the session the breach is held
+/// `EXT_SESSION_ORDER_UNSUPPORTED` and arms the protection deadline (the next
+/// window or the regular open answers it); an NXT session is held
+/// `NXT_NOT_SUPPORTED` and decides nothing else.
+#[test]
+fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_waits() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "16:30:00");
+    let nxt = h.extended_as(NXT_AFTER, Some(NXT_NOT_COLLECTED), at, 0, true);
+    assert!(plans(&nxt).is_empty());
+    assert_eq!(
+        held(&nxt),
+        vec![(
+            lot.position_id.clone(),
+            Cause::AfterHoursBreach,
+            HoldReason::NxtNotSupported
+        )]
+    );
+    assert_eq!(h.state(&lot).protection_due_ns(), None);
+
+    let closed = h.extended(at + 60 * NS, 1_390, false);
+    assert!(plans(&closed).is_empty());
+    assert_eq!(
+        held(&closed),
+        vec![(
+            lot.position_id.clone(),
+            Cause::AfterHoursBreach,
+            HoldReason::ExtSessionOrderUnsupported
+        )]
+    );
+    assert!(
+        h.state(&lot).protection_due_ns().is_some(),
+        "the breach armed it"
+    );
 }
 
 // ── 13. human protection ────────────────────────────────────────────────────

@@ -144,7 +144,14 @@ fn a_class_record_is_validated_like_any_alias() {
         }
     );
     assert!(Alias::from_wire(RecordKind::Class, "KRX", "ETF").is_err());
-    assert!(Alias::from_wire(RecordKind::Class, CLASS_NAMESPACE, "REIT").is_err());
+    // REIT is a class since c8157ba84 (record marks RT/IF/DR/FS/MF); a word that is none is refused.
+    assert!(
+        Alias::from_wire(RecordKind::Class, CLASS_NAMESPACE, "REIT").expect("a class")
+            == Alias::Class {
+                class: InstrumentClass::Reit
+            }
+    );
+    assert!(Alias::from_wire(RecordKind::Class, CLASS_NAMESPACE, "WARRANT").is_err());
     assert!(Alias::from_wire(RecordKind::Class, CLASS_NAMESPACE, " ETF").is_err());
 }
 

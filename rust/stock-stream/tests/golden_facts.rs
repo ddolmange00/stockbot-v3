@@ -190,8 +190,9 @@ fn a_bar_fact_carries_the_ingest_clock_it_was_given() {
 /// written under the old blanket `DEGRADED` and one written `HEALTHY` under
 /// the new rule are the same fact when their values are the same — the reader
 /// takes the quality the values earn (`stock_data::volume_basis::
-/// effective_bar_quality`). A row without a trusted turnover is `DEGRADED`
-/// whatever its label; the websocket's (`kis-ws`) and KR's labels stand.
+/// effective_bar_quality`): the prices' quality, `DEGRADED` only for a turnover
+/// that contradicts the bar, an absent one being the traded value's gap; either
+/// way no turnover is read. The websocket's (`kis-ws`) and KR's labels stand.
 #[test]
 fn a_us_rest_minute_is_read_at_the_quality_its_values_earn() {
     let row = |market: &str, source: &str, quality: &str, turnover: Option<i64>| BarRow {
@@ -234,17 +235,18 @@ fn a_us_rest_minute_is_read_at_the_quality_its_values_earn() {
         read(&row("US", "kis_overseas_minute", "DEGRADED", valid)).quality,
         Quality::Healthy
     );
+    // The prices and the traded value apart (lead 46 2026-10-13): an absent turnover is the
+    // traded value's gap, not the prices' — HEALTHY, no turnover read; one that contradicts the
+    // bar (average 2,600.0 above its high) is DEGRADED and not read either.
     for label in ["DEGRADED", "HEALTHY"] {
-        assert_eq!(
-            read(&row("US", "kis-rest", label, None)).quality,
-            Quality::Degraded
-        );
-        // Average 2,600.0 is above the bar's high.
-        assert_eq!(
-            read(&row("US", "kis-rest", label, Some(260_000_000))).quality,
-            Quality::Degraded
-        );
+        let absent = read(&row("US", "kis-rest", label, None));
+        assert_eq!(absent.quality, Quality::Healthy);
+        assert!(!absent.values.contains_key("turnover"));
+        let contradicting = read(&row("US", "kis-rest", label, Some(260_000_000)));
+        assert_eq!(contradicting.quality, Quality::Degraded);
+        assert!(!contradicting.values.contains_key("turnover"));
     }
+    assert!(new.values.contains_key("turnover"), "an agreeing turnover is read");
     // A DEGRADED S1 bar is the stream aggregator's outage mark: kept.
     assert_eq!(
         read(&row("US", SOURCE_ID, "DEGRADED", valid)).quality,

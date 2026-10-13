@@ -234,20 +234,19 @@ def main(argv: list[str] | None = None) -> int:
                 basis.copy_partition(lake_root, target, dataset, partition)
             try:
                 current = basis.current_generation(target, dataset, partition)
-                snapshot = ingest_bars.snapshot_for_commit(
+                # One Rust call: the day partition never becomes Python dicts (ingest_bars.commit_snapshot).
+                snapshot = ingest_bars.commit_snapshot(
                     target, MARKET, TIMEFRAME, day, rows,
                     [f"{ingest_bars.ID_SCHEME_MARKER_PREFIX}{ingest_bars.ID_SCHEME_RAW}"], current,
-                    id_scheme=ingest_bars.ID_SCHEME_RAW, extra_markers=markers, extended=extended,
+                    id_scheme=ingest_bars.ID_SCHEME_RAW, writer_id=WRITER_ID, extra_markers=markers,
+                    extended=extended,
                 )  # fmt: skip
-                if snapshot.expected_prev is None:
+                if snapshot.commit is None:
                     results.append(
                         {"day": day, "extended": extended, "committed": False, "why": "nothing new"}
                     )
                     continue
-                summary = stockcore.lake_commit_bars(
-                    str(target), MARKET, TIMEFRAME, day, snapshot.rows, writer_id=WRITER_ID,
-                    source_revisions=snapshot.source_revisions, expected_prev=snapshot.expected_prev, extended=extended,
-                )  # fmt: skip
+                summary = snapshot.commit
             except (ValueError, RuntimeError) as exc:
                 results.append(
                     {"day": day, "extended": extended, "committed": False, "error": str(exc)}

@@ -116,6 +116,16 @@ impl<'a> Display<'a> {
             .and_then(Value::as_object)
     }
 
+    /// The planner's capital base the runner published for `account_id`
+    /// (`runtime_valuation` ACCOUNT `capital_base`, lead 46 2026-10-13):
+    /// `{value, scale, basis, marked, at_cost, marks}`; `None` when the
+    /// runner published none (an older runner, or no valuation yet).
+    pub fn capital_base(&self, account_id: &str) -> Option<&'a Value> {
+        self.valuation("ACCOUNT", account_id)?
+            .get("capital_base")
+            .filter(|doc| doc.is_object())
+    }
+
     fn mark_doc(&self, instrument: &str) -> Option<&'a MarkDoc> {
         self.facts?.marks.get(instrument)
     }

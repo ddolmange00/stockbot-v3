@@ -684,6 +684,18 @@ ALTER TABLE runtime_heartbeat_migrated RENAME TO runtime_heartbeat;
 /// [`RUNTIME_CANDIDATE_LOT_CLOSED_21_TO_22`] is how a file leaves it.
 const LIFECYCLE_9: &str = include_str!("../../migrations/frozen/lifecycle_9.sql");
 
+/// `migrations/lifecycle.sql` **as generations 22 to 24 had it**, byte for byte
+/// (`migrations/frozen/lifecycle_22.sql`). The 21 → 22 step re-creates the lifecycle objects its
+/// rebuild dropped from this copy: generation 25 moves `candidate_record_document_history_is_kept`
+/// out of the live file (`candidate_scenario_history.sql`), so the live constant would land a
+/// generation-21 file on generation 22 without it.
+const LIFECYCLE_22: &str = include_str!("../../migrations/frozen/lifecycle_22.sql");
+
+/// Generation 25's first step (c2, lead 46 2026-10-13): generation 9's rule refusing every change
+/// of a set scenario goes; [`super::CANDIDATE_SCENARIO_HISTORY_DDL`] creates its successor.
+const RUNTIME_CANDIDATE_SCENARIO_RULE_24_TO_25: &str =
+    "DROP TRIGGER IF EXISTS candidate_record_document_history_is_kept;\n";
+
 /// `candidate_record.terminal_reason` admits `LOT_CLOSED` (generation 22,
 /// review C X1): a candidate whose position was entered and has closed is
 /// closed for it, so its pair can be discovered again and its package version
@@ -927,7 +939,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         to: 22,
         steps: &[
             RUNTIME_CANDIDATE_LOT_CLOSED_21_TO_22,
-            super::LIFECYCLE_DDL,
+            LIFECYCLE_22,
             super::CANDIDATE_TAG_DDL,
             super::CANDIDATE_SUPERSESSION_DDL,
         ],
@@ -945,6 +957,18 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         from: 23,
         to: 24,
         steps: &[super::KILL_SCOPES_DDL],
+    },
+    // A trigger replaced (the 24 → 25 step drops it, the DDL creates its successor; no table
+    // rebuild, no RENAME) and an append-only table added,
+    // empty: a set scenario may change to its next revision of the same scenario, the replaced
+    // revision kept (c2, lead 46 2026-10-13).
+    Migration {
+        from: 24,
+        to: 25,
+        steps: &[
+            RUNTIME_CANDIDATE_SCENARIO_RULE_24_TO_25,
+            super::CANDIDATE_SCENARIO_HISTORY_DDL,
+        ],
     },
 ];
 

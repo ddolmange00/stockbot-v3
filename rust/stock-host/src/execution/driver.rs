@@ -1410,8 +1410,35 @@ impl ExecdDriver {
             }
             self.restored = true;
         }
+        // The after-market lane's instruments (정민님 결정 ⑦): what each
+        // market's venues book — a Shadow or a paper account's orders and
+        // positions — and what the runner holds (`OPEN_POSITION`, tier HELD).
+        let mut held: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
+        for venue in &self.venues.venues {
+            held.entry(venue.adapter.market().code())
+                .or_default()
+                .extend(venue.adapter.booked_pairs().into_iter().map(|(_, i)| i));
+        }
+        for slot in &self.papers {
+            held.entry(slot.venue.market().code())
+                .or_default()
+                .extend(slot.venue.booked_pairs().into_iter().map(|(_, i)| i));
+        }
+        for ((account, instrument), tier) in &self.demand_tiers {
+            if *tier == ReconcileTier::Held
+                && let Some(market) = self.market_of(account)
+            {
+                held.entry(market.code())
+                    .or_default()
+                    .insert(instrument.clone());
+            }
+        }
         for venue in &mut self.venues.venues {
             venue.adapter.note_instant(now.unix_ns);
+            venue.feed.set_extended_instruments(
+                held.remove(venue.adapter.market().code())
+                    .unwrap_or_default(),
+            );
             let advance = venue.feed.advance(&mut venue.adapter, now)?;
             report.feed.absorb(advance);
         }

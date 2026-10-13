@@ -97,8 +97,11 @@ pub const KIS_WS_SUBSCRIPTION_CAP_DEFAULT: usize = 40;
 /// [`DemandReason::StarterEntry`] at rank 4 (`ENTRY_NEAR_CANDIDATE` and
 /// `ON_DEMAND_UI` move to 5 and 6) for the same reason: [`Allocator::restore`]
 /// refuses a v4 snapshot, and a restarted caller allocates afresh — the
-/// demands of its first cycle say again what is wanted.
-pub const SNAPSHOT_VERSION: u16 = 5;
+/// demands of its first cycle say again what is wanted. `6` appends
+/// [`DemandReason::SetupWatch`] at rank 7 (B v1, lead 46 2026-10-13): the earlier ranks keep
+/// their numbers, but a v5 reader would refuse a rank-7 cooldown, so the version says which set
+/// of reasons a snapshot was written under.
+pub const SNAPSHOT_VERSION: u16 = 6;
 
 feed_enum! {
     /// Why something wants an instrument streamed HOT. Declaration order is
@@ -124,6 +127,11 @@ feed_enum! {
         EntryNearCandidate => "ENTRY_NEAR_CANDIDATE",
         /// A human opened the instrument on the desk (`ON-DEMAND HOT`).
         OnDemandUi => "ON_DEMAND_UI",
+        /// A name the intraday setups watch (B v1, lead 46 2026-10-13): a WATCH pair of its judged
+        /// day within reach, or a ranked name with a setup pair — its minutes, mostly from the
+        /// REST tape's tail, feed `STRUCTURE.SETUPS_M15`. Below the desk's claims and not a
+        /// trading claim: never degraded, never a capacity breach.
+        SetupWatch => "SETUP_WATCH",
     }
 }
 
@@ -137,13 +145,14 @@ impl DemandReason {
             DemandReason::StarterEntry => 4,
             DemandReason::EntryNearCandidate => 5,
             DemandReason::OnDemandUi => 6,
+            DemandReason::SetupWatch => 7,
         }
     }
 
     /// Whether losing this subscription costs the trading loop information.
-    /// Only `ON_DEMAND_UI` is purely human-facing.
+    /// `ON_DEMAND_UI` is human-facing and `SETUP_WATCH` a watch list's: neither.
     pub const fn is_trading(self) -> bool {
-        !matches!(self, DemandReason::OnDemandUi)
+        !matches!(self, DemandReason::OnDemandUi | DemandReason::SetupWatch)
     }
 
     /// Whether this claim protects capital already at risk — an open position
@@ -688,7 +697,12 @@ impl Allocator {
         // pushed out, kept out by the limit or held back by a cooldown.
         let mut degraded: BTreeMap<String, CapabilityDegradation> = BTreeMap::new();
         for (key, rejection) in &rejected {
-            if demanded.get(key).copied() != Some(DemandReason::OnDemandUi.rank()) {
+            // A claim below the trading ranks (the desk's, the watch list's) degrades nothing.
+            if demanded
+                .get(key)
+                .copied()
+                .is_none_or(|rank| rank < DemandReason::OnDemandUi.rank())
+            {
                 degraded.insert(
                     key.clone(),
                     CapabilityDegradation {
@@ -702,7 +716,11 @@ impl Allocator {
             if eviction.reason != EvictReason::LimitPressure {
                 continue;
             }
-            if demanded.get(key).copied() == Some(DemandReason::OnDemandUi.rank()) {
+            if demanded
+                .get(key)
+                .copied()
+                .is_some_and(|rank| rank >= DemandReason::OnDemandUi.rank())
+            {
                 continue;
             }
             degraded.insert(

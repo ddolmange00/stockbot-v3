@@ -668,12 +668,14 @@ fn depth_sums(
 }
 
 /// The ladder of a normalized book, best first, up to [`LADDER_LEVELS`];
-/// `None` when it publishes no depth. A fractional size is refused.
+/// `None` when it publishes no depth — as for [`depth_sums`], a book of fewer
+/// than [`DEPTH_SUM_LEVELS`] levels (a level-one book's single level is its top
+/// of book, already `bid_*`/`ask_*`). A fractional size is refused.
 fn ladder_of(
     instrument_id: &str,
     depth: &[(Option<Level>, Option<Level>)],
 ) -> Result<Option<Vec<LadderLevel>>, StreamError> {
-    if depth.is_empty() {
+    if depth.len() < DEPTH_SUM_LEVELS {
         return Ok(None);
     }
     let side = |level: &Option<Level>| -> Result<(Option<i64>, Option<i64>), StreamError> {

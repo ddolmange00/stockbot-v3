@@ -51,7 +51,7 @@ import sqlite3
 import sys
 import time
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -187,7 +187,23 @@ def lake_m1_sessions(
 def creon_sessions(
     con: sqlite3.Connection, first: date, last: date, only: set[str] | None
 ) -> tuple[dict[str, dict[str, dict[str, Any]]], dict[str, str]]:
-    """세션(ISO) → 종목 → 봉 열, 그리고 종목 → 원천 표기. 정규장 시작 09:00~15:30 봉만."""
+    """세션(ISO) → 종목 → 봉 열, 그리고 종목 → 원천 표기. 정규장 시작 09:00~15:30 봉만(``--compare`` 용 — 구간 전체를
+    한 번에 쥔다)."""
+    out: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    lineage: dict[str, str] = {}
+    for ticker, source, days in creon_symbol_days(con, first, last, only):
+        lineage[ticker] = source
+        for day, cols in days.items():
+            out[day][ticker] = cols
+    return out, lineage
+
+
+def creon_symbol_days(
+    con: sqlite3.Connection, first: date, last: date, only: set[str] | None
+) -> Iterator[tuple[str, str, dict[str, dict[str, Any]]]]:
+    """종목마다 (종목, 원천 표기, 세션(ISO) → 봉 열) — 한 종목씩 읽어 넘긴다. 생산 경로는 받은 종목의 매물대를 바로
+    계산하고 봉을 버린다: 한 달 보드(약 2,500종목 × 1,700봉)를 파이썬 정수 목록으로 쥐면 프로세스가 1.2 → 2.1 GB 로
+    자랐다(af 2026-10-13 크레온 백필 실측, 리드 46)."""
     tz = TZ["KR"]
     lo = int(datetime(first.year, first.month, first.day, tzinfo=tz).timestamp())
     hi = int(datetime(last.year, last.month, last.day, tzinfo=tz).timestamp()) + 86_400
@@ -197,8 +213,6 @@ def creon_sessions(
     fetched = dict(
         con.execute("select symbol, fetched_at from coverage where timeframe='5m'").fetchall()
     )
-    out: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
-    lineage: dict[str, str] = {}
     for symbol in symbols:
         ticker = symbol[1:] if symbol.startswith("A") else symbol
         if len(ticker) != 6 or (only and ticker not in only):
@@ -211,16 +225,15 @@ def creon_sessions(
             continue
         # The archive folds KRX off-hours closing-price trades into its first bar (08:30-08:40 at the
         # previous close) and last bar (15:40-16:00 at the close) — af SB-43c 2026-10-13, turnover-exact.
-        lineage[ticker] = (
-            f"creon:kr.sqlite3:5m:{symbol}:fetched={fetched.get(symbol)}:listed-only:krx-offhours-close-folded"
-        )
+        source = f"creon:kr.sqlite3:5m:{symbol}:fetched={fetched.get(symbol)}:listed-only:krx-offhours-close-folded"
+        days: dict[str, dict[str, Any]] = {}
         for end_s, o, h, low, c, v in rows:
             start = datetime.fromtimestamp(end_s - CREON_BAR_S, tz)
             if not (KR_OPEN <= (start.hour, start.minute) <= KR_LAST_START):
                 continue
             day = start.date().isoformat()
-            cols = out[day].setdefault(
-                ticker,
+            cols = days.setdefault(
+                day,
                 {
                     "ts_ns": [],
                     "open": [],
@@ -234,7 +247,8 @@ def creon_sessions(
             cols["ts_ns"].append((end_s - CREON_BAR_S) * 1_000_000_000)
             for key, value in (("open", o), ("high", h), ("low", low), ("close", c), ("volume", v)):
                 cols[key].append(int(value))
-    return out, lineage
+        if days:
+            yield ticker, source, days
 
 
 # ── 행 ──────────────────────────────────────────────────────────────────────
@@ -431,16 +445,13 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         while month <= last:
             nxt = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
             a, b = max(first, month), min(last, nxt - timedelta(days=1))
-            creon, lineage = creon_sessions(con, a, b, only)
-            for day, tickers in creon.items():
-                for ticker, cols in tickers.items():
+            for ticker, source, days in creon_symbol_days(con, a, b, only):
+                for day, cols in days.items():
                     prof = profile_of(market, "M5", cols)
                     if prof is None:
                         continue
                     part = stockcore.canonical_partition(DATASET, day, market=market)
-                    by_partition[part].append(
-                        row_of(market, ticker, day, "M5", "creon_kr_5m", lineage[ticker], prof, now)
-                    )
+                    by_partition[part].append(row_of(market, ticker, day, "M5", "creon_kr_5m", source, prof, now))
                     sessions += 1
             code = commit_all(lake_root, state_dir, market, by_partition, args, now_ns, report)
             by_partition.clear()

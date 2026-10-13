@@ -111,7 +111,7 @@ fn type_name(value: &Bound<'_, PyAny>) -> String {
 // ── 행 계약 ────────────────────────────────────────────────────────────────
 
 /// 검증을 통과한 bars 한 행. 이 구조체가 존재하면 14 열이 전부 계약 안에 있다.
-struct BarRow {
+pub(crate) struct BarRow {
     instrument_id: String,
     market: String,
     ts_ns: i64,
@@ -126,6 +126,15 @@ struct BarRow {
     quality: String,
     source_id: String,
     revision: u32,
+}
+
+impl BarRow {
+    /// The same row at `revision` (a merge correction, `MergedRow::Corrected`).
+    pub(crate) fn at_revision(mut self, revision: i64, index: usize) -> PyResult<Self> {
+        self.revision = u32::try_from(revision)
+            .map_err(|_| row_err(index, format!("revision 범위 밖(0..=u32): {revision}")))?;
+        Ok(self)
+    }
 }
 
 fn item<'py>(row: &Bound<'py, PyDict>, index: usize, key: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -169,7 +178,11 @@ fn need_text(row: &Bound<'_, PyDict>, index: usize, key: &str) -> PyResult<Strin
 ///
 /// `market` 은 파티션 인자와 일치해야 한다. 다르면 그 행은 자기 파티션이 아닌 곳에 묻히고,
 /// 나중에 market 열로 거르는 소비자만 그 사실을 알게 된다.
-fn parse_row(value: &Bound<'_, PyAny>, index: usize, market: MarketId) -> PyResult<BarRow> {
+pub(crate) fn parse_row(
+    value: &Bound<'_, PyAny>,
+    index: usize,
+    market: MarketId,
+) -> PyResult<BarRow> {
     let row = value
         .cast::<PyDict>()
         .map_err(|_| row_err(index, format!("dict 가 아니다: {}", type_name(value))))?;
@@ -286,6 +299,75 @@ fn parse_rows(rows: &Bound<'_, PyAny>, market: MarketId) -> PyResult<Vec<BarRow>
         out.push(parse_row(&value?, index, market)?);
     }
     Ok(out)
+}
+
+/// A committed generation's row (`stock_data::bars_ingest::merge::BarRecord`, read from the
+/// partition's Arrow batches) as a [`BarRow`], with [`parse_row`]'s checks after extraction in the
+/// same order — so a row that `bars_snapshot_commit` carries over without a Python dict meets the
+/// same contract as one `lake_commit_bars` parses.
+pub(crate) fn bar_row_of_record(
+    r: &stock_data::bars_ingest::merge::BarRecord,
+    index: usize,
+    market: MarketId,
+) -> PyResult<BarRow> {
+    InstrumentId::new(r.instrument_id.clone())
+        .map_err(|err| row_err(index, format!("instrument_id: {err}")))?;
+    let row_market =
+        MarketId::from_code(&r.market).map_err(|err| row_err(index, format!("market: {err}")))?;
+    if row_market != market {
+        return Err(row_err(
+            index,
+            format!(
+                "market {} 는 파티션 market {} 와 다르다",
+                row_market.code(),
+                market.code()
+            ),
+        ));
+    }
+    let price_scale = u8::try_from(r.price_scale)
+        .ok()
+        .filter(|scale| *scale <= MAX_SCALE)
+        .ok_or_else(|| {
+            row_err(
+                index,
+                format!("price_scale 범위 밖(0..={MAX_SCALE}): {}", r.price_scale),
+            )
+        })?;
+    let price = |raw: i64| Fixed::new(raw, price_scale);
+    (|| -> Result<Bar, String> {
+        let open = price(r.open).map_err(|err| err.to_string())?;
+        let high = price(r.high).map_err(|err| err.to_string())?;
+        let low = price(r.low).map_err(|err| err.to_string())?;
+        let close = price(r.close).map_err(|err| err.to_string())?;
+        Bar::with_turnover(r.ts_ns, open, high, low, close, r.volume, r.turnover)
+            .map_err(|err| err.to_string())
+    })()
+    .map_err(|detail| row_err(index, detail))?;
+    Quality::from_code(&r.quality).map_err(|err| row_err(index, format!("quality: {err}")))?;
+    if r.source_id.trim().is_empty() {
+        return Err(row_err(
+            index,
+            "source_id 가 비어 있다 — 계보 없는 행은 없다",
+        ));
+    }
+    let revision = u32::try_from(r.revision)
+        .map_err(|_| row_err(index, format!("revision 범위 밖(0..=u32): {}", r.revision)))?;
+    Ok(BarRow {
+        instrument_id: r.instrument_id.clone(),
+        market: r.market.clone(),
+        ts_ns: r.ts_ns,
+        open: r.open,
+        high: r.high,
+        low: r.low,
+        close: r.close,
+        price_scale,
+        volume: r.volume,
+        turnover: r.turnover,
+        pit_available_at_ns: r.pit_available_at_ns,
+        quality: r.quality.clone(),
+        source_id: r.source_id.clone(),
+        revision,
+    })
 }
 
 fn bars_batch(tf: Timeframe, rows: &[BarRow]) -> PyResult<RecordBatch> {
@@ -638,6 +720,37 @@ fn lake_commit_bars(
     let market = MarketId::from_code(market).map_err(arg_err)?;
     let timeframe = Timeframe::from_code(tf).map_err(arg_err)?;
     let parsed = parse_rows(rows, market)?;
+    commit_bar_rows(
+        py,
+        root,
+        market,
+        timeframe,
+        date_iso,
+        &parsed,
+        writer_id,
+        &source_revisions,
+        expected_prev,
+        buckets,
+        extended,
+    )
+}
+
+/// [`lake_commit_bars`] after its rows are parsed — also `bars_snapshot_commit`'s write
+/// (`bars_io`), whose rows never were Python dicts.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn commit_bar_rows(
+    py: Python<'_>,
+    root: &str,
+    market: MarketId,
+    timeframe: Timeframe,
+    date_iso: &str,
+    parsed: &[BarRow],
+    writer_id: &str,
+    source_revisions: &[String],
+    expected_prev: u64,
+    buckets: Option<u16>,
+    extended: bool,
+) -> PyResult<Py<PyDict>> {
     if parsed.is_empty() {
         return Err(PyValueError::new_err(
             "rows 가 비어 있다 — 빈 커밋은 generation 을 올리지 않는다(호출자가 판단한다)",
@@ -674,7 +787,7 @@ fn lake_commit_bars(
         }
     }
 
-    let batch = bars_batch(timeframe, &parsed)?;
+    let batch = bars_batch(timeframe, parsed)?;
     let batches = [batch];
     let root = Path::new(root);
     let request = CommitRequest {
@@ -686,7 +799,7 @@ fn lake_commit_bars(
         key_columns: &BARS_KEY_COLUMNS,
         expected_prev,
         writer_id,
-        source_revisions: &source_revisions,
+        source_revisions,
         // Default row-group cadence: one heartbeat per HEARTBEAT_ROWS rows.
         heartbeat_rows: None,
     };

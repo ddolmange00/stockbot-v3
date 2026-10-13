@@ -602,8 +602,11 @@ use stock_domain::quality::Quality;
 use stock_domain::time::{Deadline, DeadlineClass, MissPolicy, OrderingKey, Pit4};
 use stock_execution::{
     AccountKey, DenyReason, ENTRY_BLOCK_TIER_NS, ESCALATE_TIER_NS, IntentId, LotId, OrderEvent,
-    PreflightQuote, PriceBand, StrategyId, StrategyIntent, TimeInForce,
+    OrderSession, PreflightQuote, PriceBand, StrategyId, StrategyIntent, TimeInForce,
 };
+
+use super::extended_tape::ExtendedObservation;
+use crate::execution::extended_hours::ExtendedWindow;
 use stock_position::policies::focus::{
     self as focus_kernel, FocusEvent, FocusLevel, LevelKind, NextTakeProfit, Observation,
 };
@@ -892,11 +895,26 @@ pub enum HoldReason {
     /// blocks never stand in its way.
     #[serde(rename = "FAILED_TO_EXECUTE_PROTECTION")]
     FailedToExecuteProtection,
+    /// 정민님 결정 ⑦: an after-hours breach outside every window the broker
+    /// takes orders in (`extended_hours`: the US after-market past KIS's end,
+    /// the gap before the pre-market). The breach arms the protection
+    /// deadline, so the next window — or the next regular open — answers it.
+    #[serde(rename = "EXT_SESSION_ORDER_UNSUPPORTED")]
+    ExtSessionOrderUnsupported,
+    /// 정민님 결정 ⑦: an NXT pre- or after-market session — the paper venue
+    /// routes KRX only and the minute tape asks KRX only, so nothing there is
+    /// judged or sent.
+    #[serde(rename = "NXT_NOT_SUPPORTED")]
+    NxtNotSupported,
+    /// 정민님 결정 ⑦: the lot has no entry ATR, so the after-hours buffer
+    /// (`stop − 0.3·ATR`) is unknown — held, never judged with no buffer.
+    #[serde(rename = "EXT_ATR_UNKNOWN")]
+    ExtAtrUnknown,
 }
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 28] = [
+    pub const ALL: [HoldReason; 31] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -925,6 +943,9 @@ impl HoldReason {
         HoldReason::AddRefused,
         HoldReason::ScenarioInvalidated,
         HoldReason::FailedToExecuteProtection,
+        HoldReason::ExtSessionOrderUnsupported,
+        HoldReason::NxtNotSupported,
+        HoldReason::ExtAtrUnknown,
     ];
 
     /// Stable contract string.
@@ -958,6 +979,9 @@ impl HoldReason {
             HoldReason::AddRefused => "ADD_REFUSED",
             HoldReason::ScenarioInvalidated => "SCENARIO_INVALIDATED",
             HoldReason::FailedToExecuteProtection => "FAILED_TO_EXECUTE_PROTECTION",
+            HoldReason::ExtSessionOrderUnsupported => "EXT_SESSION_ORDER_UNSUPPORTED",
+            HoldReason::NxtNotSupported => "NXT_NOT_SUPPORTED",
+            HoldReason::ExtAtrUnknown => "EXT_ATR_UNKNOWN",
         }
     }
 }
@@ -1051,6 +1075,10 @@ pub enum Cause {
     /// withdraws the legs not yet filled (`PM_INVALID_<playbook>_<n>`, [`invalid_step`]); its
     /// raises are the PM variant's proposal, recorded under the same code.
     PlaybookInvalid(stock_strategy::playbook::pm::Invalidation),
+    /// 정민님 결정 ⑦ (2026-10-13): an extended session's cumulative low went
+    /// under the stop in force less [`EXT_BREACH_ATR_PPM`] of the lot's entry
+    /// ATR — the protective sell goes out in that session ([`ext_step`]).
+    AfterHoursBreach,
 }
 
 impl Cause {
@@ -1082,6 +1110,7 @@ impl Cause {
             Cause::LegsWithdrawnOnZoneBreakout => "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT",
             Cause::ZoneRejectTakeProfit => "PM_TP_ZONE_REJECT",
             Cause::PlaybookInvalid(it) => it.code(),
+            Cause::AfterHoursBreach => "AFTER_H_BREACH",
         }
     }
 
@@ -1111,6 +1140,7 @@ impl Cause {
             "FAILED_BREAKOUT" => Cause::FailedBreakout,
             "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT" => Cause::LegsWithdrawnOnZoneBreakout,
             "PM_TP_ZONE_REJECT" => Cause::ZoneRejectTakeProfit,
+            "AFTER_H_BREACH" => Cause::AfterHoursBreach,
             other => match stock_strategy::playbook::pm::Invalidation::from_code(other) {
                 Some(it) => Cause::PlaybookInvalid(it),
                 None => Cause::Rule(Rule::from_code(other)?),
@@ -1525,6 +1555,26 @@ pub struct Mark<'a> {
     /// The fact's delivery sequence (`source_seq` of what it causes).
     pub delivery_seq: u64,
 }
+
+/// One held instrument's extended session as the runner read it (정민님
+/// 결정 ⑦, `extended_tape.rs`): the observation, and the broker's window
+/// holding the decision instant, if any (`execution::extended_hours`).
+#[derive(Clone, Copy, Debug)]
+pub struct ExtendedMark<'a> {
+    /// The market.
+    pub market: MarketId,
+    /// The runtime's instrument id.
+    pub instrument: &'a str,
+    /// The session's observation as of the decision.
+    pub observation: ExtendedObservation,
+    /// The broker window open at the decision; `None` = no order can be
+    /// sent now.
+    pub window: Option<ExtendedWindow>,
+}
+
+/// 정민님 결정 ⑦ `[U]`: the after-hours buffer under the stop, in millionths
+/// of the lot's entry ATR — 0.3 ATR.
+pub const EXT_BREACH_ATR_PPM: i64 = 300_000;
 
 /// A human protective command, as the durable handoff states it. The runner
 /// presents every unresolved handoff on every tick; a command is acted on once
@@ -2355,6 +2405,11 @@ struct IssueContext {
     /// sidecar written before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     lock: Option<ProtectionLock>,
+    /// The session the sell goes out for (정민님 결정 ⑦): an extended
+    /// session's after an after-hours breach ([`ext_step`]). Absent when
+    /// `REGULAR`, so every sidecar written before reads and writes as it did.
+    #[serde(default, skip_serializing_if = "OrderSession::is_regular")]
+    session: OrderSession,
 }
 
 /// IN-0064 (`plan/LIVE.md`): what can stop a protective sell from executing
@@ -2570,6 +2625,12 @@ pub struct ManageMemory {
     /// binary refuses a sidecar that carries it: roll back with none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     invalid: Option<InvalidMemory>,
+    /// TRADING-PIPELINE §7-3: the playbook of the support scenario the lot was entered on
+    /// (`Playbook::code`, `PB_PULL`) — its PM variant and core invalidation are that playbook's,
+    /// never the pair's ([`lot_playbook`]); absent for every other lot, so every sidecar written
+    /// before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    support_playbook: Option<String>,
 }
 
 /// What a playbook lot's core invalidation keeps (§19 ⑨, [`invalid_step`]): the scenario's `E`
@@ -3390,6 +3451,44 @@ impl ManageRuntime {
                 let result = contained(work, &mut lot, Cause::Lattice, &what, |work, lot| {
                     bar_step(work, lot, &bar)
                 });
+                work.put(lot);
+                result?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Judges one extended session (정민님 결정 ⑦) for every lot of its
+    /// instrument ([`ext_step`]): a breach of the stop less
+    /// [`EXT_BREACH_ATR_PPM`] of the entry ATR sells in that session when the
+    /// broker takes orders now, and arms the protection deadline when it does
+    /// not. A lot whose books refuse its decision is frozen alone.
+    pub fn on_extended(
+        &mut self,
+        mark: &ExtendedMark<'_>,
+        calendar: &dyn MarketCalendar,
+        gates: &ManageGates,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        if gates.writer_fenced {
+            return Err(ManageError::WriterFenced);
+        }
+        same_market(calendar, mark.market)?;
+        let now = at.decision_at_ns();
+        let ids = self.lots_of(mark.market, mark.instrument);
+        self.instant_check(&ids, now)?;
+        let what = format!("EXTENDED {} at {now}", mark.observation.session_kind);
+        self.run(seq, Some(now), |work| {
+            for id in &ids {
+                let mut lot = work.take(id)?;
+                let result = contained(
+                    work,
+                    &mut lot,
+                    Cause::AfterHoursBreach,
+                    &what,
+                    |work, lot| ext_step(work, lot, mark, calendar, gates, at),
+                );
                 work.put(lot);
                 result?;
             }
@@ -4781,15 +4880,7 @@ fn playbook_stop(
         scale,
         add_context,
     } = *read;
-    let scope = lot.memory.candidate_id.structural_scope();
-    let playbook = match rule.pair_of_scope(scope) {
-        Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
-        None if rule.kind() == DiscoveryKind::IntradayMomentum => {
-            Some(stock_strategy::playbook::Playbook::Mom)
-        }
-        None => None,
-    };
-    let Some(playbook) = playbook else {
+    let Some(playbook) = lot_playbook(lot, rule) else {
         return Ok(None);
     };
     let params = pm::params(pm::variant_of(playbook));
@@ -4901,6 +4992,26 @@ fn playbook_stop(
         max_adds: params.max_adds,
         add_trigger: fired.then(|| params.add.code()),
     }))
+}
+
+/// The playbook a lot is managed by: its support scenario's (TRADING-PIPELINE §7-3, kept at the
+/// entry), else its candidate's pair's in `rule`, PB-MOM for an intraday momentum rule's lot;
+/// `None` = no playbook lot.
+fn lot_playbook(
+    lot: &ManagedLot,
+    rule: &DiscoveryRule,
+) -> Option<stock_strategy::playbook::Playbook> {
+    use stock_strategy::playbook::Playbook;
+    if let Some(code) = lot.memory.support_playbook.as_deref() {
+        return Playbook::ALL
+            .into_iter()
+            .find(|playbook| playbook.code() == code);
+    }
+    match rule.pair_of_scope(lot.memory.candidate_id.structural_scope()) {
+        Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
+        None if rule.kind() == DiscoveryKind::IntradayMomentum => Some(Playbook::Mom),
+        None => None,
+    }
 }
 
 /// What [`playbook_stop`] reads beyond the lot (the daily lane, its D1 ATR, the instants and
@@ -5384,13 +5495,7 @@ fn invalid_step(
     if memory.level.scale() != scale {
         return Ok(());
     }
-    let scope = lot.memory.candidate_id.structural_scope();
-    let paired = match step.rule.pair_of_scope(scope) {
-        Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
-        None if step.rule.kind() == DiscoveryKind::IntradayMomentum => Some(Playbook::Mom),
-        None => None,
-    };
-    let Some(mut kind) = paired else {
+    let Some(mut kind) = lot_playbook(lot, step.rule) else {
         return Ok(());
     };
     if kind == Playbook::Brk
@@ -5885,6 +5990,19 @@ struct Judge {
 }
 
 impl Judge {
+    /// The judge with the KR 하한가 lock read at `price` — the price the
+    /// decision reads (IN-0064): a mark at or under the session's lower
+    /// limit locks a protective sell whatever the lot's previous mark was.
+    fn at_price(mut self, price: Price) -> Judge {
+        if let Ok(band) = self.instrument.price_band
+            && price.scale() == band.lower.scale()
+            && price.raw() <= band.lower.raw()
+        {
+            self.lower_limit_locked = true;
+        }
+        self
+    }
+
     fn new(
         gates: &ManageGates,
         account: &AccountGates,
@@ -5976,6 +6094,7 @@ impl Judge {
             } else {
                 None
             },
+            session: OrderSession::Regular,
         }
     }
 }
@@ -6433,6 +6552,7 @@ fn emit_exit(
         fee_budget: Money::new(0, reservation.scale())?,
         decision: step,
         price_band: band.ok(),
+        session: decision.context.session,
     };
     // `commit_tick` pairs every plan with the `ORDER_INTENT` link whose item id
     // is the order's intent id; the pair is this module's to keep.
@@ -7050,8 +7170,10 @@ fn open_lot(
         ladder_wait_sessions: 0,
         ladder_add_pivot_ns: None,
         reissue: None,
+        // A support scenario is no breakout (TRADING-PIPELINE §7-3): no breakout mark.
         breakout: package
             .ladder
+            .filter(|_| coordinates.support().is_none())
             .and_then(|spec| spec.playbooks)
             .and_then(|rule| rule.pair_of_scope(draft.candidate_id.structural_scope()))
             .and_then(|(setup, timing)| stock_strategy::playbook::of_pair(setup, timing))
@@ -7078,6 +7200,8 @@ fn open_lot(
                 gap_mid: None,
                 held: Vec::new(),
             }),
+        support_playbook: stock_strategy::playbook::support_of(coordinates)
+            .map(|(playbook, _)| playbook.code().to_owned()),
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -9830,6 +9954,232 @@ fn bar_step(
 // ── marks ────────────────────────────────────────────────────────────────────
 
 /// ③ on one price for one lot, or its deadline fallback.
+/// The order session of an extended observation's kind; `None` for NXT's.
+fn ext_session_of(kind: &str) -> Option<OrderSession> {
+    match kind {
+        super::extended_tape::KRX_AFTER => Some(OrderSession::KrxAfterMarket),
+        super::extended_tape::US_PRE => Some(OrderSession::UsPre),
+        super::extended_tape::US_AFTER => Some(OrderSession::UsAfter),
+        _ => None,
+    }
+}
+
+/// One lot's extended session (정민님 결정 ⑦, [`Manage::on_extended`]).
+///
+/// The session's cumulative low under `stop − 0.3·ATR` (the stop in force,
+/// the lot's entry ATR — [`EXT_BREACH_ATR_PPM`]) is a breach. With the
+/// broker's window for the session open, the protective sell goes out for
+/// that session (`AFTER_H_BREACH`; a KR one as the after-market's 최유리지정가,
+/// a US one as a limit under the print — the venue prices it): the same
+/// gates as a regular breach — an exit already working is cancelled first,
+/// the reissue backoff, the ledger. Without a window the breach is held
+/// `EXT_SESSION_ORDER_UNSUPPORTED` and arms the protection deadline, which
+/// the next window or the next regular session answers. NXT's sessions hold
+/// `NXT_NOT_SUPPORTED`; a lot with no entry ATR holds `EXT_ATR_UNKNOWN`; a
+/// session that printed nothing decides nothing. The regular stop is not
+/// moved and never read against an extended price: the extended rule is its
+/// own, with its own buffer.
+fn ext_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    mark: &ExtendedMark<'_>,
+    calendar: &dyn MarketCalendar,
+    gates: &ManageGates,
+    at: Pit4,
+) -> Result<(), ManageError> {
+    if matches!(
+        lot.state.phase(),
+        PositionPhase::Closed | PositionPhase::Exiting
+    ) || lot.state.qty().raw() <= 0
+    {
+        return Ok(());
+    }
+    let now = at.decision_at_ns();
+    let account = gates_of(gates, lot)?;
+    let cause = Cause::AfterHoursBreach;
+    if lot.memory.contradicted {
+        hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
+        return Ok(());
+    }
+    if lot.state.phase() == PositionPhase::UnknownRecovery {
+        hold(work, lot, Cause::Lattice, HoldReason::UnknownRecovery);
+        return Ok(());
+    }
+    let package = work.package(lot)?;
+    let Grid::Swing(params) = &package.grid else {
+        return Ok(());
+    };
+    let params = **params;
+    let observation = mark.observation;
+    let Some(session) = ext_session_of(observation.session_kind) else {
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::NxtNotSupported,
+            Some(format!(
+                "{} {}: the paper venue and the minute tape are KRX only",
+                observation.session_kind, observation.session_date
+            )),
+        );
+        return Ok(());
+    };
+    let Some(low) = observation.ext_low else {
+        return Ok(());
+    };
+    let stop = lot
+        .state
+        .stop()
+        .ok_or_else(|| lot.contract("a SWING lot without a stop"))?;
+    if low.scale() != stop.scale() {
+        return Err(lot.off_grid(format!(
+            "an extended low at scale {} is not on its price grid (scale {})",
+            low.scale(),
+            stop.scale()
+        )));
+    }
+    let Some(atr) = lot
+        .memory
+        .atr_at_entry
+        .filter(|atr| atr.scale() == stop.scale())
+    else {
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::ExtAtrUnknown,
+            Some(format!(
+                "{} {}",
+                observation.session_kind, observation.session_date
+            )),
+        );
+        return Ok(());
+    };
+    // stop − 0.3·ATR, the buffer rounded up (a breach needs the full buffer).
+    let buffer = (i128::from(atr.raw()) * i128::from(EXT_BREACH_ATR_PPM) + 999_999) / 1_000_000;
+    let threshold = i128::from(stop.raw()) - buffer;
+    if i128::from(low.raw()) >= threshold {
+        return Ok(());
+    }
+    // LIVE-12: a print from before the lot's newest capital action is of the
+    // old basis.
+    if observation
+        .ext_low_ns
+        .is_some_and(|at_ns| before_rebase(lot, at_ns))
+    {
+        return Ok(());
+    }
+    let fact = EventId::new(format!(
+        "ext:{}:{}:{}:{}:{}",
+        observation.session_kind,
+        mark.instrument,
+        observation.session_date,
+        observation.ext_low_ns.unwrap_or_default(),
+        observation.ext_generation.unwrap_or_default()
+    ))
+    .map_err(tape_error)?;
+    let read = vec![fact];
+    let evidence = format!(
+        "{} {}: low {} at {} under stop {} - {} ppm of ATR {}",
+        observation.session_kind,
+        observation.session_date,
+        low.raw(),
+        observation.ext_low_ns.unwrap_or_default(),
+        stop.raw(),
+        EXT_BREACH_ATR_PPM,
+        atr.raw()
+    );
+    let judge = Judge::new(gates, account, lot, None, now, calendar);
+    let mut context = judge.context();
+    context.session = session;
+    let armed = lot.state.protection_due_ns().is_some();
+    let window_open = mark
+        .window
+        .is_some_and(|window| window.session == session && window.contains(now));
+    let held = if !window_open {
+        Some((
+            HoldReason::ExtSessionOrderUnsupported,
+            Some(format!(
+                "{evidence}; no broker window for {} now",
+                session.code()
+            )),
+        ))
+    } else if work.sell_working(lot) {
+        cancel_first(work, lot)?;
+        Some((HoldReason::ExitWorking, None))
+    } else {
+        backoff_holds(lot, &context, now).map(|refusal| (HoldReason::ReissueBackoff, Some(refusal)))
+    };
+    let arm = match held {
+        Some((reason, detail)) => {
+            hold_with(work, lot, cause, reason, detail);
+            Some(true)
+        }
+        None if ledger_check(work, lot, account, cause) <= 0 => Some(true),
+        None => None,
+    };
+    if let Some(arm) = arm {
+        if arm && !armed {
+            feed_price(
+                work,
+                lot,
+                now,
+                0,
+                low,
+                None,
+                Quality::Healthy,
+                &read,
+                &HoldPolicy,
+            )?;
+        }
+        return Ok(());
+    }
+    let policy =
+        StrategyPolicy::with_facts(params, manage_facts(lot, calendar, now, None, None, None)?);
+    let fired = policy.evaluate(&lot.state, &market_event(probe_key(), low, None))?;
+    if fired.is_none_or(|fired| fired.rule != Rule::ProtectiveStop) {
+        // The lattice cannot see this breach (no 1R left): the deadline it
+        // arms is the answer, as for a regular mark.
+        if !armed {
+            feed_price(
+                work,
+                lot,
+                now,
+                0,
+                low,
+                None,
+                Quality::Healthy,
+                &read,
+                &HoldPolicy,
+            )?;
+        }
+        return Ok(());
+    }
+    lot.memory.last_hold = None;
+    let transition = feed_price(
+        work,
+        lot,
+        now,
+        0,
+        low,
+        None,
+        Quality::Healthy,
+        &read,
+        &policy,
+    )?;
+    let decision = Decision {
+        cause,
+        actor: ActionActor::Auto,
+        facts: read,
+        class: PriorityClass::Position,
+        source_seq: 0,
+        at_ns: now,
+        account,
+        context,
+    };
+    absorb(work, lot, &decision, &transition)
+}
+
 fn mark_step(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -9847,7 +10197,9 @@ fn mark_step(
     }
     let now = at.decision_at_ns();
     let account = gates_of(gates, lot)?;
-    let judge = Judge::new(gates, account, lot, mark.session, now, calendar);
+    // IN-0064: the lock is judged at the price this decision reads — the
+    // lot's mark is the previous price until the decision feeds this one.
+    let judge = Judge::new(gates, account, lot, mark.session, now, calendar).at_price(mark.price);
     if lot.memory.contradicted {
         hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
         return Ok(());
@@ -10441,6 +10793,7 @@ fn emit_add(
         fee_budget,
         decision: step,
         price_band: band.ok(),
+        session: Default::default(),
     };
     if plan.order().map_err(plan_error)?.intent_id() != intent_id {
         return Err(ManageError::Internal(
@@ -13145,32 +13498,36 @@ mod tests {
 
     #[test]
     fn every_cause_round_trips_its_code() {
-        let causes = Rule::ALL.map(Cause::Rule).into_iter().chain([
-            Cause::ProtectionDeadline,
-            Cause::HumanProtect,
-            Cause::HumanReduce,
-            Cause::AdverseDisclosure,
-            Cause::AnticipatoryStop,
-            Cause::CloseConfirmBreak,
-            Cause::TargetReached,
-            Cause::Lattice,
-            Cause::Reconcile,
-            Cause::Execution,
-            Cause::Kill,
-            Cause::LadderLeg,
-            Cause::LadderDiscard,
-            Cause::LadderUnderStop,
-            Cause::MainEntry,
-            Cause::ThesisInvalidated,
-            Cause::ExitByAvgStopLoss,
-            Cause::ExitByAvgTakeProfit,
-            Cause::LadderRearm,
-            Cause::InvalidationJudgement,
-            Cause::FailedBreakout,
-            Cause::LegsWithdrawnOnZoneBreakout,
-            Cause::ZoneRejectTakeProfit,
-        ])
-        .chain(stock_strategy::playbook::pm::Invalidation::ALL.map(Cause::PlaybookInvalid));
+        let causes = Rule::ALL
+            .map(Cause::Rule)
+            .into_iter()
+            .chain([
+                Cause::ProtectionDeadline,
+                Cause::HumanProtect,
+                Cause::HumanReduce,
+                Cause::AdverseDisclosure,
+                Cause::AnticipatoryStop,
+                Cause::CloseConfirmBreak,
+                Cause::TargetReached,
+                Cause::Lattice,
+                Cause::Reconcile,
+                Cause::Execution,
+                Cause::Kill,
+                Cause::LadderLeg,
+                Cause::LadderDiscard,
+                Cause::LadderUnderStop,
+                Cause::MainEntry,
+                Cause::ThesisInvalidated,
+                Cause::ExitByAvgStopLoss,
+                Cause::ExitByAvgTakeProfit,
+                Cause::LadderRearm,
+                Cause::InvalidationJudgement,
+                Cause::FailedBreakout,
+                Cause::LegsWithdrawnOnZoneBreakout,
+                Cause::ZoneRejectTakeProfit,
+                Cause::AfterHoursBreach,
+            ])
+            .chain(stock_strategy::playbook::pm::Invalidation::ALL.map(Cause::PlaybookInvalid));
         for cause in causes {
             assert_eq!(Cause::from_code(cause.code()).expect("parse"), cause);
             let json = serde_json::to_string(&cause).expect("json");

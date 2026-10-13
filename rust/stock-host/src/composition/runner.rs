@@ -431,17 +431,18 @@ use super::lake_intraday::{self, IntradayHistory};
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::liquidity_floor::{self, KrFloorReading};
 use super::manage::{
-    AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, FocusNote,
-    HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates,
-    ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState,
-    ViUnknown, entry_atr, in_close_confirm_span,
+    AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, ExtendedMark,
+    FocusNote, HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError,
+    ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState,
+    ViState, ViUnknown, entry_atr, in_close_confirm_span,
 };
 use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
-    InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket, PlanPolicy,
-    SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SetupCapital, SizingContext,
-    SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, account_suffix,
-    entry_intent_id, judge_one, plan, plan_starters, plans_starter, starter_draft, takes_starter,
+    InstrumentFacts, MacroDial, MarkedHolding, PlanAccount, PlanBatch, PlanInput, PlanMarket,
+    PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SetupCapital,
+    SizingContext, SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR,
+    account_suffix, entry_intent_id, judge_one, plan, plan_starters, plans_starter, starter_draft,
+    takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{
@@ -1413,7 +1414,10 @@ pub struct TrialRecord {
 /// `booted_sha256` (`Runner::universe_refresh_pending`): `None` when it pins that config;
 /// otherwise the pending refresh — when deployed and how many instruments it adds and removes;
 /// `Err` when the file is not a diff.
-fn pending_refresh(bytes: &[u8], booted_sha256: &str) -> Result<Option<String>, String> {
+fn pending_refresh(
+    bytes: &[u8],
+    booted_sha256: &str,
+) -> std::result::Result<Option<String>, String> {
     let diff: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     let pinned = diff["shadow_config_sha256"]
@@ -1438,7 +1442,8 @@ fn pending_refresh(bytes: &[u8], booted_sha256: &str) -> Result<Option<String>, 
 pub struct UniverseRefresh {
     /// Per market, the session the deploy resolved its universe through (`shadow_config.v1`
     /// `runner.universe_as_of`).
-    pub as_of: BTreeMap<MarketId, NaiveDate>,
+    /// Keyed by market code (`MarketId` is not `Ord`).
+    pub as_of: BTreeMap<&'static str, NaiveDate>,
     /// The diff file of the latest `deploy init` beside the shadow config.
     pub diff_file: std::path::PathBuf,
     /// The digest of the shadow config this runner booted on.
@@ -1478,6 +1483,9 @@ struct TruthHold {
     draft: EntryIntentDraft,
     /// The decision instant of the first refusal held.
     since_ns: i64,
+    /// The newest view of the instrument the draft was judged on: a tick
+    /// that brings none judges it on this one (its facts), never on none.
+    view: Option<TruthView>,
 }
 
 /// Why a held trigger went back to `WATCH` without a refusal row of its own
@@ -1979,6 +1987,15 @@ struct ScenarioWire {
     /// before it existed, and from one whose scenario states none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     structure_floor: Option<Fixed>,
+    /// STR-32 `PB-PULL`'s legs, `PB-MOM`'s anchor bar and a support scenario (TRADING-PIPELINE
+    /// §7-3): a replay rebuilds the scenario the tick attached or revised, so they ride on the
+    /// line too. Absent when absent, so every line written before them reads as it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ladder_legs: Vec<Fixed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor_observed_at_ns: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    support: Option<stock_domain::scenario::SupportRevision>,
     at: Pit4,
 }
 
@@ -1992,6 +2009,9 @@ impl ScenarioWire {
             target_price: facts.target_price,
             expiry_at_ns: facts.expiry_at_ns,
             structure_floor: facts.structure_floor,
+            ladder_legs: facts.ladder_legs.clone(),
+            anchor_observed_at_ns: facts.anchor_observed_at_ns,
+            support: facts.support.clone(),
             at: *at,
         }
     }
@@ -2006,8 +2026,9 @@ impl ScenarioWire {
                 target_price: self.target_price,
                 expiry_at_ns: self.expiry_at_ns,
                 structure_floor: self.structure_floor,
-                ladder_legs: Vec::new(),
-                anchor_observed_at_ns: None,
+                ladder_legs: self.ladder_legs,
+                anchor_observed_at_ns: self.anchor_observed_at_ns,
+                support: self.support,
             },
             self.at,
         )
@@ -2506,6 +2527,10 @@ pub struct Runner {
     /// showed, by pair: the line an `OBSERVING` setup candidate will freeze,
     /// which the HOT demand measures its distance to. A cache, as `view_atr`.
     setup_lines: BTreeMap<String, BTreeMap<(&'static str, Timing), Price>>,
+    /// The nearest WATCH pair (`|E − close| / ATR`) of each instrument's latest judged
+    /// `STRUCTURE.SETUPS` day that names one (`discovery::view_watch`): the `SETUP_WATCH` demand's
+    /// `D1_WATCH` source ([`Runner::watch_claims`]). A cache, as `setup_lines`.
+    setup_watch: BTreeMap<String, f64>,
     /// STR-31 v1.15-b: the instruments whose T4 entry hold the latest scan of
     /// their view found pressed (`Scan::entry_hold_pressed`) — the next
     /// management step's `InstrumentGates::entry_hold`.
@@ -2600,6 +2625,9 @@ pub struct Runner {
     /// The DAT-24 lake inputs (`runner_inputs.rs`): the KR designation the
     /// A16 and universe gates read, refreshed at every daily probe.
     lake_inputs: LakeInputs,
+    /// The KR investor flows window (`kr_flow.rs`, SB-64): the flow record rows' source,
+    /// refreshed at every daily probe.
+    kr_flow: super::kr_flow::KrFlowBook,
     /// The held instruments' extended-session tape (`extended_tape.rs`, SB-67),
     /// re-read at most every [`EXTENDED_REFRESH_NS`] by
     /// [`Runner::extended_observations`].
@@ -2788,6 +2816,42 @@ fn local_date_of(market: MarketId, at_ns: i64) -> NaiveDate {
         .date_naive()
 }
 
+/// The last `count` sessions of `market` completed by `now_ns`, ascending (`kr_flow.rs`): open days
+/// of `calendar` whose regular session ended at or before the instant, walking back from its
+/// local date; fewer when the calendar cannot place one.
+fn completed_sessions(
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    now_ns: i64,
+    count: usize,
+) -> Vec<NaiveDate> {
+    let mut day = local_date_of(market, now_ns);
+    let ended = |day: NaiveDate| {
+        stock_data::resample::session_interval(Timeframe::D1, calendar, day)
+            .ok()
+            .flatten()
+            .is_some_and(|session| session.end_ns <= now_ns)
+    };
+    let mut out = Vec::with_capacity(count);
+    if !ended(day) {
+        match super::derive_acc::walk(calendar, day, false) {
+            Some(before) => day = before,
+            None => return out,
+        }
+    } else if calendar.is_open_day(day) != Some(true) {
+        return out;
+    }
+    while out.len() < count {
+        out.push(day);
+        match super::derive_acc::walk(calendar, day, false) {
+            Some(before) => day = before,
+            None => break,
+        }
+    }
+    out.reverse();
+    out
+}
+
 /// Common truth's time: the wall instant on both axes (module doc, "The
 /// journal").
 const fn truth_time(now: Time) -> Time {
@@ -2969,17 +3033,22 @@ fn add_block(blocks: &mut BTreeMap<String, String>, instrument: &str, why: &str)
 }
 
 /// `AccountSnapshot::capital_base` of the capital view — `cash_available +
-/// hard_reserved + Σ deployed` — the planner's denominator
-/// (`PlanAccount::from_view`), for a pyramid add's notional cap. `None` when
-/// the view cannot be stated as a snapshot.
-fn capital_base(view: &CapitalView) -> Option<Money> {
+/// hard_reserved + Σ holdings`, each holding at its market value where
+/// `marks` has one, else at cost (lead 46 2026-10-13) — the planner's
+/// denominator (`PlanAccount::from_view_marked`), for a pyramid add's
+/// notional cap. `None` when the view cannot be stated as a snapshot.
+fn capital_base(view: &CapitalView, marks: &BTreeMap<String, MarkedHolding>) -> Option<Money> {
     let mut positions = Vec::with_capacity(view.deployed_by_instrument.len());
-    for (instrument, notional) in &view.deployed_by_instrument {
+    for (instrument, cost) in &view.deployed_by_instrument {
+        let notional = marks
+            .get(instrument)
+            .filter(|marked| marked.value.scale() == view.scale)
+            .map_or(*cost, |marked| marked.value);
         positions.push(
             PositionExposure::new(
                 InstrumentId::new(instrument.clone()).ok()?,
                 SectorId::new(UNCLASSIFIED_SECTOR).ok()?,
-                *notional,
+                notional,
             )
             .ok()?,
         );
@@ -2994,6 +3063,47 @@ fn capital_base(view: &CapitalView) -> Option<Money> {
     .ok()?
     .capital_base()
     .ok()
+}
+
+/// The planner's capital base of `view` as the desk shows it (lead 46
+/// 2026-10-13): `{value, scale, basis, marked, at_cost, marks}` — the value
+/// [`capital_base`] computes from `held` (the market values the planner reads,
+/// `Runner::marked_holdings`), the holdings at a mark and those counted at cost
+/// because never priced, and each mark's source, price and age. `value` is
+/// null when the view cannot be stated as a snapshot.
+fn capital_base_doc(
+    view: &CapitalView,
+    held: &BTreeMap<String, MarkedHolding>,
+    now_ns: i64,
+) -> serde_json::Value {
+    let value = capital_base(view, held);
+    let at_cost: Vec<&String> = view
+        .deployed_by_instrument
+        .keys()
+        .filter(|instrument| !held.contains_key(*instrument))
+        .collect();
+    let marks: serde_json::Map<String, serde_json::Value> = held
+        .iter()
+        .filter(|(instrument, _)| view.deployed_by_instrument.contains_key(*instrument))
+        .map(|(instrument, marked)| {
+            (
+                instrument.clone(),
+                serde_json::json!({
+                    "source": marked.source,
+                    "mark": super::valuation::decimal(i128::from(marked.mark.raw()), marked.mark.scale()),
+                    "value": super::valuation::decimal(i128::from(marked.value.raw()), marked.value.scale()),
+                    "age_ns": now_ns.saturating_sub(marked.as_of_ns),
+                }),
+            )
+        })
+        .collect();
+    serde_json::json!({
+        "value": value.map(|value| super::valuation::decimal(i128::from(value.raw()), value.scale())),
+        "basis": "CASH_RESERVED_HOLDINGS_AT_MARK",
+        "marked": marks.len(),
+        "at_cost": at_cost,
+        "marks": marks,
+    })
 }
 
 /// What each instrument already commits: its open lots' cost plus its live
@@ -3924,6 +4034,9 @@ impl Runner {
                 }
             }
         }
+        // Before the literal: `lake_root: config.lake_root` moves it there.
+        let extended = super::extended_tape::ExtendedTapeBook::from_lake(config.lake_root.clone());
+        let kr_flow = super::kr_flow::KrFlowBook::from_lake(config.lake_root.clone());
         let mut runner = Runner {
             accounts,
             release_identity: config.release_identity,
@@ -3967,6 +4080,7 @@ impl Runner {
             universe_refresh: None,
             view_atr: BTreeMap::new(),
             setup_lines: BTreeMap::new(),
+            setup_watch: BTreeMap::new(),
             entry_holds: BTreeSet::new(),
             truth_holds: BTreeMap::new(),
             entry_refusals: BTreeMap::new(),
@@ -4003,7 +4117,8 @@ impl Runner {
             declared_markets: BTreeMap::new(),
             grades,
             lake_inputs,
-            extended: super::extended_tape::ExtendedTapeBook::from_lake(config.lake_root.clone()),
+            kr_flow,
+            extended,
             extended_read: None,
             regime_basis,
             setup_priority: config.derivations.setup_priority.clone(),
@@ -4289,6 +4404,7 @@ impl Runner {
         &mut self,
         batch: &mut PlanBatch,
         drafts: &[EntryIntentDraft],
+        views: &BTreeMap<&str, &TruthView>,
         at: Pit4,
         report: &mut TickReport,
     ) -> BTreeSet<String> {
@@ -4321,11 +4437,16 @@ impl Runner {
             if now_ns.saturating_sub(since_ns) >= TRUTH_HOLD_NS {
                 return true;
             }
+            let view = views
+                .get(draft.candidate_id.instrument_id())
+                .map(|view| (*view).clone())
+                .or_else(|| holds.get(candidate).and_then(|hold| hold.view.clone()));
             holds.insert(
                 candidate.to_owned(),
                 TruthHold {
                     draft: draft.clone(),
                     since_ns,
+                    view,
                 },
             );
             held.insert(candidate.to_owned());
@@ -5177,7 +5298,14 @@ impl Runner {
                 snapshot.rows.push(row);
                 figures.push((lot_figures, mark.is_some_and(|m| m.stale)));
             }
-            snapshot.rows.push(account_row(view, &figures, now_ns));
+            let mut row = account_row(view, &figures, now_ns);
+            // The planner's capital base as it reads it (lead 46 2026-10-13),
+            // for the desk: never derived there from another mark.
+            let held = self.marked_holdings(view, now_ns);
+            if let Some(doc) = row.doc.as_object_mut() {
+                doc.insert("capital_base".into(), capital_base_doc(view, &held, now_ns));
+            }
+            snapshot.rows.push(row);
         }
         for record in &open {
             let instrument = record.id.instrument_id();
@@ -5571,7 +5699,17 @@ impl Runner {
                 if !stock_strategy::playbook::playbook_pm(ir) {
                     return None;
                 }
-                let rule = ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of)?;
+                // A support scenario's lot is managed by its playbook (TRADING-PIPELINE §7-3).
+                if let Some((playbook, _)) =
+                    stock_strategy::playbook::support_of(scenario.coordinates())
+                {
+                    return Some(playbook);
+                }
+                let rule = ir
+                    .discovery
+                    .policy_ref
+                    .as_ref()
+                    .and_then(DiscoveryRule::of)?;
                 match rule.pair_of_scope(record.id.structural_scope()) {
                     Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
                     None if rule.kind() == DiscoveryKind::IntradayMomentum => {
@@ -6251,6 +6389,21 @@ impl Runner {
         }
         if let Err(error) = self.lake_inputs.refresh(&markets, now.unix_ns) {
             report.refuse("lake_inputs", "LAKE_INPUTS_NOT_READ", error);
+        }
+        // The KR investor flows (`kr_flow.rs`, SB-64): the last completed sessions' window,
+        // read again only when its partitions moved (and once an admission grace after).
+        if markets.contains(&MarketId::Kr) {
+            let sessions = completed_sessions(
+                self.composition.boot.calendar(MarketId::Kr),
+                MarketId::Kr,
+                now.unix_ns,
+                super::kr_flow::FLOW_SESSIONS,
+            );
+            if !sessions.is_empty()
+                && let Err(error) = self.kr_flow.refresh(&sessions, now.unix_ns)
+            {
+                report.refuse("kr_flow", "KR_FLOW_NOT_READ", error);
+            }
         }
         // The anchored VWAPs' disclosure anchors (`derive.rs`, "Confluence"), read after the
         // lake inputs: KR from the DART poll and the admissible snapshot's list, US from the
@@ -7020,8 +7173,70 @@ impl Runner {
         }
         if let Some(lines) = hints.setup_lines {
             self.setup_lines.insert(view.instrument.clone(), lines);
+            // A judged day replaces its WATCH list: one naming none clears it.
+            match super::discovery::view_watch(view) {
+                Some(d_atr) => {
+                    self.setup_watch.insert(view.instrument.clone(), d_atr);
+                }
+                None => {
+                    self.setup_watch.remove(&view.instrument);
+                }
+            }
         }
         refused
+    }
+
+    /// The `SETUP_WATCH` claims (`hot_set.rs`, "The watch list"; B v1): every instrument whose
+    /// latest judged day names a WATCH pair (`D1_WATCH`, its nearest distance), and every member
+    /// of the ranking lists with a setup pair — a candidate-shaped one (distance 0) or a WATCH one
+    /// (`RANK_SURGE`). An instrument no view placed on a market is not claimed.
+    pub fn watch_claims(&self) -> Vec<super::hot_set::WatchClaim> {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let milli = |d_atr: f64| (d_atr * 1_000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32;
+        let mut claims: BTreeMap<String, super::hot_set::WatchClaim> = BTreeMap::new();
+        for (instrument, d_atr) in &self.setup_watch {
+            let Some(market) = self.markets.get(instrument).copied() else {
+                continue;
+            };
+            claims.insert(
+                instrument.clone(),
+                super::hot_set::WatchClaim {
+                    market,
+                    instrument_id: instrument.clone(),
+                    distance_atr_milli: milli(*d_atr),
+                    source: "D1_WATCH",
+                },
+            );
+        }
+        for book in [&self.rank_book, &self.us_rank_book] {
+            for instrument in book.members.keys() {
+                let Some(market) = self.markets.get(instrument).copied() else {
+                    continue;
+                };
+                let shaped = self
+                    .setup_lines
+                    .get(instrument)
+                    .is_some_and(|lines| !lines.is_empty());
+                let distance = if shaped {
+                    Some(0)
+                } else {
+                    self.setup_watch.get(instrument).map(|d_atr| milli(*d_atr))
+                };
+                let Some(distance_atr_milli) = distance else {
+                    continue;
+                };
+                claims.insert(
+                    instrument.clone(),
+                    super::hot_set::WatchClaim {
+                        market,
+                        instrument_id: instrument.clone(),
+                        distance_atr_milli,
+                        source: "RANK_SURGE",
+                    },
+                );
+            }
+        }
+        claims.into_values().collect()
     }
 
     /// What the HOT demand states of `record` beside its tier
@@ -7500,7 +7715,7 @@ impl Runner {
         let date = local_datetime(now_ns, market_tz(MarketId::Us))
             .date_naive()
             .to_string();
-        for record in self.scan.candidates() {
+        for record in self.scan.candidates().iter() {
             let id = record.id();
             let instrument = id.instrument_id();
             if record.state() != CandidateState::Observing
@@ -7688,6 +7903,16 @@ impl Runner {
         readings.extend(super::sector_index::intraday_readings(
             picked.clone(),
             index_book,
+            now_ns,
+        ));
+        // SB-64: the investor, program and short flows of the newest published session,
+        // weight-0 record rows (`kr_flow.rs`).
+        readings.extend(super::kr_flow::readings(
+            market,
+            instrument,
+            &self.kr_flow,
+            &self.lake_inputs,
+            d1,
             now_ns,
         ));
         // Where the table names the instrument's sector index (approved), the sector rows read
@@ -8357,7 +8582,6 @@ impl Runner {
     /// named other instruments, then observed. A tape that cannot be read is each session's
     /// `EXT_TAPE_NOT_READ`, never a value. For `manage` (b6): the runner hands these beside the
     /// instrument's gates.
-    #[allow(dead_code, reason = "b6 wires it into manage's input (SB-67)")]
     pub(crate) fn extended_observations(
         &mut self,
         market: MarketId,
@@ -8377,6 +8601,94 @@ impl Runner {
             self.extended_read = Some((now_ns, held.clone()));
         }
         self.extended.observe(market, instrument, now_ns)
+    }
+
+    /// The market value of every instrument `view`'s account holds (lead 46
+    /// 2026-10-13: the capital base is the NAV, `STRATEGY.md` §1): its open
+    /// lots' quantity at the mark — in the regular session (its auctions
+    /// included) the newest print the runner applied, else the official close
+    /// of the newest completed daily bar, outside it the newer of the two —
+    /// at the account's money scale, rounded down. An instrument never priced
+    /// is absent: the planner counts it at cost and says so
+    /// (`CAPITAL_BASE_AT_COST`).
+    fn marked_holdings(&self, view: &CapitalView, now_ns: i64) -> BTreeMap<String, MarkedHolding> {
+        let intraday = matches!(
+            self.composition
+                .boot
+                .calendar(view.market)
+                .session_state(now_ns),
+            Ok(SessionState::Regular | SessionState::OpenAuction | SessionState::CloseAuction)
+        );
+        let mut held: BTreeMap<String, (i128, u8)> = BTreeMap::new();
+        for lot in self.manage.lots() {
+            if lot.state().phase().is_terminal() || lot.account().account_id() != view.account_id {
+                continue;
+            }
+            let qty = lot.state().qty();
+            let entry = held
+                .entry(lot.state().instrument_id().as_str().to_owned())
+                .or_insert((0, qty.scale()));
+            if entry.1 == qty.scale() {
+                entry.0 += i128::from(qty.raw());
+            }
+        }
+        let mut out = BTreeMap::new();
+        for (instrument, (qty, qty_scale)) in held {
+            if qty <= 0 {
+                continue;
+            }
+            let print = self
+                .marks
+                .print(&instrument)
+                .filter(|o| o.as_of_ns <= now_ns && o.price.raw() > 0);
+            let close = self
+                .bars
+                .latest_completed(&instrument, Timeframe::D1)
+                .and_then(|daily| Observation::daily(daily.bar, &daily.provenance))
+                .filter(|o| o.as_of_ns <= now_ns);
+            let chosen = match (print, close) {
+                (Some(print), _) if intraday => Some(print),
+                (Some(print), Some(close)) => Some(if print.as_of_ns > close.as_of_ns {
+                    print
+                } else {
+                    close
+                }),
+                (print, close) => print.or(close),
+            };
+            let Some(mark) = chosen else {
+                continue;
+            };
+            // qty × price at (qty scale + price scale), brought down to the
+            // money scale.
+            let raw = qty * i128::from(mark.price.raw());
+            let from = u32::from(qty_scale) + u32::from(mark.price.scale());
+            let to = u32::from(view.scale);
+            let value = if from >= to {
+                10_i128
+                    .checked_pow(from - to)
+                    .map(|factor| raw.div_euclid(factor))
+            } else {
+                10_i128
+                    .checked_pow(to - from)
+                    .and_then(|factor| raw.checked_mul(factor))
+            };
+            let Some(value) = value
+                .and_then(|value| i64::try_from(value).ok())
+                .and_then(|value| Money::new(value, view.scale).ok())
+            else {
+                continue;
+            };
+            out.insert(
+                instrument,
+                MarkedHolding {
+                    value,
+                    mark: mark.price,
+                    source: mark.source.code(),
+                    as_of_ns: mark.as_of_ns,
+                },
+            );
+        }
+        out
     }
 
     fn polled_of(&self, market: MarketId, instrument: &str, now_ns: i64) -> Vec<PolledFiling> {
@@ -8883,7 +9195,7 @@ impl Runner {
                             &feeds,
                             self.universe_refresh
                                 .as_ref()
-                                .and_then(|refresh| refresh.as_of.get(&market).copied()),
+                                .and_then(|refresh| refresh.as_of.get(market.code()).copied()),
                         )
                     })
                     .collect()
@@ -9411,7 +9723,15 @@ impl Runner {
             let mut facts = PlanMarket::default();
             for draft in &mine {
                 let instrument = draft.candidate_id.instrument_id();
-                let Some(view) = last.get(instrument) else {
+                // A trigger held for its broker truth (`hold_for_truth`) on a tick
+                // that brings no view of its instrument: the view it was judged on.
+                // Cloned out of the hold: a reference into self would outlive
+                // instrument_facts' &mut self (E0502).
+                let held_view: Option<TruthView> = self
+                    .truth_holds
+                    .get(draft.candidate_id.as_str())
+                    .and_then(|hold| hold.view.clone());
+                let Some(view) = last.get(instrument).copied().or(held_view.as_ref()) else {
                     continue;
                 };
                 let family = self
@@ -9433,28 +9753,30 @@ impl Runner {
             // The setup pairs' open lots of this account — this tick's earlier
             // grants included (`open_entry` books them at once).
             let open = self.manage.open_lots_by_scope(&account);
-            let planned = PlanAccount::from_view(&view, &facts).and_then(|planned| {
-                let mut seq = self.seq;
-                plan(
-                    &PlanInput {
-                        drafts: &mine,
-                        candidates,
-                        active: &self.active,
-                        account: &planned,
-                        market: &facts,
-                        policy: &read.policy,
-                        mode: read.mode,
-                        at,
-                        frame_budget: room,
-                        setup: SetupCapital {
-                            table: self.setup_priority.as_ref(),
-                            open: &open,
+            let marks = self.marked_holdings(&view, now_ns);
+            let planned =
+                PlanAccount::from_view_marked(&view, &facts, &marks, now_ns).and_then(|planned| {
+                    let mut seq = self.seq;
+                    plan(
+                        &PlanInput {
+                            drafts: &mine,
+                            candidates,
+                            active: &self.active,
+                            account: &planned,
+                            market: &facts,
+                            policy: &read.policy,
+                            mode: read.mode,
+                            at,
+                            frame_budget: room,
+                            setup: SetupCapital {
+                                table: self.setup_priority.as_ref(),
+                                open: &open,
+                            },
                         },
-                    },
-                    &mut seq,
-                )
-                .map(|batch| (batch, seq))
-            });
+                        &mut seq,
+                    )
+                    .map(|batch| (batch, seq))
+                });
             let batch = match planned {
                 Ok((batch, seq)) => {
                     self.seq = seq;
@@ -9502,7 +9824,7 @@ impl Runner {
                 continue;
             }
             let mut batch = batch;
-            judged_holds.extend(self.hold_for_truth(&mut batch, &mine, at, report));
+            judged_holds.extend(self.hold_for_truth(&mut batch, &mine, &last, at, report));
             report.skipped.extend(batch.skipped);
             // 정민님 §19 ④ (2026-10-13): a card refused under the threshold, or with no
             // score, stays on the watch list for its scenario's life — its trigger
@@ -9716,8 +10038,13 @@ impl Runner {
                     // the drafts' facts only: one planner account for every
                     // candidate on an instrument the account does not hold.
                     let base = account.view.clone().and_then(|view| {
-                        PlanAccount::from_view(&view, &PlanMarket::default())
-                            .map_err(|error| format!("{}: {error}", error.code()))
+                        PlanAccount::from_view_marked(
+                            &view,
+                            &PlanMarket::default(),
+                            &self.marked_holdings(&view, now_ns),
+                            now_ns,
+                        )
+                        .map_err(|error| format!("{}: {error}", error.code()))
                     });
                     (
                         account,
@@ -9899,12 +10226,8 @@ impl Runner {
             .get(instrument)
             .filter(|fact| fact.at.decision_at_ns() <= now_ns)
             .map(|fact| fact.family);
-        let (book, flow) = book_and_flow(
-            &mut *run.quotes,
-            preview_account.market,
-            instrument,
-            now_ns,
-        );
+        let (book, flow) =
+            book_and_flow(&mut *run.quotes, preview_account.market, instrument, now_ns);
         let mut facts = self.facts_with(truth, instrument, scale, family, now_ns, quote, vi);
         facts.broker_band = broker_band;
         facts.score_context.book = book;
@@ -9930,7 +10253,12 @@ impl Runner {
         };
         let held;
         let planned = if view.deployed_by_instrument.contains_key(instrument) {
-            match PlanAccount::from_view(view, &market) {
+            match PlanAccount::from_view_marked(
+                view,
+                &market,
+                &self.marked_holdings(view, now_ns),
+                now_ns,
+            ) {
                 Ok(planned) => {
                     held = planned;
                     &held
@@ -10359,6 +10687,10 @@ impl Runner {
                             // only (`plan.rs` "Setup entries").
                             plans_starter(&ir.capital_policy) && takes_starter(ir, record.id())
                         })
+                    // A support scenario rests at its line (TRADING-PIPELINE §7-3): no starter.
+                    && record
+                        .scenario()
+                        .is_none_or(|scenario| scenario.coordinates().support().is_none())
             })
             .filter_map(|record| Some((record.id().clone(), record.scenario()?.clone())))
             .collect();
@@ -10512,29 +10844,31 @@ impl Runner {
             _ => self.scan.candidates(),
         };
         let open = self.manage.open_lots_by_scope(&account);
-        let planned = PlanAccount::from_view(view, &facts).and_then(|planned| {
-            let mut seq = self.seq;
-            plan_starters(
-                &StarterInput {
-                    starters: &starters,
-                    candidates,
-                    active: &self.active,
-                    account: &planned,
-                    market: &facts,
-                    policy,
-                    mode: read.mode,
-                    at,
-                    frame_budget: *room,
-                    started: &started,
-                    setup: SetupCapital {
-                        table: self.setup_priority.as_ref(),
-                        open: &open,
+        let marks = self.marked_holdings(view, at.decision_at_ns());
+        let planned = PlanAccount::from_view_marked(view, &facts, &marks, at.decision_at_ns())
+            .and_then(|planned| {
+                let mut seq = self.seq;
+                plan_starters(
+                    &StarterInput {
+                        starters: &starters,
+                        candidates,
+                        active: &self.active,
+                        account: &planned,
+                        market: &facts,
+                        policy,
+                        mode: read.mode,
+                        at,
+                        frame_budget: *room,
+                        started: &started,
+                        setup: SetupCapital {
+                            table: self.setup_priority.as_ref(),
+                            open: &open,
+                        },
                     },
-                },
-                &mut seq,
-            )
-            .map(|batch| (batch, seq))
-        });
+                    &mut seq,
+                )
+                .map(|batch| (batch, seq))
+            });
         let batch = match planned {
             Ok((batch, seq)) => {
                 self.seq = seq;
@@ -10798,6 +11132,62 @@ impl Runner {
                 gathered,
                 report,
             );
+        }
+
+        // 정민님 결정 ⑦: each held instrument's extended sessions — an
+        // after-hours breach sells in the session the broker takes orders in
+        // (`manage::ext_step`).
+        // Keyed by the market's code: MarketId has no Ord.
+        let held: BTreeMap<(&'static str, String), MarketId> = self
+            .manage
+            .lots()
+            .filter(|lot| !lot.state().phase().is_terminal())
+            .map(|lot| {
+                let market = lot.account().market();
+                (
+                    (
+                        market.code(),
+                        lot.state().instrument_id().as_str().to_owned(),
+                    ),
+                    market,
+                )
+            })
+            .collect();
+        for ((_, instrument), market) in held {
+            let observations = self.extended_observations(market, &instrument, &holding, now_ns);
+            let Some(account) = self.account_of(market) else {
+                continue;
+            };
+            let window = crate::execution::extended_hours::window_at(
+                self.composition.boot.calendar(market),
+                now_ns,
+            );
+            for observation in observations.into_iter().flatten() {
+                let mut seq = self.seq;
+                // The calendar is borrowed per call (as manage.on_mark does): held across the
+                // loop it would outlive manage_result's &mut self (E0502).
+                let result = self.manage.on_extended(
+                    &ExtendedMark {
+                        market,
+                        instrument: &instrument,
+                        observation,
+                        window,
+                    },
+                    self.composition.boot.calendar(market),
+                    &gates,
+                    &mut seq,
+                    at,
+                );
+                self.manage_result(
+                    "manage.on_extended",
+                    result,
+                    seq,
+                    &account,
+                    at,
+                    gathered,
+                    report,
+                );
+            }
         }
 
         self.close_confirm(&gates, at, gathered, report)?;
@@ -11171,6 +11561,8 @@ impl Runner {
             draining |= read.view.draining;
             let market = read.key.market();
             let account = read.key.account_id();
+            // The capital base's market values (lead 46 2026-10-13).
+            let marked = self.marked_holdings(&read.view, now_ns);
             let held: BTreeSet<String> = self
                 .manage
                 .lots()
@@ -11461,7 +11853,9 @@ impl Runner {
                     add_blocks,
                     cash_available: Some(read.view.cash_available),
                     buy_commission: Some(buy_commission),
-                    capital_base: exposure.as_ref().and_then(|_| capital_base(&read.view)),
+                    capital_base: exposure
+                        .as_ref()
+                        .and_then(|_| capital_base(&read.view, &marked)),
                     per_instrument_cap_ppm: Some(read.policy.limits.per_instrument_ppm()),
                     exposure_by_instrument: exposure.unwrap_or_default(),
                     unquoted_adds: self.mode == ExecutionMode::Replay,

@@ -272,6 +272,10 @@ code_enum! {
         /// A closed-session point was skipped even though it carried a print —
         /// the daily close is not a fillable price (`IMP-80` §6).
         ClosedSessionIgnored => "CLOSED_SESSION_IGNORED",
+        /// A continuous point of another session than the order's was skipped:
+        /// a regular order at an after-market print, or an extended-session
+        /// order at a regular one (정민님 결정 ⑦).
+        OtherSessionIgnored => "OTHER_SESSION_IGNORED",
         /// A fill came from a single auction price, not from the book.
         AuctionFill => "AUCTION_FILL",
         /// The auction had no size datum, so the whole remainder was assumed
@@ -452,6 +456,7 @@ pub struct FillIntent {
     qty: Qty,
     tif: TimeInForce,
     submitted_at_ns: i64,
+    session: crate::OrderSession,
 }
 
 impl FillIntent {
@@ -485,7 +490,21 @@ impl FillIntent {
             qty,
             tif,
             submitted_at_ns,
+            session: crate::OrderSession::Regular,
         })
+    }
+
+    /// The same intent for `session` (정민님 결정 ⑦): it matches only at
+    /// that session's points ([`SessionPhase::matches`]).
+    #[must_use]
+    pub const fn for_session(mut self, session: crate::OrderSession) -> FillIntent {
+        self.session = session;
+        self
+    }
+
+    /// The session the order is for.
+    pub const fn session(self) -> crate::OrderSession {
+        self.session
     }
 
     /// Buy or sell.
@@ -539,6 +558,7 @@ impl From<(&OrderIntent, i64)> for FillIntent {
             qty: intent.qty(),
             tif: intent.tif(),
             submitted_at_ns,
+            session: intent.session(),
         }
     }
 }

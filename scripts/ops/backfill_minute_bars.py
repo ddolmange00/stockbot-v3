@@ -221,6 +221,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pause-seconds", type=float, default=0.05, help="종목 사이 쉼")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
+        "--recheck-incomplete",
+        action="store_true",
+        help="결손 장부(<state-dir>/backfill_minute/incomplete.<M>.json)의 판정 전 종목·날만 다시 받는다 — 다음 날 09:35"
+        " 재실행용(--sessions/--to·종목 출처는 쓰지 않는다)",
+    )
+    parser.add_argument(
         "--revise",
         action="store_true",
         help="이미 있는 종목·날도 다시 받아 커밋한다(값·품질이 다르면 lake 규칙대로 다음 revision)",
@@ -417,6 +423,71 @@ def held_symbols(lake_root: Path, market: str, day: date) -> set[str]:
     return call_kernel(stockcore.bars_instruments, str(lake_root), market, TIMEFRAME, day.isoformat())
 
 
+#: 결손(`incomplete`) 원인 코드 — 그날 장 마감 직후 실행과 다음 거래일 :data:`RECHECK_AT` 뒤 재실행을 견준다(리드 46
+#: 2026-10-13). 처음 본 결손은 ``SOURCE_PENDING_RECHECK``, 뒤 실행에서 끝까지 받으면 ``SOURCE_LATE_FILL``(원천이 늦게
+#: 채웠다), 다음 거래일 09:35 이후에도 못 받으면 ``SOURCE_PERMANENT_GAP``(원천 영구 결손).
+CAUSE_PENDING = "SOURCE_PENDING_RECHECK"
+CAUSE_LATE_FILL = "SOURCE_LATE_FILL"
+CAUSE_PERMANENT = "SOURCE_PERMANENT_GAP"
+#: 다음 거래일의 이 현지 시각 뒤에도 결손이면 영구로 본다.
+RECHECK_AT = (9, 35)
+#: 판정이 끝난 항목을 장부에 두는 날수.
+LEDGER_KEEP_DAYS = 30
+
+
+class IncompleteLedger:
+    """결손 장부 — ``"<종목>:<날>"`` → 처음 본 시각·사유·실행마다의 결과·원인 코드. 원자적으로 쓴다."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.entries: dict[str, dict[str, Any]] = {}
+        if path.exists():
+            self.entries = dict(json.loads(path.read_text(encoding="utf-8")).get("entries", {}))
+
+    def pending(self) -> dict[str, set[date]]:
+        out: dict[str, set[date]] = {}
+        for key, entry in self.entries.items():
+            if entry.get("cause") == CAUSE_PENDING:
+                symbol, day = key.rsplit(":", 1)
+                out.setdefault(symbol, set()).add(date.fromisoformat(day))
+        return out
+
+    def observe(self, symbol: str, day: date, complete: bool, reason: str | None, at_ns: int, recheck_ns: int) -> str | None:
+        """이번 실행의 결과를 적고 원인 코드를 돌려준다(장부에 없던 완전한 날은 `None`)."""
+        key = f"{symbol}:{day.isoformat()}"
+        entry = self.entries.get(key)
+        if complete:
+            if entry is None:
+                return None
+            entry["runs"].append([at_ns, "COMPLETE"])
+            if entry["cause"] == CAUSE_PENDING:
+                entry["cause"], entry["resolved_at_ns"] = CAUSE_LATE_FILL, at_ns
+            return str(entry["cause"])
+        if entry is None:
+            entry = self.entries[key] = {"first_seen_ns": at_ns, "reason": reason, "runs": [], "cause": CAUSE_PENDING}
+        entry["runs"].append([at_ns, reason or "INCOMPLETE"])
+        if entry["cause"] == CAUSE_PENDING and at_ns >= recheck_ns:
+            entry["cause"], entry["resolved_at_ns"] = CAUSE_PERMANENT, at_ns
+        return str(entry["cause"])
+
+    def save(self, now_ns: int) -> None:
+        keep_from = now_ns - LEDGER_KEEP_DAYS * 86_400 * 1_000_000_000
+        self.entries = {
+            k: e for k, e in self.entries.items() if e["cause"] == CAUSE_PENDING or e.get("resolved_at_ns", now_ns) >= keep_from
+        }
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"entries": self.entries}, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+
+def recheck_ns(market: str, day: date, calendar) -> int:
+    """`day` 다음 거래일 :data:`RECHECK_AT` 현지 시각(ns)."""
+    following = calendar(market, day + timedelta(days=1), day + timedelta(days=14))
+    nxt = following[0][0] if following else day + timedelta(days=1)
+    return int(datetime(nxt.year, nxt.month, nxt.day, *RECHECK_AT, tzinfo=TZ[market]).timestamp()) * 1_000_000_000
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -447,10 +518,18 @@ def main(
             return EXIT_USAGE
         env.update(loaded)
         log(f"[backfill_minute] env-file 에서 가져온 이름: {sorted(loaded)}")
+    ledger = IncompleteLedger(state_dir / "backfill_minute" / f"incomplete.{market}.json")
+    recheck = ledger.pending() if args.recheck_incomplete else None
     try:
-        window = pick_sessions(
-            started, market, args.sessions, args.to, args.settle_minutes * 60 * 1_000_000_000, sessions
-        )
+        if recheck is not None:
+            window = sorted({day for days in recheck.values() for day in days})
+            if not window:
+                log("[backfill_minute] 결손 장부에 판정 전 항목이 없다 — 할 일 없음")
+                return EXIT_OK
+        else:
+            window = pick_sessions(
+                started, market, args.sessions, args.to, args.settle_minutes * 60 * 1_000_000_000, sessions
+            )
     except (ValueError, KeyError, ImportError) as exc:
         log(f"[backfill_minute] 거래일을 정하지 못했다: {type(exc).__name__}: {exc}")
         return EXIT_USAGE
@@ -481,9 +560,11 @@ def main(
         sources[label] = len(fresh)
 
     try:
-        if args.symbols:
+        if recheck is not None:
+            add("incomplete_ledger", sorted(recheck))
+        elif args.symbols:
             add("symbols", [s.strip().upper() for s in args.symbols.split(",") if s.strip()])
-        for path in args.holdings:
+        for path in args.holdings if recheck is None else []:
             label = f"holdings:{Path(path).name}"
             if Path(path).suffix == ".sqlite":
                 # The broker-view store (toss_account.sqlite): NOT_READY is logged and counted as
@@ -498,14 +579,14 @@ def main(
                 add(label, sorted(held.symbols[market]))
             else:
                 add(label, holding_symbols(Path(path), market))
-        if args.watchlist:
+        if args.watchlist and recheck is None:
             add("watchlist", watchlist_symbols(Path(args.watchlist), market))
-        if args.candidates_dir:
+        if args.candidates_dir and recheck is None:
             found, name = candidate_symbols(Path(args.candidates_dir), market)
             add(f"candidates:{name}", found)
-        for path in args.universe_file:
+        for path in args.universe_file if recheck is None else []:
             add(f"universe:{Path(path).name}", universe_symbols(Path(path), market))
-        if args.top_turnover > 0:
+        if args.top_turnover > 0 and recheck is None:
             add("top_turnover", top_turnover(lake_root, market, args.top_turnover, window[-1]))
     except (OSError, ValueError, RuntimeError) as exc:
         log(f"[backfill_minute] 종목 목록을 읽지 못했다: {type(exc).__name__}: {exc}")
@@ -588,6 +669,8 @@ def main(
     results: list[int] = []
     left: list[str] = []
     incomplete: list[str] = []
+    #: 결손 원인 코드 → "<종목>:<날>:<원천 사유>" (`IncompleteLedger`).
+    causes: dict[str, list[str]] = {}
     incomplete_ext: list[str] = []
     basis_mismatches: list[str] = []
     raw_refs: dict[date, dict[str, tuple[int, int, int, int]]] = {}
@@ -667,7 +750,9 @@ def main(
             partition = ingest_bars.bars_partition(market, TIMEFRAME, day.isoformat())
         try:
             current = stockcore.lake_current_generation(str(lake_root), dataset, partition)
-            snapshot = ingest_bars.snapshot_for_commit(
+            # One Rust call: the merged day partition (~600k KR rows) never becomes Python dicts
+            # (`ingest_bars.commit_snapshot`, lead 46 2026-10-13).
+            snapshot = ingest_bars.commit_snapshot(
                 lake_root,
                 market,
                 TIMEFRAME,
@@ -676,24 +761,15 @@ def main(
                 [f"{ingest_bars.ID_SCHEME_MARKER_PREFIX}{ingest_bars.ID_SCHEME_RAW}", *lineage],
                 current,
                 id_scheme=ingest_bars.ID_SCHEME_RAW,
+                writer_id=WRITER_ID,
                 statuses=statuses,
                 extra_markers=[marker],
                 extended=extended,
             )
-            if snapshot.expected_prev is None:
+            if snapshot.commit is None:
                 results.append(finish(day, extended, exit_code=EXIT_OK, generation=current, **common))
                 return True
-            summary = stockcore.lake_commit_bars(
-                str(lake_root),
-                market,
-                TIMEFRAME,
-                day.isoformat(),
-                snapshot.rows,
-                writer_id=WRITER_ID,
-                source_revisions=snapshot.source_revisions,
-                expected_prev=snapshot.expected_prev,
-                extended=extended,
-            )
+            summary = snapshot.commit
         except (BarConflictError, ValueError, RuntimeError) as exc:
             results.append(finish(day, extended, exit_code=EXIT_LAKE, error=f"커밋 거부: {exc}", **common))
             return False
@@ -766,6 +842,9 @@ def main(
             # 정규장이 없는 날, 또는 (연장 시간을 쓰면) 장전·장후가 없는 날 — `--revise` 면 창 전체.
             want_regular = {day for day in window if args.revise or symbol not in held[day]}
             want_ext = {day for day in window if args.revise or symbol not in held_ext[day]} if extended_on else set()
+            if recheck is not None:
+                want_regular &= recheck.get(symbol, set())
+                want_ext &= recheck.get(symbol, set())
             for day in sorted(want_regular | want_ext):
                 kind = presence.structural(symbol, day)
                 if kind is not None:
@@ -796,6 +875,12 @@ def main(
                 continue
             any_success = True
             for day, result in got.items():
+                if day in want_regular:
+                    cause = ledger.observe(
+                        symbol, day, result.complete, result.incomplete_reason, now_ns(), recheck_ns(market, day, sessions)
+                    )
+                    if cause is not None:
+                        causes.setdefault(cause, []).append(f"{symbol}:{day}:{result.incomplete_reason or 'COMPLETE'}")
                 if not result.complete:
                     incomplete.append(f"{symbol}:{day}")
                     continue
@@ -854,7 +939,16 @@ def main(
         "unsupported": unsupported,
         "unsupported_sources": {s: named_by.get(s, []) for s in unsupported},
         "token_issued": kis.issued_token,
+        "incomplete_causes": {cause: len(items) for cause, items in sorted(causes.items())},
+        "incomplete_causes_first": {cause: items[:5] for cause, items in sorted(causes.items())},
+        "rate_limit_retries": kis.rate_limit_retries,
     }
+    if not args.dry_run:
+        try:
+            ledger.save(now_ns())
+        except OSError as exc:
+            log(f"[backfill_minute] 결손 장부를 쓰지 못했다: {type(exc).__name__}: {exc}")
+            worst = max([worst, EXIT_PARTIAL], key=lambda code: _SEVERITY.get(code, 3))
     log(f"[backfill_minute] done exit={worst} {json.dumps(summary, ensure_ascii=False)}")
     return int(worst)
 

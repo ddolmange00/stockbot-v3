@@ -568,7 +568,7 @@ pub fn vi_targets(market: MarketId, demands: &[Demand], desk: &[usize]) -> Vec<S
             DemandReason::EntryNearCandidate => {
                 crate::hot_demand::urgency_tier(demand.urgency) == Some(PRIORITY_SCENARIO_READY)
             }
-            DemandReason::OnDemandUi => false,
+            DemandReason::OnDemandUi | DemandReason::SetupWatch => false,
         })
         .map(|demand| {
             (

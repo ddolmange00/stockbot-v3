@@ -261,6 +261,7 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
         broker_truth: Default::default(),
         occupied_instruments: BTreeSet::new(),
         registered_intents: BTreeSet::new(),
+        capital_base_evidence: Vec::new(),
     };
     let policy = PlanPolicy::v1(
         FeeSchedule::Kr(KrCostModel::default_2026().expect("KR fees")),

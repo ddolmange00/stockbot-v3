@@ -103,6 +103,17 @@
 //! runner trades); an instrument it cannot place is listed as unplaced rather
 //! than guessed into a market.
 //!
+//! # The watch list
+//!
+//! B v1 (lead 46 2026-10-13): names the intraday setups (`derive.rs`, "Intraday
+//! setups") should read — a WATCH pair of the judged day within 1.5 ATR of its
+//! entry (`D1_WATCH`), or a name on the ranking lists with a setup pair
+//! (`RANK_SURGE`) — are claimed `SETUP_WATCH`, below every other claim and not
+//! a trading claim (never degraded, never a breach): nearest first, at most
+//! [`SETUP_WATCH_K`] per market for both sources together, and none for a name
+//! another claim already holds. Their minutes come mostly from the REST tape's
+//! tail.
+//!
 //! # Writing
 //!
 //! Built at most once per [`BUILD_INTERVAL_NS`] of the runner's clock, written
@@ -130,6 +141,73 @@ use stock_stream::hot_demand::{
 use super::manage::ManageRuntime;
 use super::runner::Runner;
 use super::scan::ScanRuntime;
+
+/// One name the intraday setups watch (module doc, "The watch list"; B v1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchClaim {
+    /// The market a view placed it on.
+    pub market: MarketId,
+    /// The runtime's instrument id.
+    pub instrument_id: String,
+    /// `|E − close| / ATR` of its nearest pair, thousandths (0 = a candidate-shaped pair).
+    pub distance_atr_milli: u32,
+    /// `D1_WATCH` or `RANK_SURGE`.
+    pub source: &'static str,
+}
+
+/// `SETUP_WATCH` claims kept per market (module doc, "The watch list"): what the REST tape's tail
+/// can read about once in five minutes beside the trading claims, `[U]` (B v1 design B-1 2).
+pub const SETUP_WATCH_K: usize = 40;
+
+/// The `SETUP_WATCH` entries of `watch` (module doc, "The watch list"): nearest first, at most
+/// [`SETUP_WATCH_K`] per market, one per instrument, none an instrument of `held` (claimed
+/// otherwise), raised at `at_ns`.
+pub fn watch_entries(
+    watch: &[WatchClaim],
+    held: &std::collections::BTreeSet<String>,
+    at_ns: i64,
+) -> Vec<HotDemandEntry> {
+    let mut watch: Vec<&WatchClaim> = watch
+        .iter()
+        .filter(|claim| !held.contains(&claim.instrument_id))
+        .collect();
+    watch.sort_by(|a, b| {
+        (a.market.code(), a.distance_atr_milli, &a.instrument_id).cmp(&(
+            b.market.code(),
+            b.distance_atr_milli,
+            &b.instrument_id,
+        ))
+    });
+    let mut taken: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut named: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for claim in watch {
+        let count = taken.entry(claim.market.code()).or_default();
+        if *count >= SETUP_WATCH_K || !named.insert(claim.instrument_id.as_str()) {
+            continue;
+        }
+        *count += 1;
+        out.push(HotDemandEntry {
+            market: claim.market,
+            instrument_id: claim.instrument_id.clone(),
+            reason: DemandReason::SetupWatch,
+            strategy_id: None,
+            requested_at_ns: at_ns,
+            priority: Some(PRIORITY_OBSERVING),
+            distance_bp: None,
+            band: Some(if claim.distance_atr_milli <= 1_000 {
+                BAND_NEAR
+            } else {
+                BAND_FAR
+            }),
+            setup_rank: None,
+            distance_atr_milli: Some(claim.distance_atr_milli),
+            proximity_cause: None,
+            watch_source: Some(claim.source.to_owned()),
+        });
+    }
+    out
+}
 
 /// The runner's clock between two builds of the document.
 pub const BUILD_INTERVAL_NS: i64 = 1_000_000_000;
@@ -197,6 +275,7 @@ pub fn demand(
         at_ns,
         first_seen,
         &mut PendingMemory::default(),
+        &[],
     )
 }
 
@@ -282,6 +361,7 @@ pub fn demand_with(
     at_ns: i64,
     first_seen: &mut BTreeMap<(String, &'static str), i64>,
     pending: &mut PendingMemory,
+    watch: &[WatchClaim],
 ) -> (Vec<HotDemandEntry>, Vec<UnplacedDemand>) {
     let mut pending_seen: BTreeMap<String, PendingSeen> = BTreeMap::new();
     let triggers: BTreeMap<&str, (Timeframe, Timeframe)> = scan
@@ -327,6 +407,7 @@ pub fn demand_with(
             setup_rank: None,
             distance_atr_milli: None,
             proximity_cause: None,
+            watch_source: None,
         });
     }
     *first_seen = seen_now;
@@ -447,9 +528,16 @@ pub fn demand_with(
             setup_rank,
             distance_atr_milli,
             proximity_cause,
+            watch_source: None,
         });
     }
     pending.seen = pending_seen;
+    // The watch list (module doc): nearest first, K per market, none another claim holds.
+    let held: std::collections::BTreeSet<String> = entries
+        .iter()
+        .map(|entry| entry.instrument_id.clone())
+        .collect();
+    entries.extend(watch_entries(watch, &held, at_ns));
     (entries, unplaced)
 }
 
@@ -499,6 +587,7 @@ impl HotSetPublisher {
                 .map(|latest| latest.bar.close())
         };
         let hints = |record: &CandidateRecord| runner.demand_hints(record);
+        let watch = runner.watch_claims();
         let (entries, unplaced) = demand_with(
             runner.scan(),
             runner.manage(),
@@ -508,6 +597,7 @@ impl HotSetPublisher {
             now_ns,
             &mut self.first_seen,
             &mut self.pending,
+            &watch,
         );
         let document = HotDemandDocument::new(now_ns, self.producer.clone(), entries, unplaced);
         let due = self.written.as_ref().is_none_or(|written| {
@@ -536,6 +626,70 @@ impl HotSetPublisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The watch list (module doc): nearest first, at most `SETUP_WATCH_K` a market, none a name
+    /// another claim holds, below every claim and with its source.
+    #[test]
+    fn the_watch_list_is_the_nearest_k_per_market_beside_the_other_claims() {
+        let claim = |market, id: &str, milli, source| WatchClaim {
+            market,
+            instrument_id: id.to_owned(),
+            distance_atr_milli: milli,
+            source,
+        };
+        let mut watch: Vec<WatchClaim> = (0..SETUP_WATCH_K + 5)
+            .map(|k| {
+                claim(
+                    MarketId::Kr,
+                    &format!("{k:06}"),
+                    u32::try_from(1_500 - k * 10).expect("milli"),
+                    "D1_WATCH",
+                )
+            })
+            .collect();
+        watch.push(claim(MarketId::Us, "NVDA", 0, "RANK_SURGE"));
+        watch.push(claim(MarketId::Us, "AAPL", 900, "D1_WATCH"));
+        let held: std::collections::BTreeSet<String> = ["000044".to_owned()].into();
+        let out = watch_entries(&watch, &held, 7);
+        let kr: Vec<&HotDemandEntry> = out
+            .iter()
+            .filter(|entry| entry.market == MarketId::Kr)
+            .collect();
+        assert_eq!(kr.len(), SETUP_WATCH_K);
+        assert!(
+            kr.iter().all(|entry| entry.instrument_id != "000044"),
+            "held"
+        );
+        assert!(
+            kr.windows(2)
+                .all(|w| w[0].distance_atr_milli <= w[1].distance_atr_milli),
+            "nearest first"
+        );
+        let us: Vec<(&str, Option<&str>, Option<u8>)> = out
+            .iter()
+            .filter(|entry| entry.market == MarketId::Us)
+            .map(|entry| {
+                (
+                    entry.instrument_id.as_str(),
+                    entry.watch_source.as_deref(),
+                    entry.band,
+                )
+            })
+            .collect();
+        assert_eq!(
+            us,
+            [
+                ("NVDA", Some("RANK_SURGE"), Some(BAND_NEAR)),
+                ("AAPL", Some("D1_WATCH"), Some(BAND_NEAR))
+            ]
+        );
+        assert!(
+            out.iter()
+                .all(|entry| entry.reason == DemandReason::SetupWatch
+                    && !entry.reason.is_trading()
+                    && entry.requested_at_ns == 7)
+        );
+    }
 
     fn price(raw: i64, scale: u8) -> Price {
         Price::new(raw, scale).expect("price")

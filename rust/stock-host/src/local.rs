@@ -922,7 +922,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // SB-48 D-6: the execution modes are loaded — execd may become READY.
             if let Evidence::Venue(readiness) = &mut evidence {
                 readiness.mode_loaded(format!(
-                    "SHADOW_VENUE_OPENED config {config_sha256}: session {}, paper {:?}, paper disabled {:?}",
+                    "SHADOW_VENUE_OPENED config {config_sha256}: session {:?}, paper {:?}, paper disabled {:?}",
                     execd.session(),
                     paper.iter().map(|status| &status.account_id).collect::<Vec<_>>(),
                     disabled

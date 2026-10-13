@@ -37,10 +37,11 @@ use stock_execution::{AccountKey, FeeSchedule, PreflightQuote, TimeInForce};
 use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::LadderOrigin;
 use stock_host::composition::plan::{
-    BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
-    InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial, PlanAccount, PlanBatch, PlanError, PlanInput,
-    PlanMarket, PlanPolicy, ScoreReading, SetupCapital, SizingContext, SkippedDraft, Statistic,
-    UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan, rank_of, takes_starter,
+    BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
+    DesignationGate, InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial, MarkedHolding, PlanAccount,
+    PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, ScoreReading, SetupCapital,
+    SizingContext, SkippedDraft, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id,
+    plan, rank_of, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable};
@@ -233,6 +234,18 @@ fn trigger_floored(
     at: i64,
     seq: u64,
 ) -> (EntryIntentDraft, CandidateRecordWire) {
+    trigger_with(candidate, geometry, floor, None, at, seq)
+}
+
+/// [`trigger_floored`] whose scenario may be a support scenario (TRADING-PIPELINE §7-3).
+fn trigger_with(
+    candidate: &CandidateId,
+    geometry: Geometry,
+    floor: Option<i64>,
+    support: Option<stock_domain::scenario::SupportRevision>,
+    at: i64,
+    seq: u64,
+) -> (EntryIntentDraft, CandidateRecordWire) {
     let strategy = candidate.strategy_id();
     let version = candidate.strategy_version();
     let scenario_id = format!(
@@ -250,6 +263,12 @@ fn trigger_floored(
     .expect("coordinates");
     let coordinates = match floor {
         Some(floor) => coordinates.with_structure_floor(price(floor)).expect("X"),
+        None => coordinates,
+    };
+    let coordinates = match support {
+        Some(support) => coordinates
+            .with_support(support)
+            .expect("a support scenario"),
         None => coordinates,
     };
     let scenario = ScenarioEnvelope::new(
@@ -403,6 +422,7 @@ fn account(cash: i64, pending: i64, held: &[(&str, i64)]) -> PlanAccount {
         broker_truth: Default::default(),
         occupied_instruments: held.iter().map(|(i, _)| (*i).to_string()).collect(),
         registered_intents: BTreeSet::new(),
+        capital_base_evidence: Vec::new(),
     }
 }
 
@@ -529,6 +549,26 @@ impl Case {
         floor: Option<i64>,
     ) -> CandidateId {
         let (draft, record) = trigger_floored(&id, geometry, floor, self.at, self.seq);
+        self.seq += 3;
+        self.drafts.push(draft);
+        self.records.push(record);
+        let instrument = id.instrument_id().to_string();
+        self.market
+            .instruments
+            .entry(instrument.clone())
+            .or_insert_with(|| facts(self.at));
+        self.account.fresh_instruments.insert(instrument);
+        id
+    }
+
+    /// [`Case::add_id`] on a support scenario (TRADING-PIPELINE §7-3).
+    fn add_support(
+        &mut self,
+        id: CandidateId,
+        geometry: Geometry,
+        support: stock_domain::scenario::SupportRevision,
+    ) -> CandidateId {
+        let (draft, record) = trigger_with(&id, geometry, None, Some(support), self.at, self.seq);
         self.seq += 3;
         self.drafts.push(draft);
         self.records.push(record);
@@ -3152,6 +3192,39 @@ fn the_capital_view_maps_onto_the_planner_account() {
     assert_eq!(account.fresh_instruments, view.fresh_instruments);
     assert_eq!(account.occupied_instruments, view.occupied_instruments);
     assert_eq!(account.registered_intents, view.registered_intents);
+
+    // Lead 46 2026-10-13: the capital base is the NAV — a holding at its
+    // market value where the runner has a mark, at cost (named) where it
+    // never had a price; the mark's source, price and age are evidence.
+    let marks = BTreeMap::from([(
+        "KRX:000660".to_string(),
+        MarkedHolding {
+            value: money(2_500_000),
+            mark: price(125_000),
+            source: "TRADE",
+            as_of_ns: 1_000,
+        },
+    )]);
+    let marked = PlanAccount::from_view_marked(&view, &market, &marks, 4_000).unwrap();
+    assert_eq!(
+        marked.snapshot.capital_base().unwrap(),
+        money(6_000_000 + 1_000_000 + 2_500_000 + 1_000_000)
+    );
+    assert_eq!(
+        marked.capital_base_evidence,
+        [
+            "capital_base_mark:KRX:000660:TRADE:125000@0:age_ns=3000".to_string(),
+            format!("{CAPITAL_BASE_AT_COST}:KRX:005380"),
+        ]
+    );
+    // Without marks every holding is at cost, and each says so.
+    assert_eq!(
+        account.capital_base_evidence,
+        [
+            format!("{CAPITAL_BASE_AT_COST}:KRX:000660"),
+            format!("{CAPITAL_BASE_AT_COST}:KRX:005380"),
+        ]
+    );
 }
 
 // ── the durable seam ────────────────────────────────────────────────────────
@@ -4165,6 +4238,34 @@ fn a_playbook_grade_steps_the_risk_once() {
     );
 }
 
+/// TRADING-PIPELINE §7-3 (lead 46 2026-10-13): a support scenario's request is carded on its
+/// playbook's table and says why it is one — `scenario_support_<cause>`, the revision depth and
+/// the `E` of the definition it came from, recorded only — so the forward measurement counts
+/// "found as a breakout, entered as a support" apart.
+#[test]
+fn a_support_scenario_is_carded_as_its_playbook_and_says_why() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    case.add_support(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+        stock_domain::scenario::SupportRevision {
+            cause: stock_domain::scenario::SupportRevision::NEXT_SUPPORT.to_owned(),
+            playbook: "PB_PULL".to_owned(),
+            timing: "T4_LIMIT_AT_LINE".to_owned(),
+            from_entry: price(10_500),
+            depth: 2,
+        },
+    );
+    let batch = case.ok();
+    let capital = numbers(capital_links(&batch)[0]);
+    assert_eq!(capital["score_playbook_pb_pull"], (1, 0));
+    assert_eq!(capital["scenario_support_scenario_next_support"], (1, 0));
+    assert_eq!(capital["scenario_revision_depth"], (2, 0));
+    assert_eq!(capital["scenario_support_from_entry"], (10_500, 0));
+    assert_eq!(batch.plans.len(), 1, "it enters as any card of its grade");
+}
+
 /// SB-64 record rows (weight 0): the capital link states every one — a supplied reading at its
 /// scale (`sector_index_intraday_pct` 1.25 % at scale 4 = 12,500), a stated cause with its
 /// number, and `NO_PRODUCER` for one nobody states — and the score is the one without them.
@@ -4207,6 +4308,16 @@ fn record_rows_ride_on_the_card_unscored() {
     assert_eq!(with["score_rec_missing_book_age_ms__NO_PRODUCER"], (1, 0));
     assert_eq!(with["score_ppm"], without["score_ppm"]);
     assert_eq!(with["score_coverage_ppm"], without["score_coverage_ppm"]);
+    // ec: the rule that scored the card, one-hot (`playbook_score.2026-10-13.8` →
+    // `score_rule_20261013_8`).
+    let (date, rev) = stock_strategy::playbook::score::SCORE_RULE
+        .strip_prefix("playbook_score.")
+        .and_then(|rest| rest.rsplit_once('.'))
+        .expect("the rule's spelling");
+    assert_eq!(
+        with[&format!("score_rule_{}_{rev}", date.replace('-', ""))],
+        (1, 0)
+    );
 }
 
 /// 정민님 §19 ④ (2026-10-13): a candidate refused under the threshold waits on the watch list;

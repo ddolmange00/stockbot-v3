@@ -81,7 +81,7 @@ pub use entry::{EntryAction, EntryStep, WaitReason, step_entry};
 pub use factory::v2::{
     BREAKOUT_STOP_WIDTH_CAP_PPM, BRK_PB_BAND_ATR_PPM, BandState, FallbackReason, LegPlan, LevelBand, LevelInput, MomAtrSource,
     MomEntry, MomStop, MomentumAnchor, PlaybookScenario, SetupStage, V2Inputs, V2Source, XSource,
-    pick_legs, setup_scenario_v2, setup_scenario_v2_at,
+    next_support_v2, pick_legs, setup_scenario_v2, setup_scenario_v2_at,
 };
 pub use factory::{
     BASE_LOW, BASE_MAX_ATR, BreakoutDetection, FactoryRefusal, FloorSource, INVALIDATION_HARD_STOP,

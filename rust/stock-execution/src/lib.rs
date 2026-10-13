@@ -118,8 +118,8 @@ pub use netting::{
     dedup_cancels, net_intents,
 };
 pub use order::{
-    ExecutionEffect, ExecutionReason, OrderEvent, OrderIntent, OrderKind, OrderRecord, PackagePin,
-    ScenarioPin, TimeInForce, Transition, reduce_order,
+    ExecutionEffect, ExecutionReason, OrderEvent, OrderIntent, OrderKind, OrderRecord,
+    OrderSession, PackagePin, ScenarioPin, TimeInForce, Transition, reduce_order,
 };
 pub use preflight::{
     ApprovalEvidence, BrokerSnapshot, CHECK_COUNT, CapitalAccountSnapshot, CheckId, DenyReason,

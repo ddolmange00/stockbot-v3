@@ -347,6 +347,75 @@ class LakeSnapshot:
     no_trade_conflicts: list[str] = field(default_factory=list)
 
 
+@dataclass
+class SnapshotCommit:
+    """:func:`commit_snapshot` 의 결과 — :class:`LakeSnapshot` 의 계획 값과 커밋 요약, 파티션 행은 없다."""
+
+    #: 다음 세대의 파티션 행 수(기존 세대 + 이번 수집).
+    partition_rows: int
+    source_revisions: list[str]
+    carried_pit_rows: int
+    added_rows: int
+    #: `None` = 쓰지 않았다(:class:`LakeSnapshot` 와 같은 규칙).
+    expected_prev: int | None
+    revised: list[str]
+    no_trade_conflicts: list[str]
+    #: `stockcore.lake_commit_bars` 와 같은 manifest 요약, 쓰지 않았으면 `None`.
+    commit: dict[str, Any] | None
+
+
+def commit_snapshot(
+    lake_root: Path,
+    market: str,
+    timeframe: str,
+    date_iso: str,
+    rows: list[dict[str, Any]],
+    revisions: list[str],
+    current: int | None,
+    id_scheme: str = ID_SCHEME_RAW,
+    *,
+    writer_id: str,
+    coverage: str | None = None,
+    statuses: Mapping[str, str] | None = None,
+    extra_markers: Sequence[str] = (),
+    extended: bool = False,
+) -> SnapshotCommit:
+    """:func:`snapshot_for_commit` + `stockcore.lake_commit_bars` 를 한 번의 Rust 호출로
+    (`stockcore.bars_snapshot_commit`) — 규칙·계보·CAS 는 같고, 파티션 행이 파이썬 dict 로 오가지 않는다.
+
+    왜(리드 46 2026-10-13): KR 분봉 하루 파티션은 약 60만 행이다. 두 단계로 부르면 병합된 파티션 전체가 dict 로
+    돌아왔다가(행당 약 2.3 KB 실측, af 하네스) 커밋에서 다시 읽혀, 4종목 재수집이 16 초 만에 여유 메모리를
+    3.38 GB 에서 0.21 GB 로 떨어뜨렸다. 여기서 파이썬을 건너는 것은 이번 수집 행뿐이다.
+    """
+    out = call_kernel(
+        stockcore.bars_snapshot_commit,
+        str(lake_root),
+        market,
+        timeframe,
+        date_iso,
+        rows,
+        list(revisions),
+        current,
+        day_ts=session_open_ns(market, date_iso),
+        id_scheme=id_scheme,
+        writer_id=writer_id,
+        coverage=coverage,
+        statuses=list((statuses or {}).items()),
+        extra_markers=list(extra_markers),
+        extended=extended,
+    )
+    return SnapshotCommit(
+        partition_rows=int(out["partition_rows"]),
+        source_revisions=list(out["source_revisions"]),
+        carried_pit_rows=int(out["carried_pit_rows"]),
+        added_rows=int(out["added_rows"]),
+        expected_prev=out["expected_prev"],
+        revised=list(out["revised"]),
+        no_trade_conflicts=list(out.get("no_trade_conflicts") or []),
+        commit=out["commit"],
+    )
+
+
 def snapshot_for_commit(
     lake_root: Path,
     market: str,

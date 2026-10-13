@@ -165,7 +165,7 @@ const PRINT_VOLUME: i64 = 100;
 /// test tapes ([`m1`]), aged on the engine clock as `M15`; `kr-zones` the
 /// level map's `STRUCTURE.ZONES` a test tapes ([`zones`]); `kr-h1`, `kr-m30`
 /// and `kr-breakout` what S04 1.4.0 requires besides ([`breakout_tape`]).
-const ROUTES: [(&str, &str, &str, i64, Freshness); 12] = [
+const ROUTES: [(&str, &str, &str, i64, Freshness); 13] = [
     ("kr-s1", "OHLCV.S1", "KIS_WS", 5 * MINUTE, Freshness::Event),
     (
         "kr-m15",
@@ -198,6 +198,14 @@ const ROUTES: [(&str, &str, &str, i64, Freshness); 12] = [
     (
         "kr-breakout",
         "STRUCTURE.BREAKOUT",
+        "LEVEL_MAP",
+        5 * DAY,
+        Freshness::Event,
+    ),
+    // The level engine's support bands a support revision reads ([`confluence`]).
+    (
+        "kr-confluence",
+        "STRUCTURE.CONFLUENCE",
         "LEVEL_MAP",
         5 * DAY,
         Freshness::Event,
@@ -717,6 +725,63 @@ fn lake_with(extra: &[BarRow]) -> Temp {
             .expect("committed generation");
     }
     lake
+}
+
+/// [`lake_with`] with no extra print and September's daily rows edited by `edit`.
+fn lake_with_daily(edit: impl FnOnce(&mut Vec<BarRow>)) -> Temp {
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.0.clone(), "runner-setups");
+    let mut daily = september();
+    edit(&mut daily);
+    for (partition, rows) in [
+        (PARTITION, today(&[])),
+        (NEXT_PARTITION, later_session(next_day)),
+        (THIRD_PARTITION, later_session(third_day)),
+        (DAILY, daily),
+    ] {
+        writer
+            .commit(&CommitUnit {
+                partition: partition.to_string(),
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .expect("committed generation");
+    }
+    lake
+}
+
+/// `STRUCTURE.CONFLUENCE` of `instrument` stating the support bands `(k, lo, hi, strength)` —
+/// twice, a microsecond apart (the first fact of a route is not served), received at `at`.
+fn confluence(instrument: &str, at: i64, bands: &[(u8, i64, i64, i64)]) -> Vec<NormalizedFact> {
+    (1..=2)
+        .map(|offset| {
+            let received = at + offset * MICRO;
+            let mut pairs = Vec::new();
+            for &(k, lo, hi, strength) in bands {
+                pairs.push((format!("sup{k}_lo"), lo));
+                pairs.push((format!("sup{k}_hi"), hi));
+                pairs.push((format!("sup{k}_strength"), strength));
+                pairs.push((format!("sup{k}_evidence_n"), 3));
+            }
+            let mut fact = fact(
+                instrument,
+                "kr-confluence",
+                "LEVEL_MAP",
+                (received, received, received),
+                pairs
+                    .iter()
+                    .map(|(name, raw)| (name.clone(), fixed(*raw)))
+                    .collect(),
+            );
+            for &(k, ..) in bands {
+                fact.codes
+                    .insert(format!("sup{k}_state"), "TESTED".to_owned());
+                fact.codes
+                    .insert(format!("sup{k}_tfs"), "D1+H1".to_owned());
+            }
+            fact
+        })
+        .collect()
 }
 
 fn universe() -> BTreeSet<String> {
@@ -2527,6 +2592,84 @@ fn c3_stop_width_30_closes_at_scenario() {
     );
 }
 
+/// Lead 46 L2 end to end (TRADING-PIPELINE §7-3, decision d): S03S 1.2.0's C2 T4 on `INSTRUMENT`
+/// (E 9,900, X 9,500) is attached on the fixture day; the next session's D1 bar — the first that
+/// began after it was ready — closes at 9,400, under X × (1 − 50 bp) = 9,452.5, before any entry.
+/// The third morning the level engine states a support band 9,000–9,200 under it: the discovery
+/// planner revises the scenario before the scan judges the break — revision 2, a support scenario
+/// (`SCENARIO_NEXT_SUPPORT`, PB-PULL on T4, depth 1) with E = 9,200 and X = ⌊9,000 × 0.995⌋₁₀ =
+/// 8,950 — and the candidate stays open (no THESIS_INVALIDATED).
+#[test]
+fn an_x_broken_before_entry_revises_to_the_next_support() {
+    let pick = Pick {
+        version: "1.2.0",
+        ..Pick::s03s(INSTRUMENT, "C2_EMA21_PULLBACK", Timing::LimitAtLine)
+    };
+    let fixture = Fixture::of(
+        (
+            "S03S_SWING_PULLBACK_BUY/1.2.0",
+            "S03S_SWING_PULLBACK_BUY@1.2.0",
+        ),
+        &[pick],
+    )
+    .planned()
+    .taping(confluence(
+        INSTRUMENT,
+        third_day(8, 50, 0),
+        &[(1, 9_000, 9_200, 2_000)],
+    ));
+    let lake = lake_with_daily(|rows| {
+        for row in rows.iter_mut() {
+            if row.instrument_id == INSTRUMENT && row.ts_ns == kst(date("2026-09-23"), 9, 0, 0) {
+                row.close = 9_400;
+                row.low = 9_350;
+                row.turnover = Some(9_400 * DAILY_VOLUME);
+            }
+        }
+    });
+    let mut rig = Rig::new(&lake.0, fixture);
+    rig.boot(day(8, 55, 0));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let scenario = |rig: &Rig| {
+        rig.runner()
+            .scan()
+            .candidates()
+            .get(&pick.candidate())
+            .and_then(|record| record.scenario())
+            .cloned()
+            .unwrap_or_else(|| panic!("C2's scenario\n{}", explain(rig)))
+    };
+    let attached = scenario(&rig);
+    assert_eq!(attached.revision(), 1);
+    assert!(attached.coordinates().support().is_none());
+
+    let mut closed = Vec::new();
+    for at in [third_day(9, 0, 1), third_day(9, 0, 2), third_day(9, 1, 0)] {
+        closed.extend(rig.tick(at).candidates_closed);
+    }
+    assert!(
+        closed
+            .iter()
+            .all(|close| close.candidate_id != pick.candidate()),
+        "revised, not invalidated: {closed:?}\n{}",
+        explain(&rig)
+    );
+    let revised = scenario(&rig);
+    assert_eq!(revised.revision(), 2, "{}", explain(&rig));
+    let coordinates = revised.coordinates();
+    assert_eq!(coordinates.entry(), price(9_200));
+    assert_eq!(coordinates.structure_floor(), Some(price(8_950)));
+    assert!(coordinates.stop().is_some_and(|stop| stop.raw() < 8_950));
+    let support = coordinates.support().expect("a support scenario");
+    assert_eq!(
+        (support.cause.as_str(), support.playbook.as_str(), support.timing.as_str()),
+        ("SCENARIO_NEXT_SUPPORT", "PB_PULL", "T4_LIMIT_AT_LINE")
+    );
+    assert_eq!((support.from_entry, support.depth), (price(ENTRY), 1));
+}
+
 // ── replays ─────────────────────────────────────────────────────────────────
 
 /// What one run of [`capital_rank_orders_same_tick_requests`]'s morning
@@ -2582,9 +2725,10 @@ fn run_ranked(lake: &Path, table: SetupPriorityTable) -> Decided {
 /// table rebuilt from what the deployment pins (`runner.derivations.
 /// setup_priority`'s `table` and `sha256`, as `ShadowConfig::load` rebuilds
 /// it) — commit the same bytes at every tick, admit the same intents and
-/// leave the same candidates, no-trade rows and tape links, C3 arbitrated
-/// first. Only another pin orders them otherwise: under a table with the two
-/// ranks swapped D1 is arbitrated first.
+/// leave the same candidates, no-trade rows and tape links. The pin orders
+/// nothing (lead 46 L5: grade, score, then the entry key — the rank is stated on
+/// the link only): under a table with the two ranks swapped the two are
+/// arbitrated in the same order.
 #[test]
 fn replay_identical_with_pinned_priority_table() {
     let (c3_rank, _) = s03s_t4("C3_SMA50_FIRST_TOUCH");
@@ -2614,7 +2758,6 @@ fn replay_identical_with_pinned_priority_table() {
         .collect();
     assert_eq!(entries.len(), 1, "one tick orders: {entries:?}");
     assert_eq!(entries[0].len(), 2, "both pairs: {entries:?}");
-    assert!(run.2.0 < run.2.1, "C3 first under the pin: {:?}", run.2);
 
     let swapped = edited_table(|document| {
         for row in document["rows"].as_array_mut().expect("rows") {
@@ -2629,9 +2772,11 @@ fn replay_identical_with_pinned_priority_table() {
         }
     });
     let other = run_ranked(&lake.0, swapped);
-    assert!(
-        other.2.1 < other.2.0,
-        "D1 first under the other pin: {:?}",
+    assert_eq!(
+        other.2.0 < other.2.1,
+        run.2.0 < run.2.1,
+        "the same order under another pin (L5): {:?} {:?}",
+        run.2,
         other.2
     );
 }
@@ -2883,7 +3028,9 @@ fn paced(lake: &Path) {
 /// STR-31 §4 (T2 row, S04 1.5.1's A2) and `STRATEGY.md` §4-1 EXIT_BY_AVG: the
 /// box breakout arms and fires on a completed `M15` close over `E × 1.001`
 /// only with the session's pace confirmed — the 09:15 bar closes under the
-/// box and fires nothing; a print of 200,000 shares at 09:29 puts the RVOL
+/// box and fires no breakout (its close 9,950 is inside the breakout band,
+/// 300 bp under `E` 10,100, so S04's starter takes its first lot there under
+/// decision h, 정민님 2026-10-13); a print of 200,000 shares at 09:29 puts the RVOL
 /// over 2 (against the 1,000,000-share baseline at 29/390 of the session)
 /// and the turnover over the 10억 floor, and the 09:30 bar closing 10,150
 /// arms and fires: a `DAY` limit at the breakout cap `⌊E × 1.03⌋` on the grid
@@ -2909,9 +3056,12 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
     let mut rig = Rig::new(&lake.0, Fixture::s04(&[t2]).taping(tape));
     morning(&mut rig);
     let under = rig.tick(day(9, 15, 1));
-    assert!(
-        admitted_all(&under).is_empty(),
-        "a close under the box fires nothing: {under:?}"
+    // Decision h (정민님 2026-10-13: an entry = one definition + one confirmation): under the box
+    // and inside the breakout band the starter goes out; the breakout itself does not.
+    assert_eq!(
+        admitted_all(&under),
+        [format!("starter:{}@{}", t2.candidate(), day(9, 15, 1))],
+        "a close under the box takes the starter, not the breakout: {under:?}"
     );
 
     // The breakout on the session's pace.
@@ -2928,6 +3078,23 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
     rig.pump(at + 100 * MS);
     let (_, numbers) = capital_link(&rig, &t2.candidate(), at);
     assert_eq!(numbers["limit"], 10_400, "the breakout cap, floored");
+    // Lead 46 item 6: the BRK pair is carded on PB-BRK's table — its playbook, the rule, each
+    // table row's weight — and the grade that admitted it is above D.
+    assert_eq!(numbers.get("score_playbook_pb_brk"), Some(&1), "{numbers:?}");
+    assert!(
+        numbers.keys().any(|label| label.starts_with("score_w_")),
+        "every table row's weight: {numbers:?}"
+    );
+    assert!(
+        numbers.keys().any(|label| label.starts_with("score_rule_")),
+        "{numbers:?}"
+    );
+    assert!(
+        ["a", "b", "c"]
+            .iter()
+            .any(|grade| numbers.get(&format!("score_grade_{grade}")) == Some(&1)),
+        "{numbers:?}"
+    );
     // What the T2 guard read: the pace confirmed, over 2, the turnover over
     // its floor.
     let activity = activity(&mut rig, INSTRUMENT, at);
@@ -3116,7 +3283,9 @@ fn breakout_run(lake: &Path, fixture: Fixture) -> (Rig, CandidateTrace) {
 /// decision's numbers among them — are the same, and its order the same
 /// limit and size; in the shared tick the planner arbitrates by the playbook card's grade
 /// across every draft (lead 46 pre-install review 8, decision h): C4's card grades C (score
-/// rule .8), S04 1.4.0's draft has no card (the base B), so S04's decision comes first.
+/// rule .8), S04 1.4.0's draft has no card (the base B), so S04's decision comes first. Under
+/// decision h the 09:15 close of 9,950 (inside the breakout band, 300 bp under `E` 10,100)
+/// takes S04's starter in the first tick, alone and beside S03S alike.
 #[test]
 fn s04_1_4_0_decisions_unchanged() {
     // The other instrument prints too before 09:30: new risk stops on a
@@ -3139,10 +3308,11 @@ fn s04_1_4_0_decisions_unchanged() {
 
     let at = day(9, 30, 1);
     let entry = format!("buy:{}@{at}", S04_BREAKOUT.candidate());
+    let starter = format!("starter:{}@{}", S04_BREAKOUT.candidate(), day(9, 15, 1));
     assert_eq!(
         alone_decided.admitted,
-        [Vec::new(), vec![entry.clone()]],
-        "S04 orders on the breakout alone\n{}",
+        [vec![starter], vec![entry.clone()]],
+        "S04's starter at 09:15, its order on the breakout at 09:30\n{}",
         explain(&alone_rig)
     );
     assert!(
