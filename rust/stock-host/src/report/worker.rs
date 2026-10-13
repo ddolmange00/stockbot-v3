@@ -9,6 +9,10 @@
 //! report sealed and stored → `DONE`. A failed rewrite call keeps the first draft, its failures
 //! marked. Every call is a `usage` row, whatever its outcome.
 //!
+//! The worker beats (its `worker` row's `checked_at_us`) between requests and every
+//! [`HEARTBEAT_S`] while one runs — an effort-`xhigh` call streams for minutes, and the desk calls
+//! a worker silent after `WORKER_SILENT_AFTER_S`.
+//!
 //! After each request the worker reads its resident set; above `rss_cap_mb` it ends (exit 0, the
 //! cause logged) so its scheduler starts a fresh one.
 
@@ -43,6 +47,25 @@ pub struct WorkerArgs {
 }
 
 const USAGE: &str = "stock-surface report-worker --repo-root <repo> [--once]";
+
+/// Seconds between beats while a request runs.
+pub const HEARTBEAT_S: u64 = 30;
+
+/// Runs `work`, calling `beat` every `period` until it finishes (the first call one period in).
+pub async fn with_heartbeat<T>(
+    work: impl Future<Output = T>,
+    period: Duration,
+    beat: impl Fn(),
+) -> T {
+    let mut work = std::pin::pin!(work);
+    let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    loop {
+        tokio::select! {
+            out = &mut work => return out,
+            _ = ticker.tick() => beat(),
+        }
+    }
+}
 
 /// Parses the arguments after `report-worker`.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<WorkerArgs, String> {
@@ -147,7 +170,13 @@ async fn run(args: WorkerArgs) -> ExitCode {
         match next {
             Some(request) => {
                 beat(&conn, &config, &engine_status, Some(&request.request_id));
-                let outcome = process(&root, &conn, &config, &request, &mut engine_status).await;
+                let current = engine_status.clone();
+                let outcome = with_heartbeat(
+                    process(&root, &conn, &config, &request, &mut engine_status),
+                    Duration::from_secs(HEARTBEAT_S),
+                    || beat(&conn, &config, &current, Some(&request.request_id)),
+                )
+                .await;
                 let _ = queue::finish(&conn, &request.request_id, &outcome, now_us());
                 log(
                     serde_json::json!({"report_worker": "request", "id": request.request_id,
@@ -578,4 +607,25 @@ pub fn assemble(
         usage,
         bundle: serde_json::to_value(bundle).unwrap_or_default(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_long_request_keeps_beating() {
+        let beats = std::cell::Cell::new(0u32);
+        let out = with_heartbeat(
+            async {
+                tokio::time::sleep(Duration::from_millis(260)).await;
+                7
+            },
+            Duration::from_millis(50),
+            || beats.set(beats.get() + 1),
+        )
+        .await;
+        assert_eq!(out, 7);
+        assert!(beats.get() >= 3, "{}", beats.get());
+    }
 }

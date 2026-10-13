@@ -46,6 +46,8 @@ pub const RATE_MAX: usize = 6;
 pub const RATE_WINDOW: Duration = Duration::from_secs(60);
 /// A worker silent this long is reported silent.
 pub const WORKER_SILENT_AFTER_S: i64 = 120;
+// The worker beats every `HEARTBEAT_S` while a request runs: silent = four beats missed.
+const _: () = assert!(crate::report::worker::HEARTBEAT_S * 4 <= WORKER_SILENT_AFTER_S as u64);
 /// Earlier revisions listed at most.
 pub const REVISIONS_MAX: usize = 10;
 const SECOND_US: i64 = 1_000_000;
