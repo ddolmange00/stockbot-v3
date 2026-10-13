@@ -292,7 +292,10 @@ pub fn breakout_confirmed(entry: Price, ready_at_ns: i64, d1: &[Bar]) -> bool {
 }
 
 /// The feasibility gate of a marketable rule (module doc): no fire while the latest price close
-/// is above `E × (1 + chase)`, recorded.
+/// is above `anchor × (1 + chase)`, recorded — the anchor `E`, PB-BRK-PB's its touch line
+/// `E + ⌊ATR / 2⌋` (lead 6e D8 2026-10-14 [U]: the rule fires on a pullback into the band over
+/// `E`, so a chase cap on `E` held every high-ATR name's reclaim back; the host's order limit is
+/// the same, `stock-host` `plan.rs` `chase_anchor`).
 fn chase_gate(
     rule: Rule,
     lines: &Lines,
@@ -308,7 +311,11 @@ fn chase_gate(
         return Ok(Verdict { arm, fire, records });
     };
     let close = on_lane(latest.close(), lines.entry.scale())?;
-    let cap = i128::from(lines.entry.raw()) * (BP_PER_UNIT + i128::from(lines.chase_bp));
+    let anchor = match rule {
+        Rule::BrkPb => i128::from(lines.entry.raw()) + i128::from(lines.atr.raw()) / 2,
+        _ => i128::from(lines.entry.raw()),
+    };
+    let cap = anchor * (BP_PER_UNIT + i128::from(lines.chase_bp));
     if close * BP_PER_UNIT > cap {
         records.push(("chase_exceeded", 1));
         return Ok(Verdict {
@@ -493,5 +500,49 @@ mod tests {
             .expect("decides")
             .expect("known");
         assert!(!verdict.arm && !verdict.fire);
+    }
+
+    /// Lead 6e D8 (2026-10-14) [U]: PB-BRK-PB's chase cap is on its touch line — (E + ATR/2) ×
+    /// 1.03 = 10,200 × 1.03 = 10,506 — so a reclaim printing 10,400 (over E × 1.03 = 10,300, which
+    /// held it back before) fires, and one printing 10,550 waits, `chase_exceeded`.
+    #[test]
+    fn brk_pbs_chase_cap_is_on_its_touch_line() {
+        const DAY: i64 = 1_440 * MIN;
+        let d1 = [Bar::new(
+            OPEN - 2 * DAY,
+            p(9_950),
+            p(10_150),
+            p(9_900),
+            p(10_100),
+            1_000,
+        )
+        .expect("the breakout day")];
+        let confirm = [
+            bar(0, 10_250, 10_260, 10_180, 10_190),
+            bar(5, 10_190, 10_300, 10_185, 10_290),
+        ];
+        let touch = Lines {
+            ready_at_ns: OPEN,
+            detected_at_ns: OPEN - 3 * DAY,
+            ..lines()
+        };
+        let at = |close: i64| {
+            let price = [bar(0, close, close, close, close)];
+            let lanes = Lanes {
+                price: &price,
+                confirm: &confirm,
+                d1: &d1,
+                session: None,
+            };
+            decide(Rule::BrkPb, &touch, &lanes)
+                .expect("decides")
+                .expect("known")
+        };
+        let within = at(10_400);
+        assert!(within.fire, "{within:?}");
+        assert!(!within.records.contains(&("chase_exceeded", 1)));
+        let past = at(10_550);
+        assert!(!past.fire, "{past:?}");
+        assert!(past.records.contains(&("chase_exceeded", 1)));
     }
 }
