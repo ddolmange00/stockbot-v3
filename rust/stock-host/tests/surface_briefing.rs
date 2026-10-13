@@ -415,6 +415,10 @@ fn briefing_models_match_their_goldens() {
         "the US has no flows — never filled"
     );
     model_golden("sector_flow_now_a", &sector_flow);
+    // SB-52 on the materialized model too: the reference-data blocks (the KR market board's
+    // investor groups, the FINRA totals and sector source) say why each blank is blank —
+    // asserted after the golden so a regeneration still writes it.
+    reasoned("sector_flow (materialized)", &sector_flow.data);
     model_golden("calendar_now_a", &built.calendar);
     model_golden("event_radar_now_a", &built.events);
     // The US book carries no write time: its `as_of` is the file's mtime,
