@@ -254,7 +254,7 @@ impl ExtendedTapeBook {
             MarketId::Kr if minutes < 9 * 60 => {
                 [Some(cause_only(NXT_PRE, NXT_NOT_COLLECTED)), None]
             }
-            MarketId::Us if minutes < 9 * 60 + 30 && minutes >= 4 * 60 => [
+            MarketId::Us if (4 * 60..9 * 60 + 30).contains(&minutes) => [
                 at(4, 0).map(|from| self.read(market, instrument, US_PRE, date, from, at_ns)),
                 None,
             ],

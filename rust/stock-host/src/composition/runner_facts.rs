@@ -175,9 +175,12 @@ pub fn floor_identity(doc: &RunnerSessionFloorDoc) -> FloorIdentity {
 
 /// What tells one confluence fact from the next: the instrument, the fact's event time,
 /// revision, availability and the quality it was judged by.
+pub type ConfluenceIdentity = (String, i64, u32, i64, String);
+
+/// The [`ConfluenceIdentity`] of `doc`.
 pub fn confluence_identity(
     doc: &stock_strategy::runner_facts::RunnerConfluenceDoc,
-) -> (String, i64, u32, i64, String) {
+) -> ConfluenceIdentity {
     (
         doc.instrument_id.clone(),
         doc.occurred_at_ns,

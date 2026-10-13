@@ -1044,7 +1044,7 @@ pub struct JsonlDecisionInputs {
 #[derive(Clone, Debug)]
 enum Injection {
     Signal(DiscoverySignal, String),
-    Scenario(CandidateId, ScenarioFacts, Pit4),
+    Scenario(CandidateId, Box<ScenarioFacts>, Pit4),
     Family(FamilyFact),
     Close(CandidateId, CandidateTerminalReason, String),
 }
@@ -1095,7 +1095,7 @@ impl JsonlDecisionInputs {
             }
             if let Some(scenario) = parsed.scenario {
                 let (candidate, facts, at) = scenario.into_kernel();
-                items.push(Injection::Scenario(candidate, facts, at));
+                items.push(Injection::Scenario(candidate, Box::new(facts), at));
             }
             if let Some(family) = parsed.family {
                 items.push(Injection::Family(family));
@@ -1131,7 +1131,7 @@ impl DecisionInputs for JsonlDecisionInputs {
             match item.clone() {
                 Injection::Signal(signal, strategy) => due.signals.push((signal, strategy)),
                 Injection::Scenario(candidate, facts, attach_at) => {
-                    due.scenario_facts.push((candidate, facts, attach_at));
+                    due.scenario_facts.push((candidate, *facts, attach_at));
                 }
                 Injection::Family(fact) => due.families.push(fact),
                 Injection::Close(candidate, why, code) => due.closes.push((candidate, why, code)),

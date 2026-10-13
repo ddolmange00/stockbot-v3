@@ -817,6 +817,7 @@ pub(crate) fn commit_bar_rows(
 /// (약 60만 행)를 파이썬 dict 로 읽던 경로(리드 46 2026-10-13 메모리 인벤토리 #1)를 대신한다.
 #[pyfunction]
 #[pyo3(signature = (root, market, tf, date_iso, instrument_id, *, verify="sha256", extended=false))]
+#[allow(clippy::too_many_arguments)]
 fn lake_read_bars_instrument(
     py: Python<'_>,
     root: &str,

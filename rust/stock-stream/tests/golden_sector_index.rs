@@ -28,11 +28,14 @@ const SECOND: i64 = 1_000_000_000;
 /// 2026-09-28 10:00:00 KST.
 const T0: i64 = 1_790_557_200 * SECOND;
 
+/// One call as the API saw it: path, TR and the query parameters.
+type Call = (String, String, Vec<(String, String)>);
+
 /// Answers in order (an `Err` is a failed call); the clock advances 100 ms a call.
 struct Scripted {
     answers: VecDeque<Result<Value, StreamError>>,
     now: i64,
-    calls: Vec<(String, String, Vec<(String, String)>)>,
+    calls: Vec<Call>,
 }
 
 impl QuoteApi for Scripted {

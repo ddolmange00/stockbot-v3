@@ -302,7 +302,7 @@ pub fn rows_of(report: &TickReport, places: &dyn Places) -> Vec<Observation> {
         obs.code = Some(
             match item.lag_ms {
                 ..=180_000 => "LAG_UNDER_3M",
-                ..=900_000 => "LAG_3M_15M",
+                180_001..=900_000 => "LAG_3M_15M",
                 _ => "LAG_OVER_15M",
             }
             .to_owned(),
