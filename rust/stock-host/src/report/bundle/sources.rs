@@ -15,6 +15,7 @@ use stock_domain::market::MarketId;
 use super::cause;
 use crate::composition::derive_reference::ReferenceBook;
 use crate::composition::regime_basis::{REGIME_BASIS_FILE, RegimeBasisTable, SectorIndexPick};
+use crate::surface_http::runtime::RuntimeConfig;
 
 /// Days of D1 history the bundle reads (five years of bands, two of weekly beta).
 pub const HISTORY_DAYS: i64 = 5 * 366 + 31;
@@ -64,6 +65,9 @@ pub struct Sources {
     pub peers: Result<Vec<Peer>, Cause>,
     /// The cash dividends known at the instant, and the ones read but left out.
     pub dividends: Result<Dividends, Cause>,
+    /// The desk pattern's facts on the last completed D1 bar ([`super::chart::desk_pattern`]),
+    /// or why none (`DESK_PATTERN_NOT_CONFIGURED`: the worker was given no deployment).
+    pub pattern: Result<Value, Cause>,
 }
 
 /// The date a market's dividends are keyed by — the key `stock_data::adjust::dividend_events`
@@ -152,8 +156,15 @@ fn date_of_ns(ns: i64) -> NaiveDate {
 }
 
 impl Sources {
-    /// Reads every source of `market:symbol` as of `as_of_ns`.
-    pub fn read(root: &Path, market: &str, symbol: &str, as_of_ns: i64) -> Result<Sources, String> {
+    /// Reads every source of `market:symbol` as of `as_of_ns`; `runtime` = the deployment the desk
+    /// pattern reads its packages, calendar and bands from.
+    pub fn read(
+        root: &Path,
+        market: &str,
+        symbol: &str,
+        as_of_ns: i64,
+        runtime: Option<&RuntimeConfig>,
+    ) -> Result<Sources, String> {
         let market_id = MarketId::from_code(market).map_err(|e| e.to_string())?;
         let lake = analysis_lake(root);
         let (doc, doc_cutoff_ns, periods, snapshot) = read_document(&lake, market, symbol);
@@ -193,6 +204,15 @@ impl Sources {
             )),
         };
         let dividends = read_dividends(&canonical_lake(root), market_id, symbol, as_of_ns);
+        let pattern = match runtime {
+            Some(config) if config.configured() => {
+                super::chart::desk_pattern(root, config, market_id, symbol, as_of_ns)
+            }
+            _ => Err(cause(
+                "DESK_PATTERN_NOT_CONFIGURED",
+                "리포트 워커에 러너 배포(--runtime-state)·배포 설정(--shadow-config) 경로가 없음",
+            )),
+        };
         Ok(Sources {
             market: market_id,
             symbol: symbol.to_owned(),
@@ -207,6 +227,7 @@ impl Sources {
             risk_free,
             peers,
             dividends,
+            pattern,
         })
     }
 }
