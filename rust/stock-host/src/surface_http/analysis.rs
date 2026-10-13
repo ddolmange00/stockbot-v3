@@ -414,6 +414,10 @@ async fn overview_route(
                 &mut data,
                 &mut files,
             );
+            // ② news v1: each article's late-article mark, from the lake's bars (lead 46).
+            if section == overview::Section::News {
+                chart::news_late::stamp_section(store.instrument(), &inst, now_ns, &mut data);
+            }
             Ok((data, files))
         },
     )

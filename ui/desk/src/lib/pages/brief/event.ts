@@ -9,7 +9,7 @@
  */
 import { NO_REASON } from '../../blank';
 import { say, term } from '../../glossary';
-import type { EventInterpretation, EventReaction, KeyPoint, ReactionAxis } from '../../data/briefing';
+import type { EventInterpretation, EventReaction, KeyPoint, NewsLate, ReactionAxis } from '../../data/briefing';
 import type { JsonObject } from '../../data/guard';
 import { cellEntries } from '../../data/reason';
 import { jsonText } from './view';
@@ -193,3 +193,42 @@ export function oneLine(interp: EventInterpretation | null, reaction: EventReact
     .filter((line): line is string => line !== undefined);
   return said.length ? said.join(' → ') : null;
 }
+
+/** 분 → "3일 2시간" · "5시간 10분" · "12분"(부호 없이). */
+export function gapText(minutes: number): string {
+  const m = Math.abs(Math.trunc(minutes));
+  const d = Math.floor(m / 1440);
+  const h = Math.floor((m % 1440) / 60);
+  const r = m % 60;
+  return d > 0 ? `${d}일 ${h}시간` : h > 0 ? `${h}시간 ${r}분` : `${r}분`;
+}
+
+const LAG_WORD = ['게시 세션', '전 세션', '2세션 전'] as const;
+
+/**
+ * ② 늦은 기사 표지 한 줄(서버 `late`, 규칙 news-late — 정민님 "어그로성·뒤늦은 기사"): 표지와 수치만, 좋고 나쁨은 말하지 않는다.
+ * 툴팁 = 규칙 판과 읽은 세션마다 최대 움직임·ATR. 표지가 없으면 서버 사유, 칸 자체가 없으면(옛 서버·다른 표면) null.
+ */
+export function lateLine(late: NewsLate | null | undefined, why: string | null | undefined): { text: string; tip: string; late: boolean } | null {
+  if (late === undefined) return null;
+  if (late === null) return why ? { text: '가격 반응 표지 없음', tip: why, late: false } : null;
+  const pct = (x: number | null) => (x === null ? '—' : `${x}%`);
+  const tip = [
+    `규칙 ${late.rule}`,
+    ...late.sessions.map(
+      (s) =>
+        `${s.date}(${LAG_WORD[s.lag] ?? `${s.lag}세션 전`}) 최대 ${s.max_move_pct === null ? (s.max_move_pct_blank_reason ?? '—') : `${s.max_move_pct}%`} · ATR ${s.atr_pct === null ? (s.atr_pct_blank_reason ?? '—') : `${s.atr_pct}%`}${s.reacted ? ' · 반응' : ''}`,
+    ),
+  ].join('\n');
+  const lag = late.lag_sessions === null ? '' : (LAG_WORD[late.lag_sessions] ?? `${late.lag_sessions}세션 전`);
+  const move = `${pct(late.max_move_pct)} · ATR ${pct(late.atr_pct)}`;
+  switch (late.mark) {
+    case 'LATE_ARTICLE':
+      return { text: `늦은 기사 — ${lag} 반응(${move}) ${late.gap_min === null ? '' : `${gapText(late.gap_min)} `}뒤 게시`, tip, late: true };
+    case 'AHEAD_OF_REACTION':
+      return { text: `반응 앞 기사 — 게시 ${late.gap_min === null ? '' : `${gapText(late.gap_min)} `}뒤 반응(${move})`, tip, late: false };
+    default:
+      return { text: '가격 반응 없음 — 읽은 세션의 최대 움직임이 ATR 문턱 미만', tip, late: false };
+  }
+}
+

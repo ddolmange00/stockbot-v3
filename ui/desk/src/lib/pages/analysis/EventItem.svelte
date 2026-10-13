@@ -9,12 +9,15 @@
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { EVENT_TYPE_LABEL } from '../brief/EventLine.svelte';
-  import { oneLine } from '../brief/event';
+  import { lateLine, oneLine } from '../brief/event';
+  import { tip } from '../../shell/tooltip.svelte';
 
   let { event, market, symbol }: { event: EventRow; market: 'KR' | 'US'; symbol: string } = $props();
 
   const when = $derived(event.at ? kstStamp(event.at, now.minute) : event.filed_date ? `접수일 ${event.filed_date}` : (event.date ?? '시각 없음'));
   const said = $derived(oneLine(event.interpretation, event.reaction));
+  // ② 뉴스 v1(정민님 2026-10-13): 받은 시각과 늦은 기사 표지 — 서버 사실만, 판정 없음.
+  const lt = $derived(event.type === 'NEWS' ? lateLine(event.late, event.late_blank_reason) : null);
   const why = $derived.by(() => {
     const i = event.interpretation;
     const doc = i?.document_status ? ` (문서 ${say('document', i.document_status, i.document_status)})` : '';
@@ -32,9 +35,11 @@
     <span class="tnum">{when}</span>
     <span>{EVENT_TYPE_LABEL[event.type]}</span>
     {#if event.source?.name}<span>{event.source.name}</span>{/if}
+    {#if event.type === 'NEWS' && event.seen_at}<span class="tnum" use:tip={event.seen_at_basis ?? null}>받음 {kstStamp(event.seen_at, now.minute)}</span>{/if}
     {#if event.classification?.risk_level && event.classification.risk_level !== 'INFO'}<span class="chip risk">{say('risk', event.classification.risk_level, event.classification.risk_level)}</span>{/if}
   </p>
   <button type="button" class="title" onclick={open}>{event.title ?? event.id}</button>
+  {#if lt}<p class="late" class:on={lt.late} use:tip={lt.tip}>{lt.text}</p>{/if}
   {#if said}
     <p class="said">{said}</p>
   {:else if why && event.type !== 'NEWS'}
@@ -60,6 +65,17 @@
     gap: 2px 10px;
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  /* ② 늦은 기사 표지 — 무채색, 늦은 기사만 한 단계 진하게(판정 아닌 사실 표지). */
+  .late {
+    margin: 0;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .late.on {
+    color: var(--ink2);
   }
 
   .chip {

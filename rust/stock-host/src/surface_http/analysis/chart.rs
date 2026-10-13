@@ -283,6 +283,7 @@ use super::{Instrument, InstrumentReads};
 pub(crate) mod edge;
 pub(crate) mod ema;
 mod intraday_basis;
+pub(crate) mod news_late;
 pub(crate) mod oscillators;
 pub(crate) mod patterns;
 pub(crate) mod setups;
