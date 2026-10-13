@@ -83,6 +83,31 @@ function walk(value: unknown, path: string, dict: Dict | null): unknown {
   return out;
 }
 
+/** 칸 사유 접미사 — `<칸>_blank_reason` = 그 칸이 빈 사유. */
+const CELL_REASON = '_blank_reason';
+
+/**
+ * 키를 나열하는 렌더러용 — `key` 가 같은 객체(키 집합 `keys`)에 있는 다른 칸의 빈 사유이면 그 칸 이름, 아니면 null. 짝이 있는
+ * 사유는 따로 행·열·항목으로 보이지 않고 그 칸의 빈 값 옆에 붙는다(행 전체 사유 `blank_reason` 과 짝 없는 사유는 그대로).
+ */
+export function reasonOf(key: string, keys: ReadonlySet<string>): string | null {
+  if (key === 'blank_reason' || !key.endsWith(CELL_REASON)) return null;
+  const cell = key.slice(0, -CELL_REASON.length);
+  return keys.has(cell) ? cell : null;
+}
+
+/** 칸 `key` 의 빈 사유 문장(같은 객체의 `<key>_blank_reason`, 응답 입구에서 이미 문장), 없으면 null. */
+export function cellReason(row: Readonly<Record<string, unknown>>, key: string): string | null {
+  const why = row[`${key}${CELL_REASON}`];
+  return typeof why === 'string' && why !== '' ? why : null;
+}
+
+/** 객체의 항목에서 짝 칸이 있는 빈 사유 항목을 뺀 것(나열 순서 그대로). */
+export function cellEntries<T>(o: Readonly<Record<string, T>>): [string, T][] {
+  const keys = new Set(Object.keys(o));
+  return Object.entries(o).filter(([k]) => reasonOf(k, keys) === null);
+}
+
 /** 트리 전체에서 사유 키의 객체 값(사전 ref 포함)을 문장으로 바꾼 사본(문자열·null 은 그대로, `reason_dict` 는 뺀다). */
 export function normalizeReasons(value: unknown, path = '$'): unknown {
   return walk(value, path, null);

@@ -234,7 +234,7 @@
           <h3 id="ev-{entry.id}-earn">실적 일정</h3>
           <dl class="kv">
             {#each earningsEntries(cal.earnings) as e (e.key)}
-              <div><dt use:tip={`원 키 ${e.key}`}>{e.label}</dt><dd>{e.value}</dd></div>
+              <div><dt use:tip={`원 키 ${e.key}`}>{e.label}</dt><dd>{e.value}{#if e.why}<span class="why">{e.why}</span>{/if}</dd></div>
             {/each}
           </dl>
         </section>
@@ -289,6 +289,13 @@
   .dim {
     color: var(--ink3);
     font-size: var(--fs-13);
+  }
+
+  /* SB-52: 빈 칸 옆의 사유 문장. */
+  .why {
+    margin-left: 6px;
+    color: var(--ink3);
+    font-size: var(--fs-12);
   }
 
   .ev {

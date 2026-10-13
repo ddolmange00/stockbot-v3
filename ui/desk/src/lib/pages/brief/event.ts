@@ -11,6 +11,7 @@ import { NO_REASON } from '../../blank';
 import { say, term } from '../../glossary';
 import type { EventInterpretation, EventReaction, KeyPoint, ReactionAxis } from '../../data/briefing';
 import type { JsonObject } from '../../data/guard';
+import { cellEntries } from '../../data/reason';
 import { jsonText } from './view';
 
 export const STEP_LABELS = ['무엇', '핵심 변화', '의미', '방향·리스크'] as const;
@@ -43,7 +44,7 @@ export function changeLines(value: unknown): string[] {
   if (typeof value === 'object') {
     // 사실 객체(지분) — 값이 null 인 항목은 사실이 아니라 빈 칸이라 줄로 옮기지 않는다. 아는 키는 사전 이름(2026-10-11 감사 —
     // shares_after 같은 원시 키 노출), 모르는 키는 원문 그대로. 숫자 문자열은 자릿수만 묶고 값은 바꾸지 않는다.
-    return Object.entries(value as JsonObject)
+    return cellEntries(value as JsonObject)
       .filter(([, v]) => v !== null && v !== undefined)
       .map(([k, v]) => `${term('ownershipFact', k)?.known ? say('ownershipFact', k) : k} ${factValue(k, v)}`);
   }

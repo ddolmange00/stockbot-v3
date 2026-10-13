@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import factsPage from '../../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_facts_page.json';
 import report from '../../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_intraday_latest.json';
-import { cellLabel, containerLabel, formatScalar, isRecord, shapeOf, silentEntry, tableColumns } from './value';
+import { cellLabel, cellReason, containerLabel, formatScalar, isRecord, reasonOf, shapeOf, silentEntry, tableColumns } from './value';
 
 type Loose = Record<string, any>;
 const data = report.data as Loose;
@@ -128,5 +128,17 @@ describe('원시 표기 대신 사람 말', () => {
     expect(silentEntry('suspect_reason', null)).toBe(true);
     expect(silentEntry('blank_reason', '원천 없음')).toBe(false);
     expect(silentEntry('current', null)).toBe(false);
+  });
+
+  it('SB-52 칸 사유는 그 칸에 붙는다 — 짝 칸이 있는 사유 열·행은 따로 보이지 않는다', () => {
+    const keys = new Set(['eps', 'eps_blank_reason', 'orphan_blank_reason', 'blank_reason']);
+    expect(reasonOf('eps_blank_reason', keys)).toBe('eps');
+    expect(reasonOf('orphan_blank_reason', keys)).toBeNull();
+    expect(reasonOf('blank_reason', keys)).toBeNull();
+    expect(reasonOf('eps', keys)).toBeNull();
+    expect(cellReason({ eps: null, eps_blank_reason: '발표 전' }, 'eps')).toBe('발표 전');
+    expect(cellReason({ eps: null }, 'eps')).toBeNull();
+    const rows = [{ symbol: 'A', eps: null, eps_blank_reason: '발표 전' }, { symbol: 'B', eps: 1.2 }];
+    expect(tableColumns(rows)).toEqual(['symbol', 'eps']);
   });
 });

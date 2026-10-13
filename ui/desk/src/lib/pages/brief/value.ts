@@ -6,7 +6,11 @@
  *   참/거짓은 예/아니오, 사전에 있는 코드는 화면 말(glossary codeText) — 원값은 툴팁.
  */
 
+import { reasonOf } from '../../data/reason';
 import { codeText } from '../../glossary';
+
+/** SB-52 칸 사유 짝짓기(data/reason.ts) — 렌더러가 여기서 함께 가져간다. */
+export { cellReason, reasonOf } from '../../data/reason';
 
 export type ScalarValue = string | number | boolean | null;
 
@@ -30,12 +34,13 @@ export function isRecord(value: unknown): value is Readonly<Record<string, unkno
 /** 표에서 앞에 세우는 식별 열(이 순서) — 생산자 키가 알파벳순이라 이름 열이 오른쪽 끝으로 밀리는 것을 막는다(표시 순서만). */
 const LEAD_COLUMNS: readonly string[] = ['name', 'label', 'sector', 'symbol', 'board', 'code', 'title', 'at', 'effective_date', 'rank'];
 
-/** 표 열 = 행들의 키 합집합 — 식별 열을 앞에, 나머지는 처음 나온 순서. */
+/** 표 열 = 행들의 키 합집합 — 식별 열을 앞에, 나머지는 처음 나온 순서. 다른 열의 빈 사유 열(`<열>_blank_reason`)은 열이 아니라
+ * 그 열의 빈 칸 툴팁이다(SB-52, `reasonOf`). */
 export function tableColumns(rows: readonly Readonly<Record<string, unknown>>[]): string[] {
   const seen = new Set<string>();
   for (const row of rows) for (const key of Object.keys(row)) seen.add(key);
   const lead = LEAD_COLUMNS.filter((k) => seen.has(k));
-  return [...lead, ...[...seen].filter((k) => !lead.includes(k))];
+  return [...lead, ...[...seen].filter((k) => !lead.includes(k))].filter((k) => reasonOf(k, seen) === null);
 }
 
 /** 값의 형태. JSON 밖의 값(undefined · 함수 등)은 없으므로 스칼라가 아니고 배열·객체도 아니면 문자열로 읽은 스칼라다. */

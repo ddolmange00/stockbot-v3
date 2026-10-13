@@ -3,6 +3,7 @@
  */
 import type { CalendarRow } from '../../data/briefing';
 import { say, type Domain } from '../../glossary';
+import { cellReason, reasonOf } from '../../data/reason';
 import { jsonText } from './view';
 
 const hmKst = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -150,10 +151,13 @@ export function reactionCell(v: number | null): string {
 }
 
 /** 실적 행 원문(`earnings{…}`) → 이름표·값 줄(사전 말, 값 없는 칸은 "—"). 키 순서는 서버 그대로. */
-export function earningsEntries(e: Readonly<Record<string, unknown>>): { key: string; label: string; value: string }[] {
+export function earningsEntries(e: Readonly<Record<string, unknown>>): { key: string; label: string; value: string; why: string | null }[] {
   const code = (domain: Domain, v: unknown) => (typeof v === 'string' ? say(domain, v, v) : jsonText(v));
-  return Object.entries(e).map(([key, v]) => {
+  // SB-52: 칸의 빈 사유(`<칸>_blank_reason`)는 따로 행이 아니라 그 칸의 "—" 옆에 붙는다(value.ts reasonOf).
+  const keys = new Set(Object.keys(e));
+  return Object.entries(e).filter(([key]) => reasonOf(key, keys) === null).map(([key, v]) => {
     let value: string;
+    const why = v === null || v === undefined ? cellReason(e, key) : null;
     if (v === null || v === undefined) value = '—';
     else if (key === 'basis') value = code('earningsBasis', v);
     else if (key === 'hour') value = code('earningsHour', v);
@@ -161,6 +165,6 @@ export function earningsEntries(e: Readonly<Record<string, unknown>>): { key: st
     else if (key === 'eps_yoy_reason') value = code('epsReason', v);
     else if (typeof v === 'boolean') value = v ? '예' : '아니오';
     else value = jsonText(v, 120);
-    return { key, label: say('earningsKey', key, key), value };
+    return { key, label: say('earningsKey', key, key), value, why };
   });
 }
