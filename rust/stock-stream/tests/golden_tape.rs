@@ -37,7 +37,7 @@ use stock_stream::rest::RestStats;
 use stock_stream::tape::{
     AFTER_CLOSE_NS, BACKFILL_RESERVE, EXT_CALLS_PER_MINUTE, KR_BOOK_TR, KR_MINUTE_TR, LaneState,
     QuoteApi, TAIL_WINDOW, TAPE_DATASET, TAPE_SOURCE_ID, Tape, TapeBatch, TapeTarget, TapeView,
-    US_MINUTE_TR, parse_kr_book, parse_us_minutes,
+    US_MINUTE_TR, merge_views, parse_kr_book, parse_us_minutes, tape_key_of, targets_of_key,
 };
 use tokio::sync::mpsc;
 
@@ -1105,4 +1105,58 @@ async fn the_head_window_cuts_the_cycle_and_the_tail_rotates_by_staleness() {
     let view = tape.view().clone();
     assert_eq!((view.head, view.tail), (3, 0));
     assert!(view.lanes.iter().all(|mark| mark.slot == "HEAD"));
+}
+
+/// `--tape-keys 2` (lead 46 2026-10-13): each instrument's key is a stable hash of its id —
+/// the same whatever the order — the two keys' targets partition the list in its order, and
+/// the health view is the two keys' views together.
+#[test]
+fn two_keys_split_the_targets_stably_and_merge_their_views() {
+    let ids: Vec<String> = (0..40).map(|i| format!("{:06}", 100 + i)).collect();
+    for id in &ids {
+        assert_eq!(tape_key_of(id, 1), 0);
+        assert_eq!(tape_key_of(id, 2), tape_key_of(id, 2), "stable");
+        assert!(tape_key_of(id, 2) < 2);
+    }
+    let targets: Vec<TapeTarget> = ids.iter().map(|id| target(id, false)).collect();
+    let first = targets_of_key(&targets, 0, 2);
+    let second = targets_of_key(&targets, 1, 2);
+    assert_eq!(first.len() + second.len(), targets.len());
+    assert!(
+        !first.is_empty() && !second.is_empty(),
+        "both keys get some of 40"
+    );
+    let reversed: Vec<TapeTarget> = targets.iter().rev().cloned().collect();
+    let again: Vec<String> = targets_of_key(&reversed, 0, 2)
+        .into_iter()
+        .rev()
+        .map(|target| target.instrument_id)
+        .collect();
+    let first_ids: Vec<String> = first
+        .into_iter()
+        .map(|target| target.instrument_id)
+        .collect();
+    assert_eq!(
+        again, first_ids,
+        "the order does not move a lane between keys"
+    );
+
+    let a = TapeView {
+        targets: 3,
+        head: 2,
+        tail: 1,
+        ..TapeView::default()
+    };
+    let b = TapeView {
+        targets: 4,
+        head: 4,
+        key: 1,
+        ..TapeView::default()
+    };
+    let merged = merge_views(&[&a, &b]).expect("two views");
+    assert_eq!(
+        (merged.targets, merged.head, merged.tail, merged.key),
+        (7, 6, 1, 0)
+    );
+    assert_eq!(merge_views(&[]), None);
 }

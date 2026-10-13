@@ -149,6 +149,9 @@ supervised (stockctl), every session of every market until stopped:
                          (bars_rest dataset) and, at each M15 boundary, the REST book of the
                          ones the socket does not carry (with --quotes)
   --rest-rate <n>        REST calls per second at most (default 8; the app key allows 20 in all)
+  --tape-keys <1|2>      the app keys the REST tape runs on (default 1; 2 = one tape per key,
+                         the targets split by a stable hash, each key's head its own; needs
+                         --rest-tape and two keys in the env file, else 1)
   --token-cache-dir <p>  directory of the shared KIS token cache (the Python quote client's)
   --live-rate <n>        the desk live view's REST calls per second at most (default 3)
   --no-live              no desk live view (ui_demand.v1 is not read, no live_view.v2 cache)
@@ -322,6 +325,7 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
     let mut sweep_quiet = DEFAULT_QUIET.to_vec();
     let mut runtime_db: Option<PathBuf> = None;
     let mut ranks: Vec<RankList> = Vec::new();
+    let mut tape_keys = 1_usize;
     while let Some(flag) = iter.next() {
         match flag.as_str() {
             "--dry-run" => dry_run = true,
@@ -342,6 +346,19 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
             "--runtime-db" => runtime_db = Some(PathBuf::from(value(&mut iter, "--runtime-db")?)),
             "--no-live" => live = None,
             "--rest-rate" => rest.rate_per_sec = rest_rate(&value(&mut iter, "--rest-rate")?)?,
+            "--tape-keys" => {
+                let raw = value(&mut iter, "--tape-keys")?;
+                tape_keys = match raw.as_str() {
+                    "1" => 1,
+                    "2" => 2,
+                    _ => {
+                        return Err(StreamError::Config {
+                            field: "--tape-keys",
+                            reason: format!("{raw:?} is not 1 or 2"),
+                        });
+                    }
+                };
+            }
             "--live-rate" => live_rate = rest_rate(&value(&mut iter, "--live-rate")?)?,
             "--no-sweep" => sweep = false,
             "--sweep-rate" => sweep_rate = rest_rate(&value(&mut iter, "--sweep-rate")?)?,
@@ -394,6 +411,12 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
             reason: "is required unless --dry-run is given".to_string(),
         });
     }
+    if tape_keys > 1 && !rest_tape {
+        return Err(StreamError::Config {
+            field: "--tape-keys",
+            reason: "splits the REST tape: give --rest-tape".to_string(),
+        });
+    }
     if !ranks.is_empty() && !rest_tape {
         return Err(StreamError::Config {
             field: "--ranks",
@@ -429,6 +452,7 @@ fn supervised_options(argv: Vec<String>) -> Result<CollectorOptions, StreamError
         sweep,
         runtime_db,
         ranks,
+        tape_keys,
     })
 }
 

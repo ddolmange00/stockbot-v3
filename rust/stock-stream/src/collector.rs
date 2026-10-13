@@ -705,6 +705,10 @@ pub struct CollectorOptions {
     /// empty = off, the default.
     /// Needs `--rest-tape`.
     pub ranks: Vec<RankList>,
+    /// The app keys the REST tape runs on (`--tape-keys`, 1 = the first key only, the default;
+    /// 2 = one tape per key, the targets split by `tape::tape_key_of`, each key's head its own —
+    /// lead 46 2026-10-13). Takes effect with two keys in the env file; with one it is 1.
+    pub tape_keys: usize,
 }
 
 /// The sweep's client and quiet windows.
@@ -779,6 +783,8 @@ struct Collector {
     /// The tape's targets, in poll order, from the last allocation.
     tape_targets: Vec<TapeTarget>,
     tape_view: Option<TapeView>,
+    /// Each key's tape view, by key; `tape_view` is their merge.
+    tape_views: BTreeMap<usize, TapeView>,
     /// The VI poll's targets, in poll order, from the last allocation.
     vi_targets: Vec<String>,
     vi_view: Option<ViView>,
@@ -847,6 +853,8 @@ struct TapeLink {
     events: mpsc::Receiver<TapeEvent>,
     shutdown: watch::Sender<bool>,
     plan: watch::Sender<Vec<TapeTarget>>,
+    /// The second key's tape's targets, when the tape runs on two keys (`tape_keys`).
+    plan_second: Option<watch::Sender<Vec<TapeTarget>>>,
     /// The VI poll's targets (a KR session's; empty elsewhere).
     vi_plan: watch::Sender<Vec<String>>,
     /// The pending-entry book poll's targets; changed only when they change.
@@ -1382,13 +1390,41 @@ impl Collector {
         };
         let buckets = stock_domain::lake::INTRADAY_DEFAULT_BUCKETS;
         let tape = Tape::new(spec.clone(), buckets, self.options.quotes);
-        let (plan, plan_rx) = watch::channel(self.tape_targets.clone());
+        // One tape per key when asked and two keys are configured (`tape_keys`): the second on
+        // the second key's client, beside its book, VI and ranking polls under one pacer.
+        let split = self.options.tape_keys > 1 && self.credentials.len() > 1;
+        let keys = if split { 2 } else { 1 };
+        let (plan, plan_rx) =
+            watch::channel(crate::tape::targets_of_key(&self.tape_targets, 0, keys));
         let (vi_plan, vi_plan_rx) = watch::channel(self.vi_targets.clone());
         let (pending_plan, pending_plan_rx) = watch::channel(self.pending_targets.clone());
         let (events_tx, events) = mpsc::channel(256);
         let (shutdown, shutdown_rx) = watch::channel(false);
         let tape_task =
             crate::tape::run(api, tape, plan_rx, events_tx.clone(), shutdown_rx.clone());
+        let (plan_second, second_task) = if split {
+            let (sender, receiver) =
+                watch::channel(crate::tape::targets_of_key(&self.tape_targets, 1, keys));
+            let second = Tape::new(spec.clone(), buckets, self.options.quotes).with_key(1);
+            (
+                Some(sender),
+                Some(crate::tape::run(
+                    side_api.clone(),
+                    second,
+                    receiver,
+                    events_tx.clone(),
+                    shutdown_rx.clone(),
+                )),
+            )
+        } else {
+            (None, None)
+        };
+        let second_task = async move {
+            match second_task {
+                Some(task) => task.await,
+                None => Ok(()),
+            }
+        };
         // Books are written only with `--quotes`, as the tape's boundary books
         // are: without a quote writer the poll would spend calls on nothing.
         let pending_poll = self.options.quotes.then(|| {
@@ -1444,15 +1480,19 @@ impl Collector {
         let handle = tokio::spawn(async move {
             match vi_task {
                 Some(vi_task) => {
-                    tokio::try_join!(tape_task, pending_task, vi_task, rank_task).map(|_| ())
+                    tokio::try_join!(tape_task, second_task, pending_task, vi_task, rank_task)
+                        .map(|_| ())
                 }
-                None => tokio::try_join!(tape_task, pending_task, rank_task).map(|_| ()),
+                None => {
+                    tokio::try_join!(tape_task, second_task, pending_task, rank_task).map(|_| ())
+                }
             }
         });
         Ok(TapeLink {
             events,
             shutdown,
             plan,
+            plan_second,
             vi_plan,
             pending_plan,
             handle,
@@ -1839,7 +1879,11 @@ impl Collector {
                             self.tape_ext_rows_committed = base_tape_ext_rows + tape_ext_rows;
                             self.tape_quote_rows_committed = base_tape_quotes + tape_quotes;
                         }
-                        Some(TapeEvent::View(view)) => self.tape_view = Some(view),
+                        Some(TapeEvent::View(view)) => {
+                            self.tape_views.insert(view.key, view);
+                            let views: Vec<&TapeView> = self.tape_views.values().collect();
+                            self.tape_view = crate::tape::merge_views(&views);
+                        }
                         Some(TapeEvent::Vi(units)) => {
                             let rows = self.commit_vi(vi_writer.as_mut(), &units)?;
                             self.vi_rows_committed += rows;
@@ -1890,7 +1934,23 @@ impl Collector {
                     let update = self.allocate(&mut hot, now)?;
                     groups = self.send_split(&links, &update.targets, groups);
                     if let Some(tape) = &tape {
-                        let _ = tape.plan.send(self.tape_targets.clone());
+                        match &tape.plan_second {
+                            Some(second) => {
+                                let _ = tape.plan.send(crate::tape::targets_of_key(
+                                    &self.tape_targets,
+                                    0,
+                                    2,
+                                ));
+                                let _ = second.send(crate::tape::targets_of_key(
+                                    &self.tape_targets,
+                                    1,
+                                    2,
+                                ));
+                            }
+                            None => {
+                                let _ = tape.plan.send(self.tape_targets.clone());
+                            }
+                        }
                         let _ = tape.vi_plan.send(self.vi_targets.clone());
                         let pending = &self.pending_targets;
                         tape.pending_plan.send_if_modified(|held| {
@@ -2135,6 +2195,7 @@ impl Collector {
         self.session = None;
         self.hot_view = None;
         self.tape_view = None;
+        self.tape_views.clear();
         self.tape_targets = Vec::new();
         self.placements = Vec::new();
         self.vi_view = None;
@@ -2667,6 +2728,7 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         tape_quote_rows_committed: 0,
         tape_targets: Vec::new(),
         tape_view: None,
+        tape_views: BTreeMap::new(),
         vi_targets: Vec::new(),
         vi_view: None,
         placements: Vec::new(),

@@ -999,6 +999,80 @@ pub struct TapeView {
     pub tail_polled: usize,
     /// Every target's place in the last cycle and the age of its tape (HOT proximity A-1 7).
     pub lanes: Vec<LaneMark>,
+    /// Which app key's tape this is, 0 = the first (`--tape-keys 2` runs one per key,
+    /// [`tape_key_of`]); a merged view ([`merge_views`]) is the first's.
+    pub key: usize,
+}
+
+/// The app key whose tape polls `instrument` when the tape runs on `keys` keys (lead 46
+/// 2026-10-13: the head per key): a stable FNV-1a hash of the id, so a lane never moves
+/// between keys as the order changes — a move would page it back from the open on the other
+/// key and write its minutes from two lanes. One key = 0.
+pub fn tape_key_of(instrument: &str, keys: usize) -> usize {
+    if keys <= 1 {
+        return 0;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in instrument.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    usize::try_from(hash % u64::try_from(keys).unwrap_or(1)).unwrap_or(0)
+}
+
+/// `targets` of key `key` of `keys`, in their order ([`tape_key_of`]).
+pub fn targets_of_key(targets: &[TapeTarget], key: usize, keys: usize) -> Vec<TapeTarget> {
+    targets
+        .iter()
+        .filter(|target| tape_key_of(&target.instrument_id, keys) == key)
+        .cloned()
+        .collect()
+}
+
+/// The views of the tapes of one session, one per key, as one: the counts summed, the lanes
+/// and errors together (errors up to five), the phase and the last cycle's figures the first
+/// key's, the REST counters summed.
+pub fn merge_views(views: &[&TapeView]) -> Option<TapeView> {
+    let (first, rest) = views.split_first()?;
+    let mut merged = (*first).clone();
+    for view in rest {
+        merged.targets += view.targets;
+        merged.live += view.live;
+        merged.backfilling += view.backfilling;
+        merged.failing += view.failing;
+        merged.ws += view.ws;
+        merged.rest += view.rest;
+        merged.unfed += view.unfed;
+        merged.bars += view.bars;
+        merged.ext_bars += view.ext_bars;
+        merged.ext_calls += view.ext_calls;
+        merged.ext_capped_cycles += view.ext_capped_cycles;
+        merged.ext_empty_answers += view.ext_empty_answers;
+        merged.books += view.books;
+        merged.books_without_time += view.books_without_time;
+        merged.cycles += view.cycles;
+        merged.head += view.head;
+        merged.tail += view.tail;
+        merged.tail_polled += view.tail_polled;
+        merged.rest_stats.calls += view.rest_stats.calls;
+        merged.rest_stats.ok += view.rest_stats.ok;
+        merged.rest_stats.failed += view.rest_stats.failed;
+        merged.rest_stats.rate_limited += view.rest_stats.rate_limited;
+        merged.rest_stats.tokens_issued += view.rest_stats.tokens_issued;
+        merged.rest_stats.tokens_from_cache += view.rest_stats.tokens_from_cache;
+        merged.rest_stats.latency_ms_total += view.rest_stats.latency_ms_total;
+        merged.rest_stats.latency_ms_max = merged
+            .rest_stats
+            .latency_ms_max
+            .max(view.rest_stats.latency_ms_max);
+        merged.lanes.extend(view.lanes.iter().cloned());
+        for error in &view.errors {
+            if merged.errors.len() < 5 {
+                merged.errors.push(error.clone());
+            }
+        }
+    }
+    Some(merged)
 }
 
 /// One target's place in the last cycle (`TapeView::lanes`).
@@ -1034,6 +1108,8 @@ pub struct Tape {
     ext_cursor: usize,
     /// Each target's slot in the last regular cycle, with its tail rank.
     slots: BTreeMap<String, (&'static str, Option<String>)>,
+    /// Which app key's tape this is ([`TapeView::key`]).
+    key: usize,
 }
 
 impl Tape {
@@ -1048,7 +1124,16 @@ impl Tape {
             view: TapeView::default(),
             ext_cursor: 0,
             slots: BTreeMap::new(),
+            key: 0,
         }
+    }
+
+    /// This tape as the one of app key `key` (`--tape-keys 2`, [`tape_key_of`]).
+    #[must_use]
+    pub fn with_key(mut self, key: usize) -> Tape {
+        self.key = key;
+        self.view.key = key;
+        self
     }
 
     /// The session.
@@ -1478,6 +1563,7 @@ impl Tape {
             head: self.view.head,
             tail: self.view.tail,
             tail_polled: self.view.tail_polled,
+            key: self.key,
             ..TapeView::default()
         };
         for target in targets {
