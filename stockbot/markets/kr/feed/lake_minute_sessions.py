@@ -24,6 +24,9 @@ pages KIS for it, as before) — the lake never shortens a session.
 
 Not served (``None``, the caller pages KIS): no committed partition for the day, the symbol is not
 in it, a quarantined file in the partition, or the lake reader (``stockcore``) is not importable.
+
+Only the symbol's rows cross into Python (``stockcore.lake_read_bars_instrument``: the files verified
+as a whole-partition read verifies them, row groups that cannot hold the symbol left undecoded).
 """
 from __future__ import annotations
 
@@ -75,7 +78,9 @@ def read_lake_minute_session(
     try:
         if stockcore.lake_current_generation(root, _DATASET, partition) is None:
             return None
-        outcome = stockcore.lake_read_bars(root, "KR", "M1", day)
+        # This symbol's rows only (row groups pruned by instrument_id in Rust): reading the whole day
+        # (~600k rows as dicts) peaked at 1,111 MB for one session (af 2026-10-13, lead 46 inventory #1).
+        outcome = stockcore.lake_read_bars_instrument(root, "KR", "M1", day, symbol)
     except Exception as exc:  # the reader's error types are its own; any of them = not served
         logger.warning("lake %s unreadable (%r); minute session comes from KIS", partition, exc)
         return None

@@ -809,6 +809,59 @@ pub(crate) fn commit_bar_rows(
     manifest_summary(py, &manifest)
 }
 
+/// 커밋된 generation 에서 **한 종목**의 bars 행만 읽는다(`stock_lake::read_partition_where`).
+///
+/// 반환은 [`lake_read_bars`] 와 같은 꼴(`{"generation", "rows", "quarantined", "source_revisions"}`)이고
+/// `rows` 는 `instrument_id == instrument_id` 인 행뿐이다. 파일 검증(sha256·행 수)은 같다. 그 종목을 담을 수
+/// 없는 row group 은 풀지 않는다 — KR 분석이 종목 하나의 분봉(약 400행)을 얻으려고 하루 `M1` 파티션 전체
+/// (약 60만 행)를 파이썬 dict 로 읽던 경로(리드 46 2026-10-13 메모리 인벤토리 #1)를 대신한다.
+#[pyfunction]
+#[pyo3(signature = (root, market, tf, date_iso, instrument_id, *, verify="sha256", extended=false))]
+fn lake_read_bars_instrument(
+    py: Python<'_>,
+    root: &str,
+    market: &str,
+    tf: &str,
+    date_iso: &str,
+    instrument_id: &str,
+    verify: &str,
+    extended: bool,
+) -> PyResult<Py<PyDict>> {
+    let market_id = MarketId::from_code(market).map_err(arg_err)?;
+    let timeframe = Timeframe::from_code(tf).map_err(arg_err)?;
+    let verify = verify_of(verify)?;
+    InstrumentId::new(instrument_id.to_string())
+        .map_err(|err| PyValueError::new_err(format!("instrument_id: {err}")))?;
+    let (dataset, partition) = dataset_partition_of(
+        market_id,
+        timeframe,
+        date_iso,
+        None,
+        instrument_id,
+        extended,
+    )?;
+    let root = Path::new(root);
+    let only = stock_lake::StringEq {
+        column: "instrument_id",
+        value: instrument_id,
+    };
+    let (outcome, revisions) = py
+        .detach(|| {
+            let outcome =
+                stock_lake::read_partition_where(root, dataset, &partition, verify, only)?;
+            let manifest = stock_lake::reader::read_manifest_at(
+                root,
+                dataset,
+                &partition,
+                outcome.generation,
+            )?;
+            let revisions = manifest.source_revisions().to_vec();
+            Ok::<_, LakeError>((outcome, revisions))
+        })
+        .map_err(lake_err)?;
+    read_outcome_dict(py, &outcome, &revisions)
+}
+
 /// 커밋된 generation 의 bars 행을 읽는다.
 ///
 /// 반환 = `{"generation", "rows", "quarantined", "source_revisions"}`. 신뢰할 수 없는 파일은
@@ -2431,6 +2484,7 @@ fn lake_read_features(
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_commit_bars, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_bars, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_read_bars_instrument, m)?)?;
     m.add_function(wrap_pyfunction!(lake_commit_rows, m)?)?;
     m.add_function(wrap_pyfunction!(lake_validate_rows, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_rows, m)?)?;

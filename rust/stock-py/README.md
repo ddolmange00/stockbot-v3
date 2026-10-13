@@ -70,6 +70,7 @@ Python one-shot provider job(`python/stockbot_io`)이 **pyarrow 없이** canonic
 |---|---|
 | `lake_commit_bars(root, market, tf, date_iso, rows, *, writer_id, source_revisions, expected_prev, buckets=None, extended=False)` (`extended` = 연장 시간 분봉 `bars_ext` 파티션) | 이 행들을 다음 generation 으로 커밋해라 (반환 = manifest 요약: `generation·partition·rows·bytes·files[{path,sha256,rows,bytes}]·source_revisions·manifest_sha256·writer_id·schema_version·committed_at_ns`) |
 | `lake_read_bars(root, market, tf, date_iso, *, buckets=None, bucket_of=None, verify="sha256", extended=False)` | 지금 커밋된 행은 무엇이고 신뢰할 수 없는 파일은 무엇인가 (`{generation, rows, quarantined, source_revisions}`) |
+| `lake_read_bars_instrument(root, market, tf, date_iso, instrument_id, *, verify="sha256", extended=False)` | 커밋된 세대에서 한 종목 행만 읽어라 (반환 = `lake_read_bars` 와 같은 꼴, 파일 검증 같음, 그 종목을 담을 수 없는 row group 은 풀지 않는다 — `stock_lake::read_partition_where`) |
 | `lake_commit_rows(root, dataset, partition, rows, *, writer_id, source_revisions, expected_prev)` | canonical source 3종(`fundamentals·events·corporate_actions`) 커밋 (S8 E-5c, 반환 = bars 와 같은 manifest 요약) |
 | `lake_validate_rows(dataset, partition, rows)` | 이 행들을 커밋과 같은 규칙(접기 뒤 `validate_rows`)으로 검증만 해라 — 쓰기 0, 반환 = 접힌 뒤 행 수, 거부 = `ValueError`(job dry-run 이 커밋이 거부할 행을 녹색으로 보고하지 않게, 2026-10-11) |
 | `lake_read_rows(root, dataset, partition, *, verify="sha256")` | 같은 3종 읽기 (`lake_read_bars` 와 같은 모양, 날짜 = ISO 문자열·다이제스트 = hex) |

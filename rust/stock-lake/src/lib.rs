@@ -91,6 +91,7 @@ pub use error::LakeError;
 pub use layout::PartitionLock;
 pub use manifest::{FileEntry, GenerationManifest, ManifestDraft};
 pub use reader::{
-    Quarantine, QuarantineReason, ReadOutcome, Verify, read_generation, read_partition,
+    Quarantine, QuarantineReason, ReadOutcome, StringEq, Verify, read_generation, read_partition,
+    read_partition_where,
 };
 pub use recover::{RecoveryReport, recover};
