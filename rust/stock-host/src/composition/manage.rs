@@ -10089,11 +10089,10 @@ fn pyramid_gate(
         }
         None => {}
         // 정민님 결정 h (2026-10-13): the spread is recorded, not a hold.
-        Some(_) => {
-            if judge.instrument.quote != QuoteState::Usable {
-                return Ok(Some((HoldReason::QuoteUnusable, None)));
-            }
+        Some(_) if judge.instrument.quote != QuoteState::Usable => {
+            return Ok(Some((HoldReason::QuoteUnusable, None)));
         }
+        Some(_) => {}
     }
     let book = lot
         .state
