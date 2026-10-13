@@ -6807,7 +6807,7 @@ impl Runner {
         let actions = self
             .price_basis()
             .ex_day_actions(market, instrument, today, now_ns)
-            .and_then(Result::ok)
+            .and_then(|actions| actions.ok())
             .ok_or(super::plan::CA_UNRESOLVED)?;
         let reference = stock_data::order_price::kr_reference_price(prior.bar.close(), &actions)
             .map_err(|_| super::plan::REFERENCE_INVALID)?
