@@ -18,14 +18,14 @@
 //! | `r_stats` | per week and per axis (`playbook` · `grade` · `regime` · `zone` — the opening link's `score_playbook_*` · `score_grade_*` · `score_regime_*` · `zone_hold_at_e_basis_*` stamps), over the closed `SWING` lots with a 1R: n, win rate, mean R, payoff ratio, expectancy R; lots without a 1R are counted, not averaged | `NO_R` · `AXIS_NOT_STAMPED` (a lot opened before the stamp existed) · `NO_LOSS` / `NO_WIN` (the payoff ratio) |
 //! | `recalibration` | `LOCKED`: per (playbook, regime) cell, the closed lots with an R, whether n ≥ 100 (STR-32 §0-2), the step caps by confidence (weight priors §4-0-5: strong ±0.02, medium ±0.04, weak ±0.08, cited — the rows' confidence is the priors' table, not in code), the registered recalibration searches | nothing is run here |
 //! | `capacity` | per week, of the sized `CAPITAL_DECISION`s: the ADV cap binding (`qty == adv_cap_qty`, the cap the planner applied before the notional cap), its share, and — record only, the sizing unchanged — the order quantity over the five- and ten-level ask depth of the book as of the decision (`BOOK.DEPTH`, the runner's quotes lake read at the link's instant) | `ADV_ABSENT` · `BOOK_DEPTH_LAKE_UNREADABLE` · `BOOK_DEPTH_MISSING` (no book knowable then) · the book's own cause (`BOOK_NO_LADDER` …) |
-//! | `capture` | the daily missed-movers producer's rows (`stock-analysis capture`, a lake dataset per market and session) | `CAPTURE_NOT_PRODUCED` until that producer is wired |
+//! | `capture` | the missed-movers producer's sessions (`stock-analysis capture`, `mover_capture.v1` in the analysis lake, read with `stock_analysis::capture::read_range` over the last [`WEEKS`] weeks): per ISO week and over the window, the movers, the denominator `seen` (the runner ran that session, `runner_seen`), the share that reached candidate / watch / caught (`ENTRY` or `HELD` — `Stage` order), the misses' five most frequent `(cause_source, cause_code)`; the newest session's movers (largest change first, [`CAPTURE_LATEST_ROWS`]) | `CAPTURE_NOT_PRODUCED` (no session in the window) · `CAPTURE_UNREADABLE` · `NO_SEEN_MOVER` (a rate with no denominator) |
 //!
 //! Limits stated in the contract (`limits[]`): `watch` is a candidate's persisted `entry_state`
 //! (`WATCH`/`ARMED`) — the HOT demand keeps no history; the weekly NAV reads only the session-close
 //! points the runner recorded (a session it did not see is a missing date, never a point).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, NaiveDate};
 use rusqlite::Connection;
@@ -74,9 +74,12 @@ fn gap(code: &'static str, detail: impl Into<String>) -> Gap {
 fn gap_json(gap: &Gap) -> Value {
     let text = gap.detail.as_str();
     let mut reason = match gap.code {
-        "NO_NAV_POINT" | "NO_PRIOR_WEEK_POINT" | "NO_CLOSED_LOT" | "CAPTURE_NOT_PRODUCED" => {
-            blank::not_ready(text, None, None, "")
-        }
+        "NO_NAV_POINT"
+        | "NO_PRIOR_WEEK_POINT"
+        | "NO_CLOSED_LOT"
+        | "CAPTURE_NOT_PRODUCED"
+        | "NO_SEEN_MOVER" => blank::not_ready(text, None, None, ""),
+        "CAPTURE_UNREADABLE" => blank::error(text, "data/lake/analysis/mover_capture", text, None),
         "NO_LOSS" | "NO_WIN" => blank::not_applicable(text),
         "FILL_TIMES_UNREADABLE" => blank::error(text, read::EXECUTION_DB, text, None),
         "BOOK_DEPTH_LAKE_UNREADABLE" => blank::error(
@@ -434,15 +437,219 @@ fn local_date(market: MarketId, at_ns: i64) -> NaiveDate {
         .date_naive()
 }
 
+/// The capture counts of a set of movers (module doc, `capture`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CaptureCounts {
+    /// Sessions read.
+    pub sessions: usize,
+    /// Movers in them.
+    pub movers: usize,
+    /// Movers of a session the runner was running (`runner_seen`) — the denominator.
+    pub seen: usize,
+    /// Of `seen`, the movers whose deepest stage reached each stage or a deeper one:
+    /// candidate, watch, entered (`ENTRY` or `HELD` — the move was caught).
+    pub at_least: [usize; 3],
+    /// The misses (`seen`, below `ENTRY`) by `(cause_source, cause_code)`.
+    pub causes: BTreeMap<(String, String), usize>,
+}
+
+impl CaptureCounts {
+    /// Adds one session's rows.
+    pub fn add(&mut self, rows: &[stock_analysis::capture::CaptureRow]) {
+        use stock_analysis::capture::Stage;
+        self.sessions += 1;
+        for row in rows {
+            self.movers += 1;
+            if !row.runner_seen {
+                continue;
+            }
+            self.seen += 1;
+            for (slot, stage) in [Stage::Candidate, Stage::Watch, Stage::Entry]
+                .into_iter()
+                .enumerate()
+            {
+                if row.stage >= stage {
+                    self.at_least[slot] += 1;
+                }
+            }
+            if row.stage < Stage::Entry {
+                let source = row.cause_source.clone().unwrap_or_default();
+                let code = row.cause_code.clone().unwrap_or_default();
+                *self.causes.entry((source, code)).or_default() += 1;
+            }
+        }
+    }
+
+    /// The counts as published: each rate with its reason when there is no denominator, the
+    /// misses' five most frequent causes.
+    fn to_value(&self) -> Value {
+        let rate = |n: usize| {
+            if self.seen == 0 {
+                (Value::Null, self.no_seen())
+            } else {
+                (json!(n as f64 / self.seen as f64 * 100.0), Value::Null)
+            }
+        };
+        let (candidate, candidate_why) = rate(self.at_least[0]);
+        let (watch, watch_why) = rate(self.at_least[1]);
+        let (caught, caught_why) = rate(self.at_least[2]);
+        let mut causes: Vec<(&(String, String), &usize)> = self.causes.iter().collect();
+        causes.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        json!({
+            "sessions": self.sessions,
+            "movers": self.movers,
+            "seen": self.seen,
+            "not_seen": self.movers - self.seen,
+            "candidate_or_better": self.at_least[0],
+            "candidate_pct": candidate, "candidate_pct_blank_reason": candidate_why,
+            "watch_or_better": self.at_least[1],
+            "watch_pct": watch, "watch_pct_blank_reason": watch_why,
+            "caught": self.at_least[2],
+            "caught_pct": caught, "caught_pct_blank_reason": caught_why,
+            "top_causes": causes.iter().take(5).map(|((source, code), n)| json!({
+                "cause_source": source, "cause_code": code, "n": n,
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    fn no_seen(&self) -> Value {
+        gap_json(&gap(
+            "NO_SEEN_MOVER",
+            if self.movers == 0 {
+                "급등 종목 없음 — 이 기간 기준 이상 오른 종목이 없음".to_owned()
+            } else {
+                format!(
+                    "급등 종목 {}개 모두 러너가 돌지 않은 세션 — 포착률 분모 0",
+                    self.movers
+                )
+            },
+        ))
+    }
+}
+
+/// The capture block (module doc): the `mover_capture.v1` sessions of the last [`WEEKS`] weeks
+/// through `today` (`stock_analysis::capture::read_range`, the analysis lake under `root`), per
+/// ISO week and over the window, and the newest session's movers.
+fn capture_block(root: &Path, market: &str, today: NaiveDate) -> Value {
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    let day = |date: NaiveDate| {
+        let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap_or(date);
+        i32::try_from((date - epoch).num_days()).unwrap_or(i32::MAX)
+    };
+    let to = day(today);
+    let from = to.saturating_sub(i32::try_from(WEEKS * 7).unwrap_or(i32::MAX));
+    let basis = "stock-analysis capture(mover_capture.v1) — 분모 = 러너가 돈 세션의 급등 종목(runner_seen), 포착 = 그날 진입(ENTRY) 또는 보유(HELD), 원인 = 진입 전 단계의 cause_source·cause_code";
+    let sessions = match stock_analysis::capture::read_range(&lake, market, from, to) {
+        Ok(sessions) => sessions,
+        Err(error) => {
+            return json!({
+                "weekly": null, "cumulative": null, "latest": null, "threshold_pct": null,
+                "rule": null, "basis": basis,
+                "blank_reason": gap_json(&gap("CAPTURE_UNREADABLE", format!("mover_capture 파티션을 읽지 못함 — {error}"))),
+            });
+        }
+    };
+    if sessions.is_empty() {
+        return json!({
+            "weekly": null, "cumulative": null, "latest": null, "threshold_pct": null,
+            "rule": null, "basis": basis,
+            "blank_reason": gap_json(&gap("CAPTURE_NOT_PRODUCED", format!("최근 {WEEKS}주에 놓친 급등주 일일 생산자(stock-analysis capture) 결과가 없음"))),
+        });
+    }
+    let mut weeks: BTreeMap<String, CaptureCounts> = BTreeMap::new();
+    let mut all = CaptureCounts::default();
+    for (date, rows) in &sessions {
+        weeks.entry(iso_week(*date)).or_default().add(rows);
+        all.add(rows);
+    }
+    let weekly: Vec<Value> = weeks
+        .iter()
+        .rev()
+        .map(|(week, counts)| {
+            let mut row = counts.to_value();
+            row["week"] = json!(week);
+            row
+        })
+        .collect();
+    let (latest_date, latest_rows) = &sessions[sessions.len() - 1];
+    let mut latest: Vec<&stock_analysis::capture::CaptureRow> = latest_rows.iter().collect();
+    latest.sort_by(|a, b| b.change_pct.total_cmp(&a.change_pct));
+    let latest: Vec<Value> = latest
+        .iter()
+        .copied()
+        .take(CAPTURE_LATEST_ROWS)
+        .map(capture_row)
+        .collect();
+    let first = sessions.iter().flat_map(|(_, rows)| rows).next();
+    json!({
+        "weekly": weekly,
+        "cumulative": all.to_value(),
+        "latest": {
+            "session": latest_date.to_string(),
+            "rows": latest,
+            "rows_total_count": latest_rows.len(),
+        },
+        "threshold_pct": first.map(|row| row.threshold_pct),
+        "threshold_pct_blank_reason": first.is_none().then(|| gap_json(&gap("NO_SEEN_MOVER", "읽은 세션에 급등 종목 행이 없음 — 기준을 싣지 않음"))),
+        "rule": first.map(|row| row.capture_rule.clone()),
+        "rule_blank_reason": first.is_none().then(|| gap_json(&gap("NO_SEEN_MOVER", "읽은 세션에 급등 종목 행이 없음 — 규칙 판을 싣지 않음"))),
+        "basis": basis,
+        "blank_reason": null,
+    })
+}
+
+/// Movers of the newest session the capture block carries (largest change first).
+pub const CAPTURE_LATEST_ROWS: usize = 40;
+
+/// One mover as the desk lists it (the producer's columns, no new judgement).
+fn capture_row(row: &stock_analysis::capture::CaptureRow) -> Value {
+    let caught = row.stage >= stock_analysis::capture::Stage::Entry;
+    let setup_scan = row.cause_source.as_deref() == Some("SETUP_SCAN");
+    let mut out = json!({
+        "instrument_id": row.instrument_id,
+        "runner_instrument": row.runner_instrument,
+        "change_pct": row.change_pct,
+        "stage": row.stage.code(),
+        "runner_seen": row.runner_seen,
+        "cause_source": row.cause_source,
+        "cause_code": row.cause_code,
+        "cause_detail": row.cause_detail,
+        "nearest_setup": row.nearest_setup,
+        "nearest_distance_atr": row.nearest_distance_atr,
+        "first_rank_list": row.first_rank_list,
+    });
+    blank::reason_nulls(&mut out, |key| match key {
+        "runner_instrument" => blank::not_applicable("러너 유니버스에 이 종목 id 없음"),
+        "cause_source" | "cause_code" | "cause_detail" if caught => {
+            blank::not_applicable("포착됨(진입·보유) — 놓친 원인 없음")
+        }
+        "nearest_setup" | "nearest_distance_atr" if setup_scan => blank::not_applicable(
+            "셋업 판정에 가까운 셋업 없음 — 구조가 없거나 판정할 수 없는 창(cause_code 가 그 사유)",
+        ),
+        "nearest_setup" | "nearest_distance_atr" => {
+            blank::not_applicable("셋업 판정 원인이 아님 — 가장 가까운 셋업은 셋업 판정에만 있음")
+        }
+        "first_rank_list" => blank::not_applicable("그날 순위 목록에 오르지 않음"),
+        _ => blank::unjudgeable(
+            "생산자(stock-analysis capture) 행에 이 값 없음",
+            "mover_capture.v1",
+            "값 없음",
+        ),
+    });
+    out
+}
+
 /// `ui.runtime_measure.v1` of the account `account=` names (`None` = the default) — module doc.
+/// `root` = the repository root (the analysis lake's `mover_capture` sessions, `capture`).
 pub fn measure_for(
     config: &super::RuntimeConfig,
     names: &NameIndex,
+    root: &Path,
     market: Option<&str>,
     account: Option<&str>,
     now_us: i64,
 ) -> Answer {
-    let _ = (names, now_us);
+    let _ = names;
     let market = check_market(market)?;
     let market_id = if market == "KR" {
         MarketId::Kr
@@ -772,10 +979,11 @@ pub fn measure_for(
         "lake_blank_reason": lake.as_ref().err().map(gap_json),
     });
 
-    let capture = json!({
-        "rows": null,
-        "blank_reason": gap_json(&gap("CAPTURE_NOT_PRODUCED", "놓친 급등주 일일 생산자(stock-analysis capture) 결과가 아직 없음")),
-    });
+    let capture = capture_block(
+        root,
+        market,
+        local_date(market_id, now_us.saturating_mul(1_000)),
+    );
     let _ = defects;
     Ok((
         json!({
@@ -869,6 +1077,146 @@ mod tests {
         assert_eq!(r_stats(&[1.0], 0).payoff_ratio.unwrap_err().code, "NO_LOSS");
         assert_eq!(r_stats(&[], 2).mean_r.unwrap_err().code, "NO_R");
         assert_eq!(r_stats(&[], 0).mean_r.unwrap_err().code, "NO_CLOSED_LOT");
+    }
+
+    fn mover(
+        id: &str,
+        change_pct: f64,
+        stage: stock_analysis::capture::Stage,
+        seen: bool,
+        cause: Option<(&str, &str)>,
+    ) -> stock_analysis::capture::CaptureRow {
+        stock_analysis::capture::CaptureRow {
+            market: "KR".into(),
+            session: 20_374,
+            instrument_id: id.into(),
+            runner_instrument: Some(format!("KRX:{id}")),
+            prev_close: 1_000.0,
+            close: 1_000.0 * (1.0 + change_pct / 100.0),
+            change_pct,
+            threshold_pct: stock_analysis::capture::KR_THRESHOLD_PCT,
+            bar_source: "krx_openapi".into(),
+            bar_revision: 1,
+            first_ranked_at_ns: None,
+            first_rank_list: None,
+            stage,
+            candidate_id: None,
+            candidate_at_ns: None,
+            watch_at_ns: None,
+            entry_at_ns: None,
+            entry_intent: None,
+            held_lot: None,
+            held_since_ns: None,
+            cause_code: cause.map(|(_, code)| code.to_owned()),
+            cause_detail: None,
+            cause_source: cause.map(|(source, _)| source.to_owned()),
+            setup_verdict: None,
+            nearest_setup: None,
+            nearest_timing: None,
+            nearest_distance_atr: None,
+            nearest_missed: None,
+            runner_seen: seen,
+            runtime_status: "x: OK".into(),
+            capture_rule: stock_analysis::capture::CAPTURE_RULE.into(),
+            computed_at_ns: 1,
+        }
+    }
+
+    /// Five movers: one held (caught), one entered (caught), one watched and refused, one with no
+    /// candidate outside the universe, one on a day the runner did not run (out of the denominator).
+    /// Caught 2/4 = 50 %, watch-or-better 3/4, candidate-or-better 3/4; the misses' causes counted.
+    #[test]
+    fn the_capture_rates_count_held_and_entered_as_caught_over_the_seen_movers() {
+        use stock_analysis::capture::Stage;
+        let rows = vec![
+            mover("000001", 29.9, Stage::Held, true, None),
+            mover("000002", 22.0, Stage::Entry, true, None),
+            mover(
+                "000003",
+                18.0,
+                Stage::Watch,
+                true,
+                Some(("NO_TRADE", "SAFETY_DENY")),
+            ),
+            mover(
+                "000004",
+                16.0,
+                Stage::None,
+                true,
+                Some(("RUNNER_OBSERVATION", "OUTSIDE_UNIVERSE:BELOW_MARKET_CAP")),
+            ),
+            mover(
+                "000005",
+                15.5,
+                Stage::None,
+                false,
+                Some(("RUNNER_NOT_RUNNING", "")),
+            ),
+        ];
+        let mut counts = CaptureCounts::default();
+        counts.add(&rows);
+        assert_eq!((counts.sessions, counts.movers, counts.seen), (1, 5, 4));
+        assert_eq!(counts.at_least, [3, 3, 2]);
+        let value = counts.to_value();
+        assert_eq!(value["caught_pct"], json!(50.0));
+        assert_eq!(value["watch_pct"], json!(75.0));
+        assert_eq!(value["not_seen"], json!(1));
+        assert_eq!(value["top_causes"].as_array().map(Vec::len), Some(2));
+        assert!(crate::surface_http::blank::reasonless_nulls(&value).is_empty());
+        // No mover the runner saw: every rate is blank with its reason, never 0 %.
+        let mut none = CaptureCounts::default();
+        none.add(&rows[4..]);
+        let value = none.to_value();
+        assert_eq!(value["caught_pct"], Value::Null);
+        assert_eq!(value["caught_pct_blank_reason"]["cause"], "NO_SEEN_MOVER");
+        assert!(crate::surface_http::blank::reasonless_nulls(&value).is_empty());
+    }
+
+    /// The block over the analysis lake: no capture session = CAPTURE_NOT_PRODUCED; a session the
+    /// producer committed (its own `commit`) is read back per week, over the window, and as the
+    /// newest session's movers (largest change first, each blank with its reason).
+    #[test]
+    fn the_capture_block_reads_the_producers_sessions() {
+        use stock_analysis::capture::{CaptureRun, Stage, commit};
+        let root = std::env::temp_dir().join(format!("measure-capture-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let today = date("2025-10-14");
+        let empty = capture_block(&root, "KR", today);
+        assert_eq!(empty["blank_reason"]["cause"], "CAPTURE_NOT_PRODUCED");
+        assert!(crate::surface_http::blank::reasonless_nulls(&empty).is_empty());
+
+        let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+        let session = i32::try_from((today - date("1970-01-01")).num_days()).expect("days");
+        let run = CaptureRun {
+            rows: vec![
+                mover(
+                    "000003",
+                    18.0,
+                    Stage::Watch,
+                    true,
+                    Some(("NO_TRADE", "SAFETY_DENY")),
+                ),
+                mover("000001", 29.9, Stage::Held, true, None),
+            ]
+            .into_iter()
+            .map(|mut row| {
+                row.session = session;
+                row
+            })
+            .collect(),
+            ..CaptureRun::default()
+        };
+        commit(&lake, "KR", session, &run).expect("the producer's commit");
+        let block = capture_block(&root, "KR", today);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(block["blank_reason"], Value::Null);
+        assert_eq!(block["weekly"][0]["week"], json!(iso_week(today)));
+        assert_eq!(block["cumulative"]["caught_pct"], json!(50.0));
+        assert_eq!(block["latest"]["session"], json!("2025-10-14"));
+        assert_eq!(block["latest"]["rows"][0]["instrument_id"], "000001");
+        assert_eq!(block["latest"]["rows"][0]["stage"], "HELD");
+        assert_eq!(block["threshold_pct"], json!(15.0));
+        assert!(crate::surface_http::blank::reasonless_nulls(&block).is_empty());
     }
 
     #[test]

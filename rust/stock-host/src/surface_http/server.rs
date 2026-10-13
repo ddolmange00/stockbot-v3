@@ -1266,15 +1266,16 @@ async fn runtime_measure(
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
-    runtime_read(
+    runtime_read_with(
         state,
         query,
         headers,
         runtime::measure::RUNTIME_MEASURE,
-        |config, names, pairs, now| {
+        |store, pairs, now| {
             runtime::measure::measure_for(
-                config,
-                names,
+                store.runtime_config(),
+                &store.names(),
+                store.instrument().root(),
                 last(pairs, "market"),
                 last(pairs, "account"),
                 now,
