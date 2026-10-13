@@ -3071,6 +3071,23 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
     rig.pump(at + 100 * MS);
     let (_, numbers) = capital_link(&rig, &t2.candidate(), at);
     assert_eq!(numbers["limit"], 10_400, "the breakout cap, floored");
+    // Lead 46 item 6: the BRK pair is carded on PB-BRK's table — its playbook, the rule, each
+    // table row's weight — and the grade that admitted it is above D.
+    assert_eq!(numbers.get("score_playbook_pb_brk"), Some(&1), "{numbers:?}");
+    assert!(
+        numbers.keys().any(|label| label.starts_with("score_w_")),
+        "every table row's weight: {numbers:?}"
+    );
+    assert!(
+        numbers.keys().any(|label| label.starts_with("score_rule_")),
+        "{numbers:?}"
+    );
+    assert!(
+        ["a", "b", "c"]
+            .iter()
+            .any(|grade| numbers.get(&format!("score_grade_{grade}")) == Some(&1)),
+        "{numbers:?}"
+    );
     // What the T2 guard read: the pace confirmed, over 2, the turnover over
     // its floor.
     let activity = activity(&mut rig, INSTRUMENT, at);
