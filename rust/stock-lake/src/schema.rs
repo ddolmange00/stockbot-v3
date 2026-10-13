@@ -653,7 +653,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 33] = [
+pub const NO_ROW_RULES: [&str; 34] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
@@ -662,6 +662,7 @@ pub const NO_ROW_RULES: [&str; 33] = [
     "decisions",
     "symbol_master",
     "quotes",
+    TRADE_FLOW_DATASET,
     VI_STATE_DATASET,
     RANK_SNAP_DATASET,
     STREAM_COVERAGE_DATASET,
