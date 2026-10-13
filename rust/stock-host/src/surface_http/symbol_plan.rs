@@ -116,7 +116,7 @@
 //! on a **reference account** — no account is read here: NAV
 //! [`REFERENCE_NAV`] (raw money at the price scale), 1R = the package's risk
 //! budget of it (`RISK_BUDGETS`, 50 bp), the notional cap the runner's
-//! `NOTIONAL_CAP_PPM` (20 %), no ADV clip, every sizing axis neutral. The
+//! `NOTIONAL_CAP_PPM` (30 %), no ADV clip, every sizing axis neutral. The
 //! refusals in the runner's order (`ALREADY_CROSSED_ANCHOR`,
 //! `NO_INVALIDATION_LINE`, `INSIDE_INVALIDATION`, `STOP_TOO_WIDE` =
 //! `(anchor − H) × 10⁶ > cap_ppm × anchor`, the notional cap below one share),
@@ -1556,7 +1556,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
     } else if matches!(plan_model(input.ir), PlanModel::XModel(_)) {
         gaps.push(gap(
             "x_plan",
-            "무효화 모델 계획의 비중·계획 평단은 기준 계좌(1R = 순자산 0.5%, 종목당 한도 20%, 곱수 중립)로 잰 값 — 실제 수량은 러너 1R·호가·거래대금 1% 한도로 정하고 1주 미만 칸은 빠진다",
+            "무효화 모델 계획의 비중·계획 평단은 기준 계좌(1R = 순자산 0.5%, 종목당 한도 30%, 곱수 중립)로 잰 값 — 실제 수량은 러너 1R·호가·거래대금 1% 한도로 정하고 1주 미만 칸은 빠진다",
         ));
     }
     let mut package = package_facts(input);

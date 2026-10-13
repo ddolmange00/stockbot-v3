@@ -34,7 +34,7 @@
 //!   base it is checked against.
 //! * **concentration / pending exposure 반영** — [`ConcentrationLimits`], in
 //!   integer parts per million. No threshold is hard-coded: `STRATEGY.md` §6
-//!   fixes "포지션 notional 캡 20% 계좌자본" and the ACCUMULATE line "단일 ≤ 10%
+//!   fixes "포지션 notional 캡 30% 계좌자본" and the ACCUMULATE line "단일 ≤ 10%
 //!   계좌자본", i.e. the same axis carries different numbers per sleeve, so the
 //!   number is a caller input and only the *axes* are named here.
 //! * **one transaction commit** — [`Allocation`] is the atomic unit. Its fields
@@ -434,7 +434,7 @@ impl AccountSnapshot {
 /// million of [`AccountSnapshot::capital_base`].
 ///
 /// The axes are named by `STRATEGY.md` §6; the numbers are not. §6 gives
-/// "포지션 notional 캡 20% 계좌자본" for a SWING position and "단일 ≤ 10%
+/// "포지션 notional 캡 30% 계좌자본" for a SWING position and "단일 ≤ 10%
 /// 계좌자본" for an ACCUMULATE one, so a single hard-coded constant would be
 /// wrong for one of them. Every number arrives from the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -166,7 +166,7 @@
 //! final_mult  = clamp(rr_mult × grade × vol × regime × overheat, 0.25, 2.0)   recorded only
 //! qty         = floor(capital_base × risk_bp / (10_000 × risk))
 //! qty         = min(qty, floor(floor(ADV × 1 %) / limit))              ADV absent: not clipped, stamped
-//! qty         = min(qty, floor(floor(capital_base × 20 %) / limit))    notional cap
+//! qty         = min(qty, floor(floor(capital_base × 30 %) / limit))    notional cap
 //! fee_budget  = ceil(qty × limit × commission_rate) + (qty − 1)       every split of the order covered
 //! requested   = qty × limit + fee_budget                              what `reserve` locks
 //! ```
@@ -179,7 +179,7 @@
 //! and the §9 macro dial are computed and stamped on the `CAPITAL_DECISION`
 //! link (`final_mult`, `<axis>_mult`, `macro_mult`, with
 //! [`SIZE_MULT_RECORDED_ONLY`] = 1) and never applied; the caps left are
-//! feasibility only (notional 20 % · profile 30 %, ADV 1 %, cash, tick, price
+//! feasibility only (notional 30 % · profile 30 %, ADV 1 %, cash, tick, price
 //! limit). The spread over [`MAX_SPREAD_BP`] is stamped [`SPREAD_ABOVE_CAP`]
 //! and `spread_bp`, not refused, and reward/risk below 1.5 is stamped
 //! [`RR_BELOW_FLOOR`], not refused. `rr_mult`:
@@ -230,7 +230,7 @@
 //! what to apply then. A `TARGET_WEIGHT` tranche is not dialled. Market band,
 //! drawdown and loss streak are abolished (`STRATEGY.md` §5-3, §8). The ADV
 //! is the legacy 20-session average traded value of the indicator baseline
-//! (`forecast_inputs::indicator_adv`). The 20 % cap is the policy's
+//! (`forecast_inputs::indicator_adv`). The 30 % cap is the policy's
 //! `per_instrument_ppm` — the same number arbitration holds the request to.
 //!
 //! The fee budget covers the venue's rounding. The shadow venue charges each
@@ -251,7 +251,7 @@
 //! | spread | 50 bp of the mid, stamped only (decision h) | `WAVE2_CONTRACT` §6; mid basis = `stock_provider::quote::SPREAD_BASIS` |
 //! | stale market | ≥ 15 min | `stock_execution::ENTRY_BLOCK_TIER_NS`; `STRATEGY.md` §8 |
 //! | stale quote | above [`PlanPolicy::quote_max_age_ns`] | the venue's preflight check 13 (`StaleThresholds::quote_ns`) |
-//! | notional cap | 20 % of capital (`per_instrument_ppm` 200 000) | `STRATEGY.md` §6 |
+//! | notional cap | 30 % of capital (`per_instrument_ppm` 300 000) | `STRATEGY.md` §6 (정민님 2026-10-13 "전 종목 30%") |
 //! | sector · pending | 1 000 000 ppm (non-binding) | `STRATEGY.md` §6 경고선 |
 //!
 //! # §4-1 invalidation model (`SWING_PM_V3`, PLAN STR-27)
@@ -526,10 +526,11 @@ pub const ADV_PARTICIPATION_BP: u32 = 100;
 pub const MAX_SPREAD_BP: u32 = 50;
 
 /// The notional cap of one position, in ppm of the capital base
-/// (`STRATEGY.md` §6 "포지션 notional 캡 20% 계좌자본"). [`PlanPolicy::v1`]
+/// (`STRATEGY.md` §6 "포지션 notional 캡 30% 계좌자본"; 정민님 2026-10-13 "전 종목
+/// 30%로 해" — every instrument, as the ladder profiles' C3 30 %). [`PlanPolicy::v1`]
 /// hands it to arbitration as `per_instrument_ppm`; the sizing reads the
 /// policy's value.
-pub const NOTIONAL_CAP_PPM: u32 = 200_000;
+pub const NOTIONAL_CAP_PPM: u32 = 300_000;
 
 /// The sector used for an instrument whose facts name none.
 pub const UNCLASSIFIED_SECTOR: &str = "UNCLASSIFIED";

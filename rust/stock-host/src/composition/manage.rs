@@ -496,7 +496,7 @@
 //! hold (정민님 결정 h, 2026-10-13); no add of the lot still live (the idempotent
 //! marker — the rung and its order in the lot's books, committed with the
 //! order in one tick); 1 % of ADV when known (`adv_absent` on the tape
-//! otherwise, as for an entry) and the per-instrument notional cap (20 % of
+//! otherwise, as for an entry) and the per-instrument notional cap (30 % of
 //! the capital base — a ladder profile lot's own profile cap instead, C3
 //! 30 %, 정민님 X6 — what the instrument already commits counted); the
 //! account's free cash with the fee budget, **after every buy any call of the
@@ -840,7 +840,7 @@ pub enum HoldReason {
     #[serde(rename = "PLAN_WITHDRAWING")]
     PlanWithdrawing,
     /// ⑥.5: the add would take the instrument past the per-instrument notional
-    /// cap (`STRATEGY.md` §6 20 %), or the capital it is measured on is
+    /// cap (`STRATEGY.md` §6 30 %), or the capital it is measured on is
     /// unknown.
     #[serde(rename = "NOTIONAL_CAP")]
     NotionalCap,
@@ -1270,7 +1270,7 @@ pub struct AccountGates {
     /// pyramid add is held to (`plan.rs` "Sizing"); `None` = unknown, no add.
     pub capital_base: Option<Money>,
     /// The per-instrument notional cap, ppm of [`AccountGates::capital_base`]
-    /// (`PlanPolicy::limits.per_instrument_ppm`, `STRATEGY.md` §6 20 %);
+    /// (`PlanPolicy::limits.per_instrument_ppm`, `STRATEGY.md` §6 30 %);
     /// `None` = unknown, no add.
     pub per_instrument_cap_ppm: Option<u32>,
     /// What each instrument already commits: its open lots' cost plus its live
@@ -9949,7 +9949,7 @@ fn pyramid_step(
         return Ok(());
     }
     // 정민님 X6: a ladder profile lot's adds are held to the profile's
-    // instrument cap (C3 30 %), every other lot's to the account's (§6 20 %).
+    // instrument cap (C3 30 %), every other lot's to the account's (§6 30 %).
     let profile_lot = lot
         .memory
         .ladder
