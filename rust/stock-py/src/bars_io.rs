@@ -26,7 +26,9 @@ use stock_data::bars_ingest::merge::{BarRecord, MergedRow, RowSlot, merge_with_c
 use stock_data::bars_ingest::minute::{MinuteFields, MinuteRecord, TurnoverMode, minute_day};
 use stock_data::bars_ingest::rows::{TurnoverIn, bar_ticks};
 use stock_data::bars_ingest::scan;
-use stock_data::bars_ingest::snapshot::{CommittedGeneration, SnapshotRequest, plan_snapshot};
+use stock_data::bars_ingest::snapshot::{
+    CommittedGeneration, Snapshot, SnapshotRequest, plan_snapshot,
+};
 use stock_data::bars_ingest::{BARS_COLUMNS, IngestError};
 use stock_data::kr_derive::{fear_greed, highs_lows};
 use stock_domain::arrow_schema::Timeframe;
@@ -983,6 +985,68 @@ fn bars_bar_sources(
 
 // ── the commit plan ────────────────────────────────────────────────────────
 
+/// What [`snapshot_plan`] reads besides the fetched rows (the two snapshot calls' shared keywords).
+struct PlanRequest<'a> {
+    root: &'a str,
+    market: &'a str,
+    timeframe: &'a str,
+    date_iso: &'a str,
+    revisions: &'a [String],
+    current: Option<i64>,
+    day_ts: i64,
+    id_scheme: &'a str,
+    coverage: Option<&'a str>,
+    statuses: &'a [(String, String)],
+    extra_markers: &'a [String],
+    extended: bool,
+}
+
+/// The fetched rows (objects, for the copies `bars_snapshot` hands back), the committed
+/// generation's rows (read in Rust when `current` names one, ≥ 1) and the plan.
+fn snapshot_plan<'py>(
+    py: Python<'py>,
+    rows: &Bound<'py, PyAny>,
+    r: &PlanRequest<'_>,
+) -> PyResult<(Vec<Bound<'py, PyAny>>, Vec<RowSlot>, Snapshot)> {
+    let (fetched_objects, fetched_slots) = slots_of(rows, |i| format!("rows[{i}]"))?;
+    let committed = match r.current {
+        Some(c) if c >= 1 => {
+            let market_id = MarketId::from_code(r.market)
+                .map_err(|err| PyValueError::new_err(err.to_string()))?;
+            let tf = Timeframe::from_code(r.timeframe)
+                .map_err(|err| PyValueError::new_err(err.to_string()))?;
+            let (dataset, partition) =
+                bars_dataset_partition_of(market_id, tf, r.date_iso, r.extended)?;
+            let read = read_partition_in(py, Path::new(r.root), dataset, &partition)?;
+            Some(CommittedGeneration {
+                generation: read.generation,
+                rows: slots_of_batches(&read.batches)?,
+                source_revisions: read.source_revisions,
+                quarantined: read.quarantined,
+            })
+        }
+        _ => None,
+    };
+    let request = SnapshotRequest {
+        timeframe: r.timeframe,
+        date_iso: r.date_iso,
+        day_ts: r.day_ts,
+        rows: &fetched_slots,
+        revisions: r.revisions,
+        current: r.current,
+        id_scheme: r.id_scheme,
+        coverage: r.coverage,
+        statuses: r.statuses,
+        extra_markers: r.extra_markers,
+    };
+    let plan = plan_snapshot(&request, committed.as_ref()).map_err(kernel_err)?;
+    Ok((
+        fetched_objects,
+        committed.map(|c| c.rows).unwrap_or_default(),
+        plan,
+    ))
+}
+
 /// `snapshot_for_commit` — the next generation of one `bars` partition (`stock_data::bars_ingest::
 /// snapshot`). Reads the committed generation itself when `current` names one (≥ 1), so the
 /// partition's rows never cross into Python except as the snapshot. Returns `{"rows",
@@ -1011,39 +1075,21 @@ fn bars_snapshot<'py>(
     extra_markers: Vec<String>,
     extended: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (fetched_objects, fetched_slots) = slots_of(rows, |i| format!("rows[{i}]"))?;
-    let committed = match current {
-        Some(c) if c >= 1 => {
-            let market_id = MarketId::from_code(market)
-                .map_err(|err| PyValueError::new_err(err.to_string()))?;
-            let tf = Timeframe::from_code(timeframe)
-                .map_err(|err| PyValueError::new_err(err.to_string()))?;
-            let (dataset, partition) =
-                bars_dataset_partition_of(market_id, tf, date_iso, extended)?;
-            let read = read_partition_in(py, Path::new(root), dataset, &partition)?;
-            Some(CommittedGeneration {
-                generation: read.generation,
-                rows: slots_of_batches(&read.batches)?,
-                source_revisions: read.source_revisions,
-                quarantined: read.quarantined,
-            })
-        }
-        _ => None,
-    };
-    let request = SnapshotRequest {
+    let request = PlanRequest {
+        root,
+        market,
         timeframe,
         date_iso,
-        day_ts,
-        rows: &fetched_slots,
         revisions: &revisions,
         current,
+        day_ts,
         id_scheme,
         coverage: coverage.as_deref(),
         statuses: &statuses,
         extra_markers: &extra_markers,
+        extended,
     };
-    let plan = plan_snapshot(&request, committed.as_ref()).map_err(kernel_err)?;
-    let committed_rows = committed.map(|c| c.rows).unwrap_or_default();
+    let (fetched_objects, committed_rows, plan) = snapshot_plan(py, rows, &request)?;
     let out = PyDict::new(py);
     out.set_item(
         "rows",
@@ -1060,6 +1106,111 @@ fn bars_snapshot<'py>(
     out.set_item("expected_prev", plan.expected_prev)?;
     out.set_item("revised", plan.revised)?;
     out.set_item("no_trade_conflicts", plan.no_trade_conflicts)?;
+    Ok(out)
+}
+
+/// `snapshot_for_commit` and `lake_commit_bars` in one call, the partition's rows never crossing
+/// into Python (lead 46 2026-10-13: a 4-name KR minute refetch took the machine from 3.38 to
+/// 0.21 GB free in 16 s — `bars_snapshot` hands the whole merged day partition back as dicts,
+/// ≈ 2.3 KB a row measured, and `lake_commit_bars` parses them again). The plan is
+/// [`bars_snapshot`]'s; the generation is written from the committed generation's Arrow rows
+/// (`crate::lake_io::bar_row_of_record`, the same checks as a parsed row) and the fetched rows
+/// (`lake_io::parse_row`, a correction at its new revision). Returns `{"source_revisions",
+/// "carried_pit_rows", "added_rows", "expected_prev", "revised", "no_trade_conflicts",
+/// "partition_rows", "commit"}` — `commit` is the manifest summary (`lake_commit_bars`'s
+/// return), or `None` when the plan writes nothing (`expected_prev` = `None`).
+#[pyfunction]
+#[pyo3(signature = (
+    root, market, timeframe, date_iso, rows, revisions, current, *, day_ts, id_scheme, writer_id,
+    coverage=None, statuses=Vec::new(), extra_markers=Vec::new(), extended=false,
+))]
+#[allow(clippy::too_many_arguments)]
+fn bars_snapshot_commit<'py>(
+    py: Python<'py>,
+    root: &str,
+    market: &str,
+    timeframe: &str,
+    date_iso: &str,
+    rows: &Bound<'py, PyAny>,
+    revisions: Vec<String>,
+    current: Option<i64>,
+    day_ts: i64,
+    id_scheme: &str,
+    writer_id: &str,
+    coverage: Option<String>,
+    statuses: Vec<(String, String)>,
+    extra_markers: Vec<String>,
+    extended: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let request = PlanRequest {
+        root,
+        market,
+        timeframe,
+        date_iso,
+        revisions: &revisions,
+        current,
+        day_ts,
+        id_scheme,
+        coverage: coverage.as_deref(),
+        statuses: &statuses,
+        extra_markers: &extra_markers,
+        extended,
+    };
+    let (fetched_objects, committed_rows, plan) = snapshot_plan(py, rows, &request)?;
+    let out = PyDict::new(py);
+    out.set_item("partition_rows", plan.rows.len())?;
+    out.set_item("source_revisions", plan.source_revisions.clone())?;
+    out.set_item("carried_pit_rows", plan.carried_pit_rows)?;
+    out.set_item("added_rows", plan.added_rows)?;
+    out.set_item("expected_prev", plan.expected_prev)?;
+    out.set_item("revised", plan.revised.clone())?;
+    out.set_item("no_trade_conflicts", plan.no_trade_conflicts.clone())?;
+    let Some(expected_prev) = plan.expected_prev else {
+        out.set_item("commit", py.None())?;
+        return Ok(out);
+    };
+    let expected_prev = u64::try_from(expected_prev)
+        .map_err(|_| PyRuntimeError::new_err(format!("expected_prev {expected_prev} < 0")))?;
+    let market_id =
+        MarketId::from_code(market).map_err(|err| PyValueError::new_err(err.to_string()))?;
+    let tf =
+        Timeframe::from_code(timeframe).map_err(|err| PyValueError::new_err(err.to_string()))?;
+    let mut written = Vec::with_capacity(plan.rows.len());
+    for (index, row) in plan.rows.iter().enumerate() {
+        written.push(match row {
+            MergedRow::Committed(i) => match &committed_rows[*i] {
+                RowSlot::Row(record) => {
+                    crate::lake_io::bar_row_of_record(record, index, market_id)?
+                }
+                RowSlot::Malformed { .. } => {
+                    return Err(PyRuntimeError::new_err("malformed committed row merged"));
+                }
+            },
+            MergedRow::Fetched(i) => {
+                crate::lake_io::parse_row(&fetched_objects[*i], index, market_id)?
+            }
+            MergedRow::Corrected {
+                fetched: i,
+                revision,
+            } => crate::lake_io::parse_row(&fetched_objects[*i], index, market_id)?
+                .at_revision(*revision, index)?,
+        });
+    }
+    drop(committed_rows);
+    let summary = crate::lake_io::commit_bar_rows(
+        py,
+        root,
+        market_id,
+        tf,
+        date_iso,
+        &written,
+        writer_id,
+        &plan.source_revisions,
+        expected_prev,
+        None,
+        extended,
+    )?;
+    out.set_item("commit", summary)?;
     Ok(out)
 }
 
@@ -1399,6 +1550,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bars_coverage_of, m)?)?;
     m.add_function(wrap_pyfunction!(bars_id_scheme_of, m)?)?;
     m.add_function(wrap_pyfunction!(bars_snapshot, m)?)?;
+    m.add_function(wrap_pyfunction!(bars_snapshot_commit, m)?)?;
     m.add_function(wrap_pyfunction!(bars_turnover_ranking, m)?)?;
     m.add_function(wrap_pyfunction!(bars_instruments, m)?)?;
     m.add_function(wrap_pyfunction!(bars_minute_volume, m)?)?;
