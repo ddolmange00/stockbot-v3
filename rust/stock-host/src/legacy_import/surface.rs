@@ -430,6 +430,8 @@ fn spec(name: &str) -> Spec {
                 ("mode", Whole),
                 ("env", Whole),
                 ("order_capability", Whole),
+                // Why the section has no time of its own (the desk store's projection only).
+                ("fetched_at_utc_blank_reason", Whole),
             ],
             None,
         ),

@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use stock_host::legacy_import::desk_sections::REL_PATH;
 use stock_host::legacy_import::{Importer, SourceId, SourceStatus};
 use stock_host::surface_http::models::{self, Context};
+use stock_host::surface_http::runtime::{RuntimeConfig, RuntimeRead};
+use stock_host::surface_http::system_ext::{self, SystemReader};
 
 fn create_store(path: &std::path::Path, schema: &str) -> Connection {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -209,8 +211,8 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
     assert!(digest.section("section_health").is_some());
 }
 
-/// Job facts that state no time (a job before 2026-10-14, or one that never ran) leave `system`
-/// without a time — never the heartbeat's, which any writer moves.
+/// Job facts that state no time (a job before 2026-10-14) leave `system` without a time — never
+/// the heartbeat's, which any writer moves — and say why, up to the system page's section list.
 #[test]
 fn a_system_without_the_jobs_time_is_undated_not_dated_by_the_heartbeat() {
     let repo = LegacyRepo::empty("desk-system-undated");
@@ -230,10 +232,36 @@ fn a_system_without_the_jobs_time_is_undated_not_dated_by_the_heartbeat() {
     let digest = importer.sources.surface.outcome.loaded().unwrap();
     assert_eq!(digest.field("system", "mode"), Some(&json!("shadow")));
     assert_eq!(digest.section("system").unwrap().as_of, None);
+    let why = digest
+        .field("system", "fetched_at_utc_blank_reason")
+        .cloned()
+        .expect("the reason the system section has no time");
+    assert_eq!(why["code"], "UNJUDGEABLE");
+    assert_eq!(
+        why["input"],
+        "desk_sections.sqlite observation job_facts.fetched_at_utc"
+    );
     assert_eq!(
         digest.section("positions").unwrap().as_of,
         Some(json!("2026-09-23T03:00:00+00:00"))
     );
+    // The system page's section list carries that reason, not a bare "no time".
+    let read = RuntimeRead::poll(
+        &RuntimeConfig {
+            state_dirs: Vec::new(),
+            shadow_configs: Vec::new(),
+        },
+        now_a(),
+    );
+    let mut reader = SystemReader::new(repo.root());
+    reader.poll(now_a());
+    let health = system_ext::data_health(&reader, &importer, &read);
+    let rows = health.data["sections"]["rows"].as_array().unwrap();
+    let system = rows.iter().find(|row| row["name"] == "system").unwrap();
+    assert_eq!(system["as_of"], Value::Null);
+    assert_eq!(system["as_of_blank_reason"], why);
+    let positions = rows.iter().find(|row| row["name"] == "positions").unwrap();
+    assert!(positions["as_of"].is_string());
 }
 
 #[test]

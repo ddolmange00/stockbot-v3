@@ -234,6 +234,10 @@
      "error": null,
      "error_code": null,
      "fetched_at_utc": null,
+     "fetched_at_utc_blank_reason": {
+      "code": "NOT_READY",
+      "text": "파이썬 desk 수집 작업(desk_sections.py)이 job_facts 를 아직 게시하지 않음 — 모드·환경·주문 가능 여부를 말한 실행 시각이 없음"
+     },
      "health": "LIVE",
      "kill_switch_active": false,
      "kill_switch_reason": null,

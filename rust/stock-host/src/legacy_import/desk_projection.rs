@@ -642,7 +642,7 @@ fn stock_whale_blank(reason: &str, status: &str) -> Value {
 /// The control facts: kill switch (fail-safe ACTIVE, auto-release honoured), entry pause and
 /// the collector's mode, env and redacted order-gate verdict (`reference.system_section`), with
 /// the time the job stated them (`job_facts.fetched_at_utc`, the section's own `as_of` —
-/// [`OWN_TIME_ONLY`]; null when the job has not stated one).
+/// [`OWN_TIME_ONLY`]; null with `fetched_at_utc_blank_reason` when the job has not stated one).
 fn system_section(
     kill: &Outcome<Value>,
     pause: &Outcome<Value>,
@@ -666,7 +666,8 @@ fn system_section(
         .and_then(|raw| raw.get("reason"))
         .filter(|reason| !reason.is_null())
         .map_or(Value::Null, |reason| json!(py_str(reason)));
-    json!({
+    let fetched = get(job_facts, "fetched_at_utc");
+    let mut section = json!({
         "kill_switch_active": kill_active,
         "kill_switch_reason": kill_reason,
         "entry_paused": super::rules::pause_active(pause),
@@ -674,9 +675,45 @@ fn system_section(
         "order_capability": get(job_facts, "order_capability"),
         "mode": get(job_facts, "mode"),
         "env": get(job_facts, "env"),
-        "fetched_at_utc": get(job_facts, "fetched_at_utc"),
+        "fetched_at_utc": fetched,
         "error": null,
-    })
+    });
+    if !fetched
+        .as_str()
+        .is_some_and(|text| !py_strip(text).is_empty())
+    {
+        section["fetched_at_utc_blank_reason"] = system_time_blank(job_facts);
+    }
+    section
+}
+
+/// Why `system` has no time of its own: the Python desk job has not published its facts, or the
+/// facts it published state no run time (a row written before 2026-10-14, and no run of the job
+/// since). Never the store heartbeat's time ([`OWN_TIME_ONLY`]).
+fn system_time_blank(job_facts: &Map<String, Value>) -> Value {
+    use crate::surface_http::blank;
+    if job_facts.is_empty() {
+        return blank::not_ready(
+            "파이썬 desk 수집 작업(desk_sections.py)이 job_facts 를 아직 게시하지 않음 — 모드·환경·주문 가능 여부를 말한 실행 시각이 없음",
+            None,
+            None,
+            "",
+        );
+    }
+    if let Some(stated) = job_facts.get("fetched_at_utc").filter(|v| !v.is_null()) {
+        return blank::unjudgeable(
+            format!(
+                "job_facts 의 실행 시각(fetched_at_utc)이 시각 문자열이 아님 — 원문 「{stated}」"
+            ),
+            "desk_sections.sqlite observation job_facts.fetched_at_utc",
+            "형식 오류",
+        );
+    }
+    blank::unjudgeable(
+        "job_facts 에 실행 시각(fetched_at_utc)이 없음 — 시각을 남기기 전(2026-10-14 이전) desk_sections.py 가 쓴 행이고, 그 뒤 새 판으로 돈 실행이 없음",
+        "desk_sections.sqlite observation job_facts.fetched_at_utc",
+        "시각 없음",
+    )
 }
 
 /// `readers._kr_confirmed_non_trading_session(date)` from the collected XKRX holiday table: an
