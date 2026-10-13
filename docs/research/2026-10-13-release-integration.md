@@ -546,3 +546,29 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - recheck2(becc65616): desk_pattern lib, clippy stock-host 기본과 feature kis-paper-order(둘 다 --all-targets --keep-going -D warnings), svelte-check, vitest 전체 통과.
 - 워크스페이스 clippy 나머지 crate는 재확인에서 --keep-going으로 깨끗했다. stock-host만 lint4로 고쳤다.
 - 다음: 15:30 뒤 §7 DB 사본 리허설, 20:00 뒤 §9.
+
+### §9 실행 확정본 (14:4x, 정민님 "설치까지 알아서 진행해", 리드 46 실행) — 위 초안의 3~4를 이것으로 바꾼다
+**머리: rel/20261013 = `ada257c59`** (becc65616 + package-set.ps1 OHLCV.M5 템플릿. 리드 승인으로 rel을 한 번 다시 열었다.)
+
+**승격 경로 조사 결과(33)**: 정민님 없이 새 릴리스를 설치하는 승격 경로는 없다.
+- Highest 운영 작업(STOCK Ops shadow start/restart/stop, desk, first hour)은 **설치된** 릴리스를 다시 띄우는 용도다. host_deployment.json의 stamp와 commit으로 관리자 전용 C:\stock\bin\ops의 고정 사본만 돌리고, deploy 단계도 b,c,g,h,j,k,m,n,l뿐이다. a·d·e·f·o(빌드·백업·설치·패키지)는 하지 않는다.
+- 이 작업들을 다른 스크립트·커밋으로 돌리게 바꾸는 것은 "Highest 작업은 아무 사용자나 고칠 수 있는 스크립트를 돌리지 않는다"는 설계를 거스른다. 그래서 하지 않는다.
+- 결론: **정민님께 관리자 PowerShell 명령 한 줄만 부탁한다.** 그 밖은 리드가 한다.
+
+**리드가 먼저 하는 것(비승격)**
+1. 20:00 데이터 작업(§9 0의 순서): SB-43b → 크레온 → lake_m1 KR·US → lake 쓰기 끝 확인.
+2. 모의 보유 0 확인.
+3. 러너 정지: `schtasks /run /tn "\STOCK\STOCK Ops shadow stop"`(설계된 버튼, 모의 보유 검사 포함). 정지 확인 뒤 live runtime.sqlite에 `PRAGMA quick_check`를 돌린다(ok가 아니면 멈춘다).
+4. 메모리 확보(§8).
+5. `C:\stock\etc\deploy.toml`에 `[collector]` 표와 `ranks = ["VOLUME","FLUCT","US_UP","US_AMOUNT"]`를 손으로 넣는다(capabilities 표 뒤, `[identities]` 앞). 라이브 OHLCV.M1 표가 있어서 COLLECTOR_RANKS_WITHOUT_REST_TAPE에는 걸리지 않는다. `[[paper]]`의 submit은 없음(= false)으로 그대로 둔다.
+
+**정민님 관리자 PowerShell 한 줄**(a~o → 여유 6.6 GB가 될 때까지 최대 20분 대기 → h~l → 운영 버튼 재등록):
+```
+$d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-int','-Commit','ada257c59','-Stamp','20261013a','-StopDesk','-ShadowStart'); powershell -NoProfile -ExecutionPolicy Bypass -File $d @a -Step a,b,c,d,e,f,g,o; if ($LASTEXITCODE -eq 0) { $i=0; while ($i -lt 40 -and [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1KB) -lt 6600) { Start-Sleep 30; $i++ }; if ([int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1KB) -ge 6600) { powershell -NoProfile -ExecutionPolicy Bypass -File $d @a -Step h,i,j,k,m,n,l; if ($LASTEXITCODE -eq 0) { powershell -NoProfile -ExecutionPolicy Bypass -File C:\t\33-int\scripts\ops\opsbuttons\register-ops-tasks.ps1 -Repo C:\t\33-int } } else { 'STOP: free memory under 6.6 GB for 20 min - h not run, call the lead' } }
+```
+- step a: 15:30 리허설이 같은 target에서 같은 명령으로 release를 빌드해 두므로 거의 바로 끝난다.
+- d: 설치 전 백업이다(러너 정지 뒤라 state_db.py backup 그대로). 롤백은 이 백업 복원으로만 한다.
+- o: 첫 부팅(21→22)과 9개 세트를 하고, OHLCV.M5·REGIME·BREADTH·CONFLUENCE 표가 템플릿으로 생긴다. 첫 부팅 정지 걸림이 다시 나면 Stop-FirstBoot(d5c2d843)가 경계를 잡는다.
+- 실패하면 deploy 로그의 'Resume with -Step …'를 리드가 읽고, 같은 한 줄의 남은 단계만 정민님께 다시 부탁한다.
+
+**설치 뒤(리드)**: 첫 1시간 점검(위 4, `schtasks /run /tn "\STOCK\STOCK Ops first hour"`도 설계된 버튼), 그다음 af 재비교.
