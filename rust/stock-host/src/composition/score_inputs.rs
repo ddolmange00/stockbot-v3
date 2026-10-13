@@ -191,7 +191,7 @@ pub fn d1_volume_readings(d1: &[Bar]) -> Vec<(&'static str, Reading)> {
     ]
 }
 
-fn pullback_volume_ratio(d1: &[Bar]) -> Reading {
+pub(crate) fn pullback_volume_ratio(d1: &[Bar]) -> Reading {
     let swings = match detect_confirmed_swings(d1, &pivot_params(PivotTimeframe::D1), None) {
         Ok(swings) => swings,
         Err(error) => return missing("D1_UNREADABLE", error.to_string()),

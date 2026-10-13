@@ -1047,6 +1047,10 @@ pub enum Cause {
     /// §19 ① (정민님 2026-10-13): a strong resistance band rejected the price over the lot's
     /// average — the whole lot takes its profit ([`zone_step`]).
     ZoneRejectTakeProfit,
+    /// §19 ⑨ (정민님 2026-10-13, lead 46 17:3x): a held playbook lot's core invalidation that
+    /// withdraws the legs not yet filled (`PM_INVALID_<playbook>_<n>`, [`invalid_step`]); its
+    /// raises are the PM variant's proposal, recorded under the same code.
+    PlaybookInvalid(stock_strategy::playbook::pm::Invalidation),
 }
 
 impl Cause {
@@ -1077,6 +1081,7 @@ impl Cause {
             Cause::FailedBreakout => "FAILED_BREAKOUT",
             Cause::LegsWithdrawnOnZoneBreakout => "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT",
             Cause::ZoneRejectTakeProfit => "PM_TP_ZONE_REJECT",
+            Cause::PlaybookInvalid(it) => it.code(),
         }
     }
 
@@ -1106,7 +1111,10 @@ impl Cause {
             "FAILED_BREAKOUT" => Cause::FailedBreakout,
             "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT" => Cause::LegsWithdrawnOnZoneBreakout,
             "PM_TP_ZONE_REJECT" => Cause::ZoneRejectTakeProfit,
-            other => Cause::Rule(Rule::from_code(other)?),
+            other => match stock_strategy::playbook::pm::Invalidation::from_code(other) {
+                Some(it) => Cause::PlaybookInvalid(it),
+                None => Cause::Rule(Rule::from_code(other)?),
+            },
         })
     }
 }
@@ -2551,6 +2559,37 @@ pub struct ManageMemory {
     /// before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     trigger_entries: BTreeMap<String, i64>,
+    /// A held playbook lot's core invalidation (정민님 §19 ⑨, [`InvalidMemory`]); absent for
+    /// every other lot, so every sidecar written before it reads and writes as it did (an older
+    /// binary refuses a sidecar that carries it: roll back with none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    invalid: Option<InvalidMemory>,
+}
+
+/// What a playbook lot's core invalidation keeps (§19 ⑨, [`invalid_step`]): the scenario's `E`
+/// at the entry, PB-MOM's entry bar low and PB-EVT's gap midpoint once frozen, and every
+/// condition that held — once each, a raise's level offered again at every later decision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InvalidMemory {
+    level: Price,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    entry_bar_low: Option<Price>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gap_mid: Option<Price>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    held: Vec<InvalidMark>,
+}
+
+/// One core invalidation that held: its code, when, a raise's level, and the reading.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InvalidMark {
+    code: String,
+    at_ns: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    raise_to: Option<Price>,
+    detail: String,
 }
 
 /// The §4-1 close confirmation of a lot's `X` (module doc, "Invalidation
@@ -5261,6 +5300,170 @@ fn zone_step(
     Ok(outcome)
 }
 
+/// What [`invalid_step`] reads beyond the lot, the view and the bars.
+struct InvalidStep<'a> {
+    rule: &'a DiscoveryRule,
+    first: i64,
+    now: i64,
+    close: Price,
+    daily_atr: Option<Price>,
+    add_context: AddContext,
+    read: &'a [EventId],
+    source_seq: u64,
+}
+
+/// A held playbook lot's core invalidation (정민님 §19 ⑨, lead 46 17:3x; `invalid.rs`, the table
+/// `stock_strategy::playbook::pm::Invalidation`): its playbook from its candidate's pair (a
+/// PB-BRK pair entered after the D1 confirmation, `BreakoutBar::AfterConfirmed`, is PB-BRK-PB;
+/// an intraday momentum rule's lot PB-MOM), PB-MOM's entry bar and PB-EVT's gap frozen at the
+/// first decision that holds them, then every condition that holds now and has not held before:
+/// a withdrawal discards the planned legs and cancels the resting ones under its
+/// `PM_INVALID_*` cause (the support revision's [`pm::NEXT_SUPPORT_LINK`] on the record); a raise
+/// and a record are kept on the sidecar. Every raise that held is offered as the PM variant's
+/// proposal while it is the highest (raise-only, the reducer's).
+///
+/// [`pm::NEXT_SUPPORT_LINK`]: stock_strategy::playbook::pm::NEXT_SUPPORT_LINK
+fn invalid_step(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    (view, bars, calendar): (&TruthView, &BarStore, &dyn MarketCalendar),
+    (judge, account): (&Judge, &AccountGates),
+    step: &InvalidStep<'_>,
+    playbook: &mut PlaybookStop,
+) -> Result<(), ManageError> {
+    use stock_strategy::playbook::Playbook;
+    use stock_strategy::playbook::pm::{InvalidAction, Invalidation, NEXT_SUPPORT_LINK};
+    let Some(mut memory) = lot.memory.invalid.clone() else {
+        return Ok(());
+    };
+    let scale = step.close.scale();
+    if memory.level.scale() != scale {
+        return Ok(());
+    }
+    let scope = lot.memory.candidate_id.structural_scope();
+    let paired = match step.rule.pair_of_scope(scope) {
+        Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
+        None if step.rule.kind() == DiscoveryKind::IntradayMomentum => Some(Playbook::Mom),
+        None => None,
+    };
+    let Some(mut kind) = paired else {
+        return Ok(());
+    };
+    if kind == Playbook::Brk
+        && matches!(
+            lot.memory.breakout,
+            Some(BreakoutMark {
+                bar: Some(BreakoutBar::AfterConfirmed),
+                ..
+            })
+        )
+    {
+        kind = Playbook::BrkPb;
+    }
+    let instrument = lot.instrument().to_owned();
+    let d1 = readable_bars(bars, &instrument, Timeframe::D1, scale, step.now);
+    let m15 = readable_bars(bars, &instrument, Timeframe::M15, scale, step.now);
+    if kind == Playbook::Mom && memory.entry_bar_low.is_none() {
+        memory.entry_bar_low = super::invalid::entry_bar_low(
+            step.first,
+            &readable_bars(bars, &instrument, Timeframe::M1, scale, step.now),
+        );
+    }
+    if kind == Playbook::Evt && memory.gap_mid.is_none() {
+        memory.gap_mid = super::invalid::gap_midpoint(step.first, &d1);
+    }
+    let breakout = match lot.memory.breakout {
+        Some(BreakoutMark {
+            pivot,
+            bar: Some(BreakoutBar::Found { end_ns, .. }),
+        }) => Some((pivot, end_ns)),
+        _ => None,
+    };
+    let cushion = match (
+        lot.memory.zone.as_ref(),
+        lot.memory.entry_structure_lo,
+        lot.state.initial_stop(),
+    ) {
+        (Some(zone), _, _) => Some(zone.cushion),
+        (None, Some(x), Some(h)) => Some(x.raw().saturating_sub(h.raw()).max(0)),
+        _ => None,
+    };
+    let vwap = session_activity(view, calendar, step.now)
+        .filter(|(_, quality)| *quality == Quality::Healthy)
+        .and_then(|(fact, _)| {
+            let turnover = fact.values.get(SESSION_TURNOVER)?;
+            let volume = fact.values.get(SESSION_VOLUME)?;
+            (volume.raw() > 0).then(|| to_f64(*turnover) / to_f64(*volume))
+        });
+    let legs_open = lot.state.ladder().rungs().iter().any(|rung| {
+        rung.kind() == RungKind::Ladder
+            && matches!(
+                rung.status(),
+                RungStatus::Planned | RungStatus::Working | RungStatus::CancelPending
+            )
+    });
+    let read = super::invalid::InvalidRead {
+        playbook: kind,
+        first: step.first,
+        level: Some(memory.level),
+        x: lot.memory.entry_structure_lo,
+        cushion,
+        breakout,
+        d1: &d1,
+        m15: &m15,
+        daily_atr: step.daily_atr,
+        buffer_bps: step.add_context.buffer_bps.unwrap_or(0),
+        vwap,
+        rvol: step.add_context.rvol,
+        legs_open,
+        entry_bar_low: memory.entry_bar_low,
+        gap_mid: memory.gap_mid,
+    };
+    for verdict in super::invalid::judge(&read) {
+        let code = verdict.it.code();
+        if memory.held.iter().any(|mark| mark.code == code) {
+            continue;
+        }
+        let detail = match verdict.it.action() {
+            InvalidAction::Wait => format!("{} | {NEXT_SUPPORT_LINK}", verdict.detail),
+            InvalidAction::Raise | InvalidAction::Record => verdict.detail.clone(),
+        };
+        memory.held.push(InvalidMark {
+            code: code.to_owned(),
+            at_ns: step.now,
+            raise_to: verdict.raise_to,
+            detail,
+        });
+        if verdict.it.action() == InvalidAction::Wait {
+            let decision = Decision {
+                cause: Cause::PlaybookInvalid(verdict.it),
+                actor: ActionActor::Auto,
+                facts: step.read.to_vec(),
+                class: PriorityClass::Position,
+                source_seq: step.source_seq,
+                at_ns: step.now,
+                account,
+                context: judge.context(),
+            };
+            withdraw_zone_legs(work, lot, &decision)?;
+        }
+    }
+    for mark in &memory.held {
+        if let Some(level) = mark.raise_to
+            && level.scale() == scale
+            && let Some(it) = Invalidation::from_code(&mark.code)
+            && playbook
+                .proposal
+                .is_none_or(|(_, held)| level.raw() > held.raw())
+        {
+            playbook.proposal = Some((Rule::StructureBreakeven, level));
+            playbook.reason = Some(it.code());
+        }
+    }
+    lot.memory.invalid = Some(memory);
+    Ok(())
+}
+
 /// The planned ladder legs written off and the resting ones asked to cancel at a zone
 /// breakout (`LEGS_WITHDRAWN_ON_ZONE_BREAKOUT`, lead 46: as §7-1b withdraws them before the
 /// first add).
@@ -6822,6 +7025,15 @@ fn open_lot(
         } else {
             BTreeMap::new()
         },
+        invalid: package
+            .ladder
+            .and_then(|spec| spec.playbooks)
+            .map(|_| InvalidMemory {
+                level: coordinates.entry(),
+                entry_bar_low: None,
+                gap_mid: None,
+                held: Vec::new(),
+            }),
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -9240,6 +9452,37 @@ fn bar_step(
             );
         }
     }
+    // 정민님 §19 ⑨ (lead 46 17:3x): a held playbook lot's core invalidation — a raise offered as
+    // the variant's proposal, the legs not yet filled withdrawn, or a record ([`invalid_step`]).
+    if judge.session_ok
+        && actionable(quality)
+        && let Some(spec) = package.ladder
+        && let Some(rule) = spec.playbooks
+        && let Some((facts, _)) = ladder.as_mut()
+        && let Some(first) = lot.memory.first_fill_ns
+    {
+        let daily_atr = facts.daily_atr;
+        if let Some(playbook) = facts.playbook.as_mut() {
+            let step = InvalidStep {
+                rule: &rule,
+                first,
+                now,
+                close,
+                daily_atr,
+                add_context,
+                read: &read,
+                source_seq: view.delivery_seq,
+            };
+            invalid_step(
+                work,
+                lot,
+                (view, input.bars, input.calendar),
+                (&judge, account),
+                &step,
+                playbook,
+            )?;
+        }
+    }
     let ladder_higher_low_end = ladder.and_then(|(_, end)| end);
     let policy = StrategyPolicy::with_facts(
         **params,
@@ -9338,6 +9581,8 @@ fn bar_step(
             })
         )
         && x_focus
+        // §19 ⑨: a playbook lot's core invalidation replaces ①.
+        && !package.ladder.is_some_and(|spec| spec.playbooks.is_some())
         && lot.memory.entry_structure_lo.is_some()
         && lot.memory.below_streak >= package.anticipatory.confirm
         && let Some((activity, activity_quality)) = session_activity(view, input.calendar, now)
@@ -12879,7 +13124,8 @@ mod tests {
             Cause::FailedBreakout,
             Cause::LegsWithdrawnOnZoneBreakout,
             Cause::ZoneRejectTakeProfit,
-        ]);
+        ])
+        .chain(stock_strategy::playbook::pm::Invalidation::ALL.map(Cause::PlaybookInvalid));
         for cause in causes {
             assert_eq!(Cause::from_code(cause.code()).expect("parse"), cause);
             let json = serde_json::to_string(&cause).expect("json");

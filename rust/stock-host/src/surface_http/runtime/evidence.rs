@@ -100,6 +100,9 @@ const CATEGORIES: [(&str, &[&str]); 7] = [
             "pm_moving_average",
             "pm_zone_breakout",
             "pm_zone_reject",
+            "pm_invalid_brk_b2",
+            "pm_invalid_rev_r2",
+            "pm_invalid_mom_m2",
         ],
     ),
 ];

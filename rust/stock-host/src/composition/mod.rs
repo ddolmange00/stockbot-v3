@@ -23,6 +23,7 @@ pub mod gate_preview;
 pub mod hot_set;
 mod identity;
 mod input;
+mod invalid;
 pub mod lake_daily;
 pub mod lake_intraday;
 pub mod lake_tail;

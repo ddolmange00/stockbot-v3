@@ -1009,9 +1009,6 @@ impl StrategyPolicy {
         inp: &ManageInputs<'_>,
         params: &LadderParams,
     ) -> Result<Option<Fired>, PositionError> {
-        if let Some(fired) = reverse_signal(inp)? {
-            return Ok(Some(fired));
-        }
         let facts = self.facts.get().ladder.unwrap_or(LadderFacts {
             daily_higher_low: None,
             daily_atr: None,
@@ -1019,6 +1016,13 @@ impl StrategyPolicy {
             add: None,
             playbook: None,
         });
+        // 정민님 §19 ⑨: a playbook lot's core invalidation (`stock_strategy::playbook::pm`)
+        // replaces the reverse signal; every other lot keeps it.
+        if facts.playbook.is_none()
+            && let Some(fired) = reverse_signal(inp)?
+        {
+            return Ok(Some(fired));
+        }
         // STR-32 WP6: a playbook lot raises by its PM variant alone.
         let candidate = match facts.playbook {
             Some(playbook) => playbook.proposal,
