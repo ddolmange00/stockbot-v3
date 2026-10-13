@@ -39,7 +39,10 @@
 //! An id minted here gets two events: the `LISTED` window and a `CLASSIFIED`
 //! record saying what kind of security it is ([`InstrumentClass`]) — `STOCK`
 //! for the two stock universes, `ETF`/`ETN`/`ETP` for an `etp_universe.v1`
-//! document ([`ETP_SCHEMA`]). Exchange-traded products share the ledger with
+//! document ([`ETP_SCHEMA`]), whose KR edition also states the listed vehicles
+//! of KIS master groups `RT`/`IF`/`DR`/`FS`/`MF` (`REIT`, `INFRA_FUND`, `DR`,
+//! `FOREIGN_SHARE`, `INVESTMENT_COMPANY`) — any class but `STOCK` is read from
+//! it. Exchange-traded products share the ledger with
 //! company shares, so "this id resolves" no longer means "this is a stock", and
 //! a scan that enumerated the master without the class would rank SPY beside
 //! AAPL. A ticker the ledger already maps whose instrument has **no** class yet

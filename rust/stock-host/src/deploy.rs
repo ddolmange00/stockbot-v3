@@ -1556,12 +1556,21 @@ pub const NOT_COMMON: &str = "NOT_COMMON";
 /// `CLASS_NOT_READ:<why>` — it stays a member, as before the class rule
 /// (`kr_class_rule`).
 pub const CLASS_NOT_READ: &str = "CLASS_NOT_READ";
+/// The record code of a KR member whose stated class is a listed vehicle
+/// other than an ordinary share — a REIT, an infrastructure fund, a
+/// depositary receipt, a foreign share or an investment company:
+/// `MEMBER_CLASS:<class>`. It stays a member (lead 46 2026-10-13: recorded,
+/// no gate), and the line lets a measurement count it apart.
+pub const MEMBER_CLASS: &str = "MEMBER_CLASS";
 
 /// What the KR class rule says of one instrument ([`class_verdict`]).
 #[derive(Debug, PartialEq, Eq)]
 enum ClassVerdict {
     /// The master states `STOCK`: a member.
     Member,
+    /// The master states a listed vehicle that is not an ordinary share and
+    /// not a product wrapper: a member, recorded `MEMBER_CLASS:<class>`.
+    MemberClass(InstrumentClass),
     /// The master states a product wrapper: not a member,
     /// `NOT_COMMON:<class>`.
     NotCommon(InstrumentClass),
@@ -1573,17 +1582,26 @@ enum ClassVerdict {
 /// The KR universe's class rule over the classes the symbol master states
 /// for an instrument at one instant (`STRATEGY.md` §2, lead 46 2026-10-13):
 /// one `STOCK` is a member; one `ETF`, `ETN` (or `ETP`) is not — a fund or a
-/// note is not a company share; none is `UNSTATED` and two are
-/// `CONTRADICTION`, neither read as a class. The master states `STOCK` for a
-/// KRX listing group `주권` and `ETF`/`ETN` for the KIS master groups `EF`/`EN`
-/// only (`stock-migrate` `history.rs`, `symbols.rs`), so a REIT, an
-/// infrastructure fund, an investment company, a depositary receipt or a
-/// foreign share is `UNSTATED`. The KIS masters carry no ELW (the class
-/// vocabulary has none).
+/// note is not a company share; one `REIT`, `INFRA_FUND`, `DR`,
+/// `FOREIGN_SHARE` or `INVESTMENT_COMPANY` (KIS master groups
+/// `RT`/`IF`/`DR`/`FS`/`MF`) is a member as before, recorded by its class;
+/// none is `UNSTATED` and two are `CONTRADICTION`, neither read as a class.
+/// The match names every class, so a new one is a compile error here rather
+/// than a silent verdict. The KIS masters carry no ELW (the class vocabulary
+/// has none).
 fn class_verdict(classes: &[InstrumentClass]) -> ClassVerdict {
     match classes {
-        [class] if class.is_stock() => ClassVerdict::Member,
-        [class] => ClassVerdict::NotCommon(*class),
+        [class] => match class {
+            InstrumentClass::Stock => ClassVerdict::Member,
+            InstrumentClass::Etf | InstrumentClass::Etn | InstrumentClass::Etp => {
+                ClassVerdict::NotCommon(*class)
+            }
+            InstrumentClass::Reit
+            | InstrumentClass::InfraFund
+            | InstrumentClass::DepositaryReceipt
+            | InstrumentClass::ForeignShare
+            | InstrumentClass::InvestmentCompany => ClassVerdict::MemberClass(*class),
+        },
         [] => ClassVerdict::NotRead("UNSTATED"),
         _ => ClassVerdict::NotRead("CONTRADICTION"),
     }
@@ -1594,9 +1612,8 @@ fn class_not_read_cause(why: &str) -> &'static str {
     match why {
         "UNSTATED" => {
             "the symbol master resolves the ticker and states no class (it states STOCK for KRX \
-             listing group 주권 and ETF/ETN for the KIS master groups EF/EN only — a REIT, an \
-             infrastructure fund, an investment company, a depositary receipt or a foreign share \
-             has none)"
+             listing group 주권 and a class for the KIS master groups EF/EN/RT/IF/DR/FS/MF only, \
+             the last five once the KIS class document carrying them is bootstrapped)"
         }
         "CONTRADICTION" => "the symbol master states two classes of the instrument at once",
         "AMBIGUOUS" => "two instruments of the symbol master claim the ticker",
@@ -1609,9 +1626,11 @@ fn class_not_read_cause(why: &str) -> &'static str {
 /// Applies the KR universe's class rule ([`class_verdict`]) to `universe`:
 /// each instrument's ticker is resolved in the committed KR symbol master
 /// below `lake_root` (provider `kis`, the runner's) at its latest `D1` row,
-/// and a product wrapper leaves the universe. An instrument whose class is
-/// not read stays, as before the rule — neither admitted as a stock nor left
-/// out by it — and every one of either list is warned with its code, so the
+/// and a product wrapper leaves the universe. A REIT, an infrastructure fund,
+/// a depositary receipt, a foreign share or an investment company stays and is
+/// recorded by its class; an instrument whose class is not read stays, as
+/// before the rule — neither admitted as a stock nor left out by it — and
+/// every one of the three lists is warned with its code, so the
 /// deployment report is where the rule's verdicts are recorded. A held lot
 /// re-enters through [`keep_held`] afterwards whatever its class: its exit
 /// is the runner's.
@@ -1652,6 +1671,7 @@ fn kr_class_rule(
         }
     };
     let mut left_out: BTreeMap<InstrumentClass, Vec<String>> = BTreeMap::new();
+    let mut member_class: BTreeMap<InstrumentClass, Vec<String>> = BTreeMap::new();
     let mut not_read: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
     universe.instruments.retain(|instrument| {
         let id = instrument.instrument_id.as_str();
@@ -1669,6 +1689,10 @@ fn kr_class_rule(
         };
         match verdict {
             ClassVerdict::Member => true,
+            ClassVerdict::MemberClass(class) => {
+                member_class.entry(class).or_default().push(id.to_owned());
+                true
+            }
             ClassVerdict::NotCommon(class) => {
                 left_out.entry(class).or_default().push(id.to_owned());
                 false
@@ -1684,6 +1708,16 @@ fn kr_class_rule(
             "markets.KR.universe: {} instrument(s) left out {NOT_COMMON}:{class} — the symbol \
              master ({}) states class {class} at the instrument's latest D1 row, and a KR \
              universe member is a company share (STRATEGY.md §2): {}",
+            ids.len(),
+            dataset.display(),
+            listed(ids)
+        ));
+    }
+    for (class, ids) in &member_class {
+        warnings.push(format!(
+            "markets.KR.universe: {} instrument(s) kept {MEMBER_CLASS}:{class} — the symbol \
+             master ({}) states class {class} at the instrument's latest D1 row; a member as \
+             before, recorded so a measurement can count it apart, no gate (STRATEGY.md §2): {}",
             ids.len(),
             dataset.display(),
             listed(ids)
@@ -3667,13 +3701,36 @@ mod tests {
     use super::*;
 
     /// The KR universe's class rule (lead 46 2026-10-13): a company share is a
-    /// member, an ETF or ETN is not; no class or two is not read — kept as
-    /// before, with its reason.
+    /// member, an ETF or ETN is not; a REIT, infrastructure fund, depositary
+    /// receipt, foreign share or investment company is a member recorded by
+    /// its class; no class or two is not read — kept as before, with its
+    /// reason.
     #[test]
     fn kr_class_rule_keeps_shares_and_leaves_out_products() {
         assert_eq!(
             class_verdict(&[InstrumentClass::Stock]),
             ClassVerdict::Member
+        );
+        for class in [
+            InstrumentClass::Reit,
+            InstrumentClass::InfraFund,
+            InstrumentClass::DepositaryReceipt,
+            InstrumentClass::ForeignShare,
+            InstrumentClass::InvestmentCompany,
+        ] {
+            assert_eq!(class_verdict(&[class]), ClassVerdict::MemberClass(class));
+        }
+        assert_eq!(
+            format!("{MEMBER_CLASS}:{}", InstrumentClass::Reit),
+            "MEMBER_CLASS:REIT"
+        );
+        assert_eq!(
+            format!("{MEMBER_CLASS}:{}", InstrumentClass::DepositaryReceipt),
+            "MEMBER_CLASS:DR"
+        );
+        assert_eq!(
+            class_verdict(&[InstrumentClass::Reit, InstrumentClass::Stock]),
+            ClassVerdict::NotRead("CONTRADICTION")
         );
         for class in [
             InstrumentClass::Etf,

@@ -14,6 +14,9 @@ N-PORT 펀드→보유 간선·섹터 ETF 흐름 계층·Sampoq/market-trackers 
      "symbols": [{"symbol", "name", "exchange", "instrument_class"}]}
 
 ``instrument_class`` 는 원천이 말하는 만큼만: KR = KIS 마스터 그룹 ``EF`` → ``ETF`` · ``EN`` → ``ETN``,
+그리고 보통주도 상품 래퍼도 아닌 상장 회사형 증권 ``RT`` → ``REIT`` · ``IF`` → ``INFRA_FUND`` · ``DR`` → ``DR`` ·
+``FS`` → ``FOREIGN_SHARE`` · ``MF`` → ``INVESTMENT_COMPANY``(2026-10-13 — symbol master 가 그 종류를 밝혀 배포
+보고가 따로 셀 수 있게. 문서 이름은 그대로다),
 US = NASDAQ 디렉터리 ``ETF = Y`` → ``ETP``(그 칸은 펀드와 노트를 나누지 않는다 — 이름으로 짐작하지 않는다).
 ``symbols`` 는 심볼 정렬(같은 원천 = 같은 바이트).
 """
@@ -24,8 +27,13 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime
 
 SCHEMA = "etp_universe.v1"
-#: 이 문서에 실을 수 있는 종류(``STOCK`` 은 스캔 유니버스 문서의 몫이다).
-CLASSES = frozenset({"ETF", "ETN", "ETP"})
+#: 시장마다 이 문서에 실을 수 있는 종류(``STOCK`` 은 스캔 유니버스 문서의 몫이다).
+MARKET_CLASSES: dict[str, frozenset[str]] = {
+    "KR": frozenset({"ETF", "ETN", "REIT", "INFRA_FUND", "DR", "FOREIGN_SHARE", "INVESTMENT_COMPANY"}),
+    "US": frozenset({"ETP"}),
+}
+#: 두 시장 합집합(이전 이름 호환).
+CLASSES = frozenset().union(*MARKET_CLASSES.values())
 
 
 def build_document(
@@ -47,8 +55,9 @@ def build_document(
     for row in rows:
         symbol = str(row["symbol"])
         klass = str(row["instrument_class"])
-        if klass not in CLASSES:
-            raise ValueError(f"{symbol}: 종류 {klass!r} 는 {sorted(CLASSES)} 가 아니다")
+        allowed = MARKET_CLASSES[market]
+        if klass not in allowed:
+            raise ValueError(f"{symbol}: {market} 종류 {klass!r} 는 {sorted(allowed)} 가 아니다")
         if not symbol or symbol != symbol.strip():
             raise ValueError(f"심볼 {symbol!r} 이 비었거나 공백을 품었다")
         if symbol in symbols:
@@ -71,4 +80,4 @@ def build_document(
     }
 
 
-__all__ = ["CLASSES", "SCHEMA", "build_document"]
+__all__ = ["CLASSES", "MARKET_CLASSES", "SCHEMA", "build_document"]

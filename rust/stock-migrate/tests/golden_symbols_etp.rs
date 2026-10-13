@@ -59,7 +59,7 @@ fn kr_etps() -> String {
     {"symbol": "Q500023", "name": "신한 콩 선물 ETN(H)", "exchange": "KOSPI", "instrument_class": "ETN"},
     {"symbol": "0000D0", "name": "TIGER 엔비디아미국채커버드콜밸런스(합성)", "exchange": "KOSPI", "instrument_class": "ETF"},
     {"symbol": "005930", "name": "삼성전자", "exchange": "KOSPI", "instrument_class": "STOCK"},
-    {"symbol": "123456", "name": "어떤 리츠", "exchange": "KOSPI", "instrument_class": "REIT"},
+    {"symbol": "123456", "name": "어떤 ELW", "exchange": "KOSPI", "instrument_class": "ELW"},
     {"symbol": "SPY", "name": "SPDR S&P 500", "exchange": "ARCA", "instrument_class": "ETP"}
   ]
 }
@@ -196,7 +196,7 @@ fn a_product_document_adds_ids_after_the_stocks_and_states_each_class() {
         .collect();
     assert_eq!(reasons.len(), 3, "{reasons:?}");
     assert!(reasons[0].0 == "005930" && reasons[0].1.contains("STOCK"));
-    assert!(reasons[1].0 == "123456" && reasons[1].1.contains("REIT"));
+    assert!(reasons[1].0 == "123456" && reasons[1].1.contains("ELW"));
     assert!(reasons[2].0 == "SPY" && reasons[2].1.contains("ARCA"));
 
     // The stock ids did not move.
@@ -505,4 +505,126 @@ fn a_mismatched_product_document_is_refused() {
     );
     let extra = options(&root, "extra.json", &extra, MarketId::Kr);
     assert!(symbols::run(&extra, None).is_err());
+}
+
+/// The KR listed vehicles that are neither an ordinary share nor a product
+/// wrapper (KIS master groups `RT`/`IF`/`DR`/`FS`/`MF`, lead 46 2026-10-13)
+/// ride the same document: an id the board history minted without a class
+/// gets its `CLASSIFIED` record alone, from its earliest window, and keeps its
+/// number; an unmapped one is minted with its class.
+#[test]
+fn kr_listed_vehicles_state_their_class_from_the_kis_group() {
+    let root = TempRoot::new("etp-vehicles");
+    let ledger = TempRoot::new("etp-vehicles-ledger");
+    root.write("approval.txt", "APPROVED-BY-OWNER 2026-10-03\n");
+
+    // A REIT the board history minted with no class (KRX group 부동산투자회사).
+    let reit = ListingEvent::new(NewListingEvent {
+        event_id: "history:KR:293940".to_string(),
+        revision: 0,
+        kind: EventKind::Listed,
+        instrument: id("KR-000000000"),
+        provider_id: "kis".to_string(),
+        alias: Alias::Venue {
+            venue: Venue::Krx,
+            provider_symbol: "293940".to_string(),
+        },
+        valid_from_ns: KR_STOCK_NS,
+        valid_to_ns: None,
+        source_id: "krx-board-appearance".to_string(),
+        source_revision: "x".to_string(),
+        occurred_at_ns: KR_STOCK_NS,
+        available_at_ns: KR_STOCK_NS,
+        ingested_at_ns: KR_STOCK_NS,
+        supersedes: None,
+    })
+    .expect("event");
+    arrow_io::commit(&CommitLedger {
+        root: ledger.path(),
+        market: MarketId::Kr,
+        period: "2026",
+        events: &[reit],
+        writer_id: "stock-migrate",
+        source_revisions: &["id-scheme:canonical".to_string()],
+        expected_prev: 0,
+    })
+    .expect("history ledger commits");
+
+    let document = r#"{
+  "schema_version": "etp_universe.v1",
+  "market": "KR",
+  "source": "kis_master_mst",
+  "source_date": "20260922",
+  "filter_revision": "kis_group_ef_en_rt_if_dr_fs_mf.v1",
+  "fetched_at_utc": "2026-09-21T22:40:00+00:00",
+  "counts": {"raw": 5, "kept": 5},
+  "symbols": [
+    {"symbol": "088980", "name": "맥쿼리인프라", "exchange": "KOSPI", "instrument_class": "INFRA_FUND"},
+    {"symbol": "094800", "name": "맵스리얼티", "exchange": "KOSPI", "instrument_class": "INVESTMENT_COMPANY"},
+    {"symbol": "293940", "name": "신한알파리츠", "exchange": "KOSPI", "instrument_class": "REIT"},
+    {"symbol": "900110", "name": "딥커머스", "exchange": "KOSDAQ", "instrument_class": "FOREIGN_SHARE"},
+    {"symbol": "950130", "name": "엑세스바이오", "exchange": "KOSDAQ", "instrument_class": "DR"}
+  ]
+}
+"#;
+    let (report, master) = applied(&root, &ledger, "kr_etp_master.json", document, MarketId::Kr);
+    assert_eq!(report.resumed_after.as_deref(), Some("KR-000000000"));
+    let assigned: Vec<(&str, &str, &str)> = report
+        .assignments
+        .iter()
+        .map(|a| {
+            (
+                a.symbol.as_str(),
+                a.instrument_id.as_str(),
+                a.instrument_class.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        assigned,
+        vec![
+            ("088980", "KR-000000001", "INFRA_FUND"),
+            ("094800", "KR-000000002", "INVESTMENT_COMPANY"),
+            ("900110", "KR-000000003", "FOREIGN_SHARE"),
+            ("950130", "KR-000000004", "DR"),
+        ]
+    );
+    let classified: Vec<(&str, &str, &str, i64)> = report
+        .classified
+        .iter()
+        .map(|c| {
+            (
+                c.symbol.as_str(),
+                c.instrument_id.as_str(),
+                c.instrument_class.as_str(),
+                c.valid_from_ns,
+            )
+        })
+        .collect();
+    assert_eq!(
+        classified,
+        vec![("293940", "KR-000000000", "REIT", KR_STOCK_NS)]
+    );
+
+    let class_of = |text: &str| master.instrument_classes("kis", &id(text), KR_ETP_NS);
+    assert_eq!(class_of("KR-000000000"), vec![InstrumentClass::Reit]);
+    assert_eq!(class_of("KR-000000001"), vec![InstrumentClass::InfraFund]);
+    assert_eq!(
+        class_of("KR-000000002"),
+        vec![InstrumentClass::InvestmentCompany]
+    );
+    assert_eq!(
+        class_of("KR-000000003"),
+        vec![InstrumentClass::ForeignShare]
+    );
+    assert_eq!(
+        class_of("KR-000000004"),
+        vec![InstrumentClass::DepositaryReceipt]
+    );
+    // None of them is a stock to a scan over the master.
+    assert!(
+        master
+            .instruments_of_class("kis", InstrumentClass::Stock, KR_ETP_NS)
+            .is_empty()
+    );
 }
