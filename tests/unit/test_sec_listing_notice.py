@@ -1,0 +1,120 @@
+"""8-K Item 3.01 readings (lead 6e 2026-10-14) — `providers/us/sec_listing_notice.py` on stored filings and the
+poll's annotation (`poll_adverse_disclosures.read_listing_notices`).
+
+The fixtures under `fixtures/sec_301/` are EDGAR primary 8-K documents read 2026-10-14 (the page as served,
+rendered HTML), each a 3.01 found through EDGAR full-text search:
+
+* `deficiency_jupiter` — https://www.sec.gov/Archives/edgar/data/1679628/000164117225000627/form8-k.htm (Nasdaq
+  minimum bid price notice)
+* `deficiency_applied_dna` — …/744452/000110465924079875/tm2419472d1_8k.htm (bid price notice)
+* `tier_igm` — …/1496323/000095017025084924/igms-20250606.htm (MVLS deficiency; transfer to a lower tier to buy
+  time — a deficiency, not a voluntary move)
+* `transfer_walmart` — …/104169/000010416925000177/wmt-20251119.htm (NYSE → Nasdaq)
+* `transfer_lumen` — …/18926/000094787126000891/ss6865668_8k.htm (NYSE → Nasdaq)
+* `merger_faro` — …/917491/000119312525161621/d97014d8k.htm (cash merger closed, Form 25)
+* `merger_tourmaline` — …/1827506/000110465925102971/tm2529486d1_8k.htm (cash merger; the 3.01 refers to Item 2.01)
+* `holdco_blackrock` — …/1364742/000119312524229654/d856279d8k.htm (Old BlackRock withdrawn from the NYSE by Form 25
+  in the holding-company merger: the old security is delisted; its conversion is a corporate action)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+from stockbot_io.jobs import poll_adverse_disclosures as job
+from stockbot_io.providers.base import ProviderError
+from stockbot_io.providers.us import sec_listing_notice as notice
+
+FIXTURES = Path(__file__).parent / "fixtures" / "sec_301"
+
+
+def doc(name: str) -> bytes:
+    return (FIXTURES / f"{name}.htm").read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("deficiency_jupiter", notice.DELISTING),
+        ("deficiency_applied_dna", notice.DELISTING),
+        ("tier_igm", notice.DELISTING),
+        ("transfer_walmart", notice.TRANSFER),
+        ("transfer_lumen", notice.TRANSFER),
+        ("merger_faro", notice.DELISTING),
+        ("merger_tourmaline", notice.DELISTING),
+        ("holdco_blackrock", notice.DELISTING),
+    ],
+)
+def test_a_stored_3_01_filing_reads_as_its_event(name: str, expected: str) -> None:
+    cls, phrases = notice.classify_listing_notice(doc(name))
+    assert cls == expected, (name, phrases)
+    assert phrases, "the decisive phrases are stated"
+
+
+def test_the_item_heading_and_a_reference_decide_nothing() -> None:
+    # The Form 8-K heading names both a failure to satisfy and a transfer: its words are no reading.
+    heading = b"<p>Item 3.01 Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard; " \
+              b"Transfer of Listing.</p><p>Item 9.01 Financial Statements and Exhibits.</p>"
+    assert notice.classify_listing_notice(heading) == (notice.UNJUDGEABLE, [])
+    # A successor issuer taking the listing over: the shares keep trading — recorded only.
+    successor = (b"<p>Item 3.01 Notice of Delisting.</p><p>" + b"x " * 200
+                 + b"New Holdco is the successor issuer to the Company pursuant to Rule 12g-3(a); its common "
+                   b"stock trades on the NYSE under the same symbol. The NYSE will file a Form 25.</p>")
+    assert notice.classify_listing_notice(successor)[0] == notice.TRANSFER
+
+
+def test_a_reading_is_deterministic_and_a_failed_read_says_why() -> None:
+    raw = doc("transfer_walmart")
+    first = notice.reading(raw, "wmt-20251119.htm")
+    assert first == notice.reading(raw, "wmt-20251119.htm")
+    assert first["class"] == notice.TRANSFER
+    assert first["document_sha256"] == hashlib.sha256(raw).hexdigest()
+    failed = notice.reading(None, "x.htm", why="SEC HTTP 503")
+    assert failed == {"class": notice.UNJUDGEABLE, "document": "x.htm", "why": "SEC HTTP 503"}
+
+
+def row(accession: str, kind: str, document: str) -> dict:
+    payload = json.dumps({"accessionNumber": accession, "primaryDocument": document}, sort_keys=True,
+                         separators=(",", ":"))
+    return {"source_event_id": accession, "source_event_kind": kind, "payload_json": payload,
+            "payload_sha256": hashlib.sha256(payload.encode()).hexdigest()}
+
+
+def test_the_poll_reads_each_3_01_once_and_never_downgrades_a_kept_reading(tmp_path: Path) -> None:
+    rows = [row("0001-26-000001", "8-K:3.01,9.01", "notice.htm"), row("0001-26-000002", "8-K:2.02", "x.htm")]
+    calls: list[tuple[int, str, str]] = []
+
+    def fetch(cik: int, accession: str, name: str) -> bytes:
+        calls.append((cik, accession, name))
+        return doc("deficiency_jupiter")
+
+    readings: dict = {}
+    ledger = job.CallLedger(tmp_path / "ledger.json", 100)
+    notes = job.read_listing_notices(rows, cik=1679628, fetch=fetch, ledger=ledger, readings=readings)
+    assert notes == ["0001-26-000001: 3.01 DELISTING"]
+    assert calls == [(1679628, "0001-26-000001", "notice.htm")]
+    payload = json.loads(rows[0]["payload_json"])
+    assert payload["item_301"]["class"] == notice.DELISTING
+    assert payload["item_301"]["document"] == "notice.htm"
+    assert rows[0]["payload_sha256"] == hashlib.sha256(rows[0]["payload_json"].encode()).hexdigest()
+    assert "item_301" not in json.loads(rows[1]["payload_json"]), "another item is untouched"
+    assert readings["0001-26-000001"]["class"] == notice.DELISTING
+
+    # The next poll: a failing read would downgrade it — the kept reading is reused, nothing fetched.
+    again = [row("0001-26-000001", "8-K:3.01,9.01", "notice.htm")]
+
+    def broken(cik: int, accession: str, name: str) -> bytes:
+        raise ProviderError("SEC HTTP 503")
+
+    job.read_listing_notices(again, cik=1679628, fetch=broken, ledger=ledger, readings=readings)
+    assert again[0]["payload_json"] == rows[0]["payload_json"], "the same payload: a re-observation"
+
+    # A first read that fails: unjudged with why, not kept — the next poll reads again.
+    other = [row("0001-26-000003", "8-K/A:3.01", "late.htm")]
+    job.read_listing_notices(other, cik=1, fetch=broken, ledger=ledger, readings=readings)
+    item = json.loads(other[0]["payload_json"])["item_301"]
+    assert item == {"class": notice.UNJUDGEABLE, "document": "late.htm", "why": "SEC HTTP 503"}
+    assert "0001-26-000003" not in readings

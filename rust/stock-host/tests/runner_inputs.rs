@@ -1100,6 +1100,31 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
     }
 }
 
+/// An 8-K 3.01 carries the poll's reading of its text into the title the kernel classifies (lead 6e
+/// 2026-10-14): a delisting notice reads as 상장폐지, a voluntary transfer as nothing, no reading
+/// (or one that decided nothing) as the unjudged block; another item's title is untouched.
+#[test]
+fn an_8k_3_01_title_carries_the_reading_of_its_text() {
+    use stock_host::composition::runner_inputs::sec_title;
+    use stock_strategy::disclosure::classify;
+    let payload = |class: &str| json!({"form": "8-K", "item_301": {"class": class}}).to_string();
+    let delisting = sec_title("8-K:3.01,9.01", &payload("DELISTING"));
+    assert_eq!(delisting, "8-K:3.01,9.01 [3.01:DELISTING]");
+    assert_eq!(classify(&delisting).category, "delisting");
+    assert_eq!(
+        classify(&sec_title("8-K:3.01,9.01", &payload("TRANSFER"))).category,
+        "neutral"
+    );
+    let unread = sec_title("8-K:3.01", &payload("UNJUDGEABLE"));
+    assert_eq!(unread, "8-K:3.01");
+    assert_eq!(classify(&unread).category, "listing_notice_unjudged");
+    assert_eq!(sec_title("8-K:3.01", "{}"), "8-K:3.01");
+    assert_eq!(
+        sec_title("8-K:2.02,9.01", &payload("DELISTING")),
+        "8-K:2.02,9.01"
+    );
+}
+
 /// The exit fires on a polled exit filing dated on or after the entry date,
 /// from its admission, with no snapshot read; the memo reads again when a new
 /// filing arrives.

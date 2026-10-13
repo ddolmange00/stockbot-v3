@@ -489,7 +489,7 @@ TP1(+1R 분할 매도)·TP2(+3R 잔량 분할 매도) · time-stop(5봉 정체 �
 |---|---|---|---|
 | 4.02 | Non-Reliance on Previously Issued Financial Statements or a Related Audit Report or Completed Interim Review | 감사의견 거절·부적정 | 신규 금지(A11 90일) + 즉시 전량청산 |
 | 1.03 | Bankruptcy or Receivership | 부도·회생 | 신규 금지 + 즉시 전량청산 |
-| 3.01 | Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard; Transfer of Listing | (상폐 통지 / 자발적 이전 미판별) | **신규 금지만**(표지 `listing_notice_unjudged`), 청산 안 함 — 이벤트에 본문이 없어 상장 기준 미달·상폐 통지와 자발적 거래소 이전을 가르지 못함(리드 6e 10-14). 본문 판별(생산자가 3.01 8-K 원문을 읽어 분류)이 들어오면 상폐 통지 = 청산 |
+| 3.01 | Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard; Transfer of Listing | **본문 판별**(리드 6e 10-14): 상장 기준 미달·상폐 통지·상폐 결정 = 상장폐지 / 자발적 이전·후계 발행인 = 기록만 / 판별 불가 | 상장폐지 = **신규 금지 + 즉시 전량청산**(KR 관리종목지정·상장폐지와 같음) · 이전 = 기록만 · 판별 불가 = **신규 금지만**(표지 `listing_notice_unjudged`, 청산 없음). 폴이 3.01 8-K 의 원문(primary document)을 읽어 이벤트에 `item_301`(판별·근거 문구·문서·sha256)로 싣는다; available_at = SEC 접수 시각 그대로, 한 번 판별되면 접수번호로 유지 |
 | 3.03 | Material Modification to Rights of Security Holders | 감자·주식병합(역분할은 여기) | 불타기 동결(warn) |
 | 3.02 | Unregistered Sales of Equity Securities | 유상증자(희석) | 불타기 동결(warn) |
 | 1.01 | Entry into a Material Definitive Agreement | 단일판매·공급계약 | 촉매 양(+) |

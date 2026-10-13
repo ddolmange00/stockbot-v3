@@ -1578,11 +1578,45 @@ fn polled_rows(batches: &[RecordBatch]) -> Result<Vec<(String, Polled)>, String>
 
 /// The SEC partition's 8-K rows (`FILING_8K`, its amendments included):
 /// `(master id, filing)`, admission instants applied (SB-54).
+/// The title the kernel reads for an SEC 8-K event (`stock_strategy::disclosure::classify_8k`):
+/// its form and items (`8-K:3.01,9.01`) and, for a 3.01 whose text the poll read
+/// (`payload_json`'s `item_301.class`, `poll_adverse_disclosures` "US 3.01 readings"), the
+/// reading (` [3.01:DELISTING]`, ` [3.01:TRANSFER]`). No reading, or one that decided nothing,
+/// adds none: the kernel reads the 3.01 unjudged (lead 6e 2026-10-14).
+pub fn sec_title(source_event_kind: &str, payload_json: &str) -> String {
+    use stock_strategy::disclosure::{
+        LISTING_READING_DELISTING, LISTING_READING_TRANSFER, listing_reading_suffix,
+    };
+    let mut title = source_event_kind.trim().to_owned();
+    let names_301 = title
+        .split_once(':')
+        .is_some_and(|(_, items)| items.split(',').any(|item| item.trim() == "3.01"));
+    if !names_301 {
+        return title;
+    }
+    let reading = serde_json::from_str::<Value>(payload_json)
+        .ok()
+        .and_then(|payload| {
+            payload
+                .get("item_301")?
+                .get("class")?
+                .as_str()
+                .map(str::to_owned)
+        });
+    if let Some(reading) = reading
+        && [LISTING_READING_DELISTING, LISTING_READING_TRANSFER].contains(&reading.as_str())
+    {
+        title.push_str(&listing_reading_suffix(&reading));
+    }
+    title
+}
+
 fn sec_rows(batches: &[RecordBatch]) -> Result<Vec<(String, Polled)>, String> {
     let tz = market_tz(MarketId::Us);
     let mut out = Vec::new();
     for batch in batches {
         let instruments = string_column(batch, "instrument_id")?;
+        let payloads = string_column(batch, "payload_json")?;
         let kinds = string_column(batch, "event_kind")?;
         let accessions = string_column(batch, "source_event_id")?;
         let forms = string_column(batch, "source_event_kind")?;
@@ -1606,7 +1640,7 @@ fn sec_rows(batches: &[RecordBatch]) -> Result<Vec<(String, Polled)>, String> {
                     filing: PolledFiling {
                         date: local_datetime(available.value(row), tz).date_naive(),
                         filing: accession.to_owned(),
-                        title: forms.value(row).trim().to_owned(),
+                        title: sec_title(forms.value(row), payloads.value(row)),
                         available_at_ns: knowable,
                     },
                     revision: revisions.value(row),
