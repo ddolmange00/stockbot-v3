@@ -205,6 +205,16 @@ fn nothing_collected_says_so() {
         statuses,
         ["lake_features_kr=Missing", "lake_features_us=Missing"]
     );
+    // SB-52: a market with no row says why each of its state cells is blank.
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&output.data);
+    assert!(
+        unreasoned.is_empty(),
+        "market_context (nothing collected): null without a reason at {unreasoned:?}"
+    );
+    assert_eq!(
+        output.data["markets"]["KR"]["state"]["as_of_blank_reason"]["code"],
+        "NOT_READY"
+    );
 }
 
 /// The CFTC positions (`cot_*`) no screen reads are left out of `latest` and counted in
@@ -756,6 +766,21 @@ fn golden_market_context_now_a() {
     // not count: everything that should be current is.
     assert_eq!(kr["state"]["health"], "LIVE");
     assert_eq!(output.data["markets"]["US"]["state"]["health"], "LIVE");
+    // SB-52: every null of the model carries its reason — a count has no float `value`, a ratio
+    // no `value_raw`, a session-bound or daily rule no minute limit, one point no change.
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&output.data);
+    assert!(
+        unreasoned.is_empty(),
+        "market_context: null without a reason at {unreasoned:?}"
+    );
+    assert_eq!(
+        kr["latest"]["kr_breadth_kospi_adv"]["value_blank_reason"]["code"],
+        "NOT_APPLICABLE"
+    );
+    assert_eq!(
+        kr["series"]["kr_mkt_kospi"]["change_blank_reason"]["code"],
+        "NOT_READY"
+    );
     golden(
         "market_context_now_a",
         &serde_json::json!({"data": output.data, "files": files}),

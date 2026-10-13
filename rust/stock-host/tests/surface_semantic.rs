@@ -260,6 +260,15 @@ fn golden_semantic_joins_for_both_markets() {
     let repo = repo("sem-golden");
     let overlay = overlay(repo.root());
     let (calendar, events) = briefing_outputs(&repo, &overlay);
+    // SB-52: the joined briefing models carry a reason beside every null — the builders' and the
+    // join's own (a cell the join fills drops the builder's reason).
+    for (name, data) in [("calendar", &calendar.data), ("event_radar", &events.data)] {
+        let unreasoned = stock_host::surface_http::blank::reasonless_nulls(data);
+        assert!(
+            unreasoned.is_empty(),
+            "{name} (semantic): null without a reason at {unreasoned:?}"
+        );
+    }
     golden(
         "calendar_semantic_now_a",
         &recorded(&calendar.data, &calendar.files),

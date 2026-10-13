@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
+use super::blank;
 use super::briefing::{passthrough, utc_time};
 use super::envelope::SourceFile;
 use super::filecache::CachedFile;
@@ -148,7 +149,7 @@ impl Part {
             Outcome::Missing => ("PENDING", absent.clone()),
             Outcome::Unreadable(_) => ("BROKEN", absent.clone()),
         };
-        let state = json!({
+        let mut state = json!({
             "status": source.status.code(),
             "health": health,
             "error_code": null,
@@ -157,11 +158,77 @@ impl Part {
             "as_of_basis": if generated.is_some() { json!("SECTION") } else { Value::Null },
             "blank_reason": reason,
         });
-        let detail = json!({
+        let mut detail = json!({
             "generated_at": generated,
             "llm": head.and_then(|head| head.get("llm")).cloned(),
             "counts": head.and_then(|head| head.get("counts")).cloned(),
             "rule_version": head.and_then(|head| head.get("rule_version")).cloned(),
+        });
+        // SB-52: an absent file is not produced yet, an unreadable one is an error; a read file
+        // states its own time, LLM, counts and rule (the figure producer declares no rule).
+        let unread = match &file.outcome {
+            Outcome::Loaded(_) => None,
+            Outcome::Missing => Some(blank::not_ready(missing, None, None, "")),
+            Outcome::Unreadable(why) => Some(blank::error(
+                "해석 생산자 파일을 읽지 못함",
+                &source.path,
+                why,
+                None,
+            )),
+        };
+        let stamp = head.and_then(|head| head.get("generated_at_utc"));
+        let no_time = || match stamp {
+            Some(Value::String(raw)) if !raw.trim().is_empty() => blank::unjudgeable(
+                format!("해석 파일의 생성 시각을 시각으로 읽지 못함({raw})"),
+                &format!("{} generated_at_utc", source.path),
+                "시각 형식 오류",
+            ),
+            _ => blank::unjudgeable(
+                "해석 파일 머리에 생성 시각(generated_at_utc) 없음",
+                &format!("{} generated_at_utc", source.path),
+                "시각 없음",
+            ),
+        };
+        blank::reason_nulls(&mut state, |key| match (key, &unread) {
+            ("as_of_date", _) => blank::not_applicable(
+                "해석 파일의 시각은 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용",
+            ),
+            ("error_code", None) => {
+                blank::not_applicable("해석 파일을 읽음 — 오류 없음, 오류 코드 없음")
+            }
+            (_, Some(why)) => why.clone(),
+            ("as_of" | "as_of_basis", None) => no_time(),
+            (_, None) => column_blank(key, &source.path),
+        });
+        if let Some(llm) = detail.get_mut("llm").filter(|value| value.is_object()) {
+            let status = llm
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("상태 칸 없음")
+                .to_string();
+            blank::reason_nulls(llm, |key| match (key, status.as_str()) {
+                ("reason", "AVAILABLE") => {
+                    blank::not_applicable("LLM 사용 가능(AVAILABLE) — 불가 사유 없음")
+                }
+                ("reason", other) => blank::unjudgeable(
+                    format!("LLM {other} 인데 사유 칸 없음"),
+                    &format!("{} llm.reason", source.path),
+                    "사유 칸 없음",
+                ),
+                _ => column_blank(key, &format!("{} llm", source.path)),
+            });
+        }
+        blank::reason_nulls(&mut detail, |key| match (key, &unread) {
+            (_, Some(why)) => why.clone(),
+            ("generated_at", None) => no_time(),
+            ("rule_version", None) if name == "figure_semantic" => blank::not_applicable(
+                "인물 원문 생산자는 중요도 선언 규칙을 쓰지 않음 — 규칙 판본 없음(관련도는 원문 해석)",
+            ),
+            (_, None) => blank::unjudgeable(
+                format!("해석 파일 머리에 {key} 없음"),
+                &format!("{} {key}", source.path),
+                "값 없음",
+            ),
         });
         Part {
             layer,
@@ -173,6 +240,16 @@ impl Part {
     }
 
     fn missing(name: &'static str, rel: &str, missing: &str) -> Part {
+        // Before the first poll every cell is blank for the file's absence (not produced yet).
+        let why = blank::not_ready(missing, None, None, "");
+        let mut state = json!({
+            "status": SourceStatus::Missing.code(), "health": "PENDING", "error_code": null,
+            "as_of": null, "as_of_date": null, "as_of_basis": null, "blank_reason": missing,
+        });
+        blank::reason_nulls(&mut state, |_| why.clone());
+        let mut detail =
+            json!({"generated_at": null, "llm": null, "counts": null, "rule_version": null});
+        blank::reason_nulls(&mut detail, |_| why.clone());
         Part {
             layer: None,
             file: SourceFile {
@@ -182,11 +259,8 @@ impl Part {
                 status: SourceStatus::Missing,
                 blank_reason: Some(missing.to_string()),
             },
-            state: json!({
-                "status": SourceStatus::Missing.code(), "health": "PENDING", "error_code": null,
-                "as_of": null, "as_of_date": null, "as_of_basis": null, "blank_reason": missing,
-            }),
-            detail: json!({"generated_at": null, "llm": null, "counts": null, "rule_version": null}),
+            state,
+            detail,
             absent: Some(missing.to_string()),
         }
     }
@@ -371,14 +445,13 @@ fn produced(item: &Map<String, Value>) -> Option<&Map<String, Value>> {
 fn importance(item: &Map<String, Value>) -> Option<(String, Value)> {
     let block = object(item, "importance")?;
     let level = text(block, "level")?.to_string();
-    Some((
-        level,
-        json!({
-            "rule_version": block.get("rule_version"),
-            "rule": block.get("rule"),
-            "basis": block.get("basis"),
-        }),
-    ))
+    let mut rule = json!({
+        "rule_version": block.get("rule_version"),
+        "rule": block.get("rule"),
+        "basis": block.get("basis"),
+    });
+    reason_rule(&mut rule, "semantic importance");
+    Some((level, rule))
 }
 
 /// `meaning` from a produced digest: the summary read from the document.
@@ -529,6 +602,448 @@ fn append(target: &mut Value, key: &str, reason: String) {
     target[key] = rewrite(&current, &[], &[reason]);
 }
 
+// ── SB-52: why a joined cell is blank ────────────────────────────────────────
+//
+// The join puts the reason beside every blank cell it writes, read from the producer's item
+// (`stockbot.analysis.semantic.*`): a fact without a row label or a unit, a document receipt of
+// an original not read, a digest not produced (and why), a direction not decided. A cell the join
+// fills loses the reason the builder left beside its blank; a cell the join leaves blank with a
+// cause of its own takes that cause.
+
+/// A cell of `source` the producer's item left blank with no cause defined here — names the
+/// field.
+fn column_blank(key: &str, source: &str) -> Value {
+    blank::unjudgeable(
+        format!("{source} 의 {key} 값이 비어 있음"),
+        source,
+        "값 없음",
+    )
+}
+
+/// Drops the reason a builder left beside `key` of `row` once the join filled the cell.
+fn filled(row: &mut Value, key: &str) {
+    if row.get(key).is_some_and(|value| !value.is_null())
+        && let Some(map) = row.as_object_mut()
+    {
+        map.remove(&format!("{key}_blank_reason"));
+    }
+}
+
+/// Sets the reason beside `key` of `row` — the join's own cause for a cell it leaves blank,
+/// replacing the builder's.
+fn because(row: &mut Value, key: &str, reason: Value) {
+    if row.get(key).is_some_and(Value::is_null)
+        && let Some(map) = row.as_object_mut()
+    {
+        map.insert(format!("{key}_blank_reason"), reason);
+    }
+}
+
+/// Why a generated slot is blank, as the producer said it ([`digest_reason`]): a pending digest
+/// is not produced yet; an unavailable (no LLM), rejected (output refused) or not attempted (no
+/// original, below the importance floor) one stays blank with its reason.
+fn digest_blank(item: &Map<String, Value>, what: &str) -> Value {
+    let sentence = digest_reason(item, what);
+    match object(item, "digest").and_then(|digest| text(digest, "status")) {
+        Some("PENDING") => blank::not_ready(sentence, None, None, ""),
+        Some(code) => blank::unjudgeable(sentence, "semantic 다이제스트 status", code),
+        None => blank::unjudgeable(sentence, "semantic 다이제스트", "다이제스트 없음"),
+    }
+}
+
+/// Why a cell of a producer fact (`semantic/facts.py` `extract_facts`, `semantic/calendar.py`
+/// `release_facts`) is blank: a fact read from a sentence has no row label; a date, a party, a
+/// code or a statement has no unit; a labelled number whose row states no unit is not given one
+/// (never guessed).
+fn reason_facts(facts: &mut Value, source: &str) {
+    let Some(rows) = facts.as_array_mut() else {
+        return;
+    };
+    for fact in rows {
+        let kind = fact
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("종류 칸 없음")
+            .to_string();
+        blank::reason_nulls(fact, |key| match (key, kind.as_str()) {
+            ("label", _) => blank::not_applicable("문장에서 뽑은 사실 — 표 행 이름표 없음"),
+            ("unit", "NUMBER") => blank::unjudgeable(
+                "표 행 이름표가 단위를 밝히지 않은 숫자 — 단위를 짐작하지 않음",
+                &format!("{source}.unit"),
+                "단위 없음",
+            ),
+            ("unit", "ACTUAL" | "CONSENSUS" | "NOWCAST" | "PREVIOUS" | "SURPRISE" | "REACTION") => {
+                blank::unjudgeable(
+                    "발표 원장에 단위 없음 — 수치 사실에 단위를 붙이지 못함",
+                    &format!("{source}.unit"),
+                    "단위 없음",
+                )
+            }
+            ("unit", other) => {
+                blank::not_applicable(format!("{other} 사실(날짜·이름·코드·근거) — 단위 없음"))
+            }
+            _ => column_blank(key, source),
+        });
+    }
+}
+
+/// Why a cell of a producer's original-document receipt is blank (`semantic/disclosures.py`
+/// `document`, `semantic/news.py` `body`): an original not read (no credential, not fetched,
+/// refused, failed) has no size, fingerprint, address or time — its reason says why; one read
+/// has no failure reason; a cached original whose record kept no fetch time has none.
+fn reason_document(document: &mut Value, source: &str) {
+    let status = document
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("상태 칸 없음")
+        .to_string();
+    let read = matches!(status.as_str(), "FETCHED" | "CACHED" | "COLLECTED");
+    let why = document
+        .get("reason")
+        .and_then(Value::as_str)
+        .filter(|why| !why.trim().is_empty())
+        .map(str::to_string);
+    blank::reason_nulls(document, |key| match key {
+        "reason" if read => {
+            blank::not_applicable(format!("원문을 읽음({status}) — 실패 사유 없음"))
+        }
+        "reason" => blank::unjudgeable(
+            format!("원문 {status} — 생산자가 사유를 싣지 않음"),
+            &format!("{source}.reason"),
+            "사유 칸 없음",
+        ),
+        "fetched_at_utc" if read => blank::unjudgeable(
+            format!("원문 {status} — 캐시 기록에 수집 시각(fetched_at_utc) 없음"),
+            &format!("{source}.fetched_at_utc"),
+            "시각 없음",
+        ),
+        _ if !read => blank::unjudgeable(
+            format!(
+                "원문을 읽지 않음({status}) — {}",
+                why.as_deref().unwrap_or("생산자 사유 칸 비어 있음")
+            ),
+            source,
+            &status,
+        ),
+        _ => column_blank(key, source),
+    });
+}
+
+/// Why a cell of a declared importance rule's `basis` is blank (`semantic/importance.py`): the row
+/// had no such input — a news feed without a topic, a disclosure without its form or risk
+/// level, a calendar row without its code or the foreign source's own tier.
+fn reason_rule(rule: &mut Value, source: &str) {
+    if let Some(basis) = rule.get_mut("basis").filter(|value| value.is_object()) {
+        blank::reason_nulls(basis, |key| match key {
+            "producer_topic" => blank::not_applicable(
+                "뉴스 피드가 이 기사에 주제(topic)를 싣지 않음 — 주제 규칙 대상 아님",
+            ),
+            "importance_raw" => blank::unjudgeable(
+                "해외 일정 원천이 등급을 주지 않음",
+                &format!("{source} basis.importance_raw"),
+                "등급 없음",
+            ),
+            "form_type" => blank::unjudgeable(
+                "공시 행에 서식(form_type) 없음",
+                &format!("{source} basis.form_type"),
+                "값 없음",
+            ),
+            "risk_level" => blank::unjudgeable(
+                "공시 행에 위험 등급(risk_level) 없음",
+                &format!("{source} basis.risk_level"),
+                "값 없음",
+            ),
+            "code" => blank::unjudgeable(
+                "일정 행에 지표·종목 코드 없음",
+                &format!("{source} basis.code"),
+                "값 없음",
+            ),
+            _ => column_blank(key, &format!("{source} basis")),
+        });
+    }
+    blank::reason_nulls(rule, |key| column_blank(key, source));
+}
+
+/// Why a cell of `meaning` ([`meaning`], a produced digest's summary) is blank: the digest record
+/// states no such field.
+fn reason_meaning(block: &mut Value, item: &Map<String, Value>) {
+    let digest = object(item, "digest");
+    blank::reason_nulls(block, |key| match key {
+        "generated_at" => match digest.and_then(|digest| digest.get("created_at_utc")) {
+            Some(Value::String(raw)) if !raw.trim().is_empty() => blank::unjudgeable(
+                format!("다이제스트 생성 시각을 시각으로 읽지 못함({raw})"),
+                "semantic 다이제스트 created_at_utc",
+                "시각 형식 오류",
+            ),
+            _ => column_blank("created_at_utc", "semantic 다이제스트"),
+        },
+        "source_truncated" => blank::unjudgeable(
+            "다이제스트가 원문 잘림 여부(source_truncated)를 싣지 않음",
+            "semantic 다이제스트 source_truncated",
+            "값 없음",
+        ),
+        _ => column_blank(key, "semantic 다이제스트"),
+    });
+}
+
+/// Why a cell of `direction_risk` ([`explanation`]) is blank: the generated explanation (label,
+/// risks, model, time) exists only for a produced digest; the direction is the calibrated
+/// classifier's label — none when it did not decide, no evidence sentence ever (the classifier
+/// gives a label, not a sentence).
+fn reason_explanation(block: &mut Value, item: &Map<String, Value>, what: &str) {
+    let made = produced(item).is_some();
+    let direction = object(item, "direction");
+    let status = direction
+        .and_then(|direction| text(direction, "status"))
+        .unwrap_or("상태 칸 없음")
+        .to_string();
+    blank::reason_nulls(block, |key| match key {
+        "stance_evidence" => {
+            blank::not_applicable("어조는 분류기 라벨 — 근거 문장(stance_evidence)은 내지 않음")
+        }
+        "label" | "risks" | "model" | "generated_at" if !made => digest_blank(item, what),
+        "label" | "risks" => blank::unjudgeable(
+            format!("AI 설명(explanation)에 {key} 없음"),
+            "semantic 다이제스트 explanation",
+            "값 없음",
+        ),
+        "generated_at" => column_blank("created_at_utc", "semantic 다이제스트"),
+        key if key.starts_with("stance") && direction.is_none() => blank::unjudgeable(
+            "의미 생산자 항목에 어조 분류(direction) 없음",
+            "semantic direction",
+            "블록 없음",
+        ),
+        "stance" => blank::unjudgeable(
+            format!("어조 분류 {status} — 라벨 없음"),
+            "semantic direction status",
+            &status,
+        ),
+        key if key.starts_with("stance_") => blank::unjudgeable(
+            format!(
+                "어조 분류({status}) 블록에 {} 없음",
+                key.trim_start_matches("stance_")
+            ),
+            "semantic direction",
+            "값 없음",
+        ),
+        _ => column_blank(key, "semantic direction_risk"),
+    });
+}
+
+/// Why a cell of a calendar row's `expectation_source` is blank (`semantic/calendar.py`
+/// `expectation`): a KR release has no consensus source (`NO_SOURCE`), a foreign schedule
+/// carries no numeric expectation, a US release's survey source is the consensus' own — absent
+/// when there is none — and its model source the nowcast's.
+fn reason_expectation(block: &mut Value) {
+    let status = block
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("상태 칸 없음")
+        .to_string();
+    let why = block
+        .get("reason")
+        .and_then(Value::as_str)
+        .filter(|why| !why.trim().is_empty())
+        .map(str::to_string);
+    let note = block
+        .get("note")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let model_why = block
+        .get("model_unavailable_reason")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let survey = block
+        .get("survey_source")
+        .is_some_and(|value| !value.is_null());
+    blank::reason_nulls(block, |key| match (key, status.as_str()) {
+        (_, "NO_SOURCE") => blank::not_applicable(format!(
+            "예상치 원천 없음(NO_SOURCE) — {}",
+            why.as_deref().unwrap_or("생산자 사유 칸 비어 있음")
+        )),
+        ("reason", "SURVEY") => {
+            blank::not_applicable("설문 예상치 있음(SURVEY) — 없을 때만 쓰는 사유 칸")
+        }
+        ("reason", _) if note.is_some() => blank::not_applicable(format!(
+            "숫자 예상치를 싣지 않는 일정 — {}",
+            note.as_deref().unwrap_or_default()
+        )),
+        ("survey_source" | "model_source" | "survey_source_label", _) if note.is_some() => {
+            blank::not_applicable(format!(
+                "숫자 예상치를 싣지 않는 일정 — {}",
+                note.as_deref().unwrap_or_default()
+            ))
+        }
+        ("survey_source", _) => blank::unjudgeable(
+            why.clone()
+                .unwrap_or_else(|| "발표 원장에 설문 예상치 출처 없음".to_string()),
+            "macro_releases consensus_source",
+            "출처 없음",
+        ),
+        ("survey_source_label", _) if !survey => {
+            blank::not_applicable("설문 예상치 출처 없음 — 출처 이름표 없음")
+        }
+        ("survey_source_label", _) => blank::unjudgeable(
+            "설문 출처가 출처 이름표 표(US_CONSENSUS_SOURCES)에 없음",
+            "calendar_semantic US_CONSENSUS_SOURCES",
+            "표에 없음",
+        ),
+        ("model_source", _) => blank::unjudgeable(
+            model_why.clone().unwrap_or_else(|| {
+                "발표 원장에 모델 예측 출처(model_nowcast_source) 없음".to_string()
+            }),
+            "macro_releases model_nowcast_source",
+            "출처 없음",
+        ),
+        _ => column_blank(key, "calendar_semantic expectation"),
+    });
+}
+
+/// Why a cell of a release reading's `reactions[]` row is blank (`semantic/calendar.py`
+/// `reaction_rows`): an axis without a verified measurement has no basis or proof (its `gap` says
+/// why); a verified axis has no gap; a window without a change says why itself.
+fn reason_reactions(reactions: &mut Value) {
+    const ROWS: &str = "calendar_semantic release_reading reactions[]";
+    let Some(rows) = reactions.as_array_mut() else {
+        return;
+    };
+    for row in rows {
+        let gap = row.get("gap").and_then(Value::as_str).map(str::to_string);
+        let axis = row
+            .get("axis")
+            .and_then(Value::as_str)
+            .unwrap_or("축")
+            .to_string();
+        let measured = row.get("basis").is_some_and(|value| !value.is_null())
+            || row
+                .get("windows")
+                .and_then(Value::as_array)
+                .is_some_and(|windows| !windows.is_empty());
+        if let Some(windows) = row.get_mut("windows").and_then(Value::as_array_mut) {
+            for window in windows {
+                let why = window
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                blank::reason_nulls(window, |key| match &why {
+                    Some(why) => blank::unjudgeable(
+                        format!("{axis} 창 값 없음 — {why}"),
+                        &format!("{ROWS}.windows"),
+                        "측정 불가",
+                    ),
+                    None => column_blank(key, &format!("{ROWS}.windows")),
+                });
+            }
+        }
+        blank::reason_nulls(row, |key| match key {
+            "gap" if measured => {
+                blank::not_applicable(format!("{axis} 축은 검증된 측정 — 결손 없음"))
+            }
+            "gap" => blank::unjudgeable(
+                format!("{axis} 축에 측정도 결손 사유도 없음"),
+                &format!("{ROWS}.gap"),
+                "사유 칸 없음",
+            ),
+            "raw_basis" => blank::unjudgeable(
+                format!("반응 원장에 {axis} 축의 원 측정 기준(raw_basis) 없음"),
+                &format!("{ROWS}.raw_basis"),
+                "값 없음",
+            ),
+            _ if !measured => blank::unjudgeable(
+                format!(
+                    "{axis} 축은 검증된 측정 근거 없음 — {}",
+                    gap.as_deref().unwrap_or("결손 사유 칸 비어 있음")
+                ),
+                &format!("{ROWS}.{key}"),
+                "측정 근거 없음",
+            ),
+            _ => column_blank(key, ROWS),
+        });
+    }
+}
+
+/// Why a cell of a calendar row's `release_reading` is blank (`semantic/calendar.py`): a reading
+/// that is not `OBSERVED` (before the release, out of its window, no source for the market) has
+/// only its status and reason; an observed one has its codes, numbers, reactions and facts, and
+/// its AI summary, key points and explanation once the digest is produced.
+fn reason_reading(block: &mut Value, reading: &Map<String, Value>, wrapper: &Map<String, Value>) {
+    const READING: &str = "calendar_semantic release_reading";
+    let status = text(reading, "status")
+        .unwrap_or("상태 칸 없음")
+        .to_string();
+    let why = text(reading, "reason")
+        .unwrap_or("생산자 사유 칸 비어 있음")
+        .to_string();
+    if let Some(facts) = block.get_mut("facts") {
+        reason_facts(facts, &format!("{READING}.facts"));
+    }
+    for key in ["reactions", "raw_reactions"] {
+        if let Some(reactions) = block.get_mut(key) {
+            reason_reactions(reactions);
+        }
+    }
+    if let Some(explanation) = block
+        .get_mut("explanation")
+        .filter(|value| value.is_object())
+    {
+        reason_explanation(explanation, wrapper, "발표 AI 해석");
+    }
+    if let Some(summary) = block.get_mut("summary").filter(|value| value.is_object()) {
+        reason_meaning(summary, wrapper);
+    }
+    if let Some(points) = block.get_mut("key_points").and_then(Value::as_array_mut) {
+        for point in points {
+            blank::reason_nulls(point, |key| {
+                column_blank(key, "semantic 다이제스트 key_points")
+            });
+        }
+    }
+    if let Some(codes) = block.get_mut("codes").filter(|value| value.is_object()) {
+        blank::reason_nulls(codes, |key| column_blank(key, &format!("{READING}.codes")));
+    }
+    // `numbers`: the release store's values as the producer read them; a nowcast it could not
+    // use says why, a surprise needs a usable consensus.
+    if let Some(numbers) = block.get_mut("numbers").filter(|value| value.is_object()) {
+        let nowcast_why = numbers
+            .get("model_nowcast_unavailable_reason")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let consensus_missing = numbers.get("consensus").is_some_and(Value::is_null);
+        blank::reason_nulls(numbers, |key| match key {
+            "model_nowcast" if nowcast_why.is_some() => blank::unjudgeable(
+                nowcast_why.clone().unwrap_or_default(),
+                &format!("{READING}.numbers.model_nowcast_unavailable_reason"),
+                "예측치 없음",
+            ),
+            "surprise" if consensus_missing => blank::unjudgeable(
+                "쓸 수 있는 설문 예상치가 없어 서프라이즈를 계산하지 않음",
+                &format!("{READING}.numbers.consensus"),
+                "예상치 없음",
+            ),
+            _ => blank::unjudgeable(
+                format!("발표 원장에 {key} 없음"),
+                &format!("{READING}.numbers.{key}"),
+                "값 없음",
+            ),
+        });
+    }
+    let made = produced(wrapper).is_some();
+    blank::reason_nulls(block, |key| match (status.as_str(), key) {
+        ("OBSERVED", "key_points") if made => {
+            blank::not_applicable("AI 해석이 핵심 판단(key_points)을 내지 않음")
+        }
+        ("OBSERVED", "summary" | "key_points" | "explanation") => {
+            digest_blank(wrapper, "발표 AI 해석")
+        }
+        ("OBSERVED", "released_at" | "actual_first_captured_at" | "reaction_captured_at") => {
+            time_blank(reading, &format!("{key}_utc"), READING)
+        }
+        ("OBSERVED", _) => column_blank(key, READING),
+        ("BEFORE_RELEASE", _) => blank::not_ready(why.clone(), None, None, ""),
+        (other, _) => blank::not_applicable(format!("발표 해석 {other} — {why}")),
+    });
+}
+
 // ------------------------------------------------------------------- joins
 
 /// Joins a disclosure row (`ui.event_radar.v1` item shape). Returns the
@@ -554,22 +1069,37 @@ pub fn apply_disclosure(row: &mut Value, lookup: Lookup<'_>) -> Option<String> {
         row["importance_rule"] = rule;
         level
     });
+    filled(row, "importance");
     let interp = &mut row["interpretation"];
     let mut drop: Vec<&str> = Vec::new();
     let mut add: Vec<String> = Vec::new();
-    let facts = array_or_empty(item, "facts");
+    let mut facts = array_or_empty(item, "facts");
+    reason_facts(&mut facts, "disclosure_semantic facts[]");
     let has_facts = facts.as_array().is_some_and(|facts| !facts.is_empty());
     interp["facts"] = facts;
     let document = object(item, "document");
     interp["document"] = document.map_or(Value::Null, |document| {
-        passthrough(Value::Object(document.clone()))
+        let mut receipt = passthrough(Value::Object(document.clone()));
+        reason_document(&mut receipt, "disclosure_semantic document");
+        receipt
     });
+    filled(interp, "document");
+    because(
+        interp,
+        "document",
+        blank::unjudgeable(
+            "공시 원문 해석 생산자 항목에 원문 문서 블록 없음",
+            "disclosure_semantic document",
+            "블록 없음",
+        ),
+    );
     // The producer read the original: its status is the document's status now
     // (a feed status such as "not fetched" would contradict the facts beside it).
     if let Some(status @ ("FETCHED" | "CACHED")) =
         document.and_then(|document| text(document, "status"))
     {
         interp["document_status"] = json!(status);
+        filled(interp, "document_status");
     }
     if interp["key_changes"].is_null() {
         let findings = array_or_empty(item, "findings");
@@ -578,6 +1108,7 @@ pub fn apply_disclosure(row: &mut Value, lookup: Lookup<'_>) -> Option<String> {
             .is_some_and(|findings| !findings.is_empty())
         {
             interp["key_changes"] = findings;
+            filled(interp, "key_changes");
         }
     }
     if !interp["key_changes"].is_null() || has_facts {
@@ -585,17 +1116,32 @@ pub fn apply_disclosure(row: &mut Value, lookup: Lookup<'_>) -> Option<String> {
     }
     let legacy_meaning = !interp["meaning"].is_null();
     if !legacy_meaning {
-        if let Some(meaning) = meaning(item) {
+        if let Some(mut meaning) = meaning(item) {
+            reason_meaning(&mut meaning, item);
             interp["meaning"] = meaning;
+            filled(interp, "meaning");
         }
         if let Some(status) = object(item, "digest").and_then(|digest| text(digest, "status")) {
             interp["status"] = json!(status);
+            filled(interp, "status");
         }
+    } else {
+        // The company analysis' own reading of the filing stays (`meaning`); the semantic
+        // digest's status is not stamped over it.
+        because(
+            interp,
+            "status",
+            blank::not_applicable(
+                "회사 분석이 읽은 공시 해석(meaning)을 유지 — 의미 생산자 다이제스트 상태를 덮어쓰지 않음",
+            ),
+        );
     }
     drop.push(NO_DIGEST);
     drop.push(NO_DIRECTION);
-    if let Some(explanation) = explanation(item) {
+    if let Some(mut explanation) = explanation(item) {
+        reason_explanation(&mut explanation, item, "원문 AI 요약·해석");
         interp["direction_risk"] = explanation;
+        filled(interp, "direction_risk");
     }
     // One sentence for the generated slots, as the producer gave it (a summary
     // already read by the legacy digest keeps its place).
@@ -644,12 +1190,14 @@ pub fn apply_news(
         }
         None => None,
     };
+    filled(row, "importance");
     if row["seen_at"].is_null() {
         let seen = time_of(item, "first_seen_at_utc");
         if !seen.is_null() {
             row["seen_at"] = seen;
             row["seen_at_basis"] = json!("SEMANTIC_PRODUCER_FIRST_SEEN");
             drop.push(NEWS_NO_SEEN);
+            filled(row, "seen_at");
         }
     }
     let empty = row["symbols"].as_array().is_none_or(Vec::is_empty);
@@ -670,30 +1218,85 @@ pub fn apply_news(
     let body_status = body.and_then(|body| text(body, "status"));
     if matches!(body_status, Some("COLLECTED" | "CACHED")) {
         let mut reasons: Vec<String> = Vec::new();
-        let meaning = meaning(item);
+        let mut meaning = meaning(item);
         if meaning.is_none() {
             reasons.push(digest_reason(item, "기사 본문 AI 메모"));
         }
-        let direction = explanation(item);
+        if let Some(block) = meaning.as_mut() {
+            reason_meaning(block, item);
+        }
+        let mut direction = explanation(item);
+        if let Some(block) = direction.as_mut() {
+            reason_explanation(block, item, "기사 본문 AI 메모");
+        }
         let status = object(item, "digest")
             .and_then(|digest| text(digest, "status"))
             .map_or(Value::Null, |status| json!(status));
-        row["interpretation"] = json!({
+        let mut facts = array_or_empty(item, "facts");
+        reason_facts(&mut facts, "news_semantic facts[]");
+        let mut document =
+            body.map_or(Value::Null, |body| passthrough(Value::Object(body.clone())));
+        reason_document(&mut document, "news_semantic body");
+        let mut interpretation = json!({
             "what": row["title"].clone(),
             "key_changes": key_points(item),
-            "facts": array_or_empty(item, "facts"),
+            "facts": facts,
             "meaning": meaning,
             "direction_risk": direction,
             "status": status,
             "document_status": body_status,
-            "document": body.map_or(Value::Null, |body| passthrough(Value::Object(body.clone()))),
+            "document": document,
             "blank_reason": if reasons.is_empty() { Value::Null } else { json!(reasons.join(" · ")) },
         });
+        if let Some(points) = interpretation
+            .get_mut("key_changes")
+            .and_then(Value::as_array_mut)
+        {
+            for point in points {
+                blank::reason_nulls(point, |key| {
+                    column_blank(key, "news_semantic 다이제스트 key_points")
+                });
+            }
+        }
+        let has_digest = object(item, "digest").is_some();
+        let made = produced(item).is_some();
+        blank::reason_nulls(&mut interpretation, |key| match key {
+            "key_changes" if made => {
+                blank::not_applicable("AI 메모가 핵심 판단(key_points)을 내지 않음")
+            }
+            "key_changes" | "meaning" => digest_blank(item, "기사 본문 AI 메모"),
+            "direction_risk" => blank::unjudgeable(
+                format!(
+                    "어조 분류(direction)·AI 설명 모두 없음 — {}",
+                    digest_reason(item, "기사 본문 AI 메모")
+                ),
+                "news_semantic direction·digest",
+                "블록 없음",
+            ),
+            "status" if !has_digest => blank::unjudgeable(
+                "기사 본문 해석 생산자 항목에 다이제스트 블록 없음",
+                "news_semantic digest",
+                "블록 없음",
+            ),
+            "what" => blank::unjudgeable("기사 행에 제목 없음", "뉴스 피드 title", "값 없음"),
+            _ => column_blank(key, "news_semantic"),
+        });
+        row["interpretation"] = interpretation;
+        filled(row, "interpretation");
     } else {
         let why = body
             .and_then(|body| text(body, "reason"))
             .unwrap_or("수집 전");
         add.push(format!("{NEWS_NO_BODY} — {why}"));
+        because(
+            row,
+            "interpretation",
+            blank::unjudgeable(
+                format!("{NEWS_NO_BODY} — {why}"),
+                "news_semantic body",
+                body_status.unwrap_or("본문 블록 없음"),
+            ),
+        );
     }
     let reason = row["blank_reason"].clone();
     row["blank_reason"] = rewrite(&reason, &drop, &add);
@@ -727,12 +1330,31 @@ pub fn apply_figure(row: &mut Value, markets: Result<Vec<String>, String>) {
             if markets.len() == 1 {
                 row["market"] = json!(markets[0]);
             }
+            filled(row, "market");
+            // A source the registry files under several markets has no single market.
+            because(
+                row,
+                "market",
+                blank::not_applicable(format!(
+                    "발신처 등록부가 여러 시장({})을 선언 — 단일 시장 칸 대신 markets",
+                    markets.join("·")
+                )),
+            );
             row["markets"] = json!(markets);
             row["market_basis"] = json!("SOURCE_REGISTRY");
             row["blank_reason"] = rewrite(&reason, &[FIGURE_NO_MARKET], &[]);
         }
         Err(why) => {
             row["markets"] = json!([]);
+            because(
+                row,
+                "market",
+                blank::unjudgeable(
+                    format!("인물 원문은 시장 귀속 없음 — {why}"),
+                    "figure_semantic registry",
+                    "시장 없음",
+                ),
+            );
             row["blank_reason"] = rewrite(
                 &reason,
                 &[FIGURE_NO_MARKET],
@@ -761,37 +1383,88 @@ pub fn apply_calendar(row: &mut Value, lookup: Lookup<'_>) {
     };
     let mut drop: Vec<&str> = Vec::new();
     let mut add: Vec<String> = Vec::new();
+    // What the item's kind and market leave out: an earnings date has no expectation or
+    // release reading, a foreign schedule no release reading; a US/KR release the producer did
+    // not find in the release store has neither.
+    let kind = row["kind"].as_str().unwrap_or_default().to_string();
+    let market = row["market"].as_str().unwrap_or_default().to_string();
+    let not_in_store = |what: &str| -> Value {
+        if kind == "EARNINGS" {
+            blank::not_applicable(format!("실적 일정 — {what} 칸 없음(경제지표 전용)"))
+        } else if !matches!(market.as_str(), "KR" | "US") {
+            blank::not_applicable(format!("해외 보조 일정 — {what} 없음(일정만)"))
+        } else {
+            blank::unjudgeable(
+                format!(
+                    "일정 해석 생산자가 발표 원장(macro_releases)에서 이 일정을 찾지 못함 — {what} 없음"
+                ),
+                "calendar_semantic",
+                "원장에 없음",
+            )
+        }
+    };
     match object(item, "importance") {
         Some(block) => {
             match text(block, "level") {
                 Some(level) => {
                     row["importance"] = json!(level);
                     drop.push(NO_IMPORTANCE);
+                    filled(row, "importance");
                 }
                 None => {
                     if let Some(why) = text(block, "blank_reason") {
                         drop.push(NO_IMPORTANCE);
                         add.push(format!("중요도 없음 — {why}"));
+                        because(
+                            row,
+                            "importance",
+                            blank::unjudgeable(
+                                format!("중요도 없음 — {why}"),
+                                "calendar_semantic importance",
+                                "등급 없음",
+                            ),
+                        );
                     }
                 }
             }
-            row["importance_rule"] = json!({
+            let mut rule = json!({
                 "rule_version": block.get("rule_version"),
                 "rule": block.get("rule"),
                 "basis": block.get("basis"),
             });
+            reason_rule(&mut rule, "calendar_semantic importance");
+            row["importance_rule"] = rule;
         }
-        None => row["importance_rule"] = Value::Null,
+        None => {
+            row["importance_rule"] = Value::Null;
+            because(
+                row,
+                "importance_rule",
+                blank::unjudgeable(
+                    "일정 해석 생산자 항목에 중요도 블록 없음",
+                    "calendar_semantic importance",
+                    "블록 없음",
+                ),
+            );
+        }
     }
     let expectation = object(item, "expectation");
     row["expectation_source"] = expectation.map_or(Value::Null, |block| {
-        passthrough(Value::Object(block.clone()))
+        let mut source = passthrough(Value::Object(block.clone()));
+        reason_expectation(&mut source);
+        source
     });
+    because(row, "expectation_source", not_in_store("예상치 출처"));
     if let Some(why) = expectation.and_then(|block| text(block, "reason"))
         && row["expected"].is_null()
     {
         drop.push(CAL_NO_EXPECTATION);
         add.push(format!("예상치 없음 — {why}"));
+        because(
+            row,
+            "expected",
+            blank::not_applicable(format!("예상치 없음 — {why}")),
+        );
     }
     let reading = object(item, "release_reading");
     match reading {
@@ -888,20 +1561,48 @@ pub fn apply_calendar(row: &mut Value, lookup: Lookup<'_>) {
                                 .unwrap_or(Value::Null),
                         );
                     }
-                    row["interpretation"] = Value::Object(interpretation);
+                    let mut interpretation = Value::Object(interpretation);
+                    reason_validated(&mut interpretation, numbers);
+                    row["interpretation"] = interpretation;
+                    filled(row, "interpretation");
                     for key in ["actual", "unit"] {
                         row[key] = numbers
                             .and_then(|n| n.get(key))
                             .cloned()
                             .unwrap_or(Value::Null);
+                        filled(row, key);
+                        because(row, key, numbers_blank(numbers, key));
                     }
                     row["released_at"] = block["released_at"].clone();
-                    row["previous"] = json!({
+                    filled(row, "released_at");
+                    because(
+                        row,
+                        "released_at",
+                        time_blank(
+                            reading,
+                            "released_at_utc",
+                            "calendar_semantic release_reading",
+                        ),
+                    );
+                    let mut previous = json!({
                         "value": numbers.and_then(|n| n.get("previous")),
                         "initial": numbers.and_then(|n| n.get("previous_initial")),
                         "revised": numbers.and_then(|n| n.get("previous_revised")),
                     });
-                    row["expected"] = json!({
+                    blank::reason_nulls(&mut previous, |key| {
+                        numbers_blank(
+                            numbers,
+                            match key {
+                                "value" => "previous",
+                                "initial" => "previous_initial",
+                                "revised" => "previous_revised",
+                                other => other,
+                            },
+                        )
+                    });
+                    row["previous"] = previous;
+                    filled(row, "previous");
+                    let mut expected = json!({
                         "survey_consensus": numbers.and_then(|n| n.get("consensus")),
                         "consensus_source": numbers.and_then(|n| n.get("consensus_source")),
                         "consensus_captured_at": numbers.map_or(Value::Null, |n| time_of(n, "consensus_captured_at_utc")),
@@ -909,6 +1610,28 @@ pub fn apply_calendar(row: &mut Value, lookup: Lookup<'_>) {
                         "model_nowcast_source": numbers.and_then(|n| n.get("model_nowcast_source")),
                         "model_nowcast_as_of": numbers.map_or(Value::Null, |n| time_of(n, "model_nowcast_as_of")),
                     });
+                    let nowcast_why = numbers
+                        .and_then(|n| text(n, "model_nowcast_unavailable_reason"))
+                        .map(str::to_string);
+                    blank::reason_nulls(&mut expected, |key| match (key, numbers) {
+                        ("model_nowcast", Some(_)) if nowcast_why.is_some() => blank::unjudgeable(
+                            nowcast_why.clone().unwrap_or_default(),
+                            "calendar_semantic numbers.model_nowcast_unavailable_reason",
+                            "예측치 없음",
+                        ),
+                        ("survey_consensus", _) => numbers_blank(numbers, "consensus"),
+                        ("consensus_captured_at" | "model_nowcast_as_of", Some(n)) => {
+                            let field = if key == "model_nowcast_as_of" {
+                                "model_nowcast_as_of"
+                            } else {
+                                "consensus_captured_at_utc"
+                            };
+                            time_blank(n, field, "calendar_semantic release_reading.numbers")
+                        }
+                        _ => numbers_blank(numbers, key),
+                    });
+                    row["expected"] = expected;
+                    filled(row, "expected");
                     if let Some(reason) =
                         numbers.and_then(|n| text(n, "model_nowcast_unavailable_reason"))
                     {
@@ -916,6 +1639,15 @@ pub fn apply_calendar(row: &mut Value, lookup: Lookup<'_>) {
                     }
                 } else {
                     row["interpretation"] = Value::Null;
+                    because(
+                        row,
+                        "interpretation",
+                        blank::unjudgeable(
+                            "반응 측정 판본 미확인 — 이전 판정으로 채우지 않음",
+                            "calendar_semantic reaction_validation",
+                            "판본 미확인",
+                        ),
+                    );
                     block["raw_reactions"] = block["reactions"].clone();
                     block["raw_reaction_validation"] = validation.clone();
                     block["reactions"] = json!([]);
@@ -950,12 +1682,88 @@ pub fn apply_calendar(row: &mut Value, lookup: Lookup<'_>) {
             if status == Some("BEFORE_RELEASE") {
                 add.push("발표 전 — 해석은 발표 뒤".to_string());
             }
+            // The legacy analysis cells (`interpretation`, `reaction`) left blank: the release
+            // has not come, or the reading below carries it.
+            for key in ["interpretation", "reaction"] {
+                match status {
+                    Some("BEFORE_RELEASE") => because(
+                        row,
+                        key,
+                        blank::not_ready("발표 전 — 해석은 발표 뒤", None, None, ""),
+                    ),
+                    Some("OBSERVED") => because(
+                        row,
+                        key,
+                        blank::not_applicable(
+                            "구 발표 해석(macro_release_analysis) 행 없음 — 발표 해석은 release_reading 에 실림",
+                        ),
+                    ),
+                    _ => {}
+                }
+            }
+            reason_reading(&mut block, reading, &wrapper);
             row["release_reading"] = block;
         }
-        None => row["release_reading"] = Value::Null,
+        None => {
+            row["release_reading"] = Value::Null;
+            because(row, "release_reading", not_in_store("발표 해석"));
+        }
     }
     let reason = row["blank_reason"].clone();
     row["blank_reason"] = rewrite(&reason, &drop, &add);
+}
+
+/// Why a cell the join copies from a release reading's `numbers` is blank: the reading has no
+/// numbers block, or it states no such value.
+fn numbers_blank(numbers: Option<&Map<String, Value>>, key: &str) -> Value {
+    const NUMBERS: &str = "calendar_semantic release_reading.numbers";
+    match numbers {
+        None => blank::unjudgeable("발표 해석에 numbers 블록 없음", NUMBERS, "블록 없음"),
+        Some(_) => blank::unjudgeable(
+            format!("발표 해석 numbers 에 {key} 없음"),
+            &format!("{NUMBERS}.{key}"),
+            "값 없음",
+        ),
+    }
+}
+
+/// Why a time the join reads with [`time_of`] is blank: the item has none at `key`, or one that is
+/// not an RFC 3339 instant.
+fn time_blank(item: &Map<String, Value>, key: &str, source: &str) -> Value {
+    match item.get(key) {
+        Some(Value::String(raw)) if !raw.trim().is_empty() => blank::unjudgeable(
+            format!("{key} 를 시각으로 읽지 못함({raw})"),
+            &format!("{source}.{key}"),
+            "시각 형식 오류",
+        ),
+        _ => blank::unjudgeable(
+            format!("{source} 에 {key} 없음"),
+            &format!("{source}.{key}"),
+            "값 없음",
+        ),
+    }
+}
+
+/// Why a code of a validated release interpretation (the reading's `codes` with its `numbers`'
+/// surprise and revision) is blank: the surprise needs a usable consensus, the revision both
+/// previous values.
+fn reason_validated(interpretation: &mut Value, numbers: Option<&Map<String, Value>>) {
+    let consensus = numbers
+        .and_then(|n| n.get("consensus"))
+        .is_some_and(|value| !value.is_null());
+    blank::reason_nulls(interpretation, |key| match key {
+        "surprise" if !consensus => blank::unjudgeable(
+            "쓸 수 있는 설문 예상치가 없어 서프라이즈(실제값 − 예상치)를 계산하지 않음",
+            "calendar_semantic release_reading.numbers.consensus",
+            "예상치 없음",
+        ),
+        "revision" => blank::unjudgeable(
+            "최초·수정 이전값이 함께 있어야 수정폭을 계산함 — 이 발표는 그 쌍이 없음",
+            "calendar_semantic release_reading.numbers.previous_initial·previous_revised",
+            "이전값 쌍 없음",
+        ),
+        _ => numbers_blank(numbers, key),
+    });
 }
 
 #[cfg(test)]

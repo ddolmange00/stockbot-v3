@@ -53,6 +53,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use super::blank;
 use super::envelope::SourceFile;
 use crate::legacy_import::py::{
     kst_text, kst_text_or_raw, parse_iso_vix, py_round, rfc3339_micros, truthy_opt,
@@ -62,7 +63,7 @@ use crate::legacy_import::rules::{
 };
 use crate::legacy_import::surface::SurfaceDigest;
 use crate::legacy_import::universe::{self, SearchResult, UniverseItem};
-use crate::legacy_import::{Importer, Outcome, SourceId, SourceStatus};
+use crate::legacy_import::{Importer, LedgerTail, Outcome, SourceId, SourceStatus};
 
 /// `ui.health.v1`.
 pub const HEALTH: &str = "ui.health.v1";
@@ -362,6 +363,175 @@ fn control_blank(
     }
 }
 
+// ── SB-52: why a safety cell is blank ────────────────────────────────────────
+//
+// Read from the file or fact behind the cell: a kill/pause control's own state (absent, off,
+// auto-released, damaged — `rules::kill_active`/`pause_active`, whose fields are read only while
+// active), the export's `system` section, the watchdog stamp and ledger, the owner ledger.
+
+/// A cell of `source` this builder left blank with no cause defined for it — names the field.
+fn column_blank(key: &str, source: &str) -> Value {
+    blank::unjudgeable(
+        format!("{source} 의 {key} 값이 비어 있음"),
+        source,
+        "값 없음",
+    )
+}
+
+/// Why a kill/pause control's `field` is blank: `rules::control_field` reads it only while the
+/// control is active — an absent file or `active: false` (the kill also past its
+/// `auto_release_at`) is off; a damaged file is read fail-safe as `on` with nothing to read; an
+/// active file that states no such field leaves it blank.
+fn control_cell_blank(
+    file_name: &str,
+    outcome: &Outcome<Value>,
+    active: bool,
+    field: &str,
+    (on, off): (&str, &str),
+) -> Value {
+    match outcome {
+        Outcome::Missing => {
+            blank::not_applicable(format!("{file_name} 없음 = {off} — {field} 없음"))
+        }
+        Outcome::Unreadable(error) => blank::error(
+            format!("{file_name} 판독 불가 — {on}(으)로 보지만(fail-safe) {field} 읽지 못함"),
+            file_name,
+            error,
+            None,
+        ),
+        Outcome::Loaded(raw) if !active => match raw.get("active") {
+            Some(Value::Bool(false)) => {
+                blank::not_applicable(format!("{off}({file_name} active=false) — {field} 없음"))
+            }
+            _ => blank::not_applicable(format!(
+                "{file_name} 자동 해제 시각(auto_release_at) 지남 = {off} — {field} 없음"
+            )),
+        },
+        Outcome::Loaded(_) => blank::unjudgeable(
+            format!("{on} 중인데 {file_name} 에 {field} 없음"),
+            &format!("{file_name} {field}"),
+            "칸 없음",
+        ),
+    }
+}
+
+/// Why an open owner request's `since` is blank (`rules::owner_requests` reads `since_utc` of the
+/// open ledger row): the row has none, or one that does not read as a time.
+fn owner_since_blank(outcome: &Outcome<Value>, id: Option<&str>) -> Value {
+    let raw = outcome
+        .loaded()
+        .and_then(|doc| doc.get("requests"))
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter().find(|row| {
+                matches!(row.get("resolved_utc"), None | Some(Value::Null))
+                    && text(row.get("request_id")).as_deref() == id
+            })
+        })
+        .and_then(|row| row.get("since_utc"))
+        .filter(|value| !value.is_null());
+    match raw {
+        Some(value) => blank::unjudgeable(
+            format!("owner 요청 원장 행의 since_utc 를 시각으로 읽지 못함({value})"),
+            "owner 요청 원장 since_utc",
+            "형식 오류",
+        ),
+        None => blank::unjudgeable(
+            "owner 요청 원장 행에 since_utc 없음",
+            "owner 요청 원장 since_utc",
+            "칸 없음",
+        ),
+    }
+}
+
+/// The words a control cell's reason names it by.
+fn control_field_label(key: &str) -> &str {
+    match key {
+        "reason" => "사유(reason)",
+        "since" => "시작 시각(at)",
+        "active" => "활성 여부(active)",
+        "paused" => "정지 여부(active)",
+        other => other,
+    }
+}
+
+/// Why a cell of the legacy runner block is blank: the PID file (absent = not started, else
+/// unreadable), the watchdog (slot not run yet or its files damaged — `rules::runner_watchdog`
+/// — its check too old — STALE, `rules::watchdog_stale` — or its row without the field).
+fn reason_runner(
+    block: &mut Value,
+    ctx: &Context<'_>,
+    watchdog: &rules::Watchdog,
+    stale: Option<&str>,
+) {
+    let s = &ctx.importer.sources;
+    let pid_why = ctx
+        .runner
+        .reason
+        .clone()
+        .unwrap_or_else(|| "PID 파일 판정 문장이 비어 있음(rules::runner_process)".to_string());
+    let damaged = match &s.watchdog_stamp.outcome {
+        Outcome::Unreadable(_) => true,
+        Outcome::Loaded(value) => !value.is_object(),
+        Outcome::Missing => false,
+    } || matches!(
+        &s.watchdog_ledger.outcome,
+        Outcome::Unreadable(_)
+            | Outcome::Loaded(
+                LedgerTail::Undecodable | LedgerTail::NotObject | LedgerTail::Invalid(_)
+            )
+    );
+    let watchdog_why = watchdog
+        .blank_reason
+        .clone()
+        .unwrap_or_else(|| "워치독 스탬프·판정 행 모두 없음".to_string());
+    let unwatched = || {
+        if damaged {
+            blank::error(
+                "워치독 기록을 읽지 못함",
+                "runner_watchdog_stamp · runner_watchdog_ledger",
+                &watchdog_why,
+                None,
+            )
+        } else {
+            blank::not_ready(watchdog_why.clone(), None, None, "")
+        }
+    };
+    blank::reason_nulls(block, |key| match key {
+        "pid" if ctx.runner.alive == Some(false) => blank::not_applicable(pid_why.clone()),
+        "alive" | "pid" => blank::unjudgeable(pid_why.clone(), "runner_pid", "판독 불가"),
+        "last_check_at" | "heartbeat_age_sec" | "watchdog_verdict" if !watchdog.available => {
+            unwatched()
+        }
+        "heartbeat_age_sec" | "watchdog_verdict" if stale.is_some() => {
+            blank::stale(stale.unwrap_or_default(), watchdog.last_check_at.as_deref())
+        }
+        "last_check_at" => match watchdog.last_check_at.as_deref() {
+            Some(text) => blank::unjudgeable(
+                format!("워치독 점검 시각을 시각으로 읽지 못함({text})"),
+                "runner_watchdog checked_at_utc",
+                "형식 오류",
+            ),
+            None => blank::unjudgeable(
+                "워치독 기록에 점검 시각(checked_at_utc·at_utc) 없음",
+                "runner_watchdog checked_at_utc",
+                "칸 없음",
+            ),
+        },
+        "watchdog_verdict" => blank::unjudgeable(
+            "watchdog 판정 행에 action 없음",
+            "runner_watchdog action",
+            "칸 없음",
+        ),
+        "heartbeat_age_sec" => blank::unjudgeable(
+            "watchdog 판정 행에 heartbeat_age_sec 없음",
+            "runner_watchdog heartbeat_age_sec",
+            "칸 없음",
+        ),
+        _ => column_blank(key, "ui.safety.v1 runner"),
+    });
+}
+
 fn runner_block(ctx: &Context<'_>) -> Value {
     let s = &ctx.importer.sources;
     let watchdog = rules::runner_watchdog(&s.watchdog_stamp.outcome, &s.watchdog_ledger.outcome);
@@ -392,14 +562,16 @@ fn runner_block(ctx: &Context<'_>) -> Value {
     {
         reasons.push(why);
     }
-    json!({
+    let mut block = json!({
         "alive": ctx.runner.alive,
         "pid": ctx.runner.pid,
         "last_check_at": last_check_at,
         "heartbeat_age_sec": heartbeat_age_sec,
         "watchdog_verdict": verdict,
         "blank_reason": join(&reasons),
-    })
+    });
+    reason_runner(&mut block, ctx, &watchdog, stale.as_deref());
+    block
 }
 
 /// `ui.safety.v1` — `AutoDeskReader._status_block` + `_control_state` +
@@ -439,14 +611,20 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
 
     // The kill switch, the pause and the requests are only this installation's
     // when the export's producer resolved the same state directory.
-    let (kill, entry, pending) = match &ctx.state_mismatch {
+    let (kill, entry, pending, pending_why) = match &ctx.state_mismatch {
         Some(reason) => {
             top_reasons.push(format!("pending_control_requests 읽지 않음 — {reason}"));
-            (
-                json!({"active": null, "reason": null, "blank_reason": reason}),
-                json!({"paused": null, "reason": null, "since": null, "blank_reason": reason}),
-                Value::Null,
-            )
+            let why = blank::unjudgeable(
+                format!("다른 설치본의 제어 파일 — 읽지 않음: {reason}"),
+                "surface_snapshot producer_roots.state_dir_resolved",
+                "상태 폴더 불일치",
+            );
+            let mut kill = json!({"active": null, "reason": null, "blank_reason": reason});
+            blank::reason_nulls(&mut kill, |_| why.clone());
+            let mut entry =
+                json!({"paused": null, "reason": null, "since": null, "blank_reason": reason});
+            blank::reason_nulls(&mut entry, |_| why.clone());
+            (kill, entry, Value::Null, Some(why))
         }
         None => {
             let kill_active = rules::kill_active(&s.kill_switch.outcome, ctx.now_us);
@@ -484,25 +662,50 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
             if paused && since.is_none() && matches!(s.entry_pause.outcome, Outcome::Loaded(_)) {
                 entry_reasons.push(
                     since_why
+                        .clone()
                         .unwrap_or_else(|| "entry_pause.json 에 시작 시각(at) 없음".to_string()),
                 );
             }
-            let pending = match &s.control_requests.outcome {
-                Outcome::Loaded(names) => json!(names),
-                Outcome::Missing => json!([]),
+            let (pending, pending_why) = match &s.control_requests.outcome {
+                Outcome::Loaded(names) => (json!(names), None),
+                Outcome::Missing => (json!([]), None),
                 Outcome::Unreadable(reason) => {
                     top_reasons.push(format!("pending_control_requests 판독 불가 — {reason}"));
-                    Value::Null
+                    let why = blank::error(
+                        "대기 중인 제어 요청 폴더를 읽지 못함",
+                        SourceId::ControlRequests.rel_path(),
+                        reason,
+                        None,
+                    );
+                    (Value::Null, Some(why))
                 }
             };
-            (
-                json!({"active": kill_active, "reason": kill_reason, "blank_reason": kill_blank}),
-                json!({
-                    "paused": paused, "reason": pause_reason, "since": since,
-                    "blank_reason": join(&entry_reasons),
-                }),
-                pending,
-            )
+            let mut kill =
+                json!({"active": kill_active, "reason": kill_reason, "blank_reason": kill_blank});
+            blank::reason_nulls(&mut kill, |key| {
+                control_cell_blank(
+                    "kill_switch.json",
+                    &s.kill_switch.outcome,
+                    kill_active,
+                    control_field_label(key),
+                    ("kill 활성", "kill 비활성"),
+                )
+            });
+            let mut entry = json!({
+                "paused": paused, "reason": pause_reason, "since": since,
+                "blank_reason": join(&entry_reasons),
+            });
+            blank::reason_nulls(&mut entry, |key| match (key, since_why.as_deref()) {
+                ("since", Some(why)) => blank::unjudgeable(why, "entry_pause.json at", "형식 오류"),
+                _ => control_cell_blank(
+                    "entry_pause.json",
+                    &s.entry_pause.outcome,
+                    paused,
+                    control_field_label(key),
+                    ("진입 정지", "진입 정지 아님"),
+                ),
+            });
+            (kill, entry, pending, pending_why)
         }
     };
 
@@ -520,7 +723,7 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
             } else {
                 alert.detail.clone()
             };
-            json!({
+            let mut row = json!({
                 "id": onset_at.as_deref().map(|at| alert_id(&alert.code, at)),
                 "code": alert.code,
                 "severity": alert.severity,
@@ -529,13 +732,100 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
                 "onset_basis": onset.map(|onset| onset.basis),
                 "as_of": export_as_of,
                 "as_of_blank_reason": export_as_of.is_none().then(|| ctx.freshness_text.clone()),
-            })
+            });
+            blank::reason_nulls(&mut row, |key| match key {
+                "id" | "onset" | "onset_basis" if onset.is_none() => blank::unjudgeable(
+                    "이 틱의 경보 시작 기록(onsets)에 이 경보가 없음",
+                    "surface_http::models::Context onsets",
+                    "시작 시각 없음",
+                ),
+                "id" | "onset" => blank::unjudgeable(
+                    "경보 시작 시각(µs)이 RFC 3339 로 쓸 수 있는 범위 밖",
+                    "surface_http::models::Context onsets",
+                    "범위 밖",
+                ),
+                _ => column_blank(key, "ui.safety.v1 alerts[]"),
+            });
+            row
         })
         .collect();
     let age_sec = freshness.age_seconds.map(|seconds| py_round(seconds, 1));
     let surface_blank =
         (export_as_of.is_none() || freshness.level != "LIVE").then(|| ctx.freshness_text.clone());
-    let data = json!({
+    // Why a value the export carries is blank: the export is absent (before the first export),
+    // damaged, or its section does not state the field.
+    let export_blank = |field: &str| match snapshot {
+        Snapshot::Live(_) => blank::unjudgeable(
+            format!("표면 스냅샷 {field} 값이 없음"),
+            &format!("surface_snapshot {field}"),
+            "값 없음",
+        ),
+        Snapshot::Offline => blank::not_ready(ctx.freshness_text.clone(), None, None, ""),
+        Snapshot::Broken(reason) => blank::error(
+            ctx.freshness_text.clone(),
+            SourceId::SurfaceSnapshot.rel_path(),
+            reason,
+            None,
+        ),
+    };
+    let owner_items: Vec<Value> = owner
+        .items
+        .iter()
+        .map(|item| {
+            let mut row = json!({
+                "id": item.id, "title": item.title, "severity": item.severity, "since": item.since,
+            });
+            blank::reason_nulls(&mut row, |key| match key {
+                "since" => owner_since_blank(&s.owner_requests.outcome, item.id.as_deref()),
+                "id" => column_blank("request_id", "owner 요청 원장 행"),
+                _ => column_blank(key, "owner 요청 원장 행"),
+            });
+            row
+        })
+        .collect();
+    let mut owner_block = json!({
+        "status": owner.status,
+        "open": owner.open,
+        "attention": owner.attention,
+        "items": owner_items,
+        "blank_reason": owner.blank_reason,
+    });
+    blank::reason_nulls(&mut owner_block, |_| match &s.owner_requests.outcome {
+        Outcome::Missing => blank::not_ready(
+            "owner 요청 원장이 아직 없음(분석 워커 요청 슬롯 미가동) — 요청 수를 세지 않음",
+            None,
+            None,
+            "",
+        ),
+        Outcome::Unreadable(error) => blank::error(
+            "owner 요청 원장을 읽지 못함 — 요청 수를 세지 않음",
+            SourceId::OwnerRequests.rel_path(),
+            error,
+            None,
+        ),
+        Outcome::Loaded(_) => blank::unjudgeable(
+            "owner 요청 원장의 최상위가 객체가 아님 — 요청 수를 세지 않음",
+            SourceId::OwnerRequests.rel_path(),
+            "형식 오류",
+        ),
+    });
+    let mut surface_block = json!({
+        "as_of": export_as_of,
+        "age_sec": age_sec,
+        "status": freshness.level,
+        "blank_reason": surface_blank,
+    });
+    // The export's time and age: no export yet, a damaged one, or one whose `generated_at_utc`
+    // does not read — the freshness sentence says which.
+    blank::reason_nulls(&mut surface_block, |_| match snapshot {
+        Snapshot::Live(_) => blank::unjudgeable(
+            ctx.freshness_text.clone(),
+            "surface_snapshot generated_at_utc",
+            "시각 없음",
+        ),
+        _ => export_blank("generated_at_utc"),
+    });
+    let mut data = json!({
         "mode": mode,
         "env": env,
         "order_capability": capability_status,
@@ -544,23 +834,18 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
         "entry": entry,
         "kill": kill,
         "pending_control_requests": pending,
-        "owner_requests": {
-            "status": owner.status,
-            "open": owner.open,
-            "attention": owner.attention,
-            "items": owner.items.iter().map(|item| json!({
-                "id": item.id, "title": item.title, "severity": item.severity, "since": item.since,
-            })).collect::<Vec<_>>(),
-            "blank_reason": owner.blank_reason,
-        },
+        "owner_requests": owner_block,
         "alerts": alerts,
-        "surface_snapshot": {
-            "as_of": export_as_of,
-            "age_sec": age_sec,
-            "status": freshness.level,
-            "blank_reason": surface_blank,
-        },
+        "surface_snapshot": surface_block,
         "blank_reason": join(&top_reasons),
+    });
+    blank::reason_nulls(&mut data, |key| match key {
+        "mode" | "env" => export_blank(&format!("system.{key}")),
+        "order_capability" => export_blank("system.order_capability.status"),
+        "pending_control_requests" => pending_why
+            .clone()
+            .unwrap_or_else(|| column_blank(key, "ui.safety.v1")),
+        _ => column_blank(key, "ui.safety.v1"),
     });
     ModelOutput {
         data,
@@ -648,6 +933,9 @@ struct Item {
     session: Option<String>,
     status: &'static str,
     reasons: Vec<String>,
+    /// The reason of a blank cell where the builder decided it (SB-52) — a later decision on the
+    /// same cell wins.
+    cells: Vec<(&'static str, Value)>,
     source: String,
 }
 
@@ -674,12 +962,13 @@ impl Item {
             session: None,
             status: "MISSING",
             reasons: Vec::new(),
+            cells: Vec::new(),
             source: String::new(),
         }
     }
 
     fn to_value(&self) -> Value {
-        json!({
+        let mut row = json!({
             "key": self.key,
             "label": self.label,
             "market": self.market,
@@ -695,16 +984,31 @@ impl Item {
             "blank_reason": join(&self.reasons),
             "blank_label": self.blank_label,
             "source": self.source,
-        })
+        });
+        reason_item(&mut row, self);
+        row
+    }
+
+    /// The reason of one blank cell, its sentence also said in the row's `blank_reason`.
+    fn note(&mut self, key: &'static str, reason: Value) {
+        if let Some(text) = reason.get("text").and_then(Value::as_str) {
+            self.reasons.push(text.to_string());
+        }
+        self.cells.push((key, reason));
+    }
+
+    /// The reason of one blank cell whose sentence the row already says.
+    fn cell(&mut self, key: &'static str, reason: Value) {
+        self.cells.push((key, reason));
     }
 
     /// Records why `change`/`change_pct` are null when the value is present.
-    fn note_missing_moves(&mut self, change: &str, change_pct: &str) {
+    fn note_missing_moves(&mut self, change: Value, change_pct: Value) {
         if self.value.is_some() && self.change.is_none() {
-            self.reasons.push(change.to_string());
+            self.note("change", change);
         }
         if self.value.is_some() && self.change_pct.is_none() {
-            self.reasons.push(change_pct.to_string());
+            self.note("change_pct", change_pct);
         }
     }
 
@@ -714,6 +1018,15 @@ impl Item {
         self.as_of_us = stamp
             .as_deref()
             .and_then(crate::legacy_import::py::parse_iso_text);
+        if stamp.is_none() {
+            let reason = match &why {
+                Some(why) => blank::unjudgeable(why.clone(), &self.source, "형식 오류"),
+                None => {
+                    blank::unjudgeable("원천 행·구획에 기준시각 없음", &self.source, "시각 없음")
+                }
+            };
+            self.cell("as_of", reason);
+        }
         self.as_of = stamp;
         self.reasons.extend(why);
     }
@@ -725,13 +1038,64 @@ impl Item {
         match date.filter(|date| is_iso_date(date)) {
             Some(date) => {
                 self.trade_date = Some(date.to_string());
-                self.reasons.push("일봉 종가 — 시각 없음".to_string());
+                self.note("as_of", blank::not_applicable("일봉 종가 — 시각 없음"));
             }
-            None => self
-                .reasons
-                .push("일봉 종가 — 시각·기준일 모두 없음".to_string()),
+            None => {
+                let reason = blank::unjudgeable(
+                    "일봉 종가 — 시각·기준일 모두 없음",
+                    &self.source,
+                    "기준일 없음",
+                );
+                self.note("as_of", reason.clone());
+                self.cell("trade_date", reason);
+            }
         }
     }
+}
+
+/// Why each blank cell of an index strip item is blank: the reason the builder recorded where it
+/// decided the cell, else the item's state — a missing value takes the row's sentences (every
+/// path that leaves it blank says why); a daily close has a date and no instant, any other value
+/// an instant and no date; only a value withheld as suspect carries a short label; only the night
+/// futures, the perp and USD/KRW state their own change basis.
+fn reason_item(row: &mut Value, item: &Item) {
+    if let Value::Object(map) = row {
+        for (key, reason) in &item.cells {
+            if map.get(*key).is_some_and(Value::is_null) {
+                map.insert(format!("{key}_blank_reason"), reason.clone());
+            }
+        }
+    }
+    let source = if item.source.is_empty() {
+        "ui.index_strip.v1"
+    } else {
+        item.source.as_str()
+    };
+    let missing = || {
+        blank::unjudgeable(
+            join(&item.reasons).unwrap_or_else(|| format!("{} 값이 원천에 없음", item.label)),
+            source,
+            "값 없음",
+        )
+    };
+    blank::reason_nulls(row, |key| match key {
+        "blank_label" if item.value.is_none() => {
+            blank::not_applicable("의심 행으로 보류한 값이 아님(원천에 값 없음) — 보류 이름표 없음")
+        }
+        "blank_label" => {
+            blank::not_applicable("값이 있음 — 보류 이름표는 의심 행의 값을 보류할 때만 붙음")
+        }
+        _ if item.value.is_none() => missing(),
+        "trade_date" if item.as_of.is_some() => {
+            blank::not_applicable("시각(as_of)이 있는 값 — 거래일 칸은 일봉 종가용")
+        }
+        "trade_date" => blank::not_applicable("일봉 종가가 아닌 값 — 거래일 칸은 일봉 종가용"),
+        "as_of" => blank::unjudgeable("원천 행·구획에 기준시각 없음", source, "시각 없음"),
+        "change_basis" => blank::not_applicable(
+            "등락 기준(change_basis)은 야간선물·perp·환율이 스스로 밝히는 칸 — 이 항목의 등락은 원천 행의 전일대비",
+        ),
+        _ => blank::unjudgeable(format!("원천 행에 {key} 값 없음"), source, "칸 없음"),
+    });
 }
 
 fn is_iso_date(text: &str) -> bool {
@@ -831,8 +1195,12 @@ impl Strip<'_> {
     /// A live KIS row carries no session of its own: the market's session is
     /// `ui.market_session.v1` (the exchange calendar), not repeated per row.
     fn no_row_session(item: &mut Item) {
-        item.reasons
-            .push("행에 세션 값 없음 — 장 구분은 거래소 달력(ui.market_session.v1)".to_string());
+        item.note(
+            "session",
+            blank::not_applicable(
+                "행에 세션 값 없음 — 장 구분은 거래소 달력(ui.market_session.v1)",
+            ),
+        );
     }
 
     /// §14 status order for an item that has (or lacks) a value.
@@ -948,9 +1316,18 @@ impl Strip<'_> {
                     .push(format!("kr_index_live.{block_name}.rows[0] 에 값 없음"));
                 return self.finish(item, Class::Close);
             }
+            let row_source = format!("surface_snapshot kr_index_live.{block_name}.rows[0]");
             item.note_missing_moves(
-                "전일대비 없음(원천 행에 change 없음)",
-                "등락률 없음(원천 행에 change_pct 없음)",
+                blank::unjudgeable(
+                    "전일대비 없음(원천 행에 change 없음)",
+                    &row_source,
+                    "change 없음",
+                ),
+                blank::unjudgeable(
+                    "등락률 없음(원천 행에 change_pct 없음)",
+                    &row_source,
+                    "change_pct 없음",
+                ),
             );
             let basis = block
                 .and_then(|block| block.get("basis"))
@@ -962,14 +1339,18 @@ impl Strip<'_> {
                             .and_then(|block| block.get("data_date"))
                             .and_then(Value::as_str),
                     );
-                    item.reasons
-                        .push("완료 일봉 종가 — 관측 세션 값 없음".to_string());
+                    item.note(
+                        "session",
+                        blank::not_applicable("완료 일봉 종가 — 관측 세션 값 없음"),
+                    );
                     self.finish(item, Class::Close)
                 }
                 Some("LAST_MEANINGFUL_CAPTURE") => {
                     item.observed(source_time(block));
-                    item.reasons
-                        .push("장마감 후 마지막 유의미 포착값 — 관측 세션 값 없음".to_string());
+                    item.note(
+                        "session",
+                        blank::not_applicable("장마감 후 마지막 유의미 포착값 — 관측 세션 값 없음"),
+                    );
                     self.finish(item, Class::Close)
                 }
                 _ => {
@@ -995,12 +1376,18 @@ impl Strip<'_> {
                     .unwrap_or_default()
             ));
             item.note_missing_moves(
-                "전일대비 절대값 미제공(일봉 캐시 폴백은 종가·등락률만)",
-                "직전 유효 봉 없음 — 등락률 계산 안 함",
+                blank::not_applicable("전일대비 절대값 미제공(일봉 캐시 폴백은 종가·등락률만)"),
+                blank::unjudgeable(
+                    "직전 유효 봉 없음 — 등락률 계산 안 함",
+                    daily_source.rel_path(),
+                    "직전 유효 봉 없음",
+                ),
             );
             item.daily(daily.date.as_deref());
-            item.reasons
-                .push("완료 일봉 종가 — 관측 세션 값 없음".to_string());
+            item.note(
+                "session",
+                blank::not_applicable("완료 일봉 종가 — 관측 세션 값 없음"),
+            );
             return self.finish(item, Class::Close);
         }
         item.source = format!(
@@ -1039,23 +1426,44 @@ impl Strip<'_> {
             );
             return self.finish(item, Class::Close);
         }
+        let row_source = format!("surface_snapshot kr_night_live.{field}");
         item.change_basis = text(row.get("change_basis")).filter(|basis| !basis.is_empty());
         if item.change_basis.is_some() {
             item.change = number(row.get("change"));
             item.change_pct = number(row.get("change_pct"));
             item.note_missing_moves(
-                "등락 없음(원천 행에 change 없음)",
-                "등락률 없음(원천 행에 change_pct 없음)",
+                blank::unjudgeable(
+                    "등락 없음(원천 행에 change 없음)",
+                    &row_source,
+                    "change 없음",
+                ),
+                blank::unjudgeable(
+                    "등락률 없음(원천 행에 change_pct 없음)",
+                    &row_source,
+                    "change_pct 없음",
+                ),
             );
         } else {
-            item.reasons
-                .push("등락 기준(change_basis) 없음 — 기준 없는 등락은 싣지 않는다".to_string());
+            let reason = blank::unjudgeable(
+                "등락 기준(change_basis) 없음 — 기준 없는 등락은 싣지 않는다",
+                &row_source,
+                "change_basis 없음",
+            );
+            item.note("change_basis", reason.clone());
+            item.cell("change", reason.clone());
+            item.cell("change_pct", reason);
         }
         item.observed(row.get("observed_at_utc"));
         item.session = text(row.get("session_state"));
         if item.session.is_none() {
-            item.reasons
-                .push(format!("kr_night_live.{field} 에 session_state 없음"));
+            item.note(
+                "session",
+                blank::unjudgeable(
+                    format!("kr_night_live.{field} 에 session_state 없음"),
+                    &row_source,
+                    "session_state 없음",
+                ),
+            );
         }
         let closed = row.get("session_state").and_then(Value::as_str) == Some("CLOSED");
         let class = if closed {
@@ -1087,11 +1495,13 @@ impl Strip<'_> {
         }
         item.observed(section_time(block));
         item.note_missing_moves(
-            "합성 점수(0~100) — 전일대비 없음",
-            "합성 점수(0~100) — 등락률 없음",
+            blank::not_applicable("합성 점수(0~100) — 전일대비 없음"),
+            blank::not_applicable("합성 점수(0~100) — 등락률 없음"),
         );
-        item.reasons
-            .push("세션 값 없음 — 원천이 세션을 싣지 않는 축".to_string());
+        item.note(
+            "session",
+            blank::not_applicable("세션 값 없음 — 원천이 세션을 싣지 않는 축"),
+        );
         self.finish(item, Class::Live("kr_night_live"))
     }
 
@@ -1121,13 +1531,32 @@ impl Strip<'_> {
             item.change_basis = Some("PREV_CLOSE".to_string());
             item.change = number(block.and_then(|fields| fields.get("change")));
             item.change_pct = number(block.and_then(|fields| fields.get("change_pct")));
+        } else {
+            item.cell(
+                "change_basis",
+                blank::unjudgeable(
+                    "원천이 전일 종가(prev_close)를 싣지 않음 — 등락 기준 없음",
+                    "surface_snapshot fx_live.prev_close",
+                    "prev_close 없음",
+                ),
+            );
         }
         item.note_missing_moves(
-            "전일대비 없음 — 원천이 전일 종가를 싣지 않음",
-            "등락률 없음 — 원천이 전일 종가를 싣지 않음",
+            blank::unjudgeable(
+                "전일대비 없음 — 원천이 전일 종가를 싣지 않음",
+                "surface_snapshot fx_live",
+                "change 없음",
+            ),
+            blank::unjudgeable(
+                "등락률 없음 — 원천이 전일 종가를 싣지 않음",
+                "surface_snapshot fx_live",
+                "change_pct 없음",
+            ),
         );
-        item.reasons
-            .push("세션 값 없음 — 외환은 거래소 세션이 없는 축".to_string());
+        item.note(
+            "session",
+            blank::not_applicable("세션 값 없음 — 외환은 거래소 세션이 없는 축"),
+        );
         self.finish(item, Class::Live("fx_live"))
     }
 
@@ -1186,9 +1615,22 @@ impl Strip<'_> {
             item.reasons.push("원천 행에 값 없음".to_string());
             return self.finish(item, Class::Close);
         }
+        let row_source = if live {
+            format!("surface_snapshot us_market.index_live {symbol}")
+        } else {
+            format!("surface_snapshot us_market.quotes {symbol}")
+        };
         item.note_missing_moves(
-            "전일대비 절대값 없음(원천 행에 change 없음)",
-            "등락률 없음(원천 행에 change_pct 없음)",
+            blank::unjudgeable(
+                "전일대비 절대값 없음(원천 행에 change 없음)",
+                &row_source,
+                "change 없음",
+            ),
+            blank::unjudgeable(
+                "등락률 없음(원천 행에 change_pct 없음)",
+                &row_source,
+                "change_pct 없음",
+            ),
         );
         if live {
             item.observed(source_time(index_live));
@@ -1204,8 +1646,10 @@ impl Strip<'_> {
             Some(stamp) => item.observed(Some(stamp)),
             None => item.observed(section_time(fields)),
         }
-        item.reasons
-            .push("전일 확정 종가 — 관측 세션 값 없음".to_string());
+        item.note(
+            "session",
+            blank::not_applicable("전일 확정 종가 — 관측 세션 값 없음"),
+        );
         self.finish(item, Class::Close)
     }
 
@@ -1241,9 +1685,18 @@ impl Strip<'_> {
             item.reasons.push("원천 행에 값 없음".to_string());
             return self.finish(item, Class::Live("us_market"));
         }
+        let row_source = format!("surface_snapshot us_market.futures_live {symbol}");
         item.note_missing_moves(
-            "전일대비 절대값 없음(원천 행에 change 없음)",
-            "등락률 없음(원천 행에 change_pct 없음)",
+            blank::unjudgeable(
+                "전일대비 절대값 없음(원천 행에 change 없음)",
+                &row_source,
+                "change 없음",
+            ),
+            blank::unjudgeable(
+                "등락률 없음(원천 행에 change_pct 없음)",
+                &row_source,
+                "change_pct 없음",
+            ),
         );
         // `_us_futures_change_marks`: the row's market_time_utc, else the section's fetched_at_utc.
         let observed = if truthy_opt(row.get("market_time_utc")) {
@@ -1253,7 +1706,10 @@ impl Strip<'_> {
         };
         item.observed(observed);
         // Index futures trade their own hours; the KIS stock-session phase does not describe them.
-        item.reasons.push("지수 선물 행에 세션 값 없음".to_string());
+        item.note(
+            "session",
+            blank::not_applicable("지수 선물 행에 세션 값 없음"),
+        );
         self.finish(item, Class::Live("us_market"))
     }
 
@@ -1281,11 +1737,17 @@ impl Strip<'_> {
             item.reasons.extend(reason);
         }
         item.note_missing_moves(
-            "전일대비 절대값 미제공(기간구조 원천은 수준·등락률만)",
-            "등락률 없음(vix 행에 change_pct 없음)",
+            blank::not_applicable("전일대비 절대값 미제공(기간구조 원천은 수준·등락률만)"),
+            blank::unjudgeable(
+                "등락률 없음(vix 행에 change_pct 없음)",
+                SourceId::VixTermStructure.rel_path(),
+                "change_pct 없음",
+            ),
         );
-        item.reasons
-            .push("일 단위 관측(DAY_LEVEL) — 관측 세션 값 없음".to_string());
+        item.note(
+            "session",
+            blank::not_applicable("일 단위 관측(DAY_LEVEL) — 관측 세션 값 없음"),
+        );
         self.finish(item, Class::Vix(facts.stale))
     }
 }

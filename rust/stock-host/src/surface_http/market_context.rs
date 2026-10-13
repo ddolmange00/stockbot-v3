@@ -65,6 +65,7 @@ use stock_domain::lake::{FEATURES_DATASET, LAKE_FEATURES, market_features_segmen
 use stock_domain::market::MarketId;
 use stock_lake::{Verify, layout, read_partition};
 
+use super::blank;
 use super::envelope::SourceFile;
 use super::models::ModelOutput;
 use crate::legacy_import::SourceStatus;
@@ -539,23 +540,22 @@ fn market_block(market: MarketId, read: &MarketRead, now_ns: i64) -> Value {
             omitted[slot] += 1;
             continue;
         }
-        entries.insert(
-            feature_id.clone(),
-            json!({
-                "value_kind": row.value_kind,
-                "value": row.value,
-                "value_raw": row.value_raw,
-                "value_scale": row.value_scale,
-                "sample_n": row.sample_n,
-                "ts": iso(row.ts_ns),
-                "available_at": iso(row.available_at_ns),
-                "quality": row.quality,
-                "stale": stale,
-                "market_closed": market_closed,
-                "stale_rule": rule,
-                "stale_after_minutes": minutes,
-            }),
-        );
+        let mut entry = json!({
+            "value_kind": row.value_kind,
+            "value": row.value,
+            "value_raw": row.value_raw,
+            "value_scale": row.value_scale,
+            "sample_n": row.sample_n,
+            "ts": iso(row.ts_ns),
+            "available_at": iso(row.available_at_ns),
+            "quality": row.quality,
+            "stale": stale,
+            "market_closed": market_closed,
+            "stale_rule": rule,
+            "stale_after_minutes": minutes,
+        });
+        reason_latest(&mut entry, row, rule);
+        entries.insert(feature_id.clone(), entry);
     }
     let mut series = Map::new();
     for (feature_id, points) in &read.series {
@@ -588,16 +588,18 @@ fn market_block(market: MarketId, read: &MarketRead, now_ns: i64) -> Value {
         let reason = (!read.problems.is_empty()).then(|| read.problems.join(" · "));
         ("VALID", json!(health), reason)
     };
+    let mut state = json!({
+        "status": status,
+        "health": health,
+        "error_code": null,
+        "as_of": as_of_ns.map_or(Value::Null, iso),
+        "as_of_date": null,
+        "as_of_basis": as_of_ns.map(|_| "LAKE_AVAILABLE_AT"),
+        "blank_reason": blank_reason,
+    });
+    reason_state(&mut state, market, read);
     json!({
-        "state": {
-            "status": status,
-            "health": health,
-            "error_code": null,
-            "as_of": as_of_ns.map_or(Value::Null, iso),
-            "as_of_date": null,
-            "as_of_basis": as_of_ns.map(|_| "LAKE_AVAILABLE_AT"),
-            "blank_reason": blank_reason,
-        },
+        "state": state,
         "partitions_read": read.partitions,
         "latest": Value::Object(entries),
         "latest_omitted": LATEST_OMITTED
@@ -628,7 +630,7 @@ fn series_block(window: &[&Row], values: &[f64]) -> Value {
         let share = at_or_below as f64 / values.len() as f64;
         (share * 1000.0).round() / 10.0
     });
-    json!({
+    let mut block = json!({
         "points": window
             .iter()
             .map(|row| json!([iso(row.ts_ns), row.number()]))
@@ -637,7 +639,121 @@ fn series_block(window: &[&Row], values: &[f64]) -> Value {
         "first_ts": window.first().map_or(Value::Null, |row| iso(row.ts_ns)),
         "change": change,
         "percentile": percentile,
-    })
+    });
+    let have = u64::try_from(values.len()).ok();
+    blank::reason_nulls(&mut block, |key| match key {
+        "first_ts" | "percentile" if values.is_empty() => blank::not_ready(
+            "값 있는 점이 아직 없음 — 첫 점·백분위를 낼 수 없음",
+            have,
+            Some(1),
+            "점",
+        ),
+        "change" => blank::not_ready("직전 점이 없어 변화량을 낼 수 없음", have, Some(2), "점"),
+        "first_ts" => instant_blank("lake features.v1 ts_ns"),
+        _ => column_blank(key, "ui.market_context.v1 series"),
+    });
+    block
+}
+
+// ── SB-52: why a market-context cell is blank ────────────────────────────────
+//
+// Read from the lake row behind the cell (`stock_domain::feature_rows`: one value column per
+// kind, a row without a value is the collector's MISSING/UNSUPPORTED), from the age rule that
+// judged it, and from what this reader read of the market's partitions.
+
+/// A cell of `source` this reader left blank with no cause defined for it — names the field.
+fn column_blank(key: &str, source: &str) -> Value {
+    blank::unjudgeable(
+        format!("{source} 의 {key} 값이 비어 있음"),
+        source,
+        "값 없음",
+    )
+}
+
+/// A recorded instant (ns) that RFC 3339 cannot write ([`iso`]).
+fn instant_blank(source: &str) -> Value {
+    blank::unjudgeable(
+        "기록된 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+        source,
+        "범위 밖",
+    )
+}
+
+/// Why each blank cell of one `latest` entry is blank: `features.v1` keeps a float kind
+/// (`RATIO`/`STAT`/`PROB`) in `value` and a fixed-point kind (`PRICE`/`MONEY`/`QTY`) in
+/// `value_raw` + `value_scale`; a row without either is the collector's own `MISSING` /
+/// `UNSUPPORTED`; `sample_n` is stated only when meaningful; only the `age` rule counts minutes.
+fn reason_latest(entry: &mut Value, row: &Row, rule: &str) {
+    let has_value = row.number().is_some();
+    let kind = row.value_kind.as_str();
+    blank::reason_nulls(entry, |key| match key {
+        "value" | "value_raw" | "value_scale" if !has_value => blank::unjudgeable(
+            format!("수집기가 값 없이 기록한 행(품질 {})", row.quality),
+            "lake features.v1",
+            &row.quality,
+        ),
+        "value" => blank::not_applicable(format!(
+            "{kind} 값은 정수(value_raw ÷ 10^value_scale)로 저장 — 실수 칸(value) 없음"
+        )),
+        "value_raw" | "value_scale" => blank::not_applicable(format!(
+            "{kind} 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
+        )),
+        "sample_n" => blank::not_applicable(
+            "수집기가 관측 수(sample_n)를 싣지 않은 값 — 관측 수는 의미 있을 때만 적는 칸",
+        ),
+        "stale_after_minutes" => blank::not_applicable(match rule {
+            "kr_session" => {
+                "장중에만 움직이는 국장 값 — 분 한도 대신 KRX 세션 규칙(장중 15분, 장 밖은 마지막 세션 마감값)으로 판정"
+            }
+            "kr_daily" => {
+                "국장 일 종가 — 분 한도 대신 오늘 전 마지막 세션의 종가인지로 판정(08:00 KST 전은 그 전 세션)"
+            }
+            "kr_preopen" => {
+                "국장 장전 예상치 — 분 한도 대신 그날 정규장 시작(09:00 KST) 전까지 유효"
+            }
+            _ => "이 판정 규칙에는 분 한도가 없음",
+        }),
+        "ts" => instant_blank("lake features.v1 ts_ns"),
+        "available_at" => instant_blank("lake features.v1 available_at_ns"),
+        _ => column_blank(key, "ui.market_context.v1 latest"),
+    });
+}
+
+/// Why each blank cell of a market's `state` is blank: this reader's verdict has no error code
+/// (a read problem is the sentence) and its time is the newest receipt (`available_at`), never
+/// a date; a market with no row has no time or health — never read, or its partitions unread.
+fn reason_state(state: &mut Value, market: MarketId, read: &MarketRead) {
+    let empty = read.latest.is_empty();
+    let problems = read.problems.join(" · ");
+    let source = format!(
+        "data/lake/features/features/market={}/scope=MARKET",
+        market.code()
+    );
+    blank::reason_nulls(state, |key| match key {
+        "error_code" if !problems.is_empty() => blank::unjudgeable(
+            "lake 읽기 문제는 문장(blank_reason)으로만 실림 — 오류 코드 체계 없음",
+            &source,
+            "코드 없음",
+        ),
+        "error_code" => blank::not_applicable("lake 읽기 오류 없음 — 오류 코드 없음"),
+        "as_of_date" => blank::not_applicable(
+            "시장 맥락의 시각은 적재 시각(as_of)으로 실림 — 날짜만 쓰는 칸 아님",
+        ),
+        "as_of" | "as_of_basis" | "health" if empty && !problems.is_empty() => blank::error(
+            "이 시장의 lake 구획을 읽지 못함 — 값·적재 시각 없음",
+            &source,
+            &problems,
+            None,
+        ),
+        "as_of" | "as_of_basis" | "health" if empty => blank::not_ready(
+            "이 시장의 수집 기록 없음 — 수집 job 이 아직 쓰지 않음",
+            None,
+            None,
+            "",
+        ),
+        "as_of" => instant_blank("lake features.v1 available_at_ns"),
+        _ => column_blank(key, "ui.market_context.v1 state"),
+    });
 }
 
 fn source_file(market: MarketId, read: &MarketRead) -> SourceFile {

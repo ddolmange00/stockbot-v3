@@ -290,14 +290,32 @@ fn owner_vix_controls_and_watchdog_match_python() {
 
 // ------------------------------------------------------------------ goldens
 
+/// SB-52: every `null` a model publishes carries its reason.
+fn reasoned(name: &str, output: &ModelOutput) {
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&output.data);
+    assert!(
+        unreasoned.is_empty(),
+        "{name}: null without a reason at {unreasoned:?}"
+    );
+}
+
 #[test]
 fn read_models_match_their_goldens() {
     let repo = LegacyRepo::full("golden");
     let importer = imported(&repo);
     let (safety, strip) = built(&importer, now_a());
+    reasoned("safety_now_a", &safety);
+    reasoned("index_strip_now_a", &strip);
     model_golden("safety_now_a", &safety);
     model_golden("index_strip_now_a", &strip);
     let (safety, strip) = built(&importer, now_b());
+    reasoned("safety_now_b", &safety);
+    reasoned("index_strip_now_b", &strip);
+    // The legacy kill switch auto-released by now_b: off, so no reason of its own to show.
+    assert_eq!(
+        safety.data["kill"]["reason_blank_reason"]["code"],
+        "NOT_APPLICABLE"
+    );
     model_golden("safety_now_b", &safety);
     model_golden("index_strip_now_b", &strip);
 
