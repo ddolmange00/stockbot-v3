@@ -249,6 +249,42 @@ impl Profile {
         }
     }
 
+    /// A stored session profile rebuilt (a `volume_profiles.v1` row read back):
+    /// `volumes` from bin `first_bin` up on `grid`, `bars` bars from `first_ns`
+    /// to `last_ns`. Refused: a range past [`MAX_BINS`], `last_ns` before
+    /// `first_ns`.
+    pub fn from_stored(
+        grid: ProfileGrid,
+        source: VpSource,
+        first_bin: i64,
+        volumes: Vec<u64>,
+        bars: u64,
+        first_ns: i64,
+        last_ns: i64,
+    ) -> Result<Profile, KernelError> {
+        if volumes.len() as i64 > MAX_BINS {
+            return Err(KernelError::InvalidParameter {
+                name: "volumes",
+                reason: format!("{} bins (max {MAX_BINS})", volumes.len()),
+            });
+        }
+        if last_ns < first_ns {
+            return Err(KernelError::InvalidParameter {
+                name: "last_ns",
+                reason: format!("last bar {last_ns} is before the first {first_ns}"),
+            });
+        }
+        Ok(Profile {
+            grid,
+            source,
+            first_bin,
+            vol: volumes,
+            bars,
+            first_ns: Some(first_ns),
+            last_ns: Some(last_ns),
+        })
+    }
+
     /// The grid.
     pub const fn grid(&self) -> ProfileGrid {
         self.grid

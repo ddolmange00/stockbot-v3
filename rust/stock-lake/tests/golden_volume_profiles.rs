@@ -16,7 +16,9 @@ use stock_domain::canonical::{VolumeProfileRow, volume_profile_id, volume_profil
 use stock_domain::market::MarketId;
 use stock_lake::commit::{CommitRequest, commit_partition};
 use stock_lake::schema;
-use stock_lake::volume_profiles::{VOLUME_PROFILE_ADMISSION_DELAY_NS, read_profiles};
+use stock_lake::volume_profiles::{
+    VOLUME_PROFILE_ADMISSION_DELAY_NS, VolumeProfileBook, read_profiles,
+};
 
 const PARTITION: &str = "market=KR/period=2026-09";
 /// 2026-09-14 as days since the epoch.
@@ -243,4 +245,74 @@ fn what_a_profile_cannot_be_is_refused_at_commit() {
     let root = TempRoot::new("volume-profiles-good");
     commit(root.path(), good.clone(), PARTITION).expect("good");
     assert_eq!(good.column_by_name("volumes").expect("volumes").len(), 1);
+}
+
+#[test]
+fn the_book_reads_a_partition_once_per_generation_and_answers_at_the_cutoff() {
+    let root = TempRoot::new("volume-profiles-book");
+    let restated = EVENING + 86_400_000_000_000;
+    let batch = batch_of(&[
+        Spec {
+            ticker: "005930",
+            revision: 0,
+            volumes: vec![2, 3, 3, 2],
+            ingested: EVENING,
+        },
+        Spec {
+            ticker: "005930",
+            revision: 1,
+            volumes: vec![2, 3, 4, 2, 1],
+            ingested: restated,
+        },
+    ]);
+    commit(root.path(), batch, PARTITION).expect("commit");
+
+    let mut book = VolumeProfileBook::from_lake(Some(root.path().to_path_buf()));
+    assert!(book.has_lake());
+    let empty = book.stamp(MarketId::Kr, i64::MAX);
+    assert_eq!(
+        book.refresh(&[MarketId::Kr]).expect("refresh"),
+        vec![(PARTITION.to_owned(), 1)]
+    );
+    // the same generation is not read again
+    assert_eq!(book.refresh(&[MarketId::Kr]).expect("refresh"), vec![]);
+    assert_eq!(book.read(), vec![(PARTITION.to_owned(), 1)]);
+    assert_eq!(
+        book.held_from(MarketId::Kr),
+        NaiveDate::from_ymd_opt(2026, 9, 1)
+    );
+    assert_eq!(book.held_from(MarketId::Us), None);
+
+    let day = session(S1);
+    let grace = VOLUME_PROFILE_ADMISSION_DELAY_NS;
+    assert_eq!(
+        book.session(MarketId::Kr, "005930", day, EVENING + grace - 1),
+        None
+    );
+    let first = book
+        .session(MarketId::Kr, "005930", day, EVENING + grace)
+        .expect("revision 0 knowable");
+    assert_eq!((first.revision, &*first.volumes), (0, &[2u64, 3, 3, 2][..]));
+    assert_eq!(
+        (first.bar_source, first.bin_width, first.first_bin),
+        ("M1", 100, 710)
+    );
+    let last = book
+        .session(MarketId::Kr, "005930", day, restated + grace)
+        .expect("revision 1 knowable");
+    assert_eq!(last.revision, 1);
+    assert_eq!(book.session(MarketId::Kr, "000660", day, i64::MAX), None);
+
+    // the stamp moves when a row becomes knowable, not in between
+    let before = book.stamp(MarketId::Kr, EVENING + grace - 1);
+    let after_first = book.stamp(MarketId::Kr, EVENING + grace);
+    assert_ne!(before, empty);
+    assert_ne!(before, after_first);
+    assert_eq!(after_first, book.stamp(MarketId::Kr, restated + grace - 1));
+
+    // no lake: nothing read, nothing held
+    let mut none = VolumeProfileBook::from_lake(None);
+    assert!(!none.has_lake());
+    assert_eq!(none.refresh(&[MarketId::Kr]).expect("refresh"), vec![]);
+    assert_eq!(none.session(MarketId::Kr, "005930", day, i64::MAX), None);
 }

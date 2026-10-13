@@ -1938,7 +1938,7 @@ fn expected_confluence(set: &BandSet) -> (BTreeMap<String, Fixed>, BTreeMap<Stri
         (derived::VP_EVIDENCE.to_string(), "NOT_READY".to_string()),
         (
             derived::VP_EVIDENCE_CAUSE.to_string(),
-            derived::VP_NOT_READY_CAUSE.to_string(),
+            derived::VP_NO_LAKE_CAUSE.to_string(),
         ),
     ]);
     let mut below: Vec<&Band> = set.below.iter().collect();

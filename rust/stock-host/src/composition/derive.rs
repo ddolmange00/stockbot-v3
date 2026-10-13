@@ -23,7 +23,7 @@
 //! | `STRUCTURE.BREAKOUT` | values `breakout_level`, `base_low` (only when the detection has one), `detected_at_ns`; code `breakout_detector`; flag `breakout_detected` | each completed `D1` bar, once the lane holds [`BREAKOUT_WARMUP`] bars |
 //! | `STRUCTURE.SETUPS` | flag `setups_judged`, value `setups_as_of`; judged: per candidate-shaped pair `<id>` (`setups::fact_id`) values `<id>__entry`, `<id>__invalidation`, `<id>__detected_at_ns`, flags `<id>__fired`, `<id>__bucket_ready`, `<id>__proximity_ok`; not judged: code `setups_unjudged` (`PRICE_BREAK_OR_GAP_IN_WINDOW` · `REGULAR_VOLUME_UNKNOWN`) | each completed `D1` bar, once the store holds [`SETUPS_WARMUP`] of the instrument's daily bars |
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
-//! | `STRUCTURE.CONFLUENCE` | value `conf_anchor`; per band below the anchor, nearest first, `sup<k>_lo`, `sup<k>_hi`, `sup<k>_strength`, `sup<k>_evidence_n`, codes `sup<k>_state`, `sup<k>_tfs`, `sup<k>_kinds` (k = 1..[`CONF_BANDS_PER_SIDE`]); the same `res<k>_*` above it and `in_*` for the strongest band holding it; codes `conf_width`, `conf_rule`, `conf_sources`, `vp_evidence` | each completed `D1` bar, and again with the `H1` and `M15` zones on each completed `M15` or `H1` bar |
+//! | `STRUCTURE.CONFLUENCE` | value `conf_anchor`; per band below the anchor, nearest first, `sup<k>_lo`, `sup<k>_hi`, `sup<k>_strength`, `sup<k>_evidence_n`, codes `sup<k>_state`, `sup<k>_tfs`, `sup<k>_kinds` (k = 1..[`CONF_BANDS_PER_SIDE`]); the same `res<k>_*` above it and `in_*` for the strongest band holding it; codes `conf_width`, `conf_rule`, `conf_sources`, `vp_evidence` (`READY` | `NOT_READY`), `vp_evidence_cause` (not ready), `vp_bar_source`, `vp_m5` (with an `M5` session); values `vp_sessions`, `vp_window_sessions`, `vp_off_basis` (when any) | each completed `D1` bar, and again with the `H1` and `M15` zones on each completed `M15` or `H1` bar |
 //! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `rvol_baseline_basis`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
 //! | `BENCHMARK.MA50_MA200` | see `derive_acc.rs` (the ACCUMULATE market-direction gate over the market benchmark's `D1` bars) | each new benchmark bar, for every instrument of its market; a benchmark's own views derive none of the rows above |
 //! | `HIDDEN_GEM.GRADE` | see `derive_acc.rs` (the §3-2 grade: ①–③ over the admissible `acc_inputs.v1` snapshot, `acc_inputs.rs`; ④ over the instrument's `D1` bars) | each new admissible snapshot or market-local date, for every instrument of its market; each new latest `D1` bar of the instrument |
@@ -134,10 +134,20 @@
 //!   fact lists the [`CONF_BANDS_PER_SIDE`] nearest bands on each side and
 //!   the strongest one holding the anchor; a band that does not exist has no
 //!   keys. The strength is the kernel's preregistered product, display and
-//!   ordering only. The session profiles (`vp_evidence` = `NOT_READY`) and
-//!   the anchored VWAP are not read yet (`conf_sources` names what was;
-//!   `vp_evidence_cause` says why: no reader in this host, whatever the
-//!   lake holds). The same fact carries the day's trend
+//!   ordering only. The stored session profiles (`volume_profiles.v1`,
+//!   STR-32 §1-1 E2) of the lane's last [`VP_WINDOW_SESSIONS`] sessions, as
+//!   knowable at the view (`stock_lake::volume_profiles::VolumeProfileBook`),
+//!   each on the lane's price basis — the stored prices must sit inside the
+//!   lane's bar of the session, one bin of slack, else it is left out and
+//!   counted (`vp_off_basis`: another basis or scale) — are rebinned to the
+//!   window grid and folded; their POC, value area and nodes join the daily
+//!   evidence (`vp_evidence` = `READY`, `vp_bar_source` `M1`/`M5`/`M1+M5`,
+//!   `vp_sessions` of `vp_window_sessions`). An `M5` session's POC/VA is
+//!   still read as a line, not the band SB-61 asks (`vp_m5` says so). With
+//!   none folded `vp_evidence` = `NOT_READY` and `vp_evidence_cause` names
+//!   the exact cause: no lake named, a read failure, no knowable row in the
+//!   window, every one off the basis. The windows since the last major swing
+//!   and of the setup's base, and the anchored VWAP, are not built yet. The same fact carries the day's trend
 //!   quality (STR-32 §0-2 PB-PULL): the D1 and W1 swing structures
 //!   (`trend_d1`, `trend_w1`, or how many pivots short), each moving
 //!   average's slope (`trend_slope_*`, ppm) and their preregistered mean
@@ -305,6 +315,7 @@ use stock_data::adjust::Ratio;
 use stock_data::bar::Bar;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz, trading_days_between};
 use stock_data::edge::segments::{DEFAULT_GAP_DAYS, series_segments};
+use stock_data::error::KernelError;
 use stock_data::indicators::{AtrValue, avg_volume, wilder_atr};
 use stock_data::intraday::{
     RVOL_BANDS_COLD_START, SessionAccumulator, SessionAdmission, rvol_band, rvol_pace,
@@ -323,6 +334,9 @@ use stock_data::structure::key_levels::{
 use stock_data::structure::level_engine::{
     self, Band, BandSet, BandWidth, Evidence, EvidenceKind, TfStructure, TrendQuality,
 };
+use stock_data::structure::volume_profile::{
+    Profile, ProfileGrid, VpParams, VpSource, profile_levels,
+};
 use stock_data::structure::{KeyLevels, PivotTimeframe, nearest_support_zone};
 use stock_data::tick::tick_size;
 use stock_domain::arrow_schema::Timeframe;
@@ -332,6 +346,7 @@ use stock_domain::quality::Quality;
 use stock_lake::regular_session_values::{
     RegularSessionDay, RegularSessionValueBook, krx_after_market_first_session,
 };
+use stock_lake::volume_profiles::{BookSession, VolumeProfileBook};
 use stock_provider::orchestrator::health::worse_of;
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::accumulate::tranche::AccPlan;
@@ -457,16 +472,34 @@ pub const CONF_RULE: &str = "conf_rule";
 pub const CONF_SOURCES: &str = "conf_sources";
 /// `STRUCTURE.CONFLUENCE`: whether the session volume profiles were read.
 pub const VP_EVIDENCE: &str = "vp_evidence";
-/// `vp_evidence` until the stored session profiles are read.
+/// `vp_evidence` while no stored session profile was folded.
 pub const VP_NOT_READY: &str = "NOT_READY";
+/// `vp_evidence` once the window folded at least one stored session profile.
+pub const VP_READY: &str = "READY";
+/// `STRUCTURE.CONFLUENCE`: the bars of the sessions folded (`M1`, `M5`, `M1+M5`).
+pub const VP_BAR_SOURCE: &str = "vp_bar_source";
+/// `STRUCTURE.CONFLUENCE`: sessions folded into the window.
+pub const VP_SESSIONS: &str = "vp_sessions";
+/// `STRUCTURE.CONFLUENCE`: sessions in the window (the lane's last [`VP_WINDOW_SESSIONS`]).
+pub const VP_WINDOW_SESSIONS_KEY: &str = "vp_window_sessions";
+/// `STRUCTURE.CONFLUENCE`: sessions held but left out — not on the lane's
+/// price basis or scale; absent when none.
+pub const VP_OFF_BASIS: &str = "vp_off_basis";
+/// `STRUCTURE.CONFLUENCE`: present when an `M5` session went in.
+pub const VP_M5: &str = "vp_m5";
+/// `vp_m5`: the band treatment SB-61 asks is not built.
+pub const VP_M5_LINE: &str = "[U] M5 기원 POC·VA 를 띠가 아니라 선으로 읽음 — SB-61 미적용";
+/// The level engine's recent session-profile window, sessions (STR-32 §1-1 E2 ③).
+pub const VP_WINDOW_SESSIONS: usize = 60;
+/// The evidence label of the [`VP_WINDOW_SESSIONS`] window.
+const VP_WINDOW_LABEL: &str = "60s";
 /// `STRUCTURE.CONFLUENCE`: why `vp_evidence` is not ready (owner 2026-10-13
 /// 04:1x: no blanket "unknown", the exact cause).
 pub const VP_EVIDENCE_CAUSE: &str = "vp_evidence_cause";
-/// `vp_evidence_cause` while the session profiles are not read: this host has
-/// no reader of `volume_profiles.v1` — the cause is the missing reader, not
-/// the data (lead 46 2026-10-13: the old text named a missing dataset).
-pub const VP_NOT_READY_CAUSE: &str = "세션 매물대 리더 없음 — stock-host 가 lake \
-     volume_profiles.v1 을 읽지 않는다(데이터 유무와 무관)";
+/// `vp_evidence_cause` when the derivation was given no lake to read
+/// `volume_profiles.v1` from ([`Derivation::with_volume_profiles`]).
+pub const VP_NO_LAKE_CAUSE: &str = "세션 매물대 lake 미지정 — 러너가 volume_profiles 를 \
+     읽을 lake 경로를 받지 못했다";
 /// `STRUCTURE.CONFLUENCE`: the history still short of the full evidence
 /// (`일봉 129/252 · 주봉 26/35`), absent once both are full.
 pub const CONF_HISTORY: &str = "conf_history";
@@ -737,6 +770,12 @@ pub struct Derivation {
     /// The KR setups' regular-session days (module doc, "Setups";
     /// [`Derivation::with_regular_session_values`]).
     regular: RegularSessionValueBook,
+    /// The stored session profiles (module doc, "Confluence";
+    /// [`Derivation::with_volume_profiles`]).
+    vp: VolumeProfileBook,
+    /// The last [`Derivation::refresh_volume_profiles`] failure, `None` once
+    /// one succeeds.
+    vp_error: Option<String>,
 }
 
 impl core::fmt::Debug for Derivation {
@@ -797,6 +836,25 @@ struct Confluence {
     degraded: Vec<String>,
     /// The day's trend quality.
     trend: TrendQuality,
+    /// What the stored session profiles gave (their evidence is in `evidence`).
+    vp: VpStatus,
+}
+
+/// What the stored session profiles gave one completed day
+/// (`STRUCTURE.CONFLUENCE`, module doc "Confluence").
+#[derive(Clone, Debug, Default)]
+struct VpStatus {
+    /// `None` when the window folded at least one session; else the exact cause.
+    cause: Option<String>,
+    /// `M1`, `M5` or `M1+M5` of the sessions folded.
+    bar_source: Option<&'static str>,
+    /// Sessions folded in.
+    sessions: usize,
+    /// Sessions in the window (the lane's last [`VP_WINDOW_SESSIONS`]).
+    window: usize,
+    /// Sessions held but left out: not on the lane's price basis or scale, or
+    /// a grid the window's does not divide.
+    off_basis: usize,
 }
 
 /// What one completed daily bar gave: the levels an `H1` bar re-anchors.
@@ -807,8 +865,10 @@ struct Daily {
     /// (`PriceBasisBook::stamp`; 0 for one no row reaches), and the factor the
     /// lane was carried forward by this session (LIVE-12 4/4; 0 for none), and
     /// the KR regular-session days knowable at the view
-    /// (`RegularSessionValueBook::stamp`; 0 off KR or without setups).
-    key: (u64, u64, u64, u64, u64),
+    /// (`RegularSessionValueBook::stamp`; 0 off KR or without setups), and the
+    /// stored session profiles knowable at the view
+    /// (`VolumeProfileBook::stamp`; 0 without a confluence route).
+    key: (u64, u64, u64, u64, u64, u64),
     provenance: BarProvenance,
     /// D1 and prior-W1 identities that produced the cached levels.
     zone_inputs: [u8; 32],
@@ -1046,6 +1106,8 @@ impl Derivation {
             regime: MarketRegime::default(),
             inputs: BTreeMap::new(),
             regular: RegularSessionValueBook::default(),
+            vp: VolumeProfileBook::default(),
+            vp_error: None,
         })
     }
 
@@ -1065,6 +1127,30 @@ impl Derivation {
         &mut self,
     ) -> std::result::Result<Vec<(String, u64)>, String> {
         self.regular.refresh(&[MarketId::Kr])
+    }
+
+    /// Names the canonical lake the stored session profiles are read from
+    /// (`volume_profiles.v1`, module doc "Confluence"), nothing read yet
+    /// ([`Derivation::refresh_volume_profiles`]). Without one `vp_evidence` is
+    /// `NOT_READY` with [`VP_NO_LAKE_CAUSE`].
+    pub fn with_volume_profiles(mut self, lake_root: Option<PathBuf>) -> Self {
+        self.vp = VolumeProfileBook::from_lake(lake_root);
+        self
+    }
+
+    /// Reads again the `volume_profiles` month partitions of the markets with a
+    /// derived `STRUCTURE.CONFLUENCE` route whose committed generation moved;
+    /// the partitions read, each with its generation. `Err` names what could
+    /// not be read; what was read stays, and the cause is published until a
+    /// refresh succeeds.
+    pub fn refresh_volume_profiles(&mut self) -> std::result::Result<Vec<(String, u64)>, String> {
+        let markets: Vec<MarketId> = [MarketId::Kr, MarketId::Us]
+            .into_iter()
+            .filter(|market| self.route(*market, CONFLUENCE).is_some())
+            .collect();
+        let read = self.vp.refresh(&markets);
+        self.vp_error = read.as_ref().err().cloned();
+        read
     }
 
     /// Sets what `instrument`'s `session` of `market` is measured against
@@ -1697,6 +1783,11 @@ impl Derivation {
             } else {
                 0
             },
+            if self.route(market, CONFLUENCE).is_some() {
+                self.vp.stamp(market, view.decision_at_ns)
+            } else {
+                0
+            },
         );
         if state.daily.as_ref().is_some_and(|daily| daily.key == key)
             || provenance.ingested_at_ns > view.decision_at_ns
@@ -1958,8 +2049,11 @@ impl Derivation {
                     if weeks.len() < CONF_W1_FULL {
                         short.push(format!("주봉 {}/{CONF_W1_FULL}", weeks.len()));
                     }
-                    let evidence = level_engine::daily_evidence(market, lane, &weeks, atr)?;
+                    let mut evidence = level_engine::daily_evidence(market, lane, &weeks, atr)?;
                     let trend = level_engine::trend_quality(lane, &weeks, &evidence)?;
+                    let (profiles, vp) =
+                        self.session_profiles(instrument, market, lane, atr, view.decision_at_ns);
+                    evidence.extend(profiles);
                     let held = Confluence {
                         evidence,
                         atr,
@@ -1976,6 +2070,7 @@ impl Derivation {
                         .chain(weekly_cause.take())
                         .collect(),
                         trend,
+                        vp,
                     };
                     if let Some(fact) = self.confluence(
                         instrument,
@@ -2003,6 +2098,107 @@ impl Derivation {
             next_rebase: daily.next_rebase,
         });
         Ok(())
+    }
+
+    /// The level engine's recent session-profile window (STR-32 §1-1 E2 ③) of
+    /// `instrument` on `lane` as knowable at `cutoff_ns` (module doc,
+    /// "Confluence"): the stored profiles of the lane's last
+    /// [`VP_WINDOW_SESSIONS`] sessions, each on the lane's basis
+    /// ([`stored_on_lane`]) and rebinned to the window grid
+    /// (`ProfileGrid::for_window` of the window's high and `atr`), folded; their
+    /// POC, value area and nodes as `D1` evidence. Never refuses the view: what
+    /// does not fold is the status's cause.
+    fn session_profiles(
+        &self,
+        instrument: &str,
+        market: MarketId,
+        lane: &[Bar],
+        atr: AtrValue,
+        cutoff_ns: i64,
+    ) -> (Vec<Evidence>, VpStatus) {
+        let window = &lane[lane.len().saturating_sub(VP_WINDOW_SESSIONS)..];
+        let mut status = VpStatus {
+            window: window.len(),
+            ..VpStatus::default()
+        };
+        if !self.vp.has_lake() {
+            status.cause = Some(VP_NO_LAKE_CAUSE.to_owned());
+            return (Vec::new(), status);
+        }
+        if let Some(error) = &self.vp_error {
+            status.cause = Some(format!("세션 매물대 읽기 실패 — {error}"));
+            return (Vec::new(), status);
+        }
+        let (Some(first), Some(last)) = (window.first(), window.last()) else {
+            status.cause = Some("세션 매물대 창 없음 — 일봉이 없다".to_owned());
+            return (Vec::new(), status);
+        };
+        let picked: Vec<(&Bar, &BookSession)> = window
+            .iter()
+            .filter_map(|bar| {
+                let session = session_of(market, bar)?;
+                Some((
+                    bar,
+                    self.vp.session(market, instrument, session, cutoff_ns)?,
+                ))
+            })
+            .collect();
+        if picked.is_empty() {
+            let held = self.vp.held_from(market).map_or_else(
+                || "보관한 월 없음".to_owned(),
+                |from| format!("{from} 이후 월 보관"),
+            );
+            let day =
+                |bar: &Bar| session_of(market, bar).map_or_else(String::new, |d| d.to_string());
+            status.cause = Some(format!(
+                "세션 매물대 없음 — {instrument} {}~{} 에 이 시각 알 수 있는 volume_profiles 행이 \
+                 없다({held})",
+                day(first),
+                day(last)
+            ));
+            return (Vec::new(), status);
+        }
+        let folded = fold_session_profiles(market, window, &picked, atr);
+        let (merged, sources, off_basis) = match folded {
+            Ok(folded) => folded,
+            Err(error) => {
+                status.cause = Some(format!("세션 매물대 계산 오류 — {error}"));
+                return (Vec::new(), status);
+            }
+        };
+        status.off_basis = off_basis;
+        status.sessions = picked.len() - off_basis;
+        if status.sessions == 0 {
+            status.cause = Some(format!(
+                "세션 매물대 {off_basis}개가 모두 일봉의 가격 기준·자릿수와 맞지 않아 제외됐다"
+            ));
+            return (Vec::new(), status);
+        }
+        let levels = match profile_levels(&merged, &VpParams::default()) {
+            Ok(Some(levels)) => levels,
+            Ok(None) => {
+                status.cause = Some("세션 매물대 거래량 0 — 접은 세션에 거래량이 없다".to_owned());
+                return (Vec::new(), status);
+            }
+            Err(error) => {
+                status.cause = Some(format!("세션 매물대 계산 오류 — {error}"));
+                return (Vec::new(), status);
+            }
+        };
+        status.bar_source = Some(match (sources.contains("M1"), sources.contains("M5")) {
+            (true, true) => "M1+M5",
+            (false, true) => "M5",
+            _ => "M1",
+        });
+        let age = u32::try_from(window.len()).ok();
+        let evidence = level_engine::profile_evidence(
+            PivotTimeframe::D1,
+            &levels,
+            VP_WINDOW_LABEL,
+            Some(atr),
+            age,
+        );
+        (evidence, status)
     }
 
     /// The nearest support zone strictly below `anchor` on `levels`.
@@ -2045,7 +2241,7 @@ impl Derivation {
         };
         let folded: Vec<Evidence> = held.evidence.iter().chain(extra).cloned().collect();
         let set = level_engine::build_bands(anchor, held.atr, tick, &folded, BandWidth::SINGLE)?;
-        let mut datum = confluence_datum(&set, &folded)?;
+        let mut datum = confluence_datum(&set, &folded, &held.vp)?;
         if let Some(history) = &held.history {
             datum = datum.code(CONF_HISTORY, history);
         }
@@ -2394,16 +2590,147 @@ pub(super) fn with_bar_inputs(mut fact: NormalizedFact, digest: [u8; 32]) -> Nor
     fact
 }
 
-/// The `STRUCTURE.CONFLUENCE` datum of `set`, folded from `evidence` (module
-/// doc, "Confluence").
-fn confluence_datum(set: &BandSet, evidence: &[Evidence]) -> Result<Datum> {
+/// The window profile of `picked` (each session's stored profile and the
+/// lane's bar of it) on the grid of `window`'s high and `atr`, the bar sources
+/// folded, and how many were left out ([`stored_on_lane`], or a grid the
+/// window's does not divide).
+fn fold_session_profiles(
+    market: MarketId,
+    window: &[Bar],
+    picked: &[(&Bar, &BookSession)],
+    atr: AtrValue,
+) -> std::result::Result<(Profile, BTreeSet<&'static str>, usize), KernelError> {
+    let scale = atr.price_scale();
+    let high = window
+        .iter()
+        .map(Bar::high)
+        .max_by_key(|price| price.raw())
+        .ok_or_else(|| KernelError::InvalidParameter {
+            name: "window",
+            reason: "no daily bar".to_owned(),
+        })?;
+    let grid = ProfileGrid::for_window(market, high, atr)?;
+    let bin = Fixed::new(grid.bin(), scale)?;
+    let mut merged = Profile::new(grid, VpSource::M1);
+    let mut sources = BTreeSet::new();
+    let mut off_basis = 0usize;
+    for (bar, row) in picked {
+        let Some(session) = stored_on_lane(row, bar, scale)? else {
+            off_basis += 1;
+            continue;
+        };
+        let Ok(session) = session.rebin(bin) else {
+            off_basis += 1;
+            continue;
+        };
+        merged.merge(&session)?;
+        sources.insert(row.bar_source);
+    }
+    Ok((merged, sources, off_basis))
+}
+
+/// The session of a daily bar (`stock_analysis::price_basis::bar_date`).
+fn session_of(market: MarketId, bar: &Bar) -> Option<chrono::NaiveDate> {
+    let days = stock_analysis::price_basis::bar_date(market, bar.ts_ns());
+    // 719 163 = days from 0001-01-01 to 1970-01-01.
+    chrono::NaiveDate::from_num_days_from_ce_opt(days.checked_add(719_163)?)
+}
+
+/// A stored session profile on the lane's scale `scale`, when it is on the
+/// lane's price basis: its prices — the lowest bin's floor to the highest
+/// bin's ceiling — sit inside `bar`, the lane's bar of the session, one bin of
+/// slack either side (a profile of a session the lane re-based, or of minutes
+/// on another basis, does not). `Ok(None)` when it is not, or its bin does not
+/// carry to `scale` exactly.
+fn stored_on_lane(
+    row: &BookSession,
+    bar: &Bar,
+    scale: u8,
+) -> std::result::Result<Option<Profile>, KernelError> {
+    let bin = if row.price_scale <= scale {
+        let factor = 10i64
+            .checked_pow(u32::from(scale - row.price_scale))
+            .ok_or(KernelError::Overflow)?;
+        row.bin_width
+            .checked_mul(factor)
+            .ok_or(KernelError::Overflow)?
+    } else {
+        let factor = 10i64
+            .checked_pow(u32::from(row.price_scale - scale))
+            .ok_or(KernelError::Overflow)?;
+        if row.bin_width % factor != 0 {
+            return Ok(None);
+        }
+        row.bin_width / factor
+    };
+    let source = match row.bar_source {
+        "M1" => VpSource::M1,
+        "M5" => VpSource::M5,
+        other => {
+            return Err(KernelError::InvalidParameter {
+                name: "bar_source",
+                reason: format!("not a session profile source: {other}"),
+            });
+        }
+    };
+    let grid = ProfileGrid::new(Fixed::new(bin, scale)?)?;
+    let profile = Profile::from_stored(
+        grid,
+        source,
+        row.first_bin,
+        row.volumes.to_vec(),
+        u64::from(row.session_bars),
+        row.first_bar_ns,
+        row.last_bar_ns,
+    )?;
+    let Some(lowest) = profile.first_bin() else {
+        return Ok(Some(profile));
+    };
+    let highest = lowest + profile.volumes().len() as i64 - 1;
+    let floor = grid.bin_low(lowest)?.raw();
+    let ceiling = grid.bin_high(highest)?.raw();
+    if floor < bar.low().raw() - bin || ceiling > bar.high().raw() + bin {
+        return Ok(None);
+    }
+    Ok(Some(profile))
+}
+
+/// The `STRUCTURE.CONFLUENCE` datum of `set`, folded from `evidence`, with
+/// what the stored session profiles gave (module doc, "Confluence").
+fn confluence_datum(set: &BandSet, evidence: &[Evidence], vp: &VpStatus) -> Result<Datum> {
     let mut datum = Datum::default()
         .value(CONF_ANCHOR, set.price)
         .code(CONF_WIDTH, set.width.code())
         .code(CONF_RULE, set.rule)
-        .code(CONF_SOURCES, &conf_sources(evidence))
-        .code(VP_EVIDENCE, VP_NOT_READY)
-        .code(VP_EVIDENCE_CAUSE, VP_NOT_READY_CAUSE);
+        .code(CONF_SOURCES, &conf_sources(evidence));
+    let count = |n: usize| {
+        i64::try_from(n)
+            .map_err(|_| contract("a session-profile count overflows"))
+            .and_then(|n| fixed(n, 0))
+    };
+    datum = match (&vp.cause, vp.bar_source) {
+        (None, Some(bar_source)) => {
+            let ready = datum
+                .code(VP_EVIDENCE, VP_READY)
+                .code(VP_BAR_SOURCE, bar_source)
+                .value(VP_SESSIONS, count(vp.sessions)?)
+                .value(VP_WINDOW_SESSIONS_KEY, count(vp.window)?);
+            if bar_source.contains("M5") {
+                ready.code(VP_M5, VP_M5_LINE)
+            } else {
+                ready
+            }
+        }
+        (cause, _) => datum.code(VP_EVIDENCE, VP_NOT_READY).code(
+            VP_EVIDENCE_CAUSE,
+            cause
+                .as_deref()
+                .unwrap_or("세션 매물대 상태 결함 — 준비됐다는데 원천이 없다(코드 결함)"),
+        ),
+    };
+    if vp.off_basis > 0 {
+        datum = datum.value(VP_OFF_BASIS, count(vp.off_basis)?);
+    }
     for (k, band) in set
         .supports_nearest()
         .into_iter()

@@ -18,8 +18,8 @@
 //! fills one in; the consumer decides (the level engine builds a `D1` proxy
 //! for a stretch with none, flagged `VP_FROM_D1`).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 use chrono::{Datelike, NaiveDate};
 use stock_domain::canonical::{VOLUME_PROFILES_DATASET, visit_volume_profile_rows};
@@ -192,4 +192,339 @@ pub fn read_profiles(
         .map(|(ticker, sessions)| (ticker, sessions.into_values().collect()))
         .collect();
     Ok(window)
+}
+
+// ── the live book ────────────────────────────────────────────────────────────
+
+/// Months a [`VolumeProfileBook`] holds per market: the latest committed month
+/// partitions on disk, enough for a 60-session window early in a month
+/// (`[U]`, memory: the older months are not read).
+pub const BOOK_MONTHS: usize = 4;
+
+/// One stored session profile as the book holds it: every revision, each with
+/// the instant a live reader may take it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookSession {
+    /// The row's revision.
+    pub revision: u32,
+    /// `max(available_at_ns, ingested_at_ns + VOLUME_PROFILE_ADMISSION_DELAY_NS)`.
+    pub knowable_ns: i64,
+    /// `M1` or `M5` (`stock_domain::canonical::VOLUME_PROFILE_BAR_SOURCES`).
+    pub bar_source: &'static str,
+    /// Scale of the grid's prices.
+    pub price_scale: u8,
+    /// Bin width in raw ticks at `price_scale`.
+    pub bin_width: i64,
+    /// Index of `volumes[0]`.
+    pub first_bin: i64,
+    /// Volume per bin from `first_bin` up (shares; never negative — the
+    /// domain validates the rows).
+    pub volumes: Box<[u64]>,
+    /// Bars folded in.
+    pub session_bars: u32,
+    /// First bar's start.
+    pub first_bar_ns: i64,
+    /// Last bar's start.
+    pub last_bar_ns: i64,
+}
+
+/// One month partition as read.
+#[derive(Default)]
+struct BookPartition {
+    generation: u64,
+    /// Ticker → session → its revisions, lowest first.
+    sessions: HashMap<String, BTreeMap<NaiveDate, Vec<BookSession>>>,
+    /// Every row's `knowable_ns`, ascending ([`VolumeProfileBook::stamp`]).
+    instants: Vec<i64>,
+}
+
+/// The stored session profiles of the latest [`BOOK_MONTHS`] month partitions
+/// per market, read again when a partition's committed generation moves (the
+/// `RegularSessionValueBook` pattern): what a live reader folds into windows
+/// at a decision instant (module doc, "Point in time").
+#[derive(Default)]
+pub struct VolumeProfileBook {
+    /// The canonical lake (`data/lake/canonical`); `None` reads nothing.
+    root: Option<PathBuf>,
+    /// `(market code, "YYYY-MM")` → what was read of it.
+    partitions: BTreeMap<(&'static str, String), BookPartition>,
+    /// Bumped at every partition read or drop ([`VolumeProfileBook::stamp`]).
+    reads: u64,
+}
+
+impl core::fmt::Debug for VolumeProfileBook {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("VolumeProfileBook")
+            .field("root", &self.root)
+            .field("partitions", &self.read())
+            .finish()
+    }
+}
+
+/// The `YYYY-MM` periods `market` has a partition of below `root`, ascending.
+fn book_periods(root: &Path, market: MarketId) -> Result<Vec<String>, String> {
+    let dir = root
+        .join(VOLUME_PROFILES_DATASET)
+        .join(format!("market={}", market.code()));
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("{}: {error}", dir.display())),
+    };
+    let mut periods = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
+        let name = entry.file_name();
+        let Some(period) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("period="))
+            .filter(|period| {
+                NaiveDate::parse_from_str(&format!("{period}-01"), "%Y-%m-%d").is_ok()
+            })
+        else {
+            continue;
+        };
+        periods.push(period.to_owned());
+    }
+    periods.sort_unstable();
+    Ok(periods)
+}
+
+/// The bar source as a `'static` string (the dataset's vocabulary).
+fn bar_source_code(code: &str) -> Option<&'static str> {
+    stock_domain::canonical::VOLUME_PROFILE_BAR_SOURCES
+        .iter()
+        .copied()
+        .find(|known| *known == code)
+}
+
+impl VolumeProfileBook {
+    /// The profiles the canonical lake `root` holds; nothing is read until
+    /// [`VolumeProfileBook::refresh`]. `None` reads nothing.
+    pub fn from_lake(root: Option<PathBuf>) -> VolumeProfileBook {
+        VolumeProfileBook {
+            root,
+            partitions: BTreeMap::new(),
+            reads: 0,
+        }
+    }
+
+    /// Whether a lake was named at all.
+    pub fn has_lake(&self) -> bool {
+        self.root.is_some()
+    }
+
+    /// Reads again every partition of the latest [`BOOK_MONTHS`] months of
+    /// `markets` whose committed generation moved since it was read, and drops
+    /// the months that fell out; the partitions read, each with its generation.
+    /// `Err` names what could not be read; what was read stays.
+    pub fn refresh(&mut self, markets: &[MarketId]) -> Result<Vec<(String, u64)>, String> {
+        let Some(root) = self.root.clone() else {
+            return Ok(Vec::new());
+        };
+        let mut read = Vec::new();
+        let mut problems = Vec::new();
+        for market in markets {
+            let periods = match book_periods(&root, *market) {
+                Ok(periods) => periods,
+                Err(problem) => {
+                    problems.push(problem);
+                    continue;
+                }
+            };
+            let keep: Vec<String> = periods
+                .iter()
+                .skip(periods.len().saturating_sub(BOOK_MONTHS))
+                .cloned()
+                .collect();
+            let before = self.partitions.len();
+            self.partitions
+                .retain(|(code, period), _| *code != market.code() || keep.contains(period));
+            if self.partitions.len() != before {
+                self.reads = self.reads.wrapping_add(1);
+            }
+            for period in keep {
+                match self.read_period(&root, *market, &period) {
+                    Ok(Some(generation)) => read.push((
+                        canonical_partition_segment(market.code(), &period),
+                        generation,
+                    )),
+                    Ok(None) => {}
+                    Err(problem) => problems.push(problem),
+                }
+            }
+        }
+        if problems.is_empty() {
+            Ok(read)
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// One partition, when its committed generation moved: the generation
+    /// read; `None` when it did not, or nothing is committed.
+    fn read_period(
+        &mut self,
+        root: &Path,
+        market: MarketId,
+        period: &str,
+    ) -> Result<Option<u64>, String> {
+        let partition = canonical_partition_segment(market.code(), period);
+        let what = |error: String| format!("{VOLUME_PROFILES_DATASET}/{partition}: {error}");
+        let dir = layout::partition_dir(root, VOLUME_PROFILES_DATASET, &partition)
+            .map_err(|error| what(error.to_string()))?;
+        let Some(current) = layout::read_current(&dir).map_err(|error| what(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let key = (market.code(), period.to_owned());
+        if self
+            .partitions
+            .get(&key)
+            .is_some_and(|held| held.generation == current)
+        {
+            return Ok(None);
+        }
+        let outcome = read_partition(root, VOLUME_PROFILES_DATASET, &partition, Verify::Sha256)
+            .map_err(|error| what(error.to_string()))?;
+        if let Some(first) = outcome.quarantined.first() {
+            return Err(what(format!(
+                "{} quarantined file(s) in generation {} — {} ({})",
+                outcome.quarantined.len(),
+                outcome.generation,
+                first.path,
+                first.reason
+            )));
+        }
+        if outcome.generation != current {
+            return Err(what(format!(
+                "CURRENT moved from {current} to {} while read",
+                outcome.generation
+            )));
+        }
+        let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).ok_or("the epoch")?;
+        let mut sessions: HashMap<String, BTreeMap<NaiveDate, Vec<BookSession>>> = HashMap::new();
+        let mut instants = Vec::new();
+        let mut stray = None;
+        for batch in &outcome.batches {
+            visit_volume_profile_rows(batch, |row| {
+                let session = u64::try_from(row.session_date)
+                    .ok()
+                    .and_then(|days| epoch.checked_add_days(chrono::Days::new(days)))
+                    .filter(|_| row.market == market.code());
+                let volumes: Option<Box<[u64]>> =
+                    row.volumes.iter().map(|&v| u64::try_from(v).ok()).collect();
+                let (Some(session), Some(bar_source), Some(volumes)) =
+                    (session, bar_source_code(row.bar_source), volumes)
+                else {
+                    stray.get_or_insert_with(|| row.profile_id.to_owned());
+                    return Ok(());
+                };
+                let knowable_ns = row.available_at_ns.max(
+                    row.ingested_at_ns
+                        .saturating_add(VOLUME_PROFILE_ADMISSION_DELAY_NS),
+                );
+                instants.push(knowable_ns);
+                sessions
+                    .entry(row.instrument_id.to_owned())
+                    .or_default()
+                    .entry(session)
+                    .or_default()
+                    .push(BookSession {
+                        revision: row.revision,
+                        knowable_ns,
+                        bar_source,
+                        price_scale: row.price_scale,
+                        bin_width: row.bin_width,
+                        first_bin: row.first_bin,
+                        volumes,
+                        session_bars: row.session_bars,
+                        first_bar_ns: row.first_bar_ns,
+                        last_bar_ns: row.last_bar_ns,
+                    });
+                Ok(())
+            })
+            .map_err(|error| what(error.to_string()))?;
+        }
+        if let Some(profile_id) = stray {
+            return Err(what(format!(
+                "{profile_id} is not a {} row of the dataset's vocabulary",
+                market.code()
+            )));
+        }
+        for revisions in sessions.values_mut().flat_map(BTreeMap::values_mut) {
+            revisions.sort_by_key(|row| row.revision);
+        }
+        instants.sort_unstable();
+        self.partitions.insert(
+            key,
+            BookPartition {
+                generation: current,
+                sessions,
+                instants,
+            },
+        );
+        self.reads = self.reads.wrapping_add(1);
+        Ok(Some(current))
+    }
+
+    /// `instrument`'s stored profile of `session` in `market` knowable at
+    /// `cutoff_ns`: of the revisions knowable by then the highest; `None` when
+    /// none was or the month is not held.
+    pub fn session(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        session: NaiveDate,
+        cutoff_ns: i64,
+    ) -> Option<&BookSession> {
+        let period = format!("{:04}-{:02}", session.year(), session.month());
+        self.partitions
+            .get(&(market.code(), period))?
+            .sessions
+            .get(instrument)?
+            .get(&session)?
+            .iter()
+            .rev()
+            .find(|row| row.knowable_ns <= cutoff_ns)
+    }
+
+    /// The first day of the oldest month held for `market`; `None` when none
+    /// is held.
+    pub fn held_from(&self, market: MarketId) -> Option<NaiveDate> {
+        self.partitions
+            .keys()
+            .filter(|(code, _)| *code == market.code())
+            .filter_map(|(_, period)| {
+                NaiveDate::parse_from_str(&format!("{period}-01"), "%Y-%m-%d").ok()
+            })
+            .min()
+    }
+
+    /// What the profiles of `market` say at `now_ns` — changes only when a row
+    /// becomes knowable or a partition is read again or dropped; a reader
+    /// caching what it computed from the book keys it with this.
+    pub fn stamp(&self, market: MarketId, now_ns: i64) -> u64 {
+        let known: usize = self
+            .partitions
+            .iter()
+            .filter(|((code, _), _)| *code == market.code())
+            .map(|(_, partition)| partition.instants.partition_point(|at| *at <= now_ns))
+            .sum();
+        self.reads.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ known as u64
+    }
+
+    /// Every partition held, with the generation it was read at, in partition
+    /// order.
+    pub fn read(&self) -> Vec<(String, u64)> {
+        self.partitions
+            .iter()
+            .map(|((market, period), partition)| {
+                (
+                    canonical_partition_segment(market, period),
+                    partition.generation,
+                )
+            })
+            .collect()
+    }
 }
