@@ -108,6 +108,22 @@
 //! 3. **Family.** None: Family v0 knows the two breakout detectors only, and a
 //!    setup package carries no eligible Family.
 //!
+//! **Intraday setups** (B v1, lead 46 2026-10-13). The same rules read the
+//! session's `STRUCTURE.SETUPS_M15` (`derive.rs`, "Intraday setups") the same
+//! way: every `T2`/`T4` pair of the rule it names is a detection in its own
+//! scope `M15_SETUP_<SETUP>_<Tn>` ([`DiscoveryRule::m15_scope_of`]) — its own
+//! identity, so the daily judgment of the session before (which did not name
+//! it) does not close it — detected at the `M15` bar's end; none while the
+//! pair's daily candidate is open (one candidate per instrument and pair). Its
+//! scenario is composed from the intraday fact as a daily one from the daily
+//! fact (a later boundary not naming the pair: `SETUP_NOT_LIVE`; a later
+//! detection: `DETECTION_SUPERSEDED`). It ends with its session: an
+//! `OBSERVING` or `SCENARIO_READY` one is closed `HORIZON_EXPIRED` with
+//! `INTRADAY_SETUP_EXPIRED` once the session it was detected in has ended — a
+//! filled lot is managed on — and `SUPERSEDED` with `SUPERSEDED_BY_D1` when
+//! the daily judgment of that session names the same pair (its daily
+//! candidate stands instead).
+//!
 //! # Closes
 //!
 //! An `OBSERVING` candidate that cannot get its scenario is closed, with a
@@ -226,7 +242,7 @@ use stock_stream::facts::NormalizedFact;
 
 use super::derive::{
     SETUP_BUCKET_READY, SETUP_DETECTED_AT_NS, SETUP_ENTRY, SETUP_FIRED, SETUP_INVALIDATION,
-    SETUP_PROXIMITY_OK, SETUPS, SETUPS_JUDGED, daily_lane, setup_key,
+    SETUP_PROXIMITY_OK, SETUPS, SETUPS_JUDGED, SETUPS_M15, daily_lane, setup_key,
 };
 use super::derive_basis::PriceBasisBook;
 use super::ranks::{RankBook, RankBookState};
@@ -253,6 +269,10 @@ const CONFLUENCE: &str = "STRUCTURE.CONFLUENCE";
 const DETECTION_ENDED: &str = "DETECTION_ENDED";
 const DETECTION_SUPERSEDED: &str = "DETECTION_SUPERSEDED";
 const HORIZON_EXPIRED: &str = "HORIZON_EXPIRED";
+/// An intraday setup candidate whose session ended unfilled (module doc, "Intraday setups").
+pub const INTRADAY_SETUP_EXPIRED: &str = "INTRADAY_SETUP_EXPIRED";
+/// An intraday setup candidate whose pair the daily judgment of its session names.
+pub const SUPERSEDED_BY_D1: &str = "SUPERSEDED_BY_D1";
 /// An intraday momentum candidate's session ended without its trigger.
 const MOM_SESSION_ENDED: &str = "MOM_SESSION_ENDED";
 /// A `stock-data` kernel refused while the inputs were composed — the
@@ -600,13 +620,25 @@ impl DiscoveryPlanner {
             } else {
                 Setups::Unknown
             };
+            // The session's intraday setups (module doc, "Intraday setups").
+            let intraday = if setup_rules {
+                read_setups_of(view, SETUPS_M15, &mut plan.faults)
+            } else {
+                Setups::Unknown
+            };
             signals(
-                instrument, &breakout, &setups, &packages, scan, at, &mut plan,
+                instrument,
+                &breakout,
+                (&setups, &intraday),
+                &packages,
+                scan,
+                at,
+                &mut plan,
             )?;
             scenarios(
                 instrument,
                 view,
-                (&breakout, &setups),
+                (&breakout, &setups, &intraday),
                 &packages,
                 bars,
                 basis,
@@ -821,6 +853,25 @@ pub fn view_hints(view: &TruthView) -> ViewHints {
     ViewHints { atr, setup_lines }
 }
 
+/// The nearest WATCH pair of the view's judged `STRUCTURE.SETUPS` day (`derive.rs` "Setups",
+/// `watch__<id>__d_atr`): `|E − close| / ATR`, the smallest; `None` when the day was not
+/// judged, the fact is not `HEALTHY`, or it names no WATCH pair (B v1, the `SETUP_WATCH` demand).
+pub fn view_watch(view: &TruthView) -> Option<f64> {
+    let fact = healthy_fact(view, SETUPS)?;
+    if fact.flags.get(SETUPS_JUDGED) != Some(&true) {
+        return None;
+    }
+    let suffix = format!("__{}", super::derive::SETUP_WATCH_D_ATR);
+    fact.values
+        .iter()
+        .filter(|(key, _)| {
+            key.starts_with(super::derive::SETUP_WATCH_PREFIX) && key.ends_with(&suffix)
+        })
+        .map(|(_, d_atr)| to_f64(*d_atr).abs())
+        .filter(|d_atr| d_atr.is_finite())
+        .min_by(f64::total_cmp)
+}
+
 /// The view's fact of `capability` while the view reports it `HEALTHY`.
 fn healthy_fact<'v>(view: &'v TruthView, capability: &str) -> Option<&'v NormalizedFact> {
     let id = CapabilityId(capability.to_string());
@@ -836,14 +887,24 @@ fn healthy_fact<'v>(view: &'v TruthView, capability: &str) -> Option<&'v Normali
 /// or before the fact's own instant, and the three flags with `bucket_ready`
 /// and `proximity_ok` set (the producer writes candidate-shaped pairs only).
 fn read_setups<'v>(view: &'v TruthView, faults: &mut Vec<PlanFault>) -> Setups<'v> {
-    let Some(fact) = healthy_fact(view, SETUPS) else {
+    read_setups_of(view, SETUPS, faults)
+}
+
+/// [`read_setups`] of `capability`: `STRUCTURE.SETUPS`, or the session's
+/// `STRUCTURE.SETUPS_M15` (module doc, "Intraday setups") — the same keys.
+fn read_setups_of<'v>(
+    view: &'v TruthView,
+    capability: &'static str,
+    faults: &mut Vec<PlanFault>,
+) -> Setups<'v> {
+    let Some(fact) = healthy_fact(view, capability) else {
         return Setups::Unknown;
     };
     let mut fault = |detail: String| {
         faults.push(PlanFault {
             scope: view.instrument.clone(),
             code: "SETUPS_UNREADABLE",
-            detail: format!("{SETUPS} at {}: {detail}", fact.occurred_at_ns),
+            detail: format!("{capability} at {}: {detail}", fact.occurred_at_ns),
         });
         Setups::Unknown
     };
@@ -911,7 +972,7 @@ fn read_setups<'v>(view: &'v TruthView, faults: &mut Vec<PlanFault>) -> Setups<'
 fn signals(
     instrument: &str,
     breakout: &Breakout<'_>,
-    setups: &Setups<'_>,
+    (setups, intraday): (&Setups<'_>, &Setups<'_>),
     packages: &[Discovering<'_>],
     scan: &ScanRuntime,
     at: Pit4,
@@ -941,24 +1002,55 @@ fn signals(
             // One signal per pair of the rule the judged day names, each in
             // its own scope (module doc, "Setup rules").
             DiscoveryKind::Setups => {
-                let Setups::Judged(judged) = setups else {
-                    continue;
-                };
-                for pair in package.rule.pairs() {
-                    let (Some(live), Some(scope)) =
-                        (judged.get(pair), package.rule.scope_of(*pair))
-                    else {
-                        continue;
-                    };
-                    signal(
-                        instrument,
-                        package,
-                        &scope,
-                        (live.detected_at_ns, live.fact),
-                        scan,
-                        at,
-                        plan,
-                    )?;
+                if let Setups::Judged(judged) = setups {
+                    for pair in package.rule.pairs() {
+                        let (Some(live), Some(scope)) =
+                            (judged.get(pair), package.rule.scope_of(*pair))
+                        else {
+                            continue;
+                        };
+                        signal(
+                            instrument,
+                            package,
+                            &scope,
+                            (live.detected_at_ns, live.fact),
+                            scan,
+                            at,
+                            plan,
+                        )?;
+                    }
+                }
+                // The intraday pairs, each in its `M15_SETUP_*` scope — none while the pair's
+                // daily candidate is open (module doc, "Intraday setups").
+                if let Setups::Judged(judged) = intraday {
+                    for pair in package.rule.pairs() {
+                        let (Some(live), Some(scope)) =
+                            (judged.get(pair), package.rule.m15_scope_of(*pair))
+                        else {
+                            continue;
+                        };
+                        if let Some(daily_scope) = package.rule.scope_of(*pair)
+                            && newest_candidate(
+                                scan.candidates(),
+                                instrument,
+                                &package.ir.identity,
+                                &daily_scope,
+                                package.rule.horizon(),
+                            )?
+                            .is_some_and(CandidateRecord::is_open)
+                        {
+                            continue;
+                        }
+                        signal(
+                            instrument,
+                            package,
+                            &scope,
+                            (live.detected_at_ns, live.fact),
+                            scan,
+                            at,
+                            plan,
+                        )?;
+                    }
                 }
             }
             // Read from the ranking lists, not the view (module doc, "The
@@ -1068,7 +1160,7 @@ fn newest_candidate<'r>(
 fn scenarios(
     instrument: &str,
     view: &TruthView,
-    (breakout, setups): (&Breakout<'_>, &Setups<'_>),
+    (breakout, setups, intraday): (&Breakout<'_>, &Setups<'_>, &Setups<'_>),
     packages: &[Discovering<'_>],
     bars: &BarStore,
     basis: &PriceBasisBook,
@@ -1077,6 +1169,26 @@ fn scenarios(
     plan: &mut DiscoveryPlan,
 ) {
     for record in scan.candidates().open_for_instrument(instrument) {
+        // An intraday setup candidate ends with its session (module doc, "Intraday setups").
+        if DiscoveryRule::is_m15_scope(record.id().structural_scope())
+            && matches!(
+                record.state(),
+                CandidateState::Observing | CandidateState::ScenarioReady
+            )
+            && let Some(package) = packages.iter().find(|package| {
+                package.strategy_id == record.id().strategy_id()
+                    && package.ir.identity.version == record.id().strategy_version()
+                    && package.rule.owns_scope(record.id().structural_scope())
+            })
+            && let Some((why, code)) = intraday_end(record, package, view, setups, bars, at)
+        {
+            plan.closes.push(PlannedClose {
+                candidate: record.id().clone(),
+                why,
+                code,
+            });
+            continue;
+        }
         if record.state() == CandidateState::ScenarioReady {
             // TRADING-PIPELINE §7-3: a ready setup candidate's scenario may need its
             // next revision (the BRK pair after its breakout).
@@ -1085,6 +1197,7 @@ fn scenarios(
                     && package.ir.identity.version == record.id().strategy_version()
                     && package.rule.kind() == DiscoveryKind::Setups
                     && package.rule.owns_scope(record.id().structural_scope())
+                    && !DiscoveryRule::is_m15_scope(record.id().structural_scope())
             }) && let Some((facts, note)) =
                 revise_setup(record, package, view, bars, at, &mut plan.faults)
             {
@@ -1117,7 +1230,13 @@ fn scenarios(
                 &mut plan.faults,
             ),
             DiscoveryKind::Setups => {
-                compose_setup(record, package, view, setups, bars, at, &mut plan.faults)
+                // An intraday scope reads the session's fact (module doc, "Intraday setups").
+                let read = if DiscoveryRule::is_m15_scope(id.structural_scope()) {
+                    intraday
+                } else {
+                    setups
+                };
+                compose_setup(record, package, view, read, bars, at, &mut plan.faults)
             }
             // Composed from the registry (`momentum`), with or without a view.
             DiscoveryKind::IntradayMomentum => continue,
@@ -1258,6 +1377,43 @@ fn compose(
         Ok(scenario) => Step::Attach(scenario.facts),
         Err(refusal) => structure_lost(refusal.code()),
     }
+}
+
+/// How an intraday setup candidate ends (module doc, "Intraday setups"), if it does now: the
+/// daily judgment of the session it was detected in names its pair → `SUPERSEDED_BY_D1`; that
+/// session has ended → `INTRADAY_SETUP_EXPIRED`. `None` while neither (or the calendar cannot
+/// place its session).
+fn intraday_end(
+    record: &CandidateRecord,
+    package: &Discovering<'_>,
+    view: &TruthView,
+    daily: &Setups<'_>,
+    bars: &BarStore,
+    at: Pit4,
+) -> Option<(CandidateTerminalReason, String)> {
+    let pair = package.rule.pair_of_scope(record.id().structural_scope())?;
+    let calendar = bars.calendar(view.market)?;
+    let detected = record.created().occurred_at_ns();
+    let day = local_datetime(detected.saturating_sub(1), market_tz(view.market)).date_naive();
+    let session = session_interval(Timeframe::D1, calendar, day)
+        .ok()
+        .flatten()?;
+    if let Setups::Judged(judged) = daily
+        && judged
+            .get(&pair)
+            .is_some_and(|live| live.detected_at_ns >= session.end_ns)
+    {
+        return Some((
+            CandidateTerminalReason::Superseded,
+            SUPERSEDED_BY_D1.to_owned(),
+        ));
+    }
+    (at.decision_at_ns() >= session.end_ns).then(|| {
+        (
+            CandidateTerminalReason::HorizonExpired,
+            INTRADAY_SETUP_EXPIRED.to_owned(),
+        )
+    })
 }
 
 /// The setup factory's inputs for one `OBSERVING` setup candidate and what the

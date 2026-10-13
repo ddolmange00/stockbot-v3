@@ -946,20 +946,21 @@ fn contract_codes_and_ranks_are_stable() {
             "PENDING_ENTRY",
             "STARTER_ENTRY",
             "ENTRY_NEAR_CANDIDATE",
-            "ON_DEMAND_UI"
+            "ON_DEMAND_UI",
+            "SETUP_WATCH"
         ]
     );
     assert_eq!(
         DemandReason::ALL.map(DemandReason::rank),
-        [1, 2, 3, 4, 5, 6]
+        [1, 2, 3, 4, 5, 6, 7]
     );
     assert_eq!(
         DemandReason::ALL.map(DemandReason::is_trading),
-        [true, true, true, true, true, false]
+        [true, true, true, true, true, false, false]
     );
     assert_eq!(
         DemandReason::ALL.map(DemandReason::is_protective),
-        [true, true, false, false, false, false]
+        [true, true, false, false, false, false, false]
     );
     assert_eq!(
         DemandReason::from_code("ON_DEMAND_UI").expect("known code"),
@@ -1278,9 +1279,10 @@ fn snapshots_carry_their_id_scheme_and_refuse_the_other_one() {
     // The version moved with the field: a v2 snapshot cannot be reinterpreted
     // as a v3 one that merely forgot to say which ids it holds — nor a v3 one,
     // whose ranks 3 and 4 name other reasons since PENDING_ENTRY, as a v4, nor
-    // a v4 one, whose ranks 4 and 5 name other reasons since STARTER_ENTRY.
-    assert_eq!(stock_feed::alloc::SNAPSHOT_VERSION, 5);
-    for old in [2, 3, 4] {
+    // a v4 one, whose ranks 4 and 5 name other reasons since STARTER_ENTRY, nor a v5 one written
+    // before SETUP_WATCH's rank 7 existed.
+    assert_eq!(stock_feed::alloc::SNAPSHOT_VERSION, 6);
+    for old in [2, 3, 4, 5] {
         let mut wire: serde_json::Value = serde_json::from_slice(&raw_bytes).expect("valid json");
         wire["version"] = serde_json::json!(old);
         assert!(matches!(

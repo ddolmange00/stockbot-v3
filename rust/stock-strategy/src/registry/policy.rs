@@ -411,6 +411,21 @@ pub const D1_BREAKOUT_SCOPE: &str = "D1_BREAKOUT";
 /// [`stock_domain::candidate::CandidateId`] part.
 pub const SETUP_SCOPE_PREFIX: &str = "D1_SETUP_";
 
+/// The prefix of an intraday setup candidate's structural scope `M15_SETUP_<SETUP>_<Tn>` (B v1,
+/// lead 46 2026-10-13; [`DiscoveryRule::m15_scope_of`]): the same pair discovered from the
+/// session's `STRUCTURE.SETUPS_M15` — its own identity, so the daily judgment's
+/// `SETUP_NOT_LIVE` (the day before naming no such pair) does not close it.
+pub const M15_SETUP_SCOPE_PREFIX: &str = "M15_SETUP_";
+
+/// The timings judged intraday (`stock-host` `derive.rs` "Intraday setups"): `T2` line cross and
+/// `T4` limit at line — `T3`/`T6` are close definitions, `T5` a daily signal bar, `T1` the next
+/// open.
+pub const M15_SETUP_TIMINGS: [Timing; 2] = [Timing::LineCross, Timing::LimitAtLine];
+
+/// The intraday setups capability (`STRUCTURE.SETUPS_M15`), read by the setup rules'
+/// `M15_SETUP_*` scopes (registered in [`crate::registry::capability`]).
+pub const SETUPS_M15_CAPABILITY: &str = "STRUCTURE.SETUPS_M15";
+
 /// The structural scope of every intraday momentum candidate
 /// ([`DiscoveryRule::IntradayMomentumV1`]): one candidate per instrument at a time, as the
 /// breakout rule's [`D1_BREAKOUT_SCOPE`].
@@ -725,15 +740,38 @@ impl DiscoveryRule {
             .then(|| format!("{SETUP_SCOPE_PREFIX}{setup}_{}", timing.short()))
     }
 
-    /// The pair whose scope `scope` is, among [`Self::pairs`] only. Matched
-    /// against each pair's whole scope, never by splitting the text: a setup
-    /// code may itself hold `_T` (`A4_TIGHT_AFTER_MOVE`).
+    /// The intraday scope of `pair`'s candidates, `M15_SETUP_<SETUP>_<Tn>`, when `pair` is one of
+    /// [`Self::pairs`] with a timing of [`M15_SETUP_TIMINGS`]; `None` otherwise.
+    pub fn m15_scope_of(self, pair: (&str, Timing)) -> Option<String> {
+        let (setup, timing) = pair;
+        (M15_SETUP_TIMINGS.contains(&timing)
+            && self
+                .pairs()
+                .iter()
+                .any(|&(own, own_timing)| own == setup && own_timing == timing))
+        .then(|| format!("{M15_SETUP_SCOPE_PREFIX}{setup}_{}", timing.short()))
+    }
+
+    /// Whether `scope` is an intraday setup scope (`M15_SETUP_…`).
+    pub fn is_m15_scope(scope: &str) -> bool {
+        scope.starts_with(M15_SETUP_SCOPE_PREFIX)
+    }
+
+    /// The pair whose scope `scope` is — a daily one ([`Self::scope_of`]) or an intraday one
+    /// ([`Self::m15_scope_of`]) — among [`Self::pairs`] only. Matched against each pair's whole
+    /// scope, never by splitting the text: a setup code may itself hold `_T`
+    /// (`A4_TIGHT_AFTER_MOVE`).
     pub fn pair_of_scope(self, scope: &str) -> Option<(&'static str, Timing)> {
-        let rest = scope.strip_prefix(SETUP_SCOPE_PREFIX)?;
+        let (rest, intraday) = match scope.strip_prefix(SETUP_SCOPE_PREFIX) {
+            Some(rest) => (rest, false),
+            None => (scope.strip_prefix(M15_SETUP_SCOPE_PREFIX)?, true),
+        };
         self.pairs().iter().copied().find(|&(setup, timing)| {
-            rest.strip_prefix(setup)
-                .and_then(|tail| tail.strip_prefix('_'))
-                .is_some_and(|tail| tail == timing.short())
+            (!intraday || M15_SETUP_TIMINGS.contains(&timing))
+                && rest
+                    .strip_prefix(setup)
+                    .and_then(|tail| tail.strip_prefix('_'))
+                    .is_some_and(|tail| tail == timing.short())
         })
     }
 

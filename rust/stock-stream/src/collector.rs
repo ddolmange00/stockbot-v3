@@ -2486,10 +2486,12 @@ pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec
             .iter()
             .filter(|demand| demand.instrument_id.as_str() == ticker)
             .all(|demand| {
-                demand.reason == DemandReason::OnDemandUi
-                    || (demand.reason == DemandReason::EntryNearCandidate
-                        && crate::hot_demand::urgency_tier(demand.urgency)
-                            == Some(crate::hot_demand::PRIORITY_OBSERVING))
+                matches!(
+                    demand.reason,
+                    DemandReason::OnDemandUi | DemandReason::SetupWatch
+                ) || (demand.reason == DemandReason::EntryNearCandidate
+                    && crate::hot_demand::urgency_tier(demand.urgency)
+                        == Some(crate::hot_demand::PRIORITY_OBSERVING))
             });
         targets.push(TapeTarget {
             instrument_id: ticker.to_string(),
