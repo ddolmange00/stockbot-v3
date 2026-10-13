@@ -7586,6 +7586,7 @@ impl Runner {
             disclosure: disclosure::entry_gate(
                 self.derivation.as_ref().map(Derivation::acc_inputs),
                 &self.polled_of(market, instrument, now_ns),
+                &self.receipts_of(market, instrument, now_ns),
                 self.composition.boot.calendar(market),
                 market,
                 instrument,
@@ -8696,7 +8697,23 @@ impl Runner {
         if disclosure::applies(market) {
             self.lake_inputs.polled_filings(instrument, now_ns)
         } else {
+            // The US: the SEC 8-Ks, read by the same rules (owner D5, `disclosure.rs` "Markets").
+            self.lake_inputs.sec_filings(instrument, now_ns)
+        }
+    }
+
+    /// The SEC fetch receipts of `instrument` (US, SB-54) — what the A11 window's "clear" needs
+    /// in the US; none in KR.
+    fn receipts_of(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Vec<super::runner_inputs::SecReceipt> {
+        if disclosure::applies(market) {
             Vec::new()
+        } else {
+            self.lake_inputs.sec_receipts(instrument, now_ns)
         }
     }
 
@@ -11013,11 +11030,7 @@ impl Runner {
             open.insert(lot.position_id().to_owned());
             let market = lot.account().market();
             let instrument = lot.state().instrument_id().as_str();
-            let polled = if disclosure::applies(market) {
-                self.lake_inputs.polled_filings(instrument, now_ns)
-            } else {
-                Vec::new()
-            };
+            let polled = self.polled_of(market, instrument, now_ns);
             let Some((source, hit)) = self.disclosure_exits.exit_trigger(
                 lot.position_id(),
                 book,
@@ -11591,6 +11604,7 @@ impl Runner {
                 match disclosure::entry_gate(
                     acc_inputs,
                     &polled,
+                    &self.receipts_of(market, &instrument, now_ns),
                     self.composition.boot.calendar(market),
                     market,
                     &instrument,

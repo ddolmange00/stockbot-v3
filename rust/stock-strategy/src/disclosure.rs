@@ -69,6 +69,19 @@
 //! at the first decision of the next session at the earliest — unless the
 //! filing was also polled (below).
 //!
+//! # SEC Form 8-K — the same rules in the US (owner D5, 2026-10-14: "미장도 똑같은 깊이로")
+//!
+//! A US filing's title is its form and items (`8-K:1.03,9.01`, the SEC events' spelling).
+//! [`classify`] reads the 8-K items of [`SEC_8K_ITEMS`] as the KR category of the same event —
+//! the item titles are the SEC's Form 8-K (sec.gov/files/form8-k.pdf, SEC 873 (02-25), read
+//! 2026-10-14) — so the A11 block, the ⑤ exit, the freeze and the catalyst read 8-Ks with the
+//! one table. Several items: the most negative (as the KR primary). An 8-K with none of them is
+//! neutral; another form (10-K, 10-Q, 4) is read as a KR title would be (nothing matches).
+//! Not mapped, no 8-K item states them: 횡령·배임 (a press release or Item 8.01 at most) and
+//! 거래정지 (an exchange halt is no filing). Item 3.01 also covers a voluntary transfer of the
+//! listing — the item number cannot tell it apart, so it reads as the delisting it usually is
+//! `[U]`.
+//!
 //! # Polled filings — the same session ([`entry_gate_polled`], [`exit_trigger_polled`], [`freeze_trigger_polled`])
 //!
 //! `STRATEGY.md` §7-1 ⑤ "폴 300초" and §9 "DART 공시 화이트리스트(… HOT 보유
@@ -177,6 +190,61 @@ pub const CATEGORIES: [(&str, i16, &[&str]); 15] = [
     ("free_share", 10, &["무상증자"]),
 ];
 
+/// SEC Form 8-K items read as KR categories (module doc, "SEC Form 8-K") `[U]`: `(item,
+/// category, the matched keyword shown)`. Severities are the categories' ([`CATEGORIES`]).
+///
+/// | item | SEC title | KR category |
+/// |---|---|---|
+/// | 4.02 | Non-Reliance on Previously Issued Financial Statements or a Related Audit Report or Completed Interim Review | `audit_rejection` (감사의견 거절·부적정) |
+/// | 1.03 | Bankruptcy or Receivership | `bankruptcy` (부도·회생) |
+/// | 3.01 | Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard; Transfer of Listing | `delisting` (상장폐지·관리종목지정) |
+/// | 3.03 | Material Modification to Rights of Security Holders | `capital_reduction` (감자·주식병합 — a reverse split is filed here) |
+/// | 3.02 | Unregistered Sales of Equity Securities | `rights_issue` (유상증자 — dilution) |
+/// | 1.01 | Entry into a Material Definitive Agreement | `major_contract` (단일판매·공급계약) |
+pub const SEC_8K_ITEMS: [(&str, &str, &str); 6] = [
+    ("4.02", "audit_rejection", "8-K Item 4.02"),
+    ("1.03", "bankruptcy", "8-K Item 1.03"),
+    ("3.01", "delisting", "8-K Item 3.01"),
+    ("3.03", "capital_reduction", "8-K Item 3.03"),
+    ("3.02", "rights_issue", "8-K Item 3.02"),
+    ("1.01", "major_contract", "8-K Item 1.01"),
+];
+
+/// The [`Classification`] of an SEC 8-K form-items text (`8-K:1.03,9.01`, `8-K/A:4.02`), or
+/// `None` when `text` is no 8-K (module doc, "SEC Form 8-K").
+pub fn classify_8k(text: &str) -> Option<Classification> {
+    let (form, items) = text.split_once(':').unwrap_or((text, ""));
+    if !matches!(form.trim(), "8-K" | "8-K/A") {
+        return None;
+    }
+    let severity_of = |category: &str| {
+        CATEGORIES
+            .iter()
+            .find(|(name, _, _)| *name == category)
+            .map_or(0, |(_, severity, _)| *severity)
+    };
+    let primary = items
+        .split(',')
+        .map(str::trim)
+        .filter_map(|item| SEC_8K_ITEMS.iter().find(|(number, _, _)| *number == item))
+        .map(|(_, category, keyword)| (*category, severity_of(category), *keyword))
+        .min_by_key(|(_, severity, _)| *severity);
+    Some(match primary {
+        Some((category, severity, matched_keyword)) => Classification {
+            category,
+            severity,
+            matched_keyword,
+            reversed: false,
+        },
+        None => Classification {
+            category: NEUTRAL,
+            severity: 0,
+            matched_keyword: "",
+            reversed: false,
+        },
+    })
+}
+
 /// `_REVERSAL_TERMS`: neutralise a reversible negative title.
 pub const REVERSAL_TERMS: [&str; 5] = ["해제", "해소", "철회", "취소", "거래재개"];
 /// `_POSITIVE_REVERSAL_TERMS`: neutralise a positive title.
@@ -244,6 +312,9 @@ impl Classification {
 /// `classify_disclosure(title)` (module doc).
 pub fn classify(title: &str) -> Classification {
     let text = title.trim();
+    if let Some(classification) = classify_8k(text) {
+        return classification;
+    }
     let mut primary: Option<(&'static str, i16, &'static str)> = None;
     if !text.is_empty() {
         for (category, severity, keywords) in CATEGORIES {
