@@ -198,6 +198,11 @@ pub const CANDIDATE_TAG_DDL: &str = include_str!("../migrations/candidate_tags.s
 /// it set for a session — a snapshot the Shadow runner's display pass
 /// replaces and no decision reads (the desk-vs-runner audit, 2026-10-04 §A).
 pub const RUNNER_FACTS_DDL: &str = include_str!("../migrations/runner_facts.sql");
+/// The runner's published confluence bands (`migrations/runner_structure_confluence.sql`,
+/// generation 23, SB-55): each instrument's latest `STRUCTURE.CONFLUENCE` fact with the bands
+/// the runner's scenario factory reads, for the desk's pattern scenario.
+pub const RUNNER_CONFLUENCE_DDL: &str =
+    include_str!("../migrations/runner_structure_confluence.sql");
 
 /// The research attempts (`migrations/research_attempt.sql`, generation 18):
 /// each execution of a registered trial, its `RUNNING` start committed before
@@ -252,6 +257,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/manage_hold_record.sql"),
     include_str!("../migrations/runtime_nav_point.sql"),
     include_str!("../migrations/runtime_lot_actions.sql"),
+    include_str!("../migrations/runner_structure_confluence.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -361,7 +367,10 @@ pub const RUNTIME_DDL: &str = concat!(
 /// (`migrate::RUNTIME_CANDIDATE_LOT_CLOSED_21_TO_22`). A generation-21 build
 /// refuses the file afterwards, so a binary rollback across it needs the
 /// pre-migration copy of `runtime.sqlite`.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 22;
+/// Generation 23 adds [`RUNNER_CONFLUENCE_DDL`] (`runner_structure_confluence`, SB-55 — the
+/// runner's confluence bands for the desk's pattern scenario): additive, empty at migration (the
+/// next display pass publishes the set), read by no decision — no existing table changes.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 23;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(

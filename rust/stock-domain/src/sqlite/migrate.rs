@@ -932,6 +932,13 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
             super::CANDIDATE_SUPERSESSION_DDL,
         ],
     },
+    // Additive: the confluence set starts empty — the runner's next display pass publishes it
+    // (SB-55).
+    Migration {
+        from: 22,
+        to: 23,
+        steps: &[super::RUNNER_CONFLUENCE_DDL],
+    },
 ];
 
 /// `execution.sqlite` generation 1 → 8.

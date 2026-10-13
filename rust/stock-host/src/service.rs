@@ -936,8 +936,11 @@ impl HostService {
         sections: &[&crate::composition::runner_facts::SectionPublication],
         zones: Option<&[stock_strategy::runner_facts::RunnerZoneDoc]>,
         floors: Option<&[stock_strategy::runner_facts::RunnerSessionFloorDoc]>,
+        confluences: Option<&[stock_strategy::runner_facts::RunnerConfluenceDoc]>,
     ) -> Result<()> {
-        let result = self.durable.publish_runner_facts(sections, zones, floors);
+        let result = self
+            .durable
+            .publish_runner_facts(sections, zones, floors, confluences);
         self.storage_result(result)
     }
 

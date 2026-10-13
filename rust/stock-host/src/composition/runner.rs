@@ -5231,6 +5231,7 @@ impl Runner {
             }
         }
         let zones = CapabilityId(super::derive::ZONES.to_owned());
+        let confluence = CapabilityId(super::derive::CONFLUENCE.to_owned());
         let benchmark = |id: &str| self.derivation.as_ref().is_some_and(|d| d.is_benchmark(id));
         for (instrument, market) in &self.markets {
             if benchmark(instrument) {
@@ -5244,6 +5245,18 @@ impl Runner {
                         .and_then(|fact| zone_doc(fact, now_ns))
                     {
                         pass.zones.push(doc);
+                    }
+                    // The bands the runner's factory reads (generation 23, SB-55): the desk's
+                    // pattern scenario draws on them.
+                    if let Some(fact) = view.facts.get(&confluence) {
+                        let quality = view
+                            .capabilities
+                            .get(&confluence)
+                            .map_or(stock_domain::quality::Quality::Missing, |state| {
+                                state.quality
+                            });
+                        pass.confluences
+                            .push(super::runner_facts::confluence_doc(fact, quality, now_ns));
                     }
                 }
                 Err(error) => pass

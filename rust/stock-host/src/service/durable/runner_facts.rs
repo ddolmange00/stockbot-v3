@@ -38,7 +38,8 @@ const fn floor_status_code(status: FloorStatus) -> &'static str {
 
 impl DurableExecution {
     /// Replaces each given market's section with its members, the zone set
-    /// when given, and the session floors when given, in one transaction — a
+    /// when given, the session floors when given, and the confluence set when
+    /// given (generation 23, SB-55), in one transaction — a
     /// reader sees one publication or the other, never a mix. A document or
     /// row that does not validate is refused before the transaction.
     ///
@@ -52,6 +53,7 @@ impl DurableExecution {
         sections: &[&SectionPublication],
         zones: Option<&[RunnerZoneDoc]>,
         floors: Option<&[RunnerSessionFloorDoc]>,
+        confluences: Option<&[stock_strategy::runner_facts::RunnerConfluenceDoc]>,
     ) -> Result<()> {
         self.runtime_seam()?;
         let mut prepared = Vec::with_capacity(sections.len());
@@ -87,6 +89,16 @@ impl DurableExecution {
             floor_rows.push((floor, (sample, skipped), text));
         }
         let replace_floors = floors.is_some();
+        let mut confluence_rows = Vec::new();
+        for confluence in confluences.unwrap_or_default() {
+            confluence.validate().map_err(HostError::Contract)?;
+            let bands = i64::try_from(confluence.bands.len())
+                .map_err(|e| invalid("runner_structure_confluence.bands", e))?;
+            let text = serde_json::to_string(confluence)
+                .map_err(|e| invalid("runner_structure_confluence.confluence_json", e))?;
+            confluence_rows.push((confluence, bands, text));
+        }
+        let replace_confluences = confluences.is_some();
         Ok(self.writer.write_transaction(|tx| {
             for (section, text) in &prepared {
                 let doc = &section.doc;
@@ -143,6 +155,27 @@ impl DurableExecution {
                         zone.available_at_ns,
                         zone.published_at_ns,
                         i64::from(zone.zone.is_some()),
+                        text,
+                    ])?;
+                }
+            }
+            if replace_confluences {
+                tx.execute("DELETE FROM runner_structure_confluence", [])?;
+                let mut insert = tx.prepare_cached(
+                    "INSERT INTO runner_structure_confluence
+                       (instrument_id, market, occurred_at_ns, available_at_ns, published_at_ns,
+                        quality, bands, confluence_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )?;
+                for (confluence, bands, text) in &confluence_rows {
+                    insert.execute(params![
+                        confluence.instrument_id,
+                        confluence.market,
+                        confluence.occurred_at_ns,
+                        confluence.available_at_ns,
+                        confluence.published_at_ns,
+                        confluence.quality,
+                        bands,
                         text,
                     ])?;
                 }

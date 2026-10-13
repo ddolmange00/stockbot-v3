@@ -1009,7 +1009,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (18, 19),
             (19, 20),
             (20, 21),
-            (21, sqlite::RUNTIME_SCHEMA_VERSION)
+            (21, 22),
+            (22, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1573,6 +1574,40 @@ fn runtime_generation_15_to_16_lets_the_heartbeat_say_paper_and_carries_its_row(
     assert_eq!(
         columns(&conn, "runtime_heartbeat"),
         columns(&fresh_conn, "runtime_heartbeat")
+    );
+}
+
+/// Generation 22 → 23 adds the runner's published confluence bands (SB-55) and nothing else:
+/// the table starts empty — the runner's next display pass publishes the set — and every older
+/// row comes across unchanged.
+#[test]
+fn runtime_generation_22_to_23_adds_the_runner_confluence_empty() {
+    let scratch = Scratch::new("runtime-22-to-23");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 22).expect("reach generation 22");
+    let present = |conn: &Connection| -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'runner_structure_confluence'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("master")
+    };
+    assert_eq!(present(&conn), 0, "generation 22 has no confluence table");
+    let positions = dump(&conn, "open_positions");
+    assert!(!positions.is_empty());
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 22, 23).expect("generation 22 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (22, 23, 1));
+    assert_eq!(user_version(scratch.path()), 23);
+    assert_eq!(present(&conn), 1);
+    assert!(dump(&conn, "runner_structure_confluence").is_empty());
+    assert_eq!(
+        dump(&conn, "open_positions"),
+        positions,
+        "the positions are carried"
     );
 }
 
@@ -2457,13 +2492,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (18, 19),
             (19, 20),
             (20, 21),
-            (21, sqlite::RUNTIME_SCHEMA_VERSION)
+            (21, 22),
+            (22, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 17],
+        vec![5; 18],
         "nothing is published until the whole path commits"
     );
 

@@ -1233,7 +1233,8 @@ fn retention_upgrade_preserves_pending_evidence_and_uses_a_bounded_seek() {
         let (previous, version) = match writer {
             WriterId::StockRuntime => (
                 sqlite::RUNTIME_DDL
-                    .strip_suffix(sqlite::LOT_ACTIONS_DDL)
+                    .strip_suffix(sqlite::RUNNER_CONFLUENCE_DDL)
+                    .and_then(|ddl| ddl.strip_suffix(sqlite::LOT_ACTIONS_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::NAV_POINT_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::MANAGE_HOLD_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::RESEARCH_ATTEMPT_DDL))
@@ -1332,7 +1333,8 @@ fn receipt_retention_upgrade_keeps_every_receipt_and_uses_a_bounded_seek() {
         let (previous, version) = match writer {
             WriterId::StockRuntime => (
                 sqlite::RUNTIME_DDL
-                    .strip_suffix(sqlite::LOT_ACTIONS_DDL)
+                    .strip_suffix(sqlite::RUNNER_CONFLUENCE_DDL)
+                    .and_then(|ddl| ddl.strip_suffix(sqlite::LOT_ACTIONS_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::NAV_POINT_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::MANAGE_HOLD_DDL))
                     .and_then(|ddl| ddl.strip_suffix(sqlite::RESEARCH_ATTEMPT_DDL))

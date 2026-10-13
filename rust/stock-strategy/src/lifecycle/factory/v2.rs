@@ -77,6 +77,16 @@ impl BandState {
             _ => return None,
         })
     }
+
+    /// The fact's code ([`BandState::parse`]'s inverse).
+    pub const fn code(self) -> &'static str {
+        match self {
+            BandState::Untested => "UNTESTED",
+            BandState::Tested => "TESTED",
+            BandState::Broken => "BROKEN",
+            BandState::Flipped => "FLIPPED",
+        }
+    }
 }
 
 /// One support band of `STRUCTURE.CONFLUENCE` (`sup<k>_*`, af 221b3f23).

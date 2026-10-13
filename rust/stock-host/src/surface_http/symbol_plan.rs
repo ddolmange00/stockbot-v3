@@ -4626,12 +4626,33 @@ pub fn read(
                     ),
                 ]
             };
+            // The runner's bands of the instrument (SB-55, generation 23).
+            let levels: Result<Option<stock_strategy::runner_facts::RunnerConfluenceDoc>, String> =
+                match inputs.config.state_dirs.first() {
+                    None => Err("러너 배포(--runtime-state) 미지정".to_owned()),
+                    Some(dir) => {
+                        let (file, conn) = runtime_db::open_checked(
+                            dir,
+                            runtime_db::RUNTIME_DB,
+                            RUNTIME_SCHEMA_VERSION,
+                        );
+                        match conn {
+                            None => Err(file.reason.unwrap_or_else(|| {
+                                format!("{} 을 열 수 없음", runtime_db::RUNTIME_DB)
+                            })),
+                            Some(conn) => runtime_db::runner_confluence(&conn, instrument)
+                                .map_err(|error| error.to_string())
+                                .and_then(|read| read),
+                        }
+                    }
+                };
             super::desk_pattern::desk_patterns(
                 scan.as_ref(),
                 newer,
                 market,
                 instrument,
                 &packages,
+                levels.as_ref().map(Option::as_ref).map_err(String::as_str),
                 history.calendar.as_ref(),
                 now_ns,
             )

@@ -1096,6 +1096,8 @@ pub struct DisplayPublisher {
     /// The zone facts last published, by identity: the set is written again
     /// only when it changes.
     zones_shown: Option<Vec<(String, i64, u32, i64)>>,
+    /// The confluence set last published (generation 23, SB-55), by each fact's identity.
+    confluences_shown: Option<Vec<(String, i64, u32, i64, String)>>,
     /// The session floors last published, by identity
     /// ([`floor_identity`](super::runner_facts::floor_identity)): the set is
     /// written again only when it changes.
@@ -1121,6 +1123,7 @@ impl DisplayPublisher {
             facts_at: None,
             sections_shown: BTreeMap::new(),
             zones_shown: None,
+            confluences_shown: None,
             floors_shown: None,
             faults: BTreeMap::new(),
         }
@@ -1314,18 +1317,25 @@ impl DisplayPublisher {
                 .map(super::runner_facts::zone_identity)
                 .collect();
             let zones_changed = self.zones_shown.as_ref() != Some(&zone_ids);
+            let confluence_ids: Vec<(String, i64, u32, i64, String)> = pass
+                .confluences
+                .iter()
+                .map(super::runner_facts::confluence_identity)
+                .collect();
+            let confluences_changed = self.confluences_shown.as_ref() != Some(&confluence_ids);
             let floor_ids: Vec<_> = pass
                 .floors
                 .iter()
                 .map(super::runner_facts::floor_identity)
                 .collect();
             let floors_changed = self.floors_shown.as_ref() != Some(&floor_ids);
-            if !sections.is_empty() || zones_changed || floors_changed {
+            if !sections.is_empty() || zones_changed || floors_changed || confluences_changed {
                 let outcome = host
                     .publish_runner_facts(
                         &sections,
                         zones_changed.then_some(pass.zones.as_slice()),
                         floors_changed.then_some(pass.floors.as_slice()),
+                        confluences_changed.then_some(pass.confluences.as_slice()),
                     )
                     .map(|()| {
                         Some(
@@ -1343,6 +1353,8 @@ impl DisplayPublisher {
                                     .collect::<Vec<_>>(),
                                 "zones": zones_changed.then_some(pass.zones.len()),
                                 "floors": floors_changed.then_some(pass.floors.len()),
+                                "confluences": confluences_changed
+                                    .then_some(pass.confluences.len()),
                                 "refusals": pass.refusals.len(),
                                 "first_refusal": pass.refusals.first(),
                             })
@@ -1359,6 +1371,9 @@ impl DisplayPublisher {
                     }
                     if floors_changed {
                         self.floors_shown = Some(floor_ids);
+                    }
+                    if confluences_changed {
+                        self.confluences_shown = Some(confluence_ids);
                     }
                 }
             }

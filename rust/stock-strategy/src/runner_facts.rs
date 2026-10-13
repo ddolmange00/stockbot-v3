@@ -52,6 +52,10 @@ pub const RUNNER_SECTOR_RS_SCHEMA: &str = "runner_sector_rs.v1";
 pub const RUNNER_STRUCTURE_ZONE_SCHEMA: &str = "runner_structure_zone.v1";
 /// Document schema of a `runner_session_floor` row.
 pub const RUNNER_SESSION_FLOOR_SCHEMA: &str = "runner_session_floor.v1";
+/// Document schema of a `runner_structure_confluence` row (generation 23, SB-55).
+pub const RUNNER_STRUCTURE_CONFLUENCE_SCHEMA: &str = "runner_structure_confluence.v1";
+/// The capability a confluence row is the fact of.
+pub const CONFLUENCE_CAPABILITY: &str = "STRUCTURE.CONFLUENCE";
 /// The capability a zone row is the fact of.
 pub const ZONES_CAPABILITY: &str = "STRUCTURE.ZONES";
 /// Why a member whose sector the section dropped (fewer members than
@@ -701,5 +705,218 @@ impl RunnerSessionFloorDoc {
             (Some(first), Some(last)) if first <= last && self.sample_sessions > 0 => Ok(()),
             _ => Err("runner_session_floor: a set floor names the sessions it read"),
         }
+    }
+}
+
+/// One support band of a published `STRUCTURE.CONFLUENCE` fact, as the runner's V2 factory reads
+/// it (`stock-host` `discovery::confluence_bands`, the `sup<k>_*` keys).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfluenceBand {
+    /// `k` of `sup<k>_*` (1 = nearest under the anchor).
+    pub k: u8,
+    /// The band's lower edge.
+    pub lo: Fixed,
+    /// The band's upper edge.
+    pub hi: Fixed,
+    /// `sup<k>_strength`, raw at scale 3.
+    pub strength: i64,
+    /// `sup<k>_evidence_n`.
+    pub evidence_n: u32,
+    /// `sup<k>_state` (`UNTESTED`, `TESTED`, `BROKEN`, `FLIPPED`).
+    pub state: String,
+    /// `sup<k>_tfs`.
+    pub tfs: String,
+}
+
+/// One `runtime.sqlite` `runner_structure_confluence.confluence_json` document (generation 23,
+/// SB-55): an instrument's latest `STRUCTURE.CONFLUENCE` fact with the support bands the runner's
+/// factory reads from it, so the desk's pattern scenario draws on the runner's own levels.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerConfluenceDoc {
+    /// [`RUNNER_STRUCTURE_CONFLUENCE_SCHEMA`].
+    pub schema: String,
+    /// [`CONFLUENCE_CAPABILITY`].
+    pub capability: String,
+    /// The instrument.
+    pub instrument_id: String,
+    /// `KR` or `US`.
+    pub market: String,
+    /// The derived route the fact came in on.
+    pub route: String,
+    /// The fact's provider.
+    pub provider: String,
+    /// The anchoring bar's end.
+    pub occurred_at_ns: i64,
+    /// When the fact became knowable.
+    pub available_at_ns: i64,
+    /// When the runner received it.
+    pub ingested_at_ns: i64,
+    /// Its correction revision.
+    pub revision: u32,
+    /// Its quality: the runner's factory reads a `HEALTHY` fact only.
+    pub quality: String,
+    /// `conf_anchor`, when the fact states it.
+    pub anchor: Option<Fixed>,
+    /// The support bands under the anchor, nearest first (empty = the fact found none).
+    pub bands: Vec<ConfluenceBand>,
+    /// The bands the runner could not read, and why (`CONFLUENCE_UNREADABLE` faults).
+    pub unreadable: Vec<String>,
+    /// When the runner published it.
+    pub published_at_ns: i64,
+}
+
+impl RunnerConfluenceDoc {
+    /// The document's own consistency: its schema and capability, its clocks in order, its
+    /// bands not inverted and in `k` order.
+    ///
+    /// # Errors
+    ///
+    /// The first rule the document breaks.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.schema != RUNNER_STRUCTURE_CONFLUENCE_SCHEMA
+            || self.capability != CONFLUENCE_CAPABILITY
+        {
+            return Err(
+                "runner_structure_confluence: a runner_structure_confluence.v1 document of                  STRUCTURE.CONFLUENCE",
+            );
+        }
+        if self.instrument_id.is_empty() || !matches!(self.market.as_str(), "KR" | "US") {
+            return Err("runner_structure_confluence: an instrument of KR or US");
+        }
+        if self.occurred_at_ns < 0
+            || self.available_at_ns < self.occurred_at_ns
+            || self.ingested_at_ns < self.available_at_ns
+            || self.published_at_ns < self.ingested_at_ns
+        {
+            return Err(
+                "runner_structure_confluence: occurred <= available <= ingested <= published",
+            );
+        }
+        let mut last_k = 0;
+        for band in &self.bands {
+            if band.k <= last_k {
+                return Err("runner_structure_confluence: bands in increasing k");
+            }
+            last_k = band.k;
+            let scale = band.lo.scale().max(band.hi.scale());
+            let (Ok(lo), Ok(hi)) = (band.lo.normalize_to(scale), band.hi.normalize_to(scale))
+            else {
+                return Err("runner_structure_confluence: a band's edges share a grid");
+            };
+            if lo.raw() > hi.raw() {
+                return Err(
+                    "runner_structure_confluence: a band's lower edge is not above its upper",
+                );
+            }
+            if crate::lifecycle::BandState::parse(&band.state).is_none() {
+                return Err("runner_structure_confluence: a band state of the level engine");
+            }
+        }
+        Ok(())
+    }
+
+    /// The factory's level input, as the runner read the fact: its bands, or
+    /// [`LevelInput::Absent`](crate::lifecycle::LevelInput) when the fact is not `HEALTHY` (the
+    /// runner's discovery reads a healthy fact only).
+    pub fn level_input(&self) -> crate::lifecycle::LevelInput {
+        if self.quality != "HEALTHY" {
+            return crate::lifecycle::LevelInput::Absent;
+        }
+        crate::lifecycle::LevelInput::Bands(
+            self.bands
+                .iter()
+                .filter_map(|band| {
+                    Some(crate::lifecycle::LevelBand {
+                        k: band.k,
+                        lo: band.lo,
+                        hi: band.hi,
+                        strength: band.strength,
+                        evidence_n: band.evidence_n,
+                        state: crate::lifecycle::BandState::parse(&band.state)?,
+                        tfs: band.tfs.clone(),
+                    })
+                })
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod confluence_tests {
+    use super::*;
+
+    fn doc(quality: &str) -> RunnerConfluenceDoc {
+        let price = |raw: i64| Fixed::new(raw, 0).expect("price");
+        RunnerConfluenceDoc {
+            schema: RUNNER_STRUCTURE_CONFLUENCE_SCHEMA.to_owned(),
+            capability: CONFLUENCE_CAPABILITY.to_owned(),
+            instrument_id: "005930".to_owned(),
+            market: "KR".to_owned(),
+            route: "derived".to_owned(),
+            provider: "HOST".to_owned(),
+            occurred_at_ns: 10,
+            available_at_ns: 10,
+            ingested_at_ns: 11,
+            revision: 0,
+            quality: quality.to_owned(),
+            anchor: Some(price(10_000)),
+            bands: vec![
+                ConfluenceBand {
+                    k: 1,
+                    lo: price(9_800),
+                    hi: price(9_900),
+                    strength: 1_250,
+                    evidence_n: 3,
+                    state: "TESTED".to_owned(),
+                    tfs: "D1+H1".to_owned(),
+                },
+                ConfluenceBand {
+                    k: 2,
+                    lo: price(9_400),
+                    hi: price(9_500),
+                    strength: 800,
+                    evidence_n: 2,
+                    state: "UNTESTED".to_owned(),
+                    tfs: "W1".to_owned(),
+                },
+            ],
+            unreadable: Vec::new(),
+            published_at_ns: 12,
+        }
+    }
+
+    /// SB-55: the published bands read back as the runner's factory reads them — a healthy
+    /// fact's bands in order, anything else no fact — and the document checks its own shape.
+    #[test]
+    fn a_published_confluence_reads_back_as_the_factory_input() {
+        let healthy = doc("HEALTHY");
+        assert_eq!(healthy.validate(), Ok(()));
+        let crate::lifecycle::LevelInput::Bands(bands) = healthy.level_input() else {
+            panic!("a healthy fact gives bands");
+        };
+        assert_eq!(bands.iter().map(|band| band.k).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(bands[0].state, crate::lifecycle::BandState::Tested);
+        assert_eq!(bands[0].strength, 1_250);
+        assert_eq!(
+            doc("STALE").level_input(),
+            crate::lifecycle::LevelInput::Absent
+        );
+        let text = serde_json::to_string(&healthy).expect("json");
+        assert_eq!(
+            serde_json::from_str::<RunnerConfluenceDoc>(&text).expect("parse"),
+            healthy
+        );
+
+        let mut inverted = doc("HEALTHY");
+        inverted.bands[0].lo = Fixed::new(9_950, 0).expect("price");
+        assert!(inverted.validate().is_err());
+        let mut out_of_order = doc("HEALTHY");
+        out_of_order.bands.reverse();
+        assert!(out_of_order.validate().is_err());
+        let mut unknown_state = doc("HEALTHY");
+        unknown_state.bands[1].state = "HOLDING".to_owned();
+        assert!(unknown_state.validate().is_err());
     }
 }
