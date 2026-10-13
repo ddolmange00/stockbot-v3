@@ -993,8 +993,9 @@ impl ViWriter {
 pub struct ViView {
     /// Instruments the last sweep was asked for.
     pub targets: usize,
-    /// Of them, the head every sweep polls, and the tail past it (module doc).
+    /// Of them, the head every sweep polls (module doc).
     pub head: usize,
+    /// The tail past the head (module doc).
     pub tail: usize,
     /// Calls the last sweep asked.
     pub polled: usize,

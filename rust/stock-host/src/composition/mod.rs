@@ -25,6 +25,7 @@ pub mod lake_daily;
 pub mod lake_intraday;
 pub mod lake_tail;
 pub mod lane_cause;
+pub mod latency;
 pub mod liquidity_floor;
 pub mod manage;
 pub mod nav_history;

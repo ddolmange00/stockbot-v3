@@ -109,12 +109,18 @@ pub const PREVIEW_REFRESH_NS: i64 = 10 * 60 * 1_000_000_000;
 const PREVIEW_PASS: &str = "PASS";
 
 /// The kinds a row may state (module doc).
-pub const KINDS: [&str; 21] = [
+pub const KINDS: [&str; 23] = [
     "UNIVERSE_EXCLUDED",
     // Lead 46 2026-10-13: a KR or US discovery the §2 gate admitted — code
     // `TURNOVER_MEAN_N`, detail `TURNOVER_MEAN_N:<n>` (the sessions its traded
     // value was the mean of; under 20 = a new listing).
     "UNIVERSE_ADMITTED",
+    // Lead 46 2026-10-13 (HOT proximity A-1 7, `composition/latency.rs`): a candidate
+    // judged on an M1 more than a bar and a minute old — code = the lag bucket, detail = the
+    // lag, the bar and where its minute waits (`lane_cause`).
+    "JUDGE_LAG",
+    // An entry committed this tick, its three instants (`latency.rs` `EntryLatency`).
+    "ENTRY_LATENCY",
     "ADD_BLOCK",
     "ESCALATION",
     "FOCUS",
@@ -283,6 +289,36 @@ pub fn rows_of(report: &TickReport, places: &dyn Places) -> Vec<Observation> {
             places.market_of(&item.instrument),
             Some(item.session),
         ));
+    }
+    for item in &report.judge_lags {
+        let mut obs = row("JUDGE_LAG");
+        obs.instrument = Some(item.instrument.clone());
+        obs.subject = Some(item.strategy.clone());
+        obs.code = Some(
+            match item.lag_ms {
+                ..=180_000 => "LAG_UNDER_3M",
+                ..=900_000 => "LAG_3M_15M",
+                _ => "LAG_OVER_15M",
+            }
+            .to_owned(),
+        );
+        obs.detail = Some(format!(
+            "candidate={} lag_ms={} last_bar_end_ns={} lane_cause {}",
+            item.candidate,
+            item.lag_ms,
+            item.last_bar_end_ns
+                .map_or_else(|| "NO_M1_TODAY".to_owned(), |end| end.to_string()),
+            item.cause
+        ));
+        out.push(placed(obs, places.market_of(&item.instrument), None));
+    }
+    for item in &report.entry_latencies {
+        let mut obs = row("ENTRY_LATENCY");
+        obs.instrument = Some(item.instrument.clone());
+        obs.subject = Some(item.candidate.clone());
+        obs.code = Some(item.fact_tf.unwrap_or("NO_INTRADAY_BAR").to_owned());
+        obs.detail = Some(item.detail());
+        out.push(placed(obs, places.market_of(&item.instrument), None));
     }
     for item in &report.universe_excluded {
         let mut obs = row("UNIVERSE_EXCLUDED");

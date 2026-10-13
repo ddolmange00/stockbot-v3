@@ -994,8 +994,9 @@ pub struct TapeView {
     pub errors: Vec<String>,
     /// Live lanes polled in the last regular cycle's head window.
     pub head: usize,
-    /// Live lanes past it (the tail), and how many of them its window polled.
+    /// Live lanes past it (the tail).
     pub tail: usize,
+    /// Of the tail, how many its window polled.
     pub tail_polled: usize,
     /// Every target's place in the last cycle and the age of its tape (HOT proximity A-1 7).
     pub lanes: Vec<LaneMark>,

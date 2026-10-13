@@ -1467,6 +1467,10 @@ pub struct TickReport {
     /// `detail` `TURNOVER_MEAN_N:<n>`; lead 46 2026-10-13 — a new listing is
     /// judged on fewer than 20; observation `UNIVERSE_ADMITTED`).
     pub universe_admitted: Vec<UniverseExclusion>,
+    /// The late judgments this tick found (`latency.rs`, observation `JUDGE_LAG`).
+    pub judge_lags: Vec<super::latency::JudgeLag>,
+    /// The committed entries' three instants (`latency.rs`, observation `ENTRY_LATENCY`).
+    pub entry_latencies: Vec<super::latency::EntryLatency>,
     /// The KR sessions' X-1 floor readings computed since the last report
     /// (`regular_sessions.rs`): one per session, its basis and what it read,
     /// or why it is not ready.
@@ -1564,6 +1568,8 @@ impl TickReport {
             lane_faults: Vec::new(),
             lane_faults_dropped: 0,
             universe_admitted: Vec::new(),
+            judge_lags: Vec::new(),
+            entry_latencies: Vec::new(),
             x1_floors: Vec::new(),
             session_inputs: Vec::new(),
             regular_sessions: Vec::new(),
@@ -2440,6 +2446,9 @@ pub struct Runner {
     /// The KRX ranking lists' newest snapshot reported (`ranks.rs`): a tick
     /// reports the book ([`TickReport::ranks`]) when it moved.
     rank_snapshot_ns: BTreeMap<&'static str, Option<i64>>,
+    /// Per open candidate, the end of the newest `M1` its last `JUDGE_LAG` row was late on
+    /// (`latency.rs`: one row per such bar).
+    judge_lag_seen: BTreeMap<String, Option<i64>>,
     /// The discovery faults reported this session: `(scope, code)`, and the
     /// local date of the KR session they belong to (a new date clears them).
     discovery_faults_seen: (Option<NaiveDate>, BTreeSet<(String, &'static str)>),
@@ -3744,6 +3753,7 @@ impl Runner {
             setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
             rank_snapshot_ns: BTreeMap::new(),
+            judge_lag_seen: BTreeMap::new(),
             discovery_faults_seen: (None, BTreeSet::new()),
             rank_book: super::ranks::RankBook::no_source(MarketId::Kr),
             us_rank_book: super::ranks::RankBook::no_source(MarketId::Us),
@@ -4138,6 +4148,122 @@ impl Runner {
     /// socket-fed lane is missing (`lane_cause.rs`).
     pub fn set_lane_causes(&mut self, sources: super::lane_cause::LaneCauseSources) {
         self.lane_causes = Some(sources);
+    }
+
+    /// `JUDGE_LAG` rows (`latency.rs`): every open `OBSERVING` / `SCENARIO_READY` candidate
+    /// whose newest completed `M1` is late at `at_ns` inside its market's regular session —
+    /// one row per such bar, with where its minute waits (`lane_cause`).
+    fn measure_judge_lags(&mut self, at_ns: i64, report: &mut TickReport) {
+        let mut open: BTreeSet<String> = BTreeSet::new();
+        let mut late: Vec<(String, String, String, MarketId, Option<i64>, i64)> = Vec::new();
+        for record in self.scan.candidates().iter() {
+            if !record.is_open()
+                || !matches!(
+                    record.state(),
+                    CandidateState::Observing | CandidateState::ScenarioReady
+                )
+            {
+                continue;
+            }
+            let candidate = record.id().as_str().to_owned();
+            open.insert(candidate.clone());
+            let instrument = record.id().instrument_id();
+            let Some(&market) = self.markets.get(instrument) else {
+                continue;
+            };
+            let calendar = self.composition.boot.calendar(market);
+            let date = local_datetime(at_ns, market_tz(market)).date_naive();
+            let Ok(Some(session)) = session_interval(Timeframe::D1, calendar, date) else {
+                continue;
+            };
+            let last_end = self
+                .bars
+                .latest_completed(instrument, Timeframe::M1)
+                .map(|held| held.provenance.occurred_at_ns)
+                .filter(|end| *end > session.start_ns);
+            let Some(lag) = super::latency::judge_lag_ns(
+                at_ns,
+                last_end,
+                (session.start_ns, session.end_ns),
+                MINUTE_NS,
+            ) else {
+                continue;
+            };
+            if self.judge_lag_seen.get(&candidate) == Some(&last_end) {
+                continue;
+            }
+            self.judge_lag_seen.insert(candidate.clone(), last_end);
+            late.push((
+                candidate,
+                instrument.to_owned(),
+                record.id().strategy_id().to_owned(),
+                market,
+                last_end,
+                lag,
+            ));
+        }
+        self.judge_lag_seen
+            .retain(|candidate, _| open.contains(candidate));
+        for (candidate, instrument, strategy, market, last_end, lag) in late {
+            let cause = match &self.lane_causes {
+                Some(sources) => super::lane_cause::explain(sources, market, &instrument, at_ns),
+                None => "LANE_CAUSE_SOURCES_NOT_SET".to_owned(),
+            };
+            report.judge_lags.push(super::latency::JudgeLag {
+                candidate,
+                instrument,
+                strategy,
+                last_bar_end_ns: last_end,
+                decided_ns: at_ns,
+                lag_ms: lag / 1_000_000,
+                cause,
+            });
+        }
+    }
+
+    /// `ENTRY_LATENCY` drafts of the entry plans `plans` (`latency.rs`): the decision's instant
+    /// from its `CANDIDATE_TRANSITION` (`<candidate>@<decided_ns>`, else `at_ns`), the freshest
+    /// intraday bar knowable at it; the commit instant is set once the commit lands.
+    fn entry_latency_drafts(
+        &self,
+        plans: &[ExecutionPlan],
+        at_ns: i64,
+    ) -> Vec<super::latency::EntryLatency> {
+        plans
+            .iter()
+            .filter_map(|plan| {
+                let intent = plan.intents.first()?;
+                let instrument = intent.instrument_id().as_str();
+                let (candidate, decided_ns) = plan
+                    .decision
+                    .item(StepKind::CandidateTransition)
+                    .and_then(|item| {
+                        let (candidate, at) = item.id().rsplit_once('@')?;
+                        Some((candidate.to_owned(), at.parse::<i64>().ok()?))
+                    })
+                    .unwrap_or_else(|| ("PLAN_WITHOUT_CANDIDATE_TRANSITION".to_owned(), at_ns));
+                let freshest = [Timeframe::M1, Timeframe::M5, Timeframe::M15]
+                    .into_iter()
+                    .filter_map(|timeframe| {
+                        let held = self.bars.latest_completed(instrument, timeframe)?;
+                        (held.provenance.available_at_ns <= decided_ns).then_some((
+                            timeframe.code(),
+                            held.provenance.occurred_at_ns,
+                            held.provenance.available_at_ns,
+                        ))
+                    })
+                    .max_by_key(|(_, _, available)| *available);
+                Some(super::latency::EntryLatency {
+                    candidate,
+                    instrument: instrument.to_owned(),
+                    fact_tf: freshest.map(|(timeframe, _, _)| timeframe),
+                    bar_end_ns: freshest.map(|(_, end, _)| end),
+                    fact_available_ns: freshest.map(|(_, _, available)| available),
+                    decided_ns,
+                    committed_ns: decided_ns,
+                })
+            })
+            .collect()
     }
 
     /// `row` with `; lane_cause <placement> <coverage>` appended to its
@@ -5349,6 +5475,7 @@ impl Runner {
             // Owed at the next deciding tick: the instruments whose
             // candidates turned `OBSERVING` now.
             turned_observing = self.observing_instruments(Some(at.decision_at_ns()));
+            self.measure_judge_lags(at.decision_at_ns(), &mut report);
             // STR-31 v1.15-b: the T4 entry hold the next management step reads.
             for view in decided.iter() {
                 if self.scan.entry_hold_pressed(view, &self.bars, at) {
@@ -5450,6 +5577,7 @@ impl Runner {
                 state: carry,
             })?);
             let (exits, entries) = (gathered.exits.len(), gathered.entries.len());
+            let latencies = self.entry_latency_drafts(&gathered.entries, now.unix_ns);
             let commit = self.commit_of(
                 tick_seq,
                 journal,
@@ -5497,6 +5625,16 @@ impl Runner {
                     }
                     report.exits = exits;
                     report.entries = entries;
+                    let committed_ns = now
+                        .unix_ns
+                        .saturating_add(committed_mono.saturating_sub(now.monotonic_ns));
+                    report.entry_latencies = latencies
+                        .into_iter()
+                        .map(|draft| super::latency::EntryLatency {
+                            committed_ns,
+                            ..draft
+                        })
+                        .collect();
                     report.tick_seq = Some(tick_seq);
                     report.receipt = Some(receipt);
                 }
