@@ -739,6 +739,13 @@ impl PlanAccount {
     }
 }
 
+/// One score-table row as the runner states it: the indicator id and its reading, or the cause and
+/// its number when it has none ([`InstrumentFacts::score_inputs`]).
+pub type ScoreReading = (&'static str, Result<Statistic, (&'static str, i64)>);
+
+/// A score-table row with its reading as `f64` (`playbook_card`'s inputs).
+type StatedReading = (&'static str, Result<f64, (&'static str, i64)>);
+
 /// What the planner reads about one instrument at the decision instant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstrumentFacts {
@@ -791,7 +798,7 @@ pub struct InstrumentFacts {
     /// sessions held, the members known; `1` when the cause has none), 정민님
     /// 2026-10-13 04:1x "모르면 원인을 정확히". A table row nobody states is
     /// `NO_PRODUCER` on the link — never 0.
-    pub score_inputs: Vec<(&'static str, Result<Statistic, (&'static str, i64)>)>,
+    pub score_inputs: Vec<ScoreReading>,
     /// The market regime's bucket the score tables are chosen by
     /// (`score_inputs::regime_bucket`: `UPTREND` · `RANGE` · `DOWNTREND` ·
     /// `HIGH_VOL`), or why none — `(cause, number)` as a reading's.
@@ -3527,7 +3534,7 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         Ok(None) => None,
         Err(missing) => Some(Err(missing)),
     };
-    let stated: Vec<(&'static str, Result<f64, (&'static str, i64)>)> = facts
+    let stated: Vec<StatedReading> = facts
         .score_inputs
         .iter()
         .map(|(id, value)| {

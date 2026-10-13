@@ -82,9 +82,6 @@ const M1_NS: i64 = 60_000_000_000;
 /// daily limit: there the same cut counts a big mover (`[U]`, one value for both, lead 46 2026-10-13
 /// "섹터 열기를 US 에도").
 pub const NEAR_LIMIT_PCT: f64 = 25.0;
-/// Sector heat: the sector's return today.
-/// Sector heat: the sector's strong members today.
-/// Sector heat: the sector's relative-strength rank as a strength in [−1, 1].
 
 /// One universe member as sector heat reads it (module doc, "Sector heat").
 #[derive(Clone, Debug, PartialEq)]
@@ -591,7 +588,7 @@ pub fn sector_heat_readings(
             1,
             format!("{sector}: the lists are not known"),
         ),
-        _ => Ok(peers.iter().filter(|member| hot(*member)).count() as f64),
+        _ => Ok(peers.iter().filter(|member| hot(member)).count() as f64),
     };
     let ranked: Vec<stock_data::sector_rs::SectorMemberReturn> = members
         .iter()

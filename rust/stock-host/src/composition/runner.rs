@@ -2268,7 +2268,7 @@ pub struct Runner {
     market_events: BTreeMap<String, i64>,
     /// `rs_3m_vs_sector_pp`'s member returns (`Runner::rs_readings`), keyed by
     /// member, window start and end, and the price basis' generation. A cache.
-    rs_member_returns: std::sync::Mutex<BTreeMap<(String, i64, i64, u64), Option<f64>>>,
+    rs_member_returns: std::sync::Mutex<RsMemberReturns>,
     /// The latest `HEALTHY` `FEATURE.atr_14` of each instrument a view showed
     /// (`discovery::view_hints`): the HOT demand's band yardstick
     /// ([`Runner::demand_hints`]). A cache: not carried, refilled by the
@@ -6651,10 +6651,7 @@ impl Runner {
         view: &TruthView,
         instrument: &str,
         now_ns: i64,
-    ) -> Vec<(
-        &'static str,
-        std::result::Result<Statistic, (&'static str, i64)>,
-    )> {
+    ) -> Vec<super::plan::ScoreReading> {
         let market = view.market;
         use super::score_inputs::{
             d1_volume_readings, intraday_readings, sector_leader_rank, sector_return,
@@ -7091,10 +7088,7 @@ impl Runner {
         market: MarketId,
         instrument: &str,
         now_ns: i64,
-    ) -> Vec<(
-        &'static str,
-        std::result::Result<Statistic, (&'static str, i64)>,
-    )> {
+    ) -> Vec<super::plan::ScoreReading> {
         use stock_strategy::playbook::score::{
             CATALYST_TODAY, HIGH52W_NEARNESS, TREND_D1_HH_HL, TREND_SMA50_SLOPE_PCT, TREND_W1_HH_HL,
         };
@@ -11242,7 +11236,6 @@ const REGULAR_SESSION_NS: u64 = 390 * 60 * 1_000_000_000;
 /// The opening minutes in which the time-of-day RVOL states nothing: the
 /// opening range's five minutes (`[U]`, STR-32 §2 ORB width).
 const RVOL_TOD_OPENING_FLOOR_NS: i64 = 5 * 60 * 1_000_000_000;
-/// The opening minutes in which the time-of-day RVOL states nothing: the/// opening range's five minutes (`[U]`, STR-32 §2 ORB width).const RVOL_TOD_OPENING_FLOOR_NS: i64 = 5 * 60 * 1_000_000_000;
 
 /// The lanes the active setup packages (they require `STRUCTURE.SETUPS`)
 /// judge "since `ready_at`" on, deep enough for their wait (contract v1.5):
@@ -11661,3 +11654,7 @@ mod intraday_seed_timing {
         ));
     }
 }
+
+/// [`Runner`]'s `rs_member_returns`: a member's window return by member, window start and end,
+/// and the price basis' generation.
+type RsMemberReturns = BTreeMap<(String, i64, i64, u64), Option<f64>>;

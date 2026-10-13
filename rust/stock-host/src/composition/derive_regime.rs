@@ -179,8 +179,11 @@ pub(super) struct RegimeStep {
     latest: Option<(String, NaiveDate)>,
     reading: Option<(&'static str, MarketReading)>,
     versions: Option<u64>,
-    consumers: Vec<(String, MarketId, u64, Vec<(&'static str, NormalizedFact)>)>,
+    consumers: Vec<RegimeConsumer>,
 }
+
+/// One entry of [`RegimeStep`]'s `consumers`.
+type RegimeConsumer = (String, MarketId, u64, Vec<(&'static str, NormalizedFact)>);
 
 /// The routes of `market`'s two capabilities, when bound.
 pub(super) type RegimeRoutes<'r> = (
