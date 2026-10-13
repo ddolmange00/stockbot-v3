@@ -256,7 +256,7 @@ pub fn us_floors(window: &[WindowSession], market_cap_usd: Option<f64>) -> UsRea
     } else if reading.market_cap_usd.is_none() || reading.adv_usd.is_none() {
         let mut unknown = Vec::new();
         if reading.market_cap_usd.is_none() {
-            unknown.push("시총 미상".to_owned());
+            unknown.push("시총 값 없음".to_owned());
         }
         if reading.adv_usd.is_none() {
             unknown.push(format!(

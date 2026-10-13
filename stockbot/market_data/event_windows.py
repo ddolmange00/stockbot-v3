@@ -229,7 +229,7 @@ def _previous_open_day(
     for _ in range(max_back):
         verdict = is_open_day(cursor.strftime("%Y%m%d"))
         if verdict is None:
-            return None, f"KR_CALENDAR_UNKNOWN: {cursor.isoformat()} 개장 여부 미상"
+            return None, f"KR_CALENDAR_UNKNOWN: {cursor.isoformat()} 개장 여부가 KR 거래일 달력에 없음"
         if verdict:
             return cursor, None
         cursor -= timedelta(days=1)
@@ -265,7 +265,7 @@ def _next_open_day(
     for _ in range(max_forward):
         verdict = is_open_day(cursor.strftime("%Y%m%d"))
         if verdict is None:
-            return None, f"KR_CALENDAR_UNKNOWN: {cursor.isoformat()} 개장 여부 미상"
+            return None, f"KR_CALENDAR_UNKNOWN: {cursor.isoformat()} 개장 여부가 KR 거래일 달력에 없음"
         if verdict:
             return cursor, None
         cursor += timedelta(days=1)
@@ -399,7 +399,7 @@ def _kr_rule_windows(
 
     open_today = is_open_day(today.strftime("%Y%m%d"))
     if open_today is None:
-        return [], [f"KR_CALENDAR_UNKNOWN: {today.isoformat()} 개장 여부 미상 — 규칙 창 판정 보류"]
+        return [], [f"KR_CALENDAR_UNKNOWN: {today.isoformat()} 개장 여부가 KR 거래일 달력에 없음 — 규칙 창 판정 보류"]
     if not open_today:
         return [], []  # 휴장일엔 세션 창이 없다(사유 아님 = 사실)
 

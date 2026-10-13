@@ -320,7 +320,7 @@ def _sector_block(spec: MetricSpec, me: Peer, obs: Observation, peers: list[Peer
         base["blank_reason"] = obs.reason or "0 이하 값은 비교에서 뺌"
         return base, []
     if me.sector is None:
-        base["blank_reason"] = "섹터 미상 — 기업 정보에 섹터 없음"
+        base["blank_reason"] = "섹터 없음 — 기업 정보에 섹터 칸 없음"
         return base, []
     group = [
         p for p in peers

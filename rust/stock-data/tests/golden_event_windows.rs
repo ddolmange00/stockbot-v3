@@ -310,11 +310,11 @@ fn unresolved_messages_are_the_python_strings() {
     );
     assert_eq!(
         UnresolvedReason::KrCalendarUnknown(day(2027, 5, 28)).message(),
-        "KR_CALENDAR_UNKNOWN: 2027-05-28 개장 여부 미상"
+        "KR_CALENDAR_UNKNOWN: 2027-05-28 개장 여부가 KR 거래일 달력에 없음"
     );
     assert_eq!(
         UnresolvedReason::KrCalendarUnknownRuleWindows(day(2027, 4, 1)).message(),
-        "KR_CALENDAR_UNKNOWN: 2027-04-01 개장 여부 미상 — 규칙 창 판정 보류"
+        "KR_CALENDAR_UNKNOWN: 2027-04-01 개장 여부가 KR 거래일 달력에 없음 — 규칙 창 판정 보류"
     );
     assert_eq!(
         UnresolvedReason::KrCalendarNotInjected.message(),
@@ -656,7 +656,9 @@ fn an_unknown_open_day_suspends_the_rule_windows_with_a_reason() {
     );
     assert_eq!(
         scan.unresolved_messages(),
-        vec!["KR_CALENDAR_UNKNOWN: 2027-04-01 개장 여부 미상 — 규칙 창 판정 보류"]
+        vec![
+            "KR_CALENDAR_UNKNOWN: 2027-04-01 개장 여부가 KR 거래일 달력에 없음 — 규칙 창 판정 보류"
+        ]
     );
 }
 

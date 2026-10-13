@@ -3,8 +3,9 @@
 //! `ui/desk/src/lib/noVagueBlank.test.ts`, which reads the screen code only and so let the server's
 //! sentences through.
 //!
-//! Every string literal of `src/` (comments are not read — a doc may name the words it forbids)
-//! and every golden under `tests/fixtures/*/golden/` is searched for [`FORBIDDEN`]. A blank says
+//! Every string literal of every workspace crate's `src/` (comments are not read — a doc may name
+//! the words it forbids) and every JSON golden under a crate's `tests/` (a path naming `golden`) is
+//! searched for [`FORBIDDEN`] (SB-62b widened it from this crate to the workspace). A blank says
 //! what is missing and where — the field, the file, the calendar's range, the code it could not
 //! read — or, when its producer left no reason, `REASON_NOT_RECORDED: <the path that left none>`.
 //! Contract codes (`UNKNOWN_RECOVERY`, `CALENDAR_UNKNOWN`, …) are names, not sentences, and are
@@ -157,12 +158,20 @@ fn the_literal_reader_skips_comments_and_reads_every_string_form() {
 
 #[test]
 fn surface_sentences_say_what_is_missing() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let crates: Vec<PathBuf> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|dir| dir.join("Cargo.toml").is_file() && dir.join("src").is_dir())
+        .collect();
+    assert!(crates.len() > 10, "read the workspace's crates");
     let mut offenders = Vec::new();
 
     let mut sources = Vec::new();
-    files(&root.join("src"), "rs", &mut sources);
-    assert!(sources.len() > 100, "read the crate's sources");
+    for krate in &crates {
+        files(&krate.join("src"), "rs", &mut sources);
+    }
+    assert!(sources.len() > 300, "read the crates' sources");
     for path in &sources {
         let file = path.strip_prefix(root).unwrap().display().to_string();
         let src = std::fs::read_to_string(path).unwrap();
@@ -176,8 +185,17 @@ fn surface_sentences_say_what_is_missing() {
     }
 
     let mut goldens = Vec::new();
-    files(&root.join("tests").join("fixtures"), "json", &mut goldens);
-    goldens.retain(|p| p.parent().is_some_and(|d| d.ends_with("golden")));
+    for krate in &crates {
+        if krate.join("tests").is_dir() {
+            files(&krate.join("tests"), "json", &mut goldens);
+        }
+    }
+    goldens.retain(|p| {
+        p.strip_prefix(root)
+            .unwrap()
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy().contains("golden"))
+    });
     assert!(!goldens.is_empty(), "read the goldens");
     for path in &goldens {
         let file = path.strip_prefix(root).unwrap().display().to_string();

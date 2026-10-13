@@ -366,7 +366,7 @@ impl CostBasis {
     pub fn describe(&self) -> String {
         match self {
             CostBasis::Kr(c) => format!(
-                "KR 레거시 측정비용(size-aware): 수수료 {}%×2 + 거래세 {}% + 시장가 2다리(호가 tier 40/30/20/10bp 반폭 + taker 1bp + √(2천만원/거래대금)×200bp×0.5) · 거래대금 미상 = max(정액 {:.2}%, 50억 얇은 종목 하한)",
+                "KR 레거시 측정비용(size-aware): 수수료 {}%×2 + 거래세 {}% + 시장가 2다리(호가 tier 40/30/20/10bp 반폭 + taker 1bp + √(2천만원/거래대금)×200bp×0.5) · 거래대금 없음 = max(정액 {:.2}%, 50억 얇은 종목 하한)",
                 c.commission_pct, c.tax_pct, c.flat_round_trip_pct
             ),
             CostBasis::Us(m) => format!(

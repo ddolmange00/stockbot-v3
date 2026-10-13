@@ -251,7 +251,7 @@ fn a_us_discovery_must_clear_the_floors_or_says_why_not() {
     let (code, text, reading) = decide("LATECAP");
     assert_eq!(code, Some("NOT_READY"));
     assert_eq!(reading.market_cap_usd, None);
-    assert!(text.starts_with("시총 미상"), "{text}");
+    assert!(text.starts_with("시총 값 없음"), "{text}");
     // So is a bar received after it: at the session's own close nothing of
     // the detection's day has arrived — the mean is of the 19 before it —,
     // nor the cap of it (knowable an hour after the close).

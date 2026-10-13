@@ -320,7 +320,7 @@ pub enum UniverseVerdict {
 pub fn kr_universe(market_cap: Option<f64>, turnover: Option<f64>, floor: f64) -> UniverseVerdict {
     let Some(cap) = market_cap.filter(|c| c.is_finite()) else {
         return UniverseVerdict::Unknown {
-            why: "시총 미상".to_owned(),
+            why: "시총 값 없음".to_owned(),
         };
     };
     if cap < GATE_MIN_MARKET_CAP_KRW {
@@ -332,7 +332,7 @@ pub fn kr_universe(market_cap: Option<f64>, turnover: Option<f64>, floor: f64) -
     }
     let Some(turnover) = turnover.filter(|t| t.is_finite()) else {
         return UniverseVerdict::Unknown {
-            why: "20세션 평균 공식 거래대금 미상".to_owned(),
+            why: "20세션 평균 공식 거래대금 값 없음".to_owned(),
         };
     };
     if turnover < floor {

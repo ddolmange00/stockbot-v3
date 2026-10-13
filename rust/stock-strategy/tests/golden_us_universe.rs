@@ -208,7 +208,7 @@ fn the_average_is_the_mean_of_five_or_more_known_sessions() {
     // A cap not known: not ready, and it says which.
     let reading = us_universe(&window(50_000_000.0), None, LISTED);
     assert_eq!(reading.verdict, UsVerdict::NotReady);
-    assert_eq!(reading.why.as_deref(), Some("시총 미상"));
+    assert_eq!(reading.why.as_deref(), Some("시총 값 없음"));
     assert_eq!(reading.adv_usd, Some(50_000_000.0));
 }
 
