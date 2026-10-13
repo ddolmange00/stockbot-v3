@@ -29,6 +29,9 @@
    같은 값 = 재관측(새 세대 없음) · 다른 값 = 같은 원천 정정(revision + 1)이 ingest_benchmarks 의 커밋 규칙이라,
    다시 받는 것만으로 정정이 계보에 남는다. 기준지수의 행·표지는 1·2 의 "있는 날" 판정에 세지 않는다. 게이트가
    읽는 이력의 첫날이 비었으면 창 대신 `--benchmark-history-sessions` 만큼 한 번 받는다(자기 복구).
+   KR 지수는 그날 18:30 KST 확정 전의 날을 창에서 뺀다(SB-66, `ingest_benchmarks.index_final_ns`): 15:30 직후
+   값은 동시호가 전 잠정값이라 러너의 RS·국면이 읽지 않게 한다. 그날은 18:30 뒤 실행이 받고, 다음 실행들의
+   창(다시 받기 = 같은 값 재관측 · 다른 값 revision + 1)이 최근 거래일의 개정을 기록한다.
 
 자격은 환경변수로 받는다. `--env-file` 을 주면 **그 파일만** 읽고 그 시장에 필요한 이름만 가져온다
 (기준지수를 받으면 두 시장 모두 KIS 시세 전용 이름 포함,
@@ -569,37 +572,61 @@ def main(
                     {"date": day.isoformat(), "exit": code, "refill": missing if present else []}
                 )
             if benchmark is not None:
-                history_short = _benchmark_history_short(
-                    args, benchmark, days[-1], lake_root, sessions, log
-                )
-                results.append(
-                    _benchmark_step(
-                        args, benchmark, days, states, lake_root, state_dir, log, run, history_short
+                # SB-66: a KR index day only once its 18:30 KST final close is out.
+                now = now_ns()
+                final_days = [
+                    day
+                    for day in days
+                    if (ingest_benchmarks.index_final_ns(args.market, day.isoformat()) or 0) <= now
+                ]
+                if len(final_days) < len(days):
+                    log(
+                        f"[ingest_daily] 기준지수 {benchmark.instrument_id}: "
+                        f"{', '.join(d.isoformat() for d in days if d not in final_days)} "
+                        "은 18:30 KST 확정 전 — 이번 실행은 받지 않는다(SB-66)"
                     )
-                )
-                # SB-56: each board's own index (KR KOSDAQ) under the same rules; a board that
-                # names the direction benchmark itself (KR KOSPI) was just taken.
+                if final_days:
+                    history_short = _benchmark_history_short(
+                        args, benchmark, final_days[-1], lake_root, sessions, log
+                    )
+                    results.append(
+                        _benchmark_step(
+                            args,
+                            benchmark,
+                            final_days,
+                            states,
+                            lake_root,
+                            state_dir,
+                            log,
+                            run,
+                            history_short,
+                        )
+                    )
+                # SB-56: each board's own index (KR KOSDAQ) under the same rules — the same
+                # 18:30 final-close rule too (SB-66); a board that names the direction benchmark
+                # itself (KR KOSPI) was just taken.
                 for board in load_board_benchmarks(
                     Path(args.benchmarks) if args.benchmarks else DEFAULT_BENCHMARKS
                 ):
                     if (
-                        board.market != args.market
+                        not final_days
+                        or board.market != args.market
                         or board.instrument_id == benchmark.instrument_id
                     ):
                         continue
-                    board_states = day_states(lake_root, args.market, days, expected, board)
+                    board_states = day_states(lake_root, args.market, final_days, expected, board)
                     results.append(
                         _benchmark_step(
                             args,
                             board,
-                            days,
+                            final_days,
                             board_states,
                             lake_root,
                             state_dir,
                             log,
                             run,
                             _benchmark_history_short(
-                                args, board, days[-1], lake_root, sessions, log
+                                args, board, final_days[-1], lake_root, sessions, log
                             ),
                         )
                     )

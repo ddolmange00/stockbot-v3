@@ -10,7 +10,9 @@
 (`derive_grade.rs` ``RESIDUAL_MIN_SESSIONS``)이 종목과 날짜를 맞춘 401 거래일을 lake `bars`
 (`market=<M>/tf=D1`)에서 읽는다. 기준지수는 맥락이지 유니버스가 아니다 — 이 job 은 그 목록의 종목만 받는다.
 
-`--to` = 마감된 거래일(그 시장 현지 날짜). 마감 전이면 호출 없이 종료코드 2. `--history-sessions N`(기본 5,
+`--to` = 마감된 거래일(그 시장 현지 날짜). 마감 전이면 호출 없이 종료코드 2 — KR 지수는 그날 18:30 KST
+(`KR_INDEX_FINAL_HOUR`, SB-66) 전이면 같다: KIS 업종 일별은 15:30 직후 동시호가 전 값을 주고 18:30 뒤에야
+공식 종가를 준다(2026-10-08 KOSPI 6666.92 → 확정 6625.93, 10-12 실측). `--history-sessions N`(기본 5,
 상한 1,000) = `--to` 이하 최근 N 거래일 — 처음 한 번은 260 정도로 이력을 채우고, 매일은 작은 N 으로 새
 거래일과 정정을 받는다. 행은 월 파티션마다 `ingest_bars.snapshot_for_commit` 규칙(누적 스냅샷 · 같은 원천의
 다른 값 = revision + 1 · 다른 원천의 다른 값 = 거부 · 새 행·표지 없으면 커밋 안 함)으로 커밋하고, 날짜마다
@@ -97,6 +99,18 @@ from .ingest_bars import (
 TIMEFRAME = "D1"
 DEFAULT_HISTORY_SESSIONS = 5
 WRITER_ID = "stockbot_io.benchmark_daily"
+#: KR 지수 일봉이 확정되는 현지 시각(18:30 KST, SB-66 — 모듈 문서). 그 전에는 받지 않는다.
+KR_INDEX_FINAL_HOUR = (18, 30)
+
+
+def index_final_ns(market: str, day_iso: str) -> int | None:
+    """``day_iso`` KR 지수 일봉이 확정되는 시각(ns) — KR 만, US 는 ``None``(이 규칙이 없다)."""
+    if market != "KR":
+        return None
+    day = date.fromisoformat(day_iso)
+    hour, minute = KR_INDEX_FINAL_HOUR
+    final = datetime(day.year, day.month, day.day, hour, minute, tzinfo=ZoneInfo("Asia/Seoul"))
+    return int(final.timestamp()) * 10**9
 #: ``--source`` 값.
 SOURCE_BENCHMARK = "benchmark"
 SOURCE_KRX = "krx_openapi"
@@ -366,6 +380,12 @@ def main(
         return fail(
             EXIT_PROVIDER,
             f"{args.to} {args.market} 정규장이 아직 끝나지 않았다 — 확정되지 않은 일봉은 받지 않는다",
+        )
+    final_ns = index_final_ns(args.market, args.to)
+    if final_ns is not None and started < final_ns:
+        return fail(
+            EXIT_PROVIDER,
+            f"{args.to} KR 지수 일봉은 18:30 KST 에 확정된다 — 잠정값은 받지 않는다(SB-66)",
         )
 
     # 커밋된 월 파티션(보유·세션 표지) — 파티션마다 한 번 읽는다.
