@@ -102,6 +102,9 @@ pub enum VpSource {
     M1,
     /// Five-minute bars.
     M5,
+    /// Fifteen-minute bars (an intraday developing profile read off the
+    /// `M15` lane when no finer one is kept, `structure::intraday_bands`).
+    M15,
     /// Daily bars spread over their range: a proxy, flagged [`VP_FROM_D1`].
     D1Proxy,
 }
@@ -112,6 +115,7 @@ impl VpSource {
         match self {
             VpSource::M1 => "M1",
             VpSource::M5 => "M5",
+            VpSource::M15 => "M15",
             VpSource::D1Proxy => "D1_PROXY",
         }
     }
@@ -701,7 +705,7 @@ impl ProfileLevels {
     pub fn flags(&self) -> &'static [&'static str] {
         match self.source {
             VpSource::D1Proxy => &[VP_FROM_D1],
-            VpSource::M1 | VpSource::M5 => &[],
+            VpSource::M1 | VpSource::M5 | VpSource::M15 => &[],
         }
     }
 }

@@ -495,6 +495,9 @@ pub const ENTRY_REFUSED_THIS_SESSION: &str = "ENTRY_REFUSED_THIS_SESSION";
 
 /// Journal entries one boot read pages through at a time.
 const JOURNAL_PAGE: usize = 1_024;
+/// How old the extended-session tape may be before [`Runner::extended_observations`] reads it
+/// again (`[U]`: the REST tape commits its extended minutes about once a minute).
+const EXTENDED_REFRESH_NS: i64 = 30 * 1_000_000_000;
 
 /// Journal entries the replay holds at once, as stored text (SB-19: an entry
 /// reaches 1 MB, so a 1,024-entry page reached ~300 MB of text by the close).
@@ -2433,6 +2436,13 @@ pub struct Runner {
     /// The DAT-24 lake inputs (`runner_inputs.rs`): the KR designation the
     /// A16 and universe gates read, refreshed at every daily probe.
     lake_inputs: LakeInputs,
+    /// The held instruments' extended-session tape (`extended_tape.rs`, SB-67),
+    /// re-read at most every [`EXTENDED_REFRESH_NS`] by
+    /// [`Runner::extended_observations`].
+    extended: super::extended_tape::ExtendedTapeBook,
+    /// When [`Runner::extended`] was last refreshed (unix ns), and for which
+    /// instruments.
+    extended_read: Option<(i64, BTreeSet<String>)>,
     /// The US regime bases' table and daily bars (`regime_basis.rs`): what a
     /// US instrument's §5-3 `regime_mult` and `vol_mult` read, refreshed at
     /// every daily probe.
@@ -3749,6 +3759,8 @@ impl Runner {
             declared_markets: BTreeMap::new(),
             grades,
             lake_inputs,
+            extended: super::extended_tape::ExtendedTapeBook::from_lake(config.lake_root.clone()),
+            extended_read: None,
             regime_basis,
             setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
@@ -5778,6 +5790,40 @@ impl Runner {
         if let Err(error) = self.lake_inputs.refresh(&markets, now.unix_ns) {
             report.refuse("lake_inputs", "LAKE_INPUTS_NOT_READ", error);
         }
+        // The anchored VWAPs' disclosure anchors (`derive.rs`, "Confluence"), read after the
+        // lake inputs: KR from the DART poll and the admissible snapshot's list, US from the
+        // SEC 8-Ks (SB-54).
+        if let Some(derivation) = self.derivation.as_ref() {
+            let book = Some(derivation.acc_inputs());
+            let mut anchors: Vec<(String, Vec<i64>)> = Vec::new();
+            for market in [MarketId::Kr, MarketId::Us] {
+                for id in derivation.instrument_ids(market) {
+                    let (polled, sec) = match market {
+                        MarketId::Kr => (self.polled_of(market, &id, now.unix_ns), Vec::new()),
+                        MarketId::Us => {
+                            (Vec::new(), self.lake_inputs.sec_filings(&id, now.unix_ns))
+                        }
+                    };
+                    if let Some(list) = disclosure::event_anchor_instants(
+                        book,
+                        &polled,
+                        &sec,
+                        market,
+                        &id,
+                        now.unix_ns,
+                    ) {
+                        anchors.push((id, list));
+                    }
+                }
+            }
+            if let Some(derivation) = self.derivation.as_mut() {
+                for (id, list) in anchors {
+                    derivation.set_event_anchors(&id, list);
+                }
+                derivation.set_event_source(MarketId::Kr, None);
+                derivation.set_event_source(MarketId::Us, None);
+            }
+        }
         // Reads only the partitions whose generation moved
         // (`DailyValueBook::refresh`).
         if let Err(error) = self.grades.daily_values_mut().refresh(&markets) {
@@ -7548,6 +7594,33 @@ impl Runner {
 
     /// The poll's filings of `instrument` usable at `now_ns`
     /// (`disclosure.rs`, "The 300 s poll"): KR only — the rule is DART's.
+    /// The extended sessions of `instrument` open at `now_ns` (SB-67, `extended_tape.rs`): the
+    /// held instruments' tape re-read when the last read is older than [`EXTENDED_REFRESH_NS`] or
+    /// named other instruments, then observed. A tape that cannot be read is each session's
+    /// `EXT_TAPE_NOT_READ`, never a value. For `manage` (b6): the runner hands these beside the
+    /// instrument's gates.
+    #[allow(dead_code, reason = "b6 wires it into manage's input (SB-67)")]
+    pub(crate) fn extended_observations(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        held: &BTreeSet<String>,
+        now_ns: i64,
+    ) -> [Option<super::extended_tape::ExtendedObservation>; 2] {
+        let stale = self.extended_read.as_ref().is_none_or(|(at, names)| {
+            now_ns.saturating_sub(*at) >= EXTENDED_REFRESH_NS || names != held
+        });
+        if stale {
+            let days: Vec<(MarketId, chrono::NaiveDate)> = [MarketId::Kr, MarketId::Us]
+                .into_iter()
+                .map(|m| (m, local_datetime(now_ns, market_tz(m)).date_naive()))
+                .collect();
+            let _named_in_each_observation = self.extended.refresh(&days, held);
+            self.extended_read = Some((now_ns, held.clone()));
+        }
+        self.extended.observe(market, instrument, now_ns)
+    }
+
     fn polled_of(&self, market: MarketId, instrument: &str, now_ns: i64) -> Vec<PolledFiling> {
         if disclosure::applies(market) {
             self.lake_inputs.polled_filings(instrument, now_ns)

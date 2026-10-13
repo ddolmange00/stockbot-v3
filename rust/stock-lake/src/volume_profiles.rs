@@ -196,10 +196,16 @@ pub fn read_profiles(
 
 // ── the live book ────────────────────────────────────────────────────────────
 
-/// Months a [`VolumeProfileBook`] holds per market: the latest committed month
-/// partitions on disk, enough for a 60-session window early in a month
-/// (`[U]`, memory: the older months are not read).
+/// Months a [`VolumeProfileBook`] holds every bin of per market: the latest
+/// committed month partitions on disk, enough for a 60-session window early in
+/// a month (`[U]`, memory).
 pub const BOOK_MONTHS: usize = 4;
+
+/// Months a [`VolumeProfileBook`] holds at least each session's anchored-VWAP
+/// sums of ([`BookSum`]): the latest [`BOOK_MONTHS`] in full and the months
+/// before them up to this many in all (`[U]`: an anchor a year back still
+/// reads; the sums are two numbers a session).
+pub const BOOK_SUM_MONTHS: usize = 13;
 
 /// One stored session profile as the book holds it: every revision, each with
 /// the instant a live reader may take it.
@@ -228,20 +234,83 @@ pub struct BookSession {
     pub last_bar_ns: i64,
 }
 
-/// One month partition as read.
-#[derive(Default)]
+/// One stored session's anchored-VWAP sums, at the profile's own scale
+/// (`structure::intraday_bands::VwapSums`: `Σ 2 × bin low × volume`, `Σ
+/// volume`), with the price range a reader checks the basis by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BookSum {
+    /// The row's revision.
+    pub revision: u32,
+    /// As [`BookSession::knowable_ns`].
+    pub knowable_ns: i64,
+    /// `M1` or `M5`.
+    pub bar_source: &'static str,
+    /// Scale of `num2`, `low_raw`, `high_raw`.
+    pub price_scale: u8,
+    /// Bin width in raw ticks.
+    pub bin_width: i64,
+    /// The lowest bin's low (raw); 0 without volume.
+    pub low_raw: i64,
+    /// The highest bin's upper (exclusive) edge (raw); 0 without volume.
+    pub high_raw: i64,
+    /// `Σ 2 × bin low × volume`.
+    pub num2: i128,
+    /// `Σ volume`.
+    pub volume: i128,
+}
+
+impl BookSession {
+    /// The session's sums ([`BookSum`]).
+    pub fn sum(&self) -> BookSum {
+        let mut num2 = 0i128;
+        let mut volume = 0i128;
+        for (k, &v) in self.volumes.iter().enumerate() {
+            let low = (i128::from(self.first_bin) + k as i128) * i128::from(self.bin_width);
+            num2 += 2 * low * i128::from(v);
+            volume += i128::from(v);
+        }
+        let held = !self.volumes.is_empty();
+        BookSum {
+            revision: self.revision,
+            knowable_ns: self.knowable_ns,
+            bar_source: self.bar_source,
+            price_scale: self.price_scale,
+            bin_width: self.bin_width,
+            low_raw: if held {
+                self.first_bin.saturating_mul(self.bin_width)
+            } else {
+                0
+            },
+            high_raw: if held {
+                (self.first_bin + self.volumes.len() as i64).saturating_mul(self.bin_width)
+            } else {
+                0
+            },
+            num2,
+            volume,
+        }
+    }
+}
+
+/// One month partition as read: every bin, or only each session's sums.
+enum BookRows {
+    Full(HashMap<String, BTreeMap<NaiveDate, Vec<BookSession>>>),
+    Sums(HashMap<String, BTreeMap<NaiveDate, Vec<BookSum>>>),
+}
+
 struct BookPartition {
     generation: u64,
-    /// Ticker → session → its revisions, lowest first.
-    sessions: HashMap<String, BTreeMap<NaiveDate, Vec<BookSession>>>,
+    rows: BookRows,
     /// Every row's `knowable_ns`, ascending ([`VolumeProfileBook::stamp`]).
     instants: Vec<i64>,
 }
 
 /// The stored session profiles of the latest [`BOOK_MONTHS`] month partitions
-/// per market, read again when a partition's committed generation moves (the
-/// `RegularSessionValueBook` pattern): what a live reader folds into windows
-/// at a decision instant (module doc, "Point in time").
+/// per market, and the sums of the months before them up to
+/// [`BOOK_SUM_MONTHS`], read again when a partition's committed generation
+/// moves (the `RegularSessionValueBook` pattern): what a live reader folds into
+/// windows and anchored VWAPs at a decision instant (module doc, "Point in
+/// time").
 #[derive(Default)]
 pub struct VolumeProfileBook {
     /// The canonical lake (`data/lake/canonical`); `None` reads nothing.
@@ -298,6 +367,10 @@ fn bar_source_code(code: &str) -> Option<&'static str> {
         .find(|known| *known == code)
 }
 
+fn month_of(session: NaiveDate) -> String {
+    format!("{:04}-{:02}", session.year(), session.month())
+}
+
 impl VolumeProfileBook {
     /// The profiles the canonical lake `root` holds; nothing is read until
     /// [`VolumeProfileBook::refresh`]. `None` reads nothing.
@@ -314,10 +387,11 @@ impl VolumeProfileBook {
         self.root.is_some()
     }
 
-    /// Reads again every partition of the latest [`BOOK_MONTHS`] months of
-    /// `markets` whose committed generation moved since it was read, and drops
-    /// the months that fell out; the partitions read, each with its generation.
-    /// `Err` names what could not be read; what was read stays.
+    /// Reads again every partition of the latest [`BOOK_SUM_MONTHS`] months of
+    /// `markets` (the latest [`BOOK_MONTHS`] in full, the others as sums) whose
+    /// committed generation moved since it was read, or whose form changed,
+    /// and drops the months that fell out; the partitions read, each with its
+    /// generation. `Err` names what could not be read; what was read stays.
     pub fn refresh(&mut self, markets: &[MarketId]) -> Result<Vec<(String, u64)>, String> {
         let Some(root) = self.root.clone() else {
             return Ok(Vec::new());
@@ -334,19 +408,20 @@ impl VolumeProfileBook {
             };
             let keep: Vec<String> = periods
                 .iter()
-                .skip(periods.len().saturating_sub(BOOK_MONTHS))
+                .skip(periods.len().saturating_sub(BOOK_SUM_MONTHS))
                 .cloned()
                 .collect();
+            let full_from = keep.len().saturating_sub(BOOK_MONTHS);
             let before = self.partitions.len();
             self.partitions
                 .retain(|(code, period), _| *code != market.code() || keep.contains(period));
             if self.partitions.len() != before {
                 self.reads = self.reads.wrapping_add(1);
             }
-            for period in keep {
-                match self.read_period(&root, *market, &period) {
+            for (k, period) in keep.iter().enumerate() {
+                match self.read_period(&root, *market, period, k >= full_from) {
                     Ok(Some(generation)) => read.push((
-                        canonical_partition_segment(market.code(), &period),
+                        canonical_partition_segment(market.code(), period),
                         generation,
                     )),
                     Ok(None) => {}
@@ -361,13 +436,15 @@ impl VolumeProfileBook {
         }
     }
 
-    /// One partition, when its committed generation moved: the generation
-    /// read; `None` when it did not, or nothing is committed.
+    /// One partition, when its committed generation moved or it is to be held
+    /// in the other form: the generation read; `None` when neither, or nothing
+    /// is committed.
     fn read_period(
         &mut self,
         root: &Path,
         market: MarketId,
         period: &str,
+        full: bool,
     ) -> Result<Option<u64>, String> {
         let partition = canonical_partition_segment(market.code(), period);
         let what = |error: String| format!("{VOLUME_PROFILES_DATASET}/{partition}: {error}");
@@ -378,11 +455,9 @@ impl VolumeProfileBook {
             return Ok(None);
         };
         let key = (market.code(), period.to_owned());
-        if self
-            .partitions
-            .get(&key)
-            .is_some_and(|held| held.generation == current)
-        {
+        if self.partitions.get(&key).is_some_and(|held| {
+            held.generation == current && matches!(held.rows, BookRows::Full(_)) == full
+        }) {
             return Ok(None);
         }
         let outcome = read_partition(root, VOLUME_PROFILES_DATASET, &partition, Verify::Sha256)
@@ -456,11 +531,29 @@ impl VolumeProfileBook {
             revisions.sort_by_key(|row| row.revision);
         }
         instants.sort_unstable();
+        let rows = if full {
+            BookRows::Full(sessions)
+        } else {
+            BookRows::Sums(
+                sessions
+                    .into_iter()
+                    .map(|(ticker, days)| {
+                        let days = days
+                            .into_iter()
+                            .map(|(day, revisions)| {
+                                (day, revisions.iter().map(BookSession::sum).collect())
+                            })
+                            .collect();
+                        (ticker, days)
+                    })
+                    .collect(),
+            )
+        };
         self.partitions.insert(
             key,
             BookPartition {
                 generation: current,
-                sessions,
+                rows,
                 instants,
             },
         );
@@ -470,7 +563,7 @@ impl VolumeProfileBook {
 
     /// `instrument`'s stored profile of `session` in `market` knowable at
     /// `cutoff_ns`: of the revisions knowable by then the highest; `None` when
-    /// none was or the month is not held.
+    /// none was, or the month is not held in full.
     pub fn session(
         &self,
         market: MarketId,
@@ -478,24 +571,66 @@ impl VolumeProfileBook {
         session: NaiveDate,
         cutoff_ns: i64,
     ) -> Option<&BookSession> {
-        let period = format!("{:04}-{:02}", session.year(), session.month());
-        self.partitions
-            .get(&(market.code(), period))?
-            .sessions
-            .get(instrument)?
+        let partition = self.partitions.get(&(market.code(), month_of(session)))?;
+        let BookRows::Full(rows) = &partition.rows else {
+            return None;
+        };
+        rows.get(instrument)?
             .get(&session)?
             .iter()
             .rev()
             .find(|row| row.knowable_ns <= cutoff_ns)
     }
 
-    /// The first day of the oldest month held for `market`; `None` when none
-    /// is held.
+    /// `instrument`'s anchored-VWAP sums of `session` knowable at `cutoff_ns`,
+    /// from a month held in full or as sums; `None` when none was or the month
+    /// is not held.
+    pub fn session_sum(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        session: NaiveDate,
+        cutoff_ns: i64,
+    ) -> Option<BookSum> {
+        let partition = self.partitions.get(&(market.code(), month_of(session)))?;
+        match &partition.rows {
+            BookRows::Full(rows) => rows
+                .get(instrument)?
+                .get(&session)?
+                .iter()
+                .rev()
+                .find(|row| row.knowable_ns <= cutoff_ns)
+                .map(BookSession::sum),
+            BookRows::Sums(rows) => rows
+                .get(instrument)?
+                .get(&session)?
+                .iter()
+                .rev()
+                .find(|row| row.knowable_ns <= cutoff_ns)
+                .copied(),
+        }
+    }
+
+    /// The first day of the oldest month held in full for `market`; `None`
+    /// when none is.
     pub fn held_from(&self, market: MarketId) -> Option<NaiveDate> {
+        self.first_month(market, true)
+    }
+
+    /// The first day of the oldest month held at all (in full or as sums) for
+    /// `market`; `None` when none is.
+    pub fn sums_from(&self, market: MarketId) -> Option<NaiveDate> {
+        self.first_month(market, false)
+    }
+
+    fn first_month(&self, market: MarketId, full_only: bool) -> Option<NaiveDate> {
         self.partitions
-            .keys()
-            .filter(|(code, _)| *code == market.code())
-            .filter_map(|(_, period)| {
+            .iter()
+            .filter(|((code, _), partition)| {
+                *code == market.code()
+                    && (!full_only || matches!(partition.rows, BookRows::Full(_)))
+            })
+            .filter_map(|((_, period), _)| {
                 NaiveDate::parse_from_str(&format!("{period}-01"), "%Y-%m-%d").ok()
             })
             .min()

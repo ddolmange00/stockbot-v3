@@ -40,6 +40,7 @@ pub mod breakout;
 pub mod breakout_geometry;
 pub mod cluster;
 pub mod fvg;
+pub mod intraday_bands;
 pub mod key_levels;
 pub mod level_engine;
 pub mod level_map;

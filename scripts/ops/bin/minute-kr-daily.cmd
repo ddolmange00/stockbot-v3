@@ -11,5 +11,10 @@ call C:\stock\bin\py-module.cmd scripts.ops.backfill_minute_bars --market KR --l
 set MINUTES=!ERRORLEVEL!
 call C:\stock\bin\py-module.cmd scripts.ops.kr_regular_session_values --evening --lake-root data\lake\canonical --state-dir data\state
 set REGULAR=!ERRORLEVEL!
-if !MINUTES! EQU 0 exit /b !REGULAR!
-exit /b !MINUTES!
+rem Then the session profiles of the latest sessions (volume_profiles.v1, af 2026-10-13, lead 46): the level engine's
+rem E2 window and the anchored VWAPs' session sums read them. An unchanged session is re-observed, not written.
+call C:\stock\bin\py-module.cmd scripts.ops.build_session_profiles --market KR --lake-root data\lake\canonical --state-dir data\state --last-sessions 3
+set PROFILES=!ERRORLEVEL!
+if !MINUTES! NEQ 0 exit /b !MINUTES!
+if !REGULAR! NEQ 0 exit /b !REGULAR!
+exit /b !PROFILES!

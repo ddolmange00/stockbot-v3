@@ -5,6 +5,12 @@
         --lake-root data/lake/canonical --state-dir data/state --from 2026-08-20 --to 2026-10-12 \\
         [--source lake_m1|creon_kr_5m] [--creon-db C:/Users/ddolm/orca/data/bars/kr.sqlite3] \\
         [--only 005930,000660] [--compare] [--dry-run] [gc 인자]
+    … --market KR --lake-root data/lake/canonical --state-dir data/state --last-sessions 3   (일일 증분)
+
+일일 증분(``--last-sessions N``, 46 2026-10-13): ``--from``/``--to`` 대신 lake M1 에 커밋된 최근 N 세션. 분봉 적재
+래퍼(``bin/minute-kr-daily.cmd``·``bin/minute-us.cmd``)가 적재 뒤 순서대로 부른다 — 같은 값은 재관측(쓰지 않음), 분봉이
+정정됐으면 다음 revision. 앵커 VWAP 의 세션 합(Σ 2×칸 하한×거래량, Σ 거래량)은 따로 저장하지 않는다: 러너가 이 행에서
+바로 만든다(`stock_lake::volume_profiles::BookSession::sum`).
 
 왜: 레벨 엔진의 매물대 창(마지막 주요 스윙 이후·셋업 베이스·60세션)은 세션 매물대의 합이다. 원봉을 매번 다시 읽지 않고
 세션마다 한 번 쌓아 둔다(46 승인 2026-10-13: 모양 (C) = 종목·세션 한 행, `volumes` = List<Int64>, 월 파티션).
@@ -26,8 +32,9 @@
 매물대와 크레온 5분 매물대를 같은 함수로 견준다. 합격 조건: 총 거래량 ±0.5 %, POC 같은 칸 ±1, 가치 영역(VA) 겹침
 ≥ 90 % (칸 구간의 교집합/합집합). 같은 굵기끼리라야 원천을 잰다 — M1 대 M5 는 5분 봉 거래량이 [저가, 고가] 칸에 고르게
 펴져 POC·VA 가 움직이므로(af 실측 08-20~09-01: 같은 lake 분봉끼리도 50.8 %) 합격 조건이 아니라 ``granularity_effect``
-(lake M1 대 그 5분 묶음) 측정값으로만 남긴다. 실패마다 원인 코드: ``CLOSING_AUCTION_MISSING`` (단일가 창 15:20~15:30
-밖은 총 거래량이 맞고 lake 단일가 거래량이 적다 — SB-43b), ``TOTAL_MISMATCH`` (그 밖의 총 거래량 차이), ``SHAPE``
+(lake M1 대 그 5분 묶음) 측정값으로만 남긴다. 실패마다 원인 코드: ``CREON_OFFHOURS_CLOSE_FOLDED`` · ``CREON_OFFHOURS_OPEN_FOLDED`` · ``CREON_OFFHOURS_OPEN_CLOSE_FOLDED`` (그 사이 거래량은 맞고 크레온의
+마지막 봉·첫 봉만 크다 — 크레온이 KRX 장후·장전 시간외 종가 체결을 15:30 봉·09:00 봉에 접어 넣는다, af SB-43c
+2026-10-13 거래대금 대조; lake 결함 아님), ``TOTAL_MISMATCH`` (그 밖의 총 거래량 차이), ``SHAPE``
 (총 거래량은 맞고 POC·VA 만 다르다). 커밋하지 않는다.
 
 ``--dry-run`` = 커밋이 적용할 Rust 행 규칙으로 판정까지(`commit_partition` → `stockcore.lake_validate_rows`),
@@ -89,8 +96,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--market", choices=("KR", "US"), required=True)
     p.add_argument("--lake-root", required=True)
     p.add_argument("--state-dir", required=True)
-    p.add_argument("--from", dest="start", required=True)
-    p.add_argument("--to", dest="end", required=True)
+    p.add_argument("--from", dest="start", default=None)
+    p.add_argument("--to", dest="end", default=None)
+    p.add_argument("--last-sessions", type=int, default=None,
+                   help="the latest N lake M1 sessions instead of --from/--to (lake_m1 only)")  # fmt: skip
     p.add_argument("--source", choices=SOURCES, default="lake_m1")
     p.add_argument("--creon-db", default=None)
     p.add_argument("--only", default=None, help="comma-separated tickers")
@@ -200,7 +209,11 @@ def creon_sessions(
         ).fetchall()
         if not rows:
             continue
-        lineage[ticker] = f"creon:kr.sqlite3:5m:{symbol}:fetched={fetched.get(symbol)}:listed-only"
+        # The archive folds KRX off-hours closing-price trades into its first bar (08:30-08:40 at the
+        # previous close) and last bar (15:40-16:00 at the close) — af SB-43c 2026-10-13, turnover-exact.
+        lineage[ticker] = (
+            f"creon:kr.sqlite3:5m:{symbol}:fetched={fetched.get(symbol)}:listed-only:krx-offhours-close-folded"
+        )
         for end_s, o, h, low, c, v in rows:
             start = datetime.fromtimestamp(end_s - CREON_BAR_S, tz)
             if not (KR_OPEN <= (start.hour, start.minute) <= KR_LAST_START):
@@ -280,30 +293,37 @@ def rolled_up(cols: dict[str, Any], seconds: int = ROLLUP_S) -> dict[str, Any]:
     return out
 
 
-def auction_split(cols: dict[str, Any]) -> tuple[int, int]:
-    """(단일가 창 밖 거래량, 단일가 창 거래량) — 봉 시작이 15:20 이후면 단일가 창."""
+def auction_split(cols: dict[str, Any]) -> tuple[int, int, int]:
+    """(첫 5분 거래량, 그 사이 거래량, 단일가 창 거래량) — 봉 시작 09:00~09:04 는 첫 5분(크레온 첫 봉), 15:20 이후는
+    단일가 창(크레온 마지막 봉)."""
     tz = TZ["KR"]
-    inside = outside = 0
+    opening = middle = closing = 0
     for ts, volume in zip(cols["ts_ns"], cols["volume"], strict=True):
         start = datetime.fromtimestamp(ts / 1_000_000_000, tz)
         if (start.hour, start.minute) >= KR_AUCTION_FROM:
-            inside += volume
+            closing += volume
+        elif (start.hour, start.minute) < (KR_OPEN[0], KR_OPEN[1] + 5):
+            opening += volume
         else:
-            outside += volume
-    return outside, inside
+            middle += volume
+    return opening, middle, closing
 
 
 def fail_cause(verdict: dict[str, Any], lake: dict[str, Any], archive: dict[str, Any]) -> str:
-    """실패한 쌍의 원인 코드(모듈 문서 ``--compare``)."""
+    """실패한 쌍의 원인 코드(모듈 문서 ``--compare``): 그 사이 거래량이 맞고 크레온의 첫 봉·마지막 봉만 크면 크레온이
+    접어 넣은 KRX 시간외 종가 체결이다(장전 08:30~08:40 = 첫 봉, 장후 15:40~16:00 = 마지막 봉; af SB-43c)."""
     if verdict["total_diff"] <= TOTAL_TOL:
         return "SHAPE"
-    lake_rest, lake_auction = auction_split(lake)
-    archive_rest, archive_auction = auction_split(archive)
-    if lake_auction < archive_auction and abs(lake_rest - archive_rest) <= TOTAL_TOL * max(
-        archive_rest, 1
-    ):
-        return "CLOSING_AUCTION_MISSING"
-    return "TOTAL_MISMATCH"
+    lake_open, lake_mid, lake_close = auction_split(lake)
+    arch_open, arch_mid, arch_close = auction_split(archive)
+    if abs(lake_mid - arch_mid) > TOTAL_TOL * max(arch_mid, 1):
+        return "TOTAL_MISMATCH"
+    open_fold, close_fold = arch_open > lake_open, arch_close > lake_close
+    if lake_open > arch_open or lake_close > arch_close or not (open_fold or close_fold):
+        return "TOTAL_MISMATCH"
+    if open_fold and close_fold:
+        return "CREON_OFFHOURS_OPEN_CLOSE_FOLDED"
+    return "CREON_OFFHOURS_CLOSE_FOLDED" if close_fold else "CREON_OFFHOURS_OPEN_FOLDED"
 
 
 def compare_one(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
@@ -325,6 +345,18 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
     only = {s.strip() for s in args.only.split(",") if s.strip()} if args.only else None
     if (args.source == "creon_kr_5m" or args.compare) and (market != "KR" or not args.creon_db):
         log("creon_kr_5m 과 --compare 는 KR 과 --creon-db 가 필요하다")
+        return EXIT_USAGE
+    if args.last_sessions is not None:
+        if args.start or args.end or args.source != "lake_m1" or args.last_sessions < 1:
+            log("--last-sessions N(≥1) 은 lake_m1 에서 --from/--to 없이 쓴다")
+            return EXIT_USAGE
+        held = lake_m1_days(lake_root, market, "0000-00-00", "9999-99-99")
+        if not held:
+            log(f"lake M1 {market} 에 커밋된 세션이 없다")
+            return EXIT_USAGE
+        args.start, args.end = held[-args.last_sessions :][0], held[-1]
+    elif not (args.start and args.end):
+        log("--from 과 --to, 또는 --last-sessions 가 필요하다")
         return EXIT_USAGE
     report: dict[str, Any] = {"market": market, "source": args.source, "from": args.start, "to": args.end,
                               "dry_run": bool(args.dry_run), "compare": bool(args.compare)}  # fmt: skip
