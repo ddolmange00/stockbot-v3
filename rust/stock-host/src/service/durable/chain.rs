@@ -66,6 +66,30 @@ pub(super) fn cancel_identity(intent_id: &str, attempt: u32) -> String {
     format!("cancel:{intent_id}:{attempt}")
 }
 
+/// The marker of attempt `attempt`'s one send while its order is in
+/// `UNKNOWN_RECOVERY` (SB-50-CXL): `SENDING` before the venue is asked, then
+/// `NOT_SENT` (it did not leave: it may go again), `ANSWERED` or `AMBIGUOUS`
+/// (never again). Outside the `cancel:` receipt range [`DurableExecution::drive_queue`]
+/// scans (`-` sorts before `:`).
+pub(super) fn unknown_cancel_identity(intent_id: &str, attempt: u32) -> String {
+    format!("cancel-unknown:{intent_id}:{attempt}")
+}
+
+/// The marker's outcome, when one is on file.
+fn unknown_cancel_marker(
+    conn: &Connection,
+    intent_id: &str,
+    attempt: u32,
+) -> std::result::Result<Option<String>, DomainError> {
+    Ok(conn
+        .query_row(
+            "SELECT outcome FROM idempotency_keys WHERE idempotency_key=?1",
+            [key(&unknown_cancel_identity(intent_id, attempt))],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// One cancel attempt's receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CancelAttempt {
@@ -1258,6 +1282,20 @@ impl DurableExecution {
                 }) {
                     queue.insert(intent.to_owned());
                 }
+                // SB-50-CXL: an order in UNKNOWN_RECOVERY whose cancel has not
+                // left yet (no marker, `NOT_SENT`, or a `SENDING` a restart
+                // left to settle) is driven; one that left is not, until
+                // reconciliation settles the order.
+                if state.as_deref() == Some("UNKNOWN_RECOVERY") && paper_order(conn, intent)? {
+                    let attempt = receipt[prefix.len()..]
+                        .rsplit_once(':')
+                        .and_then(|(_, n)| n.parse::<u32>().ok())
+                        .ok_or_else(|| chain::invalid("cancel receipt without an attempt number"))?;
+                    let marker = unknown_cancel_marker(conn, intent, attempt)?;
+                    if matches!(marker.as_deref(), None | Some("NOT_SENT" | "SENDING")) {
+                        queue.insert(intent.to_owned());
+                    }
+                }
             }
             Ok((queue, pending))
         })?;
@@ -1898,6 +1936,9 @@ impl DurableExecution {
         match record.state() {
             OrderState::Intent | OrderState::Preflight => {}
             OrderState::PendingCancel => return self.drive_broker_cancel(id, broker, now, fault),
+            OrderState::UnknownRecovery => {
+                return self.drive_broker_cancel_unknown(id, broker, now, fault);
+            }
             _ => {
                 self.cancel_asked.remove(id);
                 return Ok(());
@@ -2371,6 +2412,140 @@ impl DurableExecution {
     /// request that did not go out (asked again after
     /// [`CANCEL_REDRIVE_INTERVAL_NS`]), or a lost answer —
     /// `UNKNOWN_RECOVERY`, every reservation held.
+    /// SB-50-CXL (lead 46 2026-10-13): the cancel of a `PAPER` order execd
+    /// holds in `UNKNOWN_RECOVERY` — its answer was lost — goes to the broker
+    /// once per attempt, so a buy whose fate is unknown is withdrawn on the
+    /// print its lot's exit sells (else it may fill after the sale). A cancel
+    /// lowers risk, so no kill or drain gate holds it.
+    ///
+    /// Nothing the broker answers is applied: the record leaves
+    /// `UNKNOWN_RECOVERY` only by reconciliation, and the reservation moves
+    /// only with the record. The answer — accepted, refused ("no order",
+    /// "already filled"), ambiguous — is kept as an unresolved finding, the
+    /// evidence the reconciliation reads; it closes with the order's clean
+    /// reconcile. The attempt stays open: a terminal reconciled order settles
+    /// it, a working one takes the `PENDING_CANCEL` path ([`Self::advance_cancel`]).
+    ///
+    /// One send ever per attempt: the marker ([`unknown_cancel_identity`]) is
+    /// written `SENDING` before the venue is asked. A marker still `SENDING`
+    /// here was left by a stop between the marker and the answer — whether
+    /// the cancel left is unknown — and is settled `AMBIGUOUS` with a finding,
+    /// never sent again (lead 46).
+    fn drive_broker_cancel_unknown(
+        &mut self,
+        id: &str,
+        broker: &mut dyn BrokerAdapter,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
+        let open = self.writer.read(|conn| {
+            Ok(cancel_attempts(conn, id)?
+                .into_iter()
+                .find(|attempt| attempt.open))
+        })?;
+        let Some(open) = open else {
+            return Ok(());
+        };
+        let marker = key(&unknown_cancel_identity(id, open.attempt));
+        let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
+        let finding_id = format!("{id}:cancel-unknown:{}", open.attempt);
+        match self
+            .writer
+            .read(|conn| unknown_cancel_marker(conn, id, open.attempt))?
+            .as_deref()
+        {
+            None | Some("NOT_SENT") => {}
+            Some("SENDING") => {
+                self.writer.write_transaction(|tx| {
+                    tx.execute(
+                        "UPDATE idempotency_keys SET outcome='AMBIGUOUS', settled_at_ns=?2 \
+                         WHERE idempotency_key=?1",
+                        params![marker, now.unix_ns],
+                    )?;
+                    chain::finding(
+                        tx,
+                        &finding_id,
+                        &request,
+                        &record,
+                        None,
+                        "RECOVERING",
+                        "CANCEL_UNDER_UNKNOWN_AMBIGUOUS: the cancel was being sent when execd \
+                         stopped - whether it left is unknown; not sent again",
+                        now.unix_ns,
+                        false,
+                    )
+                })?;
+                return Ok(());
+            }
+            Some(_) => return Ok(()),
+        }
+        self.writer.write_transaction(|tx| {
+            tx.execute(
+                "INSERT INTO idempotency_keys \
+                 (idempotency_key,scope,request_hash,outcome,created_at_ns) \
+                 VALUES (?1,?2,?3,'SENDING',?4) \
+                 ON CONFLICT(idempotency_key) DO UPDATE SET outcome='SENDING', settled_at_ns=NULL",
+                params![
+                    marker,
+                    SCOPE,
+                    hex::encode(Sha256::digest(marker.as_bytes())),
+                    now.unix_ns
+                ],
+            )?;
+            Ok(())
+        })?;
+        chain::crash(fault, CrashPoint::BeforeAdapter)?;
+        let outcome = broker.cancel(&record, now.unix_ns);
+        chain::crash(fault, CrashPoint::AfterAdapter)?;
+        let (settled, detail) = match outcome {
+            // It did not leave (the venue's own backoff and escalation hold
+            // its retries): it may go on a later drive.
+            BrokerCancelOutcome::NotSent { .. } => {
+                self.writer.write_transaction(|tx| {
+                    tx.execute(
+                        "UPDATE idempotency_keys SET outcome='NOT_SENT', settled_at_ns=?2 \
+                         WHERE idempotency_key=?1",
+                        params![marker, now.unix_ns],
+                    )?;
+                    Ok(())
+                })?;
+                return Ok(());
+            }
+            BrokerCancelOutcome::Ambiguous { reason } => (
+                "AMBIGUOUS",
+                format!(
+                    "CANCEL_UNDER_UNKNOWN_AMBIGUOUS: {reason}; not sent again - \
+                     reconciliation decides"
+                ),
+            ),
+            BrokerCancelOutcome::Answered(events) => (
+                "ANSWERED",
+                format!(
+                    "CANCEL_UNDER_UNKNOWN_ANSWERED: {events:?} - evidence only, the order \
+                     stays UNKNOWN_RECOVERY until reconciliation"
+                ),
+            ),
+        };
+        self.writer.write_transaction(|tx| {
+            tx.execute(
+                "UPDATE idempotency_keys SET outcome=?2, settled_at_ns=?3 WHERE idempotency_key=?1",
+                params![marker, settled, now.unix_ns],
+            )?;
+            chain::finding(
+                tx,
+                &finding_id,
+                &request,
+                &record,
+                None,
+                "RECOVERING",
+                &detail,
+                now.unix_ns,
+                false,
+            )
+        })?;
+        Ok(())
+    }
+
     fn drive_broker_cancel(
         &mut self,
         id: &str,

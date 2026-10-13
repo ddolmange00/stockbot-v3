@@ -1812,11 +1812,12 @@ fn an_exit_that_ends_unfilled_keeps_the_scenario_invalidated() {
 /// order lost) is decided all the same — `x_exit`, the candidate invalidated.
 /// The lot holds the starter's shares, so since SB-50 the lost answer leaves
 /// it open with leg 2 unknown (`STRATEGY.md` §14), and the exit is not held:
-/// it goes out on the same print. Leg 2's withdrawal is wanted at once and
-/// sent once its answer returns — no cancel goes for an order whose state is
-/// unknown (`flush_cancels`: the venue must hold it). (Before STR-27 the
+/// it goes out on the same print, and so does leg 2's withdrawal — an order
+/// whose answer was lost may still work at the venue (SB-50-CXL: execd sends
+/// that cancel once and applies nothing it answers). (Before STR-27 the
 /// confirmed break was only a hold and no decision survived it; before SB-50
-/// the sell waited for the reconciliation.)
+/// the sell waited for the reconciliation; before SB-50-CXL leg 2's cancel
+/// waited for its answer.)
 #[test]
 fn an_x_break_confirmed_under_an_unknown_leg_is_sent_at_once() {
     let mut lot = Lot::starter_filled();
@@ -1845,12 +1846,13 @@ fn an_x_break_confirmed_under_an_unknown_leg_is_sent_at_once() {
     };
     let withdraws_leg2 = |batch: &ManageBatch| batch.outputs.contains(&withdrawal);
     assert!(
-        !withdraws_leg2(&sent),
-        "no cancel for an order whose state is unknown: {:?}",
+        withdraws_leg2(&sent),
+        "the exit and leg 2's withdrawal on one print: {:?}",
         sent.outputs
     );
 
-    // Leg 2's answer: working, nothing bought. Its withdrawal goes now.
+    // Leg 2's answer: working, nothing bought. The cancel already went: it is
+    // not asked again.
     let truth = lot.fact(
         &leg2,
         OrderEvent::ReconcileResolved {
@@ -1865,7 +1867,46 @@ fn an_x_break_confirmed_under_an_unknown_leg_is_sent_at_once() {
     );
     let answered = lot.exec(vec![truth]);
     assert!(!lot.state().has_unknown_buy());
-    assert!(withdraws_leg2(&answered), "{:?}", answered.outputs);
+    assert!(!withdraws_leg2(&answered), "{:?}", answered.outputs);
+}
+
+/// SB-50-CXL (나), lead 46 2026-10-13: the withdrawal of the unknown leg 2
+/// comes too late — the broker refuses the cancel, the leg had filled. The
+/// refusal is evidence only (execd); the leg's fill reaches the lot once
+/// execd releases it, the lot is larger than its exit, and the decided exit
+/// sells the rest on the print after the first sell fills: no share bought
+/// back after the exit stays held.
+#[test]
+fn a_leg_that_filled_before_its_withdrawal_is_sold_by_the_decided_exit() {
+    let mut lot = Lot::starter_filled();
+    let leg2 = lot.rest_leg2();
+    let leg_qty = lot.orders[&leg2].qty;
+    let lost = lot.fact(
+        &leg2,
+        OrderEvent::Unknown {
+            reason: "no answer".to_owned(),
+        },
+        kst(15, 0, 0),
+    );
+    lot.exec(vec![lost]);
+
+    let sent = lot.close(9_700, kst(15, 22, 0));
+    let (_, plan) = one_plan(&sent);
+    let sell = plan.intents[0].intent_id().as_str().to_owned();
+    assert_eq!(plan.intents[0].qty(), shares(STARTER_QTY));
+    lot.ack(&sell, kst(15, 22, 1));
+
+    // The leg had filled whole; its fill arrives after the exit went out.
+    lot.fill(&leg2, "f-leg2", leg_qty, 9_950, kst(15, 23, 0));
+    assert_eq!(lot.state().qty(), shares(STARTER_QTY + leg_qty));
+    lot.fill(&sell, "f-exit", STARTER_QTY, 9_700, kst(15, 24, 0));
+    assert_eq!(lot.state().qty(), shares(leg_qty));
+
+    let rest = lot.mark(9_690, kst(15, 25, 0));
+    let (cause, plan) = one_plan(&rest);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    assert_eq!(plan.intents[0].side(), Side::Sell);
+    assert_eq!(plan.intents[0].qty(), shares(leg_qty));
 }
 
 /// STR-27 M2 on a frozen lot (lead 46 review of eb88bf1ff): the decided
