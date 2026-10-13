@@ -1,6 +1,10 @@
 {
   "data": {
     "answer": null,
+    "answer_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "조회 응답 — 요청을 보낸 응답에만 접수 답(answer)이 있음"
+    },
     "blank_reason": null,
     "csrf_token": "<token>",
     "limits": {
@@ -17,6 +21,10 @@
       "window_hours": 72
     },
     "request": null,
+    "request_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "분석 요청 대기열 없음 — 아직 아무 요청도 없음"
+    },
     "requestable": true,
     "stored": {
       "blank_reason": "아직 만들어진 종목분석 없음",

@@ -155,6 +155,10 @@
         "basis": "연계 자산 등록 — 1차 근거로 활성화된 관계만",
         "blank_reason": null,
         "column": null,
+        "column_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "연계 자산은 지도 행의 열로 잇지 않음 — 관계 목록(links)의 양끝으로만 잇는다"
+        },
         "kind": "LINKED",
         "label": "연계 자산",
         "status": "OK"
@@ -190,6 +194,12 @@
           "market": null
         },
         "evidence_url": null,
+        "evidence_url_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "linked_ideas.json evidence_url",
+          "quality": "https 주소 없음",
+          "text": "연계 자산 행에 https 1차 근거 주소(evidence_url)가 없음 — https 가 아닌 주소는 근거로 싣지 않음"
+        },
         "label": "명부 밖 종목",
         "relation_id": "000660-XYZ",
         "relation_type": "INDUSTRY_DEMAND_PROXY",
@@ -363,6 +373,12 @@
         "mcap_known": 1,
         "mcap_sum": 400000,
         "name": null,
+        "name_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "data/state/kis_sector_names.json",
+          "quality": "값 없음",
+          "text": "KIS 업종명 캐시(kis_sector_names.json)에 업종 코드 0021 의 이름이 없음 — 코드로만 보임"
+        },
         "name_status": "UNRESOLVED",
         "r": 101,
         "x": 143,
@@ -389,6 +405,12 @@
         "mcap_known": 1,
         "mcap_sum": 120000,
         "name": null,
+        "name_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "data/state/kis_sector_names.json",
+          "quality": "값 없음",
+          "text": "KIS 업종명 캐시(kis_sector_names.json)에 업종 코드 1028 의 이름이 없음 — 코드로만 보임"
+        },
         "name_status": "UNRESOLVED",
         "r": 86,
         "x": -179,
@@ -402,6 +424,10 @@
         "mcap_known": 1,
         "mcap_sum": 45000,
         "name": null,
+        "name_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "KIS 업종 분류가 없는 종목을 모은 묶음(UNASSIGNED) — 묶음 이름 없음"
+        },
         "name_status": "UNASSIGNED",
         "r": 83,
         "x": -193,

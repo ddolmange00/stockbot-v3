@@ -42,6 +42,10 @@
         "session_complete": "2026-09-23T06:30:00.000000Z",
         "session_date": "2026-09-23",
         "special": null,
+        "special_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "표준 장시간 — 달력이 특별 장시간을 지정하지 않음"
+        },
         "state": "AFTER_HOURS",
         "status": "READY",
         "time_zone": "Asia/Seoul"
@@ -76,6 +80,10 @@
         "session_complete": "2026-09-23T20:00:00.000000Z",
         "session_date": "2026-09-23",
         "special": null,
+        "special_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "표준 장시간 — 달력이 특별 장시간을 지정하지 않음"
+        },
         "state": "PRE_OPEN",
         "status": "READY",
         "time_zone": "America/New_York"

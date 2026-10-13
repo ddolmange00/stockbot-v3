@@ -78,7 +78,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "CLIMAX_EMA20_3ATR",
               "worse": 0
             },
@@ -87,7 +95,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "CLIMAX_EMA20_4ATR",
               "worse": 0
             },
@@ -96,7 +112,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "ONEIL_25PCT_15S",
               "worse": 0
             },
@@ -105,7 +129,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "RUN_7OF8_15PCT",
               "worse": 0
             }
@@ -117,6 +149,10 @@
             "p75_bp": 6666,
             "room_1r": {
               "median_bp": null,
+              "median_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "R 전략 청산 3건 중 최대 유리 이동(MFE)이 1R 이상인 거래 0건 — 청산 효율 낮음 판정의 표본 아님"
+              },
               "n": 0
             }
           },
@@ -150,7 +186,15 @@
               "lots_closed": 0,
               "net_r": {
                 "mean_bp": null,
+                "mean_bp_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "TAKE_PROFIT_1 로 끝난 로트 0건 — 이 종류는 로트 중간 매도 1건으로만 나옴(로트의 순 R 은 마지막 매도 종류에 귀속)"
+                },
                 "median_bp": null,
+                "median_bp_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "TAKE_PROFIT_1 로 끝난 로트 0건 — 이 종류는 로트 중간 매도 1건으로만 나옴(로트의 순 R 은 마지막 매도 종류에 귀속)"
+                },
                 "n": 0
               }
             },
@@ -194,9 +238,20 @@
           "unit": "R"
         },
         "market": null,
+        "market_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시장 합산 묶음(ALL) — 한 시장에 속하지 않음(R·건수만 합산, 돈은 통화별)"
+        },
         "no_trade": {
           "avoided": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 1,
+              "text": "미진입 1건 모두 사후 결과(R) 라벨 전 — 관찰 창(no_trade_forward_d1.v1)이 끝나야 라벨이 붙음",
+              "unit": "건"
+            },
             "n": 0,
             "r_sum_bp": 0
           },
@@ -243,6 +298,13 @@
           "labeled": 0,
           "missed": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 1,
+              "text": "미진입 1건 모두 사후 결과(R) 라벨 전 — 관찰 창(no_trade_forward_d1.v1)이 끝나야 라벨이 붙음",
+              "unit": "건"
+            },
             "n": 0,
             "r_sum_bp": 0
           },
@@ -284,6 +346,12 @@
               "profit_factor_blank_reason": null,
               "profit_factor_bp": 4392,
               "slippage": null,
+              "slippage_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "로트 슬리피지(체결 배분 기준가 = 주문 지정가)",
+                "quality": "기준가 없음",
+                "text": "KRW 거래 4건 중 4건에 슬리피지 없음 — 기준가(주문 지정가) 없는 체결이 있는 로트는 슬리피지를 재지 않아 합계를 내지 않음"
+              },
               "trades": 4
             }
           ],
@@ -318,7 +386,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 음수 — 표본 부족 3/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 3,
+              "need": 30,
+              "text": "기대값 음수 — 판정 표본(순 R 이 있는 전략 청산) 3/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "POSITIVE_EXPECTANCY",
@@ -331,7 +406,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 양수 — 표본 부족 3/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 3,
+              "need": 30,
+              "text": "기대값 양수 — 판정 표본(순 R 이 있는 전략 청산) 3/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "LOW_EXIT_CAPTURE",
@@ -344,7 +426,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "청산 효율 낮음 — 표본 부족 0/20",
             "threshold_bp": 4000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 20,
+              "text": "청산 효율 낮음 — 판정 표본(보유 경로가 완결되고 MFE 1R 이상인 R 전략 청산) 0/20건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "STOP_TOO_TIGHT",
@@ -357,7 +446,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "손절이 촘촘함 — 표본 부족 1/15",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 15,
+              "text": "손절이 촘촘함 — 판정 표본(청산 뒤 10세션 추적이 끝난 최초 손절류 매도) 1/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "EARLY_TAKE_PROFIT",
@@ -370,7 +466,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "익절이 이름 — 표본 부족 1/15",
             "threshold_bp": 10000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 15,
+              "text": "익절이 이름 — 판정 표본(청산 뒤 10세션 추적이 끝난 익절류 매도) 1/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PREMATURE",
@@ -383,7 +486,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절 뒤 상승 — 표본 부족 1/10",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 10,
+              "text": "시간 손절 뒤 상승 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 1/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PROTECTIVE",
@@ -396,7 +506,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절이 하락을 피함 — 표본 부족 1/10",
             "threshold_bp": -5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 10,
+              "text": "시간 손절이 하락을 피함 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 1/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_COSTLY",
@@ -409,7 +526,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 0/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 30,
+              "text": "놓친 기회가 피한 손실보다 큼 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 0/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_PROTECTIVE",
@@ -422,7 +546,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "미진입이 손실을 더 피함 — 표본 부족 0/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 30,
+              "text": "미진입이 손실을 더 피함 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 0/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           }
         ]
       },
@@ -432,6 +563,10 @@
           "candidates": 2,
           "conversion": {
             "fill_bp": null,
+            "fill_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "트리거된 후보 0건(후보 2건 · 시나리오 준비 1건) — 체결 비율의 분모 없음"
+            },
             "scenario_bp": 5000,
             "trigger_bp": 0
           },
@@ -457,18 +592,34 @@
             "complete": 0,
             "pending": 0,
             "rate_bp": null,
+            "rate_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "reclaimed": 0
           },
           "after_take": {
             "complete": 0,
             "mean_further_bp": null,
+            "mean_further_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "median_further_bp": null,
+            "median_further_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "pending": 0
           },
           "after_time": {
             "complete": 0,
             "down": 0,
             "median_close_bp": null,
+            "median_close_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "pending": 0,
             "up": 0
           },
@@ -478,7 +629,15 @@
               "fired": 0,
               "lots": 0,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "rule": "CLIMAX_EMA20_3ATR",
               "worse": 0
             },
@@ -487,7 +646,15 @@
               "fired": 0,
               "lots": 0,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "rule": "CLIMAX_EMA20_4ATR",
               "worse": 0
             },
@@ -496,7 +663,15 @@
               "fired": 0,
               "lots": 0,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "rule": "ONEIL_25PCT_15S",
               "worse": 0
             },
@@ -505,18 +680,42 @@
               "fired": 0,
               "lots": 0,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "rule": "RUN_7OF8_15PCT",
               "worse": 0
             }
           ],
           "capture": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "n": 0,
             "p25_bp": null,
+            "p25_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "p75_bp": null,
+            "p75_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "room_1r": {
               "median_bp": null,
+              "median_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "n": 0
             }
           },
@@ -524,23 +723,55 @@
           "horizon_sessions": 10,
           "mae": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "n": 0,
             "p25_bp": null,
-            "p75_bp": null
+            "p25_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
+            "p75_bp": null,
+            "p75_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            }
           },
           "mfe": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "n": 0,
             "p25_bp": null,
-            "p75_bp": null
+            "p25_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
+            "p75_bp": null,
+            "p75_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            }
           },
           "path_basis": "D1_SESSION_RANGE",
           "unit": "R"
         },
         "market": null,
+        "market_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시장 합산 묶음(ALL) — 한 시장에 속하지 않음(R·건수만 합산, 돈은 통화별)"
+        },
         "no_trade": {
           "avoided": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "라벨된 미진입 1건 중 사후 R 이 음수(피한 손실)인 건 없음(양수(놓친 기회) 1건)"
+            },
             "n": 0,
             "r_sum_bp": 0
           },
@@ -611,7 +842,15 @@
           },
           "holding": {
             "max_sessions": null,
+            "max_sessions_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 보유 세션 없음"
+            },
             "median_sessions": null,
+            "median_sessions_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 보유 세션 없음"
+            },
             "n": 0
           },
           "losses": 0,
@@ -619,6 +858,10 @@
           "r": null,
           "r_blank_reason": "청산된 거래 없음 — 표본 0 은 집계하지 않음",
           "win_rate_bp": null,
+          "win_rate_bp_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 기간 이 묶음에 청산된 거래 0건 — 승률 없음"
+          },
           "wins": 0
         },
         "sample": {
@@ -638,7 +881,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 음수 — 표본 부족 0/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 30,
+              "text": "기대값 음수 — 판정 표본(순 R 이 있는 전략 청산) 0/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "POSITIVE_EXPECTANCY",
@@ -651,7 +901,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 양수 — 표본 부족 0/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 30,
+              "text": "기대값 양수 — 판정 표본(순 R 이 있는 전략 청산) 0/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "LOW_EXIT_CAPTURE",
@@ -664,7 +921,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "청산 효율 낮음 — 표본 부족 0/20",
             "threshold_bp": 4000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 20,
+              "text": "청산 효율 낮음 — 판정 표본(보유 경로가 완결되고 MFE 1R 이상인 R 전략 청산) 0/20건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "STOP_TOO_TIGHT",
@@ -677,7 +941,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "손절이 촘촘함 — 표본 부족 0/15",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 15,
+              "text": "손절이 촘촘함 — 판정 표본(청산 뒤 10세션 추적이 끝난 최초 손절류 매도) 0/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "EARLY_TAKE_PROFIT",
@@ -690,7 +961,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "익절이 이름 — 표본 부족 0/15",
             "threshold_bp": 10000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 15,
+              "text": "익절이 이름 — 판정 표본(청산 뒤 10세션 추적이 끝난 익절류 매도) 0/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PREMATURE",
@@ -703,7 +981,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절 뒤 상승 — 표본 부족 0/10",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 10,
+              "text": "시간 손절 뒤 상승 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 0/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PROTECTIVE",
@@ -716,7 +1001,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절이 하락을 피함 — 표본 부족 0/10",
             "threshold_bp": -5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 10,
+              "text": "시간 손절이 하락을 피함 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 0/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_COSTLY",
@@ -729,7 +1021,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 1/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 30,
+              "text": "놓친 기회가 피한 손실보다 큼 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 1/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_PROTECTIVE",
@@ -742,7 +1041,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "미진입이 손실을 더 피함 — 표본 부족 1/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 30,
+              "text": "미진입이 손실을 더 피함 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 1/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           }
         ]
       }
@@ -811,7 +1117,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "CLIMAX_EMA20_3ATR",
               "worse": 0
             },
@@ -820,7 +1134,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "CLIMAX_EMA20_4ATR",
               "worse": 0
             },
@@ -829,7 +1151,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "ONEIL_25PCT_15S",
               "worse": 0
             },
@@ -838,7 +1168,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "RUN_7OF8_15PCT",
               "worse": 0
             }
@@ -850,6 +1188,10 @@
             "p75_bp": 6666,
             "room_1r": {
               "median_bp": null,
+              "median_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "R 전략 청산 3건 중 최대 유리 이동(MFE)이 1R 이상인 거래 0건 — 청산 효율 낮음 판정의 표본 아님"
+              },
               "n": 0
             }
           },
@@ -883,7 +1225,15 @@
               "lots_closed": 0,
               "net_r": {
                 "mean_bp": null,
+                "mean_bp_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "TAKE_PROFIT_1 로 끝난 로트 0건 — 이 종류는 로트 중간 매도 1건으로만 나옴(로트의 순 R 은 마지막 매도 종류에 귀속)"
+                },
                 "median_bp": null,
+                "median_bp_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "TAKE_PROFIT_1 로 끝난 로트 0건 — 이 종류는 로트 중간 매도 1건으로만 나옴(로트의 순 R 은 마지막 매도 종류에 귀속)"
+                },
                 "n": 0
               }
             },
@@ -930,6 +1280,13 @@
         "no_trade": {
           "avoided": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 1,
+              "text": "미진입 1건 모두 사후 결과(R) 라벨 전 — 관찰 창(no_trade_forward_d1.v1)이 끝나야 라벨이 붙음",
+              "unit": "건"
+            },
             "n": 0,
             "r_sum_bp": 0
           },
@@ -976,6 +1333,13 @@
           "labeled": 0,
           "missed": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 1,
+              "text": "미진입 1건 모두 사후 결과(R) 라벨 전 — 관찰 창(no_trade_forward_d1.v1)이 끝나야 라벨이 붙음",
+              "unit": "건"
+            },
             "n": 0,
             "r_sum_bp": 0
           },
@@ -1017,6 +1381,12 @@
               "profit_factor_blank_reason": null,
               "profit_factor_bp": 4392,
               "slippage": null,
+              "slippage_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "로트 슬리피지(체결 배분 기준가 = 주문 지정가)",
+                "quality": "기준가 없음",
+                "text": "KRW 거래 4건 중 4건에 슬리피지 없음 — 기준가(주문 지정가) 없는 체결이 있는 로트는 슬리피지를 재지 않아 합계를 내지 않음"
+              },
               "trades": 4
             }
           ],
@@ -1051,7 +1421,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 음수 — 표본 부족 3/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 3,
+              "need": 30,
+              "text": "기대값 음수 — 판정 표본(순 R 이 있는 전략 청산) 3/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "POSITIVE_EXPECTANCY",
@@ -1064,7 +1441,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 양수 — 표본 부족 3/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 3,
+              "need": 30,
+              "text": "기대값 양수 — 판정 표본(순 R 이 있는 전략 청산) 3/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "LOW_EXIT_CAPTURE",
@@ -1077,7 +1461,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "청산 효율 낮음 — 표본 부족 0/20",
             "threshold_bp": 4000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 20,
+              "text": "청산 효율 낮음 — 판정 표본(보유 경로가 완결되고 MFE 1R 이상인 R 전략 청산) 0/20건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "STOP_TOO_TIGHT",
@@ -1090,7 +1481,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "손절이 촘촘함 — 표본 부족 1/15",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 15,
+              "text": "손절이 촘촘함 — 판정 표본(청산 뒤 10세션 추적이 끝난 최초 손절류 매도) 1/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "EARLY_TAKE_PROFIT",
@@ -1103,7 +1501,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "익절이 이름 — 표본 부족 1/15",
             "threshold_bp": 10000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 15,
+              "text": "익절이 이름 — 판정 표본(청산 뒤 10세션 추적이 끝난 익절류 매도) 1/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PREMATURE",
@@ -1116,7 +1521,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절 뒤 상승 — 표본 부족 1/10",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 10,
+              "text": "시간 손절 뒤 상승 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 1/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PROTECTIVE",
@@ -1129,7 +1541,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절이 하락을 피함 — 표본 부족 1/10",
             "threshold_bp": -5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 10,
+              "text": "시간 손절이 하락을 피함 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 1/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_COSTLY",
@@ -1142,7 +1561,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 0/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 30,
+              "text": "놓친 기회가 피한 손실보다 큼 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 0/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_PROTECTIVE",
@@ -1155,7 +1581,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "미진입이 손실을 더 피함 — 표본 부족 0/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 30,
+              "text": "미진입이 손실을 더 피함 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 0/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           }
         ]
       },
@@ -1165,6 +1598,10 @@
           "candidates": 2,
           "conversion": {
             "fill_bp": null,
+            "fill_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "트리거된 후보 0건(후보 2건 · 시나리오 준비 1건) — 체결 비율의 분모 없음"
+            },
             "scenario_bp": 5000,
             "trigger_bp": 0
           },
@@ -1190,18 +1627,34 @@
             "complete": 0,
             "pending": 0,
             "rate_bp": null,
+            "rate_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "reclaimed": 0
           },
           "after_take": {
             "complete": 0,
             "mean_further_bp": null,
+            "mean_further_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "median_further_bp": null,
+            "median_further_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "pending": 0
           },
           "after_time": {
             "complete": 0,
             "down": 0,
             "median_close_bp": null,
+            "median_close_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "pending": 0,
             "up": 0
           },
@@ -1211,7 +1664,15 @@
               "fired": 0,
               "lots": 0,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "rule": "CLIMAX_EMA20_3ATR",
               "worse": 0
             },
@@ -1220,7 +1681,15 @@
               "fired": 0,
               "lots": 0,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "rule": "CLIMAX_EMA20_4ATR",
               "worse": 0
             },
@@ -1229,7 +1698,15 @@
               "fired": 0,
               "lots": 0,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "rule": "ONEIL_25PCT_15S",
               "worse": 0
             },
@@ -1238,18 +1715,42 @@
               "fired": 0,
               "lots": 0,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "rule": "RUN_7OF8_15PCT",
               "worse": 0
             }
           ],
           "capture": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "n": 0,
             "p25_bp": null,
+            "p25_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "p75_bp": null,
+            "p75_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "room_1r": {
               "median_bp": null,
+              "median_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "n": 0
             }
           },
@@ -1257,15 +1758,39 @@
           "horizon_sessions": 10,
           "mae": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "n": 0,
             "p25_bp": null,
-            "p75_bp": null
+            "p25_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
+            "p75_bp": null,
+            "p75_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            }
           },
           "mfe": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "n": 0,
             "p25_bp": null,
-            "p75_bp": null
+            "p25_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
+            "p75_bp": null,
+            "p75_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            }
           },
           "path_basis": "D1_SESSION_RANGE",
           "unit": "R"
@@ -1274,6 +1799,10 @@
         "no_trade": {
           "avoided": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "라벨된 미진입 1건 중 사후 R 이 음수(피한 손실)인 건 없음(양수(놓친 기회) 1건)"
+            },
             "n": 0,
             "r_sum_bp": 0
           },
@@ -1344,7 +1873,15 @@
           },
           "holding": {
             "max_sessions": null,
+            "max_sessions_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 보유 세션 없음"
+            },
             "median_sessions": null,
+            "median_sessions_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 보유 세션 없음"
+            },
             "n": 0
           },
           "losses": 0,
@@ -1352,6 +1889,10 @@
           "r": null,
           "r_blank_reason": "청산된 거래 없음 — 표본 0 은 집계하지 않음",
           "win_rate_bp": null,
+          "win_rate_bp_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 기간 이 묶음에 청산된 거래 0건 — 승률 없음"
+          },
           "wins": 0
         },
         "sample": {
@@ -1371,7 +1912,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 음수 — 표본 부족 0/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 30,
+              "text": "기대값 음수 — 판정 표본(순 R 이 있는 전략 청산) 0/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "POSITIVE_EXPECTANCY",
@@ -1384,7 +1932,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 양수 — 표본 부족 0/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 30,
+              "text": "기대값 양수 — 판정 표본(순 R 이 있는 전략 청산) 0/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "LOW_EXIT_CAPTURE",
@@ -1397,7 +1952,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "청산 효율 낮음 — 표본 부족 0/20",
             "threshold_bp": 4000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 20,
+              "text": "청산 효율 낮음 — 판정 표본(보유 경로가 완결되고 MFE 1R 이상인 R 전략 청산) 0/20건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "STOP_TOO_TIGHT",
@@ -1410,7 +1972,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "손절이 촘촘함 — 표본 부족 0/15",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 15,
+              "text": "손절이 촘촘함 — 판정 표본(청산 뒤 10세션 추적이 끝난 최초 손절류 매도) 0/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "EARLY_TAKE_PROFIT",
@@ -1423,7 +1992,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "익절이 이름 — 표본 부족 0/15",
             "threshold_bp": 10000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 15,
+              "text": "익절이 이름 — 판정 표본(청산 뒤 10세션 추적이 끝난 익절류 매도) 0/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PREMATURE",
@@ -1436,7 +2012,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절 뒤 상승 — 표본 부족 0/10",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 10,
+              "text": "시간 손절 뒤 상승 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 0/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PROTECTIVE",
@@ -1449,7 +2032,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절이 하락을 피함 — 표본 부족 0/10",
             "threshold_bp": -5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 10,
+              "text": "시간 손절이 하락을 피함 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 0/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_COSTLY",
@@ -1462,7 +2052,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 1/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 30,
+              "text": "놓친 기회가 피한 손실보다 큼 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 1/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_PROTECTIVE",
@@ -1475,7 +2072,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "미진입이 손실을 더 피함 — 표본 부족 1/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 30,
+              "text": "미진입이 손실을 더 피함 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 1/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           }
         ]
       }
@@ -1487,11 +2091,19 @@
       "dates": [
         {
           "from": null,
+          "from_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "전체 기간(ALL) — 시작일 없이 처음부터"
+          },
           "market": "KR",
           "to": "2023-11-15"
         },
         {
           "from": null,
+          "from_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "전체 기간(ALL) — 시작일 없이 처음부터"
+          },
           "market": "US",
           "to": "2023-11-14"
         }
@@ -1614,7 +2226,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "CLIMAX_EMA20_3ATR",
               "worse": 0
             },
@@ -1623,7 +2243,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "CLIMAX_EMA20_4ATR",
               "worse": 0
             },
@@ -1632,7 +2260,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "ONEIL_25PCT_15S",
               "worse": 0
             },
@@ -1641,7 +2277,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "RUN_7OF8_15PCT",
               "worse": 0
             }
@@ -1653,6 +2297,10 @@
             "p75_bp": 6666,
             "room_1r": {
               "median_bp": null,
+              "median_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "R 전략 청산 3건 중 최대 유리 이동(MFE)이 1R 이상인 거래 0건 — 청산 효율 낮음 판정의 표본 아님"
+              },
               "n": 0
             }
           },
@@ -1686,7 +2334,15 @@
               "lots_closed": 0,
               "net_r": {
                 "mean_bp": null,
+                "mean_bp_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "TAKE_PROFIT_1 로 끝난 로트 0건 — 이 종류는 로트 중간 매도 1건으로만 나옴(로트의 순 R 은 마지막 매도 종류에 귀속)"
+                },
                 "median_bp": null,
+                "median_bp_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "TAKE_PROFIT_1 로 끝난 로트 0건 — 이 종류는 로트 중간 매도 1건으로만 나옴(로트의 순 R 은 마지막 매도 종류에 귀속)"
+                },
                 "n": 0
               }
             },
@@ -1730,9 +2386,20 @@
           "unit": "R"
         },
         "market": null,
+        "market_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시장 합산 묶음(ALL) — 한 시장에 속하지 않음(R·건수만 합산, 돈은 통화별)"
+        },
         "no_trade": {
           "avoided": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 2,
+              "text": "미진입 2건 중 사후 결과(R) 라벨 전 1건 — 라벨된 1건에는 사후 R 이 음수(피한 손실)인 건 없음",
+              "unit": "건"
+            },
             "n": 0,
             "r_sum_bp": 0
           },
@@ -1820,6 +2487,12 @@
               "profit_factor_blank_reason": null,
               "profit_factor_bp": 4392,
               "slippage": null,
+              "slippage_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "로트 슬리피지(체결 배분 기준가 = 주문 지정가)",
+                "quality": "기준가 없음",
+                "text": "KRW 거래 4건 중 4건에 슬리피지 없음 — 기준가(주문 지정가) 없는 체결이 있는 로트는 슬리피지를 재지 않아 합계를 내지 않음"
+              },
               "trades": 4
             }
           ],
@@ -1854,7 +2527,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 음수 — 표본 부족 3/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 3,
+              "need": 30,
+              "text": "기대값 음수 — 판정 표본(순 R 이 있는 전략 청산) 3/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "POSITIVE_EXPECTANCY",
@@ -1867,7 +2547,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 양수 — 표본 부족 3/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 3,
+              "need": 30,
+              "text": "기대값 양수 — 판정 표본(순 R 이 있는 전략 청산) 3/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "LOW_EXIT_CAPTURE",
@@ -1880,7 +2567,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "청산 효율 낮음 — 표본 부족 0/20",
             "threshold_bp": 4000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 20,
+              "text": "청산 효율 낮음 — 판정 표본(보유 경로가 완결되고 MFE 1R 이상인 R 전략 청산) 0/20건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "STOP_TOO_TIGHT",
@@ -1893,7 +2587,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "손절이 촘촘함 — 표본 부족 1/15",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 15,
+              "text": "손절이 촘촘함 — 판정 표본(청산 뒤 10세션 추적이 끝난 최초 손절류 매도) 1/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "EARLY_TAKE_PROFIT",
@@ -1906,7 +2607,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "익절이 이름 — 표본 부족 1/15",
             "threshold_bp": 10000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 15,
+              "text": "익절이 이름 — 판정 표본(청산 뒤 10세션 추적이 끝난 익절류 매도) 1/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PREMATURE",
@@ -1919,7 +2627,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절 뒤 상승 — 표본 부족 1/10",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 10,
+              "text": "시간 손절 뒤 상승 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 1/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PROTECTIVE",
@@ -1932,7 +2647,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절이 하락을 피함 — 표본 부족 1/10",
             "threshold_bp": -5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 10,
+              "text": "시간 손절이 하락을 피함 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 1/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_COSTLY",
@@ -1945,7 +2667,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 1/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 30,
+              "text": "놓친 기회가 피한 손실보다 큼 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 1/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_PROTECTIVE",
@@ -1958,7 +2687,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "미진입이 손실을 더 피함 — 표본 부족 1/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 30,
+              "text": "미진입이 손실을 더 피함 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 1/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           }
         ]
       },
@@ -2014,7 +2750,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "CLIMAX_EMA20_3ATR",
               "worse": 0
             },
@@ -2023,7 +2767,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "CLIMAX_EMA20_4ATR",
               "worse": 0
             },
@@ -2032,7 +2784,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "ONEIL_25PCT_15S",
               "worse": 0
             },
@@ -2041,7 +2801,15 @@
               "fired": 0,
               "lots": 3,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 판정한 로트 3건(경로 완결 3건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음"
+              },
               "rule": "RUN_7OF8_15PCT",
               "worse": 0
             }
@@ -2053,6 +2821,10 @@
             "p75_bp": 6666,
             "room_1r": {
               "median_bp": null,
+              "median_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "R 전략 청산 3건 중 최대 유리 이동(MFE)이 1R 이상인 거래 0건 — 청산 효율 낮음 판정의 표본 아님"
+              },
               "n": 0
             }
           },
@@ -2086,7 +2858,15 @@
               "lots_closed": 0,
               "net_r": {
                 "mean_bp": null,
+                "mean_bp_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "TAKE_PROFIT_1 로 끝난 로트 0건 — 이 종류는 로트 중간 매도 1건으로만 나옴(로트의 순 R 은 마지막 매도 종류에 귀속)"
+                },
                 "median_bp": null,
+                "median_bp_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "TAKE_PROFIT_1 로 끝난 로트 0건 — 이 종류는 로트 중간 매도 1건으로만 나옴(로트의 순 R 은 마지막 매도 종류에 귀속)"
+                },
                 "n": 0
               }
             },
@@ -2133,6 +2913,13 @@
         "no_trade": {
           "avoided": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 2,
+              "text": "미진입 2건 중 사후 결과(R) 라벨 전 1건 — 라벨된 1건에는 사후 R 이 음수(피한 손실)인 건 없음",
+              "unit": "건"
+            },
             "n": 0,
             "r_sum_bp": 0
           },
@@ -2220,6 +3007,12 @@
               "profit_factor_blank_reason": null,
               "profit_factor_bp": 4392,
               "slippage": null,
+              "slippage_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "로트 슬리피지(체결 배분 기준가 = 주문 지정가)",
+                "quality": "기준가 없음",
+                "text": "KRW 거래 4건 중 4건에 슬리피지 없음 — 기준가(주문 지정가) 없는 체결이 있는 로트는 슬리피지를 재지 않아 합계를 내지 않음"
+              },
               "trades": 4
             }
           ],
@@ -2254,7 +3047,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 음수 — 표본 부족 3/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 3,
+              "need": 30,
+              "text": "기대값 음수 — 판정 표본(순 R 이 있는 전략 청산) 3/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "POSITIVE_EXPECTANCY",
@@ -2267,7 +3067,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 양수 — 표본 부족 3/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 3,
+              "need": 30,
+              "text": "기대값 양수 — 판정 표본(순 R 이 있는 전략 청산) 3/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "LOW_EXIT_CAPTURE",
@@ -2280,7 +3087,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "청산 효율 낮음 — 표본 부족 0/20",
             "threshold_bp": 4000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 20,
+              "text": "청산 효율 낮음 — 판정 표본(보유 경로가 완결되고 MFE 1R 이상인 R 전략 청산) 0/20건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "STOP_TOO_TIGHT",
@@ -2293,7 +3107,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "손절이 촘촘함 — 표본 부족 1/15",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 15,
+              "text": "손절이 촘촘함 — 판정 표본(청산 뒤 10세션 추적이 끝난 최초 손절류 매도) 1/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "EARLY_TAKE_PROFIT",
@@ -2306,7 +3127,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "익절이 이름 — 표본 부족 1/15",
             "threshold_bp": 10000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 15,
+              "text": "익절이 이름 — 판정 표본(청산 뒤 10세션 추적이 끝난 익절류 매도) 1/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PREMATURE",
@@ -2319,7 +3147,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절 뒤 상승 — 표본 부족 1/10",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 10,
+              "text": "시간 손절 뒤 상승 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 1/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PROTECTIVE",
@@ -2332,7 +3167,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절이 하락을 피함 — 표본 부족 1/10",
             "threshold_bp": -5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 10,
+              "text": "시간 손절이 하락을 피함 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 1/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_COSTLY",
@@ -2345,7 +3187,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 1/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 30,
+              "text": "놓친 기회가 피한 손실보다 큼 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 1/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_PROTECTIVE",
@@ -2358,7 +3207,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "미진입이 손실을 더 피함 — 표본 부족 1/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 1,
+              "need": 30,
+              "text": "미진입이 손실을 더 피함 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 1/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           }
         ]
       },
@@ -2368,8 +3224,20 @@
           "candidates": 0,
           "conversion": {
             "fill_bp": null,
+            "fill_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "트리거된 후보 0건(후보 0건 · 시나리오 준비 0건) — 체결 비율의 분모 없음"
+            },
             "scenario_bp": null,
-            "trigger_bp": null
+            "scenario_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간에 발견된 이 묶음의 후보 0건 — 시나리오 준비 비율의 분모 없음"
+            },
+            "trigger_bp": null,
+            "trigger_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "시나리오 준비(SCENARIO_READY)에 이른 후보 0건(후보 0건) — 트리거 비율의 분모 없음"
+            }
           },
           "drops": [],
           "filled": 0,
@@ -2382,18 +3250,34 @@
             "complete": 0,
             "pending": 0,
             "rate_bp": null,
+            "rate_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "reclaimed": 0
           },
           "after_take": {
             "complete": 0,
             "mean_further_bp": null,
+            "mean_further_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "median_further_bp": null,
+            "median_further_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "pending": 0
           },
           "after_time": {
             "complete": 0,
             "down": 0,
             "median_close_bp": null,
+            "median_close_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "pending": 0,
             "up": 0
           },
@@ -2403,7 +3287,15 @@
               "fired": 0,
               "lots": 0,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "rule": "CLIMAX_EMA20_3ATR",
               "worse": 0
             },
@@ -2412,7 +3304,15 @@
               "fired": 0,
               "lots": 0,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "rule": "CLIMAX_EMA20_4ATR",
               "worse": 0
             },
@@ -2421,7 +3321,15 @@
               "fired": 0,
               "lots": 0,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "rule": "ONEIL_25PCT_15S",
               "worse": 0
             },
@@ -2430,18 +3338,42 @@
               "fired": 0,
               "lots": 0,
               "mean_vs_actual_bp": null,
+              "mean_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "median_vs_actual_bp": null,
+              "median_vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "rule": "RUN_7OF8_15PCT",
               "worse": 0
             }
           ],
           "capture": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "n": 0,
             "p25_bp": null,
+            "p25_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "p75_bp": null,
+            "p75_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "room_1r": {
               "median_bp": null,
+              "median_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+              },
               "n": 0
             }
           },
@@ -2449,15 +3381,39 @@
           "horizon_sessions": 10,
           "mae": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "n": 0,
             "p25_bp": null,
-            "p75_bp": null
+            "p25_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
+            "p75_bp": null,
+            "p75_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            }
           },
           "mfe": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
             "n": 0,
             "p25_bp": null,
-            "p75_bp": null
+            "p25_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            },
+            "p75_bp": null,
+            "p75_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음"
+            }
           },
           "path_basis": "D1_SESSION_RANGE",
           "unit": "R"
@@ -2466,6 +3422,10 @@
         "no_trade": {
           "avoided": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음의 미진입 기록 0건 — 사후 결과 없음"
+            },
             "n": 0,
             "r_sum_bp": 0
           },
@@ -2512,6 +3472,10 @@
           "labeled": 0,
           "missed": {
             "median_bp": null,
+            "median_bp_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음의 미진입 기록 0건 — 사후 결과 없음"
+            },
             "n": 0,
             "r_sum_bp": 0
           },
@@ -2536,7 +3500,15 @@
           },
           "holding": {
             "max_sessions": null,
+            "max_sessions_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 보유 세션 없음"
+            },
             "median_sessions": null,
+            "median_sessions_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 기간 이 묶음에 청산된 거래 0건 — 보유 세션 없음"
+            },
             "n": 0
           },
           "losses": 0,
@@ -2544,6 +3516,10 @@
           "r": null,
           "r_blank_reason": "청산된 거래 없음 — 표본 0 은 집계하지 않음",
           "win_rate_bp": null,
+          "win_rate_bp_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 기간 이 묶음에 청산된 거래 0건 — 승률 없음"
+          },
           "wins": 0
         },
         "sample": {
@@ -2563,7 +3539,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 음수 — 표본 부족 0/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 30,
+              "text": "기대값 음수 — 판정 표본(순 R 이 있는 전략 청산) 0/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "POSITIVE_EXPECTANCY",
@@ -2576,7 +3559,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "기대값 양수 — 표본 부족 0/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 30,
+              "text": "기대값 양수 — 판정 표본(순 R 이 있는 전략 청산) 0/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "LOW_EXIT_CAPTURE",
@@ -2589,7 +3579,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "청산 효율 낮음 — 표본 부족 0/20",
             "threshold_bp": 4000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 20,
+              "text": "청산 효율 낮음 — 판정 표본(보유 경로가 완결되고 MFE 1R 이상인 R 전략 청산) 0/20건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "STOP_TOO_TIGHT",
@@ -2602,7 +3599,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "손절이 촘촘함 — 표본 부족 0/15",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 15,
+              "text": "손절이 촘촘함 — 판정 표본(청산 뒤 10세션 추적이 끝난 최초 손절류 매도) 0/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "EARLY_TAKE_PROFIT",
@@ -2615,7 +3619,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "익절이 이름 — 표본 부족 0/15",
             "threshold_bp": 10000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 15,
+              "text": "익절이 이름 — 판정 표본(청산 뒤 10세션 추적이 끝난 익절류 매도) 0/15건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PREMATURE",
@@ -2628,7 +3639,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절 뒤 상승 — 표본 부족 0/10",
             "threshold_bp": 5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 10,
+              "text": "시간 손절 뒤 상승 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 0/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "TIME_STOP_PROTECTIVE",
@@ -2641,7 +3659,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "시간 손절이 하락을 피함 — 표본 부족 0/10",
             "threshold_bp": -5000,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 10,
+              "text": "시간 손절이 하락을 피함 — 판정 표본(청산 뒤 10세션 추적이 끝난 시간·보유 한도 매도) 0/10건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_COSTLY",
@@ -2654,7 +3679,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "놓친 기회가 피한 손실보다 큼 — 표본 부족 0/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 30,
+              "text": "놓친 기회가 피한 손실보다 큼 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 0/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           },
           {
             "code": "ENTRY_FILTER_PROTECTIVE",
@@ -2667,7 +3699,14 @@
             "status": "INSUFFICIENT_SAMPLE",
             "text": "미진입이 손실을 더 피함 — 표본 부족 0/30",
             "threshold_bp": 0,
-            "value_bp": null
+            "value_bp": null,
+            "value_bp_blank_reason": {
+              "code": "NOT_READY",
+              "have": 0,
+              "need": 30,
+              "text": "미진입이 손실을 더 피함 — 판정 표본(사후 결과가 체결로 라벨된 미진입) 0/30건, 표본이 차기 전에는 값·판정을 내지 않음",
+              "unit": "건"
+            }
           }
         ]
       }
@@ -2680,35 +3719,99 @@
           "rows": [
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "CLIMAX_EMA20_3ATR",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             },
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "CLIMAX_EMA20_4ATR",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             },
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "ONEIL_25PCT_15S",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             },
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "RUN_7OF8_15PCT",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             }
           ],
           "rule": "review_alternative_exits.v1"
@@ -2794,6 +3897,12 @@
         "realized_pnl": "-111",
         "sleeve": "SWING",
         "slippage": null,
+        "slippage_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "execution_lot_events 체결 배분 슬리피지(기준가 = 주문 지정가)",
+          "quality": "기준가 없음",
+          "text": "이 로트의 체결 중 슬리피지가 매겨지지 않은 체결이 있음 — 배분기는 기준가(주문 지정가)가 없는 체결(시장가 주문)의 슬리피지를 0 이 아닌 빈 값으로 둠"
+        },
         "strategy_id": "S04_SWING_BREAKOUT",
         "symbol": "005930"
       },
@@ -2804,35 +3913,99 @@
           "rows": [
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "CLIMAX_EMA20_3ATR",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             },
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "CLIMAX_EMA20_4ATR",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             },
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "ONEIL_25PCT_15S",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             },
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "RUN_7OF8_15PCT",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             }
           ],
           "rule": "review_alternative_exits.v1"
@@ -2918,6 +4091,12 @@
         "realized_pnl": "87",
         "sleeve": "SWING",
         "slippage": null,
+        "slippage_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "execution_lot_events 체결 배분 슬리피지(기준가 = 주문 지정가)",
+          "quality": "기준가 없음",
+          "text": "이 로트의 체결 중 슬리피지가 매겨지지 않은 체결이 있음 — 배분기는 기준가(주문 지정가)가 없는 체결(시장가 주문)의 슬리피지를 0 이 아닌 빈 값으로 둠"
+        },
         "strategy_id": "S04_SWING_BREAKOUT",
         "symbol": "005930"
       },
@@ -2928,35 +4107,99 @@
           "rows": [
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "CLIMAX_EMA20_3ATR",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             },
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "CLIMAX_EMA20_4ATR",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             },
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "ONEIL_25PCT_15S",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             },
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "RUN_7OF8_15PCT",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             }
           ],
           "rule": "review_alternative_exits.v1"
@@ -3074,6 +4317,12 @@
         "realized_pnl": "188",
         "sleeve": "SWING",
         "slippage": null,
+        "slippage_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "execution_lot_events 체결 배분 슬리피지(기준가 = 주문 지정가)",
+          "quality": "기준가 없음",
+          "text": "이 로트의 체결 중 슬리피지가 매겨지지 않은 체결이 있음 — 배분기는 기준가(주문 지정가)가 없는 체결(시장가 주문)의 슬리피지를 0 이 아닌 빈 값으로 둠"
+        },
         "strategy_id": "S04_SWING_BREAKOUT",
         "symbol": "005930"
       },
@@ -3084,35 +4333,99 @@
           "rows": [
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "CLIMAX_EMA20_3ATR",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_3ATR(종가 > EMA20 + 3×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             },
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "CLIMAX_EMA20_4ATR",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "CLIMAX_EMA20_4ATR(종가 > EMA20 + 4×ATR14) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             },
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "ONEIL_25PCT_15S",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ONEIL_25PCT_15S(진입 15세션 안 종가 ≥ 평균 진입가 +25%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             },
             {
               "date": null,
+              "date_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "fired": false,
               "price": null,
+              "price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "r_bp": null,
+              "r_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              },
               "rule": "RUN_7OF8_15PCT",
-              "vs_actual_bp": null
+              "vs_actual_bp": null,
+              "vs_actual_bp_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "RUN_7OF8_15PCT(최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%) — 진입~청산 1세션 중 판정한 1세션에서 발동하지 않음, 대안 청산 없음"
+              }
             }
           ],
           "rule": "review_alternative_exits.v1"
@@ -3198,6 +4511,12 @@
         "realized_pnl": "-515",
         "sleeve": "SWING",
         "slippage": null,
+        "slippage_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "execution_lot_events 체결 배분 슬리피지(기준가 = 주문 지정가)",
+          "quality": "기준가 없음",
+          "text": "이 로트의 체결 중 슬리피지가 매겨지지 않은 체결이 있음 — 배분기는 기준가(주문 지정가)가 없는 체결(시장가 주문)의 슬리피지를 0 이 아닌 빈 값으로 둠"
+        },
         "strategy_id": "S04_SWING_BREAKOUT",
         "symbol": "005930"
       }

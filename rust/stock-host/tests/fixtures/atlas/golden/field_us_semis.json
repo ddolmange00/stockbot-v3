@@ -38,6 +38,12 @@
             },
             "return_pct": 4.587,
             "vs_field_pct": null,
+            "vs_field_pct_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "분야 상대강도(시총 가중)",
+              "quality": "값 없음",
+              "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+            },
             "vs_market_pct": 3.498,
             "vs_sector_pct": 2.598,
             "window": 5
@@ -50,6 +56,12 @@
             },
             "return_pct": 21.277,
             "vs_field_pct": null,
+            "vs_field_pct_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "분야 상대강도(시총 가중)",
+              "quality": "값 없음",
+              "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+            },
             "vs_market_pct": 16.772,
             "vs_sector_pct": 11.948,
             "window": 20
@@ -62,6 +74,12 @@
             },
             "return_pct": 111.111,
             "vs_field_pct": null,
+            "vs_field_pct_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "분야 상대강도(시총 가중)",
+              "quality": "값 없음",
+              "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+            },
             "vs_market_pct": 96.26,
             "vs_sector_pct": 62.541,
             "window": 60
@@ -70,6 +88,10 @@
       }
     ],
     "next_offset": null,
+    "next_offset_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "마지막 쪽 — 구성 종목 1개를 이 쪽까지 모두 실음, 다음 쪽 없음"
+    },
     "offset": 0,
     "rs_desk": "데스크 관측 — lake 저장 종가 그대로 · 분류표의 섹터·분야로 데스크가 계산하고 러너는 읽지 않음. 러너 등급(§3-3)이 읽는 섹터 상대강도는 러너 섹터 단면",
     "rs_runner": {

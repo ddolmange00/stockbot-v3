@@ -16,6 +16,10 @@
         "status": "LIVE"
       },
       "decision": null,
+      "decision_blank_reason": {
+        "code": "NOT_READY",
+        "text": "러너가 이 후보의 진입 판단을 아직 기록하지 않음"
+      },
       "discovery_axis": "STRUCTURAL",
       "distance": {
         "basis": "LEVEL_MINUS_MARK_BP_OF_MARK",
@@ -37,16 +41,36 @@
         }
       },
       "ended_at": null,
+      "ended_at_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "진행 중 — 종료 전"
+      },
       "entry_state": "WATCH",
       "family": null,
+      "family_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "이 조회는 러너 스캔 가족 사실을 읽지 않음 — 가족은 시장 모델·발굴·종목 분석의 후보 행에 실림"
+      },
       "horizon": "DAYS",
       "instrument_id": "KR:005930",
       "last_step_at": null,
+      "last_step_at_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "진입 단계 이동 없음 — 첫 진입 상태(WATCH)에서 아직 움직이지 않음"
+      },
       "last_why_not": null,
+      "last_why_not_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "진입을 거절한 기록 없음"
+      },
       "market": "KR",
       "name": "삼성전자",
       "observing_at": "2023-11-14T17:13:20.000000Z",
       "order": null,
+      "order_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "진입 주문 전(ORDER_PENDING 전) — 주문 없음"
+      },
       "ready_at": "2023-11-14T18:13:20.000000Z",
       "revision": 2,
       "scenario": {
@@ -67,6 +91,10 @@
         "scenario_id": "scn-kr-1",
         "stop": "980",
         "structure_floor": null,
+        "structure_floor_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 시나리오는 구조 무효선 X 를 얼리지 않음 — 구조 시나리오(SWING_SCENARIO_FACTORY_V2) 아님"
+        },
         "target": "1150",
         "wait_label": "M15 종가 돌파"
       },
@@ -106,6 +134,10 @@
           "links": [
             {
               "after_link_id": null,
+              "after_link_id_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "경로 밖 선행 링크 없음 — 포지션 관리 결정만 그 포지션의 마지막 변경(POSITION_MUTATION)을 뒤따름"
+              },
               "decided_at": "2023-11-14T19:13:20.000000Z",
               "defects": [],
               "engine_delivery_seq": 7,
@@ -113,6 +145,10 @@
               "kind": "SCENARIO_REVISION",
               "link_id": "SCENARIO_REVISION:scn-kr-1@2@1699989200000000002",
               "market_fact_ids": null,
+              "market_fact_ids_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "뿌리 링크만 시장 기록 id 를 실음 — 아래 링크는 경로 뿌리의 기록을 따름"
+              },
               "numbers": [],
               "parent_link_id": "CANDIDATE_TRANSITION:KR:005930:W01@1.0.0:base-1:DAYS:1@1699989200000000000",
               "root": false,
@@ -120,6 +156,10 @@
             },
             {
               "after_link_id": null,
+              "after_link_id_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "경로 밖 선행 링크 없음 — 포지션 관리 결정만 그 포지션의 마지막 변경(POSITION_MUTATION)을 뒤따름"
+              },
               "decided_at": "2023-11-14T19:13:20.000000Z",
               "defects": [],
               "engine_delivery_seq": 6,
@@ -127,15 +167,35 @@
               "kind": "ENTRY_PM_INTENT",
               "link_id": "ENTRY_PM_INTENT:pm:lot-kr-1:RAISE_STOP:1699989200000000001",
               "market_fact_ids": null,
+              "market_fact_ids_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "뿌리 링크만 시장 기록 id 를 실음 — 아래 링크는 경로 뿌리의 기록을 따름"
+              },
               "numbers": [
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "stop",
                   "raw": "69500",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "69500"
                 }
               ],
@@ -145,42 +205,102 @@
             },
             {
               "after_link_id": null,
+              "after_link_id_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "경로 밖 선행 링크 없음 — 포지션 관리 결정만 그 포지션의 마지막 변경(POSITION_MUTATION)을 뒤따름"
+              },
               "decided_at": null,
+              "decided_at_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "ORDER_INTENT 링크 — 항목 id 가 결정 시각을 싣지 않는 종류(주문·체결·포지션)"
+              },
               "defects": [],
               "engine_delivery_seq": 5,
               "item_id": "i-kr-1",
               "kind": "ORDER_INTENT",
               "link_id": "ORDER_INTENT:i-kr-1",
               "market_fact_ids": null,
+              "market_fact_ids_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "뿌리 링크만 시장 기록 id 를 실음 — 아래 링크는 경로 뿌리의 기록을 따름"
+              },
               "numbers": [
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "qty",
                   "raw": "30",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "30"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "limit",
                   "raw": "1050",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "1050"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "fee_budget",
                   "raw": "320",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "320"
                 }
               ],
@@ -190,6 +310,10 @@
             },
             {
               "after_link_id": null,
+              "after_link_id_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "경로 밖 선행 링크 없음 — 포지션 관리 결정만 그 포지션의 마지막 변경(POSITION_MUTATION)을 뒤따름"
+              },
               "decided_at": "2023-11-14T19:13:20.000000Z",
               "defects": [],
               "engine_delivery_seq": 4,
@@ -197,92 +321,232 @@
               "kind": "CAPITAL_DECISION",
               "link_id": "CAPITAL_DECISION:capital:KR:005930:W01@1.0.0:base-1:DAYS:1@1699989200000000000",
               "market_fact_ids": null,
+              "market_fact_ids_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "뿌리 링크만 시장 기록 id 를 실음 — 아래 링크는 경로 뿌리의 기록을 따름"
+              },
               "numbers": [
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "qty",
                   "raw": "30",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "30"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "limit",
                   "raw": "1050",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "1050"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "requested",
                   "raw": "31500",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "31500"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "granted",
                   "raw": "31500",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "31500"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "budget_1r",
                   "raw": "75000",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "75000"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "final_mult",
                   "raw": "1080000",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 6,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "1.080000"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "vol_mult",
                   "raw": "1200000",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 6,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "1.200000"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "regime_mult",
                   "raw": "900000",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 6,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "0.900000"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "overheat_mult_not_ready",
                   "raw": "1",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "상태 표지(값 1) — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": "NOT_READY",
                   "subject": "overheat_mult",
@@ -290,19 +554,43 @@
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "adv_cap_qty",
                   "raw": "4200",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "4200"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "spread_unobserved",
                   "raw": "1",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "상태 표지(값 1) — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": "UNOBSERVED",
                   "subject": "spread",
@@ -310,9 +598,17 @@
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "vi_unobserved",
                   "raw": "1",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "상태 표지(값 1) — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": "UNOBSERVED",
                   "subject": "vi",
@@ -320,12 +616,28 @@
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "realized_vol_annual_pct",
                   "raw": "100000",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 4,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "10.0000"
                 },
                 {
@@ -333,26 +645,58 @@
                   "label": "regime_sideways",
                   "raw": "1",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "범주 표지(값 1) — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "범주 표지(값 1) — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": "regime",
                   "value": "1"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "macro_mult",
                   "raw": "1000000",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 6,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "1.000000"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "designation_unobserved",
                   "raw": "1",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "상태 표지(값 1) — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": "UNOBSERVED",
                   "subject": "designation",
@@ -360,16 +704,36 @@
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "supports_below",
                   "raw": "0",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"
+                  },
                   "scale": 0,
                   "state": null,
+                  "state_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"
+                  },
                   "subject": null,
+                  "subject_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "값으로 기록된 숫자 — 주체(subject)는 상태·범주 표지에만 있음"
+                  },
                   "value": "0"
                 },
                 {
                   "category": null,
+                  "category_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "상태 표지(값 1) — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+                  },
                   "label": "supports_absent_no_key_levels",
                   "raw": "1",
                   "reason": "NO_KEY_LEVELS",
@@ -385,13 +749,27 @@
             },
             {
               "after_link_id": null,
+              "after_link_id_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "경로 밖 선행 링크 없음 — 포지션 관리 결정만 그 포지션의 마지막 변경(POSITION_MUTATION)을 뒤따름"
+              },
               "decided_at": null,
+              "decided_at_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "runtime.sqlite decision_tape_link item id",
+                "quality": "형식 오류",
+                "text": "항목 id 에서 결정 시각(ns)을 읽지 못함"
+              },
               "defects": [],
               "engine_delivery_seq": 3,
               "item_id": "dec-W01",
               "kind": "ENTRY_PM_INTENT",
               "link_id": "ENTRY_PM_INTENT:dec-W01",
               "market_fact_ids": null,
+              "market_fact_ids_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "뿌리 링크만 시장 기록 id 를 실음 — 아래 링크는 경로 뿌리의 기록을 따름"
+              },
               "numbers": [],
               "parent_link_id": "SCENARIO_REVISION:scn-kr-1@1@1699989200000000000",
               "root": false,
@@ -399,6 +777,10 @@
             },
             {
               "after_link_id": null,
+              "after_link_id_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "경로 밖 선행 링크 없음 — 포지션 관리 결정만 그 포지션의 마지막 변경(POSITION_MUTATION)을 뒤따름"
+              },
               "decided_at": "2023-11-14T19:13:20.000000Z",
               "defects": [],
               "engine_delivery_seq": 2,
@@ -406,6 +788,10 @@
               "kind": "SCENARIO_REVISION",
               "link_id": "SCENARIO_REVISION:scn-kr-1@1@1699989200000000000",
               "market_fact_ids": null,
+              "market_fact_ids_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "뿌리 링크만 시장 기록 id 를 실음 — 아래 링크는 경로 뿌리의 기록을 따름"
+              },
               "numbers": [],
               "parent_link_id": "CANDIDATE_TRANSITION:KR:005930:W01@1.0.0:base-1:DAYS:1@1699989200000000000",
               "root": false,
@@ -413,6 +799,10 @@
             },
             {
               "after_link_id": null,
+              "after_link_id_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "경로 밖 선행 링크 없음 — 포지션 관리 결정만 그 포지션의 마지막 변경(POSITION_MUTATION)을 뒤따름"
+              },
               "decided_at": "2023-11-14T19:13:20.000000Z",
               "defects": [],
               "engine_delivery_seq": 1,
@@ -424,6 +814,10 @@
               ],
               "numbers": [],
               "parent_link_id": null,
+              "parent_link_id_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "결정 트리의 뿌리 링크 — 부모 링크 없음"
+              },
               "root": true,
               "run_id": "run-kr-1"
             }
@@ -435,6 +829,7 @@
       "truncated": false
     },
     "market": "KR",
+    "market_blank_reason": null,
     "no_trades": [
       {
         "blank_reason": null,
@@ -466,6 +861,11 @@
       }
     ],
     "row_defects": [],
+    "score_card": null,
+    "score_card_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "점수 카드를 실은 자본 결정 없음 — 아직 자본 결정 전이거나 플레이북 점수를 매기지 않는 결정"
+    },
     "tape_links": [
       {
         "engine_delivery_seq": 4,
@@ -479,6 +879,10 @@
         "kind": "CANDIDATE_TRANSITION",
         "link_id": "CANDIDATE_TRANSITION:KR:005930:W01@1.0.0:base-1:DAYS:1@1699989200000000000",
         "parent_link_id": null,
+        "parent_link_id_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "결정 트리의 뿌리 링크 — 부모 링크 없음"
+        },
         "run_id": "run-kr-1"
       }
     ]

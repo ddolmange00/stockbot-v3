@@ -1,13 +1,22 @@
 {
   "data": {
     "counts": null,
+    "counts_blank_reason": "관심종목 목록 생산자(구 Python 러너·대시보드) 퇴역 — 2026-10-03 동결본만 남아 현재 목록이 아님, Rust 쪽 관심종목 원천 없음. 러너가 지금 보는 후보는 시장 후보 탭의 러너 블록",
     "disclosures": {
       "state": {
         "as_of": "2026-09-23T02:55:00.000000Z",
         "as_of_basis": "SECTION",
         "as_of_date": null,
+        "as_of_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
+        },
         "blank_reason": "구 Python 관심종목 공시 수집 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님",
         "error_code": null,
+        "error_code_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "구획 오류 없음 — 오류 코드 없음"
+        },
         "health": "RETIRED_PRODUCER",
         "status": "OBSERVED"
       }
@@ -31,8 +40,16 @@
         "as_of": "2026-09-23T02:58:00.000000Z",
         "as_of_basis": "SECTION",
         "as_of_date": null,
+        "as_of_date_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
+        },
         "blank_reason": null,
         "error_code": null,
+        "error_code_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "구획 오류 없음 — 오류 코드 없음"
+        },
         "health": "LIVE",
         "status": "OK"
       }
@@ -43,11 +60,39 @@
     "state": {
       "as_of": null,
       "as_of_basis": null,
+      "as_of_basis_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "표면 export 구획 as_of",
+        "quality": "시각으로 쓰지 못함",
+        "text": "구 Python 관심종목 목록(data/state/watchlist.json, 쓰기 경로 legacy 전용) 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님"
+      },
+      "as_of_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "표면 export 구획 as_of",
+        "quality": "시각으로 쓰지 못함",
+        "text": "구 Python 관심종목 목록(data/state/watchlist.json, 쓰기 경로 legacy 전용) 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님"
+      },
       "as_of_date": null,
+      "as_of_date_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "표면 export 구획 as_of",
+        "quality": "시각으로 쓰지 못함",
+        "text": "구 Python 관심종목 목록(data/state/watchlist.json, 쓰기 경로 legacy 전용) 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님"
+      },
       "blank_reason": "구 Python 관심종목 목록(data/state/watchlist.json, 쓰기 경로 legacy 전용) 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님",
       "error_code": null,
+      "error_code_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "구획 오류 없음 — 오류 코드 없음"
+      },
       "health": "RETIRED_PRODUCER",
-      "status": null
+      "status": null,
+      "status_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "표면 export 구획",
+        "quality": "값 없음",
+        "text": "export 가 이 구획에 status 를 싣지 않음"
+      }
     }
   },
   "files": [

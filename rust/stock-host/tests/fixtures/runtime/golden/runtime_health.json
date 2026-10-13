@@ -115,11 +115,26 @@
           "offset_ns": 0,
           "skew_budget_ns": 0,
           "status": "UNKNOWN",
-          "sync_fault": null
+          "sync_fault": null,
+          "sync_fault_blank_reason": {
+            "code": "NOT_READY",
+            "text": "외부 시각 측정을 아직 받지 못함(UNKNOWN) — 측정 실패 코드 없음"
+          }
         },
         "dirty_restart": false,
+        "driver_stall": null,
+        "driver_stall_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "health/<service>.json snapshot",
+          "quality": "키 없음",
+          "text": "자식 스냅샷에 driver_stall 칸 없음 — 이 칸을 싣기 전 빌드"
+        },
         "execution_connected": true,
         "fault": null,
+        "fault_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "자식 서비스가 이상(fault)을 보고하지 않음"
+        },
         "fenced": false,
         "file": "stock-execd",
         "host_safety_verified": false,
@@ -133,27 +148,51 @@
           {
             "condition": "BROKER_READ",
             "evidence": null,
+            "evidence_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 조건을 아직 아무 진술자도 진술하지 않음(NO_STATEMENT) — 반박 근거 없음"
+            },
             "reason": "NO_STATEMENT"
           },
           {
             "condition": "RECONCILE",
             "evidence": null,
+            "evidence_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 조건을 아직 아무 진술자도 진술하지 않음(NO_STATEMENT) — 반박 근거 없음"
+            },
             "reason": "NO_STATEMENT"
           },
           {
             "condition": "EXECUTION_MODE_LOADED",
             "evidence": null,
+            "evidence_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 조건을 아직 아무 진술자도 진술하지 않음(NO_STATEMENT) — 반박 근거 없음"
+            },
             "reason": "NO_STATEMENT"
           }
         ],
         "new_risk_blocked": true,
         "release_identity": null,
+        "release_identity_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "배포 어댑터가 이 프로세스에 릴리스 묶음을 지정하지 않음(select_release 없음) — 릴리스 식별 없음"
+        },
         "service": "STOCK_EXECD",
         "state_dir": "<state>",
         "status": "OK",
         "supervisor": {
           "exit_code": null,
+          "exit_code_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실행 중 — 종료 코드 없음"
+          },
           "fault": null,
+          "fault_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "감독기가 이 자식을 실패로 보지 않음 — 실패 사유 없음"
+          },
           "health_stale": false,
           "last_snapshot_at": "2023-11-14T22:13:18.000000Z",
           "observed_at": "2023-11-14T22:13:20.000000Z",
@@ -173,11 +212,26 @@
           "offset_ns": 0,
           "skew_budget_ns": 1000,
           "status": "HEALTHY",
-          "sync_fault": null
+          "sync_fault": null,
+          "sync_fault_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "마지막 외부 시각 측정이 실패하지 않음 — 실패 코드 없음"
+          }
         },
         "dirty_restart": false,
+        "driver_stall": null,
+        "driver_stall_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "health/<service>.json snapshot",
+          "quality": "키 없음",
+          "text": "자식 스냅샷에 driver_stall 칸 없음 — 이 칸을 싣기 전 빌드"
+        },
         "execution_connected": true,
         "fault": null,
+        "fault_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "자식 서비스가 이상(fault)을 보고하지 않음"
+        },
         "fenced": false,
         "file": "stock-runtime",
         "host_safety_verified": false,
@@ -191,6 +245,10 @@
           {
             "condition": "CALENDAR_LOADED",
             "evidence": null,
+            "evidence_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 조건을 아직 아무 진술자도 진술하지 않음(NO_STATEMENT) — 반박 근거 없음"
+            },
             "reason": "NO_STATEMENT"
           },
           {
@@ -201,12 +259,24 @@
         ],
         "new_risk_blocked": true,
         "release_identity": null,
+        "release_identity_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "배포 어댑터가 이 프로세스에 릴리스 묶음을 지정하지 않음(select_release 없음) — 릴리스 식별 없음"
+        },
         "service": "STOCK_RUNTIME",
         "state_dir": "<state>",
         "status": "OK",
         "supervisor": {
           "exit_code": null,
+          "exit_code_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실행 중 — 종료 코드 없음"
+          },
           "fault": null,
+          "fault_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "감독기가 이 자식을 실패로 보지 않음 — 실패 사유 없음"
+          },
           "health_stale": false,
           "last_snapshot_at": "2023-11-14T22:13:18.000000Z",
           "observed_at": "2023-11-14T22:13:20.000000Z",
@@ -223,6 +293,7 @@
         "broker_write_capable": null,
         "clock": null,
         "dirty_restart": null,
+        "driver_stall": null,
         "execution_connected": null,
         "fault": null,
         "fenced": null,
@@ -237,7 +308,15 @@
         "status": "OK",
         "supervisor": {
           "exit_code": null,
+          "exit_code_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "실행 중 — 종료 코드 없음"
+          },
           "fault": null,
+          "fault_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "감독기가 이 자식을 실패로 보지 않음 — 실패 사유 없음"
+          },
           "health_stale": false,
           "last_snapshot_at": "2023-11-14T22:13:18.000000Z",
           "observed_at": "2023-11-14T22:13:20.000000Z",
@@ -253,6 +332,10 @@
       {
         "blank_reason": null,
         "fault": null,
+        "fault_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "감독기 실패 없음 — 실패 사유 없음"
+        },
         "health_stale_after_ms": 15000,
         "legacy_autostart_detected": false,
         "legacy_daemon_detected": false,

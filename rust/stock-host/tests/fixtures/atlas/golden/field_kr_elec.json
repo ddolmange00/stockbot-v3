@@ -190,6 +190,12 @@
         },
         "leader": false,
         "mcap": null,
+        "mcap_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "data/state/kis_value_master.json",
+          "quality": "값 없음",
+          "text": "KIS 밸류 마스터(kis_value_master.json)에 종목 042700 의 시총(정수) 행이 없음"
+        },
         "name": "한미반도체",
         "rs": [
           {
@@ -232,6 +238,10 @@
       }
     ],
     "next_offset": null,
+    "next_offset_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "마지막 쪽 — 구성 종목 4개를 이 쪽까지 모두 실음, 다음 쪽 없음"
+    },
     "offset": 0,
     "rs_desk": "데스크 관측 — lake 저장 종가 그대로 · 분류표의 섹터·분야로 데스크가 계산하고 러너는 읽지 않음. 러너 등급(§3-3)이 읽는 섹터 상대강도는 러너 섹터 단면",
     "rs_runner": {

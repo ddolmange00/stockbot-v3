@@ -67,13 +67,25 @@
       "blank_reason": null,
       "paused": false,
       "reason": null,
-      "since": null
+      "reason_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "진입 정지 아님(entry_pause.json active=false) — 사유(reason) 없음"
+      },
+      "since": null,
+      "since_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "진입 정지 아님(entry_pause.json active=false) — 시작 시각(at) 없음"
+      }
     },
     "env": "prod",
     "kill": {
       "active": false,
       "blank_reason": null,
-      "reason": null
+      "reason": null,
+      "reason_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "kill_switch.json 자동 해제 시각(auto_release_at) 지남 = kill 비활성 — 사유(reason) 없음"
+      }
     },
     "mode": "shadow",
     "order_capability": "DISABLED",
@@ -118,9 +130,19 @@
       "alive": false,
       "blank_reason": "워치독 점검 2026-09-23 11:58:00 KST — 낡음(점검 주기 300초의 3배 초과)",
       "heartbeat_age_sec": null,
+      "heartbeat_age_sec_blank_reason": {
+        "as_of": "2026-09-23T02:58:00+00:00",
+        "code": "STALE",
+        "text": "워치독 점검 2026-09-23 11:58:00 KST — 낡음(점검 주기 300초의 3배 초과)"
+      },
       "last_check_at": "2026-09-23T02:58:00.000000Z",
       "pid": 28256,
-      "watchdog_verdict": null
+      "watchdog_verdict": null,
+      "watchdog_verdict_blank_reason": {
+        "as_of": "2026-09-23T02:58:00+00:00",
+        "code": "STALE",
+        "text": "워치독 점검 2026-09-23 11:58:00 KST — 낡음(점검 주기 300초의 3배 초과)"
+      }
     },
     "surface_snapshot": {
       "age_sec": 161999.8,
