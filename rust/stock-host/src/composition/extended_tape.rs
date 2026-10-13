@@ -11,7 +11,9 @@
 //! session at the day's close, not read — b6 2026-10-13; the tape asks `J`, KRX only), US the
 //! pre-market from 04:00 ET and the after-market to 20:00 ET; and NXT's own minutes ([`NXT_DATASET`]
 //! = `bars_nxt`, the same layout and schema, 84's collector asking `NX`; 정민님 2026-10-14 D7): its
-//! pre-market 08:00–08:50 and after-market from 15:30 KST. Every bucket of the dates asked is read,
+//! pre-market 08:00–08:50 and after-market from 15:40 KST (the collector writes the pre-market's
+//! rows only once its KR window opens at 08:50: before that a pre-market breach has no row — no
+//! data, never a price). Every bucket of the dates asked is read,
 //! again only when its `CURRENT` moved; of each minute the highest revision, and only a row
 //! received by the instant asked (`ingested_at_ns`, else the generation's commit) and whose minute
 //! had ended then.
@@ -263,7 +265,7 @@ impl ExtendedTapeBook {
             ext_cause: Some(cause),
         };
         // NXT's session from its open, on NXT's own minutes; not collected while the lake holds
-        // none of them.
+        // none of them. A minute not received yet is no data (EXT_NO_PRINTS_YET), never a price.
         let nxt = |kind: &'static str, hour: u32, minute: u32| -> Option<ExtendedObservation> {
             if !self.nxt_collected {
                 return Some(cause_only(kind, NXT_NOT_COLLECTED));
@@ -276,9 +278,9 @@ impl ExtendedTapeBook {
                 at(16, 0).map(|from| {
                     self.read(TAPE_EXT_DATASET, market, instrument, KRX_AFTER, date, from, at_ns)
                 }),
-                nxt(NXT_AFTER, 15, 30),
+                nxt(NXT_AFTER, 15, 40),
             ],
-            MarketId::Kr if minutes >= 15 * 60 + 30 => [nxt(NXT_AFTER, 15, 30), None],
+            MarketId::Kr if minutes >= 15 * 60 + 40 => [nxt(NXT_AFTER, 15, 40), None],
             MarketId::Kr if minutes < 9 * 60 => [nxt(NXT_PRE, 8, 0), None],
             MarketId::Us if (4 * 60..9 * 60 + 30).contains(&minutes) => [
                 at(4, 0).map(|from| {
@@ -431,7 +433,7 @@ mod tests {
     }
 
     /// D7 (정민님 2026-10-14): once the lake holds NXT's minutes, NXT's after-market is read
-    /// from them alone — its cumulative low since 15:30, the minute that set it, a minute not
+    /// from them alone — its cumulative low since 15:40, the minute that set it, a minute not
     /// ended yet left out — while the KRX after-market beside it reads its own tape; NXT's
     /// pre-market from 08:00.
     #[test]
@@ -456,7 +458,7 @@ mod tests {
                     "005930".to_owned(),
                     vec![
                         minute(8, 10, 10_050, 10_060),
-                        minute(15, 31, 9_980, 9_990),
+                        minute(15, 41, 9_980, 9_990),
                         minute(15, 45, 9_900, 9_950),
                         minute(16, 30, 9_970, 9_975),
                         minute(16, 31, 9_800, 9_810),
