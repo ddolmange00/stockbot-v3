@@ -89,11 +89,10 @@ describe('플레이북 · 무장 · 확인 조건', () => {
       why: '점수 카드를 실은 자본 결정 없음 — 아직 자본 결정 전이거나 플레이북 점수를 매기지 않는 결정',
       gap: null,
     });
-    // 옛 서버(score_card 칸 자체가 없음) = 계약 공백, 사유를 지어내지 않는다.
-    const old = golden() as Record<string, unknown>;
-    delete old.score_card;
-    delete old.score_card_blank_reason;
-    expect(decisionPath(old as unknown as RuntimeCandidateData, null).score).toEqual({ card: null, why: null, gap: GAPS.score });
+    // 옛 서버(score_card 칸 자체가 없음) — 파서가 없는 칸을 null 로 읽으니(`opt`) 카드도 사유도 null:
+    // 계약 공백, 사유를 지어내지 않는다.
+    const old: RuntimeCandidateData = { ...golden(), score_card: null, score_card_blank_reason: null };
+    expect(decisionPath(old, null).score).toEqual({ card: null, why: null, gap: GAPS.score });
     expect(v.confirm.last?.missing_condition).toBe('can_trigger');
     expect(v.confirm.gap).toBe(GAPS.confirm);
   });
