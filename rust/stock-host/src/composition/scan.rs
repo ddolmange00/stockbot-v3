@@ -392,6 +392,14 @@ const PACKAGE_NOT_READY_MARK: &str = "PACKAGE_NOT_READY";
 /// and the release writes one again.
 const ENTRY_HELD_MARK: &str = "ENTRY_HELD";
 
+/// The why-not marker of a fire the playbook kernel's chase cap held back (CODEMAP A9,
+/// `playbook_entry` `chase_exceeded`): its own, so the row is written when the cap starts to
+/// hold the fire — `ENTRY_NOT_TRIGGERED` is the row's reason.
+pub const ENTRY_CHASE_MARK: &str = "ENTRY_CHASE_EXCEEDED";
+
+/// The playbook entry kernel's record of a fire its chase cap held back.
+const CHASE_EXCEEDED_RECORD: &str = "chase_exceeded";
+
 /// The session-scoped activity capability (`registry::capability`): it never
 /// carries across a session open (module doc, "Readiness").
 const SESSION_ACTIVITY: &str = "SESSION.ACTIVITY";
@@ -1910,7 +1918,7 @@ fn plan_decision(
         return Ok(decide(finish));
     }
 
-    let (input, slot_quality) = assemble(package, guards, record, context, judgement)?;
+    let (input, slot_quality, records) = assemble(package, guards, record, context, judgement)?;
     let step = |state: EntryState| {
         step_entry(state, &package.ir.entry, &guards.programs, &input)
             .map_err(|error| refused(error.code(), error))
@@ -1948,11 +1956,30 @@ fn plan_decision(
                 ),
             };
             // A fire the T4 entry hold keeps back: its own marker
-            // ([`ENTRY_HELD_MARK`]), so its row is written.
+            // ([`ENTRY_HELD_MARK`]), so its row is written. CODEMAP A9: a fire the chase cap
+            // kept back (`playbook_entry` `chase_exceeded`) the same ([`ENTRY_CHASE_MARK`]);
+            // the kernel's records ride on the row's condition.
             let held = code == NoTradeReason::EntryNotTriggered
                 && slot_true(&input, SETUP_FIRE)
                 && slot_true(&input, SETUP_HOLD);
-            let marker = if held { ENTRY_HELD_MARK } else { code.code() };
+            let chased = code == NoTradeReason::EntryNotTriggered
+                && records.contains(&(CHASE_EXCEEDED_RECORD, 1));
+            let marker = if held {
+                ENTRY_HELD_MARK
+            } else if chased {
+                ENTRY_CHASE_MARK
+            } else {
+                code.code()
+            };
+            let condition = if records.is_empty() {
+                condition
+            } else {
+                let read: Vec<String> = records
+                    .iter()
+                    .map(|(label, value)| format!("{label}={value}"))
+                    .collect();
+                format!("{condition}; playbook_entry: {}", read.join(", "))
+            };
             marked_wait(
                 package,
                 record,
@@ -1965,7 +1992,7 @@ fn plan_decision(
             )?
         }
         EntryAction::Trigger => Finish::Trigger(Box::new(entry_intent(
-            package, record, scenario, read, context, cursor,
+            package, record, scenario, read, context, cursor, &records,
         )?)),
         EntryAction::Invalidate => Finish::Invalidate {
             row: no_trade(
@@ -2547,17 +2574,19 @@ fn activity_is_current(
 
 // ── guard inputs ─────────────────────────────────────────────────────────────
 
-/// The [`EvalInput`] of one candidate and the worst quality among its slots
-/// (module doc, "Guard inputs").
+/// The [`EvalInput`] of one candidate, the worst quality among its slots (module doc, "Guard
+/// inputs") and the playbook entry kernel's records of its fire slot (CODEMAP A9:
+/// `playbook_entry::Verdict::records`, recorded on the decision, never a filter).
 fn assemble(
     package: &Package,
     guards: &Guards,
     record: &CandidateRecord,
     context: &Context<'_>,
     judgement: &Judgement,
-) -> Result<(EvalInput, Quality), PlanFailure> {
+) -> Result<(EvalInput, Quality, Vec<playbook_entry::Record>), PlanFailure> {
     let mut slots = Vec::with_capacity(guards.bindings.len());
     let mut worst = Quality::Healthy;
+    let mut records = Vec::new();
     for (identifier, bound) in &guards.bindings {
         let capability = bound;
         let requirement = package
@@ -2578,6 +2607,7 @@ fn assemble(
                 record,
                 context,
                 quality,
+                &mut records,
             )?,
             (Some(InputSource::Scenario), None) => {
                 return Err(PlanFailure::Fatal(ScanError::Internal(
@@ -2688,6 +2718,7 @@ fn scenario_slot(
     record: &CandidateRecord,
     context: &Context<'_>,
     quality: Quality,
+    records: &mut Vec<playbook_entry::Record>,
 ) -> Result<InputSlot, PlanFailure> {
     let (Some(scenario), Some(ready_at_ns)) = (record.scenario(), record.ready_at_ns()) else {
         return Err(PlanFailure::Fatal(ScanError::Internal(
@@ -2706,6 +2737,7 @@ fn scenario_slot(
             ready_at_ns,
             context,
             quality,
+            records,
         );
     }
     if SETUP_INPUTS.contains(&identifier) {
@@ -2720,6 +2752,7 @@ fn scenario_slot(
             ready_at_ns,
             context,
             quality,
+            records,
         );
     }
     let Some(latest) = own_bar(
@@ -2793,6 +2826,7 @@ fn setup_slot(
     ready_at_ns: i64,
     context: &Context<'_>,
     quality: Quality,
+    records: &mut Vec<playbook_entry::Record>,
 ) -> Result<InputSlot, PlanFailure> {
     let rule = package
         .ir
@@ -2897,6 +2931,7 @@ fn setup_slot(
         let value = if identifier == SETUP_ARM {
             verdict.arm
         } else {
+            records.extend(verdict.records.iter().copied());
             verdict.fire
         };
         return Ok(InputSlot {
@@ -2970,6 +3005,7 @@ fn mom_slot(
     ready_at_ns: i64,
     context: &Context<'_>,
     quality: Quality,
+    records: &mut Vec<playbook_entry::Record>,
 ) -> Result<InputSlot, PlanFailure> {
     let Some(latest) = own_bar(
         capability,
@@ -3063,15 +3099,16 @@ fn mom_slot(
             d1,
             session,
         };
-        playbook_entry::decide(playbook_entry::Rule::Mom { anchor_bar_ns }, &lines, &lanes)
+        match playbook_entry::decide(playbook_entry::Rule::Mom { anchor_bar_ns }, &lines, &lanes)
             .map_err(kernel)?
-            .map(|verdict| {
-                if identifier == MOM_ARM {
-                    verdict.arm
-                } else {
-                    verdict.fire
-                }
-            })
+        {
+            Some(verdict) if identifier == MOM_ARM => Some(verdict.arm),
+            Some(verdict) => {
+                records.extend(verdict.records.iter().copied());
+                Some(verdict.fire)
+            }
+            None => None,
+        }
     };
     let Some(value) = value else {
         return Ok(missing());
@@ -3175,8 +3212,8 @@ fn playbook_verdict(
             .entry_archetype()
             .map_or(0, |archetype| archetype.cap_bp()),
     };
-    // KR and US confirm alike on the confirmation lane (SB-47: the US M1 and M5
-    // are rolled from the socket's prints).
+    // KR and US confirm alike on the confirmation lane (both markets' M1 and M5
+    // from the REST minute tape since lead 6e 2026-10-14 decision 3).
     let confirm_all = completed_lane(
         context,
         package.ir.entry.confirm_tf.unwrap_or(Timeframe::M5),
@@ -3683,6 +3720,7 @@ fn entry_intent(
     read: &ReadSet,
     context: &Context<'_>,
     cursor: &mut u64,
+    records: &[playbook_entry::Record],
 ) -> Result<EntryIntentDraft, PlanFailure> {
     let source = DraftSource {
         strategy_id: package.ir.identity.strategy_id.as_str(),
@@ -3707,6 +3745,13 @@ fn entry_intent(
         }
         if verdict.unjudged {
             draft.notes.push((SETUP_HOLD_UNJUDGED, 1));
+        }
+    }
+    // CODEMAP A9: the playbook entry kernel's records of the fire (`close_location_ppm`,
+    // `brk_pb`, `volume_climax`, …) — recorded on the decision, never a filter.
+    for &(label, value) in records {
+        if !draft.notes.iter().any(|(known, _)| *known == label) {
+            draft.notes.push((label, i128::from(value)));
         }
     }
     Ok(draft)

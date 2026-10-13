@@ -1477,6 +1477,12 @@ pub const TRUTH_HOLD_NS: i64 = 30_000_000_000;
 /// answer that disagrees.
 const TRUTH_HOLD_CODES: [&str; 3] = ["TRUTH_LAPSED:", "TRUTH_MISSING:", "TRUTH_RECOVERING:"];
 
+/// The quote refusals a trigger is held for alike (CODEMAP A8, `plan.rs` `quote_state`): a
+/// book absent, older than the venue's tolerance or not `HEALTHY` — the HOT demand states a
+/// triggered candidate `PENDING_ENTRY`, whose book is asked for first — never `QUOTE_AHEAD`, a
+/// book dated after the decision.
+const QUOTE_HOLD_CODES: [&str; 3] = ["QUOTE_ABSENT:", "QUOTE_STALE:", "QUOTE_UNHEALTHY:"];
+
 /// One trigger held for fresh broker truth ([`Runner::hold_for_truth`]).
 #[derive(Clone, Debug)]
 struct TruthHold {
@@ -1603,6 +1609,11 @@ pub struct TickReport {
     /// The discoveries the §2 universe gates left out this tick — KR
     /// (`universe_gate.rs`) and US (`us_universe_gate.rs`) — each with why.
     pub universe_excluded: Vec<UniverseExclusion>,
+    /// The HOT watch claims (`SETUP_WATCH` from a `D1` WATCH pair, `RANK_SURGE` from a ranking
+    /// list) the same gates refused this tick ([`Runner::judge_watch`]): code
+    /// [`WATCH_UNIVERSE_EXCLUDED`], `strategy` the claim's source, `detail` `<gate code>:<what was
+    /// read>`. Reported once per instrument and session; such a name takes no watch slot.
+    pub watch_excluded: Vec<UniverseExclusion>,
     /// The KRX ranking lists the tick's discovery read, when their newest
     /// snapshot moved since the last report (`ranks.rs`; the intraday momentum
     /// rule's source, its listings' values recorded verbatim — STR-32 §3).
@@ -1728,6 +1739,7 @@ impl TickReport {
             paper_notes: Vec::new(),
             liquidity_floors: Vec::new(),
             universe_excluded: Vec::new(),
+            watch_excluded: Vec::new(),
             ranks: Vec::new(),
             setups_not_healthy: Vec::new(),
             scenario_notes: Vec::new(),
@@ -2514,7 +2526,7 @@ pub struct Runner {
     /// `rs_3m_vs_sector_pp`'s member returns (`Runner::rs_readings`), keyed by
     /// member, window start and end, and the price basis' generation. A cache.
     rs_member_returns: std::sync::Mutex<RsMemberReturns>,
-    /// Where a US name's missing socket lane is explained (SB-47 part 2,
+    /// Where a name's missing minute lane is explained (SB-47 part 2,
     /// `lane_cause.rs`); `None` = not set (tests, replays without a collector).
     lane_causes: Option<super::lane_cause::LaneCauseSources>,
     /// The deployment's universe and the refresh beside it ([`Runner::set_universe_refresh`]).
@@ -2646,6 +2658,9 @@ pub struct Runner {
     setup_priority: Option<SetupPriorityTable>,
     /// The §2 universe gate's floors (`universe_gate.rs`), a cache.
     universe_gate: UniverseGate,
+    /// The §2 verdict of each instrument the HOT watch list would claim ([`Runner::judge_watch`],
+    /// lead 08 2026-10-14): judged once per completed session, kept while it is claimable.
+    watch_gate: BTreeMap<String, WatchGate>,
     /// The KRX ranking lists' newest snapshot reported (`ranks.rs`): a tick
     /// reports the book ([`TickReport::ranks`]) when it moved.
     rank_snapshot_ns: BTreeMap<&'static str, Option<i64>>,
@@ -3548,30 +3563,13 @@ impl Runner {
                 .with_capacity(Timeframe::D1, depth)
                 .map_err(composition)?;
         }
-        // `STRUCTURE.SETUPS` reads the lake scan's whole window
-        // (`derive::SETUPS_WINDOW` `D1` bars, `plan/impl/STR-31-setups.md` §1
-        // v1.3): a capacity, not a warmup — the packages' `OHLCV.D1` warmup
-        // stays 260, so a lane is judged from 260 bars while the store keeps
-        // the window. Without it a deployment of setup packages alone (no S04
-        // grade depth above it) is refused by `Derivation::new`.
-        // `STRUCTURE.CONFLUENCE` reads the 52-week high (`derive.rs`
-        // `Derivation::new`): the same window covers it.
-        let reads_window = [
-            super::derive::SETUPS,
-            super::derive::CONFLUENCE,
-            super::derive_regime::REGIME,
-            super::derive_regime::BREADTH,
-        ]
-        .iter()
-        .any(|fact| config.derivations.facts.contains(fact));
-        if reads_window
-            && bars
-                .capacity(Timeframe::D1)
-                .is_none_or(|held| held < super::derive::SETUPS_WINDOW)
-        {
-            bars = bars
-                .with_capacity(Timeframe::D1, super::derive::SETUPS_WINDOW)
-                .map_err(composition)?;
+        // What the derived facts read is a capacity, not a warmup
+        // ([`derived_lane_floors`]): without it a deployment of setup packages
+        // alone (no S04 grade depth above it) is refused by `Derivation::new`.
+        for (timeframe, floor) in derived_lane_floors(&config.derivations.facts) {
+            if bars.capacity(timeframe).is_none_or(|held| held < floor) {
+                bars = bars.with_capacity(timeframe, floor).map_err(composition)?;
+            }
         }
         let critical = critical_capabilities(&boot, &active, &accounts, &config.tails);
 
@@ -4124,6 +4122,7 @@ impl Runner {
             regime_basis,
             setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
+            watch_gate: BTreeMap::new(),
             rank_snapshot_ns: BTreeMap::new(),
             judge_lag_seen: BTreeMap::new(),
             discovery_faults_seen: (None, BTreeSet::new()),
@@ -4386,7 +4385,9 @@ impl Runner {
 
     /// Lead 46 2026-10-13: the Shadow batch's triggers refused only because
     /// their instrument's broker truth was not fresh — one `SAFETY_DENY` whose
-    /// condition is `TRUTH_LAPSED`, `TRUTH_MISSING` or `TRUTH_RECOVERING` —
+    /// condition is `TRUTH_LAPSED`, `TRUTH_MISSING` or `TRUTH_RECOVERING` — or
+    /// (CODEMAP A8) only because their book was — one `DATA_NOT_READY` whose
+    /// condition is `QUOTE_ABSENT`, `QUOTE_STALE` or `QUOTE_UNHEALTHY` —
     /// are held `TRIGGERED` instead of going back to `WATCH`: their row and
     /// their release are taken out of the batch and the draft is judged again
     /// next tick ([`Runner::reinject_truth_holds`]). The runner's HOT demand
@@ -4419,12 +4420,14 @@ impl Runner {
         let holds = &mut self.truth_holds;
         batch.no_trades.retain(|row| {
             let candidate = row.candidate_id().as_str();
-            let stale = row.reasons() == [stock_runtime::no_trade::NoTradeReason::SafetyDeny]
-                && row.missing_condition().is_some_and(|condition| {
-                    TRUTH_HOLD_CODES
-                        .iter()
-                        .any(|code| condition.starts_with(code))
-                });
+            let codes: &[&str] = match row.reasons() {
+                [stock_runtime::no_trade::NoTradeReason::SafetyDeny] => &TRUTH_HOLD_CODES,
+                [stock_runtime::no_trade::NoTradeReason::DataNotReady] => &QUOTE_HOLD_CODES,
+                _ => &[],
+            };
+            let stale = row
+                .missing_condition()
+                .is_some_and(|condition| codes.iter().any(|code| condition.starts_with(code)));
             if !stale {
                 return true;
             }
@@ -4663,13 +4666,9 @@ impl Runner {
         &self.scan
     }
 
-    /// Turns the gate preview (`gate_preview.rs`) on — at most once per
-    /// `every_ns` of the tick's instant, reading the book through its own
-    /// `quotes`, never the decisions' reader — or off (`None`, the default; a
-    /// non-positive interval is off too). It never changes a decision: the
-    /// local runner turns it on with its observation recorder.
-    /// SB-47 part 2: where a US name's `DATA_NOT_READY` row reads why its
-    /// socket-fed lane is missing (`lane_cause.rs`).
+    /// SB-47 part 2: where a name's `DATA_NOT_READY` row reads why its minute
+    /// lane is missing (`lane_cause.rs`) — the tape's slot and age in a tape
+    /// market, the socket's coverage elsewhere.
     pub fn set_lane_causes(&mut self, sources: super::lane_cause::LaneCauseSources) {
         self.lane_causes = Some(sources);
     }
@@ -4827,9 +4826,10 @@ impl Runner {
 
     /// `row` with `; lane_cause <placement> <coverage>` appended to its
     /// condition (`lane_cause.rs`) when it is a `DATA_NOT_READY` whose `M1`
-    /// lane is not current at the decision — a US name the socket does not
-    /// carry, or a KR name the tape has not reached (HOT proximity A-1 7: its
-    /// tape slot and age say which) — so its price conditions are `MISSING`;
+    /// lane is not current at the decision — a name the tape has not reached
+    /// in a tape market (KR, US since lead 6e 2026-10-14; HOT proximity A-1 7:
+    /// its tape slot and age say which), or one the socket does not carry where
+    /// the lanes roll from the prints — so its price conditions are `MISSING`;
     /// `row` unchanged otherwise, or when the sources are not set.
     fn with_lane_cause(&self, row: NoTradeRecord) -> NoTradeRecord {
         use stock_runtime::no_trade::{NoTradeReason, NoTradeRecordDraft};
@@ -4878,6 +4878,11 @@ impl Runner {
         NoTradeRecord::new(draft).unwrap_or(row)
     }
 
+    /// Turns the gate preview (`gate_preview.rs`) on — at most once per
+    /// `every_ns` of the tick's instant, reading the book through its own
+    /// `quotes`, never the decisions' reader — or off (`None`, the default; a
+    /// non-positive interval is off too). It never changes a decision: the
+    /// local runner turns it on with its observation recorder.
     pub fn set_gate_preview(&mut self, preview: Option<(i64, Box<dyn QuoteSource>)>) {
         self.gate_preview =
             preview
@@ -7248,7 +7253,9 @@ impl Runner {
     /// The `SETUP_WATCH` claims (`hot_set.rs`, "The watch list"; B v1): every instrument whose
     /// latest judged day names a WATCH pair (`D1_WATCH`, its nearest distance), and every member
     /// of the ranking lists with a setup pair — a candidate-shaped one (distance 0) or a WATCH one
-    /// (`RANK_SURGE`). An instrument no view placed on a market is not claimed.
+    /// (`RANK_SURGE`). An instrument no view placed on a market is not claimed, nor one the §2
+    /// gate did not admit on its latest session ([`Runner::judge_watch`]): it can never become a
+    /// candidate, so it takes no slot (lead 08 2026-10-14).
     pub fn watch_claims(&self) -> Vec<super::hot_set::WatchClaim> {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let milli = |d_atr: f64| (d_atr * 1_000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32;
@@ -7295,7 +7302,83 @@ impl Runner {
                 );
             }
         }
-        claims.into_values().collect()
+        keep_admitted(claims.into_values().collect(), &self.watch_gate)
+    }
+
+    /// The §2 verdict of every instrument the watch list would claim (lead 08 2026-10-14;
+    /// [`Runner::watch_claims`]): the `SETUP_WATCH` names and the ranking lists' members, each
+    /// judged by the discoveries' own gates (`gate_kr_discoveries`, `gate_us_discoveries`) on the
+    /// latest session completed at `at_ns` — once per session, kept while claimable — and a
+    /// refusal reported once ([`TickReport::watch_excluded`]). The gate is the one floor: the KR
+    /// deployment's universe is every lake `D1` id (`deploy.rs` `LAKE_D1`), so without it a name
+    /// under the market cap or the liquidity floor took a slot it could never trade. One the
+    /// calendar cannot place takes none either.
+    fn judge_watch(&mut self, at_ns: i64, report: &mut TickReport) {
+        let mut wanted: BTreeMap<String, (MarketId, &'static str)> = BTreeMap::new();
+        for instrument in self.setup_watch.keys() {
+            if let Some(market) = self.markets.get(instrument).copied() {
+                wanted.insert(instrument.clone(), (market, "D1_WATCH"));
+            }
+        }
+        for book in [&self.rank_book, &self.us_rank_book] {
+            for instrument in book.members.keys() {
+                if let Some(market) = self.markets.get(instrument).copied() {
+                    wanted
+                        .entry(instrument.clone())
+                        .or_insert((market, "RANK_SURGE"));
+                }
+            }
+        }
+        let composition = &self.composition;
+        let (sources, markets, derivation) =
+            (&self.sources, &self.markets, self.derivation.as_ref());
+        let (bars, grades, lake) = (&self.bars, &self.grades, &self.lake_inputs);
+        let universe_gate = &mut self.universe_gate;
+        // The KR cross-section the floor reads, built once and only when a KR name is judged.
+        let mut kr_universe: Option<Vec<&str>> = None;
+        let refused = watch_gate_pass(
+            &mut self.watch_gate,
+            wanted,
+            |market| completed_session(composition.boot.calendar(market), at_ns),
+            |instrument, market, session| {
+                let calendar = composition.boot.calendar(market);
+                match market {
+                    MarketId::Kr => {
+                        let universe = kr_universe.get_or_insert_with(|| {
+                            universe_of(sources, markets, derivation, MarketId::Kr)
+                        });
+                        let inputs = GateInputs {
+                            bars,
+                            refs: grades.references(),
+                            lake,
+                            values: grades.daily_values(),
+                            calendar,
+                            universe: universe.as_slice(),
+                        };
+                        universe_gate
+                            .judge(&inputs, instrument, session, at_ns)
+                            .map(|_| ())
+                    }
+                    MarketId::Us => {
+                        let reading = us_universe_gate::judge(
+                            bars,
+                            grades.references(),
+                            grades.daily_values(),
+                            calendar,
+                            instrument,
+                            session,
+                            at_ns,
+                        );
+                        match us_universe_gate::exclusion_code(reading.verdict) {
+                            None => Ok(()),
+                            Some(code) => Err((code, us_universe_gate::detail(&reading, session))),
+                        }
+                    }
+                }
+            },
+        );
+        report.watch_excluded.extend(refused);
+        self.floors_set.extend(self.universe_gate.take_computed());
     }
 
     /// What the HOT demand states of `record` beside its tier
@@ -7343,7 +7426,8 @@ impl Runner {
             }),
             // `hot_set` `STARTER_ENTRY`: the package test `plan_account_starters` applies, KR
             // and US alike (lead 46 2026-10-13: the starter is confirmed by a socket print in
-            // either market).
+            // either market), with the band its starter is judged in (lead 6e D9: the slot is an
+            // in-band one's; a setup pair's band is its rule's, no Family read).
             starter: self
                 .active
                 .members
@@ -7351,9 +7435,10 @@ impl Runner {
                 .filter(|member| {
                     member.verified.compiled.frozen.ir.identity.version == id.strategy_version()
                 })
-                .is_some_and(|member| {
+                .and_then(|member| {
                     let ir = &member.verified.compiled.frozen.ir;
-                    plans_starter(&ir.capital_policy) && takes_starter(ir, id)
+                    (plans_starter(&ir.capital_policy) && takes_starter(ir, id))
+                        .then(|| super::plan::starter_band_bp(ir, id, None))
                 }),
         }
     }
@@ -9320,6 +9405,8 @@ impl Runner {
                 MarketId::Us => self.us_rank_book = book,
             }
         }
+        // The watch list's names through the §2 gates, before the HOT demand is built.
+        self.judge_watch(at.decision_at_ns(), report);
         // The sector indexes (SB-64; KR industry indexes, US index ETFs), read at the same
         // instant as the lists.
         self.sector_index_book = self
@@ -11270,15 +11357,14 @@ impl Runner {
             for observation in observations.into_iter().flatten() {
                 // Each session its own window: KRX's and NXT's after-markets overlap from
                 // 16:00, so the window open at the instant may be the other's (lead 6e D7).
-                let window = super::manage::ext_session_of(observation.session_kind).and_then(
-                    |session| {
+                let window =
+                    super::manage::ext_session_of(observation.session_kind).and_then(|session| {
                         crate::execution::extended_hours::window(
                             self.composition.boot.calendar(market),
                             session,
                             observation.session_date,
                         )
-                    },
-                );
+                    });
                 let mut seq = self.seq;
                 // The calendar is borrowed per call (as manage.on_mark does): held across the
                 // loop it would outlive manage_result's &mut self (E0502).
@@ -12956,6 +13042,79 @@ fn open_daily_previous(
     )))
 }
 
+/// [`TickReport::watch_excluded`]'s code: a watch claim the §2 gate refused (lead 08 2026-10-14).
+pub const WATCH_UNIVERSE_EXCLUDED: &str = "WATCH_UNIVERSE_EXCLUDED";
+
+/// One instrument's §2 verdict for the watch list ([`Runner::judge_watch`]).
+#[derive(Clone, Debug)]
+struct WatchGate {
+    /// The completed session it was judged on.
+    session: NaiveDate,
+    /// The gate admitted it.
+    admitted: bool,
+}
+
+/// [`Runner::judge_watch`]'s pass, its inputs injected: each of `wanted` (instrument → market
+/// and claim source) is judged by `judge` on `session_of(market)`, unless `cache` holds a
+/// verdict of that session already; a name no longer wanted leaves `cache`, as does one whose
+/// market places no session now. Returns the refusals judged in this pass — so each instrument
+/// is said once per session ([`TickReport::watch_excluded`]).
+fn watch_gate_pass(
+    cache: &mut BTreeMap<String, WatchGate>,
+    wanted: BTreeMap<String, (MarketId, &'static str)>,
+    session_of: impl Fn(MarketId) -> Option<NaiveDate>,
+    mut judge: impl FnMut(&str, MarketId, NaiveDate) -> std::result::Result<(), (&'static str, String)>,
+) -> Vec<UniverseExclusion> {
+    cache.retain(|instrument, _| wanted.contains_key(instrument));
+    let mut refused = Vec::new();
+    for (instrument, (market, source)) in wanted {
+        let Some(session) = session_of(market) else {
+            cache.remove(&instrument);
+            continue;
+        };
+        if cache
+            .get(&instrument)
+            .is_some_and(|held| held.session == session)
+        {
+            continue;
+        }
+        let verdict = judge(&instrument, market, session);
+        if let Err((code, detail)) = &verdict {
+            refused.push(UniverseExclusion {
+                instrument: instrument.clone(),
+                strategy: source.to_owned(),
+                session,
+                code: WATCH_UNIVERSE_EXCLUDED,
+                detail: format!("{code}:{detail}"),
+            });
+        }
+        cache.insert(
+            instrument,
+            WatchGate {
+                session,
+                admitted: verdict.is_ok(),
+            },
+        );
+    }
+    refused
+}
+
+/// The claims of `claims` whose instrument the §2 gate admitted on its latest judged session
+/// ([`watch_gate_pass`]); a name not judged yet takes no slot.
+fn keep_admitted(
+    claims: Vec<super::hot_set::WatchClaim>,
+    cache: &BTreeMap<String, WatchGate>,
+) -> Vec<super::hot_set::WatchClaim> {
+    claims
+        .into_iter()
+        .filter(|claim| {
+            cache
+                .get(&claim.instrument_id)
+                .is_some_and(|gate| gate.admitted)
+        })
+        .collect()
+}
+
 /// What one tick's drain of common truth produced ([`Runner::drain_truth`]).
 #[derive(Default)]
 struct Drained {
@@ -13044,6 +13203,38 @@ fn restore_manage(active: &ActiveSet, state: &RunnerState) -> Result<ManageRunti
         },
     )
     .map_err(|error| composition(format!("manage restore: {}: {error}", error.code())))
+}
+
+/// The bar store's floors the derived facts of a deployment read (`derive.rs`
+/// `Derivation::new` refuses a store under them) — capacities, never warmups:
+/// `STRUCTURE.SETUPS`, `STRUCTURE.CONFLUENCE` (the 52-week high), the regime and
+/// the breadth read the lake scan's whole window
+/// ([`super::derive::SETUPS_WINDOW`] `D1` bars, `plan/impl/STR-31-setups.md` §1
+/// v1.3); `STRUCTURE.CONFLUENCE` and `STRUCTURE.ZONES` read the weekly swings
+/// (`WEEKLY_MIN_WEEKS` `W1` bars). A lane is judged from the packages' own warmups
+/// — the setup packages' `OHLCV.D1` 60 (the setups kernel's `JUDGE_MIN_BARS`) and
+/// `OHLCV.W1` 12, lead 6e 2026-10-14: a new listing or a fresh mover is scanned
+/// from 60 sessions — while the store keeps the windows; a shorter lane's weekly
+/// levels, 52-week high and long rows are then absent with their cause, never a
+/// block.
+pub fn derived_lane_floors(facts: &[&str]) -> Vec<(Timeframe, usize)> {
+    let reads = |any: &[&str]| any.iter().any(|fact| facts.contains(fact));
+    let mut floors = Vec::new();
+    if reads(&[
+        super::derive::SETUPS,
+        super::derive::CONFLUENCE,
+        super::derive_regime::REGIME,
+        super::derive_regime::BREADTH,
+    ]) {
+        floors.push((Timeframe::D1, super::derive::SETUPS_WINDOW));
+    }
+    if reads(&[super::derive::CONFLUENCE, super::derive::ZONES]) {
+        floors.push((
+            Timeframe::W1,
+            stock_data::structure::key_levels::WEEKLY_MIN_WEEKS,
+        ));
+    }
+    floors
 }
 
 /// The deepest `warmup_bars` the active packages declare per bar timeframe.
@@ -13551,5 +13742,139 @@ mod universe_refresh {
         );
         assert!(pending_refresh(b"{}", "old").is_err());
         assert!(pending_refresh(b"not json", "old").is_err());
+    }
+}
+
+#[cfg(test)]
+mod watch_list_gate {
+    use std::collections::BTreeMap;
+
+    use chrono::NaiveDate;
+    use stock_domain::market::MarketId;
+
+    use super::super::hot_set::WatchClaim;
+    use super::{WATCH_UNIVERSE_EXCLUDED, WatchGate, keep_admitted, watch_gate_pass};
+
+    fn day(text: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    }
+
+    fn claim(id: &str, market: MarketId, source: &'static str) -> WatchClaim {
+        WatchClaim {
+            market,
+            instrument_id: id.to_owned(),
+            distance_atr_milli: 0,
+            source,
+        }
+    }
+
+    fn wanted() -> BTreeMap<String, (MarketId, &'static str)> {
+        [
+            ("000010", MarketId::Kr, "D1_WATCH"),
+            ("005930", MarketId::Kr, "D1_WATCH"),
+            ("TINY", MarketId::Us, "RANK_SURGE"),
+            ("AAPL", MarketId::Us, "RANK_SURGE"),
+        ]
+        .into_iter()
+        .map(|(id, market, source)| (id.to_owned(), (market, source)))
+        .collect()
+    }
+
+    /// The gates' verdicts: 000010 under the KR liquidity floor, TINY under the US one.
+    fn verdict(id: &str) -> std::result::Result<(), (&'static str, String)> {
+        match id {
+            "000010" => Err(("BELOW_LIQUIDITY", "mean 3억 over 20 < 10억".to_owned())),
+            "TINY" => Err(("BELOW_LIQUIDITY", "ADV20 2000000 < 10000000 USD".to_owned())),
+            _ => Ok(()),
+        }
+    }
+
+    fn admitted(cache: &BTreeMap<String, WatchGate>) -> Vec<String> {
+        let claims = ["000010", "005930", "TINY", "AAPL", "NEW"]
+            .into_iter()
+            .map(|id| claim(id, MarketId::Kr, "D1_WATCH"))
+            .collect();
+        keep_admitted(claims, cache)
+            .into_iter()
+            .map(|claim| claim.instrument_id)
+            .collect()
+    }
+
+    /// lead 08 2026-10-14: a name the §2 gate refuses (KR under the floor, US under its floor)
+    /// takes no watch slot and is said once; an admitted one keeps its claim; one not judged yet
+    /// has none; a new session judges again; a name no longer wanted, or whose market has no
+    /// session, leaves the cache.
+    #[test]
+    fn a_refused_name_takes_no_watch_slot_and_is_said_once_per_session() {
+        let mut cache = BTreeMap::new();
+        assert!(admitted(&cache).is_empty(), "not judged yet: no slot");
+
+        let mut judged = Vec::new();
+        let refused = watch_gate_pass(
+            &mut cache,
+            wanted(),
+            |_| Some(day("2026-10-14")),
+            |id, _, _| {
+                judged.push(id.to_owned());
+                verdict(id)
+            },
+        );
+        assert_eq!(judged.len(), 4);
+        assert_eq!(admitted(&cache), ["005930", "AAPL"]);
+        let said: Vec<(&str, &str, &str)> = refused
+            .iter()
+            .map(|r| (r.instrument.as_str(), r.strategy.as_str(), r.code))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("000010", "D1_WATCH", WATCH_UNIVERSE_EXCLUDED),
+                ("TINY", "RANK_SURGE", WATCH_UNIVERSE_EXCLUDED)
+            ]
+        );
+        assert!(refused[0].detail.starts_with("BELOW_LIQUIDITY:"));
+
+        // The same session again: nothing judged, nothing said.
+        let mut again = 0;
+        let refused = watch_gate_pass(
+            &mut cache,
+            wanted(),
+            |_| Some(day("2026-10-14")),
+            |id, _, _| {
+                again += 1;
+                verdict(id)
+            },
+        );
+        assert_eq!((again, refused.len()), (0, 0));
+        assert_eq!(admitted(&cache), ["005930", "AAPL"]);
+
+        // The next session: judged again; 000010 now over the floor.
+        let mut next = Vec::new();
+        let refused = watch_gate_pass(
+            &mut cache,
+            wanted(),
+            |_| Some(day("2026-10-15")),
+            |id, _, _| {
+                next.push(id.to_owned());
+                if id == "000010" { Ok(()) } else { verdict(id) }
+            },
+        );
+        assert_eq!(next.len(), 4);
+        assert_eq!(admitted(&cache), ["000010", "005930", "AAPL"]);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].instrument, "TINY");
+
+        // No longer wanted, or no session for its market: out of the cache.
+        let mut fewer = wanted();
+        fewer.remove("005930");
+        let refused = watch_gate_pass(
+            &mut cache,
+            fewer,
+            |market| (market == MarketId::Kr).then(|| day("2026-10-15")),
+            |id, _, _| verdict(id),
+        );
+        assert!(refused.is_empty());
+        assert_eq!(admitted(&cache), ["000010"]);
+        assert!(!cache.contains_key("AAPL") && !cache.contains_key("005930"));
     }
 }

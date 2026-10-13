@@ -159,6 +159,7 @@ fn target(id: &str, ws_held: bool) -> TapeTarget {
         ws_held,
         book_due: true,
         held_due: false,
+        imminent: false,
     }
 }
 
@@ -431,6 +432,7 @@ async fn us_keeps_the_regular_session_at_scale_four_and_healthy() {
             ws_held: false,
             book_due: true,
             held_due: false,
+            imminent: false,
         }],
         false,
     )
@@ -487,6 +489,7 @@ async fn us_first_contact(session: &SessionSpec, now: i64, rows: Vec<Value>) -> 
             ws_held: false,
             book_due: true,
             held_due: false,
+            imminent: false,
         }],
         false,
     )
@@ -548,6 +551,7 @@ async fn a_us_class_share_is_asked_for_as_kis_spells_it_and_written_as_the_instr
         ws_held: false,
         book_due: true,
         held_due: false,
+        imminent: false,
     };
     let written = run_cycle(&mut tape, &mut api, &[target], false).await;
     assert_eq!(api.param(0, "SYMB"), "BRK/B");
@@ -567,6 +571,7 @@ fn us_target(id: &str) -> TapeTarget {
         ws_held: false,
         book_due: true,
         held_due: false,
+        imminent: false,
     }
 }
 
@@ -1253,6 +1258,81 @@ async fn the_head_window_cuts_the_cycle_and_the_tail_rotates_by_staleness() {
     let view = tape.view().clone();
     assert_eq!((view.head, view.tail), (3, 0));
     assert!(view.lanes.iter().all(|mark| mark.slot == "HEAD"));
+}
+
+/// 정민님 "판단 지연 0" (lead 6e 2026-10-14): the regular head polls the lots and working orders
+/// first, then the entries being decided, then the candidates, then the names only observed —
+/// whatever the list's order, each class in its own order — so their new minutes arrive within
+/// seconds of the minute's end; each class's arrival is counted, and a socket-held name's REST
+/// arrival is recorded as its gap to the roll-up.
+#[tokio::test]
+async fn the_lots_and_the_entries_being_decided_lead_the_head_and_arrive_first() {
+    let session = kr_session();
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let targets = [
+        target("000100", true),
+        TapeTarget {
+            book_due: false,
+            ..target("000200", false)
+        },
+        target("000300", false),
+        TapeTarget {
+            held_due: true,
+            ..target("000400", false)
+        },
+        TapeTarget {
+            imminent: true,
+            ..target("000500", false)
+        },
+        target("000600", false),
+    ];
+    let first = vec![
+        kr_row("090000", [1000, 1002, 999, 1000], 100, 100_000),
+        kr_row("090100", [1000, 1001, 1000, 1001], 10, 110_005),
+    ];
+    let mut api = Scripted::new(at(&session, 9, 1, 2));
+    for _ in &targets {
+        api.answer(KR_MINUTE_TR, page(first.clone()));
+    }
+    run_cycle(&mut tape, &mut api, &targets, false).await;
+    assert!(
+        tape.view().arrival.is_empty(),
+        "a first contact's minutes are history"
+    );
+
+    // 09:02:02: 09:01 complete, 09:02 forming.
+    let next = vec![
+        kr_row("090100", [1000, 1001, 1000, 1001], 10, 110_005),
+        kr_row("090200", [1001, 1001, 1001, 1001], 5, 115_010),
+    ];
+    let mut api = Scripted::new(at(&session, 9, 2, 2));
+    for _ in &targets {
+        api.answer(KR_MINUTE_TR, page(next.clone()));
+    }
+    run_cycle(&mut tape, &mut api, &targets, false).await;
+    let order: Vec<String> = (0..targets.len())
+        .map(|call| api.param(call, "FID_INPUT_ISCD"))
+        .collect();
+    assert_eq!(
+        order,
+        ["000400", "000500", "000100", "000300", "000600", "000200"]
+    );
+    let view = tape.view().clone();
+    assert_eq!(view.head, targets.len());
+    // Each call answers 0.1 s after the last: the lot's 09:01 arrived 2.1 s after its end.
+    let held = &view.arrival["HELD"];
+    assert_eq!(
+        (held.minutes, held.last_ms, held.within_3s),
+        (1, Some(2_100), 1)
+    );
+    assert_eq!(view.arrival["IMMINENT"].last_ms, Some(2_200));
+    assert_eq!(view.arrival["CANDIDATE"].minutes, 3);
+    assert_eq!(view.arrival["OBSERVED"].last_ms, Some(2_600));
+    // 000100 is on the socket: its REST minute came 2.3 s after the roll-up's minute end.
+    assert_eq!(
+        (view.arrival_ws_held.minutes, view.arrival_ws_held.last_ms),
+        (1, Some(2_300))
+    );
 }
 
 /// `--tape-keys 2` (lead 46 2026-10-13): each instrument's key is a stable hash of its id —

@@ -2770,6 +2770,19 @@ pub struct ManageMemory {
     /// before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     support_playbook: Option<String>,
+    /// STR-32 §2 PB-MOM: the structure low of the lot's first session ([`mom_day_low`]), frozen at
+    /// the first decision after that session — the swing's hard stop from then on, offered
+    /// raise-only ([`playbook_stop`]); absent for every other lot, so every sidecar written before
+    /// it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mom_day_low: Option<Price>,
+    /// CODEMAP A11 (정민님 "모르는 값 금지·원인 명시"): each judgement the M1 lane could not feed —
+    /// `<judgement>:M1_LANE_EMPTY` ([`UNJUDGED_M1_LANE_EMPTY`]: the zone retest, the breakout bar,
+    /// PB-MOM's M3 trail and day low) — with the instant it was first noticed; cleared when the
+    /// lane feeds it again ([`note_unjudged`]). Absent while empty, so every sidecar written
+    /// before it reads and writes as it did; the desk shows it with the raw sidecar.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unjudged: BTreeMap<String, i64>,
 }
 
 /// What a playbook lot's core invalidation keeps (§19 ⑨, [`invalid_step`]): the scenario's `E`
@@ -3110,6 +3123,12 @@ impl ManageMemory {
                 RearmOff::Kill => "KILL",
                 RearmOff::ScenarioClosed => "SCENARIO_CLOSED",
             })
+    }
+
+    /// The judgements the M1 lane could not feed, each with the instant first noticed
+    /// (`<judgement>:M1_LANE_EMPTY`, CODEMAP A11).
+    pub const fn unjudged(&self) -> &BTreeMap<String, i64> {
+        &self.unjudged
     }
 
     /// LIVE-12: a capital action of the lot was refused and escalated
@@ -5012,7 +5031,8 @@ fn ladder_facts(
 /// lot's average, frozen 1 R, high water, legs, the trail TF's latest
 /// confirmed swing low since the first fill and the variant's D1 EMA. PB-MOM
 /// trails M3 in its first session and M15 after the close
-/// (`PmParams::after_close`). The proposal names the reducer's rules:
+/// (`PmParams::after_close`), its first session's structure low then its hard
+/// stop ([`mom_day_low`], `PM_MOM_DAY_LOW`). The proposal names the reducer's rules:
 /// break-even `BREAKEVEN_ARM`, a swing low or the EMA `STRUCTURE_BREAKEVEN`;
 /// its record code (`pm::record_code`) goes on the raise's PM link.
 /// `None` = the lot is no playbook lot (its pair unknown to the rule).
@@ -5093,13 +5113,26 @@ fn playbook_stop(
         breakeven_cost_bps: spec.breakeven_cost_bps,
     };
     let raised = pm::raise(&params, &facts);
-    let proposal = raised.map(|(price, reason)| {
+    let mut proposal = raised.map(|(price, reason)| {
         let rule = match reason {
             RaiseReason::Breakeven => Rule::BreakevenArm,
             RaiseReason::SwingLow | RaiseReason::MovingAverage => Rule::StructureBreakeven,
         };
         (rule, price)
     });
+    let mut reason = raised.map(|(_, reason)| pm::record_code(reason, &params, trail_tf));
+    // STR-32 §2 PB-MOM after its first session: that session's structure low is the swing's hard
+    // stop ([`mom_day_low`], frozen on the sidecar) — offered while it is the higher (raise-only
+    // stays the reducer's).
+    if params.after_close.is_some()
+        && today > first_day
+        && let Some(low) = lot.memory.mom_day_low
+        && low.scale() == scale
+        && proposal.is_none_or(|(_, level)| low.raw() > level.raw())
+    {
+        proposal = Some((Rule::StructureBreakeven, low));
+        reason = Some(pm::MOM_DAY_LOW_CODE);
+    }
     // The variant's add (STR-32 WP6, lead 46 pre-install review 5): decided on the latest
     // completed bar; the policy adds on it alone, under §7-1b's safety (stop ≥ average,
     // one add, the size, the stop it brings).
@@ -5135,7 +5168,7 @@ fn playbook_stop(
     };
     Ok(Some(PlaybookStop {
         proposal,
-        reason: raised.map(|(_, reason)| pm::record_code(reason, &params, trail_tf)),
+        reason,
         max_adds: params.max_adds,
         add_trigger: fired.then(|| params.add.code()),
     }))
@@ -5159,6 +5192,48 @@ fn lot_playbook(
         None if rule.kind() == DiscoveryKind::IntradayMomentum => Some(Playbook::Mom),
         None => None,
     }
+}
+
+/// PB-MOM's structure low of its first session (STR-32 §2 "마감 뒤에는 그날 구조 저점을 H 로 하는
+/// 스윙 관리"): once the session of the first fill has ended, [`session_structure_low`] of that
+/// session's M1 lane since the fill; `None` before, for a lot that is not PB-MOM, and while the
+/// lane holds none of that session.
+fn mom_day_low(
+    lot: &ManagedLot,
+    bars: &BarStore,
+    rule: &DiscoveryRule,
+    now: i64,
+    scale: u8,
+    pivot_bars: usize,
+) -> Option<Price> {
+    if lot_playbook(lot, rule) != Some(stock_strategy::playbook::Playbook::Mom) {
+        return None;
+    }
+    let first = lot.memory.first_fill_ns?;
+    let tz = stock_data::calendar::market_tz(lot.market());
+    let day = |at: i64| stock_data::calendar::local_datetime(at, tz).date_naive();
+    let first_day = day(first);
+    if day(now) <= first_day {
+        return None;
+    }
+    let session: Vec<Bar> = readable_bars(bars, lot.instrument(), Timeframe::M1, scale, now)
+        .into_iter()
+        .map(|(bar, _)| bar)
+        .filter(|bar| bar.ts_ns() >= first && day(bar.ts_ns()) == first_day)
+        .collect();
+    session_structure_low(&session, pivot_bars)
+}
+
+/// The structure low of one session's M1 bars since a fill (oldest first): the latest confirmed
+/// M3 swing low of their three-minute roll-up — the M3 trail's own structure — else, with none
+/// confirmed, the lowest M3 low; `None` without one whole M3 bar.
+fn session_structure_low(m1: &[Bar], pivot_bars: usize) -> Option<Price> {
+    let m3 = roll_minutes(m1, 3);
+    fractal_pivots(&m3, pivot_bars)
+        .into_iter()
+        .rfind(|pivot| pivot.kind == SwingKind::Low)
+        .map(|pivot| pivot.price)
+        .or_else(|| m3.iter().map(Bar::low).min_by_key(|low| low.raw()))
 }
 
 /// What [`playbook_stop`] reads beyond the lot (the daily lane, its D1 ATR, the instants and
@@ -5732,6 +5807,16 @@ fn zone_step(
         .map(|(bar, _)| bar)
         .collect();
     let m5 = roll_minutes(&m1, 5);
+    // CODEMAP A11: a broken band waits for its retest on M5 rolled from the M1 lane — an empty
+    // lane says so rather than never firing unseen.
+    if lot
+        .memory
+        .zone
+        .as_ref()
+        .is_some_and(|zone| zone.broken.is_some() && !zone.retested)
+    {
+        note_unjudged(lot, "ZONE_RETEST", m1.is_empty(), inputs.now);
+    }
     let res1 = zone_res1(view, inputs.first, inputs.now, scale);
     let mut zone = match &lot.memory.zone {
         Some(zone) => zone.clone(),
@@ -5886,6 +5971,30 @@ fn zone_step(
             }
             if let Some((level, _)) = raise {
                 notes.push(observation("zone_trail", level)?);
+            }
+            // Lead 6e 2026-10-14: a weak rejection's raise at or under the PM variant's own
+            // proposal, or under the stop in force, moves nothing — recorded, so Shadow measures
+            // how often before any tighter rule (정민님 §2-1: no cut without a measurement).
+            if let Some((level, _)) = raise {
+                if let Some((_, variant)) = playbook.proposal
+                    && level.raw() <= variant.raw()
+                {
+                    notes.push(
+                        NumericObservation::new("zone_reject_raise_subsumed", 1, 0)
+                            .map_err(tape_error)?,
+                    );
+                    notes.push(observation("zone_variant_stop", variant)?);
+                }
+                if lot
+                    .state
+                    .stop()
+                    .is_some_and(|stop| level.raw() <= stop.raw())
+                {
+                    notes.push(
+                        NumericObservation::new("zone_reject_raise_under_stop", 1, 0)
+                            .map_err(tape_error)?,
+                    );
+                }
             }
             zone_record(work, lot, gates, inputs, ZoneMark::Reject, notes)?;
         }
@@ -6190,8 +6299,25 @@ fn readable_bars(
         .collect()
 }
 
+/// The cause a judgement reading the M1 lane records when the lane holds nothing it could read
+/// (CODEMAP A11): no socket roll-up for a US name outside SB-47, a gap in the tape.
+const UNJUDGED_M1_LANE_EMPTY: &str = "M1_LANE_EMPTY";
+
+/// `judgement` could not be made for want of M1 bars (`empty`) — noted once with the instant —
+/// or could (the note cleared) ([`ManageMemory::unjudged`]).
+fn note_unjudged(lot: &mut ManagedLot, judgement: &str, empty: bool, now: i64) {
+    let key = format!("{judgement}:{UNJUDGED_M1_LANE_EMPTY}");
+    if empty {
+        lot.memory.unjudged.entry(key).or_insert(now);
+    } else {
+        lot.memory.unjudged.remove(&key);
+    }
+}
+
 /// Freezes a PB-BRK lot's breakout bar at the first decision after its fill (lead 46 C2
 /// review 3), while the M1 lane still holds it ([`breakout_bar`]). Once frozen it is kept.
+/// Not held for want of any M1 bar up to the fill, it says so ([`note_unjudged`],
+/// `BREAKOUT_BAR`): no failed-breakout judgement for that lot.
 fn freeze_breakout(lot: &mut ManagedLot, bars: &BarStore, scale: u8, now: i64) {
     let (Some(mark), Some(first)) = (lot.memory.breakout, lot.memory.first_fill_ns) else {
         return;
@@ -6200,16 +6326,21 @@ fn freeze_breakout(lot: &mut ManagedLot, bars: &BarStore, scale: u8, now: i64) {
         return;
     }
     let instrument = lot.instrument();
+    let m1 = readable_bars(bars, instrument, Timeframe::M1, scale, now);
     let found = breakout_bar(
         mark.pivot,
         first,
         &readable_bars(bars, instrument, Timeframe::D1, scale, now),
-        &readable_bars(bars, instrument, Timeframe::M1, scale, now),
+        &m1,
     );
+    let lane_empty = !m1.iter().any(|(_, end)| *end <= first);
     lot.memory.breakout = Some(BreakoutMark {
         bar: Some(found),
         ..mark
     });
+    if found == BreakoutBar::NotHeld {
+        note_unjudged(lot, "BREAKOUT_BAR", lane_empty, now);
+    }
 }
 
 /// The breakout bar of a lot bought at `first` over `pivot` (STR-32 §2 PB-BRK): a completed
@@ -7299,12 +7430,31 @@ fn fallback(
     account: &AccountGates,
     now: i64,
 ) -> Result<(), ManageError> {
-    let cause = Cause::ProtectionDeadline;
+    let facts = lot.memory.breach_facts.clone();
+    fallback_in(
+        work,
+        lot,
+        account,
+        now,
+        (Cause::ProtectionDeadline, judge.context(), facts),
+    )
+}
+
+/// [`fallback`] under `cause`, in `context` (its session, its matching) and naming `facts`: the
+/// regular fallback's own, or an extended session's breach that finds the deadline passed
+/// ([`ext_step`]).
+fn fallback_in(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    account: &AccountGates,
+    now: i64,
+    (cause, context, facts): (Cause, IssueContext, Vec<EventId>),
+) -> Result<(), ManageError> {
     if lot.memory.contradicted {
         hold(work, lot, cause, HoldReason::LotContradiction);
         return Ok(());
     }
-    if !judge.matching_ok {
+    if !context.matching {
         hold(work, lot, cause, HoldReason::SessionClosed);
         return Ok(());
     }
@@ -7317,7 +7467,6 @@ fn fallback(
         hold(work, lot, cause, HoldReason::ExitWorking);
         return Ok(());
     }
-    let context = judge.context();
     if let Some(refusal) = backoff_holds(lot, &context, now) {
         hold_with(work, lot, cause, HoldReason::ReissueBackoff, Some(refusal));
         return Ok(());
@@ -7325,7 +7474,6 @@ fn fallback(
     if ledger_check(work, lot, account, cause) <= 0 {
         return Ok(());
     }
-    let facts = lot.memory.breach_facts.clone();
     let ordering = work.key(PriorityClass::Position, 0, format!("clock:{now}"))?;
     let transition = reduce(
         lot,
@@ -7718,6 +7866,8 @@ fn open_lot(
             }),
         support_playbook: stock_strategy::playbook::support_of(coordinates)
             .map(|(playbook, _)| playbook.code().to_owned()),
+        mom_day_low: None,
+        unjudged: BTreeMap::new(),
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -10074,6 +10224,40 @@ fn bar_step(
         rvol_min: package.anticipatory.rvol_min,
         buffer_bps: package.invalidation.map(|policy| policy.buffer_bps),
     };
+    // STR-32 §2 PB-MOM: after its first session the lot is a swing whose hard stop is that
+    // session's structure low — frozen at the first decision after it, while the M1 lane (two
+    // sessions for the momentum rule) still holds the session ([`mom_day_low`]).
+    // CODEMAP A11: the first session's M3 trail without a single M1 bar since the fill (past the
+    // first two minutes), and a day low the lane no longer holds, say so.
+    if actionable(quality)
+        && let Some(spec) = package.ladder
+        && let Some(rule) = spec.playbooks
+        && lot_playbook(lot, &rule) == Some(stock_strategy::playbook::Playbook::Mom)
+        && let Some(first) = lot.memory.first_fill_ns
+    {
+        let tz = stock_data::calendar::market_tz(lot.market());
+        let first_day = stock_data::calendar::local_datetime(first, tz).date_naive();
+        if stock_data::calendar::local_datetime(now, tz).date_naive() > first_day {
+            if lot.memory.mom_day_low.is_none() {
+                lot.memory.mom_day_low =
+                    mom_day_low(lot, input.bars, &rule, now, close.scale(), spec.pivot_bars);
+                let unread = lot.memory.mom_day_low.is_none();
+                note_unjudged(lot, "MOM_DAY_LOW", unread, now);
+            }
+            note_unjudged(lot, "MOM_M3_TRAIL", false, now);
+        } else if now.saturating_sub(first) > 2 * 60_000_000_000 {
+            let since = readable_bars(
+                input.bars,
+                lot.instrument(),
+                Timeframe::M1,
+                close.scale(),
+                now,
+            )
+            .iter()
+            .any(|(bar, _)| bar.ts_ns() >= first);
+            note_unjudged(lot, "MOM_M3_TRAIL", !since, now);
+        }
+    }
     let ladder = match &package.ladder {
         Some(spec) if actionable(quality) => Some(ladder_facts(
             lot,
@@ -10659,23 +10843,46 @@ fn ext_step(
             .is_some_and(|window| window.session == session && window.contains(now));
     // D-7: the extended session's matching is its broker window.
     context.matching = window_open;
-    let held = if !account.extended_orders {
-        Some((
-            HoldReason::ExtSessionOrderUnsupported,
-            Some(format!(
-                "{evidence}; the account's venue takes no {} order (KIS 모의투자: \
-                 시간외매매 불가) — the next regular session answers",
-                session.code()
-            )),
+    let closed = if !account.extended_orders {
+        Some(format!(
+            "{evidence}; the account's venue takes no {} order (KIS 모의투자: \
+             시간외매매 불가) — the next regular session answers",
+            session.code()
         ))
     } else if !window_open {
-        Some((
-            HoldReason::ExtSessionOrderUnsupported,
-            Some(format!(
-                "{evidence}; no broker window for {} now",
-                session.code()
-            )),
+        Some(format!(
+            "{evidence}; no broker window for {} now",
+            session.code()
         ))
+    } else {
+        None
+    };
+    // A deadline an earlier breach armed (no window then, a gate) that has passed: never through
+    // `feed_price` — its clock would fire the deadline's sell and drop it, leaving the lot EXITING
+    // with nothing sent (Mac n23). This session's window open, the deadline's sell goes out here
+    // under this breach, in this session ([`fallback_in`]); closed, it waits for the next window
+    // or the regular open.
+    if deadline_passed(lot, now) {
+        if let Some(detail) = closed {
+            hold_with(
+                work,
+                lot,
+                cause,
+                HoldReason::ExtSessionOrderUnsupported,
+                Some(detail),
+            );
+            return Ok(());
+        }
+        let mut facts = lot.memory.breach_facts.clone();
+        for fact in read {
+            if !facts.contains(&fact) {
+                facts.push(fact);
+            }
+        }
+        return fallback_in(work, lot, account, now, (cause, context, facts));
+    }
+    let held = if let Some(detail) = closed {
+        Some((HoldReason::ExtSessionOrderUnsupported, Some(detail)))
     } else if work.sell_working(lot) {
         cancel_first(work, lot)?;
         Some((HoldReason::ExitWorking, None))
@@ -14339,6 +14546,48 @@ mod tests {
                 Some(false)
             );
         }
+    }
+
+    /// STR-32 §2 PB-MOM (CODEMAP A10): the first session's structure low — M1 bars since the fill
+    /// rolled into M3 (lows 1,010 · 1,005 · 1,000 · 1,004 · 1,008; two bars a side confirm a pivot)
+    /// — is the latest confirmed M3 swing low, 1,000; a session still rising (no low confirmed)
+    /// gives its lowest M3 low; a bucket short of three minutes is no bar.
+    #[test]
+    fn pb_moms_session_structure_low_is_its_latest_confirmed_m3_swing_low() {
+        let p = |raw: i64| Price::new(raw, 0).expect("price");
+        let minute = 60_000_000_000_i64;
+        let session = |lows: &[i64]| -> Vec<Bar> {
+            lows.iter()
+                .enumerate()
+                .flat_map(|(j, &low)| {
+                    (0..3).map(move |k| {
+                        Bar::new(
+                            (3_000 + 3 * j as i64 + k) * minute,
+                            p(low + 5),
+                            p(low + 10),
+                            p(low),
+                            p(low + 5),
+                            100,
+                        )
+                        .expect("bar")
+                    })
+                })
+                .collect()
+        };
+        assert_eq!(
+            session_structure_low(&session(&[1_010, 1_005, 1_000, 1_004, 1_008]), 2),
+            Some(p(1_000))
+        );
+        assert_eq!(
+            session_structure_low(&session(&[1_000, 1_002, 1_004, 1_006, 1_008]), 2),
+            Some(p(1_000)),
+            "no low confirmed: the session's lowest"
+        );
+        assert_eq!(
+            session_structure_low(&session(&[1_010])[..2], 2),
+            None,
+            "a partial bucket is no bar"
+        );
     }
 
     /// The playbook adds' bar readings (STR-32 WP6, lead 46 pre-install review 5).

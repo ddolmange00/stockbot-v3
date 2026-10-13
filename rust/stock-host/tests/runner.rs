@@ -3010,7 +3010,9 @@ fn the_hot_demand_follows_the_candidate_and_then_its_lot() {
 /// 2026-10-13) for a package that plans a starter on the pair: the rig's S04
 /// plans none (`SWING_3_TRANCHE_V1`), so its KR candidate stays
 /// `ENTRY_NEAR_CANDIDATE` on the runner's own hints — the package, not the
-/// market, decides.
+/// market, decides. Lead 6e D9: only while its freshest close is in the
+/// starter's band (300 bp below `E` here) — 1 % under `E` takes the slot; 10 %
+/// under it, a close over `E`, or no close leaves it a near candidate.
 #[test]
 fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
     use stock_host::composition::hot_set::{CandidateHints, PendingMemory, demand_with};
@@ -3023,7 +3025,20 @@ fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
         rig.tick(at);
     }
     let runner: &Runner = rig.runner();
-    let build = |starter: Option<bool>| -> Vec<HotDemandEntry> {
+    let entry = runner
+        .scan()
+        .candidates()
+        .iter()
+        .find_map(|record| {
+            record
+                .scenario()
+                .map(|scenario| scenario.coordinates().entry())
+        })
+        .expect("the ready candidate's E");
+    let at = |percent: i64| {
+        Some(Price::new(entry.raw() * (100 + percent) / 100, entry.scale()).expect("price"))
+    };
+    let build = |starter: Option<Option<u32>>, close: Option<Price>| -> Vec<HotDemandEntry> {
         let hints = |record: &stock_strategy::lifecycle::CandidateRecord| {
             let own = runner.demand_hints(record);
             CandidateHints {
@@ -3035,7 +3050,7 @@ fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
             runner.scan(),
             runner.manage(),
             &|instrument| runner.instrument_market(instrument),
-            &|_, _| None,
+            &|_, _| close,
             &hints,
             day(9, 2, 0),
             &mut BTreeMap::new(),
@@ -3046,16 +3061,24 @@ fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
         entries
     };
 
-    let own = build(None);
+    let own = build(None, at(-1));
     assert_eq!(own.len(), 1, "{own:?}");
     assert_eq!(
         (own[0].market, own[0].reason),
         (MarketId::Kr, DemandReason::EntryNearCandidate),
         "a package planning no starter takes no starter entry"
     );
-    let starter = build(Some(true));
+    let starter = build(Some(Some(300)), at(-1));
     assert_eq!(starter.len(), 1, "{starter:?}");
     assert_eq!(starter[0].reason, DemandReason::StarterEntry);
+    for (close, why) in [
+        (at(-10), "out of its band"),
+        (at(1), "over E: crossed"),
+        (None, "no close"),
+    ] {
+        let near = build(Some(Some(300)), close);
+        assert_eq!(near[0].reason, DemandReason::EntryNearCandidate, "{why}");
+    }
     assert_eq!(starter[0].priority, Some(PRIORITY_SCENARIO_READY));
     assert_eq!(
         starter[0].requested_at_ns, own[0].requested_at_ns,
@@ -3085,13 +3108,15 @@ impl QuoteSource for StaleBook {
 }
 
 /// `hot_set` "Pending entries", end to end over the runner: the waiting
-/// candidate is published `ENTRY_NEAR_CANDIDATE`; its 09:15:01 trigger is
-/// refused on a stale book and released to `WATCH`, and from the next build
-/// the publisher states it `PENDING_ENTRY` — the entry the runner is deciding
-/// and will decide again — with its readiness tier; it stays so for one
-/// width of the trigger timeframe (M15) after that move and then drops back
-/// to `ENTRY_NEAR_CANDIDATE`. The decision that admits it (the normal
-/// morning, above) moves it to `PENDING_ORDER`.
+/// candidate is published `ENTRY_NEAR_CANDIDATE`; its 09:15:01 trigger meets a
+/// stale book and is held `TRIGGERED` for a fresh one (CODEMAP A8, as for stale
+/// truth: no row while it waits) — the publisher states it `PENDING_ENTRY`, the
+/// entry the runner is deciding, with its readiness tier; the book still stale
+/// when the hold ends ([`TRUTH_HOLD_NS`]), it is refused `DATA_NOT_READY`
+/// (`QUOTE_STALE`) and released to `WATCH`, stays `PENDING_ENTRY` for one width
+/// of the trigger timeframe (M15) after that move and then drops back to
+/// `ENTRY_NEAR_CANDIDATE`. The decision that admits it (the normal morning,
+/// above) moves it to `PENDING_ORDER`.
 #[test]
 fn a_refused_trigger_is_published_as_a_pending_entry_for_one_trigger_bar() {
     use stock_host::composition::hot_set::HotSetPublisher;
@@ -3122,17 +3147,31 @@ fn a_refused_trigger_is_published_as_a_pending_entry_for_one_trigger_bar() {
     );
 
     rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
-    let trigger = rig.tick(day(9, 15, 1));
-    assert_eq!(trigger.entries, 0, "a stale book refuses the entry");
-    assert!(
+    let quote_rows = |rig: &Rig| {
         rig.strings("SELECT record_json FROM no_trade_record")
-            .iter()
-            .any(|row| row.contains("DATA_NOT_READY") && row.contains("quote")),
-        "the refusal names the quote"
-    );
+            .into_iter()
+            .filter(|row| row.contains("DATA_NOT_READY") && row.contains("QUOTE_STALE"))
+            .count()
+    };
+    let trigger = rig.tick(day(9, 15, 1));
+    assert_eq!(trigger.entries, 0, "a stale book admits no entry");
+    assert_eq!(trigger.truth_holds, 1, "held for a fresh book");
+    assert_eq!(quote_rows(&rig), 0, "no row while it waits");
     assert_eq!(
         published(&mut rig, day(9, 15, 2)),
         (DemandReason::PendingEntry, Some(PRIORITY_SCENARIO_READY)),
+        "held TRIGGERED: the entry is being decided"
+    );
+    let end = day(9, 15, 1) + TRUTH_HOLD_NS;
+    let last = rig.tick(end);
+    assert_eq!((last.entries, last.truth_holds), (0, 0), "{last:#?}");
+    assert!(
+        quote_rows(&rig) > 0,
+        "the refusal names the quote at the hold's end"
+    );
+    assert_eq!(
+        published(&mut rig, end + NS).0,
+        DemandReason::PendingEntry,
         "released to WATCH after a trigger: the entry is being decided"
     );
     assert_eq!(
@@ -3141,7 +3180,7 @@ fn a_refused_trigger_is_published_as_a_pending_entry_for_one_trigger_bar() {
         "held for one M15 width after the move"
     );
     assert_eq!(
-        published(&mut rig, day(9, 30, 3)).0,
+        published(&mut rig, end + 15 * MINUTE + NS).0,
         DemandReason::EntryNearCandidate,
         "no move for a whole trigger bar: near again"
     );

@@ -2508,6 +2508,19 @@ impl ShadowConfig {
         }
     }
 
+    /// The markets whose bar lanes take the REST minute tape (`bar_lanes.source` `M1`): where
+    /// a missing lane is the tape's to explain (`composition::lane_cause`).
+    pub fn tape_lane_markets(&self) -> Vec<MarketId> {
+        self.bar_lanes.as_ref().map_or_else(Vec::new, |lanes| {
+            lanes
+                .sources
+                .iter()
+                .filter(|(_, tape)| *tape == Timeframe::M1)
+                .map(|(market, _)| *market)
+                .collect()
+        })
+    }
+
     /// The runtime's [`RunnerConfig`] at `now`, under the deployment's
     /// `release_identity`: the pinned boot, the accounts and their fee
     /// schedules, the quote tolerance, the lake feeds, tails, daily feeds,
@@ -3385,6 +3398,10 @@ struct RunnerLine<'a> {
     /// (`universe_gate.rs`).
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     universe_excluded: &'a [crate::composition::universe_gate::UniverseExclusion],
+    /// The HOT watch claims the same gates refused this tick (`WATCH_UNIVERSE_EXCLUDED`,
+    /// `runner.rs` `judge_watch`): once per instrument and session.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    watch_excluded: &'a [crate::composition::universe_gate::UniverseExclusion],
     /// The KRX ranking lists, when their snapshot moved (`ranks.rs`).
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     ranks: &'a [crate::composition::runner::RankReading],
@@ -3479,6 +3496,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
         && report.trials.is_empty()
         && report.liquidity_floors.is_empty()
         && report.universe_excluded.is_empty()
+        && report.watch_excluded.is_empty()
         && report.ranks.is_empty()
         && report.universe_admitted.is_empty()
         && report.x1_floors.is_empty()
@@ -3540,6 +3558,7 @@ pub fn runner_log(report: &TickReport) -> serde_json::Result<Option<String>> {
             .collect(),
         liquidity_floors: &report.liquidity_floors,
         universe_excluded: &report.universe_excluded,
+        watch_excluded: &report.watch_excluded,
         ranks: &report.ranks,
         universe_admitted: &report.universe_admitted,
         x1_floors: &report.x1_floors,

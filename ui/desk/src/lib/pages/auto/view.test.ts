@@ -66,6 +66,7 @@ describe('§15 보유 행 — 지금 개정 · 존 기계 · 최근 손절 상�
   const zone = {
     rev: 2, x: '995', h: '985', support: band, support_blank_reason: null, watch: null, watch_blank_reason: '지켜보는 저항 띠 없음',
     last: band, last_blank_reason: null, retested: false, pending_add: 'PM_ADD_ZONE_BREAKOUT', pending_add_blank_reason: null, m5_close_over_hi: true,
+    touched: false, take_profit: false, noted: null, noted_blank_reason: '기록만 한 존 사건 없음', revision_link: 'link-rev-2', revision_link_blank_reason: null,
   };
   it('개정 — 존 기계가 올렸으면 둘 다, 같으면 하나, 옛 서버면 진입 핀만', () => {
     const base = { scenario_id: 'S-1', scenario_revision: 1, scenario_revision_now_blank_reason: null };
@@ -79,7 +80,23 @@ describe('§15 보유 행 — 지금 개정 · 존 기계 · 최근 손절 상�
     expect(c?.tip).toContain('지금 X 995');
     expect(c?.tip).toContain('지켜보는 저항 띠 없음');
     expect(c?.tip).toContain('불타기');
+    expect(c?.tip).toContain('보유 중 개정 링크 link-rev-2');
     expect(zoneCell({ zone: null })).toBeNull();
+  });
+  it('존 한 줄 — 봇이 기다리는 것: 익절 매도 대기 · 지켜보는 띠에 닿음(서버 값 그대로), 기록만 한 사건은 사전 말로', () => {
+    const watch = { ...band, id: 'res-2', broke_at: null };
+    const tp = zoneCell({ zone: { ...zone, take_profit: true } });
+    expect(tp?.text).toBe('존 개정 2 · 지지 1,000–1,020 · 익절 대기');
+    expect(tp?.tip).toContain('매도 아직 안 나감');
+    const touched = zoneCell({ zone: { ...zone, watch, watch_blank_reason: null, touched: true } });
+    expect(touched?.text).toBe('존 개정 2 · 지지 1,000–1,020 · 띠 닿음');
+    expect(touched?.tip).toContain('거부 판정 가능');
+    const waiting = zoneCell({ zone: { ...zone, watch, watch_blank_reason: null, touched: false } });
+    expect(waiting?.text).toBe('존 개정 2 · 지지 1,000–1,020');
+    expect(waiting?.tip).toContain('아직 안 닿음');
+    const noted = zoneCell({ zone: { ...zone, noted: 'ZONE_REJECT_BEFORE_START', revision_link: null, revision_link_blank_reason: '보유 중 개정 없음' } });
+    expect(noted?.tip).toContain('기록만 한 사건: 존 기계 시작 전');
+    expect(noted?.tip).toContain('보유 중 개정 없음');
   });
   it('최근 상향 — 사유 코드의 화면 말과 존, 없으면 서버 사유, 칸이 없으면 null', () => {
     const raise = { code: 'PM_ZONE_BREAKOUT', decided_at: null, link_id: 'l', level: '985', level_blank_reason: null, zone: { rev: '2', lo: '1000', hi: '1020', x: '995', m5_close_over_hi: true } };
@@ -97,6 +114,14 @@ describe('§15 보유 행 — 지금 개정 · 존 기계 · 최근 손절 상�
     expect(live.zone?.support).toBeNull();
     expect(zoneCell(live)?.text).toBe(`존 개정 ${live.zone?.rev}`);
     expect(zoneCell(live)?.tip).toContain('지켜보는 띠 1,040–1,060');
+    // de A5's fields, as the server states them (the golden: watching, not touched, nothing noted or revised).
+    expect(live.zone?.touched).toBe(false);
+    expect(live.zone?.take_profit).toBe(false);
+    expect(live.zone?.noted).toBeNull();
+    expect(live.zone?.noted_blank_reason).toContain('기록만 한 존 사건 없음');
+    expect(live.zone?.revision_link).toBeNull();
+    expect(live.zone?.revision_link_blank_reason).toContain('보유 중 개정 없음');
+    expect(zoneCell(live)?.tip).toContain('아직 안 닿음');
   });
   it('파서 — 새 칸은 선택(옛 서버 = null), 있으면 모양대로', () => {
     const row = structuredClone(runtimeAutoKr.data.positions[0]) as Record<string, unknown>;

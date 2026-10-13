@@ -24,17 +24,18 @@
 //!      `bars_rest`, and the bar lanes take that tape (`bar_lanes.source =
 //!      "M1"`) — every HOT instrument's lanes and session activity from one
 //!      tape, whichever of them hold a socket slot — in the markets of
-//!      [`MINUTE_LANE_MARKETS`] (KR): a US REST minute's volume is not the
-//!      consolidated tape, every US minute is `DEGRADED` and could never pass
-//!      the capability gate, so the US lanes stay on the prints. In a minute
-//!      lane market the lanes' routes and `SESSION.ACTIVITY` are registered
-//!      under the minute tape's provider — the one their facts carry — and
-//!      elsewhere under the provider the operator states. SB-47 (lead 46,
-//!      2026-10-13, decision (ii)): outside the minute lane markets `OHLCV.M1`
-//!      is the lane rolled from the prints — registered under the prints'
-//!      provider, declared among the lane timeframes, with no minute tail
-//!      (a REST minute on the same route would latch a conflict with it); a US
-//!      name off the socket has no `M1` and no market event, and says why;
+//!      [`MINUTE_LANE_MARKETS`] (KR and, since lead 6e 2026-10-14 decision 3,
+//!      US: a US name off the socket's 40 slots had no `M1` at all; a US REST
+//!      minute is the exchange prints, the socket's basis, and its quality the
+//!      prices' since lead 46 2026-10-13, so it passes the capability gate as a
+//!      KR minute does). In a minute lane market the lanes' routes and
+//!      `SESSION.ACTIVITY` are registered under the minute tape's provider —
+//!      the one their facts carry — and elsewhere under the provider the
+//!      operator states. SB-47 (lead 46, 2026-10-13, decision (ii)): outside
+//!      the minute lane markets (none deployed now) `OHLCV.M1` is the lane
+//!      rolled from the prints — registered under the prints' provider,
+//!      declared among the lane timeframes, with no minute tail (a REST minute
+//!      on the same route would latch a conflict with it);
 //!      With it, `[collector] ranks` adds the ranking polls (`--ranks`, lake
 //!      `rank_snap.v1`) the intraday momentum discovery reads; a deployed package
 //!      of that rule without them is refused (`S11_RANKS_NOT_CONFIGURED`); and
@@ -304,8 +305,9 @@ pub const COLLECTOR_TAPE_KEYS_INVALID: &str = "COLLECTOR_TAPE_KEYS_INVALID";
 /// `[collector] tape_keys` without the REST tape (`[capabilities."OHLCV.M1"]`) it splits.
 pub const COLLECTOR_TAPE_KEYS_WITHOUT_REST_TAPE: &str = "COLLECTOR_TAPE_KEYS_WITHOUT_REST_TAPE";
 /// Markets whose bar lanes take the REST minute tape when it is bound
-/// (module doc, step 2).
-pub const MINUTE_LANE_MARKETS: [MarketId; 1] = [MarketId::Kr];
+/// (module doc, step 2): both, US since lead 6e 2026-10-14 (decision 3 — the same depth
+/// as KR: every demanded US name's lanes from the tape, the socket's 40 slots or not).
+pub const MINUTE_LANE_MARKETS: [MarketId; 2] = [MarketId::Kr, MarketId::Us];
 const DAILY: &str = "OHLCV.D1";
 const WEEKLY: &str = "OHLCV.W1";
 const UNIVERSE_SCHEMA: &str = "stockbot_universe.v1";
@@ -1937,7 +1939,8 @@ fn boot_document(
             let minute_lane = MINUTE_LANE_MARKETS.contains(&market.market);
             let primary = match operator.capabilities.get(MINUTES) {
                 Some(minutes) if plan.minutes && tape_derived && minute_lane => &minutes.provider,
-                // SB-47: elsewhere `OHLCV.M1` is the lane rolled from the prints.
+                // SB-47: outside the minute lane markets `OHLCV.M1` is the lane rolled
+                // from the prints.
                 _ if plan.minutes && capability == MINUTES && !minute_lane => {
                     &operator
                         .capabilities
@@ -2124,10 +2127,8 @@ fn shadow_config(
             "session_policy": "REGULAR_ONLY"
         });
         if plan.minutes {
-            // The minute tape takes the lanes where its bars can pass the
-            // capability gate: a US minute's volume is not the consolidated
-            // tape (`stock_stream::tape`, every US REST bar DEGRADED), so the
-            // US lanes stay on the socket's prints.
+            // The minute tape takes the lanes of the minute lane markets (KR and
+            // US: a US REST minute is the exchange prints, rated by its prices).
             let sources: serde_json::Map<String, Value> = MINUTE_LANE_MARKETS
                 .iter()
                 .filter(|market| markets.iter().any(|plan| plan.market == **market))

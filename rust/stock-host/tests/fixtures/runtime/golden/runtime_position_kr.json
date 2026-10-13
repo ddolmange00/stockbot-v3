@@ -1074,6 +1074,11 @@
           "code": "NOT_APPLICABLE",
           "text": "돌파 전 — 돌파 때의 M5 종가만 기록(판정에 쓰지 않음)"
         },
+        "noted": null,
+        "noted_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "기록만 한 존 사건 없음 — 존 기계 시작 전(다리 남음·돌파 전)의 거부만 기록만 함"
+        },
         "pending_add": null,
         "pending_add_blank_reason": {
           "code": "NOT_APPLICABLE",
@@ -1081,11 +1086,18 @@
         },
         "retested": false,
         "rev": 3,
+        "revision_link": null,
+        "revision_link_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "보유 중 개정 없음 — 진입 시나리오 그대로(돌파·작동한 거부 때 개정)"
+        },
         "support": null,
         "support_blank_reason": {
           "code": "NOT_APPLICABLE",
           "text": "아직 돌파한 저항 띠 없음 — 지지는 진입 때의 X"
         },
+        "take_profit": false,
+        "touched": false,
         "watch": {
           "broke_at": null,
           "broke_at_blank_reason": {

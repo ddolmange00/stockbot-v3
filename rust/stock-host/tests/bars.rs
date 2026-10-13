@@ -232,6 +232,32 @@ fn warmup_short_is_missing_not_zero() {
     // D1 capacity comes from the feature registry's deepest warmup
     // (`market_rv20_pctile` = 264, `stock-data/src/feature_registry.rs`).
     assert_eq!(store.capacity(Timeframe::D1), Some(264));
+    // Lead 6e 2026-10-14: the setup packages judge a lane from 60 D1 and 12 W1 bars, so what the
+    // derived facts read floors the store at boot (`runner::derived_lane_floors`), never the
+    // packages' warmups: the scan's window for the setups, the 52-week high, the regime and the
+    // breadth; the weekly swings' 20 weeks for the confluence and the zones.
+    {
+        use stock_host::composition::derive;
+        use stock_host::composition::runner::derived_lane_floors;
+        let weeks = stock_data::structure::key_levels::WEEKLY_MIN_WEEKS;
+        assert_eq!(weeks, 20);
+        assert!(derived_lane_floors(&[derive::ATR_14]).is_empty());
+        assert_eq!(
+            derived_lane_floors(&[derive::SETUPS]),
+            vec![(Timeframe::D1, derive::SETUPS_WINDOW)]
+        );
+        assert_eq!(
+            derived_lane_floors(&[derive::ZONES]),
+            vec![(Timeframe::W1, weeks)]
+        );
+        assert_eq!(
+            derived_lane_floors(&[derive::ATR_14, derive::CONFLUENCE]),
+            vec![
+                (Timeframe::D1, derive::SETUPS_WINDOW),
+                (Timeframe::W1, weeks)
+            ]
+        );
+    }
     let warming = store.warmup_state(INSTRUMENT, Timeframe::D1);
     assert_eq!(warming, WarmupState::Warming { have: 0, need: 264 });
     assert_eq!(warming.quality(), Quality::Missing);

@@ -15,7 +15,13 @@ rem    regular_session_values KR (lake only, the kernels' regular-session volume
 rem    reads it; owner decision 2026-10-12) - setup_facts KR (~10 s) - screen_inputs KR (~20 s, S's lending settled at 07:00) - market_context krx breadth
 rem    (~60 s) - analysis_universe KR (~2 min) - core_screen KR (seconds) - KR daily_values (0 KRX calls while every
 rem    traded bar states its turnover; fills a future gap, DAT-28).
-rem Exit code = the D1 ingest's, unless a dependent fails: then the first failing dependent's.
+rem 3. The universe stage (universe-stage.cmd -> universe-stage.ps1, C1-4): stockctl deploy init --stage resolves
+rem    the deployment's universe from today's board into C:\stock\deploy\staged (the live files untouched),
+rem    checks the manifest and the universe diff, and promotes only with the stack down - with it up the runner
+rem    reports UNIVERSE_REFRESH_PENDING until the next restart promotes it. Exit 7 = skipped for memory (free
+rem    memory under the runner boot peak with the stack up): logged, not a chain failure; the reason is in
+rem    C:\stock\logs\universe-stage.log.
+rem Exit code = the D1 ingest's, unless a dependent or the stage fails: then the first failing one's.
 rem Log = data\state\logs\kr_morning_chain.log (each job keeps its own log too). No trading authority.
 setlocal EnableDelayedExpansion
 set REPO=C:\Users\ddolm\orca\stockbot-v3
@@ -48,6 +54,14 @@ call :step "4 market_context krx" "%BIN%\data-job.cmd" market_context --phase kr
 call :step "5 analysis_universe KR" "%BIN%\analysis-universe.cmd" KR
 call :step "6 core_screen KR" "%BIN%\data-job.cmd" core_screen --market KR --env-file env\trade.env
 call :step "7 kr daily_values" "%BIN%\py-module.cmd" scripts.ops.backfill_kr_values --lake-root data\lake\canonical --state-dir data\state
+call "%BIN%\universe-stage.cmd" -Caller kr-morning-chain
+set STAGE=!ERRORLEVEL!
+call :say "8 universe stage exit !STAGE!"
+if !STAGE! EQU 7 call :say "8 universe stage skipped for memory - the deployment keeps its universe (universe-stage.log)"
+if !STAGE! NEQ 0 if !STAGE! NEQ 7 if !FAILED!.==. (
+    set "FAILED=8 universe stage"
+    set RESULT=!STAGE!
+)
 
 call :say "done exit !RESULT!"
 exit /b !RESULT!

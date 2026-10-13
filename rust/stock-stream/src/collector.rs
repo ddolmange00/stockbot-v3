@@ -2647,6 +2647,10 @@ pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec
         // A lot held or an order working on it: the extended phases poll it first, and in KR its
         // NXT minutes too — the extended-session stop's input (`crate::nxt`, de 2026-10-14; the
         // same depth in both markets, lead 6e 2026-10-14).
+        // An entry armed or triggered: sized on the next view, so it leads the head too.
+        let imminent = demands.iter().any(|demand| {
+            demand.instrument_id.as_str() == ticker && demand.reason == DemandReason::PendingEntry
+        });
         let held_due = demands.iter().any(|demand| {
             demand.instrument_id.as_str() == ticker
                 && matches!(
@@ -2660,6 +2664,7 @@ pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec
             ws_held: granted.contains(ticker),
             book_due: !observing_only,
             held_due,
+            imminent,
         });
     }
     targets

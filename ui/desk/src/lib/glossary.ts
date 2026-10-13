@@ -103,6 +103,7 @@ export type Domain =
   | 'tapeReason'
   | 'tapeCategory'
   | 'zoneAdd'
+  | 'zoneNoted'
   | 'replayMode'
   | 'invalidation'
   | 'attribution'
@@ -1353,6 +1354,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   zoneAdd: {
     PM_ADD_ZONE_BREAKOUT: '저항 존 돌파 뒤 불타기 요청',
     PM_ADD_ZONE_RETEST: '돌파한 존의 되돌림 확인 뒤 불타기 요청',
+  },
+  /** §15 존 기계가 행동 없이 기록만 한 사건(러너 manage.rs `noted`, de A5). */
+  zoneNoted: {
+    ZONE_REJECT_BEFORE_START: '존 기계 시작 전(다리 남음·돌파 전)의 띠 거부 — 기록만 하고 행동 안 함',
   },
   /** 결정 링크의 표지(값이 아닌 상태 — label 접미사 _not_ready·_unobserved·_absent). */
   tapeState: {

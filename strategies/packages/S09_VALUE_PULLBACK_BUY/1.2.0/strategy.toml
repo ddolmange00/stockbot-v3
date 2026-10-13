@@ -5,6 +5,8 @@
 #   보류 판정이 setup_press 기록으로만 남고 발화를 막지 않았다(S03S 는 처음부터 읽음). 1.2.0 = can_trigger
 #   "setup_fire AND NOT setup_hold" + SESSION.ACTIVITY(보류의 세션 RVOL, optional). 컴파일러가 이제 이 조합을
 #   요구한다(stock-strategy policy_params::check_entry_hold; 1.1.0 은 ENTRY_HOLD_UNREAD_PUBLISHED 로 남음).
+#   같은 판(리드 6e 2026-10-14 — 판을 두 번 올리지 않음): OHLCV.D1 warmup_bars 260 → 60(셋업 커널 JUDGE_MIN_BARS)
+#   · OHLCV.W1 20 → 12 — 260봉 미만 레인(신규 상장·급등주)이 CapabilityGate(warm)에서 진입 스캔째 막혔다.
 #   그 밖은 1.1.0 그대로. 1.1.0 은 등록부에 남는다(그 판으로 연 후보·lot). 전환 = `stockctl packages handover`(step o).
 #
 #   1.1.0 (2026-10-13, STR-32 WP3 — plan/impl/STR-32-playbooks.md §0-1·§2, 정민님 2026-10-13 03:0x·03:2x; 리드 46 결정 ③ 국장 전용):
@@ -52,7 +54,7 @@ forbidden = ["BROKER_ORDER_WRITE"]   # STRATEGY.md §3-5 Capability Manifest for
 [[data_contract.required]]
 capability = "OHLCV.D1"              # 셋업 판정·ATR14·관리 2단계(일봉 HL)의 일봉 · 등록 = capability.rs OHLCV.<TF>
 timeframe = "D1"
-warmup_bars = 260                    # 규칙 (W): STRUCTURE.SETUPS 생산자 창 = scan_setups.rs:44 LOOKBACK(252봉 셋업과 그 평균, 계약 §1)
+warmup_bars = 60                     # 규칙 (W): 셋업 커널의 판정 최소 = stock-data screen/setups.rs JUDGE_MIN_BARS 60(92307786e) — 리드 6e 2026-10-14: 60봉(신규 상장·급등주)부터 진입 스캔. 252봉 창 셋업·52주·RS 점수 행은 그보다 짧으면 원인 표지 '모름'(D1_HISTORY_SHORT, 분모 제외). 저장 용량(310봉)은 runner derived_lane_floors 가 지킨다
 max_staleness_ms = 35100000          # 규칙 (S): 정규장 390분 x 1.5
 authority = "REQUIRED"
 trigger = "SCHEDULED"
@@ -60,7 +62,7 @@ trigger = "SCHEDULED"
 [[data_contract.required]]
 capability = "OHLCV.W1"              # STRATEGY.md §3-5 "1D/1W Context" — discovery.context_tf 의 W1 봉(계약 §2 required data)
 timeframe = "W1"
-warmup_bars = 20                     # 규칙 (W): 주봉 스윙 최소 20주(S04 1.4.0 과 같음)
+warmup_bars = 12                     # 규칙 (W): D1 60봉 = 12주(리드 6e 2026-10-14). 주간 스윙 레벨(WEEKLY_MIN_WEEKS 20주)은 그보다 짧으면 원인 표지 '모름'. 저장 용량(20주)은 runner derived_lane_floors 가 지킨다
 max_staleness_ms = 175500000         # 규칙 (S): 정규장 5 x 390분 x 1.5
 authority = "REQUIRED"
 trigger = "SCHEDULED"
