@@ -233,27 +233,11 @@ CREATE TRIGGER IF NOT EXISTS candidate_record_history_is_kept
                        WHEN 'SCENARIO_READY' THEN 2 WHEN 'CLOSED' THEN 3 END)
   BEGIN SELECT RAISE(ABORT, 'candidate_record is immutable'); END;
 
--- The history no column mirrors is kept the same way: all four clocks of the
--- discovery, and the observation instant, the readiness instant and the
--- scenario from the write that set them on. CandidateRegistry sets each once
--- (discover, the move to OBSERVING, attach_scenario), so a later write that
--- changes or clears one is a rewrite. A document that is not JSON is the
--- json_valid CHECK's refusal, not a parse error here.
-CREATE TRIGGER IF NOT EXISTS candidate_record_document_history_is_kept
-  BEFORE UPDATE ON candidate_record
-  WHEN CASE WHEN json_valid(NEW.record_json) THEN
-         json_extract(NEW.record_json, '$.created') IS NOT json_extract(OLD.record_json, '$.created')
-         OR (json_extract(OLD.record_json, '$.observing_at_ns') IS NOT NULL
-             AND json_extract(NEW.record_json, '$.observing_at_ns')
-                 IS NOT json_extract(OLD.record_json, '$.observing_at_ns'))
-         OR (json_extract(OLD.record_json, '$.ready_at_ns') IS NOT NULL
-             AND json_extract(NEW.record_json, '$.ready_at_ns')
-                 IS NOT json_extract(OLD.record_json, '$.ready_at_ns'))
-         OR (json_extract(OLD.record_json, '$.scenario') IS NOT NULL
-             AND json_extract(NEW.record_json, '$.scenario')
-                 IS NOT json_extract(OLD.record_json, '$.scenario'))
-       ELSE 0 END
-  BEGIN SELECT RAISE(ABORT, 'candidate_record is immutable'); END;
+-- The history no column mirrors — all four clocks of the discovery, and the
+-- observation instant, the readiness instant and the scenario once set — is
+-- kept by `candidate_record_document_history_is_kept`, since generation 25 in
+-- `candidate_scenario_history.sql` (a set scenario may change to its next
+-- revision of the same scenario; generations 9–24 had it here, `frozen/`).
 
 CREATE TRIGGER IF NOT EXISTS candidate_record_no_delete
   BEFORE DELETE ON candidate_record

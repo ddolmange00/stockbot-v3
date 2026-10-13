@@ -236,6 +236,8 @@ struct Candidate {
     ready_at_ns: Option<i64>,
     /// The attached scenario's id, standing in for its envelope.
     scenario: Option<&'static str>,
+    /// The attached scenario's revision (generation 25: its next revision may replace it).
+    scenario_revision: u32,
     revision: i64,
     row_version: i64,
     terminal: Option<(&'static str, i64)>,
@@ -259,6 +261,7 @@ impl Candidate {
             observing_at_ns: None,
             ready_at_ns: None,
             scenario: None,
+            scenario_revision: 1,
             revision: 0,
             row_version: 1,
             terminal: None,
@@ -301,7 +304,12 @@ impl Candidate {
             |value: Option<i64>| value.map_or_else(|| "null".to_owned(), |v| v.to_string());
         let scenario = self.scenario.map_or_else(
             || "null".to_owned(),
-            |id| format!("{{\"scenario_id\":\"{id}\",\"revision\":1}}"),
+            |id| {
+                format!(
+                    "{{\"scenario_id\":\"{id}\",\"revision\":{}}}",
+                    self.scenario_revision
+                )
+            },
         );
         let terminal = self.terminal.map_or_else(
             || "null".to_owned(),
@@ -882,7 +890,7 @@ fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
     // still applied whole, in place, right before them.
     assert!(
         sqlite::RUNTIME_DDL.ends_with(&format!(
-            "{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
             sqlite::LIFECYCLE_DDL,
             sqlite::VALUATION_DDL,
             sqlite::IPC_RETENTION_DDL,
@@ -897,15 +905,16 @@ fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
             sqlite::NAV_POINT_DDL,
             sqlite::LOT_ACTIONS_DDL,
             sqlite::RUNNER_CONFLUENCE_DDL,
-            sqlite::KILL_SCOPES_DDL
+            sqlite::KILL_SCOPES_DDL,
+            sqlite::CANDIDATE_SCENARIO_HISTORY_DDL
         )),
         "the lifecycle DDL is followed only by the generation-10 valuation, \
          generation-11 IPC retention, generation-12 truth checkpoint, \
          generation-13 receipt retention, generation-14 counterfactual, \
          generation-15 candidate tag and generation-17 runner fact and \
          candidate supersession, generation-18 research attempt and \
-         generation-19 management hold, generation-20 NAV point, generation-21 lot action, generation-23 runner confluence and generation-24 \
-         scoped kill DDL"
+         generation-19 management hold, generation-20 NAV point, generation-21 lot action, generation-23 runner confluence, generation-24 \
+         scoped kill and generation-25 candidate scenario history DDL"
     );
     let scratch = Scratch::new("schema");
     let objects = |writer: &WriterConnection| -> Vec<(String, String)> {
@@ -945,9 +954,15 @@ fn the_lifecycle_tables_are_part_of_the_runtime_file_and_reopen_unchanged() {
         .iter()
         .filter(|(kind, _)| kind == "trigger")
         .count();
+    // Generation 25 keeps `candidate_record`'s document history rule, and its scenario history's
+    // append, in `candidate_scenario_history.sql`.
     assert_eq!(
         triggers,
         sqlite::LIFECYCLE_DDL.matches("CREATE TRIGGER").count()
+            + sqlite::CANDIDATE_SCENARIO_HISTORY_DDL
+                .lines()
+                .filter(|line| line.trim_end().ends_with(" ON candidate_record"))
+                .count()
     );
 
     Candidate::discovered(1)
@@ -1331,6 +1346,61 @@ fn a_candidate_moves_one_write_at_a_time_and_closes_once() {
         exec(&mut writer, "DELETE FROM candidate_record", []),
         "candidate_record",
     );
+
+    // Generation 25 (c2, lead 46 2026-10-13): the scenario's next revision of the same scenario
+    // is the one change of a set scenario admitted (TRADING-PIPELINE §7-3) — not a revision
+    // skipped, not another scenario's — and the revision it replaced is kept, append-only.
+    for rewrite in [
+        Candidate {
+            scenario_revision: 3,
+            ..reset.next()
+        },
+        Candidate {
+            scenario: Some("SCN-2"),
+            scenario_revision: 2,
+            ..reset.next()
+        },
+    ] {
+        assert_immutable(rewrite.update(&mut writer), "candidate_record");
+    }
+    let revised = Candidate {
+        scenario_revision: 2,
+        ..reset.next()
+    };
+    revised.update(&mut writer).expect("the scenario's next revision");
+    let history = |writer: &WriterConnection| -> Vec<(String, i64, i64, String)> {
+        writer
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT candidate_id, revision, replaced_by_row_version, scenario_json \
+                       FROM candidate_scenario_history ORDER BY revision",
+                )?;
+                let rows = statement
+                    .query_map([], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .expect("the history")
+    };
+    assert_eq!(
+        history(&writer),
+        vec![(
+            revised.id(),
+            1,
+            revised.row_version,
+            r#"{"scenario_id":"SCN-1","revision":1}"#.to_owned()
+        )],
+        "the replaced revision is kept"
+    );
+    for statement in [
+        "UPDATE candidate_scenario_history SET revision = 9",
+        "DELETE FROM candidate_scenario_history",
+    ] {
+        assert_immutable(exec(&mut writer, statement, []), "candidate_scenario_history");
+    }
+    let reset = revised;
 
     let closed = reset.next().closed("HORIZON_EXPIRED", T0 + 50);
     assert_eq!(closed.revision, 5);

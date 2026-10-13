@@ -2624,4 +2624,23 @@ fn a_watch_scenario_is_revised_to_its_next_revision() {
 
     let restored = CandidateRegistry::restore(registry.records()).expect("restore");
     assert_eq!(restored, registry);
+
+    // runtime.sqlite generation 25 (lead 46): the document the durable tick writes reads back
+    // the same, and its scenario is what `candidate_record_document_history_is_kept` admits — the
+    // same scenario id, the revision one more than the record held before.
+    let json = serde_json::to_string(&registry.records()).expect("serialize");
+    let parsed: Vec<CandidateRecordWire> = serde_json::from_str(&json).expect("parse");
+    assert_eq!(parsed, registry.records());
+    let document: serde_json::Value = serde_json::from_str(&json).expect("a document");
+    let scenario = &document[0]["scenario"];
+    assert_eq!(scenario["revision"], FIRST_SCENARIO_REVISION + 1);
+    assert_eq!(scenario["scenario_id"], s04_facts().scenario_id.as_str());
+    // Replay: the restored registry revised again from the same facts is the same registry.
+    let (mut replayed, replayed_id) = ready();
+    let again = on_candidate_revised(replayed.get(&replayed_id).expect("record"), &revised, &S04)
+        .expect("a revision");
+    replayed
+        .revise_scenario(&replayed_id, again, T0 + 1)
+        .expect("revised");
+    assert_eq!(replayed, registry);
 }

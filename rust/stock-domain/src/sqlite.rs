@@ -208,6 +208,11 @@ pub const RUNNER_CONFLUENCE_DDL: &str =
 /// kill's contract on that scope, moved by the operator's human command with the
 /// account's control revision.
 pub const KILL_SCOPES_DDL: &str = include_str!("../migrations/kill_scopes.sql");
+/// A candidate's scenario revisions (`migrations/candidate_scenario_history.sql`, generation 25,
+/// lead 46 2026-10-13): `candidate_record`'s `$.scenario` changes only to its next revision of
+/// the same scenario, and the revision it replaces is kept, append-only.
+pub const CANDIDATE_SCENARIO_HISTORY_DDL: &str =
+    include_str!("../migrations/candidate_scenario_history.sql");
 
 /// The research attempts (`migrations/research_attempt.sql`, generation 18):
 /// each execution of a registered trial, its `RUNNING` start committed before
@@ -264,6 +269,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runtime_lot_actions.sql"),
     include_str!("../migrations/runner_structure_confluence.sql"),
     include_str!("../migrations/kill_scopes.sql"),
+    include_str!("../migrations/candidate_scenario_history.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -380,7 +386,14 @@ pub const RUNTIME_DDL: &str = concat!(
 /// 2026-10-13): additive, empty at migration (no scope is engaged before an operator engages
 /// it), no existing table or row changes. A generation-23 build refuses the file afterwards, so
 /// a binary rollback across it needs the pre-migration copy of `runtime.sqlite`.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 24;
+/// Generation 25 adds [`CANDIDATE_SCENARIO_HISTORY_DDL`] (c2, lead 46 2026-10-13): generation 9's
+/// `candidate_record_document_history_is_kept` refused every change of a set `$.scenario`, so the
+/// durable tick could not write a scenario revision (TRADING-PIPELINE §7-3); it is replaced by
+/// the same rule admitting the next revision of the same scenario (same `scenario_id`, revision
+/// + 1), and the replaced revision is appended to `candidate_scenario_history`. No row changes;
+/// the history starts empty. A generation-24 build refuses the file afterwards, so a binary
+/// rollback across it needs the pre-migration copy of `runtime.sqlite`.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 25;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(
