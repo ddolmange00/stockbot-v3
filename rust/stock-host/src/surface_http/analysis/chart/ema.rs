@@ -8,6 +8,9 @@ use stock_data::bar::to_f64;
 use stock_data::indicators::ema_series;
 use stock_domain::numeric::Price;
 
+use super::{average_blank, unstated};
+use crate::surface_http::blank;
+
 /// EMA windows (bars).
 pub const EMA_WINDOWS: [usize; 4] = [8, 14, 21, 55];
 
@@ -31,16 +34,19 @@ fn pct(value: f64) -> Value {
     }
 }
 
-/// The `ema` overlay over `closes` (every completed bar, one scale `scale`); `values` covers
-/// the served bars `closes[from..]`.
-pub(crate) fn ema_overlay(closes: &[Price], from: usize, scale: u8) -> Value {
+/// The `ema` overlay over `closes` (every completed bar, one scale `scale`; `scope` names them —
+/// what a blank `last` counts); `values` covers the served bars `closes[from..]`.
+pub(crate) fn ema_overlay(closes: &[Price], from: usize, scale: u8, scope: &str) -> Value {
     let last_close = closes.last().map(|c| to_f64(*c));
     let items: Vec<Value> = EMA_WINDOWS
         .iter()
         .map(|&w| {
-            let series = ema_series(closes, w).unwrap_or_else(|_| vec![None; closes.len()]);
+            let (series, error) = match ema_series(closes, w) {
+                Ok(series) => (series, None),
+                Err(why) => (vec![None; closes.len()], Some(why.to_string())),
+            };
             let last = series.last().copied().flatten();
-            json!({
+            let mut item = json!({
                 "window": w,
                 "values": series[from.min(series.len())..]
                     .iter()
@@ -51,7 +57,29 @@ pub(crate) fn ema_overlay(closes: &[Price], from: usize, scale: u8) -> Value {
                     (Some(v), Some(c)) => pct((c / v - 1.0) * 100.0),
                     _ => Value::Null,
                 },
-            })
+            });
+            // `ema_series`: a refusal, the window not full yet, or a series that stopped at a
+            // value that is not a positive finite number.
+            let why_last = || match &error {
+                Some(why) => blank::error(
+                    format!("지수 이동평균 {w}봉 계산 실패 — {why}"),
+                    "stock_data::indicators::ema_series",
+                    why,
+                    None,
+                ),
+                None => average_blank("지수 이동평균", w, closes.len(), scope),
+            };
+            blank::reason_nulls(&mut item, |key: &str| match key {
+                "last" => why_last(),
+                "close_vs_pct" if last.is_none() => why_last(),
+                "close_vs_pct" => blank::unjudgeable(
+                    "마지막 종가 대비 % 가 유한하지 않음",
+                    "종가·지수 이동평균",
+                    "유한하지 않음",
+                ),
+                _ => unstated("chart overlays.ema", key),
+            });
+            item
         })
         .collect();
     json!(items)
@@ -65,7 +93,7 @@ mod tests {
     #[test]
     fn values_cover_the_served_bars_and_null_before_the_window_fills() {
         let closes: Vec<Price> = (0..60).map(|i| Fixed::new(1_000 + i, 0).unwrap()).collect();
-        let v = ema_overlay(&closes, 10, 0);
+        let v = ema_overlay(&closes, 10, 0, "완료 봉");
         let items = v.as_array().unwrap();
         assert_eq!(items.len(), EMA_WINDOWS.len());
         for item in items {

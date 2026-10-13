@@ -22,6 +22,7 @@ use super::{
     BACK_ADJUSTED, BASIS_UNREADABLE, ChartBasis, InstrumentReads, Minute, Row, action_value,
     assemble_daily, chart_basis, cut_value, scan,
 };
+use crate::surface_http::blank;
 
 /// `cuts[].reason` at the first session from an ex-date the daily view does
 /// not reach yet (no completed daily bar on or after it): the minutes from
@@ -62,10 +63,13 @@ fn session_of(trade_date: &str) -> Option<i32> {
     stock_analysis::time::parse_date(trade_date).ok()
 }
 
-fn unreadable(why: String) -> ChartBasis {
+/// An `UNREADABLE` basis: the stored minutes, and why (`cause`, a closed-code reason whose
+/// sentence is the basis's `blank_reason`).
+fn unreadable(cause: Value) -> ChartBasis {
     ChartBasis {
         code: BASIS_UNREADABLE,
-        blank_reason: Some(why),
+        blank_reason: cause["text"].as_str().map(str::to_string),
+        cause: Some(cause),
         as_of_ns: 0,
         view: None,
         days: Vec::new(),
@@ -122,25 +126,34 @@ impl MinuteBasis {
             Ok(listing) => listing,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => {
-                out.basis = Some(unreadable(format!(
-                    "일봉 lake 를 읽을 수 없어 저장 분봉 그대로 — {error}"
+                out.basis = Some(unreadable(blank::error(
+                    format!("일봉 lake 를 읽을 수 없어 저장 분봉 그대로 — {error}"),
+                    "lake D1",
+                    &error.to_string(),
+                    None,
                 )));
                 return out;
             }
         };
         let mut lane = assemble_daily(reads, lake, market, symbol, &listing);
         if !lane.pending.is_empty() {
-            out.basis = Some(unreadable(format!(
-                "일봉 색인 준비 중 — {}개월 검증·해독 전이라 분봉의 가격 기준을 아직 정할 수 없어 저장 분봉 그대로(곧 다시 요청)",
-                lane.pending.len()
+            out.basis = Some(unreadable(blank::not_ready(
+                format!(
+                    "일봉 색인 준비 중 — {}개월 검증·해독 전이라 분봉의 가격 기준을 아직 정할 수 없어 저장 분봉 그대로(곧 다시 요청)",
+                    lane.pending.len()
+                ),
+                u64::try_from(lane.months.len()).ok(),
+                u64::try_from(lane.months.len() + lane.pending.len()).ok(),
+                "개월",
             )));
             return out;
         }
         if lane.all.is_empty() {
-            out.basis = Some(unreadable(
-                "이 종목의 완료 일봉이 없어 분봉의 가격 기준을 정할 수 없음 — 저장 분봉 그대로"
-                    .to_string(),
-            ));
+            out.basis = Some(unreadable(blank::unjudgeable(
+                "이 종목의 완료 일봉이 없어 분봉의 가격 기준을 정할 수 없음 — 저장 분봉 그대로",
+                "lake D1",
+                "이 종목 행 없음",
+            )));
             return out;
         }
         // The daily chart's own view (the same lane, the same instant rule).
@@ -274,7 +287,7 @@ impl MinuteBasis {
             .min_by_key(|(day, _)| *day);
         if let Some((day, action)) = next {
             self.cuts.entry(day).or_insert_with(|| {
-                json!({
+                let mut cut = json!({
                     "trade_date": date_label(day),
                     "reason": EX_DATE_AFTER_DAILY_VIEW,
                     "text": format!(
@@ -285,7 +298,16 @@ impl MinuteBasis {
                     "action_kind": action.kind.code(),
                     "ex_date": action.ex_date.map(date_label),
                     "status": action.status.code(),
-                })
+                });
+                // An action placed by its record date (`ResolvedAction::anchor`) states no ex-date.
+                blank::reason_nulls(&mut cut, |key: &str| match key {
+                    "ex_date" => blank::not_applicable(format!(
+                        "효력일(ex-date) 미기재 — 기준일(record date) {} 로 자리 잡음",
+                        date_label(day)
+                    )),
+                    _ => super::unstated("cuts", key),
+                });
+                cut
             });
         }
     }
@@ -345,13 +367,23 @@ impl MinuteBasis {
         let mut all = self.cuts.clone();
         // A session without a multiple is cut from both neighbours.
         for (session, why) in &self.unknown {
-            let value = json!({
+            let mut value = json!({
                 "trade_date": date_label(*session),
                 "reason": "UNKNOWN_BASIS",
                 "text": format!("이 세션의 수정 배수를 정할 수 없음({why}) — 분봉 원가 그대로, 앞뒤를 잇지 않음"),
                 "action_kind": null,
                 "ex_date": null,
                 "status": null,
+            });
+            // The same reasons `cut_value` gives a cut that names no action.
+            blank::reason_nulls(&mut value, |key: &str| match key {
+                "action_kind" | "ex_date" => blank::not_applicable(
+                    "UNKNOWN_BASIS 단절 — 기업행위 단절이 아니라 행위 종류·효력일 없음",
+                ),
+                "status" => blank::not_applicable(
+                    "UNKNOWN_BASIS 단절 — 기업행위 단절이 아니라 해석 상태 없음",
+                ),
+                _ => super::unstated("cuts", key),
             });
             if let Some(next) = sessions.iter().flatten().find(|day| **day > *session) {
                 all.entry(*next).or_insert_with(|| value.clone());
@@ -423,12 +455,17 @@ impl MinuteBasis {
     /// `cuts_blank_reason` of the answer `data`.
     pub(super) fn insert_into(&self, data: &mut Value, placed: Placed, first: Option<&Minute>) {
         let Some(basis) = &self.basis else {
+            // No minute read: there is nothing to put on a basis.
+            let none = || blank::not_applicable("읽은 분봉 없음 — 분봉에 얹을 가격 기준 없음");
             data["price_basis"] = Value::Null;
+            data["price_basis_blank_reason"] = none();
             data["factor_revision"] = Value::Null;
+            data["factor_revision_blank_reason"] = none();
             data["applied_actions"] = json!([]);
             data["cuts"] = Value::Null;
             data["cuts_blank_reason"] = json!("봉 없음");
             data["break_marks"] = Value::Null;
+            data["break_marks_blank_reason"] = none();
             return;
         };
         basis.insert_into(data);
@@ -447,6 +484,18 @@ impl MinuteBasis {
                     .collect::<Vec<_>>()
             );
             data["price_basis"]["overlay_from"] = json!(placed.overlay_from);
+            // The minutes' last cut replaces the daily view's, and its reason with it.
+            if let Some(price_basis) = data["price_basis"].as_object_mut() {
+                price_basis.remove("overlay_from_blank_reason");
+                if placed.overlay_from.is_none() {
+                    price_basis.insert(
+                        "overlay_from_blank_reason".into(),
+                        blank::not_applicable(
+                            "이 분봉들이 닿는 가격 기준 단절 없음 — 겹침은 읽은 분봉 전체로 계산",
+                        ),
+                    );
+                }
+            }
         }
     }
 }
