@@ -34,6 +34,7 @@ use serde_json::{Map, Value, json};
 use stock_domain::market::MarketId;
 use stock_strategy::accumulate::{self, DecisionDay, Input, OPEN_RULINGS, Reading, Verdict};
 
+use super::blank;
 use super::briefing::{View, market_trading_date};
 use super::envelope::SourceFile;
 use crate::composition::acc_inputs::{AccInputBook, AccSnapshot};
@@ -166,24 +167,37 @@ pub fn block(view: &View<'_>, book: &AccInputBook, market: &str) -> (Value, Valu
             continue;
         }
         met_any += 1;
-        let (name, _) = view.name(Some(market), Some(code), None);
-        rows.push((
-            evaluation.met,
-            code.to_string(),
-            json!({
-                "code": code,
-                "name": name,
-                "grade": evaluation.grade.map(|g| g.code()),
-                "met": evaluation.met,
-                "unknown": evaluation.unknown,
-                "conditions": {
-                    "quality": reading(&evaluation.quality_condition),
-                    "neglect": reading(&evaluation.neglect),
-                    "catalyst": reading(&evaluation.catalyst),
-                    "chart": reading(&evaluation.chart),
-                },
-            }),
-        ));
+        let (name, name_why) = view.name(Some(market), Some(code), None);
+        let mut row = json!({
+            "code": code,
+            "name": name,
+            "grade": evaluation.grade.map(|g| g.code()),
+            "met": evaluation.met,
+            "unknown": evaluation.unknown,
+            "conditions": {
+                "quality": reading(&evaluation.quality_condition),
+                "neglect": reading(&evaluation.neglect),
+                "catalyst": reading(&evaluation.catalyst),
+                "chart": reading(&evaluation.chart),
+            },
+        });
+        let unknown = evaluation.unknown;
+        blank::reason_nulls(&mut row, |key| match key {
+            // `Evaluation::grade`: set when no open condition can change it.
+            "grade" => blank::unjudgeable(
+                format!("등급 미정 — 판정 안 된 조건 {unknown}개가 등급을 바꿀 수 있음"),
+                "꿀종목 조건 판정(품질·소외·촉매·차트)",
+                "조건 미판정",
+            ),
+            _ => blank::unjudgeable(
+                name_why
+                    .clone()
+                    .unwrap_or_else(|| "종목 이름을 찾지 못함".to_string()),
+                "종목 사전",
+                "이름 없음",
+            ),
+        });
+        rows.push((evaluation.met, code.to_string(), row));
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let rows_total = rows.len();

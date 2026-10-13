@@ -42,6 +42,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
+use super::blank;
 use super::briefing::{self, Reasons, View, rows_of, time};
 use super::envelope::SourceFile;
 use super::models::ModelOutput;
@@ -841,19 +842,46 @@ fn scan_rows(
 /// each market (`null` when that source cannot be read).
 fn market_counts(full: &ModelOutput, read: &RuntimeRead) -> Value {
     let mut out = Map::new();
+    let runner_blank = runtime::candidate_blank(read);
     for market in runtime::MARKETS {
         let rows = &full.data["markets"][market];
-        let scan = if rows.get("scan").is_some_and(|scan| !scan.is_null()) {
+        let has_scan = rows.get("scan").is_some_and(|scan| !scan.is_null());
+        let scan = if has_scan {
             rows.get("rows")
                 .and_then(Value::as_array)
                 .map_or(Value::Null, |rows| json!(rows.len()))
         } else {
             Value::Null
         };
-        let runner = runtime::candidate_blank(read)
+        let runner = runner_blank
             .is_none()
             .then(|| runtime::market_candidates(read, market, true).len());
-        out.insert(market.to_string(), json!({"scan": scan, "runner": runner}));
+        let mut counts = json!({"scan": scan, "runner": runner});
+        blank::reason_nulls(&mut counts, |key| match key {
+            "runner" => blank::unjudgeable(
+                runner_blank
+                    .clone()
+                    .unwrap_or_else(|| "러너 후보 기록을 읽지 못함".to_string()),
+                "runtime.sqlite candidate_record",
+                "읽지 못함",
+            ),
+            _ if has_scan => blank::unjudgeable(
+                format!(
+                    "{} 스캔 머리는 있으나 후보 행 목록이 없음",
+                    market_word(market)
+                ),
+                "§15 후보 모델 rows",
+                "행 없음",
+            ),
+            _ => blank::not_applicable(match rows.get("blank_reason").and_then(Value::as_str) {
+                Some(why) => format!("{} 스캔 없음 — {why}", market_word(market)),
+                None => format!(
+                    "{} 스캔 없음 — §15 후보 모델에 스캔 머리 없음",
+                    market_word(market)
+                ),
+            }),
+        });
+        out.insert(market.to_string(), counts);
     }
     Value::Object(out)
 }
@@ -1010,6 +1038,65 @@ fn core_block(view: &View<'_>, files: &DiscoverFiles, market: &str) -> Value {
     })
 }
 
+/// Why each blank cell of a factor (core) screen row is blank, from the producer's own row
+/// reasons (`blank_reasons`, `stockbot/shared/contracts/core_screen.py` `CoreScreenRow`):
+/// an axis or family score without a value names the reason code that took it, a US row
+/// without its USD cap says whether the sector screener row was missing.
+fn reason_factor_row(row: &mut Value, market: &str) {
+    let codes: Vec<String> = row["blank_reasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let axis_why = |axis: &str| match codes.iter().find(|code| code.starts_with(axis)) {
+        Some(code) => blank::unjudgeable(
+            format!("core 스크린 생산자 사유 {code} — 이 축 값이 없어 백분위 없음"),
+            "core 스크린 axis_values",
+            "값 없음",
+        ),
+        None => blank::unjudgeable(
+            format!(
+                "core 스크린이 {axis} 를 비워 씀 — 행 사유(blank_reasons {})에 이 축 사유 없음",
+                if codes.is_empty() {
+                    "없음".to_string()
+                } else {
+                    codes.join("·")
+                }
+            ),
+            "core 스크린 행",
+            "값 없음",
+        ),
+    };
+    for key in ["axis_percentiles", "family_scores"] {
+        if let Some(map) = row.get_mut(key).filter(|map| map.is_object()) {
+            blank::reason_nulls(map, &axis_why);
+        }
+    }
+    let row_missing = codes.iter().any(|code| code == "screener_row_missing");
+    blank::reason_nulls(row, |key| match key {
+        "market_cap_usd" if market != "US" => {
+            blank::not_applicable("국장 행 — 시가총액은 억원 단위(market_cap_100m) 칸")
+        }
+        "market_cap_usd" if row_missing => blank::unjudgeable(
+            "섹터 스크리너 행 없음(screener_row_missing) — 시가총액(USD) 없음",
+            "섹터 스크리너 행",
+            "행 없음",
+        ),
+        "market_cap_usd" => blank::unjudgeable(
+            "섹터 스크리너 행에 시가총액(USD) 값 없음",
+            "섹터 스크리너 행 market_cap_usd",
+            "값 없음",
+        ),
+        _ => blank::unjudgeable(
+            format!("core 스크린 행에 {key} 값 없음"),
+            "core 스크린 행",
+            "값 없음",
+        ),
+    });
+}
+
 fn core_row(view: &View<'_>, market: &str, row: &Value) -> Value {
     let symbol = row.get("symbol").and_then(Value::as_str);
     let (name, reason) = view.name(Some(market), symbol, row.get("producer_name"));
@@ -1105,6 +1192,10 @@ pub fn discover(
                 );
             } else {
                 scan.insert("grade_note".into(), Value::Null);
+                scan.insert(
+                    "grade_note_blank_reason".into(),
+                    blank::not_applicable("등급 주석은 국장 스캔(candidates 구획)에만 있음"),
+                );
             }
             Value::Object(scan)
         }
@@ -1170,6 +1261,30 @@ pub fn discover(
         runtime::candidate_blank(read).map_or(Value::Null, Value::String),
     );
     data.insert("facets".into(), facets);
+    // The scan head, its funnel and the facets all hang on the scan: without it they say
+    // what the rows say.
+    let no_scan = data
+        .get("rows_blank_reason")
+        .cloned()
+        .unwrap_or(Value::Null);
+    for key in ["scan", "funnel", "facets"] {
+        if data.get(key).is_some_and(Value::is_null) {
+            let why = match key {
+                "funnel" if rows.is_some() => blank::unjudgeable(
+                    "§15 후보 모델에 깔때기(funnel) 블록 없음",
+                    "§15 후보 모델",
+                    "블록 없음",
+                ),
+                _ if no_scan.is_null() => blank::unjudgeable(
+                    format!("{} 스캔 머리 없음", market_word(market)),
+                    "§15 후보 모델 scan",
+                    "블록 없음",
+                ),
+                _ => no_scan.clone(),
+            };
+            data.insert(format!("{key}_blank_reason"), why);
+        }
+    }
     data.insert(
         "runner".into(),
         runner_block(read, market, &scan_symbols, names),
@@ -1205,18 +1320,35 @@ pub fn watchlist(view: &View<'_>, read: &RuntimeRead) -> ModelOutput {
     let (news_section, news_state) = view.state("watchlist_news");
     let (_, disclosure_state) = view.state("watchlist_disclosures");
     let mut news_reasons = Reasons::default();
-    let news_head = json!({
+    let mut news_head = json!({
         "state": news_state,
         "generated_at": time(news_section.and_then(|s| s.get("generated_at_utc")), "generated_at_utc", &mut news_reasons),
         "source": news_section.and_then(|s| s.get("source")),
         "failed_symbols": news_section.and_then(|s| s.counts.get("failed_symbols").copied()),
         "blank_reason": news_reasons.value(),
     });
+    let news_present = news_section.is_some();
+    blank::reason_nulls(&mut news_head, |key| {
+        if news_present {
+            blank::unjudgeable(
+                format!("export 의 watchlist_news 구획에 {key} 칸 없음"),
+                "표면 export watchlist_news",
+                "칸 없음",
+            )
+        } else {
+            blank::unjudgeable(
+                "export 에 watchlist_news 구획 없음 — 이유는 state.blank_reason",
+                "표면 export watchlist_news",
+                "구획 없음",
+            )
+        }
+    });
     let mut data = Map::new();
     data.insert("state".into(), state);
     data.insert("news".into(), news_head);
     data.insert("disclosures".into(), json!({"state": disclosure_state}));
     data.insert("counts".into(), Value::Null);
+    data.insert("counts_blank_reason".into(), json!(WATCHLIST_RETIRED));
     data.insert("rows".into(), Value::Null);
     data.insert("rows_blank_reason".into(), json!(WATCHLIST_RETIRED));
     data.insert(
@@ -1317,7 +1449,9 @@ fn factor_block(view: &View<'_>, files: &DiscoverFiles, market: &str) -> (Value,
                         row.get("axis_percentiles").cloned().unwrap_or(Value::Null),
                     );
                     row_out.insert("market_cap_usd".into(), number(row.get("market_cap_usd")));
-                    Value::Object(row_out)
+                    let mut row_out = Value::Object(row_out);
+                    reason_factor_row(&mut row_out, market);
+                    row_out
                 })
                 .collect(),
         ),

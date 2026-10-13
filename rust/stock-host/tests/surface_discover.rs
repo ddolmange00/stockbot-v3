@@ -540,8 +540,28 @@ fn golden_discover_models_join_the_scan_with_the_runner() {
             .iter()
             .any(|g| g["field"] == "scan" && g["reason"] == briefing::KR_SCAN_RETIRED)
     );
-    assert_eq!(kr["counts"]["KR"], json!({"scan": null, "runner": 3}));
-    assert_eq!(kr["counts"]["US"], json!({"scan": null, "runner": 1}));
+    for (market, runner) in [("KR", 3), ("US", 1)] {
+        let counts = &kr["counts"][market];
+        assert_eq!(counts["scan"], Value::Null, "{counts}");
+        assert_eq!(counts["runner"], runner, "{counts}");
+        assert_eq!(
+            counts["scan_blank_reason"]["code"], "NOT_APPLICABLE",
+            "{counts}"
+        );
+    }
+    // SB-52: every blank of the four models says why.
+    for (name, data) in [
+        ("discover_kr", &kr),
+        ("discover_us", &us),
+        ("watchlist", &watch),
+        ("screener", &screener),
+    ] {
+        let unreasoned = stock_host::surface_http::blank::reasonless_nulls(data);
+        assert!(
+            unreasoned.is_empty(),
+            "{name}: null without a reason at {unreasoned:?}"
+        );
+    }
     assert_eq!(kr["runner"]["rows"].as_array().unwrap().len(), 3);
     let samsung = kr["runner"]["rows"]
         .as_array()

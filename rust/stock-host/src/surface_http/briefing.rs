@@ -54,6 +54,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use super::blank;
 use super::envelope::SourceFile;
 use super::models::{Context, ModelOutput, epoch_time, file, surface_file, symbol_files};
 use super::semantic::{self, SemanticOverlay};
@@ -341,22 +342,21 @@ impl<'a> View<'a> {
                 },
             },
         };
-        (
-            Some(section),
-            json!({
-                "status": text(section.status.as_ref()),
-                "health": if retired {
-                    Some(desk_projection::RETIRED_PRODUCER.to_string())
-                } else {
-                    text(section.health.as_ref())
-                },
-                "error_code": text(section.error_code.as_ref()),
-                "as_of": as_of,
-                "as_of_date": as_of_date,
-                "as_of_basis": basis,
-                "blank_reason": reasons.value(),
-            }),
-        )
+        let mut state = json!({
+            "status": text(section.status.as_ref()),
+            "health": if retired {
+                Some(desk_projection::RETIRED_PRODUCER.to_string())
+            } else {
+                text(section.health.as_ref())
+            },
+            "error_code": text(section.error_code.as_ref()),
+            "as_of": as_of,
+            "as_of_date": as_of_date,
+            "as_of_basis": basis,
+            "blank_reason": reasons.value(),
+        });
+        reason_state(&mut state, section);
+        (Some(section), state)
     }
 
     /// The name of one row's symbol: the dictionary, else the producer's own
@@ -398,6 +398,52 @@ impl<'a> View<'a> {
             reason,
         )
     }
+}
+
+/// Why each blank cell of a section's `state` block ([`View::state`]) is blank (SB-52): the
+/// section's time is a date or an instant, never both; the export states no time, error code,
+/// status or health for it. A time the export states but that does not convert takes the
+/// state's own reason sentence, which names the value.
+fn reason_state(state: &mut Value, section: &Section) {
+    let stamped = !state["as_of"].is_null();
+    let dated = !state["as_of_date"].is_null();
+    let stated = section.as_of.as_ref().is_some_and(|value| !value.is_null());
+    let errored = section.error.as_ref().is_some_and(|value| !value.is_null());
+    let why = state["blank_reason"]
+        .as_str()
+        .unwrap_or("구획 as_of 를 시각·날짜로 쓰지 못함")
+        .to_string();
+    let no_time = || {
+        if stated {
+            blank::unjudgeable(why.clone(), "표면 export 구획 as_of", "시각으로 쓰지 못함")
+        } else {
+            blank::unjudgeable(
+                "export 가 이 구획에 시각(as_of)을 싣지 않음",
+                "표면 export 구획 as_of",
+                "시각 없음",
+            )
+        }
+    };
+    blank::reason_nulls(state, |key| match key {
+        "as_of" if dated => {
+            blank::not_applicable("구획 시각이 날짜(as_of_date)로만 실림 — 일시 없음")
+        }
+        "as_of_date" if stamped => {
+            blank::not_applicable("구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용")
+        }
+        "as_of" | "as_of_date" | "as_of_basis" => no_time(),
+        "error_code" if errored => blank::unjudgeable(
+            "구획 오류 문장은 있으나 오류 코드 없음",
+            "표면 export 구획 error_code",
+            "코드 없음",
+        ),
+        "error_code" => blank::not_applicable("구획 오류 없음 — 오류 코드 없음"),
+        _ => blank::unjudgeable(
+            format!("export 가 이 구획에 {key} 를 싣지 않음"),
+            "표면 export 구획",
+            "값 없음",
+        ),
+    });
 }
 
 /// The reasons one block collects for its `null`s.
