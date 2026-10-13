@@ -1692,6 +1692,7 @@ impl Tape {
             bars,
             ext_bars,
             quotes,
+            ..TapeBatch::default()
         })
     }
 
