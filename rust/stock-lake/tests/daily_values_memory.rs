@@ -101,4 +101,19 @@ fn the_daily_value_book_heap() {
         mib(CURRENT.load(Ordering::Relaxed).saturating_sub(base)),
         mib(PEAK.load(Ordering::Relaxed).saturating_sub(base))
     );
+    drop(book);
+    // The runner's read (lead 46 2026-10-13): the sessions from `since` on — 114 sessions before
+    // 2026-10-13 is about 2026-04-17 (`stock-host` `runner_values_since`); a date is enough here.
+    let since = chrono::NaiveDate::from_ymd_opt(2026, 4, 17).expect("a date");
+    let base = CURRENT.load(Ordering::Relaxed);
+    PEAK.store(base, Ordering::Relaxed);
+    let mut book = DailyValueBook::from_lake(Some(PathBuf::from(&root)));
+    let read = book
+        .refresh_since(&[MarketId::Kr, MarketId::Us], |_| Some(since))
+        .expect("the lake reads");
+    eprintln!(
+        "runner window from {since}: partitions {read:?} held {:.1} MiB peak while reading {:.1} MiB",
+        mib(CURRENT.load(Ordering::Relaxed).saturating_sub(base)),
+        mib(PEAK.load(Ordering::Relaxed).saturating_sub(base))
+    );
 }

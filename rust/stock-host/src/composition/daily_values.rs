@@ -37,10 +37,34 @@
 //! and US (`CONSOLIDATED`) alike; the basis is the row's, held to its market
 //! by the row validator. [`DailyValueBook::stamp`] keys the caches that read
 //! it (the §2 KR floor, the §3-3 grade's screens and cross-sections).
+//!
+//! # The runner's window
+//!
+//! The runner holds each market's values from [`runner_values_since`] on
+//! (`DailyValueBook::refresh_since`, lead 46 2026-10-13 after SB-70's
+//! measurement: KR 2023–2026 held 153.6 MiB): [`RUNNER_VALUE_SESSIONS`]
+//! sessions before its local today, cut by date. Its readers and how far each
+//! reaches back from today (the journal replay starts at today's local
+//! midnight, so no replayed instant is older):
+//!
+//! | reader | oldest session read |
+//! |---|---|
+//! | the KR §2 liquidity floor (`liquidity_floor.rs`) | `3 × LOOKBACK_SESSIONS` (60) samples ending at the month anchor — the first session of the latest completed session's month, at most 23 sessions before it, itself one before today: 84 |
+//! | the KR §2 universe gate (`universe_gate.rs`), the US gate (`us_universe_gate.rs`) | 20 sessions through the latest completed one: 21 |
+//! | the §6 participation ADV (`forecast_inputs::indicator_adv`) | `RSI_LOOKBACK_DAYS` (80) calendar days: about 56 |
+//! | the §3-3 grade's screen and KR cross-section (`derive_grade.rs`) | each lane's latest completed bar: 1 — a lane whose latest bar is older (a halted name) reads before the window |
+//!
+//! [`RUNNER_VALUE_SESSIONS`] is the deepest, 84, plus 30 sessions' margin. A
+//! read of an earlier session is no value and is counted
+//! (`DailyValueBook::before_window_reads`); every daily probe that finds it
+//! above 0 reports `DAILY_VALUES_BEFORE_WINDOW` with the count, so a reader
+//! that reaches further shows, never a silent miss.
 
 use chrono::NaiveDate;
 use serde::Serialize;
 use stock_data::bar::Bar;
+use stock_data::calendar::MarketCalendar;
+use stock_strategy::universe::LOOKBACK_SESSIONS;
 
 pub use stock_data::official_value::bar_value;
 pub use stock_lake::daily_values::{DAILY_VALUE_ADMISSION_DELAY_NS, DailyValue, DailyValueBook};
@@ -49,6 +73,24 @@ use super::derive_reference::REFERENCE_ADMISSION_DELAY_NS;
 
 // One number for the gate's two books (module doc).
 const _: () = assert!(DAILY_VALUE_ADMISSION_DELAY_NS == REFERENCE_ADMISSION_DELAY_NS);
+
+/// Sessions before its local today the runner holds values of (module doc,
+/// "The runner's window"): the liquidity floor's `3 × LOOKBACK_SESSIONS`
+/// samples, its month anchor up to 23 sessions before the latest completed
+/// session, that one before today — 84 — and 30 sessions' margin.
+pub const RUNNER_VALUE_SESSIONS: usize = 3 * LOOKBACK_SESSIONS + 23 + 1 + 30;
+
+/// The first session the runner holds of a market on `calendar` at its local
+/// `today` (module doc, "The runner's window"): [`RUNNER_VALUE_SESSIONS`]
+/// open days before it; `None` when the calendar cannot place one — every
+/// session is then held.
+pub fn runner_values_since(calendar: &dyn MarketCalendar, today: NaiveDate) -> Option<NaiveDate> {
+    let mut day = today;
+    for _ in 0..RUNNER_VALUE_SESSIONS {
+        day = super::derive_acc::walk(calendar, day, false)?;
+    }
+    Some(day)
+}
 
 /// A comparison whose [`Comparison::delta`] exceeds this disagrees (lead
 /// decision 2026-10-05: 0.5 %).
