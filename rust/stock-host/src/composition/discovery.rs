@@ -234,7 +234,7 @@ use stock_strategy::lifecycle::{
     trigger_level,
 };
 use stock_strategy::lifecycle::{
-    LegPlan, MomAtrSource, MomEntry, MomStop, MomentumAnchor, PlaybookScenario,
+    LegPlan, MomAtrSource, MomEntry, MomStop, MomentumAnchor, PlaybookScenario, next_support_v2,
 };
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
@@ -1200,6 +1200,7 @@ fn scenarios(
                     && !DiscoveryRule::is_m15_scope(record.id().structural_scope())
             }) && let Some((facts, note)) =
                 revise_setup(record, package, view, bars, at, &mut plan.faults)
+                    .or_else(|| revise_to_support(record, package, view, bars, at, &mut plan.faults))
             {
                 plan.scenario_revisions
                     .push((record.id().clone(), facts, at));
@@ -1601,6 +1602,10 @@ fn revise_setup(
     if scenario.revision() != stock_strategy::lifecycle::FIRST_SCENARIO_REVISION {
         return None;
     }
+    // A support scenario is no breakout to confirm (TRADING-PIPELINE §7-3).
+    if scenario.coordinates().support().is_some() {
+        return None;
+    }
     let (setup, timing) = package.rule.pair_of_scope(record.id().structural_scope())?;
     let coordinates = scenario.coordinates();
     let instrument = view.instrument.as_str();
@@ -1652,6 +1657,102 @@ fn revise_setup(
         }
         Ok(_) => None,
         Err(FactoryRefusal::CalendarUnknown { .. }) => None,
+        Err(refusal) => {
+            faults.push(PlanFault {
+                scope: instrument.to_owned(),
+                code: "SCENARIO_REVISION_REFUSED",
+                detail: format!("{}: {}", record.id(), refusal.code()),
+            });
+            None
+        }
+    }
+}
+
+/// Lead 46 L2 (TRADING-PIPELINE §7-3, decision d, approved 2026-10-13): a `WATCH`/`ARMED` setup
+/// candidate of a playbook package whose `X` broke on a completed D1 close since it was ready —
+/// the scan's own break (`setup_entry::x_broken`'s close leg: `close < X × (1 − b)`) — is revised
+/// to the next support band under the old `X` and the latest close (`next_support_v2`), before
+/// the scan judges it in the same tick: the new `X` lies under every close since ready. Its card is
+/// the support playbook's, scored again; its queue expiry counts from now. No band that fits: no
+/// revision — the scan's invalidation closes the candidate, as before.
+fn revise_to_support(
+    record: &CandidateRecord,
+    package: &Discovering<'_>,
+    view: &TruthView,
+    bars: &BarStore,
+    at: Pit4,
+    faults: &mut Vec<PlanFault>,
+) -> Option<(ScenarioFacts, ScenarioNote)> {
+    use stock_domain::entry::EntryState;
+    if !matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed)) {
+        return None;
+    }
+    let ir = package.ir;
+    if ScenarioFactory::of(ir) != Ok(ScenarioFactory::SetupV2) {
+        return None;
+    }
+    let scenario = record.scenario()?;
+    let coordinates = scenario.coordinates();
+    let x = coordinates.structure_floor()?;
+    let buffer_bps = stock_strategy::position_policy_params(ir)
+        .ok()?
+        .invalidation_model()?
+        .invalidation_confirm_buffer_bps();
+    let (_, timing) = package.rule.pair_of_scope(record.id().structural_scope())?;
+    let instrument = view.instrument.as_str();
+    let now = at.decision_at_ns();
+    let ready = record.ready_at_ns()?;
+    let since: Vec<Bar> = bars
+        .completed(instrument, Timeframe::D1)
+        // The scan's own window: the D1 bars that began at or after ready (`x_broken`).
+        .filter(|bar| bar.provenance.available_at_ns <= now && bar.bar.ts_ns() >= ready)
+        .map(|bar| *bar.bar)
+        .collect();
+    let under = |close: Price| {
+        close.scale() == x.scale()
+            && i128::from(close.raw()) * 10_000
+                < i128::from(x.raw()) * (10_000 - i128::from(buffer_bps))
+    };
+    let last_close = since.last()?.close();
+    if !since.iter().any(|bar| under(bar.close())) {
+        return None;
+    }
+    let ceiling = if last_close.raw() < x.raw() {
+        last_close
+    } else {
+        x
+    };
+    let calendar = bars.calendar(view.market)?;
+    let daily = bars.latest_completed(instrument, Timeframe::D1)?;
+    let atr = read_atr(view, daily.bar.close().scale(), faults)?;
+    let last = bars.latest_completed(instrument, ir.entry.price_timeframe())?;
+    let inputs = V2Inputs {
+        market: view.market,
+        last_price: last.bar.close(),
+        atr_14: atr,
+        source: V2Source::Setup {
+            entry: coordinates.entry(),
+            invalidation: x,
+            detected_at_ns: record.created().occurred_at_ns(),
+            timing,
+            stage: SetupStage::First,
+        },
+        levels: confluence_bands(view, faults),
+    };
+    let (from_entry, depth) = match coordinates.support() {
+        Some(support) => (support.from_entry, support.depth.saturating_add(1)),
+        None => (coordinates.entry(), 1),
+    };
+    match next_support_v2(ir, record, &inputs, ceiling, from_entry, depth, now, calendar) {
+        Ok(Some(v2)) => {
+            let mut note = scenario_note(record, view.market, &v2);
+            note.detail.push_str(&format!(
+                " revision={} cause=SCENARIO_NEXT_SUPPORT depth={depth}",
+                scenario.revision() + 1
+            ));
+            Some((v2.scenario.facts, note))
+        }
+        Ok(None) | Err(FactoryRefusal::CalendarUnknown { .. }) => None,
         Err(refusal) => {
             faults.push(PlanFault {
                 scope: instrument.to_owned(),

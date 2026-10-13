@@ -133,6 +133,8 @@ fn s04_facts() -> ScenarioFacts {
         structure_floor: None,
         ladder_legs: Vec::new(),
         anchor_observed_at_ns: None,
+        support: None,
+        support: None,
     }
 }
 

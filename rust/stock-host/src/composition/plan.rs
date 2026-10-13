@@ -2200,6 +2200,26 @@ fn setup_numbers(entry: &Prepared<'_>, open: u32) -> Result<Vec<NumericObservati
     if setup.timing == Timing::CloseConfirm {
         numbers.push(number("t3_next_session", 1, 0)?);
     }
+    // TRADING-PIPELINE §7-3 (lead 46): a support scenario says why it is one and how deep its
+    // revisions went (recorded only), so the forward measurement counts "found as a breakout,
+    // entered as a support" apart.
+    if let Some(support) = entry.draft.scenario.coordinates().support() {
+        numbers.push(number(
+            &format!("scenario_support_{}", support.cause.to_ascii_lowercase()),
+            1,
+            0,
+        )?);
+        numbers.push(number(
+            "scenario_revision_depth",
+            i128::from(support.depth),
+            0,
+        )?);
+        numbers.push(number(
+            "scenario_support_from_entry",
+            i128::from(support.from_entry.raw()),
+            support.from_entry.scale(),
+        )?);
+    }
     Ok(numbers)
 }
 
@@ -2312,9 +2332,19 @@ fn prepare<'a>(
         quality,
     );
     let suffix = account_suffix(input.account.account.account_id(), input.mode);
-    let setup = setup_draft(candidate, &compiled.frozen.ir, &compiled.abi, input)?;
-    let playbook = draft_playbook(&compiled.frozen.ir, setup.as_ref())
-        .map(|playbook| after_breakout(playbook, draft, input.candidates.get(candidate), facts));
+    let mut setup = setup_draft(candidate, &compiled.frozen.ir, &compiled.abi, input)?;
+    // TRADING-PIPELINE §7-3 (lead 46): a support scenario is a pullback buy — its playbook's
+    // card and its timing's limit (at E), the pair's catalog row and cap kept.
+    let support = stock_strategy::playbook::support_of(draft.scenario.coordinates());
+    if let (Some(setup), Some((_, timing))) = (setup.as_mut(), support) {
+        setup.timing = timing;
+    }
+    let playbook = match support {
+        Some((playbook, _)) => Some(playbook),
+        None => draft_playbook(&compiled.frozen.ir, setup.as_ref()).map(|playbook| {
+            after_breakout(playbook, draft, input.candidates.get(candidate), facts)
+        }),
+    };
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,
@@ -5037,7 +5067,9 @@ fn prepare_starter<'a>(
             reason: "does not plan a starter".to_owned(),
         });
     }
-    if !takes_starter(&compiled.frozen.ir, candidate) {
+    if !takes_starter(&compiled.frozen.ir, candidate)
+        || starter.draft.scenario.coordinates().support().is_some()
+    {
         return Err(PlanError::Package {
             candidate: candidate.as_str().to_owned(),
             reason: "is a setup pair that takes no starter (only a T2 pair does, \
@@ -5066,9 +5098,19 @@ fn prepare_starter<'a>(
         quality,
     );
     let suffix = account_suffix(input.account.account.account_id(), input.mode);
-    let setup = setup_draft(candidate, &compiled.frozen.ir, &compiled.abi, input)?;
-    let playbook = draft_playbook(&compiled.frozen.ir, setup.as_ref())
-        .map(|playbook| after_breakout(playbook, draft, input.candidates.get(candidate), facts));
+    let mut setup = setup_draft(candidate, &compiled.frozen.ir, &compiled.abi, input)?;
+    // TRADING-PIPELINE §7-3 (lead 46): a support scenario is a pullback buy — its playbook's
+    // card and its timing's limit (at E), the pair's catalog row and cap kept.
+    let support = stock_strategy::playbook::support_of(draft.scenario.coordinates());
+    if let (Some(setup), Some((_, timing))) = (setup.as_mut(), support) {
+        setup.timing = timing;
+    }
+    let playbook = match support {
+        Some((playbook, _)) => Some(playbook),
+        None => draft_playbook(&compiled.frozen.ir, setup.as_ref()).map(|playbook| {
+            after_breakout(playbook, draft, input.candidates.get(candidate), facts)
+        }),
+    };
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,

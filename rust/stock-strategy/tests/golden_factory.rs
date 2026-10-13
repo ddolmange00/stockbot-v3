@@ -1700,9 +1700,11 @@ fn setup_factory_refusals() {
 
 // ------------------------------------------- SETUP_SCENARIO_FACTORY_V2 (STR-32)
 
+use stock_domain::scenario::SupportRevision;
 use stock_strategy::lifecycle::{
     BandState, FallbackReason, LegPlan, LevelBand, LevelInput, MomEntry, MomStop, MomentumAnchor,
-    PlaybookScenario, SetupStage, V2Inputs, V2Source, XSource, pick_legs, setup_scenario_v2,
+    PlaybookScenario, SetupStage, V2Inputs, V2Source, XSource, next_support_v2, pick_legs,
+    setup_scenario_v2,
 };
 use stock_strategy::playbook::{Playbook, Variant};
 
@@ -1802,12 +1804,49 @@ fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
     assert!(!v2.stale_breakout && !v2.entry_unreachable);
     assert_eq!(v2.legs, None, "legs are a T4 pullback's");
 
-    // A BROKEN band is never X: with sup1 broken, nothing fits the cap.
+    // A BROKEN band is never X: with sup1 broken, no band keeps the breakout within its cap.
+    // 정민님 §19 ⑥ (lead 46): the breakout needs an `X` deeper than its structure (E − 0.5 ATR −
+    // cushion = 49,100), so it is no breakout scenario — the pullback to the strongest support
+    // band under the structure that fits the pair's cap, PB-PULL on T4
+    // (SCENARIO_BREAKOUT_TO_SUPPORT):
+    //
+    // sup2 46,000–46,400 (2,000)  E 46,400  X ⌊45,770⌋₅₀ = 45,750  H 45,250  1,150 = 2.5 %
+    // sup3 44,000–44,500 (1,500)  E 44,500  X ⌊43,780⌋₅₀ = 43,750  H 43,250  — fits, weaker
     let broken = LevelInput::Bands(vec![
         band(1, 48_000, 48_500, 900, BandState::Broken),
         band(2, 46_000, 46_400, 2_000, BandState::Untested),
+        band(3, 44_000, 44_500, 1_500, BandState::Tested),
     ]);
     let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, broken);
+    let support = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a support scenario");
+    assert_eq!((support.playbook, support.variant), (Playbook::Pull, Variant::Pull));
+    assert_eq!(support.x_source, XSource::Band { k: 2 });
+    let facts = &support.scenario.facts;
+    assert_eq!(
+        (facts.entry_price, facts.structure_floor, facts.stop_price),
+        (px(46_400), Some(px(45_750)), Some(px(45_250)))
+    );
+    assert_eq!(
+        facts.support,
+        Some(SupportRevision {
+            cause: SupportRevision::BREAKOUT_TO_SUPPORT.to_owned(),
+            playbook: "PB_PULL".to_owned(),
+            timing: "T4_LIMIT_AT_LINE".to_owned(),
+            from_entry: px(50_100),
+            depth: 1,
+        })
+    );
+    // Found as a breakout, entered as a support: the definition stays on the provenance.
+    assert_eq!(support.scenario.provenance.breakout_level, px(50_012));
+    assert_eq!(
+        support.scenario.provenance.detector_base_low,
+        Some(px(40_000))
+    );
+    assert_eq!(support.scenario.provenance.support_zone, "sup2:D1+H1");
+
+    // No band under the structure fits: refused as V1 refuses it.
+    let only_broken = LevelInput::Bands(vec![band(1, 48_000, 48_500, 900, BandState::Broken)]);
+    let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, only_broken);
     assert_eq!(
         v2_run(&V2_BREAKOUT, A2_T2, &inputs).map(|v2| v2.x_source),
         Err(FactoryRefusal::StopTooWide {
@@ -1816,6 +1855,71 @@ fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
             cap_ppm: 80_000,
         }),
         "no band within the cap: the setup X, refused as V1 refuses it"
+    );
+}
+
+/// Lead 46 L2 (decision d): a pair whose `X` broke on a D1 close before any entry is revised to
+/// the next support band strictly under the ceiling (the old `X` and the latest close, 47,000):
+/// sup1's top 48,500 is over it; sup2 is the scenario — PB-PULL on T4, `SCENARIO_NEXT_SUPPORT`,
+/// the chain's definition `E` and depth carried, its queue expiry counted from the revision. No
+/// band under the ceiling: no revision.
+#[test]
+fn v2_next_support_revises_under_the_broken_x() {
+    let levels = LevelInput::Bands(vec![
+        band(1, 48_000, 48_500, 3_000, BandState::Tested),
+        band(2, 46_000, 46_400, 2_000, BandState::Untested),
+    ]);
+    let inputs = kr_v2(px(50_012), px(47_750), Timing::LineCross, levels);
+    let (registry, id) = setup_candidate(&V2_BREAKOUT, SAMSUNG, A2_T2, CREATED_NS);
+    let record = registry.get(&id).expect("record");
+    let revised_at = CREATED_NS + 3 * 86_400_000_000_000;
+    let revision = next_support_v2(
+        &V2_BREAKOUT,
+        record,
+        &inputs,
+        px(47_000),
+        px(50_100),
+        2,
+        revised_at,
+        &*CALENDAR,
+    )
+    .expect("the factory reads")
+    .expect("a support band");
+    assert_eq!(revision.playbook, Playbook::Pull);
+    let facts = &revision.scenario.facts;
+    assert_eq!(
+        (facts.entry_price, facts.structure_floor, facts.stop_price),
+        (px(46_400), Some(px(45_750)), Some(px(45_250)))
+    );
+    let support = facts.support.as_ref().expect("a support scenario");
+    assert_eq!(support.cause, SupportRevision::NEXT_SUPPORT);
+    assert_eq!((support.from_entry, support.depth), (px(50_100), 2));
+    let attached = v2_run(
+        &V2_BREAKOUT,
+        A2_T2,
+        &kr_v2(px(50_012), px(47_750), Timing::LineCross, LevelInput::Absent),
+    )
+    .expect("the attach");
+    assert!(
+        facts.expiry_at_ns > attached.scenario.facts.expiry_at_ns,
+        "the queue expiry counts from the revision"
+    );
+
+    let above = LevelInput::Bands(vec![band(1, 48_000, 48_500, 3_000, BandState::Tested)]);
+    let inputs = kr_v2(px(50_012), px(47_750), Timing::LineCross, above);
+    assert_eq!(
+        next_support_v2(
+            &V2_BREAKOUT,
+            record,
+            &inputs,
+            px(47_000),
+            px(50_100),
+            1,
+            revised_at,
+            &*CALENDAR,
+        )
+        .expect("the factory reads"),
+        None
     );
 }
 

@@ -1983,6 +1983,15 @@ struct ScenarioWire {
     /// before it existed, and from one whose scenario states none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     structure_floor: Option<Fixed>,
+    /// STR-32 `PB-PULL`'s legs, `PB-MOM`'s anchor bar and a support scenario (TRADING-PIPELINE
+    /// §7-3): a replay rebuilds the scenario the tick attached or revised, so they ride on the
+    /// line too. Absent when absent, so every line written before them reads as it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ladder_legs: Vec<Fixed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor_observed_at_ns: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    support: Option<stock_domain::scenario::SupportRevision>,
     at: Pit4,
 }
 
@@ -1996,6 +2005,9 @@ impl ScenarioWire {
             target_price: facts.target_price,
             expiry_at_ns: facts.expiry_at_ns,
             structure_floor: facts.structure_floor,
+            ladder_legs: facts.ladder_legs.clone(),
+            anchor_observed_at_ns: facts.anchor_observed_at_ns,
+            support: facts.support.clone(),
             at: *at,
         }
     }
@@ -2010,8 +2022,9 @@ impl ScenarioWire {
                 target_price: self.target_price,
                 expiry_at_ns: self.expiry_at_ns,
                 structure_floor: self.structure_floor,
-                ladder_legs: Vec::new(),
-                anchor_observed_at_ns: None,
+                ladder_legs: self.ladder_legs,
+                anchor_observed_at_ns: self.anchor_observed_at_ns,
+                support: self.support,
             },
             self.at,
         )
@@ -5581,6 +5594,12 @@ impl Runner {
                 let ir = &m.verified.compiled.frozen.ir;
                 if !stock_strategy::playbook::playbook_pm(ir) {
                     return None;
+                }
+                // A support scenario's lot is managed by its playbook (TRADING-PIPELINE §7-3).
+                if let Some((playbook, _)) =
+                    stock_strategy::playbook::support_of(scenario.coordinates())
+                {
+                    return Some(playbook);
                 }
                 let rule = ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of)?;
                 match rule.pair_of_scope(record.id.structural_scope()) {
@@ -10432,6 +10451,10 @@ impl Runner {
                             // only (`plan.rs` "Setup entries").
                             plans_starter(&ir.capital_policy) && takes_starter(ir, record.id())
                         })
+                    // A support scenario rests at its line (TRADING-PIPELINE §7-3): no starter.
+                    && record
+                        .scenario()
+                        .is_none_or(|scenario| scenario.coordinates().support().is_none())
             })
             .filter_map(|record| Some((record.id().clone(), record.scenario()?.clone())))
             .collect();

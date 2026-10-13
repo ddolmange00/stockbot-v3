@@ -100,6 +100,40 @@ pub struct ScenarioCoordinates {
     /// the bar the entry may fire on. Absent from the document when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     anchor_observed_at_ns: Option<i64>,
+    /// TRADING-PIPELINE §7-3 (lead 46 2026-10-13): a support scenario that replaced the pair's
+    /// own playbook ([`SupportRevision`]). Absent from the document when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    support: Option<SupportRevision>,
+}
+
+/// A support scenario (TRADING-PIPELINE §7-3, 정민님 §19 ⑥ and lead 46 L2, approved 2026-10-13):
+/// the pair is traded as a pullback to a support band — its own playbook and trigger timing set
+/// aside for `playbook` on `timing` — because its breakout structure needed a deeper `X`
+/// (`SCENARIO_BREAKOUT_TO_SUPPORT`, at the attach) or its `X` broke on a D1 close before any
+/// entry (`SCENARIO_NEXT_SUPPORT`, a revision). The codes are the strategy crate's
+/// (`stock_strategy::playbook::Playbook::code`, `Timing::code`); `from_entry` is the `E` of the
+/// definition it came from (the provenance: "found as a breakout, entered as a support"), and
+/// `depth` the support revisions so far (recorded only).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupportRevision {
+    /// `SCENARIO_BREAKOUT_TO_SUPPORT` or `SCENARIO_NEXT_SUPPORT`.
+    pub cause: String,
+    /// The playbook the scenario is traded by (`PB_PULL`).
+    pub playbook: String,
+    /// The trigger timing (`T4_LIMIT_AT_LINE`).
+    pub timing: String,
+    /// The `E` of the scenario definition it came from.
+    pub from_entry: Price,
+    /// Support revisions so far, 1 the first.
+    pub depth: u32,
+}
+
+impl SupportRevision {
+    /// The cause at the attach: the breakout structure needed a deeper `X`.
+    pub const BREAKOUT_TO_SUPPORT: &'static str = "SCENARIO_BREAKOUT_TO_SUPPORT";
+    /// The cause of a revision: `X` broke on a D1 close before any entry.
+    pub const NEXT_SUPPORT: &'static str = "SCENARIO_NEXT_SUPPORT";
 }
 
 /// Untrusted on-the-wire shape of [`ScenarioCoordinates`].
@@ -117,6 +151,8 @@ struct ScenarioCoordinatesWire {
     ladder_legs: Vec<Price>,
     #[serde(default)]
     anchor_observed_at_ns: Option<i64>,
+    #[serde(default)]
+    support: Option<SupportRevision>,
 }
 
 impl TryFrom<ScenarioCoordinatesWire> for ScenarioCoordinates {
@@ -139,9 +175,13 @@ impl TryFrom<ScenarioCoordinatesWire> for ScenarioCoordinates {
         } else {
             coordinates.with_ladder_legs(wire.ladder_legs)?
         };
-        match wire.anchor_observed_at_ns {
+        let coordinates = match wire.anchor_observed_at_ns {
+            None => coordinates,
+            Some(at) => coordinates.with_anchor_observed_at_ns(at)?,
+        };
+        match wire.support {
             None => Ok(coordinates),
-            Some(at) => coordinates.with_anchor_observed_at_ns(at),
+            Some(support) => coordinates.with_support(support),
         }
     }
 }
@@ -197,6 +237,7 @@ impl ScenarioCoordinates {
             structure_floor: None,
             ladder_legs: Vec::new(),
             anchor_observed_at_ns: None,
+            support: None,
         })
     }
 
@@ -213,6 +254,36 @@ impl ScenarioCoordinates {
             anchor_observed_at_ns: Some(at),
             ..self
         })
+    }
+
+    /// The same coordinates as a support scenario ([`SupportRevision`]): its cause one of the
+    /// two, its codes non-blank, its definition's `E` positive and its depth at least 1.
+    pub fn with_support(self, support: SupportRevision) -> Result<ScenarioCoordinates, DomainError> {
+        let refuse = |reason: &str| DomainError::InvalidField {
+            field: "scenario.coordinates.support".to_string(),
+            reason: reason.to_string(),
+        };
+        if support.cause != SupportRevision::BREAKOUT_TO_SUPPORT
+            && support.cause != SupportRevision::NEXT_SUPPORT
+        {
+            return Err(refuse("an unknown cause"));
+        }
+        if support.playbook.trim().is_empty() || support.timing.trim().is_empty() {
+            return Err(refuse("the playbook and the timing are named"));
+        }
+        if support.depth == 0 {
+            return Err(refuse("the depth counts from 1"));
+        }
+        positive_price("scenario.coordinates.support.from_entry", support.from_entry)?;
+        Ok(ScenarioCoordinates {
+            support: Some(support),
+            ..self
+        })
+    }
+
+    /// The support scenario this is ([`SupportRevision`]); `None` for the pair's own.
+    pub const fn support(&self) -> Option<&SupportRevision> {
+        self.support.as_ref()
     }
 
     /// The `PB-MOM` anchor's trigger-bar completion; `None` for every other
