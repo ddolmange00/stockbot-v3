@@ -2803,6 +2803,7 @@ fn setup_slot(
             &rule,
             setup,
             timing,
+            record.created().occurred_at_ns(),
             &kernel_scenario,
             trigger_lane,
             d1,
@@ -3027,12 +3028,32 @@ fn us_trigger_lane(
 /// confirmation lane is cut to the current regular session after ready. `None`
 /// = the bars cannot decide. A BRK pair whose breakout a D1 close confirmed
 /// trades as PB-BRK-PB (`playbook_entry::breakout_confirmed`).
+/// STR-32 §2 PB-BRK-PB: whether the setup pair `(setup, timing)` trades after its breakout — a
+/// PB-BRK pair over whose `entry` a completed D1 bar that began at or after `detected_at_ns`
+/// closed (`playbook_entry::breakout_confirmed`). `detected_at_ns` is the pair's detection
+/// instant (its day's session completion, the candidate's creation): the one instant the
+/// scan's trigger, the planner's card, discovery's scenario stage and the desk all read, so
+/// a scenario composed after the breakout (`SetupStage::AfterBreakout`) also fires by the
+/// PB-BRK-PB rule (lead 46 pre-install review 3). A breakout after the scenario was attached
+/// keeps the PB-BRK scenario's `X`/`H` — the lifecycle has no revision yet.
+pub fn after_breakout(
+    setup: &str,
+    timing: Timing,
+    entry: Price,
+    detected_at_ns: i64,
+    d1: &[Bar],
+) -> bool {
+    stock_strategy::playbook::of_pair(setup, timing) == Some(Playbook::Brk)
+        && playbook_entry::breakout_confirmed(entry, detected_at_ns, d1)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn playbook_verdict(
     package: &Package,
     rule: &DiscoveryRule,
     setup: &'static str,
     timing: Timing,
+    detected_at_ns: i64,
     scenario: &setup_entry::Scenario,
     price: &[Bar],
     d1: &[Bar],
@@ -3045,9 +3066,9 @@ fn playbook_verdict(
         Some(Playbook::Pull) => playbook_entry::Rule::PullReclaim,
         // STR-32 §2 PB-BRK-PB: once a D1 close confirmed the breakout, the pair
         // waits for its first pullback and the M5 reclaim instead of chasing
-        // the run (the scenario's X and H stay as the factory froze them).
+        // the run ([`after_breakout`], from the detection instant).
         Some(Playbook::Brk | Playbook::BrkPb)
-            if playbook_entry::breakout_confirmed(scenario.entry, scenario.ready_at_ns, d1) =>
+            if after_breakout(setup, timing, scenario.entry, detected_at_ns, d1) =>
         {
             playbook_entry::Rule::BrkPb
         }
@@ -4247,5 +4268,41 @@ mod tests {
             ],
         );
         assert!(regressed.is_err());
+    }
+
+    /// `after_breakout`: an A2 (PB-BRK) pair detected at the end of day 0 trades as PB-BRK-PB
+    /// once a later D1 bar closed over its entry 1,000; the detection day's own close does
+    /// not count, nor does any close at or under the entry; a C2 (PB-PULL) pair never does.
+    #[test]
+    fn a_breakout_pair_trades_after_its_breakout_from_the_detection_on() {
+        const DAY: i64 = 86_400_000_000_000;
+        let p = |raw: i64| Price::new(raw, 0).expect("price");
+        let bar = |day: i64, close: i64| {
+            Bar::new(day * DAY, p(close), p(close), p(close), p(close), 1).expect("bar")
+        };
+        let detected = DAY - 1;
+        let entry = p(1_000);
+        let a2 = ("A2_BOX_BREAKOUT", Timing::LineCross);
+        assert!(!after_breakout(
+            a2.0,
+            a2.1,
+            entry,
+            detected,
+            &[bar(0, 1_050), bar(1, 1_000)]
+        ));
+        assert!(after_breakout(
+            a2.0,
+            a2.1,
+            entry,
+            detected,
+            &[bar(0, 990), bar(1, 1_010)]
+        ));
+        assert!(!after_breakout(
+            "C2_EMA21_PULLBACK",
+            Timing::LimitAtLine,
+            entry,
+            detected,
+            &[bar(0, 990), bar(1, 1_010)]
+        ));
     }
 }

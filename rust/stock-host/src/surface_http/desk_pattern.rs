@@ -293,7 +293,18 @@ pub(crate) fn desk_patterns(
                 invalidation,
                 detected_at_ns,
                 timing: hit.timing,
-                stage: SetupStage::First,
+                // The runner's stage rule (`scan::after_breakout`) on the desk's daily bars.
+                stage: if crate::composition::scan::after_breakout(
+                    hit.setup,
+                    hit.timing,
+                    entry,
+                    detected_at_ns,
+                    &scan.bars,
+                ) {
+                    SetupStage::AfterBreakout
+                } else {
+                    SetupStage::First
+                },
             },
             levels: LevelInput::Absent,
         };

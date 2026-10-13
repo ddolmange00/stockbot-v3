@@ -1221,6 +1221,20 @@ fn compose_setup(
         return Step::Wait;
     };
     let facts = if ScenarioFactory::of(ir) == Ok(ScenarioFactory::SetupV2) {
+        // STR-32 §2: a PB-BRK pair whose breakout a D1 close confirmed since its
+        // detection is composed after the breakout — X the breakout band's
+        // (`scan::after_breakout`, lead 46 pre-install review 3).
+        let d1: Vec<Bar> = bars
+            .completed(instrument, Timeframe::D1)
+            .filter(|bar| bar.provenance.available_at_ns <= at.decision_at_ns())
+            .map(|bar| *bar.bar)
+            .collect();
+        let stage =
+            if super::scan::after_breakout(pair.0, pair.1, live.entry, live.detected_at_ns, &d1) {
+                SetupStage::AfterBreakout
+            } else {
+                SetupStage::First
+            };
         // STR-32 WP3: the playbook factory, with the level engine's bands.
         let inputs = V2Inputs {
             market: view.market,
@@ -1231,7 +1245,7 @@ fn compose_setup(
                 invalidation: live.invalidation,
                 detected_at_ns: live.detected_at_ns,
                 timing: pair.1,
-                stage: SetupStage::First,
+                stage,
             },
             levels: confluence_bands(view, faults),
         };
