@@ -30,7 +30,7 @@ describe('overlays.setups', () => {
     expect(ov.items![1].runner).toBeNull();
     expect(ov.items![2].bucket).toBeNull();
     // 러너 적격 표지(서버 우선순위 순)와 판정 봉
-    expect(ov.items!.map((i) => i.eligibility)).toEqual([['ELIGIBLE'], ['RUNNER_GATE_EXCLUDED'], ['PRICE_BREAK_OR_GAP_IN_WINDOW']]);
+    expect(ov.items!.map((i) => i.eligibility)).toEqual([['ELIGIBLE'], ['RUNNER_GATE_EXCLUDED'], ['PRICE_BREAK_UNADJUSTED']]);
     // 러너 관문 결과(02 계약 chart-setups.2026-10-12.1) — 상태·러너 원 코드·원문·세션 그대로
     expect(ov.overlay_rule).toBe('chart-setups.2026-10-12.1');
     expect(ov.items!.map((i) => i.runner_gate?.status)).toEqual(['ADMITTED', 'EXCLUDED', 'NOT_JUDGED']);

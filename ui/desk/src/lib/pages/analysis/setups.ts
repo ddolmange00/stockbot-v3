@@ -186,6 +186,17 @@ export function runnerNote(item: SetupItem): string | null {
   return `러너 보유 후보 · ${state}${mismatch}${diff}${blank ? ` · ${blank}` : ''}`;
 }
 
+/**
+ * 마지막 봉을 판정하지 못한 원인 한 줄(`last_unjudged` = `<종류>:<봉>/<필요>`, 02 C1-1) — "마지막 봉 판정 못 함 — 이력 봉 부족 30/60봉".
+ * 형식이 다르면 원문 그대로, 판정했으면(null) null. 판정·원인은 서버 값.
+ */
+export function unjudgedText(code: string | null | undefined): string | null {
+  if (!code) return null;
+  const m = /^([A-Z0-9_]+):(\d+)\/(\d+)$/.exec(code);
+  if (!m) return `마지막 봉 판정 못 함 — ${code}`;
+  return `마지막 봉 판정 못 함 — ${say('setupEligibilityShort', m[1], m[1])} ${m[2]}/${m[3]}봉`;
+}
+
 /** 러너 적격 표지의 첫째(서버 우선순위) — 적격이거나 표지가 없으면 null(화면이 적격으로 채우지 않는다). */
 export function excludedBy(eligibility: readonly string[] | null | undefined): string | null {
   const first = eligibility?.[0] ?? null;

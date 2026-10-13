@@ -33,7 +33,7 @@
   import { overlayPrefs, toggleOverlay } from './overlayPrefs.svelte';
   import { setupFocus } from './setupFocus.svelte';
   import { say } from '../../glossary';
-  import { focusIn } from './setups';
+  import { focusIn, unjudgedText } from './setups';
   import SourceNote from './SourceNote.svelte';
   import type { BreakMark, StructureZone } from '../../data/instrument';
   import { kstShort, priceText } from './view';
@@ -243,6 +243,7 @@
         const st = ov.setups;
         if (!st) return '이 응답에 셋업 없음(옛 서버 또는 일봉 아님)';
         if (!st.items) return st.blank_reason ?? '셋업 값 없음';
+        if (!st.items.length && st.last_unjudged) return unjudgedText(st.last_unjudged);
         return st.items.length ? null : `최근 ${st.lookback ?? '—'}봉 안에 형성된 셋업 없음`;
       }
       case 'bollinger':
