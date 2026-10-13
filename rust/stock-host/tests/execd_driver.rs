@@ -1545,7 +1545,10 @@ fn a_limit_outside_the_band_its_plan_carries_is_refused_at_execds_preflight() {
     // not at once. New risk is admitted once it has been.
     let interval = sec(2) + RECONCILE_INTERVAL_NS;
     let restated = rig.tick(&mut driver, interval);
-    assert!(restated.reconcile_run(), "due at the interval: {restated:?}");
+    assert!(
+        restated.reconcile_run(),
+        "due at the interval: {restated:?}"
+    );
     assert_eq!(
         rig.truth(K::Runtime, INSTRUMENT).as_deref(),
         Some("MATCHED")
