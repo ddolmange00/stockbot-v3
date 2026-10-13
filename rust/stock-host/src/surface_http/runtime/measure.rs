@@ -32,7 +32,7 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 
 use super::read::{self, Position};
-use super::review::{LotView, fill_times, home_for, ledger, positions_of};
+use super::review::{fill_times, home_for, ledger, positions_of};
 use super::{Answer, check_market, open_all, sql_refused};
 use crate::surface_http::briefing::NameIndex;
 
@@ -474,7 +474,6 @@ pub fn measure_for(
     tx.finish().map_err(sql_refused)?;
 
     struct Closed<'l> {
-        lot: &'l LotView,
         week: Option<String>,
         pnl: f64,
         r: Option<f64>,
@@ -500,7 +499,6 @@ pub fn measure_for(
                 .filter(|risk| *risk > 0.0)
                 .map(|risk| pnl / risk);
             Closed {
-                lot,
                 week: closed_at.map(|at| iso_week(local_date(market_id, at))),
                 pnl,
                 r,
