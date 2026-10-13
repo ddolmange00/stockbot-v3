@@ -447,7 +447,7 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - 3차: `\33-gate-20261013c`, **10:35**(10:05~10:30 모의 1종목 시험 뒤). DEBUG=0 둘, INCREMENTAL=0, JOBS=1, 정지선 0.5 GB(리드 승인). 작업자 세션 종료와 데스크 내림은 하지 않는다(리드).
 - **게이트 전에 얹음(리드 09:5x 변경)**:
   - 02 aa920228e(rankfields, fast-forward).
-  - b6 wk/2a-d5 8f3bcd8d4(merge → **5a35b4f86 = 10:35 게이트 머리**):
+  - b6 wk/2a-d5 8f3bcd8d4(merge → 5a35b4f86):
     - D-5 kr_limit_prices KRX 규칙(실측 20개 일치)
     - kis-paper-one-name 도구(feature kis-paper-order 전용, required-features)
     - pin 불일치 메시지가 양쪽 값을 말함
@@ -458,3 +458,4 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
     - `cargo test -p stock-data --lib order_price`
   - 맥북 세 줄이 실패하면 이 병합을 `git revert -m 1`로 뺀다.
   - pin 불일치(b6): 코드 결함이 아니다. 도구(bcd94675)를 배포 릴리스(521799c5)와 다른 커밋에서 빌드했기 때문이다. 설치 직후 같은 rel 커밋에서 빌드하면 맞는다.
+- 02 wk/02-krcode 9e22310d1(리드 승인, merge → **2b05005a8 = 10:35 게이트 머리**)이다. 영숫자 KRX 단축코드(0047N0형)를 분석 요청과 진입 리뷰 시장 규칙에서 KR로 받는다. 영숫자 87종목의 분석 요청이 거부되고 KR 보유가 US로 오분류되던 결함이다.
