@@ -233,6 +233,7 @@
      "env": null,
      "error": null,
      "error_code": null,
+     "fetched_at_utc": null,
      "health": "LIVE",
      "kill_switch_active": false,
      "kill_switch_reason": null,
@@ -6838,12 +6839,14 @@
      "watchlist_news": "LIVE"
     },
     "system": {
+     "as_of": "2026-09-23T02:58:00+00:00",
      "blank_reason": null,
      "entry_pause_reason": null,
      "entry_paused": false,
      "env": "prod",
      "error": null,
      "error_code": null,
+     "fetched_at_utc": "2026-09-23T02:58:00+00:00",
      "health": "LIVE",
      "kill_switch_active": true,
      "kill_switch_reason": "operator:dashboard — 점검",
@@ -14457,12 +14460,14 @@
      "watchlist_news": "LIVE"
     },
     "system": {
+     "as_of": "2026-09-23T02:58:00+00:00",
      "blank_reason": null,
      "entry_pause_reason": null,
      "entry_paused": false,
      "env": "prod",
      "error": null,
      "error_code": null,
+     "fetched_at_utc": "2026-09-23T02:58:00+00:00",
      "health": "LIVE",
      "kill_switch_active": false,
      "kill_switch_reason": null,

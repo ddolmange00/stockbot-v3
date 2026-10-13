@@ -69,9 +69,12 @@ fn imported(repo: &LegacyRepo) -> Importer {
     importer
 }
 
-fn facts(mode: &str) -> Value {
+/// The Python job's facts as of its run `at` (`fetched_at_utc`; `None` = a job that states no
+/// time).
+fn facts(mode: &str, at: Option<&str>) -> Value {
     json!({"schema": "desk_job_facts.v1", "mode": mode, "env": "prod",
-           "order_capability": {"status": "DISABLED", "reason": "SHADOW_READ_ONLY"}})
+           "order_capability": {"status": "DISABLED", "reason": "SHADOW_READ_ONLY"},
+           "fetched_at_utc": at})
 }
 
 #[test]
@@ -94,7 +97,12 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
         &json!({"items": [], "count": 0, "as_of": "2026-09-22"}),
         1,
     );
-    put_observation(&conn, "job_facts", &facts("shadow"), 1);
+    put_observation(
+        &conn,
+        "job_facts",
+        &facts("shadow", Some("2026-09-23T02:58:00+00:00")),
+        1,
+    );
 
     let mut importer = Importer::new(repo.root());
     assert!(
@@ -103,14 +111,16 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
             .contains(SourceId::SurfaceSnapshot)
     );
     let digest = importer.sources.surface.outcome.loaded().unwrap();
-    // A frozen section without a time of its own, and a projected one: dated by the heartbeat.
-    for name in ["positions", "system"] {
-        assert_eq!(
-            digest.section(name).unwrap().as_of,
-            Some(json!("2026-09-23T03:00:00+00:00")),
-            "{name}"
-        );
-    }
+    // A frozen section without a time of its own: dated by the heartbeat.
+    assert_eq!(
+        digest.section("positions").unwrap().as_of,
+        Some(json!("2026-09-23T03:00:00+00:00"))
+    );
+    // `system` is dated by the job's own time only (`OWN_TIME_ONLY`), never the heartbeat.
+    assert_eq!(
+        digest.section("system").unwrap().as_of,
+        Some(json!("2026-09-23T02:58:00+00:00"))
+    );
     assert_eq!(
         digest.section("candidates").unwrap().as_of,
         Some(json!("2026-09-22"))
@@ -131,7 +141,8 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
             .contains(SourceId::SurfaceSnapshot)
     );
 
-    // A heartbeat-only run re-dates the cutoff-dated sections and nothing else.
+    // A heartbeat-only run (another writer: the Python job did not run) re-dates the
+    // cutoff-dated sections and nothing else — `system` keeps the job's time.
     std::thread::sleep(std::time::Duration::from_millis(20));
     put_meta(&conn, "generated_at_utc", "2026-09-23T03:02:00+00:00");
     assert!(
@@ -144,21 +155,28 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
         digest.generated_at_utc,
         Some(json!("2026-09-23T03:02:00+00:00"))
     );
-    for name in ["positions", "system"] {
-        assert_eq!(
-            digest.section(name).unwrap().as_of,
-            Some(json!("2026-09-23T03:02:00+00:00")),
-            "{name}"
-        );
-    }
+    assert_eq!(
+        digest.section("positions").unwrap().as_of,
+        Some(json!("2026-09-23T03:02:00+00:00"))
+    );
+    assert_eq!(
+        digest.section("system").unwrap().as_of,
+        Some(json!("2026-09-23T02:58:00+00:00"))
+    );
     assert_eq!(
         digest.section("candidates").unwrap().as_of,
         Some(json!("2026-09-22"))
     );
 
-    // A newer observation re-projects; a removed frozen row leaves the digest.
+    // A newer observation re-projects (the job's next run moves `system` to its time); a
+    // removed frozen row leaves the digest.
     std::thread::sleep(std::time::Duration::from_millis(20));
-    put_observation(&conn, "job_facts", &facts("live"), 2);
+    put_observation(
+        &conn,
+        "job_facts",
+        &facts("live", Some("2026-09-23T03:04:00+00:00")),
+        2,
+    );
     conn.execute("DELETE FROM section WHERE name = 'candidates'", [])
         .unwrap();
     put_meta(&conn, "revision", "2");
@@ -169,6 +187,10 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
     );
     let digest = importer.sources.surface.outcome.loaded().unwrap();
     assert_eq!(digest.field("system", "mode"), Some(&json!("live")));
+    assert_eq!(
+        digest.section("system").unwrap().as_of,
+        Some(json!("2026-09-23T03:04:00+00:00"))
+    );
     assert!(digest.section("candidates").is_none());
     assert!(digest.field("section_health", "candidates").is_none());
 
@@ -185,6 +207,33 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
     assert_eq!(digest.field("system", "mode"), Some(&json!("live")));
     assert!(digest.section("positions").is_some());
     assert!(digest.section("section_health").is_some());
+}
+
+/// Job facts that state no time (a job before 2026-10-14, or one that never ran) leave `system`
+/// without a time — never the heartbeat's, which any writer moves.
+#[test]
+fn a_system_without_the_jobs_time_is_undated_not_dated_by_the_heartbeat() {
+    let repo = LegacyRepo::empty("desk-system-undated");
+    let conn = create_store(&repo.root().join(REL_PATH), "desk_sections.v2");
+    put_meta(&conn, "store_id", "store-a");
+    put_meta(&conn, "revision", "1");
+    put_meta(&conn, "surface_schema", "surface_snapshot.v1");
+    put_meta(&conn, "generated_at_utc", "2026-09-23T03:00:00+00:00");
+    put_section(
+        &conn,
+        "positions",
+        &json!({"rows": [], "health": "LIVE"}),
+        1,
+    );
+    put_observation(&conn, "job_facts", &facts("shadow", None), 1);
+    let importer = imported(&repo);
+    let digest = importer.sources.surface.outcome.loaded().unwrap();
+    assert_eq!(digest.field("system", "mode"), Some(&json!("shadow")));
+    assert_eq!(digest.section("system").unwrap().as_of, None);
+    assert_eq!(
+        digest.section("positions").unwrap().as_of,
+        Some(json!("2026-09-23T03:00:00+00:00"))
+    );
 }
 
 #[test]

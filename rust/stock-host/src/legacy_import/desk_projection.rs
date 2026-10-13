@@ -18,7 +18,7 @@
 //! | `market_flows`, `briefing_session` | `market_context_fallback.json` + `sector_flow` + the frozen scan/sector RS sections |
 //! | `sector_flow` | `data/observe/sector_flow_snapshot_KR.json` (`sector_flow.v1`, live producer `scripts/ops/data_jobs/sector_flow.py`), judged against `briefing_session.session_date` ([`files::sector_flow`]) |
 //! | `market_briefs` | the brief store index (`reports`, body-checked) + the `kr_calendar` observation |
-//! | `system` | `kill_switch.json`, `entry_pause.json` + the `job_facts` observation |
+//! | `system` | `kill_switch.json`, `entry_pause.json` + the `job_facts` observation (dated by its `fetched_at_utc` only, [`OWN_TIME_ONLY`]) |
 //! | `kr_index_live`, `kr_night_live`, `fx_live`, `tokenized_markets`, `external_position_consensus` | their observation (the collected axis value) |
 //! | `producer_roots`, `section_health` | the job's resolved roots and every published section |
 //!
@@ -28,7 +28,7 @@
 //!
 //! Each section carries the legacy export's envelope (`health`/`source`/`as_of`/`error_code`)
 //! with this module as the default `source`; a section without a time of its own is dated by the
-//! store's heartbeat downstream ([`super::desk_sections`]), as before.
+//! store's heartbeat downstream ([`super::desk_sections`]), as before — except [`OWN_TIME_ONLY`].
 //!
 //! **Incremental.** Each JSON cache is parsed again only when its length/mtime change; the macro
 //! ledger is parsed once per (database, WAL) version and its section recomputed when that version
@@ -145,6 +145,13 @@ pub fn retired_reason(name: &str) -> String {
 
 /// The two metadata blocks the envelope never stamps.
 pub const UNENVELOPED: [&str; 2] = ["producer_roots", "section_health"];
+
+/// The sections dated only by a time of their own, never by the store heartbeat
+/// ([`super::desk_sections`]): `system` is the Python job's facts as of its run
+/// (`job_facts.fetched_at_utc`). The heartbeat is moved by any writer of the store (the Rust
+/// collector too), so a stopped job would read as fresh; without that time the section has none
+/// (lead 46 2026-10-14, ec/02).
+pub const OWN_TIME_ONLY: [&str; 1] = ["system"];
 
 /// The export's `_SURFACE_SECTION_KEYS` order (`section_health`).
 const HEALTH_ORDER: [&str; 28] = [
@@ -633,7 +640,9 @@ fn stock_whale_blank(reason: &str, status: &str) -> Value {
 }
 
 /// The control facts: kill switch (fail-safe ACTIVE, auto-release honoured), entry pause and
-/// the collector's mode, env and redacted order-gate verdict (`reference.system_section`).
+/// the collector's mode, env and redacted order-gate verdict (`reference.system_section`), with
+/// the time the job stated them (`job_facts.fetched_at_utc`, the section's own `as_of` —
+/// [`OWN_TIME_ONLY`]; null when the job has not stated one).
 fn system_section(
     kill: &Outcome<Value>,
     pause: &Outcome<Value>,
@@ -665,6 +674,7 @@ fn system_section(
         "order_capability": get(job_facts, "order_capability"),
         "mode": get(job_facts, "mode"),
         "env": get(job_facts, "env"),
+        "fetched_at_utc": get(job_facts, "fetched_at_utc"),
         "error": null,
     })
 }

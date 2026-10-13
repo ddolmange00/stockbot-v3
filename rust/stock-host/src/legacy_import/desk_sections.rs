@@ -23,7 +23,9 @@
 //!   A new `store_id` or a lower revision (store replaced) reloads everything.
 //! * **Export cutoff.** A section without a time of its own is dated by `meta.generated_at_utc`
 //!   (the export's `_section_as_of` fallback) — except the two metadata blocks the export never
-//!   enveloped (`producer_roots`, `section_health`).
+//!   enveloped (`producer_roots`, `section_health`) and the sections dated by their own time only
+//!   ([`desk_projection::OWN_TIME_ONLY`]: `system`, the job's facts as of `fetched_at_utc`). The
+//!   heartbeat is moved by every writer of the store, so it cannot say that the Python job ran.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -263,7 +265,10 @@ pub fn import_store(
 }
 
 fn mark_dated(state: &mut DeskState, name: &str, section: &Section) {
-    if section.as_of.is_none() && section.is_object && !desk_projection::UNENVELOPED.contains(&name)
+    if section.as_of.is_none()
+        && section.is_object
+        && !desk_projection::UNENVELOPED.contains(&name)
+        && !desk_projection::OWN_TIME_ONLY.contains(&name)
     {
         state.cutoff_dated.insert(name.to_string());
     } else {

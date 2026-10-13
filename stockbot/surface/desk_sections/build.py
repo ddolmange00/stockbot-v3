@@ -10,7 +10,9 @@ itself. What only a Python process can observe is published here as ``observatio
   it every 30 minutes; the night axis is the reverse). The payload is the axis' own collected
   value (``live_axes``) — the provider observation, never re-shaped for the screen;
 * ``job_facts`` — the trading mode, the redacted order-gate verdict and the roots this job
-  resolved (the reader's §14 path check). No credential or account value is published;
+  resolved (the reader's §14 path check), stamped with the run's ``fetched_at_utc`` (the desk's
+  ``system`` section is dated by it, not by the shared heartbeat). No credential or account
+  value is published;
 * ``kr_calendar`` — the XKRX holiday table (``exchange_calendars`` stays a Python capability) so
   the desk can mark a brief written on a confirmed non-trading day.
 
@@ -133,8 +135,14 @@ def _absolute_or_none(path: str | Path) -> str | None:
         return None
 
 
-def build_job_facts(settings: Any) -> dict[str, Any]:
-    """The facts of this job the desk projects into ``system`` and ``producer_roots``."""
+def build_job_facts(settings: Any, *, fetched_at_utc: str) -> dict[str, Any]:
+    """The facts of this job the desk projects into ``system`` and ``producer_roots``.
+
+    ``fetched_at_utc`` is this run's cutoff: the time the facts were stated, which the desk's
+    ``system`` section is dated by. The store heartbeat is not this job's clock (the Rust
+    collector moves it too), so a stopped job shows as an old ``system`` time, never as a fresh
+    one (lead 46 2026-10-14, ec/02). The row therefore changes on every run.
+    """
     import sys
 
     mode = _resolve_trade_mode(settings)
@@ -152,6 +160,7 @@ def build_job_facts(settings: Any) -> dict[str, Any]:
         "cwd": _absolute_or_none("."),
         "state_dir_exists": Path(state_dir).exists(),
         "entrypoint": Path(sys.argv[0]).name if sys.argv and sys.argv[0] else None,
+        "fetched_at_utc": fetched_at_utc,
     }
 
 
@@ -249,7 +258,7 @@ def collect_desk_observations(
     prior = store.read_observations()
     fetched_before = store.axis_fetched_at()
     observed: dict[str, Observation] = {
-        "job_facts": Observation(build_job_facts(settings), cutoff),
+        "job_facts": Observation(build_job_facts(settings, fetched_at_utc=cutoff), cutoff),
         "kr_calendar": Observation(build_kr_calendar(calendar), cutoff),
     }
 
