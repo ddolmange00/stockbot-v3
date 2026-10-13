@@ -10233,9 +10233,13 @@ impl Runner {
                 report,
             );
             let mut seq = self.seq;
-            let result =
-                self.manage
-                    .on_kill(&account, read.view.kill.blocks_new_risk(), &mut seq, at);
+            let result = self.manage.on_kill_scoped(
+                &account,
+                read.view.kill.blocks_new_risk(),
+                &read.view.kill_scopes,
+                &mut seq,
+                at,
+            );
             self.manage_result(
                 "manage.on_kill",
                 result,

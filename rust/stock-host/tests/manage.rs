@@ -1656,6 +1656,57 @@ fn the_holding_limit_counts_from_the_first_fill_not_the_plan() {
 
 // ── 7. kill ─────────────────────────────────────────────────────────────────
 
+/// Lead 46 2026-10-13: a scoped kill (one instrument) withdraws only that
+/// instrument's resting buy (`KILL_SCOPE_RESTING_BUY`) and holds only its lot;
+/// another instrument's lot is untouched, a protective exit of the killed
+/// scope still goes, and the lot is cleared once the scope is released.
+#[test]
+fn a_scoped_kill_withdraws_only_its_scopes_buys_and_leaves_protection_alone() {
+    let mut h = Harness::new(&CANONICAL);
+    let scoped = h.open(&CANONICAL, Open::parity("SCOPED"));
+    let other = h.open(
+        &CANONICAL,
+        Open {
+            instrument: OTHER,
+            ..Open::parity("OTHER")
+        },
+    );
+    let at = h.at(0, "09:00:02");
+    h.submit(&scoped.entry, at);
+    h.submit(&other.entry, at);
+    let scopes = std::collections::BTreeSet::from([format!("INSTRUMENT:{INSTRUMENT}")]);
+    let mut seq = h.seq;
+    let killed = h
+        .manage
+        .on_kill_scoped(ACCOUNT, false, &scopes, &mut seq, pit(h.at(0, "10:00:00")))
+        .expect("on_kill_scoped");
+    h.seq = seq;
+    h.absorb(&killed);
+    assert_eq!(
+        cancels(&killed),
+        vec![(scoped.entry.clone(), CancelReason::KillScopeRestingBuy)]
+    );
+    assert_eq!(h.state(&scoped).kill(), KillState::Engaged);
+    assert_eq!(h.state(&other).kill(), KillState::Clear);
+
+    // Released: the lot is cleared.
+    let mut seq = h.seq;
+    let cleared = h
+        .manage
+        .on_kill_scoped(
+            ACCOUNT,
+            false,
+            &std::collections::BTreeSet::new(),
+            &mut seq,
+            pit(h.at(0, "10:00:05")),
+        )
+        .expect("on_kill_scoped");
+    h.seq = seq;
+    h.absorb(&cleared);
+    assert!(cancels(&cleared).is_empty());
+    assert_eq!(h.state(&scoped).kill(), KillState::Clear);
+}
+
 #[test]
 fn a_kill_asks_working_entries_to_cancel_and_leaves_protection_alone() {
     let mut h = Harness::new(&CANONICAL);

@@ -4401,6 +4401,57 @@ fn the_runtime_kill_reader_reads_the_runtimes_rows_and_fails_closed() {
     );
 }
 
+/// Lead 46 2026-10-13: the reader answers a scoped kill — the order's
+/// strategy or instrument engaged under its account — as the account's kill
+/// for that order alone; a released scope, another strategy or instrument, and
+/// another account read clear.
+#[test]
+fn the_runtime_kill_reader_answers_a_scoped_kill_for_its_scope_only() {
+    use stock_host::execution::{KillRead, KillSource, RuntimeKillReader};
+
+    let mut rig = Rig::new();
+    let now = rig.step();
+    rig.runtime()
+        .initialize_execution_account(&paper_kr(), money(OPENING), now)
+        .unwrap();
+    let reader = RuntimeKillReader::new(rig.dir.0.join("runtime.sqlite"));
+    let scope = |kind: &str, id: &str, engaged: i64| {
+        rig.db(K::Runtime)
+            .execute(
+                "INSERT INTO kill_scopes (account_id, scope_kind, scope_id, engaged, reason,                  engaged_at_unix_s, actor, updated_at_ns) VALUES (?1, ?2, ?3, ?4, 'golden', 0,                  'golden', 1)",
+                rusqlite::params![PAPER, kind, id, engaged],
+            )
+            .unwrap();
+    };
+    scope("STRATEGY", "S04", 1);
+    scope("INSTRUMENT", "005930", 1);
+    scope("INSTRUMENT", "000660", 0);
+    assert_eq!(
+        reader.kill_scoped(PAPER, Some("S04"), "035420"),
+        KillRead::Engaged
+    );
+    assert_eq!(
+        reader.kill_scoped(PAPER, Some("S11"), "005930"),
+        KillRead::Engaged
+    );
+    assert_eq!(
+        reader.kill_scoped(PAPER, Some("S11"), "000660"),
+        KillRead::Clear,
+        "a released scope"
+    );
+    assert_eq!(reader.kill_scoped(PAPER, None, "035420"), KillRead::Clear);
+    assert_eq!(
+        reader.kill_scoped(ACCOUNT, Some("S04"), "005930"),
+        KillRead::Clear,
+        "another account"
+    );
+    assert_eq!(
+        reader.kill(PAPER),
+        KillRead::Clear,
+        "the account itself is not killed"
+    );
+}
+
 /// (h) An account no venue declares has no venue: it is not watched, a
 /// demand naming it is dropped, its intent is refused before any venue is
 /// asked, and a restarted driver refuses to seat its order into a Shadow book

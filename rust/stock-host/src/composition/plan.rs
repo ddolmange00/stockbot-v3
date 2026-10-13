@@ -648,6 +648,9 @@ pub struct PlanAccount {
     pub snapshot: AccountSnapshot,
     /// Kill switch: absent = inactive, unreadable = active (`STRATEGY.md` §8).
     pub kill: KillView,
+    /// The engaged scoped kills ([`CapitalView::kill_scopes`]): a draft of a
+    /// killed strategy or instrument is refused `KILL_SCOPE_ENGAGED`.
+    pub kill_scopes: BTreeSet<String>,
     /// New risk paused by a durable control.
     pub paused: bool,
     /// Clock health refuses new risk (OPS-17).
@@ -706,6 +709,7 @@ impl PlanAccount {
             account,
             snapshot,
             kill: view.kill,
+            kill_scopes: view.kill_scopes.clone(),
             paused: view.paused,
             clock_blocks_new_risk: view.clock_blocks_new_risk,
             draining: view.draining,
@@ -714,6 +718,18 @@ impl PlanAccount {
             occupied_instruments: view.occupied_instruments.clone(),
             registered_intents: view.registered_intents.clone(),
         })
+    }
+
+    /// The engaged scoped kill a draft of `strategy` on `instrument` falls
+    /// under, as a refusal's condition (lead 46 2026-10-13).
+    fn scope_block(&self, strategy: &str, instrument: &str) -> Option<String> {
+        [
+            format!("STRATEGY:{strategy}"),
+            format!("INSTRUMENT:{instrument}"),
+        ]
+        .into_iter()
+        .find(|scope| self.kill_scopes.contains(scope))
+        .map(|scope| format!("KILL_SCOPE_ENGAGED: {scope} — new risk of the scope is refused"))
     }
 
     /// Which gate of the account refuses new risk, if one does.
@@ -2631,7 +2647,12 @@ fn judge(
     base: i64,
     claimed: &BTreeMap<String, CandidateId>,
 ) -> Judged {
-    if let Some(condition) = input.account.block() {
+    if let Some(condition) = input.account.block().or_else(|| {
+        input.account.scope_block(
+            entry.draft.pin.management_owner_strategy(),
+            entry.instrument.as_str(),
+        )
+    }) {
         return Ok(Err(entry.refusal(
             Gate::Account,
             NoTradeReason::SafetyDeny,
@@ -4608,7 +4629,12 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             );
             continue;
         }
-        if let Some(condition) = account.block() {
+        if let Some(condition) = account.block().or_else(|| {
+            account.scope_block(
+                entry.draft.pin.management_owner_strategy(),
+                entry.instrument.as_str(),
+            )
+        }) {
             skip(
                 &mut batch,
                 entry,

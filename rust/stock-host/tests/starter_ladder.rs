@@ -311,6 +311,7 @@ fn account() -> PlanAccount {
         )
         .expect("snapshot"),
         kill: KillView::Absent,
+        kill_scopes: Default::default(),
         paused: false,
         clock_blocks_new_risk: false,
         draining: false,

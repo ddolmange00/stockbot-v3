@@ -39,6 +39,22 @@ pub(crate) fn kill_view(conn: &Connection, account_id: &str) -> (KillView, bool)
     }
 }
 
+/// The account's engaged scoped kills (`kill_scopes`, lead 46 2026-10-13), each as
+/// `<kind>:<id>` (`STRATEGY:S04`, `INSTRUMENT:005930`). A read that fails is an error:
+/// the gates then treat the account as killed (fail-closed, as [`kill_view`]).
+pub(crate) fn engaged_scopes(
+    conn: &Connection,
+    account_id: &str,
+) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT scope_kind, scope_id FROM kill_scopes WHERE account_id=?1 AND engaged=1",
+    )?;
+    stmt.query_map([account_id], |r| {
+        Ok(format!("{}:{}", r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?
+    .collect()
+}
+
 /// The same reader as [`kill_view`], with the control row it read — for the
 /// read-only desk (plan/UI.md §22): `Ok(None)` = absent (the open state),
 /// `Ok(Some)` = the authoritative control, `Err` = unreadable, which every gate
