@@ -2575,7 +2575,7 @@ impl RowBasis {
             RowBasis::KrxOnly => "KRX 체결만(넥스트레이드 제외)",
             RowBasis::KrxAndNxt => "KRX·넥스트레이드 통합",
             RowBasis::Mixed => "거래량 기준이 다른 분봉이 섞임",
-            RowBasis::Unstated => "거래량 기준 미상(원천별 기준 미등록)",
+            RowBasis::Unstated => "거래량 기준 표기 없음(이 원천의 기준이 등록되지 않음)",
         }
     }
 }
@@ -4534,9 +4534,10 @@ fn chart_basis(
         }
         (Ok(_), Err(why)) => {
             out.blank_reason = Some(format!(
-                "이관 계보를 읽을 수 없어 봉마다 가격 기준 미상 — 저장 봉 그대로 — {why}"
+                "이관 계보를 읽을 수 없어 봉마다 가격 기준을 정하지 못함 — 저장 봉 그대로 — {why}"
             ));
-            out.cuts_blank_reason = Some("봉마다 가격 기준 미상(전 구간 단절)".to_string());
+            out.cuts_blank_reason =
+                Some("봉마다 가격 기준을 정하지 못함(전 구간 단절)".to_string());
         }
         (Err(why), _) => {
             out.blank_reason = Some(format!(
@@ -4784,7 +4785,7 @@ mod completion_tests {
             json!([
                 {"code": "KRX_ONLY", "text": "KRX 체결만(넥스트레이드 제외)"},
                 {"code": "KRX_AND_NXT", "text": "KRX·넥스트레이드 통합"},
-                {"code": "UNSTATED", "text": "거래량 기준 미상(원천별 기준 미등록)"},
+                {"code": "UNSTATED", "text": "거래량 기준 표기 없음(이 원천의 기준이 등록되지 않음)"},
             ])
         );
     }

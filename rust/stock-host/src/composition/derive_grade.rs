@@ -607,7 +607,7 @@ fn window_return(
 ) -> Result<f64, &'static str> {
     let bars = &recent.bars;
     let start = if is_kr(market) {
-        let base = base.ok_or("창 시작 세션을 달력이 모름")?;
+        let base = base.ok_or("거래일 달력에 창 시작 세션이 없음")?;
         bars.iter()
             .position(|bar| day_of(bar.ts_ns()) == base)
             .ok_or("창 시작 세션 종가 없음")?
@@ -1129,7 +1129,7 @@ fn sector_section(
         None
     };
     if is_kr(market) && base.is_none() {
-        return Err("창 시작 세션을 달력이 모름");
+        return Err("거래일 달력에 창 시작 세션이 없음");
     }
     let mut rows: Vec<SectorMemberReturn> = Vec::new();
     let mut left_out: BTreeMap<String, &'static str> = BTreeMap::new();

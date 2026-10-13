@@ -136,7 +136,7 @@ describe('결과 모름(감사 2 #8)', () => {
     const env = parseReceipt(envelope(COMMAND_SCHEMA.receipt, unknownReceipt));
     expect(env.data.phase).toBe('UNKNOWN');
     expect(env.data.door_error).toBeNull();
-    expect(env.data.ledger_blank_reason).toContain('결과 모름');
+    expect(env.data.ledger_blank_reason).toContain('결과 기록 없음');
   });
 });
 

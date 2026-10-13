@@ -453,7 +453,7 @@ pub fn model(
             "CLOSED",
             Some(format!(
                 "정규장 밖({}) — 값은 마지막 정규장 스윕의 것",
-                session_state.unwrap_or("세션 미상")
+                session_state.unwrap_or("세션 상태 입력 없음")
             )),
         )
     } else if stock_finished.is_none_or(|f| now_ns - f > STALE_CYCLES * cadence_ns) {

@@ -361,7 +361,7 @@
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
-          "blank_reason": "러너가 이 후보의 시나리오 거리를 게시하지 않음 — 시나리오 전이거나 종목의 시장을 모름",
+          "blank_reason": "러너가 이 후보의 시나리오 거리를 게시하지 않음 — 시나리오 전이거나 종목의 시장이 러너 시장 표에 없음",
           "entry": null,
           "stop": null,
           "target": null

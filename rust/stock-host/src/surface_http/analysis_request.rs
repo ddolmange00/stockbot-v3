@@ -74,7 +74,7 @@ use super::envelope::{Effort, Published, SOURCE_KIND, SourceFile};
 use super::materializer::now_us;
 use super::server::{AppState, json_error, respond};
 use crate::legacy_import::SourceStatus;
-use crate::legacy_import::py::{fromisoformat_utc, kst_text, rfc3339_micros};
+use crate::legacy_import::py::{fromisoformat_utc, kst_text_or_raw, rfc3339_micros};
 
 /// `ui.analysis_request.v1`.
 pub const MODEL: &str = "ui.analysis_request.v1";
@@ -438,7 +438,7 @@ fn worker_value(worker: Option<&Worker>, now: i64) -> Value {
         "silent": silent,
         "blank_reason": silent.then(|| format!(
             "분석 처리 작업이 {} 뒤로 확인되지 않음 — 요청은 대기열에 남아 있음",
-            kst_text(worker.checked_at_us).unwrap_or_else(|| "시각 미상".to_string())
+            kst_text_or_raw(worker.checked_at_us)
         )),
     })
 }

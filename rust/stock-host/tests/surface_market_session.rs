@@ -502,6 +502,6 @@ fn a_calendar_it_cannot_read_is_not_ready() {
         kr["blank_reason"]
             .as_str()
             .unwrap()
-            .contains("2027-01-01 를 모름 — 다음 전환 시각 미상")
+            .contains("2027-01-01 가 없음 — 다음 전환 시각을 정하지 못함")
     );
 }

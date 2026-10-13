@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 use super::read::{DisplayFacts, Heartbeat, RuntimeFacts};
 use super::{RuntimeRead, at_ns, at_value, join};
 use crate::composition::valuation::MarkDoc;
-use crate::legacy_import::py::kst_text;
+use crate::legacy_import::py::kst_text_or_raw;
 
 /// A valuation publication older than this is stale (six missed 5 s
 /// publications).
@@ -60,7 +60,7 @@ fn source_word(source: &str) -> &'static str {
         "BOOK_MID" => "호가 중간값",
         "TRADE" => "최근 체결(S1)",
         "D1_CLOSE" => "직전 완료 일봉 종가",
-        _ => "원천 미상",
+        _ => "목록 밖 원천 코드",
     }
 }
 
@@ -101,7 +101,7 @@ impl<'a> Display<'a> {
             Some(at) if self.now_ns.saturating_sub(at) > PUBLICATION_STALE_AFTER_NS => {
                 Some(format!(
                     "러너 평가 게시가 {} 이후 멈춤(기준 {}초) — 러너가 멈췄을 수 있음",
-                    kst_text(at.div_euclid(1_000)).unwrap_or_else(|| "시각 미상".into()),
+                    kst_text_or_raw(at.div_euclid(1_000)),
                     PUBLICATION_STALE_AFTER_NS / 1_000_000_000
                 ))
             }
@@ -140,7 +140,7 @@ impl<'a> Display<'a> {
             reasons.push(format!(
                 "{} 기준({}) — 시세 허용 {}초를 넘은 값",
                 source_word(mark.source.code()),
-                kst_text(mark.as_of_ns.div_euclid(1_000)).unwrap_or_else(|| "시각 미상".into()),
+                kst_text_or_raw(mark.as_of_ns.div_euclid(1_000)),
                 mark.max_age_ns / 1_000_000_000
             ));
         }
@@ -166,7 +166,7 @@ impl<'a> Display<'a> {
             return json!({
                 "entry": null, "stop": null, "target": null, "basis": null,
                 "blank_reason": self.publication_reason().unwrap_or_else(|| {
-                    "러너가 이 후보의 시나리오 거리를 게시하지 않음 — 시나리오 전이거나 종목의 시장을 모름".to_string()
+                    "러너가 이 후보의 시나리오 거리를 게시하지 않음 — 시나리오 전이거나 종목의 시장이 러너 시장 표에 없음".to_string()
                 }),
             });
         };
@@ -427,7 +427,7 @@ pub fn heartbeat_json(state_dir: &str, heartbeat: Option<&Heartbeat>, now_ns: i6
                 "status": if stale { "STALE" } else { "LIVE" },
                 "blank_reason": stale.then(|| format!(
                     "마지막 heartbeat {} — 기준 {}초 초과, 러너가 멈췄을 수 있음",
-                    kst_text(h.sent_at_ns.div_euclid(1_000)).unwrap_or_else(|| "시각 미상".into()),
+                    kst_text_or_raw(h.sent_at_ns.div_euclid(1_000)),
                     HEARTBEAT_STALE_AFTER_NS / 1_000_000_000
                 )),
             })
@@ -454,7 +454,7 @@ pub fn execution_mode(read: &RuntimeRead) -> (Option<String>, Option<i64>, Optio
             Some(Some(h)) if now_ns.saturating_sub(h.sent_at_ns) > HEARTBEAT_STALE_AFTER_NS => {
                 reasons.push(format!(
                     "러너 신호가 {} 이후 멈춤",
-                    kst_text(h.sent_at_ns.div_euclid(1_000)).unwrap_or_else(|| "시각 미상".into())
+                    kst_text_or_raw(h.sent_at_ns.div_euclid(1_000))
                 ));
             }
             Some(Some(h)) => {
@@ -594,7 +594,7 @@ pub fn combined(read: &RuntimeRead, fx: &Value) -> Value {
                         valuation
                             .get("blank_reason")
                             .and_then(Value::as_str)
-                            .unwrap_or("사유 미상")
+                            .unwrap_or("REASON_NOT_RECORDED: 러너 평가 블록에 blank_reason 없음")
                     ));
                 }
                 Some(nav.to_string())
@@ -606,7 +606,7 @@ pub fn combined(read: &RuntimeRead, fx: &Value) -> Value {
                     valuation
                         .get("blank_reason")
                         .and_then(Value::as_str)
-                        .unwrap_or("사유 미상")
+                        .unwrap_or("REASON_NOT_RECORDED: 러너 평가 블록에 blank_reason 없음")
                 ));
                 None
             }

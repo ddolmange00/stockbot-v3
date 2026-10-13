@@ -1689,7 +1689,7 @@ async fn after_a_restart_an_unanswered_command_is_unknown_not_unsent() {
         never.json()["error"]
             .as_str()
             .unwrap()
-            .contains("결과 모름")
+            .contains("결과 기록 없음")
     );
     second.stop().await.unwrap();
 }

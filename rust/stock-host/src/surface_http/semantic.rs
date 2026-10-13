@@ -141,7 +141,7 @@ impl Part {
                     "AI 해석 없이 생산 — {}",
                     llm.and_then(|llm| llm.get("reason"))
                         .and_then(Value::as_str)
-                        .unwrap_or("로컬 LLM 상태 미상")
+                        .unwrap_or("REASON_NOT_RECORDED: LLM 상태 블록에 reason 없음")
                 )),
             ),
             Outcome::Loaded(_) => ("LIVE", None),
@@ -480,7 +480,7 @@ fn digest_reason(item: &Map<String, Value>, what: &str) -> String {
     let Some(digest) = object(item, "digest") else {
         return format!("{what} 없음");
     };
-    let why = text(digest, "reason").unwrap_or("사유 미제공");
+    let why = text(digest, "reason").unwrap_or("REASON_NOT_RECORDED: 다이제스트에 reason 없음");
     match text(digest, "status") {
         Some("UNAVAILABLE") => format!("{what} 없음 — {why}"),
         Some("REJECTED") => format!("{what} 폐기 — {why}"),

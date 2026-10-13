@@ -442,7 +442,8 @@ impl RunnerView {
                 format!(
                     "러너 열린 후보 없음 — 최근 후보 {} 종결({}{})",
                     str_of(row, "strategy_id").unwrap_or("—"),
-                    str_of(row, "terminal_reason").unwrap_or("사유 미상"),
+                    str_of(row, "terminal_reason")
+                        .unwrap_or("REASON_NOT_RECORDED: 후보 행에 terminal_reason 없음"),
                     str_of(row, "ended_at").map_or(String::new(), |at| format!(", {at}"))
                 ),
             );
@@ -1986,7 +1987,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
                 }),
                 None => Err(x_refusal(
                     "RISK_BUDGET_UNKNOWN",
-                    "패키지의 1R 예산 정책을 러너가 모름 — 계획을 세우지 않음".to_string(),
+                    "패키지 자본 정책이 위험 기준이 아니거나 그 1R 예산 정책 id 가 러너 예산표(RISK_BUDGETS)에 없음 — 계획을 세우지 않음".to_string(),
                 )),
             },
             (None, _) => Err(x_refusal(
@@ -2554,7 +2555,8 @@ fn no_plan_wait_text(
         }
         _ => format!(
             "기다리는 자리: 시나리오가 성립하지 않음 — {}",
-            str_of(&s04["verdict"], "reason").unwrap_or("사유 미상")
+            str_of(&s04["verdict"], "reason")
+                .unwrap_or("REASON_NOT_RECORDED: S04 판정에 reason 없음")
         ),
     };
     match resistance {
@@ -4140,11 +4142,13 @@ fn no_plan_reason<'a>(status_reason: &'a Value, s04: &'a Value) -> &'a str {
         Some("STALE_BREAKOUT") => "돌파가 트리거에서 10% 넘게 진행됨",
         Some("ENTRY_UNREACHABLE") => "트리거가 도달 범위 밖",
         Some("HORIZON_EXPIRED") => "검출 뒤 5거래일 유효기간 지남",
-        Some("CALENDAR_UNKNOWN") => "거래일 달력이 마지막 주를 모름",
+        Some("CALENDAR_UNKNOWN") => {
+            "거래일 달력이 마지막 일봉이 든 주의 날 중 개장 여부를 싣지 않은 날이 있음"
+        }
         Some("NO_INVALIDATION_STRUCTURE") => "트리거 아래 무효화선으로 쓸 베이스 존 없음",
         _ => str_of(status_reason, "reason")
             .or_else(|| str_of(&s04["verdict"], "reason"))
-            .unwrap_or("사유 미상"),
+            .unwrap_or("REASON_NOT_RECORDED: status_reason·S04 판정 모두 reason 없음"),
     }
 }
 
@@ -4233,7 +4237,8 @@ fn summary_lines(
         "NO_PLAN" if !recompute => {
             lines.push(json!({"id": "now", "text": format!(
                 "지금: 러너 셋업 시나리오 없음 — {} · 마지막 종가 {}({date}) · {runner_words}{grade_words}",
-                str_of(&out["status_reason"], "reason").unwrap_or("사유 미상"),
+                str_of(&out["status_reason"], "reason")
+                    .unwrap_or("REASON_NOT_RECORDED: status_reason 에 reason 없음"),
                 money(market, close)
             )}));
             if let Some(t) = str_of(&out["evidence"], "headline") {
@@ -4318,7 +4323,8 @@ fn summary_lines(
         _ => {
             lines.push(json!({"id": "now", "text": format!(
                 "지금: 계획을 세울 수 없음 — {}",
-                str_of(&out["status_reason"], "reason").unwrap_or("사유 미상")
+                str_of(&out["status_reason"], "reason")
+                    .unwrap_or("REASON_NOT_RECORDED: status_reason 에 reason 없음")
             )}));
         }
     }

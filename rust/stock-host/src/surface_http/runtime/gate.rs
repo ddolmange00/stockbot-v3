@@ -86,7 +86,7 @@ impl GateBook {
         }
         let read = observations::read(config, GATE_FILE_DAYS);
         if read.files.iter().all(|f| f.status != SourceStatus::Ok) {
-            return GateBook::blank("러너 관측 기록 파일 없음 — 러너 관문 결과를 모름");
+            return GateBook::blank("러너 관측 기록 파일 없음 — 러너 관문 결과를 읽을 곳이 없음");
         }
         let unread: Vec<String> = opened
             .files

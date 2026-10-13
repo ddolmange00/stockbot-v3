@@ -34,7 +34,8 @@ use super::display::HEARTBEAT_STALE_AFTER_NS;
 use super::read::{self, InstrumentMap};
 use super::review::{Home, home};
 use super::{
-    Answer, NANOS_PER_MICRO, Refused, at_ns, check_market, local_date, named, open_all, sql_refused,
+    Answer, NANOS_PER_MICRO, Refused, at_ns, at_text, check_market, local_date, named, open_all,
+    sql_refused,
 };
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::desk_projection::files::{FileCache, JsonRead};
@@ -191,7 +192,7 @@ fn read_home(
         }
         Some(h) if now_ns.saturating_sub(h.sent_at_ns) > HEARTBEAT_STALE_AFTER_NS => Some(format!(
             "러너 heartbeat 가 {} 이후 멈춤(기준 {}초) — 러너 미가동, 마지막 장부를 오늘의 보유로 쓰지 않음",
-            at_ns(h.sent_at_ns).unwrap_or_else(|| "시각 미상".into()),
+            at_text(h.sent_at_ns),
             HEARTBEAT_STALE_AFTER_NS / 1_000_000_000
         )),
         Some(h) if h.phase == "STOPPED" => {

@@ -58,7 +58,7 @@
       "cash": {
         "as_of": null,
         "as_of_basis": "RUNNER_JOURNAL",
-        "blank_reason": "러너 틱 기록 없음 — 장부 현금의 기준 시각 미상",
+        "blank_reason": "러너 틱 기록 없음 — 장부 현금의 기준 시각을 정할 틱이 없음",
         "reserved": "0",
         "value": "10000000"
       },

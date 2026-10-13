@@ -58,7 +58,7 @@ const STATS_MIN_SAMPLE: usize = 20;
 const STATS_GROUPS: [&str; 3] = ["foreign", "institution", "individual"];
 /// `investor_daily.stats.rule` — what the numbers are, in words.
 const STATS_RULE_TEXT: &str = "정본 investor_flows(LIVE, 요청 시각) 최근 세션 순매수 금액 — 연속 = 최신 세션부터 같은 방향(매수·매도) 세션 수\
-    (거래 없음·모름·방향 바뀜에서 끊김) · 5·20세션 합 = 그 세션이 모두 알려졌을 때만(거래 없음 = 0, 모름이 있으면 null) · \
+    (거래 없음·행 없음·방향 바뀜에서 끊김) · 5·20세션 합 = 그 세션이 모두 행으로 있을 때만(거래 없음 = 0, 행 없는 세션이 있으면 null) · \n    행 없음 = 요청 시각까지 적재 전 · 그 세션을 덮는 수집이 이 종목을 추적하지 않음 · 행에 그 투자자 금액 없음 · \
     위치 = 창 안 거래한 세션 순매수 중 최신 값 이하 비율(%) · 사실 통계, 판정 아님";
 /// Investor groups carried from a flow row (`<group>_net_qty` · `<group>_net_value`).
 const GROUPS: [&str; 7] = [
@@ -1012,7 +1012,16 @@ fn group_stats(nets: &[Net]) -> Value {
         _ => None,
     };
     let (pctile, pctile_blank) = match newest {
-        None => (Value::Null, Some("최신 세션 순매수 모름 또는 거래 없음")),
+        None => (
+            Value::Null,
+            Some(match nets.last() {
+                Some(Net::NoTrade) => "최신 세션 거래 없음",
+                Some(Net::Unknown) => {
+                    "최신 세션 행 없음(요청 시각까지 적재 전 · 이 종목을 추적한 수집 없음 · 행에 이 투자자 금액 없음 중 하나)"
+                }
+                _ => "창 안 세션 없음",
+            }),
+        ),
         Some(_) if known.len() < STATS_MIN_SAMPLE => (Value::Null, Some("거래한 세션이 20개 미만")),
         Some(x) => {
             let at_or_below = known.iter().filter(|v| **v <= x).count();

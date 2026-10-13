@@ -454,9 +454,10 @@ pub(crate) fn read_detailed(
     } else if let Some(last) = closed.first() {
         Some(format!(
             "열린 후보 없음 — 최근 후보 종결({})",
-            last.record
-                .terminal
-                .map_or("사유 미상", |t| t.reason.code())
+            last.record.terminal.map_or(
+                "REASON_NOT_RECORDED: 종결 후보에 종결 기록(terminal) 없음",
+                |t| t.reason.code()
+            )
         ))
     } else {
         Some("러너 후보 기록 없음 — 이 종목에서 발견된 후보가 아직 없음".to_string())

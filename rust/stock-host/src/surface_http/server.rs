@@ -110,7 +110,7 @@ use super::materializer::{Model, Store, now_us};
 use super::models;
 use super::runtime::{self, Refused};
 use crate::legacy_import::SourceStatus;
-use crate::legacy_import::py::{kst_text, normalized_date, rfc3339_micros};
+use crate::legacy_import::py::{kst_text_or_raw, normalized_date, rfc3339_micros};
 use crate::legacy_import::reports::{self, FACT_PAGE_MAX, KINDS, LIST_CAP, PageError, ReadError};
 use crate::legacy_import::universe::{self, DEFAULT_LIMIT};
 
@@ -371,7 +371,7 @@ fn importer_blank(alive: bool, last_tick_us: Option<i64>) -> Option<String> {
         (false, None) => Some("임포터가 아직 한 번도 틱을 마치지 못함".to_string()),
         (false, Some(at)) => Some(format!(
             "임포터 멈춤 — 마지막 완료 틱 {}(게시된 스냅샷은 그 시점에 동결)",
-            kst_text(at).unwrap_or_else(|| "시각 미상".to_string())
+            kst_text_or_raw(at)
         )),
     }
 }

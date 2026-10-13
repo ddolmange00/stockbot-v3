@@ -7,7 +7,7 @@
     "in_flight": false,
     "kind": "KILL_ACTIVATE",
     "ledger": null,
-    "ledger_blank_reason": "결과 모름 — 원장에 행이 없고 이 표면은 전달 결과를 모름(표면 재기동 뒤일 수 있음 · stock-human 이 아직 돌고 있으면 행이 뒤늦게 생길 수 있음)",
+    "ledger_blank_reason": "결과 기록 없음 — 원장에 행이 없고 이 표면은 전달 결과를 받지 못함(표면 재기동 뒤일 수 있음 · stock-human 이 아직 돌고 있으면 행이 뒤늦게 생길 수 있음)",
     "phase": "UNKNOWN",
     "reason": "재기동 전",
     "reason_blank_reason": null,

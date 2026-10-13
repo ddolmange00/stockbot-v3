@@ -988,7 +988,7 @@ fn measure(trade: &TradeInput, bars: &Bars) -> Measured {
         _ => Vec::new(),
     };
     if trade.sleeve.is_none() {
-        notes.push("러너 관리 상태 없음 — 슬리브·손절·1R 을 모름".into());
+        notes.push("러너 관리 상태 없음 — 슬리브·손절·1R 값이 없음".into());
     }
     if trade.decision_times {
         notes.push("execd 체결 시각을 읽지 못해 결정 시각으로 보유 구간을 잡음".into());

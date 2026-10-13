@@ -669,13 +669,16 @@ fn board_rows(rows: Value, contract: Option<&str>) -> Value {
             Value::Null,
             Value::Null,
             Some(format!(
-                "필드명은 krw 이나 단위 미상 — 수급 원천 {other} 의 단위 문서 없음"
+                "필드명은 krw 이나 단위 확인 안 됨 — 수급 원천 {other} 의 단위 문서 없음"
             )),
         ),
         None => (
             Value::Null,
             Value::Null,
-            Some("필드명은 krw 이나 단위 미상 — 수급 원천(source_contract) 표기 없음".to_string()),
+            Some(
+                "필드명은 krw 이나 단위 확인 안 됨 — 수급 원천(source_contract) 표기 없음"
+                    .to_string(),
+            ),
         ),
     };
     let verified_reason = unknown
@@ -2545,7 +2548,7 @@ fn fills(
             }
             Err(error) => {
                 reasons.push(format!(
-                    "{today} 체결 원장 파티션 없음, 원장 디렉터리 판독 불가 — 체결 수 모름: {error}"
+                    "{today} 체결 원장 파티션 없음, 원장 디렉터리 판독 불가 — 체결 수를 세지 못함: {error}"
                 ));
                 Value::Null
             }

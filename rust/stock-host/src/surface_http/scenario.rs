@@ -964,7 +964,7 @@ pub(super) fn identity(
     let (tracked, tracked_reason) = if config.shadow_configs.is_empty() {
         (
             Value::Null,
-            Value::String("배포 설정 미지정 — 러너 유니버스 모름".into()),
+            Value::String("배포 설정 미지정 — 러너 유니버스를 읽을 곳이 없음".into()),
         )
     } else if universe.ids_of(market.code(), instrument).is_empty() {
         (
@@ -1272,7 +1272,7 @@ pub fn evaluate(e: &Evaluation<'_>) -> Value {
             &mut out,
             "NO_SCENARIO",
             "CALENDAR_UNKNOWN",
-            "거래일 달력이 마지막 일봉의 주를 모름 — 러너는 이 후보를 STRUCTURE_LOST 로 닫는다"
+            "거래일 달력이 마지막 일봉이 든 주의 날 중 개장 여부를 싣지 않은 날이 있음 — 러너는 이 후보를 STRUCTURE_LOST 로 닫는다"
                 .into(),
         );
         out["gaps"] = Value::Array(gaps);

@@ -337,7 +337,7 @@ fn kr_earnings(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
             "STALE",
             Some(format!(
                 "실적 캘린더 기준일 {} — {}일 넘게 갱신되지 않음",
-                kst_date.unwrap_or("미상"),
+                kst_date.unwrap_or("(기록에 kst_date 없음)"),
                 MAX_AGE_CALENDAR_DAYS
             )),
         )
@@ -646,7 +646,7 @@ fn kr_status(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Value)
             "STALE",
             Some(format!(
                 "종목상태 수집일 {} — {}일 넘게 갱신되지 않음",
-                kst_date.unwrap_or("미상"),
+                kst_date.unwrap_or("(기록에 kst_date 없음)"),
                 MAX_AGE_CALENDAR_DAYS
             )),
         )
