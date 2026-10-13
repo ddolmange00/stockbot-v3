@@ -799,3 +799,9 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
   - **n10(66829a857): 골든 재생성 20단계 전부 통과.** 결과는 `wk/33-goldens` 07691ddfe(85파일)다. 02 OK, ec·b6 검토 중이다.
   - n11: 골든 반영 상태에서 전체 test를 돌리는 중이다.
 - **미리보기 = cdfb26617**: b6 182391dd0(capital_base)·5e2ef19cd(D-6 첫 1시간)·7f7036f6a, 02 4ee272ef0, ec c4f3d5e18·6f3b5de0a, 5a d643f3024, c2 19efc0c4b·3cdcc3fc7, 33 통합 수정 4건. crypto는 23:36에 반납했고, ec Windows 슬롯이 23:42부터 돈다.
+- **설치 체크리스트 추가(02 SB-64 신용잔고, 예약은 46)**:
+  - 명령: `stock-stream --credit-daily --env-file <시세 키> --shadow-config C:\stock\deploy\shadow_config.json --lake-root <canonical lake> --token-cache-dir <돌고 있는 수집기의 캐시 디렉터리> [--rest-rate 8]`
+  - `--token-cache-dir`가 없으면 거부한다. 앱 키당 토큰은 하나다.
+  - 하루 1회, KR 장 마감 뒤에 돈다. 18:40 Python 작업(약 14/s)과 겹치지 않게 한다. 8/s로 2,854호출이면 약 6분이다.
+  - 호출량은 아직 재지 않았다. 키 1회성 실행(--dry-run, 몇 종목 표본)으로 먼저 잰다.
+- **미리보기 = d61c65d72**: 5a d216ae612(ECOS 10년물, Python), af 3e3441ada(메모리 #1·#2), 02 b89f16848(credit_balance.v1, KNOWN 47 / NO_ROW_RULES 36). 배열 688 불일치 0.
