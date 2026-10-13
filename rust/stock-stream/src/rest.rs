@@ -598,7 +598,7 @@ fn backoff(attempt: u32) -> Duration {
 }
 
 /// `k=v&…` with every byte outside `[A-Za-z0-9-._~]` percent-encoded.
-fn query(params: &[(&str, &str)]) -> String {
+pub(crate) fn query(params: &[(&str, &str)]) -> String {
     fn encode(text: &str, out: &mut String) {
         for byte in text.bytes() {
             if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {

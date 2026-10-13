@@ -1,0 +1,155 @@
+//! Test seams of the desk axes: recorded public answers and a scripted KIS client, so every axis
+//! is checked against the Python axis' output on the same recorded bodies (no network).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use stock_stream::error::StreamError;
+use stock_stream::public_http::PublicHttpError;
+use stock_stream::rest::RestStats;
+use stock_stream::tape::QuoteApi;
+
+use super::{DeskContext, PublicJson};
+
+/// Recorded public answers by URL (the query ignored): a body, or the failure's exception name.
+#[derive(Clone, Debug, Default)]
+pub struct FakeHttp {
+    /// URL → answer.
+    pub answers: BTreeMap<String, Result<Value, &'static str>>,
+    /// URL → POST body → answer (Hyperliquid's info endpoint is one URL).
+    pub posts: BTreeMap<(String, String), Result<Value, &'static str>>,
+    /// Every call made, `GET url?query` / `POST url body`.
+    pub calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeHttp {
+    fn answer(
+        found: Option<&Result<Value, &'static str>>,
+        what: &str,
+    ) -> Result<Value, PublicHttpError> {
+        match found {
+            Some(Ok(body)) => Ok(body.clone()),
+            Some(Err(kind)) => Err(PublicHttpError {
+                kind,
+                detail: what.to_owned(),
+            }),
+            None => Err(PublicHttpError {
+                kind: "ConnectError",
+                detail: format!("no recorded answer for {what}"),
+            }),
+        }
+    }
+}
+
+impl PublicJson for FakeHttp {
+    fn get_json(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        _timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<Value, PublicHttpError>> + Send {
+        let query: Vec<String> = params.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push(format!("GET {url}?{}", query.join("&")));
+        }
+        let answer = Self::answer(self.answers.get(url), url);
+        async move { answer }
+    }
+
+    fn post_json(
+        &self,
+        url: &str,
+        body: &Value,
+        _timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<Value, PublicHttpError>> + Send {
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push(format!("POST {url} {body}"));
+        }
+        let answer = Self::answer(
+            self.posts.get(&(url.to_owned(), body.to_string())),
+            &format!("{url} {body}"),
+        );
+        async move { answer }
+    }
+}
+
+/// A KIS client answering recorded bodies by `tr_id` and the params' values joined with `|`
+/// (`"FHPUP02140000|U|0001"`); anything else is a provider refusal.
+#[derive(Clone, Debug, Default)]
+pub struct ScriptedKis {
+    /// key → `rt_cd == "0"` body.
+    pub answers: BTreeMap<String, Value>,
+    /// Every call made, as its key.
+    pub calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl ScriptedKis {
+    /// The key of a call.
+    pub fn key(tr_id: &str, params: &[(&str, &str)]) -> String {
+        let mut key = tr_id.to_owned();
+        for (_, value) in params {
+            key.push('|');
+            key.push_str(value);
+        }
+        key
+    }
+}
+
+impl QuoteApi for ScriptedKis {
+    fn get(
+        &mut self,
+        _path: &str,
+        tr_id: &str,
+        params: &[(&str, &str)],
+    ) -> impl std::future::Future<Output = Result<Value, StreamError>> + Send {
+        let key = Self::key(tr_id, params);
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.push(key.clone());
+        }
+        let answer = self.answers.get(&key).cloned().ok_or(StreamError::Config {
+            field: "scripted_kis",
+            reason: format!("no recorded answer for {key}"),
+        });
+        async move { answer }
+    }
+
+    fn now_ns(&self) -> Result<i64, StreamError> {
+        Ok(0)
+    }
+
+    fn stats(&self) -> RestStats {
+        RestStats::default()
+    }
+}
+
+/// A context over `http` and `kis` at the fixed instant `now` (ISO-8601), its state directory
+/// `state_dir`.
+pub fn context(
+    http: FakeHttp,
+    kis: Result<ScriptedKis, String>,
+    state_dir: PathBuf,
+    now: &str,
+) -> DeskContext<FakeHttp, ScriptedKis> {
+    let at: DateTime<Utc> = super::clock::parse_iso(now).expect("a fixed instant");
+    DeskContext::new(
+        http,
+        kis,
+        state_dir,
+        stock_data::calendar::UsRuleCalendar::nyse("desk-test").ok(),
+        Arc::new(move || at),
+    )
+}
+
+/// `actual` equals `expected` as JSON values; on a difference, both printed.
+pub fn assert_json_eq(actual: &Value, expected: &Value) {
+    assert!(
+        actual == expected,
+        "actual:\n{}\nexpected:\n{}",
+        serde_json::to_string_pretty(actual).unwrap_or_default(),
+        serde_json::to_string_pretty(expected).unwrap_or_default()
+    );
+}

@@ -79,6 +79,7 @@ pub mod live;
 pub mod pending_book;
 pub mod pipeline;
 pub mod placement;
+pub mod public_http;
 pub mod quotes;
 pub mod ranks;
 pub mod sector_index;
