@@ -23,7 +23,9 @@ use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::execution::OrderState;
 use stock_domain::quality::Quality;
 use stock_execution::{OrderEvent, OrderIntent, OrderRecord, PaperVenue, PaperVenueAuthority};
-use stock_host::execution::kis_venue::{KisPaperVenue, UnknownVerdict, kst_date};
+use stock_host::execution::kis_venue::{
+    BALANCE_UNPROVEN, KisPaperVenue, UnknownVerdict, kst_date, unknown_escalate_window,
+};
 use stock_host::execution::{
     BrokerAdapter, BrokerCancelOutcome, BrokerRefusal, BrokerResolution, BrokerSubmitOutcome,
     CrashPoint, VenueDeny,
@@ -1559,6 +1561,335 @@ fn a_working_paper_order_across_a_restart_waits_for_the_brokers_row() {
         "ACCEPTED"
     );
     assert_eq!(io.state().sent.len(), 1);
+}
+
+// ── SB-48 3(b): the broker's balance against execd's book ───────────────────
+
+/// A paper BUY of 10 the broker accepted as `odno` (`ACK`), over `io` healthy
+/// and holding nothing, and the venue that sent it.
+fn accepted_buy(
+    world: &mut World,
+    intent: &str,
+    odno: &str,
+    io: &FakeIo,
+) -> (String, KisPaperVenue) {
+    let id = paper_buy(world, intent, 10);
+    io.healthy(world.now().unix_ns, 50_000_000, 0);
+    io.push_answer(accepted(odno));
+    let mut venue = paper_venue(io, ACCOUNT_KR, Ok(universe("005930")));
+    drive_venue(world, &id, &mut venue);
+    assert_eq!(world.order_state(&id), "ACK");
+    (id, venue)
+}
+
+/// Execd restarted under `intent` — `UNKNOWN_RECOVERY`, its acceptance on
+/// file — and a venue seated from execd's book over the same broker.
+fn reseated(world: &mut World, io: &FakeIo, intent: &str) -> KisPaperVenue {
+    world.restart_execd();
+    world.pump();
+    assert_eq!(world.order_state(intent), "UNKNOWN_RECOVERY");
+    let mut seated = paper_venue(io, ACCOUNT_KR, Ok(universe("005930")));
+    seated.seat(&world.execd().account_book(ACCOUNT_KR, 0).unwrap());
+    seated
+}
+
+/// The broker's daily orders of `date` answered at `at_ns`, listing none —
+/// what paper has been seen to answer (6ed5d3c48).
+fn rowless_daily_orders(io: &FakeIo, date: &str, at_ns: i64) {
+    io.state().cache.daily_ccld = Some(stock_broker_kis::net::service::Stamped {
+        value: daily_ccld(date, Vec::new()),
+        at_ns,
+    });
+}
+
+/// SB-48 3(b) (lead 46 2026-10-13): a restarted paper order whose daily-order
+/// row never comes is read against the broker's balance and execd's book. A
+/// balance from before the question proves nothing; one after it holding what
+/// the book holds says nothing moved unheard — the order is as execd last
+/// knew it, still working (`ACK`), with no row at all — and it is never sent
+/// again.
+#[test]
+fn a_restarted_paper_order_is_named_by_a_balance_that_agrees_with_the_book() {
+    let mut world = World::new();
+    let io = FakeIo::default();
+    let (id, _venue) = accepted_buy(&mut world, "p-balance-agrees", "0000032341", &io);
+    let mut seated = reseated(&mut world, &io, &id);
+    drive_venue(&mut world, &id, &mut seated);
+    assert_eq!(io.state().sent.len(), 1, "never sent again");
+
+    let attempt = world.execd().broker_attempt(&id).unwrap().unwrap();
+    let order = world.execd().execution_order(&id).unwrap().unwrap();
+    let now = world.now();
+    let holding = world
+        .execd()
+        .book_holding(ACCOUNT_KR, "KR:005930", &id, now)
+        .unwrap();
+    assert_eq!(
+        (holding.qty, holding.working.clone(), holding.cancel_open),
+        (Some(0), vec![id.clone()], false)
+    );
+    let at = attempt.attempt_at_ns;
+    assert!(
+        matches!(
+            seated.match_unknown(&attempt, &order, Some(&holding), at + 1),
+            UnknownVerdict::Pending(_)
+        ),
+        "the balance answered before the question"
+    );
+    io.healthy(at + 2, 50_000_000, 0);
+    let UnknownVerdict::Resolved(resolution) =
+        seated.match_unknown(&attempt, &order, Some(&holding), at + 3)
+    else {
+        panic!("the balance names the order");
+    };
+    assert_eq!(resolution.observed, OrderState::Ack);
+    assert_eq!(resolution.cumulative_filled.raw(), 0);
+    assert_eq!(resolution.cancelled, None);
+    assert_eq!(
+        resolution
+            .broker_order_id
+            .as_ref()
+            .map(|named| named.as_str().to_owned()),
+        Some(format!("kis-paper:{}:0000032341", kst_date(at)))
+    );
+    assert!(
+        resolution.evidence.contains("VTTC8434R"),
+        "{}",
+        resolution.evidence
+    );
+    assert!(
+        !io.state().ccld_requests.is_empty(),
+        "the daily orders were asked for"
+    );
+    let now = world.tick();
+    world
+        .execd()
+        .resolve_broker_unknown(&id, &resolution, now)
+        .unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "ACK");
+    assert_eq!(io.state().sent.len(), 1);
+}
+
+/// SB-48 3(b): a balance holding what execd's book does not — shares moved
+/// unheard, at prices the balance does not state — waits like any unanswered
+/// question while no daily-order answer has come; once one comes without the
+/// order's row it is an operator's at once (`BALANCE_UNPROVEN`), long before
+/// the escalation window, never filled from the balance and never sent again.
+#[test]
+fn a_balance_that_contradicts_the_book_is_an_operators_once_the_rows_omit_the_order() {
+    let mut world = World::new();
+    let io = FakeIo::default();
+    let (id, _venue) = accepted_buy(&mut world, "p-balance-differs", "0000032341", &io);
+    let mut seated = reseated(&mut world, &io, &id);
+    let attempt = world.execd().broker_attempt(&id).unwrap().unwrap();
+    let order = world.execd().execution_order(&id).unwrap().unwrap();
+    let now = world.now();
+    let holding = world
+        .execd()
+        .book_holding(ACCOUNT_KR, "KR:005930", &id, now)
+        .unwrap();
+    let at = attempt.attempt_at_ns;
+    assert!(matches!(
+        seated.match_unknown(&attempt, &order, Some(&holding), at + 1),
+        UnknownVerdict::Pending(_)
+    ));
+    // Four shares the book never heard of.
+    io.healthy(at + 2, 50_000_000, 4);
+    assert!(
+        matches!(
+            seated.match_unknown(&attempt, &order, Some(&holding), at + 3),
+            UnknownVerdict::Pending(_)
+        ),
+        "no daily-order answer yet: it waits"
+    );
+    rowless_daily_orders(&io, &kst_date(at), at + 4);
+    let manual_at = at + 5;
+    let UnknownVerdict::ManualIntervention(reason) =
+        seated.match_unknown(&attempt, &order, Some(&holding), manual_at)
+    else {
+        panic!("the rows omit the order and the balance cannot say: an operator's");
+    };
+    assert!(reason.starts_with(BALANCE_UNPROVEN), "{reason}");
+    assert!(reason.contains("holds 4 shares"), "{reason}");
+    assert!(
+        manual_at < at + unknown_escalate_window(Side::Buy, 600_000_000_000),
+        "at once, not after the window"
+    );
+    assert!(
+        seated
+            .manual_intervention()
+            .get(&id)
+            .is_some_and(|listed| listed.starts_with(BALANCE_UNPROVEN)),
+        "{:?}",
+        seated.manual_intervention()
+    );
+    assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
+    assert_eq!(io.state().sent.len(), 1);
+}
+
+/// SB-48 3(b): a cancel sent on the order's own date and never answered — the
+/// balance cannot tell a cancel that landed from one that did not, even when
+/// it holds what the book holds — is an operator's at once when the rows omit
+/// the order, never `CANCELLED` on that ground.
+#[test]
+fn an_unanswered_cancel_on_its_own_date_is_an_operators_however_the_balance_agrees() {
+    let mut world = World::new();
+    let io = FakeIo::default();
+    let (id, _venue) = accepted_buy(&mut world, "p-balance-cancel", "0000032341", &io);
+    assert_eq!(world.cancel(&id, "exit withdraws buy"), vec![id.clone()]);
+    assert_eq!(world.order_state(&id), "PENDING_CANCEL");
+    let mut seated = reseated(&mut world, &io, &id);
+    let attempt = world.execd().broker_attempt(&id).unwrap().unwrap();
+    let order = world.execd().execution_order(&id).unwrap().unwrap();
+    let now = world.now();
+    let holding = world
+        .execd()
+        .book_holding(ACCOUNT_KR, "KR:005930", &id, now)
+        .unwrap();
+    assert_eq!((holding.qty, holding.cancel_open), (Some(0), true));
+    let at = attempt.attempt_at_ns;
+    assert!(matches!(
+        seated.match_unknown(&attempt, &order, Some(&holding), at + 1),
+        UnknownVerdict::Pending(_)
+    ));
+    io.healthy(at + 2, 50_000_000, 0);
+    assert!(
+        matches!(
+            seated.match_unknown(&attempt, &order, Some(&holding), at + 3),
+            UnknownVerdict::Pending(_)
+        ),
+        "no daily-order answer yet: it waits"
+    );
+    rowless_daily_orders(&io, &kst_date(at), at + 4);
+    let manual_at = at + 5;
+    let UnknownVerdict::ManualIntervention(reason) =
+        seated.match_unknown(&attempt, &order, Some(&holding), manual_at)
+    else {
+        panic!("a cancel the balance cannot judge: an operator's");
+    };
+    assert!(reason.starts_with(BALANCE_UNPROVEN), "{reason}");
+    assert!(reason.contains("cancel"), "{reason}");
+    assert!(
+        manual_at < at + unknown_escalate_window(Side::Buy, 600_000_000_000),
+        "at once, not after the window"
+    );
+    assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
+}
+
+/// SB-48 3(b): past the order's trade date a `DAY` order no longer works at
+/// the broker. A balance holding what the book holds — the four shares its
+/// notices filled — says nothing more filled: the remainder expired
+/// (`CANCELLED`, six), the four kept.
+#[test]
+fn past_its_trade_date_a_balance_that_agrees_expires_the_remainder_and_keeps_the_fills() {
+    let mut world = World::new();
+    let io = FakeIo::default();
+    let (id, mut venue) = accepted_buy(&mut world, "p-balance-expired", "0000032341", &io);
+    let heard = world.now().unix_ns;
+    io.push_notice(fill_notice("0000032341", 4, "1000", "090001"), heard);
+    for fill in venue.poll(heard).fills {
+        world.intake(&fill.intent_id, &fill.event_id, fill.event);
+    }
+    assert_eq!(world.order_state(&id), "PARTIAL");
+    let mut seated = reseated(&mut world, &io, &id);
+    let attempt = world.execd().broker_attempt(&id).unwrap().unwrap();
+    let order = world.execd().execution_order(&id).unwrap().unwrap();
+    let now = world.now();
+    let holding = world
+        .execd()
+        .book_holding(ACCOUNT_KR, "KR:005930", &id, now)
+        .unwrap();
+    assert_eq!(holding.qty, Some(4));
+    let at = attempt.attempt_at_ns;
+    assert!(matches!(
+        seated.match_unknown(&attempt, &order, Some(&holding), at + 1),
+        UnknownVerdict::Pending(_)
+    ));
+    // The clock the venue is asked on, not the world's (its lease is short).
+    let end = seated.day_end_ns(&kst_date(at)).expect("the trade date's end");
+    io.healthy(end + 1, 50_000_000, 4);
+    let UnknownVerdict::Resolved(resolution) =
+        seated.match_unknown(&attempt, &order, Some(&holding), end + 2)
+    else {
+        panic!("past the date the balance names the order");
+    };
+    assert_eq!(resolution.observed, OrderState::Cancelled);
+    assert_eq!(resolution.cumulative_filled.raw(), 4);
+    assert_eq!(resolution.cancelled.map(|qty| qty.raw()), Some(6));
+    let now = world.tick();
+    world
+        .execd()
+        .resolve_broker_unknown(&id, &resolution, now)
+        .unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "CANCELLED");
+    let account = world.account(ACCOUNT_KR);
+    assert_eq!(account.deployed, 4 * PRICE);
+    assert_eq!(account.reserved, 0);
+    assert!(account.conserved(), "{account:?}");
+    assert_eq!(io.state().sent.len(), 1);
+}
+
+/// SB-48 3(b): with two orders of the pair working at the broker the balance
+/// cannot say which moved — no evidence, even agreeing with the book and with
+/// the rows omitting the order: it waits as before, nobody's yet.
+#[test]
+fn two_working_orders_of_one_pair_make_the_balance_no_evidence() {
+    let mut world = World::new();
+    let io = FakeIo::default();
+    let (id, mut venue) = accepted_buy(&mut world, "p-balance-two-a", "0000032341", &io);
+    // A second buy of the pair, on truth restated with the first working.
+    let orders = world.mirror();
+    world.reconcile(ACCOUNT_KR, 0, orders);
+    let revision = world.account_revision(ACCOUNT_KR);
+    let other = world
+        .submit_as(
+            plan(
+                "W01",
+                "p-balance-two-b",
+                "lot-2",
+                &kr(),
+                Side::Buy,
+                10,
+                Purpose::Add,
+                revision,
+                0,
+                11,
+            ),
+            ExecutionMode::Paper,
+        )
+        .unwrap();
+    world.pump();
+    io.push_answer(accepted("0000032342"));
+    drive_venue(&mut world, &other, &mut venue);
+    assert_eq!(world.order_state(&other), "ACK");
+
+    let mut seated = reseated(&mut world, &io, &id);
+    let attempt = world.execd().broker_attempt(&id).unwrap().unwrap();
+    let order = world.execd().execution_order(&id).unwrap().unwrap();
+    let now = world.now();
+    let holding = world
+        .execd()
+        .book_holding(ACCOUNT_KR, "KR:005930", &id, now)
+        .unwrap();
+    assert_eq!(holding.working, vec![id.clone(), other.clone()]);
+    let at = attempt.attempt_at_ns;
+    assert!(matches!(
+        seated.match_unknown(&attempt, &order, Some(&holding), at + 1),
+        UnknownVerdict::Pending(_)
+    ));
+    io.healthy(at + 2, 50_000_000, 0);
+    rowless_daily_orders(&io, &kst_date(at), at + 2);
+    assert!(
+        matches!(
+            seated.match_unknown(&attempt, &order, Some(&holding), at + 3),
+            UnknownVerdict::Pending(_)
+        ),
+        "two working orders: the balance is no evidence"
+    );
+    assert!(seated.manual_intervention().is_empty());
+    assert_eq!(io.state().sent.len(), 2);
 }
 
 /// The runner hears a cash figure when it changes, and otherwise at half its

@@ -12,7 +12,7 @@ use stock_domain::error::DomainError;
 use stock_domain::sqlite::{self, WriterConnection, WriterId};
 use stock_host::observability::{
     HEALTH_DIR, LATENCY_WINDOW, Measured, OsProbe, ProcessMemory, ProcessProbe,
-    SAMPLE_RETENTION_NS, SLA_FILE, Sampler, SlaAlerter, store,
+    SAMPLE_RETENTION_NS, SLA_FILE, Sampler, SlaAlerter, paper_manual_intervention, store,
 };
 use stock_host::service::{ClockHealth, ClockSyncStatus, ExternalClock, Snapshot, Time};
 use stock_runtime::alert::{
@@ -1400,5 +1400,73 @@ fn an_unreadable_state_directory_is_no_wal_reading() {
         sample.gauges.wal_bytes,
         Some(0),
         "no WAL file is a real zero"
+    );
+}
+
+/// SB-48 3(b): the paper orders handed to an operator are an alert's
+/// evidence as execd's status file lists them — only while execd's health
+/// document is current, only for a venue that lists one, never from a file of
+/// another schema.
+#[test]
+fn paper_orders_handed_to_an_operator_are_the_alerts_evidence() {
+    let scratch = Scratch::new("paper-manual");
+    let health = scratch.path().join(HEALTH_DIR);
+    std::fs::create_dir_all(&health).expect("health directory");
+    let write_health = |stale: bool| {
+        let document = serde_json::json!({"supervisor": {"health_stale": stale}, "snapshot": {}});
+        std::fs::write(
+            health.join(stock_host::supervisor::health::file_name(ServiceKind::Execd)),
+            document.to_string(),
+        )
+        .expect("health document");
+    };
+    let write_status = |schema: &str, venues: serde_json::Value| {
+        let document = serde_json::json!({
+            "schema": schema, "produced_at_ns": 1, "producer": "stock-execd:1", "venues": venues,
+        });
+        std::fs::write(
+            scratch.path().join(stock_host::shadow_config::PAPER_STATUS_FILE),
+            document.to_string(),
+        )
+        .expect("status file");
+    };
+    let schema = stock_host::shadow_config::PAPER_STATUS_SCHEMA;
+    let one = serde_json::json!([{"account_id": "KR-PAPER-1", "manual_intervention": ["int-a"]}]);
+
+    write_status(schema, one.clone());
+    assert_eq!(
+        paper_manual_intervention(scratch.path()),
+        None,
+        "no health document: no running execd speaks through the file"
+    );
+    write_health(false);
+    assert_eq!(
+        paper_manual_intervention(scratch.path()).as_deref(),
+        Some("paper_manual:KR-PAPER-1=int-a")
+    );
+    write_status(
+        schema,
+        serde_json::json!([
+            {"account_id": "KR-PAPER-1", "manual_intervention": ["int-a", "int-b"]},
+            {"account_id": "US-PAPER-1", "manual_intervention": []},
+        ]),
+    );
+    assert_eq!(
+        paper_manual_intervention(scratch.path()).as_deref(),
+        Some("paper_manual:KR-PAPER-1=int-a,int-b")
+    );
+    write_status(
+        schema,
+        serde_json::json!([{"account_id": "KR-PAPER-1", "manual_intervention": []}]),
+    );
+    assert_eq!(paper_manual_intervention(scratch.path()), None, "none listed");
+    write_status("paper_venue_status.v0", one.clone());
+    assert_eq!(paper_manual_intervention(scratch.path()), None, "another schema");
+    write_status(schema, one);
+    write_health(true);
+    assert_eq!(
+        paper_manual_intervention(scratch.path()),
+        None,
+        "a stale execd's file speaks for no running venue"
     );
 }
