@@ -10092,6 +10092,9 @@ impl Runner {
                         // STR-31 v1.15-b: the latest scan's T4 entry hold.
                         entry_hold: self.entry_holds.contains(&instrument),
                         warn_freeze,
+                        // D-5-BAND-MANAGE: the same daily limits the planner's
+                        // entries carry.
+                        price_band: self.price_band(market, &instrument, now_ns),
                     },
                 );
             }
