@@ -708,10 +708,7 @@ fn ladder_of(
 
 /// One ladder column of `rows`: `pick` of each level, a `NULL` list for a row
 /// without a ladder.
-fn ladder_column<'a>(
-    rows: &[&'a QuoteRow],
-    pick: impl Fn(&LadderLevel) -> Option<i64>,
-) -> ArrayRef {
+fn ladder_column(rows: &[&QuoteRow], pick: impl Fn(&LadderLevel) -> Option<i64>) -> ArrayRef {
     let mut builder = ListBuilder::new(Int64Builder::new());
     for row in rows {
         match &row.ladder {

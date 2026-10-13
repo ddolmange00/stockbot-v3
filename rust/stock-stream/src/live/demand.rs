@@ -337,16 +337,17 @@ impl UiDemandDocumentV2 {
     }
 }
 
+/// What the collector follows from the desk's demand, and the entries refused as malformed,
+/// with why (each document's `live`).
+pub type LiveDemand = (Vec<UiWatch>, Vec<String>);
+
 /// The desk's demand at `now_ns` (module doc): `ui_demand.v2` when the desk server wrote it, else
 /// `ui_demand.v1`; `Ok(None)` when neither is there.
 ///
 /// # Errors
 ///
 /// The OS error of an unreadable file; the document's parse error.
-pub fn read_watches(
-    state_dir: &Path,
-    now_ns: i64,
-) -> Result<Option<(Vec<UiWatch>, Vec<String>)>, StreamError> {
+pub fn read_watches(state_dir: &Path, now_ns: i64) -> Result<Option<LiveDemand>, StreamError> {
     match std::fs::read(ui_demand_v2_path(state_dir)) {
         Ok(bytes) => return UiDemandDocumentV2::parse(&bytes).map(|doc| Some(doc.live(now_ns))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
