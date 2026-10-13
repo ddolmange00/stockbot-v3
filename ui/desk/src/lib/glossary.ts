@@ -1227,6 +1227,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   /** 러너가 결정 링크에 각인하는 수의 이름(composition plan.rs·manage.rs "Tape links") — 사전에 없는 이름은 원 label 그대로 보인다. */
   tapeNumber: {
+    // 5a 섹터 맥락(derive_sector.rs, 기록만 — 가중 0): 결정 링크의 섹터 표지.
+    sector_rows_basis: '섹터 행 기준(지수 · 구성 종목)',
+    sector_trend: '섹터 지수 추세',
+    sector_index: '섹터 지수',
+    sector_index_vs_sma200_pct: '섹터 지수의 200일선 대비(%)',
+    sector_vs_market_pp: '섹터 − 시장 수익률(63세션, %p)',
     qty: '수량',
     limit: '지정가',
     price: '가격',
@@ -1289,6 +1295,25 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   /** 값 없음 표지의 사유(label `<대상>_absent_<사유>` — 러너 plan.rs SUPPORTS_*). */
   tapeReason: {
+    // 5a 섹터 맥락의 부재 원인(`<표지>_missing__<코드>` — 수치는 그 원인의 수: 보유 봉 · 섹터 수 …).
+    SECTOR_UNMAPPED: '종목에 섹터(KR 은 업종 코드)가 없어 섹터 지수를 고르지 못함',
+    SECTOR_BASIS_NOT_DECLARED: '시장의 섹터 지수 표가 지수를 선언하지 않음',
+    SECTOR_BASIS_NOT_APPROVED: '섹터 지수 표가 승인 전',
+    SECTOR_BASIS_UNNAMED: '이 섹터에 대응하는 지수가 표에 없음(미장 Miscellaneous 등)',
+    SECTOR_BASIS_REFUSED: '섹터 지수 창을 읽지 못함(창 거부)',
+    SECTOR_BASIS_SHORT: '섹터 지수 봉 부족(수치 = 보유 봉, 0 = 레인·백필 없음)',
+    SECTOR_BASIS_STALE: '섹터 지수가 낡음',
+    SECTOR_BASIS_D1_MISSING: '섹터 지수 일봉 없음',
+    SECTOR_BASIS_NOT_POSITIVE: '섹터 지수 값이 양수가 아님',
+    SECTOR_TREND_UNDECIDED: '섹터 추세를 정하지 못함(수치 = 창의 봉)',
+    MARKET_BASIS_SHORT: '시장 기준 지수 봉 부족',
+    MARKET_BASIS_STALE: '시장 기준 지수가 낡음',
+    MARKET_BASIS_REFUSED: '시장 기준 지수 창을 읽지 못함(창 거부)',
+    MARKET_BASIS_D1_MISSING: '시장 기준 지수 일봉 없음',
+    SECTOR_RS_TOO_FEW_SECTORS: '섹터 상대강도를 셀 섹터 수 부족(수치 = 섹터 수)',
+    NON_FINITE: '값이 유한하지 않음(계산 불가)',
+    INDEX_D1_MISSING: '지수 일봉 없음',
+    D1_HISTORY_SHORT: '일봉 이력 부족',
     NO_KEY_LEVELS: '일봉 핵심 레벨이 아직 없음',
     UNREADABLE: '현재가 아래 레벨을 읽지 못함',
     NONE_BELOW: '현재가 아래 구조 레벨 없음',
@@ -1296,6 +1321,9 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   /** 원핫 label 의 범주(러너 plan.rs 사이징 regime_<상태> · manage.rs 플레이북 손절 상향 pm_reason_<코드>). */
   tapeCategory: {
+    // 5a 섹터 행 기준(sector_rows_basis_<index|members>) — 섹터 지수 id(sector_index_<id>)는 id 그대로 보인다.
+    INDEX: '섹터 지수',
+    MEMBERS: '구성 종목 합성',
     BULL: '상승',
     SIDEWAYS: '횡보',
     BEAR: '하락',
