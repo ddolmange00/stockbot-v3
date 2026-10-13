@@ -7,9 +7,10 @@
 //! `UNREADABLE`; the day is one partition; and the rows commit as snapshots a restarted writer
 //! continues (a published row is never overwritten).
 //!
-//! The answer lines are of the legacy client's shape (`mksc_shrn_iscd` / `stck_shrn_iscd` keys);
-//! the other value names are replaced by the 2026-10-13 probe's answer once it is read
-//! (`scripts/ops/data_jobs/probe_kr_rank.py`).
+//! The KR answer lines are of the shape the 2026-10-13 probe received
+//! (`scripts/ops/data_jobs/probe_kr_rank.py`): the scripted lines carry each list's whole measured
+//! field set, and `fixtures/probe_kr_rank_20261013.json` keeps the probe's first lines verbatim, of
+//! which every name of [`LIST_FIELDS`] is read.
 
 mod common;
 
@@ -20,8 +21,8 @@ use stock_domain::market::MarketId;
 use stock_stream::config::SessionSpec;
 use stock_stream::error::StreamError;
 use stock_stream::ranks::{
-    BOARDS, RANK_SNAP_DATASET, RankCommitUnit, RankList, RankPoll, RankRow, RankState, RankWriter,
-    parse_rank_answer, rank_commit_units, rank_partition, read_committed_ranks,
+    BOARDS, LIST_FIELDS, RANK_SNAP_DATASET, RankCommitUnit, RankList, RankPoll, RankRow, RankState,
+    RankWriter, parse_rank_answer, rank_commit_units, rank_partition, read_committed_ranks,
 };
 use stock_stream::rest::RestStats;
 use stock_stream::tape::QuoteApi;
@@ -79,31 +80,149 @@ fn kr_session() -> SessionSpec {
     SessionSpec::resolve(MarketId::Kr, "2026-09-28", true, false).expect("session")
 }
 
-/// A volume-rank answer of `codes` (an empty code = a line without one).
+const PROBE: &str = include_str!("fixtures/probe_kr_rank_20261013.json");
+
+/// A volume-rank answer of `codes` (an empty code = a line without one): the probe's first
+/// KOSPI line's fields and values, under each code.
 fn volume_answer(codes: &[&str]) -> Value {
     let lines: Vec<Value> = codes
         .iter()
-        .map(|code| {
+        .enumerate()
+        .map(|(i, code)| {
             json!({
+                "hts_kor_isnm": "금호전기",
                 "mksc_shrn_iscd": code,
-                "hts_kor_isnm": "이름",
-                "stck_prpr": "12340",
-                "prdy_ctrt": "4.51",
-                "acml_vol": "1234567",
-                "acml_tr_pbmn": "15234567890",
+                "data_rank": (i + 1).to_string(),
+                "stck_prpr": "13770",
+                "prdy_vrss_sign": "2",
+                "prdy_vrss": "2700",
+                "prdy_ctrt": "24.39",
+                "acml_vol": "12090993",
+                "prdy_vol": "12690836",
+                "lstn_stcn": "12626599",
+                "avrg_vol": "12090993",
+                "n_befr_clpr_vrss_prpr_rate": "24.39",
+                "vol_inrt": "95.27",
+                "vol_tnrt": "95.76",
+                "nday_vol_tnrt": "95.76",
+                "avrg_tr_pbmn": "148853630265",
+                "tr_pbmn_tnrt": "85.61",
+                "nday_tr_pbmn_tnrt": "85.61",
+                "acml_tr_pbmn": "148853630265",
             })
         })
         .collect();
     json!({"rt_cd": "0", "msg_cd": "MCA00000", "output": lines})
 }
 
-/// A change-rate answer of `codes`.
+/// A change-rate answer of `codes`: the probe's first KOSPI line's fields and values.
 fn fluct_answer(codes: &[&str]) -> Value {
     let lines: Vec<Value> = codes
         .iter()
-        .map(|code| json!({"stck_shrn_iscd": code, "stck_prpr": "5000", "prdy_ctrt": "29.87"}))
+        .enumerate()
+        .map(|(i, code)| {
+            json!({
+                "stck_shrn_iscd": code,
+                "data_rank": (i + 1).to_string(),
+                "hts_kor_isnm": "에이엔피",
+                "stck_prpr": "256",
+                "prdy_vrss": "59",
+                "prdy_vrss_sign": "1",
+                "prdy_ctrt": "29.95",
+                "acml_vol": "2540148",
+                "stck_hgpr": "256",
+                "hgpr_hour": "091430",
+                "acml_hgpr_date": "20261013",
+                "stck_lwpr": "197",
+                "lwpr_hour": "090122",
+                "acml_lwpr_date": "20261013",
+                "lwpr_vrss_prpr_rate": "29.95",
+                "dsgt_date_clpr_vrss_prpr_rate": "29.95",
+                "cnnt_ascn_dynu": "1",
+                "hgpr_vrss_prpr_rate": "0.00",
+                "cnnt_down_dynu": "1",
+                "oprc_vrss_prpr_sign": "2",
+                "oprc_vrss_prpr": "0",
+                "oprc_vrss_prpr_rate": "0.00",
+                "prd_rsfl": "0",
+                "prd_rsfl_rate": "0.00",
+            })
+        })
         .collect();
     json!({"rt_cd": "0", "msg_cd": "MCA00000", "output": lines})
+}
+
+/// Every KR answer the probe kept reads whole: each line a row of its code at its position, each
+/// named field the line's text, each empty slot of [`LIST_FIELDS`] a value the list's answers do
+/// not carry — and every name of [`LIST_FIELDS`] is in the probe's field set of that list.
+#[test]
+fn the_probes_answers_fill_every_named_field() {
+    let probe: Value = serde_json::from_str(PROBE).expect("the fixture parses");
+    let answers = probe["answers"].as_array().expect("answers");
+    let mut lists = Vec::new();
+    for kept in answers {
+        let list = RankList::from_code(kept["list"].as_str().expect("list")).expect("a KR list");
+        let board = kept["board"].as_str().expect("board");
+        let carried: Vec<&str> = kept["fields"]
+            .as_array()
+            .expect("fields")
+            .iter()
+            .map(|name| name.as_str().expect("a name"))
+            .collect();
+        let fields = list.fields();
+        for name in fields.iter().filter(|name| !name.is_empty()) {
+            assert!(
+                carried.contains(name),
+                "{list:?} {board}: {name} not answered"
+            );
+        }
+        let rows = parse_rank_answer(&kept["answer"], list, board, T0).expect("rows");
+        let lines = kept["answer"]["output"].as_array().expect("lines");
+        assert_eq!(rows.len(), lines.len());
+        for (row, line) in rows.iter().zip(lines) {
+            let text = |slot: usize| -> Option<String> {
+                (!fields[slot].is_empty())
+                    .then(|| line[fields[slot]].as_str().expect("text").to_string())
+            };
+            assert_eq!(row.state, RankState::Ok, "{list:?} {board}");
+            assert_eq!(
+                row.rank.to_string(),
+                line["data_rank"].as_str().expect("data_rank")
+            );
+            assert_eq!(
+                (
+                    row.instrument_id.clone(),
+                    row.name.clone(),
+                    row.price.clone(),
+                    row.change_rate.clone(),
+                    row.cum_volume.clone(),
+                    row.cum_turnover.clone(),
+                    row.strength.clone(),
+                ),
+                (
+                    text(0),
+                    text(1),
+                    text(2),
+                    text(3),
+                    text(4),
+                    text(5),
+                    text(6)
+                ),
+                "{list:?} {board} rank {}",
+                row.rank
+            );
+        }
+        lists.push((list, board.to_string()));
+    }
+    let kr = LIST_FIELDS
+        .iter()
+        .filter(|(list, _)| list.market() == MarketId::Kr)
+        .count();
+    assert_eq!(
+        lists.len(),
+        kr * BOARDS.len(),
+        "every KR list on both boards"
+    );
 }
 
 /// One sweep asks each list once per board, in order, with the list's own parameter set; a
@@ -371,7 +490,7 @@ fn rows_commit_as_snapshots_and_a_restarted_writer_continues() {
     for row in &last.rows {
         assert_eq!(
             row.cum_turnover.as_deref(),
-            Some("15234567890"),
+            Some("148853630265"),
             "verbatim through the lake"
         );
     }

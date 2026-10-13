@@ -18,21 +18,28 @@
 //! are the HOT set's); the KIS ranking answers name the movers of the moment, 30 lines a call
 //! (the legacy client's measured ceiling, no continuation — `stockbot/markets/kr/sources/
 //! kis_ranking.py`, last at 174eea55^). A board per call (`FID_INPUT_ISCD` `0001` KOSPI, `1001`
-//! KOSDAQ) gives each market its own 30. Two lists × two boards = 4 calls a minute (the
-//! execution-strength list is off until the probe answers for it: [`RankList::Power`] is asked only
-//! when the configuration names it).
+//! KOSDAQ — the 2026-10-13 probe's first lines are KOSPI names on `0001` and KOSDAQ names on
+//! `1001`) gives each market its own 30. Two lists × two boards = 4 calls a minute. The
+//! execution-strength list answers (`rt_cd=0`, 30 lines a board, 2026-10-13) but leads with thin
+//! names at the strength cap — every first line `999.99` on 2 to 8,467 shares — so
+//! [`RankList::Power`] is asked only when the configuration names it (the deploy's collector lists
+//! do not).
 //!
 //! # What a row says
 //!
 //! One row per line of an answer, `rank` = its position (1 = the first line; the lists are
-//! rank-ordered by definition, no rank field is read). The instrument code is the list's own key
-//! ([`RankList::ticker_key`] — the legacy client measured `mksc_shrn_iscd` for the volume rank and
-//! `stck_shrn_iscd` for the change-rate rank, 2026-07-22); a line without it is still a row,
-//! `UNREADABLE`, so a reader sees the answer was there. Every other value is kept **verbatim**
-//! (trimmed, `None` when absent or blank) under the field names of [`LIST_FIELDS`]: which of them
-//! the answers carry was not measured before the 2026-10-13 probe (`scripts/ops/data_jobs/
-//! probe_kr_rank.py`); a name the answer lacks is a `None`, never a `0`. A failed call writes no
-//! row: the reader judges the lists by the age of the newest snapshot.
+//! rank-ordered by definition — each line's own `data_rank` equalled its position on every line
+//! the 2026-10-13 probe kept, and is not read). The instrument code is the list's own key
+//! ([`RankList::ticker_key`] — `mksc_shrn_iscd` for the volume rank, `stck_shrn_iscd` for the
+//! change-rate and execution-strength ranks); a line without it is still a row, `UNREADABLE`, so
+//! a reader sees the answer was there. Every other value is kept **verbatim** (trimmed, `None`
+//! when absent or blank) under the field names of [`LIST_FIELDS`], the names the KR answers carry
+//! as the 2026-10-13 probe measured them (`scripts/ops/data_jobs/probe_kr_rank.py`, 09:30–09:32
+//! KST: three rounds a minute apart, each list on `0000` / `0001` / `1001`, every answer `rt_cd=0`
+//! with 30 lines and one field set per list, no blank value): only the volume rank carries the
+//! traded value, only the execution-strength rank a strength. A name an answer lacks is a `None`,
+//! never a `0`. A failed call writes no row: the reader judges the lists by the age of the newest
+//! snapshot.
 //!
 //! # Layout
 //!
@@ -88,8 +95,8 @@ pub enum RankList {
     Volume,
     /// `FHPST01700000` change-rate rank (`fluctuation`).
     Fluct,
-    /// `FHPST01680000` execution-strength rank (`volume-power`): never called here before the
-    /// 2026-10-13 probe; its parameters are the KIS sample's.
+    /// `FHPST01680000` execution-strength rank (`volume-power`): the KIS sample's parameters,
+    /// answered `rt_cd=0` by the 2026-10-13 probe (thin names first — module doc).
     Power,
     /// US `HHDFS76290000` up-rate rank (`updown-rate`, `GUBN 1`, `NDAY 0`).
     UsUp,
@@ -98,9 +105,10 @@ pub enum RankList {
 }
 
 /// The value names of a list's answer lines: `(ticker, name, price, change_rate, cum_volume,
-/// cum_turnover, strength)`. The ticker keys were measured (module doc); the others are the KIS
-/// field names of the domestic quote answers and are confirmed by the 2026-10-13 probe — a name an
-/// answer lacks reads `None`.
+/// cum_turnover, strength)`. KR: measured by the 2026-10-13 probe (module doc) — every name here
+/// is in every line of its list's answers, and an empty slot is a value that list does not carry
+/// (`tests/fixtures/probe_kr_rank_20261013.json` keeps the answers' first lines). US: the 2026-10
+/// answers in the features lake. A name an answer lacks reads `None`.
 pub const LIST_FIELDS: [(RankList, [&str; 7]); 5] = [
     (
         RankList::Volume,
@@ -229,7 +237,8 @@ impl RankList {
     }
 
     /// The parameters of one board's call. Volume and change-rate: the sets the legacy client
-    /// received `rt_cd=0` for (case kept — KIS reads them per TR); Power: the KIS sample's.
+    /// received `rt_cd=0` for (case kept — KIS reads them per TR); Power: the KIS sample's. All
+    /// three answered `rt_cd=0` again with these exact sets in the 2026-10-13 probe.
     pub fn params(self, board: &str) -> Vec<(&'static str, String)> {
         let fixed: &[(&'static str, &'static str)] = match self {
             RankList::Volume => &[
