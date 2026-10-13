@@ -34,7 +34,18 @@ export const SETUP_BUCKETS = ['READY', 'WATCH'] as const;
  * 판정을 못 한 관문은 표지가 없고 `eligibility_blank_reason` 이 사유 — 화면이 적격으로 채우지 않는다.
  * 레이크 하한은 러너 관문이 아니라 블록의 `lake_listing`(LISTED · BELOW_LIQUIDITY_FLOOR — 셋업 검색 표에 없는 이유).
  */
-export const SETUP_ELIGIBILITY = ['RUNNER_GATE_EXCLUDED', 'OUTSIDE_RUNNER_UNIVERSE', 'PRICE_BREAK_OR_GAP_IN_WINDOW', 'NOT_CANDIDATE_SHAPED', 'ELIGIBLE'] as const;
+export const SETUP_ELIGIBILITY = [
+  'RUNNER_GATE_EXCLUDED',
+  'OUTSIDE_RUNNER_UNIVERSE',
+  // 02 C1-1(92307786e, chart-setups.2026-10-13.2): 판정 창 단절 한 코드가 원인별 세 코드로 — 마지막 단절 뒤 봉이 60 미만.
+  'PRICE_BREAK_UNADJUSTED',
+  'SESSION_GAP_OVER_20D',
+  'BARS_SHORT_FOR_SETUP',
+  'NOT_CANDIDATE_SHAPED',
+  'ELIGIBLE',
+] as const;
+/** 마지막 봉을 판정하지 못한 원인 종류(`last_unjudged` = `<종류>:<봉>/<필요>`, 02 C1-1). */
+export const SETUP_UNJUDGED_KINDS = ['PRICE_BREAK_UNADJUSTED', 'SESSION_GAP_OVER_20D', 'BARS_SHORT_FOR_SETUP'] as const;
 /** 러너 관문 결과(`runner_gate.status`) — 제외 · 통과 · 이 세션에 관문에 오르지 않음. */
 export const RUNNER_GATE_STATUSES = ['EXCLUDED', 'ADMITTED', 'NOT_JUDGED'] as const;
 export type RunnerGateStatus = (typeof RUNNER_GATE_STATUSES)[number];
@@ -182,6 +193,8 @@ export interface SetupOverlay {
   lookback: number | null;
   items: SetupItem[] | null;
   blank_reason: string | null;
+  /** 마지막 봉을 판정하지 못한 원인(`<종류>:<봉>/<필요>`) — 판정했으면 null, 옛 서버도 null. */
+  last_unjudged: string | null;
   /** 레이크 셋업 스캔이 이 종목을 싣는가(마지막 세션의 하한 — 러너 관문 아님). 옛 서버·판정 불가면 null. */
   lake_listing: string | null;
   lake_listing_blank_reason: string | null;
@@ -308,6 +321,7 @@ export function parseSetupOverlay(value: unknown, path: string): SetupOverlay | 
     lookback: numOrNull(opt(o, 'lookback'), `${path}.lookback`),
     items: items === null || items === undefined ? null : list(items, `${path}.items`, parseSetupItem),
     blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
+    last_unjudged: strOrNull(opt(o, 'last_unjudged'), `${path}.last_unjudged`),
   };
 }
 

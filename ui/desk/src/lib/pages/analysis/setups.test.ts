@@ -8,7 +8,7 @@ import { SETUP_PIVOT_LABELS, parseSetupOverlay } from '../../data/setups';
 import { SETUP_OVERLAY_KR } from '../../fixtures/setups';
 import { term } from '../../glossary';
 import { INDICATORS, legendRows } from './chartLegend';
-import { differs, dimmed, eligibilityText, excludedBy, excludedLabel, faded, focusIn, focused, gateNote, itemKey, runnerLevels, runnerNote, setupDraws, setupLegend, setupName } from './setups';
+import { differs, dimmed, eligibilityText, excludedBy, excludedLabel, faded, focusIn, focused, gateNote, itemKey, runnerLevels, runnerNote, setupDraws, setupLegend, setupName, unjudgedText } from './setups';
 
 const bar = (date: string): Bar => ({ date, open: '270000', high: '271000', low: '269000', close: '270000', volume: 0, turnover: null, quality: 'HEALTHY' });
 const bars = ['2026-08-27', '2026-08-28', '2026-08-31', '2026-09-01', '2026-09-02'].map(bar);
@@ -60,10 +60,15 @@ describe('범례 · 이름', () => {
 
   it('러너 적격 표지 — 첫째(서버 우선순위)를 이름 바로 뒤에, 적격·표지 없음은 말하지 않는다', () => {
     const [a2, , a7] = ov().items!;
-    expect(setupLegend(a7)).toContain('55일 채널 돌파(장중 진입선 돌파) · 판정 창에 가격 단절 또는 20일 넘는 공백');
+    expect(setupLegend(a7)).toContain('55일 채널 돌파(장중 진입선 돌파) · 보정되지 않은 가격 단절 뒤 봉이 60 미만');
     expect(setupLegend(a2)).not.toContain('러너 관문 통과');
     expect(excludedBy(['RUNNER_GATE_EXCLUDED', 'OUTSIDE_RUNNER_UNIVERSE'])).toBe('RUNNER_GATE_EXCLUDED');
-    expect(excludedBy(['OUTSIDE_RUNNER_UNIVERSE', 'PRICE_BREAK_OR_GAP_IN_WINDOW'])).toBe('OUTSIDE_RUNNER_UNIVERSE');
+    expect(excludedBy(['OUTSIDE_RUNNER_UNIVERSE', 'PRICE_BREAK_UNADJUSTED'])).toBe('OUTSIDE_RUNNER_UNIVERSE');
+    // 02 C1-1: 마지막 봉을 판정하지 못한 원인 — 종류의 짧은 말 + 봉/필요, 형식이 다르면 원문.
+    expect(unjudgedText('BARS_SHORT_FOR_SETUP:59/60')).toBe('마지막 봉 판정 못 함 — 이력 봉 부족 59/60봉');
+    expect(unjudgedText('PRICE_BREAK_UNADJUSTED:30/60')).toBe('마지막 봉 판정 못 함 — 가격 단절 뒤 봉 부족 30/60봉');
+    expect(unjudgedText('ODD')).toBe('마지막 봉 판정 못 함 — ODD');
+    expect(unjudgedText(null)).toBeNull();
     expect(excludedBy(['ELIGIBLE'])).toBeNull();
     expect(excludedBy(null)).toBeNull();
     expect(eligibilityText([], '가격 기준 뷰 없음')).toBe('판정 불가 — 가격 기준 뷰 없음');

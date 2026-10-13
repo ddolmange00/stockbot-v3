@@ -124,7 +124,7 @@ export const SETUP_OVERLAY_KR = {
       state_at: '2026-08-20',
       judged_at: '2026-08-14',
       // 그 판정 창에 가격 단절 — 레이크 규칙상 판정하지 않는 창(그리는 것은 그대로).
-      eligibility: ['PRICE_BREAK_OR_GAP_IN_WINDOW'],
+      eligibility: ['PRICE_BREAK_UNADJUSTED'],
       eligibility_blank_reason: null,
       runner_gate: gate({ status: 'NOT_JUDGED', session: '2026-08-14', runner_session: '2026-09-02', strategy: null, observed_at: null, source: null, not_judged: 'NO_SIGNAL' }),
       runner_gate_blank_reason: null,
