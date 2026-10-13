@@ -1372,10 +1372,12 @@ struct TruthHold {
     draft: EntryIntentDraft,
     /// The decision instant of the first refusal held.
     since_ns: i64,
-    /// The candidate record's revision when held: a record that moved since
-    /// is another trigger.
-    revision: u32,
 }
+
+/// Why a held trigger went back to `WATCH` without a refusal row of its own
+/// ([`Runner::hold_for_truth`], [`Runner::end_unjudged_holds`]): the planner
+/// skipped it as no longer that trigger, or no Shadow batch judged it.
+pub const TRUTH_HOLD_ENDED: &str = "TRUTH_HOLD_ENDED";
 
 /// What one tick did.
 #[derive(Clone, Debug)]
@@ -4114,18 +4116,29 @@ impl Runner {
     /// states a triggered candidate `PENDING_ENTRY`, which execd answers first
     /// (`ReconcileTier::Entry`), so the truth the next judgement reads was
     /// made for it. Past [`TRUTH_HOLD_NS`] since the first hold the refusal
-    /// stands as it always did — row and release. Every other outcome of a
-    /// held draft ends its hold.
+    /// stands as it always did — row and release.
+    ///
+    /// Every hold ends in exactly one of: a plan, a row and its release, or a
+    /// release by name — a held draft the planner skipped (its record moved, the
+    /// draft expired) goes back to `WATCH` as [`TRUTH_HOLD_ENDED`], and one no
+    /// Shadow batch judged at a deciding tick as well
+    /// ([`Runner::end_unjudged_holds`]). Returns the candidates of `drafts`
+    /// this batch judged that were or are held.
     fn hold_for_truth(
         &mut self,
         batch: &mut PlanBatch,
         drafts: &[EntryIntentDraft],
-        now_ns: i64,
+        at: Pit4,
         report: &mut TickReport,
-    ) {
+    ) -> BTreeSet<String> {
+        let now_ns = at.decision_at_ns();
+        let before: BTreeSet<String> = drafts
+            .iter()
+            .map(|draft| draft.candidate_id.as_str().to_owned())
+            .filter(|candidate| self.truth_holds.contains_key(candidate))
+            .collect();
         let mut held = BTreeSet::new();
         let holds = &mut self.truth_holds;
-        let registry = self.scan.candidates();
         batch.no_trades.retain(|row| {
             let candidate = row.candidate_id().as_str();
             let stale = row.reasons() == [stock_runtime::no_trade::NoTradeReason::SafetyDeny]
@@ -4147,15 +4160,11 @@ impl Runner {
             if now_ns.saturating_sub(since_ns) >= TRUTH_HOLD_NS {
                 return true;
             }
-            let Some(record) = registry.get(&draft.candidate_id) else {
-                return true;
-            };
             holds.insert(
                 candidate.to_owned(),
                 TruthHold {
                     draft: draft.clone(),
                     since_ns,
-                    revision: record.revision(),
                 },
             );
             held.insert(candidate.to_owned());
@@ -4165,27 +4174,71 @@ impl Runner {
             !matches!(directive, CandidateDirective::ReleaseTrigger { candidate, .. }
                 if held.contains(candidate.as_str()))
         });
+        // A held draft the planner left alone is no longer the trigger it was
+        // held as: nothing else would move it out of TRIGGERED.
+        let skipped: Vec<CandidateId> = batch
+            .skipped
+            .iter()
+            .filter(|skipped| before.contains(skipped.candidate.as_str()))
+            .map(|skipped| skipped.candidate.clone())
+            .collect();
+        for candidate in skipped {
+            if let Err(error) = self.scan.release_trigger(&candidate, TRUTH_HOLD_ENDED, at) {
+                report.refuse("scan.release_trigger", error.code(), &error);
+            }
+        }
         for draft in drafts {
             if !held.contains(draft.candidate_id.as_str()) {
                 self.truth_holds.remove(draft.candidate_id.as_str());
+            }
+        }
+        before.into_iter().chain(held).collect()
+    }
+
+    /// The holds no Shadow batch judged at this deciding tick
+    /// ([`Runner::hold_for_truth`] did not see their draft — the account's
+    /// new risk was not ready, the candidate's entry was refused this
+    /// session, it became a starter's main entry): released by name
+    /// ([`TRUTH_HOLD_ENDED`]) while still `TRIGGERED`, never left waiting.
+    fn end_unjudged_holds(&mut self, judged: &BTreeSet<String>, at: Pit4, report: &mut TickReport) {
+        let unjudged: Vec<TruthHold> = self
+            .truth_holds
+            .iter()
+            .filter(|(candidate, _)| !judged.contains(*candidate))
+            .map(|(_, hold)| hold.clone())
+            .collect();
+        for hold in unjudged {
+            self.truth_holds.remove(hold.draft.candidate_id.as_str());
+            let triggered = self
+                .scan
+                .candidates()
+                .get(&hold.draft.candidate_id)
+                .is_some_and(|record| {
+                    record.is_open() && record.entry() == Some(EntryState::Triggered)
+                });
+            if triggered
+                && let Err(error) =
+                    self.scan
+                        .release_trigger(&hold.draft.candidate_id, TRUTH_HOLD_ENDED, at)
+            {
+                report.refuse("scan.release_trigger", error.code(), &error);
             }
         }
         report.truth_holds = self.truth_holds.len();
     }
 
     /// The held triggers ([`Runner::hold_for_truth`]) whose candidate is still
-    /// the trigger it was held as — open, `TRIGGERED`, the same revision —
-    /// join the tick's drafts unless the scan drafted it again; any other is
-    /// let go.
+    /// `TRIGGERED` and open join the tick's drafts as they were drafted,
+    /// unless the scan drafted it again — the planner judges whether the
+    /// record is still that trigger; a hold whose candidate left `TRIGGERED`
+    /// (closed, released) is let go, nothing left to release.
     fn reinject_truth_holds(&mut self, drafts: &mut Vec<EntryIntentDraft>) {
         let registry = self.scan.candidates();
         self.truth_holds.retain(|_, hold| {
             registry
                 .get(&hold.draft.candidate_id)
                 .is_some_and(|record| {
-                    record.is_open()
-                        && record.entry() == Some(EntryState::Triggered)
-                        && record.revision() == hold.revision
+                    record.is_open() && record.entry() == Some(EntryState::Triggered)
                 })
         });
         for hold in self.truth_holds.values() {
@@ -8947,6 +9000,8 @@ impl Runner {
                 report.refuse("scan.release_trigger", error.code(), &error);
             }
         }
+        // The held triggers a Shadow batch judged this tick (`hold_for_truth`).
+        let mut judged_holds: BTreeSet<String> = BTreeSet::new();
         for read in reads {
             let account = read.key.account_id().to_owned();
             let market = read.key.market();
@@ -9106,7 +9161,7 @@ impl Runner {
                 continue;
             }
             let mut batch = batch;
-            self.hold_for_truth(&mut batch, &mine, now_ns, report);
+            judged_holds.extend(self.hold_for_truth(&mut batch, &mine, at, report));
             report.skipped.extend(batch.skipped);
             gathered.no_trades.extend(batch.no_trades);
             let planned: BTreeSet<String> = batch
@@ -9222,6 +9277,7 @@ impl Runner {
                 report,
             )?;
         }
+        self.end_unjudged_holds(&judged_holds, at, report);
         Ok(())
     }
 
