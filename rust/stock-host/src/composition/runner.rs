@@ -6778,7 +6778,7 @@ impl Runner {
         market: MarketId,
         instrument: &str,
         now_ns: i64,
-    ) -> Result<PriceBand, &'static str> {
+    ) -> std::result::Result<PriceBand, &'static str> {
         if market != MarketId::Kr {
             return Err(super::plan::NO_FIXED_LIMIT);
         }
