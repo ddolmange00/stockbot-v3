@@ -842,7 +842,15 @@ fn runner_verdict(fact: Option<&NormalizedFact>) -> Lake {
         return Lake::Missing;
     };
     match fact.flags.get(derived::SETUPS_JUDGED) {
-        Some(true) => Lake::Judged(fact.values.clone(), fact.flags.clone()),
+        // The WATCH list is the runner's own (no lake row states it).
+        Some(true) => Lake::Judged(
+            fact.values
+                .iter()
+                .filter(|(key, _)| !key.starts_with(derived::SETUP_WATCH_PREFIX))
+                .map(|(key, value)| (key.clone(), *value))
+                .collect(),
+            fact.flags.clone(),
+        ),
         Some(false) => match fact.codes[derived::SETUPS_UNJUDGED].as_str() {
             derived::REGULAR_VOLUME_UNKNOWN => Lake::VolumeUnknown,
             code => match code.split_once(':').map(|(kind, _)| kind) {

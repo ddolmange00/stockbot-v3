@@ -349,6 +349,7 @@ impl World {
             capability("THESIS.INVALIDATION", "LAKE_D1", 35_100_000_000_000),
             capability("ACCUMULATION.TRANCHE_DUE", "LAKE_D1", 35_100_000_000_000),
             capability("STRUCTURE.SETUPS", "LAKE_D1", 35_100_000_000_000),
+            capability("STRUCTURE.SETUPS_M15", "KIS_WS", 60 * minute),
         ]
         .into_iter()
         .filter(|block| {
@@ -359,7 +360,9 @@ impl World {
         })
         // The setup packages' capability: stated only when one is deployed.
         .filter(|block| {
-            self.with_setups || !block.starts_with("[capabilities.\"STRUCTURE.SETUPS\"]")
+            self.with_setups
+                || !(block.starts_with("[capabilities.\"STRUCTURE.SETUPS\"]")
+                    || block.starts_with("[capabilities.\"STRUCTURE.SETUPS_M15\"]"))
         })
         .collect::<Vec<_>>()
         .join("\n");
