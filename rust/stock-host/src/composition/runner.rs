@@ -7254,9 +7254,6 @@ impl Runner {
             let Some(market) = self.markets.get(instrument).copied() else {
                 continue;
             };
-            if !self.watch_admitted(instrument) {
-                continue;
-            }
             claims.insert(
                 instrument.clone(),
                 super::hot_set::WatchClaim {
@@ -7272,9 +7269,6 @@ impl Runner {
                 let Some(market) = self.markets.get(instrument).copied() else {
                     continue;
                 };
-                if !self.watch_admitted(instrument) {
-                    continue;
-                }
                 let shaped = self
                     .setup_lines
                     .get(instrument)
@@ -7298,7 +7292,7 @@ impl Runner {
                 );
             }
         }
-        claims.into_values().collect()
+        keep_admitted(claims.into_values().collect(), &self.watch_gate)
     }
 
     /// The §2 verdict of every instrument the watch list would claim (lead 08 2026-10-14;
@@ -7325,94 +7319,56 @@ impl Runner {
                 }
             }
         }
-        self.watch_gate
-            .retain(|instrument, _| wanted.contains_key(instrument));
-        let mut due: Vec<(String, MarketId, &'static str, NaiveDate)> = Vec::new();
-        for (instrument, (market, source)) in wanted {
-            let Some(session) = completed_session(self.composition.boot.calendar(market), at_ns)
-            else {
-                self.watch_gate.remove(&instrument);
-                continue;
-            };
-            if self
-                .watch_gate
-                .get(&instrument)
-                .is_none_or(|held| held.session != session)
-            {
-                due.push((instrument, market, source, session));
-            }
-        }
-        if due.is_empty() {
-            return;
-        }
-        let kr_universe = if due.iter().any(|(_, market, _, _)| *market == MarketId::Kr) {
-            universe_of(
-                &self.sources,
-                &self.markets,
-                self.derivation.as_ref(),
-                MarketId::Kr,
-            )
-        } else {
-            Vec::new()
-        };
-        for (instrument, market, source, session) in due {
-            let calendar = self.composition.boot.calendar(market);
-            let verdict: std::result::Result<(), (&'static str, String)> = match market {
-                MarketId::Kr => {
-                    let inputs = GateInputs {
-                        bars: &self.bars,
-                        refs: self.grades.references(),
-                        lake: &self.lake_inputs,
-                        values: self.grades.daily_values(),
-                        calendar,
-                        universe: &kr_universe,
-                    };
-                    self.universe_gate
-                        .judge(&inputs, &instrument, session, at_ns)
-                        .map(|_| ())
-                }
-                MarketId::Us => {
-                    let reading = us_universe_gate::judge(
-                        &self.bars,
-                        self.grades.references(),
-                        self.grades.daily_values(),
-                        calendar,
-                        &instrument,
-                        session,
-                        at_ns,
-                    );
-                    match us_universe_gate::exclusion_code(reading.verdict) {
-                        None => Ok(()),
-                        Some(code) => Err((code, us_universe_gate::detail(&reading, session))),
+        let composition = &self.composition;
+        let (sources, markets, derivation) =
+            (&self.sources, &self.markets, self.derivation.as_ref());
+        let (bars, grades, lake) = (&self.bars, &self.grades, &self.lake_inputs);
+        let universe_gate = &mut self.universe_gate;
+        // The KR cross-section the floor reads, built once and only when a KR name is judged.
+        let mut kr_universe: Option<Vec<&str>> = None;
+        let refused = watch_gate_pass(
+            &mut self.watch_gate,
+            wanted,
+            |market| completed_session(composition.boot.calendar(market), at_ns),
+            |instrument, market, session| {
+                let calendar = composition.boot.calendar(market);
+                match market {
+                    MarketId::Kr => {
+                        let universe = kr_universe.get_or_insert_with(|| {
+                            universe_of(sources, markets, derivation, MarketId::Kr)
+                        });
+                        let inputs = GateInputs {
+                            bars,
+                            refs: grades.references(),
+                            lake,
+                            values: grades.daily_values(),
+                            calendar,
+                            universe: universe.as_slice(),
+                        };
+                        universe_gate
+                            .judge(&inputs, instrument, session, at_ns)
+                            .map(|_| ())
+                    }
+                    MarketId::Us => {
+                        let reading = us_universe_gate::judge(
+                            bars,
+                            grades.references(),
+                            grades.daily_values(),
+                            calendar,
+                            instrument,
+                            session,
+                            at_ns,
+                        );
+                        match us_universe_gate::exclusion_code(reading.verdict) {
+                            None => Ok(()),
+                            Some(code) => Err((code, us_universe_gate::detail(&reading, session))),
+                        }
                     }
                 }
-            };
-            if let Err((code, detail)) = &verdict {
-                report.watch_excluded.push(UniverseExclusion {
-                    instrument: instrument.clone(),
-                    strategy: source.to_owned(),
-                    session,
-                    code: WATCH_UNIVERSE_EXCLUDED,
-                    detail: format!("{code}:{detail}"),
-                });
-            }
-            self.watch_gate.insert(
-                instrument,
-                WatchGate {
-                    session,
-                    admitted: verdict.is_ok(),
-                },
-            );
-        }
+            },
+        );
+        report.watch_excluded.extend(refused);
         self.floors_set.extend(self.universe_gate.take_computed());
-    }
-
-    /// Whether the §2 gate admitted `instrument` on its latest judged session
-    /// ([`Runner::judge_watch`]); a name not judged yet takes no watch slot.
-    fn watch_admitted(&self, instrument: &str) -> bool {
-        self.watch_gate
-            .get(instrument)
-            .is_some_and(|gate| gate.admitted)
     }
 
     /// What the HOT demand states of `record` beside its tier
@@ -13086,6 +13042,67 @@ struct WatchGate {
     admitted: bool,
 }
 
+/// [`Runner::judge_watch`]'s pass, its inputs injected: each of `wanted` (instrument → market
+/// and claim source) is judged by `judge` on `session_of(market)`, unless `cache` holds a
+/// verdict of that session already; a name no longer wanted leaves `cache`, as does one whose
+/// market places no session now. Returns the refusals judged in this pass — so each instrument
+/// is said once per session ([`TickReport::watch_excluded`]).
+fn watch_gate_pass(
+    cache: &mut BTreeMap<String, WatchGate>,
+    wanted: BTreeMap<String, (MarketId, &'static str)>,
+    session_of: impl Fn(MarketId) -> Option<NaiveDate>,
+    mut judge: impl FnMut(&str, MarketId, NaiveDate) -> std::result::Result<(), (&'static str, String)>,
+) -> Vec<UniverseExclusion> {
+    cache.retain(|instrument, _| wanted.contains_key(instrument));
+    let mut refused = Vec::new();
+    for (instrument, (market, source)) in wanted {
+        let Some(session) = session_of(market) else {
+            cache.remove(&instrument);
+            continue;
+        };
+        if cache
+            .get(&instrument)
+            .is_some_and(|held| held.session == session)
+        {
+            continue;
+        }
+        let verdict = judge(&instrument, market, session);
+        if let Err((code, detail)) = &verdict {
+            refused.push(UniverseExclusion {
+                instrument: instrument.clone(),
+                strategy: source.to_owned(),
+                session,
+                code: WATCH_UNIVERSE_EXCLUDED,
+                detail: format!("{code}:{detail}"),
+            });
+        }
+        cache.insert(
+            instrument,
+            WatchGate {
+                session,
+                admitted: verdict.is_ok(),
+            },
+        );
+    }
+    refused
+}
+
+/// The claims of `claims` whose instrument the §2 gate admitted on its latest judged session
+/// ([`watch_gate_pass`]); a name not judged yet takes no slot.
+fn keep_admitted(
+    claims: Vec<super::hot_set::WatchClaim>,
+    cache: &BTreeMap<String, WatchGate>,
+) -> Vec<super::hot_set::WatchClaim> {
+    claims
+        .into_iter()
+        .filter(|claim| {
+            cache
+                .get(&claim.instrument_id)
+                .is_some_and(|gate| gate.admitted)
+        })
+        .collect()
+}
+
 /// What one tick's drain of common truth produced ([`Runner::drain_truth`]).
 #[derive(Default)]
 struct Drained {
@@ -13713,5 +13730,139 @@ mod universe_refresh {
         );
         assert!(pending_refresh(b"{}", "old").is_err());
         assert!(pending_refresh(b"not json", "old").is_err());
+    }
+}
+
+#[cfg(test)]
+mod watch_list_gate {
+    use std::collections::BTreeMap;
+
+    use chrono::NaiveDate;
+    use stock_domain::market::MarketId;
+
+    use super::super::hot_set::WatchClaim;
+    use super::{WATCH_UNIVERSE_EXCLUDED, WatchGate, keep_admitted, watch_gate_pass};
+
+    fn day(text: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    }
+
+    fn claim(id: &str, market: MarketId, source: &'static str) -> WatchClaim {
+        WatchClaim {
+            market,
+            instrument_id: id.to_owned(),
+            distance_atr_milli: 0,
+            source,
+        }
+    }
+
+    fn wanted() -> BTreeMap<String, (MarketId, &'static str)> {
+        [
+            ("000010", MarketId::Kr, "D1_WATCH"),
+            ("005930", MarketId::Kr, "D1_WATCH"),
+            ("TINY", MarketId::Us, "RANK_SURGE"),
+            ("AAPL", MarketId::Us, "RANK_SURGE"),
+        ]
+        .into_iter()
+        .map(|(id, market, source)| (id.to_owned(), (market, source)))
+        .collect()
+    }
+
+    /// The gates' verdicts: 000010 under the KR liquidity floor, TINY under the US one.
+    fn verdict(id: &str) -> std::result::Result<(), (&'static str, String)> {
+        match id {
+            "000010" => Err(("BELOW_LIQUIDITY", "mean 3억 over 20 < 10억".to_owned())),
+            "TINY" => Err(("BELOW_LIQUIDITY", "ADV20 2000000 < 10000000 USD".to_owned())),
+            _ => Ok(()),
+        }
+    }
+
+    fn admitted(cache: &BTreeMap<String, WatchGate>) -> Vec<String> {
+        let claims = ["000010", "005930", "TINY", "AAPL", "NEW"]
+            .into_iter()
+            .map(|id| claim(id, MarketId::Kr, "D1_WATCH"))
+            .collect();
+        keep_admitted(claims, cache)
+            .into_iter()
+            .map(|claim| claim.instrument_id)
+            .collect()
+    }
+
+    /// lead 08 2026-10-14: a name the §2 gate refuses (KR under the floor, US under its floor)
+    /// takes no watch slot and is said once; an admitted one keeps its claim; one not judged yet
+    /// has none; a new session judges again; a name no longer wanted, or whose market has no
+    /// session, leaves the cache.
+    #[test]
+    fn a_refused_name_takes_no_watch_slot_and_is_said_once_per_session() {
+        let mut cache = BTreeMap::new();
+        assert!(admitted(&cache).is_empty(), "not judged yet: no slot");
+
+        let mut judged = Vec::new();
+        let refused = watch_gate_pass(
+            &mut cache,
+            wanted(),
+            |_| Some(day("2026-10-14")),
+            |id, _, _| {
+                judged.push(id.to_owned());
+                verdict(id)
+            },
+        );
+        assert_eq!(judged.len(), 4);
+        assert_eq!(admitted(&cache), ["005930", "AAPL"]);
+        let said: Vec<(&str, &str, &str)> = refused
+            .iter()
+            .map(|r| (r.instrument.as_str(), r.strategy.as_str(), r.code))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("000010", "D1_WATCH", WATCH_UNIVERSE_EXCLUDED),
+                ("TINY", "RANK_SURGE", WATCH_UNIVERSE_EXCLUDED)
+            ]
+        );
+        assert!(refused[0].detail.starts_with("BELOW_LIQUIDITY:"));
+
+        // The same session again: nothing judged, nothing said.
+        let mut again = 0;
+        let refused = watch_gate_pass(
+            &mut cache,
+            wanted(),
+            |_| Some(day("2026-10-14")),
+            |id, _, _| {
+                again += 1;
+                verdict(id)
+            },
+        );
+        assert_eq!((again, refused.len()), (0, 0));
+        assert_eq!(admitted(&cache), ["005930", "AAPL"]);
+
+        // The next session: judged again; 000010 now over the floor.
+        let mut next = Vec::new();
+        let refused = watch_gate_pass(
+            &mut cache,
+            wanted(),
+            |_| Some(day("2026-10-15")),
+            |id, _, _| {
+                next.push(id.to_owned());
+                if id == "000010" { Ok(()) } else { verdict(id) }
+            },
+        );
+        assert_eq!(next.len(), 4);
+        assert_eq!(admitted(&cache), ["000010", "005930", "AAPL"]);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].instrument, "TINY");
+
+        // No longer wanted, or no session for its market: out of the cache.
+        let mut fewer = wanted();
+        fewer.remove("005930");
+        let refused = watch_gate_pass(
+            &mut cache,
+            fewer,
+            |market| (market == MarketId::Kr).then(|| day("2026-10-15")),
+            |id, _, _| verdict(id),
+        );
+        assert!(refused.is_empty());
+        assert_eq!(admitted(&cache), ["000010"]);
+        assert!(!cache.contains_key("AAPL") && !cache.contains_key("005930"));
     }
 }
