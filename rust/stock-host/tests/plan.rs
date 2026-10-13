@@ -71,6 +71,8 @@ const S03S: &str = "S03S_SWING_PULLBACK_BUY";
 const VERSION: &str = "1.0.0";
 /// S03S as the step o set deploys it (STR-31 v1.15).
 const S03S_VERSION: &str = "1.1.0";
+/// The intraday momentum package (STR-32 PB-MOM): no setup pair, rule `IntradayMomentumV1`.
+const S11: &str = "S11_INTRADAY_MOMENTUM";
 
 /// Compiles, lowers and re-verifies a declared-only fixture the way
 /// activation does.
@@ -98,6 +100,12 @@ static ACC_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
 });
 
 /// S03S as the repository ships it (`strategies/packages`, WP-F).
+static S11_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(include_str!(
+        "../../../strategies/packages/S11_INTRADAY_MOMENTUM/1.0.0/strategy.toml"
+    ))
+});
+
 static S03S_PACKAGE: LazyLock<VerifiedPackage> = LazyLock::new(|| {
     verified(include_str!(
         "../../../strategies/packages/S03S_SWING_PULLBACK_BUY/1.1.0/strategy.toml"
@@ -110,6 +118,7 @@ fn package(strategy: &str) -> &'static VerifiedPackage {
         S04 => LazyLock::force(&S04_PACKAGE),
         ACC => LazyLock::force(&ACC_PACKAGE),
         S03S => LazyLock::force(&S03S_PACKAGE),
+        S11 => LazyLock::force(&S11_PACKAGE),
         other => panic!("no fixture for {other}"),
     }
 }
@@ -4098,6 +4107,46 @@ fn the_grade_orders_setup_and_other_drafts_alike() {
         numbers(capital_of(&batch, &setup, at))["score_grade_c"],
         (1, 0)
     );
+}
+
+/// Lead 46 C2 review 1: a PB-MOM draft (S11, no Family fact — the deployed set has no Family
+/// producer) is priced by its rule's archetype, `BREAKOUT` 300 bp — the cap its trigger fires
+/// under — so E 10,000 rests at 10,300, where an E × 1.02 fire still fills; the Family's
+/// default (100 bp, 10,100) would rest under the market.
+#[test]
+fn a_momentum_draft_is_priced_by_its_rule_cap() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    case.active
+        .members
+        .insert(S11.to_string(), member(S11, None));
+    let id = case.add_id(
+        CandidateId::new(
+            "KRX:005930",
+            S11,
+            "1.0.0",
+            "M1_INTRADAY_MOMENTUM",
+            Horizon::Intraday,
+            1,
+        )
+        .expect("candidate id"),
+        BASE_GEOMETRY,
+    );
+    let facts = case.facts("KRX:005930");
+    facts.family = None;
+    facts.score_inputs = vec![
+        (
+            stock_strategy::playbook::score::CATALYST_TODAY,
+            Ok(Statistic(1.0)),
+        ),
+        (
+            stock_strategy::playbook::score::VWAP_POSITION_SIGMA,
+            Ok(Statistic(1.0)),
+        ),
+    ];
+    let batch = case.ok();
+    assert_eq!(intents(&batch), [entry_intent_id(&id, at)]);
+    assert_eq!(batch.plans[0].intents[0].limit(), Some(price(10_300)));
 }
 
 /// STR-32 §0-3 5: the threshold sits at 0.35 — a score of 0.3125 with ample
