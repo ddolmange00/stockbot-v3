@@ -235,7 +235,9 @@ impl CommandConfig {
             }
             Err(why) => (
                 Vec::new(),
-                Some(format!("시장 계좌를 모름(첫 부팅 설정일 수 있음) — {why}")),
+                Some(format!(
+                    "배포 설정 인자(--shadow-config)가 없어 시장 계좌를 읽지 않음(첫 부팅 설정일 수 있음) — {why}"
+                )),
             ),
         };
         Ok(CommandConfig {
@@ -756,7 +758,10 @@ impl Gate {
             return Ok(());
         };
         let server = self.server.get().copied().ok_or_else(|| {
-            forbidden("서버 주소를 아직 모름 — 접속 프로세스를 확인할 수 없어 거절".to_string())
+            forbidden(
+                "서버 수신 주소가 아직 정해지지 않음(수신 대기 전) — 접속 프로세스를 확인할 수 없어 거절"
+                    .to_string(),
+            )
         })?;
         let sid = self
             .peer
@@ -939,7 +944,7 @@ fn control_value(view: Option<&ControlView>) -> Value {
 }
 
 /// A receipt with no ledger row and no answer this process saw.
-const UNKNOWN_SAYS: &str = "결과 모름 — 원장에 행이 없고 이 표면은 전달 결과를 모름(표면 재기동 뒤일 수 있음 · stock-human 이 아직 돌고 있으면 행이 뒤늦게 생길 수 있음)";
+const UNKNOWN_SAYS: &str = "결과 기록 없음 — 원장에 행이 없고 이 표면은 전달 결과를 받지 못함(표면 재기동 뒤일 수 있음 · stock-human 이 아직 돌고 있으면 행이 뒤늦게 생길 수 있음)";
 
 /// What the desk says of rows the runtime cannot read.
 const UNREADABLE_SAYS: &str = "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단)";
@@ -980,11 +985,14 @@ fn market_word(market: &str) -> &str {
 /// supervisor fault or an unreadable database are exactly when a brake is
 /// needed, and the pipe and the ledger answer whether it was carried out.
 fn runtime_notice(now: &Now) -> Option<String> {
-    let why = now.runtime_reason.as_deref().unwrap_or("사유 미제공");
+    let why = now
+        .runtime_reason
+        .as_deref()
+        .unwrap_or("REASON_NOT_RECORDED: 러너 건강 판정(runner_facts)이 사유를 남기지 않음");
     let health = match now.runtime_alive {
         Some(true) => None,
         Some(false) => Some(format!("표면 판정: 러너 가동 확인 안 됨 — {why}")),
-        None => Some(format!("표면 판정: 러너 가동 여부 모름 — {why}")),
+        None => Some(format!("표면 판정: 러너 가동을 판정하지 못함 — {why}")),
     };
     let lifecycle = now
         .lifecycle
@@ -1017,7 +1025,9 @@ fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Blo
         (_, reason) => {
             return Some(Block::NotAllowed(format!(
                 "러너 DB 를 지금 읽지 못해 현재 revision 을 확인할 수 없음 — 위험을 늘리는 명령은 보내지 않음({})",
-                reason.as_deref().unwrap_or("사유 미제공")
+                reason.as_deref().unwrap_or(
+                    "REASON_NOT_RECORDED: 이 계좌의 제어 행을 읽지 않음 — 표면 설정의 계좌 목록에 없는 계좌"
+                )
             )));
         }
     };
@@ -1026,7 +1036,10 @@ fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Blo
             "{UNREADABLE_SAYS} — 러너가 해제·재개를 거부함: {why}"
         )));
     }
-    let why = now.runtime_reason.as_deref().unwrap_or("사유 미제공");
+    let why = now
+        .runtime_reason
+        .as_deref()
+        .unwrap_or("REASON_NOT_RECORDED: 러너 건강 판정(runner_facts)이 사유를 남기지 않음");
     match now.runtime_alive {
         Some(true) => {}
         Some(false) => {
@@ -1036,7 +1049,7 @@ fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Blo
         }
         None => {
             return Some(Block::NotRunning(format!(
-                "러너 가동 여부 모름 — {why} · 해제·재개는 가동이 확인될 때만"
+                "러너 가동을 판정하지 못함 — {why} · 해제·재개는 가동이 확인될 때만"
             )));
         }
     }
@@ -1072,9 +1085,9 @@ fn supervisor_block(now: &Now) -> Option<Block> {
     match now.supervisor_live {
         Some(true) => None,
         _ => Some(Block::NotRunning(
-            now.supervisor_reason
-                .clone()
-                .unwrap_or_else(|| "감독기 가동 여부 모름".to_string()),
+            now.supervisor_reason.clone().unwrap_or_else(|| {
+                "REASON_NOT_RECORDED: 감독기 판정(read_now)이 사유를 남기지 않음".to_string()
+            }),
         )),
     }
 }
@@ -1915,7 +1928,10 @@ impl Gate {
                     format!(
                         "화면의 revision {} ≠ 지금 {} — 위험을 늘리는 명령은 낡은 화면으로 보내지 않음: 새로 보고 다시",
                         asked.expected_revision,
-                        current.map_or_else(|| "모름".to_string(), |r| r.to_string())
+                        current.map_or_else(
+                            || "없음(이 계좌의 제어 행을 읽지 못함)".to_string(),
+                            |r| r.to_string()
+                        )
                     ),
                 ));
             }
@@ -2115,7 +2131,7 @@ async fn answer_receipt(
         Ok(None) => json_error(
             StatusCode::NOT_FOUND,
             "RECEIPT_UNKNOWN",
-            "결과 모름 — 이 id 는 사유 기록에도 원장에도 없음(표면 재기동 뒤일 수 있음)",
+            "결과 기록 없음 — 이 id 는 사유 기록에도 원장에도 없음(표면 재기동 뒤일 수 있음)",
         ),
         Err(_) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2151,7 +2167,7 @@ async fn post_command(State(state): State<AppState>, request: Request) -> Respon
         None => Err(Refused(
             StatusCode::FORBIDDEN,
             "PEER_REFUSED",
-            "접속 주소를 모름 — 접속 프로세스를 확인할 수 없어 거절".to_string(),
+            "요청에 접속 주소가 실리지 않음 — 접속 프로세스를 확인할 수 없어 거절".to_string(),
         )),
         Some(peer) => tokio::task::spawn_blocking(move || checking.check_peer(peer))
             .await

@@ -111,7 +111,7 @@ const PREVIEW_PASS: &str = "PASS";
 /// The kinds a row may state (module doc).
 pub const KINDS: [&str; 21] = [
     "UNIVERSE_EXCLUDED",
-    // Lead 46 2026-10-13: a KR discovery the §2 gate admitted — code
+    // Lead 46 2026-10-13: a KR or US discovery the §2 gate admitted — code
     // `TURNOVER_MEAN_N`, detail `TURNOVER_MEAN_N:<n>` (the sessions its traded
     // value was the mean of; under 20 = a new listing).
     "UNIVERSE_ADMITTED",

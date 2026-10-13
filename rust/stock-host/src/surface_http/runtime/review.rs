@@ -1031,7 +1031,7 @@ fn nav_history_block(
             "truncated": usize::try_from(total).unwrap_or(usize::MAX) > NAV_CAP,
             "drawdown": nav_drawdown_json("FLOW_ADJUSTED_BOOK_AT_COST", &sessions, book),
             "valuation_drawdown": nav_drawdown_json("FLOW_ADJUSTED_VALUATION_NAV", &sessions, valued),
-            "not_recorded_rule": "세션 마감부터 다음 개장 사이에 러너가 돌지 않은 세션은 점이 없다 — 기록 안 됨이지 장부 모름이 아니다(그 세션의 봉인 장부는 sessions 에 있다)",
+            "not_recorded_rule": "세션 마감부터 다음 개장 사이에 러너가 돌지 않은 세션은 점이 없다 — 기록되지 않은 것이지 장부가 없다는 뜻이 아니다(그 세션의 봉인 장부는 sessions 에 있다)",
             "blank_reason": (!has_points).then(|| format!(
                 "세션 마감 NAV 점 없음 — 러너가 세션 마감부터 다음 개장 사이에 돌 때 기록한다(봉인 세션 {sealed}개의 장부는 sessions 에 있다)"
             )),

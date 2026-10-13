@@ -76,7 +76,8 @@ fn market_word(market: Option<&str>) -> &'static str {
     match market {
         Some("KR") => "국장",
         Some("US") => "미장",
-        _ => "시장 미상",
+        Some(_) => "KR·US 밖 시장 코드",
+        None => "시장 칸 없음(계좌 행 없음)",
     }
 }
 
@@ -129,7 +130,7 @@ impl AccountControl<'_> {
             (true, _) => "",
             (false, "KIS_PAPER") => "(모의투자)",
             (false, "SHADOW") => "(Shadow)",
-            (false, "UNKNOWN") => "(실행 장소 미상)",
+            (false, "UNKNOWN") => "(계좌 행이 없어 실행 장소 판정 안 됨)",
             (false, _) => "(Shadow 아님)",
         };
         format!(
@@ -144,7 +145,7 @@ impl AccountControl<'_> {
         map.insert(
             "market_blank_reason".into(),
             json!(self.market.is_none().then(|| blank::unjudgeable(
-                "계좌 행(execution_accounts) 없음 — 제어 행만 있어 시장을 알 수 없음",
+                "계좌 행(execution_accounts) 없음 — 제어 행만 있어 시장 칸을 채우지 못함",
                 "runtime.sqlite execution_accounts",
                 "행 없음",
             ))),
@@ -501,13 +502,13 @@ impl<'a> Controls<'a> {
             let onset_blank = match (&onset_at, account.view) {
                 (Some(_), _) => Value::Null,
                 (None, ControlView::Unreadable(why)) => blank::error(
-                    "제어 기록 판독 불가 — 경보 시작 시각을 알 수 없음",
+                    "제어 기록 판독 불가 — 경보 시작 시각을 읽지 못함",
                     "runtime.sqlite kill_switch · human_account_control",
                     why,
                     None,
                 ),
                 (None, _) => blank::unjudgeable(
-                    "제어 행에 시각이 없어 경보 시작 시각을 알 수 없음",
+                    "제어 행에 시각이 없어 경보 시작 시각 없음",
                     "runtime.sqlite kill_switch · human_account_control",
                     "시각 없음",
                 ),

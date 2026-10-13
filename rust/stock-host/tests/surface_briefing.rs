@@ -1244,8 +1244,9 @@ fn a_ledger_directory_that_cannot_be_listed_is_not_zero_fills() {
     let us = &built.automation.data["markets"]["US"];
     assert_eq!(us["today_fill_count"], Value::Null);
     assert!(
-        reason(us)
-            .contains("2026-09-23 체결 원장 파티션 없음, 원장 디렉터리 판독 불가 — 체결 수 모름"),
+        reason(us).contains(
+            "2026-09-23 체결 원장 파티션 없음, 원장 디렉터리 판독 불가 — 체결 수를 세지 못함"
+        ),
         "{}",
         reason(us)
     );
@@ -1566,11 +1567,11 @@ fn board_flows_name_the_unit_of_their_cumulative_flows() {
     for (contract, why) in [
         (
             json!("kis_investor_trend.v1"),
-            "필드명은 krw 이나 단위 미상 — 수급 원천 kis_investor_trend.v1 의 단위 문서 없음",
+            "필드명은 krw 이나 단위 확인 안 됨 — 수급 원천 kis_investor_trend.v1 의 단위 문서 없음",
         ),
         (
             Value::Null,
-            "필드명은 krw 이나 단위 미상 — 수급 원천(source_contract) 표기 없음",
+            "필드명은 krw 이나 단위 확인 안 됨 — 수급 원천(source_contract) 표기 없음",
         ),
     ] {
         repo.edit_snapshot(|document| {

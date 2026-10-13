@@ -247,7 +247,7 @@ fn market_view(
             market,
             Some(date),
             Some(&revision),
-            format!("거래소 달력({revision})이 {date} 를 모름(표 범위 밖) — 개장 여부 미상"),
+            format!("거래소 달력({revision}) 표 범위 밖 날짜 {date} — 개장 여부 판정 없음"),
         );
     };
     let state = match calendar.session_state(now_ns) {
@@ -439,7 +439,7 @@ fn next_transition(
         match calendar.is_open_day(date) {
             None => {
                 return Err(format!(
-                    "거래소 달력({revision})이 {date} 를 모름 — 다음 전환 시각 미상"
+                    "거래소 달력({revision})에 {date} 가 없음 — 다음 전환 시각을 정하지 못함"
                 ));
             }
             Some(false) => {}
@@ -459,10 +459,10 @@ fn next_transition(
         }
         date = date
             .checked_add_days(Days::new(1))
-            .ok_or_else(|| "날짜 범위 초과 — 다음 전환 시각 미상".to_string())?;
+            .ok_or_else(|| "날짜 범위 초과 — 다음 전환 시각을 정하지 못함".to_string())?;
     }
     Err(format!(
-        "{NEXT_SEARCH_DAYS}일 안에 거래일 없음 — 다음 전환 시각 미상"
+        "{NEXT_SEARCH_DAYS}일 안에 거래일 없음 — 다음 전환 시각을 정하지 못함"
     ))
 }
 

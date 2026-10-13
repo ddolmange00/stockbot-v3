@@ -162,7 +162,7 @@ pub fn tranche_due(
                     None,
                     None,
                     PlanState::Active,
-                    format!("{monday} 주를 달력이 모름"),
+                    format!("거래일 달력에 {monday} 주의 개장 여부 없음"),
                 );
             }
             Some(true) => index += 1,

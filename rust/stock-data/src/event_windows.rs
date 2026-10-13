@@ -419,10 +419,12 @@ impl UnresolvedReason {
     pub fn message(&self) -> String {
         match self {
             UnresolvedReason::KrCalendarUnknown(date) => {
-                format!("KR_CALENDAR_UNKNOWN: {date} 개장 여부 미상")
+                format!("KR_CALENDAR_UNKNOWN: {date} 개장 여부가 KR 거래일 달력에 없음")
             }
             UnresolvedReason::KrCalendarUnknownRuleWindows(date) => {
-                format!("KR_CALENDAR_UNKNOWN: {date} 개장 여부 미상 — 규칙 창 판정 보류")
+                format!(
+                    "KR_CALENDAR_UNKNOWN: {date} 개장 여부가 KR 거래일 달력에 없음 — 규칙 창 판정 보류"
+                )
             }
             UnresolvedReason::KrCalendarNoOpenDayBefore { day, max_back } => {
                 format!("KR_CALENDAR_NO_OPEN_DAY: {day} 이전 {max_back}일 내 개장일 없음")

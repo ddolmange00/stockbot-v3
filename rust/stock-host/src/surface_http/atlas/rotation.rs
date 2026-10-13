@@ -600,8 +600,8 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
             )
         }
         Parent::Sector(id) => {
-            let t =
-                tax.ok_or_else(|| Refused::NotFound("분류표가 없어 섹터를 모름".to_string()))?;
+            let t = tax
+                .ok_or_else(|| Refused::NotFound("분류표가 없어 섹터를 정하지 못함".to_string()))?;
             let s = t
                 .sectors
                 .iter()

@@ -1,8 +1,9 @@
 //! `STRATEGY.md` §2 US universe — pure, no clock and no I/O (the owner's
 //! decision 2026-10-05, replacing the 135-symbol legacy list): a US instrument
 //! belongs to the universe when its market cap is at least 3억 USD, its
-//! 20-session average traded value is at least 1,000만 USD, and it is a common
-//! stock listed where KIS can address it (NASDAQ · NYSE · AMEX).
+//! average official traded value over the 20 sessions through the as-of
+//! session is at least 1,000만 USD, and it is a common stock listed where KIS
+//! can address it (NASDAQ · NYSE · AMEX).
 //!
 //! One definition, two readers: the monthly producer that writes the universe
 //! file (`stock-host` bin `us-universe`, every candidate's [`UsReading`] in its
@@ -14,19 +15,25 @@
 //!
 //! # The traded value
 //!
-//! The average is over the [`US_ADV_SESSIONS`] sessions ending at the as-of
-//! session — **sessions, not bars**: a session without a bar is not skipped
-//! (skipping it would average the bars around a halt into a larger figure).
-//! Each session's value is the consolidated daily bar's **official** traded
-//! value as [`average_daily_turnover`] reads it off the bar's price grid
-//! (lead decision 2026-10-05, the ADV basis of the §6 participation cap); a
-//! session the source stated without a trade counts 0 — a no-trade
-//! statement, or a bar of no volume and no traded value (the daily collector
-//! writes one for a listed name that did not trade: nothing traded is an
-//! official 0, not a missing figure). A session with a bar of a trade but no
-//! official traded value (`close × volume` would be a proxy), or with neither
-//! a bar nor a no-trade statement, leaves the average **not ready** — never
-//! 0, never a pass.
+//! The window is the [`US_ADV_SESSIONS`] sessions ending at the as-of session
+//! — **sessions, not bars**. Each session's value is the consolidated daily
+//! bar's **official** traded value as [`average_daily_turnover`] reads it off
+//! the bar's price grid (lead decision 2026-10-05, the ADV basis of the §6
+//! participation cap); a session the source stated without a trade counts 0 —
+//! a no-trade statement, or a bar of no volume and no traded value (the daily
+//! collector writes one for a listed name that did not trade: nothing traded
+//! is an official 0, not a missing figure).
+//!
+//! The average is the mean over the sessions of a known official value, `n`
+//! of the window ([`UsReading::known_sessions`]), judged when `n` is at least
+//! [`US_ADV_MIN_SESSIONS`] — the KR gate's rule (owner decision 2026-10-13
+//! 05:0x for both markets; lead 46 — a new listing is often a mover). A
+//! session with a bar of a trade but no official traded value (`close ×
+//! volume` would be a proxy), or with neither a bar nor a no-trade statement,
+//! is not one of the `n` — never 0, never the proxy; fewer than the minimum
+//! leaves the average **not ready** (`TURNOVER_HISTORY_SHORT:<n>`), never a
+//! pass. Rule `us_liquidity_floor.v1` (2026-10-05 … 10-13) needed every one of
+//! the 20 sessions; `v2` is this.
 //!
 //! # The verdict
 //!
@@ -49,8 +56,13 @@ pub const US_MIN_MARKET_CAP_USD: f64 = 300_000_000.0;
 pub const US_MIN_ADV_USD: f64 = 10_000_000.0;
 /// Sessions the average traded value is taken over.
 pub const US_ADV_SESSIONS: usize = 20;
-/// The rule's name, carried by every file and reading made under it.
-pub const US_UNIVERSE_RULE: &str = "us_liquidity_floor.v1";
+/// The fewest sessions of a known official value the average is judged on
+/// (owner decision 2026-10-13 05:0x, the KR gate's minimum): fewer is not
+/// ready.
+pub const US_ADV_MIN_SESSIONS: usize = crate::universe::GATE_TURNOVER_MIN_SESSIONS;
+/// The rule's name, carried by every file and reading made under it (`v2`
+/// since 2026-10-13: the mean over `n ≥ 5` known sessions, module doc).
+pub const US_UNIVERSE_RULE: &str = "us_liquidity_floor.v2";
 /// The KIS overseas exchange codes an instrument must carry (`EXCD`).
 pub const US_KIS_EXCD: [&str; 3] = ["NAS", "NYS", "AMS"];
 
@@ -128,6 +140,14 @@ pub struct UsReading {
     pub market_cap_usd: Option<f64>,
     /// What is not known, when the verdict is [`UsVerdict::NotReady`].
     pub why: Option<String>,
+}
+
+impl UsReading {
+    /// The sessions of a known official value — a bar of a trade with one, and
+    /// a no-trade session (0): the `n` the average is the mean of.
+    pub const fn known_sessions(&self) -> usize {
+        self.traded_sessions - self.unofficial_sessions + self.no_trade_sessions
+    }
 }
 
 /// The `n` sessions ending at `last` (`last` included when it is a session),
@@ -219,11 +239,10 @@ pub fn us_floors(window: &[WindowSession], market_cap_usd: Option<f64>) -> UsRea
             WindowSession::Missing => reading.missing_sessions += 1,
         }
     }
-    let adv_ready = window.len() == US_ADV_SESSIONS
-        && reading.unofficial_sessions == 0
-        && reading.missing_sessions == 0;
+    let known = reading.known_sessions();
+    let adv_ready = window.len() <= US_ADV_SESSIONS && known >= US_ADV_MIN_SESSIONS;
     if adv_ready {
-        let average = total / US_ADV_SESSIONS as f64;
+        let average = total / known as f64;
         reading.adv_usd = average.is_finite().then_some(average);
     }
 
@@ -237,11 +256,12 @@ pub fn us_floors(window: &[WindowSession], market_cap_usd: Option<f64>) -> UsRea
     } else if reading.market_cap_usd.is_none() || reading.adv_usd.is_none() {
         let mut unknown = Vec::new();
         if reading.market_cap_usd.is_none() {
-            unknown.push("시총 미상".to_owned());
+            unknown.push("시총 값 없음".to_owned());
         }
         if reading.adv_usd.is_none() {
             unknown.push(format!(
-                "{US_ADV_SESSIONS}세션 평균 공식 거래대금 미상 — 봉·무체결 표지 없는 세션 {}, \
+                "TURNOVER_HISTORY_SHORT:{known} — {US_ADV_SESSIONS}세션 중 공식 거래대금 \
+                 {known}세션(판정 하한 {US_ADV_MIN_SESSIONS}): 봉·무체결 표지 없는 세션 {}, \
                  공식 거래대금 없는 세션 {}",
                 reading.missing_sessions, reading.unofficial_sessions
             ));

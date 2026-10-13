@@ -546,6 +546,12 @@ pub fn kst_text(micros: i64) -> Option<String> {
     Some(kst(micros)?.format("%Y-%m-%d %H:%M:%S KST").to_string())
 }
 
+/// [`kst_text`], or the stored value itself when it is no instant chrono's calendar holds — a
+/// reason sentence names the value it could not convert, never a blank "time unknown" (SB-62).
+pub fn kst_text_or_raw(micros: i64) -> String {
+    kst_text(micros).unwrap_or_else(|| format!("변환할 수 없는 시각 값 {micros}µs"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

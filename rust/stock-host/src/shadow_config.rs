@@ -3208,7 +3208,7 @@ struct RunnerLine<'a> {
     /// The KRX ranking lists, when their snapshot moved (`ranks.rs`).
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     ranks: &'a [crate::composition::runner::RankReading],
-    /// The KR discoveries the §2 gate admitted, with `TURNOVER_MEAN_N:<n>`.
+    /// The KR and US discoveries the §2 gates admitted, with `TURNOVER_MEAN_N:<n>`.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     universe_admitted: &'a [crate::composition::universe_gate::UniverseExclusion],
     /// The KR sessions' X-1 floors computed this tick (`regular_sessions.rs`).

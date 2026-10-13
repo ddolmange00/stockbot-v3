@@ -54,7 +54,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::envelope::SourceFile;
-use crate::legacy_import::py::{kst_text, parse_iso_vix, py_round, rfc3339_micros, truthy_opt};
+use crate::legacy_import::py::{
+    kst_text, kst_text_or_raw, parse_iso_vix, py_round, rfc3339_micros, truthy_opt,
+};
 use crate::legacy_import::rules::{
     self, Freshness, IndexClose, ProcessQuery, RunnerProcess, Snapshot, text,
 };
@@ -296,10 +298,21 @@ pub fn published_vix_reason(facts: &rules::VixFacts) -> Option<String> {
     if !facts.stale {
         return facts.blank_reason.clone();
     }
-    let observed = parse_iso_vix(facts.as_of.as_ref()).and_then(kst_text);
+    let observed = parse_iso_vix(facts.as_of.as_ref()).map_or_else(
+        || {
+            format!(
+                "시각(as_of {})을 읽지 못한 값",
+                facts
+                    .as_of
+                    .as_ref()
+                    .map_or_else(|| "없음".to_string(), ToString::to_string)
+            )
+        },
+        kst_text_or_raw,
+    );
     Some(format!(
         "관측 {} — {}시간 기준 초과(현재 상태로 읽지 말 것).",
-        observed.unwrap_or_else(|| "시각 미상".to_string()),
+        observed,
         rules::FACTS_STALE_AFTER_HOURS as i64
     ))
 }
@@ -421,14 +434,14 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
             Snapshot::Live(_) => "표면 스냅샷 system 구획에 값이 없다".to_string(),
             Snapshot::Offline | Snapshot::Broken(_) => ctx.freshness_text.clone(),
         };
-        top_reasons.push(format!("{} 미상 — {cause}", unknown.join("·")));
+        top_reasons.push(format!("{} 값 없음 — {cause}", unknown.join("·")));
     }
 
     // The kill switch, the pause and the requests are only this installation's
     // when the export's producer resolved the same state directory.
     let (kill, entry, pending) = match &ctx.state_mismatch {
         Some(reason) => {
-            top_reasons.push(format!("pending_control_requests 미상 — {reason}"));
+            top_reasons.push(format!("pending_control_requests 읽지 않음 — {reason}"));
             (
                 json!({"active": null, "reason": null, "blank_reason": reason}),
                 json!({"paused": null, "reason": null, "since": null, "blank_reason": reason}),
@@ -478,7 +491,7 @@ pub fn safety(ctx: &Context<'_>) -> ModelOutput {
                 Outcome::Loaded(names) => json!(names),
                 Outcome::Missing => json!([]),
                 Outcome::Unreadable(reason) => {
-                    top_reasons.push(format!("pending_control_requests 미상 — {reason}"));
+                    top_reasons.push(format!("pending_control_requests 판독 불가 — {reason}"));
                     Value::Null
                 }
             };
@@ -849,7 +862,7 @@ impl Strip<'_> {
                         if age_sec > rules::LIVE_STALE_AFTER_SEC {
                             stale.push(format!(
                                 "기준시각 {} — 실시간 값 5분 기준 초과",
-                                kst_text(at).unwrap_or_else(|| "미상".to_string())
+                                kst_text_or_raw(at)
                             ));
                         }
                     }
@@ -902,7 +915,10 @@ impl Strip<'_> {
                 // (memo 2026-10-12 §5.3), the producer's full reason after it.
                 let why = text(row.get("suspect_reason"))
                     .filter(|reason| !reason.is_empty())
-                    .unwrap_or_else(|| "등락률 타당성 검증 실패(사유 미상).".to_string());
+                    .unwrap_or_else(|| {
+                        "등락률 타당성 검증 실패 — REASON_NOT_RECORDED: 원천 행의 suspect_reason 이 비어 있음."
+                            .to_string()
+                    });
                 let raw = row.get("change_pct").and_then(Value::as_f64).map_or_else(
                     || "원값 없음".to_string(),
                     |pct| format!("원값 {}", signed_pct(pct)),
@@ -980,7 +996,7 @@ impl Strip<'_> {
             ));
             item.note_missing_moves(
                 "전일대비 절대값 미제공(일봉 캐시 폴백은 종가·등락률만)",
-                "직전 유효 봉 없음 — 등락률 미상",
+                "직전 유효 봉 없음 — 등락률 계산 안 함",
             );
             item.daily(daily.date.as_deref());
             item.reasons

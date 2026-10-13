@@ -66,8 +66,8 @@ use super::display::Display;
 use super::read::{self, InstrumentMap, PaperDecl};
 use super::review::decimal128;
 use super::{
-    Answer, RuntimeRead, at_ns, at_value, gap, join, local_date, market_id, named, named_read,
-    sql_refused,
+    Answer, RuntimeRead, at_ns, at_text, at_value, gap, join, local_date, market_id, named,
+    named_read, sql_refused,
 };
 use crate::execution::kis_venue::{
     CONTEST_SOURCE_ID, ContestUniverse, HANTOO_MTB_2026, load_contest_universe,
@@ -701,8 +701,7 @@ fn venue_read(
                     Some(format!(
                         "execd 가 {} 이후 상태를 다시 쓰지 않음 — 현금 확인 주기({}초)를 넘김, execd 가 멈췄을 수 있음",
                         produced_at_ns
-                            .and_then(at_ns)
-                            .unwrap_or_else(|| "시각 미상".into()),
+                            .map_or_else(|| "상태 파일에 기록 시각 없음".to_string(), at_text),
                         limit / 1_000_000_000
                     )),
                 ),
@@ -889,7 +888,7 @@ fn broker_cash_json(venue: &VenueRead, currency: &str, now_ns: i64) -> (Value, O
     if quality != Some("HEALTHY") {
         reasons.push(format!(
             "브로커 현금 품질 {}{}",
-            quality.unwrap_or("미상"),
+            quality.unwrap_or("칸 없음"),
             cash.get("reason")
                 .and_then(Value::as_str)
                 .map(|r| format!(" — {r}"))
@@ -957,7 +956,7 @@ fn unknown_cell_blank(
 ) -> Value {
     let no_order = || {
         unjudgeable(
-            "이 의도의 주문 행이 orders 에 없음 — 주문 id·종목·방향을 알 수 없음",
+            "이 의도의 주문 행이 orders 에 없음 — 주문 id·종목·방향을 채울 행이 없음",
             "execution.sqlite orders",
             "행 없음",
         )
@@ -1272,7 +1271,7 @@ fn contest_return(
                 "예수금 기준 낡음 — {}",
                 cash.get("blank_reason")
                     .and_then(Value::as_str)
-                    .unwrap_or("브로커 현금 품질 미상")
+                    .unwrap_or("REASON_NOT_RECORDED: 현금 블록에 blank_reason 없음")
             ));
         }
         if valuation.get("status").and_then(Value::as_str) != Some("LIVE") {
@@ -1281,7 +1280,7 @@ fn contest_return(
                 valuation
                     .get("blank_reason")
                     .and_then(Value::as_str)
-                    .unwrap_or("평가 상태 미상")
+                    .unwrap_or("REASON_NOT_RECORDED: 평가 블록에 blank_reason 없음")
             ));
         }
     }
@@ -1451,7 +1450,8 @@ pub fn paper_for(
         ("KIS_PAPER", None, _) => (
             Value::Null,
             Some(
-                "배포 설정에 이 계좌의 paper 선언(contest)이 없음 — 어느 대회인지 모름".to_string(),
+                "배포 설정에 이 계좌의 paper 선언(contest)이 없음 — 대회를 정할 선언이 없음"
+                    .to_string(),
             ),
         ),
         (kind, _, _) => (
@@ -1578,7 +1578,7 @@ fn side_json(
             "reserved": read::decimal(side.account.reserved, side.account.scale),
             "as_of": at_value(journal),
             "as_of_basis": "RUNNER_JOURNAL",
-            "blank_reason": journal.is_none().then_some("러너 틱 기록 없음 — 장부 현금의 기준 시각 미상"),
+            "blank_reason": journal.is_none().then_some("러너 틱 기록 없음 — 장부 현금의 기준 시각을 정할 틱이 없음"),
         },
         "holdings_count": holdings.len(),
         "fills_today": fills_today,
@@ -2082,9 +2082,10 @@ pub fn paper_accounts_for(config: &super::RuntimeConfig, now_us: i64) -> Answer 
             .iter()
             .filter(|file| file.status == "LOADED")
             .map(|file| {
-                file.produced_at_ns
-                    .and_then(at_ns)
-                    .unwrap_or_else(|| "시각 미상".to_string())
+                file.produced_at_ns.map_or_else(
+                    || "상태 파일(paper_account_status.json)에 기록 시각 없음".to_string(),
+                    at_text,
+                )
             })
             .collect();
         (

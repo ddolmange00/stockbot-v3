@@ -1130,7 +1130,9 @@ fn authority_block(reader: &SystemReader, read: &RuntimeRead) -> Value {
         "fence": fence,
         "fence_basis": "ARTIFACT_PRESENT",
         "fence_blank_reason": if unknown && !any {
-            Some("권한 표지 자리를 확인하지 못함 — 전환 여부를 모름")
+            Some(
+                "runtime.sqlite·execution.sqlite 존재 확인 실패(메타데이터 읽기 오류) — 전환 여부를 판정하지 못함",
+            )
         } else {
             Some("환경 변수로 고른 권한은 다른 프로세스의 것이라 보이지 않음 — 파일 표지만 판정")
         },

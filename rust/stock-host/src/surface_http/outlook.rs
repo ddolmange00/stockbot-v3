@@ -1006,7 +1006,8 @@ fn acc_block(core: AccCore<'_>, facts: &mut Facts, files: &mut Vec<SourceFile>) 
             )
         }
         (Some(_), None) => {
-            let why = "달력이 판정일의 이전 거래일을 모름 — 러너도 등급을 내지 않음".to_string();
+            let why =
+                "거래일 달력에 판정일의 이전 거래일이 없음 — 러너도 등급을 내지 않음".to_string();
             (
                 json!({"snapshot": null, "listed": null, "decision_date": date.to_string(),
                        "conditions": conditions(None), "met": null, "unknown": null, "grade": null,
@@ -1631,7 +1632,7 @@ pub fn outlook(
             "마지막 완료 일봉 {last} — 직전 거래일 {expected} 봉이 아직 없음(일봉 적재 지연)"
         )),
         (None, None, _) => Some("lake 에 이 종목의 완료 일봉이 없음".to_string()),
-        (None, _, None) => Some("달력이 직전 거래일을 모름 — 신선도 판정 없음".to_string()),
+        (None, _, None) => Some("거래일 달력에 직전 거래일이 없음 — 신선도 판정 없음".to_string()),
         _ => None,
     };
     out.insert(

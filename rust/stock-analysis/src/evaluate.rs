@@ -418,7 +418,7 @@ fn sector_block(
         return block;
     };
     let Some(sector) = &me.sector else {
-        block.blank_reason = Some("섹터 미상 — 기업 정보에 섹터 없음".to_string());
+        block.blank_reason = Some("섹터 없음 — 기업 정보에 섹터 칸 없음".to_string());
         return block;
     };
     let members = index.groups.get(sector).map_or(&[][..], Vec::as_slice);

@@ -703,7 +703,7 @@ fn s2_5_a_state_directory_mismatch_withholds_the_controls() {
         why.starts_with("경로 불일치 — 생산자 〈C:\\elsewhere\\data\\state〉 ≠ 표면 〈"),
         "{why}"
     );
-    assert!(reason(data).contains("pending_control_requests 미상 — 경로 불일치"));
+    assert!(reason(data).contains("pending_control_requests 읽지 않음 — 경로 불일치"));
 }
 
 /// S2-6: a PID file that cannot be read is unknown, not "not running".
@@ -741,7 +741,7 @@ fn s3_pause_without_auto_release_and_unknown_capability_is_null() {
     assert_eq!(data["entry"]["since"], "2026-09-22T16:00:00.000000Z");
     assert_eq!(data["order_capability"], Value::Null);
     assert_eq!(data["order_capability_reason"], Value::Null);
-    assert!(reason(data).contains("order_capability·order_capability_reason 미상"));
+    assert!(reason(data).contains("order_capability·order_capability_reason 값 없음"));
 }
 
 // ------------------------------------------------------------------ hostile
@@ -755,7 +755,7 @@ fn every_source_missing_is_honest_blank_not_zero() {
     assert_eq!(data["mode"], Value::Null);
     assert_eq!(data["order_capability"], Value::Null);
     assert_eq!(data["order_capability_reason"], Value::Null);
-    assert!(reason(data).contains("mode·env·order_capability·order_capability_reason 미상"));
+    assert!(reason(data).contains("mode·env·order_capability·order_capability_reason 값 없음"));
     assert_eq!(data["kill"]["active"], false);
     assert_eq!(data["entry"]["paused"], false);
     assert_eq!(data["runner"]["alive"], false);

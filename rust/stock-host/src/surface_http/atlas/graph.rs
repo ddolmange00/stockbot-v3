@@ -108,7 +108,7 @@ fn rules() -> Value {
         "color": "상대강도 차(%p) — 종목 vs 섹터(기본) · vs 분야, 고른 창(5·20·60세션), 서버 값 그대로(행은 소수 첫째 자리)",
         "standing": "섹터(이 시장 부분) 안에서 그 창 수익률 큰 순 자리 — 같으면 코드 순, of = 수익률이 있는 구성 종목 수, 백분위 = (of − 자리) ÷ (of − 1) × 100(정수). 값의 순서이지 점수가 아님",
         "mark": format!("marks = row_windows 순서(5·20·60세션) — 1 = 선도(섹터 안 상위 {:.0}%), −1 = 후행(하위 {:.0}%), 0 = 어느 쪽도 아님, 모두 0이면 null. 자르기는 섹터 커널과 같은 max(1, round(of × {MARK_QUANTILE})), 수익률이 있는 구성 종목 {MARK_MIN_RANKED}개 이상일 때만", MARK_QUANTILE * 100.0, MARK_QUANTILE * 100.0),
-        "weight": "share_of_parent_bp = 부모 안 비중(만분율, 정수) — 종목은 분야 안 · 분야는 섹터(이 시장 부분) 안 · 섹터는 시장 안. 분모 = 시총을 아는 구성원 합, 합 10,000 을 맞추는 최대 잔여 반올림(같은 잔여면 앞 순서). 시총 모름 = null(0 아님) + share_blank_reason, 분모에서 뺌 · share_coverage = {known: 시총을 아는 구성원, count: 구성원}. 분야·섹터의 시총 = 시총을 아는 구성 종목 합(모르는 종목은 빠짐 — 그 분야 share_coverage 로 보인다). 현재 시총 원천 기준(과거 시점 아님). w_field_bp = 종목 share_of_parent_bp 의 별칭 · w_sector_bp = 섹터(이 시장 부분) 안 같은 규칙(데스크가 옮겨 갈 때까지 남김)",
+        "weight": "share_of_parent_bp = 부모 안 비중(만분율, 정수) — 종목은 분야 안 · 분야는 섹터(이 시장 부분) 안 · 섹터는 시장 안. 분모 = 시총을 아는 구성원 합, 합 10,000 을 맞추는 최대 잔여 반올림(같은 잔여면 앞 순서). 시총 없음 = null(0 아님) + share_blank_reason, 분모에서 뺌 · share_coverage = {known: 시총을 아는 구성원, count: 구성원}. 분야·섹터의 시총 = 시총을 아는 구성 종목 합(시총 없는 종목은 빠짐 — 그 분야 share_coverage 로 보인다). 현재 시총 원천 기준(과거 시점 아님). w_field_bp = 종목 share_of_parent_bp 의 별칭 · w_sector_bp = 섹터(이 시장 부분) 안 같은 규칙(데스크가 옮겨 갈 때까지 남김)",
         "leaders": super::tree::LEADERS_RULE,
         "position52": "52주 위치 = 1단 분석(analysis_universe.v1) week52_position_pct — 0 = 252세션 최저, 100 = 최고, 그 분석의 종가 기준",
         "why": "why = row_windows 순서(5·20·60세션) 값이 없는 사유의 reasons 번호(없으면 null), 모두 있으면 null",

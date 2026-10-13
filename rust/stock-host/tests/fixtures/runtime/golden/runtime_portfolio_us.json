@@ -144,7 +144,7 @@
         "rule": "closed_lot_aggregates.v1",
         "trough_session": null
       },
-      "not_recorded_rule": "세션 마감부터 다음 개장 사이에 러너가 돌지 않은 세션은 점이 없다 — 기록 안 됨이지 장부 모름이 아니다(그 세션의 봉인 장부는 sessions 에 있다)",
+      "not_recorded_rule": "세션 마감부터 다음 개장 사이에 러너가 돌지 않은 세션은 점이 없다 — 기록되지 않은 것이지 장부가 없다는 뜻이 아니다(그 세션의 봉인 장부는 sessions 에 있다)",
       "points": [],
       "rule": "runtime_nav_point.v1",
       "total_count": 0,

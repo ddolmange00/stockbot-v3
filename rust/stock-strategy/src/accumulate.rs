@@ -713,7 +713,7 @@ fn buyback(
                 match in_period {
                     Verdict::Met => "진행 중",
                     Verdict::NotMet => "종료",
-                    Verdict::Unknown => "모름",
+                    Verdict::Unknown => "종료일 공시 없음",
                 }
             ));
         }

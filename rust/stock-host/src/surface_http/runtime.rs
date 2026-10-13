@@ -50,7 +50,7 @@ use super::briefing::NameIndex;
 use super::envelope::SourceFile;
 use super::models::ModelOutput;
 use crate::legacy_import::SourceStatus;
-use crate::legacy_import::py::{kst_text, rfc3339_micros};
+use crate::legacy_import::py::{kst_text_or_raw, rfc3339_micros};
 use stock_domain::sqlite::{EXECUTION_SCHEMA_VERSION, RUNTIME_SCHEMA_VERSION};
 
 /// `source.kind` of every model in this module.
@@ -120,6 +120,11 @@ const NANOS_PER_MICRO: i64 = 1_000;
 /// ns since the epoch → RFC 3339 UTC.
 fn at_ns(ns: i64) -> Option<String> {
     rfc3339_micros(ns.div_euclid(NANOS_PER_MICRO))
+}
+
+/// [`at_ns`] for a reason sentence: the stored value itself when it is no instant (SB-62).
+fn at_text(ns: i64) -> String {
+    at_ns(ns).unwrap_or_else(|| format!("변환할 수 없는 시각 값 {ns}ns"))
 }
 
 fn at_value(ns: Option<i64>) -> Value {
@@ -2391,8 +2396,7 @@ fn supervisor_fresh(
     if now_ns.saturating_sub(doc.observed_at_ns) > budget_ns {
         return Err(format!(
             "감독기 문서가 {} 이후 갱신되지 않음(기준 {}ms) — 감독기가 멈췄을 수 있음",
-            kst_text(doc.observed_at_ns.div_euclid(NANOS_PER_MICRO))
-                .unwrap_or_else(|| "시각 미상".into()),
+            kst_text_or_raw(doc.observed_at_ns.div_euclid(NANOS_PER_MICRO)),
             doc.health_stale_after_ms
         ));
     }

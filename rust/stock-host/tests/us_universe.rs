@@ -142,20 +142,31 @@ fn a_us_discovery_must_clear_the_floors_or_says_why_not() {
             store.admit(&d1, &fact, at).expect("admitted");
         }
     }
+    // New listings: bars of the last seven sessions, and of the last three.
+    let young: [(&str, usize); 2] = [("NEW7", 7), ("NEW3", 3)];
+    for (ticker, listed) in young {
+        for day in &window[window.len() - listed..] {
+            let fact = gate_bar(calendar.as_ref(), ticker, *day, Some(20_000_000.0));
+            let at = fact.ingested_at_ns;
+            store.admit(&d1, &fact, at).expect("admitted");
+        }
+    }
     let cap = |ticker: &str| if ticker == "SMALL" { 1.0e8 } else { 5.0e9 };
     let refs = ReferenceBook::from_rows(
         traded
             .iter()
-            .map(|(ticker, ..)| {
+            .map(|(ticker, ..)| *ticker)
+            .chain(young.iter().map(|(ticker, _)| *ticker))
+            .map(|ticker| {
                 (
                     MarketId::Us,
-                    (*ticker).to_string(),
+                    ticker.to_string(),
                     ReferenceFact {
                         source: ReferenceSource::NasdaqScreener,
                         as_of: detected,
                         revision: 0,
                         // LATECAP's row is admitted only after the decision.
-                        knowable_ns: if *ticker == "LATECAP" {
+                        knowable_ns: if ticker == "LATECAP" {
                             close + 6 * HOUR
                         } else {
                             close + HOUR
@@ -198,24 +209,52 @@ fn a_us_discovery_must_clear_the_floors_or_says_why_not() {
     let (code, text, _) = decide("THIN");
     assert_eq!(code, Some("BELOW_LIQUIDITY"));
     assert!(text.starts_with("ADV20 8000000 < 10000000 USD"), "{text}");
+    assert!(text.ends_with("· TURNOVER_MEAN_N:20"), "{text}");
 
     // A session the store holds no bar of is not known: the store has no
-    // no-trade statement to count it 0 by.
+    // no-trade statement to count it 0 by, so it is not one of the sessions
+    // the mean is of (owner 2026-10-13 05:0x, KR's rule) — 19 × 20M / 19.
     let (code, text, reading) = decide("HALTED");
-    assert_eq!(code, Some("NOT_READY"), "{text}");
-    assert_eq!((reading.missing_sessions, reading.adv_usd), (1, None));
-    assert!(text.contains("거래대금 미상"), "{text}");
-    // `close × volume` is a proxy, never the rule's figure.
+    assert_eq!(code, None, "{text}");
+    assert_eq!(
+        (
+            reading.missing_sessions,
+            reading.known_sessions(),
+            reading.adv_usd
+        ),
+        (1, 19, Some(20_000_000.0))
+    );
+    // `close × volume` is a proxy, never the rule's figure: not one of them
+    // either (the proxy would be (19 × 20M + 10.1M) / 20).
     let (code, _, reading) = decide("PROXY");
-    assert_eq!(code, Some("NOT_READY"));
-    assert_eq!(reading.unofficial_sessions, 1);
+    assert_eq!(code, None);
+    assert_eq!(
+        (
+            reading.unofficial_sessions,
+            reading.known_sessions(),
+            reading.adv_usd
+        ),
+        (1, 19, Some(20_000_000.0))
+    );
+    // A new listing: judged on its seven sessions; three are too few.
+    let (code, _, reading) = decide("NEW7");
+    assert_eq!(code, None, "{reading:?}");
+    assert_eq!(
+        (reading.known_sessions(), reading.adv_usd),
+        (7, Some(20_000_000.0))
+    );
+    let (code, text, reading) = decide("NEW3");
+    assert_eq!(code, Some("NOT_READY"), "{text}");
+    assert_eq!((reading.known_sessions(), reading.adv_usd), (3, None));
+    assert!(text.starts_with("TURNOVER_HISTORY_SHORT:3 — "), "{text}");
     // A cap admitted after the decision is not known at it.
     let (code, text, reading) = decide("LATECAP");
     assert_eq!(code, Some("NOT_READY"));
     assert_eq!(reading.market_cap_usd, None);
-    assert!(text.starts_with("시총 미상"), "{text}");
+    assert!(text.starts_with("시총 값 없음"), "{text}");
     // So is a bar received after it: at the session's own close nothing of
-    // the detection's day has arrived.
+    // the detection's day has arrived — the mean is of the 19 before it —,
+    // nor the cap of it (knowable an hour after the close).
     let early = judge(
         &store,
         &refs,
@@ -225,8 +264,16 @@ fn a_us_discovery_must_clear_the_floors_or_says_why_not() {
         detected,
         close - 1,
     );
-    assert_eq!(early.verdict, UsVerdict::NotReady);
-    assert_eq!(early.missing_sessions, 1);
+    assert_eq!(
+        (
+            early.verdict,
+            early.missing_sessions,
+            early.known_sessions(),
+            early.adv_usd,
+            early.market_cap_usd
+        ),
+        (UsVerdict::NotReady, 1, 19, Some(20_000_000.0), None)
+    );
 }
 
 /// The day a deployment reads a versions folder on: the session it trades
@@ -597,19 +644,22 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
         [
             ("BELOW_ADV", 2),
             ("BELOW_CAP", 1),
-            ("MEMBER", 3),
+            ("MEMBER", 5),
             ("NOT_COMMON", 0),
-            ("NOT_READY", 3),
+            ("NOT_READY", 1),
             ("UNSUPPORTED_EXCHANGE", 1),
         ]
     );
+    // Only NOCAP: HALTED and PROXY are judged on their 19 sessions of a known
+    // official value (rule v2, the mean over n >= 5).
     assert_eq!(
         (
+            built.not_ready.history_short,
             built.not_ready.session_missing,
             built.not_ready.session_unofficial,
             built.not_ready.cap_unknown
         ),
-        (1, 1, 1)
+        (0, 0, 0, 1)
     );
     assert_eq!(built.sessions.len(), US_ADV_SESSIONS);
 
@@ -622,12 +672,13 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
     assert_eq!(file["valid_from"], s[n - 1].to_string());
     assert_eq!(file["version"], s[n - 1].to_string());
     assert_eq!(file["as_of"], s[n - 2].to_string());
-    assert_eq!(file["rule"], "us_liquidity_floor.v1");
+    assert_eq!(file["rule"], "us_liquidity_floor.v2");
+    assert_eq!(file["window"]["min_known_sessions"], 5);
     assert_eq!(
         file["exchange_source"]["filter_revision"],
         "common_stock_name_markers.v4"
     );
-    let members: Vec<(&str, &str, f64, f64)> = file["members"]
+    let members: Vec<(&str, &str, f64, u64, f64)> = file["members"]
         .as_array()
         .expect("members")
         .iter()
@@ -636,6 +687,7 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
                 member["instrument_id"].as_str().expect("id"),
                 member["kis_excd"].as_str().expect("excd"),
                 member["adv20_usd"].as_f64().expect("adv"),
+                member["adv_sessions"].as_u64().expect("adv sessions"),
                 member["market_cap_usd"].as_f64().expect("cap"),
             )
         })
@@ -643,9 +695,11 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
     assert_eq!(
         members,
         [
-            ("BIG", "NAS", 5.0e7, 5.0e9),
-            ("CBOE", "AMS", 5.0e7, 2.0e10),
-            ("EDGE", "NYS", 1.0e7, 3.0e8)
+            ("BIG", "NAS", 5.0e7, 20, 5.0e9),
+            ("CBOE", "AMS", 5.0e7, 20, 2.0e10),
+            ("EDGE", "NYS", 1.0e7, 20, 3.0e8),
+            ("HALTED", "NAS", 5.0e7, 19, 1.0e9),
+            ("PROXY", "NYS", 5.0e7, 19, 1.0e9)
         ]
     );
 
@@ -685,9 +739,15 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
         )
     );
     // A session neither traded nor stated is not known; neither is a value
-    // the bar does not carry.
-    assert_eq!(rows["HALTED"], ("NOT_READY".to_string(), None, 19, 0, 0, 1));
-    assert_eq!(rows["PROXY"], ("NOT_READY".to_string(), None, 20, 0, 1, 0));
+    // the bar does not carry: not one of the sessions the mean is of.
+    assert_eq!(
+        rows["HALTED"],
+        ("MEMBER".to_string(), Some(5.0e7), 19, 0, 0, 1)
+    );
+    assert_eq!(
+        rows["PROXY"],
+        ("MEMBER".to_string(), Some(5.0e7), 20, 0, 1, 0)
+    );
 
     // Built again: the same version, nothing written.
     let again = build(&world.request(Some(s[n - 2]))).expect("built again");
@@ -962,24 +1022,29 @@ fn a_bar_without_its_official_value_takes_the_one_knowable_beside_it_at_the_deci
         (window[3], 30_000_000, fetched(at - 1), at - 1, 1)
     );
     // One nanosecond before it is knowable, it is not known: never 0, never
-    // the proxy.
+    // the proxy — the mean is of the other 19 (19 × 20M / 19).
     let early = reading(&values, "FILLED", at - 2);
     assert_eq!(
-        (early.verdict, early.adv_usd, early.unofficial_sessions),
-        (UsVerdict::NotReady, None, 1)
+        (
+            early.verdict,
+            early.adv_usd,
+            early.unofficial_sessions,
+            early.known_sessions()
+        ),
+        (UsVerdict::Member, Some(20_000_000.0), 1, 19)
     );
     // Without the book, the same.
     assert_eq!(
-        reading(&DailyValueBook::default(), "FILLED", at).verdict,
-        UsVerdict::NotReady
+        reading(&DailyValueBook::default(), "FILLED", at).adv_usd,
+        Some(20_000_000.0)
     );
     // Fetched before the decision, staged within the grace of it: not read
     // at it — by the live host, which had not read it, nor by a replay.
     let late = reading(&values, "LATE", at);
     assert!(fetched(at - MINUTE + GRACE) < at);
     assert_eq!(
-        (late.verdict, late.unofficial_sessions),
-        (UsVerdict::NotReady, 1)
+        (late.adv_usd, late.unofficial_sessions),
+        (Some(20_000_000.0), 1)
     );
     assert_eq!(
         reading(&values, "LATE", at - MINUTE + GRACE).adv_usd,
@@ -1174,9 +1239,13 @@ fn a_version_takes_the_official_values_knowable_beside_the_bars_at_its_known_at(
     let before = build(&world.request(None)).expect("built");
     assert_eq!(
         (before.counts["MEMBER"], before.counts["NOT_READY"]),
-        (3, 3)
+        (5, 1)
     );
-    assert_eq!(before.not_ready.session_unofficial, 1);
+    // PROXY's session without a value is not one of its 19.
+    assert_eq!(
+        evidence_rows(&before.evidence)["PROXY"],
+        ("MEMBER".to_string(), Some(5.0e7), 20, 0, 1, 0)
+    );
     assert_eq!(before.side_values.partitions, partitions);
     assert_eq!(
         (before.side_values.sessions, before.side_values.candidates),
@@ -1198,8 +1267,7 @@ fn a_version_takes_the_official_values_knowable_beside_the_bars_at_its_known_at(
         ..world.request(None)
     })
     .expect("built");
-    assert_eq!((after.counts["MEMBER"], after.counts["NOT_READY"]), (4, 2));
-    assert_eq!(after.not_ready.session_unofficial, 0);
+    assert_eq!((after.counts["MEMBER"], after.counts["NOT_READY"]), (5, 1));
     assert_eq!(
         (after.side_values.sessions, after.side_values.candidates),
         (1, 1)

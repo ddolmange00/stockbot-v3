@@ -640,7 +640,9 @@ fn scope_label(scope: &str) -> &'static str {
     match scope {
         "CONSOLIDATED" => "연결",
         "SEPARATE" => "별도",
-        _ => "범위 미상",
+        // the source states no consolidation scope (`UNKNOWN`), or a code outside the two
+        "UNKNOWN" => "연결·개별 표기 없음",
+        _ => "연결·별도 밖 범위 코드",
     }
 }
 
@@ -1605,7 +1607,7 @@ pub fn compute_with(inputs: &Inputs<'_>, basis: &MarketBasis) -> Result<Output> 
             };
             if bench.is_empty() {
                 vol_reason = Some(if bench_label.is_empty() {
-                    "보드(KOSPI/KOSDAQ) 미상 — 베타 벤치마크를 고르지 않음".to_string()
+                    "보드(KOSPI/KOSDAQ) 표기 없음 — 베타 벤치마크를 고르지 않음".to_string()
                 } else {
                     format!("{bench_label} 지수 일봉 없음")
                 });

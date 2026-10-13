@@ -1436,7 +1436,7 @@ pub struct TickReport {
     pub lane_faults: Vec<LaneFaultNote>,
     /// Lane faults past common truth's keep bound, counted only.
     pub lane_faults_dropped: usize,
-    /// The KR discoveries the §2 gate admitted this tick, each with the
+    /// The KR and US discoveries the §2 gates admitted this tick, each with the
     /// sessions its traded value was the mean of (`code` `TURNOVER_MEAN_N`,
     /// `detail` `TURNOVER_MEAN_N:<n>`; lead 46 2026-10-13 — a new listing is
     /// judged on fewer than 20; observation `UNIVERSE_ADMITTED`).
@@ -7793,9 +7793,10 @@ impl Runner {
     /// kept only for an instrument at or above the US floors at the
     /// detection's session (`us_universe_gate.rs`: market cap 3억 USD, the
     /// 20-session average official traded value 1,000만 USD — the rule the
-    /// deployment's universe file was built with); one left out is reported
-    /// with why ([`TickReport::universe_excluded`]) and never becomes a
-    /// candidate.
+    /// deployment's universe file was built with, its average over the `n ≥ 5`
+    /// sessions of a known value as KR's); one left out is reported with why
+    /// ([`TickReport::universe_excluded`]) and never becomes a candidate, one
+    /// kept with its `n` ([`TickReport::universe_admitted`]).
     fn gate_us_discoveries(&self, fresh: &mut Injected, at: Pit4, report: &mut TickReport) {
         let us = |markets: &BTreeMap<String, MarketId>, signal: &DiscoverySignal| {
             markets.get(signal.instrument_id().as_str()) == Some(&MarketId::Us)
@@ -7838,7 +7839,17 @@ impl Runner {
                 at_ns,
             );
             match us_universe_gate::exclusion_code(reading.verdict) {
-                None => kept.push((signal, strategy)),
+                None => {
+                    // Judged on the mean of `n` sessions, as KR states it.
+                    report.universe_admitted.push(UniverseExclusion {
+                        instrument,
+                        strategy: strategy.clone(),
+                        session,
+                        code: "TURNOVER_MEAN_N",
+                        detail: format!("TURNOVER_MEAN_N:{}", reading.known_sessions()),
+                    });
+                    kept.push((signal, strategy));
+                }
                 Some(code) => report.universe_excluded.push(UniverseExclusion {
                     instrument,
                     strategy,

@@ -1132,7 +1132,11 @@ fn market_curve(
                         .get("blank_reason")
                         .and_then(Value::as_str)
                         .map_or_else(
-                            || format!("{word} 평가액 없음 — 사유 미제공"),
+                            || {
+                                format!(
+                                    "{word} 평가액 없음 — REASON_NOT_RECORDED: 표본 {date} 의 market_values.{market} 에 nav·blank_reason 둘 다 없음"
+                                )
+                            },
                             str::to_string,
                         )
                 });
@@ -1466,7 +1470,7 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     );
     let orders_reason: Option<String> = match orders_file.status {
         SourceStatus::Missing => {
-            Some("토스 계좌 저장소가 없어 주문 원장을 모름 — 체결·실현 손익을 모름".to_string())
+            Some("토스 계좌 저장소가 없어 주문 원장을 읽지 못함 — 체결·실현 손익 없음".to_string())
         }
         SourceStatus::Unreadable => orders_file.blank_reason.clone(),
         _ => None,
@@ -1717,7 +1721,11 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
             let value = Dec::of(s.get("nav_krw"));
             let reason = value.is_none().then(|| {
                 s.get("blank_reason").and_then(Value::as_str).map_or_else(
-                    || "원화 환산 NAV 없음 — 사유 미제공".to_string(),
+                    || {
+                        format!(
+                            "원화 환산 NAV 없음 — REASON_NOT_RECORDED: 표본 {date} 에 nav_krw·blank_reason 둘 다 없음"
+                        )
+                    },
                     str::to_string,
                 )
             });

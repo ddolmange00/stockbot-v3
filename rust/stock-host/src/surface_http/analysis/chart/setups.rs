@@ -1000,7 +1000,9 @@ pub(crate) fn runner_eligibility(
     match shaped {
         Some(true) => {}
         Some(false) => codes.push(NOT_CANDIDATE_SHAPED.to_owned()),
-        None => reasons.push("후보 모양(READY·도달 범위) 여부를 알 수 없음".to_owned()),
+        None => reasons.push(
+            "REASON_NOT_RECORDED: 항목에 shaped(후보 모양 — READY·도달 범위) 값 없음".to_owned(),
+        ),
     }
     match universe {
         Ok(false) => codes.insert(0, OUTSIDE_RUNNER_UNIVERSE.to_owned()),

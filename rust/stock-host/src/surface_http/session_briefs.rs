@@ -32,7 +32,7 @@ use serde_json::{Map, Value, json};
 use super::envelope::SourceFile;
 use super::filecache::CachedFile;
 use super::models::ModelOutput;
-use crate::legacy_import::py::{fromisoformat_utc, kst_text, rfc3339_micros};
+use crate::legacy_import::py::{fromisoformat_utc, kst_text_or_raw, rfc3339_micros};
 use crate::legacy_import::{Outcome, SourceStatus, parse_json};
 
 /// The store's root, repository-relative.
@@ -512,7 +512,7 @@ fn brief(doc: &Value, market: &str, phase: &str, day: &str, now_us: i64) -> Resu
     let stale_reason = stale.then(|| {
         format!(
             "다음 단계 시작({}) 지남 — 이 브리핑은 그 전 단계 기준",
-            kst_text(valid_until).unwrap_or_else(|| "시각 미상".into())
+            kst_text_or_raw(valid_until)
         )
     });
     Ok(json!({

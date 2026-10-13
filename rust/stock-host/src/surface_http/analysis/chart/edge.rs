@@ -437,7 +437,7 @@ fn own_events(
                         "cuts": view.cuts.len(),
                         "lookahead_risk": view.lookahead_risk,
                         "blank_reason": lineage_error.as_ref().map(|why| format!(
-                            "이관 계보를 읽을 수 없어 봉마다 가격 기준 미상(단절로 봄) — {why}"
+                            "이관 계보를 읽을 수 없어 봉마다 가격 기준을 정하지 못함(단절로 봄) — {why}"
                         )),
                     });
                     (

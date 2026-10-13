@@ -741,7 +741,7 @@ fn document(
                 "sector_rank": n("sector_cap_rank"),
                 "sector_peer_count": n("sector_cap_peers"),
                 "rank_asof": as_of_date,
-                "rank_blank_reason": if n("sector_cap_rank").is_none() { json!("섹터 미상 — 섹터 내 순위 없음") } else { Value::Null },
+                "rank_blank_reason": if n("sector_cap_rank").is_none() { json!("섹터 없음 — 섹터 내 순위 없음") } else { Value::Null },
             })),
             "blank_reasons": blanks,
         })
