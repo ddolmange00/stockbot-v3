@@ -34,6 +34,15 @@ replaced it. The committed ``expected.json`` is the golden the Rust side is chec
 longer changes. To regenerate, check the last runnable revision out into a scratch worktree
 (``git worktree add <dir> d1ce7707``) and run the original there. This file keeps the description of
 what each expected value came from; it imports nothing.
+
+Hand edits since the freeze (each a contract change, not Python output):
+
+* 2026-10-14 (lead 46 approval, ec/02): ``job_facts`` carries the run's ``fetched_at_utc``
+  (``sources/store.json``: ``2026-09-23T02:58:00+00:00``, before the store heartbeat on purpose)
+  and the ``system`` section copies it — ``fetched_at_utc`` in all three cases and, where it is
+  a time, the envelope's ``as_of`` (``full_a``, ``full_b``); ``empty`` has no store rows, so its
+  ``fetched_at_utc`` is ``null`` with ``fetched_at_utc_blank_reason`` (``NOT_READY``: the job has
+  not published its facts — the section is never dated by the heartbeat). Nothing else moved.
 """
 from __future__ import annotations
 

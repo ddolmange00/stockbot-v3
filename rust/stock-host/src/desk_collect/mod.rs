@@ -1,0 +1,293 @@
+//! `stock-surface desk-collect`: the desk's network market axes collected in Rust (lead 46
+//! 2026-10-13 #5, 정민님 22:5x "파이썬 섞여서 메모리 잡아먹는 거 안 나오게 러스트로"). It takes over
+//! step 2 of the Python desk job (`scripts/ops/data_jobs/desk_sections.py`,
+//! `stockbot/surface/desk_sections/build.py` `collect_desk_observations`), which imported the
+//! whole Python stack (103–361 MB a run, measured) every two minutes, 442 runs on 10-13.
+//!
+//! # What one run does
+//!
+//! Every network axis of [`NETWORK_AXES`] whose TTL is due ([`clock::axis_due`], across one-shot
+//! runs through the stored `observation.fetched_at_utc`) is fetched, in the Python job's order,
+//! and published as its `observation` row of `desk_sections.sqlite` ([`store`]). A row whose
+//! content did not change only moves its TTL clock. The payload is the axis' own collected
+//! value, the same JSON value the Python axis (`stockbot/surface/desk_sections/live_axes.py`)
+//! produced — the Rust desk projects it as before (`legacy_import::desk_projection`). An axis
+//! that fails is fail-soft as in Python: its payload says why (`blank_reason`), the run goes on.
+//!
+//! # Status (2026-10-14, unbuilt)
+//!
+//! Ported: `us_futures`, `fx_live` ([`yahoo`]), the store writer ([`store`]), the TTL gate
+//! ([`clock`]) and the CLI ([`cli`]). Not yet ported: `us_realtime`, `kr_index_live`,
+//! `kr_night_live`, `tokenized_markets`, `external_position_consensus` — until they are, the
+//! Python job keeps fetching them and **must not** be switched to `--no-network`; this command is
+//! not scheduled. Handoff: `docs/research/handoff-20261014/02.md`.
+//!
+//! # The split with the Python job
+//!
+//! The Python job keeps step 1 (the market-data axes) and the two observation rows only a Python
+//! process can produce (`job_facts`, `kr_calendar`), run with `--no-network` so it never fetches
+//! these axes. The two writers own disjoint rows of one store; each publish is one
+//! `BEGIN IMMEDIATE` transaction.
+//!
+//! # Sources
+//!
+//! Keyless public JSON ([`PublicJson`]: Yahoo chart, Binance, Bybit, Hyperliquid) and the KIS
+//! quotation TRs through the account-less quote client ([`stock_stream::rest::KisRest`], the app
+//! key's one shared token). Without quote credentials the KIS axes say so, as the Python ones
+//! did when `build_quote_client` refused.
+
+pub mod cli;
+pub mod clock;
+pub mod store;
+#[cfg(test)]
+pub(crate) mod testing;
+pub mod yahoo;
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+use stock_data::calendar::UsRuleCalendar;
+use stock_stream::public_http::{PublicHttp, PublicHttpError};
+use stock_stream::tape::QuoteApi;
+
+use self::clock::{AxisRule, Gate};
+use self::store::{DeskStore, Observation, PublishReceipt};
+
+/// Why a desk collection could not run or publish.
+#[derive(Debug, thiserror::Error)]
+pub enum DeskError {
+    /// The desk section store refused or failed.
+    #[error("desk store: {0}")]
+    Store(String),
+    /// The run was asked something it cannot do.
+    #[error("desk collect: {0}")]
+    Config(String),
+}
+
+/// Keyless public JSON (module doc, "Sources"); [`PublicHttp`] in production, recorded answers
+/// in tests.
+pub trait PublicJson {
+    /// `GET url?params` within `timeout`: a 2xx answer's JSON body.
+    fn get_json(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<Value, PublicHttpError>> + Send;
+    /// `POST url` with the JSON `body` within `timeout`: a 2xx answer's JSON body.
+    fn post_json(
+        &self,
+        url: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<Value, PublicHttpError>> + Send;
+}
+
+impl PublicJson for PublicHttp {
+    fn get_json(
+        &self,
+        url: &str,
+        params: &[(&str, &str)],
+        timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<Value, PublicHttpError>> + Send {
+        PublicHttp::get_json(self, url, params, timeout)
+    }
+
+    fn post_json(
+        &self,
+        url: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> impl std::future::Future<Output = Result<Value, PublicHttpError>> + Send {
+        PublicHttp::post_json(self, url, body, timeout)
+    }
+}
+
+/// The clock the axes stamp their values with (`utc_now()` in Python): the wall clock in
+/// production, a fixed one in tests.
+pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+/// What every axis reads (module doc).
+pub struct DeskContext<H, A> {
+    /// Keyless public JSON.
+    pub http: H,
+    /// The KIS quotation client; `None` without quote credentials ([`DeskContext::kis_missing`]).
+    pub kis: Option<A>,
+    /// Why there is no KIS client, when there is none.
+    pub kis_missing: Option<String>,
+    /// The Python job's state directory (`data/state`): the files some axes read beside the
+    /// network (the KR index history cache, the ownership registry).
+    pub state_dir: PathBuf,
+    /// The NYSE rule calendar the US gate reads; `None` = the weekday rule.
+    pub us_calendar: Option<UsRuleCalendar>,
+    clock: Clock,
+}
+
+impl<H, A> DeskContext<H, A> {
+    /// A context over `http` and `kis` (module doc).
+    pub fn new(
+        http: H,
+        kis: Result<A, String>,
+        state_dir: PathBuf,
+        us_calendar: Option<UsRuleCalendar>,
+        clock: Clock,
+    ) -> DeskContext<H, A> {
+        let (kis, kis_missing) = match kis {
+            Ok(client) => (Some(client), None),
+            Err(why) => (None, Some(why)),
+        };
+        DeskContext {
+            http,
+            kis,
+            kis_missing,
+            state_dir,
+            us_calendar,
+            clock,
+        }
+    }
+
+    /// Now, by the context's clock.
+    pub fn now(&self) -> DateTime<Utc> {
+        (self.clock)()
+    }
+
+    /// Now as the Python axes stamp it (`utc_now_iso()`).
+    pub fn now_iso(&self) -> String {
+        clock::iso_utc(self.now())
+    }
+}
+
+/// The network axes, in the Python job's order (`build.py` `NETWORK_AXES`): name, base TTL and
+/// the session that shortens it.
+pub const NETWORK_AXES: [(&str, AxisRule); 7] = [
+    (
+        "us_futures",
+        AxisRule {
+            base_ttl_secs: yahoo::US_FUTURES_TTL_SECS,
+            gate: Gate::KrOrUs,
+        },
+    ),
+    (
+        "us_realtime",
+        AxisRule {
+            base_ttl_secs: 60.0,
+            gate: Gate::Us,
+        },
+    ),
+    (
+        "kr_index_live",
+        AxisRule {
+            base_ttl_secs: 60.0,
+            gate: Gate::Kr,
+        },
+    ),
+    (
+        "kr_night_live",
+        AxisRule {
+            base_ttl_secs: 90.0,
+            gate: Gate::KrClosed,
+        },
+    ),
+    (
+        "fx_live",
+        AxisRule {
+            base_ttl_secs: yahoo::FX_TTL_SECS,
+            gate: Gate::UtcWeekday,
+        },
+    ),
+    (
+        "tokenized_markets",
+        AxisRule {
+            base_ttl_secs: 300.0,
+            gate: Gate::Always,
+        },
+    ),
+    (
+        "external_position_consensus",
+        AxisRule {
+            base_ttl_secs: 900.0,
+            gate: Gate::Always,
+        },
+    ),
+];
+
+/// What one run collected (`build.py` `DeskCollect`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeskCollect {
+    /// The observations fetched this run, in the job's order.
+    pub observations: Vec<(String, Observation)>,
+    /// The run's cutoff (ISO-8601 UTC): every observation's `fetched_at_utc` and the heartbeat.
+    pub generated_at_utc: String,
+}
+
+/// Fetches the due axes and assembles this run's observations (no file is written here;
+/// `build.py` `collect_desk_observations` without the two rows the Python job keeps).
+///
+/// # Errors
+///
+/// The store cannot be read.
+pub async fn collect_observations<H: PublicJson, A: QuoteApi>(
+    ctx: &mut DeskContext<H, A>,
+    store: &DeskStore,
+) -> Result<DeskCollect, DeskError> {
+    let now = ctx.now();
+    let cutoff = clock::iso_utc(now);
+    let prior = store.read_observations()?;
+    // Which axes are due, judged once at the run's instant.
+    let due: BTreeSet<&str> = NETWORK_AXES
+        .iter()
+        .filter(|(name, rule)| {
+            clock::axis_due(
+                *rule,
+                prior.get(*name).map(|(_, at)| at.as_str()),
+                now,
+                ctx.us_calendar.as_ref(),
+            )
+        })
+        .map(|(name, _)| *name)
+        .collect();
+    let mut observed: Vec<(String, Observation)> = Vec::new();
+    let mut push = |name: &str, payload: Value| {
+        observed.push((
+            name.to_owned(),
+            Observation {
+                payload,
+                fetched_at_utc: cutoff.clone(),
+            },
+        ));
+    };
+    if due.contains("us_futures") {
+        push("us_futures", yahoo::us_futures_live(ctx).await);
+    }
+    if due.contains("fx_live") {
+        push("fx_live", yahoo::fx_live(ctx).await);
+    }
+    Ok(DeskCollect {
+        observations: observed,
+        generated_at_utc: cutoff,
+    })
+}
+
+/// Collects and publishes one run (`build.py` `run_desk_collect`): the publish receipt and the
+/// axes fetched.
+///
+/// # Errors
+///
+/// The store cannot be read or written.
+pub async fn run_desk_collect<H: PublicJson, A: QuoteApi>(
+    ctx: &mut DeskContext<H, A>,
+    store: &DeskStore,
+) -> Result<(PublishReceipt, Vec<String>), DeskError> {
+    let run = collect_observations(ctx, store).await?;
+    let fetched = run
+        .observations
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    let receipt = store.publish(&run.generated_at_utc, &run.observations)?;
+    Ok((receipt, fetched))
+}

@@ -1027,6 +1027,63 @@ def test_completed_index_refresh_gate_uses_request_cursor_not_stale_anchor(
     assert calls == ["20260822", "20260822"]
 
 
+def test_completed_index_refresh_gate_survives_the_one_shot_process(monkeypatch, tmp_path) -> None:
+    """The desk job is one-shot: a later run (an empty in-memory gate) reads the cursor the last
+    completed refresh committed in the state dir and fetches nothing; a new cursor refreshes."""
+    subject = _subject()
+    from zoneinfo import ZoneInfo
+
+    settings = Settings({}, "test")
+    calls: list[str] = []
+    monkeypatch.setattr(subject, "build_shared_quote_client_or_none", lambda _s: None)
+    monkeypatch.setattr(
+        subject,
+        "build_krx_regime_bar_source",
+        lambda *_a, **_k: (lambda cursor: calls.append(cursor)),
+    )
+    monkeypatch.setattr(subject, "_latest_completed_anchor", lambda *_a: "20260820")
+    monkeypatch.setattr(subject, "build_board_context_provider", lambda **_k: object())
+    monkeypatch.setattr(subject, "refresh_market_context_cache_fallback", lambda *_a, **_k: None)
+    kst = ZoneInfo("Asia/Seoul")
+    for moment in (datetime(2026, 8, 21, 18, 31, tzinfo=kst), datetime(2026, 8, 21, 18, 40, tzinfo=kst)):
+        # Each run a fresh process: nothing in memory.
+        subject._context_dates.clear()
+        subject._context_sources.clear()
+        subject._refresh_completed_index_context(settings, tmp_path, moment)
+    assert calls == ["20260822", "20260822"]
+    assert subject._read_context_gate(tmp_path) == "20260822"
+    # Saturday 08-22 is still that cursor; Monday 08-24 moves it: refreshed once more.
+    for moment in (datetime(2026, 8, 22, 20, 0, tzinfo=kst), datetime(2026, 8, 24, 9, 0, tzinfo=kst)):
+        subject._context_dates.clear()
+        subject._context_sources.clear()
+        subject._refresh_completed_index_context(settings, tmp_path, moment)
+    assert calls == ["20260822", "20260822", "20260824", "20260824"]
+
+
+def test_a_failed_completed_index_refresh_commits_no_gate(monkeypatch, tmp_path) -> None:
+    subject = _subject()
+    from zoneinfo import ZoneInfo
+
+    subject._context_dates.clear()
+    subject._context_sources.clear()
+    monkeypatch.setattr(subject, "build_shared_quote_client_or_none", lambda _s: None)
+
+    def _failing(*_a, **_k):
+        def source(_cursor):
+            raise RuntimeError("source down")
+
+        return source
+
+    monkeypatch.setattr(subject, "build_krx_regime_bar_source", _failing)
+    try:
+        subject._refresh_completed_index_context(
+            Settings({}, "test"), tmp_path, datetime(2026, 8, 21, 18, 31, tzinfo=ZoneInfo("Asia/Seoul"))
+        )
+    except RuntimeError:
+        pass
+    assert subject._read_context_gate(tmp_path) is None
+
+
 def test_public_figure_revision_receipt_is_reported_not_discarded(monkeypatch, tmp_path) -> None:
     """발행처가 이미 저장된 원문을 수정해 재도착한 사실이 결과에서 사라지지 않는다."""
     subject = _subject()

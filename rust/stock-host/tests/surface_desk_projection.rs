@@ -542,11 +542,10 @@ fn the_heartbeat_dates_the_sections_without_a_time_of_their_own() {
     let (repo, mut importer) = projected_for(case, &expected, "desk-heartbeat-projection");
     let now = parse_iso_text(case["now"].as_str().unwrap()).unwrap();
     let digest = importer.sources.surface.outcome.loaded().unwrap();
-    // `system` has no time of its own: dated by the store heartbeat.
-    assert_eq!(
-        digest.section("system").unwrap().as_of,
-        Some(json!("2026-09-23T03:00:00+00:00"))
-    );
+    // `system` is dated by the job's own time (`job_facts.fetched_at_utc`, 02:58), not by the
+    // store heartbeat (03:00) — `OWN_TIME_ONLY`: every writer of the store moves the heartbeat.
+    let job_time = Some(json!("2026-09-23T02:58:00+00:00"));
+    assert_eq!(digest.section("system").unwrap().as_of, job_time);
     // A section with its own time keeps it; `generated_at_utc` is not one of the envelope's
     // time keys, so the news cache is dated by the heartbeat like the export dated it.
     assert_eq!(
@@ -563,10 +562,13 @@ fn the_heartbeat_dates_the_sections_without_a_time_of_their_own() {
     drop(conn);
     assert!(importer.poll_at(now).contains(SourceId::SurfaceSnapshot));
     let digest = importer.sources.surface.outcome.loaded().unwrap();
+    // A heartbeat-only move (another writer, the job did not run) re-dates the sections without
+    // a time and leaves `system` at the job's own time.
     assert_eq!(
-        digest.section("system").unwrap().as_of,
+        digest.section("kr_market_news").unwrap().as_of,
         Some(json!("2026-09-23T03:02:00+00:00"))
     );
+    assert_eq!(digest.section("system").unwrap().as_of, job_time);
     assert_eq!(
         digest.generated_at_utc,
         Some(json!("2026-09-23T03:02:00+00:00"))

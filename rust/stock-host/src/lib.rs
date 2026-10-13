@@ -3,6 +3,7 @@ pub mod clock_sync;
 pub mod composition;
 pub mod cutover;
 pub mod deploy;
+pub mod desk_collect;
 pub mod execution;
 pub mod human;
 pub mod human_ipc;

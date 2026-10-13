@@ -123,6 +123,11 @@ _context_lock = threading.Lock()
 _context_sources: dict[str, dict[str, object]] = {}
 _context_dates: dict[str, str] = {}
 _context_clients: dict[str, object | None] = {}
+#: The completed-index gate's cursor, kept across runs (``_refresh_completed_index_context``). The
+#: desk job is a one-shot process every few minutes: the in-memory ``_context_dates`` gate was empty
+#: on every run, so the index bars were fetched and the fallback context rebuilt on 441 of 442 runs
+#: on 2026-10-13 instead of once per cursor (lead 46 #5, the memory inventory).
+_CONTEXT_GATE_FILENAME = "desk_market_context_gate.json"
 _SOURCE_HEALTH_FILENAME = "desk_source_health.json"
 _SOURCE_HEALTH_STORE_FILENAME = "desk_source_health.sqlite3"
 _MACRO_STORE_FILENAME = MACRO_RELEASE_STORE_FILENAME
@@ -1225,6 +1230,25 @@ def _unique_symbols(symbols: Iterable[str]) -> list[str]:
     return result
 
 
+def _read_context_gate(state_dir: Path) -> str | None:
+    """The cursor the last completed refresh committed in ``state_dir``; ``None`` = none or
+    unreadable (an unreadable gate refreshes again — never a skipped date)."""
+    try:
+        payload = json.loads((state_dir / _CONTEXT_GATE_FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    cursor = payload.get("cursor") if isinstance(payload, dict) else None
+    return cursor if isinstance(cursor, str) and cursor else None
+
+
+def _write_context_gate(state_dir: Path, cursor: str) -> None:
+    """Commits ``cursor`` (write then rename: a reader sees the old gate or the new one)."""
+    path = state_dir / _CONTEXT_GATE_FILENAME
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps({"cursor": cursor}), encoding="utf-8")
+    temporary.replace(path)
+
+
 def _refresh_completed_index_context(
     settings: Settings,
     state_dir: Path,
@@ -1244,6 +1268,10 @@ def _refresh_completed_index_context(
         # on the exclusive request cursor instead: it changes at 15:30 KST and again on the next
         # calendar day, allowing restart/weekend recovery while keeping one fetch per phase.
         if _context_dates.get(key) == refresh_cursor:
+            return
+        # A previous run of the one-shot job committed this cursor (``_CONTEXT_GATE_FILENAME``).
+        if _read_context_gate(state_dir) == refresh_cursor:
+            _context_dates[key] = refresh_cursor
             return
         if key not in _context_clients:
             _context_clients[key] = build_shared_quote_client_or_none(settings)
@@ -1282,6 +1310,7 @@ def _refresh_completed_index_context(
             board_context_provider=provider,
         )
         _context_dates[key] = refresh_cursor
+        _write_context_gate(state_dir, refresh_cursor)
 
 
 def refresh_desk_market_data(
