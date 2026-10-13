@@ -16,12 +16,12 @@
 //!
 //! # Status (2026-10-14, unbuilt)
 //!
-//! Ported: `us_futures`, `fx_live` ([`yahoo`]), `tokenized_markets` ([`tokenized`]), the store
-//! writer ([`store`]), the TTL gate ([`clock`]) and the CLI ([`cli`]). Not yet ported:
-//! `us_realtime`, `kr_index_live`, `kr_night_live`, `external_position_consensus` — until they
-//! are, and every axis is green against the Python output on Windows, the Python job keeps
-//! fetching them and **must not** be switched to `--no-network`; this command is not scheduled.
-//! Handoff: `docs/research/handoff-20261014/02.md`.
+//! Ported: `us_futures`, `fx_live` ([`yahoo`]), `kr_night_live` ([`night`]),
+//! `tokenized_markets` ([`tokenized`]), the store writer ([`store`]), the TTL gate ([`clock`])
+//! and the CLI ([`cli`]). Not yet ported: `us_realtime`, `kr_index_live`,
+//! `external_position_consensus` — until they are, and every axis is green against the Python
+//! output on Windows, the Python job keeps fetching them and **must not** be switched to
+//! `--no-network`; this command is not scheduled. Handoff: `docs/research/handoff-20261014/02.md`.
 //!
 //! # The split with the Python job
 //!
@@ -39,6 +39,7 @@
 
 pub mod cli;
 pub mod clock;
+pub mod night;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod testing;
@@ -266,8 +267,22 @@ pub async fn collect_observations<H: PublicJson, A: QuoteApi>(
             },
         ));
     };
-    if due.contains("us_futures") {
-        push("us_futures", yahoo::us_futures_live(ctx).await);
+    // build.py's order: us_futures, us_realtime, kr_index_live, kr_night_live, fx_live,
+    // tokenized_markets, external_position_consensus. The night axis reads the US futures' change
+    // marks: this run's value when it was fetched, else the stored one.
+    let futures = if due.contains("us_futures") {
+        let futures = yahoo::us_futures_live(ctx).await;
+        push("us_futures", futures.clone());
+        Some(futures)
+    } else {
+        prior.get("us_futures").map(|(payload, _)| payload.clone())
+    };
+    if due.contains("kr_night_live") {
+        let (pcts, observed_at) = night::us_futures_change_marks(futures.as_ref());
+        push(
+            "kr_night_live",
+            night::kr_night_live(ctx, &pcts, observed_at.as_deref()).await,
+        );
     }
     if due.contains("fx_live") {
         push("fx_live", yahoo::fx_live(ctx).await);
