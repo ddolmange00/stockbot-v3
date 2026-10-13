@@ -2776,6 +2776,13 @@ pub struct ManageMemory {
     /// it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mom_day_low: Option<Price>,
+    /// CODEMAP A11 (정민님 "모르는 값 금지·원인 명시"): each judgement the M1 lane could not feed —
+    /// `<judgement>:M1_LANE_EMPTY` ([`UNJUDGED_M1_LANE_EMPTY`]: the zone retest, the breakout bar,
+    /// PB-MOM's M3 trail and day low) — with the instant it was first noticed; cleared when the
+    /// lane feeds it again ([`note_unjudged`]). Absent while empty, so every sidecar written
+    /// before it reads and writes as it did; the desk shows it with the raw sidecar.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unjudged: BTreeMap<String, i64>,
 }
 
 /// What a playbook lot's core invalidation keeps (§19 ⑨, [`invalid_step`]): the scenario's `E`
@@ -3116,6 +3123,12 @@ impl ManageMemory {
                 RearmOff::Kill => "KILL",
                 RearmOff::ScenarioClosed => "SCENARIO_CLOSED",
             })
+    }
+
+    /// The judgements the M1 lane could not feed, each with the instant first noticed
+    /// (`<judgement>:M1_LANE_EMPTY`, CODEMAP A11).
+    pub const fn unjudged(&self) -> &BTreeMap<String, i64> {
+        &self.unjudged
     }
 
     /// LIVE-12: a capital action of the lot was refused and escalated
@@ -5794,6 +5807,16 @@ fn zone_step(
         .map(|(bar, _)| bar)
         .collect();
     let m5 = roll_minutes(&m1, 5);
+    // CODEMAP A11: a broken band waits for its retest on M5 rolled from the M1 lane — an empty
+    // lane says so rather than never firing unseen.
+    if lot
+        .memory
+        .zone
+        .as_ref()
+        .is_some_and(|zone| zone.broken.is_some() && !zone.retested)
+    {
+        note_unjudged(lot, "ZONE_RETEST", m1.is_empty(), inputs.now);
+    }
     let res1 = zone_res1(view, inputs.first, inputs.now, scale);
     let mut zone = match &lot.memory.zone {
         Some(zone) => zone.clone(),
@@ -6276,8 +6299,25 @@ fn readable_bars(
         .collect()
 }
 
+/// The cause a judgement reading the M1 lane records when the lane holds nothing it could read
+/// (CODEMAP A11): no socket roll-up for a US name outside SB-47, a gap in the tape.
+const UNJUDGED_M1_LANE_EMPTY: &str = "M1_LANE_EMPTY";
+
+/// `judgement` could not be made for want of M1 bars (`empty`) — noted once with the instant —
+/// or could (the note cleared) ([`ManageMemory::unjudged`]).
+fn note_unjudged(lot: &mut ManagedLot, judgement: &str, empty: bool, now: i64) {
+    let key = format!("{judgement}:{UNJUDGED_M1_LANE_EMPTY}");
+    if empty {
+        lot.memory.unjudged.entry(key).or_insert(now);
+    } else {
+        lot.memory.unjudged.remove(&key);
+    }
+}
+
 /// Freezes a PB-BRK lot's breakout bar at the first decision after its fill (lead 46 C2
 /// review 3), while the M1 lane still holds it ([`breakout_bar`]). Once frozen it is kept.
+/// Not held for want of any M1 bar up to the fill, it says so ([`note_unjudged`],
+/// `BREAKOUT_BAR`): no failed-breakout judgement for that lot.
 fn freeze_breakout(lot: &mut ManagedLot, bars: &BarStore, scale: u8, now: i64) {
     let (Some(mark), Some(first)) = (lot.memory.breakout, lot.memory.first_fill_ns) else {
         return;
@@ -6286,16 +6326,21 @@ fn freeze_breakout(lot: &mut ManagedLot, bars: &BarStore, scale: u8, now: i64) {
         return;
     }
     let instrument = lot.instrument();
+    let m1 = readable_bars(bars, instrument, Timeframe::M1, scale, now);
     let found = breakout_bar(
         mark.pivot,
         first,
         &readable_bars(bars, instrument, Timeframe::D1, scale, now),
-        &readable_bars(bars, instrument, Timeframe::M1, scale, now),
+        &m1,
     );
+    let lane_empty = !m1.iter().any(|(_, end)| *end <= first);
     lot.memory.breakout = Some(BreakoutMark {
         bar: Some(found),
         ..mark
     });
+    if found == BreakoutBar::NotHeld {
+        note_unjudged(lot, "BREAKOUT_BAR", lane_empty, now);
+    }
 }
 
 /// The breakout bar of a lot bought at `first` over `pivot` (STR-32 §2 PB-BRK): a completed
@@ -7822,6 +7867,7 @@ fn open_lot(
         support_playbook: stock_strategy::playbook::support_of(coordinates)
             .map(|(playbook, _)| playbook.code().to_owned()),
         mom_day_low: None,
+        unjudged: BTreeMap::new(),
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -10181,13 +10227,36 @@ fn bar_step(
     // STR-32 §2 PB-MOM: after its first session the lot is a swing whose hard stop is that
     // session's structure low — frozen at the first decision after it, while the M1 lane (two
     // sessions for the momentum rule) still holds the session ([`mom_day_low`]).
-    if lot.memory.mom_day_low.is_none()
-        && actionable(quality)
+    // CODEMAP A11: the first session's M3 trail without a single M1 bar since the fill (past the
+    // first two minutes), and a day low the lane no longer holds, say so.
+    if actionable(quality)
         && let Some(spec) = package.ladder
         && let Some(rule) = spec.playbooks
+        && lot_playbook(lot, &rule) == Some(stock_strategy::playbook::Playbook::Mom)
+        && let Some(first) = lot.memory.first_fill_ns
     {
-        lot.memory.mom_day_low =
-            mom_day_low(lot, input.bars, &rule, now, close.scale(), spec.pivot_bars);
+        let tz = stock_data::calendar::market_tz(lot.market());
+        let first_day = stock_data::calendar::local_datetime(first, tz).date_naive();
+        if stock_data::calendar::local_datetime(now, tz).date_naive() > first_day {
+            if lot.memory.mom_day_low.is_none() {
+                lot.memory.mom_day_low =
+                    mom_day_low(lot, input.bars, &rule, now, close.scale(), spec.pivot_bars);
+                let unread = lot.memory.mom_day_low.is_none();
+                note_unjudged(lot, "MOM_DAY_LOW", unread, now);
+            }
+            note_unjudged(lot, "MOM_M3_TRAIL", false, now);
+        } else if now.saturating_sub(first) > 2 * 60_000_000_000 {
+            let since = readable_bars(
+                input.bars,
+                lot.instrument(),
+                Timeframe::M1,
+                close.scale(),
+                now,
+            )
+            .iter()
+            .any(|(bar, _)| bar.ts_ns() >= first);
+            note_unjudged(lot, "MOM_M3_TRAIL", !since, now);
+        }
     }
     let ladder = match &package.ladder {
         Some(spec) if actionable(quality) => Some(ladder_facts(
