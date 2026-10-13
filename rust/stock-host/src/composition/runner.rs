@@ -2269,6 +2269,9 @@ pub struct Runner {
     /// `rs_3m_vs_sector_pp`'s member returns (`Runner::rs_readings`), keyed by
     /// member, window start and end, and the price basis' generation. A cache.
     rs_member_returns: std::sync::Mutex<RsMemberReturns>,
+    /// Where a US name's missing socket lane is explained (SB-47 part 2,
+    /// `lane_cause.rs`); `None` = not set (tests, replays without a collector).
+    lane_causes: Option<super::lane_cause::LaneCauseSources>,
     /// The latest `HEALTHY` `FEATURE.atr_14` of each instrument a view showed
     /// (`discovery::view_hints`): the HOT demand's band yardstick
     /// ([`Runner::demand_hints`]). A cache: not carried, refilled by the
@@ -3154,7 +3157,7 @@ impl Runner {
                 .with_capacity(Timeframe::D1, super::derive::SETUPS_WINDOW)
                 .map_err(composition)?;
         }
-        let critical = critical_capabilities(&boot, &active, &accounts);
+        let critical = critical_capabilities(&boot, &active, &accounts, &config.tails);
 
         let mut history = Generations::new();
         if !config.history.is_empty() {
@@ -3622,6 +3625,7 @@ impl Runner {
             regular_read: regular_booted,
             market_events: BTreeMap::new(),
             rs_member_returns: std::sync::Mutex::new(BTreeMap::new()),
+            lane_causes: None,
             view_atr: BTreeMap::new(),
             setup_lines: BTreeMap::new(),
             entry_holds: BTreeSet::new(),
@@ -4053,6 +4057,63 @@ impl Runner {
     /// `quotes`, never the decisions' reader — or off (`None`, the default; a
     /// non-positive interval is off too). It never changes a decision: the
     /// local runner turns it on with its observation recorder.
+    /// SB-47 part 2: where a US name's `DATA_NOT_READY` row reads why its
+    /// socket-fed lane is missing (`lane_cause.rs`).
+    pub fn set_lane_causes(&mut self, sources: super::lane_cause::LaneCauseSources) {
+        self.lane_causes = Some(sources);
+    }
+
+    /// `row` with `; lane_cause <placement> <coverage>` appended to its
+    /// condition (`lane_cause.rs`) when it is a US name's `DATA_NOT_READY`
+    /// whose `M1` lane is not current at the decision — the socket does not
+    /// carry it, so its price conditions are `MISSING`; `row` unchanged
+    /// otherwise, or when the sources are not set.
+    fn with_lane_cause(&self, row: NoTradeRecord) -> NoTradeRecord {
+        use stock_runtime::no_trade::{NoTradeReason, NoTradeRecordDraft};
+        let Some(sources) = &self.lane_causes else {
+            return row;
+        };
+        let instrument = row.instrument_id().as_str();
+        let at = row.decided_at_ns();
+        let Some(condition) = row
+            .missing_condition()
+            .filter(|condition| condition.starts_with("undecidable inputs"))
+        else {
+            return row;
+        };
+        if !row.has_reason(NoTradeReason::DataNotReady)
+            || self.markets.get(instrument) != Some(&MarketId::Us)
+        {
+            return row;
+        }
+        // A current M1 (its bar started within the last three minutes) is fed:
+        // whatever left the inputs undecidable is not the socket.
+        let current = self
+            .bars
+            .completed(instrument, Timeframe::M1)
+            .last()
+            .is_some_and(|held| at.saturating_sub(held.bar.ts_ns()) <= 3 * MINUTE_NS);
+        if current {
+            return row;
+        }
+        let cause = super::lane_cause::explain(sources, instrument, at);
+        let draft = NoTradeRecordDraft {
+            candidate_id: row.candidate_id().clone(),
+            instrument_id: row.instrument_id().clone(),
+            decided_at: *row.decided_at(),
+            counterfactual: row.counterfactual(),
+            reasons: row.reasons().to_vec(),
+            evidence_refs: row.evidence_refs().to_vec(),
+            data_quality: row.data_quality(),
+            strategy_package: row.strategy_package().clone(),
+            missing_condition: Some(format!("{condition}; lane_cause {cause}")),
+            capital_denial: row.capital_denial().cloned(),
+            competing_opportunity: row.competing_opportunity().cloned(),
+            order_ref: row.order_ref().map(str::to_owned),
+        };
+        NoTradeRecord::new(draft).unwrap_or(row)
+    }
+
     pub fn set_gate_preview(&mut self, preview: Option<(i64, Box<dyn QuoteSource>)>) {
         self.gate_preview =
             preview
@@ -7985,7 +8046,7 @@ impl Runner {
         report.scan_outputs += outputs.len();
         for output in outputs {
             match output {
-                ScanOutput::NoTrade(row) => gathered.no_trades.push(*row),
+                ScanOutput::NoTrade(row) => gathered.no_trades.push(self.with_lane_cause(*row)),
                 ScanOutput::Armed { candidate_id, link } => {
                     match self.account_of_candidate(&candidate_id) {
                         Some(account) => {
@@ -11368,11 +11429,14 @@ fn grade_daily_depth(active: &ActiveSet, accounts: &[Account]) -> Option<usize> 
 }
 
 /// Per market: `OHLCV.S1` where the boot binds it — the print a market event
-/// is aged by — else the trigger timeframes of the active packages.
+/// is aged by — and `OHLCV.M1` where a minute tail follows the market (its
+/// tape; SB-47: a US `M1` rolled from the prints re-ages nothing), else the
+/// trigger timeframes of the active packages.
 fn critical_capabilities(
     boot: &BootInputs,
     active: &ActiveSet,
     accounts: &[Account],
+    tails: &[TailFeed],
 ) -> BTreeMap<&'static str, BTreeSet<CapabilityId>> {
     let triggers: BTreeSet<CapabilityId> = active
         .members
@@ -11399,7 +11463,10 @@ fn critical_capabilities(
         let mut events = BTreeSet::new();
         if binds(PRINTS) {
             events.insert(CapabilityId(PRINTS.to_owned()));
-            if binds(MINUTES) {
+            let minute_tape = tails
+                .iter()
+                .any(|tail| tail.market == market && tail.timeframe == Timeframe::M1);
+            if binds(MINUTES) && minute_tape {
                 events.insert(CapabilityId(MINUTES.to_owned()));
             }
         }

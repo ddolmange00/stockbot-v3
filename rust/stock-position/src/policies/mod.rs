@@ -1042,41 +1042,39 @@ impl StrategyPolicy {
             }
         }
         // §7-1b — only where ⑥.5 is on (KR), on a `SWING` lot with a book.
-        let (Some(_), Some(book), Some(add)) =
-            (self.facts.get().pyramid, inp.pyramid_book, facts.add)
-        else {
+        let (Some(_), Some(book)) = (self.facts.get().pyramid, inp.pyramid_book) else {
             return Ok(None);
         };
         if inp.sleeve != Sleeve::Swing {
             return Ok(None);
         }
-        // A playbook variant's one add (STR-32 WP6, `pm::PmParams::max_adds`).
-        if facts
-            .playbook
-            .is_some_and(|playbook| book.adds_taken >= playbook.max_adds)
-        {
-            return Ok(None);
-        }
-        let verdict = ladder::propose_structural_add(
-            &PyramidInputs {
-                market: self.facts.get().market,
-                mark: inp.mark,
-                prior_high_water: inp.high_water,
-                entry: inp.entry,
-                per_share_risk: inp.per_share_risk,
-                current_stop: inp.stop,
-                qty_open: inp.qty_open,
-                cost_basis: inp.cost_basis,
-                risk_1r: inp.risk_1r,
-                base_qty: Qty::new(book.base_qty, 0)?,
-                last_add_qty: book.last_add_qty.map(|qty| Qty::new(qty, 0)).transpose()?,
-                adds_taken: book.adds_taken,
-                lean: self.facts.get().lean,
+        let inputs = PyramidInputs {
+            market: self.facts.get().market,
+            mark: inp.mark,
+            prior_high_water: inp.high_water,
+            entry: inp.entry,
+            per_share_risk: inp.per_share_risk,
+            current_stop: inp.stop,
+            qty_open: inp.qty_open,
+            cost_basis: inp.cost_basis,
+            risk_1r: inp.risk_1r,
+            base_qty: Qty::new(book.base_qty, 0)?,
+            last_add_qty: book.last_add_qty.map(|qty| Qty::new(qty, 0)).transpose()?,
+            adds_taken: book.adds_taken,
+            lean: self.facts.get().lean,
+        };
+        let verdict = match (facts.playbook, facts.add) {
+            // STR-32 WP6: a playbook lot adds once, on its variant's trigger alone
+            // (`pm::AddTrigger`, host-decided), within `pm::PmParams::max_adds`.
+            (Some(playbook), _) => match playbook.add_trigger {
+                Some(_) => ladder::propose_playbook_add(&inputs, playbook.max_adds, params)?,
+                None => return Ok(None),
             },
-            &add,
-            facts.daily_atr,
-            params,
-        )?;
+            (None, Some(add)) => {
+                ladder::propose_structural_add(&inputs, &add, facts.daily_atr, params)?
+            }
+            (None, None) => return Ok(None),
+        };
         Ok(match verdict {
             PyramidVerdict::Add {
                 qty,

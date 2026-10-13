@@ -120,7 +120,7 @@
 //! | `X` | the published line on the tick grid, **down**, then on the lane's scale; not above zero, or not strictly below `E`, is `NO_INVALIDATION_STRUCTURE` |
 //! | `H` (stop `invalidation_hard_stop`) | `X − cushion × ATR`, as V2: the delta rounded **up** onto the price grid, `H` **down** onto the tick grid; not strictly in `(0, X)` is `DEGENERATE_STOP`; a package without the §4-1 keys is `NO_HARD_STOP_CUSHION` |
 //! | width | `(E − H) × 10⁶ > stop_width_cap_pct (ppm) × E` is `STOP_TOO_WIDE` — the planner's gate 4 formula (`stock-host` `plan.rs` `x_width_refusal`), applied at the scenario so a deep-`X` setup closes once instead of re-triggering against the cap every session |
-//! | gates | V2's stale gate and reach gate on the rounded `E` and the latest trigger-timeframe close (`STALE_BREAKOUT`, `ENTRY_UNREACHABLE`) |
+//! | gates | none: V2's stale and reach gates are **records, not refusals** here too (정민님 2026-10-13 03:0x, decision h; lead 46 pre-install review 10) — the caller states them on the scenario's note (`stock-host` `discovery.rs`), the chase cap stops the order |
 //! | target, expiry | none (the PM manages the exit); the 5th trading day at the creation's local time, as V1 |
 //!
 //! The scenario's `structure_floor` is `X`. The provenance reuses
@@ -146,8 +146,8 @@
 //! | `MIXED_SCALE` | an input off the breakout level's grid; setup: a last price off the lane's scale, or a rounded `E` or `X` the lane's scale cannot write |
 //! | `NOT_POSITIVE` | a non-positive last price or breakout level |
 //! | `DEGENERATE_ENTRY` | the breakout level (setup: `E`) rounds to no positive tick |
-//! | `STALE_BREAKOUT` | the stale gate (setup: after the stop width) |
-//! | `ENTRY_UNREACHABLE` | the reach gate (setup: after the stale gate) |
+//! | `STALE_BREAKOUT` | the stale gate (the breakout factories; the setup factory records it) |
+//! | `ENTRY_UNREACHABLE` | the reach gate (the breakout factories; the setup factory records it) |
 //! | `ZONE_ANCHOR_MISMATCH` | the support zone was selected at another price than the entry |
 //! | `SUPPORT_ZONE_INCONSISTENT` | a base-low resolution the kernel cannot give at the entry: a found or too-deep verdict without its zone, or with a low not strictly between zero and the entry; an absent verdict with a zone; a verdict that measured nothing (`base_low_no_input` — the factory always has its anchor and ATR) |
 //! | `NO_INVALIDATION_STRUCTURE` | V2: no base zone below the entry, or only a too-deep one; setup: `X` not above zero or not below `E` on the tick grid |
@@ -159,7 +159,7 @@
 //!
 //! The setup factory refuses in its own order: pin, labels, cushion
 //! (`NO_HARD_STOP_CUSHION`), calendar, pair (`SETUP_NOT_LIVE`), scale, `E`,
-//! `X`, `H`, width (`STOP_TOO_WIDE`), stale, reach, expiry.
+//! `X`, `H`, width (`STOP_TOO_WIDE`), expiry.
 
 use stock_data::calendar::{MarketCalendar, add_trading_days, local_datetime, market_tz};
 use stock_data::error::KernelError;
@@ -964,18 +964,7 @@ fn setup_facts(
             cap_ppm,
         });
     }
-    if breakout_is_stale(inputs.last_price, entry)? {
-        return Err(FactoryRefusal::StaleBreakout {
-            last: inputs.last_price,
-            entry,
-        });
-    }
-    if entry_unreachable(inputs.last_price, entry, inputs.atr_14)? {
-        return Err(FactoryRefusal::EntryUnreachable {
-            last: inputs.last_price,
-            entry,
-        });
-    }
+    // The stale and reach gates are records (module doc, "gates"): the caller states them.
     let expiry_at_ns = queue_expiry(calendar, created_at_ns)?;
     Ok(SwingScenario {
         facts: ScenarioFacts {

@@ -2383,6 +2383,16 @@ impl ShadowConfig {
         self.gate_preview_every_ns
     }
 
+    /// The collector's lake root and bucket count the runner's book is read
+    /// from — where `stream_coverage` is too (SB-47 part 2); `None` under
+    /// `runner.quotes = NONE`.
+    pub fn quotes_lake(&self) -> Option<(PathBuf, u16)> {
+        match &self.quotes {
+            Quotes::Lake { root, buckets } => Some((root.clone(), *buckets)),
+            Quotes::Absent => None,
+        }
+    }
+
     /// The runtime's [`RunnerConfig`] at `now`, under the deployment's
     /// `release_identity`: the pinned boot, the accounts and their fee
     /// schedules, the quote tolerance, the lake feeds, tails, daily feeds,

@@ -29,7 +29,12 @@
 //!      the capability gate, so the US lanes stay on the prints. In a minute
 //!      lane market the lanes' routes and `SESSION.ACTIVITY` are registered
 //!      under the minute tape's provider — the one their facts carry — and
-//!      elsewhere under the provider the operator states;
+//!      elsewhere under the provider the operator states. SB-47 (lead 46,
+//!      2026-10-13, decision (ii)): outside the minute lane markets `OHLCV.M1`
+//!      is the lane rolled from the prints — registered under the prints'
+//!      provider, declared among the lane timeframes, with no minute tail
+//!      (a REST minute on the same route would latch a conflict with it); a US
+//!      name off the socket has no `M1` and no market event, and says why;
 //!      With it, `[collector] ranks` adds the ranking polls (`--ranks`, lake
 //!      `rank_snap.v1`) the intraday momentum discovery reads; a deployed package
 //!      of that rule without them is refused (`S11_RANKS_NOT_CONFIGURED`).
@@ -1604,13 +1609,20 @@ fn boot_document(
                     .lanes
                     .iter()
                     .any(|tf| *capability == format!("OHLCV.{}", tf.code()));
+            let minute_lane = MINUTE_LANE_MARKETS.contains(&market.market);
             let primary = match operator.capabilities.get(MINUTES) {
-                Some(minutes)
-                    if plan.minutes
-                        && tape_derived
-                        && MINUTE_LANE_MARKETS.contains(&market.market) =>
-                {
-                    &minutes.provider
+                Some(minutes) if plan.minutes && tape_derived && minute_lane => &minutes.provider,
+                // SB-47: elsewhere `OHLCV.M1` is the lane rolled from the prints.
+                _ if plan.minutes && capability == MINUTES && !minute_lane => {
+                    &operator
+                        .capabilities
+                        .get(PRINTS)
+                        .ok_or_else(|| {
+                            refuse(format!(
+                                "capabilities.\"{PRINTS}\" is not stated; the deployment binds it"
+                            ))
+                        })?
+                        .provider
                 }
                 _ => &decl.provider,
             };
@@ -1726,7 +1738,9 @@ fn shadow_config(
             "kind": "TAIL", "market": code, "route": route_id(market.market, PRINTS),
             "provider": provider(PRINTS)?
         }));
-        if plan.minutes {
+        // The minute tail only where the lanes take it (SB-47: elsewhere `OHLCV.M1`
+        // is rolled from the prints, and a second source on its route would conflict).
+        if plan.minutes && MINUTE_LANE_MARKETS.contains(&market.market) {
             feeds.push(json!({
                 "kind": "TAIL", "market": code, "route": route_id(market.market, MINUTES),
                 "provider": provider(MINUTES)?, "timeframe": "M1"
@@ -1763,11 +1777,21 @@ fn shadow_config(
         "instruments-sha256:{}",
         digest(&serde_json::to_vec(&instruments).map_err(|e| refuse(e.to_string()))?)
     );
-    let lanes = if plan.lanes.is_empty() {
+    // SB-47: with the minute tape, `M1` is a lane where a market's lanes roll
+    // from the prints (outside the minute lane markets).
+    let mut lane_timeframes: Vec<Timeframe> = plan.lanes.clone();
+    if plan.minutes
+        && markets
+            .iter()
+            .any(|deployed| !MINUTE_LANE_MARKETS.contains(&deployed.market))
+    {
+        lane_timeframes.insert(0, Timeframe::M1);
+    }
+    let lanes = if lane_timeframes.is_empty() {
         Value::Null
     } else {
         let mut lanes = json!({
-            "timeframes": plan.lanes.iter().map(|tf| tf.code()).collect::<Vec<_>>(),
+            "timeframes": lane_timeframes.iter().map(|tf| tf.code()).collect::<Vec<_>>(),
             "session_policy": "REGULAR_ONLY"
         });
         if plan.minutes {

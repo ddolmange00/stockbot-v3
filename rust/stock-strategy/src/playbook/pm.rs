@@ -101,6 +101,17 @@ pub enum AddTrigger {
     NewHighOnVolume,
 }
 
+impl AddTrigger {
+    /// The add's record code (the host's `pm_add_<code>` on the add's link).
+    pub const fn code(self) -> &'static str {
+        match self {
+            AddTrigger::PullbackHighBreak => "PM_ADD_PULLBACK_HIGH_BREAK",
+            AddTrigger::BreakoutPullbackReclaim => "PM_ADD_BREAKOUT_PULLBACK_RECLAIM",
+            AddTrigger::NewHighOnVolume => "PM_ADD_NEW_HIGH_ON_VOLUME",
+        }
+    }
+}
+
 /// What PB-MOM's lot becomes after the session's close.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AfterClose {

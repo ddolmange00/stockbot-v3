@@ -666,8 +666,11 @@ impl RuntimeComposition {
     /// binding — a minute tape's completed bars (`bars.rs`, "Minute intake")
     /// — and its `OHLCV.S1` route feeds no lane. One tape per instrument: a
     /// lane fed from both would derive one interval twice and latch the two
-    /// as a conflict. Refused besides: a tape other than `S1`/`M1`, and a
-    /// tape among the declared timeframes.
+    /// as a conflict. A declared timeframe that is a market's own tape is not
+    /// derived in that market (SB-47: `M1` declared is the US lane rolled from
+    /// `S1`, while KR's `M1` is its minute tape itself). Refused besides: a
+    /// tape other than `S1`/`M1`, and a declared timeframe no market derives
+    /// (it is every bound market's tape).
     pub fn with_bar_lanes_by_market(
         mut self,
         timeframes: &[Timeframe],
@@ -682,12 +685,6 @@ impl RuntimeComposition {
             if !matches!(source, Timeframe::S1 | Timeframe::M1) {
                 return Err(contract(format!(
                     "bar lanes take an S1 or an M1 tape, not {}",
-                    source.code()
-                )));
-            }
-            if timeframes.contains(source) {
-                return Err(contract(format!(
-                    "{} is the tape the lanes take, not a derived timeframe",
                     source.code()
                 )));
             }
@@ -724,6 +721,10 @@ impl RuntimeComposition {
             let source_route = self.boot.registry.route(&source.route)?;
             let mut targets = BTreeMap::new();
             for timeframe in spec.declared() {
+                // The market's own tape is not derived from itself (SB-47).
+                if *timeframe == tape_of(source.market) {
+                    continue;
+                }
                 let capability = format!("{OHLCV_FAMILY}.{}", timeframe.code());
                 let binding = self
                     .boot
@@ -764,6 +765,16 @@ impl RuntimeComposition {
         if routes.is_empty() {
             return Err(contract(format!(
                 "no {source_bars} binding to derive bars from"
+            )));
+        }
+        if let Some(underived) = spec.declared().iter().find(|timeframe| {
+            routes
+                .values()
+                .all(|source| !source.targets.contains_key(timeframe.code()))
+        }) {
+            return Err(contract(format!(
+                "{} is the tape the lanes take in every bound market, not a derived timeframe",
+                underived.code()
             )));
         }
         self.derived_profile = Some(derived_lane_profile(&self.boot.profile)?);

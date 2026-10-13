@@ -277,19 +277,10 @@ pub fn demand_with(
         // bar a pending entry is held for.
         .map(|(strategy, ir)| (strategy, (ir.entry.price_timeframe(), ir.entry.trigger_tf)))
         .collect();
-    // The lane a candidate's price conditions read: decision ③ — a US candidate reads its
-    // trigger TF until SB-47 (`playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF`), every other
-    // its price TF. One rule for the pending-entry hold and the distance below.
-    let price_lane = |strategy: &str, instrument: &str| -> Option<Timeframe> {
-        triggers.get(strategy).map(|&(price, trigger)| {
-            if market_of(instrument) == Some(MarketId::Us)
-                && stock_data::structure::playbook_entry::US_PRICE_LANE_IS_TRIGGER_TF
-            {
-                trigger
-            } else {
-                price
-            }
-        })
+    // The lane a candidate's price conditions read: its price TF in KR and the US alike
+    // (SB-47). One rule for the pending-entry hold and the distance below.
+    let price_lane = |strategy: &str, _instrument: &str| -> Option<Timeframe> {
+        triggers.get(strategy).map(|&(price, _)| price)
     };
     let mut entries = Vec::new();
     let mut unplaced = Vec::new();

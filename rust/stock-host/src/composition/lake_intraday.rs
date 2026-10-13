@@ -367,6 +367,12 @@ pub fn seed_intraday_lanes(
     // The declared fixed-width timeframes the store keeps, with their routes.
     let mut targets: Vec<(Timeframe, String, usize, i64)> = Vec::new();
     for timeframe in plan.spec.declared() {
+        // A seed rolls the lake's minutes into the wider lanes; an `M1` lane
+        // (SB-47: the US lane rolled from `S1`) is not seeded from them — the
+        // lake's minutes are another provider's tape.
+        if *timeframe == Timeframe::M1 {
+            continue;
+        }
         let (Some(width), Some(capacity), Some(route)) = (
             interval_ns(*timeframe),
             bars.capacity(*timeframe),

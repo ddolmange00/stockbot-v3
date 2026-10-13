@@ -98,6 +98,10 @@ pub struct PlaybookStop {
     pub reason: Option<&'static str>,
     /// The variant's adds in all (one).
     pub max_adds: u32,
+    /// The variant's add trigger fired on the decision's latest bar — its record code
+    /// (`stock_strategy::playbook::pm::AddTrigger::code`); a playbook lot adds on it alone
+    /// ([`propose_playbook_add`]), never by the §7-1b structure. `None` = not now.
+    pub add_trigger: Option<&'static str>,
 }
 
 /// What a structural add reads beyond the lot's books.
@@ -212,6 +216,39 @@ pub fn propose_structural_add(
     if add.daily_close.raw() > line {
         return refuse(PyramidRefusal::Overheated);
     }
+    sized_add(inputs, params)
+}
+
+/// STR-32 WP6: a playbook lot's one add once its variant's trigger fired (the host's
+/// [`PlaybookStop::add_trigger`]): adds taken `< max_adds`; the stop at or above the average
+/// (§7-1b: the lot cannot lose — "불타기는 손절선 ≥ 평단일 때만"); then the §7-1b size (the
+/// previous leg × the size ratio, at least one share) and the stop the add brings below the
+/// price. The trigger replaces §7-1b's higher-low / new-high / overheat structure; nothing
+/// else is waived, and the reducer validates the add again.
+///
+/// # Errors
+///
+/// Scale mismatches and arithmetic overflow.
+pub fn propose_playbook_add(
+    inputs: &PyramidInputs,
+    max_adds: u32,
+    params: &LadderParams,
+) -> Result<PyramidVerdict, PositionError> {
+    if inputs.adds_taken >= max_adds {
+        return Ok(PyramidVerdict::Refused(PyramidRefusal::MaxAddsReached));
+    }
+    if inputs.current_stop.raw() < inputs.entry.raw() {
+        return Ok(PyramidVerdict::Refused(PyramidRefusal::StopBelowAverage));
+    }
+    sized_add(inputs, params)
+}
+
+/// §7-1b's size and stop check, shared by both adds.
+fn sized_add(
+    inputs: &PyramidInputs,
+    params: &LadderParams,
+) -> Result<PyramidVerdict, PositionError> {
+    let refuse = |reason| Ok(PyramidVerdict::Refused(reason));
     let previous = inputs.last_add_qty.unwrap_or(inputs.base_qty);
     let qty = params.size_ratio.mul_floor(previous.raw())?;
     if qty < 1 {
@@ -363,6 +400,30 @@ mod tests {
             daily_close: px(close),
             ema20: Some(px(10_600)),
         }
+    }
+
+    /// STR-32 WP6: a playbook add needs no higher low, new high or overheat check — its
+    /// trigger is the host's — but keeps §7-1b's safety: the stop at or above the average,
+    /// the variant's one add, the size and the stop it brings. Here the stop at 10,050 over
+    /// the 10,000 average adds 50 shares (half the 100) at 10,400, where a structural add
+    /// with no new high would have been refused.
+    #[test]
+    fn a_playbook_add_rides_its_trigger_within_the_safety_rules() {
+        let verdict = propose_playbook_add(&add_inputs(10_050, 10_400), 1, &params()).unwrap();
+        assert!(
+            matches!(verdict, PyramidVerdict::Add { qty, .. } if qty.raw() == 50),
+            "{verdict:?}"
+        );
+        assert_eq!(
+            propose_playbook_add(&add_inputs(9_900, 10_400), 1, &params()).unwrap(),
+            PyramidVerdict::Refused(PyramidRefusal::StopBelowAverage)
+        );
+        let mut taken = add_inputs(10_050, 10_400);
+        taken.adds_taken = 1;
+        assert_eq!(
+            propose_playbook_add(&taken, 1, &params()).unwrap(),
+            PyramidVerdict::Refused(PyramidRefusal::MaxAddsReached)
+        );
     }
 
     #[test]

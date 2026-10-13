@@ -3480,9 +3480,10 @@ fn draft_playbook(ir: &NormalizedStrategyIr, setup: Option<&SetupDraft>) -> Opti
 /// `PB-BRK-PB` rule (`scan.rs` `playbook_verdict`), so it is scored on the
 /// `PB-BRK-PB` table and carded `PB_BRK_PB` — the same test on the same inputs:
 /// `playbook_entry::breakout_confirmed` over the scenario's `E`, the candidate's
-/// `ready_at_ns` and the runner's last [`super::score_geometry::BREAKOUT_LOOKBACK`]
-/// completed D1 bars (a breakout older than those is not seen here). Every other
-/// playbook, and a draft without its record or facts, keeps the pair's.
+/// detection instant (its creation, `scan::after_breakout`'s) and the runner's last
+/// [`super::score_geometry::BREAKOUT_CONTEXT`] completed D1 bars (a breakout older than
+/// those is not seen here). Every other playbook, and a draft without its record or
+/// facts, keeps the pair's.
 fn after_breakout(
     playbook: Playbook,
     draft: &EntryIntentDraft,
@@ -3492,13 +3493,12 @@ fn after_breakout(
     if playbook != Playbook::Brk {
         return playbook;
     }
-    let (Some(ready_at_ns), Some(facts)) = (record.and_then(CandidateRecord::ready_at_ns), facts)
-    else {
+    let (Some(record), Some(facts)) = (record, facts) else {
         return playbook;
     };
     let confirmed = stock_data::structure::playbook_entry::breakout_confirmed(
         draft.scenario.coordinates().entry(),
-        ready_at_ns,
+        record.created().occurred_at_ns(),
         &facts.score_context.d1_recent,
     );
     if confirmed { Playbook::BrkPb } else { playbook }
