@@ -629,6 +629,11 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     };
     // The Shadow composition both execution services build from one file,
     // validated here with the boot document it pins (`crate::shadow_config`).
+    // The morning refresh's diff beside the shadow config (C1-4, `deploy::UNIVERSE_DIFF_FILE`).
+    let universe_diff_file = options.shadow.as_ref().and_then(|(path, _)| {
+        path.parent()
+            .map(|dir| dir.join(crate::deploy::UNIVERSE_DIFF_FILE))
+    });
     let shadow = match options.shadow {
         Some((path, hash)) => Some(ShadowConfig::load(&path, &hash)?),
         None => None,
@@ -765,6 +770,16 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // The display valuation only: the decision side keeps attributing
             // an instrument by the views it arrived on.
             runner.place_instruments(config.instrument_markets());
+            // The deployment's universe and its morning refresh (C1-4): the ranked names outside
+            // it name the session it was resolved through, and a refresh the restart has not
+            // taken is reported (`UNIVERSE_REFRESH_PENDING`).
+            if let Some(diff_file) = universe_diff_file.clone() {
+                runner.set_universe_refresh(crate::composition::runner::UniverseRefresh {
+                    as_of: config.universe_as_of().clone(),
+                    diff_file,
+                    booted_sha256: config.sha256().to_owned(),
+                });
+            }
             // The gate preview the observation recorder below keeps for the desk
             // (`composition::gate_preview`, parity 5): never a decision; off when
             // the file says `runner.gate_preview_every_s = 0`.

@@ -165,11 +165,15 @@ impl RankBook {
 pub struct OutsideUniverse {
     /// The instrument the lists named.
     pub instrument: String,
-    /// `BENCHMARK` · `OTHER_MARKET:<market>` · `LISTED_NOT_PLACED` · `NOT_IN_DAILY_FEED`.
+    /// `BENCHMARK` · `OTHER_MARKET:<market>` · `LISTED_NOT_PLACED` ·
+    /// `NOT_IN_DEPLOYED_UNIVERSE:<as of>` · `NOT_IN_DAILY_FEED`.
     pub code: String,
     /// What was read.
     pub detail: String,
 }
+
+/// [`outside_cause`]'s code of a name the deployment's universe does not hold.
+pub const NOT_IN_DEPLOYED_UNIVERSE: &str = "NOT_IN_DEPLOYED_UNIVERSE";
 
 /// One daily feed of the lists' market, as [`outside_cause`] reads it.
 #[derive(Clone, Copy, Debug)]
@@ -192,15 +196,21 @@ pub struct DailyFeedRead<'a> {
 /// 2. `OTHER_MARKET:<market>` — `placed` names the other market: a view placed it there.
 /// 3. `LISTED_NOT_PLACED` — one of `feeds` lists it, and no view has placed it on a market
 ///    yet (none of its facts reached common truth).
-/// 4. `NOT_IN_DAILY_FEED` — none of `feeds` (the market's daily feeds) lists it and no
-///    view placed it; the detail names every feed read with its route, partition,
-///    generation and instrument count, or that the market has none.
+/// 4. `NOT_IN_DEPLOYED_UNIVERSE:<as of>` — none of `feeds` (the market's daily feeds) lists
+///    it and no view placed it: the deployment's universe, resolved through the session
+///    `deployed_as_of` (`shadow_config.v1` `runner.universe_as_of`, the session the deploy
+///    read the lake and the universe file through), does not hold it — a name listed or
+///    over the floor since joins at the next morning's deploy (C1-4, lead 46 2026-10-13,
+///    option (B)); without the session stated, `NOT_IN_DEPLOYED_UNIVERSE`. The detail names
+///    every feed read with its route, partition, generation and instrument count.
+/// 5. `NOT_IN_DAILY_FEED` — the market has no daily feed open.
 pub fn outside_cause(
     instrument: &str,
     market: MarketId,
     benchmark: bool,
     placed: Option<MarketId>,
     feeds: &[DailyFeedRead<'_>],
+    deployed_as_of: Option<chrono::NaiveDate>,
 ) -> OutsideUniverse {
     let read = |feed: &DailyFeedRead<'_>| {
         format!(
@@ -244,7 +254,10 @@ pub fn outside_cause(
     } else {
         let feeds: Vec<String> = feeds.iter().map(read).collect();
         (
-            "NOT_IN_DAILY_FEED".to_owned(),
+            match deployed_as_of {
+                Some(day) => format!("{NOT_IN_DEPLOYED_UNIVERSE}:{day}"),
+                None => NOT_IN_DEPLOYED_UNIVERSE.to_owned(),
+            },
             format!(
                 "daily feeds read: {}; none lists it, no view placed it",
                 feeds.join(", ")
@@ -515,8 +528,10 @@ mod tests {
             generation: 7,
             instruments: &listed,
         }];
-        let cause =
-            |id, benchmark, placed| outside_cause(id, MarketId::Kr, benchmark, placed, &feeds);
+        let as_of = "2026-10-12".parse().ok();
+        let cause = |id, benchmark, placed| {
+            outside_cause(id, MarketId::Kr, benchmark, placed, &feeds, as_of)
+        };
         // The benchmark is listed by the feed and placed on KR: still a benchmark.
         let benchmark = cause("069500", true, Some(MarketId::Kr));
         assert_eq!(benchmark.code, "BENCHMARK");
@@ -535,13 +550,16 @@ mod tests {
             absent,
             OutsideUniverse {
                 instrument: "252670".to_owned(),
-                code: "NOT_IN_DAILY_FEED".to_owned(),
+                code: "NOT_IN_DEPLOYED_UNIVERSE:2026-10-12".to_owned(),
                 detail: "daily feeds read: kr-d1 partition=2026-10 generation=7 instruments=2; \
                          none lists it, no view placed it"
                     .to_owned(),
             }
         );
-        let no_feed = outside_cause("NVDA", MarketId::Us, false, None, &[]);
+        // Without the deployment's session stated: the bare code.
+        let undated = outside_cause("252670", MarketId::Kr, false, None, &feeds, None);
+        assert_eq!(undated.code, "NOT_IN_DEPLOYED_UNIVERSE");
+        let no_feed = outside_cause("NVDA", MarketId::Us, false, None, &[], None);
         assert_eq!(no_feed.code, "NOT_IN_DAILY_FEED");
         assert_eq!(no_feed.detail, "no daily feed of US is open");
     }
