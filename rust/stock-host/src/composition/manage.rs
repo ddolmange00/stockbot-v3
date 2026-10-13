@@ -1359,6 +1359,14 @@ pub struct AccountGates {
     /// `HEALTHY` (the runner's paper readiness). A protective sell refused
     /// `ORDER_CAPABILITY_DOWN` waits until this turns true, then goes at once.
     pub order_capable: bool,
+    /// The account's venue takes orders in the extended sessions (정민님 결정
+    /// ⑦, `execution::extended_hours`): the Shadow venue does; a KIS paper
+    /// account does not — KIS's 모의투자 rules: "모의투자에서는 시간외매매는
+    /// 불가", US 모의 "정규장 주문만" (lead 6e 2026-10-14). Its lot's
+    /// after-hours breach is held `EXT_SESSION_ORDER_UNSUPPORTED`, the cause
+    /// stated, and arms the protection deadline the next regular session
+    /// answers.
+    pub extended_orders: bool,
     /// Instruments whose new risk is refused now, and why — the A11
     /// disclosure gate (`disclosure::entry_gate`) blocked or unknown. Read by
     /// a planned add only.
@@ -10127,7 +10135,9 @@ fn ext_session_of(kind: &str) -> Option<OrderSession> {
 /// that session (`AFTER_H_BREACH`; a KR one as the after-market's 최유리지정가,
 /// a US one as a limit under the print — the venue prices it): the same
 /// gates as a regular breach — an exit already working is cancelled first,
-/// the reissue backoff, the ledger. Without a window the breach is held
+/// the reissue backoff, the ledger. Without a window — or on an account whose
+/// venue takes no extended order ([`AccountGates::extended_orders`], KIS
+/// 모의투자) — the breach is held
 /// `EXT_SESSION_ORDER_UNSUPPORTED` and arms the protection deadline, which
 /// the next window or the next regular session answers. A breach in one of
 /// NXT's sessions holds `NXT_NOT_SUPPORTED`; a lot with no entry ATR holds
@@ -10252,12 +10262,22 @@ fn ext_step(
     let mut context = judge.context();
     context.session = session;
     let armed = lot.state.protection_due_ns().is_some();
-    let window_open = mark
-        .window
-        .is_some_and(|window| window.session == session && window.contains(now));
+    let window_open = account.extended_orders
+        && mark
+            .window
+            .is_some_and(|window| window.session == session && window.contains(now));
     // D-7: the extended session's matching is its broker window.
     context.matching = window_open;
-    let held = if !window_open {
+    let held = if !account.extended_orders {
+        Some((
+            HoldReason::ExtSessionOrderUnsupported,
+            Some(format!(
+                "{evidence}; the account's venue takes no {} order (KIS 모의투자: \
+                 시간외매매 불가) — the next regular session answers",
+                session.code()
+            )),
+        ))
+    } else if !window_open {
         Some((
             HoldReason::ExtSessionOrderUnsupported,
             Some(format!(
