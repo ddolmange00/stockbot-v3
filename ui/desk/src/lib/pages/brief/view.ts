@@ -6,6 +6,7 @@ import { errorText, NO_REASON, reasonText } from '../../blank';
 import { say } from '../../glossary';
 import type { CalendarRow, EventRow, Row, SectionState } from '../../data/briefing';
 import type { Scalar } from '../../data/guard';
+import { cellEntries, cellReason } from '../../data/reason';
 import { ago, kstStamp } from '../../format';
 import type { BriefMarket } from '../../router.svelte';
 
@@ -272,8 +273,11 @@ export function textField(row: Readonly<Record<string, unknown>>, key: string): 
 
 /** 형식 미정 객체를 "키 값 · 키 값" 한 줄로(값은 원문 JSON). */
 export function entriesText(o: Readonly<Record<string, unknown>>, max = 120): string {
-  return Object.entries(o)
-    .map(([k, v]) => `${k} ${jsonText(v, max)}`)
+  return cellEntries(o)
+    .map(([k, v]) => {
+      const why = v === null ? cellReason(o, k) : null;
+      return why === null ? `${k} ${jsonText(v, max)}` : `${k} — (${why})`;
+    })
     .join(' · ');
 }
 

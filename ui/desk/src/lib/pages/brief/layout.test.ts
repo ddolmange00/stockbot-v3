@@ -227,5 +227,9 @@ describe('P-06 매크로 팝업 — 원 코드·JSON 없이', () => {
     const aapl = earningsEntries(rows.find((r) => r.id === 'US:EARN:AAPL:2026-09-24')!.earnings!);
     expect(aapl.find((e) => e.key === 'hour')?.value).toBe('장 마감 뒤');
     expect(aapl.find((e) => e.key === 'eps_estimate')?.value).toBe('1.62');
+    // SB-52: 빈 칸의 사유는 그 칸 옆(why) — 사유 키는 따로 행이 아니다.
+    const blank = earningsEntries({ eps_actual: null, eps_actual_blank_reason: '발표 전 — 실제값 없음', hour: 'amc' });
+    expect(blank.map((e) => e.key)).toEqual(['eps_actual', 'hour']);
+    expect(blank[0]).toMatchObject({ value: '—', why: '발표 전 — 실제값 없음' });
   });
 });

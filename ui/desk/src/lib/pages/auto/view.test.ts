@@ -3,7 +3,7 @@ import { normalizeReasons } from '../../data/reason';
 import { parseCandidateRow, parsePositionRow } from '../../data/runtime';
 import runtimeAutoKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_auto_kr.json';
 import runtimeCandidateKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
-import { heldCount, notHeld, notHeldNote, zeroQty } from './view';
+import { heldCount, notHeld, notHeldNote, raiseCell, scenarioCell, zeroQty, zoneCell } from './view';
 
 describe('수량 0 열린 로트(검수 G-07)', () => {
   it('서버 10진 문자열이 0 인지만 본다', () => {
@@ -54,5 +54,47 @@ describe('실보유 여부 = 서버 held(검수 G-07, ec eb0a278fa)', () => {
     const reason = '진입 매수 결과 미확인(UNKNOWN) — 대조가 체결 여부를 정할 때까지 수량 0';
     expect(notHeldNote({ qty: '0', held: false, not_held_reason: reason })).toEqual({ short: '진입 매수 결과 미확인(UNKNOWN)', tip: reason });
     expect(notHeldNote({ qty: '0', held: null }).short).toBe('진입 주문 대기');
+  });
+});
+
+describe('§15 보유 행 — 지금 개정 · 존 기계 · 최근 손절 상향(서버 값만)', () => {
+  const band = { lo: '1000', hi: '1020', id: 'res-1', strength_milli: null, broke_at: '2026-10-13T01:00:00Z', broke_at_blank_reason: null };
+  const zone = {
+    rev: 2, x: '995', h: '985', support: band, support_blank_reason: null, watch: null, watch_blank_reason: '지켜보는 저항 띠 없음',
+    last: band, last_blank_reason: null, retested: false, pending_add: 'PM_ADD_ZONE_BREAKOUT', pending_add_blank_reason: null, m5_close_over_hi: true,
+  };
+  it('개정 — 존 기계가 올렸으면 둘 다, 같으면 하나, 옛 서버면 진입 핀만', () => {
+    const base = { scenario_id: 'S-1', scenario_revision: 1, scenario_revision_now_blank_reason: null };
+    expect(scenarioCell({ ...base, scenario_revision_now: 2, scenario_revision_now_basis: 'ZONE_MACHINE' }).text).toBe('S-1 · 개정 2(진입 1)');
+    expect(scenarioCell({ ...base, scenario_revision_now: 1, scenario_revision_now_basis: 'ENTRY_PIN' }).text).toBe('S-1 · 개정 1');
+    expect(scenarioCell({ ...base, scenario_revision_now: null, scenario_revision_now_basis: null }).tip).toContain('옛 서버');
+  });
+  it('존 한 줄 — 개정과 지지 띠, 툴팁에 지금 X·H·지켜보는 띠 사유·요청한 불타기', () => {
+    const c = zoneCell({ zone });
+    expect(c?.text).toBe('존 개정 2 · 지지 1,000–1,020');
+    expect(c?.tip).toContain('지금 X 995');
+    expect(c?.tip).toContain('지켜보는 저항 띠 없음');
+    expect(c?.tip).toContain('불타기');
+    expect(zoneCell({ zone: null })).toBeNull();
+  });
+  it('최근 상향 — 사유 코드의 화면 말과 존, 없으면 서버 사유, 칸이 없으면 null', () => {
+    const raise = { code: 'PM_ZONE_BREAKOUT', decided_at: null, link_id: 'l', level: '985', level_blank_reason: null, zone: { rev: '2', lo: '1000', hi: '1020', x: '995', m5_close_over_hi: true } };
+    const c = raiseCell({ last_raise: raise, last_raise_blank_reason: null, zone });
+    expect(c?.text).toBe('저항 존 돌파 — 넘은 존 아래로 손절 상향 · 존 1,000–1,020(개정 2)');
+    expect(c?.tip).toContain('띠 id res-1');
+    expect(raiseCell({ last_raise: null, last_raise_blank_reason: '상향 전', zone: null })).toEqual({ text: '상향 기록 없음', tip: '상향 전' });
+    expect(raiseCell({ last_raise: null, last_raise_blank_reason: null, zone: null })).toBeNull();
+  });
+  it('파서 — 새 칸은 선택(옛 서버 = null), 있으면 모양대로', () => {
+    const row = structuredClone(runtimeAutoKr.data.positions[0]) as Record<string, unknown>;
+    const old = parsePositionRow(normalizeReasons(row), '$');
+    expect(old.zone).toBeNull();
+    const fresh = parsePositionRow(
+      normalizeReasons({ ...row, scenario_revision_now: 2, scenario_revision_now_basis: 'ZONE_MACHINE', zone, last_raise: null, last_raise_blank_reason: { code: 'NOT_APPLICABLE', text: '상향 전' } }),
+      '$',
+    );
+    expect(fresh.scenario_revision_now).toBe(2);
+    expect(fresh.zone?.support?.id).toBe('res-1');
+    expect(fresh.last_raise_blank_reason).toBe('상향 전');
   });
 });

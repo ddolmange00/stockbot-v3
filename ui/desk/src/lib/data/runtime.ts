@@ -40,6 +40,7 @@ import {
   type Obj,
   type RowDefect,
 } from './guard';
+import { parseScoreCard, type ScoreCard } from './scoreCard';
 import {
   parseAccountValuation,
   parseCombined,
@@ -446,6 +447,61 @@ export interface PositionRow {
   valuation: LotValuation | null;
   /** 러너 관리 기록(ManageMemory)과 이 로트를 연 후보 기록의 투영 — 옛 서버면 null. */
   thesis: Thesis | null;
+  /**
+   * §15 지금의 시나리오 개정(서버 — plan/UI.md §18): 존 기계 기록의 개정(`ZONE_MACHINE`), 기록이 아직 없으면 진입 핀의 개정
+   * (`ENTRY_PIN`, `scenario_revision` 과 같음). 옛 서버 = null(칸 자체가 없음).
+   */
+  scenario_revision_now: number | null;
+  scenario_revision_now_basis: 'ZONE_MACHINE' | 'ENTRY_PIN' | null;
+  scenario_revision_now_blank_reason: string | null;
+  /** §15 로트의 존 기계 기록(c2 SB-74 B) — 기록이 없으면 null + `zone_blank_reason`. */
+  zone: PositionZone | null;
+  zone_blank_reason: string | null;
+  /** §15 최근 플레이북 손절 상향(러너 테이프) — 요청형 모델(P-03 · 포트폴리오)만, 자동매매 Z5 는 칸이 없다(null). */
+  last_raise: LastRaise | null;
+  last_raise_blank_reason: string | null;
+  /** §15 진입을 크기 잡은 플레이북 점수카드(P-03 만 — 로트의 진입 결정 트리) — 없으면 null + 서버 사유. */
+  score_card: ScoreCard | null;
+  score_card_blank_reason: string | null;
+}
+
+/** §15 존 기계의 띠 하나(af CONFLUENCE 사실 — id·세기는 사실이 실었을 때만). */
+export interface ZoneBand {
+  lo: string;
+  hi: string;
+  id: string | null;
+  strength_milli: number | null;
+  broke_at: string | null;
+  broke_at_blank_reason: string | null;
+}
+
+/** §15 로트의 존 기계 기록(`ManageMemory::zone`) — 판정은 러너, 화면은 표시만. */
+export interface PositionZone {
+  rev: number;
+  /** 지금의 무효선 X(돌파 뒤 = 돌파 띠 하단 − 버퍼). */
+  x: string | null;
+  /** X − 진입 쿠션 = 개정이 계획한 하드 손절(걸린 손절은 행의 `stop`). */
+  h: string | null;
+  support: ZoneBand | null;
+  support_blank_reason: string | null;
+  watch: ZoneBand | null;
+  watch_blank_reason: string | null;
+  last: ZoneBand | null;
+  last_blank_reason: string | null;
+  retested: boolean;
+  pending_add: string | null;
+  pending_add_blank_reason: string | null;
+  m5_close_over_hi: boolean | null;
+}
+
+/** §15 최근 플레이북 손절 상향 — 사유 코드(`pm_reason` 사전), 변형이 제안한 가격, 존 기계 상향이면 그 존. */
+export interface LastRaise {
+  code: string;
+  decided_at: string | null;
+  link_id: string;
+  level: string | null;
+  level_blank_reason: string | null;
+  zone: { rev: string | null; lo: string | null; hi: string | null; x: string | null; m5_close_over_hi: boolean | null } | null;
 }
 
 // ── 러너 진실 블록(2026-10-08, plan/UI.md §16 · §18) ──
@@ -721,6 +777,52 @@ export function parseThesis(value: unknown, path: string): Thesis | null {
   };
 }
 
+function parseZoneBand(value: unknown, path: string): ZoneBand | null {
+  return nullableObj(value, path, (o, p) => ({
+    lo: decimal(has(o, 'lo', p), `${p}.lo`),
+    hi: decimal(has(o, 'hi', p), `${p}.hi`),
+    id: strOrNull(opt(o, 'id'), `${p}.id`),
+    strength_milli: intOrNull(opt(o, 'strength_milli'), `${p}.strength_milli`),
+    broke_at: timeOrNull(opt(o, 'broke_at'), `${p}.broke_at`),
+    broke_at_blank_reason: strOrNull(opt(o, 'broke_at_blank_reason'), `${p}.broke_at_blank_reason`),
+  }));
+}
+
+function parsePositionZone(value: unknown, path: string): PositionZone | null {
+  return nullableObj(value, path, (o, p) => ({
+    rev: num(has(o, 'rev', p), `${p}.rev`),
+    x: decimalOrNull(opt(o, 'x'), `${p}.x`),
+    h: decimalOrNull(opt(o, 'h'), `${p}.h`),
+    support: parseZoneBand(opt(o, 'support'), `${p}.support`),
+    support_blank_reason: strOrNull(opt(o, 'support_blank_reason'), `${p}.support_blank_reason`),
+    watch: parseZoneBand(opt(o, 'watch'), `${p}.watch`),
+    watch_blank_reason: strOrNull(opt(o, 'watch_blank_reason'), `${p}.watch_blank_reason`),
+    last: parseZoneBand(opt(o, 'last'), `${p}.last`),
+    last_blank_reason: strOrNull(opt(o, 'last_blank_reason'), `${p}.last_blank_reason`),
+    retested: boolOrNull(opt(o, 'retested'), `${p}.retested`) ?? false,
+    pending_add: strOrNull(opt(o, 'pending_add'), `${p}.pending_add`),
+    pending_add_blank_reason: strOrNull(opt(o, 'pending_add_blank_reason'), `${p}.pending_add_blank_reason`),
+    m5_close_over_hi: boolOrNull(opt(o, 'm5_close_over_hi'), `${p}.m5_close_over_hi`),
+  }));
+}
+
+function parseLastRaise(value: unknown, path: string): LastRaise | null {
+  return nullableObj(value, path, (o, p) => ({
+    code: str(has(o, 'code', p), `${p}.code`),
+    decided_at: timeOrNull(opt(o, 'decided_at'), `${p}.decided_at`),
+    link_id: str(has(o, 'link_id', p), `${p}.link_id`),
+    level: decimalOrNull(opt(o, 'level'), `${p}.level`),
+    level_blank_reason: strOrNull(opt(o, 'level_blank_reason'), `${p}.level_blank_reason`),
+    zone: nullableObj(opt(o, 'zone'), `${p}.zone`, (z, zp) => ({
+      rev: decimalOrNull(opt(z, 'rev'), `${zp}.rev`),
+      lo: decimalOrNull(opt(z, 'lo'), `${zp}.lo`),
+      hi: decimalOrNull(opt(z, 'hi'), `${zp}.hi`),
+      x: decimalOrNull(opt(z, 'x'), `${zp}.x`),
+      m5_close_over_hi: boolOrNull(opt(z, 'm5_close_over_hi'), `${zp}.m5_close_over_hi`),
+    })),
+  }));
+}
+
 export function parsePositionRow(value: unknown, path: string): PositionRow {
   const o = obj(value, path);
   return {
@@ -763,6 +865,15 @@ export function parsePositionRow(value: unknown, path: string): PositionRow {
     fill_ledger: opt(o, 'fill_ledger'),
     valuation: parseLotValuation(opt(o, 'valuation'), `${path}.valuation`),
     thesis: parseThesis(opt(o, 'thesis'), `${path}.thesis`),
+    scenario_revision_now: intOrNull(opt(o, 'scenario_revision_now'), `${path}.scenario_revision_now`),
+    scenario_revision_now_basis: oneOfOrNull(opt(o, 'scenario_revision_now_basis'), `${path}.scenario_revision_now_basis`, ['ZONE_MACHINE', 'ENTRY_PIN'] as const),
+    scenario_revision_now_blank_reason: strOrNull(opt(o, 'scenario_revision_now_blank_reason'), `${path}.scenario_revision_now_blank_reason`),
+    zone: parsePositionZone(opt(o, 'zone'), `${path}.zone`),
+    zone_blank_reason: strOrNull(opt(o, 'zone_blank_reason'), `${path}.zone_blank_reason`),
+    last_raise: parseLastRaise(opt(o, 'last_raise'), `${path}.last_raise`),
+    last_raise_blank_reason: strOrNull(opt(o, 'last_raise_blank_reason'), `${path}.last_raise_blank_reason`),
+    score_card: parseScoreCard(opt(o, 'score_card'), `${path}.score_card`),
+    score_card_blank_reason: strOrNull(opt(o, 'score_card_blank_reason'), `${path}.score_card_blank_reason`),
   };
 }
 
@@ -1609,6 +1720,9 @@ export interface RuntimeCandidateData {
   positions: { position_id: string; account_id: string }[];
   row_defects: ServerDefect[];
   defects: RowDefect[];
+  /** §15 후보의 가장 최근 자본 결정에 러너가 각인한 플레이북 점수카드 — 없으면 null + 서버 사유. 옛 서버 = null(사유 없음). */
+  score_card: ScoreCard | null;
+  score_card_blank_reason: string | null;
 }
 export type RuntimeCandidateEnvelope = Envelope<typeof RUNTIME_SCHEMA.candidate, RuntimeCandidateData>;
 
@@ -1637,6 +1751,8 @@ export function parseRuntimeCandidate(raw: unknown): RuntimeCandidateEnvelope {
       }),
       row_defects: parseServerDefects(has(o, 'row_defects', path), `${path}.row_defects`),
       defects,
+      score_card: parseScoreCard(opt(o, 'score_card'), `${path}.score_card`),
+      score_card_blank_reason: strOrNull(opt(o, 'score_card_blank_reason'), `${path}.score_card_blank_reason`),
     };
   });
 }

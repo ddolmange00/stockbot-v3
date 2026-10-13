@@ -11,6 +11,7 @@
   import { say } from '../../glossary';
   import { reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
+  import { cellEntries } from '../../data/reason';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
@@ -34,8 +35,9 @@
     return typeof value === 'number' && Number.isFinite(value) ? `${nf2.format(value * 100)}%` : '—';
   }
 
+  // SB-52: 칸의 빈 사유 항목은 비중 목록의 항목이 아니다(data/reason.ts cellEntries).
   function entries(o: Readonly<Record<string, unknown>> | null): [string, unknown][] {
-    return o ? Object.entries(o) : [];
+    return o ? cellEntries(o) : [];
   }
 
   function maxDied(m: ScreenerMarket): number {

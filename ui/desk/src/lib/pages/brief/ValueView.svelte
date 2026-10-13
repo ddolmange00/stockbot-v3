@@ -8,10 +8,12 @@
    * - 스칼라 배열 = " · " 로 잇는다 · 그 밖의 배열 = 항목 목록.
    * - 스칼라 = 숫자 자릿수 구분·소수 최대 4자리(반올림했으면 원값 툴팁) · 문자열 원문(줄바꿈 허용) · null "—"(원문 null 툴팁) ·
    *   예 / 아니오(참·거짓) · 사전에 있는 코드는 화면 말. 키별 숫자 서식 `formats`(예: coverage → 백분율)는 원값을 툴팁에 둔다.
+   * - SB-52 빈 사유: 칸 `k` 의 사유 `k_blank_reason` 은 따로 행·열이 아니라 그 칸에 붙는다 — 객체 행은 "—" 옆에 사유 문장,
+   *   표 칸은 "—" 의 툴팁(value.ts reasonOf · cellReason).
    */
   import { tip } from '../../shell/tooltip.svelte';
   import ValueView from './ValueView.svelte';
-  import { cellLabel, containerLabel, formatScalar, isRecord, isScalar, shapeOf, silentEntry, type ScalarValue } from './value';
+  import { cellLabel, cellReason, containerLabel, formatScalar, isRecord, isScalar, reasonOf, shapeOf, silentEntry, type ScalarValue } from './value';
 
   /** 이 깊이부터 컨테이너(객체 · 객체가 든 배열)는 접힌 채로 시작한다 — 사실 값 = 깊이 0, 깊이 1·2 = 들여쓰기 묶음. */
   const COLLAPSE_DEPTH = 3;
@@ -55,9 +57,11 @@
   const isEmpty = (v: unknown) => (Array.isArray(v) ? v.length === 0 : isRecord(v) && Object.keys(v).length === 0);
 </script>
 
-{#snippet scalar(v: ScalarValue, key: string | null)}
+{#snippet scalar(v: ScalarValue, key: string | null, why: string | null = null, inline = false)}
   {@const fmt = key !== null && typeof v === 'number' ? (formats?.[key] ?? null) : null}
-  {#if fmt !== null && typeof v === 'number'}
+  {#if v === null && why !== null}
+    <span class="sv null" use:tip={inline ? null : why}>—</span>{#if inline}<span class="why">{why}</span>{/if}
+  {:else if fmt !== null && typeof v === 'number'}
     <span class="sv number" use:tip={String(v)}>{fmt(v)}</span>
   {:else}
     {@const s = formatScalar(v)}
@@ -85,11 +89,13 @@
 {:else if shape.kind === 'empty-array' || shape.kind === 'empty-object'}
   <span class="dim">없음</span>
 {:else if shape.kind === 'object'}
+  {@const rec = value as Readonly<Record<string, unknown>>}
+  {@const keys = new Set(shape.entries.map(([k]) => k))}
   <dl class="obj" class:nested={depth > 0}>
-    {#each shape.entries.filter(([k, v]) => !silentEntry(k, v)) as [k, v] (k)}
+    {#each shape.entries.filter(([k, v]) => !silentEntry(k, v) && reasonOf(k, keys) === null) as [k, v] (k)}
       <div class="row">
         <dt class="key" class:named={keyTip(k) !== null} use:tip={keyTip(k)}>{keyText(k)}</dt>
-        <dd class="val">{@render child(v, k, k)}</dd>
+        <dd class="val">{#if v === null}{@render scalar(null, k, cellReason(rec, k), true)}{:else}{@render child(v, k, k)}{/if}</dd>
       </div>
     {/each}
   </dl>
@@ -110,7 +116,7 @@
               <td class:num={typeof v === 'number'} class:miss={!has || v === null} data-label={keyText(c)}>
                 {#if has}
                   {#if isScalar(v)}
-                    {@render scalar(v, c)}
+                    {@render scalar(v, c, v === null ? cellReason(row, c) : null)}
                   {:else if isEmpty(v)}
                     <span class="dim">{emptyText(v)}</span>
                   {:else}
@@ -195,8 +201,16 @@
 
   .sv.null,
   .dim,
-  .sep {
+  .sep,
+  .why {
     color: var(--ink3);
+  }
+
+  /* SB-52: 빈 칸 옆의 사유 문장 — 값보다 작게, 줄바꿈 허용. */
+  .why {
+    margin-left: 6px;
+    font-size: var(--fs-12);
+    white-space: pre-wrap;
   }
 
   .fold {

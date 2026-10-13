@@ -45,6 +45,78 @@ export function heldCount(rows: readonly HeldFacts[] | null): string {
   return `${rows.length - pending}${pending ? ` · 진입 대기 로트 ${pending}` : ''}`;
 }
 
+/**
+ * §15 보유 행의 시나리오 칸 — 서버의 지금 개정(`scenario_revision_now`: 존 기계 기록 또는 진입 핀)과 진입 때 개정이 다르면 둘 다.
+ * 옛 서버(칸 없음)는 진입 핀의 개정만.
+ */
+export function scenarioCell(r: Pick<PositionRow, 'scenario_id' | 'scenario_revision' | 'scenario_revision_now' | 'scenario_revision_now_basis' | 'scenario_revision_now_blank_reason'>): { text: string; tip: string } {
+  const pin = r.scenario_revision;
+  const nowRev = r.scenario_revision_now;
+  if (nowRev === null) {
+    const why = r.scenario_revision_now_blank_reason;
+    return { text: `${r.scenario_id} · 개정 ${pin}`, tip: why ? `지금 개정 — ${why}` : '진입 때 개정(옛 서버 — 지금 개정 칸 없음)' };
+  }
+  const basis = r.scenario_revision_now_basis === 'ZONE_MACHINE' ? '존 기계 기록' : '진입 핀(존 기계 기록 전)';
+  return nowRev === pin
+    ? { text: `${r.scenario_id} · 개정 ${nowRev}`, tip: `지금 개정 = 진입 때 개정 · 근거 ${basis}` }
+    : { text: `${r.scenario_id} · 개정 ${nowRev}(진입 ${pin})`, tip: `지금 개정 ${nowRev} · 진입 때 ${pin} · 근거 ${basis}` };
+}
+
+/** 존 띠 한 줄 "1,000–1,020" — 서버 10진 문자열 그대로(자릿수 묶음만). */
+export function bandText(b: { lo: string; hi: string }): string {
+  return `${decimalText(b.lo)}–${decimalText(b.hi)}`;
+}
+
+/**
+ * §15 손절 상향 사유 한 줄(요청형 모델만 — 포트폴리오 · P-03): 사유 코드의 화면 말 + 존 기계 상향이면 존 띠·개정. 상향 기록이 없으면
+ * 서버 사유(툴팁)와 짧은 말, 칸 자체가 없으면(자동매매 Z5 · 옛 서버) null.
+ */
+export function raiseCell(r: Pick<PositionRow, 'last_raise' | 'last_raise_blank_reason' | 'zone'>): { text: string; tip: string } | null {
+  const raise = r.last_raise;
+  if (raise === null) {
+    const why = r.last_raise_blank_reason;
+    return why ? { text: '상향 기록 없음', tip: why } : null;
+  }
+  const word = say('tapeCategory', raise.code, raise.code);
+  const z = raise.zone;
+  const zone = z && z.lo !== null && z.hi !== null ? ` · 존 ${bandText({ lo: z.lo, hi: z.hi })}${z.rev !== null ? `(개정 ${z.rev})` : ''}` : '';
+  const id = r.zone?.last?.id ?? r.zone?.support?.id ?? null;
+  const at = raise.decided_at ? kstStamp(raise.decided_at) : null;
+  const tip = [
+    `사유 코드 ${raise.code}`,
+    raise.level !== null ? `제안 가격 ${decimalText(raise.level)}(호가 정렬 전)` : raise.level_blank_reason,
+    z?.x ? `새 X ${decimalText(z.x)}` : null,
+    z && z.m5_close_over_hi !== null ? `돌파 때 M5 종가 ${z.m5_close_over_hi ? '띠 위' : '띠 위 아님'}(기록만)` : null,
+    zone && id ? `띠 id ${id}` : null,
+    at ? `결정 ${at}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return { text: `${word}${zone}`, tip };
+}
+
+/**
+ * §15 존 기계 한 줄(자동매매 Z5 · P-03): "존 개정 2 · 지지 1,000–1,020" + 툴팁(지금 X·H, 지켜보는 띠, 요청한 불타기, 되돌림 확인).
+ * 기록이 없으면 null(사유는 `zone_blank_reason` — 부르는 쪽이 필요하면 보인다).
+ */
+export function zoneCell(r: Pick<PositionRow, 'zone'>): { text: string; tip: string } | null {
+  const z = r.zone;
+  if (z === null) return null;
+  const support = z.support ? ` · 지지 ${bandText(z.support)}` : '';
+  const tip = [
+    `존 기계 개정 ${z.rev}`,
+    z.x !== null ? `지금 X ${decimalText(z.x)}` : null,
+    z.h !== null ? `계획 H ${decimalText(z.h)}(걸린 손절은 행의 손절)` : null,
+    z.support ? `지지(마지막 돌파 띠) ${bandText(z.support)}${z.support.id ? ` · id ${z.support.id}` : ''}` : z.support_blank_reason,
+    z.watch ? `지켜보는 띠 ${bandText(z.watch)}` : z.watch_blank_reason,
+    z.pending_add ? say('zoneAdd', z.pending_add, z.pending_add) : null,
+    z.retested ? '돌파 띠 되돌림 확인됨' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return { text: `존 개정 ${z.rev}${support}`, tip };
+}
+
 export function decimalText(value: string): string {
   const negative = value.startsWith('-');
   const body = negative ? value.slice(1) : value;

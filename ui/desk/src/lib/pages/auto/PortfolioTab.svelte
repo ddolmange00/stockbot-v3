@@ -30,7 +30,7 @@
   import RiskBudgetBar from './RiskBudgetBar.svelte';
   import ShadowBook from './ShadowBook.svelte';
   import { bpText, rText } from '../../data/valuation';
-  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, heldCount, markCell, moneyText, sourceLine, notHeld, notHeldNote } from './view';
+  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, heldCount, markCell, moneyText, sourceLine, notHeld, notHeldNote, raiseCell, scenarioCell } from './view';
 
   $effect(() => demandTopics('auto-portfolio', ['runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem']));
 
@@ -267,6 +267,8 @@
                 <tbody>
                   {#each d.holdings as h (h.position_id)}
                     {@const cur = markCell(h.valuation?.mark ?? null, now.ms)}
+                    {@const raise = raiseCell(h)}
+                    {@const sc = scenarioCell(h)}
                     <tr>
                       <td><button type="button" class="link nm" onclick={(e) => openPosition(h.position_id, e)}>{nameOf(h)}</button>{#if h.symbol}<span class="code mono">{h.symbol}</span>{/if}</td>
                       <td><Term domain="sleeve" code={h.sleeve} /></td>
@@ -278,8 +280,8 @@
                       <td class="num tnum" use:tip={h.valuation?.r_blank_reason ?? null}>{rText(h.valuation?.r_multiple_bp ?? null) ?? '—'}</td>
                       <td class="num tnum" use:tip={'원가 기준 장부 안의 비중(서버 bp) — 평가 비중 아님'}>{shareText(h.share_bp)}</td>
                       {#if (d.holdings ?? []).some((q) => q.x !== null)}<td class="num tnum" use:tip={h.x === null ? h.x_blank_reason : null}>{h.x !== null ? decimalText(h.x) : '—'}</td>{/if}
-                      <td class="num tnum">{h.initial_stop ? decimalText(h.initial_stop) : '—'} → {h.stop ? decimalText(h.stop) : '—'}</td>
-                      <td class="mono dim">{h.scenario_id} · {h.scenario_revision}</td>
+                      <td class="num tnum">{h.initial_stop ? decimalText(h.initial_stop) : '—'} → {h.stop ? decimalText(h.stop) : '—'}{#if raise}<span class="sub" use:tip={raise.tip}>{raise.text}</span>{/if}</td>
+                      <td class="mono dim" use:tip={sc.tip}>{sc.text}</td>
                     </tr>
                   {/each}
                 </tbody>

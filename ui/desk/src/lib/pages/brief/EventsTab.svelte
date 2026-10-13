@@ -12,6 +12,7 @@
   import { demandTopics, desk } from '../../data/client.svelte';
   import { EVENT_TYPES, type EventRow, type EventType, type Row } from '../../data/briefing';
   import { currentError } from '../../data/protocol';
+  import { cellEntries, cellReason } from '../../data/reason';
   import { now } from '../../now.svelte';
   import type { BriefMarket } from '../../router.svelte';
   import { tip } from '../../shell/tooltip.svelte';
@@ -97,9 +98,13 @@
     return env.data.sources.length ? sourcesLine(env.data.sources, now.ms, extra) : generatedLine(env.generated_at, now.ms, extra);
   });
 
+  // SB-52: 칸의 빈 사유는 따로 항목이 아니라 그 칸 옆(data/reason.ts cellEntries · cellReason).
   const rowText = (r: Row) =>
-    Object.entries(r)
-      .map(([k, v]) => `${k} ${scalarText(v)}`)
+    cellEntries(r)
+      .map(([k, v]) => {
+        const why = v === null ? cellReason(r, k) : null;
+        return why === null ? `${k} ${scalarText(v)}` : `${k} — (${why})`;
+      })
       .join(' · ');
 </script>
 

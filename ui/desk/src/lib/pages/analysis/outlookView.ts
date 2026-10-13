@@ -3,6 +3,7 @@
  * 패턴·관점 비교·모아가기 자격은 서버 규칙표(`outlook.*.v1`)의 결과이고, 여기서는 순서와 구두점만 정한다.
  */
 import type { OutlookData } from '../../data/outlook';
+import { cellEntries, cellReason } from '../../data/reason';
 import { say } from '../../glossary';
 
 export interface OutlookLines {
@@ -56,8 +57,11 @@ const VALUE_LABEL: Readonly<Record<string, string>> = {
 
 /** 추세 템플릿 항목의 측정값 한 줄("50일 평균 255,400 · …"). */
 export function trendValuesText(values: Readonly<Record<string, string | number | null>>): string {
-  return Object.entries(values)
-    .map(([k, v]) => `${VALUE_LABEL[k] ?? k} ${v ?? '—'}`)
+  return cellEntries(values)
+    .map(([k, v]) => {
+      const why = v === null ? cellReason(values, k) : null;
+      return `${VALUE_LABEL[k] ?? k} ${v ?? '—'}${why === null ? '' : ` (${why})`}`;
+    })
     .join(' · ');
 }
 
