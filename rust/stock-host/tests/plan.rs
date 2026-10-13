@@ -2056,7 +2056,7 @@ fn a_quote_older_than_the_venue_tolerance_is_not_ready() {
     assert_eq!(row.data_quality(), Quality::Stale);
     assert_eq!(
         row.missing_condition(),
-        Some("quote 60000000001ns old, the venue's preflight accepts 60000000000ns")
+        Some("QUOTE_STALE: quote 60000000001ns old, the venue's preflight accepts 60000000000ns")
     );
 
     let (tight, id) = run(at - 30 * NS, 10 * NS);
@@ -2096,7 +2096,7 @@ fn a_rest_snapshot_is_judged_on_its_query_not_its_last_change() {
     assert_eq!(row.data_quality(), Quality::Stale);
     assert_eq!(
         row.missing_condition(),
-        Some("quote 60000000001ns old, the venue's preflight accepts 60000000000ns")
+        Some("QUOTE_STALE: quote 60000000001ns old, the venue's preflight accepts 60000000000ns")
     );
 
     // A streamed book ten minutes quiet: its event time is its freshness.
