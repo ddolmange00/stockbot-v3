@@ -667,6 +667,9 @@ fn system_section(
         .filter(|reason| !reason.is_null())
         .map_or(Value::Null, |reason| json!(py_str(reason)));
     let fetched = get(job_facts, "fetched_at_utc");
+    let timed = fetched
+        .as_str()
+        .is_some_and(|text| !py_strip(text).is_empty());
     let mut section = json!({
         "kill_switch_active": kill_active,
         "kill_switch_reason": kill_reason,
@@ -678,10 +681,7 @@ fn system_section(
         "fetched_at_utc": fetched,
         "error": null,
     });
-    if !fetched
-        .as_str()
-        .is_some_and(|text| !py_strip(text).is_empty())
-    {
+    if !timed {
         section["fetched_at_utc_blank_reason"] = system_time_blank(job_facts);
     }
     section
