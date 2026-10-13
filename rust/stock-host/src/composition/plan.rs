@@ -436,7 +436,7 @@ use stock_runtime::trial::PackagePin;
 use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
-use stock_strategy::lifecycle::{CandidateRecord, CandidateRegistry};
+use stock_strategy::lifecycle::{CandidateRecord, CandidateRegistry, ScenarioFactory};
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
@@ -534,7 +534,10 @@ pub const MAX_SPREAD_BP: u32 = 50;
 pub const NOTIONAL_CAP_PPM: u32 = 300_000;
 
 /// The why_not marker of a candidate whose card was refused under the threshold or with no
-/// score (정민님 §19 ④): it stays on the watch list, rescored at its next trigger.
+/// score (정민님 §19 ④): it stays on the watch list, rescored at its next trigger. The trigger
+/// clears the marker, so the scan notes a watched candidate's fire on its draft
+/// (`scan::WATCH_PROMOTED_ON_RESCORE`), and [`capital_link`] states it — on a card that
+/// cleared the score only, a refused one writing its policy row instead.
 pub const WATCH_BELOW_THRESHOLD: &str = "WATCH_BELOW_THRESHOLD";
 
 /// The sector used for an instrument whose facts name none.
@@ -1755,6 +1758,10 @@ struct Usable<'a> {
 struct XModel {
     /// `STOP_TOO_WIDE`: the widest `anchor − H`, ppm of the anchor.
     cap_ppm: u32,
+    /// The package's scenarios come from the playbook factory
+    /// (`SETUP_SCENARIO_FACTORY_V2`), which holds a breakout-family `X` to its structure
+    /// test (§19 ⑥, [`draft_x_model`]).
+    playbook_factory: bool,
 }
 
 /// The §4-1 model a package declares, if it does.
@@ -1762,6 +1769,7 @@ fn x_model_of(ir: &NormalizedStrategyIr) -> Option<XModel> {
     match position_policy_params(ir) {
         Ok(params) => params.invalidation_model().map(|v3| XModel {
             cap_ppm: v3.stop_width_cap_ppm(),
+            playbook_factory: ScenarioFactory::of(ir) == Ok(ScenarioFactory::SetupV2),
         }),
         Err(_) => None,
     }
@@ -2083,14 +2091,6 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
                         .or_insert_with(|| input.setup.open.get(&setup.scope).copied().unwrap_or(0))
                 });
                 let mut numbers = setup_numbers(entry, open.as_deref().copied().unwrap_or(0))?;
-                // §19 ④: a watched card that cleared on its rescore says so.
-                if candidates
-                    .get(candidate)
-                    .and_then(CandidateRecord::last_why_not)
-                    == Some(WATCH_BELOW_THRESHOLD)
-                {
-                    numbers.push(number("watch_promoted_on_rescore", 1, 0)?);
-                }
                 if let Some(ladder) = &sized.ladder {
                     for &(label, raw, scale) in &ladder.numbers {
                         numbers.push(number(label, raw, scale)?);
@@ -3397,6 +3397,7 @@ fn size_profile_ladder(
     };
     let pair_cap = XModel {
         cap_ppm: profile.stop_width_cap_ppm(),
+        playbook_factory: false,
     };
     if let Some(condition) = x_width_refusal(line, stop, pair_cap) {
         return refuse(NoTradeReason::SafetyDeny, condition);
@@ -5335,16 +5336,21 @@ fn size_starter_tiered(
 }
 
 /// The width cap a draft's gate 4 holds it to (정민님 §19 ⑥): a breakout-family playbook's
-/// (PB-BRK, PB-BRK-PB, PB-MOM) is the factory's breakout cap
-/// (`BREAKOUT_STOP_WIDTH_CAP_PPM`, 12 %) — the V2 factory let a width over the package's cap
-/// through only with `X` inside the breakout structure; every other draft's, the package's.
+/// (PB-BRK, PB-BRK-PB, PB-MOM) under the playbook factory is the factory's breakout cap
+/// (`BREAKOUT_STOP_WIDTH_CAP_PPM`, 12 %) — that factory let a width over the package's cap
+/// through only with `X` inside the breakout structure (its structure ATR is the scenario's
+/// stop ATR), so the two agree. A V1 scenario was never held to that test, so its draft —
+/// whatever its playbook — and every other draft keep the package's cap.
 fn draft_x_model(entry: &Prepared<'_>, x_model: XModel) -> XModel {
     match entry.playbook {
-        Some(Playbook::Brk | Playbook::BrkPb | Playbook::Mom) => XModel {
-            cap_ppm: x_model
-                .cap_ppm
-                .max(stock_strategy::lifecycle::BREAKOUT_STOP_WIDTH_CAP_PPM),
-        },
+        Some(Playbook::Brk | Playbook::BrkPb | Playbook::Mom) if x_model.playbook_factory => {
+            XModel {
+                cap_ppm: x_model
+                    .cap_ppm
+                    .max(stock_strategy::lifecycle::BREAKOUT_STOP_WIDTH_CAP_PPM),
+                ..x_model
+            }
+        }
         _ => x_model,
     }
 }

@@ -4116,6 +4116,60 @@ fn a_playbook_grade_steps_the_risk_once() {
     );
 }
 
+/// 정민님 §19 ④ (2026-10-13): a candidate refused under the threshold waits on the watch list;
+/// the scan notes its next fire (`watch_promoted_on_rescore`, read before the trigger clears
+/// the marker). A rescore that clears the score states the note on its capital link; one that
+/// does not writes its policy row again, with no capital link.
+#[test]
+fn a_watched_card_that_clears_its_rescore_says_so() {
+    let at = at_default();
+    let best: Vec<ScoreReading> = vec![
+        ("zone_evidence_count", Ok(Statistic(4.0))),
+        ("zone_timeframe_count", Ok(Statistic(3.0))),
+        ("zone_hold_at_e", Ok(Statistic(1.0))),
+        ("trend_d1_hh_hl", Ok(Statistic(1.0))),
+        ("tiers_alignment_rank", Ok(Statistic(2.0))),
+        ("trend_w1_hh_hl", Ok(Statistic(1.0))),
+        ("trend_sma50_slope_pct", Ok(Statistic(5.0))),
+        ("pullback_volume_ratio", Ok(Statistic(0.4))),
+        ("rs_3m_vs_market_pp", Ok(Statistic(20.0))),
+        ("rs_3m_vs_sector_pp", Ok(Statistic(10.0))),
+        ("next_resistance_r", Ok(Statistic(3.0))),
+        ("regime_index_vs_sma200_pct", Ok(Statistic(5.0))),
+    ];
+    let watched = |inputs: &[ScoreReading]| {
+        let mut case = setup_case(at);
+        let id = case.add_id(
+            setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+            BASE_GEOMETRY,
+        );
+        case.drafts
+            .last_mut()
+            .expect("the draft")
+            .notes
+            .push(("watch_promoted_on_rescore", 1));
+        case.facts("KRX:005930").score_inputs = inputs.to_vec();
+        (case, id)
+    };
+
+    let (case, _) = watched(&best);
+    let batch = case.ok();
+    let capital = numbers(capital_links(&batch)[0]);
+    assert_eq!(capital["score_grade_a"], (1, 0));
+    assert_eq!(capital["watch_promoted_on_rescore"], (1, 0), "{capital:?}");
+
+    // Refused again (no score known): its policy row, no capital link to say it on.
+    let (case, id) = watched(&[]);
+    let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+    assert!(
+        row.missing_condition()
+            .unwrap_or_default()
+            .starts_with("SCORE_COVERAGE_LOW:0"),
+        "{row:?}"
+    );
+    assert!(capital_links(&case.ok()).is_empty());
+}
+
 /// Lead 46 pre-install review 8 (decision h, one order): the grade orders every draft of a
 /// tick, setup or not. A C2 T4 setup draft scored C — the three zone rows and both RS rows at
 /// f = 1 (70k + 70k + 60k + 90k of the 640k known under rule .7: 453,125) — is judged after a

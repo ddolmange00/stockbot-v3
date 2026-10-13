@@ -415,6 +415,11 @@ const SETUP_HOLD: &str = "setup_hold";
 /// The note a T4 fire carries when the hold's bar half and RVOL pressed
 /// (whatever the profile — observe only outside one).
 pub(crate) const SETUP_PRESS: &str = "setup_press";
+
+/// 정민님 §19 ④: the note of a fire whose candidate waited on the watch list (its why_not
+/// marker `WATCH_BELOW_THRESHOLD`, which the trigger clears): the planner states it on the
+/// capital link of a card that cleared the score on this rescore.
+pub(crate) const WATCH_PROMOTED_ON_RESCORE: &str = "watch_promoted_on_rescore";
 /// The note a T4 fire carries when the session RVOL was undecided: the hold
 /// was not judged, which is not "no pressure" (AGENTS.md §3).
 pub(crate) const SETUP_HOLD_UNJUDGED: &str = "setup_hold_unjudged";
@@ -3662,6 +3667,10 @@ fn entry_intent(
     };
     let (mut draft, last) = draft_for(record, scenario, &source, *cursor)?;
     *cursor = last;
+    // §19 ④: read before the trigger clears the marker.
+    if record.last_why_not() == Some(super::plan::WATCH_BELOW_THRESHOLD) {
+        draft.notes.push((WATCH_PROMOTED_ON_RESCORE, 1));
+    }
     if let Some(verdict) = hold_of(package, record, scenario, context)? {
         if verdict.press {
             draft.notes.push((SETUP_PRESS, 1));
