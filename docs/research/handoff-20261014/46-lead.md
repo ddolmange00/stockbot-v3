@@ -44,3 +44,5 @@
 - 33 의 win1 로그가 세션 scratchpad 에 있다 — 새 세션은 경로가 남아 있는지 먼저 확인하고, 없으면 Windows 회차를 다시 돌린다.
 - 33 보강(01:1x): ec 최종 머리 461a2e040 미리보기 병합 → **미리보기 머리 fbc401c1d**. ec 가 넘긴 빨간 항목: b6 surface_runtime_truth:327(b6 292de7ba9 가 덮었을 수 있음) · 데스크 ledger.test.ts P2 문구가 SB-62 이전 · **5a measure.rs:477 미사용 필드 `lot` → clippy -D warnings 실패**. wk/33-sb63 은 upstream ae40d5c5e 기준으로 새 머리에 rebase 필요(Windows 회차가 그 worktree 사용 중).
 - ec 인계 완료 07ff86d2c (wk/ec-sb52, 20/n edeae2a26 · 1e0915387 · 21/n+사이드카 461a2e040, 미리보기에 병합). **전원 인계 완료(01:2x).**
+- 인계 노트 위치: 이 폴더(s2a-stockbot)에 33·46·5a·b6·c2. **af·02·ec 노트는 각자 브랜치에 커밋**: af = wk/af-intraday(fd33a2530, `docs/research/handoff-20261014/af.md`), 02 = wk/02-final(27293c827, `02.md`), ec = wk/ec-sb52(07ff86d2c, `ec.md`) — `git show <branch>:docs/research/handoff-20261014/<id>.md`.
+- 리드 정리: 내 1회성 예약 작업 'STOCK OneOff 46 investor_flows timing probe 20261012'(10-12~13 dry-run 5회, 마지막 10-13 22:00 결과 0, 다음 실행 없음) 등록 해제. 결과는 investor_flows 작업 로그(data/state/logs/ingest_investor_flows/)에 있다. 남은 1회성 작업 중 2a 의 Ready 2개(cc web-rs build·paper one-name build)는 b6(2a) 소유 — 다음 세션이 확인.
