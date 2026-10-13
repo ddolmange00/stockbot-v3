@@ -10147,10 +10147,16 @@ fn ladder_step(
             .ladder
             .as_ref()
             .and_then(|ladder| ladder.profile_leg_ttl_sessions);
-        let expired = match ttl {
-            Some(ttl) => profile_legs_expired(lot, calendar, judge.now_ns, ttl)?,
-            None => horizon.is_some_and(|horizon| judge.now_ns >= horizon),
-        };
+        // Lead 46 L1 (정민님 10-06 "보유 시간 개념 자체를 버려"): once the lot holds shares
+        // its unfilled legs never expire by time — only `X`, a kill, a zone breakout
+        // (LEGS_WITHDRAWN_ON_ZONE_BREAKOUT) or PB-BRK's 1 R withdraw them; before the first
+        // fill the scenario's Horizon (and a profile's leg window) still ends them.
+        let holding = lot.state.qty().raw() > 0;
+        let expired = !holding
+            && match ttl {
+                Some(ttl) => profile_legs_expired(lot, calendar, judge.now_ns, ttl)?,
+                None => horizon.is_some_and(|horizon| judge.now_ns >= horizon),
+            };
         if expired {
             let legs = planned(lot, &[RungKind::Ladder]);
             let decision = Decision {

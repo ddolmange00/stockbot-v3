@@ -223,7 +223,7 @@ param(
     # playbook versions S04 1.6.0, S04R 1.1.0, S03S 1.2.0, S06 1.1.0, S09 1.1.0, S10 1.1.0 (their setup_priority rows,
     # c2 0f226030; US reads the trigger_tf M15 lane until SB-47, c2 103ab128) and S11 1.0.0 (PB-MOM, no setup pair, no
     # capital row) on every account; S07 and S08 stay at 1.0.0.
-    [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.6.0', 'S04_SWING_RETEST@1.1.0', 'S03S_SWING_PULLBACK_BUY@1.2.0',
+    [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.6.1', 'S04_SWING_RETEST@1.1.0', 'S03S_SWING_PULLBACK_BUY@1.2.0',
                               'S06_SWING_TREND_FOLLOW@1.1.0', 'S07_EVENT_GAP_FILL@1.1.0', 'S08_EVENT_CONTINUATION@1.1.0',
                               'S09_VALUE_PULLBACK_BUY@1.1.0', 'S10_WYCKOFF_SPRING@1.1.0', 'S11_INTRADAY_MOMENTUM@1.0.0'),
     # Step o, the path before 2026-10-11: either one given = a set of that one package (owner decision 2026-10-06:
