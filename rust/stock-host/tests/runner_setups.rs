@@ -2680,7 +2680,8 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
         let report = rig.tick(at);
         third.push(format!(
             "{at}: inputs {} derived {} views {} scan_outputs {} catching_up {} \
-             daily_opened {:?} scenario_notes {:?} discovery_faults {:?} setups_not_healthy {:?}",
+             daily_opened {:?} scenario_notes {:?} discovery_faults {:?} setups_not_healthy {:?} \
+             refused {:?}",
             report.inputs,
             report.derived,
             report.views,
@@ -2690,6 +2691,7 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
             report.scenario_notes,
             report.discovery_faults,
             report.setups_not_healthy,
+            report.refused,
         ));
         closed.extend(report.candidates_closed);
     }
