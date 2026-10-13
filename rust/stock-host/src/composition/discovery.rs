@@ -1727,9 +1727,11 @@ fn revise_to_support(
     let atr = read_atr(view, daily.bar.close().scale(), faults)?;
     // The last price only records staleness and reach: before the session's first bar on the
     // price lane, the break's own D1 close stands for it — the revision must not wait for a
-    // bar while the scan, in the same tick, would close the candidate on the break.
+    // bar while the scan, in the same tick, would close the candidate on the break, nor read
+    // an earlier session's last bar, older than the break.
     let last_price = bars
         .latest_completed(instrument, ir.entry.price_timeframe())
+        .filter(|last| last.provenance.occurred_at_ns > daily.provenance.occurred_at_ns)
         .map_or_else(|| daily.bar.close(), |last| last.bar.close());
     let inputs = V2Inputs {
         market: view.market,

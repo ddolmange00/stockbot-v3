@@ -2673,18 +2673,41 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
     // judged; the tick keeps the runtime's lease, which a 48-hour jump lets lapse (three missed
     // 12-hour heartbeats fence the writer — Mac n12 `Fenced`).
     let mut closed = rig.tick(next_day(9, 0, 1)).candidates_closed;
+    // What each third-morning tick read and planned, and what common truth holds of the
+    // instrument after them — a failure's evidence (the D1 break, the support band).
+    let mut third = Vec::new();
     for at in [third_day(9, 0, 1), third_day(9, 0, 2), third_day(9, 1, 0)] {
-        closed.extend(rig.tick(at).candidates_closed);
+        let report = rig.tick(at);
+        third.push(format!(
+            "{at}: inputs {} derived {} views {} scan_outputs {} catching_up {} \
+             daily_opened {:?} scenario_notes {:?} discovery_faults {:?} setups_not_healthy {:?}",
+            report.inputs,
+            report.derived,
+            report.views,
+            report.scan_outputs,
+            report.catching_up,
+            report.daily_opened,
+            report.scenario_notes,
+            report.discovery_faults,
+            report.setups_not_healthy,
+        ));
+        closed.extend(report.candidates_closed);
     }
+    let truth = held(&mut rig, INSTRUMENT, third_day(9, 1, 0));
     assert!(
         closed
             .iter()
             .all(|close| close.candidate_id != pick.candidate()),
-        "revised, not invalidated: {closed:?}\n{}",
+        "revised, not invalidated: {closed:?}\n{third:#?}\n{}",
         explain(&rig)
     );
     let revised = scenario(&mut rig);
-    assert_eq!(revised.revision(), 2, "{}", explain(&rig));
+    assert_eq!(
+        revised.revision(),
+        2,
+        "{third:#?}\nheld: {truth:?}\n{}",
+        explain(&rig)
+    );
     let coordinates = revised.coordinates();
     assert_eq!(coordinates.entry(), price(9_200));
     assert_eq!(coordinates.structure_floor(), Some(price(8_950)));
