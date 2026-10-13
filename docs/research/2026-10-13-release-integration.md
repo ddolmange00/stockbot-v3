@@ -669,3 +669,22 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
   - ec: 골든 재생성 7개(시험 이름) = surface_discover, surface_briefing, surface_market_context, surface_semantic, surface_runtime, surface_review, surface_holding_events.
   - pytest는 미리보기 자신의 휠로 돈다. venv-dev 휠은 sec_fetch_receipts를 몰라 adverse_disclosure_poll 3개가 실패한다(02 확인).
 - **17:28 메모리 위급(여유 0.7 GB)**: chrome 5.6 GB와 blender 2.1 GB가 원인이었고, 둘 다 우리 것은 아니다. 33은 손대지 않고 46에게 보고했다. 17:31 회복은 둘이 스스로 종료된 결과다. 이때 c2의 콜드 빌드 build-script가 시작 단계에서 멈췄고, c2는 씨앗 target으로 재시작했다.
+- **미리보기 갱신(17:5x~18:1x) = f11279333**:
+  - 합친 것:
+    - ec SB-52 11/n 515314e45, 12/n f567e8793(귀속 커널 +1,100줄): 빨리감기로 넣었다.
+    - af wk/af-intraday f368a4e32: 병합 b53d81901. 공유 struct를 바꿨다(Derivation, Instrument.conf_gen, Confluence, EvidenceKind, VpSource::M15).
+    - c2-work 87dd0dd20: 병합 531294674. Part B 구간 상태기계, PB-EVT S07/S08 1.1.0, 구간 익절이다.
+    - ec 13/n 72eef1583: 병합 e2daaa3c5.
+    - 5a wk/5a-us-context f5119f32e: 병합 f11279333. 섹터 맥락, ReferenceFact.sector_code, regime_basis 1.4.0이다.
+  - 머지마다 배열 0, 구조체 새 누락 0이다. 빌드는 아직 안 했다.
+  - b6 2ee3855eb(WP8, FAILED_TO_EXECUTE_PROTECTION, SB-65 a)는 c2 Part B와 manage.rs에서 충돌한다. b6가 f11279333 위로 재배치하는 중이다.
+- **c2 슬롯 중간 결과**:
+  - 씨앗 target에서 `cargo check -p stock-strategy -p stock-host --all-targets`가 오류 0, 경고 0이다.
+  - 재배치 전에 난 오류 20개는 b6 price_band의 옛 base 때문이었다.
+  - 처음 쓴 콜드 target은 17:19 메모리 위급 때 build-script가 시작 단계에서 멈췄다.
+- **설치 직후 KR 업종지수 백필(리드 18:1x, 5a 섹터 맥락)**:
+  - 순서: 설치 → 같은 창에서 백필 → 18:30 예약 작업 등록.
+    - 백필: `data_jobs/kr_sector_indexes.py --history-sessions 300`, 래퍼 `scripts/ops/bin/kr-sector-indexes.cmd`
+  - **백필을 설치 전에 돌리면 안 된다.** 옛 stock-analysis.exe가 KRIDX 46개를 종목으로 넣는다.
+  - 설치부터 백필이 끝날 때까지 KR 섹터 두 행은 `SECTOR_BASIS_SHORT:0`이다. 이것이 정상이다.
+  - 리허설에서도 같은 순서로 확인한다.
