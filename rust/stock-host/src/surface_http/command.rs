@@ -71,6 +71,7 @@ use stock_surface::{
     HumanCommand, HumanCommandKind, HumanPayload, RiskApproval, RiskIncreasing, RiskReducing,
 };
 
+use super::blank;
 use super::envelope::{Effort, Published, SourceFile};
 use super::materializer::now_us;
 use super::runtime::read::{self, ControlView, HealthDocs};
@@ -1213,14 +1214,30 @@ impl Gate {
                 } else {
                     health.clone().filter(|_| block.is_none())
                 };
-                json!({
+                let mut row = json!({
                     "kind": kind.code(),
                     "risk_class": kind.risk_class().code(),
                     "allowed": block.is_none(),
                     "block": block.as_ref().map(Block::code),
                     "blank_reason": block.as_ref().map(|b| b.reason().to_string()),
                     "notice": notice,
-                })
+                });
+                // SB-52: why an allowed command has no block, and why a row has no notice.
+                let blocked = block.is_some();
+                blank::reason_nulls(&mut row, |key| match key {
+                    "block" => blank::not_applicable("막힘 없음 — 이 명령을 보낼 수 있음"),
+                    _ if blocked => {
+                        blank::not_applicable("막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임")
+                    }
+                    _ if *kind == KILL_RELEASE => blank::not_applicable(
+                        "킬이 함께 건 일시정지 없음 — 해제 뒤 남는 정지 없음",
+                    ),
+                    _ if RELEASES.contains(kind) => blank::not_applicable(
+                        "해제 명령에는 러너 상태 주의를 붙이지 않음 — 해제는 러너 가동이 확인될 때만 열림",
+                    ),
+                    _ => blank::not_applicable("러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"),
+                });
+                row
             })
             .collect()
     }
@@ -1269,7 +1286,7 @@ impl Gate {
             .map(|market| {
                 let account = config.market_account(market);
                 let (rev, rev_blank) = revision(account);
-                json!({
+                let mut scope = json!({
                     "scope": "MARKET",
                     "market": market,
                     "account_id": account,
@@ -1279,18 +1296,42 @@ impl Gate {
                     "control": control_value(account.and_then(|a| now.control(a))),
                     "commands": self.command_rows(&[PAUSE_NEW_RISK, RESUME_NEW_RISK, KILL_ACTIVATE, KILL_RELEASE, REQUEST_RECONCILE], Some(market), &now),
                     "gaps": [],
-                })
+                });
+                // SB-52: no account for the market, or the runtime's rows unread.
+                blank::reason_nulls(&mut scope, |_| match (account, &now.db_reason) {
+                    (None, _) => blank::unjudgeable(
+                        format!("배포 설정에 {market} 계좌가 없음 — 명령 대상 없음"),
+                        "배포 설정 계좌",
+                        "계좌 없음",
+                    ),
+                    (Some(_), Some(why)) => blank::error(
+                        "러너 제어 기록을 읽지 못함",
+                        "runtime.sqlite kill_switch · human_account_control",
+                        why,
+                        None,
+                    ),
+                    (Some(_), None) => blank::unjudgeable(
+                        "러너 제어 판독에 이 계좌가 없음 — 러너가 이 계좌를 다루지 않음",
+                        "runtime.sqlite human_account_control",
+                        "행 없음",
+                    ),
+                });
+                scope
             })
             .collect();
         let (rev, rev_blank) = revision(Some(platform));
         scopes.push(json!({
             "scope": "PLATFORM",
             "market": null,
+            "market_blank_reason": blank::not_applicable("플랫폼 범위 — 시장 없음"),
             "account_id": platform,
             "target": {"kind": EntityKind::System.code(), "id": platform},
             "revision": rev,
             "revision_blank_reason": rev_blank,
             "control": null,
+            "control_blank_reason": blank::not_applicable(
+                "플랫폼 범위 명령(종료 절차·정지)은 계좌 제어 행이 없음",
+            ),
             "commands": self.command_rows(&[DRAIN, STOP], None, &now),
             "gaps": [],
         }));
@@ -1564,7 +1605,29 @@ fn receipt_value(
         .map(|c| c.expected_revision())
         .or_else(|| asked.map(|a| a.expected_revision));
     let unknown = (phase == "UNKNOWN").then(|| UNKNOWN_SAYS.to_string());
-    json!({
+    let mut ledger = ledger;
+    if let Some(row) = ledger.as_mut() {
+        // SB-52: a ledger row's blanks — not rejected, not applied yet.
+        let state = row["state"].as_str().unwrap_or("상태 없음").to_string();
+        blank::reason_nulls(row, |key| match key {
+            "rejection" => blank::not_applicable("거부되지 않음(접수됨) — 거부 사유 없음"),
+            "applied_at" if state == "REJECTED" => {
+                blank::not_applicable("거부된 명령(REJECTED) — 적용 없음")
+            }
+            "applied_at" => blank::not_ready(
+                format!("아직 적용 전 — 원장 상태 {state}(RECEIVED 저장·DISPATCHED 러너 인계)"),
+                None,
+                None,
+                "",
+            ),
+            _ => blank::unjudgeable(
+                format!("명령 원장 행에 {key} 값이 없음"),
+                "human.sqlite human_command",
+                "값 없음",
+            ),
+        });
+    }
+    let mut receipt = json!({
         "command_id": id,
         "kind": kind,
         "target": target,
@@ -1580,7 +1643,24 @@ fn receipt_value(
             .or(unknown)
             .or_else(|| record.is_none().then(|| "원장(human.sqlite)에 아직 행이 없음".to_string())),
         "door_error": door_error,
-    })
+    });
+    let asked_here = asked.is_some();
+    blank::reason_nulls(&mut receipt, |key| match key {
+        "door_error" => {
+            blank::not_applicable("이 서버가 이 명령의 전달 실패를 받지 않음 — 도어 오류 없음")
+        }
+        "asked_at" if asked_here => blank::unjudgeable(
+            "데스크 사유 기록에 요청 시각이 없음",
+            "사유 기록(reasons)",
+            "시각 없음",
+        ),
+        _ => blank::unjudgeable(
+            format!("원장 행도 데스크 사유 기록도 없음 — {key} 의 출처 없음"),
+            "human.sqlite · 사유 기록(reasons)",
+            "기록 없음",
+        ),
+    });
+    receipt
 }
 
 impl Gate {

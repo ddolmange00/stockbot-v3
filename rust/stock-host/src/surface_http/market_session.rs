@@ -59,6 +59,7 @@ use stock_data::calendar::{
 use stock_domain::market::MarketId;
 
 use super::analysis::read_model;
+use super::blank;
 use super::envelope::SourceFile;
 use super::runtime::{RuntimeConfig, SOURCE_KIND};
 use super::server::AppState;
@@ -288,6 +289,8 @@ fn market_view(
     } else {
         (Vec::new(), None, Value::Null)
     };
+    // The day's hours did not read (the reasons so far are only theirs).
+    let hours_unread = reasons.first().cloned();
     let next = match next_transition(market, calendar, date, state, now_ns, &revision) {
         Ok((at, next)) => json!({"state": next.code(), "at": at_text(at)}),
         Err(reason) => {
@@ -295,7 +298,8 @@ fn market_view(
             Value::Null
         }
     };
-    json!({
+    let next_unread = next.is_null().then(|| reasons.last().cloned()).flatten();
+    let mut out = json!({
         "market": market.code(),
         "status": "READY",
         "state": state.code(),
@@ -309,7 +313,32 @@ fn market_view(
         "next": next,
         "calendar_revision": revision,
         "blank_reason": (!reasons.is_empty()).then(|| reasons.join(" · ")),
-    })
+    });
+    // SB-52: a closed day has no hours, a standard day no special hours.
+    blank::reason_nulls(&mut out, |key| match (key, &hours_unread) {
+        ("next", _) => blank::unjudgeable(
+            next_unread
+                .clone()
+                .unwrap_or_else(|| "다음 장 전환을 정하지 못함".to_string()),
+            "거래소 달력",
+            "판정 없음",
+        ),
+        ("special" | "session_complete", Some(why)) => {
+            blank::unjudgeable(why.clone(), "거래소 달력 장 시각", "판독 실패")
+        }
+        ("special", None) if open => {
+            blank::not_applicable("표준 장시간 — 달력이 특별 장시간을 지정하지 않음")
+        }
+        ("special" | "session_complete", None) => {
+            blank::not_applicable("장이 열리지 않는 날 — 장시간 없음(day_reason 참조)")
+        }
+        _ => blank::unjudgeable(
+            format!("시장 세션 판정에 {key} 값이 없음"),
+            "거래소 달력",
+            "값 없음",
+        ),
+    });
+    out
 }
 
 fn not_ready(

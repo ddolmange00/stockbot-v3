@@ -422,6 +422,12 @@ fn golden_text(name: &str, actual: &str) {
 }
 
 fn golden(name: &str, envelope: &Value) {
+    // SB-52: every blank of the model says why.
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&envelope["data"]);
+    assert!(
+        unreasoned.is_empty(),
+        "{name}: null without a reason at {unreasoned:?}"
+    );
     let mut actual = json!({"data": envelope["data"], "files": envelope["source"]["files"]});
     scrub(&mut actual, None);
     golden_text(

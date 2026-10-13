@@ -69,6 +69,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::analysis::{self, overview};
+use super::blank;
 use super::command::{Refused, check_headers};
 use super::envelope::{Effort, Published, SOURCE_KIND, SourceFile};
 use super::materializer::now_us;
@@ -397,7 +398,7 @@ fn us_text(us: Option<i64>) -> Option<String> {
 }
 
 fn request_value(row: &Row, position: Option<i64>) -> Value {
-    json!({
+    let mut value = json!({
         "request_id": row.request_id,
         "state": row.phase.code(),
         "requested_at": rfc3339_micros(row.requested_at_us),
@@ -416,7 +417,46 @@ fn request_value(row: &Row, position: Option<i64>) -> Value {
             "요청 뒤 {WINDOW_HOURS}시간 안에 끝나지 않아 만료됨 — 다시 요청할 수 있음"
         )),
         "analysis_id": row.analysis_id,
-    })
+    });
+    reason_request(&mut value, row.phase);
+    value
+}
+
+/// SB-52: why a request row's cells are blank in its phase ([`Phase`]) — a queued request has
+/// not started, an unfinished one has no end and no analysis, only a queued one has a
+/// position, an expired one was never taken.
+fn reason_request(value: &mut Value, phase: Phase) {
+    let code = phase.code();
+    blank::reason_nulls(value, |key| match (key, phase) {
+        ("started_at", Phase::Queued) => blank::not_ready(
+            "대기 중(QUEUED) — 처리 작업이 아직 시작하지 않음",
+            None,
+            None,
+            "",
+        ),
+        ("completed_at" | "analysis_id", Phase::Queued | Phase::Running) => {
+            blank::not_ready(format!("{code} — 분석이 아직 끝나지 않음"), None, None, "")
+        }
+        ("queue_position", Phase::Queued) => blank::unjudgeable(
+            "대기 중인데 대기열에서 이 요청의 순번을 찾지 못함",
+            "분석 요청 대기열 analysis_requests",
+            "순번 없음",
+        ),
+        ("queue_position", _) => {
+            blank::not_applicable(format!("대기 중이 아님({code}) — 대기 순번 없음"))
+        }
+        ("analysis_id", _) => {
+            blank::not_applicable(format!("{code} — 분석이 만들어지지 않아 분석 id 없음"))
+        }
+        ("started_at" | "completed_at", Phase::Expired) => blank::not_applicable(format!(
+            "만료(EXPIRED) — {WINDOW_HOURS}시간 안에 처리되지 않음"
+        )),
+        _ => blank::unjudgeable(
+            format!("분석 요청 행({code})에 {key} 값이 없음"),
+            "분석 요청 대기열 analysis_requests",
+            "값 없음",
+        ),
+    });
 }
 
 /// The processing job's last check: `{checked_at, silent, blank_reason}`.
@@ -566,6 +606,13 @@ fn model(
         "csrf_token": blank.is_none().then(|| state.commands.token().to_string()),
         "stored": stored,
         "request": snapshot.as_ref().and_then(|s| s.latest.as_ref().map(|row| request_value(row, s.position))),
+        "request_blank_reason": match &snapshot {
+            None => Some(blank::not_applicable("분석 요청 대기열 없음 — 아직 아무 요청도 없음")),
+            Some(s) if s.latest.is_none() => Some(blank::not_applicable(format!(
+                "이 종목({market} {symbol})으로 들어온 분석 요청이 대기열에 없음"
+            ))),
+            Some(_) => None,
+        },
         "queue": {
             "queued": snapshot.as_ref().map_or(0, |s| s.queued),
             "running": snapshot.as_ref().map_or(0, |s| s.running),
@@ -573,6 +620,9 @@ fn model(
         },
         "worker": worker_value(snapshot.as_ref().and_then(|s| s.worker.as_ref()), now),
         "answer": answer,
+        "answer_blank_reason": answer.is_none().then(|| {
+            blank::not_applicable("조회 응답 — 요청을 보낸 응답에만 접수 답(answer)이 있음")
+        }),
         "limits": limits(),
     });
     let queue_file = SourceFile {

@@ -116,6 +116,12 @@ fn deployment_files() -> Value {
 }
 
 fn golden(name: &str, actual: &Value) {
+    // SB-52: every blank of the model says why.
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&actual["data"]);
+    assert!(
+        unreasoned.is_empty(),
+        "{name}: null without a reason at {unreasoned:?}"
+    );
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/market_session/golden")
         .join(format!("{name}.json"));

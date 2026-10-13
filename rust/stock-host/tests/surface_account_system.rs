@@ -503,6 +503,11 @@ fn golden_account_now_a() {
     let repo = toss_repo();
     let output = account_at(&repo, NOW_A);
     golden("account_now_a", &output_json(&output, None));
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&output.data);
+    assert!(
+        unreasoned.is_empty(),
+        "account: null without a reason at {unreasoned:?}"
+    );
     let d = &output.data;
     assert_eq!(d["broker"]["status"], "LIVE");
     assert_eq!(d["broker"]["account_ref"], "toss_acct_…aabb", "masked");

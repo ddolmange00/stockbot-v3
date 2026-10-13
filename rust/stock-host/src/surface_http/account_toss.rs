@@ -60,6 +60,7 @@ use stock_broker_view::store::{AccountRead, Reader, StoreError, Table};
 use crate::legacy_import::py::{fromisoformat_utc, rfc3339_micros};
 use crate::legacy_import::{Outcome, SourceStatus};
 
+use super::blank;
 use super::briefing::NameIndex;
 use super::envelope::SourceFile;
 use super::models::ModelOutput;
@@ -844,7 +845,7 @@ fn pointer_dec(row: &Value, pointer: &str) -> Option<Dec> {
 
 fn holding_row(row: &Value, observed_at: &Value) -> Value {
     let get = |pointer: &str| row.pointer(pointer).cloned().unwrap_or(Value::Null);
-    json!({
+    let mut holding = json!({
         "position_id": get("/position_id"),
         "symbol": get("/symbol"),
         "name": get("/name"),
@@ -867,7 +868,86 @@ fn holding_row(row: &Value, observed_at: &Value) -> Value {
         "tax": get("/cost/tax"),
         "ownership": get("/ownership"),
         "execution_authority": get("/execution_authority"),
-    })
+    });
+    // SB-52: a cell the Toss holdings answer (as the ledger stored it) does not carry.
+    blank::reason_nulls(&mut holding, |key| match key {
+        "commission" | "tax" => blank::unjudgeable(
+            format!("토스 보유 응답의 비용(cost)에 {key} 칸이 없음"),
+            "토스 보유 응답 cost",
+            "칸 없음",
+        ),
+        "price_as_of" => blank::unjudgeable(
+            "토스 보유 스냅샷에 관측 시각이 없음",
+            "토스 보유 스냅샷 observed_at",
+            "시각 없음",
+        ),
+        _ => blank::unjudgeable(
+            format!("토스 보유 응답에 {key} 값이 없음"),
+            "토스 보유 응답",
+            "값 없음",
+        ),
+    });
+    holding
+}
+
+/// Why a capital day's `restated_from` is blank: `recompute-capital` did not restate it (module
+/// doc) — the day stands on the schema it was recorded under.
+fn not_restated() -> Value {
+    blank::not_applicable("재산정되지 않은 날 — 기록 당시 판형 그대로")
+}
+
+/// SB-52: the latest capital sample's blanks — not restated; a KRW conversion not made while
+/// the USD/KRW rate is unusable (the sample's own sentence); a cell the sample did not write.
+fn reason_capital(latest: &mut Value, sample: &Value) {
+    let why = sample
+        .get("blank_reason")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(components) = latest.get_mut("components").filter(|c| c.is_object()) {
+        blank::reason_nulls(components, |key| match &why {
+            Some(why) if key.ends_with("_krw") => {
+                blank::unjudgeable(why.clone(), "USD/KRW 환율", "쓸 수 없음")
+            }
+            _ => blank::unjudgeable(
+                format!("자본 스냅샷 구성(components)에 {key} 값이 없음"),
+                "토스 자본 스냅샷",
+                "값 없음",
+            ),
+        });
+    }
+    blank::reason_nulls(latest, |key| match key {
+        "restated_from" => not_restated(),
+        _ => blank::unjudgeable(
+            format!("자본 스냅샷에 {key} 값이 없음"),
+            "토스 자본 스냅샷",
+            "값 없음",
+        ),
+    });
+}
+
+/// Why a fill's `realized_pnl` is blank, by the matcher's verdict ([`Realized::status`]).
+fn realized_blank(status: &str) -> Value {
+    match status {
+        "OPEN_LOT" => blank::not_applicable("매수 체결 — 열린 로트에 쌓임(실현 손익 없음)"),
+        "UNMATCHED" => blank::unjudgeable(
+            "이 매도와 짝지을 앞선 매수 체결이 기록에 없음(UNMATCHED)",
+            "토스 주문 기록(매수 체결)",
+            "짝 없음",
+        ),
+        "OUT_OF_RANGE" => blank::unjudgeable(
+            "실현 손익 계산이 소수 범위를 넘음(OUT_OF_RANGE)",
+            "토스 주문 기록",
+            "범위 밖",
+        ),
+        "NOT_APPLICABLE" => blank::not_applicable(
+            "체결 수량·가격·종목·매수/매도 구분이 없는 행 — 실현 손익 대상 아님",
+        ),
+        other => blank::unjudgeable(
+            format!("실현 손익 없음({other})"),
+            "토스 주문 기록",
+            "값 없음",
+        ),
+    }
 }
 
 /// Sums one column over `rows`; `None` when one row's value is not a decimal
@@ -1017,6 +1097,7 @@ fn curve_points(rows: &[CurveRow], value_key: &str) -> Vec<Value> {
     let mut previous: Option<Dec> = None;
     rows.iter()
         .map(|row| {
+            let previous_before = previous;
             let change = match (row.value, previous) {
                 (Some(value), Some(before)) => value.checked_sub(before),
                 _ => None,
@@ -1030,6 +1111,22 @@ fn curve_points(rows: &[CurveRow], value_key: &str) -> Vec<Value> {
             point.insert("basis".into(), json!(row.basis));
             point.insert("change".into(), dec_value(change));
             point.insert("blank_reason".into(), json!(row.blank_reason));
+            // SB-52: a valued day without a change is the first valued day (or the
+            // subtraction left the decimal range); a day without a value keeps its reason.
+            if change.is_none() && row.value.is_some() {
+                point.insert(
+                    "change_blank_reason".into(),
+                    if previous_before.is_none() {
+                        blank::not_applicable("값이 있는 첫 날 — 앞 날과 비교할 값 없음")
+                    } else {
+                        blank::unjudgeable(
+                            "앞 날과의 차이가 소수 범위를 넘음",
+                            "계좌 곡선 값",
+                            "범위 밖",
+                        )
+                    },
+                );
+            }
             Value::Object(point)
         })
         .collect()
@@ -1341,7 +1438,7 @@ fn fill_row(
         .zip(order.stamp_us)
         .and_then(|(market, us)| local_date(market, us.saturating_mul(1000)));
     let get = |key: &str| row.get(key).cloned().unwrap_or(Value::Null);
-    json!({
+    let mut fill = json!({
         "order_id": order.order_id,
         "market": market,
         "symbol": symbol,
@@ -1361,7 +1458,50 @@ fn fill_row(
         "settlement_date": get("settlement_date"),
         "realized_pnl": dec_value(verdict.and_then(|v| v.pnl)),
         "realized_status": verdict.map_or("NOT_APPLICABLE", |v| v.status),
-    })
+    });
+    // SB-52: the Toss order record (`toss_order.v1`, its `execution` block) and the matcher.
+    let status = verdict.map_or("NOT_APPLICABLE", |v| v.status);
+    blank::reason_nulls(&mut fill, |key| match key {
+        "market" | "local_date" if market.is_none() => blank::not_applicable(format!(
+            "통화 {currency} — 국장·미장 계좌 밖(시장을 정하지 않음)"
+        )),
+        "local_date" | "filled_at" => blank::unjudgeable(
+            "토스 주문 기록에 체결 시각이 없음",
+            "토스 주문 기록 toss_order.v1",
+            "시각 없음",
+        ),
+        "realized_pnl" => realized_blank(status),
+        "amount" => toss_execution_blank("체결 금액(filledAmount)"),
+        "settlement_date" => {
+            toss_execution_blank("결제일(settlementDate) — 결제일을 추정하지 않음")
+        }
+        "commission" => toss_execution_blank("수수료(commission)"),
+        "tax" => toss_execution_blank("세금(tax)"),
+        "price" => toss_execution_blank("평균 체결가(averageFilledPrice)"),
+        "quantity" => toss_execution_blank("체결 수량(filledQuantity)"),
+        "currency" => blank::unjudgeable(
+            "토스 주문 기록에 통화가 없음",
+            "토스 주문 기록 toss_order.v1",
+            "값 없음",
+        ),
+        _ => blank::unjudgeable(
+            format!("토스 주문 기록에 {key} 값이 없음"),
+            "토스 주문 기록 toss_order.v1",
+            "값 없음",
+        ),
+    });
+    fill
+}
+
+/// Why a fill cell from the Toss order answer's `execution` block is blank: the answer did not
+/// carry `field` (`stockbot/portfolio/toss_account_ledger.py` `parse_toss_order` keeps what
+/// Toss sent).
+fn toss_execution_blank(field: &str) -> Value {
+    blank::unjudgeable(
+        format!("토스 주문 응답의 체결 정보(execution)에 {field} 값이 없음"),
+        "토스 주문 기록 toss_order.v1 execution",
+        "값 없음",
+    )
 }
 
 const REVIEW_FIELDS: [&str; 16] = [
@@ -1601,7 +1741,7 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
     let latest = samples.last().map(|sample| {
         let (observed, observed_reason) = iso_value(sample.get("observed_at"));
         let (fx_as_of, fx_reason) = iso_value(sample.pointer("/fx/as_of"));
-        json!({
+        let mut latest = json!({
             "kst_date": sample.get("kst_date"),
             "observed_at": observed,
             "schema_version": sample.get("schema_version"),
@@ -1617,7 +1757,9 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
             },
             "blank_reason": sample.get("blank_reason").and_then(Value::as_str).map(str::to_string)
                 .or(observed_reason).or(fx_reason),
-        })
+        });
+        reason_capital(&mut latest, sample);
+        latest
     });
     let broker_totals = match &checked {
         Ok(snapshot) => match snapshot.doc.get("totals").filter(|v| !v.is_null()) {
@@ -1767,13 +1909,14 @@ pub fn account(reader: &TossReader, names: &NameIndex, now_us: i64) -> ModelOutp
                     "schema_version".into(),
                     sample.get("schema_version").cloned().unwrap_or(Value::Null),
                 );
-                map.insert(
-                    "restated_from".into(),
-                    sample
-                        .pointer("/restated/from_schema")
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                );
+                let restated = sample
+                    .pointer("/restated/from_schema")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                if restated.is_null() {
+                    map.insert("restated_from_blank_reason".into(), not_restated());
+                }
+                map.insert("restated_from".into(), restated);
             }
             point
         })
