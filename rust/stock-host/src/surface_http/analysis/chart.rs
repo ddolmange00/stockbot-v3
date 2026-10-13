@@ -2860,6 +2860,8 @@ enum RowBasis {
     KrxOnly,
     /// [`VolumeBasis::KrxAndNxt`].
     KrxAndNxt,
+    /// [`VolumeBasis::NxtOnly`].
+    NxtOnly,
     /// A five-minute bar whose minutes carry different bases.
     Mixed,
     /// A source `stock_data::volume_basis` states no basis for.
@@ -2867,11 +2869,12 @@ enum RowBasis {
 }
 
 impl RowBasis {
-    const ALL: [RowBasis; 6] = [
+    const ALL: [RowBasis; 7] = [
         RowBasis::ExchangePrintsOnly,
         RowBasis::Consolidated,
         RowBasis::KrxOnly,
         RowBasis::KrxAndNxt,
+        RowBasis::NxtOnly,
         RowBasis::Mixed,
         RowBasis::Unstated,
     ];
@@ -2888,6 +2891,7 @@ impl RowBasis {
             Some(VolumeBasis::Consolidated) => RowBasis::Consolidated,
             Some(VolumeBasis::KrxOnly) => RowBasis::KrxOnly,
             Some(VolumeBasis::KrxAndNxt) => RowBasis::KrxAndNxt,
+            Some(VolumeBasis::NxtOnly) => RowBasis::NxtOnly,
             None => RowBasis::Unstated,
         }
     }
@@ -2899,6 +2903,7 @@ impl RowBasis {
             RowBasis::Consolidated => VolumeBasis::Consolidated.code(),
             RowBasis::KrxOnly => VolumeBasis::KrxOnly.code(),
             RowBasis::KrxAndNxt => VolumeBasis::KrxAndNxt.code(),
+            RowBasis::NxtOnly => VolumeBasis::NxtOnly.code(),
             RowBasis::Mixed => "MIXED",
             RowBasis::Unstated => "UNSTATED",
         }
@@ -2911,6 +2916,7 @@ impl RowBasis {
             RowBasis::Consolidated => "장내·장외 통합 체결",
             RowBasis::KrxOnly => "KRX 체결만(넥스트레이드 제외)",
             RowBasis::KrxAndNxt => "KRX·넥스트레이드 통합",
+            RowBasis::NxtOnly => "넥스트레이드 체결만(KRX 제외)",
             RowBasis::Mixed => "거래량 기준이 다른 분봉이 섞임",
             RowBasis::Unstated => "거래량 기준 표기 없음(이 원천의 기준이 등록되지 않음)",
         }
