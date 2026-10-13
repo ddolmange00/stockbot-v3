@@ -38,7 +38,7 @@
 |---|---|---|---|---|---|
 | §1-1 | KR D1 = KRX Open API, 08:15 아침 연쇄, 늦으면 09:20 | `scripts/ops/bin/kr-morning-chain.cmd:1-60`(rel) → `ingest_daily.py --provider krx`(보드 전체). 예약 `STOCK Ingest D1 KR morning` 08:15(+09:20 재시도, 체인 주석). 미발행 = 종료 5 | **OK** | 상 | 체인 뒤 단계: 1b regular_session_values → setup_facts → screen_inputs → market_context → analysis_universe → core_screen → daily_values |
 | §1-1 | US D1 = KIS HHDFS76240000, 07:15 잠정 / 20:20 확정 | `python/stockbot_io/providers/us/kis_daily.py`(rel). 예약: `Ingest D1 US` 07:00 · `US atlas` 07:15 · `US retry` 08:00 · `US final` 20:20 | **OK** | 중 | **명세 시각 부정확**: 러너 유니버스 수집은 07:00(애프터 도중, 거래량 r0), 07:15 는 아틀라스 |
-| §1-1 | 정규장 거래량(regular_session_values.v1) → 셋업 커널 거래량 | `rust/stock-host/src/composition/derive.rs:96-112`(rel), `scripts/ops/kr_regular_session_values.py`(체인 1b). 미지 = `REGULAR_VOLUME_UNKNOWN` 미판정 | △ 부분 | 중 | **셋업만** 정규장. `FEATURE.avg_volume_20`·돌파 거래량비·ZONES 는 공식 일봉 거래량(애프터 포함) 그대로(derive.rs:110-112 "moving them is a later item"). 2026-09-14 이후 세션에만 대체. 정규장 값 채택 = 적재 + 15분(`stock-lake` daily_values.rs:58 DAILY_VALUE_ADMISSION_DELAY_NS) → 08:15 체인이면 S 의 셋업 판정 ≈08:35 이후, 09:20 재시도 경로면 ≈09:40(장중) — 명세 "늦으면 09:20" 에 +15분 빠짐 |
+| §1-1 | 정규장 거래량(regular_session_values.v1) → 셋업 커널 거래량 | derive.rs:147-159: 평균 거래량·돌파 거래량비·ZONES·CONFLUENCE 도 정규장 레인, 모르면 `volume_basis=DAILY[:REGULAR_VOLUME_UNKNOWN]`; 셋업만 미판정(derive.rs:111,516). 반영 유예 120 s(`regular_session_values.rs:33`). 생산 kr-morning-chain.cmd:14,44 · minute-kr-daily.cmd:12 | △ 부분 | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 주봉 존 거래량은 공식 거래량 그대로(derive.rs:156-159). **KR/US 비대칭**: 생산자 KR 전용, US 레인은 `volume_basis=DAILY`(애프터 포함, derive.rs:155) · (10-13: **셋업만** 정규장. `FEATURE.avg_volume_20`·돌파 거래량비·ZONES 는 공식 일봉 거래량(애프터 포함) 그대로(derive.rs:110-112 "moving them is a later item"). 2026-09-14 이후 세션에만 대체. 정규장 값 채택 = 적재 + 15분(`stock-lake` daily_values.rs:58 DAILY_VALUE_ADMISSION_DELAY_NS) → 08:15 체인이면 S 의 셋업 판정 ≈08:35 이후, 09:20 재시도 경로면 ≈09:40(장중) — 명세 "늦으면 09:20" 에 +15분 빠짐) |
 | §1-1 | KR M1 = KIS WS(HOT) + REST 매분 테이프 → 진입 가격·확인·PM | `rust/stock-stream/src/tape.rs:1-25,113-136`(rel): HOT 전 종목 FHKST03010200 매분 → `bars_rest`; S1 은 WS. 러너 레인 = 테이프 하나 | △ 부분 | 상 | 테이프는 **첫 키만**(collector.rs:74-78, 1372-1373). 용량 문제는 §1 '판단 지연 0' 행. 실 deploy.toml 의 `OHLCV.M1` 표(레인 원천 M1) 미확인 |
 | §1-1 | US S1 = KIS WS 키별 40칸 → US M1 롤업(SB-47) | WS 40칸×키(collector.rs:11, 67-73, rel), stream_coverage(rel). US M1 롤업은 c2-sb47(목록 밖) | △ 부분 | 상 | US 판단 = M15 단일(`US_PRICE_LANE_IS_TRIGGER_TF`, S04 1.6.0 머리말). 02s STARTER_ENTRY 는 칸 순서만 |
 | §1-1 | 호가 10단계(WS H0STASP0 / REST 15분) → 스프레드·피벗 매도잔량 기록 → 호가 사실 | lake `quotes.v2` = 최우선 호가 + 상위 5단 잔량 합(`stock-stream/README.md` quotes 행, rel). REST 호가 = M15 경계 + 진입 대기 종목 수 초 간격(tape.rs:113-136, pending_book). 러너: 호가 없음/30 s 초과 = `DATA_NOT_READY`(plan.rs:61), 스프레드 > 50 bp = 기록만(plan.rs:66,3757-3763) | △ 부분 | 중 | **명세 오류**: 저장은 10단계가 아니라 1단 + 5단 합(10단계는 데스크 live). 피벗 매도잔량 사실 없음. 호가가 진입 **필수 입력**인 점 명세 소비 칸에 없음 |
@@ -46,22 +46,22 @@
 | §1-1 | VI 10초 폴 → 진입 보류 X-3, 다리 | `stock-stream/src/vi.rs:10-15,85-87,158-168`(rel): FHKST01010100, 10 s 또는 ⌈대상/4⌉ s 로 늘어남, 4콜/s; 러너 VI 30 s 초과 = `VI_UNKNOWN` → `DATA_NOT_READY`(plan.rs 표 3행) | △ 부분 | 상 | **용량**: VI 대상 = 보유·주문·진입 대기·시나리오 준비 후보 전부. 대상 > ~120 이면 주기 > 30 s → 근접 순 뒤쪽 후보는 **첫 트리거 틱이** VI_UNKNOWN 으로 DATA_NOT_READY. 거절 뒤 그 후보는 PENDING_ENTRY 로 올라 소켓·pending_book·VI 앞줄을 받고 다음 분 재트리거(hot_set.rs "Pending entries") → 놓침이 아니라 ≈1분 진입 지연(판단 지연 0 위반). 다리(사다리)의 VI 보류는 미확인 |
 | §1-1 | KR 공시 = DART 목록 전 종목 + 보유·HOT 300초 폴 | `composition/disclosure.rs:11-36`(rel), 예약 `STOCK Data runner_inputs disclosures_kr` 07:00부터 5분 반복 12시간(hot_demand 대상), `ACC inputs KR` 19:30(전 종목 목록) | **OK** | 상 | 폴 = 07:00–19:00 KST. 폴 침묵은 A11 창 '깨끗' 증명 아님(정직) |
 | §1-1 | US 공시 = SEC 8-K + 영수증(SB-54) → catalyst·no_news·청산 | 수집: 예약 `runner_inputs disclosures_us` 18:00부터 5분 반복 14시간. 판단: `disclosure.rs:38-44` US = `NotApplicable`; c2 3800ffae0 catalyst = `US_8K_NOT_WIRED` | ✗ 공백 | 상 | 수집만, 판단 연결 0. SB-54 는 목록 밖 브랜치 |
-| §1-1 | KR 수급(외국인·기관·개인, 공매도, 신용) → 점수 기록 행·flow 축(SB-64) | 수집: `Data investor_flows KR` 18:40, `Ref investor_flow KR close` 18:10 + **장중 4회**(09:40/11:30/13:30/14:40), `symbol_features kr_short` 20:50. 판단 소비: 없음(composition 에 소비자 없음, 데스크 refdata 만) | ✗ 공백 | 중 | 명세 '장후'와 달리 장중 4회도 수집 중(문서 밖) |
-| §1-1 | 프로그램 매매 KR → 기록 행 | `python/stockbot_io/providers/kis_symbol_observe.py`·`symbol_features.py`(rel, 관측). 판단 소비 없음 | ✗ 공백 | 하 | |
-| §1-1 | 업종지수 장중 KR(KIS 46) → 섹터 열기 원천(SB-64) | `stock-stream/src/live/sweep.rs:29,100-103`(rel) = 데스크 live 캐시만(lake 아님). 러너 섹터 당일 수익 = 구성원 순위·HOT M1 으로 계산(score_inputs.rs "Sector heat") | ✗ 공백 | 중 | 명세 일치(목표) |
-| §1-1 | 섹터 ETF US 11종 **실시간** → 섹터 열기·국면 | 예약 `Data reference_etfs US` 일 1회 07:30. 섹터 열기 = NASDAQ screener 섹터 구성원(score_inputs.rs Sector heat), 국면 = SPY 단일(derive_regime.rs, benchmarks.v1.json) | ⚠ 모순 | 중 | **명세 오류**: 판단 경로는 섹터 ETF 를 쓰지 않음, 실시간 아님 |
-| §1-1 | 지수 D1 KR·US, 확정 18:30(KR) → RS·국면·폭 | `ingest_daily.py` 4절: 기준지수(KOSPI·SPY) 창 전체를 매 실행 재수집·정정은 revision. KR 은 S+1 08:15 체인에서 받으므로 확정값 | △ 부분 | 중 | KOSDAQ 기준지수 없음(SB-56, c2-sb56 목록 밖). SB-66(2a-idxfix)은 데스크 캐시 쪽 |
-| §1-1 | 재무·펀더멘털 → 관측 태그(가중 0) | 점수표(`stock-strategy/src/playbook/score.rs`)에 재무 행 없음 → 가중 0 사실상 충족 | **OK** | 하 | 깊이 미검증 |
-| §1-1 | 기업행위 → 수정주가·포지션 재기준 | 가격 기준 뷰 `derive.rs:150-212`(rel), 포지션 CA 보류 `manage.rs:785-800` (CORPORATE_ACTION_REFUSED/PENDING/SUSPECTED) | **OK** | 중 | factor 없는 행위 = 레인 절단 → 셋업 미판정(§3 모순 행) |
-| §1-1 | 매물대 = lake M1 + 크레온 5분, 일 1회 빌드 → 레벨 근거 E2 | rel: `derive.rs:457-466` vp_evidence = NOT_READY. af: 리더(VolumeProfileBook, runner.rs 부팅·틱마다 refresh, 60세션 창). 생산자 `scripts/ops/build_session_profiles.py`(af 434e30922) — 파일 머리말이 "예약 작업을 등록하지 않는다", 예약 목록에도 없음 | △ 부분 | 상 | **일 1회 빌드 생산자 없음**(1회성 백필만) → 백필 뒤 새 세션 프로필이 안 쌓여 창이 낡음. 크레온 = 상폐 없음(생존편향, source_revision 기록) |
-| §1-1 | 애프터마켓 분봉 KR(bars_ext) → AFTER_H_BREACH(SB-67) | 장중 수집은 `bars_rest_ext`(tape.rs:68-95), `bars_ext` 는 저녁 백필 전용. 판단 소비 없음 | ✗ 공백 | 중 | 데이터셋 이름 명세 부정확 |
-| §1-2 | PIT: 완료봉·available_at·occurred≤available≤ingested≤decision, DART 무시각 = 다음 세션, 정정 = revision | derive.rs:278-290, disclosure.rs:15-18, quotes/ranks/vi 모두 pit_available_at_ns ≤ at(rel) | **OK** | 상 | |
-| §1-2 | NO_TRADE ≠ MISSING, 1초·1분 공백 원인 | `stock-stream/src/coverage.rs:1-47`(rel): NO_TRADE · NOT_WS_SUBSCRIBED · FEED_MISSING · PRE_SB47_SESSION · COVERAGE_WRITER_FAILED · COVERAGE_PARTITION_ABSENT | △ 부분 | 중 | S1(WS)만. **WS_SLOT_FULL 코드 없음**(구독 안 됨과 합쳐짐). REST M1 테이프의 무거래 분은 행 없음(원인 행 없음) |
-| §1-2 | 지수 일봉 확정값만 판단 입력(SB-66) | §1-1 지수 행과 같음 | △ 부분 | 하 | 명세 내부 불일치: §1-2 는 규칙으로, §1-3 은 공백으로 적음. 판단 경로는 사실상 확정값, 규칙(18:30 커서·개정 창)은 목록 밖 |
-| §1-2 | KR 분봉 시가·종가 단일가 거래량 귀속(SB-43b/43c) | rel `scripts/ops/move_closing_auction.py`(1회성 도구), wk/af-sb43 목록 밖 | ✗ 공백 | 중 | 매물대·RVOL·종가 위치가 의존 |
+| §1-1 | KR 수급(외국인·기관·개인, 공매도, 신용) → 점수 기록 행·flow 축(SB-64) | 기록 행 9개 `composition/kr_flow.rs:1-26,84-95,429-458` → 러너 `runner.rs:4040,6394-6406,7913-7920` → `score.rs:1261-1302` RECORD_ROWS → `plan.rs:3963-3972,4095-4113`(score_rec_*). 신용 원천 `stock-stream --credit-daily`(`bin/stock-stream.rs:73,828-841`) | △ 부분 | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 보유 관리 flow 축 소비자 없음(manage.rs 검색 0). `--credit-daily` 예약이 저장소에 없음 · (10-13: 명세 '장후'와 달리 장중 4회도 수집 중(문서 밖)) |
+| §1-1 | 프로그램 매매 KR → 기록 행 | `kr_flow.rs:72-75,102-104,543-566` program_rows; `runner_inputs.rs:202` FLOW_SETS; 생산 `scripts/ops/data_jobs/symbol_features.py:13,50`(kr_flow 20:30) | **OK** | 하 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 값 = 직전 세션 일별(장중 아님 — 명세 정정). `kr_flow.rs:72-77` 주석 낡음 |
+| §1-1 | 업종지수 장중 KR(KIS 46) → 섹터 열기 원천(SB-64) | 수집 `stock-stream/src/sector_index.rs:1-20`(46 업종 + 0001/1001, 60 s, 둘째 키 `collector.rs:1490-1505`) → `quotes.rs:119,192,293` → `runner.rs:9231-9238` → 기록 행 `runner.rs:7898-7912`; 오늘 섹터 수익 `runner.rs:7919-7945`·`sector_index.rs:432-480` | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 섹터 열기 4입력 중 3개가 지수, `sector_hot_count`·`sector_leader_rank` 는 구성원 기준(`score_inputs.rs:28-34`). `score_inputs.rs:47-49` 주석 낡음 · (10-13: 명세 일치(목표)) |
+| §1-1 | 섹터 ETF US 11종 **실시간** → 섹터 열기·국면 | 일봉 `scripts/ops/bin/us-daily-final.cmd:10,25`(reference_etfs 20:20) → RS 2행 `derive_sector.rs:14-24`; 장중 SPDR 11 + SPY·QQQ 60 s `sector_index.rs:22-27,89` → `runner.rs:7919-7945`; 섹터 국면 기록만(`derive_sector.rs:35-45`) | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 명세 쪽 낡음(§1 64행 '일 1회·실시간 아님'). US 폴은 US 창 REST 테이프가 켜져야 돎(`collector.rs:1900-1903`, 실 deploy.toml 미확인) · (10-13: **명세 오류**: 판단 경로는 섹터 ETF 를 쓰지 않음, 실시간 아님) |
+| §1-1 | 지수 D1 KR·US, 확정 18:30(KR) → RS·국면·폭 | ingest_benchmarks.py:107-120 `KR_INDEX_FINAL_HOUR=(18,30)`, 415-418 18:30 전 실행 거부; ingest_daily.py:32-34,575-586(KOSDAQ 보드 지수 605-610). 개정 = 창 재수집·값 다르면 revision+1 | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** **KR/US 비대칭**: 18:30 커서 KR 전용, US 는 07:15 잠정/20:20 확정 재관측(us-daily-final.cmd) · (10-13: KOSDAQ 기준지수 없음(SB-56, c2-sb56 목록 밖). SB-66(2a-idxfix)은 데스크 캐시 쪽) |
+| §1-1 | 재무·펀더멘털 → 관측 태그(가중 0) | 수집 ingest_fundamentals.py·dart_fundamentals.py·sec_fsds.py·stock-analysis piotroski.rs; 점수표에 재무 행 없음 | **OK** | 하 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 깊이 미검증(관측 태그 소비처 미추적) · (10-13: 깊이 미검증) |
+| §1-1 | 기업행위 → 수정주가·포지션 재기준 | manage.rs:804-817,970-972 `CORPORATE_ACTION_REFUSED/PENDING/SUSPECTED`; 가격 기준 뷰 derive.rs(재독 안 함) | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** · (10-13: factor 없는 행위 = 레인 절단 → 셋업 미판정(§3 모순 행)) |
+| §1-1 | 매물대 = lake M1 + 크레온 5분, 일 1회 빌드 → 레벨 근거 E2 | 리더 VolumeProfileBook(volume_profiles.rs:315), derive.rs:1520 from_lake, runner.rs:6381 refresh, 60세션(derive.rs:622); 생산자 래퍼 끝 minute-kr-daily.cmd:16(`--last-sessions 3`)·minute-us.cmd:15 | △ 부분 | 상 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 예약 작업 정의는 저장소에 없음(data_requirements.py:179 이름만) — `C:\stock\bin` 배포 확인 필요. M1 적재 종목만(KR 상위 4,000, US 500) 밖은 `vp_evidence=NOT_READY`. **KR/US 비대칭**: US 500 vs KR 4,000, KR 만 크레온 M5 · (10-13: **일 1회 빌드 생산자 없음**(1회성 백필만) → 백필 뒤 새 세션 프로필이 안 쌓여 창이 낡음. 크레온 = 상폐 없음(생존편향, source_revision 기록)) |
+| §1-1 | 애프터마켓 분봉 KR(bars_ext) → AFTER_H_BREACH(SB-67) | 판단 소비 = `bars_rest_ext`(수집기 REST, 보유 한정): extended_tape.rs:1-25, runner.rs:8581-8601, manage.rs:10135-10150 `AFTER_H_BREACH`(손절 − 0.3 D1-ATR). `bars_ext` 는 데스크 차트만(chart.rs:190,3204) | △ 부분 | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** NXT 미수집(`NXT_NOT_COLLECTED/SUPPORTED`), 모의 계좌 확장 주문 미지원, 비보유 종목 확장 분봉 미사용. **KR/US 비대칭**: KR 16:00–20:00 J 만, US 프리·애프터; KR 15:40–16:00·NXT 안 읽음 · (10-13: 데이터셋 이름 명세 부정확) |
+| §1-2 | PIT: 완료봉·available_at·occurred≤available≤ingested≤decision, DART 무시각 = 다음 세션, 정정 = revision | 이전 근거 유지 + extended_tape.rs:15-16(ingested_at_ns 이전 행만) | **OK** | 상 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 호가·순위·VI 재독 안 함 |
+| §1-2 | NO_TRADE ≠ MISSING, 1초·1분 공백 원인 | coverage.rs:44-47 S1(WS)만 NO_TRADE/NOT_WS_SUBSCRIBED/FEED_MISSING; 러너 lane_cause.rs:149 `WS_SLOT_FULL:<limit>` | △ 부분 | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** KR REST M1 무거래 분은 행·원인 없음(`tape_age` 만). **KR/US 비대칭**: US 는 stream_coverage 초 단위 원인, KR 은 없음 · (10-13: S1(WS)만. **WS_SLOT_FULL 코드 없음**(구독 안 됨과 합쳐짐). REST M1 테이프의 무거래 분은 행 없음(원인 행 없음)) |
+| §1-2 | 지수 일봉 확정값만 판단 입력(SB-66) | §1-1 지수 행과 같은 근거(ingest_benchmarks.py:107-120,415-418; ingest_daily.py:575-586) | **OK** | 하 | **재대조 10-14(8f @17b74ddd4, 미빌드)** **KR/US 비대칭**: 위 지수 행과 같음 · (10-13: 명세 내부 불일치: §1-2 는 규칙으로, §1-3 은 공백으로 적음. 판단 경로는 사실상 확정값, 규칙(18:30 커서·개정 창)은 목록 밖) |
+| §1-2 | KR 분봉 시가·종가 단일가 거래량 귀속(SB-43b/43c) | 43b 수집 경로 고침: 백필 kis_minute.py:187-215 `closing_auction_relabel`, 실시간 fetch.rs:315-335 `relabel_closing_auction`; 이미 쌓인 것 move_closing_auction.py(1회성); 43c 크레온 접힘은 매물대 `vp_basis` 원인(derive.rs:606-612) | △ 부분 | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 시가 단일가(08:30–09:00) → 09:00 봉 귀속 규칙은 코드에서 못 찾음. KR 전용 개념 · (10-13: 매물대·RVOL·종가 위치가 의존) |
 | §1-2 | 키 역할: 첫 키 = 판단 테이프, 둘째 키 = 순위·호가·VI·sweep | collector.rs:67-78, 1372-1380, 1406-1425(rel): 첫 키 = REST 테이프; 둘째 키(side_api) = pending-entry 호가·VI·**순위**("The ranking polls ride the second key", 1416)·데스크 live/sweep | **OK** | 하 | 명세와 일치. 수집기 모듈 주석(collector.rs:17-18, 704-708 "on the tape's client")은 낡음 — 코드가 이김 |
 | §1 목표 | 판단 지연 0(제때) | tape.rs:1042-1072: 정규장 주기에서 **live 레인은 마감 시각 무시하고 전부** 폴, 첫 접촉만 50 s 예산; 8콜/s(첫 키). HOT 순서 = 근접 순(collector.rs:2283-2299) | △ 부분 | 상 | HOT live 레인 > ~400 이면 한 주기 > 60 s → 전 HOT 종목 M1 이 분 단위로 밀림(뒤쪽 = 근접도 낮은 쪽이지만 그 종목들의 트리거·시나리오·SESSION.ACTIVITY 도 지연). 둘째 키 예산은 테이프에 안 씀 |
-| §1 목표 | 수집 데이터는 판단 어딘가에 쓰이거나 이유 기록 | 수급·프로그램·업종지수·호가 깊이·US 8-K·애프터 분봉 = 수집만, 판단 미사용 표지 없음 | △ 부분 | 중 | SB-64·SB-54·SB-67 |
+| §1 목표 | 수집 데이터는 판단 어딘가에 쓰이거나 이유 기록 | 새 연결: 애프터 분봉(보유 한정), US 8-K no_news(disclosure.rs us_news_window·영수증), 업종지수; 수급 flow 축은 기록 행만 | △ 부분 | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** '쓰이지 않음' 표지를 모은 목록 없음. **KR/US 비대칭**: US 8-K 영수증 없으면 `US_8K_COVERAGE_UNSTATED`; US block·청산·촉매는 D5 로 wk/5a-report 진행 중 · (10-13: SB-64·SB-54·SB-67) |
 
 ### §2 유니버스
 
@@ -110,26 +110,26 @@
 | §4 | READY / WATCH / 판정 불가(MISSING 품질 행 — 0 아님) | setups.rs:158-170 Bucket; derive.rs:411-422 setups_judged=false + setups_unjudged(PRICE_BREAK_OR_GAP_IN_WINDOW · REGULAR_VOLUME_UNKNOWN) | △ 부분 | 중 | 워밍업 미달(<260봉)은 **사실 자체가 없음** — 러너에 종목별 원인 행 없음(데스크만 D1_HISTORY_SHORT:n). '모르는 값 금지' 부분 위반 |
 | §4 | A3 bases_v2(.6) + .7 판정 봉 저가 ≤ H 면 셋업 아님 | setups.rs:71-76, 2513-2568(rel) | **OK** | 중 | |
 | §4 | 같은 커널을 러너·lake 거울·데스크가 씀 | 러너 derive.rs setups::scan, lake stock-analysis setup-facts, 데스크 scan_with_geometry(chart/setups.rs, desk_pattern.rs) | △ 부분 | 중 | 커널은 같지만 입력이 다름: lake·데스크는 하한(facts_floor) 적용, 러너는 없음; 데스크는 CONFLUENCE 없음 |
-| §4 공백 | STRUCTURE.TIERS(M15·H1·D1/W1 정렬) — af 생산자 완료, 점수 소비 다음 판 | rel·af·c2 에 없음. wk/af-tiers 에만(084d0ed92, d29bccf48 "Not compiled yet (next release)") | ✗ 공백 | 중 | **명세 표현 오류**: "af 생산자 완료"는 오늘 세트 밖·미컴파일 브랜치 |
+| §4 공백 | STRUCTURE.TIERS(M15·H1·D1/W1 정렬) — af 생산자 완료, 점수 소비 다음 판 | 커널 tiers.rs:49 TIERS_RULE, derive_tiers.rs:64 daily_tiers, derive.rs:2537,2677-2693(D1), 3482-3519(M15·H1 완료봉마다); 소비 runner.rs:8490-8555 → score.rs:62-72,315-319; 선언 S04 1.6.1 toml:137 외 | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 점수 한정(진입 차단·보유 관리 소비자 없음, PB-REV·PB-MOM 의도적 제외) · (10-13: **명세 표현 오류**: "af 생산자 완료"는 오늘 세트 밖·미컴파일 브랜치) |
 
 ### §5 레벨·존
 
 | § | 목표 항목 | 현재 구현 | 판정 | 영향 | 비고 |
 |---|---|---|---|---|---|
 | §5-1 | E1/E6 ATR 지그재그 피벗 존(터치·반응·FLIPPED), W1·D1·H1·M15(HOT) | `stock-data/src/structure/level_engine.rs` 머리말 표(rel); derive.rs:123-134 D1 + H1/M15 완료봉마다 재접기 | **OK** | 상 | M15 레인 = HOT 종목만 → 비HOT 종목의 띠에는 M15 근거 없음 |
-| §5-1 | E2 매물대 POC·VAH·VAL·HVN·LVN, 60세션, bar_source M1/M5 | rel: NOT_READY. af cea5095fc: VP_WINDOW_SESSIONS=60, vp_bar_source, vp_off_basis, 원인 문장 | △ 부분 | 상 | 생산 예약 없음(§1 매물대 행). M5 기원 POC·VA 를 선으로 읽음 [U](af VP_M5_LINE, SB-61 미적용) — 명세 밖 |
-| §5-1 | E3 앵커 VWAP(스윙·갭일·공시일) | 커널 level_engine.rs:742 anchored_vwap(rel) 있음, derive 미사용(conf_sources 에 없음) | ✗ 공백 | 중 | 명세 일치(다음) |
+| §5-1 | E2 매물대 POC·VAH·VAL·HVN·LVN, 60세션, bar_source M1/M5 | derive.rs:189-205: 60세션(622), `vp_bar_source` M1/M5/M1+M5(595-597), `vp_evidence_cause`(670-672), `vp_off_basis`; M5 기원 ±½ M5 띠(613-619, SB-61) | △ 부분 | 상 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 최근 큰 스윙 이후 창·셋업 베이스 창은 아직 없음(derive.rs:200-201). **KR/US 비대칭**: KR 만 M5 혼합 · (10-13: 생산 예약 없음(§1 매물대 행). M5 기원 POC·VA 를 선으로 읽음 [U](af VP_M5_LINE, SB-61 미적용) — 명세 밖) |
+| §5-1 | E3 앵커 VWAP(스윙·갭일·공시일) | derive.rs:2731-2770(anchored_vwap_evidence 2757), conf_sources `AVWAP`(4477,4484), 앵커 = D1/W1 스윙·갭일·돌파일·공시일(202-212, set_event_anchors 1540); 합 `SESSION_SUMS/D1_PROXY/MIXED`(646-650) | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 프로필 없는 종목은 D1 대용. **KR/US 비대칭**: 공시일 앵커 US 8-K 사용 여부 미확인(derive.rs:1556) · (10-13: 명세 일치(다음)) |
 | §5-1 | E4 전일·전주·전월 고저종, 갭 가장자리, 52주·역대 고가 | level_engine period_evidence(rel) | **OK** | 중 | |
 | §5-1 | E5 EMA10·21, SMA50·150·200, W1 SMA10·30 | level_engine ma_evidence(rel), 기울기 포함 | **OK** | 중 | |
-| §5-1 | 장중 레벨: 세션 VWAP·σ, 발달 매물대, 시초 범위, M15 BOS/CHoCH | 레벨 엔진에는 없음 | ✗ 공백 | 중 | 세션 VWAP·σ 는 점수(vwap_position_sigma)·MOM 발굴(ORB·VWAP)에만 있음 |
-| §5-2 | 묶기 폭 = TF 별 min(0.5×TF ATR, 1.0×D1-ATR), ≥3틱(PER_TF) | rel: BandWidth::SINGLE = max(0.5 D1-ATR, 3틱). af 46d737da0: PER_TF {k 0.5, cap 1.0, min_ticks 3} + 실차트 골든 b89e5a5c3 | △ 부분 | 중 | af 들어가면 완료 |
+| §5-1 | 장중 레벨: 세션 VWAP·σ, 발달 매물대, 시초 범위, M15 BOS/CHoCH | derive.rs:205-216: 세션 VWAP ±1·2σ, 발달 프로필 POC/VAH/VAL, 5/15/30분 시초 범위, M15 스윙 돌파, US 프리마켓 고·저; 족 `INTRADAY`(4478-4481), `intra_resolution`(216-217) | △ 부분 | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** `intraday_only` 띠(진입 존 아님, 631-634), CHoCH 별도 증거 없음. **KR/US 비대칭**: 프리마켓 고·저 US 만, KR 프리장(08:30–09:00·NXT) 안 읽음 · (10-13: 세션 VWAP·σ 는 점수(vwap_position_sigma)·MOM 발굴(ORB·VWAP)에만 있음) |
+| §5-2 | 묶기 폭 = TF 별 min(0.5×TF ATR, 1.0×D1-ATR), ≥3틱(PER_TF) | level_engine.rs:301-312 `PER_TF{k:0.5, cap_d1_atr_mult:1.0, min_ticks:3}`, derive.rs:3032 `build_bands(..., BandWidth::PER_TF)` | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** · (10-13: af 들어가면 완료) |
 | §5-2 | 강도 = Σ 근거×TF(W1 4·D1 3·H1 2·M15 1)×터치×반응×최근성 [U] | level_engine.rs:196-260(rel) | **OK** | 중 | 표시·정렬 전용(거래 점수 아님). M3 0.5 가중 추가(명세 밖) |
 | §5-2 | 상태 Untested/Tested(n)/Flipped/Broken | level_engine 머리말 State(rel) | **OK** | 중 | 존 없는 띠(MA·매물대만) = Untested |
-| §5-2 | 존마다 버팀 점수(hold) 대 압력, "지금은 쪽마다 하나" | rel·af·c2 없음. wk/af-tiers d29bccf48 에만 hold_pressure_down/up, sup<k>_hold | ✗ 공백 | 상 | **명세 오류**: '지금' 상태가 아님(오늘 세트 밖·미컴파일). T4 진입 보류 setup_entry::hold_pressure(rel)는 다른 것(봉 패턴 보류) |
-| §5-2 | 띠별 압력(SB-57) | 없음 | ✗ 공백 | 중 | 명세 일치 |
-| §5-2 | 공장이 읽는 사실 sup/res lo·hi·strength·evidence_n·state·tfs·hold | derive.rs:26 키(rel): lo·hi·strength·evidence_n·state·tfs·kinds (쪽마다 5개, CONF_BANDS_PER_SIDE) | △ 부분 | 중 | hold 없음 |
-| §5 목표 | 손절·사다리·불타기 위치가 같은 존에서 | X·사다리 다리 = V2 공장이 CONFLUENCE 띠에서(S04 1.6.0 머리말); 불타기 = V4 구조(HL·스윙 고점), 트레일 = M15/M3 스윙 | △ 부분 | 상 | 불타기·트레일은 존 기준 아님(§12 공백과 연결) |
-| §5 목표 | N봉 창이 아닌 근거 있는 구간 | 레벨 엔진은 충족. 그러나 옛 STRUCTURE.ZONES(key_levels 최근접 지지 1개, derive.rs:113-122)가 S04 1.6.0 등 **필수** capability·스타터 사다리 자리로 남음 | △ 부분 | 중 | ZONES 결손 = 필수 결손 → HOLD_NEW_ENTRY |
+| §5-2 | 존마다 버팀 점수(hold) 대 압력, "지금은 쪽마다 하나" | level_engine.rs:1171 `HOLD_RULE=zone-hold.v0`, 1241 side_pressure, 1269 hold_score; 발행 derive.rs:717,719 `hold_pressure_down/up`, `sup<k>_hold`/`res<k>_hold`(4320); `in` 띠는 러너 계산(runner.rs:2211-2228) | △ 부분 | 상 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 압력이 쪽마다 하나(띠별 아님 — 아래 SB-57 행); 시장·섹터 방향 미포함(derive.rs:728-729) · (10-13: **명세 오류**: '지금' 상태가 아님(오늘 세트 밖·미컴파일). T4 진입 보류 setup_entry::hold_pressure(rel)는 다른 것(봉 패턴 보류)) |
+| §5-2 | 띠별 압력(SB-57) | side_pressure 는 쪽당 하나(level_engine.rs:1241), plan.rs:3992-3993 "one side's pressure is shared" | ✗ 공백 | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** · (10-13: 명세 일치) |
+| §5-2 | 공장이 읽는 사실 sup/res lo·hi·strength·evidence_n·state·tfs·hold | V2 공장 v2.rs:110-126 `sup<k>_lo/hi/strength/evidence_n/state/tfs` 만(hold 없음); hold 는 점수 `zone_hold_at_e`(score.rs:315-319)·사다리 다리 기록 `leg<n>_hold`(plan.rs:4014-4020)만 | ⚠ 모순 | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 명세가 '공장이 hold 를 읽는다'면 코드와 다름 — v2.rs pick_legs·band rule 에 hold 추가 또는 명세 정정 · (10-13: hold 없음) |
+| §5 목표 | 손절·사다리·불타기 위치가 같은 존에서 | 손절·사다리 = V2 공장 CONFLUENCE 띠(v2.rs:15, 1041-1052); 불타기·트레일 = manage.rs 존 머신 저항 띠(5246-5262,5297-5305,5424, SB-74 B) | △ 부분 | 상 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 불타기가 존 기준으로 완전히 옮겨졌는지(V4 HL·스윙 고점과의 관계) 미확인 · (10-13: 불타기·트레일은 존 기준 아님(§12 공백과 연결)) |
+| §5 목표 | N봉 창이 아닌 근거 있는 구간 | S04 1.6.1 toml:1·89 STRUCTURE.ZONES required → optional, 배포 세트(deploy-20261006.ps1:226) | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 1.6.0 이하 lot 은 필수 그대로; S03S/S06 ZONES 선언 미확인 · (10-13: ZONES 결손 = 필수 결손 → HOLD_NEW_ENTRY) |
 
 ### §6 맥락
 
@@ -138,16 +138,16 @@
 | §6 | REGIME.COMPOSITE → regime_bucket UPTREND/RANGE/DOWNTREND/HIGH_VOL(HIGH_VOL = 변동성) | `composition/derive_regime.rs` 머리말(rel), score_inputs.rs:371-404 (elevated/panic → HIGH_VOL, 아니면 bull/sideways/bear) | **OK** | 중 | |
 | §6 | 점수표 세트 선택(곱수 아님) | score.rs:36-48, 1024-1121(rel) 5×(1+4) | **OK** | 중 | |
 | §6 | KR 기준 = KOSPI | benchmarks.v1.json KR KOSPI(rel) | **OK** | 중 | |
-| §6 | KOSDAQ 종목은 KOSDAQ(SB-56) | 없음(c2-sb56 목록 밖) | ✗ 공백 | 중 | 국면·폭·RS 모두 KOSPI 기준 |
-| §6 | US = 섹터별 QQQ/SPY | REGIME.COMPOSITE US = SPY 단일(benchmarks.v1.json). 섹터→SPY/QQQ 표(regime_basis.rs)는 기록용 §5-3 곱수 축 | ⚠ 모순 | 중 | **명세 오류**(또는 공백으로 고쳐 적기) |
+| §6 | KOSDAQ 종목은 KOSDAQ(SB-56) | RS: `runner.rs:8131-8170` rs_index, `derive.rs:1823-1836`, `deploy.rs:2034-2073,3245-3262`(benchmarks.v1.json board_benchmarks :23-39), 일봉 `ingest_daily.py:605-625`. 국면·폭: `derive_regime.rs:1-20` KOSPI 하나 | △ 부분 | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 국면 세트를 보드 지수로 할지 결정 필요(명세 155행). 낡은 주석 `plan.rs:943`·`score_geometry.rs:34` · (10-13: 국면·폭·RS 모두 KOSPI 기준) |
+| §6 | US = 섹터별 QQQ/SPY | 국면 = SPY, 사이징 축 = regime_basis(`regime_basis.v1.json` markets.US.sectors, `regime_basis.rs:14-19`, `plan.rs:205-220,1225-1262`) | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 명세 정정됨(155행) · (10-13: **명세 오류**(또는 공백으로 고쳐 적기)) |
 | §6 | BREADTH.INTERNALS 폭 행, 국면 세트 안에서는 국면 칸 0 | score.rs:42-46 regime_index_vs_sma200_pct 어느 표에도 없음, breadth 행 유지(rel) | **OK** | 중 | |
-| §6 | 섹터 열기: 섹터 RS(20세션)·당일 섹터 수익·강세 종목 수·대장 순위, 모든 플레이북 0.15–0.20 | score_inputs.rs:66-90(rel) SECTOR_RETURN_SESSIONS=20, NEAR_LIMIT_PCT=25, SECTOR_MIN_MEMBERS=3; score.rs sector_heat 행 표마다 | **OK** | 중 | 표에 따라 0.197~0.228(예 BRK_HIGH_VOL 0.228) — '0.15–0.20' 약간 초과. 당일 섹터 수익 = 구성원 순위·HOT M1(업종지수 아님). KR 섹터 = KIS 업종 축, US = NASDAQ screener |
+| §6 | 섹터 열기: 섹터 RS(20세션)·당일 섹터 수익·강세 종목 수·대장 순위, 모든 플레이북 0.15–0.20 | 원천 `score_inputs.rs:26-49,101-109` + 지수 `runner.rs:7919-7945`; sector_heat 행 75개, 그룹 가중 0.150(`score.rs:910-912`)~0.228(`:421-423`) | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 0.20 넘는 표 있음 — 명세 범위 정정 또는 재배분. KR 은 KRIDX 일봉 예약이 없으면 RS 2행이 원인 코드로 빔 · (10-13: 표에 따라 0.197~0.228(예 BRK_HIGH_VOL 0.228) — '0.15–0.20' 약간 초과. 당일 섹터 수익 = 구성원 순위·HOT M1(업종지수 아님). KR 섹터 = KIS 업종 축, US = NASDAQ screener) |
 | §6 | 공시 block 5종(감사거절·횡령·상폐·부도·거래정지) = 즉시 청산 + 신규 금지 | `stock-strategy/src/disclosure.rs:109-113,191-197`(rel); 청산 ExitMemo::exit_trigger, 진입 plan.rs 표 3행 DISCLOSURE_BLOCK | **OK** | 상 | 진입 차단은 **90일 창·점수 ≤ −70**(관리종목지정·감사의견 한정도 포함) — 명세 밖. KR 만(US NotApplicable) |
 | §6 | warn(감자·유증) = 불타기 동결 | disclosure.rs:199-202 FREEZE_CATEGORIES(rel), composition/disclosure.rs:5-7 | **OK** | 중 | |
-| §6 | 촉매(당일 공시) = MOM 점수 | runner.rs:7083-7135(rel) disclosure::catalyst; c2 3800ffae0 US = US_8K_NOT_WIRED | △ 부분 | 중 | US 미연결 + §3-2 비대칭 |
-| §6 | no_news_window = PULL·REV 점수(US 는 8-K 영수증 뒤) | runner.rs:6471-6590(rel), plan.rs:3650-3662 범위 증거 | △ 부분 | 중 | KR 완료, US 공백(SB-54) |
-| §6 | 뉴스: 가중 작게, 보유 관리에서만(미결 f) | 판단 경로에 뉴스 입력 없음 | ✗ 공백 | 하 | 정민님 결정 대기 |
-| §6 공백 | 결정 d: 하락장이면 다음 지지선(시나리오 나무) | 없음 | ✗ 공백 | 중 | 명세 일치 |
+| §6 | 촉매(당일 공시) = MOM 점수 | KR `runner.rs:8507-8535` → `composition/disclosure.rs:561-`; US = `US_8K_NOT_WIRED`(`runner.rs:8523-8526`, `score_geometry.rs:244-252`) | △ 부분 | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** US catalyst() 분기 + `runner.rs:8507` sec 전달 · (10-13: US 미연결 + §3-2 비대칭) |
+| §6 | no_news_window = PULL·REV 점수(US 는 8-K 영수증 뒤) | `runner.rs:7647-7700`(US sec_filings·sec_receipts); `disclosure.rs:415-445,493-560` us_news_window, `:382-412` material_8k; 영수증 `poll_adverse_disclosures.py` | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 영수증 없으면 `US_8K_COVERAGE_UNSTATED` · (10-13: KR 완료, US 공백(SB-54)) |
+| §6 | 뉴스: 가중 작게, 보유 관리에서만(미결 f) | 판단 경로 입력 0; 데스크 표시 `surface_http/analysis/chart/news_late.rs:1-39`, `analysis.rs:419` | **OK** | 하 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 결정 ②(진입 X, v1 데스크 표시만) 기준 — 명세 159행 정정 · (10-13: 정민님 결정 대기) |
+| §6 공백 | 결정 d: 하락장이면 다음 지지선(시나리오 나무) | `discovery.rs:1192-1209` → `revise_to_support :1678-1765`(X 종가 이탈 → next_support_v2, `SCENARIO_NEXT_SUPPORT`); `stock-domain/src/scenario.rs:113-136` | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 국면 조건 없음(X 이탈이면 개정) — 명세 160행·§18-1 #2 문구 통일 · (10-13: 명세 일치) |
 
 ---
 
@@ -278,19 +278,19 @@
 |---|---|---|---|---|---|
 | 8 | score = Σwf/Σw(아는 행만), coverage | `stock-strategy/src/playbook/score.rs:1302-1381` (rel) | **OK** | 하 | |
 | 8 | 모르는 행 = 분모 제외 + 원인 코드 | `score.rs:1318-1330`; `plan.rs:3690-3803` card_record (c2 3800ffae0: `CAUSE_NOT_PASSED`·`KNOWN_WITHOUT_F`) | **OK** | 하 | |
-| 8 | 25표·합 10⁶·그룹 ≤ 0.25·rule .6 | `score.rs:72, 1065-1112`; `stock-strategy/tests/golden_playbook_score.rs:76` | **OK** | 하 | RET 는 BRK-PB 표 공유, EVT 없음 |
+| 8 | 25표·합 10⁶·그룹 ≤ 0.25·rule .6 | `score.rs:85` SCORE_RULE `.2026-10-13.8`, `:38-49` | **OK** | 하 | **재대조 10-14(8f @17b74ddd4, 미빌드)** rule .8 — 명세 199행 정정 · (10-13: RET 는 BRK-PB 표 공유, EVT 없음) |
 | 8 | Norm::Band 거래량 극단 감점 | `score.rs:111-126` | **OK** | 하 | |
 | 8 | 등급 A≥0.75·B≥0.55·C≥0.35·D<0.35 | `score.rs:75-79, 1148-1158` | **OK** | 하 | |
-| 8 | 0.35 = 유일한 점수 거르개 | `score.rs:87`; `plan.rs:2812-2815`(본진입), `:4791-4795`(스타터) below_threshold (c2) | **OK** | 중 | **coverage < 0.5 → 무조건 B → 문턱 통과**. 생산자 결손이 많으면 거의 모든 카드가 B(점수 무관) — Shadow 에서 `score_coverage_low` 비율을 먼저 볼 것(실측 안 함). `score.rs:8-9` 머리 문서 "Nothing here gates an entry"는 낡음 |
+| 8 | 0.35 = 유일한 점수 거르개 | `plan.rs:3067,3083-3127`(본진입), `:5318`(스타터); 아는 행 0 = `SCORE_COVERAGE_LOW` `plan.rs:3100-3115` | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 낡은 주석 `score.rs:96-99`, `plan.rs:3076-3078` · (10-13: **coverage < 0.5 → 무조건 B → 문턱 통과**. 생산자 결손이 많으면 거의 모든 카드가 B(점수 무관) — Shadow 에서 `score_coverage_low` 비율을 먼저 볼 것(실측 안 함). `score.rs:8-9` 머리 문서 "Nothing here gates an entry"는 낡음) |
 | 8 | D = 진입 안 함 + "진입했다면" 기록(지표별 근거) | `plan.rs:2829-2860` (c2 973b810e1) | **OK** | 하 | 근거가 policy 행의 condition **문자열**(`evidence name=value`)로 직렬화 — 측정 쪽 파서 필요. 반사실 라벨러는 사유 필터 없이 모든 no-trade 행을 받음(`service/durable/valuation.rs:241-262`, `composition/valuation.rs:1045` refused_plan) → D 거절도 전방 라벨 대상 |
-| 8 | coverage < 0.5 = B [리드] | `score.rs:1351-1356` | **OK** | 중 | 위 0.35 행과 같은 사항 |
+| 8 | coverage < 0.5 = B [리드] | `score.rs:18-25,93-94`: rule .8 에서 강제 B 폐지, COVERAGE_CAP_PPM 기록만 | ⚠ 모순 | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 명세 쪽 낡음(200행) — §18-1 #24 완료 · (10-13: 위 0.35 행과 같은 사항) |
 | 8 | 위험 단계 A×1.25·B×1·C×0.75 (62/50/37 bp, 5/4/3 %) | `score.rs:90-96, 1260`; `plan.rs:2872-2874, 3663-3667` (c2) | **OK** | 하 | floor 반올림 일치. D×0.5 는 진입 안 하므로 기록만 |
-| 8 | 배분: 같은 틱 등급→점수→우선순위 표→진입 키, 셋업·모멘텀 구분 없음 | `plan.rs:1628-1658` grade_order·capital_order, `:4351-4356` 스타터 (c2 355933e9e) | △ 부분 | 하 | 등급·점수 단계는 구분 없음. 동점 처리 `capital_order` 는 셋업(순위표)→셋업(카탈로그)→기타 순 — 동점이면 셋업이 MOM 보다 앞. 카드 없는 초안(PB-EVT)은 B·점수 없음(B 중 맨 뒤) |
+| 8 | 배분: 같은 틱 등급→점수→우선순위 표→진입 키, 셋업·모멘텀 구분 없음 | `plan.rs:1808-1838` grade_order, `:2049-2054`, `:4851-4852`: 등급→점수(없음은 뒤)→진입 키 | ⚠ 모순 | 하 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 명세 쪽 낡음 — '우선순위 표' 단계 없음(리드 L5), 202행 정정 · (10-13: 등급·점수 단계는 구분 없음. 동점 처리 `capital_order` 는 셋업(순위표)→셋업(카탈로그)→기타 순 — 동점이면 셋업이 MOM 보다 앞. 카드 없는 초안(PB-EVT)은 B·점수 없음(B 중 맨 뒤)) |
 | 8 | 틱이 다르면 먼저 트리거 | `plan.rs:140-141` 문서 (c2) | **OK** | 하 | |
-| 8 | 재보정 n≥100·이동 상한·탐색 기록 | 코드 없음 | ✗ 공백 | 하 | 측정 전 단계라 정상 |
+| 8 | 재보정 n≥100·이동 상한·탐색 기록 | `surface_http/runtime/measure.rs:19,53-57,621-651` LOCKED 골격(셀별 n≥100, 상한 ±0.02/0.04/0.08, trial_registry 횟수) | △ 부분 | 하 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 재보정 실행 작업(가중 이동 → 새 SCORE_RULE 판) 없음 · (10-13: 측정 전 단계라 정상) |
 | 8 | 입력 생산자(RS·52주·no_news KR·돌파일 저가·거래량 배수·섹터 열기 3종·국면·폭) | `score_inputs.rs:1-46` (rel); `plan.rs:3575-3595` (c2 19ba3a5b1); runner `catalyst_today` (c2 runner.rs:7083-7158) | **OK** | 하 | KR `catalyst_today` 는 당일 공시가 안 보이면 `POLL_HOT_SET_ONLY`(모름) → 핫셋 밖 MOM 종목은 0.25 행 결손 |
-| 8 | US no_news·catalyst = US_8K_NOT_WIRED | `score_geometry.rs:17-19`, `disclosure.rs:400` (c2) | **OK** | 하 | 원인 표기 완료, 생산은 SB-54 |
-| 8 | tiers·hold(.7) 다음 판 | 없음 | ✗ 공백 | 하 | 스펙 인정 |
+| 8 | US no_news·catalyst = US_8K_NOT_WIRED | catalyst 만 남음(`score_geometry.rs:244-252`), no_news 연결됨 | △ 부분 | 하 | **재대조 10-14(8f @17b74ddd4, 미빌드)** US catalyst 연결, 명세 204행 정정 · (10-13: 원인 표기 완료, 생산은 SB-54) |
+| 8 | tiers·hold(.7) 다음 판 | 생산 `derive.rs:28,465,1436,2678-2688`(TIERS), `:717,4240-4249`(hold); 점수 `score.rs:62-72,317-320`; 소비 `runner.rs:8490-8504`, `plan.rs:3809-3830`; 선언 S04 1.6.1 `strategy.toml:137` 외 | **OK** | 하 | **재대조 10-14(8f @17b74ddd4, 미빌드)** · (10-13: 스펙 인정) |
 
 ### §9 진입 트리거 (TF·정의 1 + 확인 1·지연·스타터·HOT)
 
@@ -575,23 +575,23 @@
 
 | § | 목표 항목 | 현재 구현 (file:line, ref) | 판정 | 영향 | 비고 |
 |---|---|---|---|---|---|
-| 16 | 시장별 NAV 주간 수익률(목표 주 10–30 % 대비) | 세션 마감 NAV 점은 있음(`runtime/review.rs` NAV_CAP, nav_history). 주 단위 집계 없음(grep 0) | ✗ 공백 | 상 | 목표 판정의 1차 숫자가 없음 |
-| 16 | R 기대값·승률·손익비 | `runtime/review.rs:17-21`(닫힌 lot 승률·평균/중앙 R·PF, 수수료 차감 원장 재생) | △ 부분 | 중 | 주간 창·시장별 묶음 없음 |
-| 16 | 최대 승자 기여 | 없음 | ✗ 공백 | 중 | |
-| 16 | 놓친 급등주 포착률 | 없음(grep 0) | ✗ 공백 | 상 | "급등주를 잡는다"는 목표의 측정이 없음 |
-| 16 | 플레이북·등급·국면·섹터 열기·52주·존 hold 구간별 R | `runtime/attribution/kernel.rs:1-60`(패키지·검출기·청산 종류, MFE/MAE/exit capture) | △ 부분 | 중 | 플레이북·등급·국면·존 축 없음 |
+| 16 | 시장별 NAV 주간 수익률(목표 주 10–30 % 대비) | `measure.rs:15,41-49`(ui.runtime_measure.v1); 라우트 `server.rs:38,171` | **OK** | 상 | **재대조 10-14(8f @17b74ddd4, 미빌드)** · (10-13: 목표 판정의 1차 숫자가 없음) |
+| 16 | R 기대값·승률·손익비 | `measure.rs:18` r_stats(주·축별, `?market=`) | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** · (10-13: 주간 창·시장별 묶음 없음) |
+| 16 | 최대 승자 기여 | `measure.rs:17` winners(상위 1·3 lot) | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** |
+| 16 | 놓친 급등주 포착률 | 통합: `measure.rs:21,77,772` `CAPTURE_NOT_PRODUCED`. 생산자 = wk/5a-report c326657f4·1158ca147 `stock-analysis capture` → 분석 lake `mover_capture.v1`(단계 NONE<CANDIDATE<WATCH<ENTRY<HELD + 원인), 래퍼 `scripts/ops/data_jobs/mover_capture.py` | △ 부분 | 상 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 생산자 미빌드·통합 전; measure.rs capture 연결(84)·예약 등록(리드) 남음 · (10-13: "급등주를 잡는다"는 목표의 측정이 없음) |
+| 16 | 플레이북·등급·국면·섹터 열기·52주·존 hold 구간별 R | `measure.rs:348-353` AXES = playbook·grade·regime·zone(hold in_band/side_band) | △ 부분 | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 섹터 열기·52주 근접·hold 값 구간 축 추가(열림 링크에 `score_f_<id>` 있음) · (10-13: 플레이북·등급·국면·존 축 없음) |
 | 16 | “진입했다면”(D·추격 초과·폭 상한 거절) 반사실 | No-Trade 라벨러 `composition/valuation.rs:59-85`(D1 만, 시나리오 rev1, stop/target/기한, **수수료 전**), c2 `973b810e1`(D 거절 근거), 반사실 arm `counterfactual.rs:1-75` | △ 부분 | 중 | 라벨러는 관리(PM) 없이 stop/target 만 → 실제 관리와 다른 R. arm 의 관리 = V4 사다리(플레이북 PM 변형 아님) |
 | 16 | 재보정 n ≥ 100, 이동 상한, 탐색 횟수 | `stock-strategy/src/playbook/score.rs:61-62`(규칙 문서), review 의 trial 등록부(TRIAL_CAP) | △ 부분 | 중 | 재보정 작업 코드 없음 |
 | 16 | 규칙 변경 = 새 rule 판 | `PM_RULE`(pm.rs), `DESK_PATTERN_RULE`, score rule 판 | **OK** | 중 | |
-| 16 | 용량 지표(ADV·호가 깊이에 깎인 비율) | 결정마다 `adv_cap_qty`/`adv_absent`(`plan.rs:362`, `:3877 adv_clipped`) | △ 부분 | 하 | 비율 집계 없음, 호가 깊이 클립 없음 |
+| 16 | 용량 지표(ADV·호가 깊이에 깎인 비율) | `measure.rs:20` capacity: ADV 상한 묶임 비율 + 호가 5·10단 대비 주문 수량(기록) | **OK** | 하 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 호가 깊이는 사이징에서 깎지 않음 — 명세 문구를 '비율 기록'으로 · (10-13: 비율 집계 없음, 호가 깊이 클립 없음) |
 
 ### §17 KR·US 차이
 
 | § | 목표 항목 | 현재 구현 (file:line, ref) | 판정 | 영향 | 비고 |
 |---|---|---|---|---|---|
 | 17 | 판단 TF: US S1→M1/M5(SB-47) | US = trigger_tf M15 단일(`S04 1.6.0 strategy.toml:193`, `US_PRICE_LANE_IS_TRIGGER_TF`); st `7fc51d7bb` = STARTER_ENTRY 칸 순위(`stock-feed/src/alloc.rs`)만 | △ 부분 | 상 | US M1 러너 레인(c2-sb47 등)은 이번 지정 ref 밖 — 미대조 |
-| 17 | US 공시 8-K(block·catalyst·no_news) | 없음(US catalyst = `US_8K_NOT_WIRED`, c2 3800ffae0) | ✗ 공백 | 상 | SB-54 브랜치는 지정 ref 밖 |
-| 17 | RS 벤치마크 KOSDAQ 종목 = KOSDAQ | KOSPI 단일 | ✗ 공백 | 중 | SB-56 지정 ref 밖 |
+| 17 | US 공시 8-K(block·catalyst·no_news) | no_news OK(§6 행); catalyst `US_8K_NOT_WIRED`; block 진입·청산 `composition/disclosure.rs:38-44,68-70` KR 만 | △ 부분 | 상 | **재대조 10-14(8f @17b74ddd4, 미빌드)** US block·청산은 STRATEGY §9 'US RISK_ONLY 공시원 없음'과 충돌 — 결정 필요 · (10-13: SB-54 브랜치는 지정 ref 밖) |
+| 17 | RS 벤치마크 KOSDAQ 종목 = KOSDAQ | §6 KOSDAQ 행의 RS 근거와 같음 | **OK** | 중 | **재대조 10-14(8f @17b74ddd4, 미빌드)** 명세 §17 338행 정정. US RS 기준 = SPY 하나(board_benchmarks US 없음) · (10-13: SB-56 지정 ref 밖) |
 | 17 | 사다리 프로필 C3 KR 만, US 단일 8 % | `S03S 1.2.0 strategy.toml:217` `ladder_profile_markets = ["KR"]` | **OK** | 하 | |
 | 17 | 장중 발굴 US(US_UP·US_AMOUNT) | S11 1.0.0 패키지 있음 | ? 미확인 | 중 | US 배포 세트 포함 여부(deploy.toml)는 운영 파일이라 안 읽음 |
 | 17 | 모의 = KR 대회 계좌만 | `kis_venue.rs:335-340` | **OK** | 하 | |
