@@ -740,16 +740,27 @@ fn judge_candidates<'a>(
 }
 
 /// What `candidate_record`'s history triggers keep: the discovery axis and
-/// clocks, and each instant or scenario from the write that set it on.
+/// clocks, and each instant or scenario from the write that set it on — save,
+/// since runtime generation 25 (`candidate_scenario_history.sql`,
+/// TRADING-PIPELINE §7-3), the scenario's next revision: the same
+/// `scenario_id`, the revision one more (`CandidateRegistry::revise_scenario`;
+/// the trigger keeps the replaced one in `candidate_scenario_history`).
 fn keeps_history(before: &CandidateRecordWire, after: &CandidateRecordWire) -> bool {
     fn set_once<T: PartialEq>(before: Option<T>, after: Option<T>) -> bool {
         before.is_none() || before == after
     }
+    let revised = match (before.scenario.as_ref(), after.scenario.as_ref()) {
+        (Some(was), Some(now)) => {
+            now.scenario_id() == was.scenario_id()
+                && Some(now.revision()) == was.revision().checked_add(1)
+        }
+        _ => false,
+    };
     before.discovery_axis == after.discovery_axis
         && before.created == after.created
         && set_once(before.observing_at_ns, after.observing_at_ns)
         && set_once(before.ready_at_ns, after.ready_at_ns)
-        && set_once(before.scenario.as_ref(), after.scenario.as_ref())
+        && (revised || set_once(before.scenario.as_ref(), after.scenario.as_ref()))
 }
 
 fn judge_families<'a>(
