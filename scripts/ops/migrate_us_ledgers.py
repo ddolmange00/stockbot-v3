@@ -261,17 +261,19 @@ def migrate_ohlcv(args: argparse.Namespace, log: Callable[[str], None]) -> int:
         partition = ingest_bars.bars_partition(MARKET, TIMEFRAME, date_iso)
         current = stockcore.lake_current_generation(str(lake_root), ingest_bars.DATASET, partition)
         marker = month_lineage(files)
+        # One Rust call (ingest_bars.commit_snapshot); a dry run plans without writing. A plan with no
+        # new row is not written (the old two-step path skipped the commit then too).
         try:
-            snapshot = ingest_bars.snapshot_for_commit(
+            planned = ingest_bars.commit_snapshot(
                 lake_root, MARKET, TIMEFRAME, plan.last_day, plan.rows, [marker], current,
-                id_scheme=ingest_bars.ID_SCHEME_RAW,
+                id_scheme=ingest_bars.ID_SCHEME_RAW, writer_id=WRITER_ID, write=False,
             )
         except (BarConflictError, NormalizeError, RuntimeError, ValueError) as exc:
             log(f"[ohlcv] {month} 스냅샷 거부 — {type(exc).__name__}: {exc}")
             worst = EXIT_LAKE
             break
-        added = int(snapshot.added_rows)
-        if added == 0 or snapshot.expected_prev is None:
+        added = int(planned.added_rows)
+        if added == 0 or planned.expected_prev is None:
             log(f"[ohlcv] {month} 이미 이관됨(새 행 0) generation={current}")
             continue
         if not args.commit:
@@ -279,15 +281,19 @@ def migrate_ohlcv(args: argparse.Namespace, log: Callable[[str], None]) -> int:
             total_rows += added
             continue
         try:
-            summary = stockcore.lake_commit_bars(
-                str(lake_root), MARKET, TIMEFRAME, plan.last_day, snapshot.rows,
-                writer_id=WRITER_ID, source_revisions=snapshot.source_revisions,
-                expected_prev=snapshot.expected_prev,
+            snapshot = ingest_bars.commit_snapshot(
+                lake_root, MARKET, TIMEFRAME, plan.last_day, plan.rows, [marker], current,
+                id_scheme=ingest_bars.ID_SCHEME_RAW, writer_id=WRITER_ID,
             )
-        except (RuntimeError, ValueError) as exc:
+        except (BarConflictError, NormalizeError, RuntimeError, ValueError) as exc:
             log(f"[ohlcv] {month} 커밋 거부 — {type(exc).__name__}: {exc}")
             worst = EXIT_LAKE
             break
+        if snapshot.commit is None or int(snapshot.added_rows) != added:
+            log(f"[ohlcv] {month} 커밋 거부 — 계획과 커밋이 다르다(새 행 {added} → {snapshot.added_rows})")
+            worst = EXIT_LAKE
+            break
+        summary = snapshot.commit
         total_rows += added
         gc = None
         if not args.no_gc:

@@ -379,6 +379,8 @@ def commit_snapshot(
     statuses: Mapping[str, str] | None = None,
     extra_markers: Sequence[str] = (),
     extended: bool = False,
+    write: bool = True,
+    idempotent_retry: bool = True,
 ) -> SnapshotCommit:
     """:func:`snapshot_for_commit` + `stockcore.lake_commit_bars` 를 한 번의 Rust 호출로
     (`stockcore.bars_snapshot_commit`) — 규칙·계보·CAS 는 같고, 파티션 행이 파이썬 dict 로 오가지 않는다.
@@ -386,6 +388,10 @@ def commit_snapshot(
     왜(리드 46 2026-10-13): KR 분봉 하루 파티션은 약 60만 행이다. 두 단계로 부르면 병합된 파티션 전체가 dict 로
     돌아왔다가(행당 약 2.3 KB 실측, af 하네스) 커밋에서 다시 읽혀, 4종목 재수집이 16 초 만에 여유 메모리를
     3.38 GB 에서 0.21 GB 로 떨어뜨렸다. 여기서 파이썬을 건너는 것은 이번 수집 행뿐이다.
+
+    `write=False` = 계획만(dry run — 쓰지 않고 수치만). `idempotent_retry=False` = 계획이 lake 의 멱등 재시도
+    (`expected_prev == CURRENT - 1`: 새 행·표지 없음, 계보도 이미 있음)이면 쓰지 않는다 — 같은 창을 매번 다시 받는 job 이
+    그 사이 다른 writer 와 CAS 충돌하지 않고 재관측으로 끝내려고. 둘 다 `commit` = `None`.
     """
     out = call_kernel(
         stockcore.bars_snapshot_commit,
@@ -403,6 +409,8 @@ def commit_snapshot(
         statuses=list((statuses or {}).items()),
         extra_markers=list(extra_markers),
         extended=extended,
+        write=write,
+        idempotent_retry=idempotent_retry,
     )
     return SnapshotCommit(
         partition_rows=int(out["partition_rows"]),
@@ -755,7 +763,8 @@ def main(
 
         try:
             current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
-            snapshot = snapshot_for_commit(
+            # One Rust call: the merged partition never becomes Python dicts (ingest_bars.commit_snapshot).
+            snapshot = commit_snapshot(
                 lake_root,
                 market,
                 timeframe,
@@ -764,6 +773,7 @@ def main(
                 revisions,
                 current,
                 id_scheme=id_scheme,
+                writer_id=writer_id,
                 coverage=coverage,
                 statuses=statuses,
             )
@@ -785,7 +795,7 @@ def main(
             else []
         )
         exit_code = EXIT_PARTIAL if partial or snapshot.no_trade_conflicts else EXIT_OK
-        if snapshot.expected_prev is None:
+        if snapshot.commit is None:
             return finish(
                 exit_code=exit_code,
                 generation=current,
@@ -798,21 +808,7 @@ def main(
                 ],
                 **common,
             )
-        try:
-            summary = stockcore.lake_commit_bars(
-                str(lake_root),
-                market,
-                timeframe,
-                args.date,
-                snapshot.rows,
-                writer_id=writer_id,
-                source_revisions=snapshot.source_revisions,
-                expected_prev=snapshot.expected_prev,
-            )
-        except ValueError as exc:  # 행 계약 위반 = 정규화 결함
-            return finish(exit_code=EXIT_PROVIDER, error=f"행 계약 위반: {exc}", **common)
-        except RuntimeError as exc:  # LakeError
-            return finish(exit_code=EXIT_LAKE, error=f"lake 거부: {exc}", **common)
+        summary = snapshot.commit
 
         # 커밋이 durable 해진 뒤에만. 기간 파티션은 매 거래일 그 달 전체를 다시 쓰므로
         # (세대 = 스냅샷) 이 호출이 없으면 세대가 거래일 수만큼 남는다(실측 16.9×).

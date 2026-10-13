@@ -558,7 +558,8 @@ def main(
                     results.append(finish(partition, taken, exit_code=EXIT_OK, **common))
                     continue
                 try:
-                    snapshot = ingest_bars.snapshot_for_commit(
+                    # One Rust call: the merged partition never becomes Python dicts (ingest_bars.commit_snapshot).
+                    snapshot = ingest_bars.commit_snapshot(
                         lake_root,
                         MARKET,
                         TIMEFRAME,
@@ -567,25 +568,17 @@ def main(
                         sorted(revisions),
                         current,
                         id_scheme=ingest_bars.ID_SCHEME_RAW,
+                        writer_id=WRITER_ID,
                         extra_markers=markers,
                     )
-                    if snapshot.expected_prev is None:
+                    if snapshot.commit is None:
                         results.append(
                             finish(
                                 partition, taken, exit_code=EXIT_OK, generation=current, **common
                             )
                         )
                         continue
-                    summary = stockcore.lake_commit_bars(
-                        str(lake_root),
-                        MARKET,
-                        TIMEFRAME,
-                        taken[-1].isoformat(),
-                        snapshot.rows,
-                        writer_id=WRITER_ID,
-                        source_revisions=snapshot.source_revisions,
-                        expected_prev=snapshot.expected_prev,
-                    )
+                    summary = snapshot.commit
                 except (BarConflictError, ValueError, RuntimeError) as exc:
                     results.append(
                         finish(
