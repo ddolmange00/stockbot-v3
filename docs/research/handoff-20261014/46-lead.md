@@ -37,3 +37,8 @@
 
 ## 6. 함정(오늘 겪은 것)
 - 모듈 Result 별칭(인자 1개) 위에 2인자 쓰기 — 오늘 4번. · 공유 struct 에 pub 필드 추가 → 리터럴 전수. · 기준값을 새 동작에 맞추되 기준을 느슨하게 하지 않기. · 백그라운드 셸은 저메모리에 잘림 → 긴 일은 1회성 예약 작업. · git stash 공유(5a 사고) — 쓰지 않기. · 꺼진 줄 안 루프가 살아 있음 — 프로세스 트리 확인.
+
+## 7. 인계 수신 기록 (01:0x)
+- c2 6d1d82ab8 · af ba22a987c → fd33a2530(새 휠·pytest 로그 경로 추가) · 5a 58fe8ccda(작업 머리 wk/5a-report a14ebfa19) · 33 e5c6518d0(미리보기 ae40d5c5e, SB-63 wk/33-sb63 8fc1e404b, Windows 회차 win1 00:34–08:30 자율, 로그 33 scratchpad\33-release\win1\, 맥 정리 22 GB 회수) · b6 81998f951(wk/2a-ext d0f5e7976, SB-48 3(b) WIP 미리보기 밖) · 02 4ffe97bb1 → c38284bd5(wk/02-final; 미리보기 밖 f3f6106d6·0651822be·2889e2f63) · ec = 회차 마무리 중(20/n·fixture 해시를 리드에게 보내기로 함).
+- 리드 결정(01:0x): 02 노트 4장의 데스크 `system` 섹션 계약 변경 승인 — job_facts.fetched_at_utc → Rust system_section 복사 → expected.json. desk-collect(Rust) 컷오버 전 필수(그 전엔 Rust 수집기가 generated_at_utc 를 움직여 파이썬 작업 사망을 가림).
+- 33 의 win1 로그가 세션 scratchpad 에 있다 — 새 세션은 경로가 남아 있는지 먼저 확인하고, 없으면 Windows 회차를 다시 돌린다.
