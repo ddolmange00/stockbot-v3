@@ -233,6 +233,18 @@ fn trigger_floored(
     at: i64,
     seq: u64,
 ) -> (EntryIntentDraft, CandidateRecordWire) {
+    trigger_with(candidate, geometry, floor, None, at, seq)
+}
+
+/// [`trigger_floored`] whose scenario may be a support scenario (TRADING-PIPELINE §7-3).
+fn trigger_with(
+    candidate: &CandidateId,
+    geometry: Geometry,
+    floor: Option<i64>,
+    support: Option<stock_domain::scenario::SupportRevision>,
+    at: i64,
+    seq: u64,
+) -> (EntryIntentDraft, CandidateRecordWire) {
     let strategy = candidate.strategy_id();
     let version = candidate.strategy_version();
     let scenario_id = format!(
@@ -250,6 +262,10 @@ fn trigger_floored(
     .expect("coordinates");
     let coordinates = match floor {
         Some(floor) => coordinates.with_structure_floor(price(floor)).expect("X"),
+        None => coordinates,
+    };
+    let coordinates = match support {
+        Some(support) => coordinates.with_support(support).expect("a support scenario"),
         None => coordinates,
     };
     let scenario = ScenarioEnvelope::new(
@@ -528,6 +544,26 @@ impl Case {
         floor: Option<i64>,
     ) -> CandidateId {
         let (draft, record) = trigger_floored(&id, geometry, floor, self.at, self.seq);
+        self.seq += 3;
+        self.drafts.push(draft);
+        self.records.push(record);
+        let instrument = id.instrument_id().to_string();
+        self.market
+            .instruments
+            .entry(instrument.clone())
+            .or_insert_with(|| facts(self.at));
+        self.account.fresh_instruments.insert(instrument);
+        id
+    }
+
+    /// [`Case::add_id`] on a support scenario (TRADING-PIPELINE §7-3).
+    fn add_support(
+        &mut self,
+        id: CandidateId,
+        geometry: Geometry,
+        support: stock_domain::scenario::SupportRevision,
+    ) -> CandidateId {
+        let (draft, record) = trigger_with(&id, geometry, None, Some(support), self.at, self.seq);
         self.seq += 3;
         self.drafts.push(draft);
         self.records.push(record);
@@ -4124,6 +4160,34 @@ fn a_playbook_grade_steps_the_risk_once() {
             && condition.contains("score_f_zone_evidence_count=0e-6"),
         "{condition}"
     );
+}
+
+/// TRADING-PIPELINE §7-3 (lead 46 2026-10-13): a support scenario's request is carded on its
+/// playbook's table and says why it is one — `scenario_support_<cause>`, the revision depth and
+/// the `E` of the definition it came from, recorded only — so the forward measurement counts
+/// "found as a breakout, entered as a support" apart.
+#[test]
+fn a_support_scenario_is_carded_as_its_playbook_and_says_why() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    case.add_support(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+        stock_domain::scenario::SupportRevision {
+            cause: stock_domain::scenario::SupportRevision::NEXT_SUPPORT.to_owned(),
+            playbook: "PB_PULL".to_owned(),
+            timing: "T4_LIMIT_AT_LINE".to_owned(),
+            from_entry: price(10_500),
+            depth: 2,
+        },
+    );
+    let batch = case.ok();
+    let capital = numbers(capital_links(&batch)[0]);
+    assert_eq!(capital["score_playbook_pb_pull"], (1, 0));
+    assert_eq!(capital["scenario_support_scenario_next_support"], (1, 0));
+    assert_eq!(capital["scenario_revision_depth"], (2, 0));
+    assert_eq!(capital["scenario_support_from_entry"], (10_500, 0));
+    assert_eq!(batch.plans.len(), 1, "it enters as any card of its grade");
 }
 
 /// SB-64 record rows (weight 0): the capital link states every one — a supplied reading at its
