@@ -1375,7 +1375,9 @@ fn runtime_generation_8_to_9_carries_every_row() {
     );
 
     // The migrated file opens as the writer's own, and opens again: the DDL
-    // every open applies adds nothing to a file that already has it.
+    // every open applies adds nothing to a file that already has it. Opening at
+    // the current generation migrates it on: generation 25 adds one trigger on
+    // `candidate_record` (the scenario history's append, the rule replaced).
     drop(conn);
     for _ in 0..2 {
         let db = sqlite::open_with_wal(
@@ -1387,7 +1389,7 @@ fn runtime_generation_8_to_9_carries_every_row() {
         )
         .expect("the migrated file opens");
         db.read(|conn| {
-            assert_eq!(lifecycle_objects(conn), installed);
+            assert_eq!(lifecycle_objects(conn), installed + 1);
             assert_eq!(count(conn, "trial_registry"), 1);
             Ok(())
         })
