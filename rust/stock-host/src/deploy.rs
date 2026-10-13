@@ -3950,8 +3950,10 @@ struct RegimeBasisPin {
 /// The regime basis table of the deployment (`paths.regime_basis`, else the
 /// repository's): `None` when no table is named and the repository holds none
 /// (warned — every `vol_mult` and every US `regime_mult` stays 1.0
-/// `NOT_READY`). Per market deployed: a KR basis that is not the KR benchmark
-/// refuses (its target would be read against another series); a basis the
+/// `NOT_READY`). Per market deployed: a KR basis that is not the KR benchmark,
+/// or a KR board's basis that is not that board's benchmark (SB-56), refuses
+/// (its target would be read against another series), a board the table names
+/// no basis for is warned; a basis the
 /// lake holds too few `D1` rows of for a label, rows of it the runner's
 /// conversion refuses, or a target not measured, are warned.
 fn regime_basis(
@@ -3998,7 +4000,33 @@ fn regime_basis(
                          1.0 NOT_READY"
                     )),
                 }
-                vec![basis]
+                // SB-56: a board's names read the board's index (`regime_basis.rs`); the
+                // table's basis of each board is that board's benchmark.
+                let mut bases = vec![basis];
+                for (board, id) in &market.boards {
+                    match table.kr_board_basis(board) {
+                        Some(named) if named == id => {
+                            if !bases.contains(&named) {
+                                bases.push(named);
+                            }
+                        }
+                        Some(named) => {
+                            return Err(refuse(format!(
+                                "{}: markets.KR.boards.{board} {named} is not the {board} \
+                                 benchmark {id} ({}) — the board's vol target would be read \
+                                 against another series",
+                                path.display(),
+                                operator.paths.benchmarks.display()
+                            )));
+                        }
+                        None => warnings.push(format!(
+                            "KR board {board}: {} names no basis for it (markets.KR.boards) — \
+                             its names' vol_mult is 1.0 NOT_READY",
+                            path.display()
+                        )),
+                    }
+                }
+                bases
             }
             MarketId::Us => table.us_bases().into_iter().collect(),
         };

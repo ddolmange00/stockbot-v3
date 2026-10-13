@@ -46,6 +46,17 @@
 //! Donchian 0.66 / 0.34, ADX14 20) are relative to the series, none a KOSPI
 //! level.
 //!
+//! # Boards
+//!
+//! Where the deployment names board benchmarks (SB-56, `runner.derivations.board_benchmarks`
+//! — KR: KOSPI → the KOSPI index, KOSDAQ → the KOSDAQ index), a KR instrument's manage regime
+//! and its §5-3 `regime_mult` / `vol_mult` read its own listing board's index, as its relative
+//! strength and its `REGIME.COMPOSITE` do (`runner.rs` `regime_index`, `derive_regime.rs`
+//! "Boards"; lead 6e 2026-10-14: one decision chain reads one regime): the same window, floor,
+//! stale rule and kernels over that index's completed `D1` bars, the volatility label on the
+//! rule without absolute cuts unless the index is the KOSPI benchmark ([`regime_of_on`]). A
+//! name whose board is not stated reads no regime — never the KOSPI one in its place.
+//!
 //! # Sector strength (the forecast's sector bias, `±0.3`)
 //!
 //! The legacy built the sector RS lookup once per session from the latest
@@ -107,7 +118,8 @@ pub struct ForecastContext {
 pub struct RegimeReading {
     /// `compute_trend_state` over the window.
     pub trend: Option<TrendState>,
-    /// `compute_volatility_state(…, KOSPI)` over the window.
+    /// `compute_volatility_state` over the window, on the index's board rule (KOSPI's for the
+    /// KR benchmark; module doc, "Boards").
     pub volatility: Option<VolatilityState>,
     /// [`realized_vol_annual_pct`] of the window's closes — the legacy
     /// `KospiRegime.realized_vol_annual_pct`, which the entry handed the
@@ -178,12 +190,24 @@ pub fn regime_of(
     today: NaiveDate,
     calendar: &dyn MarketCalendar,
 ) -> Option<RegimeReading> {
+    regime_of_on(bars, today, calendar, Board::Kospi)
+}
+
+/// [`regime_of`] with the volatility label on `board`'s rule (module doc, "Boards"): a KR
+/// instrument's board index other than the KOSPI benchmark is read without the absolute cuts
+/// (`Board::Kosdaq` — the cuts are the KOSPI index's).
+pub fn regime_of_on(
+    bars: &[(NaiveDate, Bar)],
+    today: NaiveDate,
+    calendar: &dyn MarketCalendar,
+    board: Board,
+) -> Option<RegimeReading> {
     let (window, _) = window_of(bars, today, calendar).ok()?;
     let trend = compute_trend_state(&window)
         .ok()
         .flatten()
         .map(|(state, _)| state);
-    let volatility = compute_volatility_state(&window, Board::Kospi)
+    let volatility = compute_volatility_state(&window, board)
         .ok()
         .flatten()
         .map(|(state, _)| state);
@@ -310,11 +334,23 @@ pub fn benchmark_regime(
     calendar: &dyn MarketCalendar,
     now_ns: i64,
 ) -> Option<RegimeReading> {
+    benchmark_regime_on(bars, benchmark, calendar, now_ns, Board::Kospi)
+}
+
+/// [`benchmark_regime`] of the index `benchmark` with its volatility on `board`'s rule
+/// ([`regime_of_on`]; module doc, "Boards").
+pub fn benchmark_regime_on(
+    bars: &BarStore,
+    benchmark: &str,
+    calendar: &dyn MarketCalendar,
+    now_ns: i64,
+    board: Board,
+) -> Option<RegimeReading> {
     let (dated, today) = benchmark_bars(bars, benchmark, calendar, now_ns);
     if refused_in_window(bars, benchmark, today).is_some() {
         return None;
     }
-    regime_of(&dated, today, calendar)
+    regime_of_on(&dated, today, calendar, board)
 }
 
 /// The same bars as [`benchmark_regime`], read as a regime basis
