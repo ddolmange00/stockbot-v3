@@ -616,3 +616,10 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
 - **병합 직후**: 모든 stockbot 세션에 '본선 HEAD 고정 — 설치 끝(SERVING과 첫 1시간 점검)까지 docs 포함 어떤 커밋도 금지'를 알린다(메모 install-head-freeze). 해제는 33이 알린다.
 - **05:00 리허설**: 같은 본선 머리와 `-Repo C:\Users\ddolm\orca\stockbot-v3`로 돈다(setup_priority·regime_basis 경로를 실제와 같게 검증).
 - **07:00 정민님 한 줄**: 위 확정본의 명령에서 `-Repo`를 `C:\Users\ddolm\orca\stockbot-v3`로, `-Commit`을 <본선 병합 머리>로, register-ops-tasks의 `-Repo`도 본선으로 바꾼다. 해시는 05:00 병합 뒤 여기에 적는다.
+
+### §9 모의 주문 전송 (리드 15:5x 결정, 위 '10-14 10:05' 줄을 이것으로 바꾼다)
+- 정민님 조건 두 가지('오늘 1종목 시험 통과', '통합 설치 통과') 중 첫째는 14:22 직접 왕복으로 충족됐다(005930 매수 233,500 → 매도 233,000, 보유 0, 정민님 지시, Shadow 밖).
+- **설치는 submit 없이 한다(= false).** 07:00 정민님 한 줄도 그대로다.
+- 첫 1시간 점검에서 paper venue `order_capability` OK와 `notices_connected` true를 확인한다. 그다음 리드가 `C:\stock\etc\deploy.toml` `[[paper]]`에 `submit = true`를 넣고 'STOCK Ops shadow restart' 버튼(설계된 Highest 작업: 모의 보유 검사와 MinFreeMB 사전 점검 포함)으로 재기동한다. **09:00 전에 끝낸다.**
+- 재기동 사전 점검(≥ 6.6 GB)에 걸리면 08:50까지 기다린다. 그래도 안 되면 정민님께 보고하고 장중 재기동은 하지 않는다(전송 꺼진 채로 둔다).
+- 10-14 10:05 kis-paper-one-name 시험은 필수가 아니다. 장 첫 주문이 나가면 리드가 그 체결과 VTTC0081R 행을 확인한다. 도구는 리허설에서 빌드해 둔다(C:\t\33-rel-paper-bin, 필요할 때).
