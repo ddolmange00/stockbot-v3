@@ -338,6 +338,46 @@ fn execd_reaches_ready_once_its_mode_is_loaded() {
     assert_eq!(mode(&venue), Some(ConditionStatus::Met));
 }
 
+/// Lead 46 2026-10-13: execd's driver failing tick after tick is a
+/// `DriverStall` on the snapshot — `stalled` after twenty failed ticks or a
+/// minute of them, whichever comes first — and a step clears it.
+#[test]
+fn a_driver_failing_tick_after_tick_stalls_and_a_step_clears_it() {
+    let dir = Temp::new();
+    let mut execd = dir.open(K::Execd, 0);
+    assert!(execd.snapshot().driver_stall.is_none());
+    let fail = |execd: &mut HostService, at: Time| {
+        execd.note_driver_step(
+            Some(("EXECUTION_TRANSPORT_FAILED", "oversized".to_string())),
+            at,
+        )
+    };
+    // Nineteen failures inside the minute: failing, not yet stalled.
+    for tick in 1..=19 {
+        assert!(!fail(&mut execd, now(tick)));
+    }
+    let failing = execd.snapshot().driver_stall.unwrap();
+    assert_eq!((failing.failed_ticks, failing.stalled), (19, false));
+    assert_eq!(failing.since_unix_ns, now(1).unix_ns);
+    // The twentieth stalls it, once.
+    assert!(fail(&mut execd, now(20)));
+    assert!(!fail(&mut execd, now(21)));
+    assert!(execd.snapshot().driver_stall.unwrap().stalled);
+    // A step clears it; a new run starts over.
+    assert!(!execd.note_driver_step(None, now(22)));
+    assert!(execd.snapshot().driver_stall.is_none());
+    // A slow loop: two failures a minute apart stall it as well.
+    assert!(!fail(&mut execd, now(100)));
+    assert!(fail(
+        &mut execd,
+        now(100 + stock_host::service::DRIVER_STALL_AFTER_NS)
+    ));
+    let stalled = execd.snapshot().driver_stall.unwrap();
+    assert_eq!((stalled.failed_ticks, stalled.stalled), (2, true));
+    let document = serde_json::to_value(execd.snapshot()).unwrap();
+    assert_eq!(document["driver_stall"]["stalled"], true, "{document:#}");
+}
+
 /// SB-48 D-6: new risk is blocked unless the service is `READY`, unfenced
 /// and its clock synchronized; execd may write to a broker only while `READY`
 /// with a paper venue taking orders, and the runtime never.

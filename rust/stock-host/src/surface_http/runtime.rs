@@ -3002,6 +3002,9 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                         "missing": get("missing"),
                         "unacked_frames": get("unacked_frames"),
                         "clock": clock_json(snapshot),
+                        // Execd's driver failing tick after tick (lead 46
+                        // 2026-10-13), as its document states it; absent = it steps.
+                        "driver_stall": get("driver_stall"),
                         "blank_reason": join(&reasons),
                     });
                     reason_service(&mut row, meta.running, meta.pid.is_some(), snapshot.is_some());
@@ -3013,7 +3016,7 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                            "lifecycle_state": null, "fenced": null, "fault": null, "execution_connected": null,
                            "broker_truth_healthy": null, "broker_write_capable": null, "new_risk_blocked": null,
                            "dirty_restart": null, "host_safety_verified": null, "release_identity": null,
-                           "missing": null, "unacked_frames": null, "clock": null, "blank_reason": reason})
+                           "missing": null, "unacked_frames": null, "clock": null, "driver_stall": null, "blank_reason": reason})
                 }
             });
         }

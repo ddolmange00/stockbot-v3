@@ -1274,7 +1274,18 @@ export interface ServiceRow {
   missing: { condition: string; reason: string | null; evidence: string | null }[] | null;
   unacked_frames: number | null;
   clock: ServiceClock | null;
+  /** execd 주행(driver)이 연속 실패 중일 때만 — 자식 스냅샷 값 그대로(2026-10-13). 없으면 null. */
+  driver_stall: DriverStall | null;
   blank_reason: string | null;
+}
+
+export interface DriverStall {
+  code: string;
+  detail: string;
+  since_unix_ns: number;
+  failed_ticks: number;
+  /** 연속 20틱 또는 60초 실패 — 빨강. */
+  stalled: boolean;
 }
 
 export interface RuntimeHealthData {
@@ -1370,6 +1381,14 @@ function parseHealthData(value: unknown, path: string): RuntimeHealthData {
           offset_ns: numOrNull(has(c, 'offset_ns', cp), `${cp}.offset_ns`),
           skew_budget_ns: numOrNull(has(c, 'skew_budget_ns', cp), `${cp}.skew_budget_ns`),
           sync_fault: strOrNull(has(c, 'sync_fault', cp), `${cp}.sync_fault`),
+        })),
+        driver_stall: nullableObj(opt(s, 'driver_stall'), `${p}.driver_stall`, (d, dp) => ({
+          code: str(has(d, 'code', dp), `${dp}.code`),
+          detail: str(has(d, 'detail', dp), `${dp}.detail`),
+          since_unix_ns: num(has(d, 'since_unix_ns', dp), `${dp}.since_unix_ns`),
+          failed_ticks: num(has(d, 'failed_ticks', dp), `${dp}.failed_ticks`),
+          // 백엔드는 항상 참·거짓을 낸다; null 이면 형식 위반이라 멈춤으로 본다(빨강 쪽으로).
+          stalled: boolOrNull(has(d, 'stalled', dp), `${dp}.stalled`) !== false,
         })),
         blank_reason: blankReasonRequired(s, p),
       };

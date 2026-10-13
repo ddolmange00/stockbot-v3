@@ -126,6 +126,10 @@
                           <td><span class="lamp tone-{lampTone(l)}" use:tip={l.tip}>{l.value === null ? '?' : l.value ? '예' : '아니오'}</span></td>
                         {/each}
                       </tr>
+                      {#if s.driver_stall}
+                        <!-- execd 주행 연속 실패(2026-10-13 6시간 반 무경보) — 스냅샷 값 그대로, 멈춤이면 빨강. -->
+                        <tr class="missing" class:stall={s.driver_stall.stalled}><td colspan="10"><span class="lamp tone-{s.driver_stall.stalled ? 'crit' : 'warn'}">{s.driver_stall.stalled ? '주행 멈춤' : '주행 실패'}</span> 연속 {s.driver_stall.failed_ticks}틱 · {kstStamp(new Date(s.driver_stall.since_unix_ns / 1e6).toISOString(), now.ms)}부터 · <span class="mono">{s.driver_stall.code}</span> <span class="dim">{s.driver_stall.detail}</span></td></tr>
+                      {/if}
                       {#if s.missing && s.missing.length}
                         <tr class="missing"><td colspan="10">준비 안 된 조건 — {#each s.missing as m, i (m.condition)}{i > 0 ? ' · ' : ''}<Term domain="readiness" code={m.condition} /> <span class="dim">(<Term domain="readiness" code={m.reason} />{m.evidence ? ` · ${m.evidence}` : ''})</span>{/each}</td></tr>
                       {/if}
@@ -303,6 +307,19 @@
 
   .lamp.tone-muted {
     color: var(--ink3);
+  }
+
+  .lamp.tone-crit {
+    color: var(--crit);
+    font-weight: 600;
+  }
+
+  .lamp.tone-crit::before {
+    background: var(--crit);
+  }
+
+  .missing.stall td {
+    color: var(--crit);
   }
 
   .missing td {
