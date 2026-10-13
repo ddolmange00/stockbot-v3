@@ -256,7 +256,7 @@ fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 type ShadowKey = (PathBuf, Option<SystemTime>, u64);
 static SHADOW: Mutex<Option<(ShadowKey, Arc<ShadowConfig>, String)>> = Mutex::new(None);
 
-pub(super) fn shadow(
+pub(crate) fn shadow(
     config: &super::runtime::RuntimeConfig,
 ) -> Result<(Arc<ShadowConfig>, String), String> {
     let Some(path) = config.shadow_configs.first() else {
