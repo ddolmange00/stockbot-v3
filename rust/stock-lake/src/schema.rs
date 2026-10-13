@@ -33,6 +33,7 @@
 //! | `vi_state` | `vi_state.v1` | [`vi_state_schema_v1`] — the collector's polled KRX VI state (`stock_stream::vi`) |
 //! | `vi_state` | `vi_state.v2` | [`vi_state_schema_v2`] — additive 기준가·상한가·하한가 of the same answer (D-5-BAND-VI) |
 //! | `rank_snap` | `rank_snap.v1` | [`rank_snap_schema_v1`] — the collector's polled KRX ranking lists (`stock_stream::ranks`, STR-32 §3 PB-MOM) |
+//! | `sector_index_snap` | `sector_index_snap.v1` | [`sector_index_snap_schema_v1`] — the collector's polled KIS industry indexes (`stock_stream::sector_index`, SB-64) |
 //! | `stream_coverage` | `stream_coverage.v1` | [`stream_coverage_schema_v1`] — what the collector's realtime socket covered, per instrument and TR (`stock_stream::coverage`, SB-47) |
 //! | `instrument_reference` | `instrument_reference.v1` | [`crate::analysis_schema`] |
 //! | `instrument_reference` | `instrument_reference.v2` | additive original share kind and separate equity/share dates |
@@ -174,6 +175,10 @@ pub const VI_STATE_V2: &str = "vi_state.v2";
 pub const RANK_SNAP_DATASET: &str = "rank_snap";
 /// One row per ranked line of one list answer, first contract.
 pub const RANK_SNAP_V1: &str = "rank_snap.v1";
+/// Dataset of the collector's polled KIS industry indexes (`stock_stream::sector_index`, SB-64).
+pub const SECTOR_INDEX_SNAP_DATASET: &str = "sector_index_snap";
+/// One row per answered industry index of one poll, first contract.
+pub const SECTOR_INDEX_SNAP_V1: &str = "sector_index_snap.v1";
 
 /// Dataset of what the collector's realtime socket covered (SB-47,
 /// `stock_stream::coverage`): per instrument and trade TR, the intervals it was
@@ -183,7 +188,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 45] = [
+pub const KNOWN: [(&str, &[&str]); 46] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -230,6 +235,8 @@ pub const KNOWN: [(&str, &[&str]); 45] = [
     (VI_STATE_DATASET, &[VI_STATE_V1, VI_STATE_V2]),
     // The collector's polled KRX ranking lists: what the runner's intraday momentum discovery reads.
     (RANK_SNAP_DATASET, &[RANK_SNAP_V1]),
+    // The collector's polled KIS industry indexes: the runner's intraday sector record rows (SB-64).
+    (SECTOR_INDEX_SNAP_DATASET, &[SECTOR_INDEX_SNAP_V1]),
     // What the collector's socket covered: why an S1 second has no row
     // (no trade, not subscribed, feed not proven alive) — SB-47.
     (STREAM_COVERAGE_DATASET, &[STREAM_COVERAGE_V1]),
@@ -496,6 +503,41 @@ pub fn rank_snap_schema_v1() -> Schema {
     ])
 }
 
+/// `sector_index_snap.v1` — one row per KIS industry index the collector's poll asked and KIS
+/// answered (`stock_stream::sector_index`: `FHPUP02100000` inquire-index-price, one code a call —
+/// the 46 industry indexes of the atlas KR sectors and the two board composites `0001` / `1001`).
+///
+/// The field list lives here, its writer and decoder are `stock_stream::sector_index`. The answer
+/// carries no event time, so `ts_ns` (the commit key with `index_id` and `revision`),
+/// `pit_available_at_ns` and `ingested_at_ns` are the answer's receipt. `index_id` =
+/// `KRIDX<kis_code>` (`python/stockbot_io/universe/kr_sector_indexes.v1.json`); `board` = `KOSPI`
+/// or `KOSDAQ` (the code's first digit). The answer's values are kept **verbatim** (trimmed,
+/// `NULL` when the answer had no such non-blank field): `index_value` = `bstp_nmix_prpr`,
+/// `day_change_pct` = `bstp_nmix_prdy_ctrt` (signed percent from the previous close), and the
+/// index's members today — `advancers` `ascn_issu_cnt`, `decliners` `down_issu_cnt`,
+/// `unchanged` `stnr_issu_cnt`, `limit_up` `uplm_issu_cnt`, `limit_down` `lslm_issu_cnt` (the
+/// 2026-10-13 probe: every code answered all seven). A failed call writes no row.
+pub fn sector_index_snap_schema_v1() -> Schema {
+    Schema::new(vec![
+        Field::new("market", DataType::Utf8, false),
+        Field::new("ts_ns", DataType::Int64, false),
+        Field::new("index_id", DataType::Utf8, false),
+        Field::new("kis_code", DataType::Utf8, false),
+        Field::new("board", DataType::Utf8, false),
+        Field::new("index_value", DataType::Utf8, true),
+        Field::new("day_change_pct", DataType::Utf8, true),
+        Field::new("advancers", DataType::Utf8, true),
+        Field::new("decliners", DataType::Utf8, true),
+        Field::new("unchanged", DataType::Utf8, true),
+        Field::new("limit_up", DataType::Utf8, true),
+        Field::new("limit_down", DataType::Utf8, true),
+        Field::new("pit_available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+    ])
+}
+
 /// `stream_coverage.v1` — one row per interval during which one instrument was
 /// subscribed on one realtime trade TR of the collector's socket (SB-47, owner
 /// principle "모르는 값이 없게"): an S1 second with no `bars` row is then
@@ -598,6 +640,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (VI_STATE_DATASET, VI_STATE_V1) => Ok(vi_state_schema_v1()),
         (VI_STATE_DATASET, VI_STATE_V2) => Ok(vi_state_schema_v2()),
         (RANK_SNAP_DATASET, RANK_SNAP_V1) => Ok(rank_snap_schema_v1()),
+        (SECTOR_INDEX_SNAP_DATASET, SECTOR_INDEX_SNAP_V1) => Ok(sector_index_snap_schema_v1()),
         (STREAM_COVERAGE_DATASET, STREAM_COVERAGE_V1) => Ok(stream_coverage_schema_v1()),
         (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1) => {
             Ok(instrument_reference_schema_v1())
@@ -653,7 +696,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 33] = [
+pub const NO_ROW_RULES: [&str; 34] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
@@ -664,6 +707,7 @@ pub const NO_ROW_RULES: [&str; 33] = [
     "quotes",
     VI_STATE_DATASET,
     RANK_SNAP_DATASET,
+    SECTOR_INDEX_SNAP_DATASET,
     STREAM_COVERAGE_DATASET,
     INSTRUMENT_REFERENCE_DATASET,
     FUNDAMENTAL_PERIODS_DATASET,
