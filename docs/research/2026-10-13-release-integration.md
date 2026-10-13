@@ -431,3 +431,4 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 4. 러너 정지(step c)로 runtime·stream·execd 약 3.4 GB가 풀린다. 이 숫자는 부팅할 때 다시 쓰는 양이라서, 정지 후 여유에서 6.6 GB를 따로 확인한다.
 5. step h 직전에 여유를 측정한다. 6.6 GB 미만이면 부팅하지 않고 멈춘다. 그다음 2를 더 정리하거나 리드가 판단한다.
 - 리허설(§7)의 firstboot도 사본 스택을 띄운다. 라이브 러너가 돌고 있는 동안이면 §7의 3 GB 하한으로는 부족할 수 있다. firstboot 직전에도 여유를 기록한다.
+- 다음 묶음에 추가: af deb2d9c22(084d0ed92 위, level_engine.rs sort_by_key 두 줄 — rel의 clippy 고침과 같은 문안). c2-tiers 0e1151bc2 뒤에 합친다(merge-tree 깨끗).
