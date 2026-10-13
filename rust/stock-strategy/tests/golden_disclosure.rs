@@ -610,15 +610,19 @@ fn a_polled_exit_fires_without_the_date_feed() {
 }
 
 /// Owner D5 (2026-10-14): an SEC 8-K's items read as the KR category of the same event — the
-/// table's severities are the categories' — and the KR rules follow: 4.02 / 1.03 / 3.01 block
-/// and exit, 3.02 / 3.03 freeze, 1.01 is the catalyst's positive; several items name the most
-/// negative; an 8-K without them, and every other form, is neutral.
+/// table's severities are the categories' — and the KR rules follow: 4.02 / 1.03 block and
+/// exit, 3.01 blocks new risk only (unjudged without its text), 3.02 / 3.03 freeze, 1.01 is the
+/// catalyst's positive; several items name the most negative; an 8-K without them, and every
+/// other form, is neutral.
 #[test]
 fn an_8k_reads_as_the_kr_category_of_its_event() {
     let cases = [
         ("8-K:4.02,9.01", "audit_rejection", true, true, false),
         ("8-K/A:1.03", "bankruptcy", true, true, false),
-        ("8-K:3.01", "delisting", true, true, false),
+        // 3.01: a delisting notice or a voluntary transfer — blocks new risk, never exits.
+        ("8-K:3.01", "listing_notice_unjudged", true, false, false),
+        // 3.03 (a reverse split): freezes like 감자, never exits.
+        ("8-K:3.03", "capital_reduction", false, false, true),
         ("8-K:3.02,9.01", "rights_issue", false, false, true),
         ("8-K:3.03,5.03", "capital_reduction", false, false, true),
         ("8-K:1.01,9.01", "major_contract", false, false, false),
