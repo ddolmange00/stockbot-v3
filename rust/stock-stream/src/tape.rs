@@ -92,6 +92,10 @@
 //! not carry over fails the average-price check and the minute is
 //! `DEGRADED`.
 //!
+//! KR's NXT pre- and after-market prints are a third dataset (`crate::nxt`, `bars_nxt`): the
+//! lots and working orders (`TapeTarget::nxt_due`) under division `NX`, polled from 08:01 KST,
+//! after each cycle's KRX polls, under their own call cap — never merged with a KRX bar.
+//!
 //! The extended phases ([`TapePhase`]) are the thin end of the day and the
 //! app key is shared with the runner and the data jobs: a cycle there spends
 //! at most [`EXT_CALLS_PER_MINUTE`] calls, takes no book, and starts where
@@ -356,7 +360,7 @@ fn hhmmss_ns(label: &str) -> Option<i64> {
     Some(((h * 60 + m) * 60 + s) * SECOND_NS)
 }
 
-fn hhmmss_of(offset_ns: i64) -> String {
+pub(crate) fn hhmmss_of(offset_ns: i64) -> String {
     let secs = offset_ns.div_euclid(SECOND_NS).clamp(0, 86_399);
     format!("{:02}{:02}{:02}", secs / 3600, secs / 60 % 60, secs % 60)
 }
@@ -506,17 +510,14 @@ pub fn in_regular_session(session: &SessionSpec, start_ns: i64) -> bool {
 }
 
 /// The span the tape polls in, Unix ns (module doc, "Extended sessions"):
-/// from the US pre-market's open (KR: the regular open — division `J`
-/// answers no pre-market minute) to the after-market's end.
+/// from the pre-market's open — the US pre-market, the KR NXT pre-market
+/// (`crate::nxt`; division `J` answers no pre-market minute, so the KR
+/// pre-market cycles poll NXT only) — to the after-market's end.
 pub fn extended_hours(session: &SessionSpec) -> (i64, i64) {
     let midnight = session.midnight_ns();
     let hours = session.hours();
-    let start = match session.market() {
-        MarketId::Kr => hours.regular_open,
-        MarketId::Us => hours.pre_open,
-    };
     (
-        midnight + i64::from(start.minutes_since_midnight()) * MINUTE_NS,
+        midnight + i64::from(hours.pre_open.minutes_since_midnight()) * MINUTE_NS,
         midnight + i64::from(hours.closed.minutes_since_midnight()) * MINUTE_NS,
     )
 }
@@ -976,6 +977,9 @@ pub struct TapeTarget {
     /// that book (lead 46, 2026-10-12: the boundary's burst delayed the
     /// minutes of every instrument behind it).
     pub book_due: bool,
+    /// KR: an open position or a working order claims it — its NXT pre- and after-market minutes
+    /// are polled (`crate::nxt`, the extended-session NXT stop's input). `false` for US.
+    pub nxt_due: bool,
 }
 
 /// What one cycle wrote.
@@ -985,6 +989,8 @@ pub struct TapeBatch {
     pub bars: Vec<CommitUnit>,
     /// Extended-session minute bars, by partition of [`TAPE_EXT_DATASET`].
     pub ext_bars: Vec<CommitUnit>,
+    /// KR NXT pre-/after-market minute bars, by partition of [`crate::nxt::NXT_DATASET`].
+    pub nxt_bars: Vec<CommitUnit>,
     /// REST books, by partition of the `quotes` dataset.
     pub quotes: Vec<QuoteCommitUnit>,
 }
@@ -992,7 +998,10 @@ pub struct TapeBatch {
 impl TapeBatch {
     /// Nothing to commit.
     pub fn is_empty(&self) -> bool {
-        self.bars.is_empty() && self.ext_bars.is_empty() && self.quotes.is_empty()
+        self.bars.is_empty()
+            && self.ext_bars.is_empty()
+            && self.nxt_bars.is_empty()
+            && self.quotes.is_empty()
     }
 }
 
@@ -1056,6 +1065,8 @@ pub struct TapeView {
     /// US minutes handed to the writer whose turnover contradicts the bar beyond its whole
     /// dollar (`OUT_OF_TOLERANCE`, written `DEGRADED`), this session.
     pub us_turnover_out_of_tolerance: u64,
+    /// KR: the NXT pre-/after-market minutes (`crate::nxt`).
+    pub nxt: crate::nxt::NxtView,
 }
 
 /// The app key whose tape polls `instrument` when the tape runs on `keys` keys (lead 46
@@ -1110,6 +1121,17 @@ pub fn merge_views(views: &[&TapeView]) -> Option<TapeView> {
         merged.tail_polled += view.tail_polled;
         merged.us_turnover_missing += view.us_turnover_missing;
         merged.us_turnover_out_of_tolerance += view.us_turnover_out_of_tolerance;
+        merged.nxt.targets += view.nxt.targets;
+        merged.nxt.bars += view.nxt.bars;
+        merged.nxt.calls += view.nxt.calls;
+        merged.nxt.capped_cycles += view.nxt.capped_cycles;
+        merged.nxt.empty_answers += view.nxt.empty_answers;
+        merged.nxt.failing += view.nxt.failing;
+        for error in &view.nxt.errors {
+            if merged.nxt.errors.len() < 5 {
+                merged.nxt.errors.push(error.clone());
+            }
+        }
         merged.rest_stats.calls += view.rest_stats.calls;
         merged.rest_stats.ok += view.rest_stats.ok;
         merged.rest_stats.failed += view.rest_stats.failed;
@@ -1166,6 +1188,8 @@ pub struct Tape {
     slots: BTreeMap<String, (&'static str, Option<String>)>,
     /// Which app key's tape this is ([`TapeView::key`]).
     key: usize,
+    /// KR: the NXT pre-/after-market minutes of the `nxt_due` targets (`crate::nxt`).
+    nxt: crate::nxt::NxtTape,
 }
 
 impl Tape {
@@ -1181,6 +1205,7 @@ impl Tape {
             ext_cursor: 0,
             slots: BTreeMap::new(),
             key: 0,
+            nxt: crate::nxt::NxtTape::default(),
         }
     }
 
@@ -1305,7 +1330,10 @@ impl Tape {
             self.view.head = head;
             self.view.tail = tail_len;
             self.view.tail_polled = tail_polled;
-        } else if !targets.is_empty() {
+        } else if !targets.is_empty()
+            // KR before the open: division `J` has no pre-market minute; only NXT is polled.
+            && !(self.session.market() == MarketId::Kr && phase == TapePhase::Pre)
+        {
             self.slots = targets
                 .iter()
                 .map(|target| (target.instrument_id.clone(), ("EXTENDED", None)))
@@ -1327,13 +1355,32 @@ impl Tape {
             }
             self.ext_cursor = next;
         }
+        // This cycle's KRX/US calls, before the NXT pass (which counts its own, `TapeView::nxt`).
+        let krx_calls = api.stats().calls.saturating_sub(calls_before);
+        // KR NXT pre-/after-market minutes of the lots and working orders (`crate::nxt`): their
+        // own call cap, after this cycle's KRX polls.
+        if crate::nxt::polls_at(&self.session, api.now_ns()?) {
+            let nxt_bars = self
+                .nxt
+                .cycle(api, &self.session, self.buckets, targets, deadline)
+                .await?;
+            if !nxt_bars.is_empty() {
+                send(
+                    sink,
+                    TapeBatch {
+                        nxt_bars,
+                        ..TapeBatch::default()
+                    },
+                )
+                .await?;
+            }
+        }
         let now = api.now_ns()?;
-        let calls = api.stats().calls.saturating_sub(calls_before);
         if phase != TapePhase::Regular {
-            self.view.ext_calls += calls;
+            self.view.ext_calls += krx_calls;
         }
         self.view.cycles += 1;
-        self.view.last_cycle_calls = calls;
+        self.view.last_cycle_calls = krx_calls;
         self.view.last_cycle_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.view.phase = Some(phase.code());
         self.tally(targets, now, api.stats());
@@ -1640,6 +1687,7 @@ impl Tape {
             key: self.key,
             us_turnover_missing: self.view.us_turnover_missing,
             us_turnover_out_of_tolerance: self.view.us_turnover_out_of_tolerance,
+            nxt: self.nxt.view().clone(),
             ..TapeView::default()
         };
         for target in targets {

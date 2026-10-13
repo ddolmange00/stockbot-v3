@@ -119,6 +119,7 @@ fn target(id: &str) -> TapeTarget {
         us_venue: None,
         ws_held: false,
         book_due: true,
+        nxt_due: false,
     }
 }
 
