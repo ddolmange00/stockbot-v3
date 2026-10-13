@@ -415,7 +415,7 @@ fn epoch_ms_to_iso(value: Option<&Value>) -> Option<String> {
 
 /// `oldest_observed_iso`: the earliest of the times as given; any missing, unreadable or naive
 /// one makes it unknown.
-fn oldest_observed_iso(values: impl IntoIterator<Item = Option<&str>>) -> Option<String> {
+fn oldest_observed_iso<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -> Option<String> {
     let mut oldest: Option<(i64, &str)> = None;
     for value in values {
         let text = value.filter(|text| !text.is_empty())?;
