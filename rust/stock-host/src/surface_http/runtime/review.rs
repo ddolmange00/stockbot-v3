@@ -1262,7 +1262,11 @@ pub fn portfolio_for(
             row
         })
         .collect();
-    let risk_budget = super::truth::risk_budget_json(account, &positions);
+    let risk_budget = super::truth::risk_budget_json(
+        account,
+        &positions,
+        shown.capital_base(&account.account_id),
+    );
 
     // P2: the sealed sessions, and the session-close NAV history.
     let sessions = sessions_block(&tx, &account.account_id, &mut defects)?;

@@ -37,10 +37,11 @@ use stock_execution::{AccountKey, FeeSchedule, PreflightQuote, TimeInForce};
 use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::LadderOrigin;
 use stock_host::composition::plan::{
-    BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
-    InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial, PlanAccount, PlanBatch, PlanError, PlanInput,
-    PlanMarket, PlanPolicy, ScoreReading, SetupCapital, SizingContext, SkippedDraft, Statistic,
-    UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan, rank_of, takes_starter,
+    BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
+    DesignationGate, InstrumentFacts, MAX_STOP_WIDTH_BP, MacroDial, MarkedHolding, PlanAccount,
+    PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, ScoreReading, SetupCapital,
+    SizingContext, SkippedDraft, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id,
+    plan, rank_of, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable};
@@ -265,7 +266,9 @@ fn trigger_with(
         None => coordinates,
     };
     let coordinates = match support {
-        Some(support) => coordinates.with_support(support).expect("a support scenario"),
+        Some(support) => coordinates
+            .with_support(support)
+            .expect("a support scenario"),
         None => coordinates,
     };
     let scenario = ScenarioEnvelope::new(
@@ -419,6 +422,7 @@ fn account(cash: i64, pending: i64, held: &[(&str, i64)]) -> PlanAccount {
         broker_truth: Default::default(),
         occupied_instruments: held.iter().map(|(i, _)| (*i).to_string()).collect(),
         registered_intents: BTreeSet::new(),
+        capital_base_evidence: Vec::new(),
     }
 }
 
@@ -3188,6 +3192,39 @@ fn the_capital_view_maps_onto_the_planner_account() {
     assert_eq!(account.fresh_instruments, view.fresh_instruments);
     assert_eq!(account.occupied_instruments, view.occupied_instruments);
     assert_eq!(account.registered_intents, view.registered_intents);
+
+    // Lead 46 2026-10-13: the capital base is the NAV — a holding at its
+    // market value where the runner has a mark, at cost (named) where it
+    // never had a price; the mark's source, price and age are evidence.
+    let marks = BTreeMap::from([(
+        "KRX:000660".to_string(),
+        MarkedHolding {
+            value: money(2_500_000),
+            mark: price(125_000),
+            source: "TRADE",
+            as_of_ns: 1_000,
+        },
+    )]);
+    let marked = PlanAccount::from_view_marked(&view, &market, &marks, 4_000).unwrap();
+    assert_eq!(
+        marked.snapshot.capital_base().unwrap(),
+        money(6_000_000 + 1_000_000 + 2_500_000 + 1_000_000)
+    );
+    assert_eq!(
+        marked.capital_base_evidence,
+        [
+            "capital_base_mark:KRX:000660:TRADE:125000@0:age_ns=3000".to_string(),
+            format!("{CAPITAL_BASE_AT_COST}:KRX:005380"),
+        ]
+    );
+    // Without marks every holding is at cost, and each says so.
+    assert_eq!(
+        account.capital_base_evidence,
+        [
+            format!("{CAPITAL_BASE_AT_COST}:KRX:000660"),
+            format!("{CAPITAL_BASE_AT_COST}:KRX:005380"),
+        ]
+    );
 }
 
 // ── the durable seam ────────────────────────────────────────────────────────

@@ -27,8 +27,8 @@ pub mod display;
 pub mod evidence;
 pub mod gate;
 pub mod gates;
-pub mod measure;
 pub mod holding_events;
+pub mod measure;
 pub mod observations;
 pub mod paper;
 pub mod read;
@@ -2332,7 +2332,11 @@ pub fn auto_for(
             capped(&mut data, "positions", rows, LIST_CAP);
             data.insert(
                 "risk_budget".into(),
-                truth::risk_budget_json(account, &facts.positions),
+                truth::risk_budget_json(
+                    account,
+                    &facts.positions,
+                    shown.capital_base(&account.account_id),
+                ),
             );
             data.insert(
                 "today_realized".into(),
