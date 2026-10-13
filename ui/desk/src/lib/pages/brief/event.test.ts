@@ -9,8 +9,8 @@
  * 생산자 골든의 실제 값으로 가드 → 4단을 도는 확인은 data/briefing.test.ts 에 있다. 여기는 표기 규칙만.
  */
 import { describe, expect, it } from 'vitest';
-import type { EventInterpretation, EventReaction, ReactionAxis } from '../../data/briefing';
-import { axisBasisLine, axisLine, changeLines, directionLines, keyPointLines, oneLine, steps } from './event';
+import { parseNewsLate, type EventInterpretation, type EventReaction, type ReactionAxis } from '../../data/briefing';
+import { axisBasisLine, axisLine, changeLines, directionLines, gapText, keyPointLines, lateLine, oneLine, steps } from './event';
 
 function interp(patch: Partial<EventInterpretation>): EventInterpretation {
   return {
@@ -125,5 +125,31 @@ describe('4단과 피드 한 줄', () => {
   it('한 줄 = 무엇 뒤 세 칸의 첫 원문 줄을 잇는다 · 세 칸이 모두 비면 null', () => {
     expect(oneLine(interp({ what: '제목', key_points: [{ topic: '물가', point: '요점 1' }], direction_risk: { stance: 'DOVISH' } }))).toBe('물가 — 요점 1 → 입장 DOVISH');
     expect(oneLine(interp({ what: '제목만', blank_reason: '원문 추출 사실 없음' }))).toBeNull();
+  });
+});
+
+describe('② 늦은 기사 표지(서버 late, 규칙 news-late) — 표지와 수치만', () => {
+  const sessions = [
+    { date: '2026-10-12', lag: 1, max_move_pct: 8, max_move_pct_blank_reason: null, atr_pct: 3, atr_pct_blank_reason: null, reacted: true },
+    { date: '2026-10-13', lag: 0, max_move_pct: null, max_move_pct_blank_reason: '이 세션의 분봉이 lake 에 없음', atr_pct: 3, atr_pct_blank_reason: null, reacted: false },
+  ];
+  const base = { rule: 'news-late.2026-10-13.1', session: '2026-10-12', reaction_at: '2026-10-12T01:01:00Z', max_move_pct: 8, atr_pct: 3, sessions };
+  it('늦은 기사 · 반응 앞 기사 · 반응 없음 · 사유', () => {
+    const late = lateLine({ ...base, mark: 'LATE_ARTICLE', lag_sessions: 1, gap_min: 1469 }, null)!;
+    expect(late.text).toBe('늦은 기사 — 전 세션 반응(8% · ATR 3%) 1일 0시간 뒤 게시');
+    expect(late.late).toBe(true);
+    expect(late.tip).toContain('2026-10-13(게시 세션) 최대 이 세션의 분봉이 lake 에 없음');
+    const ahead = lateLine({ ...base, mark: 'AHEAD_OF_REACTION', lag_sessions: 0, gap_min: -12 }, null)!;
+    expect(ahead.text).toBe('반응 앞 기사 — 게시 12분 뒤 반응(8% · ATR 3%)');
+    const none = lateLine({ ...base, mark: 'NO_REACTION', lag_sessions: null, gap_min: null, session: null, reaction_at: null, max_move_pct: null, atr_pct: null }, null)!;
+    expect(none.text).toContain('가격 반응 없음');
+    expect(lateLine(null, '게시 시각 없음')).toEqual({ text: '가격 반응 표지 없음', tip: '게시 시각 없음', late: false });
+    expect(lateLine(undefined, null)).toBeNull();
+    expect(gapText(75)).toBe('1시간 15분');
+  });
+  it('파서 — late 칸이 있을 때만 읽는다', () => {
+    const late = parseNewsLate({ ...base, mark: 'LATE_ARTICLE', lag_sessions: 1, gap_min: 1469 }, '$.late')!;
+    expect(late.sessions[1].max_move_pct_blank_reason).toBe('이 세션의 분봉이 lake 에 없음');
+    expect(() => parseNewsLate({ ...base, mark: 'MAYBE' }, '$.late')).toThrow();
   });
 });

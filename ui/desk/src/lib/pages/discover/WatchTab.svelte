@@ -7,7 +7,7 @@
    */
   import type { WatchRow } from '../../data/discover';
   import { reasonText } from '../../blank';
-  import { demandTopics, desk } from '../../data/client.svelte';
+  import { demandTopics, desk, exposeLive } from '../../data/client.svelte';
   import { kstStamp, pct } from '../../format';
   import { analysisPath } from '../../nav';
   import { now } from '../../now.svelte';
@@ -28,6 +28,12 @@
   $effect(() => demandTopics('discover-watch', ['watchlist']));
 
   const topic = $derived(desk.watchlist);
+  // ⑩ 보이는 종목을 수집기가 오늘 1분봉으로 받게 알린다(정민님 결정 2026-10-13 — 수요 알림만, 판정·주문과 무관). 관심 목록.
+  $effect(() => {
+    const rows = topic.env?.data.rows;
+    if (!rows) return;
+    return exposeLive('LIST', rows.flatMap((r) => (r.market && r.symbol ? [{ market: r.market, symbol: r.symbol }] : [])));
+  });
 
   const ROW = 72;
   let viewport = $state<HTMLDivElement | null>(null);

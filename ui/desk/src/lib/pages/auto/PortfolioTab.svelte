@@ -7,7 +7,7 @@
    * 함수 값이다. 러너가 게시하지 않는 값은 서버가 칸(zone)까지 정해 보낸 공백 줄로만 말한다. 계좌 주제의 스냅샷이 바뀌면 다시
    * 읽는다(폴링 없음).
    */
-  import { demandTopics, desk, requestRuntime } from '../../data/client.svelte';
+  import { demandTopics, desk, exposeLive, requestRuntime } from '../../data/client.svelte';
   import type { FetchError } from '../../data/protocol';
   import type { RuntimeMarket, RuntimePortfolioEnvelope } from '../../data/runtime';
   import { kstStamp } from '../../format';
@@ -68,6 +68,11 @@
   });
 
   const d = $derived(env !== null && env.data.market === market ? env.data : null);
+  // ⑩ 보이는 종목을 수집기가 오늘 1분봉으로 받게 알린다(정민님 결정 2026-10-13 — 수요 알림만, 판정·주문과 무관). 보유 목록.
+  $effect(() => {
+    if (!d?.holdings) return;
+    return exposeLive('LIST', d.holdings.flatMap((h) => (h.symbol ? [{ market, symbol: h.symbol }] : [])));
+  });
   // 고른 시장의 러너 원천이 준비되지 않았으면 구획은 짧은 말만 — 사유 전문은 맨 위 한 줄(2026-10-11 D1).
   const selShort = $derived.by(() => {
     const src = (market === 'KR' ? desk.runtimeAccountKr : desk.runtimeAccountUs).env?.data.runtime_source ?? null;

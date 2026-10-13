@@ -5,6 +5,7 @@
    * 가상 스크롤(§13 단계 4): 행 높이 고정, 보이는 행 + 위아래 8행만 그린다. 폰(≤640px)은 같은 행을 두 줄 카드로 — 가로 스크롤 없음.
    * 값은 서버 행 그대로(변화율도 서버 %). 키보드: 목록에 포커스 → ↑↓·J·K 로 고르기, Home·End.
    */
+  import { exposeLive } from '../../data/client.svelte';
   import type { DiscoverMarket, ScanRow } from '../../data/discover';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
@@ -25,6 +26,9 @@
     selected: string | null;
     onselect: (row: ScanRow) => void;
   } = $props();
+
+  // ⑩ 보이는 종목을 수집기가 오늘 1분봉으로 받게 알린다(정민님 결정 2026-10-13 — 수요 알림만, 판정·주문과 무관). 스캔 후보 목록.
+  $effect(() => exposeLive('LIST', rows.flatMap((r) => (r.symbol ? [{ market: r.market, symbol: r.symbol }] : []))));
 
   const OVERSCAN = 8;
   let narrow = $state(typeof matchMedia !== 'undefined' && matchMedia('(max-width: 640px)').matches);

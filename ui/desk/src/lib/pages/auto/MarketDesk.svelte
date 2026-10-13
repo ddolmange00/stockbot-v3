@@ -10,7 +10,7 @@
   import { STOP_LINES } from './stopLadder';
   import CommandBar from '../../shell/CommandBar.svelte';
   import { commandDesk } from '../../data/commands.svelte';
-  import { demandTopics, desk } from '../../data/client.svelte';
+  import { demandTopics, desk, exposeLive } from '../../data/client.svelte';
   import { describeError, type RuntimeTopicId } from '../../data/protocol';
   import { errorText, reasonText } from '../../blank';
   import type { CandidateRow, NoTradeReason, RuntimeAutoEnvelope, RuntimeMarket, TimelineRow } from '../../data/runtime';
@@ -43,6 +43,13 @@
 
   const topic = $derived(market === 'KR' ? desk.runtimeAutoKr : desk.runtimeAutoUs);
   const safety = $derived(desk.safety.env?.data ?? null);
+  // ⑩ 보이는 종목을 수집기가 오늘 1분봉으로 받게 알린다(정민님 결정 2026-10-13 — 수요 알림만, 판정·주문과 무관). 보유 · 대기 · 관찰.
+  $effect(() => {
+    const data = topic.env?.data;
+    if (!data) return;
+    const rows = [...(data.positions ?? []), ...(data.waiting ?? []), ...(data.observing ?? [])];
+    return exposeLive('LIST', rows.flatMap((r) => (r.symbol ? [{ market, symbol: r.symbol }] : [])));
+  });
 
   // Z4 대기 목록의 "막힌 이유 지금" — 러너 게이트 미리보기(정합 5, `ui.runtime_gates.v1`), 1분 박자로 다시 읽는다.
   const gates = new GatesNow();

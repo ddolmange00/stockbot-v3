@@ -2,7 +2,8 @@
 //!
 //! ```text
 //!  browser ─{"type":"watch","market","symbol"[,"days"]}─▶ /ws/v1 ─▶ LiveHub
-//!     LiveHub ─ui_demand.v1 (lease, renewed)─▶ <runtime-state>/ui_demand.v1.json ─▶ stock-stream
+//!  browser ─{"type":"expose","source":"LIST"|"SEARCH","items":[{market,symbol[,venue]}]}─▶ LiveHub
+//!     LiveHub ─ui_demand.v2 (lease, renewed)─▶ <runtime-state>/ui_demand.v2.json ─▶ stock-stream
 //!     stock-stream ─▶ <runtime-state>/live_view.v2.sqlite ─seq poll─▶ LiveHub ─{"type":"live",…}─▶ that browser
 //! ```
 //!
@@ -19,6 +20,17 @@
 //! collector follows at most six instruments over every client. A `watch`
 //! names no account, no order and no mode; what it costs is REST calls on the
 //! collector's own quote-key pacer.
+//!
+//! # What a client may expose (정민님 decision ⑩ 2026-10-13)
+//!
+//! The instruments a desk list shows (`source: "LIST"`) and the top results of a desk search
+//! (`"SEARCH"`): each message replaces that connection's set of that source (an empty list ends
+//! it), at most [`UI_DEMAND_EXPOSED_MAX`] / [`UI_DEMAND_SEARCH_MAX`] items a connection (the first
+//! ones, in the desk's order), at most [`EXPOSE_CHANGES_PER_MINUTE`] changes a minute. They become
+//! `EXPOSED` / `SEARCH` entries of the demand — the collector claims their minutes for the tape
+//! (`ON_DEMAND_UI`, today only); the live view's pushes stay for `watch`. One document carries
+//! every kind (`ui_demand.v2`, stock-stream `UiDemandDocumentV2`: one entry per instrument of its
+//! strongest kind, each kind cut to its cap); the first version is no longer written.
 //!
 //! # What it is told
 //!
@@ -45,7 +57,10 @@ use stock_data::calendar::{local_datetime, market_tz};
 use stock_domain::market::MarketId;
 use stock_stream::live::demand::{UI_DEMAND_LEASE_NS, UI_DEMAND_RENEW_NS, valid_symbol};
 use stock_stream::live::store::{LiveReader, StoredBar, StoredQuote, WatchRow};
-use stock_stream::live::{DisplaySession, UiDemandDocument, UiDemandEntry};
+use stock_stream::live::{
+    DisplaySession, UI_DEMAND_EXPOSED_MAX, UI_DEMAND_SEARCH_MAX, UiDemandDocumentV2,
+    UiDemandEntryV2, UiDemandKind,
+};
 
 use super::hub::Hub;
 use super::runtime::read::decimal;
@@ -57,6 +72,8 @@ pub const PUSH_EVERY: Duration = Duration::from_millis(200);
 pub const PUSH_BARS_MAX: usize = 240;
 /// Watch changes one client may make a minute.
 pub const WATCH_CHANGES_PER_MINUTE: usize = 30;
+/// Exposure changes one client may make a minute (each source's message counts).
+pub const EXPOSE_CHANGES_PER_MINUTE: usize = 30;
 /// Cached minutes a push looks back over.
 const PUSH_LOOKBACK_NS: i64 = 6 * 86_400 * 1_000_000_000;
 
@@ -81,10 +98,36 @@ struct Watcher {
     seen: Option<i64>,
 }
 
+/// An instrument a client shows (`expose`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Shown {
+    market: MarketId,
+    symbol: String,
+    venue: Option<String>,
+}
+
+/// One client's shown instruments by source, each set replaced whole by its next `expose`, with
+/// the instant it was set (the demand entry's request instant).
+#[derive(Clone, Debug, Default)]
+struct Exposure {
+    list: Vec<Shown>,
+    list_at_ns: i64,
+    search: Vec<Shown>,
+    search_at_ns: i64,
+}
+
+impl Exposure {
+    fn is_empty(&self) -> bool {
+        self.list.is_empty() && self.search.is_empty()
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     watchers: BTreeMap<u64, Watcher>,
     changes: BTreeMap<u64, VecDeque<Instant>>,
+    exposures: BTreeMap<u64, Exposure>,
+    expose_changes: BTreeMap<u64, VecDeque<Instant>>,
     /// The demand needs writing now.
     dirty: bool,
     /// When the demand was last written, and whether it named anything.
@@ -113,6 +156,40 @@ impl std::fmt::Debug for LiveHub {
 
 fn error_message(code: &str, message: &str) -> String {
     json!({"type": "live_error", "code": code, "message": message}).to_string()
+}
+
+/// A message's market (`KR` · `US`).
+fn market_of(value: &Value) -> Option<MarketId> {
+    match value.get("market").and_then(Value::as_str) {
+        Some("KR") => Some(MarketId::Kr),
+        Some("US") => Some(MarketId::Us),
+        _ => None,
+    }
+}
+
+/// A message's US listing venue, when it names one of the three.
+fn venue_of(value: &Value) -> Option<String> {
+    value
+        .get("venue")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_uppercase)
+        .filter(|v| matches!(v.as_str(), "NAS" | "NYS" | "AMS"))
+}
+
+/// Whether one more change fits the client's minute (`changes` = its recent changes).
+fn within_rate(changes: &mut VecDeque<Instant>, per_minute: usize) -> bool {
+    let now = Instant::now();
+    while changes
+        .front()
+        .is_some_and(|at| now.duration_since(*at) > Duration::from_secs(60))
+    {
+        changes.pop_front();
+    }
+    if changes.len() >= per_minute {
+        return false;
+    }
+    changes.push_back(now);
+    true
 }
 
 impl LiveHub {
@@ -164,12 +241,8 @@ impl LiveHub {
                         "실시간 보기 — 수집기 상태 폴더(--runtime-state)가 지정되지 않음",
                     ));
                 };
-                let market = match value.get("market").and_then(Value::as_str) {
-                    Some("KR") => MarketId::Kr,
-                    Some("US") => MarketId::Us,
-                    _ => {
-                        return Some(error_message("INVALID_MARKET", "market 은 KR 또는 US"));
-                    }
+                let Some(market) = market_of(&value) else {
+                    return Some(error_message("INVALID_MARKET", "market 은 KR 또는 US"));
                 };
                 let symbol = value
                     .get("symbol")
@@ -183,11 +256,7 @@ impl LiveHub {
                         "실시간 보기는 국장 6자리 코드·미장 티커만",
                     ));
                 }
-                let venue = value
-                    .get("venue")
-                    .and_then(Value::as_str)
-                    .map(str::to_ascii_uppercase)
-                    .filter(|v| matches!(v.as_str(), "NAS" | "NYS" | "AMS"));
+                let venue = venue_of(&value);
                 let days = value
                     .get("days")
                     .and_then(Value::as_u64)
@@ -229,34 +298,147 @@ impl LiveHub {
                 }
                 None
             }
+            "expose" => self.on_expose(id, &value),
             _ => None,
         }
+    }
+
+    /// `expose` (module doc, "What a client may expose"): replaces client `id`'s set of the
+    /// source; an item that is no KR code or US ticker is left out and said.
+    fn on_expose(&self, id: u64, value: &Value) -> Option<String> {
+        let Some(_) = &self.state_dir else {
+            return Some(error_message(
+                "LIVE_NOT_CONFIGURED",
+                "실시간 수요 — 수집기 상태 폴더(--runtime-state)가 지정되지 않음",
+            ));
+        };
+        let (search, cap) = match value.get("source").and_then(Value::as_str) {
+            Some("LIST") => (false, UI_DEMAND_EXPOSED_MAX),
+            Some("SEARCH") => (true, UI_DEMAND_SEARCH_MAX),
+            _ => {
+                return Some(error_message(
+                    "INVALID_SOURCE",
+                    "source 는 LIST 또는 SEARCH",
+                ));
+            }
+        };
+        let Some(items) = value.get("items").and_then(Value::as_array) else {
+            return Some(error_message("INVALID_ITEMS", "items 는 목록"));
+        };
+        let mut shown: Vec<Shown> = Vec::new();
+        let mut refused = 0_usize;
+        for item in items {
+            let symbol = item
+                .get("symbol")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_uppercase();
+            let Some(market) = market_of(item).filter(|market| valid_symbol(*market, &symbol))
+            else {
+                refused += 1;
+                continue;
+            };
+            let next = Shown {
+                market,
+                symbol,
+                venue: venue_of(item),
+            };
+            if shown.len() < cap && !shown.contains(&next) {
+                shown.push(next);
+            }
+        }
+        let mut inner = self.lock();
+        if !within_rate(
+            inner.expose_changes.entry(id).or_default(),
+            EXPOSE_CHANGES_PER_MINUTE,
+        ) {
+            return Some(error_message(
+                "EXPOSE_RATE",
+                "목록·검색 노출 알림이 너무 잦음 — 잠시 뒤 다시",
+            ));
+        }
+        let exposure = inner.exposures.entry(id).or_default();
+        let (set, at) = if search {
+            (&mut exposure.search, &mut exposure.search_at_ns)
+        } else {
+            (&mut exposure.list, &mut exposure.list_at_ns)
+        };
+        let changed = *set != shown;
+        if changed {
+            *set = shown;
+            *at = now_ns();
+        }
+        if changed {
+            inner.dirty = true;
+        }
+        (refused > 0).then(|| {
+            error_message(
+                "INVALID_SYMBOL",
+                &format!("노출 항목 {refused}개는 국장 6자리 코드·미장 티커가 아니어서 뺌"),
+            )
+        })
     }
 
     /// Client `id` is gone.
     pub fn on_close(&self, id: u64) {
         let mut inner = self.lock();
         inner.changes.remove(&id);
+        inner.expose_changes.remove(&id);
         if inner.watchers.remove(&id).is_some() {
+            inner.dirty = true;
+        }
+        if inner
+            .exposures
+            .remove(&id)
+            .is_some_and(|exposure| !exposure.is_empty())
+        {
             inner.dirty = true;
         }
     }
 
-    /// The demand document the watchers make at `now_ns`.
-    fn document(watchers: &BTreeMap<u64, Watcher>, now_ns: i64) -> UiDemandDocument {
-        let entries = watchers
+    /// The demand document the watchers and the exposures make at `now_ns` (`ui_demand.v2`:
+    /// `WATCH` with its days, `SEARCH` / `EXPOSED` today only; the document merges an instrument
+    /// into its strongest kind and cuts each kind to its cap).
+    fn document(inner: &Inner, now_ns: i64) -> UiDemandDocumentV2 {
+        let expires_at_ns = now_ns + UI_DEMAND_LEASE_NS;
+        let mut entries: Vec<UiDemandEntryV2> = inner
+            .watchers
             .values()
-            .map(|w| UiDemandEntry {
+            .map(|w| UiDemandEntryV2 {
                 market: w.market,
                 symbol: w.symbol.clone(),
                 venue: w.venue.clone(),
+                kind: UiDemandKind::Watch,
                 requested_at_ns: w.since_ns,
-                expires_at_ns: now_ns + UI_DEMAND_LEASE_NS,
+                expires_at_ns,
                 viewers: 1,
                 days: w.days,
             })
             .collect();
-        UiDemandDocument::new(
+        for exposure in inner.exposures.values() {
+            let sets = [
+                (&exposure.list, UiDemandKind::Exposed, exposure.list_at_ns),
+                (
+                    &exposure.search,
+                    UiDemandKind::Search,
+                    exposure.search_at_ns,
+                ),
+            ];
+            for (set, kind, at) in sets {
+                entries.extend(set.iter().map(|shown| UiDemandEntryV2 {
+                    market: shown.market,
+                    symbol: shown.symbol.clone(),
+                    venue: shown.venue.clone(),
+                    kind,
+                    requested_at_ns: at,
+                    expires_at_ns,
+                    viewers: 1,
+                    days: 1,
+                }));
+            }
+        }
+        UiDemandDocumentV2::new(
             now_ns,
             format!("stock-surface-serve:{}", std::process::id()),
             entries,
@@ -268,18 +450,18 @@ impl LiveHub {
         let Some(dir) = &self.state_dir else {
             return;
         };
-        // Nothing watched and nothing written that would need withdrawing: the
+        // Nothing wanted and nothing written that would need withdrawing: the
         // file is not touched (a desk nobody uses never writes).
-        if inner.watchers.is_empty() && inner.written_entries == 0 {
+        let wanted = !inner.watchers.is_empty() || inner.exposures.values().any(|e| !e.is_empty());
+        if !wanted && inner.written_entries == 0 {
             inner.dirty = false;
             return;
         }
-        let due = inner.dirty
-            || (!inner.watchers.is_empty() && now_ns - inner.written_at_ns >= UI_DEMAND_RENEW_NS);
+        let due = inner.dirty || (wanted && now_ns - inner.written_at_ns >= UI_DEMAND_RENEW_NS);
         if !due {
             return;
         }
-        let document = LiveHub::document(&inner.watchers, now_ns);
+        let document = LiveHub::document(inner, now_ns);
         match document.write(dir) {
             Ok(()) => {
                 inner.dirty = false;
@@ -657,16 +839,82 @@ mod tests {
         );
         let now = now_ns();
         live.step(now);
-        let doc = UiDemandDocument::read(&state).expect("read").expect("doc");
+        let doc = demand(&state);
         assert_eq!(doc.entries.len(), 2);
+        assert!(doc.entries.iter().all(|e| e.kind == UiDemandKind::Watch));
+        // The second version only (stock-stream reads it first).
+        assert!(!state.join(stock_stream::live::UI_DEMAND_FILE).exists());
         let us = doc.entries.iter().find(|e| e.symbol == "AAPL").expect("us");
         assert_eq!((us.venue.as_deref(), us.days), (Some("NAS"), 5));
         assert_eq!(us.expires_at_ns, now + UI_DEMAND_LEASE_NS);
         live.on_close(1);
         live.on_message(2, r#"{"type":"unwatch"}"#);
         live.step(now + 1);
-        let doc = UiDemandDocument::read(&state).expect("read").expect("doc");
+        let doc = demand(&state);
         assert!(doc.entries.is_empty());
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    fn demand(state: &Path) -> UiDemandDocumentV2 {
+        let bytes =
+            std::fs::read(stock_stream::live::demand::ui_demand_v2_path(state)).expect("v2");
+        UiDemandDocumentV2::parse(&bytes).expect("doc")
+    }
+
+    /// ⑩: a list's and a search's instruments become EXPOSED / SEARCH entries (one day), a
+    /// watched one stays WATCH, the next message replaces the set, a bad item is said and left
+    /// out, and a closed socket withdraws them.
+    #[test]
+    fn exposed_and_searched_instruments_become_demand_until_replaced() {
+        let state = dir("expose");
+        let hub = Arc::new(Hub::default());
+        let live = LiveHub::new(Some(state.clone()), Arc::clone(&hub));
+        live.on_message(1, r#"{"type":"watch","market":"KR","symbol":"005930"}"#);
+        assert!(
+            live.on_message(
+                1,
+                r#"{"type":"expose","source":"LIST","items":[{"market":"KR","symbol":"005930"},{"market":"KR","symbol":"000660"},{"market":"US","symbol":"nvda","venue":"NAS"}]}"#
+            )
+            .is_none()
+        );
+        assert!(
+            live.on_message(
+                2,
+                r#"{"type":"expose","source":"SEARCH","items":[{"market":"US","symbol":"aapl"},{"market":"KR","symbol":"../x"}]}"#
+            )
+            .is_some_and(|m| m.contains("INVALID_SYMBOL"))
+        );
+        assert!(
+            live.on_message(2, r#"{"type":"expose","source":"TAPE","items":[]}"#)
+                .is_some_and(|m| m.contains("INVALID_SOURCE"))
+        );
+        let now = now_ns();
+        live.step(now);
+        let doc = demand(&state);
+        let kind = |symbol: &str| {
+            doc.entries
+                .iter()
+                .find(|e| e.symbol == symbol)
+                .map(|e| (e.kind, e.days))
+        };
+        assert_eq!(kind("005930"), Some((UiDemandKind::Watch, 2)), "{doc:?}");
+        assert_eq!(kind("000660"), Some((UiDemandKind::Exposed, 1)));
+        assert_eq!(kind("NVDA"), Some((UiDemandKind::Exposed, 1)));
+        assert_eq!(kind("AAPL"), Some((UiDemandKind::Search, 1)));
+        assert_eq!(doc.entries.len(), 4);
+        // The next list replaces the set; an empty search ends it.
+        live.on_message(
+            1,
+            r#"{"type":"expose","source":"LIST","items":[{"market":"KR","symbol":"035420"}]}"#,
+        );
+        live.on_message(2, r#"{"type":"expose","source":"SEARCH","items":[]}"#);
+        live.step(now + 1);
+        let doc = demand(&state);
+        let symbols: Vec<&str> = doc.entries.iter().map(|e| e.symbol.as_str()).collect();
+        assert_eq!(symbols, ["005930", "035420"]);
+        live.on_close(1);
+        live.step(now + 2);
+        assert!(demand(&state).entries.is_empty());
         let _ = std::fs::remove_dir_all(&state);
     }
 

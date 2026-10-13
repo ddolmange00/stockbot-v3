@@ -229,7 +229,32 @@ export interface DeskPattern {
   scenarios: DeskPatternScenario[];
   causes: DeskPatternCause[];
   levels_cause: string | null;
+  /** 레벨 입력 — `RUNNER_CONFLUENCE`(러너가 게시한 띠, `levels_bands` 개) 또는 `ABSENT`(원인 = `levels_cause`). 옛 서버 = null. */
+  levels_input: string | null;
+  levels_bands: number | null;
   status_reason: string | null;
+  /** 맞는 쌍이 없을 때 가장 가까운 셋업(02 SB-69) — 옛 서버·쌍이 있으면 null. */
+  nearest_setup: DeskNearestSetup | null;
+  /** 구조가 서지 않은 셋업마다 검출기의 첫 실패 조건(고정 코드, 용어집 `setupAbsentCause`)과 읽은 수치(원문). */
+  absent_setups: { setup: string; cause: string; detail: string }[];
+}
+
+/** 가장 가까운 셋업 — `NEAREST_MISS`(구조는 섰으나 판정 가드에 걸린 쌍 중 진입선에 가장 가까운 것) 또는 `NO_STRUCTURE`. */
+export interface DeskNearestSetup {
+  code: string;
+  text: string;
+  setup: string | null;
+  timing: string | null;
+  /** 걸린 가드 — `CLOSE_BELOW_X` · `LOW_AT_H` · `BEYOND_CHASE_CAP`. */
+  missed: string | null;
+  /** 종가 − 진입선(ATR 배수, 서버 반올림 소수 둘째). */
+  distance_atr: number | null;
+  entry: number | null;
+  invalidation: number | null;
+  hard_stop: number | null;
+  close: number | null;
+  /** 가드에 걸린 쌍의 수. */
+  misses: number | null;
 }
 
 export type SymbolPlanEnvelope = Envelope<typeof SYMBOL_PLAN_SCHEMA, SymbolPlanData>;
@@ -285,7 +310,32 @@ function deskPattern(value: unknown, path: string): DeskPattern | null {
     }),
     causes: list(opt(x, 'causes') ?? [], `${path}.causes`, (v, p) => deskCause(v, p) as DeskPatternCause),
     levels_cause: levels ? s(levels, 'cause', `${path}.levels`) : null,
+    levels_input: levels ? s(levels, 'input', `${path}.levels`) : null,
+    levels_bands: levels ? n(levels, 'bands', `${path}.levels`) : null,
     status_reason: s(x, 'status_reason', path),
+    nearest_setup: nearestSetup(opt(x, 'nearest_setup'), `${path}.nearest_setup`),
+    absent_setups: list(opt(x, 'absent_setups') ?? [], `${path}.absent_setups`, (v, p) => {
+      const r = obj(v, p);
+      return { setup: str(has(r, 'setup', p), `${p}.setup`), cause: str(has(r, 'cause', p), `${p}.cause`), detail: str(has(r, 'detail', p), `${p}.detail`) };
+    }),
+  };
+}
+
+function nearestSetup(value: unknown, path: string): DeskNearestSetup | null {
+  const x = maybe(value);
+  if (!x) return null;
+  return {
+    code: str(has(x, 'code', path), `${path}.code`),
+    text: str(has(x, 'text', path), `${path}.text`),
+    setup: s(x, 'setup', path),
+    timing: s(x, 'timing', path),
+    missed: s(x, 'missed', path),
+    distance_atr: n(x, 'distance_atr', path),
+    entry: n(x, 'entry', path),
+    invalidation: n(x, 'invalidation', path),
+    hard_stop: n(x, 'hard_stop', path),
+    close: n(x, 'close', path),
+    misses: n(x, 'misses', path),
   };
 }
 

@@ -1520,6 +1520,62 @@ export interface EventRow {
   /** 반응 판독(인물 reaction_reading) — 다른 유형은 null. */
   reaction: EventReaction | null;
   blank_reason: string | null;
+  /** ② 늦은 기사 표지(종목분석 뉴스 탭 — 서버 `news_late`, 규칙 news-late) — 뉴스만, 옛 서버·다른 표면은 없음(undefined). */
+  late?: NewsLate | null;
+  late_blank_reason?: string | null;
+}
+
+/** ② 늦은 기사 표지 한 세션 — 전일 종가 대비 최대 |움직임|(%)과 일봉 ATR14(%), 반응했는가. */
+export interface NewsLateSession {
+  date: string;
+  /** 0 = 게시 세션, 1·2 = 그 앞 세션. */
+  lag: number;
+  max_move_pct: number | null;
+  max_move_pct_blank_reason: string | null;
+  atr_pct: number | null;
+  atr_pct_blank_reason: string | null;
+  reacted: boolean;
+}
+
+/** ② 늦은 기사 표지 — 판정이 아니라 사실(서버 규칙): 가장 이른 반응 세션 뒤 게시 = LATE_ARTICLE, 앞 = AHEAD_OF_REACTION. */
+export interface NewsLate {
+  rule: string;
+  mark: 'LATE_ARTICLE' | 'AHEAD_OF_REACTION' | 'NO_REACTION';
+  lag_sessions: number | null;
+  session: string | null;
+  reaction_at: string | null;
+  /** 게시 − 반응(분) — 음수면 기사가 앞섬. */
+  gap_min: number | null;
+  max_move_pct: number | null;
+  atr_pct: number | null;
+  sessions: NewsLateSession[];
+}
+
+export function parseNewsLate(value: unknown, path: string): NewsLate | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    rule: strOrNull(opt(o, 'rule'), `${path}.rule`) ?? '',
+    mark: oneOf(has(o, 'mark', path), `${path}.mark`, ['LATE_ARTICLE', 'AHEAD_OF_REACTION', 'NO_REACTION'] as const),
+    lag_sessions: numOrNull(opt(o, 'lag_sessions'), `${path}.lag_sessions`),
+    session: strOrNull(opt(o, 'session'), `${path}.session`),
+    reaction_at: timeOrNull(opt(o, 'reaction_at'), `${path}.reaction_at`),
+    gap_min: numOrNull(opt(o, 'gap_min'), `${path}.gap_min`),
+    max_move_pct: numOrNull(opt(o, 'max_move_pct'), `${path}.max_move_pct`),
+    atr_pct: numOrNull(opt(o, 'atr_pct'), `${path}.atr_pct`),
+    sessions: list(opt(o, 'sessions') ?? [], `${path}.sessions`, (v, p) => {
+      const s = obj(v, p);
+      return {
+        date: str(has(s, 'date', p), `${p}.date`),
+        lag: numOrNull(has(s, 'lag', p), `${p}.lag`) ?? 0,
+        max_move_pct: numOrNull(opt(s, 'max_move_pct'), `${p}.max_move_pct`),
+        max_move_pct_blank_reason: strOrNull(opt(s, 'max_move_pct_blank_reason'), `${p}.max_move_pct_blank_reason`),
+        atr_pct: numOrNull(opt(s, 'atr_pct'), `${p}.atr_pct`),
+        atr_pct_blank_reason: strOrNull(opt(s, 'atr_pct_blank_reason'), `${p}.atr_pct_blank_reason`),
+        reacted: opt(s, 'reacted') === true,
+      };
+    }),
+  };
 }
 
 /** 한 시장의 지분 공시 요약(`ownership_events.v1` — 생산자 `ingest_ownership`). `today` = 그 시장 현지 날짜. */
@@ -1628,6 +1684,9 @@ export function parseEventRow(value: unknown, path: string, sink: RowDefect[]): 
       url: httpsOrNull(opt(s, 'url'), `${p}.url`),
     })),
     importance: strOrNull(has(o, 'importance', path), `${path}.importance`),
+    ...(Object.hasOwn(o, 'late')
+      ? { late: parseNewsLate(opt(o, 'late'), `${path}.late`), late_blank_reason: strOrNull(opt(o, 'late_blank_reason'), `${path}.late_blank_reason`) }
+      : {}),
     classification: nullableObj(opt(o, 'classification'), `${path}.classification`, (c) => ({
       category_label: textOrNull(opt(c, 'category_label')),
       form_label: textOrNull(opt(c, 'form_label')),
