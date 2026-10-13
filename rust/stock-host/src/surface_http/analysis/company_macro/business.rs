@@ -1,7 +1,11 @@
 //! Independent replay of retained business inputs, never an upstream availability attestation.
 use super::{clock, digest, hash, nonblank};
+use crate::surface_http::analysis::overview::{
+    identity_reason, reason_each, reason_row, unexplained,
+};
+use crate::surface_http::blank;
 use chrono::{Datelike, NaiveDate};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Domain = (
@@ -567,11 +571,147 @@ pub(super) fn projection(doc: &Value) -> Value {
             v
         })
         .collect::<Vec<_>>();
-    json!({"schema":"ui.company_business_comparison.v1","authority":"EXPLANATION_ONLY","trade_weight":0,
+    let mut out = json!({"schema":"ui.company_business_comparison.v1","authority":"EXPLANATION_ONLY","trade_weight":0,
         "validation_scope":"RETAINED_TYPED_SOURCE_QNAMES_AND_ARITHMETIC_NOT_UPSTREAM_OR_AVAILABILITY",
         "source_analysis_id":doc["source_inputs"]["analysis_id"],"pit_cutoff":doc["source_inputs"]["pit_cutoff"],"source_input_sha256":doc["source_input_sha256"],
         "status":doc["status"],"reason":doc["reason"],"coverage":doc.get("coverage").unwrap_or(&Value::Null),
-        "rows":shown,"limits":doc["limits"],"dispositions":doc["dispositions"]})
+        "rows":shown,"limits":doc["limits"],"dispositions":doc["dispositions"]});
+    reason_document(&mut out);
+    out
+}
+
+/// Why a business comparison cell is blank (`company_business_comparison.v1`,
+/// `business_comparison.py` `compare_business_inputs`): a reason slot is empty for a comparable
+/// row, a retained record and a comparison with comparable domains; a row without a value says
+/// why (`reason`, `yoy_blank_reason`); the retained source keeps the analysis' identity and the
+/// SEC XBRL facts as captured. Both the retained document and its desk projection.
+pub(super) fn reason_document(doc: &mut Value) {
+    let market = doc["source_inputs"]["subject"]["market"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let stop = doc["reason"].as_str().map(str::to_string);
+    if let Some(rows) = doc.get_mut("rows").and_then(Value::as_array_mut) {
+        for row in rows {
+            for side in ["current_records", "prior_records"] {
+                if let Some(records) = row.get_mut(side) {
+                    reason_each(records, |_, _| {
+                        blank::unjudgeable(
+                            "SEC XBRL 기록에 이 칸 없음",
+                            "SEC inline XBRL 기록",
+                            "칸 없음",
+                        )
+                    });
+                }
+            }
+            reason_row(row, row_reason);
+        }
+    }
+    if let Some(rows) = doc.get_mut("dispositions") {
+        reason_each(rows, |row, key| {
+            match (key, row.get("status").and_then(Value::as_str)) {
+                ("reason", Some("RETAINED_COMPARISON_DOMAIN")) => blank::not_applicable(
+                    "비교 영역에 남은 기록(RETAINED_COMPARISON_DOMAIN) — 제외 사유 없음",
+                ),
+                _ => unexplained("사업 구성 기록 처리", key),
+            }
+        });
+    }
+    if let Some(coverage) = doc.get_mut("coverage") {
+        reason_row(coverage, |_, key| match key {
+            "component_document_processing_coverage" => blank::unjudgeable(
+                "us_research 사업 구성 요소에 문서 처리 커버리지 없음",
+                "us_research segment_facts coverage",
+                "값 없음",
+            ),
+            _ => unexplained("사업 구성 비교 커버리지", key),
+        });
+    }
+    if let Some(source) = doc.get_mut("source_inputs") {
+        if let Some(subject) = source.get_mut("subject") {
+            reason_row(subject, |view, key| {
+                identity_reason(Some(view), &market, key)
+            });
+        }
+        if let Some(component) = source.get_mut("component") {
+            if let Some(records) = component.get_mut("records").and_then(Value::as_array_mut) {
+                for record in records {
+                    if let Some(proof) = record.get_mut("xbrl_evidence") {
+                        reason_row(proof, |_, key| match key {
+                            "decimals" | "format" => blank::unjudgeable(
+                                "XBRL 사실에 이 속성 없음",
+                                "SEC inline XBRL",
+                                "속성 없음",
+                            ),
+                            _ => unexplained("SEC XBRL 증거", key),
+                        });
+                    }
+                    reason_row(record, |_, key| unexplained("SEC 사업 구성 기록", key));
+                }
+            }
+            reason_row(component, |_, key| match key {
+                "coverage" => blank::unjudgeable(
+                    "us_research 사업 구성 요소에 문서 처리 커버리지 없음",
+                    "us_research segment_facts coverage",
+                    "값 없음",
+                ),
+                _ => unexplained("us_research 사업 구성 요소", key),
+            });
+        }
+        reason_row(source, |_, key| match key {
+            "snapshot" | "component" => blank::unjudgeable(
+                "원 분석에 us_research 사업 구성 요소 없음(BUSINESS_DIMENSION_SOURCE_MISSING)",
+                "분석 정본 us_research",
+                "요소 없음",
+            ),
+            _ => unexplained("사업 구성 원입력", key),
+        });
+    }
+    reason_row(doc, |row, key| {
+        let status = row
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match key {
+            "reason" => blank::not_applicable(format!(
+                "비교 가능한 영역 있음({status}) — 미비교 사유 없음"
+            )),
+            "coverage" => blank::unjudgeable(
+                match &stop {
+                    Some(why) => format!("비교 전에 멈춤({why}) — 커버리지 없음"),
+                    None => "사업 구성 비교에 커버리지 없음".to_string(),
+                },
+                "사업 구성 비교",
+                "커버리지 없음",
+            ),
+            _ => unexplained("사업 구성 비교", key),
+        }
+    });
+}
+
+/// Why a business comparison row cell is blank: a comparable row has no reason; a row without
+/// values says which side (`reason`) or why the percent change is missing (`yoy_blank_reason`).
+fn row_reason(row: &Map<String, Value>, key: &str) -> Value {
+    let status = row
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let why = row.get("reason").and_then(Value::as_str);
+    let yoy_why = row.get("yoy_blank_reason").and_then(Value::as_str);
+    match (key, why) {
+        ("reason", _) if status == "COMPARABLE_REPORTED_VALUES" => blank::not_applicable(
+            "비교 가능한 보고값(COMPARABLE_REPORTED_VALUES) — 미비교 사유 없음",
+        ),
+        ("yoy_pct", _) if yoy_why.is_some() => blank::unjudgeable(
+            format!("증감률 없음 — {}", yoy_why.unwrap_or_default()),
+            "사업 구성 보고값",
+            yoy_why.unwrap_or_default(),
+        ),
+        ("current_value" | "prior_value" | "change" | "yoy_pct", Some(why)) => {
+            blank::unjudgeable(format!("비교 행 값 없음 — {why}"), "사업 구성 보고값", why)
+        }
+        _ => unexplained("사업 구성 비교 행", key),
+    }
 }
 
 #[cfg(test)]
@@ -595,7 +735,12 @@ mod tests {
             );
             let view = projection(&case["comparison"]);
             assert!(view.get("source_inputs").is_none());
-            assert_eq!(view["coverage"], case["comparison"]["coverage"]);
+            // The projection adds `*_blank_reason` beside the blanks (SB-52), values unchanged.
+            let bare = crate::surface_http::analysis::overview::bare;
+            assert_eq!(
+                bare(&view["coverage"]),
+                bare(&case["comparison"]["coverage"])
+            );
             assert_eq!(view["authority"], "EXPLANATION_ONLY");
             assert_eq!(view["trade_weight"], 0);
             if std::env::var_os("STOCKBOT_BUSINESS_SURFACE_STDOUT").is_some() {

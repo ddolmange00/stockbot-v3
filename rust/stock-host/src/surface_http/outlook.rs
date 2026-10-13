@@ -68,6 +68,7 @@ use stock_strategy::accumulate::{self, DecisionDay, Evaluation as GemEvaluation,
 use stock_strategy::registry::store::ActiveSet;
 
 use super::analysis::{self, COMPOSITE_KIND, overview};
+use super::blank;
 use super::command::{Refused as PostRefused, check_headers};
 use super::envelope::{Effort, Published, SourceFile};
 use super::materializer::{Store, now_us};
@@ -417,6 +418,34 @@ impl Fact {
         json!({"id": self.id, "group": self.group, "text": self.text,
                "as_of": self.as_of, "source": self.source})
     }
+
+    /// [`Fact::json`] as published, with why a fact has no time — the digest reads
+    /// [`Fact::json`] alone, so the reason never changes it.
+    fn published(&self) -> Value {
+        let mut fact = self.json();
+        let why = match (self.source, self.id.as_str()) {
+            ("STRATEGY_CANON", _) => {
+                blank::not_applicable("정본 전략 문서의 규칙 사실 — 기준 시각 없음")
+            }
+            ("HORIZON_SCORES", _) => blank::unjudgeable(
+                "지평 점수가 없거나 그 분석 기준 시각(pit_cutoff)이 없음",
+                "저장 지평 점수",
+                "시각 없음",
+            ),
+            (_, "acc.market_gate") => blank::unjudgeable(
+                "기준지수 완료 일봉이 없거나 배포가 기준지수를 정하지 않음 — 게이트 시각 없음",
+                "기준지수 일봉",
+                "시각 없음",
+            ),
+            _ => blank::unjudgeable(
+                "lake 에 이 종목의 완료 일봉이 없어 이 사실의 기준 시각 없음",
+                "lake 완료 일봉",
+                "봉 없음",
+            ),
+        };
+        blank::reason_nulls(&mut fact, |_| why.clone());
+        fact
+    }
 }
 
 #[derive(Default)]
@@ -475,7 +504,7 @@ fn trend_block(d1: &[Bar], facts: &mut Facts, as_of: Option<&str>) -> (Value, Op
         }
         Ok(t) => {
             let dp = usize::from(t.scale).min(2);
-            let items = json!([
+            let mut items = json!([
                 {"key": "ALIGNED", "verdict": verdict_code(t.trend.aligned),
                  "rule": format!("SMA{MA_FAST} > SMA{MA_MID} > SMA{MA_SLOW}"),
                  "values": {"sma50": num(t.sma50(), dp), "sma150": num(t.sma150(), dp), "sma200": num(t.sma200(), dp)}},
@@ -487,6 +516,17 @@ fn trend_block(d1: &[Bar], facts: &mut Facts, as_of: Option<&str>) -> (Value, Op
                  "values": {"close": raw_px(&t, t.close), "high_52w": raw_px(&t, t.high),
                             "from_high_pct": pct_below(t.close, t.high)}},
             ]);
+            // `pct_below` of a non-positive high is not a number (serialised `null`).
+            for item in items.as_array_mut().into_iter().flatten() {
+                blank::reason_nulls(&mut item["values"], |key| match key {
+                    "from_high_pct" => blank::unjudgeable(
+                        "252거래일 고가가 0 이하 — 고가 대비 % 없음",
+                        "lake 완료 일봉 고가",
+                        "0 이하",
+                    ),
+                    _ => overview::unexplained("추세 템플릿 값", key),
+                });
+            }
             let all = t.trend.aligned.and(t.trend.rising).and(t.trend.near_high);
             facts.push(
                 "pattern.trend.aligned",
@@ -590,12 +630,22 @@ fn box_block(d1: &[Bar], s04: &Value, facts: &mut Facts, as_of: Option<&str>) ->
         _ => format!("최근 80거래일 박스 {} — {why}{rails}", say_verdict(verdict)),
     };
     facts.push("pattern.box", "pattern", text, as_of, "RUNNER_KERNEL");
-    json!({
+    let mut boxed = json!({
         "verdict": verdict_code(verdict),
         "reason": (verdict != Verdict::Met).then_some(why),
         "rule": "최근 80거래일 스윙 고점·저점 레일 각 ≥ 2 · 폭 4~35% · 고저 교대(돌파 확인은 요구하지 않음)",
         "rectangle": rect,
-    })
+    });
+    blank::reason_nulls(&mut boxed, |key| match key {
+        "reason" => blank::not_applicable("박스 성립 — 불성립 사유 없음"),
+        "rectangle" => blank::unjudgeable(
+            "S04 직사각형 검출기(RECTANGLE) 사실 없음 — 레일 값 없음",
+            "S04 검출기 사실",
+            "사실 없음",
+        ),
+        _ => overview::unexplained("박스 베이스", key),
+    });
+    boxed
 }
 
 /// 52-week range over the trend template's window.
@@ -634,14 +684,21 @@ fn week52_block(
         as_of,
         "LAKE_D1",
     );
-    json!({
+    let mut week52 = json!({
         "high": raw_px(t, t.high),
         "low": raw_px(t, t.low),
         "close": raw_px(t, t.close),
         "position_pct": position,
         "sessions": LOOKBACK,
         "blank_reason": null,
-    })
+    });
+    blank::reason_nulls(&mut week52, |key| match key {
+        "position_pct" => {
+            blank::not_applicable("252거래일 고가와 저가가 같음 — 범위 0, 위치 % 없음")
+        }
+        _ => overview::unexplained("52주 범위", key),
+    });
+    week52
 }
 
 /// Breakout detection and the detectors' unmet conditions, from the S04 data.
@@ -1127,27 +1184,72 @@ fn acc_block(core: AccCore<'_>, facts: &mut Facts, files: &mut Vec<SourceFile>) 
         None,
         "STRATEGY_CANON",
     );
+    let mut block = json!({
+        "package": package,
+        "market_gate": gate,
+        "hidden_gem": gem,
+        "thesis": thesis_value,
+        "eligibility": {"rule": ACC_RULE, "verdict": eligibility.code(), "parts": parts,
+                        "note": "정본 편입 자격 = 꿀종목 A 또는 SWING 승격(§7-3) — 승격 판정 생산자가 없어 A 경로만 본다"},
+        "tranche_rule": tranche,
+        // What the runner does with a tranche today (`ACCUMULATE_UNMANAGED`).
+        "runner_execution": {
+            "status": "REFUSED",
+            "code": ACCUMULATE_UNMANAGED,
+            "no_trade_reason": ACCUMULATE_UNMANAGED_REASON,
+            "text": "러너는 모아가기 트랜치를 주문하지 않음 — 관리 경로 없음(ACCUMULATE_UNMANAGED)",
+        },
+    });
+    reason_acc(&mut block);
     AccReading {
-        block: json!({
-            "package": package,
-            "market_gate": gate,
-            "hidden_gem": gem,
-            "thesis": thesis_value,
-            "eligibility": {"rule": ACC_RULE, "verdict": eligibility.code(), "parts": parts,
-                            "note": "정본 편입 자격 = 꿀종목 A 또는 SWING 승격(§7-3) — 승격 판정 생산자가 없어 A 경로만 본다"},
-            "tranche_rule": tranche,
-            // What the runner does with a tranche today (`ACCUMULATE_UNMANAGED`).
-            "runner_execution": {
-                "status": "REFUSED",
-                "code": ACCUMULATE_UNMANAGED,
-                "no_trade_reason": ACCUMULATE_UNMANAGED_REASON,
-                "text": "러너는 모아가기 트랜치를 주문하지 않음 — 관리 경로 없음(ACCUMULATE_UNMANAGED)",
-            },
-        }),
+        block,
         grade,
         code: gem_code,
         eligibility,
     }
+}
+
+/// Why a cell of the ACCUMULATE block is blank: the market gate and the hidden-gem reading say
+/// why they could not judge (`blank_reason`: no benchmark, too few benchmark bars, no
+/// `acc_inputs` snapshot, no previous session); a graded reading with unknown conditions is
+/// `UNDECIDED` (`accumulate::evaluate` — an unknown condition could change the grade); the
+/// thesis is undecided with its code; no ACC member in the active set has no package.
+fn reason_acc(block: &mut Value) {
+    for part in ["market_gate", "hidden_gem"] {
+        let why = block[part]["blank_reason"].as_str().map(str::to_string);
+        let unknown = block[part]["unknown"].as_i64();
+        blank::reason_nulls(&mut block[part], |key| match (key, &why) {
+            (_, Some(why)) => blank::unjudgeable(why.clone(), "꿀종목 판정 입력", "판정 불가"),
+            ("grade", None) => blank::not_ready(
+                format!(
+                    "꿀종목 등급 미정(UNDECIDED) — 판정 불가 조건 {}개가 등급을 바꿀 수 있어 게시하지 않음",
+                    unknown.map_or_else(|| "칸 없음".to_string(), |n| n.to_string())
+                ),
+                None,
+                None,
+                "",
+            ),
+            ("at_least_three", None) => blank::not_ready(
+                "판정 불가 조건이 있어 4조건 중 3개 이상 충족 여부 미정",
+                None,
+                None,
+                "",
+            ),
+            _ => overview::unexplained("꿀종목 판정", key),
+        });
+    }
+    let code = block["thesis"]["reason"]
+        .as_str()
+        .unwrap_or("사유 칸 없음")
+        .to_string();
+    blank::reason_nulls(&mut block["thesis"], |key| match key {
+        "invalidated" => blank::not_ready(format!("논지 무효 여부 미정({code})"), None, None, ""),
+        _ => overview::unexplained("꿀종목 논지", key),
+    });
+    blank::reason_nulls(block, |key| match key {
+        "package" => blank::not_applicable("활성 패키지 세트에 꿀종목(ACC_HIDDEN_GEM) 구성원 없음"),
+        _ => overview::unexplained("모아가기 블록", key),
+    });
 }
 
 // ── horizons ────────────────────────────────────────────────────────────────
@@ -1329,11 +1431,13 @@ fn horizon_block(
             pit.as_deref(),
             "HORIZON_SCORES",
         );
-        rows.push(json!({
+        let mut row = json!({
             "horizon": horizon, "status": status, "score": value, "grade": grade, "coverage": coverage,
             "minimum_coverage": score.and_then(|s| s.get("minimum_coverage")).and_then(Value::as_f64),
             "missing_evidence": missing, "gates": gates, "axes": axes,
-        }));
+        });
+        reason_horizon_row(&mut row);
+        rows.push(row);
     }
     if basis == "DEEP_ANALYSIS" {
         facts.push(
@@ -1356,7 +1460,7 @@ fn horizon_block(
             "HORIZON_SCORES",
         );
     }
-    json!({
+    let mut block = json!({
         "scores": rows,
         "pit_cutoff": pit,
         "age_hours": age_hours,
@@ -1368,7 +1472,88 @@ fn horizon_block(
         "formula_revision": str_of(hs, "formula_revision"),
         "note": HORIZONS_NOTE,
         "blank_reason": null,
-    })
+    });
+    blank::reason_nulls(&mut block, |key| match key {
+        "pit_cutoff" | "age_hours" | "stale" => blank::unjudgeable(
+            "저장 지평 점수에 분석 기준 시각(pit_cutoff)이 없거나 RFC 3339 가 아님 — 경과·오래됨 판정 없음",
+            "저장 지평 점수 pit_cutoff",
+            "시각 없음",
+        ),
+        _ => blank::unjudgeable("저장 지평 점수에 이 칸 없음", "저장 지평 점수", "칸 없음"),
+    });
+    block
+}
+
+/// Why a cell of one horizon row is blank (`horizon_scoring.py` `_finalize`): only a `SCORED`
+/// horizon has a score and grade — a hard gate, an unmet eligibility gate or minimum coverage,
+/// or a future analysis leaves them empty; a missing horizon has none of its cells; an axis
+/// without a score misses its evidence (`missing_evidence`).
+fn reason_horizon_row(row: &mut Value) {
+    let status = row["status"].as_str().unwrap_or_default().to_string();
+    let list = |key: &str| -> String {
+        row[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("·")
+    };
+    let gates = list("gates");
+    let missing = list("missing_evidence");
+    let percent = |key: &str| {
+        row[key]
+            .as_f64()
+            .map_or_else(|| "기록 없음".to_string(), |v| num(v * 100.0, 0))
+    };
+    let (coverage, minimum) = (percent("coverage"), percent("minimum_coverage"));
+    let why = match status.as_str() {
+        "MISSING" => blank::unjudgeable(
+            "저장 점수 파일에 이 지평 없음",
+            "저장 지평 점수",
+            "지평 없음",
+        ),
+        "SCORED" => blank::unjudgeable("저장 점수 행에 이 칸 없음", "저장 지평 점수", "칸 없음"),
+        "BLOCKED" => blank::not_applicable(format!(
+            "지평 차단(하드 게이트 {gates}) — 차단된 지평은 점수·등급을 내지 않음"
+        )),
+        "FUTURE_DATA_BLOCKED" => blank::unjudgeable(
+            "분석 기준 시각이 판단 시각 뒤(미래 자료 차단) — 점수·등급 없음",
+            "분석 정본 pit_cutoff",
+            "판단 시각 이후",
+        ),
+        "INSUFFICIENT_DATA" if !gates.is_empty() => blank::unjudgeable(
+            format!("자격 조건 미충족({gates}) — 점수·등급 없음"),
+            "지평 자격 조건",
+            "미충족",
+        ),
+        _ => blank::unjudgeable(
+            format!("근거 충족률 {coverage}% < 필요 {minimum}% — 점수·등급 없음"),
+            "지평 점수 축 근거",
+            "충족률 부족",
+        ),
+    };
+    if let Some(axes) = row.get_mut("axes") {
+        overview::reason_each(axes, |_, key| match key {
+            "score" => blank::unjudgeable(
+                format!(
+                    "축 근거 없음 — 지평의 빠진 근거 {}",
+                    if missing.is_empty() {
+                        "표기 없음"
+                    } else {
+                        missing.as_str()
+                    }
+                ),
+                "지평 점수 축 입력",
+                "근거 없음",
+            ),
+            _ => overview::unexplained("지평 점수 축", key),
+        });
+    }
+    blank::reason_nulls(row, |key| match key {
+        "score" | "grade" | "coverage" | "minimum_coverage" => why.clone(),
+        _ => overview::unexplained("지평 점수 행", key),
+    });
 }
 
 fn horizon_word(code: &str) -> &'static str {
@@ -1511,28 +1696,34 @@ pub fn outlook(
                      files: Vec<SourceFile>,
                      facts: Facts,
                      horizons: Value| {
+        let not_read = blank::not_ready(format!("{code} — {reason}"), None, None, "");
         out.insert("status".into(), json!("NOT_READY"));
         out.insert(
             "status_reason".into(),
             json!({"code": code, "reason": reason}),
         );
         out.insert("basis".into(), Value::Null);
-        out.insert(
-            "conclusions".into(),
-            json!({
-                "pattern": {"rule": PATTERN_RULE, "code": "NOT_READY", "tags": [], "detector": null},
-                "scenario": {"s04": {"status": "NOT_READY", "code": code}, "acc": {"code": "NOT_READY"}},
-                "hidden_gem": {"code": "NOT_READY", "grade": null},
-            }),
-        );
+        let mut conclusions = json!({
+            "pattern": {"rule": PATTERN_RULE, "code": "NOT_READY", "tags": [], "detector": null},
+            "scenario": {"s04": {"status": "NOT_READY", "code": code}, "acc": {"code": "NOT_READY"}},
+            "hidden_gem": {"code": "NOT_READY", "grade": null},
+        });
+        for part in ["pattern", "hidden_gem"] {
+            blank::reason_nulls(&mut conclusions[part], |_| not_read.clone());
+        }
+        out.insert("conclusions".into(), conclusions);
         out.insert("pattern".into(), Value::Null);
         out.insert("s04".into(), Value::Null);
         out.insert("acc".into(), Value::Null);
+        // The bars or the package could not be read: no block over them (`status_reason`).
+        for key in ["basis", "pattern", "s04", "acc"] {
+            out.insert(format!("{key}_blank_reason"), not_read.clone());
+        }
         out.insert("horizons".into(), horizons);
         out.insert("facts_digest".into(), json!(digest(&facts.0)));
         out.insert(
             "facts".into(),
-            Value::Array(facts.0.iter().map(Fact::json).collect()),
+            Value::Array(facts.0.iter().map(Fact::published).collect()),
         );
         (Value::Object(out), files)
     };
@@ -1635,24 +1826,45 @@ pub fn outlook(
         (None, _, None) => Some("거래일 달력에 직전 거래일이 없음 — 신선도 판정 없음".to_string()),
         _ => None,
     };
-    out.insert(
-        "basis".into(),
-        json!({
-            "bars": "LAKE_COMPLETED_D1",
-            "d1_count": d1.len(),
-            "w1_count": w1.len(),
-            "last_trade_date": as_of,
-            "last_close": last.map(|b| fixed_text(b.close())),
-            "expected_session": expected.map(|d| d.to_string()),
-            "fresh": fresh,
-            "stale_reason": stale_reason,
-            "benchmark": benchmark,
-            "evaluated_at": at(now_ns),
-            "decision_date": today.to_string(),
-            "cache": if hit { "HIT" } else { "MISS" },
-            "price_basis": lanes.basis.clone(),
-        }),
-    );
+    let mut basis = json!({
+        "bars": "LAKE_COMPLETED_D1",
+        "d1_count": d1.len(),
+        "w1_count": w1.len(),
+        "last_trade_date": as_of,
+        "last_close": last.map(|b| fixed_text(b.close())),
+        "expected_session": expected.map(|d| d.to_string()),
+        "fresh": fresh,
+        "stale_reason": stale_reason,
+        "benchmark": benchmark,
+        "evaluated_at": at(now_ns),
+        "decision_date": today.to_string(),
+        "cache": if hit { "HIT" } else { "MISS" },
+        "price_basis": lanes.basis.clone(),
+    });
+    blank::reason_nulls(&mut basis, |key| match key {
+        "last_trade_date" | "last_close" => blank::unjudgeable(
+            "lake 에 이 종목의 완료 일봉이 없음",
+            "lake 완료 일봉",
+            "봉 없음",
+        ),
+        "expected_session" => blank::unjudgeable(
+            "거래일 달력에 판정일의 직전 거래일이 없음",
+            "거래일 달력",
+            "날짜 없음",
+        ),
+        "fresh" => blank::unjudgeable(
+            stale_reason.clone().unwrap_or_else(|| {
+                "마지막 완료 일봉·직전 거래일 중 하나가 없어 신선도 판정 없음".into()
+            }),
+            "lake 완료 일봉 · 거래일 달력",
+            "신선도 판정 없음",
+        ),
+        "benchmark" => {
+            blank::not_applicable(format!("배포가 {} 기준지수를 정하지 않음", market.code()))
+        }
+        _ => overview::unexplained("전망 기준", key),
+    });
+    out.insert("basis".into(), basis);
     match (last, last_date) {
         (Some(bar), Some(date)) => facts.push(
             "bars.last",
@@ -1741,37 +1953,73 @@ pub fn outlook(
             }),
         },
     );
-    out.insert(
-        "conclusions".into(),
-        json!({
-            "pattern": pattern,
-            "scenario": {
-                "s04": {"status": str_of(&s04, "status"), "code": s04.get("verdict").and_then(|v| str_of(v, "code")),
-                        "state": s04.get("scenario").and_then(|s| str_of(s, "state"))},
-                "acc": {"code": acc.eligibility.code(), "rule": ACC_RULE},
-            },
-            "hidden_gem": {
-                "code": acc.code,
-                "grade": acc.grade,
-                "chart": acc.block.get("hidden_gem").and_then(|g| g.get("conditions")).and_then(Value::as_array)
-                    .and_then(|c| c.iter().find(|x| str_of(x, "key") == Some("CHART"))).and_then(|x| str_of(x, "verdict")),
-                "met": acc.block.get("hidden_gem").and_then(|g| g.get("met")).cloned(),
-            },
-        }),
-    );
-    out.insert(
-        "pattern".into(),
-        json!({"trend_template": trend, "box": boxed, "week52": week52,
-               "breakout": {"detection": s04.get("detection").cloned(), "detectors": s04.get("detectors").cloned()},
-               "levels": s04.get("levels").cloned()}),
-    );
+    let mut conclusions = json!({
+        "pattern": pattern,
+        "scenario": {
+            "s04": {"status": str_of(&s04, "status"), "code": s04.get("verdict").and_then(|v| str_of(v, "code")),
+                    "state": s04.get("scenario").and_then(|s| str_of(s, "state"))},
+            "acc": {"code": acc.eligibility.code(), "rule": ACC_RULE},
+        },
+        "hidden_gem": {
+            "code": acc.code,
+            "grade": acc.grade,
+            "chart": acc.block.get("hidden_gem").and_then(|g| g.get("conditions")).and_then(Value::as_array)
+                .and_then(|c| c.iter().find(|x| str_of(x, "key") == Some("CHART"))).and_then(|x| str_of(x, "verdict")),
+            "met": acc.block.get("hidden_gem").and_then(|g| g.get("met")).cloned(),
+        },
+    });
+    // The conclusions restate the blocks below: their own reasons.
+    let gem_why = acc.block["hidden_gem"]["blank_reason"]
+        .as_str()
+        .map(str::to_string);
+    blank::reason_nulls(&mut conclusions["pattern"], |key| match key {
+        "detector" => blank::not_applicable(
+            "최근 5거래일 안 돌파 검출 없음 — 검출기 없음(미발화 사유는 pattern.breakout.detectors)",
+        ),
+        _ => overview::unexplained("전망 패턴 결론", key),
+    });
+    blank::reason_nulls(&mut conclusions["scenario"]["s04"], |key| match key {
+        "state" => blank::not_applicable(
+            "S04 시나리오 불성립·판정 불가 — 시나리오 상태 없음(사유는 s04.verdict)",
+        ),
+        _ => blank::unjudgeable("S04 답에 이 칸 없음", "S04 시나리오 답", "칸 없음"),
+    });
+    blank::reason_nulls(&mut conclusions["hidden_gem"], |key| {
+        match (key, acc.code, gem_why.as_deref()) {
+            ("grade", "UNDECIDED", _) => blank::not_ready(
+                "꿀종목 등급 미정 — 판정 불가 조건이 등급을 바꿀 수 있어 게시하지 않음",
+                None,
+                None,
+                "",
+            ),
+            (_, _, Some(why)) => blank::unjudgeable(why, "꿀종목 입력 스냅샷", "판정 불가"),
+            ("chart", _, None) => {
+                blank::unjudgeable("④ 차트 조건 판정 없음", "러너 차트 판독", "판정 없음")
+            }
+            _ => overview::unexplained("꿀종목 결론", key),
+        }
+    });
+    out.insert("conclusions".into(), conclusions);
+    let mut breakout = json!({"detection": s04.get("detection").cloned(), "detectors": s04.get("detectors").cloned()});
+    blank::reason_nulls(&mut breakout, |key| match key {
+        "detection" => blank::not_applicable(
+            "최근 5거래일 안 돌파 검출 없음 — 검출기별 미발화 사유는 detectors",
+        ),
+        _ => blank::unjudgeable("S04 답에 이 칸 없음", "S04 시나리오 답", "칸 없음"),
+    });
+    let mut pattern = json!({"trend_template": trend, "box": boxed, "week52": week52,
+           "breakout": breakout, "levels": s04.get("levels").cloned()});
+    blank::reason_nulls(&mut pattern, |_| {
+        blank::unjudgeable("S04 답에 이 블록 없음", "S04 시나리오 답", "블록 없음")
+    });
+    out.insert("pattern".into(), pattern);
     out.insert("s04".into(), s04);
     out.insert("acc".into(), acc.block);
     out.insert("horizons".into(), horizons);
     out.insert("facts_digest".into(), json!(digest(&facts.0)));
     out.insert(
         "facts".into(),
-        Value::Array(facts.0.iter().map(Fact::json).collect()),
+        Value::Array(facts.0.iter().map(Fact::published).collect()),
     );
     (Value::Object(out), files)
 }
@@ -1825,6 +2073,67 @@ fn open(root: &Path, create: bool) -> Result<Option<Connection>, String> {
 
 /// The explanation of `digest`, or where its request is.
 pub fn summary_value(root: &Path, market: &str, symbol: &str, digest: &str, now_us: i64) -> Value {
+    let mut summary = summary_cells(root, market, symbol, digest, now_us);
+    reason_summary(&mut summary);
+    summary
+}
+
+/// Why a cell of the summary block is blank: a summary not produced (queued, running, never
+/// requested, failed, expired, no local LLM) has no text, model, time or caveats — its own
+/// `blank_reason` says which; a produced one without caveats wrote none; a request not started
+/// or finished has no instant yet; no request row means none was made for these facts.
+fn reason_summary(summary: &mut Value) {
+    let status = summary["status"].as_str().unwrap_or_default().to_string();
+    let row_why = summary["blank_reason"]
+        .as_str()
+        .filter(|why| !why.is_empty())
+        .map(str::to_string);
+    if let Some(request) = summary.get_mut("request").filter(|r| r.is_object()) {
+        let state = request["state"].as_str().unwrap_or_default().to_string();
+        let open = matches!(state.as_str(), "QUEUED" | "RUNNING");
+        blank::reason_nulls(request, |key| match key {
+            "started_at" | "completed_at" if open => blank::not_ready(
+                format!("요청 상태 {state} — 아직 그 단계 전"),
+                None,
+                None,
+                "",
+            ),
+            "detail" => blank::not_applicable("요청 상세 메모 없음 — 실패·만료 때만 적음"),
+            _ => blank::unjudgeable(
+                format!("요약 요청 행(상태 {state})에 이 기록 없음"),
+                "outlook_summaries.sqlite requests",
+                "기록 없음",
+            ),
+        });
+    }
+    blank::reason_nulls(summary, |key| match (key, status.as_str(), &row_why) {
+        ("caveats", "READY", _) => blank::not_applicable("요약 생산자가 단서(caveats)를 적지 않음"),
+        ("request", _, _) => blank::not_applicable("이 사실 묶음의 요약 요청 기록 없음"),
+        ("elapsed_ms", "READY", _) => blank::unjudgeable(
+            "요약 소요 시간 기록 없음",
+            "outlook_summaries.sqlite summaries",
+            "기록 없음",
+        ),
+        (_, "QUEUED", _) => blank::not_ready(
+            "요약 요청이 대기열에 있음 — 로컬 LLM 처리 전",
+            None,
+            None,
+            "",
+        ),
+        (_, "RUNNING", _) => blank::not_ready("로컬 LLM 이 요약을 만드는 중", None, None, ""),
+        (_, _, Some(why)) => {
+            blank::unjudgeable(why.clone(), "outlook_summaries.sqlite", "요약 없음")
+        }
+        _ => blank::unjudgeable(
+            format!("요약 상태 {status} — 요약 없음"),
+            "outlook_summaries.sqlite",
+            "요약 없음",
+        ),
+    });
+}
+
+/// [`summary_value`] before its reasons.
+fn summary_cells(root: &Path, market: &str, symbol: &str, digest: &str, now_us: i64) -> Value {
     let none = |status: &str, reason: Option<String>| {
         json!({"status": status, "facts_digest": digest, "authority": "EXPLANATION_ONLY",
                "paragraphs": [], "caveats": null, "model": null, "prompt_revision": null,

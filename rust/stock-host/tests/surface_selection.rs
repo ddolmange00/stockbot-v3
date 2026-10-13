@@ -96,6 +96,12 @@ fn read(root: &Path, market: &str, symbol: &str) -> (Value, String, Option<Strin
 fn read_at(root: &Path, market: &str, symbol: &str, now: i64) -> (Value, String, Option<String>) {
     let inst = analysis::instrument(Some(market), Some(symbol)).expect("instrument");
     let (value, file) = selection::read(root, &inst, now);
+    // SB-52: every block, a run's or a blank's, says why each of its nulls is null.
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&value);
+    assert!(
+        unreasoned.is_empty(),
+        "selection_quality {market}:{symbol}: null without a reason at {unreasoned:?}"
+    );
     (value, file.status.code().to_string(), file.blank_reason)
 }
 
@@ -169,15 +175,29 @@ fn the_selection_block_is_the_producers_latest_run_or_says_why() {
     assert_eq!(sam_block["session"], "2026-10-06");
     assert_eq!(sam_block["eligible"], true);
     assert_eq!(sam_block["ineligible"], json!([]));
-    assert_eq!(
-        sam_block["rules"],
-        json!([
-            {"id": "rule_a_trend_cash", "tag": "SELECT_QUALITY_TREND_CASH", "verdict": true,
-             "missing_reason": null, "missing_reason_code": null, "pctile": 0.06},
-            {"id": "rule_b_high_value", "tag": "SELECT_QUALITY_HIGH_VALUE", "verdict": false,
-             "missing_reason": null, "missing_reason_code": null, "pctile": 0.32},
-        ])
-    );
+    // Field by field: a judged rule also says why it has no missing reason code (SB-52).
+    let rules = sam_block["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 2);
+    for (rule, (id, tag, verdict, pctile)) in rules.iter().zip([
+        ("rule_a_trend_cash", "SELECT_QUALITY_TREND_CASH", true, 0.06),
+        (
+            "rule_b_high_value",
+            "SELECT_QUALITY_HIGH_VALUE",
+            false,
+            0.32,
+        ),
+    ]) {
+        assert_eq!(rule["id"], id);
+        assert_eq!(rule["tag"], tag);
+        assert_eq!(rule["verdict"], verdict);
+        assert_eq!(rule["missing_reason"], Value::Null);
+        assert_eq!(rule["missing_reason_code"], Value::Null);
+        assert_eq!(rule["pctile"], pctile);
+        assert_eq!(
+            rule["missing_reason_code_blank_reason"]["code"],
+            "NOT_APPLICABLE"
+        );
+    }
     assert_eq!(
         sam_block["factors"],
         json!({"near_high": 0.96, "trend_tpl": 1.0, "cash_quality": 1.0,

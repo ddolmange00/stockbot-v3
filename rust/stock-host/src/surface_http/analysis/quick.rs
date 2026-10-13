@@ -8,11 +8,12 @@
 //! drawer, the page and the map never disagree; `source.kind` is `COMPOSITE`
 //! and `source.files` lists every file read.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::overview::{self, Doc, Stored};
 use super::{Instrument, bot, chart};
 use crate::surface_http::atlas::{self, AtlasIndex};
+use crate::surface_http::blank;
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::materializer::Store;
 use crate::surface_http::runtime::Answer;
@@ -47,16 +48,21 @@ pub fn related(index: &AtlasIndex, inst: &Instrument) -> (Value, Option<String>,
                 .unwrap_or_default()
                 .iter()
                 .map(|g| {
-                    let top: Vec<Value> = g["members"]
-                        .as_array()
-                        .map(|m| m.iter().take(RELATED_PER_GROUP).cloned().collect())
-                        .unwrap_or_default();
-                    json!({
+                    let mut top = Value::Array(
+                        g["members"]
+                            .as_array()
+                            .map(|m| m.iter().take(RELATED_PER_GROUP).cloned().collect())
+                            .unwrap_or_default(),
+                    );
+                    overview::reason_each(&mut top, |_, key| member_reason(inst.market, key));
+                    let mut group = json!({
                         "kind": g["kind"], "code": g["code"], "name": g["name"],
                         "name_status": g["name_status"], "connects": g["connects"],
                         "basis": g["basis"], "peer_count": g["peer_count"],
                         "top": top, "blank_reason": g["blank_reason"],
-                    })
+                    });
+                    overview::reason_row(&mut group, group_reason);
+                    group
                 })
                 .collect();
             let all_links = data["links"]
@@ -67,23 +73,34 @@ pub fn related(index: &AtlasIndex, inst: &Instrument) -> (Value, Option<String>,
                 .iter()
                 .take(RELATED_LINKS)
                 .map(|l| {
-                    json!({
+                    let mut other = json!({"market": l["other"]["market"], "code": l["other"]["code"], "name": l["other"]["name"]});
+                    blank::reason_nulls(&mut other, |key| match key {
+                        "name" => blank::unjudgeable(
+                            "연계 상대 종목이 아틀라스 노드에 없음 — 이름 없음",
+                            "아틀라스 노드",
+                            "노드 없음",
+                        ),
+                        _ => overview::unexplained("아틀라스 연계 상대", key),
+                    });
+                    let mut link = json!({
                         "relation_type": l["relation_type"], "label": l["label"],
-                        "other": {"market": l["other"]["market"], "code": l["other"]["code"], "name": l["other"]["name"]},
-                    })
+                        "other": other,
+                    });
+                    blank::reason_nulls(&mut link, |key| {
+                        overview::unexplained("아틀라스 연계", key)
+                    });
+                    link
                 })
                 .collect();
-            (
-                json!({
-                    "mcap_unit": data["center"]["mcap_unit"],
-                    "groups": groups,
-                    "links": links,
-                    "links_total_count": all_links.len(),
-                    "links_blank_reason": data["links_blank_reason"],
-                }),
-                None,
-                files,
-            )
+            let mut out = json!({
+                "mcap_unit": data["center"]["mcap_unit"],
+                "groups": groups,
+                "links": links,
+                "links_total_count": all_links.len(),
+                "links_blank_reason": data["links_blank_reason"],
+            });
+            blank::reason_nulls(&mut out, |key| overview::unexplained("아틀라스 관계", key));
+            (out, None, files)
         }
         Err(atlas::Refused::NotFound(message)) => (
             Value::Null,
@@ -91,6 +108,61 @@ pub fn related(index: &AtlasIndex, inst: &Instrument) -> (Value, Option<String>,
             files,
         ),
         Err(atlas::Refused::Invalid(_, message)) => (Value::Null, Some(message), files),
+    }
+}
+
+/// Why an atlas group cell is blank (§21 `Group.name_status`): a code without a published name
+/// is `UNRESOLVED`; an instrument with neither a KIS classification nor a screener sector is
+/// `UNASSIGNED`.
+fn group_reason(row: &Map<String, Value>, key: &str) -> Value {
+    let status = row
+        .get("name_status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match (key, status) {
+        ("name", "UNRESOLVED") => blank::unjudgeable(
+            "분류 코드의 이름이 게시된 분류표에 없음(UNRESOLVED) — 코드는 code 칸",
+            "아틀라스 분류 이름표",
+            "이름 없음",
+        ),
+        ("name", "UNASSIGNED") => blank::not_applicable(
+            "KIS 분류·스크리너 섹터가 없는 종목 묶음(UNASSIGNED) — 묶음 이름 없음",
+        ),
+        _ => overview::unexplained("아틀라스 묶음", key),
+    }
+}
+
+/// Why a related member cell is blank: the atlas node has no cap (KR: the reference market-cap
+/// set, `atlas::caps`; US: the sector screener row's `market_cap_usd`) — §21 sorts it last.
+fn member_reason(market: &str, key: &str) -> Value {
+    match key {
+        "mcap" if market == "US" => blank::unjudgeable(
+            "섹터 스크리너 행에 이 종목 시가총액(USD) 없음 — 묶음 안 순서는 시총 있는 종목 뒤",
+            "섹터 스크리너 market_cap_usd",
+            "값 없음",
+        ),
+        "mcap" => blank::unjudgeable(
+            "참조 시총 집합에 이 종목 값 없음 — 묶음 안 순서는 시총 있는 종목 뒤",
+            "아틀라스 참조 시총",
+            "값 없음",
+        ),
+        "name" => blank::unjudgeable("아틀라스 노드에 종목명 없음", "아틀라스 노드", "이름 없음"),
+        _ => overview::unexplained("아틀라스 묶음 멤버", key),
+    }
+}
+
+/// Why a mini-chart cell is blank: the chart model's own reason when it gives one, else the rows'
+/// (the last trade date and the completeness hang on the bars).
+fn mini_reason(chart: &Value, key: &str) -> Value {
+    let own = &chart[format!("{key}_blank_reason")];
+    if !own.is_null() {
+        return own.clone();
+    }
+    match (key, chart["rows_blank_reason"].as_str()) {
+        ("last_trade_date" | "completeness" | "columns" | "rows", Some(why)) => {
+            blank::unjudgeable(format!("일봉 행 없음 — {why}"), "lake 일봉", "행 없음")
+        }
+        _ => overview::unexplained("미니 차트", key),
     }
 }
 
@@ -130,10 +202,12 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
                 &doc,
                 inst,
                 &name,
+                &name_reason,
                 Some(&semantic),
                 &extras.horizon,
             );
-            let news = overview::news_items_joined(&doc, inst, &name, Some(&semantic));
+            let news =
+                overview::news_items_joined(&doc, inst, &name, &name_reason, Some(&semantic));
             let lead = disclosures
                 .iter()
                 .find(|item| {
@@ -156,24 +230,35 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
                 .into_iter()
                 .take(RECENT_EVENTS)
                 .map(|item| {
-                    json!({
+                    let mut event = json!({
                         "id": item["id"], "type": item["type"], "title": item["title"],
                         "at": item["at"], "date": item["date"],
-                    })
+                    });
+                    // An event row is its item's cells: the item's own reasons.
+                    overview::reason_row(&mut event, |_, key| {
+                        let given = &item[format!("{key}_blank_reason")];
+                        if given.is_null() {
+                            overview::unexplained("최근 사건", key)
+                        } else {
+                            given.clone()
+                        }
+                    });
+                    event
                 })
                 .collect();
-            (
-                json!({
-                    "sector": pick("sector"),
-                    "industry": pick("industry"),
-                    "corp_class": pick("corp_class"),
-                    "snapshot": snapshot,
-                    "valuation": doc.block("valuation", "fundamentals"),
-                }),
-                lead,
-                recent,
-                Value::Null,
-            )
+            let mut header = json!({
+                "sector": pick("sector"),
+                "industry": pick("industry"),
+                "corp_class": pick("corp_class"),
+                "snapshot": snapshot,
+                "valuation": doc.block("valuation", "fundamentals"),
+            });
+            let raw = identity.and_then(Value::as_object);
+            let market = doc.market();
+            blank::reason_nulls(&mut header, |key| {
+                overview::identity_reason(raw, market, key)
+            });
+            (header, lead, recent, Value::Null)
         }
         Stored::Missing | Stored::Unreadable(_) => (
             Value::Null,
@@ -192,7 +277,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
         .as_array()
         .and_then(|cards| cards.first())
         .cloned();
-    let bot = json!({
+    let mut bot = json!({
         "runtime_source": bot_data["runtime_source"],
         "tracked": bot_data["tracked"],
         "tracked_blank_reason": bot_data["tracked_blank_reason"],
@@ -204,7 +289,25 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
         "positions": bot_data["positions"],
         "latest_no_trade": bot_data["no_trades"].as_array().and_then(|r| r.first()).cloned(),
     });
-    let mini = json!({
+    // The runner's own reasons (`bot::read`): the source's, the universe's, the cards'.
+    let runtime_why = bot_data["runtime_source"]["blank_reason"]
+        .as_str()
+        .filter(|why| !why.is_empty());
+    let tracked_why = bot_data["tracked_blank_reason"]
+        .as_str()
+        .filter(|why| !why.is_empty());
+    blank::reason_nulls(&mut bot, |key| match (key, runtime_why.or(tracked_why)) {
+        ("card", _) => match bot_data["scenario_blank_reason"].as_str() {
+            Some(why) => json!(why),
+            None => overview::unexplained("러너 종목 모델", "scenario_cards"),
+        },
+        ("tracked" | "latest_no_trade", Some(why)) => json!(why),
+        ("latest_no_trade", None) => blank::not_applicable(
+            "러너 미진입(no-trade) 기록 없음 — 이 종목에서 러너가 거절을 기록하지 않음",
+        ),
+        _ => overview::unexplained("러너 종목 모델", key),
+    });
+    let mut mini = json!({
         "columns": chart_data["columns"],
         "rows": chart_data["rows"],
         "rows_blank_reason": chart_data["rows_blank_reason"],
@@ -217,6 +320,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
         // STR-31 §6: the setups the last bar's verdict holds, on the same item schema as the chart.
         "overlays": {"setups": chart::setups::mini_overlay(store.instrument(), store.runtime_config(), inst, MINI_BARS)},
     });
+    blank::reason_nulls(&mut mini, |key| mini_reason(&chart_data, key));
 
     let mut files = vec![analysis_file];
     files.extend(chart_files);
@@ -224,21 +328,28 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
     files.extend(atlas_files);
     files.extend(assessment_files);
     files.extend(semantic.files(&[&semantic.disclosures, &semantic.news]));
-    Ok((
-        json!({
-            "market": inst.market,
-            "symbol": inst.symbol,
-            "name": name,
-            "name_blank_reason": name_reason,
-            "header": header,
-            "analysis_blank_reason": analysis_blank,
-            "mini_chart": mini,
-            "bot": bot,
-            "lead_disclosure": lead,
-            "recent_events": recent,
-            "relations": rel,
-            "relations_blank_reason": rel_reason,
-        }),
-        files,
-    ))
+    let mut data = json!({
+        "market": inst.market,
+        "symbol": inst.symbol,
+        "name": name,
+        "name_blank_reason": name_reason,
+        "header": header,
+        "analysis_blank_reason": analysis_blank,
+        "mini_chart": mini,
+        "bot": bot,
+        "lead_disclosure": lead,
+        "recent_events": recent,
+        "relations": rel,
+        "relations_blank_reason": rel_reason,
+    });
+    let analysis_why = data["analysis_blank_reason"].clone();
+    blank::reason_nulls(&mut data, |key| match key {
+        "header" | "lead_disclosure" if !analysis_why.is_null() => analysis_why.clone(),
+        "lead_disclosure" => blank::not_applicable("분석 정본에 공시 행 없음 — 대표 공시 없음"),
+        _ => overview::unexplained("종목 요약(P-01)", key),
+    });
+    // The drawer says each repeated reason once (`reason_dict`, plan/UI.md §14; lead 46
+    // 2026-10-13: the P-01 body's size).
+    blank::intern_reasons(&mut data);
+    Ok((data, files))
 }

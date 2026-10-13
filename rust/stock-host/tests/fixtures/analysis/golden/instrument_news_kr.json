@@ -6,7 +6,11 @@
       "pit_cutoff": "2026-09-22T23:17:48.285539Z",
       "revision": "company_analysis:stock_analyze_once.v1",
       "schema_version": "company_analysis.v1",
-      "stage1": null
+      "stage1": null,
+      "stage1_blank_reason": {
+        "code": "NOT_READY",
+        "text": "1단 전 종목 분석(analysis_universe)이 이 시장에 아직 없음 — 저장된 심층 분석만"
+      }
     },
     "blank_reason": null,
     "body": {
@@ -18,10 +22,22 @@
         "items": [
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "at": null,
+            "at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+            },
             "blank_reason": "접수 시각 없음(DART 접수일만)",
             "classification": {
               "category_label": null,
+              "category_label_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+              },
               "form_label": "CAPITAL",
               "risk_level": "INFO"
             },
@@ -29,6 +45,10 @@
             "filed_date": "2026-08-21",
             "id": "DISC:KR:20260821000616",
             "importance": null,
+            "importance_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 공시마다 선언"
+            },
             "interpretation": {
               "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
               "direction_risk": null,
@@ -40,8 +60,20 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "source": {
               "name": "DART",
               "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260821000616"
@@ -58,10 +90,22 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "at": null,
+            "at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+            },
             "blank_reason": "접수 시각 없음(DART 접수일만)",
             "classification": {
               "category_label": null,
+              "category_label_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+              },
               "form_label": "EARNINGS",
               "risk_level": "INFO"
             },
@@ -69,6 +113,10 @@
             "filed_date": "2026-07-30",
             "id": "DISC:KR:20260730800103",
             "importance": null,
+            "importance_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 공시마다 선언"
+            },
             "interpretation": {
               "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
               "direction_risk": null,
@@ -80,8 +128,20 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "source": {
               "name": "DART",
               "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260730800103"
@@ -98,10 +158,22 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "at": null,
+            "at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+            },
             "blank_reason": "접수 시각 없음(DART 접수일만)",
             "classification": {
               "category_label": null,
+              "category_label_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+              },
               "form_label": "EARNINGS",
               "risk_level": "INFO"
             },
@@ -109,6 +181,10 @@
             "filed_date": "2026-07-30",
             "id": "DISC:KR:20260730800077",
             "importance": null,
+            "importance_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 공시마다 선언"
+            },
             "interpretation": {
               "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
               "direction_risk": null,
@@ -120,8 +196,20 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "source": {
               "name": "DART",
               "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260730800077"
@@ -138,10 +226,22 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "at": null,
+            "at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+            },
             "blank_reason": "접수 시각 없음(DART 접수일만)",
             "classification": {
               "category_label": null,
+              "category_label_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+              },
               "form_label": "OWNERSHIP",
               "risk_level": "CAUTION"
             },
@@ -149,6 +249,10 @@
             "filed_date": "2026-07-24",
             "id": "DISC:KR:20260724000625",
             "importance": null,
+            "importance_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 공시마다 선언"
+            },
             "interpretation": {
               "blank_reason": "방향·리스크 판단 없음 — 생산자 미제공",
               "direction_risk": null,
@@ -213,8 +317,20 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "source": {
               "name": "DART",
               "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260724000625"
@@ -231,10 +347,22 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "at": null,
+            "at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+            },
             "blank_reason": "접수 시각 없음(DART 접수일만)",
             "classification": {
               "category_label": null,
+              "category_label_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+              },
               "form_label": "OPS",
               "risk_level": "INFO"
             },
@@ -242,6 +370,10 @@
             "filed_date": "2026-07-23",
             "id": "DISC:KR:20260723800875",
             "importance": null,
+            "importance_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 공시마다 선언"
+            },
             "interpretation": {
               "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
               "direction_risk": null,
@@ -253,8 +385,20 @@
             },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+            },
             "source": {
               "name": "DART",
               "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260723800875"
@@ -281,17 +425,47 @@
         "items": [
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "at": "2026-09-22T23:12:00.000000Z",
             "blank_reason": "기사 본문 미수집 — 제목·링크만",
             "classification": null,
+            "classification_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "기사는 분류(서식·위험 등급)가 없음 — 공시 전용 칸"
+            },
             "date": "2026-09-23",
             "id": "NEWS:KR:naver_news_e8e156ab6c7ef3e8cd5f7a17",
             "importance": null,
+            "importance_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 기사마다 선언"
+            },
             "interpretation": null,
+            "interpretation_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "기사 본문",
+              "quality": "미수집",
+              "text": "기사 본문 미수집 — 원문 기반 해석 없음"
+            },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "source": {
               "name": "naver_news_search",
               "url": "https://www.cstimes.com/news/articleView.html?idxno=721781"
@@ -308,17 +482,47 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "at": "2026-09-22T23:12:00.000000Z",
             "blank_reason": "기사 본문 미수집 — 제목·링크만",
             "classification": null,
+            "classification_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "기사는 분류(서식·위험 등급)가 없음 — 공시 전용 칸"
+            },
             "date": "2026-09-23",
             "id": "NEWS:KR:naver_news_7992d373ef6ab72d8f500552",
             "importance": null,
+            "importance_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 기사마다 선언"
+            },
             "interpretation": null,
+            "interpretation_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "기사 본문",
+              "quality": "미수집",
+              "text": "기사 본문 미수집 — 원문 기반 해석 없음"
+            },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "source": {
               "name": "naver_news_search",
               "url": "https://www.thebell.co.kr/free/content/ArticleView.asp?key=202609171736305880107111"
@@ -335,17 +539,47 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "at": "2026-09-22T23:07:00.000000Z",
             "blank_reason": "기사 본문 미수집 — 제목·링크만",
             "classification": null,
+            "classification_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "기사는 분류(서식·위험 등급)가 없음 — 공시 전용 칸"
+            },
             "date": "2026-09-23",
             "id": "NEWS:KR:naver_news_598df52e9d1c92756efa88d5",
             "importance": null,
+            "importance_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 기사마다 선언"
+            },
             "interpretation": null,
+            "interpretation_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "기사 본문",
+              "quality": "미수집",
+              "text": "기사 본문 미수집 — 원문 기반 해석 없음"
+            },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "source": {
               "name": "naver_news_search",
               "url": "https://www.yna.co.kr/view/AKR20260923025100008?input=1195m"
@@ -362,17 +596,47 @@
           },
           {
             "ai_note": null,
+            "ai_note_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "at": "2026-09-22T23:05:00.000000Z",
             "blank_reason": "기사 본문 미수집 — 제목·링크만",
             "classification": null,
+            "classification_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "기사는 분류(서식·위험 등급)가 없음 — 공시 전용 칸"
+            },
             "date": "2026-09-23",
             "id": "NEWS:KR:naver_news_8ff2c1a5d1e0bff5a1a0436d",
             "importance": null,
+            "importance_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 기사마다 선언"
+            },
             "interpretation": null,
+            "interpretation_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "기사 본문",
+              "quality": "미수집",
+              "text": "기사 본문 미수집 — 원문 기반 해석 없음"
+            },
             "market": "KR",
             "provider_text": null,
+            "provider_text_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "reaction": null,
+            "reaction_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "seen_at": null,
+            "seen_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
+            },
             "source": {
               "name": "naver_news_search",
               "url": "https://www.newsis.com/view/NISX20260923_0003801268"
@@ -389,6 +653,10 @@
           }
         ],
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
+        },
         "total": 4
       }
     },
@@ -401,10 +669,26 @@
       "fiscal_month": 12,
       "homepage_url": "https://www.samsung.com/sec",
       "industry": null,
+      "industry_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "국장 업종명 원천",
+        "quality": "생산자에 원천 없음",
+        "text": "국장 생산자는 업종명을 싣지 않음(빠진 능력 industry) — 섹터(KIS 업종 분류)와 DART 업종코드(industry_code)만"
+      },
       "industry_code": "264",
       "ir_url": null,
+      "ir_url_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "OpenDART 기업개황",
+        "quality": "값 없음",
+        "text": "DART 기업개황에 이 칸 값 없음"
+      },
       "market_cap_krw": 1616496000000000.0,
       "market_cap_usd": null,
+      "market_cap_usd_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "국장 시가총액은 원화 칸(market_cap_krw)"
+      },
       "name": "삼성전자",
       "sector": "전기·전자"
     },

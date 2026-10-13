@@ -6,7 +6,11 @@
       "pit_cutoff": "2026-09-22T16:54:42.142231Z",
       "revision": "company_analysis:stock_analyze_once.v1",
       "schema_version": "company_analysis.v1",
-      "stage1": null
+      "stage1": null,
+      "stage1_blank_reason": {
+        "code": "NOT_READY",
+        "text": "1단 전 종목 분석(analysis_universe)이 이 시장에 아직 없음 — 저장된 심층 분석만"
+      }
     },
     "blank_reason": null,
     "body": {
@@ -19,12 +23,20 @@
         "note": "Finnhub 애널리스트 의견 집계(매수/보유/매도 카운트) · 증권사별 목표가는 무료 티어 부재 — 국장 컨센서스보다 밀도 낮음",
         "value": {
           "aggregate_opinion_score": null,
+          "aggregate_opinion_score_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "집계 의견 점수는 유료 집계 공급자(FnSpace 등)만 — 이 정본 출처(finnhub_recommendation_trends)에 없음"
+          },
           "as_of": "2026-09-22T16:54:42.142231Z",
           "changed_count": 0,
           "firm_count": 0,
           "latest_date": "2026-09-01",
           "opinions": [],
           "recency_window_days": null,
+          "recency_window_days_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "증권사별 목표가 의견 행 없음 — 집계 의견 카운트(recommendations)만(미장 무료 티어는 목표가 미제공)"
+          },
           "recommendations": [
             {
               "buy": 41,
@@ -65,14 +77,46 @@
             "finnhub_recommendation_trends"
           ],
           "target_firm_count": null,
+          "target_firm_count_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "증권사별 목표가 의견 행 없음 — 집계 의견 카운트(recommendations)만(미장 무료 티어는 목표가 미제공)"
+          },
           "target_latest_date": null,
+          "target_latest_date_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "증권사별 목표가 의견 행 없음 — 집계 의견 카운트(recommendations)만(미장 무료 티어는 목표가 미제공)"
+          },
           "target_oldest_date": null,
+          "target_oldest_date_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "증권사별 목표가 의견 행 없음 — 집계 의견 카운트(recommendations)만(미장 무료 티어는 목표가 미제공)"
+          },
           "target_price_avg": null,
+          "target_price_avg_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "증권사별 목표가 의견 행 없음 — 집계 의견 카운트(recommendations)만(미장 무료 티어는 목표가 미제공)"
+          },
           "target_price_high": null,
+          "target_price_high_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "증권사별 목표가 의견 행 없음 — 집계 의견 카운트(recommendations)만(미장 무료 티어는 목표가 미제공)"
+          },
           "target_price_low": null,
+          "target_price_low_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "증권사별 목표가 의견 행 없음 — 집계 의견 카운트(recommendations)만(미장 무료 티어는 목표가 미제공)"
+          },
           "target_price_median": null,
+          "target_price_median_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "증권사별 목표가 의견 행 없음 — 집계 의견 카운트(recommendations)만(미장 무료 티어는 목표가 미제공)"
+          },
           "target_price_sample": 0,
           "targets_stale": null,
+          "targets_stale_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "증권사별 목표가 의견 행 없음 — 집계 의견 카운트(recommendations)만(미장 무료 티어는 목표가 미제공)"
+          },
           "window_end": "2026-09-22",
           "window_start": "2026-03-06"
         }
@@ -96,6 +140,10 @@
         "evidence_section": "earnings_event",
         "health": "LIVE",
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
+        },
         "value": {
           "eps_estimate": 2.5231,
           "event_date": "2026-11-17",
@@ -1830,16 +1878,52 @@
     },
     "identity": {
       "address": null,
+      "address_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "ceo_name": null,
+      "ceo_name_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "corp_class": "NASDAQ",
       "corp_code": null,
+      "corp_code_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "established_date": null,
+      "established_date_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "fiscal_month": null,
+      "fiscal_month_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "homepage_url": null,
+      "homepage_url_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "industry": "Semiconductors",
       "industry_code": null,
+      "industry_code_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "ir_url": null,
+      "ir_url_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "market_cap_krw": null,
+      "market_cap_krw_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 시가총액은 달러 칸(market_cap_usd)"
+      },
       "market_cap_usd": 5479858000000.0,
       "name": "NVIDIA Corporation - Common Stock",
       "sector": "Technology"

@@ -781,6 +781,30 @@ fn answer_golden(name: &str, answer: Answer, fx: &Fixture) -> Value {
     out
 }
 
+/// SB-52: every null of a published model carries its reason beside it.
+fn reasoned(name: &str, data: &Value) {
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(data);
+    assert!(
+        unreasoned.is_empty(),
+        "{name}: null without a reason at {unreasoned:?}"
+    );
+}
+
+/// `value` without the `*_blank_reason` keys the surfaces add beside their blanks (SB-52): the
+/// producer's values, for comparing a carried document with its source.
+fn bare(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(key, _)| !key.ends_with("_blank_reason"))
+                .map(|(key, item)| (key.clone(), bare(item)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(bare).collect()),
+        other => other.clone(),
+    }
+}
+
 /// No response carries a rule sentence or a template (plan/UI.md §15).
 fn assert_no_template(value: &Value) {
     match value {
@@ -879,9 +903,10 @@ fn financial_comparison_is_the_producers_exact_receipt_and_rejects_mixed_inputs(
     store_scores(root, "KR", score.to_string());
     let names = NameIndex::default();
     let (result, files) = overview::read(root, &names, &kr_samsung(), Section::Financials).unwrap();
+    // The producer's receipt, value for value (the block adds `*_blank_reason` beside blanks).
     assert_eq!(
-        result["body"]["comparison"]["value"],
-        score["financial_comparison"]
+        bare(&result["body"]["comparison"]["value"]),
+        bare(&score["financial_comparison"])
     );
     assert_eq!(
         result["body"]["comparison"]["value"]["groups"][0]["quarters"][3]["metrics"]["interest_paid"]
@@ -934,6 +959,7 @@ fn golden_financial_comparison_for_both_markets() {
             overview::read(fx.repo.root(), &fx.names, &inst, Section::Financials),
             &fx,
         );
+        reasoned(&format!("instrument_financials_{tag}"), &out["data"]);
         assert!(out["data"]["body"]["comparison"]["value"].is_object());
         assert_eq!(
             out["data"]["body"]["comparison"]["value"]["status"],
@@ -1023,6 +1049,10 @@ fn golden_instrument_models_for_both_markets() {
             assert_no_template(&out);
             assert_eq!(out["files"][0]["status"], "OK", "{tag} {name}");
             assert!(out["data"]["analysis"]["analysis_id"].is_string());
+            // The KR overview and flow tabs carry the canonical investor-flow head and window
+            // stats `refdata` builds — reasoned there (value_unit_note, complete_through,
+            // stats sums and streak side), asserted here like every tab.
+            reasoned(&format!("instrument_{name}_{tag}"), &out["data"]);
         }
     }
 
@@ -1108,6 +1138,7 @@ fn golden_instrument_models_for_both_markets() {
         chart::read_tf(&reads, &kr_samsung(), chart::Tf::D1, 731, false),
         &fx,
     );
+    reasoned("instrument_chart_kr", &kr_chart["data"]);
     assert_eq!(kr_chart["data"]["bar_count"], 4);
     assert_eq!(kr_chart["data"]["rows"][0][0], "2026-08-27");
     assert_eq!(kr_chart["data"]["last_trade_date"], "2026-09-02");
@@ -1116,6 +1147,7 @@ fn golden_instrument_models_for_both_markets() {
         chart::read_tf(&reads, &us_nvda(), chart::Tf::D1, 731, false),
         &fx,
     );
+    reasoned("instrument_chart_us", &us_chart["data"]);
     assert_eq!(
         us_chart["data"]["rows"][1],
         json!([
@@ -1141,6 +1173,7 @@ fn golden_instrument_models_for_both_markets() {
         bot::read(&fx.config, &fx.names, &kr_samsung(), ANALYSIS_NOW_US),
         &fx,
     );
+    reasoned("runtime_instrument_kr", &kr_bot["data"]);
     let data = &kr_bot["data"];
     assert_eq!(
         data["runtime_source"]["status"], "READY",
@@ -1167,6 +1200,7 @@ fn golden_instrument_models_for_both_markets() {
         bot::read(&fx.config, &fx.names, &us_nvda(), ANALYSIS_NOW_US),
         &fx,
     );
+    reasoned("runtime_instrument_us", &us_bot["data"]);
     assert_eq!(
         us_bot["data"]["scenario_cards"][0]["candidate"]["scenario"]["entry"],
         "231.00"
@@ -1180,6 +1214,7 @@ fn golden_instrument_models_for_both_markets() {
         bot::read(&fx.config, &fx.names, &outside, ANALYSIS_NOW_US),
         &fx,
     );
+    reasoned("runtime_instrument_untracked", &untracked["data"]);
     assert_eq!(untracked["data"]["tracked"], false);
     assert!(
         untracked["data"]["scenario_blank_reason"]
@@ -1210,6 +1245,7 @@ fn golden_instrument_models_for_both_markets() {
             quick::read(&store, &inst, ANALYSIS_NOW_US),
             &fx,
         );
+        reasoned(&format!("symbol_quick_{tag}"), &out["data"]);
         assert_no_template(&out);
         let body = serde_json::to_vec(&out["data"]).unwrap();
         assert!(body.len() < 20 * 1024, "{tag} P-01 {} bytes", body.len());
@@ -1273,7 +1309,8 @@ fn v18_business_comparisons_flow_through_consensus_with_unchanged_original_bytes
     let (data, files) = overview::read(root, &fx.names, &inst, Section::Consensus).unwrap();
     let mut expected = case["surface_document"].clone();
     expected["matches_current_deep_analysis"] = json!(true);
-    assert_eq!(data["body"]["macro_review"], expected);
+    // The original values (the surface adds SB-52 reasons beside the blanks).
+    assert_eq!(bare(&data["body"]["macro_review"]), bare(&expected));
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert_eq!(
         files
@@ -1314,7 +1351,10 @@ fn company_macro_research_cache_is_read_through_the_consensus_route_and_never_re
     let original = serde_json::to_vec(&case["research_document"]).unwrap();
     std::fs::write(&path, &original).unwrap();
     let (data, files) = overview::read(root, &fx.names, &inst, Section::Consensus).unwrap();
-    assert_eq!(data["body"]["macro_review"], case["surface_document"]);
+    assert_eq!(
+        bare(&data["body"]["macro_review"]),
+        bare(&case["surface_document"])
+    );
     assert_eq!(std::fs::read(&path).unwrap(), original);
     let source = files
         .iter()
@@ -1482,9 +1522,11 @@ fn research_history_keeps_pinned_originals_without_current_analysis_and_has_exac
     for key in ["fact_sheet", "macro_review", "source_fingerprint"] {
         assert!(selected["selected"]["advice"].get(key).is_none());
     }
+    // `public_document` is the captured public fields as written; the structured `advice` beside
+    // it is the same document with SB-52 reasons beside its blanks.
     let original: Value =
         serde_json::from_str(selected["selected"]["public_document"].as_str().unwrap()).unwrap();
-    assert_eq!(original, selected["selected"]["advice"]);
+    assert_eq!(bare(&original), bare(&selected["selected"]["advice"]));
     assert_eq!(selected["as_of_scope"], research_history::CAPTURE_SCOPE);
     let envelope = |data, files: Vec<_>| {
         let published = Published::build_kind(
@@ -1500,6 +1542,15 @@ fn research_history_keeps_pinned_originals_without_current_analysis_and_has_exac
     };
     let (full_index, full_files) = read(vec![]);
     let (other_selected, other_files) = read(vec![("revision".into(), hashes[1].clone())]);
+    // The model's own data (the envelope's `source.files[].mtime` is the envelope's).
+    for (name, data) in [
+        ("index", &full_index),
+        ("page_one", &index),
+        ("selected", &selected),
+        ("selected_other", &other_selected),
+    ] {
+        reasoned(&format!("company_research_history {name}"), data);
+    }
     golden(
         "company_research_history",
         &json!({"index": envelope(full_index, full_files), "page_one": envelope(index.clone(), index_files),
@@ -2480,6 +2531,87 @@ fn intraday_reads_the_extended_minutes_the_backfill_stored_apart() {
     );
 }
 
+/// ⑩ (정민님 2026-10-13): the collector's regular-session REST tape (`bars_rest`) fills the minutes
+/// the lake's `bars` does not hold — a desk-shown or searched instrument's — labelled `LAKE_REST`,
+/// counted in `rest_rows`; a minute `bars` holds stays the lake's, with or without `ext`.
+#[test]
+fn intraday_reads_the_rest_tape_where_the_lake_has_no_minute() {
+    use stock_domain::arrow_schema::Timeframe;
+
+    let repo = legacy_repo::LegacyRepo::empty("analysis-bars-rest");
+    let root = repo.root();
+    let lake = chart::lake_root(root);
+    std::fs::create_dir_all(&lake).unwrap();
+    let day = "2026-10-02";
+    let minute = |h: u32, m: u32, volume: i64, source: &str| {
+        let ts = local(day, h, m, -4);
+        BarRow {
+            instrument_id: "NVDA".to_string(),
+            market: "US".to_string(),
+            ts_ns: ts,
+            open: 1_800_000,
+            high: 1_810_000,
+            low: 1_790_000,
+            close: 1_805_000,
+            price_scale: 4,
+            volume,
+            turnover: Some(1_800_000 * volume),
+            pit_available_at_ns: ts + 61 * NS,
+            quality: "HEALTHY".to_string(),
+            source_id: source.to_string(),
+            revision: 0,
+            ingested_at_ns: Some(ts + 62 * NS),
+        }
+    };
+    let partition = format!("market=US/tf=M1/date={day}");
+    commit(
+        &lake,
+        &partition,
+        vec![minute(15, 59, 501_129, "kis_overseas_minute")],
+    );
+    LakeWriter::for_dataset(
+        &lake,
+        "fixture-analysis",
+        stock_lake::schema::BARS_REST_DATASET,
+        Timeframe::M1,
+    )
+    .commit(&CommitUnit {
+        partition: format!("{partition}/bucket=03"),
+        rows: vec![
+            minute(15, 58, 4_200, "kis-rest"),
+            minute(15, 59, 999, "kis-rest"),
+        ],
+        source_revisions: Vec::new(),
+    })
+    .unwrap();
+    let reads = analysis::InstrumentReads::new(root);
+    for ext in [false, true] {
+        let (data, files) = chart::read_tf(&reads, &us_nvda(), chart::Tf::M1, 100, ext).unwrap();
+        let sources: Vec<&str> = data["row_sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(sources, ["LAKE_REST", "LAKE"], "ext={ext}: {data}");
+        let volumes: Vec<i64> = data["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row[6].as_i64().unwrap())
+            .collect();
+        // 15:59 is the lake's (501,129), 15:58 only the tape's.
+        assert_eq!(volumes, [4_200, 501_129]);
+        assert_eq!(data["rest_rows"], 1);
+        assert!(
+            files
+                .iter()
+                .any(|f| f.name == "lake_bars_rest_m1" && f.status.code() == "OK"),
+            "{files:?}"
+        );
+    }
+}
+
 // ── the routes ──────────────────────────────────────────────────────────────
 
 async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {
@@ -3392,8 +3524,9 @@ fn chart_view_joins_a_migrated_seam_and_names_a_factorless_cut() {
 /// view: the golden `chart_unaffected_split_lane` was written by the chart of f8f42b8c (before
 /// the change) for the stored split series without a ledger — its rows and every overlay,
 /// `edge_stats` included (the receipt `input_basis` aside: it only gained a field; the `setups`
-/// overlay of WP-E, 2026-10-11, was added to it — the only change, additive). A ledger
-/// whose rows reach another instrument changes nothing.
+/// overlay of WP-E, 2026-10-11, and the SB-52 `*_blank_reason` keys beside the blanks were added
+/// to it — additive, the values unchanged). A ledger whose rows reach another instrument
+/// changes nothing.
 #[test]
 fn chart_of_a_lane_no_ledger_row_reaches_is_unchanged() {
     let pick = |answer: &Value| {
@@ -3405,6 +3538,7 @@ fn chart_of_a_lane_no_ledger_row_reaches_is_unchanged() {
     let (elsewhere, elsewhere_w1) = split_chart("chart-unaffected-elsewhere", Some(true));
     let shape = json!({"D1": pick(&without), "W1_rows": without_w1["rows"]});
     golden("chart_unaffected_split_lane", &shape);
+    reasoned("chart_unaffected_split_lane", &shape);
     assert_eq!(
         json!({"D1": pick(&elsewhere), "W1_rows": elsewhere_w1["rows"]}),
         shape
@@ -3558,8 +3692,8 @@ fn split_minute_chart(tag: &str, ledger: Option<bool>) -> (Value, Value) {
 /// `minute_chart_unaffected_split_lane` was written by the chart of d8ef35ee (before the minutes
 /// read the daily view) for the stored split minutes without a ledger — the `M1` and derived
 /// `M5` rows and every overlay (the receipt `input_basis` aside; the `setups` overlay of WP-E,
-/// 2026-10-11 — blank on minutes — was added to it, the only change). A ledger whose rows reach
-/// another instrument changes nothing.
+/// 2026-10-11 — blank on minutes — and the SB-52 `*_blank_reason` keys beside the blanks were
+/// added to it, values unchanged). A ledger whose rows reach another instrument changes nothing.
 #[test]
 fn minute_chart_of_a_lane_no_ledger_row_reaches_is_unchanged() {
     let pick = |answer: &Value| {
@@ -3574,6 +3708,7 @@ fn minute_chart_of_a_lane_no_ledger_row_reaches_is_unchanged() {
     assert_eq!(m5["bar_count"], 12 * MINUTES / 5);
     let shape = json!({"M1": pick(&m1), "M5": pick(&m5)});
     golden("minute_chart_unaffected_split_lane", &shape);
+    reasoned("minute_chart_unaffected_split_lane", &shape);
     assert_eq!(
         json!({"M1": pick(&m1_elsewhere), "M5": pick(&m5_elsewhere)}),
         shape
@@ -4129,11 +4264,19 @@ fn long_lane(tag: &str, factorless: bool) -> (legacy_repo::LegacyRepo, analysis:
 /// A daily-grain answer without the request's instant (`price_basis.as_of`, and the one the
 /// instrument's own `edge_stats` state) and the paging fields the chart gained with the daily
 /// pages (`row_ts`, `before`, `has_older`, `older_cursor`, the receipt's
-/// `single_set_from_index`) — what the first page was before them.
+/// `single_set_from_index`) — what the first page was before them; a removed cell's SB-52 reason
+/// goes with it.
 fn first_page_shape(answer: &Value) -> Value {
     let mut out = answer.clone();
     let object = out.as_object_mut().unwrap();
-    for key in ["row_ts", "before", "has_older", "older_cursor"] {
+    for key in [
+        "row_ts",
+        "before",
+        "has_older",
+        "older_cursor",
+        "before_blank_reason",
+        "older_cursor_blank_reason",
+    ] {
         object.remove(key);
     }
     if let Some(receipt) = out
@@ -4145,6 +4288,7 @@ fn first_page_shape(answer: &Value) -> Value {
     for path in ["/price_basis", "/overlays/edge_stats/self/price_basis"] {
         if let Some(basis) = out.pointer_mut(path).and_then(Value::as_object_mut) {
             basis.remove("as_of");
+            basis.remove("as_of_blank_reason");
         }
     }
     out
@@ -4155,7 +4299,8 @@ fn first_page_shape(answer: &Value) -> Value {
 /// for the long split lane — `D1` (100 of 480 sessions, the split inside), `W1` (30), `MN1`
 /// (10) — and the lane with a factorless action inside the page (`D1`, the cut and the overlays
 /// after it): rows, overlays, basis, cuts, actions, counts, byte for byte (the `setups`
-/// overlay of WP-E, 2026-10-11, was added to it — the only change, additive).
+/// overlay of WP-E, 2026-10-11, and the SB-52 `*_blank_reason` keys beside the blanks were added
+/// to it — additive, the values unchanged).
 #[test]
 fn daily_first_page_is_unchanged_by_paging() {
     let (_repo, reads) = long_lane("daily-first-page", false);
@@ -4174,6 +4319,7 @@ fn daily_first_page_is_unchanged_by_paging() {
     assert_eq!(shape["D1"]["applied_actions"].as_array().unwrap().len(), 1);
     assert_eq!(shape["D1_cut"]["cuts"].as_array().unwrap().len(), 1);
     golden("chart_daily_first_page", &shape);
+    reasoned("chart_daily_first_page", &shape);
 }
 
 /// The per-row overlay values of a chart answer by name (`ma:5`, `bb:lower`, `rsi`, …), each as

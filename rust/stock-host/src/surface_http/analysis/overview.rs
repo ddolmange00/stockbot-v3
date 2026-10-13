@@ -40,6 +40,7 @@ use sha2::{Digest, Sha256};
 use super::Instrument;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::{fromisoformat_utc, kst_date, normalized_date, rfc3339_micros};
+use crate::surface_http::blank;
 use crate::surface_http::briefing::{NameIndex, passthrough, utc_time};
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::refdata::{self, InstrumentExtras};
@@ -281,6 +282,15 @@ impl<'a> Doc<'a> {
         self.doc.get(key).cloned().unwrap_or(Value::Null)
     }
 
+    /// The analysis' market (`identity.market`, checked against the request on load).
+    pub fn market(&self) -> &'a str {
+        self.doc
+            .get("identity")
+            .and_then(|identity| identity.get("market"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
     /// `{value, evidence_section, health, as_of, note, blank_reason}` — the
     /// value as stored (times normalized), and why it is empty when it is.
     pub fn block(&self, key: &str, evidence: &str) -> Value {
@@ -296,15 +306,301 @@ impl<'a> Doc<'a> {
             .and_then(|s| s.get("blank_reason"))
             .and_then(Value::as_str)
             .filter(|r| !r.is_empty());
-        let blank = empty.then(|| self.empty_reason(evidence, producer_reason));
-        json!({
-            "value": value.map(carried),
+        let empty_why = empty.then(|| self.empty_reason(evidence, producer_reason));
+        let mut value = value.map(carried);
+        if let Some(value) = value.as_mut() {
+            self.reason_value(key, value);
+        }
+        let mut block = json!({
+            "value": value,
             "evidence_section": evidence,
             "health": section.and_then(|s| s.get("health")).cloned(),
             "as_of": section.map_or(Value::Null, |s| time_value(s.get("as_of"))),
             "note": if empty { Value::Null } else { producer_reason.map_or(Value::Null, |r| json!(r)) },
-            "blank_reason": blank,
-        })
+            "blank_reason": empty_why,
+        });
+        for cell in ["health", "as_of", "note"] {
+            if block[cell].is_null() {
+                block[format!("{cell}_blank_reason")] = self.block_reason(cell, evidence, empty);
+            }
+        }
+        block
+    }
+
+    /// Why a block's own `health` / `as_of` / `note` cell is blank (`SourceEvidence` of the
+    /// section it names): no such section, a section that states no time (an `UNSUPPORTED`
+    /// section has none) or one that does not convert, and a note only an axis with a value has
+    /// (an empty one gives its producer reason as `blank_reason`). One cause, one sentence: the
+    /// block's `evidence_section` names the section.
+    fn block_reason(&self, cell: &str, evidence: &str, empty: bool) -> Value {
+        let section = self.evidence.get(evidence);
+        let health = section
+            .and_then(|s| s.get("health"))
+            .and_then(Value::as_str);
+        match (cell, section) {
+            ("health" | "as_of", None) => blank::unjudgeable(
+                "분석 정본에 이 블록의 근거 구획 없음 — 상태·기준 시각을 적지 않음",
+                "분석 정본 evidence.sections",
+                "구획 없음",
+            ),
+            ("health", Some(_)) => blank::unjudgeable(
+                "근거 구획에 health 칸 없음",
+                "분석 정본 evidence.sections",
+                "칸 없음",
+            ),
+            ("as_of", Some(s)) => match (s.get("as_of").and_then(Value::as_str), health) {
+                (Some(raw), _) => blank::unjudgeable(
+                    format!("근거 구획의 기준 시각 {raw} 을 UTC 시각으로 읽지 못함"),
+                    "분석 정본 evidence.sections",
+                    "시각 형식 아님",
+                ),
+                (None, Some("UNSUPPORTED")) => blank::not_applicable(
+                    "근거 구획이 지원 안 함(UNSUPPORTED) — 생산자가 기준 시각을 적지 않음",
+                ),
+                (None, Some(health)) => blank::unjudgeable(
+                    format!("근거 구획(상태 {health})에 기준 시각 없음"),
+                    "분석 정본 evidence.sections",
+                    "시각 없음",
+                ),
+                (None, None) => blank::unjudgeable(
+                    "근거 구획에 상태·기준 시각 칸 없음",
+                    "분석 정본 evidence.sections",
+                    "칸 없음",
+                ),
+            },
+            ("note", _) if empty => {
+                blank::not_applicable("값 없는 축 — 생산자 사유는 이 블록의 blank_reason 칸")
+            }
+            ("note", _) => blank::not_applicable(
+                "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음",
+            ),
+            _ => unexplained("분석 정본 블록", cell),
+        }
+    }
+
+    /// The analysis' latest annual financial period (`compute_valuation` reads the same one).
+    fn latest_annual(&self) -> Option<&'a Map<String, Value>> {
+        self.get("financial_periods")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .filter(|period| period.get("period_type").and_then(Value::as_str) == Some("ANNUAL"))
+            .max_by_key(|period| period.get("fiscal_year").and_then(Value::as_i64))
+    }
+
+    /// Whether the price snapshot came through the KR candidate pin path
+    /// (`analyze_stock.py` `_candidate_market_loader`), which calls no KIS quote.
+    fn pinned(&self) -> bool {
+        self.evidence
+            .get("price_bars")
+            .and_then(|s| s.get("source"))
+            .and_then(Value::as_str)
+            == Some("candidate_pinned_chart_and_mark")
+            || self
+                .get("market_snapshot")
+                .is_some_and(|snapshot| !snapshot["candidate_source"].is_null())
+    }
+
+    /// Puts the producer's blank reasons beside the nulls of one stored block (`key`), read from
+    /// its contract in `stockbot/shared/contracts/company_analysis.py`.
+    fn reason_value(&self, key: &str, value: &mut Value) {
+        let market = self.market();
+        match key {
+            "market_snapshot" => {
+                let pinned = self.pinned();
+                let intraday = self
+                    .evidence
+                    .get("price_bars")
+                    .and_then(|s| s.get("blank_reason"))
+                    .and_then(Value::as_str)
+                    .filter(|why| !why.is_empty());
+                reason_row(value, |_, key| {
+                    snapshot_reason(key, market, pinned, intraday)
+                });
+            }
+            "valuation" => reason_row(value, |row, key| self.valuation_reason(row, key)),
+            "derived_metrics" => reason_derived(value, market),
+            "technicals" => reason_row(value, technicals_reason),
+            "consensus" => reason_row(value, consensus_reason),
+            "financial_periods" => reason_each(value, |row, key| period_reason(row, key, market)),
+            "governance" => reason_governance(value, market),
+            "short_interest" => {
+                reason_row(value, |row, key| short_interest_reason(row, key, market))
+            }
+            "short_flow" => reason_short_flow(value, market),
+            "supply_snapshot" => reason_row(value, supply_reason),
+            "upcoming_earnings" => reason_row(value, earnings_reason),
+            "piotroski" => reason_row(value, piotroski_reason),
+            "investor_flow" => reason_investor_series(value),
+            _ => {}
+        }
+    }
+
+    /// Why a `valuation` cell is blank (`ValuationSnapshot` / `compute_valuation`): PBR and BPS
+    /// from the KIS reference PBR, else from the latest annual equity over the listed shares in
+    /// the price's own currency (US: the SEC book value, `_valuation_builder`); the cross-check
+    /// cells only when both exist; PER only over a positive annual EPS; leverage from the latest
+    /// annual period. A native receipt (`input_receipt`) states each metric's own reason.
+    fn valuation_reason(&self, row: &Map<String, Value>, key: &str) -> Value {
+        let market = self.market();
+        let snapshot = self.get("market_snapshot");
+        let snap = |name: &str| {
+            snapshot
+                .and_then(|s| s.get(name))
+                .filter(|value| !value.is_null())
+        };
+        let annual = self.latest_annual();
+        let period = annual
+            .and_then(|p| p.get("period"))
+            .and_then(Value::as_str)
+            .unwrap_or("기간 표기 없음");
+        let of_annual = |name: &str| annual.and_then(|p| p.get(name)).filter(|v| !v.is_null());
+        let receipt_why = row
+            .get("input_receipt")
+            .and_then(|r| r["receipt"]["metrics"][key]["reason"].as_str());
+        if let Some(why) = receipt_why {
+            return blank::unjudgeable(
+                format!("원 입력 영수증이 이 지표를 내지 않음 — {why}"),
+                "valuation_input_receipt",
+                "NOT_READY",
+            );
+        }
+        let has = |name: &str| row.get(name).is_some_and(|value| !value.is_null());
+        match key {
+            // The pin path has no listed shares and no reference PBR: the quote cells' cause.
+            "pbr"
+            | "bps"
+            | "shares_outstanding"
+            | "shares_basis"
+            | "kis_reference_pbr"
+            | "pbr_reference_deviation_pct"
+            | "pbr_reference_mismatch"
+                if market != "US" && self.pinned() =>
+            {
+                pin_reason()
+            }
+            "eps" | "per" | "net_debt" | "interest_coverage" if annual.is_none() => {
+                blank::unjudgeable(
+                    "연간(ANNUAL) 재무 기간 없음 — 연간 기준 지표(EPS·PER·레버리지) 산출 안 함",
+                    "분석 정본 financial_periods",
+                    "연간 기간 없음",
+                )
+            }
+            "eps" => blank::unjudgeable(
+                format!("최근 연간({period}) 재무에 EPS 없음"),
+                "분석 정본 financial_periods eps",
+                "값 없음",
+            ),
+            "per" => match row.get("eps").and_then(Value::as_f64) {
+                Some(eps) => blank::not_applicable(format!(
+                    "연간 EPS {eps} ≤ 0 — PER 은 연간 EPS 가 양수일 때만 산출"
+                )),
+                None => {
+                    blank::unjudgeable("연간 EPS 없음 — PER 산출 안 함", "valuation eps", "값 없음")
+                }
+            },
+            "pbr_source" | "bps_source" if has(&key[..3]) => blank::unjudgeable(
+                "구 저장본 — 출처 라벨(SU-4) 전에 저장됨",
+                "분석 정본 valuation",
+                "라벨 없음",
+            ),
+            "pbr_source" | "bps_source" => {
+                blank::not_applicable("값이 없는 지표 — 출처 라벨도 없음")
+            }
+            "bps" if row.get("pbr_source").and_then(Value::as_str) == Some("finnhub") => {
+                blank::not_applicable("PBR 이 Finnhub 연간 비율 스탬프 — BPS 는 함께 오지 않음")
+            }
+            "pbr" | "bps" if market == "US" => blank::unjudgeable(
+                "SEC 정본 자기자본·주식수로 PBR·BPS 를 내지 못함(가격·재무 통화 불일치·주식수 0 이하·자기자본 없음 중 하나) — Finnhub 비율도 없음",
+                "SEC companyfacts 자기자본·주식수",
+                "산출 불가",
+            ),
+            "pbr" | "bps" => {
+                let mut causes: Vec<String> = Vec::new();
+                if snap("listed_shares").is_none() {
+                    causes.push("상장주식수 없음".into());
+                }
+                if annual.is_none() {
+                    causes.push("연간 재무 기간 없음".into());
+                } else if of_annual("total_equity")
+                    .and_then(Value::as_f64)
+                    .is_none_or(|equity| equity <= 0.0)
+                {
+                    causes.push(format!("최근 연간({period}) 총자본 없음·0 이하"));
+                }
+                match (
+                    snap("price_currency").and_then(Value::as_str),
+                    of_annual("currency").and_then(Value::as_str),
+                ) {
+                    (None, _) => causes.push("가격 통화 표기 없음".into()),
+                    (Some(price), Some(books)) if price != books => {
+                        causes.push(format!("재무 통화 {books} ≠ 가격 통화 {price}"));
+                    }
+                    _ => {}
+                }
+                if causes.is_empty() {
+                    causes.push("자체 산출 입력은 있으나 값이 나오지 않음".into());
+                }
+                blank::unjudgeable(
+                    format!(
+                        "KIS 참고 PBR 없음 · 자체 산출 불가({}) — PBR·BPS 없음",
+                        causes.join(" · ")
+                    ),
+                    "KIS 참고 PBR · 상장주식수 · 연간 총자본",
+                    "값 없음",
+                )
+            }
+            "shares_outstanding" | "shares_basis" if market == "US" => blank::unjudgeable(
+                "SEC 정본으로 BPS 를 내지 못해 분모 주식수를 싣지 않음",
+                "SEC companyfacts 주식수",
+                "산출 불가",
+            ),
+            "shares_outstanding" | "shares_basis" if snap("listed_shares").is_none() => {
+                no_listed_shares()
+            }
+            "shares_outstanding" | "shares_basis" => blank::not_applicable(
+                "BPS 를 내지 못해 분모 주식수를 싣지 않음 — 주식수는 BPS 와 함께만",
+            ),
+            "kis_reference_pbr" | "pbr_reference_deviation_pct" | "pbr_reference_mismatch"
+                if market == "US" =>
+            {
+                blank::not_applicable("KIS 참고 PBR 교차검증은 국장만 — 미장 PBR 은 SEC 산출 하나")
+            }
+            "kis_reference_pbr" | "pbr_reference_deviation_pct" | "pbr_reference_mismatch"
+                if row.get("pbr_source").and_then(Value::as_str) == Some("self") =>
+            {
+                blank::not_applicable("주값이 자체 재무 산출(self) — 교차검증 칸 비움")
+            }
+            "kis_reference_pbr" | "pbr_reference_deviation_pct" | "pbr_reference_mismatch"
+                if snap("reference_pbr").is_none() =>
+            {
+                blank::unjudgeable(
+                    "KIS 참고 PBR 없음 — 자체 재무 PBR 과의 교차검증 안 함",
+                    "KIS 현재가 inquire-price pbr",
+                    "값 없음",
+                )
+            }
+            "kis_reference_pbr" | "pbr_reference_deviation_pct" | "pbr_reference_mismatch" => {
+                blank::unjudgeable(
+                    "자체 재무 PBR 산출 불가(상장주식수·총자본·통화 중 하나 없음) — 교차검증 안 함",
+                    "상장주식수 · 연간 총자본",
+                    "값 없음",
+                )
+            }
+            "net_debt" => blank::unjudgeable(
+                format!(
+                    "최근 연간({period}) 재무에 순차입금 없음 — 차입 계정 행이 없어 무차입·미수집을 가리지 않음"
+                ),
+                "분석 정본 financial_periods net_debt",
+                "값 없음",
+            ),
+            "interest_coverage" => match annual {
+                Some(latest) => period_reason(latest, key, market),
+                None => unexplained("분석 정본 valuation", key),
+            },
+            _ => unexplained("분석 정본 valuation", key),
+        }
     }
 
     fn empty_reason(&self, evidence: &str, producer: Option<&str>) -> String {
@@ -399,9 +695,15 @@ fn date_key(date: Option<&str>) -> i64 {
 /// A DART row (`source_revision` `dart:…`) carries only its receipt date —
 /// the producer writes `rcept_dt` as `T00:00:00+09:00`
 /// (`dart_analysis_loaders.py`) — so its `at` is `null` and the day is
-/// `filed_date`; a SEC row carries its acceptance instant.
-pub fn disclosure_items(doc: &Doc<'_>, inst: &Instrument, name: &Value) -> Vec<Value> {
-    disclosure_items_joined(doc, inst, name, None)
+/// `filed_date`; a SEC row carries its acceptance instant. `name_why` is the
+/// dictionary's reason when `name` is `null` ([`dictionary_name`]).
+pub fn disclosure_items(
+    doc: &Doc<'_>,
+    inst: &Instrument,
+    name: &Value,
+    name_why: &Value,
+) -> Vec<Value> {
+    disclosure_items_joined(doc, inst, name, name_why, None)
 }
 
 /// [`disclosure_items`] with the semantic overlay joined (plan/UI.md §24):
@@ -411,6 +713,7 @@ pub fn disclosure_items_joined(
     doc: &Doc<'_>,
     inst: &Instrument,
     name: &Value,
+    name_why: &Value,
     semantic: Option<&SemanticOverlay>,
 ) -> Vec<Value> {
     let rows = doc
@@ -420,10 +723,13 @@ pub fn disclosure_items_joined(
         .flatten()
         .filter_map(Value::as_object)
         .map(|row| {
-            let (key, receipt, mut item) = disclosure_item(row, inst, name);
-            if let Some(overlay) = semantic {
-                semantic::apply_disclosure(&mut item, overlay.disclosure(inst.market, &receipt));
+            let (key, receipt, mut item) = disclosure_item(row, inst, name, name_why);
+            let lookup = semantic.map(|overlay| overlay.disclosure(inst.market, &receipt));
+            let importance_why = importance_reason(lookup.as_ref(), "공시");
+            if let Some(lookup) = lookup {
+                semantic::apply_disclosure(&mut item, lookup);
             }
+            reason_joined(&mut item, &importance_why);
             (key, receipt, item)
         })
         .collect();
@@ -436,10 +742,11 @@ pub fn disclosure_items_assessed(
     doc: &Doc<'_>,
     inst: &Instrument,
     name: &Value,
+    name_why: &Value,
     semantic: Option<&SemanticOverlay>,
     horizon: &Value,
 ) -> Vec<Value> {
-    let mut items = disclosure_items_joined(doc, inst, name, semantic);
+    let mut items = disclosure_items_joined(doc, inst, name, name_why, semantic);
     let projection = &horizon["filing_surface"];
     if projection["schema_version"] != "filing_surface.v1" {
         return items;
@@ -512,6 +819,14 @@ pub fn disclosure_items_assessed(
         } else {
             "공시 사실 재판정 반영 · 방향 설명의 원문·판본 연결 미확인"
         });
+        reason_interpretation(interp);
+        // The re-assessed level replaces the row's: so does its reason.
+        let classification = &mut item["classification"];
+        if let Some(map) = classification.as_object_mut() {
+            map.remove("risk_level_blank_reason");
+        }
+        drop_filled(classification);
+        reason_row(classification, classification_reason);
     }
     items
 }
@@ -520,6 +835,7 @@ fn disclosure_item(
     row: &Map<String, Value>,
     inst: &Instrument,
     name: &Value,
+    name_why: &Value,
 ) -> (i64, String, Value) {
     let mut reasons: Vec<String> = Vec::new();
     let revision = row
@@ -596,7 +912,7 @@ fn disclosure_item(
     interpretation_reasons.push("방향·리스크 판단 없음 — 생산자 미제공");
     let title = row.get("title").cloned().unwrap_or(Value::Null);
     let key = micros.unwrap_or_else(|| date_key(date.as_deref()));
-    let item = json!({
+    let mut item = json!({
         "id": id,
         "type": "DISCLOSURE",
         "market": inst.market,
@@ -627,13 +943,291 @@ fn disclosure_item(
         "reaction": null,
         "blank_reason": if reasons.is_empty() { Value::Null } else { json!(reasons.join(" · ")) },
     });
+    // The cells the semantic join never fills; `importance` and the interpretation are reasoned
+    // after it ([`reason_joined`]).
+    let at_why = match (date_only, filed_raw, parsed) {
+        (true, _, _) => {
+            blank::not_applicable("DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)")
+        }
+        (false, None, _) => blank::unjudgeable(
+            "공시 행에 접수 시각(filed_at) 없음",
+            "분석 정본 disclosures.filed_at",
+            "값 없음",
+        ),
+        (false, Some(_), Some((_, false))) => blank::unjudgeable(
+            "접수 시각에 시간대 없음 — UTC 로 옮기지 않음",
+            "분석 정본 disclosures.filed_at",
+            "시간대 없음",
+        ),
+        (false, Some(raw), _) => blank::unjudgeable(
+            format!("접수 시각 {raw} 을 UTC 시각으로 읽지 못함"),
+            "분석 정본 disclosures.filed_at",
+            "시각 형식 아님",
+        ),
+    };
+    let day_why = blank::unjudgeable(
+        "공시 행의 접수 시각(filed_at) 앞 10자리가 날짜가 아님 — 접수일 없음",
+        "분석 정본 disclosures.filed_at",
+        "날짜 아님",
+    );
+    // One cause for every cell the analysis' disclosure row has no column for.
+    let no_column = blank::not_applicable(
+        "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)",
+    );
+    reason_cells(
+        &mut item,
+        vec![
+            ("at", at_why),
+            ("date", day_why.clone()),
+            ("filed_date", day_why),
+            ("seen_at", no_column.clone()),
+            ("title", unexplained("분석 정본 disclosures", "title")),
+            ("ai_note", no_column.clone()),
+            ("provider_text", no_column.clone()),
+            ("reaction", no_column),
+        ],
+    );
+    let written = row.get("source_url").and_then(Value::as_str);
+    reason_row(&mut item["source"], |_, key| match key {
+        "name" => blank::unjudgeable(
+            "공시 판본(source_revision)에 원천 접두어 없음",
+            "분석 정본 disclosures.source_revision",
+            "값 없음",
+        ),
+        "url" => link_reason(written, "공시"),
+        _ => unexplained("공시 원천", key),
+    });
+    reason_row(&mut item["classification"], classification_reason);
+    reason_each(&mut item["symbols"], |_, key| symbol_reason(key, name_why));
     (key, receipt.to_string(), item)
+}
+
+/// Puts each `(key, reason)` beside `key` of the object `row` when that cell is null.
+fn reason_cells(row: &mut Value, cells: Vec<(&str, Value)>) {
+    if let Some(map) = row.as_object_mut() {
+        for (key, why) in cells {
+            if map.get(key).is_some_and(Value::is_null) {
+                map.insert(format!("{key}_blank_reason"), why);
+            }
+        }
+    }
+}
+
+/// Drops `<key>_blank_reason` beside a cell a later step filled (the semantic join, the filing
+/// re-assessment), so no reason stands beside a value.
+fn drop_filled(row: &mut Value) {
+    let Some(map) = row.as_object_mut() else {
+        return;
+    };
+    let filled: Vec<String> = map
+        .keys()
+        .filter(|key| {
+            key.strip_suffix("_blank_reason")
+                .is_some_and(|cell| map.get(cell).is_some_and(|value| !value.is_null()))
+        })
+        .cloned()
+        .collect();
+    for key in filled {
+        map.remove(&key);
+    }
+}
+
+/// Why an item's source URL is blank: the row has none, or one that is not https.
+fn link_reason(written: Option<&str>, what: &str) -> Value {
+    match written {
+        Some(url) => blank::unjudgeable(
+            format!("https 아닌 원문 주소는 싣지 않음 — 원문 {url}"),
+            "분석 정본 원문 주소",
+            "https 아님",
+        ),
+        None => blank::unjudgeable(
+            format!("분석 정본 {what} 행에 원문 주소 없음"),
+            "분석 정본 원문 주소",
+            "값 없음",
+        ),
+    }
+}
+
+/// Why a disclosure classification cell is blank: the analysis' rows have no category label,
+/// the form and risk level are the row's own; after the filing re-assessment
+/// (`filing_surface.v1`) a level is set only for a confirmed adverse fact.
+fn classification_reason(row: &Map<String, Value>, key: &str) -> Value {
+    match key {
+        "category_label" => blank::not_applicable(
+            "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만",
+        ),
+        "form_label" => blank::unjudgeable(
+            "공시 행에 서식(form_type) 없음",
+            "분석 정본 disclosures.form_type",
+            "값 없음",
+        ),
+        "risk_level" if row.contains_key("original_risk_level") => blank::not_applicable(
+            "공시 사실 재판정(filing_surface): 확인된 불리 사실 없음 — 위험 등급 없음(원 등급은 original_risk_level)",
+        ),
+        "risk_level" => blank::unjudgeable(
+            "공시 행에 위험 등급 없음",
+            "분석 정본 disclosures.risk_level",
+            "값 없음",
+        ),
+        "original_risk_level" => blank::unjudgeable(
+            "공시 사실 재판정 영수증에 원 위험 등급 없음",
+            "filing_surface.v1",
+            "값 없음",
+        ),
+        _ => unexplained("공시 분류", key),
+    }
+}
+
+/// Why an item's instrument name is blank: the dictionary's own reason ([`dictionary_name`]).
+fn symbol_reason(key: &str, name_why: &Value) -> Value {
+    match (key, name_why.as_str().filter(|why| !why.is_empty())) {
+        ("name", Some(why)) => blank::unjudgeable(why, "종목 사전(NameIndex)", "이름 없음"),
+        ("name", None) => blank::unjudgeable(
+            "종목 사전에 이 종목 이름 없음",
+            "종목 사전(NameIndex)",
+            "이름 없음",
+        ),
+        _ => unexplained("종목 표기", key),
+    }
+}
+
+/// Why a joined item has no importance: only the semantic producer declares one (`importance`
+/// of its row) — the read without the overlay, a row it has not processed yet, no producer
+/// file, or a processed row without a declaration.
+fn importance_reason(lookup: Option<&semantic::Lookup<'_>>, what: &str) -> Value {
+    match lookup {
+        None => blank::not_applicable(format!(
+            "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 {what}마다 선언"
+        )),
+        Some(semantic::Lookup::Found(_)) => blank::unjudgeable(
+            format!("의미 생산자가 이 {what}에 중요도를 선언하지 않음"),
+            "semantic 중요도",
+            "선언 없음",
+        ),
+        Some(semantic::Lookup::NotProcessed) => blank::not_ready(
+            format!("의미 생산자가 아직 이 {what}를 처리하지 않음 — 중요도 없음"),
+            None,
+            None,
+            "",
+        ),
+        Some(semantic::Lookup::NoProducer(why)) => blank::unjudgeable(
+            format!("의미 생산자 결과 없음 — {why}"),
+            "semantic 생산자 파일",
+            "파일 없음",
+        ),
+    }
+}
+
+/// The reasons of a joined item's semantic cells: its importance, the interpretation once no row
+/// reason covers it, the AI digest and the extracted facts.
+fn reason_joined(item: &mut Value, importance: &Value) {
+    if let Some(interp) = item.get_mut("interpretation").filter(|i| i.is_object()) {
+        reason_interpretation(interp);
+    }
+    if let Some(rule) = item.get_mut("importance_rule") {
+        reason_row(rule, |_, key| unexplained("의미 생산자 중요도 규칙", key));
+    }
+    drop_filled(item);
+    reason_row(item, |_, key| match key {
+        "importance" => importance.clone(),
+        _ => unexplained("공시·기사 항목", key),
+    });
+}
+
+/// Why an interpretation cell is blank once no row reason covers it (the semantic join rewrites
+/// `blank_reason`, empty when every slot was filled), and the AI digest's and the extracted
+/// facts' own cells (`FilingDigest`, `FilingFinding`).
+fn reason_interpretation(interp: &mut Value) {
+    drop_filled(interp);
+    if let Some(meaning) = interp.get_mut("meaning") {
+        reason_row(meaning, |_, key| match key {
+            "generated_at" => blank::unjudgeable(
+                "AI 요약 다이제스트의 생성 시각 없음·시각 형식 아님",
+                "AI 요약 다이제스트 created_at",
+                "값 없음",
+            ),
+            _ => blank::unjudgeable(
+                "AI 요약 다이제스트에 이 칸 없음",
+                "AI 요약 다이제스트",
+                "칸 없음",
+            ),
+        });
+    }
+    if let Some(findings) = interp.get_mut("key_changes") {
+        reason_each(findings, finding_reason);
+    }
+    let covered = interp["blank_reason"]
+        .as_str()
+        .is_some_and(|why| !why.trim().is_empty());
+    if !covered {
+        reason_row(interp, |_, key| match key {
+            "key_changes" => {
+                blank::unjudgeable("원문 추출 사실 없음", "공시 원문 추출", "사실 없음")
+            }
+            "meaning" => blank::unjudgeable("원문 AI 요약 없음", "AI 요약 다이제스트", "없음"),
+            "direction_risk" => blank::unjudgeable(
+                "방향·리스크 설명 없음 — 의미 생산자가 이 항목 설명을 내지 않음",
+                "semantic 방향·리스크 설명",
+                "없음",
+            ),
+            "status" => blank::unjudgeable(
+                "AI 다이제스트 상태 없음 — 다이제스트가 없음",
+                "AI 요약 다이제스트",
+                "없음",
+            ),
+            "document_status" => {
+                blank::unjudgeable("원문 문서 상태 표기 없음", "원문 문서", "값 없음")
+            }
+            "document" => blank::unjudgeable(
+                "의미 생산자의 원문 문서 영수증 없음",
+                "semantic 원문 문서",
+                "없음",
+            ),
+            _ => unexplained("공시·기사 해석", key),
+        });
+    }
+}
+
+/// Why an extracted filing fact cell is blank (`FilingFinding`): a level of risk only for a
+/// confirmed adverse fact (`filing_finding_assessment`); the legacy rows have none of the
+/// later cells.
+fn finding_reason(row: &Map<String, Value>, key: &str) -> Value {
+    let status = row.get("confirmation_status").and_then(Value::as_str);
+    let direction = row.get("impact_direction").and_then(Value::as_str);
+    match (key, status) {
+        ("risk_level", Some(status)) if status != "CONFIRMED" => blank::not_applicable(format!(
+            "확인(CONFIRMED) 아닌 사실({status}) — 위험 등급 없음"
+        )),
+        ("risk_level", Some(_)) if !matches!(direction, Some("ADVERSE" | "MIXED")) => {
+            blank::not_applicable("불리 방향 아닌 확인 사실 — 위험 등급 없음")
+        }
+        ("risk_level", None) => blank::unjudgeable(
+            "구 판본 추출 사실 — 위험 재판정 전",
+            "공시 추출 사실",
+            "재판정 전",
+        ),
+        (
+            "filing_item"
+            | "evidence_basis"
+            | "source_locator"
+            | "confirmation_status"
+            | "impact_direction"
+            | "extraction_revision"
+            | "source_fingerprint",
+            _,
+        ) => blank::unjudgeable(
+            "구 판본 추출 사실 — 재추출 전이라 이 칸 없음",
+            "공시 추출 사실",
+            "칸 없음",
+        ),
+        _ => unexplained("공시 추출 사실", key),
+    }
 }
 
 /// The instrument's news as `ui.event_radar.v1` items (title and link only —
 /// no article body is collected), newest first.
-pub fn news_items(doc: &Doc<'_>, inst: &Instrument, name: &Value) -> Vec<Value> {
-    news_items_joined(doc, inst, name, None)
+pub fn news_items(doc: &Doc<'_>, inst: &Instrument, name: &Value, name_why: &Value) -> Vec<Value> {
+    news_items_joined(doc, inst, name, name_why, None)
 }
 
 /// [`news_items`] with the semantic overlay joined (plan/UI.md §24): the
@@ -643,6 +1237,7 @@ pub fn news_items_joined(
     doc: &Doc<'_>,
     inst: &Instrument,
     name: &Value,
+    name_why: &Value,
     semantic: Option<&SemanticOverlay>,
 ) -> Vec<Value> {
     let rows = doc
@@ -694,21 +1289,81 @@ pub fn news_items_joined(
                 "blank_reason": reasons.join(" · "),
             });
             let mut item = item;
-            if let Some(overlay) = semantic {
-                let lookup = match row
+            // The analysis row's own cells (`NewsFact`: title, published_at, source, url).
+            let at_why = match published {
+                None => blank::unjudgeable(
+                    "기사 행에 게시 시각(published_at) 없음",
+                    "분석 정본 news.published_at",
+                    "값 없음",
+                ),
+                Some(raw) => blank::unjudgeable(
+                    format!("게시 시각 {raw} 을 시간대 있는 시각으로 읽지 못함"),
+                    "분석 정본 news.published_at",
+                    "시각 형식 아님",
+                ),
+            };
+            // One cause for every cell the analysis' news row has no column for.
+            let no_column = blank::not_applicable(
+                "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)",
+            );
+            reason_cells(
+                &mut item,
+                vec![
+                    ("at", at_why.clone()),
+                    ("date", at_why),
+                    ("seen_at", no_column.clone()),
+                    ("title", unexplained("분석 정본 news", "title")),
+                    ("classification", blank::not_applicable(
+                        "기사는 분류(서식·위험 등급)가 없음 — 공시 전용 칸",
+                    )),
+                    ("interpretation", blank::unjudgeable(
+                        "기사 본문 미수집 — 원문 기반 해석 없음",
+                        "기사 본문",
+                        "미수집",
+                    )),
+                    ("ai_note", no_column.clone()),
+                    ("provider_text", no_column.clone()),
+                    ("reaction", no_column),
+                ],
+            );
+            let written = row.get("url").and_then(Value::as_str);
+            reason_row(&mut item["source"], |_, key| match key {
+                "name" => blank::unjudgeable(
+                    "기사 행에 출처 없음",
+                    "분석 정본 news.source",
+                    "값 없음",
+                ),
+                "url" => link_reason(written, "기사"),
+                _ => unexplained("기사 원천", key),
+            });
+            let lookup = semantic.map(|overlay| {
+                match row
                     .get("url")
                     .and_then(Value::as_str)
                     .filter(|u| !u.is_empty())
                 {
                     Some(url) => overlay.news(url),
                     None => semantic::Lookup::NotProcessed,
-                };
+                }
+            });
+            let importance_why = importance_reason(lookup.as_ref(), "기사");
+            if let Some(lookup) = lookup {
                 semantic::apply_news(
                     &mut item,
                     lookup,
                     |market, code| json!({"code": code, "name": null, "market": market}),
                 );
             }
+            reason_each(&mut item["symbols"], |entry, key| {
+                if entry.get("code").and_then(Value::as_str) == Some(inst.symbol.as_str()) {
+                    symbol_reason(key, name_why)
+                } else {
+                    blank::not_applicable(
+                        "기사 언급 종목 — 이 표면은 언급 종목 이름을 사전에서 찾지 않음",
+                    )
+                }
+            });
+            reason_joined(&mut item, &importance_why);
             (micros.unwrap_or(i64::MIN), revision, item)
         })
         .collect();
@@ -720,7 +1375,7 @@ fn identity_json(doc: &Doc<'_>) -> Value {
         return Value::Null;
     };
     let pick = |key: &str| identity.get(key).cloned().unwrap_or(Value::Null);
-    json!({
+    let mut out = json!({
         "name": pick("name"),
         "sector": pick("sector"),
         "industry": pick("industry"),
@@ -735,11 +1390,15 @@ fn identity_json(doc: &Doc<'_>) -> Value {
         "fiscal_month": pick("fiscal_month"),
         "homepage_url": https(identity.get("homepage_url")),
         "ir_url": https(identity.get("ir_url")),
-    })
+    });
+    let market = doc.market();
+    blank::reason_nulls(&mut out, |key| identity_reason(Some(identity), market, key));
+    out
 }
 
-fn meta_json(doc: &Doc<'_>) -> Value {
-    json!({
+/// The analysis' head; `stage1_why` = why `stage1` is `null` ([`stage1_reason`]).
+fn meta_json(doc: &Doc<'_>, stage1_why: &Value) -> Value {
+    let mut out = json!({
         "analysis_id": doc.text("analysis_id"),
         "revision": doc.text("revision"),
         "evidence_set_id": doc.get("evidence").and_then(|e| e.get("evidence_set_id")).cloned(),
@@ -748,7 +1407,17 @@ fn meta_json(doc: &Doc<'_>) -> Value {
         // Which layer each group came from (plan/UI.md §19 "1단"): null = the stored deep
         // analysis alone.
         "stage1": doc.get("stage1").cloned().unwrap_or(Value::Null),
-    })
+    });
+    blank::reason_nulls(&mut out, |key| match key {
+        "stage1" => stage1_why.clone(),
+        "pit_cutoff" => blank::unjudgeable(
+            "분석 정본 기준 시각(pit_cutoff) 없음·UTC 시각으로 읽지 못함",
+            "분석 정본 pit_cutoff",
+            "시각 형식 아님",
+        ),
+        _ => unexplained("분석 정본 머리", key),
+    });
+    out
 }
 
 fn gap(field: &str, reason: &str) -> Value {
@@ -824,6 +1493,10 @@ fn analysis_flow(
     };
     let mut selected = Vec::new();
     let mut previous: Option<&str> = None;
+    let decomposed = source
+        .get("decomposed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     for row in rows {
         let Some(date) = row.get("date").and_then(Value::as_str) else {
             return refused("분석 수급 행의 날짜 미확인");
@@ -838,9 +1511,10 @@ fn analysis_flow(
         // Legacy series have no same-day settlement/finality receipt. Do not promote the
         // current civil day's estimate to settled flow just because it appears in the array.
         if date < local_day.as_str() {
-            selected.push(refdata::flow_row(
-                row.as_object().expect("date belongs to an object"),
-            ));
+            let mut projected =
+                refdata::flow_row(row.as_object().expect("date belongs to an object"));
+            reason_row(&mut projected, |_, key| flow_row_reason(key, decomposed));
+            selected.push(projected);
         }
     }
     let Some(last) = selected.last() else {
@@ -890,24 +1564,39 @@ fn overview_body(
     doc: &Doc<'_>,
     inst: &Instrument,
     name: &Value,
+    name_why: &Value,
     extras: &InstrumentExtras,
     semantic: Option<&SemanticOverlay>,
 ) -> Value {
     let (investor_latest, _, investor_reason) = analysis_flow(doc, inst, extras);
-    let disclosures = disclosure_items_assessed(doc, inst, name, semantic, &extras.horizon);
+    let disclosures =
+        disclosure_items_assessed(doc, inst, name, name_why, semantic, &extras.horizon);
     let marks: Vec<Value> = disclosures
         .iter()
         .map(|item| {
-            json!({
+            let mut mark = json!({
                 "id": item["id"],
                 "date": item["date"],
                 "title": item["title"],
                 "risk_level": item["classification"]["risk_level"],
-            })
+            });
+            // A mark is its item's cells: the item's own reasons.
+            reason_row(&mut mark, |_, key| {
+                let given = match key {
+                    "risk_level" => &item["classification"]["risk_level_blank_reason"],
+                    _ => &item[format!("{key}_blank_reason")],
+                };
+                if given.is_null() {
+                    unexplained("공시 표시", key)
+                } else {
+                    given.clone()
+                }
+            });
+            mark
         })
         .collect();
     let technicals = doc.get("technicals").and_then(Value::as_object);
-    let week52 = match technicals {
+    let mut week52 = match technicals {
         Some(t) => json!({
             "high": t.get("high_252"),
             "low": t.get("low_252"),
@@ -920,7 +1609,19 @@ fn overview_body(
             "blank_reason": "52주 고저 — 분석 정본에 기술지표(technicals) 없음",
         }),
     };
-    let piotroski = doc.get("piotroski").and_then(Value::as_object).map_or_else(
+    if let Some(t) = technicals {
+        reason_row(&mut week52, |_, key| match key {
+            "high" => technicals_reason(t, "high_252"),
+            "low" => technicals_reason(t, "low_252"),
+            "as_of" => blank::unjudgeable(
+                "기술지표 기준 시각 없음·UTC 시각으로 읽지 못함",
+                "분석 정본 technicals.as_of",
+                "시각 형식 아님",
+            ),
+            _ => unexplained("분석 정본 technicals", key),
+        });
+    }
+    let mut piotroski = doc.get("piotroski").and_then(Value::as_object).map_or_else(
         || {
             json!({"f_score": null, "coverage": null, "current_period": null, "prior_period": null,
                   "blank_reason": doc.block("piotroski", "fundamentals")["blank_reason"]})
@@ -935,15 +1636,44 @@ fn overview_body(
             })
         },
     );
-    let business = doc
+    if doc.get("piotroski").is_some() {
+        reason_row(&mut piotroski, |_, key| {
+            unexplained("분석 정본 piotroski", key)
+        });
+    }
+    let first_fact = doc
         .get("business_facts")
         .and_then(Value::as_array)
         .and_then(|list| list.first())
-        .and_then(Value::as_object)
-        .map_or_else(
-            || json!({"text": null, "source_url": null, "blank_reason": doc.block("business_facts", "business")["blank_reason"]}),
-            |fact| json!({"text": fact.get("text"), "source_url": https(fact.get("source_url")), "blank_reason": null}),
-        );
+        .and_then(Value::as_object);
+    let mut business = first_fact.map_or_else(
+        || json!({"text": null, "source_url": null, "blank_reason": doc.block("business_facts", "business")["blank_reason"]}),
+        |fact| json!({"text": fact.get("text"), "source_url": https(fact.get("source_url")), "blank_reason": null}),
+    );
+    if let Some(fact) = first_fact {
+        reason_row(&mut business, |_, key| match key {
+            "source_url" => match fact.get("source_url").and_then(Value::as_str) {
+                Some(url) => link_reason(Some(url), "사업 개요"),
+                None => {
+                    let receipt = fact
+                        .get("receipt_no")
+                        .or_else(|| fact.get("accession_number"))
+                        .and_then(Value::as_str);
+                    blank::unjudgeable(
+                        match receipt {
+                            Some(receipt) => format!(
+                                "사업 개요 발췌 행에 원문 주소(source_url) 없음 — 원문 접수번호 {receipt}"
+                            ),
+                            None => "사업 개요 발췌 행에 원문 주소(source_url) 없음".to_string(),
+                        },
+                        "분석 정본 business_facts.source_url",
+                        "값 없음",
+                    )
+                }
+            },
+            _ => unexplained("분석 정본 business_facts", key),
+        });
+    }
     let mut gaps = computed_gaps(extras);
     if let Some(reason) = &extras.metric_reason {
         gaps.push(gap("metric_evaluations", reason));
@@ -965,14 +1695,25 @@ fn overview_body(
                 .unwrap_or("외국인·기관 — 종목 수급 값 없음"),
         ));
     }
-    json!({
-        "horizon_scores": extras.horizon,
-        "sleeves": extras.sleeves,
-        "metric_evaluations": context_only(extras.metric_evaluations.clone()),
+    // The stored producer documents carried through: their blanks say the producer's reason.
+    let mut horizon = extras.horizon.clone();
+    reason_horizon(&mut horizon);
+    let mut sleeves = extras.sleeves.clone();
+    reason_each(&mut sleeves, sleeve_reason);
+    let mut metrics = extras.metric_evaluations.clone();
+    reason_metric_evaluations(&mut metrics);
+    let mut estimate = extras.investor_estimate.clone();
+    if estimate.is_object() {
+        reason_estimate(&mut estimate);
+    }
+    let mut body = json!({
+        "horizon_scores": horizon,
+        "sleeves": sleeves,
+        "metric_evaluations": context_only(metrics),
         "consensus": context_only(doc.block("consensus", "consensus")),
         "upcoming_earnings": doc.block("upcoming_earnings", "earnings_event"),
         "investor_latest": investor_latest,
-        "investor_estimate": extras.investor_estimate,
+        "investor_estimate": estimate,
         "snapshot": doc.block("market_snapshot", "price_bars"),
         "valuation": doc.block("valuation", "fundamentals"),
         "derived": doc.block("derived_metrics", "derived_metrics"),
@@ -984,7 +1725,117 @@ fn overview_body(
         "disclosure_total": disclosures.len(),
         "disclosure_marks": marks,
         "gaps": gaps,
-    })
+    });
+    blank::reason_nulls(&mut body, |key| match key {
+        "horizon_scores" | "sleeves" => scores_blank(extras, key),
+        "metric_evaluations" => blank::not_ready(
+            extras.metric_reason.clone().unwrap_or_else(|| {
+                "지표 판정 — 저장 파일에 metric_evaluations 블록 없음".to_string()
+            }),
+            None,
+            None,
+            "",
+        ),
+        "investor_latest" => investor_blank(inst.market, investor_reason.as_deref()),
+        "investor_estimate" => estimate_blank(inst.market, extras),
+        _ => unexplained("종합 탭", key),
+    });
+    body
+}
+
+/// Why a stored score block is blank (`refdata::instrument_extras` `scores_reason`): no stored
+/// scores yet, or scores of another analysis revision waiting to be recomputed; else the stored
+/// file has no such block.
+fn scores_blank(extras: &InstrumentExtras, key: &str) -> Value {
+    let (why, block) = match (&extras.scores_reason, key) {
+        (Some((horizon, _)), "horizon_scores") => (Some(horizon), "horizon_decision_scores"),
+        (Some((_, sleeves)), _) => (Some(sleeves), "investment_sleeves"),
+        (None, "horizon_scores") => (None, "horizon_decision_scores"),
+        (None, _) => (None, "investment_sleeves"),
+    };
+    match why {
+        Some(why) => blank::not_ready(why.clone(), None, None, ""),
+        None => blank::unjudgeable(
+            format!("저장된 점수 파일에 {block} 블록 없음"),
+            "company_analysis_scores",
+            "블록 없음",
+        ),
+    }
+}
+
+/// Why a sleeve cell is blank (`investment_sleeves.py`): a sleeve without the inputs it reads
+/// is `INSUFFICIENT_DATA`, one over a future analysis `FUTURE_DATA_BLOCKED` — neither scores.
+fn sleeve_reason(row: &Map<String, Value>, key: &str) -> Value {
+    let status = row
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let missing: Vec<&str> = row
+        .get("missing_capabilities")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    match (key, status) {
+        ("score", "INSUFFICIENT_DATA") => blank::unjudgeable(
+            format!(
+                "슬리브 입력 부족(INSUFFICIENT_DATA) — 빠진 능력 {}",
+                missing.join("·")
+            ),
+            "슬리브 분류 입력",
+            "입력 부족",
+        ),
+        ("score", "FUTURE_DATA_BLOCKED") => blank::unjudgeable(
+            "분석 기준 시각이 판단 시각 뒤(FUTURE_DATA_BLOCKED) — 슬리브 점수 없음",
+            "분석 정본 pit_cutoff",
+            "판단 시각 이후",
+        ),
+        _ => unexplained("저장 점수 슬리브", key),
+    }
+}
+
+/// Why the KR investor-type flow is blank (`refdata::instrument_extras` / [`analysis_flow`]): the
+/// US has no public investor-type source; a KR read names what is missing.
+fn investor_blank(market: &str, why: Option<&str>) -> Value {
+    let text = why.unwrap_or("외국인·기관 — 종목 수급 값 없음").to_string();
+    if market == "US" {
+        blank::not_applicable(text)
+    } else {
+        blank::unjudgeable(text, "investor_flows · 분석 정본 investor_flow", "값 없음")
+    }
+}
+
+/// Why the KR intraday estimate is blank (`investor_flow.v1` `intraday_estimate`, written by
+/// `investor_flow.py` during the regular session only): the side file is missing or unreadable,
+/// or it holds no estimate yet; the US has no such source.
+fn estimate_blank(market: &str, extras: &InstrumentExtras) -> Value {
+    if market == "US" {
+        return blank::not_applicable(
+            "미장 — 장중 외국인·기관 가집계 원천 없음(KIS 국내 가집계 TR 전용)",
+        );
+    }
+    match extras
+        .files
+        .iter()
+        .find(|file| file.name == "investor_flow")
+    {
+        Some(file) if !matches!(file.status, SourceStatus::Ok) => blank::not_ready(
+            file.blank_reason
+                .clone()
+                .unwrap_or_else(|| "종목 수급 파일(investor_flow.v1)을 읽지 못함".to_string()),
+            None,
+            None,
+            "",
+        ),
+        Some(_) => blank::not_ready(
+            "종목 수급 파일에 장중 가집계(intraday_estimate) 없음 — 정규장 밖이거나 첫 입력 전(외국인 09:30 · 기관 10:00)",
+            None,
+            None,
+            "",
+        ),
+        None => blank::not_applicable("이 탭은 장중 가집계 파일을 읽지 않음"),
+    }
 }
 
 fn relations_body(doc: &Doc<'_>) -> Value {
@@ -997,30 +1848,70 @@ fn relations_body(doc: &Doc<'_>) -> Value {
         map.and_then(|m| m.get(key)).cloned().unwrap_or(Value::Null)
     };
     let governance = doc.get("governance").and_then(Value::as_object);
-    let holders = governance.and_then(|g| g.get("major_holders")).cloned();
+    let mut holders = governance
+        .and_then(|g| g.get("major_holders"))
+        .cloned()
+        .map(carried);
+    if let Some(rows) = holders.as_mut() {
+        reason_holders(rows, doc.market());
+    }
+    let mut sector = json!({
+        "sector": from(identity, "sector"),
+        "industry": from(identity, "industry"),
+        "industry_code": from(identity, "industry_code"),
+        "sector_rank": from(cap, "sector_rank"),
+        "sector_peer_count": from(cap, "sector_peer_count"),
+        "rank_asof": from(cap, "rank_asof"),
+        "rank_blank_reason": if cap.is_none() {
+            json!("섹터 시총 순위 — 분석 정본에 없음(미장 시총은 USD 로 identity 에만)")
+        } else {
+            from(cap, "rank_blank_reason")
+        },
+    });
+    // Why the market-cap block itself is absent: the producer's own `derived_metrics` reason.
+    let cap_why = doc
+        .get("derived_metrics")
+        .and_then(|d| d.get("blank_reasons"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|pair| pair[0] == "market_cap")
+        .and_then(|pair| pair[1].as_str());
+    let market = doc.market();
+    blank::reason_nulls(&mut sector, |key| match (key, cap) {
+        ("sector" | "industry" | "industry_code", _) => identity_reason(identity, market, key),
+        (_, Some(cap)) => market_cap_reason(cap, key),
+        (_, None) if market == "US" => blank::not_applicable(match cap_why {
+            Some(why) => format!("미장 — 섹터 시총 순위 블록 없음 · 생산자 사유 — {why}"),
+            None => "미장 — 섹터 시총 순위 블록 없음(시총은 USD 로 identity 에만)".to_string(),
+        }),
+        (_, None) => blank::unjudgeable(
+            match cap_why {
+                Some(why) => format!("섹터 시총 순위 블록 없음 — 생산자 사유 — {why}"),
+                None => "섹터 시총 순위 블록 없음 — 분석 정본 derived_metrics 에 market_cap 없음"
+                    .to_string(),
+            },
+            "분석 정본 derived_metrics.market_cap",
+            "블록 없음",
+        ),
+    });
+    let mut major_holders = json!({
+        "value": holders,
+        "evidence_section": "governance",
+        "blank_reason": if governance.is_none() {
+            json!(doc.block("governance", "governance")["blank_reason"])
+        } else {
+            Value::Null
+        },
+    });
+    if governance.is_some() {
+        blank::reason_nulls(&mut major_holders, |key| {
+            unexplained("분석 정본 governance.major_holders", key)
+        });
+    }
     json!({
-        "sector": {
-            "sector": from(identity, "sector"),
-            "industry": from(identity, "industry"),
-            "industry_code": from(identity, "industry_code"),
-            "sector_rank": from(cap, "sector_rank"),
-            "sector_peer_count": from(cap, "sector_peer_count"),
-            "rank_asof": from(cap, "rank_asof"),
-            "rank_blank_reason": if cap.is_none() {
-                json!("섹터 시총 순위 — 분석 정본에 없음(미장 시총은 USD 로 identity 에만)")
-            } else {
-                from(cap, "rank_blank_reason")
-            },
-        },
-        "major_holders": {
-            "value": holders.map(carried),
-            "evidence_section": "governance",
-            "blank_reason": if governance.is_none() {
-                json!(doc.block("governance", "governance")["blank_reason"])
-            } else {
-                Value::Null
-            },
-        },
+        "sector": sector,
+        "major_holders": major_holders,
         "graph": null,
         "graph_blank_reason": "분석 정본에는 관계망이 없음 — 관계망(소속 묶음·연계 자산)은 ui.relationship_graph.v1(/api/v1/atlas/relations, §21)이 생산",
         "peers": null,
@@ -1029,41 +1920,95 @@ fn relations_body(doc: &Doc<'_>) -> Value {
 }
 
 fn evidence_body(doc: &Doc<'_>) -> Value {
-    let sections: Vec<Value> = doc
-        .get("evidence")
-        .and_then(|e| e.get("sections"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|s| carried(s.clone()))
-        .collect();
+    let mut sections = Value::Array(
+        doc.get("evidence")
+            .and_then(|e| e.get("sections"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|s| carried(s.clone()))
+            .collect(),
+    );
+    reason_each(&mut sections, evidence_section_reason);
     let detail = |key: &str| {
         doc.get(key)
             .and_then(|v| v.get("blank_reasons"))
             .cloned()
             .unwrap_or(Value::Null)
     };
-    json!({
+    let mut details = json!({
+        "derived_metrics": detail("derived_metrics"),
+        "governance": detail("governance"),
+    });
+    blank::reason_nulls(&mut details, |key| {
+        if doc.get(key).is_some() {
+            blank::unjudgeable(
+                "분석 정본의 이 블록에 결손 사유 목록(blank_reasons) 칸 없음 — 구 저장본",
+                "분석 정본 blank_reasons",
+                "칸 없음",
+            )
+        } else {
+            blank::not_applicable(
+                "분석 정본에 이 블록 없음 — 하위 블록 결손 사유도 없음(블록 결손은 sections 의 사유)",
+            )
+        }
+    });
+    let mut body = json!({
         "pit_cutoff": time_value(doc.get("pit_cutoff")),
         "sections": sections,
         "missing_capabilities": doc.missing,
-        "detail_blank_reasons": {
-            "derived_metrics": detail("derived_metrics"),
-            "governance": detail("governance"),
-        },
-    })
+        "detail_blank_reasons": details,
+    });
+    blank::reason_nulls(&mut body, |key| match key {
+        "pit_cutoff" => blank::unjudgeable(
+            "분석 정본 기준 시각(pit_cutoff) 없음·UTC 시각으로 읽지 못함",
+            "분석 정본 pit_cutoff",
+            "시각 형식 아님",
+        ),
+        _ => unexplained("근거·품질 탭", key),
+    });
+    body
+}
+
+/// Why an evidence section cell is blank (`SourceEvidence`): an `UNSUPPORTED` section states no
+/// time, revision or coverage (its `blank_reason` says why); a section whose expected range the
+/// producer could not count has no coverage (W3-T3: unknown calendar days are not counted as
+/// complete).
+fn evidence_section_reason(row: &Map<String, Value>, key: &str) -> Value {
+    let health = row
+        .get("health")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match key {
+        _ if health == "UNSUPPORTED" => blank::not_applicable(
+            "지원 안 하는 축(UNSUPPORTED) — 시각·개정·커버리지 없음(사유는 이 구획의 blank_reason)",
+        ),
+        "coverage" => blank::unjudgeable(
+            "생산자가 이 구획의 기대 범위를 세지 못함(거래일 달력 미확인) — 커버리지 없음",
+            "근거 구획 coverage",
+            "기대 범위 없음",
+        ),
+        "as_of" => blank::unjudgeable(
+            "근거 구획 기준 시각 없음·UTC 시각으로 읽지 못함",
+            "근거 구획 as_of",
+            "시각 형식 아님",
+        ),
+        _ => unexplained("분석 정본 evidence.sections", key),
+    }
 }
 
 /// The body of one tab; `extras` = the side files the overview and flow tabs
-/// add (`refdata::instrument_extras`, empty for the other tabs).
+/// add (`refdata::instrument_extras`, empty for the other tabs); `name_why` =
+/// why `name` is `null` ([`dictionary_name`]).
 pub fn body(
     doc: &Doc<'_>,
     inst: &Instrument,
     name: &Value,
+    name_why: &Value,
     section: Section,
     extras: &InstrumentExtras,
 ) -> Value {
-    body_joined(doc, inst, name, section, extras, None)
+    body_joined(doc, inst, name, name_why, section, extras, None)
 }
 
 /// [`body`] with the semantic overlay joined onto the disclosure and news items.
@@ -1071,12 +2016,13 @@ pub fn body_joined(
     doc: &Doc<'_>,
     inst: &Instrument,
     name: &Value,
+    name_why: &Value,
     section: Section,
     extras: &InstrumentExtras,
     semantic: Option<&SemanticOverlay>,
 ) -> Value {
     match section {
-        Section::Overview => overview_body(doc, inst, name, extras, semantic),
+        Section::Overview => overview_body(doc, inst, name, name_why, extras, semantic),
         Section::Financials => json!({
             "comparison": super::financials::comparison_block(doc, extras),
             "periods": doc.block("financial_periods", "fundamentals"),
@@ -1085,8 +2031,9 @@ pub fn body_joined(
             "business_facts": doc.block("business_facts", "business"),
         }),
         Section::News => {
-            let disclosures = disclosure_items_assessed(doc, inst, name, semantic, &extras.horizon);
-            let news = news_items_joined(doc, inst, name, semantic);
+            let disclosures =
+                disclosure_items_assessed(doc, inst, name, name_why, semantic, &extras.horizon);
+            let news = news_items_joined(doc, inst, name, name_why, semantic);
             let mut d = doc.block("disclosures", "disclosures");
             let mut n = doc.block("news", "news");
             for (block, items) in [(&mut d, disclosures), (&mut n, news)] {
@@ -1113,12 +2060,17 @@ pub fn body_joined(
                     flow["note"] = json!(
                         "이 분석의 기준 이전 거래일 자료 — 당일 정산 확인이 없는 행은 별도 관찰"
                     );
+                    drop_filled(&mut flow);
                 } else {
                     flow["value"] = Value::Null;
                     flow["blank_reason"] = json!(reason);
                 }
             }
-            json!({
+            let mut estimate = extras.investor_estimate.clone();
+            if estimate.is_object() {
+                reason_estimate(&mut estimate);
+            }
+            let mut body = json!({
                 "supply_snapshot": context_only(doc.block("supply_snapshot", "ownership")),
                 "investor_flow": context_only(flow),
                 "short_interest": context_only(doc.block("short_interest", "short")),
@@ -1127,13 +2079,19 @@ pub fn body_joined(
                 "institutional_ownership": context_only(doc.block("institutional_ownership", "institutional_ownership")),
                 "governance": doc.block("governance", "governance"),
                 "investor_daily": daily,
-                "investor_estimate": extras.investor_estimate,
+                "investor_estimate": estimate,
                 "investor_blank_reason": if daily.is_null() {
                     json!(reason)
                 } else {
                     Value::Null
                 },
-            })
+            });
+            blank::reason_nulls(&mut body, |key| match key {
+                "investor_daily" => investor_blank(inst.market, reason.as_deref()),
+                "investor_estimate" => estimate_blank(inst.market, extras),
+                _ => unexplained("수급·가격 탭", key),
+            });
+            body
         }
         Section::Consensus => json!({
             "consensus": context_only(doc.block("consensus", "consensus")),
@@ -1271,6 +2229,7 @@ fn read_with(
         .as_ref()
         .filter(|f| matches!(f.status, SourceStatus::Unreadable))
         .and_then(|f| f.blank_reason.clone());
+    let stage1_why = stage1_reason(stage1.is_some(), stage1_file.as_ref());
     files.extend(stage1_file);
     let stored = match (stored, stage1_error) {
         (Stored::Missing, Some(error)) => Stored::Unreadable(error),
@@ -1289,7 +2248,7 @@ fn read_with(
         Some(doc) => Stored::Loaded(doc),
         None => stored,
     };
-    let (analysis, identity, mut body_value, blank) = match &stored {
+    let (analysis, identity, mut body_value, missing_why) = match &stored {
         Stored::Loaded(map) => {
             let doc = Doc::new(map);
             let extras = match section {
@@ -1349,9 +2308,9 @@ fn read_with(
                 files.extend(extras.files.iter().cloned());
             }
             (
-                meta_json(&doc),
+                meta_json(&doc, &stage1_why),
                 identity_json(&doc),
-                body_joined(&doc, inst, &name, section, &extras, semantic),
+                body_joined(&doc, inst, &name, &name_reason, section, &extras, semantic),
                 Value::Null,
             )
         }
@@ -1381,18 +2340,1142 @@ fn read_with(
         body.insert("selection_quality".into(), value);
         files.push(source);
     }
-    Ok((
-        json!({
-            "market": inst.market,
-            "symbol": inst.symbol,
-            "section": section.code(),
-            "name": name,
-            "name_blank_reason": name_reason,
-            "analysis": analysis,
-            "identity": identity,
-            "body": body_value,
-            "blank_reason": blank,
-        }),
-        files,
-    ))
+    let mut data = json!({
+        "market": inst.market,
+        "symbol": inst.symbol,
+        "section": section.code(),
+        "name": name,
+        "name_blank_reason": name_reason,
+        "analysis": analysis,
+        "identity": identity,
+        "body": body_value,
+        "blank_reason": missing_why,
+    });
+    // A loaded analysis fills every block; the missing or unreadable one is the row's reason.
+    if data["blank_reason"].is_null() {
+        blank::reason_nulls(&mut data, |key| unexplained("종목분석 정본", key));
+    }
+    Ok((data, files))
+}
+
+// ── blank reasons (plan/UI.md §14, SB-52) ───────────────────────────────────
+
+/// `value` without the `*_blank_reason` keys the passes below add: what the producer wrote, for
+/// the unit tests that compare a carried document with its source.
+#[cfg(test)]
+pub(crate) fn bare(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(key, _)| !key.ends_with("_blank_reason"))
+                .map(|(key, item)| (key.clone(), bare(item)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(bare).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The defensive line: `source` wrote a cell empty and no rule above names why. The text names
+/// the source, not the cell (the reason's own key names it), so every such cell of one source
+/// carries the same reason.
+pub(crate) fn unexplained(source: &str, _key: &str) -> Value {
+    blank::unjudgeable(format!("{source} 의 이 값이 비어 있음"), source, "빈 값")
+}
+
+/// [`blank::reason_nulls`] over the object `row` with reasons that read the row's other cells.
+pub(crate) fn reason_row(row: &mut Value, why: impl Fn(&Map<String, Value>, &str) -> Value) {
+    let Some(view) = row.as_object().cloned() else {
+        return;
+    };
+    blank::reason_nulls(row, |key| why(&view, key));
+}
+
+/// [`reason_row`] over each object of the array `rows`.
+pub(crate) fn reason_each(rows: &mut Value, why: impl Fn(&Map<String, Value>, &str) -> Value) {
+    if let Some(items) = rows.as_array_mut() {
+        for row in items {
+            reason_row(row, &why);
+        }
+    }
+}
+
+/// Why a `market_snapshot` cell is blank (`MarketSnapshot`): the KR candidate pin path
+/// (`analyze_stock.py` `_candidate_market_loader`) calls no KIS quote; the KR quote path
+/// (`produce_kr_company_analysis` `load_kis_market`) fills the `inquire-price` cells KIS returns
+/// and never the US session cells; the US path (`produce_us_company_analysis`) gets no shares,
+/// face value or PBR from the KIS overseas quote; no producer writes the net-buy cells or
+/// `provider_asof`.
+fn snapshot_reason(key: &str, market: &str, pinned: bool, intraday: Option<&str>) -> Value {
+    let quote_cell = matches!(
+        key,
+        "listed_shares" | "shares_basis" | "paid_in_capital_raw" | "face_value" | "reference_pbr"
+    );
+    let us_session = matches!(
+        key,
+        "price_session" | "expected_session" | "price_status" | "price_source" | "regular_close"
+    );
+    let unwritten = matches!(
+        key,
+        "foreign_net_buy_krw" | "institution_net_buy_krw" | "provider_asof"
+    );
+    let pin_cell = quote_cell
+        || matches!(
+            key,
+            "price_currency" | "intraday_bar_revision" | "intraday_interval"
+        );
+    match key {
+        // One cause per market for every cell its producer never writes.
+        _ if market == "US" && (unwritten || quote_cell) => blank::not_applicable(
+            "미장 생산자가 시세 스냅샷에 싣지 않는 칸 — KIS 해외 현재가에 주식수·자본금·액면가·참고 PBR 없음(주식수·BPS 는 SEC 정본 valuation), 투자자 유형별 순매수 원장 없음, 시세 시점은 price_as_of",
+        ),
+        _ if market != "US" && (unwritten || us_session) => blank::not_applicable(
+            "국장 생산자가 시세 스냅샷에 싣지 않는 칸 — 외국인·기관 순매수는 일별 수급(investor_latest · investor_flow), 세션 시세 출처는 미장 전용, 시세 시점은 price_as_of",
+        ),
+        _ if pinned && pin_cell => pin_reason(),
+        "shares_basis" => no_listed_shares(),
+        _ if quote_cell => blank::unjudgeable(
+            "KIS 현재가 응답에 이 칸의 양수 값 없음",
+            "KIS 현재가 inquire-price",
+            "값 없음",
+        ),
+        "intraday_bar_revision" | "intraday_interval" => blank::unjudgeable(
+            match intraday {
+                Some(why) => format!("분봉 시계열을 이 분석에 고정하지 못함 — {why}"),
+                None => {
+                    "분봉 시계열을 이 분석에 고정하지 못함 — 생산자가 수집 실패 사유를 남기지 않음"
+                        .to_string()
+                }
+            },
+            "분봉 수집",
+            "고정 판본 없음",
+        ),
+        "price_currency" => blank::unjudgeable(
+            "구 저장본 — 가격 통화 표기(SU-4) 전에 저장된 시세 스냅샷",
+            "분석 정본 market_snapshot.price_currency",
+            "키 없음",
+        ),
+        "regular_close" => blank::unjudgeable(
+            "직전 완료 세션의 정규장 1분봉 없음 — 정규장 종가 없음",
+            "KIS 미장 1분봉",
+            "정규장 구간 봉 없음",
+        ),
+        _ if us_session => blank::unjudgeable(
+            "구 저장본 — 세션 시세 출처 표기 전에 저장된 시세 스냅샷",
+            "분석 정본 market_snapshot",
+            "키 없음",
+        ),
+        _ => unexplained("분석 정본 market_snapshot", key),
+    }
+}
+
+/// The KR candidate pin path (`analyze_stock.py` `_candidate_market_loader`) builds its snapshot
+/// from the pinned chart and price alone: one cause for every quote cell it leaves blank and for
+/// every valuation cell computed from them.
+fn pin_reason() -> Value {
+    blank::unjudgeable(
+        "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음",
+        "KIS 시세(현재가·분봉)",
+        "호출 안 함",
+    )
+}
+
+/// The KR quote without listed shares (`lstn_stcn`): one cause for the snapshot's share basis
+/// and the valuation's share cells.
+fn no_listed_shares() -> Value {
+    blank::unjudgeable(
+        "KIS 현재가 응답에 상장주식수(lstn_stcn) 없음 — 주식수와 그 기준 칸 비움",
+        "KIS 현재가 inquire-price lstn_stcn",
+        "값 없음",
+    )
+}
+
+/// Why a `derived_metrics` cell is blank: the producer's own `(block, reason)` pairs
+/// (`DerivedMetrics.blank_reasons` — every absent block names one; the US producer states that
+/// the KRW market-cap block and the preferred spread do not apply there), and inside
+/// `market_cap` the sector rank's own reason ([`market_cap_reason`]).
+fn reason_derived(value: &mut Value, market: &str) {
+    let reasons: Vec<(String, String)> = value["blank_reasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| Some((pair[0].as_str()?.to_string(), pair[1].as_str()?.to_string())))
+        .collect();
+    if let Some(cap) = value.get_mut("market_cap").filter(|cap| cap.is_object()) {
+        reason_row(cap, market_cap_reason);
+    }
+    reason_row(value, |_, key| {
+        match reasons.iter().find(|(block, _)| block == key) {
+            Some((_, why))
+                if market == "US" && matches!(key, "market_cap" | "preferred_spread") =>
+            {
+                blank::not_applicable(format!("생산자 사유 — {why}"))
+            }
+            Some((_, why)) => json!(format!("파생 지표 생산자 사유 — {why}")),
+            None => unexplained("분석 정본 derived_metrics", key),
+        }
+    });
+}
+
+/// Why a sector market-cap standing cell is blank (`MarketCapStanding`): the rank, its peer count
+/// and its as-of travel together and are absent only beside the producer's `rank_blank_reason`
+/// (no sector code, not in the value master, a master newer than the analysis).
+fn market_cap_reason(row: &Map<String, Value>, key: &str) -> Value {
+    let why = row
+        .get("rank_blank_reason")
+        .and_then(Value::as_str)
+        .filter(|why| !why.is_empty());
+    match (key, why) {
+        ("sector_rank" | "sector_peer_count" | "rank_asof", Some(why)) => blank::unjudgeable(
+            format!("섹터 시총 순위 없음 — {why}"),
+            "밸류 마스터 섹터 순위",
+            "순위 없음",
+        ),
+        ("sector_rank" | "sector_peer_count" | "rank_asof", None) => blank::unjudgeable(
+            "섹터 시총 순위 없음 — 생산자가 순위 결손 사유(rank_blank_reason)를 남기지 않음",
+            "밸류 마스터 섹터 순위",
+            "순위 없음",
+        ),
+        ("sector", _) => blank::unjudgeable(
+            "시총 순위 블록에 섹터 없음 — 업종이 부여되지 않은 종목",
+            "밸류 마스터 업종",
+            "값 없음",
+        ),
+        _ => unexplained("분석 정본 derived_metrics.market_cap", key),
+    }
+}
+
+/// Why a `technicals` cell is blank (`TechnicalSnapshot`): an indicator whose window the pinned
+/// daily bars do not fill is left empty (`bar_count` says how many there are), the supply zone
+/// exists only beside a HEAVY or LIGHT bucket, a swing level only when one is there, and the
+/// market-risk block only over a full window.
+fn technicals_reason(row: &Map<String, Value>, key: &str) -> Value {
+    let bars = row.get("bar_count").and_then(Value::as_u64);
+    let window: Option<u64> = match key {
+        "sma5" => Some(5),
+        "sma20" | "bb_lower" | "bb_mid" | "bb_upper" => Some(20),
+        "sma60" => Some(60),
+        "sma120" => Some(120),
+        "sma240" => Some(240),
+        "high_252" | "low_252" => Some(252),
+        _ => None,
+    };
+    let bucket = row.get("supply_bucket").and_then(Value::as_str);
+    match key {
+        "atr14" | "rsi14" => blank::unjudgeable(
+            format!(
+                "완료 일봉 {}로 14일 창 지표를 내지 못함",
+                bars.map_or_else(|| "개수 기록 없음".to_string(), |n| format!("{n}개"))
+            ),
+            "분석 정본 technicals",
+            "봉 부족",
+        ),
+        _ if window.is_some() => match (bars, window) {
+            (Some(have), Some(need)) if have < need => blank::not_ready(
+                format!("완료 일봉 {have}개 — {need}일 창을 채우지 못함"),
+                Some(have),
+                Some(need),
+                "일봉",
+            ),
+            _ => blank::unjudgeable(
+                "창은 채웠으나 생산자가 이 지표 값을 쓰지 않음",
+                "분석 정본 technicals",
+                "값 없음",
+            ),
+        },
+        "supply_zone_lo" | "supply_zone_hi" | "supply_zone_strength" if bucket == Some("CLEAR") => {
+            blank::not_applicable("현재가 위 매물벽 없음(CLEAR) — 매물대 구간 없음")
+        }
+        "supply_bucket" | "supply_zone_lo" | "supply_zone_hi" | "supply_zone_strength" => {
+            blank::unjudgeable(
+                "매물대 블록이 붙지 않음 — 구 저장본이거나 레벨 산출 전",
+                "분석 정본 technicals 매물대",
+                "블록 없음",
+            )
+        }
+        "vp_poc" | "vp_vah" | "vp_val" => blank::unjudgeable(
+            "Value Area(POC·VAH·VAL) 가 붙지 않음 — 구 저장본이거나 레벨 산출 전",
+            "분석 정본 technicals Value Area",
+            "블록 없음",
+        ),
+        "prior_high" | "prior_low" => blank::unjudgeable(
+            "기준 세션 이전 완료 일봉 없음 — 직전 거래일 고저 없음",
+            "완료 일봉",
+            "직전 봉 없음",
+        ),
+        "swing_support" => {
+            blank::not_applicable("현재가 아래 확정 스윙 저점 없음 — 스윙 지지 없음")
+        }
+        "swing_resistance" => {
+            blank::not_applicable("현재가 위 확정 스윙 고점 없음 — 스윙 저항 없음")
+        }
+        "beta"
+        | "beta_window_days"
+        | "beta_sample"
+        | "beta_benchmark"
+        | "realized_vol_annual_pct"
+        | "residual_vol_annual_pct" => blank::unjudgeable(
+            "시장 리스크 창(종목·보드 지수 일봉)을 채우지 못함 — 짧은 표본으로 베타·변동성을 내지 않음",
+            "종목·기준지수 일봉",
+            "표본 부족",
+        ),
+        "daily_basis" => blank::unjudgeable(
+            "구 저장본 — 완료 일봉 기준 영수증(daily_basis) 전에 저장된 기술지표",
+            "분석 정본 technicals.daily_basis",
+            "영수증 없음",
+        ),
+        _ => unexplained("분석 정본 technicals", key),
+    }
+}
+
+/// Why a `consensus` cell is blank (`ConsensusSnapshot`, `summarize_consensus_targets`): without
+/// per-firm opinions (the US free tier gives aggregate recommendation counts only) there is no
+/// target summary; with them the statistics exist only inside the recency window
+/// (`targets_stale`); the aggregate score is a paid aggregator's; older stored rows lack the
+/// sample fields.
+fn consensus_reason(row: &Map<String, Value>, key: &str) -> Value {
+    let opinions = row
+        .get("opinions")
+        .and_then(Value::as_array)
+        .is_some_and(|opinions| !opinions.is_empty());
+    let target = key.starts_with("target")
+        || matches!(
+            key,
+            "recency_window_days"
+                | "adopted_target_firm_count"
+                | "history_target_firm_count"
+                | "latest_date"
+                | "firm_count"
+        );
+    let sources: Vec<&str> = row
+        .get("sources")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let stale = row.get("targets_stale").and_then(Value::as_bool) == Some(true);
+    match key {
+        "aggregate_opinion_score" => blank::not_applicable(format!(
+            "집계 의견 점수는 유료 집계 공급자(FnSpace 등)만 — 이 정본 출처({})에 없음",
+            sources.join("·")
+        )),
+        _ if target && !opinions => blank::not_applicable(
+            "증권사별 목표가 의견 행 없음 — 집계 의견 카운트(recommendations)만(미장 무료 티어는 목표가 미제공)",
+        ),
+        "target_price_avg" | "target_price_median" | "target_price_high" | "target_price_low"
+            if stale =>
+        {
+            let window = row
+                .get("recency_window_days")
+                .and_then(Value::as_i64)
+                .map_or_else(|| "최신성".to_string(), |days| format!("{days}일"));
+            let last = row
+                .get("target_latest_date")
+                .and_then(Value::as_str)
+                .unwrap_or("기록 없음");
+            blank::stale(
+                format!("{window} 창 안에 목표가 없음(마지막 목표가 {last}) — 통계 내지 않음"),
+                None,
+            )
+        }
+        _ if target => blank::unjudgeable(
+            "구 저장본 — 목표가 표본 필드 추가 전에 저장된 컨센서스",
+            "분석 정본 consensus",
+            "키 없음",
+        ),
+        _ => unexplained("분석 정본 consensus", key),
+    }
+}
+
+/// Why a financial period cell is blank (`FinancialPeriod`): an annual period has no fiscal
+/// quarter; a borrowing/cash line the statement does not carry is left empty (no borrowing and
+/// not collected are not told apart); FCF needs the operating cash flow and the capex lines; the
+/// interest coverage needs the same income and cash-flow basis and a non-zero interest paid
+/// (`dart_company_fundamentals` / `sec_edgar_client`); a SEC flow receipt states its own reason.
+pub(crate) fn period_reason(row: &Map<String, Value>, key: &str, market: &str) -> Value {
+    let source = if market == "US" {
+        "SEC companyfacts"
+    } else {
+        "DART 재무제표"
+    };
+    let receipt_why = row.get("flow_receipt").and_then(|receipt| {
+        receipt["derived_fields"][key]["reason"]
+            .as_str()
+            .or_else(|| receipt["fields"][key]["reason"].as_str())
+    });
+    let missing = |name: &str| row.get(name).is_none_or(Value::is_null);
+    let text = |name: &str| row.get(name).and_then(Value::as_str).unwrap_or_default();
+    match (key, receipt_why) {
+        ("fiscal_quarter", _) if text("period_type") == "ANNUAL" => annual_quarter_reason(),
+        (_, Some(why)) => blank::unjudgeable(
+            format!("SEC 계정별 기간 영수증이 이 값을 내지 않음({why})"),
+            "financial_flow_receipt",
+            why,
+        ),
+        (
+            "cash_and_equivalents"
+            | "short_term_financial_assets"
+            | "short_term_borrowings"
+            | "bonds_payable"
+            | "long_term_borrowings"
+            | "interest_paid",
+            None,
+        ) => blank::unjudgeable(
+            format!("{source} 원 재무제표에 이 계정 행 없음 — 없는 계정을 0 으로 채우지 않음"),
+            source,
+            "계정 행 없음",
+        ),
+        ("net_debt", None) => blank::unjudgeable(
+            "차입·현금 계정 행이 없어 순차입금 산출 안 함 — 무차입·미수집을 가리지 않음",
+            source,
+            "계정 행 없음",
+        ),
+        ("free_cash_flow", None) if missing("operating_cash_flow") => blank::unjudgeable(
+            "영업현금흐름 없음 — FCF 산출 안 함",
+            source,
+            "영업현금흐름 없음",
+        ),
+        ("free_cash_flow", None) => blank::unjudgeable(
+            "설비투자(유형·무형자산 취득) 계정이 원 재무에 없어 FCF 산출 안 함 — 영업현금흐름은 있음",
+            source,
+            "capex 계정 없음",
+        ),
+        ("interest_coverage", None) if text("income_basis") != text("cash_flow_basis") => {
+            blank::unjudgeable(
+                "손익 기간과 현금흐름 기간의 basis 가 달라 이자보상배율 산출 안 함",
+                source,
+                "기간 basis 불일치",
+            )
+        }
+        ("interest_coverage", None) if missing("operating_profit") => blank::unjudgeable(
+            "영업이익 없음 — 이자보상배율 산출 안 함",
+            source,
+            "영업이익 없음",
+        ),
+        ("interest_coverage", None) if missing("interest_paid") => blank::unjudgeable(
+            "현금흐름표에 이자지급액 없음 — 이자보상배율 산출 안 함",
+            source,
+            "이자지급액 없음",
+        ),
+        ("interest_coverage", None)
+            if row.get("interest_paid").and_then(Value::as_f64) == Some(0.0) =>
+        {
+            blank::not_applicable("이자지급액 0 — 나누지 않음")
+        }
+        (_, None) if key.ends_with("_yoy_pct") => blank::unjudgeable(
+            "전년 같은 기간 값이 없거나 0 이하 — 증감률 산출 안 함",
+            source,
+            "전년 값 없음",
+        ),
+        (_, None) => {
+            blank::unjudgeable(format!("{source} 원 재무에 이 값 없음"), source, "값 없음")
+        }
+    }
+}
+
+/// Why an annual period has no fiscal quarter (`FinancialPeriod`: an `ANNUAL` period carries
+/// none) — the periods table and the calculation's input receipts share it.
+pub(crate) fn annual_quarter_reason() -> Value {
+    blank::not_applicable("연간 기간 — 분기 번호 없음")
+}
+
+/// Why a `governance` row cell is blank (`GovernanceEvents`): KR rows are OpenDART's
+/// (`elestock` · `majorstock` · `tsstkAqDecsn`/`tsstkDpDecsn` · the dilution decisions), whose
+/// '-' or empty cells the parser leaves empty; US rows are SEC Form 4 / Schedule 13D/G /
+/// companyfacts, without the OpenDART columns. An empty axis is an empty list beside the
+/// producer's `blank_reasons`.
+fn reason_governance(value: &mut Value, market: &str) {
+    let reasons: Vec<(String, String)> = value["blank_reasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| Some((pair[0].as_str()?.to_string(), pair[1].as_str()?.to_string())))
+        .collect();
+    if let Some(map) = value.as_object_mut() {
+        if let Some(rows) = map.get_mut("insider_trades") {
+            reason_each(rows, |row, key| insider_reason(row, key, market));
+        }
+        if let Some(rows) = map.get_mut("major_holders") {
+            reason_holders(rows, market);
+        }
+        if let Some(rows) = map.get_mut("treasury_events") {
+            reason_each(rows, treasury_reason);
+        }
+        if let Some(rows) = map.get_mut("dilution_events") {
+            reason_each(rows, dilution_reason);
+        }
+        if let Some(rows) = map.get_mut("repurchase_periods") {
+            reason_each(rows, repurchase_reason);
+        }
+        if let Some(rows) = map.get_mut("dilution_proxies") {
+            reason_each(rows, |_, key| match key {
+                "antidilutive_excluded_shares" => blank::unjudgeable(
+                    "SEC companyfacts 에 이 기간 반희석 제외 주식수 사실 없음",
+                    "SEC companyfacts",
+                    "사실 없음",
+                ),
+                _ => unexplained("SEC 희석 대리 행", key),
+            });
+        }
+    }
+    reason_row(value, |_, key| {
+        match reasons.iter().find(|(axis, _)| axis == key) {
+            Some((_, why)) => json!(format!("지배구조 생산자 사유 — {why}")),
+            None => unexplained("분석 정본 governance", key),
+        }
+    });
+}
+
+/// Why an insider-trade cell is blank (`InsiderTrade`): KR OpenDART `elestock` rows keep the SEC
+/// Form 4 cells empty, US Form 4 rows the OpenDART ones; `major_shareholder` of a Form 4 row is
+/// set only for a ten-percent owner (`sec_form4`).
+fn insider_reason(_row: &Map<String, Value>, key: &str, market: &str) -> Value {
+    let form4 = matches!(
+        key,
+        "transaction_date"
+            | "transaction_code"
+            | "transaction_price"
+            | "security_title"
+            | "ownership_nature"
+            | "derivative"
+    );
+    match key {
+        _ if form4 && market != "US" => {
+            blank::not_applicable("SEC Form 4 거래 칸 — 국장 OpenDART elestock 행에는 없음")
+        }
+        "registration" | "ownership_pct" | "ownership_change_pct" if market == "US" => {
+            blank::not_applicable(
+                "OpenDART elestock 칸(등기 여부·소유비율·비율 증감) — SEC Form 4 에 없음",
+            )
+        }
+        "major_shareholder" if market == "US" => blank::not_applicable(
+            "Form 4 보고자가 10% 이상 소유자로 표시되지 않음(isTenPercentOwner 아님)",
+        ),
+        _ if market == "US" => {
+            blank::unjudgeable("SEC Form 4 원문에 이 칸 없음", "SEC Form 4", "칸 없음")
+        }
+        _ => blank::unjudgeable(
+            "원문 elestock 칸이 '-'·빈 값 — 파서가 비움",
+            "OpenDART elestock",
+            "빈 값",
+        ),
+    }
+}
+
+/// [`holder_reason`] over each major-holder row (`governance.major_holders`, the relations tab
+/// too).
+fn reason_holders(rows: &mut Value, market: &str) {
+    reason_each(rows, |row, key| holder_reason(row, key, market));
+}
+
+/// Why a major-holder cell is blank (`MajorHolderChange`): KR OpenDART `majorstock` rows keep the
+/// SEC Schedule 13D/G cells empty, US rows the OpenDART change/contract/reason cells; an original
+/// (not amended) Schedule 13D/G has no previous accession.
+fn holder_reason(row: &Map<String, Value>, key: &str, market: &str) -> Value {
+    let sec = matches!(
+        key,
+        "event_date"
+            | "issuer_cik"
+            | "cusip"
+            | "security_title"
+            | "previous_accession"
+            | "rule"
+            | "sole_voting_power"
+            | "shared_voting_power"
+            | "sole_dispositive_power"
+            | "shared_dispositive_power"
+    );
+    let dart = matches!(
+        key,
+        "shares_change" | "holding_pct_change" | "contract_shares" | "contract_pct" | "reason"
+    );
+    let amended = row
+        .get("report_type")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind.ends_with("/A"));
+    match key {
+        _ if sec && market != "US" => {
+            blank::not_applicable("SEC Schedule 13D/G 칸 — 국장 OpenDART majorstock 행에는 없음")
+        }
+        _ if dart && market == "US" => blank::not_applicable(
+            "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음",
+        ),
+        "previous_accession" if amended => blank::unjudgeable(
+            "정정 보고(/A)인데 원문에 이전 접수번호(previousAccessionNumber) 칸 없음",
+            "SEC Schedule 13D/G",
+            "칸 없음",
+        ),
+        "previous_accession" => blank::not_applicable(
+            "최초 보고(정정 아님) — 이전 접수번호(previousAccessionNumber) 없음",
+        ),
+        _ if market == "US" => blank::unjudgeable(
+            "SEC Schedule 13D/G 원문에 이 칸 없음",
+            "SEC Schedule 13D/G",
+            "칸 없음",
+        ),
+        _ => blank::unjudgeable(
+            "원문 majorstock 칸이 '-'·빈 값 — 파서가 비움",
+            "OpenDART majorstock",
+            "빈 값",
+        ),
+    }
+}
+
+/// Why a treasury-stock decision cell is blank (`TreasuryEvent`, OpenDART
+/// `tsstkAqDecsn`/`tsstkDpDecsn`): the decision's own cell is '-' or empty (a decision for
+/// common shares only leaves the preferred quantity '-').
+fn treasury_reason(_row: &Map<String, Value>, key: &str) -> Value {
+    match key {
+        "preferred_shares" | "common_shares" => blank::not_applicable(
+            "결정 원문의 이 주식 종류 수량 칸이 '-'·빈 값 — 이 결정에 그 수량 없음",
+        ),
+        "method" => blank::unjudgeable(
+            "결정 원문의 취득·처분 방법 칸(처분은 장내·시간외·장외·기타 수량 열)이 모두 비어 있음",
+            "OpenDART 자기주식 결정",
+            "빈 값",
+        ),
+        _ => blank::unjudgeable(
+            "결정 원문의 칸이 '-'·빈 값 — 파서가 비움",
+            "OpenDART 자기주식 결정",
+            "빈 값",
+        ),
+    }
+}
+
+/// Why a dilution decision cell is blank (`DilutionEvent`): a rights offering's response has no
+/// issue price, a floor price exists only beside a refixing clause, any other cell is the
+/// decision's own '-' or empty.
+fn dilution_reason(row: &Map<String, Value>, key: &str) -> Value {
+    let kind = row.get("kind").and_then(Value::as_str).unwrap_or_default();
+    match key {
+        "conversion_price" if kind == "RIGHTS_OFFERING" => blank::not_applicable(
+            "유상증자 결정 응답에는 발행가액 칸이 없음 — 전환·행사가액은 CB·BW 만",
+        ),
+        "refix_floor_price" if row.get("refix").and_then(Value::as_bool) != Some(true) => {
+            blank::not_applicable("리픽싱 조항 없음 — 전환가액 하향 최저 한도 없음")
+        }
+        _ => blank::unjudgeable(
+            "결정 원문의 칸이 '-'·빈 값 — 파서가 비움",
+            "OpenDART 주요사항보고",
+            "빈 값",
+        ),
+    }
+}
+
+/// Why a repurchase period cell is blank (`RepurchasePeriod`, `sec_edgar_client`): the period
+/// carries the amount fact or the shares fact the companyfacts hold for it, each with its tag.
+fn repurchase_reason(_row: &Map<String, Value>, key: &str) -> Value {
+    match key {
+        "amount" | "amount_tag" => blank::unjudgeable(
+            "SEC companyfacts 에 이 기간 자사주 매입 금액(PaymentsForRepurchaseOfCommonStock) 사실 없음 — 주식수만",
+            "SEC companyfacts",
+            "사실 없음",
+        ),
+        "shares" | "shares_tag" => blank::unjudgeable(
+            "SEC companyfacts 에 이 기간 자사주 매입 주식수(StockRepurchasedAndRetiredDuringPeriodShares) 사실 없음 — 금액만",
+            "SEC companyfacts",
+            "사실 없음",
+        ),
+        _ => unexplained("SEC 자사주 매입 행", key),
+    }
+}
+
+/// Why a `short_interest` cell is blank (`ShortInterestSnapshot`): KRX rows carry the ratio from
+/// the source, so the cross-source denominator and change basis exist only for the US
+/// (FINRA balance ÷ SEC shares); a change needs at least two published balances.
+fn short_interest_reason(_row: &Map<String, Value>, key: &str, market: &str) -> Value {
+    match key {
+        "ratio_denominator_qty"
+        | "ratio_denominator_date"
+        | "ratio_denominator_basis"
+        | "change_basis"
+            if market != "US" =>
+        {
+            blank::not_applicable(
+                "KRX 잔고는 비율을 원천이 직접 줌 — 교차 원천 분모·변화 기준 칸은 미장(FINRA ÷ SEC)만",
+            )
+        }
+        "ratio_denominator_qty" | "ratio_denominator_date" | "ratio_denominator_basis" => {
+            blank::unjudgeable(
+                "SEC 주식수 분모 없음 — 분모 수량·기준일·기준 칸 비움",
+                "SEC companyfacts 주식수",
+                "값 없음",
+            )
+        }
+        "rel_change_pct" | "change_basis" => blank::unjudgeable(
+            "비교할 이전 공표 잔고가 없거나(2회 미만) 변화율이 유한수가 아님 — 변화율 산출 안 함",
+            "공매도 잔고 이력",
+            "표본 부족",
+        ),
+        "balance_qty" => blank::unjudgeable(
+            "원천이 잔고 수량을 주지 않음 — 비율만",
+            "공매도 잔고 원천",
+            "값 없음",
+        ),
+        _ => unexplained("분석 정본 short_interest", key),
+    }
+}
+
+/// Why a `short_flow` cell is blank (`ShortFlowSeries`): the US rows are FINRA RegSHO daily
+/// volumes (no prices, values or accumulation); KR rows are the KIS short-sale and loan answers.
+fn reason_short_flow(value: &mut Value, market: &str) {
+    if let Some(rows) = value.get_mut("sale_rows") {
+        reason_each(rows, |_, _| {
+            if market == "US" {
+                blank::not_applicable(
+                    "FINRA RegSHO 일별 파일은 수량(공매도·전체 거래량)만 — 가격·금액·누적 칸 없음",
+                )
+            } else {
+                blank::unjudgeable(
+                    "KIS 공매도 일별 응답에 이 값 없음",
+                    "KIS 공매도 일별",
+                    "값 없음",
+                )
+            }
+        });
+    }
+    if let Some(rows) = value.get_mut("loan_rows") {
+        reason_each(rows, |_, _| {
+            blank::unjudgeable("KIS 대차거래 응답에 이 값 없음", "KIS 대차거래", "값 없음")
+        });
+    }
+}
+
+/// Why a `supply_snapshot` cell is blank (`SupplySnapshot`): KIS gave one of the two net values
+/// (the contract requires at least one).
+fn supply_reason(_row: &Map<String, Value>, key: &str) -> Value {
+    match key {
+        "foreign_net_buy" | "institution_net_buy" => blank::unjudgeable(
+            "KIS 수급 응답에 이 투자자 값 없음 — 다른 쪽 순매수만 옴",
+            "KIS 투자자 수급",
+            "값 없음",
+        ),
+        _ => unexplained("분석 정본 supply_snapshot", key),
+    }
+}
+
+/// Why an `upcoming_earnings` cell is blank (`UpcomingEarningsEvent`): the calendar row gives no
+/// session marker (bmo · amc · dmh) or no estimate.
+fn earnings_reason(_row: &Map<String, Value>, key: &str) -> Value {
+    match key {
+        "hour" => blank::unjudgeable(
+            "실적 일정에 발표 시각 구분(bmo·amc·dmh) 없음",
+            "실적 일정",
+            "값 없음",
+        ),
+        "eps_estimate" | "revenue_estimate" => {
+            blank::unjudgeable("실적 일정에 이 추정치 없음", "실적 일정", "값 없음")
+        }
+        _ => unexplained("분석 정본 upcoming_earnings", key),
+    }
+}
+
+/// Why a `piotroski` cell is blank (`PiotroskiSnapshot`): a row stored before the prior year's
+/// revision was recorded.
+fn piotroski_reason(_row: &Map<String, Value>, key: &str) -> Value {
+    match key {
+        "prior_fundamentals_revision" => blank::unjudgeable(
+            "구 저장본 — 직전 연도 재무 판본 표기 전",
+            "분석 정본 piotroski",
+            "키 없음",
+        ),
+        _ => unexplained("분석 정본 piotroski", key),
+    }
+}
+
+/// Why an investor-flow row cell is blank (`InvestorFlowRow`: a missing figure is never 0): a
+/// series without the institution decomposition (`decomposed` false, the `FHKST01010900`
+/// fallback) has only the foreign · institution · individual groups.
+fn flow_row_reason(key: &str, decomposed: bool) -> Value {
+    let split = [
+        "foreign_registered",
+        "foreign_unregistered",
+        "securities",
+        "investment_trust",
+        "private_fund",
+        "bank",
+        "insurance",
+        "merchant_bank",
+        "pension",
+        "other_corporation",
+        "other_financial",
+    ]
+    .iter()
+    .any(|group| key.starts_with(group));
+    if split && !decomposed {
+        blank::not_applicable("기관 분해 없는 폴백 수급(FHKST01010900) — 외국인·기관·개인 3분류만")
+    } else {
+        blank::unjudgeable(
+            "KIS 일별 수급 행에 이 투자자 값 없음 — 결측을 0 으로 채우지 않음",
+            "KIS 투자자별 매매동향",
+            "값 없음",
+        )
+    }
+}
+
+/// [`flow_row_reason`] over the rows of a stored `investor_flow` series.
+fn reason_investor_series(value: &mut Value) {
+    let decomposed = value["decomposed"].as_bool().unwrap_or(false);
+    if let Some(rows) = value.get_mut("rows") {
+        reason_each(rows, |_, key| flow_row_reason(key, decomposed));
+    }
+}
+
+/// Why a cell of the KR intraday estimate (`investor_flow.v1` `intraday_estimate`, the
+/// `investor_flow.py` job over KIS `HHPTJ04160200`) is blank: a slot holds what brokers had
+/// entered by then — foreigners at 09:30·11:20·13:20·14:30, institutions at
+/// 10:00·11:20·13:20·14:30.
+fn reason_estimate(estimate: &mut Value) {
+    if let Some(rows) = estimate.get_mut("rows") {
+        reason_each(rows, |_, key| match key {
+            "institution_qty" => blank::not_ready(
+                "KIS 가집계 행에 기관 추정 수량 없음 — 기관 입력(10:00·11:20·13:20·14:30) 전이거나 입력 안 됨",
+                None,
+                None,
+                "",
+            ),
+            "foreign_qty" => blank::not_ready(
+                "KIS 가집계 행에 외국인 추정 수량 없음 — 외국인 입력(09:30·11:20·13:20·14:30) 전이거나 입력 안 됨",
+                None,
+                None,
+                "",
+            ),
+            _ => unexplained("KIS 장중 가집계 행", key),
+        });
+    }
+    reason_row(estimate, |_, key| {
+        unexplained("investor_flow.v1 장중 가집계", key)
+    });
+}
+
+/// The Korean name of an identity cell, for the reasons.
+/// Why an identity cell is blank (`CompanyIdentity`): the KR identity is the DART company profile
+/// (`build_dart_identity_load`) with the KIS sector and the market cap, and names no industry; the
+/// US identity is the NASDAQ directory and screener (`produce_us_company_analysis`), with none of
+/// the DART profile cells; a URL that is not https is not carried ([`https`]).
+pub(crate) fn identity_reason(raw: Option<&Map<String, Value>>, market: &str, key: &str) -> Value {
+    let written = raw
+        .and_then(|identity| identity.get(key))
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty());
+    let dart = matches!(
+        key,
+        "corp_code"
+            | "industry_code"
+            | "ceo_name"
+            | "address"
+            | "established_date"
+            | "fiscal_month"
+            | "homepage_url"
+            | "ir_url"
+    );
+    match key {
+        "homepage_url" | "ir_url" if written.is_some() => blank::unjudgeable(
+            format!(
+                "https 아닌 주소는 싣지 않음 — 원문 {}",
+                written.unwrap_or_default()
+            ),
+            "분석 정본 identity",
+            "https 아님",
+        ),
+        _ if dart && market == "US" => blank::not_applicable(
+            "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만",
+        ),
+        "market_cap_krw" if market == "US" => {
+            blank::not_applicable("미장 시가총액은 달러 칸(market_cap_usd)")
+        }
+        "market_cap_usd" if market != "US" => {
+            blank::not_applicable("국장 시가총액은 원화 칸(market_cap_krw)")
+        }
+        "industry" if market != "US" => blank::unjudgeable(
+            "국장 생산자는 업종명을 싣지 않음(빠진 능력 industry) — 섹터(KIS 업종 분류)와 DART 업종코드(industry_code)만",
+            "국장 업종명 원천",
+            "생산자에 원천 없음",
+        ),
+        "sector" | "industry" | "market_cap_usd" if market == "US" => blank::unjudgeable(
+            "NASDAQ 스크리너에 이 종목 값 없음",
+            "NASDAQ 스크리너",
+            "행·값 없음",
+        ),
+        "corp_class" if market == "US" => blank::unjudgeable(
+            "NASDAQ 심볼 디렉터리에 상장 거래소 없음",
+            "NASDAQ 심볼 디렉터리",
+            "값 없음",
+        ),
+        "sector" => blank::unjudgeable(
+            "KIS 업종 분류에 이 종목 섹터 없음",
+            "KIS 업종 분류",
+            "행·값 없음",
+        ),
+        "market_cap_krw" => blank::unjudgeable(
+            "시가총액 원천(KIS 일봉 hts_avls · 후보 pin)에 값 없음",
+            "KIS 일봉 시가총액",
+            "값 없음",
+        ),
+        _ if dart || key == "corp_class" => blank::unjudgeable(
+            "DART 기업개황에 이 칸 값 없음",
+            "OpenDART 기업개황",
+            "값 없음",
+        ),
+        _ => unexplained("분석 정본 identity", key),
+    }
+}
+
+/// Why `analysis.stage1` is blank ([`stage1_layer`]): the market has no stage-1 snapshot yet,
+/// the snapshot does not hold the instrument, or its lake cannot be read now.
+fn stage1_reason(layered: bool, file: Option<&SourceFile>) -> Value {
+    let why = file.and_then(|f| f.blank_reason.clone());
+    match file {
+        None => blank::not_ready(
+            "1단 전 종목 분석(analysis_universe)이 이 시장에 아직 없음 — 저장된 심층 분석만",
+            None,
+            None,
+            "",
+        ),
+        Some(f) if matches!(f.status, SourceStatus::Unreadable) => {
+            let message = why.unwrap_or_else(|| "1단 전 종목 분석을 지금 읽을 수 없음".into());
+            blank::error(message.clone(), "analysis_universe", &message, None)
+        }
+        Some(_) if !layered => blank::unjudgeable(
+            why.unwrap_or_else(|| "1단 전 종목 분석에 이 종목 없음".into()),
+            "analysis_universe",
+            "종목 없음",
+        ),
+        Some(_) => blank::unjudgeable(
+            "1단 층을 겹쳤으나 문서에 stage1 표지 없음",
+            "analysis_universe",
+            "표지 없음",
+        ),
+    }
+}
+
+/// Why a horizon score receipt is blank (`horizon_decision_scores.v1/.v2`,
+/// `horizon_scoring.py` `build_horizon_decision_scores`): an axis without a score names the
+/// evidence it misses (`axes.<a>.missing`); a horizon's score and grade exist only when `SCORED`
+/// (a hard gate blocks it, an eligibility gate or the minimum coverage is not met, or the
+/// analysis is newer than the decision); the receipt's decision cutoff, daily basis and
+/// reprocessing receipt come from the analysis the scores were computed on.
+pub(crate) fn reason_horizon(horizon: &mut Value) {
+    if let Some(scores) = horizon.get_mut("scores").and_then(Value::as_object_mut) {
+        for row in scores.values_mut() {
+            if let Some(axes) = row.get_mut("axes").and_then(Value::as_object_mut) {
+                for cell in axes.values_mut() {
+                    reason_row(cell, axis_reason);
+                }
+            }
+            reason_row(row, horizon_row_reason);
+        }
+    }
+    if let Some(receipt) = horizon.get_mut("price_receipt") {
+        reason_row(receipt, |_, _| {
+            blank::unjudgeable(
+                "가격 영수증에 이 칸 없음·형식 아님",
+                "horizon 가격 영수증",
+                "값 없음",
+            )
+        });
+    }
+    reason_row(horizon, |_, key| match key {
+        "decision_cutoff" => {
+            blank::not_applicable("판단 시각 없이 산출한 점수 — 기준은 분석 기준 시각(pit_cutoff)")
+        }
+        "daily_basis" => blank::unjudgeable(
+            "점수에 쓴 분석의 시세 스냅샷에 완료 일봉 기준 영수증(daily_basis) 없음",
+            "분석 정본 market_snapshot.daily_basis",
+            "영수증 없음",
+        ),
+        "analysis_reprocessing" => {
+            blank::not_applicable("재처리(소급 정정)로 만든 분석이 아님 — 재처리 영수증 없음")
+        }
+        "price_receipt" => blank::unjudgeable(
+            "점수에 쓴 분석에 시세 스냅샷이 없어 가격 영수증 없음",
+            "분석 정본 market_snapshot",
+            "블록 없음",
+        ),
+        _ => unexplained("지평 점수 영수증", key),
+    });
+}
+
+/// Why one horizon axis is blank: the producer names the evidence it misses (`_axis` `missing`).
+fn axis_reason(row: &Map<String, Value>, key: &str) -> Value {
+    let missing: Vec<&str> = row
+        .get("missing")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    match key {
+        "score" if !missing.is_empty() => blank::unjudgeable(
+            format!("축 근거 없음 — 빠진 입력 {}", missing.join("·")),
+            "지평 점수 축 입력",
+            "근거 없음",
+        ),
+        "score" => blank::unjudgeable(
+            "축 점수 없음 — 생산자가 빠진 입력을 적지 않음",
+            "지평 점수 축 입력",
+            "근거 없음",
+        ),
+        _ => unexplained("지평 점수 축", key),
+    }
+}
+
+/// Why one horizon's score or grade is blank (`_finalize`): only a `SCORED` horizon has them.
+fn horizon_row_reason(row: &Map<String, Value>, key: &str) -> Value {
+    let list = |field: &str| -> String {
+        row.get(field)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("·")
+    };
+    let number = |field: &str| {
+        row.get(field)
+            .and_then(Value::as_f64)
+            .map_or_else(|| "기록 없음".to_string(), |v| v.to_string())
+    };
+    let status = row
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match (key, status) {
+        ("score" | "grade", "BLOCKED") => blank::not_applicable(format!(
+            "지평 차단(하드 게이트 {}) — 차단된 지평은 점수·등급을 내지 않음",
+            list("hard_gates")
+        )),
+        ("score" | "grade", "FUTURE_DATA_BLOCKED") => blank::unjudgeable(
+            "분석 기준 시각이 판단 시각 뒤(FUTURE_DATA_BLOCKED) — 점수·등급 없음",
+            "분석 정본 pit_cutoff",
+            "판단 시각 이후",
+        ),
+        ("score" | "grade", "INSUFFICIENT_DATA") if !list("eligibility_gates").is_empty() => {
+            blank::unjudgeable(
+                format!(
+                    "자격 조건 미충족({}) — 점수·등급 없음",
+                    list("eligibility_gates")
+                ),
+                "지평 자격 조건",
+                "미충족",
+            )
+        }
+        ("score" | "grade", "INSUFFICIENT_DATA") => blank::unjudgeable(
+            format!(
+                "근거 충족률 {} < 최소 {} — 점수·등급 없음",
+                number("coverage"),
+                number("minimum_coverage")
+            ),
+            "지평 점수 축 근거",
+            "충족률 부족",
+        ),
+        ("score" | "grade", _) => blank::unjudgeable(
+            format!("지평 상태 {status} — 점수·등급 없음"),
+            "지평 점수",
+            "값 없음",
+        ),
+        _ => unexplained("지평 점수", key),
+    }
+}
+
+/// Why a metric evaluation cell is blank (`metric_evaluations.v1`, `metric_evaluations.py`): a
+/// price or valuation metric has no fiscal period; a comparison is `NOT_READY` with the
+/// producer's reason (the sample short of its minimum, the metric without a value or history);
+/// a own-history comparison has no peer group; a metric whose direction rule is `NONE` has no
+/// verdict.
+pub(crate) fn reason_metric_evaluations(block: &mut Value) {
+    let Some(metrics) = block.get_mut("metrics").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for metric in metrics {
+        let name = metric["metric"].as_str().unwrap_or_default().to_string();
+        let direction = metric["direction"].as_str().unwrap_or_default().to_string();
+        for part in ["sector", "self_history"] {
+            if let Some(cell) = metric.get_mut(part).filter(|cell| cell.is_object()) {
+                reason_row(cell, |view, key| {
+                    comparison_reason(part, &direction, view, key)
+                });
+            }
+        }
+        reason_row(metric, |view, key| {
+            let why = view
+                .get("blank_reason")
+                .and_then(Value::as_str)
+                .filter(|why| !why.is_empty());
+            match key {
+                "period"
+                    if matches!(
+                        name.as_str(),
+                        "per"
+                            | "pbr"
+                            | "drawdown_from_close_pct"
+                            | "market_cap"
+                            | "realized_vol_annual_pct"
+                    ) =>
+                {
+                    blank::not_applicable(
+                        "가격·밸류에이션 시점 지표 — 회계 기간 없음(기준은 as_of)",
+                    )
+                }
+                "period" | "value" | "as_of" => blank::unjudgeable(
+                    why.unwrap_or("지표 관측에 이 값 없음"),
+                    "분석 정본 지표 관측",
+                    "값 없음",
+                ),
+                _ => unexplained("지표 판정", key),
+            }
+        });
+    }
+}
+
+/// Why a cell of one metric comparison (`sector` or `self_history`) is blank.
+fn comparison_reason(part: &str, direction: &str, row: &Map<String, Value>, key: &str) -> Value {
+    let ready = row.get("status").and_then(Value::as_str) == Some("READY");
+    let why = row
+        .get("blank_reason")
+        .and_then(Value::as_str)
+        .filter(|why| !why.is_empty());
+    let sample = row.get("sample").and_then(Value::as_u64);
+    let need = row.get("min_sample").and_then(Value::as_u64);
+    let peer_only = matches!(
+        key,
+        "group_basis" | "group" | "rank_high" | "median" | "peer_as_of_min" | "peer_as_of_max"
+    );
+    match key {
+        _ if part == "self_history" && peer_only => blank::not_applicable(
+            "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님",
+        ),
+        "verdict" if ready && direction == "NONE" => {
+            blank::not_applicable("방향 규칙 NONE(좋고 나쁨 없는 값) — 판정 없음")
+        }
+        "peer_as_of_min" | "peer_as_of_max" if ready => blank::unjudgeable(
+            "동료 정본에 기준 시각(pit_cutoff) 없음",
+            "동료 분석 정본",
+            "시각 없음",
+        ),
+        "group" if part == "sector" => blank::unjudgeable(
+            "섹터 없음 — 기업 정보에 섹터 칸 없음",
+            "분석 정본 identity.sector",
+            "값 없음",
+        ),
+        _ if !ready => match (sample, need) {
+            (Some(have), Some(need)) if have < need => blank::not_ready(
+                why.map_or_else(|| format!("표본 {have}개 — 최소 {need}개"), str::to_string),
+                Some(have),
+                Some(need),
+                if part == "sector" {
+                    "종목"
+                } else {
+                    "연간 값"
+                },
+            ),
+            _ => blank::unjudgeable(
+                why.unwrap_or("비교 전제(값·표본)가 없어 비교하지 않음"),
+                "지표 비교 입력",
+                "미충족",
+            ),
+        },
+        _ => unexplained("지표 비교", key),
+    }
 }

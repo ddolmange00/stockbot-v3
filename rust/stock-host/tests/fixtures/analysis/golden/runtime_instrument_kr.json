@@ -17,6 +17,10 @@
           "status": "MISSING"
         },
         "decision": null,
+        "decision_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY)에 이르지 못하고 종료됨 — 진입 단계·판단·주문 없음"
+        },
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
@@ -27,18 +31,52 @@
         },
         "ended_at": "2023-11-14T17:13:20.000000Z",
         "entry_state": null,
+        "entry_state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY)에 이르지 못하고 종료됨 — 시나리오·진입 상태 없음"
+        },
         "family": null,
+        "family_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "러너 스캔 가족 사실",
+          "quality": "기록 없음",
+          "text": "이 종목의 스캔 가족 판정 기록 없음"
+        },
         "horizon": "DAYS",
         "instrument_id": "005930",
         "last_step_at": null,
+        "last_step_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY)에 이르지 못하고 종료됨 — 진입 단계·판단·주문 없음"
+        },
         "last_why_not": null,
+        "last_why_not_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY)에 이르지 못하고 종료됨 — 진입 단계·판단·주문 없음"
+        },
         "market": "KR",
         "name": "삼성전자",
         "observing_at": null,
+        "observing_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "관찰(OBSERVING) 단계에 들어간 적 없음"
+        },
         "order": null,
+        "order_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY)에 이르지 못하고 종료됨 — 진입 단계·판단·주문 없음"
+        },
         "ready_at": null,
+        "ready_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY)에 이르지 못하고 종료됨 — 시나리오·진입 상태 없음"
+        },
         "revision": 1,
         "scenario": null,
+        "scenario_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY)에 이르지 못하고 종료됨 — 시나리오·진입 상태 없음"
+        },
         "state": "CLOSED",
         "strategy_id": "S04",
         "strategy_version": "1.0.0",
@@ -98,6 +136,10 @@
         "missing_condition": "can_trigger",
         "name": "삼성전자",
         "outcome": null,
+        "outcome_blank_reason": {
+          "code": "NOT_READY",
+          "text": "결과 라벨 전 — 관찰 창이 끝나야 결과(R)가 붙음"
+        },
         "reasons": [
           "ENTRY_NOT_TRIGGERED"
         ],
@@ -122,6 +164,10 @@
           "status": "MISSING"
         },
         "decision": null,
+        "decision_blank_reason": {
+          "code": "NOT_READY",
+          "text": "러너가 이 후보의 진입 판단을 아직 기록하지 않음"
+        },
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
@@ -131,16 +177,38 @@
           "target": null
         },
         "ended_at": null,
+        "ended_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진행 중 — 종료 전"
+        },
         "entry_state": "WATCH",
         "family": null,
+        "family_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "러너 스캔 가족 사실",
+          "quality": "기록 없음",
+          "text": "이 종목의 스캔 가족 판정 기록 없음"
+        },
         "horizon": "DAYS",
         "instrument_id": "005930",
         "last_step_at": null,
+        "last_step_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진입 단계 이동 없음 — 첫 진입 상태(WATCH)에서 아직 움직이지 않음"
+        },
         "last_why_not": null,
+        "last_why_not_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진입을 거절한 기록 없음"
+        },
         "market": "KR",
         "name": "삼성전자",
         "observing_at": "2023-11-14T15:13:20.000000Z",
         "order": null,
+        "order_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진입 주문 전(ORDER_PENDING 전) — 주문 없음"
+        },
         "ready_at": "2023-11-14T16:13:20.000000Z",
         "revision": 2,
         "scenario": {
@@ -161,6 +229,10 @@
           "scenario_id": "scn-kr-a",
           "stop": "269500",
           "structure_floor": null,
+          "structure_floor_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 시나리오는 구조 무효선 X 를 얼리지 않음 — 구조 시나리오(SWING_SCENARIO_FACTORY_V2) 아님"
+          },
           "target": "292000",
           "wait_label": "M15 종가 돌파"
         },
@@ -187,6 +259,10 @@
           "status": "MISSING"
         },
         "decision": null,
+        "decision_blank_reason": {
+          "code": "NOT_READY",
+          "text": "러너가 이 후보의 진입 판단을 아직 기록하지 않음"
+        },
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
@@ -196,16 +272,38 @@
           "target": null
         },
         "ended_at": null,
+        "ended_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진행 중 — 종료 전"
+        },
         "entry_state": "WATCH",
         "family": null,
+        "family_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "러너 스캔 가족 사실",
+          "quality": "기록 없음",
+          "text": "이 종목의 스캔 가족 판정 기록 없음"
+        },
         "horizon": "DAYS",
         "instrument_id": "005930",
         "last_step_at": null,
+        "last_step_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진입 단계 이동 없음 — 첫 진입 상태(WATCH)에서 아직 움직이지 않음"
+        },
         "last_why_not": null,
+        "last_why_not_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진입을 거절한 기록 없음"
+        },
         "market": "KR",
         "name": "삼성전자",
         "observing_at": "2023-11-14T15:13:20.000000Z",
         "order": null,
+        "order_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진입 주문 전(ORDER_PENDING 전) — 주문 없음"
+        },
         "ready_at": "2023-11-14T16:13:20.000000Z",
         "revision": 2,
         "scenario": {
@@ -226,6 +324,10 @@
           "scenario_id": "scn-kr-b",
           "stop": "268000",
           "structure_floor": null,
+          "structure_floor_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 시나리오는 구조 무효선 X 를 얼리지 않음 — 구조 시나리오(SWING_SCENARIO_FACTORY_V2) 아님"
+          },
           "target": "300000",
           "wait_label": "M15 종가 돌파"
         },
@@ -252,6 +354,10 @@
           "status": "MISSING"
         },
         "decision": null,
+        "decision_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 진입 단계·판단·주문 없음"
+        },
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
@@ -261,19 +367,53 @@
           "target": null
         },
         "ended_at": null,
+        "ended_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "진행 중 — 종료 전"
+        },
         "entry_state": null,
+        "entry_state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 시나리오·진입 상태 없음"
+        },
         "family": null,
+        "family_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "러너 스캔 가족 사실",
+          "quality": "기록 없음",
+          "text": "이 종목의 스캔 가족 판정 기록 없음"
+        },
         "horizon": "DAYS",
         "instrument_id": "005930",
         "last_step_at": null,
+        "last_step_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 진입 단계·판단·주문 없음"
+        },
         "last_why_not": null,
+        "last_why_not_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 진입 단계·판단·주문 없음"
+        },
         "market": "KR",
         "name": "삼성전자",
         "observing_at": "2023-11-14T15:13:20.000000Z",
         "order": null,
+        "order_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 진입 단계·판단·주문 없음"
+        },
         "ready_at": null,
+        "ready_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 시나리오·진입 상태 없음"
+        },
         "revision": 1,
         "scenario": null,
+        "scenario_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 — 시나리오·진입 상태 없음"
+        },
         "state": "OBSERVING",
         "strategy_id": "S04",
         "strategy_version": "1.0.0",
@@ -299,6 +439,10 @@
         "kill": "CLEAR",
         "lot_id": "lot-kr-1",
         "mark": null,
+        "mark_blank_reason": {
+          "code": "NOT_READY",
+          "text": "이 로트에 시세 반영 전 — 러너가 아직 기준가를 받지 않음"
+        },
         "name": "삼성전자",
         "not_held_reason": null,
         "package_version": "1.0.0",
@@ -306,10 +450,28 @@
         "phase": "OPEN",
         "position_id": "KR-ACCT-1:lot-kr-1",
         "protection_due_at": null,
+        "protection_due_at_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "무장된 보호 행동 없음 — 보호 기한 없음"
+        },
         "qty": "30",
         "row_version": 1,
         "scenario_id": "scn-S04",
         "scenario_revision": 3,
+        "scenario_revision_now": null,
+        "scenario_revision_now_basis": null,
+        "scenario_revision_now_basis_blank_reason": {
+          "code": "ERROR",
+          "message": "invalid type: integer `0`, expected string or map",
+          "source": "runtime.sqlite position_state sidecar_json",
+          "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 현재 시나리오 개정과 존 기계를 읽지 못함"
+        },
+        "scenario_revision_now_blank_reason": {
+          "code": "ERROR",
+          "message": "invalid type: integer `0`, expected string or map",
+          "source": "runtime.sqlite position_state sidecar_json",
+          "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 현재 시나리오 개정과 존 기계를 읽지 못함"
+        },
         "sidecar": {
           "sessions_seen": 1,
           "stage": 0
@@ -341,7 +503,18 @@
           "unrealized_net": null,
           "unrealized_net_bp_of_cost": null
         },
-        "x": null
+        "x": null,
+        "x_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 로트는 진입 때 구조 무효선 X 를 얼리지 않음"
+        },
+        "zone": null,
+        "zone_blank_reason": {
+          "code": "ERROR",
+          "message": "invalid type: integer `0`, expected string or map",
+          "source": "runtime.sqlite position_state sidecar_json",
+          "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 현재 시나리오 개정과 존 기계를 읽지 못함"
+        }
       }
     ],
     "row_defects": [],
@@ -369,6 +542,10 @@
             "status": "MISSING"
           },
           "decision": null,
+          "decision_blank_reason": {
+            "code": "NOT_READY",
+            "text": "러너가 이 후보의 진입 판단을 아직 기록하지 않음"
+          },
           "discovery_axis": "STRUCTURAL",
           "distance": {
             "basis": null,
@@ -378,16 +555,38 @@
             "target": null
           },
           "ended_at": null,
+          "ended_at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "진행 중 — 종료 전"
+          },
           "entry_state": "WATCH",
           "family": null,
+          "family_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "러너 스캔 가족 사실",
+            "quality": "기록 없음",
+            "text": "이 종목의 스캔 가족 판정 기록 없음"
+          },
           "horizon": "DAYS",
           "instrument_id": "005930",
           "last_step_at": null,
+          "last_step_at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "진입 단계 이동 없음 — 첫 진입 상태(WATCH)에서 아직 움직이지 않음"
+          },
           "last_why_not": null,
+          "last_why_not_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "진입을 거절한 기록 없음"
+          },
           "market": "KR",
           "name": "삼성전자",
           "observing_at": "2023-11-14T15:13:20.000000Z",
           "order": null,
+          "order_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "진입 주문 전(ORDER_PENDING 전) — 주문 없음"
+          },
           "ready_at": "2023-11-14T16:13:20.000000Z",
           "revision": 2,
           "scenario": {
@@ -408,6 +607,10 @@
             "scenario_id": "scn-kr-a",
             "stop": "269500",
             "structure_floor": null,
+            "structure_floor_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 시나리오는 구조 무효선 X 를 얼리지 않음 — 구조 시나리오(SWING_SCENARIO_FACTORY_V2) 아님"
+            },
             "target": "292000",
             "wait_label": "M15 종가 돌파"
           },
@@ -437,6 +640,10 @@
             "status": "MISSING"
           },
           "decision": null,
+          "decision_blank_reason": {
+            "code": "NOT_READY",
+            "text": "러너가 이 후보의 진입 판단을 아직 기록하지 않음"
+          },
           "discovery_axis": "STRUCTURAL",
           "distance": {
             "basis": null,
@@ -446,16 +653,38 @@
             "target": null
           },
           "ended_at": null,
+          "ended_at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "진행 중 — 종료 전"
+          },
           "entry_state": "WATCH",
           "family": null,
+          "family_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "러너 스캔 가족 사실",
+            "quality": "기록 없음",
+            "text": "이 종목의 스캔 가족 판정 기록 없음"
+          },
           "horizon": "DAYS",
           "instrument_id": "005930",
           "last_step_at": null,
+          "last_step_at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "진입 단계 이동 없음 — 첫 진입 상태(WATCH)에서 아직 움직이지 않음"
+          },
           "last_why_not": null,
+          "last_why_not_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "진입을 거절한 기록 없음"
+          },
           "market": "KR",
           "name": "삼성전자",
           "observing_at": "2023-11-14T15:13:20.000000Z",
           "order": null,
+          "order_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "진입 주문 전(ORDER_PENDING 전) — 주문 없음"
+          },
           "ready_at": "2023-11-14T16:13:20.000000Z",
           "revision": 2,
           "scenario": {
@@ -476,6 +705,10 @@
             "scenario_id": "scn-kr-b",
             "stop": "268000",
             "structure_floor": null,
+            "structure_floor_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "이 시나리오는 구조 무효선 X 를 얼리지 않음 — 구조 시나리오(SWING_SCENARIO_FACTORY_V2) 아님"
+            },
             "target": "300000",
             "wait_label": "M15 종가 돌파"
           },
@@ -539,7 +772,15 @@
           "ENTRY_NOT_TRIGGERED"
         ],
         "state": null,
+        "state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "미진입 결정 행 — 후보 상태·전략은 같은 후보 id 의 후보 상태 행에"
+        },
         "strategy_id": null,
+        "strategy_id_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "미진입 결정 행 — 후보 상태·전략은 같은 후보 id 의 후보 상태 행에"
+        },
         "terminal_reason": null
       },
       {
@@ -547,6 +788,10 @@
         "candidate_id": "005930:S04@1.0.0:base-4:DAYS:1",
         "kind": "CANDIDATE",
         "reasons": null,
+        "reasons_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+        },
         "state": "CLOSED",
         "strategy_id": "S04",
         "terminal_reason": "HORIZON_EXPIRED"
@@ -556,6 +801,10 @@
         "candidate_id": "005930:S04@1.0.0:base-1:DAYS:1",
         "kind": "CANDIDATE",
         "reasons": null,
+        "reasons_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+        },
         "state": "SCENARIO_READY",
         "strategy_id": "S04",
         "terminal_reason": null
@@ -565,6 +814,10 @@
         "candidate_id": "005930:S04@1.0.0:base-2:DAYS:1",
         "kind": "CANDIDATE",
         "reasons": null,
+        "reasons_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+        },
         "state": "SCENARIO_READY",
         "strategy_id": "S04",
         "terminal_reason": null
@@ -574,6 +827,10 @@
         "candidate_id": "005930:S04@1.0.0:base-3:DAYS:1",
         "kind": "CANDIDATE",
         "reasons": null,
+        "reasons_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+        },
         "state": "OBSERVING",
         "strategy_id": "S04",
         "terminal_reason": null
@@ -583,6 +840,10 @@
         "candidate_id": "005930:S04@1.0.0:base-1:DAYS:1",
         "kind": "CANDIDATE",
         "reasons": null,
+        "reasons_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+        },
         "state": "OBSERVING",
         "strategy_id": "S04",
         "terminal_reason": null
@@ -592,6 +853,10 @@
         "candidate_id": "005930:S04@1.0.0:base-2:DAYS:1",
         "kind": "CANDIDATE",
         "reasons": null,
+        "reasons_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+        },
         "state": "OBSERVING",
         "strategy_id": "S04",
         "terminal_reason": null
@@ -601,6 +866,10 @@
         "candidate_id": "005930:S04@1.0.0:base-4:DAYS:1",
         "kind": "CANDIDATE",
         "reasons": null,
+        "reasons_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+        },
         "state": "DISCOVERED",
         "strategy_id": "S04",
         "terminal_reason": null
@@ -610,6 +879,10 @@
         "candidate_id": "005930:S04@1.0.0:base-3:DAYS:1",
         "kind": "CANDIDATE",
         "reasons": null,
+        "reasons_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+        },
         "state": "DISCOVERED",
         "strategy_id": "S04",
         "terminal_reason": null
@@ -619,6 +892,10 @@
         "candidate_id": "005930:S04@1.0.0:base-1:DAYS:1",
         "kind": "CANDIDATE",
         "reasons": null,
+        "reasons_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+        },
         "state": "DISCOVERED",
         "strategy_id": "S04",
         "terminal_reason": null
@@ -628,6 +905,10 @@
         "candidate_id": "005930:S04@1.0.0:base-2:DAYS:1",
         "kind": "CANDIDATE",
         "reasons": null,
+        "reasons_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만"
+        },
         "state": "DISCOVERED",
         "strategy_id": "S04",
         "terminal_reason": null
