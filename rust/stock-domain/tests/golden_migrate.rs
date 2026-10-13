@@ -1011,7 +1011,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (20, 21),
             (21, 22),
             (22, 23),
-            (23, sqlite::RUNTIME_SCHEMA_VERSION)
+            (23, 24),
+            (24, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1354,14 +1355,16 @@ fn runtime_generation_8_to_9_carries_every_row() {
     for table in LIFECYCLE_TABLES {
         assert_eq!(count(&conn, table), 0, "{table} must start empty");
     }
-    // What the DDL declares is what was installed — every table and trigger.
+    // What generation 9's DDL declared is what was installed — every table and trigger (the
+    // frozen copy: generation 25 moved one trigger out of the live file).
+    let generation_9 = include_str!("../migrations/frozen/lifecycle_9.sql");
     assert_eq!(
         usize::try_from(lifecycle_objects_of(&conn, Some("table"))).expect("count"),
-        sqlite::LIFECYCLE_DDL.matches("CREATE TABLE").count()
+        generation_9.matches("CREATE TABLE").count()
     );
     assert_eq!(
         usize::try_from(lifecycle_objects_of(&conn, Some("trigger"))).expect("count"),
-        sqlite::LIFECYCLE_DDL.matches("CREATE TRIGGER").count()
+        generation_9.matches("CREATE TRIGGER").count()
     );
     let installed = lifecycle_objects(&conn);
     assert_eq!(
@@ -1575,6 +1578,57 @@ fn runtime_generation_15_to_16_lets_the_heartbeat_say_paper_and_carries_its_row(
     assert_eq!(
         columns(&conn, "runtime_heartbeat"),
         columns(&fresh_conn, "runtime_heartbeat")
+    );
+}
+
+/// Generation 24 → 25 (c2, lead 46 2026-10-13): a candidate's set scenario changes only to its
+/// next revision of the same scenario — the durable write of a revision generation 24 refused —
+/// and the replaced revision is kept, append-only; any other rewrite stays refused, and every
+/// older row comes across unchanged with the history empty.
+#[test]
+fn runtime_generation_24_to_25_admits_a_scenario_revision_and_keeps_the_replaced_one() {
+    let scratch = Scratch::new("runtime-24-to-25");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 24).expect("reach generation 24");
+    let present = |conn: &Connection| -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'candidate_scenario_history'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("master")
+    };
+    assert_eq!(present(&conn), 0, "generation 24 keeps no scenario history");
+    let positions = dump(&conn, "open_positions");
+    let rule = |conn: &Connection| -> String {
+        conn.query_row(
+            "SELECT sql FROM sqlite_master \
+              WHERE name = 'candidate_record_document_history_is_kept'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the rule")
+    };
+    assert!(
+        !rule(&conn).contains("$.scenario.revision"),
+        "generation 24's rule refuses every change of a set scenario"
+    );
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 24, 25).expect("generation 24 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (24, 25, 2));
+    assert_eq!(user_version(scratch.path()), 25);
+    assert_eq!(present(&conn), 1);
+    assert!(dump(&conn, "candidate_scenario_history").is_empty());
+    assert!(
+        rule(&conn).contains("$.scenario.revision"),
+        "generation 25's rule admits the next revision (golden_lifecycle_sqlite walks it)"
+    );
+    assert_eq!(
+        dump(&conn, "open_positions"),
+        positions,
+        "the positions are carried"
     );
 }
 
@@ -2529,13 +2583,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (20, 21),
             (21, 22),
             (22, 23),
-            (23, sqlite::RUNTIME_SCHEMA_VERSION)
+            (23, 24),
+            (24, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 19],
+        vec![5; 20],
         "nothing is published until the whole path commits"
     );
 
