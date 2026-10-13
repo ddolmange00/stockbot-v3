@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * 봇 판단 절(2026-10-14 개편 — 옛 시나리오 탭 + 종목 요약의 계획 상세 · 러너 게이트 줄) — 이 종목에 대해 봇이 무엇을 기다리고 무엇을 했나.
-   * 순서: 지금 계획 상세(손절·사다리·손익·만료 줄 + 펼침 — 요약 3줄은 첫 화면이 그린다) → 러너 게이트 지금 → 열린 시나리오(러너 카드,
+   * 순서: 지금 계획 상세(손절·사다리·손익·만료 줄 + 펼침 — 요약 3줄은 첫 화면이 그린다) → 러너 게이트 지금 → 규칙 기반 전망(분석용 —
+   * 옛 종합 전망의 패턴 · 시나리오 · 꿀종목 + 근거) → 열린 시나리오(러너 카드,
    * 없으면 [시나리오 보기] 분석용 요청) → 열린 후보·최근 종결 → 상태 전이 타임라인 → 미진입 기록(접힘).
    * 값은 러너 원천(`ui.runtime_instrument.v1`)과 계획(`ui.symbol_plan.v1`) 그대로 — 판정을 만들지 않는다. 판단 층(de)의 기계 상태·마지막 결정 행·
    * 원자 참/거짓/모름(JudgeView, runtime 세대 26)은 생산자가 나오면 이 절 맨 위에 붙는다(백엔드 공백 G13).
@@ -21,6 +22,7 @@
   import ContractGap from '../../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
+  import RuleOutlook from '../blocks/RuleOutlook.svelte';
   import PlanBlock from '../PlanBlock.svelte';
   import RunnerGateLine from '../RunnerGateLine.svelte';
   import ScenarioCard from '../ScenarioCard.svelte';
@@ -67,6 +69,9 @@
 <div class="bot">
   <PlanBlock {plan} error={planError} pending={planPending} since={planSince} onretry={onplanretry} summarized />
   <RunnerGateLine {market} {symbol} />
+
+  <h3>규칙 기반 전망 <span class="dim">분석용 — 러너와 같은 판정 함수, 주문·후보 등록 없음</span></h3>
+  <RuleOutlook {market} {symbol} />
 
   {#if b}
     <div class="cols">

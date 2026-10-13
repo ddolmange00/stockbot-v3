@@ -1,29 +1,26 @@
 <script lang="ts">
   /**
-   * 종합 탭의 종합 전망(2026-10-11 머리에서 종합 탭으로) — 종목 종합 전망(§19.2 `ui.instrument_outlook.v1`, 2026-09-28 대표님 "종목을 검색하면 자체 시나리오 생성 알고리즘을
-   * 그 종목에 대입해 바로 시나리오 산출 … 요약에 다 들어가야").
-   * ① 한 줄 결론 세 행(패턴 · 시나리오 · 꿀종목) + 지평 점수(생산자 값 그대로, 비교 판정 없음) — 서버 결론 코드를 사전으로 옮긴 글자(판정은 서버 규칙표).
-   * ② AI 요약(로컬 LLM 해설, 문장마다 근거 사실 — 올리면 사실 원문) — 없으면 없음과 사유, 생성 중이면 생성 중.
-   * ③ [근거 펼치기] — 추세 템플릿·박스·52주 · S04 시나리오(시장 후보 카드와 같은 그리기) · 모아가기/꿀종목 · 지평 점수 · 규칙표 · 사실 원문.
-   * 원천은 자동매매와 같다: 러너와 같은 함수·같은 lake 완료 일봉(서버가 보장). 화면은 값·판정을 만들지 않는다.
+   * 규칙 기반 전망(봇 판단 절 · 2026-10-14 개편 — 옛 종합 탭의 종합 전망) — 종목 종합 전망(§19.2 `ui.instrument_outlook.v1`)의 결론 세 줄
+   * (차트 패턴 · 스윙 돌파 시나리오 · 꿀종목)과 [근거 펼치기](추세 템플릿·박스·52주 · S04 시나리오 · 모아가기/꿀종목 · 규칙표 · 사실 원문).
+   * 러너와 같은 판정 함수·같은 완료 일봉으로 낸 분석용 결과다(주문·후보 등록 없음). 화면은 값·판정을 만들지 않는다.
+   * 옮긴 것: 로컬 LLM 'AI 요약'은 이 페이지에서 뺐다 — 투자 요약 절의 기업 리포트가 그 자리(D1 가). 지평 점수는 근거 절 연구·측정(단타 제외).
    */
-  import { kstStamp } from '../../format';
-  import { say } from '../../glossary';
-  import { now } from '../../now.svelte';
-  import { tip } from '../../shell/tooltip.svelte';
-  import Term from '../../widgets/Term.svelte';
-  import Mark from '../../widgets/state/Mark.svelte';
-  import ObserveMark from '../../widgets/state/ObserveMark.svelte';
-  import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import LoadingNote from '../../widgets/state/LoadingNote.svelte';
-  import ScenarioRequestView from '../discover/ScenarioRequestView.svelte';
-  import { OutlookTracker, summaryActive } from './outlook.svelte';
-  import { horizonScoresText, outlookLines, ruleRowLabel, ruleTitle, trendValuesText } from './outlookView';
-  import { priceText } from './view';
+  import { kstStamp } from '../../../format';
+  import { say } from '../../../glossary';
+  import { now } from '../../../now.svelte';
+  import { tip } from '../../../shell/tooltip.svelte';
+  import Term from '../../../widgets/Term.svelte';
+  import Mark from '../../../widgets/state/Mark.svelte';
+  import SkLines from '../../../widgets/skeleton/SkLines.svelte';
+  import ScenarioRequestView from '../../discover/ScenarioRequestView.svelte';
+  import { OutlookTracker } from '../outlook.svelte';
+  import { outlookLines, ruleRowLabel, ruleTitle, trendValuesText } from '../outlookView';
+  import { priceText } from '../view';
 
   let { market, symbol }: { market: 'KR' | 'US'; symbol: string } = $props();
 
-  const t = new OutlookTracker(true);
+  // 요약(LLM)을 저절로 청하지 않는다 — 이 칸은 규칙 결과만(D1 가).
+  const t = new OutlookTracker(false);
   $effect(() => {
     t.set(market, symbol);
   });
@@ -31,11 +28,7 @@
 
   const d = $derived(t.data);
   const lines = $derived(d ? outlookLines(d) : null);
-  const factText = $derived(new Map((d?.facts ?? []).map((f) => [f.id, f.text])));
-  const cite = (ids: string[]) => ids.map((id) => `· ${factText.get(id) ?? id}`).join('\n');
-  const sum = $derived(d?.summary ?? null);
   const w52 = $derived(d?.pattern?.week52 ?? null);
-  const hs = $derived(d ? horizonScoresText(d) : '');
 </script>
 
 <div class="ol">
@@ -66,15 +59,6 @@
         </dd>
       </div>
       <div class="row">
-        <dt>지평 점수</dt>
-        <dd>
-          {#if hs}<b class="tnum">{hs}</b>{/if}
-          {#if d.horizons.note}<span class="k">{d.horizons.note}</span>{/if}
-          {#if d.horizons.stale}<Mark reason={`지평 점수 분석 기준 ${d.horizons.age_hours ?? '?'}시간 전 — 오래된 분석`} tone="warn" />{/if}
-          {#if !hs && d.horizons.blank_reason}<span class="k">{d.horizons.blank_reason}</span>{/if}
-        </dd>
-      </div>
-      <div class="row">
         <dt>꿀종목</dt>
         <dd>
           <b>{lines.gem}</b>
@@ -82,28 +66,6 @@
         </dd>
       </div>
     </dl>
-
-    <div class="ai" aria-live="polite">
-      {#if sum?.status === 'READY'}
-        {#each sum.paragraphs as p, i (p.topic + i)}
-          <p class="para"><span class="topic">{p.label}</span>{#each p.sentences as s, j (j)}<span class="sent" use:tip={cite(s.fact_ids)}>{s.text}</span>{' '}{/each}</p>
-        {/each}
-        {#if sum.caveats}<p class="para dim">{sum.caveats}</p>{/if}
-        <p class="meta">AI 해설 <ObserveMark code={sum.authority} /> — 문장마다 위 사실만 인용(올리면 원문){sum.model ? ` · 로컬 ${sum.model}` : ''}{sum.generated_at ? ` · ${kstStamp(sum.generated_at, now.minute)}` : ''}</p>
-      {:else if summaryActive(d) || t.busy}
-        <LoadingNote label="AI 요약" verb={sum?.status === 'QUEUED' ? '생성 대기' : t.busy && !summaryActive(d) ? '요청 보내는 중' : '생성 중'} detail={sum?.worker_silent ? (sum.worker_reason ?? '처리 작업 응답 없음') : null} since={t.summarySince} always />
-        <SkLines lines={3} />
-      {:else if sum && (sum.status === 'FAILED' || sum.status === 'LLM_UNAVAILABLE' || sum.status === 'UNAVAILABLE')}
-        <p class="dim">
-          {say('outlookSummary', sum.status)} — {sum.blank_reason ?? '사유 없음'}
-          <button type="button" class="ask" onclick={() => t.ask()} disabled={t.busy}>다시 요청</button>
-        </p>
-      {:else if t.postError}
-        <p class="dim">AI 요약 요청 실패 — {t.postError} <button type="button" class="ask" onclick={() => t.ask()} disabled={t.busy}>다시 요청</button></p>
-      {:else}
-        <p class="dim">AI 요약 없음 {#if d.csrf_token}<button type="button" class="ask" onclick={() => t.ask()} disabled={t.busy}>요약 만들기</button>{/if}</p>
-      {/if}
-    </div>
 
     <details class="why">
       <summary>근거 펼치기 — 판정 항목 · 규칙표 · 사실 원문</summary>
@@ -182,7 +144,6 @@
   }
 
   .asof,
-  .meta,
   .dim,
   .line,
   .k {
@@ -222,29 +183,6 @@
 
   b {
     font-weight: 600;
-  }
-
-  .ai {
-    display: grid;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  .para {
-    font-size: var(--fs-14);
-    line-height: 1.6;
-    color: var(--ink);
-    overflow-wrap: anywhere;
-  }
-
-  .topic {
-    font-size: var(--fs-12);
-    color: var(--ink3);
-    margin-right: 8px;
-  }
-
-  .sent {
-    cursor: help;
   }
 
   .ask {
