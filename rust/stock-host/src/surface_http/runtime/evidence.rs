@@ -36,6 +36,7 @@ use stock_runtime::tape::NumericObservation;
 
 use super::read::{self, TapeRow};
 use super::{Venue, at_value, gap};
+use crate::surface_http::blank;
 
 /// Label suffixes the runner stamps a flag under (value 1, scale 0), and the
 /// state each reads as.
@@ -161,7 +162,7 @@ fn mark(number: &NumericObservation) -> Option<Mark<'_>> {
 fn number_json(number: &NumericObservation) -> Value {
     let mark = mark(number);
     let code = |word: Option<&str>| word.map(str::to_ascii_uppercase);
-    json!({
+    let mut json = json!({
         "label": number.label(),
         "subject": mark.as_ref().map(|m| m.subject),
         "state": mark.as_ref().and_then(|m| m.state),
@@ -170,7 +171,25 @@ fn number_json(number: &NumericObservation) -> Value {
         "value": decimal_wide(number.raw(), number.scale()),
         "raw": number.raw().to_string(),
         "scale": number.scale(),
-    })
+    });
+    // SB-52: which kind of number left the mark cells blank ([`mark`]).
+    let what = match &mark {
+        None => "값으로 기록된 숫자",
+        Some(m) if m.category.is_some() => "범주 표지(값 1)",
+        Some(_) => "상태 표지(값 1)",
+    };
+    blank::reason_nulls(&mut json, |key| {
+        blank::not_applicable(match key {
+            "subject" => format!("{what} — 주체(subject)는 상태·범주 표지에만 있음"),
+            "state" => format!("{what} — 상태(NOT_READY·UNOBSERVED·ABSENT) 표지 아님"),
+            "reason" => format!("{what} — 부재 이유는 <주체>_absent_<이유> 표지에만 있음"),
+            "category" => format!(
+                "{what} — 범주는 원-핫 표지(regime·rs_benchmark·tiers_alignment·zone_hold_at_e_basis·pm_reason)에만 있음"
+            ),
+            other => format!("{what} — {other} 칸 없음"),
+        })
+    });
+    json
 }
 
 /// The decision instant an item id carries, where the runner's id format
@@ -212,7 +231,8 @@ fn link_json(row: &TapeRow) -> Value {
         }
         (_, false) => Value::Null,
     };
-    json!({
+    let unread = defects.first().cloned();
+    let mut link = json!({
         "run_id": row.run_id,
         "link_id": row.link_id,
         "parent_link_id": row.parent_link_id,
@@ -225,7 +245,56 @@ fn link_json(row: &TapeRow) -> Value {
         "numbers": numbers,
         "market_fact_ids": facts,
         "defects": defects,
-    })
+    });
+    let item_read = row.item.is_ok();
+    let item_unread = |text: &str| {
+        blank::error(
+            text,
+            "runtime.sqlite decision_tape_link item_json",
+            unread.as_deref().unwrap_or("항목을 읽지 못함"),
+            None,
+        )
+    };
+    blank::reason_nulls(&mut link, |key| match key {
+        "parent_link_id" => blank::not_applicable("결정 트리의 뿌리 링크 — 부모 링크 없음"),
+        "after_link_id" => blank::not_applicable(
+            "경로 밖 선행 링크 없음 — 포지션 관리 결정만 그 포지션의 마지막 변경(POSITION_MUTATION)을 뒤따름",
+        ),
+        "item_id" | "numbers" => item_unread("링크 항목(item_json)을 읽지 못함 — defects 참조"),
+        "decided_at" if !item_read => item_unread("링크 항목을 읽지 못해 결정 시각 없음"),
+        "decided_at" if decision_kind(&row.kind) => blank::unjudgeable(
+            "항목 id 에서 결정 시각(ns)을 읽지 못함",
+            "runtime.sqlite decision_tape_link item id",
+            "형식 오류",
+        ),
+        "decided_at" => blank::not_applicable(format!(
+            "{} 링크 — 항목 id 가 결정 시각을 싣지 않는 종류(주문·체결·포지션)",
+            row.kind
+        )),
+        "market_fact_ids" if !root => blank::not_applicable(
+            "뿌리 링크만 시장 기록 id 를 실음 — 아래 링크는 경로 뿌리의 기록을 따름",
+        ),
+        "market_fact_ids" => blank::error(
+            "뿌리 링크의 시장 기록 id(market_fact_ids_json)를 읽지 못함 — defects 참조",
+            "runtime.sqlite decision_tape_link market_fact_ids_json",
+            unread.as_deref().unwrap_or("시장 기록 id 를 읽지 못함"),
+            None,
+        ),
+        other => blank::unjudgeable(
+            format!("결정 링크 행에 {other} 값이 없음"),
+            "runtime.sqlite decision_tape_link",
+            "값 없음",
+        ),
+    });
+    link
+}
+
+/// Whether a link of `kind` names its decision instant in its item id ([`decided_at_ns`]).
+fn decision_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "CANDIDATE_TRANSITION" | "SCENARIO_REVISION" | "CAPITAL_DECISION" | "ENTRY_PM_INTENT"
+    )
 }
 
 /// What the runner decides on but does not stamp on its decision links (the

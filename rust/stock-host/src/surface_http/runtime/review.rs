@@ -41,6 +41,7 @@ use super::{
     Answer, NANOS_PER_MICRO, Opened, Refused, account_json, at_ns, at_value, check_market,
     local_date, market_word, named, no_trade_row, not_ready, open_all, position_row, sql_refused,
 };
+use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
 
 /// `ui.runtime_portfolio.v1`.
@@ -264,6 +265,12 @@ fn share_bp(part: Sum, whole: Sum) -> Value {
         return Value::Null;
     }
     i64::try_from(p * 10_000 / w).map_or(Value::Null, Value::from)
+}
+
+/// Why a [`share_bp`] of `whole` is blank (SB-52): the whole is not positive, so no share is
+/// taken (a ratio past `i64` is the other, unreachable, case).
+fn share_blank(whole: &str) -> Value {
+    blank::not_applicable(format!("{whole} 합계가 0 이하 — 비중을 계산하지 않음"))
 }
 
 // ── the account's home ──────────────────────────────────────────────────────
@@ -985,6 +992,8 @@ fn nav_history_block(
                 "flow_basis": row.8,
                 "valuation_nav": row.9,
                 "valuation_blank_reason": row.10,
+                // The table's CHECK pairs them: a NAV or its reason, never neither.
+                "valuation_nav_blank_reason": row.10,
             })
         })
         .collect();
@@ -1079,6 +1088,7 @@ fn cohort_json(cohort: &str, lots: &[ClosedLot], no_r: Option<&'static str>) -> 
                 "net": amount(a.net),
                 "profit_factor_bp": a.profit_factor_bp,
                 "profit_factor_blank_reason": a.profit_factor_bp.is_none().then_some("손실 로트 없음 — PF 정의되지 않음"),
+                "profit_factor_bp_blank_reason": a.profit_factor_bp.is_none().then(|| blank::not_applicable("손실 로트 없음 — PF 정의되지 않음")),
                 "r": a.r.map(|r| json!({
                     "n": r.n, "excluded": r.excluded, "mean_bp": r.mean_bp,
                     "median_bp": r.median_bp, "min_bp": r.min_bp, "max_bp": r.max_bp,
@@ -1185,13 +1195,20 @@ pub fn portfolio_for(
     .into_iter()
     .map(|(key, raw)| {
         let amount = Sum::of(raw, scale_of(account));
-        json!({"key": key, "amount": amount.text(), "share_bp": share_bp(amount, book)})
+        let mut row =
+            json!({"key": key, "amount": amount.text(), "share_bp": share_bp(amount, book)});
+        blank::reason_nulls(&mut row, |_| {
+            share_blank("계좌 장부(현금+예약+투입+미결 수수료)")
+        });
+        row
     })
     .collect();
     let by_sleeve: Vec<Value> = sleeves
         .iter()
         .map(|(sleeve, (count, cost))| {
-            json!({"sleeve": sleeve, "positions": count, "cost_basis": cost.text(), "share_bp": share_bp(*cost, sleeve_total)})
+            let mut row = json!({"sleeve": sleeve, "positions": count, "cost_basis": cost.text(), "share_bp": share_bp(*cost, sleeve_total)});
+            blank::reason_nulls(&mut row, |_| share_blank("보유 로트 원가"));
+            row
         })
         .collect();
     let allocation = json!({
@@ -1209,10 +1226,14 @@ pub fn portfolio_for(
             let mut row = position_row(p, &opened.instruments, names);
             display::decorate_position(&mut row, shown);
             if let Value::Object(map) = &mut row {
-                map.insert(
-                    "share_bp".into(),
-                    share_bp(Sum::fixed(p.state.cost_basis()), book),
-                );
+                let share = share_bp(Sum::fixed(p.state.cost_basis()), book);
+                if share.is_null() {
+                    map.insert(
+                        "share_bp_blank_reason".into(),
+                        share_blank("계좌 장부(현금+예약+투입+미결 수수료)"),
+                    );
+                }
+                map.insert("share_bp".into(), share);
                 map.insert(
                     "thesis".into(),
                     super::truth::thesis_json(p, |id| super::candidate_record(&tx, id)),
@@ -1664,16 +1685,140 @@ fn outcomes_json(
             .cmp(&a.decided_at_ns)
             .then_with(|| a.candidate_id.cmp(&b.candidate_id))
     });
+    let no_dates = dates.is_empty().then(|| {
+        blank::not_applicable(format!(
+            "창(최근 {}일) 안에 이 시장의 미진입 기록 없음 — 기간 없음",
+            read::NO_TRADE_WINDOW_NS / (24 * 3_600 * 1_000_000_000)
+        ))
+    });
     Ok(json!({
         "window_days": read::NO_TRADE_WINDOW_NS / (24 * 3_600 * 1_000_000_000),
         "from_date": dates.first(),
+        "from_date_blank_reason": no_dates,
         "to_date": dates.last(),
+        "to_date_blank_reason": no_dates,
         "records": records.len(),
         "labeled": labeled,
         "unlabeled": records.len() - labeled,
         "by_reason": by_reason,
         "recent": recent.iter().take(OUTCOME_RECENT).map(|r| no_trade_row(r, &opened.instruments, names)).collect::<Vec<_>>(),
     }))
+}
+
+/// Why each blank cell of one counterfactual arm of `entry_arms.recent[]` is blank, from the
+/// arm's document (`composition::counterfactual`, the row writer): an arm that never entered
+/// carries 0 R and no holding window; an entered arm has R only once CLOSED and only with a
+/// 1R budget, and excursions only with a first fill and a stop.
+fn reason_arm(out: &mut Value, doc: &Value) {
+    let status = doc
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("상태 없음")
+        .to_string();
+    let entered = status != "NOT_ENTERED";
+    let simulated = doc.get("entry_date").is_some_and(|date| !date.is_null());
+    let budget = doc.get("budget_1r").is_some_and(|budget| !budget.is_null());
+    let window = [
+        "entry_date",
+        "last_date",
+        "sessions",
+        "mfe_r_bp",
+        "mae_r_bp",
+    ];
+    blank::reason_nulls(out, |key| match key {
+        _ if !entered && (window.contains(&key) || key.starts_with("r_")) => {
+            blank::not_applicable("진입 없음(NOT_ENTERED) — 0R, 보유 구간·극값 없음")
+        }
+        "entry_date" | "last_date" | "sessions" | "mfe_r_bp" | "mae_r_bp" if !simulated => {
+            blank::unjudgeable(
+                format!("{status} 갈래에 체결 시뮬레이션 결과가 없음"),
+                "runtime.sqlite counterfactual_arm arm_json",
+                "결과 없음",
+            )
+        }
+        "mfe_r_bp" | "mae_r_bp" => blank::unjudgeable(
+            "첫 체결가 또는 손절가가 없어 R 단위 극값을 내지 못함",
+            "counterfactual_arm 첫 체결·손절",
+            "값 없음",
+        ),
+        "r_net_bp" | "r_gross_bp" if status != "CLOSED" => {
+            blank::not_applicable(format!("{status} — 다 팔고 끝난(CLOSED) 갈래만 R 이 있음"))
+        }
+        "r_net_bp" | "r_gross_bp" if !budget => blank::unjudgeable(
+            "1R 예산(budget_1r)이 없어 R 로 나누지 못함",
+            "counterfactual_arm budget_1r",
+            "예산 없음",
+        ),
+        _ => blank::unjudgeable(
+            format!("반사실 갈래 기록에 {key} 값이 없음"),
+            "runtime.sqlite counterfactual_arm arm_json",
+            "값 없음",
+        ),
+    });
+}
+
+/// Why the counterfactual summary's blank cells (`composition::counterfactual::summarize`) are
+/// blank: a market total is not split by strategy or discovery axis; a pair's hit rate and its
+/// Wilson interval need an effective sample of 10 (`stock_data::edge::stats::SampleStatus`);
+/// an arm's R total needs a settled row (CLOSED, or NOT_ENTERED at 0 R — CENSORED rows are left
+/// out).
+fn reason_arm_summary(summary: &mut Value) {
+    for (list, total) in [("totals", true), ("groups", false)] {
+        let Some(Value::Array(groups)) = summary.get_mut(list) else {
+            continue;
+        };
+        for group in groups.iter_mut() {
+            if total {
+                blank::reason_nulls(group, |key| match key {
+                    "strategy_id" | "discovery_axis" => {
+                        blank::not_applicable("시장 합계 — 전략·발견 축으로 나누지 않음")
+                    }
+                    _ => blank::unjudgeable(
+                        format!("반사실 요약 합계에 {key} 값이 없음"),
+                        "반사실 갈래 요약",
+                        "값 없음",
+                    ),
+                });
+            }
+            if let Some(Value::Array(arms)) = group.get_mut("arms") {
+                for arm in arms.iter_mut() {
+                    blank::reason_nulls(arm, |_| {
+                        blank::not_applicable(
+                            "결론 난 갈래 없음 — 닫힘(CLOSED)·미진입(NOT_ENTERED) 기록이 없어 R 합계 없음(검열 갈래는 빼고 셈)",
+                        )
+                    });
+                }
+            }
+            let Some(Value::Array(comparisons)) = group.get_mut("comparisons") else {
+                continue;
+            };
+            for comparison in comparisons.iter_mut() {
+                let Some(rate) = comparison.get_mut("rate") else {
+                    continue;
+                };
+                let n_eff = rate["n_eff"].as_f64().unwrap_or(0.0);
+                let estimated = rate["status"] != "NO_ESTIMATE";
+                blank::reason_nulls(rate, |_| {
+                    if estimated {
+                        blank::unjudgeable(
+                            "비율 추정 상태가 NO_ESTIMATE 가 아닌데 값이 없음",
+                            "반사실 갈래 비교 rate",
+                            "값 없음",
+                        )
+                    } else {
+                        blank::not_ready(
+                            format!(
+                                "유효 표본 {n_eff:.1}/10 — 10 미만이면 비율·신뢰구간을 내지 않음"
+                            ),
+                            None,
+                            Some(10),
+                            "유효 표본",
+                        )
+                    }
+                });
+            }
+        }
+    }
 }
 
 /// How far back the entry-arm summary reads (by the candidates' discovery).
@@ -1772,7 +1917,7 @@ fn entry_arms_json(
             let (name, name_reason) = named(names, Some(market), symbol);
             let arm = |kind: ArmKind| {
                 arms.get(kind.code()).map(|doc| {
-                    json!({
+                    let mut out = json!({
                         "status": doc.get("status"),
                         "reason": doc.get("reason"),
                         "entry_basis": doc.get("entry_basis"),
@@ -1784,10 +1929,12 @@ fn entry_arms_json(
                         "entry_date": doc.get("entry_date"),
                         "last_date": doc.get("last_date"),
                         "package_version": doc.get("package_version"),
-                    })
+                    });
+                    reason_arm(&mut out, doc);
+                    out
                 })
             };
-            json!({
+            let mut row = json!({
                 "candidate_id": candidate,
                 "instrument_id": instrument,
                 "symbol": symbol,
@@ -1798,9 +1945,32 @@ fn entry_arms_json(
                 "active_rule": arm(ArmKind::ActiveRule),
                 "starter_only": arm(ArmKind::StarterOnly),
                 "blank_reason": name_reason,
-            })
+            });
+            let name_why = row["blank_reason"].as_str().map(str::to_string);
+            blank::reason_nulls(&mut row, |key| match key {
+                "immediate" | "active_rule" | "starter_only" => blank::not_ready(
+                    "이 갈래는 아직 결론 나지 않음 — 러너는 결론 낸 갈래만 기록함",
+                    None,
+                    None,
+                    "",
+                ),
+                "symbol" | "name" => blank::unjudgeable(
+                    name_why
+                        .clone()
+                        .unwrap_or_else(|| "배포 설정 종목 지도에 이 종목이 없음".to_string()),
+                    "배포 설정 종목 지도 · 종목 사전",
+                    "없음",
+                ),
+                _ => blank::unjudgeable(
+                    format!("반사실 갈래 기록에 {key} 값이 없음"),
+                    "runtime.sqlite counterfactual_arm arm_json",
+                    "값 없음",
+                ),
+            });
+            row
         })
         .collect();
+    reason_arm_summary(&mut summary);
     if let Value::Object(map) = &mut summary {
         map.insert(
             "window_days".into(),
@@ -1988,7 +2158,7 @@ fn trials_json(
             .strip_prefix("shadow:")
             .and_then(|rest| rest.rsplit_once(':'))
             .map(|(run, _)| run.to_string());
-        rows.push(json!({
+        let mut row = json!({
             "trial_spec_hash": hash,
             "execution_spec_hash": exec_hash,
             "trial_id": trial_id,
@@ -2005,7 +2175,29 @@ fn trials_json(
             "preregistered_change_axis": field("preregistered_change_axis"),
             "recorded_at": at_ns(recorded),
             "capsules": capsules,
-        }));
+        });
+        let spec_read = !spec.is_null();
+        blank::reason_nulls(&mut row, |key| match key {
+            // research.sql: NULL = the trial opened no FINAL_UNTOUCHED window.
+            "holdout_id" => blank::not_applicable(
+                "이 시험은 최종 보류 구간(FINAL_UNTOUCHED)을 열지 않음 — 보류 id 없음",
+            ),
+            "run_id" => blank::not_applicable(
+                "Shadow 시험 id(shadow:<실행>:<번호>) 형식이 아님 — 실행 id 없음",
+            ),
+            _ if !spec_read => blank::error(
+                "시험 명세(spec_json)를 읽지 못함 — row_defects 참조",
+                "runtime.sqlite trial_registry spec_json",
+                "JSON 읽기 실패",
+                None,
+            ),
+            _ => blank::unjudgeable(
+                format!("시험 명세(spec_json)에 {key} 값이 없음"),
+                "runtime.sqlite trial_registry spec_json",
+                "값 없음",
+            ),
+        });
+        rows.push(row);
     }
     let total = usize::try_from(total).unwrap_or(0);
     Ok(json!({"rows": rows, "total_count": total, "truncated": total > TRIAL_CAP}))

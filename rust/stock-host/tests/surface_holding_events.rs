@@ -196,6 +196,18 @@ fn golden_holding_events_serving_and_stopped() {
         NOW_US + 60 * SEC_US,
     );
     assert_eq!(stopped["data"]["holdings"], Value::Null);
+    // SB-52: every blank says why (a stopped runner's book reason on every cell hanging on it).
+    for (name, model) in [
+        ("runtime_holding_events_kr", &kr),
+        ("runtime_holding_events_us", &us),
+        ("runtime_holding_events_kr_stopped", &stopped),
+    ] {
+        let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&model["data"]);
+        assert!(
+            unreasoned.is_empty(),
+            "{name}: null without a reason at {unreasoned:?}"
+        );
+    }
 }
 
 #[test]

@@ -777,6 +777,24 @@ fn named(names: &NameIndex, market: Option<&str>, symbol: Option<&str>) -> (Valu
     }
 }
 
+/// Why a request-time model's `market` is blank (SB-52): the deployment's instrument map has
+/// no entry for the instrument, or there is no map (`--shadow-config` not given).
+fn market_unmapped(instruments: &InstrumentMap) -> Value {
+    if instruments.configured() {
+        blank::unjudgeable(
+            "배포 설정 종목 지도에 이 종목이 없음 — 시장을 정할 수 없음",
+            "배포 설정 종목 지도",
+            "종목 없음",
+        )
+    } else {
+        blank::unjudgeable(
+            "배포 설정(--shadow-config)이 없어 종목의 시장을 정할 수 없음",
+            "배포 설정",
+            "설정 없음",
+        )
+    }
+}
+
 /// The published list and its `_total_count`/`_truncated` siblings.
 fn capped(map: &mut Map<String, Value>, key: &str, mut rows: Vec<Value>, cap: usize) {
     if rows.len() > cap {
@@ -3357,7 +3375,17 @@ pub fn candidate(
             .iter()
             .map(|r| no_trade_row(r, &opened.instruments, names))
             .collect();
-        let links = read::tape_links_naming(conn, id).map_err(sql_refused)?;
+        let links: Vec<Value> = read::tape_links_naming(conn, id)
+            .map_err(sql_refused)?
+            .into_iter()
+            .map(|link| {
+                let mut link = Value::Object(link);
+                blank::reason_nulls(&mut link, |_| {
+                    blank::not_applicable("결정 트리의 뿌리 링크 — 부모 링크 없음")
+                });
+                link
+            })
+            .collect();
         let (tree, cut) =
             read::decision_tree(conn, read::TreeAnchor::Candidate(id)).map_err(sql_refused)?;
         let decision_evidence = evidence::evidence_json(&tree, cut, |account| {
@@ -3378,6 +3406,7 @@ pub fn candidate(
         return Ok((
             json!({
                 "market": market,
+                "market_blank_reason": market.is_none().then(|| market_unmapped(&opened.instruments)),
                 "candidate": row,
                 "no_trades": no_trades,
                 "tape_links": links,
@@ -3455,19 +3484,30 @@ pub fn position(
                 ("exit_order_list", "exit_orders"),
                 ("fill_ledger", "fills"),
             ] {
-                map.insert(
-                    key.into(),
-                    position.state_raw.get(wire).cloned().unwrap_or(Value::Null),
-                );
+                let value = position.state_raw.get(wire).cloned().unwrap_or(Value::Null);
+                if value.is_null() {
+                    // `PositionState` always writes these; a row without one predates them.
+                    map.insert(
+                        format!("{key}_blank_reason"),
+                        blank::unjudgeable(
+                            format!("로트 상태 JSON(state_json)에 {wire} 칸이 없음 — 현재 상태 형식은 이 칸을 항상 씀"),
+                            "runtime.sqlite position_state state_json",
+                            "칸 없음",
+                        ),
+                    );
+                }
+                map.insert(key.into(), value);
             }
             map.insert(
                 "thesis".into(),
                 truth::thesis_json(&position, |candidate| candidate_record(conn, candidate)),
             );
         }
+        let market = opened.instruments.market(&position.instrument_id);
         return Ok((
             json!({
-                "market": opened.instruments.market(&position.instrument_id),
+                "market": market,
+                "market_blank_reason": market.is_none().then(|| market_unmapped(&opened.instruments)),
                 "position": row,
                 "lot_events": lot_events,
                 "fills": fills,
@@ -3577,6 +3617,9 @@ pub fn no_trade(
     Ok((
         json!({
             "market": market, "reason": reason, "date": chosen, "offset": offset, "limit": limit,
+            "reason_blank_reason": reason.is_none().then(|| {
+                blank::not_applicable("사유 필터 없음 — 모든 미진입 사유를 보임")
+            }),
             "total_count": total, "rows": page,
             "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
             "blank_reason": blank,

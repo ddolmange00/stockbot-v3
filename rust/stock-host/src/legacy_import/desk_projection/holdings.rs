@@ -170,15 +170,19 @@ pub fn project(market: &str, book: &Book, sources: &Sources<'_>, today: &str) ->
                 };
                 axes.insert(axis.to_string(), value);
             }
+            // SB-52: every cell hanging on the book says the book's reason.
             return json!({
                 "trading_date": today,
                 "holdings": null,
                 "holdings_status": code,
                 "holdings_blank_reason": reason,
                 "symbols": null,
+                "symbols_blank_reason": reason,
                 "unattributed": null,
+                "unattributed_blank_reason": reason,
                 "axes": axes,
                 "earnings_today": null,
+                "earnings_today_blank_reason": reason,
             });
         }
     };
@@ -233,6 +237,30 @@ pub fn project(market: &str, book: &Book, sources: &Sources<'_>, today: &str) ->
         ex_dividend(sources.dividends, &symbols, today),
     );
     axes.insert("accumulate_review".into(), absent(ACCUMULATE_ABSENT));
+    // SB-52: `earnings_today` is blank for the US (no calendar producer) and while the KR
+    // calendar cannot be read (the earnings axis says why).
+    let earnings_today_blank = earnings_today.is_null().then(|| {
+        if market == "KR" {
+            let axis = axes.get("earnings");
+            let why = axis
+                .and_then(|axis| axis.get("blank_reason"))
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    axis.and_then(|axis| axis.get("error"))
+                        .and_then(Value::as_str)
+                })
+                .unwrap_or("실적 캘린더 캐시를 읽지 못함");
+            crate::surface_http::blank::unjudgeable(
+                format!("오늘 실적 목록을 정하지 못함 — {why}"),
+                "kr_earnings 캐시",
+                "읽지 못함",
+            )
+        } else {
+            crate::surface_http::blank::not_applicable(format!(
+                "{US_EARNINGS_ABSENT} — 오늘 실적 목록 없음"
+            ))
+        }
+    });
     json!({
         "trading_date": today,
         "holdings": rows,
@@ -246,6 +274,7 @@ pub fn project(market: &str, book: &Book, sources: &Sources<'_>, today: &str) ->
         "unattributed": unattributed,
         "axes": axes,
         "earnings_today": earnings_today,
+        "earnings_today_blank_reason": earnings_today_blank,
     })
 }
 
@@ -271,6 +300,8 @@ fn kr_earnings(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
         JsonRead::Broken(reason) => {
             return (
                 json!({"status": "BROKEN", "rows": null, "blank_reason": null,
+                       "rows_blank_reason": crate::surface_http::blank::error(
+                           "실적 캘린더 캐시를 읽지 못함", "kr_earnings 캐시", reason, None),
                        "error": py_clip(&format!("kr_earnings 캐시 손상: {reason}"), 300)}),
                 Value::Null,
             );
@@ -280,6 +311,9 @@ fn kr_earnings(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Valu
             None => {
                 return (
                     json!({"status": "BROKEN", "rows": null, "blank_reason": null,
+                           "rows_blank_reason": crate::surface_http::blank::error(
+                               "실적 캘린더 캐시를 읽지 못함", "kr_earnings 캐시",
+                               "JSON 객체가 아님", None),
                            "error": "kr_earnings 캐시가 JSON 객체가 아님"}),
                     Value::Null,
                 );
@@ -402,6 +436,8 @@ fn ex_dividend(source: &DividendSource, symbols: &[String], today: &str) -> Valu
     let (by_symbol, coverage_gap, calendar_gap) = match source {
         DividendSource::Broken(reason) => {
             return json!({"status": "BROKEN", "rows": null, "blank_reason": null,
+                          "rows_blank_reason": crate::surface_http::blank::error(
+                              "기업행위 원장을 읽지 못함", "기업행위 원장(배당)", reason, None),
                           "error": py_clip(&format!("기업행위 원장 판독 실패: {reason}"), 300)});
         }
         DividendSource::Read {
@@ -412,6 +448,9 @@ fn ex_dividend(source: &DividendSource, symbols: &[String], today: &str) -> Valu
     };
     let Ok(day) = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d") else {
         return json!({"status": "BROKEN", "rows": null, "blank_reason": null,
+                      "rows_blank_reason": crate::surface_http::blank::unjudgeable(
+                          format!("오늘 날짜 {today:?} 를 날짜로 읽지 못해 배당락 창을 정하지 못함"),
+                          "시장 현지 날짜", "형식 오류"),
                       "error": format!("오늘 날짜 판독 실패: {today:?}")});
     };
     let from = day - chrono::Duration::days(EX_DIVIDEND_LOOKBACK_DAYS);
@@ -532,6 +571,8 @@ fn kr_status(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Value)
         JsonRead::Broken(reason) => {
             return both(json!({
                 "status": "BROKEN", "rows": null, "blank_reason": null,
+                "rows_blank_reason": crate::surface_http::blank::error(
+                    "종목상태 수집 파일을 읽지 못함", KR_HOLDING_STATUS_FILENAME, reason, None),
                 "error": py_clip(&format!("종목상태 수집 파일 손상: {reason}"), 300),
             }));
         }
@@ -542,6 +583,12 @@ fn kr_status(read: &JsonRead, symbols: &[String], today: &str) -> (Value, Value)
             None => {
                 return both(json!({
                     "status": "BROKEN", "rows": null, "blank_reason": null,
+                    "rows_blank_reason": crate::surface_http::blank::error(
+                        "종목상태 수집 파일 형식이 다름",
+                        KR_HOLDING_STATUS_FILENAME,
+                        &format!("{KR_HOLDING_STATUS_SCHEMA} 형식이 아님"),
+                        None,
+                    ),
                     "error": format!("종목상태 수집 파일이 {KR_HOLDING_STATUS_SCHEMA} 형식이 아님"),
                 }));
             }
