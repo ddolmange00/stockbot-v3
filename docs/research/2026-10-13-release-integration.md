@@ -478,3 +478,8 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
      - 얹을 것: 02 9d0f4a35b(glossary와 desk_pattern.rs CALENDAR_UNKNOWN 원인을 세 경우로 나눔)와 5a의 x_blank_reason 고침(실화면 보유 행 결함, 오늘 설치 필수), 기대값 두 개.
      - 돌릴 것: `cargo test -p stock-host --lib desk_pattern`, `clippy -p stock-host --all-targets -- -D warnings`, svelte-check, vitest 전체.
   3. Rust 서버 문구에 남은 '모름'(18개 파일)은 다음 릴리스 SB-62(02)에서 정리하고, Rust 쪽 금지어 검사 시험도 함께 만든다.
+- **재확인 결과(12:42, 51fa2396f)**: 6단계 중 clippy 2단계만 실패했다(stock-host 시험 lint 8건). 통과: golden-command(내용 변경 없음), stock-host 시험 전체(게이트 실패 3건 포함), paper_one_name lib, boundary. 대비 문구 0.
+- **짧은 회차 머리 becc65616**: 51fa2396f → lint4 0d795bf51(ff, 시험 lint 8건과 lint3 별칭 위치) → 02 9d0f4a35b → 5a d38ee582b.
+  - 5a d38ee582b의 glossary 충돌은 02 문구로 풀었다.
+  - 정정: view.test x_blank_reason은 실화면 결함이 아니었다. parseEnvelope가 normalizeReasons로 먼저 문장으로 바꾼다. 내가 parsePositionRow만 보고 판단한 것이 틀렸다.
+  - crypto-8c가 12:43부터 슬롯을 쓰고(약 25분), 그 뒤 recheck2를 돈다.
