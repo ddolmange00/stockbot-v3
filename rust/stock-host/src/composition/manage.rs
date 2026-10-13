@@ -4481,7 +4481,12 @@ fn playbook_stop(
     };
     let params = pm::params(pm::variant_of(playbook));
     let state = lot.state();
-    let Some(risk) = state.per_share_risk() else {
+    // 1 R = the average less the plan's H (`initial_stop`, the V2 scenario's
+    // hard stop; moved only by a capital action's re-base), never the stop in
+    // force: a raised stop would shrink R and arm each step early, and a stop
+    // at the average would leave no R at all — no EMA switch, no trail (lead
+    // 46 pre-install review 2026-10-13).
+    let Some(risk) = playbook_risk(state.initial_stop(), state.avg_price()) else {
         return Ok(Some(PlaybookStop {
             proposal: None,
             reason: None,
@@ -4548,6 +4553,16 @@ fn playbook_stop(
         reason: raised.map(|(_, reason)| pm::record_code(reason, &params, trail_tf)),
         max_adds: params.max_adds,
     }))
+}
+
+/// A playbook lot's 1 R per share: `average − H`, `H` the plan's hard stop
+/// (`initial_stop`); `None` when there is no `H`, it is on another scale, or
+/// it is not below the average.
+fn playbook_risk(initial_stop: Option<Price>, average: Price) -> Option<Price> {
+    let h = initial_stop?;
+    (h.scale() == average.scale() && h.raw() < average.raw())
+        .then(|| Price::new(average.raw() - h.raw(), average.scale()).ok())
+        .flatten()
 }
 
 /// `bars` (completed M1, oldest first) rolled into whole `minutes`-wide
@@ -11719,5 +11734,33 @@ mod tests {
                 format!("\"{}\"", reason.code())
             );
         }
+    }
+
+    /// A playbook lot's 1 R is `average − H`, whatever the stop in force: with
+    /// the stop already raised past break-even (10,030 over an average of
+    /// 10,000, where the stop-based R has no value) PM-BRK still switches to
+    /// the D1 EMA10 at 3 R of the plan's 500 (lead 46 pre-install review).
+    #[test]
+    fn a_playbook_lot_keeps_its_plan_r_once_the_stop_passes_break_even() {
+        use stock_strategy::playbook::pm::{self, PmFacts, PmVariant, RaiseReason};
+        let p = |raw: i64| Price::new(raw, 0).expect("price");
+        let (average, h) = (p(10_000), p(9_500));
+        let risk = playbook_risk(Some(h), average).expect("the plan's R");
+        assert_eq!(risk, p(500));
+        let facts = PmFacts {
+            average,
+            risk,
+            high_water: p(11_600),
+            all_legs_filled: true,
+            trail_swing_low: Some(p(10_900)),
+            switch_ma: Some(p(11_100)),
+            breakeven_cost_bps: 30,
+        };
+        assert_eq!(
+            pm::raise(&pm::params(PmVariant::Brk), &facts),
+            Some((p(11_100), RaiseReason::MovingAverage))
+        );
+        assert_eq!(playbook_risk(Some(p(10_030)), average), None);
+        assert_eq!(playbook_risk(None, average), None);
     }
 }
