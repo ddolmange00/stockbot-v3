@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use super::blank;
 use super::envelope::SourceFile;
 use super::filecache::CachedFile;
 use super::models::ModelOutput;
@@ -179,10 +180,9 @@ impl SessionBriefs {
         let mut files = Vec::new();
         for market in MARKETS {
             let Some(read) = self.markets.get(market) else {
-                markets.insert(
-                    market.into(),
-                    empty_market(market, "세션 브리핑 저장소를 아직 읽지 않음"),
-                );
+                let reason = "세션 브리핑 저장소를 아직 읽지 않음";
+                let why = blank::not_ready(format!("{reason} — 첫 갱신 전"), None, None, "");
+                markets.insert(market.into(), empty_market(market, reason, &why));
                 continue;
             };
             let day = match &read.session {
@@ -192,7 +192,13 @@ impl SessionBriefs {
                         SourceStatus::Unreadable,
                         Some(reason.clone()),
                     ));
-                    markets.insert(market.into(), empty_market(market, reason));
+                    let why = blank::error(
+                        "세션 브리핑 저장소 목록을 읽지 못함",
+                        &format!("{DIR}/{market}"),
+                        reason,
+                        None,
+                    );
+                    markets.insert(market.into(), empty_market(market, reason, &why));
                     continue;
                 }
                 Ok(None) => {
@@ -204,7 +210,8 @@ impl SessionBriefs {
                         SourceStatus::Missing,
                         Some(reason.clone()),
                     ));
-                    markets.insert(market.into(), empty_market(market, &reason));
+                    let why = blank::not_ready(reason.clone(), None, None, "");
+                    markets.insert(market.into(), empty_market(market, &reason, &why));
                     continue;
                 }
                 Ok(Some(day)) => day.clone(),
@@ -216,10 +223,17 @@ impl SessionBriefs {
                     (Some(reason), _) => json!({
                         "status": SourceStatus::Unreadable.code(), "brief": null,
                         "blank_reason": reason,
+                        "brief_blank_reason": blank::error(
+                            "이 단계 폴더 목록을 읽지 못함",
+                            &format!("{DIR}/{market}/{day}/{phase}"),
+                            reason,
+                            None,
+                        ),
                     }),
                     (None, None) => json!({
                         "status": SourceStatus::Missing.code(), "brief": null,
                         "blank_reason": MISSING_PHASE,
+                        "brief_blank_reason": missing_phase(),
                     }),
                     (None, Some(file)) => {
                         let (entry, source) = phase_entry(file, market, phase, &day, now_us);
@@ -235,34 +249,51 @@ impl SessionBriefs {
             let blank = default_phase
                 .is_null()
                 .then(|| format!("{day} 세션의 읽을 수 있는 브리핑 없음"));
-            markets.insert(
-                market.into(),
-                json!({
-                    "market": market,
-                    "session_date": day,
-                    "default_phase": default_phase,
-                    "phases": phases,
-                    "blank_reason": blank,
-                }),
-            );
+            let mut block = json!({
+                "market": market,
+                "session_date": day,
+                "default_phase": default_phase,
+                "phases": phases,
+                "blank_reason": blank,
+            });
+            blank::reason_nulls(&mut block, |_| {
+                blank::unjudgeable(
+                    format!("{day} 세션에 읽을 수 있는 브리핑 없음 — 기본 단계를 고를 수 없음"),
+                    "session_briefs 단계 파일",
+                    "읽을 수 있는 브리핑 0건",
+                )
+            });
+            markets.insert(market.into(), block);
         }
         (json!({ "markets": markets }), files)
     }
 }
 
-fn empty_market(market: &str, reason: &str) -> Value {
+/// Why a phase has no brief: `scripts/ops/data_jobs/market_brief.py` has not written one for
+/// the session yet.
+fn missing_phase() -> Value {
+    blank::not_ready(MISSING_PHASE, None, None, "")
+}
+
+/// A market with no session to show: `reason` is the row's sentence, `why` the reason of every
+/// blank cell (the store not read yet, its listing failed, or no brief produced).
+fn empty_market(market: &str, reason: &str, why: &Value) -> Value {
     let phases: Map<String, Value> = PHASES
         .iter()
         .map(|phase| {
             (
                 (*phase).to_string(),
-                json!({"status": SourceStatus::Missing.code(), "brief": null, "blank_reason": reason}),
+                json!({
+                    "status": SourceStatus::Missing.code(), "brief": null, "blank_reason": reason,
+                    "brief_blank_reason": why,
+                }),
             )
         })
         .collect();
     json!({
         "market": market, "session_date": null, "default_phase": null,
         "phases": phases, "blank_reason": reason,
+        "session_date_blank_reason": why, "default_phase_blank_reason": why,
     })
 }
 
@@ -289,13 +320,20 @@ fn phase_entry(
         Outcome::Loaded(doc) => doc,
         Outcome::Missing => {
             return (
-                json!({"status": "MISSING", "brief": null, "blank_reason": MISSING_PHASE}),
+                json!({
+                    "status": "MISSING", "brief": null, "blank_reason": MISSING_PHASE,
+                    "brief_blank_reason": missing_phase(),
+                }),
                 source,
             );
         }
         Outcome::Unreadable(reason) => {
+            let why = blank::error("브리핑 파일을 읽지 못함", &source.path, reason, None);
             return (
-                json!({"status": "UNREADABLE", "brief": null, "blank_reason": reason}),
+                json!({
+                    "status": "UNREADABLE", "brief": null, "blank_reason": reason,
+                    "brief_blank_reason": why,
+                }),
                 source,
             );
         }
@@ -306,13 +344,22 @@ fn phase_entry(
             source,
         ),
         Err(reason) => {
+            let why = blank::error(
+                "브리핑 문서가 session_brief.v1 계약을 어김 — 싣지 않음",
+                &source.path,
+                &reason,
+                None,
+            );
             let source = SourceFile {
                 status: SourceStatus::Unreadable,
                 blank_reason: Some(reason.clone()),
                 ..source
             };
             (
-                json!({"status": "UNREADABLE", "brief": null, "blank_reason": reason}),
+                json!({
+                    "status": "UNREADABLE", "brief": null, "blank_reason": reason,
+                    "brief_blank_reason": why,
+                }),
                 source,
             )
         }
@@ -352,9 +399,163 @@ fn as_of_pair(value: Option<&Value>) -> (Value, Value) {
     }
 }
 
+// ── SB-52: why a brief's cell is blank ───────────────────────────────────────
+//
+// Read from the producer's own document (`stockbot.analysis.session_brief`,
+// `session_brief_inputs`): what its status says about the explanation, what an input read
+// says about its source time and gap, what a fact's value says about its unit.
+
+/// A field of `source` the producer's contract always writes, found blank — names the document
+/// and the field.
+fn column_blank(key: &str, source: &str) -> Value {
+    blank::unjudgeable(
+        format!("{source} 의 {key} 값이 비어 있음"),
+        source,
+        "값 없음",
+    )
+}
+
+/// An instant the producer wrote that RFC 3339 cannot hold.
+fn out_of_range(source: &str) -> Value {
+    blank::unjudgeable(
+        "생산자 시각이 RFC 3339 로 쓸 수 있는 범위 밖",
+        source,
+        "범위 밖",
+    )
+}
+
+/// Why `as_of` / `as_of_date` of one row ([`as_of_pair`]) is blank: a producer date has no
+/// instant and an instant no date-only value; a time without a zone, one that does not parse or
+/// a value that is no string is neither; `absent()` = why the producer stated no time at all.
+fn as_of_blank(key: &str, raw: Option<&Value>, what: &str, absent: &dyn Fn() -> Value) -> Value {
+    let field = format!("{what}.as_of");
+    let Some(value) = text(raw) else {
+        return match raw {
+            Some(other) if !other.is_null() && !other.is_string() => blank::unjudgeable(
+                format!("생산자 as_of 가 시각 문자열이 아님({other})"),
+                &field,
+                "형식 오류",
+            ),
+            _ => absent(),
+        };
+    };
+    if is_date(value) {
+        return blank::not_applicable(
+            "생산자가 날짜만 줌(일 단위 값) — 시각 칸 없음, 날짜는 as_of_date",
+        );
+    }
+    match instant(raw) {
+        Ok(Some(at)) if key == "as_of_date" && rfc3339_micros(at).is_some() => {
+            blank::not_applicable("생산자가 시각을 줌 — as_of_date 는 날짜만 있는 값용")
+        }
+        Ok(Some(_)) => out_of_range(&field),
+        Err(why) => blank::unjudgeable(
+            format!("생산자 as_of 를 시각·날짜로 쓰지 못함 — {why}"),
+            &field,
+            "형식 오류",
+        ),
+        Ok(None) => absent(),
+    }
+}
+
+/// Why a fact has no `unit` (`session_brief_inputs.Fact.unit`): a title, a name, a code, a list
+/// or a yes/no is no quantity; a number or a per-item value (an economic calendar row) whose
+/// source row states no unit has none either.
+fn unit_blank(value: Option<&Value>) -> Value {
+    match value {
+        Some(Value::String(_)) => {
+            blank::not_applicable("값이 글(제목·이름·종목 코드)인 사실 — 단위가 붙지 않음")
+        }
+        Some(Value::Array(_)) => blank::not_applicable("값이 목록인 사실 — 단위가 붙지 않음"),
+        Some(Value::Bool(_)) => blank::not_applicable("값이 참·거짓인 사실 — 단위가 붙지 않음"),
+        None | Some(Value::Null) => blank::not_applicable("값이 비어 있는 사실 — 단위가 붙지 않음"),
+        Some(Value::Object(_)) => blank::unjudgeable(
+            "항목별 값(경제지표 일정 등)인 사실 — 원천 행에 단위가 없어 생산자가 싣지 않음",
+            "session_brief.v1 facts[].unit",
+            "단위 없음",
+        ),
+        Some(Value::Number(_)) => blank::unjudgeable(
+            "수치 사실인데 생산자가 단위를 싣지 않음",
+            "session_brief.v1 facts[].unit",
+            "단위 없음",
+        ),
+    }
+}
+
+/// Why the explanation slots (`headline`, `next_watch`, `caveats`, `ai`) are blank when the
+/// producer wrote no explanation: the local LLM failed (`LLM_UNAVAILABLE`, its `status_reason`,
+/// at the brief's `generated_at`) or there was no fact to explain (`NO_FACTS`).
+fn no_explanation(status: &str, status_reason: Option<&str>, at: Option<&str>) -> Value {
+    match status {
+        "LLM_UNAVAILABLE" => blank::error(
+            "AI 해설을 만들지 못함(LLM_UNAVAILABLE) — 사실·공백만 실림",
+            "로컬 LLM(session_brief 생산자)",
+            status_reason.unwrap_or("생산자가 status_reason 을 비워 둠"),
+            at,
+        ),
+        "NO_FACTS" => blank::unjudgeable(
+            "이 단계에 쓸 사실이 없어 AI 해설을 만들지 않음(NO_FACTS)",
+            "session_brief.v1 facts",
+            "사실 0건",
+        ),
+        _ => blank::unjudgeable(
+            format!("{status} 브리핑에 explanation 블록 없음"),
+            "session_brief.v1 explanation",
+            "블록 없음",
+        ),
+    }
+}
+
+/// Why each blank cell of one `inputs[]` / `gaps[]` row is blank (`InputRead.summary`, the
+/// `collect` gap rows): a read that failed (`MISSING`/`UNREADABLE`) or was left out (`STALE`)
+/// has no source time, and an `OK` read has no gap to state.
+fn reason_input_row(out: &mut Value, row: &Map<String, Value>, what: &str) {
+    let status = text(row.get("status")).unwrap_or("상태 칸 없음");
+    let source = text(row.get("source")).map_or_else(
+        || {
+            format!(
+                "session_brief 입력 {}",
+                text(row.get("input")).unwrap_or("이름 칸 없음")
+            )
+        },
+        str::to_string,
+    );
+    let why = text(row.get("reason")).unwrap_or(status);
+    let no_time = || match status {
+        "MISSING" | "UNREADABLE" => blank::unjudgeable(
+            format!("입력 원천을 읽지 못함({status}) — 원천 시각 없음"),
+            &source,
+            why,
+        ),
+        "STALE" => blank::unjudgeable(
+            "이 단계에 쓰지 않은 입력(STALE) — 생산자가 원천 시각을 싣지 않음",
+            &source,
+            why,
+        ),
+        _ => blank::unjudgeable(
+            "생산자가 이 입력의 원천 시각(as_of)을 싣지 않음",
+            &source,
+            "시각 없음",
+        ),
+    };
+    let field = format!("session_brief.v1 {what}[]");
+    blank::reason_nulls(out, |key| match key {
+        "as_of" | "as_of_date" => as_of_blank(key, row.get("as_of"), &field, &no_time),
+        "reason" if status == "OK" => {
+            blank::not_applicable("입력이 이 단계에 온전히 쓰임(OK) — 공백·부분 사유 없음")
+        }
+        "reason" => blank::unjudgeable(
+            format!("생산자가 {status} 입력의 사유를 싣지 않음"),
+            &format!("{field}.reason"),
+            "사유 없음",
+        ),
+        _ => column_blank(key, &field),
+    });
+}
+
 fn fact_view(fact: &Map<String, Value>) -> Value {
     let (as_of, as_of_date) = as_of_pair(fact.get("as_of"));
-    json!({
+    let mut view = json!({
         "fact_id": fact.get("fact_id"),
         "input": fact.get("input"),
         "label": fact.get("label"),
@@ -364,7 +565,22 @@ fn fact_view(fact: &Map<String, Value>) -> Value {
         "as_of": as_of,
         "as_of_date": as_of_date,
         "source": fact.get("source"),
-    })
+    });
+    let no_time = || {
+        blank::unjudgeable(
+            "생산자가 이 사실에 기준 시각(as_of)을 싣지 않음",
+            "session_brief.v1 facts[].as_of",
+            "시각 없음",
+        )
+    };
+    blank::reason_nulls(&mut view, |key| match key {
+        "as_of" | "as_of_date" => {
+            as_of_blank(key, fact.get("as_of"), "session_brief.v1 facts[]", &no_time)
+        }
+        "unit" => unit_blank(fact.get("value")),
+        _ => column_blank(key, "session_brief.v1 facts[]"),
+    });
+    view
 }
 
 /// A paragraph with its cited facts joined.
@@ -413,7 +629,12 @@ fn paragraph(
     }
     out.insert("text".into(), json!(body));
     out.insert("facts".into(), Value::Array(cited));
-    Ok(Value::Object(out))
+    let mut out = Value::Object(out);
+    // `validate_explanation` labels every section with its input's own label.
+    blank::reason_nulls(&mut out, |key| {
+        column_blank(key, &format!("session_brief.v1 explanation.{what}"))
+    });
+    Ok(out)
 }
 
 /// The projection of one `session_brief.v1` document, or why it breaks the contract.
@@ -494,17 +715,34 @@ fn brief(doc: &Value, market: &str, phase: &str, day: &str, now_us: i64) -> Resu
                 }
                 out.insert("as_of".into(), as_of);
                 out.insert("as_of_date".into(), as_of_date);
-                Value::Object(out)
+                let mut out = Value::Object(out);
+                reason_input_row(&mut out, row, key);
+                out
             })
             .collect()
     };
     let ai = match doc.get("ai").and_then(Value::as_object) {
         None => Value::Null,
-        Some(ai) => json!({
-            "model": ai.get("model"),
-            "prompt_revision": ai.get("prompt_revision"),
-            "generated_at": instant(ai.get("generated_at")).ok().flatten().and_then(rfc3339_micros),
-        }),
+        Some(ai) => {
+            let mut block = json!({
+                "model": ai.get("model"),
+                "prompt_revision": ai.get("prompt_revision"),
+                "generated_at": instant(ai.get("generated_at")).ok().flatten().and_then(rfc3339_micros),
+            });
+            blank::reason_nulls(&mut block, |key| match key {
+                "generated_at" => match instant(ai.get("generated_at")) {
+                    Err(why) => blank::unjudgeable(
+                        format!("ai.generated_at 을 시각으로 쓰지 못함 — {why}"),
+                        "session_brief.v1 ai.generated_at",
+                        "형식 오류",
+                    ),
+                    Ok(Some(_)) => out_of_range("session_brief.v1 ai.generated_at"),
+                    Ok(None) => column_blank(key, "session_brief.v1 ai"),
+                },
+                _ => column_blank(key, "session_brief.v1 ai"),
+            });
+            block
+        }
     };
     let inputs = rows("inputs");
     let header = header(clock, &inputs, day, generated_at);
@@ -515,7 +753,8 @@ fn brief(doc: &Value, market: &str, phase: &str, day: &str, now_us: i64) -> Resu
             kst_text_or_raw(valid_until)
         )
     });
-    Ok(json!({
+    let explained = explanation.is_some();
+    let mut out = json!({
         "brief_id": doc.get("brief_id"),
         "sequence": doc.get("sequence"),
         "market": market,
@@ -537,7 +776,30 @@ fn brief(doc: &Value, market: &str, phase: &str, day: &str, now_us: i64) -> Resu
         "ai": ai,
         "supersedes": doc.get("supersedes").cloned().unwrap_or(Value::Null),
         "authority": doc.get("authority"),
-    }))
+    });
+    let generated = rfc3339_micros(generated_at);
+    let status_reason = text(doc.get("status_reason"));
+    blank::reason_nulls(&mut out, |key| match key {
+        "headline" | "next_watch" | "caveats" | "ai" if !explained => {
+            no_explanation(status, status_reason, generated.as_deref())
+        }
+        "next_watch" => {
+            blank::not_applicable("AI 해설이 다음 확인 항목을 쓰지 않음(next_watch.text 비어 있음)")
+        }
+        "caveats" => blank::not_applicable("AI 해설에 유의 사항(caveats) 없음"),
+        "ai" => blank::unjudgeable(
+            "해설은 있으나 생산자 문서에 ai 블록 없음",
+            "session_brief.v1 ai",
+            "블록 없음",
+        ),
+        // `_previous_phase_brief`: the session's earlier phases, then the last session's close.
+        "supersedes" => blank::not_applicable(
+            "앞선 브리핑 없음 — 같은 세션의 앞 단계·직전 세션 장마감 브리핑을 생산자가 찾지 못함",
+        ),
+        "generated_at" | "valid_until" => out_of_range(&format!("session_brief.v1 {key}")),
+        _ => column_blank(key, "session_brief.v1"),
+    });
+    Ok(out)
 }
 
 /// The compact line beside the summary title (lead 2026-09-27: 세션 · 기준일 ·
@@ -575,7 +837,11 @@ fn header(
         .filter_map(|row| row.get("as_of").and_then(Value::as_str))
         .filter_map(|at| fromisoformat_utc(at).map(|(us, _)| us))
         .max();
-    json!({
+    let ok_inputs = inputs
+        .iter()
+        .filter(|row| row.get("status").and_then(Value::as_str) == Some("OK"))
+        .count();
+    let mut out = json!({
         "session_date": day,
         "calendar": clock.and_then(|c| c.get("calendar")),
         "timezone": clock.and_then(|c| c.get("timezone")),
@@ -585,7 +851,24 @@ fn header(
         "stale_inputs": stale,
         "absent_input_count": absent.len(),
         "absent_inputs": absent,
-    })
+    });
+    blank::reason_nulls(&mut out, |key| match key {
+        "calendar" | "timezone" => column_blank(key, "session_brief.v1 clock"),
+        "inputs_as_of" if ok_inputs == 0 => blank::unjudgeable(
+            "이 단계에 온전히 쓰인(OK) 입력이 없음 — 입력 기준 시각 없음",
+            "session_brief.v1 inputs[]",
+            "OK 입력 0건",
+        ),
+        "inputs_as_of" if inputs_as_of.is_some() => out_of_range("session_brief.v1 inputs[].as_of"),
+        "inputs_as_of" => blank::unjudgeable(
+            format!("OK 입력 {ok_inputs}건 모두 기준 시각(as_of)이 없음"),
+            "session_brief.v1 inputs[].as_of",
+            "시각 없음",
+        ),
+        "generated_at" => out_of_range("session_brief.v1 generated_at"),
+        _ => column_blank(key, "session_brief.v1 header"),
+    });
+    out
 }
 
 /// Adds `session_briefs` to a built `ui.briefing.v1` output (the materializer

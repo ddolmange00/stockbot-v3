@@ -45,11 +45,26 @@ fn market<'a>(block: &'a Value, market: &str) -> &'a Value {
     &block["data"]["markets"][market]
 }
 
+/// SB-52: every `null` the block publishes carries its reason.
+fn reasoned(name: &str, block: &Value) {
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&block["data"]);
+    assert!(
+        unreasoned.is_empty(),
+        "{name}: null without a reason at {unreasoned:?}"
+    );
+}
+
 #[test]
 fn session_briefs_match_their_goldens() {
     let repo = LegacyRepo::full("sb-golden");
-    golden("session_briefs_now_a", &projected(&repo, now_a()));
-    golden("session_briefs_now_b", &projected(&repo, now_b()));
+    for (name, now) in [
+        ("session_briefs_now_a", now_a()),
+        ("session_briefs_now_b", now_b()),
+    ] {
+        let block = projected(&repo, now);
+        reasoned(name, &block);
+        golden(name, &block);
+    }
 }
 
 #[test]
@@ -275,6 +290,7 @@ fn a_new_sequence_replaces_the_shown_brief_on_the_next_refresh() {
 fn no_store_is_missing_with_the_reason_never_an_empty_brief() {
     let repo = LegacyRepo::empty("sb-none");
     let block = projected(&repo, now_a());
+    reasoned("session_briefs (no store)", &block);
     for name in ["ALL", "KR", "US"] {
         let m = market(&block, name);
         assert_eq!(m["session_date"], Value::Null);

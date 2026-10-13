@@ -142,6 +142,15 @@ fn reason(value: &Value) -> &str {
     value["blank_reason"].as_str().unwrap_or("")
 }
 
+/// SB-52: every `null` a model publishes carries its reason.
+fn reasoned(name: &str, data: &Value) {
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(data);
+    assert!(
+        unreasoned.is_empty(),
+        "{name}: null without a reason at {unreasoned:?}"
+    );
+}
+
 // ------------------------------------------------------------ Python parity
 
 #[test]
@@ -228,9 +237,28 @@ fn automation_counts_match_the_python_readers() {
     assert_eq!(us["waiting_count"], book["pending"]);
     assert_eq!(us["lane_counts"], book["band_states"]);
     for band in book["band_states"].as_object().unwrap().keys() {
+        let lane = &us["lane_status"][band];
+        assert_eq!(lane["status"], "SUPPORTED", "{band}");
+        assert_eq!(lane["missing_capability"], Value::Null, "{band}");
+        // SB-52: a supported lane misses no capability — said beside the blank.
         assert_eq!(
-            us["lane_status"][band],
-            json!({"status": "SUPPORTED", "missing_capability": null})
+            lane["missing_capability_blank_reason"]["code"], "NOT_APPLICABLE",
+            "{band}"
+        );
+        let mut keys: Vec<&str> = lane
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "missing_capability",
+                "missing_capability_blank_reason",
+                "status"
+            ]
         );
     }
     // The book has no write time of its own: its as_of is the file's mtime.
@@ -339,6 +367,20 @@ fn briefing_models_match_their_goldens() {
     let repo = LegacyRepo::full("s1-golden");
     let importer = imported_at(&repo, now_a());
     let built = build(&importer, now_a());
+    // SB-52: no null without its reason in any §15 model of the tick (the sector flow as this
+    // builder writes it — the materializer's reference-data blocks are refdata.rs').
+    for (name, output) in [
+        ("briefing", &built.briefing),
+        ("sector_flow", &built.sector_flow),
+        ("calendar", &built.calendar),
+        ("event_radar", &built.events),
+        ("automation", &built.automation),
+        ("candidates top5", &built.top5),
+        ("candidates full", &built.full),
+        ("session report index", &built.index),
+    ] {
+        reasoned(name, &output.data);
+    }
     model_golden("briefing_now_a", &built.briefing);
     // The materializer adds the reference-data producers' sector-flow blocks
     // (plan/UI.md §23): the KR market investor totals and the US FINRA axis,
@@ -398,6 +440,7 @@ fn briefing_models_match_their_goldens() {
     let catalog = importer.sources.market_briefs.outcome.loaded().unwrap();
     let latest = catalog.find("2026-09-23", "INTRADAY", None).unwrap();
     let (body, files) = briefing::report_body(latest, &built.ai).unwrap();
+    reasoned("session report", &body);
     golden(
         "session_report_intraday_latest",
         &json!({"data": body, "files": files_json(&files)}),
@@ -623,18 +666,49 @@ fn the_event_radar_top5_and_source_based_interpretation() {
     // the axis without its +30 min bar says so in `gap`.
     let rows = reading["axis_rows"].as_array().unwrap();
     assert_eq!(rows.len(), 4);
+    let first = &rows[0];
+    assert_eq!(first["axis"], "US2Y");
+    assert_eq!(first["label_ko"], "미국 2년물");
+    assert_eq!(first["p5"], -0.0102);
+    assert_eq!(first["p30"], -0.0305);
     assert_eq!(
-        rows[0],
-        json!({
-            "axis": "US2Y", "label_ko": "미국 2년물", "p5": -0.0102, "p30": -0.0305,
-            "basis": "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)",
-            "gap": null,
-        })
+        first["basis"],
+        "ZT=F 2년물 국채선물 가격 %변화 부호반전 — 수익률 방향 프록시(bp 아님)"
+    );
+    assert_eq!(first["gap"], Value::Null);
+    // SB-52: both windows observed, so no gap — said beside the blank, nothing else added.
+    assert_eq!(first["gap_blank_reason"]["code"], "NOT_APPLICABLE");
+    let mut keys: Vec<&str> = first
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "axis",
+            "basis",
+            "gap",
+            "gap_blank_reason",
+            "label_ko",
+            "p30",
+            "p5"
+        ]
     );
     assert_eq!(rows[3]["axis"], "USDKRW");
     assert_eq!(rows[3]["p5"], Value::Null);
     assert_eq!(rows[3]["p30"], Value::Null);
     assert_eq!(rows[3]["gap"], "확인 창(+30분)을 커버하는 봉 없음");
+    // A window without its bar says why with the axis' own gap.
+    assert_eq!(rows[3]["p30_blank_reason"]["code"], "UNJUDGEABLE");
+    assert!(
+        rows[3]["p30_blank_reason"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("확인 창(+30분)을 커버하는 봉 없음")
+    );
     // News: the title-based AI memo is `ai_note`, never the 4-step interpretation (D3).
     let kr_news = items
         .iter()
@@ -977,10 +1051,22 @@ fn report_bodies_are_capped_and_pages_read_the_rest() {
     let unknown =
         AiDate::Unknown("해석 브리핑에 kst_date 없음 — 리포트 날짜와 비교 불가".to_string());
     let (undated, _) = briefing::report_body(latest, &unknown).unwrap();
+    let undated_ai = &undated["ai"];
+    assert_eq!(undated_ai["available"], Value::Null);
+    assert_eq!(undated_ai["kst_date"], Value::Null);
     assert_eq!(
-        undated["ai"],
-        json!({"available": null, "kst_date": null, "blank_reason": "해석 브리핑에 kst_date 없음 — 리포트 날짜와 비교 불가"})
+        undated_ai["blank_reason"],
+        "해석 브리핑에 kst_date 없음 — 리포트 날짜와 비교 불가"
     );
+    // SB-52: each blank cell carries the same cause beside it.
+    for key in ["available_blank_reason", "kst_date_blank_reason"] {
+        assert_eq!(undated_ai[key]["code"], "UNJUDGEABLE", "{key}");
+        assert_eq!(
+            undated_ai[key]["text"],
+            "해석 브리핑에 kst_date 없음 — 리포트 날짜와 비교 불가"
+        );
+    }
+    reasoned("session report (undated ai)", &undated);
     let events = &body["sections"][1]["facts"][0];
     assert_eq!(events["label"], "scenario_transition_events");
     assert_eq!(events["total_count"], 120);

@@ -1238,6 +1238,26 @@ pub fn portfolio_for(
                     "thesis".into(),
                     super::truth::thesis_json(p, |id| super::candidate_record(&tx, id)),
                 );
+                // §15: why the stop went where it is — the lot's latest playbook raise.
+                let anchor = read::TreeAnchor::Entry {
+                    entry_decision_id: p.state.pin().entry_decision_id(),
+                    account_id: &p.account_id,
+                };
+                match read::decision_tree(&tx, anchor) {
+                    Ok((tree, cut)) => super::evidence::insert_last_raise(map, &tree, cut),
+                    Err(error) => {
+                        map.insert("last_raise".into(), Value::Null);
+                        map.insert(
+                            "last_raise_blank_reason".into(),
+                            blank::error(
+                                "로트의 결정 트리를 읽지 못함 — 손절 상향 사유를 읽지 못함",
+                                "runtime.sqlite decision_tape_link",
+                                &error.to_string(),
+                                None,
+                            ),
+                        );
+                    }
+                }
             }
             row
         })

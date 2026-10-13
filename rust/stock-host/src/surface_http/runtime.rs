@@ -49,6 +49,7 @@ use super::blank;
 use super::briefing::NameIndex;
 use super::envelope::SourceFile;
 use super::models::ModelOutput;
+use crate::composition::manage::{ManageMemory, ZoneBandView};
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::{kst_text_or_raw, rfc3339_micros};
 use stock_domain::sqlite::{EXECUTION_SCHEMA_VERSION, RUNTIME_SCHEMA_VERSION};
@@ -981,7 +982,144 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
         "sidecar": position.sidecar,
         "blank_reason": name_reason,
     });
+    if let Value::Object(map) = &mut row {
+        scenario_now(map, position, held);
+    }
     reason_position(&mut row, position);
+    row
+}
+
+/// The lot's scenario now and its zone machine (§15; TRADING-PIPELINE §12-D 9 "보유 행에 현재
+/// revision(X·H·존·종류·사유)"), from the runner's record beside the reducer
+/// (`ManageMemory::zone`, SB-74 B):
+/// * `scenario_revision_now` — the zone machine's revision, else the entry's (`scenario_revision`,
+///   the pin's) while the machine holds no record of the lot; `scenario_revision_now_basis` says
+///   which (`ZONE_MACHINE` · `ENTRY_PIN`);
+/// * `zone{rev, x, h, support, watch, last, retested, pending_add, m5_close_over_hi}` — `x` the
+///   lot's invalidation line now (`entry_structure_lo`: after a breakout the broken band's low
+///   less the buffer), `h` = `x` less the entry's cushion (the hard stop the revision plans; the
+///   stop in force is the row's `stop`), `support` the band last broken, `watch` the band the
+///   price came near, `last` the band of the last event (breakout, rejection or retest).
+fn scenario_now(map: &mut Map<String, Value>, position: &Position, held: bool) {
+    let memory = match serde_json::from_value::<ManageMemory>(position.sidecar.clone()) {
+        Ok(memory) => memory,
+        Err(error) => {
+            let why = blank::error(
+                "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 현재 시나리오 개정과 존 기계를 읽지 못함",
+                "runtime.sqlite position_state sidecar_json",
+                &error.to_string(),
+                None,
+            );
+            for key in [
+                "scenario_revision_now",
+                "scenario_revision_now_basis",
+                "zone",
+            ] {
+                map.insert(key.into(), Value::Null);
+                map.insert(format!("{key}_blank_reason"), why.clone());
+            }
+            return;
+        }
+    };
+    let Some(zone) = memory.zone() else {
+        map.insert(
+            "scenario_revision_now".into(),
+            json!(position.state.pin().originating_scenario_revision()),
+        );
+        map.insert("scenario_revision_now_basis".into(), json!("ENTRY_PIN"));
+        map.insert("zone".into(), Value::Null);
+        let why = if !held {
+            blank::not_applicable("보유 수량 0 — 존 기계는 체결 뒤 보유 중인 로트만 판정")
+        } else if memory.entry_structure_lo().is_none() || position.state.initial_stop().is_none() {
+            blank::not_applicable("진입 X·H 가 없는 로트 — 존 기계는 X 와 H 가 있어야 기록을 시작")
+        } else {
+            blank::not_ready(
+                "존 기계 기록 없음 — 플레이북 로트의 체결 뒤 관리 판정(세션 열림·정상 품질·일봉 ATR·무효선 버퍼가 있을 때)의 첫 판정에서 기록을 만듦. 플레이북이 아닌 로트는 존 기계가 돌지 않음",
+                None,
+                None,
+                "",
+            )
+        };
+        map.insert("zone_blank_reason".into(), why);
+        return;
+    };
+    map.insert("scenario_revision_now".into(), json!(zone.rev));
+    map.insert("scenario_revision_now_basis".into(), json!("ZONE_MACHINE"));
+    let x = memory.entry_structure_lo();
+    let h = x.and_then(|x| {
+        stock_domain::numeric::Price::new(x.raw().saturating_sub(zone.cushion), x.scale()).ok()
+    });
+    let broken = zone.broken.is_some();
+    let mut block = json!({
+        "rev": zone.rev,
+        "x": x.map(fixed),
+        "h": h.map(fixed),
+        "support": zone.broken.map(zone_band_json),
+        "watch": zone.watch.map(zone_band_json),
+        "last": zone.last.map(zone_band_json),
+        "retested": zone.retested,
+        "pending_add": zone.pending_add,
+        "m5_close_over_hi": zone.m5_close_over_hi,
+    });
+    blank::reason_nulls(&mut block, |key| match key {
+        "x" => blank::unjudgeable(
+            "러너 관리 기록에 무효선 X(entry_structure_lo)가 없음",
+            "runtime.sqlite position_state sidecar_json entry_structure_lo",
+            "값 없음",
+        ),
+        "h" if x.is_none() => blank::unjudgeable(
+            "X 가 없어 H(= X − 진입 때 쿠션)를 셈하지 못함",
+            "runtime.sqlite position_state sidecar_json entry_structure_lo",
+            "값 없음",
+        ),
+        "h" => blank::unjudgeable(
+            "X − 진입 때 쿠션이 가격 범위 밖",
+            "runtime.sqlite position_state sidecar_json zone.cushion",
+            "범위 밖",
+        ),
+        "support" => blank::not_applicable("아직 돌파한 저항 띠 없음 — 지지는 진입 때의 X"),
+        "watch" => blank::not_applicable(
+            "지켜보는 저항 띠 없음 — 가격이 첫 저항 띠 아래 0.3 일봉 ATR 안으로 오지 않았거나, 지켜보던 띠가 돌파·거부로 끝남",
+        ),
+        "last" => blank::not_applicable("존 사건(돌파·거부·되돌림 확인) 없음 — 지켜보기만 함"),
+        "pending_add" => blank::not_applicable(
+            "존 사건이 요청한 불타기 없음 — 돌파·되돌림 확인 때만 요청하고, 불타기를 했거나 가격이 돌파한 띠 하단 아래로 오면 거둠",
+        ),
+        "m5_close_over_hi" if !broken => {
+            blank::not_applicable("돌파 전 — 돌파 때의 M5 종가만 기록(판정에 쓰지 않음)")
+        }
+        "m5_close_over_hi" => blank::not_applicable("돌파 때 읽을 M5 봉이 없어 기록하지 않음"),
+        other => column_blank(other, "runtime.sqlite position_state sidecar_json zone"),
+    });
+    map.insert("zone".into(), block);
+}
+
+/// One band of a lot's zone machine ([`scenario_now`]): its edges, af's id and strength when the
+/// fact stated them, and when it broke.
+fn zone_band_json(band: ZoneBandView<'_>) -> Value {
+    let broke_at = (band.at_ns != 0).then(|| at_ns(band.at_ns)).flatten();
+    let mut row = json!({
+        "lo": fixed(band.lo),
+        "hi": fixed(band.hi),
+        "id": band.id,
+        "strength_milli": band.strength_milli,
+        "broke_at": broke_at,
+    });
+    blank::reason_nulls(&mut row, |key| match key {
+        "id" => blank::not_applicable(
+            "af 의 CONFLUENCE 사실이 이 띠의 id 를 싣지 않음 — 존 기계는 같은 띠를 가장자리로 가림",
+        ),
+        "strength_milli" => {
+            blank::not_applicable("af 의 CONFLUENCE 사실이 이 띠의 세기를 싣지 않음")
+        }
+        "broke_at" if band.at_ns == 0 => blank::not_applicable("이 띠는 돌파된 적 없음"),
+        "broke_at" => blank::unjudgeable(
+            "돌파 시각(ns)을 RFC 3339 로 쓸 수 없음",
+            "runtime.sqlite position_state sidecar_json zone",
+            "범위 밖",
+        ),
+        other => column_blank(other, "runtime.sqlite position_state sidecar_json zone"),
+    });
     row
 }
 
@@ -2781,11 +2919,18 @@ pub fn apply_runner(safety: &mut ModelOutput, read: &RuntimeRead) {
         let (mode, at, reason) = display::execution_mode(read);
         data.insert("mode".into(), mode.map_or(Value::Null, Value::String));
         data.insert("mode_source".into(), Value::String("RUST_RUNTIME".into()));
-        data.insert("mode_as_of".into(), at_value(at));
-        data.insert(
-            "mode_as_of_blank_reason".into(),
-            json!(reason.as_deref().filter(|_| at.is_none())),
-        );
+        let as_of = at_value(at);
+        let as_of_why = match (&as_of, reason.as_deref()) {
+            (Value::Null, Some(why)) => json!(why),
+            (Value::Null, None) => blank::unjudgeable(
+                "러너 신호 시각(ns)을 RFC 3339 로 쓸 수 없음",
+                "runtime.sqlite runner heartbeat sent_at_ns",
+                "범위 밖",
+            ),
+            _ => Value::Null,
+        };
+        data.insert("mode_as_of".into(), as_of);
+        data.insert("mode_as_of_blank_reason".into(), as_of_why);
         data.insert(
             "mode_blank_reason".into(),
             reason.map_or(Value::Null, Value::String),
@@ -3502,6 +3647,8 @@ pub fn position(
                 "thesis".into(),
                 truth::thesis_json(&position, |candidate| candidate_record(conn, candidate)),
             );
+            // §15: why the stop went where it is — the lot's latest playbook raise.
+            evidence::insert_last_raise(map, &tree, cut);
         }
         let market = opened.instruments.market(&position.instrument_id);
         return Ok((

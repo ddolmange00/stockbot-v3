@@ -31,7 +31,7 @@
 //! * **What the runner does not stamp is a gap** ([`gaps`]), never a value
 //!   read from somewhere else or inferred from a multiplier.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use stock_runtime::tape::NumericObservation;
 
 use super::read::{self, TapeRow};
@@ -409,6 +409,117 @@ pub fn evidence_json(rows: &[TapeRow], cut: bool, venue: impl Fn(&str) -> Venue)
     })
 }
 
+/// The label of a playbook stop raise's reason (`pm_reason_<code>`, value 1 at scale 0).
+const PM_REASON: &str = "pm_reason_";
+
+/// `last_raise` of a position row (§15; TRADING-PIPELINE §12-1 "어느 존·근거·사유 코드"): the
+/// lot's newest PM link (`ENTRY_PM_INTENT`) in `rows` (its decision tree, newest first) that
+/// stamps a playbook stop raise's reason (`pm_reason_<code>`, `composition/manage.rs` STR-32 WP6
+/// — the zone machine's raises included) — `{code, decided_at, link_id, level, zone}`: the code
+/// upper-cased, the level the variant proposed before tick alignment (`pm_level`; the stop in
+/// force is the row's `stop`) and, for a zone raise (`PM_ZONE_*`), the zone the runner named
+/// (`zone_rev`, `zone_lo`, `zone_hi`, `zone_x`, `zone_m5_close_over_hi`). Otherwise `null` and
+/// why: a newer PM link that does not read, none in the tree read, or none in the newest
+/// [`read::TREE_CAP`] links (`cut`).
+pub fn insert_last_raise(map: &mut Map<String, Value>, rows: &[TapeRow], cut: bool) {
+    let mut found = None;
+    for row in rows.iter().filter(|row| row.kind == "ENTRY_PM_INTENT") {
+        let item = match &row.item {
+            Ok(item) => item,
+            Err(reason) => {
+                found = Some(Err(blank::unjudgeable(
+                    format!(
+                        "더 새로운 PM 링크 {} 의 항목을 읽지 못함 — {reason}",
+                        row.link_id
+                    ),
+                    "runtime.sqlite decision_tape_link item_json",
+                    "형식 오류",
+                )));
+                break;
+            }
+        };
+        let numbers = item.numeric();
+        let Some(code) = numbers.iter().find_map(|n| {
+            (n.raw() == 1 && n.scale() == 0)
+                .then(|| n.label().strip_prefix(PM_REASON))
+                .flatten()
+                .filter(|code| !code.is_empty())
+                .map(str::to_ascii_uppercase)
+        }) else {
+            continue;
+        };
+        let value = |label: &str| {
+            numbers
+                .iter()
+                .find(|n| n.label() == label)
+                .map(|n| (n.raw(), n.scale()))
+        };
+        let zone = code.starts_with("PM_ZONE").then(|| {
+            let mut zone = json!({
+                "rev": value("zone_rev").map(|(raw, scale)| decimal_wide(raw, scale)),
+                "lo": value("zone_lo").map(|(raw, scale)| decimal_wide(raw, scale)),
+                "hi": value("zone_hi").map(|(raw, scale)| decimal_wide(raw, scale)),
+                "x": value("zone_x").map(|(raw, scale)| decimal_wide(raw, scale)),
+                "m5_close_over_hi": value("zone_m5_close_over_hi").map(|(raw, _)| raw == 1),
+            });
+            blank::reason_nulls(&mut zone, |key| {
+                blank::not_applicable(match key {
+                    "lo" | "hi" => "러너가 이 상향에 존 띠를 싣지 않음 — 존 기계 기록에 사건 띠가 없었음",
+                    "x" => "러너가 이 상향에 X 를 싣지 않음 — 로트에 X(entry_structure_lo)가 없었음",
+                    "m5_close_over_hi" => {
+                        "러너가 이 상향에 M5 종가 표지를 싣지 않음 — 돌파 때만, M5 봉이 있을 때만 기록"
+                    }
+                    _ => "러너가 이 상향에 존 개정 번호를 싣지 않음",
+                })
+            });
+            zone
+        });
+        let mut raise = json!({
+            "code": code,
+            "decided_at": at_value(decided_at_ns(&row.kind, item.id())),
+            "link_id": row.link_id,
+            "level": value("pm_level").map(|(raw, scale)| decimal_wide(raw, scale)),
+            "zone": zone,
+        });
+        blank::reason_nulls(&mut raise, |key| match key {
+            "zone" => blank::not_applicable("존 기계의 상향이 아님(PM_ZONE_* 아님) — 띠 없음"),
+            "level" => blank::not_applicable("러너가 이 상향에 제안 가격(pm_level)을 싣지 않음"),
+            _ => blank::unjudgeable(
+                "PM 링크 항목 id 에서 결정 시각(ns)을 읽지 못함",
+                "runtime.sqlite decision_tape_link item id",
+                "형식 오류",
+            ),
+        });
+        found = Some(Ok(raise));
+        break;
+    }
+    let (value, why) = match found {
+        Some(Ok(raise)) => (raise, None),
+        Some(Err(why)) => (Value::Null, Some(why)),
+        None if cut => (
+            Value::Null,
+            Some(blank::unjudgeable(
+                format!(
+                    "결정 트리의 최근 {} 링크에 플레이북 손절 상향 링크 없음 — 더 오래된 링크는 읽지 않음",
+                    read::TREE_CAP
+                ),
+                "runtime.sqlite decision_tape_link",
+                "잘림",
+            )),
+        ),
+        None => (
+            Value::Null,
+            Some(blank::not_applicable(
+                "이 로트의 결정 트리에 플레이북 손절 상향(pm_reason) 링크 없음 — 아직 상향 전이거나 플레이북 관리 로트가 아님",
+            )),
+        ),
+    };
+    map.insert("last_raise".into(), value);
+    if let Some(why) = why {
+        map.insert("last_raise_blank_reason".into(), why);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use stock_runtime::tape::StepItem;
@@ -615,6 +726,77 @@ mod tests {
         assert_eq!(broken["numbers"], Value::Null);
         assert_eq!(broken["defects"].as_array().unwrap().len(), 1);
         assert_eq!(evidence["link_count"], 3);
+    }
+
+    /// §15: the newest PM link stamping a raise reason is the row's last raise, a zone raise
+    /// with its zone; a newer unreadable PM link, or none, is said.
+    #[test]
+    fn the_last_raise_is_the_newest_pm_link_with_a_reason() {
+        use stock_runtime::tape::StepKind::{CapitalDecision, EntryPmIntent};
+        let pm = |id: &str, seq: u64, numbers: Vec<NumericObservation>| {
+            let mut link = row("KR-ACCT-1", EntryPmIntent, id, seq);
+            link.item = StepItem::new(
+                EntryPmIntent,
+                id,
+                "c".repeat(64),
+                stock_domain::time::OrderingKey {
+                    engine_delivery_seq: seq,
+                    priority_class: 2,
+                    source_seq: seq,
+                    stable_id: id.to_string(),
+                },
+                numbers,
+            )
+            .map_err(|error| error.to_string());
+            link
+        };
+        let zone = pm(
+            "pm:lot-1:STRUCTURE_BREAKEVEN:30",
+            3,
+            vec![
+                number("stop", 9_500, 0),
+                number("pm_reason_pm_zone_breakout", 1, 0),
+                number("pm_level", 9_500, 0),
+                number("zone_rev", 2, 0),
+                number("zone_lo", 9_800, 0),
+                number("zone_hi", 9_900, 0),
+                number("zone_x", 9_750, 0),
+                number("zone_m5_close_over_hi", 1, 0),
+            ],
+        );
+        let older = pm(
+            "pm:lot-1:BREAKEVEN:20",
+            2,
+            vec![number("pm_reason_pm_breakeven_1r", 1, 0)],
+        );
+        let hold = pm("pm:lot-1:LATTICE:40", 4, vec![number("stop", 9_500, 0)]);
+        let capital = row("KR-ACCT-1", CapitalDecision, "capital:c-1@50", 5);
+        let read = |rows: &[TapeRow], cut: bool| {
+            let mut map = Map::new();
+            insert_last_raise(&mut map, rows, cut);
+            Value::Object(map)
+        };
+        let got = read(&[capital.clone(), hold.clone(), zone, older.clone()], false);
+        let raise = &got["last_raise"];
+        assert_eq!(raise["code"], "PM_ZONE_BREAKOUT", "{got}");
+        assert_eq!(raise["level"], "9500");
+        assert_eq!(raise["zone"]["rev"], "2");
+        assert_eq!(raise["zone"]["lo"], "9800");
+        assert_eq!(raise["zone"]["m5_close_over_hi"], true);
+        assert!(blank::reasonless_nulls(&got).is_empty(), "{got}");
+        let got = read(&[older.clone()], false);
+        assert_eq!(got["last_raise"]["code"], "PM_BREAKEVEN_1R");
+        assert_eq!(got["last_raise"]["level"], Value::Null);
+        assert!(blank::reasonless_nulls(&got).is_empty(), "{got}");
+        let mut unreadable = hold.clone();
+        unreadable.item = Err("x".to_string());
+        let got = read(&[unreadable, older], false);
+        assert_eq!(got["last_raise"], Value::Null);
+        assert_eq!(got["last_raise_blank_reason"]["code"], "UNJUDGEABLE");
+        let got = read(&[hold.clone()], true);
+        assert_eq!(got["last_raise_blank_reason"]["code"], "UNJUDGEABLE");
+        let got = read(&[hold], false);
+        assert_eq!(got["last_raise_blank_reason"]["code"], "NOT_APPLICABLE");
     }
 
     #[test]

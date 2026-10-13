@@ -431,6 +431,19 @@ fn golden_portfolio_and_review_for_both_markets() {
         review::review(&fx.config, &fx.names, Some("US"), NOW_US),
         &state,
     );
+    // SB-52: no `null` of the four models without its reason beside it.
+    for (name, model) in [
+        ("runtime_portfolio_kr", &kr),
+        ("runtime_portfolio_us", &us),
+        ("runtime_review_kr", &kr_review),
+        ("runtime_review_us", &us_review),
+    ] {
+        let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&model["data"]);
+        assert!(
+            unreasoned.is_empty(),
+            "{name}: null without a reason at {unreasoned:?}"
+        );
+    }
 
     // The U5 arms: the KR candidate's three rows, summarised by the runner's
     // kernel; one pair is no rate (NO_ESTIMATE), said in the sentence. US has
