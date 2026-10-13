@@ -483,3 +483,41 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - 5a d38ee582b의 glossary 충돌은 02 문구로 풀었다.
   - 정정: view.test x_blank_reason은 실화면 결함이 아니었다. parseEnvelope가 normalizeReasons로 먼저 문장으로 바꾼다. 내가 parsePositionRow만 보고 판단한 것이 틀렸다.
   - crypto-8c가 12:43부터 슬롯을 쓰고(약 25분), 그 뒤 recheck2를 돈다.
+
+## 9. 설치 실행 순서 (20:00 뒤, 리드 46 실행, 관리자 PowerShell) — 초안
+머리는 짧은 회차를 통과한 rel 머리(설치 후보로 고정, 그 뒤 rel에는 docs 말고 커밋하지 않는다)다. 저장소는 `-Repo C:\t\33-int`(작업 트리 깨끗)를 쓴다. 이 머리가 정한 세대: runtime 22, execution 8.
+
+**0. 사전(19:30~)**
+- §7 DB 사본 리허설 통과(quick_check ok, deploy init ranks 있음/없음, 21→22, packages)를 확인한다.
+- 20:00 데이터 작업: af SB-43b 분봉 정정 → 매물대 커밋(리드). 설치 전인지 뒤인지는 af와 맞추는 중이다(아래에 확정해 적는다).
+- 모의 보유 0, 일하는 주문 0: `Get-PaperHoldingReason`(ops-common).
+
+**1. 러너 정지**: `ops-shadow-stop`(모의 보유 검사 포함). 정지 뒤 live runtime.sqlite에 `PRAGMA quick_check`를 돌린다. `ok`가 아니면 멈춘다.
+
+**2. 메모리 확보(§8)**: 일시 작업 0을 확인하고(cargo, stock-analysis run, 데이터 python), 작업자 세션은 스스로 정리하게 한다. 이후 단계마다 여유를 적는다.
+
+**3. 빌드 → 설치**(deploy-20261006.ps1, `-Repo C:\t\33-int -Commit <머리> -Stamp 20261013a -StopDesk -ShadowStart`)
+- `-Step a`: release 빌드(JOBS=2)와 휠, desk dist. 러너가 내려간 뒤 돌린다(메모리).
+- `-Step b,c,d,e`:
+  - d = 설치 전 백업(backup API + quick_check, runtime.sqlite·execution.sqlite·human.sqlite). **롤백은 이 백업 복원으로만 한다**: 세대 22, SB-50 unknown_buys, 2eec53b33의 동결 lot 미확인 매수 모두 옛 바이너리가 거부한다.
+- **deploy.toml 손 편집(f 전)**:
+  - `[collector]` 표를 새로 넣는다. `ranks = ["VOLUME","FLUCT","US_UP","US_AMOUNT"]`, 위치는 `[capabilities.*]` 뒤 `[identities]` 앞이다.
+  - `[[paper]]`에는 `submit` 키가 없다(= false, shadow_config.rs:848 default). 그대로 둔다.
+- `-Step f,g`: f = 설치와 deploy init. S11_RANKS_NOT_CONFIGURED가 없어야 한다.
+- `-Step o`: 패키지 세트 9개 ACTIVE, ACC RETIRED. REGIME.COMPOSITE·BREADTH.INTERNALS 표는 템플릿으로 생긴다. 첫 부팅이 21→22 이관을 한다(정지 경계 d5c2d843).
+- **메모리 사전 점검: 여유 ≥ 6.6 GB.** 못 미치면 h를 하지 않고 멈춘다.
+- `-Step h,i,j,k,m,n,l`: h = 러너 기동, SERVING, user_version 22/8. j = 데스크.
+
+**4. 첫 1시간 점검**: `scripts/ops/shadow_first_hour.ps1`(`$ExpectRuntimeGen = 22`, `$ExpectExecGen = 8`).
+- 15행 `DRAIN_LEFT_ADOPTED`.
+- 패키지 9개 ACTIVE.
+- 생성된 shadow config의 paper submit이 false다.
+- 첫 D1 마감 뒤 regime_bucket이 비어 있지 않다(점수 링크에 `score_regime_<bucket>` 있음), `breadth_above_sma50_pct`가 `NO_BREADTH_FACT`가 아니다.
+- register-ops-tasks 다시 돌리기(모의 보유 검사가 든 새 버튼 사본).
+
+**5. 도구 빌드(설치 직후, 같은 커밋)**: `cargo build --release -p stock-host --bin kis-paper-one-name --features kis-paper-order`(C:\t\33-int, 같은 target).
+- 산출물은 C:\stock\bin이 아니라 별도 폴더에 두고 sha256을 여기에 적는다.
+- 같은 커밋에서 빌드하므로 session revision pin이 맞는다(b6).
+
+**6. 10-14 10:05**: 리드가 모의 1종목 리허설과 본 시험을 한다. 통과하면 `[[paper]] submit = true` → shadow restart(§8 ≥ 6.6 GB) → order_capability 확인. 실패하면 꺼 둔 채 보고한다.
+- 알려진 위험: SB-50-CXL(leg2 취소 창), 다음 릴리스.
