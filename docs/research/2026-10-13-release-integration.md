@@ -644,3 +644,15 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
   - 대기열: crypto(~18:25) → b6 D-5-BAND·MANAGE check → b6 SB-48-D6 시험(골든 재생성) → c2 A/B → 33 SB-63 → af D 골든. af 데이터 작업은 af가 정한 시각에 끼운다.
   - 빌드는 최종 형태 코드가 다 들어온 뒤 한 번에 한다. 그 전에는 대상별 check와 test만 돈다.
 - **통합 미리보기 wk/33-tonight-base = e599a566a**: c2-work 3bfa448ab(c2-preinstall, SB-47, tiers, derive.rs 해법), 02, b6(SB-50-CXL, D-5-BAND, -MANAGE), af(A–D), ec SB-52 8/n. 모두 깨끗하다. 구조체 리터럴 누락 0, 배열 길이 0 불일치다.
+- **미리보기 갱신(16:4x~17:0x) = 7d95d649d**:
+  - e599a566a 위에 ec SB-52 9/n 286bd51e3(빨리감기), c2-sb54 병합 08a774b0b(US 8-K·sec_fetch_receipts.v1), SB-56 e65c68897 cherry-pick 036062ed9, c2-work ca95e1380 병합 9eddc081f(Part A 시나리오 개정 API + C2-1~3), c2-work 2149a9b00 병합 7d95d649d(C2-4 점수 규칙 .8).
+  - 머지마다 merge-tree 깨끗, 배열 0 불일치, 구조체 새 누락 0. 아직 빌드 안 함.
+  - 46 대조 요청 확인: wk/af-tiers·c2-sb47은 재배치된 같은 커밋으로 이미 들어 있다(range-diff). af-sb54 브랜치는 없고 영수증 커밋은 c2-sb54 안에 있다. wk/af-sb43은 조상이다.
+- **릴리스 노트 주의**: Part A 뒤의 저널 줄(InjectedWire.revisions)은 옛 바이너리가 거부한다(deny_unknown_fields). 개정이 실제로 있는 틱에만 생긴다. 롤백 판단에 넣는다.
+- **SB-63 = wk/33-sb63 2dee06e83 (미빌드)**: `the_release_package_set_deploys_and_step_o_binds_what_deploy_init_binds`.
+  - 세트는 strategies/packages의 각 전략 최신 판(ACC 은퇴)이고, 판이 오르면 시험이 따라간다.
+  - deploy init 자신의 남는-표 거부로 결합 목록을 정하고, init(리허설 포함)과 패키지 전부 활성을 확인한다.
+  - package-set.ps1(PS 5.1)의 결합 목록이 init과 같은 순서인지, 손으로 쓰는 8표 밖은 템플릿이 있는지 본다.
+  - ps1 절반은 손으로 돌려 통과했다(15개 결합, 7개 템플릿).
+- **최종 빌드 뒤 리허설 추가 항목(리드 16:5x)**: c2 점수 규칙 .8(2149a9b00) 영향을 DB 사본 재생으로 센다. 등급별 CAPITAL 링크 수, coverage_low, SCORE_COVERAGE_LOW 거부 수, 이전 빌드 대비 진입 수 변화. 결과는 46에게 보낸다.
+- **대기열 갱신**: b6 check(16:44~, 자기 target, 19:15 강제) → c2 Part A(+C2-1~4) → 33 SB-63 → af D 골든 → 20:00~21:00 af 데이터 작업(cargo 0, 46 조건 4개) → 이후 46 추가 배정분은 끝나는 순서대로. crypto는 hold 파일로 우리 대기열이 빌 때까지 멈춘다.
