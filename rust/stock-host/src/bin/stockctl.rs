@@ -20,6 +20,8 @@
 //! stockctl packages supersede <state-dir> <strategy_id@version> --by <version>
 //! stockctl packages rollback <state-dir> --to-revision N --expected-revision M
 //! stockctl deploy init <operator.toml> [--at <RFC 3339>]  write + verify the Shadow deployment's files
+//! stockctl deploy init <operator.toml> --stage   the same, into <output_dir>/staged (promoted by the restart)
+//! stockctl deploy promote <output_dir> --run-id <id>   swap the staged set in (between the stop and the boot)
 //! ```
 //!
 //! `deploy init` (`stock_host::deploy`) takes no state directory: it renders the
@@ -113,7 +115,8 @@ const USAGE: &str = "usage:
   stockctl packages handover <state-dir> <strategy_id@version>
   stockctl packages supersede <state-dir> <strategy_id@version> --by <version>
   stockctl packages rollback <state-dir> --to-revision <n> --expected-revision <n>
-  stockctl deploy init <operator.toml> [--at <RFC 3339>]";
+  stockctl deploy init <operator.toml> [--at <RFC 3339>] [--stage]
+  stockctl deploy promote <output_dir> --run-id <id>";
 
 /// The operator verbs that carry a `HumanCommand`. Each one names the command
 /// the ledger will record and what `stockctl` must observe before it can say
@@ -799,10 +802,38 @@ fn deploy_command(input: impl Iterator<Item = String>) -> Result<ExitCode> {
     let words: Vec<String> = input.collect();
     let usage = || {
         refused(format!(
-            "usage: stockctl deploy init <operator.toml> [--at <RFC 3339>]\n{USAGE}"
+            "usage: stockctl deploy init <operator.toml> [--at <RFC 3339>] [--stage]\n       \
+             stockctl deploy promote <output_dir> --run-id <id>\n{USAGE}"
         ))
     };
-    let (verb, operator, at) = match words.as_slice() {
+    // `deploy promote`: the restart script's step between the stop and the boot (the stage
+    // slot `deploy init --stage` left, `stock_host::deploy::promote`).
+    if let [verb, output_dir, flag, run_id] = words.as_slice()
+        && verb == "promote"
+        && flag == "--run-id"
+    {
+        let promoted = stock_host::deploy::promote(Path::new(output_dir), run_id)
+            .map_err(|error| refused(format!("deploy promote refused: {error}")))?;
+        println!(
+            "deploy promote: {} file(s) into {} (removed {:?}); backup {}; stage now {}",
+            promoted.files.len(),
+            promoted.output_dir.display(),
+            promoted.removed,
+            promoted.backup.display(),
+            promoted.promoted_stage.display()
+        );
+        for (name, sha256) in &promoted.files {
+            println!("  {name}  sha256={sha256}");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let staged = words.last().is_some_and(|word| word == "--stage");
+    let words: &[String] = if staged {
+        &words[..words.len() - 1]
+    } else {
+        &words
+    };
+    let (verb, operator, at) = match words {
         [verb, operator] => (verb, operator, None),
         [verb, operator, flag, at] if flag == "--at" => (verb, operator, Some(at)),
         _ => return Err(usage()),
@@ -820,7 +851,7 @@ fn deploy_command(input: impl Iterator<Item = String>) -> Result<ExitCode> {
             .and_then(|at| at.timestamp_nanos_opt())
             .ok_or_else(|| refused(format!("--at `{at}` is not an RFC 3339 instant")))?,
     };
-    let generated = stock_host::deploy::init(Path::new(&operator), now)
+    let generated = stock_host::deploy::init_staged(Path::new(&operator), now, staged)
         .map_err(|error| refused(format!("deploy init refused: {error}")))?;
     print!("{}", generated.render());
     Ok(ExitCode::SUCCESS)
