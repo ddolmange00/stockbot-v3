@@ -20,6 +20,23 @@ describe('사유 객체 → 문장', () => {
     expect(() => normalizeReasons({ blank_reason: ['x'] })).toThrow(ContractError);
   });
 
+  it('사유 사전 — ref 는 가장 가까운 사전 항목의 문장으로, 사전은 사본에서 빠진다', () => {
+    const gone = { code: 'NOT_APPLICABLE', text: '한 번만 말할 사유' };
+    const raw = {
+      data: { reason_dict: { r1: gone }, a: null, a_blank_reason: { ref: 'r1' }, rows: [{ b: null, b_blank_reason: { ref: 'r1' } }], c_blank_reason: { code: 'STALE', as_of: 'x' } },
+      v: { ref: 'r1' },
+    };
+    expect(normalizeReasons(raw)).toEqual({
+      data: { a: null, a_blank_reason: '한 번만 말할 사유', rows: [{ b: null, b_blank_reason: '한 번만 말할 사유' }], c_blank_reason: '지연 — 마지막 값 x' },
+      v: { ref: 'r1' },
+    });
+    // 사전에 없는 ref · 사전 밖의 ref · 다른 ref 를 가리키는 항목 · 객체가 아닌 사전 = 계약 위반
+    expect(() => normalizeReasons({ reason_dict: { r1: gone }, a_blank_reason: { ref: 'r9' } })).toThrow(ContractError);
+    expect(() => normalizeReasons({ data: { reason_dict: { r1: gone } }, a_blank_reason: { ref: 'r1' } })).toThrow(ContractError);
+    expect(() => normalizeReasons({ reason_dict: { r1: { ref: 'r1' } }, a_blank_reason: { ref: 'r1' } })).toThrow(ContractError);
+    expect(() => normalizeReasons({ reason_dict: ['x'] })).toThrow(ContractError);
+  });
+
   it('응답 입구에서 바뀌어 기존 문자열 가드가 그대로 읽는다', () => {
     const env = parseEnvelope(
       { schema: 'ui.test.v1', snapshot_id: '0123456789abcdef', generated_at: '2026-10-13T00:00:00Z', source: { kind: 'x', files: [{ name: 'f', path: 'p', mtime: null, status: 'MISSING', blank_reason: { code: 'ERROR', message: '파일 없음' } }] }, data: { blank_reason: { code: 'STALE', text: '지연 — 원천 10분' } } },
