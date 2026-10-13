@@ -134,7 +134,6 @@ fn s04_facts() -> ScenarioFacts {
         ladder_legs: Vec::new(),
         anchor_observed_at_ns: None,
         support: None,
-        support: None,
     }
 }
 

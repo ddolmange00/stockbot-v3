@@ -828,7 +828,6 @@ fn s04_facts(expiry_at_ns: i64) -> ScenarioFacts {
         ladder_legs: Vec::new(),
         anchor_observed_at_ns: None,
         support: None,
-        support: None,
     }
 }
 
@@ -3375,7 +3374,6 @@ fn trigger_facts(expiry_at_ns: i64) -> ScenarioFacts {
         structure_floor: None,
         ladder_legs: Vec::new(),
         anchor_observed_at_ns: None,
-        support: None,
         support: None,
     }
 }
