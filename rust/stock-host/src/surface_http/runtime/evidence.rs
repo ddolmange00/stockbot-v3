@@ -51,12 +51,23 @@ const FLAGS: [(&str, &str); 3] = [
 /// `SUPPORTS_NO_KEY_LEVELS` …).
 const ABSENT_BECAUSE: &str = "_absent_";
 
+/// The infix of a reasoned blank the sector-context rows stamp in place of a value
+/// (`<subject>_missing__<CODE>`, `composition/derive_sector.rs`): the subject is absent for the
+/// cause `CODE`, and the number is that cause's own figure (bars held, sectors counted), kept
+/// as the value.
+const MISSING_BECAUSE: &str = "_missing__";
+
+/// The sector index a sector row read (`sector_index_<id>`, value 1, scale 0 — an id of the
+/// sector index tables, `xlk`, `kridx0013`); its value labels are not ids.
+const SECTOR_INDEX: &str = "sector_index_";
+const SECTOR_INDEX_VALUES: [&str; 1] = ["vs_sma200_pct"];
+
 /// One-hot labels the runner stamps at value 1, scale 0, by subject: the KR
 /// benchmark's trend label the regime axis sized on (`composition/plan.rs`
 /// "Sizing": `regime_<state>`), and why a playbook lot's stop was raised
 /// (`composition/manage.rs` STR-32 WP6: `pm_reason_<code>`, the codes of
 /// `stock_strategy::playbook::pm::RECORD_CODES` lower-cased).
-const CATEGORIES: [(&str, &[&str]); 5] = [
+const CATEGORIES: [(&str, &[&str]); 7] = [
     ("regime", &["bull", "sideways", "bear"]),
     // The index `rs_3m_vs_market_pp` was read against (`composition/plan.rs`, SB-56): the
     // benchmarks file's market and board benchmarks, lower-cased.
@@ -73,6 +84,10 @@ const CATEGORIES: [(&str, &[&str]); 5] = [
     ),
     // Which band the PB-PULL hold at E read (`composition/plan.rs`, rule .7, lead 46).
     ("zone_hold_at_e_basis", &["in_band", "side_band"]),
+    // The sector context (`composition/derive_sector.rs`, 5a): which basis the two sector
+    // rows read, and the sector index's trend label.
+    ("sector_rows_basis", &["index", "members"]),
+    ("sector_trend", &["bull", "sideways", "bear"]),
     (
         "pm_reason",
         &[
@@ -121,10 +136,22 @@ struct Mark<'a> {
 /// The mark a number is, if it is one ([`FLAGS`], [`ABSENT_BECAUSE`],
 /// [`CATEGORIES`]).
 fn mark(number: &NumericObservation) -> Option<Mark<'_>> {
+    let label = number.label();
+    // Any value: the cause's own figure ([`MISSING_BECAUSE`]).
+    if let Some((subject, code)) = label
+        .split_once(MISSING_BECAUSE)
+        .filter(|(subject, code)| !subject.is_empty() && !code.is_empty())
+    {
+        return Some(Mark {
+            subject,
+            state: Some("ABSENT"),
+            reason: Some(code),
+            category: None,
+        });
+    }
     if number.raw() != 1 || number.scale() != 0 {
         return None;
     }
-    let label = number.label();
     let flag = FLAGS.iter().find_map(|(suffix, state)| {
         label
             .strip_suffix(suffix)
@@ -150,15 +177,30 @@ fn mark(number: &NumericObservation) -> Option<Mark<'_>> {
             category: None,
         });
     }
-    CATEGORIES.iter().find_map(|&(subject, categories)| {
-        let category = label.strip_prefix(subject)?.strip_prefix('_')?;
-        categories.contains(&category).then_some(Mark {
-            subject,
-            state: None,
-            reason: None,
-            category: Some(category),
+    CATEGORIES
+        .iter()
+        .find_map(|&(subject, categories)| {
+            let category = label.strip_prefix(subject)?.strip_prefix('_')?;
+            categories.contains(&category).then_some(Mark {
+                subject,
+                state: None,
+                reason: None,
+                category: Some(category),
+            })
         })
-    })
+        .or_else(|| {
+            // [`SECTOR_INDEX`]: any index id, its value labels excepted.
+            let id = label.strip_prefix(SECTOR_INDEX)?;
+            (!id.is_empty()
+                && !SECTOR_INDEX_VALUES.contains(&id)
+                && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .then_some(Mark {
+                subject: "sector_index",
+                state: None,
+                reason: None,
+                category: Some(id),
+            })
+        })
 }
 
 fn number_json(number: &NumericObservation) -> Value {
@@ -178,6 +220,9 @@ fn number_json(number: &NumericObservation) -> Value {
     let what = match &mark {
         None => "값으로 기록된 숫자",
         Some(m) if m.category.is_some() => "범주 표지(값 1)",
+        Some(_) if number.label().contains(MISSING_BECAUSE) => {
+            "사유 붙은 빈 값 표지(값 = 그 사유의 수치)"
+        }
         Some(_) => "상태 표지(값 1)",
     };
     blank::reason_nulls(&mut json, |key| {
@@ -430,6 +475,43 @@ mod tests {
         assert_eq!(mark(&number("_absent", 1, 0)), None);
         assert_eq!(mark(&number("supports_absent_", 1, 0)), None);
         assert_eq!(mark(&number("_absent_why", 1, 0)), None);
+    }
+
+    #[test]
+    fn the_sector_context_marks_read_as_categories_and_reasoned_blanks() {
+        let category = |label: &str| {
+            let number = number(label, 1, 0);
+            mark(&number).map(|m| (m.subject.to_string(), m.category.map(String::from)))
+        };
+        assert_eq!(
+            category("sector_trend_bull"),
+            Some(("sector_trend".into(), Some("bull".into())))
+        );
+        assert_eq!(
+            category("sector_rows_basis_members"),
+            Some(("sector_rows_basis".into(), Some("members".into())))
+        );
+        assert_eq!(
+            category("sector_index_kridx0013"),
+            Some(("sector_index".into(), Some("kridx0013".into())))
+        );
+        // A value label under the prefix stays a value.
+        assert_eq!(mark(&number("sector_index_vs_sma200_pct", 1, 0)), None);
+        // `<subject>_missing__<CODE>`: absent for that cause, the number kept as the value.
+        let short = number("sector_vs_market_pp_missing__MARKET_BASIS_SHORT", 12, 0);
+        assert_eq!(
+            mark(&short),
+            Some(Mark {
+                subject: "sector_vs_market_pp",
+                state: Some("ABSENT"),
+                reason: Some("MARKET_BASIS_SHORT"),
+                category: None,
+            })
+        );
+        let json = number_json(&short);
+        assert_eq!(json["reason"], "MARKET_BASIS_SHORT");
+        assert_eq!(json["value"], "12");
+        assert_eq!(json["category_blank_reason"]["code"], "NOT_APPLICABLE");
     }
 
     #[test]
