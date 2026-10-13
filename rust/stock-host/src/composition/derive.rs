@@ -23,7 +23,7 @@
 //! | `STRUCTURE.BREAKOUT` | values `breakout_level`, `base_low` (only when the detection has one), `detected_at_ns`; code `breakout_detector`; flag `breakout_detected` | each completed `D1` bar, once the lane holds [`BREAKOUT_WARMUP`] bars |
 //! | `STRUCTURE.SETUPS` | flag `setups_judged`, value `setups_as_of`; judged: per candidate-shaped pair `<id>` (`setups::fact_id`) values `<id>__entry`, `<id>__invalidation`, `<id>__detected_at_ns`, flags `<id>__fired`, `<id>__bucket_ready`, `<id>__proximity_ok`; not judged: code `setups_unjudged` (`PRICE_BREAK_OR_GAP_IN_WINDOW` · `REGULAR_VOLUME_UNKNOWN`) | each completed `D1` bar, once the store holds [`SETUPS_WARMUP`] of the instrument's daily bars |
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
-//! | `STRUCTURE.CONFLUENCE` | value `conf_anchor`; per band below the anchor, nearest first, `sup<k>_lo`, `sup<k>_hi`, `sup<k>_strength`, `sup<k>_evidence_n`, codes `sup<k>_state`, `sup<k>_tfs`, `sup<k>_kinds` (k = 1..[`CONF_BANDS_PER_SIDE`]); the same `res<k>_*` above it and `in_*` for the strongest band holding it; codes `conf_width`, `conf_rule`, `conf_sources`, `vp_evidence` (`READY` | `NOT_READY`), `vp_evidence_cause` (not ready), `vp_bar_source`, `vp_m5` (with an `M5` session); values `vp_sessions`, `vp_window_sessions`, `vp_off_basis` (when any); codes `avwap_anchors`, `avwap_missing` (when any); values `conf_as_of_ns`, `conf_generation`; per band code `<p>_id` and value `<p>_intraday_only` (when so); on a refold codes `intra_resolution`, `intra_sources`, `intra_missing` (when any) | each completed `D1` bar, and again with the `H1` and `M15` zones on each completed `M15` or `H1` bar |
+//! | `STRUCTURE.CONFLUENCE` | value `conf_anchor`; per band below the anchor, nearest first, `sup<k>_lo`, `sup<k>_hi`, `sup<k>_strength`, `sup<k>_evidence_n`, codes `sup<k>_state`, `sup<k>_tfs`, `sup<k>_kinds` (k = 1..[`CONF_BANDS_PER_SIDE`]); the same `res<k>_*` above it and `in_*` for the strongest band holding it; codes `conf_width`, `conf_rule`, `conf_sources`, `vp_evidence` (`READY` | `NOT_READY`), `vp_evidence_cause` (not ready), `vp_bar_source`, `vp_m5` (with an `M5` session); values `vp_sessions`, `vp_window_sessions`, `vp_off_basis` (when any); codes `vp_basis` (when the window mixes bases), `avwap_anchors`, `avwap_missing` (when any); values `conf_as_of_ns`, `conf_generation`; per band code `<p>_id` and value `<p>_intraday_only` (when so); on a refold codes `intra_resolution`, `intra_sources`, `intra_missing` (when any) | each completed `D1` bar, and again with the `H1` and `M15` zones on each completed `M15` or `H1` bar |
 //! | `STRUCTURE.TIERS` | see `derive_tiers.rs` (per tier `w1`, `d1`, `h1`, `m15`: `<p>_structure`, `<p>_pivot_run`, `<p>_slope_ppm`, `<p>_s1_atr`, `<p>_r1_atr`, `<p>_last_break`; `tiers_alignment`, `tiers_basis`, `tiers_rule`) | each completed `D1` bar (the lower lanes through the day's close), and again on each completed `M15` or `H1` bar |
 //! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `rvol_baseline_basis`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
 //! | `BENCHMARK.MA50_MA200` | see `derive_acc.rs` (the ACCUMULATE market-direction gate over the market benchmark's `D1` bars) | each new benchmark bar, for every instrument of its market; a benchmark's own views derive none of the rows above |
@@ -519,6 +519,11 @@ pub const VP_WINDOW_SESSIONS_KEY: &str = "vp_window_sessions";
 pub const VP_OFF_BASIS: &str = "vp_off_basis";
 /// `STRUCTURE.CONFLUENCE`: present when an `M5` session went in.
 pub const VP_M5: &str = "vp_m5";
+/// `STRUCTURE.CONFLUENCE`: the window's volume bases when they mix —
+/// `CREON_OFFHOURS_FOLDED <n> / KIS_REGULAR <m>` (the creon archive folds the
+/// KRX off-hours closing-price trades into the prior-close and close bins, af
+/// SB-43c 2026-10-13); absent once the window holds `M1` sessions only.
+pub const VP_BASIS: &str = "vp_basis";
 /// `vp_m5`: an `M5` session's levels are read as bands ([`M5_RANGE_ATR`], SB-61).
 pub const VP_M5_LINE: &str =
     "M5 기원 POC·VA·HVN·LVN 을 띠로 읽음 — 양쪽 ½ × M5 봉 범위 중앙값(0.057 × D1-ATR, 실측, SB-61)";
@@ -1037,6 +1042,11 @@ struct VpStatus {
     /// Sessions held but left out: not on the lane's price basis or scale, or
     /// a grid the window's does not divide.
     off_basis: usize,
+    /// Sessions folded from the creon `M5` archive (KRX off-hours closing-price
+    /// trades folded into its first and last bars) and from KIS `M1` (the
+    /// regular session only) — `vp_basis`.
+    folded_m5: usize,
+    regular_m1: usize,
 }
 
 /// What one completed daily bar gave: the levels an `H1` bar re-anchors.
@@ -2587,11 +2597,15 @@ impl Derivation {
                 return (Vec::new(), status);
             }
         };
-        status.bar_source = Some(match (sources.contains("M1"), sources.contains("M5")) {
-            (true, true) => "M1+M5",
-            (false, true) => "M5",
-            _ => "M1",
-        });
+        status.folded_m5 = sources.get("M5").copied().unwrap_or(0);
+        status.regular_m1 = sources.get("M1").copied().unwrap_or(0);
+        status.bar_source = Some(
+            match (sources.contains_key("M1"), sources.contains_key("M5")) {
+                (true, true) => "M1+M5",
+                (false, true) => "M5",
+                _ => "M1",
+            },
+        );
         let age = u32::try_from(window.len()).ok();
         let mut evidence = level_engine::profile_evidence(
             PivotTimeframe::D1,
@@ -2601,7 +2615,7 @@ impl Derivation {
             age,
         );
         // SB-61: a level read off M5 sessions is a band, half the median M5 range either side.
-        if sources.contains("M5") {
+        if sources.contains_key("M5") {
             let half = (0.5 * M5_RANGE_ATR * atr.stat() * 10f64.powi(i32::from(atr.price_scale())))
                 .ceil() as i64;
             for item in &mut evidence {
@@ -3220,7 +3234,7 @@ fn fold_session_profiles(
     window: &[Bar],
     picked: &[(&Bar, &BookSession)],
     atr: AtrValue,
-) -> std::result::Result<(Profile, BTreeSet<&'static str>, usize), KernelError> {
+) -> std::result::Result<(Profile, BTreeMap<&'static str, usize>, usize), KernelError> {
     let scale = atr.price_scale();
     let high = window
         .iter()
@@ -3233,7 +3247,7 @@ fn fold_session_profiles(
     let grid = ProfileGrid::for_window(market, high, atr)?;
     let bin = Fixed::new(grid.bin(), scale)?;
     let mut merged = Profile::new(grid, VpSource::M1);
-    let mut sources = BTreeSet::new();
+    let mut sources: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut off_basis = 0usize;
     for (bar, row) in picked {
         let Some(session) = stored_on_lane(row, bar, scale)? else {
@@ -3245,7 +3259,7 @@ fn fold_session_profiles(
             continue;
         };
         merged.merge(&session)?;
-        sources.insert(row.bar_source);
+        *sources.entry(row.bar_source).or_default() += 1;
     }
     Ok((merged, sources, off_basis))
 }
@@ -3555,7 +3569,13 @@ fn confluence_datum(
                 .value(VP_SESSIONS, count(vp.sessions)?)
                 .value(VP_WINDOW_SESSIONS_KEY, count(vp.window)?);
             if bar_source.contains("M5") {
-                ready.code(VP_M5, VP_M5_LINE)
+                ready.code(VP_M5, VP_M5_LINE).code(
+                    VP_BASIS,
+                    &format!(
+                        "CREON_OFFHOURS_FOLDED {} / KIS_REGULAR {}",
+                        vp.folded_m5, vp.regular_m1
+                    ),
+                )
             } else {
                 ready
             }
