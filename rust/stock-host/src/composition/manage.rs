@@ -2770,6 +2770,12 @@ pub struct ManageMemory {
     /// before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     support_playbook: Option<String>,
+    /// STR-32 §2 PB-MOM: the structure low of the lot's first session ([`mom_day_low`]), frozen at
+    /// the first decision after that session — the swing's hard stop from then on, offered
+    /// raise-only ([`playbook_stop`]); absent for every other lot, so every sidecar written before
+    /// it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mom_day_low: Option<Price>,
 }
 
 /// What a playbook lot's core invalidation keeps (§19 ⑨, [`invalid_step`]): the scenario's `E`
@@ -5012,7 +5018,8 @@ fn ladder_facts(
 /// lot's average, frozen 1 R, high water, legs, the trail TF's latest
 /// confirmed swing low since the first fill and the variant's D1 EMA. PB-MOM
 /// trails M3 in its first session and M15 after the close
-/// (`PmParams::after_close`). The proposal names the reducer's rules:
+/// (`PmParams::after_close`), its first session's structure low then its hard
+/// stop ([`mom_day_low`], `PM_MOM_DAY_LOW`). The proposal names the reducer's rules:
 /// break-even `BREAKEVEN_ARM`, a swing low or the EMA `STRUCTURE_BREAKEVEN`;
 /// its record code (`pm::record_code`) goes on the raise's PM link.
 /// `None` = the lot is no playbook lot (its pair unknown to the rule).
@@ -5093,13 +5100,26 @@ fn playbook_stop(
         breakeven_cost_bps: spec.breakeven_cost_bps,
     };
     let raised = pm::raise(&params, &facts);
-    let proposal = raised.map(|(price, reason)| {
+    let mut proposal = raised.map(|(price, reason)| {
         let rule = match reason {
             RaiseReason::Breakeven => Rule::BreakevenArm,
             RaiseReason::SwingLow | RaiseReason::MovingAverage => Rule::StructureBreakeven,
         };
         (rule, price)
     });
+    let mut reason = raised.map(|(_, reason)| pm::record_code(reason, &params, trail_tf));
+    // STR-32 §2 PB-MOM after its first session: that session's structure low is the swing's hard
+    // stop ([`mom_day_low`], frozen on the sidecar) — offered while it is the higher (raise-only
+    // stays the reducer's).
+    if params.after_close.is_some()
+        && today > first_day
+        && let Some(low) = lot.memory.mom_day_low
+        && low.scale() == scale
+        && proposal.is_none_or(|(_, level)| low.raw() > level.raw())
+    {
+        proposal = Some((Rule::StructureBreakeven, low));
+        reason = Some(pm::MOM_DAY_LOW_CODE);
+    }
     // The variant's add (STR-32 WP6, lead 46 pre-install review 5): decided on the latest
     // completed bar; the policy adds on it alone, under §7-1b's safety (stop ≥ average,
     // one add, the size, the stop it brings).
@@ -5135,7 +5155,7 @@ fn playbook_stop(
     };
     Ok(Some(PlaybookStop {
         proposal,
-        reason: raised.map(|(_, reason)| pm::record_code(reason, &params, trail_tf)),
+        reason,
         max_adds: params.max_adds,
         add_trigger: fired.then(|| params.add.code()),
     }))
@@ -5159,6 +5179,48 @@ fn lot_playbook(
         None if rule.kind() == DiscoveryKind::IntradayMomentum => Some(Playbook::Mom),
         None => None,
     }
+}
+
+/// PB-MOM's structure low of its first session (STR-32 §2 "마감 뒤에는 그날 구조 저점을 H 로 하는
+/// 스윙 관리"): once the session of the first fill has ended, [`session_structure_low`] of that
+/// session's M1 lane since the fill; `None` before, for a lot that is not PB-MOM, and while the
+/// lane holds none of that session.
+fn mom_day_low(
+    lot: &ManagedLot,
+    bars: &BarStore,
+    rule: &DiscoveryRule,
+    now: i64,
+    scale: u8,
+    pivot_bars: usize,
+) -> Option<Price> {
+    if lot_playbook(lot, rule) != Some(stock_strategy::playbook::Playbook::Mom) {
+        return None;
+    }
+    let first = lot.memory.first_fill_ns?;
+    let tz = stock_data::calendar::market_tz(lot.market());
+    let day = |at: i64| stock_data::calendar::local_datetime(at, tz).date_naive();
+    let first_day = day(first);
+    if day(now) <= first_day {
+        return None;
+    }
+    let session: Vec<Bar> = readable_bars(bars, lot.instrument(), Timeframe::M1, scale, now)
+        .into_iter()
+        .map(|(bar, _)| bar)
+        .filter(|bar| bar.ts_ns() >= first && day(bar.ts_ns()) == first_day)
+        .collect();
+    session_structure_low(&session, pivot_bars)
+}
+
+/// The structure low of one session's M1 bars since a fill (oldest first): the latest confirmed
+/// M3 swing low of their three-minute roll-up — the M3 trail's own structure — else, with none
+/// confirmed, the lowest M3 low; `None` without one whole M3 bar.
+fn session_structure_low(m1: &[Bar], pivot_bars: usize) -> Option<Price> {
+    let m3 = roll_minutes(m1, 3);
+    fractal_pivots(&m3, pivot_bars)
+        .into_iter()
+        .rfind(|pivot| pivot.kind == SwingKind::Low)
+        .map(|pivot| pivot.price)
+        .or_else(|| m3.iter().map(Bar::low).min_by_key(|low| low.raw()))
 }
 
 /// What [`playbook_stop`] reads beyond the lot (the daily lane, its D1 ATR, the instants and
@@ -7759,6 +7821,7 @@ fn open_lot(
             }),
         support_playbook: stock_strategy::playbook::support_of(coordinates)
             .map(|(playbook, _)| playbook.code().to_owned()),
+        mom_day_low: None,
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -10115,6 +10178,17 @@ fn bar_step(
         rvol_min: package.anticipatory.rvol_min,
         buffer_bps: package.invalidation.map(|policy| policy.buffer_bps),
     };
+    // STR-32 §2 PB-MOM: after its first session the lot is a swing whose hard stop is that
+    // session's structure low — frozen at the first decision after it, while the M1 lane (two
+    // sessions for the momentum rule) still holds the session ([`mom_day_low`]).
+    if lot.memory.mom_day_low.is_none()
+        && actionable(quality)
+        && let Some(spec) = package.ladder
+        && let Some(rule) = spec.playbooks
+    {
+        lot.memory.mom_day_low =
+            mom_day_low(lot, input.bars, &rule, now, close.scale(), spec.pivot_bars);
+    }
     let ladder = match &package.ladder {
         Some(spec) if actionable(quality) => Some(ladder_facts(
             lot,
@@ -14403,6 +14477,48 @@ mod tests {
                 Some(false)
             );
         }
+    }
+
+    /// STR-32 §2 PB-MOM (CODEMAP A10): the first session's structure low — M1 bars since the fill
+    /// rolled into M3 (lows 1,010 · 1,005 · 1,000 · 1,004 · 1,008; two bars a side confirm a pivot)
+    /// — is the latest confirmed M3 swing low, 1,000; a session still rising (no low confirmed)
+    /// gives its lowest M3 low; a bucket short of three minutes is no bar.
+    #[test]
+    fn pb_moms_session_structure_low_is_its_latest_confirmed_m3_swing_low() {
+        let p = |raw: i64| Price::new(raw, 0).expect("price");
+        let minute = 60_000_000_000_i64;
+        let session = |lows: &[i64]| -> Vec<Bar> {
+            lows.iter()
+                .enumerate()
+                .flat_map(|(j, &low)| {
+                    (0..3).map(move |k| {
+                        Bar::new(
+                            (3_000 + 3 * j as i64 + k) * minute,
+                            p(low + 5),
+                            p(low + 10),
+                            p(low),
+                            p(low + 5),
+                            100,
+                        )
+                        .expect("bar")
+                    })
+                })
+                .collect()
+        };
+        assert_eq!(
+            session_structure_low(&session(&[1_010, 1_005, 1_000, 1_004, 1_008]), 2),
+            Some(p(1_000))
+        );
+        assert_eq!(
+            session_structure_low(&session(&[1_000, 1_002, 1_004, 1_006, 1_008]), 2),
+            Some(p(1_000)),
+            "no low confirmed: the session's lowest"
+        );
+        assert_eq!(
+            session_structure_low(&session(&[1_010])[..2], 2),
+            None,
+            "a partial bucket is no bar"
+        );
     }
 
     /// The playbook adds' bar readings (STR-32 WP6, lead 46 pre-install review 5).
