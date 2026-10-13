@@ -1187,6 +1187,11 @@ fn golden_data_health_and_log_tail() {
     pin_commit(&mut value);
     golden("data_health_now_a", &value);
     golden("log_tail_now_a", &output_json(&logs, None));
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&data.data);
+    assert!(
+        unreasoned.is_empty(),
+        "data_health: null without a reason at {unreasoned:?}"
+    );
 
     let d = &data.data;
     let kr = &d["lake"]["markets"]["KR"];

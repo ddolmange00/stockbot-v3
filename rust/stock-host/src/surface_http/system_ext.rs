@@ -65,6 +65,7 @@ use crate::legacy_import::py::{parse_iso_text, rfc3339_micros};
 use crate::legacy_import::{FileMeta, Importer, Outcome, SourceStatus, is_contention};
 use crate::supervisor::stack::attestation_detail;
 
+use super::blank;
 use super::envelope::SourceFile;
 use super::filecache::{CachedDir, CachedFile};
 use super::models::ModelOutput;
@@ -867,7 +868,7 @@ fn lake_block(reader: &SystemReader) -> Value {
                     })
                     .collect();
                 let latest = summary.dates.iter().next_back();
-                json!({
+                let mut block = json!({
                     "partition": partition,
                     "status": "OK",
                     "generation": summary.generation,
@@ -887,7 +888,23 @@ fn lake_block(reader: &SystemReader) -> Value {
                     "blank_reason": if summary.quarantined.is_empty() { None } else {
                         Some(format!("검증을 통과하지 못한 파일 {}개 — 그 행은 빠짐", summary.quarantined.len()))
                     },
-                })
+                });
+                blank::reason_nulls(&mut block, |key| match key {
+                    "committed_at" => blank::unjudgeable(
+                        "세대 커밋 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+                        "lake 세대 매니페스트",
+                        "범위 밖",
+                    ),
+                    "latest_date" | "latest_rows" | "latest_instruments" => {
+                        blank::not_applicable("이 세대에 날짜별 행이 없음 — 최신 날짜 없음")
+                    }
+                    _ => blank::unjudgeable(
+                        format!("D1 파티션 요약에 {key} 값이 없음"),
+                        "lake D1 파티션",
+                        "값 없음",
+                    ),
+                });
+                block
             }
             Some(LakeMarket {
                 partition,
@@ -907,6 +924,38 @@ fn lake_block(reader: &SystemReader) -> Value {
         "freshness": null,
         "freshness_blank_reason": "D1 신선도는 러너가 거래 세션 시간 예산으로 판정 — 표면은 거래 달력이 없어 판정하지 않음(러너 서비스의 준비 조건을 볼 것)",
     })
+}
+
+/// A read ingest log's market block with a reason beside each blank cell the log itself
+/// leaves out (`parse_ingest_log`); a log without its done line keeps the row's reason.
+fn reason_ingest(mut block: Value) -> Value {
+    if !block["blank_reason"].is_null() {
+        return block;
+    }
+    blank::reason_nulls(&mut block, |key| match key {
+        "started_at" => blank::unjudgeable(
+            "이 로그에 시작 줄(시각)이 없음",
+            "일봉 적재 로그",
+            "줄 없음",
+        ),
+        "finished_at" => blank::unjudgeable("끝남 줄에 시각이 없음", "일봉 적재 로그", "시각 없음"),
+        "exit" => blank::unjudgeable("끝남 줄에 종료 코드가 없음", "일봉 적재 로그", "코드 없음"),
+        "last_line" => blank::not_applicable("로그가 비어 있음 — 마지막 줄 없음"),
+        "last_line_at" => {
+            blank::unjudgeable("마지막 줄에 시각이 없음", "일봉 적재 로그", "시각 없음")
+        }
+        "modified_at" => blank::unjudgeable(
+            "로그 파일 수정 시각을 읽지 못함",
+            "일봉 적재 로그 파일 메타데이터",
+            "시각 없음",
+        ),
+        _ => blank::unjudgeable(
+            format!("적재 로그 요약에 {key} 값이 없음"),
+            "일봉 적재 로그",
+            "값 없음",
+        ),
+    });
+    block
 }
 
 fn ingest_block(reader: &SystemReader) -> Value {
@@ -946,7 +995,7 @@ fn ingest_block(reader: &SystemReader) -> Value {
             Some((name, file)) => {
                 let date = ingest_log_key(name).map(|(_, date)| date);
                 match &file.outcome {
-                    Outcome::Loaded(log) => json!({
+                    Outcome::Loaded(log) => reason_ingest(json!({
                         "latest_file": name,
                         "file_date": date,
                         "modified_at": at_us(file.modified_us()),
@@ -962,7 +1011,7 @@ fn ingest_block(reader: &SystemReader) -> Value {
                         "blank_reason": if log.last_done.is_none() {
                             Some("이 로그에 끝남 줄이 없음 — 도는 중이거나 중간에 끊김")
                         } else { None },
-                    }),
+                    })),
                     other => json!({
                         "latest_file": name, "file_date": date, "modified_at": at_us(file.modified_us()),
                         "started_at": null, "finished_at": null, "exit": null, "results": null,
@@ -978,6 +1027,43 @@ fn ingest_block(reader: &SystemReader) -> Value {
     json!({"dir": INGEST_LOG_REL, "markets": markets})
 }
 
+/// Why each blank cell of a collector row ([`collector_block`]) is blank: what the collector's
+/// snapshot (`stock_stream::collector`) leaves out outside a session window, and what the
+/// supervisor has not seen yet. Without a snapshot the row's own reason covers its cells.
+fn reason_collector(row: &mut Value, has_snapshot: bool) {
+    if let Some(supervisor) = row.get_mut("supervisor") {
+        blank::reason_nulls(supervisor, |key| match key {
+            "pid" => blank::not_applicable("감독기가 아직 수집기 프로세스를 띄우지 않음"),
+            _ => blank::not_ready("수집기가 아직 스냅샷을 내지 않음", None, None, ""),
+        });
+    }
+    if !has_snapshot {
+        return;
+    }
+    let in_session = !row["session"].is_null();
+    blank::reason_nulls(row, |key| match key {
+        "session" => blank::not_applicable(
+            "지금 서비스하는 세션 창 없음 — 장 시간 밖(다음 창 = next_session)",
+        ),
+        "next_session" => blank::unjudgeable(
+            "세션 계획에 다음 창이 없음 — 달력 판정이 없는 날은 calendar_unknown",
+            "수집기 세션 계획(거래일 달력)",
+            "다음 창 없음",
+        ),
+        "overlapping_session" => blank::not_applicable("겹치는 두 번째 세션 창 없음 — 설정 정상"),
+        "hot" if in_session => {
+            blank::not_ready("이 세션의 HOT 집합이 아직 정해지지 않음", None, None, "")
+        }
+        "hot" => blank::not_applicable("서비스하는 세션 없음 — HOT 집합 없음"),
+        "fault" => blank::not_applicable("수집기 실패 기록 없음"),
+        _ => blank::unjudgeable(
+            format!("수집기 스냅샷에 {key} 칸 없음 — 이 칸을 싣기 전 빌드"),
+            "health/stock-stream.json snapshot",
+            "키 없음",
+        ),
+    });
+}
+
 fn collector_block(read: &RuntimeRead) -> Value {
     let mut rows = Vec::new();
     for deployment in &read.deployments {
@@ -991,7 +1077,7 @@ fn collector_block(read: &RuntimeRead) -> Value {
                     let snapshot = child.snapshot.as_ref();
                     let get = |key: &str| snapshot.and_then(|s| s.get(key)).cloned().unwrap_or(Value::Null);
                     let meta = &child.supervisor;
-                    json!({
+                    let mut row = json!({
                         "state_dir": dir,
                         "status": "OK",
                         "supervisor": {
@@ -1015,7 +1101,9 @@ fn collector_block(read: &RuntimeRead) -> Value {
                         "quote_rows_committed": get("quote_rows_committed"),
                         "fault": get("fault"),
                         "blank_reason": if snapshot.is_none() { Some("수집기가 아직 스냅샷을 내지 않음") } else { None },
-                    })
+                    });
+                    reason_collector(&mut row, snapshot.is_some());
+                    row
                 }
                 Doc::Missing => json!({"state_dir": dir, "status": "MISSING", "blank_reason": "수집기 상태 문서 없음"}),
                 Doc::Unreadable(reason) => json!({"state_dir": dir, "status": "UNREADABLE", "blank_reason": reason}),
@@ -1041,11 +1129,22 @@ fn authority_block(reader: &SystemReader, read: &RuntimeRead) -> Value {
                 .lines()
                 .find_map(|line| line.strip_prefix("state_directory="))
                 .map(str::to_string);
-            json!({"present": true, "valid": valid, "state_directory": state_directory,
-                   "blank_reason": if valid { None } else { Some("표지 머리가 형식과 다름 — 러너가 거부함") }})
+            let mut marker = json!({"present": true, "valid": valid, "state_directory": state_directory,
+                   "blank_reason": if valid { None } else { Some("표지 머리가 형식과 다름 — 러너가 거부함") }});
+            blank::reason_nulls(&mut marker, |_| {
+                blank::unjudgeable(
+                    "표지에 state_directory= 줄이 없음",
+                    "Rust 권한 표지 파일",
+                    "줄 없음",
+                )
+            });
+            marker
         }
         Outcome::Missing => {
-            json!({"present": false, "valid": null, "state_directory": null, "blank_reason": null})
+            let absent = blank::not_applicable("Rust 권한 표지 파일 없음 — 판정할 표지 없음");
+            json!({"present": false, "valid": null, "valid_blank_reason": absent,
+                   "state_directory": null, "state_directory_blank_reason": absent,
+                   "blank_reason": null})
         }
         Outcome::Unreadable(reason) => {
             json!({"present": null, "valid": null, "state_directory": null, "blank_reason": reason})
@@ -1084,7 +1183,7 @@ fn authority_block(reader: &SystemReader, read: &RuntimeRead) -> Value {
                 .and_then(Value::as_str)
                 .and_then(parse_iso_text)
                 .map_or((Value::Null, ()), |us| (at_us(Some(us)), ()));
-            json!({
+            let mut manifest = json!({
                 "present": true,
                 "schema": doc.get("schema"),
                 "mode": doc.get("mode"),
@@ -1094,7 +1193,20 @@ fn authority_block(reader: &SystemReader, read: &RuntimeRead) -> Value {
                 "generation": doc.get("generation"),
                 "updated_at": updated,
                 "blank_reason": null,
-            })
+            });
+            blank::reason_nulls(&mut manifest, |key| {
+                blank::unjudgeable(
+                    match key {
+                        "updated_at" => {
+                            "legacy 러너 권한 기록에 updated_at_utc 가 없거나 읽지 못함".to_string()
+                        }
+                        other => format!("legacy 러너 권한 기록에 {other} 값이 없음"),
+                    },
+                    "legacy 러너 권한 기록(manifest)",
+                    "값 없음",
+                )
+            });
+            manifest
         }
         Outcome::Missing => json!({"present": false, "blank_reason": "legacy 러너 권한 기록 없음"}),
         Outcome::Unreadable(reason) => json!({"present": null, "blank_reason": reason}),
@@ -1105,19 +1217,29 @@ fn authority_block(reader: &SystemReader, read: &RuntimeRead) -> Value {
         .map(|deployment| {
             let dir = deployment.state_dir.display().to_string();
             match &deployment.health.stockctl {
-                Doc::Loaded(doc, raw) => json!({
-                    "state_dir": dir,
-                    "status": "OK",
-                    "legacy_daemon_detected": doc.legacy_daemon_detected,
-                    "legacy_autostart_detected": doc.legacy_autostart_detected,
-                    "legacy_scan_incomplete": doc.legacy_scan_incomplete,
-                    "attestation": attestation_detail(raw),
-                    "daemons": raw.pointer("/legacy/daemons").and_then(Value::as_array).map(Vec::len),
-                    "candidates": raw.pointer("/legacy/candidates").and_then(Value::as_array).map(Vec::len),
-                    "autostart": raw.pointer("/legacy/autostart").and_then(Value::as_array).map(Vec::len),
-                    "errors": raw.pointer("/legacy/errors").and_then(Value::as_array).map(Vec::len),
-                    "blank_reason": null,
-                }),
+                Doc::Loaded(doc, raw) => {
+                    let mut row = json!({
+                        "state_dir": dir,
+                        "status": "OK",
+                        "legacy_daemon_detected": doc.legacy_daemon_detected,
+                        "legacy_autostart_detected": doc.legacy_autostart_detected,
+                        "legacy_scan_incomplete": doc.legacy_scan_incomplete,
+                        "attestation": attestation_detail(raw),
+                        "daemons": raw.pointer("/legacy/daemons").and_then(Value::as_array).map(Vec::len),
+                        "candidates": raw.pointer("/legacy/candidates").and_then(Value::as_array).map(Vec::len),
+                        "autostart": raw.pointer("/legacy/autostart").and_then(Value::as_array).map(Vec::len),
+                        "errors": raw.pointer("/legacy/errors").and_then(Value::as_array).map(Vec::len),
+                        "blank_reason": null,
+                    });
+                    blank::reason_nulls(&mut row, |key| {
+                        blank::unjudgeable(
+                            format!("감독기 문서에 legacy.{key} 목록이 없음 — 이 칸을 싣기 전 감독기"),
+                            "health/stockctl.json legacy",
+                            "키 없음",
+                        )
+                    });
+                    row
+                }
                 Doc::Missing => json!({"state_dir": dir, "status": "MISSING", "blank_reason": "감독기 상태 문서 없음"}),
                 Doc::Unreadable(reason) => json!({"state_dir": dir, "status": "UNREADABLE", "blank_reason": reason}),
             }
@@ -1173,7 +1295,7 @@ fn sections_block(importer: &Importer) -> Value {
             .and_then(|s| s.as_of.as_ref())
             .and_then(Value::as_str);
         let as_of = as_of_raw.and_then(parse_iso_text).and_then(rfc3339_micros);
-        rows.push(json!({
+        let mut row = json!({
             "name": name,
             "health": health_code,
             "as_of": as_of,
@@ -1184,7 +1306,20 @@ fn sections_block(importer: &Importer) -> Value {
             },
             "error_code": section.and_then(|s| s.error_code.clone()),
             "blank_reason": section.and_then(|s| s.blank_reason.clone()),
-        }));
+        });
+        let live = health_code.as_deref() == Some("LIVE");
+        blank::reason_nulls(&mut row, |key| match key {
+            "health" => blank::unjudgeable(
+                "export 구획 건강 색인의 값이 문자열이 아님",
+                "표면 export section_health",
+                "형식 오류",
+            ),
+            "error_code" if live => blank::not_applicable("구획 정상(LIVE) — 오류 코드 없음"),
+            _ => blank::not_applicable(
+                "export 가 이 구획에 오류 코드를 싣지 않음 — 상태는 health·blank_reason",
+            ),
+        });
+        rows.push(row);
     }
     // Problems first (anything but LIVE), then LIVE, then the retired producers' frozen
     // sections (no producer to fix), each by name — the order the page shows.
@@ -1202,6 +1337,41 @@ fn sections_block(importer: &Importer) -> Value {
         "counts": counts,
         "blank_reason": if index.is_empty() { Some("export 에 구획 건강 색인이 없음") } else { None },
     })
+}
+
+/// A completeness report with a reason beside each blank cell of its axes
+/// (`stockbot/learning/measurement/data_completeness.py` `_section_row`): `reason` is
+/// `None` exactly when the axis is `ok`, `fill_rate` when nothing was attempted,
+/// `last_seen_at` when nothing was ever filled.
+fn reason_completeness(report: &Value) -> Value {
+    let mut report = report.clone();
+    if let Some(Value::Array(axes)) = report.get_mut("axes") {
+        for axis in axes.iter_mut() {
+            let status = axis
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("상태 없음")
+                .to_string();
+            blank::reason_nulls(axis, |key| match key {
+                "reason" if status == "ok" => {
+                    blank::not_applicable("이 축은 정상(ok) — 결손 사유 없음")
+                }
+                "fill_rate" => blank::not_applicable("시도 0건 — 채움률 없음"),
+                "last_seen_at" => blank::not_ready(
+                    "이 축의 값을 아직 한 번도 채우지 못함 — 마지막 관측 없음",
+                    None,
+                    None,
+                    "",
+                ),
+                _ => blank::unjudgeable(
+                    format!("완결성 리포트가 이 축({status})의 {key} 칸을 비워 씀"),
+                    "완결성 리포트 axes[]",
+                    "값 없음",
+                ),
+            });
+        }
+    }
+    report
 }
 
 fn completeness_block(reader: &SystemReader) -> Value {
@@ -1227,7 +1397,7 @@ fn completeness_block(reader: &SystemReader) -> Value {
                 Outcome::Loaded(report) => json!({
                     "file": name,
                     "report_date": completeness_key(name).map(|(_, date)| date),
-                    "report": report,
+                    "report": reason_completeness(report),
                     "status": null,
                     "status_blank_reason": "리포트의 최신 관측 세션과 달력 최신 완료 세션의 대조는 표면에 거래 달력이 없어 하지 않음 — 산출 시각으로 판단",
                     "blank_reason": null,
@@ -1246,6 +1416,43 @@ fn completeness_block(reader: &SystemReader) -> Value {
     json!({"dir": COMPLETENESS_REL, "markets": markets})
 }
 
+/// A US symbol-master daily report with a reason beside each blank cell of its events
+/// (`stock_migrate::us_daily::Item`): `new_ticker` belongs to `RENAMED` only, `new_venue` to
+/// `RENAMED` and `VENUE_MOVED`.
+fn reason_master_items(report: &Value) -> Value {
+    let mut report = report.clone();
+    if let Some(Value::Array(items)) = report.get_mut("items") {
+        for item in items.iter_mut() {
+            let kind = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("종류 없음")
+                .to_string();
+            blank::reason_nulls(item, |key| match (key, kind.as_str()) {
+                ("new_ticker", "RENAMED") | ("new_venue", "RENAMED" | "VENUE_MOVED") => {
+                    blank::unjudgeable(
+                        format!("{kind} 사건인데 보고서에 {key} 값이 없음"),
+                        "미장 종목 마스터 일일 갱신 보고서 items[]",
+                        "값 없음",
+                    )
+                }
+                ("new_ticker", _) => blank::not_applicable(format!(
+                    "{kind} 사건 — 새 기호는 기호 변경(RENAMED)에만 있음"
+                )),
+                ("new_venue", _) => blank::not_applicable(format!(
+                    "{kind} 사건 — 새 거래소는 기호 변경(RENAMED)·거래소 이동(VENUE_MOVED)에만 있음"
+                )),
+                _ => blank::unjudgeable(
+                    format!("일일 갱신 보고서 사건({kind})의 {key} 칸이 비어 있음"),
+                    "미장 종목 마스터 일일 갱신 보고서 items[]",
+                    "값 없음",
+                ),
+            });
+        }
+    }
+    report
+}
+
 /// The newest daily report whole, and the last days' results (newest first).
 fn symbol_master_daily_block(reader: &SystemReader) -> Value {
     let files = &reader.symbol_master_daily.files;
@@ -1254,7 +1461,7 @@ fn symbol_master_daily_block(reader: &SystemReader) -> Value {
         .next_back()
         .map(|(name, file)| match &file.outcome {
             Outcome::Loaded(report) => {
-                json!({"file": name, "report": report, "blank_reason": null})
+                json!({"file": name, "report": reason_master_items(report), "blank_reason": null})
             }
             Outcome::Unreadable(reason) => {
                 json!({"file": name, "report": null, "blank_reason": reason})
@@ -1266,13 +1473,48 @@ fn symbol_master_daily_block(reader: &SystemReader) -> Value {
         .rev()
         .take(SYMBOL_MASTER_DAILY_RECENT)
         .map(|(name, file)| match &file.outcome {
-            Outcome::Loaded(report) => json!({
-                "date": report.get("date"),
-                "result": report.get("result"),
-                "events": report.pointer("/counts/events"),
-                "generation": report.get("generation"),
-            }),
-            _ => json!({"date": name.strip_suffix(".json"), "result": null, "events": null, "generation": null}),
+            Outcome::Loaded(report) => {
+                let result = report
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .unwrap_or("결과 없음")
+                    .to_string();
+                let mut row = json!({
+                    "date": report.get("date"),
+                    "result": report.get("result"),
+                    "events": report.pointer("/counts/events"),
+                    "generation": report.get("generation"),
+                });
+                blank::reason_nulls(&mut row, |key| match key {
+                    "generation" if result != "APPLIED" => blank::not_applicable(format!(
+                        "{result} — 마스터에 적용하지 않아 판본(generation) 없음"
+                    )),
+                    _ => blank::unjudgeable(
+                        format!("일일 갱신 보고서에 {key} 칸이 없음"),
+                        "미장 종목 마스터 일일 갱신 보고서",
+                        "값 없음",
+                    ),
+                });
+                row
+            }
+            other => {
+                let mut row = json!({"date": name.strip_suffix(".json"), "result": null, "events": null, "generation": null});
+                let why = match other {
+                    Outcome::Unreadable(reason) => blank::error(
+                        "일일 갱신 보고서를 읽지 못함",
+                        "미장 종목 마스터 일일 갱신 보고서",
+                        reason,
+                        None,
+                    ),
+                    _ => blank::unjudgeable(
+                        "일일 갱신 보고서가 목록에는 있으나 읽을 때 없음",
+                        "미장 종목 마스터 일일 갱신 보고서",
+                        "파일 없음",
+                    ),
+                };
+                blank::reason_nulls(&mut row, |_| why.clone());
+                row
+            }
         })
         .collect();
     json!({
@@ -1296,6 +1538,20 @@ pub fn break_verification(reader: &SystemReader) -> Value {
                 let mut value = count.clone();
                 value["file"] = json!(name);
                 value["blank_reason"] = Value::Null;
+                // `stock-analysis pending-breaks` writes `since` / `allow_file` as given.
+                blank::reason_nulls(&mut value, |key| match key {
+                    "queue_since" => blank::not_applicable(
+                        "검증 대기 작업이 --since 없이 실행 — 대기열 시작 세션 제한 없음(전 세션)",
+                    ),
+                    "queue_universe" => blank::not_applicable(
+                        "검증 대기 작업이 --allow-file 없이 실행 — 대기열 종목 제한 없음",
+                    ),
+                    _ => blank::unjudgeable(
+                        format!("검증 대기 집계 파일에 {key} 값이 없음 — 이 칸을 쓰기 전 작업 판"),
+                        "break_verification <시장>.pending.count.json",
+                        "값 없음",
+                    ),
+                });
                 value
             }
             Outcome::Unreadable(reason) => {
