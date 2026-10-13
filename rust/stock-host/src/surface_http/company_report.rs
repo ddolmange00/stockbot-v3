@@ -11,6 +11,7 @@
 //! `X-Desk-Token`, a body bound, a rate and a queue bound). The report is LLM opinion and never an
 //! input of the runner (AGENTS §3); this route computes nothing — every value is the worker's.
 
+use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -82,8 +83,7 @@ fn worker_value(worker: Option<&queue::WorkerRow>, now: i64) -> Value {
                 "silent": silent,
                 "rss_mb": w.rss_mb,
                 "blank_reason": silent.then(|| format!(
-                    "REPORT_WORKER_SILENT — 리포트 워커가 {}초 넘게 응답 없음",
-                    WORKER_SILENT_AFTER_S
+                    "REPORT_WORKER_SILENT — 리포트 워커가 {WORKER_SILENT_AFTER_S}초 넘게 응답 없음"
                 )),
             })
         }
@@ -166,7 +166,7 @@ fn report_value(
         }
     };
     let mut revisions: Vec<&store::ReportRow> = rows.iter().collect();
-    revisions.sort_by(|a, b| (b.as_of_ns, b.created_at_ns).cmp(&(a.as_of_ns, a.created_at_ns)));
+    revisions.sort_by_key(|r| Reverse((r.as_of_ns, r.created_at_ns)));
     let listed: Vec<Value> = revisions
         .iter()
         .take(REVISIONS_MAX)

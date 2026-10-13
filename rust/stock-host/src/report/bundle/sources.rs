@@ -62,8 +62,76 @@ pub struct Sources {
     pub risk_free: Result<(f64, i64, i64), Cause>,
     /// The peers (same sector key), nearest market cap first.
     pub peers: Result<Vec<Peer>, Cause>,
-    /// The cash dividends known at the instant: (record date, cash per share, currency).
-    pub dividends: Result<Vec<(NaiveDate, f64, String)>, Cause>,
+    /// The cash dividends known at the instant, and the ones read but left out.
+    pub dividends: Result<Dividends, Cause>,
+}
+
+/// The date a market's dividends are keyed by — the key `stock_data::adjust::dividend_events`
+/// groups on, so every grouped event has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DividendDate {
+    /// KR: the record date (기준일).
+    Record,
+    /// US: the ex-date (배당락일); a US row states no record date it is keyed by.
+    Ex,
+}
+
+impl DividendDate {
+    /// The desk's word for the date.
+    pub fn label(self) -> &'static str {
+        match self {
+            DividendDate::Record => "기준일",
+            DividendDate::Ex => "배당락일",
+        }
+    }
+}
+
+/// One cash dividend with a stated per-share amount.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dividend {
+    /// The key date ([`Dividends::basis`]).
+    pub date: NaiveDate,
+    /// Cash per share.
+    pub cash: f64,
+    /// The cash's currency.
+    pub currency: String,
+}
+
+/// The cash dividends known at the instant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dividends {
+    /// Which date [`Dividends::events`] are keyed by.
+    pub basis: DividendDate,
+    /// The usable events, by date.
+    pub events: Vec<Dividend>,
+    /// The events (and rows) read but left out, by cause: `AMOUNT_NOT_STATED` (the per-share
+    /// amount is not announced yet), `SOURCES_CONFLICT`, `KEY_DATE_NOT_STATED` (a row without
+    /// its key date), `DATE_OUT_OF_RANGE`.
+    pub left_out: BTreeMap<&'static str, usize>,
+}
+
+impl Dividends {
+    /// The left-out counts in the desk's words (`주당 금액 미공시 2건 · 출처 간 불일치 1건`), or
+    /// `None` when nothing was left out.
+    pub fn left_out_text(&self) -> Option<String> {
+        if self.left_out.is_empty() {
+            return None;
+        }
+        let words: Vec<String> = self
+            .left_out
+            .iter()
+            .map(|(code, n)| {
+                let what = match *code {
+                    "AMOUNT_NOT_STATED" => "주당 금액 미공시".to_owned(),
+                    "SOURCES_CONFLICT" => "출처 간 불일치".to_owned(),
+                    "KEY_DATE_NOT_STATED" => format!("{} 없음", self.basis.label()),
+                    other => other.to_owned(),
+                };
+                format!("{what} {n}건")
+            })
+            .collect();
+        Some(words.join(" · "))
+    }
 }
 
 fn analysis_lake(root: &Path) -> PathBuf {
@@ -363,7 +431,10 @@ fn read_peers(
         "sector"
     };
     let mut latest: BTreeMap<&str, &ReferenceRow> = BTreeMap::new();
-    for row in rows.iter().filter(|r| r.available_at_ns <= as_of_ns) {
+    for row in rows
+        .iter()
+        .filter(|r| r.available_at_ns.unwrap_or(r.ingested_at_ns) <= as_of_ns)
+    {
         if latest
             .get(row.instrument_id.as_str())
             .is_none_or(|held| row.as_of_date > held.as_of_date)
@@ -408,31 +479,64 @@ fn read_dividends(
     market: MarketId,
     symbol: &str,
     as_of_ns: i64,
-) -> Result<Vec<(NaiveDate, f64, String)>, Cause> {
+) -> Result<Dividends, Cause> {
+    let basis = match market {
+        MarketId::Kr => DividendDate::Record,
+        MarketId::Us => DividendDate::Ex,
+    };
     let ledger = stock_analysis::price_basis::load_ledger(canonical, market).map_err(|e| {
         cause(
             "DIVIDENDS_UNREADABLE",
             format!("기업행동 원장을 읽지 못함 — {e}"),
         )
     })?;
+    let mut out = Dividends {
+        basis,
+        events: Vec::new(),
+        left_out: BTreeMap::new(),
+    };
     let Some((_, rows)) = ledger.for_ticker(symbol, as_of_ns) else {
-        return Ok(Vec::new());
+        return Ok(out);
     };
     let as_of = stock_analysis::price_basis::as_of(market, as_of_ns);
+    // No exchange calendar: each market's events are read by the date they are grouped on (KR
+    // record date, US ex-date), so no KR ex-date has to be placed.
     let read =
         stock_data::adjust::dividend_events(rows, market, &as_of, &|_: NaiveDate| None::<bool>);
-    let mut out = Vec::new();
-    for event in read.events {
-        let (Some(record), Some(cash)) = (event.record_date, event.cash.as_ref()) else {
-            continue;
-        };
-        let Some(date) = NaiveDate::from_num_days_from_ce_opt(record + 719_163) else {
-            continue;
-        };
-        let value = cash.raw as f64 / 10f64.powi(i32::from(cash.scale));
-        out.push((date, value, cash.currency.clone()));
+    if read.without_key_date > 0 {
+        out.left_out
+            .insert("KEY_DATE_NOT_STATED", read.without_key_date);
     }
-    out.sort_by_key(|(date, _, _)| *date);
+    for event in read.events {
+        let key = match basis {
+            DividendDate::Record => event.record_date,
+            DividendDate::Ex => event.ex_date,
+        };
+        let (Some(day), Some(cash)) = (key, event.cash.as_ref()) else {
+            let code = if matches!(
+                event.agreement,
+                stock_data::adjust::Agreement::Conflicted { .. }
+            ) {
+                "SOURCES_CONFLICT"
+            } else if key.is_none() {
+                "KEY_DATE_NOT_STATED"
+            } else {
+                "AMOUNT_NOT_STATED"
+            };
+            *out.left_out.entry(code).or_default() += 1;
+            continue;
+        };
+        let Some(date) = stock_data::adjust::dividends::date_of(day) else {
+            *out.left_out.entry("DATE_OUT_OF_RANGE").or_default() += 1;
+            continue;
+        };
+        out.events.push(Dividend {
+            date,
+            cash: cash.raw as f64 / 10f64.powi(i32::from(cash.scale)),
+            currency: cash.currency.clone(),
+        });
+    }
+    out.events.sort_by_key(|event| event.date);
     Ok(out)
 }
 

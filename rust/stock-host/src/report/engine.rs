@@ -39,8 +39,9 @@ pub struct EngineError {
     pub detail: String,
     /// The HTTP status, when an answer came.
     pub http_status: Option<u16>,
-    /// The tokens the call was charged, when the answer said.
-    pub usage: Option<CallUsage>,
+    /// The tokens the call was charged, when the answer said (boxed: the error stays small on
+    /// every `Result` path, clippy `result_large_err`).
+    pub usage: Option<Box<CallUsage>>,
 }
 
 fn error(code: &'static str, detail: impl Into<String>) -> EngineError {
@@ -262,7 +263,7 @@ impl Engine {
             code,
             detail,
             http_status: Some(status),
-            usage: Some(usage.clone()),
+            usage: Some(Box::new(usage.clone())),
         };
         if stop == "max_tokens" {
             return Err(fail(

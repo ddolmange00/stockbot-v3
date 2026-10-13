@@ -313,7 +313,11 @@ fn ledger(
             "OK".to_owned(),
             Some(answer.usage.clone()),
         ),
-        Err(e) => (e.http_status, e.code.to_owned(), e.usage.clone()),
+        Err(e) => (
+            e.http_status,
+            e.code.to_owned(),
+            e.usage.as_deref().cloned(),
+        ),
     };
     let usage = usage.unwrap_or_default();
     let at = now_us();

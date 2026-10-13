@@ -200,7 +200,7 @@ fn fixture(tag: &str, cap: f64) -> Fixture {
     }
 }
 
-fn engine(f: &Fixture, endpoint: &str) -> Engine {
+fn make_engine(f: &Fixture, endpoint: &str) -> Engine {
     Engine::new(
         &f.config.engine,
         endpoint,
@@ -228,7 +228,7 @@ async fn a_failing_sentence_is_rewritten_once_and_the_cache_prefix_is_kept() {
         (200, answer(&rewrite, "end_turn")),
     ])
     .await;
-    let engine = engine(&f, &endpoint);
+    let engine = make_engine(&f, &endpoint);
     let advance = |state: State| queue::advance(&f.conn, &f.request.request_id, state, 1);
     let report = write_report(&f.config, &f.conn, &engine, &bundle(), &f.request, &advance)
         .await
@@ -257,7 +257,7 @@ async fn a_failing_sentence_is_rewritten_once_and_the_cache_prefix_is_kept() {
         (200, answer(&json!({"sentences": [sentence("earnings", 0, "BODY", Value::Null, "매출은 8조원.", &["FIN-2025A-REVENUE"])]}), "end_turn")),
     ])
     .await;
-    let engine = engine(&f, &endpoint);
+    let engine = make_engine(&f, &endpoint);
     let advance = |state: State| queue::advance(&f.conn, &f.request.request_id, state, 1);
     let report = write_report(&f.config, &f.conn, &engine, &bundle(), &f.request, &advance)
         .await
@@ -271,7 +271,7 @@ async fn a_failing_sentence_is_rewritten_once_and_the_cache_prefix_is_kept() {
 #[tokio::test]
 async fn the_budget_refuses_before_any_call() {
     let f = fixture("budget", 0.0);
-    let engine = engine(&f, "http://127.0.0.1:9/v1/messages");
+    let engine = make_engine(&f, "http://127.0.0.1:9/v1/messages");
     let advance = |state: State| queue::advance(&f.conn, &f.request.request_id, state, 1);
     let error = write_report(&f.config, &f.conn, &engine, &bundle(), &f.request, &advance)
         .await
@@ -288,7 +288,7 @@ async fn a_refused_key_and_a_truncated_answer_are_their_causes() {
         json!({"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}),
     )])
     .await;
-    let engine = engine(&f, &endpoint);
+    let engine = make_engine(&f, &endpoint);
     let advance = |state: State| queue::advance(&f.conn, &f.request.request_id, state, 1);
     let error = write_report(&f.config, &f.conn, &engine, &bundle(), &f.request, &advance)
         .await
@@ -304,7 +304,7 @@ async fn a_refused_key_and_a_truncated_answer_are_their_causes() {
 
     let f = fixture("truncated", 10.0);
     let (endpoint, _) = serve(vec![(200, answer(&full_draft(false), "max_tokens"))]).await;
-    let engine = engine(&f, &endpoint);
+    let engine = make_engine(&f, &endpoint);
     let advance = |state: State| queue::advance(&f.conn, &f.request.request_id, state, 1);
     let error = write_report(&f.config, &f.conn, &engine, &bundle(), &f.request, &advance)
         .await

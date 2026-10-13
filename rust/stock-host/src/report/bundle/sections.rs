@@ -1538,10 +1538,10 @@ fn cover(b: &mut Builder, _s: &Sources, quote: Option<&Quote>, range: Option<Ran
 fn shareholder(b: &mut Builder, s: &Sources, periods: &[PeriodRow], quote: Option<&Quote>) {
     let unit = currency(s.market);
     match &s.dividends {
-        Ok(events) if !events.is_empty() => {
+        Ok(dividends) if !dividends.events.is_empty() => {
             let mut per_year: BTreeMap<i32, f64> = BTreeMap::new();
-            for (date, cash, _) in events {
-                *per_year.entry(date.year()).or_default() += cash;
+            for event in &dividends.events {
+                *per_year.entry(event.date.year()).or_default() += event.cash;
             }
             let years: Vec<i32> = per_year.keys().rev().take(5).rev().copied().collect();
             let mut dps = Vec::new();
@@ -1552,7 +1552,10 @@ fn shareholder(b: &mut Builder, s: &Sources, periods: &[PeriodRow], quote: Optio
                     b.number(Num {
                         id: format!("DIV-{year}-DPS"),
                         input: "dividends",
-                        label: format!("{year} 주당 현금배당 (기준일 연도 합)"),
+                        label: format!(
+                            "{year} 주당 현금배당 ({} 연도 합)",
+                            dividends.basis.label()
+                        ),
                         value: v,
                         unit,
                         decimals: if s.market == MarketId::Us { 2 } else { 0 },
@@ -1600,14 +1603,26 @@ fn shareholder(b: &mut Builder, s: &Sources, periods: &[PeriodRow], quote: Optio
                     row("dps", "주당 배당", dps),
                     row("payout", "배당성향", payout),
                 ],
-                Some("배당성향은 현재 발행주식수로 근사 — 과거 주식수 이력은 N5 뒤".into()),
+                Some(match dividends.left_out_text() {
+                    Some(left_out) => format!(
+                        "배당성향은 현재 발행주식수로 근사 — 과거 주식수 이력은 N5 뒤 · 합에서 빠진 배당: {left_out}"
+                    ),
+                    None => "배당성향은 현재 발행주식수로 근사 — 과거 주식수 이력은 N5 뒤".into(),
+                }),
             ));
         }
-        Ok(_) => b.missing(
-            "dividends",
-            "NO_DIVIDEND_RECORDED",
-            "기업행동 원장에 현금배당 기록이 없음",
-        ),
+        Ok(dividends) => match dividends.left_out_text() {
+            Some(left_out) => b.missing(
+                "dividends",
+                "DIVIDEND_ROWS_NOT_USABLE",
+                format!("현금배당 기록은 있으나 쓸 수 있는 것이 없음 — {left_out}"),
+            ),
+            None => b.missing(
+                "dividends",
+                "NO_DIVIDEND_RECORDED",
+                "기업행동 원장에 현금배당 기록이 없음",
+            ),
+        },
         Err(c) => b.missing("dividends", &c.code, c.detail.clone()),
     }
     let Ok(doc) = &s.doc else {
@@ -1972,10 +1987,12 @@ fn calendar(b: &mut Builder, s: &Sources) {
             ))],
         ));
     }
-    if let Ok(events) = &s.dividends {
-        for (i, (date, _, _)) in events
+    if let Ok(dividends) = &s.dividends {
+        let label = format!("배당 {}", dividends.basis.label());
+        for (i, event) in dividends
+            .events
             .iter()
-            .filter(|(d, _, _)| *d >= today)
+            .filter(|event| event.date >= today)
             .take(2)
             .enumerate()
         {
@@ -1983,16 +2000,16 @@ fn calendar(b: &mut Builder, s: &Sources) {
                 .text(
                     format!("CAL-DIV-{i}"),
                     "calendar",
-                    "배당 기준일".into(),
-                    &date.to_string(),
+                    label.clone(),
+                    &event.date.to_string(),
                     Unit::Date,
                     A,
                     "corporate_actions DIVIDEND".into(),
                     None,
                     s.as_of_ns,
                 )
-                .ok_or_else(|| cause("NOT_COMPUTABLE", "배당 기준일"));
-            rows.push(row(&format!("dividend{i}"), "배당 기준일", vec![cell]));
+                .ok_or_else(|| cause("NOT_COMPUTABLE", label.clone()));
+            rows.push(row(&format!("dividend{i}"), &label, vec![cell]));
         }
     }
     for (rid, label, code) in [
