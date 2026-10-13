@@ -735,3 +735,22 @@ def test_upload_never_overwrites_an_existing_owner_file(dirs):
 ])
 def test_upload_filename_is_sanitized(raw, expected):
     assert sanitize_upload_filename(raw) == expected
+
+
+def test_alphanumeric_krx_codes_are_codes_and_upper_case_words_are_not():
+    """SB-60: KRX 단축코드는 6자리 숫자·대문자(숫자 1개 이상) — 영숫자 코드 리포트가 UNMATCHED 로 빠지지 않는다."""
+    master = {**_MASTER, "0009K0": "에임드바이오"}
+    match = match_symbol("리포트.pdf\n에임드바이오(0009K0) 목표주가 신규", master)
+    assert (match.symbol, match.confidence) == ("0009K0", SYMBOL_CONFIDENCE_HIGH)
+    # 소문자는 코드가 아니고, 숫자 없는 대문자 낱말(NASDAQ)·마스터에 없는 영숫자(KOSPI2)는 버린다.
+    assert match_symbol("리포트.pdf\n0009k0 NASDAQ KOSPI2 비교", master).symbol is None
+    report = BrokerReport(source_file="a.pdf", file_sha256=_DIGEST, registered_at="t",
+                          symbol="0009K0", symbol_confidence=SYMBOL_CONFIDENCE_HIGH)
+    assert report.storage_symbol == "0009K0"
+    assert broker_report_path("obs", "0009K0", _DIGEST).parent.name == "0009K0"
+    for bad in ("NASDAQ", "0009k0", "0009K", "0009K00"):
+        with pytest.raises(BrokerReportContractError):
+            BrokerReport(source_file="a.pdf", file_sha256=_DIGEST, registered_at="t",
+                         symbol=bad, symbol_confidence=SYMBOL_CONFIDENCE_HIGH)
+    with pytest.raises(ValueError):
+        broker_report_path(None, "NASDAQ", _DIGEST)

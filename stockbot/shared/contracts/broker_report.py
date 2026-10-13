@@ -24,7 +24,8 @@ from urllib.parse import urlsplit
 BROKER_REPORT_SCHEMA_VERSION = "broker_report.v1"
 
 # 종목 매칭 신뢰도. 저장 디렉토리(종목코드 또는 :data:`UNMATCHED_DIRNAME`)와 짝을 이룬다.
-#   HIGH      = 본문/파일명에서 **6자리 종목코드**를 찾았고 그 코드가 종목 마스터에 실존
+#   HIGH      = 본문/파일명에서 **KRX 단축코드**(6자리 숫자·대문자, 숫자 1개 이상 — ``0009K0`` 같은
+#               영숫자 코드 포함, SB-60)를 찾았고 그 코드가 종목 마스터에 실존
 #   MEDIUM    = 코드는 없고 **종목명 문자열**만 유일하게 일치
 #   UNMATCHED = 못 찾았거나 후보가 여럿(사람이 확인 — 지어내지 않는다)
 SYMBOL_CONFIDENCE_HIGH = "HIGH"
@@ -34,8 +35,8 @@ SYMBOL_CONFIDENCES = frozenset({
     SYMBOL_CONFIDENCE_HIGH, SYMBOL_CONFIDENCE_MEDIUM, SYMBOL_CONFIDENCE_UNMATCHED,
 })
 
-# 종목을 특정하지 못한 리포트의 저장 디렉토리 이름. 6자리 숫자 코드와 절대 충돌하지 않는 어휘여야
-# 한다(대문자 라틴 — 코드 정규식 ``\d{6}`` 와 교집합 0).
+# 종목을 특정하지 못한 리포트의 저장 디렉토리 이름. 종목코드와 절대 충돌하지 않는 어휘여야 한다
+# (9자 대문자 라틴, 숫자 없음 — 코드 규칙 :data:`KRX_CODE_PATTERN` 은 6자에 숫자 1개 이상이라 교집합 0).
 UNMATCHED_DIRNAME = "UNMATCHED"
 
 # KN-1 문서 종류. 인박스에는 두 종류가 섞여 들어온다 — 종목 리포트(목표가·투자의견)와 매매 기법·
@@ -58,7 +59,10 @@ class BrokerReportContractError(ValueError):
 
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_SYMBOL_RE = re.compile(r"^\d{6}$")
+# KRX 단축코드: 6자리 숫자·대문자, 숫자 1개 이상(SB-60 — 영숫자 코드 ``0009K0`` 를 받는다. 숫자를
+# 요구하므로 ``UNMATCHED``·``NASDAQ`` 같은 대문자 낱말은 코드가 아니다). 소문자는 코드가 아니다.
+KRX_CODE_PATTERN = r"(?=[A-Z]*\d)[0-9A-Z]{6}"
+_SYMBOL_RE = re.compile(rf"^{KRX_CODE_PATTERN}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 

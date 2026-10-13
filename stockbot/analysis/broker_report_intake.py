@@ -54,6 +54,7 @@ from stockbot.analysis.strategy_extraction import (
 from stockbot.markets.kr.sources.kis_sector_master import load_master_cache
 from stockbot.shared.contracts.broker_report import (
     DOC_KIND_STRATEGY_MATERIAL,
+    KRX_CODE_PATTERN,
     SYMBOL_CONFIDENCE_HIGH,
     SYMBOL_CONFIDENCE_MEDIUM,
     SYMBOL_CONFIDENCE_UNMATCHED,
@@ -217,7 +218,8 @@ def extract_pdf_text(
 
 # ── 종목 매칭 ────────────────────────────────────────────────────────────────
 
-_CODE_RE = re.compile(r"(?<![0-9A-Za-z])(\d{6})(?![0-9A-Za-z])")
+# 앞뒤가 영숫자가 아닌 KRX 단축코드(``KRX_CODE_PATTERN``, SB-60) — 마스터에 실존해야 채택한다.
+_CODE_RE = re.compile(rf"(?<![0-9A-Za-z])({KRX_CODE_PATTERN})(?![0-9A-Za-z])")
 
 
 @dataclass(frozen=True)

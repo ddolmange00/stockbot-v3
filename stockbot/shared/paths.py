@@ -780,9 +780,11 @@ def broker_reports_dir(observe_dir: str | Path | None = None) -> Path:
 def broker_report_symbol_dir(
     observe_dir: str | Path | None, storage_symbol: str,
 ) -> Path:
-    """Return traversal-safe ``broker_reports/<6자리코드|UNMATCHED>``."""
+    """Return traversal-safe ``broker_reports/<KRX 단축코드|UNMATCHED>`` (영숫자 코드 포함, SB-60)."""
     normalized = str(storage_symbol).strip().upper()
-    if re.fullmatch(r"\d{6}|UNMATCHED", normalized) is None:
+    # ``stockbot.shared.contracts.broker_report.KRX_CODE_PATTERN`` 과 같은 규칙(경로 모듈은 공용 저수준이라
+    # 계약 모듈을 import 하지 않는다): 6자리 숫자·대문자, 숫자 1개 이상.
+    if re.fullmatch(r"(?=[A-Z]*\d)[0-9A-Z]{6}|UNMATCHED", normalized) is None:
         raise ValueError(f"unsafe broker report symbol dir: {storage_symbol!r}")
     return broker_reports_dir(observe_dir) / normalized
 
