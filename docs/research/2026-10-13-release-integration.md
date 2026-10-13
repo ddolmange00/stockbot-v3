@@ -432,3 +432,9 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 5. step h 직전에 여유를 측정한다. 6.6 GB 미만이면 부팅하지 않고 멈춘다. 그다음 2를 더 정리하거나 리드가 판단한다.
 - 리허설(§7)의 firstboot도 사본 스택을 띄운다. 라이브 러너가 돌고 있는 동안이면 §7의 3 GB 하한으로는 부족할 수 있다. firstboot 직전에도 여유를 기록한다.
 - 다음 묶음에 추가: af deb2d9c22(084d0ed92 위, level_engine.rs sort_by_key 두 줄 — rel의 clippy 고침과 같은 문안). c2-tiers 0e1151bc2 뒤에 합친다(merge-tree 깨끗).
+- **게이트 경과(09:0x~09:2x)**:
+  - 09:00 회차는 clippy가 level_engine 2건에서 실패했다. 09:05 build-tests(JOBS=2)에서 여유가 0.40 GB까지 내려가 정지선에 걸렸다.
+  - a1259044a(기계적 lint 7건) 회차는 clippy --keep-going이 6건으로 실패했다. 09:24 build-tests(JOBS=1)에서 여유가 0.46 GB까지 내려가 또 정지선에 걸렸다. stock-host 시험 rustc 하나가 4.2 GB 이상을 썼다.
+  - 6건은 wk/33-lint2 75fc97d98로 고쳤다(plumbing으로 만들어 작업 트리를 건드리지 않았다). 맥북 clippy(stock-host·stock-py 제외 전체 --all-targets)는 0건이었다.
+  - rel은 75fc97d98로 fast-forward했다.
+  - 3차: `\33-gate-20261013c`, **10:35**(10:05~10:30 모의 1종목 시험 뒤). DEBUG=0 둘, INCREMENTAL=0, JOBS=1, 정지선 0.5 GB(리드 승인). 작업자 세션 종료와 데스크 내림은 하지 않는다(리드).
