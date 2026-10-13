@@ -2446,6 +2446,13 @@ impl DurableExecution {
         let Some(open) = open else {
             return Ok(());
         };
+        // A cancel that did not leave is tried again no sooner than a
+        // PENDING_CANCEL one is re-driven.
+        if self.cancel_asked.get(id).is_some_and(|asked| {
+            now.monotonic_ns.saturating_sub(*asked) < CANCEL_REDRIVE_INTERVAL_NS
+        }) {
+            return Ok(());
+        }
         let marker = key(&unknown_cancel_identity(id, open.attempt));
         let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
         let finding_id = format!("{id}:cancel-unknown:{}", open.attempt);
@@ -2495,6 +2502,7 @@ impl DurableExecution {
             Ok(())
         })?;
         chain::crash(fault, CrashPoint::BeforeAdapter)?;
+        self.cancel_asked.insert(id.to_owned(), now.monotonic_ns);
         let outcome = broker.cancel(&record, now.unix_ns);
         chain::crash(fault, CrashPoint::AfterAdapter)?;
         let (settled, detail) = match outcome {
