@@ -179,7 +179,7 @@ pub fn judge_window(
     t: usize,
     horizon: usize,
     len: usize,
-) -> Result<usize, SetupsUnjudged> {
+) -> std::result::Result<usize, SetupsUnjudged> {
     let Some(at) = segments.iter().position(|s| s.start <= t && t < s.end) else {
         return Err(SetupsUnjudged::BarsShort { bars: 0 });
     };
