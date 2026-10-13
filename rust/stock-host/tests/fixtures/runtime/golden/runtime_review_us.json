@@ -159,10 +159,18 @@
         }
       ],
       "from_date": null,
+      "from_date_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "창(최근 32일) 안에 이 시장의 미진입 기록 없음 — 기간 없음"
+      },
       "labeled": 0,
       "recent": [],
       "records": 0,
       "to_date": null,
+      "to_date_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "창(최근 32일) 안에 이 시장의 미진입 기록 없음 — 기간 없음"
+      },
       "unlabeled": 0,
       "window_days": 32
     },

@@ -1748,13 +1748,23 @@ fn activity(rig: &mut Rig, instrument: &str, at: i64) -> NormalizedFact {
 /// The `CAPITAL_DECISION` link the runtime stored for `id` decided at `at`:
 /// its engine delivery sequence and its numbers.
 fn capital_link(rig: &Rig, id: &CandidateId, at: i64) -> (i64, BTreeMap<String, i64>) {
-    let wanted = format!("capital:{id}@{at}");
+    link_by_id(rig, &format!("capital:{id}@{at}"))
+}
+
+/// The `CAPITAL_DECISION` link of a starter of `id` decided at `at` (decision h): it sizes the
+/// whole plan — `qty` the starter, `planned_qty` the plan, the main leg the difference.
+fn starter_capital_link(rig: &Rig, id: &CandidateId, at: i64) -> (i64, BTreeMap<String, i64>) {
+    link_by_id(rig, &format!("capital:starter:{id}@{at}"))
+}
+
+/// The `CAPITAL_DECISION` link whose id is `wanted`.
+fn link_by_id(rig: &Rig, wanted: &str) -> (i64, BTreeMap<String, i64>) {
     let items =
         rig.strings("SELECT item_json FROM decision_tape_link WHERE kind = 'CAPITAL_DECISION'");
     let item: Value = items
         .iter()
         .map(|item| serde_json::from_str::<Value>(item).expect("an item"))
-        .find(|item| item["id"] == wanted.as_str())
+        .find(|item| item["id"] == wanted)
         .unwrap_or_else(|| panic!("no capital link {wanted} among {items:?}"));
     let numbers = item["numeric"]
         .as_array()
@@ -2598,7 +2608,10 @@ fn c3_stop_width_30_closes_at_scenario() {
 /// The third morning the level engine states a support band 9,000–9,200 under it: the discovery
 /// planner revises the scenario before the scan judges the break — revision 2, a support scenario
 /// (`SCENARIO_NEXT_SUPPORT`, PB-PULL on T4, depth 1) with E = 9,200 and X = ⌊9,000 × 0.995⌋₁₀ =
-/// 8,950 — and the candidate stays open (no THESIS_INVALIDATED).
+/// 8,950 — and the candidate stays open (no THESIS_INVALIDATED). The V2 factory reads its last
+/// price on the package's price lane (`OHLCV.M1`): two M1 bars closing 10,300 (over the T4 band, so
+/// nothing fires) attach the scenario on the fixture day; the third morning has no M1 bar yet
+/// when the break is judged — the revision reads the break's D1 close instead.
 #[test]
 fn an_x_broken_before_entry_revises_to_the_next_support() {
     let pick = Pick {
@@ -2617,7 +2630,11 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
         INSTRUMENT,
         third_day(8, 50, 0),
         &[(1, 9_000, 9_200, 2_000)],
-    ));
+    ))
+    .taping(vec![
+        m1(INSTRUMENT, day(9, 1, 0), [10_300, 10_310, 10_290, 10_300]),
+        m1(INSTRUMENT, day(9, 2, 0), [10_300, 10_310, 10_290, 10_300]),
+    ]);
     let lake = lake_with_daily(|rows| {
         for row in rows.iter_mut() {
             if row.instrument_id == INSTRUMENT && row.ts_ns == kst(date("2026-09-23"), 9, 0, 0) {
@@ -2629,7 +2646,13 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
     });
     let mut rig = Rig::new(&lake.0, fixture);
     rig.boot(day(8, 55, 0));
-    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+    for at in [
+        day(9, 0, 1),
+        day(9, 0, 2),
+        day(9, 1, 1),
+        day(9, 2, 1),
+        day(9, 3, 0),
+    ] {
         rig.tick(at);
     }
     let scenario = |rig: &mut Rig| {
@@ -2646,7 +2669,10 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
     assert_eq!(attached.revision(), 1);
     assert!(attached.coordinates().support().is_none());
 
-    let mut closed = Vec::new();
+    // The next session opens before its own D1 bar (received at 16:05) exists, so nothing is
+    // judged; the tick keeps the runtime's lease, which a 48-hour jump lets lapse (three missed
+    // 12-hour heartbeats fence the writer — Mac n12 `Fenced`).
+    let mut closed = rig.tick(next_day(9, 0, 1)).candidates_closed;
     for at in [third_day(9, 0, 1), third_day(9, 0, 2), third_day(9, 1, 0)] {
         closed.extend(rig.tick(at).candidates_closed);
     }
@@ -3077,8 +3103,14 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
     });
     assert_eq!(entry, format!("buy:{}@{at}", t2.candidate()));
     rig.pump(at + 100 * MS);
-    let (_, numbers) = capital_link(&rig, &t2.candidate(), at);
-    assert_eq!(numbers["limit"], 10_400, "the breakout cap, floored");
+    // Decision h: the 09:15 starter's capital decision sized the whole plan; the 09:30 order is
+    // its main leg — no capital decision of its own — at the breakout cap.
+    let (_, numbers) = starter_capital_link(&rig, &t2.candidate(), day(9, 15, 1));
+    assert_eq!(
+        rig.order(&entry).intent().limit_price(),
+        Some(price(10_400)),
+        "the breakout cap, floored"
+    );
     // Lead 46 item 6: the BRK pair is carded on PB-BRK's table — its playbook, the rule, each
     // table row's weight — and the grade that admitted it is above D.
     assert_eq!(numbers.get("score_playbook_pb_brk"), Some(&1), "{numbers:?}");
@@ -3110,7 +3142,9 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
     let turnover = activity.values[SESSION_TURNOVER];
     assert_eq!(turnover.scale(), floor.scale());
     assert!(turnover.raw() >= floor.raw(), "{activity:?}");
-    let shares = numbers["qty"];
+    // The main leg: the plan less the (unfilled) starter.
+    let shares = numbers["planned_qty"] - numbers["qty"];
+    assert_eq!(rig.order(&entry).intent().qty(), qty(shares));
     rig.drive(
         &entry,
         &mut ScriptAdapter::filling_at("F-T2", 10_150, 10),
@@ -3328,9 +3362,13 @@ fn s04_1_4_0_decisions_unchanged() {
         beside_decided, alone_decided,
         "S04 decides the same beside S03S"
     );
-    let (_, numbers) = capital_link(&alone_rig, &S04_BREAKOUT.candidate(), at);
-    assert_eq!(numbers["limit"], 10_400, "the breakout cap, floored");
     let (alone_order, beside_order) = (alone_rig.order(&entry), beside_rig.order(&entry));
+    // Decision h: the order is the starter plan's main leg, at the breakout cap.
+    assert_eq!(
+        alone_order.intent().limit_price(),
+        Some(price(10_400)),
+        "the breakout cap, floored"
+    );
     assert_eq!(
         beside_order.intent().limit_price(),
         alone_order.intent().limit_price()

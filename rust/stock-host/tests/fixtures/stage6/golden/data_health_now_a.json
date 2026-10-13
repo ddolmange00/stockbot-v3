@@ -20,7 +20,15 @@
         "blank_reason": null,
         "present": false,
         "state_directory": null,
-        "valid": null
+        "state_directory_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "Rust 권한 표지 파일 없음 — 판정할 표지 없음"
+        },
+        "valid": null,
+        "valid_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "Rust 권한 표지 파일 없음 — 판정할 표지 없음"
+        }
       },
       "sqlite_artifacts": [
         {
@@ -72,6 +80,10 @@
           "price_policy_rule": "price-policy.2026-10-10.6",
           "queue_pending": 1,
           "queue_since": null,
+          "queue_since_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "검증 대기 작업이 --since 없이 실행 — 대기열 시작 세션 제한 없음(전 세션)"
+          },
           "queue_universe": "US_LIQUIDITY_FLOOR@2026-10-06.json",
           "rule": "adjust-breaks.2026-10-10.2",
           "verdict_rows": 93,
@@ -94,7 +106,15 @@
             "instruments": 25
           },
           "fault": null,
+          "fault_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "수집기 실패 기록 없음"
+          },
           "hot": null,
+          "hot_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "서비스하는 세션 없음 — HOT 집합 없음"
+          },
           "lifecycle_state": "STARTING",
           "markets": [
             "KR",
@@ -105,9 +125,17 @@
             "market": "KR"
           },
           "overlapping_session": null,
+          "overlapping_session_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "겹치는 두 번째 세션 창 없음 — 설정 정상"
+          },
           "quote_rows_committed": 0,
           "rows_committed": 0,
           "session": null,
+          "session_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지금 서비스하는 세션 창 없음 — 장 시간 밖(다음 창 = next_session)"
+          },
           "state_dir": "<state>",
           "status": "OK",
           "supervisor": {
@@ -140,6 +168,10 @@
                 "id": "scan.universe_daily_bars",
                 "last_seen_at": "2026-09-24",
                 "reason": null,
+                "reason_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "이 축은 정상(ok) — 결손 사유 없음"
+                },
                 "source": "pykrx archive",
                 "stage": "scan",
                 "status": "ok"
@@ -199,6 +231,10 @@
                 "id": "scan.us_daily_bars",
                 "last_seen_at": "2026-09-23",
                 "reason": null,
+                "reason_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "이 축은 정상(ok) — 결손 사유 없음"
+                },
                 "source": "kis",
                 "stage": "scan",
                 "status": "ok"
@@ -365,6 +401,10 @@
           "as_of_blank_reason": null,
           "blank_reason": null,
           "error_code": null,
+          "error_code_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "구획 정상(LIVE) — 오류 코드 없음"
+          },
           "health": "LIVE",
           "name": "system"
         },
@@ -381,6 +421,10 @@
           "as_of_blank_reason": null,
           "blank_reason": "원장 낡음",
           "error_code": null,
+          "error_code_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "export 가 이 구획에 오류 코드를 싣지 않음 — 상태는 health·blank_reason"
+          },
           "health": "RETIRED_PRODUCER",
           "name": "positions"
         }
@@ -424,7 +468,15 @@
               "instrument": "US-000000003",
               "kind": "DELISTED",
               "new_ticker": null,
+              "new_ticker_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "DELISTED 사건 — 새 기호는 기호 변경(RENAMED)에만 있음"
+              },
               "new_venue": null,
+              "new_venue_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "DELISTED 사건 — 새 거래소는 기호 변경(RENAMED)·거래소 이동(VENUE_MOVED)에만 있음"
+              },
               "ticker": "OLDCO",
               "venue": "NAS"
             },
@@ -436,7 +488,15 @@
               "instrument": "US-000000009",
               "kind": "LISTED",
               "new_ticker": null,
+              "new_ticker_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "LISTED 사건 — 새 기호는 기호 변경(RENAMED)에만 있음"
+              },
               "new_venue": null,
+              "new_venue_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "LISTED 사건 — 새 거래소는 기호 변경(RENAMED)·거래소 이동(VENUE_MOVED)에만 있음"
+              },
               "ticker": "NEWCO",
               "venue": "NAS"
             }
@@ -459,6 +519,10 @@
           "date": "2026-09-23",
           "events": 0,
           "generation": null,
+          "generation_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "GATE_HOLD — 마스터에 적용하지 않아 판본(generation) 없음"
+          },
           "result": "GATE_HOLD"
         }
       ]

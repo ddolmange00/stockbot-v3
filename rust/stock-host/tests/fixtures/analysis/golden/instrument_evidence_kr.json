@@ -6,7 +6,11 @@
       "pit_cutoff": "2026-09-22T23:17:48.285539Z",
       "revision": "company_analysis:stock_analyze_once.v1",
       "schema_version": "company_analysis.v1",
-      "stage1": null
+      "stage1": null,
+      "stage1_blank_reason": {
+        "code": "NOT_READY",
+        "text": "1단 전 종목 분석(analysis_universe)이 이 시장에 아직 없음 — 저장된 심층 분석만"
+      }
     },
     "blank_reason": null,
     "body": {
@@ -315,10 +319,26 @@
       "fiscal_month": 12,
       "homepage_url": "https://www.samsung.com/sec",
       "industry": null,
+      "industry_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "국장 업종명 원천",
+        "quality": "생산자에 원천 없음",
+        "text": "국장 생산자는 업종명을 싣지 않음(빠진 능력 industry) — 섹터(KIS 업종 분류)와 DART 업종코드(industry_code)만"
+      },
       "industry_code": "264",
       "ir_url": null,
+      "ir_url_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "OpenDART 기업개황",
+        "quality": "값 없음",
+        "text": "DART 기업개황에 이 칸 값 없음"
+      },
       "market_cap_krw": 1616496000000000.0,
       "market_cap_usd": null,
+      "market_cap_usd_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "국장 시가총액은 원화 칸(market_cap_krw)"
+      },
       "name": "삼성전자",
       "sector": "전기·전자"
     },

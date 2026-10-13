@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 use stock_lake::investor_flows::{FlowCell, FlowReadMode, read_recent};
 
 use super::analysis::Instrument;
+use super::blank;
 use super::briefing::utc_time;
 use super::envelope::SourceFile;
 use super::filecache::CachedFile;
@@ -58,7 +59,8 @@ const STATS_MIN_SAMPLE: usize = 20;
 const STATS_GROUPS: [&str; 3] = ["foreign", "institution", "individual"];
 /// `investor_daily.stats.rule` — what the numbers are, in words.
 const STATS_RULE_TEXT: &str = "정본 investor_flows(LIVE, 요청 시각) 최근 세션 순매수 금액 — 연속 = 최신 세션부터 같은 방향(매수·매도) 세션 수\
-    (거래 없음·행 없음·방향 바뀜에서 끊김) · 5·20세션 합 = 그 세션이 모두 행으로 있을 때만(거래 없음 = 0, 행 없는 세션이 있으면 null) · \n    행 없음 = 요청 시각까지 적재 전 · 그 세션을 덮는 수집이 이 종목을 추적하지 않음 · 행에 그 투자자 금액 없음 · \
+    (거래 없음·행 없음·방향 바뀜에서 끊김) · 5·20세션 합 = 그 세션이 모두 행으로 있을 때만(거래 없음 = 0, 행 없는 세션이 있으면 null) · \
+    행 없음 = 요청 시각까지 적재 전 · 그 세션을 덮는 수집이 이 종목을 추적하지 않음 · 행에 그 투자자 금액 없음 · \
     위치 = 창 안 거래한 세션 순매수 중 최신 값 이하 비율(%) · 사실 통계, 판정 아님";
 /// Investor groups carried from a flow row (`<group>_net_qty` · `<group>_net_value`).
 const GROUPS: [&str; 7] = [
@@ -901,13 +903,23 @@ fn dataset_daily(
             None,
         );
     };
+    let complete = window.complete_through();
     let head = json!({
         "source": "investor_flows",
         "decomposed": true,
         "through_session": last["date"],
-        "complete_through": window.complete_through().map(|d| d.format("%Y-%m-%d").to_string()),
+        "complete_through": complete.map(|d| d.format("%Y-%m-%d").to_string()),
+        "complete_through_blank_reason": complete.is_none().then(|| blank::not_ready(
+            "창 안에 요청 시각까지 수집이 덮은 세션 없음 — 정산 완료 세션 없음",
+            Some(0),
+            Some(1),
+            "세션",
+        )),
         "value_unit": "KRW",
         "value_unit_note": null,
+        "value_unit_note_blank_reason": blank::not_applicable(
+            "금액은 원(KRW) 그대로 — 단위 주석 없음",
+        ),
         "qty_unit": "SHARES",
     });
     let mut latest = head.clone();
@@ -951,10 +963,20 @@ fn flow_stats(sessions: &[NaiveDate], cells: &[FlowCell]) -> Value {
         let nets: Vec<Net> = cells[..n].iter().map(|c| net_of(c, group)).collect();
         groups.insert(group.to_string(), group_stats(&nets));
     }
+    let through = n
+        .checked_sub(1)
+        .and_then(|last| sessions.get(last))
+        .map(|d| d.format("%Y-%m-%d").to_string());
     json!({
         "rule": STATS_RULE_TEXT,
         "window_sessions": n,
-        "through_session": sessions.get(n.wrapping_sub(1)).map(|d| d.format("%Y-%m-%d").to_string()),
+        "through_session": through,
+        "through_session_blank_reason": through.is_none().then(|| blank::not_ready(
+            "창 안 세션 없음 — 통계를 낸 세션 없음",
+            Some(0),
+            Some(1),
+            "세션",
+        )),
         "value_unit": "KRW",
         "groups": groups,
     })
@@ -986,20 +1008,45 @@ fn group_stats(nets: &[Net]) -> Value {
             }
         }
     }
-    let sum = |k: usize| -> Value {
+    // A sum, or why none: the window is shorter than `k`, or a session of the last `k` has no row
+    // (never folded into 0 — STATS_RULE_TEXT).
+    let sum = |k: usize| -> (Value, Value) {
         if nets.len() < k {
-            return Value::Null;
+            return (
+                Value::Null,
+                blank::not_ready(
+                    format!("창 안 세션이 {k}개 미만 — {k}세션 합을 내지 않음"),
+                    Some(u64::try_from(nets.len()).unwrap_or(u64::MAX)),
+                    Some(u64::try_from(k).unwrap_or(u64::MAX)),
+                    "세션",
+                ),
+            );
         }
         let mut total: i64 = 0;
+        let mut missing = 0_usize;
         for net in &nets[nets.len() - k..] {
             match net {
                 Net::Known(v) => total = total.saturating_add(*v),
                 Net::NoTrade => {}
-                Net::Unknown => return Value::Null,
+                Net::Unknown => missing += 1,
             }
         }
-        json!(total)
+        if missing > 0 {
+            return (
+                Value::Null,
+                blank::unjudgeable(
+                    format!(
+                        "최근 {k}세션 중 {missing}세션에 행 없음(요청 시각까지 적재 전 · 추적한 수집 없음 · 행에 이 투자자 금액 없음 중 하나) — 합을 0 으로 채우지 않음"
+                    ),
+                    "정본 investor_flows",
+                    "행 없음",
+                ),
+            );
+        }
+        (json!(total), Value::Null)
     };
+    let (sum_5, sum_5_why) = sum(5);
+    let (sum_20, sum_20_why) = sum(20);
     let known: Vec<i64> = nets
         .iter()
         .filter_map(|n| match n {
@@ -1036,12 +1083,22 @@ fn group_stats(nets: &[Net]) -> Value {
         Some(-1) => json!("SELL"),
         _ => Value::Null,
     };
+    let streak_side_why = streak_side.is_null().then(|| {
+        blank::not_applicable(match end {
+            "NO_TRADE" => "최신 세션 거래 없음 — 연속 방향 없음",
+            "UNKNOWN" => "최신 세션 행 없음 — 연속 방향 없음",
+            _ => "창 안에 순매수가 0 이 아닌 세션 없음 — 연속 방향 없음",
+        })
+    });
     json!({
         "streak_days": days,
         "streak_side": streak_side,
+        "streak_side_blank_reason": streak_side_why,
         "streak_end": end,
-        "sum_5": sum(5),
-        "sum_20": sum(20),
+        "sum_5": sum_5,
+        "sum_5_blank_reason": sum_5_why,
+        "sum_20": sum_20,
+        "sum_20_blank_reason": sum_20_why,
         "pctile": pctile,
         "pctile_n": known.len(),
         "pctile_blank_reason": pctile_blank,

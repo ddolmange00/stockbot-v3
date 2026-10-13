@@ -37,6 +37,10 @@
       }
     },
     "earnings_today": null,
+    "earnings_today_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "미장 실적 발표 일정 생산자 없음 — 오늘 실적 목록 없음"
+    },
     "holdings": [],
     "holdings_blank_reason": "러너 장부에 열린 보유 없음(러너 가동 중 판독)",
     "holdings_source": {

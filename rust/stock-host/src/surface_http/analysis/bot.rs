@@ -35,8 +35,10 @@ use rusqlite::{Connection, OptionalExtension, ToSql};
 use serde_json::{Value, json};
 
 use super::Instrument;
+use super::overview::unexplained;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
+use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::runtime::display::{self, Display};
@@ -156,7 +158,7 @@ fn read_held(
 fn floor_json(f: &RunnerSessionFloorDoc) -> Value {
     let at = |ns: i64| rfc3339_micros(ns.div_euclid(1_000));
     let day = |d: chrono::NaiveDate| d.format("%Y-%m-%d").to_string();
-    json!({
+    let mut out = json!({
         "status": "READY",
         "blank_reason": null,
         "text": FLOOR_TEXT,
@@ -177,7 +179,41 @@ fn floor_json(f: &RunnerSessionFloorDoc) -> Value {
         "as_of": at(f.as_of_ns),
         "computed_at": at(f.computed_at_ns),
         "published_at": at(f.published_at_ns),
-    })
+    });
+    blank::reason_nulls(&mut out, |key| floor_reason(f, key));
+    out
+}
+
+/// Why a cell of a published X-1 floor is blank (`RunnerSessionFloorDoc`): KR sets one floor per
+/// session over a month cohort (its quantile and month anchor), the US one per instrument over its
+/// own regular-volume share; an unset floor (`NOT_READY`) carries only why and what it read.
+fn floor_reason(f: &RunnerSessionFloorDoc, key: &str) -> Value {
+    let us = f.market == "US";
+    match (key, f.why.as_deref()) {
+        ("why", _) => blank::not_applicable("하한 설정됨 — 미설정 사유 없음"),
+        // One cause per market for the other market's cells.
+        ("anchor" | "raw_quantile", _) if us => blank::not_applicable(
+            "미장 하한은 종목마다 자기 정규장 거래량으로 정함 — 국장 코호트 칸(월 기준일·코호트 분위) 없음",
+        ),
+        ("instrument_id" | "regular_share", _) if !us => blank::not_applicable(
+            "국장 하한은 세션 하나에 월 코호트 하나 — 미장 하한 칸(종목·정규장 거래량 비중) 없음",
+        ),
+        ("anchor", _) => blank::unjudgeable(
+            "거래일 달력이 그 달의 날짜를 알지 못해 월 기준일 없음",
+            "거래일 달력",
+            "날짜 없음",
+        ),
+        (_, Some(why)) => blank::not_ready(
+            format!("러너가 이 세션 하한을 정하지 못함 — {why}"),
+            u64::try_from(f.sample_sessions).ok(),
+            None,
+            "세션",
+        ),
+        ("raw_quantile" | "regular_share", None) => {
+            blank::unjudgeable("러너 하한 판독에 이 값 없음", "러너 X-1 하한", "값 없음")
+        }
+        _ => unexplained("러너 세션 하한", key),
+    }
 }
 
 /// `structure_zone` of a published zone fact: the anchor, the band below it
@@ -186,7 +222,7 @@ fn floor_json(f: &RunnerSessionFloorDoc) -> Value {
 fn zone_json(z: &RunnerZoneDoc) -> Value {
     let price = |p: Fixed| decimal(p.raw(), i64::from(p.scale()));
     let at = |ns: i64| rfc3339_micros(ns.div_euclid(1_000));
-    json!({
+    let mut out = json!({
         "status": "READY",
         "blank_reason": null,
         "text": ZONE_TEXT,
@@ -202,7 +238,31 @@ fn zone_json(z: &RunnerZoneDoc) -> Value {
         "published_at": at(z.published_at_ns),
         "quality": z.quality,
         "revision": z.revision,
-    })
+    });
+    // `RunnerZoneDoc`: the anchor only when the fact states one, the band only when a support
+    // zone lies below it, the role only when the fact carries one.
+    blank::reason_nulls(&mut out, |key| match key {
+        "anchor" => blank::unjudgeable(
+            "러너 존 사실에 기준가(그 시각의 종가) 표기 없음",
+            "STRUCTURE.ZONES 사실",
+            "기준가 없음",
+        ),
+        "lo" | "hi" | "role" if z.zone.is_none() => {
+            blank::not_applicable("기준가 아래 지지 존 없음(has_zone false) — 존 경계·역할 없음")
+        }
+        "role" => blank::unjudgeable(
+            "존 사실에 역할(zone_role) 표기 없음",
+            "STRUCTURE.ZONES 사실",
+            "표기 없음",
+        ),
+        "as_of_date" => blank::unjudgeable(
+            "존 기준 봉 시각의 시장 세션 날짜를 정하지 못함",
+            "STRUCTURE.ZONES 사실 occurred_at",
+            "세션 날짜 없음",
+        ),
+        _ => unexplained("러너 지지 존", key),
+    });
+    out
 }
 
 fn gap(field: &str, reason: &str) -> Value {
@@ -242,6 +302,23 @@ fn scenario_cards(open: &[&Candidate], rows: &BTreeMap<String, Value>) -> Vec<Va
         .collect()
 }
 
+/// Why a timeline cell is blank: a candidate state row carries no no-trade reasons, a no-trade
+/// row no candidate state or strategy (those are the candidate rows of the same id); a cell the
+/// projected row left empty keeps that row's own reason.
+fn timeline_reason(kind: &str, source: &Value, key: &str) -> Value {
+    let given = &source[format!("{key}_blank_reason")];
+    match (kind, key) {
+        ("CANDIDATE", "reasons") => {
+            blank::not_applicable("후보 상태 행 — 미진입 사유(reasons)는 미진입(NO_TRADE) 행에만")
+        }
+        ("NO_TRADE", "state" | "strategy_id") => blank::not_applicable(
+            "미진입 결정 행 — 후보 상태·전략은 같은 후보 id 의 후보 상태 행에",
+        ),
+        _ if !given.is_null() => given.clone(),
+        _ => unexplained("러너 타임라인", key),
+    }
+}
+
 /// Timeline rows: each state the runner stamped on a candidate, and each
 /// no-trade decision — newest first.
 fn timeline(candidates: &[Value], no_trades: &[Value]) -> Vec<Value> {
@@ -249,14 +326,13 @@ fn timeline(candidates: &[Value], no_trades: &[Value]) -> Vec<Value> {
     for c in candidates {
         let base = |at: &Value, state: &str, terminal: &Value| {
             at.as_str().map(|at| {
-                (
-                    at.to_string(),
-                    json!({
-                        "at": at, "kind": "CANDIDATE", "candidate_id": c["candidate_id"],
-                        "strategy_id": c["strategy_id"], "state": state,
-                        "terminal_reason": terminal, "reasons": null,
-                    }),
-                )
+                let mut row = json!({
+                    "at": at, "kind": "CANDIDATE", "candidate_id": c["candidate_id"],
+                    "strategy_id": c["strategy_id"], "state": state,
+                    "terminal_reason": terminal, "reasons": null,
+                });
+                blank::reason_nulls(&mut row, |key| timeline_reason("CANDIDATE", c, key));
+                (at.to_string(), row)
             })
         };
         rows.extend(base(&c["created_at"], "DISCOVERED", &Value::Null));
@@ -266,14 +342,13 @@ fn timeline(candidates: &[Value], no_trades: &[Value]) -> Vec<Value> {
     }
     for r in no_trades {
         if let Some(at) = r["decided_at"].as_str() {
-            rows.push((
-                at.to_string(),
-                json!({
-                    "at": at, "kind": "NO_TRADE", "candidate_id": r["candidate_id"],
-                    "strategy_id": null, "state": null, "terminal_reason": null,
-                    "reasons": r["reasons"],
-                }),
-            ));
+            let mut row = json!({
+                "at": at, "kind": "NO_TRADE", "candidate_id": r["candidate_id"],
+                "strategy_id": null, "state": null, "terminal_reason": null,
+                "reasons": r["reasons"],
+            });
+            blank::reason_nulls(&mut row, |key| timeline_reason("NO_TRADE", r, key));
+            rows.push((at.to_string(), row));
         }
     }
     // RFC 3339 UTC with fixed width sorts as text.
@@ -352,7 +427,9 @@ pub(crate) fn read_detailed(
             "배포 설정에 {} {} 없음 — 러너 유니버스 밖 종목(러너가 보지 않음)",
             inst.market, inst.symbol
         )),
-        _ => None,
+        // Undecided: the runner or its deployment is not configured (the source's own reason).
+        None => blank.clone(),
+        Some(true) => None,
     };
     let ready = status == "READY";
     let families = &held.families;

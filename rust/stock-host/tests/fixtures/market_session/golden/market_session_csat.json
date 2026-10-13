@@ -111,6 +111,10 @@
         "session_complete": "2025-11-12T21:00:00.000000Z",
         "session_date": "2025-11-12",
         "special": null,
+        "special_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "표준 장시간 — 달력이 특별 장시간을 지정하지 않음"
+        },
         "state": "AFTER_HOURS",
         "status": "READY",
         "time_zone": "America/New_York"

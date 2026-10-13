@@ -14,8 +14,16 @@
         },
         "phases": [],
         "session_complete": null,
+        "session_complete_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "장이 열리지 않는 날 — 장시간 없음(day_reason 참조)"
+        },
         "session_date": "2026-09-25",
         "special": null,
+        "special_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "장이 열리지 않는 날 — 장시간 없음(day_reason 참조)"
+        },
         "state": "CLOSED",
         "status": "READY",
         "time_zone": "Asia/Seoul"
@@ -50,6 +58,10 @@
         "session_complete": "2026-09-24T20:00:00.000000Z",
         "session_date": "2026-09-24",
         "special": null,
+        "special_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "표준 장시간 — 달력이 특별 장시간을 지정하지 않음"
+        },
         "state": "CLOSED",
         "status": "READY",
         "time_zone": "America/New_York"

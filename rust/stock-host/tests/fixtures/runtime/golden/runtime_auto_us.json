@@ -462,9 +462,96 @@
         "row_version": 1,
         "scenario_id": "scn-W01",
         "scenario_revision": 3,
+        "scenario_revision_now": 3,
+        "scenario_revision_now_basis": "ENTRY_PIN",
         "sidecar": {
+          "atr_at_entry": null,
+          "atr_at_entry_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "러너가 진입 때 일봉 ATR 을 얼리지 않음"
+          },
+          "backoff": null,
+          "backoff_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "보호 재발행 대기(backoff) 중 아님"
+          },
+          "book": "SHADOW",
+          "breach_facts": [],
+          "buys": {},
+          "candidate_id": "US:MSFT:W01@1.0.0:SWING:WEEKS:1",
+          "closed": false,
+          "contradicted": false,
+          "deferred": [],
+          "entry": {
+            "candidate_item": {
+              "id": "i-us-1-CANDIDATE_TRANSITION",
+              "kind": "CANDIDATE_TRANSITION",
+              "numeric": [],
+              "ordering": {
+                "engine_delivery_seq": 1,
+                "priority_class": 0,
+                "source_seq": 1,
+                "stable_id": "evt-0001"
+              },
+              "semantic_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "filled": true,
+            "intent_id": "i-us-1",
+            "root_facts": [
+              "fact-i-us-1"
+            ],
+            "scenario_item": {
+              "id": "i-us-1-SCENARIO_REVISION",
+              "kind": "SCENARIO_REVISION",
+              "numeric": [],
+              "ordering": {
+                "engine_delivery_seq": 2,
+                "priority_class": 0,
+                "source_seq": 2,
+                "stable_id": "evt-0002"
+              },
+              "semantic_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "scenario_link": "i-us-1-scenario"
+          },
+          "entry_date": "2023-11-13",
+          "entry_structure_lo": {
+            "raw": 40500,
+            "scale": 0
+          },
+          "exits": {},
+          "first_fill_ns": 1700000000000000000,
+          "high_water": {
+            "raw": 43100,
+            "scale": 0
+          },
+          "last_bar_end_ns": null,
+          "last_bar_end_ns_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "체결 뒤 관리가 판정한 봉 없음"
+          },
+          "last_hold": null,
+          "last_hold_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "지금 걸린 보류 없음 — 보류가 끝나면 기록을 지움"
+          },
+          "last_mutation_link": null,
+          "last_mutation_link_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "로트에 체결을 적용한 변경 기록(PositionMutation 링크) 없음"
+          },
+          "last_session": "2023-11-14",
+          "ledger_behind": false,
+          "market": "US",
+          "protect_commands": {},
+          "reconcile_stuck": false,
           "sessions_seen": 2,
-          "stage": 1
+          "stage": "TP1_LOCKED",
+          "target_at_entry": null,
+          "target_at_entry_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "러너가 진입 때 목표가를 얼리지 않음 — 목표 없는 시나리오"
+          }
         },
         "sleeve": "SWING",
         "stop": "40200",
@@ -472,9 +559,78 @@
         "symbol": "MSFT",
         "thesis": {
           "basis": "MANAGE_MEMORY",
-          "blank_reason": "러너 관리 기록(sidecar)을 ManageMemory 로 읽을 수 없음 — invalid type: integer `1`, expected string or map",
-          "memory": null,
-          "scenario": null
+          "blank_reason": null,
+          "memory": {
+            "atr_at_entry": null,
+            "atr_at_entry_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 진입 때 일봉 ATR 을 얼리지 않음"
+            },
+            "bars_held": 1,
+            "below_streak": 0,
+            "ca_refused": false,
+            "ca_suspect_since": null,
+            "ca_suspect_since_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "반영 안 된 기업행동 의심 없음"
+            },
+            "contradicted": false,
+            "entry_date": "2023-11-13",
+            "entry_structure_lo": "40500",
+            "focus": [],
+            "high_water": "43100",
+            "ladder_horizon": null,
+            "ladder_horizon_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "사다리 Horizon 없음 — 사다리 없는 로트이거나 Horizon 을 얼리는 SWING_PM_V3 스타터 로트가 아님"
+            },
+            "ladder_legs": [],
+            "ladder_wait_sessions": 0,
+            "rearm_off": null,
+            "rearm_off_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "재무장 종료 기록 없음 — 사다리 없는 로트이거나 재무장이 아직 끝나지 않음"
+            },
+            "risk_anchor": null,
+            "risk_anchor_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "불타기 전 — 관리 R 을 다시 잡은 손절 없음"
+            },
+            "sessions_seen": 2,
+            "stage": "TP1_LOCKED",
+            "starter": false,
+            "target_at_entry": null,
+            "target_at_entry_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 진입 때 목표가를 얼리지 않음 — 목표 없는 시나리오"
+            },
+            "working_exits": [],
+            "x_confirm": null,
+            "x_confirm_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "X 종가 확인 기록 없음 — 첫 종가 판정 전이거나 X 종가 확인(SWING_PM_V3)을 쓰지 않는 로트"
+            },
+            "x_exit": null,
+            "x_exit_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "EXIT_BY_AVG 결정 없음"
+            },
+            "x_not_ready": null,
+            "x_not_ready_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "판정 시각에 읽을 체결가가 없었던 미장 거래일 없음"
+            }
+          },
+          "scenario": {
+            "blank_reason": "이 포지션을 연 후보 기록이 읽은 범위에 없음",
+            "candidate_id": "US:MSFT:W01@1.0.0:SWING:WEEKS:1",
+            "ended_at": null,
+            "entry_state": null,
+            "pinned_revision": 3,
+            "scenario_revision": null,
+            "state": null,
+            "terminal_reason": null
+          }
         },
         "updated_at": "2023-11-14T22:13:20.000000Z",
         "valuation": {
@@ -499,10 +655,11 @@
           "unrealized_net": null,
           "unrealized_net_bp_of_cost": null
         },
-        "x": null,
-        "x_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "이 로트는 진입 때 구조 무효선 X 를 얼리지 않음"
+        "x": "40500",
+        "zone": null,
+        "zone_blank_reason": {
+          "code": "NOT_READY",
+          "text": "존 기계 기록 없음 — 플레이북 로트의 체결 뒤 관리 판정(세션 열림·정상 품질·일봉 ATR·무효선 버퍼가 있을 때)의 첫 판정에서 기록을 만듦. 플레이북이 아닌 로트는 존 기계가 돌지 않음"
         }
       }
     ],
@@ -511,7 +668,7 @@
       "at_stop_risk": "15600.00",
       "at_stop_risk_bp": 10400,
       "basis": "FROZEN_INITIAL_1R",
-      "blank_reason": null,
+      "blank_reason": "러너가 평가액 기준 자본을 게시하지 않음 — 원장 원가 기준(현금+예약+투입)으로 표시",
       "by_position": [
         {
           "at_stop_risk": "15600",
@@ -523,6 +680,7 @@
         }
       ],
       "capital_base": "15000.00",
+      "capital_base_at_cost": null,
       "capital_base_basis": "CASH_RESERVED_DEPLOYED_AT_COST",
       "committed_risk": "15600.00",
       "committed_risk_bp": 10400,

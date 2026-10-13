@@ -123,9 +123,10 @@
       "at_stop_risk": "0",
       "at_stop_risk_bp": 0,
       "basis": "FROZEN_INITIAL_1R",
-      "blank_reason": "열린 포지션 없음 — 사용 중인 위험 0",
+      "blank_reason": "러너가 평가액 기준 자본을 게시하지 않음 — 원장 원가 기준(현금+예약+투입)으로 표시; 열린 포지션 없음 — 사용 중인 위험 0",
       "by_position": [],
       "capital_base": "20000000",
+      "capital_base_at_cost": null,
       "capital_base_basis": "CASH_RESERVED_DEPLOYED_AT_COST",
       "committed_risk": "0",
       "committed_risk_bp": 0,
@@ -174,6 +175,10 @@
     },
     "tape": {
       "issued_seq": null,
+      "issued_seq_blank_reason": {
+        "code": "NOT_READY",
+        "text": "엔진 순번(engine_sequence)이 아직 없음 — 러너가 첫 순번을 발급하기 전"
+      },
       "runs": []
     },
     "timeline": [],
@@ -181,7 +186,13 @@
       "date": "<today>",
       "fills": null,
       "fills_blank_reason": "주문 실행 기록을 읽지 못함",
-      "no_trade_total": null
+      "no_trade_total": null,
+      "no_trade_total_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "runtime.sqlite no_trade_record",
+        "quality": "읽지 못함",
+        "text": "배포 설정(--shadow-config)이 없어 후보의 시장을 정할 수 없음"
+      }
     },
     "today_realized": {
       "amount": null,

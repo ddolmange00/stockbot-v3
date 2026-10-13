@@ -29,16 +29,33 @@
         "file_sha256": "d7f813d844101dabe73ce5dd0308984d13e197cf8c24a527ad72c375cda5a5f5",
         "full_text_chars": 54234,
         "name": null,
-        "name_blank_reason": null,
+        "name_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "broker_report.v1 symbol",
+          "quality": "미확정",
+          "text": "종목 미확정(UNMATCHED) — 종목명 없음: 종목코드를 찾지 못했습니다."
+        },
         "opinion": null,
         "opinion_blank_reason": "투자의견 문구를 찾지 못했습니다.",
         "processed_relpath": null,
+        "processed_relpath_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "broker_report.v1 processed_relpath",
+          "quality": "값 없음",
+          "text": "리포트 기록(broker_report.v1)에 원 PDF 를 옮긴 위치(processed_relpath)가 비어 있음 — 원 PDF 보관 위치를 기록이 말하지 않음"
+        },
         "published_date": null,
         "published_date_blank_reason": "발행일을 찾지 못했습니다.",
         "registered_at": "2026-09-23T01:00:00.000000Z",
         "registered_at_blank_reason": null,
         "source_file": "돌파매매기법.pdf",
         "source_url": null,
+        "source_url_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "broker_report.v1 source_url",
+          "quality": "값 없음",
+          "text": "자동 발견(NAVER_SEARCH_WEBKR) 기록인데 원문 주소(source_url)가 비어 있음"
+        },
         "strategy_blank_reason": null,
         "strategy_proposal_ids": [
           "prop-1"
@@ -51,6 +68,12 @@
         "symbol_confidence": "UNMATCHED",
         "target_price_blank_reason": "목표주가 문구 옆에서 숫자를 읽지 못했습니다.",
         "target_price_krw": null,
+        "target_price_krw_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "broker_report.v1 target_price_krw",
+          "quality": "추출 실패",
+          "text": "목표주가 문구 옆에서 숫자를 읽지 못했습니다."
+        },
         "text_blank_reason": null,
         "title": "돌파 매매 기법",
         "title_blank_reason": null

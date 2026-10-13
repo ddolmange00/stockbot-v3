@@ -6,6 +6,10 @@
     "bar_count": 4,
     "basis": "COMPLETED_DAILY_BAR",
     "before": null,
+    "before_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "첫 쪽 — 요청에 before 커서 없음(가장 새 봉부터)"
+    },
     "break_marks": [],
     "columns": [
       "trade_date",
@@ -22,6 +26,10 @@
     "cuts": [],
     "cuts_blank_reason": null,
     "factor_revision": null,
+    "factor_revision_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "원가 그대로(RAW_NO_ACTION) — 적용한 수정 계수 없음"
+    },
     "has_older": false,
     "id_schemes": [
       "raw"
@@ -33,6 +41,10 @@
       "period=2026-08"
     ],
     "older_cursor": null,
+    "older_cursor_blank_reason": {
+      "code": "NOT_APPLICABLE",
+      "text": "더 앞선 봉 없음 — 이 쪽의 첫 봉이 저장된 가장 오래된 봉"
+    },
     "overlays": {
       "blank_reason": null,
       "bollinger": {
@@ -95,7 +107,19 @@
             {
               "ambiguous": 0,
               "bars_to_fail": null,
+              "bars_to_fail_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "실패 사건",
+                "quality": "0건",
+                "text": "실패(FAIL) 사건 0건 — 실패까지 봉 수 분포 없음"
+              },
               "bars_to_hit": null,
+              "bars_to_hit_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "적중 사건",
+                "quality": "0건",
+                "text": "적중(HIT) 사건 0건 — 적중까지 봉 수 분포 없음"
+              },
               "censored": 2,
               "censored_by": {
                 "CALENDAR_GAP": 0,
@@ -108,16 +132,32 @@
                 {
                   "at": "2026-09-02",
                   "bars": null,
+                  "bars_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "중도 절단(CENSORED · SERIES_END) — 판정 창 끝까지 관측하지 못해 결정 봉 없음"
+                  },
                   "censor": "SERIES_END",
                   "outcome": "CENSORED",
-                  "resolved_at": null
+                  "resolved_at": null,
+                  "resolved_at_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "중도 절단(CENSORED · SERIES_END) — 판정 창 끝까지 관측하지 못해 결정 봉 없음"
+                  }
                 },
                 {
                   "at": "2026-09-01",
                   "bars": null,
+                  "bars_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "중도 절단(CENSORED · SERIES_END) — 판정 창 끝까지 관측하지 못해 결정 봉 없음"
+                  },
                   "censor": "SERIES_END",
                   "outcome": "CENSORED",
-                  "resolved_at": null
+                  "resolved_at": null,
+                  "resolved_at_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "중도 절단(CENSORED · SERIES_END) — 판정 창 끝까지 관측하지 못해 결정 봉 없음"
+                  }
                 }
               ],
               "events": 2,
@@ -126,22 +166,54 @@
               "halves": [
                 {
                   "ci_hi": null,
+                  "ci_hi_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "결정된 사건(적중·실패·무반응) 0건 — 유효 표본·비율·구간 없음"
+                  },
                   "ci_lo": null,
+                  "ci_lo_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "결정된 사건(적중·실패·무반응) 0건 — 유효 표본·비율·구간 없음"
+                  },
                   "clusters": 0,
                   "hits": 0,
                   "n": 0,
                   "n_eff": null,
+                  "n_eff_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "결정된 사건(적중·실패·무반응) 0건 — 유효 표본·비율·구간 없음"
+                  },
                   "rate": null,
+                  "rate_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "결정된 사건(적중·실패·무반응) 0건 — 유효 표본·비율·구간 없음"
+                  },
                   "status": "NO_ESTIMATE"
                 },
                 {
                   "ci_hi": null,
+                  "ci_hi_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "결정된 사건(적중·실패·무반응) 0건 — 유효 표본·비율·구간 없음"
+                  },
                   "ci_lo": null,
+                  "ci_lo_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "결정된 사건(적중·실패·무반응) 0건 — 유효 표본·비율·구간 없음"
+                  },
                   "clusters": 0,
                   "hits": 0,
                   "n": 0,
                   "n_eff": null,
+                  "n_eff_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "결정된 사건(적중·실패·무반응) 0건 — 유효 표본·비율·구간 없음"
+                  },
                   "rate": null,
+                  "rate_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "결정된 사건(적중·실패·무반응) 0건 — 유효 표본·비율·구간 없음"
+                  },
                   "status": "NO_ESTIMATE"
                 }
               ],
@@ -149,21 +221,65 @@
               "kind": "FVG_FILL",
               "last": "2026-09-02",
               "mae_atr": null,
+              "mae_atr_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "FVG 채움 사건은 ATR 기준 순행·역행(MFE·MAE)을 재지 않음"
+              },
               "mfe_atr": null,
+              "mfe_atr_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "FVG 채움 사건은 ATR 기준 순행·역행(MFE·MAE)을 재지 않음"
+              },
               "overall": {
                 "ci_hi": null,
+                "ci_hi_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "결정된 사건(적중·실패·무반응) 0건 — 유효 표본·비율·구간 없음"
+                },
                 "ci_lo": null,
+                "ci_lo_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "결정된 사건(적중·실패·무반응) 0건 — 유효 표본·비율·구간 없음"
+                },
                 "clusters": 0,
                 "hits": 0,
                 "n": 0,
                 "n_eff": null,
+                "n_eff_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "결정된 사건(적중·실패·무반응) 0건 — 유효 표본·비율·구간 없음"
+                },
                 "rate": null,
+                "rate_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "결정된 사건(적중·실패·무반응) 0건 — 유효 표본·비율·구간 없음"
+                },
                 "status": "NO_ESTIMATE"
               },
               "recent": null,
+              "recent_blank_reason": {
+                "code": "NOT_READY",
+                "have": 4,
+                "need": 250,
+                "text": "이 종목 세션 4개 — 최근 창은 250세션부터",
+                "unit": "세션"
+              },
               "recent_from": null,
+              "recent_from_blank_reason": {
+                "code": "NOT_READY",
+                "have": 4,
+                "need": 250,
+                "text": "이 종목 세션 4개 — 최근 창은 250세션부터",
+                "unit": "세션"
+              },
               "side": "BULL",
               "stable": null,
+              "stable_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "halves",
+                "quality": "NO_ESTIMATE",
+                "text": "전반·후반 비율 추정 없음(NO_ESTIMATE) — 전후반 일치 검정을 하지 않음"
+              },
               "timeouts": 0,
               "years": []
             }
@@ -177,7 +293,21 @@
       "ema": [
         {
           "close_vs_pct": null,
+          "close_vs_pct_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 8,
+            "text": "완료 봉 4개 — 지수 이동평균 8봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "last": null,
+          "last_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 8,
+            "text": "완료 봉 4개 — 지수 이동평균 8봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "values": [
             null,
             null,
@@ -188,7 +318,21 @@
         },
         {
           "close_vs_pct": null,
+          "close_vs_pct_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 14,
+            "text": "완료 봉 4개 — 지수 이동평균 14봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "last": null,
+          "last_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 14,
+            "text": "완료 봉 4개 — 지수 이동평균 14봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "values": [
             null,
             null,
@@ -199,7 +343,21 @@
         },
         {
           "close_vs_pct": null,
+          "close_vs_pct_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 21,
+            "text": "완료 봉 4개 — 지수 이동평균 21봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "last": null,
+          "last_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 21,
+            "text": "완료 봉 4개 — 지수 이동평균 21봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "values": [
             null,
             null,
@@ -210,7 +368,21 @@
         },
         {
           "close_vs_pct": null,
+          "close_vs_pct_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 55,
+            "text": "완료 봉 4개 — 지수 이동평균 55봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "last": null,
+          "last_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 55,
+            "text": "완료 봉 4개 — 지수 이동평균 55봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "values": [
             null,
             null,
@@ -223,6 +395,10 @@
       "input_basis": {
         "analysis_link": "NOT_LINKED",
         "before_price_basis_cut": null,
+        "before_price_basis_cut_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "가격 기준 단절 앞이라 뺀 봉 없음 — 겹침은 읽은 봉 전체로 계산(price_basis.overlay_from 없음)"
+        },
         "completed_count": 4,
         "completed_sha256": "303d6c98f74ac298f5cc75702600ed795b52e0efb1577b2d0a9951a2b1e96f85",
         "completed_start_ns": "1788307200000000000",
@@ -240,7 +416,21 @@
       "ma": [
         {
           "close_vs_pct": null,
+          "close_vs_pct_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 5,
+            "text": "완료 봉 4개 — 이동평균 5봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "last": null,
+          "last_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 5,
+            "text": "완료 봉 4개 — 이동평균 5봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "values": [
             null,
             null,
@@ -251,7 +441,21 @@
         },
         {
           "close_vs_pct": null,
+          "close_vs_pct_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 20,
+            "text": "완료 봉 4개 — 이동평균 20봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "last": null,
+          "last_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 20,
+            "text": "완료 봉 4개 — 이동평균 20봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "values": [
             null,
             null,
@@ -262,7 +466,21 @@
         },
         {
           "close_vs_pct": null,
+          "close_vs_pct_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 60,
+            "text": "완료 봉 4개 — 이동평균 60봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "last": null,
+          "last_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 60,
+            "text": "완료 봉 4개 — 이동평균 60봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "values": [
             null,
             null,
@@ -273,7 +491,21 @@
         },
         {
           "close_vs_pct": null,
+          "close_vs_pct_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 120,
+            "text": "완료 봉 4개 — 이동평균 120봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "last": null,
+          "last_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 120,
+            "text": "완료 봉 4개 — 이동평균 120봉 창이 아직 차지 않음",
+            "unit": "봉"
+          },
           "values": [
             null,
             null,
@@ -293,8 +525,29 @@
         ],
         "last": {
           "histogram": null,
+          "histogram_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 34,
+            "text": "완료 봉 4개 — MACD 시그널(9) 값은 봉 34개부터",
+            "unit": "봉"
+          },
           "macd": null,
-          "signal_line": null
+          "macd_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 26,
+            "text": "완료 봉 4개 — MACD 선(12·26) 값은 봉 26개부터",
+            "unit": "봉"
+          },
+          "signal_line": null,
+          "signal_line_blank_reason": {
+            "code": "NOT_READY",
+            "have": 4,
+            "need": 34,
+            "text": "완료 봉 4개 — MACD 시그널(9) 값은 봉 34개부터",
+            "unit": "봉"
+          }
         },
         "macd": [
           null,
@@ -324,6 +577,13 @@
       },
       "rsi": {
         "last": null,
+        "last_blank_reason": {
+          "code": "NOT_READY",
+          "have": 4,
+          "need": 15,
+          "text": "완료 봉 4개 — RSI(14) 값은 봉 15개부터",
+          "unit": "봉"
+        },
         "period": 14,
         "values": [
           null,
@@ -343,17 +603,18 @@
         "patterns": "차트 패턴(stock_data::screen::patterns::lines — 일봉 스캔 검출기와 같은 규칙) — 상승·하락·대칭 삼각형, 하락 쐐기, 가격 채널. 최근 완료 일봉 60개 각각을 판정 봉으로 두고 그 봉까지만 넣어 검출기를 돌려, 판정이 성립하고 그 봉 종가가 두 선 안(±0.5%)인 가장 최근 봉을 형성 봉으로 잡음. 선은 형성 봉 기준으로 고정해 연장하고, 이후 봉은 종가로만 판정: 선을 0.5% 넘어 마감한 첫 봉 = 이탈(위·아래), 두 선이 먼저 만나면 = 소멸, 아니면 = 유지. 관측·표시 전용 — 매매 신호·점수·주문 입력 아님",
         "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "rsi": "와일더 RSI(종가, 14봉) — stock_data::indicators::wilder_rsi_series(봉마다 wilder_rsi 와 같은 값), 15봉이 차기 전은 null · 표시 전용(매매 판단 입력 아님)",
-        "setups": "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을 판정 봉으로 두고 레이크와 같은 창(그 봉까지 310봉, 앞 이력 260봉 이상)으로 판정 — 레이크의 유동성 하한·연속성 검사는 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, 진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). 표시 전용 — 매매 신호·점수·주문 입력 아님",
+        "setups": "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을 판정 봉으로 두고 레이크·러너와 같은 창(그 봉까지 최대 310봉, 보정 안 된 가격 단절·20일 넘는 공백 뒤 봉만, 60봉 이상)으로 판정 — 60봉이 안 되면 판정하지 않고 원인(BARS_SHORT_FOR_SETUP·PRICE_BREAK_UNADJUSTED·SESSION_GAP_OVER_20D:봉/필요)을 적음, 더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, 진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). 표시 전용 — 매매 신호·점수·주문 입력 아님",
         "structure": "시장구조 증거(stock_data::structure::market_structure, LuxAlgo 공개 정의를 참고한 독립 구현, CC BY-NC-SA 4.0 개인 사용) — 관측 전용, 매매 판단·순위·손절 입력 아님. 피벗 두 깊이: 스윙 = 존과 같은 확정 지그재그, 내부 = 좌우 5봉 프랙털(5봉 뒤 확정). 확정된 피벗을 그 뒤 봉 종가가 넘으면 돌파 — 추세와 같은 쪽 BOS, 반대쪽 CHoCH(첫 돌파는 BOS). 오더블록 = 돌파를 만든 움직임의 시작점(피벗~돌파 사이 최저 저가/최고 고가)에서 거슬러 올라간 마지막 반대색 봉의 고저, 돌파 봉에 확정, 다시 닿으면 재방문, 먼 쪽 끝을 종가로 관통하면 무효. FVG = 세 봉 갭(1봉 고가 < 3봉 저가 또는 반대, 폭 ≥ 0.1 ATR), 3봉에 확정, 다시 들어오면 접촉·끝까지 꼬리로 메우면 채움·먼 쪽 끝 종가 관통이면 무효. 일봉 차트는 완료된 주봉(다음 주 첫 봉이 나온 뒤)으로도 FVG — 진행 중인 주봉은 쓰지 않음. 동일 고점·저점 = 좌우 3봉 프랙털 연속 두 피벗이 0.1 ATR 안이고 사이에 더 높은(낮은) 봉이 없을 때. 유동성 스윕 = 살아 있는 스윙 고점(저점)을 꼬리로 넘고 종가는 되돌아온 봉. 추세선 돌파 = 직전 봉까지로 맞춘 추세선(지지·저항 존과 같은 추세선 규칙)의 그 봉 위치를 종가가 넘음 — 지난 선을 다시 그리지 않음. 존 근거 = 위 증거가 존 상자 ±0.25 ATR 안이면 별도 목록으로(존 순위·강도는 그대로)",
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
         "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배)",
         "zones": "지지·저항 존(stock_data::structure::zones) — 확정 스윙 저점·고점(스윙 겹침과 같은 규칙)마다 상자 하나: 저점 존 = [저점, 저점+폭], 고점 존 = [고점−폭, 고점], 폭 = 그 봉의 꼬리를 확정 봉 ATR 0.25~0.5배로 묶음(존끼리 겹치지 않게 자름). 피벗은 확정 봉부터 존재(확정 지연), 0.25 ATR 안의 새 피벗은 기존 존에 합류(상자는 그대로). 상태 = 종가 기준: 반대편 마감 = 이탈(BROKEN), 이탈 뒤 떨어졌다가 다시 닿고 이탈 쪽에 마감 = 역할 전환(FLIPPED), 원래 쪽 마감 = 회복(ACTIVE). 강도 = 근거 갈래 수 + 접촉 횟수(최대 5) — 표시용 가중이지 매매 점수가 아님. 일봉은 마지막 봉 기준 전일 고저·이동평균·추세선 레벨을 0.25 ATR 안이면 근거로 붙임. 위·아래 각 3개, 가까운 순"
       },
       "setups": {
-        "blank_reason": "이력 부족 — 판정 봉까지 260봉이 있어야 판정(레이크와 같은 기준), 이 차트 4봉",
+        "blank_reason": "BARS_SHORT_FOR_SETUP:4/60 — 판정 봉마다 가격 기준 단절(보정 안 된 끊김)·20일 넘는 공백 뒤 봉이 60봉 이상이어야 판정(레이크·러너와 같은 기준)",
         "items": null,
+        "last_unjudged": "BARS_SHORT_FOR_SETUP:4/60",
         "lookback": 60,
-        "overlay_rule": "chart-setups.2026-10-12.1",
+        "overlay_rule": "chart-setups.2026-10-13.2",
         "rule_version": "scan-setups.2026-10-13.7"
       },
       "structure": {
@@ -382,7 +643,11 @@
             "id": "fvg0",
             "lo": "271000",
             "state": "OPEN",
-            "touched_at": null
+            "touched_at": null,
+            "touched_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "다시 들어온 적 없음(OPEN) — 확정 뒤 갭 안으로 들어온 봉 없음"
+            }
           },
           {
             "age_bars": 1,
@@ -394,7 +659,11 @@
             "id": "fvg1",
             "lo": "273500",
             "state": "OPEN",
-            "touched_at": null
+            "touched_at": null,
+            "touched_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "다시 들어온 적 없음(OPEN) — 확정 뒤 갭 안으로 들어온 봉 없음"
+            }
           }
         ],
         "higher_tf": "W1",
@@ -429,6 +698,13 @@
         "as_of": "2026-09-02",
         "as_of_close": "276500",
         "atr": null,
+        "atr_blank_reason": {
+          "code": "NOT_READY",
+          "have": 4,
+          "need": 15,
+          "text": "봉 4개 — ATR(14) 값은 봉 15개부터",
+          "unit": "봉"
+        },
         "blank_reason": "확정 스윙이 없어 존 없음",
         "broken": [],
         "counts": {
@@ -449,12 +725,32 @@
     "pending_months": [],
     "price_basis": {
       "as_of": null,
+      "as_of_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "원가 그대로(RAW_NO_ACTION) — 원장을 적용하지 않아 기준 시각이 쓰이지 않음"
+      },
       "blank_reason": null,
       "code": "RAW_NO_ACTION",
       "lookahead_risk": null,
+      "lookahead_risk_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "원가 그대로(RAW_NO_ACTION) — 적용한 수정 계수가 없어 선견 위험 판정 대상 아님"
+      },
       "migrated_volume_unverified": null,
+      "migrated_volume_unverified_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "원가 그대로(RAW_NO_ACTION) — 이관 이력 거래량을 수정하지 않음"
+      },
       "overlay_from": null,
+      "overlay_from_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "원가 그대로(RAW_NO_ACTION) — 겹침 시작점을 단절로 옮기지 않음(저장 봉 전체로 계산)"
+      },
       "policy": null,
+      "policy_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "원가 그대로(RAW_NO_ACTION) — 이 종목에 닿는 기업행위 원장 행이 없어 수정 정책을 쓰지 않음"
+      },
       "rule": "price-policy.2026-10-11.9",
       "text": "원가 그대로 — 이 종목에 닿는 기업행위 원장 행 없음"
     },

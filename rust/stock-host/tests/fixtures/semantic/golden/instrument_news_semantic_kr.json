@@ -42,13 +42,49 @@
               "direction_risk": null,
               "document": {
                 "chars": null,
+                "chars_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "fetched_at_utc": null,
+                "fetched_at_utc_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "fingerprint": null,
+                "fingerprint_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
                 "source": null,
+                "source_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "status": "NO_CREDENTIAL",
                 "truncated": null,
-                "url": null
+                "truncated_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
+                "url": null,
+                "url_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                }
               },
               "document_status": "NOT_REQUESTED",
               "facts": [],
@@ -101,13 +137,49 @@
               "direction_risk": null,
               "document": {
                 "chars": null,
+                "chars_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "fetched_at_utc": null,
+                "fetched_at_utc_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "fingerprint": null,
+                "fingerprint_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
                 "source": null,
+                "source_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "status": "NO_CREDENTIAL",
                 "truncated": null,
-                "url": null
+                "truncated_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
+                "url": null,
+                "url_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                }
               },
               "document_status": "NOT_REQUESTED",
               "facts": [],
@@ -160,13 +232,49 @@
               "direction_risk": null,
               "document": {
                 "chars": null,
+                "chars_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "fetched_at_utc": null,
+                "fetched_at_utc_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "fingerprint": null,
+                "fingerprint_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
                 "source": null,
+                "source_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "status": "NO_CREDENTIAL",
                 "truncated": null,
-                "url": null
+                "truncated_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
+                "url": null,
+                "url_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                }
               },
               "document_status": "NOT_REQUESTED",
               "facts": [],
@@ -227,6 +335,10 @@
                 "stance": "긍정적",
                 "stance_confidence": 0.92,
                 "stance_evidence": null,
+                "stance_evidence_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "어조는 분류기 라벨 — 근거 문장(stance_evidence)은 내지 않음"
+                },
                 "stance_input_basis": "TITLE+AI_SUMMARY",
                 "stance_label": "AI 분류 — 매매 판단 아님",
                 "stance_model": "laya:multilingual",
@@ -237,8 +349,18 @@
               "document": {
                 "chars": 785,
                 "fetched_at_utc": null,
+                "fetched_at_utc_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document.fetched_at_utc",
+                  "quality": "시각 없음",
+                  "text": "원문 CACHED — 캐시 기록에 수집 시각(fetched_at_utc) 없음"
+                },
                 "fingerprint": "bb5ee8a7da83b8de",
                 "reason": null,
+                "reason_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "원문을 읽음(CACHED) — 실패 사유 없음"
+                },
                 "source": "OPENDART_DOCUMENT",
                 "status": "CACHED",
                 "truncated": false,
@@ -258,6 +380,12 @@
                   ],
                   "text": "4,500,000,000",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "disclosure_semantic facts[].unit",
+                    "quality": "단위 없음",
+                    "text": "표 행 이름표가 단위를 밝히지 않은 숫자 — 단위를 짐작하지 않음"
+                  },
                   "value": 4500000000.0
                 },
                 {
@@ -314,6 +442,10 @@
                   ],
                   "text": "삼성디스플레이(주)",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "PARTY 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "삼성디스플레이(주)"
                 },
                 {
@@ -342,6 +474,10 @@
                   ],
                   "text": "2026-06-25",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-06-25"
                 },
                 {
@@ -356,6 +492,10 @@
                   ],
                   "text": "2026-11-30",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-11-30"
                 },
                 {
@@ -398,12 +538,20 @@
                   ],
                   "text": "2026-06-25",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-06-25"
                 },
                 {
                   "fact_id": "X-0c9313bcf6",
                   "kind": "DATE",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:1",
                   "quote": "영우디에스피/단일판매ㆍ공급계약체결(자율공시)/(2026.06.25)단일판매ㆍ공급계약체결(자율공시)",
                   "span": [
@@ -412,6 +560,10 @@
                   ],
                   "text": "2026.06.25",
                   "unit": null,
+                  "unit_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "DATE 사실(날짜·이름·코드·근거) — 단위 없음"
+                  },
                   "value": "2026-06-25"
                 }
               ],
@@ -471,6 +623,10 @@
                 "text": "삼성물산주식회사가 삼성전자주식회사의 주식등의 대량보유상황을 보고한 건으로, 보고서 작성기준일 현재 보유주식수 및 관련 계약 변경 사항을 포함하고 있습니다."
               },
               "status": null,
+              "status_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "회사 분석이 읽은 공시 해석(meaning)을 유지 — 의미 생산자 다이제스트 상태를 덮어쓰지 않음"
+              },
               "what": "주식등의대량보유상황보고서(일반)"
             },
             "market": "KR",
@@ -517,13 +673,49 @@
               "direction_risk": null,
               "document": {
                 "chars": null,
+                "chars_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "fetched_at_utc": null,
+                "fetched_at_utc_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "fingerprint": null,
+                "fingerprint_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "reason": "DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)",
                 "source": null,
+                "source_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
                 "status": "NO_CREDENTIAL",
                 "truncated": null,
-                "url": null
+                "truncated_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                },
+                "url": null,
+                "url_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "disclosure_semantic document",
+                  "quality": "NO_CREDENTIAL",
+                  "text": "원문을 읽지 않음(NO_CREDENTIAL) — DART 자격 없음 — 캐시된 원문만 읽음(원문 미수집)"
+                }
               },
               "document_status": "NOT_REQUESTED",
               "facts": [],
@@ -583,6 +775,12 @@
               "rule_version": "news_importance.v1"
             },
             "interpretation": null,
+            "interpretation_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "news_semantic body",
+              "quality": "REFUSED",
+              "text": "기사 본문 미수집 — 허용 목록 밖 발행처(www.cstimes.com)"
+            },
             "market": "KR",
             "provider_text": null,
             "reaction": null,
@@ -625,6 +823,12 @@
               "rule_version": "news_importance.v1"
             },
             "interpretation": null,
+            "interpretation_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "news_semantic body",
+              "quality": "REFUSED",
+              "text": "기사 본문 미수집 — 허용 목록 밖 발행처(www.thebell.co.kr)"
+            },
             "market": "KR",
             "provider_text": null,
             "reaction": null,
@@ -679,6 +883,10 @@
                 "stance": "판단 보류",
                 "stance_confidence": 0.55,
                 "stance_evidence": null,
+                "stance_evidence_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "어조는 분류기 라벨 — 근거 문장(stance_evidence)은 내지 않음"
+                },
                 "stance_input_basis": "TITLE+AI_SUMMARY",
                 "stance_label": "AI 분류 — 매매 판단 아님",
                 "stance_model": "laya:multilingual",
@@ -694,6 +902,10 @@
                 "fingerprint": "58f8025365445d9f",
                 "host": "www.yna.co.kr",
                 "reason": null,
+                "reason_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "원문을 읽음(COLLECTED) — 실패 사유 없음"
+                },
                 "status": "COLLECTED"
               },
               "document_status": "COLLECTED",
@@ -702,6 +914,10 @@
                   "fact_id": "X-ab8e0db0ba",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:1",
                   "quote": "코스피 지수가 23일 외국인 순매수에 힘입어 2,650선을 회복했다. 이날 코스피는 전 거래일 대비 1.2% 오른 2,653.40에 장을 마쳤다.",
                   "span": [
@@ -716,6 +932,10 @@
                   "fact_id": "X-ff9ddf7b49",
                   "kind": "AMOUNT",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:2",
                   "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했…",
                   "span": [
@@ -730,6 +950,10 @@
                   "fact_id": "X-68986a054d",
                   "kind": "AMOUNT",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:2",
                   "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다.",
                   "span": [
@@ -744,6 +968,10 @@
                   "fact_id": "X-8558ed40e2",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:2",
                   "quote": "외국인은 유가증권시장에서 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다.",
                   "span": [
@@ -758,6 +986,10 @@
                   "fact_id": "X-4d6f40764e",
                   "kind": "RATIO",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:2",
                   "quote": "… 4,500억원을 순매수했고, 기관은 1,200억원을 순매도했다. 삼성전자는 2.1% 올랐고 SK하이닉스는 3.4% 상승했다.",
                   "span": [
@@ -772,6 +1004,10 @@
                   "fact_id": "X-f8811082cc",
                   "kind": "AMOUNT",
                   "label": null,
+                  "label_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "문장에서 뽑은 사실 — 표 행 이름표 없음"
+                  },
                   "locator": "block:3",
                   "quote": "…준의 금리 동결 기대와 반도체 업황 개선 전망이 투자심리를 지지한 것으로 보고 있다. 다만 원·달러 환율이 1,350원대에서 등락하며 변동성은 여전하다는 지적이 나온다.",
                   "span": [
@@ -832,12 +1068,22 @@
             "importance": "INFO",
             "importance_rule": {
               "basis": {
-                "producer_topic": null
+                "producer_topic": null,
+                "producer_topic_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "뉴스 피드가 이 기사에 주제(topic)를 싣지 않음 — 주제 규칙 대상 아님"
+                }
               },
               "rule": "DEFAULT",
               "rule_version": "news_importance.v1"
             },
             "interpretation": null,
+            "interpretation_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "news_semantic body",
+              "quality": "TOO_SHORT",
+              "text": "기사 본문 미수집 — 추출한 본문이 0자 — 유료·스크립트 화면으로 보고 해석하지 않음"
+            },
             "market": "KR",
             "provider_text": null,
             "reaction": null,

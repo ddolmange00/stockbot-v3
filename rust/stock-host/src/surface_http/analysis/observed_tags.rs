@@ -39,10 +39,12 @@ use stock_strategy::candidate_tags::{
 };
 
 use super::Instrument;
+use super::overview::{reason_each, reason_row, unexplained};
 use crate::composition::runner_inputs::{
     FEATURE_ADMISSION_DELAY_NS, LakeInputs, SCREEN_TAGS, SETUP_SET,
 };
 use crate::legacy_import::SourceStatus;
+use crate::surface_http::blank;
 use crate::surface_http::discover::CORE_LAKE;
 use crate::surface_http::envelope::SourceFile;
 
@@ -167,8 +169,42 @@ struct Read {
     unknown: Option<String>,
 }
 
-/// The tag-edge part of one present tag (module doc, "Edge").
+/// The tag-edge part of one present tag (module doc, "Edge"), with why each blank is blank.
 fn edge_of(tag: &str, run: &Result<Option<&StoredRun>, String>) -> Value {
+    let mut edge = edge_cells(tag, run);
+    reason_row(&mut edge, edge_reason);
+    edge
+}
+
+/// Why a tag-edge cell is blank: a measured row has no reason; a tag outside the candidate-tag
+/// registry has no FDR family; a row without a sample (or a p) leaves its statistics empty for
+/// the reason it states; a stored row's own empty cell is the measurement's.
+fn edge_reason(row: &Map<String, Value>, key: &str) -> Value {
+    let status = row
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let why = row.get("reason").and_then(Value::as_str);
+    match (key, why) {
+        ("reason", _) => {
+            blank::not_applicable(format!("측정 결과 있음({status}) — 미측정 사유 없음"))
+        }
+        ("fdr_family", _) if status == "NOT_MEASURED" => {
+            blank::not_applicable("후보 태그 목록 밖 태그 — FDR 묶음 없음")
+        }
+        (_, Some(why)) => {
+            blank::unjudgeable(format!("{status} — {why}"), "tag edge 측정 행", "표본 없음")
+        }
+        _ => blank::unjudgeable(
+            "tag edge 측정 행에 이 값 없음",
+            "tag edge 측정 행",
+            "값 없음",
+        ),
+    }
+}
+
+/// [`edge_of`] before its reasons.
+fn edge_cells(tag: &str, run: &Result<Option<&StoredRun>, String>) -> Value {
     let family = family_of(tag);
     let base = |status: &str, reason: Option<String>| {
         json!({
@@ -345,7 +381,7 @@ pub fn read(
                 "edge": edge_of(tag, &edge_run),
             }));
         }
-        let undecided: Vec<Value> = if read.unknown.is_some() {
+        let mut undecided = Value::Array(if read.unknown.is_some() {
             Vec::new()
         } else {
             read.tags
@@ -353,16 +389,29 @@ pub fn read(
                 .iter()
                 .map(|tag| json!({ "code": tag, "reason": read.why.get(tag) }))
                 .collect()
-        };
-        sources.push(json!({
+        });
+        reason_each(&mut undecided, |_, key| match key {
+            "reason" => blank::unjudgeable(
+                "러너 판독이 이 태그를 미판정으로 두면서 사유를 남기지 않음",
+                "러너 화면 입력 판독",
+                "사유 없음",
+            ),
+            _ => unexplained("관측 태그 미판정", key),
+        });
+        let mut source = json!({
             "id": read.source.id(),
             "status": if read.unknown.is_some() { "UNKNOWN" } else { "READ" },
             "reason": read.unknown,
             "present": read.tags.present.len(),
             "undecided": undecided,
-        }));
+        });
+        blank::reason_nulls(&mut source, |key| match key {
+            "reason" => blank::not_applicable("원천을 읽음(READ) — 원천 전체 미판정 사유 없음"),
+            _ => unexplained("관측 태그 원천", key),
+        });
+        sources.push(source);
     }
-    let head = match &edge_run {
+    let mut head = match &edge_run {
         Ok(Some(run)) => {
             let h = &run.head;
             json!({
@@ -382,6 +431,14 @@ pub fn read(
         }
         Err(why) => json!({ "status": "NOT_READY", "reason": why }),
     };
+    blank::reason_nulls(&mut head, |key| match key {
+        "reason" => blank::not_applicable("이 시장의 tag edge 커밋됨(READY) — 미준비 사유 없음"),
+        _ => blank::unjudgeable(
+            "tag edge 머리에 이 칸 없음",
+            "tag edge 커밋 머리",
+            "칸 없음",
+        ),
+    });
     let mut block = Map::new();
     block.insert("rule".into(), json!(OBSERVED_TAGS_RULE));
     block.insert("tags_rule".into(), json!(CANDIDATE_TAGS_RULE));
@@ -405,7 +462,14 @@ pub fn read(
     } else {
         SourceStatus::Ok
     };
-    (Value::Object(block), file(path, status, problem))
+    let mut block = Value::Object(block);
+    blank::reason_nulls(&mut block, |key| match key {
+        "refresh_problem" => {
+            blank::not_applicable("마지막 lake 새로 읽기에 문제 없음 — 문제 칸 비움")
+        }
+        _ => unexplained("관측 태그", key),
+    });
+    (block, file(path, status, problem))
 }
 
 #[cfg(test)]

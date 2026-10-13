@@ -6,22 +6,40 @@
       "pit_cutoff": "2026-09-22T23:17:48.285539Z",
       "revision": "company_analysis:stock_analyze_once.v1",
       "schema_version": "company_analysis.v1",
-      "stage1": null
+      "stage1": null,
+      "stage1_blank_reason": {
+        "code": "NOT_READY",
+        "text": "1단 전 종목 분석(analysis_universe)이 이 시장에 아직 없음 — 저장된 심층 분석만"
+      }
     },
     "blank_reason": null,
     "body": {
       "business_summary": {
         "blank_reason": null,
         "source_url": null,
+        "source_url_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "분석 정본 business_facts.source_url",
+          "quality": "값 없음",
+          "text": "사업 개요 발췌 행에 원문 주소(source_url) 없음 — 원문 접수번호 20260310002820"
+        },
         "text": "당사는 본사를 거점으로 한국과 DX 부문 산하 해외 9개 지역총괄 및 DS 부문 산하 해외 5개 지역총괄의 생산ㆍ판매법인, SDC 및 Harman 산하 종속기업 등 308개의 종속기업으로 구성된 글로벌 전자 기업입니다."
       },
       "consensus": {
         "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "근거 구획이 지원 안 함(UNSUPPORTED) — 생산자가 기준 시각을 적지 않음"
+        },
         "authority": "CONTEXT_ONLY",
         "blank_reason": "consensus provider not configured",
         "evidence_section": "consensus",
         "health": "UNSUPPORTED",
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 없는 축 — 생산자 사유는 이 블록의 blank_reason 칸"
+        },
         "value": null
       },
       "derived": {
@@ -62,6 +80,7 @@
             "sector_rank": 1
           },
           "preferred_spread": null,
+          "preferred_spread_blank_reason": "파생 지표 생산자 사유 — 우선주 괴리: 후보 pin 재분석 경로는 KIS 시세를 호출하지 않음",
           "source_revision": "derived_34f29d486142098c555ed4f2"
         }
       },
@@ -142,6 +161,12 @@
                   "intraday_trade_value_or_volume"
                 ],
                 "score": null,
+                "score_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 입력",
+                  "quality": "근거 없음",
+                  "text": "축 근거 없음 — 빠진 입력 intraday_trade_value_or_volume"
+                },
                 "weight": 0.3
               },
               "price_integrity": {
@@ -154,6 +179,12 @@
                   "fresh_session_aware_price"
                 ],
                 "score": null,
+                "score_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 입력",
+                  "quality": "근거 없음",
+                  "text": "축 근거 없음 — 빠진 입력 fresh_session_aware_price"
+                },
                 "weight": 0.25
               },
               "timing": {
@@ -162,6 +193,12 @@
                   "technicals_and_fresh_price"
                 ],
                 "score": null,
+                "score_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 입력",
+                  "quality": "근거 없음",
+                  "text": "축 근거 없음 — 빠진 입력 technicals_and_fresh_price"
+                },
                 "weight": 0.25
               }
             },
@@ -173,6 +210,12 @@
               "INTRADAY_TIMING_EVIDENCE_REQUIRED"
             ],
             "grade": null,
+            "grade_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "지평 자격 조건",
+              "quality": "미충족",
+              "text": "자격 조건 미충족(FRESH_SESSION_PRICE_REQUIRED·INTRADAY_LIQUIDITY_EVIDENCE_REQUIRED·INTRADAY_TIMING_EVIDENCE_REQUIRED) — 점수·등급 없음"
+            },
             "hard_gates": [],
             "horizon": "INTRADAY",
             "minimum_coverage": 0.75,
@@ -182,6 +225,12 @@
               "technicals_and_fresh_price"
             ],
             "score": null,
+            "score_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "지평 자격 조건",
+              "quality": "미충족",
+              "text": "자격 조건 미충족(FRESH_SESSION_PRICE_REQUIRED·INTRADAY_LIQUIDITY_EVIDENCE_REQUIRED·INTRADAY_TIMING_EVIDENCE_REQUIRED) — 점수·등급 없음"
+            },
             "status": "INSUFFICIENT_DATA",
             "warnings": [
               "decision_price_vs_regular_reference_pct=0.00",
@@ -290,6 +339,12 @@
                   "technicals"
                 ],
                 "score": null,
+                "score_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 입력",
+                  "quality": "근거 없음",
+                  "text": "축 근거 없음 — 빠진 입력 technicals"
+                },
                 "weight": 0.2
               },
               "participation_and_relative_strength": {
@@ -298,6 +353,12 @@
                   "investor_flow_or_sector_relative_strength"
                 ],
                 "score": null,
+                "score_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 입력",
+                  "quality": "근거 없음",
+                  "text": "축 근거 없음 — 빠진 입력 investor_flow_or_sector_relative_strength"
+                },
                 "weight": 0.2
               },
               "trend_structure": {
@@ -306,6 +367,12 @@
                   "technicals"
                 ],
                 "score": null,
+                "score_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 입력",
+                  "quality": "근거 없음",
+                  "text": "축 근거 없음 — 빠진 입력 technicals"
+                },
                 "weight": 0.3
               }
             },
@@ -313,6 +380,12 @@
             "coverage": 0.3,
             "eligibility_gates": [],
             "grade": null,
+            "grade_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "지평 점수 축 근거",
+              "quality": "충족률 부족",
+              "text": "근거 충족률 0.3 < 최소 0.6 — 점수·등급 없음"
+            },
             "hard_gates": [],
             "horizon": "SWING",
             "minimum_coverage": 0.6,
@@ -321,6 +394,12 @@
               "investor_flow_or_sector_relative_strength"
             ],
             "score": null,
+            "score_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "지평 점수 축 근거",
+              "quality": "충족률 부족",
+              "text": "근거 충족률 0.3 < 최소 0.6 — 점수·등급 없음"
+            },
             "status": "INSUFFICIENT_DATA",
             "warnings": [
               "HIGH:dilution:F-000625-f8ceb529ac"
@@ -336,6 +415,10 @@
           {
             "foreign_qty": 35000.0,
             "institution_qty": null,
+            "institution_qty_blank_reason": {
+              "code": "NOT_READY",
+              "text": "KIS 가집계 행에 기관 추정 수량 없음 — 기관 입력(10:00·11:20·13:20·14:30) 전이거나 입력 안 됨"
+            },
             "slot": "1",
             "sum_qty": 35000.0
           },
@@ -351,6 +434,7 @@
       },
       "investor_latest": {
         "complete_through": "2026-09-02",
+        "complete_through_blank_reason": null,
         "date": "2026-09-02",
         "decomposed": true,
         "foreign_net_qty": 210000,
@@ -371,15 +455,31 @@
         "source": "investor_flows",
         "through_session": "2026-09-02",
         "value_unit": "KRW",
-        "value_unit_note": null
+        "value_unit_note": null,
+        "value_unit_note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "금액은 원(KRW) 그대로 — 단위 주석 없음"
+        }
       },
       "latest_disclosures": [
         {
           "ai_note": null,
+          "ai_note_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "at": null,
+          "at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+          },
           "blank_reason": "접수 시각 없음(DART 접수일만)",
           "classification": {
             "category_label": null,
+            "category_label_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+            },
             "form_label": "CAPITAL",
             "risk_level": "INFO"
           },
@@ -387,6 +487,10 @@
           "filed_date": "2026-08-21",
           "id": "DISC:KR:20260821000616",
           "importance": null,
+          "importance_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 공시마다 선언"
+          },
           "interpretation": {
             "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
             "direction_risk": null,
@@ -398,8 +502,20 @@
           },
           "market": "KR",
           "provider_text": null,
+          "provider_text_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "reaction": null,
+          "reaction_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "seen_at": null,
+          "seen_at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "source": {
             "name": "DART",
             "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260821000616"
@@ -416,10 +532,22 @@
         },
         {
           "ai_note": null,
+          "ai_note_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "at": null,
+          "at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+          },
           "blank_reason": "접수 시각 없음(DART 접수일만)",
           "classification": {
             "category_label": null,
+            "category_label_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+            },
             "form_label": "EARNINGS",
             "risk_level": "INFO"
           },
@@ -427,6 +555,10 @@
           "filed_date": "2026-07-30",
           "id": "DISC:KR:20260730800103",
           "importance": null,
+          "importance_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 공시마다 선언"
+          },
           "interpretation": {
             "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
             "direction_risk": null,
@@ -438,8 +570,20 @@
           },
           "market": "KR",
           "provider_text": null,
+          "provider_text_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "reaction": null,
+          "reaction_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "seen_at": null,
+          "seen_at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "source": {
             "name": "DART",
             "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260730800103"
@@ -456,10 +600,22 @@
         },
         {
           "ai_note": null,
+          "ai_note_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "at": null,
+          "at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+          },
           "blank_reason": "접수 시각 없음(DART 접수일만)",
           "classification": {
             "category_label": null,
+            "category_label_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+            },
             "form_label": "EARNINGS",
             "risk_level": "INFO"
           },
@@ -467,6 +623,10 @@
           "filed_date": "2026-07-30",
           "id": "DISC:KR:20260730800077",
           "importance": null,
+          "importance_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 공시마다 선언"
+          },
           "interpretation": {
             "blank_reason": "원문 추출 사실 없음 · 원문 AI 요약 없음 · 방향·리스크 판단 없음 — 생산자 미제공",
             "direction_risk": null,
@@ -478,8 +638,20 @@
           },
           "market": "KR",
           "provider_text": null,
+          "provider_text_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "reaction": null,
+          "reaction_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "seen_at": null,
+          "seen_at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "source": {
             "name": "DART",
             "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260730800077"
@@ -496,10 +668,22 @@
         },
         {
           "ai_note": null,
+          "ai_note_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "at": null,
+          "at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "DART 공시는 접수일만 — 접수 시각 없음(접수일은 filed_date 칸)"
+          },
           "blank_reason": "접수 시각 없음(DART 접수일만)",
           "classification": {
             "category_label": null,
+            "category_label_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "분석 정본 공시 행에는 분류 라벨이 없음 — 서식(form_label)·위험 등급(risk_level)만"
+            },
             "form_label": "OWNERSHIP",
             "risk_level": "CAUTION"
           },
@@ -507,6 +691,10 @@
           "filed_date": "2026-07-24",
           "id": "DISC:KR:20260724000625",
           "importance": null,
+          "importance_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "의미 오버레이 없이 읽은 응답 — 중요도는 의미 생산자(semantic)가 공시마다 선언"
+          },
           "interpretation": {
             "blank_reason": "방향·리스크 판단 없음 — 생산자 미제공",
             "direction_risk": null,
@@ -571,8 +759,20 @@
           },
           "market": "KR",
           "provider_text": null,
+          "provider_text_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "reaction": null,
+          "reaction_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "seen_at": null,
+          "seen_at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
+          },
           "source": {
             "name": "DART",
             "url": "https://dart.fss.or.kr/dsaf001/main.do?rcpNo=20260724000625"
@@ -598,39 +798,140 @@
             "direction": "LOWER_IS_FAVORABLE",
             "metric": "per",
             "period": null,
+            "period_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "가격·밸류에이션 시점 지표 — 회계 기간 없음(기준은 as_of)"
+            },
             "sector": {
               "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
               "group": "전기·전자",
               "group_basis": "SECTOR",
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "min_sample": 8,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "sample": 1,
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              }
             },
             "self_history": {
               "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장",
               "group": null,
               "group_basis": null,
+              "group_basis_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
+              "group_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "min_sample": 3,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "sample": null,
+              "sample_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              }
             },
             "status": "READY",
             "unit": "x",
@@ -642,43 +943,149 @@
             "direction": "LOWER_IS_FAVORABLE",
             "metric": "pbr",
             "period": null,
+            "period_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "가격·밸류에이션 시점 지표 — 회계 기간 없음(기준은 as_of)"
+            },
             "sector": {
               "blank_reason": "분석 정본 밸류에이션에 PBR 값 없음",
               "group": "전기·전자",
               "group_basis": "SECTOR",
               "median": null,
+              "median_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본 밸류에이션에 PBR 값 없음"
+              },
               "min_sample": 8,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본 밸류에이션에 PBR 값 없음"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본 밸류에이션에 PBR 값 없음"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본 밸류에이션에 PBR 값 없음"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본 밸류에이션에 PBR 값 없음"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본 밸류에이션에 PBR 값 없음"
+              },
               "sample": null,
+              "sample_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본 밸류에이션에 PBR 값 없음"
+              },
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본 밸류에이션에 PBR 값 없음"
+              }
             },
             "self_history": {
               "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장",
               "group": null,
               "group_basis": null,
+              "group_basis_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
+              "group_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "min_sample": 3,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "sample": null,
+              "sample_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              }
             },
             "status": "NOT_READY",
             "unit": "x",
-            "value": null
+            "value": null,
+            "value_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "분석 정본 지표 관측",
+              "quality": "값 없음",
+              "text": "분석 정본 밸류에이션에 PBR 값 없음"
+            }
           },
           {
             "as_of": "2026-09-22T23:17:48.285539Z",
@@ -691,26 +1098,95 @@
               "group": "전기·전자",
               "group_basis": "SECTOR",
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "min_sample": 8,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "sample": 1,
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              }
             },
             "self_history": {
               "blank_reason": null,
               "group": null,
               "group_basis": null,
+              "group_basis_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
+              "group_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "min_sample": 3,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "percentile": 100.0,
               "periods": [
                 "2023FY",
@@ -719,6 +1195,10 @@
               ],
               "position": "HIGH",
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "sample": 3,
               "status": "READY",
               "values": [
@@ -743,26 +1223,95 @@
               "group": "전기·전자",
               "group_basis": "SECTOR",
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "min_sample": 8,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "sample": 1,
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              }
             },
             "self_history": {
               "blank_reason": null,
               "group": null,
               "group_basis": null,
+              "group_basis_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
+              "group_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "min_sample": 3,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "percentile": 100.0,
               "periods": [
                 "2023FY",
@@ -771,6 +1320,10 @@
               ],
               "position": "HIGH",
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "sample": 3,
               "status": "READY",
               "values": [
@@ -795,26 +1348,95 @@
               "group": "전기·전자",
               "group_basis": "SECTOR",
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "min_sample": 8,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "sample": 1,
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              }
             },
             "self_history": {
               "blank_reason": null,
               "group": null,
               "group_basis": null,
+              "group_basis_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
+              "group_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "min_sample": 3,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "percentile": 100.0,
               "periods": [
                 "2023FY",
@@ -823,6 +1445,10 @@
               ],
               "position": "HIGH",
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "sample": 3,
               "status": "READY",
               "values": [
@@ -847,26 +1473,95 @@
               "group": "전기·전자",
               "group_basis": "SECTOR",
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "min_sample": 8,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "sample": 1,
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              }
             },
             "self_history": {
               "blank_reason": null,
               "group": null,
               "group_basis": null,
+              "group_basis_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
+              "group_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "min_sample": 3,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "percentile": 50.0,
               "periods": [
                 "2023FY",
@@ -875,6 +1570,10 @@
               ],
               "position": "MIDDLE",
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "sample": 3,
               "status": "READY",
               "values": [
@@ -899,26 +1598,95 @@
               "group": "전기·전자",
               "group_basis": "SECTOR",
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "min_sample": 8,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "sample": 1,
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              }
             },
             "self_history": {
               "blank_reason": null,
               "group": null,
               "group_basis": null,
+              "group_basis_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
+              "group_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "min_sample": 3,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "percentile": 100.0,
               "periods": [
                 "2023FY",
@@ -927,6 +1695,10 @@
               ],
               "position": "HIGH",
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "sample": 3,
               "status": "READY",
               "values": [
@@ -951,26 +1723,95 @@
               "group": "전기·전자",
               "group_basis": "SECTOR",
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "min_sample": 8,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "sample": 1,
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              }
             },
             "self_history": {
               "blank_reason": null,
               "group": null,
               "group_basis": null,
+              "group_basis_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
+              "group_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "min_sample": 3,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "percentile": 0.0,
               "periods": [
                 "2023FY",
@@ -979,6 +1820,10 @@
               ],
               "position": "LOW",
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "sample": 3,
               "status": "READY",
               "values": [
@@ -1003,26 +1848,95 @@
               "group": "전기·전자",
               "group_basis": "SECTOR",
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "min_sample": 8,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "sample": 1,
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              }
             },
             "self_history": {
               "blank_reason": null,
               "group": null,
               "group_basis": null,
+              "group_basis_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
+              "group_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "min_sample": 3,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "percentile": 100.0,
               "periods": [
                 "2023FY",
@@ -1031,6 +1945,10 @@
               ],
               "position": "HIGH",
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "sample": 3,
               "status": "READY",
               "values": [
@@ -1055,34 +1973,131 @@
               "group": "전기·전자",
               "group_basis": "SECTOR",
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "min_sample": 8,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "sample": 1,
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              }
             },
             "self_history": {
               "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장",
               "group": null,
               "group_basis": null,
+              "group_basis_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
+              "group_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "min_sample": 3,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "sample": null,
+              "sample_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              }
             },
             "status": "READY",
             "unit": "score",
@@ -1094,39 +2109,140 @@
             "direction": "NONE",
             "metric": "drawdown_from_close_pct",
             "period": null,
+            "period_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "가격·밸류에이션 시점 지표 — 회계 기간 없음(기준은 as_of)"
+            },
             "sector": {
               "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
               "group": "전기·전자",
               "group_basis": "SECTOR",
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "min_sample": 8,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "sample": 1,
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              }
             },
             "self_history": {
               "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장",
               "group": null,
               "group_basis": null,
+              "group_basis_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
+              "group_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "min_sample": 3,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "sample": null,
+              "sample_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              }
             },
             "status": "READY",
             "unit": "pct",
@@ -1138,39 +2254,140 @@
             "direction": "NONE",
             "metric": "market_cap",
             "period": null,
+            "period_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "가격·밸류에이션 시점 지표 — 회계 기간 없음(기준은 as_of)"
+            },
             "sector": {
               "blank_reason": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
               "group": "전기·전자",
               "group_basis": "SECTOR",
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "min_sample": 8,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              },
               "sample": 1,
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "NOT_READY",
+                "have": 1,
+                "need": 8,
+                "text": "같은 섹터에 값 있는 종목 1개 — 최소 8개",
+                "unit": "종목"
+              }
             },
             "self_history": {
               "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장",
               "group": null,
               "group_basis": null,
+              "group_basis_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
+              "group_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "min_sample": 3,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "sample": null,
+              "sample_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              }
             },
             "status": "READY",
             "unit": "KRW",
@@ -1178,47 +2395,159 @@
           },
           {
             "as_of": null,
+            "as_of_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "분석 정본 지표 관측",
+              "quality": "값 없음",
+              "text": "분석 정본에 기술지표 없음"
+            },
             "blank_reason": "분석 정본에 기술지표 없음",
             "direction": "NONE",
             "metric": "realized_vol_annual_pct",
             "period": null,
+            "period_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "가격·밸류에이션 시점 지표 — 회계 기간 없음(기준은 as_of)"
+            },
             "sector": {
               "blank_reason": "분석 정본에 기술지표 없음",
               "group": "전기·전자",
               "group_basis": "SECTOR",
               "median": null,
+              "median_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본에 기술지표 없음"
+              },
               "min_sample": 8,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본에 기술지표 없음"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본에 기술지표 없음"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본에 기술지표 없음"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본에 기술지표 없음"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본에 기술지표 없음"
+              },
               "sample": null,
+              "sample_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본에 기술지표 없음"
+              },
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "분석 정본에 기술지표 없음"
+              }
             },
             "self_history": {
               "blank_reason": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장",
               "group": null,
               "group_basis": null,
+              "group_basis_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
+              "group_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "median": null,
+              "median_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "min_sample": 3,
               "peer_as_of_max": null,
+              "peer_as_of_max_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "peer_as_of_min": null,
+              "peer_as_of_min_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "percentile": null,
+              "percentile_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "periods": [],
               "position": null,
+              "position_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "rank_high": null,
+              "rank_high_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "자기 연간 이력 비교 — 동료 비교 칸(묶음·순위·중앙값·동료 시각) 아님"
+              },
               "sample": null,
+              "sample_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              },
               "status": "NOT_READY",
               "values": [],
-              "verdict": null
+              "verdict": null,
+              "verdict_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "지표 비교 입력",
+                "quality": "미충족",
+                "text": "과거 시계열 없음 — 분석 정본은 최신 한 값만 저장"
+              }
             },
             "status": "NOT_READY",
             "unit": "pct",
-            "value": null
+            "value": null,
+            "value_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "분석 정본 지표 관측",
+              "quality": "값 없음",
+              "text": "분석 정본에 기술지표 없음"
+            }
           }
         ],
         "rule_version": "metric-eval.2026-09-27.1",
@@ -1298,27 +2627,111 @@
         "evidence_section": "price_bars",
         "health": "STALE",
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
+        },
         "value": {
           "bar_revision": "bars_5a04d109dcd099adf40ac184",
           "expected_session": null,
+          "expected_session_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 생산자가 시세 스냅샷에 싣지 않는 칸 — 외국인·기관 순매수는 일별 수급(investor_latest · investor_flow), 세션 시세 출처는 미장 전용, 시세 시점은 price_as_of"
+          },
           "face_value": null,
+          "face_value_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          },
           "foreign_net_buy_krw": null,
+          "foreign_net_buy_krw_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 생산자가 시세 스냅샷에 싣지 않는 칸 — 외국인·기관 순매수는 일별 수급(investor_latest · investor_flow), 세션 시세 출처는 미장 전용, 시세 시점은 price_as_of"
+          },
           "institution_net_buy_krw": null,
+          "institution_net_buy_krw_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 생산자가 시세 스냅샷에 싣지 않는 칸 — 외국인·기관 순매수는 일별 수급(investor_latest · investor_flow), 세션 시세 출처는 미장 전용, 시세 시점은 price_as_of"
+          },
           "intraday_bar_revision": null,
+          "intraday_bar_revision_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          },
           "intraday_bar_revisions": {},
           "intraday_interval": null,
+          "intraday_interval_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          },
           "listed_shares": null,
+          "listed_shares_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          },
           "paid_in_capital_raw": null,
+          "paid_in_capital_raw_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          },
           "price": 276500.0,
           "price_as_of": "2026-09-22T22:00:42.926563Z",
           "price_currency": null,
+          "price_currency_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          },
           "price_session": null,
+          "price_session_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 생산자가 시세 스냅샷에 싣지 않는 칸 — 외국인·기관 순매수는 일별 수급(investor_latest · investor_flow), 세션 시세 출처는 미장 전용, 시세 시점은 price_as_of"
+          },
           "price_source": null,
+          "price_source_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 생산자가 시세 스냅샷에 싣지 않는 칸 — 외국인·기관 순매수는 일별 수급(investor_latest · investor_flow), 세션 시세 출처는 미장 전용, 시세 시점은 price_as_of"
+          },
           "price_status": null,
+          "price_status_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 생산자가 시세 스냅샷에 싣지 않는 칸 — 외국인·기관 순매수는 일별 수급(investor_latest · investor_flow), 세션 시세 출처는 미장 전용, 시세 시점은 price_as_of"
+          },
           "provider_asof": null,
+          "provider_asof_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 생산자가 시세 스냅샷에 싣지 않는 칸 — 외국인·기관 순매수는 일별 수급(investor_latest · investor_flow), 세션 시세 출처는 미장 전용, 시세 시점은 price_as_of"
+          },
           "reference_pbr": null,
+          "reference_pbr_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          },
           "regular_close": null,
-          "shares_basis": null
+          "regular_close_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "국장 생산자가 시세 스냅샷에 싣지 않는 칸 — 외국인·기관 순매수는 일별 수급(investor_latest · investor_flow), 세션 시세 출처는 미장 전용, 시세 시점은 price_as_of"
+          },
+          "shares_basis": null,
+          "shares_basis_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          }
         }
       },
       "technicals": {
@@ -1327,14 +2740,34 @@
         "evidence_section": "price_bars",
         "health": "STALE",
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 없는 축 — 생산자 사유는 이 블록의 blank_reason 칸"
+        },
         "value": null
       },
       "upcoming_earnings": {
         "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "분석 정본 evidence.sections",
+          "quality": "구획 없음",
+          "text": "분석 정본에 이 블록의 근거 구획 없음 — 상태·기준 시각을 적지 않음"
+        },
         "blank_reason": "분석 정본에 값 없음 — 이 축의 근거 구획도 없음",
         "evidence_section": "earnings_event",
         "health": null,
+        "health_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "분석 정본 evidence.sections",
+          "quality": "구획 없음",
+          "text": "분석 정본에 이 블록의 근거 구획 없음 — 상태·기준 시각을 적지 않음"
+        },
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 없는 축 — 생산자 사유는 이 블록의 blank_reason 칸"
+        },
         "value": null
       },
       "valuation": {
@@ -1343,24 +2776,78 @@
         "evidence_section": "fundamentals",
         "health": "LIVE",
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
+        },
         "value": {
           "as_of": "2026-09-22T22:00:42.926563Z",
           "bps": null,
+          "bps_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          },
           "bps_source": null,
+          "bps_source_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "값이 없는 지표 — 출처 라벨도 없음"
+          },
           "eps": 6605.0,
           "fundamentals_revision": "dart:20260310002820:11011:CONSOLIDATED",
           "interest_coverage": 92.8215166159283,
           "kis_reference_pbr": null,
+          "kis_reference_pbr_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          },
           "net_debt": -101759768000000.0,
           "pbr": null,
+          "pbr_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          },
           "pbr_reference_deviation_pct": null,
+          "pbr_reference_deviation_pct_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          },
           "pbr_reference_mismatch": null,
+          "pbr_reference_mismatch_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          },
           "pbr_source": null,
+          "pbr_source_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "값이 없는 지표 — 출처 라벨도 없음"
+          },
           "per": 41.86222558667676,
           "price": 276500.0,
           "price_revision": "bars_5a04d109dcd099adf40ac184",
           "shares_basis": null,
-          "shares_outstanding": null
+          "shares_basis_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          },
+          "shares_outstanding": null,
+          "shares_outstanding_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "KIS 시세(현재가·분봉)",
+            "quality": "호출 안 함",
+            "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
+          }
         }
       },
       "week52": {
@@ -1380,10 +2867,26 @@
       "fiscal_month": 12,
       "homepage_url": "https://www.samsung.com/sec",
       "industry": null,
+      "industry_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "국장 업종명 원천",
+        "quality": "생산자에 원천 없음",
+        "text": "국장 생산자는 업종명을 싣지 않음(빠진 능력 industry) — 섹터(KIS 업종 분류)와 DART 업종코드(industry_code)만"
+      },
       "industry_code": "264",
       "ir_url": null,
+      "ir_url_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "OpenDART 기업개황",
+        "quality": "값 없음",
+        "text": "DART 기업개황에 이 칸 값 없음"
+      },
       "market_cap_krw": 1616496000000000.0,
       "market_cap_usd": null,
+      "market_cap_usd_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "국장 시가총액은 원화 칸(market_cap_krw)"
+      },
       "name": "삼성전자",
       "sector": "전기·전자"
     },

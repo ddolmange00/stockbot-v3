@@ -1523,6 +1523,348 @@ fn an_s11_deployment_without_ranks_is_refused() {
     assert!(!world.out().exists(), "nothing written");
 }
 
+/// Strategies the release set leaves out: ACC is retired by step o (`-Retire ACC_HIDDEN_GEM`,
+/// release 2026-10-13); its grade is still derived when S04 declares it.
+const RETIRED: [&str; 1] = ["ACC_HIDDEN_GEM"];
+
+/// The capability tables the operator file states by hand (`C:\stock\etc\deploy.toml`,
+/// 2026-10-12, and the intraday setups table the release's install adds, 02 B v1): step o
+/// (`scripts/ops/deploy/package-set.ps1`) writes every other table the set binds from its
+/// templates, and stops on one it has none for.
+const HAND_STATED: [&str; 9] = [
+    "OHLCV.S1",
+    "OHLCV.M1",
+    "OHLCV.M15",
+    "OHLCV.D1",
+    "OHLCV.W1",
+    "SESSION.ACTIVITY",
+    "STRUCTURE.ZONES",
+    "FEATURE.atr_14",
+    "STRUCTURE.SETUPS_M15",
+];
+
+/// The release's package set: each strategy of `strategies/packages` at its newest version, the
+/// [`RETIRED`] ones left out, as `(strategy@version, strategy.toml)`.
+fn release_set() -> Vec<(String, PathBuf)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../strategies/packages");
+    let mut set = Vec::new();
+    for entry in std::fs::read_dir(&root).expect("strategies/packages") {
+        let entry = entry.expect("a package directory");
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if RETIRED.contains(&id.as_str()) || !entry.path().is_dir() {
+            continue;
+        }
+        let (_, version) = std::fs::read_dir(entry.path())
+            .expect("its versions")
+            .filter_map(|version| {
+                let name = version.ok()?.file_name().to_string_lossy().into_owned();
+                let parts: Vec<u64> = name
+                    .split('.')
+                    .map(|part| part.parse().ok())
+                    .collect::<Option<_>>()?;
+                (parts.len() == 3).then_some((parts, name))
+            })
+            .max()
+            .unwrap_or_else(|| panic!("{id}: no version directory"));
+        set.push((
+            format!("{id}@{version}"),
+            entry.path().join(&version).join("strategy.toml"),
+        ));
+    }
+    set.sort();
+    set
+}
+
+/// One capability table as the operator file states it: the intraday lanes and the session
+/// activity on the socket's provider, the rest on the daily lake's (the live file's providers).
+fn stated_table(id: &str) -> String {
+    let (provider, freshness_ns) = match id {
+        "OHLCV.S1" => ("KIS_WS", 300 * NS),
+        "OHLCV.M5" => ("KIS_WS", 450 * NS),
+        "OHLCV.M15" => ("KIS_WS", 1_350 * NS),
+        "OHLCV.M30" => ("KIS_WS", 2_700 * NS),
+        "OHLCV.H1" => ("KIS_WS", 5_400 * NS),
+        "SESSION.ACTIVITY" | "STRUCTURE.SETUPS_M15" => ("KIS_WS", 3_600 * NS),
+        "OHLCV.W1" => ("LAKE_D1", 175_500 * NS),
+        _ => ("LAKE_D1", 35_100 * NS),
+    };
+    format!(
+        "[capabilities.\"{id}\"]\nprovider = \"{provider}\"\nfreshness_ns = {freshness_ns}\n\
+         freshness_clock = \"EVENT\"\nclass = \"NEW_ENTRY\"\n\
+         budget_priority = \"REQUIRED_LIVE_TRUTH\"\n\
+         timestamp_semantics = \"exchange_event_time\"\n\
+         revision_policy = \"append_revision\"\n"
+    )
+}
+
+/// `world`'s operator file with the release set as its packages, the minute tape, the ranking
+/// list S11 needs, and the capability tables `stated` (`OHLCV.M1` is the tape's own) in place of
+/// the fixture's.
+fn release_operator(
+    world: &World,
+    set: &[(String, PathBuf)],
+    stated: &BTreeSet<String>,
+) -> PathBuf {
+    let path = world.operator(&world.us_universe, world.start);
+    let text = std::fs::read_to_string(&path).expect("operator");
+    let first = text.find("[capabilities.").expect("the fixture's tables");
+    let identities = text.find("[identities]").expect("[identities]");
+    let tables: Vec<String> = stated.iter().map(|id| stated_table(id)).collect();
+    let mut text = format!(
+        "{}{}\n{}",
+        &text[..first],
+        tables.join("\n"),
+        &text[identities..]
+    );
+    text = text.replace("[identities]", MINUTE_TAPE);
+    let packages: Vec<String> = set
+        .iter()
+        .map(|(_, path)| format!("'{}'", path.display()))
+        .collect();
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("packages = ["))
+        .expect("the packages line")
+        .to_owned();
+    text = text.replace(&line, &format!("packages = [{}]", packages.join(", ")));
+    text.push_str("\n[collector]\nranks = [\"VOLUME\", \"FLUCT\", \"US_UP\", \"US_AMOUNT\"]\n");
+    std::fs::write(&path, text).expect("operator rewritten");
+    path
+}
+
+/// SB-63 (lead 46 2026-10-13): the release's own package set deploys — the rehearsal's `OHLCV.M5`
+/// was found only by the live run — and step o's model of the binding agrees with deploy init.
+///
+/// The set is every strategy at its newest version (ACC retired) with the minute tape and the
+/// ranking list; deploy init's own refusal of the tables it does not bind narrows a superset (each
+/// declared capability and the always-bound lanes) to exactly the bound ones, and init then passes,
+/// rehearsal and all, with each package active. One bound table left out is refused by name.
+/// `package-set.ps1` (Windows PowerShell 5.1, the deploy's shell), on the same packages and on
+/// the derived vocabulary it reads from this source tree, computes the same bound list in the same
+/// order, and has a template for each bound table the operator file does not state by hand
+/// ([`HAND_STATED`]): step o can bring the live file to the set without a hand edit.
+#[test]
+fn the_release_package_set_deploys_and_step_o_binds_what_deploy_init_binds() {
+    let mut world = World::new();
+    world.with_acc = false;
+    world.setup_priority = Some(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../strategies/capital/setup_priority.v1.json"),
+    );
+    world.regime_basis = Some(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../python/stockbot_io/universe/regime_basis.v1.json"),
+    );
+    let set = release_set();
+    assert!(
+        set.iter()
+            .any(|(id, _)| id.starts_with("S11_INTRADAY_MOMENTUM@")),
+        "{set:?}"
+    );
+
+    // Every capability a package declares, the lanes deploy init binds whatever they declare, and
+    // the intraday setups table the operator states (bound only when stated, 02 B v1).
+    let mut stated: BTreeSet<String> = [
+        "OHLCV.S1",
+        "OHLCV.D1",
+        "OHLCV.W1",
+        "FEATURE.atr_14",
+        "STRUCTURE.SETUPS_M15",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let mut declared_lanes = BTreeSet::new();
+    for (_, path) in &set {
+        // `[[data_contract.required]]` / `[[data_contract.optional]]`, as package-set.ps1 reads them.
+        let package: toml::Value =
+            toml::from_str(&std::fs::read_to_string(path).expect("strategy.toml")).expect("toml");
+        let contract = &package["data_contract"];
+        for entry in ["required", "optional"]
+            .into_iter()
+            .filter_map(|kind| contract.get(kind).and_then(toml::Value::as_array))
+            .flatten()
+        {
+            let id = entry["capability"]
+                .as_str()
+                .expect("a data_contract entry names its capability")
+                .to_owned();
+            if id.starts_with("OHLCV.")
+                && !["OHLCV.S1", "OHLCV.D1", "OHLCV.W1"].contains(&id.as_str())
+            {
+                declared_lanes.insert(id.clone());
+            }
+            stated.insert(id);
+        }
+    }
+    stated.remove("OHLCV.M1");
+
+    let mut rounds = 0;
+    let generated = loop {
+        rounds += 1;
+        assert!(rounds <= 6, "no convergence: {stated:?}");
+        let path = release_operator(&world, &set, &stated);
+        match deploy::init(&path, wall_ns() + NS) {
+            Ok(generated) => break generated,
+            Err(error) => {
+                let message = error.to_string();
+                let extra = message
+                    .split("capabilities states what the deployment does not bind: ")
+                    .nth(1)
+                    .and_then(|rest| rest.split(" (bound: ").next())
+                    .unwrap_or_else(|| panic!("deploy init: {message}"));
+                let before = stated.len();
+                for id in extra.split(", ") {
+                    stated.remove(id);
+                }
+                assert!(stated.len() < before, "nothing to drop: {message}");
+            }
+        }
+    };
+
+    let mut tape = stated.clone();
+    tape.insert("OHLCV.M1".to_owned());
+    assert_eq!(
+        generated.bound.iter().cloned().collect::<BTreeSet<_>>(),
+        tape,
+        "every table stated is bound"
+    );
+    for lane in &declared_lanes {
+        assert!(
+            generated.bound.contains(lane),
+            "{lane} is declared and not bound: {:?}",
+            generated.bound
+        );
+    }
+    let mut activated = generated.rehearsal.activated.clone();
+    activated.sort();
+    assert_eq!(
+        activated,
+        set.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
+        "the rehearsal activates every package of the set"
+    );
+
+    // One bound table left out: refused by name, nothing written.
+    let dropped = generated
+        .bound
+        .iter()
+        .rev()
+        .find(|id| *id != "OHLCV.M1")
+        .expect("a bound table")
+        .clone();
+    let mut short = stated.clone();
+    short.remove(&dropped);
+    let error = deploy::init(&release_operator(&world, &set, &short), wall_ns() + NS)
+        .expect_err("a bound table left out");
+    let message = error.to_string();
+    assert!(
+        message.contains(&format!(
+            "capabilities.\"{dropped}\" is not stated; the deployment binds it"
+        )),
+        "{message}"
+    );
+
+    // Step o's model of the same binding.
+    if !cfg!(windows) {
+        eprintln!("package-set.ps1 is the Windows deploy's: its half is not run here");
+        return;
+    }
+    let powershell =
+        Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned()))
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    assert!(powershell.exists(), "{}", powershell.display());
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let quoted = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', "''"));
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'\n\
+         function Fail([string]$Message) {{ throw $Message }}\n\
+         . {ps1}\n\
+         # the source tree's files in place of `git show <rev>:<file>`\n\
+         function Invoke-PackageSetNative([string]$FilePath, [string[]]$ArgumentList) {{\n\
+           $spec = $ArgumentList[-1]\n\
+           $file = $spec.Substring($spec.IndexOf(':') + 1)\n\
+           [pscustomobject]@{{ ExitCode = 0; Text = [IO.File]::ReadAllText((Join-Path {repo} $file)) }}\n\
+         }}\n\
+         $vocabulary = Get-DerivedVocabulary {repo} 'WORKTREE'\n\
+         'VOCABULARY ' + (@($vocabulary) -join ' ')\n\
+         $declared = @(foreach ($p in @({paths})) {{ Get-PackageDeclarations $p | ForEach-Object {{ $_.Capability }} }})\n\
+         $bound = Get-BoundCapabilities $declared $vocabulary $true $true\n\
+         'BOUND ' + (@($bound) -join ' ')\n\
+         $templates = Get-CapabilityTemplates\n\
+         foreach ($id in @($templates.Keys)) {{ 'TEMPLATE ' + $id + ' ' + @($templates[$id].Keys)[0] }}\n",
+        ps1 = quoted(&repo.join("scripts/ops/deploy/package-set.ps1")),
+        repo = quoted(&repo),
+        paths = set
+            .iter()
+            .map(|(_, path)| quoted(path))
+            .collect::<Vec<_>>()
+            .join(", "),
+    );
+    let file = world.root.0.join("package-set-check.ps1");
+    std::fs::write(&file, script).expect("script written");
+    let done = std::process::Command::new(&powershell)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&file)
+        .output()
+        .expect("powershell runs");
+    let stdout = String::from_utf8_lossy(&done.stdout);
+    assert!(
+        done.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let field = |tag: &str| -> Vec<String> {
+        stdout
+            .lines()
+            .find_map(|line| line.strip_prefix(&format!("{tag} ")))
+            .unwrap_or_else(|| panic!("no {tag} line: {stdout}"))
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    };
+    let vocabulary: Vec<&str> = stock_host::composition::derive::DERIVED_CAPABILITIES
+        .into_iter()
+        .chain(stock_host::composition::derive_acc::DERIVED_CAPABILITIES)
+        .chain(stock_host::composition::derive_regime::DERIVED_CAPABILITIES)
+        .collect();
+    assert_eq!(
+        field("VOCABULARY"),
+        vocabulary,
+        "the derived vocabulary step o reads"
+    );
+    assert_eq!(
+        field("BOUND"),
+        generated.bound,
+        "step o's bound list, in deploy init's order"
+    );
+    let templates: BTreeMap<String, String> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("TEMPLATE "))
+        .filter_map(|rest| {
+            let (id, provider) = rest.split_once(' ')?;
+            Some((id.to_owned(), provider.to_owned()))
+        })
+        .collect();
+    for id in &generated.bound {
+        if HAND_STATED.contains(&id.as_str()) {
+            continue;
+        }
+        let provider = templates.get(id).unwrap_or_else(|| {
+            panic!("{id} is bound and package-set.ps1 has no template for it: {templates:?}")
+        });
+        assert!(
+            provider == "provider = \"LAKE_D1\"" || provider == "provider = \"KIS_WS\"",
+            "{id}: {provider}"
+        );
+    }
+}
+
 /// `paths.analysis_lake` (the S04 grade's sector membership and market caps,
 /// `composition/derive_reference.rs`) is passed through as
 /// `runner.derivations.analysis_lake` only when named: without it the shadow

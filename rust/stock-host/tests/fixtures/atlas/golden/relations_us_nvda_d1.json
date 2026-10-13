@@ -10,6 +10,7 @@
       },
       "runtime": {
         "as_of": null,
+        "as_of_blank_reason": "러너 틱 기록 없음",
         "blank_reason": "러너 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전); 주문 실행 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전); 미장 Shadow 계좌가 열린 러너 배포 없음",
         "bound": true,
         "candidates": [],
@@ -259,6 +260,10 @@
     "groups": [
       {
         "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "업종·섹터 묶음은 원천 파일의 기준일(sources_as_of)을 따름 — 묶음별 기준일 없음"
+        },
         "basis": "NASDAQ 스크리너 섹터(12분류, 미장 섹터 정본) — 섹터가 없는 종목은 잇지 않음",
         "blank_reason": null,
         "code": "Technology",
@@ -273,6 +278,10 @@
       },
       {
         "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "업종·섹터 묶음은 원천 파일의 기준일(sources_as_of)을 따름 — 묶음별 기준일 없음"
+        },
         "basis": "NASDAQ 스크리너 세부 업종",
         "blank_reason": null,
         "code": "Semiconductors",
@@ -330,6 +339,10 @@
         "basis": "연계 자산 등록 — 1차 근거로 활성화된 관계만",
         "blank_reason": null,
         "column": null,
+        "column_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "연계 자산은 지도 행의 열로 잇지 않음 — 관계 목록(links)의 양끝으로만 잇는다"
+        },
         "kind": "LINKED",
         "label": "연계 자산",
         "status": "OK"
@@ -356,6 +369,10 @@
     "memberships": [
       {
         "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "분야·세부 업종 소속은 생산자 분류 — 소속별 기준일 없음(원천 파일 기준일은 지도의 sources_as_of)"
+        },
         "id": "US:Technology|Semiconductors",
         "kind": "FIELD",
         "name": "Semiconductors",
@@ -372,10 +389,18 @@
       },
       {
         "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "분야·세부 업종 소속은 생산자 분류 — 소속별 기준일 없음(원천 파일 기준일은 지도의 sources_as_of)"
+        },
         "id": "US:I:Semiconductors",
         "kind": "US_INDUSTRY",
         "name": "Semiconductors",
         "sector": null,
+        "sector_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "세부 업종은 섹터를 가로지르는 같은 라벨 — 한 섹터에 속하지 않음"
+        },
         "source": "NASDAQ 스크리너 세부 업종(섹터를 가로지르는 같은 라벨)"
       }
     ],
@@ -395,11 +420,47 @@
     "position52": {
       "blank_reason": "1단 전 종목 분석이 US 에 아직 없음(data/lake/analysis/analysis_universe)",
       "close": null,
+      "close_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "data/lake/analysis/analysis_universe",
+        "quality": "없음",
+        "text": "1단 전 종목 분석 없음 — 1단 전 종목 분석이 US 에 아직 없음(data/lake/analysis/analysis_universe)"
+      },
       "close_date": null,
+      "close_date_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "data/lake/analysis/analysis_universe",
+        "quality": "없음",
+        "text": "1단 전 종목 분석 없음 — 1단 전 종목 분석이 US 에 아직 없음(data/lake/analysis/analysis_universe)"
+      },
       "date": null,
+      "date_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "data/lake/analysis/analysis_universe",
+        "quality": "없음",
+        "text": "1단 전 종목 분석 없음 — 1단 전 종목 분석이 US 에 아직 없음(data/lake/analysis/analysis_universe)"
+      },
       "high_252": null,
+      "high_252_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "data/lake/analysis/analysis_universe",
+        "quality": "없음",
+        "text": "1단 전 종목 분석 없음 — 1단 전 종목 분석이 US 에 아직 없음(data/lake/analysis/analysis_universe)"
+      },
       "low_252": null,
+      "low_252_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "data/lake/analysis/analysis_universe",
+        "quality": "없음",
+        "text": "1단 전 종목 분석 없음 — 1단 전 종목 분석이 US 에 아직 없음(data/lake/analysis/analysis_universe)"
+      },
       "pct": null,
+      "pct_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "data/lake/analysis/analysis_universe",
+        "quality": "없음",
+        "text": "1단 전 종목 분석 없음 — 1단 전 종목 분석이 US 에 아직 없음(data/lake/analysis/analysis_universe)"
+      },
       "source": "analysis_universe.v1"
     },
     "rs": {
@@ -431,7 +492,19 @@
           "base_date": "2026-09-17",
           "blank_reason": null,
           "field_return_pct": null,
+          "field_return_pct_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "분야 상대강도(시총 가중)",
+            "quality": "값 없음",
+            "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+          },
           "field_vs_sector_pct": null,
+          "field_vs_sector_pct_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "분야 상대강도(시총 가중)",
+            "quality": "값 없음",
+            "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+          },
           "market_return_pct": 1.089,
           "rank_in_field": {
             "of": 1,
@@ -441,6 +514,12 @@
           "sector_return_pct": 1.989,
           "sector_vs_market_pct": 0.9,
           "vs_field_pct": null,
+          "vs_field_pct_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "분야 상대강도(시총 가중)",
+            "quality": "값 없음",
+            "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+          },
           "vs_market_pct": 3.498,
           "vs_sector_pct": 2.598,
           "window": 5
@@ -449,7 +528,19 @@
           "base_date": "2026-08-27",
           "blank_reason": null,
           "field_return_pct": null,
+          "field_return_pct_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "분야 상대강도(시총 가중)",
+            "quality": "값 없음",
+            "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+          },
           "field_vs_sector_pct": null,
+          "field_vs_sector_pct_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "분야 상대강도(시총 가중)",
+            "quality": "값 없음",
+            "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+          },
           "market_return_pct": 4.505,
           "rank_in_field": {
             "of": 1,
@@ -459,6 +550,12 @@
           "sector_return_pct": 9.328,
           "sector_vs_market_pct": 4.824,
           "vs_field_pct": null,
+          "vs_field_pct_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "분야 상대강도(시총 가중)",
+            "quality": "값 없음",
+            "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+          },
           "vs_market_pct": 16.772,
           "vs_sector_pct": 11.948,
           "window": 20
@@ -467,7 +564,19 @@
           "base_date": "2026-07-02",
           "blank_reason": null,
           "field_return_pct": null,
+          "field_return_pct_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "분야 상대강도(시총 가중)",
+            "quality": "값 없음",
+            "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+          },
           "field_vs_sector_pct": null,
+          "field_vs_sector_pct_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "분야 상대강도(시총 가중)",
+            "quality": "값 없음",
+            "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+          },
           "market_return_pct": 14.851,
           "rank_in_field": {
             "of": 1,
@@ -477,6 +586,12 @@
           "sector_return_pct": 48.57,
           "sector_vs_market_pct": 33.718,
           "vs_field_pct": null,
+          "vs_field_pct_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "분야 상대강도(시총 가중)",
+            "quality": "값 없음",
+            "text": "분야 수익률 없음 — 일봉·시총이 있는 구성 종목 1개 < 3"
+          },
           "vs_market_pct": 96.26,
           "vs_sector_pct": 62.541,
           "window": 60
@@ -490,6 +605,10 @@
       {
         "blank_reason": null,
         "mark": null,
+        "mark_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "섹터 안 순위가 매겨진 구성 종목 3개 < 10 — 선도·후행 표시 안 함"
+        },
         "of": 3,
         "percentile": 100,
         "rank": 1,
@@ -499,6 +618,10 @@
       {
         "blank_reason": null,
         "mark": null,
+        "mark_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "섹터 안 순위가 매겨진 구성 종목 3개 < 10 — 선도·후행 표시 안 함"
+        },
         "of": 3,
         "percentile": 100,
         "rank": 1,
@@ -508,6 +631,10 @@
       {
         "blank_reason": null,
         "mark": null,
+        "mark_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "섹터 안 순위가 매겨진 구성 종목 3개 < 10 — 선도·후행 표시 안 함"
+        },
         "of": 3,
         "percentile": 100,
         "rank": 1,
@@ -518,6 +645,12 @@
     "verdicts": {
       "blank_reason": "1단 전 종목 분석이 US 에 아직 없음(data/lake/analysis/analysis_universe)",
       "date": null,
+      "date_blank_reason": {
+        "code": "UNJUDGEABLE",
+        "input": "data/lake/analysis/analysis_universe",
+        "quality": "없음",
+        "text": "1단 전 종목 분석 없음 — 1단 전 종목 분석이 US 에 아직 없음(data/lake/analysis/analysis_universe)"
+      },
       "metrics": [],
       "source": "analysis_evaluations.v1(같은 시장 · 같은 섹터 비교 — 생산자 판정 그대로)"
     },

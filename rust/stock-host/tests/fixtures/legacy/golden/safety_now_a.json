@@ -57,7 +57,15 @@
       "blank_reason": null,
       "paused": false,
       "reason": null,
-      "since": null
+      "reason_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "진입 정지 아님(entry_pause.json active=false) — 사유(reason) 없음"
+      },
+      "since": null,
+      "since_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "진입 정지 아님(entry_pause.json active=false) — 시작 시각(at) 없음"
+      }
     },
     "env": "prod",
     "kill": {

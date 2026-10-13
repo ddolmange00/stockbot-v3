@@ -7,6 +7,10 @@
         "contest": "hantoo_mtb_2026",
         "declared": true,
         "detail": null,
+        "detail_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "계좌 개설(OPEN)·원장 개설 기록 있음 — 덧붙일 설명 없음"
+        },
         "execution_mode": "PAPER",
         "file": {
           "accounts": 1,
@@ -18,6 +22,10 @@
           "produced_at": "2023-11-14T22:12:21.000000Z",
           "producer": "stock-runtime:4201",
           "stale_after_sec": null,
+          "stale_after_sec_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "러너는 기동 직후와 상태가 바뀔 때만 이 파일을 씀 — 시계 주기가 없어 낡음 기준 없음(기록자 pid 대조로 판정)"
+          },
           "status": "LOADED"
         },
         "market": "KR",
@@ -34,10 +42,18 @@
           "venue": "KIS_PAPER"
         },
         "reason_code": null,
+        "reason_code_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "계좌 개설(OPEN) — 제외 사유 코드 없음"
+        },
         "state": "OPEN",
         "status": "REPORTED",
         "tradable_instruments": 3,
-        "tradable_not_ready": null
+        "tradable_not_ready": null,
+        "tradable_not_ready_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "대회 종목 목록을 읽음 — 준비 안 됨 사유 없음"
+        }
       }
     ],
     "blank_reason": null,
@@ -64,6 +80,10 @@
         "produced_at": "2023-11-14T22:12:21.000000Z",
         "producer": "stock-runtime:4201",
         "stale_after_sec": null,
+        "stale_after_sec_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "러너는 기동 직후와 상태가 바뀔 때만 이 파일을 씀 — 시계 주기가 없어 낡음 기준 없음(기록자 pid 대조로 판정)"
+        },
         "status": "LOADED"
       }
     ],

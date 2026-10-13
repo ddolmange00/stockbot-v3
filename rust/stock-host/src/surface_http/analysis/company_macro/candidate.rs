@@ -1,7 +1,9 @@
 //! Validate retained observation receipts, without evaluating runtime predicates.
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{clock, hash, nonblank};
+use crate::surface_http::analysis::overview::{reason_each, reason_row, unexplained};
+use crate::surface_http::blank;
 
 const RULE: &str = "company-candidate.v1.exact_source_conditions";
 const KIND: &str = "LEGACY_SCAN_SURFACE_OBSERVATIONS_NOT_RUNTIME_ELIGIBILITY";
@@ -291,5 +293,104 @@ pub(super) fn projection(review: &Value) -> Value {
             "source_path": "/macro_review/candidate_review/source_inputs"}),
         );
     }
+    reason_projection(&mut public);
     public
+}
+
+/// Why a cell of the candidate review is blank (`company_candidate_review.v1`,
+/// `company_candidate_review.py` `review_candidate_source`): a held review names its hold code
+/// and stops before the cells it did not reach (the candidate pin, the outcomes); a recorded
+/// review, an exact source row and an observed outcome have no hold reason; an outcome held by
+/// its own code has no price distance; the original scenario (`ScenarioHypothesis`) keeps its
+/// optional cells as written.
+fn reason_projection(review: &mut Value) {
+    let hold = review["reason"].as_str().map(str::to_string);
+    let held = |what: &str| match &hold {
+        Some(code) => blank::unjudgeable(
+            format!("보류({code}) — {what} 확인 전에 멈춤"),
+            "원 후보 입력",
+            "보류",
+        ),
+        None => unexplained("원 후보 검토", what),
+    };
+    if let Some(outcomes) = review.get_mut("outcomes").and_then(Value::as_array_mut) {
+        for outcome in outcomes {
+            if let Some(scenario) = outcome.get_mut("scenario") {
+                reason_row(scenario, scenario_reason);
+            }
+            reason_row(outcome, |row, key| {
+                let code = row.get("reason").and_then(Value::as_str);
+                match (key, code) {
+                    ("reason", None) => blank::not_applicable(
+                        "관찰된 조건부 셋업(CONDITIONAL_SETUP_OBSERVED) — 보류 사유 없음",
+                    ),
+                    ("price_distance_pct", Some(code)) => blank::unjudgeable(
+                        format!("보류({code}) — 가격거리 산출 안 함"),
+                        "원 시나리오 진입가 · 원 분석 가격",
+                        "보류",
+                    ),
+                    _ => unexplained("원 후보 시나리오 결과", key),
+                }
+            });
+        }
+    }
+    if let Some(rows) = review.get_mut("dispositions") {
+        reason_each(rows, |_, key| match key {
+            "reason" => blank::not_applicable(
+                "정확한 원 후보 행(종목·후보 id·스캔 id 일치) — 제외 사유 없음",
+            ),
+            _ => unexplained("원 후보 행 처리", key),
+        });
+    }
+    if let Some(price) = review.get_mut("price_reference") {
+        reason_row(price, |_, key| match key {
+            "source_bar_revision" => blank::unjudgeable(
+                "원 분석 시세에 완료 일봉 기준(daily_basis) 없음 — 원 봉 판본 없음",
+                "원 분석 market_snapshot.daily_basis",
+                "영수증 없음",
+            ),
+            _ => blank::unjudgeable(
+                "원 분석에 시세 스냅샷이 없어 가격 기준 칸 없음",
+                "원 분석 market_snapshot",
+                "블록 없음",
+            ),
+        });
+    }
+    reason_row(review, |row, key| {
+        let status = row
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match key {
+            "reason" => {
+                blank::not_applicable(format!("시나리오 조건 기록됨({status}) — 보류 사유 없음"))
+            }
+            "candidate_id" | "scan_run_id" => held("원 후보 고정(pin)"),
+            _ => unexplained("원 후보 검토", key),
+        }
+    });
+}
+
+/// Why a cell of an original scenario is blank (`ScenarioHypothesis`, scenario_match.py): a
+/// supported scenario may have no fixed target (and then no reward/risk), a rejected one has no
+/// prices, strategy or template; older files lack the stop-floor source.
+fn scenario_reason(row: &Map<String, Value>, key: &str) -> Value {
+    let rejected = row.get("status").and_then(Value::as_str) == Some("REJECTED");
+    let why = row
+        .get("rejection_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("사유 칸 없음");
+    match key {
+        _ if rejected => {
+            blank::not_applicable(format!("기각된 가설({why}) — 가격·전략·템플릿 칸 없음"))
+        }
+        "target" => blank::not_applicable("고정 목표가 없는 가설 — 목표가는 선택 칸"),
+        "rr" if row.get("target").is_none_or(Value::is_null) => {
+            blank::not_applicable("고정 목표가가 없어 손익비(rr) 없음")
+        }
+        "stop_floor_source" => {
+            blank::unjudgeable("구 판본 — 손절 바닥 출처 표기 전", "원 시나리오", "칸 없음")
+        }
+        _ => blank::unjudgeable("원 시나리오에 이 칸 없음", "원 시나리오", "칸 없음"),
+    }
 }
