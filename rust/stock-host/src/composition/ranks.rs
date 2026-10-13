@@ -29,7 +29,7 @@
 //! Today's one partition: its `CURRENT` is probed once per instant asked and decoded again only
 //! when its generation moved; a new local date drops the old day.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -151,6 +151,110 @@ impl RankBook {
             self.members.remove(instrument);
         }
         dropped
+    }
+}
+
+/// A member the lists named outside the runner's universe of their market, and why
+/// ([`outside_cause`]).
+///
+/// The cause is decided from what the runner holds only: its daily feeds' instrument
+/// lists, the market each view placed an instrument on, and the derivations'
+/// benchmarks. It does not read the instrument master's class (ETF, ETN, …) nor whether
+/// the lake holds the name's rows, so neither is ever stated as a cause.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OutsideUniverse {
+    /// The instrument the lists named.
+    pub instrument: String,
+    /// `BENCHMARK` · `OTHER_MARKET:<market>` · `LISTED_NOT_PLACED` · `NOT_IN_DAILY_FEED`.
+    pub code: String,
+    /// What was read.
+    pub detail: String,
+}
+
+/// One daily feed of the lists' market, as [`outside_cause`] reads it.
+#[derive(Clone, Copy, Debug)]
+pub struct DailyFeedRead<'a> {
+    /// The `OHLCV.D1` route.
+    pub route: &'a str,
+    /// The partition it reads.
+    pub partition: &'a str,
+    /// The lake generation it reads.
+    pub generation: u64,
+    /// The instruments it lists.
+    pub instruments: &'a BTreeSet<String>,
+}
+
+/// Why `instrument`, a member of `market`'s lists, is outside the runner's universe of
+/// `market`, decided in this order:
+///
+/// 1. `BENCHMARK` — `benchmark`: a derivation reads it as a context series, never a
+///    universe member (a daily feed may list it).
+/// 2. `OTHER_MARKET:<market>` — `placed` names the other market: a view placed it there.
+/// 3. `LISTED_NOT_PLACED` — one of `feeds` lists it, and no view has placed it on a market
+///    yet (none of its facts reached common truth).
+/// 4. `NOT_IN_DAILY_FEED` — none of `feeds` (the market's daily feeds) lists it and no
+///    view placed it; the detail names every feed read with its route, partition,
+///    generation and instrument count, or that the market has none.
+pub fn outside_cause(
+    instrument: &str,
+    market: MarketId,
+    benchmark: bool,
+    placed: Option<MarketId>,
+    feeds: &[DailyFeedRead<'_>],
+) -> OutsideUniverse {
+    let read = |feed: &DailyFeedRead<'_>| {
+        format!(
+            "{} partition={} generation={} instruments={}",
+            feed.route,
+            feed.partition,
+            feed.generation,
+            feed.instruments.len()
+        )
+    };
+    let (code, detail) = if benchmark {
+        (
+            "BENCHMARK".to_owned(),
+            format!("a {} derivation reads it as its benchmark", market.code()),
+        )
+    } else if let Some(other) = placed.filter(|placed| *placed != market) {
+        (
+            format!("OTHER_MARKET:{}", other.code()),
+            format!(
+                "a view placed it on {}, not {}",
+                other.code(),
+                market.code()
+            ),
+        )
+    } else if let Some(feed) = feeds
+        .iter()
+        .find(|feed| feed.instruments.contains(instrument))
+    {
+        (
+            "LISTED_NOT_PLACED".to_owned(),
+            format!(
+                "daily feed {} lists it; no view has placed it on a market",
+                read(feed)
+            ),
+        )
+    } else if feeds.is_empty() {
+        (
+            "NOT_IN_DAILY_FEED".to_owned(),
+            format!("no daily feed of {} is open", market.code()),
+        )
+    } else {
+        let feeds: Vec<String> = feeds.iter().map(read).collect();
+        (
+            "NOT_IN_DAILY_FEED".to_owned(),
+            format!(
+                "daily feeds read: {}; none lists it, no view placed it",
+                feeds.join(", ")
+            ),
+        )
+    };
+    OutsideUniverse {
+        instrument: instrument.to_owned(),
+        code,
+        detail,
     }
 }
 
@@ -400,6 +504,46 @@ mod tests {
         let dropped = book.retain_members(|instrument| instrument != "252670");
         assert_eq!(dropped, ["252670"]);
         assert_eq!(book.members.keys().collect::<Vec<_>>(), ["005930"]);
+    }
+
+    #[test]
+    fn each_member_outside_the_universe_states_its_cause() {
+        let listed: BTreeSet<String> = ["005930", "069500"].map(str::to_owned).into();
+        let feeds = [DailyFeedRead {
+            route: "kr-d1",
+            partition: "2026-10",
+            generation: 7,
+            instruments: &listed,
+        }];
+        let cause =
+            |id, benchmark, placed| outside_cause(id, MarketId::Kr, benchmark, placed, &feeds);
+        // The benchmark is listed by the feed and placed on KR: still a benchmark.
+        let benchmark = cause("069500", true, Some(MarketId::Kr));
+        assert_eq!(benchmark.code, "BENCHMARK");
+        let other = cause("AAPL", false, Some(MarketId::Us));
+        assert_eq!(other.code, "OTHER_MARKET:US");
+        assert_eq!(other.detail, "a view placed it on US, not KR");
+        let unplaced = cause("005930", false, None);
+        assert_eq!(unplaced.code, "LISTED_NOT_PLACED");
+        assert_eq!(
+            unplaced.detail,
+            "daily feed kr-d1 partition=2026-10 generation=7 instruments=2 lists it; no view \
+             has placed it on a market"
+        );
+        let absent = cause("252670", false, None);
+        assert_eq!(
+            absent,
+            OutsideUniverse {
+                instrument: "252670".to_owned(),
+                code: "NOT_IN_DAILY_FEED".to_owned(),
+                detail: "daily feeds read: kr-d1 partition=2026-10 generation=7 instruments=2; \
+                         none lists it, no view placed it"
+                    .to_owned(),
+            }
+        );
+        let no_feed = outside_cause("NVDA", MarketId::Us, false, None, &[]);
+        assert_eq!(no_feed.code, "NOT_IN_DAILY_FEED");
+        assert_eq!(no_feed.detail, "no daily feed of US is open");
     }
 
     #[test]

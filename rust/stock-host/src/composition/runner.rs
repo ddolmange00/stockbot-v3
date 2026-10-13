@@ -1324,9 +1324,11 @@ pub struct RankReading {
     pub market: MarketId,
     /// The book, its members the runner's universe of the market.
     pub book: super::ranks::RankBook,
-    /// The members the lists named outside the runner's universe (an ETF,
-    /// a name the deployment does not serve): never discovered.
-    pub outside_universe: Vec<String>,
+    /// The members the lists named outside the runner's universe, each with
+    /// its cause (`ranks::outside_cause`): never discovered. The runner reads
+    /// no instrument class (ETF, ETN, …) and no lake presence, so the cause
+    /// is what its daily feeds, views and benchmarks say.
+    pub outside_universe: Vec<super::ranks::OutsideUniverse>,
 }
 
 /// What one tick did.
@@ -7886,9 +7888,33 @@ impl Runner {
                 .into_iter()
                 .collect();
                 let markets = &self.markets;
-                book.retain_members(|instrument| {
+                let dropped = book.retain_members(|instrument| {
                     universe.contains(instrument) && markets.get(instrument) == Some(&market)
-                })
+                });
+                let feeds: Vec<super::ranks::DailyFeedRead<'_>> = self
+                    .sources
+                    .values()
+                    .filter_map(|slot| slot.daily.as_ref())
+                    .filter(|daily| daily.feed.market == market)
+                    .map(|daily| super::ranks::DailyFeedRead {
+                        route: &daily.feed.route,
+                        partition: &daily.partition,
+                        generation: daily.generation,
+                        instruments: &daily.feed.instruments,
+                    })
+                    .collect();
+                dropped
+                    .iter()
+                    .map(|instrument| {
+                        super::ranks::outside_cause(
+                            instrument,
+                            market,
+                            self.is_benchmark(instrument),
+                            markets.get(instrument.as_str()).copied(),
+                            &feeds,
+                        )
+                    })
+                    .collect()
             };
             let held = self.rank_snapshot_ns.entry(market.code()).or_default();
             if book.snapshot_ns != *held {
