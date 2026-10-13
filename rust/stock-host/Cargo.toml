@@ -129,6 +129,9 @@ toml = { workspace = true }
 # `stock-surface serve` (plan/UI.md §14): GET-only read models + `/ws/v1`, loopback only,
 # bodies compressed once (br/gzip) when a snapshot is published.
 axum = { workspace = true }
+# plan/impl/COMPANY-REPORT.md §3-3: the report worker's Claude Messages API client (async, rustls;
+# already in the lock through stock-stream - no new package). Only `report::engine` uses it.
+reqwest = { workspace = true }
 brotli = { workspace = true }
 flate2 = { workspace = true }
 

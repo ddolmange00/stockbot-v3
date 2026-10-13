@@ -1,0 +1,51 @@
+{
+  "schema": "company_report_config.v1",
+  "note": "plan/impl/COMPANY-REPORT.md §3-3, §1 valuation. [U] = unconfirmed owner value (lead 46 2026-10-13 approved the defaults). The report is LLM opinion, never a runner input.",
+  "engine": {
+    "model": "claude-opus-5-5",
+    "models_allowed": ["claude-opus-5-5", "claude-sonnet-5-5"],
+    "endpoint": "https://api.anthropic.com/v1/messages",
+    "anthropic_version": "2023-06-01",
+    "max_tokens": 32000,
+    "request_timeout_s": 900,
+    "env_file": "env/llm.env",
+    "key_name": "ANTHROPIC_API_KEY"
+  },
+  "budget": {
+    "daily_cap_usd": 10.0,
+    "day": "KST"
+  },
+  "prices": {
+    "revision": "2026-10-14 platform.claude.com/docs/en/about-claude/pricing (read 2026-10-14)",
+    "usd_per_mtok": {
+      "claude-opus-5-5": { "input": 4.0, "cache_write_5m": 5.0, "cache_read": 0.2, "output": 20.0 },
+      "claude-sonnet-5-5": { "input": 2.0, "cache_write_5m": 2.5, "cache_read": 0.1, "output": 10.0 }
+    }
+  },
+  "worker": {
+    "poll_ms": 2000,
+    "rss_cap_mb": 600
+  },
+  "valuation": {
+    "revision": "report-valuation.2026-10-14.1 [U]",
+    "risk_free_pct": { "KR": 2.9, "US": 4.2 },
+    "equity_premium_pct": { "KR": 6.0, "US": 5.0 },
+    "terminal_growth_pct": { "KR": 1.0, "US": 2.0 },
+    "tax_rate_pct": { "KR": 24.2, "US": 21.0 },
+    "debt_spread_pct": 1.5,
+    "dcf_years": 5,
+    "dcf_growth_cap_pct": 15.0,
+    "dcf_growth_floor_pct": -5.0,
+    "beta_weeks": 104,
+    "beta_min_weeks": 52,
+    "beta_index": { "KR_KOSPI": "KRIDX0001", "KR_KOSDAQ": "KRIDX1001", "US": "SPY" },
+    "rim_persistence": { "bear": 0.8, "base": 0.9, "bull": 1.0 },
+    "dcf_scenarios": {
+      "bear": { "growth_shift_pct": -3.0, "wacc_shift_pct": 1.0 },
+      "base": { "growth_shift_pct": 0.0, "wacc_shift_pct": 0.0 },
+      "bull": { "growth_shift_pct": 3.0, "wacc_shift_pct": -1.0 }
+    },
+    "band_years": 5,
+    "band_quantiles": { "bear": 0.25, "base": 0.5, "bull": 0.75 }
+  }
+}

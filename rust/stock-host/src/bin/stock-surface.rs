@@ -3,8 +3,17 @@
 //! `stock-surface serve --repo-root <repo> …` — the standalone §14 HTTP/WS
 //! server over the read-only legacy importer (`stock_host::surface_http`).
 //! `serve` without `--repo-root` stays on the supervised path.
+//! `stock-surface report-worker --repo-root <repo> [--once]` — the company-report worker
+//! (`stock_host::report::worker`, plan/impl/COMPANY-REPORT.md), a process apart from the keyless
+//! desk. `stock-surface report-bundle --repo-root <repo> --market KR|US --symbol S` prints one
+//! instrument's public-data bundle (diagnosis).
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("report-worker") => return stock_host::report::worker::main(args.into_iter().skip(1)),
+        Some("report-bundle") => return stock_host::report::bundle::main(args.into_iter().skip(1)),
+        _ => {}
+    }
     if stock_host::surface_http::is_serve_invocation(&args) {
         return stock_host::surface_http::serve_main(args.into_iter().skip(1));
     }
