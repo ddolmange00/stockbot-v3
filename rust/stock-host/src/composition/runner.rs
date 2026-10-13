@@ -422,7 +422,7 @@ use super::derive_reference::ReferenceBook;
 use super::disclosure::{self, DisclosureGate};
 use super::forecast_inputs::{
     ForecastContext, RegimeReading, WindowRefusal, benchmark_basis, benchmark_regime,
-    indicator_adv, indicator_rsi, sector_strength,
+    benchmark_regime_on, indicator_adv, indicator_rsi, sector_strength,
 };
 use super::gate_preview::{GatePreview, PREVIEW_MAX_PER_RUN, PreviewOutcome};
 use super::hot_set::CandidateHints;
@@ -4901,11 +4901,10 @@ impl Runner {
     }
 
     /// The regime of `market`'s benchmark at `now_ns`
-    /// (`forecast_inputs::benchmark_regime`): what the KR §5-3 `regime_mult`
-    /// and `vol_mult` and the KR exit regime read — `None` when the
-    /// deployment names no benchmark for the market or its bars give none.
-    /// The benchmark is named whatever the packages derive
-    /// (`shadow_config.rs`, "Benchmarks").
+    /// (`forecast_inputs::benchmark_regime`) — `None` when the deployment names no benchmark
+    /// for the market or its bars give none. The benchmark is named whatever the packages
+    /// derive (`shadow_config.rs`, "Benchmarks"). A KR instrument's §5-3 axes and exit regime
+    /// read its board's index ([`Runner::instrument_regime`]).
     pub fn market_regime(&self, market: MarketId, now_ns: i64) -> Option<RegimeReading> {
         let benchmark = self.derivation.as_ref()?.benchmark_of(market)?;
         benchmark_regime(
@@ -4914,6 +4913,52 @@ impl Runner {
             self.composition.boot.calendar(market),
             now_ns,
         )
+    }
+
+    /// The regime of `instrument`'s index at `now_ns` ([`Runner::regime_index`],
+    /// `forecast_inputs.rs` "Boards"): what the KR §5-3 `regime_mult` and `vol_mult` and the
+    /// KR exit regime read — the market benchmark's where the deployment names no boards.
+    /// `None` when no index is known for it or the index's bars give none.
+    pub fn instrument_regime(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Option<RegimeReading> {
+        let (index, rule) = self.regime_index(market, instrument, now_ns).ok()?;
+        benchmark_regime_on(
+            &self.bars,
+            &index,
+            self.composition.boot.calendar(market),
+            now_ns,
+            rule,
+        )
+    }
+
+    /// The index `instrument`'s regime is read on at `now_ns` (SB-56, `forecast_inputs.rs`
+    /// "Boards", `derive_regime.rs` "Boards"): its listing board's, as its relative strength's
+    /// ([`Runner::rs_index`] — the market benchmark where the deployment names no boards), with
+    /// the volatility rule of that index: the absolute cuts only on the market benchmark
+    /// (`Board::Kospi`), none on another board's index (`Board::Kosdaq`).
+    fn regime_index(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> std::result::Result<(String, stock_data::regime::Board), super::score_inputs::Missing>
+    {
+        let index = self.rs_index(market, instrument, now_ns)?;
+        let on_benchmark = self
+            .derivation
+            .as_ref()
+            .and_then(|derivation| derivation.benchmark_of(market))
+            .is_some_and(|benchmark| benchmark == index);
+        let rule = if on_benchmark {
+            stock_data::regime::Board::Kospi
+        } else {
+            stock_data::regime::Board::Kosdaq
+        };
+        Ok((index, rule))
     }
 
     /// Whether `instrument` is a market's benchmark: context, never a
@@ -8754,9 +8799,10 @@ impl Runner {
     }
 
     /// The `STRATEGY.md` §5-3 sizing axes' inputs of `instrument` at `now_ns`
-    /// (`plan.rs` "Sizing"): KR the benchmark's regime label and realized
-    /// volatility — the legacy KOSPI feed the entry sized on
-    /// (`forecast_inputs.rs`) —, US those of the regime basis the
+    /// (`plan.rs` "Sizing"): KR the regime label and realized volatility of its board's
+    /// index ([`Runner::instrument_regime`]; the KOSPI benchmark — the legacy KOSPI feed the
+    /// entry sized on — where no boards are named, `forecast_inputs.rs`) —, US those of the
+    /// regime basis the
     /// instrument's sector picks (`regime_basis.rs`, 대표님 2026-10-06), with
     /// the basis stated; and the instrument's daily RSI(14) of the legacy
     /// indicator feed.
@@ -8768,7 +8814,7 @@ impl Runner {
         now_ns: i64,
     ) -> SizingContext {
         let regime = if market == MarketId::Kr {
-            self.market_regime(MarketId::Kr, now_ns)
+            self.instrument_regime(MarketId::Kr, instrument, now_ns)
         } else {
             None
         };
@@ -8797,7 +8843,7 @@ impl Runner {
                 .map(Statistic),
             rsi_14,
             basis: (market == MarketId::Kr)
-                .then(|| self.kr_basis(now_ns))
+                .then(|| self.kr_basis(instrument, now_ns))
                 .flatten(),
         }
     }
@@ -8813,7 +8859,7 @@ impl Runner {
         now_ns: i64,
     ) -> Option<BasisEvidence> {
         match market {
-            MarketId::Kr => self.kr_basis(now_ns),
+            MarketId::Kr => self.kr_basis(instrument, now_ns),
             MarketId::Us => self.us_basis(instrument, now_ns).map(|read| read.evidence),
         }
     }
@@ -8834,15 +8880,19 @@ impl Runner {
         )
     }
 
-    /// The KR regime basis at `now_ns` (`regime_basis.rs`): the KR benchmark,
-    /// read as a basis (`forecast_inputs::benchmark_basis` — the window behind
-    /// [`Runner::market_regime`], whose label and volatility the axes read),
-    /// with the table's target for it. `None` without a table or a benchmark:
-    /// the KR `vol` axis is then not ready. A table whose KR basis is not the
-    /// benchmark held states no target for it (`deploy init` refuses that).
-    fn kr_basis(&self, now_ns: i64) -> Option<BasisEvidence> {
+    /// The KR regime basis of `instrument` at `now_ns` (`regime_basis.rs`): its board's index
+    /// ([`Runner::regime_index`] — the KR benchmark where no boards are named), read as a basis
+    /// (`forecast_inputs::benchmark_basis` — the window behind [`Runner::instrument_regime`],
+    /// whose label and volatility the axes read), with the table's target for it. `None`
+    /// without a table or a benchmark, or with no index known for the instrument (its board
+    /// not stated — the cause is its `REGIME.COMPOSITE` fact's and its relative strength's):
+    /// the KR `vol` axis is then not ready, never read on KOSPI in its place. A table that does
+    /// not name the index as a KR basis states no target for it (`deploy init` refuses that).
+    fn kr_basis(&self, instrument: &str, now_ns: i64) -> Option<BasisEvidence> {
         let table = self.regime_basis.table()?;
-        let benchmark = self.derivation.as_ref()?.benchmark_of(MarketId::Kr)?;
+        self.derivation.as_ref()?.benchmark_of(MarketId::Kr)?;
+        let (index, _) = self.regime_index(MarketId::Kr, instrument, now_ns).ok()?;
+        let benchmark = index.as_str();
         let calendar = self.composition.boot.calendar(MarketId::Kr);
         let (bars, as_of, not_ready) =
             match benchmark_basis(&self.bars, benchmark, calendar, now_ns) {
@@ -8857,7 +8907,8 @@ impl Runner {
                     (bars, None, Some(BasisNotReady::Refused))
                 }
             };
-        let target = (table.kr_basis() == benchmark)
+        let target = table
+            .is_kr_basis(benchmark)
             .then(|| table.vol_target_annual_pct(benchmark))
             .flatten();
         Some(BasisEvidence {
@@ -11086,11 +11137,10 @@ impl Runner {
             );
         }
 
-        // The KR manage regime, read once per tick over the market's benchmark
-        // (`forecast_inputs.rs`; KR only — the US has no defined one).
-        let kr_regime = self
-            .market_regime(MarketId::Kr, now_ns)
-            .and_then(|reading| reading.manage_regime());
+        // The KR manage regime of each held name's board index (SB-56, `forecast_inputs.rs`
+        // "Boards"), read once per index per tick; a name whose board is not stated reads none
+        // (KR only — the US has no defined one).
+        let mut kr_regimes: BTreeMap<String, Option<_>> = BTreeMap::new();
         for (instrument, view) in last_views(views) {
             if !holding.contains(instrument) {
                 continue;
@@ -11098,8 +11148,24 @@ impl Runner {
             let Some(account) = self.account_of(view.market) else {
                 continue;
             };
+            let regime = if view.market == MarketId::Kr
+                && let Ok((index, rule)) = self.regime_index(MarketId::Kr, instrument, now_ns)
+            {
+                *kr_regimes.entry(index).or_insert_with_key(|index| {
+                    benchmark_regime_on(
+                        &self.bars,
+                        index,
+                        self.composition.boot.calendar(MarketId::Kr),
+                        now_ns,
+                        rule,
+                    )
+                    .and_then(|reading| reading.manage_regime())
+                })
+            } else {
+                None
+            };
             let context = ForecastContext {
-                regime: (view.market == MarketId::Kr).then_some(kr_regime).flatten(),
+                regime,
                 sector_strength: self
                     .screen_of(instrument, view.market, now_ns)
                     .and_then(|screen| sector_strength(&screen.sector)),

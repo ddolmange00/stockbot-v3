@@ -1968,7 +1968,7 @@ fn the_regime_basis_table_is_pinned_into_the_shadow_config() {
     ShadowConfig::load(&path, &generated.shadow_config_sha256).expect("the config loads");
     assert_eq!(
         generated.regime_basis,
-        Some((table.clone(), "1.4.0".to_owned(), digest(&bytes)))
+        Some((table.clone(), "1.5.0".to_owned(), digest(&bytes)))
     );
     for (basis, why) in [
         ("KR regime basis KOSPI", "D1 rows from"),

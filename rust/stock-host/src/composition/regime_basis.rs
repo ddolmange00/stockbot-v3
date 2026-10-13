@@ -4,8 +4,11 @@
 //! and "국장 변동성 목표도 같은 원칙"; `docs/research/2026-10-05-us-regime-design.md`
 //! §2-1).
 //!
-//! A KR instrument reads the KR basis — the market's benchmark, KOSPI — from
-//! the bar store (`forecast_inputs.rs`, `runner.rs`); a US instrument reads the
+//! A KR instrument reads the KR basis — the market's benchmark, KOSPI — or, where the table
+//! names its listing board (`markets.KR.boards`, SB-56: KOSPI → `KOSPI`, KOSDAQ → `KOSDAQ`),
+//! its board's index, from the bar store (`forecast_inputs.rs` "Boards", `runner.rs`; each
+//! board's basis must be the deployment's board benchmark — `deploy init` refuses another);
+//! a US instrument reads the
 //! basis its NASDAQ screener sector picks, from the lake ([`RegimeBasisBook`]).
 //! Either way the same §3-4 labeler and table over the basis's completed
 //! daily bars, and the same realized volatility against the basis's own
@@ -13,7 +16,7 @@
 //!
 //! | what | from |
 //! |---|---|
-//! | the basis | the deployment's table ([`RegimeBasisTable`], `python/stockbot_io/universe/regime_basis.v1.json`): KR `markets.KR.basis` (`KOSPI`, which must be the KR benchmark); US by sector — Technology · Telecommunications → `QQQ`, the other nine and Miscellaneous → `SPY`; a sector the table does not name, and no sector, → `markets.US.default_basis` (`SPY`) |
+//! | the basis | the deployment's table ([`RegimeBasisTable`], `python/stockbot_io/universe/regime_basis.v1.json`): KR `markets.KR.basis` (`KOSPI`, which must be the KR benchmark), by board `markets.KR.boards` (each the board's benchmark); US by sector — Technology · Telecommunications → `QQQ`, the other nine and Miscellaneous → `SPY`; a sector the table does not name, and no sector, → `markets.US.default_basis` (`SPY`) |
 //! | the US sector | the S04 grade's membership snapshot (`derive_grade::sector_of`: the analysis lake's `nasdaq_screener` row knowable at the instant) |
 //! | `regime_mult` | `compute_trend_state` over the basis's window (420 calendar days, today's bar never, 21-bar floor, the stale rule) — KR through `forecast_inputs::regime_of`, unchanged; US through `forecast_inputs::basis_regime_of`, the same steps |
 //! | `vol_mult` | `clamp(target / realized, 1.0, 1.5)`, `realized` = `forecast_inputs::realized_vol_annual_pct` of the same window, `target` the table's — each basis's long-run median: `SPY` 12.4, `QQQ` 16.2 (2010–2026); `KOSPI` not measured yet. A basis whose target is `null` keeps its `vol` axis not ready (1.0) while its label is read — there is no default target |
@@ -152,11 +155,15 @@ struct MarketsFile {
     us: UsFile,
 }
 
-/// KR: one basis for every instrument — the market's benchmark.
+/// KR: the market's basis — its benchmark — and each listing board's (SB-56).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KrFile {
     basis: String,
+    /// Listing board (`kis_sector_master` `board`) → its basis; absent = every KR instrument
+    /// reads `basis`.
+    #[serde(default)]
+    boards: BTreeMap<String, String>,
     /// KIS 업종 code → the index lane's id; absent = none declared.
     #[serde(default)]
     sector_indexes: BTreeMap<String, String>,
@@ -202,6 +209,7 @@ pub struct RegimeBasisTable {
     version: String,
     sha256: String,
     kr_basis: String,
+    kr_boards: BTreeMap<String, String>,
     default_basis: String,
     sectors: BTreeMap<String, String>,
     targets: BTreeMap<String, Option<f64>>,
@@ -243,8 +251,8 @@ impl RegimeBasisTable {
     /// not; both markets); another schema; a blank version or sector; a basis
     /// id that is not 1–12 of `A-Z0-9`, or one whose capital link label
     /// another label already is (`BARS`, `STALE`, `INSUFFICIENT`); no basis; a
-    /// target that is not a positive finite percent; the KR basis, a sector or
-    /// the US default naming a basis the table does not hold; a `sha256` that
+    /// target that is not a positive finite percent; the KR basis, a KR board (or a blank one),
+    /// a sector or the US default naming a basis the table does not hold; a `sha256` that
     /// is not 64 lowercase hex digits.
     pub fn from_value(value: &Value, sha256: &str) -> Result<RegimeBasisTable, String> {
         let file = TableFile::deserialize(value).map_err(|error| error.to_string())?;
@@ -297,6 +305,16 @@ impl RegimeBasisTable {
                 "markets.KR.basis `{}` is not a basis of the table",
                 kr.basis
             ));
+        }
+        for (board, basis) in &kr.boards {
+            if board.trim().is_empty() {
+                return Err("markets.KR.boards: a blank board".into());
+            }
+            if !targets.contains_key(basis) {
+                return Err(format!(
+                    "markets.KR.boards: board `{board}` names `{basis}`, not a basis of the table"
+                ));
+            }
         }
         if !targets.contains_key(&us.default_basis) {
             return Err(format!(
@@ -351,6 +369,7 @@ impl RegimeBasisTable {
             version: file.version,
             sha256: sha256.to_owned(),
             kr_basis: kr.basis,
+            kr_boards: kr.boards,
             default_basis: us.default_basis,
             sectors: us.sectors,
             targets,
@@ -384,9 +403,20 @@ impl RegimeBasisTable {
             .collect()
     }
 
-    /// The KR basis: every KR instrument's (the KR benchmark).
+    /// The KR basis: the KR benchmark — every KR instrument's where the table names no board.
     pub fn kr_basis(&self) -> &str {
         &self.kr_basis
+    }
+
+    /// The KR basis of listing board `board` (SB-56, module doc); `None` = the table names none
+    /// for it.
+    pub fn kr_board_basis(&self, board: &str) -> Option<&str> {
+        self.kr_boards.get(board).map(String::as_str)
+    }
+
+    /// Whether `basis` is a KR instrument's: the KR basis or a board's.
+    pub fn is_kr_basis(&self, basis: &str) -> bool {
+        self.kr_basis == basis || self.kr_boards.values().any(|named| named == basis)
     }
 
     /// The US basis `sector` picks (module doc), and how.

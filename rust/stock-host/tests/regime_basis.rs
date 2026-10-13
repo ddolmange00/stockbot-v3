@@ -45,14 +45,27 @@ fn table() -> RegimeBasisTable {
 #[test]
 fn the_repository_table_maps_sectors_to_their_basis() {
     let table = table();
-    assert_eq!(table.version(), "1.4.0");
+    assert_eq!(table.version(), "1.5.0");
     assert_eq!(table.sha256().len(), 64);
-    assert_eq!(table.bases(), BTreeSet::from(["KOSPI", "QQQ", "SPY"]));
+    assert_eq!(
+        table.bases(),
+        BTreeSet::from(["KOSDAQ", "KOSPI", "QQQ", "SPY"])
+    );
     assert_eq!(table.us_bases(), BTreeSet::from(["QQQ", "SPY"]));
     // Owner decision 2026-10-06 (국장도 같은 원칙): KR reads KOSPI at its
     // long-run median (14.0, measured 2010-2026) — never the legacy 12.
     assert_eq!(table.kr_basis(), "KOSPI");
     assert_eq!(table.vol_target_annual_pct("KOSPI"), Some(14.0));
+    // SB-56 (lead 6e 2026-10-14): a KR name reads its listing board's index — KOSPI names the
+    // KOSPI benchmark, KOSDAQ names the KOSDAQ composite, its target not measured yet (the lake
+    // holds no KOSDAQ D1 row): its vol axis not ready, never KOSPI's target in its place.
+    assert_eq!(table.kr_board_basis("KOSPI"), Some("KOSPI"));
+    assert_eq!(table.kr_board_basis("KOSDAQ"), Some("KOSDAQ"));
+    assert_eq!(table.kr_board_basis("KONEX"), None);
+    assert!(table.is_kr_basis("KOSDAQ") && table.is_kr_basis("KOSPI"));
+    assert!(!table.is_kr_basis("SPY"));
+    assert_eq!(table.vol_target_annual_pct("KOSDAQ"), None);
+    assert!(!table.us_bases().contains("KOSDAQ"));
     // Owner decision 2026-10-06 (가'): Technology · Telecommunications → QQQ.
     assert_eq!(
         table.basis_of(Some("Technology")),
@@ -97,7 +110,10 @@ fn the_repository_table_maps_sectors_to_their_basis() {
     assert!(table.sector_indexes_approved());
     assert_eq!(table.sector_indexes(MarketId::Us).len(), 11);
     assert_eq!(table.sector_indexes(MarketId::Kr).len(), 46);
-    assert_eq!(table.bases(), BTreeSet::from(["KOSPI", "QQQ", "SPY"]));
+    assert_eq!(
+        table.bases(),
+        BTreeSet::from(["KOSDAQ", "KOSPI", "QQQ", "SPY"])
+    );
     assert_eq!(table.market_basis(MarketId::Us), "SPY");
     assert_eq!(table.market_basis(MarketId::Kr), "KOSPI");
     let pick = |market, key| table.sector_index_of(market, key);
@@ -180,7 +196,10 @@ fn a_table_it_cannot_read_is_refused() {
     refused(&|value| value["bases"]["SPY"]["vol_target_annual_pct"] = json!(0.0));
     refused(&|value| value["markets"]["US"]["sectors"]["Technology"] = json!("IWM"));
     refused(&|value| value["markets"]["US"]["default_basis"] = json!("DIA"));
-    refused(&|value| value["markets"]["KR"]["basis"] = json!("KOSDAQ"));
+    refused(&|value| value["markets"]["KR"]["basis"] = json!("KOSPI200"));
+    // A KR board names a basis of the table, and a board is named.
+    refused(&|value| value["markets"]["KR"]["boards"]["KOSDAQ"] = json!("KOSDAQ150"));
+    refused(&|value| value["markets"]["KR"]["boards"][" "] = json!("KOSDAQ"));
     refused(&|value| {
         value["markets"]
             .as_object_mut()
