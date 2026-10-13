@@ -11,7 +11,7 @@
 stock-reasons  (의존 없음: serde)          ← 사유 코드 정본(TOML) → Rust Reason + 데스크 사전 JSON
 stock-domain   (기존)
 stock-strategy (기존 + 가드 언어 평가 Lane: 스칼라 폭·열 폭)   ← de 가 바꿈, 8f 는 소비
-stock-position (기존 reducer — 원장·불변식 그대로)
+stock-position (기존 reducer — 원장·불변식 그대로, 단 사건 하나 추가: `LadderRevised`(D3, §6-1))
 stock-judge    → domain · strategy · position · reasons          ← 판단 층(표·해석기·규칙 행렬·효과기 출력)
 특징 층        → domain · strategy(Lane) · reasons (위치는 8f 설계에서 확정: stock-data/stock-analysis 안 모듈 또는 새 crate)
 stock-host     → 위 전부 (스케줄러·입출력·영속만)
@@ -25,9 +25,9 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 |---|---|---|---|
 | 발견 | (특징 층 쿼리) | — | 특징 층: 검색식·셋업 = 텐서 위 쿼리 → 발견 사건 |
 | 후보 | `candidate` | Discovered · Observing · ScenarioReady · Closed(이유) | judge |
-| 시나리오 | `scenario` | Own(rev) · Support(depth) · BrkPb · Refused | judge — **시나리오를 쓰는 자는 이 기계 하나**(다른 기계는 결과만 내고 compose 가 개정을 유도) |
-| 진입 | `entry` · `gate` · `arbitration` | Watch…Active / Requested·Sized·Refused·Held / (순서 행렬) | judge — 한 종목 한 틱 한 요청, 등급→점수→진입 키 |
-| 포지션 원장 | `position` | reducer(기존) | stock-position — 변경 없음 |
+| 시나리오 | `scenario` | Own(rev) · BrkPb · Support(depth) · Closed — 머무는 Refused 없음(S7-7: 거절 → 같은 사건에서 지지 개정 1회 → 없으면 Closed `SCENARIO_REVISION_REFUSED:<사유>`) | judge — **시나리오를 쓰는 자는 이 기계 하나**(다른 기계는 결과만 내고 compose 가 개정을 유도) |
+| 진입 | `entry` · `gate` · `arbitration` | Watch…Active / Requested·Sized·Refused·Held(truth/quote 30 s)·Refused(오늘: 같은 세션 재진입 금지) / (순서 행렬) | judge — 한 종목 한 틱 한 요청, 등급→점수→진입 키 |
+| 포지션 원장 | `position` | reducer(기존) | stock-position — `LadderRevised` 사건 하나만 추가(§6-1) |
 | 관리·청산 | `pm` · `zone` · `invalid` · `exit` · `extended` · `ladder` | de §3 | judge → compose → 효과기 하나 → reducer 사건·테이프 링크·사이드카·no-trade |
 
 - **compose(같은 lot 같은 틱)**: 0. 보호 행을 기계를 가로질러 먼저(`deadline_passed` 독립 최상위) · 1. 보호가 있으면 그것만 · 2. 재량 매도 중 최우선 하나 · 3. 손절 상향 = 최댓값(동점 = 구조 행) · 4. 불타기 틱당 하나, 상향 뒤(플레이북 lot 만, 축 매개변수 add_after_raise) · 5. 기록 전부. 같은 틱 매도 순서표 = de §3-1(10행).
@@ -69,6 +69,11 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 - 열린 Shadow lot 4(KR-SHADOW-1, V4 판) → 사이드카 1회 변환 `stock_judge::migrate::from_manage_memory`(옛 바이트 보관, 되돌림 가능) — 리허설에서 pm·exit·ladder 변환 확인.
 - 퇴역 판: S04_SWING_BREAKOUT 1.0.0–1.3.0(V1–V3) — 등록부 상수 목록, 활성화·되돌리기 = PACKAGE_RETIRED 거절, 디렉터리는 그대로(package_set_hash 불변), 옛 기록 읽기 경로는 패키지 적재 없음(de 확인).
 
+### 6-1. reducer 확장 `LadderRevised` (D3, 리드 승인 10-14)
+- 보유 중 개정 = 새 E·새 다리(명세 §7-3)를 내려면 지금 불변식(PLANNED_LADDER_ONLY)으로는 길이 없다 → 새 사건 `LadderRevised { scenario_revision_link, rungs }`.
+- 조건(모두 reducer 가 검사): 남은 계획 다리 전부 버림 · 새 다리는 새 E 아래 엄격 하강 · H′ ≥ 지금 손절(상향만) · Σq·(p−H′) ≤ 남은 위험 예산(처음 1R, RISK_BUDGET_FIXED) · 종목 30 % 상한 · 개정 링크 필수.
+- 불변식 재정의: "사다리는 진입 계획 또는 LadderRevised 로만 바뀐다" — 검사는 그대로, 출처만 하나 추가. 골든(golden_reducer·golden_starter_ladder)에 계약 사례. 원장 확장 = de(b6).
+
 ## 7. 의도된 동작 변경 (재생 비교에서 차이를 설명하는 목록)
 
 | id | 바뀜 | 근거 |
@@ -80,9 +85,12 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | I2 | 실패 돌파 > ⑥ 부분 익절 | 보호 우선 |
 | I3 | 실패 돌파도 일하는 익절을 취소하고 보호 사슬로 | 보호 매도 6곳과 같게 |
 | I4 | 모든 보호 경로 = CA 먼저(Judge::hold 방식) | 틈 제거, 불변식 시험 |
-| K2 | 종가 확인 f64 0.5 % → 정수 50 bp(경계값만) | 정수 회계 |
-| K3 | V1–V3 판 퇴역, 그 판 전용 단 제거 | 정민님 10-06 TP·시간 청산·giveback 폐지 + 미배포 |
-| A1–A11·D4·D6·D8·D9·S7-7·NXT ⑦·US 사다리·한 종목 한 요청·합병 범주 3분할 | (10-14 결정들) | owner-decisions 10-14 절들·6e-lead.md |
+| K3 | V1–V3 판 퇴역, 그 판 전용 단 제거(옛 ③ CLOSE_CONFIRM_BREAK 포함 — K2 흡수) | 정민님 10-06 TP·시간 청산·giveback 폐지 + 미배포 |
+| D4·D6·S7-7·A7(한 종목 한 요청·한 중재) | 태그에 없음 → 재생에서 차이로 보임 | owner-decisions 10-14 · 6e-lead.md |
+| 관문 합침(M1–M19) | 두 관문이 동시에 막을 때 **남는 보류 코드만** 바뀜(보류/통과는 같음) | de 대응표 §I |
+| 기록만 늘어남 | ZONE_TP_GIVEN_UP · 불타기 거절 11 · Accumulate·ladder 보류 기록 · EXT_BREACH_RECOVERED_AT_OPEN · STARTER_SUPERSEDED_BY_TRIGGER · `<코드>_SUPERSEDED` | 결정 행동은 같음 |
+
+- 이미 태그 96f3731d4 에 들어 있어 차이를 만들지 않는 것: A5·A6·A8·A9·A10·A11·A12·D7/NXT ⑦·D8·D9 (de 가 merge-base 로 확인). US 사다리(프로필 시장 목록)의 태그 포함 여부는 재생 준비 때 확인.
 
 재생: 같은 실거래일(같은 lake)을 태그와 새 구조로 각각 → 같은 시각·개체의 결정(주문·손절·불타기·청산·보류 이유)을 행 단위 비교. 이 표로 설명 안 되는 차이 = 기능 손실.
 
