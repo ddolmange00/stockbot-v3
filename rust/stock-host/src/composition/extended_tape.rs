@@ -1,0 +1,390 @@
+//! The extended-session minutes of held instruments (SB-67, 정민님 결정 ⑦ 2026-10-13 17:0x: no new
+//! entry in an extended session, but stops and profit protection hold there, breached below the
+//! regular stop − 0.3 D1-ATR `[U]`; af data side, b6 judges `AFTER_H_BREACH` in `manage.rs`).
+//!
+//! # What is read
+//!
+//! The collector's REST minute tape of the extended sessions (`stock_stream::tape::TAPE_EXT_DATASET`
+//! = `bars_rest_ext`, partitions `market=<M>/tf=M1/date=<D>/bucket=<NN>`, `bars.v2`): KR the KRX
+//! after-market prints (the tape asks `J`, KRX only — NXT is not collected), US the pre-market from
+//! 04:00 ET and the after-market to 20:00 ET. Every bucket of the dates asked is read, again only
+//! when its `CURRENT` moved; of each minute the highest revision, and only a row received by the
+//! instant asked (`ingested_at_ns`, else the generation's commit) and whose minute had ended then.
+//!
+//! # One observation ([`ExtendedObservation`])
+//!
+//! Per instrument and extended session, as of `at_ns`: the session's kind and local trading date,
+//! the **cumulative** low since the session's start (`ext_low`) and the start of the minute that
+//! set it (`ext_low_ns`) — so `ext_low < H − 0.3·ATR` first true is the first breach — the last
+//! close, the volume and the minutes read, and the bucket generation read. A session the data
+//! cannot speak for is an observation without values and with `ext_cause`: `NXT_NOT_COLLECTED`
+//! (NXT's pre/after sessions), `EXT_NO_PRINTS_YET` (open, no minute yet), `EXT_TAPE_NOT_READ` (the
+//! lake could not be read). Plain `Copy` data: the runner hands it to `manage` (pure, no I/O) beside
+//! the instrument's gates.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use chrono::{NaiveDate, TimeZone, Timelike};
+use stock_data::calendar::{local_datetime, market_tz};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::{Fixed, Price};
+use stock_stream::pipeline::read_committed_bars_in;
+use stock_stream::tape::TAPE_EXT_DATASET;
+
+/// Rows one bucket generation may hold before it is refused unread (`[U]`, an extended day of a
+/// bucket is a few thousand minutes).
+const MAX_BUCKET_ROWS: u64 = 2_000_000;
+const MINUTE_NS: i64 = 60_000_000_000;
+
+/// The extended sessions (b6's names, 46 2026-10-13).
+pub const KRX_AFTER: &str = "KRX_AFTER_SINGLE";
+/// NXT's pre-market.
+pub const NXT_PRE: &str = "NXT_PRE";
+/// NXT's after-market.
+pub const NXT_AFTER: &str = "NXT_AFTER";
+/// The US pre-market (04:00–09:30 ET).
+pub const US_PRE: &str = "US_PRE";
+/// The US after-market (16:00–20:00 ET).
+pub const US_AFTER: &str = "US_AFTER";
+/// `ext_cause`: the tape asks KRX only (`J`).
+pub const NXT_NOT_COLLECTED: &str = "NXT_NOT_COLLECTED";
+/// `ext_cause`: the session is open and no minute of it was received yet.
+pub const EXT_NO_PRINTS_YET: &str = "EXT_NO_PRINTS_YET";
+/// `ext_cause`: the tape could not be read (the book's error says why).
+pub const EXT_TAPE_NOT_READ: &str = "EXT_TAPE_NOT_READ";
+
+/// One extended session of one instrument as of an instant (module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtendedObservation {
+    /// [`KRX_AFTER`], [`NXT_PRE`], [`NXT_AFTER`], [`US_PRE`] or [`US_AFTER`].
+    pub session_kind: &'static str,
+    /// The local trading date the session belongs to.
+    pub session_date: NaiveDate,
+    /// The cumulative low since the session's start; `None` without a minute.
+    pub ext_low: Option<Price>,
+    /// The start of the minute that set `ext_low`.
+    pub ext_low_ns: Option<i64>,
+    /// The last minute's close.
+    pub ext_last: Option<Price>,
+    /// The session's volume so far.
+    pub ext_volume: i64,
+    /// Minutes read.
+    pub ext_minutes: u32,
+    /// The highest bucket generation read (`bars_rest_ext`).
+    pub ext_generation: Option<u64>,
+    /// Why there is no value ([`NXT_NOT_COLLECTED`], [`EXT_NO_PRINTS_YET`], [`EXT_TAPE_NOT_READ`]).
+    pub ext_cause: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ExtMinute {
+    ts_ns: i64,
+    low: i64,
+    close: i64,
+    volume: i64,
+    scale: u8,
+    received_ns: i64,
+    revision: u32,
+}
+
+struct Bucket {
+    generation: u64,
+    /// Instrument → its minutes.
+    minutes: BTreeMap<String, Vec<ExtMinute>>,
+}
+
+/// The extended-session tape of the instruments asked (module doc).
+#[derive(Default)]
+pub struct ExtendedTapeBook {
+    root: Option<PathBuf>,
+    /// `(market code, date, bucket dir)` → what was read of it.
+    buckets: BTreeMap<(&'static str, NaiveDate, String), Bucket>,
+    /// The last refresh's failure, `None` once one succeeds.
+    error: Option<String>,
+}
+
+impl ExtendedTapeBook {
+    /// The tape the canonical lake `root` holds; nothing read until [`ExtendedTapeBook::refresh`].
+    pub fn from_lake(root: Option<PathBuf>) -> ExtendedTapeBook {
+        ExtendedTapeBook {
+            root,
+            buckets: BTreeMap::new(),
+            error: None,
+        }
+    }
+
+    /// The last refresh's failure.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Reads again the buckets of `days` (market, local date) whose `CURRENT` moved, keeping only
+    /// `instruments`' minutes, and drops the dates not asked. `Err` names what could not be read;
+    /// what was read stays.
+    pub fn refresh(
+        &mut self,
+        days: &[(MarketId, NaiveDate)],
+        instruments: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        let Some(root) = self.root.clone() else {
+            return Ok(());
+        };
+        self.buckets
+            .retain(|(code, date, _), _| days.iter().any(|(m, d)| m.code() == *code && d == date));
+        let mut problems = Vec::new();
+        for (market, date) in days {
+            let dir = root
+                .join(TAPE_EXT_DATASET)
+                .join(format!("market={}", market.code()))
+                .join("tf=M1")
+                .join(format!("date={date}"));
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    problems.push(format!("{}: {error}", dir.display()));
+                    continue;
+                }
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.starts_with("bucket=") || !entry.path().join("CURRENT").exists() {
+                    continue;
+                }
+                let partition = format!("market={}/tf=M1/date={date}/{name}", market.code());
+                let current = std::fs::read_to_string(entry.path().join("CURRENT"))
+                    .ok()
+                    .and_then(|text| text.trim().parse::<u64>().ok());
+                let key = (market.code(), *date, name.clone());
+                if current.is_some() && self.buckets.get(&key).map(|b| b.generation) == current {
+                    continue;
+                }
+                match read_committed_bars_in(&root, TAPE_EXT_DATASET, &partition, MAX_BUCKET_ROWS) {
+                    Ok(Some(committed)) => {
+                        let mut minutes: BTreeMap<String, Vec<ExtMinute>> = BTreeMap::new();
+                        for row in committed.rows {
+                            if !instruments.contains(&row.instrument_id) {
+                                continue;
+                            }
+                            minutes
+                                .entry(row.instrument_id)
+                                .or_default()
+                                .push(ExtMinute {
+                                    ts_ns: row.ts_ns,
+                                    low: row.low,
+                                    close: row.close,
+                                    volume: row.volume,
+                                    scale: row.price_scale,
+                                    received_ns: row
+                                        .ingested_at_ns
+                                        .unwrap_or(committed.committed_at_ns),
+                                    revision: row.revision,
+                                });
+                        }
+                        for list in minutes.values_mut() {
+                            list.sort_by_key(|m| (m.ts_ns, m.revision));
+                        }
+                        if !committed.quarantined.is_empty() {
+                            problems.push(format!(
+                                "{TAPE_EXT_DATASET}/{partition}: quarantined {}",
+                                committed.quarantined.join(", ")
+                            ));
+                        }
+                        self.buckets.insert(
+                            key,
+                            Bucket {
+                                generation: committed.generation,
+                                minutes,
+                            },
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(error) => problems.push(format!("{TAPE_EXT_DATASET}/{partition}: {error}")),
+                }
+            }
+        }
+        self.error = (!problems.is_empty()).then(|| problems.join("; "));
+        match &self.error {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+
+    /// The extended sessions of `instrument` open at `at_ns` (module doc): KR after the close the
+    /// KRX after-market and NXT's, KR before the open NXT's pre-market, US before the open the
+    /// pre-market and after the close the after-market; `[None, None]` during a regular session.
+    pub fn observe(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> [Option<ExtendedObservation>; 2] {
+        let local = local_datetime(at_ns, market_tz(market));
+        let date = local.date_naive();
+        let minutes = local.hour() * 60 + local.minute();
+        let at = |hour: u32, minute: u32| -> Option<i64> {
+            market_tz(market)
+                .from_local_datetime(&date.and_hms_opt(hour, minute, 0)?)
+                .single()?
+                .timestamp_nanos_opt()
+        };
+        let cause_only = |kind: &'static str, cause: &'static str| ExtendedObservation {
+            session_kind: kind,
+            session_date: date,
+            ext_low: None,
+            ext_low_ns: None,
+            ext_last: None,
+            ext_volume: 0,
+            ext_minutes: 0,
+            ext_generation: None,
+            ext_cause: Some(cause),
+        };
+        match market {
+            MarketId::Kr if minutes >= 15 * 60 + 30 => [
+                at(15, 30).map(|from| self.read(market, instrument, KRX_AFTER, date, from, at_ns)),
+                Some(cause_only(NXT_AFTER, NXT_NOT_COLLECTED)),
+            ],
+            MarketId::Kr if minutes < 9 * 60 => {
+                [Some(cause_only(NXT_PRE, NXT_NOT_COLLECTED)), None]
+            }
+            MarketId::Us if minutes < 9 * 60 + 30 && minutes >= 4 * 60 => [
+                at(4, 0).map(|from| self.read(market, instrument, US_PRE, date, from, at_ns)),
+                None,
+            ],
+            MarketId::Us if minutes >= 16 * 60 => [
+                at(16, 0).map(|from| self.read(market, instrument, US_AFTER, date, from, at_ns)),
+                None,
+            ],
+            _ => [None, None],
+        }
+    }
+
+    fn read(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        kind: &'static str,
+        date: NaiveDate,
+        from_ns: i64,
+        at_ns: i64,
+    ) -> ExtendedObservation {
+        let mut out = ExtendedObservation {
+            session_kind: kind,
+            session_date: date,
+            ext_low: None,
+            ext_low_ns: None,
+            ext_last: None,
+            ext_volume: 0,
+            ext_minutes: 0,
+            ext_generation: None,
+            ext_cause: None,
+        };
+        // The highest revision of each minute received by `at_ns`, the minute ended by then.
+        let mut best: BTreeMap<i64, ExtMinute> = BTreeMap::new();
+        for ((code, day, _), bucket) in &self.buckets {
+            if *code != market.code() || *day != date {
+                continue;
+            }
+            let Some(list) = bucket.minutes.get(instrument) else {
+                continue;
+            };
+            out.ext_generation = Some(out.ext_generation.unwrap_or(0).max(bucket.generation));
+            for m in list {
+                if m.ts_ns < from_ns
+                    || m.ts_ns.saturating_add(MINUTE_NS) > at_ns
+                    || m.received_ns > at_ns
+                {
+                    continue;
+                }
+                if best
+                    .get(&m.ts_ns)
+                    .is_none_or(|kept| kept.revision < m.revision)
+                {
+                    best.insert(m.ts_ns, *m);
+                }
+            }
+        }
+        let mut low: Option<(i64, i64, u8)> = None;
+        for m in best.values().filter(|m| m.volume > 0) {
+            if low.is_none_or(|(l, ..)| m.low < l) {
+                low = Some((m.low, m.ts_ns, m.scale));
+            }
+            out.ext_volume = out.ext_volume.saturating_add(m.volume);
+            out.ext_minutes += 1;
+            out.ext_last = Fixed::new(m.close, m.scale).ok();
+        }
+        match low {
+            Some((raw, ts, scale)) => {
+                out.ext_low = Fixed::new(raw, scale).ok();
+                out.ext_low_ns = Some(ts);
+            }
+            None => {
+                out.ext_cause = Some(if self.error.is_some() {
+                    EXT_TAPE_NOT_READ
+                } else {
+                    EXT_NO_PRINTS_YET
+                });
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kst(hour: u32, minute: u32) -> i64 {
+        market_tz(MarketId::Kr)
+            .with_ymd_and_hms(2026, 10, 13, hour, minute, 0)
+            .single()
+            .and_then(|t| t.timestamp_nanos_opt())
+            .expect("an instant")
+    }
+
+    /// The sessions open at an instant, and what an empty tape says of each: KR after the close the
+    /// KRX after-market (no minute yet) beside NXT's (not collected); KR before the open NXT's
+    /// pre-market; nothing during the regular session; the US pre-market at 05:00 ET.
+    #[test]
+    fn an_empty_tape_names_why_each_open_session_has_no_value() {
+        let book = ExtendedTapeBook::from_lake(None);
+        let [krx, nxt] = book.observe(MarketId::Kr, "005930", kst(16, 0));
+        let krx = krx.expect("the KRX after-market");
+        assert_eq!(
+            (
+                krx.session_kind,
+                krx.ext_cause,
+                krx.ext_low,
+                krx.ext_minutes
+            ),
+            (KRX_AFTER, Some(EXT_NO_PRINTS_YET), None, 0)
+        );
+        assert_eq!(
+            krx.session_date,
+            NaiveDate::from_ymd_opt(2026, 10, 13).expect("a date")
+        );
+        let nxt = nxt.expect("NXT's after-market");
+        assert_eq!(
+            (nxt.session_kind, nxt.ext_cause),
+            (NXT_AFTER, Some(NXT_NOT_COLLECTED))
+        );
+        let [pre, none] = book.observe(MarketId::Kr, "005930", kst(8, 30));
+        assert_eq!(pre.map(|o| o.session_kind), Some(NXT_PRE));
+        assert!(none.is_none());
+        assert_eq!(
+            book.observe(MarketId::Kr, "005930", kst(11, 0)),
+            [None, None]
+        );
+        let et = market_tz(MarketId::Us)
+            .with_ymd_and_hms(2026, 10, 13, 5, 0, 0)
+            .single()
+            .and_then(|t| t.timestamp_nanos_opt())
+            .expect("an instant");
+        let [us, _] = book.observe(MarketId::Us, "AAPL", et);
+        assert_eq!(
+            us.map(|o| (o.session_kind, o.ext_cause)),
+            Some((US_PRE, Some(EXT_NO_PRINTS_YET)))
+        );
+    }
+}
