@@ -747,6 +747,10 @@ pub struct LadderRung {
     planned_qty: Qty,
     status: RungStatus,
     order: Option<OrderProgress>,
+    /// The plan generation the rung belongs to: 0 = frozen when the lot opened, one more at
+    /// each [`crate::PositionEvent::LadderRevised`] (a holding scenario revision's new legs,
+    /// decision D3 2026-10-14). Ladder geometry is checked within a generation.
+    generation: u32,
 }
 
 /// Untrusted shape of [`LadderRung`]; only reachable through `TryFrom`.
@@ -759,6 +763,16 @@ struct LadderRungWire {
     planned_qty: Qty,
     status: RungStatus,
     order: Option<OrderProgress>,
+    /// Left out at 0, so every rung stored before revisions existed reads and writes byte
+    /// for byte as it did.
+    #[serde(default, skip_serializing_if = "is_first_generation")]
+    generation: u32,
+}
+
+/// Whether a rung belongs to the plan frozen when its lot opened (generation 0).
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_first_generation(generation: &u32) -> bool {
+    *generation == 0
 }
 
 impl From<LadderRung> for LadderRungWire {
@@ -770,6 +784,7 @@ impl From<LadderRung> for LadderRungWire {
             planned_qty: rung.planned_qty,
             status: rung.status,
             order: rung.order,
+            generation: rung.generation,
         }
     }
 }
@@ -778,14 +793,15 @@ impl TryFrom<LadderRungWire> for LadderRung {
     type Error = PositionError;
 
     fn try_from(wire: LadderRungWire) -> Result<LadderRung, PositionError> {
-        LadderRung::from_parts(
+        Ok(LadderRung::from_parts(
             wire.id,
             wire.kind,
             wire.trigger_price,
             wire.planned_qty,
             wire.status,
             wire.order,
-        )
+        )?
+        .in_generation(wire.generation))
     }
 }
 
@@ -869,12 +885,24 @@ impl LadderRung {
             planned_qty,
             status: RungStatus::Planned,
             order: None,
+            generation: 0,
         })
     }
 
     /// Stable rung id.
     pub const fn id(&self) -> &RungId {
         &self.id
+    }
+
+    /// The plan generation the rung belongs to: 0 = frozen when the lot opened, one more at
+    /// each [`crate::PositionEvent::LadderRevised`].
+    pub const fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// The same rung in plan generation `generation`.
+    pub(crate) fn in_generation(self, generation: u32) -> LadderRung {
+        LadderRung { generation, ..self }
     }
 
     /// Ladder or pyramid.
@@ -1599,11 +1627,34 @@ impl PlannedLadder {
             }
         }
 
+        // Only ladder legs are laid by a holding revision (D3): a main entry and a pyramid
+        // leg belong to the plan as it opened.
+        if rungs
+            .iter()
+            .any(|r| r.kind != RungKind::Ladder && r.generation != 0)
+        {
+            return Err(PositionError::invalid_field(
+                "planned_ladder.generation",
+                "only ladder legs are laid by a revision",
+            ));
+        }
         let ladder: Vec<&LadderRung> = rungs
             .iter()
             .filter(|r| r.kind == RungKind::Ladder)
             .collect();
+        // The ladder comes in plan generations that never go back, and the geometry holds
+        // within one: a revision lays its legs under its own new line, which may sit above
+        // the earlier generation's written-off or filled legs.
         for pair in ladder.windows(2) {
+            if pair[1].generation < pair[0].generation {
+                return Err(PositionError::invalid_field(
+                    "planned_ladder.ladder",
+                    "ladder generations never go back",
+                ));
+            }
+            if pair[1].generation != pair[0].generation {
+                continue;
+            }
             if pair[1].trigger_price.raw() >= pair[0].trigger_price.raw() {
                 return Err(PositionError::invalid_field(
                     "planned_ladder.ladder",
@@ -1632,6 +1683,7 @@ impl PlannedLadder {
         if let Some(main) = main.first()
             && ladder
                 .iter()
+                .filter(|leg| leg.generation == 0)
                 .any(|leg| leg.trigger_price.raw() >= main.trigger_price.raw())
         {
             return Err(PositionError::invalid_field(
@@ -1681,6 +1733,51 @@ impl PlannedLadder {
     /// How the plan's ladder legs may size against each other.
     pub const fn quantities(&self) -> LadderQuantities {
         self.quantities
+    }
+
+    /// The latest plan generation of the ladder (0 with no leg laid by a revision).
+    pub fn generation(&self) -> u32 {
+        self.rungs
+            .iter()
+            .filter(|r| r.kind == RungKind::Ladder)
+            .map(|r| r.generation)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The plan a holding scenario revision lays ([`crate::PositionEvent::LadderRevised`],
+    /// D3): every ladder leg still `PLANNED` written off (`DISCARDED`), then `legs` — each a
+    /// `PLANNED` ladder leg — appended as the next generation, through the same geometry
+    /// gate as [`PlannedLadder::new`].
+    pub(crate) fn revised(&self, legs: Vec<LadderRung>) -> Result<PlannedLadder, PositionError> {
+        let generation = self
+            .generation()
+            .checked_add(1)
+            .ok_or(PositionError::Overflow("planned_ladder.generation"))?;
+        let mut rungs: Vec<LadderRung> = self
+            .rungs
+            .iter()
+            .map(|rung| {
+                if rung.kind == RungKind::Ladder && rung.status == RungStatus::Planned {
+                    rung.with_status(RungStatus::Discarded)
+                } else {
+                    rung.clone()
+                }
+            })
+            .collect();
+        for leg in legs {
+            if leg.kind != RungKind::Ladder
+                || leg.status != RungStatus::Planned
+                || leg.order.is_some()
+            {
+                return Err(PositionError::invalid_field(
+                    "planned_ladder.revised",
+                    "a revision lays planned ladder legs only",
+                ));
+            }
+            rungs.push(leg.in_generation(generation));
+        }
+        PlannedLadder::with_quantities(rungs, self.quantities)
     }
 
     /// Every rung, in declaration order.

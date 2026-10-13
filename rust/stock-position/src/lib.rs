@@ -137,7 +137,7 @@ pub use arbitration::{
 };
 pub use capital::{Reservation, ReservationClass, SagaState};
 pub use error::{Invariant, PositionError};
-pub use event::{BrokerTruth, ExitReason, PositionEvent, ReconciledOrder};
+pub use event::{BrokerTruth, ExitReason, PositionEvent, ReconciledOrder, RevisedLeg};
 pub use fill::{
     FILL_FACT_FIELDS, FillFacts, FillFactsError, FillLedger, FillLedgerError, FillVerdict,
 };

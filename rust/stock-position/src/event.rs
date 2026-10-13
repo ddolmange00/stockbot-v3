@@ -318,6 +318,21 @@ pub enum PositionEvent {
         /// Index into [`crate::PlannedLadder::rungs`].
         tranche_idx: usize,
     },
+    /// A holding scenario revision lays a new generation of ladder legs (`STRATEGY.md` §7-3
+    /// "새 E·새 다리", decision D3 2026-10-14): every ladder leg still `PLANNED` is written off
+    /// and `legs` — strictly descending, each above the stop — join the plan as its next
+    /// generation. It sends nothing: each leg is taken later by `AddRequested`. Refused on a
+    /// lot that is closed, recovering or leaving, under an unknown buy or the kill latch,
+    /// while a ladder leg's order is live, and when the legs' planned risk
+    /// `Σ qty × (price − stop)` does not fit in the frozen 1R less what is committed.
+    LadderRevised {
+        /// Causal order.
+        ordering: OrderingKey,
+        /// The scenario revision the legs are laid for (its tape link id); required.
+        scenario_revision_link: String,
+        /// The new legs, highest first.
+        legs: Vec<RevisedLeg>,
+    },
     /// Someone asked to cancel a working buy order — a planned rung's, or the
     /// lot's entry order.
     CancelRequested {
@@ -388,6 +403,17 @@ pub enum PositionEvent {
     },
 }
 
+/// One leg a [`PositionEvent::LadderRevised`] lays.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RevisedLeg {
+    /// The new rung's id; unique in the plan.
+    pub id: RungId,
+    /// The leg's price.
+    pub trigger_price: Price,
+    /// The leg's planned size.
+    pub planned_qty: Qty,
+}
+
 impl PositionEvent {
     /// Causal ordering key, present on every variant.
     pub const fn ordering(&self) -> &OrderingKey {
@@ -405,6 +431,7 @@ impl PositionEvent {
             | PositionEvent::PyramidRequested { ordering, .. }
             | PositionEvent::RungDiscarded { ordering, .. }
             | PositionEvent::RungRearmed { ordering, .. }
+            | PositionEvent::LadderRevised { ordering, .. }
             | PositionEvent::CancelRequested { ordering, .. }
             | PositionEvent::ExitRequested { ordering, .. }
             | PositionEvent::SleeveChangeRequested { ordering, .. }
@@ -431,6 +458,7 @@ impl PositionEvent {
             PositionEvent::PyramidRequested { .. } => "PYRAMID_REQUESTED",
             PositionEvent::RungDiscarded { .. } => "RUNG_DISCARDED",
             PositionEvent::RungRearmed { .. } => "RUNG_REARMED",
+            PositionEvent::LadderRevised { .. } => "LADDER_REVISED",
             PositionEvent::CancelRequested { .. } => "CANCEL_REQUESTED",
             PositionEvent::ExitRequested { .. } => "EXIT_REQUESTED",
             PositionEvent::SleeveChangeRequested { .. } => "SLEEVE_CHANGE_REQUESTED",
