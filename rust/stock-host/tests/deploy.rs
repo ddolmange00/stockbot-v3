@@ -1528,9 +1528,10 @@ fn an_s11_deployment_without_ranks_is_refused() {
 const RETIRED: [&str; 1] = ["ACC_HIDDEN_GEM"];
 
 /// The capability tables the operator file states by hand (`C:\stock\etc\deploy.toml`,
-/// 2026-10-12): step o (`scripts/ops/deploy/package-set.ps1`) writes every other table the set
-/// binds from its templates, and stops on one it has none for.
-const HAND_STATED: [&str; 8] = [
+/// 2026-10-12, and the intraday setups table the release's install adds, 02 B v1): step o
+/// (`scripts/ops/deploy/package-set.ps1`) writes every other table the set binds from its
+/// templates, and stops on one it has none for.
+const HAND_STATED: [&str; 9] = [
     "OHLCV.S1",
     "OHLCV.M1",
     "OHLCV.M15",
@@ -1539,6 +1540,7 @@ const HAND_STATED: [&str; 8] = [
     "SESSION.ACTIVITY",
     "STRUCTURE.ZONES",
     "FEATURE.atr_14",
+    "STRUCTURE.SETUPS_M15",
 ];
 
 /// The release's package set: each strategy of `strategies/packages` at its newest version, the
@@ -1582,7 +1584,7 @@ fn stated_table(id: &str) -> String {
         "OHLCV.M15" => ("KIS_WS", 1_350 * NS),
         "OHLCV.M30" => ("KIS_WS", 2_700 * NS),
         "OHLCV.H1" => ("KIS_WS", 5_400 * NS),
-        "SESSION.ACTIVITY" => ("KIS_WS", 3_600 * NS),
+        "SESSION.ACTIVITY" | "STRUCTURE.SETUPS_M15" => ("KIS_WS", 3_600 * NS),
         "OHLCV.W1" => ("LAKE_D1", 175_500 * NS),
         _ => ("LAKE_D1", 35_100 * NS),
     };
@@ -1660,11 +1662,18 @@ fn the_release_package_set_deploys_and_step_o_binds_what_deploy_init_binds() {
         "{set:?}"
     );
 
-    // Every capability a package declares, and the lanes deploy init binds whatever they declare.
-    let mut stated: BTreeSet<String> = ["OHLCV.S1", "OHLCV.D1", "OHLCV.W1", "FEATURE.atr_14"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    // Every capability a package declares, the lanes deploy init binds whatever they declare, and
+    // the intraday setups table the operator states (bound only when stated, 02 B v1).
+    let mut stated: BTreeSet<String> = [
+        "OHLCV.S1",
+        "OHLCV.D1",
+        "OHLCV.W1",
+        "FEATURE.atr_14",
+        "STRUCTURE.SETUPS_M15",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
     let mut declared_lanes = BTreeSet::new();
     for (_, path) in &set {
         // `[[data_contract.required]]` / `[[data_contract.optional]]`, as package-set.ps1 reads them.
@@ -1779,7 +1788,7 @@ fn the_release_package_set_deploys_and_step_o_binds_what_deploy_init_binds() {
          $vocabulary = Get-DerivedVocabulary {repo} 'WORKTREE'\n\
          'VOCABULARY ' + (@($vocabulary) -join ' ')\n\
          $declared = @(foreach ($p in @({paths})) {{ Get-PackageDeclarations $p | ForEach-Object {{ $_.Capability }} }})\n\
-         $bound = Get-BoundCapabilities $declared $vocabulary $true\n\
+         $bound = Get-BoundCapabilities $declared $vocabulary $true $true\n\
          'BOUND ' + (@($bound) -join ' ')\n\
          $templates = Get-CapabilityTemplates\n\
          foreach ($id in @($templates.Keys)) {{ 'TEMPLATE ' + $id + ' ' + @($templates[$id].Keys)[0] }}\n",
