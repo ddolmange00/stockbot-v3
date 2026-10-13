@@ -3562,7 +3562,14 @@ fn a_protective_sell_refused_by_a_gate_that_never_holds_one_is_a_recorded_breach
     assert_eq!(h.lot(&lot).memory().reissue_after_ns(), Some(at + 1 + NS));
     let t2 = at + 2 * NS;
     let second = intent_of(&only_plan(&h.mark(INSTRUMENT, t2, 1_389)).1);
-    let again = details(&refuse_as(&mut h, &second, "BUYING_POWER", t2 + 1));
+    // Preflight's deny code, not its check's name (`BUYING_POWER`), which no
+    // refusal carries.
+    let again = details(&refuse_as(
+        &mut h,
+        &second,
+        "INSUFFICIENT_BUYING_POWER",
+        t2 + 1,
+    ));
     assert!(
         again
             .iter()
