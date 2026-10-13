@@ -13512,6 +13512,8 @@ mod tests {
             instrument,
             lower_limit_locked: false,
             sell_ceiling: None,
+            capable: true,
+            phase: Some(SessionState::Regular),
             market: MarketId::Kr,
             now_ns: 100 * ESCALATE_TIER_NS,
         }
