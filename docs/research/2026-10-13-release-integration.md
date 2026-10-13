@@ -489,7 +489,20 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
 
 **0. 사전(19:30~)**
 - §7 DB 사본 리허설 통과(quick_check ok, deploy init ranks 있음/없음, 21→22, packages)를 확인한다.
-- 20:00 데이터 작업: af SB-43b 분봉 정정 → 매물대 커밋(리드). 설치 전인지 뒤인지는 af와 맞추는 중이다(아래에 확정해 적는다).
+- **20:00 데이터 작업(af 확인 13:0x)**: 모두 lake와 `--state-dir`(잠금·로그)만 쓴다. runtime.sqlite는 열지 않는다. 러너가 돌든 멈췄든 상관없다.
+  - 이번 러너는 volume_profiles를 읽지 않는다(derive.rs:2403 VP_NOT_READY_CAUSE). D1은 쓰지 않으므로 W1·SB-40 부팅 순서도 바뀌지 않는다.
+  - 다만 부팅 중에 M1 세대가 바뀌면 첫 부팅 캐시가 섞이므로, **lake 쓰기가 모두 끝난 것을 확인한 뒤 러너를 세운다.**
+  - 실행 위치: 두 스크립트 모두 **rel 트리(C:\t\33-int)의 scripts\ops에서** 돌린다.
+    - `PYTHONPATH = <scratchpad>\33-release\gate\wheel-unpacked-2b05005a8;C:\t\33-int\python;C:\t\33-int`, python은 `C:\stock\venv-dev\Scripts\python.exe -X utf8`(-I는 PYTHONPATH를 무시하므로 쓰지 않는다).
+    - 설치된 휠에는 volume_profile_session이 없고, 두 스크립트는 C:\stock\src에 없다.
+    - 2b05005a8 이후 rel의 Rust 변경은 stock-host와 골든뿐이라 lake 행 규칙은 같다.
+  - 순서:
+    1. SB-43b `move_closing_auction.py`: 먼저 `--dry-run --scratch-root <scratch>`, 그다음 실제로 돌린다. 문서상 `repair_minute_basis.py`가 먼저인데, 이미 적용됐는지 리드가 확인한다.
+    2. 매물대 크레온: 15:30 뒤 표본 → 전체. 이미 끝났으면 건너뛴다.
+    3. 매물대 lake_m1 KR·US. KR 시작일은 af가 리드에게 09-02를 권했다.
+    4. lake 쓰기 끝을 확인한다.
+    5. 설치(아래 1~).
+  - af의 재비교(읽기 전용, 약 1 GB)는 설치와 첫 1시간 점검이 끝난 뒤에 한다. 휠 폴더는 그 뒤 af가 알리면 지운다.
 - 모의 보유 0, 일하는 주문 0: `Get-PaperHoldingReason`(ops-common).
 
 **1. 러너 정지**: `ops-shadow-stop`(모의 보유 검사 포함). 정지 뒤 live runtime.sqlite에 `PRAGMA quick_check`를 돌린다. `ok`가 아니면 멈춘다.
