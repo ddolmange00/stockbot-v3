@@ -714,3 +714,22 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
 - **설치 뒤 예상 상태(b6 D-6 2fdb080c0)**: execd가 READY에 닿는다. READY 뒤 장부 불일치나 UNKNOWN이 있으면 `stockctl health`가 **DEGRADED**(이유 명시)다. 녹색이 아닌 것이 정상이다. 첫 1시간 점검은 그 이유가 장부 불일치·UNKNOWN 중 하나인지 확인한다.
 - **33 슬롯에 넣은 측정**: 02 SB-70 데스크 daily_values 책 메모리(KR·US held·peak MiB, live lake 읽기 전용). 결과로 02가 설치 전 열 축소·기간 적재를 정한다.
 - **18:38 메모리 0.53~0.6 GB**: c2 시험 rustc(2.66 GB)가 원인이다. c2 가드(0.5 GB) 안이다. 다시 할 때는 --test 1~2개씩 돌리라고 권했다.
+- **미리보기 = 739b9ca7b (19:5x)**: 02 2c5e920c5(RawBar Eq 수정) 병합 48e28ce41, 02 f885c9442(러너 GradeBook daily_values 창 = 오늘 전 114세션, DAILY_VALUES_BEFORE_WINDOW) 병합 535d5d899, 5a d7bf2e998(US kis-rest 분봉 turnover 허용 1달러, 5a 조사: 없으면 US M15 약 80 %가 DEGRADED) 병합 739b9ca7b.
+  - 33 슬롯 19:29~19:37: workspace check가 02 SB-70의 RawBar `f64: Eq`(E0277) 하나로 stock-analysis와 그 의존(stock-host 전부)을 막았다. 02가 고쳤다. 21:00 뒤 첫 회차는 check → (통과 시) SB-63 → deploy → 02 골든 4개(diff 보관) → liquidity_floor → daily_values_memory(데스크 KR + 러너 창)다.
+  - SB-70 측정(옛 머리): KR held 153.6 MiB, peak 210.6 MiB / US 1.0 MiB.
+- **설치 체크리스트 추가(리드 19:5x, 02 C1-4 B)**:
+  - 매일 아침 러너 재시작(KR 07:40 SB-40 슬롯, US 체인 재시작 슬롯) **직전에 deploy 재해석 단계**를 넣는다.
+  - 멱등이고 diff 로그를 남긴다.
+  - 재시작이 거절되면 `UNIVERSE_REFRESH_DEFERRED` 표지가 남아야 한다.
+  - 예약 작업 연결은 설치 때 46이 한다.
+- **재시작 메모리 사전 점검 6.6 GB 재측정(리드 19:5x)**:
+  - 오늘 07:40 재시작이 다섯 번 거절됐다(여유 3.7~4.5 GB).
+  - 근거는 `scripts/ops/opsbuttons/ops-shadow-up.ps1`의 `-MinFreeMB 6600`이다. 주석은 "a runner boot took the host down by up to 5.6 GB; readiness table 5.1-9"이고, 여기에 1 GB 여유를 더한 값이다.
+  - **restart 모드도 이 점검을 옛 러너가 SERVING인 채로 한다.**
+    - 정지 때 풀리는 옛 스택(runtime·stream·execd, §8 실측 약 3.4 GB)과 데스크 serve(-StopDesk, 1.5 GB)가 여유에 들어가지 않는다.
+    - 그래서 재시작은 사실상 부팅 피크 + 옛 스택만큼을 요구한다.
+  - 리허설에서 잴 것:
+    1. 사본 firstboot의 부팅 피크다. 여유 최저점과 runtime·stream·execd 작업 메모리 최댓값을 함께 잰다.
+    2. 정지 때 풀리는 양이다. 라이브 정지는 설치 때만 하므로 설치 step c 전후 여유 차이로 잰다.
+  - 고칠 방향(근거 확보 뒤): restart 점검 = (측정 부팅 피크 + 여유분) − (정지로 풀리는 옛 스택 + 내리는 데스크)다. 또는 정지 뒤 부팅 직전에 한 번 더 재는 2단 점검이다. start 모드(러너가 내려가 있음)는 부팅 피크 + 여유분 그대로다.
+  - 이 스크립트는 운영 버튼이 돌리는 파일이다. 고치는 것은 저장소 판이고 릴리스로 들어간다. 설치된 C:\stock\ops 판은 손으로 고치지 않는다.
