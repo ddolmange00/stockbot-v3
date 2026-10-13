@@ -125,9 +125,11 @@ async fn run(args: WorkerArgs) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    log(serde_json::json!({"report_worker": "start", "pid": std::process::id(),
+    log(
+        serde_json::json!({"report_worker": "start", "pid": std::process::id(),
         "model": config.engine.model, "daily_cap_usd": config.budget.daily_cap_usd,
-        "rss_cap_mb": config.worker.rss_cap_mb, "rss_mb": rss_mb()}));
+        "rss_cap_mb": config.worker.rss_cap_mb, "rss_mb": rss_mb()}),
+    );
     let mut engine_status = ("UNKNOWN_YET".to_owned(), None::<String>);
     loop {
         let conn = match queue::open(&root, true) {
@@ -147,12 +149,16 @@ async fn run(args: WorkerArgs) -> ExitCode {
                 beat(&conn, &config, &engine_status, Some(&request.request_id));
                 let outcome = process(&root, &conn, &config, &request, &mut engine_status).await;
                 let _ = queue::finish(&conn, &request.request_id, &outcome, now_us());
-                log(serde_json::json!({"report_worker": "request", "id": request.request_id,
-                    "outcome": format!("{outcome:?}"), "rss_mb": rss_mb()}));
+                log(
+                    serde_json::json!({"report_worker": "request", "id": request.request_id,
+                    "outcome": format!("{outcome:?}"), "rss_mb": rss_mb()}),
+                );
                 beat(&conn, &config, &engine_status, None);
                 if rss_mb().is_some_and(|mb| mb > config.worker.rss_cap_mb as f64) {
-                    log(serde_json::json!({"report_worker": "exit", "cause": "RSS_CAP",
-                        "rss_mb": rss_mb(), "rss_cap_mb": config.worker.rss_cap_mb}));
+                    log(
+                        serde_json::json!({"report_worker": "exit", "cause": "RSS_CAP",
+                        "rss_mb": rss_mb(), "rss_cap_mb": config.worker.rss_cap_mb}),
+                    );
                     return ExitCode::SUCCESS;
                 }
             }
@@ -225,7 +231,10 @@ async fn process(
     let (key, shape) = match load_key(root, &config.engine) {
         Ok(found) => found,
         Err(e) => {
-            *engine_status = ("NOT_CONFIGURED".to_owned(), Some(format!("{}: {}", e.code, e.detail)));
+            *engine_status = (
+                "NOT_CONFIGURED".to_owned(),
+                Some(format!("{}: {}", e.code, e.detail)),
+            );
             return failed(e.code, e.detail);
         }
     };
@@ -299,7 +308,11 @@ fn ledger(
     result: &Result<super::engine::Answer, EngineError>,
 ) {
     let (status, outcome, usage) = match result {
-        Ok(answer) => (Some(answer.http_status), "OK".to_owned(), Some(answer.usage.clone())),
+        Ok(answer) => (
+            Some(answer.http_status),
+            "OK".to_owned(),
+            Some(answer.usage.clone()),
+        ),
         Err(e) => (e.http_status, e.code.to_owned(), e.usage.clone()),
     };
     let usage = usage.unwrap_or_default();
@@ -371,7 +384,15 @@ pub async fn write_report(
     budget_allows(conn, config, estimate_input_tokens(&[&bundle_text]))?;
     let _ = advance(State::Writing);
     let first = engine.call("WRITE", &[first_turn(&bundle_text)]).await;
-    ledger(conn, request, 0, "WRITE", engine.model(), &config.prices.revision, &first);
+    ledger(
+        conn,
+        request,
+        0,
+        "WRITE",
+        engine.model(),
+        &config.prices.revision,
+        &first,
+    );
     let first = first?;
     let _ = advance(State::Checking);
     let draft: Draft = serde_json::from_str(&first.text).map_err(|e| EngineError {
@@ -414,7 +435,15 @@ pub async fn write_report(
             let _ = advance(State::Rewriting);
             let turns = rewrite_turns(&bundle_text, &first.text, &instruction);
             let second = engine.call("REWRITE", &turns).await;
-            ledger(conn, request, 1, "REWRITE", engine.model(), &config.prices.revision, &second);
+            ledger(
+                conn,
+                request,
+                1,
+                "REWRITE",
+                engine.model(),
+                &config.prices.revision,
+                &second,
+            );
             if let Ok(answer) = &second {
                 usage.calls.push(answer.usage.clone());
                 usage.cost_usd += answer.usage.cost_usd;
@@ -456,7 +485,11 @@ pub fn assemble(
     sentences.sort_by(|a, b| (a.0.index, &a.0.text).cmp(&(b.0.index, &b.0.text)));
     let inputs: BTreeMap<&str, &InputState> =
         bundle.inputs.iter().map(|i| (i.id.as_str(), i)).collect();
-    let summary = summarize(sentences.iter().map(|(_, check, rewritten)| (check, *rewritten)));
+    let summary = summarize(
+        sentences
+            .iter()
+            .map(|(_, check, rewritten)| (check, *rewritten)),
+    );
     let sections = SECTIONS
         .iter()
         .map(|(id, title)| {

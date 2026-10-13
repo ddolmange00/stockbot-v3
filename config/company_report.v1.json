@@ -97,8 +97,8 @@
     "beta_weeks": 104,
     "beta_min_weeks": 52,
     "beta_index": {
-      "KR_KOSPI": "KRIDX0001",
-      "KR_KOSDAQ": "KRIDX1001",
+      "KR_KOSPI": "KOSPI",
+      "KR_KOSDAQ": "KOSDAQ",
       "US": "SPY"
     },
     "rim_persistence": {

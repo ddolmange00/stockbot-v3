@@ -105,10 +105,7 @@ pub fn rewrite_instruction(failures: &[Failure<'_>], missing: &[String]) -> Stri
         if missing.is_empty() {
             String::new()
         } else {
-            format!(
-                "빠진 항목(새 index 로 추가): {}",
-                missing.join(", ")
-            )
+            format!("빠진 항목(새 index 로 추가): {}", missing.join(", "))
         }
     )
 }

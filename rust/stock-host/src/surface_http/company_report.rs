@@ -95,17 +95,24 @@ fn engine_value(worker: Option<&queue::WorkerRow>) -> Value {
         None => json!({"status": "UNKNOWN_YET", "model": null, "checked_at": null,
             "cause": {"code": "REPORT_WORKER_NEVER_RAN", "detail": "워커가 아직 키를 확인하지 않음"}}),
         Some(w) => {
-            let cause = w.engine_cause.as_ref().map(|text| match text.split_once(": ") {
-                Some((code, detail)) => json!({"code": code, "detail": detail}),
-                None => json!({"code": text, "detail": text}),
-            });
+            let cause = w
+                .engine_cause
+                .as_ref()
+                .map(|text| match text.split_once(": ") {
+                    Some((code, detail)) => json!({"code": code, "detail": detail}),
+                    None => json!({"code": text, "detail": text}),
+                });
             json!({"status": w.engine_status, "model": w.model,
                 "checked_at": us_text(Some(w.checked_at_us)), "cause": cause})
         }
     }
 }
 
-fn budget_value(conn: Option<&rusqlite::Connection>, worker: Option<&queue::WorkerRow>, now: i64) -> Value {
+fn budget_value(
+    conn: Option<&rusqlite::Connection>,
+    worker: Option<&queue::WorkerRow>,
+    now: i64,
+) -> Value {
     let day = queue::day_kst(now);
     let (spent, calls) = conn
         .and_then(|c| queue::spent_on(c, &day).ok())
@@ -178,13 +185,23 @@ fn report_value(
             Some(id) => format!("REPORT_NOT_FOUND — 리포트 {id} 없음"),
             None => format!("REPORT_NONE — 이 종목({market} {symbol})의 리포트가 아직 없음"),
         };
-        return (Value::Null, json!(why), json!(listed), file(SourceStatus::Ok, None));
+        return (
+            Value::Null,
+            json!(why),
+            json!(listed),
+            file(SourceStatus::Ok, None),
+        );
     };
     let report = match row.report() {
         Ok(report) => report,
         Err(why) => {
             let why = format!("REPORT_UNREADABLE — {why}");
-            return (Value::Null, json!(why.clone()), json!(listed), file(SourceStatus::Ok, Some(why)));
+            return (
+                Value::Null,
+                json!(why.clone()),
+                json!(listed),
+                file(SourceStatus::Ok, Some(why)),
+            );
         }
     };
     let bundle = &report.bundle;
@@ -207,10 +224,13 @@ fn report_value(
                 .filter_map(|e| {
                     let id = e.get("id")?.as_str()?.to_owned();
                     let pick = |k: &str| e.get(k).cloned().unwrap_or(Value::Null);
-                    Some((id, json!({"label": pick("label"), "display": pick("display"),
+                    Some((
+                        id,
+                        json!({"label": pick("label"), "display": pick("display"),
                         "unit": pick("unit"), "grade": pick("grade"), "source": pick("source"),
                         "source_url": pick("source_url"), "available_at": pick("available_at"),
-                        "input": pick("input")})))
+                        "input": pick("input")}),
+                    ))
                 })
                 .collect()
         })
@@ -239,7 +259,12 @@ fn report_value(
         "tables": tables,
         "evidence": evidence,
     });
-    (value, Value::Null, json!(listed), file(SourceStatus::Ok, None))
+    (
+        value,
+        Value::Null,
+        json!(listed),
+        file(SourceStatus::Ok, None),
+    )
 }
 
 /// `ui.company_report.v1` `data` and files.
@@ -263,7 +288,8 @@ fn model(
         Some(c) => queue::worker(c)?,
         None => None,
     };
-    let (report, report_blank, revisions, report_file) = report_value(root, market, symbol, report_id);
+    let (report, report_blank, revisions, report_file) =
+        report_value(root, market, symbol, report_id);
     let blank = grammar.err();
     let data = json!({
         "market": market,
@@ -339,7 +365,11 @@ impl Reports {
 
     fn submit(&self, market: &'static str, symbol: &str) -> Result<&'static str, Refused> {
         let unavailable = |message: String| {
-            Refused(StatusCode::SERVICE_UNAVAILABLE, "QUEUE_UNAVAILABLE", message)
+            Refused(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "QUEUE_UNAVAILABLE",
+                message,
+            )
         };
         let mut conn = queue::open(&self.root, true)
             .map_err(unavailable)?
@@ -389,19 +419,27 @@ async fn reply(
     let built = tokio::task::spawn_blocking(move || {
         let now = now_us();
         let root = reading.company_reports.root.clone();
-        model(&reading, &root, market, &symbol, grammar, report_id.as_deref(), answer, now).map(
-            |(data, files)| {
-                Published::build_kind(
-                    SOURCE_KIND,
-                    MODEL,
-                    &data,
-                    &files,
-                    now,
-                    String::new(),
-                    Effort::Dynamic,
-                )
-            },
+        model(
+            &reading,
+            &root,
+            market,
+            &symbol,
+            grammar,
+            report_id.as_deref(),
+            answer,
+            now,
         )
+        .map(|(data, files)| {
+            Published::build_kind(
+                SOURCE_KIND,
+                MODEL,
+                &data,
+                &files,
+                now,
+                String::new(),
+                Effort::Dynamic,
+            )
+        })
     })
     .await;
     match built {
@@ -413,8 +451,11 @@ async fn reply(
             response
         }
         Ok(Err(message)) => {
-            let mut response =
-                json_error(StatusCode::SERVICE_UNAVAILABLE, "COMPANY_REPORT_RETRY", &message);
+            let mut response = json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "COMPANY_REPORT_RETRY",
+                &message,
+            );
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
@@ -473,7 +514,17 @@ async fn status_route(
         Ok((_, symbol)) => (symbol, Ok(())),
         Err(why) => (inst.symbol.clone(), Err(why)),
     };
-    reply(state, inst.market, symbol, grammar, report_id, None, StatusCode::OK, &headers).await
+    reply(
+        state,
+        inst.market,
+        symbol,
+        grammar,
+        report_id,
+        None,
+        StatusCode::OK,
+        &headers,
+    )
+    .await
 }
 
 /// A POST body.
@@ -544,7 +595,17 @@ async fn post_route(State(state): State<AppState>, request: Request) -> Response
             );
         }
     };
-    reply(state, market, symbol, Ok(()), None, Some(outcome), status, &headers).await
+    reply(
+        state,
+        market,
+        symbol,
+        Ok(()),
+        None,
+        Some(outcome),
+        status,
+        &headers,
+    )
+    .await
 }
 
 #[cfg(test)]

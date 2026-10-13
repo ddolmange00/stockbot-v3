@@ -1,0 +1,485 @@
+//! What one bundle reads (`plan/impl/COMPANY-REPORT.md` §2): every reader is called once per
+//! request without a process cache (the worker keeps nothing between requests), and every read
+//! that fails is kept as its cause, never as an empty value.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use chrono::{Datelike, Duration, NaiveDate};
+use serde_json::{Map, Value, json};
+use stock_analysis::daily_view::{ViewSeries, read_daily_panel, view_series};
+use stock_analysis::report::contract::Cause;
+use stock_analysis::staging::{PeriodRow, ReferenceRow};
+use stock_domain::market::MarketId;
+
+use super::cause;
+use crate::composition::derive_reference::ReferenceBook;
+use crate::composition::regime_basis::{REGIME_BASIS_FILE, RegimeBasisTable, SectorIndexPick};
+
+/// Days of D1 history the bundle reads (five years of bands, two of weekly beta).
+pub const HISTORY_DAYS: i64 = 5 * 366 + 31;
+/// Peers at most.
+pub const PEERS_MAX: usize = 8;
+
+/// A peer's current figures from stage 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Peer {
+    /// Ticker.
+    pub symbol: String,
+    /// Name.
+    pub name: String,
+    /// PER.
+    pub per: Option<f64>,
+    /// PBR.
+    pub pbr: Option<f64>,
+    /// Market cap.
+    pub market_cap: Option<f64>,
+}
+
+/// Everything a bundle reads, or why not.
+pub struct Sources {
+    /// `KR` | `US`.
+    pub market: MarketId,
+    /// The ticker.
+    pub symbol: String,
+    /// The bundle's instant.
+    pub as_of_ns: i64,
+    /// The stored deep analysis laid over stage 1 (`merge_deep`), or stage 1 alone.
+    pub doc: Result<Map<String, Value>, Cause>,
+    /// When the deep document was cut (its `pit_cutoff`).
+    pub doc_cutoff_ns: Option<i64>,
+    /// The filed periods (stage 1, with filing dates).
+    pub periods: Vec<PeriodRow>,
+    /// The instrument's sector key (KR the KIS 업종 code, US the sector).
+    pub sector_key: Option<String>,
+    /// The sector index the regime table names, or why none.
+    pub sector_index: Result<String, Cause>,
+    /// The market index lane (`KOSPI` / `KOSDAQ` / `SPY`).
+    pub market_index: String,
+    /// The D1 view of the instrument, its market index and its sector index.
+    pub series: Result<BTreeMap<String, ViewSeries>, Cause>,
+    /// The risk-free rate: (percent, its date label ns, available ns).
+    pub risk_free: Result<(f64, i64, i64), Cause>,
+    /// The peers (same sector key), nearest market cap first.
+    pub peers: Result<Vec<Peer>, Cause>,
+    /// The cash dividends known at the instant: (record date, cash per share, currency).
+    pub dividends: Result<Vec<(NaiveDate, f64, String)>, Cause>,
+}
+
+fn analysis_lake(root: &Path) -> PathBuf {
+    root.join("data").join(stock_analysis::ANALYSIS_LAKE)
+}
+
+fn canonical_lake(root: &Path) -> PathBuf {
+    root.join("data").join(stock_analysis::CANONICAL_LAKE)
+}
+
+/// The UTC midnight after `days` since the epoch, ns (a filing date's conservative availability).
+pub fn day_after_ns(days: i32) -> i64 {
+    (i64::from(days) + 1) * 86_400_000_000_000
+}
+
+fn date_of_ns(ns: i64) -> NaiveDate {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(ns).date_naive()
+}
+
+impl Sources {
+    /// Reads every source of `market:symbol` as of `as_of_ns`.
+    pub fn read(root: &Path, market: &str, symbol: &str, as_of_ns: i64) -> Result<Sources, String> {
+        let market_id = MarketId::from_code(market).map_err(|e| e.to_string())?;
+        let lake = analysis_lake(root);
+        let (doc, doc_cutoff_ns, periods, snapshot) = read_document(&lake, market, symbol);
+        let mut refs = ReferenceBook::from_lake(lake.clone());
+        let _ = refs.refresh(&[market_id], as_of_ns);
+        let sector_key = match market_id {
+            MarketId::Kr => {
+                crate::composition::derive_grade::sector_code_of(&refs, market_id, symbol, as_of_ns)
+            }
+            MarketId::Us => {
+                crate::composition::derive_grade::sector_of(&refs, market_id, symbol, as_of_ns)
+            }
+        };
+        let board = crate::composition::derive_grade::board_of(&refs, market_id, symbol, as_of_ns);
+        drop(refs);
+        let market_index = match (market_id, board.as_deref()) {
+            (MarketId::Kr, Some(b)) if b.eq_ignore_ascii_case("KOSDAQ") => "KOSDAQ",
+            (MarketId::Kr, _) => "KOSPI",
+            (MarketId::Us, _) => "SPY",
+        }
+        .to_owned();
+        let sector_index = pick_sector_index(root, market_id, sector_key.as_deref());
+        let mut wanted: HashSet<String> = [symbol.to_owned(), market_index.clone()].into();
+        if let Ok(index) = &sector_index {
+            wanted.insert(index.clone());
+        }
+        let series = read_series(&canonical_lake(root), market_id, wanted, as_of_ns);
+        let risk_free = read_risk_free(root, market_id, as_of_ns);
+        let peers = match (&snapshot, &sector_key) {
+            (Some(snapshot), Some(key)) => {
+                read_peers(&lake, market, symbol, key, snapshot, as_of_ns)
+            }
+            (None, _) => Err(cause("PEER_UNIVERSE_MISSING", "1단 분석 스냅샷이 없음")),
+            (_, None) => Err(cause(
+                "PEER_SECTOR_UNKNOWN",
+                "이 종목의 업종 분류가 기준 정보에 없음",
+            )),
+        };
+        let dividends = read_dividends(&canonical_lake(root), market_id, symbol, as_of_ns);
+        Ok(Sources {
+            market: market_id,
+            symbol: symbol.to_owned(),
+            as_of_ns,
+            doc,
+            doc_cutoff_ns,
+            periods,
+            sector_key,
+            sector_index,
+            market_index,
+            series,
+            risk_free,
+            peers,
+            dividends,
+        })
+    }
+}
+
+type DocRead = (
+    Result<Map<String, Value>, Cause>,
+    Option<i64>,
+    Vec<PeriodRow>,
+    Option<stock_analysis::read::Snapshot>,
+);
+
+/// The deep document over stage 1, the deep cutoff, the stage-1 periods and the snapshot.
+fn read_document(lake: &Path, market: &str, symbol: &str) -> DocRead {
+    let snapshot = stock_analysis::read::Snapshot::load(lake, market)
+        .ok()
+        .flatten();
+    let stage1 = snapshot
+        .as_ref()
+        .and_then(|s| s.document(symbol).ok().flatten());
+    let periods = snapshot
+        .as_ref()
+        .and_then(|s| s.periods_of(symbol).ok())
+        .unwrap_or_default();
+    let deep = stock_analysis::deep::get(lake, market, symbol, None);
+    let (doc, cutoff) = match (deep, stage1) {
+        (Ok(Some(row)), stage1) => match stock_analysis::deep::parse(&row.document) {
+            Ok(deep) => {
+                let merged = match &stage1 {
+                    Some(stage1) => stock_analysis::read::merge_deep(&deep, stage1).0,
+                    None => deep,
+                };
+                (Ok(merged), Some(row.pit_cutoff_ns))
+            }
+            Err(why) => (
+                Err(cause(
+                    "DEEP_ANALYSIS_UNREADABLE",
+                    format!("저장 분석을 읽지 못함 — {why}"),
+                )),
+                None,
+            ),
+        },
+        (Ok(None), Some(stage1)) => (Ok(stage1), None),
+        (Ok(None), None) => (
+            Err(cause(
+                "DEEP_ANALYSIS_MISSING",
+                "이 종목의 저장 분석(종목분석)이 아직 없음 — 종목분석 요청이 먼저",
+            )),
+            None,
+        ),
+        (Err(e), _) => (
+            Err(cause(
+                "DEEP_ANALYSIS_UNREADABLE",
+                format!("분석 lake 를 읽지 못함 — {e}"),
+            )),
+            None,
+        ),
+    };
+    (doc, cutoff, periods, snapshot)
+}
+
+fn pick_sector_index(root: &Path, market: MarketId, key: Option<&str>) -> Result<String, Cause> {
+    let Some(key) = key else {
+        return Err(cause(
+            "SECTOR_UNMAPPED",
+            "이 종목의 업종 분류가 기준 정보에 없음",
+        ));
+    };
+    let bytes = std::fs::read(root.join(REGIME_BASIS_FILE)).map_err(|e| {
+        cause(
+            "SECTOR_BASIS_UNREADABLE",
+            format!("{REGIME_BASIS_FILE} — {e}"),
+        )
+    })?;
+    let table = RegimeBasisTable::parse(&bytes).map_err(|e| {
+        cause(
+            "SECTOR_BASIS_UNREADABLE",
+            format!("{REGIME_BASIS_FILE} — {e}"),
+        )
+    })?;
+    match table.sector_index_of(market, key) {
+        SectorIndexPick::Index(index) => Ok(index),
+        SectorIndexPick::NotDeclared => Err(cause(
+            "SECTOR_BASIS_NOT_DECLARED",
+            "이 시장의 업종 → 지수 표가 없음",
+        )),
+        SectorIndexPick::NotApproved => Err(cause(
+            "SECTOR_BASIS_NOT_APPROVED",
+            "업종 → 지수 표가 아직 승인되지 않음",
+        )),
+        SectorIndexPick::Unnamed(key) => Err(cause(
+            "SECTOR_BASIS_UNNAMED",
+            format!("업종 {key} 에 지정된 지수가 없음"),
+        )),
+    }
+}
+
+fn read_series(
+    canonical: &Path,
+    market: MarketId,
+    wanted: HashSet<String>,
+    as_of_ns: i64,
+) -> Result<BTreeMap<String, ViewSeries>, Cause> {
+    let end = date_of_ns(as_of_ns);
+    let start = end - Duration::days(HISTORY_DAYS);
+    let read = read_daily_panel(canonical, market, start, end, Some(wanted), Some(as_of_ns))
+        .map_err(|e| cause("BARS_UNREADABLE", format!("일봉 lake 를 읽지 못함 — {e}")))?;
+    let (series, refused) = view_series(canonical, market, &read, as_of_ns).map_err(|e| {
+        cause(
+            "BARS_UNREADABLE",
+            format!("수정주가 보기를 만들지 못함 — {e}"),
+        )
+    })?;
+    if series.is_empty() {
+        let why = refused.values().cloned().collect::<Vec<_>>().join("; ");
+        return Err(cause("BARS_MISSING", format!("일봉이 없음 {why}")));
+    }
+    Ok(series)
+}
+
+/// The risk-free series' last value as of `as_of_ns` (`features.v1` market scope, the
+/// configured feature id).
+fn read_risk_free(root: &Path, market: MarketId, as_of_ns: i64) -> Result<(f64, i64, i64), Cause> {
+    let config = super::super::config::ReportConfig::load(root)
+        .map_err(|e| cause("RISK_FREE_MISSING", e))?;
+    let source = config
+        .valuation
+        .risk_free
+        .get(market.code())
+        .ok_or_else(|| {
+            cause(
+                "RISK_FREE_MISSING",
+                "설정에 이 시장의 무위험금리 계열이 없음",
+            )
+        })?;
+    let features = root.join("data").join("lake").join("features");
+    let mut best: Option<(f64, i64, i64)> = None;
+    let today = date_of_ns(as_of_ns);
+    for back in 0..3 {
+        let month = today
+            .with_day(1)
+            .and_then(|d| d.checked_sub_months(chrono::Months::new(back)))
+            .map(|d| d.format("%Y-%m").to_string())
+            .unwrap_or_default();
+        let partition = stock_domain::lake::market_features_segment(market, &month);
+        let Ok(Some((_, batches))) = stock_analysis::ingest::read_committed(
+            &features,
+            stock_domain::lake::FEATURES_DATASET,
+            &partition,
+        ) else {
+            continue;
+        };
+        let Ok(rows) = stock_domain::feature_rows::feature_rows(&batches) else {
+            continue;
+        };
+        for row in rows {
+            if row.feature_id != source.feature || row.available_at_ns > as_of_ns {
+                continue;
+            }
+            let Some(value) = row.value.filter(|v| v.is_finite() && *v > 0.0) else {
+                continue;
+            };
+            if best.is_none_or(|(_, ts, _)| row.ts_ns > ts) {
+                best = Some((value, row.ts_ns, row.available_at_ns));
+            }
+        }
+        if best.is_some() {
+            break;
+        }
+    }
+    best.ok_or_else(|| {
+        cause(
+            "RISK_FREE_MISSING",
+            format!(
+                "{} 값이 아직 lake 에 없음 ({})",
+                source.feature, source.source
+            ),
+        )
+    })
+}
+
+fn number(doc: &Map<String, Value>, path: &[&str]) -> Option<f64> {
+    let mut at = doc.get(path[0])?;
+    for key in &path[1..] {
+        at = at.get(*key)?;
+    }
+    at.as_f64().filter(|v| v.is_finite())
+}
+
+fn text<'a>(doc: &'a Map<String, Value>, path: &[&str]) -> Option<&'a str> {
+    let mut at = doc.get(path[0])?;
+    for key in &path[1..] {
+        at = at.get(*key)?;
+    }
+    at.as_str()
+}
+
+/// The same-sector instruments' current PER, PBR and market cap from stage 1, nearest market
+/// cap first.
+fn read_peers(
+    lake: &Path,
+    market: &str,
+    symbol: &str,
+    key: &str,
+    snapshot: &stock_analysis::read::Snapshot,
+    as_of_ns: i64,
+) -> Result<Vec<Peer>, Cause> {
+    let today = date_of_ns(as_of_ns);
+    let months: Vec<String> = [1u32, 0]
+        .iter()
+        .filter_map(|back| {
+            today
+                .with_day(1)?
+                .checked_sub_months(chrono::Months::new(*back))
+                .map(|d| d.format("%Y-%m").to_string())
+        })
+        .collect();
+    let rows: Vec<ReferenceRow> = stock_analysis::compute::read_references(lake, market, &months)
+        .map_err(|e| cause("PEER_REFERENCE_UNREADABLE", e.to_string()))?;
+    let field = if market == "KR" {
+        "sector_code"
+    } else {
+        "sector"
+    };
+    let mut latest: BTreeMap<&str, &ReferenceRow> = BTreeMap::new();
+    for row in rows.iter().filter(|r| r.available_at_ns <= as_of_ns) {
+        if latest
+            .get(row.instrument_id.as_str())
+            .is_none_or(|held| row.as_of_date > held.as_of_date)
+        {
+            latest.insert(row.instrument_id.as_str(), row);
+        }
+    }
+    let own_cap = latest.get(symbol).and_then(|r| r.number("market_cap"));
+    let mut peers: Vec<Peer> = Vec::new();
+    for (id, row) in &latest {
+        if *id == symbol || row.text(field) != Some(key) {
+            continue;
+        }
+        let Ok(Some(doc)) = snapshot.document(id) else {
+            continue;
+        };
+        peers.push(Peer {
+            symbol: (*id).to_owned(),
+            name: text(&doc, &["identity", "name"]).unwrap_or(*id).to_owned(),
+            per: number(&doc, &["valuation", "per"]),
+            pbr: number(&doc, &["valuation", "pbr"]),
+            market_cap: row.number("market_cap"),
+        });
+    }
+    if peers.is_empty() {
+        return Err(cause(
+            "PEER_FINANCIALS_MISSING",
+            format!("같은 업종({key})의 1단 분석 종목이 없음"),
+        ));
+    }
+    let distance = |p: &Peer| match (own_cap, p.market_cap) {
+        (Some(own), Some(cap)) if own > 0.0 && cap > 0.0 => (cap / own).ln().abs(),
+        _ => f64::MAX,
+    };
+    peers.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+    peers.truncate(PEERS_MAX);
+    Ok(peers)
+}
+
+fn read_dividends(
+    canonical: &Path,
+    market: MarketId,
+    symbol: &str,
+    as_of_ns: i64,
+) -> Result<Vec<(NaiveDate, f64, String)>, Cause> {
+    let ledger = stock_analysis::price_basis::load_ledger(canonical, market).map_err(|e| {
+        cause(
+            "DIVIDENDS_UNREADABLE",
+            format!("기업행동 원장을 읽지 못함 — {e}"),
+        )
+    })?;
+    let Some((_, rows)) = ledger.for_ticker(symbol, as_of_ns) else {
+        return Ok(Vec::new());
+    };
+    let as_of = stock_analysis::price_basis::as_of(market, as_of_ns);
+    let read =
+        stock_data::adjust::dividend_events(rows, market, &as_of, &|_: NaiveDate| None::<bool>);
+    let mut out = Vec::new();
+    for event in read.events {
+        let (Some(record), Some(cash)) = (event.record_date, event.cash.as_ref()) else {
+            continue;
+        };
+        let Some(date) = NaiveDate::from_num_days_from_ce_opt(record + 719_163) else {
+            continue;
+        };
+        let value = cash.raw as f64 / 10f64.powi(i32::from(cash.scale));
+        out.push((date, value, cash.currency.clone()));
+    }
+    out.sort_by_key(|(date, _, _)| *date);
+    Ok(out)
+}
+
+/// The filings in the stored analysis filed after `after_ns` (the report's refresh reasons).
+pub fn filings_after(root: &Path, market: &str, symbol: &str, after_ns: i64) -> Vec<Value> {
+    let lake = analysis_lake(root);
+    let Ok(Some(row)) = stock_analysis::deep::get(&lake, market, symbol, None) else {
+        return Vec::new();
+    };
+    let Ok(doc) = stock_analysis::deep::parse(&row.document) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for filing in doc
+        .get("disclosures")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let filed = filing.get("filed_at").and_then(Value::as_str).unwrap_or("");
+        let filed_ns = filed_instant_ns(filed);
+        if filed_ns.is_some_and(|ns| ns > after_ns) {
+            let title = filing.get("title").and_then(Value::as_str).unwrap_or("");
+            let kind = if ["실적", "잠정", "10-Q", "10-K", "earnings", "Results"]
+                .iter()
+                .any(|w| title.contains(w))
+            {
+                "EARNINGS"
+            } else {
+                "DISCLOSURE"
+            };
+            out.push(json!({
+                "kind": kind,
+                "id": filing.get("receipt_no").cloned().unwrap_or(Value::Null),
+                "title": title,
+                "available_at": filed,
+            }));
+        }
+    }
+    out
+}
+
+/// A filing instant: RFC 3339, or a bare date (`2026-10-13`) read as the day after (conservative).
+pub fn filed_instant_ns(text: &str) -> Option<i64> {
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(text) {
+        return t.timestamp_nanos_opt();
+    }
+    let date = NaiveDate::parse_from_str(text.get(..10)?, "%Y-%m-%d").ok()?;
+    Some(day_after_ns(date.num_days_from_ce() - 719_163))
+}

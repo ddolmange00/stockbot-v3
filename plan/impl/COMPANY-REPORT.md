@@ -42,7 +42,7 @@
   "schema": "company_report_bundle.v1", "builder_revision": "report-bundle.<date>.<n>",
   "market": "KR", "symbol": "005930", "name": "삼성전자",
   "as_of": "2026-10-13T12:00:00.000000Z",
-  "bundle_id": "<sha256: canonical inputs + evidence + tables + as_of>",
+  "bundle_id": "<sha256 of the content: inputs + evidence + tables + context — not as_of, so the same data reuses its report>",
   "inputs": [ { "id": "consensus", "status": "OK" | "MISSING", "cause": null | {"code", "detail"} } ],
   "evidence": [
     { "id": "FIN-2025A-REV", "input": "financials_annual", "label": "2025 매출",
@@ -60,7 +60,7 @@
 }
 ```
 
-- `available_at > as_of` 인 항목은 넣지 않는다. 같은 입력·같은 as_of = 같은 `bundle_id`.
+- `available_at > as_of` 인 항목은 넣지 않는다. 같은 내용 = 같은 `bundle_id`(as_of 는 해시에 넣지 않음 — 데이터가 그대로면 리포트를 재사용).
 - `unit` ∈ `KRW` `USD`(금액·주가) · `pct`(% 단위 값) · `pp` · `bp` · `multiple` · `shares` · `count` · `days` · `text`(값이 문자열) · `date`.
 - `grade`: **A** 1차 공식(DART·SEC 공시, 거래소·KIS·KSD·FINRA 데이터, 공시 재무에서 코드가 계산한 값) · **B** 신뢰 2차(컨센서스, 허용 목록 언론, Finnhub·Alpha Vantage) · **C** 이해관계(분쟁 당사자·옹호 단체·공매도 리서치; 언론이 당사자를 인용한 부분) · **D** 우리 가정(밸류에이션 가정 표, 날짜 [U]). `context` 의 **L**(로컬 LLM 다이제스트)은 맥락이고 인용 근거가 아니다(인용하면 `EVIDENCE_UNREGISTERED`).
 - 파생값(YoY·마진·CAGR·배수·분위·레벨 거리·민감도·괴리)은 코드가 미리 계산해 evidence 로 넣는다.

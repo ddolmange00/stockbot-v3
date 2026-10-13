@@ -72,7 +72,10 @@ pub fn load_key(
     if !path.is_file() {
         return Err(error(
             "REPORT_ENGINE_NOT_CONFIGURED",
-            format!("{} 없음 — {} 한 줄을 넣어야 함", settings.env_file, settings.key_name),
+            format!(
+                "{} 없음 — {} 한 줄을 넣어야 함",
+                settings.env_file, settings.key_name
+            ),
         ));
     }
     let file = EnvFile::read(&path).map_err(|e| {
@@ -251,7 +254,10 @@ impl Engine {
             return Err(self.refusal(status, &body, request_id.as_deref()));
         }
         let usage = self.usage_of(purpose, &body);
-        let stop = body.get("stop_reason").and_then(Value::as_str).unwrap_or("");
+        let stop = body
+            .get("stop_reason")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let fail = |code: &'static str, detail: String| EngineError {
             code,
             detail,
@@ -265,7 +271,10 @@ impl Engine {
             ));
         }
         if stop == "refusal" {
-            return Err(fail("REPORT_OUTPUT_REFUSED", "모델이 응답을 거절함".to_owned()));
+            return Err(fail(
+                "REPORT_OUTPUT_REFUSED",
+                "모델이 응답을 거절함".to_owned(),
+            ));
         }
         let output: String = body
             .get("content")
@@ -300,7 +309,9 @@ impl Engine {
             .chars()
             .take(200)
             .collect();
-        let spend = body.pointer("/error/details/error_code").and_then(Value::as_str)
+        let spend = body
+            .pointer("/error/details/error_code")
+            .and_then(Value::as_str)
             == Some("enforced_spend_limit_reached");
         let code = match status {
             401 => "REPORT_ENGINE_AUTH_FAILED",

@@ -365,7 +365,12 @@ pub fn next(conn: &Connection) -> Result<Option<Request>, String> {
 
 /// Moves an active request to `state` (stamping its start on the first move). False when it is
 /// no longer active (expired meanwhile).
-pub fn advance(conn: &Connection, request_id: &str, state: State, now_us: i64) -> Result<bool, String> {
+pub fn advance(
+    conn: &Connection,
+    request_id: &str,
+    state: State,
+    now_us: i64,
+) -> Result<bool, String> {
     conn.execute(
         &format!(
             "UPDATE requests SET state = ?1, stage_at_us = ?2, \
@@ -398,7 +403,12 @@ pub enum Outcome {
 }
 
 /// Ends an active request.
-pub fn finish(conn: &Connection, request_id: &str, outcome: &Outcome, now_us: i64) -> Result<(), String> {
+pub fn finish(
+    conn: &Connection,
+    request_id: &str,
+    outcome: &Outcome,
+    now_us: i64,
+) -> Result<(), String> {
     let result = match outcome {
         Outcome::Done { report_id, reused } => conn.execute(
             &format!(

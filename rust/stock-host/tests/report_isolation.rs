@@ -39,7 +39,11 @@ fn the_runner_never_reads_the_report() {
     ] {
         rust_files(&rust.join(dir), &mut files);
     }
-    assert!(files.len() > 20, "the scan found the sources: {}", files.len());
+    assert!(
+        files.len() > 20,
+        "the scan found the sources: {}",
+        files.len()
+    );
     let mut hits = Vec::new();
     for file in &files {
         let text = std::fs::read_to_string(file).unwrap_or_default();
