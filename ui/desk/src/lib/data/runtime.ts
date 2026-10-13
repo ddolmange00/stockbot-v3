@@ -40,6 +40,7 @@ import {
   type Obj,
   type RowDefect,
 } from './guard';
+import { parseScoreCard, type ScoreCard } from './scoreCard';
 import {
   parseAccountValuation,
   parseCombined,
@@ -459,6 +460,9 @@ export interface PositionRow {
   /** §15 최근 플레이북 손절 상향(러너 테이프) — 요청형 모델(P-03 · 포트폴리오)만, 자동매매 Z5 는 칸이 없다(null). */
   last_raise: LastRaise | null;
   last_raise_blank_reason: string | null;
+  /** §15 진입을 크기 잡은 플레이북 점수카드(P-03 만 — 로트의 진입 결정 트리) — 없으면 null + 서버 사유. */
+  score_card: ScoreCard | null;
+  score_card_blank_reason: string | null;
 }
 
 /** §15 존 기계의 띠 하나(af CONFLUENCE 사실 — id·세기는 사실이 실었을 때만). */
@@ -868,6 +872,8 @@ export function parsePositionRow(value: unknown, path: string): PositionRow {
     zone_blank_reason: strOrNull(opt(o, 'zone_blank_reason'), `${path}.zone_blank_reason`),
     last_raise: parseLastRaise(opt(o, 'last_raise'), `${path}.last_raise`),
     last_raise_blank_reason: strOrNull(opt(o, 'last_raise_blank_reason'), `${path}.last_raise_blank_reason`),
+    score_card: parseScoreCard(opt(o, 'score_card'), `${path}.score_card`),
+    score_card_blank_reason: strOrNull(opt(o, 'score_card_blank_reason'), `${path}.score_card_blank_reason`),
   };
 }
 
@@ -1695,6 +1701,9 @@ export interface RuntimeCandidateData {
   positions: { position_id: string; account_id: string }[];
   row_defects: ServerDefect[];
   defects: RowDefect[];
+  /** §15 후보의 가장 최근 자본 결정에 러너가 각인한 플레이북 점수카드 — 없으면 null + 서버 사유. 옛 서버 = null(사유 없음). */
+  score_card: ScoreCard | null;
+  score_card_blank_reason: string | null;
 }
 export type RuntimeCandidateEnvelope = Envelope<typeof RUNTIME_SCHEMA.candidate, RuntimeCandidateData>;
 
@@ -1723,6 +1732,8 @@ export function parseRuntimeCandidate(raw: unknown): RuntimeCandidateEnvelope {
       }),
       row_defects: parseServerDefects(has(o, 'row_defects', path), `${path}.row_defects`),
       defects,
+      score_card: parseScoreCard(opt(o, 'score_card'), `${path}.score_card`),
+      score_card_blank_reason: strOrNull(opt(o, 'score_card_blank_reason'), `${path}.score_card_blank_reason`),
     };
   });
 }

@@ -11,7 +11,7 @@
   import Term from '../../widgets/Term.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import { decisionPath, msText } from './decisionPath';
-  import { GRADE_MEANING, indicatorLines, scoreLine } from './scoreCard';
+  import { GRADE_MEANING, cardBasis, indicatorLines, scoreLine } from './scoreCard';
   import { GatesNow } from './gatesNow.svelte';
 
   let { candidate, market }: { candidate: RuntimeCandidateData; market: RuntimeMarket | null } = $props();
@@ -54,9 +54,11 @@
       <dt>점수·등급</dt>
       <dd>
         <span class="tnum" use:tip={indicatorLines(v.score.card).join('\n')}>{scoreLine(v.score.card)}</span>
-        <span class="dim">{GRADE_MEANING}</span>
+        <span class="dim">{cardBasis(v.score.card)} · {GRADE_MEANING}</span>
       </dd>
     </div>
+  {:else if v.score.why}
+    <div><dt>점수·등급</dt><dd class="dim">{v.score.why}</dd></div>
   {:else if v.score.gap}<ContractGap field={v.score.gap.field} reason={v.score.gap.reason} />{/if}
   <div>
     <dt>무장</dt>

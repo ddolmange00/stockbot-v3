@@ -3548,19 +3548,21 @@ pub fn candidate(
             &mut row,
             display::Display::from_display(&shown, now_us.saturating_mul(NANOS_PER_MICRO)),
         );
-        return Ok((
-            json!({
-                "market": market,
-                "market_blank_reason": market.is_none().then(|| market_unmapped(&opened.instruments)),
-                "candidate": row,
-                "no_trades": no_trades,
-                "tape_links": links,
-                "decision_evidence": decision_evidence,
-                "positions": positions,
-                "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
-            }),
-            opened.files,
-        ));
+        let mut data = json!({
+            "market": market,
+            "market_blank_reason": market.is_none().then(|| market_unmapped(&opened.instruments)),
+            "candidate": row,
+            "no_trades": no_trades,
+            "tape_links": links,
+            "decision_evidence": decision_evidence,
+            "positions": positions,
+            "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
+        });
+        // §15: the playbook card of the candidate's newest capital decision (the desk's 판단 경로).
+        if let Value::Object(map) = &mut data {
+            evidence::insert_score_card(map, &tree, cut);
+        }
+        return Ok((data, opened.files));
     }
     Err(Refused::NotFound(format!("후보 {id} 없음")))
 }
@@ -3647,8 +3649,10 @@ pub fn position(
                 "thesis".into(),
                 truth::thesis_json(&position, |candidate| candidate_record(conn, candidate)),
             );
-            // §15: why the stop went where it is — the lot's latest playbook raise.
+            // §15: why the stop went where it is — the lot's latest playbook raise — and the
+            // playbook card its entry was sized by.
             evidence::insert_last_raise(map, &tree, cut);
+            evidence::insert_score_card(map, &tree, cut);
         }
         let market = opened.instruments.market(&position.instrument_id);
         return Ok((

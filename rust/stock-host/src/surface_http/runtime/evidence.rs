@@ -31,6 +31,8 @@
 //! * **What the runner does not stamp is a gap** ([`gaps`]), never a value
 //!   read from somewhere else or inferred from a multiplier.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value, json};
 use stock_runtime::tape::NumericObservation;
 
@@ -411,6 +413,276 @@ pub fn evidence_json(rows: &[TapeRow], cut: bool, venue: impl Fn(&str) -> Venue)
 
 /// The label of a playbook stop raise's reason (`pm_reason_<code>`, value 1 at scale 0).
 const PM_REASON: &str = "pm_reason_";
+
+/// `score_card` (§15; STR-32 §0-2 — the desk's 판단 경로 '점수·등급'): the playbook card the runner
+/// stamped on the newest `CAPITAL_DECISION` link of `rows` (a decision tree, newest first;
+/// `composition/plan.rs` `card_record`): `{rule, playbook, link_id, decided_at, regime,
+/// per_indicator[{group, id, raw, f, weight, status, state, cause, cause_number}], score,
+/// coverage, grade, capped_by_coverage, cap_reason, risk_tier}`, ratios as numbers (the stamps'
+/// ppm / 10⁶). Rows go in the order of the table's weight stamps (`score_w_<id>`, table order),
+/// else of their first stamp. A row is `KNOWN` (`score_f_<id>`), `STATED` (`f` with
+/// `score_state_<id>__<code>`), or not known by its stamped cause
+/// (`score_missing_<id>__<CAUSE>` = the cause's number): `NO_PRODUCER` → `NOT_SUPPLIED`,
+/// `NON_FINITE`, `DUPLICATE`, any other cause → `UNKNOWN` with it. Otherwise `null` and why: a
+/// newer capital decision unreadable, none with a card in the tree, or none in the newest
+/// [`read::TREE_CAP`] links.
+pub fn insert_score_card(map: &mut Map<String, Value>, rows: &[TapeRow], cut: bool) {
+    let mut found = None;
+    for row in rows.iter().filter(|row| row.kind == "CAPITAL_DECISION") {
+        let item = match &row.item {
+            Ok(item) => item,
+            Err(reason) => {
+                found = Some(Err(blank::unjudgeable(
+                    format!(
+                        "더 새로운 자본 결정 링크 {} 의 항목을 읽지 못함 — {reason}",
+                        row.link_id
+                    ),
+                    "runtime.sqlite decision_tape_link item_json",
+                    "형식 오류",
+                )));
+                break;
+            }
+        };
+        if let Some(card) = score_card_of(row, item.id(), item.numeric()) {
+            found = Some(Ok(card));
+            break;
+        }
+    }
+    let (value, why) = match found {
+        Some(Ok(card)) => (card, None),
+        Some(Err(why)) => (Value::Null, Some(why)),
+        None if cut => (
+            Value::Null,
+            Some(blank::unjudgeable(
+                format!(
+                    "결정 트리의 최근 {} 링크에 점수 카드를 실은 자본 결정 없음 — 더 오래된 링크는 읽지 않음",
+                    read::TREE_CAP
+                ),
+                "runtime.sqlite decision_tape_link",
+                "잘림",
+            )),
+        ),
+        None => (
+            Value::Null,
+            Some(blank::not_applicable(
+                "점수 카드를 실은 자본 결정 없음 — 아직 자본 결정 전이거나 플레이북 점수를 매기지 않는 결정",
+            )),
+        ),
+    };
+    map.insert("score_card".into(), value);
+    if let Some(why) = why {
+        map.insert("score_card_blank_reason".into(), why);
+    }
+}
+
+/// The ratio a ppm stamp states (`raw / 10^scale`).
+fn ratio(number: &NumericObservation) -> f64 {
+    #[allow(clippy::cast_precision_loss)]
+    let raw = number.raw() as f64;
+    raw / 10f64.powi(i32::from(number.scale()))
+}
+
+/// One stamp of an indicator row ([`score_card_of`]).
+enum Stamp<'a> {
+    Weight(f64),
+    F(f64),
+    Raw(f64),
+    State(&'a str),
+    Cause(&'a str, i128),
+}
+
+/// One indicator row of a card as its stamps state it ([`insert_score_card`]).
+#[derive(Default)]
+struct CardRow<'a> {
+    weight: Option<f64>,
+    f: Option<f64>,
+    raw: Option<f64>,
+    state: Option<&'a str>,
+    cause: Option<(&'a str, i128)>,
+}
+
+/// The card a `CAPITAL_DECISION` link stamps, `None` when it stamps no grade (no card).
+fn score_card_of(row: &TapeRow, item_id: &str, numbers: &[NumericObservation]) -> Option<Value> {
+    let flag = |n: &NumericObservation| n.raw() == 1 && n.scale() == 0;
+    let grade = numbers.iter().find_map(|n| {
+        flag(n)
+            .then(|| n.label().strip_prefix("score_grade_"))
+            .flatten()
+            .filter(|g| !g.is_empty())
+            .map(str::to_ascii_uppercase)
+    })?;
+    let one_hot = |prefix: &str| {
+        numbers.iter().find_map(|n| {
+            flag(n)
+                .then(|| n.label().strip_prefix(prefix))
+                .flatten()
+                .filter(|code| !code.is_empty() && !code.contains("__"))
+                .map(str::to_ascii_uppercase)
+        })
+    };
+    let value_of = |label: &str| numbers.iter().find(|n| n.label() == label);
+    let playbook = one_hot("score_playbook_");
+    let regime = one_hot("score_regime_");
+    let regime_missing = numbers.iter().find_map(|n| {
+        n.label()
+            .strip_prefix("score_regime_missing__")
+            .map(|cause| (cause, n.raw()))
+    });
+    let rule = numbers.iter().find_map(|n| {
+        let tail = flag(n)
+            .then(|| n.label().strip_prefix("score_rule_"))
+            .flatten()?;
+        let (date, rev) = tail.split_once('_')?;
+        (date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) && !rev.is_empty()).then(
+            || {
+                format!(
+                    "playbook_score.{}-{}-{}.{rev}",
+                    &date[..4],
+                    &date[4..6],
+                    &date[6..]
+                )
+            },
+        )
+    });
+    // The rows in stamp order: the runner stamps every weight first (table order), so a link
+    // with weights orders the rows by its table; an older one by each row's first reading.
+    let mut order: Vec<&str> = Vec::new();
+    let mut rows: BTreeMap<&str, CardRow<'_>> = BTreeMap::new();
+    for n in numbers {
+        let label = n.label();
+        let split = |prefix: &str| {
+            label
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.split_once("__"))
+        };
+        let stamp = if let Some(id) = label.strip_prefix("score_w_") {
+            (id, Stamp::Weight(ratio(n)))
+        } else if let Some(id) = label.strip_prefix("score_f_") {
+            (id, Stamp::F(ratio(n)))
+        } else if let Some(id) = label.strip_prefix("score_raw_") {
+            (id, Stamp::Raw(ratio(n)))
+        } else if let Some((id, code)) = split("score_state_") {
+            (id, Stamp::State(code))
+        } else if let Some((id, code)) = split("score_missing_") {
+            (id, Stamp::Cause(code, n.raw()))
+        } else {
+            continue;
+        };
+        let (id, stamp) = stamp;
+        if !rows.contains_key(id) {
+            order.push(id);
+        }
+        let row = rows.entry(id).or_default();
+        match stamp {
+            Stamp::Weight(w) => row.weight = Some(w),
+            Stamp::F(f) => row.f = Some(f),
+            Stamp::Raw(v) => row.raw = Some(v),
+            Stamp::State(code) => row.state = Some(code),
+            Stamp::Cause(code, number) => row.cause = Some((code, number)),
+        }
+    }
+    let per_indicator: Vec<Value> = order
+        .iter()
+        .map(|id| indicator_json(id, &rows[id]))
+        .collect();
+    let capped = numbers
+        .iter()
+        .any(|n| flag(n) && n.label() == "score_coverage_low");
+    let mut card = json!({
+        "rule": rule,
+        "playbook": playbook,
+        "link_id": row.link_id,
+        "decided_at": at_value(decided_at_ns(&row.kind, item_id)),
+        "regime": regime,
+        "per_indicator": per_indicator,
+        "score": value_of("score_ppm").map(ratio),
+        "coverage": value_of("score_coverage_ppm").map(ratio),
+        "grade": grade,
+        "capped_by_coverage": capped,
+        "cap_reason": capped.then_some("COVERAGE_LOW"),
+        "risk_tier": value_of("risk_tier_ppm").map(ratio),
+    });
+    blank::reason_nulls(&mut card, |key| match key {
+        "rule" => blank::not_applicable(format!(
+            "러너가 결정 링크에 점수 규칙 판을 각인하지 않음 — 이 데스크 판의 규칙은 {}",
+            stock_strategy::playbook::score::SCORE_RULE
+        )),
+        "playbook" => blank::not_applicable(
+            "이 결정을 쓴 러너는 점수 표(플레이북)를 각인하지 않음 — 표 각인(c2 0847dff01) 전의 결정",
+        ),
+        "regime" => match regime_missing {
+            Some((cause, number)) => blank::unjudgeable(
+                format!("국면 표를 고르지 못해 기본 표로 점수 — 사유 {cause}({number})"),
+                "국면 라벨(regime)",
+                cause,
+            ),
+            None => blank::not_applicable(
+                "이 결정을 쓴 러너는 점수 국면을 각인하지 않음 — 국면 각인 전의 결정",
+            ),
+        },
+        "score" => blank::not_applicable("아는 지표가 없어 점수 없음 — 등급 D"),
+        "cap_reason" => blank::not_applicable("범위 0.5 이상 — 등급을 고정하지 않음"),
+        "decided_at" => blank::unjudgeable(
+            "자본 결정 링크의 항목 id 에서 결정 시각(ns)을 읽지 못함",
+            "runtime.sqlite decision_tape_link item id",
+            "형식 오류",
+        ),
+        other => blank::unjudgeable(
+            format!("러너가 이 결정에 {other} 를 각인하지 않음"),
+            "runtime.sqlite decision_tape_link item_json",
+            "각인 없음",
+        ),
+    });
+    Some(card)
+}
+
+/// One `per_indicator` row ([`score_card_of`]): its group (the score tables' — one per id), the
+/// stamped weight, `f` and raw value, and its status with the stamped state or cause.
+fn indicator_json(id: &str, row: &CardRow<'_>) -> Value {
+    let status = match (row.f, row.state, row.cause) {
+        (Some(_), Some(_), _) => "STATED",
+        (Some(_), None, _) => "KNOWN",
+        (None, _, Some(("NO_PRODUCER", _))) => "NOT_SUPPLIED",
+        (None, _, Some(("NON_FINITE", _))) => "NON_FINITE",
+        (None, _, Some(("DUPLICATE", _))) => "DUPLICATE",
+        (None, _, _) => "UNKNOWN",
+    };
+    let mut json = json!({
+        "group": stock_strategy::playbook::score::group_of(id),
+        "id": id,
+        "raw": row.raw,
+        "f": row.f,
+        "weight": row.weight,
+        "status": status,
+        "state": row.state,
+        "cause": row.cause.map(|(cause, _)| cause),
+        "cause_number": row.cause.map(|(_, number)| number.to_string()),
+    });
+    blank::reason_nulls(&mut json, |key| match key {
+        "group" => blank::unjudgeable(
+            "어느 점수 표에도 없는 지표 id — 지표 묶음 없음",
+            "stock_strategy::playbook::score",
+            "표에 없음",
+        ),
+        "raw" => blank::not_applicable(
+            "러너는 결정 링크에 정규화 값(f)만 각인 — 원값은 싣지 않음(52주 고가 근접도만 원값 각인)",
+        ),
+        "f" => blank::not_applicable(format!("아는 값이 아님({status}) — 정규화 값 없음")),
+        "weight" => blank::not_applicable(
+            "이 결정을 쓴 러너는 표의 가중치를 각인하지 않음 — 가중치 각인(c2 0847dff01) 전의 결정",
+        ),
+        "state" => blank::not_applicable("상태로 아는 지표가 아님 — 상태 코드 없음"),
+        "cause" | "cause_number" if row.f.is_some() => {
+            blank::not_applicable("아는 지표 — 모르는 사유 없음")
+        }
+        _ => blank::unjudgeable(
+            "러너가 이 지표의 사유를 각인하지 않음",
+            "runtime.sqlite decision_tape_link item_json",
+            "각인 없음",
+        ),
+    });
+    json
+}
 
 /// `last_raise` of a position row (§15; TRADING-PIPELINE §12-1 "어느 존·근거·사유 코드"): the
 /// lot's newest PM link (`ENTRY_PM_INTENT`) in `rows` (its decision tree, newest first) that
@@ -797,6 +1069,95 @@ mod tests {
         assert_eq!(got["last_raise_blank_reason"]["code"], "UNJUDGEABLE");
         let got = read(&[hold], false);
         assert_eq!(got["last_raise_blank_reason"]["code"], "NOT_APPLICABLE");
+    }
+
+    /// §15: the card is the newest capital decision's stamps — grade, tier, score, coverage, the
+    /// table's rows in weight order with their f or stamped cause; an older link without the
+    /// table stamps says so per cell; no card is said.
+    #[test]
+    fn the_score_card_is_the_newest_capital_decisions_stamps() {
+        use stock_runtime::tape::StepKind::CapitalDecision;
+        let capital = |id: &str, seq: u64, numbers: Vec<NumericObservation>| {
+            let mut link = row("KR-ACCT-1", CapitalDecision, id, seq);
+            link.item = StepItem::new(
+                CapitalDecision,
+                id,
+                "c".repeat(64),
+                stock_domain::time::OrderingKey {
+                    engine_delivery_seq: seq,
+                    priority_class: 2,
+                    source_seq: seq,
+                    stable_id: id.to_string(),
+                },
+                numbers,
+            )
+            .map_err(|error| error.to_string());
+            link
+        };
+        let card = capital(
+            "capital:c-1@50",
+            5,
+            vec![
+                number("score_regime_uptrend", 1, 0),
+                number("score_grade_b", 1, 0),
+                number("score_playbook_pb_brk", 1, 0),
+                number("score_w_rvol_tod", 300_000, 6),
+                number("score_w_base_contractions", 700_000, 6),
+                number("risk_tier_ppm", 1_000_000, 6),
+                number("score_ppm", 800_000, 6),
+                number("score_coverage_ppm", 300_000, 6),
+                number("score_coverage_low", 1, 0),
+                number("score_f_rvol_tod", 800_000, 6),
+                number("score_missing_base_contractions__NO_PRODUCER", 1, 0),
+            ],
+        );
+        let read = |rows: &[TapeRow], cut: bool| {
+            let mut map = Map::new();
+            insert_score_card(&mut map, rows, cut);
+            Value::Object(map)
+        };
+        let got = read(&[card], false);
+        let c = &got["score_card"];
+        assert_eq!(c["grade"], "B", "{got}");
+        assert_eq!(c["playbook"], "PB_BRK");
+        assert_eq!(c["regime"], "UPTREND");
+        assert_eq!(c["risk_tier"], 1.0);
+        assert_eq!(c["coverage"], 0.3);
+        assert_eq!(c["capped_by_coverage"], true);
+        assert_eq!(c["cap_reason"], "COVERAGE_LOW");
+        let rows = c["per_indicator"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["id"], "rvol_tod");
+        assert_eq!(rows[0]["status"], "KNOWN");
+        assert_eq!(rows[0]["f"], 0.8);
+        assert_eq!(rows[0]["weight"], 0.3);
+        assert!(rows[0]["group"].is_string(), "{c}");
+        assert_eq!(rows[1]["id"], "base_contractions");
+        assert_eq!(rows[1]["status"], "NOT_SUPPLIED");
+        assert_eq!(rows[1]["cause"], "NO_PRODUCER");
+        assert!(blank::reasonless_nulls(&got).is_empty(), "{got}");
+        // A link from before the table stamps: no playbook, no weights — each says so.
+        let old = capital(
+            "capital:c-1@40",
+            4,
+            vec![
+                number("score_grade_c", 1, 0),
+                number("score_f_rvol_tod", 400_000, 6),
+            ],
+        );
+        let got = read(&[old], false);
+        assert_eq!(got["score_card"]["playbook"], Value::Null);
+        assert_eq!(
+            got["score_card"]["per_indicator"][0]["weight_blank_reason"]["code"],
+            "NOT_APPLICABLE"
+        );
+        assert!(blank::reasonless_nulls(&got).is_empty(), "{got}");
+        // No card on any capital decision; a truncated tree.
+        let plain = capital("capital:c-1@30", 3, vec![number("qty", 3, 0)]);
+        let got = read(std::slice::from_ref(&plain), false);
+        assert_eq!(got["score_card_blank_reason"]["code"], "NOT_APPLICABLE");
+        let got = read(&[plain], true);
+        assert_eq!(got["score_card_blank_reason"]["code"], "UNJUDGEABLE");
     }
 
     #[test]

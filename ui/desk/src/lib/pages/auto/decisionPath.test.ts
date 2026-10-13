@@ -83,8 +83,10 @@ describe('플레이북 · 무장 · 확인 조건', () => {
   it('무장 = 서버 상태 그대로 + HOT·무장 시각은 공백, 확인 = 최근 미진입 판정 + 확인 TF 공백', () => {
     const v = decisionPath(golden(), null);
     expect(v.armed).toEqual({ state: 'SCENARIO_READY', entry_state: 'WATCH', gap: GAPS.hot });
-    // 점수카드는 결정 행 라벨이 정해지기 전까지 공백(STR-32 §0-2)
-    expect(v.score).toEqual({ card: null, gap: GAPS.score });
+    // 점수카드: 골든 서버 응답에 score_card 칸이 없으면(옛 서버) 계약 공백, 서버 사유가 있으면 그 사유(§15)
+    expect(v.score).toEqual({ card: null, why: null, gap: GAPS.score });
+    const reasoned = decisionPath({ ...golden(), score_card: null, score_card_blank_reason: '점수 카드를 실은 자본 결정 없음' }, null);
+    expect(reasoned.score).toEqual({ card: null, why: '점수 카드를 실은 자본 결정 없음', gap: null });
     expect(v.confirm.last?.missing_condition).toBe('can_trigger');
     expect(v.confirm.gap).toBe(GAPS.confirm);
   });
