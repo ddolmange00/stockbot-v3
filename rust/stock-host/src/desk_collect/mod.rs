@@ -16,12 +16,13 @@
 //!
 //! # Status (2026-10-14, unbuilt)
 //!
-//! Ported: `us_futures`, `fx_live` ([`yahoo`]), `kr_night_live` ([`night`]),
-//! `tokenized_markets` ([`tokenized`]), `external_position_consensus` ([`whale`]), the store
-//! writer ([`store`]), the TTL gate ([`clock`]) and the CLI ([`cli`]). Not yet ported:
-//! `us_realtime`, `kr_index_live` — until they are, and every axis is green against the Python
-//! output on Windows, the Python job keeps fetching them and **must not** be switched to
-//! `--no-network`; this command is not scheduled. Handoff: `docs/research/handoff-20261014/02.md`.
+//! Ported: `us_futures`, `fx_live` ([`yahoo`]), `us_realtime` ([`us_realtime`]),
+//! `kr_night_live` ([`night`]), `tokenized_markets` ([`tokenized`]),
+//! `external_position_consensus` ([`whale`]), the store writer ([`store`]), the TTL gate
+//! ([`clock`]) and the CLI ([`cli`]). Not yet ported: `kr_index_live` — until it is, and every
+//! axis is green against the Python output on Windows, the Python job keeps fetching them and
+//! **must not** be switched to `--no-network`; this command is not scheduled. Handoff:
+//! `docs/research/handoff-20261014/02.md`.
 //!
 //! Deliberate differences from the Python job (each an honest blank where Python hid or lost a
 //! cause): a value that overflows to a non-finite number is named (`NON_FINITE` status or
@@ -49,6 +50,7 @@ pub mod store;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod tokenized;
+pub mod us_realtime;
 pub mod whale;
 pub mod yahoo;
 
@@ -283,6 +285,9 @@ pub async fn collect_observations<H: PublicJson, A: QuoteApi>(
     } else {
         prior.get("us_futures").map(|(payload, _)| payload.clone())
     };
+    if due.contains("us_realtime") {
+        push("us_realtime", us_realtime::us_realtime_live(ctx).await);
+    }
     if due.contains("kr_night_live") {
         let (pcts, observed_at) = night::us_futures_change_marks(futures.as_ref());
         push(

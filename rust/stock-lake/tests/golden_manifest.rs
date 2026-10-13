@@ -653,7 +653,9 @@ fn the_symbol_master_dataset_is_registered() {
             // HIDDEN_GEM inputs: one immutable partition per producer run (per-run JSON until 2026-10-04).
             "acc_inputs",
             // plan/impl/COMPANY-REPORT.md: the instrument page's company reports.
-            "company_report"
+            "company_report",
+            // TRADING-PIPELINE §16 B: the missed-movers producer.
+            "mover_capture"
         ]
     );
     schema::check_schema_version("symbol_master", schema::SYMBOL_MASTER_V1)

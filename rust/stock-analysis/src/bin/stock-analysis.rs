@@ -145,7 +145,9 @@ fn usage() -> ExitCode {
          stock-analysis setup-events --market KR|US --data-root <dir> [--mode dry-run|commit] [--sessions 250] \
          [--horizon 20] [--min-turnover N] [--json <file>] [--lake-root <dir>] [--threads N]\n       \
          stock-analysis <convert-cache|verify-cache|convert-charts|verify-charts> --data-root <dir> \
-         [--lake-root <dir>]"
+         [--lake-root <dir>]\n       \
+         stock-analysis capture --market KR|US --data-root <dir> --as-of YYYY-MM-DD (the session) \
+         [--runtime-state <dir>]... [--mode dry-run|commit] [--json <file>] [--lake-root <dir>]"
     );
     ExitCode::from(1)
 }
@@ -723,6 +725,108 @@ fn log_breaks(
 }
 
 /// MEA-5: the tag edge of the Rust runner's candidates (measurement only).
+/// `capture`: the missed movers of one session (`stock_analysis::capture`, TRADING-PIPELINE §16 B)
+/// — logged, and committed to the analysis lake with `--mode commit`.
+fn capture_market(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::capture;
+    let started = Instant::now();
+    let market = stock_domain::market::MarketId::from_code(&args.market)
+        .map_err(|e| (2, format!("capture: market {}: {e}", args.market)))?;
+    let session = args
+        .as_of
+        .as_deref()
+        .ok_or_else(|| {
+            (
+                2,
+                "capture: --as-of YYYY-MM-DD (the session) is required".to_owned(),
+            )
+        })
+        .and_then(|day| {
+            stock_analysis::time::parse_date(day).map_err(|e| (2, format!("capture: {e}")))
+        })?;
+    let canonical = args.data_root.join(CANONICAL_LAKE);
+    let now = now_ns();
+    let run = capture::run(
+        &canonical,
+        market,
+        session,
+        &args.runtime_states,
+        args.as_of_ns.unwrap_or(now),
+    )
+    .map_err(|e| (2, format!("capture: {e}")))?;
+    let market = market.code();
+    for status in &run.runtime_status {
+        log(&format!("capture {market} runtime {status}"));
+    }
+    let mut stages: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut causes: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for row in &run.rows {
+        *stages.entry(row.stage.code()).or_default() += 1;
+        if let Some(cause) = &row.cause_code {
+            *causes.entry(cause.as_str()).or_default() += 1;
+        }
+    }
+    log(&format!(
+        "capture {market} {} lanes={} movers={} excluded={} observation files={} stages={stages:?} causes={causes:?} ({:.2}s)",
+        date_label(session),
+        run.lanes,
+        run.rows.len(),
+        run.excluded.len(),
+        run.observation_files.len(),
+        started.elapsed().as_secs_f64()
+    ));
+    for (id, why) in &run.excluded {
+        log(&format!("  excluded {id}: {why}"));
+    }
+    if let Some(path) = &args.json_out {
+        let rows: Vec<serde_json::Value> = run
+            .rows
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "instrument_id": row.instrument_id, "change_pct": row.change_pct,
+                    "stage": row.stage.code(), "candidate_id": row.candidate_id,
+                    "cause_code": row.cause_code, "cause_detail": row.cause_detail,
+                    "cause_source": row.cause_source, "setup_verdict": row.setup_verdict,
+                    "nearest_setup": row.nearest_setup, "nearest_distance_atr": row.nearest_distance_atr,
+                    "first_ranked_at_ns": row.first_ranked_at_ns, "runner_seen": row.runner_seen,
+                })
+            })
+            .collect();
+        let doc = serde_json::json!({
+            "market": market, "session": date_label(session), "rule": capture::CAPTURE_RULE,
+            "lanes": run.lanes, "excluded": run.excluded, "runtime": run.runtime_status,
+            "observation_files": run.observation_files, "rows": rows,
+        });
+        std::fs::write(
+            path,
+            serde_json::to_vec_pretty(&doc).map_err(|e| (3, e.to_string()))?,
+        )
+        .map_err(|e| (3, format!("{}: {e}", path.display())))?;
+        log(&format!("capture {market} json → {}", path.display()));
+    }
+    if args.mode != "commit" {
+        log(&format!(
+            "capture {market} dry-run — nothing written (--mode commit writes)"
+        ));
+        return Ok(());
+    }
+    let report = capture::commit(&args.lake(), market, session, &run)
+        .map_err(|e| (3, format!("capture commit: {e}")))?;
+    log(&format!(
+        "  {} {} generation {} {}",
+        report.dataset,
+        report.partition,
+        report.generation,
+        if report.written {
+            "written"
+        } else {
+            "unchanged"
+        }
+    ));
+    Ok(())
+}
+
 fn tag_edge_market(args: &Args) -> Result<(), (u8, String)> {
     use stock_analysis::tag_edge;
     let market = args.market.as_str();
@@ -1880,6 +1984,7 @@ fn main() -> ExitCode {
         "stats" => stats(&args),
         "edge" => edge_market(&args),
         "tag-edge" => tag_edge_market(&args),
+        "capture" => capture_market(&args),
         "scan-setups" => scan_setups_market(&args),
         "setup-facts" => setup_facts(&args),
         "setup-events" => setup_events(&args),
