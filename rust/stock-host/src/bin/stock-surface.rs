@@ -5,10 +5,17 @@
 //! `serve` without `--repo-root` stays on the supervised path.
 //! `stock-surface desk-collect --observe-dir <dir> --state-dir <dir> …` — one run of the desk's
 //! network market axes into `desk_sections.sqlite` (`stock_host::desk_collect`).
+//! `stock-surface report-worker --repo-root <repo> [--once]` — the company-report worker
+//! (`stock_host::report::worker`, plan/impl/COMPANY-REPORT.md), a process apart from the keyless
+//! desk. `stock-surface report-bundle --repo-root <repo> --market KR|US --symbol S` prints one
+//! instrument's public-data bundle (diagnosis).
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("desk-collect") {
-        return stock_host::desk_collect::cli::main(args.into_iter().skip(1));
+    match args.first().map(String::as_str) {
+        Some("desk-collect") => return stock_host::desk_collect::cli::main(args.into_iter().skip(1)),
+        Some("report-worker") => return stock_host::report::worker::main(args.into_iter().skip(1)),
+        Some("report-bundle") => return stock_host::report::bundle::main(args.into_iter().skip(1)),
+        _ => {}
     }
     if stock_host::surface_http::is_serve_invocation(&args) {
         return stock_host::surface_http::serve_main(args.into_iter().skip(1));

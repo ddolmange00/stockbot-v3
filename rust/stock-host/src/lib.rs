@@ -13,6 +13,7 @@ pub mod observability;
 pub mod packages;
 pub mod readiness_probe;
 pub mod recovery;
+pub mod report;
 pub mod research;
 pub mod research_l2;
 pub mod research_run;
