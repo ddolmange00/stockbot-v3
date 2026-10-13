@@ -1011,6 +1011,119 @@ fn a_kill_and_a_pause_come_off_only_by_their_own_manual_command() {
     assert!(!runtime.snapshot().broker_write_capable);
 }
 
+/// `req` naming the scope `kind`:`id` in its payload (a scoped kill's arguments).
+fn scoped(mut req: HumanRequest, kind: &str, id: &str) -> HumanRequest {
+    let command = &req.command;
+    req.command = HumanCommand::new(
+        command.command_id().clone(),
+        command.actor().clone(),
+        command.kind(),
+        command.target().clone(),
+        command.expected_revision(),
+        command.issued_at_ns(),
+        command.expires_at_ns(),
+        HumanPayload::new(std::collections::BTreeMap::from([
+            ("scope_id".to_owned(), PayloadValue::Text(id.to_owned())),
+            ("scope_kind".to_owned(), PayloadValue::Text(kind.to_owned())),
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    req
+}
+
+/// Lead 46 2026-10-13: a scoped kill — one strategy or one instrument of the
+/// account — comes on by a protective command and off only by its own manual
+/// release at the revision it names, each one moving the account's control
+/// revision; a release of a scope not engaged is refused and writes nothing,
+/// and the account's own kill and pause are untouched.
+#[test]
+fn a_scoped_kill_comes_off_only_by_its_own_manual_release() {
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let kr = AccountId::new("KR").unwrap();
+    let control = |runtime: &mut HostService, t: i64| runtime.account_control(&kr, now(t)).unwrap();
+    let db = temp.db("runtime.sqlite");
+    let row = |db: &Connection, kind: &str, id: &str| -> Option<(bool, String)> {
+        db.query_row(
+            "SELECT engaged, reason FROM kill_scopes WHERE account_id='KR' AND scope_kind=?1 AND scope_id=?2",
+            [kind, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()
+    };
+
+    // Engage S04 (rev 0 → 1): the scope's row, the account's revision; no kill, no pause.
+    let on = scoped(
+        request(
+            "scope-on",
+            "KR",
+            reducing(RiskReducing::KillScopeActivate),
+            0,
+        ),
+        "STRATEGY",
+        "S04",
+    );
+    let receipt = apply(&mut surface, &mut runtime, &on, 3);
+    assert!(matches!(
+        receipt.result,
+        Ok(HumanEffect::KillScopeActivate { .. })
+    ));
+    let after = control(&mut runtime, 3);
+    assert_eq!(
+        (after.kill_engaged, after.paused, after.revision),
+        (false, false, 1)
+    );
+    assert_eq!(
+        row(&db, "STRATEGY", "S04"),
+        Some((true, "HUMAN_COMMAND:scope-on".to_owned()))
+    );
+
+    // A release of a scope not engaged: refused, nothing written.
+    let other = scoped(
+        release("scope-off-other", "KR", RiskIncreasing::KillScopeRelease, 1),
+        "INSTRUMENT",
+        "005930",
+    );
+    let receipt = apply(&mut surface, &mut runtime, &other, 4);
+    assert!(refused_by_runtime(&receipt).contains("not engaged"));
+    assert_eq!(control(&mut runtime, 4).revision, 1);
+    assert_eq!(row(&db, "INSTRUMENT", "005930"), None);
+
+    // Its own release naming rev 1 (→ 2).
+    let off = scoped(
+        release("scope-off", "KR", RiskIncreasing::KillScopeRelease, 1),
+        "STRATEGY",
+        "S04",
+    );
+    let receipt = apply(&mut surface, &mut runtime, &off, 5);
+    assert!(matches!(
+        receipt.result,
+        Ok(HumanEffect::KillScopeRelease { .. })
+    ));
+    assert_eq!(control(&mut runtime, 5).revision, 2);
+    assert_eq!(
+        row(&db, "STRATEGY", "S04"),
+        Some((false, "HUMAN_COMMAND:scope-off".to_owned()))
+    );
+
+    // A payload that names no valid scope is refused.
+    let blank = scoped(
+        request(
+            "scope-bad",
+            "KR",
+            reducing(RiskReducing::KillScopeActivate),
+            2,
+        ),
+        "SECTOR",
+        "IT",
+    );
+    let receipt = apply(&mut surface, &mut runtime, &blank, 6);
+    assert!(receipt.result.is_err());
+    assert_eq!(control(&mut runtime, 6).revision, 2);
+}
+
 /// A release is not a protective command: a revision that moved under the
 /// operator refuses it (`STALE_COMMAND`) at intake and again at the runtime,
 /// where a brake would have been waived.

@@ -1010,7 +1010,8 @@ fn the_declared_paths_match_the_committed_generations() {
             (19, 20),
             (20, 21),
             (21, 22),
-            (22, sqlite::RUNTIME_SCHEMA_VERSION)
+            (22, 23),
+            (23, sqlite::RUNTIME_SCHEMA_VERSION)
         ]
     );
 
@@ -1574,6 +1575,40 @@ fn runtime_generation_15_to_16_lets_the_heartbeat_say_paper_and_carries_its_row(
     assert_eq!(
         columns(&conn, "runtime_heartbeat"),
         columns(&fresh_conn, "runtime_heartbeat")
+    );
+}
+
+/// Generation 23 → 24 adds the scoped kill switches (lead 46 2026-10-13) and nothing else: the
+/// table starts empty — no scope is engaged before an operator engages it — and every older row
+/// comes across unchanged.
+#[test]
+fn runtime_generation_23_to_24_adds_the_scoped_kills_empty() {
+    let scratch = Scratch::new("runtime-23-to-24");
+    write_generation_one(scratch.path(), RUNTIME_V1, &runtime_rows(&["CONSUMED"]));
+    let mut conn = Connection::open(scratch.path()).expect("open");
+    migrate::migrate(&mut conn, DbKind::Runtime, 1, 23).expect("reach generation 23");
+    let present = |conn: &Connection| -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'kill_scopes'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("master")
+    };
+    assert_eq!(present(&conn), 0, "generation 23 has no scoped kill table");
+    let positions = dump(&conn, "open_positions");
+    assert!(!positions.is_empty());
+
+    let report =
+        migrate::migrate(&mut conn, DbKind::Runtime, 23, 24).expect("generation 23 migrates");
+    assert_eq!((report.from, report.to, report.steps_applied), (23, 24, 1));
+    assert_eq!(user_version(scratch.path()), 24);
+    assert_eq!(present(&conn), 1);
+    assert!(dump(&conn, "kill_scopes").is_empty());
+    assert_eq!(
+        dump(&conn, "open_positions"),
+        positions,
+        "the positions are carried"
     );
 }
 
@@ -2493,13 +2528,14 @@ fn a_generation_five_file_repairs_only_at_the_step_that_needs_it() {
             (19, 20),
             (20, 21),
             (21, 22),
-            (22, sqlite::RUNTIME_SCHEMA_VERSION)
+            (22, 23),
+            (23, sqlite::RUNTIME_SCHEMA_VERSION)
         ],
         "the repair is offered every step of the path, named by generation"
     );
     assert_eq!(
         outside_versions,
-        vec![5; 18],
+        vec![5; 19],
         "nothing is published until the whole path commits"
     );
 
