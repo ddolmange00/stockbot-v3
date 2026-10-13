@@ -5771,40 +5771,46 @@ impl Runner {
         {
             report.refuse("volume_profiles", "VOLUME_PROFILES_NOT_READ", error);
         }
-        // The anchored VWAPs' disclosure anchors (`derive.rs`, "Confluence"): KR from the DART
-        // poll and the admissible snapshot's list; US has no disclosure source here yet.
-        if let Some(derivation) = self.derivation.as_ref() {
-            let book = Some(derivation.acc_inputs());
-            let anchors: Vec<(String, Vec<i64>)> = derivation
-                .instrument_ids(MarketId::Kr)
-                .into_iter()
-                .filter_map(|id| {
-                    let polled = self.polled_of(MarketId::Kr, &id, now.unix_ns);
-                    disclosure::event_anchor_instants(book, &polled, MarketId::Kr, &id, now.unix_ns)
-                        .map(|list| (id, list))
-                })
-                .collect();
-            if let Some(derivation) = self.derivation.as_mut() {
-                for (id, list) in anchors {
-                    derivation.set_event_anchors(&id, list);
-                }
-                derivation.set_event_source(MarketId::Kr, None);
-                derivation.set_event_source(
-                    MarketId::Us,
-                    Some(
-                        "US 공시 앵커 원천 미연결 — SEC 8-K 는 lake events 에 있으나 러너가 앵커로 \
-                         읽지 않음"
-                            .to_owned(),
-                    ),
-                );
-            }
-        }
         let markets = self.markets_traded();
         if let Err(error) = self.grades.references_mut().refresh(&markets, now.unix_ns) {
             report.refuse("instrument_reference", "REFERENCE_NOT_READ", error);
         }
         if let Err(error) = self.lake_inputs.refresh(&markets, now.unix_ns) {
             report.refuse("lake_inputs", "LAKE_INPUTS_NOT_READ", error);
+        }
+        // The anchored VWAPs' disclosure anchors (`derive.rs`, "Confluence"), read after the
+        // lake inputs: KR from the DART poll and the admissible snapshot's list, US from the
+        // SEC 8-Ks (SB-54).
+        if let Some(derivation) = self.derivation.as_ref() {
+            let book = Some(derivation.acc_inputs());
+            let mut anchors: Vec<(String, Vec<i64>)> = Vec::new();
+            for market in [MarketId::Kr, MarketId::Us] {
+                for id in derivation.instrument_ids(market) {
+                    let (polled, sec) = match market {
+                        MarketId::Kr => (self.polled_of(market, &id, now.unix_ns), Vec::new()),
+                        MarketId::Us => {
+                            (Vec::new(), self.lake_inputs.sec_filings(&id, now.unix_ns))
+                        }
+                    };
+                    if let Some(list) = disclosure::event_anchor_instants(
+                        book,
+                        &polled,
+                        &sec,
+                        market,
+                        &id,
+                        now.unix_ns,
+                    ) {
+                        anchors.push((id, list));
+                    }
+                }
+            }
+            if let Some(derivation) = self.derivation.as_mut() {
+                for (id, list) in anchors {
+                    derivation.set_event_anchors(&id, list);
+                }
+                derivation.set_event_source(MarketId::Kr, None);
+                derivation.set_event_source(MarketId::Us, None);
+            }
         }
         // Reads only the partitions whose generation moved
         // (`DailyValueBook::refresh`).

@@ -545,9 +545,11 @@ pub const CONF_BAND_ID: &str = "id";
 /// evidence (never a zone for the position machine, never moves `X`); absent
 /// otherwise.
 pub const CONF_BAND_INTRADAY_ONLY: &str = "intraday_only";
-/// `STRUCTURE.CONFLUENCE`: each anchored VWAP read, `label:anchor session`
-/// with how many of its sessions came from the daily bar (no stored profile
-/// knowable, or one off the lane's basis), `,`-joined.
+/// `STRUCTURE.CONFLUENCE`: each anchored VWAP read, `label:anchor session
+/// avwap_src=<SESSION_SUMS|D1_PROXY|MIXED> sums=<n>/<m> proxy=<k>/<m>` — how
+/// many of its sessions came from stored profiles' sums and how many from the
+/// daily bar (no stored profile knowable, or one off the lane's basis),
+/// `,`-joined (lead 46 2026-10-13).
 pub const AVWAP_ANCHORS: &str = "avwap_anchors";
 /// `STRUCTURE.CONFLUENCE`: each anchor not read and why (`CODE: detail`),
 /// `; `-joined; absent when every anchor read.
@@ -2676,9 +2678,19 @@ impl Derivation {
                 .anchors
                 .iter()
                 .map(|a| {
+                    let src = match (a.proxied, a.sessions) {
+                        (0, _) => "SESSION_SUMS",
+                        (p, n) if p == n => "D1_PROXY",
+                        _ => "MIXED",
+                    };
                     format!(
-                        "{}:{} (일봉 대리 {}/{})",
-                        a.label, a.session, a.proxied, a.sessions
+                        "{}:{} avwap_src={src} sums={}/{} proxy={}/{}",
+                        a.label,
+                        a.session,
+                        a.sessions - a.proxied,
+                        a.sessions,
+                        a.proxied,
+                        a.sessions
                     )
                 })
                 .collect();

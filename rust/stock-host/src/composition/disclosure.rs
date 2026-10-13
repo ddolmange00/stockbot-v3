@@ -638,19 +638,30 @@ pub fn anchors_vwap(title: &str) -> bool {
             .any(|keyword| title.contains(keyword))
 }
 
-/// The instants `instrument`'s anchor disclosures ([`anchors_vwap`]) were knowable by, as of
-/// `at_ns` — the derivation's `disclosure` anchor (`Derivation::set_event_anchors`): a polled filing
-/// at the first poll that saw it; a filing of the admissible snapshot's list, which carries a date
-/// but no time, at the end of that date (so from the next session — a filing without a time is
-/// not placed inside its day). `None` where the market has no disclosure source here
-/// ([`applies`]).
+/// The instants `instrument`'s anchor disclosures were knowable by, as of `at_ns` — the
+/// derivation's `disclosure` anchor (`Derivation::set_event_anchors`). KR ([`anchors_vwap`]): a
+/// polled filing at the first poll that saw it; a filing of the admissible snapshot's list, which
+/// carries a date but no time, at the end of that date (so from the next session — a filing
+/// without a time is not placed inside its day). US: each material 8-K of `sec` ([`material_8k`],
+/// item 2.02 results included) at its knowable instant (SB-54).
 pub fn event_anchor_instants(
     book: Option<&AccInputBook>,
     polled: &[PolledFiling],
+    sec: &[PolledFiling],
     market: MarketId,
     instrument: &str,
     at_ns: i64,
 ) -> Option<Vec<i64>> {
+    if market == MarketId::Us {
+        let mut out: Vec<i64> = sec
+            .iter()
+            .filter(|filing| filing.available_at_ns <= at_ns && material_8k(&filing.title))
+            .map(|filing| filing.available_at_ns)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        return Some(out);
+    }
     if !applies(market) {
         return None;
     }
