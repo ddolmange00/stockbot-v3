@@ -71,8 +71,8 @@
 //!
 //! ```text
 //! stock-stream --credit-daily --env-file <quote env file> --shadow-config <shadow_config.json> \
-//!              --lake-root <lake> [--request-date YYYY-MM-DD] [--symbols 005930,000660] \
-//!              [--rest-rate 8] [--token-cache-dir data/state] [--dry-run]
+//!              --lake-root <lake> --token-cache-dir <the running collector's cache dir> \
+//!              [--request-date YYYY-MM-DD] [--symbols 005930,000660] [--rest-rate 8] [--dry-run]
 //! ```
 //!
 //! SB-64 (`stock_stream::credit_balance`): once a day after the KR close, KIS
@@ -82,7 +82,10 @@
 //! call per name at the client's pace (`--rest-rate`, the app key's budget); a
 //! failed call is counted and the sweep goes on. Prints one JSON line: the
 //! sweep, the partitions committed, the client's counters and the elapsed time.
-//! `--dry-run` calls and parses, and commits nothing.
+//! `--dry-run` calls and parses, and commits nothing. `--token-cache-dir` is required: the app
+//! key's one token is shared through that cache (`stock_stream::rest`), and a process holding its
+//! own would issue another (`EGW00133`) or supersede the collector's. The rate is this process's
+//! share of the key's 20/s — run it clear of the Python data jobs (≈ 14/s each) or lower it.
 //!
 //! # Lake gc sweep
 //!
@@ -889,6 +892,13 @@ async fn credit_daily(argv: Vec<String>) -> Result<(), StreamError> {
             });
         }
     };
+    if rest.token_cache_dir.is_none() {
+        return Err(StreamError::Config {
+            field: "--token-cache-dir",
+            reason: "is required: the app key's token is shared through the collector's cache"
+                .to_string(),
+        });
+    }
     let env_file = EnvFile::read(&env_file.ok_or(StreamError::Config {
         field: "--env-file",
         reason: "is required".to_string(),

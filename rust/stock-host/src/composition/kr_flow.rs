@@ -26,9 +26,12 @@
 //! (`LakeInputs::kr_feature`, its admission rule), the newest knowable.
 //!
 //! The margin balances are read by their own receipt: of a trade date's revisions the highest
-//! received by the decision, of the trade dates the newest two so knowable. The newest is to be
-//! the window's oldest session or later (the source's two-session lag); older is
-//! `MARGIN_STALE` — the daily collection did not run — never a change read off old rows.
+//! received by the decision, of the trade dates the newest two so knowable. With the source's
+//! two-session lag the newest trade date is the third-newest completed session once the day's
+//! collection ran, the fourth-newest between the close and that run; older still is
+//! `MARGIN_STALE` (how many completed sessions the newest is behind), never a change read off
+//! old rows. The runner passes [`FLOW_READ_SESSIONS`] sessions for it: the flows window reads
+//! the last [`FLOW_SESSIONS`] of them.
 //!
 //! # Reading
 //!
@@ -92,6 +95,9 @@ pub const FLOW_RECORD_ROWS: [&str; 9] = [
 
 /// Completed sessions the flows window reads back (module doc, "Point in time").
 pub const FLOW_SESSIONS: usize = 3;
+/// Completed sessions [`KrFlowBook::refresh`] is given: the flows window's and the one before,
+/// the oldest trade date the margin balances may be of (module doc, "Point in time").
+pub const FLOW_READ_SESSIONS: usize = FLOW_SESSIONS + 1;
 /// `kr_pgm_stk`'s net traded value feature (KRW).
 pub const PROGRAM_NET_VALUE_FEATURE: &str = "kr_pgm_stk__whol_smtn_ntby_tr_pbmn";
 /// `kr_pgm_stk`'s session traded value feature (KRW, the same row's).
@@ -114,7 +120,7 @@ struct MarginPoint {
 /// The margin balances held (module doc, "Reading").
 #[derive(Debug, Default)]
 struct MarginHeld {
-    /// The window's sessions they were read for.
+    /// The sessions they were read for ([`FLOW_READ_SESSIONS`]).
     sessions: Vec<NaiveDate>,
     generations: Vec<(String, Option<u64>)>,
     /// Per ticker, every revision read, by (trade date, revision).
@@ -196,9 +202,10 @@ impl KrFlowBook {
         }
     }
 
-    /// Reads the window of `sessions` (ascending, the last [`FLOW_SESSIONS`] completed KR
-    /// sessions) at `now_ns` when it is due (module doc, "Reading"): `Ok(true)` when read.
-    /// `Err` names what could not be read; the window held before stays.
+    /// Reads the window of `sessions` (ascending, the last [`FLOW_READ_SESSIONS`] completed KR
+    /// sessions; the flows read the last [`FLOW_SESSIONS`]) at `now_ns` when it is due (module
+    /// doc, "Reading"): `Ok(true)` when read. `Err` names what could not be read; the window held
+    /// before stays.
     pub fn refresh(&mut self, sessions: &[NaiveDate], now_ns: i64) -> Result<bool, String> {
         let Some(root) = self.root.clone() else {
             return Ok(false);
@@ -208,6 +215,7 @@ impl KrFlowBook {
             Ok(_) => self.margin_error = None,
             Err(why) => self.margin_error = Some(why),
         }
+        let sessions = &sessions[sessions.len().saturating_sub(FLOW_SESSIONS)..];
         let mut partitions: Vec<String> = sessions.iter().map(|s| partition_of(*s)).collect();
         partitions.dedup();
         let mut generations = Vec::with_capacity(partitions.len());
@@ -353,16 +361,17 @@ fn margin_reading(ticker: &str, book: &KrFlowBook, at_ns: i64) -> Reading {
             format!("no credit balance row of {ticker} knowable (not asked, or not yet)"),
         ));
     };
-    if let Some(oldest) = held.sessions.first()
+    if let (Some(oldest), Some(newest_session)) = (held.sessions.first(), held.sessions.last())
         && last.deal_date < *oldest
     {
         return Err(missing(
             "MARGIN_STALE",
             yyyymmdd(last.deal_date),
             format!(
-                "{ticker}: the newest knowable trade date {} is before the window's {oldest} \
-                 (the daily collection did not run)",
-                last.deal_date
+                "{ticker}: the newest knowable trade date {} is more than {} completed sessions \
+                 behind {newest_session} (two the source's lag, one the evening before its run)",
+                last.deal_date,
+                held.sessions.len().saturating_sub(1)
             ),
         ));
     }
@@ -740,7 +749,14 @@ mod tests {
         };
         let mut book = KrFlowBook::from_lake(Some(PathBuf::from("unused")));
         book.margin = Some(MarginHeld {
-            sessions: vec![day("2026-10-08"), day("2026-10-12"), day("2026-10-13")],
+            // The runner's four: 10-13 closed, its evening run not yet in — 10-07 is the newest
+            // trade date due, 10-08 once it ran.
+            sessions: vec![
+                day("2026-10-07"),
+                day("2026-10-08"),
+                day("2026-10-12"),
+                day("2026-10-13"),
+            ],
             generations: Vec::new(),
             points: BTreeMap::from([
                 (
@@ -766,8 +782,15 @@ mod tests {
                 (
                     "051910".to_owned(),
                     vec![
-                        point("2026-10-06", 0, 10, Some(1)),
-                        point("2026-10-07", 0, 10, Some(2)),
+                        point("2026-10-02", 0, 10, Some(1)),
+                        point("2026-10-06", 0, 10, Some(2)),
+                    ],
+                ),
+                (
+                    "105560".to_owned(),
+                    vec![
+                        point("2026-10-06", 0, 10, Some(4)),
+                        point("2026-10-07", 0, 10, Some(5)),
                     ],
                 ),
             ]),
@@ -781,7 +804,9 @@ mod tests {
         assert_eq!(code(read("000660", 15)), "MARGIN_ONE_DATE");
         assert_eq!(code(read("035420", 15)), "MARGIN_BALANCE_ZERO_BEFORE");
         let stale = read("051910", 15).expect_err("stale");
-        assert_eq!((stale.code, stale.value), ("MARGIN_STALE", 20_261_007));
+        assert_eq!((stale.code, stale.value), ("MARGIN_STALE", 20_261_006));
+        // Between the close and the evening run: the day before is due, not stale.
+        assert!((pct(read("105560", 15)) - 25.0).abs() < 1e-9);
         assert_eq!(code(read("068270", 15)), "MARGIN_NOT_COLLECTED");
     }
 }
