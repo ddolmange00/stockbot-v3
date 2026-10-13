@@ -23,7 +23,7 @@
 //! | `STRUCTURE.BREAKOUT` | values `breakout_level`, `base_low` (only when the detection has one), `detected_at_ns`; code `breakout_detector`; flag `breakout_detected` | each completed `D1` bar, once the lane holds [`BREAKOUT_WARMUP`] bars |
 //! | `STRUCTURE.SETUPS` | flag `setups_judged`, value `setups_as_of`; judged: per candidate-shaped pair `<id>` (`setups::fact_id`) values `<id>__entry`, `<id>__invalidation`, `<id>__detected_at_ns`, flags `<id>__fired`, `<id>__bucket_ready`, `<id>__proximity_ok`; not judged: code `setups_unjudged` (`PRICE_BREAK_OR_GAP_IN_WINDOW` · `REGULAR_VOLUME_UNKNOWN`) | each completed `D1` bar, once the store holds [`SETUPS_WARMUP`] of the instrument's daily bars |
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
-//! | `STRUCTURE.CONFLUENCE` | value `conf_anchor`; per band below the anchor, nearest first, `sup<k>_lo`, `sup<k>_hi`, `sup<k>_strength`, `sup<k>_evidence_n`, codes `sup<k>_state`, `sup<k>_tfs`, `sup<k>_kinds` (k = 1..[`CONF_BANDS_PER_SIDE`]); the same `res<k>_*` above it and `in_*` for the strongest band holding it; codes `conf_width`, `conf_rule`, `conf_sources`, `vp_evidence` (`READY` | `NOT_READY`), `vp_evidence_cause` (not ready), `vp_bar_source`, `vp_m5` (with an `M5` session); values `vp_sessions`, `vp_window_sessions`, `vp_off_basis` (when any); codes `avwap_anchors`, `avwap_missing` (when any); on a refold codes `intra_resolution`, `intra_sources`, `intra_missing` (when any) | each completed `D1` bar, and again with the `H1` and `M15` zones on each completed `M15` or `H1` bar |
+//! | `STRUCTURE.CONFLUENCE` | value `conf_anchor`; per band below the anchor, nearest first, `sup<k>_lo`, `sup<k>_hi`, `sup<k>_strength`, `sup<k>_evidence_n`, codes `sup<k>_state`, `sup<k>_tfs`, `sup<k>_kinds` (k = 1..[`CONF_BANDS_PER_SIDE`]); the same `res<k>_*` above it and `in_*` for the strongest band holding it; codes `conf_width`, `conf_rule`, `conf_sources`, `vp_evidence` (`READY` | `NOT_READY`), `vp_evidence_cause` (not ready), `vp_bar_source`, `vp_m5` (with an `M5` session); values `vp_sessions`, `vp_window_sessions`, `vp_off_basis` (when any); codes `avwap_anchors`, `avwap_missing` (when any); values `conf_as_of_ns`, `conf_generation`; per band code `<p>_id` and value `<p>_intraday_only` (when so); on a refold codes `intra_resolution`, `intra_sources`, `intra_missing` (when any) | each completed `D1` bar, and again with the `H1` and `M15` zones on each completed `M15` or `H1` bar |
 //! | `STRUCTURE.TIERS` | see `derive_tiers.rs` (per tier `w1`, `d1`, `h1`, `m15`: `<p>_structure`, `<p>_pivot_run`, `<p>_slope_ppm`, `<p>_s1_atr`, `<p>_r1_atr`, `<p>_last_break`; `tiers_alignment`, `tiers_basis`, `tiers_rule`) | each completed `D1` bar (the lower lanes through the day's close), and again on each completed `M15` or `H1` bar |
 //! | `SESSION.ACTIVITY` | values `tick_rvol`, `session_turnover`, `turnover_floor`, `session_volume`, `session_start_ns`; codes `rvol_band`, `rvol_baseline_basis`, `turnover_floor_basis` | each admitted `S1` bar of the regular session, and each `M15` boundary of the session |
 //! | `BENCHMARK.MA50_MA200` | see `derive_acc.rs` (the ACCUMULATE market-direction gate over the market benchmark's `D1` bars) | each new benchmark bar, for every instrument of its market; a benchmark's own views derive none of the rows above |
@@ -524,6 +524,27 @@ pub const VP_M5_LINE: &str = "[U] M5 기원 POC·VA 를 띠가 아니라 선으�
 pub const VP_WINDOW_SESSIONS: usize = 60;
 /// The evidence label of the [`VP_WINDOW_SESSIONS`] window.
 const VP_WINDOW_LABEL: &str = "60s";
+/// `STRUCTURE.CONFLUENCE`: the bar end the bands were judged at (the fact's
+/// `occurred_at`, stated so a position's zone machine can read only what was
+/// published after its fill — c2 SB-74 B).
+pub const CONF_AS_OF_NS: &str = "conf_as_of_ns";
+/// `STRUCTURE.CONFLUENCE`: per instrument and runner run, bumped only when the
+/// listed bands change materially: a band id appears or goes, a listed edge
+/// moves at least [`CONF_GENERATION_EDGE_ATR`] D1-ATRs from its value at the
+/// last bump, or a band turns `BROKEN`/`FLIPPED` (c2 SB-74, agreed with af
+/// 2026-10-13).
+pub const CONF_GENERATION: &str = "conf_generation";
+/// The edge move, in D1-ATRs, that bumps [`CONF_GENERATION`] (`[U]`, the
+/// scenario revision threshold c2 SB-74 A adopted).
+pub const CONF_GENERATION_EDGE_ATR: f64 = 0.25;
+/// `STRUCTURE.CONFLUENCE` per band (`sup<k>_id`, `res<k>_id`, `in_id`): the
+/// band's founding structural member as `tf:kind:label` ([`band_id`]) — the
+/// same structural band keeps it while intraday evidence joins or leaves.
+pub const CONF_BAND_ID: &str = "id";
+/// `STRUCTURE.CONFLUENCE` per band: `1` when every member is intraday
+/// evidence (never a zone for the position machine, never moves `X`); absent
+/// otherwise.
+pub const CONF_BAND_INTRADAY_ONLY: &str = "intraday_only";
 /// `STRUCTURE.CONFLUENCE`: each anchored VWAP read, `label:anchor session`
 /// with how many of its sessions came from the daily bar (no stored profile
 /// knowable, or one off the lane's basis), `,`-joined.
@@ -883,6 +904,53 @@ struct Instrument {
     tiers: Option<DailyTiers>,
     /// The fact last published per capability.
     published: BTreeMap<&'static str, NormalizedFact>,
+    /// The confluence's generation and the bands it was bumped on
+    /// ([`CONF_GENERATION`]).
+    conf_gen: Option<ConfGen>,
+}
+
+/// A confluence generation and the listed bands at its bump: `(id, lo, hi,
+/// state)` raw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ConfGen {
+    generation: u64,
+    bands: Vec<(String, i64, i64, &'static str)>,
+}
+
+impl ConfGen {
+    /// The generation after `listed`: the same one unless the listed bands
+    /// changed materially against the bump's (module doc of [`CONF_GENERATION`]).
+    fn next(
+        prior: Option<&ConfGen>,
+        listed: Vec<(String, i64, i64, &'static str)>,
+        edge: i64,
+    ) -> ConfGen {
+        let Some(prior) = prior else {
+            return ConfGen {
+                generation: 1,
+                bands: listed,
+            };
+        };
+        let ids = |bands: &[(String, i64, i64, &'static str)]| -> BTreeSet<String> {
+            bands.iter().map(|(id, ..)| id.clone()).collect()
+        };
+        let moved = listed.iter().any(|(id, lo, hi, state)| {
+            prior.bands.iter().any(|(was, was_lo, was_hi, was_state)| {
+                was == id
+                    && ((lo - was_lo).abs() >= edge
+                        || (hi - was_hi).abs() >= edge
+                        || (state != was_state && matches!(*state, "BROKEN" | "FLIPPED")))
+            })
+        });
+        if moved || ids(&listed) != ids(&prior.bands) {
+            ConfGen {
+                generation: prior.generation + 1,
+                bands: listed,
+            }
+        } else {
+            prior.clone()
+        }
+    }
 }
 
 impl Instrument {
@@ -896,6 +964,7 @@ impl Instrument {
             confluence: None,
             tiers: None,
             published: BTreeMap::new(),
+            conf_gen: None,
         }
     }
 }
@@ -2275,10 +2344,13 @@ impl Derivation {
                         market,
                         (&held, &avwap, &held.degraded),
                         &[],
+                        state.conf_gen.as_ref(),
                         close,
                         (clocks.0, zones_available, clocks.2),
                         zones_quality,
                     )? {
+                        let (fact, generation) = fact;
+                        state.conf_gen = Some(generation);
                         publish(state, CONFLUENCE, with_bar_inputs(fact, zone_inputs), out)?;
                     }
                     confluence = Some(held);
@@ -2551,10 +2623,11 @@ impl Derivation {
         market: MarketId,
         evidence: (&Confluence, &[Evidence], &[String]),
         codes: &[(&'static str, String)],
+        prior: Option<&ConfGen>,
         anchor: Price,
         clocks: (i64, i64, i64),
         quality: Quality,
-    ) -> Result<Option<NormalizedFact>> {
+    ) -> Result<Option<(NormalizedFact, ConfGen)>> {
         let (held, extra, degraded) = evidence;
         // A non-positive anchor has no tick: no bands, not a refused view.
         let Ok(tick) = tick_size(market, anchor) else {
@@ -2563,6 +2636,35 @@ impl Derivation {
         let folded: Vec<Evidence> = held.evidence.iter().chain(extra).cloned().collect();
         let set = level_engine::build_bands(anchor, held.atr, tick, &folded, BandWidth::PER_TF)?;
         let mut datum = confluence_datum(&set, &folded, &held.vp, &held.hold)?;
+        let listed: Vec<(String, i64, i64, &'static str)> = set
+            .supports_nearest()
+            .into_iter()
+            .take(CONF_BANDS_PER_SIDE)
+            .chain(
+                set.resistances_nearest()
+                    .into_iter()
+                    .take(CONF_BANDS_PER_SIDE),
+            )
+            .chain(set.inside.first())
+            .map(|band| {
+                (
+                    band_id(band).0,
+                    band.lo.raw(),
+                    band.hi.raw(),
+                    band.state.code(),
+                )
+            })
+            .collect();
+        let edge = (CONF_GENERATION_EDGE_ATR
+            * held.atr.stat()
+            * 10f64.powi(i32::from(held.atr.price_scale())))
+        .ceil() as i64;
+        let generation = ConfGen::next(prior, listed, edge.max(1));
+        let generation_value = i64::try_from(generation.generation)
+            .map_err(|_| contract("a confluence generation overflows"))?;
+        datum = datum
+            .value(CONF_AS_OF_NS, fixed(clocks.0, 0)?)
+            .value(CONF_GENERATION, fixed(generation_value, 0)?);
         if let Some(history) = &held.history {
             datum = datum.code(CONF_HISTORY, history);
         }
@@ -2603,7 +2705,9 @@ impl Derivation {
                 )?,
             );
         }
-        Ok(self.fact(CONFLUENCE, instrument, market, clocks, quality, datum))
+        Ok(self
+            .fact(CONFLUENCE, instrument, market, clocks, quality, datum)
+            .map(|fact| (fact, generation)))
     }
 
     /// A completed `H1` bar → the zones against its close (module doc).
@@ -2935,6 +3039,7 @@ impl Derivation {
             view.market,
             (held, &extra, &degraded),
             &codes,
+            state.conf_gen.as_ref(),
             close,
             clocks,
             quality,
@@ -2942,6 +3047,8 @@ impl Derivation {
         else {
             return Ok(());
         };
+        let (fact, generation) = fact;
+        state.conf_gen = Some(generation);
         publish(state, CONFLUENCE, with_bar_inputs(fact, read_set), out)
     }
 
@@ -3493,6 +3600,54 @@ fn scaled(stat: f64, scale: u8) -> Result<Fixed> {
     fixed(raw as i64, scale)
 }
 
+/// Whether `evidence` is intraday (`structure::intraday_bands`): the
+/// intraday kinds, the developing profile (`dev@`) and the premarket levels.
+fn intraday_member(evidence: &Evidence) -> bool {
+    matches!(
+        evidence.kind,
+        EvidenceKind::SessionVwap
+            | EvidenceKind::VwapBand
+            | EvidenceKind::OpeningRange
+            | EvidenceKind::StructureBreak
+    ) || evidence.label.contains("dev@")
+        || evidence.label == "pm_high"
+        || evidence.label == "pm_low"
+}
+
+/// A band's stable id ([`CONF_BAND_ID`]) and whether every member is intraday:
+/// the highest-timeframe zone member, else the highest-timeframe
+/// non-intraday member (ties: the heavier kind, then the smaller label), as
+/// `tf:kind:label`; a band of intraday evidence only is `M15:intra:<label>` of
+/// its first member.
+pub fn band_id(band: &Band) -> (String, bool) {
+    let rank = |e: &&Evidence| {
+        (
+            e.kind == EvidenceKind::Zone,
+            (level_engine::tf_weight(e.tf) * 10.0) as i64,
+            (level_engine::kind_weight(e.kind) * 10.0) as i64,
+            std::cmp::Reverse(e.label.clone()),
+        )
+    };
+    match band
+        .evidence
+        .iter()
+        .filter(|e| !intraday_member(e))
+        .max_by_key(rank)
+    {
+        Some(e) => (
+            format!("{}:{}:{}", e.tf.code(), e.kind.code(), e.label),
+            false,
+        ),
+        None => (
+            format!(
+                "M15:intra:{}",
+                band.evidence.first().map_or("", |e| e.label.as_str())
+            ),
+            true,
+        ),
+    }
+}
+
 /// One band's keys under `prefix`, its hold score when it has a side.
 fn band_keys(datum: Datum, prefix: &str, band: &Band, hold: Option<f64>) -> Result<Datum> {
     let datum = match hold {
@@ -3515,7 +3670,14 @@ fn band_keys(datum: Datum, prefix: &str, band: &Band, hold: Option<f64>) -> Resu
     let kinds: Vec<&str> = kinds.into_iter().map(EvidenceKind::code).collect();
     let count = i64::try_from(band.evidence.len())
         .map_err(|_| contract("a confluence band's evidence count overflows"))?;
+    let (id, intraday_only) = band_id(band);
+    let datum = if intraday_only {
+        datum.value(&conf_key(prefix, CONF_BAND_INTRADAY_ONLY), fixed(1, 0)?)
+    } else {
+        datum
+    };
     Ok(datum
+        .code(&conf_key(prefix, CONF_BAND_ID), &id)
         .value(&conf_key(prefix, "lo"), band.lo)
         .value(&conf_key(prefix, "hi"), band.hi)
         .value(

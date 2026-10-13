@@ -1994,6 +1994,11 @@ fn expected_confluence(
             fixed(band.evidence.len() as i64, 0),
         );
         codes.insert(format!("{name}_state"), band.state.code().to_string());
+        let (id, intraday_only) = derived::band_id(band);
+        codes.insert(format!("{name}_id"), id);
+        if intraday_only {
+            values.insert(format!("{name}_intraday_only"), fixed(1, 0));
+        }
         let tfs: Vec<&str> = band.tfs.iter().map(|tf| tf.code()).collect();
         codes.insert(format!("{name}_tfs"), tfs.join("+"));
         let kinds: BTreeSet<_> = band.evidence.iter().map(|e| e.kind).collect();
@@ -2072,7 +2077,16 @@ fn assert_confluence(
     values.extend(day.values.clone());
     codes.extend(day.codes.clone());
     codes.extend(more.iter().map(|(k, v)| ((*k).to_string(), v.clone())));
-    assert_eq!(fact.values, values);
+    values.insert(
+        derived::CONF_AS_OF_NS.to_string(),
+        fixed(fact.occurred_at_ns, 0),
+    );
+    let mut fact_values = fact.values.clone();
+    let generation = fact_values
+        .remove(derived::CONF_GENERATION)
+        .expect("a generation");
+    assert!(generation.raw() >= 1, "generation {generation:?}");
+    assert_eq!(fact_values, values);
     let mut held = fact.codes.clone();
     assert_eq!(held.remove(derived::CONF_SOURCES).as_deref(), Some(sources));
     assert_eq!(
