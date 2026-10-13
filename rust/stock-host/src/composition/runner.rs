@@ -1368,7 +1368,10 @@ pub struct TrialRecord {
 /// `booted_sha256` (`Runner::universe_refresh_pending`): `None` when it pins that config;
 /// otherwise the pending refresh — when deployed and how many instruments it adds and removes;
 /// `Err` when the file is not a diff.
-fn pending_refresh(bytes: &[u8], booted_sha256: &str) -> Result<Option<String>, String> {
+fn pending_refresh(
+    bytes: &[u8],
+    booted_sha256: &str,
+) -> std::result::Result<Option<String>, String> {
     let diff: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     let pinned = diff["shadow_config_sha256"]
