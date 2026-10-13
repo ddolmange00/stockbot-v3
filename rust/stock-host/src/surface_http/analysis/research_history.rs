@@ -4,8 +4,10 @@ use std::path::Path;
 use serde_json::{Value, json};
 use stock_analysis::artifacts::{self, ArtifactRow};
 
-use super::{Instrument, company_macro, last, overview::Stored};
+use super::overview::{self, Stored};
+use super::{Instrument, company_macro, last};
 use crate::legacy_import::SourceStatus;
+use crate::surface_http::blank;
 use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::runtime::{Answer, Refused};
 
@@ -107,7 +109,18 @@ pub fn read(root: &Path, inst: &Instrument, query: &Query) -> Answer {
             })?;
         let mut original: Value = serde_json::from_str(&row.document)
             .map_err(|_| Refused::Unavailable("보존 원문 JSON이 손상됐습니다".into()))?;
-        let review = company_macro::project(&original, inst, &Stored::Missing);
+        let mut review = company_macro::project(&original, inst, &Stored::Missing);
+        // The history view never compares with today's analysis (`current_comparison_status`).
+        if let Some(map) = review.as_object_mut()
+            && map.contains_key("matches_current_deep_analysis_blank_reason")
+        {
+            map.insert(
+                "matches_current_deep_analysis_blank_reason".into(),
+                blank::not_applicable(
+                    "보존 원문 조회 — 현재 심층 분석과 대조하지 않음(NOT_REQUESTED_FOR_HISTORY_VIEW)",
+                ),
+            );
+        }
         let object = original
             .as_object_mut()
             .ok_or_else(|| Refused::Unavailable("보존 연구가 객체가 아닙니다".into()))?;
@@ -120,9 +133,14 @@ pub fn read(root: &Path, inst: &Instrument, query: &Query) -> Answer {
         ] {
             object.remove(key);
         }
+        // `public_document` is the captured bytes' public fields as written; the structured
+        // `advice` beside it gains the blank reasons of the scores it carries.
         let public_document = serde_json::to_string(&original).map_err(|_| {
             Refused::Unavailable("보존 설명의 공개 필드를 전송할 수 없습니다".into())
         })?;
+        if let Some(scores) = original.get_mut("horizon_decision_scores") {
+            overview::reason_horizon(scores);
+        }
         Some(
             json!({"record": metadata(row), "advice": original, "macro_review": review,
             "public_document": public_document,
@@ -161,13 +179,23 @@ pub fn read(root: &Path, inst: &Instrument, query: &Query) -> Answer {
             "보존된 연구 이력이 아직 없습니다; 최신 캐시에서 소급 생성하지 않습니다".into()
         }),
     };
-    let data = json!({"market": inst.market, "symbol": inst.symbol, "records": records,
+    let mut data = json!({"market": inst.market, "symbol": inst.symbol, "records": records,
         "total": rows.len(), "shown": records.len(), "offset": query.offset, "skipped": skipped,
         "remaining": remaining, "next_offset": (remaining > 0).then_some(skipped + records.len()),
         "requested_revision": query.revision, "as_of_ns": query.as_of_ns.map(|n| n.to_string()),
         "historical_coverage": "CAPTURED_RECORDS_ONLY_NOT_RECONSTRUCTED", "as_of_scope": CAPTURE_SCOPE,
         "publication_status": "NOT_ESTABLISHED_BY_ARCHIVE_CAPTURE", "execution_authority": "RESEARCH_ONLY",
         "selected": selected});
+    // The page and selection coordinates of the request (`Query`).
+    blank::reason_nulls(&mut data, |key| match key {
+        "next_offset" => blank::not_applicable("남은 기록 없음 — 마지막 쪽"),
+        "requested_revision" => blank::not_applicable("요청에 revision 없음 — 기록 목록만 보임"),
+        "selected" => blank::not_applicable("요청에 revision 없음 — 원문을 고르지 않음"),
+        "as_of_ns" => {
+            blank::not_applicable("요청에 as_of_ns 없음 — 캡처 시각 상한 없이 보존된 전체 이력")
+        }
+        _ => overview::unexplained("연구 원문 이력", key),
+    });
     if crate::surface_http::envelope::canonical_json(&data).len()
         > crate::surface_http::envelope::MAX_BODY_BYTES - 4096
     {

@@ -980,7 +980,7 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
         "applied_cursor": position.applied_cursor,
         "row_version": position.row_version,
         "updated_at": at_ns(position.updated_at_ns),
-        "sidecar": position.sidecar,
+        "sidecar": published_sidecar(&position.sidecar, held),
         "blank_reason": name_reason,
     });
     if let Value::Object(map) = &mut row {
@@ -988,6 +988,22 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
     }
     reason_position(&mut row, position);
     row
+}
+
+/// The runner's management memory as stored (`sidecar`, the desk's raw view), each blank with
+/// its reason beside it (SB-52, [`truth::memory_blank`]) — the stored values unchanged.
+fn published_sidecar(sidecar: &Value, held: bool) -> Value {
+    fn reason(value: &mut Value, held: bool) {
+        match value {
+            Value::Object(map) => map.values_mut().for_each(|child| reason(child, held)),
+            Value::Array(items) => items.iter_mut().for_each(|item| reason(item, held)),
+            _ => return,
+        }
+        blank::reason_nulls(value, |key| truth::memory_blank(key, held));
+    }
+    let mut out = sidecar.clone();
+    reason(&mut out, held);
+    out
 }
 
 /// The lot's scenario now and its zone machine (§15; TRADING-PIPELINE §12-D 9 "보유 행에 현재

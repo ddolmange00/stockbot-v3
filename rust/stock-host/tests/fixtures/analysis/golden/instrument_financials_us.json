@@ -6,7 +6,11 @@
       "pit_cutoff": "2026-09-22T16:54:42.142231Z",
       "revision": "company_analysis:stock_analyze_once.v1",
       "schema_version": "company_analysis.v1",
-      "stage1": null
+      "stage1": null,
+      "stage1_blank_reason": {
+        "code": "NOT_READY",
+        "text": "1단 전 종목 분석(analysis_universe)이 이 시장에 아직 없음 — 저장된 심층 분석만"
+      }
     },
     "blank_reason": null,
     "body": {
@@ -61,44 +65,116 @@
                     "free_cash_flow": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      },
                       "reason": "FISCAL_QUARTER_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      }
                     },
                     "interest_paid": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      },
                       "reason": "FISCAL_QUARTER_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      }
                     },
                     "net_income": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      },
                       "reason": "FISCAL_QUARTER_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      }
                     },
                     "operating_cash_flow": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      },
                       "reason": "FISCAL_QUARTER_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      }
                     },
                     "operating_profit": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      },
                       "reason": "FISCAL_QUARTER_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      }
                     },
                     "revenue": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      },
                       "reason": "FISCAL_QUARTER_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      }
                     }
                   }
                 },
@@ -109,44 +185,116 @@
                     "free_cash_flow": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "Q4_QUARTER_INPUTS_MISSING",
+                        "text": "미산출(Q4_QUARTER_INPUTS_MISSING) — 4분기 차감에 필요한 1~3분기 값 없음"
+                      },
                       "reason": "Q4_QUARTER_INPUTS_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "Q4_QUARTER_INPUTS_MISSING",
+                        "text": "미산출(Q4_QUARTER_INPUTS_MISSING) — 4분기 차감에 필요한 1~3분기 값 없음"
+                      }
                     },
                     "interest_paid": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "Q4_QUARTER_INPUTS_MISSING",
+                        "text": "미산출(Q4_QUARTER_INPUTS_MISSING) — 4분기 차감에 필요한 1~3분기 값 없음"
+                      },
                       "reason": "Q4_QUARTER_INPUTS_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "Q4_QUARTER_INPUTS_MISSING",
+                        "text": "미산출(Q4_QUARTER_INPUTS_MISSING) — 4분기 차감에 필요한 1~3분기 값 없음"
+                      }
                     },
                     "net_income": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "Q4_QUARTER_INPUTS_MISSING",
+                        "text": "미산출(Q4_QUARTER_INPUTS_MISSING) — 4분기 차감에 필요한 1~3분기 값 없음"
+                      },
                       "reason": "Q4_QUARTER_INPUTS_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "Q4_QUARTER_INPUTS_MISSING",
+                        "text": "미산출(Q4_QUARTER_INPUTS_MISSING) — 4분기 차감에 필요한 1~3분기 값 없음"
+                      }
                     },
                     "operating_cash_flow": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "Q4_QUARTER_INPUTS_MISSING",
+                        "text": "미산출(Q4_QUARTER_INPUTS_MISSING) — 4분기 차감에 필요한 1~3분기 값 없음"
+                      },
                       "reason": "Q4_QUARTER_INPUTS_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "Q4_QUARTER_INPUTS_MISSING",
+                        "text": "미산출(Q4_QUARTER_INPUTS_MISSING) — 4분기 차감에 필요한 1~3분기 값 없음"
+                      }
                     },
                     "operating_profit": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "Q4_QUARTER_INPUTS_MISSING",
+                        "text": "미산출(Q4_QUARTER_INPUTS_MISSING) — 4분기 차감에 필요한 1~3분기 값 없음"
+                      },
                       "reason": "Q4_QUARTER_INPUTS_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "Q4_QUARTER_INPUTS_MISSING",
+                        "text": "미산출(Q4_QUARTER_INPUTS_MISSING) — 4분기 차감에 필요한 1~3분기 값 없음"
+                      }
                     },
                     "revenue": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "Q4_QUARTER_INPUTS_MISSING",
+                        "text": "미산출(Q4_QUARTER_INPUTS_MISSING) — 4분기 차감에 필요한 1~3분기 값 없음"
+                      },
                       "reason": "Q4_QUARTER_INPUTS_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "Q4_QUARTER_INPUTS_MISSING",
+                        "text": "미산출(Q4_QUARTER_INPUTS_MISSING) — 4분기 차감에 필요한 1~3분기 값 없음"
+                      }
                     }
                   }
                 },
@@ -157,44 +305,116 @@
                     "free_cash_flow": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      },
                       "reason": "FISCAL_QUARTER_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      }
                     },
                     "interest_paid": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      },
                       "reason": "FISCAL_QUARTER_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      }
                     },
                     "net_income": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      },
                       "reason": "FISCAL_QUARTER_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      }
                     },
                     "operating_cash_flow": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      },
                       "reason": "FISCAL_QUARTER_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      }
                     },
                     "operating_profit": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      },
                       "reason": "FISCAL_QUARTER_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      }
                     },
                     "revenue": {
                       "inputs": [],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      },
                       "reason": "FISCAL_QUARTER_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "FISCAL_QUARTER_MISSING",
+                        "text": "미산출(FISCAL_QUARTER_MISSING) — 이 회계분기 재무 행 없음"
+                      }
                     }
                   }
                 },
@@ -211,6 +431,10 @@
                       ],
                       "method": "DECLARED_QUARTER",
                       "reason": null,
+                      "reason_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "계산된 칸 — 미산출 사유 없음"
+                      },
                       "status": "READY",
                       "value": 21400000000.0
                     },
@@ -222,9 +446,21 @@
                         }
                       ],
                       "method": null,
+                      "method_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "INPUT_FIELD_MISSING",
+                        "text": "미산출(INPUT_FIELD_MISSING) — 입력 기간에 이 계정 값 없음"
+                      },
                       "reason": "INPUT_FIELD_MISSING",
                       "status": "NOT_READY",
-                      "value": null
+                      "value": null,
+                      "value_blank_reason": {
+                        "code": "UNJUDGEABLE",
+                        "input": "재무 비교 계산 입력",
+                        "quality": "INPUT_FIELD_MISSING",
+                        "text": "미산출(INPUT_FIELD_MISSING) — 입력 기간에 이 계정 값 없음"
+                      }
                     },
                     "net_income": {
                       "inputs": [
@@ -235,6 +471,10 @@
                       ],
                       "method": "DECLARED_QUARTER",
                       "reason": null,
+                      "reason_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "계산된 칸 — 미산출 사유 없음"
+                      },
                       "status": "READY",
                       "value": 59688000000.0
                     },
@@ -247,6 +487,10 @@
                       ],
                       "method": "DECLARED_QUARTER",
                       "reason": null,
+                      "reason_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "계산된 칸 — 미산출 사유 없음"
+                      },
                       "status": "READY",
                       "value": 24077000000.0
                     },
@@ -259,6 +503,10 @@
                       ],
                       "method": "DECLARED_QUARTER",
                       "reason": null,
+                      "reason_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "계산된 칸 — 미산출 사유 없음"
+                      },
                       "status": "READY",
                       "value": 63734000000.0
                     },
@@ -271,6 +519,10 @@
                       ],
                       "method": "DECLARED_QUARTER",
                       "reason": null,
+                      "reason_blank_reason": {
+                        "code": "NOT_APPLICABLE",
+                        "text": "계산된 칸 — 미산출 사유 없음"
+                      },
                       "status": "READY",
                       "value": 96221000000.0
                     }
@@ -281,62 +533,170 @@
                 "cash_conversion": {
                   "inputs": [],
                   "method": null,
+                  "method_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "COMPARABLE_TTM_INPUTS_MISSING",
+                    "text": "미산출(COMPARABLE_TTM_INPUTS_MISSING) — 비율의 분자·분모 TTM 이 없음"
+                  },
                   "reason": "COMPARABLE_TTM_INPUTS_MISSING",
                   "status": "NOT_READY",
-                  "value": null
+                  "value": null,
+                  "value_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "COMPARABLE_TTM_INPUTS_MISSING",
+                    "text": "미산출(COMPARABLE_TTM_INPUTS_MISSING) — 비율의 분자·분모 TTM 이 없음"
+                  }
                 },
                 "free_cash_flow_margin_pct": {
                   "inputs": [],
                   "method": null,
+                  "method_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "COMPARABLE_TTM_INPUTS_MISSING",
+                    "text": "미산출(COMPARABLE_TTM_INPUTS_MISSING) — 비율의 분자·분모 TTM 이 없음"
+                  },
                   "reason": "COMPARABLE_TTM_INPUTS_MISSING",
                   "status": "NOT_READY",
-                  "value": null
+                  "value": null,
+                  "value_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "COMPARABLE_TTM_INPUTS_MISSING",
+                    "text": "미산출(COMPARABLE_TTM_INPUTS_MISSING) — 비율의 분자·분모 TTM 이 없음"
+                  }
                 },
                 "operating_margin_pct": {
                   "inputs": [],
                   "method": null,
+                  "method_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "COMPARABLE_TTM_INPUTS_MISSING",
+                    "text": "미산출(COMPARABLE_TTM_INPUTS_MISSING) — 비율의 분자·분모 TTM 이 없음"
+                  },
                   "reason": "COMPARABLE_TTM_INPUTS_MISSING",
                   "status": "NOT_READY",
-                  "value": null
+                  "value": null,
+                  "value_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "COMPARABLE_TTM_INPUTS_MISSING",
+                    "text": "미산출(COMPARABLE_TTM_INPUTS_MISSING) — 비율의 분자·분모 TTM 이 없음"
+                  }
                 }
               },
               "statement_scope": "CONSOLIDATED",
               "ttm": {
                 "free_cash_flow": {
                   "method": null,
+                  "method_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                    "text": "미산출(FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED) — 연속 4개 분기 값이 모두 있어야 TTM 산출"
+                  },
                   "reason": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
                   "status": "NOT_READY",
-                  "value": null
+                  "value": null,
+                  "value_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                    "text": "미산출(FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED) — 연속 4개 분기 값이 모두 있어야 TTM 산출"
+                  }
                 },
                 "interest_paid": {
                   "method": null,
+                  "method_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                    "text": "미산출(FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED) — 연속 4개 분기 값이 모두 있어야 TTM 산출"
+                  },
                   "reason": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
                   "status": "NOT_READY",
-                  "value": null
+                  "value": null,
+                  "value_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                    "text": "미산출(FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED) — 연속 4개 분기 값이 모두 있어야 TTM 산출"
+                  }
                 },
                 "net_income": {
                   "method": null,
+                  "method_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                    "text": "미산출(FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED) — 연속 4개 분기 값이 모두 있어야 TTM 산출"
+                  },
                   "reason": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
                   "status": "NOT_READY",
-                  "value": null
+                  "value": null,
+                  "value_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                    "text": "미산출(FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED) — 연속 4개 분기 값이 모두 있어야 TTM 산출"
+                  }
                 },
                 "operating_cash_flow": {
                   "method": null,
+                  "method_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                    "text": "미산출(FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED) — 연속 4개 분기 값이 모두 있어야 TTM 산출"
+                  },
                   "reason": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
                   "status": "NOT_READY",
-                  "value": null
+                  "value": null,
+                  "value_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                    "text": "미산출(FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED) — 연속 4개 분기 값이 모두 있어야 TTM 산출"
+                  }
                 },
                 "operating_profit": {
                   "method": null,
+                  "method_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                    "text": "미산출(FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED) — 연속 4개 분기 값이 모두 있어야 TTM 산출"
+                  },
                   "reason": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
                   "status": "NOT_READY",
-                  "value": null
+                  "value": null,
+                  "value_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                    "text": "미산출(FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED) — 연속 4개 분기 값이 모두 있어야 TTM 산출"
+                  }
                 },
                 "revenue": {
                   "method": null,
+                  "method_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                    "text": "미산출(FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED) — 연속 4개 분기 값이 모두 있어야 TTM 산출"
+                  },
                   "reason": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
                   "status": "NOT_READY",
-                  "value": null
+                  "value": null,
+                  "value_blank_reason": {
+                    "code": "UNJUDGEABLE",
+                    "input": "재무 비교 계산 입력",
+                    "quality": "FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED",
+                    "text": "미산출(FOUR_CONSECUTIVE_FISCAL_QUARTERS_REQUIRED) — 연속 4개 분기 값이 모두 있어야 TTM 산출"
+                  }
                 }
               },
               "ttm_input_basis": "SAME_NAMED_METRIC_IN_ALL_FOUR_QUARTERS"
@@ -347,6 +707,10 @@
               "cash_flow_basis": "ANNUAL",
               "currency": "USD",
               "fiscal_quarter": null,
+              "fiscal_quarter_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "연간 기간 — 분기 번호 없음"
+              },
               "fiscal_year": 2026,
               "income_basis": "ANNUAL",
               "path": "/financial_periods/0",
@@ -359,6 +723,12 @@
               "values": {
                 "free_cash_flow": 96676000000.0,
                 "interest_paid": null,
+                "interest_paid_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "SEC companyfacts",
+                  "quality": "계정 행 없음",
+                  "text": "SEC companyfacts 원 재무제표에 이 계정 행 없음 — 없는 계정을 0 으로 채우지 않음"
+                },
                 "net_income": 120067000000.0,
                 "operating_cash_flow": 102718000000.0,
                 "operating_profit": 130387000000.0,
@@ -369,6 +739,10 @@
               "cash_flow_basis": "ANNUAL",
               "currency": "USD",
               "fiscal_quarter": null,
+              "fiscal_quarter_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "연간 기간 — 분기 번호 없음"
+              },
               "fiscal_year": 2025,
               "income_basis": "ANNUAL",
               "path": "/financial_periods/1",
@@ -391,6 +765,10 @@
               "cash_flow_basis": "ANNUAL",
               "currency": "USD",
               "fiscal_quarter": null,
+              "fiscal_quarter_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "연간 기간 — 분기 번호 없음"
+              },
               "fiscal_year": 2024,
               "income_basis": "ANNUAL",
               "path": "/financial_periods/2",
@@ -425,6 +803,12 @@
               "values": {
                 "free_cash_flow": 21400000000.0,
                 "interest_paid": null,
+                "interest_paid_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "SEC companyfacts",
+                  "quality": "계정 행 없음",
+                  "text": "SEC companyfacts 원 재무제표에 이 계정 행 없음 — 없는 계정을 0 으로 채우지 않음"
+                },
                 "net_income": 59688000000.0,
                 "operating_cash_flow": 24077000000.0,
                 "operating_profit": 63734000000.0,
@@ -472,9 +856,19 @@
         "evidence_section": "fundamentals",
         "health": "LIVE",
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
+        },
         "value": [
           {
             "bonds_payable": null,
+            "bonds_payable_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "SEC companyfacts",
+              "quality": "계정 행 없음",
+              "text": "SEC companyfacts 원 재무제표에 이 계정 행 없음 — 없는 계정을 0 으로 채우지 않음"
+            },
             "capital_stock": 24000000.0,
             "cash_and_equivalents": 10605000000.0,
             "cash_flow_basis": "ANNUAL",
@@ -484,12 +878,28 @@
             "debt_ratio_pct": 31.47628947251308,
             "eps": 4.9,
             "fiscal_quarter": null,
+            "fiscal_quarter_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "연간 기간 — 분기 번호 없음"
+            },
             "fiscal_year": 2026,
             "free_cash_flow": 96676000000.0,
             "gross_margin_pct": 71.06808435754708,
             "income_basis": "ANNUAL",
             "interest_coverage": null,
+            "interest_coverage_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "SEC companyfacts",
+              "quality": "이자지급액 없음",
+              "text": "현금흐름표에 이자지급액 없음 — 이자보상배율 산출 안 함"
+            },
             "interest_paid": null,
+            "interest_paid_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "SEC companyfacts",
+              "quality": "계정 행 없음",
+              "text": "SEC companyfacts 원 재무제표에 이 계정 행 없음 — 없는 계정을 0 으로 채우지 않음"
+            },
             "long_term_borrowings": 7469000000.0,
             "net_debt": -2137000000.0,
             "net_income": 120067000000.0,
@@ -505,6 +915,12 @@
             "roa_pct": 75.41802238665343,
             "short_term_borrowings": 999000000.0,
             "short_term_financial_assets": null,
+            "short_term_financial_assets_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "SEC companyfacts",
+              "quality": "계정 행 없음",
+              "text": "SEC companyfacts 원 재무제표에 이 계정 행 없음 — 없는 계정을 0 으로 채우지 않음"
+            },
             "source_revision": "sec:1045810:2026:FY",
             "statement_scope": "CONSOLIDATED",
             "total_assets": 206803000000.0,
@@ -514,6 +930,12 @@
           },
           {
             "bonds_payable": null,
+            "bonds_payable_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "SEC companyfacts",
+              "quality": "계정 행 없음",
+              "text": "SEC companyfacts 원 재무제표에 이 계정 행 없음 — 없는 계정을 0 으로 채우지 않음"
+            },
             "capital_stock": 24000000.0,
             "cash_and_equivalents": 8589000000.0,
             "cash_flow_basis": "ANNUAL",
@@ -523,6 +945,10 @@
             "debt_ratio_pct": 40.68476054811098,
             "eps": 2.94,
             "fiscal_quarter": null,
+            "fiscal_quarter_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "연간 기간 — 분기 번호 없음"
+            },
             "fiscal_year": 2025,
             "free_cash_flow": 60853000000.0,
             "gross_margin_pct": 74.98869705816992,
@@ -544,6 +970,12 @@
             "roa_pct": 82.19749730726502,
             "short_term_borrowings": 0.0,
             "short_term_financial_assets": null,
+            "short_term_financial_assets_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "SEC companyfacts",
+              "quality": "계정 행 없음",
+              "text": "SEC companyfacts 원 재무제표에 이 계정 행 없음 — 없는 계정을 0 으로 채우지 않음"
+            },
             "source_revision": "sec:1045810:2025:FY",
             "statement_scope": "CONSOLIDATED",
             "total_assets": 111601000000.0,
@@ -553,6 +985,12 @@
           },
           {
             "bonds_payable": null,
+            "bonds_payable_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "SEC companyfacts",
+              "quality": "계정 행 없음",
+              "text": "SEC companyfacts 원 재무제표에 이 계정 행 없음 — 없는 계정을 0 으로 채우지 않음"
+            },
             "capital_stock": 25000000.0,
             "cash_and_equivalents": 7280000000.0,
             "cash_flow_basis": "ANNUAL",
@@ -562,6 +1000,10 @@
             "debt_ratio_pct": 52.93405928614639,
             "eps": 1.19,
             "fiscal_quarter": null,
+            "fiscal_quarter_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "연간 기간 — 분기 번호 없음"
+            },
             "fiscal_year": 2024,
             "free_cash_flow": 27021000000.0,
             "gross_margin_pct": 72.71757329043696,
@@ -583,6 +1025,12 @@
             "roa_pct": 55.67299597792535,
             "short_term_borrowings": 1250000000.0,
             "short_term_financial_assets": null,
+            "short_term_financial_assets_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "SEC companyfacts",
+              "quality": "계정 행 없음",
+              "text": "SEC companyfacts 원 재무제표에 이 계정 행 없음 — 없는 계정을 0 으로 채우지 않음"
+            },
             "source_revision": "sec:1045810:2024:FY",
             "statement_scope": "CONSOLIDATED",
             "total_assets": 65728000000.0,
@@ -592,6 +1040,12 @@
           },
           {
             "bonds_payable": null,
+            "bonds_payable_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "SEC companyfacts",
+              "quality": "계정 행 없음",
+              "text": "SEC companyfacts 원 재무제표에 이 계정 행 없음 — 없는 계정을 0 으로 채우지 않음"
+            },
             "capital_stock": 24000000.0,
             "cash_and_equivalents": 22443000000.0,
             "cash_flow_basis": "QUARTER_3M",
@@ -606,7 +1060,19 @@
             "gross_margin_pct": 74.97531723844068,
             "income_basis": "QUARTER_3M",
             "interest_coverage": null,
+            "interest_coverage_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "SEC companyfacts",
+              "quality": "이자지급액 없음",
+              "text": "현금흐름표에 이자지급액 없음 — 이자보상배율 산출 안 함"
+            },
             "interest_paid": null,
+            "interest_paid_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "SEC companyfacts",
+              "quality": "계정 행 없음",
+              "text": "SEC companyfacts 원 재무제표에 이 계정 행 없음 — 없는 계정을 0 으로 채우지 않음"
+            },
             "long_term_borrowings": 32366000000.0,
             "net_debt": 10923000000.0,
             "net_income": 59688000000.0,
@@ -622,6 +1088,12 @@
             "roa_pct": 22.648769150500403,
             "short_term_borrowings": 1000000000.0,
             "short_term_financial_assets": null,
+            "short_term_financial_assets_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "SEC companyfacts",
+              "quality": "계정 행 없음",
+              "text": "SEC companyfacts 원 재무제표에 이 계정 행 없음 — 없는 계정을 0 으로 채우지 않음"
+            },
             "source_revision": "sec:1045810:2027:Q2",
             "statement_scope": "CONSOLIDATED",
             "total_assets": 320272000000.0,
@@ -637,6 +1109,10 @@
         "evidence_section": "fundamentals",
         "health": "LIVE",
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
+        },
         "value": {
           "cfo_proxy_used": false,
           "components": [
@@ -695,6 +1171,10 @@
         "evidence_section": "fundamentals",
         "health": "LIVE",
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
+        },
         "value": {
           "as_of": "2026-09-22T16:54:42.142231Z",
           "bps": 9.408497000575233,
@@ -702,11 +1182,29 @@
           "eps": 4.9,
           "fundamentals_revision": "sec:1045810:2026:FY",
           "interest_coverage": null,
+          "interest_coverage_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "SEC companyfacts",
+            "quality": "이자지급액 없음",
+            "text": "현금흐름표에 이자지급액 없음 — 이자보상배율 산출 안 함"
+          },
           "kis_reference_pbr": null,
+          "kis_reference_pbr_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "KIS 참고 PBR 교차검증은 국장만 — 미장 PBR 은 SEC 산출 하나"
+          },
           "net_debt": -2137000000.0,
           "pbr": 24.362552274394716,
           "pbr_reference_deviation_pct": null,
+          "pbr_reference_deviation_pct_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "KIS 참고 PBR 교차검증은 국장만 — 미장 PBR 은 SEC 산출 하나"
+          },
           "pbr_reference_mismatch": null,
+          "pbr_reference_mismatch_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "KIS 참고 PBR 교차검증은 국장만 — 미장 PBR 은 SEC 산출 하나"
+          },
           "pbr_source": "sec",
           "per": 46.778571428571425,
           "price": 229.215,
@@ -718,16 +1216,52 @@
     },
     "identity": {
       "address": null,
+      "address_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "ceo_name": null,
+      "ceo_name_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "corp_class": "NASDAQ",
       "corp_code": null,
+      "corp_code_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "established_date": null,
+      "established_date_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "fiscal_month": null,
+      "fiscal_month_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "homepage_url": null,
+      "homepage_url_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "industry": "Semiconductors",
       "industry_code": null,
+      "industry_code_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "ir_url": null,
+      "ir_url_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "market_cap_krw": null,
+      "market_cap_krw_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 시가총액은 달러 칸(market_cap_usd)"
+      },
       "market_cap_usd": 5479858000000.0,
       "name": "NVIDIA Corporation - Common Stock",
       "sector": "Technology"

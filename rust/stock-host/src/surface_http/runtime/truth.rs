@@ -433,6 +433,71 @@ fn today_of(
 
 // ── PM / thesis state ───────────────────────────────────────────────────────
 
+/// Why a blank of the runner's management memory (`ManageMemory`, the `position_state` sidecar)
+/// is blank, from what the record means (SB-52): the lot's thesis block ([`thesis_json`]) and the
+/// raw record the position row publishes (`sidecar`) give the same sentence. `held` = the lot
+/// holds shares.
+pub(crate) fn memory_blank(key: &str, held: bool) -> Value {
+    let sidecar = "runtime.sqlite position_state sidecar_json";
+    match key {
+        "bars_held" => blank::not_ready(
+            "보유 세션 관측 전 — 진입 뒤 첫 세션을 아직 세지 않음",
+            Some(0),
+            Some(1),
+            "세션",
+        ),
+        "entry_date" | "high_water" if !held => {
+            blank::not_applicable("체결 전 — 진입 거래일·진입 뒤 고점 기록 없음")
+        }
+        "entry_date" => blank::unjudgeable(
+            "진입 시각의 거래일을 시장 달력에서 찾지 못함",
+            "시장 달력(세션 일정)",
+            "날짜 없음",
+        ),
+        "high_water" => {
+            blank::not_ready("진입 체결 뒤 읽은 봉 없음 — 고점 기록 전", None, None, "")
+        }
+        "atr_at_entry" => blank::not_applicable("러너가 진입 때 일봉 ATR 을 얼리지 않음"),
+        "target_at_entry" => {
+            blank::not_applicable("러너가 진입 때 목표가를 얼리지 않음 — 목표 없는 시나리오")
+        }
+        "entry_structure_lo" => {
+            blank::not_applicable("이 로트는 진입 때 구조 무효선 X 를 얼리지 않음")
+        }
+        "risk_anchor" => blank::not_applicable("불타기 전 — 관리 R 을 다시 잡은 손절 없음"),
+        "x_confirm" => blank::not_applicable(
+            "X 종가 확인 기록 없음 — 첫 종가 판정 전이거나 X 종가 확인(SWING_PM_V3)을 쓰지 않는 로트",
+        ),
+        "x_not_ready" => blank::not_applicable("판정 시각에 읽을 체결가가 없었던 미장 거래일 없음"),
+        "x_exit" => blank::not_applicable("EXIT_BY_AVG 결정 없음"),
+        "ladder_horizon" => blank::not_applicable(
+            "사다리 Horizon 없음 — 사다리 없는 로트이거나 Horizon 을 얼리는 SWING_PM_V3 스타터 로트가 아님",
+        ),
+        "rearm_off" => blank::not_applicable(
+            "재무장 종료 기록 없음 — 사다리 없는 로트이거나 재무장이 아직 끝나지 않음",
+        ),
+        "ca_suspect_since" => blank::not_applicable("반영 안 된 기업행동 의심 없음"),
+        // The raw record's own cells (`composition::manage`, where each is set).
+        "first_fill_ns" => {
+            blank::not_applicable("진입 주문이 아직 체결되지 않음 — 첫 체결 시각 없음")
+        }
+        "last_session" => {
+            blank::not_applicable("보유 중 관측한 세션 없음 — 진입 뒤 세션을 아직 세지 않음")
+        }
+        "last_bar_end_ns" => blank::not_applicable("체결 뒤 관리가 판정한 봉 없음"),
+        "last_mutation_link" => {
+            blank::not_applicable("로트에 체결을 적용한 변경 기록(PositionMutation 링크) 없음")
+        }
+        "last_hold" => blank::not_applicable("지금 걸린 보류 없음 — 보류가 끝나면 기록을 지움"),
+        "backoff" => blank::not_applicable("보호 재발행 대기(backoff) 중 아님"),
+        other => blank::unjudgeable(
+            format!("러너 관리 기록에 {other} 값이 없음"),
+            sidecar,
+            "값 없음",
+        ),
+    }
+}
+
 /// `thesis{…}` of an open position: what the runner's management memory
 /// (`ManageMemory`, the `position_state` sidecar) and the originating
 /// candidate's record say now. `candidate` is the record found for the
@@ -549,50 +614,7 @@ pub fn thesis_json(
         "contradicted": memory.contradicted(),
     });
     // SB-52: why each blank of the runner's record is blank, from what the record means.
-    blank::reason_nulls(&mut memory_json, |key| match key {
-        "bars_held" => blank::not_ready(
-            "보유 세션 관측 전 — 진입 뒤 첫 세션을 아직 세지 않음",
-            Some(0),
-            Some(1),
-            "세션",
-        ),
-        "entry_date" | "high_water" if !held => {
-            blank::not_applicable("체결 전 — 진입 거래일·진입 뒤 고점 기록 없음")
-        }
-        "entry_date" => blank::unjudgeable(
-            "진입 시각의 거래일을 시장 달력에서 찾지 못함",
-            "시장 달력(세션 일정)",
-            "날짜 없음",
-        ),
-        "high_water" => {
-            blank::not_ready("진입 체결 뒤 읽은 봉 없음 — 고점 기록 전", None, None, "")
-        }
-        "atr_at_entry" => blank::not_applicable("러너가 진입 때 일봉 ATR 을 얼리지 않음"),
-        "target_at_entry" => {
-            blank::not_applicable("러너가 진입 때 목표가를 얼리지 않음 — 목표 없는 시나리오")
-        }
-        "entry_structure_lo" => {
-            blank::not_applicable("이 로트는 진입 때 구조 무효선 X 를 얼리지 않음")
-        }
-        "risk_anchor" => blank::not_applicable("불타기 전 — 관리 R 을 다시 잡은 손절 없음"),
-        "x_confirm" => blank::not_applicable(
-            "X 종가 확인 기록 없음 — 첫 종가 판정 전이거나 X 종가 확인(SWING_PM_V3)을 쓰지 않는 로트",
-        ),
-        "x_not_ready" => blank::not_applicable("판정 시각에 읽을 체결가가 없었던 미장 거래일 없음"),
-        "x_exit" => blank::not_applicable("EXIT_BY_AVG 결정 없음"),
-        "ladder_horizon" => blank::not_applicable(
-            "사다리 Horizon 없음 — 사다리 없는 로트이거나 Horizon 을 얼리는 SWING_PM_V3 스타터 로트가 아님",
-        ),
-        "rearm_off" => blank::not_applicable(
-            "재무장 종료 기록 없음 — 사다리 없는 로트이거나 재무장이 아직 끝나지 않음",
-        ),
-        "ca_suspect_since" => blank::not_applicable("반영 안 된 기업행동 의심 없음"),
-        other => blank::unjudgeable(
-            format!("러너 관리 기록에 {other} 값이 없음"),
-            sidecar,
-            "값 없음",
-        ),
-    });
+    blank::reason_nulls(&mut memory_json, |key| memory_blank(key, held));
     let candidate_id = memory.candidate_id().as_str().to_string();
     let pinned = position.state.pin().originating_scenario_revision();
     let scenario = match candidate(&candidate_id) {

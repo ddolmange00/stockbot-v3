@@ -6,17 +6,29 @@
       "pit_cutoff": "2026-09-22T16:54:42.142231Z",
       "revision": "company_analysis:stock_analyze_once.v1",
       "schema_version": "company_analysis.v1",
-      "stage1": null
+      "stage1": null,
+      "stage1_blank_reason": {
+        "code": "NOT_READY",
+        "text": "1단 전 종목 분석(analysis_universe)이 이 시장에 아직 없음 — 저장된 심층 분석만"
+      }
     },
     "blank_reason": null,
     "body": {
       "credit_balance": {
         "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "근거 구획이 지원 안 함(UNSUPPORTED) — 생산자가 기준 시각을 적지 않음"
+        },
         "authority": "CONTEXT_ONLY",
         "blank_reason": "종목별 신용잔고의 검증된 미국 등가 원장이 없어 UNSUPPORTED.",
         "evidence_section": "credit_balance",
         "health": "UNSUPPORTED",
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 없는 축 — 생산자 사유는 이 블록의 blank_reason 칸"
+        },
         "value": null
       },
       "governance": {
@@ -78,12 +90,28 @@
               "derivative": false,
               "filed_date": "2026-09-18",
               "major_shareholder": null,
+              "major_shareholder_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "Form 4 보고자가 10% 이상 소유자로 표시되지 않음(isTenPercentOwner 아님)"
+              },
               "officer_role": "EVP & Chief Financial Officer",
               "ownership_change_pct": null,
+              "ownership_change_pct_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART elestock 칸(등기 여부·소유비율·비율 증감) — SEC Form 4 에 없음"
+              },
               "ownership_nature": "DIRECT",
               "ownership_pct": null,
+              "ownership_pct_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART elestock 칸(등기 여부·소유비율·비율 증감) — SEC Form 4 에 없음"
+              },
               "receipt_no": "0001588670-26-000014",
               "registration": null,
+              "registration_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART elestock 칸(등기 여부·소유비율·비율 증감) — SEC Form 4 에 없음"
+              },
               "reporter": "Kress Colette",
               "security_title": "Common",
               "shares_after": 795340.0,
@@ -96,12 +124,28 @@
               "derivative": false,
               "filed_date": "2026-09-18",
               "major_shareholder": null,
+              "major_shareholder_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "Form 4 보고자가 10% 이상 소유자로 표시되지 않음(isTenPercentOwner 아님)"
+              },
               "officer_role": "EVP & Chief Financial Officer",
               "ownership_change_pct": null,
+              "ownership_change_pct_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART elestock 칸(등기 여부·소유비율·비율 증감) — SEC Form 4 에 없음"
+              },
               "ownership_nature": "DIRECT",
               "ownership_pct": null,
+              "ownership_pct_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART elestock 칸(등기 여부·소유비율·비율 증감) — SEC Form 4 에 없음"
+              },
               "receipt_no": "0001588670-26-000014",
               "registration": null,
+              "registration_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART elestock 칸(등기 여부·소유비율·비율 증감) — SEC Form 4 에 없음"
+              },
               "reporter": "Kress Colette",
               "security_title": "Common",
               "shares_after": 774971.0,
@@ -114,12 +158,28 @@
               "derivative": false,
               "filed_date": "2026-09-18",
               "major_shareholder": null,
+              "major_shareholder_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "Form 4 보고자가 10% 이상 소유자로 표시되지 않음(isTenPercentOwner 아님)"
+              },
               "officer_role": "EVP & Chief Financial Officer",
               "ownership_change_pct": null,
+              "ownership_change_pct_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART elestock 칸(등기 여부·소유비율·비율 증감) — SEC Form 4 에 없음"
+              },
               "ownership_nature": "DIRECT",
               "ownership_pct": null,
+              "ownership_pct_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART elestock 칸(등기 여부·소유비율·비율 증감) — SEC Form 4 에 없음"
+              },
               "receipt_no": "0001588670-26-000014",
               "registration": null,
+              "registration_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART elestock 칸(등기 여부·소유비율·비율 증감) — SEC Form 4 에 없음"
+              },
               "reporter": "Kress Colette",
               "security_title": "Common",
               "shares_after": 765103.0,
@@ -132,15 +192,35 @@
           "major_holders": [
             {
               "contract_pct": null,
+              "contract_pct_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "contract_shares": null,
+              "contract_shares_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "cusip": "N97284108",
               "event_date": "2026-07-13",
               "filed_date": "2026-07-20",
               "holding_pct": 9.3,
               "holding_pct_change": null,
+              "holding_pct_change_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "issuer_cik": 1513845,
               "previous_accession": null,
+              "previous_accession_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "최초 보고(정정 아님) — 이전 접수번호(previousAccessionNumber) 없음"
+              },
               "reason": null,
+              "reason_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "receipt_no": "0001045810-26-000062",
               "report_type": "SCHEDULE 13G",
               "reporter": "NVIDIA Corporation",
@@ -150,20 +230,44 @@
               "shared_voting_power": 0.0,
               "shares": 22256412.0,
               "shares_change": null,
+              "shares_change_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "sole_dispositive_power": 22256412.0,
               "sole_voting_power": 22256412.0
             },
             {
               "contract_pct": null,
+              "contract_pct_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "contract_shares": null,
+              "contract_shares_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "cusip": "67066G104",
               "event_date": "2026-03-31",
               "filed_date": "2026-04-28",
               "holding_pct": 7.31,
               "holding_pct_change": null,
+              "holding_pct_change_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "issuer_cik": 1045810,
               "previous_accession": null,
+              "previous_accession_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "최초 보고(정정 아님) — 이전 접수번호(previousAccessionNumber) 없음"
+              },
               "reason": null,
+              "reason_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "receipt_no": "0002100119-26-000017",
               "report_type": "SCHEDULE 13G",
               "reporter": "Vanguard Capital Management",
@@ -173,20 +277,46 @@
               "shared_voting_power": 0.0,
               "shares": 1777408252.0,
               "shares_change": null,
+              "shares_change_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "sole_dispositive_power": 1777408252.0,
               "sole_voting_power": 238857870.0
             },
             {
               "contract_pct": null,
+              "contract_pct_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "contract_shares": null,
+              "contract_shares_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "cusip": "67066G104",
               "event_date": "2026-03-13",
               "filed_date": "2026-03-26",
               "holding_pct": 0.0,
               "holding_pct_change": null,
+              "holding_pct_change_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "issuer_cik": 1045810,
               "previous_accession": null,
+              "previous_accession_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "SEC Schedule 13D/G",
+                "quality": "칸 없음",
+                "text": "정정 보고(/A)인데 원문에 이전 접수번호(previousAccessionNumber) 칸 없음"
+              },
               "reason": null,
+              "reason_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "receipt_no": "0000102909-26-000426",
               "report_type": "SCHEDULE 13G/A",
               "reporter": "The Vanguard Group",
@@ -196,6 +326,10 @@
               "shared_voting_power": 0.0,
               "shares": 0.0,
               "shares_change": null,
+              "shares_change_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "OpenDART majorstock 칸(증감·계약·변동 사유) — SEC Schedule 13D/G 에 없음"
+              },
               "sole_dispositive_power": 0.0,
               "sole_voting_power": 0.0
             }
@@ -204,7 +338,19 @@
             {
               "accession_number": "0001045810-26-000075",
               "amount": null,
+              "amount_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "SEC companyfacts",
+                "quality": "사실 없음",
+                "text": "SEC companyfacts 에 이 기간 자사주 매입 금액(PaymentsForRepurchaseOfCommonStock) 사실 없음 — 주식수만"
+              },
               "amount_tag": null,
+              "amount_tag_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "SEC companyfacts",
+                "quality": "사실 없음",
+                "text": "SEC companyfacts 에 이 기간 자사주 매입 금액(PaymentsForRepurchaseOfCommonStock) 사실 없음 — 주식수만"
+              },
               "currency": "USD",
               "filed_date": "2026-08-26",
               "period_end": "2026-07-26",
@@ -226,7 +372,19 @@
             {
               "accession_number": "0001045810-26-000075",
               "amount": null,
+              "amount_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "SEC companyfacts",
+                "quality": "사실 없음",
+                "text": "SEC companyfacts 에 이 기간 자사주 매입 금액(PaymentsForRepurchaseOfCommonStock) 사실 없음 — 주식수만"
+              },
               "amount_tag": null,
+              "amount_tag_blank_reason": {
+                "code": "UNJUDGEABLE",
+                "input": "SEC companyfacts",
+                "quality": "사실 없음",
+                "text": "SEC companyfacts 에 이 기간 자사주 매입 금액(PaymentsForRepurchaseOfCommonStock) 사실 없음 — 주식수만"
+              },
               "currency": "USD",
               "filed_date": "2026-08-26",
               "period_end": "2025-07-27",
@@ -248,23 +406,47 @@
       },
       "institutional_ownership": {
         "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "근거 구획이 지원 안 함(UNSUPPORTED) — 생산자가 기준 시각을 적지 않음"
+        },
         "authority": "CONTEXT_ONLY",
         "blank_reason": "PIT-valid structured Schedule 13D/G에서 단일 CUSIP을 확정하지 못해 13F를 종목에 연결할 수 없음.",
         "evidence_section": "institutional_ownership",
         "health": "UNSUPPORTED",
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 없는 축 — 생산자 사유는 이 블록의 blank_reason 칸"
+        },
         "value": null
       },
       "investor_blank_reason": "외국인·기관 — 미장은 투자자 유형별 순매수 공개 원천 없음(거래소·FINRA 미공표) · 공매도 거래량(FINRA)은 수급·가격 탭",
       "investor_daily": null,
+      "investor_daily_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "외국인·기관 — 미장은 투자자 유형별 순매수 공개 원천 없음(거래소·FINRA 미공표) · 공매도 거래량(FINRA)은 수급·가격 탭"
+      },
       "investor_estimate": null,
+      "investor_estimate_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 — 장중 외국인·기관 가집계 원천 없음(KIS 국내 가집계 TR 전용)"
+      },
       "investor_flow": {
         "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "근거 구획이 지원 안 함(UNSUPPORTED) — 생산자가 기준 시각을 적지 않음"
+        },
         "authority": "CONTEXT_ONLY",
         "blank_reason": "일별 투자자 분해는 미국 등가가 없다 — 13F를 일별 순매수로 변환하지 않는다.",
         "evidence_section": "investor_flow",
         "health": "UNSUPPORTED",
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 없는 축 — 생산자 사유는 이 블록의 blank_reason 칸"
+        },
         "value": null
       },
       "short_flow": {
@@ -280,15 +462,43 @@
           "sale_rows": [
             {
               "accum_short_qty": null,
+              "accum_short_qty_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "FINRA RegSHO 일별 파일은 수량(공매도·전체 거래량)만 — 가격·금액·누적 칸 없음"
+              },
               "accum_short_ratio_pct": null,
+              "accum_short_ratio_pct_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "FINRA RegSHO 일별 파일은 수량(공매도·전체 거래량)만 — 가격·금액·누적 칸 없음"
+              },
               "close": null,
+              "close_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "FINRA RegSHO 일별 파일은 수량(공매도·전체 거래량)만 — 가격·금액·누적 칸 없음"
+              },
               "date": "2026-09-21",
               "short_avg_price": null,
+              "short_avg_price_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "FINRA RegSHO 일별 파일은 수량(공매도·전체 거래량)만 — 가격·금액·누적 칸 없음"
+              },
               "short_qty": 15836534.530714,
               "short_value": null,
+              "short_value_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "FINRA RegSHO 일별 파일은 수량(공매도·전체 거래량)만 — 가격·금액·누적 칸 없음"
+              },
               "short_value_ratio_pct": null,
+              "short_value_ratio_pct_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "FINRA RegSHO 일별 파일은 수량(공매도·전체 거래량)만 — 가격·금액·누적 칸 없음"
+              },
               "short_volume_ratio_pct": 34.315588978641706,
               "trade_value": null,
+              "trade_value_blank_reason": {
+                "code": "NOT_APPLICABLE",
+                "text": "FINRA RegSHO 일별 파일은 수량(공매도·전체 거래량)만 — 가격·금액·누적 칸 없음"
+              },
               "volume": 46149680.078552
             }
           ],
@@ -322,26 +532,70 @@
       },
       "supply_snapshot": {
         "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "근거 구획이 지원 안 함(UNSUPPORTED) — 생산자가 기준 시각을 적지 않음"
+        },
         "authority": "CONTEXT_ONLY",
         "blank_reason": "미국은 KR 같은 일별 투자자 순매수 원장이 없다 — SEC 13F 분기 보유는 별도 institutional_ownership 축에 표시하며 일별 순매수로 변환하지 않는다.",
         "evidence_section": "ownership",
         "health": "UNSUPPORTED",
         "note": null,
+        "note_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "값 없는 축 — 생산자 사유는 이 블록의 blank_reason 칸"
+        },
         "value": null
       }
     },
     "identity": {
       "address": null,
+      "address_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "ceo_name": null,
+      "ceo_name_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "corp_class": "NASDAQ",
       "corp_code": null,
+      "corp_code_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "established_date": null,
+      "established_date_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "fiscal_month": null,
+      "fiscal_month_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "homepage_url": null,
+      "homepage_url_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "industry": "Semiconductors",
       "industry_code": null,
+      "industry_code_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "ir_url": null,
+      "ir_url_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 신원은 NASDAQ 심볼 디렉터리·스크리너 — DART 기업개황 칸은 국장만"
+      },
       "market_cap_krw": null,
+      "market_cap_krw_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "미장 시가총액은 달러 칸(market_cap_usd)"
+      },
       "market_cap_usd": 5479858000000.0,
       "name": "NVIDIA Corporation - Common Stock",
       "sector": "Technology"

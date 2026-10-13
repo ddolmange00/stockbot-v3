@@ -24,8 +24,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use stock_domain::candidate::CandidateId;
 use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::market::MarketId;
 use stock_domain::numeric::Money;
+use stock_domain::scenario::Horizon;
 use stock_execution::LotId;
 use stock_host::composition::nav_history::{FLOW_BASIS_OPENING_IMMUTABLE, NavPoint};
 use stock_host::execution::{CrashPoint, PositionCommit, RunLink, RunOpening, TickCommit};
@@ -35,7 +38,8 @@ use stock_host::surface_http::runtime::review;
 use stock_host::surface_http::runtime::{self, RuntimeConfig};
 use stock_host::surface_http::{ServeConfig, parse_bind, start};
 use stock_position::{
-    PlannedLadder, PositionOpen, PositionState, Purpose, Reservation, ReservationClass, Sleeve,
+    LadderStage, PlannedLadder, PositionOpen, PositionState, Purpose, Reservation,
+    ReservationClass, Sleeve,
 };
 use stock_runtime::event::EventId;
 use stock_runtime::replay::ReplayMode;
@@ -295,9 +299,19 @@ fn fixture() -> Fixture {
         .record_capsule(&capsule(&spec), now.unix_ns, now)
         .unwrap();
 
-    // Session 2: a lot bought and held, its position state, the run open.
+    // Session 2: a lot bought and held, its position state and management memory (the
+    // entry's stage, X 960 over H 950, the zone machine not yet judged), the run open.
     let mut entry = ScriptAdapter::filling("fill-in-2");
     world.buy("W01", "i-in-2", "lot-kr-2", 20, &mut entry, 30);
+    let lot = CandidateId::new("KR:005930", "W01", "1.0.0", "SWING", Horizon::Weeks, 1).unwrap();
+    let mut memory = manage_sidecar(
+        MarketId::Kr,
+        &lot,
+        "i-in-2",
+        LadderStage::InitialRisk,
+        ("2023-11-16", "2023-11-16", 1),
+    );
+    memory["entry_structure_lo"] = json!(price(960));
     open_run(
         &mut world,
         SESSION_2,
@@ -306,7 +320,7 @@ fn fixture() -> Fixture {
             account_id: ACCOUNT_KR.into(),
             lot_id: LotId::new("lot-kr-2").unwrap(),
             state: open_state(20, 950),
-            sidecar: json!({"stage": 0}),
+            sidecar: memory,
             applied_cursor: 0,
             expected_row_version: None,
         }],
@@ -602,11 +616,11 @@ fn golden_portfolio_and_review_for_both_markets() {
             );
         }
     }
-    // P4's holding states its management memory — here why it cannot: the
-    // fixture's sidecar is not one the runner wrote.
+    // P4's holding states its management memory: the runner's record of the lot.
     let thesis = &kr["data"]["holdings"][0]["thesis"];
     assert_eq!(thesis["basis"], "MANAGE_MEMORY");
-    assert!(thesis["memory"].is_null() && thesis["blank_reason"].is_string());
+    assert_eq!(thesis["memory"]["stage"], "INITIAL_RISK", "{thesis}");
+    assert_eq!(thesis["memory"]["entry_structure_lo"], "960", "{thesis}");
     assert_eq!(kr["data"]["risk_budget"]["positions"], 1);
 }
 

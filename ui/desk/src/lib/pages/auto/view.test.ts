@@ -31,8 +31,12 @@ describe('무효선 X(검수 G-05)', () => {
 
 describe('보유 행 무효선 X(c2 x · SB-52 x_blank_reason)', () => {
   it('로트가 얼린 X 를 읽고, 없으면 null + 사유(SB-52 사유 객체는 응답 입구에서 문장) — 키가 없으면(옛 서버) 둘 다 null', () => {
-    // 골든의 x_blank_reason 은 {code: NOT_APPLICABLE, text} 객체 — 실화면처럼 parseEnvelope 의 normalizeReasons 를 거쳐 읽는다.
-    const raw = normalizeReasons(structuredClone(runtimeAutoKr.data.positions[0])) as Record<string, unknown>;
+    // 골든의 KR 로트는 X 960 을 얼렸다.
+    const golden = structuredClone(runtimeAutoKr.data.positions[0]) as Record<string, unknown>;
+    expect(parsePositionRow(normalizeReasons(golden), 'p').x).toBe('960');
+    // X 를 얼리지 않은 로트 — 서버 사유는 {code: NOT_APPLICABLE, text} 객체, 실화면처럼 parseEnvelope 의 normalizeReasons 를 거쳐 읽는다.
+    const why = { code: 'NOT_APPLICABLE', text: '이 로트는 진입 때 구조 무효선 X 를 얼리지 않음' };
+    const raw = normalizeReasons({ ...golden, x: null, x_blank_reason: why }) as Record<string, unknown>;
     expect(parsePositionRow(raw, 'p')).toMatchObject({ x: null, x_blank_reason: '이 로트는 진입 때 구조 무효선 X 를 얼리지 않음' });
     raw.x = '995';
     expect(parsePositionRow(raw, 'p').x).toBe('995');
@@ -85,8 +89,19 @@ describe('§15 보유 행 — 지금 개정 · 존 기계 · 최근 손절 상�
     expect(raiseCell({ last_raise: null, last_raise_blank_reason: '상향 전', zone: null })).toEqual({ text: '상향 기록 없음', tip: '상향 전' });
     expect(raiseCell({ last_raise: null, last_raise_blank_reason: null, zone: null })).toBeNull();
   });
+  it('서버 골든 — KR 로트의 존 기계(저항 띠 지켜보기)를 서버 값 그대로', () => {
+    const live = parsePositionRow(normalizeReasons(structuredClone(runtimeAutoKr.data.positions[0]) as Record<string, unknown>), '$');
+    expect(live.scenario_revision_now_basis).toBe('ZONE_MACHINE');
+    expect(live.zone?.x).toBe('960');
+    expect(live.zone?.watch?.id).toBe('res-kr-1');
+    expect(live.zone?.support).toBeNull();
+    expect(zoneCell(live)?.text).toBe(`존 개정 ${live.zone?.rev}`);
+    expect(zoneCell(live)?.tip).toContain('지켜보는 띠 1,040–1,060');
+  });
   it('파서 — 새 칸은 선택(옛 서버 = null), 있으면 모양대로', () => {
     const row = structuredClone(runtimeAutoKr.data.positions[0]) as Record<string, unknown>;
+    // 옛 서버 — §15 칸이 없는 행.
+    for (const key of ['scenario_revision_now', 'scenario_revision_now_basis', 'scenario_revision_now_blank_reason', 'zone', 'zone_blank_reason', 'last_raise', 'last_raise_blank_reason']) delete row[key];
     const old = parsePositionRow(normalizeReasons(row), '$');
     expect(old.zone).toBeNull();
     const fresh = parsePositionRow(

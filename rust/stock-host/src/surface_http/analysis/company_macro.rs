@@ -6,9 +6,11 @@ use std::path::Path;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::overview::{reason_each, reason_row, unexplained};
 use super::{Instrument, overview::Stored};
 use crate::legacy_import::py::{fromisoformat_utc, py_float_repr, rfc3339_micros};
 use crate::legacy_import::{FileMeta, SourceStatus};
+use crate::surface_http::blank;
 use crate::surface_http::envelope::SourceFile;
 
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
@@ -436,8 +438,220 @@ fn reference_selection(advice: &Value) -> Value {
             &doc["registration_capture"],
             doc["selected_items"].as_array().unwrap(),
         );
+        reason_row(&mut result["registration"], |_, key| {
+            unexplained("참고자료 등록 대조", key)
+        });
     }
+    // The retrieval receipt (`company_knowledge_input_receipt.v2/.v3`): an index error type only
+    // when the reference index failed.
+    reason_row(&mut result, |_, key| match key {
+        "index_error_type" => blank::not_applicable("참고자료 색인 오류 없음 — 오류 유형 칸 비움"),
+        _ => blank::unjudgeable(
+            "참고자료 검색 영수증에 이 칸 없음",
+            "company_knowledge_input_receipt 검색 영수증",
+            "칸 없음",
+        ),
+    });
     result
+}
+
+/// Why a cell of the captured macro review is blank (`company_macro_context.v1`,
+/// `company_macro_context.py` `build_company_macro_context`, its `macro_economic_reading.v1`,
+/// labor context and `macro_reaction_validation.v1`): a reason slot is empty where its row was
+/// observed or verified, a labor component without an observation states why, a factor
+/// without a declared expiry has no invalidation instant. The candidate review is reasoned by
+/// its own projection ([`candidate::projection`]).
+fn reason_review(review: &mut Value) {
+    if let Some(factors) = review.get_mut("factors").and_then(Value::as_array_mut) {
+        for factor in factors {
+            reason_factor(factor);
+        }
+    }
+    if let Some(paths) = review
+        .get_mut("conditional_paths")
+        .and_then(Value::as_array_mut)
+    {
+        for path in paths {
+            if let Some(conditions) = path.get_mut("observed_conditions") {
+                reason_row(conditions, |_, _| {
+                    blank::unjudgeable(
+                        "이 조건을 판정할 관측이 없음 — 해당 지표·반응 관측 없음",
+                        "매크로 관측 조건",
+                        "관측 없음",
+                    )
+                });
+            }
+            reason_row(path, |_, key| unexplained("매크로 조건부 경로", key));
+        }
+    }
+    if let Some(excluded) = review.get_mut("excluded_events") {
+        reason_each(excluded, |row, key| {
+            let why = row
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("사유 칸 없음");
+            match key {
+                "event_id" => blank::unjudgeable(
+                    format!("제외된 사건({why}) — 사건 id 를 읽지 못함"),
+                    "매크로 사건 원장",
+                    "id 없음",
+                ),
+                _ => unexplained("매크로 제외 사건", key),
+            }
+        });
+    }
+    if let Some(comparison) = review.pointer_mut("/company_inputs/business_comparison") {
+        business::reason_document(comparison);
+    }
+    reason_row(review, |row, key| {
+        let status = row
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match key {
+            "reason" if status != "NOT_READY" => {
+                blank::not_applicable(format!("검토 입력 관측됨({status}) — 미검토 사유 없음"))
+            }
+            "source" => blank::unjudgeable(
+                "매크로 입력 영수증에 원천(source) 표기 없음",
+                "company_macro_inputs",
+                "표기 없음",
+            ),
+            _ => unexplained("매크로 검토", key),
+        }
+    });
+}
+
+/// [`reason_review`] of one selected factor: its economic reading, the labor components it
+/// read, its reaction windows and its expiry.
+fn reason_factor(factor: &mut Value) {
+    if let Some(reading) = factor.get_mut("economic_reading") {
+        if let Some(observation) = reading.get_mut("observation") {
+            reason_row(observation, |row, key| {
+                let why = row
+                    .get("previous_unavailable_reason")
+                    .and_then(Value::as_str);
+                match (key, why) {
+                    (
+                        "previous_current_series" | "change_from_previous" | "previous_period",
+                        Some(why),
+                    ) => blank::unjudgeable(
+                        format!("직전 기간 값 없음 — {why}"),
+                        "공식 현재 계열 직전 기간",
+                        "값 없음",
+                    ),
+                    (
+                        "previous_current_series" | "change_from_previous" | "previous_period",
+                        None,
+                    ) => blank::unjudgeable(
+                        "수집본에 직전 기간 현재 계열 값 없음 — 변화 산출 안 함",
+                        "공식 현재 계열 직전 기간",
+                        "값 없음",
+                    ),
+                    _ => unexplained("매크로 관측값", key),
+                }
+            });
+        }
+        if let Some(components) = reading.pointer_mut("/labor_context/components") {
+            reason_each(components, |row, key| {
+                match (key, row.get("reason").and_then(Value::as_str)) {
+                    ("observation", Some(why)) => blank::not_ready(why, None, None, ""),
+                    _ => unexplained("고용 구성 지표", key),
+                }
+            });
+        }
+        if let Some(components) = reading
+            .pointer_mut("/source_receipt/labor_components/components")
+            .and_then(Value::as_array_mut)
+        {
+            for component in components {
+                for side in ["current", "previous"] {
+                    if let Some(point) = component.get_mut(side) {
+                        reason_row(point, |_, key| match key {
+                            "value" => blank::unjudgeable(
+                                "BLS 수집 영수증에 이 지표·기간 값 없음",
+                                "BLS 공개 API 수집본",
+                                "값 없음",
+                            ),
+                            _ => unexplained("고용 구성 수집 영수증", key),
+                        });
+                    }
+                }
+            }
+        }
+        reason_row(reading, |row, key| {
+            match (key, row.get("status").and_then(Value::as_str)) {
+                ("reason", Some("OBSERVED_FACTOR")) => {
+                    blank::not_applicable("관측된 요인(OBSERVED_FACTOR) — 미관측 사유 없음")
+                }
+                _ => unexplained("매크로 경제 판독", key),
+            }
+        });
+    }
+    if let Some(axes) = factor
+        .pointer_mut("/reaction/reaction_validation/axes")
+        .and_then(Value::as_array_mut)
+    {
+        for axis in axes {
+            if let Some(windows) = axis.get_mut("windows") {
+                reason_each(windows, window_reason);
+            }
+            reason_row(axis, |_, key| match key {
+                "measurement" => blank::not_applicable("지원 안 하는 반응 축 — 측정 정의 없음"),
+                _ => blank::unjudgeable(
+                    "반응 원천 영수증에 이 값 없음",
+                    "반응 측정 영수증",
+                    "값 없음",
+                ),
+            });
+        }
+    }
+    reason_row(factor, |row, key| {
+        match (key, row.get("condition_validity").and_then(Value::as_str)) {
+            ("invalidates_at", Some("NO_DECLARED_EXPIRY")) => {
+                blank::not_applicable("만료 선언 없음(NO_DECLARED_EXPIRY) — 무효화 시각 없음")
+            }
+            _ => unexplained("매크로 요인", key),
+        }
+    });
+}
+
+/// Why a reaction window cell is blank (`macro_interpretation.py`): a verified window has no
+/// reason; an unverified one has no value and says why (`reason` / `reason_label`).
+fn window_reason(row: &serde_json::Map<String, Value>, key: &str) -> Value {
+    let status = row
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let why = row
+        .get("reason_label")
+        .and_then(Value::as_str)
+        .or_else(|| row.get("reason").and_then(Value::as_str));
+    match (key, why) {
+        ("reason" | "reason_label", _)
+            if matches!(status, "VERIFIED_RECEIPT" | "RECORDED_LEGACY") =>
+        {
+            blank::not_applicable(format!(
+                "측정 영수증 대조 완료({status}) — 미검증 사유 없음"
+            ))
+        }
+        ("value", Some(why)) => blank::unjudgeable(
+            format!("반응 창 미검증 — {why}"),
+            "반응 측정 영수증",
+            "미검증",
+        ),
+        ("raw_value" | "bar_end_epoch" | "endpoint_close", _) => blank::unjudgeable(
+            "반응 원천 영수증의 이 창에 이 값 없음",
+            "반응 측정 영수증",
+            "값 없음",
+        ),
+        ("reason_label", _) => blank::unjudgeable(
+            "미검증 사유 코드에 설명 문장 없음",
+            "반응 측정 영수증",
+            "설명 없음",
+        ),
+        _ => unexplained("반응 창", key),
+    }
 }
 
 fn captured(advice: &Value, inst: &Instrument) -> Result<(), &'static str> {
@@ -638,6 +852,18 @@ pub(super) fn project(advice: &Value, inst: &Instrument, current: &Stored) -> Va
         return empty("NOT_READY", reason);
     }
     let receipt = &advice["research_basis_receipt"];
+    // Compared only with a current analysis this read loaded (the research history view passes
+    // none: it shows the capture, never a comparison — `research_history.rs` says so).
+    let same_why = match current {
+        Stored::Unreadable(why) => blank::unjudgeable(
+            format!("현재 종목분석을 읽을 수 없음 — {why}"),
+            "company_analysis",
+            "읽기 실패",
+        ),
+        _ => blank::not_applicable(
+            "현재 저장된 종목분석이 없는 읽기 — 당시 연구 입력을 현재 심층 분석과 대조하지 않음",
+        ),
+    };
     let same = match current {
         Stored::Loaded(doc) => {
             let mut original = doc.clone();
@@ -668,6 +894,11 @@ pub(super) fn project(advice: &Value, inst: &Instrument, current: &Stored) -> Va
     if let Some(doc) = advice["macro_review"].get("candidate_review") {
         result["macro_review"]["candidate_review"] = candidate::projection(doc);
     }
+    reason_review(&mut result["macro_review"]);
+    blank::reason_nulls(&mut result, |key| match key {
+        "matches_current_deep_analysis" => same_why.clone(),
+        _ => unexplained("매크로 검토 머리", key),
+    });
     result
 }
 
@@ -757,6 +988,9 @@ pub(super) fn read(root: &Path, inst: &Instrument, current: &Stored) -> (Value, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The projection carries the producer's values unchanged and adds `*_blank_reason` beside
+    // its blanks (SB-52): the documents compare without those keys.
+    use crate::surface_http::analysis::overview::bare;
 
     fn fixture() -> Value {
         serde_json::from_str(include_str!(
@@ -806,8 +1040,8 @@ mod tests {
                         < 1e-12
                 );
                 assert_eq!(
-                    shown["outcomes"][0]["scenario"],
-                    original["outcomes"][0]["scenario"]
+                    bare(&shown["outcomes"][0]["scenario"]),
+                    bare(&original["outcomes"][0]["scenario"])
                 );
                 let mut corrupt = advice.clone();
                 corrupt["macro_review"]["candidate_review"]["outcomes"][0]["price_distance_pct"] =
@@ -837,8 +1071,8 @@ mod tests {
             out["blank_reason"]
         );
         assert_eq!(
-            out["macro_review"],
-            fixture["research_document"]["macro_review"]
+            bare(&out["macro_review"]),
+            bare(&fixture["research_document"]["macro_review"])
         );
         assert_eq!(out["business_comparison"]["rows"][0]["yoy_pct"], 20.0);
         assert_eq!(
@@ -846,7 +1080,7 @@ mod tests {
             "C1"
         );
         if let Some(expected) = fixture.get("surface_document") {
-            assert_eq!(&out, expected);
+            assert_eq!(bare(&out), bare(expected));
         }
         // Explicit fixture capture only; ordinary tests neither publish nor write anything.
         if std::env::var_os("STOCKBOT_BUSINESS_SURFACE_STDOUT").is_some() {
@@ -863,8 +1097,8 @@ mod tests {
         let out = project(&fixture["research_document"], &inst(), &Stored::Missing);
         assert_eq!(out["status"], "CAPTURED_RESEARCH_INPUT", "{out}");
         assert_eq!(
-            out["macro_review"]["company_inputs"]["business_comparison"],
-            fixture["comparison"]
+            bare(&out["macro_review"]["company_inputs"]["business_comparison"]),
+            bare(&fixture["comparison"])
         );
         assert_eq!(
             out["macro_review"]["candidate_status"],
@@ -888,7 +1122,7 @@ mod tests {
         let original = &fixture["research_document"];
         let out = project(original, &inst, &Stored::Missing);
         assert_eq!(out["status"], "CAPTURED_RESEARCH_INPUT", "{out}");
-        assert_eq!(out, fixture["surface_document"]);
+        assert_eq!(bare(&out), bare(&fixture["surface_document"]));
         let registration = &out["reference_selection"]["registration"];
         assert_eq!(registration["matched_count"], 1);
         assert_eq!(registration["unconfirmed_count"], 3);
@@ -969,7 +1203,7 @@ mod tests {
         let original = &fixture["research_document"];
         let out = project(original, &inst, &Stored::Missing);
         assert_eq!(out["status"], "CAPTURED_RESEARCH_INPUT", "{out}");
-        assert_eq!(out["macro_review"], original["macro_review"]);
+        assert_eq!(bare(&out["macro_review"]), bare(&original["macro_review"]));
         assert!(out.get("knowledge_input_receipt").is_none());
         for (pointer, replacement) in [
             (
@@ -1020,7 +1254,7 @@ mod tests {
         let original = &fixture["research_document"];
         let out = project(original, &inst, &Stored::Missing);
         assert_eq!(out["status"], "CAPTURED_RESEARCH_INPUT", "{out}");
-        assert_eq!(out, fixture["surface_document"]);
+        assert_eq!(bare(&out), bare(&fixture["surface_document"]));
         assert!(out.get("knowledge_input_receipt").is_none());
         assert_eq!(out["reference_selection"]["selected_count"], 1);
         assert_eq!(out["reference_selection"]["corpus_count"], 3);
@@ -1030,7 +1264,7 @@ mod tests {
             dated_out["status"], "CAPTURED_RESEARCH_INPUT",
             "{dated_out}"
         );
-        assert_eq!(dated_out, dated["surface_document"]);
+        assert_eq!(bare(&dated_out), bare(&dated["surface_document"]));
         assert_eq!(
             dated_out["reference_selection"]["publication_date_policy"],
             "UNZONED_DATE_24H_OFFSET_BOUND.v1"
@@ -1085,10 +1319,10 @@ mod tests {
             let original = case["research_document"].clone();
             let current = Stored::Loaded(case["analysis_document"].as_object().unwrap().clone());
             let out = project(&original, &inst(), &current);
-            assert_eq!(out, case["surface_document"]);
+            assert_eq!(bare(&out), bare(&case["surface_document"]));
             assert_eq!(out["status"], "CAPTURED_RESEARCH_INPUT");
             assert_eq!(out["matches_current_deep_analysis"], true);
-            assert_eq!(out["macro_review"], original["macro_review"]);
+            assert_eq!(bare(&out["macro_review"]), bare(&original["macro_review"]));
             assert_eq!(out["decision_packet_id"], original["decision_packet_id"]);
             assert!(out.get("fact_sheet").is_none());
             assert!(out.get("source_fingerprint").is_none());
@@ -1109,8 +1343,8 @@ mod tests {
         assert_eq!(out["status"], "CAPTURED_RESEARCH_INPUT");
         assert_eq!(out["matches_current_deep_analysis"], false);
         assert_eq!(
-            out["macro_review"],
-            case["research_document"]["macro_review"]
+            bare(&out["macro_review"]),
+            bare(&case["research_document"]["macro_review"])
         );
         let unknown = project(
             &case["research_document"],
@@ -1135,7 +1369,10 @@ mod tests {
                 "{}: {projected}",
                 case["name"]
             );
-            assert_eq!(projected["macro_review"], original["macro_review"]);
+            assert_eq!(
+                bare(&projected["macro_review"]),
+                bare(&original["macro_review"])
+            );
             if case["name"] != "READABLE" {
                 assert_eq!(projected["macro_review"]["status"], "NOT_READY");
                 assert_eq!(projected["macro_review"]["factors"], json!([]));
@@ -1171,14 +1408,14 @@ mod tests {
         let original = &fixture["research_document"];
         let out = project(original, &inst, &Stored::Missing);
         assert_eq!(out["status"], "CAPTURED_RESEARCH_INPUT");
-        assert_eq!(out["macro_review"], original["macro_review"]);
+        assert_eq!(bare(&out["macro_review"]), bare(&original["macro_review"]));
         assert_eq!(
             out["decision_packet_id"],
             fixture["packet_document"]["packet_id"]
         );
         assert_eq!(
-            out["macro_review"],
-            fixture["packet_document"]["macro_review"]
+            bare(&out["macro_review"]),
+            bare(&fixture["packet_document"]["macro_review"])
         );
         let cpi = out["macro_review"]["factors"]
             .as_array()

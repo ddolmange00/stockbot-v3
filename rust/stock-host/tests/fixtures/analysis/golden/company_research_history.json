@@ -2,11 +2,19 @@
   "index": {
     "data": {
       "as_of_ns": null,
+      "as_of_ns_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "요청에 as_of_ns 없음 — 캡처 시각 상한 없이 보존된 전체 이력"
+      },
       "as_of_scope": "ARCHIVER_CAPTURE_CLOCK_NOT_COMMIT_OR_PUBLICATION_AVAILABILITY",
       "execution_authority": "RESEARCH_ONLY",
       "historical_coverage": "CAPTURED_RECORDS_ONLY_NOT_RECONSTRUCTED",
       "market": "US",
       "next_offset": null,
+      "next_offset_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "남은 기록 없음 — 마지막 쪽"
+      },
       "offset": 0,
       "publication_status": "NOT_ESTABLISHED_BY_ARCHIVE_CAPTURE",
       "records": [
@@ -29,7 +37,15 @@
       ],
       "remaining": 0,
       "requested_revision": null,
+      "requested_revision_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "요청에 revision 없음 — 기록 목록만 보임"
+      },
       "selected": null,
+      "selected_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "요청에 revision 없음 — 원문을 고르지 않음"
+      },
       "shown": 2,
       "skipped": 0,
       "symbol": "FIX",
@@ -37,12 +53,16 @@
     },
     "generated_at": "2026-10-02T12:01:00.000000Z",
     "schema": "ui.company_research_history.v1",
-    "snapshot_id": "8f7cc9e91fb31821",
+    "snapshot_id": "78a3d79e329b64ef",
     "source": {
       "files": [
         {
           "blank_reason": null,
           "mtime": null,
+          "mtime_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 원천 항목은 수정 시각을 싣지 않음 — 데이터베이스·파티션 디렉터리·계산 원천처럼 표면이 시각을 따로 기록하지 않는 원천"
+          },
           "name": "company_research_history",
           "path": "data/lake/analysis/analysis_artifacts/market=US",
           "status": "OK"
@@ -54,6 +74,10 @@
   "page_one": {
     "data": {
       "as_of_ns": null,
+      "as_of_ns_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "요청에 as_of_ns 없음 — 캡처 시각 상한 없이 보존된 전체 이력"
+      },
       "as_of_scope": "ARCHIVER_CAPTURE_CLOCK_NOT_COMMIT_OR_PUBLICATION_AVAILABILITY",
       "execution_authority": "RESEARCH_ONLY",
       "historical_coverage": "CAPTURED_RECORDS_ONLY_NOT_RECONSTRUCTED",
@@ -73,7 +97,15 @@
       ],
       "remaining": 1,
       "requested_revision": null,
+      "requested_revision_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "요청에 revision 없음 — 기록 목록만 보임"
+      },
       "selected": null,
+      "selected_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "요청에 revision 없음 — 원문을 고르지 않음"
+      },
       "shown": 1,
       "skipped": 0,
       "symbol": "FIX",
@@ -81,12 +113,16 @@
     },
     "generated_at": "2026-10-02T12:01:00.000000Z",
     "schema": "ui.company_research_history.v1",
-    "snapshot_id": "409aae3732a6647a",
+    "snapshot_id": "63c264907f828a1f",
     "source": {
       "files": [
         {
           "blank_reason": null,
           "mtime": null,
+          "mtime_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 원천 항목은 수정 시각을 싣지 않음 — 데이터베이스·파티션 디렉터리·계산 원천처럼 표면이 시각을 따로 기록하지 않는 원천"
+          },
           "name": "company_research_history",
           "path": "data/lake/analysis/analysis_artifacts/market=US",
           "status": "OK"
@@ -98,11 +134,19 @@
   "selected": {
     "data": {
       "as_of_ns": null,
+      "as_of_ns_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "요청에 as_of_ns 없음 — 캡처 시각 상한 없이 보존된 전체 이력"
+      },
       "as_of_scope": "ARCHIVER_CAPTURE_CLOCK_NOT_COMMIT_OR_PUBLICATION_AVAILABILITY",
       "execution_authority": "RESEARCH_ONLY",
       "historical_coverage": "CAPTURED_RECORDS_ONLY_NOT_RECONSTRUCTED",
       "market": "US",
       "next_offset": null,
+      "next_offset_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "남은 기록 없음 — 마지막 쪽"
+      },
       "offset": 0,
       "publication_status": "NOT_ESTABLISHED_BY_ARCHIVE_CAPTURE",
       "records": [
@@ -155,6 +199,10 @@
             "aggregation_rule": "NO_CROSS_HORIZON_OVERALL_SCORE",
             "analysis_id": "analysis-dimension-fixture",
             "analysis_reprocessing": null,
+            "analysis_reprocessing_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "재처리(소급 정정)로 만든 분석이 아님 — 재처리 영수증 없음"
+            },
             "analysis_revision": "fixture-v2",
             "authority": "RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION",
             "cutoffs": {
@@ -163,7 +211,17 @@
               "C": "<60"
             },
             "daily_basis": null,
+            "daily_basis_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "분석 정본 market_snapshot.daily_basis",
+              "quality": "영수증 없음",
+              "text": "점수에 쓴 분석의 시세 스냅샷에 완료 일봉 기준 영수증(daily_basis) 없음"
+            },
             "decision_cutoff": null,
+            "decision_cutoff_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "판단 시각 없이 산출한 점수 — 기준은 분석 기준 시각(pit_cutoff)"
+            },
             "filing_projection": {
               "contract": "company_research_filing_dedup.v1",
               "explanation_evidence": "filing_intelligence_selected_findings_and_complete_deterministic_gate",
@@ -190,6 +248,12 @@
                       "filing_risk_assessment"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 candidate_catalyst_or_filing_evidence·filing_risk_assessment"
+                    },
                     "weight": 0.2
                   },
                   "liquidity": {
@@ -198,6 +262,12 @@
                       "intraday_trade_value_or_volume"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 intraday_trade_value_or_volume"
+                    },
                     "weight": 0.3
                   },
                   "price_integrity": {
@@ -208,6 +278,12 @@
                       "fresh_session_aware_price"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 fresh_session_aware_price"
+                    },
                     "weight": 0.25
                   },
                   "timing": {
@@ -216,6 +292,12 @@
                       "technicals_and_fresh_price"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 technicals_and_fresh_price"
+                    },
                     "weight": 0.25
                   }
                 },
@@ -227,6 +309,12 @@
                   "INTRADAY_TIMING_EVIDENCE_REQUIRED"
                 ],
                 "grade": null,
+                "grade_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 자격 조건",
+                  "quality": "미충족",
+                  "text": "자격 조건 미충족(FRESH_SESSION_PRICE_REQUIRED·INTRADAY_LIQUIDITY_EVIDENCE_REQUIRED·INTRADAY_TIMING_EVIDENCE_REQUIRED) — 점수·등급 없음"
+                },
                 "hard_gates": [],
                 "horizon": "INTRADAY",
                 "minimum_coverage": 0.75,
@@ -238,6 +326,12 @@
                   "filing_risk_assessment"
                 ],
                 "score": null,
+                "score_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 자격 조건",
+                  "quality": "미충족",
+                  "text": "자격 조건 미충족(FRESH_SESSION_PRICE_REQUIRED·INTRADAY_LIQUIDITY_EVIDENCE_REQUIRED·INTRADAY_TIMING_EVIDENCE_REQUIRED) — 점수·등급 없음"
+                },
                 "status": "INSUFFICIENT_DATA",
                 "warnings": []
               },
@@ -249,6 +343,12 @@
                       "debt_current_ratio_or_net_debt"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 debt_current_ratio_or_net_debt"
+                    },
                     "weight": 0.2
                   },
                   "business_and_filing_evidence": {
@@ -257,6 +357,12 @@
                       "business_or_filing_evidence"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 business_or_filing_evidence"
+                    },
                     "weight": 0.1
                   },
                   "capital_allocation": {
@@ -265,6 +371,12 @@
                       "governance_and_capital_events"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 governance_and_capital_events"
+                    },
                     "weight": 0.1
                   },
                   "financial_quality": {
@@ -273,6 +385,12 @@
                       "piotroski_fcf_roa_or_cash_conversion"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 piotroski_fcf_roa_or_cash_conversion"
+                    },
                     "weight": 0.25
                   },
                   "growth_durability": {
@@ -281,6 +399,12 @@
                       "annual_growth_rates"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 annual_growth_rates"
+                    },
                     "weight": 0.2
                   },
                   "valuation": {
@@ -289,6 +413,12 @@
                       "positive_per_or_pbr"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 positive_per_or_pbr"
+                    },
                     "weight": 0.15
                   }
                 },
@@ -296,6 +426,12 @@
                 "coverage": 0.0,
                 "eligibility_gates": [],
                 "grade": null,
+                "grade_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 근거",
+                  "quality": "충족률 부족",
+                  "text": "근거 충족률 0 < 최소 0.6 — 점수·등급 없음"
+                },
                 "hard_gates": [],
                 "horizon": "LONG_TERM",
                 "minimum_coverage": 0.6,
@@ -308,6 +444,12 @@
                   "business_or_filing_evidence"
                 ],
                 "score": null,
+                "score_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 근거",
+                  "quality": "충족률 부족",
+                  "text": "근거 충족률 0 < 최소 0.6 — 점수·등급 없음"
+                },
                 "status": "INSUFFICIENT_DATA",
                 "warnings": []
               },
@@ -321,6 +463,12 @@
                       "filing_risk_assessment"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 filing_risk_assessment"
+                    },
                     "weight": 0.15
                   },
                   "fundamental_catalyst": {
@@ -329,6 +477,12 @@
                       "annual_growth_rates"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 annual_growth_rates"
+                    },
                     "weight": 0.15
                   },
                   "momentum_and_volatility": {
@@ -337,6 +491,12 @@
                       "technicals"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 technicals"
+                    },
                     "weight": 0.2
                   },
                   "participation_and_relative_strength": {
@@ -346,6 +506,12 @@
                       "sector_relative_strength"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 investor_flow·sector_relative_strength"
+                    },
                     "weight": 0.2
                   },
                   "trend_structure": {
@@ -354,6 +520,12 @@
                       "technicals"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 technicals"
+                    },
                     "weight": 0.3
                   }
                 },
@@ -361,6 +533,12 @@
                 "coverage": 0.0,
                 "eligibility_gates": [],
                 "grade": null,
+                "grade_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 근거",
+                  "quality": "충족률 부족",
+                  "text": "근거 충족률 0 < 최소 0.6 — 점수·등급 없음"
+                },
                 "hard_gates": [],
                 "horizon": "SWING",
                 "minimum_coverage": 0.6,
@@ -372,6 +550,12 @@
                   "filing_risk_assessment"
                 ],
                 "score": null,
+                "score_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 근거",
+                  "quality": "충족률 부족",
+                  "text": "근거 충족률 0 < 최소 0.6 — 점수·등급 없음"
+                },
                 "status": "INSUFFICIENT_DATA",
                 "warnings": []
               }
@@ -609,6 +793,10 @@
                   },
                   "pit_cutoff": "2026-08-12T13:11:00Z",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "관측된 요인(OBSERVED_FACTOR) — 미관측 사유 없음"
+                  },
                   "rule_version": "macro-economic.v1.official_current_series",
                   "schema": "macro_economic_reading.v1",
                   "source_receipt": {
@@ -639,6 +827,10 @@
                 "event_id": "US:BLS:CPI:2026-08-12",
                 "event_input_sha256": "61434c90a9282ff3be991592d1a4ab5ac0ab7f1ce8042fe218582d67093cef31",
                 "invalidates_at": null,
+                "invalidates_at_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "만료 선언 없음(NO_DECLARED_EXPIRY) — 무효화 시각 없음"
+                },
                 "kind": "CPI",
                 "reaction": {
                   "confirmation": "CONFIRMED_RISK_ON",
@@ -673,7 +865,15 @@
                             "minutes": 5,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           },
@@ -683,7 +883,15 @@
                             "minutes": 30,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           }
@@ -710,7 +918,15 @@
                             "minutes": 5,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           },
@@ -720,7 +936,15 @@
                             "minutes": 30,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           }
@@ -747,7 +971,15 @@
                             "minutes": 5,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           },
@@ -757,7 +989,15 @@
                             "minutes": 30,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           }
@@ -784,7 +1024,15 @@
                             "minutes": 5,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           },
@@ -794,7 +1042,15 @@
                             "minutes": 30,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           }
@@ -979,6 +1235,10 @@
                         },
                         "metric": "UNEMPLOYMENT_RATE",
                         "observation": null,
+                        "observation_blank_reason": {
+                          "code": "NOT_READY",
+                          "text": "대상 월의 유효한 고용 구성 관측값이 없습니다"
+                        },
                         "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
                         "status": "NOT_READY"
                       },
@@ -994,6 +1254,10 @@
                         },
                         "metric": "PARTICIPATION_RATE",
                         "observation": null,
+                        "observation_blank_reason": {
+                          "code": "NOT_READY",
+                          "text": "대상 월의 유효한 고용 구성 관측값이 없습니다"
+                        },
                         "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
                         "status": "NOT_READY"
                       },
@@ -1009,6 +1273,10 @@
                         },
                         "metric": "HOURLY_EARNINGS",
                         "observation": null,
+                        "observation_blank_reason": {
+                          "code": "NOT_READY",
+                          "text": "대상 월의 유효한 고용 구성 관측값이 없습니다"
+                        },
                         "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
                         "status": "NOT_READY"
                       },
@@ -1024,6 +1292,10 @@
                         },
                         "metric": "WEEKLY_HOURS",
                         "observation": null,
+                        "observation_blank_reason": {
+                          "code": "NOT_READY",
+                          "text": "대상 월의 유효한 고용 구성 관측값이 없습니다"
+                        },
                         "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
                         "status": "NOT_READY"
                       }
@@ -1073,6 +1345,10 @@
                   },
                   "pit_cutoff": "2026-08-12T13:11:00Z",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "관측된 요인(OBSERVED_FACTOR) — 미관측 사유 없음"
+                  },
                   "rule_version": "macro-economic.v1.official_current_series",
                   "schema": "macro_economic_reading.v1",
                   "source_receipt": {
@@ -1084,12 +1360,24 @@
                         {
                           "current": {
                             "period": "2026-07",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "metric": "UNEMPLOYMENT_RATE",
                           "previous": {
                             "period": "2026-06",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "series_id": "LNS14000000",
                           "survey": "CPS",
@@ -1098,12 +1386,24 @@
                         {
                           "current": {
                             "period": "2026-07",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "metric": "PARTICIPATION_RATE",
                           "previous": {
                             "period": "2026-06",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "series_id": "LNS11300000",
                           "survey": "CPS",
@@ -1112,12 +1412,24 @@
                         {
                           "current": {
                             "period": "2026-07",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "metric": "HOURLY_EARNINGS",
                           "previous": {
                             "period": "2026-06",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "series_id": "CES0500000003",
                           "survey": "CES",
@@ -1126,12 +1438,24 @@
                         {
                           "current": {
                             "period": "2026-07",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "metric": "WEEKLY_HOURS",
                           "previous": {
                             "period": "2026-06",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "series_id": "CES0500000002",
                           "survey": "CES",
@@ -1168,6 +1492,10 @@
                 "event_id": "US:BLS:NFP:2026-08-12",
                 "event_input_sha256": "bfbefcef342df2dfd58a17f8a2488283f36c96b87089c6eda70c709e98f9f508",
                 "invalidates_at": null,
+                "invalidates_at_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "만료 선언 없음(NO_DECLARED_EXPIRY) — 무효화 시각 없음"
+                },
                 "kind": "NFP",
                 "reaction": {
                   "confirmation": "CONFIRMED_RISK_ON",
@@ -1202,7 +1530,15 @@
                             "minutes": 5,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           },
@@ -1212,7 +1548,15 @@
                             "minutes": 30,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           }
@@ -1239,7 +1583,15 @@
                             "minutes": 5,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           },
@@ -1249,7 +1601,15 @@
                             "minutes": 30,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           }
@@ -1276,7 +1636,15 @@
                             "minutes": 5,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           },
@@ -1286,7 +1654,15 @@
                             "minutes": 30,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           }
@@ -1313,7 +1689,15 @@
                             "minutes": 5,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           },
@@ -1323,7 +1707,15 @@
                             "minutes": 30,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           }
@@ -1470,6 +1862,10 @@
             ],
             "pit_cutoff": "2026-08-12T13:11:00Z",
             "reason": null,
+            "reason_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "검토 입력 관측됨(OBSERVED_INPUTS_CONDITIONAL_REVIEW) — 미검토 사유 없음"
+            },
             "rule_version": "company-macro.v1.pit_conditional_review",
             "schema": "company_macro_context.v1",
             "source": "macro_releases.sqlite3",
@@ -1483,6 +1879,10 @@
             "trade_weight": 0
           },
           "matches_current_deep_analysis": null,
+          "matches_current_deep_analysis_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "보존 원문 조회 — 현재 심층 분석과 대조하지 않음(NOT_REQUESTED_FOR_HISTORY_VIEW)"
+          },
           "research_basis_receipt": {
             "analysis_document_sha256": "546d9e57651b732af0a06e4106d4f291a659c9efad3175bba2728f39d2ca380a",
             "evidence_set_id": "fixture-evidence",
@@ -1520,12 +1920,16 @@
     },
     "generated_at": "2026-10-02T12:01:00.000000Z",
     "schema": "ui.company_research_history.v1",
-    "snapshot_id": "44b0e00e5f834421",
+    "snapshot_id": "a038c90cda5817fd",
     "source": {
       "files": [
         {
           "blank_reason": null,
           "mtime": null,
+          "mtime_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 원천 항목은 수정 시각을 싣지 않음 — 데이터베이스·파티션 디렉터리·계산 원천처럼 표면이 시각을 따로 기록하지 않는 원천"
+          },
           "name": "company_research_history",
           "path": "data/lake/analysis/analysis_artifacts/market=US",
           "status": "OK"
@@ -1537,11 +1941,19 @@
   "selected_other": {
     "data": {
       "as_of_ns": null,
+      "as_of_ns_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "요청에 as_of_ns 없음 — 캡처 시각 상한 없이 보존된 전체 이력"
+      },
       "as_of_scope": "ARCHIVER_CAPTURE_CLOCK_NOT_COMMIT_OR_PUBLICATION_AVAILABILITY",
       "execution_authority": "RESEARCH_ONLY",
       "historical_coverage": "CAPTURED_RECORDS_ONLY_NOT_RECONSTRUCTED",
       "market": "US",
       "next_offset": null,
+      "next_offset_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "남은 기록 없음 — 마지막 쪽"
+      },
       "offset": 0,
       "publication_status": "NOT_ESTABLISHED_BY_ARCHIVE_CAPTURE",
       "records": [
@@ -1594,6 +2006,10 @@
             "aggregation_rule": "NO_CROSS_HORIZON_OVERALL_SCORE",
             "analysis_id": "analysis-dimension-fixture",
             "analysis_reprocessing": null,
+            "analysis_reprocessing_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "재처리(소급 정정)로 만든 분석이 아님 — 재처리 영수증 없음"
+            },
             "analysis_revision": "fixture-v2",
             "authority": "RESEARCH_ONLY_THEORY_PRIOR_NOT_EXECUTION",
             "cutoffs": {
@@ -1602,7 +2018,17 @@
               "C": "<60"
             },
             "daily_basis": null,
+            "daily_basis_blank_reason": {
+              "code": "UNJUDGEABLE",
+              "input": "분석 정본 market_snapshot.daily_basis",
+              "quality": "영수증 없음",
+              "text": "점수에 쓴 분석의 시세 스냅샷에 완료 일봉 기준 영수증(daily_basis) 없음"
+            },
             "decision_cutoff": null,
+            "decision_cutoff_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "판단 시각 없이 산출한 점수 — 기준은 분석 기준 시각(pit_cutoff)"
+            },
             "filing_projection": {
               "contract": "company_research_filing_dedup.v1",
               "explanation_evidence": "filing_intelligence_selected_findings_and_complete_deterministic_gate",
@@ -1629,6 +2055,12 @@
                       "filing_risk_assessment"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 candidate_catalyst_or_filing_evidence·filing_risk_assessment"
+                    },
                     "weight": 0.2
                   },
                   "liquidity": {
@@ -1637,6 +2069,12 @@
                       "intraday_trade_value_or_volume"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 intraday_trade_value_or_volume"
+                    },
                     "weight": 0.3
                   },
                   "price_integrity": {
@@ -1647,6 +2085,12 @@
                       "fresh_session_aware_price"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 fresh_session_aware_price"
+                    },
                     "weight": 0.25
                   },
                   "timing": {
@@ -1655,6 +2099,12 @@
                       "technicals_and_fresh_price"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 technicals_and_fresh_price"
+                    },
                     "weight": 0.25
                   }
                 },
@@ -1666,6 +2116,12 @@
                   "INTRADAY_TIMING_EVIDENCE_REQUIRED"
                 ],
                 "grade": null,
+                "grade_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 자격 조건",
+                  "quality": "미충족",
+                  "text": "자격 조건 미충족(FRESH_SESSION_PRICE_REQUIRED·INTRADAY_LIQUIDITY_EVIDENCE_REQUIRED·INTRADAY_TIMING_EVIDENCE_REQUIRED) — 점수·등급 없음"
+                },
                 "hard_gates": [],
                 "horizon": "INTRADAY",
                 "minimum_coverage": 0.75,
@@ -1677,6 +2133,12 @@
                   "filing_risk_assessment"
                 ],
                 "score": null,
+                "score_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 자격 조건",
+                  "quality": "미충족",
+                  "text": "자격 조건 미충족(FRESH_SESSION_PRICE_REQUIRED·INTRADAY_LIQUIDITY_EVIDENCE_REQUIRED·INTRADAY_TIMING_EVIDENCE_REQUIRED) — 점수·등급 없음"
+                },
                 "status": "INSUFFICIENT_DATA",
                 "warnings": []
               },
@@ -1688,6 +2150,12 @@
                       "debt_current_ratio_or_net_debt"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 debt_current_ratio_or_net_debt"
+                    },
                     "weight": 0.2
                   },
                   "business_and_filing_evidence": {
@@ -1696,6 +2164,12 @@
                       "business_or_filing_evidence"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 business_or_filing_evidence"
+                    },
                     "weight": 0.1
                   },
                   "capital_allocation": {
@@ -1704,6 +2178,12 @@
                       "governance_and_capital_events"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 governance_and_capital_events"
+                    },
                     "weight": 0.1
                   },
                   "financial_quality": {
@@ -1712,6 +2192,12 @@
                       "piotroski_fcf_roa_or_cash_conversion"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 piotroski_fcf_roa_or_cash_conversion"
+                    },
                     "weight": 0.25
                   },
                   "growth_durability": {
@@ -1720,6 +2206,12 @@
                       "annual_growth_rates"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 annual_growth_rates"
+                    },
                     "weight": 0.2
                   },
                   "valuation": {
@@ -1728,6 +2220,12 @@
                       "positive_per_or_pbr"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 positive_per_or_pbr"
+                    },
                     "weight": 0.15
                   }
                 },
@@ -1735,6 +2233,12 @@
                 "coverage": 0.0,
                 "eligibility_gates": [],
                 "grade": null,
+                "grade_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 근거",
+                  "quality": "충족률 부족",
+                  "text": "근거 충족률 0 < 최소 0.6 — 점수·등급 없음"
+                },
                 "hard_gates": [],
                 "horizon": "LONG_TERM",
                 "minimum_coverage": 0.6,
@@ -1747,6 +2251,12 @@
                   "business_or_filing_evidence"
                 ],
                 "score": null,
+                "score_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 근거",
+                  "quality": "충족률 부족",
+                  "text": "근거 충족률 0 < 최소 0.6 — 점수·등급 없음"
+                },
                 "status": "INSUFFICIENT_DATA",
                 "warnings": []
               },
@@ -1760,6 +2270,12 @@
                       "filing_risk_assessment"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 filing_risk_assessment"
+                    },
                     "weight": 0.15
                   },
                   "fundamental_catalyst": {
@@ -1768,6 +2284,12 @@
                       "annual_growth_rates"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 annual_growth_rates"
+                    },
                     "weight": 0.15
                   },
                   "momentum_and_volatility": {
@@ -1776,6 +2298,12 @@
                       "technicals"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 technicals"
+                    },
                     "weight": 0.2
                   },
                   "participation_and_relative_strength": {
@@ -1785,6 +2313,12 @@
                       "sector_relative_strength"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 investor_flow·sector_relative_strength"
+                    },
                     "weight": 0.2
                   },
                   "trend_structure": {
@@ -1793,6 +2327,12 @@
                       "technicals"
                     ],
                     "score": null,
+                    "score_blank_reason": {
+                      "code": "UNJUDGEABLE",
+                      "input": "지평 점수 축 입력",
+                      "quality": "근거 없음",
+                      "text": "축 근거 없음 — 빠진 입력 technicals"
+                    },
                     "weight": 0.3
                   }
                 },
@@ -1800,6 +2340,12 @@
                 "coverage": 0.0,
                 "eligibility_gates": [],
                 "grade": null,
+                "grade_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 근거",
+                  "quality": "충족률 부족",
+                  "text": "근거 충족률 0 < 최소 0.6 — 점수·등급 없음"
+                },
                 "hard_gates": [],
                 "horizon": "SWING",
                 "minimum_coverage": 0.6,
@@ -1811,6 +2357,12 @@
                   "filing_risk_assessment"
                 ],
                 "score": null,
+                "score_blank_reason": {
+                  "code": "UNJUDGEABLE",
+                  "input": "지평 점수 축 근거",
+                  "quality": "충족률 부족",
+                  "text": "근거 충족률 0 < 최소 0.6 — 점수·등급 없음"
+                },
                 "status": "INSUFFICIENT_DATA",
                 "warnings": []
               }
@@ -2048,6 +2600,10 @@
                   },
                   "pit_cutoff": "2026-08-12T13:11:00Z",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "관측된 요인(OBSERVED_FACTOR) — 미관측 사유 없음"
+                  },
                   "rule_version": "macro-economic.v1.official_current_series",
                   "schema": "macro_economic_reading.v1",
                   "source_receipt": {
@@ -2078,6 +2634,10 @@
                 "event_id": "US:BLS:CPI:2026-08-12",
                 "event_input_sha256": "61434c90a9282ff3be991592d1a4ab5ac0ab7f1ce8042fe218582d67093cef31",
                 "invalidates_at": null,
+                "invalidates_at_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "만료 선언 없음(NO_DECLARED_EXPIRY) — 무효화 시각 없음"
+                },
                 "kind": "CPI",
                 "reaction": {
                   "confirmation": "CONFIRMED_RISK_ON",
@@ -2112,7 +2672,15 @@
                             "minutes": 5,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           },
@@ -2122,7 +2690,15 @@
                             "minutes": 30,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           }
@@ -2149,7 +2725,15 @@
                             "minutes": 5,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           },
@@ -2159,7 +2743,15 @@
                             "minutes": 30,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           }
@@ -2186,7 +2778,15 @@
                             "minutes": 5,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           },
@@ -2196,7 +2796,15 @@
                             "minutes": 30,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           }
@@ -2223,7 +2831,15 @@
                             "minutes": 5,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           },
@@ -2233,7 +2849,15 @@
                             "minutes": 30,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           }
@@ -2418,6 +3042,10 @@
                         },
                         "metric": "UNEMPLOYMENT_RATE",
                         "observation": null,
+                        "observation_blank_reason": {
+                          "code": "NOT_READY",
+                          "text": "대상 월의 유효한 고용 구성 관측값이 없습니다"
+                        },
                         "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
                         "status": "NOT_READY"
                       },
@@ -2433,6 +3061,10 @@
                         },
                         "metric": "PARTICIPATION_RATE",
                         "observation": null,
+                        "observation_blank_reason": {
+                          "code": "NOT_READY",
+                          "text": "대상 월의 유효한 고용 구성 관측값이 없습니다"
+                        },
                         "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
                         "status": "NOT_READY"
                       },
@@ -2448,6 +3080,10 @@
                         },
                         "metric": "HOURLY_EARNINGS",
                         "observation": null,
+                        "observation_blank_reason": {
+                          "code": "NOT_READY",
+                          "text": "대상 월의 유효한 고용 구성 관측값이 없습니다"
+                        },
                         "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
                         "status": "NOT_READY"
                       },
@@ -2463,6 +3099,10 @@
                         },
                         "metric": "WEEKLY_HOURS",
                         "observation": null,
+                        "observation_blank_reason": {
+                          "code": "NOT_READY",
+                          "text": "대상 월의 유효한 고용 구성 관측값이 없습니다"
+                        },
                         "reason": "대상 월의 유효한 고용 구성 관측값이 없습니다",
                         "status": "NOT_READY"
                       }
@@ -2512,6 +3152,10 @@
                   },
                   "pit_cutoff": "2026-08-12T13:11:00Z",
                   "reason": null,
+                  "reason_blank_reason": {
+                    "code": "NOT_APPLICABLE",
+                    "text": "관측된 요인(OBSERVED_FACTOR) — 미관측 사유 없음"
+                  },
                   "rule_version": "macro-economic.v1.official_current_series",
                   "schema": "macro_economic_reading.v1",
                   "source_receipt": {
@@ -2523,12 +3167,24 @@
                         {
                           "current": {
                             "period": "2026-07",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "metric": "UNEMPLOYMENT_RATE",
                           "previous": {
                             "period": "2026-06",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "series_id": "LNS14000000",
                           "survey": "CPS",
@@ -2537,12 +3193,24 @@
                         {
                           "current": {
                             "period": "2026-07",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "metric": "PARTICIPATION_RATE",
                           "previous": {
                             "period": "2026-06",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "series_id": "LNS11300000",
                           "survey": "CPS",
@@ -2551,12 +3219,24 @@
                         {
                           "current": {
                             "period": "2026-07",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "metric": "HOURLY_EARNINGS",
                           "previous": {
                             "period": "2026-06",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "series_id": "CES0500000003",
                           "survey": "CES",
@@ -2565,12 +3245,24 @@
                         {
                           "current": {
                             "period": "2026-07",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "metric": "WEEKLY_HOURS",
                           "previous": {
                             "period": "2026-06",
-                            "value": null
+                            "value": null,
+                            "value_blank_reason": {
+                              "code": "UNJUDGEABLE",
+                              "input": "BLS 공개 API 수집본",
+                              "quality": "값 없음",
+                              "text": "BLS 수집 영수증에 이 지표·기간 값 없음"
+                            }
                           },
                           "series_id": "CES0500000002",
                           "survey": "CES",
@@ -2607,6 +3299,10 @@
                 "event_id": "US:BLS:NFP:2026-08-12",
                 "event_input_sha256": "91b6199efb2f7e3344071c9eb91e203c917ea498380339f4843147fcbd6e2aa4",
                 "invalidates_at": null,
+                "invalidates_at_blank_reason": {
+                  "code": "NOT_APPLICABLE",
+                  "text": "만료 선언 없음(NO_DECLARED_EXPIRY) — 무효화 시각 없음"
+                },
                 "kind": "NFP",
                 "reaction": {
                   "confirmation": "CONFIRMED_RISK_ON",
@@ -2641,7 +3337,15 @@
                             "minutes": 5,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           },
@@ -2651,7 +3355,15 @@
                             "minutes": 30,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           }
@@ -2678,7 +3390,15 @@
                             "minutes": 5,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           },
@@ -2688,7 +3408,15 @@
                             "minutes": 30,
                             "raw_value": -1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": -1.0
                           }
@@ -2715,7 +3443,15 @@
                             "minutes": 5,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           },
@@ -2725,7 +3461,15 @@
                             "minutes": 30,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           }
@@ -2752,7 +3496,15 @@
                             "minutes": 5,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           },
@@ -2762,7 +3514,15 @@
                             "minutes": 30,
                             "raw_value": 1.0,
                             "reason": null,
+                            "reason_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "reason_label": null,
+                            "reason_label_blank_reason": {
+                              "code": "NOT_APPLICABLE",
+                              "text": "측정 영수증 대조 완료(VERIFIED_RECEIPT) — 미검증 사유 없음"
+                            },
                             "status": "VERIFIED_RECEIPT",
                             "value": 1.0
                           }
@@ -2909,6 +3669,10 @@
             ],
             "pit_cutoff": "2026-08-12T13:11:00Z",
             "reason": null,
+            "reason_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "검토 입력 관측됨(OBSERVED_INPUTS_CONDITIONAL_REVIEW) — 미검토 사유 없음"
+            },
             "rule_version": "company-macro.v1.pit_conditional_review",
             "schema": "company_macro_context.v1",
             "source": "macro_releases.sqlite3",
@@ -2922,6 +3686,10 @@
             "trade_weight": 0
           },
           "matches_current_deep_analysis": null,
+          "matches_current_deep_analysis_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "보존 원문 조회 — 현재 심층 분석과 대조하지 않음(NOT_REQUESTED_FOR_HISTORY_VIEW)"
+          },
           "research_basis_receipt": {
             "analysis_document_sha256": "546d9e57651b732af0a06e4106d4f291a659c9efad3175bba2728f39d2ca380a",
             "evidence_set_id": "fixture-evidence",
@@ -2959,12 +3727,16 @@
     },
     "generated_at": "2026-10-02T12:01:00.000000Z",
     "schema": "ui.company_research_history.v1",
-    "snapshot_id": "48906559ae670bfc",
+    "snapshot_id": "36023348660c952e",
     "source": {
       "files": [
         {
           "blank_reason": null,
           "mtime": null,
+          "mtime_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 원천 항목은 수정 시각을 싣지 않음 — 데이터베이스·파티션 디렉터리·계산 원천처럼 표면이 시각을 따로 기록하지 않는 원천"
+          },
           "name": "company_research_history",
           "path": "data/lake/analysis/analysis_artifacts/market=US",
           "status": "OK"

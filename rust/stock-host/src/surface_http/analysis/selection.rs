@@ -51,9 +51,12 @@ use stock_domain::market::MarketId;
 use stock_symbol::{ResolveQuery, Resolver, SymbolMaster};
 
 use super::Instrument;
+use super::overview::{reason_row, unexplained};
 use crate::composition::runner_inputs::feature_knowable_ns;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
+// `reasons` — this module's own `blank` is the reason-only block below.
+use crate::surface_http::blank as reasons;
 use crate::surface_http::envelope::SourceFile;
 
 /// The symbol-master naming the producer resolves its codes under.
@@ -459,6 +462,14 @@ pub fn mark_session(block: &mut Value, session: &Result<NaiveDate, String>) {
             map.insert("stale".into(), Value::Null);
             map.insert("as_of_session".into(), Value::Null);
             map.insert("as_of_session_blank_reason".into(), json!(why));
+            map.insert(
+                "stale_blank_reason".into(),
+                reasons::unjudgeable(
+                    format!("종목의 기준 세션을 정할 수 없어 실행 세션과 견주지 않음 — {why}"),
+                    "lake 일봉 기준 세션",
+                    "세션 없음",
+                ),
+            );
         }
     }
 }
@@ -537,7 +548,8 @@ fn block(run: &Run) -> Value {
         Some(2.0) => Some("separate"),
         _ => None,
     };
-    json!({
+    let failed = ineligible.clone().unwrap_or_default().join("·");
+    let mut out = json!({
         "authority": "OBSERVATION_WEIGHT_0",
         "set": SET_SELECT,
         "feature_version": run.version,
@@ -553,7 +565,91 @@ fn block(run: &Run) -> Value {
         "fund_fiscal_year": value("fund_fiscal_year").map(|v| v as i64),
         "fund_scope": scope,
         "blank_reason": Value::Null,
-    })
+    });
+    // A field of the run is `MISSING` (no row, or a quality the runner reads as unknown) unless
+    // the producer wrote it; the rules name their own missing reason (module doc). One cause for
+    // every missing field of the run (the key names the field).
+    let missing = reasons::unjudgeable(
+        if failed.is_empty() {
+            "생산자 실행에 이 값 없음(MISSING)".to_string()
+        } else {
+            format!("생산자 실행에 이 값 없음(MISSING) — 부적격 {failed}")
+        },
+        "screen-inputs scrin_select",
+        "MISSING",
+    );
+    reason_row(&mut out["factors"], |_, _| missing.clone());
+    if let Some(rules) = out.get_mut("rules").and_then(Value::as_array_mut) {
+        for rule in rules {
+            reason_row(rule, |view, key| rule_reason(view, key, &missing));
+        }
+    }
+    reason_row(&mut out, |_, key| match key {
+        "session" => reasons::unjudgeable(
+            "생산자 실행에 판정 세션(session) 행 없음 또는 YYYYMMDD 정수 아님",
+            "screen-inputs scrin_select session",
+            "MISSING",
+        ),
+        "eligible" => reasons::unjudgeable(
+            "생산자 실행에 적격(eligible) 행 없음 또는 1·0 아닌 값",
+            "screen-inputs scrin_select eligible",
+            "MISSING",
+        ),
+        "ineligible_bits" | "ineligible" | "fund_fiscal_year" => missing.clone(),
+        "fund_scope" => reasons::unjudgeable(
+            "생산자 실행의 재무 범위(fund_scope)가 없거나 1(연결)·2(별도) 아님",
+            "screen-inputs scrin_select fund_scope",
+            "MISSING",
+        ),
+        "cutoff_at" | "produced_at" | "knowable_at" => reasons::unjudgeable(
+            "실행의 이 시각을 UTC 시각으로 바꾸지 못함",
+            "screen-inputs scrin_select 시각",
+            "범위 밖",
+        ),
+        _ => unexplained("선정 품질 실행", key),
+    });
+    out
+}
+
+/// Why a rule cell of a run is blank: a judged rule has no missing reason code; a `MISSING` rule
+/// names the producer's reason row (`SELECT_MISSING_REASONS`), or that the run predates the
+/// reason rows (`unrecorded`), or that it has no readable row (`not_produced`).
+fn rule_reason(rule: &serde_json::Map<String, Value>, key: &str, missing: &Value) -> Value {
+    let judged = rule
+        .get("verdict")
+        .is_some_and(|verdict| !verdict.is_null());
+    let why = rule.get("missing_reason").and_then(Value::as_str);
+    let code = rule.get("missing_reason_code").and_then(Value::as_i64);
+    match (key, why) {
+        ("missing_reason_code", _) if judged => {
+            reasons::not_applicable("규칙 판정 있음 — 미판정 사유 코드 없음")
+        }
+        (_, Some(UNRECORDED)) if key != "pctile" => reasons::unjudgeable(
+            "규칙 값 MISSING — 사유 행 없음(사유 행 도입 전 실행)",
+            "screen-inputs scrin_select 규칙 사유",
+            "사유 행 없음",
+        ),
+        (_, Some(NOT_PRODUCED)) if key != "pctile" => reasons::unjudgeable(
+            "규칙 행 없음 또는 1·0 아닌 값 — 생산자 계약으로 읽지 못함",
+            "screen-inputs scrin_select 규칙",
+            "행 없음",
+        ),
+        ("verdict", Some(UNLISTED_REASON_CODE)) => reasons::unjudgeable(
+            format!(
+                "규칙 값 MISSING — 생산자 사유 코드 {}(설명 표 밖)",
+                code.map_or_else(|| "칸 없음".to_string(), |c| c.to_string())
+            ),
+            "screen-inputs scrin_select 규칙 사유",
+            "설명 표 밖",
+        ),
+        ("verdict", Some(name)) => reasons::unjudgeable(
+            format!("규칙 값 MISSING — 생산자 사유 {name}"),
+            "screen-inputs scrin_select 규칙 사유",
+            "MISSING",
+        ),
+        ("pctile", _) => missing.clone(),
+        _ => unexplained("선정 품질 규칙", key),
+    }
 }
 
 #[cfg(test)]

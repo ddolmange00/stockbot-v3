@@ -53,8 +53,8 @@ use stock_host::surface_http::models::ModelOutput;
 use stock_host::surface_http::runtime::{self, RuntimeConfig, RuntimeRead};
 use stock_host::surface_http::{ServeConfig, parse_bind, start};
 use stock_position::{
-    EntryOpen, OrderId, PlannedLadder, PositionOpen, PositionState, Reservation, ReservationClass,
-    Sleeve,
+    EntryOpen, LadderStage, OrderId, PlannedLadder, PositionOpen, PositionState, Reservation,
+    ReservationClass, Sleeve,
 };
 use stock_runtime::event::EventId;
 use stock_runtime::no_trade::{Counterfactual, NoTradeReason, NoTradeRecord, NoTradeRecordDraft};
@@ -234,6 +234,15 @@ fn a_lot_whose_entry_has_not_filled_is_not_held() {
         (held["held"].clone(), held["not_held_reason"].clone()),
         (json!(true), Value::Null)
     );
+    // `{}` is no record the runner wrote: the row says it could not read it where it reads it.
+    for key in ["scenario_revision_now", "zone"] {
+        assert_eq!(held[key], Value::Null, "{held}");
+        assert_eq!(
+            held[format!("{key}_blank_reason")]["code"],
+            "ERROR",
+            "{held}"
+        );
+    }
 }
 
 fn link(run_id: &str, kind: StepKind, item: &str, seq: u64, parent: Option<&str>) -> RunLink {
@@ -721,6 +730,34 @@ fn fixture() -> Fixture {
         Some(&root_id),
     );
     let kr_position = format!("{ACCOUNT_KR}:lot-kr-1");
+    // The lots' management memory: KR at its entry's stage, X 960 over H 950 (cushion 10), the
+    // zone machine watching the resistance band over the price (TRADING-PIPELINE §12-1); US past
+    // TP1, its zone machine not yet judged.
+    let mut kr_memory = manage_sidecar(
+        MarketId::Kr,
+        &kr_ready,
+        "i-kr-1",
+        LadderStage::InitialRisk,
+        ("2023-11-14", "2023-11-14", 1),
+    );
+    kr_memory["high_water"] = json!(price(1_010));
+    kr_memory["entry_structure_lo"] = json!(price(960));
+    kr_memory["zone"] = json!({
+        "rev": pin("W01").originating_scenario_revision(),
+        "cushion": 10,
+        "watch": {"lo": price(1_040), "hi": price(1_060), "id": "res-kr-1", "strength_milli": 2_400},
+        "last_m15_end_ns": decided + HOUR,
+    });
+    let us_lot = CandidateId::new("US:MSFT", "W01", "1.0.0", "SWING", Horizon::Weeks, 1).unwrap();
+    let mut us_memory = manage_sidecar(
+        MarketId::Us,
+        &us_lot,
+        "i-us-1",
+        LadderStage::Tp1Locked,
+        ("2023-11-13", "2023-11-14", 2),
+    );
+    us_memory["high_water"] = json!(price(43_100));
+    us_memory["entry_structure_lo"] = json!(price(40_500));
     let tick = TickCommit {
         tick_seq: 0,
         issued_seq: seq,
@@ -763,7 +800,7 @@ fn fixture() -> Fixture {
                 account_id: ACCOUNT_KR.into(),
                 lot_id: LotId::new("lot-kr-1").unwrap(),
                 state: position_state("KR:005930", 30, 1_000, 950),
-                sidecar: json!({"stage": 0, "sessions_seen": 1}),
+                sidecar: kr_memory,
                 applied_cursor: 0,
                 expected_row_version: None,
             },
@@ -772,7 +809,7 @@ fn fixture() -> Fixture {
                 account_id: ACCOUNT_US.into(),
                 lot_id: LotId::new("lot-us-1").unwrap(),
                 state: position_state("US:MSFT", 12, 41_500, 40_200),
-                sidecar: json!({"stage": 1, "sessions_seen": 2}),
+                sidecar: us_memory,
                 applied_cursor: 0,
                 expected_row_version: None,
             },
