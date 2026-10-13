@@ -445,3 +445,4 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - 6건은 wk/33-lint2 75fc97d98로 고쳤다(plumbing으로 만들어 작업 트리를 건드리지 않았다). 맥북 clippy(stock-host·stock-py 제외 전체 --all-targets)는 0건이었다.
   - rel은 75fc97d98로 fast-forward했다.
   - 3차: `\33-gate-20261013c`, **10:35**(10:05~10:30 모의 1종목 시험 뒤). DEBUG=0 둘, INCREMENTAL=0, JOBS=1, 정지선 0.5 GB(리드 승인). 작업자 세션 종료와 데스크 내림은 하지 않는다(리드).
+- **게이트 뒤 얹을 것(리드 09:5x)**: 02 aa920228e(rankfields: ranks.rs 문서, golden_ranks 시험 1개, 14 KB 탐침 픽스처, 종목명만 있음)와 b6의 kis-paper-one-name bin 커밋이다. 그 뒤 짧은 재확인 회차에서 clippy와 바뀐 crate 시험(`cargo test -p stock-stream --test golden_ranks` 포함)을 돌린다.
