@@ -687,6 +687,52 @@ fn the_production_context_reproduces_the_pinned_artifact_digests() {
     );
 }
 
+/// Every package version under `strategies/packages` compiles under the production context
+/// (lead 6e 2026-10-14, after 085acfbe3 broke six packages unseen): the registry keeps every
+/// version — replays, and the lots and candidates opened under it — and step o registers the
+/// release set from these files, so an edit that breaks any of them fails here, every refusal
+/// named at once. The text is compiled as git stores it (LF).
+#[test]
+fn every_package_version_in_the_repository_compiles_under_the_production_context() {
+    let ctx = packages::context(T0).expect("the builtin registries build");
+    let root = repository("../../strategies/packages");
+    let dirs = |path: &Path| -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+            .map(|entry| entry.expect("a directory entry").path())
+            .filter(|entry| entry.is_dir())
+            .collect();
+        found.sort();
+        found
+    };
+    let mut compiled = 0_usize;
+    let mut refused = Vec::new();
+    for strategy in dirs(&root) {
+        for version in dirs(&strategy) {
+            let path = version.join("strategy.toml");
+            if !path.is_file() {
+                continue;
+            }
+            let source = read(&path).replace("\r\n", "\n");
+            match stock_strategy::compile(&source, &ctx) {
+                Ok(_) => compiled += 1,
+                Err(error) => refused.push(format!("{}: {error:?}", path.display())),
+            }
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "{} package version(s) refused:\n{}",
+        refused.len(),
+        refused.join("\n")
+    );
+    assert!(
+        compiled >= 30,
+        "only {compiled} package versions under {}",
+        root.display()
+    );
+}
+
 /// The same file later, and a comment-only edit of it, are the package that is
 /// already registered: nothing is written, and the row keeps the provenance of
 /// the first registration.

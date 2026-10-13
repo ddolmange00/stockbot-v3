@@ -13,8 +13,9 @@
 하는 일:
 
 1. 인자 = ``stockctl deploy init`` 이 만든 ``stockctl.toml`` 의 ``[collector]`` exe·args 그대로(손으로 옮겨 적지
-   않는다 — 재배포가 바꾸면 따라간다). 첫 인자 = 상태 폴더(stockctl 이 자식을 띄우는 방식). ``--rest-tape`` 만
-   뺀다: 테이프는 러너의 ``bars_rest`` 이고 러너 수요(``hot_demand.v1``)가 없으면 대상도 없다. env 파일은 경로만
+   않는다 — 재배포가 바꾸면 따라간다). 첫 인자 = 상태 폴더(stockctl 이 자식을 띄우는 방식). ``--rest-tape`` 와
+   그것 없이는 수집기가 거부하는 값 붙은 인자(``--ranks <목록>``, ``--tape-keys <n>``)를 뺀다: 테이프는 러너의
+   ``bars_rest`` 이고 러너 수요(``hot_demand.v1``)가 없으면 대상도 없다. env 파일은 경로만
    넘기고 이 스크립트는 읽지 않는다(수집기 자신이 ``KIS_QUOTE_*`` 우선·계좌 변수 거부로 주문 불능을 지킨다).
 2. 수집기는 stdin 이 닫히면(감독자 없음) 정리하고 끝난다. 그래서 stdin 파이프를 쥐고, 60초마다
    ``{"request":"HEALTH"}`` 를 보내며, stdout·stderr 를 로그에 시각과 함께 적는다. 이 프로세스가 죽으면 파이프가
@@ -66,16 +67,21 @@ REPEAT_QUIET_S = 600
 
 
 class Child(NamedTuple):
-    """stockctl 이 띄우는 비-§1 자식 하나: ``stockctl.toml`` 의 절, 프로세스 이름, 빼는 인자, 로그·정지 파일 이름."""
+    """stockctl 이 띄우는 비-§1 자식 하나: ``stockctl.toml`` 의 절, 프로세스 이름, 빼는 인자, 로그·정지 파일 이름,
+    값과 함께 빼는 인자(``--ranks <목록>`` 처럼 바로 뒤 값까지)."""
 
     section: str
     image: str
     dropped: tuple[str, ...]
     name: str
+    dropped_with_value: tuple[str, ...] = ()
 
 
 CHILDREN = {
-    "collector": Child("collector", "stock-stream.exe", ("--rest-tape",), "collector"),
+    # ``--ranks``·``--tape-keys`` 는 REST 테이프 위에서만 돈다 — 테이프를 빼면 수집기가 그 둘을 거부한다.
+    "collector": Child(
+        "collector", "stock-stream.exe", ("--rest-tape",), "collector", ("--ranks", "--tape-keys")
+    ),
     "broker_view": Child("broker_view", "stock-broker-view.exe", (), "broker-view"),
 }
 
@@ -116,8 +122,25 @@ def child_command(config: Path, state_dir: Path, child: Child) -> list[str]:
         or not isinstance(section.get("args"), list)
     ):
         raise SystemExit(f"{config}: [{child.section}] exe/args 가 없다")
-    args = [str(a) for a in section["args"] if a not in child.dropped]
+    args = stripped_args([str(a) for a in section["args"]], child)
     return [str(section["exe"]), str(state_dir), *args]
+
+
+def stripped_args(args: list[str], child: Child) -> list[str]:
+    """``args`` 에서 ``child.dropped`` 를, ``child.dropped_with_value`` 는 바로 뒤 값과 함께 뺀다."""
+    kept: list[str] = []
+    skip_value = False
+    for arg in args:
+        if skip_value:
+            skip_value = False
+            continue
+        if arg in child.dropped:
+            continue
+        if arg in child.dropped_with_value:
+            skip_value = True
+            continue
+        kept.append(arg)
+    return kept
 
 
 def running(image: str, pid: int | None = None) -> list[int]:
@@ -230,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
         log.write(f"config unreadable: {error}")
         return 1
     log.write(
-        f"supervisor pid {os.getpid()} up; {child.name} = {command[0]} (args from {opts.stockctl_config} [{child.section}], minus {child.dropped})"
+        f"supervisor pid {os.getpid()} up; {child.name} = {command[0]} (args from {opts.stockctl_config} [{child.section}], minus {child.dropped} and {child.dropped_with_value} with their values)"
     )
 
     stop_file = opts.state_dir / f"{child.name}-standalone.stop"

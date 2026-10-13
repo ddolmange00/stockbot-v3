@@ -189,7 +189,7 @@ REST probe (no websocket):
                [--lake-root <isolated lake>] [--session-date <date>]
 
 lake gc sweep (no KIS; dry run unless --apply):
-  stock-stream --lake-gc --lake-root <lake> [--dataset <quotes|bars|bars_rest|bars_rest_ext|vi_state|stream_coverage|all>]
+  stock-stream --lake-gc --lake-root <lake> [--dataset <quotes|bars|bars_rest|bars_rest_ext|bars_nxt|vi_state|stream_coverage|all>]
                [--older-than-days <n>] [--runtime-db <runtime.sqlite>] [--dry-run | --apply]
   --older-than-days <n>  only sessions dated n or more days before today (market-local; default 0)
   --runtime-db <path>    the runtime's runtime.sqlite: trial pins of bars (S1) and bars_rest;
@@ -721,6 +721,9 @@ async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
             us_venue: us_venues.get(id).copied(),
             ws_held: ws.iter().any(|held| held.eq_ignore_ascii_case(id)),
             book_due: true,
+            // The manual tape writes no NXT minutes (the collector's lots and orders claim them).
+            held_due: false,
+            imminent: false,
         })
         .collect();
     tracing::info!(
@@ -782,6 +785,8 @@ async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
                 collector::TapeWriters {
                     bars: writer.as_mut(),
                     ext_bars: ext_writer.as_mut(),
+                    // The manual tape writes no NXT minutes (`held_due` false above).
+                    nxt_bars: None,
                     quotes: quote_writer.as_mut(),
                 },
                 false,

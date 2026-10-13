@@ -591,6 +591,8 @@ fn the_symbol_master_dataset_is_registered() {
             "bars_rest",
             // Its extended-session minutes, apart from `bars_ext` (the backfill's) and `bars_rest`.
             "bars_rest_ext",
+            // Its NXT minutes (KR pre-/after-market, division `NX`), apart from every KRX bar.
+            "bars_nxt",
             "features",
             "candidates",
             "decisions",
@@ -609,6 +611,8 @@ fn the_symbol_master_dataset_is_registered() {
             "volume_profiles",
             // SB-54: SEC submissions read receipts (canonical source dataset).
             "sec_fetch_receipts",
+            // Complete reads of a KST day's DART filing list (catalyst_today, lead 6e 2026-10-14).
+            "dart_list_receipts",
             // The KR kernels' regular-session day (owner 2026-10-12).
             "regular_session_values",
             "quotes",
@@ -679,6 +683,15 @@ fn the_symbol_master_dataset_is_registered() {
     assert_eq!(
         schema::expected_schema("bars_rest_ext", schema::BARS_V2).expect("bars_rest_ext"),
         schema::expected_schema("bars", schema::BARS_V2).expect("bars")
+    );
+    // `bars_nxt` = the `bars_rest_ext` contract for the NXT minutes (the reader reuses it).
+    assert_eq!(
+        schema::known_versions("bars_nxt"),
+        Some(["bars.v2"].as_slice())
+    );
+    assert_eq!(
+        schema::expected_schema("bars_nxt", schema::BARS_V2).expect("bars_nxt"),
+        schema::expected_schema("bars_rest_ext", schema::BARS_V2).expect("bars_rest_ext")
     );
     // The HOT stream's end-of-second book: its commit key is non-nullable and
     // a side the venue did not quote is NULL, never a zero level.

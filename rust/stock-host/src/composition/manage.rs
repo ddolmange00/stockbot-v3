@@ -901,9 +901,10 @@ pub enum HoldReason {
     /// deadline, so the next window — or the next regular open — answers it.
     #[serde(rename = "EXT_SESSION_ORDER_UNSUPPORTED")]
     ExtSessionOrderUnsupported,
-    /// 정민님 결정 ⑦: an NXT pre- or after-market session — the paper venue
-    /// routes KRX only and the minute tape asks KRX only, so nothing there is
-    /// judged or sent.
+    /// 정민님 결정 ⑦: an extended observation of a kind no order session spells — nothing
+    /// is judged or sent. Since 2026-10-14 (D7) NXT's pre- and after-market are sessions of
+    /// their own (`OrderSession::NxtPre` / `NxtAfter`), so NXT no longer comes here; the
+    /// code stays for the rows it was written on.
     #[serde(rename = "NXT_NOT_SUPPORTED")]
     NxtNotSupported,
     /// 정민님 결정 ⑦: the lot has no entry ATR, so the after-hours buffer
@@ -1086,6 +1087,9 @@ pub enum Cause {
     /// under the stop in force less [`EXT_BREACH_ATR_PPM`] of the lot's entry
     /// ATR — the protective sell goes out in that session ([`ext_step`]).
     AfterHoursBreach,
+    /// TRADING-PIPELINE §12-1 "존이 바뀔 때마다 근거" (CODEMAP A5): the record of one zone event
+    /// ([`ZoneMark`]) — a PM link with no order and no stop under it ([`zone_step`]).
+    Zone(ZoneMark),
 }
 
 impl Cause {
@@ -1118,6 +1122,7 @@ impl Cause {
             Cause::ZoneRejectTakeProfit => "PM_TP_ZONE_REJECT",
             Cause::PlaybookInvalid(it) => it.code(),
             Cause::AfterHoursBreach => "AFTER_H_BREACH",
+            Cause::Zone(mark) => mark.code(),
         }
     }
 
@@ -1148,9 +1153,13 @@ impl Cause {
             "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT" => Cause::LegsWithdrawnOnZoneBreakout,
             "PM_TP_ZONE_REJECT" => Cause::ZoneRejectTakeProfit,
             "AFTER_H_BREACH" => Cause::AfterHoursBreach,
-            other => match stock_strategy::playbook::pm::Invalidation::from_code(other) {
-                Some(it) => Cause::PlaybookInvalid(it),
-                None => Cause::Rule(Rule::from_code(other)?),
+            other => match (
+                stock_strategy::playbook::pm::Invalidation::from_code(other),
+                ZoneMark::from_code(other),
+            ) {
+                (Some(it), _) => Cause::PlaybookInvalid(it),
+                (None, Some(mark)) => Cause::Zone(mark),
+                (None, None) => Cause::Rule(Rule::from_code(other)?),
             },
         })
     }
@@ -2761,6 +2770,19 @@ pub struct ManageMemory {
     /// before it reads and writes as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     support_playbook: Option<String>,
+    /// STR-32 §2 PB-MOM: the structure low of the lot's first session ([`mom_day_low`]), frozen at
+    /// the first decision after that session — the swing's hard stop from then on, offered
+    /// raise-only ([`playbook_stop`]); absent for every other lot, so every sidecar written before
+    /// it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mom_day_low: Option<Price>,
+    /// CODEMAP A11 (정민님 "모르는 값 금지·원인 명시"): each judgement the M1 lane could not feed —
+    /// `<judgement>:M1_LANE_EMPTY` ([`UNJUDGED_M1_LANE_EMPTY`]: the zone retest, the breakout bar,
+    /// PB-MOM's M3 trail and day low) — with the instant it was first noticed; cleared when the
+    /// lane feeds it again ([`note_unjudged`]). Absent while empty, so every sidecar written
+    /// before it reads and writes as it did; the desk shows it with the raw sidecar.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unjudged: BTreeMap<String, i64>,
 }
 
 /// What a playbook lot's core invalidation keeps (§19 ⑨, [`invalid_step`]): the scenario's `E`
@@ -3103,6 +3125,12 @@ impl ManageMemory {
             })
     }
 
+    /// The judgements the M1 lane could not feed, each with the instant first noticed
+    /// (`<judgement>:M1_LANE_EMPTY`, CODEMAP A11).
+    pub const fn unjudged(&self) -> &BTreeMap<String, i64> {
+        &self.unjudged
+    }
+
     /// LIVE-12: a capital action of the lot was refused and escalated
     /// (cleared when one applies).
     pub const fn ca_refused(&self) -> bool {
@@ -3128,6 +3156,10 @@ impl ManageMemory {
             pending_add: zone.pending_add.as_deref(),
             last: zone.last.as_ref().map(ZoneBand::view),
             m5_close_over_hi: zone.m5_close_over_hi,
+            touched: zone.touched,
+            take_profit: zone.take_profit,
+            noted: zone.noted.as_deref(),
+            revision_link: zone.revision_link.as_deref(),
         })
     }
 }
@@ -3135,7 +3167,8 @@ impl ManageMemory {
 /// A held playbook lot's zone machine as [`ManageMemory::zone`] reads it (`ZoneMemory`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ZoneView<'a> {
-    /// The lot's scenario revision now: the entry's until the first breakout, one more at each.
+    /// The lot's scenario revision now: the entry's until the first zone revision, one more at
+    /// each breakout and at each rejection the machine acted on (CODEMAP A5).
     pub rev: u32,
     /// The entry's cushion `X − H` (raw, the price's scale): every new `H` is `X` less it.
     pub cushion: i64,
@@ -3152,6 +3185,15 @@ pub struct ZoneView<'a> {
     /// At the last breakout, whether the latest M5 close was over the band's high (recorded
     /// only — decision h).
     pub m5_close_over_hi: Option<bool>,
+    /// The watched band was touched since its watch began (a rejection needs it, lead 6e D1).
+    pub touched: bool,
+    /// A strong band's rejection took the profit and its sell has not gone out yet.
+    pub take_profit: bool,
+    /// The last zone event recorded without an act, and why (`ZONE_REJECT_BEFORE_START`).
+    pub noted: Option<&'a str>,
+    /// The lot's latest zone revision link (`SCENARIO_REVISION`); `None` while the lot is on its
+    /// entry's scenario (CODEMAP A5).
+    pub revision_link: Option<&'a str>,
 }
 
 /// One band of a [`ZoneView`] (`ZoneBand`).
@@ -4989,7 +5031,8 @@ fn ladder_facts(
 /// lot's average, frozen 1 R, high water, legs, the trail TF's latest
 /// confirmed swing low since the first fill and the variant's D1 EMA. PB-MOM
 /// trails M3 in its first session and M15 after the close
-/// (`PmParams::after_close`). The proposal names the reducer's rules:
+/// (`PmParams::after_close`), its first session's structure low then its hard
+/// stop ([`mom_day_low`], `PM_MOM_DAY_LOW`). The proposal names the reducer's rules:
 /// break-even `BREAKEVEN_ARM`, a swing low or the EMA `STRUCTURE_BREAKEVEN`;
 /// its record code (`pm::record_code`) goes on the raise's PM link.
 /// `None` = the lot is no playbook lot (its pair unknown to the rule).
@@ -5070,13 +5113,26 @@ fn playbook_stop(
         breakeven_cost_bps: spec.breakeven_cost_bps,
     };
     let raised = pm::raise(&params, &facts);
-    let proposal = raised.map(|(price, reason)| {
+    let mut proposal = raised.map(|(price, reason)| {
         let rule = match reason {
             RaiseReason::Breakeven => Rule::BreakevenArm,
             RaiseReason::SwingLow | RaiseReason::MovingAverage => Rule::StructureBreakeven,
         };
         (rule, price)
     });
+    let mut reason = raised.map(|(_, reason)| pm::record_code(reason, &params, trail_tf));
+    // STR-32 §2 PB-MOM after its first session: that session's structure low is the swing's hard
+    // stop ([`mom_day_low`], frozen on the sidecar) — offered while it is the higher (raise-only
+    // stays the reducer's).
+    if params.after_close.is_some()
+        && today > first_day
+        && let Some(low) = lot.memory.mom_day_low
+        && low.scale() == scale
+        && proposal.is_none_or(|(_, level)| low.raw() > level.raw())
+    {
+        proposal = Some((Rule::StructureBreakeven, low));
+        reason = Some(pm::MOM_DAY_LOW_CODE);
+    }
     // The variant's add (STR-32 WP6, lead 46 pre-install review 5): decided on the latest
     // completed bar; the policy adds on it alone, under §7-1b's safety (stop ≥ average,
     // one add, the size, the stop it brings).
@@ -5112,7 +5168,7 @@ fn playbook_stop(
     };
     Ok(Some(PlaybookStop {
         proposal,
-        reason: raised.map(|(_, reason)| pm::record_code(reason, &params, trail_tf)),
+        reason,
         max_adds: params.max_adds,
         add_trigger: fired.then(|| params.add.code()),
     }))
@@ -5136,6 +5192,48 @@ fn lot_playbook(
         None if rule.kind() == DiscoveryKind::IntradayMomentum => Some(Playbook::Mom),
         None => None,
     }
+}
+
+/// PB-MOM's structure low of its first session (STR-32 §2 "마감 뒤에는 그날 구조 저점을 H 로 하는
+/// 스윙 관리"): once the session of the first fill has ended, [`session_structure_low`] of that
+/// session's M1 lane since the fill; `None` before, for a lot that is not PB-MOM, and while the
+/// lane holds none of that session.
+fn mom_day_low(
+    lot: &ManagedLot,
+    bars: &BarStore,
+    rule: &DiscoveryRule,
+    now: i64,
+    scale: u8,
+    pivot_bars: usize,
+) -> Option<Price> {
+    if lot_playbook(lot, rule) != Some(stock_strategy::playbook::Playbook::Mom) {
+        return None;
+    }
+    let first = lot.memory.first_fill_ns?;
+    let tz = stock_data::calendar::market_tz(lot.market());
+    let day = |at: i64| stock_data::calendar::local_datetime(at, tz).date_naive();
+    let first_day = day(first);
+    if day(now) <= first_day {
+        return None;
+    }
+    let session: Vec<Bar> = readable_bars(bars, lot.instrument(), Timeframe::M1, scale, now)
+        .into_iter()
+        .map(|(bar, _)| bar)
+        .filter(|bar| bar.ts_ns() >= first && day(bar.ts_ns()) == first_day)
+        .collect();
+    session_structure_low(&session, pivot_bars)
+}
+
+/// The structure low of one session's M1 bars since a fill (oldest first): the latest confirmed
+/// M3 swing low of their three-minute roll-up — the M3 trail's own structure — else, with none
+/// confirmed, the lowest M3 low; `None` without one whole M3 bar.
+fn session_structure_low(m1: &[Bar], pivot_bars: usize) -> Option<Price> {
+    let m3 = roll_minutes(m1, 3);
+    fractal_pivots(&m3, pivot_bars)
+        .into_iter()
+        .rfind(|pivot| pivot.kind == SwingKind::Low)
+        .map(|pivot| pivot.price)
+        .or_else(|| m3.iter().map(Bar::low).min_by_key(|low| low.raw()))
 }
 
 /// What [`playbook_stop`] reads beyond the lot (the daily lane, its D1 ATR, the instants and
@@ -5247,10 +5345,210 @@ struct ZoneMemory {
     /// starts — every leg filled or a band broken — a rejection is recorded only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     noted: Option<String>,
+    /// The lot's latest zone revision link (`SCENARIO_REVISION`, [`zone_revision_link`]): the
+    /// `after` of the next — the entry's scenario link until the first (CODEMAP A5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision_link: Option<String>,
 }
 
 /// The note of a rejection before the zone machine started ([`ZoneMemory::noted`]).
 const ZONE_REJECT_BEFORE_START: &str = "ZONE_REJECT_BEFORE_START";
+
+/// The record of one zone event (TRADING-PIPELINE §12-1 "존이 바뀔 때마다 근거", CODEMAP A5): a
+/// PM link under the event's cause (`pm:<lot>:<code>:<decision_at_ns>`), no order and no stop
+/// under it — every event the machine judged, a raise or an add following it or not
+/// ([`zone_step`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ZoneMark {
+    /// The price came within the approach of the first resistance band: it is watched.
+    Watch,
+    /// The watched band broke: the lot's next scenario revision (`SCENARIO_STRENGTHENED`).
+    Breakout,
+    /// The watched band rejected the price once the machine started: the lot's next scenario
+    /// revision (`SCENARIO_WEAKENED`).
+    Reject,
+    /// A rejection before the machine started — recorded only (lead 6e D2).
+    RejectNoted,
+    /// The broken band's first pullback, reclaimed on M5: an add asked.
+    Retest,
+}
+
+impl ZoneMark {
+    /// Every zone mark.
+    pub const ALL: [ZoneMark; 5] = [
+        ZoneMark::Watch,
+        ZoneMark::Breakout,
+        ZoneMark::Reject,
+        ZoneMark::RejectNoted,
+        ZoneMark::Retest,
+    ];
+
+    /// Stable contract string: the record's cause.
+    pub const fn code(self) -> &'static str {
+        match self {
+            ZoneMark::Watch => "ZONE_WATCH",
+            ZoneMark::Breakout => "ZONE_BREAKOUT",
+            ZoneMark::Reject => "ZONE_REJECT",
+            ZoneMark::RejectNoted => ZONE_REJECT_BEFORE_START,
+            ZoneMark::Retest => "ZONE_RETEST",
+        }
+    }
+
+    /// Parses a contract string; `None` for any other.
+    pub fn from_code(code: &str) -> Option<ZoneMark> {
+        ZoneMark::ALL.into_iter().find(|mark| mark.code() == code)
+    }
+
+    /// The one-hot label the record stamps (`zone_event_<event>` = 1, the desk's category).
+    const fn label(self) -> &'static str {
+        match self {
+            ZoneMark::Watch => "zone_event_watch",
+            ZoneMark::Breakout => "zone_event_breakout",
+            ZoneMark::Reject => "zone_event_reject",
+            ZoneMark::RejectNoted => "zone_event_reject_noted",
+            ZoneMark::Retest => "zone_event_retest",
+        }
+    }
+}
+
+/// The numbers a zone event's record and revision carry (CODEMAP A5, the desk's "어느 존·근거"):
+/// the lot's scenario revision after the event, the band's edges and strength (scale 3), and
+/// `X` and `H` (`X` less the entry's cushion) as they stand after it.
+fn zone_notes(
+    zone: &ZoneMemory,
+    band: &ZoneBand,
+    x: Option<Price>,
+) -> Result<Vec<NumericObservation>, ManageError> {
+    let mut notes = vec![
+        NumericObservation::new("zone_rev", i128::from(zone.rev), 0).map_err(tape_error)?,
+        observation("zone_lo", band.lo)?,
+        observation("zone_hi", band.hi)?,
+    ];
+    if let Some(strength) = band.strength_milli {
+        notes.push(
+            NumericObservation::new("zone_strength", i128::from(strength), 3)
+                .map_err(tape_error)?,
+        );
+    }
+    if let Some(x) = x {
+        notes.push(observation("zone_x", x)?);
+        let h = x.raw().saturating_sub(zone.cushion);
+        if h > 0 {
+            notes.push(observation("zone_h", Price::new(h, x.scale())?)?);
+        }
+    }
+    Ok(notes)
+}
+
+/// A zone event's record ([`ZoneMark`]): a PM link under the event's cause with no order and no
+/// stop under it, naming the decision's read set (the band's `STRUCTURE.CONFLUENCE` among it);
+/// `notes` follow its one-hot label. A record its decision already made is not made twice.
+fn zone_record(
+    work: &mut Work<'_>,
+    lot: &ManagedLot,
+    (judge, account): (&Judge, &AccountGates),
+    inputs: &ZoneInputs<'_>,
+    mark: ZoneMark,
+    notes: Vec<NumericObservation>,
+) -> Result<(), ManageError> {
+    let decision = Decision {
+        cause: Cause::Zone(mark),
+        actor: ActionActor::Auto,
+        facts: inputs.read.to_vec(),
+        class: PriorityClass::Position,
+        source_seq: inputs.source_seq,
+        at_ns: inputs.now,
+        account,
+        context: judge.context(),
+    };
+    let link_id = TapeLink::link_id_for(StepKind::EntryPmIntent, &decision.id(lot));
+    if work.batch.links.iter().any(|link| link.link_id == link_id) {
+        return Ok(());
+    }
+    let mut numeric = vec![NumericObservation::new(mark.label(), 1, 0).map_err(tape_error)?];
+    numeric.extend(notes);
+    let (link, _) = pm_link(work, lot, &decision, numeric)?;
+    work.link(&lot.account, link);
+    Ok(())
+}
+
+/// The rule id a held lot's zone revision fingerprint is framed under (CODEMAP A5).
+const ZONE_REVISION_RULE: &str = "manage_zone_revision.v1";
+
+/// A held lot's scenario revision on the tape (TRADING-PIPELINE §12-D 8, CODEMAP A5, lead 6e
+/// 2026-10-14): a `SCENARIO_REVISION` link `zone:<scenario_id>@<rev>@<decision_at_ns>` caused by
+/// the entry's `CANDIDATE_TRANSITION` link — the tape orders a parent's kind strictly before its
+/// child's, so a revision cannot hang under the one before it — and following the lot's previous
+/// revision (`after`): the entry's scenario link first, then the last zone revision
+/// ([`ZoneMemory::revision_link`], read from `zone` before the caller replaces it). Its numbers:
+/// the kind (`revision_scenario_strengthened` / `revision_scenario_weakened` = 1) and
+/// [`zone_notes`]; its facts the decision's read set; its fingerprint frames the position, the
+/// kind, the id, the band, `X`, the cushion and the facts. The lot's PM links keep the entry's
+/// scenario link as their parent (the exit plan's prefix, `ExecutionPlan::order`). Returns its
+/// link id.
+fn zone_revision_link(
+    work: &mut Work<'_>,
+    lot: &ManagedLot,
+    zone: &ZoneMemory,
+    kind: stock_domain::scenario::ScenarioRevisionKind,
+    band: &ZoneBand,
+    inputs: &ZoneInputs<'_>,
+) -> Result<String, ManageError> {
+    let package = work.package(lot)?;
+    let id = format!(
+        "zone:{}@{}@{}",
+        lot.state.pin().scenario_id(),
+        zone.rev,
+        inputs.now
+    );
+    let x = lot.memory.entry_structure_lo;
+    let mut numeric = vec![
+        NumericObservation::new(
+            format!("revision_{}", kind.code().to_ascii_lowercase()),
+            1,
+            0,
+        )
+        .map_err(tape_error)?,
+    ];
+    numeric.extend(zone_notes(zone, band, x)?);
+    let mut lines = vec![
+        lot.position_id.as_str().to_owned(),
+        kind.code().to_owned(),
+        id.clone(),
+        band.lo.raw().to_string(),
+        band.hi.raw().to_string(),
+        band.id.clone().unwrap_or_default(),
+        x.map_or_else(String::new, |x| x.raw().to_string()),
+        zone.cushion.to_string(),
+    ];
+    lines.extend(inputs.read.iter().map(|fact| fact.as_str().to_owned()));
+    let framed: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let fingerprint = stock_domain::fingerprint::compute(
+        &package.abi,
+        &framed_digest(ZONE_REVISION_RULE, &framed),
+    );
+    let ordering = work.key(PriorityClass::Position, inputs.source_seq, id.clone())?;
+    let item = StepItem::new(
+        StepKind::ScenarioRevision,
+        id,
+        fingerprint,
+        ordering,
+        numeric,
+    )
+    .map_err(tape_error)?;
+    let parent = TapeLink::link_id_for(
+        StepKind::CandidateTransition,
+        lot.memory.entry.candidate_item.id(),
+    );
+    let after = zone
+        .revision_link
+        .clone()
+        .unwrap_or_else(|| lot.memory.entry.scenario_link.clone());
+    let link = TapeLink::new(Some(parent), inputs.read.to_vec(), item).with_after(after);
+    let link_id = link.link_id.clone();
+    work.link(&lot.account, link);
+    Ok(link_id)
+}
 
 /// Every planned ladder leg of the lot is filled or gone: none planned, working or being
 /// cancelled (the PM variants' "다리 다 참", and the zone machine's start, D2).
@@ -5315,22 +5613,27 @@ fn same_band(a: &ZoneBand, b: &ZoneBand) -> bool {
     }
 }
 
+/// The view's `STRUCTURE.CONFLUENCE` fact the zone machine may read: actionable, published after
+/// the lot's first fill and available by `now` ([`zone_res1`]); its event id joins the decision's
+/// read set (CODEMAP A5: the replay fingerprint binds the band a zone decision read).
+fn zone_fact(view: &TruthView, first: i64, now: i64) -> Option<&NormalizedFact> {
+    let fact = view
+        .facts
+        .get(&CapabilityId("STRUCTURE.CONFLUENCE".to_owned()))?;
+    (actionable(fact.quality)
+        && fact.occurred_at_ns > first
+        && fact.occurred_at_ns <= now
+        && fact.available_at_ns <= now)
+        .then_some(fact)
+}
+
 /// The first resistance band above the price on the view's `STRUCTURE.CONFLUENCE` fact, when
 /// the fact was published after the lot's first fill (lead 46: the zone machine reads no band
 /// judged before the lot existed) and a decision may read it; a band of intraday evidence
 /// only (`res1_intraday_only`, af) is no zone — it never moves `X`. `None` otherwise, or off
 /// the lane's scale.
 fn zone_res1(view: &TruthView, first: i64, now: i64, scale: u8) -> Option<ZoneBand> {
-    let fact = view
-        .facts
-        .get(&CapabilityId("STRUCTURE.CONFLUENCE".to_owned()))?;
-    if !actionable(fact.quality)
-        || fact.occurred_at_ns <= first
-        || fact.occurred_at_ns > now
-        || fact.available_at_ns > now
-    {
-        return None;
-    }
+    let fact = zone_fact(view, first, now)?;
     let intraday_only = fact
         .values
         .get("res1_intraday_only")
@@ -5368,10 +5671,12 @@ fn zone_res1(view: &TruthView, first: i64, now: i64, scale: u8) -> Option<ZoneBa
 ///   breakout (one definition + one confirmation, decision h); once the band was touched
 ///   ([`ZoneMemory::touched`]), a close under its low less the buffer its rejection; else
 ///   nothing;
-/// * a broken band not yet retested: the first M5 bar reaching its high + 0.3 ATR, then the
-///   M5 reclaim over its low (`confirm::reclaim`) confirmed on the latest bar;
-/// * a first resistance band that is not the broken one, the close within 0.3 ATR under
-///   its low: watch it.
+/// * a broken band not yet retested, whatever band is watched and whether a fresh M15 bar came
+///   or not (CODEMAP A6 — a breakout of the same decision goes first): the first M5 bar
+///   reaching its high + 0.3 ATR, then the M5 reclaim over its low (`confirm::reclaim`)
+///   confirmed on the latest bar;
+/// * nothing watched: a first resistance band that is not the broken one, the close within
+///   0.3 ATR under its low: watch it.
 #[allow(clippy::too_many_arguments)]
 fn zone_decide(
     zone: &ZoneMemory,
@@ -5384,9 +5689,10 @@ fn zone_decide(
     buffer_bps: u32,
 ) -> Option<ZoneEvent> {
     let approach = i128::from(atr) * ZONE_APPROACH_ATR_PPM / 1_000_000;
-    if let Some(band) = &zone.watch {
-        let (close15, end) =
-            m15.filter(|(_, end)| zone.last_m15_end_ns.is_none_or(|last| *end > last))?;
+    if let Some(band) = &zone.watch
+        && let Some((close15, end)) =
+            m15.filter(|(_, end)| zone.last_m15_end_ns.is_none_or(|last| *end > last))
+    {
         if close15.raw() > band.hi.raw() && rvol_ok {
             return Some(ZoneEvent::Breakout(ZoneBand {
                 at_ns: end,
@@ -5401,8 +5707,9 @@ fn zone_decide(
         {
             return Some(ZoneEvent::Reject(band.clone()));
         }
-        return None;
     }
+    // CODEMAP A6 (§12-D D-8): the broken band's retest is judged whatever band is watched — on
+    // M5, a fresh M15 bar or not.
     if let Some(band) = &zone.broken
         && !zone.retested
         && band_reclaim(
@@ -5414,6 +5721,9 @@ fn zone_decide(
         )
     {
         return Some(ZoneEvent::Retest(band.clone()));
+    }
+    if zone.watch.is_some() {
+        return None;
     }
     let band = res1?;
     if zone
@@ -5470,6 +5780,11 @@ enum ZoneOutcome {
 /// An asked add stands while no add was taken since and the price is over the broken band's
 /// low; the policy then sizes it under §7-1b (stop ≥ average, the size, the stop it brings)
 /// and the variant's add count. A stop proposal replaces the variant's when it is higher.
+///
+/// Every event is recorded on the tape (CODEMAP A5, [`zone_record`]); a breakout
+/// (`SCENARIO_STRENGTHENED`) and a rejection the machine acted on (`SCENARIO_WEAKENED`) are the
+/// lot's next scenario revision — `rev + 1` and its `SCENARIO_REVISION` link
+/// ([`zone_revision_link`]).
 fn zone_step(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -5479,6 +5794,7 @@ fn zone_step(
     inputs: &ZoneInputs<'_>,
     playbook: &mut PlaybookStop,
 ) -> Result<ZoneOutcome, ManageError> {
+    use stock_domain::scenario::ScenarioRevisionKind;
     use stock_strategy::playbook::pm::{
         ZONE_ADD_BREAKOUT_CODE, ZONE_ADD_RETEST_CODE, ZONE_BREAKOUT_CODE, ZONE_REJECT_CODE,
     };
@@ -5491,6 +5807,16 @@ fn zone_step(
         .map(|(bar, _)| bar)
         .collect();
     let m5 = roll_minutes(&m1, 5);
+    // CODEMAP A11: a broken band waits for its retest on M5 rolled from the M1 lane — an empty
+    // lane says so rather than never firing unseen.
+    if lot
+        .memory
+        .zone
+        .as_ref()
+        .is_some_and(|zone| zone.broken.is_some() && !zone.retested)
+    {
+        note_unjudged(lot, "ZONE_RETEST", m1.is_empty(), inputs.now);
+    }
     let res1 = zone_res1(view, inputs.first, inputs.now, scale);
     let mut zone = match &lot.memory.zone {
         Some(zone) => zone.clone(),
@@ -5540,10 +5866,15 @@ fn zone_step(
     }
     let mut raise: Option<(Price, &'static str)> = None;
     let mut outcome = ZoneOutcome::Held;
+    // CODEMAP A5: every event is recorded (a PM link under its `ZONE_*` cause), a raise or not;
+    // a breakout and a rejection the machine acts on are the lot's next scenario revision.
+    let gates = (judge, account);
     match event {
         Some(ZoneEvent::Watch(band)) => {
             next.touched = touches(&band, judged_before);
-            next.watch = Some(band);
+            next.watch = Some(band.clone());
+            let notes = zone_notes(&next, &band, lot.memory.entry_structure_lo)?;
+            zone_record(work, lot, gates, inputs, ZoneMark::Watch, notes)?;
         }
         Some(ZoneEvent::Breakout(band)) => {
             next.touched = false;
@@ -5561,11 +5892,27 @@ fn zone_step(
             next.pending_add = Some(ZONE_ADD_BREAKOUT_CODE.to_owned());
             next.adds_at_pending = adds_taken;
             next.broken = Some(band.clone());
-            next.last = Some(band);
+            next.last = Some(band.clone());
             lot.memory.entry_structure_lo = Some(Price::new(x_new, scale)?);
             if h_new > 0 {
                 raise = Some((Price::new(h_new, scale)?, ZONE_BREAKOUT_CODE));
             }
+            next.revision_link = Some(zone_revision_link(
+                work,
+                lot,
+                &next,
+                ScenarioRevisionKind::Strengthened,
+                &band,
+                inputs,
+            )?);
+            let mut notes = zone_notes(&next, &band, lot.memory.entry_structure_lo)?;
+            if let Some(over) = next.m5_close_over_hi {
+                notes.push(
+                    NumericObservation::new("zone_m5_close_over_hi", i128::from(over), 0)
+                        .map_err(tape_error)?,
+                );
+            }
+            zone_record(work, lot, gates, inputs, ZoneMark::Breakout, notes)?;
             let decision = Decision {
                 cause: Cause::LegsWithdrawnOnZoneBreakout,
                 actor: ActionActor::Auto,
@@ -5581,8 +5928,10 @@ fn zone_step(
         Some(ZoneEvent::Reject(band)) if !started => {
             next.watch = None;
             next.touched = false;
-            next.last = Some(band);
+            next.last = Some(band.clone());
             next.noted = Some(ZONE_REJECT_BEFORE_START.to_owned());
+            let notes = zone_notes(&next, &band, lot.memory.entry_structure_lo)?;
+            zone_record(work, lot, gates, inputs, ZoneMark::RejectNoted, notes)?;
         }
         Some(ZoneEvent::Reject(band)) => {
             next.watch = None;
@@ -5590,7 +5939,8 @@ fn zone_step(
             let strong = band
                 .strength_milli
                 .is_some_and(|strength| strength >= ZONE_TP_MIN_STRENGTH_MILLI);
-            next.last = Some(band);
+            next.rev = next.rev.saturating_add(1);
+            next.last = Some(band.clone());
             if strong {
                 // Kept until its sell goes out (below) — a gate holding it does not drop it.
                 next.take_profit = inputs.close.raw() > lot.state.avg_price().raw();
@@ -5603,12 +5953,58 @@ fn zone_step(
                     })
                     .map(|pivot| (pivot.price, ZONE_REJECT_CODE));
             }
+            next.revision_link = Some(zone_revision_link(
+                work,
+                lot,
+                &next,
+                ScenarioRevisionKind::Weakened,
+                &band,
+                inputs,
+            )?);
+            let mut notes = zone_notes(&next, &band, lot.memory.entry_structure_lo)?;
+            for (label, flag) in [
+                ("zone_strong", strong),
+                ("zone_take_profit", next.take_profit),
+            ] {
+                notes
+                    .push(NumericObservation::new(label, i128::from(flag), 0).map_err(tape_error)?);
+            }
+            if let Some((level, _)) = raise {
+                notes.push(observation("zone_trail", level)?);
+            }
+            // Lead 6e 2026-10-14: a weak rejection's raise at or under the PM variant's own
+            // proposal, or under the stop in force, moves nothing — recorded, so Shadow measures
+            // how often before any tighter rule (정민님 §2-1: no cut without a measurement).
+            if let Some((level, _)) = raise {
+                if let Some((_, variant)) = playbook.proposal
+                    && level.raw() <= variant.raw()
+                {
+                    notes.push(
+                        NumericObservation::new("zone_reject_raise_subsumed", 1, 0)
+                            .map_err(tape_error)?,
+                    );
+                    notes.push(observation("zone_variant_stop", variant)?);
+                }
+                if lot
+                    .state
+                    .stop()
+                    .is_some_and(|stop| level.raw() <= stop.raw())
+                {
+                    notes.push(
+                        NumericObservation::new("zone_reject_raise_under_stop", 1, 0)
+                            .map_err(tape_error)?,
+                    );
+                }
+            }
+            zone_record(work, lot, gates, inputs, ZoneMark::Reject, notes)?;
         }
         Some(ZoneEvent::Retest(band)) => {
             next.retested = true;
             next.pending_add = Some(ZONE_ADD_RETEST_CODE.to_owned());
             next.adds_at_pending = adds_taken;
-            next.last = Some(band);
+            next.last = Some(band.clone());
+            let notes = zone_notes(&next, &band, lot.memory.entry_structure_lo)?;
+            zone_record(work, lot, gates, inputs, ZoneMark::Retest, notes)?;
         }
         None => {}
     }
@@ -5903,8 +6299,25 @@ fn readable_bars(
         .collect()
 }
 
+/// The cause a judgement reading the M1 lane records when the lane holds nothing it could read
+/// (CODEMAP A11): no socket roll-up for a US name outside SB-47, a gap in the tape.
+const UNJUDGED_M1_LANE_EMPTY: &str = "M1_LANE_EMPTY";
+
+/// `judgement` could not be made for want of M1 bars (`empty`) — noted once with the instant —
+/// or could (the note cleared) ([`ManageMemory::unjudged`]).
+fn note_unjudged(lot: &mut ManagedLot, judgement: &str, empty: bool, now: i64) {
+    let key = format!("{judgement}:{UNJUDGED_M1_LANE_EMPTY}");
+    if empty {
+        lot.memory.unjudged.entry(key).or_insert(now);
+    } else {
+        lot.memory.unjudged.remove(&key);
+    }
+}
+
 /// Freezes a PB-BRK lot's breakout bar at the first decision after its fill (lead 46 C2
 /// review 3), while the M1 lane still holds it ([`breakout_bar`]). Once frozen it is kept.
+/// Not held for want of any M1 bar up to the fill, it says so ([`note_unjudged`],
+/// `BREAKOUT_BAR`): no failed-breakout judgement for that lot.
 fn freeze_breakout(lot: &mut ManagedLot, bars: &BarStore, scale: u8, now: i64) {
     let (Some(mark), Some(first)) = (lot.memory.breakout, lot.memory.first_fill_ns) else {
         return;
@@ -5913,16 +6326,21 @@ fn freeze_breakout(lot: &mut ManagedLot, bars: &BarStore, scale: u8, now: i64) {
         return;
     }
     let instrument = lot.instrument();
+    let m1 = readable_bars(bars, instrument, Timeframe::M1, scale, now);
     let found = breakout_bar(
         mark.pivot,
         first,
         &readable_bars(bars, instrument, Timeframe::D1, scale, now),
-        &readable_bars(bars, instrument, Timeframe::M1, scale, now),
+        &m1,
     );
+    let lane_empty = !m1.iter().any(|(_, end)| *end <= first);
     lot.memory.breakout = Some(BreakoutMark {
         bar: Some(found),
         ..mark
     });
+    if found == BreakoutBar::NotHeld {
+        note_unjudged(lot, "BREAKOUT_BAR", lane_empty, now);
+    }
 }
 
 /// The breakout bar of a lot bought at `first` over `pivot` (STR-32 §2 PB-BRK): a completed
@@ -7012,12 +7430,31 @@ fn fallback(
     account: &AccountGates,
     now: i64,
 ) -> Result<(), ManageError> {
-    let cause = Cause::ProtectionDeadline;
+    let facts = lot.memory.breach_facts.clone();
+    fallback_in(
+        work,
+        lot,
+        account,
+        now,
+        (Cause::ProtectionDeadline, judge.context(), facts),
+    )
+}
+
+/// [`fallback`] under `cause`, in `context` (its session, its matching) and naming `facts`: the
+/// regular fallback's own, or an extended session's breach that finds the deadline passed
+/// ([`ext_step`]).
+fn fallback_in(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    account: &AccountGates,
+    now: i64,
+    (cause, context, facts): (Cause, IssueContext, Vec<EventId>),
+) -> Result<(), ManageError> {
     if lot.memory.contradicted {
         hold(work, lot, cause, HoldReason::LotContradiction);
         return Ok(());
     }
-    if !judge.matching_ok {
+    if !context.matching {
         hold(work, lot, cause, HoldReason::SessionClosed);
         return Ok(());
     }
@@ -7030,7 +7467,6 @@ fn fallback(
         hold(work, lot, cause, HoldReason::ExitWorking);
         return Ok(());
     }
-    let context = judge.context();
     if let Some(refusal) = backoff_holds(lot, &context, now) {
         hold_with(work, lot, cause, HoldReason::ReissueBackoff, Some(refusal));
         return Ok(());
@@ -7038,7 +7474,6 @@ fn fallback(
     if ledger_check(work, lot, account, cause) <= 0 {
         return Ok(());
     }
-    let facts = lot.memory.breach_facts.clone();
     let ordering = work.key(PriorityClass::Position, 0, format!("clock:{now}"))?;
     let transition = reduce(
         lot,
@@ -7431,6 +7866,8 @@ fn open_lot(
             }),
         support_playbook: stock_strategy::playbook::support_of(coordinates)
             .map(|(playbook, _)| playbook.code().to_owned()),
+        mom_day_low: None,
+        unjudged: BTreeMap::new(),
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {
@@ -9787,6 +10224,40 @@ fn bar_step(
         rvol_min: package.anticipatory.rvol_min,
         buffer_bps: package.invalidation.map(|policy| policy.buffer_bps),
     };
+    // STR-32 §2 PB-MOM: after its first session the lot is a swing whose hard stop is that
+    // session's structure low — frozen at the first decision after it, while the M1 lane (two
+    // sessions for the momentum rule) still holds the session ([`mom_day_low`]).
+    // CODEMAP A11: the first session's M3 trail without a single M1 bar since the fill (past the
+    // first two minutes), and a day low the lane no longer holds, say so.
+    if actionable(quality)
+        && let Some(spec) = package.ladder
+        && let Some(rule) = spec.playbooks
+        && lot_playbook(lot, &rule) == Some(stock_strategy::playbook::Playbook::Mom)
+        && let Some(first) = lot.memory.first_fill_ns
+    {
+        let tz = stock_data::calendar::market_tz(lot.market());
+        let first_day = stock_data::calendar::local_datetime(first, tz).date_naive();
+        if stock_data::calendar::local_datetime(now, tz).date_naive() > first_day {
+            if lot.memory.mom_day_low.is_none() {
+                lot.memory.mom_day_low =
+                    mom_day_low(lot, input.bars, &rule, now, close.scale(), spec.pivot_bars);
+                let unread = lot.memory.mom_day_low.is_none();
+                note_unjudged(lot, "MOM_DAY_LOW", unread, now);
+            }
+            note_unjudged(lot, "MOM_M3_TRAIL", false, now);
+        } else if now.saturating_sub(first) > 2 * 60_000_000_000 {
+            let since = readable_bars(
+                input.bars,
+                lot.instrument(),
+                Timeframe::M1,
+                close.scale(),
+                now,
+            )
+            .iter()
+            .any(|(bar, _)| bar.ts_ns() >= first);
+            note_unjudged(lot, "MOM_M3_TRAIL", !since, now);
+        }
+    }
     let ladder = match &package.ladder {
         Some(spec) if actionable(quality) => Some(ladder_facts(
             lot,
@@ -9809,6 +10280,14 @@ fn bar_step(
         && let Some(playbook) = facts.playbook.as_mut()
         && let (Some(first), Some(buffer_bps)) = (lot.memory.first_fill_ns, add_context.buffer_bps)
     {
+        // CODEMAP A5: the band the zone machine reads joins the decision's read set — every link
+        // of this decision names it, and the replay fingerprint binds it.
+        if let Some(fact) = zone_fact(view, first, now) {
+            let id = fact_event_id(fact).map_err(tape_error)?;
+            if !read.contains(&id) {
+                read.push(id);
+            }
+        }
         let inputs = ZoneInputs {
             pivot_bars: spec.pivot_bars,
             close,
@@ -10216,15 +10695,12 @@ fn bar_step(
 
 // ── marks ────────────────────────────────────────────────────────────────────
 
-/// ③ on one price for one lot, or its deadline fallback.
-/// The order session of an extended observation's kind; `None` for NXT's.
-fn ext_session_of(kind: &str) -> Option<OrderSession> {
-    match kind {
-        super::extended_tape::KRX_AFTER => Some(OrderSession::KrxAfterMarket),
-        super::extended_tape::US_PRE => Some(OrderSession::UsPre),
-        super::extended_tape::US_AFTER => Some(OrderSession::UsAfter),
-        _ => None,
-    }
+/// The order session of an extended observation's kind (`extended_tape`'s names are the
+/// sessions' codes); `None` for a kind no extended session spells.
+pub(crate) fn ext_session_of(kind: &str) -> Option<OrderSession> {
+    OrderSession::ALL
+        .into_iter()
+        .find(|session| !session.is_regular() && session.code() == kind)
 }
 
 /// One lot's extended session (정민님 결정 ⑦, [`Manage::on_extended`]).
@@ -10239,12 +10715,12 @@ fn ext_session_of(kind: &str) -> Option<OrderSession> {
 /// venue takes no extended order ([`AccountGates::extended_orders`], KIS
 /// 모의투자) — the breach is held
 /// `EXT_SESSION_ORDER_UNSUPPORTED` and arms the protection deadline, which
-/// the next window or the next regular session answers. A breach in one of
-/// NXT's sessions holds `NXT_NOT_SUPPORTED`; a lot with no entry ATR holds
-/// `EXT_ATR_UNKNOWN`; a session that printed nothing — NXT's always, its
-/// minutes are not collected — decides nothing and records nothing. The regular stop is not
-/// moved and never read against an extended price: the extended rule is its
-/// own, with its own buffer.
+/// the next window or the next regular session answers. NXT's pre- and after-market are
+/// sessions like the others (D7 2026-10-14: the Shadow venue sells on NXT's own minutes, KIS
+/// 모의투자 takes no NXT order); a lot with no entry ATR holds `EXT_ATR_UNKNOWN`; a session
+/// that printed nothing (NXT before its minutes are collected: `NXT_NOT_COLLECTED`) decides
+/// nothing and records nothing. The regular stop is not moved and never read against an
+/// extended price: the extended rule is its own, with its own buffer.
 fn ext_step(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -10329,8 +10805,7 @@ fn ext_step(
             cause,
             HoldReason::NxtNotSupported,
             Some(format!(
-                "{} {}: low {} under the extended threshold — the paper venue and the minute \
-                 tape are KRX only",
+                "{} {}: low {} under the extended threshold — no order session of that kind",
                 observation.session_kind,
                 observation.session_date,
                 low.raw()
@@ -10368,23 +10843,46 @@ fn ext_step(
             .is_some_and(|window| window.session == session && window.contains(now));
     // D-7: the extended session's matching is its broker window.
     context.matching = window_open;
-    let held = if !account.extended_orders {
-        Some((
-            HoldReason::ExtSessionOrderUnsupported,
-            Some(format!(
-                "{evidence}; the account's venue takes no {} order (KIS 모의투자: \
-                 시간외매매 불가) — the next regular session answers",
-                session.code()
-            )),
+    let closed = if !account.extended_orders {
+        Some(format!(
+            "{evidence}; the account's venue takes no {} order (KIS 모의투자: \
+             시간외매매 불가) — the next regular session answers",
+            session.code()
         ))
     } else if !window_open {
-        Some((
-            HoldReason::ExtSessionOrderUnsupported,
-            Some(format!(
-                "{evidence}; no broker window for {} now",
-                session.code()
-            )),
+        Some(format!(
+            "{evidence}; no broker window for {} now",
+            session.code()
         ))
+    } else {
+        None
+    };
+    // A deadline an earlier breach armed (no window then, a gate) that has passed: never through
+    // `feed_price` — its clock would fire the deadline's sell and drop it, leaving the lot EXITING
+    // with nothing sent (Mac n23). This session's window open, the deadline's sell goes out here
+    // under this breach, in this session ([`fallback_in`]); closed, it waits for the next window
+    // or the regular open.
+    if deadline_passed(lot, now) {
+        if let Some(detail) = closed {
+            hold_with(
+                work,
+                lot,
+                cause,
+                HoldReason::ExtSessionOrderUnsupported,
+                Some(detail),
+            );
+            return Ok(());
+        }
+        let mut facts = lot.memory.breach_facts.clone();
+        for fact in read {
+            if !facts.contains(&fact) {
+                facts.push(fact);
+            }
+        }
+        return fallback_in(work, lot, account, now, (cause, context, facts));
+    }
+    let held = if let Some(detail) = closed {
+        Some((HoldReason::ExtSessionOrderUnsupported, Some(detail)))
     } else if work.sell_working(lot) {
         cancel_first(work, lot)?;
         Some((HoldReason::ExitWorking, None))
@@ -10461,6 +10959,7 @@ fn ext_step(
     absorb(work, lot, &decision, &transition)
 }
 
+/// ③ on one price for one lot, or its deadline fallback.
 fn mark_step(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -11960,7 +12459,8 @@ struct PyramidBar<'a> {
     /// price, not the new average.
     structural: bool,
     /// A playbook lot's add trigger (STR-32 WP6), stated on the add's link as
-    /// `pm_add_<code>` = 1; `None` for a §7-1b or ⑥.5 add.
+    /// `pm_add_<trigger>` = 1 — the code lower-cased, its `PM_ADD_` once (`pm_add_zone_breakout`,
+    /// CODEMAP A5); `None` for a §7-1b or ⑥.5 add.
     trigger: Option<&'static str>,
 }
 
@@ -12091,8 +12591,17 @@ fn pyramid_step(
     ];
     if let Some(code) = add.trigger {
         evidence.push(
-            NumericObservation::new(format!("pm_add_{}", code.to_ascii_lowercase()), 1, 0)
-                .map_err(tape_error)?,
+            NumericObservation::new(
+                format!(
+                    "pm_add_{}",
+                    code.strip_prefix("PM_ADD_")
+                        .unwrap_or(code)
+                        .to_ascii_lowercase()
+                ),
+                1,
+                0,
+            )
+            .map_err(tape_error)?,
         );
     }
     match judge.instrument.book {
@@ -13810,7 +14319,8 @@ mod tests {
                 Cause::ZoneRejectTakeProfit,
                 Cause::AfterHoursBreach,
             ])
-            .chain(stock_strategy::playbook::pm::Invalidation::ALL.map(Cause::PlaybookInvalid));
+            .chain(stock_strategy::playbook::pm::Invalidation::ALL.map(Cause::PlaybookInvalid))
+            .chain(ZoneMark::ALL.map(Cause::Zone));
         for cause in causes {
             assert_eq!(Cause::from_code(cause.code()).expect("parse"), cause);
             let json = serde_json::to_string(&cause).expect("json");
@@ -13979,6 +14489,104 @@ mod tests {
             ),
             None,
             "the broken band under its id is not watched again"
+        );
+
+        // CODEMAP A6: watching the next band (11,000–11,100), the broken band's retest is still
+        // judged — with no fresh M15 bar; on a fresh bar closing over the watched band with the
+        // RVOL, its breakout goes first.
+        let next_band = ZoneBand {
+            lo: p(11_000),
+            hi: p(11_100),
+            id: Some("D1:zone:r2".to_owned()),
+            strength_milli: None,
+            at_ns: 0,
+        };
+        let watching_next = ZoneMemory {
+            watch: Some(next_band.clone()),
+            last_m15_end_ns: Some(25 * minute),
+            ..broken.clone()
+        };
+        assert_eq!(
+            zone_decide(
+                &watching_next,
+                None,
+                p(10_720),
+                None,
+                &pullback,
+                200,
+                true,
+                50
+            ),
+            Some(ZoneEvent::Retest(ZoneBand {
+                at_ns: 25 * minute,
+                ..band.clone()
+            })),
+            "the retest is not hidden behind the next band's watch"
+        );
+        assert_eq!(
+            zone_decide(
+                &watching_next,
+                None,
+                p(11_120),
+                Some((p(11_120), 40 * minute)),
+                &pullback,
+                200,
+                true,
+                50
+            ),
+            Some(ZoneEvent::Breakout(ZoneBand {
+                at_ns: 40 * minute,
+                ..next_band.clone()
+            }))
+        );
+        for mark in ZoneMark::ALL {
+            assert_eq!(ZoneMark::from_code(mark.code()), Some(mark));
+            assert_eq!(
+                mark.label().strip_prefix("zone_event_").map(str::is_empty),
+                Some(false)
+            );
+        }
+    }
+
+    /// STR-32 §2 PB-MOM (CODEMAP A10): the first session's structure low — M1 bars since the fill
+    /// rolled into M3 (lows 1,010 · 1,005 · 1,000 · 1,004 · 1,008; two bars a side confirm a pivot)
+    /// — is the latest confirmed M3 swing low, 1,000; a session still rising (no low confirmed)
+    /// gives its lowest M3 low; a bucket short of three minutes is no bar.
+    #[test]
+    fn pb_moms_session_structure_low_is_its_latest_confirmed_m3_swing_low() {
+        let p = |raw: i64| Price::new(raw, 0).expect("price");
+        let minute = 60_000_000_000_i64;
+        let session = |lows: &[i64]| -> Vec<Bar> {
+            lows.iter()
+                .enumerate()
+                .flat_map(|(j, &low)| {
+                    (0..3).map(move |k| {
+                        Bar::new(
+                            (3_000 + 3 * j as i64 + k) * minute,
+                            p(low + 5),
+                            p(low + 10),
+                            p(low),
+                            p(low + 5),
+                            100,
+                        )
+                        .expect("bar")
+                    })
+                })
+                .collect()
+        };
+        assert_eq!(
+            session_structure_low(&session(&[1_010, 1_005, 1_000, 1_004, 1_008]), 2),
+            Some(p(1_000))
+        );
+        assert_eq!(
+            session_structure_low(&session(&[1_000, 1_002, 1_004, 1_006, 1_008]), 2),
+            Some(p(1_000)),
+            "no low confirmed: the session's lowest"
+        );
+        assert_eq!(
+            session_structure_low(&session(&[1_010])[..2], 2),
+            None,
+            "a partial bucket is no bar"
         );
     }
 

@@ -940,7 +940,7 @@ pub struct ScoreContext {
     /// session), when it read one — stamped on the link, so a reading's missing today shows.
     pub news_window: Option<(NaiveDate, NaiveDate)>,
     /// The benchmark `rs_3m_vs_market_pp` is measured against (the runner's per market),
-    /// stamped on the link — KOSDAQ names are read against KR's one benchmark until SB-56.
+    /// stamped on the link — KR the instrument's board index (SB-56, `runner.rs` `rs_index`).
     pub rs_benchmark: Option<String>,
     /// The sector index context's link rows (`derive_sector.rs`, recorded only): what the two
     /// sector rows read (`sector_rows_basis_index` / `_members`), the index and its regime —
@@ -1626,6 +1626,10 @@ struct SetupDraft {
     /// package's `hard_stop_cushion_atr` (ppm) the scenario's ATR is read
     /// back from ([`size_profile_ladder`]); `None` = no profile.
     profile: Option<(LadderProfile, u32)>,
+    /// The package's `hard_stop_cushion_atr` (ppm), when it states one: the
+    /// scenario's ATR read back from its cushion (`(X − H) ÷ cushion`, the
+    /// scan's [`chase_anchor`]).
+    cushion_ppm: Option<u32>,
     /// The row of the pair in this package, measured under the package's own
     /// stop-width cap and PM axis; `None` = `priority_row_missing`.
     row: Option<PriorityRow>,
@@ -1732,6 +1736,14 @@ fn setup_draft(
             let cushion = params.invalidation_model()?.hard_stop_cushion_atr_ppm();
             Some((profile, cushion))
         }),
+        cushion_ppm: position_policy_params(ir)
+            .ok()
+            .and_then(|params| {
+                params
+                    .invalidation_model()
+                    .map(|v3| v3.hard_stop_cushion_atr_ppm())
+            })
+            .filter(|cushion| *cushion > 0),
         row,
     }))
 }
@@ -3074,7 +3086,7 @@ fn size(
 /// STR-32 §0-3 5 (정민님 2026-10-13 05:3x): a card scored under the entry
 /// threshold 0.35 does not enter. The row says so with the score — the
 /// "진입했다면" measurement reads it as a policy refusal — and is the only
-/// filter the score is (a coverage-low card is B and enters). A policy row
+/// filter the score is (coverage under 0.5 is recorded only, rule .8). A policy row
 /// has no link, so the card's own evidence — what the capital link of an
 /// entered card states (`card_record`: `score_f_<id>`, `score_missing_<id>__<CAUSE>`,
 /// the regime, the coverage) — follows the condition as `evidence name=value`
@@ -3166,8 +3178,9 @@ fn size_tiered(
     // A setup pair's limit is its rule's (module doc, "Setup entries"); a rule's that
     // declares its archetype (PB-MOM); every other draft's, its Family's chase archetype.
     let rule = entry.limit_rule(facts.family);
+    let anchor = chase_anchor(entry, stop);
     let limit = match chase_limit(
-        coordinates.entry(),
+        anchor,
         rule.cap_bp(),
         input.account.account.market(),
         facts.upper_limit(),
@@ -4413,6 +4426,34 @@ fn size_tranche_one(
             ),
         ),
     }
+}
+
+/// The price a draft's chase cap applies to (lead 6e D8 2026-10-14 [U]): `E`, a PB-BRK-PB draft's
+/// its touch line `E + ⌊ATR / 2⌋` — the band over `E` the rule fires from on the pullback
+/// (`stock_data::structure::playbook_entry` `chase_gate`, the same anchor), the scenario's ATR
+/// read back from its cushion as the scan does (`(X − H) × 10⁶ ÷ hard_stop_cushion_atr`). A draft
+/// whose X or cushion is not stated keeps `E`.
+fn chase_anchor(entry: &Prepared<'_>, stop: Price) -> Price {
+    let coordinates = entry.draft.scenario.coordinates();
+    let e = coordinates.entry();
+    if entry.playbook != Some(Playbook::BrkPb) {
+        return e;
+    }
+    let (Some(x), Some(cushion_ppm)) = (
+        coordinates.structure_floor(),
+        entry.setup.as_ref().and_then(|setup| setup.cushion_ppm),
+    ) else {
+        return e;
+    };
+    let cushion = i128::from(x.raw()) - i128::from(stop.raw());
+    if cushion <= 0 || x.scale() != e.scale() || stop.scale() != e.scale() {
+        return e;
+    }
+    let atr = cushion * PPM / i128::from(cushion_ppm);
+    i64::try_from(i128::from(e.raw()) + atr / 2)
+        .ok()
+        .and_then(|raw| Price::new(raw, e.scale()).ok())
+        .unwrap_or(e)
 }
 
 /// `tick_floor(entry × (10_000 + cap) / 10_000)` on the market's grid — `E`

@@ -227,15 +227,25 @@ pub enum OrderSession {
     /// The US after-market from 16:00 ET, as far as the broker takes orders.
     #[serde(rename = "US_AFTER")]
     UsAfter,
+    /// NXT's pre-market, 08:00–08:50 KST (정민님 결정 ⑦ 2026-10-14 "NXT 프리·애프터도"). KIS sends
+    /// it with `EXCG_ID_DVSN_CD = NXT`; KIS 모의투자 takes no NXT order ("모의투자는 대체거래소
+    /// 거래를 지원하지 않으며", KIS notice 2025-02-25).
+    #[serde(rename = "NXT_PRE")]
+    NxtPre,
+    /// NXT's after-market, 15:40–20:00 KST (as [`OrderSession::NxtPre`]).
+    #[serde(rename = "NXT_AFTER")]
+    NxtAfter,
 }
 
 impl OrderSession {
     /// Every variant, in declaration order.
-    pub const ALL: [OrderSession; 4] = [
+    pub const ALL: [OrderSession; 6] = [
         OrderSession::Regular,
         OrderSession::KrxAfterMarket,
         OrderSession::UsPre,
         OrderSession::UsAfter,
+        OrderSession::NxtPre,
+        OrderSession::NxtAfter,
     ];
 
     /// Stable contract string.
@@ -245,7 +255,15 @@ impl OrderSession {
             OrderSession::KrxAfterMarket => "KRX_AFTER_MARKET",
             OrderSession::UsPre => "US_PRE",
             OrderSession::UsAfter => "US_AFTER",
+            OrderSession::NxtPre => "NXT_PRE",
+            OrderSession::NxtAfter => "NXT_AFTER",
         }
+    }
+
+    /// An NXT session ([`OrderSession::NxtPre`], [`OrderSession::NxtAfter`]): executed on NXT's
+    /// prints, not KRX's.
+    pub const fn is_nxt(&self) -> bool {
+        matches!(self, OrderSession::NxtPre | OrderSession::NxtAfter)
     }
 
     /// The regular session.

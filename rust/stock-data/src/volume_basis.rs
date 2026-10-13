@@ -122,6 +122,9 @@ use crate::calendar::session::{
 pub const KIS_WS_SOURCE_ID: &str = "kis-ws";
 /// `source_id` of the collector's REST minute tape (`stock_stream::tape`, `bars_rest`).
 pub const KIS_REST_SOURCE_ID: &str = "kis-rest";
+/// `source_id` of the REST minute tape's NXT minutes (KIS division `NX`, `stock_stream::tape`,
+/// `bars_nxt`).
+pub const KIS_REST_NX_SOURCE_ID: &str = "kis-rest-nx";
 /// `source_id` of the KIS US minute history (`stockbot_io` `kis_minute.py`, `bars`/`bars_ext`).
 pub const KIS_US_MINUTE_HISTORY_SOURCE_ID: &str = "kis_overseas_minute";
 /// `source_id` of the KIS KR minute history (`kis_minute.py`).
@@ -143,6 +146,8 @@ pub enum VolumeBasis {
     KrxOnly,
     /// KRX's and Nextrade's prints together (the KIS integrated division `UN`).
     KrxAndNxt,
+    /// Nextrade's (NXT) prints only — the KIS division `NX`; KRX's prints are not in it.
+    NxtOnly,
 }
 
 impl VolumeBasis {
@@ -153,6 +158,7 @@ impl VolumeBasis {
             VolumeBasis::Consolidated => "CONSOLIDATED",
             VolumeBasis::KrxOnly => "KRX_ONLY",
             VolumeBasis::KrxAndNxt => "KRX_AND_NXT",
+            VolumeBasis::NxtOnly => "NXT_ONLY",
         }
     }
 }
@@ -171,7 +177,7 @@ pub struct SourceVolumeBasis {
 }
 
 /// Every stated basis (module doc). A pair not listed has none.
-pub const VOLUME_BASES: [SourceVolumeBasis; 8] = [
+pub const VOLUME_BASES: [SourceVolumeBasis; 9] = [
     SourceVolumeBasis {
         market: MarketId::Us,
         source_id: KIS_WS_SOURCE_ID,
@@ -210,6 +216,13 @@ pub const VOLUME_BASES: [SourceVolumeBasis; 8] = [
     },
     SourceVolumeBasis {
         market: MarketId::Kr,
+        source_id: KIS_REST_NX_SOURCE_ID,
+        basis: VolumeBasis::NxtOnly,
+        evidence: "2026-09-28 (live view): UN volume = J + NX minute by minute, so NX is the NXT \
+                   prints alone; bars_nxt keeps them apart from every KRX bar (de 2026-10-14)",
+    },
+    SourceVolumeBasis {
+        market: MarketId::Kr,
         source_id: KIS_KR_MINUTE_HISTORY_SOURCE_ID,
         basis: VolumeBasis::KrxOnly,
         evidence: "2026-10-05 (lead): division J; no pre-market minute (2026-10-02: first row \
@@ -235,12 +248,13 @@ pub fn volume_basis(market: MarketId, source_id: &str) -> Option<VolumeBasis> {
 /// The volume basis of a KIS KR minute fetched from market division
 /// `division` (`FID_COND_MRKT_DIV_CODE`, as the live view picks it:
 /// `stock_stream::live::session::kr_division`): `J` = KRX only, `UN` = KRX and
-/// NXT (measured 2026-09-28: `UN` volume = `J` + `NX` minute by minute);
-/// another division has no stated basis.
+/// NXT, `NX` = NXT only (measured 2026-09-28: `UN` volume = `J` + `NX` minute by
+/// minute); another division has no stated basis.
 pub fn kis_kr_division_basis(division: &str) -> Option<VolumeBasis> {
     match division {
         "J" => Some(VolumeBasis::KrxOnly),
         "UN" => Some(VolumeBasis::KrxAndNxt),
+        "NX" => Some(VolumeBasis::NxtOnly),
         _ => None,
     }
 }
@@ -1364,7 +1378,13 @@ mod tests {
         assert_eq!(volume_basis(MarketId::Us, "finra_cnms"), None);
         assert_eq!(kis_kr_division_basis("J"), Some(VolumeBasis::KrxOnly));
         assert_eq!(kis_kr_division_basis("UN"), Some(VolumeBasis::KrxAndNxt));
-        assert_eq!(kis_kr_division_basis("NX"), None);
+        assert_eq!(kis_kr_division_basis("NX"), Some(VolumeBasis::NxtOnly));
+        assert_eq!(
+            volume_basis(MarketId::Kr, KIS_REST_NX_SOURCE_ID),
+            Some(VolumeBasis::NxtOnly)
+        );
+        assert_eq!(kis_kr_division_basis("ZZ"), None);
+        assert_eq!(VolumeBasis::NxtOnly.code(), "NXT_ONLY");
         assert_eq!(VolumeBasis::KrxOnly.code(), "KRX_ONLY");
         assert_eq!(VolumeBasis::KrxAndNxt.code(), "KRX_AND_NXT");
     }

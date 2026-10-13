@@ -27,9 +27,10 @@ use serde_json::Value;
 use stock_data::bar::Bar;
 use stock_data::calendar::TradingDaySet;
 use stock_data::quant::limit_reaper::decide_support_lost;
+use stock_data::regime::Board;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
-use stock_host::composition::forecast_inputs::{regime_of, sector_strength};
+use stock_host::composition::forecast_inputs::{regime_of, regime_of_on, sector_strength};
 use stock_strategy::candidate_grade::SectorReading;
 
 const PARITY: &str = include_str!("fixtures/forecast_inputs/parity.json");
@@ -143,6 +144,22 @@ fn the_manage_regime_matches_the_legacy_kospi_feed() {
                 if let Some(effective) = python["effective"].as_str() {
                     seen.insert(effective.to_owned());
                 }
+                // A board index other than the KOSPI benchmark (SB-56, module doc "Boards"):
+                // the same window, trend and realized volatility; only the volatility label's
+                // rule differs (no absolute cuts).
+                assert_eq!(
+                    regime_of_on(&bars, today, &calendar, Board::Kospi),
+                    Some(reading),
+                    "{name}"
+                );
+                let board = regime_of_on(&bars, today, &calendar, Board::Kosdaq)
+                    .expect("the same window reads");
+                assert_eq!(board.trend, reading.trend, "{name}");
+                assert_eq!(
+                    board.realized_vol_annual_pct.map(f64::to_bits),
+                    reading.realized_vol_annual_pct.map(f64::to_bits),
+                    "{name}"
+                );
             }
         }
     }

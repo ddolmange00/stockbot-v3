@@ -171,6 +171,8 @@ pub fn pending_book_targets(
             us_venue,
             ws_held: false,
             book_due: true,
+            held_due: false,
+            imminent: true,
         });
     }
     targets

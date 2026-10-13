@@ -350,6 +350,9 @@ struct BarSpec {
     activity: Option<Activity>,
     quality: Quality,
     instrument: &'static str,
+    /// The view's `STRUCTURE.CONFLUENCE` fact (the zone machine's first resistance), published
+    /// at the bar's end; `None` = the view carries none.
+    zone: Option<ZoneFact>,
 }
 
 impl BarSpec {
@@ -363,8 +366,20 @@ impl BarSpec {
             activity: None,
             quality: Quality::Healthy,
             instrument: INSTRUMENT,
+            zone: None,
         }
     }
+}
+
+/// The first resistance band af's level engine states on `STRUCTURE.CONFLUENCE` (`res1_lo`,
+/// `res1_hi`, `res1_id`, `res1_strength` at scale 3 when stated) — what
+/// `composition::manage` `zone_res1` reads.
+#[derive(Clone, Copy)]
+struct ZoneFact {
+    lo: i64,
+    hi: i64,
+    id: &'static str,
+    strength_milli: Option<i64>,
 }
 
 /// The market a harness trades in: its prices' scale and the local clock its
@@ -538,6 +553,17 @@ impl Harness {
     /// (`composition::plan` spells the ids the same way), and the lot
     /// `open_entry` opens from them, a second after day 0's open.
     fn try_open(&mut self, package: &VerifiedPackage, open: Open<'_>) -> Result<Lot, ManageError> {
+        self.try_open_planned(package, open, None)
+    }
+
+    /// [`Harness::try_open`] with the plan a starter or a setup ladder carries beyond the entry
+    /// (`EntryOpening::starter`): its frozen 1R and its planned rungs.
+    fn try_open_planned(
+        &mut self,
+        package: &VerifiedPackage,
+        open: Open<'_>,
+        starter: Option<&stock_host::composition::manage::StarterPlan>,
+    ) -> Result<Lot, ManageError> {
         let at = self.open_at(0, 1);
         let candidate = CandidateId::new(open.instrument, S04, "1.0.0", open.tag, Horizon::Days, 1)
             .expect("candidate");
@@ -695,7 +721,7 @@ impl Harness {
                 plan: &plan,
                 draft: &draft,
                 atr: open.atr.map(price),
-                starter: None,
+                starter,
             },
             &self.calendar,
             &mut self.seq,
@@ -1035,6 +1061,33 @@ impl Harness {
                 )),
             );
         }
+        if let Some(zone) = spec.zone {
+            let confluence = CapabilityId("STRUCTURE.CONFLUENCE".to_owned());
+            capabilities.insert(
+                confluence.clone(),
+                runtime_capability(&confluence, Quality::Healthy, end),
+            );
+            let mut levels = BTreeMap::from([
+                ("res1_lo".to_owned(), self.px(zone.lo)),
+                ("res1_hi".to_owned(), self.px(zone.hi)),
+            ]);
+            if let Some(strength) = zone.strength_milli {
+                levels.insert(
+                    "res1_strength".to_owned(),
+                    Fixed::new(strength, 3).expect("strength"),
+                );
+            }
+            let mut band = on_venue(fact(
+                "LEVEL_MAP",
+                "kr-confluence",
+                spec.instrument,
+                (end, decision),
+                levels,
+                Quality::Healthy,
+            ));
+            band.codes.insert("res1_id".to_owned(), zone.id.to_owned());
+            facts.insert(confluence, band);
+        }
         self.delivery += 1;
         let view = TruthView {
             market: self.venue.market,
@@ -1129,8 +1182,13 @@ impl Harness {
             ext_generation: Some(1),
             ext_cause: cause,
         };
+        // The observation's own session's window (KRX's and NXT's after-markets overlap from
+        // 16:00), as the runner hands it (D7).
         let window = if window {
-            extended_hours::window_at(&self.calendar, at)
+            stock_execution::OrderSession::ALL
+                .into_iter()
+                .find(|session| !session.is_regular() && session.code() == kind)
+                .and_then(|session| extended_hours::window(&self.calendar, session, date))
         } else {
             None
         };
@@ -2272,10 +2330,11 @@ fn an_after_hours_breach_sells_in_the_after_market() {
 /// `EXT_SESSION_ORDER_UNSUPPORTED` and arms the protection deadline (the next
 /// window or the regular open answers it). An NXT session whose minutes are
 /// not collected printed nothing: it decides and records nothing (every
-/// held lot, every morning before 09:00); a breach printed in one is held
-/// `NXT_NOT_SUPPORTED` and decides nothing else.
+/// held lot, every morning before 09:00). NXT's after-market is a session of
+/// its own (정민님 2026-10-14 D7): a breach printed there, its window open,
+/// sells there — `NXT_AFTER`, not the KRX after-market open beside it.
 #[test]
-fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_waits() {
+fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_sells_in_its_own_session() {
     let (mut h, lot) = parity();
     let at = h.at(0, "16:30:00");
     let unprinted = h.extended_as(NXT_AFTER, Some(NXT_NOT_COLLECTED), at, 0, true);
@@ -2284,19 +2343,8 @@ fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_waits() {
         "nothing printed, nothing recorded: {:?}",
         unprinted.outputs
     );
-    let nxt = h.extended_as(NXT_AFTER, None, at + NS, 1_390, true);
-    assert!(plans(&nxt).is_empty());
-    assert_eq!(
-        held(&nxt),
-        vec![(
-            lot.position_id.clone(),
-            Cause::AfterHoursBreach,
-            HoldReason::NxtNotSupported
-        )]
-    );
-    assert_eq!(h.state(&lot).protection_due_ns(), None);
 
-    let closed = h.extended(at + 60 * NS, 1_390, false);
+    let closed = h.extended(at + NS, 1_390, false);
     assert!(plans(&closed).is_empty());
     assert_eq!(
         held(&closed),
@@ -2310,6 +2358,12 @@ fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_waits() {
         h.state(&lot).protection_due_ns().is_some(),
         "the breach armed it"
     );
+
+    let nxt = h.extended_as(NXT_AFTER, None, at + 60 * NS, 1_390, true);
+    let (cause, plan) = only_plan(&nxt);
+    assert_eq!(cause, Cause::AfterHoursBreach);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert_eq!(plan.session, stock_execution::OrderSession::NxtAfter);
 }
 
 /// ⑦ on a KIS paper account (lead 6e 2026-10-14): KIS 모의투자 takes no
@@ -7649,4 +7703,574 @@ fn a_drain_cancels_working_paper_entries_and_keeps_protective_exits() {
         h.drain(h.at(0, "10:00:03")).outputs.is_empty(),
         "nothing asked twice"
     );
+}
+
+// ── SB-74 B: a held playbook lot's zone machine (TRADING-PIPELINE §12-1) ────
+
+/// `S04_SWING_BREAKOUT@1.6.1`, a STR-32 playbook version (`SETUP_SCENARIO_FACTORY_V2`): its
+/// lots are managed by their playbook's PM variant, the zone machine on top.
+static PLAYBOOK: LazyLock<VerifiedPackage> = LazyLock::new(|| {
+    verified(&lf(include_str!(
+        "../../../strategies/packages/S04_SWING_BREAKOUT/1.6.1/strategy.toml"
+    )))
+});
+
+/// The A2 box breakout on T2, a pair of 1.6.1's `D1_SETUPS_BREAKOUT_V2`: its lot is PB-BRK's,
+/// managed by PM-BRK (break-even at 1 R, the M15 swing trail, D1 EMA10 from 3 R).
+const BRK_SCOPE: &str = "D1_SETUP_A2_BOX_BREAKOUT_T2";
+
+/// A weak band's strength (scale 3): 2.0, under `ZONE_TP_MIN_STRENGTH_MILLI` (4.159).
+const WEAK_ZONE_MILLI: i64 = 2_000;
+/// A strong band's strength (scale 3): 5.0.
+const STRONG_ZONE_MILLI: i64 = 5_000;
+
+/// The first resistance 1,560–1,580 at `strength_milli`: watched from a close of 1,554 (D1 ATR
+/// 20, the approach 0.3 ATR = 6), touched by a price or an M15 high of 1,560, rejected — once
+/// touched — by an M15 close under 1,560 × (1 − 50 bp) = 1,552.2, broken by one over 1,580 with
+/// the session RVOL.
+const fn resistance(strength_milli: Option<i64>) -> ZoneFact {
+    ZoneFact {
+        lo: 1_560,
+        hi: 1_580,
+        id: "D1:zone:r1",
+        strength_milli,
+    }
+}
+
+/// Bar `index` of day 0 whose view carries `zone`.
+fn zone_bar(index: i64, ohlc: [i64; 4], zone: ZoneFact) -> BarSpec {
+    BarSpec {
+        zone: Some(zone),
+        ..BarSpec::at(0, index, ohlc)
+    }
+}
+
+/// A filled 1.6.1 PB-BRK lot — 100 at 1,500, `H` 1,400 (R = 100), `X` 1,450 (the cushion
+/// `X − H` = 50), entry ATR 30 — with `legs` (`(price, shares)`) planned under its entry as a
+/// setup ladder's (none: a single leg). Its store reads the history calendar's daily bars:
+/// sixteen flat days before day 0 (D1 ATR 20, EMA10 1,500), none closing over the 1,500 pivot,
+/// so no breakout bar is held and neither the failed breakout nor B2 judges the lot.
+fn zone_lot(legs: &[(i64, i64)]) -> (Harness, Lot) {
+    use stock_host::composition::manage::{LadderOrigin, PlannedRung, StarterPlan};
+    let mut h = Harness::new(&PLAYBOOK);
+    // The plan's 1R: the entry's 100 × (1,500 − 1,400) and each leg's shares down to `H`.
+    let mut risk: i64 = 100 * (1_500 - 1_400);
+    for (at, qty) in legs {
+        risk += qty * (at - 1_400);
+    }
+    let rungs: Vec<PlannedRung> = legs
+        .iter()
+        .enumerate()
+        .map(|(index, &(at, qty))| PlannedRung {
+            id: format!("leg{}", index + 2),
+            kind: stock_position::RungKind::Ladder,
+            price: price(at),
+            qty: shares(qty),
+        })
+        .collect();
+    let plan = StarterPlan {
+        budget_1r: Money::new(risk, 0).expect("1R"),
+        rungs,
+        origin: LadderOrigin::Setup,
+    };
+    let open = Open {
+        structure_lo: Some(1_450),
+        ..Open::parity(BRK_SCOPE)
+    };
+    let lot = h
+        .try_open_planned(&PLAYBOOK, open, (!legs.is_empty()).then_some(&plan))
+        .expect("open_entry");
+    h.fill_entry(&lot);
+    h.bars = BarStore::from_capabilities(&capability::builtin())
+        .with_capacity(Timeframe::M15, 512)
+        .expect("M15 capacity")
+        .with_calendar(std::sync::Arc::new(history_calendar()))
+        .expect("calendar");
+    ladder_days(&mut h, 16, &[]);
+    (h, lot)
+}
+
+/// The zone machine's record of `lot` as the sidecar keeps it — with `touched`, `take_profit`
+/// and `noted`, which `ZoneView` does not show; each is absent while unset.
+fn zone_record(h: &Harness, lot: &Lot) -> serde_json::Value {
+    h.lot(lot).sidecar().expect("sidecar")["zone"].clone()
+}
+
+/// The number `label` of `link`'s item.
+fn link_number(link: &TapeLink, label: &str) -> Option<i128> {
+    link.item
+        .numeric()
+        .iter()
+        .find(|number| number.label() == label)
+        .map(|number| number.raw())
+}
+
+/// `(rule, stop)` of each PM decision of `batch` that moved the stop — the zone machine's own
+/// record links carry no `stop`, an add's neither.
+fn raises(batch: &ManageBatch) -> Vec<(&str, i128)> {
+    batch
+        .links
+        .iter()
+        .filter(|link| link.item.kind() == StepKind::EntryPmIntent)
+        .filter_map(|link| {
+            let stop = link_number(link, "stop")?;
+            Some((link.item.id().rsplit(':').nth(1)?, stop))
+        })
+        .collect()
+}
+
+/// The one PM decision of `batch` that moved the stop.
+fn raise_link(batch: &ManageBatch) -> &TapeLink {
+    let found: Vec<&TapeLink> = batch
+        .links
+        .iter()
+        .filter(|link| {
+            link.item.kind() == StepKind::EntryPmIntent && link_number(link, "stop").is_some()
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "one raise: {:?}", raises(batch));
+    found[0]
+}
+
+/// Lead 6e D1 (정민님 "저항선 닿고 하락"): a fall from under the watched band that never touched
+/// it is no rejection. A strong band, whose rejection over the average would sell the lot: bar
+/// 1 closes at 1,555 — within the approach, the band is watched — its high 1,557 short of the
+/// band's 1,560; bar 2 (high 1,557) closes at 1,548, under 1,552.2, and bar 3 at 1,530. Nothing
+/// is sold, tightened or recorded: the lot is held and the band still watched.
+#[test]
+fn a_fall_that_never_touched_the_band_is_no_rejection() {
+    let (mut h, lot) = zone_lot(&[]);
+    let band = resistance(Some(STRONG_ZONE_MILLI));
+    let watch = h.bar_with(zone_bar(1, [1_540, 1_557, 1_538, 1_555], band));
+    assert!(plans(&watch).is_empty(), "{:?}", watch.outputs);
+    let zone = h.lot(&lot).memory().zone().expect("the zone machine ran");
+    let watched = zone.watch.expect("1,555 is within the approach");
+    assert_eq!(
+        (watched.lo, watched.hi, watched.id, watched.strength_milli),
+        (price(1_560), price(1_580), Some("D1:zone:r1"), Some(5_000))
+    );
+    for (index, ohlc) in [
+        (2, [1_555, 1_557, 1_545, 1_548]),
+        (3, [1_548, 1_550, 1_525, 1_530]),
+    ] {
+        let fall = h.bar_with(zone_bar(index, ohlc, band));
+        assert!(plans(&fall).is_empty(), "bar {index}: {:?}", fall.outputs);
+        assert!(held(&fall).is_empty(), "bar {index}: {:?}", fall.outputs);
+        assert!(raises(&fall).is_empty(), "bar {index}: {:?}", raises(&fall));
+    }
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert_eq!(h.state(&lot).qty(), shares(100));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
+    let zone = h.lot(&lot).memory().zone().expect("zone");
+    assert!(zone.watch.is_some(), "still watched");
+    assert_eq!(zone.last, None, "no zone event");
+    let record = zone_record(&h, &lot);
+    for key in ["touched", "take_profit", "noted"] {
+        assert!(record.get(key).is_none(), "{key}: {record}");
+    }
+}
+
+/// TRADING-PIPELINE §12-1 rejection of a weak band, touched first (lead 6e D1): the stop goes to
+/// the latest confirmed M15 swing low since the fill, the raise's PM link saying
+/// `PM_ZONE_REJECT`. Past 3 R PM-BRK trails by break-even and its D1 EMA10 (1,500), not the
+/// swing low, so the zone's is the higher stop: bar 1's high 1,620 (1.2 R) arms break-even
+/// 1,504 and bar 2's 1,820 (3.2 R) switches the trail; the band 1,860–1,880 (strength 2.0) is
+/// watched from bar 3's close 1,856 and touched by bar 4's high 1,866; bar 5's low 1,790 is
+/// confirmed by bars 6 and 7 while the closes stay over 1,860 × (1 − 50 bp) = 1,850.7 — the
+/// stop stays at 1,504 — and bar 8 closes at 1,845, under it: the rejection, the stop to 1,790.
+#[test]
+fn a_touched_weak_band_that_rejects_raises_the_stop_to_the_m15_swing_low() {
+    let (mut h, lot) = zone_lot(&[]);
+    let band = ZoneFact {
+        lo: 1_860,
+        hi: 1_880,
+        id: "D1:zone:r2",
+        strength_milli: Some(WEAK_ZONE_MILLI),
+    };
+    let breakeven = h.bar_with(zone_bar(1, [1_500, 1_620, 1_500, 1_610], band));
+    assert_eq!(raises(&breakeven), vec![(Rule::BreakevenArm.code(), 1_504)]);
+    for (index, ohlc) in [
+        (2, [1_610, 1_820, 1_605, 1_810]),
+        (3, [1_810, 1_858, 1_805, 1_856]),
+        (4, [1_856, 1_866, 1_820, 1_858]),
+        (5, [1_858, 1_862, 1_790, 1_852]),
+        (6, [1_852, 1_864, 1_800, 1_856]),
+        (7, [1_856, 1_866, 1_810, 1_858]),
+    ] {
+        let bar = h.bar_with(zone_bar(index, ohlc, band));
+        assert!(plans(&bar).is_empty(), "bar {index}: {:?}", bar.outputs);
+        assert!(raises(&bar).is_empty(), "bar {index}: {:?}", raises(&bar));
+    }
+    assert_eq!(
+        h.state(&lot).stop(),
+        Some(price(1_504)),
+        "no swing trail past 3 R"
+    );
+    let watching = h.lot(&lot).memory().zone().and_then(|zone| zone.watch);
+    assert!(watching.is_some(), "1,856 is within the approach");
+    assert_eq!(zone_record(&h, &lot)["touched"].as_bool(), Some(true));
+
+    let reject = h.bar_with(zone_bar(8, [1_858, 1_860, 1_835, 1_845], band));
+    assert!(
+        plans(&reject).is_empty(),
+        "a raise sends no order: {:?}",
+        reject.outputs
+    );
+    assert_eq!(
+        raises(&reject),
+        vec![(Rule::StructureBreakeven.code(), 1_790)]
+    );
+    let link = raise_link(&reject);
+    for (label, value) in [
+        ("pm_reason_pm_zone_reject", 1),
+        ("pm_level", 1_790),
+        ("zone_lo", 1_860),
+        ("zone_hi", 1_880),
+    ] {
+        assert_eq!(link_number(link, label), Some(value), "{label}");
+    }
+    assert_eq!(h.state(&lot).stop(), Some(price(1_790)));
+    let zone = h.lot(&lot).memory().zone().expect("zone");
+    assert_eq!(zone.watch, None, "the watch ended");
+    assert_eq!(zone.last.map(|last| last.lo), Some(price(1_860)));
+    assert!(zone_record(&h, &lot).get("touched").is_none());
+}
+
+/// Lead 6e D2 (TRADING-PIPELINE §12-1): before the machine starts — a ladder leg still planned,
+/// no band broken — a touched rejection is recorded only (`ZONE_REJECT_BEFORE_START`): the watch
+/// ends, nothing is sold and the stop stays. The lot holds a leg at 1,460; bar 3's low 1,505 is
+/// confirmed by bars 4 and 5 (a started machine would raise a weak band's rejection to it), bar
+/// 5 closes at 1,555 — watched — and bar 6 touches 1,566 and closes at 1,545, under 1,552.2 and
+/// over the 1,500 average (a started machine would sell the lot on a strong band's). Weak or
+/// strong, the leg stays planned.
+#[test]
+fn a_rejection_before_the_machine_starts_is_recorded_only() {
+    for strength in [WEAK_ZONE_MILLI, STRONG_ZONE_MILLI] {
+        let (mut h, lot) = zone_lot(&[(1_460, 50)]);
+        let band = resistance(Some(strength));
+        for (index, ohlc) in [
+            (1, [1_512, 1_530, 1_510, 1_525]),
+            (2, [1_525, 1_540, 1_520, 1_535]),
+            (3, [1_535, 1_538, 1_505, 1_512]),
+            (4, [1_516, 1_540, 1_515, 1_538]),
+            (5, [1_538, 1_557, 1_525, 1_555]),
+        ] {
+            let bar = h.bar_with(zone_bar(index, ohlc, band));
+            assert!(
+                plans(&bar).is_empty(),
+                "{strength} bar {index}: {:?}",
+                bar.outputs
+            );
+        }
+        let watching = h.lot(&lot).memory().zone().and_then(|zone| zone.watch);
+        assert!(
+            watching.is_some(),
+            "{strength}: 1,555 is within the approach"
+        );
+        let reject = h.bar_with(zone_bar(6, [1_555, 1_566, 1_535, 1_545], band));
+        assert!(
+            plans(&reject).is_empty(),
+            "{strength}: {:?}",
+            reject.outputs
+        );
+        assert!(held(&reject).is_empty(), "{strength}: {:?}", reject.outputs);
+        assert!(
+            raises(&reject).is_empty(),
+            "{strength}: {:?}",
+            raises(&reject)
+        );
+        assert_eq!(h.state(&lot).stop(), Some(price(1_400)), "{strength}");
+        assert_eq!(h.state(&lot).qty(), shares(100), "{strength}");
+        let zone = h.lot(&lot).memory().zone().expect("zone");
+        assert_eq!(zone.watch, None, "{strength}: the watch ended");
+        assert_eq!(
+            zone.last.map(|last| last.lo),
+            Some(price(1_560)),
+            "{strength}"
+        );
+        let record = zone_record(&h, &lot);
+        assert_eq!(
+            record["noted"].as_str(),
+            Some("ZONE_REJECT_BEFORE_START"),
+            "{record}"
+        );
+        assert!(record.get("take_profit").is_none(), "{record}");
+        assert!(record.get("touched").is_none(), "{record}");
+        let legs: Vec<_> = h
+            .state(&lot)
+            .ladder()
+            .rungs()
+            .iter()
+            .filter(|rung| rung.kind() == stock_position::RungKind::Ladder)
+            .map(|rung| rung.status())
+            .collect();
+        assert_eq!(
+            legs,
+            vec![stock_position::RungStatus::Planned],
+            "{strength}"
+        );
+    }
+}
+
+/// Lead 6e A3 (정민님 §19 ①, 2026-10-13 "강도 중·대 위 저항 존"): a strong band (5.0 ≥ 4.159) that
+/// rejects the price over the lot's average takes the whole lot's profit, `PM_TP_ZONE_REJECT`.
+/// Held by a gate (the broker's truth not fresh), the take-profit is kept and asked again at
+/// the next decision while the close stays over the average — and goes out there; a close at
+/// the average gives it up, and a close back over it later sells nothing.
+#[test]
+fn a_strong_rejection_over_the_average_takes_the_profit_even_after_a_gate_held_it() {
+    let band = resistance(Some(STRONG_ZONE_MILLI));
+    // Bar 1 watches the band (1,555); bar 2 touches it (1,566) and closes at 1,545 — under
+    // 1,552.2, over the 1,500 average — while the broker's truth is not fresh.
+    let held_take_profit = |h: &mut Harness, lot: &Lot| {
+        let watch = h.bar_with(zone_bar(1, [1_500, 1_557, 1_500, 1_555], band));
+        assert!(plans(&watch).is_empty(), "{:?}", watch.outputs);
+        h.instrument(INSTRUMENT).truth_fresh = false;
+        let reject = h.bar_with(zone_bar(2, [1_555, 1_566, 1_540, 1_545], band));
+        assert!(plans(&reject).is_empty(), "{:?}", reject.outputs);
+        assert_eq!(
+            held(&reject),
+            vec![(
+                lot.position_id.clone(),
+                Cause::ZoneRejectTakeProfit,
+                HoldReason::TruthNotFresh
+            )]
+        );
+        assert_eq!(zone_record(h, lot)["take_profit"].as_bool(), Some(true));
+        h.instrument(INSTRUMENT).truth_fresh = true;
+    };
+
+    // Asked again on fresh truth, the close 1,540 still over the average: the whole lot goes.
+    let (mut h, lot) = zone_lot(&[]);
+    held_take_profit(&mut h, &lot);
+    let again = h.bar_with(zone_bar(3, [1_545, 1_550, 1_535, 1_540], band));
+    let (cause, plan) = only_plan(&again);
+    assert_eq!(cause, Cause::ZoneRejectTakeProfit);
+    let (purpose, qty, _) = sell(&plan);
+    assert_eq!((purpose, qty), (Purpose::Exit, 100));
+    assert_eq!(
+        intent_of(&plan),
+        format!(
+            "pm:{}:PM_TP_ZONE_REJECT:{}",
+            lot.lot_id,
+            h.open_at(0, 0) + 4 * BAR + NS
+        )
+    );
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Exiting);
+
+    // Given up at a close at the average; a close back over it later sells nothing.
+    let (mut h, lot) = zone_lot(&[]);
+    held_take_profit(&mut h, &lot);
+    for (index, ohlc) in [
+        (3, [1_545, 1_548, 1_495, 1_500]),
+        (4, [1_500, 1_535, 1_498, 1_530]),
+    ] {
+        let bar = h.bar_with(zone_bar(index, ohlc, band));
+        assert!(plans(&bar).is_empty(), "bar {index}: {:?}", bar.outputs);
+    }
+    assert!(zone_record(&h, &lot).get("take_profit").is_none());
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Open);
+    assert_eq!(h.state(&lot).qty(), shares(100));
+}
+
+/// TRADING-PIPELINE §12-1 breakout (lead 6e A2): bar 2's M15 close 1,585 over the watched band's
+/// 1,580 with the session RVOL (2.5 ≥ 1.5) re-opens the scenario under the band — `X'` =
+/// max(1,450, ⌊1,560 × (1 − 50 bp)⌋) = 1,552, `H'` = `X'` − 50 = 1,502 (`PM_ZONE_BREAKOUT`) —
+/// and the add the breakout asks for goes out on the same bar, judged on the raised stop: 1,502
+/// is over the 1,500 average, so half the base, 50 at the close (`pm_add_zone_breakout`). The
+/// policy proposes one thing a call, the raise first; before A2 the add waited for a later bar.
+#[test]
+fn a_zone_breakout_raises_the_stop_to_h_prime_and_adds_on_the_same_bar() {
+    let (mut h, lot) = zone_lot(&[]);
+    open_gates(&mut h, INSTRUMENT);
+    h.instrument(INSTRUMENT).book = Some(book(1_584, 1_585));
+    let band = resistance(None);
+    let watch = h.bar_with(zone_bar(1, [1_500, 1_557, 1_500, 1_555], band));
+    assert!(plans(&watch).is_empty(), "{:?}", watch.outputs);
+    let breakout = h.bar_with(BarSpec {
+        activity: Some(STRONG),
+        ..zone_bar(2, [1_555, 1_590, 1_550, 1_585], band)
+    });
+    assert_eq!(
+        raises(&breakout),
+        vec![(Rule::StructureBreakeven.code(), 1_502)]
+    );
+    let raise = raise_link(&breakout);
+    for (label, value) in [
+        ("pm_reason_pm_zone_breakout", 1),
+        ("pm_level", 1_502),
+        ("zone_rev", 2),
+        ("zone_lo", 1_560),
+        ("zone_hi", 1_580),
+        ("zone_x", 1_552),
+    ] {
+        assert_eq!(link_number(raise, label), Some(value), "{label}");
+    }
+    assert_eq!(h.state(&lot).stop(), Some(price(1_502)));
+    assert_eq!(
+        h.lot(&lot).memory().entry_structure_lo(),
+        Some(price(1_552))
+    );
+    let (cause, plan) = only_plan(&breakout);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_585), Purpose::Add));
+    let add = breakout
+        .links
+        .iter()
+        .find(|link| {
+            link.item.kind() == StepKind::EntryPmIntent
+                && link.item.id().rsplit(':').nth(1) == Some(Rule::Pyramid.code())
+        })
+        .expect("the add's PM decision");
+    assert_eq!(link_number(add, "pm_add_zone_breakout"), Some(1));
+    let zone = h.lot(&lot).memory().zone().expect("zone");
+    assert_eq!(zone.rev, 2);
+    assert_eq!(zone.watch, None);
+    assert_eq!(zone.broken.map(|broken| broken.lo), Some(price(1_560)));
+    assert_eq!(zone.pending_add, Some("PM_ADD_ZONE_BREAKOUT"));
+}
+
+/// One run of the breakout above (`restart`: the runtime restored from its snapshot between the
+/// watch and the breakout): the harness, the lot and the two bars' batches.
+fn zone_breakout_run(restart: bool) -> (Harness, Lot, ManageBatch, ManageBatch) {
+    let (mut h, lot) = zone_lot(&[]);
+    open_gates(&mut h, INSTRUMENT);
+    h.instrument(INSTRUMENT).book = Some(book(1_584, 1_585));
+    let band = resistance(None);
+    let watch = h.bar_with(zone_bar(1, [1_500, 1_557, 1_500, 1_555], band));
+    if restart {
+        h.restart();
+    }
+    let breakout = h.bar_with(BarSpec {
+        activity: Some(STRONG),
+        ..zone_bar(2, [1_555, 1_590, 1_550, 1_585], band)
+    });
+    (h, lot, watch, breakout)
+}
+
+/// Each link of `batch` with its causes: `(link_id, parent, after)`.
+fn link_ids(batch: &ManageBatch) -> Vec<(String, Option<String>, Option<String>)> {
+    batch
+        .links
+        .iter()
+        .map(|link| {
+            (
+                link.link_id.clone(),
+                link.parent.clone(),
+                link.after.clone(),
+            )
+        })
+        .collect()
+}
+
+/// The one zone record of `batch` under `cause` (`pm:<lot>:<cause>:<at>`).
+fn zone_record_link(batch: &ManageBatch, cause: &str) -> TapeLink {
+    let found: Vec<&TapeLink> = batch
+        .links
+        .iter()
+        .filter(|link| {
+            link.item.kind() == StepKind::EntryPmIntent
+                && link.item.id().rsplit(':').nth(1) == Some(cause)
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{cause}: {:?}", link_ids(batch));
+    found[0].clone()
+}
+
+/// CODEMAP A5 (lead 6e 2026-10-14): every zone event is a PM record link with no stop, and a
+/// breakout is the lot's next scenario revision on the tape — `SCENARIO_REVISION`
+/// `zone:<scenario>@2@<at>`, caused by the entry's `CANDIDATE_TRANSITION` (the tape orders a
+/// parent's kind first) and following the entry's scenario link — each naming the band's
+/// `STRUCTURE.CONFLUENCE` fact, as the raise does; the whole tape assembles. Run again, and run
+/// with a restart between the watch and the breakout, the same bars issue the same links.
+#[test]
+fn a_zone_breakout_is_a_scenario_revision_on_the_tape_and_replays_to_the_same_links() {
+    let (h, lot, watch, breakout) = zone_breakout_run(false);
+    h.assert_tape();
+    let names_the_band = |link: &TapeLink| {
+        link.market_fact_ids
+            .iter()
+            .any(|id| id.as_str().starts_with("fact:kr-confluence:"))
+    };
+
+    let watched = zone_record_link(&watch, "ZONE_WATCH");
+    for (label, value) in [
+        ("zone_event_watch", 1),
+        ("zone_rev", 1),
+        ("zone_lo", 1_560),
+        ("zone_hi", 1_580),
+        ("zone_x", 1_450),
+        ("zone_h", 1_400),
+    ] {
+        assert_eq!(link_number(&watched, label), Some(value), "watch {label}");
+    }
+    assert_eq!(
+        link_number(&watched, "stop"),
+        None,
+        "a record moves no stop"
+    );
+    assert!(names_the_band(&watched), "{:?}", watched.market_fact_ids);
+
+    let broke = zone_record_link(&breakout, "ZONE_BREAKOUT");
+    for (label, value) in [
+        ("zone_event_breakout", 1),
+        ("zone_rev", 2),
+        ("zone_x", 1_552),
+        ("zone_h", 1_502),
+    ] {
+        assert_eq!(link_number(&broke, label), Some(value), "breakout {label}");
+    }
+    let entry_scenario = h
+        .links
+        .iter()
+        .find(|link| link.item.kind() == StepKind::ScenarioRevision)
+        .expect("the entry's scenario link")
+        .link_id
+        .clone();
+    let revisions: Vec<&TapeLink> = breakout
+        .links
+        .iter()
+        .filter(|link| link.item.kind() == StepKind::ScenarioRevision)
+        .collect();
+    assert_eq!(revisions.len(), 1, "{:?}", link_ids(&breakout));
+    let revision = revisions[0];
+    let id = revision.item.id();
+    assert!(id.starts_with("zone:") && id.contains("@2@"), "{id}");
+    assert!(
+        revision
+            .parent
+            .as_deref()
+            .is_some_and(|parent| parent.starts_with("CANDIDATE_TRANSITION:")),
+        "{:?}",
+        revision.parent
+    );
+    assert_eq!(revision.after.as_deref(), Some(entry_scenario.as_str()));
+    assert_eq!(
+        link_number(revision, "revision_scenario_strengthened"),
+        Some(1)
+    );
+    assert!(names_the_band(revision));
+    assert!(names_the_band(raise_link(&breakout)));
+    assert_eq!(
+        h.lot(&lot)
+            .memory()
+            .zone()
+            .and_then(|zone| zone.revision_link),
+        Some(revision.link_id.as_str())
+    );
+
+    for restart in [false, true] {
+        let (again, _, watch_again, breakout_again) = zone_breakout_run(restart);
+        again.assert_tape();
+        assert_eq!(
+            link_ids(&watch_again),
+            link_ids(&watch),
+            "restart {restart}"
+        );
+        assert_eq!(
+            link_ids(&breakout_again),
+            link_ids(&breakout),
+            "restart {restart}"
+        );
+    }
 }

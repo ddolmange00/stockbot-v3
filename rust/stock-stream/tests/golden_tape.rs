@@ -15,9 +15,11 @@
 //! and after-market, KR after-market) land in `bars_rest_ext` and never in
 //! `bars_rest`, the KR after-market's first minute chaining its turnover
 //! across the close, an extended cycle spending at most
-//! `EXT_CALLS_PER_MINUTE` calls and resuming where it stopped, an answer
-//! without an extended minute counted; and the collector's tiers count every
-//! demand as socket, REST or unfed.
+//! `EXT_CALLS_PER_MINUTE` calls, the lots and working orders first every
+//! cycle, the rest resuming where it stopped, a lot's US first contact paged
+//! back to the pre-market's open, an answer without an extended minute
+//! counted; and the collector's tiers count every demand as socket, REST or
+//! unfed.
 
 mod common;
 
@@ -156,6 +158,8 @@ fn target(id: &str, ws_held: bool) -> TapeTarget {
         us_venue: None,
         ws_held,
         book_due: true,
+        held_due: false,
+        imminent: false,
     }
 }
 
@@ -427,6 +431,8 @@ async fn us_keeps_the_regular_session_at_scale_four_and_healthy() {
             us_venue: Some(UsVenue::Nas),
             ws_held: false,
             book_due: true,
+            held_due: false,
+            imminent: false,
         }],
         false,
     )
@@ -482,6 +488,8 @@ async fn us_first_contact(session: &SessionSpec, now: i64, rows: Vec<Value>) -> 
             us_venue: Some(UsVenue::Nas),
             ws_held: false,
             book_due: true,
+            held_due: false,
+            imminent: false,
         }],
         false,
     )
@@ -542,6 +550,8 @@ async fn a_us_class_share_is_asked_for_as_kis_spells_it_and_written_as_the_instr
         us_venue: Some(UsVenue::Nys),
         ws_held: false,
         book_due: true,
+        held_due: false,
+        imminent: false,
     };
     let written = run_cycle(&mut tape, &mut api, &[target], false).await;
     assert_eq!(api.param(0, "SYMB"), "BRK/B");
@@ -560,6 +570,8 @@ fn us_target(id: &str) -> TapeTarget {
         us_venue: Some(UsVenue::Nas),
         ws_held: false,
         book_due: true,
+        held_due: false,
+        imminent: false,
     }
 }
 
@@ -645,6 +657,59 @@ async fn a_us_pre_market_first_contact_goes_live_on_one_page() {
     assert_eq!(tape.view().phase, Some("PRE"));
 }
 
+/// A lot's or a working order's first contact (`held_due`) in the pre-market
+/// pages back to the pre-market's open (04:00 ET) — the extended-session
+/// stop reads those minutes — where another target goes live on its first
+/// page.
+#[tokio::test]
+async fn a_us_lots_first_contact_pages_back_to_the_pre_market_open() {
+    let session = SessionSpec::resolve(MarketId::Us, "2026-10-02", true, false).expect("session");
+    let first_page = || {
+        json!({"rt_cd": "0", "output2": [
+            us_row("20261002", "071100", "250.0000", "300", "75000"),
+            us_row("20261002", "071000", "250.0000", "200", "50000"),
+        ]})
+    };
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(at(&session, 7, 12, 2));
+    api.answer(US_MINUTE_TR, first_page());
+    api.answer(
+        US_MINUTE_TR,
+        json!({"rt_cd": "0", "output2": [
+            us_row("20261002", "040100", "249.0000", "20", "4980"),
+            us_row("20261002", "040000", "249.0000", "10", "2490"),
+            us_row("20261001", "195900", "248.0000", "1", "248"),
+        ]}),
+    );
+    let lot = TapeTarget {
+        held_due: true,
+        ..us_target("LOT")
+    };
+    let written = run_cycle(&mut tape, &mut api, &[lot], false).await;
+    assert_eq!(api.calls.len(), 2, "the lot pages on past the regular open");
+    assert_eq!(api.param(1, "NEXT"), "1");
+    assert_eq!(tape.lane_state("LOT"), Some(LaneState::Live));
+    assert_eq!(
+        ext_bars(&written)
+            .iter()
+            .map(|row| row.ts_ns)
+            .collect::<Vec<_>>(),
+        [
+            at(&session, 4, 0, 0),
+            at(&session, 4, 1, 0),
+            at(&session, 7, 10, 0),
+            at(&session, 7, 11, 0),
+        ]
+    );
+    // Another target: live on the same first page, nothing paged for.
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(at(&session, 7, 12, 2));
+    api.answer(US_MINUTE_TR, first_page());
+    run_cycle(&mut tape, &mut api, &[us_target("AAPL")], false).await;
+    assert_eq!(api.calls.len(), 1);
+    assert_eq!(tape.lane_state("AAPL"), Some(LaneState::Live));
+}
+
 /// An extended poll whose answer holds no extended-session minute is counted
 /// (an empty after-market is "no minutes", not an error).
 #[tokio::test]
@@ -703,6 +768,53 @@ async fn an_extended_cycle_stops_at_the_call_cap_and_the_next_resumes() {
     assert_eq!(answered, [2, 0]);
     assert_eq!(api.param(0, "SYMB"), format!("T{cap:03}"));
     assert_eq!(api.param(1, "SYMB"), format!("T{:03}", cap + 1));
+}
+
+/// The lots and working orders (`held_due`) are polled first in every
+/// extended cycle, whatever the cursor — the extended-session stop reads
+/// their minutes — and the other targets resume where the last capped cycle
+/// stopped.
+#[tokio::test]
+async fn an_extended_cycle_polls_the_lots_first_every_cycle() {
+    let session = SessionSpec::resolve(MarketId::Us, "2026-10-02", true, false).expect("session");
+    let cap = usize::try_from(EXT_CALLS_PER_MINUTE).expect("cap");
+    let mut targets: Vec<TapeTarget> = (0..=cap).map(|i| us_target(&format!("T{i:03}"))).collect();
+    targets.push(TapeTarget {
+        held_due: true,
+        ..us_target("LOT")
+    });
+    let page = || {
+        json!({"rt_cd": "0", "output2": [
+            us_row("20261002", "160100", "10.0000", "1", "10"),
+            us_row("20200101", "155900", "1", "1", "1"),
+        ]})
+    };
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(at(&session, 16, 10, 2));
+    for _ in 0..cap {
+        api.answer(US_MINUTE_TR, page());
+    }
+    run_cycle(&mut tape, &mut api, &targets, false).await;
+    assert_eq!(api.calls.len(), cap, "the cycle stops at the cap");
+    assert_eq!(
+        api.param(0, "SYMB"),
+        "LOT",
+        "the lot first, though listed last"
+    );
+    assert_eq!(api.param(cap - 1, "SYMB"), format!("T{:03}", cap - 2));
+    assert_eq!(tape.view().ext_capped_cycles, 1);
+    // The next minute: the lot again, then the others from where this one stopped.
+    api.calls.clear();
+    for _ in 0..cap {
+        api.answer(US_MINUTE_TR, page());
+    }
+    api.now = at(&session, 16, 11, 2);
+    run_cycle(&mut tape, &mut api, &targets, false).await;
+    assert_eq!(api.param(0, "SYMB"), "LOT");
+    assert_eq!(api.param(1, "SYMB"), format!("T{:03}", cap - 1));
+    assert_eq!(api.param(2, "SYMB"), format!("T{cap:03}"));
+    assert_eq!(api.param(3, "SYMB"), "T000");
+    assert_eq!(tape.view().ext_capped_cycles, 2);
 }
 
 /// The KR after-market from division `J`, in the shape the backfill read it
@@ -1146,6 +1258,81 @@ async fn the_head_window_cuts_the_cycle_and_the_tail_rotates_by_staleness() {
     let view = tape.view().clone();
     assert_eq!((view.head, view.tail), (3, 0));
     assert!(view.lanes.iter().all(|mark| mark.slot == "HEAD"));
+}
+
+/// 정민님 "판단 지연 0" (lead 6e 2026-10-14): the regular head polls the lots and working orders
+/// first, then the entries being decided, then the candidates, then the names only observed —
+/// whatever the list's order, each class in its own order — so their new minutes arrive within
+/// seconds of the minute's end; each class's arrival is counted, and a socket-held name's REST
+/// arrival is recorded as its gap to the roll-up.
+#[tokio::test]
+async fn the_lots_and_the_entries_being_decided_lead_the_head_and_arrive_first() {
+    let session = kr_session();
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let targets = [
+        target("000100", true),
+        TapeTarget {
+            book_due: false,
+            ..target("000200", false)
+        },
+        target("000300", false),
+        TapeTarget {
+            held_due: true,
+            ..target("000400", false)
+        },
+        TapeTarget {
+            imminent: true,
+            ..target("000500", false)
+        },
+        target("000600", false),
+    ];
+    let first = vec![
+        kr_row("090000", [1000, 1002, 999, 1000], 100, 100_000),
+        kr_row("090100", [1000, 1001, 1000, 1001], 10, 110_005),
+    ];
+    let mut api = Scripted::new(at(&session, 9, 1, 2));
+    for _ in &targets {
+        api.answer(KR_MINUTE_TR, page(first.clone()));
+    }
+    run_cycle(&mut tape, &mut api, &targets, false).await;
+    assert!(
+        tape.view().arrival.is_empty(),
+        "a first contact's minutes are history"
+    );
+
+    // 09:02:02: 09:01 complete, 09:02 forming.
+    let next = vec![
+        kr_row("090100", [1000, 1001, 1000, 1001], 10, 110_005),
+        kr_row("090200", [1001, 1001, 1001, 1001], 5, 115_010),
+    ];
+    let mut api = Scripted::new(at(&session, 9, 2, 2));
+    for _ in &targets {
+        api.answer(KR_MINUTE_TR, page(next.clone()));
+    }
+    run_cycle(&mut tape, &mut api, &targets, false).await;
+    let order: Vec<String> = (0..targets.len())
+        .map(|call| api.param(call, "FID_INPUT_ISCD"))
+        .collect();
+    assert_eq!(
+        order,
+        ["000400", "000500", "000100", "000300", "000600", "000200"]
+    );
+    let view = tape.view().clone();
+    assert_eq!(view.head, targets.len());
+    // Each call answers 0.1 s after the last: the lot's 09:01 arrived 2.1 s after its end.
+    let held = &view.arrival["HELD"];
+    assert_eq!(
+        (held.minutes, held.last_ms, held.within_3s),
+        (1, Some(2_100), 1)
+    );
+    assert_eq!(view.arrival["IMMINENT"].last_ms, Some(2_200));
+    assert_eq!(view.arrival["CANDIDATE"].minutes, 3);
+    assert_eq!(view.arrival["OBSERVED"].last_ms, Some(2_600));
+    // 000100 is on the socket: its REST minute came 2.3 s after the roll-up's minute end.
+    assert_eq!(
+        (view.arrival_ws_held.minutes, view.arrival_ws_held.last_ms),
+        (1, Some(2_300))
+    );
 }
 
 /// `--tape-keys 2` (lead 46 2026-10-13): each instrument's key is a stable hash of its id —

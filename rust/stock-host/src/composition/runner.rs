@@ -422,7 +422,7 @@ use super::derive_reference::ReferenceBook;
 use super::disclosure::{self, DisclosureGate};
 use super::forecast_inputs::{
     ForecastContext, RegimeReading, WindowRefusal, benchmark_basis, benchmark_regime,
-    indicator_adv, indicator_rsi, sector_strength,
+    benchmark_regime_on, indicator_adv, indicator_rsi, sector_strength,
 };
 use super::gate_preview::{GatePreview, PREVIEW_MAX_PER_RUN, PreviewOutcome};
 use super::hot_set::CandidateHints;
@@ -1603,6 +1603,11 @@ pub struct TickReport {
     /// The discoveries the §2 universe gates left out this tick — KR
     /// (`universe_gate.rs`) and US (`us_universe_gate.rs`) — each with why.
     pub universe_excluded: Vec<UniverseExclusion>,
+    /// The HOT watch claims (`SETUP_WATCH` from a `D1` WATCH pair, `RANK_SURGE` from a ranking
+    /// list) the same gates refused this tick ([`Runner::judge_watch`]): code
+    /// [`WATCH_UNIVERSE_EXCLUDED`], `strategy` the claim's source, `detail` `<gate code>:<what was
+    /// read>`. Reported once per instrument and session; such a name takes no watch slot.
+    pub watch_excluded: Vec<UniverseExclusion>,
     /// The KRX ranking lists the tick's discovery read, when their newest
     /// snapshot moved since the last report (`ranks.rs`; the intraday momentum
     /// rule's source, its listings' values recorded verbatim — STR-32 §3).
@@ -1728,6 +1733,7 @@ impl TickReport {
             paper_notes: Vec::new(),
             liquidity_floors: Vec::new(),
             universe_excluded: Vec::new(),
+            watch_excluded: Vec::new(),
             ranks: Vec::new(),
             setups_not_healthy: Vec::new(),
             scenario_notes: Vec::new(),
@@ -2514,7 +2520,7 @@ pub struct Runner {
     /// `rs_3m_vs_sector_pp`'s member returns (`Runner::rs_readings`), keyed by
     /// member, window start and end, and the price basis' generation. A cache.
     rs_member_returns: std::sync::Mutex<RsMemberReturns>,
-    /// Where a US name's missing socket lane is explained (SB-47 part 2,
+    /// Where a name's missing minute lane is explained (SB-47 part 2,
     /// `lane_cause.rs`); `None` = not set (tests, replays without a collector).
     lane_causes: Option<super::lane_cause::LaneCauseSources>,
     /// The deployment's universe and the refresh beside it ([`Runner::set_universe_refresh`]).
@@ -2646,6 +2652,9 @@ pub struct Runner {
     setup_priority: Option<SetupPriorityTable>,
     /// The §2 universe gate's floors (`universe_gate.rs`), a cache.
     universe_gate: UniverseGate,
+    /// The §2 verdict of each instrument the HOT watch list would claim ([`Runner::judge_watch`],
+    /// lead 08 2026-10-14): judged once per completed session, kept while it is claimable.
+    watch_gate: BTreeMap<String, WatchGate>,
     /// The KRX ranking lists' newest snapshot reported (`ranks.rs`): a tick
     /// reports the book ([`TickReport::ranks`]) when it moved.
     rank_snapshot_ns: BTreeMap<&'static str, Option<i64>>,
@@ -3548,30 +3557,13 @@ impl Runner {
                 .with_capacity(Timeframe::D1, depth)
                 .map_err(composition)?;
         }
-        // `STRUCTURE.SETUPS` reads the lake scan's whole window
-        // (`derive::SETUPS_WINDOW` `D1` bars, `plan/impl/STR-31-setups.md` §1
-        // v1.3): a capacity, not a warmup — the packages' `OHLCV.D1` warmup
-        // stays 260, so a lane is judged from 260 bars while the store keeps
-        // the window. Without it a deployment of setup packages alone (no S04
-        // grade depth above it) is refused by `Derivation::new`.
-        // `STRUCTURE.CONFLUENCE` reads the 52-week high (`derive.rs`
-        // `Derivation::new`): the same window covers it.
-        let reads_window = [
-            super::derive::SETUPS,
-            super::derive::CONFLUENCE,
-            super::derive_regime::REGIME,
-            super::derive_regime::BREADTH,
-        ]
-        .iter()
-        .any(|fact| config.derivations.facts.contains(fact));
-        if reads_window
-            && bars
-                .capacity(Timeframe::D1)
-                .is_none_or(|held| held < super::derive::SETUPS_WINDOW)
-        {
-            bars = bars
-                .with_capacity(Timeframe::D1, super::derive::SETUPS_WINDOW)
-                .map_err(composition)?;
+        // What the derived facts read is a capacity, not a warmup
+        // ([`derived_lane_floors`]): without it a deployment of setup packages
+        // alone (no S04 grade depth above it) is refused by `Derivation::new`.
+        for (timeframe, floor) in derived_lane_floors(&config.derivations.facts) {
+            if bars.capacity(timeframe).is_none_or(|held| held < floor) {
+                bars = bars.with_capacity(timeframe, floor).map_err(composition)?;
+            }
         }
         let critical = critical_capabilities(&boot, &active, &accounts, &config.tails);
 
@@ -4124,6 +4116,7 @@ impl Runner {
             regime_basis,
             setup_priority: config.derivations.setup_priority.clone(),
             universe_gate: UniverseGate::default(),
+            watch_gate: BTreeMap::new(),
             rank_snapshot_ns: BTreeMap::new(),
             judge_lag_seen: BTreeMap::new(),
             discovery_faults_seen: (None, BTreeSet::new()),
@@ -4663,13 +4656,9 @@ impl Runner {
         &self.scan
     }
 
-    /// Turns the gate preview (`gate_preview.rs`) on — at most once per
-    /// `every_ns` of the tick's instant, reading the book through its own
-    /// `quotes`, never the decisions' reader — or off (`None`, the default; a
-    /// non-positive interval is off too). It never changes a decision: the
-    /// local runner turns it on with its observation recorder.
-    /// SB-47 part 2: where a US name's `DATA_NOT_READY` row reads why its
-    /// socket-fed lane is missing (`lane_cause.rs`).
+    /// SB-47 part 2: where a name's `DATA_NOT_READY` row reads why its minute
+    /// lane is missing (`lane_cause.rs`) — the tape's slot and age in a tape
+    /// market, the socket's coverage elsewhere.
     pub fn set_lane_causes(&mut self, sources: super::lane_cause::LaneCauseSources) {
         self.lane_causes = Some(sources);
     }
@@ -4827,9 +4816,10 @@ impl Runner {
 
     /// `row` with `; lane_cause <placement> <coverage>` appended to its
     /// condition (`lane_cause.rs`) when it is a `DATA_NOT_READY` whose `M1`
-    /// lane is not current at the decision — a US name the socket does not
-    /// carry, or a KR name the tape has not reached (HOT proximity A-1 7: its
-    /// tape slot and age say which) — so its price conditions are `MISSING`;
+    /// lane is not current at the decision — a name the tape has not reached
+    /// in a tape market (KR, US since lead 6e 2026-10-14; HOT proximity A-1 7:
+    /// its tape slot and age say which), or one the socket does not carry where
+    /// the lanes roll from the prints — so its price conditions are `MISSING`;
     /// `row` unchanged otherwise, or when the sources are not set.
     fn with_lane_cause(&self, row: NoTradeRecord) -> NoTradeRecord {
         use stock_runtime::no_trade::{NoTradeReason, NoTradeRecordDraft};
@@ -4878,6 +4868,11 @@ impl Runner {
         NoTradeRecord::new(draft).unwrap_or(row)
     }
 
+    /// Turns the gate preview (`gate_preview.rs`) on — at most once per
+    /// `every_ns` of the tick's instant, reading the book through its own
+    /// `quotes`, never the decisions' reader — or off (`None`, the default; a
+    /// non-positive interval is off too). It never changes a decision: the
+    /// local runner turns it on with its observation recorder.
     pub fn set_gate_preview(&mut self, preview: Option<(i64, Box<dyn QuoteSource>)>) {
         self.gate_preview =
             preview
@@ -4901,11 +4896,10 @@ impl Runner {
     }
 
     /// The regime of `market`'s benchmark at `now_ns`
-    /// (`forecast_inputs::benchmark_regime`): what the KR §5-3 `regime_mult`
-    /// and `vol_mult` and the KR exit regime read — `None` when the
-    /// deployment names no benchmark for the market or its bars give none.
-    /// The benchmark is named whatever the packages derive
-    /// (`shadow_config.rs`, "Benchmarks").
+    /// (`forecast_inputs::benchmark_regime`) — `None` when the deployment names no benchmark
+    /// for the market or its bars give none. The benchmark is named whatever the packages
+    /// derive (`shadow_config.rs`, "Benchmarks"). A KR instrument's §5-3 axes and exit regime
+    /// read its board's index ([`Runner::instrument_regime`]).
     pub fn market_regime(&self, market: MarketId, now_ns: i64) -> Option<RegimeReading> {
         let benchmark = self.derivation.as_ref()?.benchmark_of(market)?;
         benchmark_regime(
@@ -4914,6 +4908,52 @@ impl Runner {
             self.composition.boot.calendar(market),
             now_ns,
         )
+    }
+
+    /// The regime of `instrument`'s index at `now_ns` ([`Runner::regime_index`],
+    /// `forecast_inputs.rs` "Boards"): what the KR §5-3 `regime_mult` and `vol_mult` and the
+    /// KR exit regime read — the market benchmark's where the deployment names no boards.
+    /// `None` when no index is known for it or the index's bars give none.
+    pub fn instrument_regime(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Option<RegimeReading> {
+        let (index, rule) = self.regime_index(market, instrument, now_ns).ok()?;
+        benchmark_regime_on(
+            &self.bars,
+            &index,
+            self.composition.boot.calendar(market),
+            now_ns,
+            rule,
+        )
+    }
+
+    /// The index `instrument`'s regime is read on at `now_ns` (SB-56, `forecast_inputs.rs`
+    /// "Boards", `derive_regime.rs` "Boards"): its listing board's, as its relative strength's
+    /// ([`Runner::rs_index`] — the market benchmark where the deployment names no boards), with
+    /// the volatility rule of that index: the absolute cuts only on the market benchmark
+    /// (`Board::Kospi`), none on another board's index (`Board::Kosdaq`).
+    fn regime_index(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> std::result::Result<(String, stock_data::regime::Board), super::score_inputs::Missing>
+    {
+        let index = self.rs_index(market, instrument, now_ns)?;
+        let on_benchmark = self
+            .derivation
+            .as_ref()
+            .and_then(|derivation| derivation.benchmark_of(market))
+            .is_some_and(|benchmark| benchmark == index);
+        let rule = if on_benchmark {
+            stock_data::regime::Board::Kospi
+        } else {
+            stock_data::regime::Board::Kosdaq
+        };
+        Ok((index, rule))
     }
 
     /// Whether `instrument` is a market's benchmark: context, never a
@@ -6831,6 +6871,19 @@ impl Runner {
                 drained.bar_refusals += self.observe_view(view);
                 self.ensure_session_inputs(view, refusals);
                 if let Some(derivation) = self.derivation.as_mut() {
+                    // The board the regime is read on, as of the view (SB-56,
+                    // `derive_regime.rs` "Boards"), as the relative strength's (`rs_index`).
+                    if derivation.reads_boards(view.market) {
+                        derivation.set_board(
+                            &view.instrument,
+                            super::derive_grade::board_of(
+                                self.grades.references(),
+                                view.market,
+                                &view.instrument,
+                                view.decision_at_ns,
+                            ),
+                        );
+                    }
                     // The daily facts on the grade's price basis (`derive.rs`).
                     match derivation.on_view_on(view, &self.bars, self.grades.price_basis()) {
                         Ok(facts) => derived.extend(facts),
@@ -7190,7 +7243,9 @@ impl Runner {
     /// The `SETUP_WATCH` claims (`hot_set.rs`, "The watch list"; B v1): every instrument whose
     /// latest judged day names a WATCH pair (`D1_WATCH`, its nearest distance), and every member
     /// of the ranking lists with a setup pair — a candidate-shaped one (distance 0) or a WATCH one
-    /// (`RANK_SURGE`). An instrument no view placed on a market is not claimed.
+    /// (`RANK_SURGE`). An instrument no view placed on a market is not claimed, nor one the §2
+    /// gate did not admit on its latest session ([`Runner::judge_watch`]): it can never become a
+    /// candidate, so it takes no slot (lead 08 2026-10-14).
     pub fn watch_claims(&self) -> Vec<super::hot_set::WatchClaim> {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let milli = |d_atr: f64| (d_atr * 1_000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32;
@@ -7199,6 +7254,9 @@ impl Runner {
             let Some(market) = self.markets.get(instrument).copied() else {
                 continue;
             };
+            if !self.watch_admitted(instrument) {
+                continue;
+            }
             claims.insert(
                 instrument.clone(),
                 super::hot_set::WatchClaim {
@@ -7214,6 +7272,9 @@ impl Runner {
                 let Some(market) = self.markets.get(instrument).copied() else {
                     continue;
                 };
+                if !self.watch_admitted(instrument) {
+                    continue;
+                }
                 let shaped = self
                     .setup_lines
                     .get(instrument)
@@ -7238,6 +7299,120 @@ impl Runner {
             }
         }
         claims.into_values().collect()
+    }
+
+    /// The §2 verdict of every instrument the watch list would claim (lead 08 2026-10-14;
+    /// [`Runner::watch_claims`]): the `SETUP_WATCH` names and the ranking lists' members, each
+    /// judged by the discoveries' own gates (`gate_kr_discoveries`, `gate_us_discoveries`) on the
+    /// latest session completed at `at_ns` — once per session, kept while claimable — and a
+    /// refusal reported once ([`TickReport::watch_excluded`]). The gate is the one floor: the KR
+    /// deployment's universe is every lake `D1` id (`deploy.rs` `LAKE_D1`), so without it a name
+    /// under the market cap or the liquidity floor took a slot it could never trade. One the
+    /// calendar cannot place takes none either.
+    fn judge_watch(&mut self, at_ns: i64, report: &mut TickReport) {
+        let mut wanted: BTreeMap<String, (MarketId, &'static str)> = BTreeMap::new();
+        for instrument in self.setup_watch.keys() {
+            if let Some(market) = self.markets.get(instrument).copied() {
+                wanted.insert(instrument.clone(), (market, "D1_WATCH"));
+            }
+        }
+        for book in [&self.rank_book, &self.us_rank_book] {
+            for instrument in book.members.keys() {
+                if let Some(market) = self.markets.get(instrument).copied() {
+                    wanted
+                        .entry(instrument.clone())
+                        .or_insert((market, "RANK_SURGE"));
+                }
+            }
+        }
+        self.watch_gate
+            .retain(|instrument, _| wanted.contains_key(instrument));
+        let mut due: Vec<(String, MarketId, &'static str, NaiveDate)> = Vec::new();
+        for (instrument, (market, source)) in wanted {
+            let Some(session) = completed_session(self.composition.boot.calendar(market), at_ns)
+            else {
+                self.watch_gate.remove(&instrument);
+                continue;
+            };
+            if self
+                .watch_gate
+                .get(&instrument)
+                .is_none_or(|held| held.session != session)
+            {
+                due.push((instrument, market, source, session));
+            }
+        }
+        if due.is_empty() {
+            return;
+        }
+        let kr_universe = if due.iter().any(|(_, market, _, _)| *market == MarketId::Kr) {
+            universe_of(
+                &self.sources,
+                &self.markets,
+                self.derivation.as_ref(),
+                MarketId::Kr,
+            )
+        } else {
+            Vec::new()
+        };
+        for (instrument, market, source, session) in due {
+            let calendar = self.composition.boot.calendar(market);
+            let verdict: std::result::Result<(), (&'static str, String)> = match market {
+                MarketId::Kr => {
+                    let inputs = GateInputs {
+                        bars: &self.bars,
+                        refs: self.grades.references(),
+                        lake: &self.lake_inputs,
+                        values: self.grades.daily_values(),
+                        calendar,
+                        universe: &kr_universe,
+                    };
+                    self.universe_gate
+                        .judge(&inputs, &instrument, session, at_ns)
+                        .map(|_| ())
+                }
+                MarketId::Us => {
+                    let reading = us_universe_gate::judge(
+                        &self.bars,
+                        self.grades.references(),
+                        self.grades.daily_values(),
+                        calendar,
+                        &instrument,
+                        session,
+                        at_ns,
+                    );
+                    match us_universe_gate::exclusion_code(reading.verdict) {
+                        None => Ok(()),
+                        Some(code) => Err((code, us_universe_gate::detail(&reading, session))),
+                    }
+                }
+            };
+            if let Err((code, detail)) = &verdict {
+                report.watch_excluded.push(UniverseExclusion {
+                    instrument: instrument.clone(),
+                    strategy: source.to_owned(),
+                    session,
+                    code: WATCH_UNIVERSE_EXCLUDED,
+                    detail: format!("{code}:{detail}"),
+                });
+            }
+            self.watch_gate.insert(
+                instrument,
+                WatchGate {
+                    session,
+                    admitted: verdict.is_ok(),
+                },
+            );
+        }
+        self.floors_set.extend(self.universe_gate.take_computed());
+    }
+
+    /// Whether the §2 gate admitted `instrument` on its latest judged session
+    /// ([`Runner::judge_watch`]); a name not judged yet takes no watch slot.
+    fn watch_admitted(&self, instrument: &str) -> bool {
+        self.watch_gate
+            .get(instrument)
+            .is_some_and(|gate| gate.admitted)
     }
 
     /// What the HOT demand states of `record` beside its tier
@@ -7285,7 +7460,8 @@ impl Runner {
             }),
             // `hot_set` `STARTER_ENTRY`: the package test `plan_account_starters` applies, KR
             // and US alike (lead 46 2026-10-13: the starter is confirmed by a socket print in
-            // either market).
+            // either market), with the band its starter is judged in (lead 6e D9: the slot is an
+            // in-band one's; a setup pair's band is its rule's, no Family read).
             starter: self
                 .active
                 .members
@@ -7293,9 +7469,10 @@ impl Runner {
                 .filter(|member| {
                     member.verified.compiled.frozen.ir.identity.version == id.strategy_version()
                 })
-                .is_some_and(|member| {
+                .and_then(|member| {
                     let ir = &member.verified.compiled.frozen.ir;
-                    plans_starter(&ir.capital_policy) && takes_starter(ir, id)
+                    (plans_starter(&ir.capital_policy) && takes_starter(ir, id))
+                        .then(|| super::plan::starter_band_bp(ir, id, None))
                 }),
         }
     }
@@ -7586,6 +7763,7 @@ impl Runner {
             disclosure: disclosure::entry_gate(
                 self.derivation.as_ref().map(Derivation::acc_inputs),
                 &self.polled_of(market, instrument, now_ns),
+                &self.receipts_of(market, instrument, now_ns),
                 self.composition.boot.calendar(market),
                 market,
                 instrument,
@@ -8512,30 +8690,41 @@ impl Runner {
                     .unwrap_or(&[])
             }
         };
+        // The day's list read whole (`disclosure.rs` "Catalyst coverage"): KR the DART day-list
+        // receipts, US the instrument's SEC fetch receipts.
+        let kr_lists = if market == MarketId::Kr {
+            self.lake_inputs.kr_list_receipts(now_ns)
+        } else {
+            Vec::new()
+        };
+        let sec = self.receipts_of(market, instrument, now_ns);
         let catalyst = disclosure::catalyst(
             self.derivation.as_ref().map(Derivation::acc_inputs),
             &self.polled_of(market, instrument, now_ns),
+            disclosure::DayReceipts {
+                kr_lists: &kr_lists,
+                sec: &sec,
+            },
             self.composition.boot.calendar(market),
             market,
             instrument,
             now_ns,
         );
         let catalyst = match catalyst {
-            disclosure::CatalystReading::NotApplicable => {
-                super::score_geometry::catalyst_today(None, true)
-            }
             disclosure::CatalystReading::Unknown { .. } => {
-                super::score_geometry::catalyst_today(None, false)
+                super::score_geometry::catalyst_today(None, None)
             }
-            disclosure::CatalystReading::Read { today, .. } => {
-                super::score_geometry::catalyst_today(
-                    Some((
-                        today.len(),
-                        today.iter().any(|hit| hit.classification.severity > 0),
-                    )),
-                    false,
-                )
-            }
+            disclosure::CatalystReading::Read {
+                today,
+                covered_through,
+                ..
+            } => super::score_geometry::catalyst_today(
+                Some((
+                    today.len(),
+                    today.iter().any(|hit| hit.classification.severity > 0),
+                )),
+                covered_through,
+            ),
         };
         let trend_missing = |key: &str| -> super::score_inputs::Reading {
             match confluence {
@@ -8696,7 +8885,23 @@ impl Runner {
         if disclosure::applies(market) {
             self.lake_inputs.polled_filings(instrument, now_ns)
         } else {
+            // The US: the SEC 8-Ks, read by the same rules (owner D5, `disclosure.rs` "Markets").
+            self.lake_inputs.sec_filings(instrument, now_ns)
+        }
+    }
+
+    /// The SEC fetch receipts of `instrument` (US, SB-54) — what the A11 window's "clear" needs
+    /// in the US; none in KR.
+    fn receipts_of(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Vec<super::runner_inputs::SecReceipt> {
+        if disclosure::applies(market) {
             Vec::new()
+        } else {
+            self.lake_inputs.sec_receipts(instrument, now_ns)
         }
     }
 
@@ -8724,9 +8929,10 @@ impl Runner {
     }
 
     /// The `STRATEGY.md` §5-3 sizing axes' inputs of `instrument` at `now_ns`
-    /// (`plan.rs` "Sizing"): KR the benchmark's regime label and realized
-    /// volatility — the legacy KOSPI feed the entry sized on
-    /// (`forecast_inputs.rs`) —, US those of the regime basis the
+    /// (`plan.rs` "Sizing"): KR the regime label and realized volatility of its board's
+    /// index ([`Runner::instrument_regime`]; the KOSPI benchmark — the legacy KOSPI feed the
+    /// entry sized on — where no boards are named, `forecast_inputs.rs`) —, US those of the
+    /// regime basis the
     /// instrument's sector picks (`regime_basis.rs`, 대표님 2026-10-06), with
     /// the basis stated; and the instrument's daily RSI(14) of the legacy
     /// indicator feed.
@@ -8738,7 +8944,7 @@ impl Runner {
         now_ns: i64,
     ) -> SizingContext {
         let regime = if market == MarketId::Kr {
-            self.market_regime(MarketId::Kr, now_ns)
+            self.instrument_regime(MarketId::Kr, instrument, now_ns)
         } else {
             None
         };
@@ -8767,7 +8973,7 @@ impl Runner {
                 .map(Statistic),
             rsi_14,
             basis: (market == MarketId::Kr)
-                .then(|| self.kr_basis(now_ns))
+                .then(|| self.kr_basis(instrument, now_ns))
                 .flatten(),
         }
     }
@@ -8783,7 +8989,7 @@ impl Runner {
         now_ns: i64,
     ) -> Option<BasisEvidence> {
         match market {
-            MarketId::Kr => self.kr_basis(now_ns),
+            MarketId::Kr => self.kr_basis(instrument, now_ns),
             MarketId::Us => self.us_basis(instrument, now_ns).map(|read| read.evidence),
         }
     }
@@ -8804,15 +9010,19 @@ impl Runner {
         )
     }
 
-    /// The KR regime basis at `now_ns` (`regime_basis.rs`): the KR benchmark,
-    /// read as a basis (`forecast_inputs::benchmark_basis` — the window behind
-    /// [`Runner::market_regime`], whose label and volatility the axes read),
-    /// with the table's target for it. `None` without a table or a benchmark:
-    /// the KR `vol` axis is then not ready. A table whose KR basis is not the
-    /// benchmark held states no target for it (`deploy init` refuses that).
-    fn kr_basis(&self, now_ns: i64) -> Option<BasisEvidence> {
+    /// The KR regime basis of `instrument` at `now_ns` (`regime_basis.rs`): its board's index
+    /// ([`Runner::regime_index`] — the KR benchmark where no boards are named), read as a basis
+    /// (`forecast_inputs::benchmark_basis` — the window behind [`Runner::instrument_regime`],
+    /// whose label and volatility the axes read), with the table's target for it. `None`
+    /// without a table or a benchmark, or with no index known for the instrument (its board
+    /// not stated — the cause is its `REGIME.COMPOSITE` fact's and its relative strength's):
+    /// the KR `vol` axis is then not ready, never read on KOSPI in its place. A table that does
+    /// not name the index as a KR basis states no target for it (`deploy init` refuses that).
+    fn kr_basis(&self, instrument: &str, now_ns: i64) -> Option<BasisEvidence> {
         let table = self.regime_basis.table()?;
-        let benchmark = self.derivation.as_ref()?.benchmark_of(MarketId::Kr)?;
+        self.derivation.as_ref()?.benchmark_of(MarketId::Kr)?;
+        let (index, _) = self.regime_index(MarketId::Kr, instrument, now_ns).ok()?;
+        let benchmark = index.as_str();
         let calendar = self.composition.boot.calendar(MarketId::Kr);
         let (bars, as_of, not_ready) =
             match benchmark_basis(&self.bars, benchmark, calendar, now_ns) {
@@ -8827,7 +9037,8 @@ impl Runner {
                     (bars, None, Some(BasisNotReady::Refused))
                 }
             };
-        let target = (table.kr_basis() == benchmark)
+        let target = table
+            .is_kr_basis(benchmark)
             .then(|| table.vol_target_annual_pct(benchmark))
             .flatten();
         Some(BasisEvidence {
@@ -9228,6 +9439,8 @@ impl Runner {
                 MarketId::Us => self.us_rank_book = book,
             }
         }
+        // The watch list's names through the §2 gates, before the HOT demand is built.
+        self.judge_watch(at.decision_at_ns(), report);
         // The sector indexes (SB-64; KR industry indexes, US index ETFs), read at the same
         // instant as the lists.
         self.sector_index_book = self
@@ -11013,11 +11226,7 @@ impl Runner {
             open.insert(lot.position_id().to_owned());
             let market = lot.account().market();
             let instrument = lot.state().instrument_id().as_str();
-            let polled = if disclosure::applies(market) {
-                self.lake_inputs.polled_filings(instrument, now_ns)
-            } else {
-                Vec::new()
-            };
+            let polled = self.polled_of(market, instrument, now_ns);
             let Some((source, hit)) = self.disclosure_exits.exit_trigger(
                 lot.position_id(),
                 book,
@@ -11060,11 +11269,10 @@ impl Runner {
             );
         }
 
-        // The KR manage regime, read once per tick over the market's benchmark
-        // (`forecast_inputs.rs`; KR only — the US has no defined one).
-        let kr_regime = self
-            .market_regime(MarketId::Kr, now_ns)
-            .and_then(|reading| reading.manage_regime());
+        // The KR manage regime of each held name's board index (SB-56, `forecast_inputs.rs`
+        // "Boards"), read once per index per tick; a name whose board is not stated reads none
+        // (KR only — the US has no defined one).
+        let mut kr_regimes: BTreeMap<String, Option<_>> = BTreeMap::new();
         for (instrument, view) in last_views(views) {
             if !holding.contains(instrument) {
                 continue;
@@ -11072,8 +11280,24 @@ impl Runner {
             let Some(account) = self.account_of(view.market) else {
                 continue;
             };
+            let regime = if view.market == MarketId::Kr
+                && let Ok((index, rule)) = self.regime_index(MarketId::Kr, instrument, now_ns)
+            {
+                *kr_regimes.entry(index).or_insert_with_key(|index| {
+                    benchmark_regime_on(
+                        &self.bars,
+                        index,
+                        self.composition.boot.calendar(MarketId::Kr),
+                        now_ns,
+                        rule,
+                    )
+                    .and_then(|reading| reading.manage_regime())
+                })
+            } else {
+                None
+            };
             let context = ForecastContext {
-                regime: (view.market == MarketId::Kr).then_some(kr_regime).flatten(),
+                regime,
                 sector_strength: self
                     .screen_of(instrument, view.market, now_ns)
                     .and_then(|screen| sector_strength(&screen.sector)),
@@ -11164,11 +11388,17 @@ impl Runner {
             let Some(account) = self.account_of(market) else {
                 continue;
             };
-            let window = crate::execution::extended_hours::window_at(
-                self.composition.boot.calendar(market),
-                now_ns,
-            );
             for observation in observations.into_iter().flatten() {
+                // Each session its own window: KRX's and NXT's after-markets overlap from
+                // 16:00, so the window open at the instant may be the other's (lead 6e D7).
+                let window =
+                    super::manage::ext_session_of(observation.session_kind).and_then(|session| {
+                        crate::execution::extended_hours::window(
+                            self.composition.boot.calendar(market),
+                            session,
+                            observation.session_date,
+                        )
+                    });
                 let mut seq = self.seq;
                 // The calendar is borrowed per call (as manage.on_mark does): held across the
                 // loop it would outlive manage_result's &mut self (E0502).
@@ -11591,6 +11821,7 @@ impl Runner {
                 match disclosure::entry_gate(
                     acc_inputs,
                     &polled,
+                    &self.receipts_of(market, &instrument, now_ns),
                     self.composition.boot.calendar(market),
                     market,
                     &instrument,
@@ -12845,6 +13076,18 @@ fn open_daily_previous(
     )))
 }
 
+/// [`TickReport::watch_excluded`]'s code: a watch claim the §2 gate refused (lead 08 2026-10-14).
+pub const WATCH_UNIVERSE_EXCLUDED: &str = "WATCH_UNIVERSE_EXCLUDED";
+
+/// One instrument's §2 verdict for the watch list ([`Runner::judge_watch`]).
+#[derive(Clone, Debug)]
+struct WatchGate {
+    /// The completed session it was judged on.
+    session: NaiveDate,
+    /// The gate admitted it.
+    admitted: bool,
+}
+
 /// What one tick's drain of common truth produced ([`Runner::drain_truth`]).
 #[derive(Default)]
 struct Drained {
@@ -12933,6 +13176,38 @@ fn restore_manage(active: &ActiveSet, state: &RunnerState) -> Result<ManageRunti
         },
     )
     .map_err(|error| composition(format!("manage restore: {}: {error}", error.code())))
+}
+
+/// The bar store's floors the derived facts of a deployment read (`derive.rs`
+/// `Derivation::new` refuses a store under them) — capacities, never warmups:
+/// `STRUCTURE.SETUPS`, `STRUCTURE.CONFLUENCE` (the 52-week high), the regime and
+/// the breadth read the lake scan's whole window
+/// ([`super::derive::SETUPS_WINDOW`] `D1` bars, `plan/impl/STR-31-setups.md` §1
+/// v1.3); `STRUCTURE.CONFLUENCE` and `STRUCTURE.ZONES` read the weekly swings
+/// (`WEEKLY_MIN_WEEKS` `W1` bars). A lane is judged from the packages' own warmups
+/// — the setup packages' `OHLCV.D1` 60 (the setups kernel's `JUDGE_MIN_BARS`) and
+/// `OHLCV.W1` 12, lead 6e 2026-10-14: a new listing or a fresh mover is scanned
+/// from 60 sessions — while the store keeps the windows; a shorter lane's weekly
+/// levels, 52-week high and long rows are then absent with their cause, never a
+/// block.
+pub fn derived_lane_floors(facts: &[&str]) -> Vec<(Timeframe, usize)> {
+    let reads = |any: &[&str]| any.iter().any(|fact| facts.contains(fact));
+    let mut floors = Vec::new();
+    if reads(&[
+        super::derive::SETUPS,
+        super::derive::CONFLUENCE,
+        super::derive_regime::REGIME,
+        super::derive_regime::BREADTH,
+    ]) {
+        floors.push((Timeframe::D1, super::derive::SETUPS_WINDOW));
+    }
+    if reads(&[super::derive::CONFLUENCE, super::derive::ZONES]) {
+        floors.push((
+            Timeframe::W1,
+            stock_data::structure::key_levels::WEEKLY_MIN_WEEKS,
+        ));
+    }
+    floors
 }
 
 /// The deepest `warmup_bars` the active packages declare per bar timeframe.

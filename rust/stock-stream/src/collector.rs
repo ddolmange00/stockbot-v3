@@ -5,7 +5,7 @@
 //!  stockctl ──stdin {"request":"HEALTH"|"DRAIN"|"STOP"}──▶ stock-stream <state-dir>
 //!           ◀──stdout one JSON snapshot per change / per HEALTH──
 //!
-//!  loop:  schedule::plan(now)          (KR 08:50–15:40 KST, US 09:20–16:10 ET)
+//!  loop:  schedule::plan(now)          (KR 08:50–20:10 KST, US 03:50–20:10 ET clamped to the KR windows)
 //!         ├─ no window: idle, no socket, until the next window or a control
 //!         └─ a window:  SessionSpec(market, date) ─▶ Pipeline + LakeWriter (+ QuoteWriter)
 //!                       HotSet(market, cap 40) ◀── hot_demand.v1 (runtime) + --symbols
@@ -26,6 +26,8 @@
 //!                       every session, in and out of the windows (module doc, "The desk")
 //!  always (unless --no-sweep): live::sweep ── the desk map's sweep_demand.v1 → live_sweep.v1,
 //!                       each market's regular session (a display tier: REST, never the runner's)
+//!  always (--rest-tape): held_lane::run ── the extended-session minutes of the lots and working
+//!                       orders of a market whose window is not open (module doc, "The held lane")
 //! ```
 //!
 //! # The desk
@@ -80,6 +82,17 @@
 //! with two keys. A restart inside a window
 //! continues the day's partitions: the lake writer seeds itself from the
 //! committed generation.
+//!
+//! # The held lane
+//!
+//! The windows cut the extended sessions (KR's NXT pre-market before 08:50, the US pre- and
+//! after-market outside the clamped US window), where a lot's extended-session stop still
+//! needs live minutes. With `--rest-tape` the held lane (`crate::held_lane`) polls them for the
+//! lots and working orders of the demand, beside the windows: REST only, on the first key —
+//! on the open window's tape client, whose pacer then bounds both. A window claims its market
+//! from the lane (`LaneGates`) before it opens its tape's writers and hands it back after its
+//! last commit, so the window and the lane never write a market's partitions at once. Its
+//! state per market is the snapshot's `held_lane`.
 //!
 //! # The control channel
 //!
@@ -140,6 +153,7 @@ use tokio::sync::{mpsc, watch};
 use crate::config::{EnvFile, SessionSpec, StreamCredentials};
 use crate::coverage::{CoverageTracker, CoverageWriter};
 use crate::error::StreamError;
+use crate::held_lane::{HeldLaneConfig, HeldLaneInput, HeldLaneView, LaneGates, held_targets};
 use crate::hot::{HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
 use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
 use crate::lake_gc::{self, PinAuthority};
@@ -628,6 +642,10 @@ pub struct CollectorSnapshot {
     /// HOT targets the allocator granted that no session had room for (`hot::split_targets`).
     #[serde(skip_serializing_if = "is_zero")]
     pub unplaced_targets: usize,
+    /// The REST tapes: `--tape-keys` asked, and how many run — one when the env file holds one
+    /// quote key, whatever was asked. Absent without `--rest-tape`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tape_keys: Option<TapeKeysView>,
     /// Bar rows committed, this process.
     pub rows_committed: u64,
     /// Quote rows committed, this process.
@@ -671,6 +689,9 @@ pub struct CollectorSnapshot {
     pub live: Option<LiveView>,
     /// The desk map's sweep (`crate::live::sweep`); `None` with `--no-sweep`.
     pub sweep: Option<SweepView>,
+    /// The held lane (`crate::held_lane`): the extended-session minutes of the lots and working
+    /// orders of a market whose window is not open; `None` without `--rest-tape`.
+    pub held_lane: Option<HeldLaneView>,
     /// Last failure, safe to show.
     pub fault: Option<String>,
 }
@@ -814,6 +835,8 @@ struct Collector {
     /// The live watch task.
     live: Option<LiveLink>,
     sweep: Option<SweepLink>,
+    /// The held lane task (`crate::held_lane`).
+    held_lane: Option<HeldLaneLink>,
     /// The desk's demand, as last read.
     ui: Vec<UiWatch>,
     /// UI tickers the socket holds, per market, as last told to the watch.
@@ -858,6 +881,27 @@ struct SweepLink {
     fault: Option<String>,
 }
 
+/// The REST tapes, for the snapshot (`--tape-keys`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct TapeKeysView {
+    /// Tapes asked (`--tape-keys`).
+    pub asked: usize,
+    /// Tapes running: one per quote key, at most the keys the env file holds.
+    pub running: usize,
+}
+
+/// The running held lane (`crate::held_lane`).
+struct HeldLaneLink {
+    /// The lots and working orders of the demand, and the open window's tape client.
+    input: watch::Sender<HeldLaneInput>,
+    view: watch::Receiver<HeldLaneView>,
+    /// The per-market writer gates a window claims (`serve`).
+    gates: LaneGates,
+    shutdown: watch::Sender<bool>,
+    handle: Option<tokio::task::JoinHandle<Result<(), StreamError>>>,
+    fault: Option<String>,
+}
+
 /// How often the socket's last prints of UI instruments are forwarded.
 pub const UI_FORWARD_EVERY: Duration = Duration::from_millis(200);
 
@@ -873,6 +917,8 @@ struct TapeLink {
     /// The pending-entry book poll's targets; changed only when they change.
     pending_plan: watch::Sender<Vec<TapeTarget>>,
     handle: tokio::task::JoinHandle<Result<(), StreamError>>,
+    /// The tape's first-key client: the held lane calls on it while the window is open.
+    api: SharedRest,
 }
 
 async fn next_tape(link: &mut Option<TapeLink>) -> Option<TapeEvent> {
@@ -944,6 +990,10 @@ impl Collector {
                 Vec::new()
             },
             unplaced_targets: self.unplaced,
+            tape_keys: self.options.rest_tape.is_some().then(|| TapeKeysView {
+                asked: self.options.tape_keys,
+                running: self.tape_keys_running(),
+            }),
             rows_committed: self.rows_committed,
             quote_rows_committed: self.quote_rows_committed,
             tiers: self.tiers(),
@@ -977,7 +1027,24 @@ impl Collector {
                 }
                 view
             }),
+            held_lane: self.held_lane.as_ref().map(|link| {
+                let mut view = link.view.borrow().clone();
+                if view.fault.is_none() {
+                    view.fault.clone_from(&link.fault);
+                }
+                view
+            }),
             fault: self.fault.clone(),
+        }
+    }
+
+    /// The REST tapes that run: two when `--tape-keys 2` asked it and the env file holds two
+    /// quote keys, else one.
+    fn tape_keys_running(&self) -> usize {
+        if self.options.tape_keys > 1 && self.credentials.len() > 1 {
+            2
+        } else {
+            1
         }
     }
 
@@ -1007,6 +1074,18 @@ impl Collector {
                 Err(_) => "sweep: task did not finish".to_string(),
             };
             tracing::error!(fault = %fault, "sweep stopped; the collector continues");
+            link.fault = Some(fault);
+        }
+        if let Some(link) = self.held_lane.as_mut()
+            && link.handle.as_ref().is_some_and(|h| h.is_finished())
+            && let Some(handle) = link.handle.take()
+        {
+            let fault = match handle.await {
+                Ok(Ok(())) => "held lane: ended".to_string(),
+                Ok(Err(error)) => format!("held lane: {error}"),
+                Err(_) => "held lane: task did not finish".to_string(),
+            };
+            tracing::error!(fault = %fault, "held lane stopped; the collector continues");
             link.fault = Some(fault);
         }
     }
@@ -1205,6 +1284,34 @@ impl Collector {
             self.demand_view.unserved = 0;
             self.demand_view.unplaced = 0;
         }
+        self.send_held_targets();
+    }
+
+    /// Hands the held lane the lots and working orders of the demand as last read
+    /// (`crate::held_lane::held_targets`), when they or the demand's standing changed.
+    fn send_held_targets(&self) {
+        let Some(link) = &self.held_lane else {
+            return;
+        };
+        let document = self.demand.as_ref();
+        let (kr, kr_unsupported) = held_targets(document, &self.options.us_venues, MarketId::Kr);
+        let (us, us_unsupported) = held_targets(document, &self.options.us_venues, MarketId::Us);
+        let demand = self.demand_view.standing;
+        link.input.send_if_modified(|input| {
+            let changed = input.kr != kr
+                || input.us != us
+                || input.kr_unsupported != kr_unsupported
+                || input.us_unsupported != us_unsupported
+                || input.demand != demand;
+            if changed {
+                input.kr = kr;
+                input.us = us;
+                input.kr_unsupported = kr_unsupported;
+                input.us_unsupported = us_unsupported;
+                input.demand = demand;
+            }
+            changed
+        });
     }
 
     fn hot_config(&self, market: MarketId) -> HotConfig {
@@ -1407,6 +1514,7 @@ impl Collector {
     /// module doc "budget"): one task, all ending with the session.
     fn start_tape(&self, spec: &SessionSpec, config: &RestConfig) -> Result<TapeLink, StreamError> {
         let api = SharedRest::new(KisRest::new(&self.credentials[0], config)?);
+        let lane_api = api.clone();
         // With a second key, the polls beside the tape run on its own client and pacer: KIS meters
         // REST calls per app key (EGW00201), so the second key's budget is added, not shared (SB-42).
         let side_api = match self.credentials.get(1) {
@@ -1417,7 +1525,7 @@ impl Collector {
         let tape = Tape::new(spec.clone(), buckets, self.options.quotes);
         // One tape per key when asked and two keys are configured (`tape_keys`): the second on
         // the second key's client, beside its book, VI and ranking polls under one pacer.
-        let split = self.options.tape_keys > 1 && self.credentials.len() > 1;
+        let split = self.tape_keys_running() > 1;
         let keys = if split { 2 } else { 1 };
         let (plan, plan_rx) =
             watch::channel(crate::tape::targets_of_key(&self.tape_targets, 0, keys));
@@ -1525,6 +1633,7 @@ impl Collector {
             }
         });
         Ok(TapeLink {
+            api: lane_api,
             events,
             shutdown,
             plan,
@@ -1826,6 +1935,23 @@ impl Collector {
             links.push(Some(self.connect(index, group.clone())?));
         }
         let mut retry_at: Vec<Option<tokio::time::Instant>> = vec![None; keys];
+        // The tape's datasets are the held lane's too (`crate::held_lane`): this market's
+        // partitions are claimed before the tape's writers open and held past the last commit.
+        let lane_gates = self.held_lane.as_ref().map(|link| link.gates.clone());
+        let lane_claim = match lane_gates {
+            Some(gates) => {
+                let claim = gates.claim(market).await;
+                if claim.waited >= Duration::from_secs(1) {
+                    tracing::info!(
+                        market = market.code(),
+                        waited_ms = u64::try_from(claim.waited.as_millis()).unwrap_or(u64::MAX),
+                        "the held lane handed the market to its window"
+                    );
+                }
+                Some(claim)
+            }
+            None => None,
+        };
         let mut tape_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) if self.options.rest_tape.is_some() => {
                 Some(LakeWriter::for_dataset(
@@ -1845,6 +1971,18 @@ impl Collector {
                     root.clone(),
                     format!("stock-stream-tape-ext-{}", std::process::id()),
                     TAPE_EXT_DATASET,
+                    stock_domain::arrow_schema::Timeframe::M1,
+                ))
+            }
+            _ => None,
+        };
+        // KR NXT pre-/after-market minutes (`crate::nxt`, `bars_nxt`): the tape's third dataset.
+        let mut tape_nxt_writer = match (&self.options.lake_root, self.options.dry_run) {
+            (Some(root), false) if self.options.rest_tape.is_some() && market == MarketId::Kr => {
+                Some(LakeWriter::for_dataset(
+                    root.clone(),
+                    format!("stock-stream-tape-nxt-{}", std::process::id()),
+                    crate::nxt::NXT_DATASET,
                     stock_domain::arrow_schema::Timeframe::M1,
                 ))
             }
@@ -1901,6 +2039,11 @@ impl Collector {
             Some(config) => Some(self.start_tape(&spec, config)?),
             None => None,
         };
+        // Meanwhile the held lane calls on this tape's client: one pacer for both.
+        if let (Some(link), Some(tape)) = (&self.held_lane, &tape) {
+            link.input
+                .send_modify(|input| input.window_api = Some(tape.api.clone()));
+        }
         let base_tape_rows = self.tape_rows_committed;
         let base_tape_ext_rows = self.tape_ext_rows_committed;
         let base_tape_quotes = self.tape_quote_rows_committed;
@@ -1943,6 +2086,7 @@ impl Collector {
                                 TapeWriters {
                                     bars: tape_writer.as_mut(),
                                     ext_bars: tape_ext_writer.as_mut(),
+                                    nxt_bars: tape_nxt_writer.as_mut(),
                                     quotes: quote_writer.as_mut(),
                                 },
                                 &batch,
@@ -1955,7 +2099,7 @@ impl Collector {
                             self.tape_quote_rows_committed = base_tape_quotes + tape_quotes;
                         }
                         Some(TapeEvent::View(view)) => {
-                            self.tape_views.insert(view.key, view);
+                            self.tape_views.insert(view.key, *view);
                             let views: Vec<&TapeView> = self.tape_views.values().collect();
                             self.tape_view = crate::tape::merge_views(&views);
                         }
@@ -2184,6 +2328,7 @@ impl Collector {
                             TapeWriters {
                                 bars: tape_writer.as_mut(),
                                 ext_bars: tape_ext_writer.as_mut(),
+                                nxt_bars: tape_nxt_writer.as_mut(),
                                 quotes: quote_writer.as_mut(),
                             },
                             &batch,
@@ -2252,6 +2397,12 @@ impl Collector {
         }
         self.rows_committed = base_rows + pipeline.counters().rows_committed;
         self.quote_rows_committed = base_quotes + pipeline.counters().quote_rows_committed;
+        // Every commit of the window is done: the market goes back to the held lane, which
+        // calls on its own client again.
+        if let Some(link) = &self.held_lane {
+            link.input.send_modify(|input| input.window_api = None);
+        }
+        drop(lane_claim);
         // A window that ended gets its close pass and, once every grace has
         // run out, its last one — both started from `run`'s idle loop when no
         // pass is running, never awaited (module doc, "Lake gc"). A stop is
@@ -2493,11 +2644,27 @@ pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec
                     && crate::hot_demand::urgency_tier(demand.urgency)
                         == Some(crate::hot_demand::PRIORITY_OBSERVING))
             });
+        // A lot held or an order working on it: the extended phases poll it first, and in KR its
+        // NXT minutes too — the extended-session stop's input (`crate::nxt`, de 2026-10-14; the
+        // same depth in both markets, lead 6e 2026-10-14).
+        // An entry armed or triggered: sized on the next view, so it leads the head too.
+        let imminent = demands.iter().any(|demand| {
+            demand.instrument_id.as_str() == ticker && demand.reason == DemandReason::PendingEntry
+        });
+        let held_due = demands.iter().any(|demand| {
+            demand.instrument_id.as_str() == ticker
+                && matches!(
+                    demand.reason,
+                    DemandReason::OpenPosition | DemandReason::PendingOrder
+                )
+        });
         targets.push(TapeTarget {
             instrument_id: ticker.to_string(),
             us_venue,
             ws_held: granted.contains(ticker),
             book_due: !observing_only,
+            held_due,
+            imminent,
         });
     }
     targets
@@ -2545,6 +2712,8 @@ pub struct TapeWriters<'a> {
     pub bars: Option<&'a mut LakeWriter>,
     /// Extended-session minute bars.
     pub ext_bars: Option<&'a mut LakeWriter>,
+    /// KR NXT pre-/after-market minute bars (`crate::nxt::NXT_DATASET`).
+    pub nxt_bars: Option<&'a mut LakeWriter>,
     /// REST books.
     pub quotes: Option<&'a mut QuoteWriter>,
 }
@@ -2556,6 +2725,8 @@ pub struct TapeCommitted {
     pub bars: u64,
     /// Extended-session minute bars.
     pub ext_bars: u64,
+    /// KR NXT pre-/after-market minute bars.
+    pub nxt_bars: u64,
     /// REST books.
     pub books: u64,
 }
@@ -2585,6 +2756,12 @@ pub fn commit_tape_batch(
             &batch.ext_bars,
             &mut committed.ext_bars,
             "REST extended-session minute bars",
+        ),
+        (
+            writers.nxt_bars,
+            &batch.nxt_bars,
+            &mut committed.nxt_bars,
+            "REST NXT minute bars",
         ),
     ] {
         match writer {
@@ -2758,6 +2935,13 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         dry_run = options.dry_run,
         "stock-stream supervised boot"
     );
+    if options.rest_tape.is_some() && options.tape_keys > credentials.len() {
+        tracing::warn!(
+            asked = options.tape_keys,
+            keys = credentials.len(),
+            "--tape-keys asks for more tapes than the env file holds quote keys: one tape, on the first key"
+        );
+    }
     let mut control = control_channel();
     let started_at_ns = wall_clock_ns()?;
     let live = match &options.live {
@@ -2826,6 +3010,42 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         }
         None => None,
     };
+    // The held lane (`crate::held_lane`), with the REST tape: its own client on the first key
+    // between windows, the open window's tape client within one.
+    let held_lane = match &options.rest_tape {
+        Some(rest) => {
+            let own_api = SharedRest::new(KisRest::new(&credentials[0], rest)?);
+            let gates = LaneGates::default();
+            let config = HeldLaneConfig {
+                markets: options.markets.clone(),
+                lake_root: options.lake_root.clone(),
+                dry_run: options.dry_run,
+                kr: kr.clone(),
+                us: us.clone(),
+            };
+            let (input, input_rx) = watch::channel(HeldLaneInput::default());
+            let (view_tx, view) = watch::channel(HeldLaneView::default());
+            let (shutdown, shutdown_rx) = watch::channel(false);
+            let handle = tokio::spawn(crate::held_lane::run(
+                config,
+                gates.clone(),
+                own_api,
+                input_rx,
+                view_tx,
+                shutdown_rx,
+            ));
+            tracing::info!(rate = rest.rate_per_sec, "held lane started");
+            Some(HeldLaneLink {
+                input,
+                view,
+                gates,
+                shutdown,
+                handle: Some(handle),
+                fault: None,
+            })
+        }
+        None => None,
+    };
     let mut collector = Collector {
         options,
         credentials,
@@ -2867,6 +3087,7 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         printed: None,
         live,
         sweep,
+        held_lane,
         ui: Vec::new(),
         ui_ws: BTreeMap::new(),
         ui_forwarded: BTreeMap::new(),
@@ -2901,7 +3122,7 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
             let until = u64::try_from(next.start_ns.saturating_sub(now)).unwrap_or(0);
             Duration::from_nanos(until).min(IDLE_RECHECK)
         });
-        if collector.live.is_some() || collector.sweep.is_some() {
+        if collector.live.is_some() || collector.sweep.is_some() || collector.held_lane.is_some() {
             // The live view's standing reaches the snapshot between windows too.
             wait = wait.min(LIVE_PUBLISH_IDLE);
         }
@@ -2920,6 +3141,14 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         let _ = link.shutdown.send(true);
         if let Some(handle) = link.handle.take() {
             // A cycle in flight finishes its call; bounded so it cannot hold the stop.
+            let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
+        }
+    }
+    if let Some(mut link) = collector.held_lane.take() {
+        let _ = link.shutdown.send(true);
+        if let Some(handle) = link.handle.take() {
+            // A cycle in flight stops at its next claim check and commits what it holds;
+            // bounded so it cannot hold the stop.
             let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
         }
     }

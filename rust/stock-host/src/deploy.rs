@@ -24,20 +24,24 @@
 //!      `bars_rest`, and the bar lanes take that tape (`bar_lanes.source =
 //!      "M1"`) — every HOT instrument's lanes and session activity from one
 //!      tape, whichever of them hold a socket slot — in the markets of
-//!      [`MINUTE_LANE_MARKETS`] (KR): a US REST minute's volume is not the
-//!      consolidated tape, every US minute is `DEGRADED` and could never pass
-//!      the capability gate, so the US lanes stay on the prints. In a minute
-//!      lane market the lanes' routes and `SESSION.ACTIVITY` are registered
-//!      under the minute tape's provider — the one their facts carry — and
-//!      elsewhere under the provider the operator states. SB-47 (lead 46,
-//!      2026-10-13, decision (ii)): outside the minute lane markets `OHLCV.M1`
-//!      is the lane rolled from the prints — registered under the prints'
-//!      provider, declared among the lane timeframes, with no minute tail
-//!      (a REST minute on the same route would latch a conflict with it); a US
-//!      name off the socket has no `M1` and no market event, and says why;
+//!      [`MINUTE_LANE_MARKETS`] (KR and, since lead 6e 2026-10-14 decision 3,
+//!      US: a US name off the socket's 40 slots had no `M1` at all; a US REST
+//!      minute is the exchange prints, the socket's basis, and its quality the
+//!      prices' since lead 46 2026-10-13, so it passes the capability gate as a
+//!      KR minute does). In a minute lane market the lanes' routes and
+//!      `SESSION.ACTIVITY` are registered under the minute tape's provider —
+//!      the one their facts carry — and elsewhere under the provider the
+//!      operator states. SB-47 (lead 46, 2026-10-13, decision (ii)): outside
+//!      the minute lane markets (none deployed now) `OHLCV.M1` is the lane
+//!      rolled from the prints — registered under the prints' provider,
+//!      declared among the lane timeframes, with no minute tail (a REST minute
+//!      on the same route would latch a conflict with it);
 //!      With it, `[collector] ranks` adds the ranking polls (`--ranks`, lake
 //!      `rank_snap.v1`) the intraday momentum discovery reads; a deployed package
-//!      of that rule without them is refused (`S11_RANKS_NOT_CONFIGURED`).
+//!      of that rule without them is refused (`S11_RANKS_NOT_CONFIGURED`); and
+//!      the tape runs on both quote keys (`--tape-keys 2`, a tape per key, the
+//!      targets split by a stable hash — decision e, lead 6e 2026-10-14) unless
+//!      `[collector] tape_keys = 1` keeps it on the first;
 //!    * every other intraday `OHLCV.<TF>` a package declares, as a bar lane
 //!      rolled up from `S1` (`REGULAR_ONLY`);
 //!    * `OHLCV.D1` when a package declares it or any daily-derived fact is
@@ -293,9 +297,17 @@ pub const COLLECTOR_RANKS_WITHOUT_REST_TAPE: &str = "COLLECTOR_RANKS_WITHOUT_RES
 /// A deployed package discovers with the intraday momentum rule (`S11`) and `[collector] ranks`
 /// names no list: its discovery would read no ranking and starve without saying so.
 pub const S11_RANKS_NOT_CONFIGURED: &str = "S11_RANKS_NOT_CONFIGURED";
+/// The app keys the REST tape runs on when `[collector] tape_keys` is absent: both quote keys
+/// (decision e, lead 6e 2026-10-14 — the second key's budget doubles the minutes polled).
+pub const DEFAULT_TAPE_KEYS: u8 = 2;
+/// `[collector] tape_keys` is neither 1 nor 2.
+pub const COLLECTOR_TAPE_KEYS_INVALID: &str = "COLLECTOR_TAPE_KEYS_INVALID";
+/// `[collector] tape_keys` without the REST tape (`[capabilities."OHLCV.M1"]`) it splits.
+pub const COLLECTOR_TAPE_KEYS_WITHOUT_REST_TAPE: &str = "COLLECTOR_TAPE_KEYS_WITHOUT_REST_TAPE";
 /// Markets whose bar lanes take the REST minute tape when it is bound
-/// (module doc, step 2).
-pub const MINUTE_LANE_MARKETS: [MarketId; 1] = [MarketId::Kr];
+/// (module doc, step 2): both, US since lead 6e 2026-10-14 (decision 3 — the same depth
+/// as KR: every demanded US name's lanes from the tape, the socket's 40 slots or not).
+pub const MINUTE_LANE_MARKETS: [MarketId; 2] = [MarketId::Kr, MarketId::Us];
 const DAILY: &str = "OHLCV.D1";
 const WEEKLY: &str = "OHLCV.W1";
 const UNIVERSE_SCHEMA: &str = "stockbot_universe.v1";
@@ -391,6 +403,13 @@ pub struct CollectorDecl {
     /// none, refused when a deployed package discovers with the momentum rule.
     #[serde(default)]
     pub ranks: Vec<String>,
+    /// The app keys the REST tape runs on (`--tape-keys`): 2 = a tape per quote key, the
+    /// targets split by a stable hash, the second beside that key's book, VI and ranking
+    /// polls; 1 = the first key only. Absent = [`DEFAULT_TAPE_KEYS`]. The collector runs one
+    /// tape when its env file holds one key, and says so (`tape_keys` in its health). Needs
+    /// the REST tape.
+    #[serde(default)]
+    pub tape_keys: Option<u8>,
 }
 
 /// `[broker_view]`: the Toss account reader's credentials, by path.
@@ -1920,7 +1939,8 @@ fn boot_document(
             let minute_lane = MINUTE_LANE_MARKETS.contains(&market.market);
             let primary = match operator.capabilities.get(MINUTES) {
                 Some(minutes) if plan.minutes && tape_derived && minute_lane => &minutes.provider,
-                // SB-47: elsewhere `OHLCV.M1` is the lane rolled from the prints.
+                // SB-47: outside the minute lane markets `OHLCV.M1` is the lane rolled
+                // from the prints.
                 _ if plan.minutes && capability == MINUTES && !minute_lane => {
                     &operator
                         .capabilities
@@ -2107,10 +2127,8 @@ fn shadow_config(
             "session_policy": "REGULAR_ONLY"
         });
         if plan.minutes {
-            // The minute tape takes the lanes where its bars can pass the
-            // capability gate: a US minute's volume is not the consolidated
-            // tape (`stock_stream::tape`, every US REST bar DEGRADED), so the
-            // US lanes stay on the socket's prints.
+            // The minute tape takes the lanes of the minute lane markets (KR and
+            // US: a US REST minute is the exchange prints, rated by its prices).
             let sources: serde_json::Map<String, Value> = MINUTE_LANE_MARKETS
                 .iter()
                 .filter(|market| markets.iter().any(|plan| plan.market == **market))
@@ -2389,6 +2407,11 @@ fn stockctl_files(
             // checked by [`collector_ranks`]).
             if !operator.collector.ranks.is_empty() {
                 args.extend(["--ranks".to_owned(), operator.collector.ranks.join(",")]);
+            }
+            // A tape per quote key (`[collector] tape_keys`, checked by [`collector_tape_keys`]).
+            let tape_keys = operator.collector.tape_keys.unwrap_or(DEFAULT_TAPE_KEYS);
+            if tape_keys > 1 {
+                args.extend(["--tape-keys".to_owned(), tape_keys.to_string()]);
             }
         }
         if let Some(venues) = us_venues {
@@ -3043,6 +3066,24 @@ fn collector_ranks(operator: &OperatorFile, packages: &[Package]) -> Result<()> 
     Ok(())
 }
 
+/// `[collector] tape_keys`: 1 or 2, and only with the REST tape it splits.
+fn collector_tape_keys(operator: &OperatorFile) -> Result<()> {
+    let Some(keys) = operator.collector.tape_keys else {
+        return Ok(());
+    };
+    if !(1..=2).contains(&keys) {
+        return Err(refuse(format!(
+            "{COLLECTOR_TAPE_KEYS_INVALID}: [collector] tape_keys = {keys} - 1 (the first quote key) or 2 (a tape per key)"
+        )));
+    }
+    if !operator.capabilities.contains_key(MINUTES) {
+        return Err(refuse(format!(
+            "{COLLECTOR_TAPE_KEYS_WITHOUT_REST_TAPE}: [collector] tape_keys needs the REST tape it splits ([capabilities.\"{MINUTES}\"])"
+        )));
+    }
+    Ok(())
+}
+
 fn broker_view(decl: Option<&BrokerViewDecl>) -> Result<()> {
     let Some(decl) = decl else {
         return Ok(());
@@ -3170,6 +3211,7 @@ fn generate(operator: OperatorFile, now_ns: i64, staged: bool) -> Result<Generat
     // 1–2: the packages and what they need bound.
     let packages = compile_packages(&operator.paths.packages, now_ns)?;
     collector_ranks(&operator, &packages)?;
+    collector_tape_keys(&operator)?;
     let plan = plan(
         &packages,
         operator.capabilities.contains_key(MINUTES),
@@ -3950,8 +3992,10 @@ struct RegimeBasisPin {
 /// The regime basis table of the deployment (`paths.regime_basis`, else the
 /// repository's): `None` when no table is named and the repository holds none
 /// (warned — every `vol_mult` and every US `regime_mult` stays 1.0
-/// `NOT_READY`). Per market deployed: a KR basis that is not the KR benchmark
-/// refuses (its target would be read against another series); a basis the
+/// `NOT_READY`). Per market deployed: a KR basis that is not the KR benchmark,
+/// or a KR board's basis that is not that board's benchmark (SB-56), refuses
+/// (its target would be read against another series), a board the table names
+/// no basis for is warned; a basis the
 /// lake holds too few `D1` rows of for a label, rows of it the runner's
 /// conversion refuses, or a target not measured, are warned.
 fn regime_basis(
@@ -3998,7 +4042,33 @@ fn regime_basis(
                          1.0 NOT_READY"
                     )),
                 }
-                vec![basis]
+                // SB-56: a board's names read the board's index (`regime_basis.rs`); the
+                // table's basis of each board is that board's benchmark.
+                let mut bases = vec![basis];
+                for (board, id) in &market.boards {
+                    match table.kr_board_basis(board) {
+                        Some(named) if named == id => {
+                            if !bases.contains(&named) {
+                                bases.push(named);
+                            }
+                        }
+                        Some(named) => {
+                            return Err(refuse(format!(
+                                "{}: markets.KR.boards.{board} {named} is not the {board} \
+                                 benchmark {id} ({}) — the board's vol target would be read \
+                                 against another series",
+                                path.display(),
+                                operator.paths.benchmarks.display()
+                            )));
+                        }
+                        None => warnings.push(format!(
+                            "KR board {board}: {} names no basis for it (markets.KR.boards) — \
+                             its names' vol_mult is 1.0 NOT_READY",
+                            path.display()
+                        )),
+                    }
+                }
+                bases
             }
             MarketId::Us => table.us_bases().into_iter().collect(),
         };

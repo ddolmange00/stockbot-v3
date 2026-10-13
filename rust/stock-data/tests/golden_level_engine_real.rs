@@ -128,6 +128,46 @@ fn golden() -> Value {
     Value::Object(out)
 }
 
+/// On every real chart, anchor and width mode the bands are disjoint (lead 6e 2026-10-14, the
+/// review of this golden): no two overlap or nest, on one side or across — no "resistance"
+/// reaches into the band holding the price — and at most one band holds the price.
+#[test]
+fn real_chart_bands_never_overlap_nest_or_reach_into_the_price_band() {
+    let got = golden();
+    for (ticker, name) in got.as_object().expect("names") {
+        for frame in ["day", "hour"] {
+            for mode in ["SINGLE", "PER_TF"] {
+                let set = &name[frame][mode];
+                let anchor = set["anchor"].as_i64().expect("anchor");
+                let mut edges: Vec<(i64, i64)> =
+                    ["supports_nearest", "resistances_nearest", "inside"]
+                        .into_iter()
+                        .flat_map(|side| set[side].as_array().expect("bands").iter())
+                        .map(|b| (b["lo"].as_i64().expect("lo"), b["hi"].as_i64().expect("hi")))
+                        .collect();
+                edges.sort_unstable();
+                for pair in edges.windows(2) {
+                    assert!(
+                        pair[0].1 < pair[1].0,
+                        "{ticker} {frame} {mode}: {:?} and {:?} overlap",
+                        pair[0],
+                        pair[1]
+                    );
+                }
+                let inside = set["inside"].as_array().expect("inside");
+                assert!(inside.len() <= 1, "{ticker} {frame} {mode}: {inside:?}");
+                for band in inside {
+                    let (lo, hi) = (band["lo"].as_i64(), band["hi"].as_i64());
+                    assert!(
+                        lo <= Some(anchor) && Some(anchor) <= hi,
+                        "{ticker} {frame} {mode}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn real_chart_bands_in_both_width_modes_are_the_reviewed_ones() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

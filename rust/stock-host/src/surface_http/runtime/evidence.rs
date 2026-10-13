@@ -69,7 +69,7 @@ const SECTOR_INDEX_VALUES: [&str; 1] = ["vs_sma200_pct"];
 /// "Sizing": `regime_<state>`), and why a playbook lot's stop was raised
 /// (`composition/manage.rs` STR-32 WP6: `pm_reason_<code>`, the codes of
 /// `stock_strategy::playbook::pm::RECORD_CODES` lower-cased).
-const CATEGORIES: [(&str, &[&str]); 9] = [
+const CATEGORIES: [(&str, &[&str]); 12] = [
     ("regime", &["bull", "sideways", "bear"]),
     // The index `rs_3m_vs_market_pp` was read against (`composition/plan.rs`, SB-56): the
     // benchmarks file's market and board benchmarks, lower-cased.
@@ -122,11 +122,33 @@ const CATEGORIES: [(&str, &[&str]); 9] = [
             "pm_moving_average",
             "pm_zone_breakout",
             "pm_zone_reject",
+            "pm_mom_day_low",
             "pm_invalid_brk_b2",
             "pm_invalid_rev_r2",
             "pm_invalid_mom_m2",
         ],
     ),
+    // What triggered a playbook lot's add (`composition/manage.rs` `pm_add_<trigger>`, CODEMAP
+    // A5: the trigger code lower-cased, its `PM_ADD_` once — the PM variants' adds and the zone
+    // machine's).
+    (
+        "pm_add",
+        &[
+            "pullback_high_break",
+            "breakout_pullback_reclaim",
+            "new_high_on_volume",
+            "zone_breakout",
+            "zone_retest",
+        ],
+    ),
+    // A held lot's zone event record (`composition/manage.rs` `ZoneMark`, CODEMAP A5).
+    (
+        "zone_event",
+        &["watch", "breakout", "reject", "reject_noted", "retest"],
+    ),
+    // A held lot's zone revision (`SCENARIO_REVISION`, `composition/manage.rs`
+    // `zone_revision_link`): its kind lower-cased.
+    ("revision", &["scenario_strengthened", "scenario_weakened"]),
 ];
 
 /// `raw / 10^scale` as a decimal string, every digit kept (the tape's raw
@@ -959,6 +981,33 @@ mod tests {
             assert_eq!(json["subject"], "pm_reason", "{code}");
             assert_eq!(json["category"], code);
         }
+        // CODEMAP A5: every add trigger reads as a `pm_add` category (its `PM_ADD_` once), a zone
+        // event as a `zone_event`, a holding revision's kind as a `revision`.
+        use stock_strategy::playbook::pm::{
+            AddTrigger, ZONE_ADD_BREAKOUT_CODE, ZONE_ADD_RETEST_CODE,
+        };
+        for code in [
+            AddTrigger::PullbackHighBreak.code(),
+            AddTrigger::BreakoutPullbackReclaim.code(),
+            AddTrigger::NewHighOnVolume.code(),
+            ZONE_ADD_BREAKOUT_CODE,
+            ZONE_ADD_RETEST_CODE,
+        ] {
+            let trigger = code.strip_prefix("PM_ADD_").expect("an add code");
+            let json = number_json(&number(
+                &format!("pm_add_{}", trigger.to_ascii_lowercase()),
+                1,
+                0,
+            ));
+            assert_eq!(json["subject"], "pm_add", "{code}");
+            assert_eq!(json["category"], trigger);
+        }
+        let event = number_json(&number("zone_event_reject_noted", 1, 0));
+        assert_eq!(event["subject"], "zone_event");
+        assert_eq!(event["category"], "REJECT_NOTED");
+        let revision = number_json(&number("revision_scenario_weakened", 1, 0));
+        assert_eq!(revision["subject"], "revision");
+        assert_eq!(revision["category"], "SCENARIO_WEAKENED");
     }
 
     fn row(account: &str, kind: stock_runtime::tape::StepKind, id: &str, seq: u64) -> TapeRow {

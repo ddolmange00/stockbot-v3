@@ -487,6 +487,8 @@ MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
     "volume_profiles": merge_volume_profile_rows,
     "regular_session_values": merge_regular_session_value_rows,
     "sec_fetch_receipts": merge_sec_fetch_receipt_rows,
+    # A KR day-list receipt is one read too: the same never-restated union.
+    "dart_list_receipts": merge_sec_fetch_receipt_rows,
 }
 
 
@@ -494,7 +496,7 @@ MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
 #: Python rules above are the originals it ports (parity: tests/unit/test_rows_snapshot_commit.py).
 RUST_MERGED = frozenset(
     {"relations", "fundamentals", "daily_values", "investor_flows", "volume_profiles",
-     "regular_session_values", "sec_fetch_receipts"}
+     "regular_session_values", "sec_fetch_receipts", "dart_list_receipts"}
 )  # fmt: skip
 
 

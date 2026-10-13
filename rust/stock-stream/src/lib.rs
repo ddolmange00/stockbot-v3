@@ -21,6 +21,8 @@
 //! | [`hot`] | [`stock_feed::alloc`] | which instruments may hold a scarce subscription |
 //! | [`hot_demand`] | [`stock_feed::alloc`] | (the runtime's HOT demand document, read here, written by `stock-host`) |
 //! | [`vi`] | [`stock_lake`] | (the polled KRX VI state of the runner's KR instruments, `vi_state.v2`) |
+//! | [`nxt`] | [`stock_lake`] | (the REST tape's KR NXT pre-/after-market minutes of the lots and working orders, `bars_nxt`) |
+//! | [`held_lane`] | [`tape`], [`stock_lake`] | (the extended-session minutes of the lots and working orders of a market whose window is not open: `bars_rest_ext`, `bars_nxt`) |
 //! | [`pending_book`] | [`tape`] · [`quotes`] | (REST books of the runner's pending entries the socket does not carry) |
 //! | [`schedule`] | [`stock_data::calendar`] | which market session is live, in its own zone |
 //! | [`live`] | [`stock_data::calendar`] · [`tape`] | (the desk's live view: `ui_demand.v1` in, `live_view.v2` cache out) |
@@ -72,19 +74,21 @@ pub mod credit_balance;
 pub mod error;
 pub mod facts;
 pub mod flow;
+pub mod held_lane;
 pub mod hot;
 pub mod hot_demand;
 pub mod lake_gc;
 pub mod live;
+pub mod nxt;
 pub mod pending_book;
 pub mod pipeline;
 pub mod placement;
 pub mod public_http;
 pub mod quotes;
 pub mod ranks;
-pub mod sector_index;
 pub mod rest;
 pub mod schedule;
+pub mod sector_index;
 pub mod session;
 pub mod tape;
 pub mod vi;

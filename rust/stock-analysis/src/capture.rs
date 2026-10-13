@@ -8,9 +8,9 @@
 //! The lake's D1 lanes on the back-adjusted view (`daily_view::view_series`, as known now): change
 //! = session close ÷ previous session close − 1. Thresholds [`KR_THRESHOLD_PCT`] /
 //! [`US_THRESHOLD_PCT`] `[U]`. Left out, counted in [`CaptureRun::excluded`]: a session that
-//! follows a cut of the view (an unexplained price break — no comparable previous close), and a
-//! KR change over [`KR_LIMIT_PCT`] (beyond the ±30 % daily limit: a corporate action the ledger
-//! does not explain, not a move).
+//! follows a cut of the view (`CUT_BEFORE_SESSION`: an unexplained price break — no comparable
+//! previous close; the KR view cuts a change beyond the ±30 % daily limit itself), and, as a
+//! backstop, a KR change over [`KR_LIMIT_PCT`] the view did not cut (`KR_BEYOND_LIMIT`).
 //!
 //! # The stages
 //!

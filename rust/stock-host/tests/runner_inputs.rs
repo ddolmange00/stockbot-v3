@@ -832,6 +832,7 @@ fn a_polled_block_filing_blocks_new_risk_the_same_session() {
     match disclosure::entry_gate(
         None,
         &usable_then,
+        &[],
         calendar.as_ref(),
         MarketId::Kr,
         CLEAN,
@@ -843,7 +844,15 @@ fn a_polled_block_filing_blocks_new_risk_the_same_session() {
         }
         other => panic!("{other:?}"),
     }
-    match disclosure::entry_gate(None, &[], calendar.as_ref(), MarketId::Kr, CLEAN, admitted) {
+    match disclosure::entry_gate(
+        None,
+        &[],
+        &[],
+        calendar.as_ref(),
+        MarketId::Kr,
+        CLEAN,
+        admitted,
+    ) {
         DisclosureGate::Unknown { reason } => assert!(reason.contains("acc_inputs"), "{reason}"),
         other => panic!("{other:?}"),
     }
@@ -852,6 +861,7 @@ fn a_polled_block_filing_blocks_new_risk_the_same_session() {
     match disclosure::entry_gate(
         None,
         &filings,
+        &[],
         calendar.as_ref(),
         MarketId::Kr,
         CLEAN,
@@ -860,27 +870,53 @@ fn a_polled_block_filing_blocks_new_risk_the_same_session() {
         DisclosureGate::Unknown { .. } => {}
         other => panic!("{other:?}"),
     }
-    assert_eq!(
-        disclosure::entry_gate(
-            None,
-            &filings,
-            calendar.as_ref(),
-            MarketId::Us,
-            "AAPL",
-            admitted
-        ),
-        DisclosureGate::NotApplicable
-    );
+    // The US reads the SEC 8-Ks by the same rules (owner D5, 2026-10-14): a 1.03 the poll holds
+    // blocks new risk; without one, no fetch receipt states the window covered — unknown, never
+    // clear.
+    let bankruptcy = polled("0000320193-26-000101", "8-K:1.03,9.01", SESSION, admitted);
+    match disclosure::entry_gate(
+        None,
+        std::slice::from_ref(&bankruptcy),
+        &[],
+        calendar.as_ref(),
+        MarketId::Us,
+        "AAPL",
+        admitted,
+    ) {
+        DisclosureGate::Blocked { source, hit } => {
+            assert_eq!(source, disclosure::SEC_SOURCE);
+            assert_eq!(hit.classification.category, "bankruptcy");
+        }
+        other => panic!("{other:?}"),
+    }
+    match disclosure::entry_gate(
+        None,
+        &[],
+        &[],
+        calendar.as_ref(),
+        MarketId::Us,
+        "AAPL",
+        admitted,
+    ) {
+        DisclosureGate::Unknown { reason } => {
+            assert!(reason.contains("SEC fetch receipt"), "{reason}")
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// STR-32 §0-2 PB-MOM catalyst: a filing of the decision day the poll holds
 /// is today's catalyst, classified by the one title table; without a snapshot
 /// the previous session states why it was not read; before the filing's
-/// admission the poll's silence is stated, never read as no filing; the US
-/// has no source.
+/// admission no filing is held, and without a receipt of the day's list that
+/// is stated as unread, never read as no filing — with one it is a covered
+/// none (lead 6e 2026-10-14); the US reads its 8-Ks and its fetch receipts.
 #[test]
 fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read() {
-    use stock_host::composition::disclosure::{self, CatalystReading, POLL_SILENCE_CAUSE};
+    use stock_host::composition::disclosure::{
+        self, CatalystReading, DAY_UNREAD_CAUSE, DayReceipts,
+    };
+    use stock_host::composition::runner_inputs::{ListReceipt, SecReceipt};
     let calendar = calendar();
     let admitted = kst(SESSION, 10, 8);
     let filings = vec![polled(
@@ -892,6 +928,7 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
     match disclosure::catalyst(
         None,
         &filings,
+        DayReceipts::default(),
         calendar.as_ref(),
         MarketId::Kr,
         CLEAN,
@@ -899,11 +936,13 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
     ) {
         CatalystReading::Read {
             today,
+            covered_through,
             previous_session,
             source,
             causes,
         } => {
             assert_eq!(today.len(), 1);
+            assert_eq!(covered_through, None);
             assert_eq!(today[0].filing, "20260922000222");
             assert_eq!(today[0].classification.category, "major_contract");
             assert!(today[0].classification.severity > 0);
@@ -920,6 +959,7 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
     match disclosure::catalyst(
         None,
         &filings,
+        DayReceipts::default(),
         calendar.as_ref(),
         MarketId::Kr,
         CLEAN,
@@ -928,23 +968,136 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
         CatalystReading::Read { today, causes, .. } => {
             assert!(today.is_empty());
             assert!(
-                causes.iter().any(|cause| cause == POLL_SILENCE_CAUSE),
+                causes.iter().any(|cause| cause == DAY_UNREAD_CAUSE),
                 "{causes:?}"
             );
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(
-        disclosure::catalyst(
+    // A DART day-list receipt of the decision day, committed before the instant: no filing is a
+    // covered none through the read's start; a receipt of another day, or one committed after
+    // the instant, covers nothing.
+    let receipt = |list_date: &str, fetched: i64, knowable: i64| ListReceipt {
+        receipt_id: format!("KR:{list_date}:{fetched}"),
+        list_date: list_date.parse().expect("a date"),
+        fetched_at_ns: fetched,
+        knowable_ns: knowable,
+    };
+    let read_whole = [receipt(SESSION, admitted - 120 * NS, admitted - 100 * NS)];
+    match disclosure::catalyst(
+        None,
+        &filings,
+        DayReceipts {
+            kr_lists: &read_whole,
+            sec: &[],
+        },
+        calendar.as_ref(),
+        MarketId::Kr,
+        CLEAN,
+        admitted - 1,
+    ) {
+        CatalystReading::Read {
+            today,
+            covered_through,
+            causes,
+            ..
+        } => {
+            assert!(today.is_empty());
+            assert_eq!(covered_through, Some(admitted - 120 * NS));
+            assert!(
+                !causes.iter().any(|cause| cause == DAY_UNREAD_CAUSE),
+                "{causes:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    for stale in [
+        receipt("2026-09-21", admitted - 120 * NS, admitted - 100 * NS),
+        receipt(SESSION, admitted - 120 * NS, admitted),
+    ] {
+        match disclosure::catalyst(
             None,
             &filings,
+            DayReceipts {
+                kr_lists: std::slice::from_ref(&stale),
+                sec: &[],
+            },
+            calendar.as_ref(),
+            MarketId::Kr,
+            CLEAN,
+            admitted - 1,
+        ) {
+            CatalystReading::Read {
+                covered_through, ..
+            } => assert_eq!(covered_through, None, "{stale:?}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // The US: the day's 8-Ks (decision day = the New York date, 2026-09-21 at 21:08 EDT); 1.01
+    // is the positive the KR supply contract is.
+    let agreement = polled(
+        "0000320193-26-000202",
+        "8-K:1.01,9.01",
+        "2026-09-21",
+        admitted,
+    );
+    match disclosure::catalyst(
+        None,
+        std::slice::from_ref(&agreement),
+        DayReceipts::default(),
+        calendar.as_ref(),
+        MarketId::Us,
+        "AAPL",
+        admitted,
+    ) {
+        CatalystReading::Read { today, source, .. } => {
+            assert_eq!(today.len(), 1);
+            assert!(today[0].classification.severity > 0, "{today:?}");
+            assert_eq!(source.as_deref(), Some(disclosure::SEC_SOURCE));
+        }
+        other => panic!("{other:?}"),
+    }
+    // The US without an 8-K today: the instrument's SEC fetch receipt of the New York decision
+    // day covers it; none — unread.
+    let fetched = admitted - 600 * NS;
+    let sec = SecReceipt {
+        receipt_id: format!("US:US-000000001:{fetched}"),
+        fetched_at_ns: fetched,
+        recent_from_ns: None,
+        truncated: false,
+        since: "2026-09-18".parse().expect("a date"),
+        knowable_ns: fetched + NS,
+    };
+    for (receipts, covered) in [(vec![sec.clone()], Some(fetched)), (Vec::new(), None)] {
+        match disclosure::catalyst(
+            None,
+            &[],
+            DayReceipts {
+                kr_lists: &[],
+                sec: &receipts,
+            },
             calendar.as_ref(),
             MarketId::Us,
             "AAPL",
-            admitted
-        ),
-        CatalystReading::NotApplicable
-    );
+            admitted,
+        ) {
+            CatalystReading::Read {
+                today,
+                covered_through,
+                causes,
+                ..
+            } => {
+                assert!(today.is_empty());
+                assert_eq!(covered_through, covered);
+                assert_eq!(
+                    causes.iter().any(|cause| cause == DAY_UNREAD_CAUSE),
+                    covered.is_none(),
+                    "{causes:?}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 /// The exit fires on a polled exit filing dated on or after the entry date,
@@ -1001,20 +1154,23 @@ fn a_polled_exit_filing_fires_the_exit_the_same_session() {
         ),
         None
     );
-    assert_eq!(
-        memo.exit_trigger(
+    // The US: the same exit on a 4.02 (non-reliance = audit rejection), the SEC source named; a
+    // KR-only category the 8-K has no item for (the halt) never reaches a US lot through an 8-K.
+    let non_reliance = polled("0000320193-26-000303", "8-K:4.02", SESSION, at);
+    let (source, hit) = memo
+        .exit_trigger(
             "lot-3",
             None,
-            &[halt],
+            &[non_reliance],
             calendar.as_ref(),
             MarketId::Us,
             "AAPL",
             entered,
-            at
-        ),
-        None,
-        "the rule is DART's: KR only"
-    );
+            at,
+        )
+        .expect("a 4.02 exits a US lot");
+    assert_eq!(source, stock_host::composition::disclosure::SEC_SOURCE);
+    assert_eq!(hit.classification.category, "audit_rejection");
 }
 
 /// `STRATEGY.md` §4-1 약화 · §7-1c (51f87cd4, 2026-10-06; review C1): a

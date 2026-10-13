@@ -23,25 +23,42 @@
 //! `STRATEGY.md` §7-1 ⑤ "폴 300초" and §9 "DART 공시 화이트리스트(… HOT 보유
 //! 300s)": the poll (`stockbot_io.jobs.poll_adverse_disclosures`, lake
 //! `events` `source=dart_list_poll`, read by `runner_inputs.rs`) records the
-//! instant this system first saw each of today's filings of the instruments
-//! it watches. Such a filing is usable from its admission instant — the same
+//! instant this system first saw each of today's filings — every listed
+//! company's since 2026-10-14 (lead 6e). Such a filing is usable from its admission instant — the same
 //! session — whatever its date (`stock_strategy::disclosure`
 //! `entry_gate_polled` / `exit_trigger_polled`): a block filing the poll holds
 //! blocks new risk, and an exit filing fires the exit, also when no snapshot
-//! is admissible. The poll watches a few instruments for one day, so it never
-//! completes the A11 window: its silence proves nothing, and the date feed's
-//! coverage still decides "clear". The entry instant of a lot is not kept, so
+//! is admissible. The poll reads one day, so it never completes the A11
+//! window: its silence proves nothing there, and the date feed's coverage
+//! still decides "clear". The entry instant of a lot is not kept, so
 //! a polled filing counts for its exit when it is dated on or after the
 //! entry's date — protection errs toward leaving. A hit the poll holds names
 //! its source `dart_list_poll`.
 //!
 //! # Markets
 //!
-//! The rule is a DART title rule: it applies to KR. `STRATEGY.md` §9 gives
-//! the US no `RISK_ONLY` disclosure source (SEC 8-K is weight 0, a Research
-//! Gate trigger), and the US snapshot states the input `UNSUPPORTED`; a US
-//! decision is [`DisclosureGate::NotApplicable`] — not "clear", and not a
-//! refusal the canon does not define.
+//! KR reads the DART list and poll. The US reads the SEC 8-Ks the same way (owner D5,
+//! 2026-10-14: "미장도 똑같은 깊이로"): the kernel's [`disclosure::classify`] reads an 8-K's
+//! items as the KR category of the same event (`stock_strategy::disclosure::SEC_8K_ITEMS` —
+//! 4.02 / 1.03 block and exit, 3.01 blocks new risk only — delisting notice or voluntary
+//! transfer, unjudged without the filing's text — 3.02 / 3.03 freeze, 1.01 the catalyst's
+//! positive), the
+//! runner hands the instrument's 8-K events (lake `events`, SB-54) as the polled filings — each
+//! usable from its receipt, the same session — and the A11 window's "clear" needs the SEC fetch
+//! receipts to cover it ([`us_feed`]): the union of what the knowable receipts read, as the
+//! KR date feed's `complete_from ..= complete_through`. A window they do not cover is
+//! [`DisclosureGate::Unknown`] — new risk refused `DATA_NOT_READY`, as KR without a snapshot.
+//!
+//! # Catalyst coverage
+//!
+//! [`catalyst`] reads the decision day's filings: a positive one is today's catalyst. "None
+//! today" is a reading only where a receipt states the day's list read whole
+//! ([`DayReceipts`], [`day_covered`]; lead 6e 2026-10-14): KR a `dart_list_receipts.v1`
+//! receipt of the decision day (the poll read every page of types I and B — where the
+//! catalyst's positives are filed — and kept every listed filing, through the read's start),
+//! US a SEC fetch receipt of the instrument fetched on the decision day (New York). Covered,
+//! no filing is a known none through [`CatalystReading::Read`]'s `covered_through`;
+//! otherwise it is unread and says so ([`DAY_UNREAD_CAUSE`]) — never a zero.
 //!
 //! # Unknown
 //!
@@ -57,12 +74,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::NaiveDate;
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_domain::market::MarketId;
+use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::Disclosure;
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
 use stock_strategy::disclosure::{self, EntryGate, ExitTrigger, FreezeTrigger, Hit, PolledFiling};
 
 use super::acc_inputs::AccInputBook;
 use super::derive_acc::walk;
+use super::runner_inputs::{ListReceipt, SecReceipt};
 
 /// Whether the A11 and §7-1 ⑤ rules apply to `market` (module doc).
 pub const fn applies(market: MarketId) -> bool {
@@ -133,24 +152,102 @@ fn no_snapshot(book: Option<&AccInputBook>, market: MarketId, at_ns: i64) -> Str
     }
 }
 
+/// The source a US hit or a clear reading names: the SEC events and their fetch receipts.
+pub const SEC_SOURCE: &str = "sec_8k_events";
+
+/// The US date feed of the A11 window (module doc, "Markets"): the instrument's 8-Ks usable at
+/// `at_ns` as records, complete over the union of what its knowable fetch receipts read — a
+/// receipt reads from its `since` (its truncated list's oldest acceptance, when that is later)
+/// through the US day before its fetch — merged where they touch, the run that reaches latest.
+/// No receipt = missing (why).
+pub fn us_feed(
+    sec: &[PolledFiling],
+    receipts: &[SecReceipt],
+    at_ns: i64,
+) -> Input<Feed<Disclosure>> {
+    let tz = market_tz(MarketId::Us);
+    let local = |at: i64| local_datetime(at, tz).date_naive();
+    let mut spans: Vec<(NaiveDate, NaiveDate)> = receipts
+        .iter()
+        .filter(|receipt| receipt.knowable_ns <= at_ns)
+        .filter_map(|receipt| {
+            let mut from = receipt.since;
+            if receipt.truncated
+                && let Some(oldest) = receipt.recent_from_ns
+            {
+                from = from.max(local(oldest).succ_opt()?);
+            }
+            let through = local(receipt.fetched_at_ns).pred_opt()?;
+            (from <= through).then_some((from, through))
+        })
+        .collect();
+    if spans.is_empty() {
+        return Input::Missing(format!(
+            "no SEC fetch receipt of the filer is knowable at {at_ns} (SB-54) — the 8-K list's \
+             coverage is unstated"
+        ));
+    }
+    spans.sort();
+    let mut runs: Vec<(NaiveDate, NaiveDate)> = Vec::new();
+    for (from, through) in spans {
+        match runs.last_mut() {
+            Some(run) if from <= run.1.succ_opt().unwrap_or(run.1) => run.1 = run.1.max(through),
+            _ => runs.push((from, through)),
+        }
+    }
+    let Some((complete_from, complete_through)) =
+        runs.into_iter().max_by_key(|(_, through)| *through)
+    else {
+        return Input::Missing("no SEC fetch receipt span".to_owned());
+    };
+    Input::Present(Feed {
+        complete_from,
+        complete_through,
+        records: sec
+            .iter()
+            .filter(|filing| filing.available_at_ns <= at_ns)
+            .map(|filing| Disclosure {
+                date: filing.date,
+                title: filing.title.clone(),
+                filing: filing.filing.clone(),
+            })
+            .collect(),
+        quality: Quality::Healthy,
+    })
+}
+
 /// A11 for new risk on `instrument` at `at_ns` (module doc): the admissible
-/// snapshot's date feed and the poll's filings of the instrument usable then.
+/// snapshot's date feed and the poll's filings of the instrument usable then;
+/// in the US the SEC 8-Ks (`polled`) over the window `receipts` cover ([`us_feed`]).
 pub fn entry_gate(
     book: Option<&AccInputBook>,
     polled: &[PolledFiling],
+    receipts: &[SecReceipt],
     calendar: &dyn MarketCalendar,
     market: MarketId,
     instrument: &str,
     at_ns: i64,
 ) -> DisclosureGate {
-    if !applies(market) {
-        return DisclosureGate::NotApplicable;
-    }
     let Some(day) = decision_day(calendar, market, at_ns) else {
         return DisclosureGate::Unknown {
             reason: format!("the calendar cannot place the session before {at_ns}"),
         };
     };
+    if !applies(market) {
+        let feed = us_feed(polled, receipts, at_ns);
+        return match disclosure::entry_gate_polled(&feed, polled, day, at_ns) {
+            EntryGate::Clear => DisclosureGate::Clear {
+                source: SEC_SOURCE.to_owned(),
+            },
+            EntryGate::Blocked(hit) => DisclosureGate::Blocked {
+                source: SEC_SOURCE.to_owned(),
+                hit,
+            },
+            EntryGate::Unknown(why) => DisclosureGate::Unknown {
+                reason: format!("{SEC_SOURCE}: {why}"),
+            },
+        };
+    }
     let snapshot = book.and_then(|book| book.admissible(market, at_ns));
     let missing: Input<Feed<Disclosure>>;
     let feed = match snapshot {
@@ -275,11 +372,13 @@ impl ExitMemo {
         entered: Option<NaiveDate>,
         at_ns: i64,
     ) -> Option<LotVerdicts> {
-        if !applies(market) {
-            return None;
-        }
         let day = decision_day(calendar, market, at_ns)?;
-        let snapshot = book.and_then(|book| book.admissible(market, at_ns));
+        // The US has no DART snapshot: its 8-Ks come as `polled` (module doc, "Markets").
+        let snapshot = if applies(market) {
+            book.and_then(|book| book.admissible(market, at_ns))
+        } else {
+            None
+        };
         let key: ExitKey = (
             snapshot.map(|snapshot| snapshot.id.clone()),
             day.date,
@@ -293,17 +392,27 @@ impl ExitMemo {
         let missing: Input<Feed<Disclosure>>;
         let feed = match snapshot {
             Some(snapshot) => &snapshot.inputs(instrument).disclosures,
+            None if !applies(market) => {
+                missing = Input::Missing(
+                    "the US 8-Ks are read as filings usable from their receipt".to_owned(),
+                );
+                &missing
+            }
             None => {
                 missing = Input::Missing(no_snapshot(book, market, at_ns));
                 &missing
             }
         };
         let exit = match disclosure::exit_trigger_polled(feed, polled, day, entered, None, at_ns) {
+            ExitTrigger::Exit(hit) if !applies(market) => Some((SEC_SOURCE.to_owned(), hit)),
             ExitTrigger::Exit(hit) => Some((source_of(&hit, polled, key.0.as_deref()), hit)),
             ExitTrigger::None | ExitTrigger::Unknown(_) => None,
         };
         let freeze =
             match disclosure::freeze_trigger_polled(feed, polled, day, entered, None, at_ns) {
+                FreezeTrigger::Freeze(hit) if !applies(market) => {
+                    Some((SEC_SOURCE.to_owned(), hit))
+                }
                 FreezeTrigger::Freeze(hit) => {
                     Some((source_of(&hit, polled, key.0.as_deref()), hit))
                 }
@@ -331,22 +440,22 @@ impl ExitMemo {
 /// 2026-10-13 04:1x: the cause, never a blank "unknown").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalystReading {
-    /// No disclosure source for the market (module doc, "Markets") — an
-    /// item no screen shows (owner rule 3).
-    NotApplicable,
     /// The filings read.
     Read {
         /// Filings dated the decision day the 300 s poll holds, usable at the
         /// instant (module doc, "The 300 s poll").
         today: Vec<Hit>,
+        /// The instant through which a receipt states the decision day's list read whole
+        /// (module doc, "Catalyst coverage"); `None` = no receipt: no filing is not none.
+        covered_through: Option<i64>,
         /// Filings dated the previous session in the admissible snapshot's
         /// DART list (every listed KR filer), when the list reaches it.
         previous_session: Vec<Hit>,
         /// The snapshot read, when one was.
         source: Option<String>,
-        /// Why a part says less than it seems: the poll watches the hot set
-        /// only, so no filing today is not proof of none; no snapshot, or a
-        /// list short of the previous session.
+        /// Why a part says less than it seems: no receipt states today's list
+        /// read whole, so no filing today is not proof of none; no snapshot, or
+        /// a list short of the previous session.
         causes: Vec<String>,
     },
     /// The calendar cannot place the decision day (why).
@@ -551,29 +660,69 @@ fn us_news_window(
     }
 }
 
-/// Stated whenever the poll holds no filing of the day for the instrument.
-pub const POLL_SILENCE_CAUSE: &str =
-    "당일 공시는 300초 폴의 감시 종목만 수집 — 0건이 무공시를 뜻하지 않음";
+/// Stated whenever no filing of the day is held for the instrument and no receipt states the
+/// day's list read whole (module doc, "Catalyst coverage").
+pub const DAY_UNREAD_CAUSE: &str =
+    "당일 공시 목록을 끝까지 읽었다는 영수증이 없음 — 0건이 무공시를 뜻하지 않음";
+
+/// What states a decision day's filing list read whole (module doc, "Catalyst coverage").
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DayReceipts<'a> {
+    /// KR: the DART day-list receipts (market-wide).
+    pub kr_lists: &'a [ListReceipt],
+    /// US: the instrument's SEC fetch receipts.
+    pub sec: &'a [SecReceipt],
+}
+
+/// The instant through which `market`'s filing list of `day` is read whole at `at_ns` — the
+/// latest knowable receipt of that day (module doc, "Catalyst coverage"); `None` = none.
+pub fn day_covered(
+    receipts: DayReceipts<'_>,
+    market: MarketId,
+    day: NaiveDate,
+    at_ns: i64,
+) -> Option<i64> {
+    match market {
+        MarketId::Kr => receipts
+            .kr_lists
+            .iter()
+            .filter(|receipt| receipt.list_date == day && receipt.knowable_ns <= at_ns)
+            .map(|receipt| receipt.fetched_at_ns)
+            .max(),
+        MarketId::Us => {
+            let tz = market_tz(MarketId::Us);
+            receipts
+                .sec
+                .iter()
+                .filter(|receipt| {
+                    receipt.knowable_ns <= at_ns
+                        && local_datetime(receipt.fetched_at_ns, tz).date_naive() == day
+                })
+                .map(|receipt| receipt.fetched_at_ns)
+                .max()
+        }
+    }
+}
 
 /// The [`CatalystReading`] of `instrument` at `at_ns`: the poll's filings
-/// dated the decision day and the admissible snapshot's filings dated the
+/// dated the decision day — with the instant `receipts` state that day's list
+/// read whole through — and the admissible snapshot's filings dated the
 /// previous session.
 pub fn catalyst(
     book: Option<&AccInputBook>,
     polled: &[PolledFiling],
+    receipts: DayReceipts<'_>,
     calendar: &dyn MarketCalendar,
     market: MarketId,
     instrument: &str,
     at_ns: i64,
 ) -> CatalystReading {
-    if !applies(market) {
-        return CatalystReading::NotApplicable;
-    }
     let Some(day) = decision_day(calendar, market, at_ns) else {
         return CatalystReading::Unknown {
             reason: format!("the calendar cannot place the session before {at_ns}"),
         };
     };
+    let covered_through = day_covered(receipts, market, day.date, at_ns);
     let hit = |date: NaiveDate, filing: &str, title: &str| Hit {
         date,
         filing: filing.to_owned(),
@@ -586,8 +735,27 @@ pub fn catalyst(
         .map(|filing| hit(filing.date, &filing.filing, &filing.title))
         .collect();
     let mut causes = Vec::new();
-    if today.is_empty() {
-        causes.push(POLL_SILENCE_CAUSE.to_owned());
+    if !applies(market) {
+        // The US: the 8-Ks (`polled`) dated the decision day; the previous session's are in the
+        // same list (module doc, "Markets").
+        if today.is_empty() && covered_through.is_none() {
+            causes.push(DAY_UNREAD_CAUSE.to_owned());
+        }
+        let previous_session = polled
+            .iter()
+            .filter(|filing| filing.date == day.previous_session && filing.available_at_ns <= at_ns)
+            .map(|filing| hit(filing.date, &filing.filing, &filing.title))
+            .collect();
+        return CatalystReading::Read {
+            today,
+            covered_through,
+            previous_session,
+            source: Some(SEC_SOURCE.to_owned()),
+            causes,
+        };
+    }
+    if today.is_empty() && covered_through.is_none() {
+        causes.push(DAY_UNREAD_CAUSE.to_owned());
     }
     let snapshot = book.and_then(|book| book.admissible(market, at_ns));
     let mut previous_session = Vec::new();
@@ -619,6 +787,7 @@ pub fn catalyst(
     }
     CatalystReading::Read {
         today,
+        covered_through,
         previous_session,
         source: snapshot.map(|snapshot| snapshot.id.clone()),
         causes,

@@ -3010,7 +3010,9 @@ fn the_hot_demand_follows_the_candidate_and_then_its_lot() {
 /// 2026-10-13) for a package that plans a starter on the pair: the rig's S04
 /// plans none (`SWING_3_TRANCHE_V1`), so its KR candidate stays
 /// `ENTRY_NEAR_CANDIDATE` on the runner's own hints — the package, not the
-/// market, decides.
+/// market, decides. Lead 6e D9: only while its freshest close is in the
+/// starter's band (300 bp below `E` here) — 1 % under `E` takes the slot; 10 %
+/// under it, a close over `E`, or no close leaves it a near candidate.
 #[test]
 fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
     use stock_host::composition::hot_set::{CandidateHints, PendingMemory, demand_with};
@@ -3023,7 +3025,20 @@ fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
         rig.tick(at);
     }
     let runner: &Runner = rig.runner();
-    let build = |starter: Option<bool>| -> Vec<HotDemandEntry> {
+    let entry = runner
+        .scan()
+        .candidates()
+        .iter()
+        .find_map(|record| {
+            record
+                .scenario()
+                .map(|scenario| scenario.coordinates().entry())
+        })
+        .expect("the ready candidate's E");
+    let at = |percent: i64| {
+        Some(Price::new(entry.raw() * (100 + percent) / 100, entry.scale()).expect("price"))
+    };
+    let build = |starter: Option<Option<u32>>, close: Option<Price>| -> Vec<HotDemandEntry> {
         let hints = |record: &stock_strategy::lifecycle::CandidateRecord| {
             let own = runner.demand_hints(record);
             CandidateHints {
@@ -3035,7 +3050,7 @@ fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
             runner.scan(),
             runner.manage(),
             &|instrument| runner.instrument_market(instrument),
-            &|_, _| None,
+            &|_, _| close,
             &hints,
             day(9, 2, 0),
             &mut BTreeMap::new(),
@@ -3046,16 +3061,24 @@ fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
         entries
     };
 
-    let own = build(None);
+    let own = build(None, at(-1));
     assert_eq!(own.len(), 1, "{own:?}");
     assert_eq!(
         (own[0].market, own[0].reason),
         (MarketId::Kr, DemandReason::EntryNearCandidate),
         "a package planning no starter takes no starter entry"
     );
-    let starter = build(Some(true));
+    let starter = build(Some(Some(300)), at(-1));
     assert_eq!(starter.len(), 1, "{starter:?}");
     assert_eq!(starter[0].reason, DemandReason::StarterEntry);
+    for (close, why) in [
+        (at(-10), "out of its band"),
+        (at(1), "over E: crossed"),
+        (None, "no close"),
+    ] {
+        let near = build(Some(Some(300)), close);
+        assert_eq!(near[0].reason, DemandReason::EntryNearCandidate, "{why}");
+    }
     assert_eq!(starter[0].priority, Some(PRIORITY_SCENARIO_READY));
     assert_eq!(
         starter[0].requested_at_ns, own[0].requested_at_ns,

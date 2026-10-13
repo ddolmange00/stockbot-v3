@@ -73,9 +73,10 @@ use arrow::array::{RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use stock_domain::arrow_schema::{
     Timeframe, bars_schema, bars_schema_v2, break_verdicts_schema, candidates_schema,
-    corporate_actions_schema, daily_values_schema, decisions_schema, events_schema,
-    features_schema, fundamentals_schema, investor_flows_schema, regular_session_values_schema,
-    relations_schema, sec_fetch_receipts_schema, symbol_master_schema, volume_profiles_schema,
+    corporate_actions_schema, daily_values_schema, dart_list_receipts_schema, decisions_schema,
+    events_schema, features_schema, fundamentals_schema, investor_flows_schema,
+    regular_session_values_schema, relations_schema, sec_fetch_receipts_schema,
+    symbol_master_schema, volume_profiles_schema,
 };
 use stock_domain::canonical;
 use stock_domain::feature_rows;
@@ -149,6 +150,9 @@ pub const VOLUME_PROFILES_V1: &str = "volume_profiles.v1";
 /// SEC `submissions` read receipts, per instrument
 /// (`stock_domain::canonical::SEC_FETCH_RECEIPTS_DATASET`, SB-54).
 pub const SEC_FETCH_RECEIPTS_V1: &str = "sec_fetch_receipts.v1";
+/// Complete reads of a KST day's DART filing list
+/// (`stock_domain::canonical::DART_LIST_RECEIPTS_DATASET`, lead 6e 2026-10-14).
+pub const DART_LIST_RECEIPTS_V1: &str = "dart_list_receipts.v1";
 /// The KR kernels' regular-session day, keyed by ticker, first contract
 /// (`stock_domain::canonical::REGULAR_SESSION_VALUES_DATASET`, owner decision 2026-10-12).
 pub const REGULAR_SESSION_VALUES_V1: &str = "regular_session_values.v1";
@@ -197,7 +201,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 49] = [
+pub const KNOWN: [(&str, &[&str]); 51] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -214,6 +218,10 @@ pub const KNOWN: [(&str, &[&str]); 49] = [
     // a symbol-day already present as received) and from `bars_rest` whose
     // minutes every reader takes as the regular session. `bars.v2` only.
     (BARS_REST_EXT_DATASET, &[BARS_V2]),
+    // The REST minute tape's NXT minutes (KR pre- and after-market, KIS division `NX`): the
+    // `bars` columns and the `bars_rest_ext` layout, one writer (the collector), never merged
+    // with KRX's bars (the extended-session NXT stop reads them, lead 6e ↔ de 2026-10-14).
+    (BARS_NXT_DATASET, &[BARS_V2]),
     ("features", &[FEATURES_V1]),
     ("candidates", &[CANDIDATES_V1]),
     ("decisions", &[DECISIONS_V1]),
@@ -232,6 +240,10 @@ pub const KNOWN: [(&str, &[&str]); 49] = [
     (
         canonical::SEC_FETCH_RECEIPTS_DATASET,
         &[SEC_FETCH_RECEIPTS_V1],
+    ),
+    (
+        canonical::DART_LIST_RECEIPTS_DATASET,
+        &[DART_LIST_RECEIPTS_V1],
     ),
     (
         canonical::REGULAR_SESSION_VALUES_DATASET,
@@ -308,6 +320,8 @@ pub const BARS_REST_DATASET: &str = "bars_rest";
 /// Dataset of the REST minute tape's extended-session minutes
 /// (`stock_stream::tape`, module doc "Extended sessions").
 pub const BARS_REST_EXT_DATASET: &str = "bars_rest_ext";
+/// Dataset of the REST minute tape's NXT minutes (`stock_stream::tape`, module doc "NXT minutes").
+pub const BARS_NXT_DATASET: &str = "bars_nxt";
 /// Dataset of the extended-session minutes (`stock_domain::lake::BARS_EXT_DATASET`).
 pub const BARS_EXT_DATASET: &str = stock_domain::lake::BARS_EXT_DATASET;
 
@@ -672,6 +686,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         ("bars", BARS_V2) => Ok(bars_schema_v2(Timeframe::D1)),
         (BARS_REST_DATASET, BARS_V2) => Ok(bars_schema_v2(Timeframe::D1)),
         (BARS_REST_EXT_DATASET, BARS_V2) => Ok(bars_schema_v2(Timeframe::D1)),
+        (BARS_NXT_DATASET, BARS_V2) => Ok(bars_schema_v2(Timeframe::D1)),
         (BARS_EXT_DATASET, BARS_V1) => Ok(bars_schema(Timeframe::D1)),
         (BARS_EXT_DATASET, BARS_V2) => Ok(bars_schema_v2(Timeframe::D1)),
         ("features", FEATURES_V1) => Ok(features_schema()),
@@ -690,6 +705,9 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (canonical::VOLUME_PROFILES_DATASET, VOLUME_PROFILES_V1) => Ok(volume_profiles_schema()),
         (canonical::SEC_FETCH_RECEIPTS_DATASET, SEC_FETCH_RECEIPTS_V1) => {
             Ok(sec_fetch_receipts_schema())
+        }
+        (canonical::DART_LIST_RECEIPTS_DATASET, DART_LIST_RECEIPTS_V1) => {
+            Ok(dart_list_receipts_schema())
         }
         (canonical::REGULAR_SESSION_VALUES_DATASET, REGULAR_SESSION_VALUES_V1) => {
             Ok(regular_session_values_schema())
@@ -760,11 +778,12 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 38] = [
+pub const NO_ROW_RULES: [&str; 39] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
     BARS_REST_EXT_DATASET,
+    BARS_NXT_DATASET,
     "candidates",
     "decisions",
     "symbol_master",
@@ -832,6 +851,10 @@ pub(crate) fn dataset_rules(
             .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
         canonical::VOLUME_PROFILES_DATASET => canonical::validate_volume_profiles_batches(batches)
             .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
+        canonical::DART_LIST_RECEIPTS_DATASET => {
+            canonical::validate_dart_list_receipts_batches(batches)
+                .and_then(|()| canonical::validate_partition(dataset, partition, batches))
+        }
         canonical::SEC_FETCH_RECEIPTS_DATASET => {
             canonical::validate_sec_fetch_receipts_batches(batches)
                 .and_then(|()| canonical::validate_partition(dataset, partition, batches))

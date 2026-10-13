@@ -1325,8 +1325,9 @@ fn a_calendar_ending_within_the_horizon_is_warned_about() {
 /// binds `OHLCV.M1` in every market, adds a minute tail next to the prints'
 /// one in KR, takes KR's bar lanes from `M1`, runs the collector with
 /// `--rest-tape` on the Python quote client's token cache, and the rehearsal
-/// boots on it. SB-47 (decision (ii)): the US `OHLCV.M1` is the lane rolled
-/// from the prints — the prints' provider, a declared lane, no minute tail.
+/// boots on it. US the same since lead 6e 2026-10-14 (decision 3): its lanes,
+/// session activity and `M1` on the minute tape, a minute tail — no lane
+/// rolled from the prints in either market.
 #[test]
 fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
     let world = World::new();
@@ -1351,8 +1352,8 @@ fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
 
     let boot_bytes = std::fs::read(out.join(deploy::BOOT_FILE)).expect("boot.json");
     let boot = BootInputs::load(&boot_bytes, &generated.boot_sha256).expect("BootInputs::load");
-    // KR's lanes and session activity carry the minute tape's provider;
-    // US's stay on the prints' provider the operator states.
+    // Both markets' lanes and session activity carry the minute tape's
+    // provider; the prints stay KIS_WS.
     let registry = &boot_json_of(&boot_bytes)["provider_registry"]["route"];
     let primary = |route: &str| {
         registry
@@ -1369,9 +1370,10 @@ fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
         ("kr-session-activity", "KIS_REST"),
         ("kr-m1", "KIS_REST"),
         ("kr-s1", "KIS_WS"),
-        ("us-m15", "KIS_WS"),
-        ("us-session-activity", "KIS_WS"),
-        ("us-m1", "KIS_WS"),
+        ("us-m15", "KIS_REST"),
+        ("us-session-activity", "KIS_REST"),
+        ("us-m1", "KIS_REST"),
+        ("us-s1", "KIS_WS"),
     ] {
         assert_eq!(primary(route), provider, "{route}");
     }
@@ -1391,31 +1393,32 @@ fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
     let feeds = shadow["runner"]["feeds"].as_array().expect("feeds");
     assert_eq!(
         feeds.len(),
-        3,
-        "a prints' tail per market and KR's minute tail"
+        4,
+        "a prints' tail and a minute tail per market"
     );
-    assert!(
-        !feeds.iter().any(|feed| feed["route"] == "us-m1"),
-        "no US minute tail: its M1 is rolled from the prints"
-    );
-    assert!(feeds.iter().any(|feed| feed["route"] == "kr-m1"
-        && feed["timeframe"] == "M1"
-        && feed["provider"] == "KIS_REST"));
+    for route in ["kr-m1", "us-m1"] {
+        assert!(feeds.iter().any(|feed| feed["route"] == route
+            && feed["timeframe"] == "M1"
+            && feed["provider"] == "KIS_REST"));
+    }
     assert!(
         feeds
             .iter()
             .any(|feed| feed["route"] == "kr-s1" && feed.get("timeframe").is_none())
     );
-    // KR lanes take the minute tape; US keeps the prints (its REST minutes
-    // are DEGRADED: not the consolidated volume).
-    assert_eq!(shadow["runner"]["bar_lanes"]["source"], json!({"KR": "M1"}));
+    // Both markets' lanes take the minute tape, so `M1` is no lane: it is
+    // each market's tape itself.
+    assert_eq!(
+        shadow["runner"]["bar_lanes"]["source"],
+        json!({"KR": "M1", "US": "M1"})
+    );
     assert!(
-        shadow["runner"]["bar_lanes"]["timeframes"]
+        !shadow["runner"]["bar_lanes"]["timeframes"]
             .as_array()
             .expect("timeframes")
             .iter()
             .any(|tf| tf == "M1"),
-        "M1 is a lane where the prints are the tape (US); KR's M1 stays its tape"
+        "no market rolls an M1 lane from the prints"
     );
     let config =
         Config::parse(&std::fs::read_to_string(out.join(deploy::STOCKCTL_FILE)).expect("toml"))
@@ -1427,6 +1430,8 @@ fn a_minute_tape_operator_file_binds_m1_tails_it_and_takes_the_lanes_from_it() {
         "--token-cache-dir",
         &world.root.0.join("authority").display().to_string()
     ));
+    // A tape per quote key unless the operator keeps it on the first (decision e).
+    assert!(has(&collector.args, "--tape-keys", "2"));
     // The rehearsal booted the runner on it.
     assert_eq!(
         generated.rehearsal.activated,
@@ -1491,6 +1496,49 @@ fn collector_ranks_ride_the_rest_tape_as_one_flag() {
         "--ranks",
         "VOLUME,FLUCT,US_UP,US_AMOUNT"
     ));
+}
+
+/// The operator file of `world` with the minute tape when `minutes` and
+/// `[collector] tape_keys = <keys>`.
+fn tape_keys_operator(world: &World, minutes: bool, keys: u8) -> PathBuf {
+    let path = ranks_operator(world, minutes, false, None);
+    let mut text = std::fs::read_to_string(&path).expect("operator");
+    text.push_str(&format!("\n[collector]\ntape_keys = {keys}\n"));
+    std::fs::write(&path, text).expect("operator rewritten");
+    path
+}
+
+/// `[collector] tape_keys = 1` keeps the REST tape on the first quote key: no `--tape-keys`.
+#[test]
+fn collector_tape_keys_one_keeps_the_tape_on_the_first_key() {
+    let world = World::new();
+    let path = tape_keys_operator(&world, true, 1);
+    deploy::init(&path, wall_ns() + NS).unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let config = Config::parse(
+        &std::fs::read_to_string(world.out().join(deploy::STOCKCTL_FILE)).expect("toml"),
+    )
+    .expect("stockctl.toml");
+    let collector = config.collector.expect("the collector is supervised");
+    assert!(args(&collector.args).contains(&"--rest-tape"));
+    assert!(!args(&collector.args).contains(&"--tape-keys"));
+}
+
+/// `[collector] tape_keys` outside 1..=2, or without the REST tape it splits, is refused with its
+/// code before anything is written.
+#[test]
+fn collector_tape_keys_out_of_range_or_without_the_rest_tape_are_refused() {
+    for (minutes, keys, code) in [
+        (true, 3, deploy::COLLECTOR_TAPE_KEYS_INVALID),
+        (true, 0, deploy::COLLECTOR_TAPE_KEYS_INVALID),
+        (false, 2, deploy::COLLECTOR_TAPE_KEYS_WITHOUT_REST_TAPE),
+    ] {
+        let world = World::new();
+        let path = tape_keys_operator(&world, minutes, keys);
+        let error = deploy::init(&path, wall_ns() + NS).expect_err("refused");
+        let message = error.to_string();
+        assert!(message.contains(code), "{keys}: {message}");
+        assert!(!world.out().exists(), "nothing written");
+    }
 }
 
 /// Ranking polls without the REST tape they run beside are refused before anything is written.
@@ -1968,7 +2016,7 @@ fn the_regime_basis_table_is_pinned_into_the_shadow_config() {
     ShadowConfig::load(&path, &generated.shadow_config_sha256).expect("the config loads");
     assert_eq!(
         generated.regime_basis,
-        Some((table.clone(), "1.4.0".to_owned(), digest(&bytes)))
+        Some((table.clone(), "1.5.0".to_owned(), digest(&bytes)))
     );
     for (basis, why) in [
         ("KR regime basis KOSPI", "D1 rows from"),

@@ -1,13 +1,17 @@
 {
  "schema": "stockbot_regime_basis.v1",
- "version": "1.4.0",
+ "version": "1.5.0",
  "decided": "owner decisions 2026-10-06 (docs/research/2026-10-05-owner-decisions.md top section: item 3 US regime, and the KR vol target 'same principle'; design docs/research/2026-10-05-us-regime-design.md 2-1)",
- "note": "The STRATEGY 5-3 regime_mult and vol_mult of an instrument read its regime basis. KR: every instrument reads markets.KR.basis, the KR benchmark (benchmarks.v1.json). US: the NASDAQ screener sector (analysis lake instrument_reference, source nasdaq_screener) picks the basis by markets.US.sectors; a sector the table does not name and no sector read markets.US.default_basis. regime_mult = the 3-4 labeler (SMA200 5-factor vote + ADX14 >= 20) and table over the basis's completed D1 bars. vol_mult = clamp(vol_target_annual_pct / realized_vol_annual_pct(basis), 1.0, 1.5) with the runner's realized vol (rust/stock-host/src/composition/forecast_inputs.rs realized_vol_annual_pct); the target is the basis's long-run median, and a null target is not measured: vol_mult stays NOT_READY (1.0) for that basis while its regime label is read - there is no default target. Sector ETFs (us_reference_etfs.v1.json) are observation only, weight 0, not read here. History: 1.0.0 and 1.1.0 were us_regime_basis.v1.json (US only; 1.1.0 measured QQQ 16.2); 1.2.0 adds KR (KOSPI, not measured yet) and replaces the legacy 12 % KR target. 1.4.0 adds the sector indexes (rust/stock-host/src/composition/derive_sector.rs, regime_basis.rs 'Sector indexes'): markets.US.sector_indexes = NASDAQ screener sector -> Select Sector SPDR (docs/research/2026-10-05-us-regime-design.md 2-1; Miscellaneous names none), markets.KR.sector_indexes = the kis_sector_master sector_code (the KIS 업종 index code, KOSPI 00xx / KOSDAQ 10xx) -> the lake id of that index's D1 lane (KRIDX<code>, kr_sector_indexes.v1.json). The two score rows rs_3m_vs_sector_pp and sector_rs_strength read the index where the table names one; the sector regime is recorded only (weight 0). A sector index is context: never a regime basis here, never a universe member. The runner reads them only while sector_indexes_approved is true.",
+ "note": "The STRATEGY 5-3 regime_mult and vol_mult of an instrument read its regime basis. KR: an instrument reads its listing board's basis (markets.KR.boards, the board's benchmark of benchmarks.v1.json board_benchmarks - SB-56, lead 6e 2026-10-14: entry, sizing and holding read one regime), the board from the KIS sector master as of the decision; a board the table does not name reads markets.KR.basis, the KR benchmark (benchmarks.v1.json). US: the NASDAQ screener sector (analysis lake instrument_reference, source nasdaq_screener) picks the basis by markets.US.sectors; a sector the table does not name and no sector read markets.US.default_basis. regime_mult = the 3-4 labeler (SMA200 5-factor vote + ADX14 >= 20) and table over the basis's completed D1 bars. vol_mult = clamp(vol_target_annual_pct / realized_vol_annual_pct(basis), 1.0, 1.5) with the runner's realized vol (rust/stock-host/src/composition/forecast_inputs.rs realized_vol_annual_pct); the target is the basis's long-run median, and a null target is not measured: vol_mult stays NOT_READY (1.0) for that basis while its regime label is read - there is no default target. Sector ETFs (us_reference_etfs.v1.json) are observation only, weight 0, not read here. History: 1.0.0 and 1.1.0 were us_regime_basis.v1.json (US only; 1.1.0 measured QQQ 16.2); 1.2.0 adds KR (KOSPI, not measured yet) and replaces the legacy 12 % KR target. 1.4.0 adds the sector indexes (rust/stock-host/src/composition/derive_sector.rs, regime_basis.rs 'Sector indexes'): markets.US.sector_indexes = NASDAQ screener sector -> Select Sector SPDR (docs/research/2026-10-05-us-regime-design.md 2-1; Miscellaneous names none), markets.KR.sector_indexes = the kis_sector_master sector_code (the KIS 업종 index code, KOSPI 00xx / KOSDAQ 10xx) -> the lake id of that index's D1 lane (KRIDX<code>, kr_sector_indexes.v1.json). The two score rows rs_3m_vs_sector_pp and sector_rs_strength read the index where the table names one; the sector regime is recorded only (weight 0). A sector index is context: never a regime basis here, never a universe member. The runner reads them only while sector_indexes_approved is true. 1.5.0 adds markets.KR.boards (KOSPI -> KOSPI, KOSDAQ -> KOSDAQ) and the KOSDAQ basis, its vol target not measured yet: the lake holds no KOSDAQ composite D1 row on 2026-10-14 (the board lane is collected from the SB-56 deployment on) - measured once its history is loaded.",
  "sector_indexes_approved": true,
  "sector_indexes_decided": "owner decision 12, 2026-10-13 17:0x (docs/research/2026-10-05-owner-decisions.md top section, 49db2ae23 line 32: '섹터 지수 매핑 표 — \"권장대로.\" → 승인. US = SPDR 11 ETF, KR = 아틀라스 섹터 → KRX 업종지수. 러너 읽기 스위치 켬.')",
  "markets": {
   "KR": {
    "basis": "KOSPI",
+   "boards": {
+    "KOSPI": "KOSPI",
+    "KOSDAQ": "KOSDAQ"
+   },
    "sector_indexes": {
     "0005": "KRIDX0005",
     "0006": "KRIDX0006",
@@ -93,6 +97,10 @@
   "KOSPI": {
    "vol_target_annual_pct": 14.0,
    "measured": "long-run median of the runner's realized_vol_annual_pct (the last 21 closes' 20 simple returns, sample standard deviation x sqrt(252) x 100) over the canonical lake D1, 2010-01-04..2026-10-02, 4,101 sessions, sources krx_openapi (the one-off KRX Open API history fill 2010-01-04..2024-06-28; 2024-01 left out - that month's 2024-01-02 bars carry two session labels) and kis_index_daily; p10 8.9, p25 10.8, p75 18.6, p90 26.3; yearly medians 2010-2025 8.5..20.3, 2026 54.3 (lead 4f, 2026-10-06; commit 5c1ac546)"
+  },
+  "KOSDAQ": {
+   "vol_target_annual_pct": null,
+   "measured": "not measured (2026-10-14): the canonical lake holds no KOSDAQ composite (KIS 업종 1001) D1 row yet - to be the long-run median of the runner's realized_vol_annual_pct over its D1 history, as KOSPI's, once loaded; until then the vol_mult of KOSDAQ names is 1.0 NOT_READY"
   },
   "SPY": {
    "vol_target_annual_pct": 12.4,

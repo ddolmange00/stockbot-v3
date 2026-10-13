@@ -1404,6 +1404,25 @@ fn order_cash(tr_id: &str, division: &str, qty: i64, price: &str, sell_type: &st
     })
 }
 
+/// 정민님 결정 ⑦ D7: NXT's pre- and after-market take limit orders only, so an NXT market
+/// sell is stated 30 bp under the price the decision read, floored to the 원 and rounded up
+/// onto the KRX tick grid: 10,000 → 9,970 (tick 10); 52,300 → 52,143 → 52,200 (tick 100);
+/// 1,999 → 1,993 (tick 1). A non-positive or fractional reference is refused.
+#[test]
+fn an_nxt_market_sell_is_stated_as_its_marketable_limit() {
+    use stock_host::execution::{NXT_MARKET_SELL_AGGRESSION_BP, nxt_marketable_sell_limit};
+    assert_eq!(NXT_MARKET_SELL_AGGRESSION_BP, 30);
+    for (reference, limit) in [(10_000, 9_970), (52_300, 52_200), (1_999, 1_993)] {
+        assert_eq!(
+            nxt_marketable_sell_limit(price(reference)).expect("a limit"),
+            price(limit),
+            "{reference}"
+        );
+    }
+    assert!(nxt_marketable_sell_limit(price(0)).is_err());
+    assert!(nxt_marketable_sell_limit(Price::new(1_000_000, 2).expect("price")).is_err());
+}
+
 /// `IMP-80` §10, `plan/LIVE.md` LIVE-1: the would-submit payload is the KIS
 /// `order-cash` request, key for key — a buy on `TTTC0012U`, a sell on
 /// `TTTC0011U` (never the superseded `TTTC0802U`/`TTTC0801U`), `00` with its
