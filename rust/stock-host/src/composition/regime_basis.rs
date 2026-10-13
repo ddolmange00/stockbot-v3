@@ -18,8 +18,24 @@
 //! | `regime_mult` | `compute_trend_state` over the basis's window (420 calendar days, today's bar never, 21-bar floor, the stale rule) — KR through `forecast_inputs::regime_of`, unchanged; US through `forecast_inputs::basis_regime_of`, the same steps |
 //! | `vol_mult` | `clamp(target / realized, 1.0, 1.5)`, `realized` = `forecast_inputs::realized_vol_annual_pct` of the same window, `target` the table's — each basis's long-run median: `SPY` 12.4, `QQQ` 16.2 (2010–2026); `KOSPI` not measured yet. A basis whose target is `null` keeps its `vol` axis not ready (1.0) while its label is read — there is no default target |
 //!
-//! Sector ETFs (`us_reference_etfs.v1.json`) are observed elsewhere, weight 0;
-//! nothing here reads them.
+//! # Sector indexes (`derive_sector.rs`, lead 46 2026-10-13: "KR·US 같은 깊이")
+//!
+//! The same table names each market's sector indexes — `markets.<M>.sector_indexes`: US the
+//! NASDAQ screener sector → its Select Sector SPDR (`docs/research/2026-10-05-us-regime-design.md`
+//! §2-1's table, `[U]`), KR the KIS 업종 code of the instrument's `kis_sector_master` row
+//! (`sector_code`, its board's own index: `0013` KOSPI 전기·전자, `1028` KOSDAQ 전기·전자) → the
+//! lake id of that 업종 index's daily lane (`KRIDX<code>`, `kr_sector_indexes.v1.json`). The
+//! sector context reads an instrument's sector index, every sector index of its market and the
+//! market's basis (KR `markets.KR.basis`, US `markets.US.default_basis`) from this book, only
+//! while the table's `sector_indexes_approved` is `true` — the owner approves the sector → index
+//! table (`us_reference_etfs.v1.json`'s note); until then every sector context reading is
+//! `SECTOR_BASIS_NOT_APPROVED` and the book reads no sector lane. A sector index is context:
+//! never a universe member, never a regime basis of the sizing axes.
+//!
+//! A sector lane's bar is read once its generation committed [`SECTOR_READ_LAG_NS`] before the
+//! instant — the reference rows' admission delay (`derive_reference.rs`
+//! `REFERENCE_ADMISSION_DELAY_NS`, 15 min) — and, as every basis bar here, only a session before
+//! the instant's date: in the session a decision reads the previous settled close.
 //!
 //! # The table is data
 //!
@@ -94,6 +110,9 @@ const BASIS_ROUTE: &str = "us-regime-basis";
 const BASIS_PROVIDER: &str = "LAKE_D1";
 /// The longest basis id (a raw ticker or index id).
 const BASIS_ID_MAX: usize = 12;
+/// How long after its generation's commit a sector lane's bar is read (module doc, "Sector
+/// indexes"): the reference rows' admission delay.
+pub const SECTOR_READ_LAG_NS: i64 = super::derive_reference::REFERENCE_ADMISSION_DELAY_NS;
 /// Ids a basis may not take: the capital link states a basis as
 /// `regime_basis_<id>` beside `regime_basis_bars`, `_stale`, `_insufficient`
 /// and `_refused` (`plan.rs`, "Sizing"), and a label is unique per link.
@@ -112,6 +131,13 @@ struct TableFile {
     _decided: Option<String>,
     #[serde(default, rename = "note")]
     _note: Option<String>,
+    /// The owner's approval of the sector → index tables (module doc, "Sector indexes");
+    /// absent = not approved.
+    #[serde(default)]
+    sector_indexes_approved: bool,
+    /// Where the approval was given (carried, not read).
+    #[serde(default, rename = "sector_indexes_decided")]
+    _sector_indexes_decided: Option<String>,
     markets: MarketsFile,
     bases: BTreeMap<String, BasisFile>,
 }
@@ -130,6 +156,9 @@ struct MarketsFile {
 #[serde(deny_unknown_fields)]
 struct KrFile {
     basis: String,
+    /// KIS 업종 code → the index lane's id; absent = none declared.
+    #[serde(default)]
+    sector_indexes: BTreeMap<String, String>,
 }
 
 /// US: the basis by sector.
@@ -140,6 +169,9 @@ struct UsFile {
     _sector_source: Option<String>,
     default_basis: String,
     sectors: BTreeMap<String, String>,
+    /// NASDAQ screener sector → the sector index (ETF) lane's id; absent = none declared.
+    #[serde(default)]
+    sector_indexes: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -172,6 +204,22 @@ pub struct RegimeBasisTable {
     default_basis: String,
     sectors: BTreeMap<String, String>,
     targets: BTreeMap<String, Option<f64>>,
+    sector_indexes_approved: bool,
+    kr_sector_indexes: BTreeMap<String, String>,
+    us_sector_indexes: BTreeMap<String, String>,
+}
+
+/// How an instrument's sector picks its sector index ([`RegimeBasisTable::sector_index_of`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SectorIndexPick {
+    /// The table names it.
+    Index(String),
+    /// The market's table declares no sector index at all.
+    NotDeclared,
+    /// The owner has not approved the tables (`sector_indexes_approved`).
+    NotApproved,
+    /// The instrument's sector (or code) is one the table names no index for.
+    Unnamed(String),
 }
 
 impl RegimeBasisTable {
@@ -265,6 +313,39 @@ impl RegimeBasisTable {
                 ));
             }
         }
+        for (market, indexes) in [("KR", &kr.sector_indexes), ("US", &us.sector_indexes)] {
+            for (sector, index) in indexes {
+                if sector.trim().is_empty() {
+                    return Err(format!("markets.{market}.sector_indexes: a blank sector"));
+                }
+                if index.is_empty()
+                    || index.len() > BASIS_ID_MAX
+                    || !index
+                        .bytes()
+                        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+                {
+                    return Err(format!(
+                        "markets.{market}.sector_indexes: `{index}` is not 1–{BASIS_ID_MAX} of \
+                         A-Z0-9"
+                    ));
+                }
+                if targets.contains_key(index) {
+                    return Err(format!(
+                        "markets.{market}.sector_indexes: `{index}` is a regime basis — a sector \
+                         index is context only"
+                    ));
+                }
+            }
+        }
+        if let Some(code) = kr
+            .sector_indexes
+            .keys()
+            .find(|code| code.len() != 4 || !code.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            return Err(format!(
+                "markets.KR.sector_indexes: `{code}` is not a four-digit KIS 업종 code"
+            ));
+        }
         Ok(RegimeBasisTable {
             version: file.version,
             sha256: sha256.to_owned(),
@@ -272,6 +353,9 @@ impl RegimeBasisTable {
             default_basis: us.default_basis,
             sectors: us.sectors,
             targets,
+            sector_indexes_approved: file.sector_indexes_approved,
+            kr_sector_indexes: kr.sector_indexes,
+            us_sector_indexes: us.sector_indexes,
         })
     }
 
@@ -318,6 +402,67 @@ impl RegimeBasisTable {
     /// `basis`'s vol target, percent; `None` = not measured (or not a basis).
     pub fn vol_target_annual_pct(&self, basis: &str) -> Option<f64> {
         self.targets.get(basis).copied().flatten()
+    }
+
+    /// `market`'s sector → sector index table (KR keyed by KIS 업종 code, US by NASDAQ sector).
+    fn sector_index_table(&self, market: MarketId) -> &BTreeMap<String, String> {
+        match market {
+            MarketId::Kr => &self.kr_sector_indexes,
+            _ => &self.us_sector_indexes,
+        }
+    }
+
+    /// The basis a market's sector context is measured against: KR the KR basis, US the
+    /// default basis (`SPY`).
+    pub fn market_basis(&self, market: MarketId) -> &str {
+        match market {
+            MarketId::Kr => &self.kr_basis,
+            _ => &self.default_basis,
+        }
+    }
+
+    /// Whether the owner approved the sector → index tables (module doc, "Sector indexes").
+    pub fn sector_indexes_approved(&self) -> bool {
+        self.sector_indexes_approved
+    }
+
+    /// Every sector index of `market` (one lane each), whatever the approval.
+    pub fn sector_indexes(&self, market: MarketId) -> BTreeSet<&str> {
+        self.sector_index_table(market)
+            .values()
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// The sector index of an instrument of `market` whose sector key is `key` (KR its KIS 업종
+    /// code, US its NASDAQ sector), or why none. An instrument without a key is the caller's
+    /// `SECTOR_UNMAPPED`.
+    pub fn sector_index_of(&self, market: MarketId, key: &str) -> SectorIndexPick {
+        let table = self.sector_index_table(market);
+        if table.is_empty() {
+            return SectorIndexPick::NotDeclared;
+        }
+        if !self.sector_indexes_approved {
+            return SectorIndexPick::NotApproved;
+        }
+        match table.get(key) {
+            Some(index) => SectorIndexPick::Index(index.clone()),
+            None => SectorIndexPick::Unnamed(key.to_owned()),
+        }
+    }
+
+    /// The lanes the book reads for `market`: its regime bases, and — while the owner's approval
+    /// stands — its sector indexes and the basis they are measured against.
+    fn wanted(&self, market: MarketId) -> BTreeSet<String> {
+        let mut wanted: BTreeSet<String> = match market {
+            MarketId::Kr => BTreeSet::new(),
+            _ => self.us_bases().into_iter().map(str::to_owned).collect(),
+        };
+        if self.sector_indexes_approved && !self.sector_index_table(market).is_empty() {
+            wanted.extend(self.sector_indexes(market).into_iter().map(str::to_owned));
+            wanted.insert(self.market_basis(market).to_owned());
+        }
+        wanted
     }
 }
 
@@ -390,18 +535,40 @@ impl RegimeBasisBook {
     /// Every partition that could not be read, joined; what was read of it
     /// before stays.
     pub fn refresh(&mut self, calendar: &dyn MarketCalendar, now_ns: i64) -> Result<usize, String> {
+        self.refresh_market(MarketId::Us, calendar, now_ns)
+    }
+
+    /// [`RegimeBasisBook::refresh`] for `market`'s partitions — `calendar` its boot calendar.
+    /// KR holds no regime basis here (its sizing reads the bar store): KR reads only its sector
+    /// lanes and its basis, and only while the owner's approval of the sector tables stands
+    /// (module doc, "Sector indexes"); nothing otherwise.
+    ///
+    /// # Errors
+    ///
+    /// As [`RegimeBasisBook::refresh`].
+    pub fn refresh_market(
+        &mut self,
+        market: MarketId,
+        calendar: &dyn MarketCalendar,
+        now_ns: i64,
+    ) -> Result<usize, String> {
         let (Some(root), Some(table)) = (self.root.clone(), self.table.as_ref()) else {
             return Ok(0);
         };
-        let wanted: BTreeSet<String> = table.us_bases().into_iter().map(str::to_owned).collect();
-        let today = local_datetime(now_ns, market_tz(MarketId::Us)).date_naive();
-        let window = window_partitions(today);
+        let wanted = table.wanted(market);
+        let prefix = format!("market={}/", market.code());
+        let today = local_datetime(now_ns, market_tz(market)).date_naive();
+        let window = if wanted.is_empty() {
+            BTreeSet::new()
+        } else {
+            window_partitions(market, today)
+        };
         self.partitions
-            .retain(|partition, _| window.contains(partition));
+            .retain(|partition, _| !partition.starts_with(&prefix) || window.contains(partition));
         let mut read = 0;
         let mut problems = Vec::new();
         for partition in &window {
-            match self.read_partition(&root, partition, &wanted, calendar) {
+            match self.read_partition(&root, partition, &wanted, market, calendar) {
                 Ok(true) => read += 1,
                 Ok(false) => {}
                 Err(problem) => problems.push(problem),
@@ -420,6 +587,7 @@ impl RegimeBasisBook {
         root: &Path,
         partition: &str,
         wanted: &BTreeSet<String>,
+        market: MarketId,
         calendar: &dyn MarketCalendar,
     ) -> Result<bool, String> {
         let what = |error: String| format!("{BARS_DATASET}/{partition}: {error}");
@@ -450,7 +618,7 @@ impl RegimeBasisBook {
             )));
         }
         let provider = ProviderId::new(BASIS_PROVIDER).map_err(|error| what(error.to_string()))?;
-        let tz = market_tz(MarketId::Us);
+        let tz = market_tz(market);
         let mut bars: BTreeMap<String, Vec<HeldBar>> = BTreeMap::new();
         // (basis, session) → the newest revision read, and the refusals.
         let mut converted: BTreeMap<(String, NaiveDate), u32> = BTreeMap::new();
@@ -635,16 +803,84 @@ impl RegimeBasisBook {
     }
 }
 
-/// `market=US/tf=D1/period=YYYY-MM` of every month the regime window ending
+/// One sector-context lane — a sector index or the basis it is measured against — as a
+/// decision may read it ([`RegimeBasisBook::lane`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LaneRead {
+    /// Its bars of the sessions before the instant's local date, each read
+    /// [`SECTOR_READ_LAG_NS`] after its generation committed, oldest first, one per session.
+    pub bars: Vec<Bar>,
+    /// The newest refused session of the window ([`REGIME_WINDOW_DAYS`]) the decision could
+    /// know, with why: a lane with one is not read (module doc, "A refused row").
+    pub refused: Option<(NaiveDate, String)>,
+}
+
+impl RegimeBasisBook {
+    /// `id`'s lane of `market` as a decision at `now_ns` reads it (module doc, "Sector
+    /// indexes"): only the partitions [`RegimeBasisBook::refresh_market`] read for it, so an
+    /// empty lane is one the lake (or the approval) gives nothing of.
+    pub fn lane(&self, market: MarketId, id: &str, now_ns: i64) -> LaneRead {
+        let prefix = format!("market={}/", market.code());
+        let prefix = prefix.as_str();
+        let tz = market_tz(market);
+        let today = local_datetime(now_ns, tz).date_naive();
+        let earliest = today - Duration::days(REGIME_WINDOW_DAYS);
+        let mine = || {
+            self.partitions
+                .iter()
+                .filter(move |(partition, _)| partition.starts_with(prefix))
+                .map(|(_, held)| held)
+        };
+        let mut dated: BTreeMap<NaiveDate, (u32, Bar)> = BTreeMap::new();
+        for held in mine()
+            .filter_map(|partition| partition.bars.get(id))
+            .flatten()
+            .filter(|held| {
+                held.provenance.occurred_at_ns <= now_ns
+                    && held.provenance.available_at_ns <= now_ns
+                    && held
+                        .provenance
+                        .ingested_at_ns
+                        .saturating_add(SECTOR_READ_LAG_NS)
+                        <= now_ns
+            })
+        {
+            let date = local_datetime(held.bar.ts_ns(), tz).date_naive();
+            // One bar per session, its newest revision read.
+            if date < today
+                && dated
+                    .get(&date)
+                    .is_none_or(|(revision, _)| *revision < held.provenance.revision)
+            {
+                dated.insert(date, (held.provenance.revision, held.bar));
+            }
+        }
+        let refused = mine()
+            .filter(|partition| {
+                partition.committed_at_ns.saturating_add(SECTOR_READ_LAG_NS) <= now_ns
+            })
+            .filter_map(|partition| partition.refused.get(id))
+            .flatten()
+            .filter(|(session, _)| **session >= earliest && **session < today)
+            .max_by_key(|(session, _)| **session)
+            .map(|(session, reason)| (*session, reason.clone()));
+        LaneRead {
+            bars: dated.into_values().map(|(_, bar)| bar).collect(),
+            refused,
+        }
+    }
+}
+
+/// `market=<M>/tf=D1/period=YYYY-MM` of every month the regime window ending
 /// at `today` reaches.
-fn window_partitions(today: NaiveDate) -> BTreeSet<String> {
+fn window_partitions(market: MarketId, today: NaiveDate) -> BTreeSet<String> {
     let first = today - Duration::days(REGIME_WINDOW_DAYS);
     let mut out = BTreeSet::new();
     let (mut year, mut month) = (first.year(), first.month());
     while (year, month) <= (today.year(), today.month()) {
         out.insert(format!(
             "market={}/tf=D1/period={year:04}-{month:02}",
-            MarketId::Us.code()
+            market.code()
         ));
         if month == 12 {
             year += 1;

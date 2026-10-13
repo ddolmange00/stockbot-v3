@@ -1,0 +1,286 @@
+{
+ "schema": "stockbot_reference_indexes.v1",
+ "version": "1.0.0",
+ "market": "KR",
+ "source": "kis_index_daily",
+ "decided": "owner decision 12, 2026-10-13 17:0x (docs/research/2026-10-05-owner-decisions.md top section: 'KR = 아틀라스 섹터 → KRX 업종지수')",
+ "note": "The KIS 업종 indexes of the atlas KR sectors as D1 bars in the canonical lake: the atlas sector of a KR name is its kis_sector_master middle class (else large), whose code IS the KIS 업종 index code of its own board (KOSPI 00xx, KOSDAQ 10xx; names from the KIS sector name sweep FHPUP02140000, data/state/kis_sector_names.json 2026-10-13). Each goes through stockbot_io.jobs.ingest_benchmarks --reference-index (KIS 업종 일자별지수 FHPUP02120000, the KOSPI benchmark's path and commit rules). Context only: never a scan-universe, shadow_config instruments[] or benchmark member. The runner reads them through regime_basis.v1.json markets.KR.sector_indexes (rust/stock-host/src/composition/derive_sector.rs).",
+ "indexes": [
+  {
+   "instrument_id": "KRIDX0005",
+   "kis_index_code": "0005",
+   "board": "KOSPI",
+   "name": "음식료·담배"
+  },
+  {
+   "instrument_id": "KRIDX0006",
+   "kis_index_code": "0006",
+   "board": "KOSPI",
+   "name": "섬유·의류"
+  },
+  {
+   "instrument_id": "KRIDX0007",
+   "kis_index_code": "0007",
+   "board": "KOSPI",
+   "name": "종이·목재"
+  },
+  {
+   "instrument_id": "KRIDX0008",
+   "kis_index_code": "0008",
+   "board": "KOSPI",
+   "name": "화학"
+  },
+  {
+   "instrument_id": "KRIDX0009",
+   "kis_index_code": "0009",
+   "board": "KOSPI",
+   "name": "제약"
+  },
+  {
+   "instrument_id": "KRIDX0010",
+   "kis_index_code": "0010",
+   "board": "KOSPI",
+   "name": "비금속"
+  },
+  {
+   "instrument_id": "KRIDX0011",
+   "kis_index_code": "0011",
+   "board": "KOSPI",
+   "name": "금속"
+  },
+  {
+   "instrument_id": "KRIDX0012",
+   "kis_index_code": "0012",
+   "board": "KOSPI",
+   "name": "기계·장비"
+  },
+  {
+   "instrument_id": "KRIDX0013",
+   "kis_index_code": "0013",
+   "board": "KOSPI",
+   "name": "전기·전자"
+  },
+  {
+   "instrument_id": "KRIDX0014",
+   "kis_index_code": "0014",
+   "board": "KOSPI",
+   "name": "의료·정밀기기"
+  },
+  {
+   "instrument_id": "KRIDX0015",
+   "kis_index_code": "0015",
+   "board": "KOSPI",
+   "name": "운송장비·부품"
+  },
+  {
+   "instrument_id": "KRIDX0016",
+   "kis_index_code": "0016",
+   "board": "KOSPI",
+   "name": "유통"
+  },
+  {
+   "instrument_id": "KRIDX0017",
+   "kis_index_code": "0017",
+   "board": "KOSPI",
+   "name": "전기·가스"
+  },
+  {
+   "instrument_id": "KRIDX0018",
+   "kis_index_code": "0018",
+   "board": "KOSPI",
+   "name": "건설"
+  },
+  {
+   "instrument_id": "KRIDX0019",
+   "kis_index_code": "0019",
+   "board": "KOSPI",
+   "name": "운송·창고"
+  },
+  {
+   "instrument_id": "KRIDX0020",
+   "kis_index_code": "0020",
+   "board": "KOSPI",
+   "name": "통신"
+  },
+  {
+   "instrument_id": "KRIDX0021",
+   "kis_index_code": "0021",
+   "board": "KOSPI",
+   "name": "금융"
+  },
+  {
+   "instrument_id": "KRIDX0024",
+   "kis_index_code": "0024",
+   "board": "KOSPI",
+   "name": "증권"
+  },
+  {
+   "instrument_id": "KRIDX0025",
+   "kis_index_code": "0025",
+   "board": "KOSPI",
+   "name": "보험"
+  },
+  {
+   "instrument_id": "KRIDX0026",
+   "kis_index_code": "0026",
+   "board": "KOSPI",
+   "name": "일반서비스"
+  },
+  {
+   "instrument_id": "KRIDX0027",
+   "kis_index_code": "0027",
+   "board": "KOSPI",
+   "name": "제조"
+  },
+  {
+   "instrument_id": "KRIDX0028",
+   "kis_index_code": "0028",
+   "board": "KOSPI",
+   "name": "부동산"
+  },
+  {
+   "instrument_id": "KRIDX0029",
+   "kis_index_code": "0029",
+   "board": "KOSPI",
+   "name": "IT 서비스"
+  },
+  {
+   "instrument_id": "KRIDX0030",
+   "kis_index_code": "0030",
+   "board": "KOSPI",
+   "name": "오락·문화"
+  },
+  {
+   "instrument_id": "KRIDX1006",
+   "kis_index_code": "1006",
+   "board": "KOSDAQ",
+   "name": "일반서비스"
+  },
+  {
+   "instrument_id": "KRIDX1009",
+   "kis_index_code": "1009",
+   "board": "KOSDAQ",
+   "name": "제조"
+  },
+  {
+   "instrument_id": "KRIDX1010",
+   "kis_index_code": "1010",
+   "board": "KOSDAQ",
+   "name": "건설"
+  },
+  {
+   "instrument_id": "KRIDX1011",
+   "kis_index_code": "1011",
+   "board": "KOSDAQ",
+   "name": "유통"
+  },
+  {
+   "instrument_id": "KRIDX1013",
+   "kis_index_code": "1013",
+   "board": "KOSDAQ",
+   "name": "운송·창고"
+  },
+  {
+   "instrument_id": "KRIDX1014",
+   "kis_index_code": "1014",
+   "board": "KOSDAQ",
+   "name": "금융"
+  },
+  {
+   "instrument_id": "KRIDX1015",
+   "kis_index_code": "1015",
+   "board": "KOSDAQ",
+   "name": "오락·문화"
+  },
+  {
+   "instrument_id": "KRIDX1019",
+   "kis_index_code": "1019",
+   "board": "KOSDAQ",
+   "name": "음식료·담배"
+  },
+  {
+   "instrument_id": "KRIDX1020",
+   "kis_index_code": "1020",
+   "board": "KOSDAQ",
+   "name": "섬유·의류"
+  },
+  {
+   "instrument_id": "KRIDX1021",
+   "kis_index_code": "1021",
+   "board": "KOSDAQ",
+   "name": "종이·목재"
+  },
+  {
+   "instrument_id": "KRIDX1022",
+   "kis_index_code": "1022",
+   "board": "KOSDAQ",
+   "name": "출판·매체복제"
+  },
+  {
+   "instrument_id": "KRIDX1023",
+   "kis_index_code": "1023",
+   "board": "KOSDAQ",
+   "name": "화학"
+  },
+  {
+   "instrument_id": "KRIDX1024",
+   "kis_index_code": "1024",
+   "board": "KOSDAQ",
+   "name": "제약"
+  },
+  {
+   "instrument_id": "KRIDX1025",
+   "kis_index_code": "1025",
+   "board": "KOSDAQ",
+   "name": "비금속"
+  },
+  {
+   "instrument_id": "KRIDX1026",
+   "kis_index_code": "1026",
+   "board": "KOSDAQ",
+   "name": "금속"
+  },
+  {
+   "instrument_id": "KRIDX1027",
+   "kis_index_code": "1027",
+   "board": "KOSDAQ",
+   "name": "기계·장비"
+  },
+  {
+   "instrument_id": "KRIDX1028",
+   "kis_index_code": "1028",
+   "board": "KOSDAQ",
+   "name": "전기·전자"
+  },
+  {
+   "instrument_id": "KRIDX1029",
+   "kis_index_code": "1029",
+   "board": "KOSDAQ",
+   "name": "의료·정밀기기"
+  },
+  {
+   "instrument_id": "KRIDX1030",
+   "kis_index_code": "1030",
+   "board": "KOSDAQ",
+   "name": "운송장비·부품"
+  },
+  {
+   "instrument_id": "KRIDX1031",
+   "kis_index_code": "1031",
+   "board": "KOSDAQ",
+   "name": "기타제조"
+  },
+  {
+   "instrument_id": "KRIDX1032",
+   "kis_index_code": "1032",
+   "board": "KOSDAQ",
+   "name": "통신"
+  },
+  {
+   "instrument_id": "KRIDX1033",
+   "kis_index_code": "1033",
+   "board": "KOSDAQ",
+   "name": "IT 서비스"
+  }
+ ]
+}

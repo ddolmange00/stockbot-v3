@@ -495,3 +495,33 @@ def test_reference_etfs_tries_every_etf_and_returns_the_first_failure(
     assert first[first.index("--to") + 1] == "2026-10-02"
     assert first[first.index("--history-sessions") + 1] == "5"
     assert "--env-file" not in first  # no credential file -> the ingest job reads the process environment
+
+
+kr_sector_indexes = _load("kr_sector_indexes")
+
+
+def test_kr_sector_indexes_tries_every_index_after_the_official_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # the job enters --cwd; the test restores the process cwd
+    calls: list[list[str]] = []
+
+    def ingest(argv: list[str]) -> int:
+        calls.append(argv)
+        return 2 if argv[argv.index("--reference-index") + 1] == "KRIDX0013" else 0
+
+    # Two KR sessions; the newest closed two hours ago — before 18:30, not settled yet (180 min).
+    def sessions(market: str, start, end):
+        assert market == "KR"
+        return [(date(2026, 10, 12), 10**18), (date(2026, 10, 13), 2 * 10**18)]
+
+    code = kr_sector_indexes.main(
+        ["--cwd", str(tmp_path), "--state-dir", str(tmp_path / "state"), "--env-file", str(tmp_path / "none.env")],
+        ingest=ingest, sessions=sessions, now_ns=lambda: 2 * 10**18 + 120 * 60 * 10**9,
+    )  # fmt: skip
+    assert code == 2
+    assert len(calls) == 46  # every index is tried after KRIDX0013 fails
+    first = calls[0]
+    assert first[first.index("--market") + 1] == "KR"
+    assert first[first.index("--to") + 1] == "2026-10-12"
+    assert first[first.index("--history-sessions") + 1] == "5"

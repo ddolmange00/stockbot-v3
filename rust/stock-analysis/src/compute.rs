@@ -89,6 +89,25 @@ pub fn lake_benchmark(market: &str) -> &'static str {
     if market == "US" { "SPY" } else { "KOSPI" }
 }
 
+/// The id prefix of KR's sector index lanes in the lake (`KRIDX<KIS 업종 code>`,
+/// `python/stockbot_io/universe/kr_sector_indexes.v1.json`, owner decision 12 2026-10-13).
+pub const KR_SECTOR_INDEX_PREFIX: &str = "KRIDX";
+
+/// The context lanes of `market` among `bars`' — the benchmark and KR's sector indexes: index
+/// lanes the lake holds beside the instruments, never an analysed instrument.
+pub fn context_lanes<'b>(market: &str, bars: &'b BarsLoad) -> HashSet<&'b str> {
+    let mut lanes: HashSet<&'b str> = HashSet::from([lake_benchmark(market)]);
+    if market == "KR" {
+        lanes.extend(
+            bars.series
+                .keys()
+                .map(String::as_str)
+                .filter(|id| id.starts_with(KR_SECTOR_INDEX_PREFIX)),
+        );
+    }
+    lanes
+}
+
 /// Section health vocabulary (`EvidenceHealth`).
 pub mod health {
     /// Observed for this session.
@@ -1185,7 +1204,7 @@ pub fn compute_with(inputs: &Inputs<'_>, basis: &MarketBasis) -> Result<Output> 
     let market = inputs.market;
     let tz = market_tz(market)?;
     let benchmark_id = lake_benchmark(market);
-    let exclude: HashSet<&str> = [benchmark_id].into_iter().collect();
+    let exclude: HashSet<&str> = context_lanes(market, inputs.bars);
     let as_of = market_as_of(tz, inputs.bars, &exclude)
         .ok_or_else(|| invalid(format!("{market}: lake D1 에 최근 세션이 없음")))?;
     let as_of_start = day_start_ns(tz, as_of).unwrap_or(0);

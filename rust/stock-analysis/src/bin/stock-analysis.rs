@@ -58,8 +58,8 @@ use std::time::Instant;
 
 use stock_analysis::bars::{apply_regular_volume, load_d1};
 use stock_analysis::compute::{
-    self, Inputs, commit_outputs, index_cache_closes, lake_benchmark, lake_closes, read_periods,
-    read_references, reference_months,
+    self, Inputs, commit_outputs, context_lanes, index_cache_closes, lake_benchmark, lake_closes,
+    read_periods, read_references, reference_months,
 };
 use stock_analysis::ingest::{ingest_periods, ingest_reference};
 use stock_analysis::read::{Snapshot, merge_deep};
@@ -848,7 +848,7 @@ fn edge_market(args: &Args) -> Result<(), (u8, String)> {
         bars.skipped_months,
     ));
     log_sessions(&bars.sessions);
-    let exclude: std::collections::HashSet<&str> = [lake_benchmark(market)].into_iter().collect();
+    let exclude: std::collections::HashSet<&str> = context_lanes(market, &bars);
     let params = stock_data::edge::events::EdgeParams::default();
     // DAT-13: the back-adjusted view as of now (stock_analysis::price_basis).
     let market_id = stock_domain::market::MarketId::from_code(market)
@@ -1565,7 +1565,10 @@ fn scan_setups_market(args: &Args) -> Result<(), (u8, String)> {
         primary_floor,
         min_price: args.min_price,
         allow,
-        exclude: [lake_benchmark(market).to_string()].into_iter().collect(),
+        exclude: context_lanes(market, &bars)
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
     };
     let t = Instant::now();
     let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
@@ -1622,7 +1625,10 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
         primary_floor: floor,
         min_price: args.min_price,
         allow: None,
-        exclude: [lake_benchmark(market).to_string()].into_iter().collect(),
+        exclude: context_lanes(market, &bars)
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
     };
     let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
         .map_err(|e| (2, e.to_string()))?;
@@ -1735,7 +1741,10 @@ fn setup_events(args: &Args) -> Result<(), (u8, String)> {
         primary_floor: floor,
         min_price: args.min_price,
         allow: None,
-        exclude: [lake_benchmark(market).to_string()].into_iter().collect(),
+        exclude: context_lanes(market, &bars)
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
     };
     let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
         .map_err(|e| (2, e.to_string()))?;

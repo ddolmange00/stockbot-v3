@@ -177,6 +177,7 @@ fn references() -> ReferenceBook {
         revision: 0,
         knowable_ns: closes[&as_of] + REFERENCE_ADMISSION_DELAY_NS,
         sector: None,
+        sector_code: None,
         market_cap: Some(cap),
         board: None,
     };

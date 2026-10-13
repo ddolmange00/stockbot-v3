@@ -142,6 +142,7 @@ fn references(day: NaiveDate, at: i64) -> ReferenceBook {
         revision: 0,
         knowable_ns: at + REFERENCE_ADMISSION_DELAY_NS,
         sector: sector.map(Arc::from),
+        sector_code: None,
         market_cap: cap,
         board: None,
     };

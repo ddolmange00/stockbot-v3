@@ -28,7 +28,9 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_host::composition::forecast_inputs::{WindowRefusal, basis_regime_of, regime_of};
 use stock_host::composition::plan::{BasisNotReady, BasisSector};
-use stock_host::composition::regime_basis::{RegimeBasisBook, RegimeBasisTable};
+use stock_host::composition::regime_basis::{
+    RegimeBasisBook, RegimeBasisTable, SECTOR_READ_LAG_NS, SectorIndexPick,
+};
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter};
 
 const NS: i64 = 1_000_000_000;
@@ -43,7 +45,7 @@ fn table() -> RegimeBasisTable {
 #[test]
 fn the_repository_table_maps_sectors_to_their_basis() {
     let table = table();
-    assert_eq!(table.version(), "1.3.0");
+    assert_eq!(table.version(), "1.4.0");
     assert_eq!(table.sha256().len(), 64);
     assert_eq!(table.bases(), BTreeSet::from(["KOSPI", "QQQ", "SPY"]));
     assert_eq!(table.us_bases(), BTreeSet::from(["QQQ", "SPY"]));
@@ -88,6 +90,70 @@ fn the_repository_table_maps_sectors_to_their_basis() {
     // Per-basis long-run median, each measured over 2010-01-04..2026-10-05.
     assert_eq!(table.vol_target_annual_pct("SPY"), Some(12.4));
     assert_eq!(table.vol_target_annual_pct("QQQ"), Some(16.2));
+
+    // Owner decision 12 (2026-10-13 17:0x): the sector index tables, approved — US the eleven
+    // Select Sector SPDRs by NASDAQ sector (Miscellaneous none), KR the 46 KIS 업종 indexes by
+    // the instrument's own board's code. Context only: never a regime basis.
+    assert!(table.sector_indexes_approved());
+    assert_eq!(table.sector_indexes(MarketId::Us).len(), 11);
+    assert_eq!(table.sector_indexes(MarketId::Kr).len(), 46);
+    assert_eq!(table.bases(), BTreeSet::from(["KOSPI", "QQQ", "SPY"]));
+    assert_eq!(table.market_basis(MarketId::Us), "SPY");
+    assert_eq!(table.market_basis(MarketId::Kr), "KOSPI");
+    let pick = |market, key| table.sector_index_of(market, key);
+    assert_eq!(
+        pick(MarketId::Us, "Technology"),
+        SectorIndexPick::Index("XLK".into())
+    );
+    assert_eq!(
+        pick(MarketId::Us, "Real Estate"),
+        SectorIndexPick::Index("XLRE".into())
+    );
+    assert_eq!(
+        pick(MarketId::Us, "Miscellaneous"),
+        SectorIndexPick::Unnamed("Miscellaneous".into())
+    );
+    // KOSPI 전기·전자 and KOSDAQ 전기·전자 are two indexes.
+    assert_eq!(
+        pick(MarketId::Kr, "0013"),
+        SectorIndexPick::Index("KRIDX0013".into())
+    );
+    assert_eq!(
+        pick(MarketId::Kr, "1028"),
+        SectorIndexPick::Index("KRIDX1028".into())
+    );
+    assert_eq!(
+        pick(MarketId::Kr, "0001"),
+        SectorIndexPick::Unnamed("0001".into())
+    );
+}
+
+/// The approval is the switch: off, a declared table picks nothing; no table declared, the
+/// market says so.
+#[test]
+fn the_sector_indexes_are_read_only_while_approved() {
+    let mut value: Value = serde_json::from_slice(TABLE).expect("json");
+    value["sector_indexes_approved"] = json!(false);
+    let off = RegimeBasisTable::from_value(&value, SHA).expect("table");
+    assert_eq!(
+        off.sector_index_of(MarketId::Us, "Technology"),
+        SectorIndexPick::NotApproved
+    );
+    value
+        .as_object_mut()
+        .expect("object")
+        .remove("sector_indexes_approved");
+    let absent = RegimeBasisTable::from_value(&value, SHA).expect("absent = not approved");
+    assert!(!absent.sector_indexes_approved());
+    value["markets"]["KR"]
+        .as_object_mut()
+        .expect("object")
+        .remove("sector_indexes");
+    let undeclared = RegimeBasisTable::from_value(&value, SHA).expect("table");
+    assert_eq!(
+        undeclared.sector_index_of(MarketId::Kr, "0013"),
+        SectorIndexPick::NotDeclared
+    );
 }
 
 #[test]
@@ -128,6 +194,11 @@ fn a_table_it_cannot_read_is_refused() {
     refused(&|value| value["bases"]["qqq"] = json!({"vol_target_annual_pct": null}));
     // `regime_basis_bars` is a label of its own on the capital link.
     refused(&|value| value["bases"]["BARS"] = json!({"vol_target_annual_pct": null}));
+    // A sector index is context: not a regime basis, an id of A-Z0-9, a KR key a KIS code.
+    refused(&|value| value["markets"]["US"]["sector_indexes"]["Technology"] = json!("QQQ"));
+    refused(&|value| value["markets"]["US"]["sector_indexes"]["Technology"] = json!("xlk"));
+    refused(&|value| value["markets"]["KR"]["sector_indexes"]["13"] = json!("KRIDX13"));
+    refused(&|value| value["markets"]["KR"]["sector_indexes"][""] = json!("KRIDX0000"));
     let error = RegimeBasisTable::from_value(&base, "not-a-digest").expect_err("sha");
     assert!(error.contains("sha256"), "{error}");
 }
@@ -356,6 +427,26 @@ fn the_book_reads_each_sector_its_basis_from_the_lake() {
     let partitions = book.refresh(&calendar, now).expect("read");
     assert!(partitions > 0);
     assert_eq!(book.refresh(&calendar, now), Ok(0), "nothing moved");
+
+    // The sector lane (owner decision 12): XLK is read 15 min after its commit, not before.
+    assert!(book.lane(MarketId::Us, "XLK", now).bars.is_empty());
+    let settled = now + SECTOR_READ_LAG_NS;
+    let xlk = book.lane(MarketId::Us, "XLK", settled);
+    assert_eq!(xlk.bars.len(), 40);
+    assert_eq!(xlk.refused, None);
+    assert_eq!(book.lane(MarketId::Us, "SPY", settled).bars.len(), 270);
+    // Not approved: the book reads no sector lane.
+    let mut value: Value = serde_json::from_slice(TABLE).expect("json");
+    value["sector_indexes_approved"] = json!(false);
+    let off = RegimeBasisTable::from_value(&value, SHA).expect("table");
+    let mut unapproved = RegimeBasisBook::new(Some(lake.clone()), Some(off));
+    unapproved.refresh(&calendar, now).expect("read");
+    assert!(
+        unapproved
+            .lane(MarketId::Us, "XLK", settled)
+            .bars
+            .is_empty()
+    );
 
     // Finance → SPY: the full window, a label and a vol against 12.4.
     let finance = book.read(Some("Finance"), &calendar, now).expect("a table");
