@@ -15,8 +15,9 @@
 //! and after-market, KR after-market) land in `bars_rest_ext` and never in
 //! `bars_rest`, the KR after-market's first minute chaining its turnover
 //! across the close, an extended cycle spending at most
-//! `EXT_CALLS_PER_MINUTE` calls and resuming where it stopped, an answer
-//! without an extended minute counted; and the collector's tiers count every
+//! `EXT_CALLS_PER_MINUTE` calls, the lots and working orders first every
+//! cycle, the rest resuming where it stopped, a lot's US first contact paged
+//! back to the pre-market's open, an answer without an extended minute counted; and the collector's tiers count every
 //! demand as socket, REST or unfed.
 
 mod common;
@@ -156,7 +157,7 @@ fn target(id: &str, ws_held: bool) -> TapeTarget {
         us_venue: None,
         ws_held,
         book_due: true,
-        nxt_due: false,
+        held_due: false,
     }
 }
 
@@ -428,7 +429,7 @@ async fn us_keeps_the_regular_session_at_scale_four_and_healthy() {
             us_venue: Some(UsVenue::Nas),
             ws_held: false,
             book_due: true,
-            nxt_due: false,
+            held_due: false,
         }],
         false,
     )
@@ -484,7 +485,7 @@ async fn us_first_contact(session: &SessionSpec, now: i64, rows: Vec<Value>) -> 
             us_venue: Some(UsVenue::Nas),
             ws_held: false,
             book_due: true,
-            nxt_due: false,
+            held_due: false,
         }],
         false,
     )
@@ -545,7 +546,7 @@ async fn a_us_class_share_is_asked_for_as_kis_spells_it_and_written_as_the_instr
         us_venue: Some(UsVenue::Nys),
         ws_held: false,
         book_due: true,
-        nxt_due: false,
+        held_due: false,
     };
     let written = run_cycle(&mut tape, &mut api, &[target], false).await;
     assert_eq!(api.param(0, "SYMB"), "BRK/B");
@@ -564,7 +565,7 @@ fn us_target(id: &str) -> TapeTarget {
         us_venue: Some(UsVenue::Nas),
         ws_held: false,
         book_due: true,
-        nxt_due: false,
+        held_due: false,
     }
 }
 
@@ -650,6 +651,59 @@ async fn a_us_pre_market_first_contact_goes_live_on_one_page() {
     assert_eq!(tape.view().phase, Some("PRE"));
 }
 
+/// A lot's or a working order's first contact (`held_due`) in the pre-market
+/// pages back to the pre-market's open (04:00 ET) — the extended-session
+/// stop reads those minutes — where another target goes live on its first
+/// page.
+#[tokio::test]
+async fn a_us_lots_first_contact_pages_back_to_the_pre_market_open() {
+    let session = SessionSpec::resolve(MarketId::Us, "2026-10-02", true, false).expect("session");
+    let first_page = || {
+        json!({"rt_cd": "0", "output2": [
+            us_row("20261002", "071100", "250.0000", "300", "75000"),
+            us_row("20261002", "071000", "250.0000", "200", "50000"),
+        ]})
+    };
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(at(&session, 7, 12, 2));
+    api.answer(US_MINUTE_TR, first_page());
+    api.answer(
+        US_MINUTE_TR,
+        json!({"rt_cd": "0", "output2": [
+            us_row("20261002", "040100", "249.0000", "20", "4980"),
+            us_row("20261002", "040000", "249.0000", "10", "2490"),
+            us_row("20261001", "195900", "248.0000", "1", "248"),
+        ]}),
+    );
+    let lot = TapeTarget {
+        held_due: true,
+        ..us_target("LOT")
+    };
+    let written = run_cycle(&mut tape, &mut api, &[lot], false).await;
+    assert_eq!(api.calls.len(), 2, "the lot pages on past the regular open");
+    assert_eq!(api.param(1, "NEXT"), "1");
+    assert_eq!(tape.lane_state("LOT"), Some(LaneState::Live));
+    assert_eq!(
+        ext_bars(&written)
+            .iter()
+            .map(|row| row.ts_ns)
+            .collect::<Vec<_>>(),
+        [
+            at(&session, 4, 0, 0),
+            at(&session, 4, 1, 0),
+            at(&session, 7, 10, 0),
+            at(&session, 7, 11, 0),
+        ]
+    );
+    // Another target: live on the same first page, nothing paged for.
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(at(&session, 7, 12, 2));
+    api.answer(US_MINUTE_TR, first_page());
+    run_cycle(&mut tape, &mut api, &[us_target("AAPL")], false).await;
+    assert_eq!(api.calls.len(), 1);
+    assert_eq!(tape.lane_state("AAPL"), Some(LaneState::Live));
+}
+
 /// An extended poll whose answer holds no extended-session minute is counted
 /// (an empty after-market is "no minutes", not an error).
 #[tokio::test]
@@ -708,6 +762,53 @@ async fn an_extended_cycle_stops_at_the_call_cap_and_the_next_resumes() {
     assert_eq!(answered, [2, 0]);
     assert_eq!(api.param(0, "SYMB"), format!("T{cap:03}"));
     assert_eq!(api.param(1, "SYMB"), format!("T{:03}", cap + 1));
+}
+
+/// The lots and working orders (`held_due`) are polled first in every
+/// extended cycle, whatever the cursor — the extended-session stop reads
+/// their minutes — and the other targets resume where the last capped cycle
+/// stopped.
+#[tokio::test]
+async fn an_extended_cycle_polls_the_lots_first_every_cycle() {
+    let session = SessionSpec::resolve(MarketId::Us, "2026-10-02", true, false).expect("session");
+    let cap = usize::try_from(EXT_CALLS_PER_MINUTE).expect("cap");
+    let mut targets: Vec<TapeTarget> = (0..=cap).map(|i| us_target(&format!("T{i:03}"))).collect();
+    targets.push(TapeTarget {
+        held_due: true,
+        ..us_target("LOT")
+    });
+    let page = || {
+        json!({"rt_cd": "0", "output2": [
+            us_row("20261002", "160100", "10.0000", "1", "10"),
+            us_row("20200101", "155900", "1", "1", "1"),
+        ]})
+    };
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let mut api = Scripted::new(at(&session, 16, 10, 2));
+    for _ in 0..cap {
+        api.answer(US_MINUTE_TR, page());
+    }
+    run_cycle(&mut tape, &mut api, &targets, false).await;
+    assert_eq!(api.calls.len(), cap, "the cycle stops at the cap");
+    assert_eq!(
+        api.param(0, "SYMB"),
+        "LOT",
+        "the lot first, though listed last"
+    );
+    assert_eq!(api.param(cap - 1, "SYMB"), format!("T{:03}", cap - 2));
+    assert_eq!(tape.view().ext_capped_cycles, 1);
+    // The next minute: the lot again, then the others from where this one stopped.
+    api.calls.clear();
+    for _ in 0..cap {
+        api.answer(US_MINUTE_TR, page());
+    }
+    api.now = at(&session, 16, 11, 2);
+    run_cycle(&mut tape, &mut api, &targets, false).await;
+    assert_eq!(api.param(0, "SYMB"), "LOT");
+    assert_eq!(api.param(1, "SYMB"), format!("T{:03}", cap - 1));
+    assert_eq!(api.param(2, "SYMB"), format!("T{cap:03}"));
+    assert_eq!(api.param(3, "SYMB"), "T000");
+    assert_eq!(tape.view().ext_capped_cycles, 2);
 }
 
 /// The KR after-market from division `J`, in the shape the backfill read it

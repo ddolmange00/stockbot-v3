@@ -171,7 +171,7 @@ pub fn pending_book_targets(
             us_venue,
             ws_held: false,
             book_due: true,
-            nxt_due: false,
+            held_due: false,
         });
     }
     targets
