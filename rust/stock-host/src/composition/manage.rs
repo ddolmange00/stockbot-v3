@@ -152,6 +152,7 @@
 //! | quote stale or unhealthy | passes | `QUOTE_UNUSABLE` | `QUOTE_UNUSABLE` | passes |
 //! | another sell of the account and instrument working | `EXIT_WORKING`, resting take-profits asked to cancel first | `EXIT_WORKING` | `EXIT_WORKING` | passes |
 //! | a protective sell was refused and its backoff runs | `REISSUE_BACKOFF` (the refusal as detail) | passes | passes | passes |
+//! | a protective sell issued under a lock ([`ProtectionLock`]: a halt, a VI single-price call, a KR mark at the 하한가) was refused | `FAILED_TO_EXECUTE_PROTECTION` recorded once (`<lock>: <refusal>`), no fill invented; issued again on the first decision the lock has cleared (IN-0064) | passes | passes | passes |
 //! | the lot holds more than the durable lot ledger | cut to the ledger's quantity; none there: held — `LEDGER_BEHIND` escalated once | `LEDGER_BEHIND` | `LEDGER_BEHIND` when the take-profit exceeds the ledger | passes |
 //! | `ACCUMULATE` lot | `NO_STOP_ACCUMULATE` | ← | ← | ← |
 //!
@@ -183,7 +184,12 @@
 //! detail. A breach seen meanwhile arms the deadline, whose fallback issues
 //! the sell as soon as the wait is over. The wait ends early when what the
 //! refusal may have been about has changed — another trading day, broker truth
-//! restored, a halt lifted — and a fill ends it.
+//! restored, a halt lifted, the lock a protective sell went out under cleared
+//! (a VI single-price call ended, the mark off the 하한가; `plan/LIVE.md`
+//! IN-0064) — and a fill ends it. A protective sell refused under such a lock
+//! records `FAILED_TO_EXECUTE_PROTECTION` once, the lock and the refusal as
+//! detail: the protection could not physically execute, and nothing pretends
+//! it did.
 //!
 //! One refusal is about the lot itself, not the venue: preflight's
 //! `STALE_POSITION_REVISION`, a whole protective sell decided on a lot
@@ -878,11 +884,19 @@ pub enum HoldReason {
     /// "Invalidation model").
     #[serde(rename = "SCENARIO_INVALIDATED")]
     ScenarioInvalidated,
+    /// IN-0064: a protective sell issued under a [`ProtectionLock`] — a
+    /// halt, a VI single-price call, a KR mark at the 하한가 — was refused:
+    /// the protection could not physically execute. Recorded once per lock,
+    /// the lock and the refusal as detail; no fill is invented, and the sell
+    /// is issued again on the first decision the lock has cleared. New-risk
+    /// blocks never stand in its way.
+    #[serde(rename = "FAILED_TO_EXECUTE_PROTECTION")]
+    FailedToExecuteProtection,
 }
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 27] = [
+    pub const ALL: [HoldReason; 28] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -910,6 +924,7 @@ impl HoldReason {
         HoldReason::ViUnknown,
         HoldReason::AddRefused,
         HoldReason::ScenarioInvalidated,
+        HoldReason::FailedToExecuteProtection,
     ];
 
     /// Stable contract string.
@@ -942,6 +957,7 @@ impl HoldReason {
             HoldReason::ViUnknown => "VI_UNKNOWN",
             HoldReason::AddRefused => "ADD_REFUSED",
             HoldReason::ScenarioInvalidated => "SCENARIO_INVALIDATED",
+            HoldReason::FailedToExecuteProtection => "FAILED_TO_EXECUTE_PROTECTION",
         }
     }
 }
@@ -2320,6 +2336,39 @@ struct IssueContext {
     truth_fresh: bool,
     /// The session said `HALTED`.
     halted: bool,
+    /// IN-0064: what could stop a protective sell from executing at all when
+    /// it went out ([`ProtectionLock`]); absent when nothing did, so every
+    /// sidecar written before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lock: Option<ProtectionLock>,
+}
+
+/// IN-0064 (`plan/LIVE.md`): what can stop a protective sell from executing
+/// at all — recorded as `FAILED_TO_EXECUTE_PROTECTION` when such a sell is
+/// refused, and cleared on the first decision it no longer holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProtectionLock {
+    /// The session said `HALTED`.
+    #[serde(rename = "HALTED")]
+    Halted,
+    /// A KRX VI single-price call is in force.
+    #[serde(rename = "VI_SINGLE_PRICE")]
+    ViSinglePrice,
+    /// KR: the lot's mark is at or under the session's 하한가
+    /// ([`InstrumentGates::price_band`]) — a sell rests behind the limit.
+    #[serde(rename = "LOWER_LIMIT_LOCK")]
+    LowerLimitLock,
+}
+
+impl ProtectionLock {
+    /// Stable contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            ProtectionLock::Halted => "HALTED",
+            ProtectionLock::ViSinglePrice => "VI_SINGLE_PRICE",
+            ProtectionLock::LowerLimitLock => "LOWER_LIMIT_LOCK",
+        }
+    }
 }
 
 /// A protective sell refused before any venue worked it, and when the next
@@ -5515,6 +5564,8 @@ struct Judge {
     add_window_open: bool,
     draining: bool,
     instrument: InstrumentGates,
+    /// KR: the lot's mark is at or under the session's 하한가 (IN-0064).
+    lower_limit_locked: bool,
     /// The lot's sell ceiling (`AccountGates::sell_ceilings`).
     sell_ceiling: Option<i64>,
     market: MarketId,
@@ -5530,6 +5581,18 @@ impl Judge {
         now_ns: i64,
         calendar: &dyn MarketCalendar,
     ) -> Judge {
+        let instrument = account
+            .instruments
+            .get(lot.instrument())
+            .copied()
+            .unwrap_or(InstrumentGates::UNKNOWN);
+        let lower_limit_locked = lot.market() == MarketId::Kr
+            && match (instrument.price_band, lot.state.mark()) {
+                (Ok(band), Some(mark)) => {
+                    mark.scale() == band.lower.scale() && mark.raw() <= band.lower.raw()
+                }
+                _ => false,
+            };
         Judge {
             session_ok: manage_window(lot.market(), session),
             matching_ok: matching_window(lot.market(), session, now_ns, calendar),
@@ -5537,11 +5600,8 @@ impl Judge {
             add_window_open: session == Some(SessionState::Regular)
                 && add_window_open(calendar, now_ns),
             draining: gates.draining,
-            instrument: account
-                .instruments
-                .get(lot.instrument())
-                .copied()
-                .unwrap_or(InstrumentGates::UNKNOWN),
+            instrument,
+            lower_limit_locked,
             sell_ceiling: account
                 .sell_ceilings
                 .get(lot.lot_id.as_str())
@@ -5595,6 +5655,15 @@ impl Judge {
             date: local_datetime(self.now_ns, market_tz(self.market)).date_naive(),
             truth_fresh: self.instrument.truth_fresh,
             halted: self.halted,
+            lock: if self.halted {
+                Some(ProtectionLock::Halted)
+            } else if matches!(self.instrument.vi, ViState::Active) {
+                Some(ProtectionLock::ViSinglePrice)
+            } else if self.lower_limit_locked {
+                Some(ProtectionLock::LowerLimitLock)
+            } else {
+                None
+            },
         }
     }
 }
@@ -6140,7 +6209,9 @@ fn backoff_holds(lot: &mut ManagedLot, context: &IssueContext, now: i64) -> Opti
     let truth_restored = context.truth_fresh && !backoff.context.truth_fresh;
     let changed = context.date != backoff.context.date
         || (truth_restored && !is_stale(&backoff.refusal))
-        || (backoff.context.halted && !context.halted);
+        || (backoff.context.halted && !context.halted)
+        // IN-0064: the lock the refused sell went out under has cleared.
+        || (backoff.context.lock.is_some() && context.lock.is_none());
     if changed {
         lot.memory.backoff = None;
         return None;
@@ -6185,6 +6256,14 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
     } else {
         at_ns.saturating_add(backoff_wait_ns(refusals))
     };
+    // IN-0064: refused under a lock — recorded once per lock.
+    let newly_locked = context.lock.filter(|lock| {
+        lot.memory
+            .backoff
+            .as_ref()
+            .and_then(|previous| previous.context.lock)
+            != Some(*lock)
+    });
     lot.memory.backoff = Some(Backoff {
         refusal: refusal.to_owned(),
         refusals,
@@ -6192,6 +6271,19 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
         context,
         surfaced: false,
     });
+    if let Some(lock) = newly_locked {
+        lot.memory.last_hold = None;
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::FailedToExecuteProtection,
+            Some(format!(
+                "{}: {code} (protective sell {intent_id}) — issued again once it clears",
+                lock.code()
+            )),
+        );
+    }
     if stale {
         lot.memory.reissue = Some(Reissue {
             refused: intent_id.to_owned(),
@@ -12548,6 +12640,7 @@ mod tests {
             add_window_open: true,
             draining,
             instrument,
+            lower_limit_locked: false,
             sell_ceiling: None,
             market: MarketId::Kr,
             now_ns: 100 * ESCALATE_TIER_NS,
