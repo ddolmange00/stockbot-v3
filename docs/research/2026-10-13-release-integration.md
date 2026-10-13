@@ -499,7 +499,11 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - 순서:
     1. SB-43b `move_closing_auction.py`: 먼저 `--dry-run --scratch-root <scratch>`, 그다음 실제로 돌린다. 문서상 `repair_minute_basis.py`가 먼저인데, 이미 적용됐는지 리드가 확인한다.
     2. 매물대 크레온: 15:30 뒤 표본 → 전체. 이미 끝났으면 건너뛴다.
-    3. 매물대 lake_m1 KR·US. KR 시작일은 af가 리드에게 09-02를 권했다.
+    3. 매물대 lake_m1 KR·US(af 확정본, KR 시작일 09-02는 리드 결정; 겹침 08-20~09-01은 KRX와 맞는 크레온 M5를 그대로 둔다):
+       - `P = C:\stock\venv-dev\Scripts\python.exe -X utf8 C:\t\33-int\scripts\ops\build_session_profiles.py --lake-root C:\Users\ddolm\orca\stockbot-v3\data\lake\canonical --state-dir C:\Users\ddolm\orca\stockbot-v3\data\state`(PYTHONPATH는 위와 같다)
+       - `P --market KR --from 2026-09-02 --to <SB-43b 정정 뒤 마지막 날>`
+       - `P --market US --from 2026-09-04 --to <마지막 날>`
+       - **알려진 결함: KR 분봉 단일가 귀속(SB-43c) — KIS 백필 15:30·09:00 봉의 단일가 거래량 부족(겹침 구간 기준 쌍의 약 3.8 %), 정정 뒤 build_session_profiles.py 재실행으로 revision 1 로 다시 씀.**
     4. lake 쓰기 끝을 확인한다.
     5. 설치(아래 1~).
   - af의 재비교(읽기 전용, 약 1 GB)는 설치와 첫 1시간 점검이 끝난 뒤에 한다. 휠 폴더는 그 뒤 af가 알리면 지운다.
