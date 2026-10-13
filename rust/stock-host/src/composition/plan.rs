@@ -820,7 +820,8 @@ pub struct InstrumentFacts {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScoreContext {
     /// The last completed D1 bars, oldest first (at most
-    /// `score_geometry::BREAKOUT_LOOKBACK`) — `pullback_holds_breakout_low` at the draft's `E`.
+    /// `score_geometry::BREAKOUT_CONTEXT`) — `pullback_holds_breakout_low` and
+    /// `breakout_volume_multiple` at the draft's `E`.
     pub d1_recent: Vec<stock_data::bar::Bar>,
     /// The closed-session span `no_news_window` read (`from`, `through` = the previous closed
     /// session), when it read one — stamped on the link, so a reading's missing today shows.
@@ -3558,6 +3559,17 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
         own.push((
             holds_id,
             super::score_geometry::pullback_holds_breakout_low(&facts.score_context.d1_recent, e),
+        ));
+    }
+    // Their breakout day's volume against the 50 sessions before it (lead 46 pre-install review 7).
+    let volume_id = stock_strategy::playbook::score::BREAKOUT_VOLUME_MULTIPLE;
+    if stock_strategy::playbook::score::table(playbook)
+        .is_some_and(|rows| rows.iter().any(|row| row.id == volume_id))
+        && !runner_states(volume_id)
+    {
+        own.push((
+            volume_id,
+            super::score_geometry::breakout_volume_multiple(&facts.score_context.d1_recent, e),
         ));
     }
     let own_room = match resistance {
