@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 
 use crate::legacy_import::py::{fromisoformat_utc, rfc3339_micros};
 use crate::legacy_import::{FileMeta, SourceStatus, read_whole};
+use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
 
@@ -122,6 +123,131 @@ fn name_of(names: &NameIndex, symbol: Option<&str>) -> (Value, Value, Option<Str
             Ok((name, market)) => (Value::String(name), Value::String(market.to_string()), None),
             Err(reason) => (Value::Null, Value::Null, Some(reason)),
         },
+    }
+}
+
+/// Why a cell of a knowledge item (`knowledge_item.v1`, [`parse_knowledge`]) is blank: a symbol
+/// only a SYMBOL_THESIS must name and a sector only a SECTOR_VIEW must; the name and market of a
+/// symbol the dictionary did not resolve (`unresolved`, its reason) or of none; an optional
+/// cell the item left empty.
+fn knowledge_blank(kind: &str, unresolved: Option<&str>, key: &str) -> Value {
+    match key {
+        "name" | "market" => match unresolved {
+            Some(why) => blank::unjudgeable(
+                format!("종목 사전에서 이 기록의 종목을 찾지 못함 — {why}"),
+                "종목 사전(NameIndex)",
+                "없음",
+            ),
+            None => blank::not_applicable("종목을 지정하지 않은 지식 기록 — 종목명·시장 없음"),
+        },
+        "symbol" => blank::not_applicable(format!(
+            "{kind} 기록 — 종목은 종목 논지(SYMBOL_THESIS)에만 필수이고 이 기록은 종목을 지정하지 않음"
+        )),
+        "sector" => blank::not_applicable(format!(
+            "{kind} 기록 — 섹터는 섹터 관점(SECTOR_VIEW)에만 필수이고 이 기록은 섹터를 지정하지 않음"
+        )),
+        "published_date" => blank::unjudgeable(
+            "지식 기록(knowledge_item.v1)에 원문 발행일(published_date)이 비어 있음",
+            "knowledge_item.v1 published_date",
+            "값 없음",
+        ),
+        "source_file" => blank::unjudgeable(
+            "지식 기록(knowledge_item.v1)에 원본 파일명(source_file)이 비어 있음",
+            "knowledge_item.v1 source_file",
+            "값 없음",
+        ),
+        _ => blank::unjudgeable(
+            format!("지식 기록 의 {key} 값이 비어 있음"),
+            "knowledge_item.v1",
+            "값 없음",
+        ),
+    }
+}
+
+/// `broken[]` of a model: each unreadable record by file, and each directory that could not
+/// be listed (no file of its own).
+fn broken_rows(broken: &[(String, String)], errors: &[String]) -> Vec<Value> {
+    broken
+        .iter()
+        .map(|(file, reason)| json!({"file": file, "reason": reason}))
+        .chain(errors.iter().map(|e| {
+            json!({
+                "file": null,
+                "reason": e,
+                "file_blank_reason": blank::not_applicable(
+                    "폴더 목록을 읽지 못한 오류 — 특정 파일의 오류가 아님",
+                ),
+            })
+        }))
+        .collect()
+}
+
+/// Why a cell of a broker report record (`broker_report.v1`, [`parse_report`]) is blank,
+/// from the producer's own reasons (`stockbot/analysis/broker_report_intake.py`: each
+/// extracted cell with its `*_blank_reason`; `source_url` only for an auto-discovered
+/// report; `processed_relpath` = where the PDF was moved).
+fn report_blank(record: &Map<String, Value>, key: &str) -> Value {
+    let said = |name: &str| record.get(name).and_then(Value::as_str).map(str::to_string);
+    let strategy_material = said("doc_kind").as_deref() == Some("STRATEGY_MATERIAL");
+    let confidence = said("symbol_confidence").unwrap_or_else(|| "—".to_string());
+    match key {
+        "name" => blank::unjudgeable(
+            format!(
+                "종목 미확정({confidence}) — 종목명 없음: {}",
+                said("symbol_blank_reason").unwrap_or_else(|| "종목 코드 없음".to_string())
+            ),
+            "broker_report.v1 symbol",
+            "미확정",
+        ),
+        "target_price_krw" => match said("target_price_blank_reason") {
+            Some(why) => blank::unjudgeable(why, "broker_report.v1 target_price_krw", "추출 실패"),
+            None if strategy_material => {
+                blank::not_applicable("전략 자료 — 목표주가는 종목 리포트에만")
+            }
+            None => blank::unjudgeable(
+                "리포트 기록에 목표주가와 그 빈 사유(target_price_blank_reason)가 모두 비어 있음",
+                "broker_report.v1 target_price_krw",
+                "값 없음",
+            ),
+        },
+        "full_text_chars" | "extractor" => match said("text_blank_reason") {
+            Some(why) => blank::unjudgeable(
+                format!("본문을 추출하지 못함 — {why}"),
+                "broker_report.v1 full_text_chars",
+                "추출 실패",
+            ),
+            None => blank::unjudgeable(
+                format!("리포트 기록에 {key} 와 본문 빈 사유(text_blank_reason)가 모두 비어 있음"),
+                "broker_report.v1",
+                "값 없음",
+            ),
+        },
+        "processed_relpath" => blank::unjudgeable(
+            "리포트 기록(broker_report.v1)에 원 PDF 를 옮긴 위치(processed_relpath)가 비어 있음 — 원 PDF 보관 위치를 기록이 말하지 않음",
+            "broker_report.v1 processed_relpath",
+            "값 없음",
+        ),
+        "source_url" => match said("discovery_source") {
+            Some(source) => blank::unjudgeable(
+                format!("자동 발견({source}) 기록인데 원문 주소(source_url)가 비어 있음"),
+                "broker_report.v1 source_url",
+                "값 없음",
+            ),
+            None => {
+                blank::not_applicable("수동 업로드(인박스) 자료 — 원문 주소는 자동 발견 자료에만")
+            }
+        },
+        "discovery_source" => {
+            blank::not_applicable("수동 업로드(인박스) 자료 — 자동 발견 경로 없음")
+        }
+        "symbol" => blank::not_applicable(format!(
+            "종목을 맞추지 못한 자료({confidence}) — 종목 코드 없음"
+        )),
+        _ => blank::unjudgeable(
+            format!("리포트 기록(broker_report.v1)에 {key} 와 그 빈 사유가 모두 비어 있음"),
+            "broker_report.v1",
+            "값 없음",
+        ),
     }
 }
 
@@ -315,7 +441,12 @@ impl Knowledge {
                 row.insert("name".into(), name);
                 row.insert("market".into(), market);
                 row.insert("blank_reason".into(), json!(reason));
-                Value::Object(row)
+                let mut out = Value::Object(row);
+                let kind = item["kind"].as_str().unwrap_or("—");
+                blank::reason_nulls(&mut out, |key: &str| {
+                    knowledge_blank(kind, reason.as_deref(), key)
+                });
+                out
             })
             .collect();
         let mut cumulative = 0u64;
@@ -357,11 +488,24 @@ impl Knowledge {
             "items": items,
             "growth": growth,
             "first_registered_at": first.flatten(),
-            "broken": self.broken.iter().map(|(file, reason)| json!({"file": file, "reason": reason}))
-                .chain(self.errors.iter().map(|e| json!({"file": null, "reason": e})))
-                .collect::<Vec<_>>(),
+            "broken": broken_rows(&self.broken, &self.errors),
             "learning": null,
             "learning_blank_reason": "학습(사후 판정 — 방향 등급 적중) — 원천은 표면 export 의 방향 등급 구획이고 복기·검증 조회 모델이 읽을 몫이라 여기에는 싣지 않음",
+        });
+        blank::reason_nulls(&mut data, |key: &str| match key {
+            "first_registered_at" if total == 0 => {
+                blank::not_applicable("지식 기록이 없음 — 첫 등록 시각 없음")
+            }
+            "first_registered_at" => blank::unjudgeable(
+                "가장 이른 지식 기록의 등록 시각(registered_at)을 RFC 3339 로 읽지 못함(시간대 없음·형식 오류)",
+                "knowledge_item.v1 registered_at",
+                "형식 오류",
+            ),
+            _ => blank::unjudgeable(
+                format!("지식 모델 의 {key} 값이 비어 있음"),
+                KNOWLEDGE_DIR,
+                "값 없음",
+            ),
         });
         if total > LIST_CAP {
             data["items_total_count"] = json!(total);
@@ -701,7 +845,31 @@ impl Library {
                 let (name, _, reason) = name_of(names, record["symbol"].as_str());
                 row.insert("name".into(), name);
                 row.insert("name_blank_reason".into(), json!(reason));
-                Value::Object(row)
+                // A summary the local model wrote: a target basis it did not give, a time it
+                // did not stamp with a zone.
+                if let Some(summary) = row.get_mut("summary").filter(|s| s.is_object()) {
+                    blank::reason_nulls(summary, |key: &str| match key {
+                        "target_basis" => blank::not_applicable(
+                            "요약이 목표가 근거(target_basis)를 싣지 않음",
+                        ),
+                        "generated_at" => blank::unjudgeable(
+                            "요약 생성 시각(summary.generated_at)을 RFC 3339 로 읽지 못함(시간대 없음·형식 오류)",
+                            "broker_report.v1 summary.generated_at",
+                            "형식 오류",
+                        ),
+                        _ => blank::unjudgeable(
+                            format!("리포트 요약 의 {key} 값이 비어 있음"),
+                            "broker_report.v1 summary",
+                            "값 없음",
+                        ),
+                    });
+                }
+                // The producer's reason keys that do not follow `<field>_blank_reason`
+                // (`target_price_blank_reason`, `text_blank_reason`) are read by
+                // [`report_blank`] for their cells.
+                let mut out = Value::Object(row);
+                blank::reason_nulls(&mut out, |key: &str| report_blank(record, key));
+                out
             })
             .collect();
         let (status, blank_reason) = if total > 0 {
@@ -731,9 +899,7 @@ impl Library {
             "count": total,
             "counts": counts,
             "items": items,
-            "broken": self.broken.iter().map(|(file, reason)| json!({"file": file, "reason": reason}))
-                .chain(self.errors.iter().map(|e| json!({"file": null, "reason": e})))
-                .collect::<Vec<_>>(),
+            "broken": broken_rows(&self.broken, &self.errors),
             "inbox": {"pending": pending, "path": INBOX_DIR, "blank_reason": inbox_reason},
         });
         if total > LIST_CAP {

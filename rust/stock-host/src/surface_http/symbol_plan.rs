@@ -170,6 +170,7 @@ use stock_strategy::swing_ladder::{
 
 use super::analysis::chart::edge::{EdgeInput, edge_overlay};
 use super::analysis::{self, COMPOSITE_KIND, bot, chart, last, read_model};
+use super::blank;
 use super::outlook::{self, px_text, reason_word, zone_px};
 use super::runtime::read as runtime_db;
 use super::runtime::{Answer, RuntimeConfig};
@@ -466,7 +467,7 @@ impl RunnerView {
             Some(_) => ("SCENARIO", RUNNER_SCENARIO, String::new()),
             None => self.absent(),
         };
-        json!({
+        let mut out = json!({
             "source": "RUNTIME",
             "status": self.status,
             "blank_reason": self.blank_reason,
@@ -479,7 +480,26 @@ impl RunnerView {
                 "code": code,
                 "reason": if reason.is_empty() { Value::Null } else { json!(reason) },
             },
-        })
+        });
+        let (_, _, absent) = self.absent();
+        blank::reason_nulls(&mut out, |key: &str| match key {
+            _ if self.status != "READY" => blank::unjudgeable(
+                format!("러너 원천을 읽지 못함 — {absent}"),
+                "러너 상태 DB(runtime.sqlite)",
+                "읽지 못함",
+            ),
+            "candidate_id" if self.candidate.is_none() => blank::not_applicable(absent.clone()),
+            _ => missing_value(key, "러너 시나리오 블록"),
+        });
+        if let Some(verdict) = out.get_mut("verdict") {
+            blank::reason_nulls(verdict, |key: &str| match key {
+                "reason" => blank::not_applicable(
+                    "러너 후보 시나리오가 있음 — 사유는 시나리오가 없을 때만 싣는다",
+                ),
+                _ => missing_value(key, "러너 시나리오 판정"),
+            });
+        }
+        out
     }
 }
 
@@ -516,7 +536,7 @@ fn rows_of_packages<'v>(rows: &'v Value, strategy_ids: &[&str]) -> Vec<&'v Value
 /// froze them — `entry` = E, `structure_floor` = X, `stop` = H.
 pub fn candidate_summary(row: &Value, now_ns: i64) -> Value {
     let scenario = row.get("scenario").filter(|s| s.is_object()).map(|s| {
-        json!({
+        let mut out = json!({
             "scenario_id": s.get("scenario_id").cloned(),
             "entry": s.get("entry").cloned(),
             "structure_floor": s.get("structure_floor").cloned(),
@@ -525,9 +545,11 @@ pub fn candidate_summary(row: &Value, now_ns: i64) -> Value {
             "wait_label": s.get("wait_label").cloned(),
             "expiry_at": s.get("expiry_at").cloned(),
             "expired": rfc3339_ns(&s["expiry_at"]).map(|ns| ns <= now_ns),
-        })
+        });
+        reason_summary_scenario(&mut out, s);
+        out
     });
-    json!({
+    let mut out = json!({
         "candidate_id": row.get("candidate_id").cloned(),
         "strategy_id": row.get("strategy_id").cloned(),
         "strategy_version": row.get("strategy_version").cloned(),
@@ -536,7 +558,93 @@ pub fn candidate_summary(row: &Value, now_ns: i64) -> Value {
         "entry_state": row.get("entry_state").cloned(),
         "last_why_not": row.get("last_why_not").cloned(),
         "scenario": scenario,
-    })
+    });
+    reason_summary(&mut out, row);
+    out
+}
+
+// ── SB-52: why a cell is blank ──────────────────────────────────────────────
+//
+// Every builder below puts `<field>_blank_reason` beside each null it writes, from the state
+// that left it blank: the runner's own row reasons first (`runtime::candidate_row` reasons every
+// null it writes), the plan model, the coordinates' source, the kernels' facts. A block another
+// module builds and this one embeds (the zone wire form, the request evaluation's detection) is
+// reasoned where it is embedded; a reason already there is kept.
+
+/// The reason the runner's row gave for its blank `key` (`runtime::candidate_row` writes one
+/// beside every null), when it gave one.
+fn own_reason(row: &Value, key: &str) -> Option<Value> {
+    row.get(format!("{key}_blank_reason").as_str())
+        .filter(|why| !why.is_null())
+        .cloned()
+}
+
+/// A column the row behind a cell does not carry at all — a row of another shape than its
+/// producer writes; names the row and the column.
+fn missing_column(key: &str, source: &str) -> Value {
+    blank::unjudgeable(format!("{source}에 {key} 칸이 없음"), source, "칸 없음")
+}
+
+/// The defensive line for a blank cell no arm names: its source and its field.
+fn missing_value(key: &str, source: &str) -> Value {
+    blank::unjudgeable(
+        format!("{source} 의 {key} 값이 비어 있음"),
+        source,
+        "값 없음",
+    )
+}
+
+/// Why each blank cell of a [`candidate_summary`] row is blank: the runner row's own reason; a
+/// column the row does not carry; else the stage the candidate has not reached (no scenario =
+/// before SCENARIO_READY: no entry state, no refusal).
+fn reason_summary(out: &mut Value, row: &Value) {
+    let ready = row.get("scenario").is_some_and(Value::is_object);
+    blank::reason_nulls(out, |key: &str| {
+        if let Some(why) = own_reason(row, key) {
+            return why;
+        }
+        match key {
+            _ if row.get(key).is_none() => missing_column(key, "러너 후보 행"),
+            "entry_state" | "last_why_not" if !ready => blank::not_applicable(
+                "시나리오 준비(SCENARIO_READY) 전 — 진입 상태·진입 거절 기록 없음",
+            ),
+            "last_why_not" => blank::not_applicable("진입을 거절한 기록 없음"),
+            "scenario" => blank::not_applicable(
+                "시나리오 준비(SCENARIO_READY) 전 — 러너가 아직 이 후보의 시나리오를 만들지 않음",
+            ),
+            _ => missing_value(key, "러너 후보 행"),
+        }
+    });
+}
+
+/// Why each blank cell of a [`candidate_summary`] scenario is blank: the runner row's own reason
+/// (`runtime::candidate_row` reasons its scenario's nulls), else what the frozen scenario does not
+/// hold — no X (not a structure scenario), no target (trail), no stop (accumulation).
+fn reason_summary_scenario(out: &mut Value, scenario: &Value) {
+    blank::reason_nulls(out, |key: &str| {
+        if let Some(why) = own_reason(scenario, key) {
+            return why;
+        }
+        match key {
+            "expired" if scenario["expiry_at"].is_null() => blank::unjudgeable(
+                "러너 시나리오에 만료 시각(expiry_at)이 없어 만료 여부를 판정하지 못함",
+                "러너 후보 행의 시나리오 expiry_at",
+                "값 없음",
+            ),
+            "expired" => blank::unjudgeable(
+                "러너 시나리오의 만료 시각(expiry_at)을 RFC 3339 로 읽지 못함",
+                "러너 후보 행의 시나리오 expiry_at",
+                "형식 오류",
+            ),
+            _ if scenario.get(key).is_none() => missing_column(key, "러너 후보 행의 시나리오"),
+            "structure_floor" => blank::not_applicable(
+                "이 시나리오는 구조 무효선 X 를 얼리지 않음 — 구조 시나리오(SWING_SCENARIO_FACTORY_V2) 아님",
+            ),
+            "target" => blank::not_applicable("추적(trail) 모드 시나리오 — 고정 목표가 없음"),
+            "stop" => blank::not_applicable("적립(ACCUMULATE) 시나리오 — 구조 손절가 없음"),
+            _ => missing_value(key, "러너 후보 행의 시나리오"),
+        }
+    });
 }
 
 /// An RFC 3339 instant in nanoseconds.
@@ -1184,6 +1292,29 @@ fn rank_of(set: &ZoneSet, zone: &Zone) -> usize {
         .map_or(0, |i| i + 1)
 }
 
+/// Why each blank cell of an embedded zone (`chart::zone_value`, the chart overlay's wire form)
+/// is blank, from the zone engine's own state (`stock_data::structure::zones`): no role while
+/// BROKEN, no break time unless it ever broke, no reaction while the touch run that began at its
+/// pivot has not ended.
+fn reason_zone(zone: &mut Value) {
+    let state = str_of(zone, "state").unwrap_or("").to_string();
+    blank::reason_nulls(zone, |key: &str| match key {
+        "broken_at" if state == "ACTIVE" => {
+            blank::not_applicable("종가로 이탈한 적 없는 존 — 이탈 시각 없음")
+        }
+        "role" if state == "BROKEN" => {
+            blank::not_applicable("이탈(BROKEN)한 존 — 지금 맡은 지지·저항 역할 없음")
+        }
+        "last_reaction" => blank::not_ready(
+            "존을 만든 봉부터 마지막 봉까지 접촉이 끊긴 적 없음 — 끝난 반응 없음",
+            None,
+            None,
+            "",
+        ),
+        _ => missing_value(key, "지지·저항 존"),
+    });
+}
+
 /// A zone in words: box, role/state, touches, sources.
 fn zone_words(market: MarketId, zone: &Value) -> String {
     let role = match (str_of(zone, "role"), str_of(zone, "state")) {
@@ -1299,13 +1430,15 @@ fn estimate_words(
 }
 
 /// One edge item: a group in the instrument's own history and in the
-/// market's cross-section.
+/// market's cross-section; `market_blank` = why the cross-section is blank
+/// ([`market_edge_blank`]).
 fn edge_item(
     id: &str,
     label: &str,
     meaning: &str,
     key: (&str, &str, &str),
     overlay: &Value,
+    market_blank: &Value,
 ) -> Value {
     let (kind, side, condition) = key;
     let own = group(&overlay["self"], kind, side, condition);
@@ -1330,7 +1463,7 @@ fn edge_item(
     };
     let measured = own.is_some_and(|g| g["overall"]["rate"].is_number())
         || market.is_some_and(|g| g["overall"]["rate"].is_number());
-    json!({
+    let mut item = json!({
         "id": id,
         "label": label,
         "meaning": meaning,
@@ -1346,7 +1479,87 @@ fn edge_item(
         "measured": measured,
         "text": words(false),
         "short": words(true),
+    });
+    // A blank scope says why in its own `blank_reason`; a read scope without this group has no
+    // event of the condition (`chart::edge` lists only the groups that have events).
+    let self_scope = str_of(&overlay["self"], "blank_reason").map(str::to_string);
+    blank::reason_nulls(&mut item, |key: &str| match key {
+        "self" | "self_events" => match &self_scope {
+            Some(why) => blank::unjudgeable(
+                format!("이 종목 통계 없음 — {why}"),
+                "이 종목 일봉 사건(MEA-16)",
+                "계산 불가",
+            ),
+            None => blank::unjudgeable(
+                format!(
+                    "이 종목 이력에 이 조건({kind}·{side}·{condition})의 사건 없음 — 비율 없음"
+                ),
+                "이 종목 일봉 사건(MEA-16)",
+                "사건 0건",
+            ),
+        },
+        "market" => blank::unjudgeable(
+            format!("시장 단면에 이 조건({kind}·{side}·{condition})의 사건 없음 — 비율 없음"),
+            "시장 단면 통계(MEA-16)",
+            "사건 0건",
+        ),
+        "market_as_of" => market_blank.clone(),
+        _ => missing_value(key, "근거 통계 항목"),
+    });
+    item
+}
+
+/// Why the market cross-section of the edge overlay is blank (`chart::edge` `market_value`,
+/// whose sentence it carries): the bars' dates unreadable, the summaries unreadable (ERROR),
+/// never computed (NOT_READY) or of another rule version (STALE).
+fn market_edge_blank(
+    days_read: bool,
+    input: &Result<Option<Arc<MarketEdge>>, String>,
+    overlay: &Value,
+) -> Value {
+    let said = str_of(&overlay["market"], "blank_reason").map(str::to_string);
+    match (days_read, input, said) {
+        (false, ..) => blank::unjudgeable(
+            "완료 일봉의 거래일을 해석할 수 없어 시장 단면 통계와 맞추지 못함",
+            "완료 일봉 거래일",
+            "형식 오류",
+        ),
+        (true, Err(why), Some(said)) => {
+            blank::error(said, "data/lake/analysis/edge_stats", why, None)
+        }
+        (true, Ok(None), Some(said)) => blank::not_ready(said, None, None, ""),
+        (true, Ok(Some(_)), Some(said)) => blank::stale(said, None),
+        (true, _, None) => blank::unjudgeable(
+            "시장 단면 통계에 기준일(as_of)이 없음",
+            "시장 단면 통계 as_of",
+            "값 없음",
+        ),
+    }
+}
+
+/// The edge item of a plan zone the overlay has no event key for ([`zone_edge_key`]'s `Err`):
+/// the statistic does not cover the zone, for the reason it names.
+fn unlisted_zone_item(id: &str, label: &str, reason: &str) -> Value {
+    let text = format!("{label} 통계 없음 — {reason}");
+    let why = blank::not_applicable(text.clone());
+    json!({
+        "id": id, "label": label, "text": text, "self": null, "market": null,
+        "self_blank_reason": why, "market_blank_reason": why,
     })
+}
+
+/// Why the plan has no coordinates, in one line: the runner's own reason for a setup package
+/// ([`RunnerView::absent`]), else the request evaluation's verdict.
+fn no_scenario_reason(s04: &Value, absent: Option<&(&str, &str, String)>) -> String {
+    match absent {
+        Some((_, code, reason)) => format!("{code}: {reason}"),
+        None => format!(
+            "{}: {}",
+            str_of(&s04["verdict"], "code").unwrap_or("REASON_NOT_RECORDED"),
+            str_of(&s04["verdict"], "reason")
+                .unwrap_or("REASON_NOT_RECORDED: S04 판정에 reason 없음")
+        ),
+    }
 }
 
 /// The zone's edge key (`ZONE_RETEST`, side, the condition its next retest
@@ -1631,6 +1844,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
             json!({"self": {"groups": [], "blank_reason": "거래일을 해석할 수 없는 봉"}, "market": {"groups": [], "blank_reason": "거래일을 해석할 수 없는 봉"}, "zones": []})
         }
     };
+    let market_blank = market_edge_blank(days.is_some(), input.market_edge, &edge);
     let week_keys: Option<Vec<i64>> = input
         .d1
         .iter()
@@ -1750,7 +1964,11 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
             "detection": s04["detection"].clone(),
         }),
     };
-    let now = json!({
+    // A Family code on the row this build does not know is not "no Family".
+    let family_code = candidate
+        .and_then(|c| c.get("family"))
+        .and_then(|f| str_of(f, "family"));
+    let mut now = json!({
         "scenario": scenario_now,
         "runner": {
             "status": runner.status,
@@ -1764,8 +1982,14 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
             "family": family.as_ref().map(|(_, code)| code.clone()),
             "family_at": candidate.and_then(|c| c.get("family")).and_then(|f| f.get("at")).cloned(),
             "family_eligible": family.as_ref().map(|(f, _)| eligible_families.contains(&f.code())),
-            "family_blank_reason": if family.is_some() { Value::Null } else {
-                json!("가격 행동 유형(60분봉)은 러너 후보 행에만 찍힘 — 이 종목의 러너 후보 행에 없음")
+            "family_blank_reason": match (&family, family_code) {
+                (Some(_), _) => Value::Null,
+                (None, Some(code)) => json!(format!(
+                    "러너 후보 행의 가격 행동 유형 코드 {code} 를 이 빌드의 유형 목록에서 찾지 못함"
+                )),
+                (None, None) => json!(
+                    "가격 행동 유형(60분봉)은 러너 후보 행에만 찍힘 — 이 종목의 러너 후보 행에 없음"
+                ),
             },
             "eligible_families": eligible_families,
             "candidate_blank_reason": if candidate.is_some() { Value::Null } else {
@@ -1777,6 +2001,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         },
         "grade": grade_value,
     });
+    reason_now(&mut now, runner, family_code);
 
     // ── zones at the coordinates ──
     let tol = zone_set.as_ref().map_or(0, |set| tolerance(set, scale));
@@ -1784,6 +2009,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         let set = zone_set.as_ref().expect("a zone comes from the set");
         let mut v = chart::zone_value(zone, rank_of(set, zone), set.as_of_idx, &label);
         v["structure_sources"] = json!(structure_sources(zone));
+        reason_zone(&mut v);
         v
     };
     let trigger_zone = coords.as_ref().and_then(|c| {
@@ -1811,13 +2037,21 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
             c.stop
         }
     });
-    let stop_zone = stop_anchor
-        .and_then(|p| {
-            zone_set
-                .as_ref()
-                .and_then(|set| zone_at(set, p, ZoneRole::Support, tol))
-        })
-        .filter(|z| trigger_zone.is_none_or(|t| t.ordinal != z.ordinal));
+    let stop_zone_at = stop_anchor.and_then(|p| {
+        zone_set
+            .as_ref()
+            .and_then(|set| zone_at(set, p, ZoneRole::Support, tol))
+    });
+    let stop_zone = stop_zone_at.filter(|z| trigger_zone.is_none_or(|t| t.ordinal != z.ordinal));
+    // Why the stop has no zone of its own when the engine made no zones, or its zone at the
+    // anchor is the trigger's (`None` = no zone overlaps the anchor).
+    let stop_zone_miss = match (zone_set.as_ref(), stop_zone_at, stop_zone) {
+        (None, ..) => Some("존 계산 불가"),
+        (Some(_), Some(_), None) => {
+            Some("손절 근처 존이 트리거 존과 같은 존 — 손절 근거 존으로 따로 싣지 않음")
+        }
+        _ => None,
+    };
 
     // ── wait ──
     // The breakout's chase limit and arm price are S04's rules; a setup
@@ -1875,7 +2109,11 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         match zone_edge_key(&edge, zone) {
             Ok((side, condition)) => items.push(edge_item(
                 "trigger_zone",
-                if side == "BEAR" { "트리거 존 되밀림" } else { "트리거 존 지지 반응" },
+                if side == "BEAR" {
+                    "트리거 존 되밀림"
+                } else {
+                    "트리거 존 지지 반응"
+                },
                 if side == "BEAR" {
                     "존에 다시 닿은 뒤 10봉 안에 아래로 1 ATR 밀린 비율 — 높을수록 돌파에 불리"
                 } else {
@@ -1883,8 +2121,9 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
                 },
                 ("ZONE_RETEST", &side, &condition),
                 &edge,
+                &market_blank,
             )),
-            Err(reason) => items.push(json!({"id": "trigger_zone", "label": "트리거 존", "text": format!("트리거 존 통계 없음 — {reason}"), "self": null, "market": null})),
+            Err(reason) => items.push(unlisted_zone_item("trigger_zone", "트리거 존", &reason)),
         }
     }
     items.push(edge_item(
@@ -1893,6 +2132,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         "스윙 고점을 종가로 넘은 뒤 10봉 안 되돌림에서 위로 1 ATR 반등이 먼저 나온 비율",
         ("BOS_RETEST", "BULL", "SWING"),
         &edge,
+        &market_blank,
     ));
     if let Some(zone) = stop_zone {
         match zone_edge_key(&edge, zone) {
@@ -1902,28 +2142,75 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
                 "존에 다시 닿은 뒤 10봉 안에 위로 1 ATR 반등한 비율",
                 ("ZONE_RETEST", &side, &condition),
                 &edge,
+                &market_blank,
             )),
-            Err(reason) => items.push(json!({"id": "stop_zone", "label": "손절 근거 존", "text": format!("손절 근거 존 통계 없음 — {reason}"), "self": null, "market": null})),
+            Err(reason) => items.push(unlisted_zone_item("stop_zone", "손절 근거 존", &reason)),
         }
     }
+    let mut structure_block = json!({
+        "rule_version": STRUCTURE_RULE,
+        "role": "OBSERVE_ONLY",
+        "last_swing_break": last_swing_break,
+        "trigger_zone_sources": trigger_zone.map(&structure_sources),
+        "stop_zone_sources": stop_zone.map(&structure_sources),
+        "blank_reason": if structure.is_none() { json!("시장구조 계산 불가") } else { Value::Null },
+    });
+    // The zones the sources are read at: none without coordinates, none when the engine made no
+    // zones, none overlapping the price (the stop's: or its zone is the trigger's).
+    let no_coordinates = match &absent {
+        Some(("NOT_READY", code, reason)) => blank::unjudgeable(
+            format!("러너 원천을 읽지 못해 러너 시나리오 좌표 없음({code}) — {reason}"),
+            "러너 상태 DB(runtime.sqlite)",
+            "읽지 못함",
+        ),
+        _ => blank::not_applicable(format!(
+            "시나리오 좌표 없음 — {}",
+            no_scenario_reason(&s04, absent.as_ref())
+        )),
+    };
+    blank::reason_nulls(&mut structure_block, |key: &str| match key {
+        "last_swing_break" if structure.is_none() => blank::unjudgeable(
+            "시장구조 커널이 이 일봉으로 구조를 계산하지 못함",
+            "시장구조(build_market_structure)",
+            "계산 불가",
+        ),
+        "last_swing_break" => blank::not_applicable("스윙 깊이 구조 돌파(BOS·CHoCH) 기록 없음"),
+        "trigger_zone_sources" | "stop_zone_sources" if coords.is_none() => no_coordinates.clone(),
+        "trigger_zone_sources" | "stop_zone_sources" if zone_set.is_none() => blank::unjudgeable(
+            "지지·저항 존 커널이 이 일봉으로 존을 만들지 못함",
+            "지지·저항 존(build_zones)",
+            "계산 불가",
+        ),
+        "trigger_zone_sources" => blank::not_applicable(if recompute {
+            "트리거 가격에 겹치는 지지·저항 존 없음 — 트리거 = 검출 돌파선"
+        } else {
+            "진입선 가격에 겹치는 지지·저항 존 없음"
+        }),
+        "stop_zone_sources" if stop_anchor.is_none() => {
+            blank::not_applicable("손절가·무효화선이 없어 손절 근거 존을 찾지 않음")
+        }
+        "stop_zone_sources" => blank::not_applicable(
+            stop_zone_miss
+                .unwrap_or("손절 기준가(지지 하단·무효화선·손절) 근처에 겹치는 지지 존 없음"),
+        ),
+        _ => missing_value(key, "근거 시장구조"),
+    });
+    let mut edge_block = json!({
+        "role": "OBSERVE_ONLY",
+        "rule_version": EDGE_STATS_RULE,
+        "rule": chart::edge::EDGE_RULE_TEXT,
+        "items": items,
+        "market_as_of": edge["market"]["as_of"].clone(),
+        "blank_reason": edge["blank_reason"].clone(),
+    });
+    blank::reason_nulls(&mut edge_block, |key: &str| match key {
+        "market_as_of" => market_blank.clone(),
+        _ => missing_value(key, "근거 통계"),
+    });
     let evidence = json!({
         "zone_rule": ZONE_RULE,
-        "structure": {
-            "rule_version": STRUCTURE_RULE,
-            "role": "OBSERVE_ONLY",
-            "last_swing_break": last_swing_break,
-            "trigger_zone_sources": trigger_zone.map(&structure_sources),
-            "stop_zone_sources": stop_zone.map(&structure_sources),
-            "blank_reason": if structure.is_none() { json!("시장구조 계산 불가") } else { Value::Null },
-        },
-        "edge": {
-            "role": "OBSERVE_ONLY",
-            "rule_version": EDGE_STATS_RULE,
-            "rule": chart::edge::EDGE_RULE_TEXT,
-            "items": items,
-            "market_as_of": edge["market"]["as_of"].clone(),
-            "blank_reason": edge["blank_reason"].clone(),
-        },
+        "structure": structure_block,
+        "edge": edge_block,
         "text": evidence_text(market, trigger_zone.map(&zone_json).as_ref(), &items, last_swing_break.as_ref()),
         "headline": evidence_headline(&items, last_swing_break.as_ref()),
     });
@@ -1938,6 +2225,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         floor_source.as_deref(),
         &s04,
         stop_zone.map(&zone_json),
+        stop_zone_miss,
     );
     if !recompute && let Some(text) = stop["text"].as_str() {
         // The X of a setup scenario is its pair's invalidation line, not a
@@ -1950,6 +2238,52 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         stop["formula"] = json!(
             "하드 손절 H = 셋업 무효화선 X − 쿠션(ATR 배수), 호가 단위 내림 — 러너가 후보 시나리오에 고정한 값 · 손절 폭 = (진입선 E − H) ÷ E 가 상한을 넘으면 러너는 시나리오를 만들지 않음 · 장중 체결가가 H 이하면 확인 없이 보호 청산(이 화면은 손절을 바꾸지 않음)"
         );
+    }
+    // A stop with a price (no price = the block's own `blank_reason`): what its model and its
+    // coordinates' source do not carry.
+    if !stop["price"].is_null() {
+        let x_model = matches!(model, PlanModel::XModel(_));
+        let runner_coords = coords
+            .as_ref()
+            .is_some_and(|c| c.source == "RUNNER_CANDIDATE");
+        blank::reason_nulls(&mut stop, |key: &str| match key {
+            "atr_floor_widened" if x_model => blank::not_applicable(
+                "하드 손절 H = 무효화선 X − 쿠션 — 1.0 ATR 최소 폭 넓힘은 V1 손절(BASE_LOW) 규칙에만",
+            ),
+            "floor" if x_model => blank::unjudgeable(
+                "시나리오에 무효화선 X 가 없음 — 러너는 X 없는 계획을 세우지 않음",
+                "시나리오 structure_floor",
+                "값 없음",
+            ),
+            "floor_source" | "support_zone_sources" if x_model && runner_coords => {
+                blank::not_applicable(
+                    "무효화선 X 는 러너가 시나리오에 고정한 구조 레벨 — 요청 평가의 기준·지지 근거는 섞지 않음",
+                )
+            }
+            "floor" | "floor_source" | "support_zone_sources" | "atr_floor_widened"
+                if runner_coords =>
+            {
+                blank::not_applicable(
+                    "러너 후보 시나리오의 손절(후보가 만들어질 때 고정) — 러너 기록에 이 근거가 없고 요청 평가 값은 섞지 않음",
+                )
+            }
+            "floor" | "floor_source" | "support_zone_sources" | "atr_floor_widened" => {
+                blank::unjudgeable(
+                    format!("요청 평가 시나리오에 {key} 값이 없음"),
+                    "S04 요청 평가 scenario",
+                    "값 없음",
+                )
+            }
+            "width_bp_from_limit" if !recompute => blank::not_applicable(
+                "셋업 진입의 지정가는 러너 셋업 사다리가 정함 — 지정가 기준 손절 폭 없음",
+            ),
+            "width_bp_from_limit" => blank::unjudgeable(
+                "추격 상한을 호가 단위에 놓을 수 없음 — 지정가 기준 손절 폭 없음",
+                "트리거 가격",
+                "호가 단위 밖",
+            ),
+            _ => missing_value(key, "계획 stop"),
+        });
     }
 
     // ── ladder ──
@@ -2089,7 +2423,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         s04["detection"]["detected_date"].clone(),
     );
 
-    let basis = json!({
+    let mut basis = json!({
         "bars": "LAKE_COMPLETED_D1",
         "d1_count": input.d1.len(),
         "last_trade_date": as_of_date,
@@ -2101,6 +2435,17 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         "evaluated_at": scenario::at(input.now_ns),
         "account": account_value(input.runner),
     });
+    blank::reason_nulls(&mut basis, |key: &str| match key {
+        "coordinates" => no_coordinates.clone(),
+        // `derive_acc::walk`: the calendar states no open day before today within its scan.
+        "expected_session" | "fresh" => blank::unjudgeable(
+            "거래일 달력이 오늘 이전 날의 개장 여부를 싣지 않음 — 직전 거래일을 정하지 못해 일봉 신선도를 판정하지 않음",
+            "거래일 달력",
+            "범위 밖",
+        ),
+        _ => missing_value(key, "계획 basis"),
+    });
+    let plan_model_code = str_of(&package, "plan_model").unwrap_or("—").to_string();
     let mut out = json!({
         "rule": PLAN_RULE,
         "status": status,
@@ -2134,6 +2479,25 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         "chart": chart_value,
         "rules": rules_value(),
         "gaps": gaps,
+    });
+    if let Some(status_reason) = out.get_mut("status_reason") {
+        blank::reason_nulls(status_reason, |key: &str| {
+            if status == "PLAN" {
+                blank::not_applicable("계획 있음(PLAN) — 상태 사유는 계획이 없을 때만 싣는다")
+            } else {
+                blank::unjudgeable(
+                    format!("요청 평가 판정에 {key} 가 없음"),
+                    "S04 요청 평가 verdict",
+                    "값 없음",
+                )
+            }
+        });
+    }
+    blank::reason_nulls(&mut out, |key: &str| match key {
+        "invalidation_model" => blank::not_applicable(format!(
+            "무효화 모델(X·H 계획)은 X_MODEL 판본에만 — 이 판본의 계획 모델은 {plan_model_code}"
+        )),
+        _ => missing_value(key, "종목 계획"),
     });
     let summary = summary_lines(market, &out, close, &as_of_date, &s04, recompute);
     out["summary"] = Value::Array(summary);
@@ -2179,19 +2543,38 @@ fn setup_wait_value(
                 .find(|z| z.lo.raw() > close.raw())
                 .map(|z| format!("{}~{}", money(market, z.lo), money(market, z.hi)))
         });
+        let (absent_status, code, why) = input.runner.absent();
         let text = format!(
-            "기다리는 자리: 러너 셋업 시나리오 없음 — {}{}",
-            input.runner.absent().2,
+            "기다리는 자리: 러너 셋업 시나리오 없음 — {why}{}",
             resistance.map_or(String::new(), |words| format!(
                 " · 가장 가까운 위 저항 존 {words}"
             ))
         );
-        return json!({
+        let mut out = json!({
             "trigger": null, "arm_price": null, "chase_limit": null, "chase_cap_bp": null,
             "distance_bp": null, "zone": null, "zone_blank_reason": null,
             "conditions": [], "detectors": [], "nearest_resistance": null,
             "text": text,
         });
+        blank::reason_nulls(&mut out, |key: &str| match key {
+            "nearest_resistance" => blank::not_applicable(
+                "셋업 패키지 대기는 가장 가까운 위 저항 존을 문장(text)으로만 싣는다",
+            ),
+            "trigger" | "arm_price" | "chase_limit" | "chase_cap_bp" | "distance_bp" | "zone"
+                if absent_status == "NOT_READY" =>
+            {
+                blank::unjudgeable(
+                    format!("러너 원천을 읽지 못함({code}) — {why}"),
+                    "러너 상태 DB(runtime.sqlite)",
+                    "읽지 못함",
+                )
+            }
+            "trigger" | "arm_price" | "chase_limit" | "chase_cap_bp" | "distance_bp" | "zone" => {
+                blank::not_applicable(format!("러너 셋업 시나리오 없음({code}) — {why}"))
+            }
+            _ => missing_value(key, "계획 wait"),
+        });
+        return out;
     };
     let floor_words = floor.words(market);
     let conditions = vec![
@@ -2239,7 +2622,7 @@ fn setup_wait_value(
         zone.as_ref()
             .map_or(String::new(), |z| format!(" — {}", zone_words(market, z))),
     );
-    json!({
+    let mut out = json!({
         "trigger": px(c.entry),
         "arm_price": null,
         "chase_limit": null,
@@ -2251,7 +2634,22 @@ fn setup_wait_value(
         "detectors": [],
         "nearest_resistance": null,
         "text": text,
-    })
+    });
+    blank::reason_nulls(&mut out, |key: &str| match key {
+        "arm_price" | "chase_limit" | "chase_cap_bp" => blank::not_applicable(
+            "셋업 진입의 지정가는 러너 셋업 사다리가 정함 — 돌파(S04) 무장가·추격 상한 규칙 없음",
+        ),
+        "nearest_resistance" => blank::not_applicable(
+            "시나리오가 있으면 기다리는 자리는 진입선과 그 존 — 위 저항 존은 시나리오가 없을 때만 싣는다",
+        ),
+        "distance_bp" => blank::unjudgeable(
+            "진입선과 마지막 종가의 가격 단위가 다르거나 종가가 0 이하라 거리를 잴 수 없음",
+            "마지막 완료 일봉 종가",
+            "단위 불일치·0 이하",
+        ),
+        _ => missing_value(key, "계획 wait"),
+    });
+    out
 }
 
 /// Whose account the plan's quantities are (module doc, "Whose account"):
@@ -2286,7 +2684,7 @@ fn package_facts(input: &PlanInput<'_>) -> Value {
         } => Some(tranche_policy_ref.clone()),
         _ => None,
     };
-    json!({
+    let mut out = json!({
         "strategy_id": input.strategy_id,
         "version": input.ir.identity.version,
         "tranche_policy": tranche,
@@ -2296,12 +2694,36 @@ fn package_facts(input: &PlanInput<'_>) -> Value {
         "plan_model": plan_model(input.ir).code(),
         "pinned_version": input.runner.pinned_version(),
         "active_version": input.active_version.unwrap_or(&input.ir.identity.version),
-    })
+    });
+    let runner = input.runner;
+    blank::reason_nulls(&mut out, |key: &str| match key {
+        "pinned_version" if runner.status != "READY" => blank::unjudgeable(
+            format!(
+                "러너 원천을 읽지 못해 후보의 판본 고정을 읽지 않음 — {}",
+                runner.absent().2
+            ),
+            "러너 상태 DB(runtime.sqlite)",
+            "읽지 못함",
+        ),
+        "pinned_version" if runner.candidate.is_none() => {
+            blank::not_applicable("러너 후보 없음 — 판본 고정(pinned_version)은 러너 후보에만 있음")
+        }
+        "pinned_version" => blank::unjudgeable(
+            "러너 후보 행에 판본(strategy_version) 칸이 없음 — 이 계획의 판본으로 봄",
+            "러너 후보 행 strategy_version",
+            "칸 없음",
+        ),
+        "tranche_policy" => blank::not_applicable(
+            "패키지 자본 정책이 위험 기준(RiskBased)이 아님 — 트랜치 정책 없음",
+        ),
+        _ => missing_value(key, "계획 package"),
+    });
+    out
 }
 
 /// A plan with no bars to read.
 fn not_ready(s04: &Value, package: Value, gaps: Vec<Value>, reason: &str) -> Value {
-    json!({
+    let mut out = json!({
         "rule": PLAN_RULE,
         "status": "NOT_READY",
         "status_reason": {"code": s04["verdict"]["code"].clone(), "reason": reason},
@@ -2313,7 +2735,125 @@ fn not_ready(s04: &Value, package: Value, gaps: Vec<Value>, reason: &str) -> Val
         "chart": {"lines": [], "zones": []},
         "rules": rules_value(),
         "gaps": gaps,
-    })
+    });
+    // Every block hangs on the bars: none read, none built.
+    let why = blank::not_ready(format!("계획을 세울 수 없음 — {reason}"), None, None, "");
+    blank::reason_nulls(&mut out, |_key: &str| why.clone());
+    out
+}
+
+/// Why each blank cell of the plan's `now` block is blank: the scenario's source and verdict
+/// (`now.scenario` — a setup package's is the runner's record, a breakout's the request
+/// evaluation's), the request evaluation's detection (`scenario::evaluate`'s, embedded here: the
+/// 52-week detector stamps no base low), the runner's read and its candidate row (`now.runner`);
+/// `family_code` = the Family code the candidate row carries, read or not.
+fn reason_now(now: &mut Value, runner: &RunnerView, family_code: Option<&str>) {
+    if let Some(scenario) = now.get_mut("scenario").filter(|s| s.is_object()) {
+        let source = str_of(scenario, "source").unwrap_or("").to_string();
+        let status = str_of(scenario, "status").unwrap_or("").to_string();
+        let code = str_of(scenario, "code").unwrap_or("—").to_string();
+        let reason = str_of(scenario, "reason").unwrap_or("—").to_string();
+        if let Some(detection) = scenario.get_mut("detection").filter(|d| d.is_object()) {
+            let detector = str_of(detection, "detector").unwrap_or("—").to_string();
+            blank::reason_nulls(detection, |key: &str| match key {
+                "base_low" if detector == "MOMENTUM_52W" => blank::not_applicable(
+                    "52주 신고가 검출(MOMENTUM_52W)은 베이스 저점을 찍지 않음 — 베이스 저점은 박스 돌파(RECTANGLE) 검출의 박스 하단",
+                ),
+                "age_trading_days" => blank::unjudgeable(
+                    "거래일 달력으로 검출일부터 마지막 일봉까지 거래일 수를 세지 못함",
+                    "거래일 달력",
+                    "범위 밖",
+                ),
+                _ => missing_value(key, "요청 평가의 돌파 검출"),
+            });
+        }
+        let runner_record = source == "RUNNER_CANDIDATE";
+        blank::reason_nulls(scenario, |key: &str| match key {
+            "reason" if status == "SCENARIO" => {
+                blank::not_applicable("시나리오가 있음 — 사유는 시나리오가 없을 때만 싣는다")
+            }
+            "detection" if runner_record => blank::not_applicable(
+                "셋업 패키지의 시나리오는 러너 후보 기록 — 요청 때 돌파 검출로 다시 만들지 않음",
+            ),
+            "state" if runner_record && status == "NOT_READY" => blank::unjudgeable(
+                format!("러너 원천을 읽지 못함 — {reason}"),
+                "러너 상태 DB(runtime.sqlite)",
+                "읽지 못함",
+            ),
+            "state" | "detection" if status == "NOT_READY" => blank::not_ready(
+                format!("요청 평가가 판정 전에 멈춤({code}) — {reason}"),
+                None,
+                None,
+                "",
+            ),
+            "state" if runner_record => blank::not_applicable(format!(
+                "러너 셋업 시나리오 없음({code}) — 트리거 대비 상태 없음"
+            )),
+            "state" => blank::not_applicable(format!(
+                "요청 평가에 시나리오 없음({code}) — 트리거 대비 상태 없음"
+            )),
+            "detection" if code == "NO_LIVE_DETECTION" => {
+                blank::not_applicable("최근 5거래일 안 돌파 검출 없음 — 검출 블록 없음")
+            }
+            "detection" => blank::unjudgeable(
+                format!("돌파 검출 블록 없음({code}) — {reason}"),
+                "S04 요청 평가 detection",
+                "블록 없음",
+            ),
+            _ => missing_value(key, "계획 now.scenario"),
+        });
+    }
+    let unread = runner.status != "READY";
+    let (_, _, absent) = runner.absent();
+    let candidate = runner.candidate.as_ref();
+    let has_scenario = runner.scenario().is_some();
+    if let Some(block) = now.get_mut("runner").filter(|r| r.is_object()) {
+        let family_read = !block["family"].is_null();
+        blank::reason_nulls(block, |key: &str| {
+            if unread {
+                return blank::unjudgeable(
+                    format!("러너 원천을 읽지 못함 — {absent}"),
+                    "러너 상태 DB(runtime.sqlite)",
+                    "읽지 못함",
+                );
+            }
+            let Some(row) = candidate else {
+                return match key {
+                    "tracked" | "candidates" => missing_value(key, "러너 종목 조회"),
+                    _ => blank::not_applicable(absent.clone()),
+                };
+            };
+            if let Some(why) = own_reason(row, key) {
+                return why;
+            }
+            match key {
+                "tracked" | "candidates" => missing_value(key, "러너 종목 조회"),
+                "entry_state" | "last_why_not" if !has_scenario => blank::not_applicable(
+                    "시나리오 준비(SCENARIO_READY) 전 — 진입 상태·진입 거절 기록 없음",
+                ),
+                "last_why_not" => blank::not_applicable("진입을 거절한 기록 없음"),
+                "family_at" | "family_eligible" => match (family_code, family_read) {
+                    (Some(code), false) => blank::unjudgeable(
+                        format!(
+                            "러너 후보 행의 가격 행동 유형 코드 {code} 를 이 빌드의 유형 목록에서 찾지 못함"
+                        ),
+                        "러너 후보 행 family",
+                        "형식 오류",
+                    ),
+                    (Some(_), true) => blank::unjudgeable(
+                        "러너 후보 행에 가격 행동 유형 판정 시각(at)이 없음",
+                        "러너 후보 행 family.at",
+                        "값 없음",
+                    ),
+                    (None, _) => own_reason(row, "family").unwrap_or_else(|| {
+                        blank::not_applicable("러너 후보 행에 가격 행동 유형(60분봉)이 찍히지 않음")
+                    }),
+                },
+                _ if row.get(key).is_none() => missing_column(key, "러너 후보 행"),
+                _ => missing_value(key, "러너 후보 행"),
+            }
+        });
+    }
 }
 
 /// The grade block: the runner's §3-3 grade document, cut to its breakdown.
@@ -2345,7 +2885,7 @@ fn grade_value(runner: &RunnerView, grade: Option<&Value>) -> Value {
         .flatten()
         .map(|a| json!({"axis": a["axis"].clone(), "score": a["score"].clone(), "state": a["state"].clone(), "why": a["why"].clone()}))
         .collect();
-    json!({
+    let mut out = json!({
         "grade": g["grade"].clone(),
         "starter_grade": g["starter_grade"].clone(),
         "rule_version": g["rule_version"].clone(),
@@ -2358,7 +2898,32 @@ fn grade_value(runner: &RunnerView, grade: Option<&Value>) -> Value {
         "source_eligible": g["source_eligible"].clone(),
         "source_tags": g["source_tags"].clone(),
         "blank_reason": g["blank_reason"].clone(),
-    })
+    });
+    // The runner's grade report (`stock_strategy::candidate_grade`): no starter grade while the
+    // undecided axes could still lift a B/C to A; no source verdict while no source holds and
+    // not every source is decided against.
+    let grade_word = str_of(g, "grade").unwrap_or("—").to_string();
+    blank::reason_nulls(&mut out, |key: &str| match key {
+        "starter_grade" if g["a_reachable"] == Value::Bool(true) => blank::unjudgeable(
+            format!(
+                "스타터 등급 미확정 — 등급 {grade_word}이지만 측정 못 한 축이 A 로 올릴 수 있음"
+            ),
+            "러너 등급 문서 axes_missing",
+            "측정 못 한 축",
+        ),
+        "source_eligible" => blank::unjudgeable(
+            "출처 미결 — 충족한 출처 검색식이 없고 모든 출처가 불충족으로 판정되지도 않음",
+            "러너 등급 문서 source_eligible",
+            "미결",
+        ),
+        "playbook_score" | "playbook_range" => blank::unjudgeable(
+            "러너 등급 문서에 플레이북 점수(playbook)가 없음",
+            "러너 등급 문서 playbook",
+            "값 없음",
+        ),
+        _ => missing_value(key, "러너 등급 문서"),
+    });
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2401,22 +2966,50 @@ fn wait_value(
                     .filter_map(Value::as_str)
                     .map(reason_word)
                     .collect();
-                json!({
+                let mut row = json!({
                     "detector": d["detector"].clone(),
                     "level": level,
                     "evaluated": d["evaluated"].clone(),
                     "unmet": unmet,
                     "blank_reason": d["blank_reason"].clone(),
-                })
+                });
+                // An evaluated detector (an unevaluated one says why in `blank_reason`).
+                if d["evaluated"] == Value::Bool(true) {
+                    blank::reason_nulls(&mut row, |key: &str| match key {
+                        "level" => blank::unjudgeable(
+                            "검출기 사실에 기준 레벨(52주 고가·박스 상단)이 유한한 값으로 없음",
+                            "S04 요청 평가 detectors facts",
+                            "값 없음",
+                        ),
+                        _ => missing_value(key, "S04 요청 평가 검출기"),
+                    });
+                }
+                row
             })
             .collect();
         let text = no_plan_wait_text(market, s04, &detectors, resistance.as_ref());
-        return json!({
+        let mut out = json!({
             "trigger": null, "arm_price": null, "chase_limit": null, "chase_cap_bp": null,
             "distance_bp": null, "zone": null, "zone_blank_reason": null,
             "conditions": [], "detectors": detectors, "nearest_resistance": resistance,
             "text": text,
         });
+        let code = str_of(&s04["verdict"], "code").unwrap_or("REASON_NOT_RECORDED");
+        blank::reason_nulls(&mut out, |key: &str| match key {
+            "nearest_resistance" if zone_set.is_none() => blank::unjudgeable(
+                "지지·저항 존 커널이 이 일봉으로 존을 만들지 못함",
+                "지지·저항 존(build_zones)",
+                "계산 불가",
+            ),
+            "nearest_resistance" => blank::not_applicable("마지막 종가 위에 저항 존 없음"),
+            "trigger" | "arm_price" | "chase_limit" | "chase_cap_bp" | "distance_bp" | "zone" => {
+                blank::not_applicable(format!(
+                    "시나리오 없음({code}) — 트리거·무장가·추격 상한·트리거 존은 돌파 검출로 시나리오가 서야 정해짐"
+                ))
+            }
+            _ => missing_value(key, "계획 wait"),
+        });
+        return out;
     };
     let floor_words = floor.words(market);
     let conditions = vec![
@@ -2436,13 +3029,13 @@ fn wait_value(
             arm,
             &floor_words,
         ),
-        json!({
+        runner_rule(json!({
             "code": "FAMILY",
             "expression": null,
             "text": "60분봉 가격 행동 유형이 '돌파 지속'일 때만 진입(패키지 허용 유형)",
             "blank_reason": null,
-        }),
-        json!({
+        })),
+        runner_rule(json!({
             "code": "ORDER",
             "expression": null,
             "text": chase.map(|p| format!(
@@ -2450,7 +3043,7 @@ fn wait_value(
                 money(market, p), pct_abs(i64::from(ChaseArchetype::Breakout.cap_bp()))
             )),
             "blank_reason": if chase.is_none() { json!("추격 상한을 호가 단위에 놓을 수 없음") } else { Value::Null },
-        }),
+        })),
     ];
     let distance = bp(c.entry, close, close);
     let zone_blank = if zone.is_none() {
@@ -2481,7 +3074,7 @@ fn wait_value(
         .collect::<Vec<_>>()
         .join(" → ")
     );
-    json!({
+    let mut out = json!({
         "trigger": px(c.entry),
         "arm_price": arm.map(px),
         "chase_limit": chase.map(px),
@@ -2493,7 +3086,54 @@ fn wait_value(
         "detectors": [],
         "nearest_resistance": null,
         "text": text,
-    })
+    });
+    blank::reason_nulls(&mut out, |key: &str| match key {
+        "nearest_resistance" => blank::not_applicable(
+            "시나리오가 있으면 기다리는 자리는 트리거와 그 존 — 위 저항 존은 시나리오가 없을 때만 싣는다",
+        ),
+        "arm_price" => blank::unjudgeable(
+            format!(
+                "무장가(트리거 +{})를 가격 눈금에 놓지 못함",
+                pct_abs(LEVEL_BUFFER_BP)
+            ),
+            "트리거 가격",
+            "눈금 밖",
+        ),
+        "chase_limit" => blank::unjudgeable(
+            "추격 상한을 호가 단위에 놓을 수 없음",
+            "트리거 가격",
+            "호가 단위 밖",
+        ),
+        "distance_bp" => blank::unjudgeable(
+            "트리거와 마지막 종가의 가격 단위가 다르거나 종가가 0 이하라 거리를 잴 수 없음",
+            "마지막 완료 일봉 종가",
+            "단위 불일치·0 이하",
+        ),
+        _ => missing_value(key, "계획 wait"),
+    });
+    out
+}
+
+/// A plan condition that is the runner's own rule (the Family gate, the order's limit), not one
+/// of the package's guard expressions: it has no expression to show.
+fn runner_rule(mut condition: Value) -> Value {
+    let rule = match str_of(&condition, "code") {
+        Some("FAMILY") => "패키지 허용 가격 행동 유형",
+        Some("ORDER") => "트리거 + 추격 상한 지정가 주문",
+        _ => "러너 진입 규칙",
+    };
+    blank::reason_nulls(&mut condition, |key: &str| match key {
+        "expression" => blank::not_applicable(format!(
+            "패키지 조건식이 아닌 러너 규칙({rule}) — 원 식 없음"
+        )),
+        "text" => blank::unjudgeable(
+            "추격 상한을 호가 단위에 놓을 수 없음",
+            "트리거 가격",
+            "호가 단위 밖",
+        ),
+        _ => missing_value(key, "계획 조건"),
+    });
+    condition
 }
 
 fn no_plan_wait_text(
@@ -2636,6 +3276,8 @@ fn evidence_headline(items: &[Value], last_break: Option<&Value>) -> String {
     format!("근거(관측 통계, 진입 조건 아님): {}", parts.join(" · "))
 }
 
+/// `zone_miss` = why the stop has no zone when the engine made none or its zone is the
+/// trigger's (`None` = no zone overlaps the stop's anchor).
 #[allow(clippy::too_many_arguments)]
 fn stop_value(
     market: MarketId,
@@ -2646,6 +3288,7 @@ fn stop_value(
     floor_source: Option<&str>,
     s04: &Value,
     zone: Option<Value>,
+    zone_miss: Option<&str>,
 ) -> Value {
     let Some(c) = coords else {
         return json!({"price": null, "blank_reason": "시나리오가 없어 손절 좌표도 없음"});
@@ -2693,7 +3336,7 @@ fn stop_value(
                 ppm_pct(rules.width_cap_ppm)
             ),
             "zone": zone,
-            "zone_blank_reason": if zone.is_none() { json!("무효화선 근처에 겹치는 지지 존 없음") } else { Value::Null },
+            "zone_blank_reason": if zone.is_none() { json!(zone_miss.unwrap_or("무효화선 근처에 겹치는 지지 존 없음")) } else { Value::Null },
             "text": text,
             "blank_reason": null,
         });
@@ -2746,13 +3389,14 @@ fn stop_value(
         "width_basis": "LIMIT_MINUS_STOP",
         "formula": "손절 = 지지 겹침 구간 하단(3 ATR 안, 없으면 돌파선) − 0.4 ATR, 트리거보다 최소 1.0 ATR 아래, 호가 단위 내림 — 현행 산식 그대로(이 화면은 손절을 바꾸지 않음)",
         "zone": zone,
-        "zone_blank_reason": if zone.is_none() { json!("손절 근처에 겹치는 지지 존 없음") } else { Value::Null },
+        "zone_blank_reason": if zone.is_none() { json!(zone_miss.unwrap_or("손절 근처에 겹치는 지지 존 없음")) } else { Value::Null },
         "text": text,
         "blank_reason": null,
     })
 }
 
-/// One ladder row.
+/// One ladder row: a leg 2/3 is one limit price (no range end); the main entry's range ends at
+/// the chase limit, the starter's band starts at its lower edge — both on the tick grid.
 fn row(
     leg: &str,
     price: Option<Price>,
@@ -2761,7 +3405,7 @@ fn row(
     source: Option<&str>,
     condition: String,
 ) -> Value {
-    json!({
+    let mut out = json!({
         "leg": leg,
         "price": price.map(px),
         "price_to": price_to.map(px),
@@ -2769,7 +3413,24 @@ fn row(
         "share": share,
         "source": source,
         "condition": condition,
-    })
+    });
+    blank::reason_nulls(&mut out, |key: &str| match (key, leg) {
+        ("price_to", "LEG2" | "LEG3") => {
+            blank::not_applicable("2·3차는 한 가격의 지정가 — 가격 범위 끝 없음")
+        }
+        ("price_to", "MAIN") => blank::unjudgeable(
+            "추격 상한을 호가 단위에 놓을 수 없음 — 본진입 지정가 범위 끝 없음",
+            "트리거 가격",
+            "호가 단위 밖",
+        ),
+        ("price", "STARTER") => blank::unjudgeable(
+            "스타터 밴드 하단(트리거 아래 밴드)을 호가 단위에 놓지 못함",
+            "트리거 가격",
+            "호가 단위 밖",
+        ),
+        _ => missing_value(key, "진입 사다리 행"),
+    });
+    out
 }
 
 /// The starter's inputs as the runner hands them to the planner
@@ -2786,6 +3447,8 @@ struct StarterInputs {
     reason: &'static str,
     supports: Vec<i128>,
     atr: Option<i128>,
+    /// Whether `FEATURE.atr_14` was measured (no `atr` with it = off the price grid).
+    atr_measured: bool,
 }
 
 fn starter_inputs(
@@ -2825,12 +3488,13 @@ fn starter_inputs(
         reason: decision.reason,
         supports,
         atr: atr_fact.and_then(|f| atr_on_grid(f, close.scale())),
+        atr_measured: atr_fact.is_some(),
     }
 }
 
 /// The starter block of the ladder.
 fn starter_json(st: &StarterInputs) -> Value {
-    json!({
+    let mut out = json!({
         "eligible_now": st.eligible,
         "reason": st.reason,
         "band_bp": st.band_bp,
@@ -2840,7 +3504,31 @@ fn starter_json(st: &StarterInputs) -> Value {
         "limit": st.limit.map(px),
         "supports_below": st.supports.iter().map(|raw| raw.to_string()).collect::<Vec<_>>(),
         "atr": st.atr.map(|raw| raw.to_string()),
-    })
+    });
+    blank::reason_nulls(&mut out, |key: &str| match key {
+        "band_lo" => blank::unjudgeable(
+            "스타터 밴드 하단(트리거 아래 밴드)을 호가 단위에 놓지 못함",
+            "트리거 가격",
+            "호가 단위 밖",
+        ),
+        "limit" => blank::unjudgeable(
+            "마지막 종가를 호가 단위에 놓을 수 없음",
+            "마지막 완료 일봉 종가",
+            "호가 단위 밖",
+        ),
+        "atr" if !st.atr_measured => blank::unjudgeable(
+            "ATR(14)을 잴 완료 일봉이 모자람 — 사다리의 ATR 바닥 없음",
+            "완료 일봉",
+            "봉 부족",
+        ),
+        "atr" => blank::unjudgeable(
+            "ATR(14)을 가격 눈금에 놓지 못함 — 사다리의 ATR 바닥 없음",
+            "FEATURE.atr_14",
+            "눈금 밖",
+        ),
+        _ => missing_value(key, "스타터 입력"),
+    });
+    out
 }
 
 /// The starter row: the band under the trigger and when it is taken.
@@ -2973,7 +3661,7 @@ fn x_ladder_value(
     // X-model branch): one entry of the whole 1R at the chase limit. A starter
     // plan never puts the whole 1R in at once — with no ladder room it is a
     // third now and two thirds at the trigger (§4-1, STR-27 M6).
-    let single_entry = json!({
+    let mut single_entry = json!({
         "leg": "MAIN",
         "basis": "NO_STARTER",
         "price": px(c.entry),
@@ -2984,6 +3672,14 @@ fn x_ladder_value(
             money(market, c.entry),
             chase.map_or("—".into(), |p| money(market, p))
         ),
+    });
+    blank::reason_nulls(&mut single_entry, |key: &str| match key {
+        "price_to" => blank::unjudgeable(
+            "추격 상한을 호가 단위에 놓을 수 없음 — 본진입 지정가 범위 끝 없음",
+            "트리거 가격",
+            "호가 단위 밖",
+        ),
+        _ => missing_value(key, "스타터 없는 본진입"),
     });
     let starter = starter_json(st);
     let (Ok(plan), Some(h)) = (planned, c.stop) else {
@@ -3007,7 +3703,7 @@ fn x_ladder_value(
             ladder_words(market, &rows, st, c.entry.scale(), false),
             str_of(&refusal, "text").unwrap_or("—")
         );
-        return json!({
+        let mut out = json!({
             "active": true,
             "version": version,
             "tranche_policy": tranche,
@@ -3023,6 +3719,26 @@ fn x_ladder_value(
             "text": text,
             "blank_reason": null,
         });
+        let code = str_of(&refusal, "code").unwrap_or("—").to_string();
+        let said = str_of(&refusal, "text").unwrap_or("—").to_string();
+        blank::reason_nulls(&mut out, |key: &str| match key {
+            // An input the plan needs is missing or off the grid, or the runner's rule refuses.
+            "x_plan"
+                if matches!(
+                    code.as_str(),
+                    "NO_STOP" | "TICK" | "RISK_BUDGET_UNKNOWN" | "NO_INVALIDATION_LINE"
+                ) =>
+            {
+                blank::unjudgeable(
+                    format!("계획을 세우지 않음({code}) — {said}"),
+                    "무효화 모델 계획 입력",
+                    "값 없음",
+                )
+            }
+            "x_plan" => blank::not_applicable(format!("러너 계획 규칙이 거부({code}) — {said}")),
+            _ => x_ladder_blank(key),
+        });
+        return out;
     };
     let l = &plan.ladder;
     let h_raw = i128::from(h.raw());
@@ -3125,7 +3841,7 @@ fn x_ladder_value(
             String::new()
         }
     );
-    let x_plan = json!({
+    let mut x_plan = json!({
         "basis": "REFERENCE_NAV",
         "reference_nav": money_at(REFERENCE_NAV),
         "budget_1r": money_at(plan.budget_1r),
@@ -3145,6 +3861,23 @@ fn x_ladder_value(
         "rr_mult": plan.rr_mult_ppm as f64 / PPM as f64,
         "text": x_text,
     });
+    blank::reason_nulls(&mut x_plan, |key: &str| match key {
+        "rr" if c.target.is_none() => blank::not_applicable(
+            "고정 목표가가 없어(추적 청산) 계획 평단 기준 손익비 없음 — 곱수 ×1",
+        ),
+        "rr" => blank::unjudgeable(
+            "계획 평단이 하드 손절 H 보다 높지 않아 손익비를 잴 수 없음",
+            "계획 평단·하드 손절 H",
+            "평단 ≤ H",
+        ),
+        "reference_nav" | "budget_1r" | "notional_cap" | "planned_notional" | "planned_risk"
+        | "sized_budget" | "planned_average" | "risk_per_share" => blank::unjudgeable(
+            "금액이 가격 단위 고정소수로 쓸 수 있는 범위를 넘음",
+            "무효화 모델 계획 금액",
+            "범위 밖",
+        ),
+        _ => missing_value(key, "무효화 모델 계획"),
+    });
     let text = format!(
         "진입(판본 {version}, 무효화 모델): {} · {x_text}{}",
         ladder_words(market, &rows, st, c.entry.scale(), true),
@@ -3157,7 +3890,7 @@ fn x_ladder_value(
             )
         }
     );
-    json!({
+    let mut out = json!({
         "active": true,
         "version": version,
         "tranche_policy": tranche,
@@ -3172,7 +3905,25 @@ fn x_ladder_value(
         "split_example": null,
         "text": text,
         "blank_reason": null,
-    })
+    });
+    blank::reason_nulls(&mut out, x_ladder_blank);
+    out
+}
+
+/// Why a cell of the §4-1 ladder is blank whatever it planned: the active version plans it (no
+/// "if active" column), its shares follow the tranche count (no 10-share split example), a plan
+/// that stands has no refusal.
+fn x_ladder_blank(key: &str) -> Value {
+    match key {
+        "if_active" => blank::not_applicable(
+            "활성 판본이 무효화 모델로 계획함 — '활성 시' 열은 1트랜치 판본에만",
+        ),
+        "split_example" => blank::not_applicable(
+            "무효화 모델 비중은 트랜치 수로 정함(3개 이하 균등·4개 3:2:2:2) — 10주 분할 예시는 스타터 사다리 판본에만",
+        ),
+        "refusal" => blank::not_applicable("무효화 모델 계획이 섰음 — 거부 없음"),
+        _ => missing_value(key, "진입 사다리(무효화 모델)"),
+    }
 }
 
 /// The §5-2 starter ladder (`SWING_STARTER_LADDER_V1`) — or, for a version
@@ -3297,8 +4048,9 @@ fn v1_ladder_value(
             .and_then(|r| str_of(r, "text"))
             .map_or(String::new(), |t| format!(" (스타터·2·3차: {t})"))
     );
+    let planned = blank::not_applicable("스타터 사다리 계획이 섰음 — 거부 없음");
     if active {
-        json!({
+        let mut out = json!({
             "active": true,
             "version": version,
             "tranche_policy": tranche,
@@ -3311,10 +4063,30 @@ fn v1_ladder_value(
             "split_example": split_quantities(10),
             "text": format!("진입(판본 {version}): {full_text}"),
             "blank_reason": null,
-        })
+        });
+        blank::reason_nulls(&mut out, |key: &str| match key {
+            "refusal" => planned.clone(),
+            "if_active" => blank::not_applicable(
+                "활성 판본이 스타터 사다리로 계획함 — '활성 시' 열은 1트랜치 판본에만",
+            ),
+            _ => missing_value(key, "진입 사다리(스타터 사다리)"),
+        });
+        out
     } else {
         let current = vec![main_row("1R 전부")];
-        json!({
+        let mut if_active = json!({
+            "version": LADDER_PACKAGE_VERSION,
+            "tranche_policy": STARTER_LADDER_POLICIES[0],
+            "rows": ladder_rows,
+            "starter": starter,
+            "refusal": refusal,
+            "text": full_text,
+        });
+        blank::reason_nulls(&mut if_active, |key: &str| match key {
+            "refusal" => planned.clone(),
+            _ => missing_value(key, "진입 사다리 '활성 시' 열"),
+        });
+        let mut out = json!({
             "active": false,
             "version": version,
             "tranche_policy": tranche,
@@ -3322,21 +4094,21 @@ fn v1_ladder_value(
             "rows": current,
             "starter": null,
             "refusal": null,
-            "if_active": {
-                "version": LADDER_PACKAGE_VERSION,
-                "tranche_policy": STARTER_LADDER_POLICIES[0],
-                "rows": ladder_rows,
-                "starter": starter,
-                "refusal": refusal,
-                "text": full_text,
-            },
+            "if_active": if_active,
             "share_rule": V1_SHARE_RULE,
             "split_example": split_quantities(10),
             "text": format!(
                 "진입: 지금 판본 {version}은 1트랜치(트리거에서 1R 한 번, 사다리 판본 {LADDER_PACKAGE_VERSION} 미활성) · {LADDER_PACKAGE_VERSION} 활성 시 {full_text}"
             ),
             "blank_reason": null,
-        })
+        });
+        blank::reason_nulls(&mut out, |key: &str| match key {
+            "starter" | "refusal" => blank::not_applicable(format!(
+                "지금 판본 {version}은 1트랜치 — 스타터·사다리와 그 거부는 '활성 시' 열(판본 {LADDER_PACKAGE_VERSION})에"
+            )),
+            _ => missing_value(key, "진입 사다리(1트랜치)"),
+        });
+        out
     }
 }
 
@@ -3359,12 +4131,21 @@ fn reward_value(
             ]
             .into_iter()
             .map(|(rung, r, fraction)| {
-                json!({
+                let mut out = json!({
                     "rung": rung,
                     "r": f64::from(r) / 1_000_000.0,
                     "fraction": f64::from(fraction) / 1_000_000.0,
                     "price": take_profit(c.entry, stop, r).map(px),
-                })
+                });
+                blank::reason_nulls(&mut out, |key: &str| match key {
+                    "price" => blank::unjudgeable(
+                        "손절가가 트리거보다 낮지 않아 R 단위 익절가를 놓지 못함",
+                        "시나리오 stop",
+                        "트리거 이상",
+                    ),
+                    _ => missing_value(key, "부분 익절 단계"),
+                });
+                out
             })
             .collect::<Vec<_>>(),
             json!({"trail_r": f64::from(p.trail_r_ppm()) / 1_000_000.0,
@@ -3418,7 +4199,7 @@ fn reward_value(
             format!(" — 부분 익절 {}", rung_words.join(", "))
         }
     );
-    json!({
+    let mut out = json!({
         "target": c.target.map(px),
         "target_rule": if c.target.is_none() { json!("TRAIL") } else { json!("PRICE") },
         "rr": rr,
@@ -3432,7 +4213,65 @@ fn reward_value(
         "trail": trail,
         "text": text,
         "blank_reason": null,
-    })
+    });
+    // The planned-average reward/risk and its multiplier: the X model's plan only — not this
+    // model, not computed (a setup package's ladder is the runner's), or refused.
+    let x_blank = match (model, x_planned) {
+        (PlanModel::XModel(_), Some(Ok(_))) => None,
+        (PlanModel::XModel(_), Some(Err(refusal))) => Some(blank::not_applicable(format!(
+            "무효화 모델 계획을 세우지 않음({}) — {} — 계획 평단 없음",
+            refusal.code, refusal.text
+        ))),
+        (PlanModel::XModel(_), None) => Some(blank::not_applicable(
+            "셋업 패키지 — 계획 평단은 러너 셋업 사다리가 정함(이 화면은 그 계산을 싣지 않음)",
+        )),
+        _ => Some(blank::not_applicable(
+            "계획 평단 기준 손익비·곱수는 무효화 모델(X_MODEL) 판본에만 — 이 판본은 트리거 기준 손익비와 그 하한(rr_floor)으로 읽음",
+        )),
+    };
+    blank::reason_nulls(&mut out, |key: &str| match (key, &x_blank) {
+        ("rr_planned_average" | "rr_mult", Some(why)) => why.clone(),
+        ("rr_planned_average", None) if c.target.is_none() => blank::not_applicable(
+            "고정 목표가가 없어(추적 청산) 계획 평단 기준 손익비 없음 — 곱수 ×1",
+        ),
+        ("rr_planned_average", None) => blank::unjudgeable(
+            "계획 평단이 하드 손절 H 보다 높지 않아 손익비를 잴 수 없음",
+            "계획 평단·하드 손절 H",
+            "평단 ≤ H",
+        ),
+        ("target", _) => blank::not_applicable("고정 목표가 없음 — 추적 청산(TRAIL)"),
+        ("rr", _) if c.target.is_none() => {
+            blank::not_applicable("고정 목표가가 없어(추적 청산) 트리거 기준 손익비 없음")
+        }
+        ("rr", _) => blank::unjudgeable(
+            "손절가가 없거나 트리거보다 낮지 않아 트리거 기준 손익비를 잴 수 없음",
+            "시나리오 stop",
+            "값 없음",
+        ),
+        ("rr_floor", _) => blank::not_applicable(
+            "무효화 모델 판본은 손익비를 진입 거절 사유로 쓰지 않음 — 하한 없음(계획 평단 기준 곱수만)",
+        ),
+        ("risk_per_share", _) => blank::not_applicable("손절가가 없어 1주 위험 없음"),
+        // Only the swing grammar's R-multiple trail is stated here (`position_policy_params`).
+        ("trail", _) => match &params {
+            Some(PositionPolicyParams::Swing(_)) => {
+                blank::not_applicable("손절가가 없어 R 단위 추적 청산 규칙 없음")
+            }
+            Some(PositionPolicyParams::Ladder(_)) => blank::not_applicable(
+                "포지션 정책이 스윙 사다리 문법 — 부분 익절·추적 청산은 그 관리 규칙이 정하고 이 화면은 R 단위로 싣지 않음",
+            ),
+            Some(PositionPolicyParams::Accumulate(_)) => blank::not_applicable(
+                "포지션 정책이 적립(ACC_PM) 문법 — R 단위 추적 청산 규칙 없음",
+            ),
+            None => blank::unjudgeable(
+                "패키지 포지션 정책 파라미터를 읽지 못함",
+                "패키지 IR position policy",
+                "읽지 못함",
+            ),
+        },
+        _ => missing_value(key, "계획 reward"),
+    });
+    out
 }
 
 /// The §4-1 block (`invalidation_model`): `X`, `H`, the cushion, the close
@@ -3467,7 +4306,7 @@ fn invalidation_model_value(
     let (confirm_status, confirm_reason) = ("READY", Value::Null);
     let width_bp = h.and_then(|h| bp(c.entry, h, c.entry));
     let too_wide = h.is_some_and(|h| x_too_wide(c.entry, h, rules.width_cap_ppm));
-    let weakening = match (&input.runner.weakened, input.runner.candidate.is_some()) {
+    let mut weakening = match (&input.runner.weakened, input.runner.candidate.is_some()) {
         (Some(list), true) if c.source == "RUNNER_CANDIDATE" => json!({
             "code": "SCENARIO_WEAKENED",
             "state": if list.is_empty() { "NOT_RECORDED" } else { "RECORDED" },
@@ -3489,6 +4328,21 @@ fn invalidation_model_value(
             },
         }),
     };
+    // A read record (no read = the block's own `blank_reason`): no last time while it is empty.
+    if !weakening["state"].is_null() {
+        blank::reason_nulls(&mut weakening, |key: &str| match key {
+            "last_at" => blank::not_applicable("러너 약화 기록 없음 — 마지막 기록 시각 없음"),
+            "below" => blank::unjudgeable(
+                format!(
+                    "트리거 -{} 가격을 가격 눈금에 놓지 못함",
+                    pct_abs(TRIGGER_BREAK_BUFFER_BP)
+                ),
+                "트리거 가격",
+                "눈금 밖",
+            ),
+            _ => missing_value(key, "러너 약화 기록"),
+        });
+    }
     let weak_text = format!(
         "돌파 뒤 15분봉 종가가 {}(트리거 -{}) 미만이면 약화로 기록만 한다(무효화 아님 — 진입·2·3차 그대로){}",
         weak_below.map_or("—".into(), |p| money(market, p)),
@@ -3536,7 +4390,7 @@ fn invalidation_model_value(
         h.map_or("—".into(), |p| money(market, p)),
         ppm_ratio(rules.cushion_atr_ppm),
     );
-    json!({
+    let mut out = json!({
         "x": x.map(px),
         "x_source": if c.source == "RUNNER_CANDIDATE" { json!("RUNNER_STRUCTURE_FLOOR") } else { json!(floor_source) },
         "hard_stop": h.map(px),
@@ -3567,7 +4421,49 @@ fn invalidation_model_value(
         "weakening_text": weak_text,
         "text": text,
         "blank_reason": if x.is_none() { json!("시나리오에 무효화선 X 가 없음 — 러너는 X 없는 계획을 세우지 않음") } else { Value::Null },
-    })
+    });
+    // With X (without it the block's own `blank_reason` says why): what H and the grid leave out.
+    if x.is_some() {
+        let no_stop = || {
+            blank::unjudgeable(
+                "시나리오에 하드 손절 H(stop)가 없음",
+                "시나리오 stop",
+                "값 없음",
+            )
+        };
+        blank::reason_nulls(&mut out, |key: &str| match key {
+            "x_source" => blank::unjudgeable(
+                "요청 평가 시나리오에 X 의 기준(floor_source)이 없음",
+                "S04 요청 평가 scenario floor_source",
+                "값 없음",
+            ),
+            "hard_stop" => no_stop(),
+            "cushion" if h.is_none() => no_stop(),
+            "cushion" => blank::unjudgeable(
+                "무효화선 X 가 하드 손절 H 보다 높지 않음 — 쿠션 없음",
+                "시나리오 structure_floor·stop",
+                "X ≤ H",
+            ),
+            _ => missing_value(key, "무효화 모델"),
+        });
+        if let Some(confirm) = out.get_mut("confirm") {
+            blank::reason_nulls(confirm, |key: &str| match key {
+                "below" => blank::unjudgeable(
+                    "무효화선 X 아래 확인 가격을 가격 눈금에 놓지 못함",
+                    "시나리오 structure_floor",
+                    "눈금 밖",
+                ),
+                _ => missing_value(key, "무효화선 종가 확인"),
+            });
+        }
+        if let Some(width) = out.get_mut("width") {
+            blank::reason_nulls(width, |key: &str| match key {
+                "bp" if h.is_none() => no_stop(),
+                _ => missing_value(key, "손절 폭"),
+            });
+        }
+    }
+    out
 }
 
 fn invalidation_value(
@@ -3617,14 +4513,29 @@ fn invalidation_value(
                         format!("{other}(문장 틀 없음 — 원 코드)"),
                     ),
                 };
-                json!({
+                let mut row = json!({
                     "kind": kind,
                     "spec": spec,
                     "price": price,
                     "evaluated_by_runner": evaluated,
                     "stage": "HOLDING",
                     "text": text,
-                })
+                });
+                blank::reason_nulls(&mut row, |key: &str| match (key, spec.as_str()) {
+                    ("price", "invalidation_line_close_break") => blank::unjudgeable(
+                        "무효화선 X 가 없거나 그 아래 확인 가격을 가격 눈금에 놓지 못함",
+                        "시나리오 structure_floor",
+                        "값 없음",
+                    ),
+                    ("price", "hard_stop_intraday_touch") => blank::unjudgeable(
+                        "시나리오에 하드 손절 H(stop)가 없음",
+                        "시나리오 stop",
+                        "값 없음",
+                    ),
+                    ("price", _) => invalidation_without_price(spec),
+                    _ => missing_value(key, "무효화 조건"),
+                });
+                row
             })
             .collect();
         return Value::Array(out);
@@ -3661,16 +4572,53 @@ fn invalidation_value(
             "rvol_collapse" => (None, "돌파 거래량 소멸".to_string()),
             other => (None, other.to_string()),
         };
-        out.push(json!({
+        let mut row = json!({
             "kind": kind,
             "spec": spec,
             "price": price.map(px),
             "evaluated_by_runner": evaluated,
             "stage": if evaluated { "PRE_ENTRY" } else { "DECLARED" },
             "text": if evaluated { text } else { format!("{text}(시나리오 선언 — 러너가 진입 전에 판정하는 무효화는 트리거 재이탈 하나)") },
-        }));
+        });
+        blank::reason_nulls(&mut row, |key: &str| match (key, spec.as_str()) {
+            ("price", "trigger_level_break_intraday") => blank::unjudgeable(
+                format!(
+                    "트리거 -{} 가격을 가격 눈금에 놓지 못함",
+                    pct_abs(TRIGGER_BREAK_BUFFER_BP)
+                ),
+                "트리거 가격",
+                "눈금 밖",
+            ),
+            ("price", "structure_break_intraday") if c.source == "RUNNER_CANDIDATE" => {
+                blank::not_applicable(
+                    "러너 후보 시나리오는 구조 기준선을 기록하지 않음 — 요청 평가의 기준선은 섞지 않음",
+                )
+            }
+            ("price", "structure_break_intraday") => blank::unjudgeable(
+                "요청 평가 시나리오에 구조 기준선(floor)이 없음",
+                "S04 요청 평가 scenario floor",
+                "값 없음",
+            ),
+            ("price", _) => invalidation_without_price(spec),
+            _ => missing_value(key, "무효화 조건"),
+        });
+        out.push(row);
     }
     Value::Array(out)
+}
+
+/// Why a scenario invalidation has no price: the condition is not a price level (the volume
+/// collapse, the adverse disclosure block) or has no sentence template here.
+fn invalidation_without_price(spec: &str) -> Value {
+    match spec {
+        "rvol_collapse" => blank::not_applicable("돌파 거래량 소멸 — 가격 조건이 아님"),
+        "adverse_disclosure_block" => {
+            blank::not_applicable("차단 대상 악재 공시 — 가격 조건이 아님")
+        }
+        other => blank::not_applicable(format!(
+            "무효화 코드 {other} — 이 화면의 문장 틀 밖이라 가격 조건으로 읽지 않음"
+        )),
+    }
 }
 
 fn expiry_value(market: MarketId, coords: Option<&Coordinates>, s04: &Value) -> Value {
@@ -3686,7 +4634,7 @@ fn expiry_value(market: MarketId, coords: Option<&Coordinates>, s04: &Value) -> 
                 .format("%m-%d %H:%M")
                 .to_string()
         });
-    json!({
+    let mut out = json!({
         "at": c.expiry_at.clone(),
         "local": local,
         "basis": s04.get("scenario").and_then(|s| s.get("expiry_basis")).cloned().unwrap_or(json!("DETECTION_SESSION_END_PLUS_5_TRADING_DAYS")),
@@ -3696,7 +4644,21 @@ fn expiry_value(market: MarketId, coords: Option<&Coordinates>, s04: &Value) -> 
             local.as_deref().unwrap_or("—")
         ),
         "blank_reason": null,
-    })
+    });
+    blank::reason_nulls(&mut out, |key: &str| match key {
+        "at" | "local" if c.expiry_at.is_null() => blank::unjudgeable(
+            "시나리오에 만료 시각(expiry_at)이 없음",
+            "시나리오 expiry_at",
+            "값 없음",
+        ),
+        "local" => blank::unjudgeable(
+            "만료 시각(expiry_at)을 RFC 3339 로 읽지 못함",
+            "시나리오 expiry_at",
+            "형식 오류",
+        ),
+        _ => missing_value(key, "계획 expiry"),
+    });
+    out
 }
 
 /// The codes of the plan's `observations` — what the desk reads off its own
@@ -4086,20 +5048,33 @@ fn chart_value(
     // §4-1 bands: the normal pullback band (X to the trigger — where the
     // legs wait) and the cushion (H to X — under the line, not yet the stop).
     if let (Some(c), Some(x)) = (coords, x_line.as_deref()) {
-        zones.push(json!({
+        zones.push(plan_band(json!({
             "key": "plan:ladder_band", "role": "LADDER_BAND",
             "label": "정상 눌림 대역(X~트리거, 2·3차 자리)",
             "zone_id": null, "lo": x, "hi": px(c.entry), "from": detected,
-        }));
+        })));
         if let Some(h) = c.stop {
-            zones.push(json!({
+            zones.push(plan_band(json!({
                 "key": "plan:cushion", "role": "HARD_STOP_CUSHION",
                 "label": "쿠션(H~X, 확인 대기 구간)",
                 "zone_id": null, "lo": px(h), "hi": x, "from": detected,
-            }));
+            })));
         }
     }
     json!({"lines": lines, "zones": zones})
+}
+
+/// A §4-1 band of the chart (the pullback band, the cushion): drawn from the plan's X, H and
+/// trigger, not a detected zone (no zone id), from the request evaluation's detection day.
+fn plan_band(mut band: Value) -> Value {
+    blank::reason_nulls(&mut band, |key: &str| match key {
+        "zone_id" => blank::not_applicable(
+            "계획 대역(X·H·트리거로 그림) — 검출된 지지·저항 존이 아니라 존 id 없음",
+        ),
+        "from" => blank::not_applicable("요청 평가에 돌파 검출이 없어 대역 시작일(검출일) 없음"),
+        _ => missing_value(key, "차트 계획 대역"),
+    });
+    band
 }
 
 /// The reading rules the `against` and `observations` lists and the edge
@@ -4425,7 +5400,9 @@ pub fn read(
     let instrument = inst.symbol.as_str();
     let identity = scenario::identity(inputs.config, inputs.names, market, instrument);
     let mut files = Vec::new();
-    let head = |code: &str, reason: String| -> Value {
+    // `source` = what could not be read (the runtime database, the deployment's config, the
+    // lake); a set with no scenario package is not a read failure.
+    let head = |code: &str, source: &str, reason: String| -> Value {
         let mut out = Map::new();
         out.extend(identity.clone());
         out.insert("symbol".into(), json!(instrument));
@@ -4445,6 +5422,12 @@ pub fn read(
                 map.insert(k, v);
             }
         }
+        let text = format!("계획을 세울 수 없음({code}) — {reason}");
+        let why = match code {
+            "NO_SCENARIO_PACKAGE" => blank::not_applicable(text),
+            _ => blank::error(text, source, &reason, None),
+        };
+        blank::reason_nulls(&mut data, |_key: &str| why.clone());
         data
     };
     let (set, dir) = match scenario::active_set(inputs.config, now_ns) {
@@ -4456,7 +5439,7 @@ pub fn read(
                 SourceStatus::Missing,
                 Some(reason.clone()),
             ));
-            return Ok((head("PACKAGE_UNAVAILABLE", reason), files));
+            return Ok((head("PACKAGE_UNAVAILABLE", "runtime.sqlite", reason), files));
         }
     };
     files.push(scenario::file("runtime_db", &dir, SourceStatus::Ok, None));
@@ -4465,6 +5448,7 @@ pub fn read(
         return Ok((
             head(
                 "NO_SCENARIO_PACKAGE",
+                "runtime.sqlite active set",
                 "활성 패키지 중 발견 규칙과 시나리오 생산자를 둘 다 가진 것이 없음".into(),
             ),
             files,
@@ -4480,7 +5464,7 @@ pub fn read(
                 SourceStatus::Missing,
                 Some(reason.clone()),
             ));
-            return Ok((head("HISTORY_UNREADABLE", reason), files));
+            return Ok((head("HISTORY_UNREADABLE", "shadow_config", reason), files));
         }
     };
     let config_path = inputs
@@ -4507,7 +5491,7 @@ pub fn read(
                 SourceStatus::Unreadable,
                 Some(reason.clone()),
             ));
-            return Ok((head("HISTORY_UNREADABLE", reason), files));
+            return Ok((head("HISTORY_UNREADABLE", "lake_d1", reason), files));
         }
     };
     files.push(scenario::file(
@@ -4544,6 +5528,7 @@ pub fn read(
         return Ok((
             head(
                 "NO_SCENARIO_PACKAGE",
+                "runtime.sqlite active set",
                 "활성 패키지 중 발견 규칙과 시나리오 생산자를 둘 다 가진 것이 없음".into(),
             ),
             files,
@@ -4605,6 +5590,17 @@ pub fn read(
                 "scenario_packages".into(),
                 scenario::packages_value(&packages),
             );
+        }
+        // The keys `scenario::package_value` added (the plan's own carry their reasons).
+        if let Some(package) = map.get_mut("package") {
+            blank::reason_nulls(package, |key: &str| match key {
+                "scenario_factory" => blank::unjudgeable(
+                    "활성 패키지 IR 에서 시나리오 생산자 핀(ScenarioFactory)을 읽지 못함",
+                    "활성 패키지 IR scenario",
+                    "읽지 못함",
+                ),
+                _ => missing_value(key, "계획 package"),
+            });
         }
         // The desk pattern scenario (정민님 04:1x, `desk_pattern.rs`): the instrument's own
         // pattern when the runner holds no candidate scenario of it — the runner's comes first.

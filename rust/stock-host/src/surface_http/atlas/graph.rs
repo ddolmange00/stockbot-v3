@@ -45,8 +45,9 @@ use stock_data::relative_strength::{Standing, standing};
 
 use super::layout::{self, SCALE};
 use super::logos::LogoSet;
-use super::tree::{NW, Tree, WINDOWS, round3};
+use super::tree::{MarketTree, NW, Tree, WINDOWS, round3};
 use super::{AtlasIndex, MarketGraph};
+use crate::surface_http::blank;
 
 /// `ui.sector_graph.v1`.
 pub const SECTOR_GRAPH: &str = "ui.sector_graph.v1";
@@ -217,6 +218,58 @@ pub fn share_bp(parts: &[Option<i64>]) -> Vec<Option<i64>> {
 /// Why a part has no share (its own cap is unknown — the only way, see [`share_bp`]).
 fn share_blank(part: Option<i64>, what: &str) -> Option<String> {
     (!part.is_some_and(|c| c > 0)).then(|| format!("{what} 시총을 몰라 비중 없음(분모에서 뺌)"))
+}
+
+/// Why a cell the market's part of the tree would give is blank: the tree has none for it.
+fn no_tree() -> Value {
+    blank::unjudgeable(
+        "이 시장의 상대강도 표가 없음 — 아틀라스 분류 계층이 아직 만들어지지 않음",
+        "아틀라스 분류 계층(atlas tree)",
+        "없음",
+    )
+}
+
+/// Why a cell of an instrument edge is blank, by the edge's producer: a declared same-issuer
+/// pair without its https evidence; a linked asset (not a declaration — no review state); a
+/// third-party supply claim (no primary evidence URL, no review — its filing id and
+/// availability as the source gave them).
+fn edge_blank(kind: &str, key: &str) -> Value {
+    match (kind, key) {
+        ("SAME_ISSUER", "evidence_url") => blank::unjudgeable(
+            "선언 매핑의 동일 발행사 선언에 https 근거 주소(evidence_url)가 없음",
+            "config/atlas_taxonomy.v1.json issuer_pairs",
+            "값 없음",
+        ),
+        ("LINKED", "review_state") => blank::not_applicable(
+            "연계 자산은 선언 매핑의 검토 대상이 아님 — 1차 근거 주소로 활성화된 관계",
+        ),
+        ("LINKED", "evidence_url") => blank::unjudgeable(
+            "연계 자산 행에 https 1차 근거 주소(evidence_url)가 없음",
+            "linked_ideas.json evidence_url",
+            "https 주소 없음",
+        ),
+        (_, "evidence_url") => blank::not_applicable(
+            "제3자 언어모델 추출 공급망 행 — 1차 근거 주소 없음(출처는 period·filing_id)",
+        ),
+        (_, "review_state") => {
+            blank::not_applicable("제3자 추출 관계 — 선언 매핑 검토 대상이 아님(표시 전용)")
+        }
+        (_, "filing_id") => blank::unjudgeable(
+            "공급망 원천 행이 공시 접수번호(filing_id)를 주지 않음",
+            "lake relations(sampoq_sc) filing_id",
+            "값 없음",
+        ),
+        (_, "available_at") => blank::unjudgeable(
+            "공급망 원천 행에 공개 시각(available_at)이 없거나 RFC 3339 범위 밖",
+            "lake relations(sampoq_sc) available_at",
+            "값 없음",
+        ),
+        _ => blank::unjudgeable(
+            format!("{kind} 간선 의 {key} 값이 비어 있음"),
+            "관계망 간선(instrument edges)",
+            "값 없음",
+        ),
+    }
 }
 
 fn scaled(value: f64) -> i64 {
@@ -516,7 +569,7 @@ pub fn standing_json(facts: &MarketFacts, tree: &Tree, market: &str, node: usize
             .enumerate()
             .map(|(w, &window)| {
                 let s = facts.standing.get(node).and_then(|s| s[w]);
-                json!({
+                let mut row = json!({
                     "window": window,
                     "rank": s.map(|s| s.rank),
                     "of": s.map(|s| s.of),
@@ -524,10 +577,66 @@ pub fn standing_json(facts: &MarketFacts, tree: &Tree, market: &str, node: usize
                     "mark": mark(s),
                     "vs_sector_pct": mt.and_then(|m| m.node_rs.get(node)).and_then(|r| r[w].vs_sector).map(round3),
                     "blank_reason": if s.is_some() { None } else { facts.standing_blank.get(node).and_then(|b| b[w].clone()) },
-                })
+                });
+                blank::reason_nulls(&mut row, |key: &str| standing_blank(tree, mt, node, w, s, key));
+                row
             })
             .collect(),
     )
+}
+
+/// Why a cell of an instrument's standing in its sector part is blank (module doc, "standing"):
+/// no standing — unclassified, its field without a declared sector, or no return of its own
+/// that window; with one — fewer than [`MARK_MIN_RANKED`] ranked (no mark), alone (no
+/// percentile), in the middle (no mark), or no sector return to differ from.
+fn standing_blank(
+    tree: &Tree,
+    mt: Option<&MarketTree>,
+    node: usize,
+    w: usize,
+    s: Option<Standing>,
+    key: &str,
+) -> Value {
+    let Some(mt) = mt else {
+        return no_tree();
+    };
+    let field = mt.node_field.get(node).copied().flatten();
+    let own = mt.node_rs.get(node).map(|r| &r[w]);
+    match (s, key) {
+        (_, "vs_sector_pct") if own.is_some_and(|r| r.ret.is_some()) => {
+            tree.rs_blank(mt, field, w, key)
+        }
+        (Some(s), "mark") if s.of < MARK_MIN_RANKED => blank::not_applicable(format!(
+            "섹터 안 순위가 매겨진 구성 종목 {}개 < {MARK_MIN_RANKED} — 선도·후행 표시 안 함",
+            s.of
+        )),
+        (Some(_), "mark") => blank::not_applicable(format!(
+            "섹터 안 상위·하위 {:.0}% 자르기 밖 — 선도·후행 아님",
+            MARK_QUANTILE * 100.0
+        )),
+        (Some(_), "percentile") => {
+            blank::not_applicable("섹터 안 순위가 매겨진 구성 종목이 이 종목 하나뿐 — 백분위 없음")
+        }
+        (None, _) if field.is_none() => blank::not_applicable(
+            "생산자가 분류하지 않은 종목 — 분야·섹터가 없어 섹터 안 자리 없음",
+        ),
+        (None, _) if field.is_some_and(|f| tree.fields[f].sector.is_none()) => {
+            blank::not_applicable("분야에 선언 섹터 없음 — 섹터 안 자리를 매기지 않음")
+        }
+        (None, _) => blank::unjudgeable(
+            format!(
+                "이 창 수익률 없음 — {}",
+                own.and_then(|r| r.blank.as_deref()).unwrap_or("값 없음")
+            ),
+            "아틀라스 상대강도(atlas tree)",
+            "값 없음",
+        ),
+        _ => blank::unjudgeable(
+            format!("섹터 안 자리 의 {key} 값이 비어 있음"),
+            "관계망 사실(graph facts)",
+            "값 없음",
+        ),
+    }
 }
 
 /// `ui.sector_graph.v1` of `market`.
@@ -590,12 +699,12 @@ pub fn model(
                 .and_then(|p| p.week52_pct)
                 .map(|v| (v * 10.0).round() / 10.0);
             let spans: Vec<Value> = facts.spans[m].iter().map(|&s| sector_id(Some(s))).collect();
-            let blank = |w: usize| {
+            let blank_of = |w: usize| {
                 r(w).and_then(|x| x.blank.as_ref())
                     .or_else(|| facts.standing_blank[m][w].as_ref())
                     .cloned()
             };
-            let blanks: [Option<String>; NW] = std::array::from_fn(blank);
+            let blanks: [Option<String>; NW] = std::array::from_fn(blank_of);
             let marks: [i8; NW] = std::array::from_fn(|w| mark_code(s[w]));
             let reasons_row = if blanks.iter().all(Option::is_none) {
                 Value::Null
@@ -654,7 +763,38 @@ pub fn model(
                 .filter(|&&m| graph.nodes[m].cap.is_some())
                 .take(LEADERS)
                 .count();
-            json!({
+            let rs: Vec<Value> = WINDOWS
+                .iter()
+                .enumerate()
+                .map(|(w, &window)| {
+                    let mut row = json!({
+                        "window": window,
+                        "return_pct": p2(field.rs[w].ret),
+                        "vs_sector_pct": p2(field.rs[w].vs_sector),
+                        "vs_market_pct": p2(field.rs[w].vs_market),
+                        "rank": ranks[w].map(|r| r.0),
+                        "of": ranks[w].map(|r| r.1),
+                        "members_used": field.rs[w].used,
+                        "blank_reason": field.rs[w].blank,
+                    });
+                    // Without its own return the window says why (`blank_reason`).
+                    if let (Some(mt), Some(_)) = (mt, field.rs[w].ret) {
+                        blank::reason_nulls(&mut row, |key: &str| match key {
+                            "rank" | "of" if field.sector.is_none() => blank::not_applicable(
+                                "분야에 선언 섹터 없음 — 섹터 안 분야 자리 없음",
+                            ),
+                            _ => tree.rs_blank(mt, Some(f), w, key),
+                        });
+                    }
+                    row
+                })
+                .collect();
+            let share_why = if field.sector.is_none() {
+                Some("선언 섹터가 없는 분야 — 부모 섹터가 없어 비중 없음".to_string())
+            } else {
+                share_blank(field.mcap_sum, "구성 종목")
+            };
+            let mut row = json!({
                 "id": field.id,
                 "name": field.name,
                 "sector": sector_id(field.sector),
@@ -664,24 +804,31 @@ pub fn model(
                 "count": field.members.len(),
                 "mcap_sum": graph_mcap(market, field.mcap_sum),
                 "share_of_parent_bp": facts.field_share.get(&f).copied().flatten(),
-                "share_blank_reason": if field.sector.is_none() {
-                    Some("선언 섹터가 없는 분야 — 부모 섹터가 없어 비중 없음".to_string())
-                } else {
-                    share_blank(field.mcap_sum, "구성 종목")
-                },
+                "share_blank_reason": share_why,
                 "share_coverage": {"known": field.mcap_known, "count": field.members.len()},
                 "leaders": leaders,
-                "rs": WINDOWS.iter().enumerate().map(|(w, &window)| json!({
-                    "window": window,
-                    "return_pct": p2(field.rs[w].ret),
-                    "vs_sector_pct": p2(field.rs[w].vs_sector),
-                    "vs_market_pct": p2(field.rs[w].vs_market),
-                    "rank": ranks[w].map(|r| r.0),
-                    "of": ranks[w].map(|r| r.1),
-                    "members_used": field.rs[w].used,
-                    "blank_reason": field.rs[w].blank,
-                })).collect::<Vec<_>>(),
-            })
+                "rs": rs,
+            });
+            blank::reason_nulls(&mut row, |key: &str| match key {
+                "share_of_parent_bp" if field.sector.is_none() => {
+                    blank::not_applicable("선언 섹터가 없는 분야 — 부모 섹터가 없어 비중 없음")
+                }
+                "share_of_parent_bp" => blank::unjudgeable(
+                    share_why
+                        .clone()
+                        .unwrap_or_else(|| "구성 종목 시총 합 없음".to_string()),
+                    "구성 종목 시총",
+                    "값 없음",
+                ),
+                "mcap_sum" => super::cap_sum_reason(field.members.len()),
+                "sector" => tree.field_sector_blank(f),
+                _ => blank::unjudgeable(
+                    format!("관계망 분야 의 {key} 값이 비어 있음"),
+                    "관계망 분야(sector graph)",
+                    "값 없음",
+                ),
+            });
+            row
         })
         .collect();
 
@@ -689,12 +836,23 @@ pub fn model(
         .clusters
         .iter()
         .map(|(sector, r, list)| {
-            json!({
+            let mut row = json!({
                 "sector": sector_id(*sector),
                 "name": match (sector, tax) { (Some(s), Some(t)) => json!(t.sectors[*s].name), _ => json!("섹터 없음") },
                 "r": r,
                 "fields": list.iter().map(|f| field_index[f]).collect::<Vec<_>>(),
-            })
+            });
+            blank::reason_nulls(&mut row, |key: &str| match key {
+                "sector" => blank::not_applicable(
+                    "선언 섹터가 없는 분야를 모은 묶음 — 섹터 id 없음",
+                ),
+                _ => blank::unjudgeable(
+                    format!("관계망 묶음 의 {key} 값이 비어 있음"),
+                    "관계망 묶음(sector graph)",
+                    "값 없음",
+                ),
+            });
+            row
         })
         .collect();
 
@@ -708,7 +866,38 @@ pub fn model(
                     let (nfields, count, sum) = mt
                         .and_then(|m| m.sector_counts.get(s).copied())
                         .unwrap_or((0, 0, None));
-                    json!({
+                    let rs_rows: Vec<Value> = WINDOWS.iter().enumerate().map(|(w, &window)| {
+                        let g = rs.map(|r| &r[w]);
+                        let st = facts.sector_rank.get(s).and_then(|r| r[w]);
+                        let mut row = json!({
+                            "window": window,
+                            "return_pct": p2(g.and_then(|g| g.ret)),
+                            "vs_market_pct": p2(g.and_then(|g| g.vs_market)),
+                            "rank": st.map(|x| x.rank),
+                            "of": st.map(|x| x.of),
+                            "ranked_members": facts.sector_ranked.get(s).map_or(0, |r| r[w]),
+                            "members_used": g.map_or(0, |g| g.used),
+                            "blank_reason": g.and_then(|g| g.blank.clone()),
+                        });
+                        // Without its own return the window says why (`blank_reason`).
+                        match (mt, g) {
+                            (Some(mt), Some(g)) if g.ret.is_some() => {
+                                blank::reason_nulls(&mut row, |key: &str| match key {
+                                    "vs_market_pct" => tree.rs_blank(mt, None, w, key),
+                                    _ => blank::unjudgeable(
+                                        format!("섹터 상대강도 창 의 {key} 값이 비어 있음"),
+                                        "관계망 섹터 순위(sector graph)",
+                                        "값 없음",
+                                    ),
+                                });
+                            }
+                            (None, _) => blank::reason_nulls(&mut row, |_key: &str| no_tree()),
+                            _ => {}
+                        }
+                        row
+                    }).collect();
+                    let share_why = share_blank(sum, "구성 분야");
+                    let mut row = json!({
                         "id": decl.id,
                         "name": decl.name,
                         "cluster": facts.clusters.iter().position(|c| c.0 == Some(s)),
@@ -716,23 +905,36 @@ pub fn model(
                         "count": count,
                         "mcap_sum": graph_mcap(market, sum),
                         "share_of_parent_bp": facts.sector_share.get(s).copied().flatten(),
-                        "share_blank_reason": share_blank(sum, "구성 분야"),
+                        "share_blank_reason": share_why,
                         "share_coverage": facts.sector_coverage.get(s).map(|&(known, count)| json!({"known": known, "count": count})),
-                        "rs": WINDOWS.iter().enumerate().map(|(w, &window)| {
-                            let g = rs.map(|r| &r[w]);
-                            let st = facts.sector_rank.get(s).and_then(|r| r[w]);
-                            json!({
-                                "window": window,
-                                "return_pct": p2(g.and_then(|g| g.ret)),
-                                "vs_market_pct": p2(g.and_then(|g| g.vs_market)),
-                                "rank": st.map(|x| x.rank),
-                                "of": st.map(|x| x.of),
-                                "ranked_members": facts.sector_ranked.get(s).map_or(0, |r| r[w]),
-                                "members_used": g.map_or(0, |g| g.used),
-                                "blank_reason": g.and_then(|g| g.blank.clone()),
-                            })
-                        }).collect::<Vec<_>>(),
-                    })
+                        "rs": rs_rows,
+                    });
+                    blank::reason_nulls(&mut row, |key: &str| match key {
+                        "cluster" | "mcap_sum" | "share_of_parent_bp" if count == 0 => {
+                            blank::not_applicable(format!(
+                                "이 시장({market})에 이 섹터의 분야·구성 종목 없음 — 묶음·시총 합·비중 없음"
+                            ))
+                        }
+                        "mcap_sum" => blank::unjudgeable(
+                            format!("구성 분야 {nfields}개 모두 시총 합이 없음 — 시총 합 없음"),
+                            "구성 분야 시총",
+                            "값 없음",
+                        ),
+                        "share_of_parent_bp" => blank::unjudgeable(
+                            share_why
+                                .clone()
+                                .unwrap_or_else(|| "구성 분야 시총 합 없음".to_string()),
+                            "구성 분야 시총",
+                            "값 없음",
+                        ),
+                        "share_coverage" => no_tree(),
+                        _ => blank::unjudgeable(
+                            format!("관계망 섹터 의 {key} 값이 비어 있음"),
+                            "관계망 섹터(sector graph)",
+                            "값 없음",
+                        ),
+                    });
+                    row
                 })
                 .collect()
         })
@@ -743,13 +945,18 @@ pub fn model(
         .edges
         .iter()
         .map(|e| {
-            json!({
+            let mut edge = json!({
                 "kind": "CROSS_MARKET_FIELD",
                 "kr": tree.fields[e.kr].id,
                 "us": tree.fields[e.us].id,
                 "basis": e.basis,
                 "review_state": tree.review_state(),
-            })
+            });
+            blank::reason_nulls(&mut edge, |key: &str| match key {
+                "review_state" => tree.review_state_blank(),
+                _ => edge_blank("CROSS_MARKET_FIELD", key),
+            });
+            edge
         })
         .collect();
     let edges = instrument_edges(index, market);
@@ -770,7 +977,7 @@ pub fn model(
         })
         .unwrap_or_default();
     let ready = !order.is_empty();
-    json!({
+    let mut data = json!({
         "market": market,
         "status": if ready { "READY" } else { "NOT_READY" },
         "blank_reason": if ready { None } else { graph.blank_reason.clone().or_else(|| Some("분야를 만들 분류가 없음".to_string())) },
@@ -810,7 +1017,27 @@ pub fn model(
         "edges": edges,
         "edge_kinds": super::edge_kinds(index),
         "gaps": super::gaps(),
-    })
+    });
+    blank::reason_nulls(&mut data, |key: &str| match (key, mt) {
+        ("taxonomy_review", _) => tree.review_state_blank(),
+        (_, None) => no_tree(),
+        ("as_of", Some(m)) => blank::unjudgeable(
+            format!(
+                "기준 종목 일봉 없음 — {}",
+                m.benchmark["blank_reason"]
+                    .as_str()
+                    .unwrap_or("세션 축이 비어 있음")
+            ),
+            "기준 종목 일봉",
+            "값 없음",
+        ),
+        _ => blank::unjudgeable(
+            format!("관계망 그래프 의 {key} 값이 비어 있음"),
+            "관계망 그래프(sector graph)",
+            "값 없음",
+        ),
+    });
+    data
 }
 
 /// Instrument ↔ instrument edges touching `market`: same issuer (declared) and
@@ -851,14 +1078,23 @@ pub fn instrument_edges(index: &AtlasIndex, market: &str) -> Vec<Value> {
                 .and_then(|c| g.by_code.get(c))
                 .map_or(Value::Null, |&i| json!(g.nodes[i].name))
         };
-        out.push(json!({
+        let mut edge = json!({
             "kind": "LINKED",
             "a": {"market": am, "code": link["a"]["code"], "name": name(am, &link["a"]["code"])},
             "b": {"market": bm, "code": link["b"]["code"], "name": name(bm, &link["b"]["code"])},
             "basis": link["label"].clone(),
             "evidence_url": link["evidence_url"].clone(),
             "review_state": Value::Null,
-        }));
+        });
+        // The link row's own reasons (`links_json`) travel with its cells.
+        for key in ["evidence_url", "label"] {
+            let own = &link[format!("{key}_blank_reason").as_str()];
+            if !own.is_null() {
+                let at = if key == "label" { "basis" } else { key };
+                edge[format!("{at}_blank_reason")] = own.clone();
+            }
+        }
+        out.push(edge);
     }
     // 공급·고객(레이크 relations source=sampoq_sc) — 제3자 언어모델 추출이라 출처·품질을 실어 보낸다(점선 "제3자 추출", 표시 전용).
     for (e, a, b) in index.supply_on_roster(market) {
@@ -887,6 +1123,10 @@ pub fn instrument_edges(index: &AtlasIndex, market: &str) -> Vec<Value> {
         }));
     }
     out.retain(|e| e["a"]["market"] == market || e["b"]["market"] == market);
+    for edge in &mut out {
+        let kind = edge["kind"].as_str().unwrap_or("").to_string();
+        blank::reason_nulls(edge, |key: &str| edge_blank(&kind, key));
+    }
     out
 }
 

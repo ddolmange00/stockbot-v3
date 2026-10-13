@@ -42,8 +42,9 @@ use super::caps::CapSet;
 use super::graph::{Facts, graph_mcap};
 use super::lake::{DailyClose, date_text, usable_closes};
 use super::tree::{NW, Tree, WINDOWS, round3};
-use super::{AtlasIndex, MarketGraph, Refused};
+use super::{AtlasIndex, MarketGraph, Refused, cap_reason, cap_sum_reason};
 use crate::legacy_import::py::rfc3339_micros;
+use crate::surface_http::blank;
 use crate::surface_http::envelope::{Published, SourceFile};
 
 /// The model.
@@ -383,6 +384,70 @@ struct Computed {
     d: Vec<Option<f64>>,
 }
 
+/// The defensive line for a child cell no arm names.
+fn no_child_value(key: &str) -> Value {
+    blank::unjudgeable(
+        format!("흐름 지도 자식 의 {key} 값이 비어 있음"),
+        "흐름 지도(rs rotation)",
+        "값 없음",
+    )
+}
+
+/// Why a child's share of its parent is blank (`graph::share_bp`): its own cap (a group's: its
+/// members' known-cap sum) is unknown — `share_blank`, the producer's sentence — or the market
+/// part has no member at all.
+fn share_why(share: Option<i64>, share_blank: Option<&str>, empty: bool) -> Option<Value> {
+    if share.is_some() {
+        return None;
+    }
+    Some(if empty {
+        blank::not_applicable("이 시장 부분에 구성원이 없음 — 부모 안 비중 없음")
+    } else {
+        blank::unjudgeable(
+            share_blank.unwrap_or("시총을 몰라 비중 없음(분모에서 뺌)"),
+            "구성원 시총",
+            "값 없음",
+        )
+    })
+}
+
+/// Why a cell the market's part of the tree would give is blank: the tree has none for it.
+fn no_tree() -> Value {
+    blank::unjudgeable(
+        "이 시장의 상대강도 표가 없음 — 아틀라스 분류 계층이 아직 만들어지지 않음",
+        "아틀라스 분류 계층(atlas tree)",
+        "없음",
+    )
+}
+
+/// One window of a child (the tree's numbers): its return and its difference to the parent.
+/// Without a return the window says why (`why`, the tree's reason; none = no tree part); a
+/// measured one without its difference names the parent return that is missing (`vs_why`).
+fn window_json(
+    w: usize,
+    ret: Option<f64>,
+    vs: Option<f64>,
+    why: Option<String>,
+    vs_why: Value,
+) -> Value {
+    let p3 = |v: Option<f64>| v.filter(|v| v.is_finite()).map(round3);
+    let measured = p3(ret).is_some();
+    let mut out = json!({"window": WINDOWS[w], "return_pct": p3(ret), "vs_parent_pct": p3(vs), "blank_reason": why});
+    if measured {
+        blank::reason_nulls(&mut out, |key: &str| match key {
+            "vs_parent_pct" => vs_why.clone(),
+            _ => blank::unjudgeable(
+                format!("흐름 지도 창 의 {key} 값이 비어 있음"),
+                "아틀라스 상대강도(atlas tree)",
+                "값 없음",
+            ),
+        });
+    } else if why.is_none() {
+        blank::reason_nulls(&mut out, |_key: &str| no_tree());
+    }
+    out
+}
+
 /// One child before publication.
 struct Child {
     kind: &'static str,
@@ -390,8 +455,12 @@ struct Child {
     code: Option<String>,
     name: String,
     mcap: Value,
+    /// Why `mcap` is blank (the cap source, or no member cap of a group).
+    mcap_blank: Option<Value>,
     share: Option<i64>,
     share_blank: Option<String>,
+    /// Why `share` is blank (no cap of its own, or no member of the market part).
+    share_why: Option<Value>,
     /// Group level (sectors and fields), on the axis.
     level: Option<Vec<Option<f64>>>,
     /// The child's own series (group level or close), on the axis.
@@ -539,8 +608,11 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
             .flat_map(|&f| tree.fields[f].members.iter().copied())
             .collect()
     };
-    let p3 = |v: Option<f64>| v.filter(|v| v.is_finite()).map(round3);
-    let win_json = |w: usize, ret: Option<f64>, vs: Option<f64>, blank: Option<String>| json!({"window": WINDOWS[w], "return_pct": p3(ret), "vs_parent_pct": p3(vs), "blank_reason": blank});
+    // Why a measured child's difference to its parent is blank: the parent's return over the
+    // window is missing (the tree's reason, [`Tree::rs_blank`]).
+    let vs_why = |field: Option<usize>, w: usize, key: &str| -> Value {
+        mt.map_or_else(no_tree, |m| tree.rs_blank(m, field, w, key))
+    };
     let no_level =
         "구성 종목 중 시총·종가가 있는 종목이 어느 세션에도 3 미만 — 묶음 지수 없음".to_string();
 
@@ -555,13 +627,28 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
                         .map(|(s, decl)| {
                             let level = level_of(&sector_members(s));
                             let rs = mt.and_then(|m| m.sector_rs.get(s));
-                            let sum = mt.and_then(|m| m.sector_counts.get(s)).and_then(|c| c.2);
+                            let (nfields, count, sum) = mt
+                                .and_then(|m| m.sector_counts.get(s).copied())
+                                .unwrap_or((0, 0, None));
                             Child {
                                 kind: "SECTOR",
                                 id: decl.id.clone(),
                                 code: None,
                                 name: decl.name.clone(),
                                 mcap: graph_mcap(market, sum),
+                                mcap_blank: sum.is_none().then(|| {
+                                    if count == 0 {
+                                        blank::not_applicable(format!(
+                                            "이 시장({market})에 이 섹터의 분야·구성 종목 없음 — 시총 합 없음"
+                                        ))
+                                    } else {
+                                        blank::unjudgeable(
+                                            format!("구성 분야 {nfields}개 모두 시총 합이 없음 — 시총 합 없음"),
+                                            "구성 분야 시총",
+                                            "값 없음",
+                                        )
+                                    }
+                                }),
                                 share: facts.and_then(|f| f.sector_share.get(s).copied().flatten()),
                                 share_blank: facts
                                     .and_then(|f| f.sector_share.get(s).copied().flatten())
@@ -569,6 +656,11 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
                                     .then(|| {
                                         "구성 분야 시총을 몰라 비중 없음(분모에서 뺌)".to_string()
                                     }),
+                                share_why: share_why(
+                                    facts.and_then(|f| f.sector_share.get(s).copied().flatten()),
+                                    Some("구성 분야 시총을 몰라 비중 없음(분모에서 뺌)"),
+                                    count == 0,
+                                ),
                                 blank: level.iter().all(Option::is_none).then(|| no_level.clone()),
                                 own: level.clone(),
                                 level: Some(level),
@@ -576,11 +668,12 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
                                     (0..NW)
                                         .map(|w| {
                                             let g = rs.map(|r| &r[w]);
-                                            win_json(
+                                            window_json(
                                                 w,
                                                 g.and_then(|g| g.ret),
                                                 g.and_then(|g| g.vs_market),
                                                 g.and_then(|g| g.blank.clone()),
+                                                vs_why(None, w, "vs_market_pct"),
                                             )
                                         })
                                         .collect(),
@@ -622,10 +715,19 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
                         code: None,
                         name: field.name.clone(),
                         mcap: graph_mcap(market, field.mcap_sum),
+                        mcap_blank: field
+                            .mcap_sum
+                            .is_none()
+                            .then(|| cap_sum_reason(field.members.len())),
                         share,
                         share_blank: share
                             .is_none()
                             .then(|| "구성 종목 시총을 몰라 비중 없음(분모에서 뺌)".to_string()),
+                        share_why: share_why(
+                            share,
+                            Some("구성 종목 시총을 몰라 비중 없음(분모에서 뺌)"),
+                            field.members.is_empty(),
+                        ),
                         blank: level.iter().all(Option::is_none).then(|| no_level.clone()),
                         own: level.clone(),
                         level: Some(level),
@@ -633,7 +735,13 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
                             (0..NW)
                                 .map(|w| {
                                     let g = &field.rs[w];
-                                    win_json(w, g.ret, g.vs_sector, g.blank.clone())
+                                    window_json(
+                                        w,
+                                        g.ret,
+                                        g.vs_sector,
+                                        g.blank.clone(),
+                                        vs_why(Some(f), w, "vs_sector_pct"),
+                                    )
                                 })
                                 .collect(),
                         ),
@@ -671,10 +779,17 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
                         code: Some(node.code.clone()),
                         name: node.name.clone(),
                         mcap: graph_mcap(market, node.cap),
+                        mcap_blank: node.cap.is_none().then(|| cap_reason(node)),
                         share,
                         share_blank: share
                             .is_none()
                             .then(|| "시총을 몰라 비중 없음(분모에서 뺌)".to_string()),
+                        share_why: match (share, node.cap) {
+                            (None, None) => Some(cap_reason(node)),
+                            _ => {
+                                share_why(share, Some("시총을 몰라 비중 없음(분모에서 뺌)"), false)
+                            }
+                        },
                         blank: own
                             .iter()
                             .all(Option::is_none)
@@ -685,11 +800,12 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
                             (0..NW)
                                 .map(|w| {
                                     let r = rs.map(|r| &r[w]);
-                                    win_json(
+                                    window_json(
                                         w,
                                         r.and_then(|r| r.ret),
                                         r.and_then(|r| r.vs_field),
                                         r.and_then(|r| r.blank.clone()),
+                                        vs_why(Some(f), w, "vs_field_pct"),
                                     )
                                 })
                                 .collect(),
@@ -760,7 +876,7 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
                 })
                 .collect();
             let published = blank.is_none();
-            json!({
+            let mut row = json!({
                 "kind": c.kind,
                 "id": c.id,
                 "code": c.code,
@@ -784,7 +900,27 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
                     .collect::<Vec<_>>(),
                 "windows": c.windows,
                 "blank_reason": blank,
-            })
+            });
+            // A group child has a level and no code; an instrument child a code and no level.
+            blank::reason_nulls(&mut row, |key: &str| match key {
+                "code" => blank::not_applicable(format!(
+                    "{} 자식 — 종목 코드는 종목(INSTRUMENT) 자식에만",
+                    if c.kind == "SECTOR" { "섹터" } else { "분야" }
+                )),
+                "level" => blank::not_applicable(
+                    "종목 자식 — 묶음 지수(level)는 섹터·분야 자식에만, 종목은 종가 상대선(rel)으로 읽음",
+                ),
+                "mcap" => c
+                    .mcap_blank
+                    .clone()
+                    .unwrap_or_else(|| no_child_value(key)),
+                "share_of_parent_bp" => c
+                    .share_why
+                    .clone()
+                    .unwrap_or_else(|| no_child_value(key)),
+                _ => no_child_value(key),
+            });
+            row
         })
         .collect();
 
@@ -802,7 +938,7 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
     } else {
         ("READY", None)
     };
-    let weight_basis = mt.map_or(Value::Null, |m| match basis {
+    let mut weight_basis = mt.map_or(Value::Null, |m| match basis {
         CapBasis::Pit => json!({
             "source": super::caps::KRX_DAILY,
             "as_of": axis.last().copied().map(date_text),
@@ -841,17 +977,61 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
             },
         }),
     });
+    // The PIT source's counts state which way it does not cover the axis; the US has none.
+    if let Some(pit) = weight_basis.get_mut("pit_source") {
+        blank::reason_nulls(pit, |key: &str| match (key, market) {
+            ("first_date" | "missing_sessions", "US") => blank::not_applicable(
+                "미장 일별 시총(PIT) 원천 없음 — 나스닥 스크리너는 지금 시총만 줌",
+            ),
+            ("first_date", _) => blank::unjudgeable(
+                "분석 lake(instrument_reference)에 KRX 보드 시총이 아직 없음 — 첫 날짜 없음",
+                "analysis/instrument_reference",
+                "없음",
+            ),
+            ("missing_sessions", _) => blank::not_applicable(
+                "빠진 세션 수는 KRX 보드 시총이 축을 다 덮지 못했을(INSUFFICIENT_HISTORY) 때만",
+            ),
+            ("not_yet_available_sessions", _) => blank::not_applicable(
+                "아직 못 받은 세션 수는 PIT 시총이 그 시점에 아직 없었을(NOT_YET_AVAILABLE) 때만",
+            ),
+            _ => no_child_value(key),
+        });
+    }
+    // The weight source's date as the tree read it (`tree::market_rs` gives its reason).
+    let as_of_why = mt
+        .map(|m| m.weight_basis["as_of_blank_reason"].clone())
+        .filter(|why| !why.is_null());
+    blank::reason_nulls(&mut weight_basis, |key: &str| match key {
+        "as_of" => as_of_why.clone().unwrap_or_else(|| no_child_value(key)),
+        _ => no_child_value(key),
+    });
+    let bench_why = || {
+        blank::unjudgeable(
+            format!(
+                "기준 종목 일봉 없음 — {}",
+                mt.and_then(|m| m.benchmark["blank_reason"].as_str())
+                    .unwrap_or("세션 축이 비어 있음")
+            ),
+            "기준 종목 일봉",
+            "값 없음",
+        )
+    };
+    let mut benchmark = mt.map_or(
+        Value::Null,
+        |m| json!({"instrument_id": m.benchmark["instrument_id"], "name": m.benchmark["name"]}),
+    );
+    blank::reason_nulls(&mut benchmark, |_key: &str| bench_why());
     let mut files = graph.files.clone();
     files.push(index.lake_file.clone());
     files.extend(index.tree_files.iter().cloned());
-    let data = json!({
+    let mut data = json!({
         "market": market,
         "parent": parent_json,
         "status": status,
         "blank_reason": blank,
         "as_of": axis.last().copied().map(date_text),
         "computed_at": rfc3339_micros(now_ns.div_euclid(1_000)),
-        "benchmark": mt.map_or(Value::Null, |m| json!({"instrument_id": m.benchmark["instrument_id"], "name": m.benchmark["name"]})),
+        "benchmark": benchmark,
         "weight_basis": weight_basis,
         "params": {
             "ema_fast": p.ema_fast,
@@ -875,6 +1055,21 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
         "share_coverage": coverage.map(|(known, count)| json!({"known": known, "count": count})),
         "truncated": truncated,
         "gaps": [],
+    });
+    blank::reason_nulls(&mut data, |key: &str| match key {
+        "as_of" => bench_why(),
+        "computed_at" => blank::unjudgeable(
+            "계산 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+            "아틀라스 분류 계층 계산 시각",
+            "범위 밖",
+        ),
+        "benchmark" | "weight_basis" => no_tree(),
+        "share_coverage" => blank::unjudgeable(
+            "관계망 사실(비중)이 이 시장에 아직 없음 — 분류 계층을 만든 뒤 함께 만들어짐",
+            "관계망 사실(graph facts)",
+            "없음",
+        ),
+        _ => no_child_value(key),
     });
     Ok((data, files))
 }
