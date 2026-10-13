@@ -60,6 +60,10 @@ struct Broker {
     buy_fill_after: Option<u32>,
     sell_fill_after: Option<u32>,
     clock_hhmmss: String,
+    /// The day's orders: a row per accepted order (`rows_on_accept`), as
+    /// paper has not been seen to return one.
+    rows_on_accept: bool,
+    daily: Vec<DailyCcldRow>,
 }
 
 impl Broker {
@@ -77,6 +81,8 @@ impl Broker {
             buy_fill_after: Some(2),
             sell_fill_after: Some(2),
             clock_hhmmss: "101000".to_string(),
+            rows_on_accept: false,
+            daily: Vec::new(),
         }
     }
 }
@@ -148,7 +154,10 @@ impl OneNameBroker for Broker {
     }
 
     fn daily_orders(&mut self, _trade_date: &str) -> Result<DailyCcld, String> {
-        Ok(DailyCcld::default())
+        Ok(DailyCcld {
+            rows: self.daily.clone(),
+            ..DailyCcld::default()
+        })
     }
 
     fn send_cash(&mut self, order: &CashOrder) -> Result<OrderOutcome, String> {
@@ -157,6 +166,26 @@ impl OneNameBroker for Broker {
             .cash_answers
             .pop_front()
             .unwrap_or_else(|| accepted("0000012345"));
+        if let OrderOutcome::Accepted { odno, .. } = &answer
+            && self.rows_on_accept
+        {
+            let side = if order.side == OrderSide::Buy {
+                "02"
+            } else {
+                "01"
+            };
+            self.daily.push(DailyCcldRow {
+                fields: [
+                    ("odno", odno.clone()),
+                    ("pdno", order.pdno.as_str().to_string()),
+                    ("sll_buy_dvsn_cd", side.to_string()),
+                    ("ord_qty", order.qty.to_string()),
+                    ("rmn_qty", "0".to_string()),
+                ]
+                .into_iter()
+                .collect(),
+            });
+        }
         if matches!(answer, OrderOutcome::Accepted { .. }) {
             let (after, target) = match order.side {
                 OrderSide::Buy => (self.buy_fill_after, self.held + order.qty),
@@ -389,4 +418,48 @@ fn a_sell_that_does_not_fill_leaves_the_holding_for_lead() {
             .as_deref()
             .is_some_and(|line| line.contains("46"))
     );
+}
+
+/// SB-48 3(b) (lead 46): after a run that sent, the report states what the
+/// day's orders (`VTTC0081R`) held — the row count, and whether each order
+/// sent has its row; a rehearsal reads nothing more.
+#[test]
+fn the_report_states_the_days_order_rows_after_a_run_that_sent() {
+    let after = |report: &OneNameReport| {
+        report
+            .steps
+            .iter()
+            .filter(|step| step.step == "daily_orders_after")
+            .map(|step| step.detail.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut broker = Broker::new();
+    broker.cash_answers = VecDeque::from([accepted("0000012345"), accepted("0000012346")]);
+    broker.rows_on_accept = true;
+    let report = go(true, &mut broker, KillRead::Clear, kst(10, 10));
+    assert_eq!(report.outcome, "ROUND_TRIP", "{report:#?}");
+    let detail = after(&report);
+    assert_eq!(detail.len(), 1, "{report:#?}");
+    assert_eq!(detail[0]["rows"], json!(2));
+    assert_eq!(detail[0]["on_name"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        detail[0]["sent"],
+        json!([{ "odno": "0000012345", "row": true }, { "odno": "0000012346", "row": true }])
+    );
+
+    // Paper as seen so far: no row at all.
+    let mut broker = Broker::new();
+    let report = go(true, &mut broker, KillRead::Clear, kst(10, 10));
+    let detail = after(&report);
+    assert_eq!(detail[0]["rows"], json!(0));
+    assert_eq!(
+        detail[0]["sent"],
+        json!([{ "odno": "0000012345", "row": false }, { "odno": "0000012345", "row": false }])
+    );
+
+    let mut broker = Broker::new();
+    broker.capable = false;
+    let report = go(false, &mut broker, KillRead::Clear, kst(10, 10));
+    assert_eq!(report.outcome, "REHEARSAL");
+    assert!(after(&report).is_empty());
 }
