@@ -472,3 +472,9 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
     - `--features kis-paper-order --lib paper_one_name`
     - `--test paper_one_name_boundary`
   - 참고(02): KR 소문자 코드를 GET은 대문자로 바꿔 받고 POST는 거부한다. 데스크는 GET 답의 symbol로 요청하므로 실제 문제는 없다.
+- **재확인 이후 순서(리드 12:1x)**:
+  1. 재확인(`\33-recheck-20261013`, 51fa2396f)이 끝나면 crypto-8c가 슬롯을 먼저 쓴다(약 25분).
+  2. 그 뒤 짧은 회차 `\33-recheck2-20261013`(recheck2.ps1)을 돌린다.
+     - 얹을 것: 02 9d0f4a35b(glossary와 desk_pattern.rs CALENDAR_UNKNOWN 원인을 세 경우로 나눔)와 5a의 x_blank_reason 고침(실화면 보유 행 결함, 오늘 설치 필수), 기대값 두 개.
+     - 돌릴 것: `cargo test -p stock-host --lib desk_pattern`, `clippy -p stock-host --all-targets -- -D warnings`, svelte-check, vitest 전체.
+  3. Rust 서버 문구에 남은 '모름'(18개 파일)은 다음 릴리스 SB-62(02)에서 정리하고, Rust 쪽 금지어 검사 시험도 함께 만든다.
