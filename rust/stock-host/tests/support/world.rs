@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use rusqlite::Connection;
+use stock_domain::candidate::CandidateId;
 use stock_domain::exec_mode::ExecutionMode;
 use stock_domain::execution::OrderState;
 use stock_domain::human::{ActionActor, ActionProvenance, EconomicBook};
@@ -43,7 +44,7 @@ use stock_host::safety::{
 };
 use stock_host::service::{HostError, HostService, Time};
 use stock_position::OrderId;
-use stock_position::{FillId, KillState, Purpose, Side};
+use stock_position::{FillId, KillState, LadderStage, Purpose, Side};
 use stock_runtime::alert::EvidenceRef;
 use stock_runtime::event::EventId;
 use stock_runtime::lifecycle::ServiceKind as K;
@@ -138,6 +139,65 @@ pub fn pin(strategy: &str) -> PositionPin {
         strategy.to_string(),
     )
     .unwrap()
+}
+
+/// The runner's `ManageMemory` sidecar of a held lot (`composition::manage`), built from the
+/// owners' own serialized types: the position surfaces decode it (the scenario revision now,
+/// the zone machine), so a placeholder would publish their decode error instead. `sessions` =
+/// the entry's trading date, the last session counted and how many were (`note_session`).
+pub fn manage_sidecar(
+    market: MarketId,
+    candidate: &CandidateId,
+    intent: &str,
+    stage: LadderStage,
+    sessions: (&str, &str, u32),
+) -> serde_json::Value {
+    let (entry_date, last_session, sessions_seen) = sessions;
+    let item = |kind: StepKind, seq: u64| {
+        StepItem::new(
+            kind,
+            format!("{intent}-{}", kind.code()),
+            "c".repeat(64),
+            ordering(seq),
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    serde_json::json!({
+        "market": market,
+        "book": EconomicBook::Shadow,
+        "candidate_id": candidate,
+        "entry": {
+            "intent_id": intent,
+            "candidate_item": item(StepKind::CandidateTransition, 1),
+            "scenario_item": item(StepKind::ScenarioRevision, 2),
+            "scenario_link": format!("{intent}-scenario"),
+            "root_facts": [EventId::new(format!("fact-{intent}")).unwrap()],
+            "filled": true,
+        },
+        "buys": {},
+        "exits": {},
+        "stage": stage,
+        "high_water": null,
+        "first_fill_ns": BASE_NS,
+        "sessions_seen": sessions_seen,
+        "last_session": last_session,
+        "entry_date": entry_date,
+        "atr_at_entry": null,
+        "target_at_entry": null,
+        "entry_structure_lo": null,
+        "last_bar_end_ns": null,
+        "last_mutation_link": null,
+        "breach_facts": [],
+        "last_hold": null,
+        "protect_commands": {},
+        "deferred": [],
+        "backoff": null,
+        "ledger_behind": false,
+        "reconcile_stuck": false,
+        "contradicted": false,
+        "closed": false,
+    })
 }
 
 /// The upstream decision prefix an execution plan must carry: facts, candidate,

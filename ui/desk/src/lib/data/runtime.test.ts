@@ -81,9 +81,9 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
       expect(d.risk_budget?.by_position).toHaveLength(1);
       expect(d.today_realized?.sells).toBe(0);
       expect(d.today_realized?.amount).not.toBeNull(); // 매도 없는 날 = "0"(빈칸 아님)
-      // 골든의 sidecar 는 ManageMemory 가 아니라 판독 불가 — memory null + 사유(0·빈 값으로 만들지 않음).
-      expect(d.positions?.[0].thesis?.memory).toBeNull();
-      expect(d.positions?.[0].thesis?.blank_reason).toContain('ManageMemory');
+      // 골든의 sidecar = 러너가 쓴 ManageMemory(픽스처가 소유자 타입으로 만든 기록) — 논지는 그 기록 그대로.
+      expect(d.positions?.[0].thesis?.memory?.stage).toBe(market === 'KR' ? 'INITIAL_RISK' : 'TP1_LOCKED');
+      expect(d.positions?.[0].thesis?.memory?.entry_structure_lo).toBe(market === 'KR' ? '960' : '40500');
     }
   });
 
