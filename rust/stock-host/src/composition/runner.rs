@@ -11000,10 +11000,14 @@ impl Runner {
             let Some(account) = self.account_of(market) else {
                 continue;
             };
-            let calendar = self.composition.boot.calendar(market);
-            let window = crate::execution::extended_hours::window_at(calendar, now_ns);
+            let window = crate::execution::extended_hours::window_at(
+                self.composition.boot.calendar(market),
+                now_ns,
+            );
             for observation in observations.into_iter().flatten() {
                 let mut seq = self.seq;
+                // The calendar is borrowed per call (as manage.on_mark does): held across the
+                // loop it would outlive manage_result's &mut self (E0502).
                 let result = self.manage.on_extended(
                     &ExtendedMark {
                         market,
@@ -11011,7 +11015,7 @@ impl Runner {
                         observation,
                         window,
                     },
-                    calendar,
+                    self.composition.boot.calendar(market),
                     &gates,
                     &mut seq,
                     at,
