@@ -199,9 +199,12 @@
 //! instrument's minutes the collector fetched while someone looked at it:
 //! today's, and with `ext=1` every extended session's (KR NXT pre/after, US
 //! day/pre/after). A minute the lake holds — in either dataset — is the
-//! lake's; the cache fills only what the lake does not. Every row is
+//! lake's; the cache fills only what the lake does not. Between them the
+//! collector's REST minute tape of the regular session (`bars_rest`, stock-stream
+//! `tape` — the minutes of an instrument the desk showed or searched, 정민님
+//! decision ⑩) fills what `bars` does not hold (`rest_rows`). Every row is
 //! labelled: `sessions[]` (`DAY`/`PRE`/`REGULAR`/`AFTER`, [`SESSION_RULE`]),
-//! `row_sources[]` (`LAKE`/`LIVE`), `row_ts[]` (the bar's start, Unix seconds
+//! `row_sources[]` (`LAKE`/`LAKE_REST`/`LIVE`), `row_ts[]` (the bar's start, Unix seconds
 //! — a US day-market minute's `trade_date` is the next day's, so the date and
 //! time columns alone do not order the rows) and `forming_last` (the newest
 //! minute is still forming).
@@ -273,7 +276,7 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
 use stock_lake::layout;
-use stock_lake::schema::BARS_REST_EXT_DATASET;
+use stock_lake::schema::{BARS_REST_DATASET, BARS_REST_EXT_DATASET};
 use stock_stream::live::DisplaySession;
 use stock_stream::live::session::{kr_division, session_at};
 use stock_stream::pipeline::{BARS_DATASET, read_committed_bars_in};
@@ -2824,6 +2827,8 @@ pub fn check_ext(ext: Option<&str>) -> Result<bool, Refused> {
 enum Source {
     /// A committed lake partition (`bars/…/tf=M1`).
     Lake,
+    /// The collector's committed REST minute tape of the regular session (`bars_rest`, ⑩).
+    LakeRest,
     /// The collector's live cache (`live_view.v2`).
     Live,
 }
@@ -2832,6 +2837,7 @@ impl Source {
     const fn code(self) -> &'static str {
         match self {
             Source::Lake => "LAKE",
+            Source::LakeRest => "LAKE_REST",
             Source::Live => "LIVE",
         }
     }
@@ -3200,25 +3206,30 @@ fn read_intraday(
     // Older trading days the page did not read (it stopped on its need, the
     // first page's ceiling or an older page's cold budget).
     let days_left = days_read < days.len();
-    let ext_reads: Vec<ExtendedRead> = if ext {
-        let oldest = read_parts.last().map(|day| label_of(day));
-        [BARS_EXT_DATASET, BARS_REST_EXT_DATASET]
-            .into_iter()
-            .map(|dataset| {
-                read_extended(
-                    reads,
-                    &lake,
-                    inst,
-                    (dataset, market, read_tf),
-                    (oldest, newest_day.as_deref(), before_ns),
-                    &mut by_ts,
-                    &mut schemas,
-                )
-            })
-            .collect()
+    // ⑩ The collector's REST tape of the regular session (`bars_rest`) over the same days, always
+    // (a desk-shown or searched instrument has its minutes there, not in `bars`); then, with
+    // `ext`, the extended sessions'. A minute already held stays (`bars` first).
+    let oldest = read_parts.last().map(|day| label_of(day));
+    let datasets: &[&'static str] = if ext {
+        &[BARS_REST_DATASET, BARS_EXT_DATASET, BARS_REST_EXT_DATASET]
     } else {
-        Vec::new()
+        &[BARS_REST_DATASET]
     };
+    let ext_reads: Vec<ExtendedRead> = datasets
+        .iter()
+        .copied()
+        .map(|dataset| {
+            read_extended(
+                reads,
+                &lake,
+                inst,
+                (dataset, market, read_tf),
+                (oldest, newest_day.as_deref(), before_ns),
+                &mut by_ts,
+                &mut schemas,
+            )
+        })
+        .collect();
     let ext_rows = |dataset: &str| {
         ext_reads
             .iter()
@@ -3462,6 +3473,8 @@ fn read_intraday(
                 "rest_rows": ext_rows(BARS_REST_EXT_DATASET),
                 "live_rows": live_rows,
             },
+            // ⑩ Regular-session minutes the REST tape filled (`bars_rest`).
+            "rest_rows": ext_rows(BARS_REST_DATASET),
             "completeness": "COMPLETE",
             "pending_months": [],
             "completeness_blank_reason": null,
@@ -3569,9 +3582,10 @@ struct ExtendedRead {
     file: SourceFile,
 }
 
-/// Adds the extended-session minutes of `inst` from `dataset` — the provider
-/// backfill's `bars_ext` (`stock_domain::lake::bars_ext_partition`) or the
-/// REST tape's `bars_rest_ext` (`stock_stream::tape`, "Extended sessions") —
+/// Adds the minutes of `inst` from `dataset` — the provider backfill's
+/// `bars_ext` (`stock_domain::lake::bars_ext_partition`), the REST tape's
+/// `bars_rest_ext` (`stock_stream::tape`, "Extended sessions") or its regular
+/// session's `bars_rest` (⑩, rows labelled [`Source::LakeRest`]) —
 /// to `by_ts`, over the trading days from `oldest` (the oldest day the regular
 /// read covered; none = no day to align to, nothing read) — on an older page
 /// through `newest` (the cursor's day) and only the bars that start before
@@ -3593,8 +3607,15 @@ fn read_extended(
     let name = match (dataset, tf) {
         (BARS_REST_EXT_DATASET, Tf::M5) => "lake_bars_rest_ext_m5",
         (BARS_REST_EXT_DATASET, _) => "lake_bars_rest_ext_m1",
+        (BARS_REST_DATASET, Tf::M5) => "lake_bars_rest_m5",
+        (BARS_REST_DATASET, _) => "lake_bars_rest_m1",
         (_, Tf::M5) => "lake_bars_ext_m5",
         _ => "lake_bars_ext_m1",
+    };
+    let source = if dataset == BARS_REST_DATASET {
+        Source::LakeRest
+    } else {
+        Source::Lake
     };
     let path = format!("{LAKE_ROOT}/{dataset}/market={market}/tf={}", tf.code());
     let mut read = ExtendedRead {
@@ -3619,15 +3640,16 @@ fn read_extended(
                 SourceStatus::Unreadable
             };
             read.file.blank_reason = Some(format!(
-                "lake 장외 분봉({dataset}) 폴더 없음·읽기 실패 ({error})"
+                "lake 분봉({dataset}) 폴더 없음·읽기 실패 ({error})"
             ));
             return read;
         }
     };
     let Some(oldest) = oldest else {
         read.file.status = SourceStatus::Missing;
-        read.file.blank_reason =
-            Some("읽은 정규장 분봉 거래일이 없어 장외 분봉을 맞출 날이 없음".to_string());
+        read.file.blank_reason = Some(format!(
+            "읽은 정규장 분봉 거래일이 없어 {dataset} 분봉을 맞출 날이 없음"
+        ));
         return read;
     };
     let in_page = |day: &str| label_of(day) >= oldest && newest.is_none_or(|n| label_of(day) <= n);
@@ -3679,7 +3701,7 @@ fn read_extended(
                                     .to_string(),
                                 quality: lake_minute_quality(market_id, source_id, label, &row),
                                 session: Some(session.code()),
-                                source: Source::Lake,
+                                source,
                                 basis: RowBasis::of(market_id, source_id),
                                 complete: true,
                             },
