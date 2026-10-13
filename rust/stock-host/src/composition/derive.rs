@@ -124,7 +124,11 @@
 //!   engine's daily evidence (`level_engine::daily_evidence`: the W1 zones of
 //!   the same completed weeks as the zones read, the D1 zones of the lane,
 //!   the prior-period levels and the moving averages) is folded
-//!   (`level_engine::build_bands`, [`BandWidth::SINGLE`]) around the day's
+//!   (`level_engine::build_bands`, [`BandWidth::PER_TF`] — each item within
+//!   half its own timeframe's ATR, capped at one daily ATR, at least 3 ticks,
+//!   the smaller of two items' tolerances applying: STR-32 §6-1, lead 46
+//!   2026-10-13; it was [`BandWidth::SINGLE`], `max(0.5 × D1-ATR, 3 ticks)`
+//!   for every item) around the day's
 //!   close with `ATR(14)` and the market tick there; on each completed `M15`
 //!   or `H1` bar the same evidence plus the zones of the store's `H1` and
 //!   `M15` lanes through that bar's end — the `M15` lane is kept for the HOT
@@ -464,7 +468,7 @@ pub const ZONE_HI: &str = "zone_hi";
 pub const ZONE_ROLE: &str = "zone_role";
 /// `STRUCTURE.CONFLUENCE`: the price the bands are judged against.
 pub const CONF_ANCHOR: &str = "conf_anchor";
-/// `STRUCTURE.CONFLUENCE`: the band width mode (`BandWidth::code`).
+/// `STRUCTURE.CONFLUENCE`: the band width mode (`BandWidth::code`, `PER_TF`).
 pub const CONF_WIDTH: &str = "conf_width";
 /// `STRUCTURE.CONFLUENCE`: the kernel's rule label.
 pub const CONF_RULE: &str = "conf_rule";
@@ -2240,7 +2244,7 @@ impl Derivation {
             return Ok(None);
         };
         let folded: Vec<Evidence> = held.evidence.iter().chain(extra).cloned().collect();
-        let set = level_engine::build_bands(anchor, held.atr, tick, &folded, BandWidth::SINGLE)?;
+        let set = level_engine::build_bands(anchor, held.atr, tick, &folded, BandWidth::PER_TF)?;
         let mut datum = confluence_datum(&set, &folded, &held.vp)?;
         if let Some(history) = &held.history {
             datum = datum.code(CONF_HISTORY, history);
