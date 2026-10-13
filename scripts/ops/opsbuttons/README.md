@@ -72,8 +72,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
     - 상태: start 는 러너가 꺼져 있어야 하고, restart 는 SERVING 이어야 한다.
     - restart 만: 모의 계좌 보유·미체결이 있으면 shadow-stop 과 같은 검사로 거부한다("kill first"). 재기동 동안(감사 정지 + 부팅, 수 분) 보호 청산이 멈추기 때문이다(검수 F-2).
     - 저장소 파이썬 0.
-    - 물리 여유 ≥ 6,600 MB. 거부 사유는 숫자로 쓴다("memory: free now X MB / needed 6600 MB …").
-    - 미장 시간대 여유는 6.2~6.5 GB 라 거부될 수 있다. 기준은 부팅 메모리 근거로 유지한다(리드 46).
+    - 메모리(리드 46 2026-10-13): 부팅에 `-BootPeakMB`(측정 부팅 피크, 지금은 5,600 = 준비표 5.1-9, 릴리스 리허설 측정치로 바꾼다) + `-HeadroomMB`(1,000)가 필요하다.
+      - start: 지금 물리 여유 ≥ 그 합.
+      - restart: **정지 전에 한 번만** 판정한다. 지금 여유 + 정지가 돌려줄 양 ≥ 그 합. 돌려줄 양은 그 순간 stockctl·runtime·execd·stockctl 이 띄운 프로세스·step c 가 내리는 데스크 serve 의 작업 집합 합이다(`Get-StackReleaseMB`, 고정값 없음). 각 값을 로그에 남긴다.
+      - 거부 사유는 숫자로 쓴다("memory: free now X MB + the stop gives back Y MB = Z MB / needed N MB …").
+      - 정지 뒤에는 다시 재서 **기록만** 한다. 모자라면 `ALARM` 줄을 남기고 부팅은 진행한다. 정지 뒤 판정은 하지 않는다(멈춘 러너가 부팅하지 않으면 보호 청산과 함께 내려간 채 남는다).
   - 배포 스크립트 사본의 b,c,g,h → j → k → m,n,l 을 설치 스탬프·커밋으로 부른다. 그 릴리스의 deploy 로그·상태에 이어 쓴다. 이미 된 m·n 은 아무것도 안 한다.
   - settle: execd 테이프 적체가 풀릴 때까지 최대 600 s 기다린다(`SHADOW_EXECD_STATE` levels.tape_backlog=false). 모의 venue·계좌는 읽어서 보고만 한다.
   - **데스크 영향:** 러너 부팅(step h)은 데스크 serve 가 떠 있으면 거부한다(09-29 부하로 execd lease 건강 실패). 그래서 부팅 동안 데스크를 내리고 j 에서 되살린다. 데스크 보류 중이면 j·k 를 건너뛴다.

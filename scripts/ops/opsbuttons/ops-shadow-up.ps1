@@ -21,10 +21,19 @@
   Every deploy step runs from the pinned copy of the deploy folder in the admin-only ops folder, with the
   installed release's stamp and commit (from host_deployment.json, never typed), appending to that release's
   deploy log and state. The precheck stops before anything changes: the installed release found, the runner
-  serving (restart) or down (start), no repository python (the runtime would refuse to boot), physical free memory
-  at least -MinFreeMB (a runner boot took the host down by up to 5.6 GB; readiness table 5.1-9), and for restart
-  no paper holding or working order (REFUSED, no force option - the boot leaves them without a protective exit for
-  minutes: kill first; Get-PaperHoldingReason, fail-closed, review F-2 2026-10-13).
+  serving (restart) or down (start), no repository python (the runtime would refuse to boot), enough physical
+  memory for the boot, and for restart no paper holding or working order (REFUSED, no force option - the boot
+  leaves them without a protective exit for minutes: kill first; Get-PaperHoldingReason, fail-closed, review F-2
+  2026-10-13).
+
+  Memory (lead 46 2026-10-13): the boot needs -BootPeakMB (the measured boot peak: a runner boot took the host down
+  by up to 5.6 GB, readiness table 5.1-9, until the release rehearsal measures it) plus -HeadroomMB. start: free
+  memory now >= that. restart: judged once, before anything stops - free memory now + what the stop gives back
+  (Get-StackReleaseMB: the working sets, read at that instant, of stockctl, the runtime, execd, the processes
+  stockctl started and the desk serve step c takes down) >= that; every part is logged. Never judged after the stop:
+  a stopped runner that then would not boot stays down with its protective exits. After the stop the free memory
+  is measured again and only recorded (an ALARM line when short; the boot goes on - the same binaries ran in that
+  memory a moment ago).
 
   Status C:\stock\state\ops\shadow-<mode>.json (stock_ops_status.v1), log C:\stock\logs\ops\shadow-<mode>-<run_id>.log.
   Exit 0 = OK; 1 = FAILED. With -WhatIf every change is logged and none is made.
@@ -50,7 +59,8 @@ param(
     [string[]]$CoreNames = @('stockctl', 'stock-runtime', 'stock-execd'),
     [string]$RuntimeName = 'stock-runtime',
     [string]$DeployScript = '',
-    [int]$MinFreeMB = 6600,
+    [int]$BootPeakMB = 5600,
+    [int]$HeadroomMB = 1000,
     [int]$SettleSeconds = 600
 )
 $ErrorActionPreference = 'Stop'
@@ -96,7 +106,16 @@ try {
     $repoPy = Get-RepoInterpreters $Repo
     if ($repoPy.Count -gt 0) { throw ("repository python running (the runtime would refuse to boot): " + ($repoPy -join '; ')) }
     $free = Get-FreeMB
-    if ($free -lt $MinFreeMB) { throw "memory: free now $free MB / needed $MinFreeMB MB (a runner boot took the host down by up to 5.6 GB) - nothing was touched; close what can be closed and press again" }
+    $needed = $BootPeakMB + $HeadroomMB
+    if ($Mode -eq 'restart') {
+        $release = Get-StackReleaseMB $CoreNames
+        Write-OpsLog $run ("memory: free now {0} MB + the stop gives back {1} MB ({2}) = {3} MB / needed {4} MB (boot peak {5} + headroom {6})" -f
+            $free, $release.TotalMB, ($release.Parts -join ', '), ($free + $release.TotalMB), $needed, $BootPeakMB, $HeadroomMB)
+        if (($free + $release.TotalMB) -lt $needed) { throw ("memory: free now {0} MB + the stop gives back {1} MB = {2} MB / needed {3} MB (boot peak {4} + headroom {5}) - nothing was touched; close what can be closed and press again" -f $free, $release.TotalMB, ($free + $release.TotalMB), $needed, $BootPeakMB, $HeadroomMB) }
+    } else {
+        Write-OpsLog $run ("memory: free now {0} MB / needed {1} MB (boot peak {2} + headroom {3})" -f $free, $needed, $BootPeakMB, $HeadroomMB)
+        if ($free -lt $needed) { throw "memory: free now $free MB / needed $needed MB (boot peak $BootPeakMB + headroom $HeadroomMB) - nothing was touched; close what can be closed and press again" }
+    }
     $held = Test-Path -LiteralPath (Get-DeskHoldPath $StateRoot)
     Set-OpsStep $run 'precheck' 'done' ("release {0} stamp {1}; stockctl {2}; free {3} MB{4}" -f $rel.Commit.Substring(0, 8), $rel.Stamp, $(if ($phase) { $phase } else { 'down' }), $free, $(if ($held) { '; desk held (stays down)' } else { '' }))
     $deployArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $DeployScript, '-Stamp', $rel.Stamp, '-Commit', $rel.Commit, '-Repo', $Repo, '-StopDesk', '-ShadowStart')
@@ -119,7 +138,14 @@ try {
             $ok = Stop-ShadowStack $run @{ CoreNames = $CoreNames; RuntimeName = $RuntimeName; Ctl = $Ctl; CtlConfig = $CtlConfig; StateDir = $StateDir; Namespace = $Namespace; RuntimeSid = $sid; Account = $Account }
             if (-not $ok) { throw 'the stack did not stop within twice its stop timeout + 60 s - nothing was started; the watchdog stays off; see the log' }
         }
-        Set-OpsStep $run $current 'done'
+        # Recorded, never judged (lead 46): the desk serve still up here goes down in step c, before the boot.
+        $after = Get-FreeMB
+        $deskMB = [int64]0
+        foreach ($d in @(Get-DeskServe)) { $deskMB += [int64]([int64]$d.WorkingSetSize / 1MB) }
+        $line = "memory after the stop: free {0} MB + the desk serve step c takes down {1} MB = {2} MB / boot needs {3} MB" -f $after, $deskMB, ($after + $deskMB), $needed
+        if (($after + $deskMB) -lt $needed) { $line = "ALARM $line - short; the boot goes on (the same binaries ran in this memory a moment ago)" }
+        Write-OpsLog $run $line
+        Set-OpsStep $run $current 'done' $line
     }
     $offset = if (Test-Path -LiteralPath $StackLog) { (Get-Item -LiteralPath $StackLog).Length } else { 0 }
 
