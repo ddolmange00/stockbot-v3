@@ -30,6 +30,13 @@
 - **패키지 판 전환(설치 step o, de 07:0x)**: D1 warmup 260→60·W1 20→12 새 판 = S04 1.6.2 · S04R 1.1.1 · S03S 1.2.1 · S07/S08/S10 1.1.1 · S06/S09 1.2.0(A1 과 같은 판). 열린 후보·lot 이 있으면 옛 판 NO_NEW 로 넘김(packages handover).
 - **촉매 영수증(8f)**: 새 휠 전에는 catalyst_today 가 전부 DISCLOSURE_DAY_UNREAD — 휠·설치 뒤 dart_list_receipts.v1 이 써져야 채워짐.
 
+- **84 설치 항목**: `git show wk/02-final:docs/research/handoff-20261014/02.md` §6 — 스크립트 6개 교체(그 작업이 돌지 않는 시각에)·universe-stage.ps1(아침 체인 8단계, 메모리 부족이면 7 로 건너뜀 — 리허설 정점 실측해 -NeedMB 기본 6,600 고치기)·tape_keys 기본 2·held lane·US M1 레인·bars_nxt·collector_standalone 교체.
+
+## 3-0. 07:0x Windows 업데이트 재시작
+- 06:44 MoUsoCoreWorker(업데이트 예약 재시작) → 06:47·06:48 TrustedInstaller 재시작 2번. 사용 시간 = 10:00–03:00 이라 03–10시가 재시작 허용 구간. 업데이트 KB5127690·KB5127648·KB5127647(10-13). 새벽 TiWorker 1.3 GB 메모리 압박도 이것.
+- 손실 없음(모든 worktree 미커밋 0). 러너 안 뜸(STOCK Rust runner Ready). 수집기·브로커 뷰·데스크·desk_sections 는 로그온 자동시작으로 복귀. 맥 무관.
+- 세션 새 이름: 리드 = stockbot-v3-08, de = stockbot-v3-0d, 84 = stockbot-v3-c7, 8f = stockbot-v3-80(모두 대화 살아 있음). 정민님께 업데이트 일시 중지(1–2주) 권고 — 답 대기.
+
 ## 3-1. 주간 사용 한도 (04:3x)
 - de 의 감사 서브에이전트 4개 중 2개가 **계정 주간 사용 한도(리셋 10-17 08:00)** 로 출력 없이 멈췄다. 리드·작업 세션도 언제든 멈출 수 있다 → 단위마다 바로 커밋.
 - 04:3x 에 새 서브에이전트를 금지했다가 04:5x 정민님 지시("sonnet 이던 opus 던 역할 잡다한 거 분배해서 빨리")로 해제: 조사·감사·기계적 수정 = sonnet, 설계·안전·전략·핵심 구현 = opus. 429 면 다른 모델로 재위임. 세션당 동시 2–3개, 같은 파일 동시 수정·서브에이전트 cargo 금지.
