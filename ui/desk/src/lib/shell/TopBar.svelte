@@ -65,7 +65,8 @@
   const lampText = $derived(
     {
       unknown: '확인 중',
-      off: '정상 — 경보 없음',
+      // 평상에는 주의 띠가 없다(2026-10-14 D5 가) — 띠가 보이던 스냅샷 시각을 여기 남긴다.
+      off: `정상 — 경보 없음${data?.surface_snapshot?.as_of ? ` · 화면 데이터 ${kstStamp(data.surface_snapshot.as_of, now.ms)}` : ''}`,
       blink: `미확인 ${caution.unacked.length}건`,
       steady: `확인됨 ${caution.view.items.length}건`,
     }[caution.lamp],

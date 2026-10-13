@@ -1,30 +1,22 @@
 <script lang="ts">
-  import { reasonText } from '../blank';
   import { say } from '../glossary';
   /**
    * 주의 띠 — plan/UI.md §4.3 (ML-076). 상단 바 바로 아래 레이아웃 안의 한 줄(패널을 덮지 않음).
-   * 평상 = 정상 램프 + 스냅샷 as-of · 이상 = 호박 램프 + 원인 한 문장 + [확인] · 확인 뒤 = 고정 호박 · 해소 = 평상 복귀.
-   * 여러 건이면 "외 N건" → 주의 목록 드로어. 항목은 caution.svelte.ts(ui.safety.v1 · ui.health.v1 · 스트림 · 조회 실패 관측)만.
-   * 평상 문구의 조치 요청 수는 owner_requests.open 원문 — 모르면(null) "조치 요청 미상 — 사유".
+   * 2026-10-14 D5 가: 띠는 매매·화면 신선도에 걸린 항목(`onBand` — 연결·스트림 끊김 · 화면 데이터 낡음 · 위험 경보)이 있을 때만 그린다.
+   * 이상 = 호박 램프 + 원인 한 문장 + [확인] · 확인 뒤 = 고정 호박 · 해소 = 띠 없음. 여러 건이면 "외 N건" → 주의 목록 드로어.
+   * 평상(경보 0 · 조치 요청 수 · 스냅샷 시각)과 정보성 경보는 띠 없이 상단 바 마스터 경보(!)·요청 수(누르면 같은 주의 목록) — 매 페이지 맨 위
+   * 한 줄을 비운다. 항목은 caution.svelte.ts(ui.safety.v1 · ui.health.v1 · 스트림 · 조회 실패 관측)만. 스크린리더 알림(aria-live)은 모든 항목 그대로.
    */
   import { retryTopic } from '../data/client.svelte';
-  import { ago, kstStamp } from '../format';
+  import { kstStamp } from '../format';
   import { now } from '../now.svelte';
-  import Skeleton from '../widgets/state/Skeleton.svelte';
   import { caution, type CautionItem } from './caution.svelte';
   import { overlays } from './overlay.svelte';
 
   const view = $derived(caution.view);
-  const first = $derived<CautionItem | null>(caution.unacked[0] ?? view.items[0] ?? null);
+  const band = $derived(caution.band);
+  const first = $derived<CautionItem | null>(caution.unacked.find((i) => band.includes(i)) ?? band[0] ?? null);
   const more = $derived(Math.max(0, view.items.length - 1));
-  const snap = $derived(view.env?.data.surface_snapshot ?? null);
-  const requestsText = $derived.by(() => {
-    const data = view.env?.data;
-    if (!data) return null;
-    const open = data.owner_requests?.open ?? null;
-    if (open !== null) return `조치 요청 ${open}`;
-    return `조치 요청 수 값 없음 — ${reasonText(data.owner_requests?.blank_reason ?? data.blank_reason)}`;
-  });
 
   // 해소된 항목의 확인 기록을 지워, 같은 항목이 다시 생기면 다시 점멸하게 한다.
   $effect(() => {
@@ -45,21 +37,10 @@
   }
 </script>
 
-<div class="annun" data-state={view.status === 'caution' ? caution.lamp : view.status} role="region" aria-label="주의 띠">
+{#if view.status === 'caution' && first}
+<div class="annun" data-state={caution.lamp} role="region" aria-label="주의 띠">
   <span class="lamp" aria-hidden="true"></span>
 
-  {#if view.status === 'unknown'}
-    <span class="label">확인 중</span>
-    <span class="text"><Skeleton width="min(320px, 50vw)" height="14px" /></span>
-  {:else if view.status === 'nominal'}
-    <span class="label">정상</span>
-    <span class="text">
-      경보 0 · {requestsText}
-      {#if snap?.as_of}
-        · 스냅샷 as-of <span class="tnum">{kstStamp(snap.as_of, now.ms)}</span> <span class="dim">({ago(snap.as_of, now.ms)})</span>
-      {/if}
-    </span>
-  {:else if first}
     <span class="label">{caution.lamp === 'blink' ? '주의' : '주의 · 확인됨'}</span>
     <span class="text" title={first.detail ?? first.title}>
       {#if first.severity}<span class="sev">{say('severity', first.severity)}</span>{/if}
@@ -77,8 +58,8 @@
         <button type="button" class="ack" onclick={() => caution.acknowledge()}>확인</button>
       {/if}
     </span>
-  {/if}
 </div>
+{/if}
 <p class="visually-hidden" aria-live="polite">{announcement}</p>
 
 <style>
@@ -101,10 +82,6 @@
     height: 10px;
     border-radius: 50%;
     background: var(--line2);
-  }
-
-  [data-state='nominal'] .lamp {
-    background: var(--ok);
   }
 
   [data-state='blink'] .lamp,

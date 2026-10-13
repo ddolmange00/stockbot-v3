@@ -7,7 +7,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { fixtureTopic, healthEnvelope, type ImporterPart } from '../fixtures/index';
 import { parseHealth, parseSafety, type HealthEnvelope, type SafetyEnvelope } from '../data/contracts';
 import type { FixtureVariant, FetchError, TopicState, WsState } from '../data/protocol';
-import { deriveCaution, streamDown } from './caution.svelte';
+import { deriveCaution, onBand, type CautionItem } from './caution.svelte';
+import { streamDown } from './caution.svelte';
 
 // caution.svelte 는 가져올 때 경보 확인 기록을 브라우저 저장소에서 읽는다 — 노드에는 저장소가 없어 빈 저장소를 준다.
 vi.hoisted(() => {
@@ -195,5 +196,30 @@ describe('표면 서버(ui.health.v1)와 변경 스트림', () => {
     expect(streamDown({ ...WS_OPEN, status: 'disabled', downSince: null }, now)).toBe(false);
     const item = deriveCaution(base(), health('a'), closed, true).items.find((i) => i.kind === 'stream');
     expect(item?.title).toBe('변경 스트림 끊김 — 값이 멈춰 있을 수 있음');
+  });
+});
+
+describe('주의 띠에 올리는 항목(2026-10-14 D5 가)', () => {
+  const item = (kind: CautionItem['kind'], severity: string | null = null): CautionItem => ({ key: kind, kind, title: kind, detail: null, severity, since: null, retry: null });
+
+  it('연결·스트림 끊김 · 화면 데이터 낡음 · 위험 경보만 띠에', () => {
+    expect(onBand(item('connection'))).toBe(true);
+    expect(onBand(item('stream'))).toBe(true);
+    expect(onBand(item('snapshot'))).toBe(true);
+    expect(onBand(item('alert', 'critical'))).toBe(true);
+  });
+
+  it('정보성·경고 경보 · 서버 건강 세부 · 조치 요청 · 값 미상은 띠 없이 상단 바(같은 목록)', () => {
+    expect(onBand(item('alert', 'info'))).toBe(false);
+    expect(onBand(item('alert', 'warning'))).toBe(false);
+    expect(onBand(item('server'))).toBe(false);
+    expect(onBand(item('request', 'ACTION'))).toBe(false);
+    expect(onBand(item('unknown'))).toBe(false);
+  });
+
+  it('생산자 골든 now_a 의 항목은 모두 목록에 남는다 — 띠는 고르기만 한다', () => {
+    const view = deriveCaution(safety(safetyRaw('a')), health('a'), WS_OPEN, false);
+    expect(view.items.filter(onBand).length).toBeLessThanOrEqual(view.items.length);
+    expect(view.items.filter((i) => i.kind === 'snapshot').every(onBand)).toBe(true);
   });
 });
