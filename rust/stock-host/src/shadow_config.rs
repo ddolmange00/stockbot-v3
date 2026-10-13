@@ -3791,8 +3791,11 @@ impl ExecdLog {
 ///   the divergences — which is what a held §10 `RECONCILE_PENDING_BROKER`
 ///   then reports (`Snapshot::shutdown_hold`).
 ///
-/// `EXECUTION_MODE_LOADED` is not stated here, so execd does not become READY
-/// on this evidence alone.
+/// `EXECUTION_MODE_LOADED` is met once the Shadow venue has opened with its
+/// execution modes — the Shadow books and every declared paper venue's
+/// authority ([`VenueReadiness::mode_loaded`], `local.rs` after
+/// `ShadowExecd::open`; SB-48 D-6) — and not met before: execd becomes `READY`
+/// when all four hold, and a condition lost after that is `DEGRADED`.
 ///
 /// A reconcile is due at the first step, every [`RECONCILE_INTERVAL_NS`], and
 /// at every step while execd drains — the shutdown's reconcile is made at the
@@ -3800,6 +3803,9 @@ impl ExecdLog {
 #[derive(Debug, Default)]
 pub struct VenueReadiness {
     last: Option<(Time, std::result::Result<BookReconcile, String>)>,
+    /// What the opened venue loaded (`EXECUTION_MODE_LOADED`'s evidence);
+    /// `None` until it opened.
+    mode: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -3815,6 +3821,12 @@ impl VenueReadiness {
     /// Nothing reconciled yet.
     pub fn new() -> VenueReadiness {
         VenueReadiness::default()
+    }
+
+    /// The venue opened with its execution modes, `evidence` naming them
+    /// (SB-48 D-6): `EXECUTION_MODE_LOADED` is met from now on.
+    pub fn mode_loaded(&mut self, evidence: impl Into<String>) {
+        self.mode = Some(evidence.into());
     }
 
     /// Whether a whole-book reconcile is due at `now`.
@@ -3954,6 +3966,14 @@ impl VenueReadiness {
             }
         };
         statements.push(state(ReadyCondition::BrokerRead, read.0, read.1)?);
+        statements.push(match &self.mode {
+            Some(evidence) => state(ReadyCondition::ExecutionModeLoaded, true, evidence.clone())?,
+            None => state(
+                ReadyCondition::ExecutionModeLoaded,
+                false,
+                "EXECUTION_MODE_NOT_LOADED: the Shadow venue has not opened".into(),
+            )?,
+        });
         statements.push(state(
             ReadyCondition::Reconcile,
             reconciled.0,

@@ -852,6 +852,19 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             let (paper, disabled): (Vec<_>, Vec<_>) = statuses
                 .iter()
                 .partition(|status| status.reason_code.is_none());
+            // SB-48 D-6: the execution modes are loaded — execd may become READY.
+            if let Evidence::Venue(readiness) = &mut evidence {
+                readiness.mode_loaded(format!(
+                    "SHADOW_VENUE_OPENED config {config_sha256}: session {}, paper {:?}, paper disabled {:?}",
+                    execd.session(),
+                    paper.iter().map(|status| &status.account_id).collect::<Vec<_>>(),
+                    disabled
+                        .iter()
+                        .map(|status| (&status.account_id, status.reason_code))
+                        .collect::<Vec<_>>(),
+                ));
+            }
+            host.note_broker_write(statuses.iter().any(|status| status.order_capability));
             eprintln!(
                 "{}",
                 serde_json::json!({
@@ -1305,6 +1318,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     // Each paper venue's own readiness, on change: never part of
                     // the Shadow venues' conditions below.
                     let statuses = execd.paper_status(now);
+                    host.note_broker_write(statuses.iter().any(|status| status.order_capability));
                     let changed = match paper_log.step(&statuses, now) {
                         Ok(lines) => {
                             lines.iter().for_each(|line| eprintln!("{line}"));

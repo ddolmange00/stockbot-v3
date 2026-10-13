@@ -310,10 +310,77 @@ fn randomized_startup_order_never_fabricates_runtime_or_execd_readiness() {
             let b = execd.tick(now(time), evidence(&ex, time), false).unwrap();
             assert_eq!(a.lifecycle_state == S::Ready, rt.len() == 2 && handshake);
             assert_eq!(b.lifecycle_state == S::Ready, ex.len() == 4);
-            assert!(a.new_risk_blocked && b.new_risk_blocked);
+            // SB-48 D-6: new risk is open exactly while READY (unfenced, the
+            // clock synchronized); no paper venue takes orders here.
+            assert_eq!(a.new_risk_blocked, a.lifecycle_state != S::Ready);
+            assert_eq!(b.new_risk_blocked, b.lifecycle_state != S::Ready);
             assert!(!a.broker_write_capable && !b.broker_write_capable);
         }
     }
+}
+
+/// SB-48 D-6: the Shadow venue states `EXECUTION_MODE_LOADED` only once it
+/// opened with its modes — before that execd cannot become `READY` on the
+/// venue's evidence.
+#[test]
+fn execd_reaches_ready_once_its_mode_is_loaded() {
+    let mut venue = stock_host::shadow_config::VenueReadiness::new();
+    let mode = |venue: &stock_host::shadow_config::VenueReadiness| {
+        venue
+            .statements(now(1))
+            .unwrap()
+            .into_iter()
+            .find(|statement| statement.condition() == C::ExecutionModeLoaded)
+            .map(|statement| statement.status())
+    };
+    assert_eq!(mode(&venue), Some(ConditionStatus::NotMet));
+    venue.mode_loaded("SHADOW_VENUE_OPENED test");
+    assert_eq!(mode(&venue), Some(ConditionStatus::Met));
+}
+
+/// SB-48 D-6: new risk is blocked unless the service is `READY`, unfenced
+/// and its clock synchronized; execd may write to a broker only while `READY`
+/// with a paper venue taking orders, and the runtime never.
+#[test]
+fn the_snapshot_flags_follow_the_state() {
+    let dir = Temp::new();
+    let mut runtime = dir.open(K::Runtime, 0);
+    let mut execd = dir.open(K::Execd, 0);
+    connect(&mut runtime, &mut execd, 1);
+    let all = [
+        C::CredentialHealth,
+        C::BrokerRead,
+        C::Reconcile,
+        C::ExecutionModeLoaded,
+    ];
+    let three = execd.tick(now(2), evidence(&all[..3], 2), false).unwrap();
+    assert_ne!(three.lifecycle_state, S::Ready, "the mode not loaded");
+    assert!(three.new_risk_blocked && !three.broker_write_capable);
+    execd.note_broker_write(true);
+    let ready = execd.tick(now(3), evidence(&all, 3), false).unwrap();
+    assert_eq!(ready.lifecycle_state, S::Ready);
+    assert!(!ready.new_risk_blocked);
+    assert!(ready.broker_write_capable);
+    execd.note_broker_write(false);
+    assert!(
+        !execd.snapshot().broker_write_capable,
+        "no paper venue takes orders"
+    );
+    // A condition lost after READY: DEGRADED, new risk blocked again.
+    execd.note_broker_write(true);
+    let lost = execd.tick(now(4), evidence(&all[..3], 4), false).unwrap();
+    assert_eq!(lost.lifecycle_state, S::Degraded);
+    assert!(lost.new_risk_blocked && !lost.broker_write_capable);
+    // The runtime never writes to a broker.
+    let rt = runtime
+        .tick(
+            now(5),
+            evidence(&[C::CalendarLoaded, C::CommonTruthHealth], 5),
+            false,
+        )
+        .unwrap();
+    assert_eq!(rt.lifecycle_state, S::Ready);
+    assert!(!rt.new_risk_blocked && !rt.broker_write_capable);
 }
 
 #[test]

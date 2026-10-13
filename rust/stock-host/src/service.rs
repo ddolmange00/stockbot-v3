@@ -311,7 +311,12 @@ pub struct Snapshot {
     pub readiness: Vec<ConditionStatement>,
     pub fenced: bool,
     pub fault: Option<&'static str>,
+    /// SB-48 D-6: the service may write to a broker now — execd `READY`,
+    /// not fenced, and a paper venue whose broker takes orders
+    /// ([`HostService::note_broker_write`]). Never for the runtime.
     pub broker_write_capable: bool,
+    /// SB-48 D-6: new risk is refused now — fenced, not `READY`, or the clock
+    /// unhealthy ([`ClockHealth::blocks_new_risk`]).
     pub new_risk_blocked: bool,
     /// OPS-17 clock health at the last accepted sample. Recorded beside every
     /// wall-clock instant this host publishes, never inferred from one.
@@ -404,6 +409,9 @@ pub struct HostService {
     /// ([`HostService::note_state_recovered`]). A fact of this process's life:
     /// a restart is a new process that has recovered nothing yet.
     state_recovered: bool,
+    /// SB-48 D-6: execd's paper venues as last stated — one of them takes
+    /// orders ([`HostService::note_broker_write`]).
+    broker_write_open: bool,
 }
 
 impl HostService {
@@ -607,6 +615,7 @@ impl HostService {
             host_observation: None,
             storage_checked: false,
             state_recovered: false,
+            broker_write_open: false,
             broker_cash: std::collections::BTreeMap::new(),
         };
         host.refresh_counts()?;
@@ -1010,7 +1019,15 @@ impl HostService {
         }
     }
 
+    /// SB-48 D-6: whether one of execd's paper venues takes orders now
+    /// (`PaperVenueStatus::order_capability`), as the venue last stated it —
+    /// [`Snapshot::broker_write_capable`] reads it beside `READY`.
+    pub fn note_broker_write(&mut self, capable: bool) {
+        self.broker_write_open = capable;
+    }
+
     pub fn snapshot(&self) -> Snapshot {
+        let ready = self.fsm.state() == ServiceState::Ready;
         Snapshot {
             service: self.fsm.kind(),
             lifecycle_state: self.fsm.state(),
@@ -1021,8 +1038,11 @@ impl HostService {
                 .collect(),
             fenced: self.fenced,
             fault: self.fault,
-            broker_write_capable: false,
-            new_risk_blocked: true,
+            broker_write_capable: ready
+                && !self.fenced
+                && self.fsm.kind() == ServiceKind::Execd
+                && self.broker_write_open,
+            new_risk_blocked: self.fenced || !ready || self.clock.blocks_new_risk(),
             clock: self.clock.clone(),
             execution_connected: !self.fenced && self.durable.connected(),
             broker_truth_healthy: !self.fenced

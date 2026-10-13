@@ -2653,9 +2653,17 @@ pub(super) fn runner_facts(health: &HealthDocs, now_ns: i64) -> RunnerFacts {
         .and_then(|s| s.get("lifecycle_state"))
         .and_then(Value::as_str)
         .map(str::to_string);
-    out.broker_write_capable = snapshot
-        .and_then(|s| s.get("broker_write_capable"))
-        .and_then(Value::as_bool);
+    // SB-48 D-6: the service that writes to a broker is execd — its own flag
+    // (`READY`, not fenced, a paper venue taking orders); the runtime's is
+    // always false. No execd document = not known.
+    out.broker_write_capable = match health.child("stock-execd") {
+        Some(Doc::Loaded(execd, _)) => execd
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.get("broker_write_capable"))
+            .and_then(Value::as_bool),
+        _ => None,
+    };
     let phase = supervisor.phase.code();
     let mut reasons = Vec::new();
     if matches!(phase, "FAILED" | "STOPPED") {
