@@ -17,6 +17,7 @@
 //! `bundle_id` is the sha256 of the bundle's content (inputs, evidence, tables, context — not
 //! `as_of`), so the same data builds the same id and the worker reuses its report.
 
+pub mod chart;
 pub mod format;
 pub mod sections;
 pub mod sources;

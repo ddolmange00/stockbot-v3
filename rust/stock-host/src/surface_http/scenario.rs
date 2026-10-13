@@ -212,7 +212,7 @@ static ACTIVE: Mutex<Option<Verified>> = Mutex::new(None);
 
 /// The runtime's active set, read through a read-only connection and verified
 /// as `store::load_active` verifies it. `Err` = why there is none to read.
-pub(super) fn active_set(
+pub(crate) fn active_set(
     config: &RuntimeConfig,
     now_ns: i64,
 ) -> Result<(Arc<ActiveSet>, String), String> {
@@ -265,7 +265,7 @@ pub(super) fn active_set(
 
 /// One scenario package of the active set: strategy id, its verified IR, its
 /// discovery rule and runtime state.
-pub(super) type ScenarioPackage<'a> = (
+pub(crate) type ScenarioPackage<'a> = (
     &'a str,
     &'a NormalizedStrategyIr,
     DiscoveryRule,
@@ -276,7 +276,7 @@ pub(super) type ScenarioPackage<'a> = (
 /// whose scenario pin has a producer — the packages the runner discovers and
 /// builds scenarios for (`discovery.rs`, "Packages"). A retired member is not
 /// one: it takes no new work.
-pub(super) fn scenario_packages(set: &ActiveSet) -> Vec<ScenarioPackage<'_>> {
+pub(crate) fn scenario_packages(set: &ActiveSet) -> Vec<ScenarioPackage<'_>> {
     set.members
         .iter()
         .filter(|(_, member)| member.runtime_state != RuntimeState::Retired)
