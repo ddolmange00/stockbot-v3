@@ -191,10 +191,15 @@ impl NxtLane {
         page: Vec<MinuteRow>,
         received_ns: i64,
     ) -> Vec<BarRow> {
-        for row in page {
-            self.rows.insert(row.start_ns, row);
-        }
         let complete_before = received_ns - MINUTE_SETTLE_NS - MINUTE_NS;
+        // Only complete minutes are held (the KRX tape's `complete`): a forming minute's values
+        // are partial, and held they would be written as its bar once its end passed without a
+        // later answer for it.
+        for row in page {
+            if row.start_ns <= complete_before {
+                self.rows.insert(row.start_ns, row);
+            }
+        }
         // The oldest written minute still revisable (never past the complete ones: a range whose
         // start passes its end would panic).
         let floor = self
