@@ -5,6 +5,12 @@
         --lake-root data/lake/canonical --state-dir data/state --from 2026-08-20 --to 2026-10-12 \\
         [--source lake_m1|creon_kr_5m] [--creon-db C:/Users/ddolm/orca/data/bars/kr.sqlite3] \\
         [--only 005930,000660] [--compare] [--dry-run] [gc 인자]
+    … --market KR --lake-root data/lake/canonical --state-dir data/state --last-sessions 3   (일일 증분)
+
+일일 증분(``--last-sessions N``, 46 2026-10-13): ``--from``/``--to`` 대신 lake M1 에 커밋된 최근 N 세션. 분봉 적재
+래퍼(``bin/minute-kr-daily.cmd``·``bin/minute-us.cmd``)가 적재 뒤 순서대로 부른다 — 같은 값은 재관측(쓰지 않음), 분봉이
+정정됐으면 다음 revision. 앵커 VWAP 의 세션 합(Σ 2×칸 하한×거래량, Σ 거래량)은 따로 저장하지 않는다: 러너가 이 행에서
+바로 만든다(`stock_lake::volume_profiles::BookSession::sum`).
 
 왜: 레벨 엔진의 매물대 창(마지막 주요 스윙 이후·셋업 베이스·60세션)은 세션 매물대의 합이다. 원봉을 매번 다시 읽지 않고
 세션마다 한 번 쌓아 둔다(46 승인 2026-10-13: 모양 (C) = 종목·세션 한 행, `volumes` = List<Int64>, 월 파티션).
@@ -89,8 +95,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--market", choices=("KR", "US"), required=True)
     p.add_argument("--lake-root", required=True)
     p.add_argument("--state-dir", required=True)
-    p.add_argument("--from", dest="start", required=True)
-    p.add_argument("--to", dest="end", required=True)
+    p.add_argument("--from", dest="start", default=None)
+    p.add_argument("--to", dest="end", default=None)
+    p.add_argument("--last-sessions", type=int, default=None,
+                   help="the latest N lake M1 sessions instead of --from/--to (lake_m1 only)")  # fmt: skip
     p.add_argument("--source", choices=SOURCES, default="lake_m1")
     p.add_argument("--creon-db", default=None)
     p.add_argument("--only", default=None, help="comma-separated tickers")
@@ -325,6 +333,18 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
     only = {s.strip() for s in args.only.split(",") if s.strip()} if args.only else None
     if (args.source == "creon_kr_5m" or args.compare) and (market != "KR" or not args.creon_db):
         log("creon_kr_5m 과 --compare 는 KR 과 --creon-db 가 필요하다")
+        return EXIT_USAGE
+    if args.last_sessions is not None:
+        if args.start or args.end or args.source != "lake_m1" or args.last_sessions < 1:
+            log("--last-sessions N(≥1) 은 lake_m1 에서 --from/--to 없이 쓴다")
+            return EXIT_USAGE
+        held = lake_m1_days(lake_root, market, "0000-00-00", "9999-99-99")
+        if not held:
+            log(f"lake M1 {market} 에 커밋된 세션이 없다")
+            return EXIT_USAGE
+        args.start, args.end = held[-args.last_sessions :][0], held[-1]
+    elif not (args.start and args.end):
+        log("--from 과 --to, 또는 --last-sessions 가 필요하다")
         return EXIT_USAGE
     report: dict[str, Any] = {"market": market, "source": args.source, "from": args.start, "to": args.end,
                               "dry_run": bool(args.dry_run), "compare": bool(args.compare)}  # fmt: skip

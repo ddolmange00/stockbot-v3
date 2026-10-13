@@ -11,5 +11,10 @@ echo ==== %DATE% %TIME% us minute sessions=%1 top=%2 >> %LOG%
 call C:\stock\bin\py-module.cmd scripts.ops.backfill_minute_bars --market US --lake-root data\lake\canonical --state-dir data\state --sessions %1 --top-turnover %2 --universe-file data\state\us_universe --chunk-symbols 500 >> %LOG% 2>&1
 set RC=%ERRORLEVEL%
 echo ==== %DATE% %TIME% us minute exit=%RC% >> %LOG%
-rem The job's own code (was exit /b 0, which hid every failure from the task result).
-exit /b %RC%
+rem Then the session profiles of the latest sessions (volume_profiles.v1, af 2026-10-13, lead 46).
+call C:\stock\bin\py-module.cmd scripts.ops.build_session_profiles --market US --lake-root data\lake\canonical --state-dir data\state --last-sessions 3 >> %LOG% 2>&1
+set VP=%ERRORLEVEL%
+echo ==== %DATE% %TIME% us session profiles exit=%VP% >> %LOG%
+rem The job's own code (was exit /b 0, which hid every failure from the task result); the minutes' first.
+if not %RC%==0 exit /b %RC%
+exit /b %VP%

@@ -223,3 +223,31 @@ def test_compare_measures_the_overlap_against_the_archive(tmp_path: Path, auctio
     fail = result["first_fails"][0]
     assert (fail["cause"], fail["total_diff"]) == ("CLOSING_AUCTION_MISSING", round(30 / 130, 5))
     assert code == job.EXIT_COMPARE
+
+
+@needs_new_wheel
+def test_last_sessions_reads_the_latest_committed_minutes_and_refuses_a_mixed_range(
+    tmp_path: Path,
+) -> None:
+    lake = tmp_path / "lake"
+    for day in ("2026-09-14", "2026-09-15"):
+        stockcore.lake_commit_bars(str(lake), "KR", "M1", day, _minutes(day), writer_id="t",
+                                   source_revisions=["id-scheme:raw", "t"], expected_prev=0)  # fmt: skip
+    base = [
+        "--market",
+        "KR",
+        "--lake-root",
+        str(lake),
+        "--state-dir",
+        str(tmp_path / "s"),
+        "--dry-run",
+    ]
+    assert job.main([*base, "--last-sessions", "1"]) == job.EXIT_OK
+    report = json.loads(
+        next((tmp_path / "s" / "logs" / "session_profiles").glob("*.json")).read_text(
+            encoding="utf-8"
+        )
+    )
+    assert (report["from"], report["to"], report["sessions"]) == ("2026-09-15", "2026-09-15", 1)
+    assert job.main([*base, "--last-sessions", "1", "--from", "2026-09-14"]) == job.EXIT_USAGE
+    assert job.main(base) == job.EXIT_USAGE
