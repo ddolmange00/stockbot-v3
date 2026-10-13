@@ -25,8 +25,8 @@ use stock_strategy::accumulate::thesis::{Disclosure, block_category};
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
 use stock_strategy::disclosure::{
     EXIT_CATEGORIES, EntryGate, ExitTrigger, FREEZE_CATEGORIES, FreezeTrigger, PolledFiling,
-    classify, entry_gate, entry_gate_polled, exit_trigger, exit_trigger_polled, freeze_trigger,
-    freeze_trigger_polled,
+    SEC_8K_ITEMS, classify, classify_8k, entry_gate, entry_gate_polled, exit_trigger,
+    exit_trigger_polled, freeze_trigger, freeze_trigger_polled,
 };
 
 const FIXTURE: &str = include_str!("fixtures/disclosure_parity.json");
@@ -606,5 +606,72 @@ fn a_polled_exit_fires_without_the_date_feed() {
             kst(13, 0)
         ),
         ExitTrigger::Unknown(_)
+    ));
+}
+
+/// Owner D5 (2026-10-14): an SEC 8-K's items read as the KR category of the same event — the
+/// table's severities are the categories' — and the KR rules follow: 4.02 / 1.03 block and
+/// exit, 3.01 blocks new risk only (unjudged without its text), 3.02 / 3.03 freeze, 1.01 is the
+/// catalyst's positive; several items name the most negative; an 8-K without them, and every
+/// other form, is neutral.
+#[test]
+fn an_8k_reads_as_the_kr_category_of_its_event() {
+    let cases = [
+        ("8-K:4.02,9.01", "audit_rejection", true, true, false),
+        ("8-K/A:1.03", "bankruptcy", true, true, false),
+        // 3.01: a delisting notice or a voluntary transfer — blocks new risk, never exits.
+        ("8-K:3.01", "listing_notice_unjudged", true, false, false),
+        // 3.03 (a reverse split): freezes like 감자, never exits.
+        ("8-K:3.03", "capital_reduction", false, false, true),
+        ("8-K:3.02,9.01", "rights_issue", false, false, true),
+        ("8-K:3.03,5.03", "capital_reduction", false, false, true),
+        ("8-K:1.01,9.01", "major_contract", false, false, false),
+        ("8-K:2.02,9.01", "neutral", false, false, false),
+        ("8-K:", "neutral", false, false, false),
+    ];
+    for (title, category, blocks, exits, freezes) in cases {
+        let c = classify(title);
+        assert_eq!(c.category, category, "{title}");
+        assert_eq!(c.blocks_entry(), blocks, "{title}");
+        assert_eq!(c.exits(), exits, "{title}");
+        assert_eq!(c.freezes(), freezes, "{title}");
+    }
+    assert!(
+        classify("8-K:1.01").severity > 0,
+        "1.01 is the catalyst's positive"
+    );
+    // The most negative of several items.
+    assert_eq!(classify("8-K:1.01,3.02,4.02").category, "audit_rejection");
+    // Not an 8-K: the KR table (nothing matches a form name).
+    assert_eq!(classify_8k("10-Q:"), None);
+    assert_eq!(classify("10-Q:").category, "neutral");
+    // Every mapped item names a category of the one table.
+    for (item, category, _) in SEC_8K_ITEMS {
+        assert!(
+            classify(&format!("8-K:{item}")).category == category,
+            "{item} {category}"
+        );
+    }
+    // A polled 1.03 the same session blocks new risk and exits a lot entered before it.
+    let bankruptcy = polled("8-K:1.03,9.01", "0001067983-26-000900", kst(10, 0));
+    assert!(matches!(
+        entry_gate_polled(
+            &Input::Missing("no list".to_owned()),
+            std::slice::from_ref(&bankruptcy),
+            monday(),
+            kst(10, 1)
+        ),
+        EntryGate::Blocked(_)
+    ));
+    assert!(matches!(
+        exit_trigger_polled(
+            &Input::Missing("no list".to_owned()),
+            std::slice::from_ref(&bankruptcy),
+            monday(),
+            Some(day("2026-10-02")),
+            None,
+            kst(10, 1)
+        ),
+        ExitTrigger::Exit(_)
     ));
 }

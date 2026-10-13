@@ -1129,8 +1129,13 @@ impl Harness {
             ext_generation: Some(1),
             ext_cause: cause,
         };
+        // The observation's own session's window (KRX's and NXT's after-markets overlap from
+        // 16:00), as the runner hands it (D7).
         let window = if window {
-            extended_hours::window_at(&self.calendar, at)
+            stock_execution::OrderSession::ALL
+                .into_iter()
+                .find(|session| !session.is_regular() && session.code() == kind)
+                .and_then(|session| extended_hours::window(&self.calendar, session, date))
         } else {
             None
         };
@@ -2272,10 +2277,11 @@ fn an_after_hours_breach_sells_in_the_after_market() {
 /// `EXT_SESSION_ORDER_UNSUPPORTED` and arms the protection deadline (the next
 /// window or the regular open answers it). An NXT session whose minutes are
 /// not collected printed nothing: it decides and records nothing (every
-/// held lot, every morning before 09:00); a breach printed in one is held
-/// `NXT_NOT_SUPPORTED` and decides nothing else.
+/// held lot, every morning before 09:00). NXT's after-market is a session of
+/// its own (정민님 2026-10-14 D7): a breach printed there, its window open,
+/// sells there — `NXT_AFTER`, not the KRX after-market open beside it.
 #[test]
-fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_waits() {
+fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_sells_in_its_own_session() {
     let (mut h, lot) = parity();
     let at = h.at(0, "16:30:00");
     let unprinted = h.extended_as(NXT_AFTER, Some(NXT_NOT_COLLECTED), at, 0, true);
@@ -2284,19 +2290,8 @@ fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_waits() {
         "nothing printed, nothing recorded: {:?}",
         unprinted.outputs
     );
-    let nxt = h.extended_as(NXT_AFTER, None, at + NS, 1_390, true);
-    assert!(plans(&nxt).is_empty());
-    assert_eq!(
-        held(&nxt),
-        vec![(
-            lot.position_id.clone(),
-            Cause::AfterHoursBreach,
-            HoldReason::NxtNotSupported
-        )]
-    );
-    assert_eq!(h.state(&lot).protection_due_ns(), None);
 
-    let closed = h.extended(at + 60 * NS, 1_390, false);
+    let closed = h.extended(at + NS, 1_390, false);
     assert!(plans(&closed).is_empty());
     assert_eq!(
         held(&closed),
@@ -2310,6 +2305,12 @@ fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_waits() {
         h.state(&lot).protection_due_ns().is_some(),
         "the breach armed it"
     );
+
+    let nxt = h.extended_as(NXT_AFTER, None, at + 60 * NS, 1_390, true);
+    let (cause, plan) = only_plan(&nxt);
+    assert_eq!(cause, Cause::AfterHoursBreach);
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
+    assert_eq!(plan.session, stock_execution::OrderSession::NxtAfter);
 }
 
 /// ⑦ on a KIS paper account (lead 6e 2026-10-14): KIS 모의투자 takes no

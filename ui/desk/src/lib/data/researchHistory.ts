@@ -25,6 +25,30 @@ function ns(v: unknown, p: string): string {
   if (!/^(0|[1-9][0-9]{0,18})$/.test(value) || BigInt(value) > 9223372036854775807n) fail(p, '비음수 i64 ns 원 문자열', v);
   return value;
 }
+const REASON_KEY = /(^|_)blank_reason$/;
+
+/**
+ * The served advice is the preserved original (`public_document`) with the surface's SB-52 blank
+ * reasons beside its nulls (ec 20/n): every key of the original is there with the same value at
+ * every depth, and the only keys the served object adds are reason keys the original does not have.
+ * Anything else — a changed, missing or extra non-reason value — is not the original.
+ */
+function sameOriginal(original: unknown, served: unknown): boolean {
+  if (Array.isArray(original)) {
+    return Array.isArray(served) && served.length === original.length && original.every((v, i) => sameOriginal(v, served[i]));
+  }
+  if (original !== null && typeof original === 'object') {
+    if (served === null || typeof served !== 'object' || Array.isArray(served)) return false;
+    const o = original as Record<string, unknown>;
+    const s = served as Record<string, unknown>;
+    for (const key of Object.keys(o)) {
+      if (!Object.hasOwn(s, key) || !sameOriginal(o[key], s[key])) return false;
+    }
+    return Object.keys(s).every((key) => Object.hasOwn(o, key) || REASON_KEY.test(key));
+  }
+  return Object.is(original, served);
+}
+
 function count(v: unknown, p: string): number {
   const value = num(v, p);
   if (!Number.isSafeInteger(value) || value < 0) fail(p, '비음수 안전 정수', v);
@@ -78,7 +102,7 @@ export function parseResearchHistory(raw: unknown): ResearchHistoryEnvelope {
       const publicDocument = str(has(item, 'public_document', p), `${p}.public_document`);
       let decoded: unknown;
       try { decoded = JSON.parse(publicDocument); } catch { fail(p, '원 설명 공개 필드 JSON', publicDocument); }
-      if (JSON.stringify(decoded) !== JSON.stringify(advice)) fail(p, '공개 설명 객체와 전송 원 문자열 일치', publicDocument);
+      if (!sameOriginal(decoded, advice)) fail(p, '공개 설명 객체와 전송 원 문자열 일치(원문 칸 그대로 + SB-52 빈 사유만 추가)', publicDocument);
       selected = { record: meta, advice, macro, publicDocument };
     }
     if ((requestedRevision === null) !== (selected === null)) fail(path, '요청 SHA와 선택 원문 일치', value);

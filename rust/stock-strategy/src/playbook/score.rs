@@ -4,9 +4,9 @@
 //! §0-1 removed every multiplicative size reduction and every AND-stacked
 //! entry filter. The indicators those filters read are not dropped: each
 //! playbook gathers them into **one weighted score**, the score gives **one
-//! grade**, and the grade gives **one risk tier**. Nothing here gates an
-//! entry — a triggered entry is taken at whatever grade it has, and the lowest
-//! tier is half the base, never zero.
+//! grade**, and the grade gives **one risk tier**. The one gate the score is: a card under
+//! [`ENTRY_THRESHOLD_PPM`] (grade D) does not enter (STR-32 §0-3 5) — the lowest tier is
+//! recorded for it, never traded.
 //!
 //! # Arithmetic (all integer, millionths)
 //!
@@ -96,7 +96,8 @@ pub const COVERAGE_CAP_PPM: u32 = 500_000;
 /// The entry threshold (STR-32 §0-3 5, 정민님 2026-10-13 05:3x "일정 수치 이상이면
 /// 진입" = 0.35, the grade-D boundary): a card under it does not enter — the
 /// planner records the score instead (`score_below_threshold`). The one
-/// filter the score is; a card with coverage under 0.5 is B and enters.
+/// filter the score is. Coverage under 0.5 is recorded only (rule .8): the grade is the
+/// score's.
 pub const ENTRY_THRESHOLD_PPM: u32 = GRADE_C_MIN_PPM;
 
 /// Risk tier per grade in ppm of the base [U].
@@ -1424,10 +1425,9 @@ pub struct ScoreCard {
     pub coverage_ppm: u32,
     /// `coverage_ppm / 10⁶`, the readable view.
     pub coverage: f64,
-    /// The grade: the score's, or B when coverage is under 0.5.
+    /// The grade: the score's (rule .8); D when no row is known.
     pub grade: Grade,
-    /// Coverage was under 0.5: the grade is B, the base risk, whatever the
-    /// score said.
+    /// Coverage was under 0.5 — recorded only (rule .8), never the grade.
     pub coverage_low: bool,
     /// [`Grade::tier_ppm`] of `grade`.
     pub risk_tier_ppm: u32,
@@ -1437,8 +1437,8 @@ pub struct ScoreCard {
 }
 
 impl ScoreCard {
-    /// Whether the card enters: its grade is above D ([`ENTRY_THRESHOLD_PPM`]);
-    /// a coverage-low card is B and enters. Grade D's tier is recorded only.
+    /// Whether the card enters: its grade is above D ([`ENTRY_THRESHOLD_PPM`]), whatever its
+    /// coverage (rule .8). Grade D's tier is recorded only.
     pub fn enters(&self) -> bool {
         self.grade != Grade::D
     }

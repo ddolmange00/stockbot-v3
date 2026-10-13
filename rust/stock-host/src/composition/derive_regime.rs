@@ -20,6 +20,23 @@
 //! `regime_benchmark` names the benchmark. The fact takes the worst quality
 //! of the lane read.
 //!
+//! # Boards
+//!
+//! A market whose deployment names board benchmarks (SB-56,
+//! `runner.derivations.board_benchmarks` — KR: KOSPI → the KOSPI index,
+//! KOSDAQ → the KOSDAQ index) reads each name's regime on its own board's
+//! index, as its relative strength (`runner.rs` `rs_index`): the board is the
+//! KIS sector master's as of the view ([`MarketRegime::set_board`], the runner
+//! resolves it per view, so a transfer of listing moves the name's regime).
+//! Code `regime_board` names the board. A board index other than the market
+//! benchmark is read on the volatility rule without absolute cuts
+//! (`Board::Kosdaq` — the cuts are the KOSPI index's). A name whose board is
+//! not stated, a board no benchmark is named for, or a board index without a
+//! completed bar yet is a `MISSING` regime whose `regime_cause` says which —
+//! never the market benchmark's in its place. A market without board
+//! benchmarks (the US) reads every name on the market benchmark. The breadth
+//! stays the market's: its universe is every daily name of the market.
+//!
 //! # `BREADTH.INTERNALS` — the market's participation
 //!
 //! `stock_data::breadth::BreadthInternalsAccumulator` — MA 20/50/200,
@@ -43,7 +60,9 @@
 //! # When
 //!
 //! A new latest benchmark bar (a day, or its correction) re-reads both and
-//! publishes them to every instrument of the market seen so far. The
+//! publishes them to every instrument of the market seen so far; a board
+//! index's re-reads its regime and publishes it to the names last seen on
+//! that board. The
 //! universe's bars of the judged session can come after the benchmark's, so
 //! the breadth is read again whenever the coverage of the judged session first
 //! crosses a step of [`COVERAGE_STEPS`], and published again to every
@@ -99,6 +118,10 @@ pub const US_JUMP_LOG_LIMIT: f64 = 0.4;
 
 /// `REGIME.COMPOSITE`: the benchmark instrument.
 pub const REGIME_BENCHMARK: &str = "regime_benchmark";
+/// `REGIME.COMPOSITE`: the listing board the regime is read on (module doc, "Boards").
+pub const REGIME_BOARD: &str = "regime_board";
+/// `REGIME.COMPOSITE`: why there is no reading (a `MISSING` fact; module doc, "Boards").
+pub const REGIME_CAUSE: &str = "regime_cause";
 /// `REGIME.COMPOSITE`: the long trend label, or why none.
 pub const REGIME_TREND: &str = "regime_trend";
 /// `REGIME.COMPOSITE`: the posture label, or why none.
@@ -147,14 +170,34 @@ struct MarketReading {
     covered: usize,
     /// The first step of [`COVERAGE_STEPS`] not crossed yet.
     next_step: usize,
-    /// Bumped at every re-read: what a consumer last received.
-    version: u64,
+}
+
+/// A board index's regime (module doc, "Boards").
+#[derive(Clone, Debug)]
+struct BoardReading {
+    /// Latest event clock and dependency version of the index lane.
+    key: (i64, u64),
+    regime: Payload,
+}
+
+/// Where a name's regime is read (module doc, "Boards").
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Source {
+    /// The market benchmark's, with the board that names it when the market reads boards.
+    Market(Option<String>),
+    /// A board index's other than the market benchmark: `(board, index)`.
+    Board(String, String),
+    /// None: why.
+    Unread(String),
 }
 
 #[derive(Clone, Debug)]
 struct Consumer {
     market: MarketId,
+    /// [`MarketRegime`]'s `versions` when it last received the readings.
     version: u64,
+    /// Where its regime was last read.
+    source: Option<Source>,
     published: BTreeMap<&'static str, NormalizedFact>,
 }
 
@@ -163,11 +206,17 @@ struct Consumer {
 pub struct MarketRegime {
     /// Market code → benchmark instrument id.
     benchmarks: BTreeMap<&'static str, String>,
+    /// `(market code, board)` → the board's index (module doc, "Boards").
+    boards: BTreeMap<(&'static str, String), String>,
+    /// Instrument → its listing board as of its latest view; `None` = not stated.
+    board_of: BTreeMap<String, Option<String>>,
     /// Market code → the universe the breadth reads.
     universe: BTreeMap<&'static str, BTreeSet<String>>,
     /// Instrument → its latest knowable daily session.
     latest: BTreeMap<String, NaiveDate>,
     readings: BTreeMap<&'static str, MarketReading>,
+    /// Board index → its regime, for the indexes other than the market benchmark.
+    board_readings: BTreeMap<String, BoardReading>,
     consumers: BTreeMap<String, Consumer>,
     versions: u64,
 }
@@ -178,12 +227,21 @@ pub struct MarketRegime {
 pub(super) struct RegimeStep {
     latest: Option<(String, NaiveDate)>,
     reading: Option<(&'static str, MarketReading)>,
+    boards: Vec<(String, BoardReading)>,
     versions: Option<u64>,
     consumers: Vec<RegimeConsumer>,
 }
 
 /// One entry of [`RegimeStep`]'s `consumers`.
-type RegimeConsumer = (String, MarketId, u64, Vec<(&'static str, NormalizedFact)>);
+#[derive(Debug)]
+struct RegimeConsumer {
+    instrument: String,
+    market: MarketId,
+    /// `0` = no reading received.
+    version: u64,
+    source: Option<Source>,
+    news: Vec<(&'static str, NormalizedFact)>,
+}
 
 /// The routes of `market`'s two capabilities, when bound.
 pub(super) type RegimeRoutes<'r> = (
@@ -228,6 +286,55 @@ impl MarketRegime {
         }
     }
 
+    /// Names each board's index, `(market, board, instrument)` (module doc, "Boards"; SB-56).
+    pub fn set_boards(&mut self, boards: &[(MarketId, String, String)]) {
+        self.boards = boards
+            .iter()
+            .map(|(market, board, id)| ((market.code(), board.clone()), id.clone()))
+            .collect();
+    }
+
+    /// The listing board of `instrument` as of the view about to be derived (module doc,
+    /// "Boards"); `None` = the reference states none.
+    pub fn set_board(&mut self, instrument: &str, board: Option<String>) {
+        if self.board_of.get(instrument) != Some(&board) {
+            self.board_of.insert(instrument.to_owned(), board);
+        }
+    }
+
+    /// Whether `instrument` is context in `code`: the market benchmark or a board index.
+    fn is_context(&self, code: &str, instrument: &str) -> bool {
+        self.benchmarks.get(code).is_some_and(|id| id == instrument)
+            || self
+                .boards
+                .iter()
+                .any(|((market, _), id)| *market == code && id == instrument)
+    }
+
+    /// Where `instrument`'s regime is read in `market` (module doc, "Boards").
+    fn source_of(&self, market: MarketId, instrument: &str) -> Source {
+        let code = market.code();
+        if !self.boards.keys().any(|(held, _)| *held == code) {
+            return Source::Market(None);
+        }
+        let Some(Some(board)) = self.board_of.get(instrument) else {
+            return Source::Unread(format!(
+                "BOARD_UNKNOWN: {instrument} 의 상장 보드가 판단 시점 KIS 업종 마스터에 없음 — \
+                 보드 지수 국면을 고를 수 없음"
+            ));
+        };
+        match self.boards.get(&(code, board.clone())) {
+            Some(id) if self.benchmarks.get(code) == Some(id) => {
+                Source::Market(Some(board.clone()))
+            }
+            Some(id) => Source::Board(board.clone(), id.clone()),
+            None => Source::Unread(format!(
+                "BOARD_UNBENCHMARKED: {instrument} 의 보드 {board} 에 지정된 지수 없음 \
+                 (runner.derivations.board_benchmarks)"
+            )),
+        }
+    }
+
     /// The facts one view derives (module doc), and the step that records
     /// them. Changes nothing.
     pub(super) fn on_view(
@@ -245,7 +352,7 @@ impl MarketRegime {
         let Some(benchmark) = self.benchmarks.get(code) else {
             return Ok((Vec::new(), step));
         };
-        let consumer = view.instrument != *benchmark;
+        let consumer = !self.is_context(code, &view.instrument);
         let universe = self.universe.get(code);
         let now = view.decision_at_ns;
 
@@ -259,23 +366,14 @@ impl MarketRegime {
         }
 
         let held = self.readings.get(code);
-        let key = bars
-            .latest_completed(benchmark, Timeframe::D1)
-            .filter(|latest| latest.provenance.ingested_at_ns <= now)
-            .map(|latest| {
-                (
-                    latest.provenance.occurred_at_ns,
-                    bars.generation(benchmark, Timeframe::D1),
-                )
-            });
+        let key = latest_key(bars, benchmark, now);
         let mut reading = held.cloned();
         let mut broadcast = false;
         if let Some(key) = key
             && held.is_none_or(|held| held.key != key)
         {
-            let version = self.versions + 1;
-            reading = Some(read(market, benchmark, universe, bars, now, key, version)?);
-            step.versions = Some(version);
+            reading = Some(read(market, benchmark, universe, bars, now, key)?);
+            step.versions = Some(self.versions + 1);
             broadcast = true;
         } else if let (Some(held), Some((_, session))) = (reading.as_mut(), &step.latest)
             && *session == held.session
@@ -297,7 +395,6 @@ impl MarketRegime {
                 });
             }
             if due && crossed(held.covered, total, COVERAGE_STEPS[held.next_step]) {
-                let version = self.versions + 1;
                 let lane = held_bars(bars, benchmark, Timeframe::D1)?;
                 let (breadth, covered) = breadth_payload(
                     market,
@@ -310,8 +407,7 @@ impl MarketRegime {
                 held.breadth = breadth;
                 held.covered = covered;
                 held.next_step = steps_crossed(covered, total);
-                held.version = version;
-                step.versions = Some(version);
+                step.versions = Some(self.versions + 1);
                 broadcast = true;
             }
         }
@@ -321,29 +417,78 @@ impl MarketRegime {
             step.reading = Some((code, changed.clone()));
         }
 
+        // The board indexes' regimes (module doc, "Boards"): each re-read on its new latest bar.
+        let mut versions = step.versions.unwrap_or(self.versions);
+        let mut boards_read: Vec<(String, BoardReading)> = Vec::new();
+        if routes.0.is_some() {
+            for ((held_market, board), id) in &self.boards {
+                if *held_market != code || id == benchmark {
+                    continue;
+                }
+                let Some(key) = latest_key(bars, id, now) else {
+                    continue;
+                };
+                if self
+                    .board_readings
+                    .get(id)
+                    .is_some_and(|held| held.key == key)
+                {
+                    continue;
+                }
+                versions += 1;
+                boards_read.push((id.clone(), read_board(market, board, id, bars, key)?));
+            }
+        }
+        if !boards_read.is_empty() {
+            step.versions = Some(versions);
+        }
+        let board_reading = |id: &str| {
+            boards_read
+                .iter()
+                .find(|(read, _)| read == id)
+                .map(|(_, reading)| reading)
+                .or_else(|| self.board_readings.get(id))
+        };
+
         let Some(reading) = reading else {
             if consumer {
-                step.consumers
-                    .push((view.instrument.clone(), market, 0, Vec::new()));
+                step.consumers.push(RegimeConsumer {
+                    instrument: view.instrument.clone(),
+                    market,
+                    version: 0,
+                    source: None,
+                    news: Vec::new(),
+                });
             }
+            step.boards = boards_read;
             return Ok((Vec::new(), step));
         };
         let mut targets: BTreeSet<&str> = BTreeSet::new();
-        if broadcast {
-            targets.extend(
-                self.consumers
-                    .iter()
-                    .filter(|(_, held)| held.market == market)
-                    .map(|(id, _)| id.as_str()),
-            );
+        // Only a re-read reaches the names other than the view's own.
+        if broadcast || !boards_read.is_empty() {
+            for (id, held) in &self.consumers {
+                if held.market != market {
+                    continue;
+                }
+                let reached = broadcast
+                    || match self.source_of(market, id) {
+                        Source::Board(_, index) => {
+                            boards_read.iter().any(|(read, _)| *read == index)
+                        }
+                        Source::Market(_) | Source::Unread(_) => false,
+                    };
+                if reached {
+                    targets.insert(id.as_str());
+                }
+            }
         }
-        if consumer
-            && self
-                .consumers
-                .get(&view.instrument)
-                .is_none_or(|held| held.version != reading.version)
-        {
-            targets.insert(view.instrument.as_str());
+        if consumer {
+            let source = self.source_of(market, &view.instrument);
+            if self.consumers.get(&view.instrument).is_none_or(|held| {
+                held.version != versions || held.source.as_ref() != Some(&source)
+            }) {
+                targets.insert(view.instrument.as_str());
+            }
         }
         let mut out = Vec::new();
         for instrument in targets {
@@ -352,9 +497,28 @@ impl MarketRegime {
                 .get(instrument)
                 .map(|held| held.published.clone())
                 .unwrap_or_default();
+            let source = self.source_of(market, instrument);
+            let mut regime = match &source {
+                Source::Market(_) => reading.regime.clone(),
+                Source::Board(_, index) => match board_reading(index.as_str()) {
+                    Some(read) => read.regime.clone(),
+                    None => unread(
+                        &reading.regime,
+                        Some(index.as_str()),
+                        format!(
+                            "BOARD_INDEX_UNREAD: 보드 지수 {index} 의 완료 일봉이 판단 시점까지 \
+                             없음"
+                        ),
+                    ),
+                },
+                Source::Unread(cause) => unread(&reading.regime, None, cause.clone()),
+            };
+            if let Source::Market(Some(board)) | Source::Board(board, _) = &source {
+                regime.codes.insert(REGIME_BOARD.to_string(), board.clone());
+            }
             let mut news = Vec::new();
             for (capability, route, payload) in [
-                (REGIME, routes.0, &reading.regime),
+                (REGIME, routes.0, &regime),
                 (BREADTH, routes.1, &reading.breadth),
             ] {
                 let Some((route, provider)) = route else {
@@ -383,9 +547,15 @@ impl MarketRegime {
                     news.push((capability, fact));
                 }
             }
-            step.consumers
-                .push((instrument.to_string(), market, reading.version, news));
+            step.consumers.push(RegimeConsumer {
+                instrument: instrument.to_string(),
+                market,
+                version: versions,
+                source: Some(source),
+                news,
+            });
         }
+        step.boards = boards_read;
         Ok((out, step))
     }
 
@@ -397,17 +567,29 @@ impl MarketRegime {
         if let Some((code, reading)) = step.reading {
             self.readings.insert(code, reading);
         }
+        for (index, reading) in step.boards {
+            self.board_readings.insert(index, reading);
+        }
         if let Some(versions) = step.versions {
             self.versions = versions;
         }
-        for (instrument, market, version, news) in step.consumers {
+        for RegimeConsumer {
+            instrument,
+            market,
+            version,
+            source,
+            news,
+        } in step.consumers
+        {
             let held = self.consumers.entry(instrument).or_insert(Consumer {
                 market,
                 version: 0,
+                source: None,
                 published: BTreeMap::new(),
             });
             if version != 0 {
                 held.version = version;
+                held.source = source;
             }
             for (capability, fact) in news {
                 held.published.insert(capability, fact);
@@ -426,7 +608,6 @@ fn read(
     bars: &BarStore,
     now: i64,
     key: (i64, u64),
-    version: u64,
 ) -> Result<MarketReading> {
     let lane = held_bars(bars, benchmark, Timeframe::D1)?;
     let last = lane
@@ -439,9 +620,14 @@ fn read(
     let digest = bars
         .input_digest(benchmark, Timeframe::D1, 0..lane.len())
         .ok_or_else(|| contract(format!("the {market} benchmark lane has no inputs")))?;
+    let board = match market {
+        MarketId::Kr => Board::Kospi,
+        MarketId::Us => Board::Kosdaq,
+    };
     let regime = regime_payload(
         market,
         benchmark,
+        board,
         lane,
         (key.0, inputs.available_at_ns),
         inputs.quality,
@@ -463,14 +649,78 @@ fn read(
         breadth,
         covered,
         next_step: steps_crossed(covered, total),
-        version,
     })
 }
 
-/// `REGIME.COMPOSITE` over the benchmark `lane` (module doc).
+/// The regime of the board index `index` at its `key` (module doc, "Boards"): the volatility on
+/// the rule without absolute cuts unless the board is KOSPI.
+fn read_board(
+    market: MarketId,
+    board: &str,
+    index: &str,
+    bars: &BarStore,
+    key: (i64, u64),
+) -> Result<BoardReading> {
+    let lane = held_bars(bars, index, Timeframe::D1)?;
+    let inputs = bars
+        .input_window(index, Timeframe::D1, 0..lane.len())
+        .ok_or_else(|| contract(format!("the {market} board index {index} has no inputs")))?;
+    let digest = bars
+        .input_digest(index, Timeframe::D1, 0..lane.len())
+        .ok_or_else(|| contract(format!("the {market} board index {index} has no inputs")))?;
+    let rule = if board == "KOSPI" {
+        Board::Kospi
+    } else {
+        Board::Kosdaq
+    };
+    Ok(BoardReading {
+        key,
+        regime: regime_payload(
+            market,
+            index,
+            rule,
+            lane,
+            (key.0, inputs.available_at_ns),
+            inputs.quality,
+            digest,
+        )?,
+    })
+}
+
+/// A `MISSING` regime saying `cause` (module doc, "Boards"), on the market reading's clocks.
+fn unread(market: &Payload, index: Option<&str>, cause: String) -> Payload {
+    let mut codes = BTreeMap::from([(REGIME_CAUSE.to_string(), cause)]);
+    if let Some(index) = index {
+        codes.insert(REGIME_BENCHMARK.to_string(), index.to_string());
+    }
+    Payload {
+        occurred_at_ns: market.occurred_at_ns,
+        available_at_ns: market.available_at_ns,
+        quality: Quality::Missing,
+        values: BTreeMap::new(),
+        codes,
+        read_set: super::identity::input_digest("REGIME", []),
+    }
+}
+
+/// Latest event clock and dependency version of `instrument`'s completed `D1` lane knowable at
+/// `now`.
+fn latest_key(bars: &BarStore, instrument: &str, now: i64) -> Option<(i64, u64)> {
+    bars.latest_completed(instrument, Timeframe::D1)
+        .filter(|latest| latest.provenance.ingested_at_ns <= now)
+        .map(|latest| {
+            (
+                latest.provenance.occurred_at_ns,
+                bars.generation(instrument, Timeframe::D1),
+            )
+        })
+}
+
+/// `REGIME.COMPOSITE` over the benchmark `lane` (module doc), the volatility on `board`'s rule.
 fn regime_payload(
     market: MarketId,
     benchmark: &str,
+    board: Board,
     lane: &[Bar],
     clocks: (i64, i64),
     quality: Quality,
@@ -486,10 +736,6 @@ fn regime_payload(
     };
     let trend = compute_trend_state(lane)?;
     let posture = compute_market_posture(lane, trend.map(|(state, _)| state))?;
-    let board = match market {
-        MarketId::Kr => Board::Kospi,
-        MarketId::Us => Board::Kosdaq,
-    };
     let volatility = compute_volatility_state(lane, board)?;
     if let Some((_, metrics)) = &trend {
         put("ma200_dist_pct", metrics.ma200_dist_pct)?;
@@ -547,9 +793,10 @@ fn regime_payload(
             None if n < MIN_VOL_BARS => short_of(MIN_VOL_BARS),
             None => format!(
                 "판정 불가: 일봉 {n} — rv20 백분위 이력 {MIN_HISTORY_PCTILE}개 미만{}",
-                match market {
-                    MarketId::Us => " · US 는 절대 기준 없음",
-                    MarketId::Kr => "",
+                match (market, board) {
+                    (MarketId::Us, _) => " · US 는 절대 기준 없음",
+                    (MarketId::Kr, Board::Kosdaq) => " · KOSPI 외 보드 지수는 절대 기준 없음",
+                    (MarketId::Kr, Board::Kospi) => "",
                 }
             ),
         },

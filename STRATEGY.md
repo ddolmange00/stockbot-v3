@@ -418,7 +418,7 @@ Discovery 3축 = `STRUCTURAL / QUALITY / ANOMALY`. Anomaly Radar(가격·거래�
 |---|---|
 | stop 불변식 | **올릴 수만 있다**(`raise_only`), `current_stop < initial_stop` 은 PositionError [코드]. 손실 회피 목적 SL 확대 금지 |
 | 무효화 | §4-1 X 확인 이탈 → EXIT_BY_AVG · H 장중 터치 → 보호 청산 · 사건 → ⑤ |
-| 조기청산 | ① 선제손절(X 집중관찰 구간 안에서만, §4-1) · ③ 종가확정 이탈(= X 확인) · ⑤ 악재공시 즉시 전량청산(DART 화이트리스트 block 5종 = 감사거절·횡령·상폐·부도·거래정지, warn = 감자·유증 → 불타기 동결, 폴 300초, assessment 없음 = 발동 안 함) · ⑥ 부분 손절(M-9) **기본 OFF**. ③.42 역신호는 현행 유지(측정 대상) |
+| 조기청산 | ① 선제손절(X 집중관찰 구간 안에서만, §4-1) · ③ 종가확정 이탈(= X 확인) · ⑤ 악재공시 즉시 전량청산(DART 화이트리스트 block 5종 = 감사거절·횡령·상폐·부도·거래정지, warn = 감자·유증 → 불타기 동결, 폴 300초, assessment 없음 = 발동 안 함; **US = SEC 8-K Item 같은 규칙**(정민님 D5 2026-10-14, 아래 표)) · ⑥ 부분 손절(M-9) **기본 OFF**. ③.42 역신호는 현행 유지(측정 대상) |
 | 물타기 | **계획 사다리(§5-2 leg 2/3) 외 금지**. 사후 판단 추가매수 0 [C Odean] |
 | attended 게이트 | 실자본 첫 ADD·첫 news 청산은 사람이 지켜보는 관측 후 무인 전환 |
 | 세션 창 | 관리 09:00~15:40 KST / US REGULAR. 장외 합성 청산 금지 |
@@ -469,7 +469,7 @@ TP1(+1R 분할 매도)·TP2(+3R 잔량 분할 매도) · time-stop(5봉 정체 �
 | US Form 4 | **기회적** 내부자 매수(3년 같은 달 반복 = 루틴 제외) → 6개월 상승 | US HIDDEN_GEM ③ | 부분(EDGAR Form 4 수집) | Cohen-Malloy-Pomorski 82bp/월 VW [C]. 정보 가용일(중앙값 +3일) 정렬 |
 | US 실적 서프라이즈·추정 변경 | PEAD 7.5%p·추정 상향 9.7%p/년 | US-S05 PEAD | 부분(Finnhub 무료) | [C] CJL. I/B/E/S 기반 서프라이즈가 시계열 모델보다 드리프트 큼 |
 | US short interest(FINRA 반월) | 저공매도+고거래 롱 | 롱 필터 | LIVE | [C] Boehmer 2010 |
-| US 8-K·13F·FTD·N-PORT | 이벤트 창·강제매도 판정 재료 | 이벤트 창 태그·ACCUMULATE 예외 A | LIVE(13F 지연 [U]) | 가중 0 유지 |
+| US 8-K·13F·FTD·N-PORT | 이벤트 창·강제매도 판정 재료 · **8-K = KR 공시 화이트리스트와 같은 RISK_ONLY + 촉매**(D5 2026-10-14) | 이벤트 창 태그·ACCUMULATE 예외 A · 8-K Item 표(아래) | LIVE(13F 지연 [U]) | 13F·FTD·N-PORT 가중 0 유지 |
 | 매크로 이벤트(BEA·ForexFactory·KR 캘린더) | 발표 직후 슬리피지 회피 | 이벤트 창 사이징 다이얼 0.5 [코드 Rust `plan.rs` `MacroDial`: 창 열림 = 1R 예산 ×0.5, 판정 불가 = ×1.0 + `macro_mult_not_ready` 각인 — 판정 불가 때 적용값은 결정 대기] | LIVE(ON) | 효과는 `entry_deny` stage 로 측정 |
 | **제외** | AAII·SPDR holdings·뉴스 감성(Alpha Vantage)·Polymarket·인물 레이더 확장·틱 오더플로 | | 수집 중인 것은 표시 전용 유지, 신호 가중 0 | 가설 약함 또는 단타 폐기 |
 | 섹터→종목 전파 맵 [목표] | 어떤 섹터가 오르면 영향받는 종목 전부(KR+US ≈ 6,000)를 매핑·기록. `business_relationship_strength`(사업 관계) ≠ `empirical_market_transmission_strength`(실제 시장 반응 전파), KR→US·US→KR 방향 edge 별도 | DAT-2 섹터 RS · Event→이웃 DELTA 스캔 · 포트 집중도 · 대시보드 섹터 드릴다운 | **MISSING** — empirical transmission 은 기존 일봉 원장으로 산출 가능(신규 수집 불요) | PLAN DAT-15 · 예측력 **[U14]** 통과 전 가중 0 |
@@ -481,7 +481,21 @@ TP1(+1R 분할 매도)·TP2(+3R 잔량 분할 매도) · time-stop(5봉 정체 �
 **원천 × 온도 × 역할 배정(DAT-17, 대표님 2026-09-19 승인 — 원천별 근거·모듈·주기 = `docs/research/2026-09-19-data-plane/`)**:
 - REQUIRED: KR/US 일봉(완료 세션, COLD→WARM) · 유니버스·유동성 바닥(COLD 일 1회) · 섹터 마스터·RS·팩터·시장폭·레짐(COLD→WARM, 결측 = `NA`) · KIS 분봉·호가·US KIS 시세(HOT — 후보 대기·보유·주문만, 전 유니버스 금지) · 마켓 클락·비용 모델.
 - CONFIRMATORY(가중 0, [U] 통과 시 승격): KR 수급·외국계·브로커·신용·공매도(거래량·잔고) · KIS 재무·DART Piotroski·심층 재무 · US SEC facts·Form 4·FINRA 공매도(분석 큐 → WARM 일 1회 승격) · Finnhub 실적 서프라이즈(PEAD) · 리포트 인박스(소외 판정).
-- RISK_ONLY: DART 공시 화이트리스트(WARM 스캔 + HOT 보유 300s) · 종목 상태.
+- RISK_ONLY: DART 공시 화이트리스트(WARM 스캔 + HOT 보유 300s) · **SEC 8-K Item 표(US, D5 2026-10-14)** · 종목 상태.
+
+**US 8-K Item → KR 공시 범주 (정민님 D5 2026-10-14 "미장도 똑같은 깊이로"; Item 제목 = SEC Form 8-K 원문 sec.gov/files/form8-k.pdf, SEC 873 (02-25), 2026-10-14 확인; 코드 = `stock_strategy::disclosure::SEC_8K_ITEMS`) [U]**
+
+| Item | SEC 제목 | KR 범주 | 행동 |
+|---|---|---|---|
+| 4.02 | Non-Reliance on Previously Issued Financial Statements or a Related Audit Report or Completed Interim Review | 감사의견 거절·부적정 | 신규 금지(A11 90일) + 즉시 전량청산 |
+| 1.03 | Bankruptcy or Receivership | 부도·회생 | 신규 금지 + 즉시 전량청산 |
+| 3.01 | Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard; Transfer of Listing | (상폐 통지 / 자발적 이전 미판별) | **신규 금지만**(표지 `listing_notice_unjudged`), 청산 안 함 — 이벤트에 본문이 없어 상장 기준 미달·상폐 통지와 자발적 거래소 이전을 가르지 못함(리드 6e 10-14). 본문 판별(생산자가 3.01 8-K 원문을 읽어 분류)이 들어오면 상폐 통지 = 청산 |
+| 3.03 | Material Modification to Rights of Security Holders | 감자·주식병합(역분할은 여기) | 불타기 동결(warn) |
+| 3.02 | Unregistered Sales of Equity Securities | 유상증자(희석) | 불타기 동결(warn) |
+| 1.01 | Entry into a Material Definitive Agreement | 단일판매·공급계약 | 촉매 양(+) |
+
+- 대응 없음: 횡령·배임(8-K Item 없음, 보도·8.01 정도), 거래정지(거래소 정지는 공시 아님) — US 에는 그 두 범주의 원천이 없다.
+- 같은 규칙: 8-K 는 접수(acceptance) 시각부터 쓴다(같은 세션). A11 '깨끗함'은 90일 창이 SEC fetch 영수증(SB-54)으로 덮일 때만 — 덮지 못하면 Unknown → 신규·불타기 `DATA_NOT_READY`(KR 스냅샷 없음과 같다).
 - 계기 EVENT(권한은 각 원천에 별도 표기): 실적 캘린더(KR/US) · 매크로 발표 · SEC 8-K 인덱스(가중 0, Research Gate 트리거) · 공시 도착 → 논지 재평가 의제.
 - CONTEXT_ONLY: 뉴스(S08 EVENT_CONTINUATION 뉴스급증 축만 CONFIRMATORY) · 실시간 지수/섹터 표면 · 야간시장 · ECOS·관세청·FRED·Polymarket·VIX·AAII·Alpha Vantage·SPDR · 분석 큐 원천(FnSpace·KIS 리서치·DART 문서) · Bigdata MCP(ON-DEMAND, Research Gate 라우팅 후) · Alpaca(HOT 후보 — **DAT-12 US spread/RVOL 생산자 승격 검증 중**).
 - OFF: `scan.us_screener_layer`(미장 검색식 층 없음) · 옵션·short flow·매크로 심화·semantic 축(가설 등록 전, U13·DAT-16).

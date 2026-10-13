@@ -901,9 +901,10 @@ pub enum HoldReason {
     /// deadline, so the next window — or the next regular open — answers it.
     #[serde(rename = "EXT_SESSION_ORDER_UNSUPPORTED")]
     ExtSessionOrderUnsupported,
-    /// 정민님 결정 ⑦: an NXT pre- or after-market session — the paper venue
-    /// routes KRX only and the minute tape asks KRX only, so nothing there is
-    /// judged or sent.
+    /// 정민님 결정 ⑦: an extended observation of a kind no order session spells — nothing
+    /// is judged or sent. Since 2026-10-14 (D7) NXT's pre- and after-market are sessions of
+    /// their own (`OrderSession::NxtPre` / `NxtAfter`), so NXT no longer comes here; the
+    /// code stays for the rows it was written on.
     #[serde(rename = "NXT_NOT_SUPPORTED")]
     NxtNotSupported,
     /// 정민님 결정 ⑦: the lot has no entry ATR, so the after-hours buffer
@@ -5058,13 +5059,7 @@ fn playbook_stop(
         }
         None => None,
     };
-    let all_legs_filled = state.ladder().rungs().iter().all(|rung| {
-        rung.kind() != RungKind::Ladder
-            || !matches!(
-                rung.status(),
-                RungStatus::Planned | RungStatus::Working | RungStatus::CancelPending
-            )
-    });
+    let all_legs_filled = ladder_legs_done(state);
     let average = state.avg_price();
     let facts = PmFacts {
         average,
@@ -5241,6 +5236,33 @@ struct ZoneMemory {
     /// recorded only (decision h: the breakout is the M15 close, confirmed by RVOL alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     m5_close_over_hi: Option<bool>,
+    /// The watched band was touched since its watch began — a print or an M15 high at or over
+    /// its low (lead 6e D1 2026-10-14, 정민님 "저항선 닿고 하락"): a rejection needs it first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    touched: bool,
+    /// A strong band's rejection took the profit and its sell has not gone out yet (a gate held
+    /// it): asked again at each decision while the close stays over the lot's average.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    take_profit: bool,
+    /// The last zone event recorded without an act, and why (lead 6e D2: before the machine
+    /// starts — every leg filled or a band broken — a rejection is recorded only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    noted: Option<String>,
+}
+
+/// The note of a rejection before the zone machine started ([`ZoneMemory::noted`]).
+const ZONE_REJECT_BEFORE_START: &str = "ZONE_REJECT_BEFORE_START";
+
+/// Every planned ladder leg of the lot is filled or gone: none planned, working or being
+/// cancelled (the PM variants' "다리 다 참", and the zone machine's start, D2).
+fn ladder_legs_done(state: &PositionState) -> bool {
+    state.ladder().rungs().iter().all(|rung| {
+        rung.kind() != RungKind::Ladder
+            || !matches!(
+                rung.status(),
+                RungStatus::Planned | RungStatus::Working | RungStatus::CancelPending
+            )
+    })
 }
 
 /// A `STRUCTURE.CONFLUENCE` band as the zone machine keeps it: its edges, af's stable id when
@@ -5344,8 +5366,9 @@ fn zone_res1(view: &TruthView, first: i64, now: i64, scale: u8) -> Option<ZoneBa
 /// the completed M5 bars, the D1 ATR, whether the session RVOL clears the package's minimum,
 /// and the `X` buffer:
 /// * watching a band, on a fresh M15 bar: a close over its high with the RVOL is its
-///   breakout (one definition + one confirmation, decision h); a close under its low less
-///   the buffer its rejection; else nothing;
+///   breakout (one definition + one confirmation, decision h); once the band was touched
+///   ([`ZoneMemory::touched`]), a close under its low less the buffer its rejection; else
+///   nothing;
 /// * a broken band not yet retested: the first M5 bar reaching its high + 0.3 ATR, then the
 ///   M5 reclaim over its low (`confirm::reclaim`) confirmed on the latest bar;
 /// * a first resistance band that is not the broken one, the close within 0.3 ATR under
@@ -5371,8 +5394,11 @@ fn zone_decide(
                 ..band.clone()
             }));
         }
-        if i128::from(close15.raw()) * BP_I128
-            < i128::from(band.lo.raw()) * (BP_I128 - i128::from(buffer_bps))
+        // Lead 6e D1 (정민님 "저항선 닿고 하락"): a fall that never touched the band is no
+        // rejection — the lot is simply held.
+        if zone.touched
+            && i128::from(close15.raw()) * BP_I128
+                < i128::from(band.lo.raw()) * (BP_I128 - i128::from(buffer_bps))
         {
             return Some(ZoneEvent::Reject(band.clone()));
         }
@@ -5431,9 +5457,12 @@ enum ZoneOutcome {
 ///   here, legs filled or not; the swing trail is free once they are gone), and an add
 ///   asked (`PM_ADD_ZONE_BREAKOUT`); `X'` becomes the lot's `entry_structure_lo`, so the
 ///   §4-1 close judgement (EXIT_BY_AVG) reads the new support;
-/// * rejection (§19 ①, 정민님 2026-10-13: no fixed take-profit line — a zone decides): of a
+/// * rejection (§19 ①, 정민님 2026-10-13: no fixed take-profit line — a zone decides), only
+///   after a touch (lead 6e D1) and once the machine started — every ladder leg filled or a
+///   band broken (D2; before, the rejection is noted, [`ZONE_REJECT_BEFORE_START`]): of a
 ///   strong band ([`ZONE_TP_MIN_STRENGTH_MILLI`]) with the close over the lot's average, the
-///   whole lot takes its profit ([`ZoneOutcome::TakeProfit`], `PM_TP_ZONE_REJECT`); of a
+///   whole lot takes its profit ([`ZoneOutcome::TakeProfit`], `PM_TP_ZONE_REJECT`) — asked
+///   again at each decision while a gate holds it and the close stays over the average; of a
 ///   strong band under the average, nothing — the stop path has it; of a weak band (or one
 ///   whose strength is not stated), the stop proposed at the latest confirmed M15 swing low
 ///   since the fill (`PM_ZONE_REJECT`);
@@ -5464,7 +5493,7 @@ fn zone_step(
         .collect();
     let m5 = roll_minutes(&m1, 5);
     let res1 = zone_res1(view, inputs.first, inputs.now, scale);
-    let zone = match &lot.memory.zone {
+    let mut zone = match &lot.memory.zone {
         Some(zone) => zone.clone(),
         None => {
             let (Some(x), Some(h)) = (lot.memory.entry_structure_lo, lot.state.initial_stop())
@@ -5478,6 +5507,23 @@ fn zone_step(
             }
         }
     };
+    // Lead 6e D1: the watched band touched — this decision's price, or the high of an M15 bar
+    // not judged yet, at or over its low.
+    let touches = |band: &ZoneBand, judged: Option<i64>| {
+        inputs.close.raw() >= band.lo.raw()
+            || m15.iter().any(|(bar, end)| {
+                judged.is_none_or(|last| *end > last) && bar.high().raw() >= band.lo.raw()
+            })
+    };
+    if let Some(band) = &zone.watch
+        && !zone.touched
+    {
+        zone.touched = touches(band, zone.last_m15_end_ns);
+    }
+    // Lead 6e D2 (TRADING-PIPELINE §12-1): the machine acts on a rejection once it started —
+    // every ladder leg filled, or a band broken (the breakout starts it, withdrawing the legs).
+    let started = ladder_legs_done(&lot.state) || zone.broken.is_some();
+    let judged_before = zone.last_m15_end_ns;
     let event = zone_decide(
         &zone,
         res1.as_ref(),
@@ -5496,8 +5542,12 @@ fn zone_step(
     let mut raise: Option<(Price, &'static str)> = None;
     let mut outcome = ZoneOutcome::Held;
     match event {
-        Some(ZoneEvent::Watch(band)) => next.watch = Some(band),
+        Some(ZoneEvent::Watch(band)) => {
+            next.touched = touches(&band, judged_before);
+            next.watch = Some(band);
+        }
         Some(ZoneEvent::Breakout(band)) => {
+            next.touched = false;
             let x_now = lot.memory.entry_structure_lo.map_or(i64::MIN, |x| x.raw());
             let x_band = i64::try_from(
                 i128::from(band.lo.raw()) * (BP_I128 - i128::from(inputs.buffer_bps)) / BP_I128,
@@ -5529,16 +5579,22 @@ fn zone_step(
             };
             withdraw_zone_legs(work, lot, &decision)?;
         }
+        Some(ZoneEvent::Reject(band)) if !started => {
+            next.watch = None;
+            next.touched = false;
+            next.last = Some(band);
+            next.noted = Some(ZONE_REJECT_BEFORE_START.to_owned());
+        }
         Some(ZoneEvent::Reject(band)) => {
             next.watch = None;
+            next.touched = false;
             let strong = band
                 .strength_milli
                 .is_some_and(|strength| strength >= ZONE_TP_MIN_STRENGTH_MILLI);
             next.last = Some(band);
             if strong {
-                if inputs.close.raw() > lot.state.avg_price().raw() {
-                    outcome = ZoneOutcome::TakeProfit;
-                }
+                // Kept until its sell goes out (below) — a gate holding it does not drop it.
+                next.take_profit = inputs.close.raw() > lot.state.avg_price().raw();
             } else {
                 let trail: Vec<Bar> = m15.iter().map(|(bar, _)| *bar).collect();
                 raise = fractal_pivots(&trail, inputs.pivot_bars)
@@ -5556,6 +5612,17 @@ fn zone_step(
             next.last = Some(band);
         }
         None => {}
+    }
+    // A strong rejection's take-profit stands until its sell goes out: asked again at each
+    // decision while the close stays over the lot's average, given up at or under it.
+    if next.take_profit {
+        if work.sell_working(lot) {
+            next.take_profit = false;
+        } else if inputs.close.raw() > lot.state.avg_price().raw() {
+            outcome = ZoneOutcome::TakeProfit;
+        } else {
+            next.take_profit = false;
+        }
     }
     if let Some(code) = next.pending_add.clone() {
         let standing = adds_taken == next.adds_at_pending
@@ -10104,27 +10171,58 @@ fn bar_step(
     let decision = Decision {
         cause,
         actor: ActionActor::Auto,
-        facts: read,
+        facts: read.clone(),
         class: PriorityClass::Position,
         source_seq: view.delivery_seq,
         at_ns: now,
         account,
         context: judge.context(),
     };
-    absorb_noting(work, lot, &decision, &transition, raise_notes)
+    absorb_noting(work, lot, &decision, &transition, raise_notes)?;
+    // The policy fires one proposal a call, a raise before an add: an add the bar's playbook
+    // trigger stands for (a zone breakout's, the variant's) goes out on the same bar, judged
+    // on the stop the raise just set (CODEMAP re-audit §12-1, lead 6e A2) — else every higher
+    // raise would push it to a later bar, where its request may have lapsed.
+    let add_trigger = ladder
+        .and_then(|(facts, _)| facts.playbook)
+        .and_then(|playbook| playbook.add_trigger);
+    if matches!(fired.proposal, Proposal::RaiseStop { .. })
+        && add_trigger.is_some()
+        && let Some(Fired {
+            proposal: Proposal::Pyramid { qty, limit, .. },
+            ..
+        }) = policy.evaluate(&lot.state, &market_event(probe_key(), close, swing_low))?
+    {
+        let add = PyramidBar {
+            trigger: add_trigger,
+            close,
+            swing_low,
+            quality,
+            read: &read,
+            source_seq: view.delivery_seq,
+            now,
+            forecast,
+            qty,
+            limit,
+            structural: package.ladder.is_some(),
+        };
+        let adds_before = lot.state.pyramid_book().map(|book| book.adds_taken);
+        pyramid_step(work, lot, &judge, account, &add)?;
+        if add.structural && lot.state.pyramid_book().map(|book| book.adds_taken) > adds_before {
+            lot.memory.ladder_add_pivot_ns = ladder_higher_low_end;
+        }
+    }
+    Ok(())
 }
 
 // ── marks ────────────────────────────────────────────────────────────────────
 
-/// ③ on one price for one lot, or its deadline fallback.
-/// The order session of an extended observation's kind; `None` for NXT's.
-fn ext_session_of(kind: &str) -> Option<OrderSession> {
-    match kind {
-        super::extended_tape::KRX_AFTER => Some(OrderSession::KrxAfterMarket),
-        super::extended_tape::US_PRE => Some(OrderSession::UsPre),
-        super::extended_tape::US_AFTER => Some(OrderSession::UsAfter),
-        _ => None,
-    }
+/// The order session of an extended observation's kind (`extended_tape`'s names are the
+/// sessions' codes); `None` for a kind no extended session spells.
+pub(crate) fn ext_session_of(kind: &str) -> Option<OrderSession> {
+    OrderSession::ALL
+        .into_iter()
+        .find(|session| !session.is_regular() && session.code() == kind)
 }
 
 /// One lot's extended session (정민님 결정 ⑦, [`Manage::on_extended`]).
@@ -10139,12 +10237,12 @@ fn ext_session_of(kind: &str) -> Option<OrderSession> {
 /// venue takes no extended order ([`AccountGates::extended_orders`], KIS
 /// 모의투자) — the breach is held
 /// `EXT_SESSION_ORDER_UNSUPPORTED` and arms the protection deadline, which
-/// the next window or the next regular session answers. A breach in one of
-/// NXT's sessions holds `NXT_NOT_SUPPORTED`; a lot with no entry ATR holds
-/// `EXT_ATR_UNKNOWN`; a session that printed nothing — NXT's always, its
-/// minutes are not collected — decides nothing and records nothing. The regular stop is not
-/// moved and never read against an extended price: the extended rule is its
-/// own, with its own buffer.
+/// the next window or the next regular session answers. NXT's pre- and after-market are
+/// sessions like the others (D7 2026-10-14: the Shadow venue sells on NXT's own minutes, KIS
+/// 모의투자 takes no NXT order); a lot with no entry ATR holds `EXT_ATR_UNKNOWN`; a session
+/// that printed nothing (NXT before its minutes are collected: `NXT_NOT_COLLECTED`) decides
+/// nothing and records nothing. The regular stop is not moved and never read against an
+/// extended price: the extended rule is its own, with its own buffer.
 fn ext_step(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -10229,8 +10327,7 @@ fn ext_step(
             cause,
             HoldReason::NxtNotSupported,
             Some(format!(
-                "{} {}: low {} under the extended threshold — the paper venue and the minute \
-                 tape are KRX only",
+                "{} {}: low {} under the extended threshold — no order session of that kind",
                 observation.session_kind,
                 observation.session_date,
                 low.raw()
@@ -10361,6 +10458,7 @@ fn ext_step(
     absorb(work, lot, &decision, &transition)
 }
 
+/// ③ on one price for one lot, or its deadline fallback.
 fn mark_step(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -13739,7 +13837,8 @@ mod tests {
     /// TRADING-PIPELINE §12-1 (SB-74 B): the zone decision. Resistance 10,500–10,600 (id
     /// `D1:zone:r1`), D1 ATR 200 (approach 60), buffer 50 bp: a close of 10,450 watches it;
     /// watched, a fresh M15 close of 10,620 with the RVOL breaks it (without the RVOL it waits),
-    /// a close of 10,400 (< 10,447.5) is its rejection, a bar already judged decides nothing;
+    /// a close of 10,400 (< 10,447.5) is its rejection once the band was touched (lead 6e D1 —
+    /// untouched, the lot is held), a bar already judged decides nothing;
     /// broken, the first M5 bar reaching 10,660, then a higher low closing over its high (the
     /// reclaim, floor 10,447.5) is its retest; the
     /// broken band, refolded to other edges under the same id, is not watched again.
@@ -13781,9 +13880,28 @@ mod tests {
             None,
             "the RVOL is the one confirmation"
         );
+        // Lead 6e D1: a fall that never touched the band is no rejection; after a touch it is.
         assert_eq!(
             zone_decide(
                 &watching,
+                None,
+                p(10_400),
+                Some((p(10_400), 25 * minute)),
+                &[],
+                200,
+                true,
+                50
+            ),
+            None,
+            "watched from under the band, never touched: held"
+        );
+        let touched = ZoneMemory {
+            touched: true,
+            ..watching.clone()
+        };
+        assert_eq!(
+            zone_decide(
+                &touched,
                 None,
                 p(10_400),
                 Some((p(10_400), 25 * minute)),

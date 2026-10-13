@@ -1490,7 +1490,7 @@ impl ScanRuntime {
                 }
                 match finish {
                     Finish::Wait { marker, row } => {
-                        let changed = self.candidates.note_why_not(id, marker)?;
+                        let changed = self.candidates.note_why_not(id, &marker)?;
                         if changed != row.is_some() {
                             return Err(ScanError::Internal(
                                 "the why_not marker disagrees with the planned row",
@@ -1536,12 +1536,21 @@ fn check_instant(view: &TruthView, at: &Pit4) -> Result<(), ScanError> {
 
 /// Whether `facts` would build exactly the stored scenario (the rest of the
 /// envelope comes from the same IR).
+/// 정민님 §19 ④: the candidate waits on the watch list — its last trigger was released under
+/// the threshold (`WATCH_BELOW_THRESHOLD`) and none came since. Its waits keep that mark as a
+/// prefix (`WATCH_BELOW_THRESHOLD:<wait marker>`, [`marked_wait`]), so the list outlives a plain
+/// wait — and a restart, the marker being the record's — until the next trigger clears it.
+fn watching(record: &CandidateRecord) -> bool {
+    record
+        .last_why_not()
+        .is_some_and(|marker| marker.starts_with(super::plan::WATCH_BELOW_THRESHOLD))
+}
+
 /// `watch:DROPPED` for a candidate that leaves the watch list with its scenario (정민님 §19 ④:
-/// refused under the threshold, never cleared — its why_not marker is still
-/// `WATCH_BELOW_THRESHOLD`).
+/// refused under the threshold, never cleared — [`watching`]): its expiry, its invalidation,
+/// a close its caller owns.
 fn watch_dropped(record: &CandidateRecord) -> Option<String> {
-    (record.last_why_not() == Some(super::plan::WATCH_BELOW_THRESHOLD))
-        .then(|| "watch:DROPPED".to_owned())
+    watching(record).then(|| "watch:DROPPED".to_owned())
 }
 
 fn same_facts(stored: &ScenarioEnvelope, facts: &ScenarioFacts) -> bool {
@@ -1605,9 +1614,11 @@ enum CandidatePlan {
 enum Finish {
     /// `row` is `Some` exactly when `marker` differs from the candidate's
     /// marker; `marker` is the wait's no-trade code, or [`ENTRY_HELD_MARK`]
-    /// for a held fire (the row itself carries the reason).
+    /// for a held fire (the row itself carries the reason) — prefixed
+    /// `WATCH_BELOW_THRESHOLD:` while the candidate waits on the watch list
+    /// ([`watching`]).
     Wait {
-        marker: &'static str,
+        marker: String,
         row: Option<Box<NoTradeRecord>>,
     },
     Trigger(Box<EntryIntentDraft>),
@@ -1759,13 +1770,9 @@ fn plan_package(
             Class::Expire => {
                 let quality = read.judgement.contract_quality(package)?;
                 let row = expiry_row(package, record, &context.at, read.refs(), quality)?;
-                plans.push((
-                    record.id().clone(),
-                    CandidatePlan::Expire {
-                        row,
-                        evidence: read.refs(),
-                    },
-                ));
+                let mut evidence = read.refs();
+                evidence.extend(watch_dropped(record));
+                plans.push((record.id().clone(), CandidatePlan::Expire { row, evidence }));
             }
             Class::Decide => decide.push(*record),
         }
@@ -1971,7 +1978,11 @@ fn plan_decision(
                 invalidation_guard(guards)?,
             )
             .map_err(PlanFailure::Package)?,
-            evidence: read.refs(),
+            evidence: {
+                let mut evidence = read.refs();
+                evidence.extend(watch_dropped(record));
+                evidence
+            },
         },
         EntryAction::Arm => {
             return Err(PlanFailure::Fatal(ScanError::Internal(
@@ -2121,7 +2132,13 @@ fn marked_wait(
     quality: Quality,
     condition: String,
 ) -> Result<Finish, PlanFailure> {
-    let row = if record.last_why_not() == Some(marker) {
+    // 정민님 §19 ④: a watched candidate stays on the list through its waits.
+    let marker = if watching(record) {
+        format!("{}:{marker}", super::plan::WATCH_BELOW_THRESHOLD)
+    } else {
+        marker.to_owned()
+    };
+    let row = if record.last_why_not() == Some(marker.as_str()) {
         None
     } else {
         Some(
@@ -3681,7 +3698,7 @@ fn entry_intent(
     let (mut draft, last) = draft_for(record, scenario, &source, *cursor)?;
     *cursor = last;
     // §19 ④: read before the trigger clears the marker.
-    if record.last_why_not() == Some(super::plan::WATCH_BELOW_THRESHOLD) {
+    if watching(record) {
         draft.notes.push((WATCH_PROMOTED_ON_RESCORE, 1));
     }
     if let Some(verdict) = hold_of(package, record, scenario, context)? {

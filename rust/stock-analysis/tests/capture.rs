@@ -61,7 +61,7 @@ const LANES: [(&str, i64, i64); 7] = [
     ("000003", 10_000, 10_500), // +5 % — not a mover
     ("000004", 10_000, 11_800), // +18 % — held since the day before
     ("000005", 10_000, 11_700), // +17 % — entered in the session
-    ("000006", 10_000, 14_000), // +40 % — beyond the KR limit: not a move
+    ("000006", 10_000, 14_000), // +40 % — beyond the KR limit: the view cuts it, not a move
     ("000007", 10_000, 11_900), // +19 % — no candidate, no observation: the setup verdict
 ];
 
@@ -268,7 +268,7 @@ fn each_mover_gets_its_deepest_stage_and_the_cause_short_of_an_entry() {
     assert!(
         run.excluded
             .iter()
-            .any(|(id, why)| id == "000006" && why.starts_with("KR_BEYOND_LIMIT")),
+            .any(|(id, why)| id == "000006" && why == "CUT_BEFORE_SESSION"),
         "{:?}",
         run.excluded
     );

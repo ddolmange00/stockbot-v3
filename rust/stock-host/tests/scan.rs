@@ -1862,7 +1862,8 @@ fn a_released_entry_fires_again_on_a_later_view_with_links_of_its_own() {
 /// under the threshold) waits on the watch list — the next fire's draft notes
 /// `watch_promoted_on_rescore`, read before the trigger clears the marker (the planner states it
 /// on the capital link of a card that clears) — and a watched candidate that expires says
-/// `watch:DROPPED`. A first fire notes nothing.
+/// `watch:DROPPED`. A first fire notes nothing. A wait between keeps it on the list (A4: the
+/// marker keeps the watch as its prefix, `WATCH_BELOW_THRESHOLD:<wait>`).
 #[test]
 fn a_watched_candidate_is_noted_on_its_rescore_and_dropped_on_expiry() {
     let (mut world, id, _) = ready_world(&s04_only(RuntimeState::Active), WARMUP, far);
@@ -1909,6 +1910,50 @@ fn a_watched_candidate_is_noted_on_its_rescore_and_dropped_on_expiry() {
     assert!(
         format!("{closed:?}").contains("watch:DROPPED"),
         "{closed:?}"
+    );
+
+    // A wait between (an arming bar on no volume) keeps the candidate on the list: the marker
+    // carries the watch as its prefix, and the fire after it is still the watched card's.
+    let (mut world, id, _) = ready_world(&s04_only(RuntimeState::Active), WARMUP, far);
+    let ingested = world.ingest(breakout_bar(WARMUP + 1));
+    let (view, at) = &ingested[0];
+    let fired = world
+        .scan
+        .on_view(view, &world.bars, &mut world.seq, *at)
+        .expect("scanned");
+    arm_and_trigger(&fired, &id);
+    world
+        .scan
+        .release_trigger(&id, "WATCH_BELOW_THRESHOLD", *at)
+        .expect("released");
+    let quiet = world.deliver(arming_bar(WARMUP + 2));
+    assert!(
+        quiet
+            .iter()
+            .all(|output| !matches!(output, ScanOutput::EntryIntent(_))),
+        "{quiet:?}"
+    );
+    let marker = world
+        .scan
+        .candidates()
+        .get(&id)
+        .and_then(|record| record.last_why_not().map(str::to_owned));
+    assert!(
+        marker
+            .as_deref()
+            .is_some_and(|marker| marker.starts_with("WATCH_BELOW_THRESHOLD:")),
+        "{marker:?}"
+    );
+    let again = world.deliver(breakout_bar(WARMUP + 3));
+    let draft = again
+        .iter()
+        .find(|output| matches!(output, ScanOutput::EntryIntent(_)))
+        .map(entry_intent)
+        .unwrap_or_else(|| panic!("the watched candidate fires again: {again:?}"));
+    assert!(
+        draft.notes.contains(&("watch_promoted_on_rescore", 1)),
+        "{:?}",
+        draft.notes
     );
 }
 

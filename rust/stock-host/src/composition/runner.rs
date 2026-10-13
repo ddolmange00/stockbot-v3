@@ -6831,6 +6831,19 @@ impl Runner {
                 drained.bar_refusals += self.observe_view(view);
                 self.ensure_session_inputs(view, refusals);
                 if let Some(derivation) = self.derivation.as_mut() {
+                    // The board the regime is read on, as of the view (SB-56,
+                    // `derive_regime.rs` "Boards"), as the relative strength's (`rs_index`).
+                    if derivation.reads_boards(view.market) {
+                        derivation.set_board(
+                            &view.instrument,
+                            super::derive_grade::board_of(
+                                self.grades.references(),
+                                view.market,
+                                &view.instrument,
+                                view.decision_at_ns,
+                            ),
+                        );
+                    }
                     // The daily facts on the grade's price basis (`derive.rs`).
                     match derivation.on_view_on(view, &self.bars, self.grades.price_basis()) {
                         Ok(facts) => derived.extend(facts),
@@ -7586,6 +7599,7 @@ impl Runner {
             disclosure: disclosure::entry_gate(
                 self.derivation.as_ref().map(Derivation::acc_inputs),
                 &self.polled_of(market, instrument, now_ns),
+                &self.receipts_of(market, instrument, now_ns),
                 self.composition.boot.calendar(market),
                 market,
                 instrument,
@@ -8696,7 +8710,23 @@ impl Runner {
         if disclosure::applies(market) {
             self.lake_inputs.polled_filings(instrument, now_ns)
         } else {
+            // The US: the SEC 8-Ks, read by the same rules (owner D5, `disclosure.rs` "Markets").
+            self.lake_inputs.sec_filings(instrument, now_ns)
+        }
+    }
+
+    /// The SEC fetch receipts of `instrument` (US, SB-54) — what the A11 window's "clear" needs
+    /// in the US; none in KR.
+    fn receipts_of(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Vec<super::runner_inputs::SecReceipt> {
+        if disclosure::applies(market) {
             Vec::new()
+        } else {
+            self.lake_inputs.sec_receipts(instrument, now_ns)
         }
     }
 
@@ -11013,11 +11043,7 @@ impl Runner {
             open.insert(lot.position_id().to_owned());
             let market = lot.account().market();
             let instrument = lot.state().instrument_id().as_str();
-            let polled = if disclosure::applies(market) {
-                self.lake_inputs.polled_filings(instrument, now_ns)
-            } else {
-                Vec::new()
-            };
+            let polled = self.polled_of(market, instrument, now_ns);
             let Some((source, hit)) = self.disclosure_exits.exit_trigger(
                 lot.position_id(),
                 book,
@@ -11164,11 +11190,18 @@ impl Runner {
             let Some(account) = self.account_of(market) else {
                 continue;
             };
-            let window = crate::execution::extended_hours::window_at(
-                self.composition.boot.calendar(market),
-                now_ns,
-            );
             for observation in observations.into_iter().flatten() {
+                // Each session its own window: KRX's and NXT's after-markets overlap from
+                // 16:00, so the window open at the instant may be the other's (lead 6e D7).
+                let window = super::manage::ext_session_of(observation.session_kind).and_then(
+                    |session| {
+                        crate::execution::extended_hours::window(
+                            self.composition.boot.calendar(market),
+                            session,
+                            observation.session_date,
+                        )
+                    },
+                );
                 let mut seq = self.seq;
                 // The calendar is borrowed per call (as manage.on_mark does): held across the
                 // loop it would outlive manage_result's &mut self (E0502).
@@ -11591,6 +11624,7 @@ impl Runner {
                 match disclosure::entry_gate(
                     acc_inputs,
                     &polled,
+                    &self.receipts_of(market, &instrument, now_ns),
                     self.composition.boot.calendar(market),
                     market,
                     &instrument,

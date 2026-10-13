@@ -1813,10 +1813,19 @@ impl Derivation {
     }
 
     /// Names each board's benchmark, `(market, board, instrument)` (SB-56,
-    /// `runner.derivations.board_benchmarks`).
+    /// `runner.derivations.board_benchmarks`): the relative strength's and the regime's
+    /// (`derive_regime.rs`, "Boards").
     pub fn with_board_benchmarks(mut self, boards: &[(MarketId, String, String)]) -> Self {
         self.board_benchmarks = boards.to_vec();
+        self.regime.set_boards(boards);
         self
+    }
+
+    /// The listing board of `instrument` as of the view about to be derived — what its regime
+    /// is read on where the market reads boards (`derive_regime.rs`, "Boards"); `None` = the
+    /// reference states none.
+    pub fn set_board(&mut self, instrument: &str, board: Option<String>) {
+        self.regime.set_board(instrument, board);
     }
 
     /// The benchmark of `board` in `market` (SB-56); `None` when the board names none.
@@ -1883,6 +1892,7 @@ impl Derivation {
             .map(|(market, _)| *market)
             .collect();
         self.regime = MarketRegime::new(&regime_routed, benchmarks)?;
+        self.regime.set_boards(&self.board_benchmarks);
         Ok(self)
     }
 

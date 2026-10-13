@@ -940,7 +940,7 @@ pub struct ScoreContext {
     /// session), when it read one — stamped on the link, so a reading's missing today shows.
     pub news_window: Option<(NaiveDate, NaiveDate)>,
     /// The benchmark `rs_3m_vs_market_pp` is measured against (the runner's per market),
-    /// stamped on the link — KOSDAQ names are read against KR's one benchmark until SB-56.
+    /// stamped on the link — KR the instrument's board index (SB-56, `runner.rs` `rs_index`).
     pub rs_benchmark: Option<String>,
     /// The sector index context's link rows (`derive_sector.rs`, recorded only): what the two
     /// sector rows read (`sector_rows_basis_index` / `_members`), the index and its regime —
@@ -3074,7 +3074,7 @@ fn size(
 /// STR-32 §0-3 5 (정민님 2026-10-13 05:3x): a card scored under the entry
 /// threshold 0.35 does not enter. The row says so with the score — the
 /// "진입했다면" measurement reads it as a policy refusal — and is the only
-/// filter the score is (a coverage-low card is B and enters). A policy row
+/// filter the score is (coverage under 0.5 is recorded only, rule .8). A policy row
 /// has no link, so the card's own evidence — what the capital link of an
 /// entered card states (`card_record`: `score_f_<id>`, `score_missing_<id>__<CAUSE>`,
 /// the regime, the coverage) — follows the condition as `evidence name=value`

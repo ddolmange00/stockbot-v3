@@ -802,6 +802,110 @@ struct Variant {
     /// Facts the tape carries after the next morning's (LIVE-12: the ex session's
     /// prints a restarted runner reads).
     extra_tape: Vec<NormalizedFact>,
+    /// US: no SEC fetch receipt is committed ([`us_sec_receipts`]) — the A11 window unknown.
+    sec_unread: bool,
+}
+
+/// The US A11 window's cover (owner D5 2026-10-14, SB-54): the symbol master listing every
+/// member's ticker under provider `kis`, and for each one SEC `submissions` read an hour before
+/// the decision day's open — asked from 91 days before that day, its list complete (empty, not
+/// truncated) — committed a minute later: the 90-day window through the breakout session is
+/// covered and holds no 8-K.
+fn us_sec_receipts(m: Mkt, root: &Path, open_ns: i64) {
+    use stock_domain::canonical::{
+        SEC_FETCH_RECEIPTS_DATASET, SecFetchReceiptRow, sec_fetch_receipt_id,
+        sec_fetch_receipts_batch,
+    };
+    use stock_lake::commit::{CommitRequest, commit_partition};
+    use stock_symbol::arrow_io::{self, CommitLedger};
+    use stock_symbol::{Alias, EventKind, ListingEvent, NewListingEvent, SymbolMaster, Venue};
+
+    let listed_ns = days(m)[0].1 - DAY;
+    let mut master = SymbolMaster::new();
+    let mut events = Vec::new();
+    let mut ids: Vec<(String, String)> = Vec::new();
+    for index in 0..MEMBERS {
+        let ticker = m.instrument(index);
+        let id = master
+            .mint(MarketId::Us, "grade-starter", "grade-starter-rev")
+            .expect("mint");
+        let listing = ListingEvent::new(NewListingEvent {
+            event_id: format!("grade-starter-us-listing-{index}"),
+            revision: 0,
+            kind: EventKind::Listed,
+            instrument: id.clone(),
+            provider_id: "kis".into(),
+            alias: Alias::Venue {
+                venue: Venue::Nas,
+                provider_symbol: ticker.clone(),
+            },
+            valid_from_ns: listed_ns,
+            valid_to_ns: None,
+            source_id: "symbol-master-fixture".into(),
+            source_revision: "us-1".into(),
+            occurred_at_ns: listed_ns,
+            available_at_ns: listed_ns,
+            ingested_at_ns: listed_ns,
+            supersedes: None,
+        })
+        .expect("listing");
+        master.append(listing.clone()).expect("appended");
+        events.push(listing);
+        ids.push((ticker, id.as_str().to_owned()));
+    }
+    arrow_io::commit(&CommitLedger {
+        root,
+        market: MarketId::Us,
+        period: "2026",
+        events: &events,
+        writer_id: "grade-starter",
+        source_revisions: &[stock_symbol::id_scheme_marker("canonical")],
+        expected_prev: 0,
+    })
+    .expect("the US symbol master");
+
+    let fetched_ns = open_ns - HOUR;
+    let since = date(NEXT_DAY)
+        .checked_sub_days(chrono::Days::new(91))
+        .expect("a day");
+    let receipt_ids: Vec<String> = ids
+        .iter()
+        .map(|(_, id)| sec_fetch_receipt_id("US", id, fetched_ns))
+        .collect();
+    let rows: Vec<SecFetchReceiptRow<'_>> = ids
+        .iter()
+        .zip(&receipt_ids)
+        .enumerate()
+        .map(|(index, ((ticker, id), receipt_id))| SecFetchReceiptRow {
+            receipt_id: receipt_id.as_str(),
+            market: "US",
+            instrument_id: id.as_str(),
+            ticker: ticker.as_str(),
+            cik: 1_000 + index as i64,
+            fetched_at_ns: fetched_ns,
+            recent_from_ns: None,
+            recent_count: 0,
+            recent_truncated: false,
+            since_date: stock_analysis::time::date32(since),
+            source: "poll",
+            source_id: "sec_edgar",
+            available_at_ns: fetched_ns,
+            ingested_at_ns: fetched_ns + MINUTE,
+        })
+        .collect();
+    commit_partition(&CommitRequest {
+        root,
+        dataset: SEC_FETCH_RECEIPTS_DATASET,
+        partition: &format!("market=US/period={NEXT_DAY}"),
+        batches: &[sec_fetch_receipts_batch(&rows).expect("the receipts")],
+        schema_version: stock_lake::schema::SEC_FETCH_RECEIPTS_V1,
+        key_columns: &["receipt_id"],
+        expected_prev: 0,
+        writer_id: "grade-starter",
+        source_revisions: &["fixture".to_string()],
+        heartbeat_rows: None,
+    })
+    .expect("the SEC fetch receipts");
 }
 
 fn config(m: Mkt, dir: &Path, variant: &Variant) -> RunnerConfig {
@@ -834,8 +938,18 @@ fn config(m: Mkt, dir: &Path, variant: &Variant) -> RunnerConfig {
             &[date(BREAKOUT_DAY), date(NEXT_DAY)],
         );
         (Some(canonical), Some(features))
-    } else {
+    } else if variant.sec_unread {
         (variant.lake.clone(), None)
+    } else {
+        // US: the SEC fetch receipts that state the A11 window covered (owner D5, SB-54) — in
+        // the canonical lake (the variant's, else one of its own).
+        let canonical = variant
+            .lake
+            .clone()
+            .unwrap_or_else(|| dir.join("canonical-inputs"));
+        std::fs::create_dir_all(&canonical).expect("canonical lake");
+        us_sec_receipts(m, &canonical, open);
+        (Some(canonical), None)
     };
     RunnerConfig {
         boot: pinned_boot(m),
@@ -1396,6 +1510,50 @@ fn a_kr_leader_graded_a_takes_its_starter() {
 #[test]
 fn a_us_leader_graded_a_takes_its_starter() {
     the_starter_fires(US);
+}
+
+/// The same US day without a SEC fetch receipt (owner D5 2026-10-14): nothing states the 8-K
+/// list complete over the A11 window, so it is unknown — never clear — and the starter is
+/// refused `DATA_NOT_READY` with the disclosure gate's cause.
+#[test]
+fn a_us_leader_without_sec_receipts_takes_no_starter() {
+    let m = US;
+    let mut rig = Rig::with(
+        m,
+        Variant {
+            sec_unread: true,
+            ..Variant::default()
+        },
+    );
+    rig.boot(local(m, date(BREAKOUT_DAY), 19, 30));
+    rig.tick(local(m, date(BREAKOUT_DAY), 20, 0));
+    rig.leader_candidate().expect("the leader is discovered");
+    let (open, _) = session(m, date(NEXT_DAY));
+    rig.reconcile(open + HOUR + 10 * NS);
+    let mut admitted: Vec<String> = Vec::new();
+    let mut skipped = Vec::new();
+    for at in [
+        open + HOUR + 30 * NS,
+        open + HOUR + 31 * NS,
+        open + HOUR + 32 * NS,
+    ] {
+        let report = rig.tick(at);
+        if let Some(receipt) = &report.receipt {
+            admitted.extend(receipt.admitted.iter().cloned());
+        }
+        skipped.extend(report.skipped.iter().cloned());
+    }
+    assert!(
+        !admitted.iter().any(|intent| intent.starts_with("starter:")),
+        "{admitted:?}"
+    );
+    assert!(
+        skipped.iter().any(|skip| skip.code == "STARTER_REFUSED"
+            && skip.detail.contains("DATA_NOT_READY")
+            && skip.detail.contains("DISCLOSURE_UNKNOWN")
+            && skip.detail.contains("no SEC fetch receipt")),
+        "{skipped:?}"
+    );
 }
 
 // ── the price basis (DAT-13, `derive_basis.rs`) ─────────────────────────────
