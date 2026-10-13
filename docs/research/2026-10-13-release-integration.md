@@ -462,5 +462,13 @@ wp5(13eee2b7)는 kisq2·5a-brief·regvol·ec와 쌍으로 병합해도 모두 �
   - wk/33-lint3 e652a6517: clippy 3차 10건, 기계적이다.
   - 02 930cd7baf: surface_analysis_request 시험 2건. 영숫자 코드를 받게 된 뒤에도 "잘못된 코드" 사례가 남도록 사례를 `KR:0059a0`과 `00593`으로 바꿨다.
   - b6 7b5905cd1(wk/2a-drainreseat): paper_execution drain 시험만 고쳤다. 재부팅이 PAPER의 ACK를 UNKNOWN_RECOVERY로 돌리는 것은 설계다(chain.rs recover_paper, 33 확인). 시험이 대조(match_unknown → resolve_broker_unknown) 뒤에 ACK와 재전송 0을 단언하게 바꿨다.
-  - 순서: e652a6517 → 930cd7baf → 7b5905cd1. merge-tree로 차례로 합쳐 봤고 깨끗하다.
+  - b6 6ed5d3c48(7b5905cd1 위, 리드 11:5x 승인): kis-paper-one-name 보고서에 daily_orders_after(체결 뒤 VTTC0081R 행 수, 보낸 주문 행 유무)를 남긴다. feature 전용이고 결과·종료 코드는 그대로다. 10-14 10:05 시험 판정에 필요하다.
+  - 순서: e652a6517 → 930cd7baf → 6ed5d3c48. merge-tree로 차례로 합쳐 봤고 깨끗하다.
+  - **재확인 회차(설치 판정)**: `\33-recheck-20261013`, recheck.ps1.
+    - golden-command 재생성
+    - `clippy --workspace --all-targets --keep-going -- -D warnings`
+    - `cargo test -p stock-host --no-fail-fast`
+    - `clippy -p stock-host --all-targets --features kis-paper-order`. 도구 코드는 feature에서만 컴파일되어 워크스페이스 clippy가 보지 못한다(33 발견).
+    - `--features kis-paper-order --lib paper_one_name`
+    - `--test paper_one_name_boundary`
   - 참고(02): KR 소문자 코드를 GET은 대문자로 바꿔 받고 POST는 거부한다. 데스크는 GET 답의 symbol로 요청하므로 실제 문제는 없다.
