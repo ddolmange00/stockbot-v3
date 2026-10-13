@@ -25,7 +25,7 @@
   import { router } from '../../router.svelte';
   import ValueView from '../../pages/brief/ValueView.svelte';
   import { bpText, rText } from '../../data/valuation';
-  import { decimalText, distanceCell, markCell, untilText } from '../../pages/auto/view';
+  import { bandText, decimalText, distanceCell, markCell, raiseCell, scenarioCell, untilText } from '../../pages/auto/view';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
   import Drawer from '../Drawer.svelte';
@@ -216,6 +216,8 @@
 
   {#if content.type === 'runtimePosition' && position}
     {@const p = position.position}
+    {@const raise = raiseCell(p)}
+    {@const sc = scenarioCell(p)}
     <header class="head">
       <p class="nm">{nameOf(p)} {#if p.symbol}<span class="mono dim">{p.symbol}</span>{/if}</p>
       <p class="sub"><Term domain="positionPhase" code={p.phase} /> · <Term domain="sleeve" code={p.sleeve} /> · 관리 전략 {p.strategy} · 패키지 {p.package_version} · KILL <Term domain="killState" code={p.kill} /></p>
@@ -234,11 +236,21 @@
       {/if}
       <div><dt>관리 기준가</dt><dd class="tnum">{p.mark ? decimalText(p.mark) : '—'}</dd></div>
       <div><dt>손절 최초 → 현재</dt><dd class="tnum">{p.initial_stop ? decimalText(p.initial_stop) : '—'} → {p.stop ? decimalText(p.stop) : '—'}</dd></div>
+      {#if raise}<div><dt>최근 손절 상향</dt><dd use:tip={raise.tip}>{raise.text}</dd></div>{/if}
+      {#if p.zone}
+        {@const z = p.zone}
+        <div><dt>존 기계(개정 {z.rev})</dt><dd class="tnum">X {z.x !== null ? decimalText(z.x) : '—'} · 계획 H {z.h !== null ? decimalText(z.h) : '—'}</dd></div>
+        <div><dt>지지(마지막 돌파 띠)</dt><dd class="tnum" use:tip={z.support?.id ? `띠 id ${z.support.id}` : null}>{z.support ? bandText(z.support) : (z.support_blank_reason ?? '—')}</dd></div>
+        <div><dt>지켜보는 띠</dt><dd class="tnum">{z.watch ? bandText(z.watch) : (z.watch_blank_reason ?? '—')}</dd></div>
+        {#if z.pending_add}<div><dt>요청한 불타기</dt><dd><Term domain="zoneAdd" code={z.pending_add} /></dd></div>{/if}
+      {:else if p.zone_blank_reason}
+        <div><dt>존 기계</dt><dd class="dim">{p.zone_blank_reason}</dd></div>
+      {/if}
       <div><dt>주당 위험</dt><dd class="tnum">{p.per_share_risk ? decimalText(p.per_share_risk) : '—'}</dd></div>
       <div><dt>1R</dt><dd class="tnum">{decimalText(p.initial_risk_1r)}</dd></div>
       <div><dt>보호 기한</dt><dd class="tnum">{stamp(p.protection_due_at)}</dd></div>
       <div><dt>청산 주문</dt><dd class="tnum">{p.exit_orders}</dd></div>
-      <div><dt>시나리오</dt><dd class="mono">{p.scenario_id} · 개정 {p.scenario_revision}</dd></div>
+      <div><dt>시나리오</dt><dd class="mono" use:tip={sc.tip}>{sc.text}</dd></div>
       <div><dt>진입 결정</dt><dd class="mono">{p.entry_decision_id}</dd></div>
       <div><dt>반영 커서 · 행 버전</dt><dd class="tnum">{p.applied_cursor} · {p.row_version}</dd></div>
       <div><dt>갱신</dt><dd class="tnum">{stamp(p.updated_at)}</dd></div>

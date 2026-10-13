@@ -95,6 +95,7 @@ export type Domain =
   | 'tapeState'
   | 'tapeReason'
   | 'tapeCategory'
+  | 'zoneAdd'
   | 'replayMode'
   | 'invalidation'
   | 'attribution'
@@ -1267,6 +1268,11 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     score_raw_high52w_nearness: '52주 고가 근접도 원값(1 초과 = 신고가)',
     no_news_window_from: '무공시 구간 시작일(yyyymmdd)',
     no_news_window_through: '무공시 구간 끝(직전 닫힌 세션, 당일 제외)',
+  },
+  /** §15 존 기계가 요청한 불타기(러너 pm.rs ZONE_ADD_*_CODE) — 불타기를 하거나 가격이 돌파한 띠 하단 아래로 오면 거둔다. */
+  zoneAdd: {
+    PM_ADD_ZONE_BREAKOUT: '저항 존 돌파 뒤 불타기 요청',
+    PM_ADD_ZONE_RETEST: '돌파한 존의 되돌림 확인 뒤 불타기 요청',
   },
   /** 결정 링크의 표지(값이 아닌 상태 — label 접미사 _not_ready·_unobserved·_absent). */
   tapeState: {

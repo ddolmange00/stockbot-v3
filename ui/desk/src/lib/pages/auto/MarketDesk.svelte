@@ -32,7 +32,7 @@
   import { gateCell } from './gates';
   import { GatesNow } from './gatesNow.svelte';
   import { rText } from '../../data/valuation';
-  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, distanceCell, gapOf, heldCount, ladder, markCell, moneyText, sourceLine, stations, untilText, notHeld, notHeldNote, type Tone } from './view';
+  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, distanceCell, gapOf, heldCount, ladder, markCell, moneyText, sourceLine, stations, untilText, notHeld, notHeldNote, zoneCell, type Tone } from './view';
 
   let { market }: { market: RuntimeMarket } = $props();
 
@@ -291,6 +291,7 @@
                       {#each d.positions as p (p.position_id)}
                         {@const open = (e: Event) => overlays.open('drawer', { type: 'runtimePosition', id: p.position_id }, { returnFocus: e.currentTarget as HTMLElement })}
                         {@const cur = markCell(p.valuation?.mark ?? null, now.ms)}
+                        {@const zc = zoneCell(p)}
                         <tr class="row">
                           <td><button type="button" class="link nm" onclick={open}>{candidateName(p)}</button>{#if p.symbol}<span class="code mono">{p.symbol}</span>{/if}</td>
                           <td><Term domain="sleeve" code={p.sleeve} /></td>
@@ -301,7 +302,7 @@
                           <td class="num tnum" use:tip={p.valuation?.r_blank_reason ?? null}>{rText(p.valuation?.r_multiple_bp ?? null) ?? '—'}</td>
                           <td class="num tnum" use:tip={'포지션 관리가 마지막으로 반영한 기준가(관리 입력 — 위 현재가와 다를 수 있음)'}>{p.mark ? decimalText(p.mark) : '—'}</td>
                           {#if (d.positions ?? []).some((q) => q.x !== null)}<td class="num tnum" use:tip={p.x === null ? p.x_blank_reason : null}>{p.x !== null ? decimalText(p.x) : '—'}</td>{/if}
-                          <td class="num tnum">{p.initial_stop ? decimalText(p.initial_stop) : '—'} → {p.stop ? decimalText(p.stop) : '—'}</td>
+                          <td class="num tnum">{p.initial_stop ? decimalText(p.initial_stop) : '—'} → {p.stop ? decimalText(p.stop) : '—'}{#if zc}<span class="sub" use:tip={zc.tip}>{zc.text}</span>{/if}</td>
                           <td class="num tnum">{decimalText(p.initial_risk_1r)}</td>
                           <td><Term domain="positionPhase" code={p.phase} /></td>
                           <td><ThesisView thesis={p.thesis} compact /></td>
