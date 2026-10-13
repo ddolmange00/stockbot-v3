@@ -139,6 +139,10 @@ class MinuteDay:
     lineage: list[str] = field(default_factory=list)
     #: 정규장을 끝까지 받았는가(아니면 `rows` 를 쓰지 않는다).
     complete: bool = False
+    #: 끝까지 받지 못한 원천 쪽 사유(`complete` 가 거짓일 때): ``SOURCE_EMPTY``(그날을 물었는데 원천이 행을 하나도
+    #: 주지 않았다) · ``SOURCE_NO_ROWS_FOR_DAY``(행은 왔으나 그날 날짜가 아니다) · ``PAGE_LIMIT``(쪽 상한까지 개장에
+    #: 닿지 못했다) · ``NOT_REACHED_OPEN``(US: 커서가 그날 개장 전에 닿지 못했다).
+    incomplete_reason: str | None = None
     #: 버린 행과 사유.
     dropped: list[str] = field(default_factory=list)
     degraded: int = 0
@@ -301,6 +305,8 @@ class KisMinuteHistory:
             rows = payload.body.get("output2")
             if not isinstance(rows, list) or not rows:
                 out.complete = bool(collected)  # 빈 쪽 = 그날 더 없다
+                if not collected:
+                    out.incomplete_reason = "SOURCE_EMPTY"
                 break
             same = [r for r in rows if isinstance(r, dict) and as_text(r.get("stck_bsop_date")) == ymd]
             for row in same:
@@ -312,8 +318,12 @@ class KisMinuteHistory:
             if not same or len(same) < len(rows) or len(rows) < PAGE_ROWS or not labels or labels[0] == "000000":
                 # 다른 날이 섞였다 · 쪽이 짧다 = 그날은 장전까지 여기서 끝이다.
                 out.complete = bool(collected)
+                if not collected:
+                    out.incomplete_reason = "SOURCE_NO_ROWS_FOR_DAY"
                 break
             anchor = (datetime.strptime(labels[0], "%H%M%S") - timedelta(minutes=1)).strftime("%H%M%S")
+        else:
+            out.incomplete_reason = "PAGE_LIMIT"
         if not out.complete:
             return out
         out.extended_complete = first_fetch is not None and first_fetch >= _ns(day, EXTENDED_END, KR_TZ)
@@ -400,6 +410,8 @@ class KisMinuteHistory:
             result.complete = earliest_seen is not None and (
                 earliest_seen[0] < ymd or (earliest_seen[0] == ymd and earliest_seen[1] < US_REGULAR_OPEN)
             )
+            if not result.complete:
+                result.incomplete_reason = "SOURCE_EMPTY" if earliest_seen is None else "NOT_REACHED_OPEN"
             # 장전 = 앞 날짜에 닿았다 · 장후 = 뒤 날짜를 봤거나 그날 20:00 이후에 받았다.
             result.extended_complete = (
                 result.complete

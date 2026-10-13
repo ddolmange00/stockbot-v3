@@ -869,3 +869,55 @@ def test_a_day_on_the_raw_daily_close_is_written(tmp_path: Path) -> None:
             len([r for r in read(tmp_path, "KR", day)["rows"] if r["instrument_id"] == "005930"])
             == 380
         )
+
+
+# ── 결손 원인 코드(리드 46 2026-10-13) ──────────────────────────────────────────
+
+
+def _cal(market: str, start: date, end: date) -> list[tuple[date, int]]:
+    """월~금 거래일 달력(마감 15:30)."""
+    out, day = [], start
+    while day <= end:
+        if day.weekday() < 5:
+            out.append((day, int(datetime(day.year, day.month, day.day, 15, 30, tzinfo=KST).timestamp() * 1e9)))
+        day += timedelta(days=1)
+    return out
+
+
+def _at(day: str, hh: int, mm: int) -> int:
+    d = date.fromisoformat(day)
+    return int(datetime(d.year, d.month, d.day, hh, mm, tzinfo=KST).timestamp() * 1e9)
+
+
+def test_the_recheck_instant_is_the_next_session_0935() -> None:
+    assert job.recheck_ns("KR", date(2026, 10, 13), _cal) == _at("2026-10-14", 9, 35)
+    assert job.recheck_ns("KR", date(2026, 10, 16), _cal) == _at("2026-10-19", 9, 35)  # Friday -> Monday
+
+
+def test_the_ledger_tells_a_late_fill_from_a_permanent_gap(tmp_path: Path) -> None:
+    path = tmp_path / "backfill_minute" / "incomplete.KR.json"
+    day = date(2026, 10, 13)
+    due = job.recheck_ns("KR", day, _cal)
+    ledger = job.IncompleteLedger(path)
+    assert ledger.observe("469900", day, False, "SOURCE_EMPTY", _at("2026-10-13", 20, 30), due) == job.CAUSE_PENDING
+    assert ledger.observe("290560", day, False, "PAGE_LIMIT", _at("2026-10-13", 20, 30), due) == job.CAUSE_PENDING
+    assert ledger.observe("005930", day, True, None, _at("2026-10-13", 20, 30), due) is None  # never short: no entry
+    ledger.save(_at("2026-10-13", 20, 35))
+
+    again = job.IncompleteLedger(path)
+    assert again.pending() == {"469900": {day}, "290560": {day}}
+    # The 09:35 recheck: one is whole now (the source filled late), the other still short (a permanent gap).
+    assert again.observe("469900", day, True, None, _at("2026-10-14", 9, 36), due) == job.CAUSE_LATE_FILL
+    assert again.observe("290560", day, False, "PAGE_LIMIT", _at("2026-10-14", 9, 36), due) == job.CAUSE_PERMANENT
+    again.save(_at("2026-10-14", 9, 37))
+    entries = job.IncompleteLedger(path).entries
+    assert entries["469900:2026-10-13"]["cause"] == job.CAUSE_LATE_FILL
+    assert entries["290560:2026-10-13"]["reason"] == "PAGE_LIMIT" and len(entries["290560:2026-10-13"]["runs"]) == 2
+    assert job.IncompleteLedger(path).pending() == {}
+
+
+def test_a_short_day_seen_only_after_the_recheck_instant_is_permanent_at_once(tmp_path: Path) -> None:
+    ledger = job.IncompleteLedger(tmp_path / "l.json")
+    day = date(2026, 9, 1)
+    assert ledger.observe("012205", day, False, "SOURCE_EMPTY", _at("2026-10-13", 20, 30),
+                          job.recheck_ns("KR", day, _cal)) == job.CAUSE_PERMANENT  # fmt: skip
