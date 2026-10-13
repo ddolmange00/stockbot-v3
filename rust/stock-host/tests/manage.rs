@@ -2269,13 +2269,21 @@ fn an_after_hours_breach_sells_in_the_after_market() {
 
 /// Without a broker window for the session the breach is held
 /// `EXT_SESSION_ORDER_UNSUPPORTED` and arms the protection deadline (the next
-/// window or the regular open answers it); an NXT session is held
+/// window or the regular open answers it). An NXT session whose minutes are
+/// not collected printed nothing: it decides and records nothing (every
+/// held lot, every morning before 09:00); a breach printed in one is held
 /// `NXT_NOT_SUPPORTED` and decides nothing else.
 #[test]
 fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_waits() {
     let (mut h, lot) = parity();
     let at = h.at(0, "16:30:00");
-    let nxt = h.extended_as(NXT_AFTER, Some(NXT_NOT_COLLECTED), at, 0, true);
+    let unprinted = h.extended_as(NXT_AFTER, Some(NXT_NOT_COLLECTED), at, 0, true);
+    assert!(
+        unprinted.outputs.is_empty(),
+        "nothing printed, nothing recorded: {:?}",
+        unprinted.outputs
+    );
+    let nxt = h.extended_as(NXT_AFTER, None, at + NS, 1_390, true);
     assert!(plans(&nxt).is_empty());
     assert_eq!(
         held(&nxt),
