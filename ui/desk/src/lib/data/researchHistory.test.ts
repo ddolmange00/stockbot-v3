@@ -46,6 +46,10 @@ describe('원 판본 이력 · 실제 Rust 보존/조회 봉투', () => {
       (o: any) => { o.data.selected.macro_review.matches_current_deep_analysis = true; },
       (o: any) => { o.data.publication_status = 'PUBLISHED'; },
       (o: any) => { o.data.selected.public_document = '{}'; },
+      // 원문 칸 그대로 + SB-52 빈 사유 추가만 허용 — 바뀐 값·빠진 칸·사유 아닌 추가 칸은 원문이 아니다.
+      (o: any) => { o.data.selected.advice.horizon_decision_scores.decision_cutoff = '2026-01-01T00:00:00Z'; },
+      (o: any) => { delete o.data.selected.advice.horizon_decision_scores.daily_basis; },
+      (o: any) => { o.data.selected.advice.horizon_decision_scores.extra_note = 'x'; },
       (o: any) => { o.data.as_of_ns = '0'; },
       (o: any) => { o.data.selected.record.archived_at_ns = 1790932800000000000; },
       (o: any) => { o.data.records[0].archived_at_ns = '9223372036854775808'; },

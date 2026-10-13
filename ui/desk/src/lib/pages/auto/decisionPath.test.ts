@@ -83,10 +83,17 @@ describe('플레이북 · 무장 · 확인 조건', () => {
   it('무장 = 서버 상태 그대로 + HOT·무장 시각은 공백, 확인 = 최근 미진입 판정 + 확인 TF 공백', () => {
     const v = decisionPath(golden(), null);
     expect(v.armed).toEqual({ state: 'SCENARIO_READY', entry_state: 'WATCH', gap: GAPS.hot });
-    // 점수카드: 골든 서버 응답에 score_card 칸이 없으면(옛 서버) 계약 공백, 서버 사유가 있으면 그 사유(§15)
-    expect(v.score).toEqual({ card: null, why: null, gap: GAPS.score });
-    const reasoned = decisionPath({ ...golden(), score_card: null, score_card_blank_reason: '점수 카드를 실은 자본 결정 없음' }, null);
-    expect(reasoned.score).toEqual({ card: null, why: '점수 카드를 실은 자본 결정 없음', gap: null });
+    // 점수카드(§15): 지금 서버의 골든은 카드 없는 자본 결정 — 카드 null + 서버 사유 그대로, 계약 공백 아님.
+    expect(v.score).toEqual({
+      card: null,
+      why: '점수 카드를 실은 자본 결정 없음 — 아직 자본 결정 전이거나 플레이북 점수를 매기지 않는 결정',
+      gap: null,
+    });
+    // 옛 서버(score_card 칸 자체가 없음) = 계약 공백, 사유를 지어내지 않는다.
+    const old = golden() as Record<string, unknown>;
+    delete old.score_card;
+    delete old.score_card_blank_reason;
+    expect(decisionPath(old as unknown as RuntimeCandidateData, null).score).toEqual({ card: null, why: null, gap: GAPS.score });
     expect(v.confirm.last?.missing_condition).toBe('can_trigger');
     expect(v.confirm.gap).toBe(GAPS.confirm);
   });
