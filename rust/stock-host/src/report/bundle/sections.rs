@@ -821,7 +821,9 @@ fn business(b: &mut Builder, s: &Sources) {
                     "업종 키 {} 의 1단 분석 종목 중 시가총액이 가까운 순 {}개 · 1단 스냅샷 {} 의 현재 배수 — 피어 밴드가 아니라 현재값 비교",
                     s.sector_key.as_deref().unwrap_or("-"),
                     super::sources::PEERS_MAX,
-                    s.peers_as_of.as_deref().unwrap_or("날짜 미상")
+                    s.peers_as_of
+                        .as_deref()
+                        .unwrap_or("(스냅샷이 날짜 필드를 싣지 않음)")
                 )),
             ));
         }
@@ -2270,7 +2272,9 @@ fn chart_facts(b: &mut Builder, pattern: &Value, market: MarketId, at: i64) {
         }
         _ => notes.push(format!(
             "CONFLUENCE 띠 없음 — {} (시나리오 띠 규칙은 셋업의 X 로 대체)",
-            levels["cause"].as_str().unwrap_or("원인 미기재")
+            levels["cause"]
+                .as_str()
+                .unwrap_or("데스크 패턴 블록의 levels 에 input·cause 가 둘 다 없음")
         )),
     }
     for c in pattern["causes"].as_array().into_iter().flatten() {
