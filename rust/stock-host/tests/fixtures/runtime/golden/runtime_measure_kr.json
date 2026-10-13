@@ -116,6 +116,45 @@
             }
           }
         ],
+        "high52w": [
+          {
+            "expectancy_r": null,
+            "expectancy_r_blank_reason": {
+              "cause": "NO_R",
+              "code": "UNJUDGEABLE",
+              "input": "position_state 1R (SWING lot)",
+              "quality": "R 없음",
+              "text": "닫힌 lot 1개 중 1R 이 있는 lot 없음"
+            },
+            "key": "AXIS_NOT_STAMPED",
+            "mean_r": null,
+            "mean_r_blank_reason": {
+              "cause": "NO_R",
+              "code": "UNJUDGEABLE",
+              "input": "position_state 1R (SWING lot)",
+              "quality": "R 없음",
+              "text": "닫힌 lot 1개 중 1R 이 있는 lot 없음"
+            },
+            "n": 0,
+            "n_without_r": 1,
+            "payoff_ratio": null,
+            "payoff_ratio_blank_reason": {
+              "cause": "NO_R",
+              "code": "UNJUDGEABLE",
+              "input": "position_state 1R (SWING lot)",
+              "quality": "R 없음",
+              "text": "닫힌 lot 1개 중 1R 이 있는 lot 없음"
+            },
+            "win_rate_pct": null,
+            "win_rate_pct_blank_reason": {
+              "cause": "NO_R",
+              "code": "UNJUDGEABLE",
+              "input": "position_state 1R (SWING lot)",
+              "quality": "R 없음",
+              "text": "닫힌 lot 1개 중 1R 이 있는 lot 없음"
+            }
+          }
+        ],
         "playbook": [
           {
             "expectancy_r": null,
@@ -194,7 +233,85 @@
             }
           }
         ],
+        "sector_heat": [
+          {
+            "expectancy_r": null,
+            "expectancy_r_blank_reason": {
+              "cause": "NO_R",
+              "code": "UNJUDGEABLE",
+              "input": "position_state 1R (SWING lot)",
+              "quality": "R 없음",
+              "text": "닫힌 lot 1개 중 1R 이 있는 lot 없음"
+            },
+            "key": "AXIS_NOT_STAMPED",
+            "mean_r": null,
+            "mean_r_blank_reason": {
+              "cause": "NO_R",
+              "code": "UNJUDGEABLE",
+              "input": "position_state 1R (SWING lot)",
+              "quality": "R 없음",
+              "text": "닫힌 lot 1개 중 1R 이 있는 lot 없음"
+            },
+            "n": 0,
+            "n_without_r": 1,
+            "payoff_ratio": null,
+            "payoff_ratio_blank_reason": {
+              "cause": "NO_R",
+              "code": "UNJUDGEABLE",
+              "input": "position_state 1R (SWING lot)",
+              "quality": "R 없음",
+              "text": "닫힌 lot 1개 중 1R 이 있는 lot 없음"
+            },
+            "win_rate_pct": null,
+            "win_rate_pct_blank_reason": {
+              "cause": "NO_R",
+              "code": "UNJUDGEABLE",
+              "input": "position_state 1R (SWING lot)",
+              "quality": "R 없음",
+              "text": "닫힌 lot 1개 중 1R 이 있는 lot 없음"
+            }
+          }
+        ],
         "zone": [
+          {
+            "expectancy_r": null,
+            "expectancy_r_blank_reason": {
+              "cause": "NO_R",
+              "code": "UNJUDGEABLE",
+              "input": "position_state 1R (SWING lot)",
+              "quality": "R 없음",
+              "text": "닫힌 lot 1개 중 1R 이 있는 lot 없음"
+            },
+            "key": "AXIS_NOT_STAMPED",
+            "mean_r": null,
+            "mean_r_blank_reason": {
+              "cause": "NO_R",
+              "code": "UNJUDGEABLE",
+              "input": "position_state 1R (SWING lot)",
+              "quality": "R 없음",
+              "text": "닫힌 lot 1개 중 1R 이 있는 lot 없음"
+            },
+            "n": 0,
+            "n_without_r": 1,
+            "payoff_ratio": null,
+            "payoff_ratio_blank_reason": {
+              "cause": "NO_R",
+              "code": "UNJUDGEABLE",
+              "input": "position_state 1R (SWING lot)",
+              "quality": "R 없음",
+              "text": "닫힌 lot 1개 중 1R 이 있는 lot 없음"
+            },
+            "win_rate_pct": null,
+            "win_rate_pct_blank_reason": {
+              "cause": "NO_R",
+              "code": "UNJUDGEABLE",
+              "input": "position_state 1R (SWING lot)",
+              "quality": "R 없음",
+              "text": "닫힌 lot 1개 중 1R 이 있는 lot 없음"
+            }
+          }
+        ],
+        "zone_hold": [
           {
             "expectancy_r": null,
             "expectancy_r_blank_reason": {
@@ -234,7 +351,7 @@
           }
         ]
       },
-      "basis": "닫힌 SWING lot 중 position_state 1R 이 있는 것; 축 = lot 을 연 CAPITAL_DECISION 의 score_playbook_*·score_grade_*·score_regime_*·zone_hold_at_e_basis_* 표지",
+      "basis": "닫힌 SWING lot 중 position_state 1R 이 있는 것; 축 = lot 을 연 CAPITAL_DECISION 의 score_playbook_*·score_grade_*·score_regime_*·zone_hold_at_e_basis_* 표지, 구간 축 = 같은 링크의 score_f_sector_hot_count(섹터 열기, f 3구간)·score_raw_high52w_nearness(52주 고점 대비, 4구간)·score_f_zone_hold_at_e(존 hold, f 4구간 또는 상태 코드) — 값이 없으면 생산자의 MISSING 원인",
       "weekly": [
         {
           "expectancy_r": null,

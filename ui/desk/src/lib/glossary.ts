@@ -56,6 +56,7 @@ export type Domain =
   | 'measureConfidence'
   | 'captureStage'
   | 'captureSource'
+  | 'measureBucket'
   | 'rebaseStatus'
   | 'runnerObs'
   | 'setup'
@@ -841,6 +842,21 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     WATCH: '진입 대기',
     ENTRY: '그날 진입',
     HELD: '보유 중',
+  },
+  /** §16 R 구간 축의 구간 코드(서버 `measure.rs` `interval_of`) — f 는 점수표의 정규화 값, 52주는 고점 대비 종가. */
+  measureBucket: {
+    F_0_33: 'f 0–⅓',
+    F_33_67: 'f ⅓–⅔',
+    F_67_100: 'f ⅔–1',
+    F_0_25: 'f 0–0.25',
+    F_25_50: 'f 0.25–0.5',
+    F_50_75: 'f 0.5–0.75',
+    F_75_100: 'f 0.75–1',
+    NEW_HIGH: '신고가(고점 이상)',
+    WITHIN_5: '고점 5 % 안',
+    WITHIN_15: '고점 5–15 %',
+    BELOW_15: '고점 15 % 넘게 아래',
+    NO_BAND_AT_E: 'E 에 존 없음',
   },
   /** §16 B 놓친 원인을 읽은 곳(생산자 `cause_source`). */
   captureSource: {
