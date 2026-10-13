@@ -763,6 +763,19 @@ fn business(b: &mut Builder, s: &Sources) {
     match &s.peers {
         Ok(peers) => {
             let unit = currency(s.market);
+            if let Some(date) = &s.peers_as_of {
+                b.text(
+                    "PEER-ASOF".into(),
+                    "peers",
+                    "피어 배수 기준일 (1단 분석 스냅샷, 현재값)".into(),
+                    date,
+                    Unit::Date,
+                    A,
+                    "1단 분석 스냅샷".into(),
+                    None,
+                    s.as_of_ns,
+                );
+            }
             let mut rows = Vec::new();
             for peer in peers {
                 let mut cells = Vec::new();
@@ -805,9 +818,10 @@ fn business(b: &mut Builder, s: &Sources) {
                 ],
                 rows,
                 Some(format!(
-                    "업종 키 {} 의 1단 분석 종목 중 시가총액이 가까운 순 {}개",
+                    "업종 키 {} 의 1단 분석 종목 중 시가총액이 가까운 순 {}개 · 1단 스냅샷 {} 의 현재 배수 — 피어 밴드가 아니라 현재값 비교",
                     s.sector_key.as_deref().unwrap_or("-"),
-                    super::sources::PEERS_MAX
+                    super::sources::PEERS_MAX,
+                    s.peers_as_of.as_deref().unwrap_or("날짜 미상")
                 )),
             ));
         }
@@ -955,88 +969,159 @@ fn valuation(
             "감가상각비 계정이 재무 전 라인 정규화(statements.v1, N1) 뒤에 생김",
         ))],
     ));
-    // The PER band: daily close over the annual EPS filed by that day, five years.
-    let mut band_per: Vec<f64> = Vec::new();
-    if let Ok(series) = &s.series
-        && let Some(own) = series.get(&s.symbol)
-    {
-        let filed: Vec<(NaiveDate, f64)> = annual(periods, 10)
+    // The bands (lead 6e 2026-10-14: computed per request, point in time): each session of the
+    // window, its raw close (as traded — the view series is split-adjusted) over the annual figure
+    // filed by that day; PBR and PSR with that day's listed shares (`instrument_reference`).
+    let filed = |field: &str, per_share: bool| -> Vec<(NaiveDate, f64)> {
+        let mut out: Vec<(NaiveDate, f64)> = annual(periods, 10)
             .iter()
             .filter_map(|p| {
-                let eps = p.number("eps")?;
+                let value = if per_share {
+                    p.number(field)
+                } else {
+                    amount(p, field)
+                }?;
                 let day =
                     chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(period_available_ns(p))
                         .date_naive();
-                Some((day, eps))
+                Some((day, value))
             })
             .collect();
-        let start = own
-            .days
-            .last()
-            .map(|d| *d - chrono::Duration::days(i64::from(assumptions.band_years) * 365));
-        for (day, close) in own.days.iter().zip(&own.close) {
-            if start.is_some_and(|s| *day < s) {
-                continue;
-            }
-            if let Some((_, eps)) = filed.iter().rev().find(|(d, _)| d <= day)
-                && *eps > 0.0
-            {
-                band_per.push(close / eps);
-            }
-        }
-    }
+        out.sort_by_key(|(day, _)| *day);
+        out
+    };
+    let known_by = |list: &[(NaiveDate, f64)], day: NaiveDate| {
+        list.iter()
+            .rev()
+            .find(|(known, _)| *known <= day)
+            .map(|(_, value)| *value)
+    };
+    let (eps_filed, equity_filed, revenue_filed) = (
+        filed("eps", true),
+        filed("total_equity", false),
+        filed("revenue", false),
+    );
+    let shares_by_day: &[(NaiveDate, f64)] = s.shares.as_deref().unwrap_or(&[]);
+    let window_start = s
+        .raw_close
+        .keys()
+        .next_back()
+        .map(|last| *last - chrono::Duration::days(i64::from(assumptions.band_years) * 365));
+    let window: Vec<(NaiveDate, f64)> = s
+        .raw_close
+        .iter()
+        .filter(|(day, _)| window_start.is_some_and(|start| **day >= start))
+        .map(|(day, close)| (*day, *close))
+        .collect();
+    let band_per: Vec<f64> = window
+        .iter()
+        .filter_map(|(day, close)| {
+            let eps = known_by(&eps_filed, *day).filter(|e| *e > 0.0)?;
+            Some(close / eps)
+        })
+        .collect();
+    let per_shares_of = |filed: &[(NaiveDate, f64)]| -> Vec<f64> {
+        window
+            .iter()
+            .filter_map(|(day, close)| {
+                let shares = known_by(shares_by_day, *day)?;
+                let figure = known_by(filed, *day).filter(|v| *v > 0.0)?;
+                Some(close * shares / figure)
+            })
+            .collect()
+    };
+    let (band_pbr, band_psr) = (per_shares_of(&equity_filed), per_shares_of(&revenue_filed));
     let q = &assumptions.band_quantiles;
-    let band = [q.bear, q.base, q.bull].map(|p| quantile(&band_per, p));
-    let mut band_cells = Vec::new();
-    for ((name, quant), id) in ["bear", "base", "bull"].iter().zip(band).zip([
-        "VAL-PER-BAND-P25",
-        "VAL-PER-BAND-P50",
-        "VAL-PER-BAND-P75",
-    ]) {
-        band_cells.push(
-            quant
+    let years = assumptions.band_years;
+    let band_row = |b: &mut Builder,
+                    name: &str,
+                    series: &[f64],
+                    current: Option<f64>,
+                    short: &str|
+     -> (stock_analysis::report::contract::Row, [Option<f64>; 3]) {
+        let band = [q.bear, q.base, q.bull].map(|p| quantile(series, p));
+        let mut cells = Vec::new();
+        for ((scenario, quant), suffix) in ["bear", "base", "bull"]
+            .iter()
+            .zip(band)
+            .zip(["P25", "P50", "P75"])
+        {
+            cells.push(
+                quant
+                    .and_then(|v| {
+                        calc(
+                            b,
+                            &format!("VAL-{name}-BAND-{suffix}"),
+                            &format!("{name} {years}년 밴드 {scenario} 분위"),
+                            v,
+                            Unit::Multiple,
+                            1,
+                        )
+                    })
+                    .ok_or_else(|| cause("BAND_SHORT_HISTORY", short)),
+            );
+        }
+        cells.push(
+            current
+                .and_then(|c| percentile_rank(series, c))
                 .and_then(|v| {
                     calc(
                         b,
-                        id,
-                        &format!("PER 5년 밴드 {name} 분위"),
+                        &format!("VAL-{name}-PCTILE"),
+                        &format!("현재 {name} 의 {years}년 분위"),
                         v,
-                        Unit::Multiple,
-                        1,
+                        Unit::Pct,
+                        0,
                     )
                 })
                 .ok_or_else(|| {
                     cause(
                         "BAND_SHORT_HISTORY",
-                        "5년 PER 밴드를 만들 일봉·EPS 가 모자람",
+                        format!("현재 {name} 분위를 계산할 수 없음"),
                     )
                 }),
         );
-    }
-    let per_rank = per.and_then(|p| percentile_rank(&band_per, p));
-    band_cells.push(
-        per_rank
-            .and_then(|v| calc(b, "VAL-PER-PCTILE", "현재 PER 의 5년 분위", v, Unit::Pct, 0))
-            .ok_or_else(|| cause("BAND_SHORT_HISTORY", "현재 PER 분위를 계산할 수 없음")),
+        (
+            row(
+                &format!("VAL-{name}-BAND"),
+                &format!("{name} {years}년 밴드 (하·중·상 분위, 현재 분위)"),
+                cells,
+            ),
+            band,
+        )
+    };
+    let (per_row, band) = band_row(
+        b,
+        "PER",
+        &band_per,
+        per,
+        "PER 밴드를 만들 일봉·EPS 가 모자람",
     );
-    mult_rows.push(row(
-        "VAL-PER-BAND",
-        "PER 5년 밴드 (하·중·상 분위, 현재 분위)",
-        band_cells,
-    ));
-    for (id, label) in [
-        ("VAL-PBR-BAND", "PBR 5년 밴드"),
-        ("VAL-PSR-BAND", "PSR 5년 밴드"),
-    ] {
-        mult_rows.push(row(
-            id,
-            label,
-            vec![Err(cause(
-                "BAND_SHARES_HISTORY_NOT_READ",
-                "과거 주식수 이력(instrument_reference) 읽기가 아직 묶음에 없음",
-            ))],
-        ));
+    mult_rows.push(per_row);
+    match &s.shares {
+        Ok(_) => {
+            for (name, series, current) in [("PBR", &band_pbr, pbr), ("PSR", &band_psr, psr)] {
+                let (band_cells, _) = band_row(
+                    b,
+                    name,
+                    series,
+                    current,
+                    "밴드를 만들 일봉·연간 재무·그날의 상장주식수가 모자람",
+                );
+                mult_rows.push(band_cells);
+            }
+        }
+        Err(c) => {
+            for (id, label) in [("VAL-PBR-BAND", "PBR 밴드"), ("VAL-PSR-BAND", "PSR 밴드")] {
+                mult_rows.push(row(id, label, vec![Err(c.clone())]));
+            }
+        }
     }
+    let shares_span = match shares_by_day {
+        [first, .., last] => format!(" · 상장주식수 이력 {} ~ {}", first.0, last.0),
+        [only] => format!(" · 상장주식수 이력 {} 하루", only.0),
+        [] => String::new(),
+    };
     b.table(table(
         "multiples",
         "valuation",
@@ -1045,8 +1130,9 @@ fn valuation(
         vec![("value".into(), "값".into())],
         mult_rows,
         Some(format!(
-            "밴드 = 최근 {}년 일별 종가 / 그날까지 공시된 연간 EPS 의 분위(하 {} · 중 {} · 상 {})",
-            assumptions.band_years, q.bear, q.base, q.bull
+            "밴드 = 최근 {years}년 매 거래일의 원주가(그날 체결 가격, 수정주가 아님) ÷ 그날까지 공시된 연간 EPS · \
+             BPS(자본 ÷ 그날 상장주식수) · SPS(매출 ÷ 그날 상장주식수) 의 분위(하 {} · 중 {} · 상 {}){shares_span}",
+            q.bear, q.base, q.bull
         )),
     ));
     // The assumption table.
