@@ -303,6 +303,8 @@ struct Run<'a> {
     trade_date: String,
     session: Option<SessionSpec>,
     report: OneNameReport,
+    /// Order numbers the broker took this run, in order.
+    sent_odnos: Vec<String>,
 }
 
 /// Runs the test once (module doc) and returns its report.
@@ -362,8 +364,12 @@ pub fn run(
         trade_date,
         session: None,
         report,
+        sent_odnos: Vec::new(),
     };
     let (outcome, exit, reason) = state.drive();
+    if state.report.orders_sent > 0 {
+        state.daily_orders_after();
+    }
     let mut report = state.report;
     report.outcome = outcome;
     report.exit = exit;
@@ -817,6 +823,9 @@ impl Run<'_> {
                 }
             }
         };
+        if let Some(odno) = &working.odno {
+            self.sent_odnos.push(odno.clone());
+        }
         let filled = self.watch(side, qty, held_before, &working);
         if filled >= qty {
             return LegEnd::Filled(qty);
@@ -977,6 +986,40 @@ impl Run<'_> {
             }
         }
         None
+    }
+
+    /// The day's orders read once more after a run that sent (lead 46,
+    /// SB-48 3(b)): how many rows `VTTC0081R` returns, the name's rows, and
+    /// whether each order this run sent has its row — a restarted execd takes
+    /// a working paper order back only from that row (`match_unknown`), and
+    /// paper has not been seen to return one. Recorded; the outcome is not
+    /// changed by it.
+    fn daily_orders_after(&mut self) {
+        let date = self.trade_date.clone();
+        let detail = match self.broker.daily_orders(&date) {
+            Err(error) => json!({ "error": error }),
+            Ok(orders) => {
+                let on_name: Vec<&DailyCcldRow> = orders
+                    .rows
+                    .iter()
+                    .filter(|row| field(row, "pdno").as_deref() == Some(self.plan.code.as_str()))
+                    .collect();
+                let sent: Vec<Value> = self
+                    .sent_odnos
+                    .iter()
+                    .map(|odno| {
+                        let row = orders.rows.iter().any(|row| {
+                            field(row, "odno")
+                                .is_some_and(|row_odno| odno_key(&row_odno) == odno_key(odno))
+                        });
+                        json!({ "odno": odno, "row": row })
+                    })
+                    .collect();
+                json!({ "rows": orders.rows.len(), "pages": orders.pages, "msg_cd": orders.msg_cd,
+                        "on_name": on_name, "sent": sent })
+            }
+        };
+        self.note("daily_orders_after", detail);
     }
 
     /// The day's row of `working`, when the day's orders hold one.
