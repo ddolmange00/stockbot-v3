@@ -749,3 +749,13 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
   6. 33의 PowerShell 승격 구현(7ebf6c29c)은 02의 Rust 명령으로 대체해 지웠다. 구현이 둘이 되지 않게 하려는 것이다.
 - **부팅 단계별 메모리 계측(33 470828896, 미빌드)**: SHADOW_BOOT_STAGE와 HOST_OPEN_STAGE 줄에 rss_bytes, rss_delta_bytes, peak_rss_bytes, private_commit_bytes가 붙는다. 리허설 firstboot에서 delta 순으로 가장 큰 두 단계를 뽑는다. 줄이는 항목은 원장에 열고 담당은 46이 정한다.
 - **미리보기 = 917ebd58f (20:2x)**: 470828896 계측, 5a f65a0145e(필드별 품질), 02 cd197070e(C1-4 B), 33 7ebf6c29c → 5ea2746e9(승격은 stockctl 호출), ec c0523cff4(18/n, 19/n, §15), 02 2ea142ba2(--stage, promote), 5a 5f69259e9(US 섹터 폴, 규칙 .4). 배열은 671개에서 0 불일치, 구조체 새 누락은 0이다.
+- **밤샘 대기열(리드 22:2x)**:
+  1. 33 첫 회차: workspace check → SB-63 → deploy → 02 골든 → liquidity_floor → daily_values 메모리.
+     - 1회성 작업 `33-46ok-slot-sb63-20261013`이고, 컷오프는 08:30이다.
+     - 22:14에 시작했다. 여유가 1.2~1.45 GB라 3 GB가 될 때까지 대기 중이다.
+  2. **crypto-8c 한 칸**: 1~2 h, -j1, 3 GB에서 시작하고 0.5 GB에서 멈춘다. 시작 신호는 33이 보낸다. 08:30 뒤에는 주지 않는다.
+  3. 작업자 회차는 ec → c2 → 5a(휠 + pytest) → b6 → af → 02 순서다.
+  - af 데이터 작업 결과(22:15): 크레온 매물대 KR은 63개 파티션으로 끝났다. 2026-08만 gen 2이고, --no-gc라 지운 세대는 없다. SB-43b, lake_m1 KR·US, 10-13 KR 재수집은 아직 안 돌았다. 순서는 46이 정한다.
+- **runtime 세대 25 = c2 SB-74 A 영속 결함 수정(리드 22:2x)**: candidate_record 불변 트리거가 시나리오 개정 UPDATE를 거부한다. 25는 b6의 24 위에 미리보기 머리에서 만든다.
+  - 리허설은 live 사본과 체인 경로 둘 다 **25까지** 올린다(23 SB-55 → 24 kill_scopes → 25).
+  - **릴리스 노트 롤백 주의**: 세대 25(그리고 24·23)로 올린 runtime.sqlite는 옛 바이너리가 열지 않는다. 롤백은 설치 단계 d의 백업 DB로 되돌리는 것이다. Part A의 InjectedWire.revisions 저널 줄도 옛 바이너리가 거부한다(위 주의).
