@@ -22,12 +22,18 @@
 //!
 //! # Bands ([`build_bands`])
 //!
-//! Evidence is sorted by its lower edge and folded greedily: an item joins the
-//! open band when its `lo` is within the tolerance of the band's **first**
+//! Evidence is sorted by its lower edge and folded greedily. An item whose box
+//! reaches into the open band (its `lo` at or below the band's upper edge so
+//! far) is the same place and joins, the band covering its box. Across a gap,
+//! an item joins when its `lo` is within the tolerance of the band's **first**
 //! member's `hi` (first-member anchoring, as [`cluster_levels`]
-//! (crate::structure::cluster::cluster_levels) — no transitive drift). The
-//! band is the union of its members' boxes (a zone box already spans the
-//! pivot's wick). The tolerance has two preregistered modes ([`BandWidth`];
+//! (crate::structure::cluster::cluster_levels) — no transitive drift across
+//! gaps). The band is the union of its members' boxes (a zone box already
+//! spans the pivot's wick), so bands never overlap, nest, or reach into the
+//! band holding the price (lead 6e 2026-10-14: a box inside a band that a
+//! wide later member had stretched used to open a band of its own inside it —
+//! a "resistance" within the band holding the price). The tolerance has two
+//! preregistered modes ([`BandWidth`];
 //! the data decides between them, lead 46 2026-10-13):
 //!
 //! * [`BandWidth::Single`] — `max(0.5 × D1-ATR, 3 ticks)` for everything
@@ -503,19 +509,28 @@ pub fn build_bands(
         ))
     });
 
-    let mut groups: Vec<Vec<&Evidence>> = Vec::new();
+    // Each band's members and the upper edge of their union so far.
+    let mut groups: Vec<(Vec<&Evidence>, i64)> = Vec::new();
     for e in items {
-        if let Some(group) = groups.last_mut() {
+        if let Some((group, hi)) = groups.last_mut() {
+            // A box reaching into the open band is the same place: it joins and the band
+            // covers it (module doc, "Bands").
+            if e.lo.raw() <= *hi {
+                *hi = (*hi).max(e.hi.raw());
+                group.push(e);
+                continue;
+            }
             let first = group[0];
             let tol = width
                 .tolerance(first, d1_atr, tick.raw())
                 .min(width.tolerance(e, d1_atr, tick.raw()));
             if e.lo.raw() - first.hi.raw() <= tol {
+                *hi = (*hi).max(e.hi.raw());
                 group.push(e);
                 continue;
             }
         }
-        groups.push(vec![e]);
+        groups.push((vec![e], e.hi.raw()));
     }
 
     let mut set = BandSet {
@@ -526,7 +541,7 @@ pub fn build_bands(
         above: Vec::new(),
         inside: Vec::new(),
     };
-    for group in groups {
+    for (group, _) in groups {
         let lo = group.iter().map(|e| e.lo.raw()).min().unwrap_or(0);
         let hi = group.iter().map(|e| e.hi.raw()).max().unwrap_or(0);
         let side = if hi < price.raw() {
