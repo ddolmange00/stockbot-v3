@@ -331,6 +331,7 @@ const BUILTIN_FEATURES: [(&str, u32); 13] = [
 /// | `STRUCTURE.TIERS` | `structure/tiers.rs` `tier` per M15/H1/D1/W1 and `alignment`, published by `stock-host` `composition/derive.rs` (STR-32 §0-3) |
 /// | `STRUCTURE.CONFLUENCE` | `structure/level_engine.rs` `build_bands` over the W1/D1/H1 evidence, published by `stock-host` `composition/derive.rs` (STR-32 §1-1) |
 /// | `STRUCTURE.SETUPS` | `screen/setups.rs` `scan` over the completed D1 lane, published by `stock-host` `composition/derive.rs` (STR-31) |
+/// | `STRUCTURE.SETUPS_M15` | the same `scan` over the D1 window and the session's completed M15 bars, published by `stock-host` `composition/derive.rs` (B v1) |
 /// | `SESSION.ACTIVITY` | `intraday.rs` `SessionAccumulator` · `rvol_pace` · `rvol_band`, published by `stock-host` `composition/derive.rs` (S-4b) |
 /// | `BENCHMARK.MA50_MA200` | the market benchmark's completed `D1` closes, published by `stock-host` `composition/derive_acc.rs` |
 /// | `HIDDEN_GEM.GRADE` | `accumulate.rs` over the `acc_inputs.v1` snapshots, published by `stock-host` `composition/derive_acc.rs` |
@@ -441,6 +442,14 @@ pub fn builtin() -> CapabilityRegistry {
     // producer-derived like `STRUCTURE.BREAKOUT`; read by the setup discovery
     // rules (`registry::policy::SETUPS_CAPABILITY`), not by a guard.
     add("STRUCTURE.SETUPS".to_owned(), None, Required, None);
+    // The intraday setups (B v1, lead 46 2026-10-13): the same keys for the
+    // `T2`/`T4` pairs judged on the session's completed `M15` bars beside the
+    // daily window, `<id>__detected_at_ns` the `M15` bar's end, value
+    // `tod_rvol`, code `volume_basis` = `TOD_RVOL`. Published per completed
+    // `M15` bar of the regular session by `stock-host` `composition/derive.rs`;
+    // timeframe free and producer-derived like `STRUCTURE.SETUPS`; read by the
+    // setup discovery rules' `M15_SETUP_*` scopes.
+    add("STRUCTURE.SETUPS_M15".to_owned(), None, Required, None);
 
     // The instrument's regular-session activity (S-4b): values `tick_rvol`
     // (scale 4), `session_turnover` and `turnover_floor` (market money scale)

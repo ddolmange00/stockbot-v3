@@ -826,7 +826,7 @@ struct Plan {
     unbound: Vec<String>,
 }
 
-fn plan(packages: &[Package], minutes: bool) -> Plan {
+fn plan(packages: &[Package], minutes: bool, intraday_setups: bool) -> Plan {
     let derivable: Vec<&'static str> = derive::DERIVED_CAPABILITIES
         .into_iter()
         .chain(derive_acc::DERIVED_CAPABILITIES)
@@ -853,6 +853,12 @@ fn plan(packages: &[Package], minutes: bool) -> Plan {
                 ));
             }
         }
+    }
+    // The intraday setups (`derive.rs`, "Intraday setups"; B v1): wherever the daily ones are
+    // derived and the operator states their route (`[capabilities."STRUCTURE.SETUPS_M15"]`), read
+    // by the same setup rules' `M15_SETUP_*` scopes — no package declares them.
+    if intraday_setups && derived.contains(derive::SETUPS) {
+        derived.insert(derive::SETUPS_M15);
     }
     let lanes: Vec<Timeframe> = Timeframe::ALL
         .into_iter()
@@ -3164,7 +3170,19 @@ fn generate(operator: OperatorFile, now_ns: i64, staged: bool) -> Result<Generat
     // 1–2: the packages and what they need bound.
     let packages = compile_packages(&operator.paths.packages, now_ns)?;
     collector_ranks(&operator, &packages)?;
-    let plan = plan(&packages, operator.capabilities.contains_key(MINUTES));
+    let plan = plan(
+        &packages,
+        operator.capabilities.contains_key(MINUTES),
+        operator.capabilities.contains_key(derive::SETUPS_M15),
+    );
+    if plan.derived.contains(&derive::SETUPS)
+        && !operator.capabilities.contains_key(derive::SETUPS_M15)
+    {
+        warnings.push(format!(
+            "capabilities.\"{}\" is not stated: the setup packages are discovered from the daily              judgment only — no intraday setups (B v1; state its provider and freshness to bind              it)",
+            derive::SETUPS_M15
+        ));
+    }
 
     // 3: the calendar.
     let calendars = calendars(

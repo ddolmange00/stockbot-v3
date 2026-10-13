@@ -726,12 +726,12 @@ fn builtin_bar_capabilities_are_exactly_the_supported_timeframes() {
     assert!(!bars.contains(&"OHLCV.H4"));
 
     // Registering the same id twice would overwrite silently, so the total is
-    // pinned: 8 bars + 7 structure (STR-31 adds STRUCTURE.SETUPS, STR-32 §1-1
-    // STRUCTURE.CONFLUENCE, §0-3 STRUCTURE.TIERS) + 1 session
+    // pinned: 8 bars + 8 structure (STR-31 adds STRUCTURE.SETUPS, STR-32 §1-1
+    // STRUCTURE.CONFLUENCE, §0-3 STRUCTURE.TIERS, B v1 STRUCTURE.SETUPS_M15) + 1 session
     // + 13 features + 2 calendar + 5 regime + 1 breadth + 1 sector RS
     // + 3 factor + 1 event + 1 quality + 1 integrity + 5 ACCUMULATE (benchmark
     // gate + four ahead of producer).
-    assert_eq!(builtin.specs.len(), 49);
+    assert_eq!(builtin.specs.len(), 50);
 }
 
 #[test]
@@ -788,6 +788,7 @@ fn the_s4b_capabilities_are_timeframe_free_with_a_required_ceiling() {
         "SESSION.ACTIVITY",
         "STRUCTURE.BREAKOUT",
         "STRUCTURE.SETUPS",
+        "STRUCTURE.SETUPS_M15",
         "STRUCTURE.CONFLUENCE",
         "STRUCTURE.TIERS",
         "BENCHMARK.MA50_MA200",

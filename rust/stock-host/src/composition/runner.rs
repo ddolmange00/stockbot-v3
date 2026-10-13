@@ -6592,6 +6592,26 @@ impl Runner {
                 return;
             }
         };
+        // The past sessions' profiles the intraday setups read (`derive.rs`, "Intraday
+        // setups"): on the session's share count, as the baseline.
+        let profiles = match self.price_basis().share_actions(market, instrument, cutoff) {
+            Some(Err(why)) => Err((
+                "RVOL_TOD_SHARE_ACTIONS_UNREADABLE",
+                1,
+                format!("the share actions of {instrument} cannot be read: {why}"),
+            )),
+            actions => self.regular.tod_profiles_on(
+                market,
+                calendar,
+                instrument,
+                session,
+                cutoff,
+                actions.and_then(|read| read.ok()).as_ref(),
+            ),
+        };
+        if let Some(derivation) = self.derivation.as_mut() {
+            derivation.set_tod_profiles(&view.instrument, session, profiles);
+        }
         if let Some(derivation) = self.derivation.as_mut()
             && let Err(error) =
                 derivation.set_session_inputs(&view.instrument, market, session, inputs)

@@ -2156,7 +2156,7 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         DERIVED_CAPABILITIES.to_vec(),
         DECLARED
             .into_iter()
-            .chain([derived::CONFLUENCE, derived::TIERS])
+            .chain([derived::CONFLUENCE, derived::TIERS, derived::SETUPS_M15])
             .collect::<Vec<_>>(),
         "every derived capability is declared here or bound by a golden of its own"
     );
@@ -4836,10 +4836,29 @@ fn kernel_setups(window: &[Bar], detected_at_ns: i64) -> SetupsDatum {
             proximity_ok: hit.proximity_ok(),
             observe_only: hit.observe_only(),
         };
+        let id = setups::fact_id(hit.setup, hit.timing);
+        // The WATCH list, apart (`derive.rs` "Setups").
+        if let Some(d_atr) = derived::setup_watch_d_atr(&hit) {
+            let key = |field: &str| {
+                format!(
+                    "{}{}",
+                    derived::SETUP_WATCH_PREFIX,
+                    derived::setup_key(&id, field)
+                )
+            };
+            values.insert(
+                key(derived::SETUP_ENTRY),
+                fixed_from_stat(hit.entry).expect("a finite line"),
+            );
+            values.insert(
+                key(derived::SETUP_WATCH_D_ATR),
+                fixed_from_stat(d_atr).expect("a finite distance"),
+            );
+            continue;
+        }
         if !fired.candidate_shaped() {
             continue;
         }
-        let id = setups::fact_id(hit.setup, hit.timing);
         let key = |field: &str| derived::setup_key(&id, field);
         values.insert(
             key(derived::SETUP_ENTRY),
@@ -4961,6 +4980,157 @@ fn last_of<'f>(setups: &[&'f NormalizedFact], instrument: &str) -> &'f Normalize
         .rfind(|fact| fact.instrument == instrument)
         .copied()
         .unwrap_or_else(|| panic!("{instrument}: no setups fact"))
+}
+
+/// The intraday setups (`derive.rs`, "Intraday setups"; B v1): the 52-week fixture judged on
+/// BASIS_END's close, then each completed M15 bar of the next session judges that window with
+/// the session's bar so far — open, range and close of its quarters, its volume the time-of-day
+/// RVOL × the window's mean volume — keeping the T2/T4 candidate-shaped pairs, detected at the
+/// quarter's end. Without the past sessions' profiles it says why, never a guessed volume.
+#[test]
+fn intraday_setups_judge_the_window_with_the_sessions_bar_so_far() {
+    const M15_ROUTE: (&str, &str, &str) = ("kr-setups-m15", derived::SETUPS_M15, KRX);
+    let mut routes = ROUTES.to_vec();
+    routes.push(M15_ROUTE);
+    let facts: Vec<&str> = DECLARED.into_iter().chain([derived::SETUPS_M15]).collect();
+    let rows = rows(MOM, &days_ending(BASIS_END, 260), &momentum_base());
+    let mut world = World::holding_on(&rows, derived::SETUPS_WINDOW, &routes, &facts);
+    world.bars = std::mem::take(&mut world.bars)
+        .with_capacity(Timeframe::M15, 64)
+        .expect("an M15 lane");
+    let evening = kst(BASIS_END, 20, 0);
+    world.until(evening);
+    let held = world
+        .bars
+        .bars(MOM, Timeframe::D1, 260)
+        .expect("MOM's lane")
+        .to_vec();
+    let mut derivation = world.derivation(0);
+    let out = derivation
+        .on_view(&view(MarketId::Kr, MOM, evening, vec![]), &world.bars)
+        .expect("derived");
+    assert_eq!(
+        one(&out, "kr-setups").flags[derived::SETUPS_JUDGED],
+        true,
+        "the window an intraday judgment extends"
+    );
+    let next = "2025-10-15";
+    let close = held.last().expect("a day").close().raw();
+    let quarter = |k: i64, world: &mut World, derivation: &mut Derivation| -> NormalizedFact {
+        let end = kst(next, 9, 15) + k * 15 * MINUTE;
+        let mut bar = ranged_hour(MOM, end, close + 10 * k, 20);
+        bar.route = "kr-m15".into();
+        let mut quarter_view = view(MarketId::Kr, MOM, end + 2 * NS, vec![]);
+        quarter_view
+            .facts
+            .insert(CapabilityId("OHLCV.M15".into()), bar);
+        assert!(
+            world
+                .bars
+                .observe(&quarter_view)
+                .iter()
+                .all(|(_, admitted)| admitted.is_ok()),
+            "the store takes quarter {k}"
+        );
+        let out = derivation
+            .on_view(&quarter_view, &world.bars)
+            .expect("derived");
+        one(&out, "kr-setups-m15").clone()
+    };
+    // No profiles set: not judged, and why.
+    let first = quarter(0, &mut world, &mut derivation);
+    assert_eq!(first.flags[derived::SETUPS_JUDGED], false);
+    assert_eq!(
+        first.codes[derived::SETUPS_UNJUDGED],
+        "INTRADAY_VOLUME_PARTIAL:TOD_PROFILES_NOT_SET"
+    );
+    // Twenty past sessions of 200 shares through each 30-minute step: at 09:30 the two quarters'
+    // 200 (100 each) are an RVOL of exactly 1.
+    let profile: derived::TodProfile = std::array::from_fn(|step| 200 * (step as i64 + 1));
+    derivation.set_tod_profiles(MOM, date(next), Ok(vec![profile; 20]));
+    let second = quarter(1, &mut world, &mut derivation);
+    assert_eq!(second.flags[derived::SETUPS_JUDGED], true, "{second:?}");
+    assert_eq!(
+        second.values[derived::SETUPS_M15_TOD_RVOL],
+        fixed(10_000, 4)
+    );
+    assert_eq!(
+        second.codes[derived::VOLUME_BASIS],
+        derived::VOLUME_BASIS_TOD_RVOL
+    );
+    // The kernel over the same window and bar.
+    let quarters: Vec<Bar> = world
+        .bars
+        .completed(MOM, Timeframe::M15)
+        .map(|done| *done.bar)
+        .collect();
+    assert_eq!(quarters.len(), 2);
+    let open_ns = kst(next, 9, 0);
+    let recent = &held[held.len() - 20..];
+    let mean = recent.iter().map(|bar| bar.volume() as f64).sum::<f64>() / 20.0;
+    let partial = Bar::new(
+        open_ns,
+        quarters[0].open(),
+        quarters
+            .iter()
+            .map(Bar::high)
+            .max_by(|a, b| a.raw().cmp(&b.raw()))
+            .expect("a quarter"),
+        quarters
+            .iter()
+            .map(Bar::low)
+            .min_by(|a, b| a.raw().cmp(&b.raw()))
+            .expect("a quarter"),
+        quarters[1].close(),
+        mean.round() as i64,
+    )
+    .expect("a bar");
+    let mut window = held.clone();
+    window.push(partial);
+    let days: Vec<i32> = window
+        .iter()
+        .map(|bar| stock_analysis::time::date32(kst_day(bar.ts_ns())))
+        .collect();
+    let end = kst(next, 9, 30);
+    let mut expected = BTreeMap::new();
+    for hit in setups::scan(
+        &window,
+        &days,
+        Some(stock_data::screen::patterns::daily::KRW_MONEY_FLOOR),
+    ) {
+        let shaped = SetupFired {
+            setup: hit.setup,
+            timing: hit.timing,
+            ready: hit.bucket == Bucket::Ready,
+            proximity_ok: hit.proximity_ok(),
+            observe_only: hit.observe_only(),
+        }
+        .candidate_shaped();
+        if !shaped || !derived::INTRADAY_TIMINGS.contains(&hit.timing) {
+            continue;
+        }
+        let id = setups::fact_id(hit.setup, hit.timing);
+        expected.insert(
+            derived::setup_key(&id, derived::SETUP_ENTRY),
+            fixed_from_stat(hit.entry).expect("a line"),
+        );
+        expected.insert(
+            derived::setup_key(&id, derived::SETUP_INVALIDATION),
+            fixed_from_stat(hit.invalidation).expect("a line"),
+        );
+        expected.insert(
+            derived::setup_key(&id, derived::SETUP_DETECTED_AT_NS),
+            fixed(end, 0),
+        );
+    }
+    let pairs: BTreeMap<String, Fixed> = second
+        .values
+        .iter()
+        .filter(|(key, _)| key.contains("__"))
+        .map(|(key, value)| (key.clone(), *value))
+        .collect();
+    assert_eq!(pairs, expected);
+    assert_eq!(second.occurred_at_ns, end);
 }
 
 /// A new listing: 30 sessions — the §2 gates admit it from 5, the setups

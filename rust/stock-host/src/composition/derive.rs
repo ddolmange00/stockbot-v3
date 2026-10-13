@@ -22,6 +22,7 @@
 //! | `FEATURE.avg_volume_20` | value `avg_volume(D1, 20)` on the same lane | each completed `D1` bar |
 //! | `STRUCTURE.BREAKOUT` | values `breakout_level`, `base_low` (only when the detection has one), `detected_at_ns`; code `breakout_detector`; flag `breakout_detected` | each completed `D1` bar, once the lane holds [`BREAKOUT_WARMUP`] bars |
 //! | `STRUCTURE.SETUPS` | flag `setups_judged`, value `setups_as_of`; judged: per candidate-shaped pair `<id>` (`setups::fact_id`) values `<id>__entry`, `<id>__invalidation`, `<id>__detected_at_ns`, flags `<id>__fired`, `<id>__bucket_ready`, `<id>__proximity_ok`; not judged: code `setups_unjudged` (`BARS_SHORT_FOR_SETUP:<n>/<need>` · `PRICE_BREAK_UNADJUSTED:<n>/<need>` · `SESSION_GAP_OVER_20D:<n>/<need>` · `REGULAR_VOLUME_UNKNOWN`) | each completed `D1` bar of every lane — a lane short of [`SETUPS_WARMUP`] states it |
+//! | `STRUCTURE.SETUPS_M15` | as `STRUCTURE.SETUPS` for the `T2`/`T4` pairs judged on the day's completed `M15` bars ("Intraday setups"), `<id>__detected_at_ns` the `M15` bar's end; value `tod_rvol`, code `volume_basis` = `TOD_RVOL`; not judged: `setups_unjudged` (`D1_UNJUDGED:<code>` · `D1_WINDOW_STALE:<day>` · `EX_DATE_TODAY:<day>` · `M15_NOT_FROM_OPEN` · `M15_PRICE_SCALE` · `INTRADAY_VOLUME_PARTIAL:<cause>`) | each completed `M15` bar of the regular session |
 //! | `STRUCTURE.ZONES` | values `zone_anchor`, `zone_lo`, `zone_hi`; code `zone_role` | each completed `D1` bar, and again on each completed `H1` bar |
 //! | `STRUCTURE.CONFLUENCE` | value `conf_anchor`; per band below the anchor, nearest first, `sup<k>_lo`, `sup<k>_hi`, `sup<k>_strength`, `sup<k>_evidence_n`, codes `sup<k>_state`, `sup<k>_tfs`, `sup<k>_kinds` (k = 1..[`CONF_BANDS_PER_SIDE`]); the same `res<k>_*` above it and `in_*` for the strongest band holding it; codes `conf_width`, `conf_rule`, `conf_sources`, `vp_evidence` (`READY` | `NOT_READY`), `vp_evidence_cause` (not ready), `vp_bar_source`, `vp_m5` (with an `M5` session); values `vp_sessions`, `vp_window_sessions`, `vp_off_basis` (when any); codes `vp_basis` (when the window mixes bases), `avwap_anchors`, `avwap_missing` (when any); values `conf_as_of_ns`, `conf_generation`; per band code `<p>_id` and value `<p>_intraday_only` (when so); on a refold codes `intra_resolution`, `intra_sources`, `intra_missing` (when any) | each completed `D1` bar, and again with the `H1` and `M15` zones on each completed `M15` or `H1` bar |
 //! | `STRUCTURE.TIERS` | see `derive_tiers.rs` (per tier `w1`, `d1`, `h1`, `m15`: `<p>_structure`, `<p>_pivot_run`, `<p>_slope_ppm`, `<p>_s1_atr`, `<p>_r1_atr`, `<p>_last_break`; `tiers_alignment`, `tiers_basis`, `tiers_rule`) | each completed `D1` bar (the lower lanes through the day's close), and again on each completed `M15` or `H1` bar |
@@ -112,6 +113,38 @@
 //!   fact's availability includes those days' admission and its input digest
 //!   their session, volume and derivation (not the row's revision: the
 //!   morning's restatement of the evening's volume is no new input).
+//!   A judged day also names, apart, every `T2`/`T4` pair of the judge that is
+//!   not candidate-shaped (not `READY`, or out of the timing's reach) and not
+//!   observe-only, whose entry line is within [`SETUP_WATCH_D_ATR_MAX`] ATR of
+//!   the close: `watch__<id>__entry` and `watch__<id>__d_atr` (`(E − close) /
+//!   ATR`) — the WATCH list the runner's `SETUP_WATCH` demand reads (B v1,
+//!   lead 46 2026-10-13); no discovery reads these keys.
+//! * **Intraday setups** (B v1, lead 46 2026-10-13: `docs/research/2026-10-13-hot-proximity-intraday-setups-design.md`
+//!   §B). The daily judgment keeps its window (the kernel lane after the last
+//!   cut, its availability, quality and lineage, or why it was not judged).
+//!   At each completed `M15` bar of a regular session the window of the
+//!   session before is judged again with one more bar: the session's
+//!   completed `M15` bars from its open merged (open = the first one's, high
+//!   and low so far, close = the last one's, on the window's price scale) and
+//!   its volume put on the daily rules' terms by the time-of-day RVOL — the
+//!   bars' volume so far over the mean cumulative regular volume at the same
+//!   offset of the newest 20 known sessions (`stock_data::intraday_levels::rvol_time_of_day`;
+//!   the past sessions' profiles the runner sets once per session from
+//!   `regular_sessions.rs`, [`Derivation::set_tod_profiles`]), times the
+//!   window's mean volume of its last 20 bars: a daily rule reading `volume /
+//!   mean` reads the time-of-day ratio (thresholds the daily ones, `[U]`).
+//!   Only the `T2` (line cross) and `T4` (limit at line) pairs are kept —
+//!   `T3` and `T6` are close definitions, `T5` a daily signal bar, `T1` the
+//!   next session's open; the fact (`STRUCTURE.SETUPS_M15`) names each
+//!   candidate-shaped one as the daily fact does, detected at the `M15` bar's
+//!   end. Not judged, with why: the daily window not judged
+//!   (`D1_UNJUDGED:<its code>`), of another session than the one before
+//!   (`D1_WINDOW_STALE`), an ex-date today (`EX_DATE_TODAY`), the session's
+//!   `M15` bars not from its open (`M15_NOT_FROM_OPEN`), their prices off the
+//!   window's scale (`M15_PRICE_SCALE`), or no time-of-day RVOL
+//!   (`INTRADAY_VOLUME_PARTIAL:<cause>` — fewer than 20 known sessions, the
+//!   first five minutes, no profile set): never a volume guessed from the
+//!   session's progress.
 //! * **Volume basis** (lead 46 #2-1, 정민님 2026-10-05 "소비자 기준 통일"). The
 //!   other daily facts that read volume — the mean volume, the breakout's
 //!   detections (its volume ratio) and the zones and levels (`ZONES`,
@@ -347,7 +380,7 @@ use std::sync::Arc;
 
 use chrono::Datelike;
 use stock_data::adjust::Ratio;
-use stock_data::bar::Bar;
+use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz, trading_days_between};
 use stock_data::edge::segments::Segment;
 use stock_data::error::KernelError;
@@ -433,7 +466,7 @@ pub const TIERS: &str = "STRUCTURE.TIERS";
 
 /// Every capability this module derives — what a composition declares with
 /// `RuntimeComposition::with_derived_facts` (a subset of it, per market).
-pub const DERIVED_CAPABILITIES: [&str; 8] = [
+pub const DERIVED_CAPABILITIES: [&str; 9] = [
     ATR_14,
     AVG_VOLUME_20,
     BREAKOUT,
@@ -442,6 +475,7 @@ pub const DERIVED_CAPABILITIES: [&str; 8] = [
     SETUPS,
     CONFLUENCE,
     TIERS,
+    SETUPS_M15,
 ];
 
 /// Identity of the actual admitted whole-bar input window, including revisions.
@@ -498,6 +532,45 @@ pub const SETUP_BUCKET_READY: &str = "bucket_ready";
 /// `STRUCTURE.SETUPS` per-pair flag: within the timing's reach of the entry
 /// line (always true for a written pair).
 pub const SETUP_PROXIMITY_OK: &str = "proximity_ok";
+/// `STRUCTURE.SETUPS` WATCH keys' prefix (module doc, "Setups"): `watch__<id>__entry`,
+/// `watch__<id>__d_atr`.
+pub const SETUP_WATCH_PREFIX: &str = "watch__";
+/// `STRUCTURE.SETUPS` WATCH value: `(E − close) / ATR` (as a statistic).
+pub const SETUP_WATCH_D_ATR: &str = "d_atr";
+/// The widest `|E − close| / ATR` a WATCH pair is named at (design B-1 1, `[U]`).
+pub const SETUP_WATCH_D_ATR_MAX: f64 = 1.5;
+/// The intraday setups (module doc, "Intraday setups").
+pub const SETUPS_M15: &str = "STRUCTURE.SETUPS_M15";
+/// `STRUCTURE.SETUPS_M15` value: the time-of-day RVOL the session's bar was judged at (scale 4).
+pub const SETUPS_M15_TOD_RVOL: &str = "tod_rvol";
+/// `STRUCTURE.SETUPS_M15`'s `volume_basis` code.
+pub const VOLUME_BASIS_TOD_RVOL: &str = "TOD_RVOL";
+/// `STRUCTURE.SETUPS_M15` unjudged: no time-of-day RVOL (`INTRADAY_VOLUME_PARTIAL:<cause>`).
+pub const INTRADAY_VOLUME_PARTIAL: &str = "INTRADAY_VOLUME_PARTIAL";
+/// The timings judged intraday (module doc, "Intraday setups").
+pub const INTRADAY_TIMINGS: [setups::Timing; 2] =
+    [setups::Timing::LineCross, setups::Timing::LimitAtLine];
+/// No time-of-day RVOL before this far into the session (as the runner's `rvol_tod`, `[U]`).
+pub const TOD_OPENING_FLOOR_NS: i64 = 5 * 60 * 1_000_000_000;
+
+/// Whether `hit` is on the judged day's WATCH list (module doc, "Setups"), with its `(E −
+/// close) / ATR`: a `T2`/`T4` pair, not candidate-shaped, not observe-only, its entry within
+/// [`SETUP_WATCH_D_ATR_MAX`] ATR.
+pub fn setup_watch_d_atr(hit: &setups::SetupHit) -> Option<f64> {
+    let fired = SetupFired {
+        setup: hit.setup,
+        timing: hit.timing,
+        ready: hit.bucket == Bucket::Ready,
+        proximity_ok: hit.proximity_ok(),
+        observe_only: hit.observe_only(),
+    };
+    if fired.candidate_shaped() || hit.observe_only() || !INTRADAY_TIMINGS.contains(&hit.timing) {
+        return None;
+    }
+    let d_atr = hit.entry_dist_atr();
+    (d_atr.is_finite() && d_atr.abs() <= SETUP_WATCH_D_ATR_MAX).then_some(d_atr)
+}
+
 /// `STRUCTURE.ZONES` value: the price the zone was selected below.
 pub const ZONE_ANCHOR: &str = "zone_anchor";
 /// `STRUCTURE.ZONES` value: the zone's lower bound.
@@ -903,6 +976,28 @@ pub struct Derivation {
     /// Per market code, why no disclosure reaches the anchored VWAP there
     /// ([`Derivation::set_event_source`]); absent = fed.
     event_unfed: BTreeMap<&'static str, String>,
+    /// Per instrument and session, its newest 20 known past sessions' cumulative regular
+    /// profiles, or why none (`<code>:<why>`) ([`Derivation::set_tod_profiles`]).
+    tod_profiles:
+        BTreeMap<(String, chrono::NaiveDate), std::result::Result<Vec<TodProfile>, String>>,
+}
+
+/// One past session's cumulative regular volume per 30-minute step
+/// (`regular_sessions.rs` `RegularDay::profile`).
+pub type TodProfile = [i64; super::regular_sessions::PROFILE_STEPS];
+
+/// The daily setups judgment an intraday one extends (module doc, "Intraday setups").
+#[derive(Debug)]
+struct SetupsWindow {
+    /// The kernel lane judged, oldest first (the daily facts' price basis, the regular volume).
+    bars: Vec<Bar>,
+    /// The session judged.
+    day: chrono::NaiveDate,
+    /// Why it was not judged; `None` = judged.
+    unjudged: Option<String>,
+    available_at_ns: i64,
+    quality: Quality,
+    read_set: [u8; 32],
 }
 
 impl core::fmt::Debug for Derivation {
@@ -935,6 +1030,8 @@ struct Instrument {
     /// The confluence's generation and the bands it was bumped on
     /// ([`CONF_GENERATION`]).
     conf_gen: Option<ConfGen>,
+    /// The latest daily setups judgment (module doc, "Intraday setups").
+    setups_window: Option<Arc<SetupsWindow>>,
 }
 
 /// A confluence generation and the listed bands at its bump: `(id, lo, hi,
@@ -993,6 +1090,7 @@ impl Instrument {
             tiers: None,
             published: BTreeMap::new(),
             conf_gen: None,
+            setups_window: None,
         }
     }
 }
@@ -1389,6 +1487,7 @@ impl Derivation {
             vp_error: None,
             event_anchors: BTreeMap::new(),
             event_unfed: BTreeMap::new(),
+            tod_profiles: BTreeMap::new(),
         })
     }
 
@@ -1563,6 +1662,32 @@ impl Derivation {
 
     /// Whether `instrument`'s `session` has its inputs
     /// ([`Derivation::set_session_inputs`]).
+    /// Sets `instrument`'s past sessions' cumulative profiles for `session` (module doc,
+    /// "Intraday setups"; the runner's, from `regular_sessions.rs` `tod_profiles_on`), or why
+    /// there are none (`(code, number, why)`). Profiles of sessions more than
+    /// [`INPUT_SESSIONS_KEPT_DAYS`] calendar days before `session` are forgotten.
+    pub fn set_tod_profiles(
+        &mut self,
+        instrument: &str,
+        session: chrono::NaiveDate,
+        profiles: std::result::Result<Vec<TodProfile>, (&'static str, i64, String)>,
+    ) {
+        if let Some(oldest) = session.checked_sub_days(chrono::Days::new(INPUT_SESSIONS_KEPT_DAYS))
+        {
+            self.tod_profiles.retain(|(_, held), _| *held >= oldest);
+        }
+        self.tod_profiles.insert(
+            (instrument.to_owned(), session),
+            profiles.map_err(|(code, _, why)| format!("{code}:{why}")),
+        );
+    }
+
+    /// Whether [`Derivation::set_tod_profiles`] was called for `instrument` and `session`.
+    pub fn has_tod_profiles(&self, instrument: &str, session: chrono::NaiveDate) -> bool {
+        self.tod_profiles
+            .contains_key(&(instrument.to_owned(), session))
+    }
+
     pub fn has_session_inputs(&self, instrument: &str, session: chrono::NaiveDate) -> bool {
         self.inputs.contains_key(&(instrument.to_owned(), session))
     }
@@ -1881,6 +2006,7 @@ impl Derivation {
             self.hour(&mut state, view, &mut out)?;
             self.intraday_confluence(&mut state, view, bars, &mut out)?;
             self.intraday_tiers(&mut state, view, bars, &mut out)?;
+            self.intraday_setups(&mut state, view, bars, &mut out)?;
         }
         let (gate, gate_step) = self.benchmark.on_view(
             view,
@@ -2356,35 +2482,45 @@ impl Derivation {
                 .input_window(instrument, Timeframe::D1, from..end)
                 .expect("a setups window has its input window");
             // The lake's order: a cut or a short lane first, then an unknown volume.
-            let datum = match judged {
-                Err(why) => setups_unjudged(window, market, &why.code())?,
-                Ok(_) if unknown => setups_unjudged(window, market, REGULAR_VOLUME_UNKNOWN)?,
-                Ok(_) => setups_datum(window, calendar)?,
+            let unjudged = match &judged {
+                Err(why) => Some(why.code()),
+                Ok(_) if unknown => Some(REGULAR_VOLUME_UNKNOWN.to_owned()),
+                Ok(_) => None,
+            };
+            let datum = match &unjudged {
+                Some(why) => setups_unjudged(window, market, why)?,
+                None => setups_datum(window, calendar)?,
             };
             let available = read.available(read_stored, from, inputs.available_at_ns);
+            let available = kernel
+                .as_ref()
+                .map_or(available, |k| k.available(from, available));
+            let read_set = read.digest(
+                read_stored,
+                from,
+                bars.input_digest(instrument, Timeframe::D1, from..end)
+                    .expect("a setups window has its input window"),
+            );
+            let read_set = kernel
+                .as_ref()
+                .map_or(read_set, |k| k.digest(from, read_set));
+            // The judgment an intraday one extends (module doc, "Intraday setups").
+            state.setups_window = Some(Arc::new(SetupsWindow {
+                bars: window.to_vec(),
+                day: setups_day(window, market)?,
+                unjudged,
+                available_at_ns: available,
+                quality: inputs.quality,
+                read_set,
+            }));
             if let Some(fact) = self.fact(
                 SETUPS,
                 instrument,
                 market,
-                (
-                    clocks.0,
-                    kernel
-                        .as_ref()
-                        .map_or(available, |k| k.available(from, available)),
-                    clocks.2,
-                ),
+                (clocks.0, available, clocks.2),
                 inputs.quality,
                 datum,
             ) {
-                let read_set = read.digest(
-                    read_stored,
-                    from,
-                    bars.input_digest(instrument, Timeframe::D1, from..end)
-                        .expect("a setups window has its input window"),
-                );
-                let read_set = kernel
-                    .as_ref()
-                    .map_or(read_set, |k| k.digest(from, read_set));
                 publish(state, SETUPS, with_bar_inputs(fact, read_set), out)?;
             }
         }
@@ -3101,6 +3237,237 @@ impl Derivation {
         Ok(self
             .fact(TIERS, instrument, market, clocks, quality, datum)
             .map(|fact| with_bar_inputs(fact, super::identity::input_digest(label, lineage))))
+    }
+
+    /// A completed `M15` bar of a regular session → `STRUCTURE.SETUPS_M15` (module doc,
+    /// "Intraday setups"). An unchanged result is not news (`publish`).
+    fn intraday_setups(
+        &self,
+        state: &mut Instrument,
+        view: &TruthView,
+        bars: &BarStore,
+        out: &mut Vec<NormalizedFact>,
+    ) -> Result<()> {
+        if self.route(view.market, SETUPS_M15).is_none() {
+            return Ok(());
+        }
+        let Some(bar) = view.facts.get(&CapabilityId(QUARTERS.to_string())) else {
+            return Ok(());
+        };
+        if !matches!(bar.quality, Quality::Healthy | Quality::Degraded) {
+            return Ok(());
+        }
+        let market = view.market;
+        let calendar = self.calendar(market)?;
+        let end_ns = bar.occurred_at_ns;
+        let today = local_date(market, end_ns.saturating_sub(1));
+        let Some(session) = session_interval(Timeframe::D1, calendar, today)? else {
+            return Ok(());
+        };
+        if end_ns <= session.start_ns || end_ns > session.end_ns {
+            return Ok(());
+        }
+        let Some(held) = state.setups_window.clone() else {
+            return Ok(());
+        };
+        let mut clocks = (
+            end_ns,
+            bar.available_at_ns.max(held.available_at_ns),
+            view.decision_at_ns,
+        );
+        let mut quality = worse_of(bar.quality, held.quality);
+        let mut lineage = vec![held.read_set, super::identity::fact_digest(bar)];
+        let judged = self.intraday_judgment(
+            &held,
+            state.daily.as_ref(),
+            view,
+            bars,
+            (today, session.start_ns, end_ns),
+            &mut clocks,
+            &mut quality,
+            &mut lineage,
+        )?;
+        let datum = match judged {
+            Ok(datum) => datum,
+            Err(why) => Datum::default()
+                .flag(SETUPS_JUDGED, false)
+                .value(SETUPS_AS_OF, fixed(yyyymmdd(today), 0)?)
+                .code(SETUPS_UNJUDGED, &why),
+        };
+        let Some(fact) = self.fact(SETUPS_M15, &view.instrument, market, clocks, quality, datum)
+        else {
+            return Ok(());
+        };
+        let digest = super::identity::input_digest("SETUPS.M15", lineage);
+        publish(state, SETUPS_M15, with_bar_inputs(fact, digest), out)
+    }
+
+    /// The intraday judgment of `held` at the `M15` bar ending `end_ns` of `today` (opening at
+    /// `open_ns`), or why not (module doc, "Intraday setups"); `clocks`, `quality` and
+    /// `lineage` take the session's bars read.
+    #[allow(clippy::too_many_arguments)]
+    fn intraday_judgment(
+        &self,
+        held: &SetupsWindow,
+        daily: Option<&Daily>,
+        view: &TruthView,
+        bars: &BarStore,
+        (today, open_ns, end_ns): (chrono::NaiveDate, i64, i64),
+        clocks: &mut (i64, i64, i64),
+        quality: &mut Quality,
+        lineage: &mut Vec<[u8; 32]>,
+    ) -> Result<std::result::Result<Datum, String>> {
+        let market = view.market;
+        let calendar = self.calendar(market)?;
+        if let Some(why) = &held.unjudged {
+            return Ok(Err(format!("D1_UNJUDGED:{why}")));
+        }
+        if super::liquidity_floor::previous_session(calendar, today) != Some(held.day) {
+            return Ok(Err(format!("D1_WINDOW_STALE:{}", held.day)));
+        }
+        if let Some(ex) = daily.and_then(|daily| daily.next_rebase)
+            && today >= ex
+        {
+            return Ok(Err(format!("EX_DATE_TODAY:{ex}")));
+        }
+        // The session's completed `M15` bars from its open through the bar.
+        let lane = held_bars(bars, &view.instrument, Timeframe::M15)?;
+        let end = bars
+            .completed(&view.instrument, Timeframe::M15)
+            .take_while(|done| done.provenance.occurred_at_ns <= end_ns)
+            .count();
+        let from = lane[..end].partition_point(|kept| kept.ts_ns() < open_ns);
+        let today_bars = &lane[from..end];
+        let Some(first) = today_bars.first() else {
+            return Ok(Err("M15_NOT_FROM_OPEN".to_owned()));
+        };
+        if first.ts_ns() != open_ns {
+            return Ok(Err("M15_NOT_FROM_OPEN".to_owned()));
+        }
+        if let (Some(inputs), Some(digest)) = (
+            bars.input_window(&view.instrument, Timeframe::M15, from..end),
+            bars.input_digest(&view.instrument, Timeframe::M15, from..end),
+        ) {
+            clocks.1 = clocks.1.max(inputs.available_at_ns);
+            *quality = worse_of(*quality, inputs.quality);
+            lineage.push(digest);
+        }
+        // The time-of-day RVOL (module doc): the bars' volume so far over the past sessions'.
+        let elapsed = end_ns - open_ns;
+        let so_far: i64 = today_bars.iter().map(Bar::volume).sum();
+        let rvol = match self.tod_profiles.get(&(view.instrument.clone(), today)) {
+            None => {
+                return Ok(Err(format!(
+                    "{INTRADAY_VOLUME_PARTIAL}:TOD_PROFILES_NOT_SET"
+                )));
+            }
+            Some(Err(why)) => return Ok(Err(format!("{INTRADAY_VOLUME_PARTIAL}:{why}"))),
+            Some(Ok(profiles)) => {
+                let past: Vec<i64> = profiles
+                    .iter()
+                    .filter_map(|profile| stock_data::intraday::profile_at(profile, elapsed))
+                    .collect();
+                match stock_data::intraday_levels::rvol_time_of_day(
+                    so_far,
+                    &past,
+                    elapsed,
+                    TOD_OPENING_FLOOR_NS,
+                    super::regular_sessions::BASELINE_SESSIONS,
+                )? {
+                    Some(rvol) => rvol,
+                    None if elapsed < TOD_OPENING_FLOOR_NS => {
+                        return Ok(Err(format!(
+                            "{INTRADAY_VOLUME_PARTIAL}:RVOL_TOD_OPENING_FLOOR"
+                        )));
+                    }
+                    None if past.len() < super::regular_sessions::BASELINE_SESSIONS => {
+                        return Ok(Err(format!(
+                            "{INTRADAY_VOLUME_PARTIAL}:RVOL_TOD_BASELINE_SHORT:{}",
+                            past.len()
+                        )));
+                    }
+                    None => {
+                        return Ok(Err(format!(
+                            "{INTRADAY_VOLUME_PARTIAL}:RVOL_TOD_ZERO_BASELINE"
+                        )));
+                    }
+                }
+            }
+        };
+        // The session's bar, on the window's price scale and the daily rules' volume terms.
+        let Some(last_daily) = held.bars.last() else {
+            return Ok(Err("D1_UNJUDGED:EMPTY_WINDOW".to_owned()));
+        };
+        let scale = last_daily.close().scale();
+        let on_scale = |price: Price| price.normalize_to(scale);
+        let high = today_bars
+            .iter()
+            .map(Bar::high)
+            .max_by(|a, b| to_f64(*a).total_cmp(&to_f64(*b)))
+            .expect("a bar from the open");
+        let low = today_bars
+            .iter()
+            .map(Bar::low)
+            .min_by(|a, b| to_f64(*a).total_cmp(&to_f64(*b)))
+            .expect("a bar from the open");
+        let close = today_bars.last().expect("a bar from the open").close();
+        let (Ok(open), Ok(high), Ok(low), Ok(close)) = (
+            on_scale(first.open()),
+            on_scale(high),
+            on_scale(low),
+            on_scale(close),
+        ) else {
+            return Ok(Err("M15_PRICE_SCALE".to_owned()));
+        };
+        let recent = &held.bars[held.bars.len().saturating_sub(VOLUME_WINDOW)..];
+        #[allow(clippy::cast_precision_loss)]
+        let mean_volume =
+            recent.iter().map(|bar| bar.volume() as f64).sum::<f64>() / recent.len() as f64;
+        #[allow(clippy::cast_possible_truncation)]
+        let volume = (to_f64(rvol) * mean_volume).round() as i64;
+        let partial = Bar::new(open_ns, open, high, low, close, volume.max(0))
+            .map_err(|error| contract(format!("{}'s session bar: {error}", view.instrument)))?;
+        let mut window: Vec<Bar> = held.bars.clone();
+        window.push(partial);
+        if window.len() > SETUPS_WINDOW {
+            window.drain(..window.len() - SETUPS_WINDOW);
+        }
+        let days: Vec<i32> = window
+            .iter()
+            .map(|bar| date32(local_date(market, bar.ts_ns())))
+            .collect();
+        let mut datum = Datum::default()
+            .flag(SETUPS_JUDGED, true)
+            .value(SETUPS_AS_OF, fixed(yyyymmdd(today), 0)?)
+            .value(SETUPS_M15_TOD_RVOL, rvol)
+            .code(VOLUME_BASIS, VOLUME_BASIS_TOD_RVOL);
+        for hit in setups::scan(&window, &days, setups_money_floor(market)) {
+            if !INTRADAY_TIMINGS.contains(&hit.timing) {
+                continue;
+            }
+            let fired = SetupFired {
+                setup: hit.setup,
+                timing: hit.timing,
+                ready: hit.bucket == Bucket::Ready,
+                proximity_ok: hit.proximity_ok(),
+                observe_only: hit.observe_only(),
+            };
+            if !fired.candidate_shaped() {
+                continue;
+            }
+            let id = setups::fact_id(hit.setup, hit.timing);
+            datum = datum
+                .value(&setup_key(&id, SETUP_ENTRY), fixed_from_stat(hit.entry)?)
+                .value(
+                    &setup_key(&id, SETUP_INVALIDATION),
+                    fixed_from_stat(hit.invalidation)?,
+                )
+                .value(&setup_key(&id, SETUP_DETECTED_AT_NS), fixed(end_ns, 0)?)
+                .flag(&setup_key(&id, SETUP_FIRED), hit.fired)
+                .flag(&setup_key(&id, SETUP_BUCKET_READY), fired.ready)
+                .flag(&setup_key(&id, SETUP_PROXIMITY_OK), fired.proximity_ok);
+        }
+        Ok(Ok(datum))
     }
 
     /// A completed `M15` or `H1` bar → the tiers through its end: the day's
@@ -4476,10 +4843,18 @@ fn setups_datum(window: &[Bar], calendar: &dyn MarketCalendar) -> Result<Datum> 
             proximity_ok: hit.proximity_ok(),
             observe_only: hit.observe_only(),
         };
+        let id = setups::fact_id(hit.setup, hit.timing);
+        // The WATCH list, apart (module doc, "Setups").
+        if let Some(d_atr) = setup_watch_d_atr(&hit) {
+            let key = |field: &str| format!("{SETUP_WATCH_PREFIX}{}", setup_key(&id, field));
+            datum = datum
+                .value(&key(SETUP_ENTRY), fixed_from_stat(hit.entry)?)
+                .value(&key(SETUP_WATCH_D_ATR), fixed_from_stat(d_atr)?);
+            continue;
+        }
         if !fired.candidate_shaped() {
             continue;
         }
-        let id = setups::fact_id(hit.setup, hit.timing);
         datum = datum
             .value(&setup_key(&id, SETUP_ENTRY), fixed_from_stat(hit.entry)?)
             .value(
