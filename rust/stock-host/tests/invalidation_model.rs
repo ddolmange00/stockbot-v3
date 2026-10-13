@@ -1902,7 +1902,7 @@ fn a_leg_that_filled_before_its_withdrawal_is_sold_by_the_decided_exit() {
     lot.fill(&sell, "f-exit", STARTER_QTY, 9_700, kst(15, 24, 0));
     assert_eq!(lot.state().qty(), shares(leg_qty));
 
-    let rest = lot.mark(9_690, kst(15, 25, 0));
+    let rest = lot.mark(9_790, kst(15, 25, 0));
     let (cause, plan) = one_plan(&rest);
     assert_eq!(cause, Cause::ExitByAvgStopLoss);
     assert_eq!(plan.intents[0].side(), Side::Sell);
