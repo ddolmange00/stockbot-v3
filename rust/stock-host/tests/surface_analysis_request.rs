@@ -707,14 +707,14 @@ async fn what_cannot_be_requested_or_is_not_being_processed_says_why() {
     fx.worker(1_790_380_800 * SECOND_US); // 2026-09-26T00:00:00Z
     let running = fx.serve_as(PRINCIPAL).await;
     let addr = running.addr;
-    let odd = status(addr, "KR", "0059A0").await;
+    let odd = status(addr, "KR", "0059a0").await;
     assert_eq!(odd["data"]["requestable"], false);
     assert_eq!(odd["data"]["csrf_token"], Value::Null);
     assert!(
         odd["data"]["blank_reason"]
             .as_str()
             .unwrap()
-            .contains("숫자 6자리")
+            .contains("숫자·영문 대문자 6자")
     );
     let silent = status(addr, "US", "INTC").await;
     assert_eq!(silent["data"]["worker"]["silent"], true);

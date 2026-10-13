@@ -156,7 +156,13 @@ pub fn requestable(market: &str, symbol: &str) -> Result<(&'static str, String),
         trimmed.to_string()
     };
     let valid = match market {
-        "KR" => symbol.len() == 6 && symbol.bytes().all(|b| b.is_ascii_digit()),
+        // `_KR_SYMBOL_RE` `[0-9A-Z]{6}`: KRX short codes mix in letters since 2024 (`0009K0`).
+        "KR" => {
+            symbol.len() == 6
+                && symbol
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        }
         _ => {
             let bytes = symbol.as_bytes();
             (1..=6).contains(&bytes.len())
@@ -168,7 +174,9 @@ pub fn requestable(market: &str, symbol: &str) -> Result<(&'static str, String),
     };
     if !valid {
         return Err(match market {
-            "KR" => "이 종목 코드는 분석을 요청할 수 없는 형식(국장은 숫자 6자리)".to_string(),
+            "KR" => {
+                "이 종목 코드는 분석을 요청할 수 없는 형식(국장은 숫자·영문 대문자 6자)".to_string()
+            }
             _ => "이 종목 코드는 분석을 요청할 수 없는 형식(미장은 영문 대문자 1–6자)".to_string(),
         });
     }
@@ -923,8 +931,9 @@ mod tests {
         assert_eq!(requestable("US", " intc ").unwrap(), ("US", "INTC".into()));
         assert_eq!(requestable("US", "BRK.B").unwrap().1, "BRK.B");
         assert_eq!(requestable("KR", "005930").unwrap().1, "005930");
+        assert_eq!(requestable("KR", "0009K0").unwrap().1, "0009K0");
         for (market, bad) in [
-            ("KR", "0059A0"),
+            ("KR", "0059a0"),
             ("KR", "5930"),
             ("US", "ABCDEFG"),
             ("US", "1ABC"),
