@@ -138,14 +138,12 @@
 //! (`plan/impl/STR-31-setups.md` §5; [`SetupCapital`], the deployment's pinned
 //! `stockbot_setup_priority.v1` table and the account's lots by pair scope).
 //! Within one tick — across ticks the earlier trigger still wins — drafts are
-//! judged and arbitrated in the capital order — first by the playbook card's
-//! grade and score across every draft (`grade_order`), then: setup pairs with a row measured
-//! under their package's own stop-width cap and PM axis, by `rank`; setup
-//! pairs without one, in catalog order (`SETUP_TIMINGS`); then every other
-//! draft — each class in entry-key order, so a batch without a setup draft is
-//! the batch it always was. `arbitrate` orders by key alone, so a batch with a
-//! setup draft is arbitrated under keys minted from the cursor in that order;
-//! any other keeps its entry keys. There is no per-pair concurrency cap
+//! judged and arbitrated in the capital order — by the playbook card's grade and score across
+//! every draft (`grade_order`), then the entry key (lead 46 L5: no setup-first class and no
+//! table rank in the order; the row is stated on the capital link). `arbitrate` orders by key
+//! alone, so a batch with a setup draft, or one the grade put out of entry-key order, is
+//! arbitrated under keys minted from the cursor in that order; any other keeps its entry keys
+//! (the batch it always was). There is no per-pair concurrency cap
 //! (정민님 2026-10-13 03:0x, `plan/impl/STR-32-playbooks.md` §0-1): the account
 //! limits alone arbitrate. The capital link states `capital_rank`,
 //! `capital_value_ppm`, `capital_source_<source>`, `measurement_insufficient`
@@ -1709,8 +1707,9 @@ pub fn takes_starter(ir: &NormalizedStrategyIr, candidate: &CandidateId) -> bool
 /// behind a C-grade setup (lead 46 pre-install review 8, decision h: one order,
 /// no class gate) — a draft without a card (PB-RET, PB-EVT, a package with no
 /// playbook, a draft whose facts are not usable) being the base grade B, then
-/// the higher score (none last). [`capital_order`] breaks what is left (setup
-/// drafts before the others there).
+/// the higher score (none last). The entry key breaks what is left (lead 46 L5: no setup-first
+/// class and no table rank in the order — the table's row is stated on the capital link, its
+/// value and cap read, but it orders nothing).
 fn grade_order(entry: &Prepared<'_>) -> (u8, std::cmp::Reverse<u32>, bool) {
     let card = entry
         .usable
@@ -1729,18 +1728,6 @@ fn grade_order(entry: &Prepared<'_>) -> (u8, std::cmp::Reverse<u32>, bool) {
         std::cmp::Reverse(score.unwrap_or(0)),
         score.is_none(),
     )
-}
-
-/// A draft's place in the batch's capital order (module doc, "Capital
-/// priority"): the setup pairs the table ranks, by rank; then the setup pairs
-/// it does not, in catalog order; then every other draft. Ties — and every
-/// draft of a batch without a setup draft — fall to the entry key.
-fn capital_order(entry: &Prepared<'_>) -> (u8, u64) {
-    match &entry.setup {
-        Some(SetupDraft { row: Some(row), .. }) => (0, u64::from(row.rank)),
-        Some(setup) => (1, setup.catalog as u64),
-        None => (2, 0),
-    }
 }
 
 /// A draft whose package is sized by this planner and whose facts are the
@@ -1955,12 +1942,11 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
         }
         prepared.push(prepare(draft, input, *seq)?);
     }
-    // The capital order (module doc, "Capital priority"); a batch without a
-    // setup draft is in entry-key order, as it always was.
+    // The capital order (module doc, "Capital priority"): grade, score, then the entry key
+    // (lead 46 L5).
     prepared.sort_by(|left, right| {
         grade_order(left)
             .cmp(&grade_order(right))
-            .then_with(|| capital_order(left).cmp(&capital_order(right)))
             .then_with(|| left.entry_key.cmp(&right.entry_key))
     });
     let mut keys = BTreeSet::new();
@@ -1993,10 +1979,14 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
     // Gate 6: one arbitration over every sized request, in the capital
     // order, held to the setup pairs' concurrency caps and to the outbox's
     // frame budget. `arbitrate` orders by key alone, so a batch with a setup
-    // draft is arbitrated under keys minted in the capital order; any other
-    // keeps its entry keys.
+    // draft — or one the grade put out of entry-key order (decision h: the grade
+    // orders every draft) — is arbitrated under keys minted in the capital
+    // order; any other keeps its entry keys.
     let mut cursor = *seq;
-    let minting = prepared.iter().any(|entry| entry.setup.is_some());
+    let minting = prepared.iter().any(|entry| entry.setup.is_some())
+        || prepared
+            .windows(2)
+            .any(|pair| pair[0].entry_key > pair[1].entry_key);
     let mut sized_at = Vec::new();
     let mut requests = Vec::new();
     for (index, (entry, outcome)) in prepared.iter().zip(&outcomes).enumerate() {
@@ -4613,7 +4603,6 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
     prepared.sort_by(|left, right| {
         grade_order(&left.1)
             .cmp(&grade_order(&right.1))
-            .then_with(|| capital_order(&left.1).cmp(&capital_order(&right.1)))
             .then_with(|| left.1.entry_key.cmp(&right.1.entry_key))
     });
 
@@ -4711,9 +4700,13 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
     }
 
     // Arbitrated in the capital order under minted keys when a setup starter
-    // is in the batch, and held to the pairs' concurrency caps, as `plan`'s.
+    // is in the batch or the grade reordered it, and held to the pairs' concurrency caps, as
+    // `plan`'s.
     let mut cursor = *seq;
-    let minting = prepared.iter().any(|(_, entry)| entry.setup.is_some());
+    let minting = prepared.iter().any(|(_, entry)| entry.setup.is_some())
+        || prepared
+            .windows(2)
+            .any(|pair| pair[0].1.entry_key > pair[1].1.entry_key);
     let mut requests = Vec::with_capacity(sized.len());
     for (index, result) in &sized {
         let entry = &prepared[*index].1;

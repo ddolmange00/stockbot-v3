@@ -3465,12 +3465,12 @@ fn capital_of<'a>(batch: &'a PlanBatch, id: &CandidateId, at: i64) -> &'a TapeLi
         .unwrap_or_else(|| panic!("no capital link {wanted}"))
 }
 
-/// STR-31 §5 (lead-signed, IN-0035): one tick's setup requests are judged and
-/// arbitrated in the capital order — the pair with the lower `rank` first,
-/// whatever its entry key — under keys minted in that order, and each capital
-/// link states the pair's row.
+/// Lead 46 L5 (was STR-31 §5's rank order): one tick's setup requests are judged and
+/// arbitrated by grade, score, then the entry key — two PB-PULL cards of the same grade and
+/// score go in entry-key order, D1 (the earlier) first though the table ranks C2 first —
+/// under keys minted in that order, and each capital link still states the pair's row.
 #[test]
-fn the_capital_rank_orders_one_ticks_requests() {
+fn equal_cards_go_by_the_entry_key_and_state_their_row() {
     let at = at_default();
     let mut case = setup_case(at);
     // D1 triggered first (the earlier entry key), C2 second.
@@ -3493,14 +3493,22 @@ fn the_capital_rank_orders_one_ticks_requests() {
         .iter()
         .map(|link| link.item.id().to_string())
         .collect();
+    let (c2_card, d1_card) = (
+        numbers(capital_of(&batch, &c2, at)),
+        numbers(capital_of(&batch, &d1, at)),
+    );
+    assert_eq!(
+        c2_card["score_ppm"], d1_card["score_ppm"],
+        "the same score on the same geometry and facts"
+    );
     assert_eq!(
         order,
-        [format!("capital:{c2}@{at}"), format!("capital:{d1}@{at}")],
-        "the capital order, not the entry keys'"
+        [format!("capital:{d1}@{at}"), format!("capital:{c2}@{at}")],
+        "the entry keys' order, not the table's rank (L5)"
     );
     assert_eq!(
         intents(&batch),
-        [entry_intent_id(&c2, at), entry_intent_id(&d1, at)]
+        [entry_intent_id(&d1, at), entry_intent_id(&c2, at)]
     );
     // Two arbitration keys minted beside the four links.
     assert_eq!(seq, case.seq + 2 + 4);
@@ -3596,7 +3604,7 @@ fn setup_cap_reached_is_recorded_not_refused() {
         .insert(c2.structural_scope().to_string(), cap);
     let batch = case.ok();
 
-    // The capital order: C2 (the lower rank) first, then D1.
+    // The capital order: the same card, so the entry key — C2 (the earlier) first, then D1.
     assert_eq!(
         intents(&batch),
         [entry_intent_id(&c2, at), entry_intent_id(&d1, at)]
@@ -3613,10 +3621,11 @@ fn setup_cap_reached_is_recorded_not_refused() {
     assert!(!d1_numbers.contains_key("setup_cap_reached"));
 }
 
-/// STR-31 §5: a pair the table holds no row for ranks after every listed pair
-/// (in catalog order) and its capital link says `priority_row_missing`.
+/// STR-31 §5: a pair the table holds no row for is ordered as any other (lead 46 L5: grade,
+/// score, then the entry key — C2, the earlier, first) and its capital link says
+/// `priority_row_missing`.
 #[test]
-fn a_pair_without_a_row_ranks_after_the_listed_pairs() {
+fn a_pair_without_a_row_is_ordered_as_any_other() {
     let at = at_default();
     let mut case = setup_case(at);
     let c2 = case.add_id(
@@ -3640,7 +3649,7 @@ fn a_pair_without_a_row_ranks_after_the_listed_pairs() {
 
     assert_eq!(
         intents(&batch),
-        [entry_intent_id(&d1, at), entry_intent_id(&c2, at)]
+        [entry_intent_id(&c2, at), entry_intent_id(&d1, at)]
     );
     let c2_numbers = numbers(capital_of(&batch, &c2, at));
     assert_eq!(c2_numbers["priority_row_missing"], (1, 0));
@@ -3654,8 +3663,9 @@ fn a_pair_without_a_row_ranks_after_the_listed_pairs() {
 fn a_second_pair_on_one_instrument_is_refused_by_name() {
     let at = at_default();
     let mut case = setup_case(at);
-    // D1 triggered first; the capital order still judges C2 before D1 (the
-    // table ranks C2 first), so C2 takes the instrument.
+    // D1 triggered first; both cards are the same (one instrument, one geometry), so the
+    // entry key judges D1 first (lead 46 L5 — the table's rank, C2 first, orders nothing) and
+    // D1 takes the instrument.
     assert!(
         s03s_row("C2_EMA21_PULLBACK", Timing::LimitAtLine).rank
             < s03s_row("D1_BOX_BOTTOM", Timing::LimitAtLine).rank,
@@ -3671,19 +3681,19 @@ fn a_second_pair_on_one_instrument_is_refused_by_name() {
     );
     let batch = case.ok();
 
-    assert_eq!(intents(&batch), [entry_intent_id(&c2, at)]);
-    let row = row_of(&batch, &d1);
+    assert_eq!(intents(&batch), [entry_intent_id(&d1, at)]);
+    let row = row_of(&batch, &c2);
     assert_eq!(row.reasons(), [NoTradeReason::SafetyDeny]);
     assert_eq!(
         row.missing_condition(),
         Some(
-            format!("INSTRUMENT_TAKEN: KRX:005930 is sized earlier in this batch by {c2}").as_str()
+            format!("INSTRUMENT_TAKEN: KRX:005930 is sized earlier in this batch by {d1}").as_str()
         )
     );
     assert!(
         batch
             .directives
-            .contains(&release(&d1, NoTradeReason::SafetyDeny))
+            .contains(&release(&c2, NoTradeReason::SafetyDeny))
     );
 }
 
