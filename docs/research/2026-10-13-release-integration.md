@@ -733,3 +733,19 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
     2. 정지 때 풀리는 양이다. 라이브 정지는 설치 때만 하므로 설치 step c 전후 여유 차이로 잰다.
   - 고칠 방향(근거 확보 뒤): restart 점검 = (측정 부팅 피크 + 여유분) − (정지로 풀리는 옛 스택 + 내리는 데스크)다. 또는 정지 뒤 부팅 직전에 한 번 더 재는 2단 점검이다. start 모드(러너가 내려가 있음)는 부팅 피크 + 여유분 그대로다.
   - 이 스크립트는 운영 버튼이 돌리는 파일이다. 고치는 것은 저장소 판이고 릴리스로 들어간다. 설치된 C:\stock\ops 판은 손으로 고치지 않는다.
+- **아침 universe 갱신 = 스테이징 → (점검 통과 시) 정지 → 승격 → 기동(리드 20:1x, 위 'deploy 재해석 → 재시작' 줄을 이것으로 바꾼다)**:
+  1. 아침 체인이 설치 릴리스의 `C:\stock\bin\stockctl.exe deploy init --stage`를 설치 operator 파일로 돌린다. 02 2ea142ba2이고 미리보기에 있다.
+     - 결과물은 `<output_dir>\staged\`(staged.tmp → rename)에 쓴다.
+     - stage_manifest.json은 deploy_stage.v1이다. 담는 것: files, base, removes, release_identity, shadow_config_sha256, boot_sha256.
+     - 검증은 staged 바이트로 로더와 리허설을 다 돌린다. 하나라도 실패하면 stage가 없다.
+     - live에는 universe_diff.json 하나만 쓴다. 그래서 live 세트에 남은 러너는 `UNIVERSE_REFRESH_PENDING`을 말한다.
+  2. 07:40 `STOCK Ops shadow restart` 사전 점검(위 메모리 식)에서 거절되면 정지도 승격도 없다. 러너는 PENDING을 계속 말한다.
+  3. 통과하면 감사 정지 뒤 `promote` 단계가 `stockctl deploy promote <output_dir> --run-id <run_id>`를 부른다. 33 5ea2746e9가 ops-shadow-up.ps1에서 이 명령을 부른다.
+     - NO_STAGE, STAGE_MISMATCH, BASE_MISMATCH는 아무것도 바꾸지 않는다.
+     - PROMOTE_FAILED면 백업에서 통째로 되돌린다. 어느 경우든 기동은 진행한다.
+     - 성공하면 staged가 `promoted-<run_id>`로 바뀐다.
+  4. 표지 이름은 **UNIVERSE_REFRESH_PENDING**(02 코드)이다. 위 C1-4 B 줄의 `UNIVERSE_REFRESH_DEFERRED`는 이것으로 읽는다.
+  5. **주의(02)**: deploy는 operator `paths.packages`의 패키지를 컴파일한다. 저장소 checkout을 가리키면 릴리스 뒤의 미설치 소스가 섞인다. 설치 때 paths.packages를 설치 사본으로 고정한다. 아니면 manifest의 release_identity와 실제 컴파일 내용이 어긋난다.
+  6. 33의 PowerShell 승격 구현(7ebf6c29c)은 02의 Rust 명령으로 대체해 지웠다. 구현이 둘이 되지 않게 하려는 것이다.
+- **부팅 단계별 메모리 계측(33 470828896, 미빌드)**: SHADOW_BOOT_STAGE와 HOST_OPEN_STAGE 줄에 rss_bytes, rss_delta_bytes, peak_rss_bytes, private_commit_bytes가 붙는다. 리허설 firstboot에서 delta 순으로 가장 큰 두 단계를 뽑는다. 줄이는 항목은 원장에 열고 담당은 46이 정한다.
+- **미리보기 = 917ebd58f (20:2x)**: 470828896 계측, 5a f65a0145e(필드별 품질), 02 cd197070e(C1-4 B), 33 7ebf6c29c → 5ea2746e9(승격은 stockctl 호출), ec c0523cff4(18/n, 19/n, §15), 02 2ea142ba2(--stage, promote), 5a 5f69259e9(US 섹터 폴, 규칙 .4). 배열은 671개에서 0 불일치, 구조체 새 누락은 0이다.
