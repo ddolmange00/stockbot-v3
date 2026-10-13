@@ -5887,6 +5887,30 @@ fn zone_step(
             if let Some((level, _)) = raise {
                 notes.push(observation("zone_trail", level)?);
             }
+            // Lead 6e 2026-10-14: a weak rejection's raise at or under the PM variant's own
+            // proposal, or under the stop in force, moves nothing — recorded, so Shadow measures
+            // how often before any tighter rule (정민님 §2-1: no cut without a measurement).
+            if let Some((level, _)) = raise {
+                if let Some((_, variant)) = playbook.proposal
+                    && level.raw() <= variant.raw()
+                {
+                    notes.push(
+                        NumericObservation::new("zone_reject_raise_subsumed", 1, 0)
+                            .map_err(tape_error)?,
+                    );
+                    notes.push(observation("zone_variant_stop", variant)?);
+                }
+                if lot
+                    .state
+                    .stop()
+                    .is_some_and(|stop| level.raw() <= stop.raw())
+                {
+                    notes.push(
+                        NumericObservation::new("zone_reject_raise_under_stop", 1, 0)
+                            .map_err(tape_error)?,
+                    );
+                }
+            }
             zone_record(work, lot, gates, inputs, ZoneMark::Reject, notes)?;
         }
         Some(ZoneEvent::Retest(band)) => {
@@ -7299,12 +7323,31 @@ fn fallback(
     account: &AccountGates,
     now: i64,
 ) -> Result<(), ManageError> {
-    let cause = Cause::ProtectionDeadline;
+    let facts = lot.memory.breach_facts.clone();
+    fallback_in(
+        work,
+        lot,
+        account,
+        now,
+        (Cause::ProtectionDeadline, judge.context(), facts),
+    )
+}
+
+/// [`fallback`] under `cause`, in `context` (its session, its matching) and naming `facts`: the
+/// regular fallback's own, or an extended session's breach that finds the deadline passed
+/// ([`ext_step`]).
+fn fallback_in(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    account: &AccountGates,
+    now: i64,
+    (cause, context, facts): (Cause, IssueContext, Vec<EventId>),
+) -> Result<(), ManageError> {
     if lot.memory.contradicted {
         hold(work, lot, cause, HoldReason::LotContradiction);
         return Ok(());
     }
-    if !judge.matching_ok {
+    if !context.matching {
         hold(work, lot, cause, HoldReason::SessionClosed);
         return Ok(());
     }
@@ -7317,7 +7360,6 @@ fn fallback(
         hold(work, lot, cause, HoldReason::ExitWorking);
         return Ok(());
     }
-    let context = judge.context();
     if let Some(refusal) = backoff_holds(lot, &context, now) {
         hold_with(work, lot, cause, HoldReason::ReissueBackoff, Some(refusal));
         return Ok(());
@@ -7325,7 +7367,6 @@ fn fallback(
     if ledger_check(work, lot, account, cause) <= 0 {
         return Ok(());
     }
-    let facts = lot.memory.breach_facts.clone();
     let ordering = work.key(PriorityClass::Position, 0, format!("clock:{now}"))?;
     let transition = reduce(
         lot,
@@ -10659,23 +10700,46 @@ fn ext_step(
             .is_some_and(|window| window.session == session && window.contains(now));
     // D-7: the extended session's matching is its broker window.
     context.matching = window_open;
-    let held = if !account.extended_orders {
-        Some((
-            HoldReason::ExtSessionOrderUnsupported,
-            Some(format!(
-                "{evidence}; the account's venue takes no {} order (KIS 모의투자: \
-                 시간외매매 불가) — the next regular session answers",
-                session.code()
-            )),
+    let closed = if !account.extended_orders {
+        Some(format!(
+            "{evidence}; the account's venue takes no {} order (KIS 모의투자: \
+             시간외매매 불가) — the next regular session answers",
+            session.code()
         ))
     } else if !window_open {
-        Some((
-            HoldReason::ExtSessionOrderUnsupported,
-            Some(format!(
-                "{evidence}; no broker window for {} now",
-                session.code()
-            )),
+        Some(format!(
+            "{evidence}; no broker window for {} now",
+            session.code()
         ))
+    } else {
+        None
+    };
+    // A deadline an earlier breach armed (no window then, a gate) that has passed: never through
+    // `feed_price` — its clock would fire the deadline's sell and drop it, leaving the lot EXITING
+    // with nothing sent (Mac n23). This session's window open, the deadline's sell goes out here
+    // under this breach, in this session ([`fallback_in`]); closed, it waits for the next window
+    // or the regular open.
+    if deadline_passed(lot, now) {
+        if let Some(detail) = closed {
+            hold_with(
+                work,
+                lot,
+                cause,
+                HoldReason::ExtSessionOrderUnsupported,
+                Some(detail),
+            );
+            return Ok(());
+        }
+        let mut facts = lot.memory.breach_facts.clone();
+        for fact in read {
+            if !facts.contains(&fact) {
+                facts.push(fact);
+            }
+        }
+        return fallback_in(work, lot, account, now, (cause, context, facts));
+    }
+    let held = if let Some(detail) = closed {
+        Some((HoldReason::ExtSessionOrderUnsupported, Some(detail)))
     } else if work.sell_working(lot) {
         cancel_first(work, lot)?;
         Some((HoldReason::ExitWorking, None))
