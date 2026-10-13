@@ -33,8 +33,10 @@ use stock_analysis::report::contract::{
     InputState, Row, Table, Unit,
 };
 
+use crate::surface_http::runtime::RuntimeConfig;
+
 /// The builder's rule revision.
-pub const BUILDER_REVISION: &str = "report-bundle.2026-10-14.1";
+pub const BUILDER_REVISION: &str = "report-bundle.2026-10-14.2";
 
 /// Keys no bundle may carry (runner state, accounts, keys — AGENTS §4).
 pub const FORBIDDEN_KEYS: [&str; 14] = [
@@ -333,11 +335,18 @@ pub fn row(id: &str, label: &str, cells: Vec<Result<String, Cause>>) -> Row {
     }
 }
 
-/// `market:symbol`'s bundle as of `now_us`.
-pub fn build(root: &Path, market: &str, symbol: &str, now_us: i64) -> Result<Bundle, String> {
+/// `market:symbol`'s bundle as of `now_us`; `runtime` = the deployment the chart facts read
+/// (`None`: the `chart` input is `DESK_PATTERN_NOT_CONFIGURED`).
+pub fn build(
+    root: &Path,
+    market: &str,
+    symbol: &str,
+    now_us: i64,
+    runtime: Option<&RuntimeConfig>,
+) -> Result<Bundle, String> {
     let as_of_ns = now_us.saturating_mul(1_000);
     let mut builder = Builder::new(market, symbol, as_of_ns);
-    let read = sources::Sources::read(root, market, symbol, as_of_ns)?;
+    let read = sources::Sources::read(root, market, symbol, as_of_ns, runtime)?;
     sections::fill(&mut builder, &read, root);
     builder.finish()
 }
@@ -353,30 +362,41 @@ pub fn refresh_reasons(root: &Path, market: &str, symbol: &str, as_of: &str) -> 
     sources::filings_after(root, market, symbol, as_of_ns)
 }
 
-/// `stock-surface report-bundle --repo-root <repo> --market KR|US --symbol S`: the bundle as of
-/// now on stdout (diagnosis; no engine, no store).
+const BUNDLE_USAGE: &str = "stock-surface report-bundle --repo-root <repo> --market KR|US --symbol S \
+                            [--runtime-state <dir>]... [--shadow-config <file>]...";
+
+/// `stock-surface report-bundle --repo-root <repo> --market KR|US --symbol S [--runtime-state
+/// <dir>]... [--shadow-config <file>]...`: the bundle as of now on stdout (diagnosis; no engine, no
+/// store).
 pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     let (mut root, mut market, mut symbol) = (None, None, None);
+    let mut runtime = RuntimeConfig::default();
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         let value = args.next();
-        match flag.as_str() {
-            "--repo-root" => root = value,
-            "--market" => market = value,
-            "--symbol" => symbol = value,
+        match (flag.as_str(), value) {
+            ("--repo-root", value) => root = value,
+            ("--market", value) => market = value,
+            ("--symbol", value) => symbol = value,
+            ("--runtime-state", Some(dir)) => runtime.state_dirs.push(dir.into()),
+            ("--shadow-config", Some(file)) => runtime.shadow_configs.push(file.into()),
             _ => {
-                eprintln!(
-                    "stock-surface report-bundle --repo-root <repo> --market KR|US --symbol S"
-                );
+                eprintln!("{BUNDLE_USAGE}");
                 return ExitCode::from(2);
             }
         }
     }
     let (Some(root), Some(market), Some(symbol)) = (root, market, symbol) else {
-        eprintln!("stock-surface report-bundle --repo-root <repo> --market KR|US --symbol S");
+        eprintln!("{BUNDLE_USAGE}");
         return ExitCode::from(2);
     };
-    match build(Path::new(&root), &market, &symbol, super::worker::now_us()) {
+    match build(
+        Path::new(&root),
+        &market,
+        &symbol,
+        super::worker::now_us(),
+        Some(&runtime),
+    ) {
         Ok(bundle) => {
             println!(
                 "{}",
