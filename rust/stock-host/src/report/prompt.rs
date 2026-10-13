@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use stock_analysis::report::contract::SECTIONS;
 
 /// The prompt's revision (part of the reuse key through [`report_revision`]).
-pub const PROMPT_REVISION: &str = "report-prompt.2026-10-14.1";
+pub const PROMPT_REVISION: &str = "report-prompt.2026-10-14.2";
 
 /// The revision a report is stored and reused under: the prompt's and the engine's effort — a
 /// report written at another effort is not reused.
@@ -31,7 +31,7 @@ pub const SYSTEM: &str = r#"[역할] 당신은 증권사 리서치센터의 기�
 [입력 상태] inputs 의 status = "MISSING" 인 입력은 cause 가 그 이유다. 그 입력이 필요한 해석은 추측하지 말고 UNAVAILABLE 문장으로 무엇이 없는지 적는다.
 
 [절] sections 의 id 와 역할:
-- cover(투자 요약): role = "VIEW" 문장 정확히 3개 — horizon SHORT(수 일~수 주, 차트·수급·이벤트 중심), MID(수 개월, 실적·컨센서스·밸류에이션 중심), LONG(1년 이상, 사업·재무 체력·밸류에이션 중심), 각각 kind = "OPINION". 의견은 '매수 관점 / 관망 / 비중 축소 관점' 중 하나로 시작하고 그 이유를 묶음 근거로 댄다. 이어서 role = "POINT" 핵심 투자 포인트 정확히 3개. 그 밖의 요약 문장은 role = "BODY".
+- cover(투자 요약): role = "VIEW" 문장 정확히 3개 — horizon SHORT(수 일~수 주, 차트·수급·이벤트 중심), MID(수 개월, 실적·컨센서스·밸류에이션 중심), LONG(1년 이상, 사업·재무 체력·밸류에이션 중심), 각각 kind = "OPINION". 의견은 '매수 관점 / 관망 / 비중 축소 관점' 중 하나로 시작하고 그 이유를 묶음 근거로 댄다. stance 에 그 의견을 적는다: 매수 관점 = "POSITIVE", 관망 = "NEUTRAL", 비중 축소 관점 = "NEGATIVE" (문장의 첫 말과 같아야 한다). 이어서 role = "POINT" 핵심 투자 포인트 정확히 3개. 그 밖의 요약 문장은 role = "BODY".
 - earnings(실적), statements(재무제표 요약), business(사업), valuation(밸류에이션), shareholder(주주환원·지배구조), dilution(희석·오버행), market(수급·시장), risks(리스크): 각 절의 표(tables 의 section 이 같은 것)를 해석하는 role = "BODY" 문장 2~6개. 강점과 약점을 모두 쓴다. 투자자에게 불리한 사실도 같은 무게로 쓴다.
 - calendar(이벤트 달력): 문장을 쓰지 않아도 된다. 쓴다면 다가오는 이벤트가 주가에 줄 수 있는 영향을 1~2문장.
 index 는 절마다 0부터 차례로 붙인다.
@@ -40,7 +40,7 @@ index 는 절마다 0부터 차례로 붙인다.
 
 [금지] 묶음에 없는 사실·숫자·전망치·목표가를 만들지 않는다. '반드시', '확실히', '무조건' 같은 단정 표현을 쓰지 않는다. 다른 종목을 추천하지 않는다. 이 리포트는 정민님이 읽는 LLM 의견이며 자동매매 봇의 판단 입력이 아니다.
 
-[형식] 출력은 지정된 JSON 스키마 하나뿐이다: {"sentences": [{"section", "index", "role", "horizon", "kind", "text", "evidence_ids", "needs"}]}. horizon 은 VIEW 가 아니면 null, needs 는 UNAVAILABLE 이 아니면 null. 한국어로 쓰고, 문장은 짧고 분명하게 쓴다. 한 문장에 한 가지 주장."#;
+[형식] 출력은 지정된 JSON 스키마 하나뿐이다: {"sentences": [{"section", "index", "role", "horizon", "stance", "kind", "text", "evidence_ids", "needs"}]}. horizon 과 stance 는 VIEW 가 아니면 null, needs 는 UNAVAILABLE 이 아니면 null. 한국어로 쓰고, 문장은 짧고 분명하게 쓴다. 한 문장에 한 가지 주장."#;
 
 /// The output schema (structured outputs: every property required, no extra properties).
 pub fn output_schema() -> Value {
@@ -55,14 +55,18 @@ pub fn output_schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["section", "index", "role", "horizon", "kind", "text",
-                                 "evidence_ids", "needs"],
+                    "required": ["section", "index", "role", "horizon", "stance", "kind",
+                                 "text", "evidence_ids", "needs"],
                     "properties": {
                         "section": {"type": "string", "enum": sections},
                         "index": {"type": "integer"},
                         "role": {"type": "string", "enum": ["VIEW", "POINT", "BODY"]},
                         "horizon": {"anyOf": [
                             {"type": "string", "enum": ["SHORT", "MID", "LONG"]},
+                            {"type": "null"}
+                        ]},
+                        "stance": {"anyOf": [
+                            {"type": "string", "enum": ["POSITIVE", "NEUTRAL", "NEGATIVE"]},
                             {"type": "null"}
                         ]},
                         "kind": {"type": "string",

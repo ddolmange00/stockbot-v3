@@ -210,6 +210,10 @@ pub(crate) fn desk_patterns(
             json!({
                 "input": "RUNNER_CONFLUENCE",
                 "bands": doc.bands.len(),
+                // The nearest support band under the anchor (the company report's chart levels).
+                "nearest_support": doc.bands.first().map(|band| json!({
+                    "k": band.k, "lo": text(band.lo), "hi": text(band.hi), "state": band.state,
+                })),
                 "occurred_at_ns": doc.occurred_at_ns,
                 "available_at_ns": doc.available_at_ns,
                 "published_at_ns": doc.published_at_ns,

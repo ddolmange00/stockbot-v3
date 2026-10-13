@@ -2256,12 +2256,18 @@ fn chart_facts(b: &mut Builder, pattern: &Value, market: MarketId, at: i64) {
         });
     }
     let levels = &pattern["levels"];
+    let levels_absent = cause(
+        levels["cause"]
+            .as_str()
+            .unwrap_or("LEVEL_FACT_NOT_PUBLISHED"),
+        "러너 CONFLUENCE 띠 없음 (시나리오 띠 규칙은 셋업의 X 로 대체)",
+    );
     match (levels["input"].as_str(), levels["bands"].as_f64()) {
         (Some("RUNNER_CONFLUENCE"), Some(bands)) => {
             b.number(Num {
                 id: "CHART-BANDS".into(),
                 input: "chart",
-                label: "지지·저항 CONFLUENCE 띠 수 (러너 구조 사실)".into(),
+                label: "지지 CONFLUENCE 띠 수 (러너 구조 사실)".into(),
                 value: bands,
                 unit: Unit::Count,
                 decimals: 0,
@@ -2269,6 +2275,22 @@ fn chart_facts(b: &mut Builder, pattern: &Value, market: MarketId, at: i64) {
                 source: "러너 STRUCTURE.CONFLUENCE (HEALTHY)".into(),
                 available_ns: at,
             });
+            let nearest = &levels["nearest_support"];
+            for (edge, suffix, label) in [("hi", "HI", "상단"), ("lo", "LO", "하단")] {
+                if let Some(price) = pattern_price(&nearest[edge]) {
+                    b.number(Num {
+                        id: format!("CHART-SUPPORT-{suffix}"),
+                        input: "chart",
+                        label: format!("가까운 지지 띠 {label} (러너 구조 사실)"),
+                        value: price,
+                        unit,
+                        decimals,
+                        grade: A,
+                        source: "러너 STRUCTURE.CONFLUENCE (HEALTHY)".into(),
+                        available_ns: at,
+                    });
+                }
+            }
         }
         _ => notes.push(format!(
             "CONFLUENCE 띠 없음 — {} (시나리오 띠 규칙은 셋업의 X 로 대체)",
@@ -2326,14 +2348,76 @@ fn chart_facts(b: &mut Builder, pattern: &Value, market: MarketId, at: i64) {
         "차트 패턴 (데스크 DESK_PATTERN)",
         &["chart"],
         vec![
-            ("c1".into(), "셋업".into()),
-            ("c2".into(), "진입".into()),
-            ("c3".into(), "손절".into()),
-            ("c4".into(), "구조 무효".into()),
-            ("c5".into(), "목표".into()),
+            ("setup".into(), "셋업 · 타이밍 · 플레이북".into()),
+            ("entry".into(), "진입".into()),
+            ("hard_stop".into(), "손절".into()),
+            ("invalidation".into(), "구조 무효".into()),
+            ("target".into(), "목표".into()),
         ],
         rows,
         Some(notes.join(" · ")),
+    ));
+    // The levels: the judged bar, its price, the runner's support bands, the nearest miss.
+    let support_absent = if levels["input"] == "RUNNER_CONFLUENCE" {
+        cause("NO_SUPPORT_BAND", "러너 CONFLUENCE 사실에 지지 띠가 없음")
+    } else {
+        levels_absent.clone()
+    };
+    let fact = |b: &Builder, id: &str, why: Cause| b_id(b, id).map_err(|_| why);
+    let not_stated = |what: &str| cause("NOT_STATED", format!("데스크 패턴 블록에 {what} 없음"));
+    let levels_rows = vec![
+        row(
+            "judged_on",
+            "판정 봉",
+            vec![fact(b, "CHART-ASOF", not_stated("판정 봉 날짜"))],
+        ),
+        row(
+            "last_close",
+            "판정 가격",
+            vec![fact(b, "CHART-LAST", not_stated("판정 가격"))],
+        ),
+        row(
+            "support_bands",
+            "지지 띠 수 (러너 CONFLUENCE)",
+            vec![fact(b, "CHART-BANDS", levels_absent)],
+        ),
+        row(
+            "support_hi",
+            "가까운 지지 띠 상단",
+            vec![fact(b, "CHART-SUPPORT-HI", support_absent.clone())],
+        ),
+        row(
+            "support_lo",
+            "가까운 지지 띠 하단",
+            vec![fact(b, "CHART-SUPPORT-LO", support_absent)],
+        ),
+        row(
+            "nearest_distance",
+            "가장 가까운 셋업 진입선까지 (ATR 배)",
+            vec![fact(
+                b,
+                "CHART-NEAR-DIST",
+                cause("NO_NEAREST_MISS", "서지 않은 가장 가까운 셋업이 없음"),
+            )],
+        ),
+        row(
+            "absent_setups",
+            "구조가 서지 않은 셋업 수",
+            vec![fact(
+                b,
+                "CHART-ABSENT",
+                cause("NOT_APPLICABLE", "판정 봉에 선 셋업이 있어 목록 없음"),
+            )],
+        ),
+    ];
+    b.table(table(
+        "chart_levels",
+        "market",
+        "차트 레벨",
+        &["chart"],
+        vec![("value".into(), "값".into())],
+        levels_rows,
+        None,
     ));
 }
 

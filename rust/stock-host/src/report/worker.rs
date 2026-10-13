@@ -412,12 +412,17 @@ fn ledger(
     );
 }
 
-/// The cover items the draft lacks (a view per horizon, three points).
+/// The cover items the draft lacks: a view per horizon — its stance stated and its text
+/// opening with the stance's words (`Stance::phrase`) — and three points.
 pub fn missing_cover(sentences: &[DraftSentence]) -> Vec<String> {
     let mut missing = Vec::new();
     let views: BTreeSet<&'static str> = sentences
         .iter()
         .filter(|s| s.section == "cover" && s.role == Role::View)
+        .filter(|s| {
+            s.stance
+                .is_some_and(|stance| s.text.trim_start().starts_with(stance.phrase()))
+        })
         .filter_map(|s| s.horizon)
         .map(|h| match h {
             Horizon::Short => "SHORT",
@@ -427,7 +432,10 @@ pub fn missing_cover(sentences: &[DraftSentence]) -> Vec<String> {
         .collect();
     for horizon in ["SHORT", "MID", "LONG"] {
         if !views.contains(horizon) {
-            missing.push(format!("cover VIEW {horizon}"));
+            missing.push(format!(
+                "cover VIEW {horizon} (stance 를 적고 문장은 그 말 — 매수 관점 / 관망 / 비중 축소 \
+                 관점 — 으로 시작)"
+            ));
         }
     }
     let points = sentences
@@ -604,6 +612,7 @@ pub fn assemble(
                         index: s.index,
                         role: s.role,
                         horizon: s.horizon,
+                        stance: if s.role == Role::View { s.stance } else { None },
                         kind: s.kind,
                         text: s.text.clone(),
                         evidence_ids: s.evidence_ids.clone(),

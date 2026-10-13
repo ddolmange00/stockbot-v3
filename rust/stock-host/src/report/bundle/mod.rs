@@ -16,6 +16,13 @@
 //! `as_of` is the build instant. An item whose `available_at` is after it is not in the bundle.
 //! `bundle_id` is the sha256 of the bundle's content (inputs, evidence, tables, context — not
 //! `as_of`), so the same data builds the same id and the worker reuses its report.
+//!
+//! # Layout
+//!
+//! The finished bundle is in the report's layout (`stock_analysis::report::layout`): every table
+//! of its market in order, a table or a fixed row the sections could not make present and blank
+//! with its cause ([`layout::shape`]). A bundle that departs from the layout is refused
+//! ([`layout::conform`]) — the desk renders the layout and nothing else.
 
 pub mod chart;
 pub mod format;
@@ -32,11 +39,12 @@ use stock_analysis::report::contract::{
     BUNDLE_SCHEMA, Bundle, Cause, Cell, Column, Context, Evidence, EvidenceValue, Grade,
     InputState, Row, Table, Unit,
 };
+use stock_analysis::report::layout;
 
 use crate::surface_http::runtime::RuntimeConfig;
 
 /// The builder's rule revision.
-pub const BUILDER_REVISION: &str = "report-bundle.2026-10-14.2";
+pub const BUILDER_REVISION: &str = "report-bundle.2026-10-14.3";
 
 /// Keys no bundle may carry (runner state, accounts, keys — AGENTS §4).
 pub const FORBIDDEN_KEYS: [&str; 14] = [
@@ -243,29 +251,43 @@ impl Builder {
         self.tables.push(table);
     }
 
-    /// The finished bundle: content-addressed, refused if a forbidden key slipped in.
-    pub fn finish(mut self) -> Result<Bundle, String> {
-        self.tables.retain(|t| !t.rows.is_empty());
-        let inputs: Vec<InputState> = self.inputs.into_values().collect();
-        let content = json!({
-            "market": self.market, "symbol": self.symbol, "name": self.name,
-            "inputs": inputs, "evidence": self.evidence, "tables": self.tables,
-            "context": self.context, "builder_revision": BUILDER_REVISION,
-        });
-        let text = serde_json::to_string(&content).map_err(|e| e.to_string())?;
-        let bundle = Bundle {
+    /// The finished bundle: in the report's layout (module doc, "Layout"), content-addressed;
+    /// refused if it departs from the layout or a forbidden key slipped in.
+    pub fn finish(self) -> Result<Bundle, String> {
+        let mut bundle = Bundle {
             schema: BUNDLE_SCHEMA.to_owned(),
             builder_revision: BUILDER_REVISION.to_owned(),
             market: self.market,
             symbol: self.symbol,
             name: self.name,
             as_of: rfc3339_ns(self.as_of_ns),
-            bundle_id: hex::encode(Sha256::digest(text.as_bytes())),
-            inputs,
+            bundle_id: String::new(),
+            inputs: self.inputs.into_values().collect(),
             evidence: self.evidence,
             tables: self.tables,
             context: self.context,
         };
+        layout::shape(&mut bundle);
+        let violations = layout::conform(&bundle);
+        if !violations.is_empty() {
+            let named: Vec<String> = violations
+                .iter()
+                .map(|v| format!("{} — {}", v.table, v.detail))
+                .collect();
+            return Err(format!(
+                "묶음이 리포트 배치({})와 다름 {}건: {}",
+                layout::LAYOUT_REVISION,
+                named.len(),
+                named.join(" · ")
+            ));
+        }
+        let content = json!({
+            "market": bundle.market, "symbol": bundle.symbol, "name": bundle.name,
+            "inputs": bundle.inputs, "evidence": bundle.evidence, "tables": bundle.tables,
+            "context": bundle.context, "builder_revision": BUILDER_REVISION,
+        });
+        let text = serde_json::to_string(&content).map_err(|e| e.to_string())?;
+        bundle.bundle_id = hex::encode(Sha256::digest(text.as_bytes()));
         if let Some(key) = forbidden_key(&serde_json::to_value(&bundle).unwrap_or_default()) {
             return Err(format!(
                 "묶음에 금지 키 {key:?} — 러너·계좌 상태는 보내지 않음"
@@ -317,6 +339,7 @@ pub fn table(
             .collect(),
         rows,
         note,
+        blank: None,
     }
 }
 
