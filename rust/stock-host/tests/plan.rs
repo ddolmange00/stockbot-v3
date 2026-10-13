@@ -4207,6 +4207,16 @@ fn record_rows_ride_on_the_card_unscored() {
     assert_eq!(with["score_rec_missing_book_age_ms__NO_PRODUCER"], (1, 0));
     assert_eq!(with["score_ppm"], without["score_ppm"]);
     assert_eq!(with["score_coverage_ppm"], without["score_coverage_ppm"]);
+    // ec: the rule that scored the card, one-hot (`playbook_score.2026-10-13.8` →
+    // `score_rule_20261013_8`).
+    let (date, rev) = stock_strategy::playbook::score::SCORE_RULE
+        .strip_prefix("playbook_score.")
+        .and_then(|rest| rest.rsplit_once('.'))
+        .expect("the rule's spelling");
+    assert_eq!(
+        with[&format!("score_rule_{}_{rev}", date.replace('-', ""))],
+        (1, 0)
+    );
 }
 
 /// 정민님 §19 ④ (2026-10-13): a candidate refused under the threshold waits on the watch list;

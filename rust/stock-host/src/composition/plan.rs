@@ -4027,6 +4027,11 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         ScoreGrade::D => "score_grade_d",
     };
     evidence.push((grade.into(), 1, 0));
+    // ec (the desk's §15 card): the score rule that scored the card, one-hot —
+    // `playbook_score.2026-10-13.8` as `score_rule_20261013_8` (the surface reads it back).
+    if let Some(label) = score_rule_label(card.rule) {
+        evidence.push((label.into(), 1, 0));
+    }
     // ec (the desk's §15 card): the table that scored the card — one-hot, the playbook's code
     // lower-cased (`score_playbook_pb_pull`) — and each of its rows' weight, in table order
     // (`score_w_<id>`, ppm; the group is `score::group_of(id)`).
@@ -5172,6 +5177,19 @@ fn size_starter(
         starter_record(starter, &mut result.sized.evidence);
         result
     }))
+}
+
+/// `score_rule_<yyyymmdd>_<rev>` of a score rule spelled `playbook_score.<yyyy-mm-dd>.<rev>`
+/// (`score::SCORE_RULE`); `None` for another spelling.
+fn score_rule_label(rule: &str) -> Option<String> {
+    let rest = rule.strip_prefix("playbook_score.")?;
+    let (date, rev) = rest.rsplit_once('.')?;
+    let digits: String = date.chars().filter(|c| *c != '-').collect();
+    (digits.len() == 8
+        && digits.chars().all(|c| c.is_ascii_digit())
+        && !rev.is_empty()
+        && rev.chars().all(|c| c.is_ascii_digit()))
+    .then(|| format!("score_rule_{digits}_{rev}"))
 }
 
 /// Decision h (정민님 2026-10-13): the starter's §3-3 grade and source, recorded on its
