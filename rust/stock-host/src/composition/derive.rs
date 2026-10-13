@@ -107,10 +107,19 @@
 //!   first, as the lake orders them) — never judged at the daily volume. The
 //!   fact's availability includes those days' admission and its input digest
 //!   their session, volume and derivation (not the row's revision: the
-//!   morning's restatement of the evening's volume is no new input). The other
-//!   daily facts — the mean volume, the breakout's volume ratio and the zones
-//!   that take its detections — still read the official daily volume
-//!   (after-market included); moving them is a later item.
+//!   morning's restatement of the evening's volume is no new input).
+//! * **Volume basis** (lead 46 #2-1, 정민님 2026-10-05 "소비자 기준 통일"). The
+//!   other daily facts that read volume — the mean volume, the breakout's
+//!   detections (its volume ratio) and the zones and levels (`ZONES`,
+//!   `CONFLUENCE`: swing strength, anchored VWAP) — read the same
+//!   regular-session lane when every session of their window is known at the
+//!   view, its days' admission in their availability and digest; otherwise the
+//!   official daily volume (after-market included), and every such fact says
+//!   which: code `volume_basis` = `REGULAR_SESSION`, `DAILY` (a US lane, a KR
+//!   lane before the after-market) or `DAILY:REGULAR_VOLUME_UNKNOWN`. Unlike
+//!   the setups, they are not withheld on an unknown day: the zones and levels
+//!   carry every scenario's stop, and the code keeps the mix visible. The
+//!   weekly bars a zone reads from the store keep their official volume.
 //! * **Zones.** `key_levels::build_key_levels` over the lane ending at `D`,
 //!   the completed weeks before `D`'s own week (the legacy drops the latest
 //!   week), the day's close, `ATR(14)` and the day's detections; the
@@ -2165,10 +2174,62 @@ impl Derivation {
             bars.input_digest(instrument, Timeframe::D1, daily.from..end)
                 .expect("the daily lane has a latest bar"),
         );
-        let mut zone_inputs = read_set;
-        let mut zones_available = available;
         let clocks = (provenance.occurred_at_ns, available, view.decision_at_ns);
         let quality = inputs.quality;
+        // The kernels' daily volume (module doc, "Setups"): the stored bars with each KR
+        // session's regular-session volume, put on the price basis as the stored lane is.
+        let kernel = self.kernel_volumes(market, instrument, stored, view.decision_at_ns)?;
+        let mut kernel_lane = None;
+        if let Some(kernel) = &kernel {
+            let mut on_basis = DailyLane::of(
+                &kernel.bars,
+                reached.then(|| {
+                    basis.series(
+                        market,
+                        instrument,
+                        &kernel.bars,
+                        Some(calendar),
+                        view.decision_at_ns,
+                    )
+                }),
+            );
+            if let Some(multiplier) = forward {
+                on_basis.carry_forward(multiplier, local_date(market, view.decision_at_ns))?;
+            }
+            kernel_lane = Some(on_basis);
+        }
+        // The view cuts on prices and dates alone, so the volumes leave its cuts where the
+        // stored lane's are; a lane they would move is read as unknown, never judged.
+        let aligned = kernel_lane
+            .as_ref()
+            .is_none_or(|on| on.from == daily.from && on.bars.len() == daily.bars.len());
+        let (read, read_stored): (&DailyLane, &[Bar]) = match (&kernel, &kernel_lane) {
+            (Some(kernel), Some(on_basis)) if aligned => (on_basis, &kernel.bars),
+            _ => (&daily, stored),
+        };
+        // The other daily consumers' volume (lead 46 #2-1, 정민님 2026-10-05 "소비자 기준 통일";
+        // module doc, "Volume basis"): the mean volume, the breakout detections and the zones and
+        // levels read the regular-session lane the setups read; a lane with a session whose
+        // regular volume is not known at the view reads the official daily volume and says so on
+        // its facts (`volume_basis`), never a silent mix.
+        let regular_from =
+            |start: usize| aligned && kernel.as_ref().is_some_and(|k| !k.unknown_from(start));
+        let lane_regular = kernel.is_some() && regular_from(daily.from);
+        let vol_lane: &[Bar] = if lane_regular { &read.bars } else { lane };
+        let volume_basis = match &kernel {
+            None => VOLUME_BASIS_DAILY,
+            Some(_) if lane_regular => VOLUME_BASIS_REGULAR,
+            Some(_) => VOLUME_BASIS_DAILY_REGULAR_UNKNOWN,
+        };
+        let (vol_read_set, vol_available) = match (&kernel, lane_regular) {
+            (Some(k), true) => (
+                k.digest(daily.from, read_set),
+                k.available(daily.from, available),
+            ),
+            _ => (read_set, available),
+        };
+        let mut zone_inputs = vol_read_set;
+        let mut zones_available = vol_available;
         let atr = wilder_atr(lane, ATR_PERIOD)?;
         if let Some(atr) = atr
             && let Some(fact) = self.fact(
@@ -2182,18 +2243,30 @@ impl Derivation {
         {
             publish(state, ATR_14, with_bar_inputs(fact, read_set), out)?;
         }
-        if let Some(mean) = avg_volume(lane, VOLUME_WINDOW)? {
+        // The 20 sessions' own basis: regular when each of them is known.
+        let mean_regular =
+            kernel.is_some() && end >= VOLUME_WINDOW && regular_from(end - VOLUME_WINDOW);
+        let (mean_lane, mean_basis): (&[Bar], &str) = match &kernel {
+            Some(_) if mean_regular => (&read.bars, VOLUME_BASIS_REGULAR),
+            Some(_) => (lane, VOLUME_BASIS_DAILY_REGULAR_UNKNOWN),
+            None => (lane, VOLUME_BASIS_DAILY),
+        };
+        if let Some(mean) = avg_volume(mean_lane, VOLUME_WINDOW)? {
             let window = end - VOLUME_WINDOW;
             let inputs = bars
                 .input_window(instrument, Timeframe::D1, window..end)
                 .expect("a warm volume mean has its input window");
+            let available = daily.available(stored, window, inputs.available_at_ns);
             if let Some(fact) = self.fact(
                 AVG_VOLUME_20,
                 instrument,
                 market,
                 (
                     clocks.0,
-                    daily.available(stored, window, inputs.available_at_ns),
+                    match &kernel {
+                        Some(k) if mean_regular => k.available(window, available),
+                        _ => available,
+                    },
                     clocks.2,
                 ),
                 inputs.quality,
@@ -2205,12 +2278,21 @@ impl Derivation {
                     bars.input_digest(instrument, Timeframe::D1, window..end)
                         .expect("a warm volume mean has its input window"),
                 );
-                publish(state, AVG_VOLUME_20, with_bar_inputs(fact, read_set), out)?;
+                let read_set = match &kernel {
+                    Some(k) if mean_regular => k.digest(window, read_set),
+                    _ => read_set,
+                };
+                publish(
+                    state,
+                    AVG_VOLUME_20,
+                    with_volume_basis(with_bar_inputs(fact, read_set), mean_basis),
+                    out,
+                )?;
             }
         }
-        let today = detections(lane)?;
+        let today = detections(vol_lane)?;
         if self.route(market, BREAKOUT).is_some() && lane.len() >= BREAKOUT_WARMUP {
-            let datum = match live_detection(lane, &today, calendar)? {
+            let datum = match live_detection(vol_lane, &today, calendar)? {
                 Some(live) => {
                     let mut datum = Datum::default()
                         .value(BREAKOUT_LEVEL, live.level)
@@ -2224,45 +2306,27 @@ impl Derivation {
                 }
                 None => Datum::default().flag(BREAKOUT_DETECTED, false),
             };
-            if let Some(fact) = self.fact(BREAKOUT, instrument, market, clocks, quality, datum) {
-                publish(state, BREAKOUT, with_bar_inputs(fact, read_set), out)?;
+            if let Some(fact) = self.fact(
+                BREAKOUT,
+                instrument,
+                market,
+                (clocks.0, vol_available, clocks.2),
+                quality,
+                datum,
+            ) {
+                publish(
+                    state,
+                    BREAKOUT,
+                    with_volume_basis(with_bar_inputs(fact, vol_read_set), volume_basis),
+                    out,
+                )?;
             }
         }
         if self.route(market, SETUPS).is_some() && end >= SETUPS_WARMUP {
             // The lake's window (module doc, "Setups"): the last min(N, 310) of
             // the N stored bars, whatever the view cut.
             let first = end - end.min(SETUPS_WINDOW);
-            // The kernels' daily volume (module doc, "Setups"): the stored bars with each KR
-            // session's regular-session volume, put on the price basis as the stored lane is.
-            let kernel = self.kernel_volumes(market, instrument, stored, view.decision_at_ns)?;
-            let mut kernel_lane = None;
-            if let Some(kernel) = &kernel {
-                let mut on_basis = DailyLane::of(
-                    &kernel.bars,
-                    reached.then(|| {
-                        basis.series(
-                            market,
-                            instrument,
-                            &kernel.bars,
-                            Some(calendar),
-                            view.decision_at_ns,
-                        )
-                    }),
-                );
-                if let Some(multiplier) = forward {
-                    on_basis.carry_forward(multiplier, local_date(market, view.decision_at_ns))?;
-                }
-                kernel_lane = Some(on_basis);
-            }
-            // The view cuts on prices and dates alone, so the volumes leave its cuts where the
-            // stored lane's are; a lane they would move is read as unknown, never judged.
-            let aligned = kernel_lane
-                .as_ref()
-                .is_none_or(|on| on.from == daily.from && on.bars.len() == daily.bars.len());
-            let (read, read_stored): (&DailyLane, &[Bar]) = match (&kernel, &kernel_lane) {
-                (Some(kernel), Some(on_basis)) if aligned => (on_basis, &kernel.bars),
-                _ => (&daily, stored),
-            };
+            // The kernels' lane (hoisted above: the mean, the breakout and the zones read it too).
             let read_lane: &[Bar] = &read.bars;
             let (from, window) = if daily.from <= first {
                 // After the view's last cut: the window's own clocks, quality
@@ -2324,6 +2388,9 @@ impl Derivation {
         if (zones_routed || confluence_routed || tiers_routed)
             && let Some(atr) = atr
         {
+            // The zones and levels read the consumers' volume lane (46#2-1, above); its prices are
+            // the lane's, so every price input stays as it was.
+            let lane = vol_lane;
             let week = session_interval(
                 Timeframe::W1,
                 calendar,
@@ -2347,12 +2414,12 @@ impl Derivation {
                     .input_digest(instrument, Timeframe::W1, 0..before)
                     .unwrap_or_else(|| super::identity::input_digest("W1", []));
                 zone_inputs =
-                    super::identity::input_digest("ZONES.D1.W1", [read_set, weekly_inputs]);
+                    super::identity::input_digest("ZONES.D1.W1", [vol_read_set, weekly_inputs]);
                 Some(Cow::Borrowed(&held[..before]))
             } else {
                 // The view's own weeks: every input is the daily window's. Weeks
                 // the calendar cannot roll are no zone, never a refused view.
-                zone_inputs = super::identity::input_digest("ZONES.D1.PRICE_BASIS", [read_set]);
+                zone_inputs = super::identity::input_digest("ZONES.D1.PRICE_BASIS", [vol_read_set]);
                 weeks_of_view(lane, &week, calendar).ok().map(Cow::Owned)
             };
             if let Some(weeks) = weeks {
@@ -2378,7 +2445,12 @@ impl Derivation {
                         (clocks.0, zones_available, clocks.2),
                         zones_quality,
                     )? {
-                        publish(state, ZONES, with_bar_inputs(fact, zone_inputs), out)?;
+                        publish(
+                            state,
+                            ZONES,
+                            with_volume_basis(with_bar_inputs(fact, zone_inputs), volume_basis),
+                            out,
+                        )?;
                     }
                     levels = Some((atr, key_levels));
                 }
@@ -2442,7 +2514,12 @@ impl Derivation {
                     )? {
                         let (fact, generation) = fact;
                         state.conf_gen = Some(generation);
-                        publish(state, CONFLUENCE, with_bar_inputs(fact, zone_inputs), out)?;
+                        publish(
+                            state,
+                            CONFLUENCE,
+                            with_volume_basis(with_bar_inputs(fact, zone_inputs), volume_basis),
+                            out,
+                        )?;
                     }
                     confluence = Some(held);
                 }
@@ -3341,6 +3418,23 @@ pub(super) fn stamp(
 
 /// Expose input lineage in the same fact and evidence that consumers already
 /// read. No sidecar, alternate score or reconstructed source version.
+/// The `volume_basis` code of a daily fact that reads volume (module doc, "Volume basis").
+pub const VOLUME_BASIS: &str = "volume_basis";
+/// Every session read at its regular-session volume (KR from the KRX after-market's first).
+pub const VOLUME_BASIS_REGULAR: &str = "REGULAR_SESSION";
+/// The stored daily volume, which is the regular session's (a US lane; a KR lane before the KRX
+/// after-market's first session).
+pub const VOLUME_BASIS_DAILY: &str = "DAILY";
+/// The official daily volume (after-market included) because a session's regular volume is not
+/// known at the view (`regular_session_values` has no row of it yet).
+pub const VOLUME_BASIS_DAILY_REGULAR_UNKNOWN: &str = "DAILY:REGULAR_VOLUME_UNKNOWN";
+
+/// `fact` with its [`VOLUME_BASIS`] code.
+fn with_volume_basis(mut fact: NormalizedFact, basis: &str) -> NormalizedFact {
+    fact.codes.insert(VOLUME_BASIS.into(), basis.into());
+    fact
+}
+
 pub(super) fn with_bar_inputs(mut fact: NormalizedFact, digest: [u8; 32]) -> NormalizedFact {
     fact.codes
         .insert(BAR_INPUT_DIGEST.into(), hex::encode(digest));
