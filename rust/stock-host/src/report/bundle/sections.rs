@@ -1034,7 +1034,7 @@ fn valuation(
     };
     let (band_pbr, band_psr) = (per_shares_of(&equity_filed), per_shares_of(&revenue_filed));
     let q = &assumptions.band_quantiles;
-    let years = assumptions.band_years;
+    let band_years = assumptions.band_years;
     let band_row = |b: &mut Builder,
                     name: &str,
                     series: &[f64],
@@ -1054,7 +1054,7 @@ fn valuation(
                         calc(
                             b,
                             &format!("VAL-{name}-BAND-{suffix}"),
-                            &format!("{name} {years}년 밴드 {scenario} 분위"),
+                            &format!("{name} {band_years}년 밴드 {scenario} 분위"),
                             v,
                             Unit::Multiple,
                             1,
@@ -1070,7 +1070,7 @@ fn valuation(
                     calc(
                         b,
                         &format!("VAL-{name}-PCTILE"),
-                        &format!("현재 {name} 의 {years}년 분위"),
+                        &format!("현재 {name} 의 {band_years}년 분위"),
                         v,
                         Unit::Pct,
                         0,
@@ -1086,7 +1086,7 @@ fn valuation(
         (
             row(
                 &format!("VAL-{name}-BAND"),
-                &format!("{name} {years}년 밴드 (하·중·상 분위, 현재 분위)"),
+                &format!("{name} {band_years}년 밴드 (하·중·상 분위, 현재 분위)"),
                 cells,
             ),
             band,
@@ -1132,7 +1132,7 @@ fn valuation(
         vec![("value".into(), "값".into())],
         mult_rows,
         Some(format!(
-            "밴드 = 최근 {years}년 매 거래일의 원주가(그날 체결 가격, 수정주가 아님) ÷ 그날까지 공시된 연간 EPS · \
+            "밴드 = 최근 {band_years}년 매 거래일의 원주가(그날 체결 가격, 수정주가 아님) ÷ 그날까지 공시된 연간 EPS · \
              BPS(자본 ÷ 그날 상장주식수) · SPS(매출 ÷ 그날 상장주식수) 의 분위(하 {} · 중 {} · 상 {}){shares_span}",
             q.bear, q.base, q.bull
         )),
