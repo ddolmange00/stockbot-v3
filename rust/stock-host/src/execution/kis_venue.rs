@@ -107,7 +107,7 @@ use stock_domain::numeric::{Fixed, Money, Price, Qty};
 use stock_domain::quality::Quality;
 use stock_execution::{
     BrokerSnapshot, CapitalAccountSnapshot, FeeSchedule, LotId, OrderEvent, OrderIntent, OrderKind,
-    OrderRecord, PaperVenue, PaperVenueAuthority, TimeInForce,
+    OrderRecord, OrderSession, PaperVenue, PaperVenueAuthority, TimeInForce,
 };
 use stock_position::{FillId, OrderId, Purpose, Side};
 
@@ -1190,12 +1190,24 @@ impl KisPaperVenue {
         if order.qty().scale() != 0 || order.qty().raw() <= 0 {
             return Err("the quantity must be whole, positive shares".to_string());
         }
-        let price = match (order.kind(), order.limit_price()) {
-            (OrderKind::Limit, Some(limit)) => OrderPrice::Limit {
+        let price = match (order.session(), order.kind(), order.limit_price()) {
+            (OrderSession::Regular, OrderKind::Limit, Some(limit)) => OrderPrice::Limit {
                 won: whole_won(limit).ok_or("a KRW limit must be whole won")?,
             },
-            (OrderKind::Limit, None) => return Err("a LIMIT order has no limit price".into()),
-            (OrderKind::Market, _) => OrderPrice::Market,
+            (_, OrderKind::Limit, None) => {
+                return Err("a LIMIT order has no limit price".into());
+            }
+            (OrderSession::Regular, OrderKind::Market, _) => OrderPrice::Market,
+            // 정민님 결정 ⑦: the after-market takes no market order; a
+            // protective sell there is its 최유리지정가.
+            (OrderSession::KrxAfterMarket, OrderKind::Market, _) => OrderPrice::AfterMarketBest,
+            (session, kind, _) => {
+                return Err(format!(
+                    "EXT_SESSION_ORDER_UNSUPPORTED: no KIS order-cash code for a {} {} order",
+                    session.code(),
+                    kind.code()
+                ));
+            }
         };
         Ok(CashOrder {
             pdno: self.pdno(order.instrument_id(), None)?,
@@ -1222,10 +1234,11 @@ impl KisPaperVenue {
         {
             return Err(format!("{broker_order_id} is already another intent's"));
         }
-        let price = match (order.kind(), order.limit_price()) {
-            (OrderKind::Limit, Some(limit)) => OrderPrice::Limit {
+        let price = match (order.session(), order.kind(), order.limit_price()) {
+            (_, OrderKind::Limit, Some(limit)) => OrderPrice::Limit {
                 won: whole_won(limit).unwrap_or(0),
             },
+            (OrderSession::KrxAfterMarket, _, _) => OrderPrice::AfterMarketBest,
             _ => OrderPrice::Market,
         };
         let org_no = self.orders.get(&key).and_then(|held| held.org_no.clone());
@@ -3046,6 +3059,7 @@ impl ExecutionAdapter for PaperPreflight<'_> {
                 .first()
                 .map(|intent| intent.strategy_id().as_str()),
             handoff.order.side() == Side::Buy,
+            handoff.order.session(),
             now_ns,
         )?;
         let broker = BrokerSnapshot::new(

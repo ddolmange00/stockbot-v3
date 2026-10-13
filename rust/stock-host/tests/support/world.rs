@@ -207,6 +207,7 @@ pub fn plan(
         fee_budget: money(FEE),
         decision: decision(intent_id),
         price_band: None,
+        session: Default::default(),
     }
 }
 

@@ -431,10 +431,10 @@ use super::lake_intraday::{self, IntradayHistory};
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
 use super::liquidity_floor::{self, KrFloorReading};
 use super::manage::{
-    AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, FocusNote,
-    HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError, ManageGates,
-    ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState, ViState,
-    ViUnknown, entry_atr, in_close_confirm_span,
+    AccountGates, CandidateMove, Cause, DisclosureExit, EntryOpening, ExecutionFact, ExtendedMark,
+    FocusNote, HoldEvidence, HoldReason, InstrumentGates, LotSnapshot, ManageBatch, ManageError,
+    ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest, QuoteState,
+    ViState, ViUnknown, entry_atr, in_close_confirm_span,
 };
 use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
@@ -8514,7 +8514,6 @@ impl Runner {
     /// named other instruments, then observed. A tape that cannot be read is each session's
     /// `EXT_TAPE_NOT_READ`, never a value. For `manage` (b6): the runner hands these beside the
     /// instrument's gates.
-    #[allow(dead_code, reason = "b6 wires it into manage's input (SB-67)")]
     pub(crate) fn extended_observations(
         &mut self,
         market: MarketId,
@@ -10955,6 +10954,53 @@ impl Runner {
                 gathered,
                 report,
             );
+        }
+
+        // 정민님 결정 ⑦: each held instrument's extended sessions — an
+        // after-hours breach sells in the session the broker takes orders in
+        // (`manage::ext_step`).
+        let held: BTreeSet<(MarketId, String)> = self
+            .manage
+            .lots()
+            .filter(|lot| !lot.state().phase().is_terminal())
+            .map(|lot| {
+                (
+                    lot.account().market(),
+                    lot.state().instrument_id().as_str().to_owned(),
+                )
+            })
+            .collect();
+        for (market, instrument) in held {
+            let observations = self.extended_observations(market, &instrument, &holding, now_ns);
+            let Some(account) = self.account_of(market) else {
+                continue;
+            };
+            let calendar = self.composition.boot.calendar(market);
+            let window = crate::execution::extended_hours::window_at(calendar, now_ns);
+            for observation in observations.into_iter().flatten() {
+                let mut seq = self.seq;
+                let result = self.manage.on_extended(
+                    &ExtendedMark {
+                        market,
+                        instrument: &instrument,
+                        observation,
+                        window,
+                    },
+                    calendar,
+                    &gates,
+                    &mut seq,
+                    at,
+                );
+                self.manage_result(
+                    "manage.on_extended",
+                    result,
+                    seq,
+                    &account,
+                    at,
+                    gathered,
+                    report,
+                );
+            }
         }
 
         self.close_confirm(&gates, at, gathered, report)?;

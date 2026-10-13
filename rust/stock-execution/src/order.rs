@@ -202,6 +202,64 @@ impl core::fmt::Display for OrderKind {
     }
 }
 
+/// The trading session an order is for (정민님 결정 ⑦ 2026-10-13, lead 46).
+///
+/// `REGULAR` is every order there was before; an extended session takes only a
+/// protective `SELL` — no new risk outside the regular session — and the venue
+/// prices it for that session: the KRX after-market's 최유리지정가 (KIS
+/// `ORD_DVSN` 44; the after-market takes no market order), a US limit below
+/// the extended print. Serialized only when not `REGULAR`, so every intent
+/// stored before reads byte for byte as it was.
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum OrderSession {
+    /// The regular session.
+    #[default]
+    #[serde(rename = "REGULAR")]
+    Regular,
+    /// The KRX after-market, 16:00–20:00 KST (continuous since 2026-09-14).
+    #[serde(rename = "KRX_AFTER_MARKET")]
+    KrxAfterMarket,
+    /// The US pre-market, 04:00–09:30 ET.
+    #[serde(rename = "US_PRE")]
+    UsPre,
+    /// The US after-market from 16:00 ET, as far as the broker takes orders.
+    #[serde(rename = "US_AFTER")]
+    UsAfter,
+}
+
+impl OrderSession {
+    /// Every variant, in declaration order.
+    pub const ALL: [OrderSession; 4] = [
+        OrderSession::Regular,
+        OrderSession::KrxAfterMarket,
+        OrderSession::UsPre,
+        OrderSession::UsAfter,
+    ];
+
+    /// Stable contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            OrderSession::Regular => "REGULAR",
+            OrderSession::KrxAfterMarket => "KRX_AFTER_MARKET",
+            OrderSession::UsPre => "US_PRE",
+            OrderSession::UsAfter => "US_AFTER",
+        }
+    }
+
+    /// The regular session.
+    pub const fn is_regular(&self) -> bool {
+        matches!(self, OrderSession::Regular)
+    }
+}
+
+impl core::fmt::Display for OrderSession {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
 /// How long the order stays alive.
 ///
 /// The three the KRX and the US venues both express. There is deliberately no
@@ -462,6 +520,10 @@ pub struct OrderIntent {
     scenario_pin: ScenarioPin,
     package_pin: PackagePin,
     entry_decision_id: String,
+    /// The session it is for ([`OrderIntent::with_session`]); absent on the
+    /// wire when `REGULAR`.
+    #[serde(default, skip_serializing_if = "OrderSession::is_regular")]
+    session: OrderSession,
 }
 
 /// Untrusted on-the-wire shape of [`OrderIntent`].
@@ -481,12 +543,15 @@ struct OrderIntentWire {
     scenario_pin: ScenarioPin,
     package_pin: PackagePin,
     entry_decision_id: String,
+    #[serde(default)]
+    session: OrderSession,
 }
 
 impl TryFrom<OrderIntentWire> for OrderIntent {
     type Error = ExecutionError;
 
     fn try_from(wire: OrderIntentWire) -> Result<Self, Self::Error> {
+        let session = wire.session;
         OrderIntent::new(
             wire.intent_id,
             wire.idempotency_key,
@@ -501,7 +566,8 @@ impl TryFrom<OrderIntentWire> for OrderIntent {
             wire.scenario_pin,
             wire.package_pin,
             wire.entry_decision_id,
-        )
+        )?
+        .with_session(session)
     }
 }
 
@@ -576,7 +642,30 @@ impl OrderIntent {
             scenario_pin,
             package_pin,
             entry_decision_id,
+            session: OrderSession::Regular,
         })
+    }
+
+    /// The intent for `session` (정민님 결정 ⑦): an extended session takes
+    /// only a `SELL` — never new risk outside the regular session.
+    ///
+    /// # Errors
+    ///
+    /// [`ExecutionError::InvalidField`] for a `BUY` in an extended session.
+    pub fn with_session(mut self, session: OrderSession) -> Result<OrderIntent, ExecutionError> {
+        if !session.is_regular() && self.side != Side::Sell {
+            return Err(ExecutionError::invalid_field(
+                "order_intent.session",
+                "an extended session takes only a SELL",
+            ));
+        }
+        self.session = session;
+        Ok(self)
+    }
+
+    /// The session the order is for.
+    pub const fn session(&self) -> OrderSession {
+        self.session
     }
 
     /// Intent identity.

@@ -183,7 +183,14 @@ fn executable_price(
         };
         return Ok(auction_fill(intent, auction, notes));
     }
-    if !session.is_continuous() {
+    if matches!(session, SessionPhase::Regular | SessionPhase::AfterMarket)
+        && !session.matches(intent.session())
+    {
+        // A continuous point of the other session (정민님 결정 ⑦).
+        push_note(notes, Reason::OtherSessionIgnored);
+        return Ok(None);
+    }
+    if !session.matches(intent.session()) {
         // Pre-open and closed. A closed-session point may well carry the day's
         // closing print; `IMP-80` §6 forbids treating it as a fillable price,
         // and the note says so out loud so a reader does not look for the fill.

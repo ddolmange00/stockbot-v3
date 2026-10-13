@@ -63,6 +63,12 @@ code_enum! {
         Vi => "VI",
         /// The instrument is locked at its price limit (상한가/하한가).
         PriceLock => "PRICE_LOCK",
+        /// Continuous matching in an extended session — the KRX after-market
+        /// (16:00–20:00 KST), the US pre- and after-market — inside the hours
+        /// the broker takes orders (정민님 결정 ⑦). Only an order for an
+        /// extended session matches here ([`SessionPhase::matches`]); a
+        /// regular order never does.
+        AfterMarket => "AFTER_MARKET",
     }
 }
 
@@ -93,6 +99,17 @@ impl SessionPhase {
     /// ends it with one single-price match ([`SessionPhase::is_vi_call`]).
     pub const fn is_suspended(self) -> bool {
         matches!(self, SessionPhase::Halt | SessionPhase::PriceLock)
+    }
+
+    /// Whether an order for `session` matches continuously at a point of this
+    /// phase: a regular order in [`SessionPhase::Regular`], an extended-session
+    /// order in [`SessionPhase::AfterMarket`], and nothing else.
+    pub const fn matches(self, session: crate::OrderSession) -> bool {
+        match self {
+            SessionPhase::Regular => session.is_regular(),
+            SessionPhase::AfterMarket => !session.is_regular(),
+            _ => false,
+        }
     }
 
     /// Whether a KRX VI single-price call is in force: the continuous book is

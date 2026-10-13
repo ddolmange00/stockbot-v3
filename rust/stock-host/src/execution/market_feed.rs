@@ -113,6 +113,29 @@
 //! on the venue and preflight sees a closed market instead of the last
 //! continuous second.
 //!
+//! # The after-market lane
+//!
+//! A held instrument (or one with an order) the driver names
+//! ([`ShadowMarketFeed::set_extended_instruments`]) also takes the collector's
+//! extended-session minutes (`stock_stream::tape::TAPE_EXT_DATASET`,
+//! `bars_rest_ext`, `tf=M1`) inside the broker's windows
+//! (`super::extended_hours`: the KRX after-market 16:00–20:00, the US pre-market
+//! and the after-market as far as KIS takes orders) — 정민님 결정 ⑦: a
+//! protective sell there is priced on them. Each minute becomes four
+//! [`SessionPhase::AfterMarket`] points at 1, 15, 30 and 45 s
+//! ([`EXT_POINT_OFFSETS_NS`], `[U]` like the S1 quarter marks; 1 s, not 0, so a
+//! minute at the regular close never lands on its marker), released once the
+//! minute ended and its row was received (`ingested_at_ns`, else the
+//! generation's commit), the highest revision received by then, in minute
+//! order; a minute behind the tape is counted, never forced in. There is no
+//! book (the collector keeps none there), so a market sell trades against the
+//! print with the day's impact hints. When a window closes, every lane
+//! instrument that printed in it gets a price-less `CLOSED` marker at the
+//! close, so an order for that session expires on the tape. The venue is told
+//! the day's windows at every advance
+//! ([`ShadowExecutionAdapter::note_extended_windows`]): an extended order's
+//! deadline is its window's close.
+//!
 //! # Impact hints
 //!
 //! A market order's price carries the square-root impact term, which needs the
@@ -154,7 +177,10 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::{Price, Qty};
 use stock_domain::quality::Quality;
 use stock_execution::{MarketPoint, Ppm, QuoteSnapshot, SessionPhase, Trade, TradeOrigin};
-use stock_stream::pipeline::{BARS_DATASET, BarRow, CommittedBars, read_committed_bars};
+use stock_stream::pipeline::{
+    BARS_DATASET, BarRow, CommittedBars, read_committed_bars, read_committed_bars_in,
+};
+use stock_stream::tape::TAPE_EXT_DATASET;
 
 use super::{MarketSnapshot, ShadowExecutionAdapter};
 use crate::composition::at_market_scale;
@@ -175,6 +201,25 @@ pub const POINTS_PER_BAR: usize = 4;
 /// more than their order. All four fall before the second ends, which is what
 /// keeps them in the past of the instant the bar became knowable.
 pub const POINT_OFFSETS_NS: [i64; POINTS_PER_BAR] = [0, 250_000_000, 500_000_000, 750_000_000];
+
+/// Where inside its minute each of an extended-session bar's points is
+/// stamped (module doc, "The after-market lane"). `[U]`, a convention.
+pub const EXT_POINT_OFFSETS_NS: [i64; POINTS_PER_BAR] = [
+    1_000_000_000,
+    15_000_000_000,
+    30_000_000_000,
+    45_000_000_000,
+];
+
+/// How often the after-market lane looks for new generations of its buckets.
+pub const EXT_REFRESH_NS: i64 = 5_000_000_000;
+
+/// Rows one after-market bucket generation may hold before it is refused
+/// unread (`[U]`, as `composition::extended_tape`).
+const EXT_MAX_BUCKET_ROWS: u64 = 2_000_000;
+
+/// One M1 interval.
+const MINUTE_NS: i64 = 60_000_000_000;
 
 /// Completed sessions the impact hints average over — the mean daily volume and
 /// the close-to-close volatility (`HINT_SESSIONS` returns need
@@ -322,6 +367,22 @@ pub fn bar_points(
     hints: &[Option<ImpactHint>; POINTS_PER_BAR],
     books: &[Option<(QuoteSnapshot, i64)>; POINTS_PER_BAR],
 ) -> Result<[MarketSnapshot; POINTS_PER_BAR], FeedError> {
+    bar_points_at(bar, session, hints, books, &POINT_OFFSETS_NS)
+}
+
+/// [`bar_points`] with the points stamped at `offsets` inside the bar's
+/// interval — [`EXT_POINT_OFFSETS_NS`] for an after-market minute.
+///
+/// # Errors
+///
+/// As [`bar_points`].
+pub fn bar_points_at(
+    bar: &BarRow,
+    session: SessionPhase,
+    hints: &[Option<ImpactHint>; POINTS_PER_BAR],
+    books: &[Option<(QuoteSnapshot, i64)>; POINTS_PER_BAR],
+    offsets: &[i64; POINTS_PER_BAR],
+) -> Result<[MarketSnapshot; POINTS_PER_BAR], FeedError> {
     // The market's one price scale, the runtime's rule
     // (`composition/source.rs`, "One price scale per market").
     let mut scaled = bar.clone();
@@ -366,7 +427,7 @@ pub fn bar_points(
     let mut points = Vec::with_capacity(POINTS_PER_BAR);
     for (((raw, offset), hint), book) in bar_path(bar)
         .into_iter()
-        .zip(POINT_OFFSETS_NS)
+        .zip(offsets.iter().copied())
         .zip(hints.iter())
         .zip(books.iter())
     {
@@ -1334,6 +1395,25 @@ pub struct ShadowMarketFeed {
     /// The generation each S1 partition of `reads_date` was last read at.
     reads: BTreeMap<String, PartitionPin>,
     reads_date: Option<NaiveDate>,
+    /// The after-market lane (module doc).
+    extended: ExtendedLane,
+}
+
+/// The after-market lane's state (module doc, "The after-market lane").
+#[derive(Default)]
+struct ExtendedLane {
+    /// The instruments it feeds ([`ShadowMarketFeed::set_extended_instruments`]).
+    instruments: BTreeSet<String>,
+    /// The date its reads are of, and when (Unix ns) it last looked.
+    date: Option<NaiveDate>,
+    read_at_ns: Option<i64>,
+    /// Bucket partition → its generation read and its rows of registered
+    /// instruments.
+    buckets: BTreeMap<String, (u64, i64, Vec<BarRow>)>,
+    /// Instrument → the last minute it took onto the tape.
+    admitted: BTreeMap<String, i64>,
+    /// `(instrument, window close)` whose marker is on the tape.
+    marked: BTreeSet<(String, i64)>,
 }
 
 impl ShadowMarketFeed {
@@ -1390,6 +1470,7 @@ impl ShadowMarketFeed {
             tapes: BTreeMap::new(),
             reads: BTreeMap::new(),
             reads_date: None,
+            extended: ExtendedLane::default(),
         })
     }
 
@@ -1423,6 +1504,13 @@ impl ShadowMarketFeed {
     /// The market whose bars this feed reads.
     pub const fn market(&self) -> MarketId {
         self.market
+    }
+
+    /// The instruments the after-market lane feeds from the next advance —
+    /// the ones the venue holds or works an order in (module doc, "The
+    /// after-market lane"); only registered ones are fed.
+    pub fn set_extended_instruments(&mut self, instruments: BTreeSet<String>) {
+        self.extended.instruments = instruments;
     }
 
     /// Starts feeding `instrument`. From the next [`ShadowMarketFeed::advance`]
@@ -1551,7 +1639,228 @@ impl ShadowMarketFeed {
             )?;
             close_session(tape, now.unix_ns, market, adapter, &*calendar, &mut report)?;
         }
+        self.advance_extended(adapter, now.unix_ns, &mut report)?;
         Ok(report)
+    }
+
+    /// The after-market lane's step at `now_ns` (module doc): the day's
+    /// windows to the venue, the lane's minutes knowable by now onto the
+    /// tape, and the markers of the windows that closed.
+    fn advance_extended(
+        &mut self,
+        adapter: &mut ShadowExecutionAdapter,
+        now_ns: i64,
+        report: &mut FeedAdvance,
+    ) -> Result<(), FeedError> {
+        let date = local_datetime(now_ns, market_tz(self.market)).date_naive();
+        let windows: Vec<super::extended_hours::ExtendedWindow> =
+            super::extended_hours::sessions_of(self.market)
+                .iter()
+                .filter_map(|session| {
+                    super::extended_hours::window(&*self.calendar, *session, date)
+                })
+                .collect();
+        adapter.note_extended_windows(windows.clone());
+        let lane: Vec<String> = self
+            .extended
+            .instruments
+            .iter()
+            .filter(|key| self.tapes.contains_key(*key))
+            .cloned()
+            .collect();
+        if windows.is_empty() || lane.is_empty() {
+            return Ok(());
+        }
+        let first_open = windows.iter().map(|w| w.open_ns).min().unwrap_or(i64::MAX);
+        if now_ns < first_open {
+            return Ok(());
+        }
+        if self.extended.date != Some(date) {
+            self.extended.date = Some(date);
+            self.extended.read_at_ns = None;
+            self.extended.buckets.clear();
+            self.extended.admitted.clear();
+        }
+        if self
+            .extended
+            .read_at_ns
+            .is_none_or(|at| now_ns.saturating_sub(at) >= EXT_REFRESH_NS)
+        {
+            self.extended.read_at_ns = Some(now_ns);
+            self.refresh_extended(date, report);
+        }
+        for key in &lane {
+            // The highest revision of each minute received by now, the minute
+            // ended by then, inside a window, after the last one taken.
+            let after = self.extended.admitted.get(key).copied();
+            let mut best: BTreeMap<i64, &BarRow> = BTreeMap::new();
+            for (_, committed_at, rows) in self.extended.buckets.values() {
+                for row in rows.iter().filter(|row| row.instrument_id == *key) {
+                    let received = row.ingested_at_ns.unwrap_or(*committed_at);
+                    if after.is_some_and(|last| row.ts_ns <= last)
+                        || row.ts_ns.saturating_add(MINUTE_NS) > now_ns
+                        || received > now_ns
+                        || !windows.iter().any(|window| window.contains(row.ts_ns))
+                    {
+                        continue;
+                    }
+                    if best
+                        .get(&row.ts_ns)
+                        .is_none_or(|kept| kept.revision < row.revision)
+                    {
+                        best.insert(row.ts_ns, row);
+                    }
+                }
+            }
+            let rows: Vec<BarRow> = best.into_values().cloned().collect();
+            let Some(tape) = self.tapes.get_mut(key) else {
+                continue;
+            };
+            for row in rows {
+                self.extended.admitted.insert(key.clone(), row.ts_ns);
+                let mut hints = [None; POINTS_PER_BAR];
+                for (hint, offset) in hints.iter_mut().zip(EXT_POINT_OFFSETS_NS) {
+                    let at_ns = row.ts_ns.saturating_add(offset);
+                    *hint = match self.hints.hint(&tape.instrument, at_ns) {
+                        Ok(hint) => hint,
+                        Err(error) => {
+                            report.degraded.push(error.to_string());
+                            None
+                        }
+                    };
+                }
+                let points = match bar_points_at(
+                    &row,
+                    SessionPhase::AfterMarket,
+                    &hints,
+                    &[None; POINTS_PER_BAR],
+                    &EXT_POINT_OFFSETS_NS,
+                ) {
+                    Ok(points) => points,
+                    Err(error) => {
+                        report.bars_malformed += 1;
+                        report.degraded.push(error.to_string());
+                        continue;
+                    }
+                };
+                report.bars_released += 1;
+                for snapshot in points {
+                    if tape.admit(adapter, snapshot, report)? {
+                        report.hints_missing +=
+                            usize::from(snapshot.point().volume_hint().is_none());
+                    }
+                }
+            }
+        }
+        // A closed window: a marker for every lane instrument that printed in
+        // it, so an order for that session expires on the tape.
+        for window in windows.iter().filter(|window| now_ns >= window.close_ns) {
+            for key in &lane {
+                let printed = self
+                    .extended
+                    .admitted
+                    .get(key)
+                    .is_some_and(|last| window.contains(*last));
+                if !printed
+                    || self
+                        .extended
+                        .marked
+                        .contains(&(key.clone(), window.close_ns))
+                {
+                    continue;
+                }
+                self.extended.marked.insert((key.clone(), window.close_ns));
+                let Some(tape) = self.tapes.get_mut(key) else {
+                    continue;
+                };
+                let marker = MarketPoint::new(
+                    window.close_ns,
+                    None,
+                    None,
+                    SessionPhase::Closed,
+                    None,
+                    None,
+                    None,
+                )
+                .map_err(|error| FeedError::Contract(format!("after-market marker: {error}")))?;
+                if tape.admit(
+                    adapter,
+                    MarketSnapshot::new(marker, Quality::Healthy),
+                    report,
+                )? {
+                    report.markers += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Re-reads the after-market buckets of `date` whose `CURRENT` moved,
+    /// keeping the registered instruments' rows.
+    fn refresh_extended(&mut self, date: NaiveDate, report: &mut FeedAdvance) {
+        let dir = self
+            .root
+            .join(TAPE_EXT_DATASET)
+            .join(format!("market={}", self.market.code()))
+            .join("tf=M1")
+            .join(format!("date={date}"));
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => {
+                report.degraded.push(format!("{}: {error}", dir.display()));
+                return;
+            }
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("bucket=") {
+                continue;
+            }
+            let partition = format!("market={}/tf=M1/date={date}/{name}", self.market.code());
+            let current = std::fs::read_to_string(entry.path().join("CURRENT"))
+                .ok()
+                .and_then(|text| text.trim().parse::<u64>().ok());
+            let Some(current) = current else {
+                continue;
+            };
+            if self
+                .extended
+                .buckets
+                .get(&partition)
+                .is_some_and(|(generation, ..)| *generation == current)
+            {
+                continue;
+            }
+            match read_committed_bars_in(
+                &self.root,
+                TAPE_EXT_DATASET,
+                &partition,
+                EXT_MAX_BUCKET_ROWS,
+            ) {
+                Ok(Some(committed)) => {
+                    if !committed.quarantined.is_empty() {
+                        report.degraded.push(format!(
+                            "{TAPE_EXT_DATASET}/{partition}: quarantined {}",
+                            committed.quarantined.join(", ")
+                        ));
+                    }
+                    let rows = committed
+                        .rows
+                        .into_iter()
+                        .filter(|row| self.tapes.contains_key(&row.instrument_id))
+                        .collect();
+                    self.extended.buckets.insert(
+                        partition,
+                        (committed.generation, committed.committed_at_ns, rows),
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => report
+                    .degraded
+                    .push(format!("{TAPE_EXT_DATASET}/{partition}: {error}")),
+            }
+        }
     }
 
     /// Re-reads, per partition, what changed since the last advance.

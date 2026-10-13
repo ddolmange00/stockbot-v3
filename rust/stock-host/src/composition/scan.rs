@@ -4042,6 +4042,7 @@ mod tests {
             fee_budget: Money::new(500, 0).expect("money"),
             decision,
             price_band: None,
+            session: Default::default(),
         }
     }
 
