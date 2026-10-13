@@ -38,9 +38,22 @@ its ticker) covers at the fetch: ``fetched_at_ns`` (the response), ``recent_from
 fetch's New York day. A filer the read or the normaliser failed for has no receipt: not read.
 
 **KR** — DART ``list.json`` for the KST date, filing types ``I`` (거래소공시: 감사의견·횡령/배임·상장폐지·
-부도·거래정지·조회공시) and ``B`` (주요사항보고: 감자·유상증자·회생 …) — the ⑤ seven and the A11 five
-are filed under these two — every page, all companies (one query per type instead of one per target);
-rows whose ``stock_code`` is a target are kept (``--all-listed`` keeps every listed one).
+부도·거래정지·조회공시·단일판매ㆍ공급계약) and ``B`` (주요사항보고: 감자·유상증자·회생·자기주식취득·무상증자 …) —
+the ⑤ seven, the A11 five and the catalyst's positives are filed under these two — every page, all companies
+(one query per type instead of one per target). Every listed company's filing is kept (lead 6e 2026-10-14: the
+runner's ``catalyst_today`` judges held and candidate names beyond the hot set; the call count is the same —
+the read was always every page); ``--targets-only`` keeps the targets' alone, as before.
+
+**KR list receipts** (lead 6e 2026-10-14; the runner's ``catalyst_today`` reads them): a company that filed
+nothing leaves no ``events`` row, so "none today" and "not read" looked the same. A read that kept every
+listed filing and read every page of every type whole — the rows DART's pages held equal to its own
+``total_count``, per type — commits one ``dart_list_receipts.v1`` row after the events (a receipt never says
+"read" for filings the lake does not hold): ``list_date``, ``list_types`` (``I,B``), ``pages``,
+``rows_read`` = ``total_count``, ``fetched_at_ns`` = the first page's response (the read covers through its
+start: a filing published while the pages were read can shift a page boundary), ``completed_at_ns`` = the
+last page's, ``source`` ``poll``. A short read, a ``--targets-only`` run or a failed read writes none. It says
+nothing about types it did not read (대량보유 ``D``) nor about DART's own publication lag: complete as DART
+published it.
 
 * ``source_id = dart_list_poll`` · ``source_event_id = rcept_no`` · ``event_kind = DISCLOSURE_FILED`` ·
   ``source_event_kind = <pblntf_ty>``; payload = the DART row verbatim + ``pblntf_ty``.
@@ -192,13 +205,21 @@ def kr_rows(
     *,
     all_listed: bool,
     ledger: CallLedger,
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """DART filings of ``day`` (types I, B, every page) kept for the targets → ``(rows, notes)``.
-    ``targets`` includes the issuers of target preferreds (their filings are copied, `kr_events`)."""
+) -> tuple[list[dict[str, Any]], list[str], dict[str, Any] | None]:
+    """DART filings of ``day`` (types I, B, every page) kept for the targets → ``(rows, notes, read)``.
+    ``targets`` includes the issuers of target preferreds (their filings are copied, `kr_events`).
+    ``read`` = what the read covered (``pages``, ``rows_read``, ``total_count``, ``fetched_at_ns``,
+    ``completed_at_ns``) when every type's pages held DART's ``total_count`` of rows, else ``None`` (module
+    doc, "KR list receipts")."""
     kept: list[dict[str, Any]] = []
     notes: list[str] = []
+    pages = rows_read = total_count = 0
+    first: int | None = None
+    last: int | None = None
+    whole = True
     for pblntf_ty in KR_TYPES:
         page = 1
+        type_rows = type_total = 0
         while True:
             if not ledger.reserve():
                 raise ProviderError(f"DART daily call cap {ledger.cap} reached")
@@ -212,20 +233,68 @@ def kr_rows(
                     "page_count": str(PAGE_COUNT),
                 },
             )
-            for row in body.get("list", []):
+            first = received if first is None else first
+            last = received
+            pages += 1
+            listed = body.get("list", [])
+            type_rows += len(listed)
+            for row in listed:
                 code = str(row.get("stock_code") or "").strip()
                 if not code or not (all_listed or code in targets):
                     continue
                 kept.append({**row, "pblntf_ty": pblntf_ty, "_received_ns": received})
             try:
                 total = int(body.get("total_page") or 1)
+                type_total = int(body.get("total_count") or 0)
             except (TypeError, ValueError):
-                raise ProviderError("DART list.json: total_page is not an integer") from None
-            if page >= total or not body.get("list"):
+                raise ProviderError("DART list.json: total_page/total_count is not an integer") from None
+            if page >= total or not listed:
                 break
             page += 1
         notes.append(f"{pblntf_ty}: {page} page(s)")
-    return kept, notes
+        if type_rows != type_total:
+            whole = False
+            notes.append(f"{pblntf_ty}: {type_rows} row(s) of DART's total_count {type_total} — no list receipt")
+        rows_read += type_rows
+        total_count += type_total
+    read = None
+    if whole and first is not None and last is not None:
+        read = {"pages": pages, "rows_read": rows_read, "total_count": total_count,
+                "fetched_at_ns": first, "completed_at_ns": last}
+    return kept, notes, read
+
+
+def list_receipt_row(read: Mapping[str, Any], day: date, *, source: str = "poll") -> dict[str, Any]:
+    """The ``dart_list_receipts.v1`` row of a whole read of ``day`` (module doc, "KR list receipts"),
+    without ``ingested_at_ns`` (the commit sets it)."""
+    fetched = int(read["fetched_at_ns"])
+    return {
+        "receipt_id": f"KR:{day.isoformat()}:{fetched}",
+        "market": "KR",
+        "list_date": day.isoformat(),
+        "list_types": ",".join(KR_TYPES),
+        "pages": int(read["pages"]),
+        "rows_read": int(read["rows_read"]),
+        "total_count": int(read["total_count"]),
+        "fetched_at_ns": fetched,
+        "completed_at_ns": int(read["completed_at_ns"]),
+        "source": source,
+        "source_id": SOURCE_KR,
+        "available_at_ns": int(read["completed_at_ns"]),
+    }
+
+
+def commit_list_receipt(lake: Path, row: dict[str, Any], args, now_ns) -> dict[str, Any]:
+    """The KST day of the fetch's partition: read → union → CAS commit → gc (``_open_commit``)."""
+    day = datetime.fromtimestamp(row["fetched_at_ns"] / 1_000_000_000, KST).date().isoformat()
+    partition = stockcore.canonical_partition(LIST_RECEIPTS_DATASET, day, market="KR")
+    outcome = commit_partition(
+        lake, LIST_RECEIPTS_DATASET, partition, [{**row, "ingested_at_ns": now_ns()}],
+        writer_id=WRITER_ID, dry_run=args.dry_run, gc_args=args, now_ns=now_ns,
+        label="poll_adverse_disclosures",
+    )
+    return {"partition": partition, "offered": outcome.rows, "added": len(outcome.added),
+            "generation": outcome.generation}
 
 
 def kr_events(
@@ -296,6 +365,7 @@ def universe_symbols(doc: Any) -> set[str]:
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 RECEIPTS_DATASET = "sec_fetch_receipts"
+LIST_RECEIPTS_DATASET = "dart_list_receipts"
 
 
 def accepted_ns(text: Any) -> int | None:
@@ -430,7 +500,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--market", required=True, choices=["KR", "US"])
     parser.add_argument("--hot-demand", action="append", default=[], help="hot_demand.v1.json (repeatable)")
     parser.add_argument("--symbols", default="", help="extra targets, comma separated")
-    parser.add_argument("--all-listed", action="store_true", help="KR: keep every listed company's filings")
+    parser.add_argument(
+        "--all-listed", action="store_true",
+        help="KR: keep every listed company's filings — the default since 2026-10-14 (kept for old command lines)",
+    )
+    parser.add_argument(
+        "--targets-only", action="store_true",
+        help="KR: keep the targets' filings alone (no list receipt: the lake would not hold the day's list)",
+    )
     parser.add_argument("--lake-root", required=True, help="…/lake/canonical")
     parser.add_argument("--symbol-master", required=True, help="symbol master lake root (canonical)")
     parser.add_argument("--state-dir", required=True, help="call ledger · SEC ticker cache")
@@ -489,6 +566,8 @@ def main(
     now_ns: Callable[[], int] = time.time_ns,
 ) -> int:
     args = build_parser().parse_args(argv)
+    # KR keeps every listed filing unless told otherwise (module doc, "KR list receipts").
+    args.all_listed = args.market == "KR" and not args.targets_only
     env = os.environ if environ is None else environ
     started = now_ns()
     summary: dict[str, Any] = {"job": "poll_adverse_disclosures", "market": args.market, "dry_run": args.dry_run}
@@ -538,6 +617,7 @@ def main(
         return done(EXIT_LAKE, error=str(exc))
     owned = client is None
     receipt_list: list[dict[str, Any]] = []
+    list_receipt: dict[str, Any] | None = None
     http = client if client is not None else httpx.Client()
     try:
         if args.market == "KR":
@@ -560,11 +640,13 @@ def main(
             key = env.get(args.api_key_env, "")
             try:
                 dart = DartClient(key, http, now_ns=now_ns)
-                kept, notes = kr_rows(
+                kept, notes, read = kr_rows(
                     dart, day, targets | set(linked), all_listed=args.all_listed, ledger=ledger
                 )
             except ProviderError as exc:
                 return done(EXIT_SOURCE, error=str(exc), calls_today=ledger.calls)
+            if read is not None and args.all_listed:
+                list_receipt = list_receipt_row(read, day)
             rows, unresolved = kr_events(
                 kept,
                 symbol_master=args.symbol_master,
@@ -676,6 +758,12 @@ def main(
                 summary["receipts"] = commit_receipts(lake, receipt_list, args, now_ns)
             except (ValueError, RuntimeError, OSError) as exc:
                 return done(EXIT_LAKE, error=f"receipts: {exc}", rows=len(rows), partitions=partitions)
+        if args.market == "KR" and list_receipt is not None:
+            # After the events, as the US receipts.
+            try:
+                summary["list_receipt"] = commit_list_receipt(lake, list_receipt, args, now_ns)
+            except (ValueError, RuntimeError, OSError) as exc:
+                return done(EXIT_LAKE, error=f"list receipt: {exc}", rows=len(rows), partitions=partitions)
         return done(EXIT_OK, rows=len(rows), partitions=partitions)
     finally:
         if owned:

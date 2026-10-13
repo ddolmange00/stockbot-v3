@@ -235,7 +235,7 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
             id_column: "row_id",
             sort: &["instrument_id", "session_date", "revision"],
         },
-        "sec_fetch_receipts" => Spec {
+        "sec_fetch_receipts" | "dart_list_receipts" => Spec {
             logical: &["receipt_id"],
             order: Order::Arrival,
             compare: Compare::WholeRow,
@@ -250,7 +250,8 @@ fn spec_of(dataset: &str) -> PyResult<Spec> {
         other => {
             return Err(PyValueError::new_err(format!(
                 "rows_snapshot_commit 은 {other} 의 병합 규칙을 갖지 않는다 (relations|fundamentals|\
-                 daily_values|investor_flows|volume_profiles|regular_session_values|sec_fetch_receipts)"
+                 daily_values|investor_flows|volume_profiles|regular_session_values|sec_fetch_receipts|\
+                 dart_list_receipts)"
             )));
         }
     };

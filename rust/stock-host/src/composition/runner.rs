@@ -8556,30 +8556,41 @@ impl Runner {
                     .unwrap_or(&[])
             }
         };
+        // The day's list read whole (`disclosure.rs` "Catalyst coverage"): KR the DART day-list
+        // receipts, US the instrument's SEC fetch receipts.
+        let kr_lists = if market == MarketId::Kr {
+            self.lake_inputs.kr_list_receipts(now_ns)
+        } else {
+            Vec::new()
+        };
+        let sec = self.receipts_of(market, instrument, now_ns);
         let catalyst = disclosure::catalyst(
             self.derivation.as_ref().map(Derivation::acc_inputs),
             &self.polled_of(market, instrument, now_ns),
+            disclosure::DayReceipts {
+                kr_lists: &kr_lists,
+                sec: &sec,
+            },
             self.composition.boot.calendar(market),
             market,
             instrument,
             now_ns,
         );
         let catalyst = match catalyst {
-            disclosure::CatalystReading::NotApplicable => {
-                super::score_geometry::catalyst_today(None, true)
-            }
             disclosure::CatalystReading::Unknown { .. } => {
-                super::score_geometry::catalyst_today(None, false)
+                super::score_geometry::catalyst_today(None, None)
             }
-            disclosure::CatalystReading::Read { today, .. } => {
-                super::score_geometry::catalyst_today(
-                    Some((
-                        today.len(),
-                        today.iter().any(|hit| hit.classification.severity > 0),
-                    )),
-                    false,
-                )
-            }
+            disclosure::CatalystReading::Read {
+                today,
+                covered_through,
+                ..
+            } => super::score_geometry::catalyst_today(
+                Some((
+                    today.len(),
+                    today.iter().any(|hit| hit.classification.severity > 0),
+                )),
+                covered_through,
+            ),
         };
         let trend_missing = |key: &str| -> super::score_inputs::Reading {
             match confluence {

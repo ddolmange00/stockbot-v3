@@ -23,14 +23,14 @@
 //! `STRATEGY.md` §7-1 ⑤ "폴 300초" and §9 "DART 공시 화이트리스트(… HOT 보유
 //! 300s)": the poll (`stockbot_io.jobs.poll_adverse_disclosures`, lake
 //! `events` `source=dart_list_poll`, read by `runner_inputs.rs`) records the
-//! instant this system first saw each of today's filings of the instruments
-//! it watches. Such a filing is usable from its admission instant — the same
+//! instant this system first saw each of today's filings — every listed
+//! company's since 2026-10-14 (lead 6e). Such a filing is usable from its admission instant — the same
 //! session — whatever its date (`stock_strategy::disclosure`
 //! `entry_gate_polled` / `exit_trigger_polled`): a block filing the poll holds
 //! blocks new risk, and an exit filing fires the exit, also when no snapshot
-//! is admissible. The poll watches a few instruments for one day, so it never
-//! completes the A11 window: its silence proves nothing, and the date feed's
-//! coverage still decides "clear". The entry instant of a lot is not kept, so
+//! is admissible. The poll reads one day, so it never completes the A11
+//! window: its silence proves nothing there, and the date feed's coverage
+//! still decides "clear". The entry instant of a lot is not kept, so
 //! a polled filing counts for its exit when it is dated on or after the
 //! entry's date — protection errs toward leaving. A hit the poll holds names
 //! its source `dart_list_poll`.
@@ -48,6 +48,17 @@
 //! receipts to cover it ([`us_feed`]): the union of what the knowable receipts read, as the
 //! KR date feed's `complete_from ..= complete_through`. A window they do not cover is
 //! [`DisclosureGate::Unknown`] — new risk refused `DATA_NOT_READY`, as KR without a snapshot.
+//!
+//! # Catalyst coverage
+//!
+//! [`catalyst`] reads the decision day's filings: a positive one is today's catalyst. "None
+//! today" is a reading only where a receipt states the day's list read whole
+//! ([`DayReceipts`], [`day_covered`]; lead 6e 2026-10-14): KR a `dart_list_receipts.v1`
+//! receipt of the decision day (the poll read every page of types I and B — where the
+//! catalyst's positives are filed — and kept every listed filing, through the read's start),
+//! US a SEC fetch receipt of the instrument fetched on the decision day (New York). Covered,
+//! no filing is a known none through [`CatalystReading::Read`]'s `covered_through`;
+//! otherwise it is unread and says so ([`DAY_UNREAD_CAUSE`]) — never a zero.
 //!
 //! # Unknown
 //!
@@ -70,7 +81,7 @@ use stock_strategy::disclosure::{self, EntryGate, ExitTrigger, FreezeTrigger, Hi
 
 use super::acc_inputs::AccInputBook;
 use super::derive_acc::walk;
-use super::runner_inputs::SecReceipt;
+use super::runner_inputs::{ListReceipt, SecReceipt};
 
 /// Whether the A11 and §7-1 ⑤ rules apply to `market` (module doc).
 pub const fn applies(market: MarketId) -> bool {
@@ -429,22 +440,22 @@ impl ExitMemo {
 /// 2026-10-13 04:1x: the cause, never a blank "unknown").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalystReading {
-    /// No disclosure source for the market (module doc, "Markets") — an
-    /// item no screen shows (owner rule 3).
-    NotApplicable,
     /// The filings read.
     Read {
         /// Filings dated the decision day the 300 s poll holds, usable at the
         /// instant (module doc, "The 300 s poll").
         today: Vec<Hit>,
+        /// The instant through which a receipt states the decision day's list read whole
+        /// (module doc, "Catalyst coverage"); `None` = no receipt: no filing is not none.
+        covered_through: Option<i64>,
         /// Filings dated the previous session in the admissible snapshot's
         /// DART list (every listed KR filer), when the list reaches it.
         previous_session: Vec<Hit>,
         /// The snapshot read, when one was.
         source: Option<String>,
-        /// Why a part says less than it seems: the poll watches the hot set
-        /// only, so no filing today is not proof of none; no snapshot, or a
-        /// list short of the previous session.
+        /// Why a part says less than it seems: no receipt states today's list
+        /// read whole, so no filing today is not proof of none; no snapshot, or
+        /// a list short of the previous session.
         causes: Vec<String>,
     },
     /// The calendar cannot place the decision day (why).
@@ -649,20 +660,58 @@ fn us_news_window(
     }
 }
 
-/// Stated whenever the poll holds no filing of the day for the instrument.
-pub const POLL_SILENCE_CAUSE: &str =
-    "당일 공시는 300초 폴의 감시 종목만 수집 — 0건이 무공시를 뜻하지 않음";
+/// Stated whenever no filing of the day is held for the instrument and no receipt states the
+/// day's list read whole (module doc, "Catalyst coverage").
+pub const DAY_UNREAD_CAUSE: &str =
+    "당일 공시 목록을 끝까지 읽었다는 영수증이 없음 — 0건이 무공시를 뜻하지 않음";
 
-/// The US [`POLL_SILENCE_CAUSE`]: no 8-K of the day in the SEC events read.
-pub const SEC_SILENCE_CAUSE: &str =
-    "당일 8-K 는 SEC 폴 대상(보유·후보 순환·유니버스) 종목만 수집 — 0건이 무공시를 뜻하지 않음";
+/// What states a decision day's filing list read whole (module doc, "Catalyst coverage").
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DayReceipts<'a> {
+    /// KR: the DART day-list receipts (market-wide).
+    pub kr_lists: &'a [ListReceipt],
+    /// US: the instrument's SEC fetch receipts.
+    pub sec: &'a [SecReceipt],
+}
+
+/// The instant through which `market`'s filing list of `day` is read whole at `at_ns` — the
+/// latest knowable receipt of that day (module doc, "Catalyst coverage"); `None` = none.
+pub fn day_covered(
+    receipts: DayReceipts<'_>,
+    market: MarketId,
+    day: NaiveDate,
+    at_ns: i64,
+) -> Option<i64> {
+    match market {
+        MarketId::Kr => receipts
+            .kr_lists
+            .iter()
+            .filter(|receipt| receipt.list_date == day && receipt.knowable_ns <= at_ns)
+            .map(|receipt| receipt.fetched_at_ns)
+            .max(),
+        MarketId::Us => {
+            let tz = market_tz(MarketId::Us);
+            receipts
+                .sec
+                .iter()
+                .filter(|receipt| {
+                    receipt.knowable_ns <= at_ns
+                        && local_datetime(receipt.fetched_at_ns, tz).date_naive() == day
+                })
+                .map(|receipt| receipt.fetched_at_ns)
+                .max()
+        }
+    }
+}
 
 /// The [`CatalystReading`] of `instrument` at `at_ns`: the poll's filings
-/// dated the decision day and the admissible snapshot's filings dated the
+/// dated the decision day — with the instant `receipts` state that day's list
+/// read whole through — and the admissible snapshot's filings dated the
 /// previous session.
 pub fn catalyst(
     book: Option<&AccInputBook>,
     polled: &[PolledFiling],
+    receipts: DayReceipts<'_>,
     calendar: &dyn MarketCalendar,
     market: MarketId,
     instrument: &str,
@@ -673,6 +722,7 @@ pub fn catalyst(
             reason: format!("the calendar cannot place the session before {at_ns}"),
         };
     };
+    let covered_through = day_covered(receipts, market, day.date, at_ns);
     let hit = |date: NaiveDate, filing: &str, title: &str| Hit {
         date,
         filing: filing.to_owned(),
@@ -688,8 +738,8 @@ pub fn catalyst(
     if !applies(market) {
         // The US: the 8-Ks (`polled`) dated the decision day; the previous session's are in the
         // same list (module doc, "Markets").
-        if today.is_empty() {
-            causes.push(SEC_SILENCE_CAUSE.to_owned());
+        if today.is_empty() && covered_through.is_none() {
+            causes.push(DAY_UNREAD_CAUSE.to_owned());
         }
         let previous_session = polled
             .iter()
@@ -698,13 +748,14 @@ pub fn catalyst(
             .collect();
         return CatalystReading::Read {
             today,
+            covered_through,
             previous_session,
             source: Some(SEC_SOURCE.to_owned()),
             causes,
         };
     }
-    if today.is_empty() {
-        causes.push(POLL_SILENCE_CAUSE.to_owned());
+    if today.is_empty() && covered_through.is_none() {
+        causes.push(DAY_UNREAD_CAUSE.to_owned());
     }
     let snapshot = book.and_then(|book| book.admissible(market, at_ns));
     let mut previous_session = Vec::new();
@@ -736,6 +787,7 @@ pub fn catalyst(
     }
     CatalystReading::Read {
         today,
+        covered_through,
         previous_session,
         source: snapshot.map(|snapshot| snapshot.id.clone()),
         causes,

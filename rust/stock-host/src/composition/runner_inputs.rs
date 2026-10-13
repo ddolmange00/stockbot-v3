@@ -125,6 +125,9 @@ pub const SEC_SOURCE_US: &str = "sec_edgar";
 const SEC_RECEIPTS_DATASET: &str = stock_domain::canonical::SEC_FETCH_RECEIPTS_DATASET;
 /// US days of receipts read: a window's last closed session is at most a few days back.
 pub const RECEIPT_DAYS: u32 = 5;
+/// The KR DART day-list receipts (`dart_list_receipts.v1`; the `catalyst_today` coverage,
+/// lead 6e 2026-10-14).
+const LIST_RECEIPTS_DATASET: &str = stock_domain::canonical::DART_LIST_RECEIPTS_DATASET;
 /// The macro schedule's source family (`stockbot_io.jobs.ingest_macro_schedule`).
 pub const MACRO_SOURCE: &str = "macro_releases";
 /// The `kr_status` feature set.
@@ -392,6 +395,20 @@ pub struct SecReceipt {
     pub knowable_ns: i64,
 }
 
+/// One complete read of a KST day's DART filing list (`dart_list_receipts.v1`): the day and
+/// through when it was read whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListReceipt {
+    /// Immutable identity.
+    pub receipt_id: String,
+    /// The KST day whose list was read.
+    pub list_date: NaiveDate,
+    /// The first page's response: the read covers the list through it.
+    pub fetched_at_ns: i64,
+    /// Our commit of it: usable from then on.
+    pub knowable_ns: i64,
+}
+
 /// What one market holds.
 #[derive(Default)]
 struct MarketInputs {
@@ -401,6 +418,8 @@ struct MarketInputs {
     polled: HashMap<String, Vec<Polled>>,
     /// master id → its SEC fetch receipts (US, SB-54).
     receipts: HashMap<String, Vec<SecReceipt>>,
+    /// The DART day-list receipts (KR, market-wide).
+    list_receipts: Vec<ListReceipt>,
     /// master id → `scan_setup` runs by `ts_ns` (module doc, "Scan setup facts").
     setups: HashMap<String, BTreeMap<i64, SetupRun>>,
     /// The market's committed symbol master (module doc, "Identity").
@@ -546,6 +565,11 @@ impl LakeInputs {
         for &market in markets {
             if market == MarketId::Kr
                 && let Err(problem) = self.refresh_polled(now_ns)
+            {
+                problems.push(problem);
+            }
+            if market == MarketId::Kr
+                && let Err(problem) = self.refresh_list_receipts(now_ns)
             {
                 problems.push(problem);
             }
@@ -854,6 +878,94 @@ impl LakeInputs {
             for list in held.receipts.values_mut() {
                 list.retain(|receipt| receipt.fetched_at_ns >= floor);
             }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// The KR DART day-list receipts of the last [`RECEIPT_DAYS`] KST days
+    /// (`dart_list_receipts.v1`, partition `market=KR/period=<day>`): what `catalyst_today` reads
+    /// the day's list as complete by (`disclosure.rs` "Catalyst coverage").
+    fn refresh_list_receipts(&mut self, now_ns: i64) -> Result<(), String> {
+        let Some(root) = self.canonical.clone() else {
+            return Ok(());
+        };
+        let mut problems = Vec::new();
+        let today = local_date(MarketId::Kr, now_ns);
+        for back in 0..RECEIPT_DAYS {
+            let Some(day) = today.checked_sub_days(chrono::Days::new(u64::from(back))) else {
+                continue;
+            };
+            let partition = format!("market=KR/period={day}");
+            let generation = match self.moved(&root, LIST_RECEIPTS_DATASET, &partition) {
+                Ok(Some(generation)) => generation,
+                Ok(None) => continue,
+                Err(problem) => {
+                    problems.push(problem);
+                    continue;
+                }
+            };
+            match read_committed(&root, LIST_RECEIPTS_DATASET, &partition) {
+                Ok(Some((_, batches))) => {
+                    let mut rows = Vec::new();
+                    let mut refused = None;
+                    for batch in &batches {
+                        let read =
+                            stock_domain::canonical::visit_dart_list_receipt_rows(batch, |row| {
+                                // Date32 = days since 1970-01-01; the row rules checked the date.
+                                let Some(list_date) = row
+                                    .list_date
+                                    .checked_add(719_163)
+                                    .and_then(NaiveDate::from_num_days_from_ce_opt)
+                                else {
+                                    return Ok(());
+                                };
+                                rows.push(ListReceipt {
+                                    receipt_id: row.receipt_id.to_owned(),
+                                    list_date,
+                                    fetched_at_ns: row.fetched_at_ns,
+                                    knowable_ns: row.ingested_at_ns,
+                                });
+                                Ok(())
+                            });
+                        if let Err(error) = read {
+                            refused = Some(error.to_string());
+                            break;
+                        }
+                    }
+                    if let Some(error) = refused {
+                        problems.push(format!("{LIST_RECEIPTS_DATASET}/{partition}: {error}"));
+                        continue;
+                    }
+                    let held = self.markets.entry(MarketId::Kr.code()).or_default();
+                    for receipt in rows {
+                        if !held
+                            .list_receipts
+                            .iter()
+                            .any(|kept| kept.receipt_id == receipt.receipt_id)
+                        {
+                            held.list_receipts.push(receipt);
+                        }
+                    }
+                    self.read
+                        .insert(format!("{LIST_RECEIPTS_DATASET}/{partition}"), generation);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    problems.push(format!("{LIST_RECEIPTS_DATASET}/{partition}: {error}"));
+                }
+            }
+        }
+        // Receipts of days older than the window are not read again.
+        let floor = today
+            .checked_sub_days(chrono::Days::new(u64::from(RECEIPT_DAYS)))
+            .unwrap_or(today);
+        if let Some(held) = self.markets.get_mut(MarketId::Kr.code()) {
+            held.list_receipts
+                .retain(|receipt| receipt.list_date > floor);
         }
         if problems.is_empty() {
             Ok(())
@@ -1352,6 +1464,20 @@ impl LakeInputs {
     /// SEC acceptance.
     pub fn sec_filings(&self, ticker: &str, at_ns: i64) -> Vec<PolledFiling> {
         self.filings_of(MarketId::Us, ticker, at_ns)
+    }
+
+    /// The KR DART day-list receipts committed by `at_ns` (`dart_list_receipts.v1`).
+    pub fn kr_list_receipts(&self, at_ns: i64) -> Vec<ListReceipt> {
+        self.markets
+            .get(MarketId::Kr.code())
+            .map(|held| {
+                held.list_receipts
+                    .iter()
+                    .filter(|receipt| receipt.knowable_ns <= at_ns)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// The SEC fetch receipts of `ticker` (US) committed by `at_ns` (SB-54).

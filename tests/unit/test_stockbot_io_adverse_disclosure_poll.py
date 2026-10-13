@@ -6,7 +6,8 @@ flr_nm · rcept_dt · rm`, as `providers/kr/dart_index.py` reads it); the target
 in the runner's shape (`C:\\stock\\state\\hot_demand.v1.json`, read 2026-10-04). What is pinned: ① only claims that
 hold or can take risk are targets ② the first poll that sees a filing is its `available_at_ns` (EXACT) and a later
 poll is a re-observation ③ a changed row is the next revision ④ the daily call cap stops before calling ⑤ the key
-never appears in the output.
+never appears in the output ⑥ KR keeps every listed filing and a whole read states its list receipt (lead 6e
+2026-10-14); a short read states none.
 """
 
 from __future__ import annotations
@@ -94,6 +95,14 @@ def events(lake: Path) -> list[dict]:
     return out
 
 
+def list_receipts(lake: Path, day: str) -> list[dict]:
+    partition = f"market=KR/period={day}"
+    if not (lake / "dart_list_receipts" / partition).exists():
+        return []
+    rows = stockcore.lake_read_rows(str(lake), "dart_list_receipts", partition)["rows"]
+    return sorted(rows, key=lambda r: r["fetched_at_ns"])
+
+
 def argv(tmp: Path, hd: Path, *extra: str) -> list[str]:
     return ["--market", "KR", "--hot-demand", str(hd), "--lake-root", str(tmp / "lake" / "canonical"),
             "--symbol-master", str(tmp / "master"), "--state-dir", str(tmp / "state"), "--no-gc", *extra]
@@ -127,8 +136,15 @@ def test_poll_writes_first_seen_instant_and_reobserves(tmp_path: Path, capsys) -
     out = capsys.readouterr().out
     assert KEY not in out
     rows = events(tmp_path / "lake" / "canonical")
-    assert sorted(r["source_event_id"] for r in rows) == ["20261006000201", "20261006800101"]
+    # Every listed company's filing (lead 6e 2026-10-14), not the hot set's alone; 123456 is not in the master.
+    assert sorted(r["source_event_id"] for r in rows) == [
+        "20261006000201", "20261006800101", "20261006800102"]
     first = {r["source_event_id"]: r for r in rows}
+    # The whole read's list receipt, after the events: both types, every page, DART's count.
+    receipts = list_receipts(tmp_path / "lake" / "canonical", "2026-10-06")
+    assert [(r["list_date"], r["list_types"], r["pages"], r["rows_read"], r["total_count"],
+             r["fetched_at_ns"], r["completed_at_ns"], r["source"], r["source_id"]) for r in receipts] == [
+        ("2026-10-06", "I,B", 2, 4, 4, RUN, RUN, "poll", "dart_list_poll")]
     assert all(r["available_at_ns"] == RUN and r["availability_policy"] == "EXACT" for r in rows)
     assert first["20261006800101"]["instrument_id"] == "KR-000000335"
     assert first["20261006800101"]["source_event_kind"] == "I"
@@ -150,6 +166,9 @@ def test_poll_writes_first_seen_instant_and_reobserves(tmp_path: Path, capsys) -
     revisions = sorted(by["20261006000201"], key=lambda r: r["revision"])
     assert [r["revision"] for r in revisions] == [0, 1]
     assert revisions[1]["available_at_ns"] == later
+    # Each whole read is a receipt of its own; the first stands.
+    receipts = list_receipts(tmp_path / "lake" / "canonical", "2026-10-06")
+    assert [r["fetched_at_ns"] for r in receipts] == [RUN, later]
 
 
 def test_daily_cap_stops_before_calling(tmp_path: Path, capsys) -> None:
@@ -296,10 +315,16 @@ def test_no_targets_calls_nothing(tmp_path: Path) -> None:
     hd.write_text(json.dumps({"schema": "hot_demand.v1", "produced_at_ns": RUN, "producer": "x",
                               "entries": [], "unplaced": []}), encoding="utf-8")
     dart = Dart()
+    # --targets-only (the hot set alone): no target, no call.
+    with httpx.Client(transport=httpx.MockTransport(dart)) as client:
+        assert job.main(argv(tmp_path, hd, "--targets-only"), client=client, environ={"DART_API_KEY": KEY},
+                        now_ns=lambda: RUN) == 0
+    assert dart.calls == []
+    # KR keeps every listed filing by default: the day's list is read whatever the hot set holds.
     with httpx.Client(transport=httpx.MockTransport(dart)) as client:
         assert job.main(argv(tmp_path, hd), client=client, environ={"DART_API_KEY": KEY},
                         now_ns=lambda: RUN) == 0
-    assert dart.calls == []
+    assert [c["pblntf_ty"] for c in dart.calls] == ["I", "B"]
 
 
 def listing_history(state: Path) -> None:
@@ -324,10 +349,12 @@ def test_preferred_target_gets_its_issuers_filing(tmp_path: Path, monkeypatch, c
                                            "strategy_id": "S04_SWING_BREAKOUT", "requested_at_ns": 1}]}),
                   encoding="utf-8")
     with httpx.Client(transport=httpx.MockTransport(Dart())) as client:
-        assert job.main(argv(tmp_path, hd, "--commit"), client=client,
+        assert job.main(argv(tmp_path, hd, "--commit", "--targets-only"), client=client,
                         environ={"DART_API_KEY": KEY}, now_ns=lambda: RUN) == 0
     summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert summary["issuer_links"]["revision"] == "2026-10-03:ba33aa429731c571"
+    # The hot set alone is not the day's list: no receipt.
+    assert "list_receipt" not in summary
     rows = events(tmp_path / "lake" / "canonical")
     # The issuer is not a target: only the copy on the preferred, under its own event id.
     assert [(r["source_event_id"], r["instrument_id"]) for r in rows] == [
@@ -430,3 +457,55 @@ def test_a_filer_read_gives_one_receipt_per_instrument_it_covers() -> None:
                                  fetched_at_ns=fetched, since="2026-10-03", source="backfill")
     assert why is None and rows[0]["recent_from_ns"] is None and rows[0]["recent_count"] == 0
     assert rows[0]["recent_truncated"] is False
+
+
+def test_a_whole_day_read_states_its_list_receipt_and_a_short_one_none(tmp_path: Path) -> None:
+    """Lead 6e 2026-10-14: a receipt says the day's list was read whole — every page of both types, the rows
+    equal to DART's own total_count — through the first page's response; a read short of DART's count is no
+    receipt (pure: no commit)."""
+    from datetime import date
+
+    from stockbot_io.providers.kr.dart_client import DartClient
+
+    day = date(2026, 10, 6)
+    clock = iter(range(RUN, RUN + 10 * 1_000_000, 1_000_000))
+    with httpx.Client(transport=httpx.MockTransport(Dart())) as client:
+        dart = DartClient(KEY, client, now_ns=lambda: next(clock), sleep=lambda s: None)
+        ledger = job.CallLedger(tmp_path / "ledger.json", 100)
+        kept, notes, read = job.kr_rows(dart, day, set(), all_listed=True, ledger=ledger)
+    assert len(kept) == 4
+    assert read == {"pages": 2, "rows_read": 4, "total_count": 4,
+                    "fetched_at_ns": RUN, "completed_at_ns": RUN + 1_000_000}
+    row = job.list_receipt_row(read, day)
+    assert row == {
+        "receipt_id": f"KR:2026-10-06:{RUN}", "market": "KR", "list_date": "2026-10-06",
+        "list_types": "I,B", "pages": 2, "rows_read": 4, "total_count": 4, "fetched_at_ns": RUN,
+        "completed_at_ns": RUN + 1_000_000, "source": "poll", "source_id": "dart_list_poll",
+        "available_at_ns": RUN + 1_000_000,
+    }
+
+    # A day without B filings yet (DART status 013): a whole read of an empty list.
+    empty = Dart()
+    empty.rows["B"] = []
+    with httpx.Client(transport=httpx.MockTransport(empty)) as client:
+        dart = DartClient(KEY, client, now_ns=lambda: RUN, sleep=lambda s: None)
+        _, _, read = job.kr_rows(dart, day, set(), all_listed=True,
+                                 ledger=job.CallLedger(tmp_path / "ledger2.json", 100))
+    assert read is not None and read["rows_read"] == read["total_count"] == 3
+
+    # DART counts five I filings but its page holds three: short — no receipt, and the run says why.
+    class Short(Dart):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            response = super().__call__(request)
+            if dict(request.url.params)["pblntf_ty"] == "I":
+                body = response.json()
+                body["total_count"] = 5
+                return httpx.Response(200, json=body)
+            return response
+
+    with httpx.Client(transport=httpx.MockTransport(Short())) as client:
+        dart = DartClient(KEY, client, now_ns=lambda: RUN, sleep=lambda s: None)
+        kept, notes, read = job.kr_rows(dart, day, set(), all_listed=True,
+                                        ledger=job.CallLedger(tmp_path / "ledger3.json", 100))
+    assert read is None and len(kept) == 4
+    assert any("total_count 5" in note for note in notes), notes
