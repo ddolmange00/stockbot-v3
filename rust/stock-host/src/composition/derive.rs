@@ -147,8 +147,9 @@
 //!   counted (`vp_off_basis`: another basis or scale) — are rebinned to the
 //!   window grid and folded; their POC, value area and nodes join the daily
 //!   evidence (`vp_evidence` = `READY`, `vp_bar_source` `M1`/`M5`/`M1+M5`,
-//!   `vp_sessions` of `vp_window_sessions`). An `M5` session's POC/VA is
-//!   still read as a line, not the band SB-61 asks (`vp_m5` says so). With
+//!   `vp_sessions` of `vp_window_sessions`). A window with an `M5` session
+//!   reads its levels as bands, half the median `M5` bar range either side
+//!   ([`M5_RANGE_ATR`] × D1-ATR, measured; SB-61, `vp_m5` says so). With
 //!   none folded `vp_evidence` = `NOT_READY` and `vp_evidence_cause` names
 //!   the exact cause: no lake named, a read failure, no knowable row in the
 //!   window, every one off the basis. The windows since the last major swing
@@ -518,8 +519,15 @@ pub const VP_WINDOW_SESSIONS_KEY: &str = "vp_window_sessions";
 pub const VP_OFF_BASIS: &str = "vp_off_basis";
 /// `STRUCTURE.CONFLUENCE`: present when an `M5` session went in.
 pub const VP_M5: &str = "vp_m5";
-/// `vp_m5`: the band treatment SB-61 asks is not built.
-pub const VP_M5_LINE: &str = "[U] M5 기원 POC·VA 를 띠가 아니라 선으로 읽음 — SB-61 미적용";
+/// `vp_m5`: an `M5` session's levels are read as bands ([`M5_RANGE_ATR`], SB-61).
+pub const VP_M5_LINE: &str =
+    "M5 기원 POC·VA·HVN·LVN 을 띠로 읽음 — 양쪽 ½ × M5 봉 범위 중앙값(0.057 × D1-ATR, 실측, SB-61)";
+/// The median `M5` bar range as a share of the D1 ATR (af 2026-10-13, measured on the
+/// creon 5-minute archive: 113 KR names, 23,040 sessions 2025-09..2026-09, continuous-session
+/// bars; deciles 0.028 · 0.057 · 0.114 at 10/50/90 %). An `M5` bar's volume is spread evenly over
+/// its range, so a level read off `M5` sessions is known to about half that range either side:
+/// the band SB-61 asks.
+pub const M5_RANGE_ATR: f64 = 0.057;
 /// The level engine's recent session-profile window, sessions (STR-32 §1-1 E2 ③).
 pub const VP_WINDOW_SESSIONS: usize = 60;
 /// The evidence label of the [`VP_WINDOW_SESSIONS`] window.
@@ -2585,13 +2593,31 @@ impl Derivation {
             _ => "M1",
         });
         let age = u32::try_from(window.len()).ok();
-        let evidence = level_engine::profile_evidence(
+        let mut evidence = level_engine::profile_evidence(
             PivotTimeframe::D1,
             &levels,
             VP_WINDOW_LABEL,
             Some(atr),
             age,
         );
+        // SB-61: a level read off M5 sessions is a band, half the median M5 range either side.
+        if sources.contains("M5") {
+            let half = (0.5 * M5_RANGE_ATR * atr.stat() * 10f64.powi(i32::from(atr.price_scale())))
+                .ceil() as i64;
+            for item in &mut evidence {
+                let (Ok(lo), Ok(hi)) = (
+                    Fixed::new(item.lo.raw().saturating_sub(half), item.lo.scale()),
+                    Fixed::new(item.hi.raw().saturating_add(half), item.hi.scale()),
+                ) else {
+                    continue;
+                };
+                if lo.raw() > 0 {
+                    item.lo = lo;
+                    item.hi = hi;
+                    item.label.push_str("~M5band");
+                }
+            }
+        }
         (evidence, status)
     }
 
