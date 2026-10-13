@@ -2219,9 +2219,16 @@ impl OrderTrack {
     /// module never saw a fact for — a rung the reducer calls `WORKING` — and
     /// is taken at the reducer's word.
     fn at_venue(&self) -> bool {
+        // SB-50-CXL: an order whose answer was lost may be working at the
+        // venue — its cancel goes (execd sends it once, evidence only).
         matches!(
             self.state,
-            None | Some(OrderState::Submitted | OrderState::Ack | OrderState::Partial)
+            None | Some(
+                OrderState::Submitted
+                    | OrderState::Ack
+                    | OrderState::Partial
+                    | OrderState::UnknownRecovery
+            )
         )
     }
 }

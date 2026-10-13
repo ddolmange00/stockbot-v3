@@ -1279,9 +1279,15 @@ fn judge_orders<'a>(
             refuse!("a cancel names an intent this runtime never registered");
         }
         let (_, record) = chain::load(conn, &cancel.intent_id)?;
+        // SB-50-CXL: an order whose answer was lost may still work at the
+        // venue — its cancel is asked too (execd sends it once and applies
+        // nothing it answers).
         if !matches!(
             record.state(),
-            OrderState::Submitted | OrderState::Ack | OrderState::Partial
+            OrderState::Submitted
+                | OrderState::Ack
+                | OrderState::Partial
+                | OrderState::UnknownRecovery
         ) {
             refuse!("only an order working at the venue can be cancelled");
         }

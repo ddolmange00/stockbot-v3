@@ -34,8 +34,8 @@ use stock_execution::{
 };
 use stock_host::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
 use stock_host::execution::{
-    CrashPoint, ExecutionAdapter, ExecutionPlan, IntentHandoff, ObservationScope, ObservedFill,
-    ObservedOrder, PreflightInput, ReconcileObservation,
+    CancelRequest, CrashPoint, ExecutionAdapter, ExecutionPlan, IntentHandoff, ObservationScope,
+    ObservedFill, ObservedOrder, PreflightInput, ReconcileObservation, TickCommit,
 };
 use stock_host::safety::{
     AuthorityProcess, AuthorityRole, ColdBootInventory, Compatibility, CredentialOwnership,
@@ -599,6 +599,28 @@ impl World {
             "execd did not stop: {:?}; live orders {orders:?}; unresolved findings {findings:?}",
             self.execd().snapshot().shutdown_hold
         );
+    }
+
+    /// A runtime tick that only cancels `intent`, as the runner asks one; the
+    /// intents the receipt says a cancel was sent for.
+    pub fn cancel(&mut self, intent: &str, reason: &str) -> Vec<String> {
+        let state = self.runtime().runner_state().unwrap();
+        let tick = TickCommit {
+            tick_seq: state.last_tick_seq + 1,
+            issued_seq: state.issued_seq,
+            cancels: vec![CancelRequest {
+                intent_id: intent.to_string(),
+                reason: reason.to_string(),
+            }],
+            ..TickCommit::default()
+        };
+        let now = self.tick();
+        let receipt = self
+            .runtime()
+            .commit_tick(tick, ExecutionMode::Paper, now, CrashPoint::None)
+            .unwrap();
+        self.pump();
+        receipt.cancels
     }
 
     pub fn restart_execd(&mut self) {

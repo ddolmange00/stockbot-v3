@@ -699,6 +699,112 @@ fn a_paper_cancel_is_sent_once_and_a_request_that_did_not_leave_is_asked_again()
     assert_eq!(world.account(ACCOUNT_KR).reserved, 10 * PRICE + FEE);
 }
 
+// ── SB-50-CXL: the cancel of an order whose answer was lost ────────────────
+
+/// A paper BUY acknowledged, then its answer lost: `UNKNOWN_RECOVERY`.
+fn paper_buy_unknown(world: &mut World, intent: &str, odno: &str) -> (String, FakeBroker) {
+    let id = paper_buy(world, intent, 10);
+    let mut broker = FakeBroker::accepting(world, odno);
+    drive_paper(world, &id, &mut broker, CrashPoint::None).unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "ACK");
+    world.intake(
+        &id,
+        "answer-lost",
+        OrderEvent::Unknown {
+            reason: "the notice stream dropped".into(),
+        },
+    );
+    assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
+    (id, broker)
+}
+
+/// SB-50-CXL (lead 46 2026-10-13): the runtime may cancel an order whose
+/// answer was lost; execd sends that cancel once and applies nothing it
+/// answers — the order stays `UNKNOWN_RECOVERY` and its reservation held
+/// until reconciliation, the answer kept as a finding. Never sent again.
+#[test]
+fn a_cancel_of_an_unknown_paper_order_is_sent_once_and_applies_nothing() {
+    let lease = stock_domain::sqlite::LeasePolicy::new(10_000_000_000, 2_000_000_000, 5_000);
+    let mut world = World::with_lease(lease.unwrap());
+    let (id, mut broker) = paper_buy_unknown(
+        &mut world,
+        "p-unknown-cancel",
+        "kis-paper:20261013:0000000011",
+    );
+    let reserved = world.account(ACCOUNT_KR).reserved;
+
+    assert_eq!(world.cancel(&id, "exit withdraws buy"), vec![id.clone()]);
+    // The broker refuses it: already filled, or no such order.
+    broker.cancels = vec![BrokerCancelOutcome::Answered(vec![
+        OrderEvent::CancelRejected,
+    ])];
+    drive_paper(&mut world, &id, &mut broker, CrashPoint::None).unwrap();
+    world.pump();
+    assert_eq!(broker.cancel_sends, 1);
+    assert_eq!(
+        world.order_state(&id),
+        "UNKNOWN_RECOVERY",
+        "an answer under UNKNOWN is evidence only"
+    );
+    assert_eq!(world.account(ACCOUNT_KR).reserved, reserved);
+    let evidence = world.count(
+        K::Execd,
+        "SELECT count(*) FROM execution_reconcile \
+         WHERE reconcile_id LIKE '%:cancel-unknown:%' AND resolved_at_ns IS NULL \
+         AND detail LIKE 'CANCEL_UNDER_UNKNOWN_ANSWERED%'",
+    );
+    assert_eq!(evidence, 1);
+
+    // Never again, however long it stays unknown.
+    world.step += 2_000_000_000;
+    drive_paper(&mut world, &id, &mut broker, CrashPoint::None).unwrap();
+    world.step += 2_000_000_000;
+    drive_paper(&mut world, &id, &mut broker, CrashPoint::None).unwrap();
+    assert_eq!(broker.cancel_sends, 1);
+    assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
+}
+
+/// SB-50-CXL condition 1 (lead 46): execd stopped between writing the marker
+/// and the venue's answer — whether the cancel left is unknown. The next
+/// drive settles the marker `AMBIGUOUS` with a finding and sends nothing.
+#[test]
+fn a_cancel_left_sending_by_a_stop_is_ambiguous_and_never_sent_again() {
+    let mut world = World::new();
+    let (id, mut broker) = paper_buy_unknown(
+        &mut world,
+        "p-unknown-crash",
+        "kis-paper:20261013:0000000012",
+    );
+    assert_eq!(world.cancel(&id, "exit withdraws buy"), vec![id.clone()]);
+    assert!(drive_paper(&mut world, &id, &mut broker, CrashPoint::BeforeAdapter).is_err());
+    assert_eq!(broker.cancel_sends, 0);
+
+    world.restart_execd();
+    drive_paper(&mut world, &id, &mut broker, CrashPoint::None).unwrap();
+    drive_paper(&mut world, &id, &mut broker, CrashPoint::None).unwrap();
+    assert_eq!(
+        broker.cancel_sends, 0,
+        "a SENDING marker is never sent again"
+    );
+    let marker: String = world
+        .db(K::Execd)
+        .query_row(
+            "SELECT outcome FROM idempotency_keys WHERE idempotency_key LIKE ?1",
+            [format!("%cancel-unknown:{id}:%")],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(marker, "AMBIGUOUS");
+    let evidence = world.count(
+        K::Execd,
+        "SELECT count(*) FROM execution_reconcile \
+         WHERE detail LIKE 'CANCEL_UNDER_UNKNOWN_AMBIGUOUS%' AND resolved_at_ns IS NULL",
+    );
+    assert_eq!(evidence, 1);
+    assert_eq!(world.order_state(&id), "UNKNOWN_RECOVERY");
+}
+
 // ── the KIS paper venue over a scripted broker ──────────────────────────────
 
 fn accepted(odno: &str) -> SendAnswer {

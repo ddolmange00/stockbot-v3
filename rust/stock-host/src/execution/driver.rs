@@ -915,9 +915,13 @@ impl ExecdDriver {
             return Ok(None);
         };
         Ok(Some(PaperDrive {
+            // An order in UNKNOWN_RECOVERY may send its one cancel (SB-50-CXL).
             may_send: matches!(
                 order.record.state(),
-                OrderState::Intent | OrderState::Preflight | OrderState::PendingCancel
+                OrderState::Intent
+                    | OrderState::Preflight
+                    | OrderState::PendingCancel
+                    | OrderState::UnknownRecovery
             ),
             new_risk: order.handoff.plan.purpose.is_new_risk(),
         }))
