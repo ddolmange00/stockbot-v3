@@ -1644,24 +1644,13 @@ fn setup_factory_refusals() {
         }
     );
 
-    // Stale: a last close 55,555 is 9.9996 % above E — allowed; 55,556 is
-    // over 10 %.
-    let at_stale = SetupInputs {
-        last_price: px(55_555),
-        ..base.clone()
-    };
-    assert!(run(&SETUP_BREAKOUT, &at_stale).is_ok());
+    // Stale (decision h, lead 46 pre-install review 10): a record, not a refusal — a
+    // last close 55,556, over 10 % above E, still gets its scenario; the host's note says so.
     let stale = SetupInputs {
         last_price: px(55_556),
         ..base.clone()
     };
-    assert_eq!(
-        refused(&stale),
-        FactoryRefusal::StaleBreakout {
-            last: px(55_556),
-            entry: px(50_000),
-        }
-    );
+    assert!(run(&SETUP_BREAKOUT, &stale).is_ok());
 
     // Reach: with ATR 600 the horizon is 1.5 × 600 × 5 = 4,500 (H = 48,000 −
     // 300); a last close 54,500 is within it, 54,501 is not (8.3 %, inside
@@ -1672,18 +1661,13 @@ fn setup_factory_refusals() {
         ..base.clone()
     };
     assert!(run(&SETUP_BREAKOUT, &in_reach).is_ok());
+    // Out of reach: recorded as the stale gate is, never refused.
     let out_of_reach = SetupInputs {
         last_price: px(54_501),
         atr_14: atr(600.0),
         ..base.clone()
     };
-    assert_eq!(
-        refused(&out_of_reach),
-        FactoryRefusal::EntryUnreachable {
-            last: px(54_501),
-            entry: px(50_000),
-        }
-    );
+    assert!(run(&SETUP_BREAKOUT, &out_of_reach).is_ok());
 
     // Expiry: a calendar that ends a day before the 5th trading day.
     assert_eq!(
@@ -1870,8 +1854,8 @@ fn v2_without_a_fact_keeps_the_setup_x() {
 }
 
 /// 정민님 2026-10-13 03:0x: the stale and reach gates are records. Last
-/// 56,000 is 11.8 % over E 50,100 — V1 refuses `STALE_BREAKOUT`; V2 plans it
-/// and says so. E far under the last price is recorded unreachable.
+/// 56,000 is 11.8 % over E 50,100 — the breakout V1 factory refuses `STALE_BREAKOUT`;
+/// V2 (and the setup V1 factory, lead 46 pre-install review 10) plans it and says so. E far under the last price is recorded unreachable.
 #[test]
 fn v2_records_stale_and_unreachable_instead_of_refusing() {
     let mut inputs = kr_v2(

@@ -191,7 +191,7 @@ use stock_data::intraday_momentum::{
 };
 use stock_data::resample::session_interval;
 use stock_data::screen::setups::{self, Timing};
-use stock_data::structure::breakout::{Detection, Detector};
+use stock_data::structure::breakout::{Detection, Detector, breakout_is_stale};
 use stock_data::structure::key_levels::{KeyLevelInputs, build_key_levels, resolve_base_low};
 use stock_data::structure::swings::{PivotTimeframe, pivot_params};
 use stock_domain::arrow_schema::Timeframe;
@@ -209,7 +209,8 @@ use stock_strategy::lifecycle::{
     BASE_MAX_ATR, BandState, BreakoutDetection, CandidateRecord, CandidateRegistry,
     DiscoverySignal, FIRST_EPOCH, FactoryRefusal, LevelBand, LevelInput, ScenarioFactory,
     ScenarioFacts, SetupInputs, SetupStage, SupportZone, SwingInputs, V2Inputs, V2Source,
-    classify_family_v0, setup_scenario, setup_scenario_v2, swing_scenario, trigger_level,
+    classify_family_v0, entry_unreachable, setup_scenario, setup_scenario_v2, swing_scenario,
+    trigger_level,
 };
 use stock_strategy::lifecycle::{
     LegPlan, MomAtrSource, MomEntry, MomStop, MomentumAnchor, PlaybookScenario,
@@ -1278,7 +1279,33 @@ fn compose_setup(
             CandidateTerminalReason::HorizonExpired,
             HORIZON_EXPIRED.to_string(),
         ),
-        Ok(facts) => Step::Attach(facts),
+        // Decision h (정민님 2026-10-13 03:0x; lead 46 pre-install review 10): the V1
+        // setup factory's stale and reach gates are records — the scenario is attached
+        // and its note says which held (the chase cap stops the order), as V2's does.
+        Ok(facts) => {
+            let last_price = last.bar.close();
+            let stale = breakout_is_stale(last_price, facts.entry_price).unwrap_or(false);
+            let unreachable =
+                entry_unreachable(last_price, facts.entry_price, atr).unwrap_or(false);
+            if !(stale || unreachable) {
+                return Step::Attach(facts);
+            }
+            let note = ScenarioNote {
+                candidate: record.id().clone(),
+                instrument: record.id().instrument_id().to_owned(),
+                market: view.market,
+                code: stock_strategy::playbook::of_pair(pair.0, pair.1)
+                    .map_or("SETUP_V1", |playbook| playbook.code()),
+                detail: format!(
+                    "SETUP_V1 e={} last={} stale_breakout={} entry_unreachable={}",
+                    facts.entry_price.raw(),
+                    last_price.raw(),
+                    u8::from(stale),
+                    u8::from(unreachable),
+                ),
+            };
+            Step::AttachNoted(facts, note)
+        }
         // 정민님 2026-10-13 03:0x: an unknown calendar day is waited out, not a
         // lost structure — the candidate stays and the next view decides.
         Err(FactoryRefusal::CalendarUnknown { .. }) => Step::Wait,
