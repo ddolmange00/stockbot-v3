@@ -607,3 +607,12 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
 - 05:00 새 머리 리허설 init·firstboot·packages(release 빌드는 바뀐 crate만).
 - **07:00 정민님 관리자 한 줄**(§9 확정본의 명령, 해시를 새 머리로 고친다).
 - 08:00 전 SERVING, 08:15 아침 체인 전에 끝낸다.
+
+### §9 설치 저장소 = 본선 (리드 15:4x 승인) — 위 확정본의 `-Repo C:\t\33-int`를 이것으로 바꾼다
+- 이유: 라이브 deploy.toml의 `repo = 'C:/Users/ddolm/orca/stockbot-v3'`(legacy_root, desk --repo-root)다. deploy init은 `paths.setup_priority`·`paths.regime_basis`가 없으면 이 repo의 strategies/capital/setup_priority.v1.json과 regime_basis를 읽는다. 작업 트리에서 설치하면 패키지(rel, PM_RULE .2)와 우선순위 표(본선, pm .1)가 갈라져 priority_row_missing이 난다. 또 운영이 지울 작업 트리를 가리키게 된다.
+- **05:00 리허설 직전**: 게이트를 통과한 최종 rel 머리를 본선 s2a-stockbot에 merge한다(push 없음).
+  - 본선의 다른 세션 미커밋 변경(env/kis-paper.env.example, plan/OPS.md, scripts/mem_watch.ps1, US, docs/research/2026-10-08-stage1-readiness.md, ui/node_modules/)은 건드리지 않는다. 병합이 그 파일과 겹치면 멈추고 리드에게 알린다.
+  - 15:4x 미리보기: 겹침 0, merge-tree 깨끗하다. 본선에만 있는 비문서 변경은 scripts/research/a3v2_measure.py뿐이다(설치 대상 아님).
+- **병합 직후**: 모든 stockbot 세션에 '본선 HEAD 고정 — 설치 끝(SERVING과 첫 1시간 점검)까지 docs 포함 어떤 커밋도 금지'를 알린다(메모 install-head-freeze). 해제는 33이 알린다.
+- **05:00 리허설**: 같은 본선 머리와 `-Repo C:\Users\ddolm\orca\stockbot-v3`로 돈다(setup_priority·regime_basis 경로를 실제와 같게 검증).
+- **07:00 정민님 한 줄**: 위 확정본의 명령에서 `-Repo`를 `C:\Users\ddolm\orca\stockbot-v3`로, `-Commit`을 <본선 병합 머리>로, register-ops-tasks의 `-Repo`도 본선으로 바꾼다. 해시는 05:00 병합 뒤 여기에 적는다.
