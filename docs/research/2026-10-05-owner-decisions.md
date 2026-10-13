@@ -6,6 +6,12 @@
 > 긴급도: 🔴 Shadow 전에 정할 것 · 🟠 그 기능을 막음(Shadow 와 별개) · 🟢 기다려도 됨(기한이 있으면 적음) · ✅ 이미 결정됨 — 확인만.
 > 글자(B·D·E…)는 STATUS "결정 대기"의 기호다.
 
+## 정민님 결정 2026-10-14 01:5x — 기업분석 리포트 엔진 = Sonnet 5.5 · effort xhigh
+
+- 원문: "이 키로 호출하는 모델은 sonnet xhigh로 설정해놔 그정도면 충분할듯"
+- 키: 정민님이 LLM 키 파일을 직접 만들어 넣음(01:4x). 정민님 요청으로 리드가 값 없이 확인 — 키 줄 1개·다른 이름 0, `x-api-key` 로 GET /v1/models = HTTP 200(형식 `sk-ant-usr-`, 동작함). trade.env 에는 없음.
+- 적용(리드 6e → 8f/5a): `config/company_report.v1.json` engine.model = `claude-sonnet-5-5`, 요청 `output_config.effort = "xhigh"`(thinking 생략 = adaptive). xhigh 는 thinking 이 max_tokens 안에서 쓰이므로 스트리밍·max_tokens 상향 검토, 거부 대비 `fallbacks: "default"`(서버 측, Claude API). 하루 예산 상한·요청별 비용 기록 유지.
+
 ## 정민님 위임 2026-10-14 01:3x — §19 해석 4건 확정 (리드 6e)
 
 - 원문: "리드가 해석해서 넣은 네건 너가봤을때 괜찮으면 오케이하고 넘어가. 이제 너가 리드세션으로 임명하고, 작업 분배하면서 진행해."
