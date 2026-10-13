@@ -91,8 +91,10 @@ pub fn not_applicable(text: impl Into<String>) -> Value {
     reason("NOT_APPLICABLE", text, &[])
 }
 
-/// Puts `<key>_blank_reason` = `why(key)` beside each `null` value of the object `row` (its
-/// reason keys excepted); anything but an object is left as it is.
+/// Puts `<key>_blank_reason` = `why(key)` beside each `null` value of the object `row` that has
+/// no reason yet (its reason keys excepted): a reason the producer already gave stays, so a
+/// caller's pass after the row builder's only fills the cells the caller added. Anything but an
+/// object is left as it is.
 pub fn reason_nulls(row: &mut Value, why: impl Fn(&str) -> Value) {
     let Value::Object(map) = row else {
         return;
@@ -100,7 +102,12 @@ pub fn reason_nulls(row: &mut Value, why: impl Fn(&str) -> Value) {
     let empty: Vec<String> = map
         .iter()
         .filter(|(key, value)| {
-            value.is_null() && key.as_str() != "blank_reason" && !key.ends_with("_reason")
+            value.is_null()
+                && key.as_str() != "blank_reason"
+                && !key.ends_with("_reason")
+                && map
+                    .get(&format!("{key}_blank_reason"))
+                    .is_none_or(Value::is_null)
         })
         .map(|(key, _)| key.clone())
         .collect();
@@ -214,5 +221,10 @@ mod tests {
             error("읽기 오류", "runtime.sqlite", "locked", None),
             json!({"code": "ERROR", "text": "읽기 오류", "source": "runtime.sqlite", "message": "locked"})
         );
+        // A later pass keeps the reason the builder gave and fills only the new blank.
+        let mut row = json!({"a": null, "b": null, "b_blank_reason": "빌더 사유"});
+        reason_nulls(&mut row, |_| not_applicable("뒤 사유"));
+        assert_eq!(row["a_blank_reason"]["text"], "뒤 사유");
+        assert_eq!(row["b_blank_reason"], "빌더 사유");
     }
 }
