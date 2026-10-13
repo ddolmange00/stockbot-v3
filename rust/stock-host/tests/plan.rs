@@ -446,7 +446,12 @@ fn facts(at: i64) -> InstrumentFacts {
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
         price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
-        score_inputs: Vec::new(),
+        // One known row so a playbook card has a score (rule .8: no known row = no entry):
+        // RS 11 %p on the 0..20 line = f 0.55, grade B — the base risk the cases size by.
+        score_inputs: vec![(
+            stock_strategy::playbook::score::RS_3M_VS_MARKET_PP,
+            Ok(Statistic(11.0)),
+        )],
         regime_bucket: Err(("NO_REGIME_FACT", 1)),
         score_context: Default::default(),
         resistance_above: Err("NO_CONFLUENCE_FACT"),
@@ -3950,7 +3955,7 @@ fn the_chase_limit_is_capped_at_the_upper_limit() {
 /// limit = E = 10,000, stop 9,500, risk 500:
 ///
 /// ```text
-/// nothing supplied   coverage 0 → B (the base, coverage_low)  50 bp → 50,000 / 500 = 100
+/// nothing supplied   no score → not entered, SCORE_COVERAGE_LOW:0 (rule .8, never a forced B)
 /// every row at f = 1 score 1.0, coverage 1 → A          ⌊50 × 1.25⌋ = 62 bp → 62,000 / 500 = 124
 /// every row at f = 0 score 0,   coverage 1 → D          not entered (§0-3: under 0.35), recorded
 /// ```
@@ -3997,28 +4002,36 @@ fn a_playbook_grade_steps_the_risk_once() {
         (batch.plans[0].intents[0].qty().raw(), capital)
     };
 
-    let (qty, capital) = run(&[]);
-    assert_eq!(qty, 100);
-    assert_eq!(capital["score_grade_b"], (1, 0));
-    assert_eq!(capital["score_coverage_low"], (1, 0));
-    assert_eq!(capital["risk_tier_ppm"], (1_000_000, 6));
-    assert!(!capital.contains_key("score_ppm"), "no known row, no score");
-    assert_eq!(
-        capital["score_missing_trend_d1_hh_hl__NO_PRODUCER"],
-        (1, 0),
-        "a row nobody states says so"
+    // Nothing known: no score to grade — refused by the coverage, each row saying why.
+    let refused_with = |inputs: &[ScoreReading]| {
+        let mut case = setup_case(at);
+        let id = case.add_id(
+            setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+            BASE_GEOMETRY,
+        );
+        case.facts("KRX:005930").score_inputs = inputs.to_vec();
+        let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+        row.missing_condition().unwrap_or_default().to_owned()
+    };
+    let condition = refused_with(&[]);
+    assert!(
+        condition.starts_with("SCORE_COVERAGE_LOW:0: score_coverage_low PB_PULL"),
+        "{condition}"
     );
-    assert_eq!(
-        capital["score_missing_zone_evidence_count__NO_CONFLUENCE_FACT"],
-        (1, 0),
-        "the planner's own zone reading says why it has none"
+    assert!(
+        condition.contains("score_missing_trend_d1_hh_hl__NO_PRODUCER=1"),
+        "a row nobody states says so: {condition}"
+    );
+    assert!(
+        condition.contains("score_missing_zone_evidence_count__NO_CONFLUENCE_FACT=1"),
+        "the planner's own zone reading says why it has none: {condition}"
     );
 
     // A producer that cannot state a reading gives its cause and its number.
-    let (_, capital) = run(&[("zone_evidence_count", Err(("D1_HISTORY_SHORT", 37)))]);
-    assert_eq!(
-        capital["score_missing_zone_evidence_count__D1_HISTORY_SHORT"],
-        (37, 0)
+    let condition = refused_with(&[("zone_evidence_count", Err(("D1_HISTORY_SHORT", 37)))]);
+    assert!(
+        condition.contains("score_missing_zone_evidence_count__D1_HISTORY_SHORT=37"),
+        "{condition}"
     );
 
     let (qty, capital) = run(&best);
@@ -4190,10 +4203,12 @@ fn the_entry_threshold_is_a_score_of_point_three_five() {
         "{condition}"
     );
 
+    // Rule .8: a coverage under half is recorded, the grade the score's — the zone rows at
+    // f = 1 (70k + 70k + 60k), both RS rows at 0 (90k): 200,000 / 290,000 = 689,655 → B.
     let sparse: Vec<ScoreReading> = vec![
-        ("zone_evidence_count", Ok(Statistic(1.0))),
-        ("zone_timeframe_count", Ok(Statistic(1.0))),
-        ("zone_hold_at_e", Ok(Statistic(0.0))),
+        ("zone_evidence_count", Ok(Statistic(4.0))),
+        ("zone_timeframe_count", Ok(Statistic(3.0))),
+        ("zone_hold_at_e", Ok(Statistic(1.0))),
         ("rs_3m_vs_market_pp", Ok(Statistic(0.0))),
         ("rs_3m_vs_sector_pp", Ok(Statistic(0.0))),
     ];
@@ -4209,6 +4224,7 @@ fn the_entry_threshold_is_a_score_of_point_three_five() {
     assert_eq!(capital["score_grade_b"], (1, 0));
     assert_eq!(capital["score_coverage_low"], (1, 0));
     assert_eq!(capital["score_coverage_ppm"], (290_000, 6));
+    assert_eq!(capital["score_ppm"], (689_655, 6));
 }
 
 /// The regular session's last minute holds new entries (`SESSION_CLOSING`):

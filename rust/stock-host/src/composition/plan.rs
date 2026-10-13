@@ -2891,6 +2891,21 @@ fn below_threshold(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> Option<
         })
         .collect::<Vec<_>>()
         .join(" ");
+    // Rule .8 (lead 46 C2 review 4): a card with no known row has no score to grade — it
+    // does not enter, by its coverage (`SCORE_COVERAGE_LOW:<coverage_ppm>`), never a
+    // forced B; its rows say why each is unknown.
+    if !card.scored() {
+        return Some(entry.refusal(
+            Gate::Size,
+            NoTradeReason::CapitalDeny,
+            format!(
+                "SCORE_COVERAGE_LOW:{}: score_coverage_low {} no known row (rule {}) | evidence {evidence}",
+                card.coverage_ppm,
+                card.playbook.code(),
+                card.rule,
+            ),
+        ));
+    }
     Some(entry.refusal(
         Gate::Size,
         NoTradeReason::CapitalDeny,

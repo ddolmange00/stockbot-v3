@@ -1,4 +1,4 @@
-//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-13.7`, the
+//! `stock_strategy::playbook::score` (STR-32 §0-2, rule `playbook_score.2026-10-13.8`, the
 //! literature priors of `docs/research/2026-10-13-weight-priors-literature.md`): the tables, the
 //! normalizations, the score → grade → tier arithmetic, and one worked card per scored playbook.
 //! Every expected value is an integer (ppm), recomputed by a replica of the kernel and worked out
@@ -54,7 +54,7 @@ fn weight(rows: &[score::Indicator], id: &str) -> Option<u32> {
 
 #[test]
 fn rule_pin() {
-    assert_eq!(SCORE_RULE, "playbook_score.2026-10-13.7");
+    assert_eq!(SCORE_RULE, "playbook_score.2026-10-13.8");
 }
 
 /// Every table — 5 playbooks × (base + 4 regime sets) — sums to exactly 10⁶, with every row
@@ -246,10 +246,11 @@ fn all_unknown_is_b_without_a_score() {
         assert_eq!(empty.score_ppm, None);
         assert_eq!(empty.score, None);
         assert_eq!(empty.coverage_ppm, 0);
-        // Coverage 0 < 0.5: the base risk, said (§0-2 amended).
-        assert_eq!(empty.grade, Grade::B);
+        // Coverage 0: no score, no grade to read — D, said (rule .8).
+        assert_eq!(empty.grade, Grade::D);
+        assert!(!empty.scored() && !empty.enters());
         assert!(empty.coverage_low);
-        assert_eq!(empty.risk_tier_ppm, 1_000_000);
+        assert_eq!(empty.risk_tier_ppm, 500_000);
         assert!(
             empty
                 .per_indicator
@@ -265,7 +266,8 @@ fn all_unknown_is_b_without_a_score() {
             .collect();
         let unknown = card(playbook, &unknown);
         assert_eq!(unknown.score_ppm, None);
-        assert_eq!(unknown.grade, Grade::B);
+        assert_eq!(unknown.grade, Grade::D);
+        assert!(!unknown.scored());
         assert!(unknown.coverage_low);
         assert!(
             unknown
@@ -277,10 +279,10 @@ fn all_unknown_is_b_without_a_score() {
 }
 
 #[test]
-fn coverage_under_half_is_the_base_grade_b() {
-    // Every known row at f = 1, so only coverage decides. rvol 150 + RS 77 + 55 + 52w 88 +
-    // breadth 80 + close 40 = 490k < 500k → the base grade B (§0-2 amended); add the W1 trend
-    // (20k, rule .7): 510k → the score's own grade, A.
+fn coverage_under_half_is_recorded_not_graded() {
+    // Every known row at f = 1. rvol 150 + RS 77 + 55 + 52w 88 + breadth 80 + close 40 = 490k
+    // < 500k: recorded `coverage_low`, the grade the score's — A (rule .8, lead 46 C2 review 4;
+    // was the forced B); add the W1 trend (20k, rule .7): 510k, A, not low.
     let mut inputs = vec![
         ("rvol_tod", Some(2.0)),
         ("rs_3m_vs_market_pp", Some(20.0)),
@@ -293,9 +295,9 @@ fn coverage_under_half_is_the_base_grade_b() {
     assert_eq!(under.coverage_ppm, 490_000);
     assert!(under.coverage_ppm < COVERAGE_CAP_PPM);
     assert_eq!(under.score_ppm, Some(PPM));
-    assert_eq!(under.grade, Grade::B);
+    assert_eq!(under.grade, Grade::A);
     assert!(under.coverage_low);
-    assert_eq!(under.risk_tier_ppm, 1_000_000);
+    assert_eq!(under.risk_tier_ppm, 1_250_000);
 
     inputs.push(("trend_w1_hh_hl", Some(1.0)));
     let at = card(Playbook::Brk, &inputs);
@@ -305,11 +307,12 @@ fn coverage_under_half_is_the_base_grade_b() {
     assert!(!at.coverage_low);
     assert_eq!(at.risk_tier_ppm, 1_250_000);
 
-    // A low score under half coverage is B too: rvol alone (150_000) at 1.0× cuts nothing.
+    // A low score under half coverage is its own grade: rvol alone (150_000) at 1.0× is 0 → D.
     let low = card(Playbook::Brk, &[("rvol_tod", Some(1.0))]);
     assert_eq!(low.coverage_ppm, 150_000);
     assert_eq!(low.score_ppm, Some(0));
-    assert_eq!(low.grade, Grade::B);
+    assert_eq!(low.grade, Grade::D);
+    assert!(low.scored() && !low.enters());
     assert!(low.coverage_low);
 }
 
@@ -425,10 +428,10 @@ fn duplicate_and_unrecognized_inputs_surface() {
     assert_eq!(status_of(&c, "rvol_tod"), IndicatorStatus::Known);
     assert_eq!(c.unrecognized, ["base_contractions", "rvol_todd"]);
     // Only rvol is known, 6× on the Band's fall: 1 − 0.7 × (6 − 5)/(10 − 5) = 0.86; coverage
-    // 120_000 → the base grade B.
+    // 120_000, recorded low → the score's grade, A (rule .8).
     assert_eq!(c.score_ppm, Some(860_000));
     assert_eq!(c.coverage_ppm, 120_000);
-    assert_eq!(c.grade, Grade::B);
+    assert_eq!(c.grade, Grade::A);
     assert!(c.coverage_low);
 }
 
