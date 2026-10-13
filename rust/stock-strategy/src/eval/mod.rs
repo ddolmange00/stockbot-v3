@@ -417,6 +417,13 @@ impl<B: Clone> Program<B> {
         &self.source
     }
 
+    /// The byte offset of each input's first use, in the order of [`Program::inputs`]: the
+    /// reading order of the expression (the judgment layer records an add row's first false
+    /// atom in it).
+    pub fn offsets(&self) -> &[usize] {
+        &self.offsets
+    }
+
     /// Whether the program is boolean over its inputs alone: no comparison, every literal a
     /// boolean and every input typed `BOOL` — the shape of a judgment table's row condition.
     pub fn is_pure_boolean(&self) -> bool {
