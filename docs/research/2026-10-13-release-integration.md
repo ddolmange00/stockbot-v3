@@ -771,3 +771,16 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
 - **설치 체크리스트 추가**:
   - **STRUCTURE.SETUPS_M15 표(02 B v1)**: live `C:\stock\etc\deploy.toml`에 `[capabilities."STRUCTURE.SETUPS_M15"]`를 손으로 적는다. 모양은 SESSION.ACTIVITY와 같다(provider KIS_WS, freshness 60분). 없으면 장중 셋업이 꺼지고 deploy init이 경고한다. step o는 적힌 표를 유지한다(b2907c0ea).
   - **LLM 키(리드 22:3x)**: 설치 직전에 리드가 정민님께 묻는다. env 폴더의 LLM 키 파일(ANTHROPIC_API_KEY)을 직접 넣으셨는지 확인한다. 없어도 설치는 진행하고, 종목분석 분석 탭은 `REPORT_ENGINE_NOT_CONFIGURED`로 표시한다. 우리 쪽은 env 폴더를 읽지도 쓰지도 않는다(보안 훅).
+- **맥 사전 확인(정민님 오늘 밤 예외: "필요하면 맥북 연결해서 써라" 낮, "걍 해, 맥북도 켜놨다" 22:3x — 46 전달, owner-decisions 기록은 46)**:
+  - n1(56240cedb) check: stock-host lib 6건(b6 2, 02 2, af 1) → 각자 고침.
+  - n2(65a37c9d4) stock-host 제외 test: 279 ok, 8 실패.
+    - 맥 전용 1: broker-view 0600.
+    - af 3: manifest v3, quotes L1, D 골든 미생성.
+    - c2 2: pm_axes 실불일치, 8→9.
+    - 5a 1: facts 품질.
+    - 02 1: class REIT.
+  - n3(8d74af65f) check: observability.rs Snapshot driver_stall 누락 1(33이 고침).
+  - n4(aaeb27589) **workspace check 첫 통과(exit 0)**. 전체 test는 진행 중이다.
+  - 33 실수: 22:4x SB-63 리베이스에서 upstream을 브랜치 자신의 끝으로 줘서 SB-63 커밋 2개가 브랜치에서 빠졌다. 23:1x에 되살렸다(4ade33e3d·40d97c06f). 22:20 Windows 검사는 SB-63이 있던 985cd86f2에서 돌아 유효하다.
+- **설치 체크리스트 추가(리드 23:1x, af 12ab561af)**: `scripts/ops/bin/minute-kr-recheck.cmd`(`--recheck-incomplete`, 결손 장부의 종목·날만)를 KR 세션일 09:35 예약 작업으로 등록한다. 등록은 46이 한다. 가벼워서 장중에 돌아도 된다. 측정치: 크레온 로더 피크 1,373 → 444 MB(af). bars_snapshot_commit 피크는 Windows 회차 휠로 af가 잰다.
+- **미리보기 = be115b5b7(23:2x)**: 33 driver_stall 리터럴 수정 + 02 91c863f46·cd0b686a9(+B v1 2·3부) + c2 dd36968f3·019b13105(pm_axes 채움) + 5a 516331443 + af b150e86b8 + c2-rev 6b9ea534b(지지 개정). 대기: 02 b445d5267(재배치), b6 07285e283(⑦, 재배치), c2 문서 aaf78ff69·45c99b698.
