@@ -40,6 +40,7 @@ use axum::routing::get;
 use serde_json::{Map, Value, json};
 
 use super::analysis::{Instrument, instrument, last, read_model};
+use super::blank;
 use super::envelope::SourceFile;
 use super::materializer::{Model, Store};
 use super::runtime::Answer;
@@ -253,7 +254,46 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
             project(row, market, &mut data);
         }
     }
+    reason_scan_cells(&mut data, &parsed.path);
     Ok((data, vec![file]))
+}
+
+/// SB-52: why each blank cell of the card is blank. Nothing here is computed but two cells:
+/// the emphasis level's distance (needs the level and the scan's `capture_price`) and the
+/// scan's expiry verdict (needs a readable `expires_at`); every other cell is the scan file's
+/// own value, blank where the producer's row (or the file's head) does not carry it.
+fn reason_scan_cells(value: &mut Value, path: &str) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            reason_scan_cells(item, path);
+        }
+        return;
+    }
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    for (key, child) in map.iter_mut() {
+        if !key.ends_with("_reason") {
+            reason_scan_cells(child, path);
+        }
+    }
+    blank::reason_nulls(value, |key| match key {
+        "distance_from_reference_pct" => blank::unjudgeable(
+            "강조 레벨 가격 또는 스캔 기준가(capture_price)가 없어 거리를 계산하지 않음",
+            "스캔 후보 행 playbook_levels·key_levels·capture_price",
+            "값 없음",
+        ),
+        "expired" => blank::unjudgeable(
+            "스캔 파일 머리에 만료 시각(expires_at)이 없거나 RFC 3339 로 읽지 못함",
+            "스캔 후보 파일 expires_at",
+            "시각 없음",
+        ),
+        _ => blank::unjudgeable(
+            format!("스캔 후보 파일({path})에 {key} 값이 없음 — 생산자가 이 행에 쓰지 않음"),
+            "스캔 후보 파일",
+            "값 없음",
+        ),
+    });
 }
 
 fn scan_head(doc: &Map<String, Value>, path: &str, now_us: i64) -> Value {

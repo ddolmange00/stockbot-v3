@@ -204,12 +204,13 @@ fn of_market(row: &Observation, market: &str) -> bool {
 }
 
 fn row_json(row: &Observation, names: &NameIndex) -> Value {
-    let name = row
+    let (name, name_why) = row
         .instrument
         .as_deref()
-        .map(|instrument| named(names, row.market.as_deref(), Some(instrument)).0)
-        .unwrap_or(Value::Null);
-    json!({
+        .map_or((Value::Null, None), |instrument| {
+            named(names, row.market.as_deref(), Some(instrument))
+        });
+    let mut out = json!({
         "at": at_ns(row.at_ns),
         "tick_seq": row.tick_seq,
         "kind": row.kind,
@@ -221,7 +222,32 @@ fn row_json(row: &Observation, names: &NameIndex) -> Value {
         "subject": row.subject,
         "codes": row.code.as_deref().map(|codes| codes.split(';').collect::<Vec<_>>()),
         "detail": row.detail,
-    })
+    });
+    // SB-52: each kind fills only what it is about (`runner_observations::Observation`).
+    let kind = row.kind.as_str();
+    let named_instrument = row.instrument.is_some();
+    crate::surface_http::blank::reason_nulls(&mut out, |key| {
+        use crate::surface_http::blank::{not_applicable, unjudgeable};
+        match key {
+            "name" if named_instrument => unjudgeable(
+                name_why
+                    .clone()
+                    .unwrap_or_else(|| "종목 사전에 이 종목이 없음".to_string()),
+                "종목 사전",
+                "이름 없음",
+            ),
+            "name" | "instrument" => not_applicable(format!("{kind} 관측 — 종목을 가리키지 않음")),
+            "tick_seq" => {
+                not_applicable(format!("{kind} 관측 — 커밋된 틱 밖에서 씀(틱 순번 없음)"))
+            }
+            "market" => not_applicable(format!("{kind} 관측 — 시장에 묶이지 않음")),
+            "session" => not_applicable(format!("{kind} 관측 — 시장이 없어 세션 날짜 없음")),
+            "account" => not_applicable(format!("{kind} 관측 — 계좌 항목이 아님")),
+            "codes" => not_applicable(format!("{kind} 관측 — 사유 코드를 싣지 않음")),
+            other => not_applicable(format!("{kind} 관측 — {other} 칸을 쓰지 않음")),
+        }
+    });
+    out
 }
 
 /// The newest written set of `kind` (all markets: one emission is the whole set), then this
@@ -335,7 +361,7 @@ fn answer(
         .filter(|r| of_market(r, market) && r.kind != "RECORDER" && r.kind != PREVIEW_KIND)
         .take(RECENT)
         .collect();
-    json!({
+    let mut data = json!({
         "market": market,
         "session": session.map(|d| d.to_string()),
         "now": {
@@ -352,7 +378,37 @@ fn answer(
         "recorder": recorder,
         "read": {"files": files, "truncated": truncated, "unreadable": unreadable},
         "blank_reason": if rows.is_empty() { json!("읽은 기간에 러너 관측 행 없음") } else { Value::Null },
-    })
+    });
+    reason_head(&mut data, market);
+    data
+}
+
+/// SB-52: the answer's own blanks — no session for the market in the rows read, a set kind the
+/// runner did not write in them, no recorder row.
+fn reason_head(data: &mut Value, market: &str) {
+    use crate::surface_http::blank::{not_applicable, not_ready, reason_nulls};
+    if let Some(now) = data.get_mut("now") {
+        reason_nulls(now, |key| {
+            not_ready(
+                format!("읽은 기간에 러너가 {key} 집합을 쓰지 않음"),
+                None,
+                None,
+                "",
+            )
+        });
+    }
+    reason_nulls(data, |key| match key {
+        "session" => not_applicable(format!(
+            "읽은 기간에 {market} 시장 관측 행 없음 — 세션 없음"
+        )),
+        "recorder" => not_ready(
+            "읽은 기간에 기록기(RECORDER) 행 없음 — 기록기 실패 집계 없음",
+            None,
+            None,
+            "",
+        ),
+        other => not_applicable(format!("러너 관측 응답에 {other} 없음")),
+    });
 }
 
 #[cfg(test)]
