@@ -395,6 +395,7 @@ fn account(cash: i64, pending: i64, held: &[(&str, i64)]) -> PlanAccount {
         )
         .expect("snapshot"),
         kill: KillView::Absent,
+        kill_scopes: Default::default(),
         paused: false,
         clock_blocks_new_risk: false,
         draining: false,
@@ -1500,6 +1501,43 @@ fn account_safety_refuses_every_draft() {
         );
         assert_eq!(row.data_quality(), Quality::Healthy);
     }
+}
+
+/// Lead 46 2026-10-13: a scoped kill refuses a draft of its strategy or its
+/// instrument `SAFETY_DENY` (`KILL_SCOPE_ENGAGED: <scope>`); a scope of
+/// another instrument leaves the draft planned.
+#[test]
+fn a_scoped_kill_refuses_only_the_drafts_of_its_scope() {
+    let at = at_default();
+    let base = || {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        (case, id)
+    };
+    let strategy = {
+        let (case, _) = base();
+        case.drafts[0].pin.management_owner_strategy().to_owned()
+    };
+    for scope in [
+        "INSTRUMENT:KRX:005930".to_owned(),
+        format!("STRATEGY:{strategy}"),
+    ] {
+        let (mut case, id) = base();
+        case.account.kill_scopes.insert(scope.clone());
+        let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+        assert!(
+            row.missing_condition()
+                .unwrap()
+                .contains(&format!("KILL_SCOPE_ENGAGED: {scope}")),
+            "{scope}: {:?}",
+            row.missing_condition()
+        );
+    }
+    let (mut case, _) = base();
+    case.account
+        .kill_scopes
+        .insert("INSTRUMENT:KRX:000660".to_owned());
+    assert_eq!(case.ok().plans.len(), 1, "another instrument's scope");
 }
 
 // ── the instrument gates ────────────────────────────────────────────────────
@@ -3085,6 +3123,7 @@ fn the_capital_view_maps_onto_the_planner_account() {
             "KRX:035420".to_string(),
         ]),
         registered_intents: BTreeSet::from(["buy:x".to_string()]),
+        kill_scopes: Default::default(),
     };
     let account = PlanAccount::from_view(&view, &market).unwrap();
     assert_eq!(

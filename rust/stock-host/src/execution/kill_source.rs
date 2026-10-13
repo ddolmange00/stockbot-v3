@@ -73,6 +73,16 @@ pub trait KillSource: Send + Sync {
     /// `account_id`'s kill switch now.
     fn kill(&self, account_id: &str) -> KillRead;
 
+    /// `account_id`'s kill switch for an order of `strategy` (the plan's
+    /// strategy id, when known) on `instrument` (lead 46 2026-10-13): engaged
+    /// when the account's kill is, or a scoped kill of that strategy or that
+    /// instrument is. A source that keeps no scoped kills answers the
+    /// account's.
+    fn kill_scoped(&self, account_id: &str, strategy: Option<&str>, instrument: &str) -> KillRead {
+        let _ = (strategy, instrument);
+        self.kill(account_id)
+    }
+
     /// Why the last read could not be made, while the source does not read
     /// (the driver's `KILL_SOURCE_UNREADABLE` fault); `None` once a read
     /// answered again.
@@ -154,9 +164,28 @@ impl RuntimeKillReader {
     }
 }
 
-impl KillSource for RuntimeKillReader {
-    fn kill(&self, account_id: &str) -> KillRead {
-        let read = self.read(account_id);
+impl RuntimeKillReader {
+    /// The account's engaged scoped kills; `Err` = why they cannot be read.
+    fn scopes(&self, account_id: &str) -> Result<std::collections::BTreeSet<String>, String> {
+        let Ok(mut held) = self.conn.lock() else {
+            return Err("the reader's lock is poisoned".to_owned());
+        };
+        if held.is_none() {
+            *held = RuntimeKillReader::open(&self.path);
+        }
+        let Some(conn) = held.as_ref() else {
+            return Err(format!("{} does not open", self.path.display()));
+        };
+        crate::service::durable::control::engaged_scopes(conn, account_id).map_err(|error| {
+            *held = None;
+            format!(
+                "the scoped kills of {account_id} in {} could not be read: {error}",
+                self.path.display()
+            )
+        })
+    }
+
+    fn noted(&self, read: KillRead) -> KillRead {
         if let Ok(mut failed) = self.failed.lock() {
             *failed = match &read {
                 KillRead::Unreadable(why) => Some(why.clone()),
@@ -164,6 +193,32 @@ impl KillSource for RuntimeKillReader {
             };
         }
         read
+    }
+}
+
+impl KillSource for RuntimeKillReader {
+    fn kill(&self, account_id: &str) -> KillRead {
+        self.noted(self.read(account_id))
+    }
+
+    fn kill_scoped(&self, account_id: &str, strategy: Option<&str>, instrument: &str) -> KillRead {
+        let read = self.read(account_id);
+        if read != KillRead::Clear {
+            return self.noted(read);
+        }
+        let read = match self.scopes(account_id) {
+            Err(why) => KillRead::Unreadable(why),
+            Ok(scopes) => {
+                let hit = strategy.is_some_and(|id| scopes.contains(&format!("STRATEGY:{id}")))
+                    || scopes.contains(&format!("INSTRUMENT:{instrument}"));
+                if hit {
+                    KillRead::Engaged
+                } else {
+                    KillRead::Clear
+                }
+            }
+        };
+        self.noted(read)
     }
 
     fn unreadable(&self) -> Option<String> {

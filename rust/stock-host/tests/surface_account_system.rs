@@ -1525,6 +1525,29 @@ async fn stack_health_is_200_only_while_every_child_serves() {
     assert_eq!(status, 503, "a missing document is never a pass: {body:#}");
     cases.insert("collector_missing".into(), projection(status, &body));
 
+    // Execd's driver failing tick after tick (lead 46 2026-10-13): red even
+    // while its lifecycle reads as serving.
+    green();
+    publish(
+        "stock-execd.json",
+        &child(
+            "STOCK_EXECD",
+            json!({"lifecycle_state": "STARTING", "execution_connected": true,
+                   "driver_stall": {"code": "EXECUTION_TRANSPORT_FAILED", "detail": "frame of 71994 bytes exceeds 65536",
+                                    "since_unix_ns": 1, "failed_ticks": 20, "stalled": true}}),
+        ),
+    );
+    let (status, body) = http::get(addr, "/api/v1/stack/health").await;
+    assert_eq!(status, 503, "{body:#}");
+    assert!(
+        body["reason"]
+            .as_str()
+            .unwrap()
+            .contains("stock-execd.json DRIVER_STALLED"),
+        "{body:#}"
+    );
+    cases.insert("execd_driver_stalled".into(), projection(status, &body));
+
     golden("stack_health_cases", &Value::Object(cases));
     running.stop().await.unwrap();
     lock.release().unwrap();

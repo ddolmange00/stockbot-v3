@@ -311,7 +311,12 @@ pub struct Snapshot {
     pub readiness: Vec<ConditionStatement>,
     pub fenced: bool,
     pub fault: Option<&'static str>,
+    /// SB-48 D-6: the service may write to a broker now — execd `READY`,
+    /// not fenced, and a paper venue whose broker takes orders
+    /// ([`HostService::note_broker_write`]). Never for the runtime.
     pub broker_write_capable: bool,
+    /// SB-48 D-6: new risk is refused now — fenced, not `READY`, or the clock
+    /// unhealthy ([`ClockHealth::blocks_new_risk`]).
     pub new_risk_blocked: bool,
     /// OPS-17 clock health at the last accepted sample. Recorded beside every
     /// wall-clock instant this host publishes, never inferred from one.
@@ -340,7 +345,40 @@ pub struct Snapshot {
     /// sampler, so this is how its count reaches the runtime's: the supervisor
     /// publishes the snapshot verbatim in `health/stock-execd.json`.
     pub duplicate_orders: u64,
+    /// Execd: its Shadow driver failing tick after tick
+    /// ([`HostService::note_driver_step`]); absent while the driver steps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_stall: Option<DriverStall>,
 }
+
+/// Execd's Shadow driver failing tick after tick (lead 46 2026-10-13).
+///
+/// 2026-10-13 the driver failed `EXECUTION_TRANSPORT_FAILED` every tick from
+/// 08:16 to 14:48 — no truth restated, no intent driven — and said so in one
+/// log line, since a repeated failure is logged only when it changes. The
+/// health document carries it while it lasts, the runtime raises it as an
+/// alert once `stalled`, and `stockctl health`, the desk and the first-hour
+/// check read it red.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DriverStall {
+    /// The failure's code (`local.rs` `code`).
+    pub code: String,
+    /// The failure's own text.
+    pub detail: String,
+    /// The first failed tick of this run, Unix ns.
+    pub since_unix_ns: i64,
+    /// Ticks failed in a row.
+    pub failed_ticks: u64,
+    /// Failing [`DRIVER_STALL_AFTER_TICKS`] ticks in a row or for
+    /// [`DRIVER_STALL_AFTER_NS`]: red everywhere it is read.
+    pub stalled: bool,
+}
+
+/// Failed driver ticks in a row that make a [`DriverStall`] `stalled`.
+pub const DRIVER_STALL_AFTER_TICKS: u64 = 20;
+/// How long a run of failed driver ticks makes a [`DriverStall`] `stalled`
+/// whatever the tick rate (a slow loop may tick a few times a minute).
+pub const DRIVER_STALL_AFTER_NS: i64 = 60_000_000_000;
 
 pub struct HostService {
     directory: std::path::PathBuf,
@@ -404,6 +442,12 @@ pub struct HostService {
     /// ([`HostService::note_state_recovered`]). A fact of this process's life:
     /// a restart is a new process that has recovered nothing yet.
     state_recovered: bool,
+    /// SB-48 D-6: execd's paper venues as last stated — one of them takes
+    /// orders ([`HostService::note_broker_write`]).
+    broker_write_open: bool,
+    /// Execd: the run of failed driver ticks in progress, with its first
+    /// tick's monotonic instant ([`HostService::note_driver_step`]).
+    driver_stall: Option<(i64, DriverStall)>,
 }
 
 impl HostService {
@@ -607,6 +651,8 @@ impl HostService {
             host_observation: None,
             storage_checked: false,
             state_recovered: false,
+            broker_write_open: false,
+            driver_stall: None,
             broker_cash: std::collections::BTreeMap::new(),
         };
         host.refresh_counts()?;
@@ -1010,7 +1056,45 @@ impl HostService {
         }
     }
 
+    /// Execd: the Shadow driver's step at `now` — `None` when it stepped,
+    /// else its failure's code and text. A run of failures is a
+    /// [`DriverStall`] on the snapshot; a step clears it. `true` the step the
+    /// run became `stalled`.
+    pub fn note_driver_step(&mut self, failure: Option<(&str, String)>, now: Time) -> bool {
+        let Some((code, detail)) = failure else {
+            self.driver_stall = None;
+            return false;
+        };
+        let stall = self.driver_stall.get_or_insert_with(|| {
+            (
+                now.monotonic_ns,
+                DriverStall {
+                    code: code.to_owned(),
+                    detail: detail.clone(),
+                    since_unix_ns: now.unix_ns,
+                    failed_ticks: 0,
+                    stalled: false,
+                },
+            )
+        });
+        let was = stall.1.stalled;
+        stall.1.code = code.to_owned();
+        stall.1.detail = detail;
+        stall.1.failed_ticks = stall.1.failed_ticks.saturating_add(1);
+        stall.1.stalled = stall.1.failed_ticks >= DRIVER_STALL_AFTER_TICKS
+            || now.monotonic_ns.saturating_sub(stall.0) >= DRIVER_STALL_AFTER_NS;
+        stall.1.stalled && !was
+    }
+
+    /// SB-48 D-6: whether one of execd's paper venues takes orders now
+    /// (`PaperVenueStatus::order_capability`), as the venue last stated it —
+    /// [`Snapshot::broker_write_capable`] reads it beside `READY`.
+    pub fn note_broker_write(&mut self, capable: bool) {
+        self.broker_write_open = capable;
+    }
+
     pub fn snapshot(&self) -> Snapshot {
+        let ready = self.fsm.state() == ServiceState::Ready;
         Snapshot {
             service: self.fsm.kind(),
             lifecycle_state: self.fsm.state(),
@@ -1021,8 +1105,11 @@ impl HostService {
                 .collect(),
             fenced: self.fenced,
             fault: self.fault,
-            broker_write_capable: false,
-            new_risk_blocked: true,
+            broker_write_capable: ready
+                && !self.fenced
+                && self.fsm.kind() == ServiceKind::Execd
+                && self.broker_write_open,
+            new_risk_blocked: self.fenced || !ready || self.clock.blocks_new_risk(),
             clock: self.clock.clone(),
             execution_connected: !self.fenced && self.durable.connected(),
             broker_truth_healthy: !self.fenced
@@ -1044,6 +1131,7 @@ impl HostService {
             reconcile_requests: self.reconcile_requests,
             storage_integrity: self.storage_integrity(),
             duplicate_orders: self.durable.tally().duplicate_orders(),
+            driver_stall: self.driver_stall.as_ref().map(|(_, stall)| stall.clone()),
         }
     }
 

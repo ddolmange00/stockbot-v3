@@ -147,6 +147,10 @@ pub struct CapitalView {
     /// A candidate that is `TRIGGERED` without its intent here reverts to WATCH
     /// on restart (`WAVE2_CONTRACT` §6).
     pub registered_intents: BTreeSet<String>,
+    /// The account's engaged scoped kills, `<kind>:<id>` (`STRATEGY:S04`,
+    /// `INSTRUMENT:005930`; lead 46 2026-10-13): new risk of a scope is refused,
+    /// exits never. Unreadable makes [`CapitalView::kill`] unreadable instead.
+    pub kill_scopes: BTreeSet<String>,
 }
 
 /// One `execution_truth` row as stamped: its state and the window its answer

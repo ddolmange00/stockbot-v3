@@ -149,6 +149,14 @@ $notRunning = $health.Text -match 'stockctl\.json\s+NOT_RUNNING'
 $v1 = if ($ok1) { $PASS } elseif ($notRunning -or -not $started) { $DOWN } else { $FAIL }
 Add-Row '1' '스택 상태' $v1 $m1 'exit 0 · ok=true · runtime·execd connected·safety True · collector IDLE/STREAMING · broker SYNCED'
 
+# ── 1b. execd 주행(driver) — 2026-10-13 08:16–14:48 연속 실패가 로그 한 줄뿐이었다(46) ─────────────
+# 지금 멈춤(health 의 snapshot.driver_stall.stalled) 또는 h 뒤 SHADOW_DRIVER_STALLED 줄이 하나라도 있으면 불합격.
+$stall = if ($ex) { $ex.driver_stall } else { $null }
+$stallLines = if ($started) { @(Events 'SHADOW_DRIVER_STALLED') } else { @() }
+$m1b = 'driver_stall {0} · STALLED 줄 {1}' -f $(if ($stall) { '{0} 연속 {1}틱 stalled={2} ({3})' -f $stall.code, $stall.failed_ticks, $stall.stalled, $stall.detail } else { '없음' }), $stallLines.Count
+$v1b = if (-not $ex) { $DOWN } elseif (($stall -and $stall.stalled -eq $true) -or $stallLines.Count -gt 0) { $FAIL } elseif ($stall) { $UNKNOWN } else { $PASS }
+Add-Row '1b' 'execd 주행' $v1b $m1b 'driver_stall 없음 · SHADOW_DRIVER_STALLED 0줄(연속 20틱 또는 60초 실패 = 멈춤, 경보 execd.driver_stalled) · 실패 중이나 멈춤 전이면 미확인'
+
 # ── 2. 부팅 기록 ─────────────────────────────────────────────────────────────
 
 if (-not $started) {

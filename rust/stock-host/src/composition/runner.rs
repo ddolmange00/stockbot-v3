@@ -1426,6 +1426,32 @@ pub struct RankReading {
     pub outside_universe: Vec<super::ranks::OutsideUniverse>,
 }
 
+/// How long a trigger refused only for stale broker truth is held
+/// `TRIGGERED` and judged again (lead 46 2026-10-13, [`Runner::hold_for_truth`]):
+/// execd reads the runner's demand within a second, answers a `PENDING_ENTRY`
+/// pair first and its answer reaches the runtime within the renewal flush;
+/// `[U]` prior: two answer validities.
+pub const TRUTH_HOLD_NS: i64 = 30_000_000_000;
+
+/// The refusal conditions a trigger is held for ([`TRUTH_HOLD_NS`]): truth
+/// that is old, absent or being restated — never `TRUTH_DIVERGED`, a broker
+/// answer that disagrees.
+const TRUTH_HOLD_CODES: [&str; 3] = ["TRUTH_LAPSED:", "TRUTH_MISSING:", "TRUTH_RECOVERING:"];
+
+/// One trigger held for fresh broker truth ([`Runner::hold_for_truth`]).
+#[derive(Clone, Debug)]
+struct TruthHold {
+    /// The draft as the scan made it.
+    draft: EntryIntentDraft,
+    /// The decision instant of the first refusal held.
+    since_ns: i64,
+}
+
+/// Why a held trigger went back to `WATCH` without a refusal row of its own
+/// ([`Runner::hold_for_truth`], [`Runner::end_unjudged_holds`]): the planner
+/// skipped it as no longer that trigger, or no Shadow batch judged it.
+pub const TRUTH_HOLD_ENDED: &str = "TRUTH_HOLD_ENDED";
+
 /// What one tick did.
 #[derive(Clone, Debug)]
 pub struct TickReport {
@@ -1447,6 +1473,9 @@ pub struct TickReport {
     /// The scenario follow-up's views handed to the discovery planner only
     /// (module doc, "Scenario follow-up").
     pub followup_views: usize,
+    /// Triggers held `TRIGGERED` after the tick, waiting for fresh broker
+    /// truth ([`TRUTH_HOLD_NS`]): judged again next tick, no row yet.
+    pub truth_holds: usize,
     /// A restated daily feed still held facts due at the boot's instant after
     /// this tick's inputs: the tick decided nothing (module doc, "Boot" step
     /// 6).
@@ -1626,6 +1655,7 @@ impl TickReport {
             views: 0,
             boot_views: 0,
             followup_views: 0,
+            truth_holds: 0,
             catching_up: false,
             bar_refusals: 0,
             scan_outputs: 0,
@@ -2447,6 +2477,13 @@ pub struct Runner {
     /// their view found pressed (`Scan::entry_hold_pressed`) — the next
     /// management step's `InstrumentGates::entry_hold`.
     entry_holds: BTreeSet<String>,
+    /// Lead 46 2026-10-13: candidate id → a trigger the Shadow account's
+    /// planner refused only because the instrument's broker truth was not
+    /// fresh (`TRUTH_LAPSED` / `TRUTH_MISSING` / `TRUTH_RECOVERING`), held
+    /// `TRIGGERED` and judged again each tick until the truth is fresh or
+    /// [`TRUTH_HOLD_NS`] passed ([`Runner::hold_for_truth`]). Not restored: a
+    /// restart releases every unplanned trigger (`release_unplanned`).
+    truth_holds: BTreeMap<String, TruthHold>,
     /// Review C X2: candidate id → the market-local date its entry was
     /// refused (`CandidateMove::EntryRefused`). That day its triggers go back
     /// to `WATCH` unplanned and it takes no starter (STR-31 §4 "fires again
@@ -3898,6 +3935,7 @@ impl Runner {
             view_atr: BTreeMap::new(),
             setup_lines: BTreeMap::new(),
             entry_holds: BTreeSet::new(),
+            truth_holds: BTreeMap::new(),
             entry_refusals: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
             critical,
@@ -4195,6 +4233,150 @@ impl Runner {
             }
         }
         Ok(())
+    }
+
+    /// Lead 46 2026-10-13: the Shadow batch's triggers refused only because
+    /// their instrument's broker truth was not fresh — one `SAFETY_DENY` whose
+    /// condition is `TRUTH_LAPSED`, `TRUTH_MISSING` or `TRUTH_RECOVERING` —
+    /// are held `TRIGGERED` instead of going back to `WATCH`: their row and
+    /// their release are taken out of the batch and the draft is judged again
+    /// next tick ([`Runner::reinject_truth_holds`]). The runner's HOT demand
+    /// states a triggered candidate `PENDING_ENTRY`, which execd answers first
+    /// (`ReconcileTier::Entry`), so the truth the next judgement reads was
+    /// made for it. Past [`TRUTH_HOLD_NS`] since the first hold the refusal
+    /// stands as it always did — row and release.
+    ///
+    /// Every hold ends in exactly one of: a plan, a row and its release, or a
+    /// release by name — a held draft the planner skipped (its record moved, the
+    /// draft expired) goes back to `WATCH` as [`TRUTH_HOLD_ENDED`], and one no
+    /// Shadow batch judged at a deciding tick as well
+    /// ([`Runner::end_unjudged_holds`]). Returns the candidates of `drafts`
+    /// this batch judged that were or are held.
+    fn hold_for_truth(
+        &mut self,
+        batch: &mut PlanBatch,
+        drafts: &[EntryIntentDraft],
+        at: Pit4,
+        report: &mut TickReport,
+    ) -> BTreeSet<String> {
+        let now_ns = at.decision_at_ns();
+        let before: BTreeSet<String> = drafts
+            .iter()
+            .map(|draft| draft.candidate_id.as_str().to_owned())
+            .filter(|candidate| self.truth_holds.contains_key(candidate))
+            .collect();
+        let mut held = BTreeSet::new();
+        let holds = &mut self.truth_holds;
+        batch.no_trades.retain(|row| {
+            let candidate = row.candidate_id().as_str();
+            let stale = row.reasons() == [stock_runtime::no_trade::NoTradeReason::SafetyDeny]
+                && row.missing_condition().is_some_and(|condition| {
+                    TRUTH_HOLD_CODES
+                        .iter()
+                        .any(|code| condition.starts_with(code))
+                });
+            if !stale {
+                return true;
+            }
+            let Some(draft) = drafts
+                .iter()
+                .find(|draft| draft.candidate_id.as_str() == candidate)
+            else {
+                return true;
+            };
+            let since_ns = holds.get(candidate).map_or(now_ns, |hold| hold.since_ns);
+            if now_ns.saturating_sub(since_ns) >= TRUTH_HOLD_NS {
+                return true;
+            }
+            holds.insert(
+                candidate.to_owned(),
+                TruthHold {
+                    draft: draft.clone(),
+                    since_ns,
+                },
+            );
+            held.insert(candidate.to_owned());
+            false
+        });
+        batch.directives.retain(|directive| {
+            !matches!(directive, CandidateDirective::ReleaseTrigger { candidate, .. }
+                if held.contains(candidate.as_str()))
+        });
+        // A held draft the planner left alone is no longer the trigger it was
+        // held as: nothing else would move it out of TRIGGERED.
+        let skipped: Vec<CandidateId> = batch
+            .skipped
+            .iter()
+            .filter(|skipped| before.contains(skipped.candidate.as_str()))
+            .map(|skipped| skipped.candidate.clone())
+            .collect();
+        for candidate in skipped {
+            if let Err(error) = self.scan.release_trigger(&candidate, TRUTH_HOLD_ENDED, at) {
+                report.refuse("scan.release_trigger", error.code(), &error);
+            }
+        }
+        for draft in drafts {
+            if !held.contains(draft.candidate_id.as_str()) {
+                self.truth_holds.remove(draft.candidate_id.as_str());
+            }
+        }
+        before.into_iter().chain(held).collect()
+    }
+
+    /// The holds no Shadow batch judged at this deciding tick
+    /// ([`Runner::hold_for_truth`] did not see their draft — the account's
+    /// new risk was not ready, the candidate's entry was refused this
+    /// session, it became a starter's main entry): released by name
+    /// ([`TRUTH_HOLD_ENDED`]) while still `TRIGGERED`, never left waiting.
+    fn end_unjudged_holds(&mut self, judged: &BTreeSet<String>, at: Pit4, report: &mut TickReport) {
+        let unjudged: Vec<TruthHold> = self
+            .truth_holds
+            .iter()
+            .filter(|(candidate, _)| !judged.contains(*candidate))
+            .map(|(_, hold)| hold.clone())
+            .collect();
+        for hold in unjudged {
+            self.truth_holds.remove(hold.draft.candidate_id.as_str());
+            let triggered = self
+                .scan
+                .candidates()
+                .get(&hold.draft.candidate_id)
+                .is_some_and(|record| {
+                    record.is_open() && record.entry() == Some(EntryState::Triggered)
+                });
+            if triggered
+                && let Err(error) =
+                    self.scan
+                        .release_trigger(&hold.draft.candidate_id, TRUTH_HOLD_ENDED, at)
+            {
+                report.refuse("scan.release_trigger", error.code(), &error);
+            }
+        }
+        report.truth_holds = self.truth_holds.len();
+    }
+
+    /// The held triggers ([`Runner::hold_for_truth`]) whose candidate is still
+    /// `TRIGGERED` and open join the tick's drafts as they were drafted,
+    /// unless the scan drafted it again — the planner judges whether the
+    /// record is still that trigger; a hold whose candidate left `TRIGGERED`
+    /// (closed, released) is let go, nothing left to release.
+    fn reinject_truth_holds(&mut self, drafts: &mut Vec<EntryIntentDraft>) {
+        let registry = self.scan.candidates();
+        self.truth_holds.retain(|_, hold| {
+            registry
+                .get(&hold.draft.candidate_id)
+                .is_some_and(|record| {
+                    record.is_open() && record.entry() == Some(EntryState::Triggered)
+                })
+        });
+        for hold in self.truth_holds.values() {
+            if !drafts
+                .iter()
+                .any(|draft| draft.candidate_id == hold.draft.candidate_id)
+            {
+                drafts.push(hold.draft.clone());
+            }
+        }
     }
 
     /// `TRIGGERED` without its intent registered goes back to `WATCH`
@@ -5743,6 +5925,12 @@ impl Runner {
                     .reaction_ns
                     .extend(elapsed(now.monotonic_ns, clock.sample()?.monotonic_ns));
             }
+        }
+
+        // The triggers held for fresh broker truth are judged again, as they
+        // were drafted (lead 46 2026-10-13).
+        if decides {
+            self.reinject_truth_holds(&mut drafts);
         }
 
         // The candidates as the scan left them, before any account's planning
@@ -9095,6 +9283,8 @@ impl Runner {
                 report.refuse("scan.release_trigger", error.code(), &error);
             }
         }
+        // The held triggers a Shadow batch judged this tick (`hold_for_truth`).
+        let mut judged_holds: BTreeSet<String> = BTreeSet::new();
         for read in reads {
             let account = read.key.account_id().to_owned();
             let market = read.key.market();
@@ -9107,6 +9297,17 @@ impl Runner {
                     || entries
                         .mains
                         .contains(&(account.clone(), candidate.as_str().to_owned()))
+                {
+                    continue;
+                }
+                // A trigger held for the Shadow account's broker truth since an
+                // earlier tick (`hold_for_truth`) was a paper account's draft
+                // at that tick already: judged once, never again.
+                if !shadow
+                    && self
+                        .truth_holds
+                        .get(candidate.as_str())
+                        .is_some_and(|hold| hold.since_ns < now_ns)
                 {
                     continue;
                 }
@@ -9242,6 +9443,8 @@ impl Runner {
                 )?;
                 continue;
             }
+            let mut batch = batch;
+            judged_holds.extend(self.hold_for_truth(&mut batch, &mine, at, report));
             report.skipped.extend(batch.skipped);
             // 정민님 §19 ④ (2026-10-13): a card refused under the threshold, or with no
             // score, stays on the watch list for its scenario's life — its trigger
@@ -9377,6 +9580,7 @@ impl Runner {
                 report,
             )?;
         }
+        self.end_unjudged_holds(&judged_holds, at, report);
         Ok(())
     }
 
@@ -10551,9 +10755,13 @@ impl Runner {
                 report,
             );
             let mut seq = self.seq;
-            let result =
-                self.manage
-                    .on_kill(&account, read.view.kill.blocks_new_risk(), &mut seq, at);
+            let result = self.manage.on_kill_scoped(
+                &account,
+                read.view.kill.blocks_new_risk(),
+                &read.view.kill_scopes,
+                &mut seq,
+                at,
+            );
             self.manage_result(
                 "manage.on_kill",
                 result,

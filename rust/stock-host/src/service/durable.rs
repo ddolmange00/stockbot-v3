@@ -108,6 +108,14 @@ pub(super) struct DurableExecution {
     /// sends every pair's first answer in full (`recorded` starts empty).
     renewals: BTreeMap<(String, String), crate::execution::RenewedTruth>,
     renewals_since_mono: Option<i64>,
+    /// Execd: the renewals a frame could not carry and that were dropped after
+    /// splitting (`chain::DurableExecution::send_renewals`), `(account,
+    /// instrument, why)`, until the driver reports them
+    /// (`HostService::take_renewal_drops`).
+    renewal_drops: Vec<(String, String, String)>,
+    /// Execd: renewal frames still to be refused on purpose — the test seam
+    /// of a renewal frame that cannot be sent (`HostService::inject_renewal_faults`).
+    renewal_faults: u32,
     /// Execd: the pairs whose current answer went to the runtime in a full
     /// frame since the last handshake (`connect`). Only these are renewed: the
     /// first answer after a (re)connect — a restarted runtime holds its truth
@@ -234,6 +242,8 @@ impl DurableExecution {
             last_receipt_prune_ns: 0,
             renewals: BTreeMap::new(),
             renewals_since_mono: None,
+            renewal_drops: Vec::new(),
+            renewal_faults: 0,
             held: BTreeSet::new(),
             tally: crate::observability::HostTally::default(),
             share_actions: None,

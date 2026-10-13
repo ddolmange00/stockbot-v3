@@ -1228,6 +1228,11 @@ pub enum CancelReason {
     /// nothing filled returns the candidate to `WATCH`. Never a sell.
     #[serde(rename = "ENTRY_UNFILLED_CANCELLED")]
     EntryUnfilledCancelled,
+    /// A scoped kill (lead 46 2026-10-13) — the lot's strategy or instrument —
+    /// withdraws the lot's resting buys, as the account's kill does
+    /// (`KILL_RESTING_BUY`); its sells keep working.
+    #[serde(rename = "KILL_SCOPE_RESTING_BUY")]
+    KillScopeRestingBuy,
 }
 
 impl CancelReason {
@@ -1249,6 +1254,7 @@ impl CancelReason {
             CancelReason::EntryViHalt => "ENTRY_VI_HALT",
             CancelReason::LegWindowClosed => "LEG_WINDOW_CLOSED",
             CancelReason::EntryUnfilledCancelled => "ENTRY_UNFILLED_CANCELLED",
+            CancelReason::KillScopeRestingBuy => "KILL_SCOPE_RESTING_BUY",
         }
     }
 }
@@ -3509,28 +3515,66 @@ impl ManageRuntime {
         seq: &mut u64,
         at: Pit4,
     ) -> Result<ManageBatch, ManageError> {
-        let want = if engaged {
-            KillState::Engaged
-        } else {
-            KillState::Clear
+        self.on_kill_scoped(account_id, engaged, &BTreeSet::new(), seq, at)
+    }
+
+    /// [`ManageRuntime::on_kill`] with the account's engaged scoped kills
+    /// `scopes` (`STRATEGY:<strategy>`, `INSTRUMENT:<instrument>`; lead 46
+    /// 2026-10-13): a lot is killed while the account is or a scope of its
+    /// managing strategy or its instrument is — its resting buys withdrawn
+    /// (`KILL_RESTING_BUY` under the account's kill, `KILL_SCOPE_RESTING_BUY`
+    /// under a scope's alone), its adds held, its exits untouched — and is
+    /// cleared once neither holds.
+    pub fn on_kill_scoped(
+        &mut self,
+        account_id: &str,
+        engaged: bool,
+        scopes: &BTreeSet<String>,
+        seq: &mut u64,
+        at: Pit4,
+    ) -> Result<ManageBatch, ManageError> {
+        let scoped = |lot: &ManagedLot| {
+            scopes.contains(&format!(
+                "STRATEGY:{}",
+                lot.state.pin().management_owner_strategy()
+            )) || scopes.contains(&format!("INSTRUMENT:{}", lot.instrument()))
         };
-        let ids: Vec<String> = self
+        let changes: Vec<(String, bool)> = self
             .book
             .lots
             .values()
             .filter(|lot| {
-                lot.account.account_id() == account_id
-                    && !lot.state.phase().is_terminal()
-                    && lot.state.kill() != want
+                lot.account.account_id() == account_id && !lot.state.phase().is_terminal()
             })
-            .map(|lot| lot.position_id.clone())
+            .filter_map(|lot| {
+                let killed = engaged || scoped(lot);
+                let want = if killed {
+                    KillState::Engaged
+                } else {
+                    KillState::Clear
+                };
+                (lot.state.kill() != want).then(|| (lot.position_id.clone(), killed))
+            })
             .collect();
         let now = at.decision_at_ns();
-        let what = format!("KILL {} at {now}", want.code());
+        let reason = if engaged {
+            CancelReason::KillRestingBuy
+        } else {
+            CancelReason::KillScopeRestingBuy
+        };
         self.run(seq, Some(at.decision_at_ns()), |work| {
-            for id in &ids {
+            for (id, killed) in &changes {
+                let what = format!(
+                    "KILL {} at {now}",
+                    if *killed {
+                        KillState::Engaged
+                    } else {
+                        KillState::Clear
+                    }
+                    .code()
+                );
                 let mut lot = work.take(id)?;
-                let result = kill_step(work, &mut lot, engaged, now, &what);
+                let result = kill_step(work, &mut lot, *killed, now, &what, reason);
                 work.put(lot);
                 result?;
             }
@@ -11902,6 +11946,7 @@ fn kill_step(
     engaged: bool,
     now: i64,
     what: &str,
+    reason: CancelReason,
 ) -> Result<(), ManageError> {
     // §4-1: a kill ends re-arming for good — the legs it withdrew, and any
     // that expired around it, wait for a new decision, not the release.
@@ -11924,7 +11969,7 @@ fn kill_step(
                 Quality::Healthy,
                 &HoldPolicy,
             )?;
-            reap(work, lot, &transition, CancelReason::KillRestingBuy)
+            reap(work, lot, &transition, reason)
         })?;
     }
     if engaged && lot.memory.contradicted {
@@ -11936,7 +11981,7 @@ fn kill_step(
             .map(|(intent_id, _)| intent_id.clone())
             .collect();
         for intent_id in working {
-            want_cancel(work, lot, &intent_id, CancelReason::KillRestingBuy)?;
+            want_cancel(work, lot, &intent_id, reason)?;
         }
     }
     Ok(())

@@ -1483,10 +1483,16 @@ impl ShadowExecutionAdapter {
         &self,
         instrument: &InstrumentId,
         account_id: &str,
+        strategy: Option<&str>,
         risk_increasing: bool,
         now_ns: i64,
     ) -> std::result::Result<MarketInputs, String> {
-        let kill = self.kills.kill(account_id).for_order(risk_increasing)?;
+        // The account's kill, and a scoped kill of the order's strategy or
+        // instrument (lead 46 2026-10-13).
+        let kill = self
+            .kills
+            .kill_scoped(account_id, strategy, instrument.as_str())
+            .for_order(risk_increasing)?;
         let snapshot = self
             .snapshot_at(instrument, now_ns)
             .map_err(|error| error.to_string())?;
@@ -2391,6 +2397,11 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
         let inputs = self.market_inputs(
             order.instrument_id(),
             order.account_id(),
+            handoff
+                .plan
+                .intents
+                .first()
+                .map(|intent| intent.strategy_id().as_str()),
             order.side() == Side::Buy,
             now_ns,
         )?;

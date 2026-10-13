@@ -529,6 +529,9 @@ fn detail(error: &HostError) -> String {
         // transition, a field of its own record); 2026-09-29 three boots died on the bare
         // code with nothing to tell them apart.
         HostError::Lifecycle(error) => error.to_string(),
+        // 2026-10-13 the driver failed EXECUTION_TRANSPORT_FAILED every tick for six
+        // hours and the line never said it was an oversized frame.
+        HostError::Ipc(error) => error.to_string(),
         other => code(other).to_owned(),
     }
 }
@@ -916,6 +919,19 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             let (paper, disabled): (Vec<_>, Vec<_>) = statuses
                 .iter()
                 .partition(|status| status.reason_code.is_none());
+            // SB-48 D-6: the execution modes are loaded — execd may become READY.
+            if let Evidence::Venue(readiness) = &mut evidence {
+                readiness.mode_loaded(format!(
+                    "SHADOW_VENUE_OPENED config {config_sha256}: session {}, paper {:?}, paper disabled {:?}",
+                    execd.session(),
+                    paper.iter().map(|status| &status.account_id).collect::<Vec<_>>(),
+                    disabled
+                        .iter()
+                        .map(|status| (&status.account_id, status.reason_code))
+                        .collect::<Vec<_>>(),
+                ));
+            }
+            host.note_broker_write(statuses.iter().any(|status| status.order_capability));
             eprintln!(
                 "{}",
                 serde_json::json!({
@@ -951,6 +967,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // The last failure logged per Shadow stage, and the last rollover: each is
     // logged once per episode.
     let (mut runner_fault, mut rollover_fault, mut driver_fault) = (None, None, None);
+    // When execd's driver stall was last logged (monotonic ns), while it lasts.
+    let mut stall_logged_mono: Option<i64> = None;
     let mut paper_fault = None;
     let mut last_rollover = None;
     let mut execd_log = ExecdLog::new();
@@ -1063,6 +1081,19 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     .map_err(|e| HostError::Composition(e.to_string()))?;
                     for record in alerter.raise(&report, now.unix_ns)? {
                         host.record_alert(&record)?;
+                    }
+                    // Execd's driver failing tick after tick, as its health
+                    // document states it (lead 46 2026-10-13).
+                    if let Some(evidence) =
+                        crate::observability::execd_driver_stall(&options.directory)
+                    {
+                        for record in alerter.raise_fault(
+                            crate::observability::EXECD_DRIVER_STALLED,
+                            &evidence,
+                            now.unix_ns,
+                        )? {
+                            host.record_alert(&record)?;
+                        }
                     }
                     sampler.publish(&options.directory, &report)?;
                     if now.unix_ns - *last_prune_ns >= SLA_WINDOW_NS {
@@ -1369,6 +1400,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     // Each paper venue's own readiness, on change: never part of
                     // the Shadow venues' conditions below.
                     let statuses = execd.paper_status(now);
+                    host.note_broker_write(statuses.iter().any(|status| status.order_capability));
                     let changed = match paper_log.step(&statuses, now) {
                         Ok(lines) => {
                             lines.iter().for_each(|line| eprintln!("{line}"));
@@ -1385,10 +1417,39 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     {
                         eprintln!("{line}");
                     }
+                    if stall_logged_mono.take().is_some() {
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({"event": "SHADOW_DRIVER_RECOVERED", "at_ns": now.unix_ns})
+                        );
+                    }
+                    host.note_driver_step(None, now);
                     driver_fault = None;
                     Ok(())
                 }
-                Err(error) => shadow_failure(error, "execd_driver", &mut driver_fault),
+                Err(error) => {
+                    // A failure repeated tick after tick is logged once by
+                    // `shadow_failure`; the stall is said again every minute
+                    // and stands on the health document (2026-10-13).
+                    host.note_driver_step(Some((code(&error), detail(&error))), now);
+                    if let Some(stall) = host.snapshot().driver_stall.filter(|stall| stall.stalled)
+                        && stall_logged_mono.is_none_or(|at| {
+                            now.monotonic_ns.saturating_sub(at)
+                                >= crate::service::DRIVER_STALL_AFTER_NS
+                        })
+                    {
+                        stall_logged_mono = Some(now.monotonic_ns);
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({
+                                "event": "SHADOW_DRIVER_STALLED", "code": stall.code,
+                                "detail": stall.detail, "since_ns": stall.since_unix_ns,
+                                "failed_ticks": stall.failed_ticks, "at_ns": now.unix_ns,
+                            })
+                        );
+                    }
+                    shadow_failure(error, "execd_driver", &mut driver_fault)
+                }
             });
             slow_section(kind, "execd_venue", venue_started);
             if let Err(error) = stepped {

@@ -724,6 +724,35 @@ pub const ORPHAN_PRODUCER: &str = "stockctl orphan_count (health/stockctl.json):
      previous supervisor of this state directory left, still the recorded process, judged \
      REAP by the boot reaper's rule (lease expired + parent gone + owned), re-read without \
      signalling";
+/// The alert fingerprint of execd's driver failing tick after tick
+/// ([`execd_driver_stall`], `crate::service::DriverStall`).
+pub const EXECD_DRIVER_STALLED: &str = "execd.driver_stalled";
+
+/// Execd's driver stall as its health document states it
+/// (`health/stock-execd.json` `snapshot.driver_stall`, `stalled` true), as the
+/// alert's evidence: `execd_driver:<code>:since=<unix ns>` — stable for the
+/// whole run, so the alert row counts its sightings instead of growing. `None`
+/// when the document is absent, stale or states no stall.
+pub fn execd_driver_stall(state_dir: &Path) -> Option<String> {
+    let document = crate::supervisor::health::read(
+        state_dir,
+        crate::supervisor::health::file_name(stock_runtime::lifecycle::ServiceKind::Execd),
+    )
+    .ok()?;
+    if document["supervisor"]["health_stale"] == serde_json::Value::Bool(true) {
+        return None;
+    }
+    let stall = &document["snapshot"]["driver_stall"];
+    if stall["stalled"] != serde_json::Value::Bool(true) {
+        return None;
+    }
+    Some(format!(
+        "execd_driver:{}:since={}",
+        stall["code"].as_str()?,
+        stall["since_unix_ns"].as_i64()?
+    ))
+}
+
 /// [`SlaMetric::DuplicateOrders`]'s producer.
 pub const DUPLICATE_PRODUCER: &str = "broker order id presented for an intent whose record \
      already holds a different one (Submitted/ReconcileResolved, before the reducer's \
@@ -1633,6 +1662,45 @@ impl SlaAlerter {
             }
             self.deliveries.push(outcome);
         }
+        Ok(raised)
+    }
+
+    /// Raises a fault this module did not measure — `fingerprint` with one
+    /// stable evidence reference — `CRITICAL`, under the same policy as a
+    /// breached budget (cooldown, escalation, storm). Returns the rows the
+    /// call touched, for the caller to persist; [`SlaAlerter::deliveries`]
+    /// then holds this raise alone.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Lifecycle`] when the fingerprint, the evidence or the
+    /// instant is refused by the kernel.
+    pub fn raise_fault(
+        &mut self,
+        fingerprint: &str,
+        evidence: &str,
+        now_ns: i64,
+    ) -> Result<Vec<AlertRecord>> {
+        self.deliveries.clear();
+        let outcome = self.ledger.raise(
+            &Fingerprint::new(fingerprint)?,
+            Severity::Critical,
+            &[EvidenceRef::new(evidence)?],
+            now_ns,
+        )?;
+        let mut raised = Vec::new();
+        if let Some(record) = self.ledger.get(&outcome.alert_id) {
+            raised.push(record.clone());
+        }
+        if let Delivery::Storm {
+            summary_alert_id, ..
+        } = &outcome.delivery
+            && let Some(summary) = self.ledger.get(summary_alert_id)
+            && !raised.contains(summary)
+        {
+            raised.push(summary.clone());
+        }
+        self.deliveries.push(outcome);
         Ok(raised)
     }
 

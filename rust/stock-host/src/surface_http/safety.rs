@@ -188,6 +188,24 @@ impl AccountControl<'_> {
                 ControlView::Read { kill_engaged, .. } => json!(kill_engaged),
             },
             "blocks_new_risk": self.killed(),
+            // Lead 46 2026-10-13: the scoped kills engaged under the account —
+            // shown only; they are engaged and released through stockctl.
+            "scopes": self
+                .rows
+                .map(|rows| {
+                    rows.scopes
+                        .iter()
+                        .map(|(scope, reason, actor, at)| {
+                            json!({
+                                "scope": scope,
+                                "reason": reason,
+                                "actor": actor,
+                                "engaged_at": at.checked_mul(1_000_000).and_then(rfc3339_micros),
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
             "reason": row.map(|row| row.1.clone()),
             "actor": row.map(|row| row.2.clone()),
             "engaged_at": row

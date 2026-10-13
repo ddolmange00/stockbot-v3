@@ -102,9 +102,10 @@ const USAGE: &str = "usage:
   stockctl drain <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--config <f>] [--timeout-ms <n>]
   stockctl stop <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--config <f>] [--timeout-ms <n>]
   stockctl reconcile <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--config <f>]
-  stockctl kill <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--config <f>]
+  stockctl kill <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--strategy <id> | --instrument <id>] [--config <f>]
+      with --strategy or --instrument: a scoped kill of that strategy or instrument only
   stockctl pause <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--config <f>]
-  stockctl release <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> --expected-revision <n> --confirm [--config <f>]
+  stockctl release <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> [--strategy <id> | --instrument <id>] --expected-revision <n> --confirm [--config <f>]
       kill release: running it is 정민님's call (AGENTS.md §2, 킬 해제 = 명시 승인)
   stockctl resume <state-dir> --namespace <n> --runtime-sid <sid> --account <served account> --expected-revision <n> --confirm [--config <f>]
       new risk back on: raises risk - run it only with 정민님's approval
@@ -191,7 +192,27 @@ impl Audited {
         if self.releases() {
             known.extend(["--expected-revision", "--confirm"]);
         }
+        if matches!(self, Audited::Kill | Audited::Release) {
+            known.extend(["--strategy", "--instrument"]);
+        }
         known
+    }
+
+    /// The scope a `kill`/`release` names (lead 46 2026-10-13):
+    /// `--strategy <id>` or `--instrument <id>`, never both; none = the
+    /// account's own kill switch.
+    fn scope(self, args: &Args) -> Result<Option<(&'static str, String)>> {
+        if !matches!(self, Audited::Kill | Audited::Release) {
+            return Ok(None);
+        }
+        match (args.value("--strategy")?, args.value("--instrument")?) {
+            (Some(_), Some(_)) => Err(refused(
+                "a scoped kill names --strategy or --instrument, not both",
+            )),
+            (Some(id), None) => Ok(Some(("STRATEGY", id.to_owned()))),
+            (None, Some(id)) => Ok(Some(("INSTRUMENT", id.to_owned()))),
+            (None, None) => Ok(None),
+        }
     }
 }
 
@@ -546,8 +567,10 @@ fn command(audited: Audited, args: &Args, config: &Config) -> Result<ExitCode> {
     } else {
         None
     };
+    let scope = audited.scope(args)?;
     let output = dispatch_human(
         audited,
+        scope,
         state_dir,
         namespace,
         runtime_sid,
@@ -700,8 +723,10 @@ fn await_effect(
 /// the evidence of the revision the operator stated (`expected_revision`,
 /// `stock_host::human::release_evidence`) and the ledger judges it.
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 fn dispatch_human(
     audited: Audited,
+    scope: Option<(&'static str, String)>,
     state_dir: &Path,
     namespace: &str,
     runtime_sid: &str,
@@ -713,7 +738,7 @@ fn dispatch_human(
     use std::process::Stdio;
     use stock_surface::{
         ActorId, CommandId, EntityId, EntityKind, EntityRef, HumanCommand, HumanCommandKind,
-        HumanPayload, RiskApproval, RiskIncreasing, RiskReducing,
+        HumanPayload, PayloadValue, RiskApproval, RiskIncreasing, RiskReducing,
     };
     let now = supervisor::now_ns()?;
     // The actor is the Windows principal running stockctl, read from the OS.
@@ -722,6 +747,12 @@ fn dispatch_human(
         .map_err(|error| refused(format!("actor SID: {error}")))?;
     let field = |error: stock_surface::SurfaceError| refused(error.to_string());
     let kind = match audited {
+        Audited::Kill if scope.is_some() => {
+            HumanCommandKind::RiskReducing(RiskReducing::KillScopeActivate)
+        }
+        Audited::Release if scope.is_some() => {
+            HumanCommandKind::RiskIncreasing(RiskIncreasing::KillScopeRelease)
+        }
         Audited::Drain => HumanCommandKind::RiskReducing(RiskReducing::Drain),
         Audited::Stop => HumanCommandKind::RiskReducing(RiskReducing::Stop),
         Audited::Reconcile => HumanCommandKind::RiskReducing(RiskReducing::RequestReconcile),
@@ -749,7 +780,17 @@ fn dispatch_human(
         // refused by the runtime's own TTL check, so a console left open, or a
         // dispatch recovered after a later boot, cannot stop that boot.
         now + 60_000_000_000,
-        HumanPayload::empty(),
+        match &scope {
+            None => HumanPayload::empty(),
+            Some((kind, id)) => HumanPayload::new(std::collections::BTreeMap::from([
+                ("scope_id".to_owned(), PayloadValue::Text(id.clone())),
+                (
+                    "scope_kind".to_owned(),
+                    PayloadValue::Text((*kind).to_owned()),
+                ),
+            ]))
+            .map_err(field)?,
+        },
     )
     .map_err(field)?;
     let submission = json!({
@@ -782,8 +823,10 @@ fn dispatch_human(
 }
 
 #[cfg(not(windows))]
+#[allow(clippy::too_many_arguments)]
 fn dispatch_human(
     _audited: Audited,
+    _scope: Option<(&'static str, String)>,
     _state_dir: &Path,
     _namespace: &str,
     _runtime_sid: &str,

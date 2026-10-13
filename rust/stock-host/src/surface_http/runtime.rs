@@ -2791,9 +2791,17 @@ pub(super) fn runner_facts(health: &HealthDocs, now_ns: i64) -> RunnerFacts {
         .and_then(|s| s.get("lifecycle_state"))
         .and_then(Value::as_str)
         .map(str::to_string);
-    out.broker_write_capable = snapshot
-        .and_then(|s| s.get("broker_write_capable"))
-        .and_then(Value::as_bool);
+    // SB-48 D-6: the service that writes to a broker is execd — its own flag
+    // (`READY`, not fenced, a paper venue taking orders); the runtime's is
+    // always false. No execd document = not known.
+    out.broker_write_capable = match health.child("stock-execd") {
+        Some(Doc::Loaded(execd, _)) => execd
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.get("broker_write_capable"))
+            .and_then(Value::as_bool),
+        _ => None,
+    };
     let phase = supervisor.phase.code();
     let mut reasons = Vec::new();
     if matches!(phase, "FAILED" | "STOPPED") {
@@ -3139,6 +3147,9 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                         "missing": get("missing"),
                         "unacked_frames": get("unacked_frames"),
                         "clock": clock_json(snapshot),
+                        // Execd's driver failing tick after tick (lead 46
+                        // 2026-10-13), as its document states it; absent = it steps.
+                        "driver_stall": get("driver_stall"),
                         "blank_reason": join(&reasons),
                     });
                     reason_service(&mut row, meta.running, meta.pid.is_some(), snapshot.is_some());
@@ -3150,7 +3161,7 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                            "lifecycle_state": null, "fenced": null, "fault": null, "execution_connected": null,
                            "broker_truth_healthy": null, "broker_write_capable": null, "new_risk_blocked": null,
                            "dirty_restart": null, "host_safety_verified": null, "release_identity": null,
-                           "missing": null, "unacked_frames": null, "clock": null, "blank_reason": reason})
+                           "missing": null, "unacked_frames": null, "clock": null, "driver_stall": null, "blank_reason": reason})
                 }
             });
         }

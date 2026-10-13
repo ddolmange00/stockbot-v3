@@ -939,6 +939,13 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         to: 23,
         steps: &[super::RUNNER_CONFLUENCE_DDL],
     },
+    // Additive: the scoped kills start empty — no scope is engaged before an operator engages
+    // it (lead 46 2026-10-13).
+    Migration {
+        from: 23,
+        to: 24,
+        steps: &[super::KILL_SCOPES_DDL],
+    },
 ];
 
 /// `execution.sqlite` generation 1 → 8.

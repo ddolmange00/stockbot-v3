@@ -116,6 +116,12 @@ impl DurableExecution {
         let money = |raw: i64| Money::new(raw, scale);
         Ok(self.writer.read(|conn| {
             let (kill, paused) = super::control::kill_view(conn, id);
+            // A scoped kill that cannot be read stops the account's new risk
+            // as an unreadable kill does (fail-closed).
+            let (kill, kill_scopes) = match super::control::engaged_scopes(conn, id) {
+                Ok(scopes) => (kill, scopes),
+                Err(_) => (crate::execution::KillView::Unreadable, BTreeSet::new()),
+            };
             let mut deployed_by_instrument = BTreeMap::new();
             let mut occupied_instruments = BTreeSet::new();
             for lot in open_lot_journal(conn, id)? {
@@ -218,6 +224,7 @@ impl DurableExecution {
                 broker_truth: Some(broker_truth),
                 occupied_instruments,
                 registered_intents,
+                kill_scopes,
             })
         })?)
     }
