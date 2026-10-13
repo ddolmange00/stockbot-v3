@@ -438,10 +438,11 @@ use super::manage::{
 };
 use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate,
-    InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket, PlanPolicy,
-    SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SetupCapital, SizingContext,
-    SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, account_suffix,
-    entry_intent_id, judge_one, plan, plan_starters, plans_starter, starter_draft, takes_starter,
+    InstrumentFacts, MacroDial, MarkedHolding, PlanAccount, PlanBatch, PlanInput, PlanMarket,
+    PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SetupCapital,
+    SizingContext, SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR,
+    account_suffix, entry_intent_id, judge_one, plan, plan_starters, plans_starter, starter_draft,
+    takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{
@@ -3032,17 +3033,22 @@ fn add_block(blocks: &mut BTreeMap<String, String>, instrument: &str, why: &str)
 }
 
 /// `AccountSnapshot::capital_base` of the capital view — `cash_available +
-/// hard_reserved + Σ deployed` — the planner's denominator
-/// (`PlanAccount::from_view`), for a pyramid add's notional cap. `None` when
-/// the view cannot be stated as a snapshot.
-fn capital_base(view: &CapitalView) -> Option<Money> {
+/// hard_reserved + Σ holdings`, each holding at its market value where
+/// `marks` has one, else at cost (lead 46 2026-10-13) — the planner's
+/// denominator (`PlanAccount::from_view_marked`), for a pyramid add's
+/// notional cap. `None` when the view cannot be stated as a snapshot.
+fn capital_base(view: &CapitalView, marks: &BTreeMap<String, MarkedHolding>) -> Option<Money> {
     let mut positions = Vec::with_capacity(view.deployed_by_instrument.len());
-    for (instrument, notional) in &view.deployed_by_instrument {
+    for (instrument, cost) in &view.deployed_by_instrument {
+        let notional = marks
+            .get(instrument)
+            .filter(|marked| marked.value.scale() == view.scale)
+            .map_or(*cost, |marked| marked.value);
         positions.push(
             PositionExposure::new(
                 InstrumentId::new(instrument.clone()).ok()?,
                 SectorId::new(UNCLASSIFIED_SECTOR).ok()?,
-                *notional,
+                notional,
             )
             .ok()?,
         );
@@ -3057,6 +3063,47 @@ fn capital_base(view: &CapitalView) -> Option<Money> {
     .ok()?
     .capital_base()
     .ok()
+}
+
+/// The planner's capital base of `view` as the desk shows it (lead 46
+/// 2026-10-13): `{value, scale, basis, marked, at_cost, marks}` — the value
+/// [`capital_base`] computes from `held` (the market values the planner reads,
+/// `Runner::marked_holdings`), the holdings at a mark and those counted at cost
+/// because never priced, and each mark's source, price and age. `value` is
+/// null when the view cannot be stated as a snapshot.
+fn capital_base_doc(
+    view: &CapitalView,
+    held: &BTreeMap<String, MarkedHolding>,
+    now_ns: i64,
+) -> serde_json::Value {
+    let value = capital_base(view, held);
+    let at_cost: Vec<&String> = view
+        .deployed_by_instrument
+        .keys()
+        .filter(|instrument| !held.contains_key(*instrument))
+        .collect();
+    let marks: serde_json::Map<String, serde_json::Value> = held
+        .iter()
+        .filter(|(instrument, _)| view.deployed_by_instrument.contains_key(*instrument))
+        .map(|(instrument, marked)| {
+            (
+                instrument.clone(),
+                serde_json::json!({
+                    "source": marked.source,
+                    "mark": super::valuation::decimal(i128::from(marked.mark.raw()), marked.mark.scale()),
+                    "value": super::valuation::decimal(i128::from(marked.value.raw()), marked.value.scale()),
+                    "age_ns": now_ns.saturating_sub(marked.as_of_ns),
+                }),
+            )
+        })
+        .collect();
+    serde_json::json!({
+        "value": value.map(|value| super::valuation::decimal(i128::from(value.raw()), value.scale())),
+        "basis": "CASH_RESERVED_HOLDINGS_AT_MARK",
+        "marked": marks.len(),
+        "at_cost": at_cost,
+        "marks": marks,
+    })
 }
 
 /// What each instrument already commits: its open lots' cost plus its live
@@ -5251,7 +5298,14 @@ impl Runner {
                 snapshot.rows.push(row);
                 figures.push((lot_figures, mark.is_some_and(|m| m.stale)));
             }
-            snapshot.rows.push(account_row(view, &figures, now_ns));
+            let mut row = account_row(view, &figures, now_ns);
+            // The planner's capital base as it reads it (lead 46 2026-10-13),
+            // for the desk: never derived there from another mark.
+            let held = self.marked_holdings(view, now_ns);
+            if let Some(doc) = row.doc.as_object_mut() {
+                doc.insert("capital_base".into(), capital_base_doc(view, &held, now_ns));
+            }
+            snapshot.rows.push(row);
         }
         for record in &open {
             let instrument = record.id.instrument_id();
@@ -8549,6 +8603,94 @@ impl Runner {
         self.extended.observe(market, instrument, now_ns)
     }
 
+    /// The market value of every instrument `view`'s account holds (lead 46
+    /// 2026-10-13: the capital base is the NAV, `STRATEGY.md` §1): its open
+    /// lots' quantity at the mark — in the regular session (its auctions
+    /// included) the newest print the runner applied, else the official close
+    /// of the newest completed daily bar, outside it the newer of the two —
+    /// at the account's money scale, rounded down. An instrument never priced
+    /// is absent: the planner counts it at cost and says so
+    /// (`CAPITAL_BASE_AT_COST`).
+    fn marked_holdings(&self, view: &CapitalView, now_ns: i64) -> BTreeMap<String, MarkedHolding> {
+        let intraday = matches!(
+            self.composition
+                .boot
+                .calendar(view.market)
+                .session_state(now_ns),
+            Ok(SessionState::Regular | SessionState::OpenAuction | SessionState::CloseAuction)
+        );
+        let mut held: BTreeMap<String, (i128, u8)> = BTreeMap::new();
+        for lot in self.manage.lots() {
+            if lot.state().phase().is_terminal() || lot.account().account_id() != view.account_id {
+                continue;
+            }
+            let qty = lot.state().qty();
+            let entry = held
+                .entry(lot.state().instrument_id().as_str().to_owned())
+                .or_insert((0, qty.scale()));
+            if entry.1 == qty.scale() {
+                entry.0 += i128::from(qty.raw());
+            }
+        }
+        let mut out = BTreeMap::new();
+        for (instrument, (qty, qty_scale)) in held {
+            if qty <= 0 {
+                continue;
+            }
+            let print = self
+                .marks
+                .print(&instrument)
+                .filter(|o| o.as_of_ns <= now_ns && o.price.raw() > 0);
+            let close = self
+                .bars
+                .latest_completed(&instrument, Timeframe::D1)
+                .and_then(|daily| Observation::daily(daily.bar, &daily.provenance))
+                .filter(|o| o.as_of_ns <= now_ns);
+            let chosen = match (print, close) {
+                (Some(print), _) if intraday => Some(print),
+                (Some(print), Some(close)) => Some(if print.as_of_ns > close.as_of_ns {
+                    print
+                } else {
+                    close
+                }),
+                (print, close) => print.or(close),
+            };
+            let Some(mark) = chosen else {
+                continue;
+            };
+            // qty × price at (qty scale + price scale), brought down to the
+            // money scale.
+            let raw = qty * i128::from(mark.price.raw());
+            let from = u32::from(qty_scale) + u32::from(mark.price.scale());
+            let to = u32::from(view.scale);
+            let value = if from >= to {
+                10_i128
+                    .checked_pow(from - to)
+                    .map(|factor| raw.div_euclid(factor))
+            } else {
+                10_i128
+                    .checked_pow(to - from)
+                    .and_then(|factor| raw.checked_mul(factor))
+            };
+            let Some(value) = value
+                .and_then(|value| i64::try_from(value).ok())
+                .and_then(|value| Money::new(value, view.scale).ok())
+            else {
+                continue;
+            };
+            out.insert(
+                instrument,
+                MarkedHolding {
+                    value,
+                    mark: mark.price,
+                    source: mark.source.code(),
+                    as_of_ns: mark.as_of_ns,
+                },
+            );
+        }
+        out
+    }
+
     fn polled_of(&self, market: MarketId, instrument: &str, now_ns: i64) -> Vec<PolledFiling> {
         if disclosure::applies(market) {
             self.lake_inputs.polled_filings(instrument, now_ns)
@@ -9611,28 +9753,30 @@ impl Runner {
             // The setup pairs' open lots of this account — this tick's earlier
             // grants included (`open_entry` books them at once).
             let open = self.manage.open_lots_by_scope(&account);
-            let planned = PlanAccount::from_view(&view, &facts).and_then(|planned| {
-                let mut seq = self.seq;
-                plan(
-                    &PlanInput {
-                        drafts: &mine,
-                        candidates,
-                        active: &self.active,
-                        account: &planned,
-                        market: &facts,
-                        policy: &read.policy,
-                        mode: read.mode,
-                        at,
-                        frame_budget: room,
-                        setup: SetupCapital {
-                            table: self.setup_priority.as_ref(),
-                            open: &open,
+            let marks = self.marked_holdings(&view, now_ns);
+            let planned =
+                PlanAccount::from_view_marked(&view, &facts, &marks, now_ns).and_then(|planned| {
+                    let mut seq = self.seq;
+                    plan(
+                        &PlanInput {
+                            drafts: &mine,
+                            candidates,
+                            active: &self.active,
+                            account: &planned,
+                            market: &facts,
+                            policy: &read.policy,
+                            mode: read.mode,
+                            at,
+                            frame_budget: room,
+                            setup: SetupCapital {
+                                table: self.setup_priority.as_ref(),
+                                open: &open,
+                            },
                         },
-                    },
-                    &mut seq,
-                )
-                .map(|batch| (batch, seq))
-            });
+                        &mut seq,
+                    )
+                    .map(|batch| (batch, seq))
+                });
             let batch = match planned {
                 Ok((batch, seq)) => {
                     self.seq = seq;
@@ -9894,8 +10038,13 @@ impl Runner {
                     // the drafts' facts only: one planner account for every
                     // candidate on an instrument the account does not hold.
                     let base = account.view.clone().and_then(|view| {
-                        PlanAccount::from_view(&view, &PlanMarket::default())
-                            .map_err(|error| format!("{}: {error}", error.code()))
+                        PlanAccount::from_view_marked(
+                            &view,
+                            &PlanMarket::default(),
+                            &self.marked_holdings(&view, now_ns),
+                            now_ns,
+                        )
+                        .map_err(|error| format!("{}: {error}", error.code()))
                     });
                     (
                         account,
@@ -10104,7 +10253,12 @@ impl Runner {
         };
         let held;
         let planned = if view.deployed_by_instrument.contains_key(instrument) {
-            match PlanAccount::from_view(view, &market) {
+            match PlanAccount::from_view_marked(
+                view,
+                &market,
+                &self.marked_holdings(view, now_ns),
+                now_ns,
+            ) {
                 Ok(planned) => {
                     held = planned;
                     &held
@@ -10690,29 +10844,31 @@ impl Runner {
             _ => self.scan.candidates(),
         };
         let open = self.manage.open_lots_by_scope(&account);
-        let planned = PlanAccount::from_view(view, &facts).and_then(|planned| {
-            let mut seq = self.seq;
-            plan_starters(
-                &StarterInput {
-                    starters: &starters,
-                    candidates,
-                    active: &self.active,
-                    account: &planned,
-                    market: &facts,
-                    policy,
-                    mode: read.mode,
-                    at,
-                    frame_budget: *room,
-                    started: &started,
-                    setup: SetupCapital {
-                        table: self.setup_priority.as_ref(),
-                        open: &open,
+        let marks = self.marked_holdings(view, at.decision_at_ns());
+        let planned = PlanAccount::from_view_marked(view, &facts, &marks, at.decision_at_ns())
+            .and_then(|planned| {
+                let mut seq = self.seq;
+                plan_starters(
+                    &StarterInput {
+                        starters: &starters,
+                        candidates,
+                        active: &self.active,
+                        account: &planned,
+                        market: &facts,
+                        policy,
+                        mode: read.mode,
+                        at,
+                        frame_budget: *room,
+                        started: &started,
+                        setup: SetupCapital {
+                            table: self.setup_priority.as_ref(),
+                            open: &open,
+                        },
                     },
-                },
-                &mut seq,
-            )
-            .map(|batch| (batch, seq))
-        });
+                    &mut seq,
+                )
+                .map(|batch| (batch, seq))
+            });
         let batch = match planned {
             Ok((batch, seq)) => {
                 self.seq = seq;
@@ -11405,6 +11561,8 @@ impl Runner {
             draining |= read.view.draining;
             let market = read.key.market();
             let account = read.key.account_id();
+            // The capital base's market values (lead 46 2026-10-13).
+            let marked = self.marked_holdings(&read.view, now_ns);
             let held: BTreeSet<String> = self
                 .manage
                 .lots()
@@ -11695,7 +11853,9 @@ impl Runner {
                     add_blocks,
                     cash_available: Some(read.view.cash_available),
                     buy_commission: Some(buy_commission),
-                    capital_base: exposure.as_ref().and_then(|_| capital_base(&read.view)),
+                    capital_base: exposure
+                        .as_ref()
+                        .and_then(|_| capital_base(&read.view, &marked)),
                     per_instrument_cap_ppm: Some(read.policy.limits.per_instrument_ppm()),
                     exposure_by_instrument: exposure.unwrap_or_default(),
                     unquoted_adds: self.mode == ExecutionMode::Replay,

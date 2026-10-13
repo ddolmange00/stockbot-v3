@@ -672,25 +672,91 @@ pub struct PlanAccount {
     pub occupied_instruments: BTreeSet<String>,
     /// Every intent id registered for the account.
     pub registered_intents: BTreeSet<String>,
+    /// What each held instrument's exposure in the capital base was taken
+    /// from (lead 46 2026-10-13): `capital_base_mark:<instrument>:<source>:
+    /// <price>:age_ns=<n>` for a market value, [`CAPITAL_BASE_AT_COST`]`:
+    /// <instrument>` for one never priced — every decision's evidence says
+    /// which, never hidden.
+    pub capital_base_evidence: Vec<String>,
 }
 
+/// A held instrument's market value for the capital base (lead 46
+/// 2026-10-13, `STRATEGY.md` §1 NAV = 예수금 + 보유 평가액): the account's held
+/// quantity at the mark — in the regular session the newest trade, outside it
+/// the official close (or a print newer than it). The mark's age is evidence;
+/// a stale intraday mark is not treated here — §14's 15-minute staleness
+/// already blocks new risk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarkedHolding {
+    /// Quantity × mark, at the account's money scale, rounded down.
+    pub value: Money,
+    /// The mark.
+    pub mark: Price,
+    /// `TRADE` or `D1_CLOSE` (`valuation::MarkSource`).
+    pub source: &'static str,
+    /// The mark's own event time.
+    pub as_of_ns: i64,
+}
+
+/// Evidence code of a held instrument counted at cost in the capital base: no
+/// price was ever received for it (lead 46 2026-10-13).
+pub const CAPITAL_BASE_AT_COST: &str = "CAPITAL_BASE_AT_COST";
+
 impl PlanAccount {
+    /// The planner's account from the runtime's read seam, every held
+    /// instrument at cost ([`PlanAccount::from_view_marked`] with no mark).
+    pub fn from_view(view: &CapitalView, market: &PlanMarket) -> Result<PlanAccount, PlanError> {
+        PlanAccount::from_view_marked(view, market, &BTreeMap::new(), 0)
+    }
+
     /// The planner's account from the runtime's read seam.
     ///
     /// The snapshot is the partition `capital_view` states: free cash, the
-    /// hard reservations as pending exposure, and the cost basis of each held
-    /// instrument as its exposure, in the sector `market` names for it
-    /// ([`UNCLASSIFIED_SECTOR`] when it names none).
-    pub fn from_view(view: &CapitalView, market: &PlanMarket) -> Result<PlanAccount, PlanError> {
+    /// hard reservations as pending exposure, and each held instrument's
+    /// exposure in the sector `market` names for it ([`UNCLASSIFIED_SECTOR`]
+    /// when it names none) — its market value where `marks` has one (lead 46
+    /// 2026-10-13: the capital base is the NAV, `STRATEGY.md` §1), else its
+    /// cost basis, stated [`CAPITAL_BASE_AT_COST`]. `now_ns` dates the marks'
+    /// ages in the evidence.
+    pub fn from_view_marked(
+        view: &CapitalView,
+        market: &PlanMarket,
+        marks: &BTreeMap<String, MarkedHolding>,
+        now_ns: i64,
+    ) -> Result<PlanAccount, PlanError> {
         let account_error = |error: String| PlanError::Account(error);
         let account = AccountKey::new(view.account_id.clone(), view.market)
             .map_err(|error| account_error(error.to_string()))?;
         let mut positions = Vec::with_capacity(view.deployed_by_instrument.len());
-        for (instrument, notional) in &view.deployed_by_instrument {
+        let mut capital_base_evidence = Vec::with_capacity(view.deployed_by_instrument.len());
+        for (instrument, cost) in &view.deployed_by_instrument {
             let id = InstrumentId::new(instrument.clone())
                 .map_err(|error| account_error(error.to_string()))?;
+            let notional = match marks.get(instrument) {
+                Some(marked) if marked.value.scale() == view.scale && marked.value.raw() >= 0 => {
+                    capital_base_evidence.push(format!(
+                        "capital_base_mark:{instrument}:{}:{}@{}:age_ns={}",
+                        marked.source,
+                        marked.mark.raw(),
+                        marked.mark.scale(),
+                        now_ns.saturating_sub(marked.as_of_ns)
+                    ));
+                    marked.value
+                }
+                Some(marked) => {
+                    return Err(PlanError::Account(format!(
+                        "{instrument}: a market value at scale {} for an account at scale {}",
+                        marked.value.scale(),
+                        view.scale
+                    )));
+                }
+                None => {
+                    capital_base_evidence.push(format!("{CAPITAL_BASE_AT_COST}:{instrument}"));
+                    *cost
+                }
+            };
             positions.push(
-                PositionExposure::new(id, market.sector_of(instrument)?, *notional)
+                PositionExposure::new(id, market.sector_of(instrument)?, notional)
                     .map_err(|error| account_error(error.to_string()))?,
             );
         }
@@ -722,6 +788,7 @@ impl PlanAccount {
             broker_truth: view.broker_truth.clone(),
             occupied_instruments: view.occupied_instruments.clone(),
             registered_intents: view.registered_intents.clone(),
+            capital_base_evidence,
         })
     }
 
@@ -2066,6 +2133,8 @@ pub fn plan(input: &PlanInput<'_>, seq: &mut u64) -> Result<PlanBatch, PlanError
     let evidence = |entry: &Prepared<'_>| {
         let mut refs = entry.evidence.clone();
         refs.push(account_ref.clone());
+        // What the capital base read each holding at (lead 46 2026-10-13).
+        refs.extend(account.capital_base_evidence.iter().cloned());
         refs
     };
     let mut arbitrated = 0;
@@ -4066,7 +4135,11 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
     // lower-cased (`score_playbook_pb_pull`) — and each of its rows' weight, in table order
     // (`score_w_<id>`, ppm; the group is `score::group_of(id)`).
     evidence.push((
-        format!("score_playbook_{}", card.playbook.code().to_ascii_lowercase()).into(),
+        format!(
+            "score_playbook_{}",
+            card.playbook.code().to_ascii_lowercase()
+        )
+        .into(),
         1,
         0,
     ));

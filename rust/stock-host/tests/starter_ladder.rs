@@ -319,6 +319,7 @@ fn account() -> PlanAccount {
         broker_truth: Default::default(),
         occupied_instruments: BTreeSet::new(),
         registered_intents: BTreeSet::new(),
+        capital_base_evidence: Vec::new(),
     }
 }
 

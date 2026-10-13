@@ -19,8 +19,14 @@
 //! and never summed into it, the kernel's committed risk (filled risk at the
 //! stop in force plus the live entry and ladder legs' worst case) and the risk
 //! at the stop in force. The denominator is the planner's
-//! `AccountSnapshot::capital_base` — `cash + reserved + deployed`, at cost —
-//! the figure 1R = 50 bp is sized on (`composition::plan::RISK_BUDGETS`). The
+//! `AccountSnapshot::capital_base` as the runner published it (lead 46
+//! 2026-10-13, `runtime_valuation` ACCOUNT `capital_base`): `cash + reserved +
+//! Σ holdings`, each holding at its market value — the newest trade in the
+//! regular session, the official close outside it — and a holding never
+//! priced at cost, named (`capital_base_at_cost`). Without a publication the
+//! figure is the ledger's `cash + reserved + deployed` at cost, said so
+//! (`capital_base_basis` `CASH_RESERVED_DEPLOYED_AT_COST` and a reason). The
+//! risk shares are of the figure shown. The
 //! `STRATEGY.md` §6 heat line (6 % of account capital) is a display-only
 //! warning line since STR-22: carried as a reference, never judged here.
 //!
@@ -89,6 +95,29 @@ impl Amt {
     fn text(self) -> String {
         super::review::decimal128(self.raw, self.scale)
     }
+
+    /// A decimal string as the runner writes one (`valuation::decimal`):
+    /// optional sign, digits, an optional fraction.
+    fn parse(text: &str) -> Option<Amt> {
+        let (negative, digits) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+        if whole.is_empty()
+            || !whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let raw: i128 = format!("{whole}{fraction}").parse().ok()?;
+        Some(Amt {
+            raw: if negative { -raw } else { raw },
+            scale: u8::try_from(fraction.len()).ok()?,
+        })
+    }
 }
 
 /// `part / whole` in basis points, floored; `null` when `whole` is not
@@ -111,7 +140,8 @@ fn account_scale(account: &read::Account) -> u8 {
     u8::try_from(account.scale).unwrap_or(0)
 }
 
-/// The planner's capital base of `account`: `cash + reserved + deployed`.
+/// The ledger's `cash + reserved + deployed` at cost: the capital base shown
+/// when the runner published none.
 fn capital_base(account: &read::Account) -> Option<Amt> {
     let scale = account_scale(account);
     Amt::of(account.cash, scale)
@@ -123,9 +153,13 @@ fn capital_base(account: &read::Account) -> Option<Amt> {
 
 /// `risk_budget{…}` of `account` over its open `positions` (any phase but a
 /// terminal one; other accounts' rows are ignored).
+///
+/// `published` is the runner's capital base of the account
+/// (`Display::capital_base`): the planner's own figure, at market value.
 pub fn risk_budget_json<'p>(
     account: &read::Account,
     positions: impl IntoIterator<Item = &'p Position>,
+    published: Option<&Value>,
 ) -> Value {
     let scale = account_scale(account);
     let zero = Amt::of(0, scale);
@@ -170,8 +204,45 @@ pub fn risk_budget_json<'p>(
             },
         }));
     }
-    let base = capital_base(account);
+    let runner_base = published.and_then(|doc| {
+        let value = Amt::parse(doc.get("value")?.as_str()?)?;
+        let at_cost: Vec<String> = doc
+            .get("at_cost")
+            .and_then(Value::as_array)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|name| name.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some((value, at_cost))
+    });
+    let (base, basis, at_cost) = match &runner_base {
+        Some((value, at_cost)) => (
+            Some(*value),
+            "CASH_RESERVED_HOLDINGS_AT_MARK",
+            Some(at_cost),
+        ),
+        None => (
+            capital_base(account),
+            "CASH_RESERVED_DEPLOYED_AT_COST",
+            None,
+        ),
+    };
     let mut reasons = Vec::new();
+    match at_cost {
+        None => reasons.push(
+            "러너가 평가액 기준 자본을 게시하지 않음 — 원장 원가 기준(현금+예약+투입)으로 표시"
+                .to_string(),
+        ),
+        Some(names) if !names.is_empty() => reasons.push(format!(
+            "가격을 받은 적 없는 보유 {}개는 원가로 셈 — {}",
+            names.len(),
+            names.join(", ")
+        )),
+        Some(_) => {}
+    }
     if !without_1r.is_empty() {
         reasons.push(format!(
             "동결 1R 없는 포지션 {}개는 합계에서 뺌",
@@ -188,7 +259,7 @@ pub fn risk_budget_json<'p>(
         reasons.push("금액 합계가 정수 범위를 넘음".to_string());
     }
     if base.is_none_or(|b| b.raw <= 0) {
-        reasons.push("자본 기준(현금+예약+투입)이 0 이하라 비율을 낼 수 없음".to_string());
+        reasons.push("자본 기준이 0 이하라 비율을 낼 수 없음".to_string());
     }
     let positions = rows.len();
     if positions == 0 {
@@ -209,7 +280,8 @@ pub fn risk_budget_json<'p>(
         "at_stop_risk": sums_ok.then(|| at_stop.text()),
         "at_stop_risk_bp": if sums_ok { ratio(at_stop) } else { Value::Null },
         "capital_base": base.map(Amt::text),
-        "capital_base_basis": "CASH_RESERVED_DEPLOYED_AT_COST",
+        "capital_base_basis": basis,
+        "capital_base_at_cost": at_cost,
         "reference": {
             "per_name_1r_bp": per_name_bp,
             "per_name_1r_rule": per_name_id,
