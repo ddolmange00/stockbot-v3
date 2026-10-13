@@ -165,7 +165,7 @@ const PRINT_VOLUME: i64 = 100;
 /// test tapes ([`m1`]), aged on the engine clock as `M15`; `kr-zones` the
 /// level map's `STRUCTURE.ZONES` a test tapes ([`zones`]); `kr-h1`, `kr-m30`
 /// and `kr-breakout` what S04 1.4.0 requires besides ([`breakout_tape`]).
-const ROUTES: [(&str, &str, &str, i64, Freshness); 12] = [
+const ROUTES: [(&str, &str, &str, i64, Freshness); 13] = [
     ("kr-s1", "OHLCV.S1", "KIS_WS", 5 * MINUTE, Freshness::Event),
     (
         "kr-m15",
@@ -198,6 +198,14 @@ const ROUTES: [(&str, &str, &str, i64, Freshness); 12] = [
     (
         "kr-breakout",
         "STRUCTURE.BREAKOUT",
+        "LEVEL_MAP",
+        5 * DAY,
+        Freshness::Event,
+    ),
+    // The level engine's support bands a support revision reads ([`confluence`]).
+    (
+        "kr-confluence",
+        "STRUCTURE.CONFLUENCE",
         "LEVEL_MAP",
         5 * DAY,
         Freshness::Event,
@@ -717,6 +725,63 @@ fn lake_with(extra: &[BarRow]) -> Temp {
             .expect("committed generation");
     }
     lake
+}
+
+/// [`lake_with`] with no extra print and September's daily rows edited by `edit`.
+fn lake_with_daily(edit: impl FnOnce(&mut Vec<BarRow>)) -> Temp {
+    let lake = Temp::new();
+    let mut writer = LakeWriter::new(lake.0.clone(), "runner-setups");
+    let mut daily = september();
+    edit(&mut daily);
+    for (partition, rows) in [
+        (PARTITION, today(&[])),
+        (NEXT_PARTITION, later_session(next_day)),
+        (THIRD_PARTITION, later_session(third_day)),
+        (DAILY, daily),
+    ] {
+        writer
+            .commit(&CommitUnit {
+                partition: partition.to_string(),
+                rows,
+                source_revisions: Vec::new(),
+            })
+            .expect("committed generation");
+    }
+    lake
+}
+
+/// `STRUCTURE.CONFLUENCE` of `instrument` stating the support bands `(k, lo, hi, strength)` —
+/// twice, a microsecond apart (the first fact of a route is not served), received at `at`.
+fn confluence(instrument: &str, at: i64, bands: &[(u8, i64, i64, i64)]) -> Vec<NormalizedFact> {
+    (1..=2)
+        .map(|offset| {
+            let received = at + offset * MICRO;
+            let mut pairs = Vec::new();
+            for &(k, lo, hi, strength) in bands {
+                pairs.push((format!("sup{k}_lo"), lo));
+                pairs.push((format!("sup{k}_hi"), hi));
+                pairs.push((format!("sup{k}_strength"), strength));
+                pairs.push((format!("sup{k}_evidence_n"), 3));
+            }
+            let mut fact = fact(
+                instrument,
+                "kr-confluence",
+                "LEVEL_MAP",
+                (received, received, received),
+                pairs
+                    .iter()
+                    .map(|(name, raw)| (name.clone(), fixed(*raw)))
+                    .collect(),
+            );
+            for &(k, ..) in bands {
+                fact.codes
+                    .insert(format!("sup{k}_state"), "TESTED".to_owned());
+                fact.codes
+                    .insert(format!("sup{k}_tfs"), "D1+H1".to_owned());
+            }
+            fact
+        })
+        .collect()
 }
 
 fn universe() -> BTreeSet<String> {
@@ -2525,6 +2590,84 @@ fn c3_stop_width_30_closes_at_scenario() {
         (ENTRY - stop) * 100 > 8 * ENTRY && (ENTRY - stop) * 100 <= 30 * ENTRY,
         "H {stop}: wider than 8 %, inside 30 %"
     );
+}
+
+/// Lead 46 L2 end to end (TRADING-PIPELINE §7-3, decision d): S03S 1.2.0's C2 T4 on `INSTRUMENT`
+/// (E 9,900, X 9,500) is attached on the fixture day; the next session's D1 bar — the first that
+/// began after it was ready — closes at 9,400, under X × (1 − 50 bp) = 9,452.5, before any entry.
+/// The third morning the level engine states a support band 9,000–9,200 under it: the discovery
+/// planner revises the scenario before the scan judges the break — revision 2, a support scenario
+/// (`SCENARIO_NEXT_SUPPORT`, PB-PULL on T4, depth 1) with E = 9,200 and X = ⌊9,000 × 0.995⌋₁₀ =
+/// 8,950 — and the candidate stays open (no THESIS_INVALIDATED).
+#[test]
+fn an_x_broken_before_entry_revises_to_the_next_support() {
+    let pick = Pick {
+        version: "1.2.0",
+        ..Pick::s03s(INSTRUMENT, "C2_EMA21_PULLBACK", Timing::LimitAtLine)
+    };
+    let fixture = Fixture::of(
+        (
+            "S03S_SWING_PULLBACK_BUY/1.2.0",
+            "S03S_SWING_PULLBACK_BUY@1.2.0",
+        ),
+        &[pick],
+    )
+    .planned()
+    .taping(confluence(
+        INSTRUMENT,
+        third_day(8, 50, 0),
+        &[(1, 9_000, 9_200, 2_000)],
+    ));
+    let lake = lake_with_daily(|rows| {
+        for row in rows.iter_mut() {
+            if row.instrument_id == INSTRUMENT && row.ts_ns == kst(date("2026-09-23"), 9, 0, 0) {
+                row.close = 9_400;
+                row.low = 9_350;
+                row.turnover = Some(9_400 * DAILY_VOLUME);
+            }
+        }
+    });
+    let mut rig = Rig::new(&lake.0, fixture);
+    rig.boot(day(8, 55, 0));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let scenario = |rig: &Rig| {
+        rig.runner()
+            .scan()
+            .candidates()
+            .get(&pick.candidate())
+            .and_then(|record| record.scenario())
+            .cloned()
+            .unwrap_or_else(|| panic!("C2's scenario\n{}", explain(rig)))
+    };
+    let attached = scenario(&rig);
+    assert_eq!(attached.revision(), 1);
+    assert!(attached.coordinates().support().is_none());
+
+    let mut closed = Vec::new();
+    for at in [third_day(9, 0, 1), third_day(9, 0, 2), third_day(9, 1, 0)] {
+        closed.extend(rig.tick(at).candidates_closed);
+    }
+    assert!(
+        closed
+            .iter()
+            .all(|close| close.candidate_id != pick.candidate()),
+        "revised, not invalidated: {closed:?}\n{}",
+        explain(&rig)
+    );
+    let revised = scenario(&rig);
+    assert_eq!(revised.revision(), 2, "{}", explain(&rig));
+    let coordinates = revised.coordinates();
+    assert_eq!(coordinates.entry(), price(9_200));
+    assert_eq!(coordinates.structure_floor(), Some(price(8_950)));
+    assert!(coordinates.stop().is_some_and(|stop| stop.raw() < 8_950));
+    let support = coordinates.support().expect("a support scenario");
+    assert_eq!(
+        (support.cause.as_str(), support.playbook.as_str(), support.timing.as_str()),
+        ("SCENARIO_NEXT_SUPPORT", "PB_PULL", "T4_LIMIT_AT_LINE")
+    );
+    assert_eq!((support.from_entry, support.depth), (price(ENTRY), 1));
 }
 
 // ── replays ─────────────────────────────────────────────────────────────────
