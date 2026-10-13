@@ -37,7 +37,8 @@ use stock_strategy::ir::{CompileContext, NormalizedStrategyIr, RawInvalidation};
 use stock_strategy::lifecycle::{
     CandidateRecordWire, CandidateRegistry, CandidateTerminalWire, DecisionMark, DiscoverySignal,
     EntryAction, EntryMove, EntryStep, FIRST_EPOCH, FIRST_SCENARIO_REVISION, LifecycleError,
-    OrderMark, ScenarioFacts, ScenarioRefusal, WaitReason, on_candidate_ready, step_entry,
+    OrderMark, ScenarioFacts, ScenarioRefusal, WaitReason, on_candidate_ready,
+    on_candidate_revised, step_entry,
 };
 use stock_strategy::registry::capability::{self, CapabilityRegistry};
 
@@ -2554,4 +2555,73 @@ fn a_trigger_and_an_order_clear_the_why_not_marker() {
         .mark_ordered(&id, T0 + 6, "INT-1")
         .expect("ordered");
     assert_eq!(registry.get(&id).expect("record").last_why_not(), None);
+}
+
+/// TRADING-PIPELINE §7-3 (lead 46 2026-10-13): a `WATCH` candidate's scenario is revised to its
+/// next revision — the same scenario, the candidate still `SCENARIO_READY` at `WATCH` — and the
+/// revision survives a snapshot. A candidate that is not ready has nothing to revise; another
+/// scenario's envelope, or the same revision twice, is refused.
+#[test]
+fn a_watch_scenario_is_revised_to_its_next_revision() {
+    let (mut registry, id) = ready();
+    let revised = ScenarioFacts {
+        entry_price: fixed(10_200),
+        stop_price: Some(fixed(9_900)),
+        ..s04_facts()
+    };
+    let next = on_candidate_revised(registry.get(&id).expect("record"), &revised, &S04)
+        .expect("a revision");
+    assert_eq!(next.revision(), FIRST_SCENARIO_REVISION + 1);
+
+    let (unready, unready_id) = observing();
+    assert_eq!(
+        on_candidate_revised(unready.get(&unready_id).expect("record"), &revised, &S04)
+            .expect_err("nothing to revise")
+            .code(),
+        "NOT_REVISABLE"
+    );
+
+    let foreign = ScenarioFacts {
+        scenario_id: "SCN-OTHER".to_string(),
+        ..revised.clone()
+    };
+    let foreign =
+        on_candidate_revised(registry.get(&id).expect("record"), &foreign, &S04).expect("built");
+    assert_eq!(
+        registry
+            .revise_scenario(&id, foreign, T0 + 1)
+            .expect_err("another scenario")
+            .code(),
+        "SCENARIO_MISMATCH"
+    );
+
+    let moved = registry
+        .revise_scenario(&id, next.clone(), T0 + 1)
+        .expect("revised");
+    assert_eq!(
+        (moved.from, moved.to),
+        (
+            Some(CandidateState::ScenarioReady),
+            CandidateState::ScenarioReady
+        )
+    );
+    let record = registry.get(&id).expect("record");
+    assert_eq!(record.scenario().map(ScenarioEnvelope::revision), Some(2));
+    assert_eq!(
+        record
+            .scenario()
+            .map(|scenario| scenario.coordinates().entry()),
+        Some(fixed(10_200))
+    );
+    assert_eq!(record.entry(), Some(EntryState::Watch));
+    assert_eq!(
+        registry
+            .revise_scenario(&id, next, T0 + 2)
+            .expect_err("not the current one + 1")
+            .code(),
+        "SCENARIO_MISMATCH"
+    );
+
+    let restored = CandidateRegistry::restore(registry.records()).expect("restore");
+    assert_eq!(restored, registry);
 }

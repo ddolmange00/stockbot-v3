@@ -1432,6 +1432,27 @@ struct Prepared<'a> {
     /// intraday momentum package's draft — which has no pair; `None` for any
     /// other package. Its score card sizes and gates the entry.
     playbook: Option<Playbook>,
+    /// The entry archetype the package's discovery rule declares, when it is not a setup
+    /// rule (the intraday momentum rule: `BREAKOUT`, 300 bp) — the cap its trigger fires
+    /// under ([`Prepared::limit_rule`]).
+    rule_archetype: Option<EntryArchetype>,
+}
+
+impl Prepared<'_> {
+    /// How the draft's limit is set from `E` (module doc, "Setup entries"): a setup pair's
+    /// by its rule; a draft of a rule that declares its entry archetype (PB-MOM) by that
+    /// archetype — its trigger fires up to `E × (1 + cap)` (`scan.rs` `chase_bp`), so the
+    /// order takes the same cap; the Family's would rest under the market and never fill
+    /// (lead 46 C2 review 1: S11 fires to `E × 1.03`, and the deployed set has no Family
+    /// producer, so every S11 order was held to `E × 1.01`); every other draft, its
+    /// Family's chase archetype.
+    fn limit_rule(&self, family: Option<Family>) -> LimitRule {
+        match (&self.setup, self.rule_archetype) {
+            (Some(setup), _) => setup.limit_rule(),
+            (None, Some(archetype)) => LimitRule::Setup(archetype),
+            (None, None) => LimitRule::Family(chase_archetype(family)),
+        }
+    }
 }
 
 /// A setup package's draft: its pair, how its order is priced and its place
@@ -1483,7 +1504,8 @@ impl SetupDraft {
 enum LimitRule {
     /// The Family's chase archetype (every package that is not a setup one).
     Family(ChaseArchetype),
-    /// A setup rule's archetype cap (`DiscoveryRule::entry_archetype`).
+    /// A discovery rule's archetype cap (`DiscoveryRule::entry_archetype`): a setup
+    /// rule's, or the intraday momentum rule's ([`Prepared::limit_rule`]).
     Setup(EntryArchetype),
     /// `E` itself (T4, or a rule without an archetype): no chase.
     AtLine,
@@ -2250,6 +2272,15 @@ fn prepare<'a>(
         usable,
         setup,
         playbook,
+        rule_archetype: compiled
+            .frozen
+            .ir
+            .discovery
+            .policy_ref
+            .as_ref()
+            .and_then(DiscoveryRule::of)
+            .filter(|rule| rule.kind() != DiscoveryKind::Setups)
+            .and_then(DiscoveryRule::entry_archetype),
     })
 }
 
@@ -2909,12 +2940,9 @@ fn size_tiered(
     };
     let facts = usable.facts;
     let coordinates = entry.draft.scenario.coordinates();
-    // A setup pair's limit is its rule's (module doc, "Setup entries"); every
-    // other draft's, its Family's chase archetype.
-    let rule = entry.setup.as_ref().map_or_else(
-        || LimitRule::Family(chase_archetype(facts.family)),
-        SetupDraft::limit_rule,
-    );
+    // A setup pair's limit is its rule's (module doc, "Setup entries"); a rule's that
+    // declares its archetype (PB-MOM); every other draft's, its Family's chase archetype.
+    let rule = entry.limit_rule(facts.family);
     let limit = match chase_limit(
         coordinates.entry(),
         rule.cap_bp(),
@@ -4501,19 +4529,12 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             anchor: i128::from(entry.draft.scenario.coordinates().entry().raw()),
             approach: ApproachSide::Below,
             band_bp: entry
-                .setup
-                .as_ref()
-                .map_or_else(
-                    || {
-                        LimitRule::Family(chase_archetype(
-                            entry
-                                .usable
-                                .as_ref()
-                                .ok()
-                                .and_then(|usable| usable.facts.family),
-                        ))
-                    },
-                    SetupDraft::limit_rule,
+                .limit_rule(
+                    entry
+                        .usable
+                        .as_ref()
+                        .ok()
+                        .and_then(|usable| usable.facts.family),
                 )
                 .cap_bp(),
         });
@@ -4853,6 +4874,15 @@ fn prepare_starter<'a>(
         usable,
         setup,
         playbook,
+        rule_archetype: compiled
+            .frozen
+            .ir
+            .discovery
+            .policy_ref
+            .as_ref()
+            .and_then(DiscoveryRule::of)
+            .filter(|rule| rule.kind() != DiscoveryKind::Setups)
+            .and_then(DiscoveryRule::entry_archetype),
     })
 }
 
@@ -5105,10 +5135,7 @@ fn size_starter_tiered(
         .map(|leg| i128::from(leg.qty) * i128::from(leg.price.raw()))
         .sum();
     // The main rung chases as the draft would (module doc, "Setup entries").
-    let rule = entry.setup.as_ref().map_or_else(
-        || LimitRule::Family(chase_archetype(facts.family)),
-        SetupDraft::limit_rule,
-    );
+    let rule = entry.limit_rule(facts.family);
     if let Ok(main_limit) = chase_limit(trigger, rule.cap_bp(), market, facts.upper_limit()) {
         let main_raw = i128::from(main_limit.raw());
         let width_ok = (main_raw - stop_raw) * BP <= i128::from(MAX_STOP_WIDTH_BP) * main_raw;
@@ -5295,10 +5322,7 @@ fn size_starter_x(
             ),
         );
     }
-    let rule = entry.setup.as_ref().map_or_else(
-        || LimitRule::Family(chase_archetype(facts.family)),
-        SetupDraft::limit_rule,
-    );
+    let rule = entry.limit_rule(facts.family);
     let main_limit = chase_limit(trigger, rule.cap_bp(), market, facts.upper_limit())
         .ok()
         .filter(|main| main.scale() == limit.scale() && main.raw() > limit.raw());

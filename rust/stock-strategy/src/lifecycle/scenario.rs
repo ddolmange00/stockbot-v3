@@ -7,7 +7,7 @@
 //! | envelope field | source |
 //! |---|---|
 //! | `scenario_id` | [`ScenarioFacts::scenario_id`], non-blank |
-//! | `revision` | [`FIRST_SCENARIO_REVISION`]; later revisions (strengthen, weaken) are not produced here |
+//! | `revision` | [`FIRST_SCENARIO_REVISION`] ([`on_candidate_ready`]); the current one + 1 for a revision of a `SCENARIO_READY` candidate ([`on_candidate_revised`], TRADING-PIPELINE §7-3: a revision is appended, the earlier one stays on the tape) |
 //! | `candidate_id` | the candidate |
 //! | `horizon` | `ir.scenario.horizon`, which must be the candidate's |
 //! | `market_sentence` | empty: no market-sentence producer exists yet |
@@ -91,6 +91,12 @@ pub enum ScenarioRefusal {
     /// A scenario is built for an `OBSERVING` candidate only.
     #[error("a scenario is built for an OBSERVING candidate, not a {state} one")]
     NotObserving { state: CandidateState },
+    /// A revision is built for a `SCENARIO_READY` candidate with a scenario only.
+    #[error("a scenario revision is built for a SCENARIO_READY candidate, not a {state} one")]
+    NotRevisable { state: CandidateState },
+    /// No further scenario revision fits `u32`.
+    #[error("the scenario's revisions are exhausted")]
+    ScenarioRevisionExhausted,
     /// The IR is not the package the candidate was discovered by.
     #[error("candidate package {candidate} is not {package}")]
     PackageMismatch { candidate: String, package: String },
@@ -128,6 +134,8 @@ impl ScenarioRefusal {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::NotObserving { .. } => "NOT_OBSERVING",
+            Self::NotRevisable { .. } => "NOT_REVISABLE",
+            Self::ScenarioRevisionExhausted => "SCENARIO_REVISION_EXHAUSTED",
             Self::PackageMismatch { .. } => "PACKAGE_MISMATCH",
             Self::HorizonMismatch { .. } => "HORIZON_MISMATCH",
             Self::BlankScenarioId => "BLANK_SCENARIO_ID",
@@ -156,6 +164,41 @@ pub fn on_candidate_ready(
             state: candidate.state(),
         });
     }
+    envelope(candidate, facts, ir, FIRST_SCENARIO_REVISION)
+}
+
+/// Builds the next revision of `candidate`'s scenario (TRADING-PIPELINE §7-3, lead 46
+/// 2026-10-13): the candidate's current revision + 1, every field by the same rules as
+/// [`on_candidate_ready`] (module doc table) — the scenario id stays the factory's, so the
+/// registry checks it is the same scenario ([`super::CandidateRegistry::revise_scenario`]).
+///
+/// Refused: a candidate that is not `SCENARIO_READY` with a scenario (`NOT_REVISABLE`), a
+/// revision past `u32::MAX`, then every refusal of [`on_candidate_ready`] after its state.
+pub fn on_candidate_revised(
+    candidate: &CandidateRecord,
+    facts: &ScenarioFacts,
+    ir: &NormalizedStrategyIr,
+) -> Result<ScenarioEnvelope, ScenarioRefusal> {
+    let current = candidate
+        .scenario()
+        .filter(|_| candidate.state() == CandidateState::ScenarioReady)
+        .ok_or(ScenarioRefusal::NotRevisable {
+            state: candidate.state(),
+        })?;
+    let revision = current
+        .revision()
+        .checked_add(1)
+        .ok_or(ScenarioRefusal::ScenarioRevisionExhausted)?;
+    envelope(candidate, facts, ir, revision)
+}
+
+/// The envelope of `candidate` at `revision` (module doc table); the state was checked.
+fn envelope(
+    candidate: &CandidateRecord,
+    facts: &ScenarioFacts,
+    ir: &NormalizedStrategyIr,
+    revision: u32,
+) -> Result<ScenarioEnvelope, ScenarioRefusal> {
     let id = candidate.id();
     if id.strategy_id() != ir.identity.strategy_id || id.strategy_version() != ir.identity.version {
         return Err(ScenarioRefusal::PackageMismatch {
@@ -235,7 +278,7 @@ pub fn on_candidate_ready(
         .collect();
     Ok(ScenarioEnvelope::new(
         facts.scenario_id.clone(),
-        FIRST_SCENARIO_REVISION,
+        revision,
         id.clone(),
         scenario.horizon,
         String::new(),

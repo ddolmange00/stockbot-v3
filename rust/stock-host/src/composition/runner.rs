@@ -890,6 +890,11 @@ pub struct Injected {
     /// What the V2 factory decided for a scenario of `scenario_facts`
     /// (`discovery.rs` `ScenarioNote`): reported when its scenario attaches.
     pub scenario_notes: Vec<super::discovery::ScenarioNote>,
+    /// Coordinates of the next revision of a `SCENARIO_READY` candidate's scenario
+    /// (TRADING-PIPELINE §7-3, `ScanRuntime::on_scenario_revision`), applied after the
+    /// tick's attaches, with the instant they apply at; their notes are in
+    /// `scenario_notes`.
+    pub scenario_revisions: Vec<(CandidateId, ScenarioFacts, Pit4)>,
     /// The latest Family of an instrument.
     pub families: Vec<FamilyFact>,
     /// Candidates to close at the tick's instant, for a reason their producer
@@ -906,6 +911,7 @@ impl Injected {
         self.signals.extend(other.signals);
         self.scenario_facts.extend(other.scenario_facts);
         self.scenario_notes.extend(other.scenario_notes);
+        self.scenario_revisions.extend(other.scenario_revisions);
         self.discovery_faults.extend(other.discovery_faults);
         self.families.extend(other.families);
         self.closes.extend(other.closes);
@@ -1751,6 +1757,10 @@ struct InjectedWire {
     scenarios: Vec<ScenarioWire>,
     families: Vec<FamilyFact>,
     closes: Vec<CloseWire>,
+    /// Scenario revisions (TRADING-PIPELINE §7-3); absent from a journal line written
+    /// before them, or with none — an older binary refuses a line that carries them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    revisions: Vec<ScenarioWire>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1793,6 +1803,19 @@ struct ScenarioWire {
 }
 
 impl ScenarioWire {
+    fn of((candidate, facts, at): &(CandidateId, ScenarioFacts, Pit4)) -> ScenarioWire {
+        ScenarioWire {
+            candidate_id: candidate.clone(),
+            scenario_id: facts.scenario_id.clone(),
+            entry_price: facts.entry_price,
+            stop_price: facts.stop_price,
+            target_price: facts.target_price,
+            expiry_at_ns: facts.expiry_at_ns,
+            structure_floor: facts.structure_floor,
+            at: *at,
+        }
+    }
+
     fn into_kernel(self) -> (CandidateId, ScenarioFacts, Pit4) {
         (
             self.candidate_id,
@@ -1836,16 +1859,12 @@ impl InjectedWire {
             scenarios: injected
                 .scenario_facts
                 .iter()
-                .map(|(candidate, facts, at)| ScenarioWire {
-                    candidate_id: candidate.clone(),
-                    scenario_id: facts.scenario_id.clone(),
-                    entry_price: facts.entry_price,
-                    stop_price: facts.stop_price,
-                    target_price: facts.target_price,
-                    expiry_at_ns: facts.expiry_at_ns,
-                    structure_floor: facts.structure_floor,
-                    at: *at,
-                })
+                .map(ScenarioWire::of)
+                .collect(),
+            revisions: injected
+                .scenario_revisions
+                .iter()
+                .map(ScenarioWire::of)
                 .collect(),
             families: injected.families.clone(),
             closes: injected
@@ -1865,6 +1884,7 @@ impl InjectedWire {
             && self.scenarios.is_empty()
             && self.families.is_empty()
             && self.closes.is_empty()
+            && self.revisions.is_empty()
     }
 
     fn into_kernel(self) -> Result<Injected> {
@@ -1876,6 +1896,11 @@ impl InjectedWire {
         }
         injected.scenario_facts = self
             .scenarios
+            .into_iter()
+            .map(ScenarioWire::into_kernel)
+            .collect();
+        injected.scenario_revisions = self
+            .revisions
             .into_iter()
             .map(ScenarioWire::into_kernel)
             .collect();
@@ -8096,6 +8121,25 @@ impl Runner {
                 }
                 Ok(_) => {}
                 Err(error) => report.refuse("scan.on_scenario_facts", error.code(), &error),
+            }
+        }
+        // TRADING-PIPELINE §7-3: a revision applies after the tick's attaches, its
+        // factory note said once — as an attach's.
+        for (candidate, facts, revise_at) in injected.scenario_revisions {
+            match self.scan.on_scenario_revision(&candidate, facts, revise_at) {
+                Ok(super::scan::ScenarioAttach::Attached(_)) => {
+                    report.scenario_notes.extend(
+                        injected
+                            .scenario_notes
+                            .iter()
+                            .filter(|note| {
+                                note.candidate == candidate && note.detail.contains(" revision=")
+                            })
+                            .cloned(),
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => report.refuse("scan.on_scenario_revision", error.code(), &error),
             }
         }
         for (candidate, why, code) in injected.closes {

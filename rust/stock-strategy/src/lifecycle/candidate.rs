@@ -978,6 +978,78 @@ impl CandidateRegistry {
         })
     }
 
+    /// Replaces the candidate's scenario with its next revision (TRADING-PIPELINE §7-3:
+    /// appended, never an overwrite of the decision — the tape keeps the earlier one, and a
+    /// draft or a lot pins the revision it was made on). The candidate stays
+    /// `SCENARIO_READY`, its entry state and `ready_at_ns` unchanged.
+    ///
+    /// Refused: an entry in flight or done — only a `WATCH` or `ARMED` candidate is revised
+    /// (`SCENARIO_REVISION_REFUSED`: a trigger, an order or an open lot was made on the
+    /// current revision); another candidate's, scenario's or horizon's envelope, or a
+    /// revision that is not the current one + 1 (`SCENARIO_MISMATCH`); an instant before
+    /// the record's floor (`INSTANT_REGRESSION`); an instant at or after the new expiry
+    /// (`ALREADY_EXPIRED`).
+    pub fn revise_scenario(
+        &mut self,
+        id: &CandidateId,
+        scenario: ScenarioEnvelope,
+        at_ns: i64,
+    ) -> Result<CandidateTransition, LifecycleError> {
+        let record = open_record(&mut self.records, id)?;
+        let refused = |reason: &'static str| LifecycleError::ScenarioRevisionRefused {
+            candidate_id: id.as_str().to_string(),
+            reason,
+        };
+        if record.state != CandidateState::ScenarioReady {
+            return Err(refused("the candidate is not SCENARIO_READY"));
+        }
+        if !matches!(record.entry, Some(EntryState::Watch | EntryState::Armed)) {
+            return Err(refused(
+                "the entry is in flight or done: only WATCH or ARMED is revised",
+            ));
+        }
+        let mismatch = |reason: &'static str| LifecycleError::ScenarioMismatch {
+            candidate_id: id.as_str().to_string(),
+            reason,
+        };
+        let Some(current) = record.scenario.as_ref() else {
+            return Err(refused("the candidate holds no scenario"));
+        };
+        if scenario.candidate_id() != id {
+            return Err(mismatch("the revision names another candidate"));
+        }
+        if scenario.horizon() != id.horizon() {
+            return Err(mismatch(
+                "the revision horizon differs from the candidate's",
+            ));
+        }
+        if scenario.scenario_id() != current.scenario_id() {
+            return Err(mismatch("the revision is another scenario's"));
+        }
+        if Some(scenario.revision()) != current.revision().checked_add(1) {
+            return Err(mismatch("the revision is not the current one + 1"));
+        }
+        record.check_instant(at_ns, record.floor_ns())?;
+        let expiry_at_ns = scenario.coordinates().expiry_at_ns();
+        if at_ns >= expiry_at_ns {
+            return Err(LifecycleError::AlreadyExpired {
+                candidate_id: id.as_str().to_string(),
+                expiry_at_ns,
+                at_ns,
+            });
+        }
+        let revision = record.next_revision()?;
+        record.scenario = Some(scenario);
+        record.revision = revision;
+        Ok(CandidateTransition {
+            candidate_id: id.clone(),
+            from: Some(CandidateState::ScenarioReady),
+            to: CandidateState::ScenarioReady,
+            at_ns,
+            revision,
+        })
+    }
+
     /// Records one [`EntryStep`] and its instant.
     ///
     /// The step must start at the record's entry state; a move goes through

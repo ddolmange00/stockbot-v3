@@ -15,7 +15,7 @@
 //! | [`Rule::PullLimit`] (PB-PULL on T4, the ladder's leg 1) | latest price close `≤ E + 1 ATR` and `> X × (1 − b)` | = arm (the resting limit at `E` is the touch) | — |
 //! | [`Rule::PullReclaim`] (PB-PULL on T3, T5, T6) | latest price close `≤ E + 1 ATR` | a confirmation bar since ready touched `E` (low `≤ E`), then [`crate::confirm::reclaim`] over the bars from the touch with band floor `X` | `reclaim_invalidated` |
 //! | [`Rule::Brk`] (PB-BRK) | latest price close `≥ E − 0.5 ATR` | the latest price close `> E` | `close_location_ppm` of that bar (`(close − low) / (high − low)`) |
-//! | [`Rule::BrkPb`] (PB-BRK-PB) | a completed D1 close `> E` since ready (the confirmed breakout) and the latest price close `≤ E + 0.5 ATR` | a confirmation bar after the breakout session touched `E + 0.5 ATR`, then `reclaim` from the touch with band floor `X` | `reclaim_invalidated` |
+//! | [`Rule::BrkPb`] (PB-BRK-PB) | a completed D1 close `> E` since the pair's detection (the confirmed breakout; [`Lines::detected_at_ns`]) and the latest price close `≤ E + 0.5 ATR` | a confirmation bar after the breakout session touched `E + 0.5 ATR`, then `reclaim` from the touch with band floor `X` | `reclaim_invalidated` |
 //! | [`Rule::Ret`] (PB-RET) | latest price close `≤ E + 1 ATR` | [`crate::confirm::retest_hold`] over the confirmation bars since ready, pivot `E`, touch [`RETEST_TOUCH_BP`] | — |
 //! | [`Rule::Rev`] (PB-REV) | latest price close `≤ E + 1 ATR` | as `PullReclaim` | `volume_climax` = 1 when the touch bar's volume is the session's largest so far |
 //! | [`Rule::Evt`] (PB-EVT) | `setup_entry::arm_fire` of its timing | the same | — |
@@ -41,7 +41,7 @@ use crate::screen::setups::Timing;
 use crate::structure::setup_entry::{self, SessionPosition};
 
 /// Rule version of this module (bump on any change of a rule or constant).
-pub const PLAYBOOK_ENTRY_RULE: &str = "playbook-entry.2026-10-13.3";
+pub const PLAYBOOK_ENTRY_RULE: &str = "playbook-entry.2026-10-13.4";
 
 /// `PB-RET`: how far over the level a confirmation bar may trade and still be its retest [U].
 pub const RETEST_TOUCH_BP: u32 = 50;
@@ -95,6 +95,11 @@ pub struct Lines {
     pub atr: Price,
     /// When the candidate became ready.
     pub ready_at_ns: i64,
+    /// When the pair was detected (its day's session completion): PB-BRK-PB's breakout
+    /// counts from it, not from `ready_at_ns` — a scenario made after the breakout, or on
+    /// the breakout day before its close, trades the first pullback all the same (lead 46
+    /// C2 review 2; the host's `scan::after_breakout` reads the same instant).
+    pub detected_at_ns: i64,
     /// The package's `invalidation_confirm_buffer_bps`.
     pub buffer_bp: u32,
     /// The planner's chase cap for the pair, bp of `E`.
@@ -221,7 +226,7 @@ pub fn decide(
         }
         Rule::BrkPb => {
             let Some(breakout) = lanes.d1.iter().find(|bar| {
-                bar.ts_ns() >= lines.ready_at_ns
+                bar.ts_ns() >= lines.detected_at_ns
                     && price_raw(bar.close(), lane).is_ok_and(|close| close > e)
             }) else {
                 return Ok(Some(Verdict {
@@ -387,6 +392,7 @@ mod tests {
             hard_stop: p(9_300),
             atr: p(400),
             ready_at_ns: OPEN - MIN,
+            detected_at_ns: OPEN - MIN,
             buffer_bp: 50,
             chase_bp: 300,
         }
@@ -440,5 +446,52 @@ mod tests {
             anchor_bar_ns: OPEN + 2 * MIN,
         };
         assert!(!run(later, &price).fire);
+    }
+
+    /// Lead 46 C2 review 2: PB-BRK-PB counts the breakout from the pair's detection, not from
+    /// the scenario's attach — a scenario attached after the breakout day (ready at the open)
+    /// arms on the pullback into the band (≤ 10,200) and fires on the M5 reclaim; counted from
+    /// ready it would never arm.
+    #[test]
+    fn brk_pb_counts_the_breakout_from_the_detection() {
+        const DAY: i64 = 1_440 * MIN;
+        let d1 = [Bar::new(
+            OPEN - 2 * DAY,
+            p(9_950),
+            p(10_150),
+            p(9_900),
+            p(10_100),
+            1_000,
+        )
+        .expect("the breakout day")];
+        let price = [bar(0, 10_250, 10_260, 10_140, 10_150)];
+        let confirm = [
+            bar(0, 10_250, 10_260, 10_180, 10_190),
+            bar(5, 10_190, 10_300, 10_185, 10_290),
+        ];
+        let lanes = Lanes {
+            price: &price,
+            confirm: &confirm,
+            d1: &d1,
+            session: None,
+        };
+        let after_breakout = Lines {
+            ready_at_ns: OPEN,
+            detected_at_ns: OPEN - 3 * DAY,
+            ..lines()
+        };
+        let verdict = decide(Rule::BrkPb, &after_breakout, &lanes)
+            .expect("decides")
+            .expect("known");
+        assert!(verdict.arm && verdict.fire, "{verdict:?}");
+        assert!(verdict.records.contains(&("brk_pb", 1)));
+        let from_ready = Lines {
+            detected_at_ns: OPEN,
+            ..after_breakout
+        };
+        let verdict = decide(Rule::BrkPb, &from_ready, &lanes)
+            .expect("decides")
+            .expect("known");
+        assert!(!verdict.arm && !verdict.fire);
     }
 }
