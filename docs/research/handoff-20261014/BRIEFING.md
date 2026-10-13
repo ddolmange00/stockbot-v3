@@ -41,7 +41,7 @@
 
 ## 정민님께 남은 것
 - `env/llm.env` 에 `ANTHROPIC_API_KEY` 를 직접 넣는다. 보안 훅 때문에 우리는 쓰지 않는다. 붙여 준 키가 `sk-ant-usr-` 형식이라 API 키가 아닐 수 있다.
-- 해석 확인: ① 저항 거부 = 전량 익절 ② 뉴스 v1 데스크만 ⑥ 돌파 X 폭 12 % ⑦ 연장 세션 버퍼 0.3 ATR.
+- ~~해석 확인 4건~~ → 10-14 01:3x 정민님 위임, 리드 6e 확정(owner-decisions 맨 위).
 - 143 MB `surface_snapshot.json` 삭제 여부.
 
 ## 근거 문서
