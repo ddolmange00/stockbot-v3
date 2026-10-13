@@ -1355,6 +1355,13 @@ pub fn scan_with_geometry(
     sink.0
 }
 
+/// Bars the judge reads at the least: under it every setup is absent `BARS_SHORT` (the detectors'
+/// shared context — ATR(14), the zones, the 30-bar bases — needs them); a setup needing more says
+/// so itself (its own `BARS_SHORT`, the count read and needed). The setups' minimum history
+/// (lead 46 C1-1, 2026-10-13): the runner, the lake scan and the desk judge a lane from this many
+/// bars, not from the 252-bar setups' need.
+pub const JUDGE_MIN_BARS: usize = 60;
+
 /// Every setup absent with one cause (the judge read nothing); explain only.
 fn all_absent(explain: bool, cause: &'static str, detail: String) -> Vec<SetupAbsent> {
     if !explain {
@@ -1379,9 +1386,9 @@ fn judge<K: Sink>(
     explain: bool,
     sink: &mut K,
 ) -> (Vec<SetupMiss>, Vec<SetupAbsent>) {
-    if bars.len() < 60 {
+    if bars.len() < JUDGE_MIN_BARS {
         let detail = if explain {
-            format!("{} bars, the judge needs 60", bars.len())
+            format!("{} bars, the judge needs {JUDGE_MIN_BARS}", bars.len())
         } else {
             String::new()
         };

@@ -409,7 +409,7 @@ mod tests {
                     instrument: "000005".to_string(),
                     turnover20: Some(1e9),
                     official: official(1e9, 20),
-                    reason: "price_break_or_gap_in_window",
+                    reason: "price_break_unadjusted",
                 },
             ],
             ..ScanRun::default()

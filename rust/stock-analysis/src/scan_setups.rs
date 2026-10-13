@@ -29,9 +29,10 @@ use parquet::arrow::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::properties::WriterProperties;
 use stock_data::adjust::Ratio;
-use stock_data::bar::to_f64;
+use stock_data::bar::{Bar, to_f64};
 use stock_data::cost::{KrCostModel, UsCostModel};
-use stock_data::edge::segments::{DEFAULT_GAP_DAYS, Segment};
+use stock_data::edge::events::CensorReason;
+use stock_data::edge::segments::{DEFAULT_GAP_DAYS, Segment, series_segments};
 use stock_data::screen::patterns::daily;
 use stock_data::screen::pyf::{Ohlcv, ohlcv_of};
 use stock_data::screen::setups::{self, SETUP_RULE, SetupHit, Track};
@@ -44,23 +45,159 @@ use crate::bars::BarsLoad;
 use crate::edge::{MarketBasis, instrument_view};
 use crate::error::{Result, invalid};
 
-/// Bars a judged session needs behind it: the 252-bar setups and their averages (the universe's
-/// minimum history).
-pub const LOOKBACK: usize = 260;
+/// Bars a judged session needs behind it, its own included: the setups judge's minimum
+/// (`setups::JUDGE_MIN_BARS`, lead 46 C1-1 2026-10-13). A setup needing more history (the 252-bar
+/// setups, A8's weeks) is absent with its own `BARS_SHORT` and the counts — the lane's other
+/// setups are judged, never withheld for the longest one's need. The §2 gates admit a new listing
+/// from 5 sessions; its setups say `BARS_SHORT_FOR_SETUP:<n>/<LOOKBACK>` until it has these.
+pub const LOOKBACK: usize = setups::JUDGE_MIN_BARS;
 /// Bars the scan reads behind a judged session at most: the weekly setup's 60 weeks (A8) besides
-/// the 252-bar setups. The break check covers exactly this window, so no setup reads across a cut;
-/// a lane with less history gets the setups its bars allow (A8 needs its weeks).
+/// the 252-bar setups. A window never reads across a cut of the view ([`judge_window`]); a lane
+/// with less history gets the setups its bars allow.
 pub const SCAN_WINDOW: usize = 310;
 
-/// Whether the window a verdict on bar `t` reads — the [`SCAN_WINDOW`] bars through `t` — and the
-/// `horizon` bars followed after it (no further than the lane's last bar, `len` bars; `t < len`)
-/// lie inside one segment of the view (`AdjustedSeries::segments`): the continuity gate of the
-/// scan (`price_break_or_gap_in_window`, the run's horizon) and of the desk chart's setups block
-/// (`PRICE_BREAK_OR_GAP_IN_WINDOW`, horizon 0) — one function, so the two cannot drift apart.
-pub fn window_is_continuous(segments: &[Segment], t: usize, horizon: usize, len: usize) -> bool {
-    let from = (t + 1).saturating_sub(SCAN_WINDOW);
-    let end = (t + horizon).min(len - 1);
-    segments.iter().any(|s| s.start <= from && s.end > end)
+/// Why the setups of a session are not judged ([`judge_window`]) — the cause the runner's fact
+/// (`setups_unjudged`), the lake scan's skip and the desk's eligibility state, in one place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupsUnjudged {
+    /// The lane holds `bars` < [`LOOKBACK`] bars through the session and no cut: a new listing or
+    /// a short history.
+    BarsShort {
+        /// Bars through the session.
+        bars: usize,
+    },
+    /// A price break the corporate-actions ledger does not explain (a cut of the view: the
+    /// adjusted series bridges every explained one) leaves `bars` < [`LOOKBACK`] bars after it.
+    PriceBreakUnadjusted {
+        /// Bars from the cut through the session.
+        bars: usize,
+    },
+    /// A calendar gap over `DEFAULT_GAP_DAYS` (a long halt) leaves `bars` < [`LOOKBACK`] bars
+    /// after it.
+    SessionGap {
+        /// Bars from the gap through the session.
+        bars: usize,
+    },
+    /// The horizon the scan follows after the session crosses a cut (the lake's research run only:
+    /// its forward return would read across it).
+    HorizonCut,
+}
+
+impl SetupsUnjudged {
+    /// The cause code: `BARS_SHORT_FOR_SETUP:<n>/<need>`, `PRICE_BREAK_UNADJUSTED:<n>/<need>`,
+    /// `SESSION_GAP_OVER_20D:<n>/<need>` (`n` bars read, `need` = [`LOOKBACK`]) or
+    /// `PRICE_BREAK_IN_HORIZON`.
+    pub fn code(&self) -> String {
+        match self {
+            Self::BarsShort { bars } => format!("{BARS_SHORT_FOR_SETUP}:{bars}/{LOOKBACK}"),
+            Self::PriceBreakUnadjusted { bars } => {
+                format!("{PRICE_BREAK_UNADJUSTED}:{bars}/{LOOKBACK}")
+            }
+            Self::SessionGap { bars } => format!("{SESSION_GAP_OVER_20D}:{bars}/{LOOKBACK}"),
+            Self::HorizonCut => PRICE_BREAK_IN_HORIZON.to_string(),
+        }
+    }
+
+    /// The code without its counts (the desk's eligibility code, the glossary's key).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::BarsShort { .. } => BARS_SHORT_FOR_SETUP,
+            Self::PriceBreakUnadjusted { .. } => PRICE_BREAK_UNADJUSTED,
+            Self::SessionGap { .. } => SESSION_GAP_OVER_20D,
+            Self::HorizonCut => PRICE_BREAK_IN_HORIZON,
+        }
+    }
+
+    /// The scan's skip key ([`ScanRun::skips`], [`Unjudged::reason`]).
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::BarsShort { .. } => "short_history",
+            Self::PriceBreakUnadjusted { .. } => "price_break_unadjusted",
+            Self::SessionGap { .. } => "session_gap_over_20d",
+            Self::HorizonCut => "price_break_in_horizon",
+        }
+    }
+}
+
+/// [`SetupsUnjudged::BarsShort`]'s code.
+pub const BARS_SHORT_FOR_SETUP: &str = "BARS_SHORT_FOR_SETUP";
+/// [`SetupsUnjudged::PriceBreakUnadjusted`]'s code.
+pub const PRICE_BREAK_UNADJUSTED: &str = "PRICE_BREAK_UNADJUSTED";
+/// [`SetupsUnjudged::SessionGap`]'s code.
+pub const SESSION_GAP_OVER_20D: &str = "SESSION_GAP_OVER_20D";
+/// [`SetupsUnjudged::HorizonCut`]'s code.
+pub const PRICE_BREAK_IN_HORIZON: &str = "PRICE_BREAK_IN_HORIZON";
+
+/// The segments of a lane read as stored — no view of it to read (the runner's lane no ledger row
+/// reaches, the desk chart without a view): every KR close outside the price limit in force
+/// (`kr_price_limit`, the `series_segments` rule — the lake's view of such a lane cuts there) and
+/// every calendar gap over `DEFAULT_GAP_DAYS`; a US close is never a cut (a ratio the ledger names
+/// nothing for is a flag, `adjust::view` "Remaining breaks"), so a US lane — and a lane already on
+/// its view's basis after its last cut — is cut at its gaps only (`kr_price_limit` false). Never
+/// empty for a non-empty lane.
+pub fn lane_segments(bars: &[Bar], kr_price_limit: bool) -> Vec<Segment> {
+    if kr_price_limit {
+        return series_segments(bars, true, DEFAULT_GAP_DAYS);
+    }
+    let gap = DEFAULT_GAP_DAYS.saturating_mul(DAY_NS);
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 1..bars.len() {
+        if bars[i].ts_ns().saturating_sub(bars[i - 1].ts_ns()) > gap {
+            out.push(Segment {
+                start,
+                end: i,
+                tail: CensorReason::CalendarGap,
+            });
+            start = i;
+        }
+    }
+    if !bars.is_empty() {
+        out.push(Segment {
+            start,
+            end: bars.len(),
+            tail: CensorReason::SeriesEnd,
+        });
+    }
+    out
+}
+
+/// Nanoseconds in a calendar day — the unit of the lake's calendar-gap cut.
+const DAY_NS: i64 = 86_400_000_000_000;
+
+/// The first bar of the window the setups of bar `t` are judged on — the [`SCAN_WINDOW`] bars
+/// through `t`, after the last cut of the view before it (`segments`, `AdjustedSeries::segments`:
+/// an unexplained price break or a calendar gap; every explained break is bridged by the
+/// adjusted series) — or why `t` is not judged: under [`LOOKBACK`] bars there, or (`horizon` > 0,
+/// the lake's research run) the `horizon` bars followed after `t` crossing a cut (no further than
+/// the lane's last bar, `len` bars; `t < len`). One function for the scan, the runner's fact
+/// (`stock-host` `derive`) and the desk chart's setups block (horizon 0), so they cannot drift
+/// apart (lead 46 C1-1, 2026-10-13: a cut inside the window no longer withholds a lane whose bars
+/// after it suffice).
+pub fn judge_window(
+    segments: &[Segment],
+    t: usize,
+    horizon: usize,
+    len: usize,
+) -> Result<usize, SetupsUnjudged> {
+    let Some(at) = segments.iter().position(|s| s.start <= t && t < s.end) else {
+        return Err(SetupsUnjudged::BarsShort { bars: 0 });
+    };
+    let segment = segments[at];
+    let bars = t + 1 - segment.start;
+    if bars < LOOKBACK {
+        return Err(
+            match at.checked_sub(1).map(|before| segments[before].tail) {
+                None => SetupsUnjudged::BarsShort { bars },
+                Some(CensorReason::CalendarGap) => SetupsUnjudged::SessionGap { bars },
+                Some(_) => SetupsUnjudged::PriceBreakUnadjusted { bars },
+            },
+        );
+    }
+    if segment.end <= (t + horizon).min(len - 1) {
+        return Err(SetupsUnjudged::HorizonCut);
+    }
+    Ok((t + 1).saturating_sub(SCAN_WINDOW).max(segment.start))
 }
 
 /// The 20-session turnover at bar `t` of a view's bars — the mean close × volume of
@@ -634,17 +771,16 @@ fn one(
                 });
             }
         };
-        if t + 1 < LOOKBACK {
-            unjudgeable("short_history");
-            continue;
-        }
-        let from = (t + 1).saturating_sub(SCAN_WINDOW);
+        // The bars after the last cut, at least `LOOKBACK` of them, and the horizon inside their
+        // segment (`judge_window`).
+        let from = match judge_window(&segments, t, params.horizon, kernel.len()) {
+            Ok(from) => from,
+            Err(why) => {
+                unjudgeable(why.reason());
+                continue;
+            }
+        };
         let end = (t + params.horizon).min(kernel.len() - 1);
-        // One continuous segment over what the scan reads and the horizon.
-        if !window_is_continuous(&segments, t, params.horizon, kernel.len()) {
-            unjudgeable("price_break_or_gap_in_window");
-            continue;
-        }
         if volume_unknown_at[from..=end].iter().any(|&unknown| unknown) {
             unjudgeable("regular_volume_unknown");
             continue;
@@ -1196,38 +1332,44 @@ mod tests {
     use super::*;
     use stock_data::screen::setups::{Archetype, Bucket, Outcome, Timing};
 
-    /// The continuity gate of the scan and of the desk chart (`window_is_continuous`): the window
-    /// ending at bar `t` and the horizon after it inside one segment of the view.
+    /// The setups' window (`judge_window`, lead 46 C1-1): the bars after the last cut through `t`,
+    /// at most `SCAN_WINDOW`, judged from `LOOKBACK` of them; a cut that leaves fewer names its
+    /// kind and the counts; the horizon inside the segment.
     #[test]
-    fn a_window_is_judged_only_inside_one_segment_of_the_view() {
-        use stock_data::edge::events::CensorReason;
-        let seg = |start, end| Segment {
-            start,
-            end,
-            tail: CensorReason::SeriesEnd,
-        };
-        // One segment over the lane: the window ending at bar 400 is inside it.
-        assert!(window_is_continuous(&[seg(0, 500)], 400, 0, 500));
-        // A cut at 200: the window [91 ..= 400] crosses it — the lake does not judge it.
-        assert!(!window_is_continuous(
-            &[seg(0, 200), seg(200, 500)],
-            400,
-            0,
-            500
-        ));
-        // A cut at 100: the window [191 ..= 500] lies inside the second segment.
-        assert!(window_is_continuous(
-            &[seg(0, 100), seg(100, 600)],
-            500,
-            0,
-            600
-        ));
-        // The horizon: 20 sessions after bar 400 stay before the cut at 500, 120 cross it.
-        let cut = [seg(0, 500), seg(500, 600)];
-        assert!(window_is_continuous(&cut, 400, 20, 600));
-        assert!(!window_is_continuous(&cut, 400, 120, 600));
-        // It stops at the lane's last bar: 20 sessions after bar 490 of a 500-bar lane.
-        assert!(window_is_continuous(&[seg(0, 500)], 490, 20, 500));
+    fn a_window_reads_the_bars_after_the_last_cut_from_the_judges_minimum() {
+        let seg = |start, end, tail| Segment { start, end, tail };
+        let end = CensorReason::SeriesEnd;
+        let one = [seg(0, 500, end)];
+        // One segment: the 310 bars through bar 400.
+        assert_eq!(judge_window(&one, 400, 0, 500), Ok(91));
+        // A cut at 200 inside that window: the 201 bars after it are judged, never withheld.
+        let cut = [seg(0, 200, CensorReason::PriceBreak), seg(200, 500, end)];
+        assert_eq!(judge_window(&cut, 400, 0, 500), Ok(200));
+        // 59 bars after the cut: under the judge's 60 — the unexplained break is the cause.
+        let short = judge_window(&cut, 258, 0, 500).unwrap_err();
+        assert_eq!(short, SetupsUnjudged::PriceBreakUnadjusted { bars: 59 });
+        assert_eq!(short.code(), "PRICE_BREAK_UNADJUSTED:59/60");
+        assert_eq!(judge_window(&cut, 259, 0, 500), Ok(200));
+        // A long halt: the gap is the cause.
+        let gap = [seg(0, 200, CensorReason::CalendarGap), seg(200, 500, end)];
+        assert_eq!(
+            judge_window(&gap, 210, 0, 500).unwrap_err().code(),
+            "SESSION_GAP_OVER_20D:11/60"
+        );
+        // A new listing: 12 bars, no cut — the lane is short.
+        let new = judge_window(&[seg(0, 12, end)], 11, 0, 12).unwrap_err();
+        assert_eq!(new.code(), "BARS_SHORT_FOR_SETUP:12/60");
+        assert_eq!(new.kind(), BARS_SHORT_FOR_SETUP);
+        assert_eq!(judge_window(&[seg(0, 60, end)], 59, 0, 60), Ok(0));
+        // The horizon: 20 sessions after bar 400 stay before the cut at 500, 120 cross it; it
+        // stops at the lane's last bar.
+        let later = [seg(0, 500, CensorReason::PriceBreak), seg(500, 600, end)];
+        assert_eq!(judge_window(&later, 400, 20, 600), Ok(91));
+        assert_eq!(
+            judge_window(&later, 400, 120, 600),
+            Err(SetupsUnjudged::HorizonCut)
+        );
+        assert_eq!(judge_window(&one, 490, 20, 500), Ok(181));
     }
 
     #[test]
