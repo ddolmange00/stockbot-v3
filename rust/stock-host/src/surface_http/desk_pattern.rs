@@ -36,7 +36,9 @@
 //! structure stood on the judged bar but a guard dropped (`setups::scan_misses` — a close under
 //! `X`, a low at `H`, a breakout line beyond its chase cap), the one whose close is nearest its
 //! entry line in ATR, with the condition it missed; none stood = `NO_STRUCTURE` (no base, box,
-//! pivot or zone of any pair formed by the judged bar). No verdict is the scan's cause
+//! pivot or zone of any pair formed by the judged bar); and `absent_setups`, every setup whose
+//! structure did not form, with its detector's first failed precondition (`setups::scan_explain`,
+//! one of `ABSENT_CAUSES`, and the numbers read). No verdict is the scan's cause
 //! (`D1_HISTORY_SHORT:n`, `NO_LAKE_D1`, …).
 //!
 //! # Priority
@@ -61,7 +63,7 @@ use super::analysis::chart::setups::LastBarScan;
 use super::scenario::ScenarioPackage;
 
 /// Rule version of this block (bump on any change of a step).
-pub const DESK_PATTERN_RULE: &str = "desk-pattern.2026-10-13.3";
+pub const DESK_PATTERN_RULE: &str = "desk-pattern.2026-10-13.4";
 /// The block's source: the instrument's own pattern, not a runner candidate.
 pub const DESK_PATTERN: &str = "DESK_PATTERN";
 
@@ -300,11 +302,24 @@ pub(crate) fn desk_patterns(
                 SETUP_TIMINGS.len()
             )
         )]);
-        block["nearest_setup"] = nearest_setup(&stock_data::screen::setups::scan_misses(
+        let (misses, absent) = stock_data::screen::setups::scan_explain(
             &scan.bars,
             &scan.days,
             stock_analysis::scan_setups::setup_money_floor(market.code()),
-        ));
+        );
+        block["nearest_setup"] = nearest_setup(&misses);
+        // Why each setup that did not stand has no structure (SB-69 part 2): its first failed
+        // precondition, a fixed code the desk words, with the numbers read.
+        block["absent_setups"] = json!(
+            absent
+                .iter()
+                .map(|absent| json!({
+                    "setup": absent.setup,
+                    "cause": absent.cause,
+                    "detail": absent.detail,
+                }))
+                .collect::<Vec<_>>()
+        );
         return block;
     }
     let mut scenarios = Vec::new();
@@ -581,6 +596,14 @@ mod tests {
         );
         assert_eq!(block["status"], "NONE");
         assert_eq!(block["causes"][0]["code"], "NO_SETUP_MATCH");
+        // Every setup that did not form says why (SB-69 part 2).
+        let absent = block["absent_setups"].as_array().expect("absent setups");
+        assert!(!absent.is_empty(), "{block}");
+        assert!(absent.iter().all(|row| {
+            row["cause"]
+                .as_str()
+                .is_some_and(|code| stock_data::screen::setups::ABSENT_CAUSES.contains(&code))
+        }));
         assert_eq!(
             block["causes"][0]["number"],
             i64::try_from(SETUP_TIMINGS.len()).unwrap()
