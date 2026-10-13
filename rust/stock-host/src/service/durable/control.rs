@@ -50,7 +50,11 @@ pub(crate) fn engaged_scopes(
         "SELECT scope_kind, scope_id FROM kill_scopes WHERE account_id=?1 AND engaged=1",
     )?;
     stmt.query_map([account_id], |r| {
-        Ok(format!("{}:{}", r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        Ok(format!(
+            "{}:{}",
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?
+        ))
     })?
     .collect()
 }
