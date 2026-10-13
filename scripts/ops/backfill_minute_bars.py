@@ -847,6 +847,7 @@ def main(
         "unsupported": unsupported,
         "unsupported_sources": {s: named_by.get(s, []) for s in unsupported},
         "token_issued": kis.issued_token,
+        "rate_limit_retries": kis.rate_limit_retries,
     }
     log(f"[backfill_minute] done exit={worst} {json.dumps(summary, ensure_ascii=False)}")
     return int(worst)

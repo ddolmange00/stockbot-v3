@@ -34,7 +34,12 @@ from stockbot_io.normalize.bars import NormalizeError, session_open_ns
 from stockbot_io.normalize.features import feature_row
 from stockbot_io.normalize.sessions import is_trading_session
 from stockbot_io.providers.base import ProviderError, RawRequest
-from stockbot_io.providers.kis import KisQuoteClient, QuoteCredentials, token_cache_path
+from stockbot_io.providers.kis import (
+    RATE_LIMIT_RETRIES,
+    KisQuoteClient,
+    QuoteCredentials,
+    token_cache_path,
+)
 from stockbot_io.providers.kr.ecos_rates import EcosRatesProvider
 from stockbot_io.providers.kr.kis_market_context import OPEN_DAY, KisMarketContextProvider
 from stockbot_io.providers.kr.krx_market_context import KrxMarketContextProvider
@@ -360,6 +365,35 @@ def test_retries_and_errors_carry_no_secret(tmp_path) -> None:
         client.get("/uapi/domestic-stock/v1/quotations/inquire-index-price", "FHPUP02100000", {})
     message = str(caught.value)
     assert "OPSQ0001" in message and APP_KEY not in message and APP_SECRET not in message
+
+
+
+def test_rate_limit_backs_off_exponentially_on_its_own_budget(tmp_path) -> None:
+    """EGW00201 = 따로 센 지수 backoff(0.5·1·2·4·8·8 초) — 2026-10-13 분봉 적재가 2회 만에 포기해 012205 를 놓쳤다."""
+    rate = {"rt_cd": "1", "msg_cd": "EGW00201", "msg1": "초당 거래건수를 초과하였습니다."}
+    handler = Kis()
+    sleeps: list[float] = []
+    client = KisQuoteClient(
+        QuoteCredentials.from_env(ENV),
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        token_cache_dir=tmp_path / "state",
+        sleep=sleeps.append,
+        min_interval_s=0.0,
+    )
+    path, tr, params = "/uapi/domestic-stock/v1/quotations/inquire-index-price", "FHPUP02100000", {"FID_INPUT_ISCD": "0001"}
+    handler.fail_next = [rate] * 4  # the old shared budget (2) gave up here
+    assert client.get(path, tr, params)["rt_cd"] == "0"
+    assert sleeps == [0.5, 1.0, 2.0, 4.0] and client.rate_limit_retries == 4
+
+    handler.fail_next = [rate] * (RATE_LIMIT_RETRIES + 1)
+    sleeps.clear()
+    with pytest.raises(ProviderError, match="EGW00201"):
+        client.get(path, tr, params)
+    assert sleeps == [0.5, 1.0, 2.0, 4.0, 8.0, 8.0] and handler.fail_next == []
+
+    # A rate refusal does not spend the token/5xx budget: two of them, then an expired token, then success.
+    handler.fail_next = [rate, rate, {"rt_cd": "1", "msg_cd": "EGW00123", "msg1": "기간이 만료된 token 입니다."}]
+    assert client.get(path, tr, params)["rt_cd"] == "0"
 
 
 # ── KIS 시장 맥락 수집기 ─────────────────────────────────────────────────────────

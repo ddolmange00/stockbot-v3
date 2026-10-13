@@ -13,7 +13,9 @@
   ``<cache_dir>/kis_token.<env>.<fp16>.json`` = ``{fingerprint, access_token, expires_at_iso}``,
   ``fp16`` = ``sha256("<app_key>:<app_secret>")`` 앞 16자, 잠금 = 같은 경로 + ``.lock``(바이트 0 배타).
 
-재시도: 초당 한도(EGW00201)·게이트웨이 5xx 는 짧은 backoff 뒤 다시, 토큰 만료(EGW00121·EGW00123)는
+재시도: 초당 한도(EGW00201·HTTP 429)는 따로 센 지수 backoff(:data:`RATE_LIMIT_RETRIES` 번, 한 번 기다림 상한
+:data:`RATE_LIMIT_BACKOFF_CAP_S`) 뒤 다시 — 2026-10-13 운영 분봉 적재에서 2회 만에 포기해 한 종목(012205)이
+빠졌다(리드 46). 게이트웨이 5xx·전송 실패는 짧은 backoff 뒤 다시, 토큰 만료(EGW00121·EGW00123)는
 강제 재발급 한 번 뒤 다시. 그 밖의 거부는 :class:`KisRejected`(:class:`~stockbot_io.providers.base.ProviderError`)
 (메시지 = TR · HTTP · ``msg_cd`` · 서버 안내문 ``msg1`` 앞 80자(제어 문자 제거) — 본문 나머지는 옮기지 않는다. ``msg1`` 은
 KIS 가 거절 사유로 주는 고정 문구라 키·토큰이 들어 있지 않다; ``OPSQ2001`` 처럼 같은 코드가 여러 원인을 덮을 때 진단에 쓴다).
@@ -73,6 +75,9 @@ DEFAULT_TIMEOUT_S = 15.0
 DEFAULT_MIN_INTERVAL_S = 0.07
 MAX_RETRIES = 2
 BACKOFF_BASE_S = 0.5
+#: 초당 한도 거절의 재시도 횟수 — 다른 재시도와 따로 센다. 기다림 = min(0.5 × 2^n, 상한) 초: 0.5·1·2·4·8·8(합 23.5 초).
+RATE_LIMIT_RETRIES = 6
+RATE_LIMIT_BACKOFF_CAP_S = 8.0
 
 
 @dataclass(frozen=True)
@@ -178,6 +183,8 @@ class KisQuoteClient:
         self.cache_error: str | None = None
         #: 마지막 성공 응답의 헤더 ``tr_cont`` 원문(공백 제거, 없으면 ``""``) — 연속조회가 실제로 무엇을 말했는지의 계보.
         self.last_tr_cont: str | None = None
+        #: 이 클라이언트가 초당 한도 거절(EGW00201·429) 뒤 다시 부른 횟수(실행 요약 사실).
+        self.rate_limit_retries = 0
 
     # ── public ─────────────────────────────────────────────────────────────
     def get(self, path: str, tr_id: str, params: Mapping[str, str]) -> dict[str, Any]:
@@ -196,7 +203,9 @@ class KisQuoteClient:
         force = False
         last = f"{tr_id}: 시도 없음"
         rejected: tuple[str, str] | None = None
-        for attempt in range(MAX_RETRIES + 1):
+        attempt = 0
+        rate_retries = 0
+        while True:
             token = self._access_token(force=force)
             force = False
             self._pace()
@@ -219,8 +228,10 @@ class KisQuoteClient:
             except httpx.HTTPError as exc:
                 last = f"{tr_id}: 전송 실패 ({type(exc).__name__})"
                 rejected = None
-                if attempt < MAX_RETRIES:
-                    self._backoff(attempt)
+                if attempt == MAX_RETRIES:
+                    break
+                self._backoff(attempt)
+                attempt += 1
                 continue
             body = _json_object(response)
             msg_cd = str(body.get("msg_cd") or "") if body is not None else ""
@@ -234,14 +245,22 @@ class KisQuoteClient:
                 f"msg_cd={msg_cd or '-'}" + (f" msg1={msg1!r}" if msg1 else "")
             )
             rejected = (msg_cd, msg1) if body is not None else None
+            if msg_cd in RATE_LIMIT_CODES or response.status_code == 429:
+                if rate_retries == RATE_LIMIT_RETRIES:
+                    break
+                self._sleep(min(BACKOFF_BASE_S * (2**rate_retries), RATE_LIMIT_BACKOFF_CAP_S))
+                rate_retries += 1
+                self.rate_limit_retries += 1
+                continue
             if attempt == MAX_RETRIES:
                 break
             if msg_cd in TOKEN_EXPIRED_CODES:
                 force = True
-            elif msg_cd in RATE_LIMIT_CODES or response.status_code >= 500:
+            elif response.status_code >= 500:
                 self._backoff(attempt)
             else:
                 break
+            attempt += 1
         if rejected is not None:
             raise KisRejected(last, msg_cd=rejected[0], msg1=rejected[1])
         raise ProviderError(last)
