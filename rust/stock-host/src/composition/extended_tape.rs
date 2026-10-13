@@ -6,8 +6,10 @@
 //!
 //! The collector's REST minute tape of the extended sessions (`stock_stream::tape::TAPE_EXT_DATASET`
 //! = `bars_rest_ext`, partitions `market=<M>/tf=M1/date=<D>/bucket=<NN>`, `bars.v2`): KR the KRX
-//! after-market prints (the tape asks `J`, KRX only — NXT is not collected), US the pre-market from
-//! 04:00 ET and the after-market to 20:00 ET. Every bucket of the dates asked is read, again only
+//! after-market prints from 16:00 (the KRX after-market, continuous 16:00–20:00 since 2026-09-14,
+//! which replaced the 16:00–18:00 single-price session; 15:40–16:00 is the after-hours closing-price
+//! session at the day's close, not read — b6 2026-10-13; the tape asks `J`, KRX only — NXT, from
+//! 15:30, is not collected), US the pre-market from 04:00 ET and the after-market to 20:00 ET. Every bucket of the dates asked is read, again only
 //! when its `CURRENT` moved; of each minute the highest revision, and only a row received by the
 //! instant asked (`ingested_at_ns`, else the generation's commit) and whose minute had ended then.
 //!
@@ -38,7 +40,7 @@ const MAX_BUCKET_ROWS: u64 = 2_000_000;
 const MINUTE_NS: i64 = 60_000_000_000;
 
 /// The extended sessions (b6's names, 46 2026-10-13).
-pub const KRX_AFTER: &str = "KRX_AFTER_SINGLE";
+pub const KRX_AFTER: &str = "KRX_AFTER_MARKET";
 /// NXT's pre-market.
 pub const NXT_PRE: &str = "NXT_PRE";
 /// NXT's after-market.
@@ -211,9 +213,10 @@ impl ExtendedTapeBook {
         }
     }
 
-    /// The extended sessions of `instrument` open at `at_ns` (module doc): KR after the close the
-    /// KRX after-market and NXT's, KR before the open NXT's pre-market, US before the open the
-    /// pre-market and after the close the after-market; `[None, None]` during a regular session.
+    /// The extended sessions of `instrument` open at `at_ns` (module doc): KR from 15:30 NXT's
+    /// after-market and from 16:00 the KRX after-market beside it, KR before the open NXT's
+    /// pre-market, US before the open the pre-market and after the close the after-market;
+    /// `[None, None]` during a regular session.
     pub fn observe(
         &self,
         market: MarketId,
@@ -241,10 +244,13 @@ impl ExtendedTapeBook {
             ext_cause: Some(cause),
         };
         match market {
-            MarketId::Kr if minutes >= 15 * 60 + 30 => [
-                at(15, 30).map(|from| self.read(market, instrument, KRX_AFTER, date, from, at_ns)),
+            MarketId::Kr if minutes >= 16 * 60 => [
+                at(16, 0).map(|from| self.read(market, instrument, KRX_AFTER, date, from, at_ns)),
                 Some(cause_only(NXT_AFTER, NXT_NOT_COLLECTED)),
             ],
+            MarketId::Kr if minutes >= 15 * 60 + 30 => {
+                [Some(cause_only(NXT_AFTER, NXT_NOT_COLLECTED)), None]
+            }
             MarketId::Kr if minutes < 9 * 60 => {
                 [Some(cause_only(NXT_PRE, NXT_NOT_COLLECTED)), None]
             }
@@ -369,6 +375,10 @@ mod tests {
             (nxt.session_kind, nxt.ext_cause),
             (NXT_AFTER, Some(NXT_NOT_COLLECTED))
         );
+        // 15:45: the closing-price session is not read; NXT's after-market is open
+        let [nxt_only, none] = book.observe(MarketId::Kr, "005930", kst(15, 45));
+        assert_eq!(nxt_only.map(|o| o.session_kind), Some(NXT_AFTER));
+        assert!(none.is_none());
         let [pre, none] = book.observe(MarketId::Kr, "005930", kst(8, 30));
         assert_eq!(pre.map(|o| o.session_kind), Some(NXT_PRE));
         assert!(none.is_none());
