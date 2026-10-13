@@ -1850,6 +1850,18 @@ impl Collector {
             }
             _ => None,
         };
+        // KR NXT pre-/after-market minutes (`crate::nxt`, `bars_nxt`): the tape's third dataset.
+        let mut tape_nxt_writer = match (&self.options.lake_root, self.options.dry_run) {
+            (Some(root), false) if self.options.rest_tape.is_some() && market == MarketId::Kr => {
+                Some(LakeWriter::for_dataset(
+                    root.clone(),
+                    format!("stock-stream-tape-nxt-{}", std::process::id()),
+                    crate::nxt::NXT_DATASET,
+                    stock_domain::arrow_schema::Timeframe::M1,
+                ))
+            }
+            _ => None,
+        };
         let mut vi_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) if self.options.rest_tape.is_some() && market == MarketId::Kr => {
                 Some(ViWriter::new(
@@ -1943,6 +1955,7 @@ impl Collector {
                                 TapeWriters {
                                     bars: tape_writer.as_mut(),
                                     ext_bars: tape_ext_writer.as_mut(),
+                                    nxt_bars: tape_nxt_writer.as_mut(),
                                     quotes: quote_writer.as_mut(),
                                 },
                                 &batch,
@@ -2184,6 +2197,7 @@ impl Collector {
                             TapeWriters {
                                 bars: tape_writer.as_mut(),
                                 ext_bars: tape_ext_writer.as_mut(),
+                                nxt_bars: tape_nxt_writer.as_mut(),
                                 quotes: quote_writer.as_mut(),
                             },
                             &batch,
@@ -2493,11 +2507,22 @@ pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec
                     && crate::hot_demand::urgency_tier(demand.urgency)
                         == Some(crate::hot_demand::PRIORITY_OBSERVING))
             });
+        // KR: a lot held or an order working on it — its NXT minutes feed the extended-session
+        // stop (`crate::nxt`, de 2026-10-14).
+        let nxt_due = hot.market() == MarketId::Kr
+            && demands.iter().any(|demand| {
+                demand.instrument_id.as_str() == ticker
+                    && matches!(
+                        demand.reason,
+                        DemandReason::OpenPosition | DemandReason::PendingOrder
+                    )
+            });
         targets.push(TapeTarget {
             instrument_id: ticker.to_string(),
             us_venue,
             ws_held: granted.contains(ticker),
             book_due: !observing_only,
+            nxt_due,
         });
     }
     targets
@@ -2545,6 +2570,8 @@ pub struct TapeWriters<'a> {
     pub bars: Option<&'a mut LakeWriter>,
     /// Extended-session minute bars.
     pub ext_bars: Option<&'a mut LakeWriter>,
+    /// KR NXT pre-/after-market minute bars (`crate::nxt::NXT_DATASET`).
+    pub nxt_bars: Option<&'a mut LakeWriter>,
     /// REST books.
     pub quotes: Option<&'a mut QuoteWriter>,
 }
@@ -2556,6 +2583,8 @@ pub struct TapeCommitted {
     pub bars: u64,
     /// Extended-session minute bars.
     pub ext_bars: u64,
+    /// KR NXT pre-/after-market minute bars.
+    pub nxt_bars: u64,
     /// REST books.
     pub books: u64,
 }
@@ -2585,6 +2614,12 @@ pub fn commit_tape_batch(
             &batch.ext_bars,
             &mut committed.ext_bars,
             "REST extended-session minute bars",
+        ),
+        (
+            writers.nxt_bars,
+            &batch.nxt_bars,
+            &mut committed.nxt_bars,
+            "REST NXT minute bars",
         ),
     ] {
         match writer {

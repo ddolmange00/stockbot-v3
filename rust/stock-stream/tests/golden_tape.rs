@@ -156,6 +156,7 @@ fn target(id: &str, ws_held: bool) -> TapeTarget {
         us_venue: None,
         ws_held,
         book_due: true,
+        nxt_due: false,
     }
 }
 
@@ -427,6 +428,7 @@ async fn us_keeps_the_regular_session_at_scale_four_and_healthy() {
             us_venue: Some(UsVenue::Nas),
             ws_held: false,
             book_due: true,
+            nxt_due: false,
         }],
         false,
     )
@@ -482,6 +484,7 @@ async fn us_first_contact(session: &SessionSpec, now: i64, rows: Vec<Value>) -> 
             us_venue: Some(UsVenue::Nas),
             ws_held: false,
             book_due: true,
+            nxt_due: false,
         }],
         false,
     )
@@ -542,6 +545,7 @@ async fn a_us_class_share_is_asked_for_as_kis_spells_it_and_written_as_the_instr
         us_venue: Some(UsVenue::Nys),
         ws_held: false,
         book_due: true,
+        nxt_due: false,
     };
     let written = run_cycle(&mut tape, &mut api, &[target], false).await;
     assert_eq!(api.param(0, "SYMB"), "BRK/B");
@@ -560,6 +564,7 @@ fn us_target(id: &str) -> TapeTarget {
         us_venue: Some(UsVenue::Nas),
         ws_held: false,
         book_due: true,
+        nxt_due: false,
     }
 }
 
