@@ -656,3 +656,16 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
   - ps1 절반은 손으로 돌려 통과했다(15개 결합, 7개 템플릿).
 - **최종 빌드 뒤 리허설 추가 항목(리드 16:5x)**: c2 점수 규칙 .8(2149a9b00) 영향을 DB 사본 재생으로 센다. 등급별 CAPITAL 링크 수, coverage_low, SCORE_COVERAGE_LOW 거부 수, 이전 빌드 대비 진입 수 변화. 결과는 46에게 보낸다.
 - **대기열 갱신**: b6 check(16:44~, 자기 target, 19:15 강제) → c2 Part A(+C2-1~4) → 33 SB-63 → af D 골든 → 20:00~21:00 af 데이터 작업(cargo 0, 46 조건 4개) → 이후 46 추가 배정분은 끝나는 순서대로. crypto는 hold 파일로 우리 대기열이 빌 때까지 멈춘다.
+- **미리보기 갱신(17:0x~17:4x) = 46c271695**:
+  - a44429b59(ec 10/n) 뒤에 33 Eq 수정 636c8054b가 들어갔다. b6 check가 잡은 E0277이다(InstrumentFacts가 rule .7의 zones를 가짐, Zone은 f64라 Eq 불가). InstrumentFacts와 PlanMarket은 PartialEq만 둔다.
+  - 이어서 ec a98941db1(paper.rs at_ns를 tests로 옮김, clippy), b6 ed336794d 병합 b551d7540, 02 46c271695(빨리감기, 10커밋)가 들어갔다.
+  - b6 ed336794d 병합 b551d7540은 VI vi_state.v2, SB-66 18:30 확정(SB-56 보드 루프 포함), runner Result, SB-56 Python 시험 2개 수정이다.
+  - 02 46c271695는 SB-60, HOT 근접 A 1~4, SB-59, KR ETF·ETN 제외(deploy, 경고만), SB-69다.
+  - 머지마다 배열 0, 구조체 새 누락 0이다. 빌드는 아직 안 했다.
+- **b6 슬롯 결과(16:44~17:13, Eq 패치 얹음)**: stock-execution·lake·stream --tests, stock-host lib(kis-paper-order), 바뀐 시험 12개, stock-host --tests --features kis-paper-order 전체가 통과했다.
+- **runtime 세대 배정**: 23 = 02 SB-55(runner_structure_confluence)다. 다음 요청자는 24다. 모든 ref의 최근 5일 커밋을 git log -G로 봤고 23 이상은 없다.
+- **게이트에 꼭 넣을 대상(작업자 요청)**:
+  - 02: stock-stream 전체(tape, placement, collector, hot_demand, golden_vi, golden_tape), stock-host(hot_set, lane_cause, latency, runner_observations KINDS 23, tests/runner, shadow_config, us_universe, deploy class_verdict, ranks, desk_pattern), stock-data setups(scan_misses).
+  - ec: 골든 재생성 7개(시험 이름) = surface_discover, surface_briefing, surface_market_context, surface_semantic, surface_runtime, surface_review, surface_holding_events.
+  - pytest는 미리보기 자신의 휠로 돈다. venv-dev 휠은 sec_fetch_receipts를 몰라 adverse_disclosure_poll 3개가 실패한다(02 확인).
+- **17:28 메모리 위급(여유 0.7 GB)**: chrome 5.6 GB와 blender 2.1 GB가 원인이었고, 둘 다 우리 것은 아니다. 33은 손대지 않고 46에게 보고했다. 17:31 회복은 둘이 스스로 종료된 결과다. 이때 c2의 콜드 빌드 build-script가 시작 단계에서 멈췄고, c2는 씨앗 target으로 재시작했다.
