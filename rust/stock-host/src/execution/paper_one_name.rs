@@ -611,6 +611,8 @@ impl Run<'_> {
             json!({ "state": row.state.code(), "vi_cls_code": row.vi_cls_code, "ovtm_vi_cls_code": row.ovtm_vi_cls_code,
                     "stck_prpr": row.stck_prpr }),
         );
+        let band = price_band_evidence(&body);
+        self.note("price_band", band);
         match row.state {
             ViObserved::Clear => Ok(()),
             other => Err(format!(
@@ -1178,6 +1180,54 @@ fn kill_code(read: &KillRead) -> String {
         KillRead::Engaged => "ENGAGED".to_string(),
         KillRead::Unreadable(why) => format!("UNREADABLE: {why}"),
     }
+}
+
+/// The broker's own daily limits beside the rule's (review D-5-BAND
+/// condition 3, lead 46: evidence only, nothing decided on it): the
+/// inquire-price answer's 기준가 `stck_sdpr`, 상한가 `stck_mxpr` and 하한가
+/// `stck_llam`, and `stock_data::order_price::kr_limit_prices` of that 기준가.
+/// `result` is `AGREES`, `PRICE_BAND_MISMATCH:<lower>-<upper>/<llam>-<mxpr>`
+/// (the rule's, then the broker's), or `UNREADABLE:<field>` when a field is
+/// absent, blank or not whole won.
+fn price_band_evidence(body: &Value) -> Value {
+    let won = |name: &str| {
+        body["output"][name]
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .and_then(|text| text.parse::<i64>().ok())
+    };
+    let (sdpr, mxpr, llam) = (won("stck_sdpr"), won("stck_mxpr"), won("stck_llam"));
+    let broker = json!({ "stck_sdpr": sdpr, "stck_mxpr": mxpr, "stck_llam": llam });
+    let unreadable = [
+        ("stck_sdpr", sdpr),
+        ("stck_mxpr", mxpr),
+        ("stck_llam", llam),
+    ]
+    .into_iter()
+    .find(|(_, value)| value.is_none())
+    .map(|(name, _)| name);
+    let (Some(sdpr), Some(mxpr), Some(llam)) = (sdpr, mxpr, llam) else {
+        let name = unreadable.unwrap_or("stck_sdpr");
+        return json!({ "broker": broker, "result": format!("UNREADABLE:{name}") });
+    };
+    let computed = Fixed::new(sdpr, 0)
+        .ok()
+        .and_then(|reference| stock_data::order_price::kr_limit_prices(reference).ok());
+    let Some((upper, lower)) = computed else {
+        return json!({ "broker": broker, "result": "UNREADABLE:stck_sdpr" });
+    };
+    let result = if (lower.raw(), upper.raw()) == (llam, mxpr) {
+        "AGREES".to_string()
+    } else {
+        format!(
+            "PRICE_BAND_MISMATCH:{}-{}/{llam}-{mxpr}",
+            lower.raw(),
+            upper.raw()
+        )
+    };
+    json!({ "broker": broker, "computed": { "lower": lower.raw(), "upper": upper.raw() },
+            "result": result })
 }
 
 fn field(row: &DailyCcldRow, name: &str) -> Option<String> {

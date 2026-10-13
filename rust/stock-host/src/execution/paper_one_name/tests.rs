@@ -64,6 +64,8 @@ struct Broker {
     /// paper has not been seen to return one.
     rows_on_accept: bool,
     daily: Vec<DailyCcldRow>,
+    /// The answer's 상한가 (기준가 71,000: KRX's is 92,300).
+    mxpr: &'static str,
 }
 
 impl Broker {
@@ -83,6 +85,7 @@ impl Broker {
             clock_hhmmss: "101000".to_string(),
             rows_on_accept: false,
             daily: Vec::new(),
+            mxpr: "92300",
         }
     }
 }
@@ -141,7 +144,8 @@ impl OneNameBroker for Broker {
 
     fn price(&mut self, _pdno: &Pdno) -> Result<Value, String> {
         Ok(
-            json!({ "rt_cd": "0", "output": { "vi_cls_code": self.vi, "ovtm_vi_cls_code": "N", "stck_prpr": "71500" } }),
+            json!({ "rt_cd": "0", "output": { "vi_cls_code": self.vi, "ovtm_vi_cls_code": "N", "stck_prpr": "71500",
+                                              "stck_sdpr": "71000", "stck_mxpr": self.mxpr, "stck_llam": "49700" } }),
         )
     }
 
@@ -462,4 +466,43 @@ fn the_report_states_the_days_order_rows_after_a_run_that_sent() {
     let report = go(false, &mut broker, KillRead::Clear, kst(10, 10));
     assert_eq!(report.outcome, "REHEARSAL");
     assert!(after(&report).is_empty());
+}
+
+/// D-5-BAND condition 3 (b), lead 46: the report states the broker's daily
+/// limits beside the rule's (기준가 71,000 → 하한가 49,700, 상한가 92,300) —
+/// `AGREES`, or a `PRICE_BAND_MISMATCH` line naming both; the run is the
+/// same either way.
+#[test]
+fn the_report_compares_the_brokers_daily_limits_with_the_rule() {
+    let band = |report: &OneNameReport| {
+        report
+            .steps
+            .iter()
+            .find(|step| step.step == "price_band")
+            .map(|step| step.detail.clone())
+            .expect("a price_band step")
+    };
+    let mut broker = Broker::new();
+    let report = go(false, &mut broker, KillRead::Clear, kst(10, 10));
+    assert_eq!(report.outcome, "REHEARSAL", "{report:#?}");
+    let detail = band(&report);
+    assert_eq!(detail["result"], json!("AGREES"), "{detail}");
+    assert_eq!(
+        detail["computed"],
+        json!({ "lower": 49_700, "upper": 92_300 })
+    );
+
+    let mut broker = Broker::new();
+    broker.mxpr = "92200";
+    let report = go(false, &mut broker, KillRead::Clear, kst(10, 10));
+    assert_eq!(report.outcome, "REHEARSAL", "{report:#?}");
+    assert_eq!(
+        band(&report)["result"],
+        json!("PRICE_BAND_MISMATCH:49700-92300/49700-92200")
+    );
+
+    let mut broker = Broker::new();
+    broker.mxpr = "";
+    let report = go(false, &mut broker, KillRead::Clear, kst(10, 10));
+    assert_eq!(band(&report)["result"], json!("UNREADABLE:stck_mxpr"));
 }

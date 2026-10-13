@@ -417,8 +417,8 @@ use stock_domain::quality::Quality;
 use stock_domain::scenario::ScenarioEnvelope;
 use stock_domain::time::{OrderingKey, Pit4};
 use stock_execution::{
-    AccountKey, ENTRY_BLOCK_TIER_NS, FeeSchedule, IntentId, LotId, PreflightQuote, StrategyId,
-    StrategyIntent, TimeInForce,
+    AccountKey, ENTRY_BLOCK_TIER_NS, FeeSchedule, IntentId, LotId, PreflightQuote, PriceBand,
+    StrategyId, StrategyIntent, TimeInForce,
 };
 use stock_position::arbitration::{
     AccountId, AccountSnapshot, Allocation, ArbitrationRequest, ConcentrationLimits, DenialReason,
@@ -747,6 +747,18 @@ pub type ScoreReading = (&'static str, Result<Statistic, (&'static str, i64)>);
 /// A score-table row with its reading as `f64` (`playbook_card`'s inputs).
 type StatedReading = (&'static str, Result<f64, (&'static str, i64)>);
 
+/// No fixed daily limit in this market (US): [`InstrumentFacts::price_band`].
+pub const NO_FIXED_LIMIT: &str = "NO_FIXED_LIMIT";
+/// No previous regular session's completed D1 close to take the reference
+/// price from (a gap, a new listing, no calendar day before).
+pub const NO_REFERENCE_CLOSE: &str = "NO_REFERENCE_CLOSE";
+/// The day's capital actions cannot state the reference: no ledger read, or
+/// an action on the ex-date without its factor (a merger, a spin-off).
+pub const CA_UNRESOLVED: &str = "CA_UNRESOLVED";
+/// The reference or its limits could not be computed (a non-positive close,
+/// a factor out of range, the tick table's refusal).
+pub const REFERENCE_INVALID: &str = "REFERENCE_INVALID";
+
 /// What the planner reads about one instrument at the decision instant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstrumentFacts {
@@ -787,11 +799,14 @@ pub struct InstrumentFacts {
     /// The `STRATEGY.md` §9 macro event window of the instrument's market at
     /// the instant (module doc, "Sizing").
     pub macro_window: MacroDial,
-    /// KRX: the session's upper limit price (상한가) from its reference price
-    /// (`stock_data::order_price`); a buy limit never rests above it — KIS
-    /// refuses one. `None` = not known (stamped `upper_limit_unknown` on a KR
-    /// draft) or no fixed limit (US).
-    pub upper_limit: Option<Price>,
+    /// KRX: the session's daily price limits (하한가·상한가) from its
+    /// reference price (`stock_data::order_price`, review D-5-BAND): a buy
+    /// limit never rests above the upper one (KIS refuses it), and the plan
+    /// carries the band to preflight check 10. `Err` = why there is none —
+    /// [`NO_FIXED_LIMIT`] (US), [`NO_REFERENCE_CLOSE`], [`CA_UNRESOLVED`],
+    /// [`REFERENCE_INVALID`] — stamped `upper_limit_unknown` and
+    /// `price_band_unknown:<cause>` on a KR draft; nothing is refused for it.
+    pub price_band: Result<PriceBand, &'static str>,
     /// The playbook score's indicator readings the runner states (STR-32
     /// §0-2, `stock_strategy::playbook::score`), by indicator id: the value, or
     /// why its producer cannot state one: a cause code — `D1_HISTORY_SHORT`,
@@ -2882,7 +2897,7 @@ fn size_tiered(
         coordinates.entry(),
         rule.cap_bp(),
         input.account.account.market(),
-        facts.upper_limit,
+        facts.upper_limit(),
     ) {
         Ok(limit) => limit,
         Err(reason) => {
@@ -2956,7 +2971,7 @@ fn size_tiered(
     spread_record(facts.quote, &mut context.evidence);
     upper_limit_record(
         input.account.account.market(),
-        facts.upper_limit,
+        facts.price_band,
         limit,
         &mut context.evidence,
     );
@@ -3934,22 +3949,33 @@ fn chase_limit(
         .map_err(|error| error.to_string())
 }
 
-/// What a KR entry's limit says about the upper limit: `upper_limit_unknown`
-/// = 1 when the session's 상한가 is not known (no clamp), `limit_at_upper` = 1
-/// when the clamp lowered the chase limit to it.
+/// What a KR entry's limit says about the session's limits:
+/// `upper_limit_unknown` = 1 and `price_band_unknown:<cause>` = 1 when they
+/// are not known (no clamp, no band for preflight — D-5-BAND condition 1),
+/// `limit_at_upper` = 1 when the clamp lowered the chase limit to the 상한가.
 fn upper_limit_record(
     market: MarketId,
-    upper: Option<Price>,
+    band: Result<PriceBand, &'static str>,
     limit: Price,
     evidence: &mut Vec<(Cow<'static, str>, i128, u8)>,
 ) {
     if market != MarketId::Kr {
         return;
     }
-    match upper {
-        None => evidence.push(("upper_limit_unknown".into(), 1, 0)),
-        Some(upper) if upper == limit => evidence.push(("limit_at_upper".into(), 1, 0)),
-        Some(_) => {}
+    match band {
+        Err(cause) => {
+            evidence.push(("upper_limit_unknown".into(), 1, 0));
+            evidence.push((format!("price_band_unknown:{cause}").into(), 1, 0));
+        }
+        Ok(band) if band.upper == limit => evidence.push(("limit_at_upper".into(), 1, 0)),
+        Ok(_) => {}
+    }
+}
+
+impl InstrumentFacts {
+    /// The session's 상한가, when its limits are known.
+    pub fn upper_limit(&self) -> Option<Price> {
+        self.price_band.ok().map(|band| band.upper)
     }
 }
 
@@ -4949,7 +4975,7 @@ fn size_starter_tiered(
         || LimitRule::Family(chase_archetype(facts.family)),
         SetupDraft::limit_rule,
     );
-    if let Ok(main_limit) = chase_limit(trigger, rule.cap_bp(), market, facts.upper_limit) {
+    if let Ok(main_limit) = chase_limit(trigger, rule.cap_bp(), market, facts.upper_limit()) {
         let main_raw = i128::from(main_limit.raw());
         let width_ok = (main_raw - stop_raw) * BP <= i128::from(MAX_STOP_WIDTH_BP) * main_raw;
         let room = cap - qty * limit_raw - legs_notional;
@@ -5139,7 +5165,7 @@ fn size_starter_x(
         || LimitRule::Family(chase_archetype(facts.family)),
         SetupDraft::limit_rule,
     );
-    let main_limit = chase_limit(trigger, rule.cap_bp(), market, facts.upper_limit)
+    let main_limit = chase_limit(trigger, rule.cap_bp(), market, facts.upper_limit())
         .ok()
         .filter(|main| main.scale() == limit.scale() && main.raw() > limit.raw());
     let ladder_at = |budget: i128| {
@@ -5417,6 +5443,11 @@ fn entry_plan(
         reservation_price: sized.limit,
         fee_budget: sized.fee_budget,
         decision: entry.draft.decision.clone(),
+        price_band: entry
+            .usable
+            .as_ref()
+            .ok()
+            .and_then(|usable| usable.facts.price_band.ok()),
     };
     plan.order()
         .map_err(|error| internal(format!("{} forms no order: {error}", entry.intent_id)))?;

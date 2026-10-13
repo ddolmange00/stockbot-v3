@@ -934,7 +934,10 @@ impl DurableExecution {
                 .intents
                 .iter()
                 .filter_map(|intent| intent.lot_id().cloned()),
-        );
+        )
+        // Check 10's band (D-5-BAND): the session's daily limits the plan
+        // was made under, when the planner knew them.
+        .with_price_band(request.plan.price_band);
         Ok(match paper {
             None => preflight(
                 &intent,

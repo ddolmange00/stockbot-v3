@@ -206,6 +206,7 @@ pub fn plan(
         reservation_price: price(PRICE),
         fee_budget: money(FEE),
         decision: decision(intent_id),
+        price_band: None,
     }
 }
 

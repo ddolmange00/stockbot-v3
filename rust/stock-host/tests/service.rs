@@ -272,6 +272,7 @@ fn execution_plan(side: Side, purpose: Purpose, intent_id: &str) -> ExecutionPla
             ],
         )
         .unwrap(),
+        price_band: None,
     }
 }
 

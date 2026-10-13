@@ -289,7 +289,7 @@ fn facts(at: i64) -> InstrumentFacts {
         designation: DesignationGate::Clear { observed_ns: 0 },
         sizing: SizingContext::default(),
         macro_window: MacroDial::Inactive,
-        upper_limit: None,
+        price_band: Err(stock_host::composition::plan::NO_REFERENCE_CLOSE),
         score_inputs: Vec::new(),
         regime_bucket: Err(("NO_REGIME_FACT", 1)),
         score_context: Default::default(),

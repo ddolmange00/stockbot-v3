@@ -259,6 +259,7 @@ fn plan(
         reservation_price: price(PRICE),
         fee_budget: money(FEE_BUDGET),
         decision: decision(intent_id),
+        price_band: None,
     }
 }
 
@@ -1009,6 +1010,7 @@ fn protective_exit(
         reservation_price: price(PRICE),
         fee_budget: money(FEE_BUDGET),
         decision: decision(intent_id),
+        price_band: None,
     }
 }
 
@@ -2238,6 +2240,7 @@ fn us_plan(
         reservation_price: reservation,
         fee_budget: Money::new(1_000, 2).unwrap(),
         decision: decision(intent_id),
+        price_band: None,
     }
 }
 
