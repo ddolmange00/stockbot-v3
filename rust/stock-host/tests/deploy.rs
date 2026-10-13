@@ -2475,8 +2475,10 @@ fn deploy_init_is_idempotent_and_diffs_the_universe_it_replaces() {
         "{:?}",
         first.universe_diff
     );
-    let again = deploy::init(&operator, at + 60 * NS)
-        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    // A second later: the same session (two minutes may cross a market's midnight, where the
+    // session resolved — `runner.universe_as_of` — rightly moves).
+    let again =
+        deploy::init(&operator, at + NS).unwrap_or_else(|error| panic!("deploy init: {error}"));
     assert_eq!(again.boot_sha256, first.boot_sha256);
     assert_eq!(again.shadow_config_sha256, first.shadow_config_sha256);
     assert_eq!(again.files, first.files, "same inputs, same files");
@@ -2573,7 +2575,8 @@ fn a_staged_deployment_is_promoted_whole_or_not_at_all() {
     let operator = world.operator(&msft, world.start);
     let staged = deploy::init_staged(&operator, at + 60 * NS, true)
         .unwrap_or_else(|error| panic!("deploy init --stage: {error}"));
-    let again = deploy::init_staged(&operator, at + 120 * NS, true)
+    // A second later: the same session (see `deploy_init_is_idempotent_…`).
+    let again = deploy::init_staged(&operator, at + 61 * NS, true)
         .unwrap_or_else(|error| panic!("deploy init --stage: {error}"));
     assert_eq!(again.shadow_config_sha256, staged.shadow_config_sha256);
     // The pinned files; the diff beside them (not pinned) states when it was deployed.
