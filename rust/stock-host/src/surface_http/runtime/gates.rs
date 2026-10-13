@@ -128,21 +128,30 @@ fn item(row: &Observation, names: &NameIndex, instruments: &InstrumentMap) -> Va
         })
         .unwrap_or_default();
     let decided = detail.remove("source_decided_at_ns");
-    detail.insert(
-        "source_decided_at".to_string(),
-        decided
-            .as_ref()
-            .and_then(Value::as_i64)
-            .and_then(at_ns)
-            .map_or(Value::Null, Value::String),
-    );
+    let decided_at = decided
+        .as_ref()
+        .and_then(Value::as_i64)
+        .and_then(at_ns)
+        .map_or(Value::Null, Value::String);
+    if decided_at.is_null() {
+        // SB-52: the runner's preview detail (`GatePreview::detail`) names the instant.
+        detail.insert(
+            "source_decided_at_blank_reason".to_string(),
+            crate::surface_http::blank::unjudgeable(
+                "미리보기 detail 에 결정 시각(source_decided_at_ns)이 없거나 시각으로 쓰지 못함",
+                "runner_observations GATE_PREVIEW detail",
+                "시각 없음",
+            ),
+        );
+    }
+    detail.insert("source_decided_at".to_string(), decided_at);
     let verdict = detail.get("outcome").cloned().unwrap_or(Value::Null);
     let symbol = row
         .instrument
         .as_deref()
         .and_then(|instrument| instruments.symbol(instrument));
-    let name = named(names, row.market.as_deref(), symbol).0;
-    json!({
+    let (name, name_why) = named(names, row.market.as_deref(), symbol);
+    let mut item = json!({
         "candidate_id": row.subject,
         "account": row.account,
         "instrument": row.instrument,
@@ -152,7 +161,29 @@ fn item(row: &Observation, names: &NameIndex, instruments: &InstrumentMap) -> Va
         "verdict": verdict,
         "codes": row.code.as_deref().map(|codes| codes.split(';').collect::<Vec<_>>()),
         "detail": Value::Object(detail),
-    })
+    });
+    // SB-52: the runner writes every preview row whole (`runner_observations::preview_row`);
+    // a blank here is a row written otherwise, or a symbol the deployment does not map.
+    crate::surface_http::blank::reason_nulls(&mut item, |key| match key {
+        "symbol" | "name" => crate::surface_http::blank::unjudgeable(
+            name_why
+                .clone()
+                .unwrap_or_else(|| "배포 설정 종목 지도에 이 종목이 없음".to_string()),
+            "배포 설정 종목 지도 · 종목 사전",
+            "없음",
+        ),
+        "verdict" => crate::surface_http::blank::unjudgeable(
+            "미리보기 detail 에 결과(outcome)가 없음",
+            "runner_observations GATE_PREVIEW detail",
+            "값 없음",
+        ),
+        _ => crate::surface_http::blank::unjudgeable(
+            format!("게이트 미리보기 관측 행에 {key} 값이 없음"),
+            "runner_observations GATE_PREVIEW",
+            "값 없음",
+        ),
+    });
+    item
 }
 
 #[cfg(test)]
@@ -247,6 +278,12 @@ mod tests {
         );
         assert!(kr["detail"]["source_decided_at"].is_string());
         assert!(kr["detail"].get("source_decided_at_ns").is_none());
+        // SB-52: the unmapped symbol and name say why.
+        assert_eq!(kr["symbol_blank_reason"]["code"], "UNJUDGEABLE", "{kr}");
+        assert!(
+            crate::surface_http::blank::reasonless_nulls(kr).is_empty(),
+            "{kr}"
+        );
         assert!(preview_now(&[]).is_none(), "nothing read: unknown");
     }
 }
