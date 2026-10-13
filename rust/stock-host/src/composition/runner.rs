@@ -441,8 +441,8 @@ use super::plan::{
     InstrumentFacts, MacroDial, MarkedHolding, PlanAccount, PlanBatch, PlanInput, PlanMarket,
     PlanPolicy, SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SetupCapital,
     SizingContext, SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR,
-    account_suffix, entry_intent_id, judge_one, plan, plan_starters, plans_starter, starter_draft,
-    takes_starter,
+    account_suffix, draft_decided_at, entry_intent_id, judge_one, plan, plan_starters,
+    plans_starter, starter_draft, takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{
@@ -9882,10 +9882,13 @@ impl Runner {
                 else {
                     continue;
                 };
-                let Some(draft) = mine
-                    .iter()
-                    .find(|draft| entry_intent_id(&draft.candidate_id, now_ns) == intent_id)
-                else {
+                // A held trigger's plan is named by the trigger's instant, not
+                // the tick's (`plan::draft_decided_at`).
+                let Some(draft) = mine.iter().find(|draft| {
+                    draft_decided_at(draft).is_some_and(|decided| {
+                        entry_intent_id(&draft.candidate_id, decided) == intent_id
+                    })
+                }) else {
                     report.refuse("plan", "PLAN_WITHOUT_DRAFT", &intent_id);
                     dropped.insert(intent_id);
                     continue;
@@ -10313,7 +10316,6 @@ impl Runner {
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) -> Result<()> {
-        let now_ns = at.decision_at_ns();
         let suffix = account_suffix(account, ExecutionMode::Paper);
         for skipped in batch.skipped {
             report.paper_note(
@@ -10341,7 +10343,10 @@ impl Runner {
                 continue;
             };
             let Some(draft) = mine.iter().find(|draft| {
-                format!("{}{suffix}", entry_intent_id(&draft.candidate_id, now_ns)) == intent_id
+                draft_decided_at(draft).is_some_and(|decided| {
+                    let named = entry_intent_id(&draft.candidate_id, decided);
+                    format!("{named}{suffix}") == intent_id
+                })
             }) else {
                 report.refuse("plan", "PLAN_WITHOUT_DRAFT", &intent_id);
                 dropped.insert(intent_id);
