@@ -160,10 +160,11 @@ ko       = "판정 못 함 — {row} · 모르는 조건 {atoms}"
 kind     = "unjudged"
 severity = "warn"
 args     = { machine = "text", row = "row", atoms = "[atom]", causes = "[reason]" }
-legacy_form = "UNJUDGED:{row}:{atoms}"
 ```
 
-`causes` 는 원자마다의 모름 원인 코드(대부분 §2-6 입력 상태 — 예: A11 의 `M1_LANE_EMPTY` → `INPUT_MISSING{input=m1_lane}`). 데스크는 원자 이름(8f 술어 사전의 한국어)과 원인 한 줄을 그대로 보인다.
+`legacy_form` 은 두지 않는다(de 10-14): 지금 코드에는 "판정 불가" 표기가 없다.
+
+`causes` 는 원자마다의 모름 원인 코드(대부분 §2-6 입력 상태). A11 의 `<판정>:M1_LANE_EMPTY`(ZONE_RETEST · BREAKOUT_BAR · MOM_DAY_LOW · MOM_M3_TRAIL)는 UNJUDGED 가 아니다 — 판단은 했고(F 로 봄) 원인만 남긴 것이라 `data_gap`, `input_state` family(입력 m1_lane, 인자 judgement)다(de 10-14). 데스크는 원자 이름(8f 술어 사전의 한국어)과 원인 한 줄을 그대로 보인다.
 
 ### 2-9. 별칭
 
@@ -279,5 +280,6 @@ de 가 판단 층 기계 이름(candidate · scenario · entry · gate · arbitr
 
 ## 9. de · 8f 에 묻는 것
 
-- de: (10-14 답) 키 = (소유, 코드)·별칭 열·조립 코드 가족 동의, 철자 유지 + family, 새 코드 목록(§5-1), G1·G13 계약. 남은 것: ① `kind` 어휘(§2-3)와 행동 어휘(`hold`·`refuse`·`record`) 대응 확인 ② `UNJUDGED` 인자(§2-8) 확인 ③ 소유 열 채운 목록.
+- de: (10-14 두 번째 답, 14a4c8674 `docs/research/2026-10-14-judgment-codes-by-machine.md` — 소유 열을 채운 첫 판 목록 §1–§10, 철자 그대로) kind ↔ 행동: 전이+행동 = decision · hold = wait · refuse/deny = refuse · UNJUDGED = unjudged · skip+note 원인 = data_gap · record/emit/_SUPERSEDED = record · 표 로드 거부·계약 = fault. escalate(LEDGER_BEHIND · RECONCILE_UNREPRESENTABLE · LOT_CONTRADICTION · CORPORATE_ACTION_REFUSED)는 fault 가 아니라 wait + severity 상향(lot 은 계속 판단됨). STALE_ESCALATION 은 철자 유지, 인자 {class: D|R|A|E, threshold_ms}(D·R 30분, A·E 15분). same_as: PROTECTIVE_STOP(exit↔pm) · PM_TP_ZONE_REJECT(zone↔exit) · DISCLOSURE_WARN_FREEZE(gate↔ladder). pm GIVEBACK·TAKE_PROFIT_1/2·RUNNER_TRAIL·HOLDING_LIMIT·TIME_STOP 과 exit TARGET_REACHED·CLOSE_CONFIRM_BREAK 는 리드 K3(V1–V3 격자 퇴역) 결정 대기 → 정해지면 retired 또는 유지. JudgeView = runtime.sqlite 세대 26 judge_view 표(설계 §14-2 MachineView 모양, 열 이름은 DDL 때 de 가 먼저 보냄).
+- de: (10-14 첫 답) 키 = (소유, 코드)·별칭 열·조립 코드 가족 동의, 철자 유지 + family, 새 코드 목록(§5-1), G1·G13 계약. 남은 것: ① `kind` 어휘(§2-3)와 행동 어휘(`hold`·`refuse`·`record`) 대응 확인 ② `UNJUDGED` 인자(§2-8) 확인 ③ 소유 열 채운 목록.
 - 8f: ① 입력 상태 가족(§2-6)을 특징 층 모름 원인으로 그대로 쓸 수 있나 — 입력 id 와 특징 레지스트리 원천 이름을 한 목록(inputs.toml)으로 할지 ② 측정 묶음 이름(§2-5) ③ 리포트 `inputs[].cause` 코드도 이 레지스트리로(지금 report/bundle 의 `*_MISSING`·`*_NOT_PRODUCED` 다수가 글로서리 없음).
