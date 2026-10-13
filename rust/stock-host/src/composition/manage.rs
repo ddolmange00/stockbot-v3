@@ -9262,12 +9262,16 @@ fn ladder_step(
         })
         .map(|(index, _)| index)
         .collect();
+    // The lot's average beside the stop: a stop at or over it is a break-even
+    // or profit raise (PM-BRK's 1 R, lead 46 2026-10-13), whose own link names
+    // the rule (`pm_reason_<code>`).
+    let average = lot.state.avg_price();
     discard_rungs_noted(
         work,
         lot,
         &recaused(&leg, Cause::LadderUnderStop),
         &under_stop,
-        &[("stop", stop)],
+        &[("stop", stop), ("average", average)],
     )?;
     // 정민님 X10 (2026-10-13): a leg the price traded through before it
     // rested is kept while the price is still over the lot's floor — `X`, the

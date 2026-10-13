@@ -2637,6 +2637,7 @@ fn a_leg_the_stop_rose_over_is_folded_and_the_lot_still_protects() {
     assert_eq!(said["discard_leg2"], 9_850);
     assert_eq!(said["discard_leg3"], 9_750);
     assert_eq!(said["stop"], 9_920);
+    assert!(said.contains_key("average"), "the average beside the stop");
 
     // The protection is untouched: a print at the stop exits what is held.
     let exit = lot.mark(9_910, kst(10, 45, 0));
