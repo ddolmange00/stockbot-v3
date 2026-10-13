@@ -204,7 +204,9 @@ fn refused(state: &PositionState, event: PositionEvent) -> PositionError {
     }
 }
 
-/// The planned ladder legs are written off, the main entry is left as it was planned, the new
+/// The planned ladder legs are written off; the main entry is left as it was planned — a
+/// revision lays ladder legs only, and a starter lot's main entry is its candidate's trigger,
+/// which the revision does not decide. The new
 /// legs join as generation 1 above the old legs' prices, nothing is sent and nothing more is
 /// committed; the conditional claim moves from the old legs to the new
 /// (463,500 + 445,500 + 441,000 = 1,350,000 → 463,500 + 510,000 + 505,000 = 1,478,500).
