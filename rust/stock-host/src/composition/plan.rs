@@ -138,7 +138,8 @@
 //! (`plan/impl/STR-31-setups.md` §5; [`SetupCapital`], the deployment's pinned
 //! `stockbot_setup_priority.v1` table and the account's lots by pair scope).
 //! Within one tick — across ticks the earlier trigger still wins — drafts are
-//! judged and arbitrated in the capital order: setup pairs with a row measured
+//! judged and arbitrated in the capital order — first by the playbook card's
+//! grade and score across every draft (`grade_order`), then: setup pairs with a row measured
 //! under their package's own stop-width cap and PM axis, by `rank`; setup
 //! pairs without one, in catalog order (`SETUP_TIMINGS`); then every other
 //! draft — each class in entry-key order, so a batch without a setup draft is
@@ -1617,12 +1618,14 @@ pub fn takes_starter(ir: &NormalizedStrategyIr, candidate: &CandidateId) -> bool
 }
 
 /// A draft's place by its playbook card (STR-32 §0-2, 정민님 2026-10-13
-/// 03:2x "현금이 모자라면 등급 순, 같은 등급 안에서는 점수 순"): setup drafts
-/// before every other, then grade A → D (a draft without a card — PB-RET,
-/// PB-EVT, a draft whose facts are not usable — is the base grade B), then
-/// the higher score (none last). [`capital_order`] breaks what is left.
-fn grade_order(entry: &Prepared<'_>) -> (u8, u8, std::cmp::Reverse<u32>, bool) {
-    let class = u8::from(entry.setup.is_none());
+/// 03:2x "현금이 모자라면 등급 순, 같은 등급 안에서는 점수 순"): grade A → D
+/// across setup and other drafts alike — an A-grade PB-MOM (S11) is not put
+/// behind a C-grade setup (lead 46 pre-install review 8, decision h: one order,
+/// no class gate) — a draft without a card (PB-RET, PB-EVT, a package with no
+/// playbook, a draft whose facts are not usable) being the base grade B, then
+/// the higher score (none last). [`capital_order`] breaks what is left (setup
+/// drafts before the others there).
+fn grade_order(entry: &Prepared<'_>) -> (u8, std::cmp::Reverse<u32>, bool) {
     let card = entry
         .usable
         .as_ref()
@@ -1636,7 +1639,6 @@ fn grade_order(entry: &Prepared<'_>) -> (u8, u8, std::cmp::Reverse<u32>, bool) {
     };
     let score = card.as_ref().and_then(|card| card.card.score_ppm);
     (
-        class,
         grade,
         std::cmp::Reverse(score.unwrap_or(0)),
         score.is_none(),

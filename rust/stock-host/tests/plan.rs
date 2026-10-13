@@ -4025,6 +4025,51 @@ fn a_playbook_grade_steps_the_risk_once() {
     );
 }
 
+/// Lead 46 pre-install review 8 (decision h, one order): the grade orders every draft of a
+/// tick, setup or not. A C2 T4 setup draft scored C — the zone rows and both RS rows at f = 1
+/// (200k + 90k of the 640k known: 453,125) — is judged after a breakout draft with no card
+/// (the base grade B), whose entry key is the later one; before, every setup draft came first.
+#[test]
+fn the_grade_orders_setup_and_other_drafts_alike() {
+    let at = at_default();
+    let c_grade: Vec<ScoreReading> = vec![
+        ("zone_evidence_count", Ok(Statistic(4.0))),
+        ("zone_timeframe_count", Ok(Statistic(3.0))),
+        ("trend_d1_hh_hl", Ok(Statistic(0.0))),
+        ("trend_w1_hh_hl", Ok(Statistic(0.0))),
+        ("trend_sma50_slope_pct", Ok(Statistic(0.0))),
+        ("pullback_volume_ratio", Ok(Statistic(1.0))),
+        ("rs_3m_vs_market_pp", Ok(Statistic(20.0))),
+        ("rs_3m_vs_sector_pp", Ok(Statistic(10.0))),
+        ("next_resistance_r", Ok(Statistic(1.0))),
+        ("regime_index_vs_sma200_pct", Ok(Statistic(-5.0))),
+    ];
+    let mut case = setup_case(at);
+    let setup = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    case.facts("KRX:005930").score_inputs = c_grade;
+    let breakout = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+    let (batch, _) = case.run().expect("plans");
+    let order: Vec<String> = capital_links(&batch)
+        .iter()
+        .map(|link| link.item.id().to_string())
+        .collect();
+    assert_eq!(
+        order,
+        [
+            format!("capital:{breakout}@{at}"),
+            format!("capital:{setup}@{at}")
+        ],
+        "grade B before grade C, whatever the class"
+    );
+    assert_eq!(
+        numbers(capital_of(&batch, &setup, at))["score_grade_c"],
+        (1, 0)
+    );
+}
+
 /// STR-32 §0-3 5: the threshold sits at 0.35 — a score of 0.3125 with ample
 /// coverage stays out, said with its score; a coverage under 0.5 is grade B
 /// and enters at the base risk (C2 T4, risk 500: 50,000 / 500 = 100).
