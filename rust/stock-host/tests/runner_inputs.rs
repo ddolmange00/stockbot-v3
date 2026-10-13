@@ -832,6 +832,7 @@ fn a_polled_block_filing_blocks_new_risk_the_same_session() {
     match disclosure::entry_gate(
         None,
         &usable_then,
+        &[],
         calendar.as_ref(),
         MarketId::Kr,
         CLEAN,
@@ -843,7 +844,15 @@ fn a_polled_block_filing_blocks_new_risk_the_same_session() {
         }
         other => panic!("{other:?}"),
     }
-    match disclosure::entry_gate(None, &[], calendar.as_ref(), MarketId::Kr, CLEAN, admitted) {
+    match disclosure::entry_gate(
+        None,
+        &[],
+        &[],
+        calendar.as_ref(),
+        MarketId::Kr,
+        CLEAN,
+        admitted,
+    ) {
         DisclosureGate::Unknown { reason } => assert!(reason.contains("acc_inputs"), "{reason}"),
         other => panic!("{other:?}"),
     }
@@ -852,6 +861,7 @@ fn a_polled_block_filing_blocks_new_risk_the_same_session() {
     match disclosure::entry_gate(
         None,
         &filings,
+        &[],
         calendar.as_ref(),
         MarketId::Kr,
         CLEAN,
@@ -860,17 +870,39 @@ fn a_polled_block_filing_blocks_new_risk_the_same_session() {
         DisclosureGate::Unknown { .. } => {}
         other => panic!("{other:?}"),
     }
-    assert_eq!(
-        disclosure::entry_gate(
-            None,
-            &filings,
-            calendar.as_ref(),
-            MarketId::Us,
-            "AAPL",
-            admitted
-        ),
-        DisclosureGate::NotApplicable
-    );
+    // The US reads the SEC 8-Ks by the same rules (owner D5, 2026-10-14): a 1.03 the poll holds
+    // blocks new risk; without one, no fetch receipt states the window covered — unknown, never
+    // clear.
+    let bankruptcy = polled("0000320193-26-000101", "8-K:1.03,9.01", SESSION, admitted);
+    match disclosure::entry_gate(
+        None,
+        std::slice::from_ref(&bankruptcy),
+        &[],
+        calendar.as_ref(),
+        MarketId::Us,
+        "AAPL",
+        admitted,
+    ) {
+        DisclosureGate::Blocked { source, hit } => {
+            assert_eq!(source, disclosure::SEC_SOURCE);
+            assert_eq!(hit.classification.category, "bankruptcy");
+        }
+        other => panic!("{other:?}"),
+    }
+    match disclosure::entry_gate(
+        None,
+        &[],
+        &[],
+        calendar.as_ref(),
+        MarketId::Us,
+        "AAPL",
+        admitted,
+    ) {
+        DisclosureGate::Unknown { reason } => {
+            assert!(reason.contains("SEC fetch receipt"), "{reason}")
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// STR-32 §0-2 PB-MOM catalyst: a filing of the decision day the poll holds
@@ -934,17 +966,29 @@ fn the_catalyst_is_the_days_polled_filings_with_the_causes_of_what_was_not_read(
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(
-        disclosure::catalyst(
-            None,
-            &filings,
-            calendar.as_ref(),
-            MarketId::Us,
-            "AAPL",
-            admitted
-        ),
-        CatalystReading::NotApplicable
+    // The US: the day's 8-Ks (decision day = the New York date, 2026-09-21 at 21:08 EDT); 1.01
+    // is the positive the KR supply contract is.
+    let agreement = polled(
+        "0000320193-26-000202",
+        "8-K:1.01,9.01",
+        "2026-09-21",
+        admitted,
     );
+    match disclosure::catalyst(
+        None,
+        std::slice::from_ref(&agreement),
+        calendar.as_ref(),
+        MarketId::Us,
+        "AAPL",
+        admitted,
+    ) {
+        CatalystReading::Read { today, source, .. } => {
+            assert_eq!(today.len(), 1);
+            assert!(today[0].classification.severity > 0, "{today:?}");
+            assert_eq!(source.as_deref(), Some(disclosure::SEC_SOURCE));
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// The exit fires on a polled exit filing dated on or after the entry date,
@@ -1001,20 +1045,23 @@ fn a_polled_exit_filing_fires_the_exit_the_same_session() {
         ),
         None
     );
-    assert_eq!(
-        memo.exit_trigger(
+    // The US: the same exit on a 4.02 (non-reliance = audit rejection), the SEC source named; a
+    // KR-only category the 8-K has no item for (the halt) never reaches a US lot through an 8-K.
+    let non_reliance = polled("0000320193-26-000303", "8-K:4.02", SESSION, at);
+    let (source, hit) = memo
+        .exit_trigger(
             "lot-3",
             None,
-            &[halt],
+            &[non_reliance],
             calendar.as_ref(),
             MarketId::Us,
             "AAPL",
             entered,
-            at
-        ),
-        None,
-        "the rule is DART's: KR only"
-    );
+            at,
+        )
+        .expect("a 4.02 exits a US lot");
+    assert_eq!(source, stock_host::composition::disclosure::SEC_SOURCE);
+    assert_eq!(hit.classification.category, "audit_rejection");
 }
 
 /// `STRATEGY.md` §4-1 약화 · §7-1c (51f87cd4, 2026-10-06; review C1): a
