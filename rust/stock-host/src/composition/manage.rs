@@ -1020,6 +1020,9 @@ pub enum Cause {
     /// zone breakout withdraws — the zone machine starts there, legs filled or not
     /// ([`zone_step`]).
     LegsWithdrawnOnZoneBreakout,
+    /// §19 ① (정민님 2026-10-13): a strong resistance band rejected the price over the lot's
+    /// average — the whole lot takes its profit ([`zone_step`]).
+    ZoneRejectTakeProfit,
 }
 
 impl Cause {
@@ -1049,6 +1052,7 @@ impl Cause {
             Cause::InvalidationJudgement => "INVALIDATION_JUDGEMENT",
             Cause::FailedBreakout => "FAILED_BREAKOUT",
             Cause::LegsWithdrawnOnZoneBreakout => "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT",
+            Cause::ZoneRejectTakeProfit => "PM_TP_ZONE_REJECT",
         }
     }
 
@@ -1077,6 +1081,7 @@ impl Cause {
             "INVALIDATION_JUDGEMENT" => Cause::InvalidationJudgement,
             "FAILED_BREAKOUT" => Cause::FailedBreakout,
             "LEGS_WITHDRAWN_ON_ZONE_BREAKOUT" => Cause::LegsWithdrawnOnZoneBreakout,
+            "PM_TP_ZONE_REJECT" => Cause::ZoneRejectTakeProfit,
             other => Cause::Rule(Rule::from_code(other)?),
         })
     }
@@ -4786,6 +4791,9 @@ struct ZoneBand {
     hi: Price,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    /// af's band strength (`res1_strength`, scale 3), when the fact states it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    strength_milli: Option<i64>,
     #[serde(default)]
     at_ns: i64,
 }
@@ -4860,6 +4868,11 @@ fn zone_res1(view: &TruthView, first: i64, now: i64, scale: u8) -> Option<ZoneBa
         lo: Price::new(lo.raw(), scale).ok()?,
         hi: Price::new(hi.raw(), scale).ok()?,
         id: fact.codes.get("res1_id").cloned(),
+        strength_milli: fact
+            .values
+            .get("res1_strength")
+            .filter(|strength| strength.scale() == 3)
+            .map(|strength| strength.raw()),
         at_ns: 0,
     })
 }
@@ -4930,6 +4943,22 @@ fn zone_decide(
 /// Basis points per unit, as `i128`.
 const BP_I128: i128 = 10_000;
 
+/// The band strength (scale 3) from which a resistance's rejection takes the profit
+/// (정민님 §19 ① 2026-10-13 17:0x: "강도 중·대 위 저항 존"): `6 ln 2 ≈ 4.159`, the strength at
+/// which af's hold score (`level_engine::hold_score`, `1 − e^(−s/6)`) outweighs a neutral
+/// pressure on its own [U].
+const ZONE_TP_MIN_STRENGTH_MILLI: i64 = 4_159;
+
+/// What a zone event asks of the decision beyond the stop and the add.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZoneOutcome {
+    /// Nothing more.
+    Held,
+    /// A strong resistance rejected the price over the lot's average: take the profit
+    /// (`PM_TP_ZONE_REJECT`, §19 ①).
+    TakeProfit,
+}
+
 /// The zone machine on one decision of a held playbook lot (TRADING-PIPELINE §12-1, SB-74 B):
 /// [`zone_decide`]'s event acted on —
 /// * watch: the band is kept;
@@ -4940,8 +4969,12 @@ const BP_I128: i128 = 10_000;
 ///   here, legs filled or not; the swing trail is free once they are gone), and an add
 ///   asked (`PM_ADD_ZONE_BREAKOUT`); `X'` becomes the lot's `entry_structure_lo`, so the
 ///   §4-1 close judgement (EXIT_BY_AVG) reads the new support;
-/// * rejection: the stop proposed at the latest confirmed M15 swing low since the fill
-///   (`PM_ZONE_REJECT`);
+/// * rejection (§19 ①, 정민님 2026-10-13: no fixed take-profit line — a zone decides): of a
+///   strong band ([`ZONE_TP_MIN_STRENGTH_MILLI`]) with the close over the lot's average, the
+///   whole lot takes its profit ([`ZoneOutcome::TakeProfit`], `PM_TP_ZONE_REJECT`); of a
+///   strong band under the average, nothing — the stop path has it; of a weak band (or one
+///   whose strength is not stated), the stop proposed at the latest confirmed M15 swing low
+///   since the fill (`PM_ZONE_REJECT`);
 /// * retest: an add asked (`PM_ADD_ZONE_RETEST`).
 ///
 /// An asked add stands while no add was taken since and the price is over the broken band's
@@ -4955,7 +4988,7 @@ fn zone_step(
     (judge, account): (&Judge, &AccountGates),
     inputs: &ZoneInputs<'_>,
     playbook: &mut PlaybookStop,
-) -> Result<(), ManageError> {
+) -> Result<ZoneOutcome, ManageError> {
     use stock_strategy::playbook::pm::{
         ZONE_ADD_BREAKOUT_CODE, ZONE_ADD_RETEST_CODE, ZONE_BREAKOUT_CODE, ZONE_REJECT_CODE,
     };
@@ -4974,7 +5007,7 @@ fn zone_step(
         None => {
             let (Some(x), Some(h)) = (lot.memory.entry_structure_lo, lot.state.initial_stop())
             else {
-                return Ok(());
+                return Ok(ZoneOutcome::Held);
             };
             ZoneMemory {
                 rev: lot.state.pin().originating_scenario_revision(),
@@ -4999,6 +5032,7 @@ fn zone_step(
         next.last_m15_end_ns = Some(next.last_m15_end_ns.map_or(end, |last| last.max(end)));
     }
     let mut raise: Option<(Price, &'static str)> = None;
+    let mut outcome = ZoneOutcome::Held;
     match event {
         Some(ZoneEvent::Watch(band)) => next.watch = Some(band),
         Some(ZoneEvent::Breakout(band)) => {
@@ -5035,14 +5069,23 @@ fn zone_step(
         }
         Some(ZoneEvent::Reject(band)) => {
             next.watch = None;
+            let strong = band
+                .strength_milli
+                .is_some_and(|strength| strength >= ZONE_TP_MIN_STRENGTH_MILLI);
             next.last = Some(band);
-            let trail: Vec<Bar> = m15.iter().map(|(bar, _)| *bar).collect();
-            raise = fractal_pivots(&trail, inputs.pivot_bars)
-                .into_iter()
-                .rfind(|pivot| {
-                    pivot.kind == SwingKind::Low && trail[pivot.idx].ts_ns() >= inputs.first
-                })
-                .map(|pivot| (pivot.price, ZONE_REJECT_CODE));
+            if strong {
+                if inputs.close.raw() > lot.state.avg_price().raw() {
+                    outcome = ZoneOutcome::TakeProfit;
+                }
+            } else {
+                let trail: Vec<Bar> = m15.iter().map(|(bar, _)| *bar).collect();
+                raise = fractal_pivots(&trail, inputs.pivot_bars)
+                    .into_iter()
+                    .rfind(|pivot| {
+                        pivot.kind == SwingKind::Low && trail[pivot.idx].ts_ns() >= inputs.first
+                    })
+                    .map(|pivot| (pivot.price, ZONE_REJECT_CODE));
+            }
         }
         Some(ZoneEvent::Retest(band)) => {
             next.retested = true;
@@ -5077,7 +5120,7 @@ fn zone_step(
         playbook.reason = Some(code);
     }
     lot.memory.zone = Some(next);
-    Ok(())
+    Ok(outcome)
 }
 
 /// The planned ladder legs written off and the resting ones asked to cancel at a zone
@@ -8981,7 +9024,7 @@ fn bar_step(
             read: &read,
             source_seq: view.delivery_seq,
         };
-        zone_step(
+        let outcome = zone_step(
             work,
             lot,
             view,
@@ -8990,6 +9033,23 @@ fn bar_step(
             &inputs,
             playbook,
         )?;
+        if outcome == ZoneOutcome::TakeProfit {
+            return early_exit(
+                work,
+                lot,
+                &judge,
+                account,
+                &EarlyExit {
+                    cause: Cause::ZoneRejectTakeProfit,
+                    reason: ExitReason::TakeProfit,
+                    price: close,
+                    swing_low,
+                    quality,
+                    facts: &read,
+                    source_seq: view.delivery_seq,
+                },
+            );
+        }
     }
     let ladder_higher_low_end = ladder.and_then(|(_, end)| end);
     let policy = StrategyPolicy::with_facts(
@@ -12605,6 +12665,7 @@ mod tests {
             Cause::InvalidationJudgement,
             Cause::FailedBreakout,
             Cause::LegsWithdrawnOnZoneBreakout,
+            Cause::ZoneRejectTakeProfit,
         ]);
         for cause in causes {
             assert_eq!(Cause::from_code(cause.code()).expect("parse"), cause);
@@ -12646,6 +12707,7 @@ mod tests {
             lo: p(10_500),
             hi: p(10_600),
             id: Some("D1:zone:r1".to_owned()),
+            strength_milli: Some(5_000),
             at_ns: 0,
         };
         let idle = ZoneMemory::default();

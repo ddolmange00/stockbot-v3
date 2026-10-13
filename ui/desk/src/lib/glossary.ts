@@ -2652,6 +2652,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     REVERSE_SIGNAL: '역신호 청산',
     ANTICIPATORY_STOP: '선제 손절(구조 이탈 지속)',
     FAILED_BREAKOUT: '실패 돌파 청산(15분봉 종가가 피벗 − 버퍼 아래, 돌파 봉 저가 이탈 뒤)',
+    PM_TP_ZONE_REJECT: '강한 저항 존 거부 — 평단 위 익절(15분봉 종가가 존 하단 − 버퍼 아래)',
     CLOSE_CONFIRM_BREAK: '종가 확정 구조 이탈 청산',
     THESIS_INVALIDATED: '시나리오 무효 청산',
     TAKE_PROFIT_1: '1차 익절',

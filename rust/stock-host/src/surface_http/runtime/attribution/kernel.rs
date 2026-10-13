@@ -493,6 +493,9 @@ pub fn classify(
         Some("THESIS_INVALIDATED") => ExitClass::ThesisInvalidated,
         // STR-32 §2 PB-BRK 실패 돌파 (manage `Cause::FailedBreakout`): the thesis broke.
         Some("FAILED_BREAKOUT") => ExitClass::ThesisInvalidated,
+        // §19 ① (manage `Cause::ZoneRejectTakeProfit`): a strong resistance rejected the price
+        // over the average — the profit taken on the structure.
+        Some("PM_TP_ZONE_REJECT") => ExitClass::ExitByAvgTakeProfit,
         Some("TAKE_PROFIT_1") => ExitClass::TakeProfit1,
         Some("TAKE_PROFIT_2") => ExitClass::TakeProfit2,
         Some("TARGET_REACHED") => ExitClass::TargetReached,
