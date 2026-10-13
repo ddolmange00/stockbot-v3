@@ -1518,6 +1518,9 @@ struct Prepared<'a> {
     intent_id: String,
     lot_id: String,
     capital_id: String,
+    /// The entry decision's instant — the tick's, or an earlier tick's for a
+    /// trigger held for its broker truth (`runner.rs` `hold_for_truth`).
+    decided_at_ns: i64,
     pin: PackagePin,
     /// Every row's evidence before the account and the allocation.
     evidence: Vec<String>,
@@ -2332,13 +2335,23 @@ fn prepare<'a>(
             "the decision is past its entry intent".to_string(),
         ));
     }
-    let stem = format!("{candidate}@{now}");
-    if entry.id() != format!("entry:{stem}") {
-        return Err(malformed(format!(
-            "entry link {} was not decided at {now}",
-            entry.id()
-        )));
-    }
+    // Lead 46 2026-10-13: a trigger held for its broker truth is judged again
+    // on a later tick as it was drafted (`runner.rs` `hold_for_truth`). Its
+    // decision stays the trigger's — the instant its record states, which a
+    // restarted runner finds its intent by (`entry_intent_id`) — and
+    // `standing` skips it once the record is not TRIGGERED at that instant.
+    let decided = entry
+        .id()
+        .strip_prefix(&format!("entry:{candidate}@"))
+        .and_then(|at| at.parse::<i64>().ok())
+        .filter(|at| *at <= now)
+        .ok_or_else(|| {
+            malformed(format!(
+                "entry link {} was not decided at or before {now}",
+                entry.id()
+            ))
+        })?;
+    let stem = format!("{candidate}@{decided}");
     let entry_link = TapeLink::link_id_for(StepKind::EntryPmIntent, entry.id());
     if !draft.links.iter().any(|link| link.link_id == entry_link) {
         return Err(malformed(format!("its links do not carry {entry_link}")));
@@ -2420,9 +2433,10 @@ fn prepare<'a>(
         entry_link,
         entry_key: entry.ordering().clone(),
         fingerprint: entry.semantic_fingerprint().to_string(),
-        intent_id: format!("{}{suffix}", entry_intent_id(candidate, now)),
-        lot_id: format!("{}{suffix}", entry_lot_id(candidate, now)),
+        intent_id: format!("{}{suffix}", entry_intent_id(candidate, decided)),
+        lot_id: format!("{}{suffix}", entry_lot_id(candidate, decided)),
         capital_id: format!("capital:{stem}"),
+        decided_at_ns: decided,
         pin: PackagePin::new(
             pin.strategy_package_id(),
             pin.package_hash(),
@@ -2603,6 +2617,21 @@ fn standing(
         );
     }
     match record.entry() {
+        // A draft of an earlier tick (a trigger held for its broker truth)
+        // is the record's trigger only at the instant it was decided.
+        Some(EntryState::Triggered)
+            if entry.decided_at_ns < now
+                && record.last_step_at_ns() != Some(entry.decided_at_ns) =>
+        {
+            return skip(
+                "STALE_DRAFT",
+                format!(
+                    "triggered at {:?}, the draft was decided at {}",
+                    record.last_step_at_ns(),
+                    entry.decided_at_ns
+                ),
+            );
+        }
         Some(EntryState::Triggered) => {}
         Some(EntryState::OrderPending) => {
             return match record.order() {
@@ -5193,6 +5222,7 @@ fn prepare_starter<'a>(
         intent_id: format!("{}{suffix}", starter_intent_id(candidate, now)),
         lot_id: format!("{}{suffix}", starter_lot_id(candidate, now)),
         capital_id: format!("capital:starter:{candidate}@{now}"),
+        decided_at_ns: now,
         pin: PackagePin::new(
             pin.strategy_package_id(),
             pin.package_hash(),

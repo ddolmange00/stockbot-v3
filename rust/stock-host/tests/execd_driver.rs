@@ -1540,11 +1540,16 @@ fn a_limit_outside_the_band_its_plan_carries_is_refused_at_execds_preflight() {
         "{events:?}"
     );
     // At its 상한가, on its own tick: the refusal above left the pair's truth
-    // to be restated, which the next tick does before it drives.
+    // to be restated — new risk is not admitted on it until a tick has.
+    let restated = rig.tick(&mut driver, sec(4));
     let mut at = entry("int-band-at", &instrument(), PRICE, rig.account_revision());
     at.price_band = band(PRICE);
-    assert_eq!(rig.commit(vec![at], Vec::new()).len(), 1);
-    let report = rig.tick(&mut driver, sec(4));
+    assert_eq!(
+        rig.commit(vec![at], Vec::new()).len(),
+        1,
+        "admitted once the pair is restated: {restated:?}"
+    );
+    let report = rig.tick(&mut driver, sec(5));
     assert_ne!(rig.order_state("int-band-at"), "REJECTED", "{report:?}");
 }
 
@@ -2979,7 +2984,9 @@ fn a_resting_order_expires_at_the_session_close() {
 /// never on a minute not yet knowable.
 #[test]
 fn an_after_market_protective_sell_fills_on_the_after_market_tape() {
-    let start = close_ns() - 120 * SECOND;
+    // The entry in continuous trading (15:15): a regular order in the closing
+    // call (15:20–15:30) is SESSION_CLOSED.
+    let start = close_ns() - 15 * 60 * SECOND;
     let mut rig = Rig::at(start, None);
     let first = (start - open_ns()) / SECOND;
     commit_rows(

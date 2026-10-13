@@ -6118,13 +6118,14 @@ struct Judge {
 impl Judge {
     /// The judge with the KR 하한가 lock read at `price` — the price the
     /// decision reads (IN-0064): a mark at or under the session's lower
-    /// limit locks a protective sell whatever the lot's previous mark was.
+    /// limit locks a protective sell whatever the lot's previous mark was,
+    /// and a mark off it unlocks one the previous mark locked.
     fn at_price(mut self, price: Price) -> Judge {
-        if let Ok(band) = self.instrument.price_band
-            && price.scale() == band.lower.scale()
-            && price.raw() <= band.lower.raw()
-        {
-            self.lower_limit_locked = true;
+        if self.market == MarketId::Kr {
+            self.lower_limit_locked = matches!(
+                self.instrument.price_band,
+                Ok(band) if price.scale() == band.lower.scale() && price.raw() <= band.lower.raw()
+            );
         }
         self
     }
@@ -10128,9 +10129,10 @@ fn ext_session_of(kind: &str) -> Option<OrderSession> {
 /// gates as a regular breach — an exit already working is cancelled first,
 /// the reissue backoff, the ledger. Without a window the breach is held
 /// `EXT_SESSION_ORDER_UNSUPPORTED` and arms the protection deadline, which
-/// the next window or the next regular session answers. NXT's sessions hold
-/// `NXT_NOT_SUPPORTED`; a lot with no entry ATR holds `EXT_ATR_UNKNOWN`; a
-/// session that printed nothing decides nothing. The regular stop is not
+/// the next window or the next regular session answers. A breach in one of
+/// NXT's sessions holds `NXT_NOT_SUPPORTED`; a lot with no entry ATR holds
+/// `EXT_ATR_UNKNOWN`; a session that printed nothing — NXT's always, its
+/// minutes are not collected — decides nothing and records nothing. The regular stop is not
 /// moved and never read against an extended price: the extended rule is its
 /// own, with its own buffer.
 fn ext_step(
@@ -10165,19 +10167,6 @@ fn ext_step(
     };
     let params = **params;
     let observation = mark.observation;
-    let Some(session) = ext_session_of(observation.session_kind) else {
-        hold_with(
-            work,
-            lot,
-            cause,
-            HoldReason::NxtNotSupported,
-            Some(format!(
-                "{} {}: the paper venue and the minute tape are KRX only",
-                observation.session_kind, observation.session_date
-            )),
-        );
-        return Ok(());
-    };
     let Some(low) = observation.ext_low else {
         return Ok(());
     };
@@ -10223,6 +10212,22 @@ fn ext_step(
     {
         return Ok(());
     }
+    let Some(session) = ext_session_of(observation.session_kind) else {
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::NxtNotSupported,
+            Some(format!(
+                "{} {}: low {} under the extended threshold — the paper venue and the minute \
+                 tape are KRX only",
+                observation.session_kind,
+                observation.session_date,
+                low.raw()
+            )),
+        );
+        return Ok(());
+    };
     let fact = EventId::new(format!(
         "ext:{}:{}:{}:{}:{}",
         observation.session_kind,
