@@ -988,6 +988,109 @@ pub struct TapeTarget {
     /// every cycle, and a US first contact in the pre-market pages back to its open
     /// (module doc, "Extended sessions"); KR: its NXT minutes are polled too (`crate::nxt`).
     pub held_due: bool,
+    /// A `PENDING_ENTRY` claim: an entry armed or triggered, sized on the next view. With the
+    /// lots and working orders it leads the regular head ([`TapeClass`]).
+    pub imminent: bool,
+}
+
+/// Where a target stands in the regular head and in the arrival counts
+/// ([`TapeView::arrival`]; lead 6e 2026-10-14, 정민님 "판단 지연 0"): the lots and working
+/// orders, then the entries being decided, then the other candidates, then the names only
+/// observed or shown. The head polls the live lanes class by class, each class in the
+/// demand's order, so those first ones are polled first in every minute however many
+/// targets follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TapeClass {
+    /// `held_due`: an open position or a working order.
+    Held,
+    /// `imminent`: a pending entry.
+    Imminent,
+    /// Any other target that takes a boundary book (`book_due`): a candidate.
+    Candidate,
+    /// Observed only (an `OBSERVING` candidate, a desk claim): no book.
+    Observed,
+}
+
+impl TapeClass {
+    /// Contract string (`HELD`, `IMMINENT`, `CANDIDATE`, `OBSERVED`).
+    pub const fn code(self) -> &'static str {
+        match self {
+            TapeClass::Held => "HELD",
+            TapeClass::Imminent => "IMMINENT",
+            TapeClass::Candidate => "CANDIDATE",
+            TapeClass::Observed => "OBSERVED",
+        }
+    }
+
+    /// The class of `target`.
+    pub const fn of(target: &TapeTarget) -> TapeClass {
+        if target.held_due {
+            TapeClass::Held
+        } else if target.imminent {
+            TapeClass::Imminent
+        } else if target.book_due {
+            TapeClass::Candidate
+        } else {
+            TapeClass::Observed
+        }
+    }
+}
+
+/// How late a class's new regular minutes reached the writer ([`TapeView::arrival`]): from
+/// the minute's end to the answer that held it complete (the bar's `ingested_at_ns`), live
+/// lanes only — a first contact's paged-back minutes are history, not arrivals.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ArrivalStats {
+    /// New minutes counted, this session.
+    pub minutes: u64,
+    /// Their delays summed, ms (the mean = `total_ms / minutes`).
+    pub total_ms: u64,
+    /// The longest, ms.
+    pub max_ms: u64,
+    /// The latest, ms.
+    pub last_ms: Option<u64>,
+    /// Within 3 s of the minute's end.
+    pub within_3s: u64,
+    /// Within 5 s (3 s excluded).
+    pub within_5s: u64,
+    /// Within 15 s (5 s excluded).
+    pub within_15s: u64,
+    /// Within 60 s (15 s excluded).
+    pub within_60s: u64,
+    /// Later than 60 s.
+    pub over_60s: u64,
+}
+
+impl ArrivalStats {
+    /// Counts one minute that arrived `ms` after its end.
+    pub fn record(&mut self, ms: u64) {
+        self.minutes += 1;
+        self.total_ms = self.total_ms.saturating_add(ms);
+        self.max_ms = self.max_ms.max(ms);
+        self.last_ms = Some(ms);
+        match ms {
+            0..=3_000 => self.within_3s += 1,
+            3_001..=5_000 => self.within_5s += 1,
+            5_001..=15_000 => self.within_15s += 1,
+            15_001..=60_000 => self.within_60s += 1,
+            _ => self.over_60s += 1,
+        }
+    }
+
+    /// Another tape's counts added (two keys, [`merge_views`]); `last_ms` stays this one's.
+    pub fn merge(&mut self, other: &ArrivalStats) {
+        self.minutes += other.minutes;
+        self.total_ms = self.total_ms.saturating_add(other.total_ms);
+        self.max_ms = self.max_ms.max(other.max_ms);
+        if self.last_ms.is_none() {
+            self.last_ms = other.last_ms;
+        }
+        self.within_3s += other.within_3s;
+        self.within_5s += other.within_5s;
+        self.within_15s += other.within_15s;
+        self.within_60s += other.within_60s;
+        self.over_60s += other.over_60s;
+    }
 }
 
 /// What one cycle wrote.
@@ -1075,6 +1178,13 @@ pub struct TapeView {
     pub us_turnover_out_of_tolerance: u64,
     /// KR: the NXT pre-/after-market minutes (`crate::nxt`).
     pub nxt: crate::nxt::NxtView,
+    /// How late each class's new regular minutes arrived ([`TapeClass`] code →
+    /// [`ArrivalStats`]), this session.
+    pub arrival: BTreeMap<&'static str, ArrivalStats>,
+    /// The same for the names the socket carries: their prints roll the minute at its end,
+    /// so this is how much later the REST minute came than the roll-up would — recorded
+    /// only (lead 6e 2026-10-14).
+    pub arrival_ws_held: ArrivalStats,
 }
 
 /// The app key whose tape polls `instrument` when the tape runs on `keys` keys (lead 46
@@ -1152,6 +1262,10 @@ pub fn merge_views(views: &[&TapeView]) -> Option<TapeView> {
             .latency_ms_max
             .max(view.rest_stats.latency_ms_max);
         merged.lanes.extend(view.lanes.iter().cloned());
+        for (class, stats) in &view.arrival {
+            merged.arrival.entry(*class).or_default().merge(stats);
+        }
+        merged.arrival_ws_held.merge(&view.arrival_ws_held);
         for error in &view.errors {
             if merged.errors.len() < 5 {
                 merged.errors.push(error.clone());
@@ -1273,7 +1387,7 @@ impl Tape {
             let tail_end = deadline.checked_sub(BACKFILL_RESERVE).unwrap_or(deadline);
             let head_end = tail_end.checked_sub(TAIL_WINDOW).unwrap_or(tail_end);
             let mut slots: BTreeMap<String, (&'static str, Option<String>)> = BTreeMap::new();
-            let live: Vec<&TapeTarget> = targets
+            let mut live: Vec<&TapeTarget> = targets
                 .iter()
                 .filter(|target| {
                     self.lanes
@@ -1283,6 +1397,9 @@ impl Tape {
                         == LaneState::Live
                 })
                 .collect();
+            // The lots, the working orders and the entries being decided first, whatever the
+            // list's order; each class in the demand's order (a stable sort).
+            live.sort_by_key(|target| TapeClass::of(target));
             let mut head = 0;
             for target in &live {
                 if tokio::time::Instant::now() >= head_end {
@@ -1445,6 +1562,21 @@ impl Tape {
         self.view.bars += bars.len() as u64;
         self.view.ext_bars += ext_bars.len() as u64;
         self.view.books += quotes.len() as u64;
+        // How late the live lane's new minutes came (`TapeView::arrival`).
+        if live {
+            let class = TapeClass::of(target).code();
+            for row in bars.iter().filter(|row| row.revision == 0) {
+                let Some(ingested) = row.ingested_at_ns else {
+                    continue;
+                };
+                let late_ms =
+                    u64::try_from((ingested - (row.ts_ns + MINUTE_NS)) / 1_000_000).unwrap_or(0);
+                self.view.arrival.entry(class).or_default().record(late_ms);
+                if target.ws_held {
+                    self.view.arrival_ws_held.record(late_ms);
+                }
+            }
+        }
         // What the US turnovers were beside the prices (module doc).
         for row in bars.iter().chain(ext_bars.iter()) {
             if row.market != MarketId::Us.code() {
@@ -1726,6 +1858,8 @@ impl Tape {
             us_turnover_missing: self.view.us_turnover_missing,
             us_turnover_out_of_tolerance: self.view.us_turnover_out_of_tolerance,
             nxt: self.nxt.view().clone(),
+            arrival: self.view.arrival.clone(),
+            arrival_ws_held: self.view.arrival_ws_held.clone(),
             ..TapeView::default()
         };
         for target in targets {

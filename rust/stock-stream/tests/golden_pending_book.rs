@@ -120,6 +120,7 @@ fn target(id: &str) -> TapeTarget {
         ws_held: false,
         book_due: true,
         held_due: false,
+        imminent: true,
     }
 }
 

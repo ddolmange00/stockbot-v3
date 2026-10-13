@@ -172,6 +172,7 @@ pub fn pending_book_targets(
             ws_held: false,
             book_due: true,
             held_due: false,
+            imminent: true,
         });
     }
     targets
