@@ -490,25 +490,32 @@ fn every_package_pm_is_the_priority_table_s() {
     }
 }
 
-/// The STR-32 playbook versions (and PB-EVT's 1.1.0, S04 1.6.1, S06 / S09 1.2.0): the runner
+/// The STR-32 playbook versions (and PB-EVT's 1.1.0, S04 1.6.1, S06 / S09 1.2.0, the warmup-60
+/// versions S04 1.6.2, S04R 1.1.1, S03S 1.2.1, S07 / S08 / S10 1.1.1): the runner
 /// set's check above for the versions it does not list — every row's `pm` is the compiled package's PM axis (its
 /// `+playbook-pm.<rule>` suffix the PM rule in force), and the table's `pm_axes` states that
 /// axis with the package's canonical PM text. A stale row would rank its pair
 /// `priority_row_missing` only at run time.
 #[test]
 fn every_playbook_version_pm_is_the_priority_table_s() {
-    const PLAYBOOK_VERSIONS: [(&str, &str); 11] = [
+    const PLAYBOOK_VERSIONS: [(&str, &str); 17] = [
         ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
+        ("S03S_SWING_PULLBACK_BUY", "1.2.1"),
         ("S04_SWING_BREAKOUT", "1.6.0"),
         ("S04_SWING_BREAKOUT", "1.6.1"),
+        ("S04_SWING_BREAKOUT", "1.6.2"),
         ("S04_SWING_RETEST", "1.1.0"),
+        ("S04_SWING_RETEST", "1.1.1"),
         ("S06_SWING_TREND_FOLLOW", "1.1.0"),
         ("S06_SWING_TREND_FOLLOW", "1.2.0"),
         ("S09_VALUE_PULLBACK_BUY", "1.1.0"),
         ("S09_VALUE_PULLBACK_BUY", "1.2.0"),
         ("S10_WYCKOFF_SPRING", "1.1.0"),
+        ("S10_WYCKOFF_SPRING", "1.1.1"),
         ("S07_EVENT_GAP_FILL", "1.1.0"),
+        ("S07_EVENT_GAP_FILL", "1.1.1"),
         ("S08_EVENT_CONTINUATION", "1.1.0"),
+        ("S08_EVENT_CONTINUATION", "1.1.1"),
     ];
     let table: serde_json::Value =
         serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
@@ -571,8 +578,7 @@ fn an_entry_hold_the_profile_turns_on_must_be_read_by_the_entry_guard() {
         let source = package_source(id, "1.2.0");
         let package = compiled_in(&source, &context);
         assert_eq!(
-            package.frozen.ir.entry.can_trigger,
-            "setup_fire AND NOT setup_hold",
+            package.frozen.ir.entry.can_trigger, "setup_fire AND NOT setup_hold",
             "{id} 1.2.0"
         );
         compiled_in(&package_source(id, "1.1.0"), &context);
