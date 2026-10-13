@@ -217,11 +217,14 @@ def test_compare_measures_the_overlap_against_the_archive(tmp_path: Path, auctio
         assert (result["pairs"], result["passed"], result["causes"]) == (1, 1, {})
         assert code == job.EXIT_OK
         return
-    # The archive's auction holds 80, the lake's 50; the rest agrees: SB-43b's short auction.
+    # The archive's last bar holds 80, the lake's auction 50; the rest agrees: the archive's off-hours fold.
     assert (result["pairs"], result["passed"]) == (1, 0)
-    assert result["causes"] == {"CLOSING_AUCTION_MISSING": 1}
+    assert result["causes"] == {"CREON_OFFHOURS_CLOSE_FOLDED": 1}
     fail = result["first_fails"][0]
-    assert (fail["cause"], fail["total_diff"]) == ("CLOSING_AUCTION_MISSING", round(30 / 130, 5))
+    assert (fail["cause"], fail["total_diff"]) == (
+        "CREON_OFFHOURS_CLOSE_FOLDED",
+        round(30 / 130, 5),
+    )
     assert code == job.EXIT_COMPARE
 
 
