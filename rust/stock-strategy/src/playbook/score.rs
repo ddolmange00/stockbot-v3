@@ -17,11 +17,12 @@
 //!   shows in `coverage_ppm = ⌊Σ w(known) · 10⁶ / Σ w(all)⌋` (AGENTS §3).
 //! * Grade: A ≥ 0.75 · B ≥ 0.55 · C ≥ 0.35 · D otherwise [U]. The floor in
 //!   `score_ppm` keeps the boundaries exact (`⌊x⌋ ≥ 750_000 ⇔ x ≥ 750_000`).
-//! * Coverage below 0.5 sets the grade to **B** — the base risk — and says so
-//!   (`coverage_low`), whatever the score (STR-32 §0-2 amended, lead 46
-//!   2026-10-13: most producers do not exist yet, and a C cap would cut every
-//!   entry to 0.75 — a hidden reduction against decision h). No known row at
-//!   all is coverage 0: no score, grade B, `coverage_low`.
+//! * The grade is the score's alone (rule .8, lead 46 C2 review 4: the forced B under half
+//!   coverage hid the score and let a 0.35 card through — a fallback that hides the
+//!   symptom). Coverage under 0.5 is recorded (`coverage_low`), never a grade. No known
+//!   row at all is coverage 0: no score, so no grade can be read — grade D, and the
+//!   caller refuses the entry by its own cause (`SCORE_COVERAGE_LOW`, not the threshold;
+//!   [`ScoreCard::scored`]).
 //! * Tier: A 1.25 · B 1.00 · C 0.75 · D 0.50 of the base [U]. The base is what
 //!   sizing uses today (B = today): the package `risk_bp` for single entries,
 //!   NAV 4 % = 400 bp for the PB-PULL ladder (so A 500 · B 400 · C 300 · D 200).
@@ -81,7 +82,7 @@ use crate::policy_params::PPM;
 
 /// Rule version of this module (bump on any change of a table, anchor,
 /// boundary or tier).
-pub const SCORE_RULE: &str = "playbook_score.2026-10-13.7";
+pub const SCORE_RULE: &str = "playbook_score.2026-10-13.8";
 
 /// Grade boundaries in ppm of score [U].
 pub const GRADE_A_MIN_PPM: u32 = 750_000;
@@ -89,7 +90,7 @@ pub const GRADE_A_MIN_PPM: u32 = 750_000;
 pub const GRADE_B_MIN_PPM: u32 = 550_000;
 /// See [`GRADE_A_MIN_PPM`].
 pub const GRADE_C_MIN_PPM: u32 = 350_000;
-/// Coverage under this sets the grade to B (the base risk), `coverage_low`.
+/// Coverage under this is recorded (`coverage_low`); it never sets the grade (rule .8).
 pub const COVERAGE_CAP_PPM: u32 = 500_000;
 
 /// The entry threshold (STR-32 §0-3 5, 정민님 2026-10-13 05:3x "일정 수치 이상이면
@@ -1381,6 +1382,12 @@ impl ScoreCard {
         self.grade != Grade::D
     }
 
+    /// Whether a score was read at all: some row is known (rule .8). A card without one
+    /// does not enter, by the coverage, not the threshold.
+    pub const fn scored(&self) -> bool {
+        self.score_ppm.is_some()
+    }
+
     /// The risk of this entry: `⌊base_risk × risk_tier_ppm / 10⁶⌋` — the only
     /// sizing hook of §0-2. `base_risk` is today's base in any integer unit
     /// (the package `risk_bp`, or 400 bp = NAV 4 % for the PB-PULL ladder).
@@ -1477,11 +1484,7 @@ pub fn score_in(
         .checked_div(weight_all)
         .map_or(0, |quotient| quotient as u32);
     let coverage_low = coverage_ppm < COVERAGE_CAP_PPM;
-    let grade = if coverage_low {
-        Grade::B
-    } else {
-        score_ppm.map_or(Grade::B, Grade::of_score_ppm)
-    };
+    let grade = score_ppm.map_or(Grade::D, Grade::of_score_ppm);
 
     let mut unrecognized: Vec<String> = inputs
         .iter()
