@@ -17,6 +17,15 @@
 - 첫 실제 API 호출 때 확인(8f): ① 스트림 유휴 180 s — 긴 thinking 중 ping 이 그보다 잦은지(중간 '응답 스트림 시간 초과'면 이 값이 원인, 그냥 재시도하지 말 것) ② 대체 모델이 응답한 첫 호출의 message_delta.usage 원문 1건(키 없음) 보관 — usage.iterations 의 model 필드로 시도별 과금 귀속 확인.
 - 모의(KR 전용, 정민님 10-13): 연장 세션 주문은 KIS 모의가 받지 않음 → de 가 AccountGates.extended_orders(모의=거짓) 구현 중. US 모의 매도 TR 은 출처 충돌(VTTT1001U vs 샘플 VTTT1006U) — US 모의를 켤 때 첫 응답으로 확인.
 
+## 3-1. 주간 사용 한도 (04:3x)
+- de 의 감사 서브에이전트 4개 중 2개가 **계정 주간 사용 한도(리셋 10-17 08:00)** 로 출력 없이 멈췄다. 리드·작업 세션도 언제든 멈출 수 있다 → 새 서브에이전트 금지(세 세션에 공지), 단위마다 바로 커밋.
+- 멈추면: 통합 머리 = wk/33-tonight-base(04:3x 기준 329724895), 작업 브랜치 = wk/2a-ext7·wk/c2-n15(de), wk/02-final·wk/ec-sb52(84), wk/5a-report·wk/af-intraday(8f). 회차 로그 = 이 세션 scratchpad\lead\ (w6 = Windows 휠·pytest·clippy -D·Windows 전용, n20 = 맥 전체 시험).
+
+## 3-2. de CODEMAP 재대조 결과 (wk/de-codemap 1b666707a, §8·§9·§12·§13·§17 만 — §7·§10·§11·§14 는 미재대조)
+- 남은 구현(결정 불필요): A1 S06/S09 1.1.0 entry_hold 가 발화를 안 막음(새 판 1.2.0 + 컴파일러 검사) · A2 존 돌파 불타기가 돌파 바에 못 나감 · A3 강한 거부 익절이 게이트에 보류되면 재시도 없음 · A4 ④ 감시 표지가 why_not 에 덮임/DROPPED 누락 · A5 존 사건 테이프 링크·CONFLUENCE id·개정 사슬·이중 접두 · A6 재시험 판정이 다음 존 감시에 가려짐 · A7 트리거·스타터 따로 중재 · A8 호가 30 s 보류 재판정 · A9 Verdict.records 미전달 · A10 PB-MOM H = 그날 구조 저점 · A11 M1 레인 없는 종목 원인 표지 · A12 on_bar 통합 시험 · A13 --tape-keys 2 · A14 재보정 실행부(측정 뒤) · A15 문서 정정.
+- 리드 결정: D1 거부는 터치 먼저(①정정, owner-decisions) · D2 존 기계 시작 = 다리 다 참 ∨ res1 돌파 · D3 보유 중 개정 = 새 E·새 다리 · D4 플레이북별 구조선 [U] · D6 모의 연장 이탈 → 개장 첫 정규 가격 재판정 · D8 BRK-PB 상한 (E+0.5 ATR)×1.03 [U] · D9 스타터 칸 띠 안 T2 [U] · D10 coverage<0.5 → B.
+- **정민님께 올림**: D5 US 8-K 항목 보유 청산(새 청산 규칙 — 지금은 catalyst_today 만 KR 과 같은 정의) · D7 KR NXT 연장 세션 이탈(NXT 분봉 수집이 필요해 범위 큼, 지금은 NXT_NOT_SUPPORTED 원인 표기).
+
 ## 4. 슬롯
 - Windows: 02:2x~04:25 crypto-9c 에 빌려줌(그 세션이 C:/pt/hier_ab/cargo_slot 에 끝 시각). 그동안 맥만 사용. 이후 필요한 Windows 일: 전체 clippy -D(경고 일괄 정리 검증), af D 골든(실 lake), 5a report-bundle 실 lake 1회, Windows 전용 시험 재확인, 최종 게이트.
 - 정리한 것: clippy 서브에이전트 worktree `C:\t\6e-clippy`·브랜치 삭제. de 가 b6/c2 worktree 9개·target 3개 정리(+22 GB).
