@@ -27,6 +27,9 @@
 
 - **⚠ 오늘 저녁 18:30 KST 뒤 데이터 작업(리드 1회성 작업, 키 실행)**: 운영 lake KR D1 전 기간에 **KOSDAQ 지수 행이 0** → KOSDAQ 종목 국면·RS·사이징 축 전부 not ready. `python -m stockbot_io.jobs.ingest_benchmarks --market KR --board KOSDAQ --history-sessions 1000 --to <마감일> --lake-root data/lake/canonical --token-cache-dir data/state`(KIS 업종 1001, 시세 키). 그 뒤 af 데이터 단계(job-af-1014.ps1). 8f 가 한 스크립트로 묶음 = `C:\Users\ddolm\AppData\Local\Temp\claude\C--Users-ddolm-orca-stockbot-v3\f8213422-ed53-446d-92ab-13eca92c7b43\scratchpad\af-data\job-af-1014.ps1 -Wheel <휠 폴더> -Src <같은 커밋 체크아웃>`(리드 06:2x 전문 검토 승인). 15:40 뒤 Windows 회차로 통합 머리 휠 빌드 → `C:\t\6e-data` worktree(같은 커밋) → 18:35 시작 1회성 작업 등록(끝나면 해제). 결과 vol_target_kosdaq/kospi.json 은 그 폴더 → 8f 에 알림. 적재 뒤 8f 가 KOSDAQ vol target 측정.
 
+- **패키지 판 전환(설치 step o, de 07:0x)**: D1 warmup 260→60·W1 20→12 새 판 = S04 1.6.2 · S04R 1.1.1 · S03S 1.2.1 · S07/S08/S10 1.1.1 · S06/S09 1.2.0(A1 과 같은 판). 열린 후보·lot 이 있으면 옛 판 NO_NEW 로 넘김(packages handover).
+- **촉매 영수증(8f)**: 새 휠 전에는 catalyst_today 가 전부 DISCLOSURE_DAY_UNREAD — 휠·설치 뒤 dart_list_receipts.v1 이 써져야 채워짐.
+
 ## 3-1. 주간 사용 한도 (04:3x)
 - de 의 감사 서브에이전트 4개 중 2개가 **계정 주간 사용 한도(리셋 10-17 08:00)** 로 출력 없이 멈췄다. 리드·작업 세션도 언제든 멈출 수 있다 → 단위마다 바로 커밋.
 - 04:3x 에 새 서브에이전트를 금지했다가 04:5x 정민님 지시("sonnet 이던 opus 던 역할 잡다한 거 분배해서 빨리")로 해제: 조사·감사·기계적 수정 = sonnet, 설계·안전·전략·핵심 구현 = opus. 429 면 다른 모델로 재위임. 세션당 동시 2–3개, 같은 파일 동시 수정·서브에이전트 cargo 금지.
