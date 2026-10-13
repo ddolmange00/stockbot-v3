@@ -679,12 +679,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\ddolm\orca\stockbot
 - 스크립트가 정한 규칙 두 가지(97 확인):
   - 미리보기 스위치: h 뒤에 두 파일(deploy.toml·shadow_config.json)이 다를 때만 불합격이다. h 전에 다른 것은 step o 의 deploy init 이 shadow_config.json 을 다시 쓰기 때문이다.
   - SLOW_STEP: runner_tick 1초 초과 줄 수 ÷ loop.runner_tick 관측 수가 0.5 이상이면 불합격이다.
+  - 1b execd 주행(46 2026-10-13): 지금 `driver_stall.stalled` 이거나 h 뒤 `SHADOW_DRIVER_STALLED` 줄이 있으면 불합격, 실패 중이나 멈춤 전이면 미확인.
+  - 1c execd 수명 상태(SB-48 D-6, 설치 뒤 첫 세션부터): READY 합격. DEGRADED 는 위 '스택 상태' 행의 세 조건을 모두 만족할 때만 합격(30초 두 번 읽어 UNKNOWN 수를 비교한다). READY 전(RECOVERING·STARTING)은 기동 뒤 15분 안이면 미확인, 지나면 불합격.
 - sla.json 은 v4 이상을 받는다. v5 부터는 stages 에 max_ns 가 있다(SB-11, 본선 반영 10-12 17시, 다음 설치부터 — 칸 상한이라 1 s 근처에서 크게 나오는 쪽으로 틀린다, 아래 11).
 - 표의 어느 행이든 판정이 '미확인'이면 사람이 아래 행별 명령으로 읽는다.
 
 | 시점 | 확인 | 명령·위치 | 기대 |
 |---|---|---|---|
-| h 직후 | 스택 상태 | `C:\stock\bin\stockctl.exe health C:/stock/state --config C:/stock/deploy/stockctl.toml` | stockctl SERVING · runtime/execd `host_safety_verified=true`·`execution_connected=true`·fault 없음 · runtime `READY` · execd `RECOVERING`(설계 — 남은 조건 `EXECUTION_MODE_LOADED` 하나, 생산자 없음 `rust/stock-host/README.md:731`; 첫 부팅이 강제 종료로 끝났으면 `dirty_restart=true`, 거부 아님) · collector IDLE/STREAMING · broker_view SYNCED |
+| h 직후 | 스택 상태 | `C:\stock\bin\stockctl.exe health C:/stock/state --config C:/stock/deploy/stockctl.toml` | stockctl SERVING · runtime/execd `host_safety_verified=true`·`execution_connected=true`·fault 없음 · runtime `READY` · execd `READY`(**설치 뒤 첫 세션부터**, SB-48 D-6: Shadow venue 가 열리며 `EXECUTION_MODE_LOADED` 를 진술한다 — 그 전 릴리스는 `RECOVERING` 이 설계였다; 첫 부팅이 강제 종료로 끝났으면 `dirty_restart=true`, 거부 아님). READY 뒤 `DEGRADED` 는 스크립트 1c 의 세 조건(① 못 채운 조건이 RECONCILE 하나이고 불일치가 전부 `UNKNOWN_RECOVERY` 주문 ② 열린 UNKNOWN 수가 30초 사이 줄거나 execd 기동 뒤 15분 안 ③ 다른 사유 없음)을 모두 만족할 때만 합격, 아니면 불합격 · execd `driver_stall` 없음(1b, 연속 20틱/60초 실패 = 멈춤 = 불합격) · collector IDLE/STREAMING · broker_view SYNCED |
 | h 직후 | 부팅 기록 | `C:\stock\logs\stack.log` | `HOST_OPEN_STAGE`(runtime·execd) · `SHADOW_RUNNER_BOOTED` · `SHADOW_BOOT_REFUSED`/`HOST_COMPOSITION_REFUSED`/`old Python daemon` 없음 |
 | h 직후 | 세대·패키지 | 요약(l) 줄 · `stockctl packages list C:/stock/state` · deploy 로그 o 절 | runtime 21 · execution 8 · `S04_SWING_BREAKOUT@1.5.1=ACTIVE` · `S04_SWING_RETEST@1.0.0` · `S03S_SWING_PULLBACK_BUY@1.0.0` · `S06_SWING_TREND_FOLLOW@1.0.0` · `S07_EVENT_GAP_FILL@1.0.0` · `S08_EVENT_CONTINUATION@1.0.0` · `S09_VALUE_PULLBACK_BUY@1.0.0` · `S10_WYCKOFF_SPRING@1.0.1` 모두 `=ACTIVE` · `ACC_HIDDEN_GEM@1.0.0=RETIRED` · o 로그에 `supersede: 145 open candidate(s) of S04_SWING_BREAKOUT@1.0.0 …`(첫 부팅 뒤 수와 같아야 함)·`activate: revision N -> N+1` · deploy.toml `corporate_action_revision` = 3 뒤 값 |
 | h 직후 | 모의 venue | 설치일 2단계의 합격 기준 · `stack.log` `PAPER_VENUE_STATUS`·`PAPER_ACCOUNT_STATUS` · `C:\stock\state\paper_account_status.json` | 리허설로 보지 않는다(prep 이 `[[paper]]` 를 지운다, 1e8a47d5) · `deploy-init.txt` WARNING 2줄 · `shadow_config.json` 에 `"paper"` · 키 파일이 없으면 venue `DISABLED`·`PAPER_ENV_MISSING`, 계좌 `EXCLUDED`·`PAPER_ACCOUNT_NOT_OPENED` 이고 Shadow 는 READY(설계) |
