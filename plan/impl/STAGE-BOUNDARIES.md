@@ -90,7 +90,8 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 | K3 | V1–V3 판 퇴역, 그 판 전용 단 제거(옛 ③ CLOSE_CONFIRM_BREAK 포함 — K2 흡수) | 정민님 10-06 TP·시간 청산·giveback 폐지 + 미배포 |
 | D4·D6·S7-7·A7(한 종목 한 요청·한 중재) | 태그에 없음 → 재생에서 차이로 보임 | owner-decisions 10-14 · 6e-lead.md |
 | 관문 합침(M1–M19) | 두 관문이 동시에 막을 때 **남는 보류 코드만** 바뀜(보류/통과는 같음) | de 대응표 §I |
-| F-K1·K4·K6·K7·K10 | 특징 층 중복 구현 정본화로 값이 달라지는 곳: INV 버퍼선 1 raw · 스캔 RVOL 거름 · CA 의심 제한폭 정수화 · 연장 세션 M3 격자 · 조기 폐장 세션 창 | 8f 술어 표 §5(K1–K11 정본·차이) |
+| V1·V4·V6·V7·V9·V10·V11 | 특징 층 '값 합침'(중복 구현 정본화)으로 값이 달라지는 곳 — 연장 이탈 ext_low 등, 각 줄은 8f 술어 표 §5(20e719aad) | 8f 술어 표 §5(V 목록) |
+| G4 | 밸류에이션 하나(기준 가격 = 마지막 완료 종가+날짜, EPS = 지배주주 TTM/FY, BPS = 지배 자본÷그날 주식수) → 1단 PER·PBR 이 바뀌는 종목(비지배 지분 큰 지주) | 8f 공백 설계 docs/research/2026-10-14-report-gaps-design.md |
 | 기록만 늘어남 | ZONE_TP_GIVEN_UP · 불타기 거절 11 · Accumulate·ladder 보류 기록 · EXT_BREACH_RECOVERED_AT_OPEN · STARTER_SUPERSEDED_BY_TRIGGER · `<코드>_SUPERSEDED` | 결정 행동은 같음 |
 
 - 이미 태그 96f3731d4 에 들어 있어 차이를 만들지 않는 것: A5·A6·A8·A9·A10·A11·A12·D7/NXT ⑦·D8·D9 (de 가 merge-base 로 확인). US 사다리(프로필 시장 목록)의 태그 포함 여부는 재생 준비 때 확인.
