@@ -17,8 +17,9 @@
 //! across the close, an extended cycle spending at most
 //! `EXT_CALLS_PER_MINUTE` calls, the lots and working orders first every
 //! cycle, the rest resuming where it stopped, a lot's US first contact paged
-//! back to the pre-market's open, an answer without an extended minute counted; and the collector's tiers count every
-//! demand as socket, REST or unfed.
+//! back to the pre-market's open, an answer without an extended minute
+//! counted; and the collector's tiers count every demand as socket, REST or
+//! unfed.
 
 mod common;
 
