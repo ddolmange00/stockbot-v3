@@ -5604,6 +5604,188 @@ fn regime_and_breadth_are_the_kernels_over_the_benchmark_and_the_universe() {
     assert!(on(&again, "kr-regime").is_empty() && on(&again, "kr-breadth").is_empty());
 }
 
+/// The KR regime is read by board (SB-56, `derive_regime.rs` "Boards"): a KOSDAQ name's
+/// `REGIME.COMPOSITE` is the kernels over the KOSDAQ index lane — the volatility on the rule
+/// without absolute cuts — a KOSPI name's the market benchmark's, each naming its board; the
+/// breadth stays the market's; neither index's own view publishes; a name whose board is not
+/// stated reads no regime — a `MISSING` fact saying why, never KOSPI's; a transfer of listing
+/// moves the name's regime at its next view.
+#[test]
+fn a_kosdaq_name_reads_the_kosdaq_index_regime() {
+    const KOSDAQ: &str = "KRX:KOSDAQ";
+    let last = "2025-06-30";
+    let days = days_ending(last, 300);
+    // KOSPI climbs, the KOSDAQ index falls: the two boards trend apart.
+    let kospi: Vec<Row> = (0..300_i64)
+        .map(|k| {
+            let close = 2_500 + 2 * k + k % 17 - 8;
+            bar_row(close - 3, close, 4, 1_000_000)
+        })
+        .collect();
+    let kosdaq: Vec<Row> = (0..300_i64)
+        .map(|k| {
+            let close = 1_400 - 2 * k + k % 3;
+            bar_row(close + 2, close, 5, 800_000)
+        })
+        .collect();
+    let mut lake = rows(BENCH, &days, &kospi);
+    lake.extend(rows(KOSDAQ, &days, &kosdaq));
+    let universe: Vec<String> = (0..25).map(|i| format!("KRX:1{i:05}")).collect();
+    for (i, id) in universe.iter().enumerate() {
+        let i = i as i64;
+        let series: Vec<Row> = (0..300_i64)
+            .map(|k| {
+                let close = 10_000 + 100 * i + k * (i % 5 - 2) * 3 + (k * (7 + i)) % 40 * 5;
+                bar_row(close - 10, close, 15, 100_000 + 1_000 * i)
+            })
+            .collect();
+        lake.extend(rows(id, &days, &series));
+    }
+    let mut routes = ROUTES.to_vec();
+    routes.push(("kr-regime", derive_regime::REGIME, KRX));
+    routes.push(("kr-breadth", derive_regime::BREADTH, KRX));
+    let facts: Vec<&str> = DECLARED
+        .into_iter()
+        .chain(derive_regime::DERIVED_CAPABILITIES)
+        .collect();
+    let mut world = World::holding_on(&lake, derived::SETUPS_WINDOW, &routes, &facts);
+    let evening = kst(last, 20, 0);
+    world.until(evening);
+    let members: BTreeSet<String> = universe.iter().cloned().collect();
+    let mut derivation = world
+        .derivation(0)
+        .with_benchmarks(&[(MarketId::Kr, BENCH.to_string())])
+        .expect("a benchmark")
+        .with_board_benchmarks(&[
+            (MarketId::Kr, "KOSPI".to_string(), BENCH.to_string()),
+            (MarketId::Kr, "KOSDAQ".to_string(), KOSDAQ.to_string()),
+        ])
+        .with_regime_universe(&[(MarketId::Kr, members)]);
+
+    // Both indexes are context.
+    for index in [BENCH, KOSDAQ] {
+        let out = derivation
+            .on_view(&view(MarketId::Kr, index, evening, vec![]), &world.bars)
+            .expect("derived");
+        assert!(
+            on(&out, "kr-regime").is_empty() && on(&out, "kr-breadth").is_empty(),
+            "{index}"
+        );
+    }
+
+    // The oracle: the kernels over each index lane.
+    let lane_of = |id: &str| {
+        world
+            .bars
+            .bars(
+                id,
+                Timeframe::D1,
+                world.bars.completed_len(id, Timeframe::D1),
+            )
+            .expect("an index lane")
+            .to_vec()
+    };
+    let kospi_lane = lane_of(BENCH);
+    let kosdaq_lane = lane_of(KOSDAQ);
+    let (kospi_trend, _) = compute_trend_state(&kospi_lane)
+        .expect("kernel")
+        .expect("300 bars decide the trend");
+    let (kosdaq_trend, kosdaq_metrics) = compute_trend_state(&kosdaq_lane)
+        .expect("kernel")
+        .expect("300 bars decide the trend");
+    assert_ne!(
+        kospi_trend, kosdaq_trend,
+        "the fixture's boards trend apart"
+    );
+    let kosdaq_volatility = compute_volatility_state(&kosdaq_lane, Board::Kosdaq).expect("kernel");
+
+    let at = evening + NS;
+    derivation.set_board(&universe[0], Some("KOSPI".to_string()));
+    derivation.set_board(&universe[1], Some("KOSDAQ".to_string()));
+    derivation.set_board(&universe[2], None);
+    let kospi_out = derivation
+        .on_view(&view(MarketId::Kr, &universe[0], at, vec![]), &world.bars)
+        .expect("derived");
+    let kosdaq_out = derivation
+        .on_view(&view(MarketId::Kr, &universe[1], at, vec![]), &world.bars)
+        .expect("derived");
+    let unknown_out = derivation
+        .on_view(&view(MarketId::Kr, &universe[2], at, vec![]), &world.bars)
+        .expect("derived");
+
+    let regime = one(&kospi_out, "kr-regime");
+    assert_eq!(regime.codes[derive_regime::REGIME_BENCHMARK], BENCH);
+    assert_eq!(regime.codes[derive_regime::REGIME_BOARD], "KOSPI");
+    assert_eq!(
+        regime.codes[derive_regime::REGIME_TREND],
+        kospi_trend.code()
+    );
+
+    let regime = one(&kosdaq_out, "kr-regime");
+    assert_eq!(regime.quality, Quality::Healthy);
+    assert_eq!(regime.occurred_at_ns, kst(last, 15, 30));
+    assert_eq!(regime.codes[derive_regime::REGIME_BENCHMARK], KOSDAQ);
+    assert_eq!(regime.codes[derive_regime::REGIME_BOARD], "KOSDAQ");
+    assert_eq!(
+        regime.codes[derive_regime::REGIME_TREND],
+        kosdaq_trend.code()
+    );
+    assert_eq!(
+        regime.values.get("ma200_dist_pct"),
+        kosdaq_metrics
+            .ma200_dist_pct
+            .map(|value| fixed_from_stat(value).expect("a stat"))
+            .as_ref()
+    );
+    match kosdaq_volatility {
+        Some((state, _)) => {
+            assert_eq!(regime.codes[derive_regime::REGIME_VOLATILITY], state.code());
+            assert_eq!(
+                Some(regime.codes[derive_regime::REGIME_COMPOSITE].clone()),
+                compute_composite_regime(Some(kosdaq_trend), Some(state))
+            );
+        }
+        None => assert!(
+            regime.codes[derive_regime::REGIME_VOLATILITY].contains("KOSPI 외 보드 지수"),
+            "{}",
+            regime.codes[derive_regime::REGIME_VOLATILITY]
+        ),
+    }
+
+    // The breadth is the market's, whatever the board.
+    let (kospi_breadth, kosdaq_breadth) = (
+        one(&kospi_out, "kr-breadth"),
+        one(&kosdaq_out, "kr-breadth"),
+    );
+    assert_eq!(kospi_breadth.values, kosdaq_breadth.values);
+    assert_eq!(kospi_breadth.codes, kosdaq_breadth.codes);
+
+    // No board stated: no regime in its place, the cause said.
+    let regime = one(&unknown_out, "kr-regime");
+    assert_eq!(regime.quality, Quality::Missing);
+    assert!(
+        regime.codes[derive_regime::REGIME_CAUSE].starts_with("BOARD_UNKNOWN: "),
+        "{:?}",
+        regime.codes
+    );
+    assert!(!regime.codes.contains_key(derive_regime::REGIME_TREND));
+    assert_eq!(one(&unknown_out, "kr-breadth").values, kospi_breadth.values);
+
+    // A transfer of listing moves the name's regime at its next view; the breadth is no news.
+    derivation.set_board(&universe[0], Some("KOSDAQ".to_string()));
+    let moved = derivation
+        .on_view(
+            &view(MarketId::Kr, &universe[0], at + NS, vec![]),
+            &world.bars,
+        )
+        .expect("derived");
+    assert_eq!(
+        one(&moved, "kr-regime").codes[derive_regime::REGIME_BENCHMARK],
+        KOSDAQ
+    );
+    assert!(on(&moved, "kr-breadth").is_empty());
+}
+
 // ── holes (review E-X1) ─────────────────────────────────────────────────────
 
 /// A session the source collected and did not deliver (review E-X1,

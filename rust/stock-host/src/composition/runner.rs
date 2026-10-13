@@ -6831,6 +6831,19 @@ impl Runner {
                 drained.bar_refusals += self.observe_view(view);
                 self.ensure_session_inputs(view, refusals);
                 if let Some(derivation) = self.derivation.as_mut() {
+                    // The board the regime is read on, as of the view (SB-56,
+                    // `derive_regime.rs` "Boards"), as the relative strength's (`rs_index`).
+                    if derivation.reads_boards(view.market) {
+                        derivation.set_board(
+                            &view.instrument,
+                            super::derive_grade::board_of(
+                                self.grades.references(),
+                                view.market,
+                                &view.instrument,
+                                view.decision_at_ns,
+                            ),
+                        );
+                    }
                     // The daily facts on the grade's price basis (`derive.rs`).
                     match derivation.on_view_on(view, &self.bars, self.grades.price_basis()) {
                         Ok(facts) => derived.extend(facts),
