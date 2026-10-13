@@ -92,6 +92,12 @@
 //!   `MARKET` it is: the payload is the live body, the fill is the Shadow
 //!   model's, and a live limit that a gap runs through can miss where the
 //!   Shadow fill does not (`[U]`, `plan/LIVE.md` LIVE-12).
+//! * **NXT market sells.** NXT's pre- and after-market take limit orders
+//!   only: an NXT-session `MARKET` `SELL` is stated as its marketable limit
+//!   ([`NXT_MARKET_SELL_AGGRESSION_BP`], `EXCG_ID_DVSN_CD` `NXT`), an NXT
+//!   `MARKET` `BUY` refused; as for the US, the fill is the Shadow model's
+//!   `MARKET` on NXT's tape (`[U]`). KIS 모의투자 takes no NXT order at all —
+//!   the runner holds it before it comes here.
 //! * **TIF.** Neither the KR `order-cash` nor the US `order` body has a
 //!   time-in-force field, and the official sources reachable here state no
 //!   code for one (the portal's full code list renders only in a browser), so
@@ -171,12 +177,26 @@ pub const KIS_ORD_DVSN_MARKET: &str = "01";
 /// (`domestic_stock_functions.py:4057, 10440`).
 const KIS_MARKET_PRICE: &str = "0";
 
-/// `EXCG_ID_DVSN_CD` of every order this venue routes: `KRX`
-/// (`order_cash.py:62`). The Shadow book prices against the KRX tape, so its
-/// orders go to KRX; `SOR` (`chk_order_cash.py:54`) and `NXT` (named for the
-/// sibling order APIs, `domestic_stock_functions.py:10230, 10782`) are a live
-/// router's choice, not this venue's.
+/// `EXCG_ID_DVSN_CD` of every order this venue routes but an NXT-session one:
+/// `KRX` (`order_cash.py:62`). The Shadow book prices those against the KRX
+/// tape, so they go to KRX; `SOR` (`chk_order_cash.py:54`) is a live router's
+/// choice, not this venue's.
 const KIS_EXCG_ID_KRX: &str = "KRX";
+
+/// `EXCG_ID_DVSN_CD` of an NXT-session order (`OrderSession::is_nxt`, 정민님
+/// 결정 ⑦ D7): `NXT` (named for the sibling order APIs,
+/// `domestic_stock_functions.py:10230, 10782`) — the order is priced on NXT's
+/// own tape ([`tape_key`]), so it goes to NXT.
+const KIS_EXCG_ID_NXT: &str = "NXT";
+
+/// How far below the decision's price an NXT-session `MARKET` `SELL`'s
+/// marketable limit sits, in basis points: NXT's pre- and after-market take
+/// limit orders only (넥스트레이드: "시장가호가를 제한하고 지정가호가만 허용",
+/// 2025-08 프리마켓 상·하한가 주문 금지 공지 기사; 다올투자증권 NXT 안내), so the
+/// protective sell is stated as a limit under the price the decision read — the
+/// US rule's 30 bp ([`US_MARKET_SELL_AGGRESSION_BP`]) [U], rounded up onto the
+/// KRX tick grid NXT shares.
+pub const NXT_MARKET_SELL_AGGRESSION_BP: i64 = 30;
 
 /// `SLL_TYPE` of a sell: `01` 일반매도 — "매도유형 (매도주문 시)
 /// (01:일반매도,02:임의매매,05:대차매도)" (`order_cash.py:63`). A buy sends the
@@ -1923,6 +1943,35 @@ fn us_marketable_sell_limit(reference: Price) -> Result<Price, DomainError> {
         .map_err(|error| refuse("payload.OVRS_ORD_UNPR", error.to_string()))
 }
 
+/// The marketable limit an NXT-session `MARKET` `SELL` is stated at
+/// ([`NXT_MARKET_SELL_AGGRESSION_BP`]): `reference × (1 − 30 bp)` in whole
+/// 원, floored, then up onto the KRX tick grid.
+///
+/// # Errors
+///
+/// A reference that is not a positive whole-원 price, or one off the tick
+/// table.
+pub fn nxt_marketable_sell_limit(reference: Price) -> Result<Price, DomainError> {
+    if reference.raw() <= 0 || reference.scale() != 0 {
+        return Err(refuse(
+            "payload.ORD_UNPR",
+            format!(
+                "an NXT market sell's reference must be a positive whole-원 price, got {} at scale {}",
+                reference.raw(),
+                reference.scale()
+            ),
+        ));
+    }
+    let raw =
+        i128::from(reference.raw()) * i128::from(10_000 - NXT_MARKET_SELL_AGGRESSION_BP) / 10_000;
+    let below = Price::new(
+        i64::try_from(raw).map_err(|_| DomainError::NumericOverflow)?,
+        0,
+    )?;
+    stock_data::tick::round_to_market_tick(MarketId::Kr, below, RoundMode::Up)
+        .map_err(|error| refuse("payload.ORD_UNPR", error.to_string()))
+}
+
 impl ShadowExecutionAdapter {
     /// The KIS overseas `order` body of `order` (the constants' block, "the
     /// KIS overseas order request"), for `symbol`.
@@ -2592,6 +2641,22 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                         "a LIMIT order has no limit price",
                     ));
                 }
+                // NXT's pre- and after-market take limit orders only (D7): a market sell is
+                // stated as its marketable limit, a market buy has no code there.
+                (OrderKind::Market, _) if order.session().is_nxt() => match order.side() {
+                    Side::Sell => (
+                        KIS_ORD_DVSN_LIMIT,
+                        kis_price(nxt_marketable_sell_limit(
+                            self.plan(order.intent_id())?.reservation_price,
+                        )?)?,
+                    ),
+                    Side::Buy => {
+                        return Err(refuse(
+                            "payload.ORD_DVSN",
+                            "NXT's pre- and after-market take limit orders only",
+                        ));
+                    }
+                },
                 (OrderKind::Market, _) if order.session() == OrderSession::KrxAfterMarket => {
                     // The KRX after-market takes no market order: a protective
                     // sell there is its 최유리지정가 (정민님 결정 ⑦).
@@ -2612,7 +2677,11 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                     "ORD_DVSN": division,
                     "ORD_QTY": order.qty().raw().to_string(),
                     "ORD_UNPR": price,
-                    "EXCG_ID_DVSN_CD": KIS_EXCG_ID_KRX,
+                    "EXCG_ID_DVSN_CD": if order.session().is_nxt() {
+                        KIS_EXCG_ID_NXT
+                    } else {
+                        KIS_EXCG_ID_KRX
+                    },
                     "SLL_TYPE": match order.side() {
                         Side::Sell => KIS_SLL_TYPE_ORDINARY,
                         Side::Buy => "",
