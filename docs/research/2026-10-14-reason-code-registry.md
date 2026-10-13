@@ -6,7 +6,9 @@
 
 ## 0. 한 줄 요약
 
-사유 코드는 **TOML 한 벌(소유 기계별 파일)** 이 정본이고, 거기서 Rust `enum Reason`(+ 인자 있는 `ReasonRef`)과 데스크 사전 JSON 을 생성한다. 코드 문자열은 전역에서 하나이고, 옛 문자열은 전부 **별칭**으로 남아 테이프·측정·옛 기록·데스크가 계속 읽는다. 입력이 없거나 늦거나 못 읽은 계열(지금 철자 7종, 170여 개)은 **입력 상태 가족 7개 × 입력 이름**으로 접는다.
+사유 코드는 **TOML 한 벌(소유 기계별 파일)** 이 정본이고, 거기서 Rust `Reason`(+ 인자 있는 `ReasonRef`)과 데스크 사전 JSON 을 생성한다. 식별은 **(소유 기계, 코드)** 이고 **지금 철자는 그대로 등록**한다(테이프·측정 호환, de 합의). 같은 개념의 여러 철자는 바꾸지 않고 `family` 로 묶으며, 소유와 뜻이 같은 거울 정의(NoTradeReason 3중 등)만 지운다. 입력이 없거나 늦거나 못 읽은 계열(지금 철자 7종, 170여 개)은 `family = "input_state"` + 상태·입력 메타로 묶고, 판단 층이 새로 내는 모름 원인은 입력 상태 가족 코드(`INPUT_*` × 입력 이름)를 쓴다.
+
+> 개정(10-14, de 답 반영): 첫 초안의 "코드 전역 유일 + 동의어는 별칭으로 합침"을 "(소유, 코드) 식별 + 지금 철자 유지 + family 묶음"으로 바꿨다. 이름을 바꾸는 별칭은 실제로 철자를 바꾸는 경우에만 쓴다(§2-9).
 
 ## 1. 실측 (조사 2026-10-14, 기준 bc020e2e5 + 02 커밋)
 
@@ -55,7 +57,9 @@ measure  = ["pm_events"]
 
 | 필드 | 필수 | 뜻 |
 |---|---|---|
-| `code` | 예 | 전역 유일. 새 코드 = `<기계>_<사건>[_<세부>]`(de §8). 지금 쓰는 이름은 그대로 둔다(테이프·측정 호환) — `legacy = true` 로 이름 규칙 검사에서 뺀다 |
+| `code` | 예 | **소유 기계 안에서** 유일(식별 = (소유, 코드)). 새 코드 = `<기계>_<사건>[_<세부>]`(de §8). 지금 쓰는 이름은 철자 그대로 등록 — `legacy = true` 로 이름 규칙 검사에서 뺀다. 같은 문자열이 다른 소유에도 있으면 `same_as`(같은 뜻) 또는 `distinct`(다른 뜻, 이유 한 줄) 중 하나를 반드시 적는다 |
+| `family` | 아니오 | 같은 개념의 여러 철자를 묶는 이름(§2-10) — 데스크 묶음 표시·측정 집계가 이것으로 모은다. 철자는 바꾸지 않는다 |
+| `closed` | 파일에서 | `[owner] closed = true` 면 그 파일의 코드로 닫힌 enum 도 생성(순서 = `order`) — `NoTradeReason`·`HoldReason` 처럼 match 가 전수여야 하는 곳 |
 | `ko` | 예 | 화면 한 줄(한국어, 40자 안팎). 인자를 `{input}`·`{gate}` 처럼 끼울 수 있다 |
 | `detail` | 아니오 | 툴팁 문장(조건·근거를 사람 말로) |
 | `kind` | 예 | §2-3 어휘 |
@@ -64,7 +68,7 @@ measure  = ["pm_events"]
 | `measure` | 예(빈 목록 허용) | 이 코드를 세는 측정 묶음(§2-5). 측정 코드는 자기 목록을 따로 두지 않고 이 필드를 읽는다 |
 | `evidence` | 아니오 | 이 코드를 낸 입력: 술어·특징 이름(8f) 또는 입력 id(§2-6). 데스크 "근거" 칸 |
 | `args` | 아니오 | 인자 스키마(§2-7). 있으면 가족 코드 |
-| `aliases` | 아니오 | 이 코드로 읽히는 옛 문자열(전역 유일, §2-8) |
+| `aliases` | 아니오 | 철자를 실제로 바꾼 경우의 옛 문자열(같은 소유 안에서 유일, §2-9) |
 | `markets` | 아니오 | `["KR"]`·`["US"]` — 한 시장 전용일 때만(없으면 둘 다). 한 시장 전용은 이유(`market_note`)를 같이 적는다 |
 | `retired` | 아니오 | 더 이상 내지 않는 코드(옛 기록 읽기용으로만 남음) — 날짜·대체 코드 |
 
@@ -128,7 +132,7 @@ ko     = "국장 컨센서스"
 source = ["FHKST663300C0", "FHKST663400C0"]
 ```
 
-옛 코드는 고정 인자를 가진 별칭이 된다: `FLOW_NOT_READ` → `INPUT_UNREADABLE{input=kr_flow}`, `KR_FLOW_NOT_READ` → 같은 것, `FLOWS_MISSING` → `INPUT_MISSING{input=kr_flow}`. 사이트마다 원래 뜻(못 읽음·없음·안 만듦)을 확인해 고른다 — 철자만 보고 합치지 않는다. 지금 `NoTradeRecord::data_quality` 가 이미 "사유 1 + 어느 입력" 모양이라 같은 결이다.
+지금 철자는 그대로 두고 메타로 묶는다: `FLOW_NOT_READ`·`KR_FLOW_NOT_READ` 는 각자 등록되며 `family = "input_state"`, `input_state = "UNREADABLE"`, `input = "kr_flow"` 를 단다(`FLOWS_MISSING` 은 `input_state = "MISSING"`). 데스크·측정은 (family, 상태, 입력)으로 모아 "국장 투자자 수급 — 읽기 실패"처럼 같은 말로 그린다. 사이트마다 원래 뜻(못 읽음·없음·안 만듦)을 확인해 상태를 고른다 — 철자만 보고 정하지 않는다. `INPUT_*` 코드 자체는 판단 층이 새로 내는 모름 원인(`UNJUDGED` 의 `causes`)과 새 생산자에 쓴다. 옛 생산자가 손볼 때 `INPUT_*` 로 옮기면 옛 철자는 그때 별칭이 된다. 지금 `NoTradeRecord::data_quality` 가 이미 "사유 1 + 어느 입력" 모양이라 같은 결이다.
 
 ### 2-7. 가족 코드(인자) · 전선 형식
 
@@ -163,71 +167,105 @@ legacy_form = "UNJUDGED:{row}:{atoms}"
 
 ### 2-9. 별칭
 
-- **전역 별칭**: `aliases = ["FLOW_NOT_READ"]` — 어디서 나와도 같은 뜻인 옛 문자열. 전역 유일, 정본 코드와도 겹치지 않음.
-- **범위 별칭**: 같은 문자열이 자리마다 뜻이 다른 경우(`NOT_READY` 13곳). `registry/scoped_aliases.toml`:
+- 지금 철자는 그대로 등록하므로 별칭은 **철자를 실제로 바꾼 경우에만** 생긴다: `aliases = ["OLD_SPELLING"]`(같은 소유 안 유일, 고정 인자 가능 — 예 옛 생산자를 `INPUT_*` 로 옮길 때 `FLOW_NOT_READ` → `INPUT_UNREADABLE{input=kr_flow}`).
+- 같은 문자열이 소유마다 뜻이 다른 경우(`NOT_READY` 글로서리 13곳)는 별칭이 아니라 **소유가 다른 두 코드**다. 문자열만 오는 자리는 그 자리의 소유를 알아야 풀 수 있으므로, 조회 모델 필드마다 소유를 적은 `registry/fields.toml` 을 둔다:
   ```toml
-  [[scoped]]
-  field  = "runner.lane_cause"          # 데스크 글로서리 도메인 또는 조회 모델 필드 경로
-  legacy = "NOT_READY"
-  code   = "INPUT_NOT_PRODUCED"
-  args   = { input = "m1_lane" }
+  [[field]]
+  path  = "ui.runtime_auto.v1/lane.cause"   # 조회 모델 필드(데스크 글로서리 도메인을 대신함)
+  owner = "collect"
   ```
-- 별칭은 **읽기 전용**이다: 생성된 Rust 는 정본 코드만 낸다. 테이프·측정·옛 SQLite 행·옛 lake 행을 읽을 때 별칭이 정본으로 접힌다.
+  섞인 필드(여러 소유의 사유가 한 칸에 오는 곳)는 전선에 `{"owner":…,"code":…}` 를 싣는다(§3).
+- 별칭은 **읽기 전용**이다: 생성된 Rust 는 지금 코드만 낸다. 테이프·측정·옛 SQLite 행·옛 lake 행을 읽을 때 별칭이 지금 코드로 접힌다.
 - 재생 비교(§4-1 ④)는 양쪽 사유를 별칭으로 정규화한 뒤 비교한다 — 이름만 바뀐 사유는 "설명된 차이"로 자동 분류.
+
+### 2-10. family — 같은 개념, 여러 철자
+
+철자를 바꾸지 않고 묶는다. 한 family 안의 코드는 소유가 달라도 되고, 데스크는 family 이름으로 묶어 보이며 측정은 family 단위로도 센다. 첫 목록(de 조사 부록 1 §1.8 + 84 조사):
+
+| family | 묶는 철자 |
+|---|---|
+| `input_state` | `*_UNREADABLE`·`*_MISSING`·`*_NOT_READ`·`*_UNAVAILABLE`·`*_NOT_PRODUCED`·`*_NOT_READY`·`*_ABSENT`·`NO_*` 입력 계열 + `INPUT_*`(상태·입력 메타 필수) |
+| `session_window` | manage `SESSION_CLOSED`·`ENTRY_WINDOW_CLOSED`·`ADD_WINDOW_CLOSED`·`LEG_WINDOW_CLOSED`, plan `SESSION_CLOSING`, execution `SessionClosed` |
+| `truth` | manage `TRUTH_NOT_FRESH`, plan `TRUTH_LAPSED`·`_MISSING`·`_RECOVERING`·`_DIVERGED`·`_UNREADABLE`, runner `TRUTH_HOLD_ENDED` |
+| `stale_market` | manage `STALE_ESCALATION`(30분/15분 두 문턱이 같은 코드 — de 가 표에서 갈라 줄 것), plan event_age, execution `MARKET_STALE` |
+| `vi` | manage `VI_ACTIVE`·`VI_UNKNOWN`, cancel `ENTRY_VI_HALT`·`ADD_VI_HALT`, plan `VI_RESUME_HOLD` |
+| `cancel` | manage `CancelReason` 16 ↔ reducer `ReapTrigger` |
+| `thesis_invalidated` | Cause · ExitReason · NoTradeReason · CandidateTerminalReason 의 `THESIS_INVALIDATED`(4 소유, `same_as` 로 연결) |
+| `protective` | `PROTECTIVE`(ExitReason) · `PROTECTIVE_EXIT`(Purpose) · Action::Protective · `PROTECTIVE_STOP`(Rule) |
+| `ladder` | Cause `LADDER_LEG`·`_DISCARD`·`_UNDER_STOP`·`_REARM`, RungStatus `DISCARDED`·`REAPED`, ReasonCode `RUNG_DISCARDED`·`RUNG_REARMED`·`TRANCHE_REAPED` |
+| `entry_unfilled` | manage `ENTRY_UNFILLED`·`MAIN_UNFILLED`·`ENTRY_UNFILLED_CANCELLED`, runner `ENTRY_REFUSED_THIS_SESSION` |
+| `refusal` | `*_REFUSED`(우리가 안 보냄)·`*_REJECTED`(상대가 거절) — 뜻을 이 둘로 고정하고 사이트별로 상태 메타를 단다 |
+| `superseded` | de 새 코드 `<코드>_SUPERSEDED`(같은 틱 매도 경합에서 진 매도) |
 
 ## 3. 생성물
 
 | 대상 | 무엇 | 위치 |
 |---|---|---|
-| Rust | `enum Reason`(serde rename = 코드) · `ALL`(묶음 순서 계약 포함) · `code()` · `ko()` · `severity()` · `kind()` · `owner()` · `measure()` · `from_code()`(모르는 문자열 = 오류) · `ReasonRef { code, args }` · `parse_legacy()`(별칭·`legacy_form`) | `stock-reasons`(build.rs 가 TOML 을 읽어 생성) |
+| Rust | `Reason`(u16 색인 newtype — 생성된 정적 표 한 장을 가리킴, Copy·Eq·Ord·Hash) · 소유별 모듈의 상수(`stock_reasons::zone::PM_ZONE_BREAKOUT`) · `code()`·`owner()`·`ko()`·`severity()`·`kind()`·`family()`·`measure()` · `<owner>::from_code(&str)`(모르는 문자열 = 오류) · `ReasonRef { reason, args }` · `parse_legacy(owner, &str)`(별칭·`legacy_form`) · `closed = true` 소유 파일은 닫힌 enum(예: `NoTradeReason`, 순서 = `order`) + `From<_> for Reason` 도 생성 | `stock-reasons`(build.rs 가 TOML 을 읽어 생성) |
 | 데스크 | `reasons.v1.json`(코드 → ko·detail·kind·severity·owner·args·aliases, scoped, inputs) + 읽는 함수 `reasonTerm(ref, field?)` | `ui/desk/src/lib/generated/reasons.v1.json` · `ui/desk/src/lib/reasons.ts` |
 | Python | 같은 JSON 을 읽는 시험만(Python 리터럴 ⊂ 정본 ∪ 별칭) | `tests/unit/` |
 
 - 생성 JSON 은 커밋한다. Rust 시험 하나가 "TOML → JSON" 을 다시 만들어 커밋본과 바이트 비교한다(갱신은 `STOCK_REASONS_UPDATE=1`, 골든과 같은 방식).
 - 데스크 `glossary.ts` 의 사유 도메인(사유 코드를 옮기던 도메인)은 이 JSON 으로 옮기고 지운다(뜰채). 상태·태그·라벨 같은 사유 아닌 어휘는 글로서리에 남는다.
-- 각 crate 의 `pub const X: &str = "X";` 와 거울 정의(NoTradeReason 3중 등)는 `stock_reasons::Reason::X` 로 바꾸고 지운다. 단계 경계 타입(리드)의 사유 필드는 `String` 이 아니라 `Reason`/`ReasonRef`.
+- 각 crate 의 `pub const X: &str = "X";` 와 거울 정의(NoTradeReason 3중 등)는 `stock_reasons::<owner>::X` 로 바꾸고 지운다. 단계 경계 타입(리드)의 사유 필드는 `String` 이 아니라 `Reason`/`ReasonRef`.
+- 직렬화: 소유가 정해진 필드는 코드 문자열 하나(`#[serde(with = "stock_reasons::zone::serde")]` — 지금 바이트 그대로), 섞인 필드는 `{"owner","code","args?"}`.
 
 ## 4. 검사(빌드 때, 마지막 한 번 빌드에 포함)
 
-1. 코드 전역 유일 · 별칭 전역 유일 · 별칭 ∩ 정본 = ∅ · 범위 별칭 (field, legacy) 유일.
+1. (소유, 코드) 유일 · 소유 안 별칭 유일 · 별칭 ∩ 코드 = ∅ · 두 소유에 같은 문자열이면 `same_as`/`distinct` 중 하나 필수 · `fields.toml` 의 모든 필드가 소유 하나를 가짐 · family 이름이 family 목록에 있음 · `input_state` family 는 상태·입력 메타 필수.
 2. 필수 필드 · `kind`·`severity`·`owner`·`measure` 어휘 안 · `ko` 비어 있지 않고 한글 포함 · 영어 코드 낱말이 `ko` 에 없음.
 3. 새 코드(`legacy` 아님) 이름 규칙 `<OWNER 접두>_…`.
 4. `args` 타입 어휘 안, `ko`·`legacy_form` 의 `{자리}` 가 전부 `args` 에 있음, `input` 인자의 고정값이 inputs.toml 에 있음.
 5. 순서 계약 묶음(`no_trade`)의 `ALL` 이 커밋된 순서와 같음(끝에 붙이기만 허용).
 6. 생성 JSON = 커밋본.
 7. 저장소 불변식(새 시험): `rust/` 에서 사유 자리(`reason:`·`cause(`·`Refusal::new(`·`code:` 등)에 문자열 리터럴로 SCREAMING_SNAKE 코드를 쓰면 실패 — 레지스트리를 거치지 않는 새 코드 차단(pykrx 격리 시험과 같은 방식).
-8. de 표 로드: 모든 `code`·`hold` 이유·`record` 코드가 `Reason::from_code` 로 풀림(de §9-6).
+8. de 표 로드: 모든 `code`·`hold` 이유·`record` 코드가 그 표 소유의 `from_code` 로 풀림(de §9-6).
 
 ## 5. 동의어 정리 규칙과 첫 판정
 
-규칙: ① 뜻이 같고 근거 입력도 같으면 하나로(나머지는 별칭) ② 근거가 다르면 둘 다 남긴다(철자만 비슷한 것은 합치지 않음) ③ 입력 상태는 §2-6 가족으로 ④ 정본 이름은 먼저 내는 기계의 이름, 같으면 측정·테이프에 이미 저장된 쪽 ⑤ 사유가 아닌 상태·태그는 범위 밖.
+규칙: ① 철자는 바꾸지 않는다(테이프·측정 호환) ② 같은 소유·같은 뜻의 거울 정의만 지운다(정의는 한 곳) ③ 소유가 다른 같은 문자열은 `same_as`/`distinct` 로 판정 ④ 같은 개념의 다른 철자는 family 로 묶는다(§2-10) ⑤ 사유가 아닌 상태·태그는 범위 밖.
 
 | 묶음 | 판정(초안) |
 |---|---|
-| NoTradeReason 9 × 3곳 | 정본 = stock-runtime 순서 그대로, 레지스트리 `no_trade` 묶음으로. host runtime.rs·kernel.rs 거울 삭제 |
-| 전략 수명 거부 6(CALENDAR_UNKNOWN·KERNEL_REFUSED·DOMAIN_REFUSED·INSTANT_REGRESSION·PACKAGE_MISMATCH·HORIZON_MISMATCH) | 정본 = stock-strategy, host 재선언 삭제 |
-| BrokerRefusal(PERMANENT_REJECT·RATE_LIMIT·AUTH) | 정본 = stock-execution, host execution.rs 거울 삭제 |
-| BreakVerdict 5 × 2 + 데스크 `VERIFIED_` 접두 | 정본 = stock-domain(판정 저장 쪽), stock-data 는 그것을 씀, 데스크 접두 철자는 범위 별칭 |
-| 입력 없음 7철자 ~170개 | §2-6 가족 + 입력 이름. 사이트별로 뜻 확인 뒤 별칭(§6) |
-| STALE 변형(STALE 10곳·DATA_STALE·EVIDENCE_STALE·STALE_CACHE·EXPIRED 4곳·입력별 *_STALE ~15) | 입력이 늦은 것 → `INPUT_STALE{input}`. 후보·초안의 유효기간 만료(`EXPIRED`·`EXPIRED_DRAFT`·`STALE_DRAFT`) → `CANDIDATE_EXPIRED`·`SCENARIO_DRAFT_EXPIRED` 로 나눔(근거가 다름). `TRUTH_LAPSED`(브로커 진실 갱신 끊김)는 reconcile 고유로 유지 |
-| 거부 철자(CANCEL_REFUSED/CANCEL_REJECTED, EXECUTION_FRAME_REFUSED/_REJECTED/FRAME_REJECTED/EXECUTION_PROTOCOL_REJECTED) | 브로커가 거절 = `*_REJECTED`, 우리 쪽이 안 보냄 = `*_REFUSED` 로 뜻을 고정하고 사이트별로 재분류 |
-| 패키지 없음 5–6철자(NOT_LOADED·UNREADABLE·NOT_READY·UNAVAILABLE·NOT_ACTIVE·NOT_STEPPING) | 로드 실패 = `INPUT_UNREADABLE{input=package}`, 배포에 없음 = `INPUT_NOT_PRODUCED{input=package}`, 배포에 있으나 꺼짐 = `GATE_PACKAGE_INACTIVE` — 단계가 달라 둘 이상 남을 수 있음 |
-| 시세·봉 없음(QUOTE_ABSENT·QUOTE_MISSING·NO_QUOTE · NO_BARS·BARS_MISSING·BARS_UNREADABLE·BARS_SHORT·D1_BAR_MISSING) | `INPUT_*{input=quote|bars_<tf>}`, `BARS_SHORT` 는 `INPUT_PARTIAL{have, want}` |
-| 판정 못 함(UNJUDGEABLE·NOT_JUDGED·SETUPS_UNJUDGED:{why}·NOT_PREVIEWED 묶음·RUNNER_NOT_READ/RUNNER_NOT_READY) | `UNJUDGED`(§2-8) 하나 + 원인. 게이트 미리보기 `NOT_PREVIEWED_CODES` 11은 gate 기계의 `wait`/`unjudged` 로 재분류 |
-| 재생·연구 모드 코드(IDEAL_PIT_REPLAY 등)·후보 태그·티어 | 사유 아님 — 범위 밖(상태 어휘). 거울 정의 정리는 해당 담당 |
+| NoTradeReason 9 × 3곳 | 소유 `no_trade`(stock-runtime, `closed = true`, 순서 그대로). host runtime.rs·attribution/kernel.rs 거울 삭제 |
+| 전략 수명 거부 6(CALENDAR_UNKNOWN·KERNEL_REFUSED·DOMAIN_REFUSED·INSTANT_REGRESSION·PACKAGE_MISMATCH·HORIZON_MISMATCH) | 소유 `scenario`(stock-strategy lifecycle). host 재선언(discovery·manage·plan·scan) 삭제, host 는 그 상수를 씀 |
+| SEQ_REGRESSION·SEQ_EXHAUSTED·VIEW_INSTANT_MISMATCH·BAR_STORE_UNFIT·SCALE_MISMATCH(manage·scan·plan·discovery 여러 곳) | 호출 계약 거부 — 소유 `judge`(경계 타입 검사)로 한 번 정의, 각 단계는 그것을 씀 |
+| BrokerRefusal(PERMANENT_REJECT·RATE_LIMIT·AUTH) | 소유 `broker`(stock-execution). host execution.rs 거울 삭제 |
+| BreakVerdict 5 × 2 + 데스크 `VERIFIED_` 접두 | 소유 `lake`(판정 저장 쪽, stock-domain). stock-data 거울 삭제, 데스크 접두 철자는 데스크 안 표시 문제(레지스트리 밖) |
+| 입력 없음 7철자 ~170개 | 철자 유지 + `input_state` family 메타(§2-6). 사이트별 뜻 확인 |
+| STALE 변형 | 입력이 늦은 것 → `input_state`(상태 STALE). 시장 늦음 → `stale_market`. 브로커 진실 → `truth`. 후보·초안 만료(`EXPIRED`·`EXPIRED_DRAFT`·`STALE_DRAFT`)는 `distinct`(근거가 유효기간) |
+| 거부 철자 | `refusal` family + 상태 메타(우리가 안 보냄 / 상대가 거절). 철자 유지 |
+| 패키지 없음 5–6철자 | `input_state`(입력 = package) + 상태 메타. 배포에 있으나 꺼짐(`NOT_ACTIVE`·`NOT_STEPPING`)은 `distinct` |
+| 시세·봉 없음 | `input_state`(입력 = quote · bars_<tf>), `BARS_SHORT` 는 상태 PARTIAL |
+| 판정 못 함(UNJUDGEABLE·NOT_JUDGED·SETUPS_UNJUDGED:{why}·NOT_PREVIEWED 묶음·RUNNER_NOT_READ/RUNNER_NOT_READY) | 철자 유지 + `unjudged` kind. 판단 층이 새로 내는 것은 `UNJUDGED`(§2-8) 하나 |
+| THESIS_INVALIDATED 4소유 · PROTECTIVE 4철자 · LADDER_* · VI · 세션 창 · truth · cancel/ReapTrigger · ENTRY_UNFILLED | §2-10 family (de 부록 1 §1.8) |
+| Cause·Rule·ReasonCode 세 어휘(같은 전이를 세 번 이름 붙임, de 부록 1 §1.6) | 철자 유지, `same_as` 로 연결 — 어휘를 하나로 줄이는 것은 de 판단 층 이행(Rule·Cause → 표 행 code)에서 |
+| 재생·연구 모드 코드(IDEAL_PIT_REPLAY 등)·후보 태그·티어·hot demand 이유 | 사유 아님 — 범위 밖(상태 어휘) |
+
+### 5-1. 판단 층 새 코드(de 10-14, c526f9b5a)
+
+| 코드 | 소유 | kind |
+|---|---|---|
+| `UNJUDGED`(+ 원인 원자 목록, §2-8) | judge | unjudged |
+| `<코드>_SUPERSEDED`(같은 틱 매도 경합에서 진 매도) | exit | record, family `superseded` |
+| `ZONE_TP_GIVEN_UP` | zone | decision |
+| 피라미드 거절 11(`max_adds_reached` … `stop_not_below_price` — 지금은 호출자가 버림) | position(`PyramidRefusal`) | refuse |
+| 표 로드 거부: `ROW_NOT_BOOLEAN`·`NAME_COLLISION`·`PARAM_UNDECLARED`·`PARAM_AMBIGUOUS`·`CODE_UNREGISTERED`·`PROPERTY_<n>` | judge | fault |
+
+de 가 판단 층 기계 이름(candidate · scenario · entry · gate · arbitration · pm · zone.resist/support/add · invalid · exit · extended · ladder · compose)으로 소유 열을 채워 준다.
 
 ## 6. 기능 보존 대응표
 
-- 조사표(`2026-10-14-reason-code-inventory.csv`)의 모든 행이 레지스트리 TOML 어딘가에 들어간다: 정본 `code` 이거나, 전역·범위 `aliases` 이거나, "범위 밖(사유 아님)" 목록 `registry/out_of_scope.toml`(문자열 + 이유 한 줄)이다. 셋 중 어디에도 없는 문자열이 남으면 검사 실패 — 이것이 §4-1 ② 의 대응표다.
+- 조사표(`2026-10-14-reason-code-inventory.csv`, de 조사 `raw-codes.tsv` 290개 포함)의 모든 행이 레지스트리 TOML 어딘가에 들어간다: 그 소유의 `code` 이거나, `aliases` 이거나, "범위 밖(사유 아님)" 목록 `registry/out_of_scope.toml`(문자열 + 이유 한 줄)이다. 거울 정의를 지운 자리는 `deleted_mirrors`(지운 file:line → 남은 정의)로 남긴다. 셋 중 어디에도 없는 문자열이 남으면 검사 실패 — 이것이 §4-1 ② 의 대응표다.
 - 생성기가 `docs/research/2026-10-14-reason-code-mapping.csv`(옛 문자열 · 정의 위치 · 정본 코드 · 고정 인자 · 판정 이유)를 같이 내고, 리드 정적 대조와 재생 비교가 이 표를 쓴다.
 - 의도적으로 없애는 사유는 `retired` 에 대체 코드와 근거(정민님 결정·리드 결정 날짜)를 적는다. 대응 없는 옛 코드는 지우지 않는다.
 
 ## 7. 소비자 계약
 
-- **de 판단 층**: 표 로드 때 `Reason::from_code`, `Decision.code: Reason`, `UNJUDGED` 는 §2-8 인자. 행동 `record(code)`·`hold(reason)`·`refuse(gate, reason)` 의 인자 타입 = `Reason`/`ReasonRef`.
+- **de 판단 층**: 표 로드 때 그 표 소유의 `from_code`, `Decision.code: Reason`, `UNJUDGED` 는 §2-8 인자. 행동 `record(code)`·`hold(reason)`·`refuse(gate, reason)` 의 인자 타입 = `Reason`/`ReasonRef`. 판단 층은 문장을 만들지 않고 `{code, args(원자 T/F/U · 매개변수 값과 출처 좌표 · 수준값 · 능력 id · 패키지 id), detail(로그 전용)}` 을 Decision 에서 그대로 낸다(G1, de §14).
 - **8f 특징·술어 레지스트리**: 술어·특징 이름은 8f 레지스트리가 정본, 이 레지스트리의 `evidence`·`atom` 인자는 그 이름을 참조만(한국어 이름도 8f 쪽). 모름 원인 코드는 이 레지스트리(§2-6).
 - **측정**: `measure` 필드로 묶음을 읽는다(측정 코드 안 목록 삭제).
-- **데스크**: 모든 사유 칸은 `reasonTerm({code, args}, field)` 하나로 그린다 — 정본 → 범위 별칭 → 전역 별칭 순으로 찾고, 그래도 없으면 원 코드 + "번역 없음"(숨기지 않음, 지금 규칙). 인자는 `ko` 자리에 끼우고, `input`·`atom` 인자는 각 사전의 한국어로.
+- **데스크**: 모든 사유 칸은 `reasonTerm({owner?, code, args}, field)` 하나로 그린다 — 소유는 전선의 `owner` 또는 `fields.toml` 의 필드 소유, 그 소유의 코드 → 별칭 순으로 찾고, 그래도 없으면 원 코드 + "번역 없음"(숨기지 않음, 지금 규칙). 인자는 `ko` 자리에 끼우고, `input`·`atom` 인자는 각 사전의 한국어로. 판단 표시(G13 `JudgeView`: 개체 × 기계별 상태·표시 메모리·마지막 행 {row, code, truth, at_ns}·`waiting_for`)는 종목분석 '봇 판단' 절과 자동매매 화면이 같은 렌더러로 그린다. zone 블록 이전(옛 ZoneView, surface_http/runtime.rs:1009–1120)은 생산자 de · 화면 84 가 같은 작업에서(소비자 pages/auto/view.ts · RuntimeDrawer.svelte · data/runtime.ts, 골든 runtime_position_kr.json · runtime_auto_kr.json).
 - **생산자 문장(G1)**: 조립 문자열 대신 `{code, args, detail}` — `detail` 은 사람이 쓴 보충 한 줄(코드·영어 금지).
 
 ## 8. 이행(중간 빌드 없음)
@@ -241,5 +279,5 @@ legacy_form = "UNJUDGED:{row}:{atoms}"
 
 ## 9. de · 8f 에 묻는 것
 
-- de: ① 필드 셋(§2-2) 충분한가 — 특히 `kind` 어휘(§2-3)와 de 행동 어휘(`hold`·`refuse`·`record`)의 대응 ② `UNJUDGED` 인자 모양(§2-8)과 `legacy_form` ③ PM_* 기존 이름 목록을 레지스트리 첫 판에 그대로 넣을 범위.
+- de: (10-14 답) 키 = (소유, 코드)·별칭 열·조립 코드 가족 동의, 철자 유지 + family, 새 코드 목록(§5-1), G1·G13 계약. 남은 것: ① `kind` 어휘(§2-3)와 행동 어휘(`hold`·`refuse`·`record`) 대응 확인 ② `UNJUDGED` 인자(§2-8) 확인 ③ 소유 열 채운 목록.
 - 8f: ① 입력 상태 가족(§2-6)을 특징 층 모름 원인으로 그대로 쓸 수 있나 — 입력 id 와 특징 레지스트리 원천 이름을 한 목록(inputs.toml)으로 할지 ② 측정 묶음 이름(§2-5) ③ 리포트 `inputs[].cause` 코드도 이 레지스트리로(지금 report/bundle 의 `*_MISSING`·`*_NOT_PRODUCED` 다수가 글로서리 없음).
