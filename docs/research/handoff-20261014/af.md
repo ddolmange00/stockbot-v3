@@ -14,6 +14,13 @@
   `scratchpad\33-release\wheel-unpacked-<head8>\` 로 알려 주기로 했다. 옛 휠 `wheel-unpacked-2b05005a8` 은 af 남은 데이터 단계가
   끝날 때까지 지우지 말라고 33 에게 말해 두었다(새 휠로 돌리면 그 뒤 지워도 된다).
 
+## 1-1. 새 휠 (33, 00:35 — 인계 지시 뒤라 af 는 측정하지 않았다)
+
+- `C:\Users\ddolm\AppData\Local\Temp\claude\C--Users-ddolm-orca-stockbot-v3\89478966-7727-420b-90f6-86c3b11865af\scratchpad\33-release\wheel-unpacked-8fc1e404b`
+  — `50d6aac18`·`3e3441ada`(#1·#2)와 5a 의 필드별 품질 포함. pytest 결과 = `33-release\win1\pytest-wheel.log`.
+- 이 휠을 PYTHONPATH 맨 앞에 두고 §3 의 1(후 피크·동일성)부터. 옛 휠 `wheel-unpacked-2b05005a8` 은 남은 데이터 단계가 끝나면 지워도
+  된다(33 동의). 33 인계 = `docs/research/handoff-20261014/33.md`.
+
 ## 2. 끝낸 것 (미빌드 = Rust 컴파일·시험 아직)
 
 | 커밋(미리보기 기준) | 내용 | 상태 |
