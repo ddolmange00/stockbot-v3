@@ -111,7 +111,7 @@
 //! live after one page (120 minutes back): its first page already reaches
 //! before the open, so earlier pre-market minutes of that day are not paged
 //! for — except a lot's or a working order's, paged back to the pre-market's
-//! open (04:00 ET) whatever the phase.
+//! open (04:00 ET).
 //!
 //! # Where it is written, and why there
 //!
@@ -985,7 +985,7 @@ pub struct TapeTarget {
     pub book_due: bool,
     /// An open position or a working order claims it (`OPEN_POSITION` · `PENDING_ORDER`): the
     /// lots the extended-session stop guards. Both markets: an extended phase polls it first,
-    /// every cycle, and a US first contact pages its minutes back to the pre-market's open
+    /// every cycle, and a US first contact in the pre-market pages back to its open
     /// (module doc, "Extended sessions"); KR: its NXT minutes are polled too (`crate::nxt`).
     pub held_due: bool,
 }
@@ -1491,15 +1491,18 @@ impl Tape {
         let (open_ns, _) = regular_hours(&self.session);
         let market = self.session.market();
         let instrument = target.instrument_id.clone();
+        let polled_ns = api.now_ns()?;
         self.lanes
             .entry(instrument.clone())
             .or_default()
-            .last_polled_ns = Some(api.now_ns()?);
+            .last_polled_ns = Some(polled_ns);
         let lane = self.lanes.entry(instrument.clone()).or_default().clone();
         // How far back a first contact pages: the open — for a US lot or working order
-        // (`TapeTarget::held_due`) the pre-market's open, its pre-market minutes being the
-        // extended-session stop's input (module doc, "Extended sessions").
-        let reach_ns = if market == MarketId::Us && target.held_due {
+        // (`TapeTarget::held_due`) met in the pre-market, the pre-market's open, its pre-market
+        // minutes being the extended-session stop's input (module doc, "Extended sessions").
+        // Met later, the open as any target: 04:00 ET lies more than `US_MAX_PAGES` pages back
+        // from the after-market, and the minutes before the open are no stop's input any more.
+        let reach_ns = if market == MarketId::Us && target.held_due && polled_ns < open_ns {
             extended_hours(&self.session).0
         } else {
             open_ns
