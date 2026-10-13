@@ -11867,6 +11867,9 @@ impl Runner {
                             Ok(()) => true,
                             Err(why) => why.starts_with("PAPER_UNIVERSE_NOT_READY"),
                         },
+                    // ⑦: KIS 모의투자 takes no after-hours order (lead 6e
+                    // 2026-10-14); the Shadow venue prices the extended tape.
+                    extended_orders: read.is_shadow(),
                 },
             );
         }
