@@ -1240,11 +1240,15 @@ pub trait QuoteSource {
         super::ranks::RankBook::no_source(market)
     }
 
-    /// The KR industry indexes as of `at_ns` (`sector_index.rs`, "The answer"), the intraday
-    /// sector record rows' source (SB-64). Never an error: what cannot be read says why. A
-    /// source that keeps none answers `NoSource`.
-    fn sector_indexes(&mut self, at_ns: i64) -> super::sector_index::SectorIndexBook {
-        let _ = at_ns;
+    /// The sector indexes of `market` as of `at_ns` (`sector_index.rs`, "The answer": KR the
+    /// industry indexes, US the index ETFs), the intraday sector readings' source (SB-64). Never
+    /// an error: what cannot be read says why. A source that keeps none answers `NoSource`.
+    fn sector_indexes(
+        &mut self,
+        market: MarketId,
+        at_ns: i64,
+    ) -> super::sector_index::SectorIndexBook {
+        let _ = (market, at_ns);
         super::sector_index::SectorIndexBook::no_source()
     }
 }
@@ -2558,8 +2562,10 @@ pub struct Runner {
     /// The US has no lists: its book is always `NotApplicable`.
     us_rank_book: super::ranks::RankBook,
     /// The KR industry indexes the last tick read (`sector_index.rs`, SB-64): the intraday
-    /// sector record rows' source.
+    /// sector readings' source.
     sector_index_book: super::sector_index::SectorIndexBook,
+    /// The US index ETFs the last tick read (`sector_index.rs`, lead 46 2026-10-13).
+    us_sector_index_book: super::sector_index::SectorIndexBook,
     /// The intraday lanes' lake seeds (`lake_intraday.rs`): one per daily
     /// feed — its market and instruments, the lake root's minute history.
     /// Empty without a lake root.
@@ -2626,6 +2632,39 @@ fn consolidated_volume(
         .map(|completed| completed.bar.volume())
         .filter(|volume| *volume > 0)
         .map(|volume| volume as f64)
+}
+
+/// The sector index an instrument's sector readings read, or why none: the sector context's pick
+/// (`derive_sector.rs`); without a context (no table), `SECTOR_BASIS_NOT_DECLARED`.
+fn sector_pick(
+    context: Option<&super::derive_sector::SectorContext>,
+) -> std::result::Result<&str, super::score_inputs::Missing> {
+    let undeclared = |detail: &str| super::score_inputs::Missing {
+        code: "SECTOR_BASIS_NOT_DECLARED",
+        value: 1,
+        detail: detail.to_owned(),
+    };
+    match context {
+        Some(context) => match (&context.index, &context.sector_rs_strength) {
+            (Some(index), _) => Ok(index.as_str()),
+            // No index: the pick's cause, which every sector context reading carries.
+            (None, Err(cause)) => Err(cause.clone()),
+            (None, Ok(_)) => Err(undeclared("no sector index picked")),
+        },
+        None => Err(undeclared("the deployment names no sector index table")),
+    }
+}
+
+/// The change of a daily lane's last close over the one before, %; `None` without two positive
+/// closes.
+fn last_return_pct(lane: &super::regime_basis::LaneRead) -> Option<f64> {
+    use stock_data::bar::to_f64;
+    match lane.bars.as_slice() {
+        [.., before, last] if to_f64(before.close()) > 0.0 => {
+            Some((to_f64(last.close()) / to_f64(before.close()) - 1.0) * 100.0)
+        }
+        _ => None,
+    }
 }
 
 /// The decision link's sector stamps (`derive_sector.rs`, recorded only): what the two sector
@@ -3904,6 +3943,7 @@ impl Runner {
             rank_book: super::ranks::RankBook::no_source(MarketId::Kr),
             us_rank_book: super::ranks::RankBook::no_source(MarketId::Us),
             sector_index_book: super::sector_index::SectorIndexBook::no_source(),
+            us_sector_index_book: super::sector_index::SectorIndexBook::no_source(),
             intraday_seeds,
             intraday_seeded: BTreeMap::new(),
             intraday_drain_due: false,
@@ -7374,29 +7414,44 @@ impl Runner {
         // The 3-month relative strength over the market and the sector (lead 46: the
         // producers the weight priors' strongest axis lacked).
         readings.extend(self.rs_readings(market, instrument, now_ns));
-        // SB-64: the instrument's KR industry index today, weight-0 record rows
-        // (`sector_index.rs`) — from the book the tick read, through its sector code.
+        // SB-64: the instrument's sector index today, weight-0 record rows (`sector_index.rs`) —
+        // from the book the tick read, through the sector context's pick.
+        let index_book = match market {
+            MarketId::Kr => &self.sector_index_book,
+            MarketId::Us => &self.us_sector_index_book,
+        };
+        let picked = sector_pick(sector_context);
         readings.extend(super::sector_index::intraday_readings(
-            market,
-            super::derive_grade::sector_code_of(
-                self.grades.references(),
-                market,
-                instrument,
-                now_ns,
-            )
-            .as_deref(),
-            &self.sector_index_book,
+            picked.clone(),
+            index_book,
             now_ns,
         ));
-        // Where the table names the instrument's sector index (approved), the two sector rows
-        // read it instead of the members (`derive_sector.rs`, lead 46 decision A).
+        // Where the table names the instrument's sector index (approved), the sector rows read
+        // it instead of the members (`derive_sector.rs`, lead 46 decision A; the sector heat's
+        // today too, lead 46 2026-10-13): the RS rows on its daily lane, today on its intraday
+        // row (`sector_index::sector_today_reading`).
         if let Some(context) = sector_context.filter(|context| context.index.is_some()) {
             use stock_strategy::playbook::score::RS_3M_VS_SECTOR_PP;
+            let today = picked.as_ref().ok().map(|index| {
+                super::sector_index::sector_today_reading(
+                    index,
+                    index_book,
+                    self.today_phase(market, now_ns),
+                    self.regime_basis
+                        .sector_lanes(market, now_ns)
+                        .and_then(|lanes| lanes.get(*index).and_then(last_return_pct)),
+                    now_ns,
+                )
+            });
             for (id, reading) in &mut readings {
                 if *id == RS_3M_VS_SECTOR_PP {
                     *reading = context.rs_3m_vs_sector_pp.clone();
                 } else if *id == super::score_inputs::SECTOR_RS_STRENGTH {
                     *reading = context.sector_rs_strength.clone();
+                } else if *id == super::score_inputs::SECTOR_RETURN_TODAY_PCT
+                    && let Some(today) = &today
+                {
+                    *reading = today.clone();
                 }
             }
         }
@@ -7621,6 +7676,34 @@ impl Runner {
                 value: 1,
                 detail: format!("{instrument}: board {board} names no benchmark"),
             })
+    }
+
+    /// Where `now_ns` stands to `market`'s regular session of its local date
+    /// (`sector_index::TodayPhase`): the session's `[open, completion)` as `sector_heat` reads
+    /// it; a day without a session is before the open.
+    fn today_phase(&self, market: MarketId, now_ns: i64) -> super::sector_index::TodayPhase {
+        use super::sector_index::TodayPhase;
+        use chrono::TimeZone;
+        let calendar = self.composition.boot.calendar(market);
+        let tz = market_tz(market);
+        let date = local_datetime(now_ns, tz).date_naive();
+        let bounds = calendar.session_hours(date).ok().and_then(|hours| {
+            let midnight = tz
+                .from_local_datetime(&date.and_hms_opt(0, 0, 0)?)
+                .single()?
+                .timestamp_nanos_opt()?;
+            let at =
+                |minute: u16| midnight.checked_add(i64::from(minute).checked_mul(60_000_000_000)?);
+            Some((
+                at(hours.regular_open.minutes_since_midnight())?,
+                at(hours.session_complete.minutes_since_midnight())?,
+            ))
+        });
+        match bounds {
+            Some((open, close)) if open <= now_ns && now_ns < close => TodayPhase::InSession,
+            Some((_, close)) if now_ns >= close => TodayPhase::AfterClose,
+            _ => TodayPhase::BeforeOpen,
+        }
     }
 
     /// The sector index context of `instrument` at `now_ns` (`derive_sector.rs`): its sector key
@@ -8568,8 +8651,14 @@ impl Runner {
                 MarketId::Us => self.us_rank_book = book,
             }
         }
-        // The KR industry indexes (SB-64), read at the same instant as the lists.
-        self.sector_index_book = self.quotes.sector_indexes(at.decision_at_ns());
+        // The sector indexes (SB-64; KR industry indexes, US index ETFs), read at the same
+        // instant as the lists.
+        self.sector_index_book = self
+            .quotes
+            .sector_indexes(MarketId::Kr, at.decision_at_ns());
+        self.us_sector_index_book = self
+            .quotes
+            .sector_indexes(MarketId::Us, at.decision_at_ns());
         match injected_ranks {
             Ok(mut fresh) => {
                 let faults = std::mem::take(&mut fresh.discovery_faults);

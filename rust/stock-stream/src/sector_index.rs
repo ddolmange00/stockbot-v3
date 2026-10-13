@@ -19,6 +19,13 @@
 //! KOSDAQ `10xx`), and the two board composites [`COMPOSITE_CODES`] the sector is read against.
 //! 48 calls a sweep, a sweep a minute: 0.8 calls a second of the key's REST budget.
 //!
+//! # US
+//!
+//! The same poll in a US window (lead 46 2026-10-13: the sector heat reads the index in both
+//! markets): [`US_SECTOR_INDEXES`] — the eleven Select Sector SPDRs, SPY and QQQ — on KIS
+//! overseas price (`HHDFS00000300`, [`parse_us_index_answer`]): 13 calls a minute. A US row is the
+//! ETF's ticker, the venue asked (`kis_code`), board `US`, `last` and `rate`; no member breadth.
+//!
 //! The live display sweep (`live::sweep`) asks the same TR for the desk, but it is a cache with no
 //! point-in-time claim that the runner never reads; this poll is the record.
 //!
@@ -76,6 +83,80 @@ pub const SECTOR_INDEX_ENDPOINT: (&str, &str) = (
 pub const SECTOR_INDEX_PREFIX: &str = "KRIDX";
 /// The board composites the sectors are read against: KOSPI, KOSDAQ.
 pub const COMPOSITE_CODES: [&str; 2] = ["0001", "1001"];
+/// US (lead 46 2026-10-13: the sector heat on the index in both markets): the eleven Select
+/// Sector SPDRs, SPY (the market basis the sector is read against) and QQQ, `(ticker, KIS venue)`
+/// — `python/stockbot_io/universe/us_reference_etfs.v1.json` and `benchmarks.v1.json`.
+pub const US_SECTOR_INDEXES: [(&str, &str); 13] = [
+    ("SPY", "AMS"),
+    ("QQQ", "NAS"),
+    ("XLK", "AMS"),
+    ("XLC", "AMS"),
+    ("XLY", "AMS"),
+    ("XLF", "AMS"),
+    ("XLV", "AMS"),
+    ("XLI", "AMS"),
+    ("XLE", "AMS"),
+    ("XLP", "AMS"),
+    ("XLU", "AMS"),
+    ("XLRE", "AMS"),
+    ("XLB", "AMS"),
+];
+/// The KIS US venues a US row may name.
+pub const US_VENUES: [&str; 3] = ["NAS", "NYS", "AMS"];
+/// The US TR asked: KIS overseas price, one symbol a call.
+pub const US_INDEX_ENDPOINT: (&str, &str) =
+    ("/uapi/overseas-price/v1/quotations/price", "HHDFS00000300");
+
+/// The row of one `HHDFS00000300` answer for `ticker` on `venue`; `None` unless the answer echoes
+/// the request (`rsym` = `D` + venue + KIS ticker — a wrong venue answers `rt_cd = 0` with blank
+/// fields, `live::sweep::us_price_quote`'s rule) or carries no `output`. `index_value` = `last`,
+/// `day_change_pct` = `rate` (from the previous close), verbatim; an ETF has no member breadth.
+///
+/// # Errors
+///
+/// A row that breaks the contract.
+pub fn parse_us_index_answer(
+    body: &Value,
+    ticker: &str,
+    venue: &str,
+    received_ns: i64,
+) -> Result<Option<SectorIndexRow>, StreamError> {
+    let output = match body.get("output") {
+        Some(Value::Object(_)) => body.get("output"),
+        Some(Value::Array(lines)) => lines.first(),
+        _ => None,
+    };
+    let Some(output) = output.filter(|output| output.is_object()) else {
+        return Ok(None);
+    };
+    let expected = format!(
+        "D{venue}{}",
+        stock_provider::kis::symbols::to_kis_us(ticker)
+    );
+    if text_of(output, "rsym").as_deref() != Some(expected.as_str()) {
+        return Ok(None);
+    }
+    let row = SectorIndexRow {
+        market: MarketId::Us.code().to_string(),
+        ts_ns: received_ns,
+        index_id: ticker.to_string(),
+        kis_code: venue.to_string(),
+        board: "US".to_string(),
+        index_value: text_of(output, "last"),
+        day_change_pct: text_of(output, "rate"),
+        advancers: None,
+        decliners: None,
+        unchanged: None,
+        limit_up: None,
+        limit_down: None,
+        pit_available_at_ns: received_ns,
+        ingested_at_ns: received_ns,
+        source_id: SECTOR_INDEX_SOURCE_ID.to_string(),
+        revision: 0,
+    };
+    row.check()?;
+    Ok(Some(row))
+}
 /// The KIS industry codes of the atlas KR sectors (module doc): KOSPI 24, KOSDAQ 22 —
 /// `kr_sector_indexes.v1.json` and `regime_basis.v1.json` `markets.KR.sector_indexes`, the same
 /// list (`stock-host` `tests/sector_index.rs` holds the three in step).
@@ -166,8 +247,29 @@ impl SectorIndexRow {
                 ),
             })
         };
-        if MarketId::from_code(&self.market).ok() != Some(MarketId::Kr) {
-            return refuse(format!("{:?} is not KR", self.market));
+        match MarketId::from_code(&self.market).ok() {
+            Some(MarketId::Kr) => {}
+            // A US index ETF (module doc, "US"): its ticker, the KIS venue it was asked on.
+            Some(MarketId::Us) => {
+                if self.index_id.is_empty()
+                    || !self
+                        .index_id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+                {
+                    return refuse(format!("{:?} is not a US ticker", self.index_id));
+                }
+                if !US_VENUES.contains(&self.kis_code.as_str()) || self.board != "US" {
+                    return refuse(format!(
+                        "a US row names its KIS venue ({}) and board US, not {} / {}",
+                        US_VENUES.join("/"),
+                        self.kis_code,
+                        self.board
+                    ));
+                }
+                return self.check_common(refuse);
+            }
+            None => return refuse(format!("{:?} is not a market", self.market)),
         }
         let Some(board) = board_of(&self.kis_code) else {
             return refuse(format!("{:?} is not a KIS industry code", self.kis_code));
@@ -185,6 +287,14 @@ impl SectorIndexRow {
                 self.kis_code, self.board
             ));
         }
+        self.check_common(refuse)
+    }
+
+    /// The rules of every market's row: a named source, the PIT order, trimmed non-blank values.
+    fn check_common(
+        &self,
+        refuse: impl Fn(String) -> Result<(), StreamError>,
+    ) -> Result<(), StreamError> {
         if self.source_id.trim().is_empty() {
             return refuse("the source must be named".to_string());
         }
@@ -343,7 +453,10 @@ pub fn sector_index_commit_units(
     let mut source_revisions = vec![
         format!(
             "{SECTOR_INDEX_SOURCE_ID}:{}:{date}",
-            SECTOR_INDEX_ENDPOINT.1
+            match session.market() {
+                MarketId::Kr => SECTOR_INDEX_ENDPOINT.1,
+                MarketId::Us => US_INDEX_ENDPOINT.1,
+            }
         ),
         stock_symbol::id_scheme_marker(stock_feed::IdScheme::Raw.code()),
     ];
@@ -692,7 +805,7 @@ pub struct SectorIndexView {
     pub errors: Vec<String>,
 }
 
-/// One KR session's industry index poll (module doc).
+/// One session's index poll (module doc): KR the industry indexes, US the index ETFs.
 #[derive(Debug)]
 pub struct SectorIndexPoll {
     session: SessionSpec,
@@ -703,20 +816,24 @@ pub struct SectorIndexPoll {
 }
 
 impl SectorIndexPoll {
-    /// A poll of `session` asking every code of [`KR_SECTOR_INDEX_CODES`] and
-    /// [`COMPOSITE_CODES`].
+    /// A poll of `session` asking, KR, every code of [`KR_SECTOR_INDEX_CODES`] and
+    /// [`COMPOSITE_CODES`]; US, every ETF of [`US_SECTOR_INDEXES`] (`<venue>:<ticker>`).
     pub fn new(session: SessionSpec) -> SectorIndexPoll {
-        SectorIndexPoll::with_codes(
-            session,
-            COMPOSITE_CODES
+        let codes = match session.market() {
+            MarketId::Kr => COMPOSITE_CODES
                 .iter()
                 .chain(KR_SECTOR_INDEX_CODES.iter())
                 .map(|code| (*code).to_string())
                 .collect(),
-        )
+            MarketId::Us => US_SECTOR_INDEXES
+                .iter()
+                .map(|(ticker, venue)| format!("{venue}:{ticker}"))
+                .collect(),
+        };
+        SectorIndexPoll::with_codes(session, codes)
     }
 
-    /// A poll of `session` asking `codes`.
+    /// A poll of `session` asking `codes` (KR industry codes; US `<venue>:<ticker>`).
     pub fn with_codes(session: SessionSpec, codes: Vec<String>) -> SectorIndexPoll {
         SectorIndexPoll {
             session,
@@ -747,17 +864,38 @@ impl SectorIndexPoll {
     ) -> Result<Vec<SectorIndexCommitUnit>, StreamError> {
         let started = api.now_ns()?;
         let mut rows = Vec::new();
-        let (path, tr) = SECTOR_INDEX_ENDPOINT;
+        let market = self.session.market();
         for code in self.codes.clone() {
-            let params = [
-                ("FID_COND_MRKT_DIV_CODE", "U"),
-                ("FID_INPUT_ISCD", code.as_str()),
-            ];
-            match api.get(path, tr, &params).await {
+            let answered = match market {
+                MarketId::Kr => {
+                    let (path, tr) = SECTOR_INDEX_ENDPOINT;
+                    let params = [
+                        ("FID_COND_MRKT_DIV_CODE", "U"),
+                        ("FID_INPUT_ISCD", code.as_str()),
+                    ];
+                    api.get(path, tr, &params).await
+                }
+                MarketId::Us => {
+                    let (venue, ticker) = code.split_once(':').unwrap_or(("", code.as_str()));
+                    let symbol = stock_provider::kis::symbols::to_kis_us(ticker);
+                    let (path, tr) = US_INDEX_ENDPOINT;
+                    let params = [("AUTH", ""), ("EXCD", venue), ("SYMB", symbol.as_ref())];
+                    api.get(path, tr, &params).await
+                }
+            };
+            match answered {
                 Ok(body) => {
                     let received = api.now_ns()?;
                     self.view.calls += 1;
-                    match parse_index_answer(&body, &code, received)? {
+                    let parsed = match market {
+                        MarketId::Kr => parse_index_answer(&body, &code, received)?,
+                        MarketId::Us => {
+                            let (venue, ticker) =
+                                code.split_once(':').unwrap_or(("", code.as_str()));
+                            parse_us_index_answer(&body, ticker, venue, received)?
+                        }
+                    };
+                    match parsed {
                         Some(row) => {
                             if row.index_value.is_none() {
                                 self.view.valueless += 1;
@@ -908,6 +1046,38 @@ mod tests {
             ..good
         };
         assert!(late.check().is_err());
+    }
+
+    #[test]
+    fn a_us_answer_is_the_etf_row_only_when_it_echoes_the_request() {
+        let body = json!({"rt_cd": "0", "output": {
+            "rsym": "DAMSXLK", "last": "231.40", "rate": "+0.85", "base": "229.45"
+        }});
+        let row = parse_us_index_answer(&body, "XLK", "AMS", 7)
+            .expect("parsed")
+            .expect("a row");
+        assert_eq!(
+            (
+                row.market.as_str(),
+                row.index_id.as_str(),
+                row.kis_code.as_str()
+            ),
+            ("US", "XLK", "AMS")
+        );
+        assert_eq!(row.index_value.as_deref(), Some("231.40"));
+        assert_eq!(row.day_change_pct.as_deref(), Some("+0.85"));
+        assert_eq!(row.advancers, None, "an ETF has no member breadth");
+        // A wrong venue answers blank: no row.
+        assert_eq!(
+            parse_us_index_answer(&body, "XLK", "NAS", 7).expect("ok"),
+            None
+        );
+        let us_poll_codes: Vec<String> = US_SECTOR_INDEXES
+            .iter()
+            .map(|(ticker, venue)| format!("{venue}:{ticker}"))
+            .collect();
+        assert_eq!(us_poll_codes.len(), 13);
+        assert!(us_poll_codes.contains(&"NAS:QQQ".to_string()));
     }
 
     #[test]

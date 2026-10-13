@@ -290,8 +290,12 @@ impl QuoteSource for LakeQuotes {
         self.ranks.book(market, at_ns)
     }
 
-    fn sector_indexes(&mut self, at_ns: i64) -> super::sector_index::SectorIndexBook {
-        self.sector_indexes.book(at_ns)
+    fn sector_indexes(
+        &mut self,
+        market: MarketId,
+        at_ns: i64,
+    ) -> super::sector_index::SectorIndexBook {
+        self.sector_indexes.book(market, at_ns)
     }
 
     fn session_flow(

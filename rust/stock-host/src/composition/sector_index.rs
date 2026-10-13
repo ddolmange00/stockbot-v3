@@ -1,20 +1,25 @@
-//! The KR industry indexes at a decision instant, read from the lake (SB-64, lead 46 2026-10-13: the
-//! KR sector heat's own source): [`LakeSectorIndexes`] over the `sector_index_snap` dataset the
-//! collector's industry index poll commits (`stock_stream::sector_index`), and the weight-0 record
-//! rows of an instrument's sector it gives the playbook card ([`intraday_readings`]).
+//! The sector indexes at a decision instant, read from the lake (SB-64, lead 46 2026-10-13: the
+//! sector heat's own source) — KR the KIS industry indexes, US the Select Sector SPDRs, SPY and
+//! QQQ: [`LakeSectorIndexes`] over the `sector_index_snap` dataset the collector's index poll
+//! commits (`stock_stream::sector_index`), the weight-0 record rows of an instrument's sector it
+//! gives the playbook card ([`intraday_readings`]), and `sector_return_today_pct` on the index
+//! where the deployment's table names one ([`sector_today_reading`]; lead 46 2026-10-13: the sector
+//! heat on the index, as the RS rows).
 //!
 //! # The answer
 //!
-//! `book(at_ns)`: today's KR partition — today being the KR date of `at_ns` — and its rows knowable
+//! `book(market, at_ns)`: today's partition of the market — today being its local date of `at_ns` —
+//! and its rows knowable
 //! at `at_ns` (`pit_available_at_ns <= at_ns`; per index, the newest receipt at its highest
 //! knowable revision). The book decides nothing; a row older than [`SECTOR_INDEX_MAX_AGE_NS`] is
 //! stale and the readings say so.
 //!
 //! # The record rows (c2's SB-64 shape: `score_rec_<id>` on the `CAPITAL_DECISION`)
 //!
-//! The instrument's sector index is its `kis_sector_master` code's (`derive_grade::sector_code_of`,
-//! the board's own index — the daily sector context's mapping, `derive_sector.rs`); the market it is
-//! read against is its board's composite (`0001` KOSPI, `1001` KOSDAQ).
+//! The instrument's sector index is the sector context's pick (`derive_sector.rs`: KR its
+//! `kis_sector_master` code's board index, US its NASDAQ sector's SPDR, through the deployment's
+//! approved table); the market it is read against is its board's composite (KR `0001` KOSPI,
+//! `1001` KOSDAQ) or SPY (US) — [`market_index_of`].
 //!
 //! | id | value | none when |
 //! |---|---|---|
@@ -24,11 +29,12 @@
 //! | `sector_index_intraday_advance_pct` | advancers ÷ (advancers + decliners + unchanged) of the index's members today, % | below · `SECTOR_INDEX_NO_MEMBERS` |
 //! | `sector_index_intraday_limit_up` | the index's members at the upper limit | below |
 //!
-//! "Below" = `SECTOR_INDEX_INTRADAY_NOT_POLLED` (a US instrument: its sector ETFs are not polled
-//! intraday — a fact, never "not applicable"), `SECTOR_UNMAPPED` (no sector code), `SECTOR_INDEX_NO_SOURCE`
+//! "Below" = the pick's cause (`SECTOR_UNMAPPED`, `SECTOR_BASIS_NOT_DECLARED` /
+//! `_NOT_APPROVED` / `_UNNAMED`), `SECTOR_INDEX_NO_SOURCE`
 //! (the runner reads no such dataset), `SECTOR_INDEX_UNREADABLE` (the partition could not be
 //! read), `SECTOR_INDEX_MISSING` (no row of the index today), `SECTOR_INDEX_STALE` (number = the
-//! row's age, s), `SECTOR_INDEX_VALUELESS` (the answer carried no such value). Never `0`.
+//! row's age, s), `SECTOR_INDEX_VALUELESS` (the answer carried no such value), `SECTOR_INDEX_NO_BREADTH` (an index ETF
+//! states no member breadth). Never `0`.
 //!
 //! # Memory
 //!
@@ -118,12 +124,12 @@ impl SectorIndexBook {
     }
 }
 
-/// The runner's KR industry indexes, read from the collector's committed `sector_index_snap`
-/// generations (module doc).
+/// The runner's indexes (KR industry indexes, US index ETFs), read from the collector's committed
+/// `sector_index_snap` generations (module doc) — per market, its own day.
 #[derive(Debug)]
 pub struct LakeSectorIndexes {
     root: PathBuf,
-    day: Option<Day>,
+    days: BTreeMap<&'static str, Day>,
 }
 
 #[derive(Debug)]
@@ -142,32 +148,39 @@ impl LakeSectorIndexes {
     pub fn new(root: impl Into<PathBuf>) -> LakeSectorIndexes {
         LakeSectorIndexes {
             root: root.into(),
-            day: None,
+            days: BTreeMap::new(),
         }
     }
 
-    /// The indexes at `at_ns` (module doc).
-    pub fn book(&mut self, at_ns: i64) -> SectorIndexBook {
+    /// The indexes of `market` at `at_ns` (module doc).
+    pub fn book(&mut self, market: MarketId, at_ns: i64) -> SectorIndexBook {
         let unreadable = || SectorIndexBook {
             state: SectorIndexState::Unreadable,
             rows: BTreeMap::new(),
         };
-        let date = local_datetime(at_ns, market_tz(MarketId::Kr))
+        let date = local_datetime(at_ns, market_tz(market))
             .date_naive()
             .to_string();
-        if self.day.as_ref().is_none_or(|day| day.date != date) {
-            let Ok(partition) = sector_index_partition(MarketId::Kr, &date) else {
+        if self
+            .days
+            .get(market.code())
+            .is_none_or(|day| day.date != date)
+        {
+            let Ok(partition) = sector_index_partition(market, &date) else {
                 return unreadable();
             };
-            self.day = Some(Day {
-                date,
-                partition,
-                generation: None,
-                probed_at_ns: None,
-                rows: Vec::new(),
-            });
+            self.days.insert(
+                market.code(),
+                Day {
+                    date,
+                    partition,
+                    generation: None,
+                    probed_at_ns: None,
+                    rows: Vec::new(),
+                },
+            );
         }
-        let Some(day) = self.day.as_mut() else {
+        let Some(day) = self.days.get_mut(market.code()) else {
             return unreadable();
         };
         match day.refresh(&self.root, at_ns) {
@@ -275,11 +288,20 @@ fn usable<'b>(
     Ok(row)
 }
 
-/// The record rows of an instrument of `market` whose KIS industry code is `code` at `at_ns`
-/// (module doc, "The record rows").
+/// The board composite (KR) or market basis (US) an index is read against: `KRIDX0xxx` →
+/// `KRIDX0001` (KOSPI), `KRIDX1xxx` → `KRIDX1001` (KOSDAQ), a US index ETF → `SPY`.
+pub fn market_index_of(index_id: &str) -> String {
+    match index_id.strip_prefix(stock_stream::sector_index::SECTOR_INDEX_PREFIX) {
+        Some(code) if code.starts_with('1') => stock_stream::sector_index::index_id("1001"),
+        Some(_) => stock_stream::sector_index::index_id("0001"),
+        None => "SPY".to_owned(),
+    }
+}
+
+/// The record rows of an instrument whose sector index is `index` (its id, or why it has none —
+/// the sector context's pick, `derive_sector.rs`) at `at_ns` (module doc, "The record rows").
 pub fn intraday_readings(
-    market: MarketId,
-    code: Option<&str>,
+    index: Result<&str, Missing>,
     book: &SectorIndexBook,
     at_ns: i64,
 ) -> Vec<(&'static str, Reading)> {
@@ -289,21 +311,10 @@ pub fn intraday_readings(
             .map(|id| (*id, Err(cause.clone())))
             .collect()
     };
-    if market != MarketId::Kr {
-        return all(missing(
-            "SECTOR_INDEX_INTRADAY_NOT_POLLED",
-            1,
-            "the US sector ETFs are not polled intraday",
-        ));
-    }
-    let Some(code) = code else {
-        return all(missing(
-            "SECTOR_UNMAPPED",
-            1,
-            "no sector code as of the decision",
-        ));
+    let index_id = match index {
+        Ok(index_id) => index_id.to_owned(),
+        Err(cause) => return all(cause),
     };
-    let index_id = stock_stream::sector_index::index_id(code);
     let row = match usable(
         book,
         &index_id,
@@ -333,12 +344,17 @@ pub fn intraday_readings(
             format!("{index_id}: the answer carried no {what}"),
         )
     };
-    let pct = number(row.day_change_pct.as_ref()).ok_or_else(|| valueless("change"));
-    let composite = match code.as_bytes().first() {
-        Some(b'1') => "1001",
-        _ => "0001",
+    // An index ETF states no member breadth: a fact of the source, never a 0.
+    let breadth_less = row.board == "US";
+    let no_breadth = || {
+        missing(
+            "SECTOR_INDEX_NO_BREADTH",
+            1,
+            format!("{index_id}: an index ETF states no member breadth"),
+        )
     };
-    let market_id = stock_stream::sector_index::index_id(composite);
+    let pct = number(row.day_change_pct.as_ref()).ok_or_else(|| valueless("change"));
+    let market_id = market_index_of(&index_id);
     let vs_market = pct.clone().and_then(|own| {
         let market_row = usable(
             book,
@@ -356,21 +372,29 @@ pub fn intraday_readings(
         })?;
         Ok(own - market_pct)
     });
-    let advance = (|| {
-        let up = number(row.advancers.as_ref()).ok_or_else(|| valueless("advancers"))?;
-        let down = number(row.decliners.as_ref()).ok_or_else(|| valueless("decliners"))?;
-        let flat = number(row.unchanged.as_ref()).ok_or_else(|| valueless("unchanged"))?;
-        let members = up + down + flat;
-        if members <= 0.0 {
-            return Err(missing(
-                "SECTOR_INDEX_NO_MEMBERS",
-                0,
-                format!("{index_id}: no member traded today"),
-            ));
-        }
-        Ok(up / members * 100.0)
-    })();
-    let limit_up = number(row.limit_up.as_ref()).ok_or_else(|| valueless("limit-up count"));
+    let advance = if breadth_less {
+        Err(no_breadth())
+    } else {
+        (|| {
+            let up = number(row.advancers.as_ref()).ok_or_else(|| valueless("advancers"))?;
+            let down = number(row.decliners.as_ref()).ok_or_else(|| valueless("decliners"))?;
+            let flat = number(row.unchanged.as_ref()).ok_or_else(|| valueless("unchanged"))?;
+            let members = up + down + flat;
+            if members <= 0.0 {
+                return Err(missing(
+                    "SECTOR_INDEX_NO_MEMBERS",
+                    0,
+                    format!("{index_id}: no member traded today"),
+                ));
+            }
+            Ok(up / members * 100.0)
+        })()
+    };
+    let limit_up = if breadth_less {
+        Err(no_breadth())
+    } else {
+        number(row.limit_up.as_ref()).ok_or_else(|| valueless("limit-up count"))
+    };
     vec![
         (SECTOR_INDEX_INTRADAY_PCT, pct),
         (SECTOR_INDEX_INTRADAY_VS_MARKET_PP, vs_market),
@@ -381,4 +405,71 @@ pub fn intraday_readings(
         (SECTOR_INDEX_INTRADAY_ADVANCE_PCT, advance),
         (SECTOR_INDEX_INTRADAY_LIMIT_UP, limit_up),
     ]
+}
+
+/// Where the decision stands to today's regular session ([`sector_today_reading`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TodayPhase {
+    /// Inside the regular session.
+    InSession,
+    /// After today's regular session completed.
+    AfterClose,
+    /// Before it opened, or a day without one.
+    BeforeOpen,
+}
+
+/// `sector_return_today_pct` on the sector index (lead 46 2026-10-13: the sector heat on the index,
+/// as the RS rows) — the index's change from the previous close, %:
+///
+/// * in the session, its intraday row (`SECTOR_INDEX_MISSING` · `SECTOR_INDEX_STALE` ·
+///   `SECTOR_INDEX_VALUELESS` · the book's state);
+/// * after the close, today's last row whatever its age (the closing value), else the latest
+///   session's `D1` return;
+/// * before the open, the latest completed session's `D1` return (`d1_return_pct`, the daily lane's
+///   last two closes) — `SECTOR_BASIS_SHORT` without it.
+///
+/// Never the members' cap-weighted mean in its place.
+pub fn sector_today_reading(
+    index_id: &str,
+    book: &SectorIndexBook,
+    phase: TodayPhase,
+    d1_return_pct: Option<f64>,
+    at_ns: i64,
+) -> Reading {
+    let from_d1 = || {
+        d1_return_pct.ok_or_else(|| {
+            missing(
+                "SECTOR_BASIS_SHORT",
+                0,
+                format!("{index_id}: no two settled daily closes"),
+            )
+        })
+    };
+    match phase {
+        TodayPhase::InSession => {
+            let row = usable(
+                book,
+                index_id,
+                at_ns,
+                "SECTOR_INDEX_MISSING",
+                "SECTOR_INDEX_STALE",
+            )?;
+            number(row.day_change_pct.as_ref()).ok_or_else(|| {
+                missing(
+                    "SECTOR_INDEX_VALUELESS",
+                    1,
+                    format!("{index_id}: the answer carried no change"),
+                )
+            })
+        }
+        TodayPhase::AfterClose => match book
+            .rows
+            .get(index_id)
+            .and_then(|row| number(row.day_change_pct.as_ref()))
+        {
+            Some(pct) => Ok(pct),
+            None => from_d1(),
+        },
+        TodayPhase::BeforeOpen => from_d1(),
+    }
 }
