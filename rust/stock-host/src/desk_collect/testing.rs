@@ -127,18 +127,31 @@ impl QuoteApi for ScriptedKis {
 }
 
 /// A context over `http` and `kis` at the fixed instant `now` (ISO-8601), its state directory
-/// `state_dir`.
+/// `state_dir` (the observe directory `<state_dir>/../observe`, read by the night axis only).
 pub fn context(
     http: FakeHttp,
     kis: Result<ScriptedKis, String>,
     state_dir: PathBuf,
     now: &str,
 ) -> DeskContext<FakeHttp, ScriptedKis> {
+    let observe_dir = state_dir
+        .parent()
+        .map_or_else(|| PathBuf::from("observe"), |root| root.join("observe"));
+    context_in(http, kis, (state_dir, observe_dir), now)
+}
+
+/// [`context`] with both directories named (`(state_dir, observe_dir)`).
+pub fn context_in(
+    http: FakeHttp,
+    kis: Result<ScriptedKis, String>,
+    dirs: (PathBuf, PathBuf),
+    now: &str,
+) -> DeskContext<FakeHttp, ScriptedKis> {
     let at: DateTime<Utc> = super::clock::parse_iso(now).expect("a fixed instant");
     DeskContext::new(
         http,
         kis,
-        state_dir,
+        dirs,
         stock_data::calendar::UsRuleCalendar::nyse("desk-test").ok(),
         Arc::new(move || at),
     )

@@ -122,6 +122,9 @@ pub struct DeskContext<H, A> {
     /// The Python job's state directory (`data/state`): the files some axes read beside the
     /// network (the KR index history cache, the ownership registry).
     pub state_dir: PathBuf,
+    /// The observe directory (`data/observe`): the stored chart and analysis documents the night
+    /// axis reads a GDR's regular-session close from (`night_market.resolve_regular_close`).
+    pub observe_dir: PathBuf,
     /// The NYSE rule calendar the US gate reads; `None` = the weekday rule.
     pub us_calendar: Option<UsRuleCalendar>,
     clock: Clock,
@@ -132,7 +135,7 @@ impl<H, A> DeskContext<H, A> {
     pub fn new(
         http: H,
         kis: Result<A, String>,
-        state_dir: PathBuf,
+        (state_dir, observe_dir): (PathBuf, PathBuf),
         us_calendar: Option<UsRuleCalendar>,
         clock: Clock,
     ) -> DeskContext<H, A> {
@@ -145,6 +148,7 @@ impl<H, A> DeskContext<H, A> {
             kis,
             kis_missing,
             state_dir,
+            observe_dir,
             us_calendar,
             clock,
         }
