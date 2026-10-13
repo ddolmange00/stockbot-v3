@@ -575,6 +575,11 @@ impl Fixture {
                         low: *low,
                         close: *close,
                         volume: *volume,
+                        // The fixture's official traded value: close × volume, stated on the
+                        // bar (the floor reads the official mean, SB-70).
+                        official_value: Some(
+                            *close as f64 / 10f64.powi(i32::from(self.scale)) * *volume as f64,
+                        ),
                         available_ns: *end,
                         revision: 0,
                         scale: self.scale,
@@ -601,6 +606,14 @@ impl Fixture {
             min_price: 0.0,
             allow: None,
             exclude: HashSet::new(),
+            // The published facts' basis (`setup_facts::facts_rows` refuses a proxy run); no
+            // values beside the bars — every fixture bar states its own.
+            floor_basis: scan_setups::FloorBasis::Official {
+                values: std::sync::Arc::new(stock_lake::daily_values::DailyValueBook::from_lake(
+                    None,
+                )),
+                cutoff_ns: i64::MAX,
+            },
         };
         // The run's basis as of the runner's decision instant: the same rows,
         // every bar a raw print.

@@ -69,6 +69,7 @@ fn walk(n: usize, seed: u64, split_at: Option<usize>) -> Vec<RawBar> {
             low: low / f,
             close: close / f,
             volume: 1 + next() % 10_000,
+            official_value: None,
             available_ns: day * DAY_NS + DAY_NS / 2,
             revision: 1,
             scale: 0,

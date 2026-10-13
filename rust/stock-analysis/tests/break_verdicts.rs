@@ -72,6 +72,7 @@ fn walk(n: usize, drop_at: Option<usize>) -> Vec<RawBar> {
             low: close - 20,
             close,
             volume: if drop_at == Some(i) { 10_000 } else { 1_000 },
+            official_value: None,
             available_ns: day * DAY_NS + 23 * HOUR_NS,
             revision: 1,
             scale: 2,

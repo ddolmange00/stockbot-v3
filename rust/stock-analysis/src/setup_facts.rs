@@ -4,7 +4,11 @@
 //!
 //! Per instrument judged at the as-of session over the floor: `scan_setup__as_of` (YYYYMMDD) and
 //! `scan_setup__scanned` = 1; an instrument over the floor that could not be judged (short history,
-//! a price break in the window) gets `scanned` as a `MISSING` row instead. Per firing setup
+//! a price break in the window) gets `scanned` as a `MISSING` row instead. The floor compares the
+//! mean **official** traded value (SB-70, [`TURNOVER_BASIS`]; the runner's §2 rule — see
+//! [`facts_floor`]); an instrument whose official value is not ready (`TURNOVER_HISTORY_SHORT:<n>`,
+//! `TURNOVER_NOT_OFFICIAL:<n>/20`) gets no row and is named with its cause in
+//! [`FactsReport::not_ready`]. Per firing setup
 //! (`<id>` = the lower-cased `SetupHit::setup` + `_t1`..`_t6` of its timing): bucket, entry / invalidation / hard stop / ATR
 //! (`PRICE`), `entry_dist_atr` (`RATIO`), `proximity_ok`, `proximity_score` (`PROB`) and
 //! `observe_only`. No row = under the floor or an unresolved code — not "no setup".
@@ -13,7 +17,7 @@
 //! unless a corporate action lands on that very session). Facts, not weights: nothing here ranks or
 //! sizes a candidate.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use stock_domain::lake::instrument_features_segment;
@@ -21,7 +25,7 @@ use stock_domain::market::MarketId;
 
 use crate::error::{Result, invalid};
 use crate::feature_commit::{OwnedFeature, PartitionWrite, commit_features, month_of};
-use crate::scan_setups::ScanRun;
+use crate::scan_setups::{ScanRun, TurnoverReading};
 use crate::time::date_of;
 use stock_data::screen::setups::SetupHit;
 
@@ -43,13 +47,23 @@ pub const PRICE_SCALE: u8 = 4;
 /// is SB-16's floor change, KR ₩5bn → ₩1bn — the integration keeps `1.5.0`, which holds it); `1.6.0` = rule
 /// `scan-setups.2026-10-13.7` (review A A1-1..3: no setup on a bar whose low reached `H`, E1's
 /// spring low through the judged bar, swing lows of the whole series' zigzag).
-pub const FEATURE_VERSION: &str = "1.6.0";
+/// `1.7.0` = the same rule, the selection's floor on the mean official traded value instead of the
+/// 20-bar mean close × volume (SB-70, [`TURNOVER_BASIS`]): which instruments carry rows changes,
+/// the rows' ids and kinds do not.
+pub const FEATURE_VERSION: &str = "1.7.0";
 
-/// The facts' liquidity floor: the 20-session turnover in the market's currency (owner decision
-/// ③, 2026-10-06 — KR ₩5bn, US $10m; KR ₩1bn from owner decision 2026-10-12 14:0x — the
-/// ₩1–5bn tier selects as well as the ₩5bn+ one, R2), the `setup-facts` job's default
-/// (`--min-turnover` overrides it). The desk's setups overlay reads the same value (STR-31 §6
-/// eligibility).
+/// The basis the facts' floor compares (SB-70, lead 46 2026-10-13): the mean official traded value
+/// over the sessions of a known one among the 20 through the as-of session, judged when that `n`
+/// is at least 5 (`scan_setups::TurnoverReading`, the runner's §2 rule: KR the bar's KRX
+/// `ACC_TRDVAL` else the `daily_values.v1` book's, US the bar's official value else the book's; a
+/// no-trade session is 0, a session without one is not one of the `n`) — never `close × volume`.
+pub const TURNOVER_BASIS: &str = "OFFICIAL_TRADED_VALUE_MEAN_20S_N5";
+
+/// The facts' liquidity floor: the mean official traded value ([`TURNOVER_BASIS`]) in the market's
+/// currency (owner decision ③, 2026-10-06 — KR ₩5bn, US $10m; KR ₩1bn from owner decision
+/// 2026-10-12 14:0x — the ₩1–5bn tier selects as well as the ₩5bn+ one, R2), the `setup-facts`
+/// job's default (`--min-turnover` overrides it). The desk's setups overlay reads the same value
+/// and basis (STR-31 §6 eligibility).
 pub fn facts_floor(market: MarketId) -> f64 {
     if market == MarketId::Kr {
         1_000_000_000.0
@@ -79,7 +93,29 @@ pub struct FactsReport {
     pub rows: usize,
     /// Source codes the symbol master did not resolve at the as-of cutoff.
     pub unresolved: BTreeSet<String>,
+    /// The basis the floor compared ([`TURNOVER_BASIS`]).
+    pub basis: &'static str,
+    /// Source code → why its official traded value was not ready at the as-of session
+    /// (`TURNOVER_HISTORY_SHORT:<n>` · `TURNOVER_NOT_OFFICIAL:<n>/20`): no row, neither over nor
+    /// under the floor.
+    pub not_ready: BTreeMap<String, String>,
+    /// Of [`FactsReport::not_ready`], those the `close × volume` proxy puts at or over the floor —
+    /// the lanes the proxy floor would have published.
+    pub not_ready_proxy_over_floor: usize,
+    /// The commits ([`publish`]).
     pub writes: Vec<PartitionWrite>,
+}
+
+impl FactsReport {
+    /// [`FactsReport::not_ready`] counted by cause code (the text before `:`).
+    pub fn not_ready_by_code(&self) -> BTreeMap<&str, usize> {
+        let mut counts = BTreeMap::new();
+        for code in self.not_ready.values() {
+            let head = code.split(':').next().unwrap_or(code);
+            *counts.entry(head).or_default() += 1;
+        }
+        counts
+    }
 }
 
 /// `scan_setup__<setup>_<t1..t6>__<name>`: one setup can state the same lines under two timings
@@ -99,7 +135,20 @@ fn yyyymmdd(day: i32) -> Result<i64> {
         .map_err(|e| invalid(format!("as-of {day}: {e}")))
 }
 
-/// The rows of a one-session run (`run.sessions` = exactly one), judged at or over `floor`.
+/// Whether an instrument's official reading clears `floor`; `Err` when the run read the proxy
+/// (`scan_setups::FloorBasis::Proxy`) — the facts never select on it.
+fn official_over(official: Option<TurnoverReading>, code: &str, floor: f64) -> Result<bool> {
+    let reading = official.ok_or_else(|| {
+        invalid(format!(
+            "setup facts compare the official traded value ({TURNOVER_BASIS}); the run read the \
+             close × volume proxy for {code} (scan_setups::FloorBasis::Proxy)"
+        ))
+    })?;
+    Ok(reading.mean.is_some_and(|mean| mean >= floor))
+}
+
+/// The rows of a one-session run (`run.sessions` = exactly one, the run's floor on the official
+/// traded value — `scan_setups::FloorBasis::Official`), judged at or over `floor`.
 pub fn facts_rows(
     run: &ScanRun,
     floor: f64,
@@ -116,6 +165,7 @@ pub fn facts_rows(
     let day = yyyymmdd(as_of)?;
     let mut report = FactsReport {
         as_of,
+        basis: TURNOVER_BASIS,
         ..FactsReport::default()
     };
     let mut rows = Vec::new();
@@ -128,11 +178,10 @@ pub fn facts_rows(
     };
     let as_of_row =
         |id: &str| OwnedFeature::qty(id, now_ns, format!("{SET}__as_of"), day, now_ns, "HEALTHY");
-    for m in run
-        .members
-        .iter()
-        .filter(|m| m.as_of == as_of && m.turnover20 >= floor)
-    {
+    for m in run.members.iter().filter(|m| m.as_of == as_of) {
+        if !official_over(m.official, &m.instrument, floor)? {
+            continue;
+        }
         let Some(id) = id_of(&m.instrument, &mut report) else {
             continue;
         };
@@ -194,11 +243,10 @@ pub fn facts_rows(
             report.hits += 1;
         }
     }
-    for u in run
-        .unjudged
-        .iter()
-        .filter(|u| u.as_of == as_of && u.turnover20 >= floor)
-    {
+    for u in run.unjudged.iter().filter(|u| u.as_of == as_of) {
+        if !official_over(u.official, &u.instrument, floor)? {
+            continue;
+        }
         let Some(id) = id_of(&u.instrument, &mut report) else {
             continue;
         };
@@ -211,6 +259,14 @@ pub fn facts_rows(
             now_ns,
         ));
         report.missing += 1;
+    }
+    for n in run.not_ready.iter().filter(|n| n.as_of == as_of) {
+        report
+            .not_ready
+            .insert(n.instrument.clone(), n.code.clone());
+        if n.turnover20.is_some_and(|proxy| proxy >= floor) {
+            report.not_ready_proxy_over_floor += 1;
+        }
     }
     for row in &mut rows {
         row.feature_version = FEATURE_VERSION;
@@ -249,10 +305,20 @@ mod tests {
     use stock_data::screen::setups::{self, Archetype, Bucket, SetupHit, Timing};
 
     use super::*;
-    use crate::scan_setups::{Member, Row, Unjudged};
+    use crate::scan_setups::{Member, Row, TurnoverNotReady, Unjudged};
 
     const DAY: i32 = 20_732; // 2026-10-06
     const FLOOR: f64 = 5e9;
+
+    /// A ready official reading of mean `mean` over `known` sessions.
+    fn official(mean: f64, known: usize) -> Option<TurnoverReading> {
+        Some(TurnoverReading {
+            mean: Some(mean),
+            known,
+            not_official: 0,
+            no_bar: 20 - known,
+        })
+    }
 
     fn hit(setup: &'static str, timing: Timing, close: f64, fired: bool) -> SetupHit {
         let (entry, invalidation, atr) = (100.0, 90.0, 4.0);
@@ -272,12 +338,18 @@ mod tests {
         }
     }
 
-    fn member(code: &str, turnover20: f64) -> Member {
+    /// A member whose proxy and official mean are both `turnover`.
+    fn member(code: &str, turnover: f64) -> Member {
+        member_of(code, turnover, turnover)
+    }
+
+    fn member_of(code: &str, proxy: f64, official_mean: f64) -> Member {
         Member {
             as_of: DAY,
             offset: 0,
             instrument: code.to_string(),
-            turnover20,
+            turnover20: proxy,
+            official: official(official_mean, 20),
             close_raw: 99.0,
             fwd: None,
             baseline: false,
@@ -328,13 +400,15 @@ mod tests {
                 Unjudged {
                     as_of: DAY,
                     instrument: "000004".to_string(),
-                    turnover20: 9e9,
+                    turnover20: None,
+                    official: official(9e9, 12),
                     reason: "short_history",
                 },
                 Unjudged {
                     as_of: DAY,
                     instrument: "000005".to_string(),
-                    turnover20: 1e9,
+                    turnover20: Some(1e9),
+                    official: official(1e9, 20),
                     reason: "price_break_or_gap_in_window",
                 },
             ],
@@ -436,9 +510,114 @@ mod tests {
             (2, 1, 2, 1)
         );
         assert!(rows.iter().all(|r| r.ts_ns == 2 && r.available_at_ns == 2));
-        // Every row of the set, `MISSING` ones included, is `1.6.0` (rule `.7`, KR floor ₩1bn).
-        assert_eq!(FEATURE_VERSION, "1.6.0");
+        // Every row of the set, `MISSING` ones included, is `1.7.0` (rule `.7`, KR floor ₩1bn on
+        // the mean official traded value).
+        assert_eq!(FEATURE_VERSION, "1.7.0");
         assert!(rows.iter().all(|r| r.feature_version == FEATURE_VERSION));
+        assert_eq!(report.basis, TURNOVER_BASIS);
+        assert!(report.not_ready.is_empty());
+    }
+
+    /// SB-70: the floor reads the official mean, not the proxy — a lane the proxy puts over the
+    /// floor but whose official mean is under it gets no row, and the reverse is judged.
+    #[test]
+    fn the_floor_reads_the_official_mean_not_the_proxy() {
+        let mut r = run();
+        r.members = vec![
+            member_of("000001", 6e9, 2e9), // proxy over, official under: out
+            member_of("000002", 2e9, 6e9), // proxy under, official over: judged
+        ];
+        r.rows.clear();
+        r.unjudged = vec![Unjudged {
+            as_of: DAY,
+            instrument: "000004".to_string(),
+            turnover20: Some(9e9),
+            official: official(3e9, 20),
+            reason: "short_history",
+        }];
+        let (rows, report) = facts_rows(&r, FLOOR, &resolve, 1, 2).expect("rows");
+        assert!(rows.iter().all(|r| r.instrument_id != "KR-000001"));
+        assert_eq!(
+            of(&rows, "KR-000002", "scan_setup__scanned")[0].value_raw,
+            Some(1)
+        );
+        assert!(rows.iter().all(|r| r.instrument_id != "KR-000004"));
+        assert_eq!((report.scanned, report.missing), (1, 0));
+    }
+
+    /// SB-70: a lane with too few sessions of a known official value is not ready — no row, its
+    /// cause in the report, and whether the proxy would have published it.
+    #[test]
+    fn too_few_official_sessions_state_the_cause() {
+        let mut r = run();
+        r.members = vec![member("000002", 6e9)];
+        r.rows.clear();
+        r.unjudged.clear();
+        let short = TurnoverReading {
+            mean: None,
+            known: 3,
+            not_official: 0,
+            no_bar: 17,
+        };
+        let unofficial = TurnoverReading {
+            mean: None,
+            known: 2,
+            not_official: 18,
+            no_bar: 0,
+        };
+        r.not_ready = vec![
+            TurnoverNotReady {
+                as_of: DAY,
+                instrument: "000007".to_string(),
+                code: short.not_ready_code().expect("not ready"),
+                reading: short,
+                turnover20: None,
+            },
+            TurnoverNotReady {
+                as_of: DAY,
+                instrument: "000008".to_string(),
+                code: unofficial.not_ready_code().expect("not ready"),
+                reading: unofficial,
+                turnover20: Some(8e9),
+            },
+            // Another session's: not this publication's.
+            TurnoverNotReady {
+                as_of: DAY - 1,
+                instrument: "000009".to_string(),
+                code: short.not_ready_code().expect("not ready"),
+                reading: short,
+                turnover20: Some(8e9),
+            },
+        ];
+        let (rows, report) = facts_rows(&r, FLOOR, &resolve, 1, 2).expect("rows");
+        assert!(
+            rows.iter()
+                .all(|r| r.instrument_id != "KR-000007" && r.instrument_id != "KR-000008")
+        );
+        assert_eq!(
+            report.not_ready.get("000007").map(String::as_str),
+            Some("TURNOVER_HISTORY_SHORT:3")
+        );
+        assert_eq!(
+            report.not_ready.get("000008").map(String::as_str),
+            Some("TURNOVER_NOT_OFFICIAL:2/20")
+        );
+        assert!(!report.not_ready.contains_key("000009"));
+        assert_eq!(report.not_ready_proxy_over_floor, 1);
+        assert_eq!(
+            report.not_ready_by_code(),
+            BTreeMap::from([("TURNOVER_HISTORY_SHORT", 1), ("TURNOVER_NOT_OFFICIAL", 1)])
+        );
+        assert_eq!(report.scanned, 1);
+    }
+
+    /// A run that read the proxy is refused, never published on it.
+    #[test]
+    fn a_proxy_run_is_refused() {
+        let mut r = run();
+        r.members[0].official = None;
+        let err = facts_rows(&r, FLOOR, &resolve, 1, 2).expect_err("refused");
+        assert!(err.to_string().contains("proxy"), "{err}");
     }
 
     #[test]
