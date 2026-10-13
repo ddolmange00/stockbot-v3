@@ -468,7 +468,15 @@ pub fn classify(
     avg_entry: Option<Q>,
 ) -> ExitClass {
     match cause {
-        Some("PROTECTIVE_STOP" | "RUNNER_TRAIL" | "BREAKEVEN_ARM" | "STRUCTURE_BREAKEVEN") => {
+        // 정민님 결정 ⑦: an after-hours breach is the same stop, judged on the
+        // extended session's low.
+        Some(
+            "PROTECTIVE_STOP"
+            | "RUNNER_TRAIL"
+            | "BREAKEVEN_ARM"
+            | "STRUCTURE_BREAKEVEN"
+            | "AFTER_H_BREACH",
+        ) => {
             if earlier.contains(&"TAKE_PROFIT_2") || cause == Some("RUNNER_TRAIL") {
                 ExitClass::TrailStop
             } else if earlier.contains(&"TAKE_PROFIT_1") {

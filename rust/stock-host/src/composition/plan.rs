@@ -5917,6 +5917,7 @@ fn entry_plan(
             .as_ref()
             .ok()
             .and_then(|usable| usable.facts.price_band.ok()),
+        session: Default::default(),
     };
     plan.order()
         .map_err(|error| internal(format!("{} forms no order: {error}", entry.intent_id)))?;

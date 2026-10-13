@@ -96,9 +96,9 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Money};
 use stock_domain::quality::Quality;
 use stock_execution::{
-    ApprovalEvidence, BrokerSnapshot, CapitalAccountSnapshot, MarketState, PaperVenue,
-    PaperVenueAuthority, PositionTruth, PreflightClock, PreflightIntent, PreflightOrderKind,
-    PreflightPermit, PreflightQuote, StaleThresholds, preflight_with_paper,
+    ApprovalEvidence, BrokerSnapshot, CapitalAccountSnapshot, MarketState, OrderSession,
+    PaperVenue, PaperVenueAuthority, PositionTruth, PreflightClock, PreflightIntent,
+    PreflightOrderKind, PreflightPermit, PreflightQuote, StaleThresholds, preflight_with_paper,
 };
 use stock_position::{Purpose, Side};
 use stock_stream::config::SessionSpec;
@@ -509,7 +509,7 @@ impl Run<'_> {
             .calendar
             .session_state(now.saturating_add(SESSION_HEADROOM_NS))
             .map_err(|error| error.to_string())?;
-        let (open, status) = broker_view(phase_of(state_now));
+        let (open, status) = broker_view(phase_of(state_now), OrderSession::Regular);
         self.note(
             "session",
             json!({ "now": format!("{state_now:?}"), "in_15_min": format!("{state_later:?}"),
@@ -703,7 +703,7 @@ impl Run<'_> {
             .calendar
             .session_state(now)
             .map_err(|error| error.to_string())?;
-        let (session_open, status) = broker_view(phase_of(state));
+        let (session_open, status) = broker_view(phase_of(state), OrderSession::Regular);
         // A rehearsal asks the gate as if confirmed, so its verdict is read;
         // nothing can be sent without the confirmation (the sender refuses).
         let capable = self.broker.order_capable() || !self.plan.send;

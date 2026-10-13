@@ -59,6 +59,7 @@ use stock_data::cost::KrCostModel;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::{Price, Qty};
 use stock_domain::quality::Quality;
+use stock_execution::OrderSession;
 use stock_execution::fill_model::{
     Arm, BOUCHAUD_Y_PPM, CancelCause, FeeSchedule, FillContext, FillIntent, FillKind, FillModel,
     FillModelError, FillOutcome, IdealFillModel, MAX_CARRY_POINTS, MarketPath, MarketPoint, PPM,
@@ -2390,4 +2391,47 @@ fn arms() -> Vec<Box<dyn FillModel>> {
         Box::new(RealisticFillModel::new()),
         Box::new(StressedFillModel::new(stress())),
     ]
+}
+
+// ───────────────────────────────────────────────── 정민님 결정 ⑦ sessions
+
+/// An `AFTER_MARKET` point fills only an order for an extended session, and a
+/// `REGULAR` point only a regular one: each skips the other's point and says
+/// so (`OTHER_SESSION_IGNORED`).
+#[test]
+fn an_after_market_point_fills_only_an_extended_session_order() {
+    let book = quote(71_400, 71_600, 10_000, 10_000);
+    let after = |at_ns| {
+        MarketPoint::new(
+            at_ns,
+            Some(book),
+            None,
+            SessionPhase::AfterMarket,
+            None,
+            Some(shares(VOLUME_HINT)),
+            Some(ppm(VOLATILITY_PPM)),
+        )
+        .expect("point")
+    };
+    let after_market = path(vec![after(t(1)), after(t(2))]);
+
+    let regular_sell = market_sell(100, TimeInForce::Day);
+    let outcome = evaluate(&RealisticFillModel::new(), &regular_sell, &after_market);
+    assert!(fill_rows(&outcome).is_empty(), "{:?}", fill_rows(&outcome));
+    assert!(outcome.notes().contains(&Reason::OtherSessionIgnored));
+
+    let extended = market_sell(100, TimeInForce::Day).for_session(OrderSession::KrxAfterMarket);
+    for model in [
+        &IdealFillModel::new() as &dyn FillModel,
+        &RealisticFillModel::new(),
+    ] {
+        let outcome = evaluate(model, &extended, &after_market);
+        let filled: i64 = fill_rows(&outcome).iter().map(|row| row.1).sum();
+        assert_eq!(filled, 100, "{:?}", outcome.arm());
+        assert!(!outcome.notes().contains(&Reason::OtherSessionIgnored));
+    }
+
+    let outcome = evaluate(&RealisticFillModel::new(), &extended, &deep_book());
+    assert!(fill_rows(&outcome).is_empty());
+    assert!(outcome.notes().contains(&Reason::OtherSessionIgnored));
 }

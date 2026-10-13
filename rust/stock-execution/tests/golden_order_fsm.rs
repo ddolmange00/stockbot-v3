@@ -3388,3 +3388,46 @@ fn p1_astra_an_answer_that_names_the_applied_fill_settles() {
     assert_eq!(held.next.unattributed_filled(), shares(0));
     assert!(held.next.pending_attribution().is_empty());
 }
+
+/// 정민님 결정 ⑦: an extended session takes only a SELL, and the session
+/// rides the wire only when it is not REGULAR — an intent stored before reads
+/// byte for byte as it did, and one for the after-market comes back with it.
+#[test]
+fn an_extended_session_takes_only_a_sell_and_rides_the_wire_only_when_set() {
+    let buy = limit_intent(10);
+    assert!(
+        buy.clone()
+            .with_session(stock_execution::OrderSession::KrxAfterMarket)
+            .is_err(),
+        "no new risk outside the regular session"
+    );
+    let regular = serde_json::to_value(&buy).expect("json");
+    assert!(regular.get("session").is_none(), "{regular}");
+
+    let sell = OrderIntent::new(
+        "INT-0002",
+        key(),
+        "KR-ACCT-1",
+        instrument(),
+        Side::Sell,
+        OrderKind::Market,
+        TimeInForce::Day,
+        shares(10),
+        None,
+        3,
+        ScenarioPin::new("SC-1", 2).expect("scenario pin"),
+        PackagePin::new("PKG-1", PACKAGE_HASH).expect("package pin"),
+        "DEC-2",
+    )
+    .expect("intent")
+    .with_session(stock_execution::OrderSession::KrxAfterMarket)
+    .expect("a sell may go to the after-market");
+    let json = serde_json::to_value(&sell).expect("json");
+    assert_eq!(json["session"], "KRX_AFTER_MARKET");
+    let back: OrderIntent = serde_json::from_value(json).expect("back");
+    assert_eq!(back, sell);
+    assert_eq!(
+        back.session(),
+        stock_execution::OrderSession::KrxAfterMarket
+    );
+}

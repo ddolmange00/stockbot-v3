@@ -121,9 +121,9 @@ use stock_execution::{
     AllocationRule, Arm, BrokerFill, BrokerSnapshot, CancelCause, CapitalAccountSnapshot,
     ExecutedAllocation, FeeSchedule, FillAllocator, FillContext, FillIntent, FillModel,
     FillOutcome, IdealFillModel, InstrumentStatus, LotId, MarketPath, MarketPoint, MarketState,
-    ModelVersions, OrderEvent, OrderIntent, OrderKind, OrderRecord, PreflightQuote, QuoteSnapshot,
-    RealisticFillModel, Remainder, SessionPhase, ShadowTradeResult, StaleThresholds, StressProfile,
-    StressedFillModel, TimeInForce, net_intents, reduce_order,
+    ModelVersions, OrderEvent, OrderIntent, OrderKind, OrderRecord, OrderSession, PreflightQuote,
+    QuoteSnapshot, RealisticFillModel, Remainder, SessionPhase, ShadowTradeResult, StaleThresholds,
+    StressProfile, StressedFillModel, TimeInForce, net_intents, reduce_order,
 };
 use stock_position::{FillId, OrderId, Side};
 use stock_provider::kis::symbols::to_kis_us;
@@ -212,6 +212,10 @@ const KIS_TR_ID_US_BUY: &str = "TTTT1002U";
 /// The real-environment TR id of a US sell on NASD/NYSE/AMEX (`order.py:130`);
 /// the paper one is `VTTT1001U`.
 const KIS_TR_ID_US_SELL: &str = "TTTT1006U";
+
+/// `ORD_DVSN` `44` KRX애프터마켓 최유리지정가 (`stock_broker_kis::order`
+/// `ORD_DVSN_AFTER_BEST`; portal order-cash `[KRX]`).
+const KIS_ORD_DVSN_AFTER_BEST: &str = "44";
 
 /// `ORD_DVSN` `00` 지정가, the one code both US TR ids take in the regular
 /// session (`order.py:58`).
@@ -829,6 +833,10 @@ pub struct ShadowExecutionAdapter {
     book: BTreeMap<String, SimulatedOrder>,
     /// The latest host instant the venue was handed.
     clock: Option<i64>,
+    /// The extended sessions' windows the feed stated for the venue's
+    /// market (`extended_hours`, [`ShadowExecutionAdapter::note_extended_windows`]):
+    /// an extended-session order's deadline is its window's close.
+    extended: Vec<super::extended_hours::ExtendedWindow>,
     observations: u32,
 }
 
@@ -850,6 +858,7 @@ impl ShadowExecutionAdapter {
             arms: BTreeMap::new(),
             book: BTreeMap::new(),
             clock: None,
+            extended: Vec::new(),
             observations: 0,
         }
     }
@@ -1485,6 +1494,7 @@ impl ShadowExecutionAdapter {
         account_id: &str,
         strategy: Option<&str>,
         risk_increasing: bool,
+        session: OrderSession,
         now_ns: i64,
     ) -> std::result::Result<MarketInputs, String> {
         // The account's kill, and a scoped kill of the order's strategy or
@@ -1496,7 +1506,18 @@ impl ShadowExecutionAdapter {
         let snapshot = self
             .snapshot_at(instrument, now_ns)
             .map_err(|error| error.to_string())?;
-        let (session_open, instrument_status) = broker_view(snapshot.point().session());
+        let (mut session_open, instrument_status) =
+            broker_view(snapshot.point().session(), session);
+        // An extended-session order is open while its window is (정민님 결정
+        // ⑦, `extended_hours`): the after-market lane lays the session's
+        // minutes on the tape only as each one ends, so the tape's last point
+        // may still be the regular close when the breach is judged.
+        if !session.is_regular() {
+            session_open = self
+                .extended
+                .iter()
+                .any(|window| window.session == session && window.contains(now_ns));
+        }
         let quote = match snapshot.book() {
             None => None,
             Some((book, observed_at_ns)) => Some(
@@ -1568,15 +1589,40 @@ impl ShadowExecutionAdapter {
 
     /// The fill models' context: the venue's latencies, fees and session end,
     /// and the strategy's own deadline when it stated one.
-    fn fill_context(&self, strategy_expiry_ns: Option<i64>) -> Result<FillContext, DomainError> {
+    ///
+    /// An extended-session order's session ends at its window's close — the
+    /// window of its session holding its submission (정민님 결정 ⑦); one
+    /// submitted outside every window ends at once.
+    fn fill_context(
+        &self,
+        intent: &OrderIntent,
+        submitted_at_ns: i64,
+        strategy_expiry_ns: Option<i64>,
+    ) -> Result<FillContext, DomainError> {
+        let session_end_ns = if intent.session().is_regular() {
+            self.venue.session_end_ns
+        } else {
+            self.extended
+                .iter()
+                .find(|window| {
+                    window.session == intent.session() && window.contains(submitted_at_ns)
+                })
+                .map_or(submitted_at_ns, |window| window.close_ns)
+        };
         FillContext::new(
             self.venue.decision_latency_ns,
             self.venue.submit_latency_ns,
             self.venue.fees.clone(),
-            self.venue.session_end_ns,
+            session_end_ns,
             strategy_expiry_ns,
         )
         .map_err(|error| refuse("fill_context", error.to_string()))
+    }
+
+    /// The extended sessions' windows of the venue's market the feed states
+    /// at each advance (`market_feed`, `extended_hours`), replacing the last.
+    pub fn note_extended_windows(&mut self, windows: Vec<super::extended_hours::ExtendedWindow>) {
+        self.extended = windows;
     }
 }
 
@@ -1613,14 +1659,22 @@ pub(crate) struct MarketInputs {
 /// match (`stock_execution` `SessionPhase::is_vi_call`). New risk inside and
 /// just after a call is the runner's to hold (`STRATEGY.md` §5-1 X-3,
 /// `composition/vi.rs`); a protective exit is never held by one.
-pub(crate) const fn broker_view(session: SessionPhase) -> (bool, InstrumentStatus) {
+///
+/// The session is open for an order when the phase matches the order's
+/// session (`SessionPhase::matches`): a regular order in the regular session,
+/// an extended-session order at an after-market point (정민님 결정 ⑦). A VI
+/// call and a suspension are the regular session's.
+pub(crate) const fn broker_view(
+    session: SessionPhase,
+    order: OrderSession,
+) -> (bool, InstrumentStatus) {
     if session.is_vi_call() {
-        return (true, InstrumentStatus::Tradable);
+        return (order.is_regular(), InstrumentStatus::Tradable);
     }
     if session.is_suspended() {
-        return (true, InstrumentStatus::Halted);
+        return (order.is_regular(), InstrumentStatus::Halted);
     }
-    (session.is_continuous(), InstrumentStatus::Tradable)
+    (session.matches(order), InstrumentStatus::Tradable)
 }
 
 /// `sha256` over every field of every point on `path`.
@@ -1935,7 +1989,7 @@ impl ShadowExecutionAdapter {
         let fill_intent = FillIntent::from((intent, submitted_at_ns));
         let expiry =
             (cancel_requested && order.state() == OrderState::Cancelled).then_some(acted_at_ns);
-        let ctx = self.fill_context(expiry)?;
+        let ctx = self.fill_context(intent, submitted_at_ns, expiry)?;
 
         let reached = self.path_through(instrument, submitted_at_ns, acted_at_ns)?;
         let walked = RealisticFillModel::new()
@@ -2191,7 +2245,7 @@ impl ShadowExecutionAdapter {
             .evaluate(
                 &FillIntent::from((intent, submitted_at_ns)),
                 &path,
-                &self.fill_context(None)?,
+                &self.fill_context(intent, submitted_at_ns, None)?,
             )
             .map_err(|error| refuse("fill_model", error.to_string()))
     }
@@ -2403,6 +2457,7 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                 .first()
                 .map(|intent| intent.strategy_id().as_str()),
             order.side() == Side::Buy,
+            order.session(),
             now_ns,
         )?;
 
@@ -2490,6 +2545,11 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                         "payload.ORD_UNPR",
                         "a LIMIT order has no limit price",
                     ));
+                }
+                (OrderKind::Market, _) if order.session() == OrderSession::KrxAfterMarket => {
+                    // The KRX after-market takes no market order: a protective
+                    // sell there is its 최유리지정가 (정민님 결정 ⑦).
+                    (KIS_ORD_DVSN_AFTER_BEST, KIS_MARKET_PRICE.to_string())
                 }
                 (OrderKind::Market, _) => (KIS_ORD_DVSN_MARKET, KIS_MARKET_PRICE.to_string()),
             };

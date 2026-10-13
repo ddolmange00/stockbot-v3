@@ -2,6 +2,7 @@
 //! storage functions. Adapters supply observations, never connections or SQL.
 pub mod driver;
 mod execd;
+pub mod extended_hours;
 mod kill_source;
 pub mod kis_venue;
 pub mod market_feed;
@@ -95,6 +96,14 @@ pub struct ExecutionPlan {
     /// not move.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price_band: Option<stock_execution::PriceBand>,
+    /// The session the order is for (정민님 결정 ⑦, `OrderSession`): an
+    /// extended session's protective `SELL` only. Absent when `REGULAR`, so
+    /// every plan on file keeps its digest and would-submit payload.
+    #[serde(
+        default,
+        skip_serializing_if = "stock_execution::OrderSession::is_regular"
+    )]
+    pub session: stock_execution::OrderSession,
 }
 
 impl ExecutionPlan {
@@ -132,7 +141,12 @@ impl ExecutionPlan {
             self.expected_position_revision,
             self.tif,
         )
+        .and_then(|order| order.with_session(self.session))
         .map_err(invalid)?;
+        // An extended session takes a protective exit only (정민님 결정 ⑦).
+        if !self.session.is_regular() && self.purpose != Purpose::ProtectiveExit {
+            return Err(invalid("an extended session takes a protective exit only"));
+        }
         if order.side() == stock_position::Side::Buy && !self.purpose.is_new_risk()
             || order.side() == stock_position::Side::Sell && self.purpose.is_new_risk()
             || order.limit_price().is_some_and(|p| {

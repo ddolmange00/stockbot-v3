@@ -805,6 +805,7 @@ fn entry(intent_id: &str, instrument: &InstrumentId, limit: i64, revision: u64) 
         fee_budget: money(FEE_BUDGET),
         decision: decision(intent_id),
         price_band: None,
+        session: Default::default(),
     }
 }
 
@@ -2560,6 +2561,7 @@ fn exit_on(
         fee_budget: money(FEE_BUDGET),
         decision: decision(intent_id),
         price_band: None,
+        session: Default::default(),
     }
 }
 
@@ -2951,6 +2953,94 @@ fn a_resting_order_expires_at_the_session_close() {
         rig.capital(),
         (OPENING, 0),
         "released by the venue's CancelAck"
+    );
+}
+
+/// 정민님 결정 ⑦: a protective sell for the KRX after-market passes
+/// preflight inside the after-market's window (16:00–20:00 KST) with the
+/// tape still at the regular close, rests until an after-market minute that
+/// ended after it is on the tape, and fills there — never on a regular point,
+/// never on a minute not yet knowable.
+#[test]
+fn an_after_market_protective_sell_fills_on_the_after_market_tape() {
+    let start = close_ns() - 120 * SECOND;
+    let mut rig = Rig::at(start, None);
+    let first = (start - open_ns()) / SECOND;
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (first..first + 60)
+            .map(|s| {
+                if s == first + 8 {
+                    bar(INSTRUMENT, s, (PRICE, PRICE, LIMIT - 100, LIMIT), 400)
+                } else {
+                    flat(INSTRUMENT, s)
+                }
+            })
+            .collect(),
+    );
+    commit_daily(&rig.lake, history(INSTRUMENT, 21));
+    // The after-market minute 16:05, received as it ended.
+    let minute = open_ns() + (7 * 3_600 + 5 * 60) * SECOND;
+    let domain = bars_partition_bucketed(
+        MarketId::Kr,
+        Timeframe::M1,
+        &day().to_string(),
+        INSTRUMENT,
+        INTRADAY_DEFAULT_BUCKETS,
+    )
+    .unwrap();
+    let partition = stock_lake::layout::from_domain_partition("bars", &domain).unwrap();
+    let mut row = bar(
+        INSTRUMENT,
+        0,
+        (PRICE - 300, PRICE - 200, PRICE - 600, PRICE - 500),
+        4_000,
+    );
+    row.ts_ns = minute;
+    row.pit_available_at_ns = minute + 60 * SECOND;
+    row.ingested_at_ns = Some(minute + 60 * SECOND);
+    LakeWriter::for_dataset(
+        &rig.lake,
+        "execd-driver-after-market",
+        stock_stream::tape::TAPE_EXT_DATASET,
+        Timeframe::M1,
+    )
+    .commit(&CommitUnit {
+        partition,
+        rows: vec![row],
+        source_revisions: Vec::new(),
+    })
+    .unwrap();
+
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, start + 2 * SECOND);
+    rig.enter(&instrument(), &["int-lot"], LIMIT);
+    for second in 5..=12 {
+        rig.tick(&mut driver, start + second * SECOND + 500_000_000);
+    }
+    assert_eq!(rig.order_state("int-lot"), "FILLED");
+
+    let submitted = minute + 30 * SECOND;
+    rig.to(submitted);
+    let revision = rig.account_revision();
+    let lot = rig.lot_revision("lot-int-lot");
+    let mut plan = exit("int-exit", "lot-int-lot", SHARES, None, revision, lot);
+    plan.session = stock_execution::OrderSession::KrxAfterMarket;
+    rig.commit(vec![plan], Vec::new());
+    let sent = rig.tick(&mut driver, submitted);
+    assert_eq!(sent.submissions, 1, "inside the window: {sent:?}");
+    assert_eq!(sent.fills, 0, "the 16:05 minute has not ended");
+    assert_eq!(rig.order_state("int-exit"), "ACK");
+
+    let landed = rig.tick(&mut driver, minute + 61 * SECOND);
+    assert_eq!(landed.fills, 1, "{landed:?}");
+    assert_eq!(rig.order_state("int-exit"), "FILLED");
+    let fills = rig.fills("int-exit");
+    assert!(
+        fills[0].2 <= PRICE - 500 && fills[0].2 > PRICE - 1_500,
+        "the after-market close less impact: {}",
+        fills[0].2
     );
 }
 

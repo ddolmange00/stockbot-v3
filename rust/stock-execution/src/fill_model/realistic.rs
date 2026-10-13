@@ -535,7 +535,14 @@ fn step_at(
             available: remaining,
         }));
     }
-    if !session.is_continuous() {
+    if matches!(session, SessionPhase::Regular | SessionPhase::AfterMarket)
+        && !session.matches(intent.session())
+    {
+        // A continuous point of the other session (정민님 결정 ⑦).
+        push_note(&mut walk.notes, Reason::OtherSessionIgnored);
+        return Ok(None);
+    }
+    if !session.matches(intent.session()) {
         push_note(
             &mut walk.notes,
             match session {
