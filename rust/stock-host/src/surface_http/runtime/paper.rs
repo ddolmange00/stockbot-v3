@@ -66,8 +66,8 @@ use super::display::Display;
 use super::read::{self, InstrumentMap, PaperDecl};
 use super::review::decimal128;
 use super::{
-    Answer, RuntimeRead, at_ns, at_text, at_value, gap, join, local_date, market_id, named,
-    named_read, sql_refused,
+    Answer, RuntimeRead, at_text, at_value, gap, join, local_date, market_id, named, named_read,
+    sql_refused,
 };
 use crate::execution::kis_venue::{
     CONTEST_SOURCE_ID, ContestUniverse, HANTOO_MTB_2026, load_contest_universe,
@@ -2309,6 +2309,7 @@ pub fn paper_accounts_for(config: &super::RuntimeConfig, now_us: i64) -> Answer 
 
 #[cfg(test)]
 mod tests {
+    use super::super::at_ns;
     use super::*;
 
     const KST_DAY: i64 = 24 * 3_600 * 1_000_000_000;
