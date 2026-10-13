@@ -1881,12 +1881,14 @@ fn two_working_orders_of_one_pair_make_the_balance_no_evidence() {
     ));
     io.healthy(at + 2, 50_000_000, 0);
     rowless_daily_orders(&io, &kst_date(at), at + 2);
+    let UnknownVerdict::Pending(why) =
+        seated.match_unknown(&attempt, &order, Some(&holding), at + 3)
+    else {
+        panic!("two working orders: the balance is no evidence, it waits");
+    };
     assert!(
-        matches!(
-            seated.match_unknown(&attempt, &order, Some(&holding), at + 3),
-            UnknownVerdict::Pending(_)
-        ),
-        "two working orders: the balance is no evidence"
+        why.contains("the balance is no evidence: 2 orders of the pair work at the broker"),
+        "the cause is stated: {why}"
     );
     assert!(seated.manual_intervention().is_empty());
     assert_eq!(io.state().sent.len(), 2);
