@@ -2517,6 +2517,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "stock-filings"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "stock-analysis",
+ "stock-domain",
+ "tokio",
+]
+
+[[package]]
 name = "stock-host"
 version = "0.1.0"
 dependencies = [
@@ -2528,6 +2542,7 @@ dependencies = [
  "futures-util",
  "hex",
  "parquet",
+ "reqwest",
  "rusqlite",
  "rustix",
  "serde",
