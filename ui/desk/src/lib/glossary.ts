@@ -2884,7 +2884,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     D1_HISTORY_SHORT: '일봉 이력 부족',
     NO_LAKE_D1: '레이크 일봉 없음',
     KERNEL_INPUT: '판정 입력을 읽을 수 없음',
-    CALENDAR_UNKNOWN: '달력이 세션을 모름',
+    CALENDAR_UNKNOWN: '거래일 달력이 판정 봉 날짜나 만료(5거래일)까지의 날을 개장일로 싣지 않음',
     UNSUPPORTED_PLAYBOOK: '플레이북 공장이 그리지 않는 쌍(이벤트)',
     NO_V2_PACKAGE_FOR_PAIR: '이 쌍을 덮는 활성 패키지 없음',
     LEVEL_FACT_MISSING: '레벨 사실 없음 — 러너의 합류 레벨이 데스크가 읽는 러너 사실에 없어 셋업의 무효화선으로 그림',

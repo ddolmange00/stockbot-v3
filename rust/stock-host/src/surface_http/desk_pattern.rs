@@ -184,17 +184,27 @@ pub(crate) fn desk_patterns(
         return block;
     };
     let date = chrono::NaiveDate::from_num_days_from_ce_opt(*day + 719_163);
-    let completed = date.and_then(|date| {
-        session_interval(Timeframe::D1, calendar, date)
-            .ok()
-            .flatten()
-            .map(|interval| interval.end_ns)
-    });
+    let session = date.map(|date| session_interval(Timeframe::D1, calendar, date));
+    let completed = match &session {
+        Some(Ok(Some(interval))) => Some(interval.end_ns),
+        _ => None,
+    };
     block["as_of"] = json!(date.map(|date| date.to_string()));
     block["last_price"] = json!(text(last.close()));
     block["last_price_basis"] = json!("D1_CLOSE");
     let (Some(date), Some(detected_at_ns)) = (date, completed) else {
-        block["causes"] = json!([cause("CALENDAR_UNKNOWN", 1, "판정 봉의 세션을 달력이 모름")]);
+        // Which of the three: the day number is no date, the calendar holds the day closed, or
+        // it has no open/closed verdict for it (`KernelError::CalendarUnknown`).
+        let why = match (date, &session) {
+            (Some(date), Some(Ok(None))) => {
+                format!("거래일 달력이 판정 봉 날짜 {date}를 휴장일로 실음")
+            }
+            (Some(date), _) => {
+                format!("거래일 달력이 판정 봉 날짜 {date}의 개장 여부를 싣지 않음")
+            }
+            (None, _) => format!("판정 봉의 날짜 번호 {day}가 달력 날짜로 바뀌지 않음"),
+        };
+        block["causes"] = json!([cause("CALENDAR_UNKNOWN", 1, why)]);
         return block;
     };
     let (last_price, basis, at_ns, skipped) = pick_last_price(
