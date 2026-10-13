@@ -80,10 +80,16 @@
 //! Not mapped, no 8-K item states them: 횡령·배임 (a press release or Item 8.01 at most) and
 //! 거래정지 (an exchange halt is no filing). Item 3.01 covers both a continued-listing
 //! deficiency or delisting notice and a voluntary transfer of the listing (another exchange — no
-//! bad news), and the events carry the item number, not the filing's text: a 3.01 is
-//! [`LISTING_NOTICE_UNJUDGED`] — it blocks new risk (severity [`BLOCK_THRESHOLD`]) with its cause
-//! named, and never exits a lot (lead 6e 2026-10-14: a good holding is not sold at market on a
-//! transfer). A 3.03 (a reverse split among them) only freezes, as 감자.
+//! bad news), so the item number alone cannot decide it: the poll reads the 3.01 filing's text
+//! (`poll_adverse_disclosures`, "US 3.01 readings") and the event carries its reading, which the
+//! runner appends to the title as ` [3.01:<READING>]` (lead 6e 2026-10-14):
+//! [`LISTING_READING_DELISTING`] (a deficiency or delisting notice, a delisting decision) reads
+//! as `delisting` — the block and the ⑤ exit, as 관리종목지정·상장폐지 in KR;
+//! [`LISTING_READING_TRANSFER`] (a voluntary transfer, no deficiency named) is recorded, nothing
+//! more; no reading (the text was not read or decided nothing) stays [`LISTING_NOTICE_UNJUDGED`]
+//! — it blocks new risk (severity [`BLOCK_THRESHOLD`]) with its cause named and never exits a
+//! lot (a good holding is not sold at market on a transfer). A 3.03 (a reverse split among them)
+//! only freezes, as 감자.
 //!
 //! # Polled filings — the same session ([`entry_gate_polled`], [`exit_trigger_polled`], [`freeze_trigger_polled`])
 //!
@@ -197,6 +203,18 @@ pub const CATEGORIES: [(&str, i16, &[&str]); 15] = [
 /// voluntary transfer cannot be told apart — new risk blocked, never an exit.
 pub const LISTING_NOTICE_UNJUDGED: &str = "listing_notice_unjudged";
 
+/// A 3.01 reading of the filing's text (module doc, "SEC Form 8-K"): a continued-listing
+/// deficiency or delisting notice, or a delisting decision — read as `delisting`.
+pub const LISTING_READING_DELISTING: &str = "DELISTING";
+/// A 3.01 reading of the filing's text: a voluntary transfer of the listing, no deficiency named —
+/// recorded, no category.
+pub const LISTING_READING_TRANSFER: &str = "TRANSFER";
+
+/// The title suffix that carries a 3.01 reading (` [3.01:<READING>]`, module doc).
+pub fn listing_reading_suffix(reading: &str) -> String {
+    format!(" [3.01:{reading}]")
+}
+
 /// SEC Form 8-K items read as KR categories (module doc, "SEC Form 8-K") `[U]`: `(item,
 /// category, the matched keyword shown)`. Severities are the categories' ([`CATEGORIES`]);
 /// [`LISTING_NOTICE_UNJUDGED`]'s is [`BLOCK_THRESHOLD`].
@@ -205,7 +223,7 @@ pub const LISTING_NOTICE_UNJUDGED: &str = "listing_notice_unjudged";
 /// |---|---|---|
 /// | 4.02 | Non-Reliance on Previously Issued Financial Statements or a Related Audit Report or Completed Interim Review | `audit_rejection` (감사의견 거절·부적정) |
 /// | 1.03 | Bankruptcy or Receivership | `bankruptcy` (부도·회생) |
-/// | 3.01 | Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard; Transfer of Listing | [`LISTING_NOTICE_UNJUDGED`] (신규 금지만 — 상폐 통지와 자발적 이전을 본문 없이 가르지 못함) |
+/// | 3.01 | Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard; Transfer of Listing | 본문 판별: [`LISTING_READING_DELISTING`] → `delisting`(신규 금지 + 청산), [`LISTING_READING_TRANSFER`] → 기록만, 판별 없음 → [`LISTING_NOTICE_UNJUDGED`] (신규 금지만) |
 /// | 3.03 | Material Modification to Rights of Security Holders | `capital_reduction` (감자·주식병합 — a reverse split is filed here) |
 /// | 3.02 | Unregistered Sales of Equity Securities | `rights_issue` (유상증자 — dilution) |
 /// | 1.01 | Entry into a Material Definitive Agreement | `major_contract` (단일판매·공급계약) |
@@ -222,10 +240,15 @@ pub const SEC_8K_ITEMS: [(&str, &str, &str); 6] = [
     ("1.01", "major_contract", "8-K Item 1.01"),
 ];
 
-/// The [`Classification`] of an SEC 8-K form-items text (`8-K:1.03,9.01`, `8-K/A:4.02`), or
-/// `None` when `text` is no 8-K (module doc, "SEC Form 8-K").
+/// The [`Classification`] of an SEC 8-K form-items text (`8-K:1.03,9.01`, `8-K/A:4.02`, with a
+/// 3.01 reading `8-K:3.01,9.01 [3.01:DELISTING]`), or `None` when `text` is no 8-K (module doc,
+/// "SEC Form 8-K").
 pub fn classify_8k(text: &str) -> Option<Classification> {
-    let (form, items) = text.split_once(':').unwrap_or((text, ""));
+    let (head, reading) = match text.split_once(" [3.01:") {
+        Some((head, rest)) => (head, rest.strip_suffix(']')),
+        None => (text, None),
+    };
+    let (form, items) = head.split_once(':').unwrap_or((head, ""));
     if !matches!(form.trim(), "8-K" | "8-K/A") {
         return None;
     }
@@ -241,8 +264,19 @@ pub fn classify_8k(text: &str) -> Option<Classification> {
     let primary = items
         .split(',')
         .map(str::trim)
-        .filter_map(|item| SEC_8K_ITEMS.iter().find(|(number, _, _)| *number == item))
-        .map(|(_, category, keyword)| (*category, severity_of(category), *keyword))
+        .filter_map(|item| match (item, reading) {
+            // The 3.01 reading of the filing's text decides it (module doc).
+            ("3.01", Some(LISTING_READING_TRANSFER)) => None,
+            ("3.01", Some(LISTING_READING_DELISTING)) => Some((
+                "delisting",
+                severity_of("delisting"),
+                "8-K Item 3.01 (본문: 상장 기준 미달·상폐 통지)",
+            )),
+            _ => SEC_8K_ITEMS
+                .iter()
+                .find(|(number, _, _)| *number == item)
+                .map(|(_, category, keyword)| (*category, severity_of(category), *keyword)),
+        })
         .min_by_key(|(_, severity, _)| *severity);
     Some(match primary {
         Some((category, severity, matched_keyword)) => Classification {

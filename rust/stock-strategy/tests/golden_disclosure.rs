@@ -24,9 +24,10 @@ use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::{Disclosure, block_category};
 use stock_strategy::accumulate::{DecisionDay, Feed, Input};
 use stock_strategy::disclosure::{
-    EXIT_CATEGORIES, EntryGate, ExitTrigger, FREEZE_CATEGORIES, FreezeTrigger, PolledFiling,
-    SEC_8K_ITEMS, classify, classify_8k, entry_gate, entry_gate_polled, exit_trigger,
-    exit_trigger_polled, freeze_trigger, freeze_trigger_polled,
+    EXIT_CATEGORIES, EntryGate, ExitTrigger, FREEZE_CATEGORIES, FreezeTrigger,
+    LISTING_READING_DELISTING, PolledFiling, SEC_8K_ITEMS, classify, classify_8k, entry_gate,
+    entry_gate_polled, exit_trigger, exit_trigger_polled, freeze_trigger, freeze_trigger_polled,
+    listing_reading_suffix,
 };
 
 const FIXTURE: &str = include_str!("fixtures/disclosure_parity.json");
@@ -619,8 +620,40 @@ fn an_8k_reads_as_the_kr_category_of_its_event() {
     let cases = [
         ("8-K:4.02,9.01", "audit_rejection", true, true, false),
         ("8-K/A:1.03", "bankruptcy", true, true, false),
-        // 3.01: a delisting notice or a voluntary transfer — blocks new risk, never exits.
+        // 3.01 without a reading of its text: a delisting notice or a voluntary transfer —
+        // blocks new risk, never exits.
         ("8-K:3.01", "listing_notice_unjudged", true, false, false),
+        // 3.01 read from its text (lead 6e 2026-10-14): a deficiency / delisting notice is
+        // 상장폐지 — blocks and exits; a voluntary transfer is recorded, nothing more; another
+        // item beside it still counts.
+        (
+            "8-K:3.01,9.01 [3.01:DELISTING]",
+            "delisting",
+            true,
+            true,
+            false,
+        ),
+        (
+            "8-K:3.01,9.01 [3.01:TRANSFER]",
+            "neutral",
+            false,
+            false,
+            false,
+        ),
+        (
+            "8-K:3.01,3.03 [3.01:TRANSFER]",
+            "capital_reduction",
+            false,
+            false,
+            true,
+        ),
+        (
+            "8-K:3.01 [3.01:SOMETHING]",
+            "listing_notice_unjudged",
+            true,
+            false,
+            false,
+        ),
         // 3.03 (a reverse split): freezes like 감자, never exits.
         ("8-K:3.03", "capital_reduction", false, false, true),
         ("8-K:3.02,9.01", "rights_issue", false, false, true),
@@ -642,6 +675,15 @@ fn an_8k_reads_as_the_kr_category_of_its_event() {
     );
     // The most negative of several items.
     assert_eq!(classify("8-K:1.01,3.02,4.02").category, "audit_rejection");
+    // The runner's suffix is the one the classifier reads.
+    assert_eq!(
+        classify(&format!(
+            "8-K:3.01{}",
+            listing_reading_suffix(LISTING_READING_DELISTING)
+        ))
+        .category,
+        "delisting"
+    );
     // Not an 8-K: the KR table (nothing matches a form name).
     assert_eq!(classify_8k("10-Q:"), None);
     assert_eq!(classify("10-Q:").category, "neutral");

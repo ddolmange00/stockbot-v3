@@ -82,6 +82,16 @@ classes share a CIK) through ``SecClient`` (paced 0.12 s, 429/503 retried); ``fi
 newest ~1,000 filings, so a heavy filer cut after the start date is counted (``recent_window_short``),
 not silently short.
 
+**US 3.01 readings** (lead 6e 2026-10-14; the kernel's "SEC Form 8-K"): an 8-K naming Item 3.01 is either an
+exchange's deficiency / delisting notice (block and exit, as 관리종목지정·상장폐지) or a voluntary transfer of the
+listing (record only), which the item number cannot tell apart. For each such 8-K the poll reads the filing's
+primary document (``SecClient.document``, the same pacing, User-Agent and call ledger) and adds its reading to the
+event's payload as ``item_301`` (``providers/us/sec_listing_notice.py``: ``DELISTING`` · ``TRANSFER`` ·
+``UNJUDGEABLE``, the decisive phrases, the document and its sha256); ``available_at_ns`` stays the SEC acceptance.
+A reading made once is kept by accession (``<state>/disclosure_poll/sec_301_readings.json``) and reused, so a
+later failed read never turns it back into a new revision; a failed read without one states ``UNJUDGEABLE`` and why
+(the kernel's unjudged 3.01: block, no exit) and the next poll reads again.
+
 **Budget** — a call ledger per market and local date (``<state>/disclosure_poll/<M>_<date>.json``):
 a poll that would pass ``--daily-cap`` stops before calling (KR default 4,000 of DART's 20,000/day;
 US default 20,000 under SEC's 10/s, paced 0.12 s). Credentials by **name** only: ``DART_API_KEY``,
@@ -93,6 +103,7 @@ Exit 0 = done (also: no targets), 2 = source/budget failure, 3 = lake failure.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import time
@@ -111,6 +122,7 @@ from ..normalize.events import event_row
 from ..providers.base import ProviderError, RawBatch, RawPayload, RawRequest
 from ..providers.kr.dart_client import PAGE_COUNT, DartClient, yyyymmdd
 from ..providers.symbols import resolve_many
+from ..providers.us import sec_listing_notice
 from ..providers.us.sec_client import SUBMISSIONS_URL, SecClient
 from ..providers.us.sec_events import SecEventsProvider, filing_records
 from ._open_commit import commit_partition
@@ -365,6 +377,55 @@ def universe_symbols(doc: Any) -> set[str]:
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 RECEIPTS_DATASET = "sec_fetch_receipts"
+#: The 3.01 readings kept by accession (module doc, "US 3.01 readings").
+LISTING_READINGS_FILE = "sec_301_readings.json"
+
+
+def names_item(source_event_kind: str, item: str) -> bool:
+    """Whether an 8-K's ``form:items`` (``8-K:3.01,9.01``) names ``item``."""
+    form, _, items = source_event_kind.partition(":")
+    return form.startswith("8-K") and item in [part.strip() for part in items.split(",")]
+
+
+def read_listing_notices(
+    rows: list[dict[str, Any]],
+    *,
+    cik: int,
+    fetch: Callable[[int, str, str], bytes],
+    ledger: CallLedger,
+    readings: dict[str, Any],
+) -> list[str]:
+    """Adds the ``item_301`` reading to each 8-K row naming Item 3.01, in place (module doc, "US 3.01
+    readings"): a kept reading of the accession, else the primary document read and classified — kept when
+    read. Returns what each one read."""
+    notes: list[str] = []
+    for row in rows:
+        if not names_item(str(row.get("source_event_kind") or ""), "3.01"):
+            continue
+        accession = str(row["source_event_id"])
+        payload = json.loads(row["payload_json"])
+        document = str(payload.get("primaryDocument") or "")
+        item = readings.get(accession)
+        if item is None:
+            raw, why = None, None
+            if not document:
+                why = "no primaryDocument in the submissions row"
+            elif not ledger.reserve():
+                why = f"SEC daily call cap {ledger.cap} reached"
+            else:
+                try:
+                    raw = fetch(cik, accession, document)
+                except ProviderError as exc:
+                    why = str(exc)
+            item = sec_listing_notice.reading(raw, document, why=why)
+            if raw is not None:
+                readings[accession] = item
+        payload["item_301"] = item
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        row["payload_json"] = encoded
+        row["payload_sha256"] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        notes.append(f"{accession}: 3.01 {item['class']}")
+    return notes
 LIST_RECEIPTS_DATASET = "dart_list_receipts"
 
 
@@ -692,6 +753,10 @@ def main(
             receipt_source = "backfill" if (args.universe or args.us_since) else "poll"
             unresolved_rows = 0
             short_window: list[str] = []
+            readings_path = Path(args.state_dir) / "disclosure_poll" / LISTING_READINGS_FILE
+            kept = read_json(readings_path)
+            readings: dict[str, Any] = dict(kept) if isinstance(kept, dict) else {}
+            readings_before = len(readings)
             previous = os.environ.get(args.user_agent_env)
             os.environ[args.user_agent_env] = agent  # SecEventsProvider reads the name from the process env
             try:
@@ -727,6 +792,12 @@ def main(
                     if recent_misses_since(raw.payloads[0].body, since):
                         short_window.append("/".join(tickers))
                     unresolved_rows += report.unresolved_rows
+                    # Item 3.01: the filing's text decides delisting or transfer (module doc).
+                    listing_notes = read_listing_notices(
+                        report.rows, cik=cik, fetch=sec.document, ledger=ledger, readings=readings
+                    )
+                    if listing_notes:
+                        summary.setdefault("item_301", []).extend(listing_notes)
                     for row in report.rows:
                         kinds[row["event_kind"]] = kinds.get(row["event_kind"], 0) + 1
                     rows.extend(report.rows)
@@ -735,6 +806,9 @@ def main(
                     os.environ.pop(args.user_agent_env, None)
                 else:
                     os.environ[args.user_agent_env] = previous
+            if len(readings) != readings_before and not args.dry_run:
+                readings_path.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write_json(readings_path, readings)
             summary.update(
                 calls_today=ledger.calls,
                 since=since,
