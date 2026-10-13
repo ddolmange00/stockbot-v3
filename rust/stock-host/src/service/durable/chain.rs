@@ -24,6 +24,11 @@ use stock_runtime::lifecycle::ServiceKind;
 /// Longest reason a cancel request may carry.
 const MAX_CANCEL_REASON_BYTES: usize = 256;
 
+/// Most frames one renewal send tries ([`DurableExecution::send_renewals`]):
+/// enough to split a full batch of [`chain::MAX_RENEWED_TRUTHS`] down to the
+/// one renewal that cannot go (2 x 8 halvings + 1).
+const MAX_RENEWAL_ATTEMPTS: usize = 17;
+
 /// The pending renewals the next renewal frame carries, in key order: at most
 /// [`chain::MAX_RENEWED_TRUTHS`], and no more than the execution channel's
 /// frame takes (`MAX_FRAME_BYTES`, 64 KiB) — one entry at the least.
@@ -482,17 +487,7 @@ impl DurableExecution {
                 return Ok(());
             }
             let keys = renewal_batch(&self.renewals)?;
-            let entries = keys
-                .iter()
-                .filter_map(|key| self.renewals.get(key).cloned())
-                .collect();
-            let wire = Wire::ExecutionTruthRenewal {
-                renewal: Box::new(chain::TruthRenewal { entries }),
-            };
-            self.enqueue_frame(&wire, now, CrashPoint::None, |_| Ok(()))?;
-            for key in keys {
-                self.renewals.remove(&key);
-            }
+            self.send_renewals(keys, now)?;
             self.renewals_since_mono = (!self.renewals.is_empty()).then_some(now.monotonic_ns);
             if !force {
                 return Ok(());
@@ -500,6 +495,74 @@ impl DurableExecution {
         }
         self.renewals_since_mono = None;
         Ok(())
+    }
+
+    /// Sends the renewals of `keys` in one frame and takes them off the
+    /// pending set. A frame refused for itself — the transport's own refusal
+    /// (`HostError::Ipc`, an oversized frame) or a contract one — is split in
+    /// two and each half tried again, at most [`MAX_RENEWAL_ATTEMPTS`] frames
+    /// in all; a renewal that still cannot go (alone, or past that bound) is
+    /// dropped and reported (`renewal_drops`). Never left pending: a renewal
+    /// is a restatement, the runtime's answer only ages until the next one,
+    /// and a renewal that cannot be sent must not hold up the next tick's
+    /// drives (2026-10-13: one unsendable frame failed execd's every tick for
+    /// six hours, protective exits included). A durable failure still ends the
+    /// call.
+    fn send_renewals(&mut self, keys: Vec<(String, String)>, now: Time) -> Result<()> {
+        let mut batches = vec![keys];
+        let mut attempts = 0_usize;
+        while let Some(batch) = batches.pop() {
+            attempts += 1;
+            let entries = batch
+                .iter()
+                .filter_map(|key| self.renewals.get(key).cloned())
+                .collect();
+            let wire = Wire::ExecutionTruthRenewal {
+                renewal: Box::new(chain::TruthRenewal { entries }),
+            };
+            let sent = if self.renewal_faults > 0 {
+                self.renewal_faults -= 1;
+                Err(HostError::Contract("injected renewal fault"))
+            } else {
+                self.enqueue_frame(&wire, now, CrashPoint::None, |_| Ok(()))
+            };
+            match sent {
+                Ok(()) => {
+                    for key in batch {
+                        self.renewals.remove(&key);
+                    }
+                }
+                Err(error @ (HostError::Ipc(_) | HostError::Contract(_))) => {
+                    if batch.len() == 1 || attempts >= MAX_RENEWAL_ATTEMPTS {
+                        let why = format!("TRUTH_RENEWAL_DROPPED: {error}");
+                        for key in batch {
+                            self.renewals.remove(&key);
+                            self.renewal_drops.push((key.0, key.1, why.clone()));
+                        }
+                    } else {
+                        let mut first = batch;
+                        let second = first.split_off(first.len() / 2);
+                        // Key order kept: the first half goes first.
+                        batches.push(second);
+                        batches.push(first);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// The renewals dropped since the last call (`send_renewals`), `(account,
+    /// instrument, why)`.
+    pub fn take_renewal_drops(&mut self) -> Vec<(String, String, String)> {
+        std::mem::take(&mut self.renewal_drops)
+    }
+
+    /// The next `frames` renewal frames are refused as unsendable: the test
+    /// seam of [`Self::send_renewals`]'s split and drop.
+    pub fn inject_renewal_faults(&mut self, frames: u32) {
+        self.renewal_faults = frames;
     }
 
     fn enqueue_frame(
@@ -3061,6 +3124,20 @@ impl crate::service::HostService {
         let result = self.durable.reconcile_with(observation, Some(venue), now);
         self.storage_result(result)?;
         self.refresh_counts_or_fence()
+    }
+
+    /// Execd: the truth renewals dropped since the last call, unsendable even
+    /// split (`DurableExecution::send_renewals`), `(account, instrument, why)`.
+    pub fn take_renewal_drops(&mut self) -> Vec<(String, String, String)> {
+        self.durable.take_renewal_drops()
+    }
+
+    /// Execd: the next `frames` renewal frames are refused as if unsendable —
+    /// a test seam for the split and drop of a renewal frame that cannot go
+    /// (2026-10-13), never set by the service itself.
+    #[doc(hidden)]
+    pub fn inject_renewal_faults(&mut self, frames: u32) {
+        self.durable.inject_renewal_faults(frames);
     }
 
     /// Execd: sends the truth renewals that are due

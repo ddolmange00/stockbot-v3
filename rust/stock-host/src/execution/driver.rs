@@ -1383,6 +1383,14 @@ impl ExecdDriver {
         // Confirmations this tick or an earlier one queued as renewals go out
         // once the oldest has waited its interval (`RENEWAL_FLUSH_NS`).
         host.flush_truth_renewals(now)?;
+        // Renewals no frame could carry, here or in a drive's forced flush.
+        for (account_id, instrument_id, reason) in host.take_renewal_drops() {
+            report.reconcile_refused.push(ReconcileRefusal {
+                account_id,
+                instrument_id,
+                reason,
+            });
+        }
         // A kill switch that does not read held this tick's new risk: said
         // apart from a kill (`kill_source.rs`).
         if let Some(why) = self.kills.unreadable() {
@@ -1680,14 +1688,19 @@ impl ExecdDriver {
                 });
                 Ok(true)
             }
-            Err(HostError::Contract(reason)) => {
+            // The transport's refusal of this answer's frame is this pair's
+            // trouble, not the tick's: the drives still go (2026-10-13).
+            Err(error @ (HostError::Contract(_) | HostError::Ipc(_))) => {
                 if let Some(pair) = self.pairs.get_mut(key) {
                     pair.dirty = true;
                 }
                 report.reconcile_refused.push(ReconcileRefusal {
                     account_id: account_id.clone(),
                     instrument_id: instrument.as_str().to_string(),
-                    reason: reason.to_string(),
+                    reason: match error {
+                        HostError::Contract(reason) => reason.to_string(),
+                        other => other.to_string(),
+                    },
                 });
                 Ok(false)
             }
@@ -2227,11 +2240,14 @@ impl ExecdDriver {
                 });
                 Ok(true)
             }
-            Err(HostError::Contract(reason)) => {
+            Err(error @ (HostError::Contract(_) | HostError::Ipc(_))) => {
                 report.reconcile_refused.push(ReconcileRefusal {
                     account_id: key.0.clone(),
                     instrument_id: instrument.as_str().to_string(),
-                    reason: reason.to_string(),
+                    reason: match error {
+                        HostError::Contract(reason) => reason.to_string(),
+                        other => other.to_string(),
+                    },
                 });
                 Ok(false)
             }

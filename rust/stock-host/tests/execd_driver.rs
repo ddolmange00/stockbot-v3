@@ -2778,6 +2778,72 @@ fn a_protective_market_sell_waits_for_the_hints_and_then_trades_against_the_prin
     assert_eq!(rig.held(), 0, "the lot is closed");
 }
 
+/// 2026-10-13: one truth renewal frame execd could not send failed its every
+/// tick for six hours — no restatement and no drive, a protective exit's
+/// included. Renewal frames that cannot go are split, then dropped and
+/// reported; the tick goes on and a held lot's protective SELL is sent while
+/// every renewal frame is refused.
+#[test]
+fn a_renewal_that_cannot_be_sent_never_holds_up_a_protective_exit() {
+    let mut rig = Rig::new();
+    commit_rows(
+        &rig.lake,
+        &s1_partition(INSTRUMENT),
+        (0..60).map(|s| flat(INSTRUMENT, s)).collect(),
+    );
+    commit_daily(&rig.lake, history(INSTRUMENT, 21));
+    let mut driver = driver(&rig.lake);
+    rig.tick(&mut driver, sec(2));
+    rig.enter(&instrument(), &["int-lot"], LIMIT);
+    for second in 5..=9 {
+        rig.tick(&mut driver, sec(second) + 500_000_000);
+    }
+    assert_eq!(rig.order_state("int-lot"), "FILLED");
+
+    // From here on every renewal frame is refused as unsendable.
+    rig.execd().inject_renewal_faults(u32::MAX);
+    let mut dropped = Vec::new();
+    for second in 10..=25 {
+        let report = rig.tick(&mut driver, sec(second) + 500_000_000);
+        dropped.extend(
+            report
+                .reconcile_refused
+                .into_iter()
+                .filter(|refusal| refusal.reason.starts_with("TRUTH_RENEWAL_DROPPED")),
+        );
+        if !dropped.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        dropped
+            .iter()
+            .all(|refusal| refusal.instrument_id == INSTRUMENT),
+        "{dropped:?}"
+    );
+    assert!(
+        !dropped.is_empty(),
+        "a repeated answer was renewed and dropped"
+    );
+
+    let revision = rig.account_revision();
+    let lot = rig.lot_revision("lot-int-lot");
+    rig.commit(
+        vec![exit("int-exit", "lot-int-lot", SHARES, None, revision, lot)],
+        Vec::new(),
+    );
+    let mut submitted = 0;
+    for second in 26..=40 {
+        submitted += rig.tick(&mut driver, sec(second) + 500_000_000).submissions;
+        if submitted > 0 {
+            break;
+        }
+    }
+    assert_eq!(submitted, 1, "the protective exit went to the venue");
+    assert_ne!(rig.order_state("int-exit"), "INTENT");
+    assert!(!rig.execd().snapshot().fenced && !rig.runtime().snapshot().fenced);
+}
+
 /// A resting DAY order expires at the session close the tape states, and only
 /// then: the venue's `CancelAck` releases the reservation.
 #[test]
@@ -3822,6 +3888,35 @@ fn a_repeated_answer_reaches_the_runtime_as_a_renewal_with_the_full_frames_truth
     }
     assert!(!rig.runtime().snapshot().fenced && !rig.execd().snapshot().fenced);
     assert_eq!(rig.execd().snapshot().unacked_frames, 0);
+}
+
+/// A renewal frame that cannot go is split and its halves sent apart: one
+/// refused frame of two renewals leaves two frames of one, and the runtime
+/// holds what the full frame would have left — nothing dropped, nothing
+/// fenced.
+#[test]
+fn a_refused_renewal_frame_is_split_and_its_halves_still_reach_the_runtime() {
+    let (mut rig, mut venue) = flat_rig(&[INSTRUMENT, OTHER]);
+    rig.tick(&mut venue, sec(2));
+    rig.tick(&mut venue, sec(7));
+    rig.execd().inject_renewal_faults(1);
+    let report = rig.tick(&mut venue, sec(8));
+    assert!(report.reconcile_refused.is_empty(), "{report:?}");
+    let frames = truth_frames(&rig);
+    assert_eq!(
+        frames[2..],
+        [
+            ("EXECUTION_TRUTH_RENEWAL".to_string(), 1),
+            ("EXECUTION_TRUTH_RENEWAL".to_string(), 1)
+        ],
+        "the refused frame of two went as two frames of one"
+    );
+    for instrument in [INSTRUMENT, OTHER] {
+        let runtime = truth_row(&rig.db(K::Runtime), instrument);
+        assert_eq!(runtime, truth_row(&rig.db(K::Execd), instrument));
+        assert_eq!((runtime.1.as_str(), runtime.2), ("MATCHED", sec(7)));
+    }
+    assert!(!rig.runtime().snapshot().fenced && !rig.execd().snapshot().fenced);
 }
 
 /// Recovery is the full frames' recovery. After a handshake — a restarted
