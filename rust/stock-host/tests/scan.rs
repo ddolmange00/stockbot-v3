@@ -1859,6 +1859,60 @@ fn a_released_entry_fires_again_on_a_later_view_with_links_of_its_own() {
     assert_eq!(tails(&paths), [1, 4, 5, 8, 9, 12]);
 }
 
+/// 정민님 §19 ④ (2026-10-13): a trigger released under `WATCH_BELOW_THRESHOLD` (the card scored
+/// under the threshold) waits on the watch list — the next fire's draft notes
+/// `watch_promoted_on_rescore`, read before the trigger clears the marker (the planner states it
+/// on the capital link of a card that clears) — and a watched candidate that expires says
+/// `watch:DROPPED`. A first fire notes nothing.
+#[test]
+fn a_watched_candidate_is_noted_on_its_rescore_and_dropped_on_expiry() {
+    let (mut world, id, _) = ready_world(&s04_only(RuntimeState::Active), WARMUP, far);
+    let ingested = world.ingest(breakout_bar(WARMUP + 1));
+    let (view, at) = &ingested[0];
+    let first = world
+        .scan
+        .on_view(view, &world.bars, &mut world.seq, *at)
+        .expect("scanned");
+    let (_, first_draft) = arm_and_trigger(&first, &id);
+    assert!(first_draft.notes.is_empty(), "{:?}", first_draft.notes);
+    world
+        .scan
+        .release_trigger(&id, "WATCH_BELOW_THRESHOLD", *at)
+        .expect("released");
+    let again_at = at.decision_at_ns() + MINUTE;
+    let again = world.deliver(zones(again_at));
+    let (_, again_draft) = arm_and_trigger(&again, &id);
+    assert!(
+        again_draft
+            .notes
+            .contains(&("watch_promoted_on_rescore", 1)),
+        "{:?}",
+        again_draft.notes
+    );
+
+    let expiry_of = |ready_at: i64| ready_at + 2 * HOUR;
+    let (mut world, id, ready_at) = ready_world(&s04_only(RuntimeState::Active), WARMUP, expiry_of);
+    let ingested = world.ingest(breakout_bar(WARMUP + 1));
+    let (view, at) = &ingested[0];
+    let fired = world
+        .scan
+        .on_view(view, &world.bars, &mut world.seq, *at)
+        .expect("scanned");
+    arm_and_trigger(&fired, &id);
+    world
+        .scan
+        .release_trigger(&id, "WATCH_BELOW_THRESHOLD", *at)
+        .expect("released");
+    let closed = world
+        .scan
+        .on_timer(pit(expiry_of(ready_at)), world.seq)
+        .expect("timer");
+    assert!(
+        format!("{closed:?}").contains("watch:DROPPED"),
+        "{closed:?}"
+    );
+}
+
 /// An `ORDER_PENDING` candidate survives a restore with its order intent: the
 /// restored scan leaves it alone past the expiry exactly as the running one
 /// does, and execution's `mark_active` finds it where it was.
