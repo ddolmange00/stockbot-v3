@@ -43,13 +43,30 @@ fn a_class_is_stated_per_id_and_enumerable() {
         vec![samsung.clone()]
     );
     assert!(InstrumentClass::Stock.is_stock());
-    for class in [
-        InstrumentClass::Etf,
-        InstrumentClass::Etn,
-        InstrumentClass::Etp,
-    ] {
-        assert!(!class.is_stock(), "{class}");
+    for class in InstrumentClass::ALL {
+        if class != InstrumentClass::Stock {
+            assert!(!class.is_stock(), "{class}");
+        }
+        assert_eq!(InstrumentClass::from_code(class.code()).ok(), Some(class));
     }
+    // The KR listed vehicles from the KIS master groups RT/IF/DR/FS/MF.
+    assert_eq!(
+        [
+            InstrumentClass::Reit,
+            InstrumentClass::InfraFund,
+            InstrumentClass::DepositaryReceipt,
+            InstrumentClass::ForeignShare,
+            InstrumentClass::InvestmentCompany,
+        ]
+        .map(InstrumentClass::code),
+        [
+            "REIT",
+            "INFRA_FUND",
+            "DR",
+            "FOREIGN_SHARE",
+            "INVESTMENT_COMPANY"
+        ]
+    );
     // Before the window, and under another provider, nothing is stated —
     // unstated is an empty answer, never a default class.
     assert!(master.instrument_classes("kis", &kodex, day(-1)).is_empty());

@@ -98,7 +98,7 @@
 //!   `regular_session_values.v1`): each KR session from the KRX after-market's
 //!   first (2026-09-14, from which the daily bar counts the 16:00–20:00
 //!   after-market) at its regular-session volume as knowable at the view
-//!   (`stock_lake::regular_session_values`, admission = ingestion + 15 min),
+//!   (`stock_lake::regular_session_values`, admission = ingestion + 120 s),
 //!   substituted in the stored bars before the price basis is applied — the
 //!   lake's order (`stock_analysis::bars::apply_regular_volume`, then its
 //!   view), so a split divides the regular volume as it divides any. A window

@@ -15,7 +15,7 @@
 
 * 저녁(``--evening``, `minute-kr-daily.cmd` 가 M1 KR 적재 직후 부른다): 그날 세션 하나를 분봉만으로 —
   REGULAR_MINUTES 행만, ``daily_volume``·``parts_gap`` 비움. 일봉은 다음 날 아침에 적재되므로, 러너가 그 일봉을 받을
-  때 정규장 값은 이미 읽힌다(적재 + 15분 유예 → 20:4x).
+  때 정규장 값은 이미 읽힌다(적재 + 120초 유예 → 20:3x).
 * 아침(`kr-morning-chain.cmd` 의 D1 적재 바로 뒤, setup_facts 앞): 창 전체를 일봉과 함께 — 저녁 행은 다음
   revision 으로 ``daily_volume``·``parts_gap`` 이 채워지고(거래량 값은 같다), 분봉이 없는 종목은 DAILY_LESS_AFTER,
   09-14 전 날은 PRE_AFTER_MARKET.
@@ -30,12 +30,18 @@
 3. 행 = 티커 키, ``regular_volume`` = 규칙의 값, ``derivation`` = 규칙의 코드, ``daily_volume`` = 그 일봉,
    ``parts_gap`` = 분봉 둘의 합 - 일봉(둘 다 알 때), 분봉 수, ``rule`` = 규칙 판, ``regular_value`` = NULL(v1 — 커널은
    종가 × 거래량으로 돈을 재서 읽지 않는다). occurred = 세션 마감, available = 만든 시각, ingested = 커밋 잠금을 쥔
-   시각(읽는 쪽은 ingested + 15분부터 — `daily_values` 와 같은 유예).
+   시각(읽는 쪽은 ingested + 120초부터 — 이 데이터셋 고유 유예 `REGULAR_SESSION_ADMISSION_DELAY_NS`, 러너 일봉 탐침
+   60초 두 번. `daily_values` 의 15분과 다르다, 리드 46 2026-10-13 C1-5).
 4. 커밋 = 세션 연도 파티션(``market=KR/period=<YYYY>``)마다 `_open_commit.commit_partition`(같은 값 = 재관측, 다른
    값 = 다음 revision). 잠금 = ``<state-dir>/kr_regular_session_values.lock``. 로그 =
    ``<state-dir>/logs/kr_regular_session_values/KR-<실행일>.log``.
+5. 커밋 지연 = 커밋한 manifest 의 ``committed_at_ns`` - ingested(잠금을 쥔 시각). 유예가 성립하려면 지연 + 탐침 한 번
+   < 120초, 즉 지연 ≤ ``COMMIT_LATE_AFTER_NS``(60초)여야 재생이 라이브 러너가 못 읽었을 행을 읽지 않는다. 매 실행
+   파티션마다 ``commit_lag_ms`` 를 로그에, 최대값을 ``done`` 요약(``commit_lag_max_ms``)에 남기고, 넘으면
+   ``REGULAR_VALUES_COMMIT_LATE:<ms>`` 줄을 쓴다. 종료코드는 바꾸지 않는다 — 행은 커밋됐고 값도 맞다(유예 크기의
+   입력이지 쓰기 실패가 아니다). 0 이 아닌 코드는 아침 체인이 그 단계를 실패로 세어 뒤 단계의 실제 실패를 가린다.
 
-종료코드: 0 = 끝 · 1 = 사용법·달력·잠금 · 3 = lake · 4 = 일부 날의 분봉을 읽지 못함.
+종료코드: 0 = 끝(커밋 지연 경보 포함) · 1 = 사용법·달력·잠금 · 3 = lake · 4 = 일부 날의 분봉을 읽지 못함.
 키·호출 0(lake 만 읽는다). 판단 권한 0. 예약 작업을 등록하지 않는다(아침 체인 `kr-morning-chain.cmd` 가 부른다).
 """
 
@@ -73,6 +79,13 @@ CURRENCY = "KRW"
 ID_SCHEME = "TICKER"
 #: 매일 실행의 창 — 전날 세션 + 늦게 정정된 분봉을 다시 볼 여유.
 DEFAULT_SESSIONS = 5
+#: 읽는 쪽 유예(Rust `stock_lake::regular_session_values::REGULAR_SESSION_ADMISSION_DELAY_NS` 와 같은 값 — 시험이 고정).
+ADMISSION_GRACE_NS = 120_000_000_000
+#: 러너 일봉 탐침 간격(유예 = 탐침 두 번).
+RUNNER_PROBE_NS = 60_000_000_000
+#: 이보다 긴 커밋 지연 = 지연 + 탐침 한 번이 유예를 넘을 수 있다 → ``REGULAR_VALUES_COMMIT_LATE``.
+COMMIT_LATE_AFTER_NS = ADMISSION_GRACE_NS - RUNNER_PROBE_NS
+LATE_CODE = "REGULAR_VALUES_COMMIT_LATE"
 EXIT_USAGE = 1
 EXIT_OK = backfill_us_daily.EXIT_OK
 EXIT_LAKE = backfill_us_daily.EXIT_LAKE
@@ -225,6 +238,13 @@ def day_rows(
     return rows, unknown
 
 
+def commit_lag_ns(outcome: PartitionOutcome | None, staged_ns: int | None) -> int | None:
+    """커밋한 manifest 의 ``committed_at_ns`` - 행에 찍은 ingested(잠금을 쥔 시각). 커밋이 없으면 None(0 이 아니다)."""
+    if outcome is None or outcome.committed_at_ns is None or staged_ns is None:
+        return None
+    return int(outcome.committed_at_ns) - int(staged_ns)
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -312,10 +332,14 @@ def main(
 
     results: list[int] = []
     written = 0
+    #: 파티션 → 커밋 지연(ms, committed_at - ingested). 커밋하지 않은 파티션(dry-run · 추가 0 · 거부)은 None.
+    lags_ms: dict[str, int | None] = {}
+    late: list[str] = []
     for partition in sorted(by_partition):
         rows = by_partition[partition]
         outcome: PartitionOutcome | None = None
         error = None
+        staged: int | None = None
         try:
             with backfill_us_daily._wait_lock(
                 state_dir / "kr_regular_session_values.lock",
@@ -346,8 +370,11 @@ def main(
                     exit_code = EXIT_LAKE
         except RuntimeError as exc:  # 잠금
             log(f"[kr_regular_session_values] {exc}")
+            lags_ms[partition] = None
             results.append(EXIT_USAGE)
             continue
+        lag_ns = commit_lag_ns(outcome, staged)
+        lags_ms[partition] = None if lag_ns is None else lag_ns // 1_000_000
         days = sorted({row["session_date"] for row in rows})
         manifest = JobManifest(
             job_id=f"kr-regular-session-values-{partition.rsplit('=', 1)[-1]}-{started}-{uuid.uuid4().hex}",
@@ -376,8 +403,16 @@ def main(
         log(
             f"[kr_regular_session_values] {partition} added={manifest.rows} generation={manifest.generation}"
             f" committed={manifest.committed} exit={exit_code} manifest={path.name}"
-            + (f" — {error}" if error else "")
+            f" commit_lag_ms={lags_ms[partition]}" + (f" — {error}" if error else "")
         )
+        if lag_ns is not None and lag_ns > COMMIT_LATE_AFTER_NS:
+            late.append(partition)
+            log(
+                f"[kr_regular_session_values] {LATE_CODE}:{lag_ns // 1_000_000} {partition}"
+                f" — committed_at - ingested > {COMMIT_LATE_AFTER_NS // 1_000_000} ms"
+                f" (유예 {ADMISSION_GRACE_NS // 1_000_000} ms - 탐침 {RUNNER_PROBE_NS // 1_000_000} ms):"
+                " 재생이 라이브 러너보다 먼저 읽을 수 있다"
+            )
         results.append(exit_code)
     if failed:
         results.append(EXIT_PARTIAL)
@@ -392,6 +427,11 @@ def main(
                 "rows_added": written,
                 "days": counts,
                 "failed_days": len(failed),
+                "commit_lag_ms": lags_ms,
+                "commit_lag_max_ms": max(
+                    (lag for lag in lags_ms.values() if lag is not None), default=None
+                ),
+                "commit_late": late,
                 "exit": worst,
             },
             ensure_ascii=False,

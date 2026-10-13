@@ -88,7 +88,9 @@ stock-migrate symbols bootstrap --from <universe.json> --market KR|US --out <dir
 
 번호는 **정렬된 provider 심볼 순**이라 같은 파일은 언제 누가 돌려도 같은 종목에 같은 id 를 준다.
 KR 은 `ST`(보통주)만 발급하고 나머지 유형·미지 거래소는 `skipped[]` 에 사유와 함께 남는다(조용한
-누락 0). 기본 = dry-run. `--apply` 는 `--lake-root` 와 **승인 파일**이 둘 다 필요하다 — 발급은
+누락 0). `etp_universe.v1` 문서(`kr_etp_master.json`)는 KIS 그룹 `EF`/`EN`(ETF/ETN)과
+`RT`/`IF`/`DR`/`FS`/`MF`(`REIT`/`INFRA_FUND`/`DR`/`FOREIGN_SHARE`/`INVESTMENT_COMPANY`)에 종류를 준다 —
+원장이 이미 매핑한 티커는 id 를 그대로 두고 종류가 없을 때만 `CLASSIFIED` 하나를 더한다. 기본 = dry-run. `--apply` 는 `--lake-root` 와 **승인 파일**이 둘 다 필요하다 — 발급은
 되돌릴 수 없는 유일한 행위다(bars 파티션에 적힌 id 는 영구다).
 
 ### `retention`

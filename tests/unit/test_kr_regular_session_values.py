@@ -4,12 +4,16 @@
   minutes, else the daily less the after-close minutes, else no row;
 * the rows the writer makes pass the dataset's own validator through a real commit (`regular_session_values.v1`) — a
   dry run would not run it (the 10-11 false green);
-* a re-derivation of the same values is a re-observation, a different value the next revision.
+* a re-derivation of the same values is a re-observation, a different value the next revision;
+* every commit's lag (manifest `committed_at_ns` - ingested) is logged and summed up; past the reader's 120 s grace
+  less one 60 s runner probe it logs `REGULAR_VALUES_COMMIT_LATE:<ms>`, the exit unchanged (lead 46 2026-10-13).
 """
 
 from __future__ import annotations
 
+import json
 import sys
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -172,3 +176,106 @@ def test_a_row_the_validator_refuses_never_commits(tmp_path: Path) -> None:
             tmp_path / "lake", job.DATASET, "market=KR/period=2026", [bad], writer_id=job.WRITER_ID,
             dry_run=False, gc_args=SimpleNamespace(no_gc=True), now_ns=lambda: MADE, label="test",
         )  # fmt: skip
+
+
+def test_the_writers_grace_is_the_readers() -> None:
+    """The writer's lag budget is sized from the reader's grace (lead 46 2026-10-13, C1-5): the same 120 s."""
+    source = (ROOT / "rust" / "stock-lake" / "src" / "regular_session_values.rs").read_text(
+        encoding="utf-8"
+    )
+    assert "pub const REGULAR_SESSION_ADMISSION_DELAY_NS: i64 = 120_000_000_000;" in source
+    assert job.ADMISSION_GRACE_NS == 120_000_000_000
+    assert job.RUNNER_PROBE_NS == 60_000_000_000
+    assert job.COMMIT_LATE_AFTER_NS == job.ADMISSION_GRACE_NS - job.RUNNER_PROBE_NS
+
+
+def evening_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lag_ns: int
+) -> tuple[int, str, list[int | None]]:
+    """One evening write of 2026-09-14 into a scratch lake, the commit's manifest `committed_at_ns` set to the rows'
+    ingested + `lag_ns` (the lake stamps it by the real clock). Returns the exit, the job's log and the real
+    `committed_at_ns` the binding returned."""
+    minutes = {
+        "005930": {"regular": 1_000, "after": 34, "regular_minutes": 381, "extended_minutes": 240}
+    }
+    monkeypatch.setattr(job.stockcore, "bars_minute_volume", lambda *_args: minutes)
+    monkeypatch.setattr(job, "minute_lineage", lambda *_args: "lineage")
+    real: list[int | None] = []
+
+    def commit(lake_root, dataset, partition, rows, **kwargs):
+        ingested = min(int(row["ingested_at_ns"]) for row in rows)
+        outcome = commit_partition(lake_root, dataset, partition, rows, **kwargs)
+        real.append(outcome.committed_at_ns)
+        outcome.committed_at_ns = ingested + lag_ns
+        return outcome
+
+    monkeypatch.setattr(job, "commit_partition", commit)
+    state = tmp_path / "state"
+    code = job.main(
+        [
+            "--evening", "--lake-root", str(tmp_path / "lake"), "--state-dir", str(state),
+            "--sessions", "1", "--to", "2026-09-14", "--no-gc",
+        ],
+        sessions=lambda _market, start, end: [
+            (d, c) for d, c in [(date(2026, 9, 14), CLOSE_ON)] if start <= d <= end
+        ],
+    )  # fmt: skip
+    logs = sorted((state / "logs" / "kr_regular_session_values").glob("KR-*.log"))
+    return code, "".join(p.read_text(encoding="utf-8") for p in logs), real
+
+
+def done_summary(log: str) -> dict:
+    line = next(x for x in log.splitlines() if "[kr_regular_session_values] done " in x)
+    return json.loads(line.split("[kr_regular_session_values] done ", 1)[1])
+
+
+def test_every_commit_records_its_lag_and_a_nominal_one_raises_no_alarm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, log, real = evening_run(tmp_path, monkeypatch, lag_ns=4_000_000_000)
+    assert code == job.EXIT_OK
+    assert len(real) == 1 and real[0] is not None, "the manifest's committed_at_ns reaches the job"
+    assert "commit_lag_ms=4000" in log
+    assert job.LATE_CODE not in log
+    summary = done_summary(log)
+    assert summary["commit_lag_ms"] == {"market=KR/period=2026": 4000}
+    assert (summary["commit_lag_max_ms"], summary["commit_late"]) == (4000, [])
+
+
+def test_a_commit_later_than_grace_less_a_probe_logs_the_alarm_and_keeps_the_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, log, _ = evening_run(tmp_path, monkeypatch, lag_ns=61_000_000_000)
+    # The rows are committed and right: the exit stays the data outcome's (the chain would count a non-zero one
+    # as this step failing and report it before a later step's real failure).
+    assert code == job.EXIT_OK
+    assert f"{job.LATE_CODE}:61000 market=KR/period=2026" in log
+    summary = done_summary(log)
+    assert summary["commit_lag_max_ms"] == 61000
+    assert summary["commit_late"] == ["market=KR/period=2026"]
+
+
+def test_a_dry_run_has_no_lag_never_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    minutes = {
+        "005930": {"regular": 1_000, "after": 34, "regular_minutes": 381, "extended_minutes": 240}
+    }
+    monkeypatch.setattr(job.stockcore, "bars_minute_volume", lambda *_args: minutes)
+    monkeypatch.setattr(job, "minute_lineage", lambda *_args: "lineage")
+    state = tmp_path / "state"
+    code = job.main(
+        [
+            "--evening", "--dry-run", "--lake-root", str(tmp_path / "lake"), "--state-dir", str(state),
+            "--sessions", "1", "--to", "2026-09-14", "--no-gc",
+        ],
+        sessions=lambda _market, start, end: [
+            (d, c) for d, c in [(date(2026, 9, 14), CLOSE_ON)] if start <= d <= end
+        ],
+    )  # fmt: skip
+    assert code == job.EXIT_OK
+    log = "".join(
+        p.read_text(encoding="utf-8")
+        for p in (state / "logs" / "kr_regular_session_values").glob("KR-*.log")
+    )
+    summary = done_summary(log)
+    assert summary["commit_lag_ms"] == {"market=KR/period=2026": None}
+    assert summary["commit_lag_max_ms"] is None

@@ -20,7 +20,8 @@
 2. **미장** — KIS 공개 해외 마스터 `nas/nys/ams mst.cod.zip`(무인증)에서 주식(2)과 **ETP(3)** 의
    한글명·영문명을 싣는다. 같은 다운로드로 검색 유니버스 마스터(`us_universe_master.json`, NASDAQ 심볼
    디렉터리 · 보통주)를 **같은 함수**(`refresh_us_universe_master`)로 갱신한다.
-3. **상장지수상품 마스터** — 같은 다운로드로 ``etp_universe.v1`` 두 문서(``kr_etp_master.json`` = KIS 그룹 EF·EN,
+3. **상장지수상품 마스터** — 같은 다운로드로 ``etp_universe.v1`` 두 문서(``kr_etp_master.json`` = KIS 그룹 EF·EN
+   + 리츠·인프라펀드·예탁증권·외국주·투자회사 RT·IF·DR·FS·MF(2026-10-13, 종류 기록용),
    ``us_etp_master.json`` = NASDAQ 디렉터리 ETF=Y)를 쓴다. symbol master 가 ETF·ETN 에 영구 id 와 종류를 주는
    입력(``stock-migrate symbols bootstrap``)이고, 스캔 유니버스(보통주 문서)는 그대로다 — 스캔은 이 문서를 읽지 않는다.
 4. **덮음 확인** — Toss 계좌(보유 + 주문 원장)와 러너 미장 유니버스(`stockbot_io/universe`)의 모든 종목이

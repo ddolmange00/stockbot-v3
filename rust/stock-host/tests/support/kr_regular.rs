@@ -20,7 +20,8 @@ const RULE: &str = "kr-kernel-day.2026-10-12.1";
 
 /// One regular-session day: `(ticker, session, completion, regular volume, staged)` — the
 /// session's completion (`occurred_at_ns`, on the session's KST date) and the instant the
-/// producer staged it (`available_at_ns` = `ingested_at_ns`; the book admits it 15 minutes on).
+/// producer staged it (`available_at_ns` = `ingested_at_ns`; the book admits it 120 s on —
+/// `stock_lake::regular_session_values::REGULAR_SESSION_ADMISSION_DELAY_NS`).
 pub type Day<'a> = (&'a str, NaiveDate, i64, i64, i64);
 
 /// Commits `days` under the canonical lake `lake` as KR `regular_session_values` rows, revision

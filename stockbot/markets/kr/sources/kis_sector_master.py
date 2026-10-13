@@ -1055,9 +1055,24 @@ def load_or_build_taxonomy(
     return taxonomy
 
 
-#: KIS 마스터 그룹코드 → ``etp_universe.v1`` 종류. 나머지 그룹(리츠·펀드·인수권 …)은 싣지 않고 센다.
-KR_ETP_GROUP_CLASSES: dict[str, str] = {"EF": "ETF", "EN": "ETN"}
-KR_ETP_FILTER_REVISION = "kis_group_ef_en.v1"
+#: KIS 마스터 그룹코드 → ``etp_universe.v1`` 종류(Rust ``stock_symbol::InstrumentClass`` 코드).
+#: ``EF``/``EN`` = 상장지수상품. ``RT``/``IF``/``DR``/``FS``/``MF`` = 보통주도 상품 래퍼도 아닌 상장 회사형 증권 —
+#: 2026-10-13 원본 실측으로 KRX 증권그룹과 대조: RT 23 = 부동산투자회사 23 · IF 2 = 사회간접자본투융자회사 2 ·
+#: DR 10 = 주식예탁증권 10 · MF 1 = 투자회사 1(맵스리얼티) · FS 12 = 외국주권(``900xxx``, KRX 종목기본정보 수집은
+#: 비 KR ISIN 이라 건너뛴다). KR 유니버스는 이 다섯을 멤버로 두고 종류로 기록만 한다(리드 46 2026-10-13, 게이트
+#: 없음 — ``deploy.rs`` ``MEMBER_CLASS``). 나머지 그룹(수익증권 BC·인수권 SR/SW·PF …)은 싣지 않고 센다.
+KR_ETP_GROUP_CLASSES: dict[str, str] = {
+    "EF": "ETF",
+    "EN": "ETN",
+    "RT": "REIT",
+    "IF": "INFRA_FUND",
+    "DR": "DR",
+    "FS": "FOREIGN_SHARE",
+    "MF": "INVESTMENT_COMPANY",
+}
+KR_ETP_FILTER_REVISION = "kis_group_ef_en_rt_if_dr_fs_mf.v1"
+#: 이 중 상장지수상품 — 하나도 없으면 빈 다운로드·레이아웃 이동으로 보고 쓰지 않는다.
+_KR_PRODUCT_CLASSES = frozenset({"ETF", "ETN"})
 
 
 def refresh_kr_etp_master(
@@ -1068,10 +1083,12 @@ def refresh_kr_etp_master(
     get_bytes: Callable[[str], bytes] = _default_get_bytes,
     markets: Iterable[str] = ("KOSPI", "KOSDAQ"),
 ) -> dict:
-    """KR 상장지수상품 마스터(``etp_universe.v1``) — KIS 마스터 그룹 ``EF``(ETF)·``EN``(ETN) 전부.
+    """KR 상장지수상품 마스터(``etp_universe.v1``) — KIS 마스터 그룹 ``EF``(ETF)·``EN``(ETN) 전부, 그리고
+    리츠 ``RT``·인프라펀드 ``IF``·예탁증권 ``DR``·외국주 ``FS``·투자회사 ``MF``(:data:`KR_ETP_GROUP_CLASSES`).
 
-    스캔 유니버스(``kis_sector_master.json``)는 주식(``ST``)만이 계약이라 그대로 두고, symbol master 가 ETF·ETN 에도
-    영구 id 를 주도록 별도 문서를 쓴다(``stock-migrate symbols bootstrap`` 만 읽는다). 같은 무인증 zip·같은
+    스캔 유니버스(``kis_sector_master.json``)는 주식(``ST``)만이 계약이라 그대로 두고, symbol master 가 ETF·ETN 에
+    영구 id 를, 다섯 상장 회사형 증권에 종류를 주도록 별도 문서를 쓴다(``stock-migrate symbols bootstrap`` 만
+    읽는다 — 이미 id 가 있는 종목은 ``CLASSIFIED`` 만 더해진다). 같은 무인증 zip·같은
     바이트 레이아웃(:func:`parse_master_names`)이고, 두 보드가 **모두** 성공해야 쓴다 — 한 보드만 새 것이면
     as-of 가 어긋난 목록을 오늘 것으로 내게 된다(실패는 예외, 호출자는 직전 파일 유지).
     코드는 마스터 표기 그대로(ETF ``069500``·``0000D0``, ETN ``Q500023``). 두 보드에 같은 코드면 첫 보드.
@@ -1090,7 +1107,7 @@ def refresh_kr_etp_master(
             if klass is None or code in rows:
                 continue
             rows[code] = {"symbol": code, "name": name, "exchange": board, "instrument_class": klass}
-    if not rows:
+    if not any(row["instrument_class"] in _KR_PRODUCT_CLASSES for row in rows.values()):
         raise KisMasterParseError("KIS 마스터에 EF/EN 행이 하나도 없다 — 빈 목록을 신선한 것으로 내지 않는다")
     kept: dict[str, int] = {}
     for row in rows.values():

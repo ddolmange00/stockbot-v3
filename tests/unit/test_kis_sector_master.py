@@ -824,6 +824,85 @@ def test_kr_etp_master_is_the_ef_en_rows_the_stock_cache_leaves_out(tmp_path):
     assert not {row["symbol"] for row in document["symbols"]} & set(stocks)
 
 
+def test_kr_etp_master_carries_the_rt_if_dr_fs_mf_groups_as_classes(tmp_path):
+    """리츠 RT·인프라펀드 IF·예탁증권 DR·외국주 FS·투자회사 MF 는 종류로 실린다(리드 46 2026-10-13 — 기록,
+    게이트 아님). 그 밖의 그룹(수익증권 BC·인수권 SW)은 싣지 않고 센다. 스캔 캐시는 여전히 ST 만."""
+    from datetime import UTC, datetime
+
+    from stockbot.markets.kr.sources.kis_sector_master import (
+        KR_ETP_FILTER_REVISION,
+        MASTER_URLS,
+        refresh_kr_etp_master,
+    )
+
+    def rec(market: str, code: str, name: str, group: str) -> bytes:
+        return _record(market, code, name, group, "0000", "0000", "0000") + b"\n"
+
+    kospi = (
+        _kospi_master()
+        + rec("KOSPI", "293940", "신한알파리츠", "RT")
+        + rec("KOSPI", "088980", "맥쿼리인프라", "IF")
+        + rec("KOSPI", "950210", "프레스티지바이오파마", "DR")
+        + rec("KOSPI", "900140", "엘브이엠씨홀딩스", "FS")
+        + rec("KOSPI", "094800", "맵스리얼티", "MF")
+        + rec("KOSPI", "F70100034", "어떤 수익증권", "BC")
+        + rec("KOSPI", "J0036221D", "어떤 신주인수권", "SW")
+    )
+    kosdaq = _kosdaq_master() + rec("KOSDAQ", "900110", "딥커머스", "FS")
+    zips = {
+        MASTER_URLS["KOSPI"]: _zipped(kospi, "kospi_code.mst"),
+        MASTER_URLS["KOSDAQ"]: _zipped(kosdaq, "kosdaq_code.mst"),
+    }
+    document = refresh_kr_etp_master(
+        tmp_path / "kr_etp_master.json",
+        asof="20261014",
+        now=datetime(2026, 10, 13, 22, 40, tzinfo=UTC),
+        get_bytes=zips.__getitem__,
+    )
+
+    assert document["filter_revision"] == KR_ETP_FILTER_REVISION
+    assert [(r["symbol"], r["exchange"], r["instrument_class"]) for r in document["symbols"]] == [
+        ("069500", "KOSPI", "ETF"),
+        ("088980", "KOSPI", "INFRA_FUND"),
+        ("094800", "KOSPI", "INVESTMENT_COMPANY"),
+        ("293940", "KOSPI", "REIT"),
+        ("900110", "KOSDAQ", "FOREIGN_SHARE"),
+        ("900140", "KOSPI", "FOREIGN_SHARE"),
+        ("950210", "KOSPI", "DR"),
+    ]
+    counts = document["counts"]
+    assert (counts["group_BC"], counts["group_SW"], counts["group_FS"]) == (1, 1, 2)
+    assert counts["kept_FOREIGN_SHARE"] == 2 and counts["kept"] == 7
+    stocks = parse_master_mst(kospi, "KOSPI")
+    assert not {row["symbol"] for row in document["symbols"]} & set(stocks)
+
+
+def test_the_etp_document_contract_keeps_each_market_to_its_own_classes():
+    """KR 문서에 US 종류(ETP)·US 문서에 KR 종류(REIT)는 거부 — 조용히 고르지 않는다."""
+    from datetime import UTC, datetime
+
+    from stockbot.shared.contracts import etp_universe
+
+    def build(market: str, klass: str) -> dict:
+        return etp_universe.build_document(
+            market=market,
+            source="s",
+            source_date="20261014",
+            filter_revision="f",
+            fetched_at=datetime(2026, 10, 13, tzinfo=UTC),
+            counts={},
+            rows=[{"symbol": "X1", "name": "x", "exchange": "KOSPI", "instrument_class": klass}],
+        )
+
+    assert build("KR", "REIT")["symbols"][0]["instrument_class"] == "REIT"
+    with pytest.raises(ValueError):
+        build("KR", "ETP")
+    with pytest.raises(ValueError):
+        build("US", "REIT")
+    with pytest.raises(ValueError):
+        build("KR", "STOCK")
+
+
 def test_kr_etp_master_refuses_an_empty_product_list(tmp_path):
     """EF·EN 이 하나도 없으면(빈 응답·레이아웃 이동) 빈 목록을 오늘 것으로 쓰지 않는다."""
     from datetime import UTC, datetime
