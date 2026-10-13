@@ -623,3 +623,4 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
 - 첫 1시간 점검에서 paper venue `order_capability` OK와 `notices_connected` true를 확인한다. 그다음 리드가 `C:\stock\etc\deploy.toml` `[[paper]]`에 `submit = true`를 넣고 'STOCK Ops shadow restart' 버튼(설계된 Highest 작업: 모의 보유 검사와 MinFreeMB 사전 점검 포함)으로 재기동한다. **09:00 전에 끝낸다.**
 - 재기동 사전 점검(≥ 6.6 GB)에 걸리면 08:50까지 기다린다. 그래도 안 되면 정민님께 보고하고 장중 재기동은 하지 않는다(전송 꺼진 채로 둔다).
 - 10-14 10:05 kis-paper-one-name 시험은 필수가 아니다. 장 첫 주문이 나가면 리드가 그 체결과 VTTC0081R 행을 확인한다. 도구는 리허설에서 빌드해 둔다(C:\t\33-rel-paper-bin, 필요할 때).
+- c2-preinstall 머리 973b810e1(16:0x: 실패한 돌파, breakout_volume_multiple, US_8K_NOT_WIRED, 등급 순서, D행 증거). **롤백 런북 추가**: 55704f7f2가 ManageMemory.breakout_pivot을 sidecar에 더한다(없으면 직렬화하지 않음). 이 값이 든 PB-BRK lot의 sidecar는 옛 바이너리가 deny_unknown_fields로 거부한다. 롤백은 원래도 설치 전 백업 복원으로만 하지만, 롤백 전에 열린 PB-BRK lot이 0인지 확인한다.
