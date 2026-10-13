@@ -4353,6 +4353,7 @@ fn ladder_facts(
     spec: &LadderSpec,
     scale: u8,
     now: i64,
+    add_context: AddContext,
 ) -> Result<(LadderFacts, Option<i64>), ManageError> {
     let empty = LadderFacts {
         daily_higher_low: None,
@@ -4443,7 +4444,16 @@ fn ladder_facts(
                     _ => roll_minutes(&series(Timeframe::M1).0, minutes),
                 }
             };
-            playbook_stop(lot, &rule, spec, &daily, first, now, scale, &trail_bars)?
+            let read = PlaybookRead {
+                daily: &daily,
+                daily_end: &daily_end,
+                daily_atr,
+                first,
+                now,
+                scale,
+                add_context,
+            };
+            playbook_stop(lot, &rule, spec, &read, &trail_bars)?
         }
         None => None,
     };
@@ -4469,18 +4479,23 @@ fn ladder_facts(
 /// break-even `BREAKEVEN_ARM`, a swing low or the EMA `STRUCTURE_BREAKEVEN`;
 /// its record code (`pm::record_code`) goes on the raise's PM link.
 /// `None` = the lot is no playbook lot (its pair unknown to the rule).
-#[allow(clippy::too_many_arguments)]
 fn playbook_stop(
     lot: &ManagedLot,
     rule: &DiscoveryRule,
     spec: &LadderSpec,
-    daily: &[Bar],
-    first: i64,
-    now: i64,
-    scale: u8,
+    read: &PlaybookRead<'_>,
     trail_bars: &dyn Fn(u32) -> Vec<Bar>,
 ) -> Result<Option<PlaybookStop>, ManageError> {
-    use stock_strategy::playbook::pm::{self, MovingAverage, PmFacts, RaiseReason};
+    use stock_strategy::playbook::pm::{self, AddTrigger, MovingAverage, PmFacts, RaiseReason};
+    let PlaybookRead {
+        daily,
+        daily_end,
+        daily_atr,
+        first,
+        now,
+        scale,
+        add_context,
+    } = *read;
     let scope = lot.memory.candidate_id.structural_scope();
     let playbook = match rule.pair_of_scope(scope) {
         Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
@@ -4504,6 +4519,7 @@ fn playbook_stop(
             proposal: None,
             reason: None,
             max_adds: params.max_adds,
+            add_trigger: None,
         }));
     };
     // PB-MOM after its first session: the swing trail of the after-close TF.
@@ -4561,11 +4577,138 @@ fn playbook_stop(
         };
         (rule, price)
     });
+    // The variant's add (STR-32 WP6, lead 46 pre-install review 5): decided on the latest
+    // completed bar; the policy adds on it alone, under §7-1b's safety (stop ≥ average,
+    // one add, the size, the stop it brings).
+    let rvol_ok = add_context
+        .rvol
+        .is_some_and(|rvol| rvol >= add_context.rvol_min);
+    let fired = match params.add {
+        AddTrigger::PullbackHighBreak => {
+            rvol_ok && pullback_high_break(daily, daily_end, first, &trail)
+        }
+        AddTrigger::NewHighOnVolume => rvol_ok && new_high_close(first, &trail),
+        AddTrigger::BreakoutPullbackReclaim => {
+            match (lot.memory.breakout_pivot, daily_atr, add_context.buffer_bps) {
+                (Some(pivot), Some(atr), Some(buffer_bps)) => {
+                    let half = i128::from(atr.raw())
+                        * i128::from(stock_strategy::lifecycle::BRK_PB_BAND_ATR_PPM)
+                        / 1_000_000;
+                    breakout_pullback_reclaim(
+                        pivot,
+                        i64::try_from(half).unwrap_or(i64::MAX),
+                        buffer_bps,
+                        first,
+                        &trail_bars(5),
+                    )
+                }
+                _ => false,
+            }
+        }
+    };
     Ok(Some(PlaybookStop {
         proposal,
         reason: raised.map(|(_, reason)| pm::record_code(reason, &params, trail_tf)),
         max_adds: params.max_adds,
+        add_trigger: fired.then(|| params.add.code()),
     }))
+}
+
+/// What [`playbook_stop`] reads beyond the lot (the daily lane, its D1 ATR, the instants and
+/// the add's context).
+#[derive(Clone, Copy)]
+struct PlaybookRead<'a> {
+    daily: &'a [Bar],
+    daily_end: &'a [i64],
+    daily_atr: Option<Price>,
+    first: i64,
+    now: i64,
+    scale: u8,
+    add_context: AddContext,
+}
+
+/// What a playbook lot's add trigger reads beyond its bars (STR-32 WP6): the session's RVOL
+/// (`SESSION.ACTIVITY` `tick_rvol`, when a decision may read it), the package's minimum
+/// (`anticipatory_rvol_min`, the bar the entry hold reads) and its `X` buffer.
+#[derive(Clone, Copy, Debug, Default)]
+struct AddContext {
+    rvol: Option<f64>,
+    rvol_min: f64,
+    buffer_bps: Option<u32>,
+}
+
+/// PM-PULL's add ([`stock_strategy::playbook::pm::AddTrigger::PullbackHighBreak`], "눌림 고점
+/// 돌파 + 거래량"): the pullback's high = the highest high of the last
+/// [`super::score_geometry::PULLBACK_WINDOW`] completed D1 bars ending at or before the first
+/// fill (the pullback the lot bought into, `no_news_window`'s start); the latest trail bar
+/// since the fill closed over it and the one before it did not — the break, once.
+fn pullback_high_break(daily: &[Bar], daily_end: &[i64], first: i64, trail: &[Bar]) -> bool {
+    let before: Vec<&Bar> = daily
+        .iter()
+        .zip(daily_end)
+        .filter(|(_, end)| **end <= first)
+        .map(|(bar, _)| bar)
+        .collect();
+    let window = &before[before
+        .len()
+        .saturating_sub(super::score_geometry::PULLBACK_WINDOW)..];
+    let Some(high) = window.iter().map(|bar| bar.high().raw()).max() else {
+        return false;
+    };
+    let since: Vec<&Bar> = trail.iter().filter(|bar| bar.ts_ns() >= first).collect();
+    match since.as_slice() {
+        [.., previous, last] => last.close().raw() > high && previous.close().raw() <= high,
+        [last] => last.close().raw() > high,
+        [] => false,
+    }
+}
+
+/// PM-MOM's add ([`stock_strategy::playbook::pm::AddTrigger::NewHighOnVolume`], "새 고가 +
+/// 거래량"): the latest trail bar since the first fill closed over every earlier one's high.
+fn new_high_close(first: i64, trail: &[Bar]) -> bool {
+    let since: Vec<&Bar> = trail.iter().filter(|bar| bar.ts_ns() >= first).collect();
+    let Some((last, earlier)) = since.split_last() else {
+        return false;
+    };
+    earlier
+        .iter()
+        .map(|bar| bar.high().raw())
+        .max()
+        .is_some_and(|high| last.close().raw() > high)
+}
+
+/// PM-BRK's add ([`stock_strategy::playbook::pm::AddTrigger::BreakoutPullbackReclaim`],
+/// "돌파 뒤 첫 눌림(PB-BRK-PB) 성공 시 불타기"): after the first fill, the first M5 bar whose low
+/// reached the breakout band (`pivot + half`, the band `pivot ± 0.5 D1 ATR` the factory's
+/// PB-BRK-PB reads) starts the pullback; the M5 reclaim over it (`stock_data::confirm::reclaim`,
+/// its floor `pivot − half` less the buffer) confirmed on the latest bar.
+fn breakout_pullback_reclaim(
+    pivot: Price,
+    half: i64,
+    buffer_bps: u32,
+    first: i64,
+    m5: &[Bar],
+) -> bool {
+    let since: Vec<Bar> = m5
+        .iter()
+        .filter(|bar| bar.ts_ns() >= first)
+        .copied()
+        .collect();
+    let Some(touch) = since
+        .iter()
+        .position(|bar| i128::from(bar.low().raw()) <= i128::from(pivot.raw()) + i128::from(half))
+    else {
+        return false;
+    };
+    let Ok(band_low) = Price::new(pivot.raw().saturating_sub(half), pivot.scale()) else {
+        return false;
+    };
+    match stock_data::confirm::reclaim(&since[touch..], band_low, buffer_bps) {
+        Ok(stock_data::confirm::Decision::Confirmed(verdict)) => {
+            touch + verdict.index + 1 == since.len()
+        }
+        _ => false,
+    }
 }
 
 /// STR-32 §2 PB-BRK 실패 돌파 ("M15 종가 < 피벗 − 버퍼 그리고 돌파 봉 저가 이탈 → 손절"):
@@ -8278,10 +8421,23 @@ fn bar_step(
     let pyramid = (lot.market() == MarketId::Kr).then_some(PyramidFacts { prior_high_water });
     // `SWING_PM_V4`: the structure this decision reads (§7-1), from data a
     // decision may read only.
+    let add_context = AddContext {
+        rvol: session_activity(view, input.calendar, now)
+            .filter(|(_, activity_quality)| actionable(*activity_quality))
+            .and_then(|(activity, _)| activity.values.get(TICK_RVOL).map(|rvol| to_f64(*rvol)))
+            .filter(|rvol| rvol.is_finite()),
+        rvol_min: package.anticipatory.rvol_min,
+        buffer_bps: package.invalidation.map(|policy| policy.buffer_bps),
+    };
     let ladder = match &package.ladder {
-        Some(spec) if actionable(quality) => {
-            Some(ladder_facts(lot, input.bars, spec, close.scale(), now)?)
-        }
+        Some(spec) if actionable(quality) => Some(ladder_facts(
+            lot,
+            input.bars,
+            spec,
+            close.scale(),
+            now,
+            add_context,
+        )?),
         _ => None,
     };
     let ladder_higher_low_end = ladder.and_then(|(_, end)| end);
@@ -8406,6 +8562,9 @@ fn bar_step(
     }) = fired
     {
         let add = PyramidBar {
+            trigger: ladder
+                .and_then(|(facts, _)| facts.playbook)
+                .and_then(|playbook| playbook.add_trigger),
             close,
             swing_low,
             quality,
@@ -10036,6 +10195,9 @@ struct PyramidBar<'a> {
     /// at or above its average already, so the add's stop must clear its own
     /// price, not the new average.
     structural: bool,
+    /// A playbook lot's add trigger (STR-32 WP6), stated on the add's link as
+    /// `pm_add_<code>` = 1; `None` for a §7-1b or ⑥.5 add.
+    trigger: Option<&'static str>,
 }
 
 /// ⑥.5 on one closed bar (module doc, "Pyramiding"): the lattice proposed an
@@ -10163,6 +10325,12 @@ fn pyramid_step(
             None => observation("adv_absent", Fixed::new(1, 0)?)?,
         },
     ];
+    if let Some(code) = add.trigger {
+        evidence.push(
+            NumericObservation::new(format!("pm_add_{}", code.to_ascii_lowercase()), 1, 0)
+                .map_err(tape_error)?,
+        );
+    }
     match judge.instrument.book {
         // A replay plans without a book: the spread passed unobserved.
         None => evidence.push(observation("spread_unobserved", Fixed::new(1, 0)?)?),
@@ -11868,6 +12036,79 @@ mod tests {
                 format!("\"{}\"", reason.code())
             );
         }
+    }
+
+    /// The playbook adds' bar readings (STR-32 WP6, lead 46 pre-install review 5).
+    /// PM-PULL: the pullback's high is 10,500 (the highest of the D1 bars before the fill);
+    /// the latest M15 close 10,520 over it after one at 10,480 is the break; a second close
+    /// over it is not. PM-MOM: a close over every earlier high since the fill. PM-BRK: pivot
+    /// 10,000, half band 100: a bar touching 10,100 then a higher low closing over the touch
+    /// bar's high reclaims; a close under the floor first does not.
+    #[test]
+    fn the_playbook_adds_read_their_bars() {
+        let p = |raw: i64| Price::new(raw, 0).expect("price");
+        let minute = 60_000_000_000_i64;
+        let bar = |start: i64, open: i64, high: i64, low: i64, close: i64| {
+            Bar::new(start, p(open), p(high), p(low), p(close), 1_000).expect("bar")
+        };
+        let day = 24 * 60 * minute;
+        let first = 10 * day;
+        let daily = vec![
+            bar(8 * day, 10_200, 10_500, 10_100, 10_300),
+            bar(9 * day, 10_300, 10_350, 9_900, 10_000),
+        ];
+        let daily_end = vec![8 * day + 390 * minute, 9 * day + 390 * minute];
+        let m15 = |k: i64, close: i64| {
+            bar(
+                first + 15 * minute * k,
+                10_400,
+                close.max(10_450),
+                10_380,
+                close,
+            )
+        };
+        let broke = vec![m15(1, 10_480), m15(2, 10_520)];
+        assert!(pullback_high_break(&daily, &daily_end, first, &broke));
+        let again = vec![m15(1, 10_480), m15(2, 10_520), m15(3, 10_530)];
+        assert!(!pullback_high_break(&daily, &daily_end, first, &again));
+        assert!(!pullback_high_break(
+            &daily,
+            &daily_end,
+            first,
+            &[m15(1, 10_480)]
+        ));
+
+        assert!(new_high_close(first, &[m15(1, 10_480), m15(2, 10_520)]));
+        assert!(!new_high_close(first, &[m15(1, 10_480), m15(2, 10_460)]));
+        assert!(!new_high_close(first, &[m15(1, 10_480)]));
+
+        let m5 = |k: i64, open: i64, high: i64, low: i64, close: i64| {
+            bar(first + 5 * minute * k, open, high, low, close)
+        };
+        let reclaimed = vec![
+            m5(1, 10_250, 10_260, 10_150, 10_160),
+            m5(2, 10_160, 10_170, 10_080, 10_100),
+            m5(3, 10_100, 10_200, 10_090, 10_190),
+        ];
+        assert!(breakout_pullback_reclaim(
+            p(10_000),
+            100,
+            50,
+            first,
+            &reclaimed
+        ));
+        let failed = vec![
+            m5(1, 10_250, 10_260, 10_150, 10_160),
+            m5(2, 10_160, 10_170, 9_800, 9_850),
+            m5(3, 9_870, 10_200, 9_860, 10_190),
+        ];
+        assert!(!breakout_pullback_reclaim(
+            p(10_000),
+            100,
+            50,
+            first,
+            &failed
+        ));
     }
 
     /// PB-BRK 실패 돌파: pivot 10,000, buffer 50 bp (floor 9,950). The breakout M1 bar
