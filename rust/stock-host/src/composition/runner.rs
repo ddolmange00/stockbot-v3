@@ -1364,6 +1364,42 @@ pub struct TrialRecord {
     pub recorded: Recorded,
 }
 
+/// What a deploy's universe diff file (`bytes`) says to a runner booted on the shadow config
+/// `booted_sha256` (`Runner::universe_refresh_pending`): `None` when it pins that config;
+/// otherwise the pending refresh — when deployed and how many instruments it adds and removes;
+/// `Err` when the file is not a diff.
+fn pending_refresh(bytes: &[u8], booted_sha256: &str) -> Result<Option<String>, String> {
+    let diff: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let pinned = diff["shadow_config_sha256"]
+        .as_str()
+        .ok_or("no shadow_config_sha256")?;
+    if pinned == booted_sha256 {
+        return Ok(None);
+    }
+    let count = |key: &str| diff[key].as_array().map_or(0, Vec::len);
+    Ok(Some(format!(
+        "deployed {} resolves +{} -{} instrument(s) into shadow config {pinned}; this runner          booted on {booted_sha256} and trades the previous list until a restart takes it",
+        diff["deployed_at"].as_str().unwrap_or("?"),
+        count("added"),
+        count("removed"),
+    )))
+}
+
+/// The deployment's universe as the runner booted on it, and where a morning refresh leaves its
+/// diff (C1-4, lead 46 2026-10-13, option (B): `deploy init` re-resolved before the morning
+/// restart, `deploy::UNIVERSE_DIFF_FILE` beside the shadow config).
+#[derive(Clone, Debug)]
+pub struct UniverseRefresh {
+    /// Per market, the session the deploy resolved its universe through (`shadow_config.v1`
+    /// `runner.universe_as_of`).
+    pub as_of: BTreeMap<MarketId, NaiveDate>,
+    /// The diff file of the latest `deploy init` beside the shadow config.
+    pub diff_file: std::path::PathBuf,
+    /// The digest of the shadow config this runner booted on.
+    pub booted_sha256: String,
+}
+
 /// The ranking lists a tick read (`ranks.rs`), as reported.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct RankReading {
@@ -2384,6 +2420,8 @@ pub struct Runner {
     /// Where a US name's missing socket lane is explained (SB-47 part 2,
     /// `lane_cause.rs`); `None` = not set (tests, replays without a collector).
     lane_causes: Option<super::lane_cause::LaneCauseSources>,
+    /// The deployment's universe and the refresh beside it ([`Runner::set_universe_refresh`]).
+    universe_refresh: Option<UniverseRefresh>,
     /// The latest `HEALTHY` `FEATURE.atr_14` of each instrument a view showed
     /// (`discovery::view_hints`): the HOT demand's band yardstick
     /// ([`Runner::demand_hints`]). A cache: not carried, refilled by the
@@ -3806,6 +3844,7 @@ impl Runner {
             market_events: BTreeMap::new(),
             rs_member_returns: std::sync::Mutex::new(BTreeMap::new()),
             lane_causes: None,
+            universe_refresh: None,
             view_atr: BTreeMap::new(),
             setup_lines: BTreeMap::new(),
             entry_holds: BTreeSet::new(),
@@ -4244,6 +4283,41 @@ impl Runner {
     /// socket-fed lane is missing (`lane_cause.rs`).
     pub fn set_lane_causes(&mut self, sources: super::lane_cause::LaneCauseSources) {
         self.lane_causes = Some(sources);
+    }
+
+    /// The deployment's universe as of its session per market and the morning refresh's diff
+    /// file beside the shadow config ([`UniverseRefresh`]).
+    pub fn set_universe_refresh(&mut self, refresh: UniverseRefresh) {
+        self.universe_refresh = Some(refresh);
+    }
+
+    /// `UNIVERSE_REFRESH_PENDING` (C1-4, lead 46 2026-10-13): the deploy's diff file pins a
+    /// shadow config other than the one this runner booted on — a morning refresh resolved a
+    /// new universe and the restart that takes it did not happen (refused, e.g. by the memory
+    /// pre-check), so the runner trades the previous list; never silent. A diff file absent is
+    /// nothing to say; one unreadable is said.
+    fn universe_refresh_pending(&self, report: &mut TickReport) {
+        let Some(refresh) = &self.universe_refresh else {
+            return;
+        };
+        let read = match std::fs::read(&refresh.diff_file) {
+            Ok(bytes) => pending_refresh(&bytes, &refresh.booted_sha256),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => Err(error.to_string()),
+        };
+        match read {
+            Ok(None) => {}
+            Ok(Some(pending)) => report.refuse(
+                "universe",
+                "UNIVERSE_REFRESH_PENDING",
+                format!("{}: {pending}", refresh.diff_file.display()),
+            ),
+            Err(why) => report.refuse(
+                "universe",
+                "UNIVERSE_DIFF_UNREADABLE",
+                format!("{}: {why}", refresh.diff_file.display()),
+            ),
+        }
     }
 
     /// `JUDGE_LAG` rows (`latency.rs`): every open `OBSERVING` / `SCENARIO_READY` candidate
@@ -5957,6 +6031,8 @@ impl Runner {
                 ),
             );
         }
+        // A morning universe refresh the restart has not taken (C1-4).
+        self.universe_refresh_pending(report);
         // Reads only the bases' partitions whose generation moved
         // (`RegimeBasisBook::refresh`).
         if markets.contains(&MarketId::Us)
@@ -8432,6 +8508,9 @@ impl Runner {
                             self.is_benchmark(instrument),
                             markets.get(instrument.as_str()).copied(),
                             &feeds,
+                            self.universe_refresh
+                                .as_ref()
+                                .and_then(|refresh| refresh.as_of.get(&market).copied()),
                         )
                     })
                     .collect()
@@ -12519,5 +12598,28 @@ mod intraday_seed_timing {
             None,
             OPEN
         ));
+    }
+}
+
+#[cfg(test)]
+mod universe_refresh {
+    use super::pending_refresh;
+
+    /// C1-4's marker: a diff pinning another shadow config is a pending refresh, never silent;
+    /// the booted one is nothing to say; a file that is not a diff is said.
+    #[test]
+    fn a_universe_diff_pinning_another_config_is_a_pending_refresh() {
+        let diff = br#"{"schema": "universe_diff.v1", "deployed_at": "2026-10-14T07:30:00+09:00",
+            "shadow_config_sha256": "new", "added": [{}, {}], "removed": [{}]}"#;
+        assert_eq!(pending_refresh(diff, "new"), Ok(None));
+        let pending = pending_refresh(diff, "old")
+            .expect("a diff")
+            .expect("pending");
+        assert!(
+            pending.starts_with("deployed 2026-10-14T07:30:00+09:00 resolves +2 -1"),
+            "{pending}"
+        );
+        assert!(pending_refresh(b"{}", "old").is_err());
+        assert!(pending_refresh(b"not json", "old").is_err());
     }
 }

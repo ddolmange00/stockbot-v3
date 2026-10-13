@@ -146,6 +146,15 @@
 //! switch turns it off without a rebuild while its cost on live data is
 //! measured. `deploy init` writes the key only when the operator file names it.
 //!
+//! # The universe's session
+//!
+//! `runner.universe_as_of` (optional, `{"KR": "YYYY-MM-DD", …}`; C1-4, lead 46
+//! 2026-10-13) is the session `deploy init` read the lake and the universe
+//! file through for each market: a ranked name outside the universe is
+//! `NOT_IN_DEPLOYED_UNIVERSE:<that session>` (`composition::ranks`), and the
+//! morning refresh re-resolves it before the restart. A market other than KR
+//! or US is refused.
+//!
 //! # Benchmarks
 //!
 //! `runner.derivations.benchmarks` — `[{ "market": "KR", "instrument_id":
@@ -546,6 +555,10 @@ struct RunnerDecl {
     /// preview"): absent = 15, `0` = off.
     #[serde(default)]
     gate_preview_every_s: Option<i64>,
+    /// Per market code, the session the deploy resolved the universe through (module doc,
+    /// "The universe's session"); absent = not stated.
+    #[serde(default)]
+    universe_as_of: BTreeMap<String, NaiveDate>,
 }
 
 /// The longest gate preview interval a file may state, seconds (module doc,
@@ -1351,6 +1364,9 @@ pub struct ShadowConfig {
     /// The gate preview's interval, ns; `None` = off (module doc, "The gate
     /// preview").
     gate_preview_every_ns: Option<i64>,
+    /// Per market, the session the deploy resolved the universe through (module doc, "The
+    /// universe's session").
+    universe_as_of: BTreeMap<MarketId, NaiveDate>,
     /// One per market, in market order.
     venues: Vec<VenueConfig>,
     /// The paper venues (module doc, "Paper venues"), as declared.
@@ -2049,6 +2065,19 @@ impl ShadowConfig {
             }
             QuotesDecl::Absent {} => Quotes::Absent,
         };
+        let mut universe_as_of = BTreeMap::new();
+        for (code, day) in &runner.universe_as_of {
+            let market = match code.as_str() {
+                "KR" => MarketId::Kr,
+                "US" => MarketId::Us,
+                _ => {
+                    return Err(refuse(
+                        "shadow config: runner.universe_as_of names a market other than KR or US",
+                    ));
+                }
+            };
+            universe_as_of.insert(market, *day);
+        }
         let gate_preview_every_ns = match runner.gate_preview_every_s {
             None => Some(PREVIEW_EVERY_NS),
             Some(0) => None,
@@ -2157,6 +2186,7 @@ impl ShadowConfig {
             trial,
             quotes,
             gate_preview_every_ns,
+            universe_as_of,
             venues,
             paper,
         })
@@ -2442,6 +2472,12 @@ impl ShadowConfig {
     /// preview").
     pub const fn gate_preview_every_ns(&self) -> Option<i64> {
         self.gate_preview_every_ns
+    }
+
+    /// Per market, the session the deploy resolved the universe through (module doc, "The
+    /// universe's session"); empty when the file states none.
+    pub fn universe_as_of(&self) -> &BTreeMap<MarketId, NaiveDate> {
+        &self.universe_as_of
     }
 
     /// The collector's lake root and bucket count the runner's book is read

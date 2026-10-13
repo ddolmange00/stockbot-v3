@@ -2445,3 +2445,98 @@ fn the_setup_priority_table_is_pinned_only_with_a_setup_package() {
         "{error}"
     );
 }
+
+/// The morning refresh (C1-4, lead 46 2026-10-13, option (B)): the same inputs render the same
+/// pinned files — at another instant of the same day too — each market's session written as
+/// `runner.universe_as_of`, and the diff against the shadow config in place is empty; a
+/// universe file naming another member is `+MSFT −AAPL`, each with its cause, in the diff file
+/// beside the documents stamped with the shadow config it describes.
+#[test]
+fn deploy_init_is_idempotent_and_diffs_the_universe_it_replaces() {
+    use stock_host::deploy::UniverseChange;
+    let world = World::new();
+    let at = wall_ns() + NS;
+    let first = world
+        .init_at(&world.us_universe, world.start, at)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    // Against an empty output directory: every member added, nothing removed.
+    assert_eq!(first.universe_diff.previous_shadow_config_sha256, None);
+    assert!(first.universe_diff.removed.is_empty());
+    assert!(
+        first
+            .universe_diff
+            .added
+            .iter()
+            .any(|change| change.instrument_id == "AAPL"
+                && change.cause.starts_with("NEW_IN_SOURCE:")),
+        "{:?}",
+        first.universe_diff
+    );
+    let again = world
+        .init_at(&world.us_universe, world.start, at + 60 * NS)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    assert_eq!(again.boot_sha256, first.boot_sha256);
+    assert_eq!(again.shadow_config_sha256, first.shadow_config_sha256);
+    assert_eq!(again.files, first.files, "same inputs, same files");
+    assert_eq!(
+        again.universe_diff.previous_shadow_config_sha256.as_deref(),
+        Some(first.shadow_config_sha256.as_str())
+    );
+    assert!(again.universe_diff.added.is_empty() && again.universe_diff.removed.is_empty());
+    let shadow = read_json(&world.out().join(deploy::SHADOW_CONFIG_FILE));
+    for market in ["KR", "US"] {
+        assert!(
+            shadow["runner"]["universe_as_of"][market].is_string(),
+            "{market}: {}",
+            shadow["runner"]
+        );
+    }
+    let config = ShadowConfig::load(
+        &world.out().join(deploy::SHADOW_CONFIG_FILE),
+        &again.shadow_config_sha256,
+    )
+    .expect("the loader takes it");
+    assert_eq!(config.universe_as_of().len(), 2);
+    // Another member: MSFT in, AAPL out.
+    let msft = world.root.0.join("us-universe-msft.json");
+    std::fs::write(
+        &msft,
+        serde_json::to_vec(&json!({
+            "schema": "stockbot_universe.v1", "universe_id": "GOLDEN", "version": "1.0.1",
+            "market": "US", "id_scheme": "raw",
+            "members": [{"instrument_id": "MSFT", "symbol": "MSFT", "kis_excd": "NAS",
+                         "listing_exchange": "NASDAQ", "name": "Microsoft Corp."}]
+        }))
+        .expect("json"),
+    )
+    .expect("universe written");
+    let next = world
+        .init_at(&msft, world.start, at + 120 * NS)
+        .unwrap_or_else(|error| panic!("deploy init: {error}"));
+    let source = msft.display().to_string();
+    assert_eq!(
+        next.universe_diff.added,
+        [UniverseChange {
+            market: "US".to_owned(),
+            instrument_id: "MSFT".to_owned(),
+            cause: format!("NEW_IN_SOURCE:{source}"),
+        }]
+    );
+    assert_eq!(
+        next.universe_diff.removed,
+        [UniverseChange {
+            market: "US".to_owned(),
+            instrument_id: "AAPL".to_owned(),
+            cause: format!("NOT_IN_SOURCE:{source}"),
+        }]
+    );
+    let diff = read_json(&world.out().join(deploy::UNIVERSE_DIFF_FILE));
+    assert_eq!(diff["schema"], deploy::UNIVERSE_DIFF_SCHEMA);
+    assert_eq!(diff["shadow_config_sha256"], next.shadow_config_sha256);
+    assert_eq!(
+        diff["previous_shadow_config_sha256"],
+        first.shadow_config_sha256
+    );
+    assert_eq!(diff["added"][0]["instrument_id"], "MSFT");
+    assert_eq!(diff["removed"][0]["instrument_id"], "AAPL");
+}
