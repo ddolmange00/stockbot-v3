@@ -2507,22 +2507,22 @@ pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec
                     && crate::hot_demand::urgency_tier(demand.urgency)
                         == Some(crate::hot_demand::PRIORITY_OBSERVING))
             });
-        // KR: a lot held or an order working on it — its NXT minutes feed the extended-session
-        // stop (`crate::nxt`, de 2026-10-14).
-        let nxt_due = hot.market() == MarketId::Kr
-            && demands.iter().any(|demand| {
-                demand.instrument_id.as_str() == ticker
-                    && matches!(
-                        demand.reason,
-                        DemandReason::OpenPosition | DemandReason::PendingOrder
-                    )
-            });
+        // A lot held or an order working on it: the extended phases poll it first, and in KR its
+        // NXT minutes too — the extended-session stop's input (`crate::nxt`, de 2026-10-14; the
+        // same depth in both markets, lead 6e 2026-10-14).
+        let held_due = demands.iter().any(|demand| {
+            demand.instrument_id.as_str() == ticker
+                && matches!(
+                    demand.reason,
+                    DemandReason::OpenPosition | DemandReason::PendingOrder
+                )
+        });
         targets.push(TapeTarget {
             instrument_id: ticker.to_string(),
             us_venue,
             ws_held: granted.contains(ticker),
             book_due: !observing_only,
-            nxt_due,
+            held_due,
         });
     }
     targets

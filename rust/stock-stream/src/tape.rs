@@ -93,19 +93,25 @@
 //! `DEGRADED`.
 //!
 //! KR's NXT pre- and after-market prints are a third dataset (`crate::nxt`, `bars_nxt`): the
-//! lots and working orders (`TapeTarget::nxt_due`) under division `NX`, polled from 08:01 KST,
-//! after each cycle's KRX polls, under their own call cap — never merged with a KRX bar.
+//! lots and working orders (`TapeTarget::held_due`) under division `NX`, after each cycle's KRX
+//! polls, under their own call cap — never merged with a KRX bar. The session's tape polls them
+//! from its window's open (KR 08:50: the pre-market minutes before it arrive at the first cycle,
+//! paged back to 08:00); a minute outside the window is not this tape's.
 //!
 //! The extended phases ([`TapePhase`]) are the thin end of the day and the
 //! app key is shared with the runner and the data jobs: a cycle there spends
-//! at most [`EXT_CALLS_PER_MINUTE`] calls, takes no book, and starts where
-//! the last capped cycle stopped, so every target is polled over successive
-//! minutes. The view counts the extended calls, bars, capped cycles and the
-//! polls whose answer held no extended-session minute (an empty after-market
-//! answer is "no minutes", counted, never an error), and the tape logs them
-//! when it ends. A US first contact in the pre-market goes live after one
-//! page (120 minutes back): its first page already reaches before the open,
-//! so earlier pre-market minutes of that day are not paged for.
+//! at most [`EXT_CALLS_PER_MINUTE`] calls, takes no book, polls the lots and
+//! working orders (`TapeTarget::held_due`) first, every cycle — the
+//! extended-session stop reads their minutes — and then the other targets
+//! from where the last capped cycle stopped, so every target is polled over
+//! successive minutes. The view counts the extended calls, bars, capped
+//! cycles and the polls whose answer held no extended-session minute (an
+//! empty after-market answer is "no minutes", counted, never an error), and
+//! the tape logs them when it ends. A US first contact in the pre-market goes
+//! live after one page (120 minutes back): its first page already reaches
+//! before the open, so earlier pre-market minutes of that day are not paged
+//! for — except a lot's or a working order's, paged back to the pre-market's
+//! open (04:00 ET) whatever the phase.
 //!
 //! # Where it is written, and why there
 //!
@@ -977,9 +983,11 @@ pub struct TapeTarget {
     /// that book (lead 46, 2026-10-12: the boundary's burst delayed the
     /// minutes of every instrument behind it).
     pub book_due: bool,
-    /// KR: an open position or a working order claims it — its NXT pre- and after-market minutes
-    /// are polled (`crate::nxt`, the extended-session NXT stop's input). `false` for US.
-    pub nxt_due: bool,
+    /// An open position or a working order claims it (`OPEN_POSITION` · `PENDING_ORDER`): the
+    /// lots the extended-session stop guards. Both markets: an extended phase polls it first,
+    /// every cycle, and a US first contact pages its minutes back to the pre-market's open
+    /// (module doc, "Extended sessions"); KR: its NXT minutes are polled too (`crate::nxt`).
+    pub held_due: bool,
 }
 
 /// What one cycle wrote.
@@ -1188,7 +1196,7 @@ pub struct Tape {
     slots: BTreeMap<String, (&'static str, Option<String>)>,
     /// Which app key's tape this is ([`TapeView::key`]).
     key: usize,
-    /// KR: the NXT pre-/after-market minutes of the `nxt_due` targets (`crate::nxt`).
+    /// KR: the NXT pre-/after-market minutes of the `held_due` targets (`crate::nxt`).
     nxt: crate::nxt::NxtTape,
 }
 
@@ -1338,22 +1346,40 @@ impl Tape {
                 .iter()
                 .map(|target| (target.instrument_id.clone(), ("EXTENDED", None)))
                 .collect();
-            let first = self.ext_cursor % targets.len();
-            let mut next = first;
-            for step in 0..targets.len() {
-                let index = (first + step) % targets.len();
-                next = index;
-                if tokio::time::Instant::now() >= deadline
-                    || api.stats().calls.saturating_sub(calls_before) >= EXT_CALLS_PER_MINUTE
-                {
-                    self.view.ext_capped_cycles += 1;
+            // The lots and working orders first, every cycle (`TapeTarget::held_due`): the
+            // extended-session stop reads their minutes. Then the rest in turn, from where the
+            // last capped cycle stopped.
+            let spent = |calls: u64| calls.saturating_sub(calls_before) >= EXT_CALLS_PER_MINUTE;
+            let (held, rest): (Vec<&TapeTarget>, Vec<&TapeTarget>) =
+                targets.iter().partition(|target| target.held_due);
+            let mut capped = false;
+            for target in held {
+                if tokio::time::Instant::now() >= deadline || spent(api.stats().calls) {
+                    capped = true;
                     break;
                 }
-                let batch = self.poll(api, &targets[index], false, phase).await?;
+                let batch = self.poll(api, target, false, phase).await?;
                 send(sink, batch).await?;
-                next = (index + 1) % targets.len();
             }
-            self.ext_cursor = next;
+            if !capped && !rest.is_empty() {
+                let first = self.ext_cursor % rest.len();
+                let mut next = first;
+                for step in 0..rest.len() {
+                    let index = (first + step) % rest.len();
+                    next = index;
+                    if tokio::time::Instant::now() >= deadline || spent(api.stats().calls) {
+                        capped = true;
+                        break;
+                    }
+                    let batch = self.poll(api, rest[index], false, phase).await?;
+                    send(sink, batch).await?;
+                    next = (index + 1) % rest.len();
+                }
+                self.ext_cursor = next;
+            }
+            if capped {
+                self.view.ext_capped_cycles += 1;
+            }
         }
         // This cycle's KRX/US calls, before the NXT pass (which counts its own, `TapeView::nxt`).
         let krx_calls = api.stats().calls.saturating_sub(calls_before);
@@ -1470,10 +1496,18 @@ impl Tape {
             .or_default()
             .last_polled_ns = Some(api.now_ns()?);
         let lane = self.lanes.entry(instrument.clone()).or_default().clone();
-        // Where paging may stop: the open for a first contact, the newest row
+        // How far back a first contact pages: the open — for a US lot or working order
+        // (`TapeTarget::held_due`) the pre-market's open, its pre-market minutes being the
+        // extended-session stop's input (module doc, "Extended sessions").
+        let reach_ns = if market == MarketId::Us && target.held_due {
+            extended_hours(&self.session).0
+        } else {
+            open_ns
+        };
+        // Where paging may stop: that reach for a first contact, the newest row
         // held for a live lane (one page, unless it was away longer).
         let floor = match lane.state {
-            LaneState::Backfilling => open_ns,
+            LaneState::Backfilling => reach_ns,
             LaneState::Live => lane.rows.keys().next_back().copied().unwrap_or(open_ns),
         };
         let mut rows: Vec<MinuteRow> = Vec::new();
@@ -1565,9 +1599,9 @@ impl Tape {
                         reached_open = true;
                         break;
                     };
-                    // Another day, or at/before the open: done.
+                    // Another day, or at/before the reach: done.
                     let before_today = earliest[..8] < *date;
-                    let at_open = oldest_today.is_some_and(|oldest| oldest <= open_ns);
+                    let at_open = oldest_today.is_some_and(|oldest| oldest <= reach_ns);
                     if before_today || at_open {
                         reached_open = true;
                         break;

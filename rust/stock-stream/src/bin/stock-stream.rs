@@ -722,7 +722,7 @@ async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
             ws_held: ws.iter().any(|held| held.eq_ignore_ascii_case(id)),
             book_due: true,
             // The manual tape writes no NXT minutes (the collector's lots and orders claim them).
-            nxt_due: false,
+            held_due: false,
         })
         .collect();
     tracing::info!(
@@ -784,7 +784,7 @@ async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
                 collector::TapeWriters {
                     bars: writer.as_mut(),
                     ext_bars: ext_writer.as_mut(),
-                    // The manual tape writes no NXT minutes (`nxt_due` false above).
+                    // The manual tape writes no NXT minutes (`held_due` false above).
                     nxt_bars: None,
                     quotes: quote_writer.as_mut(),
                 },

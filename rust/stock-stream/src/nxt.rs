@@ -10,7 +10,7 @@
 //!   `KR_NXT_AFTER_OPEN`..`KR_NXT_AFTER_CLOSE`). A minute's place is its start's; minutes outside
 //!   the windows (NXT's main market 09:00–15:20) are read for the turnover chain only, never
 //!   written. US has no NXT: no window.
-//! * **Targets**: the tape's targets with [`crate::tape::TapeTarget::nxt_due`] — an open position
+//! * **Targets**: the tape's targets with [`crate::tape::TapeTarget::held_due`] — an open position
 //!   or a working order claims them (`OPEN_POSITION` · `PENDING_ORDER`): the lots the stop guards.
 //! * **Source**: the KR minute chart `FHKST03010200` under division `NX` (NXT only — measured
 //!   2026-09-28: `UN` = `J` + `NX` minute by minute), one page (30 minutes, newest first)
@@ -97,7 +97,7 @@ pub fn polls_at(session: &SessionSpec, now_ns: i64) -> bool {
 /// The NXT minutes' health, as the collector publishes it (beside [`crate::tape::TapeView`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct NxtView {
-    /// Targets an open position or a working order claims (`nxt_due`).
+    /// Targets an open position or a working order claims (`held_due`).
     pub targets: usize,
     /// NXT minute bars handed to the writer, this session.
     pub bars: u64,
@@ -260,7 +260,7 @@ impl NxtTape {
         &self.view
     }
 
-    /// One cycle over the `nxt_due` targets (module doc): their new and revised NXT minutes as
+    /// One cycle over the `held_due` targets (module doc): their new and revised NXT minutes as
     /// commit units of [`NXT_DATASET`], at most [`NXT_CALLS_PER_MINUTE`] calls, the targets in
     /// turn. A failed call is the instrument's, recorded and retried next cycle.
     ///
@@ -275,7 +275,7 @@ impl NxtTape {
         targets: &[TapeTarget],
         deadline: tokio::time::Instant,
     ) -> Result<Vec<CommitUnit>, StreamError> {
-        let due: Vec<&TapeTarget> = targets.iter().filter(|target| target.nxt_due).collect();
+        let due: Vec<&TapeTarget> = targets.iter().filter(|target| target.held_due).collect();
         self.view.targets = due.len();
         let mut bars = Vec::new();
         if due.is_empty() {
