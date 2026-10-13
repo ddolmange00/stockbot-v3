@@ -485,6 +485,8 @@ ECOS_SERIES = {
     "010200000": [("20260921", "4.056"), ("20260922", "4.04"), ("20260923", "4.006")],
     "010300000": [("20260921", "4.724"), ("20260922", "4.713"), ("20260923", "4.689")],
     "010320000": [("20260921", "10.523"), ("20260922", "10.514"), ("20260923", "10.489")],
+    # 국고채(10년): 2026-10-14 탐침(scripts/probe_ecos_ktb10y.py) 실호출 값.
+    "010210000": [("20260922", "4.461"), ("20260923", "4.392")],
 }  # 2026-09-25 ECOS 실호출 값
 
 
@@ -536,13 +538,14 @@ def test_ecos_rates_by_item_code_before_the_request_date() -> None:
     assert {end for _item, _start, end in ecos.asked} == {"20260922"} and ecos.keys == {"ecos-key"}
     assert all("ecos-key" not in payload.endpoint for payload in raw.payloads)
     by = {(r["feature_id"], r["ts_ns"]): r["value"] for r in report.rows}
-    assert len(by) == 6
+    assert len(by) == 7
     assert by[("kr_rate_corp_bbb_3y", session_open_ns("KR", "2026-09-22"))] == 10.514
+    assert by[("kr_rate_ktb_10y", session_open_ns("KR", "2026-09-22"))] == 4.461
     assert by[("kr_rate_corp_aa_3y", session_open_ns("KR", "2026-09-22"))] == 4.713
     # 자료 없음(INFO-200)은 사유만 · 0 이하 금리는 값이 아니다.
     empty = ecos_provider(Ecos({}))
     none = empty.normalize_report(empty.fetch(RawRequest("KR", "2026-09-23")))
-    assert none.rows == [] and len(none.skipped) == 3
+    assert none.rows == [] and len(none.skipped) == 4
     zero = ecos_provider(Ecos({"010300000": [("20260922", "0")]}))
     rep = zero.normalize_report(zero.fetch(RawRequest("KR", "2026-09-23")))
     assert rep.rows == [] and any("0 이하" in line for line in rep.skipped)
@@ -1558,7 +1561,7 @@ def test_job_ecos_commits_rates_and_guards_the_key(tmp_path, capsys) -> None:
     outcome = stockcore.lake_read_features(
         str(tmp_path / "lake" / "features"), "market=KR/scope=MARKET/period=2026-09"
     )
-    assert len(outcome["rows"]) == 6  # 세 항목 × 09-21·09-22(요청일 09-23 전)
+    assert len(outcome["rows"]) == 7  # 세 항목 × 09-21·09-22 + 국고채 10년 09-22(요청일 09-23 전)
     assert "ecos-secret" not in json.dumps(job_manifests(tmp_path)) + json.dumps(
         outcome["source_revisions"]
     )
