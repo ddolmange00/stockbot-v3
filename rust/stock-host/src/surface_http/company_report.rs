@@ -228,7 +228,8 @@ fn report_value(
                     let pick = |k: &str| e.get(k).cloned().unwrap_or(Value::Null);
                     Some((
                         id,
-                        json!({"label": pick("label"), "display": pick("display"),
+                        json!({"label": pick("label"), "value": pick("value"),
+                        "decimals": pick("decimals"), "display": pick("display"),
                         "unit": pick("unit"), "grade": pick("grade"), "source": pick("source"),
                         "source_url": pick("source_url"), "available_at": pick("available_at"),
                         "input": pick("input")}),

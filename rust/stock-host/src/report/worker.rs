@@ -315,7 +315,10 @@ async fn process(
     let result = write_report(config, conn, &engine, &bundle, request, &advance).await;
     match &result {
         Err(e) if e.code == "REPORT_ENGINE_AUTH_FAILED" => {
-            *engine_status = ("AUTH_FAILED".to_owned(), Some(e.detail.clone()));
+            *engine_status = (
+                "AUTH_FAILED".to_owned(),
+                Some(format!("{}: {}", e.code, e.detail)),
+            );
         }
         Ok(_) => *engine_status = ("CONFIGURED".to_owned(), None),
         Err(_) => {}

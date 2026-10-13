@@ -209,7 +209,7 @@
                  "fallback_calls", "cost_notes": [] },
       "sections": [ /* 문서 sections 그대로 */ ],
       "tables": { "<table id>": { /* 묶음 표 그대로 */ } },
-      "evidence": { "<id>": { "label", "display", "unit", "grade", "source", "source_url", "available_at", "input" } }
+      "evidence": { "<id>": { "label", "value", "decimals", "display", "unit", "grade", "source", "source_url", "available_at", "input" } }
     },
     "revisions": [ { "report_id", "as_of", "model", "check_status", "created_at" } ]
   },
