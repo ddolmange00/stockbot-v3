@@ -10,3 +10,4 @@
 pub mod checker;
 pub mod contract;
 pub mod numbers;
+pub mod store;
