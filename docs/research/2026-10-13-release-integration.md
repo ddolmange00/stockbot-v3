@@ -578,3 +578,4 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
 - **18:30–19:30**: rel을 다시 열어 병합하고 Windows 재확인 1회(recheck3)를 돈다. 대상은 stock-strategy 시험·골든(지문), stock-host 전체, clippy 기본·feature, vitest다(디버그·증분 끔, JOBS=1). 지문이나 골든이 바뀌면 시험 이름 한정으로 재생성하고 diff를 요약해 리드에게 보낸다.
 - **19:30–19:50**: 새 머리로 리허설 init·firstboot·packages를 다시 돈다(release는 바뀐 crate만 다시 빌드). §9의 정민님 한 줄을 새 해시로 고친다.
 - crypto 슬롯은 16:30–18:30이다. 15:30 리허설은 ada257c59로 그대로 간다(M5·이관·첫 부팅 검증).
+- 18:30 묶음 접수: 02 feceaf29a(wk/02-preinstall, US 유니버스 게이트를 KR처럼 n ≥ 5 평균, n < 5면 NOT_READY TURNOVER_HISTORY_SHORT:n; universe_admitted에 TURNOVER_MEAN_N:n). c2 4ff2f4a6d와 merge-tree 깨끗하다. 다음 릴리스 메모: SB-62b b693351d8을 합칠 때 tests/us_universe.rs HALTED 블록이 충돌하면 feceaf29a 쪽을 남긴다.
