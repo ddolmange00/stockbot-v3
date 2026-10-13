@@ -1,5 +1,6 @@
 //! P0: regenerated scores retain the original receipt before publishing the new one.
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use stock_analysis::deep::{bucket_of, deep_partition};
 use stock_analysis::docstore;
@@ -7,15 +8,19 @@ use stock_analysis::scores::{self, SCORE_HISTORY_SPEC, SCORES_SPEC, ScoreRow};
 use stock_lake::layout;
 
 struct Temp(PathBuf);
+/// Parallel tests in one process can read the same clock value (macOS: whole microseconds):
+/// the sequence keeps their lakes apart (Mac n21 — one test's drop removed the other's lake).
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 impl Temp {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
-            "stock-analysis-score-history-{}-{}",
+            "stock-analysis-score-history-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)

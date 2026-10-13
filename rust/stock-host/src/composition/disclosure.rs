@@ -40,7 +40,9 @@
 //! KR reads the DART list and poll. The US reads the SEC 8-Ks the same way (owner D5,
 //! 2026-10-14: "미장도 똑같은 깊이로"): the kernel's [`disclosure::classify`] reads an 8-K's
 //! items as the KR category of the same event (`stock_strategy::disclosure::SEC_8K_ITEMS` —
-//! 4.02 / 1.03 / 3.01 block and exit, 3.02 / 3.03 freeze, 1.01 the catalyst's positive), the
+//! 4.02 / 1.03 block and exit, 3.01 blocks new risk only — delisting notice or voluntary
+//! transfer, unjudged without the filing's text — 3.02 / 3.03 freeze, 1.01 the catalyst's
+//! positive), the
 //! runner hands the instrument's 8-K events (lake `events`, SB-54) as the polled filings — each
 //! usable from its receipt, the same session — and the A11 window's "clear" needs the SEC fetch
 //! receipts to cover it ([`us_feed`]): the union of what the knowable receipts read, as the
