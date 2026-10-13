@@ -8,7 +8,8 @@
   restart = a serving runner stopped (audited) and started again - for a change only a start reads, e.g. execd
             reading an env file again (the paper runbook S5).
 
-  Order: precheck (nothing touched) -> [restart: watchdog off -> audited stop, waited for] -> the deploy script's
+  Order: precheck (nothing touched) -> [restart: watchdog off -> audited stop, waited for -> the staged deployment
+  promoted (deploy init --stage, all or nothing; ops-common Invoke-StagePromotion)] -> the deploy script's
   steps b,c,g,h (watchdog and desk_sections off, no process - the standalone collector and Toss reader stopped and
   started again at the end, the desk serve stopped -, warm, the runner started until SERVING) -> j (desk) -> k
   (watchdog on) -> m,n,l (runner inputs on, logon runner line, summary - each a no-op when already so) -> settle
@@ -70,7 +71,7 @@ if (-not $OpsDir) { $OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
 if (-not $DeployScript) { $DeployScript = Join-Path $OpsDir 'deploy\deploy-20261006.ps1' }
 $action = "shadow-$Mode"
 $Steps = @('precheck')
-if ($Mode -eq 'restart') { $Steps += @('watchdog-off', 'runner-stop') }
+if ($Mode -eq 'restart') { $Steps += @('watchdog-off', 'runner-stop', 'promote') }
 $Steps += @('runner-start', 'desk-start', 'watchdog-on', 'inputs-and-logon', 'settle')
 $run = New-OpsRun $action "\STOCK\STOCK Ops shadow $Mode" $Steps $StateRoot $LogRoot 'stack'
 $busy = Enter-OpsLock $run
@@ -146,6 +147,14 @@ try {
         if (($after + $deskMB) -lt $needed) { $line = "ALARM $line - short; the boot goes on (the same binaries ran in this memory a moment ago)" }
         Write-OpsLog $run $line
         Set-OpsStep $run $current 'done' $line
+
+        # The staged deployment (deploy init --stage, the morning universe refresh) promoted all or nothing while the
+        # stack is down (Invoke-StagePromotion). Not promoted or failed = the boot runs on the set in place, and the
+        # runner keeps saying UNIVERSE_REFRESH_PENDING; the boot goes on either way.
+        $current = 'promote'
+        Set-OpsStep $run $current 'running'
+        $promotion = Invoke-StagePromotion $run (Split-Path -Parent $HostDeployment) -WhatIfOnly:([bool]$WhatIfPreference)
+        Set-OpsStep $run $current 'done' ("{0}: {1}" -f $promotion.State, $promotion.Detail)
     }
     $offset = if (Test-Path -LiteralPath $StackLog) { (Get-Item -LiteralPath $StackLog).Length } else { 0 }
 

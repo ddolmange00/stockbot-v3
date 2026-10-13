@@ -227,6 +227,94 @@ function Get-ShadowInputTaskNames {
     return $out
 }
 
+# ---- the staged deployment's promotion (lead 46 2026-10-13: the morning universe refresh)
+#
+# `deploy init --stage` (02) writes the documents init would write into output_dir - byte for byte, the live paths
+# embedded - into <output_dir>\staged\ with stage_manifest.json (deploy_stage.v1): `files` (name, sha256 of the staged
+# bytes), `base` (name, the live file's sha256 when staged, null = absent) and `removes` (live files the new set no
+# longer has). Promoted after the restart's stop and before its boot, all or nothing:
+#   no manifest -> nothing to promote; a staged file off its sha or a live file off its base (an install or an edit
+#   since) -> not promoted, the stage left as it is; else every live file is backed up to promote-backup\<run_id>\,
+#   each staged file copied beside its target and moved over it (MoveFileEx REPLACE_EXISTING), the removed ones moved
+#   into the backup, and every live file checked against `files` - any failure restores the whole backup and the
+#   runner boots on the old set (it keeps saying UNIVERSE_REFRESH_PENDING). A promoted stage is renamed
+#   promoted-<run_id>, so it cannot be promoted twice.
+# Returns @{ State = 'NONE' | 'PROMOTED' | 'SKIPPED' | 'FAILED'; Detail = '...' }; never throws.
+# .NET directly, not Get-FileHash: that cmdlet's module does not load in a Windows PowerShell 5.1 started from a
+# PowerShell 7 environment (its PSModulePath), and the hash must not depend on who started the task.
+function Get-FileSha([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try { return (($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) -join '') } finally { $stream.Dispose(); $sha.Dispose() }
+}
+function Invoke-StagePromotion($Run, [string]$OutputDir, [switch]$WhatIfOnly) {
+    $staged = Join-Path $OutputDir 'staged'
+    $manifestPath = Join-Path $staged 'stage_manifest.json'
+    if (-not (Test-Path -LiteralPath $manifestPath)) { return @{ State = 'NONE'; Detail = "no staged deployment ($manifestPath)" } }
+    try {
+        $m = [System.IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+    } catch {
+        return @{ State = 'SKIPPED'; Detail = "stage_manifest.json unreadable: $($_.Exception.Message)" }
+    }
+    if ($m.schema -ne 'deploy_stage.v1') { return @{ State = 'SKIPPED'; Detail = "stage_manifest.json schema '$($m.schema)' is not deploy_stage.v1" } }
+    $files = @($m.files)
+    if ($files.Count -eq 0) { return @{ State = 'SKIPPED'; Detail = 'stage_manifest.json names no file' } }
+    $names = @($files | ForEach-Object { [string]$_.name })
+    foreach ($n in @($names + @($m.removes | Where-Object { $_ }))) {
+        if ($n -notmatch '^[A-Za-z0-9_.-]+$' -or $n -eq 'stage_manifest.json') { return @{ State = 'SKIPPED'; Detail = "stage_manifest.json names '$n', not a plain document name" } }
+    }
+    foreach ($f in $files) {
+        $sha = Get-FileSha (Join-Path $staged $f.name)
+        if ($sha -ne ([string]$f.sha256).ToLowerInvariant()) { return @{ State = 'SKIPPED'; Detail = "staged $($f.name) is $sha, the manifest says $($f.sha256)" } }
+    }
+    foreach ($b in @($m.base)) {
+        $live = Get-FileSha (Join-Path $OutputDir $b.name)
+        $want = if ($null -eq $b.sha256) { $null } else { ([string]$b.sha256).ToLowerInvariant() }
+        if ($live -ne $want) { return @{ State = 'SKIPPED'; Detail = "live $($b.name) is $live, staged against $want (changed since the stage)" } }
+    }
+    $removes = @($m.removes | Where-Object { $_ })
+    if ($WhatIfOnly) { return @{ State = 'SKIPPED'; Detail = ("WhatIf: would promote {0}{1}" -f ($names -join ', '), $(if ($removes.Count) { '; remove ' + ($removes -join ', ') } else { '' })) } }
+    $backup = Join-Path $OutputDir ('promote-backup\' + $Run.Doc.run_id)
+    $touched = @()
+    try {
+        New-Item -ItemType Directory -Force $backup | Out-Null
+        foreach ($n in @($names + $removes | Sort-Object -Unique)) {
+            $live = Join-Path $OutputDir $n
+            if (Test-Path -LiteralPath $live) { Copy-Item -LiteralPath $live -Destination (Join-Path $backup $n) -Force }
+        }
+        foreach ($n in $names) {
+            $tmp = Join-Path $OutputDir ($n + '.promote-tmp')
+            Copy-Item -LiteralPath (Join-Path $staged $n) -Destination $tmp -Force
+            $touched += $n
+            Move-Item -LiteralPath $tmp -Destination (Join-Path $OutputDir $n) -Force
+        }
+        foreach ($n in $removes) {
+            $live = Join-Path $OutputDir $n
+            if (Test-Path -LiteralPath $live) { $touched += $n; Remove-Item -LiteralPath $live -Force }
+        }
+        foreach ($f in $files) {
+            $sha = Get-FileSha (Join-Path $OutputDir $f.name)
+            if ($sha -ne ([string]$f.sha256).ToLowerInvariant()) { throw "after the move $($f.name) is $sha, not $($f.sha256)" }
+        }
+        Rename-Item -LiteralPath $staged -NewName ('promoted-' + $Run.Doc.run_id)
+        return @{ State = 'PROMOTED'; Detail = ("promoted {0}{1}; backup {2}" -f ($names -join ', '), $(if ($removes.Count) { '; removed ' + ($removes -join ', ') } else { '' }), $backup) }
+    } catch {
+        $why = $_.Exception.Message
+        $restored = @()
+        foreach ($n in $touched) {
+            $saved = Join-Path $backup $n
+            $live = Join-Path $OutputDir $n
+            try {
+                if (Test-Path -LiteralPath $saved) { Copy-Item -LiteralPath $saved -Destination $live -Force } elseif (Test-Path -LiteralPath $live) { Remove-Item -LiteralPath $live -Force }
+                $restored += $n
+            } catch { $why += "; restore of $n failed: $($_.Exception.Message)" }
+            Remove-Item -LiteralPath ($live + '.promote-tmp') -Force -ErrorAction SilentlyContinue
+        }
+        return @{ State = 'FAILED'; Detail = ("PROMOTE_FAILED {0}; restored {1} from {2}" -f $why, ($restored -join ', '), $backup) }
+    }
+}
+
 # ---- the desk (stock-surface serve on 127.0.0.1:9120; its own copy C:\stock\bin\desk\stock-surface.exe)
 
 # The serve process by its command line, and the process listening on 9120 - the command line of an elevated
