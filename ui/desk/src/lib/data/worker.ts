@@ -15,6 +15,7 @@
  */
 import { parseAtlasIntraday } from './atlasIntraday';
 import { parseLiveError, parseLiveMessage } from './live';
+import { sameItems, unionOf, type ExposeSource, type ExposedItem } from './expose';
 import { parseDiscover, parseScreener, parseWatchlist } from './discover';
 import {
   fieldPath,
@@ -522,6 +523,36 @@ function refetchAll(): void {
 /** 실시간 보기로 보고 있는 종목(없으면 null) — 연결(hello)마다 다시 보낸다. */
 let watching: { market: 'KR' | 'US'; symbol: string; days: number } | null = null;
 
+/** ⑩ 출처별 부품 목록(등록 순서)과 마지막으로 보낸 합집합 — 새 연결이면 다시 보낸다(서버는 연결마다 센다). */
+const exposures: Record<ExposeSource, Map<string, ExposedItem[]>> = { LIST: new Map(), SEARCH: new Map() };
+const exposedSent: Record<ExposeSource, ExposedItem[] | null> = { LIST: null, SEARCH: null };
+/** 보내기 사이 최소 간격(ms) — 서버는 연결마다 노출 알림을 1분에 30번까지 받는다(두 출처를 한 번에 보내면 2번). */
+const EXPOSE_MIN_GAP_MS = 4_000;
+const EXPOSE_SETTLE_MS = 1_500;
+let exposeTimer: ReturnType<typeof setTimeout> | null = null;
+let exposedAt = 0;
+
+function sendExpose(): void {
+  if (!socket || socket.readyState !== WebSocket.OPEN) return;
+  for (const source of ['LIST', 'SEARCH'] as const) {
+    const items = unionOf(exposures[source], source);
+    if (sameItems(exposedSent[source], items) || (exposedSent[source] === null && items.length === 0)) continue;
+    socket.send(JSON.stringify({ type: 'expose', source, items }));
+    exposedSent[source] = items;
+  }
+  exposedAt = Date.now();
+}
+
+/** 목록이 바뀌면 잠시 모았다가 보낸다(검색은 글자마다 바뀐다). */
+function scheduleExpose(): void {
+  if (exposeTimer !== null) return;
+  const wait = Math.max(EXPOSE_SETTLE_MS, EXPOSE_MIN_GAP_MS - (Date.now() - exposedAt));
+  exposeTimer = setTimeout(() => {
+    exposeTimer = null;
+    sendExpose();
+  }, wait);
+}
+
 function sendWatch(): void {
   if (!socket || socket.readyState !== WebSocket.OPEN) return;
   socket.send(JSON.stringify(watching ? { type: 'watch', ...watching } : { type: 'unwatch' }));
@@ -572,8 +603,11 @@ function onSocketMessage(data: unknown): void {
   const plan = planWsMessage(ws.seq, msg, (topic) => runtime[topic].env?.snapshot_id ?? null);
   if (msg.type === 'hello') {
     wsAttempt = 0;
-    // 새 연결 — 보고 있던 종목을 다시 알린다(서버는 연결마다 따로 센다).
+    // 새 연결 — 보고 있던 종목과 노출 목록을 다시 알린다(서버는 연결마다 따로 센다).
     if (watching) sendWatch();
+    exposedSent.LIST = null;
+    exposedSent.SEARCH = null;
+    sendExpose();
     postWs({
       seq: plan.seq,
       helloMs: Math.round(performance.now() - wsStartedAt),
@@ -1061,6 +1095,11 @@ scope.addEventListener('message', (event) => {
         watching = null;
         sendWatch();
       }
+      break;
+    case 'expose':
+      if (m.items.length) exposures[m.source].set(m.owner, m.items);
+      else exposures[m.source].delete(m.owner);
+      scheduleExpose();
       break;
     case 'search':
       void search(m.id, m.q, m.limit);

@@ -7,7 +7,7 @@
    */
   import { onMount } from 'svelte';
   import type { SymbolRef } from '../data/contracts';
-  import { desk, searchSymbols, warmDictionary } from '../data/client.svelte';
+  import { desk, exposeLive, searchSymbols, warmDictionary } from '../data/client.svelte';
   import { currentError, describeError, type SearchOutcome } from '../data/protocol';
   import { kstStamp } from '../format';
   import { PAGES, analysisPath, tabPath } from '../nav';
@@ -131,6 +131,13 @@
       }
     }
     return out;
+  });
+
+  // ⑩ 보이는 종목을 수집기가 오늘 1분봉으로 받게 알린다(정민님 결정 2026-10-13 — 수요 알림만, 판정·주문과 무관). 검색 상위 결과.
+  $effect(() => {
+    if (!q.trim() || outcome?.kind !== 'ready' || searchedFor !== q.trim()) return;
+    const items = outcome.env.data.results.flatMap((r) => (r.analysis_market === 'KR' || r.analysis_market === 'US' ? [{ market: r.analysis_market, symbol: r.code }] : []));
+    return exposeLive('SEARCH', items);
   });
 
   const symbolOptions = $derived.by((): Option[] => {

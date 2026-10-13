@@ -24,6 +24,7 @@ import type {
   SymbolSearchEnvelope,
 } from './contracts';
 import { SCHEMA } from './contracts';
+import type { ExposeSource, ExposedItem } from './expose';
 import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
 import type {
   FieldMembersEnvelope,
@@ -348,7 +349,9 @@ export type ToWorker =
   | { t: 'rotation'; id: number; req: RotationRequest }
   /** 실시간 보기 — 이 종목을 보는 동안(`/ws/v1` watch, 재연결 때 다시 보낸다). */
   | { t: 'watch'; market: 'KR' | 'US'; symbol: string; days: number }
-  | { t: 'unwatch' };
+  | { t: 'unwatch' }
+  /** ⑩ 데스크 노출 수요 — 부품(owner)의 목록·검색 결과(`/ws/v1` expose, 출처별 합집합; 재연결 때 다시 보낸다). 빈 목록 = 그 부품 끝. */
+  | { t: 'expose'; source: ExposeSource; owner: string; items: ExposedItem[] };
 
 export type FromWorker =
   | { t: 'health'; state: TopicWire<HealthEnvelope> }

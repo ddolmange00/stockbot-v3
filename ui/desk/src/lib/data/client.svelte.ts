@@ -4,6 +4,7 @@
  */
 import { untrack } from 'svelte';
 import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
+import type { ExposeSource, ExposedItem } from './expose';
 import type { RotationRequest } from './atlasRotation';
 import type { AtlasIntradayEnvelope } from './atlasIntraday';
 import type { FieldRequest, KnowledgeEnvelope, MarketMapEnvelope, RelationsRequest, ReportLibraryEnvelope, SectorGraphEnvelope, SectorTreeEnvelope } from './atlas';
@@ -464,6 +465,18 @@ export function watchLive(market: 'KR' | 'US', symbol: string, days = 2): () => 
     watchStack.splice(at, 1);
     applyWatch();
   };
+}
+
+let nextExposeOwner = 1;
+
+/**
+ * ⑩ 데스크 노출 수요(정민님 결정 2026-10-13) — 이 목록(LIST)·검색 결과(SEARCH)의 종목을 수집기가 오늘 1분봉으로 받게 알린다(`/ws/v1`
+ * expose). 돌려받은 함수가 이 부품의 목록을 거둔다 — `$effect` 정리 함수로 쓴다. 판정·주문과 무관(수요 알림만).
+ */
+export function exposeLive(source: ExposeSource, items: readonly ExposedItem[]): () => void {
+  const owner = `e${nextExposeOwner++}`;
+  send({ t: 'expose', source, owner, items: [...items] });
+  return () => send({ t: 'expose', source, owner, items: [] });
 }
 
 /** 수동 [다시 시도] — 백오프를 초기화하고 즉시 재요청. */
