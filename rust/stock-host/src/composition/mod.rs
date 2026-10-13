@@ -40,6 +40,7 @@ pub mod runner;
 pub mod runner_facts;
 pub mod runner_inputs;
 pub mod scan;
+pub mod sector_index;
 pub mod score_geometry;
 pub mod score_inputs;
 pub mod setup_priority;

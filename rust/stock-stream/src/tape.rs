@@ -1785,6 +1785,10 @@ pub enum TapeEvent {
     Ranks(Vec<crate::ranks::RankCommitUnit>),
     /// The ranking poll's health after a sweep.
     RanksView(crate::ranks::RankView),
+    /// Industry index rows to commit (`crate::sector_index`, the KR poll beside the ranking one).
+    SectorIndexes(Vec<crate::sector_index::SectorIndexCommitUnit>),
+    /// The industry index poll's health after a sweep.
+    SectorIndexesView(crate::sector_index::SectorIndexView),
     /// The pending-entry book poll's health after a sweep
     /// (`crate::pending_book`; its books arrive as [`TapeEvent::Rows`]).
     PendingView(crate::pending_book::PendingBookView),

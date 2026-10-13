@@ -1239,6 +1239,14 @@ pub trait QuoteSource {
         let _ = at_ns;
         super::ranks::RankBook::no_source(market)
     }
+
+    /// The KR industry indexes as of `at_ns` (`sector_index.rs`, "The answer"), the intraday
+    /// sector record rows' source (SB-64). Never an error: what cannot be read says why. A
+    /// source that keeps none answers `NoSource`.
+    fn sector_indexes(&mut self, at_ns: i64) -> super::sector_index::SectorIndexBook {
+        let _ = at_ns;
+        super::sector_index::SectorIndexBook::no_source()
+    }
 }
 
 /// No book: no Shadow entry is ever planned.
@@ -2511,6 +2519,9 @@ pub struct Runner {
     rank_book: super::ranks::RankBook,
     /// The US has no lists: its book is always `NotApplicable`.
     us_rank_book: super::ranks::RankBook,
+    /// The KR industry indexes the last tick read (`sector_index.rs`, SB-64): the intraday
+    /// sector record rows' source.
+    sector_index_book: super::sector_index::SectorIndexBook,
     /// The intraday lanes' lake seeds (`lake_intraday.rs`): one per daily
     /// feed — its market and instruments, the lake root's minute history.
     /// Empty without a lake root.
@@ -3841,6 +3852,7 @@ impl Runner {
             discovery_faults_seen: (None, BTreeSet::new()),
             rank_book: super::ranks::RankBook::no_source(MarketId::Kr),
             us_rank_book: super::ranks::RankBook::no_source(MarketId::Us),
+            sector_index_book: super::sector_index::SectorIndexBook::no_source(),
             intraday_seeds,
             intraday_seeded: BTreeMap::new(),
             intraday_drain_due: false,
@@ -7243,6 +7255,20 @@ impl Runner {
         // The 3-month relative strength over the market and the sector (lead 46: the
         // producers the weight priors' strongest axis lacked).
         readings.extend(self.rs_readings(market, instrument, now_ns));
+        // SB-64: the instrument's KR industry index today, weight-0 record rows
+        // (`sector_index.rs`) — from the book the tick read, through its sector code.
+        readings.extend(super::sector_index::intraday_readings(
+            market,
+            super::derive_grade::sector_code_of(
+                self.grades.references(),
+                market,
+                instrument,
+                now_ns,
+            )
+            .as_deref(),
+            &self.sector_index_book,
+            now_ns,
+        ));
         // Where the table names the instrument's sector index (approved), the two sector rows
         // read it instead of the members (`derive_sector.rs`, lead 46 decision A).
         if let Some(context) = sector_context.filter(|context| context.index.is_some()) {
@@ -8420,6 +8446,8 @@ impl Runner {
                 MarketId::Us => self.us_rank_book = book,
             }
         }
+        // The KR industry indexes (SB-64), read at the same instant as the lists.
+        self.sector_index_book = self.quotes.sector_indexes(at.decision_at_ns());
         match injected_ranks {
             Ok(mut fresh) => {
                 let faults = std::mem::take(&mut fresh.discovery_faults);

@@ -16,6 +16,8 @@
 //!                                    ready candidates, every 10 s, on the tape's client
 //!                                 (--ranks) ranks::run (KR) ── the KRX ranking lists named, each
 //!                                    board, every 60 s, on the tape's client (`rank_snap`)
+//!                                 sector_index::run (KR, beside the KR ranking poll) ── the 46
+//!                                    KIS industry indexes and 0001/1001, every 60 s (`sector_index_snap`, SB-64)
 //!                                 pending_book::run ── a REST book every 10 s of each PENDING_ENTRY
 //!                                    candidate the socket did not take, on the tape's client
 //!                       at the window's end: close the open second, commit, close the socket
@@ -150,6 +152,9 @@ use crate::quotes::{QuoteCommitUnit, QuoteWriter};
 use crate::ranks::{RankCommitUnit, RankList, RankPoll, RankView, RankWriter};
 use crate::rest::{KisRest, RestConfig, SharedRest};
 use crate::schedule::{self, ClampReason, Plan, Window};
+use crate::sector_index::{
+    SectorIndexCommitUnit, SectorIndexPoll, SectorIndexView, SectorIndexWriter,
+};
 use crate::session::{
     ApprovalSource, KisApproval, KisWsSession, SessionConfig, SessionEvent, SessionMetrics,
     SubscribeAction, Subscription,
@@ -652,6 +657,12 @@ pub struct CollectorSnapshot {
     pub ranks: Option<RankView>,
     /// Ranking rows committed, this process.
     pub rank_rows_committed: u64,
+    /// The KR session's industry index poll (`crate::sector_index`, SB-64): it
+    /// runs beside the ranking poll; `None` outside a KR window, without the
+    /// ranking poll, or before its first sweep.
+    pub sector_indexes: Option<SectorIndexView>,
+    /// Industry index rows committed, this process.
+    pub sector_index_rows_committed: u64,
     /// The pending-entry book poll (`crate::pending_book`): the runner's
     /// `PENDING_ENTRY` candidates the socket did not take; `None` outside a
     /// window or without `--rest-tape`, or before its first sweep.
@@ -792,6 +803,8 @@ struct Collector {
     placements: Vec<crate::placement::Placement>,
     rank_view: Option<RankView>,
     rank_rows_committed: u64,
+    sector_index_view: Option<SectorIndexView>,
+    sector_index_rows_committed: u64,
     /// The pending-entry book poll's targets, from the last allocation.
     pending_targets: Vec<TapeTarget>,
     pending_view: Option<PendingBookView>,
@@ -947,6 +960,8 @@ impl Collector {
             vi_rows_committed: self.vi_rows_committed,
             ranks: self.rank_view.clone(),
             rank_rows_committed: self.rank_rows_committed,
+            sector_indexes: self.sector_index_view.clone(),
+            sector_index_rows_committed: self.sector_index_rows_committed,
             pending_books: self.pending_view.clone(),
             live: self.live.as_ref().map(|link| {
                 let mut view = link.view.borrow().clone();
@@ -1461,6 +1476,8 @@ impl Collector {
             .copied()
             .filter(|list| list.market() == spec.market())
             .collect();
+        // The KR industry indexes (SB-64) ride beside a KR ranking poll, on its key.
+        let sector_indexes = spec.market() == MarketId::Kr && !lists.is_empty();
         let rank_poll = (!lists.is_empty()).then(|| {
             // The ranking polls ride the second key beside the book and VI polls (SB-42); with one key
             // `side_api` is the tape's client.
@@ -1472,11 +1489,28 @@ impl Collector {
                 shutdown_rx.clone(),
             )
         });
+        let sector_poll = sector_indexes.then(|| {
+            crate::sector_index::run(
+                side_api.clone(),
+                SectorIndexPoll::new(spec.clone()),
+                events_tx.clone(),
+                shutdown_rx.clone(),
+            )
+        });
         let rank_task = async move {
-            match rank_poll {
-                Some(poll) => poll.await,
-                None => Ok(()),
-            }
+            let ranks = async move {
+                match rank_poll {
+                    Some(poll) => poll.await,
+                    None => Ok(()),
+                }
+            };
+            let sectors = async move {
+                match sector_poll {
+                    Some(poll) => poll.await,
+                    None => Ok(()),
+                }
+            };
+            tokio::try_join!(ranks, sectors).map(|_| ())
         };
         let vi_task = (spec.market() == MarketId::Kr).then(|| {
             crate::vi::run(
@@ -1534,6 +1568,25 @@ impl Collector {
         &self,
         writer: Option<&mut RankWriter>,
         units: &[RankCommitUnit],
+    ) -> Result<u64, StreamError> {
+        let mut rows = 0_u64;
+        if let Some(writer) = writer
+            && !self.options.dry_run
+        {
+            for unit in units {
+                tokio::task::block_in_place(|| writer.commit(unit))?;
+                rows += unit.rows.len() as u64;
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Commits one industry index sweep's units through `writer` (SB-64); returns
+    /// the rows committed. A dry run (or no lake) writes and counts nothing.
+    fn commit_sector_indexes(
+        &self,
+        writer: Option<&mut SectorIndexWriter>,
+        units: &[SectorIndexCommitUnit],
     ) -> Result<u64, StreamError> {
         let mut rows = 0_u64;
         if let Some(writer) = writer
@@ -1830,6 +1883,25 @@ impl Collector {
             }
             _ => None,
         };
+        // The KR industry index poll's writer (SB-64): under the KR ranking
+        // poll's own conditions.
+        let mut sector_index_writer = match (&self.options.lake_root, self.options.dry_run) {
+            (Some(root), false)
+                if market == MarketId::Kr
+                    && self.options.rest_tape.is_some()
+                    && self
+                        .options
+                        .ranks
+                        .iter()
+                        .any(|list| list.market() == market) =>
+            {
+                Some(SectorIndexWriter::new(
+                    root.clone(),
+                    format!("stock-stream-sector-indexes-{}", std::process::id()),
+                ))
+            }
+            _ => None,
+        };
         // What the socket covered (`crate::coverage`, SB-47): intervals from
         // the session's acknowledgements, proof from the pipeline's prints.
         let mut coverage = CoverageTracker::new(market.code());
@@ -1914,6 +1986,14 @@ impl Collector {
                             self.rank_rows_committed += rows;
                         }
                         Some(TapeEvent::RanksView(view)) => self.rank_view = Some(view),
+                        Some(TapeEvent::SectorIndexes(units)) => {
+                            let rows = self
+                                .commit_sector_indexes(sector_index_writer.as_mut(), &units)?;
+                            self.sector_index_rows_committed += rows;
+                        }
+                        Some(TapeEvent::SectorIndexesView(view)) => {
+                            self.sector_index_view = Some(view);
+                        }
                         Some(TapeEvent::PendingView(view)) => self.pending_view = Some(view),
                         // The tape ended: its session is over, or it failed.
                         None => {
@@ -2137,9 +2217,15 @@ impl Collector {
                         let rows = self.commit_ranks(rank_writer.as_mut(), &units)?;
                         self.rank_rows_committed += rows;
                     }
+                    TapeEvent::SectorIndexes(units) => {
+                        let rows =
+                            self.commit_sector_indexes(sector_index_writer.as_mut(), &units)?;
+                        self.sector_index_rows_committed += rows;
+                    }
                     TapeEvent::View(_)
                     | TapeEvent::ViView(_)
                     | TapeEvent::RanksView(_)
+                    | TapeEvent::SectorIndexesView(_)
                     | TapeEvent::PendingView(_) => {}
                 }
             }
@@ -2787,6 +2873,8 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         placements: Vec::new(),
         rank_view: None,
         rank_rows_committed: 0,
+        sector_index_view: None,
+        sector_index_rows_committed: 0,
         pending_targets: Vec::new(),
         pending_view: None,
         vi_rows_committed: 0,
