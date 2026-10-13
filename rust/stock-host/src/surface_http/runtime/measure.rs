@@ -1,0 +1,833 @@
+//! `ui.runtime_measure.v1` — the goal measurements of `plan/impl/TRADING-PIPELINE.md` §16 (lead
+//! 46 2026-10-13, moved from ec): the Shadow book read against the owner's targets, one market at
+//! a time, read on request (`/api/v1/runtime/measure?market=KR|US[&account=]`).
+//!
+//! Like `review.rs` it reads only what the runner and execd persisted, through the owners' own
+//! types: the account's `runtime_nav_point` rows, its lots replayed by the execution kernel's
+//! ledger (`review::ledger` — the same realized P&L the review shows), the fills' times, the lots'
+//! `position_state` (1R and sleeve) and the `CAPITAL_DECISION` link each lot was opened on
+//! (`capital:<candidate>@<at>` = the lot id's `lot:<candidate>@<at>`). It decides nothing. Every
+//! value it cannot give carries the code of why (정민님 2026-10-13 04:1x) — never a `0`.
+//!
+//! | block | what | none when |
+//! |---|---|---|
+//! | `weekly` | per ISO week (the market-local session date), the flow-adjusted mark-to-market NAV (`valuation_nav − cumulative_flow`) from the previous week's last session-close point to the week's last, %, and where it falls against the owner's 10–30 % band (`BELOW` / `IN` / `ABOVE`) — after fees and taxes (the ledger's one fee value carries both) | `NO_PRIOR_WEEK_POINT` · `VALUATION_NAV_MISSING` (the point's own reason) · `NAV_NOT_POSITIVE` |
+//! | `winners` | per week and overall, the share of the closed lots' net realized P&L the largest one and three lots carry, % (realized only — an open lot's mark is not a result yet) | `NO_CLOSED_LOT` · `TOTAL_NOT_POSITIVE` (a share of a non-positive total is no share) · `FILL_TIMES_UNREADABLE` (weeks) |
+//! | `r_stats` | per week and per axis (`playbook` · `grade` · `regime` · `zone` — the opening link's `score_playbook_*` · `score_grade_*` · `score_regime_*` · `zone_hold_at_e_basis_*` stamps), over the closed `SWING` lots with a 1R: n, win rate, mean R, payoff ratio, expectancy R; lots without a 1R are counted, not averaged | `NO_R` · `AXIS_NOT_STAMPED` (a lot opened before the stamp existed) · `NO_LOSS` / `NO_WIN` (the payoff ratio) |
+//! | `recalibration` | `LOCKED`: per (playbook, regime) cell, the closed lots with an R, whether n ≥ 100 (STR-32 §0-2), the step caps by confidence (weight priors §4-0-5: strong ±0.02, medium ±0.04, weak ±0.08, cited — the rows' confidence is the priors' table, not in code), the registered recalibration searches | nothing is run here |
+//! | `capacity` | per week, of the sized `CAPITAL_DECISION`s: the ADV cap binding (`qty == adv_cap_qty`, the cap the planner applied before the notional cap), its share, and — record only, the sizing unchanged — the order quantity over the five- and ten-level ask depth of the book as of the decision (`BOOK.DEPTH`, the runner's quotes lake read at the link's instant) | `ADV_ABSENT` · `BOOK_DEPTH_LAKE_UNREADABLE` · `BOOK_DEPTH_MISSING` (no book knowable then) · the book's own cause (`BOOK_NO_LADDER` …) |
+//! | `capture` | the daily missed-movers producer's rows (`stock-analysis capture`, a lake dataset per market and session) | `CAPTURE_NOT_PRODUCED` until that producer is wired |
+//!
+//! Limits stated in the contract (`limits[]`): `watch` is a candidate's persisted `entry_state`
+//! (`WATCH`/`ARMED`) — the HOT demand keeps no history; the weekly NAV reads only the session-close
+//! points the runner recorded (a session it did not see is a missing date, never a point).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use chrono::{Datelike, NaiveDate};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Fixed;
+
+use super::read::{self, Position};
+use super::review::{LotView, fill_times, home_for, ledger, positions_of};
+use super::{Answer, check_market, open_all, sql_refused};
+use crate::surface_http::briefing::NameIndex;
+
+/// `ui.runtime_measure.v1`.
+pub const RUNTIME_MEASURE: &str = "ui.runtime_measure.v1";
+/// The rule this read model follows (bump on any change of a definition).
+pub const MEASURE_RULE: &str = "runtime-measure.2026-10-13.1";
+/// Weeks the weekly blocks carry, the newest.
+pub const WEEKS: usize = 26;
+/// The owner's weekly target band, % (정민님 2026-10-13 15:2x: 10–30 % a week).
+pub const TARGET_BAND_PCT: (f64, f64) = (10.0, 30.0);
+/// Closed lots with an R a (playbook, regime) cell needs before it may be recalibrated (STR-32 §0-2).
+pub const RECALIBRATION_MIN_N: usize = 100;
+/// The recalibration step caps by confidence (weight priors §4-0-5, `[U]`).
+pub const RECALIBRATION_STEP_CAPS: [(&str, f64); 3] =
+    [("STRONG", 0.02), ("MEDIUM", 0.04), ("WEAK", 0.08)];
+
+/// Why a value has none: a stable code and what was read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gap {
+    /// The code.
+    pub code: &'static str,
+    /// What was read, in words.
+    pub detail: String,
+}
+
+fn gap(code: &'static str, detail: impl Into<String>) -> Gap {
+    Gap {
+        code,
+        detail: detail.into(),
+    }
+}
+
+fn gap_json(gap: &Gap) -> Value {
+    json!({"code": gap.code, "text": gap.detail})
+}
+
+/// `YYYY-Www`, the ISO week of `date`.
+pub fn iso_week(date: NaiveDate) -> String {
+    let week = date.iso_week();
+    format!("{:04}-W{:02}", week.year(), week.week())
+}
+
+/// Where a weekly return falls against [`TARGET_BAND_PCT`].
+pub fn band_of(return_pct: f64) -> &'static str {
+    if return_pct < TARGET_BAND_PCT.0 {
+        "BELOW"
+    } else if return_pct > TARGET_BAND_PCT.1 {
+        "ABOVE"
+    } else {
+        "IN"
+    }
+}
+
+/// One session-close point as the weekly return reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavPoint {
+    /// The session's market-local date.
+    pub session_date: NaiveDate,
+    /// `valuation_nav − cumulative_flow`, or why none (the point's `valuation_reason`).
+    pub nav_adjusted: Result<f64, Gap>,
+}
+
+/// One ISO week's return (module doc, `weekly`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeekReturn {
+    /// `YYYY-Www`.
+    pub week: String,
+    /// The previous week's last point (the start), when there is one.
+    pub from_date: Option<NaiveDate>,
+    /// The week's last point (the end).
+    pub to_date: NaiveDate,
+    /// The return, %, or why none.
+    pub return_pct: Result<f64, Gap>,
+}
+
+/// The weekly returns of `points` (module doc): one row per ISO week that has a point, from the
+/// previous week's last point to the week's last, oldest first.
+pub fn weekly_returns(points: &[NavPoint]) -> Vec<WeekReturn> {
+    let mut sorted: Vec<&NavPoint> = points.iter().collect();
+    sorted.sort_by_key(|point| point.session_date);
+    let mut last_of_week: BTreeMap<String, &NavPoint> = BTreeMap::new();
+    for point in &sorted {
+        last_of_week.insert(iso_week(point.session_date), point);
+    }
+    let mut out = Vec::new();
+    let mut previous: Option<&NavPoint> = None;
+    for (week, end) in last_of_week {
+        let return_pct = match previous {
+            None => Err(gap(
+                "NO_PRIOR_WEEK_POINT",
+                "no session-close point in an earlier week",
+            )),
+            Some(start) => match (&start.nav_adjusted, &end.nav_adjusted) {
+                (Err(why), _) | (_, Err(why)) => Err(why.clone()),
+                (Ok(start_nav), _) if *start_nav <= 0.0 => Err(gap(
+                    "NAV_NOT_POSITIVE",
+                    format!("the start NAV {start_nav} is not positive"),
+                )),
+                (Ok(start_nav), Ok(end_nav)) => Ok((end_nav / start_nav - 1.0) * 100.0),
+            },
+        };
+        out.push(WeekReturn {
+            week,
+            from_date: previous.map(|point| point.session_date),
+            to_date: end.session_date,
+            return_pct,
+        });
+        previous = Some(end);
+    }
+    out
+}
+
+/// The shares of the largest one and three of `pnls` in their total, % (module doc, `winners`).
+pub fn winner_shares(pnls: &[f64]) -> Result<(f64, f64), Gap> {
+    if pnls.is_empty() {
+        return Err(gap("NO_CLOSED_LOT", "no lot closed in the window"));
+    }
+    let total: f64 = pnls.iter().sum();
+    if total <= 0.0 {
+        return Err(gap(
+            "TOTAL_NOT_POSITIVE",
+            format!("the window's net realized P&L {total} is not positive"),
+        ));
+    }
+    let mut sorted = pnls.to_vec();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let top = |k: usize| sorted.iter().take(k).sum::<f64>() / total * 100.0;
+    Ok((top(1), top(3)))
+}
+
+/// The R statistics of a set of closed lots (module doc, `r_stats`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RStats {
+    /// Lots with an R.
+    pub n: usize,
+    /// Lots counted without an R (no 1R).
+    pub n_without_r: usize,
+    /// Share of the lots with an R above 0, %.
+    pub win_rate_pct: Result<f64, Gap>,
+    /// Mean R.
+    pub mean_r: Result<f64, Gap>,
+    /// Mean winning R over the absolute mean losing R.
+    pub payoff_ratio: Result<f64, Gap>,
+    /// win rate × mean win R − loss rate × |mean loss R| (= the mean R).
+    pub expectancy_r: Result<f64, Gap>,
+}
+
+/// [`RStats`] of `rs` (the lots' R) and `without` lots that had none.
+pub fn r_stats(rs: &[f64], without: usize) -> RStats {
+    let n = rs.len();
+    if n == 0 {
+        let none = gap("NO_R", format!("{without} closed lots, none with an R"));
+        return RStats {
+            n,
+            n_without_r: without,
+            win_rate_pct: Err(none.clone()),
+            mean_r: Err(none.clone()),
+            payoff_ratio: Err(none.clone()),
+            expectancy_r: Err(none),
+        };
+    }
+    let wins: Vec<f64> = rs.iter().copied().filter(|r| *r > 0.0).collect();
+    let losses: Vec<f64> = rs.iter().copied().filter(|r| *r < 0.0).collect();
+    let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
+    let win_rate = wins.len() as f64 / n as f64;
+    let loss_rate = losses.len() as f64 / n as f64;
+    let payoff_ratio = match (wins.is_empty(), losses.is_empty()) {
+        (true, _) => Err(gap("NO_WIN", "no winning lot")),
+        (_, true) => Err(gap(
+            "NO_LOSS",
+            "no losing lot: the ratio has no denominator",
+        )),
+        _ => Ok(mean(&wins) / mean(&losses).abs()),
+    };
+    let expectancy = win_rate * if wins.is_empty() { 0.0 } else { mean(&wins) }
+        - loss_rate
+            * if losses.is_empty() {
+                0.0
+            } else {
+                mean(&losses).abs()
+            };
+    RStats {
+        n,
+        n_without_r: without,
+        win_rate_pct: Ok(win_rate * 100.0),
+        mean_r: Ok(mean(rs)),
+        payoff_ratio,
+        expectancy_r: Ok(expectancy),
+    }
+}
+
+/// The order quantity over an ask depth, %; `None` for a non-positive depth.
+pub fn depth_ratio_pct(qty: i64, ask_depth: i64) -> Option<f64> {
+    (ask_depth > 0).then(|| qty as f64 / ask_depth as f64 * 100.0)
+}
+
+fn value_or_gap(value: &Result<f64, Gap>) -> (Value, Value) {
+    match value {
+        Ok(value) => (json!(value), Value::Null),
+        Err(gap) => (Value::Null, gap_json(gap)),
+    }
+}
+
+fn r_stats_json(key: &str, stats: &RStats) -> Value {
+    let (win_rate, win_rate_blank) = value_or_gap(&stats.win_rate_pct);
+    let (mean_r, mean_r_blank) = value_or_gap(&stats.mean_r);
+    let (payoff, payoff_blank) = value_or_gap(&stats.payoff_ratio);
+    let (expectancy, expectancy_blank) = value_or_gap(&stats.expectancy_r);
+    json!({
+        "key": key,
+        "n": stats.n,
+        "n_without_r": stats.n_without_r,
+        "win_rate_pct": win_rate, "win_rate_pct_blank_reason": win_rate_blank,
+        "mean_r": mean_r, "mean_r_blank_reason": mean_r_blank,
+        "payoff_ratio": payoff, "payoff_ratio_blank_reason": payoff_blank,
+        "expectancy_r": expectancy, "expectancy_r_blank_reason": expectancy_blank,
+    })
+}
+
+fn as_f64(value: Fixed) -> f64 {
+    value.raw() as f64 / 10_f64.powi(i32::from(value.scale()))
+}
+
+/// The numeric labels of every `CAPITAL_DECISION` link, by link item id.
+fn capital_links(
+    conn: &Connection,
+) -> rusqlite::Result<BTreeMap<String, BTreeMap<String, (i64, u32)>>> {
+    let mut stmt =
+        conn.prepare("SELECT item_json FROM decision_tape_link WHERE kind = 'CAPITAL_DECISION'")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut out = BTreeMap::new();
+    for row in rows {
+        let Ok(item) = serde_json::from_str::<Value>(&row?) else {
+            continue;
+        };
+        let Some(id) = item["id"].as_str() else {
+            continue;
+        };
+        let labels: BTreeMap<String, (i64, u32)> = item["numeric"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| {
+                Some((
+                    n["label"].as_str()?.to_owned(),
+                    (
+                        n["raw"].as_i64()?,
+                        u32::try_from(n["scale"].as_u64()?).ok()?,
+                    ),
+                ))
+            })
+            .collect();
+        out.insert(id.to_owned(), labels);
+    }
+    Ok(out)
+}
+
+/// The capital link id a lot was opened on (module doc).
+fn capital_id_of(lot_id: &str) -> Option<String> {
+    lot_id
+        .strip_prefix("lot:")
+        .map(|rest| format!("capital:{rest}"))
+}
+
+/// The decision instant a capital link id names (`…@<ns>`).
+fn decided_at(capital_id: &str) -> Option<i64> {
+    capital_id.rsplit_once('@')?.1.parse().ok()
+}
+
+/// The value of an axis on a link: the suffix of its one-hot `<prefix><value>` label.
+fn axis_of(labels: &BTreeMap<String, (i64, u32)>, prefix: &str) -> Option<String> {
+    labels
+        .iter()
+        .find(|(label, (raw, _))| *raw == 1 && label.starts_with(prefix))
+        .map(|(label, _)| label[prefix.len()..].to_ascii_uppercase())
+}
+
+/// The axes `r_stats` is cut by, with their label prefix.
+const AXES: [(&str, &str); 4] = [
+    ("playbook", "score_playbook_"),
+    ("grade", "score_grade_"),
+    ("regime", "score_regime_"),
+    ("zone", "zone_hold_at_e_basis_"),
+];
+
+/// The NAV points of `account_id`, oldest first.
+fn nav_points(conn: &Connection, account_id: &str) -> rusqlite::Result<Vec<NavPoint>> {
+    let mut stmt = conn.prepare(
+        "SELECT session_date, cumulative_flow_raw, scale, valuation_nav, valuation_reason \
+         FROM runtime_nav_point WHERE account_id = ?1 ORDER BY session_date",
+    )?;
+    let rows = stmt.query_map([account_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (date, flow, scale, nav, reason) = row?;
+        let Ok(session_date) = date.parse::<NaiveDate>() else {
+            continue;
+        };
+        let flow = flow as f64 / 10_f64.powi(i32::try_from(scale).unwrap_or(0));
+        let nav_adjusted = match nav.as_deref().map(str::parse::<f64>) {
+            Some(Ok(nav)) if nav.is_finite() => Ok(nav - flow),
+            _ => Err(gap(
+                "VALUATION_NAV_MISSING",
+                reason.unwrap_or_else(|| format!("{date}: no mark-to-market NAV")),
+            )),
+        };
+        out.push(NavPoint {
+            session_date,
+            nav_adjusted,
+        });
+    }
+    Ok(out)
+}
+
+/// The runner's quotes lake as the shadow config names it (`runner.quotes`), when it does.
+fn quotes_lake(config: &super::RuntimeConfig) -> Result<(PathBuf, u16), Gap> {
+    let path = config
+        .shadow_configs
+        .first()
+        .ok_or_else(|| gap("BOOK_DEPTH_LAKE_UNREADABLE", "no shadow config named"))?;
+    let doc: Value = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| {
+            gap(
+                "BOOK_DEPTH_LAKE_UNREADABLE",
+                format!("{} could not be read", path.display()),
+            )
+        })?;
+    let quotes = &doc["runner"]["quotes"];
+    match (
+        quotes["source"].as_str(),
+        quotes["lake_root"].as_str(),
+        quotes["buckets"]
+            .as_u64()
+            .and_then(|b| u16::try_from(b).ok()),
+    ) {
+        (Some("LAKE"), Some(root), Some(buckets)) => Ok((PathBuf::from(root), buckets)),
+        _ => Err(gap(
+            "BOOK_DEPTH_LAKE_UNREADABLE",
+            "the shadow config names no quotes lake (runner.quotes)",
+        )),
+    }
+}
+
+fn local_date(market: MarketId, at_ns: i64) -> NaiveDate {
+    stock_data::calendar::local_datetime(at_ns, stock_data::calendar::market_tz(market))
+        .date_naive()
+}
+
+/// `ui.runtime_measure.v1` of the account `account=` names (`None` = the default) — module doc.
+pub fn measure_for(
+    config: &super::RuntimeConfig,
+    names: &NameIndex,
+    market: Option<&str>,
+    account: Option<&str>,
+    now_us: i64,
+) -> Answer {
+    let _ = (names, now_us);
+    let market = check_market(market)?;
+    let market_id = if market == "KR" {
+        MarketId::Kr
+    } else {
+        MarketId::Us
+    };
+    let opened = open_all(config);
+    let limits = json!([
+        {"code": "WATCH_IS_ENTRY_STATE", "text": "watch = 후보의 저장된 entry_state(WATCH/ARMED) — HOT 요구는 이력이 없다"},
+        {"code": "NAV_SESSION_CLOSE_ONLY", "text": "주간 수익은 러너가 기록한 세션 마감 점만 읽는다 — 러너가 보지 못한 세션은 빈 날짜다"},
+    ]);
+    let home = match home_for(&opened, market, account)? {
+        Ok(home) => home,
+        Err(reason) => {
+            return Ok((
+                json!({
+                    "market": market, "account_id": null, "currency": null, "rule": MEASURE_RULE,
+                    "weekly": null, "winners": null, "r_stats": null, "recalibration": null,
+                    "capacity": null, "capture": null, "limits": limits,
+                    "blank_reason": reason,
+                }),
+                opened.files,
+            ));
+        }
+    };
+    let account = &home.account;
+    let tx = home.runtime.unchecked_transaction().map_err(sql_refused)?;
+    let mut defects = Vec::new();
+
+    // 1. Weekly return.
+    let points = nav_points(&tx, &account.account_id).map_err(sql_refused)?;
+    let weeks = weekly_returns(&points);
+    let weekly_rows: Vec<Value> = weeks
+        .iter()
+        .rev()
+        .take(WEEKS)
+        .map(|week| {
+            let (value, blank) = value_or_gap(&week.return_pct);
+            json!({
+                "week": week.week,
+                "from_date": week.from_date.map(|d| d.to_string()),
+                "to_date": week.to_date.to_string(),
+                "return_pct": value,
+                "band": week.return_pct.as_ref().ok().map(|pct| band_of(*pct)),
+                "blank_reason": blank,
+            })
+        })
+        .collect();
+    let weekly = json!({
+        "rows": weekly_rows,
+        "target_band_pct": [TARGET_BAND_PCT.0, TARGET_BAND_PCT.1],
+        "basis": "runtime_nav_point valuation_nav − cumulative_flow (Shadow = OPENING_IMMUTABLE, 흐름 0); 원장 fee = 수수료·세금 한 값이라 비용 후",
+        "blank_reason": points.is_empty().then(|| json!({"code": "NO_NAV_POINT", "text": "세션 마감 NAV 점 없음"})),
+    });
+
+    // The lots, their close times, their 1R, their opening links.
+    let (lots, _) = ledger(&tx, &account.account_id, &mut defects).map_err(sql_refused)?;
+    let times = match home.execution {
+        Some(exec) => Ok(fill_times(exec, &account.account_id).map_err(sql_refused)?),
+        None => Err(gap(
+            "FILL_TIMES_UNREADABLE",
+            format!("{} 를 읽지 못해 체결 시각 없음", read::EXECUTION_DB),
+        )),
+    };
+    let states: BTreeMap<String, Position> = positions_of(&tx, &account.account_id, &mut defects)
+        .map_err(sql_refused)?
+        .into_iter()
+        .map(|p| (p.position_id.clone(), p))
+        .collect();
+    let links = capital_links(&tx).map_err(sql_refused)?;
+    tx.finish().map_err(sql_refused)?;
+
+    struct Closed<'l> {
+        lot: &'l LotView,
+        week: Option<String>,
+        pnl: f64,
+        r: Option<f64>,
+        labels: Option<&'l BTreeMap<String, (i64, u32)>>,
+    }
+    let closed: Vec<Closed<'_>> = lots
+        .iter()
+        .filter(|lot| lot.closed)
+        .map(|lot| {
+            let closed_at = times.as_ref().ok().and_then(|times| {
+                lot.fills
+                    .iter()
+                    .filter_map(|fill| times.get(&fill.fill_id).copied())
+                    .max()
+            });
+            let state = states
+                .get(&format!("{}:{}", account.account_id, lot.lot_id))
+                .map(|p| &p.state);
+            let pnl = as_f64(lot.realized);
+            let r = state
+                .filter(|s| s.sleeve().code() == "SWING")
+                .map(|s| as_f64(s.initial_risk_1r()))
+                .filter(|risk| *risk > 0.0)
+                .map(|risk| pnl / risk);
+            Closed {
+                lot,
+                week: closed_at.map(|at| iso_week(local_date(market_id, at))),
+                pnl,
+                r,
+                labels: capital_id_of(&lot.lot_id).and_then(|id| links.get(&id)),
+            }
+        })
+        .collect();
+
+    // 2. Winners.
+    let shares_json = |pnls: &[f64]| match winner_shares(pnls) {
+        Ok((one, three)) => {
+            json!({"top1_share_pct": one, "top3_share_pct": three, "n_lots": pnls.len(), "blank_reason": null})
+        }
+        Err(why) => {
+            json!({"top1_share_pct": null, "top3_share_pct": null, "n_lots": pnls.len(), "blank_reason": gap_json(&why)})
+        }
+    };
+    let all_pnls: Vec<f64> = closed.iter().map(|c| c.pnl).collect();
+    let weeks_of_closed: BTreeSet<&str> = closed.iter().filter_map(|c| c.week.as_deref()).collect();
+    let winners = json!({
+        "cumulative": shares_json(&all_pnls),
+        "weekly": match &times {
+            Err(why) => json!({"rows": null, "blank_reason": gap_json(why)}),
+            Ok(_) => json!({"rows": weeks_of_closed.iter().rev().take(WEEKS).map(|week| {
+                let pnls: Vec<f64> = closed.iter().filter(|c| c.week.as_deref() == Some(*week)).map(|c| c.pnl).collect();
+                let mut row = shares_json(&pnls);
+                row["week"] = json!(week);
+                row
+            }).collect::<Vec<_>>(), "blank_reason": null}),
+        },
+        "basis": "닫힌 lot 의 순실현 손익(LotLedger 재생, 수수료·세금 후); 미실현 제외",
+    });
+
+    // 4. R statistics.
+    let stats_of = |set: &[&Closed<'_>]| {
+        let rs: Vec<f64> = set.iter().filter_map(|c| c.r).collect();
+        r_stats(&rs, set.len() - rs.len())
+    };
+    let weekly_r: Vec<Value> = match &times {
+        Err(_) => Vec::new(),
+        Ok(_) => weeks_of_closed
+            .iter()
+            .rev()
+            .take(WEEKS)
+            .map(|week| {
+                let set: Vec<&Closed<'_>> = closed
+                    .iter()
+                    .filter(|c| c.week.as_deref() == Some(*week))
+                    .collect();
+                r_stats_json(week, &stats_of(&set))
+            })
+            .collect(),
+    };
+    let mut axes = serde_json::Map::new();
+    for (axis, prefix) in AXES {
+        let mut groups: BTreeMap<String, Vec<&Closed<'_>>> = BTreeMap::new();
+        for c in &closed {
+            let key = c
+                .labels
+                .and_then(|labels| axis_of(labels, prefix))
+                .unwrap_or_else(|| "AXIS_NOT_STAMPED".to_owned());
+            groups.entry(key).or_default().push(c);
+        }
+        axes.insert(
+            axis.to_owned(),
+            json!(
+                groups
+                    .iter()
+                    .map(|(key, set)| r_stats_json(key, &stats_of(set)))
+                    .collect::<Vec<_>>()
+            ),
+        );
+    }
+    let all_refs: Vec<&Closed<'_>> = closed.iter().collect();
+    let r_block = json!({
+        "all": r_stats_json("ALL", &stats_of(&all_refs)),
+        "weekly": weekly_r,
+        "weekly_blank_reason": times.as_ref().err().map(gap_json),
+        "axes": axes,
+        "basis": "닫힌 SWING lot 중 position_state 1R 이 있는 것; 축 = lot 을 연 CAPITAL_DECISION 의 score_playbook_*·score_grade_*·score_regime_*·zone_hold_at_e_basis_* 표지",
+    });
+
+    // 5. Recalibration skeleton (locked: nothing runs here).
+    let mut cells: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for c in closed.iter().filter(|c| c.r.is_some()) {
+        let axis = |prefix| {
+            c.labels
+                .and_then(|labels| axis_of(labels, prefix))
+                .unwrap_or_else(|| "AXIS_NOT_STAMPED".to_owned())
+        };
+        *cells
+            .entry((axis("score_playbook_"), axis("score_regime_")))
+            .or_default() += 1;
+    }
+    let searches: i64 = home
+        .runtime
+        .query_row(
+            "SELECT count(*) FROM trial_registry WHERE substr(trial_id, 1, 14) = 'recalibration:'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_refused)?;
+    let recalibration = json!({
+        "status": "LOCKED",
+        "min_n": RECALIBRATION_MIN_N,
+        "cells": cells.iter().map(|((playbook, regime), n)| json!({
+            "playbook": playbook, "regime": regime, "n": n,
+            "eligible": *n >= RECALIBRATION_MIN_N,
+        })).collect::<Vec<_>>(),
+        "step_caps": RECALIBRATION_STEP_CAPS.iter().map(|(confidence, cap)| json!({"confidence": confidence, "cap": cap})).collect::<Vec<_>>(),
+        "step_caps_source": "docs/research/2026-10-13-weight-priors-literature.md §4-0-5 [U] — 행별 확신도는 그 문서의 표",
+        "searches": searches,
+        "searches_basis": "trial_registry 의 recalibration: 접두 행",
+    });
+
+    // 6. Capacity (record only).
+    let lake = quotes_lake(config);
+    let mut lake_quotes = lake.as_ref().ok().and_then(|(root, buckets)| {
+        crate::composition::quotes::LakeQuotes::with_buckets(root, *buckets).ok()
+    });
+    #[derive(Default)]
+    struct WeekCapacity {
+        sized: usize,
+        adv_binding: usize,
+        adv_absent: usize,
+        ratios5: Vec<f64>,
+        ratios10: Vec<f64>,
+        depth_gaps: BTreeMap<&'static str, usize>,
+    }
+    let mut capacity_weeks: BTreeMap<String, WeekCapacity> = BTreeMap::new();
+    for (id, labels) in &links {
+        let Some(at) = decided_at(id) else { continue };
+        let Some((qty, _)) = labels.get("qty") else {
+            continue;
+        };
+        let instrument = id
+            .strip_prefix("capital:")
+            .and_then(|rest| rest.split(':').next())
+            .unwrap_or_default()
+            .to_owned();
+        if opened
+            .instruments
+            .market(&instrument)
+            .is_some_and(|m| m != market)
+        {
+            continue;
+        }
+        let week = capacity_weeks
+            .entry(iso_week(local_date(market_id, at)))
+            .or_default();
+        week.sized += 1;
+        match labels.get("adv_cap_qty") {
+            Some((cap, _)) if cap == qty => week.adv_binding += 1,
+            Some(_) => {}
+            None => week.adv_absent += 1,
+        }
+        let depth = match (&lake, lake_quotes.as_mut()) {
+            (Err(why), _) => Err(why.code),
+            (Ok(_), None) => Err("BOOK_DEPTH_LAKE_UNREADABLE"),
+            (Ok(_), Some(quotes)) => {
+                use crate::composition::runner::QuoteSource;
+                match quotes.book_depth(market_id, &instrument, at) {
+                    Ok(Some(depth)) => match depth.cause {
+                        Some(cause) if depth.ask_sum5.is_none() => Err(cause),
+                        _ => Ok(depth),
+                    },
+                    Ok(None) => Err("BOOK_DEPTH_MISSING"),
+                    Err(_) => Err("BOOK_DEPTH_LAKE_UNREADABLE"),
+                }
+            }
+        };
+        match depth {
+            Ok(depth) => {
+                if let Some(ratio) = depth.ask_sum5.and_then(|ask| depth_ratio_pct(*qty, ask)) {
+                    week.ratios5.push(ratio);
+                }
+                if let Some(ratio) = depth.ask_sum10.and_then(|ask| depth_ratio_pct(*qty, ask)) {
+                    week.ratios10.push(ratio);
+                }
+            }
+            Err(code) => *week.depth_gaps.entry(code).or_default() += 1,
+        }
+    }
+    let median = |values: &mut Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        (!values.is_empty()).then(|| values[values.len() / 2])
+    };
+    let capacity = json!({
+        "rows": capacity_weeks.into_iter().rev().take(WEEKS).map(|(week, mut c)| {
+            let binding_pct = (c.sized > c.adv_absent).then(|| c.adv_binding as f64 / (c.sized - c.adv_absent) as f64 * 100.0);
+            json!({
+                "week": week, "sized": c.sized,
+                "adv_binding": c.adv_binding, "adv_absent": c.adv_absent,
+                "adv_binding_pct": binding_pct,
+                "adv_binding_pct_blank_reason": binding_pct.is_none().then(|| json!({"code": "ADV_ABSENT", "text": "ADV 가 있는 결정 없음"})),
+                "qty_over_ask5_pct_median": median(&mut c.ratios5),
+                "qty_over_ask10_pct_median": median(&mut c.ratios10),
+                "depth_measured": c.ratios5.len(),
+                "depth_gaps": c.depth_gaps,
+            })
+        }).collect::<Vec<_>>(),
+        "basis": "ADV 묶임 = qty == adv_cap_qty(계획이 명목 상한 전에 적용한 ADV 상한); 호가 깊이 = 결정 시각의 BOOK.DEPTH(quotes lake) — 기록 전용, 사이징 불변",
+        "lake_blank_reason": lake.as_ref().err().map(gap_json),
+    });
+
+    let capture = json!({
+        "rows": null,
+        "blank_reason": {"code": "CAPTURE_NOT_PRODUCED", "text": "놓친 급등주 일일 생산자(stock-analysis capture) 결과가 아직 없음"},
+    });
+    let _ = defects;
+    Ok((
+        json!({
+            "market": market,
+            "account_id": account.account_id,
+            "currency": account.currency,
+            "rule": MEASURE_RULE,
+            "weekly": weekly,
+            "winners": winners,
+            "r_stats": r_block,
+            "recalibration": recalibration,
+            "capacity": capacity,
+            "capture": capture,
+            "limits": limits,
+            "blank_reason": null,
+        }),
+        opened.files,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn date(text: &str) -> NaiveDate {
+        text.parse().expect("date")
+    }
+
+    fn point(text: &str, nav: f64) -> NavPoint {
+        NavPoint {
+            session_date: date(text),
+            nav_adjusted: Ok(nav),
+        }
+    }
+
+    /// Two weeks: the first has no earlier point; the second runs from the first week's last
+    /// close (Fri 2026-10-09, 100) to its own last (Tue 2026-10-13, 112): +12 %, inside the band.
+    #[test]
+    fn a_week_runs_from_the_previous_weeks_last_close_to_its_own() {
+        let weeks = weekly_returns(&[
+            point("2026-10-08", 98.0),
+            point("2026-10-09", 100.0),
+            point("2026-10-12", 105.0),
+            point("2026-10-13", 112.0),
+        ]);
+        assert_eq!(weeks.len(), 2);
+        assert_eq!(
+            weeks[0].return_pct.as_ref().unwrap_err().code,
+            "NO_PRIOR_WEEK_POINT"
+        );
+        assert_eq!(weeks[1].week, "2026-W42");
+        assert_eq!(weeks[1].from_date, Some(date("2026-10-09")));
+        let pct = *weeks[1].return_pct.as_ref().expect("a return");
+        assert!((pct - 12.0).abs() < 1e-9, "{pct}");
+        assert_eq!(band_of(pct), "IN");
+        assert_eq!(band_of(9.99), "BELOW");
+        assert_eq!(band_of(30.01), "ABOVE");
+        // A point without a mark says why, never a 0 %.
+        let mut missing = point("2026-10-16", 0.0);
+        missing.nav_adjusted = Err(gap("VALUATION_NAV_MISSING", "005930 no mark"));
+        let weeks = weekly_returns(&[point("2026-10-09", 100.0), missing]);
+        assert_eq!(
+            weeks[1].return_pct.as_ref().unwrap_err().code,
+            "VALUATION_NAV_MISSING"
+        );
+    }
+
+    #[test]
+    fn the_largest_lots_share_of_a_positive_total() {
+        let (one, three) = winner_shares(&[50.0, -10.0, 30.0, 20.0, 10.0]).expect("shares");
+        assert!(
+            (one - 50.0).abs() < 1e-9 && (three - 100.0).abs() < 1e-9,
+            "{one} {three}"
+        );
+        assert_eq!(winner_shares(&[]).unwrap_err().code, "NO_CLOSED_LOT");
+        assert_eq!(
+            winner_shares(&[5.0, -10.0]).unwrap_err().code,
+            "TOTAL_NOT_POSITIVE"
+        );
+    }
+
+    /// R 2, 1, −1, −1: win rate 50 %, mean 0.25 R, payoff 1.5, expectancy 0.25 R.
+    #[test]
+    fn r_stats_of_closed_lots() {
+        let stats = r_stats(&[2.0, 1.0, -1.0, -1.0], 3);
+        assert_eq!((stats.n, stats.n_without_r), (4, 3));
+        assert_eq!(stats.win_rate_pct, Ok(50.0));
+        assert_eq!(stats.mean_r, Ok(0.25));
+        assert_eq!(stats.payoff_ratio, Ok(1.5));
+        assert_eq!(stats.expectancy_r, Ok(0.25));
+        assert_eq!(r_stats(&[1.0], 0).payoff_ratio.unwrap_err().code, "NO_LOSS");
+        assert_eq!(r_stats(&[], 2).mean_r.unwrap_err().code, "NO_R");
+    }
+
+    #[test]
+    fn the_link_axes_and_the_lot_join() {
+        let labels: BTreeMap<String, (i64, u32)> = [
+            ("score_grade_a".to_owned(), (1, 0)),
+            ("score_playbook_pb_pull".to_owned(), (1, 0)),
+            ("qty".to_owned(), (11, 0)),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(axis_of(&labels, "score_grade_").as_deref(), Some("A"));
+        assert_eq!(
+            axis_of(&labels, "score_playbook_").as_deref(),
+            Some("PB_PULL")
+        );
+        assert_eq!(axis_of(&labels, "score_regime_"), None);
+        assert_eq!(
+            capital_id_of("lot:000815:S04@1.0.0:D1_SETUP_B2_FLIP_RETEST_T4:DAYS:1@17").as_deref(),
+            Some("capital:000815:S04@1.0.0:D1_SETUP_B2_FLIP_RETEST_T4:DAYS:1@17")
+        );
+        assert_eq!(
+            decided_at("capital:x@1791870577088642200"),
+            Some(1_791_870_577_088_642_200)
+        );
+        assert_eq!(depth_ratio_pct(30, 1_000), Some(3.0));
+        assert_eq!(depth_ratio_pct(30, 0), None);
+    }
+}
