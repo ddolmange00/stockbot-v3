@@ -1,0 +1,11 @@
+//! Public-source producers for the company report (`plan/impl/COMPANY-REPORT.md` §4).
+//!
+//! | module | source | dataset |
+//! |---|---|---|
+//! | [`treasury`] | U.S. Treasury Daily Treasury Par Yield Curve Rates (keyless CSV) | `features.v1` `MKT:US` `us_rate_ust_10y` |
+//!
+//! Every value keeps its receipt as `available_at` (point in time); a value a source restates is
+//! not overwritten (`features.v1` keeps the first receipt). A producer reads the clock only in its
+//! binary; the library functions take `now_ns`.
+
+pub mod treasury;
