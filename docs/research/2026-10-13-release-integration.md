@@ -572,3 +572,9 @@ $d='C:\t\33-int\scripts\ops\deploy\deploy-20261006.ps1'; $a=@('-Repo','C:\t\33-i
 - 실패하면 deploy 로그의 'Resume with -Step …'를 리드가 읽고, 같은 한 줄의 남은 단계만 정민님께 다시 부탁한다.
 
 **설치 뒤(리드)**: 첫 1시간 점검(위 4, `schtasks /run /tn "\STOCK\STOCK Ops first hour"`도 설계된 버튼), 그다음 af 재비교.
+
+**설치 전 마지막 묶음(리드 15:0x 결정)**
+- **18:30 마감**: c2-preinstall(1–11, 30 % cap; 0a848c287 1R = 평균가 − 초기 손절, 4ff2f4a6d PM_RULE .2 = 패키지 지문 변경 …), af-preinstall(매물대 리더·원인 문구·띠 폭), 02-preinstall(US 회전율 n ≥ 5). 18:30까지 온 것만 넣고, 나머지는 다음 릴리스다.
+- **18:30–19:30**: rel을 다시 열어 병합하고 Windows 재확인 1회(recheck3)를 돈다. 대상은 stock-strategy 시험·골든(지문), stock-host 전체, clippy 기본·feature, vitest다(디버그·증분 끔, JOBS=1). 지문이나 골든이 바뀌면 시험 이름 한정으로 재생성하고 diff를 요약해 리드에게 보낸다.
+- **19:30–19:50**: 새 머리로 리허설 init·firstboot·packages를 다시 돈다(release는 바뀐 crate만 다시 빌드). §9의 정민님 한 줄을 새 해시로 고친다.
+- crypto 슬롯은 16:30–18:30이다. 15:30 리허설은 ada257c59로 그대로 간다(M5·이관·첫 부팅 검증).
