@@ -561,29 +561,35 @@
 
 | § | 목표 항목 | 현재 구현 (file:line, ref) | 판정 | 영향 | 비고 |
 |---|---|---|---|---|---|
-| 15 | 데스크 = read-only 투영 | `surface_http/*`, `desk_pattern.rs:4` | **OK** | 상 | |
-| 15 | 7페이지 | — | ? 미확인 | 하 | UI 라우트 안 읽음 |
-| 15 | “모름·없음” 금지 → 원인(SB-52 5종) | rel `surface_http/blank.rs:1-28`(ERROR·STALE·NOT_READY·UNJUDGEABLE·NOT_APPLICABLE), ec `352f94bf7`(런타임 행 5/n), 02pre `7d42243a9`(전 crate no_vague_blank) | △ 부분 | 중 | 진행 중(5/n), 02pre 미빌드 |
-| 15 | 종목분석 = 러너와 같은 커널(DESK_PATTERN) | `desk_pattern.rs:8-16`: 같은 셋업 커널·같은 V2 공장, 단 **`LevelInput::Absent`**(러너 CONFLUENCE 가 runner_facts 에 안 남음) → X 는 셋업 X 폴백, 러너는 띠 규칙 X | △ 부분 | 중 | 비후보 종목의 X·H 가 봇이 실제로 그릴 값과 다름 → "봇이 보는 그대로" 위반. PB-EVT 는 `UNSUPPORTED_PLAYBOOK` |
-| 15 | E·X·H·다리 표시 | `symbol_plan.rs:3013-3326`(rows·ladder rows·if_active) | **OK** | 중 | 러너 후보 기준 |
-| 15 | 손절 상향 사유 | 테이프 근거 `pm_reason`(`runtime/evidence.rs:379`), glossary; 보유 행은 stop 만(`runtime.rs:933-943`) | △ 부분 | 중 | §12 행과 같은 원인 |
-| 15 | 점수 카드(지표별 기여·원인) | `symbol_plan.rs:2335-2358`(grade 축·playbook_score·axes·why), c2 `973b810e1`(D 거절 행에 지표별 근거) | △ 부분 | 중 | STR-32 score.rs 25표 행별 w·f·coverage 가 데스크 카드로 그대로 나오는지는 미확인 |
-| 15 | 현재 시나리오 revision 표시 | `runtime.rs:925` = `originating_scenario_revision`(항상 1) | ✗ 공백 | 중 | §12 개정 뒤 필요 |
+> 2026-10-14 재대조(84 = ec): 기준 통합 머리 **8e3f47243**(wk/33-tonight-base, 미빌드분은 "OK(미빌드)"), 읽기 전용. 1차 행 판정은 sonnet 탐색이 329724895 에서 읽은 줄 번호, 84 가 그 뒤 커밋(capture·구간 축)을 반영.
+
+| § | 목표 항목 | 현재 구현 (file:line, ref) | 판정 | 영향 | 비고 |
+|---|---|---|---|---|---|
+| 15 | 데스크 = read-only 투영 | `surface_http/*` GET 전용(`server.rs` 라우트), `desk_pattern.rs` 모듈 문서 | **OK** | 상 | 변동 없음 |
+| 15 | 7페이지 | `ui/desk/src/lib/nav.ts:6` `PAGE_IDS` = brief·auto·discover·analysis·account·system·atlas(서브탭 33) | **OK** | 하 | (전: ? 미확인) |
+| 15 | “모름·없음” 금지 → 원인(SB-52 5종) | 계약 `surface_http/blank.rs`(`CODES` 5종·`reasonless_nulls`·`intern_reasons`), 금지어 가드 `tests/no_vague_blank.rs`(전 crate src + JSON 골든, ALLOW 비어 있음), SB-52 1/n–22/n(ec, 마지막 aa6b28123: refdata 시장판·FINRA), 모델별 골든 시험의 `reasonless_nulls` 단언 | △ 부분 | 중 | 진전 큼. 남은 것: 모든 모델 골든에 `reasonless_nulls` 단언이 걸렸는지 전수 미확인 · 리뷰 G 백엔드 필드(G-04·16·19·22·25) · 원천 없는 칸 화면 정리(SB-52 원장 메모) |
+| 15 | 종목분석 = 러너와 같은 커널(DESK_PATTERN) | `desk_pattern.rs:14,205-232`: 러너의 `STRUCTURE.CONFLUENCE` 사실이 HEALTHY 면 `RUNNER_CONFLUENCE` 로 같은 띠 X(SB-55). 없을 때만 `LevelInput::Absent` + `LEVEL_FACT_NOT_PUBLISHED`·`_NOT_HEALTHY:<q>`·`_UNREADABLE:<why>` | △ 부분 | 중 | (전 비고 "러너 CONFLUENCE 가 안 남음 → 항상 Absent" 는 틀림.) 남은 차이 = 러너가 confluence 를 만들지 않는 종목(후보 밖·첫 패스 전)은 셋업 X 폴백, PB-EVT `UNSUPPORTED_PLAYBOOK`(`:341`) |
+| 15 | E·X·H·다리 표시 | `symbol_plan.rs`(rows·ladder rows·if_active, `zone_id`·lo/hi·from 블록 — 없으면 `blank::not_applicable`) | **OK** | 중 | 러너 후보 기준(변동 없음) |
+| 15 | 손절 상향 사유 | 쓰기 `composition/manage.rs:10062-10077` `pm_reason_<code>` 표지 → 읽기 `runtime/evidence.rs:719` `insert_last_raise`(`last_raise{code, decided_at, link_id, level, zone{rev,lo,hi,x,m5_close_over_hi}}`, 없으면 `last_raise_blank_reason`), 호출 `runtime.rs:3686`·`review.rs:1247`, 데스크 `data/runtime.ts` | **OK(미빌드)** | 중 | c0523cff4. 이 표지 이전에 연 lot·손으로 바꾼 stop 은 사유 없음 = UNJUDGEABLE(`evidence.rs:1090`) |
+| 15 | 점수 카드(지표별 기여·원인) | 서버 `runtime/evidence.rs:452` `insert_score_card`(최신 `CAPITAL_DECISION` 링크 → `per_indicator[{group,id,raw,f,weight,status,state,cause,cause_number}]`·score·coverage·grade·cap) 호출 `runtime.rs:3595,3687`; 데스크 `data/scoreCard.ts` → `pages/auto/scoreCard.ts` → `DecisionPath.svelte` → `RuntimeDrawer.svelte:161` | **OK(미빌드)** | 중 | 자본 결정 뒤 각인이라 비후보 종목엔 행별 카드 없음(종목분석 `symbol_plan.rs` 카드는 별도 경로). 결정 링크에 진입 순간 RVOL·VI·fact 값이 없음(`evidence.rs gaps()`) = 러너 쪽 공백 |
+| 15 | 현재 시나리오 revision 표시 | `runtime.rs:1012-1064` `scenario_revision_now` = 존 기계 revision(없으면 진입 핀) + `scenario_revision_now_basis`(`ZONE_MACHINE`·`ENTRY_PIN`), 원천 `manage.rs:3121` `ManageMemory::zone()`, 데스크 `runtime.ts:457-459` | **OK(미빌드)** | 중 | (전: ✗ 공백) |
+| 15 | 데스크 실시간 수요 ⑩ (§19 ⑩) | 데스크 `expose` → 서버 `surface_http/live.rs:400` `ui_demand.v2`(WATCH·SEARCH·EXPOSED) → 수집기 `stock-stream/src/live/demand.rs:67-69`, `collector.rs:1266`; 분봉 차트 = `bars_rest`(c4f3d5e18) | **OK(미빌드)** | 중 | (신규 행) 수집기가 실제로 그 종목 분봉을 쌓는지는 설치 뒤 실누적 확인 |
+| 15 | 뉴스 늦은 기사 v1 (§19 ②) | `surface_http/analysis/chart/news_late.rs:437`(`LATE_ARTICLE`·`AHEAD_OF_REACTION`, 규칙 news-late.2026-10-13.1), 데스크 `data/briefing.ts:1540-1559` | **OK(미빌드)** | 하 | (신규 행) 사실 표지, 판정 아님 |
 | 15 | 24시간 감시·커맨더센터 5묶음 | — | ? 미확인 | 하 | 범위 밖 |
 
 ### §16 측정·재보정
 
 | § | 목표 항목 | 현재 구현 (file:line, ref) | 판정 | 영향 | 비고 |
 |---|---|---|---|---|---|
-| 16 | 시장별 NAV 주간 수익률(목표 주 10–30 % 대비) | 세션 마감 NAV 점은 있음(`runtime/review.rs` NAV_CAP, nav_history). 주 단위 집계 없음(grep 0) | ✗ 공백 | 상 | 목표 판정의 1차 숫자가 없음 |
-| 16 | R 기대값·승률·손익비 | `runtime/review.rs:17-21`(닫힌 lot 승률·평균/중앙 R·PF, 수수료 차감 원장 재생) | △ 부분 | 중 | 주간 창·시장별 묶음 없음 |
-| 16 | 최대 승자 기여 | 없음 | ✗ 공백 | 중 | |
-| 16 | 놓친 급등주 포착률 | 없음(grep 0) | ✗ 공백 | 상 | "급등주를 잡는다"는 목표의 측정이 없음 |
-| 16 | 플레이북·등급·국면·섹터 열기·52주·존 hold 구간별 R | `runtime/attribution/kernel.rs:1-60`(패키지·검출기·청산 종류, MFE/MAE/exit capture) | △ 부분 | 중 | 플레이북·등급·국면·존 축 없음 |
+| 16 | 시장별 NAV 주간 수익률(목표 주 10–30 % 대비) | `surface_http/runtime/measure.rs` `weekly_returns`·`band_of`·`TARGET_BAND_PCT`(흐름 보정 `valuation_nav − cumulative_flow`, 앞 주 마지막 마감 점 → 이 주 마지막 점, 비용 후), `GET /api/v1/runtime/measure`(`server.rs`), 데스크 `pages/auto/MeasurePanel.svelte`(복기·검증 탭 요약 바로 아래), 골든 `runtime_measure_kr/us` | **OK(미빌드)** | 상 | (전: ✗.) 러너가 기록한 세션 마감 점만 — 한 주 통째로 점이 없으면 다음 주 수익 없음(`NO_PRIOR_WEEK_POINT`), 계약 `limits[]` 에 명시 |
+| 16 | R 기대값·승률·손익비 | `measure.rs` `r_stats`(n·승률·평균 R·손익비·기대 R, 주별·전체, 1R 없는 lot 은 세되 평균하지 않음; `NO_R`·`NO_CLOSED_LOT`·`NO_LOSS`/`NO_WIN`) | **OK(미빌드)** | 중 | (전: △.) 닫힌 SWING lot 만(1R 이 SWING 에만 있음) |
+| 16 | 최대 승자 기여 | `measure.rs` `winner_shares`(상위 1·3 lot 이 닫힌 lot 순실현에서 차지하는 %, 누적·주별) | **OK(미빌드)** | 중 | (전: ✗.) 실현만 |
+| 16 | 놓친 급등주 포착률 | 생산자 `stock-analysis capture`(`rust/stock-analysis/src/capture.rs`, `mover_capture.v1`, 8f) + 집계 `measure.rs` `capture_block`/`CaptureCounts`(`read_range` 26주: 분모 = runner_seen 급등 종목, 후보·진입 대기·포착(ENTRY 또는 HELD) 비율, 미진입 원인 상위 5, 최신 세션 급등 종목) + 데스크 MeasurePanel '급등주 포착'(914879b6a·cf47242ab) | **OK(미빌드)** | 상 | (전: ✗.) 생산자 예약 작업(`scripts/ops/data_jobs/mover_capture.py`, 권장 KR 19:10·US 08:10 KST) 등록은 운영 파일 미확인 — 리드 몫 |
+| 16 | 플레이북·등급·국면·섹터 열기·52주·존 hold 구간별 R | `measure.rs` `AXES`(playbook·grade·regime·zone 기준 = 개시 `CAPITAL_DECISION` 링크 one-hot 표지) + `INTERVAL_AXES`/`interval_of`(sector_heat = `score_f_sector_hot_count` 3구간 · high52w = `score_raw_high52w_nearness` 4구간 · zone_hold = 존 hold 상태 또는 f 4구간, 값 없으면 `MISSING_<원인>`) — 구간 축은 wk/ec-sb52 d25439465(통합 대기) | **OK(미빌드)** | 중 | (전: △.) 표지 전 lot 은 `AXIS_NOT_STAMPED`. 패키지·검출기·청산 종류 축은 `runtime/attribution/kernel.rs`(복기 귀인) 그대로 |
 | 16 | “진입했다면”(D·추격 초과·폭 상한 거절) 반사실 | No-Trade 라벨러 `composition/valuation.rs:59-85`(D1 만, 시나리오 rev1, stop/target/기한, **수수료 전**), c2 `973b810e1`(D 거절 근거), 반사실 arm `counterfactual.rs:1-75` | △ 부분 | 중 | 라벨러는 관리(PM) 없이 stop/target 만 → 실제 관리와 다른 R. arm 의 관리 = V4 사다리(플레이북 PM 변형 아님) |
-| 16 | 재보정 n ≥ 100, 이동 상한, 탐색 횟수 | `stock-strategy/src/playbook/score.rs:61-62`(규칙 문서), review 의 trial 등록부(TRIAL_CAP) | △ 부분 | 중 | 재보정 작업 코드 없음 |
-| 16 | 규칙 변경 = 새 rule 판 | `PM_RULE`(pm.rs), `DESK_PATTERN_RULE`, score rule 판 | **OK** | 중 | |
-| 16 | 용량 지표(ADV·호가 깊이에 깎인 비율) | 결정마다 `adv_cap_qty`/`adv_absent`(`plan.rs:362`, `:3877 adv_clipped`) | △ 부분 | 하 | 비율 집계 없음, 호가 깊이 클립 없음 |
+| 16 | 재보정 n ≥ 100, 이동 상한, 탐색 횟수 | 읽기 모델 `measure.rs` recalibration(`status: LOCKED`, (playbook, regime) 셀별 1R 있는 닫힌 lot 수·`eligible = n ≥ RECALIBRATION_MIN_N(100)`, `RECALIBRATION_STEP_CAPS` 강 ±0.02·중 ±0.04·약 ±0.08, `trial_registry` 의 `recalibration:` 탐색 수) | △ 부분 | 중 | 재보정 실행 코드 없음. 행별 확신도(강·중·약)가 코드 표가 아니라 문헌 문서 표(`step_caps_source`) — n ≥ 100 셀이 생겨도 어느 행에 어떤 상한인지 기계가 모름 |
+| 16 | 규칙 변경 = 새 rule 판 | `PM_RULE`(pm.rs), `DESK_PATTERN_RULE`, score rule 판, `MEASURE_RULE`(measure.rs), `CAPTURE_RULE`(capture.rs) | **OK** | 중 | |
+| 16 | 용량 지표(ADV·호가 깊이에 깎인 비율) | `measure.rs` capacity(주별 ADV 묶임 비율 `qty == adv_cap_qty`, 결정 시각 `BOOK.DEPTH` 5·10단 매도 잔량 대비 주문 수량 중앙값, 원인별 결정 수; `ADV_ABSENT`·`BOOK_DEPTH_*`) | △ 부분 | 하 | (전 "비율 집계 없음" 은 틀림.) 기록 전용 — 호가 깊이로 사이징을 깎지는 않음(사이징 변경은 §10 몫) |
 
 ### §17 KR·US 차이
 
@@ -593,7 +599,7 @@
 | 17 | US 공시 8-K(block·catalyst·no_news) | 없음(US catalyst = `US_8K_NOT_WIRED`, c2 3800ffae0) | ✗ 공백 | 상 | SB-54 브랜치는 지정 ref 밖 |
 | 17 | RS 벤치마크 KOSDAQ 종목 = KOSDAQ | KOSPI 단일 | ✗ 공백 | 중 | SB-56 지정 ref 밖 |
 | 17 | 사다리 프로필 C3 KR 만, US 단일 8 % | `S03S 1.2.0 strategy.toml:217` `ladder_profile_markets = ["KR"]` | **OK** | 하 | |
-| 17 | 장중 발굴 US(US_UP·US_AMOUNT) | S11 1.0.0 패키지 있음 | ? 미확인 | 중 | US 배포 세트 포함 여부(deploy.toml)는 운영 파일이라 안 읽음 |
+| 17 | 장중 발굴 US(US_UP·US_AMOUNT) | 수집 `deploy.rs:288` `COLLECTOR_RANK_LISTS = [VOLUME, FLUCT, US_UP, US_AMOUNT]`, `[collector] ranks` 가 비었는데 S11 이 있으면 `S11_RANKS_NOT_CONFIGURED` 로 배포 거부(`deploy.rs:3019-3040`); 소비 `composition/score_inputs.rs:13`(US `intraday_rank` = `US_UP`)·`ranks.rs`; 패키지 `strategies/packages/S11_INTRADAY_MOMENTUM/1.0.0` | △ 부분 | 중 | (전: ? 미확인 — 2026-10-14 84 재대조.) 배선은 있음. 실 deploy.toml 의 US 세트·`[collector] ranks` 는 운영 파일 미확인 |
 | 17 | 모의 = KR 대회 계좌만 | `kis_venue.rs:335-340` | **OK** | 하 | |
 | 17 | (스펙 누락) US 불타기 꺼짐 | `manage.rs:8165` | ⚠ 모순 | 상 | §12-2 행과 같음. "같은 깊이" 원칙과 충돌 — 스펙에 적거나 코드를 바꿔야 함 |
 | 17 | (스펙 누락) X 종가 판정 시각 KR = 동시호가 직전 체결, US = 15:55 ET 근사 | `manage.rs:396,460-470,10842` | △ 부분 | 하 | 표에 행 추가 필요 |
