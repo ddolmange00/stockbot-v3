@@ -474,8 +474,16 @@ def test_us_revise_publishes_the_corrected_sessions_as_new_revisions(tmp_path: P
         )
 
     assert {effective(r) for r in rows} == {"HEALTHY"}
+    # 거래대금이 없는 분은 가격 품질로 HEALTHY(리드 46 2026-10-13: 가격과 거래대금을 따로), 봉과 모순되는
+    # 거래대금은 DEGRADED.
     assert (
         stockcore.effective_bar_quality("US", "kis-rest", "HEALTHY", 995_000, 1_005_000, 1000, None)
+        == "HEALTHY"
+    )
+    assert (
+        stockcore.effective_bar_quality(
+            "US", "kis-rest", "HEALTHY", 995_000, 1_005_000, 1000, 2_000_000_000
+        )
         == "DEGRADED"
     )
     assert stockcore.effective_bar_quality(
