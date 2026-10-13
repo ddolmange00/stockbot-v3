@@ -1,0 +1,48 @@
+//! `stock-judge` — the judgment layer: decisions as **tables**, one interpreter
+//! (`docs/research/2026-10-14-judgment-layer-design.md`, de 2026-10-14; contract
+//! `plan/impl/STAGE-BOUNDARIES.md`).
+//!
+//! A machine (`zone.resist`, `pm`, `exit` …) is a state enum and one table. A row is
+//! `state × event × condition → next state + actions + reason code`. Rows are ordered, and
+//! for each subject the first true row decides. A condition is a boolean expression over
+//! **predicate names** in the package guard language (`stock_strategy::eval`): every
+//! comparison lives once, in the [`catalogue::Catalogue`]'s predicate definitions, and every
+//! number lives in a parameter, never in a row.
+//!
+//! # One tick
+//!
+//! ```text
+//! MatrixInput — one column per feature, parameter and judgment-state value (and per directly
+//!               supplied predicate), with the producers' causes of undecidable cells
+//!   → AtomMatrix::build: every predicate a table reads, evaluated over all subjects at once
+//!     (the guard language's column width), then its U meaning applied — skip and skip+note
+//!     read U as false (skip+note keeps the cause), hold leaves it undecidable
+//!   → decide_batch: each row's condition over the atom columns; per subject the first true
+//!     row of the chain — or UNJUDGED at the first undecidable row — and, apart from the
+//!     chain, every independent (protective) row that is true
+//!   → Decisions { chain: Decided(Decision) | Unjudged, independent: [Decision] }
+//! ```
+//!
+//! # What is not here
+//!
+//! No I/O, no clock, no import of stock-host or stock-stream (STAGE-BOUNDARIES §1). Composing
+//! the machines of one lot (protective first, one sell, the highest raise, one add after it)
+//! and the effector that turns actions into reducer events are the next layer.
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+pub mod action;
+pub mod catalogue;
+pub mod decide;
+pub mod error;
+pub mod matrix;
+pub mod property;
+pub mod table;
+
+pub use action::{Action, Verb};
+pub use catalogue::{Catalogue, CatalogueBuilder, CodeCatalogue, NameKind, UnknownMeaning};
+pub use decide::{AtomTruth, Decision, Decisions, Explanation, Outcome, Subject, decide_batch};
+pub use error::JudgeError;
+pub use matrix::{AtomMatrix, MatrixInput};
+pub use property::{Finding, Severity};
+pub use table::{Machine, Row, Table, TableHash};

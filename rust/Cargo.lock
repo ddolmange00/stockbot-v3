@@ -2581,6 +2581,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "stock-judge"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "sha2",
+ "stock-domain",
+ "stock-strategy",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "stock-lake"
 version = "0.1.0"
 dependencies = [

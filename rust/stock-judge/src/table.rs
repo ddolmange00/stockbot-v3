@@ -1,0 +1,375 @@
+//! A machine's table (design §4): TOML, compiled once at load through the guard language.
+//!
+//! ```toml
+//! [table]
+//! machine = "zone.resist"
+//! version = "zone.resist.2026-10-14.1"   # a name for people; the hash is the identity
+//! params  = ["approach_atr", "buffer_bps", "rvol_min", "tp_min_strength"]
+//! events  = ["bar.M15", "bar.M5"]
+//!
+//! [[row]]                                 # order = priority
+//! id    = "r1"
+//! state = ["Watching", "Touched"]         # absent = every state
+//! event = "bar.M15"                       # absent = every event
+//! when  = "m15_fresh AND m15_close_gt_band_hi AND rvol_session_ge_min"
+//! next  = "Idle"                          # absent = stays
+//! do    = ["raise_stop(h_prime)", "withdraw_legs(LEGS_WITHDRAWN_ON_ZONE_BREAKOUT)"]
+//! code  = "PM_ZONE_BREAKOUT"
+//! # independent = true                   # judged apart from the chain (a raise, an add)
+//! # protective  = true                   # a protective trigger: independent, and its skip
+//! #                                        atoms need a basis (design §9-5)
+//! # refusal_codes = { adds_lt_max = "max_adds_reached" }
+//! ```
+//!
+//! Load refuses, whole: a document off the schema, another machine, a repeated row id, an
+//! unknown state or event, a condition that is not boolean over predicate names
+//! (`ROW_NOT_BOOLEAN`, `UNDECLARED_INPUT`), a predicate reading a parameter the table does not
+//! declare, an unknown verb, level function or reason code, a last row that is not the
+//! default row (every state, every event, `TRUE`, no change), and a property of design §9
+//! that does not hold ([`crate::property`]).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use stock_strategy::eval::Program;
+
+use crate::action::{Action, require_code};
+use crate::catalogue::{Catalogue, CodeCatalogue, NameKind};
+use crate::error::JudgeError;
+use crate::property;
+
+/// A machine: its name in tables and its states. Implemented by a marker type (`Clone`,
+/// `Debug`, `PartialEq` and `Eq`, so the derived impls of the generic types apply to every
+/// machine).
+pub trait Machine: Clone + core::fmt::Debug + PartialEq + Eq {
+    /// The name a table document gives (`zone.resist`, `pm`, `exit` …).
+    const ID: &'static str;
+    /// The state type.
+    type State: Copy + Eq + Ord + core::fmt::Debug;
+    /// Every state, with its table spelling.
+    fn states() -> &'static [(&'static str, Self::State)];
+}
+
+/// The reason-registry owner of a machine's codes: its family, before the first `.`
+/// (`zone.resist` → `zone`).
+pub fn owner_of(machine: &str) -> &str {
+    machine.split('.').next().unwrap_or(machine)
+}
+
+/// The SHA-256 (hex) of a table's canonical form: its identity in the decision fingerprint
+/// (it replaces the hand-raised rule versions such as `PM_RULE`).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TableHash(pub String);
+
+/// One compiled row.
+#[derive(Clone, Debug)]
+pub struct Row<M: Machine> {
+    /// The row's id, unique in the table.
+    pub id: String,
+    /// The states it applies in; empty = every state.
+    pub states: Vec<M::State>,
+    /// The event it applies to; `None` = every event.
+    pub event: Option<String>,
+    /// The condition: boolean over predicate names.
+    pub condition: Program<String>,
+    /// The next state; `None` = stays.
+    pub next: Option<M::State>,
+    /// What the row does.
+    pub actions: Vec<Action>,
+    /// The reason code it decides with.
+    pub code: Option<String>,
+    /// Judged apart from the chain: it never stops the chain and nothing above it stops it
+    /// (a raise or an add that compose combines, design §3; every protective row).
+    pub independent: bool,
+    /// A protective trigger (design §3 step 0, §3-1 1–5): independent, and a sub-machine of its
+    /// own — its U never touches another protective row (property 9) — whose skip atoms each
+    /// carry a protective skip basis (property 5).
+    pub protective: bool,
+    /// For a row whose F is itself worth recording (an add that did not happen): the code of
+    /// the first false atom, by atom.
+    pub refusal_codes: BTreeMap<String, String>,
+}
+
+impl<M: Machine> Row<M> {
+    /// Whether the row applies to a subject in `state` judged on `event`.
+    pub fn applies(&self, state: M::State, event: Option<&str>) -> bool {
+        let state_ok = self.states.is_empty() || self.states.contains(&state);
+        let event_ok = match (&self.event, event) {
+            (None, _) => true,
+            (Some(row), Some(event)) => row == event,
+            (Some(_), None) => false,
+        };
+        state_ok && event_ok
+    }
+
+    /// Whether this is the default row: every state, every event, `TRUE`, no change.
+    pub fn is_default(&self) -> bool {
+        self.states.is_empty()
+            && self.event.is_none()
+            && self.condition.source().trim().eq_ignore_ascii_case("TRUE")
+            && self.next.is_none()
+            && self.actions.is_empty()
+            && self.code.is_none()
+            && !self.independent
+            && !self.protective
+            && self.refusal_codes.is_empty()
+    }
+}
+
+/// A machine's loaded table.
+#[derive(Clone, Debug)]
+pub struct Table<M: Machine> {
+    version: String,
+    params: BTreeSet<String>,
+    events: BTreeSet<String>,
+    rows: Vec<Row<M>>,
+    hash: TableHash,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TableDoc {
+    table: HeaderDoc,
+    row: Vec<RowDoc>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HeaderDoc {
+    machine: String,
+    version: String,
+    #[serde(default)]
+    params: Vec<String>,
+    #[serde(default)]
+    events: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RowDoc {
+    id: String,
+    #[serde(default)]
+    state: Vec<String>,
+    #[serde(default)]
+    event: Option<String>,
+    when: String,
+    #[serde(default)]
+    next: Option<String>,
+    #[serde(default, rename = "do")]
+    actions: Vec<String>,
+    #[serde(default)]
+    code: Option<String>,
+    #[serde(default)]
+    independent: bool,
+    #[serde(default)]
+    protective: bool,
+    #[serde(default)]
+    refusal_codes: BTreeMap<String, String>,
+}
+
+impl<M: Machine> Table<M> {
+    /// Loads and checks a table document (module doc).
+    pub fn load(
+        source: &str,
+        catalogue: &Catalogue,
+        codes: &dyn CodeCatalogue,
+    ) -> Result<Table<M>, JudgeError> {
+        let doc: TableDoc =
+            toml::from_str(source).map_err(|error| JudgeError::Document(error.to_string()))?;
+        if doc.table.machine != M::ID {
+            return Err(JudgeError::MachineMismatch {
+                expected: M::ID,
+                found: doc.table.machine,
+            });
+        }
+        let params: BTreeSet<String> = doc.table.params.iter().cloned().collect();
+        for param in &params {
+            if !matches!(catalogue.value(param), Some((NameKind::Param, _))) {
+                return Err(JudgeError::Document(format!(
+                    "the table declares `{param}`, which is no catalogue parameter"
+                )));
+            }
+        }
+        let events: BTreeSet<String> = doc.table.events.iter().cloned().collect();
+        let owner = owner_of(M::ID);
+        let mut seen = BTreeSet::new();
+        let mut rows = Vec::with_capacity(doc.row.len());
+        for row in &doc.row {
+            if !seen.insert(row.id.clone()) {
+                return Err(JudgeError::DuplicateRow {
+                    row: row.id.clone(),
+                });
+            }
+            rows.push(
+                compile_row::<M>(row, catalogue, codes, owner, &params, &events)
+                    .map_err(|error| error.in_row(&row.id))?,
+            );
+        }
+        if !rows.last().is_some_and(Row::is_default) {
+            return Err(JudgeError::NoDefaultRow);
+        }
+        let table = Table {
+            version: doc.table.version.clone(),
+            params,
+            events,
+            rows,
+            hash: table_hash(&doc),
+        };
+        property::check_load(&table, catalogue)?;
+        Ok(table)
+    }
+
+    /// The version name the document gives.
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// The parameters the table declares.
+    pub fn params(&self) -> &BTreeSet<String> {
+        &self.params
+    }
+
+    /// The events the table declares.
+    pub fn events(&self) -> &BTreeSet<String> {
+        &self.events
+    }
+
+    /// The rows, in priority order; the last is the default row.
+    pub fn rows(&self) -> &[Row<M>] {
+        &self.rows
+    }
+
+    /// The table's identity.
+    pub fn hash(&self) -> &TableHash {
+        &self.hash
+    }
+
+    /// Every predicate the rows read.
+    pub fn predicates(&self) -> BTreeSet<String> {
+        self.rows
+            .iter()
+            .flat_map(|row| row.condition.inputs().iter().cloned())
+            .collect()
+    }
+}
+
+fn state_named<M: Machine>(name: &str) -> Result<M::State, JudgeError> {
+    M::states()
+        .iter()
+        .find(|(spelling, _)| *spelling == name)
+        .map(|(_, state)| *state)
+        .ok_or_else(|| JudgeError::UnknownState {
+            machine: M::ID,
+            name: name.to_owned(),
+        })
+}
+
+fn compile_row<M: Machine>(
+    row: &RowDoc,
+    catalogue: &Catalogue,
+    codes: &dyn CodeCatalogue,
+    owner: &str,
+    params: &BTreeSet<String>,
+    events: &BTreeSet<String>,
+) -> Result<Row<M>, JudgeError> {
+    let states = row
+        .state
+        .iter()
+        .map(|name| state_named::<M>(name))
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(event) = &row.event
+        && !events.contains(event)
+    {
+        return Err(JudgeError::UnknownEvent {
+            name: event.clone(),
+        });
+    }
+    let condition = Program::compile_with(&row.when, &catalogue.predicate_binder())?;
+    if !condition.is_pure_boolean() {
+        return Err(JudgeError::RowNotBoolean);
+    }
+    for name in condition.inputs() {
+        let Some(predicate) = catalogue.predicate(name) else {
+            return Err(JudgeError::Document(format!(
+                "`{name}` bound as a predicate the catalogue does not hold"
+            )));
+        };
+        if let Some(param) = predicate.params().find(|param| !params.contains(*param)) {
+            return Err(JudgeError::ParamUndeclared {
+                name: param.to_owned(),
+            });
+        }
+    }
+    let next = row.next.as_deref().map(state_named::<M>).transpose()?;
+    let actions = row
+        .actions
+        .iter()
+        .map(|text| Action::parse(text, catalogue, codes, owner))
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(code) = &row.code {
+        require_code(codes, owner, code)?;
+    }
+    for (atom, code) in &row.refusal_codes {
+        if !condition.inputs().contains(atom) {
+            return Err(JudgeError::Document(format!(
+                "a refusal code names `{atom}`, which the condition does not read"
+            )));
+        }
+        require_code(codes, owner, code)?;
+    }
+    Ok(Row {
+        id: row.id.clone(),
+        states,
+        event: row.event.clone(),
+        condition,
+        next,
+        actions,
+        code: row.code.clone(),
+        independent: row.independent || row.protective,
+        protective: row.protective,
+        refusal_codes: row.refusal_codes.clone(),
+    })
+}
+
+/// The canonical form: every field in a fixed order, separated by the ASCII unit and record
+/// separators, the row order kept (it is the priority).
+fn table_hash(doc: &TableDoc) -> TableHash {
+    let mut hasher = Sha256::new();
+    let mut params = doc.table.params.clone();
+    params.sort();
+    let mut events = doc.table.events.clone();
+    events.sort();
+    hasher.update(format!(
+        "machine\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1e}",
+        doc.table.machine,
+        doc.table.version,
+        params.join("\u{1d}"),
+        events.join("\u{1d}")
+    ));
+    for row in &doc.row {
+        let refusals: Vec<String> = row
+            .refusal_codes
+            .iter()
+            .map(|(atom, code)| format!("{atom}={code}"))
+            .collect();
+        hasher.update(format!(
+            "row\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1e}",
+            row.id,
+            row.state.join("\u{1d}"),
+            row.event.as_deref().unwrap_or(""),
+            row.when.trim(),
+            row.next.as_deref().unwrap_or(""),
+            row.actions
+                .iter()
+                .map(|action| action.trim())
+                .collect::<Vec<_>>()
+                .join("\u{1d}"),
+            row.code.as_deref().unwrap_or(""),
+            row.independent,
+            row.protective,
+            refusals.join("\u{1d}")
+        ));
+    }
+    TableHash(hex::encode(hasher.finalize()))
+}
