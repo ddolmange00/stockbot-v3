@@ -48,6 +48,7 @@ use crate::composition::BarStore;
 use crate::composition::derive::{BREAKOUT_WARMUP, lane_breakout};
 use crate::composition::manage::ManageMemory;
 use crate::shadow_config::ShadowConfig;
+use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
 use crate::surface_http::envelope::SourceFile;
 
@@ -406,12 +407,18 @@ fn trade_of(
     }
     let symbol = instruments.symbol(&lot.instrument_id);
     let (name, name_reason) = named(names, instruments.market(&lot.instrument_id), symbol);
+    let mut display = json!({"symbol": symbol, "name": name, "name_blank_reason": name_reason});
+    // A blank symbol: the deployment's instrument map has no venue symbol for the lot.
+    blank::reason_nulls(&mut display, |key: &str| match key {
+        "symbol" => super::name_blank(name_reason.as_deref()),
+        _ => super::column_blank(key, "리뷰 귀속 거래 종목 표시"),
+    });
     let ps = state.map(|p| &p.state);
     TradeInput {
         position_id,
         market,
         instrument_id: lot.instrument_id.clone(),
-        display: json!({"symbol": symbol, "name": name, "name_blank_reason": name_reason}),
+        display,
         strategy_id: lot.strategy.clone(),
         package_version: lot.package_version.clone(),
         candidate_id,
@@ -783,40 +790,63 @@ pub fn attribution_with(
             .join("; ")
     });
     let files: Vec<SourceFile> = opened.files;
-    Ok((
-        json!({
-            "market": scope,
-            "period": {
-                "code": period_code,
-                "dates": markets.iter().map(|m| json!({
-                    "market": m.code(),
-                    "from": period.from.get(m.code()).copied().flatten().map(|d| d.to_string()),
-                    "to": period.to.get(m.code()).map(ToString::to_string),
-                })).collect::<Vec<_>>(),
-                "basis": "시장 현지 날짜 — 거래는 청산일, 후보는 발견일, 미진입은 결정일",
-            },
-            "rules": {
-                "attribution": kernel::ATTRIBUTION_RULE,
-                "verdict": kernel::VERDICT_RULE,
-                "post_exit_sessions": kernel::POST_EXIT_SESSIONS,
-                "path_basis": kernel::PATH_BASIS,
-                "r_basis": "순 R = 실현 손익(수수료·세금 차감) ÷ 진입 때 고정한 1R · 경로 R = 가격 차 ÷ 주당 위험",
-                "gates": kernel::VERDICT_TABLE.iter().map(|r| json!({"code": r.code, "sample": r.sample, "required": r.required, "threshold_bp": r.threshold_bp})).collect::<Vec<_>>(),
-            },
-            "accounts": accounts,
-            "totals": built.totals,
-            "groups": built.groups,
-            "combined": built.combined,
-            "trades": built.trades,
-            "trades_total_count": built.trades_total,
-            "trades_truncated": built.trades_total > kernel::TRADE_CAP,
-            "bars": bar_rows,
-            "gaps": gaps(),
-            "row_defects": review::defects_json(&defects),
-            "blank_reason": blank,
-        }),
-        files,
-    ))
+    let mut data = json!({
+        "market": scope,
+        "period": {
+            "code": period_code,
+            "dates": markets.iter().map(|m| window_row(&period, *m)).collect::<Vec<_>>(),
+            "basis": "시장 현지 날짜 — 거래는 청산일, 후보는 발견일, 미진입은 결정일",
+        },
+        "rules": {
+            "attribution": kernel::ATTRIBUTION_RULE,
+            "verdict": kernel::VERDICT_RULE,
+            "post_exit_sessions": kernel::POST_EXIT_SESSIONS,
+            "path_basis": kernel::PATH_BASIS,
+            "r_basis": "순 R = 실현 손익(수수료·세금 차감) ÷ 진입 때 고정한 1R · 경로 R = 가격 차 ÷ 주당 위험",
+            "gates": kernel::VERDICT_TABLE.iter().map(|r| json!({"code": r.code, "sample": r.sample, "required": r.required, "threshold_bp": r.threshold_bp})).collect::<Vec<_>>(),
+        },
+        "accounts": accounts,
+        "totals": built.totals,
+        "groups": built.groups,
+        "combined": built.combined,
+        "trades": built.trades,
+        "trades_total_count": built.trades_total,
+        "trades_truncated": built.trades_total > kernel::TRADE_CAP,
+        "bars": bar_rows,
+        "gaps": gaps(),
+        "row_defects": review::defects_json(&defects),
+        "blank_reason": blank,
+    });
+    reason_head(&mut data, scope);
+    Ok((data, files))
+}
+
+/// One market's reporting window (`period.dates[]`), its blank cell reasoned: the period
+/// `ALL` has no first date ([`window`]).
+fn window_row(period: &Period, market: MarketId) -> Value {
+    let mut row = json!({
+        "market": market.code(),
+        "from": period.from.get(market.code()).copied().flatten().map(|d| d.to_string()),
+        "to": period.to.get(market.code()).map(ToString::to_string),
+    });
+    blank::reason_nulls(&mut row, |key: &str| match key {
+        "from" if period.code == "ALL" => {
+            blank::not_applicable("전체 기간(ALL) — 시작일 없이 처음부터")
+        }
+        _ => super::column_blank(key, "ui.runtime_review_attribution.v1 period.dates"),
+    });
+    row
+}
+
+/// Why a cell of the model's head is blank: `combined` is the across-market roll-up only
+/// `market=ALL` asks for ([`kernel::build`]).
+fn reason_head(data: &mut Value, scope: &str) {
+    blank::reason_nulls(data, |key: &str| match key {
+        "combined" => blank::not_applicable(format!(
+            "시장 하나({scope}) 조회 — 시장 합산 묶음(combined)은 market=ALL 에서만"
+        )),
+        _ => super::column_blank(key, RUNTIME_REVIEW_ATTRIBUTION),
+    });
 }
 
 #[cfg(test)]

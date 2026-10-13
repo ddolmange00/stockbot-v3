@@ -644,10 +644,31 @@ fn every_exit_is_classified_and_measured_by_hand() {
         .collect();
     assert_eq!(currencies, ["KRW", "USD"]);
 
-    golden(
-        "review_attribution_kernel",
-        &json!({"groups": built.groups, "combined": built.combined, "totals": built.totals, "trades": built.trades}),
+    // SB-52: every blank cell says why — the accumulate lot's stops and R, the sells whose
+    // next session is not in yet, the rules the short lanes cannot read, the empty samples.
+    let h_stop = &h["initial_stop_blank_reason"];
+    assert_eq!(h_stop["code"], "NOT_APPLICABLE", "{h_stop}");
+    let pending = &b["exits"][1]["post"]["close_bp_blank_reason"];
+    assert_eq!(
+        (&pending["code"], &pending["have"], &pending["need"]),
+        (&json!("NOT_READY"), &json!(0), &json!(10)),
+        "{pending}"
     );
+    let unread = &a["alternative_exits"]["rows"][0]["date_blank_reason"];
+    assert_eq!(unread["code"], "UNJUDGEABLE", "{unread}");
+    let gated = &rect["verdicts"][0]["value_bp_blank_reason"];
+    assert_eq!(
+        (&gated["code"], &gated["have"], &gated["need"]),
+        (&json!("NOT_READY"), &json!(2), &json!(30)),
+        "{gated}"
+    );
+    let answer = json!({"groups": built.groups, "combined": built.combined, "totals": built.totals, "trades": built.trades});
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&answer);
+    assert!(
+        unreasoned.is_empty(),
+        "review attribution kernel: null without a reason at {unreasoned:?}"
+    );
+    golden("review_attribution_kernel", &answer);
 }
 
 #[test]
@@ -806,8 +827,11 @@ fn an_adverse_disclosure_exit_is_its_own_protective_class() {
     assert_eq!(i["exit_class"], "ADVERSE_DISCLOSURE");
     assert_eq!(i["exits"][0]["class"], "ADVERSE_DISCLOSURE");
     assert_eq!(i["net_r_bp"], -6_100);
-    golden(
-        "review_attribution_adverse_disclosure",
-        &json!({"trade": i, "totals": built.totals}),
+    let answer = json!({"trade": i, "totals": built.totals});
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&answer);
+    assert!(
+        unreasoned.is_empty(),
+        "review attribution adverse disclosure: null without a reason at {unreasoned:?}"
     );
+    golden("review_attribution_adverse_disclosure", &answer);
 }

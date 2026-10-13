@@ -98,6 +98,8 @@ use stock_data::calendar::{local_datetime, market_tz};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Fixed;
 
+use crate::surface_http::blank;
+
 /// Identity of the attribution rules (module doc).
 pub const ATTRIBUTION_RULE: &str = "review_attribution.v1";
 /// Identity of the verdict table ([`VERDICT_TABLE`]).
@@ -667,6 +669,8 @@ struct Post {
 struct ExitRow {
     class: ExitClass,
     cause: Option<String>,
+    /// The sell's intent id — named when its cause cannot be read from it (SB-52).
+    intent_id: String,
     qty: Fixed,
     price: Option<Fixed>,
     at_ns: Option<i64>,
@@ -686,6 +690,57 @@ struct AltExit {
     r_bp: Option<i64>,
     /// `r_bp` − the lot's actual gross R bp.
     vs_actual_bp: Option<i64>,
+    /// The held sessions, and those the rule could be read on (its indicators or look-back
+    /// there) — SB-52.
+    held: usize,
+    readable: usize,
+    /// Why the rule could be read on no held session, when so.
+    unread: Option<Value>,
+}
+
+/// What a replayed rule asks of a session (module doc, "Alternative exits").
+fn rule_condition(rule: &str) -> &'static str {
+    match rule {
+        "CLIMAX_EMA20_3ATR" => "종가 > EMA20 + 3×ATR14",
+        "CLIMAX_EMA20_4ATR" => "종가 > EMA20 + 4×ATR14",
+        "ONEIL_25PCT_15S" => "진입 15세션 안 종가 ≥ 평균 진입가 +25%",
+        "RUN_7OF8_15PCT" => "최근 8종가 중 7번 상승·종가 ≥ 평균 진입가 +15%",
+        _ => "정의되지 않은 규칙",
+    }
+}
+
+/// Why `rule` could be read on none of a lot's `held` sessions: the lane through the last
+/// held session holds `through` bars — fewer than the look-back the rule needs
+/// (`RUN_7OF8_15PCT` compares nine closes, EMA20 starts at the 20th bar) — or the
+/// indicators stopped early (`ema_series` ends at a mixed scale or a non-positive average).
+fn unread_rule(rule: &str, through: usize, held: usize) -> Value {
+    let short = |need: usize, what: &str| {
+        blank::unjudgeable(
+            format!(
+                "{rule} 판정 불가 — 보유 구간 마지막 세션까지 완료 일봉 {through}개, {what} {need}개 필요"
+            ),
+            "D1 완료 일봉",
+            "길이 부족",
+        )
+    };
+    match rule {
+        "RUN_7OF8_15PCT" => short(9, "최근 8종가 연속 비교에"),
+        "CLIMAX_EMA20_3ATR" | "CLIMAX_EMA20_4ATR" if through < 20 => {
+            short(20, "EMA20(ATR14 는 15개)에")
+        }
+        "CLIMAX_EMA20_3ATR" | "CLIMAX_EMA20_4ATR" => blank::unjudgeable(
+            format!(
+                "{rule} 판정 불가 — 보유 {held}세션 모두 EMA20·ATR14 값이 없음(지표가 가격 단위 혼재·비정상 값에서 멈춤)"
+            ),
+            "D1 완료 일봉 EMA20·ATR14",
+            "계산 불가",
+        ),
+        _ => blank::unjudgeable(
+            format!("{rule} 판정 불가 — 보유 {held}세션 중 규칙을 읽을 세션 없음"),
+            "D1 완료 일봉",
+            "판정 세션 없음",
+        ),
+    }
 }
 
 /// The four rules over `lane` (completed D1, oldest first) from the session
@@ -730,11 +785,25 @@ fn alternative_exits(
             _ => false,
         }
     };
+    // Whether a rule has its inputs at session `i` (the indicators, the look-back).
+    let readable = |rule: &str, i: usize| -> bool {
+        match rule {
+            "CLIMAX_EMA20_3ATR" | "CLIMAX_EMA20_4ATR" => {
+                ema.get(i).copied().flatten().is_some() && atr.get(i).copied().flatten().is_some()
+            }
+            "ONEIL_25PCT_15S" => i - first < 15,
+            "RUN_7OF8_15PCT" => i >= 8,
+            _ => false,
+        }
+    };
+    let through = held.last().map_or(0, |last| last + 1);
     Some(
         ALT_EXIT_RULES
             .iter()
-            .map(
-                |&rule| match held.iter().copied().find(|&i| fires(rule, i)) {
+            .map(|&rule| {
+                let read = held.iter().filter(|&&i| readable(rule, i)).count();
+                let unread = (read == 0).then(|| unread_rule(rule, through, held.len()));
+                match held.iter().copied().find(|&i| fires(rule, i)) {
                     Some(i) => {
                         let price = lane[i].close();
                         let r_bp = Q::of(price).sub(avg).and_then(|d| d.bp(unit));
@@ -744,6 +813,9 @@ fn alternative_exits(
                             price: Some(price),
                             r_bp,
                             vs_actual_bp: r_bp.zip(actual_r).map(|(alt, act)| alt - act),
+                            held: held.len(),
+                            readable: read,
+                            unread,
                         }
                     }
                     None => AltExit {
@@ -752,9 +824,12 @@ fn alternative_exits(
                         price: None,
                         r_bp: None,
                         vs_actual_bp: None,
+                        held: held.len(),
+                        readable: read,
+                        unread,
                     },
-                },
-            )
+                }
+            })
             .collect(),
     )
 }
@@ -782,6 +857,12 @@ struct Measured {
     /// Alternative exits of an R-bearing lot whose held sessions are in the
     /// lane (module doc); empty otherwise.
     alternatives: Vec<AltExit>,
+    /// What the roll-ups' blank reasons read (SB-52): the sleeve (`None` without the runner
+    /// state), whether the held high was above the average entry, whether every sell was
+    /// priced (an average exit exists).
+    sleeve: Option<String>,
+    peak_above: bool,
+    exit_priced: bool,
     row: Value,
 }
 
@@ -864,14 +945,31 @@ fn measure(trade: &TradeInput, bars: &Bars) -> Measured {
     let exit_date = closed_at.map(|ns| local_date(market, ns));
     let mut path_status = "MISSING";
     let mut path_blank: Option<String> = None;
+    // Why the path figures are blank while the path is not measured (SB-52).
+    let mut path_why: Option<Value> = None;
+    let mut peak_above = false;
     let (mut mfe, mut mae, mut mfe_pct, mut mae_pct, mut capture) = (None, None, None, None, None);
     let mut sessions: Option<u32> = None;
     match (lane, entry_date, exit_date, avg_entry) {
-        (None, ..) => path_blank = Some("이 종목의 완료 일봉을 읽지 못함".into()),
-        (_, None, ..) | (_, _, None, _) => {
-            path_blank = Some("진입·청산 시각이 없어 보유 구간을 정할 수 없음".into());
+        (None, ..) => {
+            let text = "이 종목의 완료 일봉을 읽지 못함";
+            path_why = Some(blank::unjudgeable(text, "D1 완료 일봉", "없음"));
+            path_blank = Some(text.into());
         }
-        (_, _, _, None) => path_blank = Some("체결가가 없어 평균 진입가를 정할 수 없음".into()),
+        (_, None, ..) | (_, _, None, _) => {
+            let text = "진입·청산 시각이 없어 보유 구간을 정할 수 없음";
+            path_why = Some(blank::unjudgeable(text, "진입·청산 체결 시각", "시각 없음"));
+            path_blank = Some(text.into());
+        }
+        (_, _, _, None) => {
+            let text = "체결가가 없어 평균 진입가를 정할 수 없음";
+            path_why = Some(blank::unjudgeable(
+                text,
+                "매수 체결가(execution_lot_events)",
+                "체결가 없음",
+            ));
+            path_blank = Some(text.into());
+        }
         (Some(lane), Some(from), Some(to), Some(avg)) => {
             let held: Vec<&Bar> = lane
                 .iter()
@@ -882,11 +980,13 @@ fn measure(trade: &TradeInput, bars: &Bars) -> Measured {
                 .collect();
             let last_day = lane.last().map(|b| local_date(market, b.ts_ns()));
             if held.is_empty() {
+                path_why = Some(held_gap(lane, market, (from, to)));
                 path_blank = Some(format!("{from}~{to} 완료 일봉 없음"));
             } else {
                 let high = held.iter().map(|b| Q::of(b.high())).max();
                 let low = held.iter().map(|b| Q::of(b.low())).min();
                 if let (Some(high), Some(low)) = (high, low) {
+                    peak_above = high > avg;
                     mfe = high.sub(avg).and_then(|d| d.bp(unit_of(avg)));
                     mae = low.sub(avg).and_then(|d| d.bp(unit_of(avg)));
                     mfe_pct = high.sub(avg).and_then(|d| d.bp(avg));
@@ -964,6 +1064,7 @@ fn measure(trade: &TradeInput, bars: &Bars) -> Measured {
             ExitRow {
                 class: *class,
                 cause: leg.cause.clone(),
+                intent_id: leg.intent_id.clone(),
                 qty: leg.qty,
                 price: leg.price,
                 at_ns: leg.at_ns,
@@ -996,44 +1097,54 @@ fn measure(trade: &TradeInput, bars: &Bars) -> Measured {
         notes.push("execd 체결 시각을 읽지 못해 결정 시각으로 보유 구간을 잡음".into());
     }
 
-    let exit_rows: Vec<Value> = exits
+    let exit_rows: Vec<Value> = exits.iter().map(|e| exit_json(e, unit_r)).collect();
+    let exit_priced = avg_exit.is_some();
+    // The lot's gross R reason — also why an alternative's difference to it is blank.
+    let gross_why = gross_r_blank(trade, avg_entry, avg_exit, r_unit);
+    let alternative_rows: Vec<Value> = alternatives
         .iter()
-        .map(|e| {
-            json!({
-                "class": e.class.code(),
-                "family": e.class.family(),
-                "cause": e.cause,
-                "qty": super::super::read::fixed(e.qty),
-                "price": e.price.map(super::super::read::fixed),
-                "at": at_text(e.at_ns),
-                "post": e.post.as_ref().map(|p| json!({
-                    "unit": if unit_r { "R" } else { "PCT" },
-                    "sessions": p.sessions,
-                    "horizon": POST_EXIT_SESSIONS,
-                    "complete": p.complete,
-                    "path_bp": p.path,
-                    "max_high_bp": p.max_high,
-                    "min_low_bp": p.min_low,
-                    "close_bp": p.close,
-                    "reclaimed_entry": p.reclaimed,
-                    "reclaim_session": p.reclaim_session,
-                })),
-                "post_blank_reason": e.post_blank,
-            })
+        .map(|a| {
+            let mut row = json!({
+                "rule": a.rule,
+                "fired": a.date.is_some(),
+                "date": a.date.map(|d| d.to_string()),
+                "price": a.price.map(super::super::read::fixed),
+                "r_bp": a.r_bp,
+                "vs_actual_bp": a.vs_actual_bp,
+            });
+            blank::reason_nulls(&mut row, |key: &str| alt_blank(a, key, &gross_why));
+            row
         })
         .collect();
     let alternative_json = json!({
         "rule": ALT_EXIT_RULE,
         "basis": "D1_CLOSE_GROSS",
-        "rows": alternatives.iter().map(|a| json!({
-            "rule": a.rule,
-            "fired": a.date.is_some(),
-            "date": a.date.map(|d| d.to_string()),
-            "price": a.price.map(super::super::read::fixed),
-            "r_bp": a.r_bp,
-            "vs_actual_bp": a.vs_actual_bp,
-        })).collect::<Vec<_>>(),
+        "rows": alternative_rows,
         "blank_reason": alternatives.is_empty().then_some("청산 전이거나 R·일봉이 없어 대안 청산을 재지 않음"),
+    });
+    let mut path_json = json!({
+        "status": path_status,
+        "basis": PATH_BASIS,
+        "unit": if unit_r { "R" } else { "PCT" },
+        "mfe_bp": if unit_r { mfe } else { mfe_pct },
+        "mae_bp": if unit_r { mae } else { mae_pct },
+        "mfe_pct_bp": mfe_pct,
+        "mae_pct_bp": mae_pct,
+        "capture_bp": capture,
+        "blank_reason": path_blank,
+    });
+    blank::reason_nulls(&mut path_json, |key: &str| match (&path_why, key) {
+        (Some(why), "mfe_bp" | "mae_bp" | "mfe_pct_bp" | "mae_pct_bp" | "capture_bp") => {
+            why.clone()
+        }
+        (None, "capture_bp") if !exit_priced => average_blank(&trade.sells, "매도"),
+        (None, "capture_bp") if !peak_above => blank::not_applicable(
+            "보유 구간 최고가가 평균 진입가 이하(MFE ≤ 0) — 청산 효율(실현 ÷ MFE) 정의되지 않음",
+        ),
+        (None, "mfe_bp" | "mae_bp" | "mfe_pct_bp" | "mae_pct_bp" | "capture_bp") => {
+            range_blank("보유 경로(bp)")
+        }
+        _ => super::super::column_blank(key, "리뷰 귀속 보유 경로"),
     });
     let mut row = json!({
         "position_id": trade.position_id,
@@ -1065,17 +1176,7 @@ fn measure(trade: &TradeInput, bars: &Bars) -> Measured {
         "exit_class": class.code(),
         "exit_family": class.family(),
         "eligible": class.eligible(),
-        "path_metrics": {
-            "status": path_status,
-            "basis": PATH_BASIS,
-            "unit": if unit_r { "R" } else { "PCT" },
-            "mfe_bp": if unit_r { mfe } else { mfe_pct },
-            "mae_bp": if unit_r { mae } else { mae_pct },
-            "mfe_pct_bp": mfe_pct,
-            "mae_pct_bp": mae_pct,
-            "capture_bp": capture,
-            "blank_reason": path_blank,
-        },
+        "path_metrics": path_json,
         "exits": exit_rows,
         "alternative_exits": alternative_json,
         "blank_reason": (!notes.is_empty()).then(|| notes.join("; ")),
@@ -1085,6 +1186,42 @@ fn measure(trade: &TradeInput, bars: &Bars) -> Measured {
             map.insert(k.clone(), v.clone());
         }
     }
+    let stated = |key: &str| -> Value {
+        match key {
+            "candidate_id" => blank::unjudgeable(
+                "로트 핀의 진입 결정 id 가 러너 형식(entry:<후보 id>@<결정 ns>)이 아니고 러너 관리 기록(ManageMemory)에도 후보 id 가 없음",
+                "포지션 핀 entry_decision_id · position_state sidecar",
+                "후보 id 없음",
+            ),
+            "sleeve" => no_state("슬리브"),
+            "opened_at" | "entry_date" if trade.buys.is_empty() => no_legs("매수"),
+            "opened_at" | "entry_date" => time_blank(opened_at, "매수"),
+            "closed_at" | "exit_date" if trade.sells.is_empty() => no_legs("매도"),
+            "closed_at" | "exit_date" => time_blank(closed_at, "매도"),
+            "holding_sessions" => blank::unjudgeable(
+                format!(
+                    "완료 일봉으로 보유 세션을 세지 못함({}) — 러너 관리 기록의 보유 세션 수(sessions_seen)도 없음",
+                    path_blank.as_deref().unwrap_or("보유 구간 측정 없음")
+                ),
+                "D1 완료 일봉 · position_state sidecar sessions_seen",
+                "없음",
+            ),
+            "qty" | "avg_entry" => average_blank(&trade.buys, "매수"),
+            "avg_exit" => average_blank(&trade.sells, "매도"),
+            "initial_stop" => stop_blank(trade, "최초 손절가"),
+            "last_stop" => stop_blank(trade, "현재 손절가"),
+            "per_share_risk" => unit_blank(trade, avg_entry),
+            "slippage" => blank::unjudgeable(
+                "이 로트의 체결 중 슬리피지가 매겨지지 않은 체결이 있음 — 배분기는 기준가(주문 지정가)가 없는 체결(시장가 주문)의 슬리피지를 0 이 아닌 빈 값으로 둠",
+                "execution_lot_events 체결 배분 슬리피지(기준가 = 주문 지정가)",
+                "기준가 없음",
+            ),
+            "net_r_bp" => net_r_blank(trade),
+            "gross_r_bp" => gross_why.clone(),
+            _ => super::super::column_blank(key, "리뷰 귀속 거래 행"),
+        }
+    };
+    blank::reason_nulls(&mut row, stated);
     Measured {
         market,
         strategy_id: trade.strategy_id.clone(),
@@ -1104,8 +1241,304 @@ fn measure(trade: &TradeInput, bars: &Bars) -> Measured {
         holding,
         exits,
         alternatives,
+        sleeve: trade.sleeve.clone(),
+        peak_above,
+        exit_priced,
         row,
     }
+}
+
+// ── SB-52: why a trade's cell is blank ──────────────────────────────────────
+//
+// Each builder puts `<key>_blank_reason` beside every null it writes, read from the inputs
+// the value came from: a lot's legs, its runner state (sleeve, stops, 1R), its bars, a sell's
+// follow-up, an alternative rule's sessions. A catch-all names the object and the key.
+
+/// One sell of a lot as the model lists it, its blank cells reasoned: a cause the intent id
+/// does not give, the lot event's missing price, the instant, and in the follow-up the
+/// sessions not completed yet.
+fn exit_json(e: &ExitRow, unit_r: bool) -> Value {
+    let post = e.post.as_ref().map(|p| {
+        let mut post = json!({
+            "unit": if unit_r { "R" } else { "PCT" },
+            "sessions": p.sessions,
+            "horizon": POST_EXIT_SESSIONS,
+            "complete": p.complete,
+            "path_bp": p.path,
+            "max_high_bp": p.max_high,
+            "min_low_bp": p.min_low,
+            "close_bp": p.close,
+            "reclaimed_entry": p.reclaimed,
+            "reclaim_session": p.reclaim_session,
+        });
+        blank::reason_nulls(&mut post, |key: &str| post_blank(p, key));
+        post
+    });
+    let mut row = json!({
+        "class": e.class.code(),
+        "family": e.class.family(),
+        "cause": e.cause,
+        "qty": super::super::read::fixed(e.qty),
+        "price": e.price.map(super::super::read::fixed),
+        "at": at_text(e.at_ns),
+        "post": post,
+        "post_blank_reason": e.post_blank,
+    });
+    blank::reason_nulls(&mut row, |key: &str| match key {
+        "cause" => blank::unjudgeable(
+            format!(
+                "매도 의도 id {} 가 이 로트의 러너 청산 id(pm:<로트>:<원인>:<결정 ns>)가 아님 — 관리 원인 없음, 분류 UNKNOWN",
+                e.intent_id
+            ),
+            "execution_lot_events intent_id",
+            "러너 청산 id 아님",
+        ),
+        "price" => blank::unjudgeable(
+            "이 매도 체결의 로트 이벤트 체결가가 없음",
+            "runtime.sqlite execution_lot_events price_raw",
+            "체결가 없음",
+        ),
+        "at" => time_blank(e.at_ns, "이 매도의"),
+        _ => super::super::column_blank(key, "리뷰 귀속 매도 행"),
+    });
+    row
+}
+
+/// Why a cell of a sell's follow-up ([`Post`]) is blank: no session completed after the sell
+/// yet, or none of the sessions seen reached the average entry (the follow-up complete, or
+/// still running).
+fn post_blank(p: &Post, key: &str) -> Value {
+    let (seen, horizon) = (p.sessions, POST_EXIT_SESSIONS);
+    let progress = |text: String| {
+        blank::not_ready(
+            text,
+            u64::try_from(seen).ok(),
+            u64::try_from(horizon).ok(),
+            "세션",
+        )
+    };
+    match key {
+        "max_high_bp" | "min_low_bp" | "close_bp" | "reclaim_session" if seen == 0 => progress(
+            format!("청산일 뒤 완료된 세션 없음 — 다음 세션 일봉 적재 전(추적 0/{horizon} 세션)"),
+        ),
+        "reclaim_session" if p.complete => blank::not_applicable(format!(
+            "청산 뒤 {horizon}세션 동안 고가가 평균 진입가에 닿지 않음 — 회복 없음"
+        )),
+        "reclaim_session" => progress(format!(
+            "청산 뒤 {seen}세션 동안 평균 진입가 회복 없음 — 추적 {seen}/{horizon} 세션 진행 중"
+        )),
+        "max_high_bp" | "min_low_bp" | "close_bp" => range_blank("청산 뒤 경로(bp)"),
+        _ => super::super::column_blank(key, "리뷰 귀속 청산 뒤 추적"),
+    }
+}
+
+/// Why a cell of one alternative-exit row is blank (module doc, "Alternative exits"): the
+/// rule could be read on no held session, was read but never met before the exit, or fired
+/// while the lot's actual gross R (`actual`, its own reason) is not known.
+fn alt_blank(a: &AltExit, key: &str, actual: &Value) -> Value {
+    match (a.date, key) {
+        (None, "date" | "price" | "r_bp" | "vs_actual_bp") => {
+            a.unread.clone().unwrap_or_else(|| {
+                blank::not_applicable(format!(
+                    "{}({}) — 진입~청산 {}세션 중 판정한 {}세션에서 발동하지 않음, 대안 청산 없음",
+                    a.rule,
+                    rule_condition(a.rule),
+                    a.held,
+                    a.readable
+                ))
+            })
+        }
+        (Some(_), "vs_actual_bp") if a.r_bp.is_some() => actual.clone(),
+        (Some(_), "r_bp" | "vs_actual_bp") => range_blank("대안 청산 R(bp)"),
+        _ => super::super::column_blank(key, "리뷰 귀속 대안 청산 행"),
+    }
+}
+
+/// Why a lot's bar lane holds no bar of its held window (`measure`): the lane ends before
+/// the entry (later sessions not loaded yet), starts after the exit (older than the bars
+/// read), or has a hole there.
+fn held_gap(lane: &[Bar], market: MarketId, (from, to): (NaiveDate, NaiveDate)) -> Value {
+    let first = lane.first().map(|b| local_date(market, b.ts_ns()));
+    let last = lane.last().map(|b| local_date(market, b.ts_ns()));
+    match (first, last) {
+        (Some(_), Some(last)) if last < from => blank::not_ready(
+            format!("완료 일봉이 {last} 까지만 있음 — 보유 구간 {from}~{to} 일봉 적재 전"),
+            None,
+            None,
+            "",
+        ),
+        (Some(first), Some(_)) if first > to => blank::unjudgeable(
+            format!("읽은 완료 일봉이 {first} 부터 — 보유 구간 {from}~{to} 은 읽은 이력보다 앞섬"),
+            "D1 완료 일봉",
+            "이력 범위 밖",
+        ),
+        (Some(_), Some(_)) => blank::unjudgeable(
+            format!("보유 구간 {from}~{to} 에 완료 일봉 없음 — 일봉 이력 공백"),
+            "D1 완료 일봉",
+            "이력 공백",
+        ),
+        _ => blank::unjudgeable("이 종목의 완료 일봉 0개", "D1 완료 일봉", "없음"),
+    }
+}
+
+/// A lot with no fill of one side (`side` = 매수 · 매도): the replayed ledger holds none.
+fn no_legs(side: &str) -> Value {
+    blank::unjudgeable(
+        format!("로트에 {side} 체결 기록 없음"),
+        "runtime.sqlite execution_lot_events",
+        "체결 없음",
+    )
+}
+
+/// Why an instant of a lot is blank: none of its `what` fills carries one — no execd fill
+/// time and no decision instant in the intent or pin id — or the one it carries is outside
+/// what RFC 3339 writes.
+fn time_blank(at: Option<i64>, what: &str) -> Value {
+    match at {
+        Some(_) => super::super::instant_blank("execd fills.occurred_at_ns · 결정 시각"),
+        None => blank::unjudgeable(
+            format!(
+                "{what} 체결 시각 없음 — execd 체결 시각도, 의도·핀 id 의 결정 시각도 읽지 못함"
+            ),
+            "execd fills.occurred_at_ns · 결정 id 시각",
+            "시각 없음",
+        ),
+    }
+}
+
+/// Why a lot's average price of one side (`side` = 매수 · 매도) is blank ([`weighted`]): no
+/// fill of that side, or a fill whose lot event carries no price.
+fn average_blank(legs: &[Leg], side: &str) -> Value {
+    let unpriced = legs.iter().filter(|leg| leg.price.is_none()).count();
+    if legs.is_empty() {
+        no_legs(side)
+    } else if unpriced > 0 {
+        blank::unjudgeable(
+            format!(
+                "{side} 체결 {}건 중 {unpriced}건의 로트 이벤트에 체결가가 없음 — 평균가·수량을 내지 않음",
+                legs.len()
+            ),
+            "runtime.sqlite execution_lot_events price_raw",
+            "체결가 없음",
+        )
+    } else {
+        range_blank("평균가(체결가 × 수량 ÷ 수량 합)")
+    }
+}
+
+/// Why a figure that comes from the lot's runner state is blank when the lot has none: no
+/// `position_state` row for it, or one `row_defects` names (`TradeInput::sleeve` is `None`).
+fn no_state(what: &str) -> Value {
+    blank::unjudgeable(
+        format!("이 로트의 러너 관리 상태(position_state)가 없거나 읽지 못함 — {what} 없음"),
+        "runtime.sqlite position_state",
+        "행 없음",
+    )
+}
+
+/// Why a lot's stop is blank: no runner state, an `ACCUMULATE` lot (no per-name stop,
+/// `STRATEGY.md` §7), else a state without the stop its sleeve carries.
+fn stop_blank(trade: &TradeInput, which: &str) -> Value {
+    match trade.sleeve.as_deref() {
+        None => no_state(which),
+        Some("ACCUMULATE") => blank::not_applicable("적립(ACCUMULATE) 로트 — 종목별 손절가 없음"),
+        Some(sleeve) => blank::unjudgeable(
+            format!("{sleeve} 로트의 러너 관리 상태에 {which} 없음"),
+            "runtime.sqlite position_state state_json",
+            "값 없음",
+        ),
+    }
+}
+
+/// Why a lot has no R unit (`measure`'s `r_unit`): an `ACCUMULATE` lot is measured in
+/// percent; a lot without its runner state has no stop; otherwise the runner's per-share
+/// risk is gone (stop raised to or above the cost) and the average entry less the initial
+/// stop is not known or not positive.
+fn unit_blank(trade: &TradeInput, avg_entry: Option<Q>) -> Value {
+    match (trade.sleeve.as_deref(), avg_entry, trade.initial_stop) {
+        (Some("ACCUMULATE"), ..) => blank::not_applicable(
+            "적립(ACCUMULATE) 로트 — R(주당 위험)을 두지 않고 진입가 대비 % 로 잼",
+        ),
+        (None, ..) => no_state("손절가·주당 위험"),
+        (_, None, _) => blank::unjudgeable(
+            "손절가가 평단 이상으로 올라 러너 주당 위험이 없고, 평균 진입가가 없어(체결가 없는 매수) 최초 손절가로 다시 잴 수 없음",
+            "매수 체결가(execution_lot_events)",
+            "체결가 없음",
+        ),
+        (_, _, None) => blank::unjudgeable(
+            "러너 관리 상태에 손절가가 없음 — 주당 위험 없음",
+            "runtime.sqlite position_state state_json",
+            "값 없음",
+        ),
+        _ => blank::unjudgeable(
+            "손절가가 평단 이상으로 올라 러너 주당 위험이 없고, 평균 진입가가 최초 손절가 이하 — 주당 위험이 0 이하",
+            "매수 체결가 · position_state 최초 손절가",
+            "0 이하",
+        ),
+    }
+}
+
+/// Why a lot's net R is blank: no runner state (no frozen 1R), an `ACCUMULATE` lot or another
+/// sleeve than `SWING` (net R is the swing lots' measure), a frozen 1R that is missing or not
+/// positive, or an R outside the integer range.
+fn net_r_blank(trade: &TradeInput) -> Value {
+    match (trade.sleeve.as_deref(), trade.initial_risk_1r) {
+        (None, _) => no_state("진입 때 고정한 1R"),
+        (Some("ACCUMULATE"), _) => blank::not_applicable(
+            "적립(ACCUMULATE) 로트 — 1R 이 없어 순 R 없음(손익은 통화 금액으로만)",
+        ),
+        (Some("SWING"), Some(r)) if r.raw() > 0 => range_blank("순 R(실현 손익 ÷ 1R)"),
+        (Some("SWING"), _) => blank::unjudgeable(
+            "진입 때 고정한 1R 이 없거나 0 이하 — 순 R 의 분모 없음",
+            "runtime.sqlite position_state initial_risk_1r",
+            "0 이하",
+        ),
+        (Some(sleeve), _) => blank::not_applicable(format!(
+            "{sleeve} 로트 — 순 R 은 1R 을 고정한 스윙(SWING) 로트만"
+        )),
+    }
+}
+
+/// Why a lot's gross R is blank: no R unit ([`unit_blank`]), no average entry or exit
+/// ([`average_blank`]), or an R outside the integer range.
+fn gross_r_blank(
+    trade: &TradeInput,
+    avg_entry: Option<Q>,
+    avg_exit: Option<Q>,
+    r_unit: Option<Q>,
+) -> Value {
+    if r_unit.is_none() {
+        unit_blank(trade, avg_entry)
+    } else if avg_entry.is_none() {
+        average_blank(&trade.buys, "매수")
+    } else if avg_exit.is_none() {
+        average_blank(&trade.sells, "매도")
+    } else {
+        range_blank("총 R((평균 청산가 − 평균 진입가) ÷ 주당 위험)")
+    }
+}
+
+/// A figure whose inputs are all there but that the exact arithmetic did not state: a
+/// floored ratio or sum outside the integer range, or a denominator that is not positive
+/// ([`Q::bp`], [`weighted`], [`mean`]) — a defensive line.
+fn range_blank(what: &str) -> Value {
+    blank::unjudgeable(
+        format!(
+            "{what} — 입력은 있으나 정확 계산이 정수 범위를 넘거나 분모가 0 이하라 값을 쓰지 않음"
+        ),
+        what,
+        "계산 범위 밖",
+    )
+}
+
+/// The counted causes of an empty sample: `label n건` for each cause with a count, joined.
+fn counted(parts: &[(&str, usize)]) -> String {
+    parts
+        .iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(label, n)| format!("{label} {n}건"))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn trim_zeros(text: String) -> String {
@@ -1157,16 +1590,30 @@ fn funnel_json(candidates: &[&CandidateInput]) -> Value {
         *drops.entry((stage, reason)).or_default() += 1;
     }
     const STAGES: [&str; 3] = ["SCENARIO", "TRIGGER", "FILL"];
+    let mut conversion = json!({
+        "scenario_bp": rate(ready, n),
+        "trigger_bp": rate(triggered, ready),
+        "fill_bp": rate(filled, triggered),
+    });
+    // A rate is blank exactly when its denominator stage holds no candidate.
+    blank::reason_nulls(&mut conversion, |key: &str| match key {
+        "scenario_bp" => blank::not_applicable(
+            "이 기간에 발견된 이 묶음의 후보 0건 — 시나리오 준비 비율의 분모 없음",
+        ),
+        "trigger_bp" => blank::not_applicable(format!(
+            "시나리오 준비(SCENARIO_READY)에 이른 후보 0건(후보 {n}건) — 트리거 비율의 분모 없음"
+        )),
+        "fill_bp" => blank::not_applicable(format!(
+            "트리거된 후보 0건(후보 {n}건 · 시나리오 준비 {ready}건) — 체결 비율의 분모 없음"
+        )),
+        _ => super::super::column_blank(key, "리뷰 귀속 깔때기 전환율"),
+    });
     json!({
         "candidates": n,
         "scenario_ready": ready,
         "triggered": triggered,
         "filled": filled,
-        "conversion": {
-            "scenario_bp": rate(ready, n),
-            "trigger_bp": rate(triggered, ready),
-            "fill_bp": rate(filled, triggered),
-        },
+        "conversion": conversion,
         "drops": drops.into_iter().map(|((stage, reason), count)| json!({"stage": STAGES[stage], "reason": reason, "count": count})).collect::<Vec<_>>(),
     })
 }
@@ -1211,6 +1658,35 @@ fn no_trade_json(records: &[&NoTradeInput]) -> (Value, Missed) {
     let avoided: Vec<i64> = filled.iter().copied().filter(|v| *v < 0).collect();
     let flat = filled.iter().filter(|v| **v == 0).count();
     let sum = |v: &[i64]| -> i128 { v.iter().map(|x| i128::from(*x)).sum() };
+    let side = |values: &[i64], word: &str, others: &[(&str, usize)]| -> Value {
+        let mut out = json!({"n": values.len(), "r_sum_bp": i64::try_from(sum(values)).ok(), "median_bp": median(values)});
+        blank::reason_nulls(&mut out, |key: &str| match key {
+            "median_bp" if values.is_empty() => {
+                outcome_blank(word, records.len(), labeled.len(), others)
+            }
+            "median_bp" | "r_sum_bp" => range_blank("미진입 사후 R 합·중앙(bp)"),
+            _ => super::super::column_blank(key, "리뷰 귀속 미진입 사후 결과"),
+        });
+        out
+    };
+    let missed_json = side(
+        &missed,
+        "양수(놓친 기회)",
+        &[
+            ("체결 안 됨", not_filled),
+            ("0R", flat),
+            ("음수(피한 손실)", avoided.len()),
+        ],
+    );
+    let avoided_json = side(
+        &avoided,
+        "음수(피한 손실)",
+        &[
+            ("체결 안 됨", not_filled),
+            ("0R", flat),
+            ("양수(놓친 기회)", missed.len()),
+        ],
+    );
     let block = json!({
         "records": records.len(),
         "by_reason": by_reason,
@@ -1218,8 +1694,8 @@ fn no_trade_json(records: &[&NoTradeInput]) -> (Value, Missed) {
         "pending": records.len() - labeled.len(),
         "not_filled": not_filled,
         "flat": flat,
-        "missed": {"n": missed.len(), "r_sum_bp": i64::try_from(sum(&missed)).ok(), "median_bp": median(&missed)},
-        "avoided": {"n": avoided.len(), "r_sum_bp": i64::try_from(sum(&avoided)).ok(), "median_bp": median(&avoided)},
+        "missed": missed_json,
+        "avoided": avoided_json,
         "basis": "GROSS_NO_FEES",
     });
     (
@@ -1230,6 +1706,40 @@ fn no_trade_json(records: &[&NoTradeInput]) -> (Value, Missed) {
             avoided_sum: -sum(&avoided),
         },
     )
+}
+
+/// Why the median of one side (`word`) of the refusals' forward outcomes is blank
+/// (`no_trade_json`): no refusal in the window, refusals whose `no_trade_forward_d1.v1`
+/// label (`r_multiple_bp`) is not there yet, or labelled ones none of which landed on that
+/// side (`others` = where they landed).
+fn outcome_blank(word: &str, total: usize, labeled: usize, others: &[(&str, usize)]) -> Value {
+    let pending = total - labeled;
+    if total == 0 {
+        blank::not_applicable("이 기간 이 묶음의 미진입 기록 0건 — 사후 결과 없음")
+    } else if labeled == 0 {
+        blank::not_ready(
+            format!(
+                "미진입 {total}건 모두 사후 결과(R) 라벨 전 — 관찰 창(no_trade_forward_d1.v1)이 끝나야 라벨이 붙음"
+            ),
+            Some(0),
+            u64::try_from(total).ok(),
+            "건",
+        )
+    } else if pending > 0 {
+        blank::not_ready(
+            format!(
+                "미진입 {total}건 중 사후 결과(R) 라벨 전 {pending}건 — 라벨된 {labeled}건에는 사후 R 이 {word}인 건 없음"
+            ),
+            u64::try_from(labeled).ok(),
+            u64::try_from(total).ok(),
+            "건",
+        )
+    } else {
+        blank::not_applicable(format!(
+            "라벨된 미진입 {labeled}건 중 사후 R 이 {word}인 건 없음({})",
+            counted(others)
+        ))
+    }
 }
 
 /// The numbers the verdict table reads.
@@ -1274,7 +1784,7 @@ fn performance_json(trades: &[&Measured], figures: &mut Figures) -> Value {
         figures.r_n = rs.len() as u64;
         figures.r_mean = mean(&rs);
         figures.r_median = median(&rs);
-        json!({
+        let mut block = json!({
             "n": rs.len(),
             "mean_bp": mean(&rs),
             "median_bp": median(&rs),
@@ -1283,7 +1793,24 @@ fn performance_json(trades: &[&Measured], figures: &mut Figures) -> Value {
             "profit_factor_bp": if gl == 0 { Value::Null } else { json!(i64::try_from(gp * BP / gl).ok()) },
             "profit_factor_blank_reason": (gl == 0).then_some("손실 거래 없음 — PF 정의되지 않음"),
             "max_drawdown_bp": i64::try_from(max_fall(&rs.iter().map(|v| i128::from(*v)).collect::<Vec<_>>())).ok(),
-        })
+        });
+        blank::reason_nulls(&mut block, |key: &str| match key {
+            "avg_win_bp" if wins_r.is_empty() => blank::not_applicable(format!(
+                "순 R 이 양수인 청산 0건(R 청산 {}건) — 평균 이익 없음",
+                rs.len()
+            )),
+            "avg_loss_bp" if losses_r.is_empty() => blank::not_applicable(format!(
+                "순 R 이 음수인 청산 0건(R 청산 {}건) — 평균 손실 없음",
+                rs.len()
+            )),
+            "profit_factor_bp" if gl == 0 => blank::not_applicable(
+                "순 R 이 음수인 청산 0건 — 손익비(PF)의 분모(손실 합) 0, 정의되지 않음",
+            ),
+            "mean_bp" | "median_bp" | "avg_win_bp" | "avg_loss_bp" | "profit_factor_bp"
+            | "max_drawdown_bp" => range_blank("순 R 통계(bp)"),
+            _ => super::super::column_blank(key, "리뷰 귀속 순 R"),
+        });
+        block
     };
     let r_blank = if !r_block.is_null() {
         None
@@ -1329,7 +1856,7 @@ fn performance_json(trades: &[&Measured], figures: &mut Figures) -> Value {
                 let s = gp.scale.max(gl.scale);
                 i64::try_from(gp.at(s) * BP / -gl.at(s)).ok()
             });
-            json!({
+            let mut row = json!({
                 "currency": currency,
                 "trades": list.len(),
                 "net": net.text(),
@@ -1342,7 +1869,24 @@ fn performance_json(trades: &[&Measured], figures: &mut Figures) -> Value {
                 "max_drawdown": Amt { raw: max_fall(&steps), scale }.text(),
                 "slippage": slippage,
                 "basis": "NET_OF_FEES_AND_TAX",
-            })
+            });
+            let unslipped = list.iter().filter(|t| t.slippage.is_none()).count();
+            blank::reason_nulls(&mut row, |key: &str| match key {
+                "profit_factor_bp" if gl.raw == 0 => blank::not_applicable(format!(
+                    "{currency} 손실 거래 0건 — 손익비(PF)의 분모(손실 합) 0, 정의되지 않음"
+                )),
+                "slippage" => blank::unjudgeable(
+                    format!(
+                        "{currency} 거래 {}건 중 {unslipped}건에 슬리피지 없음 — 기준가(주문 지정가) 없는 체결이 있는 로트는 슬리피지를 재지 않아 합계를 내지 않음",
+                        list.len()
+                    ),
+                    "로트 슬리피지(체결 배분 기준가 = 주문 지정가)",
+                    "기준가 없음",
+                ),
+                "profit_factor_bp" => range_blank("통화별 손익비(bp)"),
+                _ => super::super::column_blank(key, "리뷰 귀속 통화별 손익"),
+            });
+            row
         })
         .collect();
     let holdings: Vec<i64> = trades
@@ -1354,7 +1898,22 @@ fn performance_json(trades: &[&Measured], figures: &mut Figures) -> Value {
     } else {
         json!(i64::try_from(wins * 10_000 / trades.len()).unwrap_or(0))
     };
-    json!({
+    let mut holding = json!({"n": holdings.len(), "median_sessions": median(&holdings), "max_sessions": holdings.iter().max()});
+    blank::reason_nulls(&mut holding, |key: &str| match key {
+        "median_sessions" | "max_sessions" if trades.is_empty() => {
+            blank::not_applicable("이 기간 이 묶음에 청산된 거래 0건 — 보유 세션 없음")
+        }
+        "median_sessions" | "max_sessions" => blank::unjudgeable(
+            format!(
+                "청산 {}건 모두 보유 세션 수 없음 — 완료 일봉 보유 구간도, 러너 보유 세션 기록(sessions_seen)도 없음",
+                trades.len()
+            ),
+            "D1 완료 일봉 · position_state sidecar sessions_seen",
+            "없음",
+        ),
+        _ => super::super::column_blank(key, "리뷰 귀속 보유 세션"),
+    });
+    let mut out = json!({
         "closed": trades.len(),
         "eligible": eligible.len(),
         "excluded": {
@@ -1368,9 +1927,15 @@ fn performance_json(trades: &[&Measured], figures: &mut Figures) -> Value {
         "r": r_block,
         "r_blank_reason": r_blank,
         "money": money,
-        "holding": {"n": holdings.len(), "median_sessions": median(&holdings), "max_sessions": holdings.iter().max()},
+        "holding": holding,
         "evidence_label": if (eligible.len() as u64) < R_SAMPLE_MIN { "HOLD" } else { "REVIEW" },
-    })
+    });
+    // `r` carries its own sentence (`r_blank_reason`); the win rate is blank only with no close.
+    blank::reason_nulls(&mut out, |key: &str| match key {
+        "win_rate_bp" => blank::not_applicable("이 기간 이 묶음에 청산된 거래 0건 — 승률 없음"),
+        _ => super::super::column_blank(key, "리뷰 귀속 성과"),
+    });
+    out
 }
 
 fn management_json(trades: &[&Measured], figures: &mut Figures) -> Value {
@@ -1387,12 +1952,18 @@ fn management_json(trades: &[&Measured], figures: &mut Figures) -> Value {
                 return None;
             }
             let rs: Vec<i64> = closed_by.iter().filter_map(|t| t.net_r).collect();
+            let mut net_r = json!({"n": rs.len(), "mean_bp": mean(&rs), "median_bp": median(&rs)});
+            blank::reason_nulls(&mut net_r, |key: &str| match key {
+                "mean_bp" | "median_bp" if rs.is_empty() => class_r_blank(*class, legs, &closed_by),
+                "mean_bp" | "median_bp" => range_blank("청산 종류별 순 R(bp)"),
+                _ => super::super::column_blank(key, "리뷰 귀속 청산 종류별 순 R"),
+            });
             Some(json!({
                 "class": class.code(),
                 "family": class.family(),
                 "exits": legs,
                 "lots_closed": closed_by.len(),
-                "net_r": {"n": rs.len(), "mean_bp": mean(&rs), "median_bp": median(&rs)},
+                "net_r": net_r,
             }))
         })
         .collect();
@@ -1400,6 +1971,8 @@ fn management_json(trades: &[&Measured], figures: &mut Figures) -> Value {
         .iter()
         .filter(|t| t.unit_r && t.class.eligible())
         .collect();
+    // Why every R roll-up below is blank when the group has no R strategy exit at all.
+    let no_r = no_r_trades(trades);
     let mfes: Vec<i64> = r_trades.iter().filter_map(|t| t.mfe).collect();
     let maes: Vec<i64> = r_trades.iter().filter_map(|t| t.mae).collect();
     // Exit capture of the lots that had at least 1R of room (`LOW_EXIT_CAPTURE`).
@@ -1448,37 +2021,380 @@ fn management_json(trades: &[&Measured], figures: &mut Figures) -> Value {
                 .filter_map(|t| t.alternatives.iter().find(|a| a.rule == rule))
                 .collect();
             let diffs: Vec<i64> = rows.iter().filter_map(|a| a.vs_actual_bp).collect();
-            json!({
+            let fired = rows.iter().filter(|a| a.date.is_some()).count();
+            let mut out = json!({
                 "rule": rule,
                 "lots": rows.len(),
-                "fired": rows.iter().filter(|a| a.date.is_some()).count(),
+                "fired": fired,
                 "better": diffs.iter().filter(|d| **d > 0).count(),
                 "worse": diffs.iter().filter(|d| **d < 0).count(),
                 "median_vs_actual_bp": median(&diffs),
                 "mean_vs_actual_bp": mean(&diffs),
-            })
+            });
+            blank::reason_nulls(&mut out, |key: &str| match key {
+                "median_vs_actual_bp" | "mean_vs_actual_bp" if diffs.is_empty() => no_r
+                    .clone()
+                    .unwrap_or_else(|| alt_rollup_blank(rule, &rows, fired, &r_trades)),
+                "median_vs_actual_bp" | "mean_vs_actual_bp" => range_blank("대안 청산 차이(bp)"),
+                _ => super::super::column_blank(key, "리뷰 귀속 대안 청산 집계"),
+            });
+            out
         })
         .collect::<Vec<_>>();
+    // The R samples' blank reasons: none at all (`no_r`), else why this sample is empty.
+    let path_sample = |what: &str| -> Value {
+        no_r.clone().unwrap_or_else(|| {
+            blank::unjudgeable(
+                format!(
+                    "R 전략 청산 {}건 모두 보유 경로를 재지 못함 — {what} 표본 없음(거래별 path_metrics 사유)",
+                    r_trades.len()
+                ),
+                "D1 완료 일봉 보유 경로",
+                "경로 없음",
+            )
+        })
+    };
+    let mut mfe = json!({"n": mfes.len(), "median_bp": median(&mfes), "p25_bp": percentile(&mfes, 25), "p75_bp": percentile(&mfes, 75)});
+    blank::reason_nulls(&mut mfe, |key: &str| match key {
+        "median_bp" | "p25_bp" | "p75_bp" if mfes.is_empty() => path_sample("MFE"),
+        "median_bp" | "p25_bp" | "p75_bp" => range_blank("MFE 분위(bp)"),
+        _ => super::super::column_blank(key, "리뷰 귀속 MFE"),
+    });
+    let mut mae = json!({"n": maes.len(), "median_bp": median(&maes), "p25_bp": percentile(&maes, 25), "p75_bp": percentile(&maes, 75)});
+    blank::reason_nulls(&mut mae, |key: &str| match key {
+        "median_bp" | "p25_bp" | "p75_bp" if maes.is_empty() => path_sample("MAE"),
+        "median_bp" | "p25_bp" | "p75_bp" => range_blank("MAE 분위(bp)"),
+        _ => super::super::column_blank(key, "리뷰 귀속 MAE"),
+    });
+    let mut room = json!({"n": captures.len(), "median_bp": median(&captures)});
+    blank::reason_nulls(&mut room, |key: &str| match key {
+        "median_bp" if captures.is_empty() => no_r.clone().unwrap_or_else(|| room_blank(&r_trades)),
+        "median_bp" => range_blank("MFE 1R 이상 청산 효율(bp)"),
+        _ => super::super::column_blank(key, "리뷰 귀속 MFE 1R 이상 청산 효율"),
+    });
+    let mut capture = json!({
+        "n": all_captures.len(), "median_bp": median(&all_captures),
+        "p25_bp": percentile(&all_captures, 25), "p75_bp": percentile(&all_captures, 75),
+        "room_1r": room,
+    });
+    blank::reason_nulls(&mut capture, |key: &str| match key {
+        "median_bp" | "p25_bp" | "p75_bp" if all_captures.is_empty() => {
+            no_r.clone().unwrap_or_else(|| capture_blank(&r_trades))
+        }
+        "median_bp" | "p25_bp" | "p75_bp" => range_blank("청산 효율 분위(bp)"),
+        _ => super::super::column_blank(key, "리뷰 귀속 청산 효율"),
+    });
+    let follow = |pick: fn(ExitClass) -> bool, what: &str| -> Value {
+        no_r.clone()
+            .unwrap_or_else(|| follow_blank(&r_trades, pick, what))
+    };
+    let mut after_stop = json!({"complete": stops.len(), "pending": stop_pending, "reclaimed": reclaimed, "rate_bp": stop_rate});
+    blank::reason_nulls(&mut after_stop, |key: &str| match key {
+        "rate_bp" if stops.is_empty() => follow(ExitClass::after_stop, STOP_EXITS),
+        "rate_bp" => range_blank("손절 후 반등 비율(bp)"),
+        _ => super::super::column_blank(key, "리뷰 귀속 손절 후 추적"),
+    });
+    let mut after_take = json!({"complete": further.len(), "pending": take_pending, "median_further_bp": median(&further), "mean_further_bp": mean(&further)});
+    blank::reason_nulls(&mut after_take, |key: &str| match key {
+        "median_further_bp" | "mean_further_bp" if further.is_empty() => {
+            follow(ExitClass::after_take, TAKE_EXITS)
+        }
+        "median_further_bp" | "mean_further_bp" => range_blank("익절 뒤 추가 상승(bp)"),
+        _ => super::super::column_blank(key, "리뷰 귀속 익절 후 추적"),
+    });
+    let mut after_time = json!({
+        "complete": closes.len(), "pending": time_pending, "median_close_bp": median(&closes),
+        "up": closes.iter().filter(|v| **v > 0).count(), "down": closes.iter().filter(|v| **v < 0).count(),
+    });
+    blank::reason_nulls(&mut after_time, |key: &str| match key {
+        "median_close_bp" if closes.is_empty() => follow(ExitClass::after_time, TIME_EXITS),
+        "median_close_bp" => range_blank("시간 청산 뒤 종가(bp)"),
+        _ => super::super::column_blank(key, "리뷰 귀속 시간 청산 후 추적"),
+    });
     json!({
         "unit": "R",
         "exits": exits,
-        "mfe": {"n": mfes.len(), "median_bp": median(&mfes), "p25_bp": percentile(&mfes, 25), "p75_bp": percentile(&mfes, 75)},
-        "mae": {"n": maes.len(), "median_bp": median(&maes), "p25_bp": percentile(&maes, 25), "p75_bp": percentile(&maes, 75)},
-        "capture": {
-            "n": all_captures.len(), "median_bp": median(&all_captures),
-            "p25_bp": percentile(&all_captures, 25), "p75_bp": percentile(&all_captures, 75),
-            "room_1r": {"n": captures.len(), "median_bp": median(&captures)},
-        },
-        "after_stop": {"complete": stops.len(), "pending": stop_pending, "reclaimed": reclaimed, "rate_bp": stop_rate},
-        "after_take": {"complete": further.len(), "pending": take_pending, "median_further_bp": median(&further), "mean_further_bp": mean(&further)},
-        "after_time": {
-            "complete": closes.len(), "pending": time_pending, "median_close_bp": median(&closes),
-            "up": closes.iter().filter(|v| **v > 0).count(), "down": closes.iter().filter(|v| **v < 0).count(),
-        },
+        "mfe": mfe,
+        "mae": mae,
+        "capture": capture,
+        "after_stop": after_stop,
+        "after_take": after_take,
+        "after_time": after_time,
         "horizon_sessions": POST_EXIT_SESSIONS,
         "path_basis": PATH_BASIS,
         "alternative_exits": alternative_rollup,
     })
+}
+
+// The classes each follow-up reads (`ExitClass::after_stop` · `after_take` · `after_time`),
+// named in its blank reasons.
+const STOP_EXITS: &str = "최초 손절류(INITIAL_STOP·PROTECTION_FALLBACK·EXIT_BY_AVG_STOP_LOSS)";
+const TAKE_EXITS: &str = "익절류(TAKE_PROFIT_1·2·TARGET_REACHED·EXIT_BY_AVG_TAKE_PROFIT·TRAIL_STOP·PROFIT_STOP·GIVEBACK)";
+const TIME_EXITS: &str = "시간·보유 한도(TIME_STOP·HOLDING_LIMIT)";
+
+/// Why a group has no R strategy exit to roll the path, capture, follow-up and alternative
+/// figures over (`management_json`'s `r_trades`): nothing closed, or every close was a lot
+/// without an R unit (an `ACCUMULATE` lot, or one whose R could not be set) or a manual /
+/// unreadable exit (`ExitClass::eligible`). `None` when there is one.
+fn no_r_trades(trades: &[&Measured]) -> Option<Value> {
+    if trades.is_empty() {
+        return Some(blank::not_applicable(
+            "이 기간 이 묶음에 청산된 거래 0건 — 집계할 표본 없음",
+        ));
+    }
+    if trades.iter().any(|t| t.unit_r && t.class.eligible()) {
+        return None;
+    }
+    let accumulate = trades
+        .iter()
+        .filter(|t| !t.unit_r && t.sleeve.as_deref() == Some("ACCUMULATE"))
+        .count();
+    let unset = trades.iter().filter(|t| !t.unit_r).count() - accumulate;
+    let unknown = trades
+        .iter()
+        .filter(|t| t.unit_r && t.class == ExitClass::Unknown)
+        .count();
+    let human = trades.len() - accumulate - unset - unknown;
+    let text = format!(
+        "R 로 잴 전략 청산 0건 — 청산 {}건: {}",
+        trades.len(),
+        counted(&[
+            ("적립(R 없음)", accumulate),
+            ("R 단위를 정하지 못한 로트", unset),
+            ("수동 청산(HUMAN, 측정 제외)", human),
+            ("청산 원인을 읽지 못한 매도(UNKNOWN, 측정 제외)", unknown),
+        ])
+    );
+    Some(if unset + unknown == 0 {
+        blank::not_applicable(text)
+    } else {
+        blank::unjudgeable(text, "로트 주당 위험(R) · 청산 원인(의도 id)", "없음")
+    })
+}
+
+/// Why an exit class's net R is blank (`management_json`): no lot ended on that class (it
+/// appears only as an earlier sell of a lot, whose net R belongs to its last sell's class),
+/// or none of the lots it closed has a net R ([`net_r_blank`] per lot).
+fn class_r_blank(class: ExitClass, legs: usize, closed_by: &[&&Measured]) -> Value {
+    if closed_by.is_empty() {
+        return blank::not_applicable(format!(
+            "{} 로 끝난 로트 0건 — 이 종류는 로트 중간 매도 {legs}건으로만 나옴(로트의 순 R 은 마지막 매도 종류에 귀속)",
+            class.code()
+        ));
+    }
+    let accumulate = closed_by
+        .iter()
+        .filter(|t| t.sleeve.as_deref() == Some("ACCUMULATE"))
+        .count();
+    let stateless = closed_by.iter().filter(|t| t.sleeve.is_none()).count();
+    let other = closed_by.len() - accumulate - stateless;
+    let text = format!(
+        "{} 로 끝난 로트 {}건 모두 순 R 없음 — {}",
+        class.code(),
+        closed_by.len(),
+        counted(&[
+            ("적립(1R 없음)", accumulate),
+            ("러너 관리 상태 없음", stateless),
+            ("1R 없음·0 이하·계산 범위 밖", other),
+        ])
+    );
+    if stateless + other == 0 {
+        blank::not_applicable(text)
+    } else {
+        blank::unjudgeable(text, "로트 1R(position_state initial_risk_1r)", "없음")
+    }
+}
+
+/// Why the exit capture of a group's R strategy exits is blank (`management_json`): none was
+/// measured — no held path, a held high at or under the average entry (MFE ≤ 0: capture is
+/// not defined), or no average exit.
+fn capture_blank(r_trades: &[&&Measured]) -> Value {
+    let no_path = r_trades.iter().filter(|t| t.mfe.is_none()).count();
+    let no_peak = r_trades
+        .iter()
+        .filter(|t| t.mfe.is_some() && !t.peak_above)
+        .count();
+    let no_exit = r_trades
+        .iter()
+        .filter(|t| t.mfe.is_some() && t.peak_above && !t.exit_priced)
+        .count();
+    if no_path + no_peak + no_exit == 0 {
+        return range_blank("청산 효율(bp)");
+    }
+    let text = format!(
+        "R 전략 청산 {}건 중 청산 효율을 잰 거래 0건 — {}",
+        r_trades.len(),
+        counted(&[
+            ("보유 경로 없음", no_path),
+            ("최고가가 평균 진입가 이하(MFE ≤ 0)", no_peak),
+            ("평균 청산가 없음", no_exit),
+        ])
+    );
+    if no_path + no_exit == 0 {
+        blank::not_applicable(text)
+    } else {
+        blank::unjudgeable(text, "보유 경로 · 평균 청산가", "없음")
+    }
+}
+
+/// Why the exit capture over the R strategy exits with at least 1R of room is blank
+/// (`LOW_EXIT_CAPTURE`'s sample): no measured exit reached 1R of MFE, those that did still
+/// have a partial path (the exit session's bar not loaded), or no average exit.
+fn room_blank(r_trades: &[&&Measured]) -> Value {
+    let roomy = r_trades
+        .iter()
+        .filter(|t| t.mfe.is_some_and(|m| m >= 10_000))
+        .count();
+    let complete = r_trades
+        .iter()
+        .filter(|t| t.path_complete && t.mfe.is_some_and(|m| m >= 10_000))
+        .count();
+    let no_path = r_trades.iter().filter(|t| t.mfe.is_none()).count();
+    if roomy == 0 && no_path == 0 {
+        blank::not_applicable(format!(
+            "R 전략 청산 {}건 중 최대 유리 이동(MFE)이 1R 이상인 거래 0건 — 청산 효율 낮음 판정의 표본 아님",
+            r_trades.len()
+        ))
+    } else if roomy == 0 {
+        blank::unjudgeable(
+            format!(
+                "R 전략 청산 {}건 중 MFE 1R 이상인 거래 0건 — 보유 경로를 재지 못한 {no_path}건은 판정 밖",
+                r_trades.len()
+            ),
+            "D1 완료 일봉 보유 경로",
+            "경로 없음",
+        )
+    } else if complete == 0 {
+        blank::not_ready(
+            format!(
+                "MFE 1R 이상 {roomy}건 모두 보유 경로가 청산일 일봉 적재 전(PARTIAL) — 경로가 완결되면 셈"
+            ),
+            Some(0),
+            u64::try_from(roomy).ok(),
+            "건",
+        )
+    } else {
+        blank::unjudgeable(
+            format!("MFE 1R 이상·경로 완결 {complete}건 모두 평균 청산가 없음 — 청산 효율 없음"),
+            "매도 체결가(execution_lot_events)",
+            "체결가 없음",
+        )
+    }
+}
+
+/// Why a follow-up figure is blank (`after_stop` · `after_take` · `after_time`): no R
+/// strategy sell of those classes (`what`), or none whose ten sessions are complete — still
+/// running, or not measurable (no bars, instant or price: the sell's `post_blank_reason`).
+fn follow_blank(r_trades: &[&&Measured], pick: fn(ExitClass) -> bool, what: &str) -> Value {
+    let (mut legs, mut done, mut running) = (0_usize, 0_usize, 0_usize);
+    for t in r_trades {
+        for e in t.exits.iter().filter(|e| pick(e.class)) {
+            legs += 1;
+            match &e.post {
+                Some(p) if p.complete => done += 1,
+                Some(_) => running += 1,
+                None => {}
+            }
+        }
+    }
+    let unread = legs - done - running;
+    if legs == 0 {
+        blank::not_applicable(format!(
+            "R 전략 청산 중 {what} 매도 0건 — 청산 뒤 {POST_EXIT_SESSIONS}세션 추적 대상 없음"
+        ))
+    } else if done > 0 {
+        range_blank("청산 뒤 추적 통계(bp)")
+    } else if running > 0 {
+        blank::not_ready(
+            format!(
+                "{what} 매도 {legs}건 중 청산 뒤 {POST_EXIT_SESSIONS}세션 추적이 끝난 것 0건 — {}",
+                counted(&[("추적 중", running), ("경로를 재지 못함", unread)])
+            ),
+            Some(0),
+            u64::try_from(legs).ok(),
+            "건",
+        )
+    } else {
+        blank::unjudgeable(
+            format!(
+                "{what} 매도 {unread}건 모두 청산 뒤 경로를 재지 못함 — 매도별 post_blank_reason"
+            ),
+            "D1 완료 일봉 · 매도 체결 시각 · 체결가",
+            "없음",
+        )
+    }
+}
+
+/// Why an alternative rule's difference to the actual exits is blank (`management_json`):
+/// no R strategy exit has a complete held path (yet, or at all), the replay was refused for
+/// every one, the rule could be read on none of them, it never fired where it was read, or
+/// it fired only where the actual gross R is not known.
+fn alt_rollup_blank(rule: &str, rows: &[&AltExit], fired: usize, r_trades: &[&&Measured]) -> Value {
+    let complete = r_trades.iter().filter(|t| t.path_complete).count();
+    let partial = r_trades
+        .iter()
+        .filter(|t| !t.path_complete && t.mfe.is_some())
+        .count();
+    let missing = r_trades.len() - complete - partial;
+    if complete == 0 && partial > 0 {
+        return blank::not_ready(
+            format!(
+                "R 전략 청산 {}건 중 보유 경로가 완결된 거래 0건 — {}",
+                r_trades.len(),
+                counted(&[
+                    ("청산일 일봉 적재 전", partial),
+                    ("보유 경로 없음", missing)
+                ])
+            ),
+            Some(0),
+            u64::try_from(r_trades.len()).ok(),
+            "건",
+        );
+    }
+    if complete == 0 {
+        return blank::unjudgeable(
+            format!(
+                "R 전략 청산 {}건 모두 보유 경로를 재지 못함 — 대안 청산을 비교할 로트 없음",
+                r_trades.len()
+            ),
+            "D1 완료 일봉 보유 경로",
+            "경로 없음",
+        );
+    }
+    if rows.is_empty() {
+        return blank::unjudgeable(
+            format!(
+                "보유 경로가 완결된 R 청산 {complete}건 모두 대안 청산 재생이 일봉 지표 계산에서 거부됨"
+            ),
+            "D1 완료 일봉 EMA20·ATR14",
+            "계산 거부",
+        );
+    }
+    let read = rows.iter().filter(|a| a.unread.is_none()).count();
+    if fired == 0 && read == 0 {
+        blank::unjudgeable(
+            format!(
+                "{rule} 판정 불가 — 경로 완결 로트 {}건 모두 보유 세션에서 이 규칙을 읽지 못함(로트별 alternative_exits.rows 사유)",
+                rows.len()
+            ),
+            "D1 완료 일봉",
+            "판정 세션 없음",
+        )
+    } else if fired == 0 {
+        blank::not_applicable(format!(
+            "{rule}({}) — 판정한 로트 {read}건(경로 완결 {}건) 모두 청산 전 발동하지 않음, 실제와 비교할 값 없음",
+            rule_condition(rule),
+            rows.len()
+        ))
+    } else {
+        blank::unjudgeable(
+            format!(
+                "{rule} 발동 {fired}건 모두 실제 총 R 없음 — 평균 청산가가 없어 차이를 내지 않음"
+            ),
+            "매도 체결가(execution_lot_events)",
+            "체결가 없음",
+        )
+    }
 }
 
 // ── verdicts ────────────────────────────────────────────────────────────────
@@ -1647,7 +2563,7 @@ fn verdicts(f: &Figures) -> Vec<Value> {
             } else {
                 ("NOT_FIRED", text)
             };
-            json!({
+            let mut verdict = json!({
                 "code": rule.code,
                 "rule": VERDICT_RULE,
                 "severity": rule.severity,
@@ -1659,9 +2575,40 @@ fn verdicts(f: &Figures) -> Vec<Value> {
                 "value_bp": if n < rule.required { Value::Null } else { json!(value) },
                 "threshold_bp": rule.threshold_bp,
                 "text": text,
-            })
+            });
+            blank::reason_nulls(&mut verdict, |key: &str| match key {
+                "value_bp" if n < rule.required => blank::not_ready(
+                    format!(
+                        "{} — 판정 표본({}) {n}/{}건, 표본이 차기 전에는 값·판정을 내지 않음",
+                        rule.label,
+                        sample_word(rule.sample),
+                        rule.required
+                    ),
+                    Some(n),
+                    Some(rule.required),
+                    "건",
+                ),
+                "value_bp" => range_blank("판정 값(bp)"),
+                _ => super::super::column_blank(key, "리뷰 귀속 판정"),
+            });
+            verdict
         })
         .collect()
+}
+
+/// What a verdict's sample counts (`VerdictRule::sample`), for its blank reason.
+fn sample_word(sample: &str) -> String {
+    match sample {
+        "R_CLOSED" => "순 R 이 있는 전략 청산".to_string(),
+        "ROOM_1R" => "보유 경로가 완결되고 MFE 1R 이상인 R 전략 청산".to_string(),
+        "AFTER_STOP" => format!("청산 뒤 {POST_EXIT_SESSIONS}세션 추적이 끝난 최초 손절류 매도"),
+        "AFTER_TAKE" => format!("청산 뒤 {POST_EXIT_SESSIONS}세션 추적이 끝난 익절류 매도"),
+        "AFTER_TIME" => {
+            format!("청산 뒤 {POST_EXIT_SESSIONS}세션 추적이 끝난 시간·보유 한도 매도")
+        }
+        "NO_TRADE_FILLED" => "사후 결과가 체결로 라벨된 미진입".to_string(),
+        _ => sample.to_string(),
+    }
 }
 
 fn group_json(key: &Key, group: &Group<'_>) -> Value {
@@ -1674,7 +2621,7 @@ fn group_json(key: &Key, group: &Group<'_>) -> Value {
     let management = management_json(&group.trades, &mut figures);
     let verdicts = verdicts(&figures);
     let fired = verdicts.iter().filter(|v| v["status"] == "FIRED").count();
-    json!({
+    let mut row = json!({
         "key": key_text(key),
         "market": key.0,
         "strategy_id": key.1,
@@ -1686,7 +2633,15 @@ fn group_json(key: &Key, group: &Group<'_>) -> Value {
         "verdicts": verdicts,
         "fired": fired,
         "sample": {"eligible": figures.r_n, "required": R_SAMPLE_MIN},
-    })
+    });
+    // Only the across-market rows (`combined`, the `ALL` total) leave the market blank.
+    blank::reason_nulls(&mut row, |cell: &str| match cell {
+        "market" => blank::not_applicable(
+            "시장 합산 묶음(ALL) — 한 시장에 속하지 않음(R·건수만 합산, 돈은 통화별)",
+        ),
+        _ => super::super::column_blank(cell, "리뷰 귀속 묶음"),
+    });
+    row
 }
 
 /// What [`build`] returns: the model's computed parts.

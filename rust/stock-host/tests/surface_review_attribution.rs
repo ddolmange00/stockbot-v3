@@ -706,6 +706,22 @@ fn the_ledger_is_attributed_by_strategy_detector_and_exit() {
     );
     assert_eq!(d["bars"][0]["status"], "PARTIAL");
 
+    // SB-52: every blank cell says why — the market-only request has no combined roll-up, the
+    // period ALL no first date, a market order's fills no slippage, a gated verdict no value.
+    assert_eq!(d["combined_blank_reason"]["code"], "NOT_APPLICABLE");
+    assert_eq!(
+        d["period"]["dates"][0]["from_blank_reason"]["code"],
+        "NOT_APPLICABLE"
+    );
+    assert_eq!(lot1["slippage_blank_reason"]["code"], "UNJUDGEABLE");
+    let gated = &total["verdicts"][0]["value_bp_blank_reason"];
+    assert_eq!(
+        (&gated["code"], &gated["have"], &gated["need"]),
+        (&json!("NOT_READY"), &json!(3), &json!(30)),
+        "{gated}"
+    );
+    reasoned("runtime_review_attribution_kr", d);
+
     golden("runtime_review_attribution_kr", &kr);
     let us = read(&fx, "US", None);
     assert_eq!(us["data"]["trades_total_count"], 0);
@@ -713,6 +729,7 @@ fn the_ledger_is_attributed_by_strategy_detector_and_exit() {
         row(&us["data"]["totals"], "key", "US||")["performance"]["closed"],
         0
     );
+    reasoned("runtime_review_attribution_us", &us["data"]);
     golden("runtime_review_attribution_us", &us);
     let all = read(&fx, "ALL", None);
     assert!(all["data"]["combined"].is_array());
@@ -720,7 +737,17 @@ fn the_ledger_is_attributed_by_strategy_detector_and_exit() {
         row(&all["data"]["totals"], "key", "ALL||")["performance"]["closed"],
         4
     );
+    reasoned("runtime_review_attribution_all", &all["data"]);
     golden("runtime_review_attribution_all", &all);
+}
+
+/// SB-52: no `null` of the model without its reason beside it.
+fn reasoned(model: &str, data: &Value) {
+    let unreasoned = stock_host::surface_http::blank::reasonless_nulls(data);
+    assert!(
+        unreasoned.is_empty(),
+        "{model}: null without a reason at {unreasoned:?}"
+    );
 }
 
 #[test]
