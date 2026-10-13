@@ -3175,8 +3175,8 @@ fn playbook_verdict(
             .entry_archetype()
             .map_or(0, |archetype| archetype.cap_bp()),
     };
-    // KR and US confirm alike on the confirmation lane (SB-47: the US M1 and M5
-    // are rolled from the socket's prints).
+    // KR and US confirm alike on the confirmation lane (both markets' M1 and M5
+    // from the REST minute tape since lead 6e 2026-10-14 decision 3).
     let confirm_all = completed_lane(
         context,
         package.ir.entry.confirm_tf.unwrap_or(Timeframe::M5),

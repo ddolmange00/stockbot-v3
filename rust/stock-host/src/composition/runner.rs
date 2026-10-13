@@ -2514,7 +2514,7 @@ pub struct Runner {
     /// `rs_3m_vs_sector_pp`'s member returns (`Runner::rs_readings`), keyed by
     /// member, window start and end, and the price basis' generation. A cache.
     rs_member_returns: std::sync::Mutex<RsMemberReturns>,
-    /// Where a US name's missing socket lane is explained (SB-47 part 2,
+    /// Where a name's missing minute lane is explained (SB-47 part 2,
     /// `lane_cause.rs`); `None` = not set (tests, replays without a collector).
     lane_causes: Option<super::lane_cause::LaneCauseSources>,
     /// The deployment's universe and the refresh beside it ([`Runner::set_universe_refresh`]).
@@ -4663,13 +4663,9 @@ impl Runner {
         &self.scan
     }
 
-    /// Turns the gate preview (`gate_preview.rs`) on — at most once per
-    /// `every_ns` of the tick's instant, reading the book through its own
-    /// `quotes`, never the decisions' reader — or off (`None`, the default; a
-    /// non-positive interval is off too). It never changes a decision: the
-    /// local runner turns it on with its observation recorder.
-    /// SB-47 part 2: where a US name's `DATA_NOT_READY` row reads why its
-    /// socket-fed lane is missing (`lane_cause.rs`).
+    /// SB-47 part 2: where a name's `DATA_NOT_READY` row reads why its minute
+    /// lane is missing (`lane_cause.rs`) — the tape's slot and age in a tape
+    /// market, the socket's coverage elsewhere.
     pub fn set_lane_causes(&mut self, sources: super::lane_cause::LaneCauseSources) {
         self.lane_causes = Some(sources);
     }
@@ -4827,9 +4823,10 @@ impl Runner {
 
     /// `row` with `; lane_cause <placement> <coverage>` appended to its
     /// condition (`lane_cause.rs`) when it is a `DATA_NOT_READY` whose `M1`
-    /// lane is not current at the decision — a US name the socket does not
-    /// carry, or a KR name the tape has not reached (HOT proximity A-1 7: its
-    /// tape slot and age say which) — so its price conditions are `MISSING`;
+    /// lane is not current at the decision — a name the tape has not reached
+    /// in a tape market (KR, US since lead 6e 2026-10-14; HOT proximity A-1 7:
+    /// its tape slot and age say which), or one the socket does not carry where
+    /// the lanes roll from the prints — so its price conditions are `MISSING`;
     /// `row` unchanged otherwise, or when the sources are not set.
     fn with_lane_cause(&self, row: NoTradeRecord) -> NoTradeRecord {
         use stock_runtime::no_trade::{NoTradeReason, NoTradeRecordDraft};
@@ -4878,6 +4875,11 @@ impl Runner {
         NoTradeRecord::new(draft).unwrap_or(row)
     }
 
+    /// Turns the gate preview (`gate_preview.rs`) on — at most once per
+    /// `every_ns` of the tick's instant, reading the book through its own
+    /// `quotes`, never the decisions' reader — or off (`None`, the default; a
+    /// non-positive interval is off too). It never changes a decision: the
+    /// local runner turns it on with its observation recorder.
     pub fn set_gate_preview(&mut self, preview: Option<(i64, Box<dyn QuoteSource>)>) {
         self.gate_preview =
             preview
