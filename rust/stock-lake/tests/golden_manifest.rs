@@ -611,6 +611,8 @@ fn the_symbol_master_dataset_is_registered() {
             // The KR kernels' regular-session day (owner 2026-10-12).
             "regular_session_values",
             "quotes",
+            // `stock_stream::flow`: per-second trade flow beside the quotes (SB-64).
+            "trade_flow",
             // `stock_stream::vi`: the polled KRX VI state (STRATEGY.md §5-1 X-3).
             "vi_state",
             // `stock_stream::ranks`: the polled KRX ranking lists (STR-32 §3 PB-MOM).
