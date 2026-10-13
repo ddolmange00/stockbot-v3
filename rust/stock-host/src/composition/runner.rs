@@ -409,7 +409,7 @@ use stock_strategy::lifecycle::{
 };
 use stock_strategy::registry::capability::{self, CapabilityId, CapabilityRegistry};
 use stock_strategy::registry::store::ActiveSet;
-use stock_strategy::swing_ladder::{ApproachSide, StarterFacts, decide_starter};
+use stock_strategy::swing_ladder::{ApproachSide, decide_starter_band};
 use stock_strategy::x1_floor::X1Floor;
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::BARS_DATASET;
@@ -441,8 +441,7 @@ use super::plan::{
     InstrumentFacts, MacroDial, PlanAccount, PlanBatch, PlanInput, PlanMarket, PlanPolicy,
     SUPPORTS_NO_KEY_LEVELS, SUPPORTS_NONE_BELOW, SUPPORTS_UNREADABLE, SetupCapital, SizingContext,
     SkippedDraft, StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, account_suffix,
-    chase_archetype, entry_intent_id, judge_one, plan, plan_starters, plans_starter, starter_draft,
-    takes_starter,
+    entry_intent_id, judge_one, plan, plan_starters, plans_starter, starter_draft, takes_starter,
 };
 use super::regime_basis::{BasisRead, RegimeBasisBook, RegimeBasisTable};
 use super::regular_sessions::{
@@ -6497,19 +6496,20 @@ impl Runner {
                     .and_then(|lines| lines.get(&pair))
                     .copied()
             }),
-            // `hot_set` `STARTER_ENTRY`: the package test `plan_account_starters` applies.
-            starter: self.instrument_market(instrument) == Some(MarketId::Us)
-                && self
-                    .active
-                    .members
-                    .get(id.strategy_id())
-                    .filter(|member| {
-                        member.verified.compiled.frozen.ir.identity.version == id.strategy_version()
-                    })
-                    .is_some_and(|member| {
-                        let ir = &member.verified.compiled.frozen.ir;
-                        plans_starter(&ir.capital_policy) && takes_starter(ir, id)
-                    }),
+            // `hot_set` `STARTER_ENTRY`: the package test `plan_account_starters` applies, KR
+            // and US alike (lead 46 2026-10-13: the starter is confirmed by a socket print in
+            // either market).
+            starter: self
+                .active
+                .members
+                .get(id.strategy_id())
+                .filter(|member| {
+                    member.verified.compiled.frozen.ir.identity.version == id.strategy_version()
+                })
+                .is_some_and(|member| {
+                    let ir = &member.verified.compiled.frozen.ir;
+                    plans_starter(&ir.capital_policy) && takes_starter(ir, id)
+                }),
         }
     }
 
@@ -9405,10 +9405,15 @@ impl Runner {
     /// its instrument's last view of the tick; every granted starter opens its
     /// lot with its plan.
     ///
-    /// Only an eligible candidate becomes a draft ([`decide_starter`]
-    /// pre-judged here so a waiting candidate writes nothing): its grade, its
-    /// source, its price below the trigger within the chase band. The grade
-    /// and the source are [`Runner::candidate_grade`]'s (`derive_grade.rs`,
+    /// Only a candidate inside its band becomes a draft
+    /// ([`decide_starter_band`] at `plan::starter_band_bp`, pre-judged here so a
+    /// waiting candidate writes nothing; the planner checks the same band):
+    /// confirmed by a socket print, its price below the trigger within the
+    /// draft's own chase cap (정민님 2026-10-13 decision h: one definition — the
+    /// score card the planner sizes by, and this band — and one confirmation).
+    /// The grade and the source ride the draft to be recorded on the
+    /// `CAPITAL_DECISION` (`plan::starter_record`), never gates. They are
+    /// [`Runner::candidate_grade`]'s (`derive_grade.rs`,
     /// `stock_strategy::candidate_grade`): the §3-3 grade over the axes this
     /// runner can measure — A only when the measured hits reach the A cut, a
     /// B or C that the unmeasured axes could still lift to A reads as unknown
@@ -9498,15 +9503,25 @@ impl Runner {
                 .get(instrument)
                 .filter(|fact| fact.at.decision_at_ns() <= now_ns)
                 .map(|fact| fact.family);
-            let eligible = decide_starter(&StarterFacts {
-                grade,
-                source_eligible,
-                extended: None,
-                price: i128::from(price.raw()),
-                anchor: i128::from(scenario.coordinates().entry().raw()),
-                approach: ApproachSide::Below,
-                band_bp: chase_archetype(family).cap_bp(),
-            });
+            // Decision h: the band the planner checks too (`plan::starter_band_bp`) — the grade
+            // and the source are recorded, never gates.
+            let band_bp = self
+                .active
+                .members
+                .get(candidate.strategy_id())
+                .map_or(0, |member| {
+                    super::plan::starter_band_bp(
+                        &member.verified.compiled.frozen.ir,
+                        &candidate,
+                        family,
+                    )
+                });
+            let eligible = decide_starter_band(
+                i128::from(price.raw()),
+                i128::from(scenario.coordinates().entry().raw()),
+                ApproachSide::Below,
+                band_bp,
+            );
             if !eligible.eligible {
                 continue;
             }

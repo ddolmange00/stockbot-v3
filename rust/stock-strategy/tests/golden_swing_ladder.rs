@@ -12,8 +12,8 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_strategy::swing_ladder::{
     ApproachSide, LadderGeometry, LadderRefusal, LegSource, PPM, StarterFacts, StarterGrade,
-    StarterLadderInput, decide_starter, main_leg_qty, place_ladder, plan_starter_ladder,
-    split_quantities,
+    StarterLadderInput, decide_starter, decide_starter_band, main_leg_qty, place_ladder,
+    plan_starter_ladder, split_quantities,
 };
 
 fn fixture() -> Value {
@@ -177,6 +177,34 @@ fn unknown_grade_or_source_is_no_starter() {
         ..base
     };
     assert_eq!(decide_starter(&other_source).reason, "SOURCE_INELIGIBLE");
+}
+
+/// Decision h (정민님 2026-10-13): the host's starter reads the band alone — the grade, the
+/// source and the extension are recorded there, never gates. `decide_starter` is the band behind
+/// its legacy gates.
+#[test]
+fn the_band_alone_decides_the_starter_under_decision_h() {
+    let band = |price| decide_starter_band(price, 10_000, ApproachSide::Below, 300);
+    assert!(
+        band(9_700).eligible,
+        "3 % under the trigger is inside a 300 bp band"
+    );
+    assert_eq!(band(9_699).reason, "OUTSIDE_PROXIMITY_BAND");
+    assert_eq!(band(10_000).reason, "ALREADY_CROSSED_ANCHOR");
+    assert_eq!(
+        decide_starter_band(9_900, 10_000, ApproachSide::Below, 0).reason,
+        "NON_POSITIVE_LEVELS"
+    );
+    let legacy = StarterFacts {
+        grade: Some(StarterGrade::A),
+        source_eligible: Some(true),
+        extended: None,
+        price: 9_699,
+        anchor: 10_000,
+        approach: ApproachSide::Below,
+        band_bp: 300,
+    };
+    assert_eq!(decide_starter(&legacy), band(9_699));
 }
 
 fn krw(raw: i64) -> Price {

@@ -446,9 +446,9 @@ use stock_strategy::registry::policy::{
 use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{
     ApproachSide, InvalidationLadderInput, LadderGeometry, LadderRefusal, ProfileLadderInput,
-    SETUP_LADDER_PAIRS, SetupLadderInput, StarterFacts, StarterGrade, StarterLadderInput,
-    decide_starter, main_leg_qty, plan_invalidation_ladder, plan_profile_ladder_on,
-    plan_setup_ladder_on, plan_starter_ladder,
+    SETUP_LADDER_PAIRS, SetupLadderInput, StarterGrade, StarterLadderInput, decide_starter_band,
+    main_leg_qty, plan_invalidation_ladder, plan_profile_ladder_on, plan_setup_ladder_on,
+    plan_starter_ladder,
 };
 
 use super::disclosure::DisclosureGate;
@@ -1459,6 +1459,38 @@ impl Prepared<'_> {
             (None, None) => LimitRule::Family(chase_archetype(family)),
         }
     }
+}
+
+/// The proximity band of a starter of `candidate` under the package `ir`, bp of `E` (정민님
+/// 2026-10-13 decision h, lead 46: one value for the runner's pre-filter and the planner) — the
+/// cap the draft's own order chases to ([`Prepared::limit_rule`]): a setup pair's rule archetype
+/// (`STRATEGY.md` §4 추격 상한: BREAKOUT 3.0 % · RECLAIM 1.5 % · PULLBACK 1.0 %; 0 on T4 or a
+/// rule without one), a rule declaring its archetype by it, every other package its Family's
+/// chase archetype (`swing_ladder::StarterFacts::band_bp`: "the archetype's own chase band, never
+/// a new constant"). Before this the runner held every starter to the Family's band — 100 bp,
+/// the deployed set having no Family producer — while the planner re-checked at the rule's 300.
+pub fn starter_band_bp(
+    ir: &NormalizedStrategyIr,
+    candidate: &CandidateId,
+    family: Option<Family>,
+) -> u32 {
+    let rule = ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of);
+    let limit = match rule {
+        Some(rule) if rule.kind() == DiscoveryKind::Setups => {
+            match rule.pair_of_scope(candidate.structural_scope()) {
+                Some((_, timing)) => match (timing, rule.entry_archetype()) {
+                    (Timing::LimitAtLine, _) | (_, None) => LimitRule::AtLine,
+                    (_, Some(archetype)) => LimitRule::Setup(archetype),
+                },
+                None => LimitRule::AtLine,
+            }
+        }
+        Some(rule) => rule
+            .entry_archetype()
+            .map_or(LimitRule::Family(chase_archetype(family)), LimitRule::Setup),
+        None => LimitRule::Family(chase_archetype(family)),
+    };
+    limit.cap_bp()
 }
 
 /// A setup package's draft: its pair, how its order is priced and its place
@@ -4481,8 +4513,11 @@ struct StarterSized {
 ///
 /// * the candidate is open, `WATCH` or `ARMED` on the starter's scenario,
 ///   before its expiry, and has had no starter ([`StarterInput::started`]);
-/// * [`decide_starter`]: grade A, an eligible source, below the trigger
-///   within the archetype's chase band, not extended;
+/// * [`decide_starter_band`] at [`starter_band_bp`] (정민님 2026-10-13 decision h: the
+///   starter's definition is the score card — [`below_threshold`] in sizing — and this band;
+///   its confirmation the socket print the runner's draft read): below the trigger within the
+///   draft's own chase cap. The §3-3 grade and the source are stamped on the
+///   `CAPITAL_DECISION` (`starter_grade_*`, `starter_source_*`), never checked;
 /// * the limit is the ask (the observed price on the tick grid without a
 ///   quote), below the trigger; the stop the scenario's;
 /// * `Q` = the shares the whole 1R buys at that limit, held to ADV 1 % and
@@ -4570,23 +4605,26 @@ pub fn plan_starters(input: &StarterInput<'_>, seq: &mut u64) -> Result<StarterB
             skip(&mut batch, entry, "STARTER_STALE", why);
             continue;
         }
-        let decision = decide_starter(&StarterFacts {
-            grade: starter.grade,
-            source_eligible: starter.source_eligible,
-            extended: None,
-            price: i128::from(starter.price.raw()),
-            anchor: i128::from(entry.draft.scenario.coordinates().entry().raw()),
-            approach: ApproachSide::Below,
-            band_bp: entry
-                .limit_rule(
-                    entry
-                        .usable
-                        .as_ref()
-                        .ok()
-                        .and_then(|usable| usable.facts.family),
-                )
-                .cap_bp(),
-        });
+        let candidate = &entry.draft.candidate_id;
+        let family = entry
+            .usable
+            .as_ref()
+            .ok()
+            .and_then(|usable| usable.facts.family);
+        // The runner's pre-filter reads the same band (`runner.rs` `plan_account_starters`).
+        let band_bp = input
+            .active
+            .members
+            .get(candidate.strategy_id())
+            .map_or(0, |member| {
+                starter_band_bp(&member.verified.compiled.frozen.ir, candidate, family)
+            });
+        let decision = decide_starter_band(
+            i128::from(starter.price.raw()),
+            i128::from(entry.draft.scenario.coordinates().entry().raw()),
+            ApproachSide::Below,
+            band_bp,
+        );
         if !decision.eligible {
             skip(
                 &mut batch,
@@ -5008,8 +5046,29 @@ fn size_starter(
         if let Some(card) = &card {
             card_record(card, &mut result.sized.evidence);
         }
+        starter_record(starter, &mut result.sized.evidence);
         result
     }))
+}
+
+/// Decision h (정민님 2026-10-13): the starter's §3-3 grade and source, recorded on its
+/// `CAPITAL_DECISION` — `starter_grade_<a|b|c|unknown>` and
+/// `starter_source_<eligible|ineligible|unknown>`, each 1 — so Shadow can tally the starters
+/// the old AND chain would have refused; neither gates.
+fn starter_record(starter: &StarterDraft, evidence: &mut Vec<(Cow<'static, str>, i128, u8)>) {
+    let grade = match starter.grade {
+        Some(StarterGrade::A) => "starter_grade_a",
+        Some(StarterGrade::B) => "starter_grade_b",
+        Some(StarterGrade::C) => "starter_grade_c",
+        None => "starter_grade_unknown",
+    };
+    let source = match starter.source_eligible {
+        Some(true) => "starter_source_eligible",
+        Some(false) => "starter_source_ineligible",
+        None => "starter_source_unknown",
+    };
+    evidence.push((grade.into(), 1, 0));
+    evidence.push((source.into(), 1, 0));
 }
 
 /// [`size_starter`] at the tiered risk.
