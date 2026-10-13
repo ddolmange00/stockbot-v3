@@ -300,19 +300,22 @@ fn a_misplaced_or_orphan_row_never_becomes_a_generation() {
     }
 }
 
-/// The book reads a day from its admission on (ingested + the daily values' grace), the highest
-/// revision so knowable; a day the producer did not write is unknown.
+/// The book reads a day from its admission on (ingested + its own 120 s grace, two runner probes
+/// — not the daily values' 15 min), the highest revision so knowable; a day the producer did not
+/// write is unknown.
 #[test]
 fn the_book_reads_a_day_point_in_time() {
     use chrono::NaiveDate;
     use stock_domain::market::MarketId;
-    use stock_lake::daily_values::DAILY_VALUE_ADMISSION_DELAY_NS;
-    use stock_lake::regular_session_values::RegularSessionValueBook;
+    use stock_lake::regular_session_values::{
+        REGULAR_SESSION_ADMISSION_DELAY_NS, RegularSessionValueBook,
+    };
 
+    const _: () = assert!(REGULAR_SESSION_ADMISSION_DELAY_NS == 120_000_000_000);
     let root = TempRoot::new("regular-session-values-book");
     let on = id("2026-09-14", 0);
     let second = id("2026-09-14", 1);
-    let first_admitted = MADE + 1_000_000_000 + DAILY_VALUE_ADMISSION_DELAY_NS;
+    let first_admitted = MADE + 1_000_000_000 + 120_000_000_000;
     let restated = RegularSessionValueRow {
         regular_volume: 1_001,
         parts_gap: Some(1),
@@ -337,7 +340,12 @@ fn the_book_reads_a_day_point_in_time() {
     assert_eq!(at(first_admitted - 1), None, "not yet admitted");
     assert_eq!(at(first_admitted), Some((1_000, "REGULAR_MINUTES", 0)));
     assert_eq!(
-        at(MADE + 86_400_000_000_000 + DAILY_VALUE_ADMISSION_DELAY_NS),
+        at(MADE + 86_400_000_000_000 + 120_000_000_000 - 1),
+        Some((1_000, "REGULAR_MINUTES", 0)),
+        "the restatement is not read before its own admission"
+    );
+    assert_eq!(
+        at(MADE + 86_400_000_000_000 + 120_000_000_000),
         Some((1_001, "REGULAR_MINUTES", 1))
     );
     // A ticker or a session the producer did not write is unknown, never 0.

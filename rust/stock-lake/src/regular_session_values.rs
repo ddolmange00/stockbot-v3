@@ -5,8 +5,8 @@
 //!
 //! The same read as [`crate::daily_values`] — a partition per `market=KR/period=<YYYY>` read
 //! again only when its committed generation moved; a row knowable from its `ingested_at_ns` plus
-//! [`DAILY_VALUE_ADMISSION_DELAY_NS`] (the two datasets share one point-in-time rule); of a
-//! session's revisions the highest so knowable. A day the producer could not derive has no row:
+//! [`REGULAR_SESSION_ADMISSION_DELAY_NS`] (its own grace, two runner probes — not the daily
+//! values' 15 min, lead 46 2026-10-13); of a session's revisions the highest so knowable. A day the producer could not derive has no row:
 //! [`RegularSessionValueBook::day`] answers `None` for it, and a kernel reading it holds the day
 //! unjudgeable — never at the daily volume, never at 0.
 
@@ -18,9 +18,19 @@ use stock_domain::canonical::{REGULAR_SESSION_VALUES_DATASET, visit_regular_sess
 use stock_domain::lake::canonical_partition_segment;
 use stock_domain::market::MarketId;
 
-use crate::daily_values::DAILY_VALUE_ADMISSION_DELAY_NS;
 use crate::layout;
 use crate::reader::{Verify, read_partition};
+
+/// Delay between a row's `ingested_at_ns` and the instant the book reads it: 120 s, two of the
+/// runner's 60 s daily probes (the precedent is `acc_inputs`' `ADMISSION_DELAY_NS`). The writer
+/// (`scripts/ops/kr_regular_session_values.py`) stamps `ingested_at_ns` once it holds the commit
+/// lock and commits right after, so as long as its commit latency plus one probe stays under
+/// this, a replay never reads a row the live runner could not have read by then. The writer
+/// measures `committed_at_ns - ingested_at_ns` every run and logs
+/// `REGULAR_VALUES_COMMIT_LATE:<ms>` past the latency that keeps the bound. Its own grace, not
+/// the daily values' 15 min (`crate::daily_values::DAILY_VALUE_ADMISSION_DELAY_NS`, lead 46
+/// 2026-10-13, C1-5).
+pub const REGULAR_SESSION_ADMISSION_DELAY_NS: i64 = 120_000_000_000;
 
 /// One session's regular-session day as the book read it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +45,7 @@ pub struct RegularSessionDay {
     pub derivation: &'static str,
     /// When the producer made it.
     pub available_at_ns: i64,
-    /// When the book may read it: `ingested_at_ns` plus [`DAILY_VALUE_ADMISSION_DELAY_NS`].
+    /// When the book may read it: `ingested_at_ns` plus [`REGULAR_SESSION_ADMISSION_DELAY_NS`].
     pub knowable_ns: i64,
     /// The row's revision.
     pub revision: u32,
@@ -231,7 +241,7 @@ impl RegularSessionValueBook {
                 };
                 let knowable_ns = row
                     .ingested_at_ns
-                    .saturating_add(DAILY_VALUE_ADMISSION_DELAY_NS);
+                    .saturating_add(REGULAR_SESSION_ADMISSION_DELAY_NS);
                 instants.push(knowable_ns);
                 days.entry(row.instrument_id.to_owned())
                     .or_default()

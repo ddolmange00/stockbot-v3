@@ -2,11 +2,12 @@
 rem KR morning chain (owner + lead 2026-10-06, STRATEGY section 12): the KR main scan runs right after KRX publishes.
 rem KRX publishes session S's board the next morning (measured: 18:30 always 0 rows, 07:30 next day still 0, 08:15 there),
 rem so every KR job that needs S's D1 runs here, after the D1 ingest, and is ready before the open (the runner reacts when
-rem a feed lands, seeds intraday lanes at 08:30, enters from 09:15). Scheduled 08:15 with a 09:20 retry; the steps are
-rem idempotent and hold their own locks, so the retry redoes only what is missing.
+rem a feed lands, seeds intraday lanes at 08:30, enters from 09:15). Scheduled 08:15 with retries at 08:40 (before the
+rem open: a board published after 08:15 still lands before 09:00; lead 46 2026-10-13, C1-5) and 09:20; every run is this
+rem same file with no argument. The steps are idempotent and hold their own locks, so a retry redoes only what is missing.
 rem
 rem 1. D1 ingest (ingest-daily.cmd KR). Exit 5 = S not yet published (ingest_daily honest skip, until 09:00 next day):
-rem    nothing ran on S, the dependents are skipped and the 09:20 run retries. Exit 1/2/3 = the D1 failed: the
+rem    nothing ran on S, the dependents are skipped and the next run (08:40, then 09:20) retries. Exit 1/2/3 = the D1 failed: the
 rem    dependents would compute on S-1 (the runner reads setup facts of another session as Unknown), so they are
 rem    skipped too. Exit 0 or 4 (some names missing, the board is in) = go on.
 rem 2. The dependents, each run whatever the one before it did (independent inputs), each exit logged:

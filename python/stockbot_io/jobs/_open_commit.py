@@ -32,6 +32,8 @@ class PartitionOutcome:
     rows: int
     added: list[dict[str, Any]] = field(default_factory=list)
     generation: int | None = None
+    #: 커밋한 generation manifest 의 ``committed_at_ns``(lake 실시계). 커밋하지 않았으면(dry-run · 추가 0) None.
+    committed_at_ns: int | None = None
     notes: list[str] = field(default_factory=list)
     gc: dict[str, Any] | None = None
     revisions: list[str] = field(default_factory=list)
@@ -534,6 +536,8 @@ def commit_partition(
     else:
         result = stockcore.lake_commit_rows(str(lake_root), dataset, partition, snapshot, **common)
     outcome.generation = int(result["generation"])
+    committed_at = result.get("committed_at_ns")
+    outcome.committed_at_ns = int(committed_at) if committed_at is not None else None
     if not getattr(gc_args, "no_gc", False):
         outcome.gc = run_partition_gc(
             lake_root,
