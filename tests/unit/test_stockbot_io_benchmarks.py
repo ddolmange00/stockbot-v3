@@ -35,6 +35,7 @@ from stockbot_io.universe import (  # noqa: E402
     UniverseError,
     load_benchmarks,
     load_reference_etfs,
+    load_reference_indexes,
     load_universe,
 )
 
@@ -562,6 +563,57 @@ def test_a_reference_list_with_an_unknown_role_or_venue_is_refused(tmp_path: Pat
     path.write_text(json.dumps(doc), encoding="utf-8")
     with pytest.raises(UniverseError, match="kis_excd"):
         load_reference_etfs(path)
+
+
+def test_kr_sector_indexes_are_the_46_kis_industry_indexes_of_both_boards() -> None:
+    """정민님 결정 12(2026-10-13): KR 아틀라스 섹터 → 그 보드의 KIS 업종지수 — id 는 KRIDX + 업종 코드."""
+    indexes = load_reference_indexes()
+    assert len(indexes) == 46
+    assert indexes["KRIDX0013"].kis_index_code == "0013" and indexes["KRIDX1028"].kis_index_code == "1028"
+    assert all(i.market == "KR" and i.source == "kis_index_daily" and i.kis_excd is None for i in indexes.values())
+    assert sum(1 for code in indexes if code[5] == "0") == 24  # 코스피 00xx · 코스닥 10xx 22
+    # 맥락이지 기준지수·유니버스가 아니다.
+    assert load_benchmarks()["KR"].instrument_id == "KOSPI"
+    assert not set(indexes) & {m.instrument_id for m in load_universe().members}
+
+
+def test_a_kr_index_list_whose_id_or_board_disagrees_with_its_code_is_refused(tmp_path: Path) -> None:
+    doc = {"schema": "stockbot_reference_indexes.v1", "market": "KR", "source": "kis_index_daily",
+           "indexes": [{"instrument_id": "KRIDX0013", "kis_index_code": "0013", "board": "KOSDAQ"}]}
+    path = tmp_path / "indexes.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(UniverseError, match="board"):
+        load_reference_indexes(path)
+    doc["indexes"][0].update(board="KOSPI", instrument_id="KRIDX13")
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(UniverseError, match="instrument_id"):
+        load_reference_indexes(path)
+
+
+def test_a_kr_sector_index_history_is_fetched_on_its_industry_code_like_kospi(tmp_path: Path) -> None:
+    days = weekdays_until(date(2026, 9, 23), 30)
+    seen: list[httpx.Request] = []
+    with kis_handler(days, seen=seen) as client:
+        code = main(
+            kr_argv(tmp_path, "--reference-index", "KRIDX1028", "--history-sessions", "30"),
+            client=client,
+            now_ns=Clock(KR_NOW),
+            environ=QUOTE_ENV,
+            sleep=lambda _s: None,
+        )
+    assert code == 0
+    assert seen and all(r.url.params["FID_INPUT_ISCD"] == "1028" for r in seen)
+    rows = all_rows(tmp_path / "canonical", "KR", ["2026-08", "2026-09"])
+    assert len(rows) == 30 and {r["instrument_id"] for r in rows} == {"KRIDX1028"}
+    assert {r["source_id"] for r in rows} == {"kis_index_daily"}
+    # --reference-index is KR only, and not with the KRX backfill source (KOSPI only).
+    for argv in (
+        ["--market", "US", "--reference-index", "KRIDX1028", "--to", "2026-09-23"],
+        kr_argv(tmp_path, "--reference-index", "KRIDX1028", "--source", "krx_openapi"),
+    ):
+        if "--lake-root" not in argv:
+            argv += ["--lake-root", str(tmp_path / "x"), "--token-cache-dir", str(tmp_path / "s")]
+        assert main(argv, environ=QUOTE_ENV) == 2
 
 
 def test_qqq_history_is_fetched_on_nas_like_spy(tmp_path: Path) -> None:

@@ -9,6 +9,9 @@
 게이트(`BENCHMARK.MA50_MA200`)가 그 `instrument_id` 의 완료 `D1` 봉 200개 이상을, S04 등급의 잔차 모멘텀
 (`derive_grade.rs` ``RESIDUAL_MIN_SESSIONS``)이 종목과 날짜를 맞춘 401 거래일을 lake `bars`
 (`market=<M>/tf=D1`)에서 읽는다. 기준지수는 맥락이지 유니버스가 아니다 — 이 job 은 그 목록의 종목만 받는다.
+``--reference-etf X``(US 관측 ETF, `us_reference_etfs.v1.json`) · ``--reference-index KRIDX<코드>``(국장 섹터 지수,
+`kr_sector_indexes.v1.json` — KIS 업종 일자별지수, KOSPI 와 같은 TR·커밋 규칙; 정민님 결정 12, 2026-10-13)는 기준지수
+대신 그 목록의 한 lane 을 받는다.
 
 `--to` = 마감된 거래일(그 시장 현지 날짜). 마감 전이면 호출 없이 종료코드 2 — KR 지수는 그날 18:30 KST
 (`KR_INDEX_FINAL_HOUR`, SB-66) 전이면 같다: KIS 업종 일별은 15:30 직후 동시호가 전 값을 주고 18:30 뒤에야
@@ -79,10 +82,12 @@ from ..providers.kis_benchmark_daily import (
 from ..universe import (
     DEFAULT_BENCHMARKS,
     DEFAULT_REFERENCE_ETFS,
+    DEFAULT_REFERENCE_INDEXES,
     UniverseError,
     load_benchmarks,
     load_board_benchmarks,
     load_reference_etfs,
+    load_reference_indexes,
 )
 from ._state_job import read_env_file
 from .ingest_bars import (
@@ -176,6 +181,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="기준지수 대신 관측 ETF 하나(US, universe/us_reference_etfs.v1.json — QQQ·섹터 SPDR)",
     )
     parser.add_argument("--reference-etfs", default=None, help="관측 ETF 목록(생략 = 커밋된 기본)")
+    parser.add_argument(
+        "--reference-index",
+        default=None,
+        help="기준지수 대신 국장 섹터 지수 하나(KR, universe/kr_sector_indexes.v1.json — KRIDX<업종 코드>)",
+    )
+    parser.add_argument("--reference-indexes", default=None, help="국장 섹터 지수 목록(생략 = 커밋된 기본)")
     parser.add_argument("--dry-run", action="store_true")
     add_gc_arguments(parser)
     return parser
@@ -260,13 +271,22 @@ def main(
     lake_root = Path(args.lake_root)
     try:
         if args.reference_etf:
-            if args.market != "US" or args.benchmarks:
+            if args.market != "US" or args.benchmarks or args.reference_index:
                 raise UniverseError(
                     "--reference-etf 는 --market US 이고 --benchmarks 와 함께 쓰지 않는다"
                 )
             benchmark = load_reference_etfs(
                 Path(args.reference_etfs) if args.reference_etfs else DEFAULT_REFERENCE_ETFS
             )[args.reference_etf]
+        elif args.reference_index:
+            if args.market != "KR" or args.benchmarks or args.board or args.source == SOURCE_KRX:
+                raise UniverseError(
+                    "--reference-index 는 --market KR 이고 --benchmarks · --board · --source krx_openapi"
+                    " 와 함께 쓰지 않는다"
+                )
+            benchmark = load_reference_indexes(
+                Path(args.reference_indexes) if args.reference_indexes else DEFAULT_REFERENCE_INDEXES
+            )[args.reference_index]
         elif args.board:
             matched = [
                 held

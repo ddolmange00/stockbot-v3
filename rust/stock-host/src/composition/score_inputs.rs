@@ -33,6 +33,11 @@
 //! | `sector_hot_count` | the members on a fresh ranking list or [`NEAR_LIMIT_PCT`] % up and more (outside the session: the latest session's near-limit members) | `SECTOR_UNKNOWN` · `RANK_<state>` (in the session, a book not `Ready`) |
 //! | `sector_rs_strength` | `sector_rs`: the sector's rank by its cap-weighted [`SECTOR_RETURN_SESSIONS`]-session return less the market's, as `1 − 2·(rank − 1)/(n − 1)` ∈ [−1, 1] | `SECTOR_UNKNOWN` · `SECTOR_TOO_FEW_MEMBERS:n` (the kernel dropped the sector) · `SECTOR_RS_TOO_FEW_SECTORS:n` |
 //!
+//! `sector_rs_strength` above is the members' reading; where the deployment's table names the
+//! instrument's sector index and the owner approved it (owner decision 12, 2026-10-13), the row
+//! ranks the market's sector indexes instead (`derive_sector.rs`, rule `.3`), stamped
+//! `sector_rows_basis_index`.
+//!
 //! Every window and anchor is `[U]`, preregistered with the §0-2 tables; changing one bumps the
 //! rule. The intraday sector return is not collected (no KR sector-index poll): the sector leader
 //! is read on completed sessions — the stock that has led its sector, the swing reading of
@@ -63,7 +68,7 @@ pub use stock_strategy::playbook::score::{
 };
 
 /// Rule version of this module (bump on any change of a definition or a window).
-pub const SCORE_INPUTS_RULE: &str = "score-inputs.2026-10-13.2";
+pub const SCORE_INPUTS_RULE: &str = "score-inputs.2026-10-13.3";
 /// The volume mean every D1 ratio divides by: the 50-session mean (§0-2 "50-session mean").
 pub const MEAN_SESSIONS: usize = 50;
 /// The window the capitulation bar is the lowest low of `[U]`.

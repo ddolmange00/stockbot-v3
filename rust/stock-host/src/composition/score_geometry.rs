@@ -19,6 +19,10 @@
 //! | `high52w_nearness` | the latest completed D1 close ÷ the highest high of the [`BARS_52W`] completed D1 bars before it (weight priors §4-3: the judged day excluded) — over 1 on a new-high day; the raw value goes on the link (`score_raw_high52w_nearness`, §4-4 tallies 0.90–1.00 and ≥ 1.00 apart) | `D1_HISTORY_SHORT` (the bars held) · `D1_NOT_POSITIVE` |
 //! | `no_news_window` | 1 when no material filing (`disclosure::classify` matched a category; its sign not judged) is dated from the pullback's start — the bar of the last [`PULLBACK_WINDOW`] D1 bars' highest high — through the previous closed session in the admissible DART list, and the poll holds none today; 0 when one is (lead 46 decision (b): today's poll silence is outside the definition; the span is stamped `no_news_window_from` / `_through`) | `D1_HISTORY_SHORT` · `US_8K_COVERAGE_UNSTATED` (US, SB-54: the SEC 8-Ks are read — a material one is 0 — but no receipt yet states how far a filer's list was fetched, so none found is not 1) · `NO_DISCLOSURE_SNAPSHOT` · `DISCLOSURE_LIST_SHORT` · `DISCLOSURE_LIST_MISSING` · `DISCLOSURE_SOURCE_UNSUPPORTED` · `CALENDAR_UNKNOWN` |
 //!
+//! `rs_3m_vs_sector_pp` below is the members' reading; where the deployment's table names the
+//! instrument's sector index and the owner approved it (owner decision 12, 2026-10-13), the row
+//! reads the index instead (`derive_sector.rs`, rule `.4`), stamped `sector_rows_basis_index`.
+//!
 //! Candidate readings (the planner's, from the draft's `E` and `H` — `plan.rs` `playbook_card`):
 //!
 //! | id | value | none when |
@@ -45,7 +49,7 @@ use stock_strategy::playbook::score::{
 use super::score_inputs::{Missing, Reading};
 
 /// Rule version of this module (bump on any change of a definition or a window).
-pub const SCORE_GEOMETRY_RULE: &str = "score-geometry.2026-10-13.3";
+pub const SCORE_GEOMETRY_RULE: &str = "score-geometry.2026-10-13.4";
 /// The window the pullback's high is the highest of `[U]`.
 pub const PULLBACK_WINDOW: usize = 10;
 /// The relative-strength window: 63 completed sessions, three months (weight priors §4-1,

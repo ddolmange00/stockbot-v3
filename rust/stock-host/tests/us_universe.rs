@@ -172,6 +172,7 @@ fn a_us_discovery_must_clear_the_floors_or_says_why_not() {
                             close + HOUR
                         },
                         sector: None,
+                        sector_code: None,
                         market_cap: Some(cap(ticker)),
                         board: None,
                     },
@@ -954,6 +955,7 @@ fn a_bar_without_its_official_value_takes_the_one_knowable_beside_it_at_the_deci
                         revision: 0,
                         knowable_ns: close + HOUR,
                         sector: None,
+                        sector_code: None,
                         market_cap: Some(5.0e9),
                         board: None,
                     },

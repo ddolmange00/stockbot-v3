@@ -2535,6 +2535,25 @@ fn consolidated_volume(
         .map(|volume| volume as f64)
 }
 
+/// The decision link's sector stamps (`derive_sector.rs`, recorded only): what the two sector
+/// rows read — `sector_rows_basis_index` with the context's own stamps (`sector_index_<id>`,
+/// `sector_trend_*` …), or `sector_rows_basis_members` when they read the members (no approval,
+/// no index for the sector) beside the context's cause. A deployment without a basis table has
+/// no sector context: nothing is stamped.
+fn sector_stamps(context: Option<&super::derive_sector::SectorContext>) -> Vec<(String, i128, u8)> {
+    let Some(context) = context else {
+        return Vec::new();
+    };
+    let basis = if context.index.is_some() {
+        "sector_rows_basis_index"
+    } else {
+        "sector_rows_basis_members"
+    };
+    let mut stamps = vec![(basis.to_owned(), 1, 0)];
+    stamps.extend(context.stamps.iter().cloned());
+    stamps
+}
+
 /// The deployment's universe of `market`: every instrument its daily feeds
 /// read — known from boot, before any view of them — and every one a view
 /// attributed to it, benchmarks left out, each once.
@@ -3649,6 +3668,15 @@ impl Runner {
         if markets.contains(&MarketId::Us) {
             let _reported_by_the_first_probe =
                 regime_basis.refresh(truth.boot.calendar(MarketId::Us), now.unix_ns);
+        }
+        // KR reads only its sector lanes, while the table's approval stands
+        // (`regime_basis.rs`, "Sector indexes").
+        if markets.contains(&MarketId::Kr) {
+            let _reported_by_the_first_probe = regime_basis.refresh_market(
+                MarketId::Kr,
+                truth.boot.calendar(MarketId::Kr),
+                now.unix_ns,
+            );
         }
         // The intraday seeds: the daily backfill's instruments per market,
         // the same lake root (`lake_intraday.rs`).
@@ -5838,6 +5866,15 @@ impl Runner {
         {
             report.refuse("regime_basis", "REGIME_BASIS_NOT_READ", error);
         }
+        if markets.contains(&MarketId::Kr)
+            && let Err(error) = self.regime_basis.refresh_market(
+                MarketId::Kr,
+                self.composition.boot.calendar(MarketId::Kr),
+                now.unix_ns,
+            )
+        {
+            report.refuse("regime_basis", "REGIME_BASIS_NOT_READ", error);
+        }
         // A basis row the conversion refused, said once when its partition
         // was read (`regime_basis.rs`, "A refused row").
         for refused in self.regime_basis.take_refused() {
@@ -6820,6 +6857,9 @@ impl Runner {
     ) -> InstrumentFacts {
         let market = view.market;
         let news = self.no_news_window(market, instrument, now_ns);
+        // The sector index context (`derive_sector.rs`): the two sector rows' index reading
+        // where the table names one, and the recorded-only stamps.
+        let sector_context = self.sector_context(market, instrument, now_ns);
         InstrumentFacts {
             market,
             session: view.session,
@@ -6855,7 +6895,8 @@ impl Runner {
             // STR-32 §0-2: the readings this runner produces (`score_inputs.rs`),
             // each a value or its cause code.
             score_inputs: {
-                let mut readings = self.score_readings(view, instrument, now_ns);
+                let mut readings =
+                    self.score_readings(view, instrument, now_ns, sector_context.as_ref());
                 readings.extend(self.view_readings(view, market, instrument, now_ns));
                 readings.push((
                     stock_strategy::playbook::score::NO_NEWS_WINDOW,
@@ -6876,6 +6917,7 @@ impl Runner {
                 },
                 news_window: news.1,
                 rs_benchmark: self.rs_index(market, instrument, now_ns).ok(),
+                sector_stamps: sector_stamps(sector_context.as_ref()),
             },
         }
     }
@@ -7024,6 +7066,7 @@ impl Runner {
         view: &TruthView,
         instrument: &str,
         now_ns: i64,
+        sector_context: Option<&super::derive_sector::SectorContext>,
     ) -> Vec<super::plan::ScoreReading> {
         let market = view.market;
         use super::score_inputs::{
@@ -7054,6 +7097,18 @@ impl Runner {
         // The 3-month relative strength over the market and the sector (lead 46: the
         // producers the weight priors' strongest axis lacked).
         readings.extend(self.rs_readings(market, instrument, now_ns));
+        // Where the table names the instrument's sector index (approved), the two sector rows
+        // read it instead of the members (`derive_sector.rs`, lead 46 decision A).
+        if let Some(context) = sector_context.filter(|context| context.index.is_some()) {
+            use stock_strategy::playbook::score::RS_3M_VS_SECTOR_PP;
+            for (id, reading) in &mut readings {
+                if *id == RS_3M_VS_SECTOR_PP {
+                    *reading = context.rs_3m_vs_sector_pp.clone();
+                } else if *id == super::score_inputs::SECTOR_RS_STRENGTH {
+                    *reading = context.sector_rs_strength.clone();
+                }
+            }
+        }
         let calendar = self.composition.boot.calendar(market);
         let tz = market_tz(market);
         let open_ns = calendar
@@ -7275,6 +7330,59 @@ impl Runner {
                 value: 1,
                 detail: format!("{instrument}: board {board} names no benchmark"),
             })
+    }
+
+    /// The sector index context of `instrument` at `now_ns` (`derive_sector.rs`): its sector key
+    /// (KR the `kis_sector_master` code, US the NASDAQ sector) through the deployment's table,
+    /// and the lanes the basis book holds. `None` without a table (no sector context at all).
+    fn sector_context(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        now_ns: i64,
+    ) -> Option<super::derive_sector::SectorContext> {
+        use super::derive_sector::{SectorInputs, sector_context};
+        use super::regime_basis::SectorIndexPick;
+        let table = self.regime_basis.table()?;
+        let refs = self.grades.references();
+        let key = match market {
+            MarketId::Kr => super::derive_grade::sector_code_of(refs, market, instrument, now_ns),
+            _ => super::derive_grade::sector_of(refs, market, instrument, now_ns),
+        };
+        let pick = key.map(|key| table.sector_index_of(market, &key));
+        // The lanes only for a picked index: a pick's cause needs none.
+        let (indexes, basis) = if matches!(pick, Some(SectorIndexPick::Index(_))) {
+            let indexes: Vec<(String, super::regime_basis::LaneRead)> = table
+                .sector_indexes(market)
+                .into_iter()
+                .map(|id| (id.to_owned(), self.regime_basis.lane(market, id, now_ns)))
+                .collect();
+            let basis = self
+                .regime_basis
+                .lane(market, table.market_basis(market), now_ns);
+            (indexes, basis)
+        } else {
+            (Vec::new(), super::regime_basis::LaneRead::default())
+        };
+        let calendar = self.composition.boot.calendar(market);
+        let len = self.bars.completed_len(instrument, Timeframe::D1);
+        let own_lane = self
+            .bars
+            .bars(instrument, Timeframe::D1, len)
+            .map(<[_]>::to_vec)
+            .unwrap_or_default();
+        let own_series =
+            self.price_basis()
+                .series(market, instrument, &own_lane, Some(calendar), now_ns);
+        Some(sector_context(&SectorInputs {
+            market,
+            pick,
+            own: own_series.last_segment(),
+            indexes: &indexes,
+            basis: (table.market_basis(market), &basis),
+            today: local_datetime(now_ns, market_tz(market)).date_naive(),
+            calendar,
+        }))
     }
 
     /// `rs_3m_vs_market_pp` and `rs_3m_vs_sector_pp` of `instrument` at `now_ns`

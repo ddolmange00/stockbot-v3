@@ -405,6 +405,23 @@ pub fn board_of(
         .map(str::to_owned)
 }
 
+/// `instrument`'s sector code at `now_ns` in the same membership snapshot as [`sector_of`] — KR
+/// the KIS 업종 index code its sector label names (`derive_sector.rs`); `None` when the row
+/// states none (every US row: the NASDAQ screener has no code).
+pub fn sector_code_of(
+    refs: &ReferenceBook,
+    market: MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> Option<String> {
+    let source = membership_source(market);
+    let day = refs.snapshot(source, now_ns)?;
+    let fact = refs.on(source, instrument, day, now_ns)?;
+    // A row without a sector label is unclassified (KIS `0000`): no code either.
+    fact.sector.as_ref()?;
+    fact.sector_code.as_deref().map(str::to_owned)
+}
+
 /// `instrument`'s market cap at `now_ns` (the same reference source the grade reads); `None`
 /// when no row states one.
 pub fn market_cap_of(

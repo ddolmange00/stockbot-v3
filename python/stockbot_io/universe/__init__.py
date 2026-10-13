@@ -368,6 +368,57 @@ def load_reference_etfs(path: Path | str = DEFAULT_REFERENCE_ETFS) -> dict[str, 
     return out
 
 
+REFERENCE_INDEXES_SCHEMA = "stockbot_reference_indexes.v1"
+#: 국장 아틀라스 섹터의 KIS 업종지수 46(코스피 00xx · 코스닥 10xx) — 기준지수도 유니버스도 아니다.
+DEFAULT_REFERENCE_INDEXES = Path(__file__).with_name("kr_sector_indexes.v1.json")
+#: KR 섹터 지수 lane 의 `instrument_id` 머리(`KRIDX<업종 코드>`) — Rust `stock_analysis::compute::KR_SECTOR_INDEX_PREFIX`.
+KR_SECTOR_INDEX_PREFIX = "KRIDX"
+#: 목록의 시장 구분 값.
+KR_INDEX_BOARDS = frozenset({"KOSPI", "KOSDAQ"})
+
+
+def load_reference_indexes(path: Path | str = DEFAULT_REFERENCE_INDEXES) -> dict[str, Benchmark]:
+    """instrument_id → 국장 섹터 지수(``Benchmark`` 와 같은 수집 모양 — KR·KIS 업종 일자별지수·업종 코드).
+
+    id 는 ``KRIDX`` + 네 자리 업종 코드이고, 코드의 첫 자리가 시장을 말한다(0 코스피 · 1 코스닥). 러너는
+    ``regime_basis.v1.json`` ``markets.KR.sector_indexes`` 로 읽는다 — 이 목록은 수집만 정한다."""
+    try:
+        doc = json.loads(Path(path).read_bytes().decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise UniverseError(f"{path}: JSON 이 아니다 ({type(exc).__name__})") from exc
+    if not isinstance(doc, dict) or doc.get("schema") != REFERENCE_INDEXES_SCHEMA:
+        raise UniverseError(f"{path}: schema 가 {REFERENCE_INDEXES_SCHEMA} 가 아니다")
+    if doc.get("market") != "KR" or doc.get("source") != BENCHMARK_SOURCES["KR"]:
+        raise UniverseError(f"{path}: market KR · source {BENCHMARK_SOURCES['KR']} 만 받는다")
+    items = doc.get("indexes")
+    if not isinstance(items, list) or not items:
+        raise UniverseError(f"{path}: indexes 가 비어 있다")
+    out: dict[str, Benchmark] = {}
+    for index, item in enumerate(items):
+        where = f"{path} indexes[{index}]"
+        if not isinstance(item, dict):
+            raise UniverseError(f"{where}: 객체가 아니다")
+        instrument = _text(item, "instrument_id", where)
+        code = item.get("kis_index_code")
+        if not (isinstance(code, str) and len(code) == 4 and code.isdigit()):
+            raise UniverseError(f"{where}: kis_index_code 는 네 자리 숫자다({code!r})")
+        if instrument != f"{KR_SECTOR_INDEX_PREFIX}{code}":
+            raise UniverseError(f"{where}: instrument_id 는 {KR_SECTOR_INDEX_PREFIX}{code} 여야 한다({instrument!r})")
+        board = item.get("board")
+        if board not in KR_INDEX_BOARDS or (board == "KOSPI") != code.startswith("0"):
+            raise UniverseError(f"{where}: board {board!r} 가 코드 {code} 의 시장(0 코스피 · 1 코스닥)과 다르다")
+        if instrument in out:
+            raise UniverseError(f"{where}: {instrument} 가 둘이다")
+        out[instrument] = Benchmark(
+            market="KR",
+            instrument_id=instrument,
+            source=BENCHMARK_SOURCES["KR"],
+            kis_index_code=code,
+            kis_excd=None,
+        )
+    return out
+
+
 # ── US 종목 명부(`us_universe_master.json`) ──────────────────────────────────
 
 US_MASTER_SCHEMA = "us_universe_master.v1"
@@ -461,9 +512,13 @@ __all__ = [
     "BENCHMARK_SOURCES",
     "DEFAULT_BENCHMARKS",
     "DEFAULT_REFERENCE_ETFS",
+    "DEFAULT_REFERENCE_INDEXES",
     "KIS_EXCD_BY_LISTING",
+    "KR_INDEX_BOARDS",
+    "KR_SECTOR_INDEX_PREFIX",
     "REFERENCE_ETFS_SCHEMA",
     "REFERENCE_ETF_ROLES",
+    "REFERENCE_INDEXES_SCHEMA",
     "SCHEMA",
     "US_DEFAULT_UNIVERSE",
     "US_KIS_EXCD",
@@ -476,6 +531,7 @@ __all__ = [
     "latest_valid",
     "load_benchmarks",
     "load_reference_etfs",
+    "load_reference_indexes",
     "load_universe",
     "load_us_master_roster",
     "resolve_universe_path",

@@ -123,6 +123,10 @@ pub struct ReferenceFact {
     pub knowable_ns: i64,
     /// The source's sector label (`None` = the source classifies it nowhere).
     pub sector: Option<Arc<str>>,
+    /// The source's sector code — KR `kis_sector_master` `sector_code`, the KIS 업종 index code
+    /// the sector label names (`0013` KOSPI 전기·전자, `1028` KOSDAQ 전기·전자); `None` for a
+    /// source without one (`derive_sector.rs` reads it).
+    pub sector_code: Option<Arc<str>>,
     /// Market capitalisation in the market's money (`None` = not stated).
     pub market_cap: Option<f64>,
     /// The listing board the KIS sector master states (`KOSPI` · `KOSDAQ` · `KONEX`; SB-56:
@@ -309,6 +313,14 @@ impl ReferenceBook {
                         .map(Arc::from),
                     _ => None,
                 };
+                let sector_code = match source {
+                    ReferenceSource::KisSectorMaster => row
+                        .text("sector_code")
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .map(Arc::from),
+                    _ => None,
+                };
                 let market_cap = match source {
                     ReferenceSource::KisSectorMaster => None,
                     _ => row
@@ -333,6 +345,7 @@ impl ReferenceBook {
                             .ingested_at_ns
                             .saturating_add(REFERENCE_ADMISSION_DELAY_NS),
                         sector,
+                        sector_code,
                         market_cap,
                         board,
                     },
@@ -442,6 +455,7 @@ mod tests {
             revision: 0,
             knowable_ns,
             sector: Some(Arc::from("제약")),
+            sector_code: None,
             market_cap: Some(cap),
             board: None,
         }

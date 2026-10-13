@@ -851,6 +851,10 @@ pub struct ScoreContext {
     /// The benchmark `rs_3m_vs_market_pp` is measured against (the runner's per market),
     /// stamped on the link — KOSDAQ names are read against KR's one benchmark until SB-56.
     pub rs_benchmark: Option<String>,
+    /// The sector index context's link rows (`derive_sector.rs`, recorded only): what the two
+    /// sector rows read (`sector_rows_basis_index` / `_members`), the index and its regime —
+    /// `(label, value, scale)`, stamped as given.
+    pub sector_stamps: Vec<(String, i128, u8)>,
 }
 
 /// The `STRATEGY.md` §9 macro event window ("이벤트 창 사이징 다이얼 0.5") as
@@ -3742,6 +3746,7 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             news_window: facts.score_context.news_window,
             rs_benchmark: facts.score_context.rs_benchmark.clone(),
             hold_basis,
+            sector_stamps: facts.score_context.sector_stamps.clone(),
         }
     })
 }
@@ -3800,6 +3805,8 @@ struct PlaybookCard {
     /// Which band `zone_hold_at_e` read: `in_band` (the band holding the price, its hold the
     /// runner's) or `side_band` (af's `sup<k>_hold`/`res<k>_hold`); `None` = not read.
     hold_basis: Option<&'static str>,
+    /// The sector index context's link rows (`ScoreContext::sector_stamps`).
+    sector_stamps: Vec<(String, i128, u8)>,
 }
 
 /// `base` stepped by the card's grade ([`ScoreCard::apply_tier`]); the base
@@ -3839,7 +3846,12 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
         news_window,
         rs_benchmark,
         hold_basis,
+        sector_stamps,
     } = card;
+    // Lead 46 (owner decision 12): what the sector rows read and the sector's regime, recorded.
+    for (label, value, scale) in sector_stamps {
+        evidence.push((label.clone().into(), *value, *scale));
+    }
     // Lead 46 (rule .7): where the hold at E came from, so Shadow tallies in-band and side
     // bands apart — a category of `zone_hold_at_e_basis` (`surface_http/runtime/evidence.rs`).
     if let Some(basis) = hold_basis {
