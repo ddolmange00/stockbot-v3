@@ -1552,6 +1552,7 @@ fn same_facts(stored: &ScenarioEnvelope, facts: &ScenarioFacts) -> bool {
         && coordinates.target() == facts.target_price
         && coordinates.expiry_at_ns() == facts.expiry_at_ns
         && coordinates.structure_floor() == facts.structure_floor
+        && coordinates.support() == facts.support.as_ref()
 }
 
 // ── planning ─────────────────────────────────────────────────────────────────
@@ -2798,6 +2799,9 @@ fn setup_slot(
             ),
         )
     })?;
+    // TRADING-PIPELINE §7-3: a support scenario fires by its own timing (a pullback limit at E).
+    let timing = stock_strategy::playbook::support_of(scenario.coordinates())
+        .map_or(timing, |(_, timing)| timing);
     if identifier == SETUP_NEEDS_RVOL {
         return Ok(InputSlot {
             value: Some(Value::Bool(setup_entry::needs_rvol(timing))),
@@ -3210,6 +3214,8 @@ fn hold_of(
     let Some((setup, timing)) = rule.pair_of_scope(record.id().structural_scope()) else {
         return Ok(None);
     };
+    let timing = stock_strategy::playbook::support_of(scenario.coordinates())
+        .map_or(timing, |(_, timing)| timing);
     if timing != Timing::LimitAtLine {
         return Ok(None);
     }

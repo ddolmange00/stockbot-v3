@@ -2564,6 +2564,12 @@ pub struct ManageMemory {
     /// binary refuses a sidecar that carries it: roll back with none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     invalid: Option<InvalidMemory>,
+    /// TRADING-PIPELINE §7-3: the playbook of the support scenario the lot was entered on
+    /// (`Playbook::code`, `PB_PULL`) — its PM variant and core invalidation are that playbook's,
+    /// never the pair's ([`lot_playbook`]); absent for every other lot, so every sidecar written
+    /// before it reads and writes as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    support_playbook: Option<String>,
 }
 
 /// What a playbook lot's core invalidation keeps (§19 ⑨, [`invalid_step`]): the scenario's `E`
@@ -4737,15 +4743,7 @@ fn playbook_stop(
         scale,
         add_context,
     } = *read;
-    let scope = lot.memory.candidate_id.structural_scope();
-    let playbook = match rule.pair_of_scope(scope) {
-        Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
-        None if rule.kind() == DiscoveryKind::IntradayMomentum => {
-            Some(stock_strategy::playbook::Playbook::Mom)
-        }
-        None => None,
-    };
-    let Some(playbook) = playbook else {
+    let Some(playbook) = lot_playbook(lot, rule) else {
         return Ok(None);
     };
     let params = pm::params(pm::variant_of(playbook));
@@ -4857,6 +4855,26 @@ fn playbook_stop(
         max_adds: params.max_adds,
         add_trigger: fired.then(|| params.add.code()),
     }))
+}
+
+/// The playbook a lot is managed by: its support scenario's (TRADING-PIPELINE §7-3, kept at the
+/// entry), else its candidate's pair's in `rule`, PB-MOM for an intraday momentum rule's lot;
+/// `None` = no playbook lot.
+fn lot_playbook(
+    lot: &ManagedLot,
+    rule: &DiscoveryRule,
+) -> Option<stock_strategy::playbook::Playbook> {
+    use stock_strategy::playbook::Playbook;
+    if let Some(code) = lot.memory.support_playbook.as_deref() {
+        return Playbook::ALL
+            .into_iter()
+            .find(|playbook| playbook.code() == code);
+    }
+    match rule.pair_of_scope(lot.memory.candidate_id.structural_scope()) {
+        Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
+        None if rule.kind() == DiscoveryKind::IntradayMomentum => Some(Playbook::Mom),
+        None => None,
+    }
 }
 
 /// What [`playbook_stop`] reads beyond the lot (the daily lane, its D1 ATR, the instants and
@@ -5340,13 +5358,7 @@ fn invalid_step(
     if memory.level.scale() != scale {
         return Ok(());
     }
-    let scope = lot.memory.candidate_id.structural_scope();
-    let paired = match step.rule.pair_of_scope(scope) {
-        Some((setup, timing)) => stock_strategy::playbook::of_pair(setup, timing),
-        None if step.rule.kind() == DiscoveryKind::IntradayMomentum => Some(Playbook::Mom),
-        None => None,
-    };
-    let Some(mut kind) = paired else {
+    let Some(mut kind) = lot_playbook(lot, step.rule) else {
         return Ok(());
     };
     if kind == Playbook::Brk
@@ -7006,8 +7018,10 @@ fn open_lot(
         ladder_wait_sessions: 0,
         ladder_add_pivot_ns: None,
         reissue: None,
+        // A support scenario is no breakout (TRADING-PIPELINE §7-3): no breakout mark.
         breakout: package
             .ladder
+            .filter(|_| coordinates.support().is_none())
             .and_then(|spec| spec.playbooks)
             .and_then(|rule| rule.pair_of_scope(draft.candidate_id.structural_scope()))
             .and_then(|(setup, timing)| stock_strategy::playbook::of_pair(setup, timing))
@@ -7034,6 +7048,8 @@ fn open_lot(
                 gap_mid: None,
                 held: Vec::new(),
             }),
+        support_playbook: stock_strategy::playbook::support_of(coordinates)
+            .map(|(playbook, _)| playbook.code().to_owned()),
     };
     work.book.intents.insert(intent_id, position_id.clone());
     work.put(ManagedLot {

@@ -553,6 +553,7 @@ fn v2_facts(
                     V2Source::Momentum(anchor) => Some(anchor.observed_at_ns),
                     V2Source::Setup { .. } => None,
                 },
+                support: None,
             },
             provenance: SwingProvenance {
                 factory,
