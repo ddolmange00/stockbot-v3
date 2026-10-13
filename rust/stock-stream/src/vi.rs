@@ -82,10 +82,18 @@
 //! has no VI. Order = the allocator's (rank, urgency, FIFO), so protective
 //! claims are polled first in a sweep.
 //!
-//! One sweep polls every target once; a sweep starts every [`vi_period`]:
-//! [`VI_POLL_PERIOD`] (10 s), stretched to `ceil(targets / VI_CALLS_PER_SEC)`
-//! seconds when the targets are many, so the VI poll never asks for more than
-//! [`VI_CALLS_PER_SEC`] (4) calls a second on average.
+//! A sweep starts every [`VI_POLL_PERIOD`] (10 s) and asks at most
+//! [`VI_SWEEP_CALLS`] (40: [`VI_CALLS_PER_SEC`] × 10 s) — the VI poll never asks
+//! for more than 4 calls a second on average. Up to 40 targets, a sweep polls
+//! every one. Past it (lead 46 2026-10-13, C1-3 with HOT proximity A: the
+//! period used to stretch to `targets / 4` s, so past 120 targets every reading
+//! was older than [`VI_MAX_AGE_NS`] and a first trigger waited a minute), a
+//! sweep polls the head — the first [`VI_SWEEP_CALLS`] − [`VI_TAIL_PER_SWEEP`]
+//! targets in the allocator's order, the claims nearest their trigger in ATR —
+//! and [`VI_TAIL_PER_SWEEP`] of the rest, least recently polled first
+//! ([`vi_sweep_targets`]). A head target is never older than one period; a
+//! tail target is refreshed every `ceil(tail / 8)` sweeps and joins the head
+//! as its price nears its line.
 //!
 //! The calls go through the REST tape's own client ([`crate::rest::SharedRest`]):
 //! one pacer at the tape's [`crate::rest::RestConfig::rate_per_sec`]
@@ -161,6 +169,14 @@ pub const VI_POLL_PERIOD: Duration = Duration::from_secs(10);
 /// The VI poll's average share of the shared pacer, calls per second: half of
 /// the deployment's 8/s, the other half the tape's (module doc, "budget").
 pub const VI_CALLS_PER_SEC: u32 = 4;
+
+/// The calls one sweep may ask: [`VI_CALLS_PER_SEC`] over one [`VI_POLL_PERIOD`].
+pub const VI_SWEEP_CALLS: usize = 40;
+
+/// Of [`VI_SWEEP_CALLS`], the calls a sweep gives the targets past the head,
+/// least recently polled first (module doc). `[U]`: a fifth — a tail of 80 is
+/// refreshed every 100 s.
+pub const VI_TAIL_PER_SWEEP: usize = 8;
 
 /// The oldest row the reader takes as the instrument's state, in ns: three
 /// base periods. `[U]` prior — two sweeps may be lost or delayed by the
@@ -577,8 +593,38 @@ pub fn vi_targets(market: MarketId, demands: &[Demand], desk: &[usize]) -> Vec<S
 /// seconds when that is longer.
 pub fn vi_period(targets: usize) -> Duration {
     let rate = u64::from(VI_CALLS_PER_SEC.max(1));
-    let targets = u64::try_from(targets).unwrap_or(u64::MAX);
-    VI_POLL_PERIOD.max(Duration::from_secs(targets.div_ceil(rate)))
+    let polled = u64::try_from(targets.min(VI_SWEEP_CALLS)).unwrap_or(u64::MAX);
+    VI_POLL_PERIOD.max(Duration::from_secs(polled.div_ceil(rate)))
+}
+
+/// The targets one sweep polls (module doc): every one up to [`VI_SWEEP_CALLS`];
+/// past it the head in order, then [`VI_TAIL_PER_SWEEP`] of the rest by the
+/// instant each was last polled (`polled_at`; never polled first, ties in
+/// order). Returns them with the head's and the tail's sizes.
+pub fn vi_sweep_targets(
+    targets: &[String],
+    polled_at: &BTreeMap<String, i64>,
+) -> (Vec<String>, usize, usize) {
+    if targets.len() <= VI_SWEEP_CALLS {
+        return (targets.to_vec(), targets.len(), 0);
+    }
+    let head = VI_SWEEP_CALLS - VI_TAIL_PER_SWEEP;
+    let mut tail: Vec<(Option<i64>, usize, &String)> = targets[head..]
+        .iter()
+        .enumerate()
+        .map(|(index, instrument)| (polled_at.get(instrument).copied(), index, instrument))
+        .collect();
+    tail.sort_by_key(|(polled, index, _)| (*polled, *index));
+    let chosen = targets[..head]
+        .iter()
+        .chain(
+            tail.iter()
+                .take(VI_TAIL_PER_SWEEP)
+                .map(|(_, _, instrument)| *instrument),
+        )
+        .cloned()
+        .collect();
+    (chosen, head, targets.len() - head)
 }
 
 // ── commit units, batches and the writer ─────────────────────────────────────
@@ -945,8 +991,13 @@ impl ViWriter {
 /// The VI poll's health, as the collector publishes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ViView {
-    /// Instruments the last sweep polled.
+    /// Instruments the last sweep was asked for.
     pub targets: usize,
+    /// Of them, the head every sweep polls, and the tail past it (module doc).
+    pub head: usize,
+    pub tail: usize,
+    /// Calls the last sweep asked.
+    pub polled: usize,
     /// The interval between sweep starts for that many, ms ([`vi_period`]).
     pub period_ms: u64,
     /// Sweeps run.
@@ -973,6 +1024,8 @@ pub struct ViPoll {
     view: ViView,
     /// Per instrument, the last answer's state or the last call's error.
     last: BTreeMap<String, Result<ViObserved, String>>,
+    /// Per instrument, when its last sweep started (the tail's order).
+    polled_at: BTreeMap<String, i64>,
 }
 
 impl ViPoll {
@@ -983,6 +1036,7 @@ impl ViPoll {
             buckets,
             view: ViView::default(),
             last: BTreeMap::new(),
+            polled_at: BTreeMap::new(),
         }
     }
 
@@ -996,8 +1050,9 @@ impl ViPoll {
         &self.view
     }
 
-    /// One sweep: every target polled once, in order. A failed call is the
-    /// instrument's — counted, no row — and the sweep goes on.
+    /// One sweep: the targets [`vi_sweep_targets`] chooses, each polled once,
+    /// in order. A failed call is the instrument's — counted, no row — and the
+    /// sweep goes on.
     ///
     /// # Errors
     ///
@@ -1008,8 +1063,10 @@ impl ViPoll {
         targets: &[String],
     ) -> Result<Vec<ViCommitUnit>, StreamError> {
         let started = api.now_ns()?;
-        let mut rows = Vec::with_capacity(targets.len());
-        for instrument in targets {
+        let (chosen, head, tail) = vi_sweep_targets(targets, &self.polled_at);
+        let mut rows = Vec::with_capacity(chosen.len());
+        for instrument in &chosen {
+            self.polled_at.insert(instrument.clone(), started);
             let answer = api
                 .get(
                     KR_PRICE_PATH,
@@ -1042,8 +1099,13 @@ impl ViPoll {
         let wanted: BTreeSet<&str> = targets.iter().map(String::as_str).collect();
         self.last
             .retain(|instrument, _| wanted.contains(instrument.as_str()));
+        self.polled_at
+            .retain(|instrument, _| wanted.contains(instrument.as_str()));
         self.view.sweeps += 1;
         self.view.targets = targets.len();
+        self.view.head = head;
+        self.view.tail = tail;
+        self.view.polled = chosen.len();
         self.view.period_ms =
             u64::try_from(vi_period(targets.len()).as_millis()).unwrap_or(u64::MAX);
         self.view.last_sweep_ms =

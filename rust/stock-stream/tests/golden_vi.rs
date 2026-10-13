@@ -15,7 +15,7 @@
 
 mod common;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -30,9 +30,9 @@ use stock_stream::rest::RestStats;
 use stock_stream::tape::QuoteApi;
 use stock_stream::vi::{
     KR_PRICE_PATH, KR_PRICE_TR, VI_CALLS_PER_SEC, VI_MAX_AGE_NS, VI_POLL_PERIOD, VI_SOURCE_ID,
-    VI_STATE_DATASET, ViCommitUnit, ViObserved, ViPoll, ViRow, ViSessionPhase, ViWriter,
-    kr_standard_phase, parse_kr_vi, parse_kr_vi_in, read_committed_vi, vi_commit_units,
-    vi_partition, vi_period, vi_session_phase, vi_state_of, vi_targets,
+    VI_STATE_DATASET, VI_SWEEP_CALLS, ViCommitUnit, ViObserved, ViPoll, ViRow, ViSessionPhase,
+    ViWriter, kr_standard_phase, parse_kr_vi, parse_kr_vi_in, read_committed_vi, vi_commit_units,
+    vi_partition, vi_period, vi_session_phase, vi_state_of, vi_sweep_targets, vi_targets,
 };
 
 const SECOND: i64 = 1_000_000_000;
@@ -457,19 +457,42 @@ fn vi_targets_are_the_kr_lots_orders_and_ready_candidates() {
     assert!(vi_targets(MarketId::Us, &demands, &[]).is_empty());
 }
 
-/// The period holds the poll to its share of the pacer: 10 s up to 40
-/// targets, then a second per four, and the reader's age cap is three base
-/// periods.
+/// The period stays 10 s whatever the targets: a sweep asks at most 40 calls
+/// (the VI share, 4/s), so a head target is never older than the reader's age
+/// cap (three periods); before C1-3 the period stretched to targets / 4 s and
+/// past 120 targets every reading was stale.
 #[test]
-fn the_period_stretches_to_hold_the_vi_share() {
+fn the_period_holds_the_vi_share_and_never_stretches() {
     assert_eq!(VI_POLL_PERIOD, Duration::from_secs(10));
     assert_eq!(VI_CALLS_PER_SEC, 4);
-    assert_eq!(vi_period(0), Duration::from_secs(10));
-    assert_eq!(vi_period(40), Duration::from_secs(10));
-    assert_eq!(vi_period(41), Duration::from_secs(11));
-    assert_eq!(vi_period(80), Duration::from_secs(20));
-    assert_eq!(vi_period(120), Duration::from_secs(30));
+    assert_eq!(VI_SWEEP_CALLS, 40);
+    for targets in [0, 40, 41, 120, 500] {
+        assert_eq!(vi_period(targets), Duration::from_secs(10), "{targets}");
+    }
     assert_eq!(VI_MAX_AGE_NS, 30 * SECOND);
+}
+
+/// Past 40 targets a sweep polls the 32 at the head every time and 8 of the
+/// tail by staleness (C1-3, lead 46 2026-10-13): a tail target never polled
+/// comes first, then the one polled longest ago.
+#[test]
+fn a_sweep_past_the_share_polls_the_head_and_rotates_the_tail() {
+    let targets: Vec<String> = (0..50).map(|i| format!("{:06}", 100 + i)).collect();
+    let few: Vec<String> = targets[..40].to_vec();
+    let (all, head, tail) = vi_sweep_targets(&few, &BTreeMap::new());
+    assert_eq!((all.len(), head, tail), (40, 40, 0));
+
+    let (chosen, head, tail) = vi_sweep_targets(&targets, &BTreeMap::new());
+    assert_eq!((chosen.len(), head, tail), (40, 32, 18));
+    assert_eq!(chosen[..32], targets[..32]);
+    assert_eq!(chosen[32..], targets[32..40], "never polled: in order");
+    // The first eight of the tail were polled; the next sweep takes the other ten's first eight.
+    let polled_at: BTreeMap<String, i64> = targets[32..40]
+        .iter()
+        .map(|instrument| (instrument.clone(), SECOND))
+        .collect();
+    let (next, _, _) = vi_sweep_targets(&targets, &polled_at);
+    assert_eq!(next[32..], targets[40..48]);
 }
 
 fn row(instrument: &str, at: i64, vi: &str) -> ViRow {

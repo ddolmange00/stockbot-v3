@@ -35,9 +35,9 @@ use stock_stream::hot::{HotConfig, HotSet, UsVenue};
 use stock_stream::pipeline::{BARS_DATASET, BarRow, LakeWriter, read_committed_bars_in};
 use stock_stream::rest::RestStats;
 use stock_stream::tape::{
-    AFTER_CLOSE_NS, EXT_CALLS_PER_MINUTE, KR_BOOK_TR, KR_MINUTE_TR, LaneState, QuoteApi,
-    TAPE_DATASET, TAPE_SOURCE_ID, Tape, TapeBatch, TapeTarget, TapeView, US_MINUTE_TR,
-    parse_kr_book, parse_us_minutes,
+    AFTER_CLOSE_NS, BACKFILL_RESERVE, EXT_CALLS_PER_MINUTE, KR_BOOK_TR, KR_MINUTE_TR, LaneState,
+    QuoteApi, TAIL_WINDOW, TAPE_DATASET, TAPE_SOURCE_ID, Tape, TapeBatch, TapeTarget, TapeView,
+    US_MINUTE_TR, parse_kr_book, parse_us_minutes,
 };
 use tokio::sync::mpsc;
 
@@ -1005,4 +1005,104 @@ fn a_rest_kr_book_carries_its_top_five_depth_or_none() {
         .unwrap()
         .expect("a book");
     assert_eq!((row.bid_depth, row.ask_depth), (None, None));
+}
+
+/// HOT proximity A-1 6-7 (lead 46 2026-10-13): a regular cycle polls the live lanes in order
+/// only until its head window ends; the lanes past it (the tail) share the tail window, least
+/// recently polled first; each target's slot and the age of its tape are in the view — the
+/// newest complete minute seen (a no-trade one included) apart from the newest bar written.
+#[tokio::test]
+async fn the_head_window_cuts_the_cycle_and_the_tail_rotates_by_staleness() {
+    let session = kr_session();
+    let mut tape = Tape::new(session.clone(), 16, false);
+    let targets = [
+        target("000100", false),
+        target("000200", false),
+        target("000300", false),
+    ];
+    let first = vec![
+        kr_row("090000", [1000, 1002, 999, 1000], 100, 100_000),
+        kr_row("090100", [1000, 1001, 1000, 1001], 10, 110_005),
+    ];
+    let mut api = Scripted::new(at(&session, 9, 1, 2));
+    for _ in &targets {
+        api.answer(KR_MINUTE_TR, page(first.clone()));
+    }
+    run_cycle(&mut tape, &mut api, &targets, false).await;
+    for target in &targets {
+        assert_eq!(
+            tape.lane_state(&target.instrument_id),
+            Some(LaneState::Live)
+        );
+    }
+
+    let cycle = |deadline_after: std::time::Duration| tokio::time::Instant::now() + deadline_after;
+    // 09:02:02: 09:01 settled with no trade, 09:02 forming.
+    let next = vec![
+        kr_row("090100", [1000, 1001, 1000, 1001], 10, 110_005),
+        kr_row("090200", [1001, 1001, 1001, 1001], 0, 110_005),
+        kr_row("090300", [1001, 1001, 1001, 1001], 0, 110_005),
+    ];
+    // No head window: the tail window polls all three, the least recently polled first.
+    let mut api = Scripted::new(at(&session, 9, 3, 2));
+    for _ in &targets {
+        api.answer(KR_MINUTE_TR, page(next.clone()));
+    }
+    let (sink, _rows) = mpsc::channel(64);
+    tape.cycle(
+        &mut api,
+        &targets,
+        false,
+        cycle(BACKFILL_RESERVE + TAIL_WINDOW),
+        &sink,
+    )
+    .await
+    .expect("cycle");
+    let view = tape.view().clone();
+    assert_eq!((view.head, view.tail, view.tail_polled), (0, 3, 3));
+    let slots: Vec<(&str, &str, Option<&str>)> = view
+        .lanes
+        .iter()
+        .map(|mark| {
+            (
+                mark.instrument.as_str(),
+                mark.slot,
+                mark.tail_rank.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        slots,
+        [
+            ("000100", "TAIL", Some("1/3")),
+            ("000200", "TAIL", Some("2/3")),
+            ("000300", "TAIL", Some("3/3"))
+        ]
+    );
+    // The newest bar written ends 09:02 (the 09:01 bar); the tape has seen through 09:03:
+    // the minutes since traded nothing.
+    let mark = &view.lanes[0];
+    assert_eq!(mark.last_bar_end_ns, Some(at(&session, 9, 2, 0)));
+    assert_eq!(mark.last_seen_end_ns, Some(at(&session, 9, 3, 0)));
+
+    // No tail window either: nothing polled, each tail lane says its place by staleness.
+    let mut api = Scripted::new(at(&session, 9, 4, 2));
+    tape.cycle(&mut api, &targets, false, cycle(BACKFILL_RESERVE), &sink)
+        .await
+        .expect("cycle");
+    assert!(api.trs().is_empty(), "the windows were closed");
+    let view = tape.view().clone();
+    assert_eq!((view.head, view.tail, view.tail_polled), (0, 3, 0));
+    assert_eq!(view.lanes[0].slot, "TAIL_WAIT");
+    assert_eq!(view.lanes[0].tail_rank.as_deref(), Some("1/3"));
+
+    // A whole minute's budget: every live lane is the head, in target order.
+    let mut api = Scripted::new(at(&session, 9, 5, 2));
+    for _ in &targets {
+        api.answer(KR_MINUTE_TR, page(next.clone()));
+    }
+    run_cycle(&mut tape, &mut api, &targets, false).await;
+    let view = tape.view().clone();
+    assert_eq!((view.head, view.tail), (3, 0));
+    assert!(view.lanes.iter().all(|mark| mark.slot == "HEAD"));
 }
