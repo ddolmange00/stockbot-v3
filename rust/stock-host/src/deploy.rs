@@ -119,6 +119,25 @@
 //!    output directory held before, with its cause, and the digest of the
 //!    shadow config written: a runner that did not restart onto it reports
 //!    `UNIVERSE_REFRESH_PENDING` (`composition::runner`).
+//!    **Staged** (`deploy init --stage`, lead 46 ↔ 33 2026-10-13): the same
+//!    files, byte for byte — every path inside them the output directory's,
+//!    where they will run from — are written to `staged.tmp` below the output
+//!    directory instead and loaded from there (the shadow config with the
+//!    staged boot document, `ShadowConfig::load_staged`); once every loader
+//!    and the rehearsal took them, [`STAGE_MANIFEST_FILE`] is written (each
+//!    file's sha256, `base` = the live file's sha256 when staged or null,
+//!    `removes` = live documents the new set lacks), the output directory
+//!    receives the diff (a runner on the files in place reports
+//!    `UNIVERSE_REFRESH_PENDING` against the staged shadow config) and
+//!    `staged.tmp` replaces [`STAGE_DIR`] whole. [`promote`] (`stockctl deploy
+//!    promote`, the restart script's step between the stop and the boot)
+//!    refuses unless every staged file and every live one still matches the
+//!    manifest (an install or a hand edit since is a `base` mismatch), backs
+//!    the live set up to `promote-backup/<run id>/`, swaps each file in
+//!    (`<name>.promote-tmp` renamed over it), checks every live file against
+//!    the manifest and on any failure restores the whole set from the backup;
+//!    a promoted stage is renamed `promoted-<run id>`, never promoted twice. A
+//!    refused restart promotes nothing.
 //! 5. **Written, then loaded.** `boot.json` → `BootInputs::load` and the
 //!    collector's `schedule::calendars_from_boot`, `shadow_config.json` →
 //!    `ShadowConfig::load`, `host_deployment.json` → `Deployment::load`,
@@ -205,6 +224,15 @@ use crate::packages::{self, Member};
 use crate::service::{HostService, Time};
 use crate::shadow_config::ShadowConfig;
 use crate::supervisor::config::Config;
+
+/// The stage slot below the output directory (module doc, step 4, "Staged").
+pub const STAGE_DIR: &str = "staged";
+/// Where a stage is written before it replaces [`STAGE_DIR`].
+pub const STAGE_TMP_DIR: &str = "staged.tmp";
+/// The manifest of a stage.
+pub const STAGE_MANIFEST_FILE: &str = "stage_manifest.json";
+/// Its schema id.
+pub const STAGE_MANIFEST_SCHEMA: &str = "deploy_stage.v1";
 
 /// The universe diff `deploy init` writes beside the documents (module doc, step 4, "The
 /// morning refresh"); not pinned by any of them.
@@ -2720,10 +2748,229 @@ pub struct Generated {
 /// output directory, and loads each back (module doc). `now_ns` is today:
 /// the backfill's last day and the rehearsal's instant.
 pub fn init(path: &Path, now_ns: i64) -> Result<Generated> {
+    init_staged(path, now_ns, false)
+}
+
+/// [`init`], into the output directory's stage slot when `staged` (module doc, step 4,
+/// "Staged").
+pub fn init_staged(path: &Path, now_ns: i64, staged: bool) -> Result<Generated> {
     let text = String::from_utf8(read(path, "operator file")?)
         .map_err(|_| refuse("operator file is not UTF-8"))?;
     let operator = OperatorFile::parse(&text)?;
-    generate(operator, now_ns)
+    generate(operator, now_ns, staged)
+}
+
+/// What [`promote`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Promoted {
+    /// The output directory promoted into.
+    pub output_dir: PathBuf,
+    /// `(file, sha256)` of every file promoted, in the manifest's order.
+    pub files: Vec<(String, String)>,
+    /// The live documents the new set lacks, moved into the backup.
+    pub removed: Vec<String>,
+    /// The backup of the set in place before.
+    pub backup: PathBuf,
+    /// The stage, renamed `promoted-<run id>`.
+    pub promoted_stage: PathBuf,
+}
+
+/// Promotes `<output_dir>/staged` into `output_dir` (module doc, step 4, "Staged") as run
+/// `run_id` (a file-name-safe id, the restart's): `Err` with why — no stage, a staged or live
+/// file off the manifest (nothing changed, the stage kept), or `PROMOTE_FAILED` (every file
+/// restored from the backup).
+pub fn promote(output_dir: &Path, run_id: &str) -> Result<Promoted> {
+    promote_failing_after(output_dir, run_id, None)
+}
+
+/// [`promote`], failing after `fail_after` files were swapped (a test of the restore; `None` =
+/// never).
+#[doc(hidden)]
+pub fn promote_failing_after(
+    output_dir: &Path,
+    run_id: &str,
+    fail_after: Option<usize>,
+) -> Result<Promoted> {
+    if run_id.is_empty()
+        || !run_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(refuse(format!("run id {run_id:?}: [A-Za-z0-9_-]+ only")));
+    }
+    let stage = output_dir.join(STAGE_DIR);
+    let manifest_path = stage.join(STAGE_MANIFEST_FILE);
+    if !manifest_path.exists() {
+        return Err(refuse(format!(
+            "NO_STAGE: {} does not exist — nothing to promote",
+            manifest_path.display()
+        )));
+    }
+    let manifest: Value = serde_json::from_slice(&read(&manifest_path, "stage manifest")?)
+        .map_err(|error| refuse(format!("{}: {error}", manifest_path.display())))?;
+    if manifest["schema"] != STAGE_MANIFEST_SCHEMA {
+        return Err(refuse(format!(
+            "{}: not a {STAGE_MANIFEST_SCHEMA} manifest",
+            manifest_path.display()
+        )));
+    }
+    let name_of = |value: &Value| -> Result<String> {
+        let name = value.as_str().unwrap_or_default();
+        if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+            return Err(refuse(format!(
+                "{}: {name:?} is not a file name",
+                manifest_path.display()
+            )));
+        }
+        Ok(name.to_owned())
+    };
+    let mut files: Vec<(String, String)> = Vec::new();
+    for file in manifest["files"].as_array().into_iter().flatten() {
+        let sha256 = file["sha256"].as_str().unwrap_or_default().to_owned();
+        files.push((name_of(&file["name"])?, sha256));
+    }
+    let mut base: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for file in manifest["base"].as_array().into_iter().flatten() {
+        base.insert(
+            name_of(&file["name"])?,
+            file["sha256"].as_str().map(str::to_owned),
+        );
+    }
+    let removes: Vec<String> = manifest["removes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(name_of)
+        .collect::<Result<_>>()?;
+    if files.is_empty() {
+        return Err(refuse(format!(
+            "{}: no file to promote",
+            manifest_path.display()
+        )));
+    }
+    let live_sha = |name: &str| -> Result<Option<String>> {
+        match std::fs::read(output_dir.join(name)) {
+            Ok(bytes) => Ok(Some(digest(&bytes))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(refuse(format!(
+                "{}: {error}",
+                output_dir.join(name).display()
+            ))),
+        }
+    };
+    // 1: the stage and the live set as the manifest states them — nothing changes otherwise.
+    for (name, sha256) in &files {
+        let bytes = read(&stage.join(name), "staged file")?;
+        if digest(&bytes) != *sha256 {
+            return Err(refuse(format!(
+                "STAGE_MISMATCH: {} has sha256 {}, the manifest {sha256}",
+                stage.join(name).display(),
+                digest(&bytes)
+            )));
+        }
+    }
+    let touched: Vec<String> = files
+        .iter()
+        .map(|(name, _)| name.clone())
+        .chain(removes.iter().cloned())
+        .collect();
+    for name in &touched {
+        let stated = base.get(name).cloned().flatten();
+        let live = live_sha(name)?;
+        if live != stated {
+            return Err(refuse(format!(
+                "BASE_MISMATCH: {} is {} in place, {} when staged — an install or a hand edit \
+                 since; nothing promoted",
+                output_dir.join(name).display(),
+                live.as_deref().unwrap_or("absent"),
+                stated.as_deref().unwrap_or("absent")
+            )));
+        }
+    }
+    // 2: the backup of the live set.
+    let backup = output_dir.join("promote-backup").join(run_id);
+    std::fs::create_dir_all(&backup)
+        .map_err(|error| refuse(format!("{}: {error}", backup.display())))?;
+    for name in &touched {
+        let live = output_dir.join(name);
+        if live.exists() {
+            std::fs::copy(&live, backup.join(name))
+                .map_err(|error| refuse(format!("backup {}: {error}", live.display())))?;
+        }
+    }
+    // 3: the swap; 4: the check; any failure restores the whole set from the backup.
+    let swap = || -> std::result::Result<(), String> {
+        for (index, (name, _)) in files.iter().enumerate() {
+            if fail_after == Some(index) {
+                return Err(format!("stopped after {index} file(s) (test)"));
+            }
+            let temporary = output_dir.join(format!("{name}.promote-tmp"));
+            std::fs::copy(stage.join(name), &temporary)
+                .map_err(|error| format!("{}: {error}", temporary.display()))?;
+            std::fs::rename(&temporary, output_dir.join(name))
+                .map_err(|error| format!("{}: {error}", output_dir.join(name).display()))?;
+        }
+        for name in &removes {
+            let live = output_dir.join(name);
+            if live.exists() {
+                std::fs::remove_file(&live)
+                    .map_err(|error| format!("{}: {error}", live.display()))?;
+            }
+        }
+        for (name, sha256) in &files {
+            let live = std::fs::read(output_dir.join(name))
+                .map_err(|error| format!("{}: {error}", output_dir.join(name).display()))?;
+            if digest(&live) != *sha256 {
+                return Err(format!("{name} is not the staged file after the swap"));
+            }
+        }
+        Ok(())
+    };
+    if let Err(why) = swap() {
+        let mut restore_failed = Vec::new();
+        for name in &touched {
+            let live = output_dir.join(name);
+            let _ = std::fs::remove_file(output_dir.join(format!("{name}.promote-tmp")));
+            let saved = backup.join(name);
+            let restored = if saved.exists() {
+                std::fs::copy(&saved, &live).map(|_| ())
+            } else if live.exists() {
+                std::fs::remove_file(&live)
+            } else {
+                Ok(())
+            };
+            if let Err(error) = restored {
+                restore_failed.push(format!("{}: {error}", live.display()));
+            }
+        }
+        return Err(refuse(if restore_failed.is_empty() {
+            format!(
+                "PROMOTE_FAILED {why} — every file restored from {}",
+                backup.display()
+            )
+        } else {
+            format!(
+                "PROMOTE_FAILED {why} — and the restore from {} failed for {}",
+                backup.display(),
+                restore_failed.join("; ")
+            )
+        }));
+    }
+    // 5: the stage is spent.
+    let promoted_stage = output_dir.join(format!("promoted-{run_id}"));
+    std::fs::rename(&stage, &promoted_stage).map_err(|error| {
+        refuse(format!(
+            "{} promoted, but renaming it: {error}",
+            stage.display()
+        ))
+    })?;
+    Ok(Promoted {
+        output_dir: output_dir.to_path_buf(),
+        files,
+        removed: removes,
+        backup,
+        promoted_stage,
+    })
 }
 
 fn absolute(paths: &PathsDecl) -> Result<()> {
@@ -2893,7 +3140,7 @@ fn paper_identity(operator: &OperatorFile) -> Result<Option<String>> {
     )))
 }
 
-fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
+fn generate(operator: OperatorFile, now_ns: i64, staged: bool) -> Result<Generated> {
     let mut warnings = Vec::new();
     absolute(&operator.paths)?;
     broker_view(operator.broker_view.as_ref())?;
@@ -3289,6 +3536,24 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
 
     std::fs::create_dir_all(out)
         .map_err(|error| refuse(format!("output_dir {}: {error}", out.display())))?;
+    // Staged: the same files to `staged.tmp`, named as in the output directory (module doc,
+    // step 4, "Staged").
+    let stage_tmp = out.join(STAGE_TMP_DIR);
+    let write_dir: &Path = if staged {
+        if stage_tmp.exists() {
+            std::fs::remove_dir_all(&stage_tmp)
+                .map_err(|error| refuse(format!("{}: {error}", stage_tmp.display())))?;
+        }
+        std::fs::create_dir_all(&stage_tmp)
+            .map_err(|error| refuse(format!("{}: {error}", stage_tmp.display())))?;
+        &stage_tmp
+    } else {
+        out
+    };
+    let at = |path: &Path| -> PathBuf {
+        path.file_name()
+            .map_or_else(|| path.to_path_buf(), |name| write_dir.join(name))
+    };
     let mut files = Vec::new();
     let mut written: Vec<(&Path, &[u8])> = vec![
         (&boot_path, &boot_bytes),
@@ -3301,8 +3566,9 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
     written.push((&first_boot_path, first_boot.as_bytes()));
     written.push((&stockctl_path, stockctl.as_bytes()));
     for (path, bytes) in written {
-        write_atomic(path, bytes)?;
-        files.push((path.to_path_buf(), digest(bytes)));
+        let path = at(path);
+        write_atomic(&path, bytes)?;
+        files.push((path, digest(bytes)));
     }
     // The diff beside them, stamped with the shadow config it describes (not pinned).
     let diff_bytes = serde_json::to_vec_pretty(&json!({
@@ -3319,7 +3585,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
         "removed": universe_diff.removed,
     }))
     .map_err(|e| refuse(e.to_string()))?;
-    write_atomic(&out.join(UNIVERSE_DIFF_FILE), &diff_bytes)?;
+    write_atomic(&write_dir.join(UNIVERSE_DIFF_FILE), &diff_bytes)?;
 
     // 5: each document through its own loader.
     BootInputs::load(&boot_bytes, &boot_sha256)
@@ -3331,13 +3597,18 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
         ))
     })?;
     if venues_bytes.is_some() {
-        stock_stream::collector::load_us_venues(&venues_path).map_err(|error| {
+        stock_stream::collector::load_us_venues(&at(&venues_path)).map_err(|error| {
             refuse(format!(
                 "{US_VENUES_FILE} refused by the collector's --us-venues reader: {error}"
             ))
         })?;
     }
-    let config = ShadowConfig::load(&shadow_path, &shadow_sha256).map_err(|error| {
+    let config = if staged {
+        ShadowConfig::load_staged(&at(&shadow_path), &shadow_sha256, &boot_bytes)
+    } else {
+        ShadowConfig::load(&shadow_path, &shadow_sha256)
+    }
+    .map_err(|error| {
         refuse(format!(
             "{SHADOW_CONFIG_FILE} refused by ShadowConfig::load: {error}"
         ))
@@ -3352,7 +3623,7 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
     let deployment = Deployment::load(
         &operator.paths.state_dir,
         &operator.paths.authority_root,
-        &deployment_path,
+        &at(&deployment_path),
         ServiceKind::Runtime,
     )
     .map_err(|error| {
@@ -3387,6 +3658,60 @@ fn generate(operator: OperatorFile, now_ns: i64) -> Result<Generated> {
         &first_boot_path,
         &shadow_path,
     );
+    // Staged, and every loader and the rehearsal took it: the manifest, the diff in the output
+    // directory, and the slot replaced whole (module doc, step 4, "Staged").
+    let mut files = files;
+    if staged {
+        files.push((at(Path::new(UNIVERSE_DIFF_FILE)), digest(&diff_bytes)));
+        let live_sha = |name: &str| -> Value {
+            std::fs::read(out.join(name)).map_or(Value::Null, |bytes| json!(digest(&bytes)))
+        };
+        let names: Vec<String> = files
+            .iter()
+            .filter_map(|(path, _)| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        let removes: Vec<&str> = [US_VENUES_FILE]
+            .into_iter()
+            .filter(|name| !names.iter().any(|staged| staged == name) && out.join(name).exists())
+            .collect();
+        // The diff in place: a runner on the live set reports the staged config pending.
+        write_atomic(&out.join(UNIVERSE_DIFF_FILE), &diff_bytes)?;
+        let manifest = serde_json::to_vec_pretty(&json!({
+            "schema": STAGE_MANIFEST_SCHEMA,
+            "staged_at": DateTime::from_timestamp_nanos(now_ns).to_rfc3339(),
+            "release_identity": release_identity,
+            "output_dir": out,
+            "shadow_config_sha256": shadow_sha256,
+            "boot_sha256": boot_sha256,
+            "files": files
+                .iter()
+                .zip(&names)
+                .map(|((_, sha256), name)| json!({"name": name, "sha256": sha256}))
+                .collect::<Vec<_>>(),
+            "base": names
+                .iter()
+                .map(String::as_str)
+                .chain(removes.iter().copied())
+                .map(|name| json!({"name": name, "sha256": live_sha(name)}))
+                .collect::<Vec<_>>(),
+            "removes": removes,
+        }))
+        .map_err(|e| refuse(e.to_string()))?;
+        write_atomic(&stage_tmp.join(STAGE_MANIFEST_FILE), &manifest)?;
+        let stage = out.join(STAGE_DIR);
+        if stage.exists() {
+            std::fs::remove_dir_all(&stage)
+                .map_err(|error| refuse(format!("{}: {error}", stage.display())))?;
+        }
+        std::fs::rename(&stage_tmp, &stage)
+            .map_err(|error| refuse(format!("{}: {error}", stage.display())))?;
+        files = files
+            .into_iter()
+            .zip(&names)
+            .map(|((_, sha256), name)| (stage.join(name), sha256))
+            .collect();
+    }
     Ok(Generated {
         files,
         boot_sha256,

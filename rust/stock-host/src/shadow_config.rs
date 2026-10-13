@@ -1571,6 +1571,21 @@ impl ShadowConfig {
     /// is opened but the document, the boot document and the lake root's
     /// metadata.
     pub fn load(path: &Path, sha256: &str) -> Result<ShadowConfig> {
+        Self::load_with(path, sha256, &|boot: &Path| std::fs::read(boot))
+    }
+
+    /// [`ShadowConfig::load`] of a staged deployment (`deploy init --stage`): the document at
+    /// `path` names the boot document where it will be promoted to, which is not written yet;
+    /// `boot_bytes` are the staged boot document's, held to the pin all the same.
+    pub fn load_staged(path: &Path, sha256: &str, boot_bytes: &[u8]) -> Result<ShadowConfig> {
+        Self::load_with(path, sha256, &|_: &Path| Ok(boot_bytes.to_vec()))
+    }
+
+    fn load_with(
+        path: &Path,
+        sha256: &str,
+        read_boot: &dyn Fn(&Path) -> std::io::Result<Vec<u8>>,
+    ) -> Result<ShadowConfig> {
         let bytes = std::fs::read(path)?;
         if digest(&bytes) != sha256 {
             return Err(refuse("shadow config digest mismatch"));
@@ -1584,7 +1599,7 @@ impl ShadowConfig {
         if !document.boot.path.is_absolute() {
             return Err(refuse("shadow config: boot.path must be absolute"));
         }
-        let boot_bytes = std::fs::read(&document.boot.path)?;
+        let boot_bytes = read_boot(&document.boot.path)?;
         let boot = BootInputs::load(&boot_bytes, &document.boot.sha256).map_err(composition)?;
         if boot.config().mode != ExecutionMode::Shadow {
             return Err(refuse(
