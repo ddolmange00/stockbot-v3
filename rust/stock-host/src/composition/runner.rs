@@ -5771,6 +5771,34 @@ impl Runner {
         {
             report.refuse("volume_profiles", "VOLUME_PROFILES_NOT_READ", error);
         }
+        // The anchored VWAPs' disclosure anchors (`derive.rs`, "Confluence"): KR from the DART
+        // poll and the admissible snapshot's list; US has no disclosure source here yet.
+        if let Some(derivation) = self.derivation.as_ref() {
+            let book = Some(derivation.acc_inputs());
+            let anchors: Vec<(String, Vec<i64>)> = derivation
+                .instrument_ids(MarketId::Kr)
+                .into_iter()
+                .filter_map(|id| {
+                    let polled = self.polled_of(MarketId::Kr, &id, now.unix_ns);
+                    disclosure::event_anchor_instants(book, &polled, MarketId::Kr, &id, now.unix_ns)
+                        .map(|list| (id, list))
+                })
+                .collect();
+            if let Some(derivation) = self.derivation.as_mut() {
+                for (id, list) in anchors {
+                    derivation.set_event_anchors(&id, list);
+                }
+                derivation.set_event_source(MarketId::Kr, None);
+                derivation.set_event_source(
+                    MarketId::Us,
+                    Some(
+                        "US 공시 앵커 원천 미연결 — SEC 8-K 는 lake events 에 있으나 러너가 앵커로 \
+                         읽지 않음"
+                            .to_owned(),
+                    ),
+                );
+            }
+        }
         let markets = self.markets_traded();
         if let Err(error) = self.grades.references_mut().refresh(&markets, now.unix_ns) {
             report.refuse("instrument_reference", "REFERENCE_NOT_READ", error);

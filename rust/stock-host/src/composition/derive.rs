@@ -851,6 +851,9 @@ pub struct Derivation {
     /// disclosures ([`Derivation::set_event_anchors`]): the anchored VWAP's
     /// `disclosure` anchor.
     event_anchors: BTreeMap<String, Vec<i64>>,
+    /// Per market code, why no disclosure reaches the anchored VWAP there
+    /// ([`Derivation::set_event_source`]); absent = fed.
+    event_unfed: BTreeMap<&'static str, String>,
 }
 
 impl core::fmt::Debug for Derivation {
@@ -1216,6 +1219,7 @@ impl Derivation {
             vp: VolumeProfileBook::default(),
             vp_error: None,
             event_anchors: BTreeMap::new(),
+            event_unfed: BTreeMap::new(),
         })
     }
 
@@ -1276,6 +1280,30 @@ impl Derivation {
             self.event_anchors
                 .insert(instrument.to_owned(), available_at_ns);
         }
+    }
+
+    /// States why no disclosure reaches `market`'s anchored VWAPs (`None` =
+    /// the runner feeds them, [`Derivation::set_event_anchors`]): the
+    /// `disclosure` anchor's cause there names the missing source, not an
+    /// absent filing.
+    pub fn set_event_source(&mut self, market: MarketId, unfed: Option<String>) {
+        match unfed {
+            Some(cause) => {
+                self.event_unfed.insert(market.code(), cause);
+            }
+            None => {
+                self.event_unfed.remove(market.code());
+            }
+        }
+    }
+
+    /// The instruments of `market` this derivation has seen a view of.
+    pub fn instrument_ids(&self, market: MarketId) -> Vec<String> {
+        self.instruments
+            .iter()
+            .filter(|(_, state)| state.market == market)
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Sets what `instrument`'s `session` of `market` is measured against
@@ -2341,10 +2369,13 @@ impl Derivation {
                 label: "disclosure",
                 idx,
             }),
-            None => missing.push(
-                "AVWAP_NO_DISCLOSURE: no knowable earnings or material disclosure in the lane"
-                    .to_owned(),
-            ),
+            None => missing.push(match self.event_unfed.get(market.code()) {
+                Some(cause) => format!("AVWAP_DISCLOSURE_SOURCE: {cause}"),
+                None => {
+                    "AVWAP_NO_DISCLOSURE: no knowable earnings or material disclosure in the lane"
+                        .to_owned()
+                }
+            }),
         }
         let Some(scale) = lane.first().map(Bar::price_scale) else {
             return (Vec::new(), missing);

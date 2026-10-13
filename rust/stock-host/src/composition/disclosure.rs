@@ -625,6 +625,63 @@ pub fn catalyst(
     }
 }
 
+/// Earnings titles an anchored VWAP anchors at besides the material ones (`[U]` keywords: the
+/// provisional results and the 30 % / 15 % revenue-or-profit change filings).
+pub const EARNINGS_KEYWORDS: [&str; 3] = ["잠정)실적", "잠정실적", "손익구조"];
+
+/// Whether `title` is an anchored-VWAP disclosure anchor: a material filing (the classifier
+/// matched a keyword) or an earnings one ([`EARNINGS_KEYWORDS`]).
+pub fn anchors_vwap(title: &str) -> bool {
+    !disclosure::classify(title).matched_keyword.is_empty()
+        || EARNINGS_KEYWORDS
+            .iter()
+            .any(|keyword| title.contains(keyword))
+}
+
+/// The instants `instrument`'s anchor disclosures ([`anchors_vwap`]) were knowable by, as of
+/// `at_ns` — the derivation's `disclosure` anchor (`Derivation::set_event_anchors`): a polled filing
+/// at the first poll that saw it; a filing of the admissible snapshot's list, which carries a date
+/// but no time, at the end of that date (so from the next session — a filing without a time is
+/// not placed inside its day). `None` where the market has no disclosure source here
+/// ([`applies`]).
+pub fn event_anchor_instants(
+    book: Option<&AccInputBook>,
+    polled: &[PolledFiling],
+    market: MarketId,
+    instrument: &str,
+    at_ns: i64,
+) -> Option<Vec<i64>> {
+    if !applies(market) {
+        return None;
+    }
+    let tz = market_tz(market);
+    let end_of = |date: NaiveDate| -> Option<i64> {
+        use chrono::TimeZone;
+        tz.from_local_datetime(&date.and_hms_nano_opt(23, 59, 59, 999_999_999)?)
+            .single()?
+            .timestamp_nanos_opt()
+    };
+    let mut out: Vec<i64> = polled
+        .iter()
+        .filter(|filing| filing.available_at_ns <= at_ns && anchors_vwap(&filing.title))
+        .map(|filing| filing.available_at_ns)
+        .collect();
+    if let Some(snapshot) = book.and_then(|book| book.admissible(market, at_ns))
+        && let Input::Present(feed) = &snapshot.inputs(instrument).disclosures
+    {
+        out.extend(
+            feed.records
+                .iter()
+                .filter(|record: &&Disclosure| anchors_vwap(&record.title))
+                .filter_map(|record| end_of(record.date))
+                .filter(|at| *at <= at_ns),
+        );
+    }
+    out.sort_unstable();
+    out.dedup();
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DecisionDay, NaiveDate, NewsWindow, material_8k, us_news_window};
