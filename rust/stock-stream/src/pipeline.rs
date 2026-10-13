@@ -1667,16 +1667,6 @@ impl Pipeline {
         self.counters.generations_committed = self.counters.generations_committed.saturating_add(1);
     }
 
-    /// Closes the quote seconds that are over and builds the quote commit
-    /// units that are due, or an empty vector (`quotes` module doc).
-    ///
-    /// A second is over when the instrument's next book belongs to a later
-    /// one (closed as it arrives), when `now_ns` is past its end by
-    /// [`PipelineConfig::quote_sla_ns`], or — with `force` — always: the
-    /// shutdown flush. Due is [`Pipeline::take_ready`]'s rule on the closed
-    /// rows: [`PipelineConfig::batch_rows`] of them, the oldest older than
-    /// [`PipelineConfig::batch_interval_ns`], or `force`. Without
-    /// [`PipelineConfig::persist_quotes`] there is never anything to take.
     /// The closed per-second trade-flow rows as commit units (`crate::flow`, SB-64), on the
     /// quotes' close and batch rules.
     pub fn take_ready_flow(
@@ -1711,6 +1701,16 @@ impl Pipeline {
         )
     }
 
+    /// Closes the quote seconds that are over and builds the quote commit
+    /// units that are due, or an empty vector (`quotes` module doc).
+    ///
+    /// A second is over when the instrument's next book belongs to a later
+    /// one (closed as it arrives), when `now_ns` is past its end by
+    /// [`PipelineConfig::quote_sla_ns`], or — with `force` — always: the
+    /// shutdown flush. Due is [`Pipeline::take_ready`]'s rule on the closed
+    /// rows: [`PipelineConfig::batch_rows`] of them, the oldest older than
+    /// [`PipelineConfig::batch_interval_ns`], or `force`. Without
+    /// [`PipelineConfig::persist_quotes`] there is never anything to take.
     pub fn take_ready_quotes(
         &mut self,
         now_ns: i64,
