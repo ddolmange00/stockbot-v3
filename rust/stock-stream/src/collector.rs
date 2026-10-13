@@ -16,8 +16,8 @@
 //!                                    ready candidates, every 10 s, on the tape's client
 //!                                 (--ranks) ranks::run (KR) ── the KRX ranking lists named, each
 //!                                    board, every 60 s, on the tape's client (`rank_snap`)
-//!                                 sector_index::run (KR, beside the KR ranking poll) ── the 46
-//!                                    KIS industry indexes and 0001/1001, every 60 s (`sector_index_snap`, SB-64)
+//!                                 sector_index::run ── KR the 46 KIS industry indexes and
+//!                                    0001/1001, US the 11 SPDRs, SPY and QQQ, every 60 s (`sector_index_snap`, SB-64)
 //!                                 pending_book::run ── a REST book every 10 s of each PENDING_ENTRY
 //!                                    candidate the socket did not take, on the tape's client
 //!                       at the window's end: close the open second, commit, close the socket
@@ -1476,8 +1476,6 @@ impl Collector {
             .copied()
             .filter(|list| list.market() == spec.market())
             .collect();
-        // The KR industry indexes (SB-64) ride beside a KR ranking poll, on its key.
-        let sector_indexes = spec.market() == MarketId::Kr && !lists.is_empty();
         let rank_poll = (!lists.is_empty()).then(|| {
             // The ranking polls ride the second key beside the book and VI polls (SB-42); with one key
             // `side_api` is the tape's client.
@@ -1489,14 +1487,14 @@ impl Collector {
                 shutdown_rx.clone(),
             )
         });
-        let sector_poll = sector_indexes.then(|| {
-            crate::sector_index::run(
-                side_api.clone(),
-                SectorIndexPoll::new(spec.clone()),
-                events_tx.clone(),
-                shutdown_rx.clone(),
-            )
-        });
+        // The index poll (SB-64; KR industry indexes, US index ETFs — lead 46 2026-10-13) rides
+        // the ranking polls' key in every REST-tape window.
+        let sector_poll = crate::sector_index::run(
+            side_api.clone(),
+            SectorIndexPoll::new(spec.clone()),
+            events_tx.clone(),
+            shutdown_rx.clone(),
+        );
         let rank_task = async move {
             let ranks = async move {
                 match rank_poll {
@@ -1504,13 +1502,7 @@ impl Collector {
                     None => Ok(()),
                 }
             };
-            let sectors = async move {
-                match sector_poll {
-                    Some(poll) => poll.await,
-                    None => Ok(()),
-                }
-            };
-            tokio::try_join!(ranks, sectors).map(|_| ())
+            tokio::try_join!(ranks, sector_poll).map(|_| ())
         };
         let vi_task = (spec.market() == MarketId::Kr).then(|| {
             crate::vi::run(
@@ -1883,18 +1875,9 @@ impl Collector {
             }
             _ => None,
         };
-        // The KR industry index poll's writer (SB-64): under the KR ranking
-        // poll's own conditions.
+        // The index poll's writer (SB-64): every REST-tape window, KR and US.
         let mut sector_index_writer = match (&self.options.lake_root, self.options.dry_run) {
-            (Some(root), false)
-                if market == MarketId::Kr
-                    && self.options.rest_tape.is_some()
-                    && self
-                        .options
-                        .ranks
-                        .iter()
-                        .any(|list| list.market() == market) =>
-            {
+            (Some(root), false) if self.options.rest_tape.is_some() => {
                 Some(SectorIndexWriter::new(
                     root.clone(),
                     format!("stock-stream-sector-indexes-{}", std::process::id()),
