@@ -3,7 +3,10 @@
   "note": "plan/impl/COMPANY-REPORT.md §3-3, §1 valuation. [U] = unconfirmed owner value (lead 46 2026-10-13 approved the defaults). The report is LLM opinion, never a runner input.",
   "engine": {
     "model": "claude-opus-5-5",
-    "models_allowed": ["claude-opus-5-5", "claude-sonnet-5-5"],
+    "models_allowed": [
+      "claude-opus-5-5",
+      "claude-sonnet-5-5"
+    ],
     "endpoint": "https://api.anthropic.com/v1/messages",
     "anthropic_version": "2023-06-01",
     "max_tokens": 32000,
@@ -16,10 +19,20 @@
     "day": "KST"
   },
   "prices": {
-    "revision": "2026-10-14 platform.claude.com/docs/en/about-claude/pricing (read 2026-10-14)",
+    "revision": "2026-10-14 https://platform.claude.com/docs/en/about-claude/pricing (read by 5a 2026-10-14: Opus 5.5 $4 / 5m write $5 / hit $0.20 / out $20; Sonnet 5.5 $2 / $2.50 / $0.10 / $10 per MTok)",
     "usd_per_mtok": {
-      "claude-opus-5-5": { "input": 4.0, "cache_write_5m": 5.0, "cache_read": 0.2, "output": 20.0 },
-      "claude-sonnet-5-5": { "input": 2.0, "cache_write_5m": 2.5, "cache_read": 0.1, "output": 10.0 }
+      "claude-opus-5-5": {
+        "input": 4.0,
+        "cache_write_5m": 5.0,
+        "cache_read": 0.2,
+        "output": 20.0
+      },
+      "claude-sonnet-5-5": {
+        "input": 2.0,
+        "cache_write_5m": 2.5,
+        "cache_read": 0.1,
+        "output": 10.0
+      }
     }
   },
   "worker": {
@@ -27,25 +40,91 @@
     "rss_cap_mb": 600
   },
   "valuation": {
-    "revision": "report-valuation.2026-10-14.1 [U]",
-    "risk_free_pct": { "KR": 2.9, "US": 4.2 },
-    "equity_premium_pct": { "KR": 6.0, "US": 5.0 },
-    "terminal_growth_pct": { "KR": 1.0, "US": 2.0 },
-    "tax_rate_pct": { "KR": 24.2, "US": 21.0 },
+    "revision": "report-valuation.2026-10-14.2",
+    "note": "lead 46 2026-10-14: every assumption from data and a dated source, printed on the cover's assumption table; [U] only where data cannot decide",
+    "risk_free": {
+      "KR": {
+        "feature": "kr_rate_ktb_10y",
+        "source": "한국은행 ECOS 817Y002 시장금리(일별) 국고채(10년), 묶음 as_of 이전 마지막 값(PIT)"
+      },
+      "US": {
+        "feature": "us_rate_ust_10y",
+        "source": "U.S. Treasury Daily Treasury Par Yield Curve Rates, 10 Yr, 묶음 as_of 이전 마지막 값(PIT)"
+      }
+    },
+    "equity_premium": {
+      "pct": {
+        "KR": 4.87,
+        "US": 4.46
+      },
+      "source": "Damodaran, Country Default Spreads and Risk Premiums (Total Equity Risk Premium), last updated 2026-01-05",
+      "url": "https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/ctryprem.html",
+      "read_at": "2026-10-14"
+    },
+    "terminal_growth": {
+      "pct": {
+        "KR": 2.0,
+        "US": 2.0
+      },
+      "rule": "장기 명목성장 대리값 = 중앙은행 물가안정목표, 무위험금리를 넘지 않음(넘으면 무위험금리로 자름)",
+      "source": {
+        "KR": "한국은행 물가안정목표 2% (bok.or.kr)",
+        "US": "FOMC Statement on Longer-Run Goals and Monetary Policy Strategy, 2% (federalreserve.gov)"
+      }
+    },
+    "tax_rate": {
+      "pct": {
+        "KR": 27.5,
+        "US": 25.57
+      },
+      "source": {
+        "KR": "법인세 최고세율 25% (2026 세법개정, 2026-01-01 이후 개시 사업연도) + 지방소득세 10% = 27.5%, EY Global Tax News 2026-01-06 'Korea enacts 2026 tax reform bill'",
+        "US": "Tax Foundation, Corporate Tax Rates around the World 2025: combined federal and state statutory rate 25.57% (OECD combined rate)"
+      },
+      "urls": {
+        "KR": "https://globaltaxnews.ey.com/news/2026-0126-korea-enacts-2026-tax-reform-bill",
+        "US": "https://taxfoundation.org/data/all/global/corporate-tax-rates-by-country-2025/"
+      },
+      "read_at": "2026-10-14",
+      "effective": "회사 유효세율(법인세비용 / 법인세차감전이익, 최근 연도)을 함께 계산해 표에 싣고, DCF 는 법정세율을 쓴다"
+    },
+    "debt_cost": "이자비용 / 평균 이자부채(재무에서 계산); 없으면 무위험금리 + debt_spread_pct [U]",
     "debt_spread_pct": 1.5,
     "dcf_years": 5,
+    "dcf_growth": "최근 3년 매출 CAGR(재무 계산), dcf_growth_floor_pct ~ dcf_growth_cap_pct 로 자름 [U 범위]",
     "dcf_growth_cap_pct": 15.0,
     "dcf_growth_floor_pct": -5.0,
     "beta_weeks": 104,
     "beta_min_weeks": 52,
-    "beta_index": { "KR_KOSPI": "KRIDX0001", "KR_KOSDAQ": "KRIDX1001", "US": "SPY" },
-    "rim_persistence": { "bear": 0.8, "base": 0.9, "bull": 1.0 },
+    "beta_index": {
+      "KR_KOSPI": "KRIDX0001",
+      "KR_KOSDAQ": "KRIDX1001",
+      "US": "SPY"
+    },
+    "rim_persistence": {
+      "bear": 0.8,
+      "base": 0.9,
+      "bull": 1.0
+    },
     "dcf_scenarios": {
-      "bear": { "growth_shift_pct": -3.0, "wacc_shift_pct": 1.0 },
-      "base": { "growth_shift_pct": 0.0, "wacc_shift_pct": 0.0 },
-      "bull": { "growth_shift_pct": 3.0, "wacc_shift_pct": -1.0 }
+      "bear": {
+        "growth_shift_pct": -3.0,
+        "wacc_shift_pct": 1.0
+      },
+      "base": {
+        "growth_shift_pct": 0.0,
+        "wacc_shift_pct": 0.0
+      },
+      "bull": {
+        "growth_shift_pct": 3.0,
+        "wacc_shift_pct": -1.0
+      }
     },
     "band_years": 5,
-    "band_quantiles": { "bear": 0.25, "base": 0.5, "bull": 0.75 }
+    "band_quantiles": {
+      "bear": 0.25,
+      "base": 0.5,
+      "bull": 0.75
+    }
   }
 }

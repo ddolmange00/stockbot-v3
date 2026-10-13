@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// The configuration file below the repository root.
 pub const CONFIG_FILE: &str = "config/company_report.v1.json";
@@ -109,23 +110,64 @@ pub struct Scenarios<T> {
     pub bull: T,
 }
 
-/// The valuation assumptions (grade D).
+/// Where a market's risk-free rate is read: a `features.v1` series, as of the bundle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RiskFreeSource {
+    /// The feature id (`kr_rate_ktb_10y`).
+    pub feature: String,
+    /// The source as the cover's assumption table states it.
+    pub source: String,
+}
+
+/// A per-market percentage with its source.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SourcedPct {
+    /// Per market, %.
+    pub pct: BTreeMap<String, f64>,
+    /// The source (one text, or per market).
+    pub source: Value,
+    /// The source's address, when one.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// The source's addresses per market, when several.
+    #[serde(default)]
+    pub urls: Option<BTreeMap<String, String>>,
+    /// When the source was read.
+    #[serde(default)]
+    pub read_at: Option<String>,
+    /// The rule that bounds it, when one.
+    #[serde(default)]
+    pub rule: Option<String>,
+    /// What else the table shows beside it.
+    #[serde(default)]
+    pub effective: Option<String>,
+}
+
+/// The valuation assumptions (lead 46 2026-10-14: from data and dated sources; printed on the
+/// cover's assumption table).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ValuationAssumptions {
     /// Their revision.
     pub revision: String,
-    /// Risk-free rate per market, %.
-    pub risk_free_pct: BTreeMap<String, f64>,
-    /// Equity risk premium per market, %.
-    pub equity_premium_pct: BTreeMap<String, f64>,
-    /// Terminal growth per market, %.
-    pub terminal_growth_pct: BTreeMap<String, f64>,
-    /// Tax rate per market, %.
-    pub tax_rate_pct: BTreeMap<String, f64>,
+    /// What the table says about them.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// The risk-free series per market.
+    pub risk_free: BTreeMap<String, RiskFreeSource>,
+    /// The equity risk premium per market.
+    pub equity_premium: SourcedPct,
+    /// Terminal growth per market.
+    pub terminal_growth: SourcedPct,
+    /// The statutory tax rate per market.
+    pub tax_rate: SourcedPct,
+    /// How the cost of debt is taken.
+    pub debt_cost: String,
     /// Cost of debt over the risk-free rate where no interest cost is filed, %p.
     pub debt_spread_pct: f64,
     /// DCF explicit years.
     pub dcf_years: u32,
+    /// How the explicit-years growth is taken.
+    pub dcf_growth: String,
     /// The explicit-years growth cap, %.
     pub dcf_growth_cap_pct: f64,
     /// The explicit-years growth floor, %.
@@ -134,7 +176,7 @@ pub struct ValuationAssumptions {
     pub beta_weeks: usize,
     /// Weekly returns at least.
     pub beta_min_weeks: usize,
-    /// The index each market's beta is measured against.
+    /// The index each board's beta is measured against.
     pub beta_index: BTreeMap<String, String>,
     /// S-RIM persistence per scenario.
     pub rim_persistence: Scenarios<f64>,
@@ -229,5 +271,9 @@ mod tests {
         assert!((cost_usd(&prices, 1_000_000, 0, 0, 1_000_000) - 24.0).abs() < 1e-9);
         // 100k input tokens worst case at the cache-write price, 32k output.
         assert!((worst_case_usd(&prices, 100_000, 32_000) - (0.5 + 0.64)).abs() < 1e-9);
+        let valuation = &config.valuation;
+        assert_eq!(valuation.risk_free["KR"].feature, "kr_rate_ktb_10y");
+        assert_eq!(valuation.equity_premium.pct["KR"], 4.87);
+        assert_eq!(valuation.tax_rate.pct["US"], 25.57);
     }
 }
