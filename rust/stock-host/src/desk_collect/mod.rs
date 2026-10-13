@@ -16,25 +16,28 @@
 //!
 //! # Status (2026-10-14, unbuilt)
 //!
-//! Ported: `us_futures`, `fx_live` ([`yahoo`]), `us_realtime` ([`us_realtime`]),
-//! `kr_night_live` ([`night`]), `tokenized_markets` ([`tokenized`]),
-//! `external_position_consensus` ([`whale`]), the store writer ([`store`]), the TTL gate
-//! ([`clock`]) and the CLI ([`cli`]). Not yet ported: `kr_index_live` — until it is, and every
-//! axis is green against the Python output on Windows, the Python job keeps fetching them and
-//! **must not** be switched to `--no-network`; this command is not scheduled. Handoff:
+//! Ported — all seven network axes: `us_futures`, `fx_live` ([`yahoo`]), `us_realtime`
+//! ([`us_realtime`]), `kr_index_live` ([`kr_index`]), `kr_night_live` ([`night`]),
+//! `tokenized_markets` ([`tokenized`]), `external_position_consensus` ([`whale`]); and the store
+//! writer ([`store`]), the TTL gate ([`clock`]) and the CLI ([`cli`]). Until every axis is green
+//! against the Python output on Windows, the Python job keeps fetching them and **must not** be
+//! switched to `--no-network`; this command is not scheduled. Handoff:
 //! `docs/research/handoff-20261014/02.md`.
 //!
 //! Deliberate differences from the Python job (each an honest blank where Python hid or lost a
 //! cause): a value that overflows to a non-finite number is named (`NON_FINITE` status or
 //! `errors` entry) — Python's store refused the whole publish; the whale axis' registration error
-//! (a damaged US watchlist) is in its `errors` — build.py dropped it.
+//! (a damaged US watchlist) is in its `errors` — build.py dropped it; a KR daily index cache the
+//! off-session repair cannot read is named in the repaired block (`daily_block_error`) — Python's
+//! exception escaped `collect_desk_observations` and the whole run published nothing.
 //!
 //! # The split with the Python job
 //!
 //! The Python job keeps step 1 (the market-data axes) and the two observation rows only a Python
 //! process can produce (`job_facts`, `kr_calendar`), run with `--no-network` so it never fetches
 //! these axes. The two writers own disjoint rows of one store; each publish is one
-//! `BEGIN IMMEDIATE` transaction.
+//! `BEGIN IMMEDIATE` transaction. The stored `kr_calendar` row is also the holiday table of the
+//! KR index axis' off-session repair (as the Python axis asked the XKRX calendar).
 //!
 //! # Sources
 //!
@@ -45,6 +48,7 @@
 
 pub mod cli;
 pub mod clock;
+pub mod kr_index;
 pub mod night;
 pub mod store;
 #[cfg(test)]
@@ -61,7 +65,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
-use stock_data::calendar::UsRuleCalendar;
+use stock_data::calendar::{TradingDayVerdict, UsRuleCalendar};
 use stock_stream::public_http::{PublicHttp, PublicHttpError};
 use stock_stream::tape::QuoteApi;
 
@@ -288,6 +292,25 @@ pub async fn collect_observations<H: PublicJson, A: QuoteApi>(
     if due.contains("us_realtime") {
         push("us_realtime", us_realtime::us_realtime_live(ctx).await);
     }
+    if due.contains("kr_index_live") {
+        // The off-session repair's holiday table: the Python job's stored `kr_calendar` row (the
+        // XKRX table its own window test reads); without one, the weekday rule.
+        let holidays = prior
+            .get("kr_calendar")
+            .and_then(|(row, _)| kr_index::KrHolidayTable::from_observation(row));
+        let calendar = holidays
+            .as_ref()
+            .map(|table| table as &(dyn TradingDayVerdict + Sync));
+        push(
+            "kr_index_live",
+            kr_index::kr_index_live_with_calendar(
+                ctx,
+                prior.get("kr_index_live").map(|(payload, _)| payload),
+                calendar,
+            )
+            .await,
+        );
+    }
     if due.contains("kr_night_live") {
         let (pcts, observed_at) = night::us_futures_change_marks(futures.as_ref());
         push(
@@ -355,4 +378,97 @@ pub async fn run_desk_collect<H: PublicJson, A: QuoteApi>(
         .collect();
     let receipt = store.publish(&run.generated_at_utc, &run.observations)?;
     Ok((receipt, fetched))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{FakeHttp, ScriptedKis, context_in};
+    use super::*;
+
+    /// Friday 2026-10-09 10:00:07 KST: a weekday KRX holiday (한글날) inside 09:00–15:40.
+    const HOLIDAY: &str = "2026-10-09T01:00:07.250000+00:00";
+
+    /// One collection at [`HOLIDAY`] whose KIS client answers the KOSPI composite's pre-open
+    /// reset (the KOSDAQ and sector calls fail: blanks, no reset): the axes fetched and the
+    /// `kr_index_live` value's `index` block.
+    async fn collect_index(
+        dirs: (PathBuf, PathBuf),
+        store: &DeskStore,
+        reset: &Value,
+    ) -> (Vec<String>, Value) {
+        let kis = ScriptedKis {
+            answers: [("FHMIF10000000|F|101W09".to_owned(), reset.clone())]
+                .into_iter()
+                .collect(),
+            ..ScriptedKis::default()
+        };
+        let mut ctx = context_in(FakeHttp::default(), Ok(kis), dirs, HOLIDAY);
+        let run = collect_observations(&mut ctx, store)
+            .await
+            .expect("collected");
+        let fetched = run
+            .observations
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+        let index = run
+            .observations
+            .iter()
+            .find(|(name, _)| name == "kr_index_live")
+            .map_or(Value::Null, |(_, observation)| {
+                observation.payload["index"].clone()
+            });
+        (fetched, index)
+    }
+
+    /// The KR index axis is collected in build.py's place and its off-session repair reads the
+    /// stored `kr_calendar` row (module doc, "The split with the Python job"): on a weekday KRX
+    /// holiday the pre-open reset is kept without the row (the weekday rule: inside the window)
+    /// and repaired with it (outside: the reset blank, no daily cache here). Every other axis is
+    /// held by a stored row fetched at this instant.
+    #[tokio::test]
+    async fn the_kr_index_axis_reads_the_stored_kr_calendar_row() {
+        let root = std::env::temp_dir().join(format!(
+            "stock-host-desk-collect-krcal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let dirs = (root.join("state"), root.join("observe"));
+        let store = DeskStore::in_observe_dir(&dirs.1);
+        let observation = |payload: Value| Observation {
+            payload,
+            fetched_at_utc: HOLIDAY.to_owned(),
+        };
+        let held: Vec<(String, Observation)> = NETWORK_AXES
+            .iter()
+            .filter(|(name, _)| *name != "kr_index_live")
+            .map(|(name, _)| ((*name).to_owned(), observation(json!({}))))
+            .collect();
+        store.publish(HOLIDAY, &held).expect("the other axes held");
+        let reset = json!({"rt_cd": "0", "output1": {}, "output2": {
+            "bstp_cls_code": "0001", "hts_kor_isnm": "종합", "bstp_nmix_prpr": "6747.95",
+            "prdy_vrss_sign": "3", "bstp_nmix_prdy_vrss": "0.00", "bstp_nmix_prdy_ctrt": "0.00"}});
+
+        let (fetched, index) = collect_index(dirs.clone(), &store, &reset).await;
+        assert_eq!(fetched, ["kr_index_live"]);
+        assert_eq!(index["source"], "kis");
+        assert_eq!(index["rows"][0]["change"], json!(0.0));
+
+        let row = json!({"schema": "xkrx_holidays.v1", "status": "OBSERVED",
+            "first_session": "2026-01-02", "last_session": "2026-12-30",
+            "closed_weekdays": ["2026-10-09"], "open_weekend_days": [], "ad_hoc_closures": [],
+            "blank_reason": null});
+        store
+            .publish(HOLIDAY, &[("kr_calendar".to_owned(), observation(row))])
+            .expect("the Python job's row");
+        let (_, index) = collect_index(dirs, &store, &reset).await;
+        assert_eq!(index["source"], "kis_daily_close");
+        assert_eq!(
+            index["blank_reason"],
+            "장마감 후 0 초기화 감지 · 동일 완료 일봉 미확보"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
