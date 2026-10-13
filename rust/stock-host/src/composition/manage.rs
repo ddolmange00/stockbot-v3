@@ -910,11 +910,16 @@ pub enum HoldReason {
     /// (`stop − 0.3·ATR`) is unknown — held, never judged with no buffer.
     #[serde(rename = "EXT_ATR_UNKNOWN")]
     ExtAtrUnknown,
+    /// D-7 (lead 46 2026-10-13): a protective sell refused by a gate that
+    /// never holds one — kill, mode approval, buying power: a contract
+    /// breach, recorded at each such refusal.
+    #[serde(rename = "PROTECTIVE_SELL_GATE_BREACH")]
+    ProtectiveSellGateBreach,
 }
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 31] = [
+    pub const ALL: [HoldReason; 32] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -946,6 +951,7 @@ impl HoldReason {
         HoldReason::ExtSessionOrderUnsupported,
         HoldReason::NxtNotSupported,
         HoldReason::ExtAtrUnknown,
+        HoldReason::ProtectiveSellGateBreach,
     ];
 
     /// Stable contract string.
@@ -982,6 +988,7 @@ impl HoldReason {
             HoldReason::ExtSessionOrderUnsupported => "EXT_SESSION_ORDER_UNSUPPORTED",
             HoldReason::NxtNotSupported => "NXT_NOT_SUPPORTED",
             HoldReason::ExtAtrUnknown => "EXT_ATR_UNKNOWN",
+            HoldReason::ProtectiveSellGateBreach => "PROTECTIVE_SELL_GATE_BREACH",
         }
     }
 }
@@ -1347,6 +1354,11 @@ pub struct AccountGates {
     /// `blocks_new_risk`); `None` = it admits new risk. Only a planned add
     /// reads it: exits never do.
     pub new_risk_block: Option<String>,
+    /// The account's venue takes orders now (D-7, lead 46 2026-10-13): a
+    /// Shadow account always; a paper account while its broker answers
+    /// `HEALTHY` (the runner's paper readiness). A protective sell refused
+    /// `ORDER_CAPABILITY_DOWN` waits until this turns true, then goes at once.
+    pub order_capable: bool,
     /// Instruments whose new risk is refused now, and why — the A11
     /// disclosure gate (`disclosure::entry_gate`) blocked or unknown. Read by
     /// a planned add only.
@@ -2410,6 +2422,116 @@ struct IssueContext {
     /// `REGULAR`, so every sidecar written before reads and writes as it did.
     #[serde(default, skip_serializing_if = "OrderSession::is_regular")]
     session: OrderSession,
+    /// D-7 (lead 46 2026-10-13): the session phase the decision read — with
+    /// `matching`, what a `SESSION_CLOSED` refusal waits on: either changing
+    /// (the open, the closing call, the end of matching) ends its backoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    phase: Option<SessionState>,
+    /// D-7: the order's session was matching (an extended session's: its
+    /// broker window).
+    #[serde(default)]
+    matching: bool,
+    /// D-7: the market event and the quote were within what a protective
+    /// sell is held to — what a `MARKET_STALE`/quote refusal waits on.
+    #[serde(default)]
+    fresh: bool,
+    /// D-7: the account's venue took orders ([`AccountGates::order_capable`]) —
+    /// what an `ORDER_CAPABILITY_DOWN` refusal waits on.
+    #[serde(default)]
+    capable: bool,
+}
+
+/// What a protective sell's refusal was about (D-7, lead 46 2026-10-13): the
+/// one axis of the [`IssueContext`] that makes two refusals the same episode
+/// and whose release ends the backoff — at once, the count with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RefusalAxis {
+    /// Broker truth (`AccountTruth`, `PositionTruth`, `ReconcileState`).
+    Truth,
+    /// The instrument's halt (`InstrumentStatus`).
+    Halt,
+    /// The session's matching (`SESSION_CLOSED`).
+    Session,
+    /// Market and quote freshness (`MarketFreshness`, `QuoteFreshness`).
+    Freshness,
+    /// The venue's order capability (`ORDER_CAPABILITY_DOWN`).
+    Capability,
+    /// `STALE_POSITION_REVISION`: its own rule (`back_off`, 78b9eab5).
+    Stale,
+    /// A gate a protective sell is never held by — kill, mode approval,
+    /// buying power: a contract breach, escalated
+    /// (`PROTECTIVE_SELL_GATE_BREACH`), waited out like the rest.
+    Breach,
+    /// A broker rejection, the tick or lot grid, anything else: the same
+    /// order would be refused the same way, so the date and the doubling wait.
+    Other,
+}
+
+/// The axis of `refusal` ([`RefusalAxis`]): its code's preflight check.
+fn refusal_axis(refusal: &str) -> RefusalAxis {
+    use stock_execution::CheckId;
+    let code = refusal_code(refusal);
+    match code.as_str() {
+        // The runtime's own names for the same conditions.
+        "TRUTH_NOT_FRESH" => return RefusalAxis::Truth,
+        "HALTED" => return RefusalAxis::Halt,
+        _ => {}
+    }
+    let Some(deny) = DenyReason::ALL.into_iter().find(|deny| deny.code() == code) else {
+        return RefusalAxis::Other;
+    };
+    match deny {
+        DenyReason::SessionClosed => return RefusalAxis::Session,
+        DenyReason::OrderCapabilityDown => return RefusalAxis::Capability,
+        _ => {}
+    }
+    match deny.check() {
+        Some(CheckId::AccountTruth | CheckId::PositionTruth | CheckId::ReconcileState) => {
+            RefusalAxis::Truth
+        }
+        Some(CheckId::InstrumentStatus) => RefusalAxis::Halt,
+        Some(CheckId::MarketFreshness | CheckId::QuoteFreshness) => RefusalAxis::Freshness,
+        Some(CheckId::PositionRevision) => RefusalAxis::Stale,
+        Some(CheckId::Kill | CheckId::ModeApproval | CheckId::BuyingPower) => RefusalAxis::Breach,
+        _ => RefusalAxis::Other,
+    }
+}
+
+impl IssueContext {
+    /// The same episode for a refusal on `axis` (D-7): the same trading
+    /// date, lock and session, and the same value on the axis itself — never
+    /// on another axis (broker truth flipping on the refusal's own event does
+    /// not restart the count of a refusal about something else).
+    fn same_for(&self, other: &IssueContext, axis: RefusalAxis) -> bool {
+        self.date == other.date
+            && self.lock == other.lock
+            && self.session == other.session
+            && match axis {
+                RefusalAxis::Truth => self.truth_fresh == other.truth_fresh,
+                RefusalAxis::Halt => self.halted == other.halted,
+                RefusalAxis::Session => {
+                    self.phase == other.phase && self.matching == other.matching
+                }
+                RefusalAxis::Freshness => self.fresh == other.fresh,
+                RefusalAxis::Capability => self.capable == other.capable,
+                RefusalAxis::Stale | RefusalAxis::Breach | RefusalAxis::Other => true,
+            }
+    }
+
+    /// What `self` (the decision now) says of a backoff issued under
+    /// `issued` for a refusal on `axis`: released — the condition the
+    /// refusal was about cleared (D-7, lead 46: a protective sell goes as
+    /// soon as what blocked it clears).
+    fn releases(&self, issued: &IssueContext, axis: RefusalAxis) -> bool {
+        match axis {
+            RefusalAxis::Truth => self.truth_fresh && !issued.truth_fresh,
+            RefusalAxis::Halt => issued.halted && !self.halted,
+            RefusalAxis::Session => self.phase != issued.phase || self.matching != issued.matching,
+            RefusalAxis::Freshness => self.fresh && !issued.fresh,
+            RefusalAxis::Capability => self.capable && !issued.capable,
+            RefusalAxis::Stale | RefusalAxis::Breach | RefusalAxis::Other => false,
+        }
+    }
 }
 
 /// IN-0064 (`plan/LIVE.md`): what can stop a protective sell from executing
@@ -5985,6 +6107,10 @@ struct Judge {
     lower_limit_locked: bool,
     /// The lot's sell ceiling (`AccountGates::sell_ceilings`).
     sell_ceiling: Option<i64>,
+    /// The account's venue takes orders ([`AccountGates::order_capable`]).
+    capable: bool,
+    /// The session phase the decision read.
+    phase: Option<SessionState>,
     market: MarketId,
     now_ns: i64,
 }
@@ -5992,13 +6118,14 @@ struct Judge {
 impl Judge {
     /// The judge with the KR 하한가 lock read at `price` — the price the
     /// decision reads (IN-0064): a mark at or under the session's lower
-    /// limit locks a protective sell whatever the lot's previous mark was.
+    /// limit locks a protective sell whatever the lot's previous mark was,
+    /// and a mark off it unlocks one the previous mark locked.
     fn at_price(mut self, price: Price) -> Judge {
-        if let Ok(band) = self.instrument.price_band
-            && price.scale() == band.lower.scale()
-            && price.raw() <= band.lower.raw()
-        {
-            self.lower_limit_locked = true;
+        if self.market == MarketId::Kr {
+            self.lower_limit_locked = matches!(
+                self.instrument.price_band,
+                Ok(band) if price.scale() == band.lower.scale() && price.raw() <= band.lower.raw()
+            );
         }
         self
     }
@@ -6036,6 +6163,8 @@ impl Judge {
                 .sell_ceilings
                 .get(lot.lot_id.as_str())
                 .map(|ceiling| ceiling.raw()),
+            capable: account.order_capable,
+            phase: session,
             market: lot.market(),
             now_ns,
         }
@@ -6095,6 +6224,14 @@ impl Judge {
                 None
             },
             session: OrderSession::Regular,
+            phase: self.phase,
+            matching: self.matching_ok,
+            fresh: self
+                .instrument
+                .market_event_ns
+                .is_some_and(|at| self.now_ns.saturating_sub(at) < ESCALATE_TIER_NS)
+                && self.instrument.quote != QuoteState::Unusable,
+            capable: self.capable,
         }
     }
 }
@@ -6638,10 +6775,10 @@ fn ledger_check(
 /// reconcile does not answer.
 fn backoff_holds(lot: &mut ManagedLot, context: &IssueContext, now: i64) -> Option<String> {
     let backoff = lot.memory.backoff.as_ref()?;
-    let truth_restored = context.truth_fresh && !backoff.context.truth_fresh;
+    // D-7: a backoff ends when what its refusal was about clears — that axis
+    // only (`RefusalAxis`) — and its count with it.
     let changed = context.date != backoff.context.date
-        || (truth_restored && !is_stale(&backoff.refusal))
-        || (backoff.context.halted && !context.halted)
+        || context.releases(&backoff.context, refusal_axis(&backoff.refusal))
         // IN-0064: the lock the refused sell went out under has cleared.
         || (backoff.context.lock.is_some() && context.lock.is_none());
     if changed {
@@ -6674,10 +6811,13 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
     // trading day whatever broker truth said, since a reconcile does not
     // answer them (what does is the runtime reading the fill, which the
     // first re-issue already waits for).
+    let axis = refusal_axis(refusal);
     let refusals = match &lot.memory.backoff {
         Some(previous)
             if (stale && is_stale(&previous.refusal) && previous.context.date == context.date)
-                || previous.context == context =>
+                || (!stale
+                    && refusal_axis(&previous.refusal) == axis
+                    && previous.context.same_for(&context, axis)) =>
         {
             previous.refusals.saturating_add(1)
         }
@@ -6716,28 +6856,43 @@ fn back_off(work: &mut Work<'_>, lot: &mut ManagedLot, intent_id: &str, refusal:
             )),
         );
     }
+    if axis == RefusalAxis::Breach {
+        // D-7 (lead 46): kill, mode approval and buying power never hold a
+        // protective sell — a refusal on one is a defect, said once a refusal.
+        lot.memory.last_hold = None;
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::ProtectiveSellGateBreach,
+            Some(format!(
+                "{code}: a protective sell ({intent_id}) was refused by a gate that never holds one"
+            )),
+        );
+    }
     if stale {
         lot.memory.reissue = Some(Reissue {
             refused: intent_id.to_owned(),
             cause,
         });
-        if refusals > 1 {
-            // Every repeat is escalated once, whatever was held before it;
-            // the holds while this backoff runs then record nothing more.
-            lot.memory.last_hold = None;
-            hold_with(
-                work,
-                lot,
-                cause,
-                HoldReason::ReissueBackoff,
-                Some(format!(
-                    "{code} {refusals} times in a row (last {intent_id}): issued again at \
+    }
+    if refusals > 1 {
+        // Every repeat is escalated once, whatever was held before it —
+        // a stale one and, since D-7, any other — and the holds while
+        // this backoff runs then record nothing more.
+        lot.memory.last_hold = None;
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::ReissueBackoff,
+            Some(format!(
+                "{code} {refusals} times in a row (last {intent_id}): issued again at \
                      {until_ns} or later"
-                )),
-            );
-            if let Some(backoff) = lot.memory.backoff.as_mut() {
-                backoff.surfaced = true;
-            }
+            )),
+        );
+        if let Some(backoff) = lot.memory.backoff.as_mut() {
+            backoff.surfaced = true;
         }
     }
 }
@@ -9974,9 +10129,10 @@ fn ext_session_of(kind: &str) -> Option<OrderSession> {
 /// gates as a regular breach — an exit already working is cancelled first,
 /// the reissue backoff, the ledger. Without a window the breach is held
 /// `EXT_SESSION_ORDER_UNSUPPORTED` and arms the protection deadline, which
-/// the next window or the next regular session answers. NXT's sessions hold
-/// `NXT_NOT_SUPPORTED`; a lot with no entry ATR holds `EXT_ATR_UNKNOWN`; a
-/// session that printed nothing decides nothing. The regular stop is not
+/// the next window or the next regular session answers. A breach in one of
+/// NXT's sessions holds `NXT_NOT_SUPPORTED`; a lot with no entry ATR holds
+/// `EXT_ATR_UNKNOWN`; a session that printed nothing — NXT's always, its
+/// minutes are not collected — decides nothing and records nothing. The regular stop is not
 /// moved and never read against an extended price: the extended rule is its
 /// own, with its own buffer.
 fn ext_step(
@@ -10011,19 +10167,6 @@ fn ext_step(
     };
     let params = **params;
     let observation = mark.observation;
-    let Some(session) = ext_session_of(observation.session_kind) else {
-        hold_with(
-            work,
-            lot,
-            cause,
-            HoldReason::NxtNotSupported,
-            Some(format!(
-                "{} {}: the paper venue and the minute tape are KRX only",
-                observation.session_kind, observation.session_date
-            )),
-        );
-        return Ok(());
-    };
     let Some(low) = observation.ext_low else {
         return Ok(());
     };
@@ -10069,6 +10212,22 @@ fn ext_step(
     {
         return Ok(());
     }
+    let Some(session) = ext_session_of(observation.session_kind) else {
+        hold_with(
+            work,
+            lot,
+            cause,
+            HoldReason::NxtNotSupported,
+            Some(format!(
+                "{} {}: low {} under the extended threshold — the paper venue and the minute \
+                 tape are KRX only",
+                observation.session_kind,
+                observation.session_date,
+                low.raw()
+            )),
+        );
+        return Ok(());
+    };
     let fact = EventId::new(format!(
         "ext:{}:{}:{}:{}:{}",
         observation.session_kind,
@@ -10096,6 +10255,8 @@ fn ext_step(
     let window_open = mark
         .window
         .is_some_and(|window| window.session == session && window.contains(now));
+    // D-7: the extended session's matching is its broker window.
+    context.matching = window_open;
     let held = if !window_open {
         Some((
             HoldReason::ExtSessionOrderUnsupported,
@@ -13356,6 +13517,8 @@ mod tests {
             instrument,
             lower_limit_locked: false,
             sell_ceiling: None,
+            capable: true,
+            phase: Some(SessionState::Regular),
             market: MarketId::Kr,
             now_ns: 100 * ESCALATE_TIER_NS,
         }

@@ -620,6 +620,8 @@ fn the_symbol_master_dataset_is_registered() {
             "rank_snap",
             // `stock_stream::sector_index`: the polled KIS industry indexes (SB-64).
             "sector_index_snap",
+            // `stock_stream::credit_balance`: the daily per-stock margin balances (SB-64).
+            "credit_balance",
             // `stock_stream::coverage`: what the collector's socket covered (SB-47).
             "stream_coverage",
             // `rust/stock-analysis` (plan/UI.md §19 stage 1): raw-ticker analysis datasets.

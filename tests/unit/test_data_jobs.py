@@ -1388,6 +1388,8 @@ def test_desk_sections_publishes_under_rust_authority_without_the_legacy_export(
     # The job collects; the Rust desk projects (no section row is written by a run).
     assert projected == 0
     assert facts["order_capability"] == {"status": "DISABLED", "reason": "SHADOW_READ_ONLY"}
+    # The facts are stamped with the run's own time (the desk's `system` section reads it).
+    assert facts["fetched_at_utc"] == meta["generated_at_utc.python"]
     # The session-report archive belongs to the brief producer; this job does not write it.
     assert not (tmp_path / "data" / "state" / "market_briefs").exists()
     log = next((tmp_path / "data" / "state" / "logs" / "desk_sections").glob("*.log"))

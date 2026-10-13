@@ -115,10 +115,6 @@ def rounded(row: dict, at_ns: int) -> dict:
     )
 
 
-def _key(row: dict) -> tuple:
-    return tuple(sorted((k, row[k]) for k in row))
-
-
 def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.time_ns) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--lake-root", required=True)
@@ -181,33 +177,36 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
         ]
         current = read["generation"]
         day_iso = datetime.fromtimestamp(fixes[0]["ts_ns"] / 1e9, NY).date().isoformat()
-        snap = ingest_bars.snapshot_for_commit(
-            root, MARKET, TIMEFRAME, day_iso, fixes, lineage, current, id_scheme=ingest_bars.ID_SCHEME_RAW
-        )
-        # 대조: 스냅샷 = 커밋된 행 그대로 + 이번 정정 행(새 revision) — 그 밖의 행이 하나라도 바뀌면 실패.
-        before = Counter(_key(r) for r in read["rows"])
-        after = Counter(_key(r) for r in snap.rows)
-        removed = before - after
-        added = after - before
-        new_rows = [dict(k) for k in added.elements()]
+        # Planned in Rust without the partition crossing back (ingest_bars.commit_snapshot, write=False).
+        snap = ingest_bars.commit_snapshot(
+            root, MARKET, TIMEFRAME, day_iso, fixes, lineage, current, id_scheme=ingest_bars.ID_SCHEME_RAW,
+            writer_id=WRITER_ID, write=False,
+        )  # fmt: skip
+        # 대조: 스냅샷 = 커밋된 행 그대로 + 이번 정정 행 — 파티션 행 수가 정확히 정정 수만큼 늘고(빠진 행 0), 새 행이 모두
+        # 정정(revision ≥ 1, 계획의 revised)이며 정정 행은 모두 tiingo 원천이어야 한다. 하나라도 어긋나면 실패.
         ok = (
-            not removed
-            and len(new_rows) == len(fixes)
-            and all(r["source_id"] == tiingo.PROVIDER_ID and int(r["revision"]) >= 1 for r in new_rows)
+            snap.partition_rows == len(read["rows"]) + len(fixes)
+            and snap.added_rows == len(fixes)
+            and len(snap.revised) == len(fixes)
+            and all(r["source_id"] == tiingo.PROVIDER_ID for r in fixes)
         )
         partitions.append(
             {"month": month[:7], "generation": current, "restated": len(fixes),
-             "new_rows": len(new_rows), "removed_rows": sum(removed.values()), "untouched_others": ok}
+             "new_rows": snap.added_rows, "removed_rows": len(read["rows"]) + snap.added_rows - snap.partition_rows,
+             "untouched_others": ok}
         )  # fmt: skip
         if not ok:
             exit_code = 3
             continue
         if args.commit:
-            summary = stockcore.lake_commit_bars(
-                str(root), MARKET, TIMEFRAME, day_iso, snap.rows, writer_id=WRITER_ID,
-                source_revisions=snap.source_revisions, expected_prev=snap.expected_prev,
+            done = ingest_bars.commit_snapshot(
+                root, MARKET, TIMEFRAME, day_iso, fixes, lineage, current, id_scheme=ingest_bars.ID_SCHEME_RAW,
+                writer_id=WRITER_ID,
             )  # fmt: skip
-            partitions[-1]["committed_generation"] = summary["generation"]
+            if done.commit is None:
+                exit_code = 3
+                continue
+            partitions[-1]["committed_generation"] = done.commit["generation"]
     by_ticker = Counter()
     by_year = Counter()
     for (ticker, year), n in per_ticker_year.items():

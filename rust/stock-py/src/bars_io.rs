@@ -703,6 +703,58 @@ fn bars_turnover_ranking(
     Ok(scan::turnover_ranking(&scan_rows(&read.batches)?, limit_ns))
 }
 
+/// One day's raw daily references of a `D1` partition: instrument → `(close, high, low,
+/// price_scale)` of the highest-revision row whose `source_id` is one of `sources` and whose
+/// `ts_ns` lies in `[start_ns, end_ns)` (the caller's local day). Empty when nothing is committed;
+/// a quarantined file's rows are not there (as `lake_read_bars` returns them). Replaces reading
+/// the whole month partition into Python dicts (`backfill_minute_bars.raw_daily_refs`, lead 46
+/// 2026-10-13 memory inventory #2).
+#[pyfunction]
+#[pyo3(signature = (root, market, timeframe, date_iso, sources, start_ns, end_ns))]
+#[allow(clippy::too_many_arguments)]
+fn bars_day_refs(
+    py: Python<'_>,
+    root: &str,
+    market: &str,
+    timeframe: &str,
+    date_iso: &str,
+    sources: Vec<String>,
+    start_ns: i64,
+    end_ns: i64,
+) -> PyResult<std::collections::HashMap<String, (i64, i64, i64, u8)>> {
+    let Some((_, read)) = read_optional(py, root, market, timeframe, date_iso)? else {
+        return Ok(std::collections::HashMap::new());
+    };
+    let wanted: HashSet<&str> = sources.iter().map(String::as_str).collect();
+    let mut best: std::collections::HashMap<String, (u32, (i64, i64, i64, u8))> =
+        std::collections::HashMap::new();
+    for batch in &read.batches {
+        let instrument = typed::<StringArray>(batch, "instrument_id")?;
+        let source = typed::<StringArray>(batch, "source_id")?;
+        let ts = typed::<Int64Array>(batch, "ts_ns")?;
+        let close = typed::<Int64Array>(batch, "close")?;
+        let high = typed::<Int64Array>(batch, "high")?;
+        let low = typed::<Int64Array>(batch, "low")?;
+        let scale = typed::<UInt8Array>(batch, "price_scale")?;
+        let revision = typed::<UInt32Array>(batch, "revision")?;
+        for i in 0..batch.num_rows() {
+            if !wanted.contains(source.value(i)) || !(start_ns..end_ns).contains(&ts.value(i)) {
+                continue;
+            }
+            let row = (close.value(i), high.value(i), low.value(i), scale.value(i));
+            // The highest revision wins; of equal revisions the later row (as the Python loop's `>=`).
+            match best.get_mut(instrument.value(i)) {
+                Some(held) if revision.value(i) < held.0 => {}
+                Some(held) => *held = (revision.value(i), row),
+                None => {
+                    best.insert(instrument.value(i).to_owned(), (revision.value(i), row));
+                }
+            }
+        }
+    }
+    Ok(best.into_iter().map(|(k, (_, v))| (k, v)).collect())
+}
+
 /// The instruments with a row in one partition (empty when nothing is committed); a quarantined
 /// file is an error.
 ///
@@ -1118,11 +1170,16 @@ fn bars_snapshot<'py>(
 /// (`lake_io::parse_row`, a correction at its new revision). Returns `{"source_revisions",
 /// "carried_pit_rows", "added_rows", "expected_prev", "revised", "no_trade_conflicts",
 /// "partition_rows", "commit"}` — `commit` is the manifest summary (`lake_commit_bars`'s
-/// return), or `None` when the plan writes nothing (`expected_prev` = `None`).
+/// return), or `None` when nothing was written: the plan writes nothing (`expected_prev` =
+/// `None`), `write` is false (a dry run's plan), or `idempotent_retry` is false and the plan is
+/// the lake's idempotent retry (`expected_prev` = `current - 1`: no new row or marker and the
+/// lineage already held — a job that refetches the same window each run treats that as
+/// re-observed instead of risking a CAS conflict with another writer of the partition).
 #[pyfunction]
 #[pyo3(signature = (
     root, market, timeframe, date_iso, rows, revisions, current, *, day_ts, id_scheme, writer_id,
-    coverage=None, statuses=Vec::new(), extra_markers=Vec::new(), extended=false,
+    coverage=None, statuses=Vec::new(), extra_markers=Vec::new(), extended=false, write=true,
+    idempotent_retry=true,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn bars_snapshot_commit<'py>(
@@ -1141,6 +1198,8 @@ fn bars_snapshot_commit<'py>(
     statuses: Vec<(String, String)>,
     extra_markers: Vec<String>,
     extended: bool,
+    write: bool,
+    idempotent_retry: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let request = PlanRequest {
         root,
@@ -1165,7 +1224,11 @@ fn bars_snapshot_commit<'py>(
     out.set_item("expected_prev", plan.expected_prev)?;
     out.set_item("revised", plan.revised.clone())?;
     out.set_item("no_trade_conflicts", plan.no_trade_conflicts.clone())?;
-    let Some(expected_prev) = plan.expected_prev else {
+    let retry = |prev: i64| current.is_some_and(|c| c >= 1 && prev == c - 1);
+    let Some(expected_prev) = plan
+        .expected_prev
+        .filter(|prev| write && (idempotent_retry || !retry(*prev)))
+    else {
         out.set_item("commit", py.None())?;
         return Ok(out);
     };
@@ -1553,6 +1616,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bars_snapshot_commit, m)?)?;
     m.add_function(wrap_pyfunction!(bars_turnover_ranking, m)?)?;
     m.add_function(wrap_pyfunction!(bars_instruments, m)?)?;
+    m.add_function(wrap_pyfunction!(bars_day_refs, m)?)?;
     m.add_function(wrap_pyfunction!(bars_minute_volume, m)?)?;
     m.add_function(wrap_pyfunction!(kr_kernel_day, m)?)?;
     m.add_function(wrap_pyfunction!(bars_last_ts_of_other_sources, m)?)?;

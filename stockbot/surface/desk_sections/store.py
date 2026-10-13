@@ -14,7 +14,9 @@ the market-data axes write and from what this store carries:
   moved even when the content is unchanged; ``revision`` moves only when the content changes.
 * ``meta`` — ``schema`` (``desk_sections.v2``), ``surface_schema`` (``surface_snapshot.v1``, the
   section contract), ``store_id`` (fixed at creation), ``revision`` (bumped once per publish that
-  changed any row) and ``generated_at_utc`` (the last collector run — the export-age heartbeat).
+  changed any row) and ``generated_at_utc`` (the last collector run of either writer — the
+  export-age heartbeat), with each writer's own: ``generated_at_utc.python`` (this job) and
+  ``generated_at_utc.rust`` (``stock-surface desk-collect``, which owns the network axes' rows).
 
 A v1 store (``desk_sections.v1``: the Python job also wrote the projected sections) is upgraded in
 place on the first v2 publish: its ``DESK_JOB`` rows and ``axis_fetch`` table are dropped (a
@@ -220,6 +222,9 @@ class DeskSectionStore:
             _put(conn, "surface_schema", surface_schema)
             if heartbeat:
                 _put(conn, "generated_at_utc", generated_at_utc)
+                # This writer's own heartbeat: the Rust collector (``stock-surface desk-collect``)
+                # moves ``generated_at_utc`` too, so a stopped Python job shows only here.
+                _put(conn, "generated_at_utc.python", generated_at_utc)
             conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:

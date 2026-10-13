@@ -1300,8 +1300,16 @@ fn sections_block(importer: &Importer) -> Value {
             "health": health_code,
             "as_of": as_of,
             "as_of_blank_reason": match (as_of_raw, &as_of) {
-                (Some(raw), None) => Some(format!("구획 시각을 읽지 못함 — 원문 「{raw}」")),
-                (None, _) => Some("구획 시각 없음".to_string()),
+                (Some(raw), None) => Some(json!(format!("구획 시각을 읽지 못함 — 원문 「{raw}」"))),
+                // A section dated by its own time only says why it has none (`system`:
+                // `desk_projection::OWN_TIME_ONLY`).
+                (None, _) => Some(
+                    section
+                        .and_then(|s| s.get("fetched_at_utc_blank_reason"))
+                        .filter(|reason| !reason.is_null())
+                        .cloned()
+                        .unwrap_or_else(|| json!("구획 시각 없음")),
+                ),
                 _ => None,
             },
             "error_code": section.and_then(|s| s.error_code.clone()),

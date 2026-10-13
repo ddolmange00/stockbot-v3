@@ -24,7 +24,7 @@ providers/base.py            ProviderAdapter Protocol · RawRequest/RawBatch/Raw
 providers/kis.py             KIS 시세 전용 REST 클라이언트(quote-split 키 · 시세 경로/TR 만 · 레거시와 같은 토큰 캐시)
 providers/kr/krx_daily.py    KRX Open API 일봉(sto/stk_bydd_trd · sto/ksq_bydd_trd)
 providers/kr/kis_market_context.py  KIS 국내 시장 맥락 feature(거래일 판정 · 시장 폭 · 장중 현재값 · 지수·채권 ETF 일봉 · 장전 예상)
-providers/kr/ecos_rates.py   한국은행 ECOS 시장금리 일별(국고채 3년 · 회사채 3년 AA-·BBB-) — 정크본드 금리차 원자료
+providers/kr/ecos_rates.py   한국은행 ECOS 시장금리 일별(국고채 3년·10년 · 회사채 3년 AA-·BBB-) — 정크본드 금리차 원자료, 기업 리포트 무위험금리
 providers/kr/krx_market_context.py  KRX Open API 시장 맥락(옵션 일별 → KOSPI200 정규장 풋·콜 · 미결제약정 · 월물 내재변동성 · 유가증권 일별 → 종가 기준 KOSPI 상승·하락 종목 수)
 providers/kis_observe.py     KIS 관측 전용 시장 범위 계열(DAT-24, 매매 가중 0) — 프로그램매매 종합 일별 · 증시자금 · 지수선물 · 환율(KR) · 해외지수(US), 수치 칸 원문 이름 그대로
 providers/kis_symbol_observe.py  KIS 관측 전용 종목 범위 계열(DAT-24, 매매 가중 0) — 추정실적 스냅샷 · 종목 프로그램매매 일별 · 일별 체결량 · 해외 순위 5종 · 해외 업종 소속, 수치 칸 원문 이름 그대로

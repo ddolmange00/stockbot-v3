@@ -152,20 +152,16 @@ def raw_daily_refs(lake_root: Path, market: str, day: date) -> dict[str, tuple[i
     sources = RAW_DAILY_SOURCES.get(market)
     if not sources:
         return {}
-    partition = ingest_bars.bars_partition(market, "D1", day.isoformat())
-    if stockcore.lake_current_generation(str(lake_root), ingest_bars.DATASET, partition) is None:
-        return {}
-    got = stockcore.lake_read_bars(str(lake_root), market, "D1", day.isoformat())
-    out: dict[str, tuple[int, int, int, int, int]] = {}
-    for row in got["rows"]:
-        if row["source_id"] not in sources:
-            continue
-        if datetime.fromtimestamp(row["ts_ns"] / 1e9, TZ[market]).date() != day:
-            continue
-        prev = out.get(row["instrument_id"])
-        if prev is None or row["revision"] >= prev[4]:
-            out[row["instrument_id"]] = (row["close"], row["high"], row["low"], row["price_scale"], row["revision"])
-    return {k: v[:4] for k, v in out.items()}
+    # In Rust over the month partition's Arrow columns (`stockcore.bars_day_refs`) — the whole month as
+    # Python dicts was ~53k KR rows for one day's references (lead 46 2026-10-13 inventory #2).
+    start = datetime(day.year, day.month, day.day, tzinfo=TZ[market])
+    end = start + timedelta(days=1)
+    return dict(
+        stockcore.bars_day_refs(
+            str(lake_root), market, "D1", day.isoformat(), sorted(sources),
+            int(start.timestamp()) * 1_000_000_000, int(end.timestamp()) * 1_000_000_000,
+        )
+    )  # fmt: skip
 
 
 def basis_mismatch(rows: Sequence[Mapping[str, Any]], ref: tuple[int, int, int, int], close_ns: int) -> str | None:

@@ -98,7 +98,7 @@ from .ingest_bars import (
     ID_SCHEME_MARKER_PREFIX,
     ID_SCHEME_RAW,
     bars_partition,
-    snapshot_for_commit,
+    commit_snapshot,
 )
 
 TIMEFRAME = "D1"
@@ -576,7 +576,8 @@ def main(
                 continue
             try:
                 current = stockcore.lake_current_generation(str(lake_root), DATASET, partition)
-                snapshot = snapshot_for_commit(
+                # One Rust call: the merged partition never becomes Python dicts (ingest_bars.commit_snapshot).
+                snapshot = commit_snapshot(
                     lake_root,
                     args.market,
                     TIMEFRAME,
@@ -585,7 +586,9 @@ def main(
                     lineage,
                     current,
                     id_scheme=ID_SCHEME_RAW,
+                    writer_id=WRITER_ID,
                     extra_markers=markers,
+                    idempotent_retry=False,
                 )
             except BarConflictError as exc:
                 worst = EXIT_LAKE
@@ -599,10 +602,7 @@ def main(
             # job 이 방금 쓴 세대를 다시 쓰는 재시도에만 같은 generation 을 돌려준다 — 그 사이 다른 writer(종목 일봉·
             # 아틀라스)가 같은 달 파티션에 커밋했으면 CAS 충돌(종료 3)이다. 기준지수 창은 매 실행 다시 받으므로
             # (`scripts/ops/ingest_daily.py` 4) 같은 응답을 다시 받는 일이 흔하다 — 쓸 것이 없으니 재관측으로 끝낸다.
-            reobserved = snapshot.expected_prev is None or (
-                current is not None and snapshot.expected_prev == current - 1
-            )
-            if reobserved:
+            if snapshot.commit is None:  # idempotent_retry=False: CURRENT - 1 is not written either
                 finish(
                     exit_code=EXIT_OK,
                     generation=current,
@@ -611,21 +611,7 @@ def main(
                     **common,
                 )
                 continue
-            try:
-                summary = stockcore.lake_commit_bars(
-                    str(lake_root),
-                    args.market,
-                    TIMEFRAME,
-                    days[-1],
-                    snapshot.rows,
-                    writer_id=WRITER_ID,
-                    source_revisions=snapshot.source_revisions,
-                    expected_prev=snapshot.expected_prev,
-                )
-            except (ValueError, RuntimeError) as exc:
-                worst = EXIT_LAKE
-                finish(exit_code=EXIT_LAKE, error=f"lake 거부: {exc}", **common)
-                continue
+            summary = snapshot.commit
             gc_report = (
                 None
                 if args.no_gc

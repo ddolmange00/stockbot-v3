@@ -1419,7 +1419,8 @@
       "ledger_dir_resolved": "{ledger_dir}",
       "cwd": "{root}",
       "state_dir_exists": true,
-      "entrypoint": "desk_sections.py"
+      "entrypoint": "desk_sections.py",
+      "fetched_at_utc": "2026-09-23T02:58:00+00:00"
     }
   }
 }

@@ -389,8 +389,8 @@ pub const RUNTIME_DDL: &str = concat!(
 /// Generation 25 adds [`CANDIDATE_SCENARIO_HISTORY_DDL`] (c2, lead 46 2026-10-13): generation 9's
 /// `candidate_record_document_history_is_kept` refused every change of a set `$.scenario`, so the
 /// durable tick could not write a scenario revision (TRADING-PIPELINE §7-3); it is replaced by
-/// the same rule admitting the next revision of the same scenario (same `scenario_id`, revision
-/// + 1), and the replaced revision is appended to `candidate_scenario_history`. No row changes;
+/// the same rule admitting the next revision of the same scenario (same `scenario_id`,
+/// revision + 1), and the replaced revision is appended to `candidate_scenario_history`. No row changes;
 /// the history starts empty. A generation-24 build refuses the file afterwards, so a binary
 /// rollback across it needs the pre-migration copy of `runtime.sqlite`.
 pub const RUNTIME_SCHEMA_VERSION: i64 = 25;

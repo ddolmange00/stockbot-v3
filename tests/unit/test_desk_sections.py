@@ -100,6 +100,7 @@ def test_only_changed_rows_are_rewritten_and_the_heartbeat_always_moves(tmp_path
     meta = _meta(store.path)
     assert meta["revision"] == "2"
     assert meta["generated_at_utc"] == "2026-10-03T03:04:00+00:00"
+    assert meta["generated_at_utc.python"] == "2026-10-03T03:04:00+00:00"
     assert meta["schema"] == "desk_sections.v2"
     with sqlite3.connect(store.path) as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
@@ -277,14 +278,24 @@ def test_a_run_publishes_the_job_facts_and_never_a_projected_section(tmp_path):
     assert set(facts) == {
         "schema", "mode", "env", "order_capability", "state_dir_resolved",
         "observe_dir_resolved", "ledger_dir_resolved", "cwd", "state_dir_exists", "entrypoint",
+        "fetched_at_utc",
     }
+    # The facts carry the run's own time — the desk's `system` section is dated by it, not by
+    # the heartbeat another writer may move.
+    assert facts["fetched_at_utc"] == NOW.isoformat()
     assert _meta(store.path)["generated_at_utc"] == NOW.isoformat()
     later = NOW + timedelta(minutes=2)
     again = run_desk_collect(
         settings, store=store, now=later, allow_network=False,
         calendar=_session_table("20260901", "20261031", {"20261002"}),
     )
-    assert again.changed == ()
+    # Only the facts' time moved: their row is rewritten, nothing else is.
+    assert again.changed == ("job_facts",)
+    moved = store.read_observations()["job_facts"]
+    assert moved["fetched_at_utc"] == later.isoformat()
+    assert {k: v for k, v in moved.items() if k != "fetched_at_utc"} == {
+        k: v for k, v in facts.items() if k != "fetched_at_utc"
+    }
     assert _meta(store.path)["generated_at_utc"] == later.isoformat()
 
 
@@ -325,7 +336,8 @@ def test_a_not_due_network_axis_is_not_fetched_again(tmp_path, monkeypatch):
     receipt = run_desk_collect(
         settings, store=store, now=NOW + timedelta(minutes=1), allow_network=True, calendar=table
     )
-    assert calls == [] and receipt.changed == ()
+    # No axis row is rewritten; only the job's facts, whose time moves with every run.
+    assert calls == [] and receipt.changed == ("job_facts",)
     # Two minutes on, only the night axis (90 s) is due again.
     run_desk_collect(
         settings, store=store, now=NOW + timedelta(minutes=2), allow_network=True, calendar=table

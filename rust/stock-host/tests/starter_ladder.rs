@@ -786,6 +786,7 @@ impl Lot {
                     per_instrument_cap_ppm: None,
                     exposure_by_instrument: BTreeMap::new(),
                     unquoted_adds: false,
+                    order_capable: true,
                 },
             )]),
         };
@@ -2116,6 +2117,7 @@ fn the_starter_and_its_main_entry_commit_through_the_host() {
                 per_instrument_cap_ppm: None,
                 exposure_by_instrument: BTreeMap::new(),
                 unquoted_adds: false,
+                order_capable: true,
             },
         )]),
     };

@@ -4,6 +4,9 @@
 날짜 범위(``history_sessions`` 거래일을 덮는 달력 날짜 ~ 요청일 전날). 2026-09-25 실호출로 확인한 항목(`StatisticItemList`):
 
 * ``010200000`` 국고채(3년) → ``kr_rate_ktb_3y``
+* ``010210000`` 국고채(10년) → ``kr_rate_ktb_10y`` — 기업 리포트의 KR 무위험금리(plan/impl/COMPANY-REPORT.md §1). 코드는
+  2026-10-14 ``StatisticItemList`` 실호출(scripts/probe_ecos_ktb10y.py, 817Y002 항목 27개 중 단 하나, 연%, 일별,
+  2000-12-18~)로 확인 — 10-12 값 4.306
 * ``010300000`` 회사채(3년, AA-) → ``kr_rate_corp_aa_3y``
 * ``010320000`` 회사채(3년, BBB-) → ``kr_rate_corp_bbb_3y``
 
@@ -45,6 +48,7 @@ STAT_CODE = "817Y002"
 #: 항목 코드 → feature id.
 ITEMS = {
     "010200000": "kr_rate_ktb_3y",
+    "010210000": "kr_rate_ktb_10y",
     "010300000": "kr_rate_corp_aa_3y",
     "010320000": "kr_rate_corp_bbb_3y",
 }

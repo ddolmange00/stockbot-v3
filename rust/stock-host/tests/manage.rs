@@ -460,6 +460,7 @@ impl Harness {
                         per_instrument_cap_ppm: None,
                         exposure_by_instrument: BTreeMap::new(),
                         unquoted_adds: false,
+                        order_capable: true,
                     },
                 )]),
             },
@@ -2268,13 +2269,21 @@ fn an_after_hours_breach_sells_in_the_after_market() {
 
 /// Without a broker window for the session the breach is held
 /// `EXT_SESSION_ORDER_UNSUPPORTED` and arms the protection deadline (the next
-/// window or the regular open answers it); an NXT session is held
+/// window or the regular open answers it). An NXT session whose minutes are
+/// not collected printed nothing: it decides and records nothing (every
+/// held lot, every morning before 09:00); a breach printed in one is held
 /// `NXT_NOT_SUPPORTED` and decides nothing else.
 #[test]
 fn an_after_hours_breach_without_a_window_arms_the_deadline_and_nxt_waits() {
     let (mut h, lot) = parity();
     let at = h.at(0, "16:30:00");
-    let nxt = h.extended_as(NXT_AFTER, Some(NXT_NOT_COLLECTED), at, 0, true);
+    let unprinted = h.extended_as(NXT_AFTER, Some(NXT_NOT_COLLECTED), at, 0, true);
+    assert!(
+        unprinted.outputs.is_empty(),
+        "nothing printed, nothing recorded: {:?}",
+        unprinted.outputs
+    );
+    let nxt = h.extended_as(NXT_AFTER, None, at + NS, 1_390, true);
     assert!(plans(&nxt).is_empty());
     assert_eq!(
         held(&nxt),
@@ -3371,6 +3380,202 @@ fn a_backoff_ends_when_what_the_refusal_was_about_changes() {
         (Purpose::ProtectiveExit, 100, None)
     );
     assert_eq!(h.lot(&lot).memory().reissue_after_ns(), None);
+}
+
+/// D-7 (lead 46 2026-10-13): a refused protective sell as execd records it.
+fn refuse_as(h: &mut Harness, intent: &str, code: &str, at: i64) -> ManageBatch {
+    let denied = h.fact(
+        intent,
+        OrderEvent::PreflightDenied {
+            reason: format!(r#"{{"reason":"{code}","detail":"d-7 test"}}"#),
+        },
+        at,
+    );
+    h.exec(&[denied])
+}
+
+/// D-7: the batch's one escalation, `REISSUE_BACKOFF` "`code` `count` times in
+/// a row".
+fn assert_escalated(batch: &ManageBatch, code: &str, count: u32) {
+    let found = details(batch);
+    assert!(
+        found.len() == 1
+            && found[0].0 == HoldReason::ReissueBackoff
+            && found[0]
+                .1
+                .starts_with(&format!("{code} {count} times in a row")),
+        "{found:?}"
+    );
+}
+
+/// D-7 (lead 46 2026-10-13): a refusal is counted on its own axis. Broker
+/// truth lapsing and coming back between `ORDER_CAPABILITY_DOWN` refusals is
+/// not what they were about: the count runs on (1 s → 2 s → 4 s), the wait
+/// stands, and each repeat is escalated once — the holds inside its wait
+/// record nothing more.
+#[test]
+fn capability_refusals_count_in_a_row_whatever_the_truth_said() {
+    let (mut h, lot) = parity();
+    h.account().order_capable = false;
+    let code = "ORDER_CAPABILITY_DOWN";
+    let at = h.at(0, "10:00:00");
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    let refused = refuse_as(&mut h, &first, code, at + 1);
+    assert!(
+        held(&refused).is_empty(),
+        "the first refusal: not escalated"
+    );
+    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), Some(at + 1 + NS));
+
+    // Truth lapsed when the second goes out: still the second in a row.
+    h.instrument(INSTRUMENT).truth_fresh = false;
+    let t2 = at + 2 * NS;
+    let second = intent_of(&only_plan(&h.mark(INSTRUMENT, t2, 1_389)).1);
+    assert_escalated(&refuse_as(&mut h, &second, code, t2 + 1), code, 2);
+    assert_eq!(
+        h.lot(&lot).memory().reissue_after_ns(),
+        Some(t2 + 1 + 2 * NS)
+    );
+
+    // Truth restored inside the wait: the wait stands, nothing is recorded.
+    h.instrument(INSTRUMENT).truth_fresh = true;
+    let quiet = h.mark(INSTRUMENT, t2 + NS, 1_388);
+    assert!(
+        plans(&quiet).is_empty() && held(&quiet).is_empty(),
+        "{quiet:?}"
+    );
+
+    let t3 = t2 + 3 * NS;
+    let third = intent_of(&only_plan(&h.mark(INSTRUMENT, t3, 1_387)).1);
+    assert_escalated(&refuse_as(&mut h, &third, code, t3 + 1), code, 3);
+    assert_eq!(
+        h.lot(&lot).memory().reissue_after_ns(),
+        Some(t3 + 1 + 4 * NS)
+    );
+    let quiet = h.clock(t3 + 2 * NS);
+    assert!(
+        plans(&quiet).is_empty() && held(&quiet).is_empty(),
+        "{quiet:?}"
+    );
+}
+
+/// D-7: an `ORDER_CAPABILITY_DOWN` refusal waits on the venue, and the venue
+/// taking orders again ends the wait at once — the next price sells, its
+/// count gone with it.
+#[test]
+fn a_capability_refusal_is_issued_again_as_soon_as_the_venue_takes_orders() {
+    let (mut h, lot) = parity();
+    h.account().order_capable = false;
+    let code = "ORDER_CAPABILITY_DOWN";
+    let at = h.at(0, "10:00:00");
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    refuse_as(&mut h, &first, code, at + 1);
+    let t2 = at + 2 * NS;
+    let second = intent_of(&only_plan(&h.mark(INSTRUMENT, t2, 1_389)).1);
+    refuse_as(&mut h, &second, code, t2 + 1);
+    assert!(plans(&h.mark(INSTRUMENT, t2 + NS / 2, 1_388)).is_empty());
+
+    h.account().order_capable = true;
+    let restored = h.mark(INSTRUMENT, t2 + NS, 1_387);
+    assert_eq!(
+        sell(&only_plan(&restored).1),
+        (Purpose::ProtectiveExit, 100, None),
+        "inside the 2 s wait: issued at once"
+    );
+    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), None);
+}
+
+/// D-7: a refusal on broker truth (`POSITION_TRUTH_MISSING`) ends when the
+/// truth is restored — the next price sells inside the wait.
+#[test]
+fn a_position_truth_refusal_is_issued_again_when_the_truth_is_restored() {
+    let (mut h, lot) = parity();
+    h.instrument(INSTRUMENT).truth_fresh = false;
+    let at = h.at(0, "10:00:00");
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    refuse_as(&mut h, &first, "POSITION_TRUTH_MISSING", at + 1);
+    assert!(plans(&h.mark(INSTRUMENT, at + NS / 4, 1_389)).is_empty());
+    h.instrument(INSTRUMENT).truth_fresh = true;
+    let restored = h.mark(INSTRUMENT, at + NS / 2, 1_388);
+    assert_eq!(
+        sell(&only_plan(&restored).1),
+        (Purpose::ProtectiveExit, 100, None)
+    );
+    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), None);
+}
+
+/// D-7: a `SESSION_CLOSED` refusal waits on the session, and its phase
+/// changing ends the wait at once: refused in the last second of KR
+/// continuous trading, the sell goes on the first price of the closing
+/// call, inside its wait; refused in the call's last second, it waits out
+/// the close (no matching, held `SESSION_CLOSED`) and goes on the next
+/// open's first price.
+#[test]
+fn a_session_closed_refusal_is_issued_again_on_the_first_tick_of_the_next_phase() {
+    let (mut h, lot) = parity();
+    let code = "SESSION_CLOSED";
+    let at = h.at(0, "15:19:59") + NS * 6 / 10;
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    refuse_as(&mut h, &first, code, at + 1);
+    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), Some(at + 1 + NS));
+    assert!(
+        plans(&h.mark(INSTRUMENT, at + NS / 4, 1_389)).is_empty(),
+        "the same phase: held"
+    );
+    let call = h.at(0, "15:20:00") + NS / 10;
+    assert!(call < at + 1 + NS, "inside the wait");
+    let second = only_plan(&h.mark(INSTRUMENT, call, 1_388)).1;
+    assert_eq!(
+        sell(&second),
+        (Purpose::ProtectiveExit, 100, None),
+        "the closing call's first price"
+    );
+
+    let late = h.at(0, "15:29:59") + NS * 6 / 10;
+    refuse_as(&mut h, &intent_of(&second), code, late);
+    let closed = h.mark(INSTRUMENT, h.at(0, "15:30:01"), 1_387);
+    assert!(plans(&closed).is_empty(), "no matching after 15:30");
+    let open = h.mark(INSTRUMENT, h.at(1, "09:00:00") + NS / 10, 1_386);
+    assert_eq!(
+        sell(&only_plan(&open).1),
+        (Purpose::ProtectiveExit, 100, None),
+        "the next open's first price"
+    );
+}
+
+/// D-7: kill, mode approval and buying power never hold a protective sell —
+/// a refusal on one is a contract breach, recorded at each refusal
+/// (`PROTECTIVE_SELL_GATE_BREACH`), and waited out like the rest.
+#[test]
+fn a_protective_sell_refused_by_a_gate_that_never_holds_one_is_a_recorded_breach() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let first = intent_of(&only_plan(&h.mark(INSTRUMENT, at, 1_390)).1);
+    let refused = refuse_as(&mut h, &first, "KILL_ENGAGED", at + 1);
+    let found = details(&refused);
+    assert!(
+        found.len() == 1
+            && found[0].0 == HoldReason::ProtectiveSellGateBreach
+            && found[0].1.starts_with("KILL_ENGAGED: a protective sell"),
+        "{found:?}"
+    );
+    assert_eq!(h.lot(&lot).memory().reissue_after_ns(), Some(at + 1 + NS));
+    let t2 = at + 2 * NS;
+    let second = intent_of(&only_plan(&h.mark(INSTRUMENT, t2, 1_389)).1);
+    // Preflight's deny code, not its check's name (`BUYING_POWER`), which no
+    // refusal carries.
+    let again = details(&refuse_as(
+        &mut h,
+        &second,
+        "INSUFFICIENT_BUYING_POWER",
+        t2 + 1,
+    ));
+    assert!(
+        again
+            .iter()
+            .any(|(reason, _)| *reason == HoldReason::ProtectiveSellGateBreach),
+        "recorded at each refusal: {again:?}"
+    );
 }
 
 /// IN-0064 (lead 46): a protective sell refused while it could not physically

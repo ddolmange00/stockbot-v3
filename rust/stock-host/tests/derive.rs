@@ -4629,11 +4629,12 @@ fn a_replay_reads_the_basis_knowable_at_each_instant() {
     );
     assert_unjudged(&first[0][0], 20_251_014, "PRICE_BREAK_UNADJUSTED:5/60");
     assert_eq!(datum(&first[2], SPLIT), datum(&first[1], TWIN));
-    assert!(
-        first[2]
-            .iter()
-            .all(|fact| fact.ingested_at_ns == known + MINUTE && fact.revision == 0)
-    );
+    // Every fact derived at the view after the row; each new but the setups fact, which
+    // restates the unjudged one of the same session (revision 1).
+    assert!(first[2].iter().all(|fact| {
+        fact.ingested_at_ns == known + MINUTE
+            && fact.revision == u32::from(fact.route == "kr-setups")
+    }));
     assert_eq!(run(), first, "a replay derives the same facts");
 }
 
@@ -4956,7 +4957,7 @@ fn setups_are_the_kernels_on_the_lakes_windows_only() {
     );
     let rect_held = world
         .bars
-        .bars(RECT, Timeframe::D1, 310)
+        .bars(RECT, Timeframe::D1, 135)
         .expect("RECT's lane")
         .to_vec();
     assert_eq!(rect_held.len(), 135);

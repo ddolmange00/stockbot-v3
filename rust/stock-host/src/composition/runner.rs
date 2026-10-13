@@ -6398,7 +6398,7 @@ impl Runner {
                 self.composition.boot.calendar(MarketId::Kr),
                 MarketId::Kr,
                 now.unix_ns,
-                super::kr_flow::FLOW_SESSIONS,
+                super::kr_flow::FLOW_READ_SESSIONS,
             );
             if !sessions.is_empty()
                 && let Err(error) = self.kr_flow.refresh(&sessions, now.unix_ns)
@@ -11860,6 +11860,13 @@ impl Runner {
                     per_instrument_cap_ppm: Some(read.policy.limits.per_instrument_ppm()),
                     exposure_by_instrument: exposure.unwrap_or_default(),
                     unquoted_adds: self.mode == ExecutionMode::Replay,
+                    // D-7: the broker answers — its cash usable (`paper_cash`);
+                    // a tradable list not yet known is not the venue's.
+                    order_capable: read.is_shadow()
+                        || match &read.new_risk {
+                            Ok(()) => true,
+                            Err(why) => why.starts_with("PAPER_UNIVERSE_NOT_READY"),
+                        },
                 },
             );
         }

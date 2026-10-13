@@ -115,3 +115,22 @@ def test_a_fetched_row_the_parser_refuses_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="bool"):
         _one_call(root, [bad], [*REVS[:1], "fetch-bad"], False)
     assert _current(root, False) == 1
+
+
+def test_write_false_plans_without_writing_and_idempotent_retry_false_reobserves(tmp_path: Path) -> None:
+    root = tmp_path / "lake"
+    _seed(root, False)
+    fetched = [_row("005930", "09:02", 70100, 3, pit="20:10")]
+    revs = [*REVS[:1], "fetch-plan"]
+    planned = ingest_bars.commit_snapshot(root, "KR", "M1", DAY, fetched, revs, _current(root, False),
+                                          writer_id="test", write=False)  # fmt: skip
+    assert planned.commit is None and planned.expected_prev == 1 and planned.added_rows == 1
+    assert _current(root, False) == 1  # nothing written
+
+    written = _one_call(root, fetched, revs, False)
+    assert written.commit is not None and written.commit["generation"] == 2
+    # The same fetch again: the lake's idempotent retry (CURRENT - 1); not written when the caller says so.
+    again = ingest_bars.commit_snapshot(root, "KR", "M1", DAY, fetched, revs, _current(root, False),
+                                        writer_id="test", idempotent_retry=False)  # fmt: skip
+    assert again.expected_prev == 1 and again.commit is None
+    assert _current(root, False) == 2

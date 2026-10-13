@@ -583,7 +583,8 @@ def commit_partition(
 
     try:
         current = stockcore.lake_current_generation(str(lake_root), ingest_bars.DATASET, partition)
-        snapshot = ingest_bars.snapshot_for_commit(
+        # One Rust call: the merged partition never becomes Python dicts (ingest_bars.commit_snapshot).
+        snapshot = ingest_bars.commit_snapshot(
             lake_root,
             MARKET,
             TIMEFRAME,
@@ -592,20 +593,12 @@ def commit_partition(
             revisions,
             current,
             id_scheme=ingest_bars.ID_SCHEME_RAW,
+            writer_id=WRITER_ID,
             extra_markers=markers,
         )
-        if snapshot.expected_prev is None:
+        if snapshot.commit is None:
             return finish(EXIT_OK, generation=current)
-        summary = stockcore.lake_commit_bars(
-            str(lake_root),
-            MARKET,
-            TIMEFRAME,
-            days[-1],
-            snapshot.rows,
-            writer_id=WRITER_ID,
-            source_revisions=snapshot.source_revisions,
-            expected_prev=snapshot.expected_prev,
-        )
+        summary = snapshot.commit
     except (BarConflictError, ValueError, RuntimeError) as exc:
         return finish(EXIT_LAKE, error=f"커밋 거부: {exc}")
     gc_report = (
