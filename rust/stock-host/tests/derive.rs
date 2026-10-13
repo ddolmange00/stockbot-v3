@@ -2164,7 +2164,7 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
     for (i, session) in sessions.iter().enumerate() {
         for hour in 10..=15 {
             let step = (i * 6 + (hour as usize - 10)) / 6;
-            price += if step % 2 == 0 { 100 } else { -100 };
+            price += if step.is_multiple_of(2) { 100 } else { -100 };
             hours.push(ranged_hour(RECT, kst(session, hour, 0), price, 20));
         }
     }
@@ -2225,7 +2225,7 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         let lane: Vec<Bar> = bars
             .completed(RECT, timeframe)
             .take_while(|done| done.provenance.occurred_at_ns <= at)
-            .map(|done| done.bar.clone())
+            .map(|done| *done.bar)
             .collect();
         level_engine::tf_zone_evidence(pivot, &lane).expect("zones")
     }

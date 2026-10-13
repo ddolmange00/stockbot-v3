@@ -11237,6 +11237,10 @@ const REGULAR_SESSION_NS: u64 = 390 * 60 * 1_000_000_000;
 /// opening range's five minutes (`[U]`, STR-32 §2 ORB width).
 const RVOL_TOD_OPENING_FLOOR_NS: i64 = 5 * 60 * 1_000_000_000;
 
+/// [`Runner`]'s `rs_member_returns`: a member's window return by member, window start and end,
+/// and the price basis' generation.
+type RsMemberReturns = BTreeMap<(String, i64, i64, u64), Option<f64>>;
+
 /// The lanes the active setup packages (they require `STRUCTURE.SETUPS`)
 /// judge "since `ready_at`" on, deep enough for their wait (contract v1.5):
 /// the `M15` lane of completed bars, [`SETUP_WAIT_SESSIONS`] regular sessions
@@ -11654,7 +11658,3 @@ mod intraday_seed_timing {
         ));
     }
 }
-
-/// [`Runner`]'s `rs_member_returns`: a member's window return by member, window start and end,
-/// and the price basis' generation.
-type RsMemberReturns = BTreeMap<(String, i64, i64, u64), Option<f64>>;
