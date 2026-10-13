@@ -7503,7 +7503,7 @@ impl Runner {
         let date = local_datetime(now_ns, market_tz(MarketId::Us))
             .date_naive()
             .to_string();
-        for record in self.scan.candidates() {
+        for record in self.scan.candidates().iter() {
             let id = record.id();
             let instrument = id.instrument_id();
             if record.state() != CandidateState::Observing
