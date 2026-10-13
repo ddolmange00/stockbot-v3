@@ -1864,6 +1864,15 @@ fn overlays(
         ..input.clone()
     });
     let edge = edge_window.as_ref();
+    // The setups' segments (`setups::LaneCuts`): the view's cuts by session, else the bars as
+    // stored (lead 46 C1-1, the lake's and the runner's window).
+    let setup_cuts = basis.and_then(setups::edge_cuts);
+    let setup_cuts = match &setup_cuts {
+        Some(cuts) => setups::LaneCuts::View(cuts),
+        None => setups::LaneCuts::Stored {
+            kr: edge.is_some_and(|e| e.market == "KR"),
+        },
+    };
     let (zones_overlay, zone_set) = zones(series, from, labels, scale, tf);
     let edge_blank = |why: String| {
         json!({
@@ -1903,7 +1912,7 @@ fn overlays(
                 "blank_reason": format!("봉을 커널 입력으로 옮길 수 없음 — {why}"),
             }),
         },
-        "setups": setups::setups_overlay(tf, setups::kernel_input(series, scale, edge.and_then(|e| e.kernel_volume.as_deref())), edge.map(|e| e.days.as_slice()), edge.and_then(|e| stock_analysis::scan_setups::setup_money_floor(e.market)), from, scale, &|i| label_at(labels, from, i)),
+        "setups": setups::setups_overlay(tf, setups::kernel_input(series, scale, edge.and_then(|e| e.kernel_volume.as_deref())), edge.map(|e| e.days.as_slice()), edge.and_then(|e| stock_analysis::scan_setups::setup_money_floor(e.market)), &setup_cuts, from, scale, &|i| label_at(labels, from, i)),
         "edge_stats": edge_stats,
         "range_52w": if tf == Tf::D1 { range_52w(series, from, labels, scale) } else {
             json!({"blank_reason": match tf {

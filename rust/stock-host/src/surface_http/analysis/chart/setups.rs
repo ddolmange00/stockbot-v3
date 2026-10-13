@@ -5,14 +5,17 @@
 //! re-fitted (the geometry's known limits are WP-A's, `scan_with_geometry` doc).
 //!
 //! **Judgement = the lake's.** Each of the last [`SETUP_LOOKBACK`] completed bars `t` is judged
-//! the way `stock-analysis scan-setups` judges a session: on `bars[t + 1 − SCAN_WINDOW ..= t]`
-//! with their session dates, and only when `t + 1 ≥ LOOKBACK` (the lake's minimum history,
-//! [`stock_analysis::scan_setups`]) — the lake's window and history, so a verdict here is the
-//! verdict the lake states for the same bars. The lake's other gates are not applied: its
-//! liquidity floor (price, turnover) and its continuity check (one segment through the
-//! horizon) decide which lanes it publishes, so the setups screen lists only lanes over the
-//! floor while a chart judges any lane with the history — a setup can be drawn on a chart and be
-//! absent from the screen. A pair's **reference** is the latest `t` whose verdict holds it, so a live setup
+//! the way `stock-analysis scan-setups` judges a session: on the bars through `t` after the last
+//! cut of the lane's view before it, at most `SCAN_WINDOW` of them, with their session dates, and
+//! only when `LOOKBACK` (60, the setups judge's minimum) are there — the lake's window
+//! (`scan_setups::judge_window` on the view's cuts put on the chart's bars by session,
+//! [`LaneCuts`]; lead 46 C1-1 2026-10-13), so a verdict here is the verdict the lake and the
+//! runner state for the same bars. A bar short of them is not judged, and the block says why for
+//! the last bar (`last_unjudged`: `BARS_SHORT_FOR_SETUP:<n>/<need>`,
+//! `PRICE_BREAK_UNADJUSTED:<n>/<need>`, `SESSION_GAP_OVER_20D:<n>/<need>`). The lake's other
+//! gate is not applied: its liquidity floor (price, turnover) decides which lanes it publishes,
+//! so the setups screen lists only lanes over the floor while a chart judges any lane — a setup
+//! can be drawn on a chart and be absent from the screen. A pair's **reference** is the latest `t` whose verdict holds it, so a live setup
 //! states the values the setups screen states for the same day; its lines, boxes and pivots are
 //! that verdict's geometry, judged again with geometry at the reference only.
 //!
@@ -47,11 +50,12 @@
 //! what the lake's rule states on any lane; each item says whether the runner can act on that
 //! verdict — the runner's own gates only, as codes in priority order (all that apply; the desk
 //! shows the first): `OUTSIDE_RUNNER_UNIVERSE` — no deployment names a runner instrument for the
-//! symbol (`InstrumentMap`); `PRICE_BREAK_OR_GAP_IN_WINDOW` — the window ending at the item's
-//! verdict (`judged_at`) is not one segment of the chart's view (`AdjustedSeries::segments`, the
-//! lake's rule `scan_setups` `price_break_or_gap_in_window`, which the runner follows, STR-31 §1
-//! v1.11 — judged by the scan's own function, `scan_setups::window_is_continuous`, at horizon
-//! 0); `ELIGIBLE` — every gate known and none excludes. A gate that cannot be told (no view,
+//! symbol (`InstrumentMap`); `PRICE_BREAK_UNADJUSTED` · `SESSION_GAP_OVER_20D` ·
+//! `BARS_SHORT_FOR_SETUP` — the lake's rule on the chart's view of the whole lane
+//! (`AdjustedSeries::segments`) does not judge the item's verdict (`judged_at`): under 60 bars
+//! after the last cut (`scan_setups::judge_window` at horizon 0, the runner's rule too; a drawn
+//! item is judged on the same rule, so this states a view the chart and the lane disagree on);
+//! `ELIGIBLE` — every gate known and none excludes. A gate that cannot be told (no view,
 //! no deployment) is no code: `eligibility_blank_reason` says why, and no `ELIGIBLE` is stated.
 //! The lake's liquidity floor is not a runner gate — the runner judges any universe lane with the
 //! history — so the block states it apart: `lake_listing` = `LISTED`, or `BELOW_LIQUIDITY_FLOOR`
@@ -78,11 +82,13 @@ use chrono::NaiveDate;
 use rusqlite::ToSql;
 use serde_json::{Value, json};
 use stock_analysis::scan_setups::{
-    LOOKBACK, SCAN_WINDOW, SessionTurnover, TurnoverReading, as_traded_close, over_floor,
-    session_turnover, setup_money_floor, window_is_continuous,
+    SessionTurnover, SetupsUnjudged, TurnoverReading, as_traded_close, judge_window, lane_segments,
+    over_floor, session_turnover, setup_money_floor,
 };
 use stock_analysis::setup_facts::{FACTS_MIN_PRICE, facts_floor};
+use stock_data::adjust::AdjustedSeries;
 use stock_data::bar::Bar;
+use stock_data::edge::events::CensorReason;
 use stock_data::edge::segments::{DEFAULT_GAP_DAYS, Segment};
 use stock_data::official_value::bar_value;
 use stock_data::screen::pyf::{Ohlcv, ohlcv_of};
@@ -106,7 +112,7 @@ use crate::surface_http::runtime::read::{Candidate, InstrumentMap, candidate_row
 use crate::surface_http::runtime::{RuntimeConfig, open_all};
 
 /// The `setups` overlay rule version (bump on any change of a window, a state rule or a field).
-pub const SETUPS_OVERLAY_RULE: &str = "chart-setups.2026-10-12.1";
+pub const SETUPS_OVERLAY_RULE: &str = "chart-setups.2026-10-13.2";
 /// How many latest completed bars are judged.
 pub const SETUP_LOOKBACK: usize = 60;
 /// Bars after the reference a state is decided over — the runner's 5-trading-day queue
@@ -115,8 +121,9 @@ pub const STATE_SESSIONS: usize = 5;
 
 /// The `setups` overlay rule in words (the desk shows it as the source note).
 pub const SETUPS_RULE_TEXT: &str = "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을 \
-    판정 봉으로 두고 레이크와 같은 창(그 봉까지 310봉, 앞 이력 260봉 이상)으로 판정 — 레이크의 유동성 하한·연속성 검사는 \
-    적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 \
+    판정 봉으로 두고 레이크·러너와 같은 창(그 봉까지 최대 310봉, 보정 안 된 가격 단절·20일 넘는 공백 뒤 봉만, 60봉 이상)으로 판정 — \
+    60봉이 안 되면 판정하지 않고 원인(BARS_SHORT_FOR_SETUP·PRICE_BREAK_UNADJUSTED·SESSION_GAP_OVER_20D:봉/필요)을 적음, \
+    더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 \
     (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, \
     진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). \
     표시 전용 — 매매 신호·점수·주문 입력 아님";
@@ -182,9 +189,82 @@ fn ratio(value: f64) -> Value {
     }
 }
 
-/// The window the lake judges bar `t` on.
-fn window(t: usize) -> std::ops::RangeInclusive<usize> {
-    (t + 1).saturating_sub(SCAN_WINDOW)..=t
+/// How a chart's daily bars are cut into the segments the lake reads the lane in.
+pub(crate) enum LaneCuts<'a> {
+    /// The cuts of the lane's view by session ([`view_cuts`]): each cut's first session and why the
+    /// bars before it ended — put on the chart's bars by date, whatever slice of the lane they are.
+    View(&'a [(i32, CensorReason)]),
+    /// No view to read: the bars as stored (`scan_setups::lane_segments`; `kr` = the KR
+    /// price-limit cuts besides the calendar gaps).
+    Stored {
+        /// KR lane.
+        kr: bool,
+    },
+}
+
+/// The cuts of `view` (its bars' session dates `days`) by session: the first session after each
+/// cut of its segments (`AdjustedSeries::segments`, the lake's) and the tail of the segment before
+/// it; `None` when the dates do not match the view's bars.
+pub(crate) fn view_cuts(view: &AdjustedSeries, days: &[i32]) -> Option<Vec<(i32, CensorReason)>> {
+    (view.bars.len() == days.len()).then(|| {
+        view.segments(DEFAULT_GAP_DAYS)
+            .windows(2)
+            .map(|pair| (days[pair[1].start], pair[0].tail))
+            .collect()
+    })
+}
+
+/// The cuts of the chart route's view (`EdgeBasis`), when it has one.
+pub(crate) fn edge_cuts(basis: &super::edge::EdgeBasis) -> Option<Vec<(i32, CensorReason)>> {
+    match basis {
+        super::edge::EdgeBasis::Unreached(Some((view, days)))
+        | super::edge::EdgeBasis::Viewed {
+            view: Ok(view),
+            days,
+            ..
+        } => view_cuts(view, days),
+        _ => None,
+    }
+}
+
+/// The segments of the chart's `bars` (session dates `days`) under `cuts`.
+fn chart_segments(bars: &[Bar], days: &[i32], cuts: &LaneCuts<'_>) -> Vec<Segment> {
+    let cuts = match cuts {
+        LaneCuts::View(cuts) => cuts,
+        LaneCuts::Stored { kr } => return lane_segments(bars, *kr),
+    };
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 1..days.len() {
+        if let Some((_, tail)) = cuts
+            .iter()
+            .find(|(day, _)| days[i - 1] < *day && *day <= days[i])
+        {
+            out.push(Segment {
+                start,
+                end: i,
+                tail: *tail,
+            });
+            start = i;
+        }
+    }
+    if !days.is_empty() {
+        out.push(Segment {
+            start,
+            end: days.len(),
+            tail: CensorReason::SeriesEnd,
+        });
+    }
+    out
+}
+
+/// The window the lake judges bar `t` on (`scan_setups::judge_window`, horizon 0), or why not.
+fn window(
+    segments: &[Segment],
+    t: usize,
+) -> Result<std::ops::RangeInclusive<usize>, SetupsUnjudged> {
+    let len = segments.last().map_or(t + 1, |segment| segment.end);
+    judge_window(segments, t, 0, len).map(|from| from..=t)
 }
 
 /// `D1_SETUP_<SETUP>_<Tn>` — the runner's structural scope of a pair (contract §2).
@@ -348,8 +428,9 @@ fn item_reason(j: &Judged, mini: bool, key: &str) -> Value {
 // ── the facts' floor on the official traded value (SB-70) ───────────────────────────
 
 /// The lake's official traded values observed beside the bars (`daily_values.v1`), one book per
-/// lake root, read again only when a partition's committed generation moved
-/// (`DailyValueBook::refresh`).
+/// lake root, read again only when a partition's committed generation moved — the period years a
+/// lane's floor window reads only (`DailyValueBook::refresh_years`, SB-70: the whole KR history
+/// held 153.6 MiB in the desk, measured 2026-10-13).
 fn value_book()
 -> &'static std::sync::Mutex<BTreeMap<std::path::PathBuf, stock_lake::daily_values::DailyValueBook>>
 {
@@ -381,7 +462,19 @@ fn lane_turnover(
     let book = books.entry(lake.to_path_buf()).or_insert_with(|| {
         stock_lake::daily_values::DailyValueBook::from_lake(Some(lake.to_path_buf()))
     });
-    book.refresh(&[market])
+    let year = |bar: Option<&DayBar>| {
+        bar.and_then(|bar| bar.day.get(..4))
+            .and_then(|year| year.parse::<i32>().ok())
+    };
+    let years = match (year(tail.first()), year(tail.last())) {
+        (Some(first), Some(last)) => first..=last,
+        _ => {
+            return Err(
+                "판정 창 봉의 거래일 연도를 읽지 못함 — 공식 거래대금 판정 불가".to_string(),
+            );
+        }
+    };
+    book.refresh_years(&[market], years)
         .map_err(|why| format!("공식 거래대금(daily_values)을 읽지 못함 — {why}"))?;
     let sessions = tail
         .iter()
@@ -539,12 +632,6 @@ fn inputs(
     if bars.is_empty() {
         return Err(blank("봉 없음"));
     }
-    if bars.len() < LOOKBACK {
-        return Err(blank(&format!(
-            "이력 부족 — 판정 봉까지 {LOOKBACK}봉이 있어야 판정(레이크와 같은 기준), 이 차트 {}봉",
-            bars.len()
-        )));
-    }
     Ok((bars, days))
 }
 
@@ -559,12 +646,15 @@ fn order(pair: &Pair) -> usize {
 /// The `setups` overlay of a chart's completed bars (`kernel` = the bars as kernel input, one
 /// scale `scale`; `days` = each bar's session date; `money_floor` = the market's C6 traded-value
 /// floor, the lake's and the runner's own — `stock_analysis::scan_setups::setup_money_floor`,
-/// rule `.4`; the served bars are `from..`, `label(i)` names bar `i`). Daily charts only.
+/// rule `.4`; the served bars are `from..`, `label(i)` names bar `i`; `cuts` = the lane's
+/// segments, [`LaneCuts`]). Daily charts only.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn setups_overlay(
     tf: Tf,
     kernel: Result<Vec<Bar>, String>,
     days: Option<&[i32]>,
     money_floor: Option<f64>,
+    cuts: &LaneCuts<'_>,
     from: usize,
     scale: u8,
     label: &dyn Fn(usize) -> Value,
@@ -574,15 +664,33 @@ pub(crate) fn setups_overlay(
         Err(blank) => return blank,
     };
     let last = bars.len() - 1;
-    let first = (last + 1).saturating_sub(SETUP_LOOKBACK).max(LOOKBACK - 1);
+    let segments = chart_segments(&bars, days, cuts);
+    let first = (last + 1).saturating_sub(SETUP_LOOKBACK);
+    // Each bar's window, or why it is not judged (lead 46 C1-1: the lake's and the runner's rule).
+    let windows: Vec<Result<std::ops::RangeInclusive<usize>, SetupsUnjudged>> =
+        (first..=last).map(|t| window(&segments, t)).collect();
+    let last_unjudged = windows
+        .last()
+        .and_then(|w| w.as_ref().err())
+        .map(SetupsUnjudged::code);
+    if windows.iter().all(Result::is_err) {
+        let mut out = blank(&format!(
+            "{} — 판정 봉마다 가격 기준 단절(보정 안 된 끊김)·20일 넘는 공백 뒤 봉이 60봉 이상이어야 판정(레이크·러너와 같은 기준)",
+            last_unjudged.as_deref().unwrap_or_default()
+        ));
+        out["last_unjudged"] = json!(last_unjudged);
+        return out;
+    }
+    let judged_at = |t: usize| windows[t - first].is_ok();
     // Presence: the pairs each judged bar's verdict holds.
-    let held: Vec<BTreeSet<Pair>> = (first..=last)
-        .map(|t| {
-            let w = window(t);
-            setups::scan(&bars[w.clone()], &days[w], money_floor)
+    let held: Vec<BTreeSet<Pair>> = windows
+        .iter()
+        .map(|w| match w {
+            Ok(w) => setups::scan(&bars[w.clone()], &days[w.clone()], money_floor)
                 .iter()
                 .map(|h| (h.setup, h.timing))
-                .collect()
+                .collect(),
+            Err(_) => BTreeSet::new(),
         })
         .collect();
     let holds = |t: usize, pair: &Pair| held[t - first].contains(pair);
@@ -603,7 +711,9 @@ pub(crate) fn setups_overlay(
     let ohlcv: Vec<Ohlcv> = ohlcv_of(&bars);
     let mut judged: Vec<Judged> = Vec::new();
     for (t, pairs) in by_bar {
-        let w = window(t);
+        let Ok(w) = windows[t - first].clone() else {
+            continue;
+        };
         let offset = *w.start();
         let geometry = scan_cached(&bars[w.clone()], &days[w], money_floor);
         for pair in pairs {
@@ -622,6 +732,8 @@ pub(crate) fn setups_overlay(
             while formed > first && holds(formed - 1, &pair) {
                 formed -= 1;
             }
+            // A run reaching an unjudged bar may have formed before it: unknown, as at `first`.
+            let formed_known = formed > first && judged_at(formed - 1);
             judged.push(Judged {
                 reference: t,
                 pair,
@@ -629,7 +741,7 @@ pub(crate) fn setups_overlay(
                 geometry: g.clone(),
                 state,
                 state_at,
-                formed: (formed > first).then_some(formed),
+                formed: formed_known.then_some(formed),
             });
         }
     }
@@ -647,6 +759,7 @@ pub(crate) fn setups_overlay(
         "overlay_rule": SETUPS_OVERLAY_RULE,
         "lookback": SETUP_LOOKBACK,
         "items": items,
+        "last_unjudged": last_unjudged,
         "blank_reason": null,
     })
 }
@@ -659,6 +772,7 @@ pub(crate) fn last_bar_overlay(
     kernel: Result<Vec<Bar>, String>,
     days: Option<&[i32]>,
     money_floor: Option<f64>,
+    cuts: &LaneCuts<'_>,
     from: usize,
     scale: u8,
     label: &dyn Fn(usize) -> Value,
@@ -672,7 +786,18 @@ pub(crate) fn last_bar_overlay(
         }
     };
     let last = bars.len() - 1;
-    let w = window(last);
+    let w = match window(&chart_segments(&bars, days, cuts), last) {
+        Ok(w) => w,
+        Err(why) => {
+            let mut out = blank(&format!(
+                "{} — 가격 기준 단절(보정 안 된 끊김)·20일 넘는 공백 뒤 봉이 60봉 이상이어야 판정(레이크·러너와 같은 기준)",
+                why.code()
+            ));
+            out["lookback"] = json!(1);
+            out["last_unjudged"] = json!(why.code());
+            return out;
+        }
+    };
     let offset = *w.start();
     let mut hits: Vec<GeometryHit> = scan_cached(&bars[w.clone()], &days[w], money_floor).to_vec();
     hits.sort_by_key(|g| order(&(g.hit.setup, g.hit.timing)));
@@ -696,6 +821,7 @@ pub(crate) fn last_bar_overlay(
         "overlay_rule": SETUPS_OVERLAY_RULE,
         "lookback": 1,
         "items": items,
+        "last_unjudged": null,
         "blank_reason": null,
     })
 }
@@ -756,6 +882,10 @@ pub(crate) fn mini_overlay(
         .collect();
     let from = rows.len().saturating_sub(mini_bars);
     let labels: Vec<String> = on_basis[from..].iter().map(|bar| bar.day.clone()).collect();
+    let cuts = basis
+        .view
+        .as_deref()
+        .and_then(|view| view_cuts(view, &basis.days));
     let mut block = last_bar_overlay(
         kernel_input(
             &rows,
@@ -766,6 +896,10 @@ pub(crate) fn mini_overlay(
         ),
         days.as_deref(),
         setup_money_floor(market),
+        &match &cuts {
+            Some(cuts) => LaneCuts::View(cuts),
+            None => LaneCuts::Stored { kr: market == "KR" },
+        },
         from,
         scale,
         &|i| super::label_at(&labels, from, i),
@@ -908,17 +1042,30 @@ pub(crate) fn last_bar_scan(
             .map(|volumes| &volumes[basis_from..]),
     )
     .map_err(|why| ("KERNEL_INPUT", 1, why))?;
-    if bars.len() < LOOKBACK {
-        return Err((
+    let cuts = basis
+        .view
+        .as_deref()
+        .and_then(|view| view_cuts(view, &basis.days));
+    let cuts = match &cuts {
+        Some(cuts) => LaneCuts::View(cuts),
+        None => LaneCuts::Stored { kr: market == "KR" },
+    };
+    let w = window(&chart_segments(&bars, &days, &cuts), bars.len() - 1).map_err(|why| {
+        let bars = match why {
+            SetupsUnjudged::BarsShort { bars }
+            | SetupsUnjudged::PriceBreakUnadjusted { bars }
+            | SetupsUnjudged::SessionGap { bars } => bars,
+            SetupsUnjudged::HorizonCut => 0,
+        };
+        (
             "D1_HISTORY_SHORT",
-            i64::try_from(bars.len()).unwrap_or(i64::MAX),
+            i64::try_from(bars).unwrap_or(i64::MAX),
             format!(
-                "판정 봉까지 {LOOKBACK}봉이 있어야 판정(레이크와 같은 기준), 이 종목 {}봉",
-                bars.len()
+                "{} — 가격 기준 단절(보정 안 된 끊김)·20일 넘는 공백 뒤 봉이 60봉 이상이어야 판정(레이크·러너와 같은 기준)",
+                why.code()
             ),
-        ));
-    }
-    let w = window(bars.len() - 1);
+        )
+    })?;
     let hits = scan_cached(
         &bars[w.clone()],
         &days[w.clone()],
@@ -935,8 +1082,6 @@ pub(crate) fn last_bar_scan(
 
 /// No deployment names a runner instrument for the symbol.
 pub const OUTSIDE_RUNNER_UNIVERSE: &str = "OUTSIDE_RUNNER_UNIVERSE";
-/// The window ending at the verdict is not one segment of the view (the lake's rule).
-pub const PRICE_BREAK_OR_GAP_IN_WINDOW: &str = "PRICE_BREAK_OR_GAP_IN_WINDOW";
 /// A block's `lake_listing`: the lane's last session clears the setup facts' floor.
 pub const LISTED: &str = "LISTED";
 /// A block's `lake_listing`: the lane's last session is under the setup facts' floor — the lake
@@ -1033,9 +1178,9 @@ fn mark_lake(
         let (codes, reason): (Vec<&str>, Option<String>) = match (&gates, at) {
             (Ok((segments, _)), Some(t)) => {
                 let mut codes = Vec::new();
-                // The scan's own gate, at horizon 0 (`window_is_continuous`).
-                if !window_is_continuous(segments, t, 0, lane.len()) {
-                    codes.push(PRICE_BREAK_OR_GAP_IN_WINDOW);
+                // The scan's own rule, at horizon 0 (`judge_window`).
+                if let Err(why) = judge_window(segments, t, 0, lane.len()) {
+                    codes.push(why.kind());
                 }
                 (codes, None)
             }
@@ -1501,6 +1646,9 @@ mod tests {
     use super::*;
     use stock_domain::numeric::{Fixed, Price};
 
+    /// A lane read as stored, cut at its calendar gaps only (the fixtures' bars are a day apart).
+    const US: LaneCuts<'static> = LaneCuts::Stored { kr: false };
+
     fn track(outcome: Outcome, fill_after: Option<usize>, end_after: usize) -> Track {
         Track {
             outcome,
@@ -1585,12 +1733,13 @@ mod tests {
             Ok(bars.clone()),
             Some(days.as_slice()),
             None,
+            &US,
             0,
             2,
             &label,
         );
         let items = v["items"].as_array().unwrap();
-        let w = window(bars.len() - 1);
+        let w = (330 - stock_analysis::scan_setups::SCAN_WINDOW)..=329;
         let lake = setups::scan(&bars[w.clone()], &days[w], None);
         assert!(
             !lake.is_empty(),
@@ -1611,8 +1760,77 @@ mod tests {
             assert_eq!(it["runner"], Value::Null);
         }
         // The mini states the same verdict.
-        let mini = last_bar_overlay(Ok(bars), Some(days.as_slice()), None, 270, 2, &label);
+        let mini = last_bar_overlay(Ok(bars), Some(days.as_slice()), None, &US, 270, 2, &label);
         assert_eq!(mini["items"].as_array().unwrap().len(), lake.len());
+    }
+
+    /// A cut of the view inside the 310-bar window (lead 46 C1-1): the verdict reads the bars
+    /// after it — the lake's and the runner's window — never withheld while 60 are there; with
+    /// fewer the last bar says why and the bars before the cut keep their verdicts.
+    #[test]
+    fn a_cut_inside_the_window_reads_the_bars_after_it() {
+        let (bars, days) = series(330, 0.3);
+        let after = [(days[250], CensorReason::PriceBreak)];
+        let v = setups_overlay(
+            Tf::D1,
+            Ok(bars.clone()),
+            Some(days.as_slice()),
+            None,
+            &LaneCuts::View(&after),
+            0,
+            2,
+            &label,
+        );
+        let lake = setups::scan(&bars[250..], &days[250..], None);
+        let ready = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["state"] == "READY")
+            .count();
+        assert_eq!(ready, lake.len(), "{v}");
+        assert_eq!(v["last_unjudged"], Value::Null);
+        let mini = last_bar_overlay(
+            Ok(bars.clone()),
+            Some(days.as_slice()),
+            None,
+            &LaneCuts::View(&after),
+            270,
+            2,
+            &label,
+        );
+        assert_eq!(mini["items"].as_array().unwrap().len(), lake.len());
+        // 30 bars after a cut: the last bar is not judged, and says why.
+        let late = [(days[300], CensorReason::PriceBreak)];
+        let v = setups_overlay(
+            Tf::D1,
+            Ok(bars.clone()),
+            Some(days.as_slice()),
+            None,
+            &LaneCuts::View(&late),
+            0,
+            2,
+            &label,
+        );
+        assert_eq!(v["last_unjudged"], "PRICE_BREAK_UNADJUSTED:30/60");
+        assert!(
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|i| i["judged_at"].as_str().is_none_or(|d| d < "d300"))
+        );
+        let mini = last_bar_overlay(
+            Ok(bars),
+            Some(days.as_slice()),
+            None,
+            &LaneCuts::View(&late),
+            270,
+            2,
+            &label,
+        );
+        assert_eq!(mini["items"], Value::Null);
+        assert_eq!(mini["last_unjudged"], "PRICE_BREAK_UNADJUSTED:30/60");
     }
 
     #[test]
@@ -1624,6 +1842,7 @@ mod tests {
             Ok(bars),
             Some(days.as_slice()),
             None,
+            &US,
             from,
             2,
             &label,
@@ -1667,11 +1886,17 @@ mod tests {
                 None,
             )
         };
-        let mut b = block(json!([PRICE_BREAK_OR_GAP_IN_WINDOW]), Value::Null);
+        let mut b = block(
+            json!([stock_analysis::scan_setups::PRICE_BREAK_UNADJUSTED]),
+            Value::Null,
+        );
         finish_eligibility(&mut b, &Ok(true), &excluded);
         assert_eq!(
             codes(&b),
-            json!([RUNNER_GATE_EXCLUDED, PRICE_BREAK_OR_GAP_IN_WINDOW])
+            json!([
+                RUNNER_GATE_EXCLUDED,
+                stock_analysis::scan_setups::PRICE_BREAK_UNADJUSTED
+            ])
         );
         let not_judged = |_: Option<&str>| {
             (
@@ -1696,11 +1921,17 @@ mod tests {
         assert_eq!(b["items"][0]["eligibility_blank_reason"], "러너 관측 없음");
         // The universe first, the window's after; all that apply. The floor is no runner gate
         // (contract v1.12): it is the block's `lake_listing`, never an item code.
-        let mut b = block(json!([PRICE_BREAK_OR_GAP_IN_WINDOW]), Value::Null);
+        let mut b = block(
+            json!([stock_analysis::scan_setups::PRICE_BREAK_UNADJUSTED]),
+            Value::Null,
+        );
         finish_eligibility(&mut b, &Ok(false), &unread);
         assert_eq!(
             codes(&b),
-            json!([OUTSIDE_RUNNER_UNIVERSE, PRICE_BREAK_OR_GAP_IN_WINDOW])
+            json!([
+                OUTSIDE_RUNNER_UNIVERSE,
+                stock_analysis::scan_setups::PRICE_BREAK_UNADJUSTED
+            ])
         );
         // A gate that cannot be told is no code and no ELIGIBLE, with its reason.
         let mut b = block(json!([]), json!("가격 기준 뷰 없음"));
@@ -1761,30 +1992,39 @@ mod tests {
             Ok(bars.clone()),
             Some(days.as_slice()),
             None,
+            &US,
             0,
             2,
             &label,
         );
         assert_eq!(w["items"], Value::Null);
         assert!(w["blank_reason"].is_string());
-        let no_days = setups_overlay(Tf::D1, Ok(bars.clone()), None, None, 0, 2, &label);
+        let no_days = setups_overlay(Tf::D1, Ok(bars.clone()), None, None, &US, 0, 2, &label);
         assert_eq!(no_days["items"], Value::Null);
         let short = setups_overlay(
             Tf::D1,
-            Ok(bars[..200].to_vec()),
-            Some(&days[..200]),
+            Ok(bars[..59].to_vec()),
+            Some(&days[..59]),
             None,
+            &US,
             0,
             2,
             &label,
         );
         assert_eq!(short["items"], Value::Null);
-        assert!(short["blank_reason"].as_str().unwrap().contains("260"));
+        assert!(
+            short["blank_reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("BARS_SHORT_FOR_SETUP:59/60")
+        );
+        assert_eq!(short["last_unjudged"], "BARS_SHORT_FOR_SETUP:59/60");
         let bad = setups_overlay(
             Tf::D1,
             Err("scale".into()),
             Some(days.as_slice()),
             None,
+            &US,
             0,
             2,
             &label,
@@ -1818,6 +2058,7 @@ mod tests {
                 Ok(bars.clone()),
                 Some(days.as_slice()),
                 None,
+                &US,
                 0,
                 2,
                 &label,
@@ -1828,6 +2069,7 @@ mod tests {
                 Ok(bars.clone()),
                 Some(days.as_slice()),
                 None,
+                &US,
                 270,
                 2,
                 &label,

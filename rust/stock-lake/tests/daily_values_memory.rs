@@ -89,4 +89,16 @@ fn the_daily_value_book_heap() {
         );
         drop(book);
     }
+    // The desk's read (SB-70): the floor window's years only — this year's KR partition.
+    let base = CURRENT.load(Ordering::Relaxed);
+    PEAK.store(base, Ordering::Relaxed);
+    let mut book = DailyValueBook::from_lake(Some(PathBuf::from(&root)));
+    let read = book
+        .refresh_years(&[MarketId::Kr], 2026..=2026)
+        .expect("the lake reads");
+    eprintln!(
+        "KR 2026 only: partitions {read:?} held {:.1} MiB peak while reading {:.1} MiB",
+        mib(CURRENT.load(Ordering::Relaxed).saturating_sub(base)),
+        mib(PEAK.load(Ordering::Relaxed).saturating_sub(base))
+    );
 }

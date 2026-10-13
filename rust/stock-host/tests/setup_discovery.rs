@@ -42,9 +42,8 @@ use stock_domain::quality::Quality;
 use stock_domain::scenario::Horizon;
 use stock_domain::time::Pit4;
 use stock_host::composition::derive::{
-    PRICE_BREAK_OR_GAP_IN_WINDOW, SETUP_BUCKET_READY, SETUP_DETECTED_AT_NS, SETUP_ENTRY,
-    SETUP_FIRED, SETUP_INVALIDATION, SETUP_PROXIMITY_OK, SETUPS, SETUPS_AS_OF, SETUPS_JUDGED,
-    SETUPS_UNJUDGED, setup_key,
+    SETUP_BUCKET_READY, SETUP_DETECTED_AT_NS, SETUP_ENTRY, SETUP_FIRED, SETUP_INVALIDATION,
+    SETUP_PROXIMITY_OK, SETUPS, SETUPS_AS_OF, SETUPS_JUDGED, SETUPS_UNJUDGED, setup_key,
 };
 use stock_host::composition::discovery::{DiscoveryPlan, DiscoveryPlanner, PlannedClose};
 use stock_host::composition::scan::{ScanRuntime, ScenarioAttach};
@@ -230,7 +229,7 @@ fn unjudged(at: i64) -> NormalizedFact {
         .insert(SETUPS_AS_OF.to_string(), px(20_260_925, 0));
     setups.codes.insert(
         SETUPS_UNJUDGED.to_string(),
-        PRICE_BREAK_OR_GAP_IN_WINDOW.to_string(),
+        "PRICE_BREAK_UNADJUSTED:40/60".to_string(),
     );
     setups
 }

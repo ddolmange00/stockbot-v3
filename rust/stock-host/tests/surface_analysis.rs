@@ -5118,7 +5118,7 @@ fn alike_us(lake: &Path) {
 }
 
 /// The lake's setups scan and the chart's setups block judge a window's continuity with one
-/// function (`scan_setups::window_is_continuous`) on their own views' segments
+/// function (`scan_setups::judge_window`) on their own views' segments
 /// (`AdjustedSeries::segments`, one function of the view's cuts and its bars' label instants);
 /// this pins what both build those from. Each fixture lane is read by the lake scan's loader
 /// and by the chart at one instant: the same sessions (date and label instant) and the same
