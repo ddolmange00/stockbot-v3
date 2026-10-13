@@ -313,7 +313,7 @@ fn regular_book() -> &'static std::sync::Mutex<
 /// the session would otherwise put a raw count among adjusted ones. `None` = a KR session from that
 /// date with no regular-session day (the setups are then not judged — never at the daily volume).
 /// `Err` = the days could not be read.
-pub(crate) fn kernel_volume(
+pub(super) fn kernel_volume(
     lake: &std::path::Path,
     market: &str,
     symbol: &str,
@@ -379,7 +379,7 @@ pub(crate) fn kernel_volume(
 /// [`super::EdgeInput`]): each row with its kernel volume, or why the setups are not judged — a
 /// bar whose regular-session volume is unknown. Without a stated kernel volume (a route that
 /// states none) the rows as they are.
-pub(crate) fn kernel_input(
+pub(super) fn kernel_input(
     series: &[Row],
     scale: u8,
     kernel_volume: Option<&[Option<i64>]>,

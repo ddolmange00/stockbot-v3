@@ -424,7 +424,7 @@ impl BandSet {
     /// descending) — the order a stop or a ladder walks them in.
     pub fn supports_nearest(&self) -> Vec<&Band> {
         let mut bands: Vec<&Band> = self.below.iter().collect();
-        bands.sort_by(|a, b| (b.hi.raw(), b.lo.raw()).cmp(&(a.hi.raw(), a.lo.raw())));
+        bands.sort_by_key(|b| std::cmp::Reverse((b.hi.raw(), b.lo.raw())));
         bands
     }
 
@@ -432,7 +432,7 @@ impl BandSet {
     /// ascending) — the order a target walks them in.
     pub fn resistances_nearest(&self) -> Vec<&Band> {
         let mut bands: Vec<&Band> = self.above.iter().collect();
-        bands.sort_by(|a, b| (a.lo.raw(), a.hi.raw()).cmp(&(b.lo.raw(), b.hi.raw())));
+        bands.sort_by_key(|a| (a.lo.raw(), a.hi.raw()));
         bands
     }
 }

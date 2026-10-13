@@ -197,15 +197,24 @@ pub fn classify_empty_second(
 pub enum AbsentCoverage {
     /// The market has no coverage that day nor on any earlier day: a session
     /// before the collector wrote `stream_coverage` (SB-47).
-    PreSb47Session { date: u32 },
+    PreSb47Session {
+        /// The day, `yyyymmdd`.
+        date: u32,
+    },
     /// The market has coverage on an earlier day but none that day: the
     /// collector or its coverage writer did not write it (the day's collector
     /// log holds why).
-    CoverageWriterFailed { date: u32 },
+    CoverageWriterFailed {
+        /// The day, `yyyymmdd`.
+        date: u32,
+    },
     /// The day was written for the market, but not this instrument's bucket:
     /// none of its instruments was ever covered, or the writer stopped before
     /// one was — the rows cannot tell which.
-    CoveragePartitionAbsent { date: u32 },
+    CoveragePartitionAbsent {
+        /// The day, `yyyymmdd`.
+        date: u32,
+    },
 }
 
 impl AbsentCoverage {
