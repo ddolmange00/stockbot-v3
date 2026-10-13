@@ -151,7 +151,12 @@
 //!    registry, not the views — is composed from its instrument's completed
 //!    M1 lane: the session's bars from its open, first bar the open's (else it
 //!    waits, `MOM_M1_NOT_FROM_OPEN`: an ORB and a VWAP are read from the open
-//!    only), and [`stock_data::intraday_momentum::first_trigger`] on the bars
+//!    only) — a US name the socket did not carry from the open takes the
+//!    session's first minutes from the REST minute tape instead ([`RestMinutes`],
+//!    SB-65 (a), lead 46 2026-10-13: prices that trade, an exchange-only volume),
+//!    noted `m1_prefix=REST`, its VWAP not read (`MOM_VWAP_DEGRADED`: the
+//!    breakout only, no VWAP line) — and
+//!    [`stock_data::intraday_momentum::first_trigger`] on the bars
 //!    completed after the candidate's discovery. A trigger draws the
 //!    [`MomentumAnchor`]: `E` the range high or the reclaim close,
 //!    `X` the latest confirmed M3 swing low under `E` (the pivot table's M3
@@ -186,8 +191,8 @@ use stock_data::bar::{Bar, to_f64};
 use stock_data::calendar::{MarketCalendar, local_datetime, market_tz};
 use stock_data::indicators::{AtrValue, wilder_atr};
 use stock_data::intraday_momentum::{
-    M1_NS, MOM_ATR_PERIOD, MomDecision, MomEntryKind, MomStopKind, first_trigger, invalidation,
-    m3_atr, m3_bars,
+    M1_NS, MOM_ATR_PERIOD, MomDecision, MomEntryKind, MomStopKind, VwapUse, first_trigger_with,
+    invalidation_with, m3_atr, m3_bars,
 };
 use stock_data::resample::session_interval;
 use stock_data::screen::setups::{self, Timing};
@@ -499,6 +504,22 @@ impl DiscoveryPlanner {
         basis: &PriceBasisBook,
         ranks: &[(MarketId, RankBook)],
     ) -> Result<DiscoveryPlan, DiscoveryError> {
+        self.plan_momentum(views, bars, scan, at, basis, ranks, &RestMinutes::new())
+    }
+
+    /// [`DiscoveryPlanner::plan_ranked`] with the US REST minutes `rest` of the
+    /// observing momentum candidates (module doc, step 2; SB-65 (a)).
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_momentum(
+        &self,
+        views: &[TruthView],
+        bars: &BarStore,
+        scan: &ScanRuntime,
+        at: Pit4,
+        basis: &PriceBasisBook,
+        ranks: &[(MarketId, RankBook)],
+        rest: &RestMinutes,
+    ) -> Result<DiscoveryPlan, DiscoveryError> {
         let now = at.decision_at_ns();
         let mut last: BTreeMap<&str, &TruthView> = BTreeMap::new();
         for view in views {
@@ -598,7 +619,7 @@ impl DiscoveryPlanner {
             );
         }
         if reads(DiscoveryKind::IntradayMomentum) {
-            momentum(&packages, ranks, bars, scan, at, &mut plan)?;
+            momentum(&packages, ranks, bars, rest, scan, at, &mut plan)?;
         }
         Ok(plan)
     }
@@ -641,6 +662,64 @@ impl DecisionInputs for DiscoveryPlanner {
             .map(DiscoveryPlan::into_injected)
             .map_err(|error| HostError::Composition(format!("{}: {error}", error.code())))
     }
+
+    fn on_views_momentum(
+        &mut self,
+        views: &[TruthView],
+        bars: &BarStore,
+        scan: &ScanRuntime,
+        at: Pit4,
+        basis: &PriceBasisBook,
+        ranks: &[(MarketId, RankBook)],
+        rest: &RestMinutes,
+    ) -> crate::service::Result<Injected> {
+        self.plan_momentum(views, bars, scan, at, basis, ranks, rest)
+            .map(DiscoveryPlan::into_injected)
+            .map_err(|error| HostError::Composition(format!("{}: {error}", error.code())))
+    }
+}
+
+/// SB-65 (a): per US instrument, its REST minute bars of the session, oldest
+/// first — the collector's REST tape (`bars_rest`, `stock_stream::tape`) as
+/// knowable at the decision, each minute complete (module doc, step 2).
+pub type RestMinutes = BTreeMap<String, Vec<Bar>>;
+
+/// The momentum rule's session series (module doc, step 2): the lane's bars
+/// of the session, or — a US lane that does not start at the open, with REST
+/// minutes from the open — the REST minutes before the lane's first bar, then
+/// the lane (`true`: prefixed, its VWAP not read). Only minutes complete by
+/// `now_ns` and on the lane's price scale are taken; without a REST minute at
+/// the open the lane stands as it is (and waits `MOM_M1_NOT_FROM_OPEN`).
+pub(crate) fn momentum_session(
+    market: MarketId,
+    lane: &[Bar],
+    rest: Option<&[Bar]>,
+    open_ns: i64,
+    close_ns: i64,
+    now_ns: i64,
+) -> (Vec<Bar>, VwapUse, bool) {
+    let as_is = || (lane.to_vec(), VwapUse::Read, false);
+    if market != MarketId::Us || lane.first().is_some_and(|bar| bar.ts_ns() == open_ns) {
+        return as_is();
+    }
+    let Some(rest) = rest else {
+        return as_is();
+    };
+    let until = lane.first().map_or(close_ns, Bar::ts_ns);
+    let scale = lane.first().map(|bar| bar.close().scale());
+    let prefix: Vec<Bar> = rest
+        .iter()
+        .filter(|bar| bar.ts_ns() >= open_ns && bar.ts_ns() < until)
+        .filter(|bar| bar.ts_ns().saturating_add(M1_NS) <= now_ns)
+        .filter(|bar| scale.is_none_or(|scale| bar.close().scale() == scale))
+        .copied()
+        .collect();
+    if prefix.first().map(Bar::ts_ns) != Some(open_ns) {
+        return as_is();
+    }
+    let mut session = prefix;
+    session.extend_from_slice(lane);
+    (session, VwapUse::Degraded, true)
 }
 
 // ── the breakout ─────────────────────────────────────────────────────────────
@@ -1539,6 +1618,7 @@ fn momentum(
     packages: &[Discovering<'_>],
     ranks: &[(MarketId, RankBook)],
     bars: &BarStore,
+    rest: &RestMinutes,
     scan: &ScanRuntime,
     at: Pit4,
     plan: &mut DiscoveryPlan,
@@ -1628,7 +1708,8 @@ fn momentum(
         })
         .collect();
     for (record, package) in observing {
-        let step = compose_momentum(record, package, bars, at, &mut plan.faults);
+        let rest = rest.get(record.id().instrument_id()).map(Vec::as_slice);
+        let step = compose_momentum(record, package, bars, rest, at, &mut plan.faults);
         let id = record.id();
         match step {
             Step::Wait => {}
@@ -1672,6 +1753,7 @@ fn compose_momentum(
     record: &CandidateRecord,
     package: &Discovering<'_>,
     bars: &BarStore,
+    rest: Option<&[Bar]>,
     at: Pit4,
     faults: &mut Vec<PlanFault>,
 ) -> Step {
@@ -1728,9 +1810,13 @@ fn compose_momentum(
         return Step::Wait;
     };
     let from = m1.partition_point(|bar| bar.ts_ns() < open_ns);
-    let session = &m1[from..m1.partition_point(|bar| bar.ts_ns() < close_ns)];
+    let lane = &m1[from..m1.partition_point(|bar| bar.ts_ns() < close_ns)];
+    // SB-65 (a): a US lane not from the open takes the REST minutes before it.
+    let (session, vwap_use, prefixed) =
+        momentum_session(market, lane, rest, open_ns, close_ns, now);
+    let session = session.as_slice();
     let since = record.created().decision_at_ns();
-    let trigger = match first_trigger(session, open_ns, since) {
+    let trigger = match first_trigger_with(session, open_ns, since, vwap_use) {
         Ok(MomDecision::Fired(trigger)) => trigger,
         Ok(MomDecision::NotYet) if past_close => return ended("NO_TRIGGER"),
         Ok(MomDecision::NotYet) => return Step::Wait,
@@ -1753,13 +1839,23 @@ fn compose_momentum(
         }
         Err(error) => return kernel(faults, error.to_string()),
     };
-    let stop = match invalidation(
+    let stop = match invalidation_with(
         session,
         open_ns,
         &trigger,
         &pivot_params(PivotTimeframe::M3),
+        vwap_use,
     ) {
         Ok(Some(stop)) => stop,
+        // No swing low, and no VWAP line from an exchange-only volume.
+        Ok(None) if prefixed => {
+            return Step::Close(
+                CandidateTerminalReason::StructureLost,
+                stock_data::intraday_momentum::MomUnknown::VwapDegraded
+                    .code()
+                    .to_string(),
+            );
+        }
         Ok(None) => {
             return Step::Close(
                 CandidateTerminalReason::StructureLost,
@@ -1853,7 +1949,10 @@ fn compose_momentum(
     match setup_scenario_v2(package.ir, record, &inputs, calendar) {
         Ok(scenario) if scenario.scenario.facts.expiry_at_ns <= now => ended("FIRED_AT_THE_CLOSE"),
         Ok(scenario) => {
-            let note = scenario_note(record, market, &scenario);
+            let mut note = scenario_note(record, market, &scenario);
+            if prefixed {
+                note.detail.push_str(" m1_prefix=REST");
+            }
             Step::AttachNoted(scenario.scenario.facts, note)
         }
         Err(refusal) => Step::Close(
@@ -1989,5 +2088,88 @@ mod tests {
         assert_eq!(kept("2026-09-21"), Some(2));
         assert_eq!(kept("2026-09-25"), Some(2));
         assert_eq!(kept("2026-09-28"), None);
+    }
+
+    /// SB-65 (a, lead 46): a US name the socket took up mid-session — its lane
+    /// begins after the open — takes the REST minutes before it: the session
+    /// starts at the open, prefixed, its VWAP not read, and the opening-range
+    /// breakout fires on it while a VWAP reclaim is held `MOM_VWAP_DEGRADED`.
+    /// A KR lane, a lane from the open, or REST minutes that miss the open
+    /// stand as they are.
+    #[test]
+    fn a_us_lane_not_from_the_open_takes_the_rest_minutes_before_it() {
+        let open = 1_000 * M1_NS;
+        let close = open + 390 * M1_NS;
+        let price = |raw: i64| Fixed::new(raw * 10_000, 4).expect("price");
+        let bar = |minute: i64, low: i64, high: i64, last: i64| {
+            Bar::new(
+                open + minute * M1_NS,
+                price(last),
+                price(high),
+                price(low),
+                price(last),
+                100,
+            )
+            .expect("bar")
+        };
+        // REST from the open; the socket's lane from minute 6.
+        let rest = [
+            bar(0, 100, 110, 108),
+            bar(1, 104, 109, 107),
+            bar(2, 104, 109, 108),
+            bar(3, 104, 109, 108),
+            bar(4, 104, 109, 109),
+            bar(5, 105, 109, 109),
+        ];
+        let lane = [bar(6, 108, 113, 112)];
+        let now = open + 7 * M1_NS;
+        let (session, vwap_use, prefixed) =
+            momentum_session(MarketId::Us, &lane, Some(&rest), open, close, now);
+        assert!(prefixed);
+        assert_eq!(vwap_use, VwapUse::Degraded);
+        assert_eq!(session.len(), 7);
+        assert_eq!(session[0].ts_ns(), open);
+        let MomDecision::Fired(trigger) =
+            first_trigger_with(&session, open, open + 2 * M1_NS, vwap_use).expect("decision")
+        else {
+            panic!("the breakout fires on the stitched session");
+        };
+        assert_eq!(trigger.kind, MomEntryKind::OrbHigh);
+
+        // A dip and a reclaim: held, the VWAP is not read.
+        let dip = [bar(0, 100, 110, 108), bar(1, 99, 106, 100)];
+        let reclaim = [bar(2, 100, 107, 106)];
+        let (session, vwap_use, prefixed) = momentum_session(
+            MarketId::Us,
+            &reclaim,
+            Some(&dip),
+            open,
+            close,
+            open + 3 * M1_NS,
+        );
+        assert!(prefixed);
+        assert_eq!(
+            first_trigger_with(&session, open, open, vwap_use).expect("decision"),
+            MomDecision::Unknown(stock_data::intraday_momentum::MomUnknown::VwapDegraded)
+        );
+
+        // As they are: KR, a lane from the open, REST that misses the open.
+        let kept = |market, lane: &[Bar], rest: &[Bar]| {
+            momentum_session(market, lane, Some(rest), open, close, now).2
+        };
+        assert!(!kept(MarketId::Kr, &lane, &rest));
+        assert!(!kept(MarketId::Us, &rest, &rest));
+        assert!(!kept(MarketId::Us, &lane, &rest[1..]));
+        // A REST minute not complete by the decision is not taken.
+        let (session, _, prefixed) = momentum_session(
+            MarketId::Us,
+            &[],
+            Some(&rest),
+            open,
+            close,
+            open + 3 * M1_NS,
+        );
+        assert!(prefixed);
+        assert_eq!(session.len(), 3, "minutes 0..=2 are complete at minute 3");
     }
 }
