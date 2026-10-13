@@ -22,6 +22,8 @@
 
 **U 원인 = 84 레지스트리 §2-6 가족 × `inputs.toml` 이름** — `INPUT_MISSING|NOT_PRODUCED|UNREADABLE|STALE|PARTIAL|CONFLICT|UNSUPPORTED{input}` + 특징 가족 `FEATURE_WARMUP{feature, have, need}` · `FEATURE_UNDEFINED{feature, why}`(분모 0·비유한). 지금 코드에 있는 철자는 별칭으로 남는다(예 `EXT_NO_PRINTS_YET` → `INPUT_MISSING{input=ext_minute}`, 태그의 `<판정>:M1_LANE_EMPTY`(A11 `note_unjudged` M:6308 — ZONE_RETEST·BREAKOUT_BAR·MOM_DAY_LOW·MOM_M3_TRAIL) → `INPUT_MISSING{input=lake_m1}`).
 
+**warmup** — D1·W1 레인을 읽는 술어·특징의 warmup 은 판(패키지) 축 매개변수다(A12: 1.1.1 계열 D1 60, W1 12; W1 저장 하한 20). 특징 고유의 최소 봉은 레지스트리가 계산식에서 유도한다(예 SMA50 기울기 = `SLOPE_SESSIONS` 20 + 50 = 70 봉, score_geometry). 둘 중 큰 값이 그 열의 warmup.
+
 **U 의미** = de §6 정의 그대로(hold / skip / skip+note). 아래 표의 U 의미는 **지금 코드가 고른 쪽**이다(기능 보존). '조용히' = 지금 원인 기록 없이 거짓 처리 — 새 구조에서 skip+note 로 원인을 남긴다(동작은 같음, 기록만 생김).
 
 ## 1. 가격·구조 (de §6-1)
@@ -44,7 +46,7 @@
 | `pullback_high_broken` | `trail_close > pullback_high AND trail_prev_close <= pullback_high` | Fixed | `pullback_high` = 닻(첫 체결) 이전 D1 10 봉 최고가 · trail = M15 | D1 10 · trail 1(1 봉이면 `trail_close > high`) | 완료 봉 | skip(지금 조용히 거짓) | F·닻 | M:5267–5286 · SG:54 |
 | `new_high_close` | `trail_close > trail_high_before_last` | Fixed | trail TF = 체결 당일 M3, 이후 M15 · 닻 = 첫 체결 | trail 2 봉 | 완료 봉 | skip+note · 체결 당일 M3 레인 없음 `MOM_M3_TRAIL:M1_LANE_EMPTY`(A11) | F·닻 | M:5290–5300 |
 | `brk_pb_reclaim` | 열 직접 = BRK-PB 되찾기(관리 쪽: pivot ± ⌊ATR/2⌋, 최신 M5 확정) | Bool | M5 · D1 ATR14 | ATR 15 · 2 봉 | 완료 봉 | skip | F·커널 | M:5147–5167·6154 (진입 쪽 PE:227 은 정의가 다름 — §5 V3) |
-| `ext_low_lt_stop_less_buffer` | `ext_low_session < ext_breach_line` · L = `stop − ⌈atr_at_entry·300000/10⁶⌉` | Fixed | 연장 세션(NXT·US 프리/애프터) 거래량>0 분봉의 누적 최저가 | — | 받은 시각 | skip+note(보호 — `protective_skip_basis` 같음, 없으면 이탈 아님) · 원인 `INPUT_MISSING{ext_minute}` / `INPUT_NOT_PRODUCED{nxt_minute}` | F + L | M:10787 · ET:372 |
+| `ext_low_lt_stop_less_buffer` (열 키 = (술어, 연장 세션) — D7: KRX 시간외·NXT 애프터가 16:00 부터 겹쳐 세션마다 따로 판정) | `ext_low_session < ext_breach_line` · L = `stop − ⌈atr_at_entry·300000/10⁶⌉` | Fixed | 연장 세션(NXT·US 프리/애프터) 거래량>0 분봉의 누적 최저가 | — | 받은 시각 | skip+note(보호 — `protective_skip_basis` 같음, 없으면 이탈 아님) · 원인 `INPUT_MISSING{ext_minute}` / `INPUT_NOT_PRODUCED{nxt_minute}` | F + L | M:10787 · ET:372 |
 | `ext_low_present` | 열 직접(`ext_low_session` 있음) | Bool | 위와 같음 | — | — | skip | F | ET:372–393 |
 | `rvol_session_ge_min` | `rvol_session >= rvol_min`(1.5, P) | Fixed(scale 4) | SESSION.ACTIVITY `tick_rvol`(= 누적 거래량 / 20세션 평균 / 경과 비율) — **지금 세션 ∧ 품질 실행 가능 ∧ available ≤ now** 인 사실만 | 기준 20 세션 | 사실 available_at | hold (de 부록 A) · 기준 미완 `FEATURE_WARMUP{rvol_baseline}` | F + P | M:10219·9629 / S:3375 (§5 V4) |
 | `close_gt_avg` | `trigger_close > avg_price` | Fixed | 트리거 TF | 1 | 완료 봉 | hold | F + S | M:5946·5907 |
@@ -72,7 +74,7 @@
 
 | 술어 | 정의 | 값 타입 | TF·창 | warmup | 지식 시각 | U 의미 · 원인 | 제공 | 지금 위치 |
 |---|---|---|---|---|---|---|---|---|
-| `setup_arm` · `setup_fire` | 열 직접 = `PE::decide`(V2 판) / `SE::arm_fire`(나머지)의 arm·fire | Bool | 가격 = 능력 TF 완료 레인 · 확인 = `confirm_tf`(기본 M5, max(개장, ready) 이후) · D1 · 세션 | 패키지 `warmup_bars` + 그 TF 최신 봉 | 완료 봉 | hold · 레인별 `INPUT_MISSING{lake_<tf>}` / `FEATURE_WARMUP` | F·커널 | S:2818–2987 · PE:137–281 · SE:170–208 |
+| `setup_arm` · `setup_fire` | 열 직접 = `PE::decide`(V2 판) / `SE::arm_fire`(나머지)의 arm·fire | Bool | 가격 = 능력 TF 완료 레인 · 확인 = `confirm_tf`(기본 M5, max(개장, ready) 이후) · D1 · 세션 | 판(패키지) 축 매개변수 — A12: 1.1.1 계열 D1 60 · W1 12(러너 `derived_lane_floors` W1 저장 하한 20) + 그 TF 최신 봉 | 완료 봉 | hold · 레인별 `INPUT_MISSING{lake_<tf>}` / `FEATURE_WARMUP` | F·커널 | S:2818–2987 · PE:137–281 · SE:170–208 |
 | `setup_hold` | 열 직접 = `SE::hold_pressure`(T4) ∧ `rvol_session >= anticipatory_rvol_min` | Bool | 확인 TF · SESSION.ACTIVITY | `confirm_bars`(3) | 완료 봉 | skip(RVOL 없음 → 거짓 + `unjudged`, 지금과 같음) | F·커널 + P | S:2949·3292–3357 · SE:355 |
 | `setup_x_broken` | 열 직접 = `SE::x_broken`: ready 이후 D1 종가·10⁴ < X·(10⁴−b) ∨ 트리거 TF 저가 ≤ H | Bool | D1 + ready 이후 레인 | — | 완료 봉 | hold · 레인이 ready 를 못 덮음 `INPUT_PARTIAL{lake_d1}` | F·커널 | SE:213–235 · S:3423 |
 | `mom_fire` | 열 직접 = `PE` MOM: 닻(관측 − TF 폭) 이후 봉 종가 ≥ E | Bool | 능력 TF | 1 | 완료 봉 | hold | F·커널 | S:2997–3120 · PE:271 |
