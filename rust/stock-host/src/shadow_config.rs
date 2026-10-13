@@ -403,7 +403,9 @@ use stock_provider::orchestrator::registry::ProviderId;
 use stock_runtime::alert::EvidenceRef;
 use stock_runtime::config::{CapabilityBinding, digest};
 use stock_runtime::lifecycle::{ConditionStatement, ConditionStatus, ReadyCondition};
-use stock_stream::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
+use stock_stream::hot_demand::{
+    DemandReason, HOT_DEMAND_STALE_NS, HotDemandDocument, PRIORITY_SCENARIO_READY,
+};
 
 use crate::composition::derive::DERIVED_CAPABILITIES;
 use crate::composition::derive_acc::{self, BenchmarkGate};
@@ -421,7 +423,7 @@ use crate::composition::setup_priority::SetupPriorityTable;
 use crate::composition::{BarStore, BootInputs, IngestClock, RuntimeComposition, SourceProvenance};
 use crate::execution::driver::{
     BookedOrder, DriverError, DriverReport, ExecdDriver, RECONCILE_INTERVAL_NS,
-    RECONCILE_VALIDITY_NS, ShadowAccountConfig,
+    RECONCILE_VALIDITY_NS, ReconcileTier, ShadowAccountConfig,
 };
 use crate::execution::kis_venue::{
     HANTOO_MTB_2026, KisPaperVenue, KisPaperVenueConfig, PaperBrokerIo, PaperCostSchedule,
@@ -2721,17 +2723,26 @@ impl ShadowConfig {
     /// holds it there; an unplaced entry on the market the universe holds
     /// its instrument in. An instrument outside the universe has no venue
     /// symbol and is left out — an intent on it is refused by the venue.
-    fn demand_pairs(&self, document: &HotDemandDocument) -> Vec<(String, InstrumentId)> {
-        let placed = document
-            .entries
-            .iter()
-            .map(|entry| (Some(entry.market), entry.instrument_id.as_str()));
-        let unplaced = document
-            .unplaced
-            .iter()
-            .map(|entry| (None, entry.instrument_id.as_str()));
+    fn demand_pairs(
+        &self,
+        document: &HotDemandDocument,
+    ) -> Vec<(String, InstrumentId, ReconcileTier)> {
+        let placed = document.entries.iter().map(|entry| {
+            (
+                Some(entry.market),
+                entry.instrument_id.as_str(),
+                demand_tier(entry.reason, entry.priority),
+            )
+        });
+        let unplaced = document.unplaced.iter().map(|entry| {
+            (
+                None,
+                entry.instrument_id.as_str(),
+                demand_tier(entry.reason, None),
+            )
+        });
         let mut pairs = Vec::new();
-        for (market, instrument_id) in placed.chain(unplaced) {
+        for (market, instrument_id, tier) in placed.chain(unplaced) {
             let Some(instrument) = self.instruments.iter().find(|instrument| {
                 instrument.id.as_str() == instrument_id
                     && market.is_none_or(|market| instrument.symbol.market() == market)
@@ -2740,7 +2751,11 @@ impl ShadowConfig {
             };
             for account in &self.accounts {
                 if account.key.market() == instrument.symbol.market() {
-                    pairs.push((account.key.account_id().to_owned(), instrument.id.clone()));
+                    pairs.push((
+                        account.key.account_id().to_owned(),
+                        instrument.id.clone(),
+                        tier,
+                    ));
                 }
             }
             // A paper account of the market follows the same demand: its
@@ -2748,7 +2763,7 @@ impl ShadowConfig {
             // call per pair (`kis_venue`, "Cadence").
             for paper in &self.paper {
                 if paper.market == instrument.symbol.market() {
-                    pairs.push((paper.account_id.clone(), instrument.id.clone()));
+                    pairs.push((paper.account_id.clone(), instrument.id.clone(), tier));
                 }
             }
         }
@@ -2828,6 +2843,32 @@ fn venue_session(calendar: &dyn MarketCalendar, at_ns: i64) -> Result<VenueSessi
             .ok_or_else(|| refuse("shadow venue: no day after the last one searched"))?;
     }
     Err(refuse("shadow venue: no trading day within two weeks"))
+}
+
+/// `session`'s regular open and close on `calendar`, Unix ns
+/// (`session_interval(D1)`): the window its market's candidate pairs are
+/// reconciled in (`ExecdDriver::set_session`).
+fn session_window(calendar: &dyn MarketCalendar, session: &VenueSession) -> Result<(i64, i64)> {
+    let interval = session_interval(Timeframe::D1, calendar, session.date)
+        .map_err(composition)?
+        .ok_or_else(|| refuse("shadow venue: the session's date has no session"))?;
+    Ok((interval.start_ns, interval.end_ns))
+}
+
+/// The execd reconcile tier of a HOT demand (lead 46 2026-10-13 B (1)): a
+/// candidate the runner is deciding now first, then positions, orders, ready
+/// candidates and the rest.
+fn demand_tier(reason: DemandReason, priority: Option<u8>) -> ReconcileTier {
+    match reason {
+        DemandReason::PendingEntry => ReconcileTier::Entry,
+        DemandReason::OpenPosition => ReconcileTier::Held,
+        DemandReason::PendingOrder => ReconcileTier::PendingOrder,
+        DemandReason::StarterEntry => ReconcileTier::Ready,
+        DemandReason::EntryNearCandidate if priority == Some(PRIORITY_SCENARIO_READY) => {
+            ReconcileTier::Ready
+        }
+        _ => ReconcileTier::Rest,
+    }
 }
 
 /// The submission instant of the oldest order of `market` execd holds that
@@ -2912,6 +2953,10 @@ pub enum Rollover {
 struct MarketSession {
     calendar: Arc<dyn MarketCalendar + Send + Sync>,
     session: VenueSession,
+    /// The session's regular open and close, Unix ns — the window the
+    /// driver keeps candidate pairs of this market in scope
+    /// (`ExecdDriver::set_session`).
+    window: (i64, i64),
     /// Engine instant a rollover was last held at: it is judged again only
     /// [`RECONCILE_INTERVAL_NS`] later.
     held_at_mono: Option<i64>,
@@ -2990,9 +3035,11 @@ impl ShadowExecd {
             let calendar = config.calendar(market)?;
             let at = working_since(&config, &book, market).unwrap_or(now.unix_ns);
             let session = venue_session(calendar.as_ref(), at)?;
+            let window = session_window(calendar.as_ref(), &session)?;
             markets.push(MarketSession {
                 calendar,
                 session,
+                window,
                 held_at_mono: None,
             });
         }
@@ -3143,7 +3190,7 @@ impl ShadowExecd {
                             )
                         })
                 });
-                self.driver.set_demand(pairs);
+                self.driver.set_demand_tiered(pairs);
                 reader.fault = stale;
             }
             Err(error) => reader.fault = Some(format!("hot demand unreadable: {error}")),
@@ -3217,21 +3264,26 @@ impl ShadowExecd {
             for (account, instrument) in self.driver.standing() {
                 driver.watch(&account, instrument);
             }
-            let demand: Vec<(String, InstrumentId)> = self
+            let demand: Vec<(String, InstrumentId, ReconcileTier)> = self
                 .driver
                 .watched()
                 .into_iter()
-                .filter(|(account, instrument)| {
-                    self.driver
-                        .demand()
-                        .contains(&(account.clone(), instrument.as_str().to_owned()))
+                .filter_map(|(account, instrument)| {
+                    let tier = self
+                        .driver
+                        .demand_tiers()
+                        .get(&(account.clone(), instrument.as_str().to_owned()))
+                        .copied()?;
+                    Some((account, instrument, tier))
                 })
                 .collect();
-            driver.set_demand(demand);
+            driver.set_demand_tiered(demand);
             // The new session's venues read each account's kill from the same
             // source as the ones they replace (`ShadowExecd::reading_kills`).
             driver.set_kill_source(&self.kills);
+            let window = session_window(self.markets[index].calendar.as_ref(), &session)?;
             let from = std::mem::replace(&mut self.markets[index].session, session);
+            self.markets[index].window = window;
             self.markets[index].held_at_mono = None;
             self.driver = driver;
             return Ok(Some(Rollover::Rolled { from, to: session }));
@@ -3243,6 +3295,10 @@ impl ShadowExecd {
     /// HOT demand is read when it is due ([`ShadowExecd::following_demand`]).
     pub fn tick(&mut self, host: &mut HostService, now: Time) -> Result<DriverReport> {
         let fault = self.follow_demand(now);
+        for market in &self.markets {
+            let (open, close) = market.window;
+            self.driver.set_session(market.session.market, open, close);
+        }
         let mut report = self.driver.tick(host, now).map_err(host_error)?;
         report.demand_fault = fault;
         Ok(report)
@@ -3562,6 +3618,15 @@ struct ExecdWindow {
     /// The largest reconcile scope a step of the window had.
     reconcile_scope_max: usize,
     reconcile_deferred_max: usize,
+    /// Due reconciles the window left for lack of outbox room (the runtime's
+    /// acknowledgements), summed over its steps.
+    reconcile_deferred_outbox: u64,
+    /// The most demand-only pairs a step left out of scope as out of session.
+    reconcile_out_of_session_max: usize,
+    /// Per market, how long a pair waited between two accepted answers
+    /// (lead 46 2026-10-13): count, p50, p95 and max.
+    #[serde(serialize_with = "revisit_summary")]
+    revisit: BTreeMap<&'static str, RevisitHistogram>,
     reconcile_refused: u64,
     reconcile_clock_skipped: u64,
     queued_max: usize,
@@ -3598,6 +3663,16 @@ impl ExecdWindow {
         self.reconcile_requested += count(report.reconcile_requested);
         self.reconcile_scope_max = self.reconcile_scope_max.max(report.reconcile_scope);
         self.reconcile_deferred_max = self.reconcile_deferred_max.max(report.reconcile_deferred);
+        self.reconcile_deferred_outbox += count(report.reconcile_deferred_outbox);
+        self.reconcile_out_of_session_max = self
+            .reconcile_out_of_session_max
+            .max(report.reconcile_out_of_session);
+        for (market, interval_ns) in &report.revisits {
+            self.revisit
+                .entry(market.code())
+                .or_default()
+                .add(*interval_ns);
+        }
         self.reconcile_refused += count(report.reconcile_refused.len());
         self.reconcile_clock_skipped += count(report.reconcile_clock_skipped);
         self.queued_max = self.queued_max.max(report.queued);
@@ -3635,6 +3710,74 @@ impl ExecdWindow {
             }),
         );
     }
+}
+
+/// Upper bounds, in seconds, of the revisit histogram's buckets; a last
+/// bucket holds everything longer.
+const REVISIT_BUCKETS_S: [i64; 16] = [
+    1, 2, 3, 5, 7, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600,
+];
+
+/// The revisit intervals of one market in one summary window, in fixed
+/// buckets: bounded whatever the scope, and a quantile is read as the bucket
+/// it falls in ("at most N s").
+#[derive(Clone, Debug, Default)]
+struct RevisitHistogram {
+    counts: [u64; REVISIT_BUCKETS_S.len() + 1],
+    max_ns: i64,
+}
+
+impl RevisitHistogram {
+    fn add(&mut self, interval_ns: i64) {
+        let bucket = REVISIT_BUCKETS_S
+            .iter()
+            .position(|&bound| interval_ns <= bound * 1_000_000_000)
+            .unwrap_or(REVISIT_BUCKETS_S.len());
+        self.counts[bucket] = self.counts[bucket].saturating_add(1);
+        self.max_ns = self.max_ns.max(interval_ns);
+    }
+
+    /// The upper bound, in seconds, of the bucket holding the `q`-th quantile
+    /// (nearest rank); `None` past the last bound or when empty.
+    fn quantile_le_s(&self, q: f64) -> Option<i64> {
+        let total: u64 = self.counts.iter().sum();
+        if total == 0 {
+            return None;
+        }
+        // Nearest rank: the smallest count whose cumulative share reaches q.
+        let rank = ((q * total as f64).ceil() as u64).clamp(1, total);
+        let mut seen = 0;
+        for (index, count) in self.counts.iter().enumerate() {
+            seen += count;
+            if seen >= rank {
+                return REVISIT_BUCKETS_S.get(index).copied();
+            }
+        }
+        None
+    }
+}
+
+/// The window's revisit histograms as `{market: {n, p50_le_s, p95_le_s,
+/// max_s}}` — a quantile past the last bucket is `null` and `max_s` says how
+/// far.
+fn revisit_summary<S: serde::Serializer>(
+    revisit: &BTreeMap<&'static str, RevisitHistogram>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(revisit.len()))?;
+    for (market, histogram) in revisit {
+        map.serialize_entry(
+            market,
+            &serde_json::json!({
+                "n": histogram.counts.iter().sum::<u64>(),
+                "p50_le_s": histogram.quantile_le_s(0.5),
+                "p95_le_s": histogram.quantile_le_s(0.95),
+                "max_s": histogram.max_ns as f64 / 1e9,
+            }),
+        )?;
+    }
+    map.end()
 }
 
 /// Keeps the first [`ExecdLog::SAMPLES`] distinct `items` in `samples`.

@@ -327,6 +327,34 @@ pub const RECONCILE_INTERVAL_NS: i64 = 5_000_000_000;
 /// freshness flicker between reconciles.
 pub const RECONCILE_VALIDITY_NS: i64 = 3 * RECONCILE_INTERVAL_NS;
 
+/// How long before its market's regular open a candidate pair enters the
+/// reconcile scope (lead 46 2026-10-13 B (4)): a trigger at the open already
+/// has a round of answers behind it. `[U]` prior: ten minutes.
+pub const RECONCILE_PRE_OPEN_NS: i64 = 10 * 60 * 1_000_000_000;
+
+/// Where a pair stands in its market's reconcile order (lead 46 2026-10-13
+/// B (1) and the trigger refresh): lower first. Every pair of a tier before
+/// [`ReconcileTier::Rest`] is taken before any of the rest, which go
+/// round-robin from the market's cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReconcileTier {
+    /// A candidate the runner is deciding now — armed, at its trigger, or a
+    /// trigger it just refused (`PENDING_ENTRY`): its entry waits on this
+    /// answer, so it goes first.
+    Entry,
+    /// A position: the runner's (`OPEN_POSITION`), the venue's book, or a
+    /// pair something moved and that was not restated since.
+    Held,
+    /// A working order (`PENDING_ORDER`).
+    PendingOrder,
+    /// A candidate whose scenario is ready, a starter candidate, or a pair
+    /// watched outright.
+    Ready,
+    /// Every other candidate near entry.
+    Rest,
+}
+
 /// Most due pairs one tick reconciles before driving; the rest are taken
 /// round-robin next tick. The restatements that follow a venue answer are not
 /// counted against it — they are bounded by the drives.
@@ -413,6 +441,11 @@ pub struct ReconcileRefusal {
     pub reason: String,
 }
 
+/// `serde` predicate: a count of zero is left out of the serialized report.
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
 /// What one [`ExecdDriver::tick`] did.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct DriverReport {
@@ -455,6 +488,21 @@ pub struct DriverReport {
     /// Due reconciles left for a later tick (per-tick bound, outbox budget, or
     /// an intent of the pair still queued).
     pub reconcile_deferred: usize,
+    /// Of those, left because execd's outbox had no room for the answer — the
+    /// runtime acknowledging slower than execd answers. Left out of the
+    /// serialized report when zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub reconcile_deferred_outbox: usize,
+    /// The demand-only pairs left out of the scope because their market is
+    /// not in session ([`RECONCILE_PRE_OPEN_NS`]). Left out when zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub reconcile_out_of_session: usize,
+    /// Per accepted reconcile of a pair answered before: its market and the
+    /// engine time since that pair's previous accepted answer, in
+    /// nanoseconds — the revisit interval the summary takes p50/p95 of. Left
+    /// out when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub revisits: Vec<(MarketId, i64)>,
     /// Due reconciles skipped because `now` is before the pair's last
     /// observation — a wall clock that stepped back. Truth is never restated
     /// with an older instant.
@@ -826,10 +874,18 @@ pub struct ExecdDriver {
     pairs: BTreeMap<(String, String), Pair>,
     /// The runner's HOT demand, as pairs ([`ExecdDriver::set_demand`]).
     demand: BTreeSet<(String, String)>,
+    /// Each demand pair's tier ([`ExecdDriver::set_demand_tiered`]); a pair
+    /// of [`ExecdDriver::set_demand`] is [`ReconcileTier::Rest`].
+    demand_tiers: BTreeMap<(String, String), ReconcileTier>,
+    /// Each market's regular session as its venue's calendar states it,
+    /// `(open, close)` Unix ns ([`ExecdDriver::set_session`]); a market with
+    /// none stated is in session.
+    sessions: BTreeMap<&'static str, (i64, i64)>,
     /// Account and instrument of every order the probe saw, by intent.
     orders: BTreeMap<String, (String, String)>,
-    /// The last pair the due pass reconciled; the next pass starts after it.
-    cursor: Option<(String, String)>,
+    /// Per market (its code), the last pair of [`ReconcileTier::Rest`] the
+    /// due pass reconciled; the next pass starts after it.
+    cursors: BTreeMap<&'static str, (String, String)>,
     restored: bool,
     seated: bool,
     /// Accounts no venue books that execd's book holds orders of, with why
@@ -867,8 +923,10 @@ impl ExecdDriver {
             papers: Vec::new(),
             pairs: BTreeMap::new(),
             demand: BTreeSet::new(),
+            demand_tiers: BTreeMap::new(),
+            sessions: BTreeMap::new(),
             orders: BTreeMap::new(),
-            cursor: None,
+            cursors: BTreeMap::new(),
             restored: false,
             seated: false,
             isolated: BTreeMap::new(),
@@ -1097,17 +1155,68 @@ impl ExecdDriver {
     /// an account no venue books is left out. Returns how many pairs the
     /// demand holds.
     pub fn set_demand(&mut self, pairs: impl IntoIterator<Item = (String, InstrumentId)>) -> usize {
+        self.set_demand_tiered(
+            pairs
+                .into_iter()
+                .map(|(account_id, instrument)| (account_id, instrument, ReconcileTier::Rest)),
+        )
+    }
+
+    /// [`ExecdDriver::set_demand`] with each pair's tier (lead 46 2026-10-13
+    /// B (1)): a pair named twice keeps its first tier in order, the lower.
+    pub fn set_demand_tiered(
+        &mut self,
+        pairs: impl IntoIterator<Item = (String, InstrumentId, ReconcileTier)>,
+    ) -> usize {
         let mut demand = BTreeSet::new();
-        for (account_id, instrument) in pairs {
+        let mut tiers: BTreeMap<(String, String), ReconcileTier> = BTreeMap::new();
+        for (account_id, instrument, tier) in pairs {
             if self.route(&account_id).is_none() {
                 continue;
             }
             let key = (account_id.clone(), instrument.as_str().to_string());
             self.register(&account_id, instrument);
-            demand.insert(key);
+            demand.insert(key.clone());
+            tiers
+                .entry(key)
+                .and_modify(|held| *held = (*held).min(tier))
+                .or_insert(tier);
         }
         self.demand = demand;
+        self.demand_tiers = tiers;
         self.demand.len()
+    }
+
+    /// The demand pairs with their tiers, as the driver follows them.
+    pub fn demand_tiers(&self) -> &BTreeMap<(String, String), ReconcileTier> {
+        &self.demand_tiers
+    }
+
+    /// States `market`'s regular session, `open_ns` to `close_ns` (Unix ns):
+    /// a pair only the runner's demand names is in the reconcile scope from
+    /// [`RECONCILE_PRE_OPEN_NS`] before the open until the close (lead 46
+    /// 2026-10-13 B (4)). A pair the venue's book trades, one something moved
+    /// and one watched outright stay in scope whatever the hour.
+    pub fn set_session(&mut self, market: MarketId, open_ns: i64, close_ns: i64) {
+        self.sessions.insert(market.code(), (open_ns, close_ns));
+    }
+
+    /// The market of `account_id`: its Shadow venue's, else its paper
+    /// venue's.
+    fn market_of(&self, account_id: &str) -> Option<MarketId> {
+        self.venues.accounts.get(account_id).copied().or_else(|| {
+            self.paper_index(account_id)
+                .map(|index| self.papers[index].venue.market())
+        })
+    }
+
+    /// Whether `market` is in session at `unix_ns` for the reconcile scope.
+    fn in_session(&self, market: Option<MarketId>, unix_ns: i64) -> bool {
+        market
+            .and_then(|market| self.sessions.get(market.code()))
+            .is_none_or(|&(open, close)| {
+                unix_ns >= open.saturating_sub(RECONCILE_PRE_OPEN_NS) && unix_ns < close
+            })
     }
 
     /// The runner's HOT demand the driver follows, as `(account, instrument)`.
@@ -1136,30 +1245,73 @@ impl ExecdDriver {
     /// the venues' books trade, the pairs something moved, the demand and the
     /// pairs watched outright — each a known pair.
     pub fn reconcile_scope(&self) -> BTreeSet<(String, String)> {
-        let mut scope: BTreeSet<(String, String)> = self
-            .pairs
+        self.tiered_scope(None).0.into_keys().collect()
+    }
+
+    /// The reconcile scope with each pair's tier (lower first): the venues'
+    /// books and the pairs something moved are [`ReconcileTier::Held`], a pair
+    /// watched outright [`ReconcileTier::Ready`], a demand pair its demand's
+    /// tier, the lowest of what names it. At `unix_ns`, a pair only the demand
+    /// names whose market is not in session ([`ExecdDriver::set_session`]) is
+    /// left out, and counted. `None`: every market in session.
+    fn tiered_scope(
+        &self,
+        unix_ns: Option<i64>,
+    ) -> (BTreeMap<(String, String), ReconcileTier>, usize) {
+        fn name(
+            scope: &mut BTreeMap<(String, String), ReconcileTier>,
+            key: (String, String),
+            tier: ReconcileTier,
+        ) {
+            scope
+                .entry(key)
+                .and_modify(|held| *held = (*held).min(tier))
+                .or_insert(tier);
+        }
+        let mut scope: BTreeMap<(String, String), ReconcileTier> = BTreeMap::new();
+        let mut out_of_session = 0;
+        for (key, pair) in &self.pairs {
+            if pair.dirty {
+                name(&mut scope, key.clone(), ReconcileTier::Held);
+            }
+            if pair.standing {
+                name(&mut scope, key.clone(), ReconcileTier::Ready);
+            }
+        }
+        let booked = self
+            .venues
+            .venues
             .iter()
-            .filter(|(key, pair)| pair.standing || pair.dirty || self.demand.contains(*key))
-            .map(|(key, _)| key.clone())
-            .collect();
-        for venue in &self.venues.venues {
-            scope.extend(
-                venue
-                    .adapter
-                    .booked_pairs()
-                    .into_iter()
-                    .filter(|key| self.pairs.contains_key(key)),
-            );
+            .flat_map(|venue| venue.adapter.booked_pairs())
+            .chain(
+                self.papers
+                    .iter()
+                    .flat_map(|slot| slot.venue.booked_pairs()),
+            )
+            .filter(|key| self.pairs.contains_key(key))
+            .collect::<Vec<_>>();
+        for key in booked {
+            name(&mut scope, key, ReconcileTier::Held);
         }
-        for slot in &self.papers {
-            scope.extend(
-                slot.venue
-                    .booked_pairs()
-                    .into_iter()
-                    .filter(|key| self.pairs.contains_key(key)),
-            );
+        for key in &self.demand {
+            if !self.pairs.contains_key(key) {
+                continue;
+            }
+            let tier = self
+                .demand_tiers
+                .get(key)
+                .copied()
+                .unwrap_or(ReconcileTier::Rest);
+            if let Some(unix_ns) = unix_ns
+                && !scope.contains_key(key)
+                && !self.in_session(self.market_of(&key.0), unix_ns)
+            {
+                out_of_session += 1;
+                continue;
+            }
+            name(&mut scope, key.clone(), tier);
         }
-        scope
+        (scope, out_of_session)
     }
 
     /// The venue — of a driver of several, the first in market order.
@@ -1573,34 +1725,54 @@ impl ExecdDriver {
                 report.reconcile_requested += 1;
             }
         }
-        let scope = self.reconcile_scope();
+        let (scope, out_of_session) = self.tiered_scope(Some(now.unix_ns));
         report.reconcile_scope = scope.len();
-        let keys: Vec<(String, String)> = scope.into_iter().collect();
-        let start = self
-            .cursor
-            .as_ref()
-            .map_or(0, |cursor| keys.partition_point(|key| key <= cursor));
+        report.reconcile_out_of_session = out_of_session;
+        // Each market its own budget and cursor (lead 46 2026-10-13 B (2)): a
+        // board of one market never starves another's pairs.
+        let mut markets: BTreeMap<&'static str, Vec<(ReconcileTier, (String, String))>> =
+            BTreeMap::new();
+        for (key, tier) in scope {
+            let code = self.market_of(&key.0).map_or("", MarketId::code);
+            markets.entry(code).or_default().push((tier, key));
+        }
         // Draining: no new risk is admitted any more and the runtime is on its
         // way out, so a routine restatement would only leave a frame nobody
         // acknowledges. A pair the venue answered for is still restated.
         let draining =
             host.snapshot().lifecycle_state == stock_runtime::lifecycle::ServiceState::Draining;
-        let mut done = 0;
-        for key in keys[start..].iter().chain(keys[..start].iter()) {
-            if !self
-                .pairs
-                .get(key)
-                .is_some_and(|pair| pair.due(now) && (pair.dirty || !draining))
-            {
-                continue;
-            }
-            if done >= MAX_RECONCILES_PER_TICK || held.contains(key) {
-                report.reconcile_deferred += 1;
-                continue;
-            }
-            if self.reconcile_pair(host, now, key, report)? {
-                done += 1;
-                self.cursor = Some(key.clone());
+        for (code, mut keys) in markets {
+            // Tier first, then pair order; the last tier from the cursor on.
+            keys.sort();
+            let split = keys.partition_point(|(tier, _)| *tier < ReconcileTier::Rest);
+            let rest = &keys[split..];
+            let start = self
+                .cursors
+                .get(code)
+                .map_or(0, |cursor| rest.partition_point(|(_, key)| key <= cursor));
+            let order = keys[..split]
+                .iter()
+                .chain(rest[start..].iter())
+                .chain(rest[..start].iter());
+            let mut done = 0;
+            for (tier, key) in order {
+                if !self
+                    .pairs
+                    .get(key)
+                    .is_some_and(|pair| pair.due(now) && (pair.dirty || !draining))
+                {
+                    continue;
+                }
+                if done >= MAX_RECONCILES_PER_TICK || held.contains(key) {
+                    report.reconcile_deferred += 1;
+                    continue;
+                }
+                if self.reconcile_pair(host, now, key, report)? {
+                    done += 1;
+                    if *tier == ReconcileTier::Rest {
+                        self.cursors.insert(code, key.clone());
+                    }
+                }
             }
         }
         Ok(())
@@ -1667,6 +1839,7 @@ impl ExecdDriver {
                 pair.dirty = true;
             }
             report.reconcile_deferred += 1;
+            report.reconcile_deferred_outbox += 1;
             return Ok(false);
         }
         observation.observation_id = observation_id(account_id, &instrument, now.unix_ns, index);
@@ -1674,9 +1847,15 @@ impl ExecdDriver {
         // Through the venue: an order this answer seals at execd (one the
         // venue re-derived after a restart) takes the venue's three-arm result
         // in the same transaction.
+        let market = self.market_of(account_id);
         match host.reconcile_venue(observation, &self.venues.venues[venue].adapter, now) {
             Ok(()) => {
                 if let Some(pair) = self.pairs.get_mut(key) {
+                    if let (Some(market), Some(previous)) = (market, pair.reconciled_mono_ns) {
+                        report
+                            .revisits
+                            .push((market, now.monotonic_ns.saturating_sub(previous)));
+                    }
                     pair.reconciled_mono_ns = Some(now.monotonic_ns);
                     pair.observed = Some((now.unix_ns, index));
                     pair.dirty = false;
@@ -2227,9 +2406,15 @@ impl ExecdDriver {
             observation.observed_at_ns
         );
         let observation_id = observation.observation_id.clone();
+        let market = self.market_of(&key.0);
         match host.reconcile_execution(observation, now) {
             Ok(()) => {
                 if let Some(pair) = self.pairs.get_mut(key) {
+                    if let (Some(market), Some(previous)) = (market, pair.reconciled_mono_ns) {
+                        report
+                            .revisits
+                            .push((market, now.monotonic_ns.saturating_sub(previous)));
+                    }
                     pair.reconciled_mono_ns = Some(now.monotonic_ns);
                     pair.dirty = false;
                 }

@@ -39,8 +39,9 @@ use stock_execution::{
 use stock_host::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
 use stock_host::composition::quotes::LakeQuotes;
 use stock_host::execution::driver::{
-    DriverReport, EXECD_OUTSTANDING_FRAMES, ExecdDriver, MAX_DRIVES_PER_TICK, OUTBOX_BUDGET,
-    RECONCILE_INTERVAL_NS, RECONCILE_VALIDITY_NS, ShadowAccountConfig, reconcile_frames,
+    DriverReport, EXECD_OUTSTANDING_FRAMES, ExecdDriver, MAX_DRIVES_PER_TICK,
+    MAX_RECONCILES_PER_TICK, OUTBOX_BUDGET, RECONCILE_INTERVAL_NS, RECONCILE_PRE_OPEN_NS,
+    RECONCILE_VALIDITY_NS, ReconcileTier, ShadowAccountConfig, reconcile_frames,
 };
 use stock_host::execution::market_feed::{
     HINT_SESSIONS, ImpactHint, ImpactHints, LakeDailyHints, NoImpactHints, POINT_OFFSETS_NS,
@@ -2112,6 +2113,76 @@ fn only_the_reconcile_scope_is_restated_and_new_risk_needs_it() {
     );
     rig.to(sec(26) + RECONCILE_VALIDITY_NS + 1);
     assert!(!admissible(&mut rig, INSTRUMENT), "lapsed: refused again");
+}
+
+/// Lead 46 2026-10-13 B: with more due pairs than one tick's budget, a
+/// candidate the runner is deciding now (`PENDING_ENTRY`) is answered first
+/// whatever its place in pair order, then positions, orders and ready
+/// candidates, and the rest round-robin from the market's cursor — the rest
+/// all get their turn. A demand-only pair of a market out of session leaves
+/// the scope (a pair watched outright stays), from `RECONCILE_PRE_OPEN_NS`
+/// before the open it is back. Each pair answered again states how long it
+/// waited.
+#[test]
+fn the_reconcile_order_puts_the_deciding_candidate_first_and_skips_closed_markets() {
+    let rig = Rig::new();
+    let mut rig = rig;
+    let mut driver = registered_driver(&rig.lake);
+    let rest: Vec<String> = (0..20).map(|i| format!("KR:{:06}", 100_000 + i)).collect();
+    let deciding = "KR:999990";
+    let mut demand: Vec<(String, InstrumentId, ReconcileTier)> = rest
+        .iter()
+        .map(|id| {
+            (
+                ACCOUNT.to_string(),
+                InstrumentId::new(id).unwrap(),
+                ReconcileTier::Rest,
+            )
+        })
+        .collect();
+    demand.push((
+        ACCOUNT.to_string(),
+        InstrumentId::new(deciding).unwrap(),
+        ReconcileTier::Entry,
+    ));
+    assert_eq!(driver.set_demand_tiered(demand), 21);
+    let first = rig.tick(&mut driver, sec(2));
+    let answered: Vec<&str> = first
+        .reconciled
+        .iter()
+        .map(|reconciled| reconciled.instrument_id.as_str())
+        .collect();
+    assert_eq!(answered.len(), MAX_RECONCILES_PER_TICK, "{answered:?}");
+    assert_eq!(answered[0], deciding, "the deciding candidate first");
+    assert!(first.reconcile_deferred > 0);
+    // The rest take turns: every pair is answered within two ticks.
+    let second = rig.tick(&mut driver, sec(3));
+    let mut seen: BTreeSet<&str> = answered.iter().copied().collect();
+    seen.extend(second.reconciled.iter().map(|r| r.instrument_id.as_str()));
+    assert_eq!(seen.len(), 21, "{seen:?}");
+    // An interval on, the deciding pair again first, its wait measured.
+    let third = rig.tick(&mut driver, sec(8));
+    assert_eq!(third.reconciled[0].instrument_id, deciding);
+    assert!(
+        third
+            .revisits
+            .iter()
+            .any(|&(market, waited)| market == MarketId::Kr && waited == 6 * SECOND),
+        "{:?}",
+        third.revisits
+    );
+
+    // The market's session opens an hour on: the demand-only pairs leave the
+    // scope; a pair watched outright stays.
+    driver.watch(ACCOUNT, instrument());
+    let open = sec(20) + 3_600 * SECOND;
+    driver.set_session(MarketId::Kr, open, open + 6 * 3_600 * SECOND);
+    let closed = rig.tick(&mut driver, sec(20));
+    assert_eq!(closed.reconcile_out_of_session, 21);
+    assert_eq!(closed.reconcile_scope, 1, "the watched pair only");
+    let warm = rig.tick(&mut driver, open - RECONCILE_PRE_OPEN_NS);
+    assert_eq!(warm.reconcile_out_of_session, 0);
+    assert_eq!(warm.reconcile_scope, 22);
 }
 
 /// An intent that reaches execd on a pair whose truth lapsed after the
