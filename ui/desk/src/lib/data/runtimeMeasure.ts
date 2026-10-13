@@ -132,6 +132,52 @@ export interface MeasureCapacity {
   lake_blank_reason: string | null;
 }
 
+/** 급등주 포착 집계(서버 `CaptureCounts` — 분모 = 러너가 돈 세션의 급등 종목, 포착 = 진입·보유). */
+export interface CaptureCounts {
+  sessions: number;
+  movers: number;
+  seen: number;
+  not_seen: number;
+  candidate_or_better: number;
+  candidate_pct: number | null;
+  candidate_pct_blank_reason: string | null;
+  watch_or_better: number;
+  watch_pct: number | null;
+  watch_pct_blank_reason: string | null;
+  caught: number;
+  caught_pct: number | null;
+  caught_pct_blank_reason: string | null;
+  top_causes: { cause_source: string; cause_code: string; n: number }[];
+}
+
+/** 가장 최근 세션의 급등 종목 한 줄(생산자 열 그대로). */
+export interface CaptureMover {
+  instrument_id: string;
+  runner_instrument: string | null;
+  change_pct: number;
+  /** NONE · CANDIDATE · WATCH · ENTRY · HELD. */
+  stage: string;
+  runner_seen: boolean;
+  cause_source: string | null;
+  cause_code: string | null;
+  cause_detail: string | null;
+  nearest_setup: string | null;
+  nearest_distance_atr: number | null;
+  first_rank_list: string | null;
+  /** 칸별 빈 사유(서버 문장). */
+  reasons: Record<string, string>;
+}
+
+export interface MeasureCapture {
+  weekly: (CaptureCounts & { week: string })[] | null;
+  cumulative: CaptureCounts | null;
+  latest: { session: string; rows: CaptureMover[]; rows_total_count: number } | null;
+  threshold_pct: number | null;
+  rule: string | null;
+  basis: string;
+  blank_reason: string | null;
+}
+
 export interface RuntimeMeasureData {
   market: (typeof MARKETS)[number];
   account_id: string | null;
@@ -142,7 +188,7 @@ export interface RuntimeMeasureData {
   r_stats: MeasureRStats | null;
   recalibration: MeasureRecalibration | null;
   capacity: MeasureCapacity | null;
-  capture: { rows: unknown[] | null; blank_reason: string | null } | null;
+  capture: MeasureCapture | null;
   /** 계약에 적힌 한계(코드·문장). */
   limits: { code: string; text: string }[];
   blank_reason: string | null;
@@ -292,6 +338,89 @@ function capacity(o: Obj, path: string): MeasureCapacity {
   };
 }
 
+function captureCounts(value: unknown, path: string): CaptureCounts {
+  const o = obj(value, path);
+  return {
+    sessions: count(has(o, 'sessions', path), `${path}.sessions`),
+    movers: count(has(o, 'movers', path), `${path}.movers`),
+    seen: count(has(o, 'seen', path), `${path}.seen`),
+    not_seen: count(has(o, 'not_seen', path), `${path}.not_seen`),
+    candidate_or_better: count(has(o, 'candidate_or_better', path), `${path}.candidate_or_better`),
+    candidate_pct: numOrNull(has(o, 'candidate_pct', path), `${path}.candidate_pct`),
+    candidate_pct_blank_reason: reason(o, 'candidate_pct_blank_reason', path),
+    watch_or_better: count(has(o, 'watch_or_better', path), `${path}.watch_or_better`),
+    watch_pct: numOrNull(has(o, 'watch_pct', path), `${path}.watch_pct`),
+    watch_pct_blank_reason: reason(o, 'watch_pct_blank_reason', path),
+    caught: count(has(o, 'caught', path), `${path}.caught`),
+    caught_pct: numOrNull(has(o, 'caught_pct', path), `${path}.caught_pct`),
+    caught_pct_blank_reason: reason(o, 'caught_pct_blank_reason', path),
+    top_causes: list(has(o, 'top_causes', path), `${path}.top_causes`, (v, p) => {
+      const c = obj(v, p);
+      return {
+        cause_source: str(has(c, 'cause_source', p), `${p}.cause_source`),
+        cause_code: str(has(c, 'cause_code', p), `${p}.cause_code`),
+        n: count(has(c, 'n', p), `${p}.n`),
+      };
+    }),
+  };
+}
+
+function captureMover(value: unknown, path: string): CaptureMover {
+  const o = obj(value, path);
+  const reasons: Record<string, string> = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (k.endsWith('_blank_reason') && typeof v === 'string') reasons[k.slice(0, -'_blank_reason'.length)] = v;
+  }
+  const seen = has(o, 'runner_seen', path);
+  if (typeof seen !== 'boolean') fail(`${path}.runner_seen`, '불리언', seen);
+  return {
+    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
+    runner_instrument: strOrNull(has(o, 'runner_instrument', path), `${path}.runner_instrument`),
+    change_pct: num(has(o, 'change_pct', path), `${path}.change_pct`),
+    stage: oneOf(has(o, 'stage', path), `${path}.stage`, CAPTURE_STAGES),
+    runner_seen: seen,
+    cause_source: strOrNull(has(o, 'cause_source', path), `${path}.cause_source`),
+    cause_code: strOrNull(has(o, 'cause_code', path), `${path}.cause_code`),
+    cause_detail: strOrNull(has(o, 'cause_detail', path), `${path}.cause_detail`),
+    nearest_setup: strOrNull(has(o, 'nearest_setup', path), `${path}.nearest_setup`),
+    nearest_distance_atr: numOrNull(has(o, 'nearest_distance_atr', path), `${path}.nearest_distance_atr`),
+    first_rank_list: strOrNull(has(o, 'first_rank_list', path), `${path}.first_rank_list`),
+    reasons,
+  };
+}
+
+/** 생산자 단계 어휘(`stock_analysis::capture::Stage` 순서 그대로). */
+export const CAPTURE_STAGES = ['NONE', 'CANDIDATE', 'WATCH', 'ENTRY', 'HELD'] as const;
+
+function capture(o: Obj, path: string): MeasureCapture {
+  const weekly = has(o, 'weekly', path);
+  const latest = has(o, 'latest', path);
+  const cumulative = has(o, 'cumulative', path);
+  const lp = `${path}.latest`;
+  return {
+    weekly:
+      weekly === null
+        ? null
+        : list(weekly, `${path}.weekly`, (v, p) => ({ ...captureCounts(v, p), week: str(has(obj(v, p), 'week', p), `${p}.week`) })),
+    cumulative: cumulative === null ? null : captureCounts(cumulative, `${path}.cumulative`),
+    latest:
+      latest === null
+        ? null
+        : (() => {
+            const l = obj(latest, lp);
+            return {
+              session: date(has(l, 'session', lp), `${lp}.session`),
+              rows: list(has(l, 'rows', lp), `${lp}.rows`, captureMover),
+              rows_total_count: count(has(l, 'rows_total_count', lp), `${lp}.rows_total_count`),
+            };
+          })(),
+    threshold_pct: numOrNull(has(o, 'threshold_pct', path), `${path}.threshold_pct`),
+    rule: strOrNull(has(o, 'rule', path), `${path}.rule`),
+    basis: str(has(o, 'basis', path), `${path}.basis`),
+    blank_reason: blankReasonRequired(o, path),
+  };
+}
+
 function block<T>(o: Obj, key: string, path: string, parse: (o: Obj, path: string) => T): T | null {
   const v = has(o, key, path);
   return v === null ? null : parse(obj(v, `${path}.${key}`), `${path}.${key}`);
@@ -310,10 +439,7 @@ export function parseRuntimeMeasure(raw: unknown): RuntimeMeasureEnvelope {
       r_stats: block(o, 'r_stats', path, rStats),
       recalibration: block(o, 'recalibration', path, recalibration),
       capacity: block(o, 'capacity', path, capacity),
-      capture: block(o, 'capture', path, (c, p) => {
-        const rows = has(c, 'rows', p);
-        return { rows: rows === null ? null : list(rows, `${p}.rows`, (v) => v), blank_reason: blankReasonRequired(c, p) };
-      }),
+      capture: block(o, 'capture', path, capture),
       limits: list(has(o, 'limits', path), `${path}.limits`, (v, p) => {
         const l = obj(v, p);
         return { code: str(has(l, 'code', p), `${p}.code`), text: str(has(l, 'text', p), `${p}.text`) };

@@ -14,12 +14,17 @@
       "rows": []
     },
     "capture": {
+      "basis": "stock-analysis capture(mover_capture.v1) — 분모 = 러너가 돈 세션의 급등 종목(runner_seen), 포착 = 그날 진입(ENTRY) 또는 보유(HELD), 원인 = 진입 전 단계의 cause_source·cause_code",
       "blank_reason": {
         "cause": "CAPTURE_NOT_PRODUCED",
         "code": "NOT_READY",
-        "text": "놓친 급등주 일일 생산자(stock-analysis capture) 결과가 아직 없음"
+        "text": "최근 26주에 놓친 급등주 일일 생산자(stock-analysis capture) 결과가 없음"
       },
-      "rows": null
+      "cumulative": null,
+      "latest": null,
+      "rule": null,
+      "threshold_pct": null,
+      "weekly": null
     },
     "currency": "KRW",
     "limits": [

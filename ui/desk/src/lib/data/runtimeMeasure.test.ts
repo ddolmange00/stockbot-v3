@@ -49,7 +49,10 @@ describe('§16 목표 측정 — 생산자 골든은 가드를 통과한다(두 
     expect(d.recalibration?.step_caps.map((c) => c.confidence)).toEqual(['STRONG', 'MEDIUM', 'WEAK']);
     expect(d.capacity?.rows).toEqual([]);
     expect(d.capacity?.lake_blank_reason).toBeTruthy();
-    expect(d.capture).toEqual({ rows: null, blank_reason: '놓친 급등주 일일 생산자(stock-analysis capture) 결과가 아직 없음' });
+    // 생산자 세션이 없는 세계 — 집계 칸은 null, 사유 하나(0 % 로 그리지 않는다).
+    expect(d.capture?.cumulative).toBeNull();
+    expect(d.capture?.weekly).toBeNull();
+    expect(d.capture?.blank_reason).toBe('최근 26주에 놓친 급등주 일일 생산자(stock-analysis capture) 결과가 없음');
     expect(d.limits.map((l) => l.code)).toEqual(['WATCH_IS_ENTRY_STATE', 'NAV_SESSION_CLOSE_ONLY']);
     expect(d.blank_reason).toBeNull();
   });
@@ -83,6 +86,51 @@ describe('§16 목표 측정 — 생산자 골든은 가드를 통과한다(두 
       (r) => delete r.data.weekly.rows[0].to_date,
     ];
     for (const edit of bad) expect(() => measure('KR', edit)).toThrow(ContractError);
+  });
+
+  it('급등주 포착 — 서버 집계를 그대로(포착 = 진입·보유, 분모 = 러너가 돈 세션), 단계·원인은 생산자 코드', () => {
+    const counts = {
+      sessions: 1, movers: 5, seen: 4, not_seen: 1,
+      candidate_or_better: 3, candidate_pct: 75, candidate_pct_blank_reason: null,
+      watch_or_better: 3, watch_pct: 75, watch_pct_blank_reason: null,
+      caught: 2, caught_pct: 50, caught_pct_blank_reason: null,
+      top_causes: [{ cause_source: 'NO_TRADE', cause_code: 'SAFETY_DENY', n: 1 }],
+    };
+    const d = measure('KR', (r) => {
+      r.data.capture = {
+        weekly: [{ ...counts, week: '2025-W42' }],
+        cumulative: counts,
+        latest: {
+          session: '2025-10-14',
+          rows_total_count: 1,
+          rows: [{
+            instrument_id: '000001', runner_instrument: 'KRX:000001', change_pct: 29.9, stage: 'HELD', runner_seen: true,
+            cause_source: null, cause_source_blank_reason: { code: 'NOT_APPLICABLE', text: '포착됨(진입·보유) — 놓친 원인 없음' },
+            cause_code: null, cause_code_blank_reason: { code: 'NOT_APPLICABLE', text: '포착됨(진입·보유) — 놓친 원인 없음' },
+            cause_detail: null, cause_detail_blank_reason: { code: 'NOT_APPLICABLE', text: '포착됨(진입·보유) — 놓친 원인 없음' },
+            nearest_setup: null, nearest_setup_blank_reason: { code: 'NOT_APPLICABLE', text: '셋업 판정 원인이 아님' },
+            nearest_distance_atr: null, nearest_distance_atr_blank_reason: { code: 'NOT_APPLICABLE', text: '셋업 판정 원인이 아님' },
+            first_rank_list: 'FLUCT',
+          }],
+        },
+        threshold_pct: 15,
+        rule: 'mover-capture.2026-10-14.1',
+        basis: 'b',
+        blank_reason: null,
+      };
+    });
+    expect(d.capture?.cumulative?.caught_pct).toBe(50);
+    expect(d.capture?.weekly?.[0].week).toBe('2025-W42');
+    const m = d.capture?.latest?.rows[0];
+    expect(m?.stage).toBe('HELD');
+    expect(m?.cause_code).toBeNull();
+    expect(m?.reasons.cause_code).toBe('포착됨(진입·보유) — 놓친 원인 없음');
+    // 생산자 단계 어휘 밖은 거부.
+    expect(() =>
+      measure('KR', (r) => {
+        r.data.capture = { ...structuredClone(r.data.capture), weekly: null, cumulative: counts, latest: { session: '2025-10-14', rows_total_count: 1, rows: [{ ...structuredClone(m), stage: 'CAUGHT' }] }, threshold_pct: 15, rule: 'x', basis: 'b', blank_reason: null };
+      }),
+    ).toThrow(ContractError);
   });
 
   it('구획이 통째로 null 이면(계좌 없음) 맨 위 사유가 이유', () => {

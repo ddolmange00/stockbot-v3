@@ -54,6 +54,8 @@ export type Domain =
   | 'measureBand'
   | 'measureCause'
   | 'measureConfidence'
+  | 'captureStage'
+  | 'captureSource'
   | 'rebaseStatus'
   | 'runnerObs'
   | 'setup'
@@ -831,6 +833,22 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     STRONG: '강',
     MEDIUM: '중',
     WEAK: '약',
+  },
+  /** §16 B 놓친 급등주 — 러너가 그날 그 종목과 어디까지 갔나(생산자 `stock_analysis::capture::Stage`). */
+  captureStage: {
+    NONE: '후보 없음',
+    CANDIDATE: '후보',
+    WATCH: '진입 대기',
+    ENTRY: '그날 진입',
+    HELD: '보유 중',
+  },
+  /** §16 B 놓친 원인을 읽은 곳(생산자 `cause_source`). */
+  captureSource: {
+    NO_TRADE: '미진입 기록',
+    RUNNER_OBSERVATION: '러너 관측',
+    SETUP_SCAN: '셋업 판정',
+    RUNNER_NOT_RUNNING: '러너 미가동',
+    RUNTIME_UNREADABLE: '러너 기록 못 읽음',
   },
   /** LIVE-12 기업행동 재기준 상태(stock_position RebaseStatus). */
   /** 셋업 이름(STR-31 — `stock_data::screen::setups` 코드, 이름 = 셋업 연구 docs/research/2026-10-04-scan-setups §2·§3). */
