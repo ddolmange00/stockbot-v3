@@ -8,6 +8,14 @@
 //! | [`PmVariant::Brk`] | PB-BRK, PB-BRK-PB, PB-RET, PB-EVT | MFE ≥ 1 R → average + cost | the latest confirmed M15 swing low | MFE ≥ 3 R: D1 EMA10 | a successful PB-BRK-PB reclaim ([`AddTrigger::BreakoutPullbackReclaim`]) |
 //! | [`PmVariant::Mom`] | PB-MOM | — | the latest confirmed M3 swing low | — | a new high on volume ([`AddTrigger::NewHighOnVolume`]) |
 //!
+//! The swing trail waits for every planned leg to have filled (lead 46 pre-install review
+//! 2026-10-13): STRATEGY §7-1 단계 0 holds the stop at `H` while the price is above `X` — a dip
+//! there is the normal pullback the 2nd and 3rd legs buy ("넓게 잡고 그 안에서 3차까지") — so a
+//! swing low may not lift the stop over a leg still to fill (the ladder would cancel it,
+//! `LADDER_UNDER_STOP`). Trailing "only under the lowest open leg" would still lift the stop off
+//! `H` before the structure breaks, which 단계 0 does not allow. The same rule as PM-PULL's
+//! break-even ([`PmParams::breakeven_after_all_legs`]).
+//!
 //! Common to every variant (STRATEGY §7, 정민님 10-06): the stop only rises (the caller keeps the
 //! higher of this and the stop in force), nothing outside the plan is added, and there is **no
 //! holding-time exit and no fixed take-profit**. PB-MOM is not closed at the session's end: after
@@ -23,7 +31,7 @@ use stock_domain::numeric::Price;
 use super::Playbook;
 
 /// Rule version of this module (bump on any change of a variant's numbers).
-pub const PM_RULE: &str = "playbook-pm.2026-10-13.1";
+pub const PM_RULE: &str = "playbook-pm.2026-10-13.2";
 
 /// A management variant (module doc table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -176,7 +184,8 @@ pub struct PmFacts {
     pub high_water: Price,
     /// Every planned leg has filled (a lot without legs: true).
     pub all_legs_filled: bool,
-    /// The latest confirmed swing low of the trail's timeframe since the first fill.
+    /// The latest confirmed swing low of the trail's timeframe since the first fill; it trails
+    /// only once every planned leg has filled (module doc).
     pub trail_swing_low: Option<Price>,
     /// The switch average's latest value.
     pub switch_ma: Option<Price>,
@@ -280,7 +289,9 @@ pub fn raise(params: &PmParams, facts: &PmFacts) -> Option<(Price, RaiseReason)>
         if let Some(ma) = facts.switch_ma.filter(|ma| same(*ma)) {
             offer(i128::from(ma.raw()), RaiseReason::MovingAverage);
         }
-    } else if let Some(low) = facts.trail_swing_low.filter(|low| same(*low)) {
+    } else if facts.all_legs_filled
+        && let Some(low) = facts.trail_swing_low.filter(|low| same(*low))
+    {
         offer(i128::from(low.raw()), RaiseReason::SwingLow);
     }
     let (raw, reason) = best?;
@@ -348,7 +359,8 @@ mod tests {
 
     /// PM-PULL: under 1 R the M15 swing low trails; at 1 R with every leg filled, break-even
     /// (10,000 + 30 bp = 10,030) arms and the trail switches to D1 EMA21 (10,600); at 1 R with a
-    /// leg still open, nothing arms.
+    /// leg still open, nothing arms and the swing low does not trail (단계 0: the stop stays at
+    /// `H` over the legs).
     #[test]
     fn pull_breaks_even_after_every_leg_then_rides_the_ema() {
         let pull = params(PmVariant::Pull);
@@ -360,10 +372,22 @@ mod tests {
             raise(&pull, &facts(10_500, true)),
             Some((p(10_600), RaiseReason::MovingAverage))
         );
+        assert_eq!(raise(&pull, &facts(10_500, false)), None);
+        assert_eq!(raise(&pull, &facts(10_400, false)), None);
+    }
+
+    /// PM-BRK with a leg still open: the swing low does not trail under 1 R; break-even at 1 R
+    /// is the variant's own (`breakeven_after_all_legs` false), the swing low still held back.
+    #[test]
+    fn no_swing_trail_while_a_leg_is_open() {
+        let brk = params(PmVariant::Brk);
+        assert_eq!(raise(&brk, &facts(10_400, false)), None);
         assert_eq!(
-            raise(&pull, &facts(10_500, false)),
+            raise(&brk, &facts(10_400, true)),
             Some((p(9_800), RaiseReason::SwingLow))
         );
+        let mom = params(PmVariant::Mom);
+        assert_eq!(raise(&mom, &facts(12_000, false)), None);
     }
 
     /// PM-BRK: 1 R arms break-even over the swing low; the EMA10 waits for 3 R.
