@@ -217,10 +217,15 @@ pub struct RStats {
 pub fn r_stats(rs: &[f64], without: usize) -> RStats {
     let n = rs.len();
     if n == 0 {
-        let none = gap(
-            "NO_R",
-            format!("닫힌 lot {without}개 중 1R 이 있는 lot 없음"),
-        );
+        // No closed lot at all is "not yet" (NOT_READY), not "lots without an R".
+        let none = if without == 0 {
+            gap("NO_CLOSED_LOT", "닫힌 lot 없음")
+        } else {
+            gap(
+                "NO_R",
+                format!("닫힌 lot {without}개 중 1R 이 있는 lot 없음"),
+            )
+        };
         return RStats {
             n,
             n_without_r: without,
@@ -862,6 +867,7 @@ mod tests {
         assert_eq!(stats.expectancy_r, Ok(0.25));
         assert_eq!(r_stats(&[1.0], 0).payoff_ratio.unwrap_err().code, "NO_LOSS");
         assert_eq!(r_stats(&[], 2).mean_r.unwrap_err().code, "NO_R");
+        assert_eq!(r_stats(&[], 0).mean_r.unwrap_err().code, "NO_CLOSED_LOT");
     }
 
     #[test]
