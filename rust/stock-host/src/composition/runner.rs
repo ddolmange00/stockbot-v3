@@ -3986,6 +3986,7 @@ impl Runner {
         }
         // Before the literal: `lake_root: config.lake_root` moves it there.
         let extended = super::extended_tape::ExtendedTapeBook::from_lake(config.lake_root.clone());
+        let kr_flow = super::kr_flow::KrFlowBook::from_lake(config.lake_root.clone());
         let mut runner = Runner {
             accounts,
             release_identity: config.release_identity,
@@ -4066,7 +4067,7 @@ impl Runner {
             declared_markets: BTreeMap::new(),
             grades,
             lake_inputs,
-            kr_flow: super::kr_flow::KrFlowBook::from_lake(config.lake_root.clone()),
+            kr_flow,
             extended,
             extended_read: None,
             regime_basis,
@@ -10959,18 +10960,23 @@ impl Runner {
         // 정민님 결정 ⑦: each held instrument's extended sessions — an
         // after-hours breach sells in the session the broker takes orders in
         // (`manage::ext_step`).
-        let held: BTreeSet<(MarketId, String)> = self
+        // Keyed by the market's code: MarketId has no Ord.
+        let held: BTreeMap<(&'static str, String), MarketId> = self
             .manage
             .lots()
             .filter(|lot| !lot.state().phase().is_terminal())
             .map(|lot| {
+                let market = lot.account().market();
                 (
-                    lot.account().market(),
-                    lot.state().instrument_id().as_str().to_owned(),
+                    (
+                        market.code(),
+                        lot.state().instrument_id().as_str().to_owned(),
+                    ),
+                    market,
                 )
             })
             .collect();
-        for (market, instrument) in held {
+        for ((_, instrument), market) in held {
             let observations = self.extended_observations(market, &instrument, &holding, now_ns);
             let Some(account) = self.account_of(market) else {
                 continue;
