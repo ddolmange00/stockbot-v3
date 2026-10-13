@@ -1958,14 +1958,14 @@ fn link_seq(rig: &Rig, kind: &str, id: &str) -> i64 {
         .expect("seq")
 }
 
-/// STR-31 §5 (IN-0035): two setup pairs trigger in one tick, D1's entry key
-/// the earlier (the tape's `ENTRY_PM_INTENT` links say so), and the planner
-/// arbitrates them in the capital order all the same: C3 before D1, the
-/// repository's table ranking C3 first. Both are granted, and the tape states
-/// the order — C3's capital decision takes the earlier delivery sequence —
-/// each link stating its pair's rank and cap as the table gives them.
+/// Lead 46 L5 (was STR-31 §5's rank order): two setup pairs trigger in one tick, D1's entry
+/// key the earlier (the tape's `ENTRY_PM_INTENT` links say so), and the planner arbitrates them
+/// by the cards' grade, then score, then the entry key — the table's rank (C3 first) orders
+/// nothing. Both are granted, the tape states the order (the capital decision first arbitrated
+/// takes the earlier delivery sequence), and each link still states its pair's rank and cap as
+/// the table gives them.
 #[test]
-fn capital_rank_orders_same_tick_requests() {
+fn the_cards_then_the_entry_key_order_same_tick_requests() {
     let (c3_rank, c3_cap) = s03s_t4("C3_SMA50_FIRST_TOUCH");
     let (d1_rank, _) = s03s_t4("D1_BOX_BOTTOM");
     assert!(
@@ -1989,7 +1989,23 @@ fn capital_rank_orders_same_tick_requests() {
     );
     let (c3_seq, c3_numbers) = capital_link(&rig, &c3.candidate(), at);
     let (d1_seq, d1_numbers) = capital_link(&rig, &d1.candidate(), at);
-    assert!(c3_seq < d1_seq, "C3 is arbitrated first: {c3_seq} {d1_seq}");
+    // Grade A → D (none stated: the base B), then the higher score; equal → D1's earlier key.
+    let place = |numbers: &BTreeMap<String, i64>| {
+        let grade = ["a", "b", "c", "d"]
+            .iter()
+            .position(|grade| numbers.get(&format!("score_grade_{grade}")) == Some(&1))
+            .unwrap_or(1);
+        (
+            grade,
+            std::cmp::Reverse(numbers.get("score_ppm").copied().unwrap_or(0)),
+        )
+    };
+    let c3_first = place(&c3_numbers) < place(&d1_numbers);
+    assert_eq!(
+        c3_seq < d1_seq,
+        c3_first,
+        "grade, score, then the entry key: C3 {c3_numbers:?} D1 {d1_numbers:?}"
+    );
     assert_eq!(c3_numbers["capital_rank"], c3_rank);
     assert_eq!(d1_numbers["capital_rank"], d1_rank);
     assert_eq!(c3_numbers["setup_cap"], c3_cap);
@@ -1999,7 +2015,7 @@ fn capital_rank_orders_same_tick_requests() {
 /// No per-pair concurrency cap (정민님 2026-10-13 03:0x, the account limits
 /// alone arbitrate) — here a table whose C4 row says `max_concurrent` 1. Two
 /// C4 candidates trigger in one tick and both are ordered: the first in the
-/// capital order (the same rank, so the earlier entry key) finds the pair
+/// capital order (the same card's grade and score, so the earlier entry key) finds the pair
 /// empty, `setup_open` 0; the second finds the first's grant, `setup_open` 1,
 /// and its capital link records `setup_cap_reached` — a record, no
 /// `CAPITAL_DENY` row.
