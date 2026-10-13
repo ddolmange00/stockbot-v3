@@ -2669,7 +2669,10 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
     assert_eq!(attached.revision(), 1);
     assert!(attached.coordinates().support().is_none());
 
-    let mut closed = Vec::new();
+    // The next session opens before its own D1 bar (received at 16:05) exists, so nothing is
+    // judged; the tick keeps the runtime's lease, which a 48-hour jump lets lapse (three missed
+    // 12-hour heartbeats fence the writer — Mac n12 `Fenced`).
+    let mut closed = rig.tick(next_day(9, 0, 1)).candidates_closed;
     for at in [third_day(9, 0, 1), third_day(9, 0, 2), third_day(9, 1, 0)] {
         closed.extend(rig.tick(at).candidates_closed);
     }
