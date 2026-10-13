@@ -28,7 +28,7 @@ use arrow::array::{
 use arrow::datatypes::{DataType, Int64Type, Schema};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList};
+use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PySet, PyTuple};
 
 use stock_data::bar::Bar;
 use stock_domain::arrow_schema::{Timeframe, bars_schema};
@@ -2209,6 +2209,90 @@ fn lake_read_rows(
     read_rows(py, root, dataset, partition, verify)
 }
 
+/// 커밋된 canonical 파티션 행의 `columns` 값 묶음 집합 — 행을 dict 로 만들지 않는 "이미 있는 키" 읽기
+/// (리드 46 2026-10-13 메모리 인벤토리 #8c, `backfill_kr_values.held_values`). 반환 = 커밋된 것이 없으면
+/// `None`, 아니면 `{(값, …)}`(문자열 튜플의 `set`). 각 열은 Arrow cast 로 문자열이 된다 — `Date32` =
+/// `YYYY-MM-DD`(`lake_read_rows` 의 표기), 정수 = 십진. `only = (열, 값)` 이면 그 열(같은 cast)이 값과 같은
+/// 행만. 격리된 파일이 있으면 `RuntimeError`, 키 칸의 null 도 `RuntimeError` 다(키 열은 비-nullable —
+/// `str(None)` 을 키로 만들지 않는다).
+#[pyfunction]
+#[pyo3(signature = (root, dataset, partition, columns, *, only=None))]
+fn lake_rows_key_set<'py>(
+    py: Python<'py>,
+    root: &str,
+    dataset: &str,
+    partition: &str,
+    columns: Vec<String>,
+    only: Option<(String, String)>,
+) -> PyResult<Option<Bound<'py, PySet>>> {
+    canonical_binding(dataset)?;
+    let root_path = Path::new(root);
+    let dir = layout::partition_dir(root_path, dataset, partition).map_err(lake_arg_err)?;
+    let Some(generation) = py.detach(|| layout::read_current(&dir)).map_err(lake_err)? else {
+        return Ok(None);
+    };
+    let outcome = py
+        .detach(|| {
+            stock_lake::reader::read_generation(
+                root_path,
+                dataset,
+                partition,
+                generation,
+                Verify::Sha256,
+            )
+        })
+        .map_err(lake_err)?;
+    if !outcome.quarantined.is_empty() {
+        return Err(PyRuntimeError::new_err(format!(
+            "{dataset}/{partition}: 격리된 파일이 있거나 읽는 사이 generation 이 바뀌었다"
+        )));
+    }
+    let mut keys: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
+    for batch in &outcome.batches {
+        let text = |name: &str| -> PyResult<StringArray> {
+            let column = batch
+                .column_by_name(name)
+                .ok_or_else(|| PyValueError::new_err(format!("{dataset} 에 {name} 열이 없다")))?;
+            let cast = arrow::compute::cast(column, &DataType::Utf8)
+                .map_err(|err| PyRuntimeError::new_err(format!("{name}: {err}")))?;
+            cast.as_any()
+                .downcast_ref::<StringArray>()
+                .cloned()
+                .ok_or_else(|| PyRuntimeError::new_err(format!("{name} 이 문자열로 바뀌지 않았다")))
+        };
+        let picked = columns
+            .iter()
+            .map(|name| text(name))
+            .collect::<PyResult<Vec<_>>>()?;
+        let filter = match &only {
+            None => None,
+            Some((name, value)) => Some((text(name)?, value.as_str())),
+        };
+        for i in 0..batch.num_rows() {
+            if let Some((array, value)) = &filter
+                && (array.is_null(i) || array.value(i) != *value)
+            {
+                continue;
+            }
+            let mut key = Vec::with_capacity(picked.len());
+            for (array, name) in picked.iter().zip(&columns) {
+                if array.is_null(i) {
+                    return Err(PyRuntimeError::new_err(format!(
+                        "{dataset}/{partition}: {name}[{i}] 가 null 이다 — 키 열이 아니다"
+                    )));
+                }
+                key.push(array.value(i).to_string());
+            }
+            keys.insert(key);
+        }
+    }
+    let out = PySet::empty(py)?;
+    for key in keys {
+        out.add(PyTuple::new(py, key)?)?;
+    }
+    Ok(Some(out))
+}
+
 /// `investor_flows` 의 시점 읽기(`stock_lake::investor_flows::read_window`, DAT-29 ②) — 요청한 종목·세션 창.
 ///
 /// `sessions` = `YYYY-MM-DD` 오름차순, `tickers` = `None` 이면 읽은 파티션의 모든 종목, `mode` = `"LIVE"`(적재 + 15분부터) ·
@@ -2658,6 +2742,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lake_commit_rows, m)?)?;
     m.add_function(wrap_pyfunction!(lake_validate_rows, m)?)?;
     m.add_function(wrap_pyfunction!(lake_read_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(lake_rows_key_set, m)?)?;
     m.add_function(wrap_pyfunction!(investor_flows_window, m)?)?;
     m.add_function(wrap_pyfunction!(canonical_partition, m)?)?;
     m.add_function(wrap_pyfunction!(market_features_partition, m)?)?;
