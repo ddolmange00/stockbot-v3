@@ -2431,6 +2431,12 @@ impl DurableExecution {
     /// here was left by a stop between the marker and the answer — whether
     /// the cancel left is unknown — and is settled `AMBIGUOUS` with a finding,
     /// never sent again (lead 46).
+    ///
+    /// One more send is possible, and accepted (lead 46): an order that went
+    /// `UNKNOWN_RECOVERY` because its **cancel's** answer was lost
+    /// (`PENDING_CANCEL` → ambiguous) still has that attempt open and no
+    /// marker, so this path sends its cancel once more — the broker refuses a
+    /// cancel of a cancelled or filled order, and it only lowers risk.
     fn drive_broker_cancel_unknown(
         &mut self,
         id: &str,
