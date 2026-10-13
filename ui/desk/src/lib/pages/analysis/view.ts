@@ -59,6 +59,8 @@ export const EVIDENCE_SECTION_LABEL: Readonly<Record<string, string>> = {
   institutional_ownership: '기관 보유',
   earnings_event: '실적 발표 일정',
   us_research: '미국 리서치',
+  // 빠진 능력 칸에 원문 그대로 보이던 이름(2026-10-14 실화면 — "industry").
+  industry: '업종 분류',
 };
 
 /** 생산자 키 이름표(구조 렌더러 `labels`) — 실데이터 정본에 나온 키만. */

@@ -1,18 +1,17 @@
 <script lang="ts">
   /**
-   * 공시·뉴스 탭(§5.4 · 2026-09-27 재구성) — 공시는 같은 날 같은 제목을 한 줄로 묶고 내용 요지(원문 AI 요약, 없으면 "요지 미생성")를,
+   * 공시·뉴스(공시·뉴스 절 · 2026-10-14 개편 — 옛 공시·뉴스 탭, 첫 화면의 '최근 공시' 4건도 이 절로 모았다) — 공시는 같은 날 같은 제목을 한 줄로 묶고 내용 요지(원문 AI 요약, 없으면 "요지 미생성")를,
    * 원문 추출 문장은 펼치면. 위험도 거르기(서버 값). 뉴스는 제목·출처·시각(본문 해석이 있으면 한 줄). 서버 순서 = 최신 먼저.
    * [차트 구간] 보기(2026-10-11 대표님 — 차트 탭에 따로 있던 "차트 구간 공시"를 이리로): 차트에 핀으로 찍힌 공시(분석 정본
    * `disclosure_marks`) 중 지금 받은 일봉 구간 안의 것, 같은 날 같은 제목은 한 줄. 누르면 이벤트 모달.
    */
-  import type { NewsBody, OverviewBody } from '../../data/instrument';
-  import { say } from '../../glossary';
-  import { overlays } from '../../shell/overlay.svelte';
-  import { tip } from '../../shell/tooltip.svelte';
-  import Segmented from '../../widgets/Segmented.svelte';
-  import Section from '../auto/Section.svelte';
-  import DisclosureList from './DisclosureList.svelte';
-  import EventItem from './EventItem.svelte';
+  import type { NewsBody, OverviewBody } from '../../../data/instrument';
+  import { say } from '../../../glossary';
+  import { overlays } from '../../../shell/overlay.svelte';
+  import { tip } from '../../../shell/tooltip.svelte';
+  import Segmented from '../../../widgets/Segmented.svelte';
+  import DisclosureList from '../DisclosureList.svelte';
+  import EventItem from '../EventItem.svelte';
 
   let {
     body,
@@ -52,7 +51,8 @@
 </script>
 
 <div class="stack">
-  <Section id="disc" title="공시 {body.disclosures.total}건">
+  <div class="part">
+    <h3>공시 <span class="cnt tnum">{body.disclosures.total}건</span></h3>
     <div class="filters">
       <Segmented
         label="기간"
@@ -84,21 +84,41 @@
     {:else}
       <DisclosureList items={disclosures} {market} {symbol} />
     {/if}
-  </Section>
+  </div>
 
-  <Section id="news" title="뉴스 {body.news.total}건">
+  <div class="part">
+    <h3>뉴스 <span class="cnt tnum">{body.news.total}건</span></h3>
     {#each body.news.items as ev (ev.id)}
       <EventItem event={ev} {market} {symbol} />
     {:else}
       <p class="note" use:tip={body.news.blank_reason}>뉴스 없음</p>
     {/each}
-  </Section>
+  </div>
 </div>
 
 <style>
   .stack {
     display: grid;
     gap: var(--sp-24);
+  }
+
+  .part {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  h3 {
+    font-size: var(--fs-15);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .cnt {
+    margin-left: 4px;
+    font-size: var(--fs-13);
+    font-weight: 400;
+    color: var(--ink3);
   }
 
   .filters {

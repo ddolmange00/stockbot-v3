@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
-   * 수급·가격 탭 맨 위 — 요약 한 묶음 + 추이 차트(2026-09-29 대표님 "생산자 표 나열 말고 요약·차트로").
+   * 수급·시장 절 — 요약 한 묶음 + 추이 차트(2026-09-29 대표님 "생산자 표 나열 말고 요약·차트로").
    * 요약 줄은 각 원천의 마지막 행 값 그대로(합계·비율을 새로 만들지 않는다), 차트는 원천 일별 행을 그대로 선으로.
+   * 투자자별 순매수 추이 선 차트는 지웠다(2026-10-14 개편 — 같은 원천을 수급 N거래일 막대 `FlowDays` 가 그린다, 정본 한 곳).
    * 금액 단위가 백만원(KIS)이면 억·조원으로 자리만 옮겨 적는다. 원천 표 전문은 아래 [원천 값 표]에 접어 둔다.
    */
   import type { Block, FlowBody } from '../../data/instrument';
@@ -35,13 +36,6 @@
     if (a >= 1_000_000) return `${sign}${(a / 1_000_000).toFixed(2)}조원`;
     return `${sign}${Math.round(a / 100).toLocaleString('ko-KR')}억원`;
   }
-  /** 축 눈금(백만원) — 부호 없이 짧게: 1.2조 · 3,800억. */
-  function krwTick(v: number): string {
-    const a = Math.abs(v);
-    const s = v < 0 ? '−' : '';
-    if (a >= 1_000_000) return `${s}${(a / 1_000_000).toFixed(a >= 10_000_000 ? 0 : 1)}조`;
-    return `${s}${Math.round(a / 100).toLocaleString('ko-KR')}억`;
-  }
   const signedQty = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${numberText(Math.abs(v))}주`);
   const pct = (v: number | null, digits = 2) => (v === null ? '—' : `${v.toFixed(digits)}%`);
   const signedPct = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}%`);
@@ -73,16 +67,6 @@
 
   const line = (rows: Row[], k: string, scale = 1) =>
     rows.map((r) => ({ x: str(r, 'date') ?? '', y: ((y) => (y === null ? null : y * scale))(num(r, k)) })).filter((p) => p.x);
-  const invSeries = $derived.by((): LineSeries[] => {
-    if (!investorRows.length) return [];
-    const k = investorMillion ? 'value' : 'qty';
-    const scale = investorScale ?? 1;
-    return [
-      { id: 'f', label: '외국인', points: line(investorRows, `foreign_net_${k}`, scale), tone: 'gold' },
-      { id: 'i', label: '기관', points: line(investorRows, `institution_net_${k}`, scale), tone: 'ink' },
-      { id: 'p', label: '개인', points: line(investorRows, `individual_net_${k}`, scale), tone: 'muted' },
-    ];
-  });
   const saleSeries = $derived<LineSeries[]>(sale.length > 1 ? [{ id: 's', label: '공매도 거래 비중', points: line(sale, 'short_volume_ratio_pct'), tone: 'warn' }] : []);
   const loanSeries = $derived<LineSeries[]>(loan.length > 1 ? [{ id: 'l', label: '대차 잔고', points: line(loan, 'balance_qty'), tone: 'ink' }] : []);
   const creditSeries = $derived<LineSeries[]>(credit.length > 1 ? [{ id: 'c', label: '신용 잔고율', points: line(credit, 'loan_balance_ratio_pct'), tone: 'ink' }] : []);
@@ -156,24 +140,6 @@
     {/if}
   </dl>
 
-  {#if invSeries.length}
-    <figure>
-      <figcaption>
-        투자자별 순매수 추이 <span class="dim">— {investorRows.length}거래일 · {investorMillion ? '금액' : '수량(주)'}</span>
-        {#each invSeries as s (s.id)}<span class="lg"><i class="sw {s.tone}"></i>{s.label}</span>{/each}
-      </figcaption>
-      <LineChart
-        series={invSeries}
-        height={200}
-        baseline={0}
-        yFormat={(v) => (investorMillion ? krwM(v) : signedQty(v))}
-        yTickFormat={(v) => (investorMillion ? krwTick(v) : numberText(v))}
-        xFormat={md}
-        deltaLabel="전일 대비"
-        label="투자자별 순매수 일별 — 외국인 · 기관 · 개인"
-      />
-    </figure>
-  {/if}
   {#if saleSeries.length || loanSeries.length || creditSeries.length}
     <div class="minis">
       {#if saleSeries.length}
@@ -288,30 +254,6 @@
     gap: 6px;
     min-width: 0;
     margin: 0;
-  }
-
-  .lg {
-    margin-left: 12px;
-    font-size: var(--fs-12);
-    font-weight: 400;
-    color: var(--ink2);
-  }
-
-  .sw {
-    display: inline-block;
-    width: 12px;
-    height: 2px;
-    margin-right: 4px;
-    vertical-align: middle;
-    background: var(--ink);
-  }
-
-  .sw.accent {
-    background: var(--pt);
-  }
-
-  .sw.muted {
-    background: var(--ink3);
   }
 
   figcaption {

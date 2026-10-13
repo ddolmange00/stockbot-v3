@@ -1,15 +1,18 @@
 <script lang="ts">
   /**
-   * 근거·품질 탭(§5.4) — 분석 정본의 근거 구획(원천 · 건강 · 커버리지 · as-of · 사유) · 빠진 능력 · PIT 기준시각 · 리비전 · 증거 세트 id.
+   * 근거(근거 절 · 2026-10-14 개편 — 옛 근거·품질 탭) — 분석 정본의 근거 구획(원천 · 건강 · 커버리지 · 기준 시각 · 사유) · 빠진 능력 · 기준 시각.
    * 건강·사유는 생산자 판정 그대로(화면이 등급을 만들지 않는다). 파생 지표·지배구조 안쪽의 빈 칸 사유도 원문으로.
+   * 분석 id · 리비전 · 증거 세트 id · 스키마 같은 식별자는 본문이 아니라 출처 표지에, 원천 id 는 이름 사전으로(원 id 는 툴팁 — 명세 문제 10).
    */
-  import type { AnalysisMeta, EvidenceBody } from '../../data/instrument';
-  import { kstStamp } from '../../format';
-  import { now } from '../../now.svelte';
-  import Term from '../../widgets/Term.svelte';
-  import Section from '../auto/Section.svelte';
-  import ValueView from '../brief/ValueView.svelte';
-  import { EVIDENCE_SECTION_LABEL, field } from './view';
+  import type { AnalysisMeta, EvidenceBody } from '../../../data/instrument';
+  import { kstStamp } from '../../../format';
+  import { now } from '../../../now.svelte';
+  import Term from '../../../widgets/Term.svelte';
+  import { tip } from '../../../shell/tooltip.svelte';
+  import SourceNote from '../SourceNote.svelte';
+  import { sourceText } from './sourceNames';
+  import ValueView from '../../brief/ValueView.svelte';
+  import { EVIDENCE_SECTION_LABEL, field } from '../view';
 
   let { body, meta }: { body: EvidenceBody; meta: AnalysisMeta | null } = $props();
 
@@ -19,17 +22,20 @@
 </script>
 
 <div class="stack">
-  <Section id="ev-meta" title="정본 신원">
-    <dl class="read">
-      <div><dt>PIT 기준시각</dt><dd class="tnum">{body.pit_cutoff ? kstStamp(body.pit_cutoff, now.minute) : '—'}</dd></div>
-      <div><dt>분석 id</dt><dd class="mono">{meta?.analysis_id ?? '—'}</dd></div>
-      <div><dt>리비전</dt><dd class="mono">{meta?.revision ?? '—'}</dd></div>
-      <div><dt>증거 세트 id</dt><dd class="mono">{meta?.evidence_set_id ?? '—'}</dd></div>
-      <div><dt>스키마</dt><dd class="mono">{meta?.schema_version ?? '—'}</dd></div>
-    </dl>
-  </Section>
+  <p class="pit">
+    <span class="k">분석 기준 시각</span> <b class="tnum">{body.pit_cutoff ? kstStamp(body.pit_cutoff, now.minute) : '—'}</b>
+    <SourceNote
+      lines={[
+        meta?.analysis_id ? `분석 id ${meta.analysis_id}` : null,
+        meta?.revision ? `리비전 ${meta.revision}` : null,
+        meta?.evidence_set_id ? `증거 세트 ${meta.evidence_set_id}` : null,
+        meta?.schema_version ? `스키마 ${meta.schema_version}` : null,
+      ]}
+    />
+  </p>
 
-  <Section id="ev-sections" title="근거 구획 건강" meta={{ tone: 'muted', text: `${body.sections.length}구획 · 빠진 능력 ${body.missing_capabilities.length}` }}>
+  <div class="part">
+    <h3>근거 구획 건강 <span class="cnt">{body.sections.length}구획 · 빠진 능력 {body.missing_capabilities.length}</span></h3>
     <div class="scroll">
       <table>
         <thead>
@@ -43,28 +49,29 @@
               <td><Term domain="status" code={field(s, 'health') as string | null} /></td>
               <td class="tnum">{text(field(s, 'coverage'))}</td>
               <td class="tnum">{typeof field(s, 'as_of') === 'string' ? kstStamp(field(s, 'as_of') as string, now.minute) : '—'}</td>
-              <td class="mono src">{text(field(s, 'source'))}</td>
+              <td class="src" use:tip={typeof field(s, 'source') === 'string' ? `원천 id ${field(s, 'source')}` : null}>{sourceText(typeof field(s, 'source') === 'string' ? (field(s, 'source') as string) : null)}</td>
               <td class="why">{text(field(s, 'blank_reason'))}</td>
             </tr>
           {/each}
         </tbody>
       </table>
     </div>
-  </Section>
+  </div>
 
-  <Section id="ev-missing" title="빠진 능력 · 칸별 빈 사유">
+  <div class="part">
+    <h3>빠진 능력 · 칸별 빈 사유</h3>
     <p class="caps">
       {#each body.missing_capabilities as c (c)}<span class="chip">{EVIDENCE_SECTION_LABEL[c] ?? c}</span>{:else}<span class="why">빠진 능력 없음</span>{/each}
     </p>
     {#if body.detail_blank_reasons.derived_metrics}
-      <h3>파생 지표</h3>
+      <h4>파생 지표</h4>
       <ValueView value={body.detail_blank_reasons.derived_metrics} />
     {/if}
     {#if body.detail_blank_reasons.governance}
-      <h3>지배구조·자본거래</h3>
+      <h4>지배구조·자본거래</h4>
       <ValueView value={body.detail_blank_reasons.governance} />
     {/if}
-  </Section>
+  </div>
 </div>
 
 <style>
@@ -73,30 +80,42 @@
     gap: var(--sp-24);
   }
 
-  .read {
+  .part {
     display: grid;
-    gap: 4px;
+    gap: 6px;
+    min-width: 0;
   }
 
-  .read div {
+  .pit {
     display: flex;
-    justify-content: space-between;
-    gap: 8px;
-    min-height: var(--kv-row-h);
+    flex-wrap: wrap;
     align-items: baseline;
-    border-bottom: 1px solid var(--line);
+    gap: 2px 10px;
   }
 
-  dt {
+  .pit .k {
     font-size: var(--fs-13);
     color: var(--ink3);
   }
 
-  dd {
-    font-size: var(--fs-13);
+  .pit b {
+    font-size: var(--fs-14);
+    font-weight: 500;
     color: var(--ink);
-    text-align: right;
-    overflow-wrap: anywhere;
+  }
+
+  .cnt {
+    margin-left: 4px;
+    font-size: var(--fs-13);
+    font-weight: 400;
+    color: var(--ink3);
+  }
+
+  h4 {
+    margin-top: 8px;
+    font-size: var(--fs-13);
+    font-weight: 500;
+    color: var(--ink2);
   }
 
   .scroll {
