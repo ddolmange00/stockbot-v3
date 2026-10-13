@@ -34,6 +34,7 @@
 //! | `vi_state` | `vi_state.v2` | [`vi_state_schema_v2`] — additive 기준가·상한가·하한가 of the same answer (D-5-BAND-VI) |
 //! | `rank_snap` | `rank_snap.v1` | [`rank_snap_schema_v1`] — the collector's polled KRX ranking lists (`stock_stream::ranks`, STR-32 §3 PB-MOM) |
 //! | `sector_index_snap` | `sector_index_snap.v1` | [`sector_index_snap_schema_v1`] — the collector's polled KIS industry indexes (`stock_stream::sector_index`, SB-64) |
+//! | `credit_balance` | `credit_balance.v1` | [`credit_balance_schema_v1`] — the daily per-stock margin (신용) balances, KIS `FHPST04760000` (`stock_stream::credit_balance`, SB-64) |
 //! | `stream_coverage` | `stream_coverage.v1` | [`stream_coverage_schema_v1`] — what the collector's realtime socket covered, per instrument and TR (`stock_stream::coverage`, SB-47) |
 //! | `instrument_reference` | `instrument_reference.v1` | [`crate::analysis_schema`] |
 //! | `instrument_reference` | `instrument_reference.v2` | additive original share kind and separate equity/share dates |
@@ -179,6 +180,10 @@ pub const RANK_SNAP_V1: &str = "rank_snap.v1";
 pub const SECTOR_INDEX_SNAP_DATASET: &str = "sector_index_snap";
 /// One row per answered industry index of one poll, first contract.
 pub const SECTOR_INDEX_SNAP_V1: &str = "sector_index_snap.v1";
+/// Dataset of the daily per-stock margin balances (`stock_stream::credit_balance`, SB-64).
+pub const CREDIT_BALANCE_DATASET: &str = "credit_balance";
+/// One row per ticker, trade date and revision, first contract.
+pub const CREDIT_BALANCE_V1: &str = "credit_balance.v1";
 
 /// Dataset of what the collector's realtime socket covered (SB-47,
 /// `stock_stream::coverage`): per instrument and trade TR, the intervals it was
@@ -188,7 +193,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 46] = [
+pub const KNOWN: [(&str, &[&str]); 47] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -237,6 +242,9 @@ pub const KNOWN: [(&str, &[&str]); 46] = [
     (RANK_SNAP_DATASET, &[RANK_SNAP_V1]),
     // The collector's polled KIS industry indexes: the runner's intraday sector record rows (SB-64).
     (SECTOR_INDEX_SNAP_DATASET, &[SECTOR_INDEX_SNAP_V1]),
+    // The daily per-stock margin balances (SB-64): the runner's margin record row, the company
+    // report's 수급 section.
+    (CREDIT_BALANCE_DATASET, &[CREDIT_BALANCE_V1]),
     // What the collector's socket covered: why an S1 second has no row
     // (no trade, not subscribed, feed not proven alive) — SB-47.
     (STREAM_COVERAGE_DATASET, &[STREAM_COVERAGE_V1]),
@@ -538,6 +546,50 @@ pub fn sector_index_snap_schema_v1() -> Schema {
     ])
 }
 
+/// `credit_balance.v1` — one row per ticker and trade date (`deal_date`) of KIS
+/// `FHPST04760000` daily-credit-balance (`stock_stream::credit_balance`, SB-64): the margin loan
+/// (`loan_*`, 융자) and the stock loan for short sales (`short_loan_*`, 대주) — new, redeemed and
+/// outstanding shares and amounts, the outstanding rate and the offer rate.
+///
+/// * **The lag** (`basis` = `SETTLEMENT_T2`): the call is asked by settlement date and its newest
+///   row is the trade date two sessions before (measured 2026-08-02, 005930); every row carries
+///   its own `deal_date` and `settlement_date`, so a reader states the session it read.
+/// * **Values** as answered: shares and amounts as integers (the amounts' unit multiple is not
+///   established — kept raw, never rescaled), the two rates verbatim text; a blank field is
+///   `NULL`, never 0.
+/// * **Point in time**: `pit_available_at_ns` and `ingested_at_ns` are the answer's receipt;
+///   `request_date` the settlement date asked. A day's re-fetch of an unchanged row writes
+///   nothing; a changed one is the next `revision` (commit key `instrument_id`, `deal_date`,
+///   `revision`).
+pub fn credit_balance_schema_v1() -> Schema {
+    Schema::new(vec![
+        Field::new("market", DataType::Utf8, false),
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("deal_date", DataType::Date32, false),
+        Field::new("settlement_date", DataType::Date32, true),
+        Field::new("basis", DataType::Utf8, false),
+        Field::new("close", DataType::Int64, true),
+        Field::new("loan_new_qty", DataType::Int64, true),
+        Field::new("loan_redeem_qty", DataType::Int64, true),
+        Field::new("loan_balance_qty", DataType::Int64, true),
+        Field::new("loan_new_amount", DataType::Int64, true),
+        Field::new("loan_redeem_amount", DataType::Int64, true),
+        Field::new("loan_balance_amount", DataType::Int64, true),
+        Field::new("loan_balance_rate", DataType::Utf8, true),
+        Field::new("loan_offer_rate", DataType::Utf8, true),
+        Field::new("short_loan_new_qty", DataType::Int64, true),
+        Field::new("short_loan_redeem_qty", DataType::Int64, true),
+        Field::new("short_loan_balance_qty", DataType::Int64, true),
+        Field::new("short_loan_balance_rate", DataType::Utf8, true),
+        Field::new("short_loan_offer_rate", DataType::Utf8, true),
+        Field::new("request_date", DataType::Date32, false),
+        Field::new("pit_available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+    ])
+}
+
 /// `stream_coverage.v1` — one row per interval during which one instrument was
 /// subscribed on one realtime trade TR of the collector's socket (SB-47, owner
 /// principle "모르는 값이 없게"): an S1 second with no `bars` row is then
@@ -641,6 +693,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (VI_STATE_DATASET, VI_STATE_V2) => Ok(vi_state_schema_v2()),
         (RANK_SNAP_DATASET, RANK_SNAP_V1) => Ok(rank_snap_schema_v1()),
         (SECTOR_INDEX_SNAP_DATASET, SECTOR_INDEX_SNAP_V1) => Ok(sector_index_snap_schema_v1()),
+        (CREDIT_BALANCE_DATASET, CREDIT_BALANCE_V1) => Ok(credit_balance_schema_v1()),
         (STREAM_COVERAGE_DATASET, STREAM_COVERAGE_V1) => Ok(stream_coverage_schema_v1()),
         (INSTRUMENT_REFERENCE_DATASET, INSTRUMENT_REFERENCE_V1) => {
             Ok(instrument_reference_schema_v1())
@@ -696,7 +749,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 35] = [
+pub const NO_ROW_RULES: [&str; 36] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
@@ -709,6 +762,7 @@ pub const NO_ROW_RULES: [&str; 35] = [
     VI_STATE_DATASET,
     RANK_SNAP_DATASET,
     SECTOR_INDEX_SNAP_DATASET,
+    CREDIT_BALANCE_DATASET,
     STREAM_COVERAGE_DATASET,
     INSTRUMENT_REFERENCE_DATASET,
     FUNDAMENTAL_PERIODS_DATASET,

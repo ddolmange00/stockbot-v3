@@ -67,6 +67,23 @@
 //! milliseconds from the demand to its first price, and the cached minutes by
 //! session. The cache it fills is `<state-dir>/live_view.v2.sqlite`.
 //!
+//! # Daily credit balances
+//!
+//! ```text
+//! stock-stream --credit-daily --env-file <quote env file> --shadow-config <shadow_config.json> \
+//!              --lake-root <lake> [--request-date YYYY-MM-DD] [--symbols 005930,000660] \
+//!              [--rest-rate 8] [--token-cache-dir data/state] [--dry-run]
+//! ```
+//!
+//! SB-64 (`stock_stream::credit_balance`): once a day after the KR close, KIS
+//! `FHPST04760000` for every KR instrument of the deployed shadow config (or
+//! `--symbols`), asked at `--request-date` (default: today in Seoul), into
+//! `credit_balance.v1` — rows equal to their latest revision write nothing. One
+//! call per name at the client's pace (`--rest-rate`, the app key's budget); a
+//! failed call is counted and the sweep goes on. Prints one JSON line: the
+//! sweep, the partitions committed, the client's counters and the elapsed time.
+//! `--dry-run` calls and parses, and commits nothing.
+//!
 //! # Lake gc sweep
 //!
 //! ```text
@@ -781,6 +798,163 @@ async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
     Ok(())
 }
 
+/// The KR tickers of a shadow config's `instruments` (`venue_symbol.market` = `KR`).
+fn shadow_config_kr_tickers(path: &std::path::Path) -> Result<Vec<String>, StreamError> {
+    let refuse = |reason: String| StreamError::Config {
+        field: "--shadow-config",
+        reason,
+    };
+    let bytes =
+        std::fs::read(path).map_err(|error| refuse(format!("{}: {error}", path.display())))?;
+    let document: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|error| refuse(format!("{}: {error}", path.display())))?;
+    let instruments = document["instruments"]
+        .as_array()
+        .ok_or_else(|| refuse(format!("{} has no instruments list", path.display())))?;
+    let mut tickers: Vec<String> = instruments
+        .iter()
+        .filter(|instrument| instrument["venue_symbol"]["market"] == "KR")
+        .filter_map(|instrument| instrument["venue_symbol"]["symbol"].as_str())
+        .map(str::to_owned)
+        .collect();
+    tickers.sort();
+    tickers.dedup();
+    Ok(tickers)
+}
+
+/// `stock-stream --credit-daily …` (module doc, "Daily credit balances").
+async fn credit_daily(argv: Vec<String>) -> Result<(), StreamError> {
+    use stock_stream::credit_balance::{self, CreditBalanceWriter};
+    let mut env_file: Option<PathBuf> = None;
+    let mut shadow_config: Option<PathBuf> = None;
+    let mut lake_root: Option<PathBuf> = None;
+    let mut request_date: Option<String> = None;
+    let mut symbols: Vec<String> = Vec::new();
+    let mut dry_run = false;
+    let mut rest = RestConfig::default();
+    let mut iter = argv.into_iter().skip(1);
+    while let Some(flag) = iter.next() {
+        match flag.as_str() {
+            "--credit-daily" => {}
+            "--dry-run" => dry_run = true,
+            "--env-file" => env_file = Some(PathBuf::from(value(&mut iter, "--env-file")?)),
+            "--shadow-config" => {
+                shadow_config = Some(PathBuf::from(value(&mut iter, "--shadow-config")?));
+            }
+            "--lake-root" => lake_root = Some(PathBuf::from(value(&mut iter, "--lake-root")?)),
+            "--request-date" => request_date = Some(value(&mut iter, "--request-date")?),
+            "--symbols" => {
+                symbols = value(&mut iter, "--symbols")?
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+            }
+            "--rest-rate" => rest.rate_per_sec = rest_rate(&value(&mut iter, "--rest-rate")?)?,
+            "--token-cache-dir" => {
+                rest.token_cache_dir = Some(PathBuf::from(value(&mut iter, "--token-cache-dir")?));
+            }
+            other => {
+                return Err(StreamError::Config {
+                    field: "argument",
+                    reason: format!("unknown flag {other:?}"),
+                });
+            }
+        }
+    }
+    let tickers = match (symbols.is_empty(), &shadow_config) {
+        (false, None) => symbols,
+        (true, Some(path)) => shadow_config_kr_tickers(path)?,
+        _ => {
+            return Err(StreamError::Config {
+                field: "--shadow-config",
+                reason: "or --symbols, exactly one, names the tickers".to_string(),
+            });
+        }
+    };
+    if tickers.is_empty() {
+        return Err(StreamError::Config {
+            field: "--shadow-config",
+            reason: "names no KR instrument".to_string(),
+        });
+    }
+    let root = match (lake_root, dry_run) {
+        (Some(root), false) => Some(root),
+        (_, true) => None,
+        (None, false) => {
+            return Err(StreamError::Config {
+                field: "--lake-root",
+                reason: "is required unless --dry-run".to_string(),
+            });
+        }
+    };
+    let env_file = EnvFile::read(&env_file.ok_or(StreamError::Config {
+        field: "--env-file",
+        reason: "is required".to_string(),
+    })?)?;
+    let credentials = StreamCredentials::from_env_file(&env_file)?;
+    let started = wall_clock_ns()?;
+    let request_date = match request_date {
+        Some(raw) => chrono::NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d").map_err(|_| {
+            StreamError::Config {
+                field: "--request-date",
+                reason: format!("{raw:?} is not YYYY-MM-DD"),
+            }
+        })?,
+        None => local_datetime(started, market_tz(MarketId::Kr)).date_naive(),
+    };
+    tracing::info!(
+        namespace = credentials.namespace().code(),
+        env = credentials.env().code(),
+        tickers = tickers.len(),
+        request_date = %request_date,
+        rate_per_sec = rest.rate_per_sec,
+        writes = root.is_some(),
+        "stock-stream daily credit balances"
+    );
+    let mut api = KisRest::new(&credentials, &rest)?;
+    let (rows, sweep) = credit_balance::sweep(&mut api, &tickers, request_date).await?;
+    let commits = match &root {
+        Some(root) => {
+            let mut writer = CreditBalanceWriter::new(
+                root.clone(),
+                format!("stock-stream-credit-{}", std::process::id()),
+            );
+            Some(credit_balance::commit_sweep(
+                &mut writer,
+                &rows,
+                request_date,
+            )?)
+        }
+        None => None,
+    };
+    // Each committed month's superseded generations, past their day of grace.
+    let mut collected = BTreeMap::new();
+    if let (Some(root), Some(commits)) = (&root, &commits) {
+        let now = wall_clock_ns()?;
+        for partition in commits.keys() {
+            collected.insert(
+                partition.clone(),
+                credit_balance::collect_superseded(root, partition, now)?,
+            );
+        }
+    }
+    let elapsed_ms = (wall_clock_ns()? - started) / 1_000_000;
+    let stats = api.stats();
+    let line = serde_json::json!({
+        "sweep": sweep,
+        "commits": commits,
+        "gc": collected,
+        "dry_run": root.is_none(),
+        "rate_per_sec": rest.rate_per_sec,
+        "client": stats,
+        "elapsed_ms": elapsed_ms,
+    });
+    println!("{line}");
+    Ok(())
+}
+
 /// `stock-stream --live-probe …` (module doc, "Live probe").
 async fn live_probe(argv: Vec<String>) -> Result<(), StreamError> {
     let mut env_file: Option<PathBuf> = None;
@@ -1002,8 +1176,11 @@ async fn main() -> ExitCode {
     let probe = argv.iter().any(|arg| arg == "--rest-probe");
     let live_probe_mode = argv.iter().any(|arg| arg == "--live-probe");
     let lake_gc_mode = argv.iter().any(|arg| arg == "--lake-gc");
+    let credit_mode = argv.iter().any(|arg| arg == "--credit-daily");
     let result = if lake_gc_mode {
         lake_gc_sweep(argv)
+    } else if credit_mode {
+        credit_daily(argv).await
     } else if live_probe_mode {
         live_probe(argv).await
     } else if probe {
