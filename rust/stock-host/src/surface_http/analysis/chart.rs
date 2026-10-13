@@ -1415,7 +1415,7 @@ fn timeframes(lake: &Path, market: &str, live: bool) -> Value {
 // ── overlays (`chart-overlays` rule) ─────────────────────────────────────────
 
 /// The overlay rule version (bump on any change of a formula or window).
-pub const OVERLAY_RULE: &str = "chart-overlays.2026-10-04.completed.3";
+pub const OVERLAY_RULE: &str = "chart-overlays.2026-10-14.completed.4";
 /// Moving-average windows (bars).
 const MA_WINDOWS: [usize; 4] = [5, 20, 60, 120];
 /// Bollinger window and width (population standard deviations).
@@ -1427,6 +1427,11 @@ const PROFILE_MIN_BARS: usize = 60;
 const PROFILE_BINS: usize = 24;
 /// The 252-session range window (daily only; legacy wire name `range_52w`).
 const RANGE_WINDOW: usize = 252;
+/// Period-return windows (sessions back from the last completed close): one
+/// week, one, three and six months, one year — `period_returns` (desk key-stat
+/// strip, 2026-10-14 G5). Year to date is the change from the last close of the
+/// previous calendar year, read from the served bars' trade dates.
+const RETURN_WINDOWS: [(&str, usize); 5] = [("w1", 5), ("m1", 21), ("m3", 63), ("m6", 126), ("y1", 252)];
 
 /// A receipt for chart geometry, not a company-analysis or runner input pin.
 /// Filter before calculating, then align each point back to the displayed
@@ -1773,6 +1778,7 @@ fn overlays(
         "edge_stats": edge::EDGE_RULE_TEXT,
         "range_52w": "최근 완료 일봉 252세션 고가 최고·저가 최저와 마지막 종가의 위치(%) — 달력 52주 범위는 별도 미구현",
         "change_pct": "직전 봉 종가 대비 종가 변화율(%)",
+        "period_returns": "마지막 완료 종가의 기간 변화율(%) — 5·21·63·126·252세션 전 종가 대비, 연초 이후 = 지난해 마지막 완료 종가 대비(일봉만)",
     });
     let Some(first) = series.first() else {
         return json!({"rule_version": OVERLAY_RULE, "rules": rule, "blank_reason": "봉 없음"});
@@ -1918,6 +1924,9 @@ fn overlays(
         },
         "setups": setups::setups_overlay(tf, setups::kernel_input(series, scale, edge.and_then(|e| e.kernel_volume.as_deref())), edge.map(|e| e.days.as_slice()), edge.and_then(|e| stock_analysis::scan_setups::setup_money_floor(e.market)), &setup_cuts, from, scale, &|i| label_at(labels, from, i)),
         "edge_stats": edge_stats,
+        "period_returns": if tf == Tf::D1 { period_returns(series, from, labels) } else {
+            json!({"blank_reason": "기간 변화율은 일봉에서(완료 종가)"})
+        },
         "range_52w": if tf == Tf::D1 { range_52w(series, from, labels, scale) } else {
             json!({"blank_reason": match tf {
                 Tf::W1 | Tf::MN1 => "주봉·월봉 — 252세션 범위는 일봉에서",
@@ -2692,6 +2701,68 @@ fn structure(
             &unlabelled,
         ),
         _ => unstated("chart structure", key),
+    });
+    value
+}
+
+/// Period returns over completed daily closes (G5): `w1`·`m1`·`m3`·`m6`·`y1`
+/// = the last close against the close that many sessions back, `ytd` = against
+/// the last close of the previous calendar year (found among the served bars'
+/// trade dates — `series[from..]` carry labels). A window the series does not
+/// reach, or a zero base, is `null` with its reason; nothing is filled in.
+fn period_returns(series: &[Row], from: usize, labels: &[String]) -> Value {
+    let Some(last) = series.last() else {
+        return json!({"blank_reason": "봉 없음"});
+    };
+    let n = series.len();
+    let change = |base: i64| -> Value {
+        if base > 0 {
+            pct((last.close - base) as f64 / base as f64 * 100.0)
+        } else {
+            Value::Null
+        }
+    };
+    let mut out = serde_json::Map::new();
+    for (key, back) in RETURN_WINDOWS {
+        let value = if n > back { change(series[n - 1 - back].close) } else { Value::Null };
+        out.insert(key.to_string(), value);
+    }
+    let last_label = labels.last().map(String::as_str);
+    let year = last_label.and_then(|l| l.get(..4));
+    // The last served bar of an earlier year: its index in `labels` is its offset from `from`.
+    let ytd_base = year.and_then(|y| {
+        labels
+            .iter()
+            .rposition(|l| l.get(..4).is_some_and(|ly| ly < y))
+            .map(|k| (k, from + k))
+    });
+    out.insert(
+        "ytd".to_string(),
+        ytd_base.map_or(Value::Null, |(_, i)| change(series[i].close)),
+    );
+    out.insert(
+        "ytd_base_date".to_string(),
+        ytd_base.map_or(Value::Null, |(k, _)| json!(labels[k].as_str())),
+    );
+    out.insert("as_of".to_string(), last_label.map_or(Value::Null, |l| json!(l)));
+    out.insert("blank_reason".to_string(), Value::Null);
+    let mut value = Value::Object(out);
+    blank::reason_nulls(&mut value, |key: &str| match key {
+        "ytd" | "ytd_base_date" if ytd_base.is_none() => blank::unjudgeable(
+            "받은 일봉 안에 지난해 마지막 거래일이 없음 — 연초 이후 변화율의 기준 종가 없음",
+            "완료 일봉 거래일",
+            "지난해 봉 없음",
+        ),
+        "as_of" => blank::not_applicable("받은 봉에 거래일 이름표가 없음"),
+        k if RETURN_WINDOWS.iter().any(|(w, back)| *w == k && n <= *back) => {
+            let back = RETURN_WINDOWS.iter().find(|(w, _)| *w == k).map_or(0, |(_, b)| *b);
+            blank::unjudgeable(
+                format!("완료 일봉 {n}세션 — {back}세션 전 종가가 없음"),
+                "완료 일봉",
+                "세션 부족",
+            )
+        }
+        _ => blank::unjudgeable("기준 종가가 0 이하 — 변화율 계산 불가", "완료 일봉 종가", "기준 0"),
     });
     value
 }

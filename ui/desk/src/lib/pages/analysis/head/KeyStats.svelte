@@ -4,9 +4,11 @@
    * 거래량·거래대금 · 외국인·기관(국장, 마지막 정산일) · 다음 일정. 상자 없이 라벨(흐린 글) + 값(고정폭 숫자), 좁으면 줄을 바꾼다(말줄임 없음).
    * 값은 서버 값 그대로 — 판정·점수를 새로 만들지 않는다: 시총·PER·PBR = `metric_evaluations.v1`, 52주 = 일봉 겹침 `range_52w`,
    * 거래량 = 실시간 값(없으면 마지막 일봉), 투자자 = `flow.investor_daily` 마지막 행(없으면 `investor_latest` 수량), 일정 = `upcoming_earnings`.
+   * 아래 둘째 줄 = 기간 변화율(일봉 겹침 `period_returns`, G5 — 1주 · 1달 · 3달 · 6달 · 연초 이후 · 1년, 완료 종가 기준). TradingView 종목 페이지의
+   * 기간 수익률 띠를 빌렸다(값은 우리 서버 것).
    * 값이 없는 칸은 흐린 짧은 말 + 툴팁 사유(0·"—"로 채우지 않는다). 목표가는 싣지 않는다(가격 판단처럼 읽힌다 — 실적 절의 컨센서스).
    */
-  import type { ChartData, FlowBody, OverviewBody } from '../../../data/instrument';
+  import type { ChartData, FlowBody, OverviewBody, PeriodKey } from '../../../data/instrument';
   import type { LiveQuote } from '../../../data/live';
   import { tip } from '../../../shell/tooltip.svelte';
   import { field, metricValueText, numberText, priceText } from '../view';
@@ -31,6 +33,16 @@
   const metric = (key: string) => evals?.metrics.find((m) => m.metric === key) ?? null;
   const gapOf = (f: string) => body?.gaps.find((g) => g.field === f)?.reason ?? null;
   const range = $derived(daily?.tf === 'D1' ? (daily.overlays?.range_52w ?? null) : null);
+  const periods = $derived(daily?.tf === 'D1' ? (daily.overlays?.period_returns ?? null) : null);
+  const PERIODS: { key: PeriodKey; label: string }[] = [
+    { key: 'w1', label: '1주' },
+    { key: 'm1', label: '1달' },
+    { key: 'm3', label: '3달' },
+    { key: 'm6', label: '6달' },
+    { key: 'ytd', label: '연초 이후' },
+    { key: 'y1', label: '1년' },
+  ];
+  const signedPctText = (v: number) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}%`;
   const lastBar = $derived(daily?.tf === 'D1' ? (daily.bars?.at(-1) ?? null) : null);
 
   const volume = $derived.by(() => {
@@ -142,7 +154,33 @@
   </div>
 </div>
 
+{#if periods && !periods.blank_reason}
+  <div class="pr" aria-label="기간 변화율{periods.as_of ? ` — ${periods.as_of} 종가 기준` : ''}">
+    {#each PERIODS as p (p.key)}
+      {@const v = periods[p.key]}
+      <div class="st">
+        <span class="k">{p.label}</span>
+        {#if v !== null}
+          <b class="tnum" class:up={v > 0} class:down={v < 0} use:tip={p.key === 'ytd' && periods.ytd_base_date ? `${periods.ytd_base_date} 종가 대비` : null}>{signedPctText(v)}</b>
+        {:else}
+          <span class="none" use:tip={periods.reasons[p.key]}>값 없음</span>
+        {/if}
+      </div>
+    {/each}
+  </div>
+{/if}
+
 <style>
+  .pr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 18px;
+    padding: 6px 0 10px;
+    border-bottom: 1px solid var(--line);
+    min-width: 0;
+  }
+
   .ks {
     display: flex;
     flex-wrap: wrap;

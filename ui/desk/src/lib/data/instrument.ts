@@ -861,6 +861,11 @@ export interface ChartOverlays {
     position_pct: number | null;
     blank_reason: string | null;
   } | null;
+  /**
+   * 기간 변화율(일봉 완료 종가, 2026-10-14 G5) — 1주(5) · 1달(21) · 3달(63) · 6달(126) · 1년(252세션) 전 종가 대비 · 연초 이후(지난해 마지막
+   * 완료 종가 대비). 값 없는 칸은 `<칸>_blank_reason`. 옛 서버·분봉이면 null.
+   */
+  period_returns: PeriodReturns | null;
   /** 지지·저항 존 목록(STR-24) — 옛 서버면 null. */
   zones: ZoneList | null;
   /** 시장구조 증거(DAT-25, 관측 전용) — 옛 서버면 null. */
@@ -972,6 +977,22 @@ function parseOverlays(value: unknown, path: string, bars: number): ChartOverlay
       position_pct: numOrNull(opt(r, 'position_pct'), `${p}.position_pct`),
       blank_reason: strOrNull(opt(r, 'blank_reason'), `${p}.blank_reason`),
     })),
+    period_returns: sub('period_returns', (r, p) => {
+      const n = (k: string) => numOrNull(opt(r, k), `${p}.${k}`);
+      const why = (k: string) => strOrNull(opt(r, `${k}_blank_reason`), `${p}.${k}_blank_reason`);
+      return {
+        w1: n('w1'),
+        m1: n('m1'),
+        m3: n('m3'),
+        m6: n('m6'),
+        y1: n('y1'),
+        ytd: n('ytd'),
+        ytd_base_date: strOrNull(opt(r, 'ytd_base_date'), `${p}.ytd_base_date`),
+        as_of: strOrNull(opt(r, 'as_of'), `${p}.as_of`),
+        reasons: Object.fromEntries((['w1', 'm1', 'm3', 'm6', 'y1', 'ytd'] as const).map((k) => [k, why(k)])) as Record<PeriodKey, string | null>,
+        blank_reason: strOrNull(opt(r, 'blank_reason'), `${p}.blank_reason`),
+      };
+    }),
     zones: parseZoneList(opt(o, 'zones'), `${path}.zones`),
     structure: parseMarketStructure(opt(o, 'structure'), `${path}.structure`),
     patterns: parseChartPatterns(opt(o, 'patterns'), `${path}.patterns`),
@@ -979,6 +1000,23 @@ function parseOverlays(value: unknown, path: string, bars: number): ChartOverlay
     edge_stats: parseEdgeStats(opt(o, 'edge_stats'), `${path}.edge_stats`),
     blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
   };
+}
+
+/** 기간 변화율 칸(서버 `overlays.period_returns`). */
+export type PeriodKey = 'w1' | 'm1' | 'm3' | 'm6' | 'y1' | 'ytd';
+
+export interface PeriodReturns {
+  w1: number | null;
+  m1: number | null;
+  m3: number | null;
+  m6: number | null;
+  y1: number | null;
+  ytd: number | null;
+  ytd_base_date: string | null;
+  as_of: string | null;
+  /** 값 없는 칸의 사유(서버 `<칸>_blank_reason`). */
+  reasons: Record<PeriodKey, string | null>;
+  blank_reason: string | null;
 }
 
 export interface Timeframe {
