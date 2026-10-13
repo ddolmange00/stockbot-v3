@@ -171,6 +171,14 @@ function Get-CapabilityTemplates {
             'S04_SWING_BREAKOUT@1.6.0' = 'the starter''s source axis only, its candidates come from the setup discovery - STRATEGY.md 3-5: confirms, never originates'
         }
     }
+    # OHLCV.M5 (STR-32 WP2 confirm_tf, lead 46 / c2 2026-10-13): a bar lane deploy init builds for a declared intraday
+    # timeframe - KR rolled up from the M1 tape (boot_document puts the OHLCV.M1 table's provider on the route), US from the
+    # S1 socket prints; stated on KIS_WS like the M15 / M30 / H1 tables. Six packages declare it optional, 450000 ms.
+    $templates['OHLCV.M5'] = [pscustomobject]@{
+        About = 'OHLCV.M5 (STR-32 WP2): the five-minute bar lane the confirm kernel reads (entry.confirm_tf), rolled up by the host from the M1 tape (KR) or the socket prints (US) like the M15 lane; optional for every declaring package, a missing lane leaves only that candidate unjudged.'
+        Keys  = @('provider = "KIS_WS"') + $daily
+        Notes = @{}
+    }
     return $templates
 }
 
