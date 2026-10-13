@@ -49,7 +49,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::error::StreamError;
 use crate::hot::UsVenue;
-use crate::live::demand::{UiDemandDocument, UiWatch, ui_demand_path};
+use crate::live::demand::{UiDemandKind, UiWatch, read_watches, ui_demand_current_path};
 use crate::live::fetch::{
     LiveBar, MinuteRow, PAGE_ROWS, QuoteFacts, bars_from_rows_with_hours, kr_anchor_before,
     kr_book, kr_book_facts, kr_chart_facts, kr_day_page, kr_latest, kr_rows, local_hms, us_book,
@@ -755,7 +755,7 @@ impl LiveWatch {
             return;
         }
         self.demand_read_at_ns = now_ns;
-        let path = ui_demand_path(&self.config.state_dir);
+        let path = ui_demand_current_path(&self.config.state_dir);
         let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         // Re-read on a change, and at least every few seconds for the leases.
         if mtime.is_some() && mtime == self.demand_mtime && !self.demand.is_empty() {
@@ -763,13 +763,16 @@ impl LiveWatch {
             return;
         }
         self.demand_mtime = mtime;
-        let watches = match UiDemandDocument::read(&self.config.state_dir) {
-            Ok(Some(document)) => {
-                let (live, refused) = document.live(now_ns);
+        // The live view follows what the desk opened (`WATCH`); a listed or searched name's
+        // minutes come from the REST tape (`ui_demand.v2`, decision ⑩).
+        let watches = match read_watches(&self.config.state_dir, now_ns) {
+            Ok(Some((live, refused))) => {
                 for reason in refused {
                     tracing::warn!(reason = %reason, "ui demand entry refused");
                 }
-                live
+                live.into_iter()
+                    .filter(|watch| watch.kind == UiDemandKind::Watch)
+                    .collect()
             }
             Ok(None) => Vec::new(),
             Err(error) => {

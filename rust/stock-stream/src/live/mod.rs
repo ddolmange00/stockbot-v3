@@ -37,7 +37,11 @@ pub mod store;
 pub mod sweep;
 pub mod watch;
 
-pub use demand::{UI_DEMAND_FILE, UiDemandDocument, UiDemandEntry, UiWatch};
+pub use demand::{
+    UI_DEMAND_EXPOSED_MAX, UI_DEMAND_FILE, UI_DEMAND_SEARCH_MAX, UI_DEMAND_V2_FILE,
+    UI_DEMAND_V2_SCHEMA, UiDemandDocument, UiDemandDocumentV2, UiDemandEntry, UiDemandEntryV2,
+    UiDemandKind, UiWatch, read_watches,
+};
 pub use session::DisplaySession;
 pub use store::{LIVE_STORE_FILE, LiveReader, LiveStore};
 pub use watch::{LiveCalendars, LiveConfig, LiveInput, LiveView, LiveWatch};

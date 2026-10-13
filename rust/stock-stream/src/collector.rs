@@ -141,7 +141,7 @@ use crate::error::StreamError;
 use crate::hot::{HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
 use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
 use crate::lake_gc::{self, PinAuthority};
-use crate::live::demand::{UiDemandDocument, UiWatch};
+use crate::live::demand::{UiDemandKind, UiWatch, read_watches};
 use crate::live::sweep::{QuietWindow, SweepConfig, SweepView};
 use crate::live::watch::{LiveCalendars, LiveConfig, LiveInput, LiveView};
 use crate::pending_book::{PendingBookView, PendingBooks, pending_book_targets};
@@ -1001,8 +1001,8 @@ impl Collector {
         if self.live.is_none() {
             return;
         }
-        match UiDemandDocument::read(&self.options.state_dir) {
-            Ok(Some(document)) => self.ui = document.live(now_ns).0,
+        match read_watches(&self.options.state_dir, now_ns) {
+            Ok(Some((live, _))) => self.ui = live,
             Ok(None) => self.ui.clear(),
             Err(error) => {
                 tracing::warn!(error = %error, "ui demand not read; the last one is followed");
@@ -1246,9 +1246,17 @@ impl Collector {
                 ));
             }
         }
-        // The desk's claims (module doc, "The desk"): the same lowest rank,
-        // and kept off the REST tape below.
+        // The desk's claims (module doc, "The desk"): the same lowest rank. What the desk opened
+        // (`WATCH`) is kept off the REST tape below — the live view fetches it; a listed or
+        // searched name (`ui_demand.v2` `EXPOSED` / `SEARCH`, decision ⑩) rides the tape at its
+        // end, so its minutes reach the lake and the chart, never ahead of a trading claim.
         let desk_from = claims.len();
+        let watch_kinds: Vec<UiDemandKind> = self
+            .ui
+            .iter()
+            .filter(|w| w.market == market)
+            .map(|w| w.kind)
+            .collect();
         for watch in self.ui.iter().filter(|w| w.market == market) {
             let id = match watch.us_venue {
                 Some(venue) => format!("{}:{}", venue.realtime_code(), watch.symbol),
@@ -1286,7 +1294,9 @@ impl Collector {
                     line.wire = Some(wire.ticker.clone());
                     line.status = "NOT_ALLOCATED";
                     named.entry(wire.ticker).or_default().push(index);
-                    if claim >= desk_from {
+                    if claim >= desk_from
+                        && watch_kinds.get(claim - desk_from) == Some(&UiDemandKind::Watch)
+                    {
                         desk_demands.push(demands.len());
                     }
                     demands.push(Demand {
@@ -2391,15 +2401,16 @@ pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec
         if hot.market() == MarketId::Us && us_venue.is_none() {
             continue;
         }
-        // Every claim of it an `OBSERVING` candidate's: no boundary book
-        // (`TapeTarget::book_due`).
+        // Every claim of it an `OBSERVING` candidate's, or the desk's (a listed or searched name,
+        // `ui_demand.v2`): no boundary book (`TapeTarget::book_due`) — nothing is sized on it.
         let observing_only = demands
             .iter()
             .filter(|demand| demand.instrument_id.as_str() == ticker)
             .all(|demand| {
-                demand.reason == DemandReason::EntryNearCandidate
-                    && crate::hot_demand::urgency_tier(demand.urgency)
-                        == Some(crate::hot_demand::PRIORITY_OBSERVING)
+                demand.reason == DemandReason::OnDemandUi
+                    || (demand.reason == DemandReason::EntryNearCandidate
+                        && crate::hot_demand::urgency_tier(demand.urgency)
+                            == Some(crate::hot_demand::PRIORITY_OBSERVING))
             });
         targets.push(TapeTarget {
             instrument_id: ticker.to_string(),
