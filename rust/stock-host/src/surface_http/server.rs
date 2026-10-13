@@ -35,6 +35,7 @@
 //! | `GET /api/v1/setups?market=KR\|US[&setup=&timing=&archetype=&bucket=]` | `ui.setup_screen.v1` — the latest knowable `scan_setup` run as one row per fired pair, server facets, the runner's candidate on the pair, read on request ([`super::setup_screen`], STR-31 §6) |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US[&account=]` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request; the market's Shadow account, or with `account=` that account (blank `422`, unknown `404`) |
 //! | `GET /api/v1/runtime/review?market=KR\|US[&account=]` | `ui.runtime_review.v1` (plan/UI.md §18), read on request (same `account=` rule) |
+//! | `GET /api/v1/runtime/measure?market=KR\|US[&account=]` | `ui.runtime_measure.v1` — the §16 goal measurements (weekly return against the 10–30 % band, the largest winners' share, R by week and axis, the locked recalibration cells, the capacity record; [`super::runtime::measure`]), read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/paper?market=KR\|US&account=` | `ui.runtime_paper.v1` — a paper (모의투자) account's venue status, broker cash, unknown orders, reconcile divergence and contest conditions, read on request (blank `422`, unknown `404`; [`super::runtime::paper`]) |
 //! | `GET /api/v1/runtime/venue-compare?market=KR\|US&account=` | `ui.runtime_venue_compare.v1` — the market's Shadow account beside the named paper account, read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/paper-accounts` | `ui.runtime_paper_accounts.v1` — every paper account the runner's `paper_account_status.json` states or the deployment declares (`OPEN`/`EXCLUDED` and why, the opening record, whether the runtime now beating wrote the file), or "모의 계좌 미선언", read on request |
@@ -164,6 +165,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/setups", get(setup_screen_model))
         .route("/api/v1/runtime/portfolio", get(runtime_portfolio))
         .route("/api/v1/runtime/review", get(runtime_review))
+        .route("/api/v1/runtime/measure", get(runtime_measure))
         .route("/api/v1/runtime/paper", get(runtime_paper))
         .route("/api/v1/runtime/venue-compare", get(runtime_venue_compare))
         .route(
@@ -1244,6 +1246,29 @@ async fn runtime_review(
         runtime::review::RUNTIME_REVIEW,
         |config, names, pairs, now| {
             runtime::review::review_for(
+                config,
+                names,
+                last(pairs, "market"),
+                last(pairs, "account"),
+                now,
+            )
+        },
+    )
+    .await
+}
+
+async fn runtime_measure(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read(
+        state,
+        query,
+        headers,
+        runtime::measure::RUNTIME_MEASURE,
+        |config, names, pairs, now| {
+            runtime::measure::measure_for(
                 config,
                 names,
                 last(pairs, "market"),
