@@ -321,8 +321,8 @@ pub struct CandidateArms<'a> {
     pub slippage: Fixed,
     /// The planner's notional cap in units of the 1R budget, `(num, den)`:
     /// an entry's notional is held to `U × num / den` (the account policy's
-    /// `per_instrument_ppm` over the package's risk rate in ppm — 20 % ÷
-    /// 0.5 % = 40 × 1R). `None`: uncapped, said on the row.
+    /// `per_instrument_ppm` over the package's risk rate in ppm — 30 % ÷
+    /// 0.5 % = 60 × 1R). `None`: uncapped, said on the row.
     pub notional_cap: Option<(i64, i64)>,
     /// The instrument's completed daily bars, any order.
     pub bars: &'a [ForwardBar],

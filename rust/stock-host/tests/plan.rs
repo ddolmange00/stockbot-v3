@@ -2095,14 +2095,15 @@ fn adv_participation_clips_the_size_and_refuses_below_one_share() {
     assert!(row.missing_condition().unwrap().contains("ADV"));
 }
 
-/// The notional cap is 20 % of the capital base. A pullback entry of 10 000
-/// with a stop of 9 999 has limit 10 100 and risk 101, so the 1R size of a
-/// 10 100 000 base is 500 shares; the cap is exactly 2 020 000 = 200 × 10 100
-/// — granted to the won. Five won less of base caps it at 2 019 999, which
-/// the 200th share would exceed by one won: 199. A base whose cap is below
-/// one share (50 000 → 10 000) refuses (`CAPITAL_DENY`, policy).
+/// The notional cap is 30 % of the capital base (정민님 2026-10-13 "전 종목 30%").
+/// A pullback entry of 10 000 with a stop of 9 999 has limit 10 100 and risk
+/// 101, so the 1R size of a 10 100 000 base is 500 shares; the cap is exactly
+/// 3 030 000 = 300 × 10 100 — granted to the won. Five won less of base caps
+/// it at floor(3 029 998.5) = 3 029 998, which the 300th share would exceed by
+/// two won: 299. A base whose cap is below one share (30 000 → 9 000; its 1R
+/// size is one share) refuses (`CAPITAL_DENY`, policy).
 #[test]
-fn the_notional_cap_is_twenty_percent_to_the_won() {
+fn the_notional_cap_is_thirty_percent_to_the_won() {
     let at = at_default();
     let tight = Geometry {
         entry: 10_000,
@@ -2119,18 +2120,18 @@ fn the_notional_cap_is_twenty_percent_to_the_won() {
     let (exact, _) = run(10_100_000);
     let batch = exact.ok();
     assert_eq!(batch.plans[0].intents[0].limit(), Some(price(10_100)));
-    assert_eq!(batch.plans[0].intents[0].qty().raw(), 200);
+    assert_eq!(batch.plans[0].intents[0].qty().raw(), 300);
     let grant = &batch.allocation.as_ref().unwrap().record.grants[0];
     assert!(
         grant.is_granted(),
-        "exactly 20 % is inside the instrument ceiling"
+        "exactly 30 % is inside the instrument ceiling"
     );
-    assert_eq!(numbers(capital_links(&batch)[0])["qty"], (200, 0));
+    assert_eq!(numbers(capital_links(&batch)[0])["qty"], (300, 0));
 
     let (over, _) = run(10_099_995);
-    assert_eq!(over.ok().plans[0].intents[0].qty().raw(), 199);
+    assert_eq!(over.ok().plans[0].intents[0].qty().raw(), 299);
 
-    let (small, id) = run(50_000);
+    let (small, id) = run(30_000);
     let row = assert_refused(&small, &id, NoTradeReason::CapitalDeny);
     assert!(row.missing_condition().unwrap().contains("notional cap"));
 }
@@ -2173,7 +2174,7 @@ fn venue_fee(fees: &FeeSchedule, limit: i64, qty: i64) -> i64 {
 ///
 /// Sizing: a 4 800 000 base with the base geometry gives the risk budget's
 /// floor(4 800 000 × 50 / (10 000 × 800)) = floor(30.0) = 30 (decision h: no
-/// multiplier); the notional cap floor(960 000 / 10 300) = 93 does not clip.
+/// multiplier); the notional cap floor(1 440 000 / 10 300) = 139 does not clip.
 #[test]
 fn the_fee_budget_covers_every_split_of_the_order() {
     let at = at_default();
@@ -2495,8 +2496,8 @@ fn the_outbox_budget_caps_the_plans_and_refuses_the_rest() {
 /// plan and 1 300 000 of cash on a 10 000 000 base:
 ///
 /// ```text
-/// A  pullback 10 000 / 9 999: limit 10 100, 1R size 495, notional cap 198
-///    requested = 198 × 10 100 + ceil(299.97) + 197 = 2 000 297   refused, cash
+/// A  pullback 10 000 / 9 999: limit 10 100, 1R size 495, notional cap 297
+///    requested = 297 × 10 100 + ceil(449.955) + 296 = 3 000 446  refused, cash
 /// B  base geometry: 62 × 10 300 + 157 = 638 757                   granted
 /// C  base geometry: 638 757 — cash would cover it (661 243 left)  cut
 /// ```
@@ -2536,7 +2537,7 @@ fn a_refused_request_uses_none_of_the_outbox_budget() {
     assert_eq!(denied.counterfactual(), Counterfactual::Capital);
     let denial = denied.capital_denial().expect("the capital axis");
     assert_eq!(denial.reason_code(), "INSUFFICIENT_CASH");
-    assert_eq!(denial.requested(), money(2_000_297));
+    assert_eq!(denial.requested(), money(3_000_446));
     assert!(denied.competing_opportunity().is_none());
     let cut_row = row_of(&batch, &cut);
     assert!(
@@ -3681,7 +3682,7 @@ fn a_second_pair_on_one_instrument_is_refused_by_name() {
 /// legs     = 9 750, ⌊9 625⌋ on the 10 grid = 9 620, each above X
 /// Σ(p − H) = 700 + 450 + 320 = 1 470       Σp = 29 370
 /// 1R       = 10 000 000 × 50 bp = 50 000   (no target: × 1.0)
-/// budget   = min(50 000, 2 000 000 × 1 470 / 29 370 = 100 102) = 50 000
+/// budget   = min(50 000, 3 000 000 × 1 470 / 29 370 = 150 153) = 50 000
 /// q        = ⌊50 000 / 1 470⌋ = 34 a tranche, 102 in all
 /// risk     = 34 × 1 470 = 49 980 ≤ 1R     notional = 34 × 29 370 = 998 580
 /// entry    = 34 at 10 000: loss 34 × 700 = 23 800, fee ⌈51⌉ + 33 = 84

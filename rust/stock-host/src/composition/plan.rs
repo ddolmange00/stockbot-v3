@@ -166,7 +166,7 @@
 //! final_mult  = clamp(rr_mult × grade × vol × regime × overheat, 0.25, 2.0)   recorded only
 //! qty         = floor(capital_base × risk_bp / (10_000 × risk))
 //! qty         = min(qty, floor(floor(ADV × 1 %) / limit))              ADV absent: not clipped, stamped
-//! qty         = min(qty, floor(floor(capital_base × 20 %) / limit))    notional cap
+//! qty         = min(qty, floor(floor(capital_base × 30 %) / limit))    notional cap
 //! fee_budget  = ceil(qty × limit × commission_rate) + (qty − 1)       every split of the order covered
 //! requested   = qty × limit + fee_budget                              what `reserve` locks
 //! ```
@@ -179,7 +179,7 @@
 //! and the §9 macro dial are computed and stamped on the `CAPITAL_DECISION`
 //! link (`final_mult`, `<axis>_mult`, `macro_mult`, with
 //! [`SIZE_MULT_RECORDED_ONLY`] = 1) and never applied; the caps left are
-//! feasibility only (notional 20 % · profile 30 %, ADV 1 %, cash, tick, price
+//! feasibility only (notional 30 % · profile 30 %, ADV 1 %, cash, tick, price
 //! limit). The spread over [`MAX_SPREAD_BP`] is stamped [`SPREAD_ABOVE_CAP`]
 //! and `spread_bp`, not refused, and reward/risk below 1.5 is stamped
 //! [`RR_BELOW_FLOOR`], not refused. `rr_mult`:
@@ -230,7 +230,7 @@
 //! what to apply then. A `TARGET_WEIGHT` tranche is not dialled. Market band,
 //! drawdown and loss streak are abolished (`STRATEGY.md` §5-3, §8). The ADV
 //! is the legacy 20-session average traded value of the indicator baseline
-//! (`forecast_inputs::indicator_adv`). The 20 % cap is the policy's
+//! (`forecast_inputs::indicator_adv`). The 30 % cap is the policy's
 //! `per_instrument_ppm` — the same number arbitration holds the request to.
 //!
 //! The fee budget covers the venue's rounding. The shadow venue charges each
@@ -251,7 +251,7 @@
 //! | spread | 50 bp of the mid, stamped only (decision h) | `WAVE2_CONTRACT` §6; mid basis = `stock_provider::quote::SPREAD_BASIS` |
 //! | stale market | ≥ 15 min | `stock_execution::ENTRY_BLOCK_TIER_NS`; `STRATEGY.md` §8 |
 //! | stale quote | above [`PlanPolicy::quote_max_age_ns`] | the venue's preflight check 13 (`StaleThresholds::quote_ns`) |
-//! | notional cap | 20 % of capital (`per_instrument_ppm` 200 000) | `STRATEGY.md` §6 |
+//! | notional cap | 30 % of capital (`per_instrument_ppm` 300 000) | `STRATEGY.md` §6 (정민님 2026-10-13 "전 종목 30%") |
 //! | sector · pending | 1 000 000 ppm (non-binding) | `STRATEGY.md` §6 경고선 |
 //!
 //! # §4-1 invalidation model (`SWING_PM_V3`, PLAN STR-27)
@@ -435,7 +435,7 @@ use stock_runtime::trial::PackagePin;
 use stock_strategy::accumulate::Grade;
 use stock_strategy::accumulate::tranche::{TRANCHES, TrancheSizing, size_tranche};
 use stock_strategy::ir::{CompiledPackage, NormalizedStrategyIr};
-use stock_strategy::lifecycle::CandidateRegistry;
+use stock_strategy::lifecycle::{CandidateRecord, CandidateRegistry};
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
@@ -526,10 +526,11 @@ pub const ADV_PARTICIPATION_BP: u32 = 100;
 pub const MAX_SPREAD_BP: u32 = 50;
 
 /// The notional cap of one position, in ppm of the capital base
-/// (`STRATEGY.md` §6 "포지션 notional 캡 20% 계좌자본"). [`PlanPolicy::v1`]
+/// (`STRATEGY.md` §6 "포지션 notional 캡 30% 계좌자본"; 정민님 2026-10-13 "전 종목
+/// 30%로 해" — every instrument, as the ladder profiles' C3 30 %). [`PlanPolicy::v1`]
 /// hands it to arbitration as `per_instrument_ppm`; the sizing reads the
 /// policy's value.
-pub const NOTIONAL_CAP_PPM: u32 = 200_000;
+pub const NOTIONAL_CAP_PPM: u32 = 300_000;
 
 /// The sector used for an instrument whose facts name none.
 pub const UNCLASSIFIED_SECTOR: &str = "UNCLASSIFIED";
@@ -2209,7 +2210,8 @@ fn prepare<'a>(
     );
     let suffix = account_suffix(input.account.account.account_id(), input.mode);
     let setup = setup_draft(candidate, &compiled.frozen.ir, &compiled.abi, input)?;
-    let playbook = draft_playbook(&compiled.frozen.ir, setup.as_ref());
+    let playbook = draft_playbook(&compiled.frozen.ir, setup.as_ref())
+        .map(|playbook| after_breakout(playbook, draft, input.candidates.get(candidate), facts));
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,
@@ -3436,6 +3438,35 @@ fn draft_playbook(ir: &NormalizedStrategyIr, setup: Option<&SetupDraft>) -> Opti
         .map(|_| Playbook::Mom)
 }
 
+/// The playbook the draft's trigger fired under (lead 46 pre-install review
+/// 2026-10-13): a `PB-BRK` pair whose breakout a D1 close confirmed fires by the
+/// `PB-BRK-PB` rule (`scan.rs` `playbook_verdict`), so it is scored on the
+/// `PB-BRK-PB` table and carded `PB_BRK_PB` — the same test on the same inputs:
+/// `playbook_entry::breakout_confirmed` over the scenario's `E`, the candidate's
+/// `ready_at_ns` and the runner's last [`super::score_geometry::BREAKOUT_LOOKBACK`]
+/// completed D1 bars (a breakout older than those is not seen here). Every other
+/// playbook, and a draft without its record or facts, keeps the pair's.
+fn after_breakout(
+    playbook: Playbook,
+    draft: &EntryIntentDraft,
+    record: Option<&CandidateRecord>,
+    facts: Option<&InstrumentFacts>,
+) -> Playbook {
+    if playbook != Playbook::Brk {
+        return playbook;
+    }
+    let (Some(ready_at_ns), Some(facts)) = (record.and_then(CandidateRecord::ready_at_ns), facts)
+    else {
+        return playbook;
+    };
+    let confirmed = stock_data::structure::playbook_entry::breakout_confirmed(
+        draft.scenario.coordinates().entry(),
+        ready_at_ns,
+        &facts.score_context.d1_recent,
+    );
+    if confirmed { Playbook::BrkPb } else { playbook }
+}
+
 /// The draft's playbook score card (STR-32 §0-2): its setup pair's playbook
 /// scored on the runner's indicator readings; `None` for a draft without a
 /// pair, or a playbook §0-2 has no table for (PB-RET, PB-EVT — the base risk).
@@ -4640,7 +4671,8 @@ fn prepare_starter<'a>(
     );
     let suffix = account_suffix(input.account.account.account_id(), input.mode);
     let setup = setup_draft(candidate, &compiled.frozen.ir, &compiled.abi, input)?;
-    let playbook = draft_playbook(&compiled.frozen.ir, setup.as_ref());
+    let playbook = draft_playbook(&compiled.frozen.ir, setup.as_ref())
+        .map(|playbook| after_breakout(playbook, draft, input.candidates.get(candidate), facts));
     Ok(Prepared {
         draft,
         instrument: InstrumentId::new(candidate.instrument_id()).map_err(internal)?,
