@@ -16,11 +16,12 @@
 //!
 //! # Status (2026-10-14, unbuilt)
 //!
-//! Ported: `us_futures`, `fx_live` ([`yahoo`]), the store writer ([`store`]), the TTL gate
-//! ([`clock`]) and the CLI ([`cli`]). Not yet ported: `us_realtime`, `kr_index_live`,
-//! `kr_night_live`, `tokenized_markets`, `external_position_consensus` — until they are, the
-//! Python job keeps fetching them and **must not** be switched to `--no-network`; this command is
-//! not scheduled. Handoff: `docs/research/handoff-20261014/02.md`.
+//! Ported: `us_futures`, `fx_live` ([`yahoo`]), `tokenized_markets` ([`tokenized`]), the store
+//! writer ([`store`]), the TTL gate ([`clock`]) and the CLI ([`cli`]). Not yet ported:
+//! `us_realtime`, `kr_index_live`, `kr_night_live`, `external_position_consensus` — until they
+//! are, and every axis is green against the Python output on Windows, the Python job keeps
+//! fetching them and **must not** be switched to `--no-network`; this command is not scheduled.
+//! Handoff: `docs/research/handoff-20261014/02.md`.
 //!
 //! # The split with the Python job
 //!
@@ -41,6 +42,7 @@ pub mod clock;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod tokenized;
 pub mod yahoo;
 
 use std::collections::BTreeSet;
@@ -269,6 +271,12 @@ pub async fn collect_observations<H: PublicJson, A: QuoteApi>(
     }
     if due.contains("fx_live") {
         push("fx_live", yahoo::fx_live(ctx).await);
+    }
+    if due.contains("tokenized_markets") {
+        push(
+            "tokenized_markets",
+            tokenized::tokenized_markets_live(ctx).await,
+        );
     }
     Ok(DeskCollect {
         observations: observed,
