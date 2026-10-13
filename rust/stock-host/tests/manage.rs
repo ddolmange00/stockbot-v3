@@ -7888,10 +7888,7 @@ fn a_touched_weak_band_that_rejects_raises_the_stop_to_the_m15_swing_low() {
         strength_milli: Some(WEAK_ZONE_MILLI),
     };
     let breakeven = h.bar_with(zone_bar(1, [1_500, 1_620, 1_500, 1_610], band));
-    assert_eq!(
-        raises(&breakeven),
-        vec![(Rule::BreakevenArm.code(), 1_504)]
-    );
+    assert_eq!(raises(&breakeven), vec![(Rule::BreakevenArm.code(), 1_504)]);
     for (index, ohlc) in [
         (2, [1_610, 1_820, 1_605, 1_810]),
         (3, [1_810, 1_858, 1_805, 1_856]),
@@ -7971,7 +7968,11 @@ fn a_rejection_before_the_machine_starts_is_recorded_only() {
             "{strength}: 1,555 is within the approach"
         );
         let reject = h.bar_with(zone_bar(6, [1_555, 1_566, 1_535, 1_545], band));
-        assert!(plans(&reject).is_empty(), "{strength}: {:?}", reject.outputs);
+        assert!(
+            plans(&reject).is_empty(),
+            "{strength}: {:?}",
+            reject.outputs
+        );
         assert!(held(&reject).is_empty(), "{strength}: {:?}", reject.outputs);
         assert!(
             raises(&reject).is_empty(),
@@ -8127,4 +8128,149 @@ fn a_zone_breakout_raises_the_stop_to_h_prime_and_adds_on_the_same_bar() {
     assert_eq!(zone.watch, None);
     assert_eq!(zone.broken.map(|broken| broken.lo), Some(price(1_560)));
     assert_eq!(zone.pending_add, Some("PM_ADD_ZONE_BREAKOUT"));
+}
+
+/// One run of the breakout above (`restart`: the runtime restored from its snapshot between the
+/// watch and the breakout): the harness, the lot and the two bars' batches.
+fn zone_breakout_run(restart: bool) -> (Harness, Lot, ManageBatch, ManageBatch) {
+    let (mut h, lot) = zone_lot(&[]);
+    open_gates(&mut h, INSTRUMENT);
+    h.instrument(INSTRUMENT).book = Some(book(1_584, 1_585));
+    let band = resistance(None);
+    let watch = h.bar_with(zone_bar(1, [1_500, 1_557, 1_500, 1_555], band));
+    if restart {
+        h.restart();
+    }
+    let breakout = h.bar_with(BarSpec {
+        activity: Some(STRONG),
+        ..zone_bar(2, [1_555, 1_590, 1_550, 1_585], band)
+    });
+    (h, lot, watch, breakout)
+}
+
+/// Each link of `batch` with its causes: `(link_id, parent, after)`.
+fn link_ids(batch: &ManageBatch) -> Vec<(String, Option<String>, Option<String>)> {
+    batch
+        .links
+        .iter()
+        .map(|link| {
+            (
+                link.link_id.clone(),
+                link.parent.clone(),
+                link.after.clone(),
+            )
+        })
+        .collect()
+}
+
+/// The one zone record of `batch` under `cause` (`pm:<lot>:<cause>:<at>`).
+fn zone_record_link(batch: &ManageBatch, cause: &str) -> TapeLink {
+    let found: Vec<&TapeLink> = batch
+        .links
+        .iter()
+        .filter(|link| {
+            link.item.kind() == StepKind::EntryPmIntent
+                && link.item.id().rsplit(':').nth(1) == Some(cause)
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{cause}: {:?}", link_ids(batch));
+    found[0].clone()
+}
+
+/// CODEMAP A5 (lead 6e 2026-10-14): every zone event is a PM record link with no stop, and a
+/// breakout is the lot's next scenario revision on the tape — `SCENARIO_REVISION`
+/// `zone:<scenario>@2@<at>`, caused by the entry's `CANDIDATE_TRANSITION` (the tape orders a
+/// parent's kind first) and following the entry's scenario link — each naming the band's
+/// `STRUCTURE.CONFLUENCE` fact, as the raise does; the whole tape assembles. Run again, and run
+/// with a restart between the watch and the breakout, the same bars issue the same links.
+#[test]
+fn a_zone_breakout_is_a_scenario_revision_on_the_tape_and_replays_to_the_same_links() {
+    let (h, lot, watch, breakout) = zone_breakout_run(false);
+    h.assert_tape();
+    let names_the_band = |link: &TapeLink| {
+        link.market_fact_ids
+            .iter()
+            .any(|id| id.as_str().starts_with("fact:kr-confluence:"))
+    };
+
+    let watched = zone_record_link(&watch, "ZONE_WATCH");
+    for (label, value) in [
+        ("zone_event_watch", 1),
+        ("zone_rev", 1),
+        ("zone_lo", 1_560),
+        ("zone_hi", 1_580),
+        ("zone_x", 1_450),
+        ("zone_h", 1_400),
+    ] {
+        assert_eq!(link_number(&watched, label), Some(value), "watch {label}");
+    }
+    assert_eq!(
+        link_number(&watched, "stop"),
+        None,
+        "a record moves no stop"
+    );
+    assert!(names_the_band(&watched), "{:?}", watched.market_fact_ids);
+
+    let broke = zone_record_link(&breakout, "ZONE_BREAKOUT");
+    for (label, value) in [
+        ("zone_event_breakout", 1),
+        ("zone_rev", 2),
+        ("zone_x", 1_552),
+        ("zone_h", 1_502),
+    ] {
+        assert_eq!(link_number(&broke, label), Some(value), "breakout {label}");
+    }
+    let entry_scenario = h
+        .links
+        .iter()
+        .find(|link| link.item.kind() == StepKind::ScenarioRevision)
+        .expect("the entry's scenario link")
+        .link_id
+        .clone();
+    let revisions: Vec<&TapeLink> = breakout
+        .links
+        .iter()
+        .filter(|link| link.item.kind() == StepKind::ScenarioRevision)
+        .collect();
+    assert_eq!(revisions.len(), 1, "{:?}", link_ids(&breakout));
+    let revision = revisions[0];
+    let id = revision.item.id();
+    assert!(id.starts_with("zone:") && id.contains("@2@"), "{id}");
+    assert!(
+        revision
+            .parent
+            .as_deref()
+            .is_some_and(|parent| parent.starts_with("CANDIDATE_TRANSITION:")),
+        "{:?}",
+        revision.parent
+    );
+    assert_eq!(revision.after.as_deref(), Some(entry_scenario.as_str()));
+    assert_eq!(
+        link_number(revision, "revision_scenario_strengthened"),
+        Some(1)
+    );
+    assert!(names_the_band(revision));
+    assert!(names_the_band(raise_link(&breakout)));
+    assert_eq!(
+        h.lot(&lot)
+            .memory()
+            .zone()
+            .and_then(|zone| zone.revision_link),
+        Some(revision.link_id.as_str())
+    );
+
+    for restart in [false, true] {
+        let (again, _, watch_again, breakout_again) = zone_breakout_run(restart);
+        again.assert_tape();
+        assert_eq!(
+            link_ids(&watch_again),
+            link_ids(&watch),
+            "restart {restart}"
+        );
+        assert_eq!(
+            link_ids(&breakout_again),
+            link_ids(&breakout),
+            "restart {restart}"
+        );
+    }
 }
