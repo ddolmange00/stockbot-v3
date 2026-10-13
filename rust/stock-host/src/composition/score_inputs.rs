@@ -10,7 +10,7 @@
 //! | `pullback_volume_ratio` | mean volume of the D1 bars after the latest confirmed D1 swing high (the pivot table's D1 row) ÷ the mean of the [`MEAN_SESSIONS`] bars ending at that high | `D1_HISTORY_SHORT` · `NO_CONFIRMED_SWING_HIGH` · `NO_PULLBACK_BAR` (the high is the latest bar) · `ZERO_MEAN_VOLUME` |
 //! | `base_volume_dryup_ratio` | mean volume of the base's last contraction ÷ the mean of the [`MEAN_SESSIONS`] bars before it — the base of `screen::patterns::bases_v2`, first that forms of VCP (its last `H → L` contraction), cup with handle (the handle, from the right rim), flat base (its last 10 bars) | `D1_HISTORY_SHORT` · `NO_BASE` (with each detector's reasons) · `ZERO_MEAN_VOLUME` |
 //! | `capitulation_volume_multiple` | volume of the bar with the lowest low of the last [`CAPITULATION_SESSIONS`] D1 bars ÷ the mean of the [`MEAN_SESSIONS`] bars before it | `D1_HISTORY_SHORT` · `ZERO_MEAN_VOLUME` |
-//! | `intraday_rank` | the instrument's rank on the change-rate list (KR `FLUCT`, US `US_UP`) of its board while the book is `Ready`; not on it = [`LIST_LENGTH`] + 1 (the list names the top [`LIST_LENGTH`]: below them is a fact, not an unknown) | `RANK_<state>` (the book's: `RANK_STALE`, `NO_RANK_OBSERVATION`, `RANK_LAKE_UNREADABLE`, `NO_RANK_SOURCE`) · `RANK_NOT_APPLICABLE` (a source without lists) |
+//! | `intraday_rank` | the instrument's rank on the change-rate list (KR `FLUCT`, US `US_UP`) of its board while the book is `Ready`; not on it = one past the deepest line the book holds of the list ([`unlisted_rank`]: the collector reads past one page since 2026-10-13, so the depth is the book's, not a fixed 30; [`LIST_LENGTH`] + 1 when the book holds no line of it — below the lines read is a fact, not an unknown) | `RANK_<state>` (the book's: `RANK_STALE`, `NO_RANK_OBSERVATION`, `RANK_LAKE_UNREADABLE`, `NO_RANK_SOURCE`) · `RANK_NOT_APPLICABLE` (a source without lists) |
 //! | `intraday_change_pct` | the listing's own `prdy_ctrt` when listed and readable; else the latest completed M1 close ÷ the previous session's D1 close − 1, % | `NO_SESSION_M1` · `NO_PREVIOUS_CLOSE` |
 //! | `vwap_position_sigma` | (the latest completed M1 close − the session VWAP) ÷ its σ, over the session's M1 from the open | `M1_NOT_FROM_OPEN` (with the minutes before the first held bar) · `NO_SESSION_M1` · `ZERO_VWAP_SIGMA` |
 //! | `regime_index_vs_sma200_pct` | `REGIME.COMPOSITE`'s `ma200_dist_pct` — the market benchmark's close ÷ its SMA200 − 1, % (af `derive_regime.rs`, on the instrument's view) | `NO_REGIME_FACT` · `REGIME_<QUALITY>` (a fact below `DEGRADED`) · `REGIME_BENCHMARK_SHORT` (number = the benchmark bars held, from the fact's `regime_trend` cause) · `REGIME_UNDECIDED` |
@@ -75,8 +75,23 @@ pub const MEAN_SESSIONS: usize = 50;
 pub const CAPITULATION_SESSIONS: usize = 20;
 /// The flat base's dry-up window (its last bars, `bases_v2` flat base's own rule).
 pub const FLAT_DRYUP_BARS: usize = 10;
-/// The KRX lists' length (the legacy client's measured 30 lines).
+/// The KRX lists' length one KIS page holds (the legacy client's measured 30 lines): the rank of a
+/// name off a book that holds no line of the list ([`unlisted_rank`]).
 pub const LIST_LENGTH: u32 = 30;
+
+/// The rank of a name the change-rate list does not name: one past the deepest line `book` holds
+/// of it (the collector reads it past one page by price bands, `stock_stream::ranks`), so a name
+/// off the list never ranks above one on it; [`LIST_LENGTH`] + 1 when the book holds none.
+pub fn unlisted_rank(book: &RankBook) -> u32 {
+    book.members
+        .values()
+        .flatten()
+        .filter(|listing| matches!(listing.list, RankList::Fluct | RankList::UsUp))
+        .map(|listing| listing.rank)
+        .max()
+        .unwrap_or(LIST_LENGTH)
+        .saturating_add(1)
+}
 /// The sector leader's return window `[U]`.
 pub const SECTOR_RETURN_SESSIONS: usize = 20;
 /// The fewest sector members a rank is read among `[U]`.
@@ -255,7 +270,7 @@ pub fn intraday_readings(
     });
     let rank = match book.state {
         RankBookState::Ready => Ok(f64::from(
-            listing.map_or(LIST_LENGTH + 1, |listing| listing.rank),
+            listing.map_or_else(|| unlisted_rank(book), |listing| listing.rank),
         )),
         RankBookState::NotApplicable => missing("RANK_NOT_APPLICABLE", "the market has no lists"),
         RankBookState::Unknown(why) => counted(
@@ -750,5 +765,31 @@ mod tests {
         let stale = RankBook::empty(RankBookState::Unknown(RankUnknown::Stale));
         let readings = intraday_readings("005930", &[], 0, M1_NS, None, &stale);
         assert_eq!(readings[0].1.as_ref().unwrap_err().code, "RANK_STALE");
+    }
+
+    /// The lists are read past one page (2026-10-13): a name off a book that lists 120 lines
+    /// ranks 121, never above a listed one.
+    #[test]
+    fn a_name_off_a_deep_list_ranks_past_its_deepest_line() {
+        use super::super::ranks::RankListing;
+        let mut book = RankBook::empty(RankBookState::Ready);
+        book.members.insert(
+            "000660".to_owned(),
+            vec![RankListing {
+                list: RankList::Fluct,
+                board: "0000".to_owned(),
+                rank: 120,
+                ts_ns: 0,
+                available_at_ns: 0,
+                ingested_at_ns: 0,
+                change_rate: None,
+                cum_volume: None,
+                cum_turnover: None,
+                strength: None,
+            }],
+        );
+        assert_eq!(unlisted_rank(&book), 121);
+        let readings = intraday_readings("005930", &[], 0, M1_NS, Some(100.0), &book);
+        assert_eq!(readings[0], (INTRADAY_RANK, Ok(121.0)));
     }
 }

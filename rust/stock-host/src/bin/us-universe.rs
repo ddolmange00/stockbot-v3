@@ -1,12 +1,17 @@
 //! The `STRATEGY.md` §2 US universe file (`stock_host::us_universe`).
 //!
 //! `build` writes the version the lake gives at `--known-at` (default: now)
-//! and prints what it read as one JSON line; `latest` prints the path of the
+//! and prints what it read as one JSON line; `additions` (the daily job, the
+//! same arguments) writes the version of the base's members and the new
+//! listings the rule now admits, only when there is one to add
+//! (`us_universe::build_additions`), and prints the same line with each new
+//! listing judged and its code; `latest` prints the path of the
 //! version valid on `--date`, or with `--next-session` on the session a
 //! deployment made now trades next (the day `stockctl deploy init` reads a
 //! versions folder on), else today in New York (the jobs' day) — one line,
-//! the path. Exit: 0 = written, unchanged, or a version named; 2 = refused
-//! (stderr says why); 3 = `latest` found no version valid yet.
+//! the path. Exit: 0 = written, unchanged, nothing to add, deferred, or a
+//! version named; 2 = refused (stderr says why); 3 = `latest` found no
+//! version valid yet.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -16,13 +21,16 @@ use chrono::{DateTime, NaiveDate};
 use serde_json::json;
 use stock_data::calendar::{UsRuleCalendar, local_datetime, market_tz};
 use stock_domain::market::MarketId;
-use stock_host::us_universe::{BuildRequest, Outcome, build, latest_valid, session_traded_next};
+use stock_host::us_universe::{
+    BuildRequest, Outcome, build, build_additions, latest_valid, session_traded_next,
+};
 
 const USAGE: &str = "\
 usage:
   us-universe build --lake-root <data/lake/canonical> --analysis-root <data/lake/analysis>
                     --master <us_universe_master.json> --out-dir <dir>
                     [--as-of YYYY-MM-DD] [--known-at RFC3339]
+  us-universe additions <the same arguments as build>
   us-universe latest --dir <dir> [--date YYYY-MM-DD | --next-session]";
 
 type Result<T> = std::result::Result<T, String>;
@@ -62,7 +70,8 @@ fn pairs(mut input: impl Iterator<Item = String>) -> Result<Vec<(String, String)
     Ok(out)
 }
 
-fn run_build(args: Vec<(String, String)>) -> Result<ExitCode> {
+/// `build`, or with `additions` the daily additions build.
+fn run_build(args: Vec<(String, String)>, additions: bool) -> Result<ExitCode> {
     let (mut lake, mut analysis, mut master, mut out) = (None, None, None, None);
     let (mut as_of, mut known_at) = (None, None);
     for (key, value) in args {
@@ -93,12 +102,21 @@ fn run_build(args: Vec<(String, String)>) -> Result<ExitCode> {
         },
         as_of,
     };
-    let built = build(&request)?;
+    let built = if additions {
+        build_additions(&request)?
+    } else {
+        build(&request)?
+    };
     let summary = json!({
+        "build": if additions { "DAILY_ADDITIONS" } else { "MONTHLY" },
         "outcome": match built.outcome {
             Outcome::Written => "WRITTEN",
             Outcome::Unchanged => "UNCHANGED",
+            Outcome::NothingToAdd => "NOTHING_TO_ADD",
+            Outcome::Deferred => "DEFERRED",
         },
+        "base": built.base,
+        "new_listings": built.new_listings,
         "file": built.file,
         "evidence": built.evidence,
         "as_of_requested": built.as_of_requested,
@@ -172,7 +190,8 @@ fn run_latest(mut input: impl Iterator<Item = String>) -> Result<ExitCode> {
 fn main() -> ExitCode {
     let mut input = std::env::args().skip(1);
     let result = match input.next().as_deref() {
-        Some("build") => pairs(input).and_then(run_build),
+        Some("build") => pairs(input).and_then(|args| run_build(args, false)),
+        Some("additions") => pairs(input).and_then(|args| run_build(args, true)),
         Some("latest") => run_latest(input),
         Some("--help") | None => {
             println!("{USAGE}");

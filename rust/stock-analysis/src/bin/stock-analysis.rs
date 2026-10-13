@@ -1569,6 +1569,7 @@ fn scan_setups_market(args: &Args) -> Result<(), (u8, String)> {
             .into_iter()
             .map(str::to_owned)
             .collect(),
+        floor_basis: scan_setups::FloorBasis::Proxy,
     };
     let t = Instant::now();
     let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
@@ -1616,7 +1617,14 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
     log(&format!("regular volume: {regular:?}"));
     let basis = edge::MarketBasis::load(&canonical, market_id, &bars, now)
         .map_err(|e| (2, format!("price basis: {e}")))?;
-    // Owner decision ③ (2026-10-06): KR ₩5bn · US $10m (`setup_facts::facts_floor`).
+    // The floor compares the mean official traded value (SB-70, the runner's §2 rule): the bars'
+    // own statements, else the values observed beside them (`daily_values.v1`) knowable at `now`.
+    let mut values = stock_lake::daily_values::DailyValueBook::from_lake(Some(canonical.clone()));
+    let value_partitions = values
+        .refresh(&[market_id])
+        .map_err(|e| (2, format!("daily values: {e}")))?;
+    log(&format!("daily values: {value_partitions:?}"));
+    // Owner decision ③ (2026-10-06): KR ₩1bn · US $10m (`setup_facts::facts_floor`).
     let floor = args.min_turnover.unwrap_or(sf::facts_floor(market_id));
     let params = scan_setups::ScanParams {
         offsets: vec![0],
@@ -1629,6 +1637,10 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
             .into_iter()
             .map(str::to_owned)
             .collect(),
+        floor_basis: scan_setups::FloorBasis::Official {
+            values: std::sync::Arc::new(values),
+            cutoff_ns: now,
+        },
     };
     let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
         .map_err(|e| (2, e.to_string()))?;
@@ -1640,6 +1652,8 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
     let lineage = vec![
         format!("rule:{}", stock_data::screen::setups::SETUP_RULE),
         format!("input:lake/canonical/bars/market={market}/tf=D1"),
+        format!("input:lake/canonical/daily_values/market={market}"),
+        format!("floor_basis:{}", sf::TURNOVER_BASIS),
     ];
     let dry_run = args.mode != "commit";
     report.writes = sf::publish(
@@ -1658,17 +1672,21 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
         (code, e.to_string())
     })?;
     log(&format!(
-        "setup-facts {market} as_of={} mode={} rule={} floor={floor} scanned={} with_setups={} hits={} \
-         missing={} rows={} unresolved={} skips={:?}",
+        "setup-facts {market} as_of={} mode={} rule={} floor={floor} basis={} scanned={} with_setups={} \
+         hits={} missing={} rows={} unresolved={} turnover_not_ready={:?} (proxy over the floor {}) \
+         skips={:?}",
         date_label(report.as_of),
         args.mode,
         stock_data::screen::setups::SETUP_RULE,
+        report.basis,
         report.scanned,
         report.with_setups,
         report.hits,
         report.missing,
         report.rows,
         report.unresolved.len(),
+        report.not_ready_by_code(),
+        report.not_ready_proxy_over_floor,
         run.skips.by_reason,
     ));
     for w in &report.writes {
@@ -1685,6 +1703,10 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
             "as_of": date_label(report.as_of),
             "mode": args.mode,
             "floor": floor,
+            "turnover_basis": report.basis,
+            "turnover_not_ready": report.not_ready,
+            "turnover_not_ready_by_code": report.not_ready_by_code(),
+            "turnover_not_ready_proxy_over_floor": report.not_ready_proxy_over_floor,
             "scanned": report.scanned,
             "with_setups": report.with_setups,
             "hits": report.hits,
@@ -1745,6 +1767,7 @@ fn setup_events(args: &Args) -> Result<(), (u8, String)> {
             .into_iter()
             .map(str::to_owned)
             .collect(),
+        floor_basis: scan_setups::FloorBasis::Proxy,
     };
     let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
         .map_err(|e| (2, e.to_string()))?;

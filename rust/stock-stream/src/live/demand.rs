@@ -61,6 +61,57 @@ const fn default_days() -> u8 {
     UI_DEMAND_DEFAULT_DAYS
 }
 
+/// Schema tag of the second version (정민님 decision ⑩ 2026-10-13, ec 02 contract): every entry
+/// says why the desk wants it ([`UiDemandKind`]). The desk server writes only it; a reader takes it
+/// first and the first version when it is absent ([`read_watches`]).
+pub const UI_DEMAND_V2_SCHEMA: &str = "ui_demand.v2";
+/// File name of the second version below the state directory.
+pub const UI_DEMAND_V2_FILE: &str = "ui_demand.v2.json";
+/// `SEARCH` entries followed at most (the newest first).
+pub const UI_DEMAND_SEARCH_MAX: usize = 10;
+/// `EXPOSED` entries followed at most (the newest first).
+pub const UI_DEMAND_EXPOSED_MAX: usize = 60;
+
+/// Why the desk wants an instrument (`ui_demand.v2`), strongest first: one instrument is one
+/// entry, of its strongest kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum UiDemandKind {
+    /// Opened on the desk (an analysis page, a quick drawer): the live view follows it, at most
+    /// [`UI_DEMAND_MAX`].
+    Watch,
+    /// A desk search result: its minutes on the tape, at most [`UI_DEMAND_SEARCH_MAX`].
+    Search,
+    /// Shown on a desk list: its minutes on the tape, at most [`UI_DEMAND_EXPOSED_MAX`].
+    Exposed,
+}
+
+impl UiDemandKind {
+    /// The cap of the kind in a document (module constants).
+    pub const fn cap(self) -> usize {
+        match self {
+            UiDemandKind::Watch => UI_DEMAND_MAX,
+            UiDemandKind::Search => UI_DEMAND_SEARCH_MAX,
+            UiDemandKind::Exposed => UI_DEMAND_EXPOSED_MAX,
+        }
+    }
+}
+
+/// Where the second version lives.
+pub fn ui_demand_v2_path(state_dir: &Path) -> PathBuf {
+    state_dir.join(UI_DEMAND_V2_FILE)
+}
+
+/// The file a reader reads: the second version when it is there, else the first.
+pub fn ui_demand_current_path(state_dir: &Path) -> PathBuf {
+    let v2 = ui_demand_v2_path(state_dir);
+    if v2.exists() {
+        v2
+    } else {
+        ui_demand_path(state_dir)
+    }
+}
+
 /// Where the document lives.
 pub fn ui_demand_path(state_dir: &Path) -> PathBuf {
     state_dir.join(UI_DEMAND_FILE)
@@ -103,6 +154,237 @@ pub struct UiDemandDocument {
     pub entries: Vec<UiDemandEntry>,
 }
 
+/// One `ui_demand.v2` entry: [`UiDemandEntry`] with its kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiDemandEntryV2 {
+    /// `KR` or `US`.
+    pub market: MarketId,
+    /// KR six-character code or US ticker, upper-case.
+    pub symbol: String,
+    /// US listing venue (`NAS`/`NYS`/`AMS`) when the desk knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venue: Option<String>,
+    /// Why the desk wants it.
+    pub kind: UiDemandKind,
+    /// When a viewer first asked, Unix ns.
+    pub requested_at_ns: i64,
+    /// The lease: stop following after this instant.
+    pub expires_at_ns: i64,
+    /// Viewers holding it (for the report).
+    pub viewers: u32,
+    /// Trade dates of minutes to cache (`WATCH` 1..=[`UI_DEMAND_MAX_DAYS`]; `SEARCH` and
+    /// `EXPOSED` 1, today only).
+    #[serde(default = "default_days")]
+    pub days: u8,
+}
+
+/// `ui_demand.v2`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiDemandDocumentV2 {
+    /// Always [`UI_DEMAND_V2_SCHEMA`].
+    pub schema: String,
+    /// The writer's instant, Unix ns.
+    pub produced_at_ns: i64,
+    /// Who wrote it.
+    pub producer: String,
+    /// One per instrument, sorted by `(market, symbol)`.
+    pub entries: Vec<UiDemandEntryV2>,
+}
+
+impl UiDemandDocumentV2 {
+    /// A document in canonical order: one entry per instrument, of its strongest kind (`WATCH` >
+    /// `SEARCH` > `EXPOSED`; the longest lease, the earliest request, the viewers summed, the most
+    /// days kept, `SEARCH`/`EXPOSED` one day); then each kind cut to its cap
+    /// ([`UiDemandKind::cap`]), the newest requests first; sorted by `(market, symbol)`.
+    pub fn new(
+        produced_at_ns: i64,
+        producer: impl Into<String>,
+        entries: Vec<UiDemandEntryV2>,
+    ) -> UiDemandDocumentV2 {
+        let mut merged: std::collections::BTreeMap<(&'static str, String), UiDemandEntryV2> =
+            std::collections::BTreeMap::new();
+        for entry in entries {
+            let key = (entry.market.code(), entry.symbol.clone());
+            match merged.get_mut(&key) {
+                Some(held) => {
+                    held.kind = held.kind.min(entry.kind);
+                    held.requested_at_ns = held.requested_at_ns.min(entry.requested_at_ns);
+                    held.expires_at_ns = held.expires_at_ns.max(entry.expires_at_ns);
+                    held.viewers = held.viewers.saturating_add(entry.viewers);
+                    held.days = held.days.max(entry.days);
+                    if held.venue.is_none() {
+                        held.venue = entry.venue;
+                    }
+                }
+                None => {
+                    merged.insert(key, entry);
+                }
+            }
+        }
+        let mut kept: Vec<UiDemandEntryV2> = Vec::new();
+        for kind in [
+            UiDemandKind::Watch,
+            UiDemandKind::Search,
+            UiDemandKind::Exposed,
+        ] {
+            let mut of_kind: Vec<UiDemandEntryV2> = merged
+                .values()
+                .filter(|entry| entry.kind == kind)
+                .cloned()
+                .map(|mut entry| {
+                    if kind != UiDemandKind::Watch {
+                        entry.days = 1;
+                    }
+                    entry
+                })
+                .collect();
+            of_kind.sort_by(|a, b| {
+                b.requested_at_ns
+                    .cmp(&a.requested_at_ns)
+                    .then_with(|| a.market.code().cmp(b.market.code()))
+                    .then_with(|| a.symbol.cmp(&b.symbol))
+            });
+            of_kind.truncate(kind.cap());
+            kept.extend(of_kind);
+        }
+        kept.sort_by(|a, b| {
+            a.market
+                .code()
+                .cmp(b.market.code())
+                .then_with(|| a.symbol.cmp(&b.symbol))
+        });
+        UiDemandDocumentV2 {
+            schema: UI_DEMAND_V2_SCHEMA.to_string(),
+            produced_at_ns,
+            producer: producer.into(),
+            entries: kept,
+        }
+    }
+
+    /// Parses and checks a document.
+    ///
+    /// # Errors
+    ///
+    /// [`StreamError::Config`] for invalid JSON, another schema, an unknown key or a
+    /// non-positive instant.
+    pub fn parse(bytes: &[u8]) -> Result<UiDemandDocumentV2, StreamError> {
+        let document: UiDemandDocumentV2 =
+            serde_json::from_slice(bytes).map_err(|error| StreamError::Config {
+                field: "ui demand",
+                reason: format!("not a {UI_DEMAND_V2_SCHEMA} document: {error}"),
+            })?;
+        if document.schema != UI_DEMAND_V2_SCHEMA {
+            return Err(StreamError::Config {
+                field: "ui demand",
+                reason: format!("schema {:?} is not {UI_DEMAND_V2_SCHEMA}", document.schema),
+            });
+        }
+        if document.produced_at_ns <= 0 {
+            return Err(StreamError::Config {
+                field: "ui demand",
+                reason: "produced_at_ns must be Unix nanoseconds".to_string(),
+            });
+        }
+        Ok(document)
+    }
+
+    /// Writes `<state-dir>/ui_demand.v2.json` by temp file, sync and rename.
+    ///
+    /// # Errors
+    ///
+    /// The OS error from creating, writing, syncing or renaming.
+    pub fn write(&self, state_dir: &Path) -> io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        write_atomic(state_dir, UI_DEMAND_V2_FILE, &bytes)
+    }
+
+    /// What the collector follows at `now_ns` (as [`UiDemandDocument::live`], each kind to its
+    /// cap), and the entries refused as malformed, with why.
+    pub fn live(&self, now_ns: i64) -> (Vec<UiWatch>, Vec<String>) {
+        let mut out: Vec<UiWatch> = Vec::new();
+        let mut refused = Vec::new();
+        for kind in [
+            UiDemandKind::Watch,
+            UiDemandKind::Search,
+            UiDemandKind::Exposed,
+        ] {
+            let as_v1 = UiDemandDocument {
+                schema: UI_DEMAND_SCHEMA.to_string(),
+                produced_at_ns: self.produced_at_ns,
+                producer: self.producer.clone(),
+                entries: self
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.kind == kind)
+                    .map(|entry| UiDemandEntry {
+                        market: entry.market,
+                        symbol: entry.symbol.clone(),
+                        venue: entry.venue.clone(),
+                        requested_at_ns: entry.requested_at_ns,
+                        expires_at_ns: entry.expires_at_ns,
+                        viewers: entry.viewers,
+                        days: entry.days,
+                    })
+                    .collect(),
+            };
+            let (live, why) = as_v1.live_up_to(now_ns, kind.cap());
+            out.extend(live.into_iter().map(|watch| UiWatch { kind, ..watch }));
+            refused.extend(why);
+        }
+        (out, refused)
+    }
+}
+
+/// The desk's demand at `now_ns` (module doc): `ui_demand.v2` when the desk server wrote it, else
+/// `ui_demand.v1`; `Ok(None)` when neither is there.
+///
+/// # Errors
+///
+/// The OS error of an unreadable file; the document's parse error.
+pub fn read_watches(
+    state_dir: &Path,
+    now_ns: i64,
+) -> Result<Option<(Vec<UiWatch>, Vec<String>)>, StreamError> {
+    match std::fs::read(ui_demand_v2_path(state_dir)) {
+        Ok(bytes) => return UiDemandDocumentV2::parse(&bytes).map(|doc| Some(doc.live(now_ns))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(StreamError::Config {
+                field: "ui demand",
+                reason: format!("{}: {error}", ui_demand_v2_path(state_dir).display()),
+            });
+        }
+    }
+    Ok(UiDemandDocument::read(state_dir)?.map(|doc| doc.live(now_ns)))
+}
+
+/// Writes `bytes` to `<state_dir>/<file>` by temp file, sync and rename (a short retry for a
+/// reader holding the file on Windows).
+fn write_atomic(state_dir: &Path, file: &str, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let path = state_dir.join(file);
+    let staging = state_dir.join(format!(".{file}.tmp-{}", std::process::id()));
+    {
+        let mut handle = std::fs::File::create(&staging)?;
+        handle.write_all(bytes)?;
+        handle.sync_all()?;
+    }
+    let mut last = None;
+    for attempt in 0..3_u64 {
+        match std::fs::rename(&staging, &path) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                last = Some(error);
+                std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&staging);
+    Err(last.unwrap_or_else(|| io::Error::other("rename failed")))
+}
+
 /// An instrument the collector follows for the desk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiWatch {
@@ -116,6 +398,8 @@ pub struct UiWatch {
     pub requested_at_ns: i64,
     /// Trade dates of minutes to cache (1..=[`UI_DEMAND_MAX_DAYS`]).
     pub days: u8,
+    /// Why the desk wants it (`WATCH` for every `ui_demand.v1` entry).
+    pub kind: UiDemandKind,
 }
 
 /// Whether `symbol` is a desk-requestable ticker of `market`: a KRX short
@@ -218,29 +502,8 @@ impl UiDemandDocument {
     ///
     /// The OS error from creating, writing, syncing or renaming.
     pub fn write(&self, state_dir: &Path) -> io::Result<()> {
-        use std::io::Write;
-        let path = ui_demand_path(state_dir);
-        let staging = state_dir.join(format!(".{UI_DEMAND_FILE}.tmp-{}", std::process::id()));
         let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        {
-            let mut file = std::fs::File::create(&staging)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-        }
-        // A reader holding the file open for a moment makes the rename fail on
-        // Windows; the next renewal writes again, so a short retry is enough.
-        let mut last = None;
-        for attempt in 0..3_u64 {
-            match std::fs::rename(&staging, &path) {
-                Ok(()) => return Ok(()),
-                Err(error) => {
-                    last = Some(error);
-                    std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
-                }
-            }
-        }
-        let _ = std::fs::remove_file(&staging);
-        Err(last.unwrap_or_else(|| io::Error::other("rename failed")))
+        write_atomic(state_dir, UI_DEMAND_FILE, &bytes)
     }
 
     /// What the collector follows at `now_ns`: every valid entry whose lease
@@ -248,6 +511,11 @@ impl UiDemandDocument {
     /// run out, the newest requests first, at most [`UI_DEMAND_MAX`]; and the
     /// entries refused as malformed, with why.
     pub fn live(&self, now_ns: i64) -> (Vec<UiWatch>, Vec<String>) {
+        self.live_up_to(now_ns, UI_DEMAND_MAX)
+    }
+
+    /// [`UiDemandDocument::live`] cut to `cap` instead of [`UI_DEMAND_MAX`].
+    fn live_up_to(&self, now_ns: i64, cap: usize) -> (Vec<UiWatch>, Vec<String>) {
         let horizon = self.produced_at_ns.saturating_add(UI_DEMAND_MAX_LEASE_NS);
         let mut refused = Vec::new();
         let mut live: Vec<UiWatch> = Vec::new();
@@ -280,6 +548,7 @@ impl UiDemandDocument {
                 us_venue,
                 requested_at_ns: entry.requested_at_ns,
                 days: entry.days.clamp(1, UI_DEMAND_MAX_DAYS),
+                kind: UiDemandKind::Watch,
             });
         }
         live.sort_by(|a, b| {
@@ -288,7 +557,7 @@ impl UiDemandDocument {
                 .then_with(|| a.market.code().cmp(b.market.code()))
                 .then_with(|| a.symbol.cmp(&b.symbol))
         });
-        live.truncate(UI_DEMAND_MAX);
+        live.truncate(cap);
         (live, refused)
     }
 }
@@ -356,5 +625,92 @@ mod tests {
         assert_eq!(live[0].symbol, "009930");
         let bytes = serde_json::to_vec(&doc).expect("json");
         assert_eq!(UiDemandDocument::parse(&bytes).expect("parse"), doc);
+    }
+
+    fn v2(
+        market: MarketId,
+        symbol: &str,
+        kind: UiDemandKind,
+        at: i64,
+        until: i64,
+    ) -> UiDemandEntryV2 {
+        UiDemandEntryV2 {
+            market,
+            symbol: symbol.to_string(),
+            venue: None,
+            kind,
+            requested_at_ns: at,
+            expires_at_ns: until,
+            viewers: 1,
+            days: 3,
+        }
+    }
+
+    /// `ui_demand.v2` (decision ⑩, the ec–02 contract): one entry per instrument of its strongest
+    /// kind, `SEARCH`/`EXPOSED` one day, each kind cut to its cap newest first; the live reading
+    /// keeps the kind; a v2 file is read before a v1 one.
+    #[test]
+    fn the_second_version_merges_by_kind_and_caps_each() {
+        let now = 1_000 * 1_000_000_000;
+        let until = now + 30 * 1_000_000_000;
+        let mut entries = vec![
+            v2(MarketId::Kr, "005930", UiDemandKind::Exposed, 1, until),
+            v2(MarketId::Kr, "005930", UiDemandKind::Watch, 2, until),
+            v2(MarketId::Kr, "000660", UiDemandKind::Search, 3, until),
+        ];
+        // 61 listed names: the oldest one is cut.
+        for i in 0..61_i64 {
+            entries.push(v2(
+                MarketId::Kr,
+                &format!("{:06}", 100_000 + i),
+                UiDemandKind::Exposed,
+                10 + i,
+                until,
+            ));
+        }
+        let doc = UiDemandDocumentV2::new(now, "desk", entries);
+        let kind_of = |symbol: &str| {
+            doc.entries
+                .iter()
+                .find(|entry| entry.symbol == symbol)
+                .map(|entry| (entry.kind, entry.days))
+        };
+        assert_eq!(kind_of("005930"), Some((UiDemandKind::Watch, 3)));
+        assert_eq!(kind_of("000660"), Some((UiDemandKind::Search, 1)));
+        let exposed = doc
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == UiDemandKind::Exposed)
+            .count();
+        assert_eq!(exposed, UI_DEMAND_EXPOSED_MAX);
+        assert_eq!(
+            kind_of("100000"),
+            None,
+            "the oldest listed name is past the cap"
+        );
+        assert!(
+            doc.entries
+                .windows(2)
+                .all(|pair| (pair[0].market.code(), &pair[0].symbol)
+                    <= (pair[1].market.code(), &pair[1].symbol))
+        );
+
+        let (live, refused) = doc.live(now);
+        assert!(refused.is_empty());
+        assert_eq!(live.len(), 1 + 1 + UI_DEMAND_EXPOSED_MAX);
+        assert_eq!(live[0].kind, UiDemandKind::Watch);
+
+        let dir = std::env::temp_dir().join(format!("ui-demand-v2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        UiDemandDocument::new(now, "desk", vec![entry(MarketId::Kr, "000270", 1, until)])
+            .write(&dir)
+            .expect("v1");
+        let (first, _) = read_watches(&dir, now).expect("read").expect("v1 read");
+        assert_eq!(first[0].symbol, "000270");
+        doc.write(&dir).expect("v2");
+        let (second, _) = read_watches(&dir, now).expect("read").expect("v2 read");
+        assert_eq!(second.len(), live.len(), "the v2 file is read first");
+        assert_eq!(ui_demand_current_path(&dir), ui_demand_v2_path(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

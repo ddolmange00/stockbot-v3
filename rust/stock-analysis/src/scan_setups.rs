@@ -36,6 +36,9 @@ use stock_data::screen::patterns::daily;
 use stock_data::screen::pyf::{Ohlcv, ohlcv_of};
 use stock_data::screen::setups::{self, SETUP_RULE, SetupHit, Track};
 use stock_data::structure::breakout::{momentum_52w_facts, rectangle_facts};
+use stock_domain::market::MarketId;
+use stock_lake::daily_values::{DailyValue, DailyValueBook};
+use stock_strategy::universe::{GATE_TURNOVER_MIN_SESSIONS, GATE_TURNOVER_SESSIONS};
 
 use crate::bars::BarsLoad;
 use crate::edge::{MarketBasis, instrument_view};
@@ -91,6 +94,127 @@ pub fn over_floor(close_raw: f64, turnover20: f64, min_price: f64, floor: f64) -
     !(close_raw.is_nan() || close_raw < min_price || turnover20.is_nan() || turnover20 < floor)
 }
 
+/// Cause code of a lane whose official traded value is not ready for want of sessions:
+/// `TURNOVER_HISTORY_SHORT:<n>` (the runner's §2 gates' code, `n` = sessions of a known value).
+pub const TURNOVER_HISTORY_SHORT: &str = "TURNOVER_HISTORY_SHORT";
+/// Cause code of a lane whose official traded value is not ready because bars of a trade state
+/// none (on the bar or beside it): `TURNOVER_NOT_OFFICIAL:<n>/<window>` — the data lacks the
+/// value, the lane is not new.
+pub const TURNOVER_NOT_OFFICIAL: &str = "TURNOVER_NOT_OFFICIAL";
+
+/// One session of the official traded-value window ([`TurnoverReading`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SessionTurnover {
+    /// The session's official traded value, money units — 0 for a session of no trade.
+    Official(f64),
+    /// A bar of a trade whose official value neither the bar nor the value observed beside it
+    /// states: not one of the `n` — never 0, never `close × volume`.
+    NotOfficial,
+    /// No bar of the lane on the session (knowable at the reading): not one of the `n`.
+    NoBar,
+}
+
+/// The session's official traded value of a lane's bar (the runner's
+/// `universe_gate::session_turnover` and `us_universe_gate::window_from_store`): the bar's own
+/// statement (`own`, `stock_data::official_value::bar_value`), else — a bar of a trade stating none
+/// — the positive value observed beside it (`beside`, `daily_values.v1` knowable at the reading);
+/// else [`SessionTurnover::NotOfficial`].
+pub fn session_turnover(
+    own: Option<f64>,
+    beside: impl FnOnce() -> Option<DailyValue>,
+) -> SessionTurnover {
+    match own {
+        Some(value) => SessionTurnover::Official(value),
+        None => match beside().filter(|value| value.value_raw > 0) {
+            Some(value) => SessionTurnover::Official(value.amount()),
+            None => SessionTurnover::NotOfficial,
+        },
+    }
+}
+
+/// The liquidity floor's reading of the official traded value — the runner's §2 rule for both
+/// markets (owner 2026-10-13 05:0x; `stock-host` `composition/universe_gate.rs` `mean_turnover`,
+/// `stock_strategy::us_universe::us_floors`): the mean over the sessions of a known official value
+/// among the [`GATE_TURNOVER_SESSIONS`] sessions through the judged one, judged when that `n` is at
+/// least [`GATE_TURNOVER_MIN_SESSIONS`]; fewer is not ready — never a pass, never 0, never the
+/// `close × volume` proxy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TurnoverReading {
+    /// The mean, money units; `None` when fewer than [`GATE_TURNOVER_MIN_SESSIONS`] sessions had a
+    /// known value.
+    pub mean: Option<f64>,
+    /// Sessions of a known official value (`n`; a no-trade session counts, as 0).
+    pub known: usize,
+    /// Sessions with a bar of a trade but no official value.
+    pub not_official: usize,
+    /// Sessions without a bar, and the sessions a window shorter than [`GATE_TURNOVER_SESSIONS`]
+    /// lacks.
+    pub no_bar: usize,
+}
+
+impl TurnoverReading {
+    /// The reading of a window of at most [`GATE_TURNOVER_SESSIONS`] sessions (any further ones are
+    /// not read).
+    pub fn of(window: impl IntoIterator<Item = SessionTurnover>) -> TurnoverReading {
+        let mut reading = TurnoverReading {
+            mean: None,
+            known: 0,
+            not_official: 0,
+            no_bar: 0,
+        };
+        let mut sum = 0.0_f64;
+        for session in window.into_iter().take(GATE_TURNOVER_SESSIONS) {
+            match session {
+                SessionTurnover::Official(value) => {
+                    sum += value;
+                    reading.known += 1;
+                }
+                SessionTurnover::NotOfficial => reading.not_official += 1,
+                SessionTurnover::NoBar => reading.no_bar += 1,
+            }
+        }
+        reading.no_bar +=
+            GATE_TURNOVER_SESSIONS - (reading.known + reading.not_official + reading.no_bar);
+        reading.mean =
+            (reading.known >= GATE_TURNOVER_MIN_SESSIONS).then(|| sum / reading.known as f64);
+        reading
+    }
+
+    /// Why the reading is not ready, `None` when it is: [`TURNOVER_NOT_OFFICIAL`]`:<n>/<window>`
+    /// when a bar of a trade lacked the value, else [`TURNOVER_HISTORY_SHORT`]`:<n>`.
+    pub fn not_ready_code(&self) -> Option<String> {
+        if self.mean.is_some() {
+            None
+        } else if self.not_official > 0 {
+            Some(format!(
+                "{TURNOVER_NOT_OFFICIAL}:{}/{GATE_TURNOVER_SESSIONS}",
+                self.known
+            ))
+        } else {
+            Some(format!("{TURNOVER_HISTORY_SHORT}:{}", self.known))
+        }
+    }
+}
+
+/// What the liquidity floor of a run compares.
+#[derive(Clone, Debug)]
+pub enum FloorBasis {
+    /// The 20-bar mean close × volume ([`turnover20`]) — the research measurement's floors (design
+    /// §4), unchanged.
+    Proxy,
+    /// The mean official traded value ([`TurnoverReading`], the runner's §2 rule) over the market
+    /// calendar's sessions: each session's the lane's bar's own statement
+    /// ([`crate::bars::RawBar::official_value`]), else the value `values` holds of it — both
+    /// knowable at `cutoff_ns`. A lane whose reading is not ready at a judged session is not
+    /// judged and is stated with its cause ([`ScanRun::not_ready`]).
+    Official {
+        /// The official values observed beside the bars (`daily_values.v1`), read for the market.
+        values: Arc<DailyValueBook>,
+        /// The reading's knowledge instant, UTC ns: bars and values knowable by then.
+        cutoff_ns: i64,
+    },
+}
+
 /// Lanes a date needs a bar on to be a market session (`tag_edge::MIN_SESSION_INSTRUMENTS`, the
 /// legacy archive's 100-close probe): one stray lane's bar on a date the market's D1 has not been
 /// ingested for yet (2026-10-06: 1 KR lane of 2,660) must not become the latest session.
@@ -123,6 +247,9 @@ pub struct ScanParams {
     pub allow: Option<HashSet<String>>,
     /// Instruments never judged (index series).
     pub exclude: HashSet<String>,
+    /// What the floors compare: the proxy (the research measurement) or the official traded value
+    /// (the published setup facts, `setup_facts`).
+    pub floor_basis: FloorBasis,
 }
 
 /// One setup of one instrument at one judged session, with its path.
@@ -151,6 +278,9 @@ pub struct Member {
     pub offset: usize,
     pub instrument: String,
     pub turnover20: f64,
+    /// The official traded-value reading the floor compared ([`FloorBasis::Official`]); `None` in
+    /// a proxy run.
+    pub official: Option<TurnoverReading>,
     /// As-traded close at `T`.
     pub close_raw: f64,
     /// `close[T + horizon] / close[T] − 1` on the adjusted basis; `None` when the horizon is not
@@ -167,8 +297,31 @@ pub struct Member {
 pub struct Unjudged {
     pub as_of: i32,
     pub instrument: String,
-    pub turnover20: f64,
+    /// The proxy ([`turnover20`]); `None` with fewer than 20 bars (an official-floor run reads a
+    /// lane from 5 sessions).
+    pub turnover20: Option<f64>,
+    /// The official traded-value reading the floor compared ([`FloorBasis::Official`]); `None` in
+    /// a proxy run.
+    pub official: Option<TurnoverReading>,
     pub reason: &'static str,
+}
+
+/// A lane whose official traded value the floor could not judge at a judged session
+/// ([`FloorBasis::Official`]): neither judged nor a member — its cause stated, never read as under
+/// or over the floor.
+#[derive(Clone, Debug)]
+pub struct TurnoverNotReady {
+    /// The judged session (`Date32`).
+    pub as_of: i32,
+    /// The lane.
+    pub instrument: String,
+    /// [`TurnoverReading::not_ready_code`].
+    pub code: String,
+    /// What was read.
+    pub reading: TurnoverReading,
+    /// The proxy at the session ([`turnover20`]; `None` with fewer than 20 bars) — what a proxy
+    /// floor would have compared.
+    pub turnover20: Option<f64>,
 }
 
 /// Why lanes were not judged, by reason and session.
@@ -194,6 +347,9 @@ pub struct ScanRun {
     pub members: Vec<Member>,
     /// Over the lowest floor but not judgeable, per judged session.
     pub unjudged: Vec<Unjudged>,
+    /// Lanes whose official traded value was not ready, per judged session
+    /// ([`FloorBasis::Official`]; empty in a proxy run).
+    pub not_ready: Vec<TurnoverNotReady>,
     pub skips: Skips,
     /// Round-trip cost fraction applied to `net`.
     pub round_trip_cost: f64,
@@ -272,10 +428,19 @@ pub fn run(
             "scan-setups: the primary floor must be one of the floors",
         ));
     }
+    // The official values are keyed by market (`daily_values.v1`): a proxy run reads none.
+    let market_id = match params.floor_basis {
+        FloorBasis::Proxy => None,
+        FloorBasis::Official { .. } => Some(
+            MarketId::from_code(market)
+                .map_err(|e| invalid(format!("scan-setups: market {market}: {e}")))?,
+        ),
+    };
     let next = AtomicUsize::new(0);
     let rows: Mutex<Vec<Row>> = Mutex::new(Vec::new());
     let members: Mutex<Vec<Member>> = Mutex::new(Vec::new());
     let unjudged: Mutex<Vec<Unjudged>> = Mutex::new(Vec::new());
+    let not_ready: Mutex<Vec<TurnoverNotReady>> = Mutex::new(Vec::new());
     let skips: Mutex<Skips> = Mutex::new(Skips::default());
     let sessions = Arc::new(sessions);
     std::thread::scope(|scope| {
@@ -284,6 +449,7 @@ pub fn run(
                 let (mut local_rows, mut local_skips) = (Vec::new(), Skips::default());
                 let mut local_members: Vec<Member> = Vec::new();
                 let mut local_unjudged: Vec<Unjudged> = Vec::new();
+                let mut local_not_ready: Vec<TurnoverNotReady> = Vec::new();
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(id) = ids.get(i) else { break };
@@ -298,11 +464,14 @@ pub fn run(
                         floors[0],
                         money_floor,
                         &sessions,
+                        &calendar,
+                        market_id,
                         cost,
                         &mut local_rows,
                         &mut local_skips,
                         &mut local_members,
                         &mut local_unjudged,
+                        &mut local_not_ready,
                     );
                 }
                 rows.lock()
@@ -316,6 +485,10 @@ pub fn run(
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .extend(local_unjudged);
+                not_ready
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend(local_not_ready);
                 let mut s = skips.lock().unwrap_or_else(PoisonError::into_inner);
                 for (k, v) in local_skips.by_reason {
                     *s.by_reason.entry(k).or_default() += v;
@@ -338,12 +511,17 @@ pub fn run(
         .into_inner()
         .unwrap_or_else(PoisonError::into_inner);
     unjudged.sort_by(|a, b| (a.as_of, &a.instrument).cmp(&(b.as_of, &b.instrument)));
+    let mut not_ready = not_ready
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    not_ready.sort_by(|a, b| (a.as_of, &a.instrument).cmp(&(b.as_of, &b.instrument)));
     Ok(ScanRun {
         market: market.to_string(),
         sessions: sessions.to_vec(),
         rows,
         members,
         unjudged,
+        not_ready,
         skips: skips.into_inner().unwrap_or_else(PoisonError::into_inner),
         round_trip_cost: cost,
         floors,
@@ -375,11 +553,14 @@ fn one(
     lowest_floor: f64,
     money_floor: Option<f64>,
     sessions: &[(usize, i32)],
+    calendar: &[i32],
+    market_id: Option<MarketId>,
     cost: f64,
     rows: &mut Vec<Row>,
     skips: &mut Skips,
     members: &mut Vec<Member>,
     unjudged: &mut Vec<Unjudged>,
+    not_ready: &mut Vec<TurnoverNotReady>,
 ) {
     if params.allow.as_ref().is_some_and(|a| !a.contains(id)) {
         skips.add("not_in_allow_list");
@@ -416,13 +597,39 @@ fn one(
         // The 20-session turnover whenever the bars allow it: an unjudgeable lane over the floor is
         // stated (`Unjudged`), one under it is simply out of range.
         let turnover = turnover20(&ohlcv, t);
+        // The official reading (`FloorBasis::Official`), the floor's value in its place; a lane
+        // whose reading is not ready is stated with its cause, neither over nor under the floor.
+        let official = match (&params.floor_basis, market_id) {
+            (FloorBasis::Official { values, cutoff_ns }, Some(market)) => Some(official_reading(
+                id, raw, tz, calendar, day, market, values, *cutoff_ns,
+            )),
+            _ => None,
+        };
+        if let Some((reading, code)) =
+            official.and_then(|reading| reading.not_ready_code().map(|code| (reading, code)))
+        {
+            skips.add("turnover_not_ready");
+            not_ready.push(TurnoverNotReady {
+                as_of: day,
+                instrument: id.to_string(),
+                code,
+                reading,
+                turnover20: turnover,
+            });
+            continue;
+        }
+        let floor_value = match official {
+            Some(reading) => reading.mean,
+            None => turnover,
+        };
         let mut unjudgeable = |why: &'static str| {
             skips.add(why);
-            if let Some(tv) = turnover.filter(|&tv| tv >= lowest_floor) {
+            if floor_value.is_some_and(|value| value >= lowest_floor) {
                 unjudged.push(Unjudged {
                     as_of: day,
                     instrument: id.to_string(),
-                    turnover20: tv,
+                    turnover20: turnover,
+                    official,
                     reason: why,
                 });
             }
@@ -444,7 +651,12 @@ fn one(
         }
         let turnover = turnover.unwrap_or(f64::NAN);
         let close_raw = as_traded_close(ohlcv[t].close, view.bars[t].multiplier);
-        if !over_floor(close_raw, turnover, params.min_price, lowest_floor) {
+        if !over_floor(
+            close_raw,
+            floor_value.unwrap_or(f64::NAN),
+            params.min_price,
+            lowest_floor,
+        ) {
             skips.add("below_liquidity_floor");
             continue;
         }
@@ -464,6 +676,7 @@ fn one(
             offset,
             instrument: id.to_string(),
             turnover20: turnover,
+            official,
             close_raw,
             fwd,
             baseline,
@@ -499,6 +712,55 @@ fn one(
             });
         }
     }
+}
+
+/// The official traded-value reading ([`FloorBasis::Official`]) of lane `id` (`raw`, its stored
+/// bars) at session `day`: the [`GATE_TURNOVER_SESSIONS`] sessions of `calendar` through `day` —
+/// each the lane's bar of that session knowable at `cutoff_ns` ([`session_turnover`]: its own
+/// statement, else the value `values` holds of it knowable then), [`SessionTurnover::NoBar`] when
+/// it has none.
+#[allow(clippy::too_many_arguments)]
+fn official_reading(
+    id: &str,
+    raw: &[crate::bars::RawBar],
+    tz: chrono_tz::Tz,
+    calendar: &[i32],
+    day: i32,
+    market: MarketId,
+    values: &DailyValueBook,
+    cutoff_ns: i64,
+) -> TurnoverReading {
+    let end = calendar.partition_point(|session| *session <= day);
+    let window = &calendar[end.saturating_sub(GATE_TURNOVER_SESSIONS)..end];
+    let Some(&first) = window.first() else {
+        return TurnoverReading::of(std::iter::empty());
+    };
+    // The lane's bars of the window's sessions, newest back (one bar per session in a load).
+    let mut by_session: HashMap<i32, &crate::bars::RawBar> = HashMap::new();
+    for bar in raw.iter().rev() {
+        let Some(session) = crate::time::session_date(tz, bar.ts_ns).map(crate::time::date32)
+        else {
+            continue;
+        };
+        if session < first {
+            break;
+        }
+        if bar.available_ns <= cutoff_ns && session <= day {
+            by_session.entry(session).or_insert(bar);
+        }
+    }
+    TurnoverReading::of(
+        window
+            .iter()
+            .rev()
+            .map(|session| match by_session.get(session) {
+                None => SessionTurnover::NoBar,
+                Some(bar) => session_turnover(bar.official_value, || {
+                    crate::time::date_of(*session)
+                        .and_then(|date| values.value(market, id, date, cutoff_ns))
+                }),
+            }),
+    )
 }
 
 /// The rows as one Parquet file (zstd), the rule version in the file metadata.
@@ -984,6 +1246,7 @@ mod tests {
             offset: 20,
             instrument: id.to_string(),
             turnover20: turnover,
+            official: None,
             close_raw: 10.0,
             fwd,
             baseline,
@@ -1062,5 +1325,140 @@ mod tests {
         assert!((median(&[1.0, 3.0, f64::NAN, 2.0, 4.0]) - 2.5).abs() < 1e-12);
         assert!(median(&[]).is_nan());
         assert!(!summary(&run).is_empty());
+    }
+
+    /// SB-70: a session's official value — the bar's own, else a positive value beside it, else
+    /// not official (never 0, never the proxy).
+    #[test]
+    fn a_session_takes_its_bars_value_then_the_one_beside_it() {
+        let beside = DailyValue {
+            value_raw: 30_000,
+            value_scale: 0,
+            available_at_ns: 0,
+            knowable_ns: 0,
+            revision: 0,
+            generation: 1,
+        };
+        assert_eq!(
+            session_turnover(Some(5.0), || Some(beside)),
+            SessionTurnover::Official(5.0)
+        );
+        assert_eq!(
+            session_turnover(Some(0.0), || Some(beside)),
+            SessionTurnover::Official(0.0),
+            "a no-trade bar states 0 itself"
+        );
+        assert_eq!(
+            session_turnover(None, || Some(beside)),
+            SessionTurnover::Official(30_000.0)
+        );
+        assert_eq!(
+            session_turnover(None, || Some(DailyValue {
+                value_raw: 0,
+                ..beside
+            })),
+            SessionTurnover::NotOfficial
+        );
+        assert_eq!(
+            session_turnover(None, || None),
+            SessionTurnover::NotOfficial
+        );
+    }
+
+    /// SB-70: the floor's reading over the calendar's 20 sessions through the judged one — the
+    /// mean of the sessions of a known official value (a no-trade session is one, as 0), judged
+    /// from 5; the proxy over the floor does not lift an official mean under it; a bar not yet
+    /// knowable is no bar; too few known sessions state their cause.
+    #[test]
+    fn the_official_reading_is_the_mean_of_known_sessions() {
+        use crate::bars::RawBar;
+        let tz = crate::time::market_tz("KR").expect("KR");
+        let first = 20_700;
+        let calendar: Vec<i32> = (first..first + 25).collect();
+        let day = first + 24;
+        let bar = |session: i32, official_value: Option<f64>, available_ns: i64| RawBar {
+            ts_ns: crate::time::day_start_ns(tz, session).expect("a day") + 9 * 3_600_000_000_000,
+            open: 10_000,
+            high: 10_000,
+            low: 10_000,
+            close: 10_000,
+            volume: 1_000_000,
+            official_value,
+            available_ns,
+            revision: 0,
+            scale: 0,
+            source: 0,
+        };
+        let book = DailyValueBook::from_lake(None);
+        let read = |raw: &[RawBar], cutoff_ns: i64| {
+            official_reading(
+                "000001",
+                raw,
+                tz,
+                &calendar,
+                day,
+                MarketId::Kr,
+                &book,
+                cutoff_ns,
+            )
+        };
+        // Every session: close × volume = ₩100억 (the proxy far over ₩10억), the official value
+        // ₩2억 — one session of no trade (0), one bar of a trade without a value.
+        let mut lane: Vec<RawBar> = calendar
+            .iter()
+            .map(|&session| bar(session, Some(2e8), 0))
+            .collect();
+        lane[23].official_value = Some(0.0);
+        lane[22].official_value = None;
+        let ohlcv: Vec<Ohlcv> = lane
+            .iter()
+            .map(|b| Ohlcv {
+                open: 1e4,
+                high: 1e4,
+                low: 1e4,
+                close: 1e4,
+                volume: b.volume as f64,
+            })
+            .collect();
+        assert_eq!(turnover20(&ohlcv, 24), Some(1e10));
+        let reading = read(&lane, i64::MAX);
+        assert_eq!(
+            (reading.known, reading.not_official, reading.no_bar),
+            (19, 1, 0)
+        );
+        assert_eq!(reading.mean, Some(18.0 * 2e8 / 19.0));
+        assert!(!over_floor(1e4, reading.mean.expect("ready"), 0.0, 1e9));
+        assert_eq!(reading.not_ready_code(), None);
+        // The judged session's bar not yet knowable at the cutoff: no bar, not 0.
+        lane[24].available_ns = 100;
+        let reading = read(&lane, 99);
+        assert_eq!((reading.known, reading.no_bar), (18, 1));
+        // A listing of four sessions: not ready, never a pass.
+        let young: Vec<RawBar> = calendar[21..]
+            .iter()
+            .map(|&session| bar(session, Some(5e9), 0))
+            .collect();
+        let reading = read(&young, i64::MAX);
+        assert_eq!((reading.known, reading.no_bar, reading.mean), (4, 16, None));
+        assert_eq!(
+            reading.not_ready_code().as_deref(),
+            Some("TURNOVER_HISTORY_SHORT:4")
+        );
+        // Five sessions judge.
+        let five: Vec<RawBar> = calendar[20..]
+            .iter()
+            .map(|&session| bar(session, Some(5e9), 0))
+            .collect();
+        assert_eq!(read(&five, i64::MAX).mean, Some(5e9));
+        // Bars of a trade without an official value: the data lacks it, the lane is not new.
+        let unofficial: Vec<RawBar> = calendar
+            .iter()
+            .enumerate()
+            .map(|(i, &session)| bar(session, (i >= 22).then_some(3e9), 0))
+            .collect();
+        assert_eq!(
+            read(&unofficial, i64::MAX).not_ready_code().as_deref(),
+            Some("TURNOVER_NOT_OFFICIAL:3/20")
+        );
     }
 }

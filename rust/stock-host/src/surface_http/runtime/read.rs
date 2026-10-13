@@ -30,7 +30,9 @@ use serde_json::Value;
 use stock_position::PositionState;
 use stock_runtime::tape::StepItem;
 use stock_strategy::lifecycle::CandidateRecordWire;
-use stock_strategy::runner_facts::{RunnerSectorRsDoc, RunnerSessionFloorDoc, RunnerZoneDoc};
+use stock_strategy::runner_facts::{
+    RunnerConfluenceDoc, RunnerSectorRsDoc, RunnerSessionFloorDoc, RunnerZoneDoc,
+};
 
 use crate::composition::valuation::MarkDoc;
 use crate::legacy_import::SourceStatus;
@@ -1786,6 +1788,28 @@ pub fn runner_zones(
         }
     }
     Ok(out)
+}
+
+/// The runner's latest `STRUCTURE.CONFLUENCE` fact of `instrument_id` with its bands (generation
+/// 23, `runner_structure_confluence`, SB-55), read on request; `Ok(None)` when the runner
+/// published none of it. A document that does not parse or validate is `Err` with why.
+pub fn runner_confluence(
+    conn: &Connection,
+    instrument_id: &str,
+) -> Sql<Result<Option<RunnerConfluenceDoc>, String>> {
+    let text = conn
+        .query_row(
+            "SELECT confluence_json FROM runner_structure_confluence WHERE instrument_id = ?1",
+            params![instrument_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    Ok(match text {
+        None => Ok(None),
+        Some(text) => serde_json::from_str::<RunnerConfluenceDoc>(&text)
+            .map_err(|error| error.to_string())
+            .and_then(|doc| doc.validate().map(|()| Some(doc)).map_err(str::to_owned)),
+    })
 }
 
 /// The runner's published X-1 floors (generation 17, `runner_session_floor`)

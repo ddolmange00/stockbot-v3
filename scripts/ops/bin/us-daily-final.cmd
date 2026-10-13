@@ -9,8 +9,13 @@ rem Then the instruments the atlas roster does not hold, from the same KIS TR: t
 rem re-fetches its window every run; the runner-universe days are already present, so no stock call unless a member is
 rem missing) and QQQ + the sector SPDRs (reference_etfs, 5-session window). Both record a changed value as a same-source
 rem revision. Last, us_market_daily recomputes the US breadth from the final bars (a changed session is rewritten as
-rem the next patch version; the 07:45 provisional run stays). Each step runs even if an earlier one failed; the exit
-rem code is the first non-zero one.
+rem the next patch version; the 07:45 provisional run stays). Then the US universe's daily additions (lead 46
+rem 2026-10-13: a new listing joins once the rule admits it, n of at least 5, not at the next monthly build) on these
+rem final bars: us-universe-refresh.ps1 -SkipWait -Additions writes the version valid from the next session - the
+rem current members and each new listing admitted - only when there is one to add, and with the stack down points
+rem deploy.toml at it and re-runs deploy init (no runner start); with the stack up it is built only (the refresh's
+rem exit 5, counted 0 here) and reaches the runner at the next deploy init and runner boot. Each step runs even if an
+rem earlier one failed; the exit code is the first non-zero one.
 setlocal
 set RC=0
 call C:\stock\bin\py-module.cmd scripts.ops.backfill_us_daily --lake-root data\lake\canonical --state-dir data\state --sessions 1 --chunk-symbols 1000
@@ -21,4 +26,8 @@ call C:\stock\bin\data-job.cmd reference_etfs
 if %RC%==0 set RC=%ERRORLEVEL%
 call C:\stock\bin\data-job.cmd us_market_daily
 if %RC%==0 set RC=%ERRORLEVEL%
+C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\stock\bin\us-universe-refresh.ps1 -SkipWait -Additions
+set UNIV=%ERRORLEVEL%
+if %UNIV%==5 set UNIV=0
+if %RC%==0 set RC=%UNIV%
 exit /b %RC%

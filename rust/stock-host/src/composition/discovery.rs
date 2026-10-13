@@ -1516,6 +1516,18 @@ fn confluence_bands(view: &TruthView, faults: &mut Vec<PlanFault>) -> LevelInput
     let Some(fact) = healthy_fact(view, CONFLUENCE) else {
         return LevelInput::Absent;
     };
+    LevelInput::Bands(confluence_bands_of(fact, &view.instrument, faults))
+}
+
+/// The support bands of a `STRUCTURE.CONFLUENCE` fact ([`confluence_bands`]'s reading, whatever
+/// its quality): the runner's discovery reads them off a healthy fact, the desk's published copy
+/// (`runner_facts::confluence_doc`, generation 23) off the same fact, so both draw the same bands.
+/// A band that cannot be read is a fault on `scope`.
+pub(crate) fn confluence_bands_of(
+    fact: &NormalizedFact,
+    scope: &str,
+    faults: &mut Vec<PlanFault>,
+) -> Vec<LevelBand> {
     let mut bands = Vec::new();
     for k in 1_u8..=5 {
         let value = |field: &str| fact.values.get(&format!("sup{k}_{field}")).copied();
@@ -1537,7 +1549,7 @@ fn confluence_bands(view: &TruthView, faults: &mut Vec<PlanFault>) -> LevelInput
             u32::try_from(evidence_n.raw()),
         ) else {
             faults.push(PlanFault {
-                scope: view.instrument.clone(),
+                scope: scope.to_owned(),
                 code: "CONFLUENCE_UNREADABLE",
                 detail: format!("{CONFLUENCE} sup{k} at {}", fact.occurred_at_ns),
             });
@@ -1557,7 +1569,7 @@ fn confluence_bands(view: &TruthView, faults: &mut Vec<PlanFault>) -> LevelInput
                 .unwrap_or_default(),
         });
     }
-    LevelInput::Bands(bands)
+    bands
 }
 
 /// `FEATURE.atr_14` as the statistic on `price_scale` — the scale of the bars

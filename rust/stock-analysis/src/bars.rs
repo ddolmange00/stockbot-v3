@@ -11,7 +11,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-use arrow::array::{Int64Array, StringArray, UInt8Array, UInt32Array};
+use arrow::array::{Array, Int64Array, StringArray, UInt8Array, UInt32Array};
 use stock_lake::d1_session::{SessionReport, read_d1_partition};
 use stock_lake::layout;
 use stock_lake::reader::Verify;
@@ -37,6 +37,12 @@ pub struct RawBar {
     pub close: i64,
     /// Traded quantity.
     pub volume: i64,
+    /// The bar's own statement of its session's official traded value, in money units, as stored
+    /// (`stock_data::official_value::bar_value` on the lake row, read before any volume is
+    /// replaced): its positive `turnover`, 0 for a bar of no volume and no value (nothing traded);
+    /// `None` for a bar of a trade that states none (a value observed beside it may give one —
+    /// `scan_setups::FloorBasis::Official`). Basis-free: a price view leaves it as it is.
+    pub official_value: Option<f64>,
     /// When the bar became knowable, UTC ns.
     pub available_ns: i64,
     /// Revision of the bar.
@@ -51,6 +57,17 @@ impl RawBar {
     /// `raw` at this bar's scale as a decimal number.
     pub fn value(&self, raw: i64) -> f64 {
         raw as f64 / 10f64.powi(i32::from(self.scale))
+    }
+}
+
+/// A stored row's own statement of its official traded value ([`RawBar::official_value`]):
+/// `stock_data::official_value::bar_value`'s rule on the row's `turnover` (at the price scale),
+/// volume and scale — a positive turnover, 0 for no volume and no value, else `None`.
+pub fn own_official_value(turnover: Option<i64>, volume: i64, scale: u8) -> Option<f64> {
+    match turnover {
+        Some(value) if value > 0 => Some(value as f64 / stock_data::bar::scale_factor(scale)),
+        _ if volume == 0 => Some(0.0),
+        _ => None,
     }
 }
 
@@ -213,6 +230,10 @@ pub fn load_d1(root: &Path, market: &str, max_months: usize) -> Result<BarsLoad>
             let low = column::<Int64Array>(batch, "low")?;
             let close = column::<Int64Array>(batch, "close")?;
             let volume = column::<Int64Array>(batch, "volume")?;
+            // Nullable: not every provider states a traded value; absent stays absent.
+            let turnover = batch
+                .column_by_name("turnover")
+                .and_then(|array| array.as_any().downcast_ref::<Int64Array>());
             let scale = column::<UInt8Array>(batch, "price_scale")?;
             let available = column::<Int64Array>(batch, "pit_available_at_ns")?;
             let source = column::<StringArray>(batch, "source_id")?;
@@ -236,6 +257,11 @@ pub fn load_d1(root: &Path, market: &str, max_months: usize) -> Result<BarsLoad>
                     low: low.value(i),
                     close: close.value(i),
                     volume: volume.value(i),
+                    official_value: own_official_value(
+                        turnover.and_then(|t| t.is_valid(i).then(|| t.value(i))),
+                        volume.value(i),
+                        scale.value(i),
+                    ),
                     available_ns: available.value(i),
                     revision: revision.value(i),
                     scale: scale.value(i),

@@ -48,6 +48,32 @@
 //! read. A build whose version exists with the same as-of session and members
 //! writes nothing ([`Outcome::Unchanged`]); one with others refuses.
 //!
+//! # Daily additions
+//!
+//! The monthly version leaves out a listing too young for the rule's `n ≥ 5`
+//! and every listing after it; the rule admits such a listing from its fifth
+//! session (lead 46, 2026-10-13: a new listing joins daily, KR's `n ≥ 5`).
+//! [`build_additions`] reads exactly what [`build`] reads, judges every
+//! candidate the same way, and writes a version only when a **new listing** —
+//! a candidate whose first session the lake states (a bar, a refused row or a
+//! no-trade statement) lies inside the as-of window, after the window's first
+//! session, the session before the window being collected — is admitted and the base
+//! lacks it. The base is the version valid on the session the new one would
+//! be valid from ([`latest_valid`]; the monthly's, or the previous day's
+//! additions), known at `known_at`. The new version is a whole version, valid
+//! from the session after the as-of session as any other: every member of the
+//! base as the base states it (a member is never removed between monthly
+//! builds — removal is the monthly's), and each admitted new listing with its
+//! figures and `n`. Its evidence is every candidate's reading, the `admission`
+//! column naming each new listing `NEW_LISTING_ADMITTED:<n>` or
+//! `NEW_LISTING_PENDING:<cause>` (`TURNOVER_HISTORY_SHORT:<n>`, `BELOW_CAP:…`,
+//! …) and each base member `MEMBER_KEPT:<base valid_from>`. With nothing to
+//! admit nothing is written ([`Outcome::NothingToAdd`]); when the version
+//! valid from that session is already there (the monthly's of the same as-of
+//! session), it is not rewritten: an admission it lacks waits for the next
+//! session's build ([`Outcome::Deferred`]). A version valid after that
+//! session refuses — an addition before it would never be read.
+//!
 //! # Refused rather than written
 //!
 //! A master fetched after `known_at` (a listing from the version's future); a
@@ -142,6 +168,18 @@ const CONSTRUCTION_RULE: &str = "STRATEGY.md §2 US (owner 2026-10-05): a common
     known excludes (NOT_READY), never admits.";
 const RETENTION: &str = "Every version is kept: a deployment names the version it read, and a \
     version is never rewritten.";
+const ADDITION_RULE: &str = "Daily additions (lead 46, 2026-10-13): the base version's members as \
+    the base states them, none removed (removal is the monthly build's), plus each new listing the \
+    rule admits as of the as-of session with n >= 5 sessions of a known official value - a new \
+    listing being a candidate whose first session the lake states (a bar, a refused row or a \
+    no-trade statement) lies inside the 20-session window, after the window's first session, the \
+    session before the window being collected.";
+/// The `admission` code of a base member an additions version carries.
+const MEMBER_KEPT: &str = "MEMBER_KEPT";
+/// The `admission` code of a new listing the rule admits.
+const NEW_LISTING_ADMITTED: &str = "NEW_LISTING_ADMITTED";
+/// The `admission` code of a new listing the rule does not admit yet.
+const NEW_LISTING_PENDING: &str = "NEW_LISTING_PENDING";
 
 /// One listing of the master.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -259,6 +297,29 @@ pub enum Outcome {
     Written,
     /// The version was there with the same as-of session and members.
     Unchanged,
+    /// An additions build ([`build_additions`]) admitted no new listing its
+    /// base lacks: nothing written, the base stays the version.
+    NothingToAdd,
+    /// An additions build admitted a new listing the version valid from the
+    /// same session — already there, the monthly's of the same as-of session —
+    /// lacks: that version is not rewritten, the next session's build adds it.
+    Deferred,
+}
+
+/// A new listing an additions build judged ([`build_additions`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NewListing {
+    /// Its ticker.
+    pub symbol: String,
+    /// Its first session the lake states.
+    pub first_session: NaiveDate,
+    /// The sessions of its window with a known official value (`n`).
+    pub known_sessions: usize,
+    /// Whether the rule admits it.
+    pub admitted: bool,
+    /// Its `admission` code: `NEW_LISTING_ADMITTED:<n>`, or
+    /// `NEW_LISTING_PENDING:<cause>`.
+    pub code: String,
 }
 
 /// The `NOT_READY` readings by what was not known; a reading may lack
@@ -335,6 +396,31 @@ pub struct Built {
     pub refused: Vec<RefusedRow>,
     /// What the `daily_values` book gave the windows.
     pub side_values: SideValues,
+    /// An additions build's base version; `None` for a monthly build.
+    pub base: Option<PathBuf>,
+    /// The new listings an additions build judged, admitted or not, in
+    /// symbol order; empty for a monthly build.
+    pub new_listings: Vec<NewListing>,
+}
+
+/// Which version a build makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// Every candidate the rule admits ([`build`]).
+    Monthly,
+    /// The base's members and the new listings admitted ([`build_additions`]).
+    Additions,
+}
+
+/// The version an additions build adds to.
+struct Base {
+    file: PathBuf,
+    valid_from: NaiveDate,
+    as_of: String,
+    rule: String,
+    /// Its `members`, as it states them.
+    members: Vec<Value>,
+    evidence: PathBuf,
 }
 
 const VERDICTS: [UsVerdict; 6] = [
@@ -348,6 +434,17 @@ const VERDICTS: [UsVerdict; 6] = [
 
 /// Builds the version a [`BuildRequest`] names (module doc).
 pub fn build(request: &BuildRequest) -> Result<Built, String> {
+    build_as(request, Kind::Monthly)
+}
+
+/// Builds the daily additions version a [`BuildRequest`] names: the base
+/// version's members and the new listings the rule now admits, or nothing
+/// (module doc, "Daily additions").
+pub fn build_additions(request: &BuildRequest) -> Result<Built, String> {
+    build_as(request, Kind::Additions)
+}
+
+fn build_as(request: &BuildRequest, kind: Kind) -> Result<Built, String> {
     let known_at = rfc3339(request.known_at_ns);
     let master = load_master(&request.master)?;
     if master.fetched_at_ns > request.known_at_ns {
@@ -378,11 +475,12 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
     // The read: the window ending at the requested as-of, with the sessions a
     // default as-of may step back over before it — through the last session
     // whose month the lake has opened (a month the ingest has not reached yet
-    // is not collected, not missing).
+    // is not collected, not missing). An additions build reads one session
+    // more: the one before the window, which tells a new listing.
     let reach = session_window(
         calendar.as_ref(),
         requested,
-        US_ADV_SESSIONS + STEP_BACK_SESSIONS,
+        US_ADV_SESSIONS + STEP_BACK_SESSIONS + usize::from(kind == Kind::Additions),
     )
     .ok_or_else(|| format!("the calendar cannot place the sessions before {requested}"))?;
     let mut to = requested;
@@ -498,6 +596,24 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
              half the {median} of the median session"
         ));
     }
+    if kind == Kind::Additions {
+        // A listing the lake states nothing of before the window is new only
+        // when that session was collected.
+        let before = reach
+            .iter()
+            .rev()
+            .find(|day| **day < window[0])
+            .copied()
+            .ok_or_else(|| format!("the calendar cannot place the session before {}", window[0]))?;
+        if !complete(rows_of(before)) {
+            return Err(format!(
+                "an additions build tells a new listing by the session before its window, \
+                 {before}: the lake holds bars of it for {} candidates, under half the {median} \
+                 of the median session",
+                rows_of(before)
+            ));
+        }
+    }
 
     let mut refs = ReferenceBook::from_lake(request.analysis_root.clone());
     refs.refresh(&[MarketId::Us], request.known_at_ns)
@@ -594,6 +710,101 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
     let valid_from = next_session(calendar.as_ref(), as_of)
         .ok_or_else(|| format!("the calendar cannot place the session after {as_of}"))?;
 
+    // An additions build: the base, each candidate's admission code, the new
+    // listings judged and those admitted.
+    let base = match kind {
+        Kind::Monthly => None,
+        Kind::Additions => Some(read_base(
+            &request.out_dir,
+            valid_from,
+            request.known_at_ns,
+        )?),
+    };
+    let mut admission: Vec<Option<String>> = vec![None; candidates.len()];
+    let mut new_listings = Vec::new();
+    let mut added: Vec<&Candidate> = Vec::new();
+    if let Some(base) = &base {
+        let kept: BTreeSet<&str> = base
+            .members
+            .iter()
+            .filter_map(|member| member["instrument_id"].as_str())
+            .collect();
+        for (candidate, code) in candidates.iter().zip(admission.iter_mut()) {
+            let symbol = candidate.listing.symbol.as_str();
+            if kept.contains(symbol) {
+                *code = Some(format!("{MEMBER_KEPT}:{}", base.valid_from));
+                continue;
+            }
+            // Its first session the lake states, of those read through the
+            // as-of session: a new listing's lies inside the window.
+            let Some(first) = reach
+                .iter()
+                .copied()
+                .filter(|day| *day <= as_of)
+                .find(|day| {
+                    matches!(
+                        report.coverage.status(symbol, *day),
+                        DayStatus::Traded | DayStatus::Refused | DayStatus::NoTrade
+                    )
+                })
+            else {
+                continue;
+            };
+            if first <= window[0] {
+                continue;
+            }
+            let n = candidate.reading.known_sessions();
+            let admitted = candidate.reading.verdict == UsVerdict::Member;
+            let text = if admitted {
+                added.push(candidate);
+                format!("{NEW_LISTING_ADMITTED}:{n}")
+            } else {
+                format!("{NEW_LISTING_PENDING}:{}", pending_cause(candidate, as_of))
+            };
+            *code = Some(text.clone());
+            new_listings.push(NewListing {
+                symbol: symbol.to_owned(),
+                first_session: first,
+                known_sessions: n,
+                admitted,
+                code: text,
+            });
+        }
+    }
+    // The members: every candidate admitted, or the base's and the
+    // additions, in symbol order.
+    let member_json = |member: &Candidate| {
+        json!({
+            "instrument_id": member.listing.symbol,
+            "symbol": member.listing.symbol,
+            "kis_excd": member.kis_excd,
+            "listing_exchange": member.listing.exchange,
+            "name": member.listing.name,
+            "adv20_usd": member.reading.adv_usd,
+            // The sessions `adv20_usd` is the mean of (`TURNOVER_MEAN_N`).
+            "adv_sessions": member.reading.known_sessions(),
+            "market_cap_usd": member.reading.market_cap_usd,
+        })
+    };
+    let mut member_values: Vec<Value> = match &base {
+        None => members.iter().copied().map(member_json).collect(),
+        Some(base) => {
+            let mut merged = base.members.clone();
+            merged.extend(added.iter().copied().map(|member| {
+                let mut value = member_json(member);
+                value["admission"] = json!(NEW_LISTING_ADMITTED);
+                value["admitted_as_of"] = json!(as_of);
+                value
+            }));
+            merged
+        }
+    };
+    member_values.sort_by(|a, b| {
+        a["instrument_id"]
+            .as_str()
+            .cmp(&b["instrument_id"].as_str())
+    });
+
     let mut built = Built {
         outcome: Outcome::Written,
         file: request
@@ -605,20 +816,40 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
         valid_from,
         window: (window[0], as_of),
         candidates: candidates.len(),
-        members: members.len(),
+        members: member_values.len(),
         counts,
         not_ready,
         sessions,
         deferred: report.deferred,
         refused: report.refused.clone(),
         side_values,
+        base: base.as_ref().map(|base| base.file.clone()),
+        new_listings,
     };
-    let member_ids: Vec<(&str, &str)> = members
+    if let Some(base) = &base {
+        // Nothing to add, or the version of that session is there already:
+        // nothing written, the base stays the version.
+        if added.is_empty() || base.valid_from == valid_from {
+            built.outcome = match (added.is_empty(), base.valid_from == valid_from) {
+                (true, true) => Outcome::Unchanged,
+                (true, false) => Outcome::NothingToAdd,
+                (false, _) => Outcome::Deferred,
+            };
+            built.file = base.file.clone();
+            built.evidence = base.evidence.clone();
+            built.members = base.members.len();
+            return Ok(built);
+        }
+    }
+    let member_ids: Vec<(String, String)> = member_values
         .iter()
         .map(|member| {
             (
-                member.listing.symbol.as_str(),
-                member.kis_excd.unwrap_or_default(),
+                member["instrument_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                member["kis_excd"].as_str().unwrap_or_default().to_owned(),
             )
         })
         .collect();
@@ -630,7 +861,13 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
 
     fs::create_dir_all(&request.out_dir)
         .map_err(|error| format!("{}: {error}", request.out_dir.display()))?;
-    let metadata = [
+    let base_name = base.as_ref().map(|base| {
+        base.file
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+    let mut metadata = vec![
         ("universe_id", UNIVERSE_ID.to_owned()),
         ("rule", US_UNIVERSE_RULE.to_owned()),
         ("valid_from", valid_from.to_string()),
@@ -639,14 +876,18 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
         ("window_first", window[0].to_string()),
         ("listing_master_source_date", master.source_date.clone()),
     ];
-    let evidence_bytes = evidence_parquet(&candidates, &metadata)?;
+    if let Some(name) = &base_name {
+        metadata.push(("build", "DAILY_ADDITIONS".to_owned()));
+        metadata.push(("base", name.clone()));
+    }
+    let evidence_bytes = evidence_parquet(&candidates, &admission, &metadata)?;
     let sha = hex::encode(Sha256::digest(&evidence_bytes));
     let evidence_name = format!("{UNIVERSE_ID}@{valid_from}.{}.evidence.parquet", &sha[..16]);
     built.evidence = request.out_dir.join(&evidence_name);
     // Named by its content: one already there is these bytes.
     publish_new(&built.evidence, &evidence_bytes)?;
 
-    let document = json!({
+    let mut document = json!({
         "schema": UNIVERSE_SCHEMA,
         "universe_id": UNIVERSE_ID,
         "version": valid_from.to_string(),
@@ -698,18 +939,21 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
         },
         "evidence": {"file": evidence_name, "sha256": sha, "rows": candidates.len()},
         "retention": RETENTION,
-        "members": members.iter().map(|member| json!({
-            "instrument_id": member.listing.symbol,
-            "symbol": member.listing.symbol,
-            "kis_excd": member.kis_excd,
-            "listing_exchange": member.listing.exchange,
-            "name": member.listing.name,
-            "adv20_usd": member.reading.adv_usd,
-            // The sessions `adv20_usd` is the mean of (`TURNOVER_MEAN_N`).
-            "adv_sessions": member.reading.known_sessions(),
-            "market_cap_usd": member.reading.market_cap_usd,
-        })).collect::<Vec<_>>(),
+        "members": member_values,
     });
+    if let (Some(base), Some(name)) = (&base, &base_name) {
+        document["build"] = json!("DAILY_ADDITIONS");
+        document["addition_rule"] = json!(ADDITION_RULE);
+        document["base"] = json!({
+            "file": name,
+            "valid_from": base.valid_from,
+            "as_of": base.as_of,
+            "rule": base.rule,
+            "members": base.members.len(),
+        });
+        document["additions"] = json!(added.len());
+        document["new_listings"] = json!(built.new_listings);
+    }
     let mut bytes = serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
     if !publish_new(&built.file, &bytes)? {
@@ -735,7 +979,7 @@ pub fn build(request: &BuildRequest) -> Result<Built, String> {
 fn existing(
     file: &Path,
     as_of: NaiveDate,
-    members: &[(&str, &str)],
+    members: &[(String, String)],
 ) -> Result<Option<PathBuf>, String> {
     let bytes = match fs::read(file) {
         Ok(bytes) => bytes,
@@ -744,22 +988,25 @@ fn existing(
     };
     let held: Value =
         serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", file.display()))?;
-    let held_members: Vec<(&str, &str)> = held["members"]
+    let held_members: Vec<(String, String)> = held["members"]
         .as_array()
         .map(|members| {
             members
                 .iter()
                 .map(|member| {
                     (
-                        member["instrument_id"].as_str().unwrap_or_default(),
-                        member["kis_excd"].as_str().unwrap_or_default(),
+                        member["instrument_id"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        member["kis_excd"].as_str().unwrap_or_default().to_owned(),
                     )
                 })
                 .collect()
         })
         .unwrap_or_default();
     let held_as_of = held["as_of"].as_str().unwrap_or_default();
-    if held_as_of != as_of.to_string() || held_members != members {
+    if held_as_of != as_of.to_string() || held_members.as_slice() != members {
         return Err(format!(
             "{} exists with other members (as of {held_as_of}, {} members; this build: as of \
              {as_of}, {} members) — a version is never rewritten; move it aside to build it again",
@@ -772,9 +1019,124 @@ fn existing(
     Ok(Some(file.with_file_name(evidence)))
 }
 
-/// Every candidate's reading as one Parquet file, `metadata` in its footer.
+/// The version of `dir` an additions build valid from `valid_from` adds to:
+/// the one valid on that session ([`latest_valid`]), knowable at
+/// `known_at_ns` (built at or before it). Refused when there is none — an
+/// additions build never makes the first version —, when a version valid
+/// after that session exists (the addition would never be read) and when the
+/// base does not state its members.
+fn read_base(dir: &Path, valid_from: NaiveDate, known_at_ns: i64) -> Result<Base, String> {
+    let none = || {
+        format!(
+            "{}: no version is valid on {valid_from} — an additions build adds to one; the \
+             monthly build makes the first",
+            dir.display()
+        )
+    };
+    if !dir.is_dir() {
+        return Err(none());
+    }
+    let named = |path: &Path| {
+        path.file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.rsplit_once('@'))
+            .and_then(|(_, day)| NaiveDate::parse_from_str(day, "%Y-%m-%d").ok())
+    };
+    if let Some(newest) = latest_valid(dir, NaiveDate::MAX)?
+        && named(&newest).is_some_and(|newest| newest > valid_from)
+    {
+        return Err(format!(
+            "{} is valid after {valid_from}: an addition valid from {valid_from} would never be \
+             read",
+            newest.display()
+        ));
+    }
+    let file = latest_valid(dir, valid_from)?.ok_or_else(none)?;
+    let what = |error: String| format!("the base version {}: {error}", file.display());
+    let held: Value =
+        serde_json::from_slice(&fs::read(&file).map_err(|error| what(error.to_string()))?)
+            .map_err(|error| what(error.to_string()))?;
+    let base_valid_from = named(&file).ok_or_else(|| what("no valid_from in its name".into()))?;
+    let built_at = held["known_at"]
+        .as_str()
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .and_then(|at| at.timestamp_nanos_opt())
+        .ok_or_else(|| what(format!("known_at {} is not an instant", held["known_at"])))?;
+    if built_at > known_at_ns {
+        return Err(what(format!(
+            "built at {}, after known-at {}: a version from this build's future",
+            rfc3339(built_at),
+            rfc3339(known_at_ns)
+        )));
+    }
+    let members = held["members"]
+        .as_array()
+        .filter(|members| {
+            !members.is_empty()
+                && members
+                    .iter()
+                    .all(|member| member["instrument_id"].as_str().is_some())
+        })
+        .cloned()
+        .ok_or_else(|| what("its members are not a list of instrument ids".into()))?;
+    let evidence = held["evidence"]["file"]
+        .as_str()
+        .map(|name| file.with_file_name(name))
+        .ok_or_else(|| what("it names no evidence".into()))?;
+    Ok(Base {
+        valid_from: base_valid_from,
+        as_of: held["as_of"].as_str().unwrap_or_default().to_owned(),
+        rule: held["rule"].as_str().unwrap_or_default().to_owned(),
+        members,
+        evidence,
+        file,
+    })
+}
+
+/// Why the rule does not admit a new listing yet, by the codes it was judged
+/// on: `TURNOVER_HISTORY_SHORT:<n>` (fewer than five sessions of a known
+/// official value), `MARKET_CAP_NOT_IN_SCREENER:<as-of>` (no NASDAQ screener
+/// cap on or before the as-of session knowable at the build), `BELOW_CAP:` /
+/// `BELOW_ADV:` with the figure, `UNSUPPORTED_EXCHANGE:<listing exchange>`,
+/// `NOT_COMMON`.
+fn pending_cause(candidate: &Candidate, as_of: NaiveDate) -> String {
+    let reading = &candidate.reading;
+    let n = reading.known_sessions();
+    let usd =
+        |value: Option<f64>| value.map_or_else(|| "-".to_owned(), |value| format!("{value:.0}"));
+    match reading.verdict {
+        UsVerdict::Member => UsVerdict::Member.code().to_owned(),
+        UsVerdict::UnsupportedExchange => {
+            format!("UNSUPPORTED_EXCHANGE:{}", candidate.listing.exchange)
+        }
+        UsVerdict::NotCommon => UsVerdict::NotCommon.code().to_owned(),
+        UsVerdict::BelowCap => format!(
+            "BELOW_CAP:{}<{US_MIN_MARKET_CAP_USD:.0}",
+            usd(reading.market_cap_usd)
+        ),
+        UsVerdict::BelowAdv => format!(
+            "BELOW_ADV:{}<{US_MIN_ADV_USD:.0}:TURNOVER_MEAN_N:{n}",
+            usd(reading.adv_usd)
+        ),
+        UsVerdict::NotReady => {
+            let mut causes = Vec::new();
+            if reading.adv_usd.is_none() {
+                causes.push(format!("TURNOVER_HISTORY_SHORT:{n}"));
+            }
+            if reading.market_cap_usd.is_none() {
+                causes.push(format!("MARKET_CAP_NOT_IN_SCREENER:{as_of}"));
+            }
+            causes.join("+")
+        }
+    }
+}
+
+/// Every candidate's reading as one Parquet file, `metadata` in its footer;
+/// `admission` is each candidate's code in an additions build (module doc,
+/// "Daily additions"), all `None` in a monthly one.
 fn evidence_parquet(
     candidates: &[Candidate],
+    admission: &[Option<String>],
     metadata: &[(&str, String)],
 ) -> Result<Vec<u8>, String> {
     let schema = Arc::new(Schema::new(vec![
@@ -796,6 +1158,11 @@ fn evidence_parquet(
         Field::new("side_valued_sessions", DataType::UInt32, false),
         Field::new("daily_values_read", DataType::Utf8, true),
         Field::new("daily_values_available_at_ns", DataType::Int64, true),
+        // The sessions of a known official value the mean is of (`n`), and
+        // an additions build's code (`MEMBER_KEPT:<base valid_from>`,
+        // `NEW_LISTING_ADMITTED:<n>`, `NEW_LISTING_PENDING:<cause>`).
+        Field::new("known_sessions", DataType::UInt32, false),
+        Field::new("admission", DataType::Utf8, true),
     ]));
     let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).ok_or("the epoch")?;
     let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
@@ -884,6 +1251,12 @@ fn evidence_parquet(
                         .max()
                 })
                 .collect::<Vec<_>>(),
+        )),
+        Arc::new(UInt32Array::from_iter_values(
+            readings().map(|reading| count(reading.known_sessions())),
+        )),
+        Arc::new(StringArray::from(
+            admission.iter().map(Option::as_deref).collect::<Vec<_>>(),
         )),
     ];
     let batch = RecordBatch::try_new(schema.clone(), columns).map_err(|error| error.to_string())?;

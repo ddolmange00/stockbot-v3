@@ -195,10 +195,20 @@
   대상 0 = 호출 0. health = 스냅샷 `pending_books`(targets·polls·books·unchanged·without_time·failed·period_ms·errors).
 - **순위 목록**(`src/ranks.rs`, STR-32 PB-MOM WP5, 2026-10-13): US 도 같은 방식이다(`US_UP` `HHDFS76290000` · `US_AMOUNT` `HHDFS76320010`, 거래소 NAS·NYS·AMS, 답의 줄 = `output2`, `BRK/B` → `BRK.B`, 2026-10-13 정민님 "국장 미장 둘 다"). `--ranks VOLUME,FLUCT`(기본 꺼짐, `--rest-tape` 필요)면
   KR 정규장 동안 60초마다 거래량 순위 `FHPST01710000`·등락률 순위 `FHPST01700000`(`POWER` = 체결강도 `FHPST01680000`,
-  프로브 전 미검증)을 보드 `0001`(코스피)·`1001`(코스닥)별로 같은 `SharedRest` 페이서에서 부른다(4콜/분). 답 한 줄 = `rank_snap.v1`
-  한 행(`rank` = 줄 위치, 값은 원문 텍스트 그대로, 없으면 NULL — 0 으로 바꾸지 않음; 종목 코드가 없는 줄은 `UNREADABLE` 행).
+  프로브 전 미검증)을 보드 `0001`(코스피)·`1001`(코스닥)별로 같은 `SharedRest` 페이서에서 부른다. 답 한 줄 = `rank_snap.v1`
+  한 행(`rank` = 보드 목록 안 위치, 값은 원문 텍스트 그대로, 없으면 NULL — 0 으로 바꾸지 않음; 종목 코드가 없는 줄은 `UNREADABLE` 행).
   실패한 호출은 행이 없다(리더가 최신 스냅샷 나이로 판단). 파티션 = `market=KR/tf=S1/date=<D>/bucket=00` 하루 하나, `ViWriter`
-  규칙의 스냅샷 세대. health = 스냅샷 `ranks`(sweeps·calls·failed·empty·unreadable·last_lines·last_sweep_ms·errors) · `rank_rows_committed`.
+  규칙의 스냅샷 세대. health = 스냅샷 `ranks`(sweeps·calls·failed·empty·unreadable·last_lines·last_calls·call_budget·last_sweep_ms·depth·errors) · `rank_rows_committed`.
+- **순위 깊이**(리드 46 2026-10-13, C1-4): 한 답 = 한 쪽이고 다음 쪽이 없다 — KR 30줄(2026-10-13 프로브 27답 전부 정확히 30,
+  `data/state/logs/probe_kr_rank/20261013T003007Z.jsonl`), US 100줄(features lake `us_rank_updown`·`us_rank_amount` 위치 최대 100).
+  `tr_cont` 는 응답 헤더라 `QuoteApi` 로 보이지 않고 원시 답도 남은 게 없어 쪽 넘김은 시도하지 않는다. 대신 **가격대**로 나눈다:
+  기본 호출(가격 공란, 종전과 같음)이 쪽을 채운 보드만 가격대마다 한 번 더(`KR_PRICE_BANDS` 6개 원, `US_PRICE_BANDS` 4개 달러, `[U]`;
+  `US_UP` 은 가격 파라미터가 없어 한 쪽 — `PAGE_CAP_NO_SLICE`). 순위 1–30 = 기본 답 그대로, 그 뒤 = 가격대 답의 새 종목을 목록의
+  정렬 키(KR 거래량 `acml_vol`, KR 등락률 **`lwpr_vrss_prpr_rate`** = 저가대비 — `prdy_ctrt` 아님, US `rate`·`tamt`) 순으로.
+  보드별 `depth`(calls·lines·exact_depth·page_lines·truncated·causes: `COMPLETE`·`SLICES_COMPLETE`·`BAND_AT_CAP:n`·`BUDGET:n`·
+  `BAND_FAILED:n`·`OUTSIDE_BAND:n`·`KEY_UNORDERED`·`BASE_FAILED`…). 호출: 스윕당 최대 `RANK_CALLS_PER_SWEEP` 36 `[U]`, 기본 먼저, 스윕 시작 30초(`RANK_BAND_DEADLINE`) 뒤엔 가격대를 묻지 않음(`DEADLINE:n`) —
+  KR `VOLUME,FLUCT` 4 → 28콜/분, US `US_UP,US_AMOUNT` 6 → 18콜/분(페이서 480/분 중). 경계 가격의 포함 여부·가격대 필터 실동작은
+  첫 실가동에서 확인(`OUTSIDE_BAND`·`failed`).
 - **호출 예산**: 기본 8콜/초(`--rest-rate`, 1..=20). KIS 한도는 app key 합산 20/초, Python 작업은 각자 ≈14/초로 달린다.
   프로세스 간 공유 버킷은 없고 `EGW00201` 을 받으면 30초간 절반으로 달린다. 토큰은 `--token-cache-dir`(Python
   `KisQuoteClient` 의 `<data>/state`)의 `kis_token.<env>.<fp16>.json` 을 읽고, 없거나 만료면 같은 `.lock` 아래에서 발급·기록한다.

@@ -11,7 +11,7 @@
 //! | playbook | `stock_strategy::playbook::of_pair` of each pair the verdict names |
 //! | package | the active set's scenario package whose discovery rule lists the pair and which pins `SETUP_SCENARIO_FACTORY_V2` (the deployed playbook versions) |
 //! | scenario | `stock_strategy::lifecycle::setup_scenario_v2_at` — scope `rule.scope_of(pair)`, `E` and `X` at the setup fact's precision (six decimals, as the runner's `STRUCTURE.SETUPS` publishes them; the factory puts `E` on the tick by timing and `X` down), the judged bar's session completion as the detection, the request instant as the creation, the D1 ATR14 of the window, the last price below |
-//! | levels | `LevelInput::Absent` — the runner derives `STRUCTURE.CONFLUENCE` in its own fact state (`composition::derive`) but does not persist it to `runner_facts`, the desk's read path (which holds the sector cross-section, `STRUCTURE.ZONES` and the session floors only); stated as [`LEVELS_CAUSE`] (the factory's band rule falls back to the setup's `X`, as the runner's does without the fact) |
+//! | levels | the runner's own bands (SB-55, runtime generation 23): its latest `STRUCTURE.CONFLUENCE` fact of the instrument as its display pass published it (`runner_structure_confluence`, `runtime::read::runner_confluence`), read as the runner's scenario factory reads it (`RunnerConfluenceDoc::level_input`, a `HEALTHY` fact only) — `levels.input` `RUNNER_CONFLUENCE`; otherwise `LevelInput::Absent` with why: `LEVEL_FACT_NOT_PUBLISHED` (the runner derives no confluence of it — not one of its instruments, or its first pass not run), `LEVEL_FACT_NOT_HEALTHY:<quality>`, `LEVEL_FACT_UNREADABLE:<why>` (the factory's band rule then falls back to the setup's `X`, as the runner's does without the fact) |
 //!
 //! # Last price
 //!
@@ -64,8 +64,6 @@ use super::scenario::ScenarioPackage;
 pub const DESK_PATTERN_RULE: &str = "desk-pattern.2026-10-13.3";
 /// The block's source: the instrument's own pattern, not a runner candidate.
 pub const DESK_PATTERN: &str = "DESK_PATTERN";
-/// The levels the block reads (module doc).
-const LEVELS_CAUSE: &str = "LEVEL_FACT_MISSING:CONFLUENCE_NOT_IN_RUNNER_FACTS";
 
 /// A price newer than the judged daily close, read for one basis (module doc, "Last price"):
 /// `(price, at_ns)`, `Ok(None)` = none held, `Err((code, why))` = not readable.
@@ -198,9 +196,36 @@ pub(crate) fn desk_patterns(
     market: MarketId,
     instrument: &str,
     packages: &[ScenarioPackage<'_>],
+    levels: Result<Option<&stock_strategy::runner_facts::RunnerConfluenceDoc>, &str>,
     calendar: &dyn MarketCalendar,
     now_ns: i64,
 ) -> Value {
+    // The runner's bands, or why none (module doc, "levels").
+    let (level_input, levels_block) = match levels {
+        Ok(Some(doc)) if doc.quality == "HEALTHY" => (
+            doc.level_input(),
+            json!({
+                "input": "RUNNER_CONFLUENCE",
+                "bands": doc.bands.len(),
+                "occurred_at_ns": doc.occurred_at_ns,
+                "available_at_ns": doc.available_at_ns,
+                "published_at_ns": doc.published_at_ns,
+                "unreadable": doc.unreadable,
+            }),
+        ),
+        Ok(Some(doc)) => (
+            LevelInput::Absent,
+            json!({"input": "ABSENT", "cause": format!("LEVEL_FACT_NOT_HEALTHY:{}", doc.quality)}),
+        ),
+        Ok(None) => (
+            LevelInput::Absent,
+            json!({"input": "ABSENT", "cause": "LEVEL_FACT_NOT_PUBLISHED"}),
+        ),
+        Err(why) => (
+            LevelInput::Absent,
+            json!({"input": "ABSENT", "cause": format!("LEVEL_FACT_UNREADABLE:{why}")}),
+        ),
+    };
     let mut block = json!({
         "source": DESK_PATTERN,
         "rule": DESK_PATTERN_RULE,
@@ -209,7 +234,7 @@ pub(crate) fn desk_patterns(
         "status": "NONE",
         "scenarios": [],
         "causes": [],
-        "levels": {"input": "ABSENT", "cause": LEVELS_CAUSE},
+        "levels": levels_block,
         "rounding": {"entry": "UP_BY_TIMING", "invalidation": "DOWN", "at": "the factory's tick grid"},
     });
     let scan = match scan {
@@ -351,7 +376,7 @@ pub(crate) fn desk_patterns(
                     SetupStage::First
                 },
             },
-            levels: LevelInput::Absent,
+            levels: level_input.clone(),
         };
         match setup_scenario_v2_at(
             ir,
@@ -521,6 +546,7 @@ mod tests {
             MarketId::Kr,
             "005930",
             &packages,
+            Ok(None),
             &calendar(),
             now,
         );
@@ -549,6 +575,7 @@ mod tests {
             MarketId::Kr,
             "005930",
             &packages,
+            Ok(None),
             &calendar(),
             0,
         );
@@ -624,5 +651,72 @@ mod tests {
         assert_eq!(block["distance_atr"], -1.5);
         assert_eq!(block["misses"], 2);
         assert_eq!(super::nearest_setup(&[])["code"], "NO_STRUCTURE");
+    }
+
+    /// SB-55: the block reads the runner's published bands of a healthy fact; a fact of another
+    /// quality, none published, or an unreadable one is no level input, and says which.
+    #[test]
+    fn the_levels_are_the_runners_published_bands_or_why_none() {
+        use stock_strategy::runner_facts::{
+            CONFLUENCE_CAPABILITY, ConfluenceBand, RUNNER_STRUCTURE_CONFLUENCE_SCHEMA,
+            RunnerConfluenceDoc,
+        };
+        let ir = ir();
+        let rule = DiscoveryRule::of(ir.discovery.policy_ref.as_ref().unwrap()).unwrap();
+        let packages = vec![("S03S_SWING_PULLBACK_BUY", &ir, rule, RuntimeState::Active)];
+        let scan = scan(vec![c2_hit()]);
+        let now = scan.bars.last().unwrap().ts_ns() + 86_400_000_000_000;
+        let doc = |quality: &str| RunnerConfluenceDoc {
+            schema: RUNNER_STRUCTURE_CONFLUENCE_SCHEMA.to_owned(),
+            capability: CONFLUENCE_CAPABILITY.to_owned(),
+            instrument_id: "005930".to_owned(),
+            market: "KR".to_owned(),
+            route: "derived".to_owned(),
+            provider: "HOST".to_owned(),
+            occurred_at_ns: 1,
+            available_at_ns: 1,
+            ingested_at_ns: 1,
+            revision: 0,
+            quality: quality.to_owned(),
+            anchor: Some(Price::new(10_000, 0).unwrap()),
+            bands: vec![ConfluenceBand {
+                k: 1,
+                lo: Price::new(9_800, 0).unwrap(),
+                hi: Price::new(9_900, 0).unwrap(),
+                strength: 1_000,
+                evidence_n: 2,
+                state: "TESTED".to_owned(),
+                tfs: "D1".to_owned(),
+            }],
+            unreadable: Vec::new(),
+            published_at_ns: 2,
+        };
+        let read = |levels: Result<Option<&RunnerConfluenceDoc>, &str>| {
+            desk_patterns(
+                Ok(&scan),
+                |_| Vec::new(),
+                MarketId::Kr,
+                "005930",
+                &packages,
+                levels,
+                &calendar(),
+                now,
+            )["levels"]
+                .clone()
+        };
+        let healthy = doc("HEALTHY");
+        let levels = read(Ok(Some(&healthy)));
+        assert_eq!(levels["input"], "RUNNER_CONFLUENCE", "{levels}");
+        assert_eq!(levels["bands"], 1);
+        let stale = doc("STALE");
+        assert_eq!(
+            read(Ok(Some(&stale)))["cause"],
+            "LEVEL_FACT_NOT_HEALTHY:STALE"
+        );
+        assert_eq!(read(Ok(None))["cause"], "LEVEL_FACT_NOT_PUBLISHED");
+        assert_eq!(
+            read(Err("no table"))["cause"],
+            "LEVEL_FACT_UNREADABLE:no table"
+        );
     }
 }

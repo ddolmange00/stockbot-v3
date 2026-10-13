@@ -1163,7 +1163,8 @@ fn setup_hit(
 
 /// Publishes one `setup-facts` run of `market` judging `as_of` at `run_ns`
 /// through the producer itself (`stock_analysis::setup_facts`): `members`
-/// `(code, turnover20)`, `hits` `(code, hit)`, `unjudged` codes over the floor.
+/// `(code, turnover)` (the proxy and the official 20-session mean alike),
+/// `hits` `(code, hit)`, `unjudged` codes over the floor.
 fn publish_setups(
     lake: &Lake,
     market: MarketId,
@@ -1173,7 +1174,15 @@ fn publish_setups(
     hits: Vec<(&str, stock_data::screen::setups::SetupHit)>,
     unjudged: &[&str],
 ) {
-    use stock_analysis::scan_setups::{Member, Row, ScanRun, Unjudged};
+    use stock_analysis::scan_setups::{Member, Row, ScanRun, TurnoverReading, Unjudged};
+    let official = |mean: f64| {
+        Some(TurnoverReading {
+            mean: Some(mean),
+            known: 20,
+            not_official: 0,
+            no_bar: 0,
+        })
+    };
     let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).expect("epoch");
     let day = i32::try_from((as_of - epoch).num_days()).expect("Date32");
     let run = ScanRun {
@@ -1186,6 +1195,7 @@ fn publish_setups(
                 offset: 0,
                 instrument: (*code).to_string(),
                 turnover20: *turnover20,
+                official: official(*turnover20),
                 close_raw: 99.0,
                 fwd: None,
                 baseline: false,
@@ -1210,7 +1220,8 @@ fn publish_setups(
             .map(|code| Unjudged {
                 as_of: day,
                 instrument: (*code).to_string(),
-                turnover20: 9e10,
+                turnover20: Some(9e10),
+                official: official(9e10),
                 reason: "short_history",
             })
             .collect(),

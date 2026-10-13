@@ -72,6 +72,8 @@ pub struct RunnerFactsPass {
     pub sections: Vec<SectionPublication>,
     /// Each attributed instrument's latest zone fact.
     pub zones: Vec<RunnerZoneDoc>,
+    /// Each attributed instrument's latest confluence fact with its bands (generation 23, SB-55).
+    pub confluences: Vec<stock_strategy::runner_facts::RunnerConfluenceDoc>,
     /// Each market's newest session floors.
     pub floors: Vec<RunnerSessionFloorDoc>,
     /// The instruments whose truth could not be viewed, and the floors that
@@ -171,6 +173,20 @@ pub fn floor_identity(doc: &RunnerSessionFloorDoc) -> FloorIdentity {
     )
 }
 
+/// What tells one confluence fact from the next: the instrument, the fact's event time,
+/// revision, availability and the quality it was judged by.
+pub fn confluence_identity(
+    doc: &stock_strategy::runner_facts::RunnerConfluenceDoc,
+) -> (String, i64, u32, i64, String) {
+    (
+        doc.instrument_id.clone(),
+        doc.occurred_at_ns,
+        doc.revision,
+        doc.available_at_ns,
+        doc.quality.clone(),
+    )
+}
+
 /// What tells one zone fact from the next: the instrument, the fact's event
 /// time, revision and availability.
 pub fn zone_identity(doc: &RunnerZoneDoc) -> (String, i64, u32, i64) {
@@ -232,6 +248,51 @@ pub fn section_publication(
             },
             members: Vec::new(),
         },
+    }
+}
+
+/// The `runner_structure_confluence.v1` document of a `STRUCTURE.CONFLUENCE` fact (generation 23,
+/// SB-55), published at `published_at_ns`: the bands the runner's factory reads from it
+/// (`discovery::confluence_bands_of`, the same reading) and `quality`, the capability's state the
+/// runner judged it by (its discovery reads a `HEALTHY` one only).
+pub fn confluence_doc(
+    fact: &NormalizedFact,
+    quality: stock_domain::quality::Quality,
+    published_at_ns: i64,
+) -> stock_strategy::runner_facts::RunnerConfluenceDoc {
+    use stock_strategy::runner_facts::{
+        CONFLUENCE_CAPABILITY, ConfluenceBand, RUNNER_STRUCTURE_CONFLUENCE_SCHEMA,
+        RunnerConfluenceDoc,
+    };
+    let mut faults = Vec::new();
+    let bands = super::discovery::confluence_bands_of(fact, &fact.instrument, &mut faults)
+        .into_iter()
+        .map(|band| ConfluenceBand {
+            k: band.k,
+            lo: band.lo,
+            hi: band.hi,
+            strength: band.strength,
+            evidence_n: band.evidence_n,
+            state: band.state.code().to_owned(),
+            tfs: band.tfs,
+        })
+        .collect();
+    RunnerConfluenceDoc {
+        schema: RUNNER_STRUCTURE_CONFLUENCE_SCHEMA.to_owned(),
+        capability: CONFLUENCE_CAPABILITY.to_owned(),
+        instrument_id: fact.instrument.clone(),
+        market: fact.market.code().to_owned(),
+        route: fact.route.clone(),
+        provider: fact.provider.as_str().to_owned(),
+        occurred_at_ns: fact.occurred_at_ns,
+        available_at_ns: fact.available_at_ns,
+        ingested_at_ns: fact.ingested_at_ns,
+        revision: fact.revision,
+        quality: quality.code().to_owned(),
+        anchor: fact.values.get(super::derive::CONF_ANCHOR).copied(),
+        bands,
+        unreadable: faults.into_iter().map(|fault| fault.detail).collect(),
+        published_at_ns,
     }
 }
 

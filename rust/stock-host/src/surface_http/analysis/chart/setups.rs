@@ -56,8 +56,11 @@
 //! The lake's liquidity floor is not a runner gate — the runner judges any universe lane with the
 //! history — so the block states it apart: `lake_listing` = `LISTED`, or `BELOW_LIQUIDITY_FLOOR`
 //! when the lane's last session is under the setup facts' floor (`scan_setups::over_floor` with
-//! `setup_facts::facts_floor`) — the lake scan does not publish the lane, the reason the setups
-//! screen does not list it (`lake_listing_blank_reason` when the view cannot tell).
+//! `setup_facts::facts_floor`, on the facts' basis `setup_facts::TURNOVER_BASIS` — the mean
+//! official traded value, SB-70: [`lane_turnover`]) — the lake scan does not publish the lane, the
+//! reason the setups screen does not list it (`lake_listing_blank_reason` when the view cannot
+//! tell, or the official value is not ready: `TURNOVER_HISTORY_SHORT:<n>` ·
+//! `TURNOVER_NOT_OFFICIAL:<n>/20` and what was read).
 //!
 //! **The runner's recorded gate** (lead 46 2026-10-12, audit finding 1): each item also carries
 //! `runner_gate` — the runner's own §2 gate rows at the item's verdict session
@@ -75,12 +78,13 @@ use chrono::NaiveDate;
 use rusqlite::ToSql;
 use serde_json::{Value, json};
 use stock_analysis::scan_setups::{
-    LOOKBACK, SCAN_WINDOW, as_traded_close, over_floor, setup_money_floor, turnover20,
-    window_is_continuous,
+    LOOKBACK, SCAN_WINDOW, SessionTurnover, TurnoverReading, as_traded_close, over_floor,
+    session_turnover, setup_money_floor, window_is_continuous,
 };
 use stock_analysis::setup_facts::{FACTS_MIN_PRICE, facts_floor};
 use stock_data::bar::Bar;
 use stock_data::edge::segments::{DEFAULT_GAP_DAYS, Segment};
+use stock_data::official_value::bar_value;
 use stock_data::screen::pyf::{Ohlcv, ohlcv_of};
 use stock_data::screen::setups::{
     self, Bucket, GeometryHit, Outcome, SETUP_RULE, SETUP_TIMINGS, SetupHit, Timing, Track,
@@ -89,6 +93,7 @@ use stock_data::tick::round_to_market_tick;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price, RoundMode};
 use stock_strategy::registry::policy::DiscoveryRule;
+use stock_strategy::universe::{GATE_TURNOVER_MIN_SESSIONS, GATE_TURNOVER_SESSIONS};
 
 use super::{ChartBasis, DayBar, Row, Tf, market_id, stat};
 use crate::legacy_import::SourceStatus;
@@ -282,6 +287,60 @@ fn item(j: &Judged, last: usize, from: usize, scale: u8, label: &dyn Fn(usize) -
         "pivots": pivots,
         "runner": null,
     })
+}
+
+// ── the facts' floor on the official traded value (SB-70) ───────────────────────────
+
+/// The lake's official traded values observed beside the bars (`daily_values.v1`), one book per
+/// lake root, read again only when a partition's committed generation moved
+/// (`DailyValueBook::refresh`).
+fn value_book()
+-> &'static std::sync::Mutex<BTreeMap<std::path::PathBuf, stock_lake::daily_values::DailyValueBook>>
+{
+    static BOOKS: std::sync::OnceLock<
+        std::sync::Mutex<BTreeMap<std::path::PathBuf, stock_lake::daily_values::DailyValueBook>>,
+    > = std::sync::OnceLock::new();
+    BOOKS.get_or_init(Default::default)
+}
+
+/// The setup facts' floor reading of a lane's last session (`setup_facts::TURNOVER_BASIS`, the
+/// runner's §2 rule): the official traded value of each of the lane's last
+/// [`GATE_TURNOVER_SESSIONS`] daily bars — the bar's own statement
+/// (`stock_data::official_value::bar_value`), else the value the lake's `daily_values.v1` holds of
+/// the session ([`session_turnover`], the latest the lake holds as the chart reads the bars) — the
+/// mean of the known ones when there are at least [`GATE_TURNOVER_MIN_SESSIONS`]. The lane's bars
+/// stand for the sessions: a session the lane has no bar on is outside its window here, where the
+/// job's window is the market calendar's and counts it as a session without a value. `Err` = the
+/// values could not be read, or a bar could not be.
+fn lane_turnover(
+    lake: &std::path::Path,
+    market: MarketId,
+    symbol: &str,
+    lane: &[DayBar],
+) -> Result<TurnoverReading, String> {
+    let tail = &lane[lane.len().saturating_sub(GATE_TURNOVER_SESSIONS)..];
+    let mut books = value_book()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let book = books.entry(lake.to_path_buf()).or_insert_with(|| {
+        stock_lake::daily_values::DailyValueBook::from_lake(Some(lake.to_path_buf()))
+    });
+    book.refresh(&[market])
+        .map_err(|why| format!("공식 거래대금(daily_values)을 읽지 못함 — {why}"))?;
+    let sessions = tail
+        .iter()
+        .rev()
+        .map(|bar| {
+            let kernel = super::view_bar(&bar.row)
+                .map_err(|why| format!("{} 봉을 읽지 못함 — {why}", bar.day))?;
+            let session = NaiveDate::parse_from_str(&bar.day, "%Y-%m-%d")
+                .map_err(|why| format!("거래일 {} 을 날짜로 읽지 못함 — {why}", bar.day))?;
+            Ok(session_turnover(bar_value(&kernel), || {
+                book.value(market, symbol, session, i64::MAX)
+            }))
+        })
+        .collect::<Result<Vec<SessionTurnover>, String>>()?;
+    Ok(TurnoverReading::of(sessions))
 }
 
 // ── the kernels' daily volume (owner decision 2026-10-12) ───────────────────────────
@@ -660,7 +719,8 @@ pub(crate) fn mini_overlay(
         &basis,
         &all,
         market_id(market),
-        all_kernel_volume.as_deref(),
+        &lake,
+        &inst.symbol,
     );
     let gate = runner_gate_of(config, inst);
     finish_eligibility(&mut block, &universe(config, inst), &gate);
@@ -833,14 +893,15 @@ pub const ELIGIBLE: &str = "ELIGIBLE";
 pub const NOT_CANDIDATE_SHAPED: &str = "NOT_CANDIDATE_SHAPED";
 
 /// The lake's two gates on the chart's view of the whole lane (`basis`, aligned with `lane`):
-/// its segments and whether the last session clears the facts' floor — or why the view cannot
-/// tell.
+/// its segments — or why the view cannot tell — and whether the last session clears the facts'
+/// floor on their basis (`official`, [`lane_turnover`]) — or why that cannot be told (the
+/// official value not ready: its cause code and what was read).
 fn lake_gates(
     basis: &ChartBasis,
     lane: &[DayBar],
     market: MarketId,
-    kernel_volume: Option<&[Option<i64>]>,
-) -> Result<(Vec<Segment>, bool), String> {
+    official: impl FnOnce() -> Result<TurnoverReading, String>,
+) -> Result<(Vec<Segment>, Result<bool, String>), String> {
     let view = basis
         .view
         .as_deref()
@@ -849,31 +910,29 @@ fn lake_gates(
         return Err("가격 기준 뷰와 일봉 목록이 맞지 않음 — 판정 불가".to_string());
     }
     let last = lane.len() - 1;
-    let start = (last + 1).saturating_sub(20);
-    let mut tail: Vec<Row> = lane[start..].iter().map(|bar| bar.row).collect();
-    // The floor reads the kernels' volume (owner decision 2026-10-12), as the lake's facts do.
-    if let Some(volumes) = kernel_volume.filter(|volumes| volumes.len() == lane.len()) {
-        for (row, volume) in tail.iter_mut().zip(&volumes[start..]) {
-            row.volume = volume.ok_or_else(|| {
-                "정규장 거래량을 모르는 봉이 있어 하한을 판정하지 않음".to_string()
-            })?;
-        }
-    }
-    let scale = tail[0].scale;
-    if tail.iter().any(|row| row.scale != scale) {
-        return Err("봉마다 가격 자릿수가 달라 하한을 판정하지 않음".to_string());
-    }
-    let bars = super::kernel_bars(&tail, scale)
-        .map_err(|why| format!("봉을 커널 입력으로 옮길 수 없음 — {why}"))?;
-    let ohlcv = ohlcv_of(&bars);
-    let k = ohlcv.len() - 1;
-    let close = as_traded_close(ohlcv[k].close, view.bars[last].multiplier);
-    let over = over_floor(
-        close,
-        turnover20(&ohlcv, k).unwrap_or(f64::NAN),
-        FACTS_MIN_PRICE,
-        facts_floor(market),
+    let row = lane[last].row;
+    let close = as_traded_close(
+        row.close as f64 / 10f64.powi(i32::from(row.scale)),
+        view.bars[last].multiplier,
     );
+    let over = official().and_then(|reading| {
+        let mean = reading.mean.ok_or_else(|| {
+            format!(
+                "{} — 최근 {GATE_TURNOVER_SESSIONS}봉 중 공식 거래대금 {}봉(판정 하한 \
+                 {GATE_TURNOVER_MIN_SESSIONS}봉), 공식 거래대금 없는 체결 봉 {} — 하한(공식 \
+                 거래대금 평균) 판정 안 함",
+                reading.not_ready_code().unwrap_or_default(),
+                reading.known,
+                reading.not_official
+            )
+        })?;
+        Ok(over_floor(
+            close,
+            mean,
+            FACTS_MIN_PRICE,
+            facts_floor(market),
+        ))
+    });
     Ok((view.segments(DEFAULT_GAP_DAYS), over))
 }
 
@@ -885,16 +944,23 @@ fn mark_lake(
     basis: &ChartBasis,
     lane: &[DayBar],
     market: MarketId,
-    kernel_volume: Option<&[Option<i64>]>,
+    lake: &std::path::Path,
+    symbol: &str,
 ) {
     if !block["items"].is_array() {
         return;
     }
-    let gates = lake_gates(basis, lane, market, kernel_volume);
+    let gates = lake_gates(basis, lane, market, || {
+        lane_turnover(lake, market, symbol, lane)
+    });
     match &gates {
-        Ok((_, over)) => {
+        Ok((_, Ok(over))) => {
             block["lake_listing"] = json!(if *over { LISTED } else { BELOW_LIQUIDITY_FLOOR });
             block["lake_listing_blank_reason"] = Value::Null;
+        }
+        Ok((_, Err(why))) => {
+            block["lake_listing"] = Value::Null;
+            block["lake_listing_blank_reason"] = json!(why);
         }
         Err(why) => {
             block["lake_listing"] = Value::Null;
@@ -1058,16 +1124,18 @@ fn finish_eligibility(block: &mut Value, universe: &Result<bool, String>, gate: 
 }
 
 /// The chart route's lake gates (contract v1.9, the one line after `completed_overlays_on`): the
-/// view the served bars are, built once (`basis`), and the lane up to the page's last bar.
+/// view the served bars are, built once (`basis`), and the lane up to the page's last bar; `lake`
+/// and `symbol` name the official values the floor reads beside the bars (SB-70).
 pub(super) fn mark_eligibility(
     overlays: &mut Value,
     basis: &ChartBasis,
     lane: &[DayBar],
     market: &str,
-    kernel_volume: Option<&[Option<i64>]>,
+    lake: &std::path::Path,
+    symbol: &str,
 ) {
     if let Some(block) = overlays.get_mut("setups") {
-        mark_lake(block, basis, lane, market_id(market), kernel_volume);
+        mark_lake(block, basis, lane, market_id(market), lake, symbol);
     }
 }
 

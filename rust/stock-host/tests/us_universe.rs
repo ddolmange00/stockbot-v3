@@ -33,7 +33,9 @@ use stock_host::composition::derive_reference::{ReferenceBook, ReferenceFact, Re
 use stock_host::composition::forecast_inputs::indicator_adv;
 use stock_host::composition::universe_gate::completed_session;
 use stock_host::composition::us_universe_gate::{detail, exclusion_code, judge, window_from_store};
-use stock_host::us_universe::{BuildRequest, Outcome, build, latest_valid, session_traded_next};
+use stock_host::us_universe::{
+    BuildRequest, Outcome, build, build_additions, latest_valid, session_traded_next,
+};
 use stock_provider::orchestrator::registry::ProviderId;
 use stock_strategy::registry::capability::{CapabilityId, builtin};
 use stock_strategy::us_universe::{US_ADV_SESSIONS, UsVerdict};
@@ -338,8 +340,9 @@ impl Drop for Temp {
 }
 
 /// A candidate of the fixture: `(symbol, listing exchange, cap, usd per
-/// session)`. `ETFX` is a lake ticker the master does not list.
-const SPECS: [(&str, &str, Option<f64>, f64); 11] = [
+/// session)`. `ETFX` is a lake ticker the master does not list; `NEW7` and
+/// `NEW3` are listings of the young fixture only ([`World::young`]).
+const SPECS: [(&str, &str, Option<f64>, f64); 13] = [
     ("BIG", "NASDAQ", Some(5.0e9), 50_000_000.0),
     // Both floors met exactly: they are inclusive.
     ("EDGE", "NYSE", Some(3.0e8), 10_000_000.0),
@@ -355,11 +358,26 @@ const SPECS: [(&str, &str, Option<f64>, f64); 11] = [
     // BATS, but verified on AMS one by one (`VERIFIED_VENUES`).
     ("CBOE", "BATS", Some(2.0e10), 50_000_000.0),
     ("ETFX", "-", None, 50_000_000.0),
+    // Listed seven and three collected sessions before the default as-of.
+    ("NEW7", "NASDAQ", Some(1.0e9), 50_000_000.0),
+    ("NEW3", "NYSE", Some(1.0e9), 50_000_000.0),
 ];
+
+/// A young listing's first session, as an index into `sessions` of `n`.
+fn listed_from(symbol: &str, n: usize) -> Option<usize> {
+    match symbol {
+        "NEW7" => Some(n - 8),
+        "NEW3" => Some(n - 4),
+        _ => None,
+    }
+}
 
 /// Sessions laid out, oldest first: the last is collected for `BIG` only (the
 /// daily job still running), so a build without an as-of steps back over it.
-const SESSIONS: usize = 27;
+/// Enough for a build as of `sessions[n - 8]` to read its whole reach (the
+/// window, the step-back sessions and the one before the window) inside the
+/// lake's months.
+const SESSIONS: usize = 34;
 
 struct World {
     _dir: Temp,
@@ -375,6 +393,16 @@ impl World {
     /// The fixture; `gap` = a session (index into `sessions`) collected for
     /// `BIG` and `EDGE` only.
     fn new(gap: Option<usize>) -> World {
+        World::laid_out(gap, false)
+    }
+
+    /// The fixture with two new listings in the master and the lake: `NEW7`
+    /// trading from `sessions[n - 8]`, `NEW3` from `sessions[n - 4]`.
+    fn young() -> World {
+        World::laid_out(None, true)
+    }
+
+    fn laid_out(gap: Option<usize>, young: bool) -> World {
         let dir = Temp::new();
         let calendar = nyse();
         let now = wall_ns();
@@ -414,6 +442,9 @@ impl World {
             });
             for (symbol, _, _, usd) in SPECS {
                 if symbol == "ARCAX" || only.is_some_and(|listed| !listed.contains(&symbol)) {
+                    continue;
+                }
+                if listed_from(symbol, n).is_some_and(|first| !young || index < first) {
                     continue;
                 }
                 if (symbol == "QUIET" && index == quiet) || (symbol == "HALTED" && index == halted)
@@ -457,12 +488,12 @@ impl World {
                 .expect("committed generation");
         }
 
-        // The screener: a snapshot five sessions before the last, and one of
-        // the last session.
+        // The screener: snapshots eight and five sessions before the last,
+        // and one of the last session.
         let analysis = dir.0.join("analysis");
         let epoch = date("1970-01-01");
         let mut references = Vec::new();
-        for day in [sessions[n - 6], sessions[n - 1]] {
+        for day in [sessions[n - 9], sessions[n - 6], sessions[n - 1]] {
             let (_, end) = session(calendar.as_ref(), day);
             for (symbol, _, cap, _) in SPECS {
                 let Some(cap) = cap else {
@@ -480,7 +511,9 @@ impl World {
             .expect("the screener rows are committed");
 
         let master = dir.0.join("us_universe_master.json");
-        write_master(&master, now - 3 * DAY, |symbol| symbol != "ETFX");
+        write_master(&master, now - 3 * DAY, |symbol| {
+            symbol != "ETFX" && (young || listed_from(symbol, n).is_none())
+        });
         let out = dir.0.join("universe");
         World {
             _dir: dir,
@@ -762,7 +795,7 @@ fn a_version_is_every_candidate_judged_over_the_sessions_the_lake_collected() {
     // A version is never rewritten: other members refuse, the file stays.
     let held = fs::read(&built.file).expect("file");
     write_master(&world.master, world.known_at - DAY, |symbol| {
-        !matches!(symbol, "ETFX" | "BIG")
+        !matches!(symbol, "ETFX" | "BIG" | "NEW7" | "NEW3")
     });
     let error = build(&world.request(None)).expect_err("other members");
     assert!(error.contains("never rewritten"), "{error}");
@@ -807,11 +840,237 @@ fn a_collection_gap_or_a_listing_from_the_future_writes_nothing() {
 
     let world = World::new(None);
     write_master(&world.master, world.known_at + HOUR, |symbol| {
-        symbol != "ETFX"
+        !matches!(symbol, "ETFX" | "NEW7" | "NEW3")
     });
     let error = build(&world.request(None)).expect_err("a master from the future");
     assert!(error.contains("version's future"), "{error}");
     assert!(!world.out.exists(), "nothing written");
+}
+
+// ── the daily additions ─────────────────────────────────────────────────────
+
+/// `(known_sessions, admission)` of each evidence row.
+fn admissions(path: &Path) -> BTreeMap<String, (u32, Option<String>)> {
+    use arrow::array::{Array, StringArray, UInt32Array};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    let reader = ParquetRecordBatchReaderBuilder::try_new(fs::File::open(path).expect("evidence"))
+        .expect("parquet")
+        .build()
+        .expect("reader");
+    let mut out = BTreeMap::new();
+    for batch in reader {
+        let batch = batch.expect("batch");
+        let column = |name: &str| batch.column_by_name(name).expect(name).clone();
+        let ids = column("instrument_id");
+        let ids = ids.as_any().downcast_ref::<StringArray>().expect("ids");
+        let known = column("known_sessions");
+        let known = known.as_any().downcast_ref::<UInt32Array>().expect("n");
+        let codes = column("admission");
+        let codes = codes.as_any().downcast_ref::<StringArray>().expect("codes");
+        for row in 0..batch.num_rows() {
+            out.insert(
+                ids.value(row).to_string(),
+                (
+                    known.value(row),
+                    (!codes.is_null(row)).then(|| codes.value(row).to_string()),
+                ),
+            );
+        }
+    }
+    out
+}
+
+fn member_ids(file: &Value) -> Vec<&str> {
+    file["members"]
+        .as_array()
+        .expect("members")
+        .iter()
+        .map(|member| member["instrument_id"].as_str().expect("id"))
+        .collect()
+}
+
+/// A listing too young for the monthly version joins the next session's
+/// version once the rule admits it (`n ≥ 5`, lead 46 2026-10-13): a new whole
+/// version of the base's members, none removed, and the admitted listing; one
+/// with fewer sessions says why it waits; the monthly version is never
+/// rewritten.
+#[test]
+fn a_new_listing_joins_the_next_sessions_version_once_the_rule_admits_it() {
+    let world = World::young();
+    let s = &world.sessions;
+    let n = s.len();
+
+    // Nothing to add to: an additions build never makes the first version.
+    let error = build_additions(&world.request(None)).expect_err("no base");
+    assert!(error.contains("no version is valid"), "{error}");
+    assert!(!world.out.exists(), "nothing written");
+
+    // The monthly version as of s[n-8]: NEW7's first session, n = 1; QUIET's
+    // no-trade session is after its window.
+    let monthly = build(&world.request(Some(s[n - 8]))).expect("monthly");
+    assert_eq!(
+        (monthly.outcome, monthly.valid_from),
+        (Outcome::Written, s[n - 7])
+    );
+    let held = fs::read(&monthly.file).expect("monthly file");
+    let file: Value = serde_json::from_slice(&held).expect("json");
+    assert_eq!(
+        member_ids(&file),
+        ["BIG", "CBOE", "EDGE", "HALTED", "PROXY", "QUIET"]
+    );
+    assert_eq!(file.get("build"), None);
+    assert_eq!(
+        evidence_rows(&monthly.evidence)["NEW7"].0,
+        "NOT_READY",
+        "one session"
+    );
+    // The same session's additions: the monthly's own version, unchanged.
+    let same = build_additions(&world.request(Some(s[n - 8]))).expect("same session");
+    assert_eq!(
+        (same.outcome, same.file.clone()),
+        (Outcome::Unchanged, monthly.file.clone())
+    );
+
+    // The next session: NEW7 has two sessions — nothing to add, nothing
+    // written; its cause is named.
+    let early = build_additions(&world.request(Some(s[n - 7]))).expect("early");
+    assert_eq!(early.outcome, Outcome::NothingToAdd);
+    assert_eq!(early.file, monthly.file);
+    assert_eq!(early.base.as_ref(), Some(&monthly.file));
+    let codes: Vec<(&str, usize, bool, &str)> = early
+        .new_listings
+        .iter()
+        .map(|new| {
+            (
+                new.symbol.as_str(),
+                new.known_sessions,
+                new.admitted,
+                new.code.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        codes,
+        [(
+            "NEW7",
+            2,
+            false,
+            "NEW_LISTING_PENDING:TURNOVER_HISTORY_SHORT:2"
+        )]
+    );
+    assert!(
+        !world
+            .out
+            .join(format!("US_LIQUIDITY_FLOOR@{}.json", s[n - 6]))
+            .exists()
+    );
+
+    // As of s[n-2]: NEW7 has seven sessions and joins; NEW3 has three.
+    let daily = build_additions(&world.request(None)).expect("daily");
+    assert_eq!(daily.outcome, Outcome::Written);
+    assert_eq!((daily.as_of, daily.valid_from), (s[n - 2], s[n - 1]));
+    assert_eq!(daily.base.as_ref(), Some(&monthly.file));
+    assert_eq!(
+        daily.file,
+        world
+            .out
+            .join(format!("US_LIQUIDITY_FLOOR@{}.json", s[n - 1]))
+    );
+    let file: Value =
+        serde_json::from_slice(&fs::read(&daily.file).expect("daily file")).expect("json");
+    assert_eq!(file["build"], "DAILY_ADDITIONS");
+    assert_eq!(file["valid_from"], s[n - 1].to_string());
+    assert_eq!(
+        file["base"]["file"],
+        format!("US_LIQUIDITY_FLOOR@{}.json", s[n - 7]).as_str()
+    );
+    assert_eq!(file["additions"], 1);
+    // The base's members, none removed, and NEW7.
+    assert_eq!(
+        member_ids(&file),
+        ["BIG", "CBOE", "EDGE", "HALTED", "NEW7", "PROXY", "QUIET"]
+    );
+    assert_eq!(daily.members, 7);
+    let member = |id: &str| {
+        file["members"]
+            .as_array()
+            .expect("members")
+            .iter()
+            .find(|member| member["instrument_id"] == id)
+            .expect(id)
+            .clone()
+    };
+    let new7 = member("NEW7");
+    assert_eq!(new7["admission"], "NEW_LISTING_ADMITTED");
+    assert_eq!(new7["adv_sessions"], 7);
+    assert_eq!(new7["adv20_usd"], 5.0e7);
+    assert_eq!(new7["kis_excd"], "NAS");
+    assert_eq!(new7["admitted_as_of"], s[n - 2].to_string());
+    // QUIET stays as the base states it, though it now reads under the floor
+    // (removal is the monthly's).
+    let base: Value = serde_json::from_slice(&held).expect("json");
+    let quiet = base["members"]
+        .as_array()
+        .expect("members")
+        .iter()
+        .find(|member| member["instrument_id"] == "QUIET")
+        .expect("QUIET")
+        .clone();
+    assert_eq!(member("QUIET"), quiet);
+    let rows = evidence_rows(&daily.evidence);
+    assert_eq!(rows["QUIET"].0, "BELOW_ADV");
+    let codes = admissions(&daily.evidence);
+    let kept = format!("MEMBER_KEPT:{}", s[n - 7]);
+    assert_eq!(
+        codes["NEW7"],
+        (7, Some("NEW_LISTING_ADMITTED:7".to_string()))
+    );
+    assert_eq!(
+        codes["NEW3"],
+        (
+            3,
+            Some("NEW_LISTING_PENDING:TURNOVER_HISTORY_SHORT:3".to_string())
+        )
+    );
+    assert_eq!(codes["QUIET"], (20, Some(kept.clone())));
+    assert_eq!(codes["BIG"].1, Some(kept));
+    // Not new: THIN and SMALL traded before the window — the monthly's.
+    assert_eq!(codes["THIN"].1, None);
+    assert_eq!(codes["SMALL"].1, None);
+    let judged: Vec<(&str, NaiveDate, bool)> = daily
+        .new_listings
+        .iter()
+        .map(|new| (new.symbol.as_str(), new.first_session, new.admitted))
+        .collect();
+    assert_eq!(
+        judged,
+        [("NEW3", s[n - 4], false), ("NEW7", s[n - 8], true)]
+    );
+
+    // The monthly version is never rewritten; each is read on its sessions.
+    assert_eq!(fs::read(&monthly.file).expect("monthly file"), held);
+    assert_eq!(
+        latest_valid(&world.out, s[n - 2]).expect("read"),
+        Some(monthly.file.clone())
+    );
+    assert_eq!(
+        latest_valid(&world.out, s[n - 1]).expect("read"),
+        Some(daily.file.clone())
+    );
+    // Built again: its own version holds NEW7 — unchanged.
+    let again = build_additions(&world.request(None)).expect("again");
+    assert_eq!(
+        (again.outcome, again.file.clone(), again.evidence.clone()),
+        (
+            Outcome::Unchanged,
+            daily.file.clone(),
+            daily.evidence.clone()
+        )
+    );
+    // An addition valid before a later version would never be read.
+    let error = build_additions(&world.request(Some(s[n - 7]))).expect_err("a later version");
+    assert!(error.contains("would never be read"), "{error}");
+    assert_eq!(fs::read(&monthly.file).expect("monthly file"), held);
 }
 
 // ── the official values observed beside the bars (`daily_values`) ───────────
