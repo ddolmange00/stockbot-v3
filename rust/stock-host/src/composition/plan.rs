@@ -862,6 +862,9 @@ pub struct InstrumentFacts {
 /// The runner's facts behind the planner's own score readings (STR-32 weight priors §4-3).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScoreContext {
+    /// SB-64: the instrument's book depth as the runner read it beside the quote (af's
+    /// `quotes.rs`), for the PB-BRK pivot's sell depth (a record row); `None` = no book.
+    pub book: Option<super::quotes::BookDepth>,
     /// The last completed D1 bars, oldest first (at most
     /// `score_geometry::BREAKOUT_CONTEXT`) — `pullback_holds_breakout_low` and
     /// `breakout_volume_multiple` at the draft's `E`.
@@ -3756,6 +3759,26 @@ fn playbook_card(entry: &Prepared<'_>, facts: &InstrumentFacts) -> Option<Playbo
             super::score_geometry::breakout_volume_multiple(&facts.score_context.d1_recent, e),
         ));
     }
+    // SB-64: PB-BRK's sell depth over its pivot (a record row, weight 0).
+    own.push((
+        "book_pivot_sell_depth",
+        if playbook == stock_strategy::playbook::Playbook::Brk {
+            super::score_inputs::pivot_sell_depth(
+                facts.score_context.book.as_ref(),
+                e,
+                stock_data::indicators::wilder_atr(&facts.score_context.d1_recent, 14)
+                    .ok()
+                    .flatten()
+                    .map(|atr| atr.stat()),
+            )
+        } else {
+            Err(super::score_inputs::Missing {
+                code: "NOT_PB_BRK",
+                value: 1,
+                detail: "the pivot's sell depth is PB-BRK's".to_owned(),
+            })
+        },
+    ));
     let own_room = match resistance {
         Ok(Some(r)) => Some(Ok(r)),
         Ok(None) => None,
