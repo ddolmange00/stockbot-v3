@@ -2281,7 +2281,8 @@ fn d3_ladder_fixed_at_discovery_never_adds_below() {
 /// planned rising-quantity ladder — the setup ladder's prices E 9 900, 9 700,
 /// 9 600 with the scenario's ATR read back from its cushion (X 9 500 − H
 /// 9 300 = 0.5 ATR → ATR 400): 9 600 is 100 under 9 700, nearer than 0.5 ATR,
-/// so it goes; money 1:2 on the two left, sized by L = 4 % of the base, under
+/// so it goes; money 1:2 on the two left, sized by L = 4 % of the base × the card's grade
+/// step (score rule .8: the fixture's readings score C, × 0.75 = 3 %), under
 /// the profile's 30 % notional cap (which binds at this narrow stop); the plan
 /// is frozen DECLARED_RISING, the deeper leg buys more, and nothing is added
 /// beyond it.
@@ -2303,10 +2304,13 @@ fn c3_ladder_1_2_2_fixed_at_discovery() {
         numbers["planned_rungs_ladder"], 1,
         "the leg at 9 600 is nearer than 0.5 ATR"
     );
+    // Score rule .8 (lead 46 C2 review 4): the grade is the score's — this fixture's readings
+    // score C, so L = 4 % × 0.75 of the base (was the forced B under half coverage).
+    assert_eq!(numbers["score_grade_c"], 1, "the fixture's card grades C");
     assert_eq!(
         numbers["ladder_profile_loss"],
-        OPENING * 4 / 100,
-        "L = 4 % of the base"
+        OPENING * 3 / 100,
+        "L = 4 % × C 0.75 of the base"
     );
     assert_eq!(numbers["ladder_notional_capped"], 1);
     assert_eq!(numbers["final_mult"], 1_000_000, "no axis scales L");
@@ -3094,8 +3098,9 @@ fn breakout_run(lake: &Path, fixture: Fixture) -> (Rig, CandidateTrace) {
 /// 09:30 close of 9,850 in it) triggers in the same tick. S04's admitted
 /// intents, candidate record, no-trade rows and tape links — its capital
 /// decision's numbers among them — are the same, and its order the same
-/// limit and size; in the shared tick the planner arbitrates the setup pair
-/// first (setup pairs, then every other draft).
+/// limit and size; in the shared tick the planner arbitrates by the playbook card's grade
+/// across every draft (lead 46 pre-install review 8, decision h): C4's card grades C (score
+/// rule .8), S04 1.4.0's draft has no card (the base B), so S04's decision comes first.
 #[test]
 fn s04_1_4_0_decisions_unchanged() {
     // The other instrument prints too before 09:30: new risk stops on a
@@ -3156,11 +3161,12 @@ fn s04_1_4_0_decisions_unchanged() {
         "C4 decides in the shared tick\n{}",
         explain(&beside_rig)
     );
-    let (c4_seq, _) = capital_link(&beside_rig, &c4.candidate(), at);
+    let (c4_seq, c4_numbers) = capital_link(&beside_rig, &c4.candidate(), at);
     let (s04_seq, _) = capital_link(&beside_rig, &S04_BREAKOUT.candidate(), at);
+    assert_eq!(c4_numbers["score_grade_c"], 1, "C4's card grades C");
     assert!(
-        c4_seq < s04_seq,
-        "the setup pair is arbitrated first: {c4_seq} {s04_seq}"
+        s04_seq < c4_seq,
+        "grade B (S04, no card) before C4's C: {s04_seq} {c4_seq}"
     );
     assert_eq!(
         beside_rig.order(&shared).intent().limit_price(),
