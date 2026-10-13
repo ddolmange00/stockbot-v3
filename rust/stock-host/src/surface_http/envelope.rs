@@ -106,13 +106,22 @@ impl SourceFile {
 
     /// The entry as JSON (`source.files[]` and the health model's rows).
     pub fn to_value(&self) -> Value {
-        serde_json::json!({
+        let mut value = serde_json::json!({
             "name": self.name,
             "path": self.path,
             "mtime": self.mtime,
             "status": self.status.code(),
             "blank_reason": self.blank_reason,
-        })
+        });
+        // SB-52: a source read whole without a modification time is one the surface does not
+        // time (a database, a directory of partitions, a derived source); a source not read
+        // says why in `blank_reason`. Not part of the content hash (`hashed`), like `mtime`.
+        if self.mtime.is_none() && self.blank_reason.is_none() {
+            value["mtime_blank_reason"] = super::blank::not_applicable(
+                "이 원천 항목은 수정 시각을 싣지 않음 — 데이터베이스·파티션 디렉터리·계산 원천처럼 표면이 시각을 따로 기록하지 않는 원천",
+            );
+        }
+        value
     }
 
     /// The entry as the content hash sees it: everything but `mtime`.
