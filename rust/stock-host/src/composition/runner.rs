@@ -1170,6 +1170,39 @@ impl DecisionInputs for JsonlDecisionInputs {
 /// that keeps none answers KR `Unknown { NoSource }` — every new-risk order on
 /// a KR instrument then holds `VI_UNKNOWN` (`STRATEGY.md` §5-1 X-3), exits do
 /// not read it — and the US `NotApplicable`.
+/// SB-64: the book's depth and the session's flow of `instrument` at `now_ns`, read beside its
+/// quote — the depth for the planner's PB-BRK pivot row, and the weight-0 record rows
+/// (`score_inputs::book_flow_readings`). A reader's error is a missing reading, never a refusal:
+/// a record row decides nothing.
+fn book_and_flow(
+    quotes: &mut dyn QuoteSource,
+    market: MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> (
+    Option<super::quotes::BookDepth>,
+    Vec<super::plan::ScoreReading>,
+) {
+    let book = quotes
+        .book_depth(market, instrument, now_ns)
+        .map_err(|error| error.to_string());
+    let flow = quotes
+        .session_flow(market, instrument, now_ns)
+        .map_err(|error| error.to_string());
+    let readings = super::score_inputs::book_flow_readings(&book, &flow, now_ns)
+        .into_iter()
+        .map(|(id, reading)| {
+            (
+                id,
+                reading
+                    .map(Statistic)
+                    .map_err(|missing| (missing.code, missing.value)),
+            )
+        })
+        .collect();
+    (book.ok().flatten(), readings)
+}
+
 pub trait QuoteSource {
     /// The book of `instrument` as of `at_ns`, when there is one.
     fn quote(
@@ -7084,8 +7117,11 @@ impl Runner {
         let quote = self.quotes.quote(view.market, instrument, now_ns)?;
         let vi = self.quotes.vi(view.market, instrument, now_ns);
         let broker_band = self.quotes.broker_limits(view.market, instrument, now_ns);
+        let (book, flow) = book_and_flow(self.quotes.as_mut(), view.market, instrument, now_ns);
         let mut facts = self.facts_with(view, instrument, scale, family, now_ns, quote, vi);
         facts.broker_band = broker_band;
+        facts.score_context.book = book;
+        facts.score_inputs.extend(flow);
         Ok(facts)
     }
 
@@ -7164,6 +7200,8 @@ impl Runner {
                 },
                 news_window: news.1,
                 rs_benchmark: self.rs_index(market, instrument, now_ns).ok(),
+                // Set by the caller that reads the book (`instrument_facts`).
+                book: None,
                 sector_stamps: sector_stamps(sector_context.as_ref()),
             },
         }
@@ -9637,8 +9675,16 @@ impl Runner {
             .get(instrument)
             .filter(|fact| fact.at.decision_at_ns() <= now_ns)
             .map(|fact| fact.family);
+        let (book, flow) = book_and_flow(
+            &mut *run.quotes,
+            preview_account.market,
+            instrument,
+            now_ns,
+        );
         let mut facts = self.facts_with(truth, instrument, scale, family, now_ns, quote, vi);
         facts.broker_band = broker_band;
+        facts.score_context.book = book;
+        facts.score_inputs.extend(flow);
         let drafted = draft_for(
             record,
             scenario,

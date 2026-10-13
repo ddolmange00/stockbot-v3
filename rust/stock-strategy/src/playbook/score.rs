@@ -1270,8 +1270,9 @@ pub fn all_tables() -> Vec<(Playbook, Option<RegimeBucket>, &'static [Indicator]
 /// |---|---|---|
 /// | `sector_index_intraday_*` | 5a | `SECTOR_INDEX.INTRADAY` (KR sector index vs the prior close, vs the board's composite, its age, the advancing share, limit-ups) |
 /// | `foreign_*` · `institution_*` · `retail_*` · `program_*` · `short_volume_ratio` · `margin_balance_change_pct` | 02 | `FLOW.KR_INVESTOR` |
-/// | `book_*` | af | the runner's quote source `book_depth` (`quotes.v3` ten-level ladder) |
-pub const RECORD_ROWS: [(&str, u8); 19] = [
+/// | `book_*` | af | the runner's quote source `book_depth` (`quotes.v3` ten-level ladder); `book_pivot_sell_depth` the planner's, PB-BRK |
+/// | `flow_*` | af | the runner's quote source `session_flow` (`SESSION.FLOW`, the per-second trade flow); `flow_side_from_delta` 1 when the side came from the cumulative bid/ask volume delta (`BIVL_ASVL_DELTA`), 0 from the print's own flag (`CCLD_DVSN`) |
+pub const RECORD_ROWS: [(&str, u8); 26] = [
     ("sector_index_intraday_pct", 4),
     ("sector_index_intraday_vs_market_pp", 4),
     ("sector_index_intraday_age_s", 0),
@@ -1291,6 +1292,13 @@ pub const RECORD_ROWS: [(&str, u8); 19] = [
     ("book_spread_ticks", 0),
     ("book_age_ms", 0),
     ("book_pivot_sell_depth", 0),
+    ("flow_cttr_last", 2),
+    ("flow_cttr_m1_mean", 2),
+    ("flow_buy_vol_m1", 0),
+    ("flow_sell_vol_m1", 0),
+    ("flow_buy_ratio_session", 6),
+    ("flow_age_ms", 0),
+    ("flow_side_from_delta", 0),
 ];
 
 /// The scale of record row `id` ([`RECORD_ROWS`]); `None` for an id that is no record row.
