@@ -162,6 +162,27 @@ impl DailyValueBook {
     /// each with its generation. `Err` names what could not be read; what was
     /// read stays.
     pub fn refresh(&mut self, markets: &[MarketId]) -> Result<Vec<(String, u64)>, String> {
+        self.refresh_where(markets, |_| true)
+    }
+
+    /// [`DailyValueBook::refresh`] of the period years in `years` only — a reader that needs a
+    /// few sessions (the desk's 20-session floor reading, SB-70) holds those years' partitions,
+    /// not the market's history (measured 2026-10-13 on the live lake: KR 2023–2026 held
+    /// 153.6 MiB, peak 210.6 MiB while read). A partition read before and outside `years` stays.
+    pub fn refresh_years(
+        &mut self,
+        markets: &[MarketId],
+        years: std::ops::RangeInclusive<i32>,
+    ) -> Result<Vec<(String, u64)>, String> {
+        self.refresh_where(markets, |year| years.contains(&year))
+    }
+
+    /// [`DailyValueBook::refresh`] of the period years `wanted` keeps.
+    fn refresh_where(
+        &mut self,
+        markets: &[MarketId],
+        wanted: impl Fn(i32) -> bool,
+    ) -> Result<Vec<(String, u64)>, String> {
         let Some(root) = self.root.clone() else {
             return Ok(Vec::new());
         };
@@ -175,7 +196,7 @@ impl DailyValueBook {
                     continue;
                 }
             };
-            for year in years {
+            for year in years.into_iter().filter(|year| wanted(*year)) {
                 match self.read_period(&root, *market, year) {
                     Ok(Some(generation)) => {
                         read.push((partition_name(market.code(), year), generation));

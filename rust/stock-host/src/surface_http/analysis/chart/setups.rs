@@ -428,8 +428,9 @@ fn item_reason(j: &Judged, mini: bool, key: &str) -> Value {
 // ── the facts' floor on the official traded value (SB-70) ───────────────────────────
 
 /// The lake's official traded values observed beside the bars (`daily_values.v1`), one book per
-/// lake root, read again only when a partition's committed generation moved
-/// (`DailyValueBook::refresh`).
+/// lake root, read again only when a partition's committed generation moved — the period years a
+/// lane's floor window reads only (`DailyValueBook::refresh_years`, SB-70: the whole KR history
+/// held 153.6 MiB in the desk, measured 2026-10-13).
 fn value_book()
 -> &'static std::sync::Mutex<BTreeMap<std::path::PathBuf, stock_lake::daily_values::DailyValueBook>>
 {
@@ -461,7 +462,19 @@ fn lane_turnover(
     let book = books.entry(lake.to_path_buf()).or_insert_with(|| {
         stock_lake::daily_values::DailyValueBook::from_lake(Some(lake.to_path_buf()))
     });
-    book.refresh(&[market])
+    let year = |bar: Option<&DayBar>| {
+        bar.and_then(|bar| bar.day.get(..4))
+            .and_then(|year| year.parse::<i32>().ok())
+    };
+    let years = match (year(tail.first()), year(tail.last())) {
+        (Some(first), Some(last)) => first..=last,
+        _ => {
+            return Err(
+                "판정 창 봉의 거래일 연도를 읽지 못함 — 공식 거래대금 판정 불가".to_string(),
+            );
+        }
+    };
+    book.refresh_years(&[market], years)
         .map_err(|why| format!("공식 거래대금(daily_values)을 읽지 못함 — {why}"))?;
     let sessions = tail
         .iter()
