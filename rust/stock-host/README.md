@@ -575,7 +575,9 @@ The supervisor starts it with the state directory first, like every child
   (`composition/hot_set.rs`, atomic, rewritten on change and every 30 s): open
   lots → `OPEN_POSITION`, working entries → `PENDING_ORDER`, ready candidates
   whose entry is being decided (`ARMED`/`TRIGGERED`, or an entry move within
-  one trigger-timeframe width) → `PENDING_ENTRY`, other `OBSERVING` /
+  one trigger-timeframe width) → `PENDING_ENTRY`, other US `SCENARIO_READY`
+  candidates whose package takes a starter on their pair → `STARTER_ENTRY`
+  (SB-47: a US starter is decided on the socket's prints), other `OBSERVING` /
   `SCENARIO_READY` candidates → `ENTRY_NEAR_CANDIDATE` (FIFO from the instant
   they began observing). The collector polls it every 2 s and lets the IN-0065
   allocator decide what fits: KR costs 2 feeds per instrument, 3 with

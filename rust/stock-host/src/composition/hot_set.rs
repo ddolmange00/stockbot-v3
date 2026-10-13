@@ -15,6 +15,7 @@
 //! | a lot holding nothing while its entry works | `PENDING_ORDER` | an order waiting for a fill |
 //! | a candidate whose entry is `ORDER_PENDING` | `PENDING_ORDER` | the same, before its lot is seen (an `ACTIVE` entry is its lot's claim) |
 //! | a `SCENARIO_READY` candidate whose entry is being decided (below) | `PENDING_ENTRY` | the planner sizes its entry only on a book at most `quote_max_age_ns` (30 s) old |
+//! | any other US `SCENARIO_READY` candidate whose package takes a starter on its pair (`plan.rs` `plans_starter` and `takes_starter`: a setup package's line-cross pair) | `STARTER_ENTRY` | the runner may place its starter at any tick before a trigger, on the price of the socket's prints — a US name off the socket has none (SB-47, lead 46 2026-10-13) |
 //! | any other candidate `SCENARIO_READY` or `OBSERVING` | `ENTRY_NEAR_CANDIDATE` | its trigger, and before that its scenario, are read off completed intraday bars (`discovery.rs`: the latest `entry.trigger_tf` close) |
 //!
 //! `DISCOVERED` candidates are not HOT: they move on the next view of any
@@ -143,6 +144,9 @@ pub struct CandidateHints {
     pub setup_rank: Option<u32>,
     /// The entry line the judged day published for the candidate's pair.
     pub setup_line: Option<Price>,
+    /// A US candidate whose package takes a starter on its pair (module doc,
+    /// `STARTER_ENTRY`).
+    pub starter: bool,
 }
 
 /// [`BAND_NEAR`] when `close` is within `atr` of `line`, [`BAND_FAR`]
@@ -329,6 +333,7 @@ pub fn demand_with(
         if lots.contains(record.id().instrument_id()) {
             continue;
         }
+        let known = hints(record);
         let reason = match (record.state(), record.entry()) {
             (CandidateState::Discovered | CandidateState::Closed, _) => continue,
             // Its position is the lot's claim, stated above.
@@ -346,6 +351,8 @@ pub fn demand_with(
                     at_ns,
                 ) {
                     DemandReason::PendingEntry
+                } else if known.starter {
+                    DemandReason::StarterEntry
                 } else {
                     DemandReason::EntryNearCandidate
                 }
@@ -358,11 +365,12 @@ pub fn demand_with(
             (_, Some(observing)) => observing,
             _ => record.created().decision_at_ns(),
         };
-        let known = hints(record);
         let tf = price_lane(record.id().strategy_id(), &instrument);
         let (priority, measured) = match (reason, record.state()) {
             (
-                DemandReason::EntryNearCandidate | DemandReason::PendingEntry,
+                DemandReason::EntryNearCandidate
+                | DemandReason::PendingEntry
+                | DemandReason::StarterEntry,
                 CandidateState::ScenarioReady,
             ) => {
                 let measured = record.scenario().and_then(|scenario| {

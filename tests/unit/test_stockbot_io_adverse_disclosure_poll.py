@@ -108,6 +108,12 @@ def test_targets_are_risk_holding_claims(tmp_path: Path) -> None:
     assert job.targets_of([doc], "KR") == ["000660", "005930", "068270"]
     doc["entries"].pop()
     assert job.targets_of([doc], "US") == ["AAPL"]
+    # SB-47: a US starter candidate is a ready candidate — the rotating slice, not the core.
+    doc["entries"].append({"market": "US", "instrument_id": "MSFT", "reason": "STARTER_ENTRY",
+                           "strategy_id": "S04_SWING_BREAKOUT", "requested_at_ns": 1, "priority": 1})
+    assert job.targets_of([doc], "US") == ["AAPL", "MSFT"]
+    assert job.core_targets_of([doc], "US") == ["AAPL"]
+    doc["entries"].pop()
     with pytest.raises(ValueError):
         job.targets_of([{"schema": "other"}], "KR")
 
