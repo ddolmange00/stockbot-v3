@@ -3927,6 +3927,8 @@ impl Runner {
                 }
             }
         }
+        // Before the literal: `lake_root: config.lake_root` moves it there.
+        let extended = super::extended_tape::ExtendedTapeBook::from_lake(config.lake_root.clone());
         let mut runner = Runner {
             accounts,
             release_identity: config.release_identity,
@@ -4006,7 +4008,7 @@ impl Runner {
             declared_markets: BTreeMap::new(),
             grades,
             lake_inputs,
-            extended: super::extended_tape::ExtendedTapeBook::from_lake(config.lake_root.clone()),
+            extended,
             extended_read: None,
             regime_basis,
             setup_priority: config.derivations.setup_priority.clone(),
